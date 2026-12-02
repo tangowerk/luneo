@@ -1,0 +1,12 @@
+[package]
+name = "spike-common"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+calloop = { version = "0.14", features = ["signals"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
