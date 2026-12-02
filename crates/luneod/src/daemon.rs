@@ -39,6 +39,7 @@ pub struct Core {
     pub psi: Option<Psi>,
     pub builtin: status::Builtin,
     pub ai: crate::ai::Ai,
+    pub notify: Option<crate::notify::Notify>,
 }
 
 /// Makes `cfg` the running config.
@@ -53,6 +54,12 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
         && app.core.psi.is_some() {
             psi::start(app);
         }
+    if old.notify.enabled != app.core.config.notify.enabled && app.core.ipc.is_some() {
+        if app.core.config.notify.enabled { crate::notify::start(app) } else { crate::notify::stop(app) }
+    }
+    if old.notify.dnd != app.core.config.notify.dnd && app.core.ipc.is_some() {
+        app.items_changed(None);
+    }
     if old.panel != app.core.config.panel {
         ui::sync_corners(app);
         status::sys_changed(app);
@@ -150,6 +157,7 @@ pub fn introspect(app: &App) -> Json {
         "brightness": c.backlight.as_ref().map(|b| b.state()),
         "journal": { "entries": c.journal.len(), "undo": c.journal.last().map(|e| &e.inverse) },
         "ai": crate::ai::state(app),
+        "notify": crate::notify::state(app),
         "actions": actions::list(),
     })
 }
@@ -188,6 +196,7 @@ pub fn run() -> Result<(), String> {
     backlight::start(&mut app);
     sysbus::start(&mut app);
     psi::start(&mut app);
+    crate::notify::start(&mut app);
     status::sys_changed(&mut app);
 
     app.handle()

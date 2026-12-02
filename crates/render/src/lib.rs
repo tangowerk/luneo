@@ -13,7 +13,7 @@ mod vector;
 use std::os::fd::OwnedFd;
 use std::time::Duration;
 
-use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache, Weight, fontdb};
+use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Style, SwashCache, Weight, fontdb};
 use gpu::{Buf, Gpu, Push, Target};
 
 /// Largest logical font size drawn from the bitmap atlas (KC's blind A/B in M2b).
@@ -41,6 +41,15 @@ pub struct Font {
     pub family: &'static str,
     pub size: f32,
     pub weight: u16,
+}
+
+/// Style of one span in [`Canvas::rich_at`].
+#[derive(Clone, Copy, Debug)]
+pub struct SpanStyle {
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub color: Rgba,
 }
 
 #[repr(C)]
@@ -410,10 +419,77 @@ impl Canvas<'_> {
     /// Returns (width, height) in logical pixels.
     #[allow(clippy::too_many_arguments)]
     pub fn text_at(&mut self, x: f32, top: f32, text: &str, f: Font, c: Rgba, wrap: Option<f32>, line_h: f32) -> (f32, f32) {
-        let s = self.s;
         let buf = self.layout(text, f, wrap, line_h);
+        let colors = [self.color(c)];
+        self.draw_buffer(&buf, x, top, f, &colors)
+    }
+
+    /// Styled spans laid out as one paragraph (like [`Canvas::text_at`]). Returns (width,
+    /// height, boxes): one logical rect per span piece on a line, tagged with the span index
+    /// (for underlines already drawn, and for hit regions such as links).
+    #[allow(clippy::too_many_arguments)]
+    pub fn rich_at(
+        &mut self,
+        x: f32,
+        top: f32,
+        spans: &[(&str, SpanStyle)],
+        f: Font,
+        wrap: Option<f32>,
+        line_h: f32,
+    ) -> (f32, f32, Vec<(usize, [f32; 4])>) {
+        let s = self.s;
+        let mut buf = Buffer::new(&mut self.c.fonts, Metrics::new(f.size * s, f.size * line_h * s));
+        buf.set_size(wrap.map(|w| w * s), None);
+        let base = Attrs::new().family(Family::Name(f.family)).weight(Weight(f.weight));
+        let attrs = spans.iter().enumerate().map(|(i, (t, st))| {
+            let mut a = base.clone().metadata(i);
+            if st.bold {
+                a = a.weight(Weight(f.weight.max(700)));
+            }
+            if st.italic {
+                a = a.style(Style::Italic);
+            }
+            (*t, a)
+        });
+        buf.set_rich_text(attrs, &base, Shaping::Advanced, None);
+        buf.shape_until_scroll(&mut self.c.fonts, false);
+        let colors: Vec<[f32; 4]> = spans.iter().map(|(_, st)| self.color(st.color)).collect();
+        let (w, h) = self.draw_buffer(&buf, x, top, f, &colors);
+        // Pieces per line and span: underline + boxes.
+        let mut boxes = Vec::new();
+        for run in buf.layout_runs() {
+            let mut cur: Option<(usize, f32, f32)> = None;
+            let flush = |cur: Option<(usize, f32, f32)>, boxes: &mut Vec<(usize, [f32; 4])>| {
+                if let Some((i, x0, x1)) = cur {
+                    boxes.push((i, [x + x0 / s, top + run.line_top / s, (x1 - x0) / s, run.line_height / s]));
+                }
+            };
+            for g in run.glyphs {
+                match &mut cur {
+                    Some((i, _, x1)) if *i == g.metadata => *x1 = g.x + g.w,
+                    _ => {
+                        flush(cur.take(), &mut boxes);
+                        cur = Some((g.metadata, g.x, g.x + g.w));
+                    }
+                }
+            }
+            flush(cur, &mut boxes);
+        }
+        for (i, r) in &boxes {
+            if let Some((_, st)) = spans.get(*i)
+                && st.underline
+            {
+                let base_y = r[1] + (r[3] + f.size) / 2.0 + 1.0;
+                let t = (f.size / 14.0).max(1.0 / s);
+                self.rect(r[0], base_y.min(r[1] + r[3] - t), r[2], t, st.color);
+            }
+        }
+        (w, h, boxes)
+    }
+
+    fn draw_buffer(&mut self, buf: &Buffer, x: f32, top: f32, f: Font, colors: &[[f32; 4]]) -> (f32, f32) {
+        let s = self.s;
         let (ox, oy) = (((x + self.dx) * s).round(), ((top + self.dy) * s).round());
-        let color = self.color(c);
         let bitmap = f.size <= ATLAS_MAX_PX;
         let Content { fonts, swash, vector, atlas, insts } = &mut *self.c;
         let (mut wmax, mut hmax) = (0.0f32, 0.0f32);
@@ -421,6 +497,7 @@ impl Canvas<'_> {
             wmax = wmax.max(run.line_w);
             hmax = run.line_top + run.line_height;
             for g in run.glyphs {
+                let color = colors.get(g.metadata).or(colors.first()).copied().unwrap_or_default();
                 if bitmap {
                     // Same placement as the CPU renderer: subpixel bins in x, whole pixels in y.
                     let pg = g.physical((ox, oy + run.line_y), 1.0);

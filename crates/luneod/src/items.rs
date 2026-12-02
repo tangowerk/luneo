@@ -56,6 +56,9 @@ pub struct Item {
     pub read: bool,
     #[serde(skip)]
     pub added: Option<Instant>,
+    /// Desktop notification data (notices from the notification server).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notif: Option<Box<crate::notify::Notif>>,
 }
 
 #[derive(Default)]
@@ -151,6 +154,15 @@ impl Items {
         removed
     }
 
+    pub fn set_unread(&mut self, id: &str) {
+        if let Some(i) = self.list.iter_mut().find(|i| i.id == id)
+            && i.read
+        {
+            i.read = false;
+            self.rev += 1;
+        }
+    }
+
     pub fn mark_read(&mut self) {
         let mut changed = false;
         for i in &mut self.list {
@@ -189,6 +201,7 @@ pub fn needs(id: &str, source: &str, title: impl Into<String>, body: impl Into<S
         created: 0,
         read: false,
         added: None,
+        notif: None,
     }
 }
 

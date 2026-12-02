@@ -9,8 +9,9 @@ config, Hyprland/PipeWire/brightness sources) and the info panel (top strip + co
 marker, hot corners; battery/network/VPN via UPower and NetworkManager, high load via kernel PSI)
 the command palette (apps, windows, actions, settings, calculator, shell, web search) and AI
 input (`<` in the palette: natural language → actions, one undo per request; OpenAI-compatible
-and Anthropic endpoints or the local Claude Code CLI) and an MCP server for agents exist;
-notifications and lock are next. Not ready for daily use.
+and Anthropic endpoints or the local Claude Code CLI), an MCP server for agents and a
+notification server (freedesktop spec 1.2: actions, markup, progress, inline reply, sounds, do
+not disturb, per-app rules) exist; app icons and lock are next. Not ready for daily use.
 
 ## Layout
 - `crates/render`: Vulkan renderer (SDF shapes, glyph atlas for small text, GPU vector text),
@@ -30,6 +31,11 @@ target/release/luneod &          # or: contrib/systemd/luneod.service
 target/release/luneo volume +    # see `luneo --help`
 target/release/luneo undo
 ```
+
+User install without root: `scripts/install-user.sh` (binaries to `~/.local/bin`, an enabled
+user unit that also routes the media keys, Super tap, Super+N/K and Super+Alt+Z to luneo at
+runtime; the Hyprland config is not touched, so `hyprctl reload` drops those binds until the
+next `systemctl --user restart luneod`).
 
 Runs on Hyprland ≥ 0.55 (Lua config) with a Vulkan driver.
 
@@ -83,6 +89,21 @@ hl.bind("SUPER + SUPER_L", hl.dsp.exec_cmd("luneo panel"), { release = true })  
 hl.bind("SUPER + N", hl.dsp.exec_cmd("luneo panel"))
 hl.bind("SUPER + K", hl.dsp.exec_cmd("luneo palette"))
 ```
+
+Notifications: luneod serves `org.freedesktop.Notifications` when no other daemon holds the
+name (it waits in the bus queue and takes over once the name is released). Toasts last ~4 s,
+critical ones stay, low ones go to the panel only; everything lands in the panel column.
+```toml
+[notify]
+dnd = false               # also: luneo run notify.dnd (undoable)
+fullscreen_quiet = true   # no toasts while the focused window is fullscreen
+sound = true              # bundled default sounds (Kenney, CC0); apps' own sounds still play
+
+[[notify.rule]]           # first match wins; globs on app name and summary
+app = "Spotify"
+mute = true               # panel only; also: hide, urgency = "low|normal|critical", sound = false
+```
+Conformance check: `scripts/notify-matrix.sh` (see the script header for a private test bus).
 
 ## License
 GPL-3.0-only, see `LICENSE`.

@@ -6,7 +6,10 @@ use luneo_render::Rgba;
 pub const FONT_FILES: &[&str] = &[
     "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Regular.ttf",
     "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Bold.ttf",
+    "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Italic.ttf",
+    "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-BoldItalic.ttf",
     "/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf",
+    "/usr/share/fonts/Adwaita/AdwaitaSans-Italic.ttf",
     "/usr/share/fonts/Adwaita/AdwaitaMono-Regular.ttf",
     "/usr/share/fonts/Adwaita/AdwaitaMono-Bold.ttf",
 ];
