@@ -98,8 +98,9 @@ pub fn geometry(t: &Theme) -> Geometry {
 }
 
 /// Enter/leave animation, driven by timers while running.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub enum Phase {
+    #[default]
     Hidden,
     /// Waiting for configure/first frame.
     Pending,

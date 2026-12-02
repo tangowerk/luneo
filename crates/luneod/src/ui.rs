@@ -1,0 +1,1007 @@
+//! Info panel, toasts, marker and hot corners: when they show, where, and what input does.
+//!
+//! Panel modes: **keyboard** (Super tap, hotkey, marker click: exclusive keyboard, a catcher
+//! surface closes it on a click outside) and **pointer** (hot corner: closes once the pointer
+//! has left panel and corner). Load and clock tick only while the panel is visible.
+
+use std::time::{Duration, Instant};
+
+use calloop::RegistrationToken;
+use calloop::timer::{TimeoutAction, Timer};
+use serde::Serialize;
+use serde_json::json;
+use smithay_client_toolkit::seat::keyboard::Keysym;
+use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
+
+use crate::app::{App, Input, Role, Spec};
+use crate::items::{Kind, Target, Urgency};
+use crate::osd::{self, Phase};
+use crate::panel::{self, Hit, Hits, StripView, WsView};
+use crate::status::{self, Load};
+use crate::{actions, hypr, ipc};
+
+/// Pointer mode: grace time after leaving panel and corner before it closes.
+const LEAVE_GRACE: Duration = Duration::from_millis(400);
+/// Load meter refresh while visible.
+const LOAD_TICK: Duration = Duration::from_secs(1);
+/// After hovering a toast, it stays at least this long.
+const TOAST_AFTER_HOVER: Duration = Duration::from_secs(2);
+/// Hot corner size (logical px).
+const CORNER: u32 = 2;
+
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Keyboard,
+    Pointer,
+}
+
+struct Toast {
+    id: String,
+    /// None: stays (urgent).
+    until: Option<Instant>,
+}
+
+#[derive(Default)]
+pub struct Ui {
+    pub open: Option<Mode>,
+    pub panel_output: Option<String>,
+    phase: Phase,
+    anim: Option<RegistrationToken>,
+    pub load: Load,
+    load_timer: Option<RegistrationToken>,
+    clock_timer: Option<RegistrationToken>,
+    clock: String,
+    sel: Option<usize>,
+    leave_timer: Option<RegistrationToken>,
+    toasts: Vec<Toast>,
+    toast_timer: Option<RegistrationToken>,
+    toast_phase: Phase,
+    toast_anim: Option<RegistrationToken>,
+    toast_hover: bool,
+    marker_drawn: Option<(bool, bool, usize)>,
+    /// Hot corners stay quiet until then (the pointer may still sit in a corner after closing).
+    corner_quiet_until: Option<Instant>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Views and specs
+
+fn strip_view(app: &App) -> StripView<'_> {
+    let mut groups = Vec::new();
+    if let Some(h) = &app.core.hypr {
+        let m = &h.model;
+        let mut mons: Vec<&hypr::Monitor> = m.monitors.iter().collect();
+        mons.sort_by_key(|mo| (mo.x, mo.y));
+        for mo in mons {
+            let focused_mon = m.focused_monitor.as_deref() == Some(mo.name.as_str());
+            let mut ws: Vec<WsView> = m
+                .workspaces
+                .iter()
+                .filter(|w| w.monitor == mo.name && w.id > 0)
+                .filter(|w| w.windows > 0 || w.id == mo.active_workspace.id)
+                .map(|w| {
+                    let active = w.id == mo.active_workspace.id;
+                    WsView {
+                        id: w.id,
+                        label: if w.name == w.id.to_string() { String::new() } else { w.name.clone() },
+                        windows: w.windows,
+                        active,
+                        focused: active && focused_mon,
+                    }
+                })
+                .collect();
+            if mo.active_workspace.id > 0 && !ws.iter().any(|w| w.active) {
+                // A new, empty workspace may not be in j/workspaces yet.
+                ws.push(WsView { id: mo.active_workspace.id, label: String::new(), windows: 0, active: true, focused: focused_mon });
+            }
+            ws.sort_by_key(|w| w.id);
+            if !ws.is_empty() {
+                groups.push(ws);
+            }
+        }
+    }
+    StripView { groups, clock: &app.ui.clock, load: &app.ui.load, sys: app.core.sysbus.as_ref().map(|s| &s.state) }
+}
+
+fn strip_spec(app: &App, mode: Mode, output: Option<String>) -> Spec {
+    Spec {
+        layer: Layer::Overlay,
+        anchor: Anchor::TOP | Anchor::LEFT | Anchor::RIGHT,
+        size: (0, panel::strip_surface_h(&app.theme)),
+        margin: [0; 4],
+        keyboard: if mode == Mode::Keyboard { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None },
+        input: true,
+        namespace: "luneo-panel",
+        output,
+        tiny: false,
+    }
+}
+
+fn column_max_h(app: &App, output: Option<&str>) -> f32 {
+    let out_h = app.output_size(output).map_or(1080.0, |s| s.1);
+    panel::column_max_h(&app.theme, out_h)
+}
+
+fn column_spec(app: &mut App, output: Option<String>) -> Spec {
+    let t = app.theme;
+    let (x, y) = panel::column_box(&t);
+    let max_h = column_max_h(app, output.as_deref());
+    let sel = app.ui.sel;
+    let scale = app.output_scale(output.as_deref());
+    let h = app.measure(scale, |app, c| {
+        let items = app.core.items.sorted();
+        panel::paint_column(c, &t, &items, sel, x, y, max_h, 1.0).0
+    });
+    let (_, _, below) = panel::shadow_room(&t);
+    Spec {
+        layer: Layer::Overlay,
+        anchor: Anchor::TOP | Anchor::RIGHT,
+        size: (panel::column_surface_w(&t), (y + h + below.max(t.motion.enter_y)).ceil() as u32),
+        margin: [panel::column_top(&t) as i32, 0, 0, 0],
+        keyboard: KeyboardInteractivity::None,
+        input: true,
+        namespace: "luneo-panel",
+        output,
+        tiny: false,
+    }
+}
+
+fn catcher_spec(output: Option<String>) -> Spec {
+    Spec {
+        layer: Layer::Top,
+        anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
+        size: (0, 0),
+        margin: [0; 4],
+        keyboard: KeyboardInteractivity::None,
+        input: true,
+        namespace: "luneo-catcher",
+        output,
+        tiny: true,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Drawing
+
+/// Repaint after configure / scale change.
+pub fn redraw(app: &mut App, role: &Role) {
+    match role {
+        Role::Strip | Role::Column => panel_frame(app),
+        Role::Toast => toast_frame(app),
+        Role::Marker => draw_marker(app),
+        Role::Catcher | Role::Corner(..) => {
+            app.present(role, |_, _, _, _| Hits::default());
+        }
+        Role::Osd => {}
+    }
+}
+
+fn draw_strip(app: &mut App, vis: f32) -> bool {
+    let t = app.theme;
+    app.present(&Role::Strip, |app, c, w, _| panel::paint_strip(c, &t, &strip_view(app), w, vis))
+}
+
+fn draw_column(app: &mut App, vis: f32) -> bool {
+    let t = app.theme;
+    let (x, y) = panel::column_box(&t);
+    let out = app.ui.panel_output.clone();
+    let max_h = column_max_h(app, out.as_deref());
+    let sel = app.ui.sel;
+    app.present(&Role::Column, |app, c, _, _| {
+        let items = app.core.items.sorted();
+        panel::paint_column(c, &t, &items, sel, x, y, max_h, vis).1
+    })
+}
+
+/// One animation frame of the panel (both parts), or its final frame.
+fn panel_frame(app: &mut App) {
+    let now = Instant::now();
+    let t = app.theme;
+    let phase = match app.ui.phase {
+        Phase::Hidden => return,
+        Phase::Pending => Phase::Entering(now - osd::frame_interval(&t)),
+        p => p,
+    };
+    let vis = osd::progress(&t, phase, now);
+    let a = draw_strip(app, vis);
+    let b = draw_column(app, vis);
+    if !a && !b {
+        return;
+    }
+    app.ui.phase = phase;
+    if osd::settled(&t, phase, now) {
+        if let Some(tk) = app.ui.anim.take() {
+            app.handle().remove(tk);
+        }
+        match phase {
+            Phase::Entering(_) => app.ui.phase = Phase::Shown,
+            Phase::Leaving(_) => {
+                app.ui.phase = Phase::Hidden;
+                app.unmap(&Role::Strip);
+                app.unmap(&Role::Column);
+            }
+            _ => {}
+        }
+    } else if app.ui.anim.is_none() {
+        app.ui.anim = app
+            .handle()
+            .insert_source(Timer::from_duration(osd::frame_interval(&t)), |_, _, app: &mut App| {
+                app.ui.anim = None;
+                panel_frame(app);
+                TimeoutAction::Drop
+            })
+            .ok();
+    }
+}
+
+/// Content changed: settled panels repaint now, animating ones on their next frame.
+fn refresh_strip(app: &mut App) {
+    if matches!(app.ui.phase, Phase::Shown) {
+        draw_strip(app, 1.0);
+    }
+}
+
+fn refresh_column(app: &mut App) {
+    if app.ui.open.is_none() {
+        return;
+    }
+    let out = app.ui.panel_output.clone();
+    let spec = column_spec(app, out);
+    // Same size: repaint here; a new size commits and its configure repaints.
+    let same = app.is_mapped(&Role::Column) && app.surface_spec(&Role::Column) == Some(&spec);
+    app.place(Role::Column, spec);
+    if same && matches!(app.ui.phase, Phase::Shown) {
+        draw_column(app, 1.0);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Panel open / close
+
+pub fn open_panel(app: &mut App, mode: Mode, output: Option<String>) {
+    let output = output.or_else(|| app.output.clone());
+    if app.ui.open.is_some() {
+        if app.ui.open == Some(mode) && app.ui.panel_output == output {
+            return;
+        }
+        close_now(app);
+    }
+    app.ui.open = Some(mode);
+    app.ui.panel_output = output.clone();
+    app.ui.sel = (mode == Mode::Keyboard && !app.core.items.is_empty()).then_some(0);
+    if let Some(t) = app.ui.leave_timer.take() {
+        app.handle().remove(t);
+    }
+
+    // Toasts and marker give way to the panel.
+    app.ui.toasts.clear();
+    sync_toasts(app);
+    sync_marker(app);
+
+    app.ui.load.reset();
+    app.ui.load.sample();
+    start_ticks(app);
+    if let Some(s) = &mut app.core.sysbus {
+        s.refresh_wifi();
+    }
+
+    let leaving_here = app.is_mapped(&Role::Strip) && app.surface_output(&Role::Strip) == output.as_deref();
+    let strip = strip_spec(app, mode, output.clone());
+    app.place(Role::Strip, strip);
+    let col = column_spec(app, output.clone());
+    app.place(Role::Column, col);
+    if mode == Mode::Keyboard {
+        app.place(Role::Catcher, catcher_spec(output));
+    }
+    if let Some(t) = app.ui.anim.take() {
+        app.handle().remove(t);
+    }
+    if leaving_here {
+        app.ui.phase = Phase::Entering(app.anim_start());
+        panel_frame(app);
+    } else {
+        app.ui.phase = Phase::Pending;
+    }
+    ipc::broadcast(app, "panel", json!({ "open": true, "mode": mode, "output": app.ui.panel_output }));
+}
+
+fn stop_ticks(app: &mut App) {
+    for t in [app.ui.load_timer.take(), app.ui.clock_timer.take(), app.ui.leave_timer.take()].into_iter().flatten() {
+        app.handle().remove(t);
+    }
+}
+
+fn start_ticks(app: &mut App) {
+    stop_ticks(app);
+    let (clock, sec) = status::clock();
+    app.ui.clock = clock;
+    app.ui.load_timer = app
+        .handle()
+        .insert_source(Timer::from_duration(LOAD_TICK), |_, _, app: &mut App| {
+            app.ui.load.sample();
+            refresh_strip(app);
+            TimeoutAction::ToDuration(LOAD_TICK)
+        })
+        .ok();
+    let first = Duration::from_secs((60 - sec.min(59)) as u64) + Duration::from_millis(50);
+    app.ui.clock_timer = app
+        .handle()
+        .insert_source(Timer::from_duration(first), |_, _, app: &mut App| {
+            let (clock, sec) = status::clock();
+            app.ui.clock = clock;
+            refresh_strip(app);
+            TimeoutAction::ToDuration(Duration::from_secs((60 - sec.min(59)) as u64) + Duration::from_millis(50))
+        })
+        .ok();
+}
+
+/// Closes with the leave animation.
+pub fn close_panel(app: &mut App) {
+    if app.ui.open.is_none() {
+        return;
+    }
+    app.ui.open = None;
+    stop_ticks(app);
+    app.unmap(&Role::Catcher);
+    app.core.items.mark_read();
+    app.ui.corner_quiet_until = Some(Instant::now() + Duration::from_millis(app.theme.motion.ms as u64) + LEAVE_GRACE);
+    if matches!(app.ui.phase, Phase::Pending | Phase::Hidden) || !app.is_mapped(&Role::Strip) {
+        app.ui.phase = Phase::Hidden;
+        app.unmap(&Role::Strip);
+        app.unmap(&Role::Column);
+    } else {
+        app.ui.phase = Phase::Leaving(app.anim_start());
+        panel_frame(app);
+    }
+    sync_marker(app);
+    ipc::broadcast(app, "panel", json!({ "open": false }));
+}
+
+/// Closes without animation (before reopening elsewhere).
+fn close_now(app: &mut App) {
+    app.ui.open = None;
+    stop_ticks(app);
+    if let Some(t) = app.ui.anim.take() {
+        app.handle().remove(t);
+    }
+    app.ui.phase = Phase::Hidden;
+    for r in [Role::Catcher, Role::Strip, Role::Column] {
+        app.unmap(&r);
+    }
+}
+
+pub fn toggle_panel(app: &mut App, mode: Mode, output: Option<String>) {
+    if app.ui.open.is_some() { close_panel(app) } else { open_panel(app, mode, output) }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Items, toasts, marker
+
+/// Items changed; `new` is an item to toast (new or escalated).
+pub fn items_changed(app: &mut App, new: Option<&str>) {
+    let items = &app.core.items;
+    app.ui.toasts.retain(|t| items.get(&t.id).is_some());
+    if let Some(id) = new
+        && app.ui.open.is_none()
+        && let Some(it) = app.core.items.get(id)
+    {
+        let urgent = it.urgency == Urgency::Urgent;
+        let ms = app.core.config.panel.toast_ms as u64;
+        app.ui.toasts.retain(|t| t.id != id);
+        let until = (!urgent).then(|| Instant::now() + Duration::from_millis(ms));
+        app.ui.toasts.insert(0, Toast { id: id.to_string(), until });
+        app.ui.toasts.truncate(app.core.config.panel.toast_max.max(1) as usize);
+    }
+    let n = app.core.items.len();
+    if let Some(s) = app.ui.sel {
+        app.ui.sel = (n > 0).then(|| s.min(n - 1));
+    }
+    refresh_column(app);
+    sync_toasts(app);
+    sync_marker(app);
+    let list = json!(app.core.items.all());
+    ipc::broadcast(app, "items", list);
+}
+
+fn toast_spec(app: &mut App, output: Option<String>) -> Spec {
+    let t = app.theme;
+    let (x, y) = panel::toast_box(&t);
+    let ids: Vec<String> = app.ui.toasts.iter().map(|t| t.id.clone()).collect();
+    let scale = app.output_scale(output.as_deref());
+    let h = app.measure(scale, |app, c| {
+        let items: Vec<_> = ids.iter().filter_map(|id| app.core.items.get(id)).collect();
+        panel::paint_toasts(c, &t, &items, x, y, 1.0).0
+    });
+    let (_, _, below) = panel::shadow_room(&t);
+    Spec {
+        layer: Layer::Overlay,
+        anchor: Anchor::TOP | Anchor::RIGHT,
+        size: (panel::column_surface_w(&t), (y + h + below.max(t.motion.enter_y)).ceil() as u32),
+        margin: [panel::toast_top(&t) as i32, 0, 0, 0],
+        keyboard: KeyboardInteractivity::None,
+        input: true,
+        namespace: "luneo-toast",
+        output,
+        tiny: false,
+    }
+}
+
+fn sync_toasts(app: &mut App) {
+    if let Some(t) = app.ui.toast_timer.take() {
+        app.handle().remove(t);
+    }
+    if app.ui.toasts.is_empty() {
+        let visible = !matches!(app.ui.toast_phase, Phase::Hidden | Phase::Leaving(_));
+        if visible {
+            if app.is_mapped(&Role::Toast) && app.ui.open.is_none() {
+                app.ui.toast_phase = Phase::Leaving(app.anim_start());
+                toast_frame(app);
+            } else {
+                app.ui.toast_phase = Phase::Hidden;
+                app.unmap(&Role::Toast);
+            }
+        }
+        return;
+    }
+    // Stay on the output the toast is on while visible; new stacks go to the focused one.
+    let shown = matches!(app.ui.toast_phase, Phase::Shown | Phase::Entering(_));
+    let output = if shown && app.has_surface(&Role::Toast) {
+        app.surface_output(&Role::Toast).map(String::from).or(app.output.clone())
+    } else {
+        app.output.clone()
+    };
+    let spec = toast_spec(app, output);
+    let mapped_same = app.is_mapped(&Role::Toast) && app.surface_output(&Role::Toast) == spec.output.as_deref();
+    app.place(Role::Toast, spec);
+    match app.ui.toast_phase {
+        Phase::Hidden | Phase::Pending if !mapped_same => app.ui.toast_phase = Phase::Pending,
+        Phase::Leaving(_) | Phase::Hidden | Phase::Pending => {
+            app.ui.toast_phase = Phase::Entering(app.anim_start());
+            toast_frame(app);
+        }
+        _ => toast_frame(app),
+    }
+    schedule_toast_expiry(app);
+}
+
+fn toast_frame(app: &mut App) {
+    let now = Instant::now();
+    let t = app.theme;
+    let phase = match app.ui.toast_phase {
+        Phase::Hidden => return,
+        Phase::Pending => Phase::Entering(now - osd::frame_interval(&t)),
+        p => p,
+    };
+    let vis = osd::progress(&t, phase, now);
+    let (x, y) = panel::toast_box(&t);
+    let ids: Vec<String> = app.ui.toasts.iter().map(|t| t.id.clone()).collect();
+    let drawn = app.present(&Role::Toast, |app, c, _, _| {
+        let items: Vec<_> = ids.iter().filter_map(|id| app.core.items.get(id)).collect();
+        panel::paint_toasts(c, &t, &items, x, y, vis).1
+    });
+    if !drawn {
+        return;
+    }
+    app.ui.toast_phase = phase;
+    if osd::settled(&t, phase, now) {
+        if let Some(tk) = app.ui.toast_anim.take() {
+            app.handle().remove(tk);
+        }
+        match phase {
+            Phase::Entering(_) => app.ui.toast_phase = Phase::Shown,
+            Phase::Leaving(_) => {
+                app.ui.toast_phase = Phase::Hidden;
+                app.unmap(&Role::Toast);
+            }
+            _ => {}
+        }
+    } else if app.ui.toast_anim.is_none() {
+        app.ui.toast_anim = app
+            .handle()
+            .insert_source(Timer::from_duration(osd::frame_interval(&t)), |_, _, app: &mut App| {
+                app.ui.toast_anim = None;
+                toast_frame(app);
+                TimeoutAction::Drop
+            })
+            .ok();
+    }
+}
+
+fn schedule_toast_expiry(app: &mut App) {
+    if let Some(t) = app.ui.toast_timer.take() {
+        app.handle().remove(t);
+    }
+    if app.ui.toast_hover {
+        return;
+    }
+    let Some(next) = app.ui.toasts.iter().filter_map(|t| t.until).min() else { return };
+    let wait = next.saturating_duration_since(Instant::now());
+    app.ui.toast_timer = app
+        .handle()
+        .insert_source(Timer::from_duration(wait), |_, _, app: &mut App| {
+            app.ui.toast_timer = None;
+            let now = Instant::now();
+            app.ui.toasts.retain(|t| t.until.is_none_or(|u| u > now));
+            sync_toasts(app);
+            TimeoutAction::Drop
+        })
+        .ok();
+}
+
+fn remove_toast(app: &mut App, id: &str) {
+    app.ui.toasts.retain(|t| t.id != id);
+    sync_toasts(app);
+}
+
+fn sync_marker(app: &mut App) {
+    let (any, urgent, count) = app.core.items.pending();
+    if !any || app.ui.open.is_some() {
+        if app.has_surface(&Role::Marker) {
+            app.unmap(&Role::Marker);
+        }
+        app.ui.marker_drawn = None;
+        return;
+    }
+    let normal = app
+        .core
+        .items
+        .all()
+        .iter()
+        .any(|i| (i.kind == Kind::Needs || !i.read) && i.urgency != Urgency::Urgent);
+    let content = (normal, urgent, count);
+    let t = app.theme;
+    let output = app.output.clone();
+    let scale = app.output_scale(output.as_deref());
+    let dots = normal as usize + urgent as usize;
+    let (w, h) = app.measure(scale, |_, c| panel::marker_size(c, &t, dots, count));
+    let m = panel::marker_margin(&t);
+    let spec = Spec {
+        layer: Layer::Overlay,
+        anchor: Anchor::TOP | Anchor::RIGHT,
+        size: (w as u32, h as u32),
+        margin: [m, m, 0, 0],
+        keyboard: KeyboardInteractivity::None,
+        input: true,
+        namespace: "luneo-marker",
+        output,
+        tiny: false,
+    };
+    let same = app.is_mapped(&Role::Marker) && app.surface_spec(&Role::Marker) == Some(&spec);
+    app.place(Role::Marker, spec);
+    if same && app.ui.marker_drawn != Some(content) {
+        draw_marker(app);
+    }
+}
+
+fn draw_marker(app: &mut App) {
+    let (_, urgent, count) = app.core.items.pending();
+    let normal = app
+        .core
+        .items
+        .all()
+        .iter()
+        .any(|i| (i.kind == Kind::Needs || !i.read) && i.urgency != Urgency::Urgent);
+    let t = app.theme;
+    if app.present(&Role::Marker, |_, c, w, h| panel::paint_marker(c, &t, normal, urgent, count, w, h)) {
+        app.ui.marker_drawn = Some((normal, urgent, count));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Hot corners
+
+/// Whether a top corner of `m` is a real screen corner (no monitor above or beside it):
+/// corners on an edge shared with another monitor would fire when crossing over.
+fn corner_free(m: &hypr::Monitor, right: bool, all: &[hypr::Monitor]) -> bool {
+    let lw = |m: &hypr::Monitor| (m.width as f64 / m.scale.max(0.1)).round() as i64;
+    let lh = |m: &hypr::Monitor| (m.height as f64 / m.scale.max(0.1)).round() as i64;
+    let x = if right { m.x + lw(m) - 1 } else { m.x };
+    let probes = [(x, m.y - 1), (if right { x + 1 } else { x - 1 }, m.y)];
+    !all.iter().filter(|o| o.name != m.name).any(|o| {
+        probes.iter().any(|&(px, py)| px >= o.x && px < o.x + lw(o) && py >= o.y && py < o.y + lh(o))
+    })
+}
+
+/// Creates/removes hot-corner surfaces to match monitors and config.
+pub fn sync_corners(app: &mut App) {
+    let mut want = Vec::new();
+    if app.core.config.panel.hot_corners
+        && let Some(h) = &app.core.hypr
+    {
+        for m in &h.model.monitors {
+            for right in [false, true] {
+                if corner_free(m, right, &h.model.monitors) {
+                    want.push(Role::Corner(m.name.clone(), right));
+                }
+            }
+        }
+    }
+    for r in app.roles() {
+        if matches!(r, Role::Corner(..)) && !want.contains(&r) {
+            app.destroy(&r);
+        }
+    }
+    for r in want {
+        if app.has_surface(&r) {
+            continue;
+        }
+        let Role::Corner(name, right) = &r else { continue };
+        let spec = Spec {
+            layer: Layer::Overlay,
+            anchor: Anchor::TOP | if *right { Anchor::RIGHT } else { Anchor::LEFT },
+            size: (CORNER, CORNER),
+            margin: [0; 4],
+            keyboard: KeyboardInteractivity::None,
+            input: true,
+            namespace: "luneo-corner",
+            output: Some(name.clone()),
+            tiny: true,
+        };
+        app.place(r, spec);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Hooks
+
+pub fn status_changed(app: &mut App) {
+    refresh_strip(app);
+}
+
+/// Hyprland model changed (`structural`: monitors/workspaces re-queried).
+pub fn hypr_changed(app: &mut App, structural: bool) {
+    if structural {
+        sync_corners(app);
+    }
+    refresh_strip(app);
+    sync_marker(app);
+}
+
+pub fn theme_changed(app: &mut App) {
+    if let Some(mode) = app.ui.open {
+        let out = app.ui.panel_output.clone();
+        let s = strip_spec(app, mode, out.clone());
+        app.place(Role::Strip, s);
+        let c = column_spec(app, out);
+        app.place(Role::Column, c);
+        panel_frame(app);
+    }
+    if !app.ui.toasts.is_empty() {
+        sync_toasts(app);
+    }
+    app.ui.marker_drawn = None;
+    sync_marker(app);
+    if app.is_mapped(&Role::Marker) {
+        draw_marker(app);
+    }
+}
+
+/// The compositor closed one of our surfaces.
+pub fn closed(app: &mut App, role: &Role) {
+    match role {
+        Role::Strip | Role::Column if app.ui.open.is_some() => close_now(app),
+        Role::Toast => {
+            app.ui.toasts.clear();
+            app.ui.toast_phase = Phase::Hidden;
+        }
+        Role::Marker => app.ui.marker_drawn = None,
+        _ => {}
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Input and activation
+
+/// Runs an item's target. Returns whether something happened.
+pub fn activate(app: &mut App, id: &str) -> Result<bool, String> {
+    let Some(target) = app.core.items.get(id).and_then(|i| i.target.clone()) else { return Ok(false) };
+    match target {
+        Target::Window(addr) => {
+            let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
+            let hex = addr.strip_prefix("0x").unwrap_or(&addr);
+            if hex.is_empty() || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Err(format!("invalid window address {addr:?}"));
+            }
+            h.dispatch(&format!("hl.dsp.focus({{ window = \"address:0x{hex}\" }})"))?;
+        }
+        Target::Workspace(ws) => {
+            let c = luneo_proto::Call { name: "workspace.focus".into(), params: json!({ "id": ws }) };
+            actions::run(app, c, false, false, true).map_err(|e| e.message)?;
+        }
+        Target::Command(cmd) => exec(app, &cmd)?,
+    }
+    Ok(true)
+}
+
+/// Starts a command: through Hyprland (session environment, own scope) or a shell.
+pub fn exec(app: &App, cmd: &str) -> Result<(), String> {
+    if let Some(h) = &app.core.hypr
+        && h.connected
+    {
+        return h.dispatch(&format!("hl.dsp.exec_cmd({})", hypr::lua_str(cmd)));
+    }
+    // `&` detaches; the shell exits at once and is reaped here.
+    std::process::Command::new("sh")
+        .arg("-c")
+        .arg(format!("{cmd} &"))
+        .stdin(std::process::Stdio::null())
+        .status()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+fn activate_and_close(app: &mut App, id: &str) {
+    match activate(app, id) {
+        Ok(true) => {
+            if app.core.items.get(id).is_some_and(|i| i.kind == Kind::Notice) {
+                app.core.items.remove(id);
+                items_changed(app, None);
+            }
+            close_panel(app);
+        }
+        Ok(false) => {}
+        Err(e) => eprintln!("luneod: item {id}: {e}"),
+    }
+}
+
+fn dismiss(app: &mut App, id: &str) {
+    if app.core.items.get(id).is_some_and(|i| i.dismissable) {
+        app.core.items.remove(id);
+        items_changed(app, None);
+    }
+}
+
+fn hit(app: &mut App, h: Hit) {
+    match h {
+        Hit::Workspace(id) => {
+            let c = luneo_proto::Call { name: "workspace.focus".into(), params: json!({ "id": id }) };
+            if let Err(e) = actions::run(app, c, false, false, true) {
+                eprintln!("luneod: workspace {id}: {}", e.message);
+            }
+            close_panel(app);
+        }
+        Hit::Item(id) => {
+            let idx = app.core.items.sorted().iter().position(|i| i.id == id);
+            if app.ui.sel != idx {
+                app.ui.sel = idx;
+                refresh_column(app);
+            }
+            activate_and_close(app, &id);
+        }
+        Hit::Dismiss(id) => dismiss(app, &id),
+        Hit::ClearAll => {
+            if app.core.items.clear() > 0 {
+                items_changed(app, None);
+            }
+        }
+        Hit::Open => open_panel(app, Mode::Keyboard, None),
+    }
+}
+
+fn pointer_in_panel(app: &App) -> bool {
+    app.pointer_at
+        .as_ref()
+        .is_some_and(|p| matches!(p.role, Role::Strip | Role::Column | Role::Corner(..)))
+}
+
+fn corner_hit(app: &mut App, output: Option<String>) {
+    let quiet = app.ui.corner_quiet_until.is_some_and(|t| Instant::now() < t);
+    if app.ui.open.is_none() && app.core.config.panel.hot_corners && !quiet {
+        open_panel(app, Mode::Pointer, output);
+    } else if let Some(t) = app.ui.leave_timer.take() {
+        app.handle().remove(t);
+    }
+}
+
+pub fn input(app: &mut App, ev: Input) {
+    match ev {
+        Input::Enter(Role::Corner(out, _)) => corner_hit(app, Some(out)),
+        // A flush marker (Ember) covers the top-right hot corner: its corner pixels act as one.
+        Input::Motion(Role::Marker, x, y) => {
+            let flush = panel::marker_margin(&app.theme) == 0;
+            let w = app.surface_size(&Role::Marker).map_or(0, |s| s.0) as f32;
+            let right_free = app.roles().iter().any(|r| matches!(r, Role::Corner(_, true)));
+            if flush && right_free && x >= w - CORNER as f32 && y < CORNER as f32 {
+                let out = app.surface_output(&Role::Marker).map(String::from);
+                if app.roles().contains(&Role::Corner(out.clone().unwrap_or_default(), true)) {
+                    corner_hit(app, out);
+                }
+            }
+        }
+        Input::Enter(Role::Strip | Role::Column) => {
+            if let Some(t) = app.ui.leave_timer.take() {
+                app.handle().remove(t);
+            }
+        }
+        Input::Leave(Role::Strip | Role::Column | Role::Corner(..)) => {
+            if app.ui.open == Some(Mode::Pointer) && app.ui.leave_timer.is_none() {
+                app.ui.leave_timer = app
+                    .handle()
+                    .insert_source(Timer::from_duration(LEAVE_GRACE), |_, _, app: &mut App| {
+                        app.ui.leave_timer = None;
+                        if app.ui.open == Some(Mode::Pointer) && !pointer_in_panel(app) {
+                            close_panel(app);
+                        }
+                        TimeoutAction::Drop
+                    })
+                    .ok();
+            }
+        }
+        Input::Enter(Role::Toast) => {
+            app.ui.toast_hover = true;
+            if let Some(t) = app.ui.toast_timer.take() {
+                app.handle().remove(t);
+            }
+        }
+        Input::Leave(Role::Toast) => {
+            app.ui.toast_hover = false;
+            let min = Instant::now() + TOAST_AFTER_HOVER;
+            for t in &mut app.ui.toasts {
+                if let Some(u) = &mut t.until {
+                    *u = (*u).max(min);
+                }
+            }
+            schedule_toast_expiry(app);
+        }
+        Input::Click(Role::Catcher, ..) => close_panel(app),
+        Input::Click(Role::Toast, x, y) => {
+            let h = app.hits(&Role::Toast).and_then(|h| h.at(x, y)).cloned();
+            match h {
+                Some(Hit::Dismiss(id)) => remove_toast(app, &id),
+                Some(Hit::Item(id)) => {
+                    match activate(app, &id) {
+                        Ok(true) => {
+                            if app.core.items.get(&id).is_some_and(|i| i.kind == Kind::Notice) {
+                                app.core.items.remove(&id);
+                            }
+                        }
+                        Ok(false) => {}
+                        Err(e) => eprintln!("luneod: item {id}: {e}"),
+                    }
+                    remove_toast(app, &id);
+                    items_changed(app, None);
+                }
+                _ => {}
+            }
+        }
+        Input::Click(role @ (Role::Strip | Role::Column | Role::Marker), x, y) => {
+            if let Some(h) = app.hits(&role).and_then(|h| h.at(x, y)).cloned() {
+                hit(app, h);
+            }
+        }
+        Input::Key(k) if app.ui.open == Some(Mode::Keyboard) => key(app, k),
+        _ => {}
+    }
+}
+
+fn key(app: &mut App, k: Keysym) {
+    let n = app.core.items.len();
+    let sel_id = app.ui.sel.and_then(|i| app.core.items.sorted().get(i).map(|it| it.id.clone()));
+    match k {
+        Keysym::Escape => close_panel(app),
+        Keysym::Down | Keysym::Tab if n > 0 => {
+            app.ui.sel = Some(app.ui.sel.map_or(0, |s| (s + 1) % n));
+            refresh_column(app);
+        }
+        Keysym::Up | Keysym::ISO_Left_Tab if n > 0 => {
+            app.ui.sel = Some(app.ui.sel.map_or(n - 1, |s| (s + n - 1) % n));
+            refresh_column(app);
+        }
+        Keysym::Return | Keysym::KP_Enter => {
+            if let Some(id) = sel_id {
+                activate_and_close(app, &id);
+            }
+        }
+        Keysym::Delete | Keysym::BackSpace => {
+            if let Some(id) = sel_id {
+                dismiss(app, &id);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Renders strip, column, toasts and marker offscreen as PAM files into `dir` (visual checks
+/// while the screen is off). Returns the file names.
+pub fn snapshot(app: &mut App, dir: &std::path::Path, scale: f32) -> Result<Vec<String>, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let t = app.theme;
+    let name = t.name.as_str();
+    let out_w = app.output_size(app.output.as_deref()).map_or(1536.0, |s| s.0);
+    let mut files = Vec::new();
+    let mut save = |file: String, (w, h, px): (u32, u32, Vec<u8>)| -> Result<(), String> {
+        let path = dir.join(&file);
+        let mut data = format!("P7\nWIDTH {w}\nHEIGHT {h}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n").into_bytes();
+        data.extend_from_slice(&px);
+        std::fs::write(&path, data).map_err(|e| format!("{}: {e}", path.display()))?;
+        files.push(file);
+        Ok(())
+    };
+    let (clock, _) = status::clock();
+    app.ui.clock = clock;
+    app.ui.load.sample();
+    let sh = panel::strip_surface_h(&t) as f32;
+    let px = app.snapshot_with(out_w, sh, scale, |app, c| {
+        panel::paint_strip(c, &t, &strip_view(app), out_w, 1.0);
+    })?;
+    save(format!("strip-{name}.pam"), px)?;
+    let spec = column_spec(app, None);
+    let (x, y) = panel::column_box(&t);
+    let sel = app.ui.sel;
+    let px = app.snapshot_with(spec.size.0 as f32, spec.size.1 as f32, scale, |app, c| {
+        let items = app.core.items.sorted();
+        panel::paint_column(c, &t, &items, sel, x, y, 2000.0, 1.0);
+    })?;
+    save(format!("column-{name}.pam"), px)?;
+    let ids: Vec<String> = app.core.items.sorted().iter().take(3).map(|i| i.id.clone()).collect();
+    if !ids.is_empty() {
+        let (x, y) = panel::toast_box(&t);
+        let h = app.measure(scale, |app, c| {
+            let items: Vec<_> = ids.iter().filter_map(|id| app.core.items.get(id)).collect();
+            panel::paint_toasts(c, &t, &items, x, y, 1.0).0
+        });
+        let px = app.snapshot_with(panel::column_surface_w(&t) as f32, y + h + 40.0, scale, |app, c| {
+            let items: Vec<_> = ids.iter().filter_map(|id| app.core.items.get(id)).collect();
+            panel::paint_toasts(c, &t, &items, x, y, 1.0);
+        })?;
+        save(format!("toast-{name}.pam"), px)?;
+        let (_, urgent, count) = app.core.items.pending();
+        let (w, h) = app.measure(scale, |_, c| panel::marker_size(c, &t, 1 + urgent as usize, count.max(1)));
+        let px = app.snapshot_with(w, h, scale, |_, c| {
+            panel::paint_marker(c, &t, true, urgent, count.max(1), w, h);
+        })?;
+        save(format!("marker-{name}.pam"), px)?;
+    }
+    Ok(files)
+}
+
+/// State for `introspect`.
+pub fn state(app: &App) -> serde_json::Value {
+    json!({
+        "panel": { "open": app.ui.open, "output": app.ui.panel_output, "selected": app.ui.sel },
+        "toasts": app.ui.toasts.iter().map(|t| &t.id).collect::<Vec<_>>(),
+        "marker": app.is_mapped(&Role::Marker).then(|| app.surface_output(&Role::Marker)),
+        "corners": app.roles().iter().filter_map(|r| match r {
+            Role::Corner(o, right) => Some(format!("{o}:{}", if *right { "top-right" } else { "top-left" })),
+            _ => None,
+        }).collect::<Vec<_>>(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mon(name: &str, x: i64, y: i64, w: i64, h: i64, scale: f64) -> hypr::Monitor {
+        hypr::Monitor {
+            id: 0,
+            name: name.into(),
+            description: String::new(),
+            x,
+            y,
+            width: w,
+            height: h,
+            scale,
+            active_workspace: hypr::WsRef { id: 1, name: "1".into() },
+            focused: false,
+        }
+    }
+
+    #[test]
+    fn corners_on_shared_edges_are_skipped() {
+        // KC's layout: DP-2 on top, eDP-1 (scale 1.25) below it.
+        let all = [mon("DP-2", 0, 0, 3440, 1440, 1.0), mon("eDP-1", 0, 1440, 2880, 1800, 1.25)];
+        assert!(corner_free(&all[0], false, &all));
+        assert!(corner_free(&all[0], true, &all));
+        assert!(!corner_free(&all[1], false, &all));
+        assert!(!corner_free(&all[1], true, &all));
+        // Side by side: the inner corners are shared.
+        let all = [mon("A", 0, 0, 1920, 1080, 1.0), mon("B", 1920, 0, 1920, 1080, 1.0)];
+        assert!(corner_free(&all[0], false, &all));
+        assert!(!corner_free(&all[0], true, &all));
+        assert!(!corner_free(&all[1], false, &all));
+        assert!(corner_free(&all[1], true, &all));
+    }
+}

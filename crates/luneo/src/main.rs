@@ -18,6 +18,12 @@ usage: luneo [--json] <command>
   theme <ember|lunar|glass>                 config.set theme.name
   set <key> <value> | unset <key>           edit luneo.toml (dotted keys)
   osd <volume|brightness|mic|kbd> <value>   show the OSD only
+  panel [toggle|show|hide] [pointer]        info panel (default: toggle, keyboard mode)
+  item <title> [key=value …]                add a column item (source=cli, kind=notice;
+                                            kind=needs urgency=urgent body=… id=…
+                                            target='{\"command\":\"…\"}' action=…)
+  item rm <id> | item rm source=<s>         remove items
+  items | items clear                       list items / dismiss all dismissable
 
   run <action> [key=value …] [--dry-run] [--yes]
   undo [--dry-run]       revert the newest journal entry
@@ -148,6 +154,35 @@ fn main() -> ExitCode {
             (Some(k), Some(v)) => act(Ok(("osd.show", json!({ "kind": k, "value": v })))),
             _ => Err("osd <kind> <value>".into()),
         },
+        "panel" => {
+            let verb = a(1).unwrap_or("toggle");
+            let mode = if args.iter().any(|x| x == "pointer") { json!({ "mode": "pointer" }) } else { json!({}) };
+            match verb {
+                "toggle" | "pointer" => act(Ok(("panel.toggle", mode))),
+                "show" => act(Ok(("panel.show", mode))),
+                "hide" => act(Ok(("panel.hide", json!({})))),
+                v => Err(format!("panel [toggle|show|hide], got {v:?}")),
+            }
+        }
+        "item" => match a(1) {
+            Some("rm") => match a(2) {
+                Some(s) if s.starts_with("source=") => act(Ok(("item.remove", json!({ "source": &s[7..] })))),
+                Some(id) => act(Ok(("item.remove", json!({ "id": id })))),
+                None => Err("item rm <id> | item rm source=<s>".into()),
+            },
+            Some(title) => kv(&args[2..]).map(|mut p| {
+                p["title"] = json!(title);
+                if p.get("source").is_none() {
+                    p["source"] = json!("cli");
+                }
+                run_action("item.add", p, dry_run, yes)
+            }),
+            None => Err("item <title> [key=value …]".into()),
+        },
+        "items" => match a(1) {
+            Some("clear") => act(Ok(("item.clear", json!({})))),
+            _ => Ok((method::INTROSPECT.into(), Json::Null)),
+        },
         "run" => match a(1) {
             Some(n) => kv(&args[2..]).map(|p| run_action(n, p, dry_run, yes)),
             None => Err("run <action> [key=value …]".into()),
@@ -194,7 +229,10 @@ fn main() -> ExitCode {
         }
         return ExitCode::FAILURE;
     }
-    let result = resp.result.unwrap_or(Json::Null);
+    let mut result = resp.result.unwrap_or(Json::Null);
+    if args[0] == "items" && a(1) != Some("clear") {
+        result = result.get("items").cloned().unwrap_or(Json::Null);
+    }
     match result.get("effect").and_then(Json::as_str) {
         Some(e) if !raw_json => {
             let dry = if result.get("dry_run").and_then(Json::as_bool) == Some(true) { " (dry run)" } else { "" };
