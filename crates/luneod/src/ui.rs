@@ -447,6 +447,7 @@ pub fn toggle_panel(app: &mut App, mode: Mode, output: Option<String>) {
 /// Items changed; `new` is an item to toast (new or escalated).
 pub fn items_changed(app: &mut App, new: Option<&str>) {
     crate::notify::sync(app);
+    app.gc_raw_images();
     let items = &app.core.items;
     if app.ui.menu.as_ref().is_some_and(|m| items.get(&m.id).is_none()) {
         app.ui.menu = None;
@@ -1156,7 +1157,7 @@ fn key(app: &mut App, k: KeyIn) {
 
 /// Renders strip, column, toasts and marker offscreen as PAM files into `dir` (visual checks
 /// while the screen is off). Returns the file names.
-pub fn snapshot(app: &mut App, dir: &std::path::Path, scale: f32) -> Result<Vec<String>, String> {
+pub fn snapshot(app: &mut App, dir: &std::path::Path, scale: f32, query: &str) -> Result<Vec<String>, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let t = app.theme;
     let name = t.name.as_str();
@@ -1206,6 +1207,9 @@ pub fn snapshot(app: &mut App, dir: &std::path::Path, scale: f32) -> Result<Vec<
             panel::paint_marker(c, &t, true, urgent, count.max(1), dnd, w, h);
         })?;
         save(format!("marker-{name}.pam"), px)?;
+    }
+    if let Some(px) = crate::palette::snapshot_list(app, scale, query)? {
+        save(format!("palette-{name}.pam"), px)?;
     }
     if let Some(px) = crate::palette::snapshot_ai(app, scale)? {
         save(format!("palette-ai-{name}.pam"), px)?;

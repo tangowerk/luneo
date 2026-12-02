@@ -14,6 +14,10 @@ pub struct Entry {
     pub comment: String,
     pub keywords: String,
     pub exec: String,
+    /// Icon name or path (`Icon=`).
+    pub icon: String,
+    /// `StartupWMClass=`, to match windows.
+    pub wm_class: String,
     /// Desktop actions: (id, name).
     pub actions: Vec<(String, String)>,
 }
@@ -72,6 +76,23 @@ impl Index {
     pub fn get(&self, id: &str) -> Option<&Entry> {
         self.apps.iter().find(|a| a.id == id)
     }
+
+    /// The app a window class (or notification app id / name) belongs to: desktop id,
+    /// StartupWMClass, the id's last dotted part, or the name.
+    pub fn for_class(&self, class: &str) -> Option<&Entry> {
+        if class.is_empty() {
+            return None;
+        }
+        let c = class.to_lowercase();
+        let c = c.strip_suffix(".desktop").unwrap_or(&c);
+        let id_of = |a: &Entry| a.id.trim_end_matches(".desktop").to_lowercase();
+        self.apps
+            .iter()
+            .find(|a| id_of(a) == c)
+            .or_else(|| self.apps.iter().find(|a| a.wm_class.eq_ignore_ascii_case(c)))
+            .or_else(|| self.apps.iter().find(|a| id_of(a).rsplit('.').next() == Some(c)))
+            .or_else(|| self.apps.iter().find(|a| a.name.eq_ignore_ascii_case(c)))
+    }
 }
 
 fn scan(roots: &[PathBuf]) -> Vec<Entry> {
@@ -126,6 +147,8 @@ pub fn parse(id: &str, text: &str, desktops: &[String]) -> Option<Entry> {
         comment: String::new(),
         keywords: String::new(),
         exec: String::new(),
+        icon: String::new(),
+        wm_class: String::new(),
         actions: Vec::new(),
     };
     let (mut kind, mut hidden, mut only, mut not) = (String::new(), false, None::<String>, None::<String>);
@@ -149,6 +172,8 @@ pub fn parse(id: &str, text: &str, desktops: &[String]) -> Option<Entry> {
                 "Comment" => e.comment = v.into(),
                 "Keywords" => e.keywords = v.replace(';', " ").trim().into(),
                 "Exec" => e.exec = v.into(),
+                "Icon" => e.icon = v.into(),
+                "StartupWMClass" => e.wm_class = v.into(),
                 "NoDisplay" | "Hidden" if v == "true" => hidden = true,
                 "OnlyShowIn" => only = Some(v.to_lowercase()),
                 "NotShowIn" => not = Some(v.to_lowercase()),

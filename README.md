@@ -11,7 +11,8 @@ the command palette (apps, windows, actions, settings, calculator, shell, web se
 input (`<` in the palette: natural language → actions, one undo per request; OpenAI-compatible
 and Anthropic endpoints or the local Claude Code CLI), an MCP server for agents and a
 notification server (freedesktop spec 1.2: actions, markup, progress, inline reply, sounds, do
-not disturb, per-app rules) exist; app icons and lock are next. Not ready for daily use.
+not disturb, per-app rules) with app icons and notification images exist; lock is next. Not
+ready for daily use.
 
 ## Layout
 - `crates/render`: Vulkan renderer (SDF shapes, glyph atlas for small text, GPU vector text),
@@ -103,6 +104,9 @@ sound = true              # bundled default sounds (Kenney, CC0); apps' own soun
 app = "Spotify"
 mute = true               # panel only; also: hide, urgency = "low|normal|critical", sound = false
 ```
+Images: app icons come from the GTK icon theme (`[theme] icon_theme = "…"` overrides it);
+notification images (`image-data`, `image-path`, local files only) show as a round avatar when
+small or square, else as a preview under the text.
 Conformance check: `scripts/notify-matrix.sh` (see the script header for a private test bus).
 
 ## License

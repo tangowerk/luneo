@@ -4,7 +4,10 @@
 // per-glyph bands (after E. Lengyel, "GPU-Centered Font Rendering Directly from Glyph Outlines",
 // JCGT 2017). Atlas glyphs: hinted swash bitmaps placed on whole pixels, read byte by byte.
 #extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_nonuniform_qualifier : require
 #include "common.glsl"
+
+layout(set = 0, binding = 0) uniform sampler2D tex[];
 
 layout(location = 0) flat in vec4 v_rect;
 layout(location = 1) flat in vec4 v_color;
@@ -48,12 +51,17 @@ void ray(int off, int count, vec2 em, float ppe, bool swap, inout float cov, ino
     }
 }
 
-void shape() {
-    vec2 half_size = v_b.zw * 0.5;
-    vec2 p = gl_FragCoord.xy - v_b.xy - half_size;
-    float r = min(v_a.y, min(half_size.x, half_size.y));
+// Signed distance to the rounded box b (x, y, w, h) with radius r.
+float rbox(vec4 b, float radius) {
+    vec2 half_size = b.zw * 0.5;
+    vec2 p = gl_FragCoord.xy - b.xy - half_size;
+    float r = min(radius, min(half_size.x, half_size.y));
     vec2 q = abs(p) - half_size + r;
-    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+void shape() {
+    float d = rbox(v_b, v_a.y);
     float blur = v_a.w;
     if (blur > 0.0) {
         o_color = v_color * (1.0 - smoothstep(-blur, blur, d));
@@ -92,8 +100,16 @@ void vector_glyph() {
     o_color = v_color * clamp(cov, 0.0, 1.0);
 }
 
+void image() {
+    vec2 uv = (gl_FragCoord.xy - v_b.xy) / v_b.zw;
+    vec4 c = texture(tex[nonuniformEXT(int(v_a.z))], uv);
+    float cov = v_a.y > 0.0 ? clamp(0.5 - rbox(v_b, v_a.y), 0.0, 1.0) : 1.0;
+    o_color = c * (v_color.a * cov);
+}
+
 void main() {
     if (v_a.x < 0.5) shape();
     else if (v_a.x < 1.5) vector_glyph();
-    else atlas_glyph();
+    else if (v_a.x < 2.5) atlas_glyph();
+    else image();
 }

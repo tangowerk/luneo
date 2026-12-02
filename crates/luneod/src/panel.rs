@@ -16,6 +16,8 @@ const COL_GAP: f32 = 8.0;
 /// Toasts sit a bit higher than the column (no strip above them).
 const TOAST_TOP: f32 = 30.0;
 const TOAST_GAP: f32 = 8.0;
+/// Tallest notification preview image.
+const PREVIEW_MAX_H: f32 = 160.0;
 /// Room kept free below the column.
 const COL_BOTTOM: f32 = 72.0;
 
@@ -175,6 +177,27 @@ fn num(t: &Theme, size: f32, strong: bool) -> Font {
 
 fn icon(size: f32) -> Font {
     Font { family: ICON_FONT, size, weight: 400 }
+}
+
+/// Letter tile for apps without an icon.
+pub fn monogram(c: &mut Canvas, t: &Theme, x: f32, y: f32, size: f32, name: &str) {
+    c.rrect(x, y, size, size, (size * 0.28).min(t.radius.max(4.0)), t.surface_hi);
+    let letter: String = name.chars().find(|ch| ch.is_alphanumeric()).map(|ch| ch.to_uppercase().collect()).unwrap_or_else(|| "?".into());
+    let f = ui(t, (size * 0.46).round(), true);
+    let w = c.measure(&letter, f);
+    c.text(x + (size - w) / 2.0, y + size / 2.0, &letter, f, t.accent);
+}
+
+/// An app icon (image key), or the monogram of `name` while it is missing.
+pub fn app_icon(c: &mut Canvas, t: &Theme, x: f32, y: f32, size: f32, key: Option<u64>, name: &str) {
+    if !key.is_some_and(|k| c.image(x, y, size, size, 0.0, k)) {
+        monogram(c, t, x, y, size, name);
+    }
+}
+
+/// Height of a preview image in a text column of width `w`.
+fn preview_h(img: &crate::notify::NImage, w: f32) -> f32 {
+    (w * img.h as f32 / img.w as f32).clamp(24.0, PREVIEW_MAX_H).round()
 }
 
 fn enter(c: &mut Canvas, t: &Theme, vis: f32) {
@@ -458,9 +481,29 @@ fn notice_row(c: &mut Canvas, t: &Theme, it: &Item, x: f32, y: f32, w: f32, hits
     c.set_alpha(if old { 0.6 } else { 1.0 });
     let mut top_hits: Vec<([f32; 4], Hit)> = Vec::new();
     let top = y + 10.0;
-    c.rrect(x + pad, top, 34.0, 34.0, t.radius, t.surface_hi);
-    let ic_col = if it.urgency == Urgency::Urgent { t.warn } else if old { t.muted } else { t.accent };
-    c.text(x + pad + 9.0, top + 17.0, item_icon(it), icon(16.0), ic_col);
+    let avatar = n.and_then(|n| n.image).filter(|i| i.avatar);
+    match n {
+        Some(n) if avatar.is_some() => {
+            let a = avatar.unwrap();
+            if !c.image(x + pad, top, 34.0, 34.0, 17.0, a.key) {
+                c.rrect(x + pad, top, 34.0, 34.0, 17.0, t.surface_hi);
+            }
+            // App icon as a small badge on the avatar.
+            if let Some(k) = n.icon {
+                let (bx, by) = (x + pad + 20.0, top + 20.0);
+                let m = c.mark();
+                if c.image(bx, by, 16.0, 16.0, 0.0, k) {
+                    c.under(m, |c| c.rrect(bx - 1.0, by - 1.0, 18.0, 18.0, 9.0, t.surface));
+                }
+            }
+        }
+        Some(n) if n.icon.is_some() || !n.app.is_empty() => app_icon(c, t, x + pad, top, 34.0, n.icon, &n.app),
+        _ => {
+            c.rrect(x + pad, top, 34.0, 34.0, t.radius, t.surface_hi);
+            let ic_col = if it.urgency == Urgency::Urgent { t.warn } else if old { t.muted } else { t.accent };
+            c.text(x + pad + 9.0, top + 17.0, item_icon(it), icon(16.0), ic_col);
+        }
+    }
     let tx = x + pad + 34.0 + 12.0;
     let tw = x + w - tx - pad;
     let (cl, cr) = close_glyph(c, t, x + w - pad, top + 9.0);
@@ -476,6 +519,14 @@ fn notice_row(c: &mut Canvas, t: &Theme, it: &Item, x: f32, y: f32, w: f32, hits
         let mut links = Vec::new();
         bottom += body(c, t, it, tx, top + 20.0, tw, &mut links);
         top_hits.extend(links.into_iter().map(|(r, u)| (r, Hit::Link(u))));
+    }
+    if let Some(img) = n.and_then(|n| n.image).filter(|i| !i.avatar) {
+        let ph = preview_h(&img, tw);
+        let r = (t.radius * 0.7).min(8.0);
+        if !c.image(tx, bottom + 8.0, tw, ph, r, img.key) {
+            c.rrect(tx, bottom + 8.0, tw, ph, r, t.surface_hi);
+        }
+        bottom += 8.0 + ph;
     }
     if let Some(v) = n.and_then(|n| n.value) {
         let pf = num(t, t.fs_small, false);

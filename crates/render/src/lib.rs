@@ -5,16 +5,22 @@
 //! into the [`ImagePool`] of the surface → hand the returned [`Frame`] to the compositor.
 //! Text up to [`ATLAS_MAX_PX`] (logical) comes from a hinted bitmap atlas, larger text is drawn
 //! from the glyph outlines on the GPU.
+//!
+//! Images are textures in a bindless array, each uploaded at exactly the pixel size it is drawn
+//! at. The caller names an image by an opaque key; [`Canvas::image`] draws it if present and
+//! otherwise notes the (key, size) in [`Renderer::take_missing`], so the caller can decode it
+//! (off the frame path) and hand the pixels to [`Renderer::put_image`].
 
 mod atlas;
 mod gpu;
 mod vector;
 
+use std::collections::HashMap;
 use std::os::fd::OwnedFd;
 use std::time::Duration;
 
 use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Style, SwashCache, Weight, fontdb};
-use gpu::{Buf, Gpu, Push, Target};
+use gpu::{Buf, Gpu, Grave, Push, Target, Tex};
 
 /// Largest logical font size drawn from the bitmap atlas (KC's blind A/B in M2b).
 pub const ATLAS_MAX_PX: f32 = 14.0;
@@ -61,6 +67,16 @@ struct Inst {
     b: [f32; 4],
 }
 
+/// An image at one physical size: (caller's key, width, height).
+pub type ImageKey = (u64, u32, u32);
+
+struct ImgEntry {
+    slot: u32,
+    bytes: usize,
+    /// Canvas count at the last draw (LRU).
+    used: u64,
+}
+
 /// Everything a frame's content touches (borrowed by [`Canvas`]).
 struct Content {
     fonts: FontSystem,
@@ -68,6 +84,9 @@ struct Content {
     vector: vector::GlyphCache,
     atlas: atlas::Atlas,
     insts: Vec<Inst>,
+    images: HashMap<ImageKey, ImgEntry>,
+    missing: Vec<ImageKey>,
+    canvases: u64,
 }
 
 /// Memory held for text, for measurements.
@@ -77,6 +96,8 @@ pub struct Stats {
     pub atlas_bytes: usize,
     pub vector_bytes: usize,
     pub gpu_text_bytes: usize,
+    pub images: usize,
+    pub image_bytes: usize,
 }
 
 pub struct Renderer {
@@ -87,6 +108,13 @@ pub struct Renderer {
     atlas_buf: Option<Buf>,
     atlas_uploaded: usize,
     next_id: u64,
+    /// Texture per slot.
+    texs: Vec<Option<Tex>>,
+    free_slots: Vec<u32>,
+    /// Images put since the last frame: (slot, w, h, pixels).
+    uploads: Vec<(u32, u32, u32, Vec<u8>)>,
+    /// Freed resources waiting for the GPU to pass a submit; slots return after that.
+    graves: Vec<(u64, Grave, Option<u32>)>,
 }
 
 /// One rendered image. `new` is set the first time an image is presented.
@@ -149,18 +177,26 @@ impl Renderer {
                 vector: vector::GlyphCache::default(),
                 atlas: atlas::Atlas::default(),
                 insts: Vec::new(),
+                images: HashMap::new(),
+                missing: Vec::new(),
+                canvases: 0,
             },
             glyph_buf: None,
             glyphs_uploaded: 0,
             atlas_buf: None,
             atlas_uploaded: 0,
             next_id: 0,
+            texs: (0..gpu::MAX_TEX).map(|_| None).collect(),
+            free_slots: (0..gpu::MAX_TEX).rev().collect(),
+            uploads: Vec::new(),
+            graves: Vec::new(),
         })
     }
 
     /// Starts a new frame at `scale` (physical pixels per logical pixel).
     pub fn canvas(&mut self, scale: f32) -> Canvas<'_> {
         self.c.insts.clear();
+        self.c.canvases += 1;
         Canvas { c: &mut self.c, s: scale, alpha: 1.0, dx: 0.0, dy: 0.0 }
     }
 
@@ -170,6 +206,109 @@ impl Renderer {
             atlas_bytes: self.c.atlas.data.len(),
             vector_bytes: self.c.vector.data.len() * 16,
             gpu_text_bytes: self.glyph_buf.as_ref().map_or(0, |b| b.size) + self.atlas_buf.as_ref().map_or(0, |b| b.size),
+            images: self.c.images.len(),
+            image_bytes: self.c.images.values().map(|e| e.bytes).sum(),
+        }
+    }
+
+    /// Images [`Canvas::image`] asked for but doesn't have, each once until put.
+    pub fn take_missing(&mut self) -> Vec<ImageKey> {
+        std::mem::take(&mut self.c.missing)
+    }
+
+    /// Adds (or replaces) an image: `px` is premultiplied RGBA, `w`×`h` as in `key`.
+    /// Uploaded with the next frame. Returns false when all slots are taken.
+    pub fn put_image(&mut self, key: ImageKey, px: Vec<u8>) -> bool {
+        assert_eq!(px.len(), (key.1 * key.2 * 4) as usize, "image size");
+        self.collect_graves();
+        self.drop_image(key);
+        let Some(slot) = self.free_slots.pop() else { return false };
+        let bytes = px.len();
+        self.uploads.push((slot, key.1, key.2, px));
+        self.c.images.insert(key, ImgEntry { slot, bytes, used: self.c.canvases });
+        true
+    }
+
+    /// Keys of all images held.
+    pub fn image_keys(&self) -> Vec<ImageKey> {
+        self.c.images.keys().copied().collect()
+    }
+
+    pub fn has_image(&self, key: ImageKey) -> bool {
+        self.c.images.contains_key(&key)
+    }
+
+    /// Frees an image (once the GPU is done with frames that use it).
+    pub fn drop_image(&mut self, key: ImageKey) {
+        let Some(e) = self.c.images.remove(&key) else { return };
+        if let Some(i) = self.uploads.iter().position(|u| u.0 == e.slot) {
+            self.uploads.swap_remove(i);
+            self.free_slots.push(e.slot);
+        } else if let Some(t) = self.texs[e.slot as usize].take() {
+            self.graves.push((self.gpu.submitted(), Grave::Tex(t), Some(e.slot)));
+        }
+    }
+
+    /// Frees the least recently drawn images until they take at most `budget` bytes; images
+    /// drawn in the latest `keep` canvases stay. Returns the dropped keys.
+    pub fn trim_images(&mut self, budget: usize, keep: u64) -> Vec<ImageKey> {
+        let mut total: usize = self.c.images.values().map(|e| e.bytes).sum();
+        if total <= budget {
+            return Vec::new();
+        }
+        let mut by_age: Vec<(u64, ImageKey, usize)> = self.c.images.iter().map(|(k, e)| (e.used, *k, e.bytes)).collect();
+        by_age.sort_unstable();
+        let mut dropped = Vec::new();
+        for (used, k, bytes) in by_age {
+            if total <= budget || used + keep > self.c.canvases {
+                break;
+            }
+            self.drop_image(k);
+            total -= bytes;
+            dropped.push(k);
+        }
+        dropped
+    }
+
+    fn collect_graves(&mut self) {
+        if self.graves.is_empty() {
+            return;
+        }
+        let done = self.gpu.completed();
+        let mut i = 0;
+        while i < self.graves.len() {
+            if self.graves[i].0 <= done {
+                let (_, g, slot) = self.graves.swap_remove(i);
+                self.gpu.bury(g);
+                self.free_slots.extend(slot);
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    /// Submits pending image uploads (before the frame that draws them, on the same queue).
+    fn flush_uploads(&mut self) {
+        self.collect_graves();
+        if self.uploads.is_empty() {
+            return;
+        }
+        let ups = std::mem::take(&mut self.uploads);
+        let items: Vec<(u32, u32, &[u8], u32)> = ups.iter().map(|(slot, w, h, px)| (*w, *h, px.as_slice(), *slot)).collect();
+        match self.gpu.upload_textures(&items) {
+            Ok((texs, graves, value)) => {
+                for t in texs {
+                    let slot = t.slot as usize;
+                    self.texs[slot] = Some(t);
+                }
+                self.graves.extend(graves.into_iter().map(|g| (value, g, None)));
+            }
+            Err(e) => {
+                eprintln!("luneo-render: image upload: {e}");
+                let slots: Vec<u32> = ups.iter().map(|u| u.0).collect();
+                self.c.images.retain(|_, e| !slots.contains(&e.slot));
+                self.free_slots.extend(slots);
+            }
         }
     }
 
@@ -194,6 +333,7 @@ impl Renderer {
     /// Renders the canvas content into an image of `pool` (`w`×`h` physical pixels).
     /// GPU work is submitted, not waited for.
     pub fn render(&mut self, pool: &mut ImagePool, w: u32, h: u32) -> Frame {
+        self.flush_uploads();
         Self::upload(&self.gpu, &mut self.glyph_buf, &mut self.glyphs_uploaded, &self.c.vector.data);
         Self::upload(&self.gpu, &mut self.atlas_buf, &mut self.atlas_uploaded, &self.c.atlas.data);
         let gpu = &self.gpu;
@@ -259,6 +399,7 @@ impl Renderer {
     /// Renders the canvas content offscreen and returns it as premultiplied RGBA8
     /// (`w`×`h` physical pixels). Blocks; for snapshots and tests, not for the frame path.
     pub fn snapshot(&mut self, w: u32, h: u32) -> Result<Vec<u8>, String> {
+        self.flush_uploads();
         Self::upload(&self.gpu, &mut self.glyph_buf, &mut self.glyphs_uploaded, &self.c.vector.data);
         Self::upload(&self.gpu, &mut self.atlas_buf, &mut self.atlas_uploaded, &self.c.atlas.data);
         let n = self.c.insts.len();
@@ -311,6 +452,12 @@ impl Drop for Renderer {
         }
         if let Some(b) = self.atlas_buf.take() {
             self.gpu.destroy_buf(b);
+        }
+        for (_, g, _) in self.graves.drain(..) {
+            self.gpu.bury(g);
+        }
+        for t in self.texs.iter_mut().filter_map(Option::take) {
+            self.gpu.bury(Grave::Tex(t));
         }
     }
 }
@@ -371,6 +518,31 @@ impl Canvas<'_> {
         let rect = [b[0] - g, b[1] - g, b[2] + 2.0 * g, b[3] + 2.0 * g];
         let color = self.color(c);
         self.c.insts.push(Inst { rect, color, a: [0.0, r * s, bw * s, g], b });
+    }
+
+    /// Physical pixel size an image of logical size `w`×`h` is drawn at.
+    pub fn image_px(&self, w: f32, h: f32) -> (u32, u32) {
+        (((w * self.s).round() as u32).max(1), ((h * self.s).round() as u32).max(1))
+    }
+
+    /// Draws image `key` into the box (placed on whole physical pixels), corners rounded by
+    /// `r`. Returns false (and notes it as missing) when the image isn't there yet.
+    pub fn image(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, key: u64) -> bool {
+        let (pw, ph) = self.image_px(w, h);
+        let k = (key, pw, ph);
+        let now = self.c.canvases;
+        let Some(e) = self.c.images.get_mut(&k) else {
+            if !self.c.missing.contains(&k) {
+                self.c.missing.push(k);
+            }
+            return false;
+        };
+        e.used = now;
+        let s = self.s;
+        let b = [((x + self.dx) * s).round(), ((y + self.dy) * s).round(), pw as f32, ph as f32];
+        let a = self.alpha;
+        self.c.insts.push(Inst { rect: b, color: [a, a, a, a], a: [3.0, r * s, e.slot as f32, 0.0], b });
+        true
     }
 
     pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, c: Rgba) {
@@ -491,7 +663,7 @@ impl Canvas<'_> {
         let s = self.s;
         let (ox, oy) = (((x + self.dx) * s).round(), ((top + self.dy) * s).round());
         let bitmap = f.size <= ATLAS_MAX_PX;
-        let Content { fonts, swash, vector, atlas, insts } = &mut *self.c;
+        let Content { fonts, swash, vector, atlas, insts, .. } = &mut *self.c;
         let (mut wmax, mut hmax) = (0.0f32, 0.0f32);
         for run in buf.layout_runs() {
             wmax = wmax.max(run.line_w);

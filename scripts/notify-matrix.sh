@@ -119,6 +119,52 @@ id=$(notify matrix 0 "Transient" "" '[]' '{"transient": <true>, "urgency": <byte
 sleep 0.3
 check "transient without toast leaves at once" '[ -z "$(item "$id")" ]'
 
+# Images (M6b): avatar vs preview, raw pixels, limits, decoding.
+img=$(mktemp -d)
+magick -size 96x96 xc:'#36c' "$img/avatar.png"
+magick -size 1600x900 gradient:'#2a6'-'#135' "$img/shot.jpg"
+printf '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="red"/></svg>' >"$img/logo.svg"
+printf 'not an image' >"$img/broken.png"
+truncate -s 40M "$img/huge.png" # sparse, beyond the 32 MB limit
+has_img() { item "$1" | jq -e ".notif.image | $2" >/dev/null; }
+no_img() { item "$1" | jq -e '.notif.image == null' >/dev/null; }
+px='[byte 255,0,0,255, 0,255,0,255, 0,0,255,255, 255,255,255,128]'
+id=$(notify matrix 0 "Avatar" "" '[]' "{\"image-path\": <\"$img/avatar.png\">}" 0)
+check "small image-path: avatar" 'has_img $id ".avatar and .w == 96"'
+id=$(notify matrix 0 "Shot" "" '[]' "{\"image-path\": <\"file://$img/shot.jpg\">}" 0)
+check "large file:// jpeg: preview" 'has_img $id "(.avatar | not) and .w == 1600 and .h == 900"'
+id=$(notify matrix 0 "Raw" "" '[]' "{\"image-data\": <(2, 2, 8, true, 8, 4, $px)>}" 0)
+check "image-data: raw avatar" 'has_img $id ".avatar and .w == 2"'
+id=$(notify matrix 0 "Raw old name" "" '[]' "{\"image_data\": <(2, 2, 8, true, 8, 4, $px)>}" 0)
+check "image_data (1.1 name)" 'has_img $id ".w == 2"'
+id=$(notify matrix 0 "Raw legacy" "" '[]' "{\"icon_data\": <(2, 2, 8, true, 8, 4, $px)>}" 0)
+check "icon_data (legacy)" 'has_img $id ".w == 2"'
+id=$(notify matrix 0 "Raw bad stride" "" '[]' "{\"image-data\": <(2, 2, 4, true, 8, 4, $px)>}" 0)
+check "image-data with a short stride is ignored" 'no_img $id'
+id=$(notify matrix 0 "Svg" "" '[]' "{\"image-path\": <\"$img/logo.svg\">}" 0)
+check "svg image-path: avatar" 'has_img $id ".avatar"'
+id=$(notify matrix 0 "Icon name" "" '[]' '{"image-path": <"dialog-information">}' 0)
+check "icon name in image-path: avatar" 'has_img $id ".avatar"'
+id=$(notify matrix 0 "Broken" "" '[]' "{\"image-path\": <\"$img/broken.png\">}" 0)
+check "broken file: no image" 'no_img $id'
+id=$(notify matrix 0 "Huge" "" '[]' "{\"image-path\": <\"$img/huge.png\">}" 0)
+check "file over 32 MB: no image" 'no_img $id'
+id=$(notify matrix 0 "Missing" "" '[]' "{\"image-path\": <\"$img/nope.png\">}" 0)
+check "missing file: no image" 'no_img $id'
+id=$(notify matrix 0 "Remote" "" '[]' '{"image-path": <"https://example.com/a.png">}' 0)
+check "remote URL: no image" 'no_img $id'
+id=$(notify matrix 0 "App icon" "" '[]' "{\"image-path\": <\"$img/avatar.png\">}" 0)
+"$LUNEO" run panel.snapshot dir="$img/snap" >/dev/null # draws everything once: images load
+sleep 1
+st=$("$LUNEO" --json introspect | jq -c .images)
+check "images decoded, none failed" 'jq -e ".held >= 7 and .failed == 0 and .pending == 0" <<<"$st" >/dev/null' "$st"
+raw=$(jq .raw <<<"$st")
+"$LUNEO" run notify.dismiss app=matrix >/dev/null
+sleep 0.2
+st=$("$LUNEO" --json introspect | jq -c .images)
+check "raw images are freed with their notifications" '[ "$raw" -ge 3 ] && [ "$(jq .raw <<<"$st")" = 0 ]' "$raw → $st"
+rm -rf "$img"
+
 id=$(notify-send -p -a matrix -u normal "notify-send" "via libnotify" 2>&1)
 check "notify-send works" '[ -n "$(item "$id")" ]' "$id"
 "$LUNEO" run notify.dismiss all=true >/dev/null

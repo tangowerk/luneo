@@ -24,3 +24,6 @@ inotify.workspace = true
 libc = "0.2"
 nucleo-matcher = "0.3.1"
 ureq = { version = "3.5.2", default-features = false, features = ["native-tls-no-default"] }
+png = "0.18"
+zune-jpeg = "0.5.15"
+resvg = { version = "0.50", default-features = false, features = ["svgz"] }
