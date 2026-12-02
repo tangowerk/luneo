@@ -17,7 +17,7 @@ use calloop::timer::{TimeoutAction, Timer};
 use calloop::{Interest, Mode, PostAction};
 use luneod::app::{self, App};
 use luneod::osd::{OsdKind, OsdState};
-use luneod::theme::ThemeName;
+use luneod::theme::{self, ThemeName};
 
 const DEMO: [(OsdKind, u8, bool); 6] = [
     (OsdKind::Volume, 62, false),
@@ -46,7 +46,7 @@ fn main() {
         }
     }
 
-    let (mut app, mut event_loop) = match app::connect(theme) {
+    let (mut app, mut event_loop) = match app::connect(*theme::theme(theme)) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("osd-demo: {e}");
@@ -55,7 +55,7 @@ fn main() {
     };
     if let Some(dir) = snapshot {
         for t in ThemeName::ALL {
-            app.set_theme(t);
+            app.set_theme(*theme::theme(t));
             for (i, &(kind, value, muted)) in DEMO.iter().enumerate() {
                 let px = app.snapshot_osd(OsdState { kind, value, muted }, scale);
                 let (w, h, data) = px.expect("snapshot");
@@ -118,7 +118,7 @@ fn main() {
                     app.exit = true;
                     return TimeoutAction::Drop;
                 }
-                app.set_theme(ThemeName::ALL[i / per_theme]);
+                app.set_theme(*theme::theme(ThemeName::ALL[i / per_theme]));
                 let (kind, value, muted) = DEMO[i % per_theme];
                 app.show_osd(OsdState { kind, value, muted });
                 i += 1;
@@ -142,7 +142,7 @@ fn command(app: &mut App, line: &str) {
     let arg = it.next();
     match cmd {
         "theme" => match arg.and_then(ThemeName::parse) {
-            Some(t) => app.set_theme(t),
+            Some(t) => app.set_theme(*theme::theme(t)),
             None => eprintln!("theme ember|lunar|glass"),
         },
         "hide" => app.hide_osd(),

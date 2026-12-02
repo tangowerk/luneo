@@ -1,7 +1,8 @@
-//! luneod entry point. The daemon (IPC, actions, Hyprland events, config) arrives in M3b;
-//! until then `osd-demo` drives the OSD surface.
+//! luneod: the luneo daemon (all surfaces, IPC, actions, Hyprland/PipeWire/udev sources).
 
 fn main() {
-    eprintln!("luneod: the daemon arrives in M3b; try `osd-demo`");
-    std::process::exit(1);
+    if let Err(e) = luneod::daemon::run() {
+        eprintln!("luneod: {e}");
+        std::process::exit(1);
+    }
 }

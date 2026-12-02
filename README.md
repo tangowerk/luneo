@@ -1,0 +1,43 @@
+# luneo
+
+A desktop layer for Arch Linux + Hyprland: OSD, command palette, info panel, notifications,
+lock, window management and AI actions in one small Rust daemon. Goals: low memory (the whole
+layer well below 50 MB PSS), no wakeups while idle, one consistent style, every change undoable.
+
+**Status: experimental.** The renderer, the OSD and the daemon skeleton (IPC, actions with undo,
+config, Hyprland/PipeWire/brightness sources) exist; palette, info panel, notifications and lock
+are next. Not ready for daily use.
+
+## Layout
+- `crates/render`: Vulkan renderer (SDF shapes, glyph atlas for small text, GPU vector text),
+  presenting its own dmabufs with explicit sync. All `unsafe` Vulkan code lives here.
+- `crates/luneod`: the daemon (one calloop loop for Wayland, IPC, Hyprland, PipeWire, udev) and `osd-demo`.
+- `crates/luneo`: the command line interface.
+- `crates/proto`: IPC types (JSON lines over a Unix socket).
+- `spike/`, `mockups/`, `docs/`: measurement references, style mockups, analysis and results.
+
+## Build
+Needs Rust (2024 edition), `shaderc` (glslc), `clang` (pipewire-rs bindings), and the PipeWire,
+libudev and libdbus development files (part of the regular Arch packages).
+
+```sh
+cargo build --release --workspace
+target/release/luneod &          # or: contrib/systemd/luneod.service
+target/release/luneo volume +    # see `luneo --help`
+target/release/luneo undo
+```
+
+Runs on Hyprland ≥ 0.55 (Lua config) with a Vulkan driver.
+
+## CLI
+```
+luneo volume [+|-|+N|-N|N|mute|unmute|toggle]   luneo brightness [+|-|+N|-N|N]
+luneo theme ember|lunar|glass                   luneo set osd.timeout_ms 900
+luneo run <action> key=value … [--dry-run] [--yes]
+luneo undo | journal | actions | introspect | subscribe [prefix …]
+```
+
+Config: `~/.config/luneo/luneo.toml` (reloaded on save; settings and `luneo set` keep comments).
+
+## License
+GPL-3.0-only, see `LICENSE`.

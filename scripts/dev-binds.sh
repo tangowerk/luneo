@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Temporarily routes the media keys to luneo (runtime only, ~/.config/hypr is not touched).
+# Usage: scripts/dev-binds.sh on|off    (off = `hyprctl reload`, back to the config's binds)
+set -euo pipefail
+luneo=$(realpath "$(dirname "$0")/../target/release/luneo")
+case ${1:-} in
+on)
+  lua=""
+  bind() { # keys, args, opts
+    lua+="hl.unbind(\"$1\"); hl.bind(\"$1\", hl.dsp.exec_cmd(\"$luneo $2\"), $3); "
+  }
+  rep='{ locked = true, repeating = true }'
+  bind XF86AudioRaiseVolume "volume +" "$rep"
+  bind XF86AudioLowerVolume "volume -" "$rep"
+  bind XF86AudioMute "volume toggle" '{ locked = true }'
+  bind XF86AudioMicMute "mic toggle" '{ locked = true }'
+  bind XF86MonBrightnessUp "brightness +" "$rep"
+  bind XF86MonBrightnessDown "brightness -" "$rep"
+  bind "SUPER + ALT + Z" "undo" '{}'
+  hyprctl eval "$lua"
+  ;;
+off) hyprctl reload ;;
+*) echo "usage: $0 on|off" >&2; exit 2 ;;
+esac
