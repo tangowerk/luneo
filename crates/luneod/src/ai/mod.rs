@@ -9,9 +9,13 @@
 //! Sessions live until the palette closes (follow-up questions keep the context). The CLI
 //! (`luneo ask`) runs headless sessions; with `dry_run` nothing changes (calls are dry runs).
 
+pub mod claude;
 pub mod llm;
+pub mod mcp;
 pub mod secret;
 pub mod worker;
+
+use std::collections::VecDeque;
 
 use luneo_proto::{Call, Class};
 use serde_json::{Value as Json, json};
@@ -43,6 +47,8 @@ const CANNOT: &str = "cannot_do";
 #[derive(Default)]
 pub struct Ai {
     worker: Option<Worker>,
+    /// The running `claude -p` process (provider type claude-code).
+    claude: Option<claude::Run>,
     pub session: Option<Session>,
     next_gen: u64,
     next_id: u64,
@@ -52,6 +58,14 @@ pub struct Ai {
 pub struct Step {
     pub effect: String,
     pub ok: bool,
+    /// A change outside luneo's journal (Claude Code's shell and file tools): undo can't revert it.
+    pub irreversible: bool,
+}
+
+impl Step {
+    pub fn json(&self) -> Json {
+        json!({ "effect": self.effect, "ok": self.ok, "irreversible": self.irreversible })
+    }
 }
 
 /// One question and what came of it (display).
@@ -66,15 +80,34 @@ pub struct Turn {
     pub group: Option<u64>,
 }
 
-/// An irreversible call waiting for the user.
+/// Something waiting for the user's Enter (run/allow) or Esc (skip/deny).
 #[derive(Clone, Debug)]
 pub struct Pending {
     pub effect: String,
+    /// Second line of the confirm row.
+    pub detail: String,
+    kind: PendingKind,
+}
+
+#[derive(Clone, Debug)]
+enum PendingKind {
+    /// An irreversible tool call of an API provider's reply (and the calls after it).
+    Calls(Calls),
+    /// An irreversible action called through `luneo mcp`; the IPC reply waits.
+    Mcp { client: u64, req: u64, call: Call, group: Option<u64>, origin: Option<String> },
+    /// Claude Code asks whether it may use one of its own tools.
+    Perm { request_id: String, input: Json },
+}
+
+#[derive(Clone, Debug)]
+struct Calls {
     calls: Vec<ToolCall>,
     next: usize,
     results: Vec<ToolResult>,
     more: bool,
 }
+
+const IRREVERSIBLE_DETAIL: &str = "can't be undone · enter runs · esc skips";
 
 pub struct Session {
     pub id: u64,
@@ -85,10 +118,16 @@ pub struct Session {
     /// Generation of the running model call.
     pub busy: Option<u64>,
     pub pending: Option<Pending>,
+    /// Further confirmations after `pending` (parallel tool calls).
+    pub queue: VecDeque<Pending>,
     pub round: u8,
     pub dry_run: bool,
     /// From the CLI: irreversible calls are declined (nobody to confirm them).
     pub headless: bool,
+    /// Provider type claude-code: Claude Code's session id (follow-ups resume it).
+    pub claude: Option<String>,
+    /// Opened for an external MCP agent's confirmation (its name); ends with the last one.
+    pub agent: Option<String>,
 }
 
 impl Session {
@@ -263,10 +302,18 @@ pub fn snapshot(app: &App) -> String {
         let mons: Vec<String> = m
             .monitors
             .iter()
-            .map(|mo| format!("{} (workspace {}{})", mo.name, mo.active_workspace.id, if mo.focused { ", focused" } else { "" }))
+            .map(|mo| {
+                format!(
+                    "{} (workspace {}{})",
+                    mo.name,
+                    mo.active_workspace.id,
+                    if mo.focused { ", focused" } else { "" }
+                )
+            })
             .collect();
         s.push_str(&format!("Monitors: {}\n", mons.join(", ")));
-        let ws: Vec<String> = m.workspaces.iter().map(|w| format!("{} on {} ({} windows)", w.name, w.monitor, w.windows)).collect();
+        let ws: Vec<String> =
+            m.workspaces.iter().map(|w| format!("{} on {} ({} windows)", w.name, w.monitor, w.windows)).collect();
         s.push_str(&format!("Workspaces: {}\n", ws.join("; ")));
         match &m.active_window {
             Some(w) => s.push_str(&format!("Focused window: {} \"{}\" ({})\n", w.class, w.title, w.address)),
@@ -311,7 +358,12 @@ fn find_apps(app: &mut App, query: &str) -> String {
         .map(|a| {
             let acts: Vec<String> = a.actions.iter().map(|(id, n)| format!("{id} ({n})")).collect();
             let acts = if acts.is_empty() { String::new() } else { format!("; actions: {}", acts.join(", ")) };
-            format!("- {} — id {}{}{acts}", a.name, a.id, if a.generic.is_empty() { String::new() } else { format!(" — {}", a.generic) })
+            format!(
+                "- {} — id {}{}{acts}",
+                a.name,
+                a.id,
+                if a.generic.is_empty() { String::new() } else { format!(" — {}", a.generic) }
+            )
         })
         .collect();
     if hits.is_empty() {
@@ -347,14 +399,24 @@ pub fn ask(app: &mut App, text: &str, dry_run: bool, headless: bool, new: bool) 
     if text.is_empty() {
         return Err("nothing to ask".into());
     }
-    let (name, p) = app.core.config.ai.active().map(|(n, p)| (n.to_string(), p.clone())).ok_or("no AI provider configured")?;
-    Api::parse(&p.kind).ok_or("unknown provider type")?;
+    let (name, p) =
+        app.core.config.ai.active().map(|(n, p)| (n.to_string(), p.clone())).ok_or("no AI provider configured")?;
+    let is_claude = p.kind == claude::KIND;
+    if !is_claude {
+        Api::parse(&p.kind).ok_or("unknown provider type")?;
+    }
     if is_busy(app) {
         cancel(app);
     }
     decline_pending(app, "the user asked something else instead");
     let keep = !new
-        && app.core.ai.session.as_ref().is_some_and(|s| s.provider == name && s.model == p.model && s.headless == headless && s.dry_run == dry_run);
+        && app.core.ai.session.as_ref().is_some_and(|s| {
+            s.provider == name
+                && s.model == p.model
+                && s.headless == headless
+                && s.dry_run == dry_run
+                && s.agent.is_none()
+        });
     if !keep {
         app.core.ai.next_id += 1;
         app.core.ai.session = Some(Session {
@@ -365,18 +427,29 @@ pub fn ask(app: &mut App, text: &str, dry_run: bool, headless: bool, new: bool) 
             turns: Vec::new(),
             busy: None,
             pending: None,
+            queue: VecDeque::new(),
             round: 0,
             dry_run,
             headless,
+            claude: None,
+            agent: None,
         });
     }
     let snap = snapshot(app);
     let s = app.core.ai.session.as_mut().expect("just set");
-    s.messages.push(Msg::User(format!("Desktop state:\n{snap}\nRequest: {text}")));
+    let msg = format!("Desktop state:\n{snap}\nRequest: {text}");
     s.turns.push(Turn { ask: text.to_string(), ..Turn::default() });
     s.round = 0;
     let id = s.id;
-    round(app);
+    if is_claude {
+        if let Err(e) = claude::start(app, &msg) {
+            finish(app, Some(e));
+        }
+        changed(app);
+    } else {
+        app.core.ai.session.as_mut().expect("just set").messages.push(Msg::User(msg));
+        round(app);
+    }
     Ok(id)
 }
 
@@ -476,16 +549,8 @@ fn on_event(app: &mut App, e: Event) {
                     if calls.is_empty() {
                         finish(app, None);
                     } else {
-                        let group = app.core.ai.session.as_ref().and_then(|s| s.turns.last()).and_then(|t| t.group);
-                        let group = group.unwrap_or_else(|| {
-                            let g = app.core.journal.begin_group();
-                            app.core.journal.end_group();
-                            g
-                        });
-                        if let Some(t) = app.core.ai.session.as_mut().and_then(Session::turn) {
-                            t.group = Some(group);
-                        }
-                        run_calls(app, Pending { effect: String::new(), calls, next: 0, results: Vec::new(), more: false });
+                        turn_group(app);
+                        run_calls(app, Calls { calls, next: 0, results: Vec::new(), more: false });
                     }
                 }
             }
@@ -524,15 +589,60 @@ fn text_call(text: &str, tools: &[Tool]) -> Option<ToolCall> {
     Some(ToolCall { id: "text_call".into(), name: tool.name.clone(), args: Ok(args) })
 }
 
-fn push_step(app: &mut App, effect: String, ok: bool) {
-    if let Some(t) = app.core.ai.session.as_mut().and_then(Session::turn) {
-        t.steps.push(Step { effect: effect.clone(), ok });
+/// The journal group of the current turn (created on first use).
+fn turn_group(app: &mut App) -> u64 {
+    if let Some(g) = app.core.ai.session.as_ref().and_then(|s| s.turns.last()).and_then(|t| t.group) {
+        return g;
     }
-    ipc::broadcast(app, "ai.step", json!({ "effect": effect, "ok": ok }));
+    let g = app.core.journal.begin_group();
+    app.core.journal.end_group();
+    if let Some(t) = app.core.ai.session.as_mut().and_then(Session::turn) {
+        t.group = Some(g);
+    }
+    g
+}
+
+/// Adds a step to the current turn; returns its index.
+fn push_step_ext(app: &mut App, effect: String, ok: bool, irreversible: bool) -> usize {
+    let step = Step { effect, ok, irreversible };
+    let data = step.json();
+    let mut i = 0;
+    if let Some(t) = app.core.ai.session.as_mut().and_then(Session::turn) {
+        t.steps.push(step);
+        i = t.steps.len() - 1;
+    }
+    ipc::broadcast(app, "ai.step", data);
+    i
+}
+
+fn push_step(app: &mut App, effect: String, ok: bool) {
+    push_step_ext(app, effect, ok, false);
+}
+
+/// Queues a confirmation; it becomes `pending` when nothing else waits.
+fn wait_for_user(app: &mut App, p: Pending) {
+    let Some(s) = app.core.ai.session.as_mut() else { return };
+    if s.pending.is_none() {
+        s.pending = Some(p);
+    } else {
+        s.queue.push_back(p);
+    }
+    changed(app);
+}
+
+/// The next queued confirmation, or the end of an external agent's confirm session.
+fn next_pending(app: &mut App) {
+    let Some(s) = app.core.ai.session.as_mut() else { return };
+    s.pending = s.queue.pop_front();
+    if s.pending.is_none() && s.agent.is_some() {
+        finish(app, None);
+        mcp::agent_done(app);
+    }
+    changed(app);
 }
 
 /// Runs the tool calls from `p.next` on; pauses at an irreversible one.
-fn run_calls(app: &mut App, mut p: Pending) {
+fn run_calls(app: &mut App, mut p: Calls) {
     let Some(s) = app.core.ai.session.as_ref() else { return };
     let (dry, headless) = (s.dry_run, s.headless);
     let group = s.turns.last().and_then(|t| t.group);
@@ -559,7 +669,11 @@ fn run_calls(app: &mut App, mut p: Pending) {
             Ok(args) => {
                 let Some(name) = AI_ACTIONS.iter().find(|a| tool_name(a) == c.name) else {
                     p.more = true;
-                    p.results.push(ToolResult { id: c.id.clone(), content: format!("unknown tool {}", c.name), error: true });
+                    p.results.push(ToolResult {
+                        id: c.id.clone(),
+                        content: format!("unknown tool {}", c.name),
+                        error: true,
+                    });
                     p.next += 1;
                     continue;
                 };
@@ -571,17 +685,21 @@ fn run_calls(app: &mut App, mut p: Pending) {
                 let irreversible = actions::find(name).is_some_and(|d| d.class == Class::Irreversible);
                 if irreversible && !dry {
                     if headless {
-                        p.results.push(ToolResult { id: c.id.clone(), content: "not done: irreversible actions need a confirmation in the palette".into(), error: true });
+                        p.results.push(ToolResult {
+                            id: c.id.clone(),
+                            content: "not done: irreversible actions need a confirmation in the palette".into(),
+                            error: true,
+                        });
                         push_step(app, format!("skipped {name}: needs confirmation"), false);
                         p.next += 1;
                         continue;
                     }
-                    let effect = actions::run(app, call, true, false, false).map(|r| r.effect).unwrap_or_else(|e| e.message);
-                    p.effect = effect;
-                    if let Some(s) = app.core.ai.session.as_mut() {
-                        s.pending = Some(p);
-                    }
-                    changed(app);
+                    let effect =
+                        actions::run(app, call, true, false, false).map(|r| r.effect).unwrap_or_else(|e| e.message);
+                    wait_for_user(
+                        app,
+                        Pending { effect, detail: IRREVERSIBLE_DETAIL.into(), kind: PendingKind::Calls(p) },
+                    );
                     return;
                 }
                 exec(app, call, dry, false, group)
@@ -616,7 +734,7 @@ fn exec(app: &mut App, call: Call, dry: bool, confirm: bool, group: Option<u64>)
     }
 }
 
-fn after_calls(app: &mut App, p: Pending) {
+fn after_calls(app: &mut App, p: Calls) {
     let auto = app.core.config.ai.mode == "auto";
     let max = app.core.config.ai.max_rounds;
     let Some(s) = app.core.ai.session.as_mut() else { return };
@@ -638,39 +756,78 @@ fn finish(app: &mut App, error: Option<String>) {
         t.error = error;
     }
     t.done = true;
-    let done = json!({ "session": id, "ask": t.ask, "answer": t.answer, "steps": t.steps.iter().map(|x| json!({ "effect": x.effect, "ok": x.ok })).collect::<Vec<_>>(), "error": t.error });
+    let done = json!({ "session": id, "ask": t.ask, "answer": t.answer, "steps": t.steps.iter().map(Step::json).collect::<Vec<_>>(), "error": t.error });
     ipc::broadcast(app, "ai.done", done);
     changed(app);
 }
 
-/// Enter on a pending irreversible call.
+/// Enter on the pending confirmation: run / allow it.
 pub fn confirm(app: &mut App) {
-    let Some(mut p) = app.core.ai.session.as_mut().and_then(|s| s.pending.take()) else { return };
-    let group = app.core.ai.session.as_ref().and_then(|s| s.turns.last()).and_then(|t| t.group);
-    let c = p.calls[p.next].clone();
-    let name = AI_ACTIONS.iter().find(|a| tool_name(a) == c.name).copied().unwrap_or_default();
-    let call = Call { name: name.into(), params: c.args.clone().unwrap_or(json!({})) };
-    let (content, error) = exec(app, call, false, true, group);
-    p.more |= error;
-    p.results.push(ToolResult { id: c.id, content, error });
-    p.next += 1;
-    run_calls(app, p);
+    let Some(p) = app.core.ai.session.as_mut().and_then(|s| s.pending.take()) else { return };
+    match p.kind {
+        PendingKind::Calls(mut c) => {
+            let group = app.core.ai.session.as_ref().and_then(|s| s.turns.last()).and_then(|t| t.group);
+            let tc = c.calls[c.next].clone();
+            let name = AI_ACTIONS.iter().find(|a| tool_name(a) == tc.name).copied().unwrap_or_default();
+            let call = Call { name: name.into(), params: tc.args.clone().unwrap_or(json!({})) };
+            let (content, error) = exec(app, call, false, true, group);
+            c.more |= error;
+            c.results.push(ToolResult { id: tc.id, content, error });
+            c.next += 1;
+            next_pending(app);
+            run_calls(app, c);
+        }
+        PendingKind::Mcp { client, req, call, group, origin } => {
+            app.core.journal.set_origin(origin);
+            let (text, is_error) = exec(app, call, false, true, group);
+            app.core.journal.set_origin(None);
+            ipc::reply(app, client, req, Ok(json!({ "text": text, "is_error": is_error })));
+            next_pending(app);
+        }
+        PendingKind::Perm { request_id, input } => {
+            // The step line came with Claude's tool use; a failed result marks it.
+            claude::permit(app, &request_id, Ok(input));
+            next_pending(app);
+        }
+    }
 }
 
-/// Esc on a pending irreversible call: it and the rest are not done.
+/// Esc on the pending confirmation: skip / deny it (an API reply's later calls are skipped too).
+pub fn decline_one(app: &mut App, why: &str) {
+    let Some(p) = app.core.ai.session.as_mut().and_then(|s| s.pending.take()) else { return };
+    let effect = p.effect.clone();
+    match p.kind {
+        PendingKind::Calls(mut c) => {
+            for tc in &c.calls[c.next..] {
+                c.results.push(ToolResult { id: tc.id.clone(), content: format!("not done: {why}"), error: true });
+            }
+            push_step(app, format!("not done: {effect}"), false);
+            if let Some(s) = app.core.ai.session.as_mut() {
+                s.messages.push(Msg::Results(c.results));
+            }
+            next_pending(app);
+            finish(app, None);
+        }
+        PendingKind::Mcp { client, req, .. } => {
+            push_step(app, format!("not done: {effect}"), false);
+            ipc::reply(app, client, req, Ok(json!({ "text": format!("not done: {why}"), "is_error": true })));
+            next_pending(app);
+        }
+        PendingKind::Perm { request_id, .. } => {
+            claude::permit(app, &request_id, Err(format!("not allowed: {why}")));
+            next_pending(app);
+        }
+    }
+}
+
+/// Declines every waiting confirmation.
 pub fn decline_pending(app: &mut App, why: &str) {
-    let Some(mut p) = app.core.ai.session.as_mut().and_then(|s| s.pending.take()) else { return };
-    for c in &p.calls[p.next..] {
-        p.results.push(ToolResult { id: c.id.clone(), content: format!("not done: {why}"), error: true });
+    while app.core.ai.session.as_ref().is_some_and(|s| s.pending.is_some()) {
+        decline_one(app, why);
     }
-    push_step(app, format!("not done: {}", p.effect), false);
-    if let Some(s) = app.core.ai.session.as_mut() {
-        s.messages.push(Msg::Results(p.results));
-    }
-    finish(app, None);
 }
 
-/// Cancels a running model call (its reply is dropped).
+/// Cancels a running model call or Claude Code process (its reply is dropped).
 pub fn cancel(app: &mut App) {
     let Some(s) = app.core.ai.session.as_mut() else { return };
     if s.busy.take().is_none() {
@@ -679,6 +836,8 @@ pub fn cancel(app: &mut App) {
     if let Some(w) = &app.core.ai.worker {
         w.current.store(0, std::sync::atomic::Ordering::Relaxed);
     }
+    claude::kill(app);
+    decline_pending(app, "the request was cancelled");
     finish(app, Some("cancelled".into()));
 }
 
@@ -716,7 +875,10 @@ pub fn state(app: &App) -> Json {
             "model": s.model,
             "busy": s.busy.is_some(),
             "pending": s.pending.as_ref().map(|p| &p.effect),
-            "turns": s.turns.iter().map(|t| json!({ "ask": t.ask, "answer": t.answer, "steps": t.steps.iter().map(|x| json!({ "effect": x.effect, "ok": x.ok })).collect::<Vec<_>>(), "error": t.error, "done": t.done })).collect::<Vec<_>>(),
+            "queued": s.queue.len(),
+            "agent": s.agent,
+            "claude_session": s.claude,
+            "turns": s.turns.iter().map(|t| json!({ "ask": t.ask, "answer": t.answer, "steps": t.steps.iter().map(Step::json).collect::<Vec<_>>(), "error": t.error, "done": t.done })).collect::<Vec<_>>(),
             "dry_run": s.dry_run,
         }),
     }

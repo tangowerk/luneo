@@ -28,6 +28,8 @@ usage: luneo [--json] <command>
 
   ask [--dry-run] [--new] <text …>         ask the AI (headless; --dry-run: calls are
                                             dry runs; --new: new conversation)
+  mcp                                       MCP server on stdin/stdout (for agents, e.g.
+                                            claude mcp add -s user luneo -- luneo mcp)
 
   run <action> [key=value …] [--dry-run] [--yes]
   undo [--dry-run]       revert the newest journal entry
@@ -38,6 +40,8 @@ usage: luneo [--json] <command>
   reload                 re-read luneo.toml now
   ping
   raw <method> [json]    send any request";
+
+mod mcp;
 
 struct Conn {
     stream: UnixStream,
@@ -91,6 +95,9 @@ fn main() -> ExitCode {
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
+    }
+    if args[0] == "mcp" {
+        return mcp::serve();
     }
     if args[0] == "ask" {
         return ask(&args[1..].join(" "), dry_run, new, raw_json);
@@ -241,7 +248,12 @@ fn ask(text: &str, dry_run: bool, new: bool, raw_json: bool) -> ExitCode {
             match ev["event"].as_str() {
                 Some("ai.step") if !raw_json => {
                     let d = &ev["data"];
-                    println!("{} {}", if d["ok"] == true { "•" } else { "×" }, d["effect"].as_str().unwrap_or(""));
+                    let note = if d["irreversible"] == true { " (not undoable)" } else { "" };
+                    println!(
+                        "{} {}{note}",
+                        if d["ok"] == true { "•" } else { "×" },
+                        d["effect"].as_str().unwrap_or("")
+                    );
                 }
                 Some("ai.done") if ev["data"]["session"].as_u64() == session => return Ok(ev["data"].clone()),
                 _ => {}

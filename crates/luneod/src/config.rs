@@ -130,10 +130,12 @@ impl Default for AiCfg {
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderCfg {
-    /// openai (chat completions: OpenAI, Ollama, llama.cpp, OpenRouter …) or anthropic.
+    /// openai (chat completions: OpenAI, Ollama, llama.cpp, OpenRouter …), anthropic, or
+    /// claude-code (runs the local Claude Code CLI signed in with the user's subscription).
     #[serde(rename = "type")]
     pub kind: String,
-    /// Base URL, e.g. `http://host:8000/v1` or `https://api.anthropic.com`.
+    /// Base URL, e.g. `http://host:8000/v1` or `https://api.anthropic.com` (not for claude-code).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub url: String,
     pub model: String,
     /// Look up an API key in the Secret Service (`service=luneo provider=<name>`).
@@ -145,6 +147,9 @@ pub struct ProviderCfg {
     /// OpenAI type: sampling temperature (unset: the server's default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f32>,
+    /// claude-code: the CLI to run (default `claude` from PATH or ~/.local/bin).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
 }
 
 fn yes() -> bool {
@@ -196,10 +201,10 @@ impl Config {
             return Err(format!("ai.provider: no [ai.providers.{}]", ai.provider));
         }
         for (name, p) in &ai.providers {
-            if p.kind != "openai" && p.kind != "anthropic" {
-                return Err(format!("ai.providers.{name}.type: expected openai or anthropic"));
+            if !["openai", "anthropic", "claude-code"].contains(&p.kind.as_str()) {
+                return Err(format!("ai.providers.{name}.type: expected openai, anthropic or claude-code"));
             }
-            if !p.url.starts_with("http://") && !p.url.starts_with("https://") {
+            if p.kind != "claude-code" && !p.url.starts_with("http://") && !p.url.starts_with("https://") {
                 return Err(format!("ai.providers.{name}.url: expected an http(s) URL"));
             }
             if p.model.is_empty() {

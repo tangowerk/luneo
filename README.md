@@ -9,7 +9,8 @@ config, Hyprland/PipeWire/brightness sources) and the info panel (top strip + co
 marker, hot corners; battery/network/VPN via UPower and NetworkManager, high load via kernel PSI)
 the command palette (apps, windows, actions, settings, calculator, shell, web search) and AI
 input (`<` in the palette: natural language → actions, one undo per request; OpenAI-compatible
-and Anthropic endpoints) exist; notifications and lock are next. Not ready for daily use.
+and Anthropic endpoints or the local Claude Code CLI) and an MCP server for agents exist;
+notifications and lock are next. Not ready for daily use.
 
 ## Layout
 - `crates/render`: Vulkan renderer (SDF shapes, glyph atlas for small text, GPU vector text),
@@ -41,6 +42,7 @@ luneo palette [toggle|show|hide]                luneo ask [--dry-run] [--new] "m
 luneo items [clear]                             luneo item rm <id> | item rm source=<s>
 luneo run <action> key=value … [--dry-run] [--yes]
 luneo undo | journal | actions | introspect | subscribe [prefix …]
+luneo mcp                                       MCP server on stdio (for agents)
 ```
 
 Config: `~/.config/luneo/luneo.toml` (reloaded on save; settings and `luneo set` keep comments).
@@ -57,6 +59,22 @@ url = "http://localhost:8080/v1"
 model = "qwen3"
 key = false                           # true: look up service=luneo provider=local
 temperature = 0
+
+# Claude Code CLI signed in with your own Claude subscription: luneo runs `claude -p` with its
+# own prompt and only the luneo MCP server; reading tools run freely, shell and file changes
+# are asked in the palette.
+[ai.providers.claude]
+type = "claude-code"
+model = "opus"
+effort = "low"
+# command = "/path/to/claude"         # default: claude from PATH or ~/.local/bin
+```
+
+MCP server for agents (all actions except `ai.*`, plus `desktop_state` and `find_apps`;
+reversible changes go to the undo journal, irreversible ones open the palette for your
+confirmation, declined after 60 s):
+```
+claude mcp add -s user luneo -- luneo mcp
 ```
 
 Panel and palette binds (Hyprland Lua; luneo will generate these later):

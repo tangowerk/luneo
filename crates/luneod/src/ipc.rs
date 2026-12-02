@@ -130,16 +130,18 @@ fn on_readable(app: &mut App, id: u64, s: &UnixStream, buf: &mut Vec<u8>) -> Pos
         if line.trim().is_empty() {
             continue;
         }
-        let resp = handle_line(app, id, &line);
-        send(app, id, &resp);
+        if let Some(resp) = handle_line(app, id, &line) {
+            send(app, id, &resp);
+        }
     }
     if eof {
         // A last request without newline still gets its answer.
         if !buf.is_empty() {
             let line = String::from_utf8_lossy(buf).into_owned();
             buf.clear();
-            let resp = handle_line(app, id, &line);
-            send(app, id, &resp);
+            if let Some(resp) = handle_line(app, id, &line) {
+                send(app, id, &resp);
+            }
             flush(app, id);
         }
         drop_client(app, id, false);
@@ -151,6 +153,7 @@ fn on_readable(app: &mut App, id: u64, s: &UnixStream, buf: &mut Vec<u8>) -> Pos
 /// Forgets a client; `remove_reader`: also unregister its read source (not from inside it).
 fn drop_client(app: &mut App, id: u64, remove_reader: bool) {
     let Some(c) = app.core.ipc.as_mut().and_then(|i| i.clients.remove(&id)) else { return };
+    crate::ai::mcp::client_gone(app, id);
     if let Some(t) = c.writer {
         app.handle().remove(t);
     }
@@ -269,16 +272,33 @@ fn p<T: for<'de> Deserialize<'de> + Default>(v: Json) -> Result<T, Error> {
     serde_json::from_value(v).map_err(|e| Error::new(code::INVALID_PARAMS, e.to_string()))
 }
 
-fn handle_line(app: &mut App, client: u64, line: &str) -> Response {
+/// None: the reply comes later through [`reply`].
+fn handle_line(app: &mut App, client: u64, line: &str) -> Option<Response> {
     let req: Request = match serde_json::from_str(line) {
         Ok(r) => r,
-        Err(e) => return Response::err(0, Error::new(code::PARSE, e.to_string())),
+        Err(e) => return Some(Response::err(0, Error::new(code::PARSE, e.to_string()))),
     };
     let id = req.id;
-    match handle(app, client, req) {
+    if req.method == method::MCP_CALL {
+        let r = crate::ai::mcp::call(app, client, id, req.params)?;
+        return Some(match r {
+            Ok(v) => Response::ok(id, v),
+            Err(e) => Response::err(id, e),
+        });
+    }
+    Some(match handle(app, client, req) {
         Ok(v) => Response::ok(id, v),
         Err(e) => Response::err(id, e),
-    }
+    })
+}
+
+/// Late reply to a request that [`handle_line`] deferred (client may be gone by now).
+pub fn reply(app: &mut App, client: u64, id: u64, r: Result<Json, Error>) {
+    let resp = match r {
+        Ok(v) => Response::ok(id, v),
+        Err(e) => Response::err(id, e),
+    };
+    send(app, client, &resp);
 }
 
 fn handle(app: &mut App, client: u64, req: Request) -> Result<Json, Error> {
@@ -306,6 +326,7 @@ fn handle(app: &mut App, client: u64, req: Request) -> Result<Json, Error> {
             }
             Ok(json!({ "subscribed": s.events }))
         }
+        method::MCP_TOOLS => Ok(json!(crate::ai::mcp::tools())),
         method::PING => Ok(json!({ "version": env!("CARGO_PKG_VERSION") })),
         method::RELOAD => match daemon::reload_config(app) {
             Ok(changed) => Ok(json!({ "changed": changed })),

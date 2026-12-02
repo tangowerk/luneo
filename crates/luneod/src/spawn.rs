@@ -64,7 +64,7 @@ pub fn spawn(app: &mut App, argv: &[String], on_exit: Option<OnExit>) -> Result<
     Ok(pid)
 }
 
-fn watch(app: &mut App, mut child: Child, on_exit: Option<OnExit>) {
+pub fn watch(app: &mut App, mut child: Child, on_exit: Option<OnExit>) {
     let Some(fd) = pidfd(child.id()) else {
         // No pidfd (old kernel): a thread waits instead, without the callback.
         std::thread::spawn(move || {
