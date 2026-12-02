@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["common", "own", "slint", "gpu-floor"]
+members = ["common", "own", "slint", "gpu-floor", "vk"]
 
 [workspace.package]
 edition = "2024"
