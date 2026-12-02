@@ -13,7 +13,7 @@ repository = "https://github.com/tangowerk/luneo"
 ash = { version = "0.38", default-features = false, features = ["loaded", "std"] }
 cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash", "fontconfig"] }
 swash = "0.2"
-smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop"] }
+smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop", "xkbcommon"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 calloop = { version = "0.14", features = ["signals"] }

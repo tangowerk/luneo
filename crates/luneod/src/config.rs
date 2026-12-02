@@ -18,6 +18,7 @@ use crate::theme::{self, Theme, ThemeName};
 pub struct Config {
     pub theme: ThemeCfg,
     pub osd: OsdCfg,
+    pub panel: PanelCfg,
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
@@ -54,6 +55,42 @@ impl Default for OsdCfg {
     }
 }
 
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct PanelCfg {
+    /// Battery percent at or below which a "Battery low" item appears (0 = off).
+    pub battery_low: u8,
+    /// Battery percent at or below which the item turns urgent.
+    pub battery_critical: u8,
+    /// CPU pressure (share of 10 s with tasks waiting for CPU) for "High CPU load" (0 = off).
+    pub psi_cpu_pct: u8,
+    /// Memory pressure (share of 10 s with tasks stalled on memory) for "Memory pressure" (0 = off).
+    pub psi_memory_pct: u8,
+    /// VPN interfaces / connection names watched for "VPN disconnected" (empty = all).
+    pub vpn_devices: Vec<String>,
+    /// How long a toast stays (urgent ones stay until clicked).
+    pub toast_ms: u32,
+    /// Toasts shown at once.
+    pub toast_max: u8,
+    /// Hot corners top-left and top-right open the panel.
+    pub hot_corners: bool,
+}
+
+impl Default for PanelCfg {
+    fn default() -> Self {
+        PanelCfg {
+            battery_low: 15,
+            battery_critical: 5,
+            psi_cpu_pct: 50,
+            psi_memory_pct: 10,
+            vpn_devices: Vec::new(),
+            toast_ms: 4000,
+            toast_max: 3,
+            hot_corners: true,
+        }
+    }
+}
+
 impl Config {
     /// Parses and validates (theme name, overrides, ranges).
     pub fn parse(text: &str) -> Result<Config, String> {
@@ -64,6 +101,16 @@ impl Config {
         }
         if !(1..=50).contains(&cfg.osd.volume_step) || !(1..=50).contains(&cfg.osd.brightness_step) {
             return Err("osd.volume_step / osd.brightness_step: expected 1..50".into());
+        }
+        let p = &cfg.panel;
+        if p.battery_low > 100 || (p.battery_low > 0 && p.battery_critical > p.battery_low) {
+            return Err("panel.battery_low: expected 0..100, panel.battery_critical ≤ battery_low".into());
+        }
+        if p.psi_cpu_pct > 100 || p.psi_memory_pct > 100 {
+            return Err("panel.psi_cpu_pct / panel.psi_memory_pct: expected 0..100".into());
+        }
+        if !(500..=60_000).contains(&p.toast_ms) || !(1..=5).contains(&p.toast_max) {
+            return Err("panel.toast_ms: expected 500..60000, panel.toast_max: 1..5".into());
         }
         Ok(cfg)
     }

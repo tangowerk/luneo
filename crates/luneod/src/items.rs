@@ -1,0 +1,249 @@
+//! Items of the info panel's column: `needs` (deviations that last until their source clears
+//! them: agent waiting, battery low …) and `notice` (dismissable; notifications later).
+//! Kept in memory only. Every change bumps `rev`, so surfaces know when to repaint.
+
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    /// Stays until its source removes it.
+    Needs,
+    /// Can be dismissed; read once the panel was open.
+    #[default]
+    Notice,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Urgency {
+    #[default]
+    Normal,
+    /// Toast stays until clicked; marker shows the warn dot.
+    Urgent,
+}
+
+/// Where Enter / a click on the item leads.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Target {
+    /// Focus a window by Hyprland address (0x…).
+    Window(String),
+    /// Focus a workspace by id.
+    Workspace(i64),
+    /// Run a shell command.
+    Command(String),
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct Item {
+    pub id: String,
+    pub kind: Kind,
+    pub source: String,
+    pub title: String,
+    pub body: String,
+    pub urgency: Urgency,
+    pub target: Option<Target>,
+    /// Label of the jump button (default "Jump").
+    pub action: Option<String>,
+    /// Can the user dismiss it (notices always; needs only if the source allows).
+    pub dismissable: bool,
+    /// Unix seconds of creation (for "now / 5 min").
+    pub created: u64,
+    pub read: bool,
+    #[serde(skip)]
+    pub added: Option<Instant>,
+}
+
+#[derive(Default)]
+pub struct Items {
+    list: Vec<Item>,
+    next: u64,
+    /// Bumped on every change.
+    pub rev: u64,
+}
+
+pub fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// What an `add` did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Added {
+    New,
+    /// Same id existed; content replaced (no new toast unless it got more urgent).
+    Replaced { escalated: bool },
+}
+
+impl Items {
+    /// Needs first (urgent first), then notices newest first.
+    pub fn sorted(&self) -> Vec<&Item> {
+        let mut v: Vec<&Item> = self.list.iter().collect();
+        v.sort_by_key(|i| {
+            (i.kind != Kind::Needs, i.kind == Kind::Needs && i.urgency != Urgency::Urgent, std::cmp::Reverse(i.created), std::cmp::Reverse(i.id.clone()))
+        });
+        v
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Item> {
+        self.list.iter().find(|i| i.id == id)
+    }
+
+    pub fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    /// Adds or replaces (same id). Returns the id and what happened.
+    pub fn add(&mut self, mut item: Item) -> (String, Added) {
+        if item.id.is_empty() {
+            self.next += 1;
+            item.id = format!("{}-{}", item.source, self.next);
+        }
+        item.created = unix_now();
+        item.added = Some(Instant::now());
+        self.rev += 1;
+        let id = item.id.clone();
+        if let Some(old) = self.list.iter_mut().find(|i| i.id == item.id) {
+            let escalated = item.urgency == Urgency::Urgent && old.urgency != Urgency::Urgent;
+            item.read = old.read && !escalated;
+            if !escalated {
+                item.created = old.created;
+            }
+            *old = item;
+            return (id, Added::Replaced { escalated });
+        }
+        self.list.push(item);
+        (id, Added::New)
+    }
+
+    pub fn remove(&mut self, id: &str) -> Option<Item> {
+        let i = self.list.iter().position(|i| i.id == id)?;
+        self.rev += 1;
+        Some(self.list.remove(i))
+    }
+
+    /// Removes all items of `source`; returns how many.
+    pub fn remove_source(&mut self, source: &str) -> usize {
+        let n = self.list.len();
+        self.list.retain(|i| i.source != source);
+        let removed = n - self.list.len();
+        if removed > 0 {
+            self.rev += 1;
+        }
+        removed
+    }
+
+    /// Dismisses all dismissable items ("Clear all").
+    pub fn clear(&mut self) -> usize {
+        let n = self.list.len();
+        self.list.retain(|i| !i.dismissable);
+        let removed = n - self.list.len();
+        if removed > 0 {
+            self.rev += 1;
+        }
+        removed
+    }
+
+    pub fn mark_read(&mut self) {
+        let mut changed = false;
+        for i in &mut self.list {
+            changed |= !i.read;
+            i.read = true;
+        }
+        if changed {
+            self.rev += 1;
+        }
+    }
+
+    /// Marker content: (anything pending, urgent present, count).
+    pub fn pending(&self) -> (bool, bool, usize) {
+        let pend: Vec<&Item> = self.list.iter().filter(|i| i.kind == Kind::Needs || !i.read).collect();
+        let urgent = pend.iter().any(|i| i.urgency == Urgency::Urgent);
+        (!pend.is_empty(), urgent, pend.len())
+    }
+
+    pub fn all(&self) -> &[Item] {
+        &self.list
+    }
+}
+
+/// Item with defaults, for built-in sources.
+pub fn needs(id: &str, source: &str, title: impl Into<String>, body: impl Into<String>, urgency: Urgency) -> Item {
+    Item {
+        id: id.into(),
+        kind: Kind::Needs,
+        source: source.into(),
+        title: title.into(),
+        body: body.into(),
+        urgency,
+        target: None,
+        action: None,
+        dismissable: false,
+        created: 0,
+        read: false,
+        added: None,
+    }
+}
+
+/// "now", "5 min", "2 h", "3 d" since `created`.
+pub fn age(created: u64) -> String {
+    let s = unix_now().saturating_sub(created);
+    match s {
+        0..60 => "now".into(),
+        60..3600 => format!("{} min", s / 60),
+        3600..86400 => format!("{} h", s / 3600),
+        _ => format!("{} d", s / 86400),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn notice(id: &str) -> Item {
+        Item { kind: Kind::Notice, dismissable: true, ..needs(id, "test", "t", "", Urgency::Normal) }
+    }
+
+    #[test]
+    fn needs_sort_before_notices_and_urgent_first() {
+        let mut it = Items::default();
+        it.add(notice("a"));
+        it.add(needs("b", "s", "b", "", Urgency::Normal));
+        it.add(needs("c", "s", "c", "", Urgency::Urgent));
+        let ids: Vec<&str> = it.sorted().iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["c", "b", "a"]);
+    }
+
+    #[test]
+    fn replace_keeps_read_unless_escalated() {
+        let mut it = Items::default();
+        it.add(notice("a"));
+        it.mark_read();
+        assert_eq!(it.add(notice("a")).1, Added::Replaced { escalated: false });
+        assert!(it.get("a").unwrap().read);
+        let mut u = notice("a");
+        u.urgency = Urgency::Urgent;
+        assert_eq!(it.add(u).1, Added::Replaced { escalated: true });
+        assert!(!it.get("a").unwrap().read);
+    }
+
+    #[test]
+    fn pending_counts_needs_and_unread() {
+        let mut it = Items::default();
+        it.add(notice("a"));
+        it.add(needs("b", "s", "b", "", Urgency::Urgent));
+        assert_eq!(it.pending(), (true, true, 2));
+        it.mark_read();
+        assert_eq!(it.pending(), (true, true, 1));
+        assert_eq!(it.clear(), 1);
+        it.remove_source("s");
+        assert_eq!(it.pending(), (false, false, 0));
+    }
+}

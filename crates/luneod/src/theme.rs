@@ -84,6 +84,14 @@ pub struct Theme {
     pub motion: Motion,
     /// Form tokens.
     pub osd_segmented: bool,
+    /// Gap of strip and column to the screen edge (0: flush strip with a bottom hairline).
+    pub strip_inset: f32,
+    /// Current workspace as a 2 px underline (else a filled pill).
+    pub ws_underline: bool,
+    /// Meters and clock in the accent colour (else text colour).
+    pub accent_figures: bool,
+    /// Selected row as a 2 px accent edge (else a `surface_hi` fill).
+    pub selection_edge: bool,
 }
 
 const fn hex(v: u32) -> Rgba {
@@ -125,6 +133,10 @@ pub const EMBER: Theme = Theme {
     gap: 8.0,
     motion: Motion { ms: 120, steps: Some(4), enter_y: 0.0 },
     osd_segmented: true,
+    strip_inset: 0.0,
+    ws_underline: true,
+    accent_figures: true,
+    selection_edge: true,
 };
 
 pub const LUNAR: Theme = Theme {
@@ -158,6 +170,10 @@ pub const LUNAR: Theme = Theme {
     gap: 10.0,
     motion: Motion { ms: 160, steps: None, enter_y: 6.0 },
     osd_segmented: false,
+    strip_inset: 8.0,
+    ws_underline: false,
+    accent_figures: false,
+    selection_edge: false,
 };
 
 pub const GLASS: Theme = Theme {
@@ -191,6 +207,10 @@ pub const GLASS: Theme = Theme {
     gap: 10.0,
     motion: Motion { ms: 200, steps: None, enter_y: 10.0 },
     osd_segmented: false,
+    strip_inset: 8.0,
+    ws_underline: false,
+    accent_figures: false,
+    selection_edge: false,
 };
 
 pub fn theme(name: ThemeName) -> &'static Theme {
@@ -226,7 +246,7 @@ fn parse_color(s: &str) -> Option<Rgba> {
 pub const OVERRIDE_KEYS: &[&str] = &[
     "surface", "surface_2", "surface_hi", "line", "line_strong", "text", "muted", "faint", "accent", "on_accent",
     "active", "warn", "ok", "fs_body", "fs_small", "fs_large", "fs_label", "radius", "radius_pill", "border", "pad",
-    "gap", "motion_ms", "osd_segmented",
+    "gap", "motion_ms", "osd_segmented", "strip_inset", "ws_underline", "accent_figures", "selection_edge",
 ];
 
 /// Applies one override from the config to `t`.
@@ -241,6 +261,7 @@ pub fn apply_override(t: &mut Theme, key: &str, value: &toml::Value) -> Result<(
             .map(|n| n as f32)
             .ok_or_else(|| format!("theme.overrides.{key}: expected a number 0..1000"))
     };
+    let flag = |v: &toml::Value| v.as_bool().ok_or_else(|| format!("theme.overrides.{key}: expected true or false"));
     match key {
         "surface" => t.surface = color(value)?,
         "surface_2" => t.surface_2 = color(value)?,
@@ -265,9 +286,11 @@ pub fn apply_override(t: &mut Theme, key: &str, value: &toml::Value) -> Result<(
         "pad" => t.pad = num(value)?,
         "gap" => t.gap = num(value)?,
         "motion_ms" => t.motion.ms = (num(value)? as u32).max(1),
-        "osd_segmented" => {
-            t.osd_segmented = value.as_bool().ok_or_else(|| format!("theme.overrides.{key}: expected true or false"))?
-        }
+        "osd_segmented" => t.osd_segmented = flag(value)?,
+        "strip_inset" => t.strip_inset = num(value)?.min(64.0),
+        "ws_underline" => t.ws_underline = flag(value)?,
+        "accent_figures" => t.accent_figures = flag(value)?,
+        "selection_edge" => t.selection_edge = flag(value)?,
         _ => return Err(format!("theme.overrides.{key}: unknown token (known: {})", OVERRIDE_KEYS.join(", "))),
     }
     Ok(())

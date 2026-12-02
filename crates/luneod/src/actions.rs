@@ -11,7 +11,7 @@ use serde_json::{Value as Json, json};
 use crate::app::App;
 use crate::audio::Target;
 use crate::osd::{OsdKind, OsdState};
-use crate::{config, daemon, ipc};
+use crate::{config, daemon, ipc, items, status, ui};
 
 pub struct Outcome {
     /// Human-readable effect, e.g. "volume 40 → 45".
@@ -118,6 +118,55 @@ pub const ACTIONS: &[Def] = &[
         summary: "Hide the OSD",
         schema: schema::<Empty>,
         run: osd_hide,
+    },
+    Def {
+        name: "panel.toggle",
+        class: Class::ReadOnly,
+        summary: "Open or close the info panel (keyboard mode by default)",
+        schema: schema::<PanelParams>,
+        run: panel_toggle,
+    },
+    Def {
+        name: "panel.show",
+        class: Class::ReadOnly,
+        summary: "Open the info panel",
+        schema: schema::<PanelParams>,
+        run: panel_show,
+    },
+    Def {
+        name: "panel.hide",
+        class: Class::ReadOnly,
+        summary: "Close the info panel",
+        schema: schema::<Empty>,
+        run: panel_hide,
+    },
+    Def {
+        name: "panel.snapshot",
+        class: Class::ReadOnly,
+        summary: "Render strip, column, toasts and marker offscreen into PAM files (visual checks)",
+        schema: schema::<SnapshotParams>,
+        run: panel_snapshot,
+    },
+    Def {
+        name: "item.add",
+        class: Class::ReadOnly,
+        summary: "Add or replace (same id) an item in the info panel's column; new ones show as toast",
+        schema: schema::<ItemParams>,
+        run: item_add,
+    },
+    Def {
+        name: "item.remove",
+        class: Class::ReadOnly,
+        summary: "Remove items by id or by source",
+        schema: schema::<ItemRemoveParams>,
+        run: item_remove,
+    },
+    Def {
+        name: "item.clear",
+        class: Class::ReadOnly,
+        summary: "Dismiss all dismissable items (\"Clear all\")",
+        schema: schema::<Empty>,
+        run: item_clear,
     },
 ];
 
@@ -248,6 +297,58 @@ struct OsdParams {
     value: u8,
     #[serde(default)]
     muted: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PanelParams {
+    /// keyboard (default: takes the keyboard, click outside closes) or pointer (closes when
+    /// the pointer leaves).
+    #[serde(default)]
+    mode: Option<String>,
+    /// Output name; default: the focused monitor.
+    output: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ItemParams {
+    /// Stable id: the same id replaces the item (default: generated).
+    #[serde(default)]
+    id: String,
+    /// needs (stays until removed) or notice (dismissable). Default notice.
+    #[serde(default)]
+    kind: items::Kind,
+    /// Who adds it, e.g. "claude" or "build" (also used by item.remove).
+    source: String,
+    title: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    urgency: items::Urgency,
+    /// {"window": "0x…"}, {"workspace": 3} or {"command": "…"}.
+    target: Option<items::Target>,
+    /// Button label for the target (default Jump / Open).
+    action: Option<String>,
+    /// Needs items: may the user dismiss it (notices always can).
+    #[serde(default)]
+    dismissable: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SnapshotParams {
+    /// Directory for the files.
+    dir: String,
+    /// Scale (default 1.25).
+    scale: Option<f32>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ItemRemoveParams {
+    id: Option<String>,
+    source: Option<String>,
 }
 
 /// New percent from value / delta / step (exactly one).
@@ -418,6 +519,107 @@ fn osd_hide(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         app.hide_osd();
     }
     Ok(Outcome { effect: "osd hidden".into(), inverse: None, key: None, state: Json::Null })
+}
+
+fn panel_args(p: PanelParams) -> Result<(ui::Mode, Option<String>), Error> {
+    let mode = match p.mode.as_deref() {
+        None | Some("keyboard") => ui::Mode::Keyboard,
+        Some("pointer") => ui::Mode::Pointer,
+        Some(m) => return Err(Error::new(code::INVALID_PARAMS, format!("mode {m:?}: keyboard or pointer"))),
+    };
+    Ok((mode, p.output))
+}
+
+fn panel_toggle(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let (mode, output) = panel_args(params(p)?)?;
+    let open = app.ui.open.is_none();
+    if !dry {
+        ui::toggle_panel(app, mode, output);
+    }
+    let effect = if open { "panel opened" } else { "panel closed" };
+    Ok(Outcome { effect: effect.into(), inverse: None, key: None, state: json!({ "open": open }) })
+}
+
+fn panel_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let (mode, output) = panel_args(params(p)?)?;
+    if !dry {
+        ui::open_panel(app, mode, output);
+    }
+    Ok(Outcome { effect: "panel opened".into(), inverse: None, key: None, state: Json::Null })
+}
+
+fn panel_hide(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let _: Empty = params(p)?;
+    if !dry {
+        ui::close_panel(app);
+    }
+    Ok(Outcome { effect: "panel closed".into(), inverse: None, key: None, state: Json::Null })
+}
+
+fn panel_snapshot(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: SnapshotParams = params(p)?;
+    let files = if dry { Vec::new() } else { ui::snapshot(app, std::path::Path::new(&p.dir), p.scale.unwrap_or(1.25)).map_err(failed)? };
+    Ok(Outcome { effect: format!("{} file(s) in {}", files.len(), p.dir), inverse: None, key: None, state: json!({ "files": files }) })
+}
+
+fn item_add(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: ItemParams = params(p)?;
+    if p.source.trim().is_empty() || p.title.trim().is_empty() {
+        return Err(Error::new(code::INVALID_PARAMS, "source and title must not be empty"));
+    }
+    let item = items::Item {
+        id: p.id,
+        kind: p.kind,
+        source: p.source,
+        title: p.title,
+        body: p.body,
+        urgency: p.urgency,
+        target: p.target,
+        action: p.action,
+        dismissable: p.dismissable || p.kind == items::Kind::Notice,
+        created: 0,
+        read: false,
+        added: None,
+    };
+    let effect = format!("item {:?}", item.title);
+    let id = if dry { item.id.clone() } else { status::add_item(app, item) };
+    Ok(Outcome { effect, inverse: None, key: None, state: json!({ "id": id }) })
+}
+
+fn item_remove(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: ItemRemoveParams = params(p)?;
+    let n = match (&p.id, &p.source) {
+        (Some(id), None) => app.core.items.get(id).is_some() as usize,
+        (None, Some(src)) => app.core.items.all().iter().filter(|i| &i.source == src).count(),
+        _ => return Err(Error::new(code::INVALID_PARAMS, "give exactly one of id, source")),
+    };
+    if !dry && n > 0 {
+        match (&p.id, &p.source) {
+            (Some(id), _) => {
+                app.core.items.remove(id);
+            }
+            (_, Some(src)) => {
+                app.core.items.remove_source(src);
+            }
+            _ => {}
+        }
+        status::items_changed(app);
+    }
+    Ok(Outcome { effect: format!("{n} item(s) removed"), inverse: None, key: None, state: json!({ "removed": n }) })
+}
+
+fn item_clear(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let _: Empty = params(p)?;
+    let n = if dry {
+        app.core.items.all().iter().filter(|i| i.dismissable).count()
+    } else {
+        let n = app.core.items.clear();
+        if n > 0 {
+            status::items_changed(app);
+        }
+        n
+    };
+    Ok(Outcome { effect: format!("{n} item(s) dismissed"), inverse: None, key: None, state: json!({ "removed": n }) })
 }
 
 #[cfg(test)]

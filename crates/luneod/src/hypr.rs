@@ -38,6 +38,10 @@ pub struct Monitor {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    #[serde(default)]
+    pub x: i64,
+    #[serde(default)]
+    pub y: i64,
     pub width: i64,
     pub height: i64,
     pub scale: f64,
@@ -248,6 +252,7 @@ fn handle_event(app: &mut App, ev: &str, data: &str) {
             }
             let ws: i64 = ws.parse().unwrap_or(0);
             set_osd_output(app);
+            crate::ui::hypr_changed(app, false);
             ipc::broadcast(app, "hypr.focus", json!({ "monitor": mon, "workspace": ws }));
         }
         "workspacev2" => {
@@ -256,6 +261,7 @@ fn handle_event(app: &mut App, ev: &str, data: &str) {
             if let Some(m) = h.model.monitors.iter_mut().find(|m| Some(&m.name) == h.model.focused_monitor.as_ref()) {
                 m.active_workspace = WsRef { id, name: name.to_string() };
             }
+            crate::ui::hypr_changed(app, false);
             ipc::broadcast(app, "hypr.workspace", json!({ "id": id, "name": name }));
         }
         "activewindow" => {
@@ -322,6 +328,7 @@ fn requery(app: &mut App) {
         h.model.active_window = serde_json::from_value::<Window>(a).ok().filter(|w| !w.address.is_empty());
     }
     set_osd_output(app);
+    crate::ui::hypr_changed(app, true);
     let model = app.core.hypr.as_ref().map(|h| h.model.clone());
     ipc::broadcast(app, "hypr.changed", json!(model));
 }

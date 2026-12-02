@@ -21,3 +21,4 @@ pipewire.workspace = true
 udev.workspace = true
 dbus.workspace = true
 inotify.workspace = true
+libc = "0.2"

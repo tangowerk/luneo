@@ -1,15 +1,16 @@
-//! Wayland side of luneod: globals, the shared renderer, and the OSD surface lifecycle.
+//! Wayland side of luneod: globals, the shared renderer, input, and the surface lifecycle.
 //!
-//! Surfaces are layer-shell surfaces presenting the renderer's dmabufs with explicit sync.
-//! A hidden surface keeps its layer surface and images (null buffer attached: unmapped, no
-//! commits while idle) and is torn down only after [`FREE_AFTER`] without use.
+//! Every surface is a layer surface with a [`Role`], presenting the renderer's dmabufs with
+//! explicit sync. A hidden surface keeps its layer surface and images (null buffer attached:
+//! unmapped, no commits while idle) and is torn down only after [`FREE_AFTER`] without use.
+//! What a role paints and when lives in `osd` (here) and `ui` (panel, toast, marker, corners).
 
 use std::collections::HashMap;
 use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
 
 use calloop::{LoopHandle, RegistrationToken};
-use luneo_render::{DRM_FORMAT_ARGB8888, ImagePool, Renderer};
+use luneo_render::{Canvas, DRM_FORMAT_ARGB8888, ImagePool, Renderer};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, Region},
     delegate_dispatch2, delegate_registry,
@@ -23,6 +24,11 @@ use smithay_client_toolkit::{
     reexports::calloop_wayland_source::WaylandSource,
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
+    seat::{
+        Capability, SeatHandler, SeatState,
+        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
+        pointer::{PointerEvent, PointerEventKind, PointerHandler, cursor_shape::CursorShapeManager},
+    },
     shell::{
         WaylandSurface,
         wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
@@ -31,9 +37,10 @@ use smithay_client_toolkit::{
 use wayland_client::{
     Connection, Proxy, QueueHandle,
     globals::registry_queue_init,
-    protocol::{wl_buffer, wl_output, wl_surface},
+    protocol::{wl_buffer, wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface},
 };
 use wayland_protocols::wp::{
+    cursor_shape::v1::client::wp_cursor_shape_device_v1::{self, WpCursorShapeDeviceV1},
     fractional_scale::v1::client::{wp_fractional_scale_manager_v1, wp_fractional_scale_v1},
     linux_dmabuf::zv1::client::{zwp_linux_buffer_params_v1, zwp_linux_dmabuf_feedback_v1},
     linux_drm_syncobj::v1::client::{
@@ -44,7 +51,9 @@ use wayland_protocols::wp::{
 
 use crate::daemon::Core;
 use crate::osd::{self, OsdState, Phase};
+use crate::panel::Hits;
 use crate::theme::{FONT_FILES, Theme};
+use crate::ui::{self, Ui};
 
 /// A hidden surface gives its images and layer surface back after this long.
 pub const FREE_AFTER: Duration = Duration::from_secs(60);
@@ -53,8 +62,43 @@ const SCALE_WAIT: Duration = Duration::from_millis(50);
 
 type Timeline = wp_linux_drm_syncobj_timeline_v1::WpLinuxDrmSyncobjTimelineV1;
 
+/// What a surface is for.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum Role {
+    Osd,
+    Strip,
+    Column,
+    /// Transparent full-output surface under the panel: a click outside closes it.
+    Catcher,
+    Toast,
+    Marker,
+    /// Hot corner on an output (right: top-right, else top-left).
+    Corner(String, bool),
+}
+
+/// Layer surface parameters.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Spec {
+    pub layer: Layer,
+    pub anchor: Anchor,
+    /// Logical size; 0 stretches along an anchored axis.
+    pub size: (u32, u32),
+    /// top, right, bottom, left
+    pub margin: [i32; 4],
+    pub keyboard: KeyboardInteractivity,
+    /// Takes pointer input (else clicks pass through).
+    pub input: bool,
+    pub namespace: &'static str,
+    /// Output by name (None: compositor's choice).
+    pub output: Option<String>,
+    /// Content-free surface: a 1×1 transparent buffer stretched by the viewport.
+    pub tiny: bool,
+}
+
 /// One layer surface with its images.
 struct Surf {
+    role: Role,
+    spec: Spec,
     layer: LayerSurface,
     viewport: Option<wp_viewport::WpViewport>,
     frac: Option<wp_fractional_scale_v1::WpFractionalScaleV1>,
@@ -64,10 +108,14 @@ struct Surf {
     logical: (u32, u32),
     configured: bool,
     mapped: bool,
+    /// Should be visible (drawn on configure).
+    want: bool,
     pool: ImagePool,
     buffers: HashMap<u64, (wl_buffer::WlBuffer, Timeline)>,
-    /// Output the surface was created on (None: compositor's choice).
-    output: Option<String>,
+    /// Click regions of the last frame (logical, surface-local).
+    hits: Hits,
+    free_timer: Option<RegistrationToken>,
+    scale_timer: Option<RegistrationToken>,
 }
 
 impl Surf {
@@ -106,38 +154,65 @@ pub struct Metrics {
     pub frees: u64,
 }
 
+/// Pointer position over one of our surfaces.
+#[derive(Clone, Debug)]
+pub struct PointerAt {
+    pub role: Role,
+    pub x: f64,
+    pub y: f64,
+}
+
+/// Pointer and keyboard events for `ui`.
+#[derive(Clone, Debug)]
+pub enum Input {
+    Enter(Role),
+    Leave(Role),
+    /// Pointer moved over a surface (surface-local).
+    Motion(Role, f32, f32),
+    /// Left button pressed at a surface-local point.
+    Click(Role, f32, f32),
+    /// Key pressed or repeated (while a surface has keyboard focus).
+    Key(Keysym),
+    /// Keyboard focus lost.
+    KeyboardLeave,
+}
+
 pub struct App {
     qh: QueueHandle<App>,
     handle: LoopHandle<'static, App>,
     registry_state: RegistryState,
     output_state: OutputState,
+    seat_state: SeatState,
     compositor: CompositorState,
     layer_shell: LayerShell,
     frac_mgr: Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>,
     viewporter: Option<wp_viewporter::WpViewporter>,
+    cursor_shape: Option<CursorShapeManager>,
     dmabuf: DmabufState,
     syncobj: wp_linux_drm_syncobj_manager_v1::WpLinuxDrmSyncobjManagerV1,
     feedback: Option<DmabufFeedback>,
     renderer: Option<Renderer>,
+    pointer: Option<(wl_pointer::WlPointer, Option<WpCursorShapeDeviceV1>)>,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
+    pub pointer_at: Option<PointerAt>,
     pub theme: Theme,
     /// How long the OSD stays after the last change.
     pub linger: Duration,
-    /// Output for the OSD by name (None: compositor's choice).
+    /// Focused output by name: where the OSD, marker and panel go (None: compositor's choice).
     pub output: Option<String>,
     /// Remembered scale per output name, so a new surface draws at the right scale at once.
     scales: HashMap<String, u32>,
     /// When set, the OSD stays until hidden explicitly (measurements).
     pub hold: bool,
 
-    osd_surf: Option<Surf>,
+    surfs: Vec<Surf>,
     pub osd_state: Option<OsdState>,
     osd_phase: Phase,
     osd_requested: Option<Instant>,
     linger_timer: Option<RegistrationToken>,
     anim: Option<RegistrationToken>,
-    free: Option<RegistrationToken>,
-    scale_wait: Option<RegistrationToken>,
 
+    pub ui: Ui,
     pub metrics: Metrics,
     start: Instant,
     pub exit: bool,
@@ -162,29 +237,33 @@ pub fn connect(theme: Theme) -> Result<(App, EventLoop<'static, App>), String> {
         handle,
         registry_state: RegistryState::new(&globals),
         output_state: OutputState::new(&globals, &qh),
+        seat_state: SeatState::new(&globals, &qh),
         compositor: CompositorState::bind(&globals, &qh).map_err(|_| "compositor lacks wl_compositor")?,
         layer_shell: LayerShell::bind(&globals, &qh).map_err(|_| "compositor lacks wlr-layer-shell")?,
         frac_mgr: globals.bind(&qh, 1..=1, GlobalData).ok(),
         viewporter: globals.bind(&qh, 1..=1, GlobalData).ok(),
+        cursor_shape: CursorShapeManager::bind(&globals, &qh).ok(),
         dmabuf: DmabufState::new(&globals, &qh),
         syncobj: globals
             .bind(&qh, 1..=1, GlobalData)
             .map_err(|_| "compositor lacks wp_linux_drm_syncobj_manager_v1")?,
         feedback: None,
         renderer: None,
+        pointer: None,
+        keyboard: None,
+        pointer_at: None,
         theme,
         linger: osd::LINGER,
         output: None,
         scales: HashMap::new(),
         hold: false,
-        osd_surf: None,
+        surfs: Vec::new(),
         osd_state: None,
         osd_phase: Phase::Hidden,
         osd_requested: None,
         linger_timer: None,
         anim: None,
-        free: None,
-        scale_wait: None,
+        ui: Ui::default(),
         metrics: Metrics::default(),
         start,
         exit: false,
@@ -226,131 +305,126 @@ impl App {
         self.handle.clone()
     }
 
-    pub fn osd_visible(&self) -> bool {
-        !matches!(self.osd_phase, Phase::Hidden | Phase::Leaving(_))
+    // -----------------------------------------------------------------------------------------
+    // Generic surfaces
+
+    fn idx(&self, role: &Role) -> Option<usize> {
+        self.surfs.iter().position(|s| &s.role == role)
     }
 
-    /// Shows (or updates) the OSD and restarts its linger time.
-    pub fn show_osd(&mut self, st: OsdState) {
-        crate::ipc::broadcast(
-            self,
-            "osd",
-            serde_json::json!({ "kind": format!("{:?}", st.kind).to_lowercase(), "value": st.value, "muted": st.muted }),
-        );
-        let was_visible = self.osd_visible();
-        self.osd_state = Some(st);
-        self.cancel(Which::Free);
-        if !self.hold {
-            self.cancel(Which::Linger);
-            self.linger_timer = self
-                .handle
-                .insert_source(Timer::from_duration(self.linger), |_, _, app: &mut App| {
-                    app.linger_timer = None;
-                    app.hide_osd();
-                    TimeoutAction::Drop
-                })
-                .ok();
-        }
-        if was_visible {
-            if matches!(self.osd_phase, Phase::Shown | Phase::Entering(_)) {
-                self.draw_osd();
-            }
-            return;
-        }
-        // A hidden surface on another output than the wanted one is recreated there.
-        if self.osd_surf.as_ref().is_some_and(|s| !s.mapped && s.output != self.output) {
-            self.free_osd();
-        }
-        self.metrics.shows += 1;
-        self.osd_requested = Some(Instant::now());
-        self.osd_phase = Phase::Pending;
-        self.cancel(Which::Anim);
-        let g = osd::geometry(&self.theme);
-        match &mut self.osd_surf {
-            Some(s) if s.mapped => {
-                // Was leaving: enter again from the current frame.
-                self.osd_phase = Phase::Entering(self.anim_start());
-                self.draw_osd();
-            }
-            Some(s) => {
-                // Unmapped: a commit without buffer asks for a new configure.
-                s.layer.set_size(g.w, g.h);
-                s.layer.set_margin(0, 0, g.margin_bottom, 0);
-                s.configured = false;
-                s.layer.commit();
-            }
-            None => self.create_osd_surface(),
-        }
+    pub fn has_surface(&self, role: &Role) -> bool {
+        self.idx(role).is_some()
     }
 
-    /// Animations start one frame in, so their first repaint already shows a change.
-    fn anim_start(&self) -> Instant {
-        Instant::now() - osd::frame_interval(&self.theme)
+    pub fn is_mapped(&self, role: &Role) -> bool {
+        self.idx(role).is_some_and(|i| self.surfs[i].mapped)
     }
 
-    pub fn hide_osd(&mut self) {
-        self.cancel(Which::Linger);
-        if !self.osd_visible() {
-            return;
-        }
-        if matches!(self.osd_phase, Phase::Pending) || !self.osd_surf.as_ref().is_some_and(|s| s.mapped) {
-            self.osd_phase = Phase::Hidden;
-            self.unmap_osd();
-            return;
-        }
-        self.osd_phase = Phase::Leaving(self.anim_start());
-        self.draw_osd();
+    /// Roles of all existing surfaces.
+    pub fn roles(&self) -> Vec<Role> {
+        self.surfs.iter().map(|s| s.role.clone()).collect()
     }
 
-    /// Switches the theme; a visible OSD is resized and redrawn.
-    pub fn set_theme(&mut self, theme: Theme) {
-        let same = osd::geometry(&self.theme) == osd::geometry(&theme);
-        self.theme = theme;
-        let g = osd::geometry(&self.theme);
-        let Some(s) = &mut self.osd_surf else { return };
-        if same {
-            if s.mapped {
-                self.draw_osd();
+    /// Output of a surface (None: none or compositor's choice).
+    pub fn surface_output(&self, role: &Role) -> Option<&str> {
+        self.idx(role).and_then(|i| self.surfs[i].spec.output.as_deref())
+    }
+
+    /// Current spec of a surface.
+    pub fn surface_spec(&self, role: &Role) -> Option<&Spec> {
+        self.idx(role).map(|i| &self.surfs[i].spec)
+    }
+
+    /// Hit regions of the last frame of a surface.
+    pub fn hits(&self, role: &Role) -> Option<&Hits> {
+        self.idx(role).map(|i| &self.surfs[i].hits)
+    }
+
+    /// Logical size of a surface.
+    pub fn surface_size(&self, role: &Role) -> Option<(u32, u32)> {
+        self.idx(role).map(|i| self.surfs[i].logical)
+    }
+
+    /// Logical size of an output by name.
+    pub fn output_size(&self, name: Option<&str>) -> Option<(f32, f32)> {
+        self.output_state.outputs().find_map(|o| {
+            let info = self.output_state.info(&o)?;
+            if name.is_some() && info.name.as_deref() != name {
+                return None;
             }
-        } else {
-            s.layer.set_size(g.w, g.h);
-            s.layer.set_margin(0, 0, g.margin_bottom, 0);
-            if s.mapped {
-                s.layer.commit(); // the configure with the new size redraws
+            info.logical_size.map(|(w, h)| (w as f32, h as f32))
+        })
+    }
+
+    /// Known scale of an output (1.0 if unknown).
+    pub fn output_scale(&self, name: Option<&str>) -> f32 {
+        name.and_then(|n| self.scales.get(n)).map_or(1.0, |s| *s as f32 / 120.0)
+    }
+
+    /// Makes `role` wanted with `spec`: creates the surface, or updates it (an output or layer
+    /// change recreates it). The surface draws on its next configure.
+    pub fn place(&mut self, role: Role, spec: Spec) {
+        if let Some(i) = self.idx(&role) {
+            let s = &self.surfs[i];
+            if s.spec.output != spec.output || s.spec.layer != spec.layer || s.spec.tiny != spec.tiny || s.spec.input != spec.input {
+                self.destroy(&role);
+            } else {
+                if let Some(t) = self.surfs[i].free_timer.take() {
+                    self.handle.remove(t);
+                }
+                let s = &mut self.surfs[i];
+                s.want = true;
+                let changed = s.spec != spec;
+                if changed {
+                    s.layer.set_anchor(spec.anchor);
+                    s.layer.set_size(spec.size.0, spec.size.1);
+                    let [t, r, b, l] = spec.margin;
+                    s.layer.set_margin(t, r, b, l);
+                    s.layer.set_keyboard_interactivity(spec.keyboard);
+                    s.spec = spec;
+                }
+                if !s.mapped {
+                    // Unmapped: a commit without buffer asks for a new configure.
+                    s.configured = false;
+                    s.layer.commit();
+                } else if changed {
+                    s.layer.commit(); // the configure redraws if the size changed
+                }
+                return;
             }
         }
+        self.create(role, spec);
     }
 
-    /// Output the OSD surface lives on (None: none or compositor's choice).
-    pub fn osd_output(&self) -> Option<&str> {
-        self.osd_surf.as_ref().and_then(|s| s.output.as_deref())
-    }
-
-    fn create_osd_surface(&mut self) {
+    fn create(&mut self, role: Role, spec: Spec) {
         let qh = &self.qh;
-        let g = osd::geometry(&self.theme);
-        let output = self.output.as_ref().and_then(|name| {
+        let output = spec.output.as_ref().and_then(|name| {
             self.output_state
                 .outputs()
                 .find(|o| self.output_state.info(o).and_then(|i| i.name).as_deref() == Some(name.as_str()))
         });
         let surface = self.compositor.create_surface(qh);
-        // The OSD never takes input: clicks pass through.
-        if let Ok(region) = Region::new(&self.compositor) {
+        if !spec.input
+            && let Ok(region) = Region::new(&self.compositor)
+        {
             surface.set_input_region(Some(region.wl_region()));
         }
         let frac = self.frac_mgr.as_ref().map(|m| m.get_fractional_scale(&surface, qh, GlobalData));
         let viewport = self.viewporter.as_ref().map(|v| v.get_viewport(&surface, qh, GlobalData));
         let sync = self.syncobj.get_surface(&surface, qh, GlobalData);
-        let layer = self.layer_shell.create_layer_surface(qh, surface, Layer::Overlay, Some("luneo-osd"), output.as_ref());
-        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
-        layer.set_anchor(Anchor::BOTTOM);
-        layer.set_size(g.w, g.h);
-        layer.set_margin(0, 0, g.margin_bottom, 0);
+        let layer = self.layer_shell.create_layer_surface(qh, surface, spec.layer, Some(spec.namespace), output.as_ref());
+        layer.set_keyboard_interactivity(spec.keyboard);
+        layer.set_anchor(spec.anchor);
+        layer.set_size(spec.size.0, spec.size.1);
+        let [t, r, b, l] = spec.margin;
+        layer.set_margin(t, r, b, l);
         layer.set_exclusive_zone(-1);
         layer.commit();
-        let scale120 = self.output.as_ref().and_then(|n| self.scales.get(n).copied());
-        self.osd_surf = Some(Surf {
+        let spec = Spec { output: output.is_some().then(|| spec.output.clone()).flatten(), ..spec };
+        let scale120 = spec.output.as_ref().and_then(|n| self.scales.get(n).copied());
+        self.surfs.push(Surf {
+            role,
+            spec,
             layer,
             viewport,
             frac,
@@ -359,56 +433,44 @@ impl App {
             logical: (0, 0),
             configured: false,
             mapped: false,
+            want: true,
             pool: ImagePool::default(),
             buffers: HashMap::new(),
-            output: output.is_some().then(|| self.output.clone()).flatten(),
+            hits: Hits::default(),
+            free_timer: None,
+            scale_timer: None,
         });
     }
 
-    /// Paints and commits the OSD for the current phase; keeps the animation timer running.
-    fn draw_osd(&mut self) {
-        let Some(st) = self.osd_state else { return };
-        let Some(s) = &mut self.osd_surf else { return };
-        if !s.configured || s.logical.0 == 0 {
-            return;
+    /// Paints and commits one frame of `role` (if configured). Returns whether it drew.
+    pub fn present(&mut self, role: &Role, paint: impl FnOnce(&App, &mut Canvas, f32, f32) -> Hits) -> bool {
+        let Some(i) = self.idx(role) else { return false };
+        let s = &self.surfs[i];
+        if !s.configured || s.logical.0 == 0 || s.logical.1 == 0 {
+            return false;
         }
         let Some(scale120) = s.scale120.or(self.frac_mgr.is_none().then_some(120)) else {
-            // Wait briefly for the preferred scale instead of drawing twice.
-            if self.scale_wait.is_none() {
-                self.scale_wait = self
-                    .handle
-                    .insert_source(Timer::from_duration(SCALE_WAIT), |_, _, app: &mut App| {
-                        app.scale_wait = None;
-                        if let Some(s) = &mut app.osd_surf
-                            && s.scale120.is_none()
-                        {
-                            s.scale120 = Some(120);
-                            app.draw_osd();
-                        }
-                        TimeoutAction::Drop
-                    })
-                    .ok();
-            }
-            return;
+            self.wait_scale(i);
+            return false;
         };
-        let now = Instant::now();
-        if matches!(self.osd_phase, Phase::Pending) {
-            self.osd_phase = Phase::Entering(now - osd::frame_interval(&self.theme));
-        }
-        let t = self.theme;
-        let vis = osd::progress(&t, self.osd_phase, now);
         let scale = scale120 as f64 / 120.0;
         let (lw, lh) = s.logical;
-        let (w, h) = ((lw as f64 * scale).round() as u32, (lh as f64 * scale).round() as u32);
+        let tiny = s.spec.tiny && s.viewport.is_some();
+        let (w, h) = if tiny { (1, 1) } else { ((lw as f64 * scale).round() as u32, (lh as f64 * scale).round() as u32) };
 
         let t0 = Instant::now();
-        let r = self.renderer.as_mut().expect("renderer");
-        let mut c = r.canvas(scale as f32);
-        osd::paint(&mut c, &t, &st, vis, h as f32 / scale as f32);
+        let mut r = self.renderer.take().expect("renderer");
+        let hits = {
+            let mut c = r.canvas(scale as f32);
+            if tiny { Hits::default() } else { paint(self, &mut c, w as f32 / scale as f32, h as f32 / scale as f32) }
+        };
+        let s = &mut self.surfs[i];
         let frame = r.render(&mut s.pool, w, h);
+        self.renderer = Some(r);
         let us = t0.elapsed().as_micros() as u64;
         let freed = s.pool.take_freed();
         s.drop_buffers(freed);
+        s.hits = hits;
         self.metrics.paints += 1;
         self.metrics.paint_us_total += us;
         self.metrics.paint_us_max = self.metrics.paint_us_max.max(us);
@@ -441,22 +503,242 @@ impl App {
         surface.commit();
         s.mapped = true;
         self.metrics.commits += 1;
-        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
         if self.metrics.first_frame_ms.is_none() {
-            self.metrics.first_frame_ms = Some(ms(self.start.elapsed()));
+            self.metrics.first_frame_ms = Some(self.start.elapsed().as_secs_f64() * 1000.0);
         }
-        if let Some(t) = self.osd_requested.take() {
-            self.metrics.last_show_ms = Some(ms(t.elapsed()));
-        }
+        true
+    }
 
+    /// Waits briefly for the preferred scale instead of drawing twice.
+    fn wait_scale(&mut self, i: usize) {
+        if self.surfs[i].scale_timer.is_some() {
+            return;
+        }
+        let role = self.surfs[i].role.clone();
+        self.surfs[i].scale_timer = self
+            .handle
+            .insert_source(Timer::from_duration(SCALE_WAIT), move |_, _, app: &mut App| {
+                if let Some(i) = app.idx(&role) {
+                    let s = &mut app.surfs[i];
+                    s.scale_timer = None;
+                    if s.scale120.is_none() {
+                        s.scale120 = Some(120);
+                        app.redraw(&role);
+                    }
+                }
+                TimeoutAction::Drop
+            })
+            .ok();
+    }
+
+    /// Hides a surface with a null buffer and schedules freeing its resources.
+    pub fn unmap(&mut self, role: &Role) {
+        let Some(i) = self.idx(role) else { return };
+        let s = &mut self.surfs[i];
+        s.want = false;
+        if s.mapped {
+            let surface = s.layer.wl_surface();
+            surface.attach(None, 0, 0);
+            surface.commit();
+            self.metrics.commits += 1;
+            s.mapped = false;
+        }
+        s.configured = false;
+        if let Some(t) = s.free_timer.take() {
+            self.handle.remove(t);
+        }
+        let r = role.clone();
+        let t = self
+            .handle
+            .insert_source(Timer::from_duration(FREE_AFTER), move |_, _, app: &mut App| {
+                if let Some(i) = app.idx(&r) {
+                    app.surfs[i].free_timer = None;
+                    if !app.surfs[i].want {
+                        app.destroy(&r);
+                    }
+                }
+                TimeoutAction::Drop
+            })
+            .ok();
+        self.surfs[i].free_timer = t;
+    }
+
+    /// Destroys a surface and its images; the Vulkan context stays.
+    pub fn destroy(&mut self, role: &Role) {
+        let Some(i) = self.idx(role) else { return };
+        let mut s = self.surfs.swap_remove(i);
+        for t in [s.free_timer.take(), s.scale_timer.take()].into_iter().flatten() {
+            self.handle.remove(t);
+        }
+        if let Some(r) = self.renderer.as_mut() {
+            r.release(&mut s.pool, Duration::from_millis(50));
+        }
+        let freed = s.pool.take_freed();
+        s.drop_buffers(freed);
+        self.metrics.frees += 1;
+        if self.pointer_at.as_ref().is_some_and(|p| &p.role == role) {
+            self.pointer_at = None;
+        }
+    }
+
+    /// Repaints a configured, wanted surface (configure, scale change, theme).
+    fn redraw(&mut self, role: &Role) {
+        match role {
+            Role::Osd => self.draw_osd(),
+            _ => ui::redraw(self, role),
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // OSD
+
+    pub fn osd_visible(&self) -> bool {
+        !matches!(self.osd_phase, Phase::Hidden | Phase::Leaving(_))
+    }
+
+    fn osd_spec(&self) -> Spec {
+        let g = osd::geometry(&self.theme);
+        Spec {
+            layer: Layer::Overlay,
+            anchor: Anchor::BOTTOM,
+            size: (g.w, g.h),
+            margin: [0, 0, g.margin_bottom, 0],
+            keyboard: KeyboardInteractivity::None,
+            input: false,
+            namespace: "luneo-osd",
+            output: self.output.clone(),
+            tiny: false,
+        }
+    }
+
+    /// Shows (or updates) the OSD and restarts its linger time.
+    pub fn show_osd(&mut self, st: OsdState) {
+        crate::ipc::broadcast(
+            self,
+            "osd",
+            serde_json::json!({ "kind": format!("{:?}", st.kind).to_lowercase(), "value": st.value, "muted": st.muted }),
+        );
+        let was_visible = self.osd_visible();
+        self.osd_state = Some(st);
+        if !self.hold {
+            if let Some(t) = self.linger_timer.take() {
+                self.handle.remove(t);
+            }
+            self.linger_timer = self
+                .handle
+                .insert_source(Timer::from_duration(self.linger), |_, _, app: &mut App| {
+                    app.linger_timer = None;
+                    app.hide_osd();
+                    TimeoutAction::Drop
+                })
+                .ok();
+        }
+        if was_visible {
+            if matches!(self.osd_phase, Phase::Shown | Phase::Entering(_)) {
+                self.draw_osd();
+            }
+            return;
+        }
+        self.metrics.shows += 1;
+        self.osd_requested = Some(Instant::now());
+        self.cancel_anim();
+        let spec = self.osd_spec();
+        let leaving_here = self.is_mapped(&Role::Osd) && self.surface_output(&Role::Osd) == spec.output.as_deref();
+        self.place(Role::Osd, spec);
+        if leaving_here {
+            // Was leaving: enter again from the current frame.
+            self.osd_phase = Phase::Entering(self.anim_start());
+            self.draw_osd();
+        } else {
+            self.osd_phase = Phase::Pending;
+        }
+    }
+
+    /// Animations start one frame in, so their first repaint already shows a change.
+    pub fn anim_start(&self) -> Instant {
+        Instant::now() - osd::frame_interval(&self.theme)
+    }
+
+    pub fn hide_osd(&mut self) {
+        if let Some(t) = self.linger_timer.take() {
+            self.handle.remove(t);
+        }
+        if !self.osd_visible() {
+            return;
+        }
+        if matches!(self.osd_phase, Phase::Pending) || !self.is_mapped(&Role::Osd) {
+            self.osd_phase = Phase::Hidden;
+            self.unmap(&Role::Osd);
+            return;
+        }
+        self.osd_phase = Phase::Leaving(self.anim_start());
+        self.draw_osd();
+    }
+
+    /// Switches the theme; visible surfaces are resized and redrawn.
+    pub fn set_theme(&mut self, theme: Theme) {
+        self.theme = theme;
+        if self.has_surface(&Role::Osd) {
+            let spec = self.osd_spec();
+            let mapped = self.is_mapped(&Role::Osd);
+            let want = self.osd_visible();
+            if let Some(i) = self.idx(&Role::Osd) {
+                let same = self.surfs[i].spec == spec;
+                if want {
+                    self.place(Role::Osd, spec);
+                    if same && mapped {
+                        self.draw_osd();
+                    }
+                } else {
+                    self.surfs[i].spec = spec.clone();
+                    let s = &self.surfs[i];
+                    s.layer.set_size(spec.size.0, spec.size.1);
+                    let [t, r, b, l] = spec.margin;
+                    s.layer.set_margin(t, r, b, l);
+                }
+            }
+        }
+        ui::theme_changed(self);
+    }
+
+    /// Output the OSD surface lives on (None: none or compositor's choice).
+    pub fn osd_output(&self) -> Option<&str> {
+        self.surface_output(&Role::Osd)
+    }
+
+    /// Paints and commits the OSD for the current phase; keeps the animation timer running.
+    fn draw_osd(&mut self) {
+        let Some(st) = self.osd_state else { return };
+        if !self.osd_visible() && !matches!(self.osd_phase, Phase::Leaving(_)) {
+            return;
+        }
+        let now = Instant::now();
+        let phase = if matches!(self.osd_phase, Phase::Pending) {
+            Phase::Entering(now - osd::frame_interval(&self.theme))
+        } else {
+            self.osd_phase
+        };
+        let t = self.theme;
+        let vis = osd::progress(&t, phase, now);
+        let drawn = self.present(&Role::Osd, |_, c, _, h| {
+            osd::paint(c, &t, &st, vis, h);
+            Hits::default()
+        });
+        if !drawn {
+            return;
+        }
+        self.osd_phase = phase;
+        if let Some(t) = self.osd_requested.take() {
+            self.metrics.last_show_ms = Some(t.elapsed().as_secs_f64() * 1000.0);
+        }
         // Animation: next repaint, or settle.
         if osd::settled(&t, self.osd_phase, now) {
-            self.cancel(Which::Anim);
+            self.cancel_anim();
             match self.osd_phase {
                 Phase::Entering(_) => self.osd_phase = Phase::Shown,
                 Phase::Leaving(_) => {
                     self.osd_phase = Phase::Hidden;
-                    self.unmap_osd();
+                    self.unmap(&Role::Osd);
                 }
                 _ => {}
             }
@@ -472,6 +754,12 @@ impl App {
         }
     }
 
+    fn cancel_anim(&mut self) {
+        if let Some(t) = self.anim.take() {
+            self.handle.remove(t);
+        }
+    }
+
     /// Renders the fully visible OSD offscreen: (w, h, premultiplied RGBA).
     pub fn snapshot_osd(&mut self, st: OsdState, scale: f32) -> Result<(u32, u32, Vec<u8>), String> {
         let g = osd::geometry(&self.theme);
@@ -482,51 +770,34 @@ impl App {
         Ok((w, h, r.snapshot(w, h)?))
     }
 
-    /// Hides the surface with a null buffer and schedules freeing its resources.
-    fn unmap_osd(&mut self) {
-        if let Some(s) = &mut self.osd_surf {
-            if s.mapped {
-                let surface = s.layer.wl_surface();
-                surface.attach(None, 0, 0);
-                surface.commit();
-                self.metrics.commits += 1;
-                s.mapped = false;
-            }
-            s.configured = false;
+    /// Renders anything offscreen at `scale`: (w, h, premultiplied RGBA). `w`, `h` logical.
+    pub fn snapshot_with(&mut self, w: f32, h: f32, scale: f32, paint: impl FnOnce(&App, &mut Canvas)) -> Result<(u32, u32, Vec<u8>), String> {
+        let (pw, ph) = ((w * scale).round() as u32, (h * scale).round() as u32);
+        let mut r = self.renderer.take().expect("renderer");
+        {
+            let mut c = r.canvas(scale);
+            paint(self, &mut c);
         }
-        self.cancel(Which::Free);
-        self.free = self
-            .handle
-            .insert_source(Timer::from_duration(FREE_AFTER), |_, _, app: &mut App| {
-                app.free = None;
-                app.free_osd();
-                TimeoutAction::Drop
-            })
-            .ok();
+        let px = r.snapshot(pw, ph);
+        self.renderer = Some(r);
+        Ok((pw, ph, px?))
     }
 
-    /// Destroys the hidden OSD surface and its images; the Vulkan context stays.
-    pub fn free_osd(&mut self) {
-        if self.osd_visible() {
-            return;
-        }
-        if let Some(mut s) = self.osd_surf.take() {
-            let r = self.renderer.as_mut().expect("renderer");
-            r.release(&mut s.pool, Duration::from_millis(50));
-            let freed = s.pool.take_freed();
-            s.drop_buffers(freed);
-            self.metrics.frees += 1;
-        }
-    }
-
-    fn cancel(&mut self, which: Which) {
-        let slot = match which {
-            Which::Linger => &mut self.linger_timer,
-            Which::Anim => &mut self.anim,
-            Which::Free => &mut self.free,
+    /// Runs `f` on a throwaway canvas (for measuring layouts before sizing a surface).
+    pub fn measure<R>(&mut self, scale: f32, f: impl FnOnce(&App, &mut Canvas) -> R) -> R {
+        let mut r = self.renderer.take().expect("renderer");
+        let out = {
+            let mut c = r.canvas(scale);
+            f(self, &mut c)
         };
-        if let Some(t) = slot.take() {
-            self.handle.remove(t);
+        self.renderer = Some(r);
+        out
+    }
+
+    /// Destroys the hidden OSD surface and its images.
+    pub fn free_osd(&mut self) {
+        if !self.osd_visible() {
+            self.destroy(&Role::Osd);
         }
     }
 
@@ -536,9 +807,11 @@ impl App {
         let opt = |v: Option<f64>| v.map_or("null".into(), |v| format!("{v:.2}"));
         let st = self.renderer.as_ref().map(|r| r.stats());
         format!(
-            "{{\"variant\":\"luneod-osd\",\"theme\":\"{:?}\",\"visible\":{},\"commits\":{},\"paints\":{},\"paint_avg_us\":{avg},\"paint_max_us\":{},\"first_frame_ms\":{},\"last_show_ms\":{},\"shows\":{},\"frees\":{},\"atlas_glyphs\":{},\"atlas_bytes\":{},\"vector_bytes\":{},\"gpu_text_bytes\":{}}}",
+            "{{\"variant\":\"luneod\",\"theme\":\"{:?}\",\"visible\":{},\"surfaces\":{},\"mapped\":{},\"commits\":{},\"paints\":{},\"paint_avg_us\":{avg},\"paint_max_us\":{},\"first_frame_ms\":{},\"last_show_ms\":{},\"shows\":{},\"frees\":{},\"atlas_glyphs\":{},\"atlas_bytes\":{},\"vector_bytes\":{},\"gpu_text_bytes\":{}}}",
             self.theme.name,
             self.osd_visible(),
+            self.surfs.len(),
+            self.surfs.iter().filter(|s| s.mapped).count(),
             m.commits,
             m.paints,
             m.paint_us_max,
@@ -553,29 +826,38 @@ impl App {
         )
     }
 
-    fn on_scale(&mut self, scale120: u32) {
-        if let Some(name) = self.osd_surf.as_ref().and_then(|s| s.output.clone()) {
+    fn on_scale(&mut self, frac: &wp_fractional_scale_v1::WpFractionalScaleV1, scale120: u32) {
+        let Some(i) = self.surfs.iter().position(|s| s.frac.as_ref().map(|f| f.id()) == Some(frac.id())) else { return };
+        if let Some(name) = self.surfs[i].spec.output.clone() {
             self.scales.insert(name, scale120);
         }
-        let Some(s) = &mut self.osd_surf else { return };
+        let s = &mut self.surfs[i];
         if s.scale120 == Some(scale120) {
             return;
         }
         s.scale120 = Some(scale120);
-        if let Some(t) = self.scale_wait.take() {
+        if let Some(t) = s.scale_timer.take() {
             self.handle.remove(t);
         }
-        if s.configured && self.osd_visible() {
-            self.draw_osd();
+        let s = &self.surfs[i];
+        if s.configured && s.want {
+            let role = s.role.clone();
+            self.redraw(&role);
         }
     }
-}
 
-#[derive(Clone, Copy)]
-enum Which {
-    Linger,
-    Anim,
-    Free,
+    // Kept for ui: items changed (with the id of a new item to toast) / system status changed.
+    pub fn items_changed(&mut self, toast: Option<&str>) {
+        ui::items_changed(self, toast);
+    }
+
+    pub fn status_changed(&mut self) {
+        ui::status_changed(self);
+    }
+
+    fn role_of(&self, surface: &wl_surface::WlSurface) -> Option<Role> {
+        self.surfs.iter().find(|s| s.layer.wl_surface() == surface).map(|s| s.role.clone())
+    }
 }
 
 /// User data for the extra protocol objects.
@@ -607,12 +889,25 @@ impl Dispatch2<wp_fractional_scale_v1::WpFractionalScaleV1, App> for GlobalData 
         _: &Connection,
         _: &QueueHandle<App>,
     ) {
-        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event
-            && app.osd_surf.as_ref().and_then(|s| s.frac.as_ref()).map(|f| f.id()) == Some(frac.id())
-        {
-            app.on_scale(scale);
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+            app.on_scale(frac, scale);
         }
     }
+}
+
+impl KeyboardHandler for App {
+    fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32, _: &[u32], _: &[Keysym]) {}
+    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32) {
+        ui::input(self, Input::KeyboardLeave);
+    }
+    fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
+        ui::input(self, Input::Key(e.keysym));
+    }
+    fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
+        ui::input(self, Input::Key(e.keysym));
+    }
+    fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
+    fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: Modifiers, _: RawModifiers, _: u32) {}
 }
 
 impl DmabufHandler for App {
@@ -638,10 +933,16 @@ impl DmabufHandler for App {
 }
 
 impl CompositorHandler for App {
-    fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, factor: i32) {
+    fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, factor: i32) {
         // Integer fallback only when fractional-scale-v1 is missing.
-        if self.frac_mgr.is_none() {
-            self.on_scale(factor as u32 * 120);
+        if self.frac_mgr.is_none()
+            && let Some(i) = self.surfs.iter().position(|s| s.layer.wl_surface() == surface)
+        {
+            self.surfs[i].scale120 = Some(factor as u32 * 120);
+            let role = self.surfs[i].role.clone();
+            if self.surfs[i].configured && self.surfs[i].want {
+                self.redraw(&role);
+            }
         }
     }
     fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
@@ -659,29 +960,98 @@ impl OutputHandler for App {
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
 }
 
+impl SeatHandler for App {
+    fn seat_state(&mut self) -> &mut SeatState {
+        &mut self.seat_state
+    }
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+    fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, cap: Capability) {
+        if cap == Capability::Pointer && self.pointer.is_none()
+            && let Ok(p) = self.seat_state.get_pointer(qh, &seat) {
+                let shape = self.cursor_shape.as_ref().map(|m| m.get_shape_device(&p, qh));
+                self.pointer = Some((p, shape));
+            }
+        if cap == Capability::Keyboard && self.keyboard.is_none() {
+            match self.seat_state.get_keyboard(qh, &seat, None) {
+                Ok(k) => self.keyboard = Some(k),
+                Err(e) => eprintln!("luneod: keyboard: {e}"),
+            }
+        }
+    }
+    fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, cap: Capability) {
+        if cap == Capability::Pointer
+            && let Some((p, shape)) = self.pointer.take()
+        {
+            if let Some(s) = shape {
+                s.destroy();
+            }
+            p.release();
+        }
+        if cap == Capability::Keyboard
+            && let Some(k) = self.keyboard.take()
+        {
+            k.release();
+        }
+    }
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+}
+
+impl PointerHandler for App {
+    fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
+        for e in events {
+            let Some(role) = self.role_of(&e.surface) else { continue };
+            let (x, y) = e.position;
+            match e.kind {
+                PointerEventKind::Enter { serial } => {
+                    if let Some((_, Some(shape))) = &self.pointer {
+                        shape.set_shape(serial, wp_cursor_shape_device_v1::Shape::Default);
+                    }
+                    self.pointer_at = Some(PointerAt { role: role.clone(), x, y });
+                    ui::input(self, Input::Enter(role.clone()));
+                    ui::input(self, Input::Motion(role, x as f32, y as f32));
+                }
+                PointerEventKind::Leave { .. } => {
+                    if self.pointer_at.as_ref().is_some_and(|p| p.role == role) {
+                        self.pointer_at = None;
+                    }
+                    ui::input(self, Input::Leave(role));
+                }
+                PointerEventKind::Motion { .. } => {
+                    self.pointer_at = Some(PointerAt { role: role.clone(), x, y });
+                    ui::input(self, Input::Motion(role, x as f32, y as f32));
+                }
+                // BTN_LEFT
+                PointerEventKind::Press { button: 0x110, .. } => ui::input(self, Input::Click(role, x as f32, y as f32)),
+                _ => {}
+            }
+        }
+    }
+}
+
 impl LayerShellHandler for App {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
         // The compositor removed it (e.g. its output is gone): forget it, recreate on next show.
-        if self.osd_surf.as_ref().is_some_and(|s| &s.layer == layer) {
+        let Some(role) = self.surfs.iter().find(|s| &s.layer == layer).map(|s| s.role.clone()) else { return };
+        if role == Role::Osd {
             self.osd_phase = Phase::Hidden;
-            self.cancel(Which::Anim);
-            self.free_osd();
+            self.cancel_anim();
         }
+        self.destroy(&role);
+        ui::closed(self, &role);
     }
 
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, cfg: LayerSurfaceConfigure, _: u32) {
-        let Some(s) = &mut self.osd_surf else { return };
-        if &s.layer != layer {
-            return;
-        }
+        let Some(i) = self.surfs.iter().position(|s| &s.layer == layer) else { return };
+        let s = &mut self.surfs[i];
         let size = (cfg.new_size.0, cfg.new_size.1);
         if s.configured && s.logical == size && s.mapped {
             return; // nothing changed: no repaint, no commit
         }
         s.logical = size;
         s.configured = true;
-        if self.osd_visible() {
-            self.draw_osd();
+        if s.want {
+            let role = s.role.clone();
+            self.redraw(&role);
         }
     }
 }
@@ -690,7 +1060,7 @@ impl ProvidesRegistryState for App {
     fn registry(&mut self) -> &mut RegistryState {
         &mut self.registry_state
     }
-    registry_handlers![OutputState];
+    registry_handlers![OutputState, SeatState];
 }
 
 delegate_registry!(App);

@@ -14,8 +14,11 @@ use crate::backlight::Backlight;
 use crate::config::{self, Config};
 use crate::hypr::Hypr;
 use crate::ipc::{self, Ipc};
+use crate::items::Items;
 use crate::journal::{self, Journal};
-use crate::{actions, audio, backlight, hypr};
+use crate::psi::Psi;
+use crate::sysbus::Sysbus;
+use crate::{actions, audio, backlight, hypr, psi, status, sysbus, ui};
 
 /// Everything besides the Wayland side. Empty (all off) in the OSD demo.
 #[derive(Default)]
@@ -31,6 +34,10 @@ pub struct Core {
     pub hypr: Option<Hypr>,
     pub audio: Option<Audio>,
     pub backlight: Option<Backlight>,
+    pub items: Items,
+    pub sysbus: Option<Sysbus>,
+    pub psi: Option<Psi>,
+    pub builtin: status::Builtin,
 }
 
 /// Makes `cfg` the running config.
@@ -39,7 +46,16 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
         app.set_theme(t);
     }
     app.linger = std::time::Duration::from_millis(cfg.osd.timeout_ms as u64);
-    app.core.config = cfg;
+    let old = std::mem::replace(&mut app.core.config, cfg);
+    let p = (&old.panel, &app.core.config.panel);
+    if (p.0.psi_cpu_pct != p.1.psi_cpu_pct || p.0.psi_memory_pct != p.1.psi_memory_pct)
+        && app.core.psi.is_some() {
+            psi::start(app);
+        }
+    if old.panel != app.core.config.panel {
+        ui::sync_corners(app);
+        status::sys_changed(app);
+    }
     app.core.config_text = text;
     app.core.config_error = None;
     let c = json!(app.core.config);
@@ -123,6 +139,10 @@ pub fn introspect(app: &App) -> Json {
             "output": app.osd_output(),
             "state": app.osd_state.map(|s| json!({ "kind": format!("{:?}", s.kind).to_lowercase(), "value": s.value, "muted": s.muted })),
         }],
+        "ui": ui::state(app),
+        "items": c.items.all(),
+        "system": c.sysbus.as_ref().map(|s| &s.state),
+        "load_triggers": c.psi.is_some(),
         "theme": app.theme.name.as_str(),
         "hyprland": c.hypr.as_ref().map(|h| json!({ "connected": h.connected, "model": h.model })),
         "audio": c.audio.as_ref().map(|a| a.state()),
@@ -134,6 +154,9 @@ pub fn introspect(app: &App) -> Json {
 
 /// luneod main: everything on one calloop loop.
 pub fn run() -> Result<(), String> {
+    // First: blocks the signals in this thread, so every thread started later (Vulkan,
+    // PipeWire) inherits the mask and the signals reach the loop instead of killing us.
+    let signals = Signals::new(&[Signal::SIGTERM, Signal::SIGINT, Signal::SIGUSR1]).map_err(|e| e.to_string())?;
     let path = config::path();
     let text = config::read(&path)?;
     let (cfg, text, error) = match Config::parse(&text) {
@@ -161,8 +184,10 @@ pub fn run() -> Result<(), String> {
     hypr::start(&mut app);
     audio::start(&mut app);
     backlight::start(&mut app);
+    sysbus::start(&mut app);
+    psi::start(&mut app);
+    status::sys_changed(&mut app);
 
-    let signals = Signals::new(&[Signal::SIGTERM, Signal::SIGINT, Signal::SIGUSR1]).map_err(|e| e.to_string())?;
     app.handle()
         .insert_source(signals, |ev, _, app: &mut App| match ev.signal() {
             Signal::SIGUSR1 => println!("{}", app.metrics_json()),

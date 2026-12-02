@@ -325,6 +325,22 @@ impl Canvas<'_> {
         self.alpha = a;
     }
 
+    /// Position in the draw order, for [`Canvas::under`].
+    pub fn mark(&self) -> usize {
+        self.c.insts.len()
+    }
+
+    /// Draws with `f` beneath everything drawn since `mark` (backgrounds whose size is known
+    /// only after the content was laid out).
+    pub fn under(&mut self, mark: usize, f: impl FnOnce(&mut Self)) {
+        let before = self.c.insts.len();
+        f(self);
+        let added = self.c.insts.len() - before;
+        if mark < before {
+            self.c.insts[mark..].rotate_right(added);
+        }
+    }
+
     /// Logical offset added to everything drawn afterwards (enter/leave slides).
     pub fn set_offset(&mut self, dx: f32, dy: f32) {
         (self.dx, self.dy) = (dx, dy);
