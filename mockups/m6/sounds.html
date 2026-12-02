@@ -1,0 +1,16 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><title>luneo – Benachrichtigungston</title>
+<style>
+body{font:15px "Adwaita Sans",sans-serif;background:#161616;color:#ddd;max-width:760px;margin:40px auto}
+h1{font-size:20px}h2{font-size:15px;color:#e8a33d;margin-top:28px;text-transform:uppercase;letter-spacing:.06em}
+.row{display:flex;gap:10px;flex-wrap:wrap}button{font:inherit;background:#262626;color:#eee;border:1px solid #3a3a3a;border-radius:8px;padding:10px 14px;cursor:pointer;min-width:150px;text-align:left}
+button:hover{border-color:#e8a33d}button b{display:block;font-size:17px;color:#e8a33d}small{color:#888}
+p{color:#aaa}</style>
+<h1>Standardton für Benachrichtigungen</h1>
+<p>Kenney „Interface Sounds“, CC0. Klick spielt den Ton ab. Bitte je einen Favoriten für <b>normal</b> und <b>kritisch</b> wählen (Buchstabe nennen).</p>
+<h2>Normal</h2><div class="row" id="n"></div>
+<h2>Kritisch</h2><div class="row" id="c"></div>
+<script>
+const N=[["A","glass_001"],["B","glass_004"],["C","confirmation_001"],["D","confirmation_003"],["E","question_002"],["F","open_002"],["G","maximize_008"],["H","pluck_002"],["I","bong_001"]];
+const C=[["1","error_004"],["2","error_006"],["3","error_008"],["4","question_001"],["5","confirmation_002"]];
+for(const [id,l] of [["n",N],["c",C]])for(const [k,f] of l){const b=document.createElement("button");b.innerHTML=`<b>${k}</b><small>${f}</small>`;b.onclick=()=>new Audio(`sounds/${f}.oga`).play();document.getElementById(id).append(b)}
+</script></html>

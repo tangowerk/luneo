@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Builds luneo and installs it for the current user (no root):
+#   ~/.local/bin/{luneod,luneo}, ~/.local/share/luneo/{binds.sh,sounds/},
+#   ~/.config/systemd/user/luneod.service (enabled; routes the keys to luneo at runtime,
+#   ~/.config/hypr is not touched; `hyprctl reload` drops the binds until the next restart).
+# Usage: scripts/install-user.sh [--no-build]
+set -euo pipefail
+repo=$(realpath "$(dirname "$0")/..")
+bin=$HOME/.local/bin
+share=$HOME/.local/share/luneo
+unitdir=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
+
+[[ ${1:-} == --no-build ]] || cargo build --release --workspace --manifest-path "$repo/Cargo.toml"
+
+install -Dm755 "$repo/target/release/luneod" "$bin/luneod"
+install -Dm755 "$repo/target/release/luneo" "$bin/luneo"
+install -Dm755 "$repo/scripts/dev-binds.sh" "$share/binds.sh"
+install -Dm644 -t "$share/sounds" "$repo"/assets/sounds/*.oga
+
+mkdir -p "$unitdir"
+sed -e "s|^ExecStart=.*|ExecStart=$bin/luneod|" \
+    -e "/^ExecStart=/a Environment=LUNEO=$bin/luneo\nExecStartPost=-$share/binds.sh on\nExecStopPost=-$share/binds.sh off" \
+    "$repo/contrib/systemd/luneod.service" > "$unitdir/luneod.service"
+
+systemctl --user daemon-reload
+systemctl --user stop luneod-dev.service 2>/dev/null || true
+systemctl --user enable luneod.service
+systemctl --user restart luneod.service
+
+if command -v claude >/dev/null && claude mcp get luneo >/dev/null 2>&1; then
+  claude mcp remove -s user luneo >/dev/null
+  claude mcp add -s user luneo -- "$bin/luneo" mcp >/dev/null
+fi
+systemctl --user --no-pager status luneod.service | head -5

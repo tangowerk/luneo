@@ -972,7 +972,7 @@ pub fn key_stored(app: &mut App, provider: &str, result: Result<(), String>) {
 }
 
 /// Clipboard text (Ctrl+V); short-lived `wl-paste`.
-fn clipboard() -> Option<String> {
+pub fn clipboard() -> Option<String> {
     let out = std::process::Command::new("wl-paste").args(["--no-newline", "--type", "text/plain"]).output().ok()?;
     if !out.status.success() {
         return None;

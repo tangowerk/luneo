@@ -87,6 +87,8 @@ pub struct Client {
     /// 0 = focused, 1 = before that …
     #[serde(rename(deserialize = "focusHistoryID"), default)]
     pub focus_history: i64,
+    #[serde(default)]
+    pub pid: i64,
 }
 
 pub struct Hypr {

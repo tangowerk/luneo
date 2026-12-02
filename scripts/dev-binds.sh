@@ -2,8 +2,9 @@
 # Temporarily routes the media keys, Super tap, Super+N (info panel) and Super+K (palette) to luneo
 # (runtime only, ~/.config/hypr is not touched).
 # Usage: scripts/dev-binds.sh on|off    (off = `hyprctl reload`, back to the config's binds)
+# LUNEO=/path/to/luneo overrides the binary (default: this checkout's target/release/luneo).
 set -euo pipefail
-luneo=$(realpath "$(dirname "$0")/../target/release/luneo")
+luneo=${LUNEO:-$(realpath "$(dirname "$0")/../target/release/luneo")}
 case ${1:-} in
 on)
   lua=""

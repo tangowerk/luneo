@@ -13,6 +13,7 @@ pub mod frecency;
 pub mod hypr;
 pub mod ipc;
 pub mod items;
+pub mod notify;
 pub mod journal;
 pub mod osd;
 pub mod palette;

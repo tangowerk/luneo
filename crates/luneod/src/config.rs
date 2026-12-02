@@ -21,6 +21,7 @@ pub struct Config {
     pub panel: PanelCfg,
     pub palette: PaletteCfg,
     pub ai: AiCfg,
+    pub notify: NotifyCfg,
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
@@ -91,6 +92,61 @@ impl Default for PanelCfg {
             hot_corners: true,
         }
     }
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct NotifyCfg {
+    /// Own `org.freedesktop.Notifications` (off: another daemon keeps showing them).
+    pub enabled: bool,
+    /// Do not disturb: no toasts and no sounds except critical; everything goes to the panel.
+    pub dnd: bool,
+    /// No toasts while the focused window is fullscreen (critical ones still show).
+    pub fullscreen_quiet: bool,
+    /// Play a sound for normal and critical notifications that bring none of their own.
+    pub sound: bool,
+    /// Default sound (empty: luneo's bundled one).
+    pub sound_file: String,
+    /// Sound for critical notifications (empty: luneo's bundled one).
+    pub sound_critical_file: String,
+    /// Notifications kept in the panel (the oldest go first).
+    pub max: u32,
+    /// Per-app rules, first match wins: `[[notify.rule]] app = "Spotify" mute = true`.
+    pub rule: Vec<RuleCfg>,
+}
+
+impl Default for NotifyCfg {
+    fn default() -> Self {
+        NotifyCfg {
+            enabled: true,
+            dnd: false,
+            fullscreen_quiet: true,
+            sound: true,
+            sound_file: String::new(),
+            sound_critical_file: String::new(),
+            max: 100,
+            rule: Vec::new(),
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct RuleCfg {
+    /// Glob on the app name (`*`, `?`; case-insensitive; empty = any).
+    pub app: String,
+    /// Glob on the summary (empty = any).
+    pub summary: String,
+    /// Panel only, no toast and no sound.
+    pub mute: bool,
+    /// Drop the notification entirely.
+    pub hide: bool,
+    /// Force low, normal or critical.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub urgency: Option<String>,
+    /// false: never play a sound.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sound: Option<bool>,
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
@@ -211,6 +267,15 @@ impl Config {
                 return Err(format!("ai.providers.{name}.model: must not be empty"));
             }
         }
+        let n = &cfg.notify;
+        if !(10..=1000).contains(&n.max) {
+            return Err("notify.max: expected 10..1000".into());
+        }
+        for (i, r) in n.rule.iter().enumerate() {
+            if r.urgency.as_deref().is_some_and(|u| !["low", "normal", "critical"].contains(&u)) {
+                return Err(format!("notify.rule[{i}].urgency: expected low, normal or critical"));
+            }
+        }
         Ok(cfg)
     }
 
@@ -298,6 +363,38 @@ pub fn edit(text: &str, key: &str, value: Option<&Json>) -> Result<(String, Opti
     Ok((doc.to_string(), old))
 }
 
+/// Adds (`mute`) or removes a plain mute rule `[[notify.rule]] app = "<app>" mute = true`.
+/// Returns the new text (unchanged if there was nothing to do).
+pub fn set_mute_rule(text: &str, app: &str, mute: bool) -> Result<String, String> {
+    let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
+    let is_plain = |t: &toml_edit::Table| {
+        t.get("app").and_then(|v| v.as_str()) == Some(app)
+            && t.get("mute").and_then(|v| v.as_bool()) == Some(true)
+            && t.iter().all(|(k, _)| k == "app" || k == "mute")
+    };
+    let notify = doc.entry("notify").or_insert(Item::Table(toml_edit::Table::new()));
+    let notify = notify.as_table_like_mut().ok_or("notify is not a table")?;
+    if notify.get("rule").is_none() {
+        if !mute {
+            return Ok(text.to_string());
+        }
+        notify.insert("rule", Item::ArrayOfTables(toml_edit::ArrayOfTables::new()));
+    }
+    let rules = notify.get_mut("rule").and_then(|i| i.as_array_of_tables_mut()).ok_or("notify.rule is not [[notify.rule]]")?;
+    let exists = rules.iter().any(is_plain);
+    if mute && !exists {
+        let mut t = toml_edit::Table::new();
+        t.insert("app", toml_edit::value(app));
+        t.insert("mute", toml_edit::value(true));
+        rules.push(t);
+    } else if !mute && exists {
+        rules.retain(|t| !is_plain(t));
+    } else {
+        return Ok(text.to_string());
+    }
+    Ok(doc.to_string())
+}
+
 fn from_json(v: &Json) -> Result<toml_edit::Value, String> {
     Ok(match v {
         Json::Bool(b) => (*b).into(),
@@ -345,6 +442,18 @@ mod tests {
         assert_eq!(old, Some(Json::from("glass")));
         assert!(!new.contains("glass"));
         Config::parse(&new).unwrap();
+    }
+
+    #[test]
+    fn mute_rules_add_and_remove() {
+        let t = set_mute_rule("# c\n[notify]\ndnd = true\n", "Spotify", true).unwrap();
+        let c = Config::parse(&t).unwrap();
+        assert_eq!(c.notify.rule.len(), 1);
+        assert!(c.notify.rule[0].mute && c.notify.rule[0].app == "Spotify");
+        assert_eq!(set_mute_rule(&t, "Spotify", true).unwrap(), t);
+        let t2 = set_mute_rule(&t, "Spotify", false).unwrap();
+        assert!(Config::parse(&t2).unwrap().notify.rule.is_empty());
+        assert!(t2.starts_with("# c\n[notify]\ndnd = true\n"), "{t2}");
     }
 
     #[test]

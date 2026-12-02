@@ -2,7 +2,7 @@
 //! (needs + notices), incoming toasts and the closed-state marker (M1 mockup,
 //! docs/design-tokens.md). Pure layout; surfaces and state live in `app`/`ui`.
 
-use luneo_render::{Canvas, Font, Rgba};
+use luneo_render::{Canvas, Font, Rgba, SpanStyle};
 
 use crate::items::{self, Item, Kind, Urgency};
 use crate::status::Load;
@@ -32,6 +32,9 @@ const I_MEM: &str = "\u{f035b}";
 const I_BELL: &str = "\u{f009a}";
 const I_AGENT: &str = "\u{f06a9}";
 const I_CLOSE: &str = "\u{f0156}";
+const I_BELL_OFF: &str = "\u{f009b}";
+/// Body text shown per notification (characters).
+const BODY_MAX: usize = 320;
 
 /// Battery icon for a percentage (md-battery_10 … md-battery).
 fn battery_icon(p: u8, charging: bool) -> String {
@@ -68,6 +71,23 @@ pub enum Hit {
     Open,
     /// Palette list row (index into the shown list).
     Row(usize),
+    /// Notification action button (item id, action key).
+    Action(String, String),
+    /// Reply button of a notification.
+    Reply(String),
+    /// Hyperlink in a notification body.
+    Link(String),
+    /// Entry of the open notification menu.
+    Menu(usize),
+}
+
+/// Per-row interaction state of the column (keyboard mode).
+#[derive(Default, Clone, Debug)]
+pub struct RowUi {
+    /// Notification whose menu is open: (item id, entry labels, selected entry).
+    pub menu: Option<(String, Vec<String>, usize)>,
+    /// Inline reply being typed: (item id, text).
+    pub reply: Option<(String, String)>,
 }
 
 #[derive(Default, Clone, Debug)]
@@ -360,35 +380,184 @@ fn needs_row(c: &mut Canvas, t: &Theme, it: &Item, x: f32, y: f32, w: f32, hits:
     rh
 }
 
+/// `s` shortened with "…" to fit `max_w`.
+fn fit(c: &mut Canvas, s: &str, f: Font, max_w: f32) -> String {
+    if c.measure(s, f) <= max_w {
+        return s.to_string();
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let (mut lo, mut hi) = (0, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let t: String = chars[..mid].iter().collect::<String>() + "…";
+        if c.measure(&t, f) <= max_w { lo = mid } else { hi = mid - 1 }
+    }
+    chars[..lo].iter().collect::<String>().trim_end().to_string() + "…"
+}
+
+/// Small secondary button with its left edge at `x`; returns its width.
+fn button_at(c: &mut Canvas, t: &Theme, x: f32, cy: f32, s: &str, primary: bool) -> f32 {
+    let f = ui(t, t.fs_small, primary);
+    let bw = c.measure(s, f) + 20.0;
+    let r = (t.radius * 0.7).min(8.0);
+    if primary {
+        c.rrect(x, cy - 12.0, bw, 24.0, r, t.accent);
+    } else {
+        c.rrect(x, cy - 12.0, bw, 24.0, r, t.surface_2);
+        c.border(x, cy - 12.0, bw, 24.0, r, t.border, t.line_strong);
+    }
+    c.text(x + 10.0, cy, s, f, if primary { t.on_accent } else { t.text });
+    bw
+}
+
+/// Notification body: styled spans or plain text, capped at [`BODY_MAX`] characters.
+/// Returns its height; link pieces go to `links`.
+#[allow(clippy::too_many_arguments)]
+fn body(c: &mut Canvas, t: &Theme, it: &Item, x: f32, top: f32, w: f32, links: &mut Vec<([f32; 4], String)>) -> f32 {
+    let f = ui(t, t.fs_body, false);
+    let spans = it.notif.as_ref().map(|n| n.spans.as_slice()).unwrap_or(&[]);
+    if spans.is_empty() {
+        let text: String = if it.body.chars().count() > BODY_MAX {
+            it.body.chars().take(BODY_MAX).collect::<String>() + "…"
+        } else {
+            it.body.clone()
+        };
+        return c.text_at(x, top, &text, f, t.text, Some(w), 1.4).1;
+    }
+    let mut left = BODY_MAX;
+    let mut cut: Vec<(String, SpanStyle)> = Vec::new();
+    for sp in spans {
+        if left == 0 {
+            break;
+        }
+        let n = sp.text.chars().count();
+        let mut text: String = sp.text.chars().take(left).collect();
+        left = left.saturating_sub(n);
+        if left == 0 && n > text.chars().count() {
+            text.push('…');
+        }
+        let color = if sp.link.is_some() { t.accent } else { t.text };
+        cut.push((text, SpanStyle { bold: sp.b, italic: sp.i, underline: sp.u || sp.link.is_some(), color }));
+    }
+    let refs: Vec<(&str, SpanStyle)> = cut.iter().map(|(s, st)| (s.as_str(), *st)).collect();
+    let (_, h, boxes) = c.rich_at(x, top, &refs, f, Some(w), 1.4);
+    for (i, r) in boxes {
+        if let Some(url) = spans.get(i).and_then(|s| s.link.clone()) {
+            links.push((r, url));
+        }
+    }
+    h
+}
+
 /// One notice (notification style). Returns its height.
-fn notice_row(c: &mut Canvas, t: &Theme, it: &Item, x: f32, y: f32, w: f32, hits: &mut Hits) -> f32 {
+#[allow(clippy::too_many_arguments)]
+fn notice_row(c: &mut Canvas, t: &Theme, it: &Item, x: f32, y: f32, w: f32, hits: &mut Hits, ru: &RowUi) -> f32 {
     let pad = t.pad;
+    let n = it.notif.as_deref();
     let old = it.read && it.urgency != Urgency::Urgent;
     c.set_alpha(if old { 0.6 } else { 1.0 });
+    let mut top_hits: Vec<([f32; 4], Hit)> = Vec::new();
     let top = y + 10.0;
     c.rrect(x + pad, top, 34.0, 34.0, t.radius, t.surface_hi);
     let ic_col = if it.urgency == Urgency::Urgent { t.warn } else if old { t.muted } else { t.accent };
     c.text(x + pad + 9.0, top + 17.0, item_icon(it), icon(16.0), ic_col);
     let tx = x + pad + 34.0 + 12.0;
+    let tw = x + w - tx - pad;
     let (cl, cr) = close_glyph(c, t, x + w - pad, top + 9.0);
     let mf = ui(t, t.fs_label, false);
-    let meta = label(t, &format!("{} · {}", it.source, items::age(it.created)));
+    let meta = label(t, &format!("{} · {}", fit(c, &it.source, mf, 120.0), items::age(it.created)));
     let mw = c.measure(&meta, mf);
     c.text(cl - 8.0 - mw, top + 9.0, &meta, mf, t.muted);
-    c.text(tx, top + 9.0, &it.title, ui(t, t.fs_body, true), t.text);
+    let tf = ui(t, t.fs_body, true);
+    let title = fit(c, &it.title, tf, (cl - 16.0 - mw - tx).max(40.0));
+    c.text(tx, top + 9.0, &title, tf, t.text);
     let mut bottom = top + 20.0;
     if !it.body.is_empty() {
-        let (_, bh) = c.text_at(tx, top + 20.0, &it.body, ui(t, t.fs_body, false), t.text, Some(x + w - tx - pad), 1.4);
-        bottom += bh;
+        let mut links = Vec::new();
+        bottom += body(c, t, it, tx, top + 20.0, tw, &mut links);
+        top_hits.extend(links.into_iter().map(|(r, u)| (r, Hit::Link(u))));
     }
-    if it.target.is_some() && !old {
+    if let Some(v) = n.and_then(|n| n.value) {
+        let pf = num(t, t.fs_small, false);
+        let pct = format!("{v}%");
+        let pw = c.measure("100%", pf);
+        let bw = tw - pw - 10.0;
+        let cy = bottom + 12.0;
+        let r = t.radius_pill.min(2.0);
+        c.rrect(tx, cy - 2.0, bw, 4.0, r, t.line_strong);
+        if v > 0 {
+            c.rrect(tx, cy - 2.0, (bw * v as f32 / 100.0).max(2.0), 4.0, r, t.accent);
+        }
+        c.text(tx + bw + 10.0, cy, &pct, pf, t.muted);
+        bottom = cy + 6.0;
+    }
+    let replying = ru.reply.as_ref().filter(|(id, _)| *id == it.id);
+    if let (Some((_, text)), Some(n)) = (replying, n) {
+        let cy = bottom + 22.0;
+        let fh = 28.0;
+        let r = (t.radius * 0.7).min(8.0);
+        c.rrect(tx, cy - fh / 2.0, tw, fh, r, t.surface_2);
+        c.border(tx, cy - fh / 2.0, tw, fh, r, t.border, t.accent);
+        let f = ui(t, t.fs_body, false);
+        let shown = if text.is_empty() { n.reply.clone().unwrap_or_default() } else { text.clone() };
+        // Keep the end of long input visible.
+        let mut vis: String = shown.clone();
+        while vis.chars().count() > 1 && c.measure(&vis, f) > tw - 24.0 {
+            vis = vis.chars().skip(1).collect();
+        }
+        let vw = c.text(tx + 10.0, cy, &vis, f, if text.is_empty() { t.faint } else { t.text });
+        let cx = if text.is_empty() { tx + 10.0 } else { tx + 10.0 + vw + 1.0 };
+        c.rect(cx, cy - 8.0, 1.5, 16.0, t.accent);
+        bottom = cy + fh / 2.0;
+    } else if let Some(n) = n {
+        // Action buttons (and Reply), as many as fit in one line.
+        let mut bx = tx;
+        let cy = bottom + 20.0;
+        let mut any = false;
+        let mut btns: Vec<(&str, Hit)> =
+            n.actions.iter().map(|a| (a.label.as_str(), Hit::Action(it.id.clone(), a.key.clone()))).collect();
+        if n.reply.is_some() {
+            btns.insert(0, ("Reply", Hit::Reply(it.id.clone())));
+        }
+        for (i, (lbl, hit)) in btns.into_iter().enumerate() {
+            let f = ui(t, t.fs_small, i == 0);
+            let need = c.measure(lbl, f) + 20.0;
+            if bx + need > tx + tw {
+                break;
+            }
+            let bw = button_at(c, t, bx, cy, lbl, i == 0 && !old);
+            top_hits.push(([bx, cy - 12.0, bw, 24.0], hit));
+            bx += bw + 8.0;
+            any = true;
+        }
+        if any {
+            bottom = cy + 12.0;
+        }
+    } else if it.target.is_some() && !old {
         let cy = bottom + 20.0;
         button(c, t, x + w - pad, cy, it.action.as_deref().unwrap_or("Open"), true);
         bottom = cy + 12.0;
     }
+    if let Some((_, entries, sel)) = ru.menu.as_ref().filter(|(id, _, _)| *id == it.id) {
+        bottom += 8.0;
+        let f = ui(t, t.fs_body, false);
+        for (i, e) in entries.iter().enumerate() {
+            let ey = bottom;
+            if i == *sel {
+                c.rrect(tx - 6.0, ey, tw + 12.0, 26.0, (t.radius * 0.7).min(8.0), t.surface_hi);
+                c.rect(tx - 6.0, ey + 5.0, 2.0, 16.0, t.accent);
+            }
+            c.text(tx + 4.0, ey + 13.0, e, f, if i == *sel { t.text } else { t.muted });
+            top_hits.push(([tx - 6.0, ey, tw + 12.0, 26.0], Hit::Menu(i)));
+            bottom += 26.0;
+        }
+    }
     c.set_alpha(1.0);
     let h = bottom + 10.0 - y;
     hits.push(x, y, w, h, Hit::Item(it.id.clone()));
+    for (r, hit) in top_hits {
+        hits.push(r[0], r[1], r[2], r[3], hit);
+    }
     hits.push(cr[0], cr[1], cr[2], cr[3], Hit::Dismiss(it.id.clone()));
     h
 }
@@ -404,7 +573,17 @@ fn selection(c: &mut Canvas, t: &Theme, mark: usize, x: f32, y: f32, w: f32, h: 
 /// Paints the column box at (x, y) and returns its height (content decides, up to `max_h`).
 /// `items` sorted (needs first); `sel` indexes into them.
 #[allow(clippy::too_many_arguments)]
-pub fn paint_column(c: &mut Canvas, t: &Theme, items: &[&Item], sel: Option<usize>, x: f32, y: f32, max_h: f32, vis: f32) -> (f32, Hits) {
+pub fn paint_column(
+    c: &mut Canvas,
+    t: &Theme,
+    items: &[&Item],
+    sel: Option<usize>,
+    x: f32,
+    y: f32,
+    max_h: f32,
+    vis: f32,
+    ru: &RowUi,
+) -> (f32, Hits) {
     let mut hits = Hits::default();
     enter(c, t, vis);
     let w = COL_W;
@@ -460,7 +639,7 @@ pub fn paint_column(c: &mut Canvas, t: &Theme, items: &[&Item], sel: Option<usiz
                 c.rect(x + pad, cy, w - 2.0 * pad, t.border, t.line);
             }
             let m = c.mark();
-            let h = notice_row(c, t, it, x, cy, w, &mut hits);
+            let h = notice_row(c, t, it, x, cy, w, &mut hits, ru);
             if sel == Some(*i) {
                 selection(c, t, m, x, cy, w, h);
             }
@@ -505,7 +684,7 @@ pub fn paint_toasts(c: &mut Canvas, t: &Theme, items: &[&Item], x: f32, y: f32, 
                 it2.dismissable = true; // a toast can always be closed
                 needs_row(c, t, &it2, x, cy, COL_W, &mut card_hits)
             }
-            Kind::Notice => notice_row(c, t, it, x, cy, COL_W, &mut card_hits),
+            Kind::Notice => notice_row(c, t, it, x, cy, COL_W, &mut card_hits, &RowUi::default()),
         };
         let border = if it.urgency == Urgency::Urgent { t.warn } else { t.line };
         c.under(start, |c| {
@@ -529,19 +708,25 @@ pub fn marker_margin(t: &Theme) -> i32 {
 }
 
 /// Marker box size (w, h) for `count`.
-pub fn marker_size(c: &mut Canvas, t: &Theme, dots: usize, count: usize) -> (f32, f32) {
+pub fn marker_size(c: &mut Canvas, t: &Theme, dots: usize, count: usize, dnd: bool) -> (f32, f32) {
     let f = num(t, t.fs_label, true);
-    let cw = c.measure(&count.to_string(), f);
-    ((8.0 + dots as f32 * 13.0 + cw + 8.0).ceil(), 24.0)
+    let cw = if count > 0 { c.measure(&count.to_string(), f) } else { -5.0 };
+    let dw = if dnd { 18.0 } else { 0.0 };
+    ((8.0 + dw + dots as f32 * 13.0 + cw + 8.0).ceil(), 24.0)
 }
 
-pub fn paint_marker(c: &mut Canvas, t: &Theme, normal: bool, urgent: bool, count: usize, w: f32, h: f32) -> Hits {
+#[allow(clippy::too_many_arguments)]
+pub fn paint_marker(c: &mut Canvas, t: &Theme, normal: bool, urgent: bool, count: usize, dnd: bool, w: f32, h: f32) -> Hits {
     let mut hits = Hits::default();
     let r = t.radius_pill.min(h / 2.0);
     c.rrect(0.0, 0.0, w, h, r, t.surface);
     c.border(0.0, 0.0, w, h, r, t.border, t.line);
     let cy = h / 2.0;
     let mut x = 8.0;
+    if dnd {
+        c.text(x - 1.0, cy, I_BELL_OFF, icon(14.0), t.muted);
+        x += 18.0;
+    }
     let dot = |c: &mut Canvas, x: f32, col: Rgba| c.rrect(x, cy - 3.5, 7.0, 7.0, 3.5, col);
     if normal {
         dot(c, x, t.accent);
@@ -551,7 +736,9 @@ pub fn paint_marker(c: &mut Canvas, t: &Theme, normal: bool, urgent: bool, count
         dot(c, x, t.warn);
         x += 13.0;
     }
-    c.text(x, cy, &count.to_string(), num(t, t.fs_label, true), t.muted);
+    if count > 0 {
+        c.text(x, cy, &count.to_string(), num(t, t.fs_label, true), t.muted);
+    }
     hits.push(0.0, 0.0, w, h, Hit::Open);
     hits
 }

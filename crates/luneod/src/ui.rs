@@ -16,7 +16,7 @@ use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, La
 use crate::app::{App, Input, KeyIn, Role, Spec};
 use crate::items::{Kind, Target, Urgency};
 use crate::osd::{self, Phase};
-use crate::panel::{self, Hit, Hits, StripView, WsView};
+use crate::panel::{self, Hit, Hits, RowUi, StripView, WsView};
 use crate::status::{self, Load};
 use crate::{actions, hypr, ipc, palette};
 
@@ -35,6 +35,22 @@ const CORNER: u32 = 2;
 pub enum Mode {
     Keyboard,
     Pointer,
+}
+
+/// Entry of a notification's menu (Tab in keyboard mode).
+#[derive(Clone, Debug)]
+enum MenuEntry {
+    Open,
+    Action(String),
+    Reply,
+    Mute(String),
+    Dismiss,
+}
+
+struct Menu {
+    id: String,
+    entries: Vec<(String, MenuEntry)>,
+    sel: usize,
 }
 
 struct Toast {
@@ -60,10 +76,20 @@ pub struct Ui {
     toast_phase: Phase,
     toast_anim: Option<RegistrationToken>,
     toast_hover: bool,
-    marker_drawn: Option<(bool, bool, usize)>,
+    marker_drawn: Option<(bool, bool, usize, bool)>,
     /// Hot corners stay quiet until then (the pointer may still sit in a corner after closing).
     corner_quiet_until: Option<Instant>,
     pub pal: palette::State,
+    menu: Option<Menu>,
+    /// Inline reply being typed: (item id, text).
+    reply: Option<(String, String)>,
+}
+
+fn row_ui(app: &App) -> RowUi {
+    RowUi {
+        menu: app.ui.menu.as_ref().map(|m| (m.id.clone(), m.entries.iter().map(|e| e.0.clone()).collect(), m.sel)),
+        reply: app.ui.reply.clone(),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -134,10 +160,11 @@ fn column_spec(app: &mut App, output: Option<String>) -> Spec {
     let (x, y) = panel::column_box(&t);
     let max_h = column_max_h(app, output.as_deref());
     let sel = app.ui.sel;
+    let ru = row_ui(app);
     let scale = app.output_scale(output.as_deref());
     let h = app.measure(scale, |app, c| {
         let items = app.core.items.sorted();
-        panel::paint_column(c, &t, &items, sel, x, y, max_h, 1.0).0
+        panel::paint_column(c, &t, &items, sel, x, y, max_h, 1.0, &ru).0
     });
     let (_, _, below) = panel::shadow_room(&t);
     Spec {
@@ -219,9 +246,10 @@ fn draw_column(app: &mut App, vis: f32) -> bool {
     let out = app.ui.panel_output.clone();
     let max_h = column_max_h(app, out.as_deref());
     let sel = app.ui.sel;
+    let ru = row_ui(app);
     app.present(&Role::Column, |app, c, _, _| {
         let items = app.core.items.sorted();
-        panel::paint_column(c, &t, &items, sel, x, y, max_h, vis).1
+        panel::paint_column(c, &t, &items, sel, x, y, max_h, vis, &ru).1
     })
 }
 
@@ -375,6 +403,8 @@ pub fn close_panel(app: &mut App) {
     }
     palette::hide(app);
     app.ui.open = None;
+    app.ui.menu = None;
+    app.ui.reply = None;
     stop_ticks(app);
     app.unmap(&Role::Catcher);
     app.core.items.mark_read();
@@ -395,6 +425,8 @@ pub fn close_panel(app: &mut App) {
 fn close_now(app: &mut App) {
     palette::hide(app);
     app.ui.open = None;
+    app.ui.menu = None;
+    app.ui.reply = None;
     stop_ticks(app);
     if let Some(t) = app.ui.anim.take() {
         app.handle().remove(t);
@@ -414,7 +446,14 @@ pub fn toggle_panel(app: &mut App, mode: Mode, output: Option<String>) {
 
 /// Items changed; `new` is an item to toast (new or escalated).
 pub fn items_changed(app: &mut App, new: Option<&str>) {
+    crate::notify::sync(app);
     let items = &app.core.items;
+    if app.ui.menu.as_ref().is_some_and(|m| items.get(&m.id).is_none()) {
+        app.ui.menu = None;
+    }
+    if app.ui.reply.as_ref().is_some_and(|r| items.get(&r.0).is_none()) {
+        app.ui.reply = None;
+    }
     app.ui.toasts.retain(|t| items.get(&t.id).is_some());
     if let Some(id) = new
         && app.ui.open.is_none()
@@ -570,7 +609,8 @@ fn remove_toast(app: &mut App, id: &str) {
 
 fn sync_marker(app: &mut App) {
     let (any, urgent, count) = app.core.items.pending();
-    if !any || app.ui.open.is_some() {
+    let dnd = app.core.notify.is_some() && app.core.config.notify.dnd;
+    if !(any || dnd) || app.ui.open.is_some() {
         if app.has_surface(&Role::Marker) {
             app.unmap(&Role::Marker);
         }
@@ -583,12 +623,12 @@ fn sync_marker(app: &mut App) {
         .all()
         .iter()
         .any(|i| (i.kind == Kind::Needs || !i.read) && i.urgency != Urgency::Urgent);
-    let content = (normal, urgent, count);
+    let content = (normal, urgent, count, dnd);
     let t = app.theme;
     let output = app.output.clone();
     let scale = app.output_scale(output.as_deref());
     let dots = normal as usize + urgent as usize;
-    let (w, h) = app.measure(scale, |_, c| panel::marker_size(c, &t, dots, count));
+    let (w, h) = app.measure(scale, |_, c| panel::marker_size(c, &t, dots, count, dnd));
     let m = panel::marker_margin(&t);
     let spec = Spec {
         layer: Layer::Overlay,
@@ -616,9 +656,10 @@ fn draw_marker(app: &mut App) {
         .all()
         .iter()
         .any(|i| (i.kind == Kind::Needs || !i.read) && i.urgency != Urgency::Urgent);
+    let dnd = app.core.notify.is_some() && app.core.config.notify.dnd;
     let t = app.theme;
-    if app.present(&Role::Marker, |_, c, w, h| panel::paint_marker(c, &t, normal, urgent, count, w, h)) {
-        app.ui.marker_drawn = Some((normal, urgent, count));
+    if app.present(&Role::Marker, |_, c, w, h| panel::paint_marker(c, &t, normal, urgent, count, dnd, w, h)) {
+        app.ui.marker_drawn = Some((normal, urgent, count, dnd));
     }
 }
 
@@ -730,6 +771,10 @@ pub fn closed(app: &mut App, role: &Role) {
 
 /// Runs an item's target. Returns whether something happened.
 pub fn activate(app: &mut App, id: &str) -> Result<bool, String> {
+    if app.core.items.get(id).is_some_and(|i| i.notif.is_some()) {
+        crate::notify::invoke(app, id, "default")?;
+        return Ok(true);
+    }
     let Some(target) = app.core.items.get(id).and_then(|i| i.target.clone()) else { return Ok(false) };
     match target {
         Target::Window(addr) => {
@@ -769,7 +814,7 @@ pub fn exec(app: &App, cmd: &str) -> Result<(), String> {
 fn activate_and_close(app: &mut App, id: &str) {
     match activate(app, id) {
         Ok(true) => {
-            if app.core.items.get(id).is_some_and(|i| i.kind == Kind::Notice) {
+            if app.core.items.get(id).is_some_and(|i| i.kind == Kind::Notice && i.notif.is_none()) {
                 app.core.items.remove(id);
                 items_changed(app, None);
             }
@@ -812,7 +857,150 @@ fn hit(app: &mut App, h: Hit) {
         }
         Hit::Open => open_panel(app, Mode::Keyboard, None),
         Hit::Row(_) => {}
+        Hit::Action(id, key) => {
+            if let Err(e) = crate::notify::invoke(app, &id, &key) {
+                eprintln!("luneod: {e}");
+            }
+        }
+        Hit::Reply(id) => start_reply(app, &id),
+        Hit::Link(url) => {
+            open_link(app, &url);
+            close_panel(app);
+        }
+        Hit::Menu(i) => {
+            if let Some(m) = &mut app.ui.menu {
+                m.sel = i;
+            }
+            run_menu(app);
+        }
     }
+}
+
+fn open_link(app: &App, url: &str) {
+    let ok = ["http://", "https://", "mailto:", "file://"].iter().any(|p| url.starts_with(p));
+    if !ok {
+        eprintln!("luneod: link {url:?} not opened (scheme)");
+        return;
+    }
+    if let Err(e) = exec(app, &format!("xdg-open {}", sh_quote(url))) {
+        eprintln!("luneod: link: {e}");
+    }
+}
+
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// Opens the inline reply field of notification `id` (keyboard mode, row selected).
+fn start_reply(app: &mut App, id: &str) {
+    if app.core.items.get(id).and_then(|i| i.notif.as_ref()).is_none_or(|n| n.reply.is_none()) {
+        return;
+    }
+    if app.ui.open != Some(Mode::Keyboard) {
+        open_panel(app, Mode::Keyboard, None);
+    }
+    app.ui.sel = app.core.items.sorted().iter().position(|i| i.id == id);
+    app.ui.menu = None;
+    app.ui.reply = Some((id.to_string(), String::new()));
+    refresh_column(app);
+}
+
+/// Opens the menu of the selected notification: Open, its actions, Reply, Mute app, Dismiss.
+fn open_menu(app: &mut App, id: &str) {
+    let Some(it) = app.core.items.get(id) else { return };
+    let Some(n) = &it.notif else { return };
+    let mut entries = vec![("Open".to_string(), MenuEntry::Open)];
+    entries.extend(n.actions.iter().map(|a| (a.label.clone(), MenuEntry::Action(a.key.clone()))));
+    if n.reply.is_some() {
+        entries.push(("Reply".into(), MenuEntry::Reply));
+    }
+    if !n.app.is_empty() {
+        let muted = crate::notify::rule_for(&app.core.config.notify.rule, &n.app, "").is_some_and(|r| r.mute);
+        let label = if muted { format!("Unmute {}", n.app) } else { format!("Mute {}", n.app) };
+        entries.push((label, MenuEntry::Mute(n.app.clone())));
+    }
+    entries.push(("Dismiss".into(), MenuEntry::Dismiss));
+    app.ui.menu = Some(Menu { id: id.to_string(), entries, sel: 0 });
+    refresh_column(app);
+}
+
+fn run_menu(app: &mut App) {
+    let Some(m) = app.ui.menu.take() else { return };
+    let Some((_, e)) = m.entries.get(m.sel).cloned() else { return };
+    match e {
+        MenuEntry::Open => activate_and_close(app, &m.id),
+        MenuEntry::Action(key) => {
+            if let Err(e) = crate::notify::invoke(app, &m.id, &key) {
+                eprintln!("luneod: {e}");
+            }
+            refresh_column(app);
+        }
+        MenuEntry::Reply => start_reply(app, &m.id),
+        MenuEntry::Mute(name) => {
+            let muted = crate::notify::rule_for(&app.core.config.notify.rule, &name, "").is_some_and(|r| r.mute);
+            let c = luneo_proto::Call { name: "notify.mute".into(), params: json!({ "app": name, "mute": !muted }) };
+            if let Err(e) = actions::run(app, c, false, false, true) {
+                eprintln!("luneod: mute: {}", e.message);
+            }
+            refresh_column(app);
+        }
+        MenuEntry::Dismiss => dismiss(app, &m.id),
+    }
+}
+
+/// Keys while a reply is typed. True: handled.
+fn reply_key(app: &mut App, k: &KeyIn) -> bool {
+    let Some((id, text)) = app.ui.reply.clone() else { return false };
+    match k.sym {
+        Keysym::Escape => app.ui.reply = None,
+        Keysym::Return | Keysym::KP_Enter if !text.trim().is_empty() => {
+            app.ui.reply = None;
+            if let Err(e) = crate::notify::reply(app, &id, &text) {
+                eprintln!("luneod: reply: {e}");
+            }
+        }
+        Keysym::BackSpace => {
+            let mut t = text;
+            if k.ctrl {
+                t.clear();
+            } else {
+                t.pop();
+            }
+            app.ui.reply = Some((id, t));
+        }
+        Keysym::v | Keysym::V if k.ctrl => {
+            if let Some(p) = palette::clipboard() {
+                app.ui.reply = Some((id, text + &p));
+            }
+        }
+        _ => {
+            let typed: String = k.text.as_deref().unwrap_or("").chars().filter(|c| !c.is_control()).collect();
+            if typed.is_empty() || k.ctrl || k.alt {
+                return true;
+            }
+            app.ui.reply = Some((id, text + &typed));
+        }
+    }
+    refresh_column(app);
+    true
+}
+
+/// Keys while a notification menu is open. True: handled.
+fn menu_key(app: &mut App, k: &KeyIn) -> bool {
+    let Some(m) = &mut app.ui.menu else { return false };
+    let n = m.entries.len();
+    match k.sym {
+        Keysym::Escape | Keysym::Tab | Keysym::ISO_Left_Tab | Keysym::Left => app.ui.menu = None,
+        Keysym::Down => m.sel = (m.sel + 1) % n,
+        Keysym::Up => m.sel = (m.sel + n - 1) % n,
+        Keysym::Return | Keysym::KP_Enter => {
+            run_menu(app);
+            return true;
+        }
+        _ => return true,
+    }
+    refresh_column(app);
+    true
 }
 
 fn pointer_in_panel(app: &App) -> bool {
@@ -891,7 +1079,7 @@ pub fn input(app: &mut App, ev: Input) {
                 Some(Hit::Item(id)) => {
                     match activate(app, &id) {
                         Ok(true) => {
-                            if app.core.items.get(&id).is_some_and(|i| i.kind == Kind::Notice) {
+                            if app.core.items.get(&id).is_some_and(|i| i.kind == Kind::Notice && i.notif.is_none()) {
                                 app.core.items.remove(&id);
                             }
                         }
@@ -901,6 +1089,14 @@ pub fn input(app: &mut App, ev: Input) {
                     remove_toast(app, &id);
                     items_changed(app, None);
                 }
+                Some(Hit::Action(id, key)) => {
+                    if let Err(e) = crate::notify::invoke(app, &id, &key) {
+                        eprintln!("luneod: {e}");
+                    }
+                    remove_toast(app, &id);
+                }
+                Some(Hit::Reply(id)) => start_reply(app, &id),
+                Some(Hit::Link(url)) => open_link(app, &url),
                 _ => {}
             }
         }
@@ -915,6 +1111,22 @@ pub fn input(app: &mut App, ev: Input) {
 }
 
 fn key(app: &mut App, k: KeyIn) {
+    if reply_key(app, &k) || menu_key(app, &k) {
+        return;
+    }
+    let sel_notif = app.ui.sel.and_then(|i| app.core.items.sorted().get(i).filter(|it| it.notif.is_some()).map(|it| it.id.clone()));
+    if let Some(id) = &sel_notif
+        && matches!(k.sym, Keysym::Tab | Keysym::Right)
+    {
+        open_menu(app, id);
+        return;
+    }
+    if let Some(id) = &sel_notif
+        && k.sym == Keysym::r
+    {
+        start_reply(app, id);
+        return;
+    }
     let k = k.sym;
     let n = app.core.items.len();
     let sel_id = app.ui.sel.and_then(|i| app.core.items.sorted().get(i).map(|it| it.id.clone()));
@@ -969,9 +1181,10 @@ pub fn snapshot(app: &mut App, dir: &std::path::Path, scale: f32) -> Result<Vec<
     let spec = column_spec(app, None);
     let (x, y) = panel::column_box(&t);
     let sel = app.ui.sel;
+    let ru = row_ui(app);
     let px = app.snapshot_with(spec.size.0 as f32, spec.size.1 as f32, scale, |app, c| {
         let items = app.core.items.sorted();
-        panel::paint_column(c, &t, &items, sel, x, y, 2000.0, 1.0);
+        panel::paint_column(c, &t, &items, sel, x, y, 2000.0, 1.0, &ru);
     })?;
     save(format!("column-{name}.pam"), px)?;
     let ids: Vec<String> = app.core.items.sorted().iter().take(3).map(|i| i.id.clone()).collect();
@@ -987,9 +1200,10 @@ pub fn snapshot(app: &mut App, dir: &std::path::Path, scale: f32) -> Result<Vec<
         })?;
         save(format!("toast-{name}.pam"), px)?;
         let (_, urgent, count) = app.core.items.pending();
-        let (w, h) = app.measure(scale, |_, c| panel::marker_size(c, &t, 1 + urgent as usize, count.max(1)));
+        let dnd = app.core.config.notify.dnd;
+        let (w, h) = app.measure(scale, |_, c| panel::marker_size(c, &t, 1 + urgent as usize, count.max(1), dnd));
         let px = app.snapshot_with(w, h, scale, |_, c| {
-            panel::paint_marker(c, &t, true, urgent, count.max(1), w, h);
+            panel::paint_marker(c, &t, true, urgent, count.max(1), dnd, w, h);
         })?;
         save(format!("marker-{name}.pam"), px)?;
     }
