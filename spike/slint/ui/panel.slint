@@ -1,0 +1,290 @@
+// Variant B: info panel (strip + column) in Slint, same content and tokens as the own renderer.
+
+export global T {
+    in property <color> surface;
+    in property <color> surface-hi;
+    in property <color> line;
+    in property <color> line-strong;
+    in property <color> text;
+    in property <color> muted;
+    in property <color> faint;
+    in property <color> accent;
+    in property <color> on-accent;
+    in property <color> active;
+    in property <color> warn;
+    in property <length> radius;
+    in property <length> pad;
+    in property <string> font-ui;
+    in property <string> font-num;
+    in property <bool> ember;
+}
+
+export struct Ws { num: string, name: string, current: bool, has: bool }
+export struct Meter { label: string, value: float, hot: bool }
+export struct Need { icon: string, title: string, detail: string, action: string }
+export struct Notif { icon: string, title: string, meta: string, body: string, old: bool }
+
+global Icons {
+    out property <string> family: "JetBrainsMono Nerd Font";
+}
+
+component Btn inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary;
+    height: 24px;
+    width: t.preferred-width + 20px;
+    border-radius: min(T.radius, 8px);
+    background: primary ? T.accent : transparent;
+    border-width: primary ? 0 : 1px;
+    border-color: T.line-strong;
+    t := Text {
+        text: label;
+        color: primary ? T.on-accent : T.text;
+        font-size: 12px;
+        font-weight: primary ? 700 : 400;
+        font-family: T.font-ui;
+    }
+}
+
+export component StripUi inherits Window {
+    in property <[Ws]> workspaces;
+    in property <string> clock;
+    in property <[Meter]> meters;
+    in property <string> battery;
+    background: transparent;
+
+    Rectangle {
+        background: T.surface;
+        border-radius: T.ember ? 0 : T.radius;
+        border-width: T.ember ? 0 : 1px;
+        border-color: T.line;
+
+        if T.ember: Rectangle {
+            y: parent.height - 1px;
+            height: 1px;
+            background: T.line;
+        }
+
+        HorizontalLayout {
+            x: 8px;
+            height: parent.height;
+            padding-top: 5px;
+            padding-bottom: 5px;
+            spacing: 4px;
+            alignment: start;
+            for ws in root.workspaces: Rectangle {
+                background: ws.current && !T.ember ? T.surface-hi : transparent;
+                border-radius: T.radius * 0.7;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 6px;
+                    Text {
+                        text: ws.num;
+                        font-family: T.font-num;
+                        font-size: 14px;
+                        font-weight: ws.current ? 700 : 400;
+                        color: ws.current ? T.active : ws.has ? T.muted : T.faint;
+                        vertical-alignment: center;
+                    }
+                    if ws.name != "": Text {
+                        text: ws.name;
+                        font-family: T.font-ui;
+                        font-size: 14px;
+                        font-weight: ws.current ? 700 : 400;
+                        color: ws.current ? T.active : ws.has ? T.text : T.muted;
+                        vertical-alignment: center;
+                    }
+                }
+                if ws.current && T.ember: Rectangle {
+                    y: parent.height - 1px;
+                    height: 2px;
+                    background: T.active;
+                }
+            }
+        }
+
+        Text {
+            x: (parent.width - self.width) / 2;
+            text: root.clock;
+            font-family: T.font-num;
+            font-size: 14px;
+            font-weight: 700;
+            color: T.ember ? T.accent : T.text;
+        }
+
+        HorizontalLayout {
+            x: parent.width - self.width - 14px;
+            width: self.preferred-width;
+            spacing: 14px;
+            for m in root.meters: HorizontalLayout {
+                spacing: 5px;
+                Text {
+                    text: m.label;
+                    font-family: T.font-ui;
+                    font-size: 12px;
+                    font-weight: 700;
+                    color: m.hot ? T.warn : T.text;
+                    vertical-alignment: center;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 34px;
+                        height: 4px;
+                        border-radius: 2px;
+                        background: T.line-strong;
+                        Rectangle {
+                            x: 0;
+                            width: parent.width * m.value;
+                            border-radius: 2px;
+                            background: m.hot ? T.warn : T.ember ? T.accent : T.text;
+                        }
+                    }
+                }
+            }
+            for ic in ["\u{f0483}", "\u{f05a9}"]: Text {
+                text: ic;
+                font-family: Icons.family;
+                font-size: 16px;
+                color: T.muted;
+                vertical-alignment: center;
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                Text {
+                    text: "\u{f007f}";
+                    font-family: Icons.family;
+                    font-size: 16px;
+                    color: T.muted;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: root.battery;
+                    font-family: T.font-num;
+                    font-size: 14px;
+                    color: T.muted;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+component Label inherits Text {
+    font-family: T.font-ui;
+    font-size: 11px;
+    color: T.muted;
+}
+
+export component ColumnUi inherits Window {
+    in property <[Need]> needs;
+    in property <[Notif]> notifs;
+    in property <string> needs-label;
+    in property <string> notifs-label;
+    background: transparent;
+
+    Rectangle {
+        background: T.surface;
+        border-radius: T.radius;
+        border-width: 1px;
+        border-color: T.line;
+        clip: true;
+
+        VerticalLayout {
+            alignment: start;
+            padding-top: T.pad;
+            VerticalLayout {
+                padding-left: T.pad;
+                padding-right: T.pad;
+                spacing: 2px;
+                Label { text: root.needs-label; }
+                for n in root.needs: HorizontalLayout {
+                    height: 46px;
+                    spacing: 12px;
+                    Text {
+                        width: 22px;
+                        text: n.icon;
+                        font-family: Icons.family;
+                        font-size: 18px;
+                        color: T.accent;
+                        vertical-alignment: center;
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        Text { text: n.title; font-family: T.font-ui; font-size: 14px; color: T.text; }
+                        Text { text: n.detail; font-family: T.font-num; font-size: 12px; color: T.muted; }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Btn { label: n.action; }
+                    }
+                }
+            }
+            Rectangle { height: 13px; }
+            Rectangle { height: 1px; background: T.line; }
+            Rectangle { height: 12px; }
+            HorizontalLayout {
+                padding-left: T.pad;
+                padding-right: T.pad;
+                Label { text: root.notifs-label; horizontal-stretch: 1; }
+                Text { text: "Clear all"; font-family: T.font-ui; font-size: 12px; color: T.muted; }
+            }
+            for n[i] in root.notifs: VerticalLayout {
+                padding-left: T.pad;
+                padding-right: T.pad;
+                if i > 0: Rectangle { height: 1px; background: T.line; }
+                HorizontalLayout {
+                    padding-top: 10px;
+                    padding-bottom: 10px;
+                    spacing: 12px;
+                    opacity: n.old ? 0.6 : 1.0;
+                    VerticalLayout {
+                        alignment: start;
+                        Rectangle {
+                            width: 34px;
+                            height: 34px;
+                            border-radius: T.radius;
+                            background: T.surface-hi;
+                            Text {
+                                text: n.icon;
+                                font-family: Icons.family;
+                                font-size: 16px;
+                                color: n.old ? T.muted : T.accent;
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        spacing: 3px;
+                        HorizontalLayout {
+                            Text {
+                                text: n.title;
+                                font-family: T.font-ui;
+                                font-size: 14px;
+                                font-weight: 700;
+                                color: T.text;
+                                horizontal-stretch: 1;
+                            }
+                            Label { text: n.meta; }
+                        }
+                        Text {
+                            text: n.body;
+                            font-family: T.font-ui;
+                            font-size: 14px;
+                            color: T.text;
+                            wrap: word-wrap;
+                        }
+                        if !n.old: HorizontalLayout {
+                            alignment: end;
+                            spacing: 6px;
+                            padding-top: 8px;
+                            Btn { label: "Reply"; primary: true; }
+                            Btn { label: "Later"; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
