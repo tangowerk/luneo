@@ -1,0 +1,427 @@
+//! luneo's renderer: instanced SDF quads and text on Vulkan, rendered into dmabufs the
+//! compositor accepts, synchronised with explicit sync (one timeline per image).
+//!
+//! Usage per frame: [`Renderer::canvas`] → draw in logical coordinates → [`Renderer::render`]
+//! into the [`ImagePool`] of the surface → hand the returned [`Frame`] to the compositor.
+//! Text up to [`ATLAS_MAX_PX`] (logical) comes from a hinted bitmap atlas, larger text is drawn
+//! from the glyph outlines on the GPU.
+
+mod atlas;
+mod gpu;
+mod vector;
+
+use std::os::fd::OwnedFd;
+use std::time::Duration;
+
+use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache, Weight, fontdb};
+use gpu::{Buf, Gpu, Push, Target};
+
+/// Largest logical font size drawn from the bitmap atlas (KC's blind A/B in M2b).
+pub const ATLAS_MAX_PX: f32 = 14.0;
+
+/// DRM fourcc of the images (`AR24`).
+pub const DRM_FORMAT_ARGB8888: u32 = u32::from_le_bytes(*b"AR24");
+
+/// RGBA colour, straight (not premultiplied) alpha.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rgba(pub u8, pub u8, pub u8, pub u8);
+
+impl Rgba {
+    pub const fn hex(v: u32) -> Rgba {
+        Rgba((v >> 16) as u8, (v >> 8) as u8, v as u8, 255)
+    }
+    pub const fn with_alpha(self, a: f32) -> Rgba {
+        Rgba(self.0, self.1, self.2, (a * 255.0) as u8)
+    }
+}
+
+/// Text style in logical units.
+#[derive(Clone, Copy, Debug)]
+pub struct Font {
+    pub family: &'static str,
+    pub size: f32,
+    pub weight: u16,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Inst {
+    rect: [f32; 4],
+    color: [f32; 4],
+    a: [f32; 4],
+    b: [f32; 4],
+}
+
+/// Everything a frame's content touches (borrowed by [`Canvas`]).
+struct Content {
+    fonts: FontSystem,
+    swash: SwashCache,
+    vector: vector::GlyphCache,
+    atlas: atlas::Atlas,
+    insts: Vec<Inst>,
+}
+
+/// Memory held for text, for measurements.
+#[derive(Debug, Clone, Copy)]
+pub struct Stats {
+    pub atlas_glyphs: usize,
+    pub atlas_bytes: usize,
+    pub vector_bytes: usize,
+    pub gpu_text_bytes: usize,
+}
+
+pub struct Renderer {
+    gpu: Gpu,
+    c: Content,
+    glyph_buf: Option<Buf>,
+    glyphs_uploaded: usize,
+    atlas_buf: Option<Buf>,
+    atlas_uploaded: usize,
+    next_id: u64,
+}
+
+/// One rendered image. `new` is set the first time an image is presented.
+pub struct Frame {
+    pub id: u64,
+    pub new: Option<NewImage>,
+    pub acquire: u64,
+    pub release: u64,
+}
+
+/// An image to import once as wl_buffer (linux-dmabuf) plus timeline (drm-syncobj).
+pub struct NewImage {
+    pub w: u32,
+    pub h: u32,
+    pub modifier: u64,
+    /// (fd, offset, stride) per memory plane.
+    pub planes: Vec<(OwnedFd, u32, u32)>,
+    /// DRM syncobj fd of the image's timeline semaphore.
+    pub timeline: OwnedFd,
+}
+
+struct Slot {
+    id: u64,
+    target: Target,
+}
+
+/// The images of one surface (two in practice: one shown, one being drawn).
+#[derive(Default)]
+pub struct ImagePool {
+    slots: Vec<Slot>,
+    freed: Vec<u64>,
+}
+
+impl ImagePool {
+    /// Image ids that are gone: destroy their wl_buffer and timeline.
+    pub fn take_freed(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.freed)
+    }
+    pub fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+}
+
+impl Renderer {
+    /// `main_device`: the compositor's dev_t from linux-dmabuf feedback; `modifiers`: the
+    /// ARGB8888 modifiers it accepts on that device. Only `font_files` are loaded.
+    pub fn new(main_device: u64, modifiers: &[u64], font_files: &[&str]) -> Result<Renderer, String> {
+        let gpu = Gpu::new(main_device, modifiers)?;
+        let mut db = fontdb::Database::new();
+        for f in font_files {
+            if let Err(e) = db.load_font_file(f) {
+                eprintln!("luneo-render: font {f}: {e}");
+            }
+        }
+        Ok(Renderer {
+            gpu,
+            c: Content {
+                fonts: FontSystem::new_with_locale_and_db("en-US".into(), db),
+                swash: SwashCache::new(),
+                vector: vector::GlyphCache::default(),
+                atlas: atlas::Atlas::default(),
+                insts: Vec::new(),
+            },
+            glyph_buf: None,
+            glyphs_uploaded: 0,
+            atlas_buf: None,
+            atlas_uploaded: 0,
+            next_id: 0,
+        })
+    }
+
+    /// Starts a new frame at `scale` (physical pixels per logical pixel).
+    pub fn canvas(&mut self, scale: f32) -> Canvas<'_> {
+        self.c.insts.clear();
+        Canvas { c: &mut self.c, s: scale, alpha: 1.0, dx: 0.0, dy: 0.0 }
+    }
+
+    pub fn stats(&self) -> Stats {
+        Stats {
+            atlas_glyphs: self.c.atlas.glyphs(),
+            atlas_bytes: self.c.atlas.data.len(),
+            vector_bytes: self.c.vector.data.len() * 16,
+            gpu_text_bytes: self.glyph_buf.as_ref().map_or(0, |b| b.size) + self.atlas_buf.as_ref().map_or(0, |b| b.size),
+        }
+    }
+
+    /// Appends new text data to its GPU buffer; grows the buffer (after the GPU is idle) when full.
+    fn upload<T: Copy>(gpu: &Gpu, buf: &mut Option<Buf>, uploaded: &mut usize, data: &[T]) {
+        let item = std::mem::size_of::<T>();
+        let need = data.len().max(1) * item;
+        if buf.as_ref().is_none_or(|b| b.size < need) {
+            if let Some(old) = buf.take() {
+                gpu.wait_idle();
+                gpu.destroy_buf(old);
+            }
+            *buf = Some(gpu.create_buf(need.next_power_of_two().max(64 * 1024)).expect("text buffer"));
+            *uploaded = 0;
+        }
+        if *uploaded < data.len() {
+            gpu.write_buf(buf.as_ref().unwrap(), *uploaded, &data[*uploaded..]);
+            *uploaded = data.len();
+        }
+    }
+
+    /// Renders the canvas content into an image of `pool` (`w`×`h` physical pixels).
+    /// GPU work is submitted, not waited for.
+    pub fn render(&mut self, pool: &mut ImagePool, w: u32, h: u32) -> Frame {
+        Self::upload(&self.gpu, &mut self.glyph_buf, &mut self.glyphs_uploaded, &self.c.vector.data);
+        Self::upload(&self.gpu, &mut self.atlas_buf, &mut self.atlas_uploaded, &self.c.atlas.data);
+        let gpu = &self.gpu;
+
+        // Retire images with a stale size once the compositor let go of them.
+        let mut i = 0;
+        while i < pool.slots.len() {
+            let s = &pool.slots[i];
+            if (s.target.w, s.target.h) != (w, h) && gpu.is_free(&s.target) {
+                let s = pool.slots.swap_remove(i);
+                pool.freed.push(s.id);
+                gpu.destroy_target(s.target);
+            } else {
+                i += 1;
+            }
+        }
+        // Reuse a released image of the right size, else create one (double buffering in practice).
+        let fits = |s: &Slot| (s.target.w, s.target.h) == (w, h);
+        let (idx, new) = match pool.slots.iter().position(|s| fits(s) && gpu.is_free(&s.target)) {
+            Some(i) => (i, None),
+            None if pool.slots.iter().filter(|s| fits(s)).count() >= 2 => {
+                // Both busy: wait for the older one instead of growing.
+                let i = pool.slots.iter().position(fits).unwrap();
+                gpu.wait_free(&pool.slots[i].target, Duration::from_millis(100));
+                (i, None)
+            }
+            None => {
+                let (target, planes, timeline) = gpu.create_target(w, h).expect("render target");
+                let new = NewImage { w, h, modifier: target.modifier, planes, timeline };
+                self.next_id += 1;
+                pool.slots.push(Slot { id: self.next_id, target });
+                (pool.slots.len() - 1, Some(new))
+            }
+        };
+
+        let slot = &mut pool.slots[idx];
+        let insts = &self.c.insts;
+        let n = insts.len();
+        if n > 0 {
+            let need = n * std::mem::size_of::<Inst>();
+            if slot.target.insts.as_ref().is_none_or(|b| b.size < need) {
+                if let Some(old) = slot.target.insts.take() {
+                    gpu.destroy_buf(old); // the image is free: no frame uses it
+                }
+                slot.target.insts = Some(gpu.create_buf(need.next_power_of_two().max(4096)).expect("instance buffer"));
+            }
+            gpu.write_buf(slot.target.insts.as_ref().unwrap(), 0, insts);
+        }
+        let push = Push {
+            size: [w as f32, h as f32],
+            insts: slot.target.insts.as_ref().map_or(0, |b| b.addr),
+            glyphs: self.glyph_buf.as_ref().map_or(0, |b| b.addr),
+            atlas: self.atlas_buf.as_ref().map_or(0, |b| b.addr),
+        };
+        let (acquire, release) = gpu.render(&mut slot.target, [0.0; 4], |_, cmd| {
+            if n > 0 {
+                gpu.draw(cmd, w, h, &push, n as u32);
+            }
+        });
+        Frame { id: slot.id, new, acquire, release }
+    }
+
+    /// Renders the canvas content offscreen and returns it as premultiplied RGBA8
+    /// (`w`×`h` physical pixels). Blocks; for snapshots and tests, not for the frame path.
+    pub fn snapshot(&mut self, w: u32, h: u32) -> Result<Vec<u8>, String> {
+        Self::upload(&self.gpu, &mut self.glyph_buf, &mut self.glyphs_uploaded, &self.c.vector.data);
+        Self::upload(&self.gpu, &mut self.atlas_buf, &mut self.atlas_uploaded, &self.c.atlas.data);
+        let n = self.c.insts.len();
+        let insts = (n > 0)
+            .then(|| {
+                let b = self.gpu.create_buf((n * std::mem::size_of::<Inst>()).max(4096))?;
+                self.gpu.write_buf(&b, 0, &self.c.insts);
+                Ok::<_, String>(b)
+            })
+            .transpose()?;
+        let push = Push {
+            size: [w as f32, h as f32],
+            insts: insts.as_ref().map_or(0, |b| b.addr),
+            glyphs: self.glyph_buf.as_ref().map_or(0, |b| b.addr),
+            atlas: self.atlas_buf.as_ref().map_or(0, |b| b.addr),
+        };
+        let gpu = &self.gpu;
+        let mut px = gpu.snapshot(w, h, |cmd| {
+            if n > 0 {
+                gpu.draw(cmd, w, h, &push, n as u32);
+            }
+        })?;
+        if let Some(b) = insts {
+            gpu.destroy_buf(b);
+        }
+        for p in px.as_chunks_mut::<4>().0 {
+            p.swap(0, 2); // BGRA → RGBA
+        }
+        Ok(px)
+    }
+
+    /// Frees all images of `pool` (the surface no longer shows them); waits up to `wait` per
+    /// image for the compositor to let go. Their ids appear in [`ImagePool::take_freed`].
+    pub fn release(&mut self, pool: &mut ImagePool, wait: Duration) {
+        for s in &pool.slots {
+            self.gpu.wait_free(&s.target, wait);
+        }
+        for s in pool.slots.drain(..) {
+            pool.freed.push(s.id);
+            self.gpu.destroy_target(s.target);
+        }
+    }
+}
+
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        self.gpu.wait_idle();
+        if let Some(b) = self.glyph_buf.take() {
+            self.gpu.destroy_buf(b);
+        }
+        if let Some(b) = self.atlas_buf.take() {
+            self.gpu.destroy_buf(b);
+        }
+    }
+}
+
+/// Collects one frame: logical coordinates in, physical pixels out.
+pub struct Canvas<'a> {
+    c: &'a mut Content,
+    s: f32,
+    alpha: f32,
+    dx: f32,
+    dy: f32,
+}
+
+impl Canvas<'_> {
+    pub fn scale(&self) -> f32 {
+        self.s
+    }
+
+    /// Global opacity multiplier for everything drawn afterwards.
+    pub fn set_alpha(&mut self, a: f32) {
+        self.alpha = a;
+    }
+
+    /// Logical offset added to everything drawn afterwards (enter/leave slides).
+    pub fn set_offset(&mut self, dx: f32, dy: f32) {
+        (self.dx, self.dy) = (dx, dy);
+    }
+
+    fn color(&self, c: Rgba) -> [f32; 4] {
+        let a = c.3 as f32 / 255.0 * self.alpha;
+        [c.0 as f32 / 255.0 * a, c.1 as f32 / 255.0 * a, c.2 as f32 / 255.0 * a, a]
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn shape(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, bw: f32, blur: f32, c: Rgba) {
+        if w <= 0.0 || h <= 0.0 || c.3 == 0 {
+            return;
+        }
+        let s = self.s;
+        let b = [(x + self.dx) * s, (y + self.dy) * s, w * s, h * s];
+        let g = blur * s;
+        let rect = [b[0] - g, b[1] - g, b[2] + 2.0 * g, b[3] + 2.0 * g];
+        let color = self.color(c);
+        self.c.insts.push(Inst { rect, color, a: [0.0, r * s, bw * s, g], b });
+    }
+
+    pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, c: Rgba) {
+        self.shape(x, y, w, h, 0.0, 0.0, 0.0, c);
+    }
+
+    pub fn rrect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c: Rgba) {
+        self.shape(x, y, w, h, r, 0.0, 0.0, c);
+    }
+
+    /// Outline of width `bw` inside the rounded rect.
+    #[allow(clippy::too_many_arguments)]
+    pub fn border(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, bw: f32, c: Rgba) {
+        self.shape(x, y, w, h, r, bw, 0.0, c);
+    }
+
+    /// Soft shadow of a rounded rect; the edge fades over `blur` on both sides.
+    #[allow(clippy::too_many_arguments)]
+    pub fn shadow(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, blur: f32, c: Rgba) {
+        self.shape(x, y, w, h, r, 0.0, blur.max(0.01), c);
+    }
+
+    fn layout(&mut self, text: &str, f: Font, wrap: Option<f32>, line_h: f32) -> Buffer {
+        let s = self.s;
+        let fonts = &mut self.c.fonts;
+        let mut buf = Buffer::new(fonts, Metrics::new(f.size * s, f.size * line_h * s));
+        buf.set_size(wrap.map(|w| w * s), None);
+        let attrs = Attrs::new().family(Family::Name(f.family)).weight(Weight(f.weight));
+        buf.set_text(text, &attrs, Shaping::Advanced, None);
+        buf.shape_until_scroll(fonts, false);
+        buf
+    }
+
+    /// Logical width of a single line.
+    pub fn measure(&mut self, text: &str, f: Font) -> f32 {
+        let buf = self.layout(text, f, None, 1.3);
+        buf.layout_runs().map(|r| r.line_w).fold(0.0, f32::max) / self.s
+    }
+
+    /// Single line centred vertically on `cy`; returns the logical width.
+    pub fn text(&mut self, x: f32, cy: f32, text: &str, f: Font, c: Rgba) -> f32 {
+        self.text_at(x, cy - f.size * 1.3 / 2.0, text, f, c, None, 1.3).0
+    }
+
+    /// Text with the top of its first line box at `top`, optionally wrapped at `wrap`.
+    /// Returns (width, height) in logical pixels.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_at(&mut self, x: f32, top: f32, text: &str, f: Font, c: Rgba, wrap: Option<f32>, line_h: f32) -> (f32, f32) {
+        let s = self.s;
+        let buf = self.layout(text, f, wrap, line_h);
+        let (ox, oy) = (((x + self.dx) * s).round(), ((top + self.dy) * s).round());
+        let color = self.color(c);
+        let bitmap = f.size <= ATLAS_MAX_PX;
+        let Content { fonts, swash, vector, atlas, insts } = &mut *self.c;
+        let (mut wmax, mut hmax) = (0.0f32, 0.0f32);
+        for run in buf.layout_runs() {
+            wmax = wmax.max(run.line_w);
+            hmax = run.line_top + run.line_height;
+            for g in run.glyphs {
+                if bitmap {
+                    // Same placement as the CPU renderer: subpixel bins in x, whole pixels in y.
+                    let pg = g.physical((ox, oy + run.line_y), 1.0);
+                    let Some(bm) = atlas.get(fonts, swash, pg.cache_key) else { continue };
+                    let rect = [(pg.x + bm.left) as f32, (pg.y - bm.top) as f32, bm.w as f32, bm.h as f32];
+                    insts.push(Inst { rect, color, a: [2.0, bm.offset as f32, bm.w as f32, 0.0], b: [0.0; 4] });
+                } else {
+                    let Some(info) = vector.get(fonts, g.font_id, g.glyph_id, g.font_weight) else { continue };
+                    let gx = ox + g.x + g.font_size * g.x_offset;
+                    let gy = (oy + run.line_y + g.y - g.font_size * g.y_offset).trunc();
+                    let ppe = g.font_size / info.upem;
+                    let [x0, y0, x1, y1] = info.bbox;
+                    let rect = [gx + x0 * ppe - 1.0, gy - y1 * ppe - 1.0, (x1 - x0) * ppe + 2.0, (y1 - y0) * ppe + 2.0];
+                    insts.push(Inst { rect, color, a: [1.0, info.header as f32, ppe, 0.0], b: [gx, gy, 0.0, 0.0] });
+                }
+            }
+        }
+        (wmax / s, hmax / s)
+    }
+}
