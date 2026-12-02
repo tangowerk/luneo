@@ -1,6 +1,7 @@
 //! luneod: one process for all surfaces of the luneo desktop layer.
 
 pub mod actions;
+pub mod ai;
 pub mod app;
 pub mod apps;
 pub mod audio;

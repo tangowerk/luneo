@@ -993,7 +993,13 @@ impl SeatHandler for App {
                 self.pointer = Some((p, shape));
             }
         if cap == Capability::Keyboard && self.keyboard.is_none() {
-            match self.seat_state.get_keyboard(qh, &seat, None) {
+            // Key repeat is the client's job on Wayland: sctk runs a timer on our loop while a
+            // key is held (rate and delay from the compositor).
+            let repeat = Box::new(|app: &mut App, _: &wl_keyboard::WlKeyboard, e: KeyEvent| {
+                let k = app.key_in(e);
+                ui::input(app, Input::Key(k));
+            });
+            match self.seat_state.get_keyboard_with_repeat(qh, &seat, None, self.handle.clone(), repeat) {
                 Ok(k) => self.keyboard = Some(k),
                 Err(e) => eprintln!("luneod: keyboard: {e}"),
             }

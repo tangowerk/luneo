@@ -26,6 +26,9 @@ usage: luneo [--json] <command>
   item rm <id> | item rm source=<s>         remove items
   items | items clear                       list items / dismiss all dismissable
 
+  ask [--dry-run] [--new] <text …>         ask the AI (headless; --dry-run: calls are
+                                            dry runs; --new: new conversation)
+
   run <action> [key=value …] [--dry-run] [--yes]
   undo [--dry-run]       revert the newest journal entry
   journal [n]            newest journal entries
@@ -84,10 +87,13 @@ fn main() -> ExitCode {
         args.retain(|a| a != f);
         had
     };
-    let (raw_json, dry_run, yes) = (flag("--json"), flag("--dry-run"), flag("--yes"));
+    let (raw_json, dry_run, yes, new) = (flag("--json"), flag("--dry-run"), flag("--yes"), flag("--new"));
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
+    }
+    if args[0] == "ask" {
+        return ask(&args[1..].join(" "), dry_run, new, raw_json);
     }
     let a = |i: usize| args.get(i).map(String::as_str);
     let act = |r: Result<(&str, Json), String>| r.map(|(n, p)| run_action(n, p, dry_run, yes));
@@ -210,6 +216,58 @@ fn main() -> ExitCode {
         _ => println!("{}", serde_json::to_string_pretty(&result).unwrap_or_default()),
     }
     ExitCode::SUCCESS
+}
+
+/// `luneo ask`: starts a headless request and prints its steps and answer.
+fn ask(text: &str, dry_run: bool, new: bool, raw_json: bool) -> ExitCode {
+    if text.trim().is_empty() {
+        eprintln!("luneo: ask <text>");
+        return ExitCode::from(2);
+    }
+    let res = (|| -> Result<Json, String> {
+        let mut c = Conn::open()?;
+        let r = c.call(method::SUBSCRIBE, json!({ "events": ["ai."] }))?;
+        if !r.ok {
+            return Err("subscribe failed".into());
+        }
+        let (m, p) = run_action("ai.ask", json!({ "text": text, "dry_run": dry_run, "new": new }), false, false);
+        let r = c.call(&m, p)?;
+        if !r.ok {
+            return Err(r.error.map_or("ask failed".into(), |e| e.message));
+        }
+        let session = r.result.as_ref().and_then(|v| v["state"]["session"].as_u64());
+        loop {
+            let ev = c.read()?;
+            match ev["event"].as_str() {
+                Some("ai.step") if !raw_json => {
+                    let d = &ev["data"];
+                    println!("{} {}", if d["ok"] == true { "•" } else { "×" }, d["effect"].as_str().unwrap_or(""));
+                }
+                Some("ai.done") if ev["data"]["session"].as_u64() == session => return Ok(ev["data"].clone()),
+                _ => {}
+            }
+        }
+    })();
+    match res {
+        Ok(d) if raw_json => {
+            println!("{d}");
+            ExitCode::SUCCESS
+        }
+        Ok(d) => {
+            if let Some(a) = d["answer"].as_str().filter(|a| !a.trim().is_empty()) {
+                println!("{}", a.trim());
+            }
+            if let Some(e) = d["error"].as_str() {
+                eprintln!("luneo: {e}");
+                return ExitCode::FAILURE;
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("luneo: {e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// Prints events until the daemon goes away.

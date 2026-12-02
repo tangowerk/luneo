@@ -217,6 +217,20 @@ pub const ACTIONS: &[Def] = &[
         schema: schema::<TypeParams>,
         run: palette_type,
     },
+    Def {
+        name: "ai.ask",
+        class: Class::ReadOnly,
+        summary: "Ask the AI (headless): its actions run with undo per request, irreversible ones are skipped; events ai.step / ai.done",
+        schema: schema::<AskParams>,
+        run: ai_ask,
+    },
+    Def {
+        name: "ai.cancel",
+        class: Class::ReadOnly,
+        summary: "Cancel the running AI request",
+        schema: schema::<Empty>,
+        run: ai_cancel,
+    },
 ];
 
 pub fn find(name: &str) -> Option<&'static Def> {
@@ -254,18 +268,27 @@ pub fn run(app: &mut App, c: Call, dry_run: bool, confirm: bool, journal: bool) 
     Ok(RunResult { action: c, dry_run, effect: o.effect, inverse, state: o.state })
 }
 
-/// Runs the inverse of the newest journal entry and removes the entry.
+/// Runs the inverse of the newest journal entry and removes the entry. Entries of one group
+/// (an AI request) are undone together, newest first; the result is the last inverse run with
+/// all effects joined.
 pub fn undo(app: &mut App, dry_run: bool) -> Result<RunResult, Error> {
-    let e = app
-        .core
-        .journal
-        .last()
-        .cloned()
-        .ok_or_else(|| Error::new(code::NOTHING_TO_UNDO, "nothing to undo"))?;
-    let r = run(app, e.inverse, dry_run, true, false)?;
-    if !dry_run {
-        app.core.journal.pop();
+    let n = app.core.journal.last_group_len();
+    if n == 0 {
+        return Err(Error::new(code::NOTHING_TO_UNDO, "nothing to undo"));
     }
+    let entries: Vec<_> = app.core.journal.recent(n).iter().rev().cloned().collect();
+    let mut effects = Vec::new();
+    let mut last = None;
+    for e in entries {
+        let r = run(app, e.inverse, dry_run, true, false)?;
+        if !dry_run {
+            app.core.journal.pop();
+        }
+        effects.push(r.effect.clone());
+        last = Some(r);
+    }
+    let mut r = last.expect("n > 0");
+    r.effect = effects.join("; ");
     Ok(r)
 }
 
@@ -357,6 +380,18 @@ struct LaunchParams {
 struct PaletteParams {
     /// Output name; default: the focused monitor.
     output: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AskParams {
+    text: String,
+    /// Validate the model's calls by dry runs instead of running them.
+    #[serde(default)]
+    dry_run: bool,
+    /// Start a new conversation (default: continue the headless one).
+    #[serde(default)]
+    new: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -703,6 +738,23 @@ fn palette_type(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         palette::type_keys(app, &p.keys).map_err(failed)?;
     }
     Ok(Outcome { effect: format!("typed {:?}", p.keys), inverse: None, key: None, state: palette::state(app) })
+}
+
+fn ai_ask(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: AskParams = params(p)?;
+    if dry {
+        return Ok(Outcome { effect: format!("ask {:?}", p.text), inverse: None, key: None, state: Json::Null });
+    }
+    let id = crate::ai::ask(app, &p.text, p.dry_run, true, p.new).map_err(|e| Error::new(code::UNAVAILABLE, e))?;
+    Ok(Outcome { effect: format!("asked {:?}", p.text), inverse: None, key: None, state: json!({ "session": id }) })
+}
+
+fn ai_cancel(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let _: Empty = params(p)?;
+    if !dry {
+        crate::ai::cancel(app);
+    }
+    Ok(Outcome { effect: "cancelled".into(), inverse: None, key: None, state: Json::Null })
 }
 
 fn osd_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
