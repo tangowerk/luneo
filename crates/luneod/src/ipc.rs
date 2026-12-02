@@ -1,0 +1,316 @@
+//! IPC server: typed JSON lines on `$XDG_RUNTIME_DIR/luneo-$WAYLAND_DISPLAY.sock`.
+//!
+//! Never blocks the loop: every connection is a non-blocking calloop source with its own line
+//! buffer (capped at [`MAX_LINE`]); replies that don't fit the socket buffer wait in an output
+//! queue drained by a writable source. A live socket is never taken over, a stale one is.
+
+use std::collections::HashMap;
+use std::io::{ErrorKind, Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+
+use calloop::generic::Generic;
+use calloop::{Interest, Mode, PostAction, RegistrationToken};
+use luneo_proto::{Call, Error, Event, MAX_LINE, Request, Response, code, method};
+use serde::Deserialize;
+use serde_json::{Value as Json, json};
+
+use crate::actions;
+use crate::app::App;
+use crate::daemon;
+
+/// A client that doesn't read its events loses the connection past this much queued output.
+const MAX_QUEUED: usize = 4 << 20;
+
+struct Client {
+    stream: UnixStream,
+    out: Vec<u8>,
+    writer: Option<RegistrationToken>,
+    reader: Option<RegistrationToken>,
+    /// None: not subscribed; Some(empty): all events; else event name prefixes.
+    subscribed: Option<Vec<String>>,
+}
+
+pub struct Ipc {
+    path: PathBuf,
+    clients: HashMap<u64, Client>,
+    next: u64,
+}
+
+impl Drop for Ipc {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Binds the socket; fails when another luneod answers on it.
+pub fn bind(app: &mut App) -> Result<PathBuf, String> {
+    let path = luneo_proto::socket_path()?;
+    if path.exists() {
+        if UnixStream::connect(&path).is_ok() {
+            return Err(format!("another luneod is running ({})", path.display()));
+        }
+        std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    let listener = UnixListener::bind(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).ok();
+    app.handle()
+        .insert_source(Generic::new(listener, Interest::READ, Mode::Level), |_, l, app: &mut App| {
+            loop {
+                match l.accept() {
+                    Ok((s, _)) => add_client(app, s),
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    Err(e) => {
+                        eprintln!("luneod: accept: {e}");
+                        break;
+                    }
+                }
+            }
+            Ok(PostAction::Continue)
+        })
+        .map_err(|e| e.to_string())?;
+    app.core.ipc = Some(Ipc { path: path.clone(), clients: HashMap::new(), next: 1 });
+    Ok(path)
+}
+
+fn add_client(app: &mut App, stream: UnixStream) {
+    let Some(ipc) = &mut app.core.ipc else { return };
+    if stream.set_nonblocking(true).is_err() {
+        return;
+    }
+    let Ok(read_half) = stream.try_clone() else { return };
+    let id = ipc.next;
+    ipc.next += 1;
+    ipc.clients.insert(id, Client { stream, out: Vec::new(), writer: None, reader: None, subscribed: None });
+    let mut buf: Vec<u8> = Vec::new();
+    let token = app.handle().insert_source(Generic::new(read_half, Interest::READ, Mode::Level), move |_, s, app: &mut App| {
+        Ok(on_readable(app, id, s, &mut buf))
+    });
+    match token {
+        Ok(t) => {
+            if let Some(c) = app.core.ipc.as_mut().and_then(|i| i.clients.get_mut(&id)) {
+                c.reader = Some(t);
+            }
+        }
+        Err(_) => {
+            app.core.ipc.as_mut().map(|i| i.clients.remove(&id));
+        }
+    }
+}
+
+fn on_readable(app: &mut App, id: u64, s: &UnixStream, buf: &mut Vec<u8>) -> PostAction {
+    let mut chunk = [0u8; 4096];
+    let mut eof = false;
+    loop {
+        match (&*s).read(&mut chunk) {
+            Ok(0) => {
+                eof = true;
+                break;
+            }
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => {
+                eof = true;
+                break;
+            }
+        }
+        if buf.len() > MAX_LINE && !buf[..MAX_LINE].contains(&b'\n') {
+            send(app, id, &Response::err(0, Error::new(code::PARSE, "request line longer than 64 KiB")));
+            eof = true;
+            break;
+        }
+    }
+    while let Some(nl) = buf.iter().position(|&b| b == b'\n') {
+        let line: Vec<u8> = buf.drain(..=nl).collect();
+        let line = String::from_utf8_lossy(&line[..nl]);
+        if line.trim().is_empty() {
+            continue;
+        }
+        let resp = handle_line(app, id, &line);
+        send(app, id, &resp);
+    }
+    if eof {
+        // A last request without newline still gets its answer.
+        if !buf.is_empty() {
+            let line = String::from_utf8_lossy(buf).into_owned();
+            buf.clear();
+            let resp = handle_line(app, id, &line);
+            send(app, id, &resp);
+            flush(app, id);
+        }
+        drop_client(app, id, false);
+        return PostAction::Remove;
+    }
+    PostAction::Continue
+}
+
+/// Forgets a client; `remove_reader`: also unregister its read source (not from inside it).
+fn drop_client(app: &mut App, id: u64, remove_reader: bool) {
+    let Some(c) = app.core.ipc.as_mut().and_then(|i| i.clients.remove(&id)) else { return };
+    if let Some(t) = c.writer {
+        app.handle().remove(t);
+    }
+    if remove_reader && let Some(t) = c.reader {
+        app.handle().remove(t);
+    }
+}
+
+fn send(app: &mut App, id: u64, v: &impl serde::Serialize) {
+    let Some(c) = app.core.ipc.as_mut().and_then(|i| i.clients.get_mut(&id)) else { return };
+    let mut line = serde_json::to_vec(v).expect("serializes");
+    line.push(b'\n');
+    c.out.extend_from_slice(&line);
+    flush(app, id);
+}
+
+/// Writes queued output; leftovers wait for a writable source.
+fn flush(app: &mut App, id: u64) {
+    let Some(c) = app.core.ipc.as_mut().and_then(|i| i.clients.get_mut(&id)) else { return };
+    let mut dead = false;
+    while !c.out.is_empty() {
+        match (&c.stream).write(&c.out) {
+            Ok(0) => {
+                dead = true;
+                break;
+            }
+            Ok(n) => {
+                c.out.drain(..n);
+            }
+            Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => {
+                dead = true;
+                break;
+            }
+        }
+    }
+    if dead || c.out.len() > MAX_QUEUED {
+        let _ = c.stream.shutdown(std::net::Shutdown::Both);
+        drop_client(app, id, true);
+        return;
+    }
+    if c.out.is_empty() {
+        if let Some(t) = c.writer.take() {
+            app.handle().remove(t);
+        }
+    } else if c.writer.is_none() {
+        let Ok(w) = c.stream.try_clone() else { return };
+        let t = app.handle().insert_source(Generic::new(w, Interest::WRITE, Mode::Level), move |_, _, app: &mut App| {
+            if let Some(c) = app.core.ipc.as_mut().and_then(|i| i.clients.get_mut(&id)) {
+                c.writer = None; // flush re-registers if needed
+            }
+            flush(app, id);
+            Ok(PostAction::Remove)
+        });
+        if let (Ok(t), Some(c)) = (t, app.core.ipc.as_mut().and_then(|i| i.clients.get_mut(&id))) {
+            c.writer = Some(t);
+        }
+    }
+}
+
+/// Sends an event to every subscribed client whose filter matches.
+pub fn broadcast(app: &mut App, event: &str, data: Json) {
+    let Some(ipc) = &app.core.ipc else { return };
+    let ids: Vec<u64> = ipc
+        .clients
+        .iter()
+        .filter(|(_, c)| {
+            c.subscribed.as_ref().is_some_and(|f| f.is_empty() || f.iter().any(|p| event.starts_with(p.as_str())))
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    if ids.is_empty() {
+        return;
+    }
+    let ev = Event { event: event.into(), data };
+    for id in ids {
+        send(app, id, &ev);
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RunParams {
+    name: String,
+    #[serde(default)]
+    params: Json,
+    #[serde(default)]
+    dry_run: bool,
+    #[serde(default)]
+    confirm: bool,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct DryRun {
+    dry_run: bool,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct Limit {
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct Subscribe {
+    events: Vec<String>,
+}
+
+fn p<T: for<'de> Deserialize<'de> + Default>(v: Json) -> Result<T, Error> {
+    if v.is_null() {
+        return Ok(T::default());
+    }
+    serde_json::from_value(v).map_err(|e| Error::new(code::INVALID_PARAMS, e.to_string()))
+}
+
+fn handle_line(app: &mut App, client: u64, line: &str) -> Response {
+    let req: Request = match serde_json::from_str(line) {
+        Ok(r) => r,
+        Err(e) => return Response::err(0, Error::new(code::PARSE, e.to_string())),
+    };
+    let id = req.id;
+    match handle(app, client, req) {
+        Ok(v) => Response::ok(id, v),
+        Err(e) => Response::err(id, e),
+    }
+}
+
+fn handle(app: &mut App, client: u64, req: Request) -> Result<Json, Error> {
+    let to_json = |r| serde_json::to_value(r).expect("serializes");
+    match req.method.as_str() {
+        method::RUN => {
+            let r: RunParams =
+                serde_json::from_value(req.params).map_err(|e| Error::new(code::INVALID_PARAMS, e.to_string()))?;
+            actions::run(app, Call { name: r.name, params: r.params }, r.dry_run, r.confirm, true).map(to_json)
+        }
+        method::ACTIONS => Ok(json!(actions::list())),
+        method::UNDO => {
+            let d: DryRun = p(req.params)?;
+            actions::undo(app, d.dry_run).map(to_json)
+        }
+        method::JOURNAL => {
+            let l: Limit = p(req.params)?;
+            Ok(json!(app.core.journal.recent(l.limit.unwrap_or(20))))
+        }
+        method::INTROSPECT => Ok(daemon::introspect(app)),
+        method::SUBSCRIBE => {
+            let s: Subscribe = p(req.params)?;
+            if let Some(c) = app.core.ipc.as_mut().and_then(|i| i.clients.get_mut(&client)) {
+                c.subscribed = Some(s.events.clone());
+            }
+            Ok(json!({ "subscribed": s.events }))
+        }
+        method::PING => Ok(json!({ "version": env!("CARGO_PKG_VERSION") })),
+        method::RELOAD => match daemon::reload_config(app) {
+            Ok(changed) => Ok(json!({ "changed": changed })),
+            Err(e) => Err(Error::new(code::INVALID_PARAMS, e)),
+        },
+        other => Err(Error::new(code::UNKNOWN_METHOD, format!("unknown method {other:?}"))),
+    }
+}

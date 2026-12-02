@@ -1,4 +1,4 @@
-//! Built-in themes (docs/design-tokens.md). Rust constants until the TOML config (M3b).
+//! Built-in themes (docs/design-tokens.md) and token overrides from the config.
 
 use luneo_render::Rgba;
 
@@ -199,4 +199,76 @@ pub fn theme(name: ThemeName) -> &'static Theme {
         ThemeName::Lunar => &LUNAR,
         ThemeName::Glass => &GLASS,
     }
+}
+
+impl ThemeName {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ThemeName::Ember => "ember",
+            ThemeName::Lunar => "lunar",
+            ThemeName::Glass => "glass",
+        }
+    }
+}
+
+/// Parses `#rrggbb` or `#rrggbbaa`.
+fn parse_color(s: &str) -> Option<Rgba> {
+    let h = s.strip_prefix('#')?;
+    let v = u32::from_str_radix(h, 16).ok()?;
+    match h.len() {
+        6 => Some(Rgba((v >> 16) as u8, (v >> 8) as u8, v as u8, 255)),
+        8 => Some(Rgba((v >> 24) as u8, (v >> 16) as u8, (v >> 8) as u8, v as u8)),
+        _ => None,
+    }
+}
+
+/// Token names accepted in `[theme.overrides]`.
+pub const OVERRIDE_KEYS: &[&str] = &[
+    "surface", "surface_2", "surface_hi", "line", "line_strong", "text", "muted", "faint", "accent", "on_accent",
+    "active", "warn", "ok", "fs_body", "fs_small", "fs_large", "fs_label", "radius", "radius_pill", "border", "pad",
+    "gap", "motion_ms", "osd_segmented",
+];
+
+/// Applies one override from the config to `t`.
+pub fn apply_override(t: &mut Theme, key: &str, value: &toml::Value) -> Result<(), String> {
+    let color = |v: &toml::Value| {
+        v.as_str().and_then(parse_color).ok_or_else(|| format!("theme.overrides.{key}: expected \"#rrggbb\" or \"#rrggbbaa\""))
+    };
+    let num = |v: &toml::Value| {
+        v.as_float()
+            .or_else(|| v.as_integer().map(|i| i as f64))
+            .filter(|n| (0.0..=1000.0).contains(n))
+            .map(|n| n as f32)
+            .ok_or_else(|| format!("theme.overrides.{key}: expected a number 0..1000"))
+    };
+    match key {
+        "surface" => t.surface = color(value)?,
+        "surface_2" => t.surface_2 = color(value)?,
+        "surface_hi" => t.surface_hi = color(value)?,
+        "line" => t.line = color(value)?,
+        "line_strong" => t.line_strong = color(value)?,
+        "text" => t.text = color(value)?,
+        "muted" => t.muted = color(value)?,
+        "faint" => t.faint = color(value)?,
+        "accent" => t.accent = color(value)?,
+        "on_accent" => t.on_accent = color(value)?,
+        "active" => t.active = color(value)?,
+        "warn" => t.warn = color(value)?,
+        "ok" => t.ok = color(value)?,
+        "fs_body" => t.fs_body = num(value)?.max(6.0),
+        "fs_small" => t.fs_small = num(value)?.max(6.0),
+        "fs_large" => t.fs_large = num(value)?.max(6.0),
+        "fs_label" => t.fs_label = num(value)?.max(6.0),
+        "radius" => t.radius = num(value)?,
+        "radius_pill" => t.radius_pill = num(value)?,
+        "border" => t.border = num(value)?,
+        "pad" => t.pad = num(value)?,
+        "gap" => t.gap = num(value)?,
+        "motion_ms" => t.motion.ms = (num(value)? as u32).max(1),
+        "osd_segmented" => {
+            t.osd_segmented = value.as_bool().ok_or_else(|| format!("theme.overrides.{key}: expected true or false"))?
+        }
+        _ => return Err(format!("theme.overrides.{key}: unknown token (known: {})", OVERRIDE_KEYS.join(", "))),
+    }
+    Ok(())
 }

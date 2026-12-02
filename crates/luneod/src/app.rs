@@ -42,8 +42,9 @@ use wayland_protocols::wp::{
     viewporter::client::{wp_viewport, wp_viewporter},
 };
 
+use crate::daemon::Core;
 use crate::osd::{self, OsdState, Phase};
-use crate::theme::{self, FONT_FILES, Theme, ThemeName};
+use crate::theme::{FONT_FILES, Theme};
 
 /// A hidden surface gives its images and layer surface back after this long.
 pub const FREE_AFTER: Duration = Duration::from_secs(60);
@@ -65,6 +66,8 @@ struct Surf {
     mapped: bool,
     pool: ImagePool,
     buffers: HashMap<u64, (wl_buffer::WlBuffer, Timeline)>,
+    /// Output the surface was created on (None: compositor's choice).
+    output: Option<String>,
 }
 
 impl Surf {
@@ -116,7 +119,9 @@ pub struct App {
     syncobj: wp_linux_drm_syncobj_manager_v1::WpLinuxDrmSyncobjManagerV1,
     feedback: Option<DmabufFeedback>,
     renderer: Option<Renderer>,
-    pub theme: &'static Theme,
+    pub theme: Theme,
+    /// How long the OSD stays after the last change.
+    pub linger: Duration,
     /// Output for the OSD by name (None: compositor's choice).
     pub output: Option<String>,
     /// Remembered scale per output name, so a new surface draws at the right scale at once.
@@ -128,7 +133,7 @@ pub struct App {
     pub osd_state: Option<OsdState>,
     osd_phase: Phase,
     osd_requested: Option<Instant>,
-    linger: Option<RegistrationToken>,
+    linger_timer: Option<RegistrationToken>,
     anim: Option<RegistrationToken>,
     free: Option<RegistrationToken>,
     scale_wait: Option<RegistrationToken>,
@@ -136,10 +141,12 @@ pub struct App {
     pub metrics: Metrics,
     start: Instant,
     pub exit: bool,
+    /// Daemon state (config, journal, IPC, sources); empty in the demo.
+    pub core: Core,
 }
 
 /// Connects to Wayland, binds the globals, creates the renderer. Errors are fatal for luneod.
-pub fn connect(theme: ThemeName) -> Result<(App, EventLoop<'static, App>), String> {
+pub fn connect(theme: Theme) -> Result<(App, EventLoop<'static, App>), String> {
     let start = Instant::now();
     let conn = Connection::connect_to_env().map_err(|e| format!("no Wayland display: {e}"))?;
     let (globals, event_queue) = registry_queue_init::<App>(&conn).map_err(|e| e.to_string())?;
@@ -165,7 +172,8 @@ pub fn connect(theme: ThemeName) -> Result<(App, EventLoop<'static, App>), Strin
             .map_err(|_| "compositor lacks wp_linux_drm_syncobj_manager_v1")?,
         feedback: None,
         renderer: None,
-        theme: theme::theme(theme),
+        theme,
+        linger: osd::LINGER,
         output: None,
         scales: HashMap::new(),
         hold: false,
@@ -173,13 +181,14 @@ pub fn connect(theme: ThemeName) -> Result<(App, EventLoop<'static, App>), Strin
         osd_state: None,
         osd_phase: Phase::Hidden,
         osd_requested: None,
-        linger: None,
+        linger_timer: None,
         anim: None,
         free: None,
         scale_wait: None,
         metrics: Metrics::default(),
         start,
         exit: false,
+        core: Core::default(),
     };
     let mut event_loop = event_loop;
     app.init_renderer(&mut event_loop)?;
@@ -212,21 +221,31 @@ impl App {
         Ok(())
     }
 
+    /// Handle of the event loop (cloned, so callers keep no borrow of the app).
+    pub fn handle(&self) -> LoopHandle<'static, App> {
+        self.handle.clone()
+    }
+
     pub fn osd_visible(&self) -> bool {
         !matches!(self.osd_phase, Phase::Hidden | Phase::Leaving(_))
     }
 
     /// Shows (or updates) the OSD and restarts its linger time.
     pub fn show_osd(&mut self, st: OsdState) {
+        crate::ipc::broadcast(
+            self,
+            "osd",
+            serde_json::json!({ "kind": format!("{:?}", st.kind).to_lowercase(), "value": st.value, "muted": st.muted }),
+        );
         let was_visible = self.osd_visible();
         self.osd_state = Some(st);
         self.cancel(Which::Free);
         if !self.hold {
             self.cancel(Which::Linger);
-            self.linger = self
+            self.linger_timer = self
                 .handle
-                .insert_source(Timer::from_duration(osd::LINGER), |_, _, app: &mut App| {
-                    app.linger = None;
+                .insert_source(Timer::from_duration(self.linger), |_, _, app: &mut App| {
+                    app.linger_timer = None;
                     app.hide_osd();
                     TimeoutAction::Drop
                 })
@@ -238,11 +257,15 @@ impl App {
             }
             return;
         }
+        // A hidden surface on another output than the wanted one is recreated there.
+        if self.osd_surf.as_ref().is_some_and(|s| !s.mapped && s.output != self.output) {
+            self.free_osd();
+        }
         self.metrics.shows += 1;
         self.osd_requested = Some(Instant::now());
         self.osd_phase = Phase::Pending;
         self.cancel(Which::Anim);
-        let g = osd::geometry(self.theme);
+        let g = osd::geometry(&self.theme);
         match &mut self.osd_surf {
             Some(s) if s.mapped => {
                 // Was leaving: enter again from the current frame.
@@ -262,7 +285,7 @@ impl App {
 
     /// Animations start one frame in, so their first repaint already shows a change.
     fn anim_start(&self) -> Instant {
-        Instant::now() - osd::frame_interval(self.theme)
+        Instant::now() - osd::frame_interval(&self.theme)
     }
 
     pub fn hide_osd(&mut self) {
@@ -280,10 +303,10 @@ impl App {
     }
 
     /// Switches the theme; a visible OSD is resized and redrawn.
-    pub fn set_theme(&mut self, name: ThemeName) {
-        let same = osd::geometry(self.theme) == osd::geometry(theme::theme(name));
-        self.theme = theme::theme(name);
-        let g = osd::geometry(self.theme);
+    pub fn set_theme(&mut self, theme: Theme) {
+        let same = osd::geometry(&self.theme) == osd::geometry(&theme);
+        self.theme = theme;
+        let g = osd::geometry(&self.theme);
         let Some(s) = &mut self.osd_surf else { return };
         if same {
             if s.mapped {
@@ -298,9 +321,14 @@ impl App {
         }
     }
 
+    /// Output the OSD surface lives on (None: none or compositor's choice).
+    pub fn osd_output(&self) -> Option<&str> {
+        self.osd_surf.as_ref().and_then(|s| s.output.as_deref())
+    }
+
     fn create_osd_surface(&mut self) {
         let qh = &self.qh;
-        let g = osd::geometry(self.theme);
+        let g = osd::geometry(&self.theme);
         let output = self.output.as_ref().and_then(|name| {
             self.output_state
                 .outputs()
@@ -333,6 +361,7 @@ impl App {
             mapped: false,
             pool: ImagePool::default(),
             buffers: HashMap::new(),
+            output: output.is_some().then(|| self.output.clone()).flatten(),
         });
     }
 
@@ -364,10 +393,10 @@ impl App {
         };
         let now = Instant::now();
         if matches!(self.osd_phase, Phase::Pending) {
-            self.osd_phase = Phase::Entering(now - osd::frame_interval(self.theme));
+            self.osd_phase = Phase::Entering(now - osd::frame_interval(&self.theme));
         }
         let t = self.theme;
-        let vis = osd::progress(t, self.osd_phase, now);
+        let vis = osd::progress(&t, self.osd_phase, now);
         let scale = scale120 as f64 / 120.0;
         let (lw, lh) = s.logical;
         let (w, h) = ((lw as f64 * scale).round() as u32, (lh as f64 * scale).round() as u32);
@@ -375,7 +404,7 @@ impl App {
         let t0 = Instant::now();
         let r = self.renderer.as_mut().expect("renderer");
         let mut c = r.canvas(scale as f32);
-        osd::paint(&mut c, t, &st, vis, h as f32 / scale as f32);
+        osd::paint(&mut c, &t, &st, vis, h as f32 / scale as f32);
         let frame = r.render(&mut s.pool, w, h);
         let us = t0.elapsed().as_micros() as u64;
         let freed = s.pool.take_freed();
@@ -421,7 +450,7 @@ impl App {
         }
 
         // Animation: next repaint, or settle.
-        if osd::settled(t, self.osd_phase, now) {
+        if osd::settled(&t, self.osd_phase, now) {
             self.cancel(Which::Anim);
             match self.osd_phase {
                 Phase::Entering(_) => self.osd_phase = Phase::Shown,
@@ -434,7 +463,7 @@ impl App {
         } else if self.anim.is_none() {
             self.anim = self
                 .handle
-                .insert_source(Timer::from_duration(osd::frame_interval(t)), |_, _, app: &mut App| {
+                .insert_source(Timer::from_duration(osd::frame_interval(&t)), |_, _, app: &mut App| {
                     app.anim = None;
                     app.draw_osd();
                     TimeoutAction::Drop
@@ -445,11 +474,11 @@ impl App {
 
     /// Renders the fully visible OSD offscreen: (w, h, premultiplied RGBA).
     pub fn snapshot_osd(&mut self, st: OsdState, scale: f32) -> Result<(u32, u32, Vec<u8>), String> {
-        let g = osd::geometry(self.theme);
+        let g = osd::geometry(&self.theme);
         let (w, h) = ((g.w as f32 * scale).round() as u32, (g.h as f32 * scale).round() as u32);
         let r = self.renderer.as_mut().expect("renderer");
         let mut c = r.canvas(scale);
-        osd::paint(&mut c, self.theme, &st, 1.0, h as f32 / scale);
+        osd::paint(&mut c, &self.theme, &st, 1.0, h as f32 / scale);
         Ok((w, h, r.snapshot(w, h)?))
     }
 
@@ -492,7 +521,7 @@ impl App {
 
     fn cancel(&mut self, which: Which) {
         let slot = match which {
-            Which::Linger => &mut self.linger,
+            Which::Linger => &mut self.linger_timer,
             Which::Anim => &mut self.anim,
             Which::Free => &mut self.free,
         };
@@ -525,8 +554,8 @@ impl App {
     }
 
     fn on_scale(&mut self, scale120: u32) {
-        if let Some(name) = &self.output {
-            self.scales.insert(name.clone(), scale120);
+        if let Some(name) = self.osd_surf.as_ref().and_then(|s| s.output.clone()) {
+            self.scales.insert(name, scale120);
         }
         let Some(s) = &mut self.osd_surf else { return };
         if s.scale120 == Some(scale120) {

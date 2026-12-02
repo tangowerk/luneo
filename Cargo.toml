@@ -17,6 +17,15 @@ smithay-client-toolkit = { version = "0.21", default-features = false, features 
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 calloop = { version = "0.14", features = ["signals"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
+schemars = { version = "1", default-features = false, features = ["derive", "std"] }
+pipewire = "0.10"
+udev = "0.9"
+dbus = "0.9"
+inotify = { version = "0.11", default-features = false }
 
 [profile.release]
 opt-level = 3
