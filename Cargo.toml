@@ -1,0 +1,26 @@
+[workspace]
+resolver = "3"
+members = ["crates/render", "crates/proto", "crates/luneod", "crates/luneo"]
+exclude = ["spike"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+repository = "https://github.com/tangowerk/luneo"
+
+[workspace.dependencies]
+ash = { version = "0.38", default-features = false, features = ["loaded", "std"] }
+cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash", "fontconfig"] }
+swash = "0.2"
+smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+calloop = { version = "0.14", features = ["signals"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

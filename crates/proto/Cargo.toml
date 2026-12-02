@@ -1,0 +1,6 @@
+[package]
+name = "luneo-proto"
+description = "Types of the luneo IPC protocol (JSON lines over a Unix socket)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true

@@ -1,0 +1,14 @@
+// Shared by quad.vert and quad.frag. Instances, vector glyph data and the bitmap atlas are read
+// through buffer device addresses: one pipeline, no descriptors, no vertex input.
+#extension GL_EXT_buffer_reference : require
+
+// kind (a.x): 0 shape, 1 vector glyph, 2 atlas glyph.
+//   shape:  rect = quad (box grown by blur), a = (0, radius, border, blur), b = box x, y, w, h
+//   vector: rect = quad, a = (1, header, px per font unit, -), b = baseline origin x, y
+//   atlas:  rect = whole-pixel glyph box, a = (2, byte offset, row width, -)
+// All in physical pixels, colour premultiplied.
+struct Inst { vec4 rect; vec4 color; vec4 a; vec4 b; };
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Insts { Inst i[]; };
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Glyphs { vec4 g[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Atlas { uint w[]; };
+layout(push_constant) uniform PC { vec2 size; Insts insts; Glyphs glyphs; Atlas atlas; } pc;

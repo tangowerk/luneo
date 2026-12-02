@@ -1,0 +1,720 @@
+//! Vulkan context and exportable render targets. All `unsafe` of luneo lives in this crate.
+//!
+//! Images are created with a DRM format modifier the compositor accepts, exported as dmabuf,
+//! and each carries its own timeline semaphore (exported as DRM syncobj) for explicit sync:
+//! point 2k+1 = rendering done (acquire), 2k+2 = compositor done (release).
+
+use std::os::fd::{FromRawFd, OwnedFd};
+use std::time::Duration;
+
+use ash::{ext, khr, vk};
+
+pub const FORMAT: vk::Format = vk::Format::B8G8R8A8_UNORM; // = DRM ARGB8888
+
+pub(crate) struct Gpu {
+    _entry: ash::Entry,
+    instance: ash::Instance,
+    pdev: vk::PhysicalDevice,
+    pub device: ash::Device,
+    queue: vk::Queue,
+    qfam: u32,
+    pool: vk::CommandPool,
+    mem_fd: khr::external_memory_fd::Device,
+    sem_fd: khr::external_semaphore_fd::Device,
+    drm_mod: ext::image_drm_format_modifier::Device,
+    mem_props: vk::PhysicalDeviceMemoryProperties,
+    /// Modifiers usable as exportable colour attachment and accepted by the compositor.
+    modifiers: Vec<u64>,
+    layout: vk::PipelineLayout,
+    pipeline: vk::Pipeline,
+}
+
+/// A host-visible buffer read by shaders through its device address.
+pub(crate) struct Buf {
+    buf: vk::Buffer,
+    mem: vk::DeviceMemory,
+    ptr: *mut u8,
+    pub size: usize,
+    pub addr: u64,
+}
+
+/// Push constants, matching `PC` in the shaders.
+#[repr(C)]
+pub(crate) struct Push {
+    pub size: [f32; 2],
+    pub insts: u64,
+    pub glyphs: u64,
+    pub atlas: u64,
+}
+
+pub(crate) struct Target {
+    pub w: u32,
+    pub h: u32,
+    pub image: vk::Image,
+    pub view: vk::ImageView,
+    mem: vk::DeviceMemory,
+    pub sem: vk::Semaphore,
+    pub cmd: vk::CommandBuffer,
+    /// Last release point handed to the compositor (0 = never presented).
+    pub release: u64,
+    pub modifier: u64,
+    /// Instances of the frame in flight on this target.
+    pub insts: Option<Buf>,
+}
+
+fn dev_major_minor(dev: u64) -> (i64, i64) {
+    let major = ((dev >> 8) & 0xfff) | ((dev >> 32) & !0xfff);
+    let minor = (dev & 0xff) | ((dev >> 12) & !0xff);
+    (major as i64, minor as i64)
+}
+
+impl Gpu {
+    pub fn new(main_device: u64, wanted: &[u64]) -> Result<Gpu, String> {
+        let e = |r: vk::Result| r.to_string();
+        unsafe {
+            // The loader opens every installed driver; lavapipe alone maps libLLVM (~5 MB PSS)
+            // although it can never be the compositor's device. Skip it unless the user chose.
+            // Safe: called before any other thread exists.
+            if std::env::var_os("VK_LOADER_DRIVERS_SELECT").is_none()
+                && std::env::var_os("VK_LOADER_DRIVERS_DISABLE").is_none()
+            {
+                std::env::set_var("VK_LOADER_DRIVERS_DISABLE", "*lvp*");
+            }
+            let entry = ash::Entry::load().map_err(|err| err.to_string())?;
+            let app = vk::ApplicationInfo::default().application_name(c"luneo").api_version(vk::API_VERSION_1_3);
+            let instance = entry.create_instance(&vk::InstanceCreateInfo::default().application_info(&app), None).map_err(e)?;
+
+            // Pick the physical device that is the compositor's main device.
+            let (maj, min) = dev_major_minor(main_device);
+            let mut pick = None;
+            for pdev in instance.enumerate_physical_devices().map_err(e)? {
+                let exts = instance.enumerate_device_extension_properties(pdev).map_err(e)?;
+                let has = |n: &std::ffi::CStr| exts.iter().any(|x| x.extension_name_as_c_str() == Ok(n));
+                if !has(ext::physical_device_drm::NAME) {
+                    continue;
+                }
+                let mut drm = vk::PhysicalDeviceDrmPropertiesEXT::default();
+                let mut p2 = vk::PhysicalDeviceProperties2::default().push_next(&mut drm);
+                instance.get_physical_device_properties2(pdev, &mut p2);
+                let hit = (drm.has_render != 0 && (drm.render_major, drm.render_minor) == (maj, min))
+                    || (drm.has_primary != 0 && (drm.primary_major, drm.primary_minor) == (maj, min));
+                if hit {
+                    pick = Some(pdev);
+                    break;
+                }
+            }
+            let pdev = pick.ok_or("no Vulkan device matches the compositor's main device")?;
+
+            let qfam = instance
+                .get_physical_device_queue_family_properties(pdev)
+                .iter()
+                .position(|q| q.queue_flags.contains(vk::QueueFlags::GRAPHICS))
+                .ok_or("no graphics queue")? as u32;
+            let prio = [1.0];
+            let qinfo = [vk::DeviceQueueCreateInfo::default().queue_family_index(qfam).queue_priorities(&prio)];
+            let ext_names = [
+                khr::external_memory_fd::NAME.as_ptr(),
+                ext::external_memory_dma_buf::NAME.as_ptr(),
+                ext::image_drm_format_modifier::NAME.as_ptr(),
+                khr::external_semaphore_fd::NAME.as_ptr(),
+                ext::queue_family_foreign::NAME.as_ptr(),
+            ];
+            let mut f13 = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true).synchronization2(true);
+            let mut f12 = vk::PhysicalDeviceVulkan12Features::default().timeline_semaphore(true).buffer_device_address(true);
+            let dinfo = vk::DeviceCreateInfo::default()
+                .queue_create_infos(&qinfo)
+                .enabled_extension_names(&ext_names)
+                .push_next(&mut f13)
+                .push_next(&mut f12);
+            let device = instance.create_device(pdev, &dinfo, None).map_err(e)?;
+            let queue = device.get_device_queue(qfam, 0);
+            let pool = device
+                .create_command_pool(
+                    &vk::CommandPoolCreateInfo::default()
+                        .queue_family_index(qfam)
+                        .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER),
+                    None,
+                )
+                .map_err(e)?;
+
+            let mut gpu = Gpu {
+                mem_fd: khr::external_memory_fd::Device::new(&instance, &device),
+                sem_fd: khr::external_semaphore_fd::Device::new(&instance, &device),
+                drm_mod: ext::image_drm_format_modifier::Device::new(&instance, &device),
+                mem_props: instance.get_physical_device_memory_properties(pdev),
+                _entry: entry,
+                instance,
+                pdev,
+                device,
+                queue,
+                qfam,
+                pool,
+                modifiers: Vec::new(),
+                layout: vk::PipelineLayout::null(),
+                pipeline: vk::Pipeline::null(),
+            };
+            gpu.create_pipeline()?;
+            gpu.modifiers = gpu.usable_modifiers(wanted);
+            if gpu.modifiers.is_empty() {
+                return Err("no common ARGB8888 modifier".into());
+            }
+            Ok(gpu)
+        }
+    }
+
+    fn create_pipeline(&mut self) -> Result<(), String> {
+        let e = |r: vk::Result| r.to_string();
+        unsafe {
+            let d = &self.device;
+            let module = |bytes: &[u8]| {
+                let code = ash::util::read_spv(&mut std::io::Cursor::new(bytes)).unwrap();
+                d.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&code), None)
+            };
+            let vs = module(include_bytes!(concat!(env!("OUT_DIR"), "/quad.vert.spv"))).map_err(e)?;
+            let fs = module(include_bytes!(concat!(env!("OUT_DIR"), "/quad.frag.spv"))).map_err(e)?;
+            let ranges = [vk::PushConstantRange::default()
+                .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT)
+                .size(std::mem::size_of::<Push>() as u32)];
+            self.layout = d
+                .create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().push_constant_ranges(&ranges), None)
+                .map_err(e)?;
+            let stages = [
+                vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(vs).name(c"main"),
+                vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(fs).name(c"main"),
+            ];
+            let vin = vk::PipelineVertexInputStateCreateInfo::default();
+            let ia = vk::PipelineInputAssemblyStateCreateInfo::default().topology(vk::PrimitiveTopology::TRIANGLE_LIST);
+            let vp = vk::PipelineViewportStateCreateInfo::default().viewport_count(1).scissor_count(1);
+            let rs = vk::PipelineRasterizationStateCreateInfo::default()
+                .polygon_mode(vk::PolygonMode::FILL)
+                .cull_mode(vk::CullModeFlags::NONE)
+                .line_width(1.0);
+            let ms = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(vk::SampleCountFlags::TYPE_1);
+            // Premultiplied alpha "over".
+            let blend = [vk::PipelineColorBlendAttachmentState::default()
+                .blend_enable(true)
+                .src_color_blend_factor(vk::BlendFactor::ONE)
+                .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+                .color_blend_op(vk::BlendOp::ADD)
+                .src_alpha_blend_factor(vk::BlendFactor::ONE)
+                .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+                .alpha_blend_op(vk::BlendOp::ADD)
+                .color_write_mask(vk::ColorComponentFlags::RGBA)];
+            let cb = vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend);
+            let dyn_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
+            let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dyn_states);
+            let formats = [FORMAT];
+            let mut rendering = vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&formats);
+            let info = vk::GraphicsPipelineCreateInfo::default()
+                .stages(&stages)
+                .vertex_input_state(&vin)
+                .input_assembly_state(&ia)
+                .viewport_state(&vp)
+                .rasterization_state(&rs)
+                .multisample_state(&ms)
+                .color_blend_state(&cb)
+                .dynamic_state(&dynamic)
+                .layout(self.layout)
+                .push_next(&mut rendering);
+            let p = d
+                .create_graphics_pipelines(vk::PipelineCache::null(), &[info], None)
+                .map_err(|(_, r)| r.to_string())?;
+            self.pipeline = p[0];
+            d.destroy_shader_module(vs, None);
+            d.destroy_shader_module(fs, None);
+            Ok(())
+        }
+    }
+
+    /// First memory type with `required` (and `preferred` if possible). AMD device-coherent
+    /// types are skipped: using them without the deviceCoherentMemory feature is invalid
+    /// (picking one for the dmabuf gave random corruption in the compositor).
+    fn memory_type(&self, bits: u32, required: vk::MemoryPropertyFlags, preferred: vk::MemoryPropertyFlags) -> Option<u32> {
+        let ok = |i: &u32| {
+            let f = self.mem_props.memory_types[*i as usize].property_flags;
+            bits & (1 << i) != 0 && f.contains(required) && !f.contains(vk::MemoryPropertyFlags::DEVICE_COHERENT_AMD)
+        };
+        let has = |i: &u32| self.mem_props.memory_types[*i as usize].property_flags.contains(preferred);
+        let mut all = (0..self.mem_props.memory_type_count).filter(ok);
+        (0..self.mem_props.memory_type_count).filter(ok).find(has).or_else(|| all.next())
+    }
+
+    /// Host-visible storage buffer with a device address, persistently mapped.
+    pub fn create_buf(&self, size: usize) -> Result<Buf, String> {
+        let e = |r: vk::Result| r.to_string();
+        unsafe {
+            let d = &self.device;
+            let buf = d
+                .create_buffer(
+                    &vk::BufferCreateInfo::default()
+                        .size(size as u64)
+                        .usage(vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS),
+                    None,
+                )
+                .map_err(e)?;
+            let req = d.get_buffer_memory_requirements(buf);
+            let want = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+            let type_index = self
+                .memory_type(req.memory_type_bits, want, vk::MemoryPropertyFlags::DEVICE_LOCAL)
+                .ok_or("no host-visible memory")?;
+            let mut flags = vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
+            let mem = d
+                .allocate_memory(
+                    &vk::MemoryAllocateInfo::default()
+                        .allocation_size(req.size)
+                        .memory_type_index(type_index)
+                        .push_next(&mut flags),
+                    None,
+                )
+                .map_err(e)?;
+            d.bind_buffer_memory(buf, mem, 0).map_err(e)?;
+            let ptr = d.map_memory(mem, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty()).map_err(e)? as *mut u8;
+            let addr = d.get_buffer_device_address(&vk::BufferDeviceAddressInfo::default().buffer(buf));
+            Ok(Buf { buf, mem, ptr, size, addr })
+        }
+    }
+
+    pub fn write_buf<T: Copy>(&self, b: &Buf, offset_items: usize, items: &[T]) {
+        let sz = std::mem::size_of_val(items);
+        let off = offset_items * std::mem::size_of::<T>();
+        assert!(off + sz <= b.size);
+        unsafe { std::ptr::copy_nonoverlapping(items.as_ptr() as *const u8, b.ptr.add(off), sz) };
+    }
+
+    pub fn destroy_buf(&self, b: Buf) {
+        unsafe {
+            self.device.unmap_memory(b.mem);
+            self.device.destroy_buffer(b.buf, None);
+            self.device.free_memory(b.mem, None);
+        }
+    }
+
+    /// Records the instanced draw of `count` instances (inside `render`).
+    pub fn draw(&self, cmd: vk::CommandBuffer, w: u32, h: u32, push: &Push, count: u32) {
+        unsafe {
+            let d = &self.device;
+            d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.pipeline);
+            d.cmd_set_viewport(
+                cmd,
+                0,
+                &[vk::Viewport { x: 0.0, y: 0.0, width: w as f32, height: h as f32, min_depth: 0.0, max_depth: 1.0 }],
+            );
+            d.cmd_set_scissor(cmd, 0, &[vk::Rect2D { offset: vk::Offset2D::default(), extent: vk::Extent2D { width: w, height: h } }]);
+            let bytes = std::slice::from_raw_parts(push as *const Push as *const u8, std::mem::size_of::<Push>());
+            d.cmd_push_constants(cmd, self.layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, bytes);
+            d.cmd_draw(cmd, 6, count, 0, 0);
+        }
+    }
+
+    /// Modifiers the device can render to and export, intersected with the compositor's list.
+    unsafe fn usable_modifiers(&self, wanted: &[u64]) -> Vec<u64> {
+        unsafe {
+            let mut list = vk::DrmFormatModifierPropertiesListEXT::default();
+            let mut fp = vk::FormatProperties2::default().push_next(&mut list);
+            self.instance.get_physical_device_format_properties2(self.pdev, FORMAT, &mut fp);
+            let mut props = vec![vk::DrmFormatModifierPropertiesEXT::default(); list.drm_format_modifier_count as usize];
+            list.p_drm_format_modifier_properties = props.as_mut_ptr();
+            let mut fp = vk::FormatProperties2::default().push_next(&mut list);
+            self.instance.get_physical_device_format_properties2(self.pdev, FORMAT, &mut fp);
+
+            props
+                .iter()
+                .filter(|p| p.drm_format_modifier_tiling_features.contains(vk::FormatFeatureFlags::COLOR_ATTACHMENT))
+                .map(|p| p.drm_format_modifier)
+                .filter(|m| wanted.contains(m))
+                .filter(|&m| {
+                    let mut mi = vk::PhysicalDeviceImageDrmFormatModifierInfoEXT::default()
+                        .drm_format_modifier(m)
+                        .sharing_mode(vk::SharingMode::EXCLUSIVE);
+                    let mut ext_info = vk::PhysicalDeviceExternalImageFormatInfo::default()
+                        .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
+                    let info = vk::PhysicalDeviceImageFormatInfo2::default()
+                        .format(FORMAT)
+                        .ty(vk::ImageType::TYPE_2D)
+                        .tiling(vk::ImageTiling::DRM_FORMAT_MODIFIER_EXT)
+                        .usage(vk::ImageUsageFlags::COLOR_ATTACHMENT)
+                        .push_next(&mut mi)
+                        .push_next(&mut ext_info);
+                    let mut ext_props = vk::ExternalImageFormatProperties::default();
+                    let mut out = vk::ImageFormatProperties2::default().push_next(&mut ext_props);
+                    self.instance.get_physical_device_image_format_properties2(self.pdev, &info, &mut out).is_ok()
+                        && ext_props
+                            .external_memory_properties
+                            .external_memory_features
+                            .contains(vk::ExternalMemoryFeatureFlags::EXPORTABLE)
+                })
+                .collect()
+        }
+    }
+
+    /// Creates an exportable render target. Returns it with the dmabuf planes and the syncobj fd.
+    #[allow(clippy::type_complexity)]
+    pub fn create_target(&self, w: u32, h: u32) -> Result<(Target, Vec<(OwnedFd, u32, u32)>, OwnedFd), String> {
+        let e = |r: vk::Result| r.to_string();
+        unsafe {
+            let d = &self.device;
+            let mut mod_list = vk::ImageDrmFormatModifierListCreateInfoEXT::default().drm_format_modifiers(&self.modifiers);
+            let mut ext_mem =
+                vk::ExternalMemoryImageCreateInfo::default().handle_types(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
+            let info = vk::ImageCreateInfo::default()
+                .image_type(vk::ImageType::TYPE_2D)
+                .format(FORMAT)
+                .extent(vk::Extent3D { width: w, height: h, depth: 1 })
+                .mip_levels(1)
+                .array_layers(1)
+                .samples(vk::SampleCountFlags::TYPE_1)
+                .tiling(vk::ImageTiling::DRM_FORMAT_MODIFIER_EXT)
+                .usage(vk::ImageUsageFlags::COLOR_ATTACHMENT)
+                .sharing_mode(vk::SharingMode::EXCLUSIVE)
+                .initial_layout(vk::ImageLayout::UNDEFINED)
+                .push_next(&mut mod_list)
+                .push_next(&mut ext_mem);
+            let image = d.create_image(&info, None).map_err(e)?;
+
+            let req = d.get_image_memory_requirements(image);
+            let type_index = self
+                .memory_type(req.memory_type_bits, vk::MemoryPropertyFlags::empty(), vk::MemoryPropertyFlags::DEVICE_LOCAL)
+                .ok_or("no memory type")?;
+            let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().image(image);
+            let mut export =
+                vk::ExportMemoryAllocateInfo::default().handle_types(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
+            let alloc = vk::MemoryAllocateInfo::default()
+                .allocation_size(req.size)
+                .memory_type_index(type_index)
+                .push_next(&mut dedicated)
+                .push_next(&mut export);
+            let mem = d.allocate_memory(&alloc, None).map_err(e)?;
+            d.bind_image_memory(image, mem, 0).map_err(e)?;
+
+            let mut mod_props = vk::ImageDrmFormatModifierPropertiesEXT::default();
+            self.drm_mod.get_image_drm_format_modifier_properties(image, &mut mod_props).map_err(e)?;
+            let modifier = mod_props.drm_format_modifier;
+            let plane_count = self
+                .plane_count(modifier)
+                .ok_or("modifier without properties")?;
+
+            let fd = self
+                .mem_fd
+                .get_memory_fd(
+                    &vk::MemoryGetFdInfoKHR::default()
+                        .memory(mem)
+                        .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT),
+                )
+                .map_err(e)?;
+            let fd = OwnedFd::from_raw_fd(fd);
+            let aspects = [
+                vk::ImageAspectFlags::MEMORY_PLANE_0_EXT,
+                vk::ImageAspectFlags::MEMORY_PLANE_1_EXT,
+                vk::ImageAspectFlags::MEMORY_PLANE_2_EXT,
+                vk::ImageAspectFlags::MEMORY_PLANE_3_EXT,
+            ];
+            let mut planes = Vec::new();
+            for aspect in aspects.iter().take(plane_count as usize) {
+                let layout = d.get_image_subresource_layout(
+                    image,
+                    vk::ImageSubresource { aspect_mask: *aspect, mip_level: 0, array_layer: 0 },
+                );
+                planes.push((fd.try_clone().map_err(|e| e.to_string())?, layout.offset as u32, layout.row_pitch as u32));
+            }
+
+            let view = d
+                .create_image_view(
+                    &vk::ImageViewCreateInfo::default()
+                        .image(image)
+                        .view_type(vk::ImageViewType::TYPE_2D)
+                        .format(FORMAT)
+                        .subresource_range(color_range()),
+                    None,
+                )
+                .map_err(e)?;
+
+            let mut sem_type =
+                vk::SemaphoreTypeCreateInfo::default().semaphore_type(vk::SemaphoreType::TIMELINE).initial_value(0);
+            let mut sem_export = vk::ExportSemaphoreCreateInfo::default()
+                .handle_types(vk::ExternalSemaphoreHandleTypeFlags::OPAQUE_FD);
+            let sem = d
+                .create_semaphore(
+                    &vk::SemaphoreCreateInfo::default().push_next(&mut sem_type).push_next(&mut sem_export),
+                    None,
+                )
+                .map_err(e)?;
+            // On Mesa drivers an opaque semaphore fd is a DRM syncobj fd (verify on other drivers).
+            let sem_fd = self
+                .sem_fd
+                .get_semaphore_fd(
+                    &vk::SemaphoreGetFdInfoKHR::default()
+                        .semaphore(sem)
+                        .handle_type(vk::ExternalSemaphoreHandleTypeFlags::OPAQUE_FD),
+                )
+                .map_err(e)?;
+
+            let cmd = d
+                .allocate_command_buffers(
+                    &vk::CommandBufferAllocateInfo::default()
+                        .command_pool(self.pool)
+                        .level(vk::CommandBufferLevel::PRIMARY)
+                        .command_buffer_count(1),
+                )
+                .map_err(e)?[0];
+
+            let t = Target { w, h, image, view, mem, sem, cmd, release: 0, modifier, insts: None };
+            Ok((t, planes, OwnedFd::from_raw_fd(sem_fd)))
+        }
+    }
+
+    fn plane_count(&self, modifier: u64) -> Option<u32> {
+        unsafe {
+            let mut list = vk::DrmFormatModifierPropertiesListEXT::default();
+            let mut fp = vk::FormatProperties2::default().push_next(&mut list);
+            self.instance.get_physical_device_format_properties2(self.pdev, FORMAT, &mut fp);
+            let mut props = vec![vk::DrmFormatModifierPropertiesEXT::default(); list.drm_format_modifier_count as usize];
+            list.p_drm_format_modifier_properties = props.as_mut_ptr();
+            let mut fp = vk::FormatProperties2::default().push_next(&mut list);
+            self.instance.get_physical_device_format_properties2(self.pdev, FORMAT, &mut fp);
+            props.iter().find(|p| p.drm_format_modifier == modifier).map(|p| p.drm_format_modifier_plane_count)
+        }
+    }
+
+    /// True once the compositor has released the target (or it was never presented).
+    pub fn is_free(&self, t: &Target) -> bool {
+        t.release == 0 || unsafe { self.device.get_semaphore_counter_value(t.sem) }.is_ok_and(|v| v >= t.release)
+    }
+
+    /// Blocks up to `timeout` for the release point.
+    pub fn wait_free(&self, t: &Target, timeout: Duration) -> bool {
+        if self.is_free(t) {
+            return true;
+        }
+        let sems = [t.sem];
+        let vals = [t.release];
+        let info = vk::SemaphoreWaitInfo::default().semaphores(&sems).values(&vals);
+        unsafe { self.device.wait_semaphores(&info, timeout.as_nanos() as u64) }.is_ok()
+    }
+
+    /// Records `record` between ownership/layout barriers and dynamic rendering into `t`,
+    /// submits, and returns the (acquire, release) points for the compositor.
+    pub fn render(&self, t: &mut Target, clear: [f32; 4], record: impl FnOnce(&ash::Device, vk::CommandBuffer)) -> (u64, u64) {
+        unsafe {
+            let d = &self.device;
+            let cmd = t.cmd;
+            d.reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty()).unwrap();
+            d.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))
+                .unwrap();
+            // Contents are discarded, so no ownership acquire from the foreign queue is needed:
+            // a plain UNDEFINED transition.
+            let acquire = [vk::ImageMemoryBarrier2::default()
+                .src_stage_mask(vk::PipelineStageFlags2::NONE)
+                .dst_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
+                .dst_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE)
+                .old_layout(vk::ImageLayout::UNDEFINED)
+                .new_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .image(t.image)
+                .subresource_range(color_range())];
+            d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().image_memory_barriers(&acquire));
+
+            let att = [vk::RenderingAttachmentInfo::default()
+                .image_view(t.view)
+                .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                .load_op(vk::AttachmentLoadOp::CLEAR)
+                .store_op(vk::AttachmentStoreOp::STORE)
+                .clear_value(vk::ClearValue { color: vk::ClearColorValue { float32: clear } })];
+            let area = vk::Rect2D { offset: vk::Offset2D::default(), extent: vk::Extent2D { width: t.w, height: t.h } };
+            d.cmd_begin_rendering(
+                cmd,
+                &vk::RenderingInfo::default().render_area(area).layer_count(1).color_attachments(&att),
+            );
+            record(d, cmd);
+            d.cmd_end_rendering(cmd);
+
+            // Hand it to the compositor.
+            let release = [vk::ImageMemoryBarrier2::default()
+                .src_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
+                .src_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE)
+                .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+                .dst_access_mask(vk::AccessFlags2::MEMORY_READ)
+                .old_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                .new_layout(vk::ImageLayout::GENERAL)
+                .src_queue_family_index(self.qfam)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_FOREIGN_EXT)
+                .image(t.image)
+                .subresource_range(color_range())];
+            d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().image_memory_barriers(&release));
+            d.end_command_buffer(cmd).unwrap();
+
+            let acquire_point = t.release + 1;
+            let release_point = t.release + 2;
+            let cmds = [vk::CommandBufferSubmitInfo::default().command_buffer(cmd)];
+            let signal = [vk::SemaphoreSubmitInfo::default()
+                .semaphore(t.sem)
+                .value(acquire_point)
+                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
+            let submit = [vk::SubmitInfo2::default().command_buffer_infos(&cmds).signal_semaphore_infos(&signal)];
+            d.queue_submit2(self.queue, &submit, vk::Fence::null()).unwrap();
+            t.release = release_point;
+            (acquire_point, release_point)
+        }
+    }
+
+    pub fn destroy_target(&self, mut t: Target) {
+        if let Some(b) = t.insts.take() {
+            self.destroy_buf(b);
+        }
+        unsafe {
+            let d = &self.device;
+            d.free_command_buffers(self.pool, &[t.cmd]);
+            d.destroy_semaphore(t.sem, None);
+            d.destroy_image_view(t.view, None);
+            d.destroy_image(t.image, None);
+            d.free_memory(t.mem, None);
+        }
+    }
+
+    pub fn wait_idle(&self) {
+        unsafe { self.device.device_wait_idle() }.ok();
+    }
+
+    /// Renders offscreen into a plain image and reads it back (BGRA, premultiplied).
+    /// For snapshots and tests; blocks until the GPU is done.
+    pub fn snapshot(&self, w: u32, h: u32, record: impl FnOnce(vk::CommandBuffer)) -> Result<Vec<u8>, String> {
+        let e = |r: vk::Result| r.to_string();
+        unsafe {
+            let d = &self.device;
+            let image = d
+                .create_image(
+                    &vk::ImageCreateInfo::default()
+                        .image_type(vk::ImageType::TYPE_2D)
+                        .format(FORMAT)
+                        .extent(vk::Extent3D { width: w, height: h, depth: 1 })
+                        .mip_levels(1)
+                        .array_layers(1)
+                        .samples(vk::SampleCountFlags::TYPE_1)
+                        .tiling(vk::ImageTiling::OPTIMAL)
+                        .usage(vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC)
+                        .initial_layout(vk::ImageLayout::UNDEFINED),
+                    None,
+                )
+                .map_err(e)?;
+            let req = d.get_image_memory_requirements(image);
+            let ti = self
+                .memory_type(req.memory_type_bits, vk::MemoryPropertyFlags::empty(), vk::MemoryPropertyFlags::DEVICE_LOCAL)
+                .ok_or("no memory type")?;
+            let mem = d
+                .allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(req.size).memory_type_index(ti), None)
+                .map_err(e)?;
+            d.bind_image_memory(image, mem, 0).map_err(e)?;
+            let view = d
+                .create_image_view(
+                    &vk::ImageViewCreateInfo::default()
+                        .image(image)
+                        .view_type(vk::ImageViewType::TYPE_2D)
+                        .format(FORMAT)
+                        .subresource_range(color_range()),
+                    None,
+                )
+                .map_err(e)?;
+
+            let size = (w * h * 4) as u64;
+            let buf = d
+                .create_buffer(&vk::BufferCreateInfo::default().size(size).usage(vk::BufferUsageFlags::TRANSFER_DST), None)
+                .map_err(e)?;
+            let breq = d.get_buffer_memory_requirements(buf);
+            let host = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+            let bti = self
+                .memory_type(breq.memory_type_bits, host, vk::MemoryPropertyFlags::HOST_CACHED)
+                .ok_or("no host memory")?;
+            let bmem = d
+                .allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(breq.size).memory_type_index(bti), None)
+                .map_err(e)?;
+            d.bind_buffer_memory(buf, bmem, 0).map_err(e)?;
+
+            let cmd = d
+                .allocate_command_buffers(
+                    &vk::CommandBufferAllocateInfo::default()
+                        .command_pool(self.pool)
+                        .level(vk::CommandBufferLevel::PRIMARY)
+                        .command_buffer_count(1),
+                )
+                .map_err(e)?[0];
+            d.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))
+                .map_err(e)?;
+            let to_att = [vk::ImageMemoryBarrier2::default()
+                .dst_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
+                .dst_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE)
+                .old_layout(vk::ImageLayout::UNDEFINED)
+                .new_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                .image(image)
+                .subresource_range(color_range())];
+            d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().image_memory_barriers(&to_att));
+            let att = [vk::RenderingAttachmentInfo::default()
+                .image_view(view)
+                .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                .load_op(vk::AttachmentLoadOp::CLEAR)
+                .store_op(vk::AttachmentStoreOp::STORE)
+                .clear_value(vk::ClearValue { color: vk::ClearColorValue { float32: [0.0; 4] } })];
+            let area = vk::Rect2D { offset: vk::Offset2D::default(), extent: vk::Extent2D { width: w, height: h } };
+            d.cmd_begin_rendering(cmd, &vk::RenderingInfo::default().render_area(area).layer_count(1).color_attachments(&att));
+            record(cmd);
+            d.cmd_end_rendering(cmd);
+            let to_src = [vk::ImageMemoryBarrier2::default()
+                .src_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
+                .src_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE)
+                .dst_stage_mask(vk::PipelineStageFlags2::COPY)
+                .dst_access_mask(vk::AccessFlags2::TRANSFER_READ)
+                .old_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+                .image(image)
+                .subresource_range(color_range())];
+            d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().image_memory_barriers(&to_src));
+            let region = vk::BufferImageCopy::default()
+                .image_subresource(vk::ImageSubresourceLayers {
+                    aspect_mask: vk::ImageAspectFlags::COLOR,
+                    mip_level: 0,
+                    base_array_layer: 0,
+                    layer_count: 1,
+                })
+                .image_extent(vk::Extent3D { width: w, height: h, depth: 1 });
+            d.cmd_copy_image_to_buffer(cmd, image, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, buf, &[region]);
+            d.end_command_buffer(cmd).map_err(e)?;
+            let cmds = [vk::CommandBufferSubmitInfo::default().command_buffer(cmd)];
+            let submit = [vk::SubmitInfo2::default().command_buffer_infos(&cmds)];
+            d.queue_submit2(self.queue, &submit, vk::Fence::null()).map_err(e)?;
+            d.queue_wait_idle(self.queue).map_err(e)?;
+
+            let ptr = d.map_memory(bmem, 0, size, vk::MemoryMapFlags::empty()).map_err(e)? as *const u8;
+            let out = std::slice::from_raw_parts(ptr, size as usize).to_vec();
+            d.unmap_memory(bmem);
+            d.free_command_buffers(self.pool, &[cmd]);
+            d.destroy_buffer(buf, None);
+            d.free_memory(bmem, None);
+            d.destroy_image_view(view, None);
+            d.destroy_image(image, None);
+            d.free_memory(mem, None);
+            Ok(out)
+        }
+    }
+}
+
+impl Drop for Gpu {
+    fn drop(&mut self) {
+        unsafe {
+            self.device.device_wait_idle().ok();
+            self.device.destroy_pipeline(self.pipeline, None);
+            self.device.destroy_pipeline_layout(self.layout, None);
+            self.device.destroy_command_pool(self.pool, None);
+            self.device.destroy_device(None);
+            self.instance.destroy_instance(None);
+        }
+    }
+}
+
+fn color_range() -> vk::ImageSubresourceRange {
+    vk::ImageSubresourceRange {
+        aspect_mask: vk::ImageAspectFlags::COLOR,
+        base_mip_level: 0,
+        level_count: 1,
+        base_array_layer: 0,
+        layer_count: 1,
+    }
+}
