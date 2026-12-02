@@ -48,6 +48,10 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
         app.set_theme(t);
     }
     app.linger = std::time::Duration::from_millis(cfg.osd.timeout_ms as u64);
+    if app.images.theme_override != cfg.theme.icon_theme {
+        app.images.theme_override = cfg.theme.icon_theme.clone();
+        app.refresh_icon_theme();
+    }
     let old = std::mem::replace(&mut app.core.config, cfg);
     let p = (&old.panel, &app.core.config.panel);
     if (p.0.psi_cpu_pct != p.1.psi_cpu_pct || p.0.psi_memory_pct != p.1.psi_memory_pct)
@@ -152,6 +156,7 @@ pub fn introspect(app: &App) -> Json {
         "system": c.sysbus.as_ref().map(|s| &s.state),
         "load_triggers": c.psi.is_some(),
         "theme": app.theme.name.as_str(),
+        "images": app.images_state(),
         "hyprland": c.hypr.as_ref().map(|h| json!({ "connected": h.connected, "model": h.model })),
         "audio": c.audio.as_ref().map(|a| a.state()),
         "brightness": c.backlight.as_ref().map(|b| b.state()),

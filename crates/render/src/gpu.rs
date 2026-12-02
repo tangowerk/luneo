@@ -4,12 +4,19 @@
 //! and each carries its own timeline semaphore (exported as DRM syncobj) for explicit sync:
 //! point 2k+1 = rendering done (acquire), 2k+2 = compositor done (release).
 
+use std::cell::Cell;
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::time::Duration;
 
 use ash::{ext, khr, vk};
 
 pub const FORMAT: vk::Format = vk::Format::B8G8R8A8_UNORM; // = DRM ARGB8888
+
+/// Format of sampled images (premultiplied RGBA).
+const TEX_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
+
+/// Slots of the bindless texture array (`tex[]` in the shaders).
+pub const MAX_TEX: u32 = 1024;
 
 pub(crate) struct Gpu {
     _entry: ash::Entry,
@@ -27,6 +34,29 @@ pub(crate) struct Gpu {
     modifiers: Vec<u64>,
     layout: vk::PipelineLayout,
     pipeline: vk::Pipeline,
+    sampler: vk::Sampler,
+    set_layout: vk::DescriptorSetLayout,
+    dpool: vk::DescriptorPool,
+    set: vk::DescriptorSet,
+    /// Timeline signalled by every submit (value = submit number): tells when the GPU is done
+    /// with resources that are freed while frames may still use them.
+    frames: vk::Semaphore,
+    submitted: Cell<u64>,
+}
+
+/// A sampled image in one slot of the texture array.
+pub(crate) struct Tex {
+    image: vk::Image,
+    view: vk::ImageView,
+    mem: vk::DeviceMemory,
+    pub slot: u32,
+}
+
+/// Something to destroy once the GPU passed a submit.
+pub(crate) enum Grave {
+    Tex(Tex),
+    Buf(Buf),
+    Cmd(vk::CommandBuffer),
 }
 
 /// A host-visible buffer read by shaders through its device address.
@@ -120,7 +150,14 @@ impl Gpu {
                 ext::queue_family_foreign::NAME.as_ptr(),
             ];
             let mut f13 = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true).synchronization2(true);
-            let mut f12 = vk::PhysicalDeviceVulkan12Features::default().timeline_semaphore(true).buffer_device_address(true);
+            let mut f12 = vk::PhysicalDeviceVulkan12Features::default()
+                .timeline_semaphore(true)
+                .buffer_device_address(true)
+                .runtime_descriptor_array(true)
+                .descriptor_binding_partially_bound(true)
+                .descriptor_binding_sampled_image_update_after_bind(true)
+                .descriptor_binding_update_unused_while_pending(true)
+                .shader_sampled_image_array_non_uniform_indexing(true);
             let dinfo = vk::DeviceCreateInfo::default()
                 .queue_create_infos(&qinfo)
                 .enabled_extension_names(&ext_names)
@@ -152,13 +189,227 @@ impl Gpu {
                 modifiers: Vec::new(),
                 layout: vk::PipelineLayout::null(),
                 pipeline: vk::Pipeline::null(),
+                sampler: vk::Sampler::null(),
+                set_layout: vk::DescriptorSetLayout::null(),
+                dpool: vk::DescriptorPool::null(),
+                set: vk::DescriptorSet::null(),
+                frames: vk::Semaphore::null(),
+                submitted: Cell::new(0),
             };
+            let mut sem_type =
+                vk::SemaphoreTypeCreateInfo::default().semaphore_type(vk::SemaphoreType::TIMELINE).initial_value(0);
+            gpu.frames =
+                gpu.device.create_semaphore(&vk::SemaphoreCreateInfo::default().push_next(&mut sem_type), None).map_err(e)?;
+            gpu.create_textures()?;
             gpu.create_pipeline()?;
             gpu.modifiers = gpu.usable_modifiers(wanted);
             if gpu.modifiers.is_empty() {
                 return Err("no common ARGB8888 modifier".into());
             }
             Ok(gpu)
+        }
+    }
+
+    /// Sampler, the bindless set layout (one partially bound, update-after-bind array of
+    /// combined image samplers) and its single descriptor set.
+    fn create_textures(&mut self) -> Result<(), String> {
+        let e = |r: vk::Result| r.to_string();
+        unsafe {
+            let d = &self.device;
+            self.sampler = d
+                .create_sampler(
+                    &vk::SamplerCreateInfo::default()
+                        .mag_filter(vk::Filter::LINEAR)
+                        .min_filter(vk::Filter::LINEAR)
+                        .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                        .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                        .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE),
+                    None,
+                )
+                .map_err(e)?;
+            let samplers = vec![self.sampler; MAX_TEX as usize];
+            let binding = [vk::DescriptorSetLayoutBinding::default()
+                .binding(0)
+                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                .descriptor_count(MAX_TEX)
+                .stage_flags(vk::ShaderStageFlags::FRAGMENT)
+                .immutable_samplers(&samplers)];
+            let flags = [vk::DescriptorBindingFlags::PARTIALLY_BOUND
+                | vk::DescriptorBindingFlags::UPDATE_AFTER_BIND
+                | vk::DescriptorBindingFlags::UPDATE_UNUSED_WHILE_PENDING];
+            let mut bf = vk::DescriptorSetLayoutBindingFlagsCreateInfo::default().binding_flags(&flags);
+            self.set_layout = d
+                .create_descriptor_set_layout(
+                    &vk::DescriptorSetLayoutCreateInfo::default()
+                        .flags(vk::DescriptorSetLayoutCreateFlags::UPDATE_AFTER_BIND_POOL)
+                        .bindings(&binding)
+                        .push_next(&mut bf),
+                    None,
+                )
+                .map_err(e)?;
+            let sizes = [vk::DescriptorPoolSize { ty: vk::DescriptorType::COMBINED_IMAGE_SAMPLER, descriptor_count: MAX_TEX }];
+            self.dpool = d
+                .create_descriptor_pool(
+                    &vk::DescriptorPoolCreateInfo::default()
+                        .flags(vk::DescriptorPoolCreateFlags::UPDATE_AFTER_BIND)
+                        .max_sets(1)
+                        .pool_sizes(&sizes),
+                    None,
+                )
+                .map_err(e)?;
+            let layouts = [self.set_layout];
+            self.set = d
+                .allocate_descriptor_sets(
+                    &vk::DescriptorSetAllocateInfo::default().descriptor_pool(self.dpool).set_layouts(&layouts),
+                )
+                .map_err(e)?[0];
+            Ok(())
+        }
+    }
+
+    /// Value of the last submit (see `frames`).
+    pub fn submitted(&self) -> u64 {
+        self.submitted.get()
+    }
+
+    /// Value the GPU has completed.
+    pub fn completed(&self) -> u64 {
+        unsafe { self.device.get_semaphore_counter_value(self.frames) }.unwrap_or(0)
+    }
+
+    fn next_submit(&self) -> u64 {
+        self.submitted.set(self.submitted.get() + 1);
+        self.submitted.get()
+    }
+
+    pub fn bury(&self, g: Grave) {
+        match g {
+            Grave::Tex(t) => unsafe {
+                self.device.destroy_image_view(t.view, None);
+                self.device.destroy_image(t.image, None);
+                self.device.free_memory(t.mem, None);
+            },
+            Grave::Buf(b) => self.destroy_buf(b),
+            Grave::Cmd(c) => unsafe { self.device.free_command_buffers(self.pool, &[c]) },
+        }
+    }
+
+    /// Uploads images (`w`, `h`, premultiplied RGBA rows, slot) in one submit and points their
+    /// slots at them. Returns the textures plus the staging buffer and command buffer, which
+    /// may be freed once [`Gpu::completed`] reaches the returned submit value.
+    #[allow(clippy::type_complexity)]
+    pub fn upload_textures(&self, items: &[(u32, u32, &[u8], u32)]) -> Result<(Vec<Tex>, Vec<Grave>, u64), String> {
+        let e = |r: vk::Result| r.to_string();
+        let total: usize = items.iter().map(|i| i.2.len()).sum();
+        let staging = self.create_buf(total.max(4))?;
+        let mut texs = Vec::new();
+        unsafe {
+            let d = &self.device;
+            let cmd = d
+                .allocate_command_buffers(
+                    &vk::CommandBufferAllocateInfo::default()
+                        .command_pool(self.pool)
+                        .level(vk::CommandBufferLevel::PRIMARY)
+                        .command_buffer_count(1),
+                )
+                .map_err(e)?[0];
+            d.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))
+                .map_err(e)?;
+            let mut off = 0usize;
+            for &(w, h, px, slot) in items {
+                self.write_buf(&staging, off, px);
+                let image = d
+                    .create_image(
+                        &vk::ImageCreateInfo::default()
+                            .image_type(vk::ImageType::TYPE_2D)
+                            .format(TEX_FORMAT)
+                            .extent(vk::Extent3D { width: w, height: h, depth: 1 })
+                            .mip_levels(1)
+                            .array_layers(1)
+                            .samples(vk::SampleCountFlags::TYPE_1)
+                            .tiling(vk::ImageTiling::OPTIMAL)
+                            .usage(vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST)
+                            .initial_layout(vk::ImageLayout::UNDEFINED),
+                        None,
+                    )
+                    .map_err(e)?;
+                let req = d.get_image_memory_requirements(image);
+                let ti = self
+                    .memory_type(req.memory_type_bits, vk::MemoryPropertyFlags::empty(), vk::MemoryPropertyFlags::DEVICE_LOCAL)
+                    .ok_or("no memory type")?;
+                let mem = d
+                    .allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(req.size).memory_type_index(ti), None)
+                    .map_err(e)?;
+                d.bind_image_memory(image, mem, 0).map_err(e)?;
+                let view = d
+                    .create_image_view(
+                        &vk::ImageViewCreateInfo::default()
+                            .image(image)
+                            .view_type(vk::ImageViewType::TYPE_2D)
+                            .format(TEX_FORMAT)
+                            .subresource_range(color_range()),
+                        None,
+                    )
+                    .map_err(e)?;
+                let to_dst = [vk::ImageMemoryBarrier2::default()
+                    .dst_stage_mask(vk::PipelineStageFlags2::COPY)
+                    .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+                    .old_layout(vk::ImageLayout::UNDEFINED)
+                    .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                    .image(image)
+                    .subresource_range(color_range())];
+                d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().image_memory_barriers(&to_dst));
+                let region = vk::BufferImageCopy::default()
+                    .buffer_offset(off as u64)
+                    .image_subresource(vk::ImageSubresourceLayers {
+                        aspect_mask: vk::ImageAspectFlags::COLOR,
+                        mip_level: 0,
+                        base_array_layer: 0,
+                        layer_count: 1,
+                    })
+                    .image_extent(vk::Extent3D { width: w, height: h, depth: 1 });
+                d.cmd_copy_buffer_to_image(cmd, staging.buf, image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &[region]);
+                // Later submits on this queue sample it: their fragment reads wait for the copy.
+                let to_read = [vk::ImageMemoryBarrier2::default()
+                    .src_stage_mask(vk::PipelineStageFlags2::COPY)
+                    .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+                    .dst_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADER)
+                    .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
+                    .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                    .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                    .image(image)
+                    .subresource_range(color_range())];
+                d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().image_memory_barriers(&to_read));
+                off += px.len();
+                texs.push(Tex { image, view, mem, slot });
+            }
+            d.end_command_buffer(cmd).map_err(e)?;
+            let value = self.next_submit();
+            let cmds = [vk::CommandBufferSubmitInfo::default().command_buffer(cmd)];
+            let signal = [vk::SemaphoreSubmitInfo::default()
+                .semaphore(self.frames)
+                .value(value)
+                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
+            let submit = [vk::SubmitInfo2::default().command_buffer_infos(&cmds).signal_semaphore_infos(&signal)];
+            d.queue_submit2(self.queue, &submit, vk::Fence::null()).map_err(e)?;
+            let infos: Vec<[vk::DescriptorImageInfo; 1]> = texs
+                .iter()
+                .map(|t| [vk::DescriptorImageInfo::default().image_view(t.view).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)])
+                .collect();
+            let writes: Vec<vk::WriteDescriptorSet> = texs
+                .iter()
+                .zip(&infos)
+                .map(|(t, info)| {
+                    vk::WriteDescriptorSet::default()
+                        .dst_set(self.set)
+                        .dst_binding(0)
+                        .dst_array_element(t.slot)
+                        .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                        .image_info(info)
+                })
+                .collect();
+            d.update_descriptor_sets(&writes, &[]);
+            Ok((texs, vec![Grave::Buf(staging), Grave::Cmd(cmd)], value))
         }
     }
 
@@ -175,8 +426,12 @@ impl Gpu {
             let ranges = [vk::PushConstantRange::default()
                 .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT)
                 .size(std::mem::size_of::<Push>() as u32)];
+            let sets = [self.set_layout];
             self.layout = d
-                .create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().push_constant_ranges(&ranges), None)
+                .create_pipeline_layout(
+                    &vk::PipelineLayoutCreateInfo::default().set_layouts(&sets).push_constant_ranges(&ranges),
+                    None,
+                )
                 .map_err(e)?;
             let stages = [
                 vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(vs).name(c"main"),
@@ -248,7 +503,11 @@ impl Gpu {
                 .create_buffer(
                     &vk::BufferCreateInfo::default()
                         .size(size as u64)
-                        .usage(vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS),
+                        .usage(
+                            vk::BufferUsageFlags::STORAGE_BUFFER
+                                | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
+                                | vk::BufferUsageFlags::TRANSFER_SRC,
+                        ),
                     None,
                 )
                 .map_err(e)?;
@@ -294,6 +553,7 @@ impl Gpu {
         unsafe {
             let d = &self.device;
             d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.pipeline);
+            d.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, self.layout, 0, &[self.set], &[]);
             d.cmd_set_viewport(
                 cmd,
                 0,
@@ -546,10 +806,16 @@ impl Gpu {
             let acquire_point = t.release + 1;
             let release_point = t.release + 2;
             let cmds = [vk::CommandBufferSubmitInfo::default().command_buffer(cmd)];
-            let signal = [vk::SemaphoreSubmitInfo::default()
-                .semaphore(t.sem)
-                .value(acquire_point)
-                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
+            let signal = [
+                vk::SemaphoreSubmitInfo::default()
+                    .semaphore(t.sem)
+                    .value(acquire_point)
+                    .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
+                vk::SemaphoreSubmitInfo::default()
+                    .semaphore(self.frames)
+                    .value(self.next_submit())
+                    .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
+            ];
             let submit = [vk::SubmitInfo2::default().command_buffer_infos(&cmds).signal_semaphore_infos(&signal)];
             d.queue_submit2(self.queue, &submit, vk::Fence::null()).unwrap();
             t.release = release_point;
@@ -678,7 +944,11 @@ impl Gpu {
             d.cmd_copy_image_to_buffer(cmd, image, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, buf, &[region]);
             d.end_command_buffer(cmd).map_err(e)?;
             let cmds = [vk::CommandBufferSubmitInfo::default().command_buffer(cmd)];
-            let submit = [vk::SubmitInfo2::default().command_buffer_infos(&cmds)];
+            let signal = [vk::SemaphoreSubmitInfo::default()
+                .semaphore(self.frames)
+                .value(self.next_submit())
+                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
+            let submit = [vk::SubmitInfo2::default().command_buffer_infos(&cmds).signal_semaphore_infos(&signal)];
             d.queue_submit2(self.queue, &submit, vk::Fence::null()).map_err(e)?;
             d.queue_wait_idle(self.queue).map_err(e)?;
 
@@ -702,6 +972,10 @@ impl Drop for Gpu {
             self.device.device_wait_idle().ok();
             self.device.destroy_pipeline(self.pipeline, None);
             self.device.destroy_pipeline_layout(self.layout, None);
+            self.device.destroy_descriptor_pool(self.dpool, None);
+            self.device.destroy_descriptor_set_layout(self.set_layout, None);
+            self.device.destroy_sampler(self.sampler, None);
+            self.device.destroy_semaphore(self.frames, None);
             self.device.destroy_command_pool(self.pool, None);
             self.device.destroy_device(None);
             self.instance.destroy_instance(None);

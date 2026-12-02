@@ -583,6 +583,8 @@ struct SnapshotParams {
     dir: String,
     /// Scale (default 1.25).
     scale: Option<f32>,
+    /// Palette query for the palette list snapshot (default: empty).
+    query: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -928,7 +930,7 @@ fn panel_hide(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 
 fn panel_snapshot(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: SnapshotParams = params(p)?;
-    let files = if dry { Vec::new() } else { ui::snapshot(app, std::path::Path::new(&p.dir), p.scale.unwrap_or(1.25)).map_err(failed)? };
+    let files = if dry { Vec::new() } else { ui::snapshot(app, std::path::Path::new(&p.dir), p.scale.unwrap_or(1.25), p.query.as_deref().unwrap_or("")).map_err(failed)? };
     Ok(Outcome { effect: format!("{} file(s) in {}", files.len(), p.dir), inverse: None, key: None, state: json!({ "files": files }) })
 }
 

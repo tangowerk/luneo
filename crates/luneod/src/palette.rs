@@ -30,6 +30,8 @@ use crate::{actions, apps, calc, ipc, spawn, ui};
 pub const W: f32 = 680.0;
 const INPUT_H: f32 = 54.0;
 const ROW_H: f32 = 40.0;
+/// Icon column of the list.
+const ICON: f32 = 24.0;
 const ROWS: usize = 8;
 const FOOT_H: f32 = 30.0;
 /// Entries kept after ranking.
@@ -115,12 +117,14 @@ pub struct Entry {
     pub warn: bool,
     /// Ordering for an empty query among unused entries (windows: focus history).
     order: i64,
+    /// App icon (image key) of apps and windows.
+    pub icon: Option<u64>,
 }
 
 impl Entry {
     fn new(kind: Kind, key: impl Into<String>, title: impl Into<String>, detail: impl Into<String>, run: Run) -> Entry {
         let (title, detail) = (title.into(), detail.into());
-        Entry { kind, key: key.into(), hay: format!("{title} {detail}"), title, detail, run, alt: None, warn: false, order: i64::MAX }
+        Entry { kind, key: key.into(), hay: format!("{title} {detail}"), title, detail, run, alt: None, warn: false, order: i64::MAX, icon: None }
     }
 
     fn hay(mut self, h: impl Into<String>) -> Entry {
@@ -196,6 +200,32 @@ impl Palette {
 
 /// Offscreen render of the palette's AI view with the current session (also a headless one),
 /// for visual checks without taking the keyboard. None: no conversation.
+/// Renders the list for `query` offscreen without opening the palette (None while it's open).
+pub fn snapshot_list(app: &mut App, scale: f32, query: &str) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+    if is_open(app) {
+        return Ok(None);
+    }
+    if app.ui.pal.frecency.is_none() {
+        app.ui.pal.frecency = Some(Frecency::open(frecency::default_path()));
+    }
+    app.ui.pal.apps.refresh();
+    app.refresh_icon_theme();
+    app.ui.pal.open = Some(Box::new(Palette::new(None)));
+    let base = build_base(app);
+    if let Some(p) = app.ui.pal.open.as_mut() {
+        p.base = base;
+        p.query = query.into();
+    }
+    search(app);
+    let Some(p) = app.ui.pal.open.take() else { return Ok(None) };
+    let t = app.theme;
+    let spec = spec(app, None);
+    app.snapshot_with(spec.size.0 as f32, spec.size.1 as f32, scale, |_, c| {
+        paint(c, &t, &p, 1.0, None);
+    })
+    .map(Some)
+}
+
 pub fn snapshot_ai(app: &mut App, scale: f32) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
     let Some(s) = app.core.ai.session.as_ref().filter(|s| !s.turns.is_empty()) else { return Ok(None) };
     let n = s.turns.len();
@@ -231,6 +261,11 @@ impl ui::Ui {
 
     pub fn pal_app(&self, id: &str) -> Option<&apps::Entry> {
         self.pal.apps.get(id)
+    }
+
+    /// The app a window class, app id or app name belongs to.
+    pub fn pal_app_for(&self, class: &str) -> Option<&apps::Entry> {
+        self.pal.apps.for_class(class)
     }
 }
 
@@ -268,6 +303,8 @@ fn windows(app: &App) -> Vec<Entry> {
             )
             .hay(format!("{} {} {}", c.class, c.title, ws));
             e.order = c.focus_history;
+            let icon = app.ui.pal.apps.for_class(&c.class).map(|a| a.icon.clone()).filter(|i| !i.is_empty());
+            e.icon = Some(app.images.icon(icon.as_deref().unwrap_or(&c.class.to_lowercase())));
             // Tab menu needs these; kept in the alt slot as data.
             e.alt = Some(Run::Call(Call {
                 name: "window.move".into(),
@@ -278,15 +315,17 @@ fn windows(app: &App) -> Vec<Entry> {
         .collect()
 }
 
-fn app_entries(st: &State) -> Vec<Entry> {
+fn app_entries(st: &State, images: &crate::images::Images) -> Vec<Entry> {
     st.apps
         .apps
         .iter()
         .map(|a| {
             let detail = if !a.generic.is_empty() { a.generic.clone() } else { a.comment.clone() };
             let bin = apps::exec_line(&a.exec).split_whitespace().next().unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
-            Entry::new(Kind::App, format!("app:{}", a.id), a.name.clone(), detail, Run::Call(launch(&a.id, None, false)))
-                .hay(format!("{} {} {} {bin}", a.name, a.generic, a.keywords))
+            let mut e = Entry::new(Kind::App, format!("app:{}", a.id), a.name.clone(), detail, Run::Call(launch(&a.id, None, false)))
+                .hay(format!("{} {} {} {bin}", a.name, a.generic, a.keywords));
+            e.icon = (!a.icon.is_empty()).then(|| images.icon(&a.icon));
+            e
         })
         .collect()
 }
@@ -388,7 +427,7 @@ fn undo_entry(app: &mut App) -> Option<Entry> {
 
 fn build_base(app: &mut App) -> Vec<Entry> {
     let mut v = windows(app);
-    v.extend(app_entries(&app.ui.pal));
+    v.extend(app_entries(&app.ui.pal, &app.images));
     v.extend(action_entries());
     v.extend(setting_entries(app));
     v.extend(undo_entry(app));
@@ -608,6 +647,7 @@ pub fn open(app: &mut App, output: Option<String>) {
         app.ui.pal.frecency = Some(Frecency::open(frecency::default_path()));
     }
     app.ui.pal.apps.refresh();
+    app.refresh_icon_theme();
     app.ui.pal.open = Some(Box::new(Palette::new(output.clone())));
     let base = build_base(app);
     if let Some(p) = app.ui.pal.open.as_mut() {
@@ -1517,11 +1557,33 @@ fn row(c: &mut Canvas, t: &Theme, e: &Entry, x: f32, y: f32, w: f32, selected: b
     }
     let tf = ui_font(t, t.fs_body, selected);
     let df = Font { family: t.font_num, size: t.fs_small, weight: 400 };
-    let avail = right - (x + pad);
+    let mut lx = x + pad;
+    if e.kind != Kind::Sub {
+        let glyph = match e.kind {
+            Kind::App | Kind::Window => None,
+            Kind::Action => Some("\u{f0e7}"),
+            Kind::Setting => Some("\u{f013}"),
+            Kind::Undo => Some("\u{f0e2}"),
+            Kind::Calc => Some("\u{f1ec}"),
+            Kind::Shell => Some("\u{f120}"),
+            Kind::Web => Some("\u{f0ac}"),
+            Kind::Ai | Kind::Sub => Some("\u{f06a9}"),
+        };
+        match glyph {
+            Some(g) => {
+                let f = Font { family: crate::theme::ICON_FONT, size: 15.0, weight: 400 };
+                let gw = c.measure(g, f);
+                c.text(lx + (ICON - gw) / 2.0, cy, g, f, if selected { t.accent } else { t.muted });
+            }
+            None => panel::app_icon(c, t, lx, cy - ICON / 2.0, ICON, e.icon, &e.title),
+        }
+        lx += ICON + 12.0;
+    }
+    let avail = right - lx;
     let title = fit(c, &e.title, tf, avail * if e.detail.is_empty() { 1.0 } else { 0.62 });
-    let tw = c.text(x + pad, cy, &title, tf, t.text);
+    let tw = c.text(lx, cy, &title, tf, t.text);
     if !e.detail.is_empty() {
-        let dx = x + pad + tw + 14.0;
+        let dx = lx + tw + 14.0;
         let d = fit(c, &e.detail, df, right - dx);
         if !d.is_empty() {
             let dw = c.measure(&d, df);

@@ -190,6 +190,9 @@ pub struct KeyIn {
     pub alt: bool,
 }
 
+/// Images arriving within this time share one repaint.
+const IMAGE_BATCH: Duration = Duration::from_millis(30);
+
 pub struct App {
     qh: QueueHandle<App>,
     handle: LoopHandle<'static, App>,
@@ -232,6 +235,9 @@ pub struct App {
     pub exit: bool,
     /// Daemon state (config, journal, IPC, sources); empty in the demo.
     pub core: Core,
+    /// Image sources and their loading state.
+    pub images: crate::images::Images,
+    images_dirty: bool,
 }
 
 /// Connects to Wayland, binds the globals, creates the renderer. Errors are fatal for luneod.
@@ -283,6 +289,8 @@ pub fn connect(theme: Theme) -> Result<(App, EventLoop<'static, App>), String> {
         start,
         exit: false,
         core: Core::default(),
+        images: Default::default(),
+        images_dirty: false,
     };
     let mut event_loop = event_loop;
     app.init_renderer(&mut event_loop)?;
@@ -536,7 +544,12 @@ impl App {
         };
         let s = &mut self.surfs[i];
         let frame = r.render(&mut s.pool, w, h);
+        let missing = r.take_missing();
         self.renderer = Some(r);
+        if !missing.is_empty() {
+            self.request_images(missing);
+        }
+        let s = &mut self.surfs[i];
         let us = t0.elapsed().as_micros() as u64;
         let freed = s.pool.take_freed();
         s.drop_buffers(freed);
@@ -577,6 +590,95 @@ impl App {
             self.metrics.first_frame_ms = Some(self.start.elapsed().as_secs_f64() * 1000.0);
         }
         true
+    }
+
+    /// Hands images the renderer lacks to the image worker (started on first use).
+    pub fn request_images(&mut self, missing: Vec<luneo_render::ImageKey>) {
+        if self.images.request(missing.clone()) {
+            let (tx, rx) = calloop::channel::channel::<crate::images::Done>();
+            let ok = self
+                .handle
+                .insert_source(rx, |ev, _, app: &mut App| {
+                    if let calloop::channel::Event::Msg(d) = ev {
+                        app.image_done(d);
+                    }
+                })
+                .is_ok();
+            if ok && let Err(e) = self.images.start(tx) {
+                eprintln!("luneod: image worker: {e}");
+                return;
+            }
+            self.images.request(missing);
+        }
+    }
+
+    /// A decoded image arrived: upload it and repaint the surfaces that show images, at most
+    /// once per [`IMAGE_BATCH`] (frames closer than ~16 ms wait for the compositor's release).
+    fn image_done(&mut self, d: crate::images::Done) {
+        let key = d.key;
+        let Some(px) = self.images.done(d) else { return };
+        let Some(r) = self.renderer.as_mut() else { return };
+        r.put_image(key, px);
+        r.trim_images(crate::images::BUDGET, 4);
+        if !self.images_dirty {
+            self.images_dirty = true;
+            let t = self.handle.insert_source(Timer::from_duration(IMAGE_BATCH), |_, _, app: &mut App| {
+                app.images_dirty = false;
+                // The panel frame paints the palette along; paint each surface once.
+                let roles = if app.is_mapped(&Role::Column) { [Role::Column, Role::Toast] } else { [Role::Palette, Role::Toast] };
+                for role in roles {
+                    if app.is_mapped(&role) {
+                        app.redraw(&role);
+                    }
+                }
+                TimeoutAction::Drop
+            });
+            if t.is_err() {
+                self.images_dirty = false;
+            }
+        }
+    }
+
+    /// Image cache state for introspection.
+    pub fn images_state(&self) -> serde_json::Value {
+        let st = self.renderer.as_ref().map(|r| r.stats());
+        serde_json::json!({
+            "icon_theme": self.images.theme(),
+            "held": st.map_or(0, |s| s.images),
+            "raw": self.renderer.as_ref().map_or(0, |r| r.image_keys().iter().filter(|k| k.0 >> 63 == 1).count()),
+            "bytes": st.map_or(0, |s| s.image_bytes),
+            "failed": self.images.failed_count(),
+            "pending": self.images.pending_count(),
+        })
+    }
+
+    /// Frees raw notification images whose notification is gone.
+    pub fn gc_raw_images(&mut self) {
+        let keep: std::collections::HashSet<u64> =
+            self.core.items.all().iter().filter_map(|i| i.notif.as_ref()?.image.map(|m| m.key)).collect();
+        self.images.retain_raw(|k| keep.contains(&k));
+        if let Some(r) = self.renderer.as_mut() {
+            for k in r.image_keys() {
+                if k.0 >> 63 == 1 && !keep.contains(&k.0) {
+                    r.drop_image(k);
+                }
+            }
+        }
+    }
+
+    /// The icon theme may have changed (palette open, theme switch): drop themed icons.
+    pub fn refresh_icon_theme(&mut self) {
+        if !self.images.refresh_theme() {
+            return;
+        }
+        self.images.theme_changed();
+        if let Some(r) = self.renderer.as_mut() {
+            for k in r.image_keys() {
+                if self.images.is_icon(k.0) {
+                    r.drop_image(k);
+                }
+            }
+        }
     }
 
     /// Waits briefly for the preferred scale instead of drawing twice.
@@ -849,7 +951,11 @@ impl App {
             paint(self, &mut c);
         }
         let px = r.snapshot(pw, ph);
+        let missing = r.take_missing();
         self.renderer = Some(r);
+        if !missing.is_empty() {
+            self.request_images(missing);
+        }
         Ok((pw, ph, px?))
     }
 
@@ -877,7 +983,7 @@ impl App {
         let opt = |v: Option<f64>| v.map_or("null".into(), |v| format!("{v:.2}"));
         let st = self.renderer.as_ref().map(|r| r.stats());
         format!(
-            "{{\"variant\":\"luneod\",\"theme\":\"{:?}\",\"visible\":{},\"surfaces\":{},\"mapped\":{},\"commits\":{},\"paints\":{},\"paint_avg_us\":{avg},\"paint_max_us\":{},\"first_frame_ms\":{},\"last_show_ms\":{},\"shows\":{},\"frees\":{},\"atlas_glyphs\":{},\"atlas_bytes\":{},\"vector_bytes\":{},\"gpu_text_bytes\":{}}}",
+            "{{\"variant\":\"luneod\",\"theme\":\"{:?}\",\"visible\":{},\"surfaces\":{},\"mapped\":{},\"commits\":{},\"paints\":{},\"paint_avg_us\":{avg},\"paint_max_us\":{},\"first_frame_ms\":{},\"last_show_ms\":{},\"shows\":{},\"frees\":{},\"atlas_glyphs\":{},\"atlas_bytes\":{},\"vector_bytes\":{},\"gpu_text_bytes\":{},\"images\":{},\"image_bytes\":{},\"images_failed\":{}}}",
             self.theme.name,
             self.osd_visible(),
             self.surfs.len(),
@@ -893,6 +999,9 @@ impl App {
             st.map_or(0, |s| s.atlas_bytes),
             st.map_or(0, |s| s.vector_bytes),
             st.map_or(0, |s| s.gpu_text_bytes),
+            st.map_or(0, |s| s.images),
+            st.map_or(0, |s| s.image_bytes),
+            self.images.failed_count(),
         )
     }
 

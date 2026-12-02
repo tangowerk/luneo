@@ -11,6 +11,7 @@ pub mod config;
 pub mod daemon;
 pub mod frecency;
 pub mod hypr;
+pub mod images;
 pub mod ipc;
 pub mod items;
 pub mod notify;

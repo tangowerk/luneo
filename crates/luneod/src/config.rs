@@ -31,11 +31,13 @@ pub struct ThemeCfg {
     pub name: String,
     /// Token overrides on top of the named theme (`accent = "#ff8800"`).
     pub overrides: BTreeMap<String, toml::Value>,
+    /// Icon theme for app icons (empty: the system's GTK icon theme).
+    pub icon_theme: String,
 }
 
 impl Default for ThemeCfg {
     fn default() -> Self {
-        ThemeCfg { name: "ember".into(), overrides: BTreeMap::new() }
+        ThemeCfg { name: "ember".into(), overrides: BTreeMap::new(), icon_theme: String::new() }
     }
 }
 

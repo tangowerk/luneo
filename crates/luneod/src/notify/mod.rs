@@ -126,6 +126,31 @@ pub struct Notif {
     pub spans: Vec<Span>,
     #[serde(skip)]
     pub pid: Option<u32>,
+    /// App icon (image key; None: monogram).
+    #[serde(skip)]
+    pub icon: Option<u64>,
+    /// Content image (`image-data` / `image-path`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<NImage>,
+}
+
+/// A notification's content image: drawn as avatar (small or square sources) or as preview
+/// under the text.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct NImage {
+    #[serde(skip)]
+    pub key: u64,
+    pub w: u32,
+    pub h: u32,
+    pub avatar: bool,
+}
+
+/// Image hints of a request.
+#[derive(Debug)]
+pub enum ImageHint {
+    Raw(crate::images::Raw),
+    /// image-path: file path, file:// URI or icon name.
+    Path(String),
 }
 
 /// A parsed `Notify` call.
@@ -150,6 +175,9 @@ pub struct Request {
     /// x-canonical-private-synchronous / x-dunst-stack-tag: replaces the app's notification with the same tag.
     pub tag: Option<String>,
     pub pid: Option<u32>,
+    /// `app_icon`: icon name, path or file:// URI.
+    pub icon: String,
+    pub image: Option<ImageHint>,
 }
 
 struct Live {
@@ -391,7 +419,7 @@ fn parse(app: &App, m: &Message) -> Result<Request, String> {
     let e = |e: dbus::arg::TypeMismatchError| e.to_string();
     let app_name: String = it.read().map_err(e)?;
     let replaces: u32 = it.read().map_err(e)?;
-    let _icon: String = it.read().map_err(e)?;
+    let icon: String = it.read().map_err(e)?;
     let summary: String = it.read().map_err(e)?;
     let body: String = it.read().map_err(e)?;
     let actions: Vec<String> = it.read().map_err(e)?;
@@ -428,14 +456,78 @@ fn parse(app: &App, m: &Message) -> Result<Request, String> {
         suppress_sound: h_bool(&hints, "suppress-sound"),
         tag: h_str(&hints, "x-canonical-private-synchronous").or_else(|| h_str(&hints, "x-dunst-stack-tag")),
         pid,
+        icon,
+        image: ["image-data", "image_data"]
+            .iter()
+            .find_map(|k| h_raw(&hints, k))
+            .map(ImageHint::Raw)
+            .or_else(|| ["image-path", "image_path"].iter().find_map(|k| h_str(&hints, k)).map(ImageHint::Path))
+            .or_else(|| h_raw(&hints, "icon_data").map(ImageHint::Raw)),
     })
+}
+
+/// An `(iiibiiay)` image hint.
+fn h_raw(h: &PropMap, k: &str) -> Option<crate::images::Raw> {
+    let v = &h.get(k)?.0;
+    let mut it = v.as_iter()?;
+    // The variant holds the struct; some senders nest it one level deeper.
+    let first = it.next()?;
+    let fields: Vec<&dyn RefArg> = if first.as_i64().is_some() {
+        std::iter::once(first).chain(it).collect()
+    } else {
+        first.as_iter()?.collect()
+    };
+    if fields.len() != 7 {
+        return None;
+    }
+    let n = |i: usize| fields[i].as_i64().and_then(|x| i32::try_from(x).ok());
+    let owned = fields[6].box_clone();
+    let bytes: Vec<u8> = match dbus::arg::cast::<Vec<u8>>(&*owned) {
+        Some(b) => b.clone(),
+        None => fields[6].as_iter()?.filter_map(|b| b.as_u64().map(|x| x as u8)).collect(),
+    };
+    crate::images::raw_from_hint(n(0)?, n(1)?, n(2)?, n(3)? != 0, n(4)?, n(5)?, &bytes)
+}
+
+/// Resolves the app icon and content image of a request to image keys.
+fn images_of(app: &mut App, req: &mut Request) -> (Option<u64>, Option<NImage>) {
+    let icon = if !req.icon.is_empty() {
+        Some(app.images.icon(&req.icon))
+    } else {
+        app.ui.pal_apps_refresh();
+        let entry = req.desktop_entry.as_deref().and_then(|d| app.ui.pal_app_for(d)).or_else(|| app.ui.pal_app_for(&req.app));
+        entry.filter(|e| !e.icon.is_empty()).map(|e| e.icon.clone()).map(|i| app.images.icon(&i))
+    };
+    let avatar = |w: u32, h: u32| w.max(h) <= 128 || (w as f32 / h as f32 - 1.0).abs() < 0.05;
+    let image = match req.image.take() {
+        Some(ImageHint::Raw(r)) => {
+            let (w, h) = (r.w, r.h);
+            Some(NImage { key: app.images.raw(r), w, h, avatar: avatar(w, h) })
+        }
+        Some(ImageHint::Path(p)) => {
+            let path = p.strip_prefix("file://").unwrap_or(&p);
+            if path.starts_with('/') {
+                let path = Path::new(path);
+                let svg = path.extension().is_some_and(|x| x == "svg" || x == "svgz");
+                let size = if svg && path.is_file() { Some((64, 64)) } else { crate::images::probe(path) };
+                size.filter(|(w, h)| *w > 0 && *h > 0 && *w <= crate::images::MAX_SIDE && *h <= crate::images::MAX_SIDE)
+                    .map(|(w, h)| NImage { key: app.images.file(path), w, h, avatar: avatar(w, h) })
+            } else if p.contains("://") {
+                None // only local files
+            } else {
+                Some(NImage { key: app.images.icon(&p), w: 64, h: 64, avatar: true })
+            }
+        }
+        None => None,
+    };
+    (icon, image)
 }
 
 // ---------------------------------------------------------------------------------------------
 // Model
 
 /// Shows a notification (from the bus or `notify.send`); returns its id.
-pub fn notify(app: &mut App, req: Request) -> u32 {
+pub fn notify(app: &mut App, mut req: Request) -> u32 {
     let Some(n) = &mut app.core.notify else { return 0 };
     let cfg = app.core.config.notify.clone();
     let rule = rule_for(&cfg.rule, &req.app, &req.summary).cloned().unwrap_or_default();
@@ -456,6 +548,8 @@ pub fn notify(app: &mut App, req: Request) -> u32 {
     if rule.hide {
         return nid;
     }
+    let (icon, image) = images_of(app, &mut req);
+    let Some(n) = &mut app.core.notify else { return 0 };
     let (spans, plain) = markup::parse(&req.body);
     let styled = spans.iter().any(|s| s.b || s.i || s.u || s.link.is_some());
     let mut actions = Vec::new();
@@ -483,6 +577,8 @@ pub fn notify(app: &mut App, req: Request) -> u32 {
         desktop_entry: req.desktop_entry.clone(),
         spans: if styled { spans } else { Vec::new() },
         pid: req.pid,
+        icon,
+        image,
     };
     let item = Item {
         id: item_id(nid),
