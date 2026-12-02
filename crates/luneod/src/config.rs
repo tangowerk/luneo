@@ -19,6 +19,7 @@ pub struct Config {
     pub theme: ThemeCfg,
     pub osd: OsdCfg,
     pub panel: PanelCfg,
+    pub palette: PaletteCfg,
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
@@ -91,6 +92,19 @@ impl Default for PanelCfg {
     }
 }
 
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct PaletteCfg {
+    /// Web search URL for the `?` prefix; `{q}` becomes the query.
+    pub web_search: String,
+}
+
+impl Default for PaletteCfg {
+    fn default() -> Self {
+        PaletteCfg { web_search: "https://www.google.com/search?q={q}".into() }
+    }
+}
+
 impl Config {
     /// Parses and validates (theme name, overrides, ranges).
     pub fn parse(text: &str) -> Result<Config, String> {
@@ -111,6 +125,9 @@ impl Config {
         }
         if !(500..=60_000).contains(&p.toast_ms) || !(1..=5).contains(&p.toast_max) {
             return Err("panel.toast_ms: expected 500..60000, panel.toast_max: 1..5".into());
+        }
+        if !cfg.palette.web_search.contains("{q}") || !cfg.palette.web_search.starts_with("http") {
+            return Err("palette.web_search: expected an http(s) URL containing {q}".into());
         }
         Ok(cfg)
     }

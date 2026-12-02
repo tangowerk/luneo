@@ -73,6 +73,22 @@ pub struct Window {
     pub urgent: Option<bool>,
 }
 
+/// One window from `j/clients`.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct Client {
+    pub address: String,
+    #[serde(default)]
+    pub class: String,
+    #[serde(default)]
+    pub title: String,
+    pub workspace: WsRef,
+    #[serde(default)]
+    pub mapped: bool,
+    /// 0 = focused, 1 = before that …
+    #[serde(rename(deserialize = "focusHistoryID"), default)]
+    pub focus_history: i64,
+}
+
 pub struct Hypr {
     dir: PathBuf,
     pub model: Model,
@@ -106,6 +122,11 @@ impl Hypr {
     fn query<T: for<'de> Deserialize<'de>>(&self, what: &str) -> Result<T, String> {
         let r = self.request(&format!("j/{what}"))?;
         serde_json::from_str(&r).map_err(|e| format!("hyprland j/{what}: {e}"))
+    }
+
+    /// All windows (queried, not kept in the model).
+    pub fn clients(&self) -> Result<Vec<Client>, String> {
+        self.query("clients")
     }
 
     pub fn active_workspace(&self) -> Option<i64> {

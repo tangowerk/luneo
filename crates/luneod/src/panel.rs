@@ -66,14 +66,20 @@ pub enum Hit {
     ClearAll,
     /// Marker: open the panel.
     Open,
+    /// Palette list row (index into the shown list).
+    Row(usize),
 }
 
 #[derive(Default, Clone, Debug)]
 pub struct Hits(Vec<([f32; 4], Hit)>);
 
 impl Hits {
-    fn push(&mut self, x: f32, y: f32, w: f32, h: f32, hit: Hit) {
+    pub fn push(&mut self, x: f32, y: f32, w: f32, h: f32, hit: Hit) {
         self.0.push(([x, y, w, h], hit));
+    }
+    /// Region below all others (picked only where nothing else is).
+    pub fn push_under(&mut self, x: f32, y: f32, w: f32, h: f32, hit: Hit) {
+        self.0.insert(0, ([x, y, w, h], hit));
     }
     /// Last (topmost) region containing the point.
     pub fn at(&self, x: f32, y: f32) -> Option<&Hit> {

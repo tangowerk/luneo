@@ -74,6 +74,7 @@ pub enum Role {
     Marker,
     /// Hot corner on an output (right: top-right, else top-left).
     Corner(String, bool),
+    Palette,
 }
 
 /// Layer surface parameters.
@@ -172,9 +173,19 @@ pub enum Input {
     /// Left button pressed at a surface-local point.
     Click(Role, f32, f32),
     /// Key pressed or repeated (while a surface has keyboard focus).
-    Key(Keysym),
+    Key(KeyIn),
     /// Keyboard focus lost.
     KeyboardLeave,
+}
+
+/// A key press with the text it produces and the modifiers held.
+#[derive(Clone, Debug)]
+pub struct KeyIn {
+    pub sym: Keysym,
+    pub text: Option<String>,
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
 }
 
 pub struct App {
@@ -195,6 +206,7 @@ pub struct App {
     pointer: Option<(wl_pointer::WlPointer, Option<WpCursorShapeDeviceV1>)>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     pub pointer_at: Option<PointerAt>,
+    mods: Modifiers,
     pub theme: Theme,
     /// How long the OSD stays after the last change.
     pub linger: Duration,
@@ -252,6 +264,7 @@ pub fn connect(theme: Theme) -> Result<(App, EventLoop<'static, App>), String> {
         pointer: None,
         keyboard: None,
         pointer_at: None,
+        mods: Modifiers::default(),
         theme,
         linger: osd::LINGER,
         output: None,
@@ -855,6 +868,10 @@ impl App {
         ui::status_changed(self);
     }
 
+    fn key_in(&self, e: KeyEvent) -> KeyIn {
+        KeyIn { sym: e.keysym, text: e.utf8, ctrl: self.mods.ctrl, shift: self.mods.shift, alt: self.mods.alt }
+    }
+
     fn role_of(&self, surface: &wl_surface::WlSurface) -> Option<Role> {
         self.surfs.iter().find(|s| s.layer.wl_surface() == surface).map(|s| s.role.clone())
     }
@@ -901,13 +918,17 @@ impl KeyboardHandler for App {
         ui::input(self, Input::KeyboardLeave);
     }
     fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
-        ui::input(self, Input::Key(e.keysym));
+        let k = self.key_in(e);
+        ui::input(self, Input::Key(k));
     }
     fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
-        ui::input(self, Input::Key(e.keysym));
+        let k = self.key_in(e);
+        ui::input(self, Input::Key(k));
     }
     fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
-    fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: Modifiers, _: RawModifiers, _: u32) {}
+    fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, m: Modifiers, _: RawModifiers, _: u32) {
+        self.mods = m;
+    }
 }
 
 impl DmabufHandler for App {

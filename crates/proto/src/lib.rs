@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Longest accepted request line; longer ones close the connection.
 pub const MAX_LINE: usize = 64 * 1024;
@@ -143,4 +143,45 @@ pub fn socket_path() -> Result<PathBuf, String> {
     let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-0".into());
     let display = display.rsplit('/').next().unwrap_or("wayland-0").to_string();
     Ok(PathBuf::from(dir).join(format!("luneo-{display}.sock")))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Shortcut argument parsing, shared by the CLI and the palette.
+
+/// JSON when it parses, else a string.
+pub fn value(v: &str) -> Value {
+    serde_json::from_str(v).unwrap_or_else(|_| Value::String(v.into()))
+}
+
+/// `key=value` arguments → JSON object.
+pub fn kv(args: &[String]) -> Result<Value, String> {
+    let mut m = serde_json::Map::new();
+    for a in args {
+        let (k, v) = a.split_once('=').ok_or_else(|| format!("expected key=value, got {a:?}"))?;
+        m.insert(k.into(), value(v));
+    }
+    Ok(Value::Object(m))
+}
+
+/// Action + params for volume/mic (`target` set) or brightness from `+`, `-`, `+N`, `-N`, `N`
+/// and the mute words.
+pub fn level(target: Option<&str>, arg: &str) -> Result<(&'static str, Value), String> {
+    let mut p = serde_json::Map::new();
+    if let Some(t) = target {
+        p.insert("target".into(), json!(t));
+    }
+    let (k, v) = match arg {
+        "mute" | "unmute" | "toggle" if target.is_some() => {
+            if arg != "toggle" {
+                p.insert("mute".into(), json!(arg == "mute"));
+            }
+            return Ok(("audio.mute", Value::Object(p)));
+        }
+        "+" => ("step", json!(1)),
+        "-" => ("step", json!(-1)),
+        a if a.starts_with('+') || a.starts_with('-') => ("delta", json!(a.parse::<i32>().map_err(|_| format!("not a number: {a}"))?)),
+        a => ("value", json!(a.parse::<u8>().map_err(|_| format!("expected +, -, +N, -N or N, got {a}"))?)),
+    };
+    p.insert(k.into(), v);
+    Ok((if target.is_some() { "audio.volume" } else { "display.brightness" }, Value::Object(p)))
 }

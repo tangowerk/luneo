@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Temporarily routes the media keys, Super tap and Super+N (info panel) to luneo
+# Temporarily routes the media keys, Super tap, Super+N (info panel) and Super+K (palette) to luneo
 # (runtime only, ~/.config/hypr is not touched).
 # Usage: scripts/dev-binds.sh on|off    (off = `hyprctl reload`, back to the config's binds)
 set -euo pipefail
@@ -21,6 +21,7 @@ on)
   # Super tap: Hyprland skips a release bind once another key came during the hold.
   bind "SUPER + SUPER_L" "panel" '{ release = true }'
   bind "SUPER + N" "panel" '{}'
+  bind "SUPER + K" "palette" '{}'
   hyprctl eval "$lua"
   ;;
 off) hyprctl reload ;;
