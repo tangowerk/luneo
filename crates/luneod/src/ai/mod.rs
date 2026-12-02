@@ -1,0 +1,761 @@
+//! Natural-language input: text → typed registry actions, with undo per request.
+//!
+//! A request sends the conversation, a compact snapshot of the desktop and the AI-facing actions
+//! as tools to the active provider. Reversible calls run at once inside one journal group (one
+//! undo reverts the whole request); an irreversible call pauses until the user confirms it.
+//! Mode `auto` continues as a loop (≤ `ai.max_rounds`) only when the model called a read tool or
+//! a call failed; mode `plan` always stops after one model call.
+//!
+//! Sessions live until the palette closes (follow-up questions keep the context). The CLI
+//! (`luneo ask`) runs headless sessions; with `dry_run` nothing changes (calls are dry runs).
+
+pub mod llm;
+pub mod secret;
+pub mod worker;
+
+use luneo_proto::{Call, Class};
+use serde_json::{Value as Json, json};
+
+use crate::app::App;
+use crate::{actions, ipc, palette};
+use llm::{Api, Msg, Req, Tool, ToolCall, ToolResult};
+use worker::{Event, Job, Worker};
+
+/// Registry actions the model may call.
+const AI_ACTIONS: &[&str] = &[
+    "audio.volume",
+    "audio.mute",
+    "display.brightness",
+    "config.set",
+    "config.unset",
+    "workspace.focus",
+    "window.focus",
+    "window.move",
+    "window.close",
+    "app.launch",
+    "item.clear",
+];
+
+const READ_STATE: &str = "desktop_state";
+const READ_APPS: &str = "find_apps";
+const CANNOT: &str = "cannot_do";
+
+#[derive(Default)]
+pub struct Ai {
+    worker: Option<Worker>,
+    pub session: Option<Session>,
+    next_gen: u64,
+    next_id: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    pub effect: String,
+    pub ok: bool,
+}
+
+/// One question and what came of it (display).
+#[derive(Clone, Debug, Default)]
+pub struct Turn {
+    pub ask: String,
+    pub answer: String,
+    pub steps: Vec<Step>,
+    pub error: Option<String>,
+    pub done: bool,
+    /// Journal group of the changes this turn made.
+    pub group: Option<u64>,
+}
+
+/// An irreversible call waiting for the user.
+#[derive(Clone, Debug)]
+pub struct Pending {
+    pub effect: String,
+    calls: Vec<ToolCall>,
+    next: usize,
+    results: Vec<ToolResult>,
+    more: bool,
+}
+
+pub struct Session {
+    pub id: u64,
+    pub provider: String,
+    pub model: String,
+    pub messages: Vec<Msg>,
+    pub turns: Vec<Turn>,
+    /// Generation of the running model call.
+    pub busy: Option<u64>,
+    pub pending: Option<Pending>,
+    pub round: u8,
+    pub dry_run: bool,
+    /// From the CLI: irreversible calls are declined (nobody to confirm them).
+    pub headless: bool,
+}
+
+impl Session {
+    fn turn(&mut self) -> Option<&mut Turn> {
+        self.turns.last_mut()
+    }
+}
+
+pub fn is_busy(app: &App) -> bool {
+    app.core.ai.session.as_ref().is_some_and(|s| s.busy.is_some())
+}
+
+/// "name · model" of the active provider, or why there is none.
+pub fn provider_label(app: &App) -> Result<String, String> {
+    let ai = &app.core.config.ai;
+    let (name, p) = ai.active().ok_or("no AI provider: add [ai.providers.<name>] to luneo.toml")?;
+    Ok(format!("{name} · {}", p.model))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tools
+
+fn tool_name(action: &str) -> String {
+    action.replace('.', "_")
+}
+
+/// Inlines `$ref`s to `$defs`, drops `format` and `true` schemas (portable across providers).
+fn portable(schema: &Json) -> Json {
+    fn walk(v: &Json, defs: &Json) -> Json {
+        match v {
+            Json::Bool(true) => json!({}),
+            Json::Object(m) => {
+                if let Some(r) = m.get("$ref").and_then(Json::as_str)
+                    && let Some(name) = r.strip_prefix("#/$defs/")
+                {
+                    let mut inner = walk(&defs[name], defs);
+                    if let (Some(d), Some(o)) = (m.get("description"), inner.as_object_mut()) {
+                        o.insert("description".into(), d.clone());
+                    }
+                    return inner;
+                }
+                let mut out = serde_json::Map::new();
+                for (k, x) in m {
+                    if k == "$defs" || k == "format" || k == "$schema" {
+                        continue;
+                    }
+                    out.insert(k.clone(), walk(x, defs));
+                }
+                Json::Object(out)
+            }
+            Json::Array(a) => Json::Array(a.iter().map(|x| walk(x, defs)).collect()),
+            other => other.clone(),
+        }
+    }
+    let defs = schema.get("$defs").cloned().unwrap_or(Json::Null);
+    let mut s = walk(schema, &defs);
+    if s.get("type").is_none() {
+        s["type"] = json!("object");
+    }
+    if s.get("properties").is_none() {
+        s["properties"] = json!({});
+    }
+    s
+}
+
+pub fn tools() -> Vec<Tool> {
+    let mut v: Vec<Tool> = actions::list()
+        .into_iter()
+        .filter(|a| AI_ACTIONS.contains(&a.name.as_str()))
+        .map(|a| {
+            let mut description = a.summary.clone();
+            if a.name == "app.launch" {
+                description.push_str(". id may also be the app's name (\"Firefox\").");
+            }
+            if a.class == Class::Irreversible {
+                description.push_str(". Irreversible: the user confirms it before it runs.");
+            }
+            Tool { name: tool_name(&a.name), description, schema: portable(&a.params) }
+        })
+        .collect();
+    v.push(Tool {
+        name: READ_STATE.into(),
+        description: "Read the current desktop state again (windows with addresses, workspaces, audio, brightness, battery, network, settings).".into(),
+        schema: json!({ "type": "object", "properties": {} }),
+    });
+    v.push(Tool {
+        name: CANNOT.into(),
+        description: "Call this instead of any other tool when no tool does exactly what the user asked (window layouts or sizes, files, the web, other programs' internals …). reason: one short sentence in the user's language.".into(),
+        schema: json!({ "type": "object", "properties": { "reason": { "type": "string" } }, "required": ["reason"] }),
+    });
+    v.push(Tool {
+        name: READ_APPS.into(),
+        description: "Search the installed applications by name, purpose or keyword; returns names, desktop ids and their extra actions.".into(),
+        schema: json!({ "type": "object", "properties": { "query": { "type": "string" } }, "required": ["query"] }),
+    });
+    v
+}
+
+// ---------------------------------------------------------------------------------------------
+// Prompt and context
+
+fn settings_doc() -> String {
+    let mut out = String::new();
+    if let Json::Object(top) = json!(crate::config::Config::default()) {
+        for (sec, v) in top {
+            let Json::Object(m) = v else { continue };
+            for (k, v) in m {
+                if matches!(v, Json::Bool(_) | Json::Number(_) | Json::String(_)) {
+                    let note = match (sec.as_str(), k.as_str()) {
+                        ("theme", "name") => " (ember, lunar or glass)",
+                        ("ai", "mode") => " (auto or plan)",
+                        _ => "",
+                    };
+                    out.push_str(&format!("- {sec}.{k} (default {v}){note}\n"));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Static part of the prompt (cacheable).
+pub fn system_prompt() -> String {
+    format!(
+        "You are luneo, the assistant built into a Linux desktop (Hyprland). The user types a request into the \
+command palette, in German or English.\n\
+\n\
+Act through the tools; each one is a desktop action. Call them directly as tool calls (never write a call as \
+text): changes run at once and the user can undo the whole request with one step. Irreversible actions are \
+confirmed by the user before they run. A request with several parts needs one tool call per part, all in the \
+same reply. \"Open\" or \"start\" an app means app_launch, even when the app is already running. Windows are addressed by their address from the \
+desktop state. For relative changes (\"louder\", \"darker\") use delta or step, for exact ones value.\n\
+\n\
+If you need information that is not in the desktop state below, call {READ_STATE} or {READ_APPS} and continue \
+after the result. If no tool does exactly what the user wants (for example window layouts), call {CANNOT} and \
+nothing else: no workarounds with other tools, no launching programs to get there.\n\
+\n\
+Reply in the user's language, in at most two short sentences of plain text (no markdown). After actions a brief \
+confirmation is enough. Questions about the desktop are answered from the desktop state.\n\
+\n\
+Settings for config_set (dotted keys):\n{}",
+        settings_doc()
+    )
+}
+
+/// Local time as "2026-12-02 14:03 Wed".
+fn now_local() -> String {
+    // SAFETY: localtime_r writes into the tm we own.
+    unsafe {
+        let t = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut tm);
+        let days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+        format!(
+            "{:04}-{:02}-{:02} {:02}:{:02} {}",
+            tm.tm_year + 1900,
+            tm.tm_mon + 1,
+            tm.tm_mday,
+            tm.tm_hour,
+            tm.tm_min,
+            days[tm.tm_wday.clamp(0, 6) as usize]
+        )
+    }
+}
+
+/// Compact desktop state for the model.
+pub fn snapshot(app: &App) -> String {
+    let c = &app.core;
+    let mut s = format!("Time: {}\n", now_local());
+    if let Some(h) = c.hypr.as_ref().filter(|h| h.connected) {
+        let m = &h.model;
+        let mons: Vec<String> = m
+            .monitors
+            .iter()
+            .map(|mo| format!("{} (workspace {}{})", mo.name, mo.active_workspace.id, if mo.focused { ", focused" } else { "" }))
+            .collect();
+        s.push_str(&format!("Monitors: {}\n", mons.join(", ")));
+        let ws: Vec<String> = m.workspaces.iter().map(|w| format!("{} on {} ({} windows)", w.name, w.monitor, w.windows)).collect();
+        s.push_str(&format!("Workspaces: {}\n", ws.join("; ")));
+        match &m.active_window {
+            Some(w) => s.push_str(&format!("Focused window: {} \"{}\" ({})\n", w.class, w.title, w.address)),
+            None => s.push_str("Focused window: none\n"),
+        }
+        if let Ok(cs) = h.clients() {
+            s.push_str("Windows:\n");
+            for w in cs.iter().filter(|w| w.mapped) {
+                let title: String = w.title.chars().take(80).collect();
+                s.push_str(&format!("- {} {} \"{}\" on workspace {}\n", w.address, w.class, title, w.workspace.name));
+            }
+        }
+    }
+    if let Some(a) = &c.audio {
+        s.push_str(&format!("Audio: {}\n", a.state()));
+    }
+    if let Some(b) = &c.backlight {
+        s.push_str(&format!("Brightness: {}\n", b.state()["percent"]));
+    }
+    if let Some(sb) = &c.sysbus {
+        s.push_str(&format!("System: {}\n", json!(sb.state)));
+    }
+    let mut cfg = json!(c.config);
+    if let Some(ai) = cfg.get_mut("ai").and_then(Json::as_object_mut) {
+        ai.remove("providers");
+    }
+    s.push_str(&format!("Settings: {cfg}\n"));
+    s
+}
+
+fn find_apps(app: &mut App, query: &str) -> String {
+    app.ui.pal_apps_refresh();
+    let q = query.to_lowercase();
+    let words: Vec<&str> = q.split_whitespace().collect();
+    let mut hits: Vec<String> = palette::app_list(app)
+        .into_iter()
+        .filter(|a| {
+            let hay = format!("{} {} {} {} {}", a.name, a.generic, a.comment, a.keywords, a.id).to_lowercase();
+            words.iter().all(|w| hay.contains(w))
+        })
+        .take(15)
+        .map(|a| {
+            let acts: Vec<String> = a.actions.iter().map(|(id, n)| format!("{id} ({n})")).collect();
+            let acts = if acts.is_empty() { String::new() } else { format!("; actions: {}", acts.join(", ")) };
+            format!("- {} — id {}{}{acts}", a.name, a.id, if a.generic.is_empty() { String::new() } else { format!(" — {}", a.generic) })
+        })
+        .collect();
+    if hits.is_empty() {
+        hits.push(format!("no installed application matches {query:?}"));
+    }
+    hits.join("\n")
+}
+
+/// `app.launch` with a name instead of a desktop id: the best matching app.
+fn resolve_app(app: &mut App, args: &mut Json) {
+    let Some(id) = args["id"].as_str().map(str::to_string) else { return };
+    app.ui.pal_apps_refresh();
+    if app.ui.pal_app(&id).is_some() {
+        return;
+    }
+    let want = id.trim_end_matches(".desktop").to_lowercase();
+    let list = palette::app_list(app);
+    let best = list
+        .iter()
+        .find(|a| a.name.to_lowercase() == want || a.id.trim_end_matches(".desktop").to_lowercase() == want)
+        .or_else(|| list.iter().find(|a| a.id.to_lowercase().contains(&want) || a.name.to_lowercase().contains(&want)));
+    if let Some(a) = best {
+        args["id"] = json!(a.id);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Requests
+
+/// Starts a request. `new`: drop the conversation first. Returns the session id.
+pub fn ask(app: &mut App, text: &str, dry_run: bool, headless: bool, new: bool) -> Result<u64, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("nothing to ask".into());
+    }
+    let (name, p) = app.core.config.ai.active().map(|(n, p)| (n.to_string(), p.clone())).ok_or("no AI provider configured")?;
+    Api::parse(&p.kind).ok_or("unknown provider type")?;
+    if is_busy(app) {
+        cancel(app);
+    }
+    decline_pending(app, "the user asked something else instead");
+    let keep = !new
+        && app.core.ai.session.as_ref().is_some_and(|s| s.provider == name && s.model == p.model && s.headless == headless && s.dry_run == dry_run);
+    if !keep {
+        app.core.ai.next_id += 1;
+        app.core.ai.session = Some(Session {
+            id: app.core.ai.next_id,
+            provider: name,
+            model: p.model.clone(),
+            messages: Vec::new(),
+            turns: Vec::new(),
+            busy: None,
+            pending: None,
+            round: 0,
+            dry_run,
+            headless,
+        });
+    }
+    let snap = snapshot(app);
+    let s = app.core.ai.session.as_mut().expect("just set");
+    s.messages.push(Msg::User(format!("Desktop state:\n{snap}\nRequest: {text}")));
+    s.turns.push(Turn { ask: text.to_string(), ..Turn::default() });
+    s.round = 0;
+    let id = s.id;
+    round(app);
+    Ok(id)
+}
+
+fn ensure_worker(app: &mut App) -> Result<(), String> {
+    if app.core.ai.worker.is_some() {
+        return Ok(());
+    }
+    let (tx, rx) = calloop::channel::channel::<Event>();
+    app.handle()
+        .insert_source(rx, |ev, _, app: &mut App| {
+            if let calloop::channel::Event::Msg(e) = ev {
+                on_event(app, e);
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    app.core.ai.worker = Some(Worker::start(tx)?);
+    Ok(())
+}
+
+/// Sends the conversation for the next model round.
+fn round(app: &mut App) {
+    let result = (|| -> Result<(), String> {
+        ensure_worker(app)?;
+        let cfg = app.core.config.ai.clone();
+        let s = app.core.ai.session.as_ref().ok_or("no session")?;
+        let p = cfg.providers.get(&s.provider).ok_or("provider gone")?;
+        let req = Req {
+            api: Api::parse(&p.kind).ok_or("unknown provider type")?,
+            url: p.url.clone(),
+            model: p.model.clone(),
+            key: None,
+            effort: p.effort.clone(),
+            temperature: p.temperature,
+            max_tokens: cfg.max_tokens,
+            system: system_prompt(),
+            tools: tools(),
+            messages: s.messages.clone(),
+        };
+        let provider = s.provider.clone();
+        app.core.ai.next_gen += 1;
+        let seq = app.core.ai.next_gen;
+        let w = app.core.ai.worker.as_ref().expect("started");
+        w.current.store(seq, std::sync::atomic::Ordering::Relaxed);
+        w.send(Job::Chat { seq, provider, want_key: p.key, req: Box::new(req) })?;
+        let s = app.core.ai.session.as_mut().expect("checked");
+        s.busy = Some(seq);
+        s.round += 1;
+        // A later round's text replaces the earlier one (that was a preamble to the calls).
+        if s.round > 1
+            && let Some(t) = s.turn()
+        {
+            t.answer.clear();
+        }
+        Ok(())
+    })();
+    if let Err(e) = result {
+        finish(app, Some(e));
+    }
+    changed(app);
+}
+
+fn on_event(app: &mut App, e: Event) {
+    match e {
+        Event::KeyStored { provider, result } => palette::key_stored(app, &provider, result),
+        Event::Delta { seq, text } => {
+            let Some(s) = app.core.ai.session.as_mut().filter(|s| s.busy == Some(seq)) else { return };
+            if let Some(t) = s.turn() {
+                t.answer.push_str(&text);
+            }
+            changed(app);
+        }
+        Event::Done { seq, result } => {
+            let Some(s) = app.core.ai.session.as_mut().filter(|s| s.busy == Some(seq)) else { return };
+            s.busy = None;
+            match result {
+                Err(e) => finish(app, Some(e)),
+                Ok(turn) => {
+                    if matches!(turn.stop.as_deref(), Some("max_tokens" | "length"))
+                        && let Some(t) = s.turn()
+                    {
+                        t.error = Some("the reply was cut off (ai.max_tokens)".into());
+                    }
+                    let mut turn = turn;
+                    if turn.calls.is_empty()
+                        && turn.raw.is_none()
+                        && let Some(c) = text_call(&turn.text, &tools())
+                    {
+                        // Some local models write the call as text: treat it as the call.
+                        if let Some(t) = s.turn() {
+                            t.answer.clear();
+                        }
+                        turn.text.clear();
+                        turn.calls.push(c);
+                    }
+                    let calls = turn.calls.clone();
+                    s.messages.push(Msg::Assistant { text: turn.text, calls: turn.calls, raw: turn.raw });
+                    if calls.is_empty() {
+                        finish(app, None);
+                    } else {
+                        let group = app.core.ai.session.as_ref().and_then(|s| s.turns.last()).and_then(|t| t.group);
+                        let group = group.unwrap_or_else(|| {
+                            let g = app.core.journal.begin_group();
+                            app.core.journal.end_group();
+                            g
+                        });
+                        if let Some(t) = app.core.ai.session.as_mut().and_then(Session::turn) {
+                            t.group = Some(group);
+                        }
+                        run_calls(app, Pending { effect: String::new(), calls, next: 0, results: Vec::new(), more: false });
+                    }
+                }
+            }
+            changed(app);
+        }
+    }
+}
+
+/// A reply that is only `tool_name(args)` (args: `k=v, …`, JSON, or one value for the single
+/// required parameter) as a tool call.
+fn text_call(text: &str, tools: &[Tool]) -> Option<ToolCall> {
+    let t = text.trim().trim_matches('`').trim();
+    let (name, rest) = t.split_once('(')?;
+    let inner = rest.strip_suffix(')')?.trim();
+    let tool = tools.iter().find(|x| x.name == name.trim())?;
+    let props = tool.schema["properties"].as_object()?;
+    let args = if inner.is_empty() {
+        json!({})
+    } else if inner.starts_with('{') {
+        serde_json::from_str::<Json>(inner).ok().filter(Json::is_object)?
+    } else if inner.contains('=') || inner.contains(':') {
+        let mut m = serde_json::Map::new();
+        for part in inner.split(',') {
+            let (k, v) = part.split_once('=').or_else(|| part.split_once(':'))?;
+            let k = k.trim().trim_matches('"');
+            if !props.contains_key(k) {
+                return None;
+            }
+            m.insert(k.to_string(), luneo_proto::value(v.trim().trim_matches('"')));
+        }
+        Json::Object(m)
+    } else {
+        let req = tool.schema["required"].as_array().filter(|r| r.len() == 1)?;
+        json!({ req[0].as_str()?: luneo_proto::value(inner.trim_matches('"')) })
+    };
+    Some(ToolCall { id: "text_call".into(), name: tool.name.clone(), args: Ok(args) })
+}
+
+fn push_step(app: &mut App, effect: String, ok: bool) {
+    if let Some(t) = app.core.ai.session.as_mut().and_then(Session::turn) {
+        t.steps.push(Step { effect: effect.clone(), ok });
+    }
+    ipc::broadcast(app, "ai.step", json!({ "effect": effect, "ok": ok }));
+}
+
+/// Runs the tool calls from `p.next` on; pauses at an irreversible one.
+fn run_calls(app: &mut App, mut p: Pending) {
+    let Some(s) = app.core.ai.session.as_ref() else { return };
+    let (dry, headless) = (s.dry_run, s.headless);
+    let group = s.turns.last().and_then(|t| t.group);
+    while p.next < p.calls.len() {
+        let c = p.calls[p.next].clone();
+        let (content, error) = match &c.args {
+            Err(e) => (e.clone(), true),
+            Ok(args) if c.name == READ_STATE => {
+                let _ = args;
+                p.more = true;
+                (snapshot(app), false)
+            }
+            Ok(args) if c.name == CANNOT => {
+                let reason = args["reason"].as_str().unwrap_or("That isn't possible yet.").to_string();
+                if let Some(t) = app.core.ai.session.as_mut().and_then(Session::turn) {
+                    t.answer = reason.clone();
+                }
+                ("told the user".into(), false)
+            }
+            Ok(args) if c.name == READ_APPS => {
+                p.more = true;
+                (find_apps(app, args["query"].as_str().unwrap_or("")), false)
+            }
+            Ok(args) => {
+                let Some(name) = AI_ACTIONS.iter().find(|a| tool_name(a) == c.name) else {
+                    p.more = true;
+                    p.results.push(ToolResult { id: c.id.clone(), content: format!("unknown tool {}", c.name), error: true });
+                    p.next += 1;
+                    continue;
+                };
+                let mut args = args.clone();
+                if *name == "app.launch" {
+                    resolve_app(app, &mut args);
+                }
+                let call = Call { name: name.to_string(), params: args };
+                let irreversible = actions::find(name).is_some_and(|d| d.class == Class::Irreversible);
+                if irreversible && !dry {
+                    if headless {
+                        p.results.push(ToolResult { id: c.id.clone(), content: "not done: irreversible actions need a confirmation in the palette".into(), error: true });
+                        push_step(app, format!("skipped {name}: needs confirmation"), false);
+                        p.next += 1;
+                        continue;
+                    }
+                    let effect = actions::run(app, call, true, false, false).map(|r| r.effect).unwrap_or_else(|e| e.message);
+                    p.effect = effect;
+                    if let Some(s) = app.core.ai.session.as_mut() {
+                        s.pending = Some(p);
+                    }
+                    changed(app);
+                    return;
+                }
+                exec(app, call, dry, false, group)
+            }
+        };
+        if error {
+            p.more = true;
+        }
+        p.results.push(ToolResult { id: c.id.clone(), content, error });
+        p.next += 1;
+    }
+    after_calls(app, p);
+}
+
+/// Runs one action inside the request's journal group; records the step.
+fn exec(app: &mut App, call: Call, dry: bool, confirm: bool, group: Option<u64>) -> (String, bool) {
+    if let Some(g) = group {
+        app.core.journal.resume_group(g);
+    }
+    let r = actions::run(app, call, dry, confirm, true);
+    app.core.journal.end_group();
+    match r {
+        Ok(r) => {
+            let effect = if dry { format!("would: {}", r.effect) } else { r.effect };
+            push_step(app, effect.clone(), true);
+            (effect, false)
+        }
+        Err(e) => {
+            push_step(app, e.message.clone(), false);
+            (format!("error: {}", e.message), true)
+        }
+    }
+}
+
+fn after_calls(app: &mut App, p: Pending) {
+    let auto = app.core.config.ai.mode == "auto";
+    let max = app.core.config.ai.max_rounds;
+    let Some(s) = app.core.ai.session.as_mut() else { return };
+    s.messages.push(Msg::Results(p.results));
+    if auto && p.more && s.round < max {
+        round(app);
+    } else {
+        finish(app, None);
+    }
+}
+
+/// Ends the current turn.
+fn finish(app: &mut App, error: Option<String>) {
+    let Some(s) = app.core.ai.session.as_mut() else { return };
+    s.busy = None;
+    let id = s.id;
+    let Some(t) = s.turn() else { return };
+    if error.is_some() {
+        t.error = error;
+    }
+    t.done = true;
+    let done = json!({ "session": id, "ask": t.ask, "answer": t.answer, "steps": t.steps.iter().map(|x| json!({ "effect": x.effect, "ok": x.ok })).collect::<Vec<_>>(), "error": t.error });
+    ipc::broadcast(app, "ai.done", done);
+    changed(app);
+}
+
+/// Enter on a pending irreversible call.
+pub fn confirm(app: &mut App) {
+    let Some(mut p) = app.core.ai.session.as_mut().and_then(|s| s.pending.take()) else { return };
+    let group = app.core.ai.session.as_ref().and_then(|s| s.turns.last()).and_then(|t| t.group);
+    let c = p.calls[p.next].clone();
+    let name = AI_ACTIONS.iter().find(|a| tool_name(a) == c.name).copied().unwrap_or_default();
+    let call = Call { name: name.into(), params: c.args.clone().unwrap_or(json!({})) };
+    let (content, error) = exec(app, call, false, true, group);
+    p.more |= error;
+    p.results.push(ToolResult { id: c.id, content, error });
+    p.next += 1;
+    run_calls(app, p);
+}
+
+/// Esc on a pending irreversible call: it and the rest are not done.
+pub fn decline_pending(app: &mut App, why: &str) {
+    let Some(mut p) = app.core.ai.session.as_mut().and_then(|s| s.pending.take()) else { return };
+    for c in &p.calls[p.next..] {
+        p.results.push(ToolResult { id: c.id.clone(), content: format!("not done: {why}"), error: true });
+    }
+    push_step(app, format!("not done: {}", p.effect), false);
+    if let Some(s) = app.core.ai.session.as_mut() {
+        s.messages.push(Msg::Results(p.results));
+    }
+    finish(app, None);
+}
+
+/// Cancels a running model call (its reply is dropped).
+pub fn cancel(app: &mut App) {
+    let Some(s) = app.core.ai.session.as_mut() else { return };
+    if s.busy.take().is_none() {
+        return;
+    }
+    if let Some(w) = &app.core.ai.worker {
+        w.current.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+    finish(app, Some("cancelled".into()));
+}
+
+/// Drops the conversation (palette closed).
+pub fn end(app: &mut App) {
+    cancel(app);
+    decline_pending(app, "the palette was closed");
+    if app.core.ai.session.as_ref().is_some_and(|s| !s.headless) {
+        app.core.ai.session = None;
+    }
+}
+
+/// Stores an API key in the Secret Service (worker thread; result via [`palette::key_stored`]).
+pub fn store_key(app: &mut App, provider: &str, key: String) -> Result<(), String> {
+    ensure_worker(app)?;
+    app.core.ai.worker.as_ref().expect("started").send(Job::StoreKey { provider: provider.to_string(), key })
+}
+
+/// Whether "undo" right now would revert the newest turn's changes.
+pub fn can_undo(app: &App) -> bool {
+    let Some(g) = app.core.ai.session.as_ref().and_then(|s| s.turns.last()).and_then(|t| t.group) else { return false };
+    app.core.journal.last().is_some_and(|e| e.group == Some(g))
+}
+
+fn changed(app: &mut App) {
+    palette::ai_changed(app);
+}
+
+pub fn state(app: &App) -> Json {
+    match &app.core.ai.session {
+        None => json!({ "session": null, "provider": provider_label(app).ok() }),
+        Some(s) => json!({
+            "session": s.id,
+            "provider": s.provider,
+            "model": s.model,
+            "busy": s.busy.is_some(),
+            "pending": s.pending.as_ref().map(|p| &p.effect),
+            "turns": s.turns.iter().map(|t| json!({ "ask": t.ask, "answer": t.answer, "steps": t.steps.iter().map(|x| json!({ "effect": x.effect, "ok": x.ok })).collect::<Vec<_>>(), "error": t.error, "done": t.done })).collect::<Vec<_>>(),
+            "dry_run": s.dry_run,
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_schemas_are_portable() {
+        let ts = tools();
+        assert!(ts.iter().any(|t| t.name == "audio_volume"));
+        for t in &ts {
+            let s = t.schema.to_string();
+            assert!(!s.contains("$ref") && !s.contains("$defs") && !s.contains("\"format\""), "{}: {s}", t.name);
+            assert_eq!(t.schema["type"], "object", "{}", t.name);
+        }
+        let vol = ts.iter().find(|t| t.name == "audio_volume").unwrap();
+        assert!(vol.schema["properties"]["target"].is_object());
+        let set = ts.iter().find(|t| t.name == "config_set").unwrap();
+        assert!(set.schema["properties"]["value"].is_object());
+    }
+
+    #[test]
+    fn calls_written_as_text() {
+        let ts = tools();
+        let c = text_call("workspace_focus(3)", &ts).unwrap();
+        assert_eq!(c.args, Ok(json!({ "id": 3 })));
+        let c = text_call("`audio_volume(target=input, value=40)`", &ts).unwrap();
+        assert_eq!(c.args, Ok(json!({ "target": "input", "value": 40 })));
+        assert!(text_call("Ich habe das gemacht (fertig).", &ts).is_none());
+        assert!(text_call("audio_volume(bogus=1)", &ts).is_none());
+    }
+
+    #[test]
+    fn prompt_lists_settings() {
+        let p = system_prompt();
+        assert!(p.contains("theme.name"));
+        assert!(p.contains("osd.timeout_ms"));
+    }
+}

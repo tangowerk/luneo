@@ -28,6 +28,9 @@ pub struct Entry {
     pub inverse: Call,
     /// Coalescing key, e.g. `audio.volume:output`.
     pub key: String,
+    /// Entries with the same group are undone together (one AI request).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -44,12 +47,14 @@ pub struct Journal {
     next_seq: u64,
     /// Seq of the entry the last `record` wrote; only that one may coalesce.
     last_recorded: Option<u64>,
+    /// Group stamped on new entries while set (see [`Journal::begin_group`]).
+    group: Option<u64>,
 }
 
 impl Default for Journal {
     /// In-memory journal (demo, tests).
     fn default() -> Self {
-        Journal { path: None, file: None, bytes: 0, entries: Vec::new(), next_seq: 1, last_recorded: None }
+        Journal { path: None, file: None, bytes: 0, entries: Vec::new(), next_seq: 1, last_recorded: None, group: None }
     }
 }
 
@@ -129,6 +134,7 @@ impl Journal {
         if let Some(last) = self.entries.last_mut()
             && self.last_recorded == Some(last.seq)
             && last.key == key
+            && last.group == self.group
             && t.saturating_sub(last.t) <= COALESCE.as_millis() as u64
         {
             last.t = t;
@@ -137,12 +143,45 @@ impl Journal {
             self.append(line);
             return;
         }
-        let e = Entry { seq: self.next_seq, t, action, inverse, key };
+        let e = Entry { seq: self.next_seq, t, action, inverse, key, group: self.group };
         self.next_seq += 1;
         self.last_recorded = Some(e.seq);
         let line = serde_json::to_string(&e).expect("entry serializes");
         self.entries.push(e);
         self.append(line);
+    }
+
+    /// From now on new entries belong to one undo group (until [`Journal::end_group`]).
+    /// Returns the group id.
+    pub fn begin_group(&mut self) -> u64 {
+        let g = self.next_seq.max(1) << 16 | (now_ms() & 0xffff);
+        self.group = Some(g);
+        self.last_recorded = None;
+        g
+    }
+
+    pub fn end_group(&mut self) {
+        self.group = None;
+        self.last_recorded = None;
+    }
+
+    /// Resumes an earlier group (a confirmed step of the same AI request).
+    pub fn resume_group(&mut self, g: u64) {
+        self.group = Some(g);
+    }
+
+    /// Entries at the end that belong to the newest entry's group (1 without a group).
+    pub fn last_group_len(&self) -> usize {
+        let Some(last) = self.entries.last() else { return 0 };
+        match last.group {
+            None => 1,
+            Some(g) => self.entries.iter().rev().take_while(|e| e.group == Some(g)).count(),
+        }
+    }
+
+    /// Entries of group `g`.
+    pub fn group_len(&self, g: u64) -> usize {
+        self.entries.iter().filter(|e| e.group == Some(g)).count()
     }
 
     pub fn last(&self) -> Option<&Entry> {
@@ -198,7 +237,18 @@ mod tests {
             j.record(call(55), call(50), "audio.volume:output".into());
             assert_eq!(j.len(), 2);
         }
-        let j = Journal::open(path).unwrap();
+        let mut j = Journal::open(path).unwrap();
+        assert_eq!(j.len(), 2);
+        assert_eq!(j.last_group_len(), 1);
+        let g = j.begin_group();
+        j.record(call(60), call(55), "audio.volume:output".into());
+        j.record(call(1), call(0), "config:osd.timeout_ms".into());
+        j.end_group();
+        assert_eq!(j.len(), 4, "a group never coalesces into an older entry");
+        assert_eq!(j.last_group_len(), 2);
+        assert_eq!(j.group_len(g), 2);
+        j.pop();
+        j.pop();
         assert_eq!(j.len(), 2);
         assert_eq!(j.entries[0].inverse, call(40));
         assert_eq!(j.entries[1].action, call(55));

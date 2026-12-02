@@ -1,6 +1,7 @@
 //! Command palette: one search-first list over apps, windows, actions and settings, plus the
 //! prefixes `=` (calculator), `>` (shell command: Enter in a terminal, Shift+Enter in the
-//! background with failures as a notice) and `?` (web search).
+//! background with failures as a notice), `?` (web search) and `<` (ask the AI: the list area
+//! becomes the conversation, see [`crate::ai`]).
 //!
 //! Opens with the info panel (keyboard mode; the palette takes the keyboard instead of the
 //! strip), centred on the focused monitor. Enter runs the default of the selected entry, Tab
@@ -43,6 +44,7 @@ pub enum Kind {
     Calc,
     Shell,
     Web,
+    Ai,
     /// Sub-action in the Tab menu.
     Sub,
 }
@@ -58,6 +60,7 @@ impl Kind {
             Kind::Calc => "calc",
             Kind::Shell => "shell",
             Kind::Web => "web",
+            Kind::Ai => "ai",
             Kind::Sub => "",
         }
     }
@@ -88,6 +91,10 @@ pub enum Run {
     Web(String),
     /// Shows a dry run's effect in the footer.
     DryRun(Call),
+    /// Sends the text to the AI.
+    Ai(String),
+    /// Masked input of the API key for a provider.
+    SecretInput(String),
     /// Nothing to run (invalid input; the detail says why).
     None,
 }
@@ -146,6 +153,53 @@ pub struct Palette {
     pub output: Option<String>,
     /// Key press → frame committed, last and worst (µs).
     pub key_us: (u64, u64),
+    /// Provider whose API key is being typed (the query is masked).
+    secret: Option<String>,
+    /// Selected row of the AI view (confirm / undo).
+    ai_sel: usize,
+}
+
+impl Palette {
+    fn new(output: Option<String>) -> Palette {
+        Palette {
+            query: String::new(),
+            base: Vec::new(),
+            results: Vec::new(),
+            sel: 0,
+            scroll: 0,
+            sub: None,
+            confirm: None,
+            note: None,
+            preview_from: None,
+            matcher: Matcher::new(nucleo_matcher::Config::DEFAULT),
+            output,
+            key_us: (0, 0),
+            secret: None,
+            ai_sel: 0,
+        }
+    }
+}
+
+/// Offscreen render of the palette's AI view with the current session (also a headless one),
+/// for visual checks without taking the keyboard. None: no conversation.
+pub fn snapshot_ai(app: &mut App, scale: f32) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+    let Some(s) = app.core.ai.session.as_ref().filter(|s| !s.turns.is_empty()) else { return Ok(None) };
+    let n = s.turns.len();
+    let view = AiView {
+        turns: s.turns[n.saturating_sub(4)..].to_vec(),
+        busy: s.busy.is_some(),
+        rows: ai_rows(app),
+        sel: 0,
+        provider: format!("{} · {}", s.provider, s.model),
+    };
+    let mut p = Palette::new(None);
+    p.query = "<".into();
+    let t = app.theme;
+    let spec = spec(app, None);
+    app.snapshot_with(spec.size.0 as f32, spec.size.1 as f32, scale, |_, c| {
+        paint(c, &t, &p, 1.0, Some(&view));
+    })
+    .map(Some)
 }
 
 /// Palette state that outlives one opening.
@@ -164,6 +218,11 @@ impl ui::Ui {
     pub fn pal_app(&self, id: &str) -> Option<&apps::Entry> {
         self.pal.apps.get(id)
     }
+}
+
+/// Installed applications (index refreshed on palette open / AI use).
+pub fn app_list(app: &App) -> Vec<apps::Entry> {
+    app.ui.pal.apps.apps.clone()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -276,6 +335,22 @@ fn setting_entries(app: &App) -> Vec<Entry> {
         let run = Run::Call(Call { name: "config.set".into(), params: json!({ "key": "theme.name", "value": name }) });
         v.push(Entry::new(Kind::Setting, format!("theme:{name}"), title, "theme.name", run).hay(format!("theme {name} look style")));
     }
+    let ai = &app.core.config.ai;
+    let active = ai.active().map(|(n, _)| n.to_string());
+    for (name, p) in &ai.providers {
+        let mut title = format!("AI provider: {name}");
+        if active.as_deref() == Some(name) {
+            title.push_str(" (current)");
+        }
+        let run = Run::Call(Call { name: "config.set".into(), params: json!({ "key": "ai.provider", "value": name }) });
+        v.push(Entry::new(Kind::Setting, format!("aiprov:{name}"), title, p.model.clone(), run).hay(format!("ai provider model llm {name} {}", p.model)));
+        if p.key {
+            v.push(
+                Entry::new(Kind::Setting, format!("aikey:{name}"), format!("AI key: {name}"), "stored in the keyring", Run::SecretInput(name.clone()))
+                    .hay(format!("ai api key token secret {name}")),
+            );
+        }
+    }
     for (key, val) in config_keys(app) {
         let shown = match &val {
             Json::String(s) => s.clone(),
@@ -332,6 +407,20 @@ fn dynamic(app: &mut App, q: &str) -> Vec<Entry> {
         }
         let mut e = Entry::new(Kind::Shell, "shell", cmd.clone(), "enter: terminal · shift+enter: background", Run::Terminal(cmd.clone()));
         e.alt = Some(Run::Shell(cmd));
+        return vec![e];
+    }
+    if let Some(t) = qt.strip_prefix('<') {
+        let t = t.trim().to_string();
+        let mut e = match crate::ai::provider_label(app) {
+            Err(e) => {
+                let mut x = Entry::new(Kind::Ai, "ai", "Ask the AI", e, Run::None);
+                x.warn = true;
+                x
+            }
+            Ok(l) if t.is_empty() => Entry::new(Kind::Ai, "ai", "Ask the AI: type a request", l, Run::None),
+            Ok(l) => Entry::new(Kind::Ai, "ai", t.clone(), l, Run::Ai(t)),
+        };
+        e.order = 0;
         return vec![e];
     }
     if let Some(s) = qt.strip_prefix('?') {
@@ -411,7 +500,7 @@ fn search(app: &mut App) {
     let Some(p) = app.ui.pal.open.as_ref() else { return };
     let q = p.query.clone();
     let dynamic = dynamic(app, &q);
-    let prefixed = matches!(q.trim_start().chars().next(), Some('=' | '>' | '?'));
+    let prefixed = matches!(q.trim_start().chars().next(), Some('=' | '>' | '?' | '<'));
     let fr = app.ui.pal.frecency.as_ref();
     let Some(p) = app.ui.pal.open.as_mut() else { return };
     let mut scored: Vec<(f32, usize)> = Vec::new();
@@ -505,20 +594,7 @@ pub fn open(app: &mut App, output: Option<String>) {
         app.ui.pal.frecency = Some(Frecency::open(frecency::default_path()));
     }
     app.ui.pal.apps.refresh();
-    app.ui.pal.open = Some(Box::new(Palette {
-        query: String::new(),
-        base: Vec::new(),
-        results: Vec::new(),
-        sel: 0,
-        scroll: 0,
-        sub: None,
-        confirm: None,
-        note: None,
-        preview_from: None,
-        matcher: Matcher::new(nucleo_matcher::Config::DEFAULT),
-        output: output.clone(),
-        key_us: (0, 0),
-    }));
+    app.ui.pal.open = Some(Box::new(Palette::new(output.clone())));
     let base = build_base(app);
     if let Some(p) = app.ui.pal.open.as_mut() {
         p.base = base;
@@ -550,6 +626,7 @@ pub fn close(app: &mut App) {
 /// Removes the palette only (the panel closes on its own path); restores a previewed theme.
 pub fn hide(app: &mut App) {
     let Some(p) = app.ui.pal.open.take() else { return };
+    crate::ai::end(app);
     app.unmap(&Role::Palette);
     if let Some(t) = p.preview_from {
         app.set_theme(t);
@@ -670,6 +747,25 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
             match actions::run(app, c, true, false, false) {
                 Ok(r) => set_note(app, format!("would: {}", r.effect), false),
                 Err(e) => set_note(app, e.message, true),
+            }
+            return false;
+        }
+        Run::Ai(text) => {
+            if let Err(e) = crate::ai::ask(app, &text, false, false, false) {
+                set_note(app, e, true);
+            } else if let Some(p) = app.ui.pal.open.as_mut() {
+                p.query = "<".into();
+                p.ai_sel = 0;
+            }
+            search(app);
+            return false;
+        }
+        Run::SecretInput(provider) => {
+            if let Some(p) = app.ui.pal.open.as_mut() {
+                p.query.clear();
+                p.sub = None;
+                p.secret = Some(provider.clone());
+                p.note = Some((format!("Type or paste the API key for {provider}, Enter stores it in the keyring"), false));
             }
             return false;
         }
@@ -801,9 +897,153 @@ fn delete_word(s: &mut String) {
     s.truncate(cut);
 }
 
+// ---------------------------------------------------------------------------------------------
+// AI view
+
+#[derive(Clone, Debug, PartialEq)]
+enum AiRow {
+    Confirm(String),
+    Undo,
+}
+
+/// The list area shows the AI conversation (query starts with `<` and there is one).
+fn ai_view(app: &App) -> bool {
+    let Some(p) = app.ui.pal.open.as_ref() else { return false };
+    p.secret.is_none()
+        && p.query.trim_start().starts_with('<')
+        && app.core.ai.session.as_ref().is_some_and(|s| !s.headless && !s.turns.is_empty())
+}
+
+fn ai_rows(app: &App) -> Vec<AiRow> {
+    let Some(s) = app.core.ai.session.as_ref() else { return Vec::new() };
+    if let Some(p) = &s.pending {
+        return vec![AiRow::Confirm(p.effect.clone())];
+    }
+    if s.busy.is_none() && crate::ai::can_undo(app) { vec![AiRow::Undo] } else { Vec::new() }
+}
+
+/// Redraw after AI progress.
+pub fn ai_changed(app: &mut App) {
+    if is_open(app) {
+        if let Some(p) = app.ui.pal.open.as_mut() {
+            p.ai_sel = 0;
+        }
+        draw(app, ui::panel_vis(app));
+    }
+}
+
+pub fn key_stored(app: &mut App, provider: &str, result: Result<(), String>) {
+    match result {
+        Ok(()) => set_note(app, format!("API key for {provider} stored in the keyring"), false),
+        Err(e) => set_note(app, e, true),
+    }
+    if is_open(app) {
+        draw(app, ui::panel_vis(app));
+    }
+}
+
+/// Clipboard text (Ctrl+V); short-lived `wl-paste`.
+fn clipboard() -> Option<String> {
+    let out = std::process::Command::new("wl-paste").args(["--no-newline", "--type", "text/plain"]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let t = String::from_utf8(out.stdout).ok()?;
+    Some(t.lines().next().unwrap_or("").to_string())
+}
+
+/// Enter / Esc / arrows while the AI view is shown with an empty prompt. True: handled.
+fn ai_key(app: &mut App, k: &KeyIn) -> bool {
+    if !ai_view(app) {
+        return false;
+    }
+    let empty = app.ui.pal.open.as_ref().is_some_and(|p| p.query.trim() == "<");
+    let rows = ai_rows(app);
+    match k.sym {
+        Keysym::Escape => {
+            if crate::ai::is_busy(app) {
+                crate::ai::cancel(app);
+                return true;
+            }
+            if app.core.ai.session.as_ref().is_some_and(|s| s.pending.is_some()) {
+                crate::ai::decline_pending(app, "the user declined");
+                return true;
+            }
+            false
+        }
+        Keysym::Up | Keysym::Down if !rows.is_empty() => {
+            if let Some(p) = app.ui.pal.open.as_mut() {
+                p.ai_sel = (p.ai_sel + if k.sym == Keysym::Down { 1 } else { rows.len() - 1 }) % rows.len();
+            }
+            true
+        }
+        Keysym::Return | Keysym::KP_Enter if empty => {
+            let sel = app.ui.pal.open.as_ref().map_or(0, |p| p.ai_sel);
+            match rows.get(sel) {
+                Some(AiRow::Confirm(_)) => crate::ai::confirm(app),
+                Some(AiRow::Undo) => match actions::undo(app, false) {
+                    Ok(r) => set_note(app, format!("undone: {}", r.effect), false),
+                    Err(e) => set_note(app, e.message, true),
+                },
+                None => {}
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Keys while an API key is typed. True: handled.
+fn secret_key(app: &mut App, k: &KeyIn) -> bool {
+    let Some(provider) = app.ui.pal.open.as_ref().and_then(|p| p.secret.clone()) else { return false };
+    let Some(p) = app.ui.pal.open.as_mut() else { return false };
+    match k.sym {
+        Keysym::Escape => {
+            p.secret = None;
+            p.query.clear();
+            p.note = None;
+            search(app);
+        }
+        Keysym::Return | Keysym::KP_Enter => {
+            let key = std::mem::take(&mut p.query).trim().to_string();
+            p.secret = None;
+            if key.is_empty() {
+                p.note = None;
+            } else {
+                p.note = Some(("storing the key …".into(), false));
+                if let Err(e) = crate::ai::store_key(app, &provider, key) {
+                    set_note(app, e, true);
+                }
+            }
+            search(app);
+        }
+        Keysym::BackSpace => {
+            p.query.pop();
+        }
+        Keysym::u if k.ctrl => p.query.clear(),
+        Keysym::v if k.ctrl => {
+            if let Some(t) = clipboard() {
+                p.query.push_str(t.trim());
+            }
+        }
+        _ => {
+            if let Some(text) = k.text.as_ref().filter(|s| !k.ctrl && !k.alt && !s.chars().any(char::is_control)) {
+                p.query.push_str(text);
+            }
+        }
+    }
+    true
+}
+
 pub fn key(app: &mut App, k: KeyIn) {
     let t0 = Instant::now();
     let k_sym = k.sym;
+    if secret_key(app, &k) || ai_key(app, &k) {
+        if is_open(app) {
+            draw(app, ui::panel_vis(app));
+        }
+        return;
+    }
     let Some(p) = app.ui.pal.open.as_mut() else { return };
     let in_sub = p.sub.is_some();
     match k.sym {
@@ -857,6 +1097,11 @@ pub fn key(app: &mut App, k: KeyIn) {
             q.pop();
         }),
         Keysym::u if k.ctrl => edit(app, String::clear),
+        Keysym::v if k.ctrl => {
+            if let Some(t) = clipboard() {
+                edit(app, |q| q.push_str(&t));
+            }
+        }
         Keysym::w if k.ctrl => edit(app, delete_word),
         _ => {
             if let Some(text) = k.text.filter(|s| !k.ctrl && !k.alt && !s.chars().any(char::is_control)) {
@@ -883,6 +1128,13 @@ pub fn key(app: &mut App, k: KeyIn) {
 
 pub fn click(app: &mut App, x: f32, y: f32) {
     match app.hits(&Role::Palette).and_then(|h| h.at(x, y)).cloned() {
+        Some(Hit::Row(i)) if ai_view(app) => {
+            if let Some(p) = app.ui.pal.open.as_mut() {
+                p.ai_sel = i;
+                p.query = "<".into();
+            }
+            key(app, KeyIn { sym: Keysym::Return, text: None, ctrl: false, shift: false, alt: false });
+        }
         Some(Hit::Row(i)) => {
             let Some(p) = app.ui.pal.open.as_mut() else { return };
             match &mut p.sub {
@@ -900,15 +1152,131 @@ pub fn click(app: &mut App, x: f32, y: f32) {
 // ---------------------------------------------------------------------------------------------
 // Drawing
 
+/// What the AI view shows (copied out of the session for painting).
+pub struct AiView {
+    pub turns: Vec<crate::ai::Turn>,
+    pub busy: bool,
+    rows: Vec<AiRow>,
+    sel: usize,
+    pub provider: String,
+}
+
+fn ai_view_model(app: &App) -> Option<AiView> {
+    if !ai_view(app) {
+        return None;
+    }
+    let s = app.core.ai.session.as_ref()?;
+    let n = s.turns.len();
+    Some(AiView {
+        turns: s.turns[n.saturating_sub(4)..].to_vec(),
+        busy: s.busy.is_some(),
+        rows: ai_rows(app),
+        sel: app.ui.pal.open.as_ref().map_or(0, |p| p.ai_sel),
+        provider: format!("{} · {}", s.provider, s.model),
+    })
+}
+
 pub fn draw(app: &mut App, vis: f32) -> bool {
     if !is_open(app) {
         return false;
     }
     let t = app.theme;
+    let view = ai_view_model(app);
     app.present(&Role::Palette, |app, c, _, _| match app.ui.pal.open.as_deref() {
-        Some(p) => paint(c, &t, p, vis),
+        Some(p) => paint(c, &t, p, vis, view.as_ref()),
         None => Hits::default(),
     })
+}
+
+/// Splits `text` into lines that fit `w` (words; long words are cut).
+fn wrap(c: &mut Canvas, text: &str, f: Font, w: f32) -> Vec<String> {
+    let mut out = Vec::new();
+    for para in text.split('\n') {
+        let mut line = String::new();
+        for word in para.split_whitespace() {
+            let cand = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+            if c.measure(&cand, f) <= w || line.is_empty() && c.measure(word, f) <= w {
+                line = cand;
+                continue;
+            }
+            if !line.is_empty() {
+                out.push(std::mem::take(&mut line));
+            }
+            if c.measure(word, f) <= w {
+                line = word.to_string();
+            } else {
+                out.push(fit(c, word, f, w));
+            }
+        }
+        out.push(line);
+    }
+    while out.last().is_some_and(|l| l.is_empty()) {
+        out.pop();
+    }
+    out
+}
+
+/// The conversation, bottom-anchored in the list area, with the confirm/undo rows below.
+#[allow(clippy::too_many_arguments)]
+fn paint_ai(c: &mut Canvas, t: &Theme, v: &AiView, x: f32, y: f32, w: f32, h: f32, hits: &mut Hits) {
+    let pad = t.pad + 6.0;
+    let bf = ui_font(t, t.fs_body, false);
+    let af = ui_font(t, t.fs_body, false);
+    let sf = Font { family: t.font_num, size: t.fs_small, weight: 400 };
+    let lh = (t.fs_body * 1.5).round();
+    let rows_h = v.rows.len() as f32 * ROW_H;
+    let tw = w - 2.0 * pad;
+    // (text, font, colour, indent)
+    let mut lines: Vec<(String, Font, luneo_render::Rgba, f32)> = Vec::new();
+    for (i, turn) in v.turns.iter().enumerate() {
+        if i > 0 {
+            lines.push((String::new(), bf, t.muted, 0.0));
+        }
+        for l in wrap(c, &turn.ask, bf, tw - 16.0) {
+            lines.push((l, bf, t.muted, 0.0));
+        }
+        for step in &turn.steps {
+            let (mark, col) = if step.ok { ("•", t.accent) } else { ("×", t.warn) };
+            for (j, l) in wrap(c, &step.effect, sf, tw - 32.0).into_iter().enumerate() {
+                lines.push((if j == 0 { format!("{mark} {l}") } else { format!("  {l}") }, sf, col, 16.0));
+            }
+        }
+        let answer = turn.answer.trim();
+        if !answer.is_empty() {
+            for l in wrap(c, answer, af, tw - 16.0) {
+                lines.push((l, af, t.text, 16.0));
+            }
+        }
+        if let Some(e) = &turn.error {
+            for l in wrap(c, e, sf, tw - 16.0) {
+                lines.push((l, sf, t.warn, 16.0));
+            }
+        }
+        if !turn.done && answer.is_empty() && turn.steps.is_empty() {
+            lines.push(("…".into(), af, t.faint, 16.0));
+        }
+    }
+    let fit_n = (((h - rows_h - 8.0) / lh).floor().max(1.0)) as usize;
+    let skip = lines.len().saturating_sub(fit_n);
+    let mut cy = y + 6.0 + lh / 2.0;
+    for (text, f, col, indent) in lines.into_iter().skip(skip) {
+        if !text.is_empty() {
+            c.text(x + pad + indent, cy, &text, f, col);
+        }
+        cy += lh;
+    }
+    let mut ry = y + h - rows_h;
+    for (i, r) in v.rows.iter().enumerate() {
+        let (title, detail, warn) = match r {
+            AiRow::Confirm(effect) => (format!("Confirm: {effect}"), "can't be undone · enter runs · esc skips".to_string(), true),
+            AiRow::Undo => ("Undo this request".to_string(), "reverts all its changes".to_string(), false),
+        };
+        let mut e = Entry::new(Kind::Undo, "", title, detail, Run::None);
+        e.warn = warn;
+        row(c, t, &e, x, ry, w, i == v.sel);
+        hits.push(x, ry, w, ROW_H, Hit::Row(i));
+        ry += ROW_H;
+    }
 }
 
 fn ui_font(t: &Theme, size: f32, strong: bool) -> Font {
@@ -973,7 +1341,7 @@ fn row(c: &mut Canvas, t: &Theme, e: &Entry, x: f32, y: f32, w: f32, selected: b
     }
 }
 
-pub fn paint(c: &mut Canvas, t: &Theme, p: &Palette, vis: f32) -> Hits {
+pub fn paint(c: &mut Canvas, t: &Theme, p: &Palette, vis: f32, ai: Option<&AiView>) -> Hits {
     let mut hits = Hits::default();
     let (side, top, _) = panel::shadow_room(t);
     let (x, y, w) = (side, top, W);
@@ -991,6 +1359,13 @@ pub fn paint(c: &mut Canvas, t: &Theme, p: &Palette, vis: f32) -> Hits {
         tx += c.text(tx, cy, ">", qf, t.accent) + 10.0;
     }
     match &p.sub {
+        _ if p.secret.is_some() => {
+            let label = format!("API key for {}: ", p.secret.as_deref().unwrap_or(""));
+            let lw = c.text(tx, cy, &label, qf, t.muted);
+            let dots: String = "•".repeat(p.query.chars().count().min(40));
+            let dw = c.text(tx + lw, cy, &dots, qf, t.text);
+            c.rect(tx + lw + dw + 2.0, cy - t.fs_large * 0.65, 2.0, t.fs_large * 1.3, t.accent);
+        }
         Some(s) => {
             let crumb = fit(c, &s.title, qf, w - 2.0 * pad - 40.0);
             let cw = c.text(tx, cy, &crumb, qf, t.muted);
@@ -1001,7 +1376,18 @@ pub fn paint(c: &mut Canvas, t: &Theme, p: &Palette, vis: f32) -> Hits {
             c.text(tx + 6.0, cy, "Search apps, windows, actions, settings", qf, t.faint);
         }
         None => {
-            let shown = fit_tail(c, &p.query, qf, w - (tx - x) - pad - 8.0);
+            let mut tx = tx;
+            let mut q = p.query.as_str();
+            if let Some(rest) = q.trim_start().strip_prefix('<') {
+                // AI mode: a label instead of the raw prefix.
+                let lf = ui_font(t, t.fs_label, true);
+                let lw = c.measure("AI", lf);
+                c.rrect(tx - 4.0, cy - t.fs_label, lw + 8.0, t.fs_label * 2.0, (t.radius * 0.4).min(5.0), t.surface_2);
+                c.text(tx, cy, "AI", lf, t.accent);
+                tx += lw + 14.0;
+                q = rest.trim_start();
+            }
+            let shown = fit_tail(c, q, qf, w - (tx - x) - pad - 8.0);
             let qw = c.text(tx, cy, &shown, qf, t.text);
             c.rect(tx + qw + 2.0, cy - t.fs_large * 0.65, 2.0, t.fs_large * 1.3, t.accent);
         }
@@ -1015,14 +1401,20 @@ pub fn paint(c: &mut Canvas, t: &Theme, p: &Palette, vis: f32) -> Hits {
         Some(s) => (&s.items, s.sel, s.scroll),
         None => (&p.results, p.sel, p.scroll),
     };
-    if items.is_empty() {
-        c.text(x + pad, cy + ROW_H / 2.0, "No matches", ui_font(t, t.fs_body, false), t.muted);
-        cy += ROW_H;
-    }
-    for (i, e) in items.iter().enumerate().skip(scroll).take(ROWS) {
-        row(c, t, e, x, cy, w, i == sel);
-        hits.push(x, cy, w, ROW_H, Hit::Row(i));
-        cy += ROW_H;
+    if let Some(v) = ai {
+        let h = ROWS as f32 * ROW_H;
+        paint_ai(c, t, v, x, cy, w, h, &mut hits);
+        cy += h;
+    } else {
+        if items.is_empty() {
+            c.text(x + pad, cy + ROW_H / 2.0, "No matches", ui_font(t, t.fs_body, false), t.muted);
+            cy += ROW_H;
+        }
+        for (i, e) in items.iter().enumerate().skip(scroll).take(ROWS) {
+            row(c, t, e, x, cy, w, i == sel);
+            hits.push(x, cy, w, ROW_H, Hit::Row(i));
+            cy += ROW_H;
+        }
     }
     cy += 4.0;
 
@@ -1032,13 +1424,27 @@ pub fn paint(c: &mut Canvas, t: &Theme, p: &Palette, vis: f32) -> Hits {
     let fy = cy + FOOT_H / 2.0;
     let (text, col) = match &p.note {
         Some((s, err)) => (s.clone(), if *err { t.warn } else { t.accent }),
+        None if ai.is_some() => {
+            let v = ai.expect("checked");
+            let pw = c.measure(&v.provider, ff);
+            c.text(x + w - pad - pw, fy, &v.provider, ff, t.faint);
+            let hint = if v.busy {
+                "thinking … · esc cancel"
+            } else if v.rows.is_empty() {
+                "type a follow-up · enter send · esc close"
+            } else {
+                "enter on a row runs it · type a follow-up · esc close"
+            };
+            (hint.to_string(), t.muted)
+        }
+        None if p.secret.is_some() => ("enter store · ctrl+v paste · esc cancel".to_string(), t.muted),
         None => {
             let n = items.len();
             let count = if n > ROWS { format!("{}–{} of {n}", scroll + 1, (scroll + ROWS).min(n)) } else { String::new() };
             let hint = if p.sub.is_some() { "enter run · esc back" } else { "enter run · tab actions · esc close" };
             let cw = c.measure(&count, ff);
             c.text(x + w - pad - cw, fy, &count, ff, t.faint);
-            (format!("{hint}   = calc · > shell · ? web"), t.muted)
+            (format!("{hint}   = calc · > shell · ? web · < ai"), t.muted)
         }
     };
     let s = fit(c, &text, ff, w - 2.0 * pad - 70.0);
@@ -1090,11 +1496,15 @@ pub fn state(app: &App) -> Json {
             "preview": p.preview_from.is_some(),
             "apps": app.ui.pal.apps.apps.len(),
             "key_us": { "last": p.key_us.0, "max": p.key_us.1 },
+            "secret_input": p.secret,
+            "ai_view": ai_view(app),
+            "ai_rows": ai_rows(app).iter().map(|r| format!("{r:?}")).collect::<Vec<_>>(),
         }),
     }
 }
 
-/// Feeds keys to the open palette (IPC `palette.type`, tests): text, or `<down>` style names.
+/// Feeds keys to the open palette (IPC `palette.type`, tests): text, or `<down>` style names
+/// (`<lt>` types a literal `<`).
 pub fn type_keys(app: &mut App, keys: &str) -> Result<(), String> {
     if !is_open(app) {
         return Err("palette is not open".into());
@@ -1118,6 +1528,11 @@ pub fn type_keys(app: &mut App, keys: &str) -> Result<(), String> {
                 "pgup" => Keysym::Page_Up,
                 "u" => Keysym::u,
                 "w" => Keysym::w,
+                "v" => Keysym::v,
+                "lt" => {
+                    key(app, KeyIn { sym: Keysym::less, text: Some("<".into()), ctrl: false, shift: false, alt: false });
+                    continue;
+                }
                 _ => return Err(format!("unknown key <{name}>")),
             };
             key(app, KeyIn { sym, text: None, ctrl: mods.contains('C'), shift: mods.contains('S'), alt: mods.contains('A') });

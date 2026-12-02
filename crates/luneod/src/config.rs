@@ -20,6 +20,7 @@ pub struct Config {
     pub osd: OsdCfg,
     pub panel: PanelCfg,
     pub palette: PaletteCfg,
+    pub ai: AiCfg,
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
@@ -105,6 +106,61 @@ impl Default for PaletteCfg {
     }
 }
 
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct AiCfg {
+    /// Name of the active provider in `[ai.providers]` (empty: the first one).
+    pub provider: String,
+    /// auto: one-shot plan that continues as a loop when the model asks for information;
+    /// plan: one model call, no loop.
+    pub mode: String,
+    /// Model rounds per request in auto mode.
+    pub max_rounds: u8,
+    /// Output token limit per model call.
+    pub max_tokens: u32,
+    pub providers: BTreeMap<String, ProviderCfg>,
+}
+
+impl Default for AiCfg {
+    fn default() -> Self {
+        AiCfg { provider: String::new(), mode: "auto".into(), max_rounds: 6, max_tokens: 2048, providers: BTreeMap::new() }
+    }
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderCfg {
+    /// openai (chat completions: OpenAI, Ollama, llama.cpp, OpenRouter …) or anthropic.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// Base URL, e.g. `http://host:8000/v1` or `https://api.anthropic.com`.
+    pub url: String,
+    pub model: String,
+    /// Look up an API key in the Secret Service (`service=luneo provider=<name>`).
+    #[serde(default = "yes")]
+    pub key: bool,
+    /// Anthropic: output_config.effort (low … max).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// OpenAI type: sampling temperature (unset: the server's default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl AiCfg {
+    /// The active provider (name, settings).
+    pub fn active(&self) -> Option<(&str, &ProviderCfg)> {
+        if self.provider.is_empty() {
+            return self.providers.iter().next().map(|(k, v)| (k.as_str(), v));
+        }
+        self.providers.get_key_value(&self.provider).map(|(k, v)| (k.as_str(), v))
+    }
+}
+
 impl Config {
     /// Parses and validates (theme name, overrides, ranges).
     pub fn parse(text: &str) -> Result<Config, String> {
@@ -128,6 +184,27 @@ impl Config {
         }
         if !cfg.palette.web_search.contains("{q}") || !cfg.palette.web_search.starts_with("http") {
             return Err("palette.web_search: expected an http(s) URL containing {q}".into());
+        }
+        let ai = &cfg.ai;
+        if ai.mode != "auto" && ai.mode != "plan" {
+            return Err("ai.mode: expected auto or plan".into());
+        }
+        if !(1..=12).contains(&ai.max_rounds) || !(256..=64_000).contains(&ai.max_tokens) {
+            return Err("ai.max_rounds: expected 1..12, ai.max_tokens: 256..64000".into());
+        }
+        if !ai.provider.is_empty() && !ai.providers.contains_key(&ai.provider) {
+            return Err(format!("ai.provider: no [ai.providers.{}]", ai.provider));
+        }
+        for (name, p) in &ai.providers {
+            if p.kind != "openai" && p.kind != "anthropic" {
+                return Err(format!("ai.providers.{name}.type: expected openai or anthropic"));
+            }
+            if !p.url.starts_with("http://") && !p.url.starts_with("https://") {
+                return Err(format!("ai.providers.{name}.url: expected an http(s) URL"));
+            }
+            if p.model.is_empty() {
+                return Err(format!("ai.providers.{name}.model: must not be empty"));
+            }
         }
         Ok(cfg)
     }
@@ -272,5 +349,11 @@ mod tests {
         assert!(Config::parse("[theme.overrides]\naccent = \"#ff8800\"").is_ok());
         assert!(Config::parse("[theme.overrides]\naccent = \"red\"").is_err());
         assert!(Config::parse("[osd]\nbogus = 1").is_err());
+        let ai = "[ai]\nprovider = \"spark\"\n[ai.providers.spark]\ntype = \"openai\"\nurl = \"http://x:8100/v1\"\nmodel = \"m\"\n";
+        let c = Config::parse(ai).unwrap();
+        assert_eq!(c.ai.active().unwrap().0, "spark");
+        assert!(c.ai.active().unwrap().1.key);
+        assert!(Config::parse(&ai.replace("openai", "gemini")).is_err());
+        assert!(Config::parse("[ai]\nprovider = \"nope\"").is_err());
     }
 }

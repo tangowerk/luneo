@@ -38,6 +38,7 @@ pub struct Core {
     pub sysbus: Option<Sysbus>,
     pub psi: Option<Psi>,
     pub builtin: status::Builtin,
+    pub ai: crate::ai::Ai,
 }
 
 /// Makes `cfg` the running config.
@@ -148,6 +149,7 @@ pub fn introspect(app: &App) -> Json {
         "audio": c.audio.as_ref().map(|a| a.state()),
         "brightness": c.backlight.as_ref().map(|b| b.state()),
         "journal": { "entries": c.journal.len(), "undo": c.journal.last().map(|e| &e.inverse) },
+        "ai": crate::ai::state(app),
         "actions": actions::list(),
     })
 }

@@ -992,6 +992,9 @@ pub fn snapshot(app: &mut App, dir: &std::path::Path, scale: f32) -> Result<Vec<
         })?;
         save(format!("marker-{name}.pam"), px)?;
     }
+    if let Some(px) = crate::palette::snapshot_ai(app, scale)? {
+        save(format!("palette-ai-{name}.pam"), px)?;
+    }
     Ok(files)
 }
 
