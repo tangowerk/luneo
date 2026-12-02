@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>luneo M2b – text A/B</title>
+<style>
+  body { background:#111; color:#ccc; font:14px/1.5 "Adwaita Sans", sans-serif; margin:24px; }
+  h1 { font-size:18px; color:#e68e0d; margin:0 0 4px; }
+  p { margin:4px 0 16px; max-width:900px; }
+  .row { display:flex; gap:24px; align-items:flex-start; flex-wrap:wrap; }
+  figure { margin:0; }
+  figcaption { color:#e68e0d; font-weight:bold; margin-bottom:6px; }
+  img.px { image-rendering:pixelated; display:block; }
+  #flip { cursor:pointer; border:1px solid #333; }
+  button { background:#222; color:#ddd; border:1px solid #444; padding:6px 12px; font:inherit; cursor:pointer; }
+  #reveal { color:#4cc; margin-left:12px; }
+</style></head><body>
+<h1>Text rendering A/B — 11 / 12 / 13 / 14 px, JetBrains Mono + Adwaita Sans, regular + bold</h1>
+<p>Both are live screenshots of the info panel column on eDP-1 (scale 1.25). One is GPU vector text
+(outlines evaluated per pixel), the other the CPU renderer with swash glyph bitmaps. Same layout, same fonts,
+same positions. Top row: exactly 1:1 screen pixels. Below: 3× zoom; click it to flip between A and B.</p>
+<div class="row">
+  <figure><figcaption>A (1:1)</figcaption><img class="px" id="a1" src="a.png"></figure>
+  <figure><figcaption>B (1:1)</figcaption><img class="px" id="b1" src="b.png"></figure>
+</div>
+<p style="margin-top:20px">Zoom 3× — showing <b id="which">A</b> (click image or press space to flip)</p>
+<img class="px" id="flip" src="a.png">
+<p><button onclick="document.getElementById('reveal').textContent='A=CPU swash, B=GPU vector'">Reveal which is which</button><span id="reveal"></span></p>
+<script>
+  // Show images at true device pixels regardless of the browser zoom / output scale.
+  const dpr = window.devicePixelRatio || 1;
+  for (const id of ['a1', 'b1']) { const i = document.getElementById(id); i.onload = () => { i.style.width = (i.naturalWidth / dpr) + 'px'; }; if (i.complete) i.onload(); }
+  const f = document.getElementById('flip'); let cur = 'a';
+  f.onload = () => { f.style.width = (f.naturalWidth * 3 / dpr) + 'px'; }; if (f.complete) f.onload();
+  const flip = () => { cur = cur === 'a' ? 'b' : 'a'; f.src = cur + '.png'; document.getElementById('which').textContent = cur.toUpperCase(); };
+  f.onclick = flip; document.onkeydown = e => { if (e.code === 'Space') { e.preventDefault(); flip(); } };
+</script>
+</body></html>

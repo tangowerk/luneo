@@ -3,8 +3,10 @@
 //! Both variants (own renderer, Slint) use exactly this code for surfaces, buffers, scaling,
 //! timers and metrics, so the comparison only measures the painting part.
 
+mod layout;
 mod model;
 
+pub use layout::*;
 pub use model::*;
 
 use std::time::{Duration, Instant};
@@ -43,8 +45,16 @@ use wayland_client::{
 };
 use wayland_protocols::wp::{
     fractional_scale::v1::client::{wp_fractional_scale_manager_v1, wp_fractional_scale_v1},
+    linux_dmabuf::zv1::client::{zwp_linux_buffer_params_v1, zwp_linux_dmabuf_feedback_v1},
+    linux_drm_syncobj::v1::client::{
+        wp_linux_drm_syncobj_manager_v1, wp_linux_drm_syncobj_surface_v1, wp_linux_drm_syncobj_timeline_v1,
+    },
     viewporter::client::{wp_viewport, wp_viewporter},
 };
+use smithay_client_toolkit::dmabuf::{DmabufFeedback, DmabufHandler, DmabufState};
+use std::collections::HashMap;
+use std::os::fd::{AsFd, OwnedFd};
+use wayland_client::protocol::wl_buffer;
 
 /// Which of the two info panel surfaces is painted.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -63,8 +73,48 @@ pub enum Theme {
 /// logical size is `w / scale` × `h / scale`.
 pub trait Painter: 'static {
     #[allow(clippy::too_many_arguments)]
-    fn paint(&mut self, which: Surf, model: &Model, theme: Theme, w: u32, h: u32, scale: f64, rgba: &mut [u8]);
+    fn paint(&mut self, _which: Surf, _model: &Model, _theme: Theme, _w: u32, _h: u32, _scale: f64, _rgba: &mut [u8]) {
+        unimplemented!("CPU painting")
+    }
+    /// GPU painters return themselves here; the shm path is then not used.
+    fn gpu(&mut self) -> Option<&mut dyn GpuPainter> {
+        None
+    }
 }
+
+/// GPU backend: renders into its own dmabufs, synchronised with explicit sync
+/// (`wp_linux_drm_syncobj_v1`). The common code owns the Wayland side (wl_buffers, timelines).
+pub trait GpuPainter {
+    /// Called once with the compositor's main device and the ARGB8888 modifiers it accepts.
+    fn init(&mut self, main_device: u64, modifiers: &[u64]) -> Result<(), String>;
+    /// Renders one frame for `which` at `w`×`h` physical pixels; GPU work is submitted, not waited for.
+    #[allow(clippy::too_many_arguments)]
+    fn render(&mut self, which: Surf, model: &Model, theme: Theme, w: u32, h: u32, scale: f64) -> GpuFrame;
+    /// Images that are no longer used (their wl_buffer and timeline can be destroyed).
+    fn take_freed(&mut self) -> Vec<u64>;
+    /// All surfaces are gone: free the images, keep the context.
+    fn hide(&mut self);
+}
+
+/// One rendered image. `new` is set the first time an image is presented.
+pub struct GpuFrame {
+    pub id: u64,
+    pub new: Option<NewImage>,
+    pub acquire: u64,
+    pub release: u64,
+}
+
+pub struct NewImage {
+    pub w: u32,
+    pub h: u32,
+    pub modifier: u64,
+    /// (fd, offset, stride) per memory plane.
+    pub planes: Vec<(OwnedFd, u32, u32)>,
+    /// DRM syncobj fd of the image's timeline semaphore.
+    pub timeline: OwnedFd,
+}
+
+pub const DRM_FORMAT_ARGB8888: u32 = u32::from_le_bytes(*b"AR24");
 
 /// Logical geometry of the info panel per theme (from docs/design-tokens.md).
 pub struct Geometry {
@@ -102,10 +152,14 @@ struct Slot {
     configured: bool,
     drawn: bool,
     buffer: Option<Buffer>,
+    sync: Option<wp_linux_drm_syncobj_surface_v1::WpLinuxDrmSyncobjSurfaceV1>,
 }
 
 impl Drop for Slot {
     fn drop(&mut self) {
+        if let Some(s) = self.sync.take() {
+            s.destroy();
+        }
         if let Some(v) = self.viewport.take() {
             v.destroy();
         }
@@ -128,6 +182,11 @@ pub struct App<P: Painter> {
     format: wl_shm::Format,
     pool: Option<SlotPool>,
     slots: Vec<Slot>,
+    dmabuf: DmabufState,
+    syncobj: Option<wp_linux_drm_syncobj_manager_v1::WpLinuxDrmSyncobjManagerV1>,
+    feedback: Option<DmabufFeedback>,
+    /// Presented GPU images by id: their wl_buffer and imported timeline.
+    gpu_buffers: HashMap<u64, (wl_buffer::WlBuffer, wp_linux_drm_syncobj_timeline_v1::WpLinuxDrmSyncobjTimelineV1)>,
     painter: P,
     model: Model,
     theme: Theme,
@@ -158,6 +217,7 @@ fn parse_args() -> Args {
             "--hidden" => a.hidden = true,
             "--tick-ms" => a.tick = it.next().and_then(|v| v.parse().ok()).map(Duration::from_millis),
             "--bench" => a.bench = it.next().and_then(|v| v.parse().ok()),
+            "--floor" => {} // read by the vk variant
             other => eprintln!("unknown argument {other}"),
         }
     }
@@ -174,6 +234,10 @@ fn until_next_minute() -> Duration {
 
 /// Offscreen render benchmark: paints both surfaces `n` times at scale 1.25 without Wayland.
 fn bench<P: Painter>(painter: &mut P, theme: Theme, n: u32) {
+    if painter.gpu().is_some() {
+        eprintln!("--bench is CPU only");
+        return;
+    }
     let g = geometry(theme);
     let scale = 1.25;
     let model = Model::sample();
@@ -242,6 +306,10 @@ pub fn run<P: Painter>(variant: &'static str, mut painter: P) {
         format: wl_shm::Format::Argb8888,
         pool: None,
         slots: Vec::new(),
+        dmabuf: DmabufState::new(&globals, &qh),
+        syncobj: globals.bind(&qh, 1..=1, GlobalData).ok(),
+        feedback: None,
+        gpu_buffers: HashMap::new(),
         painter,
         model: Model::sample(),
         theme: args.theme,
@@ -260,6 +328,9 @@ pub fn run<P: Painter>(variant: &'static str, mut painter: P) {
     event_loop.dispatch(Some(Duration::ZERO), &mut app).ok();
     if app.shm.formats().contains(&wl_shm::Format::Abgr8888) {
         app.format = wl_shm::Format::Abgr8888; // byte order R,G,B,A: no swizzle needed
+    }
+    if app.painter.gpu().is_some() {
+        app.init_gpu(&mut event_loop);
     }
 
     let signals = Signals::new(&[Signal::SIGUSR1, Signal::SIGUSR2, Signal::SIGTERM, Signal::SIGINT])
@@ -295,6 +366,30 @@ pub fn run<P: Painter>(variant: &'static str, mut painter: P) {
 }
 
 impl<P: Painter> App<P> {
+    /// Waits for the default dmabuf feedback and hands device + modifiers to the GPU painter.
+    fn init_gpu(&mut self, event_loop: &mut EventLoop<App<P>>) {
+        assert!(self.syncobj.is_some(), "compositor lacks wp_linux_drm_syncobj_manager_v1");
+        self.dmabuf.get_default_feedback(&self.qh).expect("linux-dmabuf v4+");
+        let t = Instant::now();
+        while self.feedback.is_none() && t.elapsed() < Duration::from_secs(2) {
+            event_loop.dispatch(Some(Duration::from_millis(50)), self).ok();
+        }
+        let fb = self.feedback.take().expect("no dmabuf feedback");
+        let dev = fb.main_device();
+        let table = fb.format_table();
+        let mut mods: Vec<u64> = fb
+            .tranches()
+            .iter()
+            .filter(|t| t.device == dev)
+            .flat_map(|t| t.formats.iter())
+            .filter_map(|&i| table.get(i as usize))
+            .filter(|f| f.format == DRM_FORMAT_ARGB8888)
+            .map(|f| f.modifier)
+            .collect();
+        mods.dedup();
+        self.painter.gpu().unwrap().init(dev, &mods).expect("gpu init");
+    }
+
     fn print_metrics(&self) {
         use std::io::Write;
         let m = &self.metrics;
@@ -321,6 +416,10 @@ impl<P: Painter> App<P> {
         } else {
             self.slots.clear();
             self.pool = None; // give the shm memory back while hidden
+            if let Some(g) = self.painter.gpu() {
+                g.hide();
+                self.drop_gpu_buffers(None);
+            }
         }
     }
 
@@ -350,6 +449,11 @@ impl<P: Painter> App<P> {
                 }
             }
             layer.set_exclusive_zone(-1);
+            let sync = if self.painter.gpu().is_some() {
+                self.syncobj.as_ref().map(|m| m.get_surface(layer.wl_surface(), &qh, GlobalData))
+            } else {
+                None
+            };
             layer.commit();
             self.slots.push(Slot {
                 which,
@@ -361,6 +465,7 @@ impl<P: Painter> App<P> {
                 configured: false,
                 drawn: false,
                 buffer: None,
+                sync,
             });
         }
     }
@@ -375,7 +480,20 @@ impl<P: Painter> App<P> {
         }
     }
 
+    fn drop_gpu_buffers(&mut self, ids: Option<Vec<u64>>) {
+        let ids = ids.unwrap_or_else(|| self.gpu_buffers.keys().copied().collect());
+        for id in ids {
+            if let Some((b, t)) = self.gpu_buffers.remove(&id) {
+                b.destroy();
+                t.destroy();
+            }
+        }
+    }
+
     fn draw(&mut self, i: usize) {
+        if self.painter.gpu().is_some() {
+            return self.draw_gpu(i);
+        }
         let format = self.format;
         let slot = &mut self.slots[i];
         if !slot.configured || slot.logical.0 == 0 {
@@ -414,7 +532,64 @@ impl<P: Painter> App<P> {
         slot.buffer = Some(buffer);
         slot.drawn = true;
         self.metrics.commits += 1;
+        self.frame_done();
+    }
 
+    fn draw_gpu(&mut self, i: usize) {
+        let slot = &self.slots[i];
+        if !slot.configured || slot.logical.0 == 0 {
+            return;
+        }
+        let scale = slot.scale120 as f64 / 120.0;
+        let (lw, lh) = slot.logical;
+        let (w, h) = ((lw as f64 * scale).round() as u32, (lh as f64 * scale).round() as u32);
+        let which = slot.which;
+
+        let t = Instant::now();
+        let gpu = self.painter.gpu().unwrap();
+        let frame = gpu.render(which, &self.model, self.theme, w, h, scale);
+        let freed = gpu.take_freed();
+        let us = t.elapsed().as_micros() as u64;
+        self.metrics.paints += 1;
+        self.metrics.paint_us_total += us;
+        self.metrics.paint_us_max = self.metrics.paint_us_max.max(us);
+        self.drop_gpu_buffers(Some(freed));
+
+        if let Some(new) = frame.new {
+            let params = self.dmabuf.create_params(&self.qh).expect("dmabuf params");
+            for (plane, (fd, offset, stride)) in new.planes.iter().enumerate() {
+                params.add(fd.as_fd(), plane as u32, *offset, *stride, new.modifier);
+            }
+            let (buffer, _) = params.create_immed(
+                new.w as i32,
+                new.h as i32,
+                DRM_FORMAT_ARGB8888,
+                zwp_linux_buffer_params_v1::Flags::empty(),
+                &self.qh,
+            );
+            let timeline = self.syncobj.as_ref().unwrap().import_timeline(new.timeline.as_fd(), &self.qh, GlobalData);
+            self.gpu_buffers.insert(frame.id, (buffer, timeline));
+        }
+        let (buffer, timeline) = &self.gpu_buffers[&frame.id];
+        let slot = &mut self.slots[i];
+        let surface = slot.layer.wl_surface();
+        if let Some(v) = &slot.viewport {
+            v.set_destination(lw as i32, lh as i32);
+        } else {
+            surface.set_buffer_scale(scale.ceil() as i32);
+        }
+        let sync = slot.sync.as_ref().unwrap();
+        sync.set_acquire_point(timeline, (frame.acquire >> 32) as u32, frame.acquire as u32);
+        sync.set_release_point(timeline, (frame.release >> 32) as u32, frame.release as u32);
+        surface.attach(Some(buffer), 0, 0);
+        surface.damage_buffer(0, 0, w as i32, h as i32);
+        surface.commit();
+        slot.drawn = true;
+        self.metrics.commits += 1;
+        self.frame_done();
+    }
+
+    fn frame_done(&mut self) {
         if self.slots.iter().all(|s| s.drawn) {
             let ms = |d: Duration| d.as_secs_f64() * 1000.0;
             if self.metrics.first_frame_ms.is_none() {
@@ -467,6 +642,64 @@ impl<P: Painter> Dispatch2<wp_fractional_scale_v1::WpFractionalScaleV1, App<P>> 
             app.draw(i);
         }
     }
+}
+
+impl<P: Painter> Dispatch2<wp_linux_drm_syncobj_manager_v1::WpLinuxDrmSyncobjManagerV1, App<P>> for GlobalData {
+    fn event(
+        &self,
+        _: &mut App<P>,
+        _: &wp_linux_drm_syncobj_manager_v1::WpLinuxDrmSyncobjManagerV1,
+        _: wp_linux_drm_syncobj_manager_v1::Event,
+        _: &Connection,
+        _: &QueueHandle<App<P>>,
+    ) {
+    }
+}
+
+impl<P: Painter> Dispatch2<wp_linux_drm_syncobj_surface_v1::WpLinuxDrmSyncobjSurfaceV1, App<P>> for GlobalData {
+    fn event(
+        &self,
+        _: &mut App<P>,
+        _: &wp_linux_drm_syncobj_surface_v1::WpLinuxDrmSyncobjSurfaceV1,
+        _: wp_linux_drm_syncobj_surface_v1::Event,
+        _: &Connection,
+        _: &QueueHandle<App<P>>,
+    ) {
+    }
+}
+
+impl<P: Painter> Dispatch2<wp_linux_drm_syncobj_timeline_v1::WpLinuxDrmSyncobjTimelineV1, App<P>> for GlobalData {
+    fn event(
+        &self,
+        _: &mut App<P>,
+        _: &wp_linux_drm_syncobj_timeline_v1::WpLinuxDrmSyncobjTimelineV1,
+        _: wp_linux_drm_syncobj_timeline_v1::Event,
+        _: &Connection,
+        _: &QueueHandle<App<P>>,
+    ) {
+    }
+}
+
+impl<P: Painter> DmabufHandler for App<P> {
+    fn dmabuf_state(&mut self) -> &mut DmabufState {
+        &mut self.dmabuf
+    }
+    fn dmabuf_feedback(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        proxy: &zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1,
+        feedback: DmabufFeedback,
+    ) {
+        self.feedback = Some(feedback);
+        proxy.destroy();
+    }
+    fn created(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1, _: wl_buffer::WlBuffer) {}
+    fn failed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1) {
+        eprintln!("dmabuf import failed");
+    }
+    // Buffer reuse is driven by the release timeline point, not wl_buffer.release.
+    fn released(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_buffer::WlBuffer) {}
 }
 
 impl<P: Painter> CompositorHandler for App<P> {
