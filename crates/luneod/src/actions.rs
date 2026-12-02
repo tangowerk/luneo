@@ -280,6 +280,20 @@ pub const ACTIONS: &[Def] = &[
         schema: schema::<NotifySendParams>,
         run: notify_send,
     },
+    Def {
+        name: "lock",
+        class: Class::ReadOnly,
+        summary: "Lock the screen (unlock with password or fingerprint)",
+        schema: schema::<Empty>,
+        run: lock_screen,
+    },
+    Def {
+        name: "idle.stay_awake",
+        class: Class::Reversible,
+        summary: "Stay awake on/off (absent: toggle): no idle lock or suspend while on",
+        schema: schema::<NotifyDndParams>,
+        run: stay_awake,
+    },
 ];
 
 pub fn find(name: &str) -> Option<&'static Def> {
@@ -1176,4 +1190,27 @@ mod tests {
             assert!(a.params.is_object(), "{}", a.name);
         }
     }
+}
+
+fn lock_screen(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let _: Empty = params(p)?;
+    if !dry {
+        crate::lock::lock(app).map_err(failed)?;
+    }
+    Ok(Outcome { effect: "screen locked".into(), inverse: None, key: None, state: Json::Null })
+}
+
+fn stay_awake(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: NotifyDndParams = params(p)?;
+    let old = app.core.idle.stay_awake;
+    let on = p.on.unwrap_or(!old);
+    if !dry {
+        crate::idle::set_stay_awake(app, on);
+    }
+    Ok(Outcome {
+        effect: format!("stay awake {}", if on { "on" } else { "off" }),
+        inverse: (on != old).then(|| call("idle.stay_awake", json!({ "on": old }))),
+        key: None,
+        state: json!({ "stay_awake": on }),
+    })
 }

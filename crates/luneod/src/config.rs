@@ -22,6 +22,27 @@ pub struct Config {
     pub palette: PaletteCfg,
     pub ai: AiCfg,
     pub notify: NotifyCfg,
+    pub idle: IdleCfg,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct IdleCfg {
+    /// luneo runs the idle chain, locks before sleep and serves org.freedesktop.ScreenSaver
+    /// (off: another idle daemon does; `luneo lock` works either way).
+    pub enabled: bool,
+    /// Lock after this many seconds without input (0 = never).
+    pub lock_after_s: u32,
+    /// Suspend after this many seconds without input (0 = never).
+    pub suspend_after_s: u32,
+    /// Lock before every suspend / hibernate (also lid close).
+    pub lock_before_sleep: bool,
+}
+
+impl Default for IdleCfg {
+    fn default() -> Self {
+        IdleCfg { enabled: true, lock_after_s: 1200, suspend_after_s: 36000, lock_before_sleep: true }
+    }
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
@@ -278,6 +299,10 @@ impl Config {
                 return Err(format!("notify.rule[{i}].urgency: expected low, normal or critical"));
             }
         }
+        let i = &cfg.idle;
+        if (i.lock_after_s != 0 && i.lock_after_s < 30) || (i.suspend_after_s != 0 && i.suspend_after_s < 30) {
+            return Err("idle.lock_after_s / idle.suspend_after_s: expected 0 (never) or at least 30".into());
+        }
         Ok(cfg)
     }
 
@@ -287,7 +312,8 @@ impl Config {
             .ok_or_else(|| format!("theme.name: unknown theme {:?} (ember, lunar, glass)", self.theme.name))?;
         let mut t = *theme::theme(name);
         for (k, v) in &self.theme.overrides {
-            theme::apply_override(&mut t, k, v)?;
+            let tok = theme::token(v).ok_or_else(|| format!("theme.overrides.{k}: unsupported value type"))?;
+            theme::apply_override(&mut t, k, &tok)?;
         }
         Ok(t)
     }

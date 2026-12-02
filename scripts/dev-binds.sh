@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Temporarily routes the media keys, Super tap, Super+N (info panel) and Super+K (palette) to luneo
+# Temporarily routes the media keys, Super tap, Super+N (info panel), Super+K (palette) and
+# Super+Ctrl+L (lock) to luneo
 # (runtime only, ~/.config/hypr is not touched).
 # Usage: scripts/dev-binds.sh on|off    (off = `hyprctl reload`, back to the config's binds)
 # LUNEO=/path/to/luneo overrides the binary (default: this checkout's target/release/luneo).
@@ -23,6 +24,10 @@ on)
   bind "SUPER + SUPER_L" "panel" '{ release = true }'
   bind "SUPER + N" "panel" '{}'
   bind "SUPER + K" "palette" '{}'
+  bind "SUPER + CTRL + L" "lock" '{}'
+  # Lid: luneo's lock instead of Omarchy's (same rule: lock unless an external monitor is on).
+  lid="if omarchy-hw-laptop-closed && ! omarchy-hw-external-monitors; then $luneo lock; fi; omarchy-hyprland-monitor-clamshell"
+  lua+="hl.unbind(\"switch:on:Lid Switch\"); hl.bind(\"switch:on:Lid Switch\", hl.dsp.exec_cmd(\"sh -c '$lid'\"), { locked = true }); "
   hyprctl eval "$lua"
   ;;
 off) hyprctl reload ;;

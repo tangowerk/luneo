@@ -12,6 +12,7 @@
 //! (off the frame path) and hand the pixels to [`Renderer::put_image`].
 
 mod atlas;
+pub mod theme;
 mod gpu;
 mod vector;
 

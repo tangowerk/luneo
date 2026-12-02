@@ -14,6 +14,7 @@ unitdir=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
 
 install -Dm755 "$repo/target/release/luneod" "$bin/luneod"
 install -Dm755 "$repo/target/release/luneo" "$bin/luneo"
+install -Dm755 "$repo/target/release/luneo-lock" "$bin/luneo-lock"
 install -Dm755 "$repo/scripts/dev-binds.sh" "$share/binds.sh"
 install -Dm644 -t "$share/sounds" "$repo"/assets/sounds/*.oga
 

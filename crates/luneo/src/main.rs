@@ -15,6 +15,8 @@ usage: luneo [--json] <command>
   brightness [+|-|+N|-N|N]                  display backlight
   workspace <id>                            switch workspace
   close [--yes]                             close the active window (irreversible)
+  lock                                      lock the screen (luneo-lock)
+  awake [on|off]                            stay awake: no idle lock/suspend (default: toggle)
   theme <ember|lunar|glass>                 config.set theme.name
   set <key> <value> | unset <key>           edit luneo.toml (dotted keys)
   osd <volume|brightness|mic|kbd> <value>   show the OSD only
@@ -114,6 +116,13 @@ fn main() -> ExitCode {
             None => Err("workspace <id>".into()),
         },
         "close" => act(Ok(("window.close", json!({})))),
+        "lock" => act(Ok(("lock", json!({})))),
+        "awake" => match a(1) {
+            None => act(Ok(("idle.stay_awake", json!({})))),
+            Some("on") => act(Ok(("idle.stay_awake", json!({ "on": true })))),
+            Some("off") => act(Ok(("idle.stay_awake", json!({ "on": false })))),
+            Some(v) => Err(format!("awake [on|off], got {v:?}")),
+        },
         "theme" => match a(1) {
             Some(t) => act(Ok(("config.set", json!({ "key": "theme.name", "value": t })))),
             None => Err("theme <ember|lunar|glass>".into()),
