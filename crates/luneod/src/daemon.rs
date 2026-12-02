@@ -40,6 +40,8 @@ pub struct Core {
     pub builtin: status::Builtin,
     pub ai: crate::ai::Ai,
     pub notify: Option<crate::notify::Notify>,
+    pub lock: crate::lock::Lock,
+    pub idle: crate::idle::Idle,
 }
 
 /// Makes `cfg` the running config.
@@ -63,6 +65,10 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
     }
     if old.notify.dnd != app.core.config.notify.dnd && app.core.ipc.is_some() {
         app.items_changed(None);
+    }
+    if old.idle != app.core.config.idle && app.core.ipc.is_some() {
+        crate::lock::config_changed(app);
+        crate::idle::config_changed(app);
     }
     if old.panel != app.core.config.panel {
         ui::sync_corners(app);
@@ -163,6 +169,8 @@ pub fn introspect(app: &App) -> Json {
         "journal": { "entries": c.journal.len(), "undo": c.journal.last().map(|e| &e.inverse) },
         "ai": crate::ai::state(app),
         "notify": crate::notify::state(app),
+        "lock": crate::lock::state(app),
+        "idle": crate::idle::state(app),
         "actions": actions::list(),
     })
 }
@@ -202,6 +210,8 @@ pub fn run() -> Result<(), String> {
     sysbus::start(&mut app);
     psi::start(&mut app);
     crate::notify::start(&mut app);
+    crate::lock::start(&mut app);
+    crate::idle::start(&mut app);
     status::sys_changed(&mut app);
 
     app.handle()

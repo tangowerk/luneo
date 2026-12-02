@@ -48,6 +48,7 @@ use wayland_protocols::wp::{
     },
     viewporter::client::{wp_viewport, wp_viewporter},
 };
+use wayland_protocols::ext::idle_notify::v1::client::{ext_idle_notification_v1, ext_idle_notifier_v1};
 
 use crate::daemon::Core;
 use crate::osd::{self, OsdState, Phase};
@@ -210,6 +211,8 @@ pub struct App {
     renderer: Option<Renderer>,
     pointer: Option<(wl_pointer::WlPointer, Option<WpCursorShapeDeviceV1>)>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
+    idle_notifier: Option<ext_idle_notifier_v1::ExtIdleNotifierV1>,
+    seat: Option<wl_seat::WlSeat>,
     pub pointer_at: Option<PointerAt>,
     mods: Modifiers,
     pub theme: Theme,
@@ -271,6 +274,8 @@ pub fn connect(theme: Theme) -> Result<(App, EventLoop<'static, App>), String> {
         renderer: None,
         pointer: None,
         keyboard: None,
+        idle_notifier: globals.bind(&qh, 1..=2, GlobalData).ok(),
+        seat: None,
         pointer_at: None,
         mods: Modifiers::default(),
         theme,
@@ -1038,6 +1043,12 @@ impl App {
         KeyIn { sym: e.keysym, text: e.utf8, ctrl: self.mods.ctrl, shift: self.mods.shift, alt: self.mods.alt }
     }
 
+    /// An idle notification after `ms` without input on our seat (None: no idle-notify global).
+    pub fn idle_notification(&self, ms: u64, which: crate::idle::Which) -> Option<ext_idle_notification_v1::ExtIdleNotificationV1> {
+        let (n, seat) = (self.idle_notifier.as_ref()?, self.seat.as_ref()?);
+        Some(n.get_idle_notification(ms.min(u32::MAX as u64) as u32, seat, &self.qh, IdleData(which)))
+    }
+
     fn role_of(&self, surface: &wl_surface::WlSurface) -> Option<Role> {
         self.surfs.iter().find(|s| s.layer.wl_surface() == surface).map(|s| s.role.clone())
     }
@@ -1055,6 +1066,7 @@ macro_rules! ignore_events {
 }
 
 ignore_events!(
+    ext_idle_notifier_v1::ExtIdleNotifierV1,
     wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
     wp_viewporter::WpViewporter,
     wp_viewport::WpViewport,
@@ -1074,6 +1086,26 @@ impl Dispatch2<wp_fractional_scale_v1::WpFractionalScaleV1, App> for GlobalData 
     ) {
         if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
             app.on_scale(frac, scale);
+        }
+    }
+}
+
+/// User data of an idle notification: which timeout it watches.
+pub struct IdleData(crate::idle::Which);
+
+impl Dispatch2<ext_idle_notification_v1::ExtIdleNotificationV1, App> for IdleData {
+    fn event(
+        &self,
+        app: &mut App,
+        _: &ext_idle_notification_v1::ExtIdleNotificationV1,
+        event: ext_idle_notification_v1::Event,
+        _: &Connection,
+        _: &QueueHandle<App>,
+    ) {
+        match event {
+            ext_idle_notification_v1::Event::Idled => crate::idle::event(app, self.0, true),
+            ext_idle_notification_v1::Event::Resumed => crate::idle::event(app, self.0, false),
+            _ => {}
         }
     }
 }
@@ -1151,8 +1183,18 @@ impl SeatHandler for App {
     fn seat_state(&mut self) -> &mut SeatState {
         &mut self.seat_state
     }
-    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
+        if self.seat.is_none() {
+            self.seat = Some(seat);
+            crate::idle::seat_ready(self);
+        }
+    }
     fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, cap: Capability) {
+        // Seats bound at startup never pass through new_seat.
+        if self.seat.is_none() {
+            self.seat = Some(seat.clone());
+            crate::idle::seat_ready(self);
+        }
         if cap == Capability::Pointer && self.pointer.is_none()
             && let Ok(p) = self.seat_state.get_pointer(qh, &seat) {
                 let shape = self.cursor_shape.as_ref().map(|m| m.get_shape_device(&p, qh));

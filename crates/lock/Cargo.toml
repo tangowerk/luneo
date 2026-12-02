@@ -1,0 +1,17 @@
+[package]
+name = "luneo-lock"
+description = "luneo's lock screen: ext-session-lock client with PAM password and fprintd fingerprint"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+luneo-render = { path = "../render" }
+smithay-client-toolkit.workspace = true
+wayland-client.workspace = true
+wayland-protocols.workspace = true
+calloop.workspace = true
+dbus.workspace = true
+cosmic-text.workspace = true
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
+libc = "0.2"

@@ -1,0 +1,433 @@
+//! Idle chain (replaces hypridle): lock after `idle.lock_after_s`, suspend after
+//! `idle.suspend_after_s` without input, through ext-idle-notify-v1 (the compositor honours
+//! Wayland idle inhibitors, e.g. fullscreen video).
+//!
+//! Further inhibitors: `org.freedesktop.ScreenSaver.Inhibit` (served here on the session bus)
+//! and the "Stay awake" switch hold lock and suspend; logind `idle` block inhibitors (downloads,
+//! builds) hold only the suspend (checked when it fires, re-checked every [`RECHECK`] while
+//! still idle). While one of our own inhibitors
+//! is active the idle notifications are removed; they are created anew (timers from zero) when
+//! the last one goes.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::os::fd::{AsFd, BorrowedFd, RawFd};
+use std::rc::Rc;
+use std::time::Duration;
+
+use calloop::generic::Generic;
+use calloop::timer::{TimeoutAction, Timer};
+use calloop::{Interest, Mode, PostAction, RegistrationToken};
+use dbus::blocking::LocalConnection;
+use dbus::channel::{MatchingReceiver, Sender};
+use dbus::message::MatchRule;
+use dbus::{Message, MessageType};
+use serde_json::{Value as Json, json};
+use wayland_protocols::ext::idle_notify::v1::client::ext_idle_notification_v1::ExtIdleNotificationV1;
+
+use crate::app::App;
+
+/// Re-check of logind idle inhibitors while idle and blocked.
+const RECHECK: Duration = Duration::from_secs(60);
+const SS_NAME: &str = "org.freedesktop.ScreenSaver";
+const SS_IFACE: &str = "org.freedesktop.ScreenSaver";
+const SS_PATHS: [&str; 2] = ["/org/freedesktop/ScreenSaver", "/ScreenSaver"];
+const STAY_AWAKE_ITEM: &str = "stay-awake";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Which {
+    Lock,
+    Suspend,
+}
+
+#[derive(Default)]
+pub struct Idle {
+    lock_n: Option<ExtIdleNotificationV1>,
+    suspend_n: Option<ExtIdleNotificationV1>,
+    /// Timeouts the notifications were made with (seconds; to notice config changes).
+    made_with: (u32, u32),
+    /// Currently idle past each timeout.
+    idle_lock: bool,
+    idle_suspend: bool,
+    pub stay_awake: bool,
+    /// ScreenSaver cookies: cookie → (sender, app, reason).
+    cookies: HashMap<u32, (String, String, String)>,
+    next_cookie: u32,
+    ss: Option<ScreenSaver>,
+    recheck: Option<RegistrationToken>,
+}
+
+struct ScreenSaver {
+    conn: LocalConnection,
+    inbox: Rc<RefCell<Vec<Message>>>,
+    owner: bool,
+}
+
+struct Fd(RawFd);
+impl AsFd for Fd {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        // SAFETY: the fd belongs to the connection, which lives in `App` as long as the source.
+        unsafe { BorrowedFd::borrow_raw(self.0) }
+    }
+}
+
+fn inhibited(app: &App) -> bool {
+    let i = &app.core.idle;
+    i.stay_awake || !i.cookies.is_empty()
+}
+
+/// Starts the idle chain and the ScreenSaver service (if `idle.enabled`).
+pub fn start(app: &mut App) {
+    if app.core.config.idle.enabled {
+        start_screensaver(app);
+    }
+    sync(app);
+}
+
+/// Config changed: re-create notifications with the new timeouts, start/stop the service.
+pub fn config_changed(app: &mut App) {
+    let on = app.core.config.idle.enabled;
+    if on && app.core.idle.ss.is_none() {
+        start_screensaver(app);
+    } else if !on && let Some(ss) = app.core.idle.ss.take() {
+        let _ = ss.conn.release_name(SS_NAME);
+        ss.conn.channel().flush();
+        app.core.idle.cookies.clear();
+    }
+    sync(app);
+}
+
+/// Makes the idle notifications match config and inhibitors.
+fn sync(app: &mut App) {
+    let cfg = &app.core.config.idle;
+    let want = cfg.enabled && !inhibited(app);
+    let times = (cfg.lock_after_s, cfg.suspend_after_s);
+    let i = &mut app.core.idle;
+    if !want || i.made_with != times {
+        for n in [i.lock_n.take(), i.suspend_n.take()].into_iter().flatten() {
+            n.destroy();
+        }
+        i.idle_lock = false;
+        i.idle_suspend = false;
+        cancel_recheck(app);
+    }
+    if !want {
+        return;
+    }
+    app.core.idle.made_with = times;
+    if app.core.idle.lock_n.is_none() && times.0 > 0 {
+        app.core.idle.lock_n = app.idle_notification(times.0 as u64 * 1000, Which::Lock);
+    }
+    if app.core.idle.suspend_n.is_none() && times.1 > 0 {
+        app.core.idle.suspend_n = app.idle_notification(times.1 as u64 * 1000, Which::Suspend);
+    }
+}
+
+/// The seat arrived (initial roundtrip): notifications can be made now.
+pub fn seat_ready(app: &mut App) {
+    if app.core.ipc.is_some() {
+        sync(app);
+    }
+}
+
+/// From the Wayland dispatch: idle past a timeout (`idle`) or input again.
+pub fn event(app: &mut App, which: Which, idle: bool) {
+    if std::env::var_os("LUNEO_IDLE_DEBUG").is_some() {
+        eprintln!("luneod: idle {which:?} {}", if idle { "idled" } else { "resumed" });
+    }
+    let i = &mut app.core.idle;
+    match which {
+        Which::Lock => i.idle_lock = idle,
+        Which::Suspend => i.idle_suspend = idle,
+    }
+    if !idle {
+        if !i.idle_lock && !i.idle_suspend {
+            cancel_recheck(app);
+        }
+        return;
+    }
+    fire(app, which);
+}
+
+fn fire(app: &mut App, which: Which) {
+    if inhibited(app) {
+        return;
+    }
+    // logind idle inhibitors (downloads, builds) only hold the suspend: the lock still comes.
+    if which == Which::Suspend && crate::lock::logind_idle_blocked(app) {
+        schedule_recheck(app);
+        return;
+    }
+    match which {
+        Which::Lock => {
+            if let Err(e) = crate::lock::lock(app) {
+                eprintln!("luneod: idle lock: {e}");
+            }
+        }
+        Which::Suspend => {
+            if let Err(e) = crate::lock::suspend(app) {
+                eprintln!("luneod: idle suspend: {e}");
+            }
+        }
+    }
+}
+
+fn schedule_recheck(app: &mut App) {
+    if app.core.idle.recheck.is_some() {
+        return;
+    }
+    app.core.idle.recheck = app
+        .handle()
+        .insert_source(Timer::from_duration(RECHECK), |_, _, app: &mut App| {
+            app.core.idle.recheck = None;
+            let i = &app.core.idle;
+            if i.idle_suspend {
+                fire(app, Which::Suspend);
+            }
+            TimeoutAction::Drop
+        })
+        .ok();
+}
+
+fn cancel_recheck(app: &mut App) {
+    if let Some(t) = app.core.idle.recheck.take() {
+        app.handle().remove(t);
+    }
+}
+
+/// The lock state changed (nothing to do yet: timers keep running while locked, so the
+/// suspend timeout counts from the last input, as with hypridle).
+pub fn lock_changed(_app: &mut App) {}
+
+/// After resume: fresh timers (the compositor's idle state may be stale).
+pub fn resumed_from_sleep(app: &mut App) {
+    let i = &mut app.core.idle;
+    i.made_with = (u32::MAX, u32::MAX);
+    sync(app);
+}
+
+/// The "Stay awake" switch. Returns the previous value.
+pub fn set_stay_awake(app: &mut App, on: bool) -> bool {
+    let old = app.core.idle.stay_awake;
+    if old == on {
+        return old;
+    }
+    app.core.idle.stay_awake = on;
+    if on {
+        let mut item = crate::items::needs(
+            STAY_AWAKE_ITEM,
+            "idle",
+            "Staying awake",
+            "Idle lock and suspend are paused",
+            crate::items::Urgency::Normal,
+        );
+        item.action = Some("Turn off".into());
+        item.target = Some(crate::items::Target::Command(format!("{} run idle.stay_awake on=false", luneo_bin())));
+        crate::status::add_item(app, item);
+    } else if app.core.items.remove(STAY_AWAKE_ITEM).is_some() {
+        app.items_changed(None);
+    }
+    sync(app);
+    old
+}
+
+fn luneo_bin() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("luneo")))
+        .filter(|p| p.is_file())
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "luneo".into())
+}
+
+pub fn state(app: &App) -> Json {
+    let i = &app.core.idle;
+    json!({
+        "enabled": app.core.config.idle.enabled,
+        "lock_after_s": app.core.config.idle.lock_after_s,
+        "suspend_after_s": app.core.config.idle.suspend_after_s,
+        "watching": { "lock": i.lock_n.is_some(), "suspend": i.suspend_n.is_some() },
+        "idle": { "lock": i.idle_lock, "suspend": i.idle_suspend },
+        "stay_awake": i.stay_awake,
+        "screensaver": i.ss.as_ref().map(|s| s.owner),
+        "inhibitors": i.cookies.values().map(|(_, a, r)| format!("{a}: {r}")).collect::<Vec<_>>(),
+        "logind_blockers": crate::lock::logind_idle_blockers(app),
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// org.freedesktop.ScreenSaver
+
+fn start_screensaver(app: &mut App) {
+    let conn = match dbus::channel::Channel::get_private(dbus::channel::BusType::Session) {
+        Ok(mut ch) => {
+            ch.set_watch_enabled(true);
+            LocalConnection::from(ch)
+        }
+        Err(e) => {
+            eprintln!("luneod: session bus: {e}; no ScreenSaver inhibitors");
+            return;
+        }
+    };
+    let inbox: Rc<RefCell<Vec<Message>>> = Default::default();
+    let ib = inbox.clone();
+    conn.start_receive(
+        MatchRule::new(),
+        Box::new(move |m, _| {
+            ib.borrow_mut().push(m);
+            true
+        }),
+    );
+    // Inhibiting clients that vanish without UnInhibit.
+    let _ = conn.add_match_no_cb("type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged'");
+    let owner = match conn.request_name(SS_NAME, false, false, false) {
+        Ok(dbus::blocking::stdintf::org_freedesktop_dbus::RequestNameReply::PrimaryOwner) => true,
+        Ok(r) => {
+            eprintln!("luneod: {SS_NAME} is taken ({r:?}); waiting in the queue");
+            false
+        }
+        Err(e) => {
+            eprintln!("luneod: {SS_NAME}: {e}");
+            return;
+        }
+    };
+    let fd = conn.channel().watch().fd;
+    app.core.idle.ss = Some(ScreenSaver { conn, inbox, owner });
+    let res = app.handle().insert_source(Generic::new(Fd(fd), Interest::READ, Mode::Level), |_, _, app: &mut App| {
+        let Some(s) = &app.core.idle.ss else { return Ok(PostAction::Remove) };
+        if s.conn.channel().read_write(Some(Duration::ZERO)).is_err() {
+            eprintln!("luneod: session bus connection lost; no ScreenSaver inhibitors");
+            app.core.idle.ss = None;
+            return Ok(PostAction::Remove);
+        }
+        pump(app);
+        Ok(PostAction::Continue)
+    });
+    if let Err(e) = res {
+        eprintln!("luneod: ScreenSaver source: {e}");
+        app.core.idle.ss = None;
+        return;
+    }
+    pump(app);
+}
+
+fn pump(app: &mut App) {
+    loop {
+        let Some(s) = &app.core.idle.ss else { return };
+        while let Ok(true) = s.conn.process(Duration::ZERO) {}
+        let msgs = std::mem::take(&mut *s.inbox.borrow_mut());
+        if msgs.is_empty() {
+            s.conn.channel().flush();
+            return;
+        }
+        for m in msgs {
+            handle(app, m);
+        }
+    }
+}
+
+fn error(m: &Message, name: &str, text: &str) -> Message {
+    let text = std::ffi::CString::new(text.replace('\0', "")).unwrap_or_default();
+    m.error(&dbus::strings::ErrorName::new(name).expect("valid error name"), &text)
+}
+
+const INTROSPECT: &str = r#"<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<node>
+  <interface name="org.freedesktop.ScreenSaver">
+    <method name="Inhibit"><arg name="application_name" type="s" direction="in"/><arg name="reason_for_inhibit" type="s" direction="in"/><arg name="cookie" type="u" direction="out"/></method>
+    <method name="UnInhibit"><arg name="cookie" type="u" direction="in"/></method>
+    <method name="GetActive"><arg type="b" direction="out"/></method>
+    <method name="GetActiveTime"><arg type="u" direction="out"/></method>
+    <method name="SimulateUserActivity"/>
+    <method name="Lock"/>
+  </interface>
+</node>"#;
+
+fn handle(app: &mut App, m: Message) {
+    match m.msg_type() {
+        MessageType::Signal => match (m.interface().as_deref(), m.member().as_deref()) {
+            (Some("org.freedesktop.DBus"), Some("NameAcquired")) if m.get1::<String>().as_deref() == Some(SS_NAME) => {
+                if let Some(s) = &mut app.core.idle.ss {
+                    s.owner = true;
+                    eprintln!("luneod: now serving {SS_NAME}");
+                }
+            }
+            (Some("org.freedesktop.DBus"), Some("NameLost")) if m.get1::<String>().as_deref() == Some(SS_NAME) => {
+                if let Some(s) = &mut app.core.idle.ss {
+                    s.owner = false;
+                }
+            }
+            (Some("org.freedesktop.DBus"), Some("NameOwnerChanged")) => {
+                let (name, _old, new): (Option<String>, Option<String>, Option<String>) = m.get3();
+                if let (Some(name), Some(new)) = (name, new)
+                    && name.starts_with(':')
+                    && new.is_empty()
+                {
+                    let before = app.core.idle.cookies.len();
+                    app.core.idle.cookies.retain(|_, (sender, ..)| *sender != name);
+                    if app.core.idle.cookies.len() != before {
+                        sync(app);
+                    }
+                }
+            }
+            _ => {}
+        },
+        MessageType::MethodCall => {
+            let member = m.member().map(|s| s.to_string()).unwrap_or_default();
+            let iface = m.interface().map(|s| s.to_string());
+            let path = m.path().map(|p| p.to_string()).unwrap_or_default();
+            let reply = match (iface.as_deref(), member.as_str()) {
+                (Some("org.freedesktop.DBus.Introspectable"), "Introspect") => m.method_return().append1(INTROSPECT),
+                (Some("org.freedesktop.DBus.Peer"), "Ping") => m.method_return(),
+                _ if !SS_PATHS.contains(&path.as_str()) => error(&m, "org.freedesktop.DBus.Error.UnknownObject", "no such object"),
+                (None | Some(SS_IFACE), "Inhibit") => match m.read2::<String, String>() {
+                    Ok((app_name, reason)) => {
+                        let sender = m.sender().map(|s| s.to_string()).unwrap_or_default();
+                        let i = &mut app.core.idle;
+                        i.next_cookie = i.next_cookie.wrapping_add(1).max(1);
+                        let cookie = i.next_cookie;
+                        i.cookies.insert(cookie, (sender, app_name, reason));
+                        sync(app);
+                        m.method_return().append1(cookie)
+                    }
+                    Err(e) => error(&m, "org.freedesktop.DBus.Error.InvalidArgs", &e.to_string()),
+                },
+                (None | Some(SS_IFACE), "UnInhibit") => match m.read1::<u32>() {
+                    Ok(cookie) => {
+                        let sender = m.sender().map(|s| s.to_string()).unwrap_or_default();
+                        // Only the client that took a cookie may drop it.
+                        let mine = app.core.idle.cookies.get(&cookie).is_some_and(|(s, ..)| *s == sender);
+                        if mine {
+                            app.core.idle.cookies.remove(&cookie);
+                            sync(app);
+                        }
+                        m.method_return()
+                    }
+                    Err(e) => error(&m, "org.freedesktop.DBus.Error.InvalidArgs", &e.to_string()),
+                },
+                (None | Some(SS_IFACE), "GetActive") => {
+                    m.method_return().append1(app.core.lock.state == crate::lock::State::Locked)
+                }
+                (None | Some(SS_IFACE), "GetActiveTime") => {
+                    let secs = app.core.lock.since.map_or(0, |t| t.elapsed().as_secs() as u32);
+                    m.method_return().append1(secs)
+                }
+                (None | Some(SS_IFACE), "SimulateUserActivity") => m.method_return(),
+                (None | Some(SS_IFACE), "Lock") => {
+                    if let Err(e) = crate::lock::lock(app) {
+                        eprintln!("luneod: ScreenSaver.Lock: {e}");
+                    }
+                    m.method_return()
+                }
+                _ => error(&m, "org.freedesktop.DBus.Error.UnknownMethod", &format!("unknown method {member}")),
+            };
+            if !m.get_no_reply()
+                && let Some(s) = &app.core.idle.ss
+            {
+                let _ = s.conn.send(reply);
+                s.conn.channel().flush();
+            }
+        }
+        _ => {}
+    }
+}

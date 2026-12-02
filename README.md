@@ -11,14 +11,15 @@ the command palette (apps, windows, actions, settings, calculator, shell, web se
 input (`<` in the palette: natural language → actions, one undo per request; OpenAI-compatible
 and Anthropic endpoints or the local Claude Code CLI), an MCP server for agents and a
 notification server (freedesktop spec 1.2: actions, markup, progress, inline reply, sounds, do
-not disturb, per-app rules) with app icons and notification images exist; lock is next. Not
-ready for daily use.
+not disturb, per-app rules) with app icons and notification images, and the lock screen with
+the idle chain exist; the polkit agent is next. Not ready for daily use.
 
 ## Layout
 - `crates/render`: Vulkan renderer (SDF shapes, glyph atlas for small text, GPU vector text),
   presenting its own dmabufs with explicit sync. All `unsafe` Vulkan code lives here.
 - `crates/luneod`: the daemon (one calloop loop for Wayland, IPC, Hyprland, PipeWire, udev) and `osd-demo`.
 - `crates/luneo`: the command line interface.
+- `crates/lock`: `luneo-lock`, the lock screen (separate process: the password never enters luneod).
 - `crates/proto`: IPC types (JSON lines over a Unix socket).
 - `spike/`, `mockups/`, `docs/`: measurement references, style mockups, analysis and results.
 
@@ -108,6 +109,25 @@ Images: app icons come from the GTK icon theme (`[theme] icon_theme = "…"` ove
 notification images (`image-data`, `image-path`, local files only) show as a round avatar when
 small or square, else as a preview under the text.
 Conformance check: `scripts/notify-matrix.sh` (see the script header for a private test bus).
+
+Lock screen: `luneo lock` (also the palette and `loginctl lock-session`) starts `luneo-lock`
+(ext-session-lock-v1): password via PAM and fingerprint via fprintd at the same time, one
+surface per output, CPU fallback without Vulkan. It needs its PAM service file once:
+```sh
+sudo install -m644 pam/luneo /etc/pam.d/luneo   # luneo-lock refuses to lock without it
+```
+Hyprland must allow a restarted lock client to take over (`misc:allow_session_lock_restore`):
+if luneo-lock dies, the session stays locked and luneod starts a new one.
+The idle chain replaces hypridle (stop it, it holds `org.freedesktop.ScreenSaver`):
+```toml
+[idle]
+lock_after_s = 1200        # 0 = never
+suspend_after_s = 36000    # 0 = never
+lock_before_sleep = true   # logind delay inhibitor: the lock is up before the system sleeps
+```
+Video in fullscreen (Wayland idle inhibitors), `org.freedesktop.ScreenSaver.Inhibit` and
+`luneo awake` hold lock and suspend; logind `idle` inhibitors (downloads, builds) hold only the
+suspend.
 
 ## License
 GPL-3.0-only, see `LICENSE`.

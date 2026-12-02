@@ -688,6 +688,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "luneo-lock"
+version = "0.1.0"
+dependencies = [
+ "calloop",
+ "cosmic-text",
+ "dbus",
+ "libc",
+ "luneo-render",
+ "smithay-client-toolkit",
+ "tiny-skia",
+ "wayland-client",
+ "wayland-protocols",
+]
+
+[[package]]
 name = "luneo-proto"
 version = "0.1.0"
 dependencies = [

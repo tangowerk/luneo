@@ -1,0 +1,986 @@
+//! luneo-lock: the lock screen (ext-session-lock-v1).
+//!
+//! Started by luneod (or by hand). Locks the session, draws one surface per output (also
+//! hotplugged ones) and unlocks on a password accepted by PAM (service `luneo`) or a fingerprint
+//! match from fprintd, both active at the same time. Prints `locked` once the compositor
+//! confirmed the lock and `unlocked` before exiting 0. If this process dies while locked the
+//! session stays locked (the compositor's fail-safe); luneod then starts a new instance, which
+//! takes over the lock (`misc:allow_session_lock_restore`).
+//!
+//! Options: `--theme NAME`, `--override KEY=VALUE` (theme tokens, repeatable), `--cpu` (force
+//! the CPU renderer), `--demo` (overlay layer surfaces instead of a session lock, for testing the
+//! UI and PAM without locking), `--snapshot DIR` (render GPU and CPU frames as PAM images).
+
+mod cpu;
+mod fprint;
+mod pam;
+mod view;
+
+use std::collections::HashMap;
+use std::io::Write;
+use std::os::fd::AsFd;
+use std::time::{Duration, Instant};
+
+use calloop::timer::{TimeoutAction, Timer};
+use calloop::{EventLoop, LoopHandle};
+use luneo_render::theme::{self, FONT_FILES, Theme, ThemeName, Token};
+use luneo_render::{DRM_FORMAT_ARGB8888, ImagePool, Renderer};
+use smithay_client_toolkit::{
+    compositor::{CompositorHandler, CompositorState},
+    delegate_dispatch2, delegate_registry,
+    dispatch2::Dispatch2,
+    dmabuf::{DmabufFeedback, DmabufHandler, DmabufState},
+    output::{OutputHandler, OutputState},
+    registry::{ProvidesRegistryState, RegistryState},
+    registry_handlers,
+    seat::{
+        Capability, SeatHandler, SeatState,
+        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
+    },
+    session_lock::{SessionLock, SessionLockHandler, SessionLockState, SessionLockSurface, SessionLockSurfaceConfigure},
+    shell::{
+        WaylandSurface,
+        wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
+    },
+    shm::{Shm, ShmHandler, slot::SlotPool},
+    reexports::calloop_wayland_source::WaylandSource,
+};
+use wayland_client::{
+    Connection, Proxy, QueueHandle,
+    globals::registry_queue_init,
+    protocol::{wl_buffer, wl_keyboard, wl_output, wl_seat, wl_shm, wl_surface},
+};
+use wayland_protocols::wp::{
+    fractional_scale::v1::client::{wp_fractional_scale_manager_v1, wp_fractional_scale_v1},
+    linux_dmabuf::zv1::client::{zwp_linux_buffer_params_v1, zwp_linux_dmabuf_feedback_v1},
+    linux_drm_syncobj::v1::client::{
+        wp_linux_drm_syncobj_manager_v1, wp_linux_drm_syncobj_surface_v1, wp_linux_drm_syncobj_timeline_v1,
+    },
+    viewporter::client::{wp_viewport, wp_viewporter},
+};
+
+use crate::view::{Finger, Model};
+
+type Timeline = wp_linux_drm_syncobj_timeline_v1::WpLinuxDrmSyncobjTimelineV1;
+
+/// How long the wrong-password marking stays.
+const SHAKE: Duration = Duration::from_millis(700);
+/// Fingerprint worker restarts per lock after reader errors (not after misses).
+const FPRINT_RESTARTS: u32 = 10;
+/// A password check taking longer than this is abandoned (stuck PAM module), so Enter works again.
+const PAM_WATCHDOG: Duration = Duration::from_secs(30);
+
+/// Present while a real lock is up (`$XDG_RUNTIME_DIR/luneo-lock.locked`, our pid inside):
+/// luneod restarted meanwhile tells a crash (file left) from an unlock (file removed).
+fn marker_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::PathBuf::from(d).join("luneo-lock.locked"))
+}
+
+struct Opts {
+    theme: Theme,
+    cpu: bool,
+    demo: bool,
+    snapshot: Option<std::path::PathBuf>,
+}
+
+fn parse_args() -> Result<Opts, String> {
+    let mut theme_name = ThemeName::Ember;
+    let mut overrides = Vec::new();
+    let mut o = Opts { theme: *theme::theme(theme_name), cpu: false, demo: false, snapshot: None };
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--theme" => {
+                let v = args.next().ok_or("--theme needs a name")?;
+                theme_name = ThemeName::parse(&v).ok_or_else(|| format!("unknown theme {v}"))?;
+            }
+            "--override" => {
+                let v = args.next().ok_or("--override needs KEY=VALUE")?;
+                let (k, val) = v.split_once('=').ok_or("--override needs KEY=VALUE")?;
+                overrides.push((k.to_string(), Token::parse(val)));
+            }
+            "--cpu" => o.cpu = true,
+            "--demo" => o.demo = true,
+            "--snapshot" => o.snapshot = Some(args.next().ok_or("--snapshot needs a directory")?.into()),
+            "-h" | "--help" => {
+                println!("usage: luneo-lock [--theme ember|lunar|glass] [--override KEY=VALUE]… [--cpu] [--demo] [--snapshot DIR]");
+                std::process::exit(0);
+            }
+            _ => return Err(format!("unknown argument {a}")),
+        }
+    }
+    o.theme = *theme::theme(theme_name);
+    for (k, v) in overrides {
+        // A bad override must not keep the screen from locking: report and go on.
+        if let Err(e) = theme::apply_override(&mut o.theme, &k, &v) {
+            eprintln!("luneo-lock: {e}");
+        }
+    }
+    Ok(o)
+}
+
+/// Where a surface's pixels come from.
+enum Shell {
+    Lock(SessionLockSurface),
+    Layer(LayerSurface),
+}
+
+impl Shell {
+    fn wl_surface(&self) -> &wl_surface::WlSurface {
+        match self {
+            Shell::Lock(s) => s.wl_surface(),
+            Shell::Layer(l) => l.wl_surface(),
+        }
+    }
+}
+
+struct Surf {
+    output: wl_output::WlOutput,
+    shell: Shell,
+    viewport: Option<wp_viewport::WpViewport>,
+    frac: Option<wp_fractional_scale_v1::WpFractionalScaleV1>,
+    sync: Option<wp_linux_drm_syncobj_surface_v1::WpLinuxDrmSyncobjSurfaceV1>,
+    scale120: Option<u32>,
+    logical: (u32, u32),
+    configured: bool,
+    pool: ImagePool,
+    buffers: HashMap<u64, (wl_buffer::WlBuffer, Timeline)>,
+    /// CPU path: shm pool and the buffer on screen.
+    shm_pool: Option<SlotPool>,
+    shm_buf: Option<smithay_client_toolkit::shm::slot::Buffer>,
+}
+
+impl Drop for Surf {
+    fn drop(&mut self) {
+        for (b, t) in self.buffers.values() {
+            b.destroy();
+            t.destroy();
+        }
+        if let Some(s) = self.sync.take() {
+            s.destroy();
+        }
+        if let Some(v) = self.viewport.take() {
+            v.destroy();
+        }
+        if let Some(f) = self.frac.take() {
+            f.destroy();
+        }
+    }
+}
+
+enum Draw {
+    Gpu(Box<Renderer>),
+    Cpu(Box<cpu::Cpu>),
+}
+
+struct App {
+    conn: Connection,
+    qh: QueueHandle<App>,
+    handle: LoopHandle<'static, App>,
+    registry_state: RegistryState,
+    output_state: OutputState,
+    seat_state: SeatState,
+    compositor: CompositorState,
+    shm: Option<Shm>,
+    lock_state: SessionLockState,
+    layer_shell: Option<LayerShell>,
+    frac_mgr: Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>,
+    viewporter: Option<wp_viewporter::WpViewporter>,
+    dmabuf: DmabufState,
+    syncobj: Option<wp_linux_drm_syncobj_manager_v1::WpLinuxDrmSyncobjManagerV1>,
+    feedback: Option<DmabufFeedback>,
+    draw: Option<Draw>,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
+    mods: Modifiers,
+
+    opts: Opts,
+    user: String,
+    lock: Option<SessionLock>,
+    locked: bool,
+    surfs: Vec<Surf>,
+    model: Model,
+    password: pam::Secret,
+    fprint_tx: Option<calloop::channel::Sender<fprint::Event>>,
+    fprint_restarts: u32,
+    /// Fingerprint misses during this lock (kept across worker restarts).
+    fprint_misses: u32,
+    /// Authenticated before the compositor confirmed the lock: unlock once it does.
+    unlock_pending: bool,
+    /// Running password check (generation), for the watchdog.
+    check_gen: u64,
+    shake_timer: Option<calloop::RegistrationToken>,
+    exit: Option<i32>,
+}
+
+fn main() {
+    let opts = match parse_args() {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("luneo-lock: {e}");
+            std::process::exit(2);
+        }
+    };
+    // No core dumps and no ptrace by other processes of this user: the password is in memory.
+    // Demo mode (no lock) stays dumpable so it can be measured (/proc/<pid>/smaps_rollup).
+    if !opts.demo {
+        // SAFETY: plain prctl.
+        unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) };
+    }
+
+    if opts.snapshot.is_none() && !std::path::Path::new(pam::SERVICE_FILE).exists() {
+        eprintln!(
+            "luneo-lock: {} is missing; install it with `sudo install -m644 pam/luneo /etc/pam.d/luneo` (refusing to lock without it)",
+            pam::SERVICE_FILE
+        );
+        std::process::exit(2);
+    }
+    let Some(user) = pam::user_name() else {
+        eprintln!("luneo-lock: cannot determine the user name");
+        std::process::exit(2);
+    };
+    match run(opts, user) {
+        Ok(code) => std::process::exit(code),
+        Err(e) => {
+            eprintln!("luneo-lock: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn say(line: &str) {
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{line}");
+    let _ = out.flush();
+}
+
+fn run(opts: Opts, user: String) -> Result<i32, String> {
+    let conn = Connection::connect_to_env().map_err(|e| format!("no Wayland display: {e}"))?;
+    let (globals, event_queue) = registry_queue_init::<App>(&conn).map_err(|e| e.to_string())?;
+    let qh = event_queue.handle();
+    let mut event_loop: EventLoop<App> = EventLoop::try_new().map_err(|e| e.to_string())?;
+    let handle = event_loop.handle();
+    WaylandSource::new(conn.clone(), event_queue).insert(handle.clone()).map_err(|e| e.to_string())?;
+
+    let (time, date, _) = view::now();
+    let demo = opts.demo;
+    let mut app = App {
+        conn: conn.clone(),
+        qh: qh.clone(),
+        handle: handle.clone(),
+        registry_state: RegistryState::new(&globals),
+        output_state: OutputState::new(&globals, &qh),
+        seat_state: SeatState::new(&globals, &qh),
+        compositor: CompositorState::bind(&globals, &qh).map_err(|_| "compositor lacks wl_compositor")?,
+        shm: Shm::bind(&globals, &qh).ok(),
+        lock_state: SessionLockState::new(&globals, &qh),
+        layer_shell: if demo { Some(LayerShell::bind(&globals, &qh).map_err(|_| "compositor lacks wlr-layer-shell")?) } else { None },
+        frac_mgr: globals.bind(&qh, 1..=1, GlobalData).ok(),
+        viewporter: globals.bind(&qh, 1..=1, GlobalData).ok(),
+        dmabuf: DmabufState::new(&globals, &qh),
+        syncobj: globals.bind(&qh, 1..=1, GlobalData).ok(),
+        feedback: None,
+        draw: None,
+        keyboard: None,
+        mods: Modifiers::default(),
+        opts,
+        user,
+        lock: None,
+        locked: false,
+        surfs: Vec::new(),
+        model: Model {
+            time,
+            date,
+            dots: 0,
+            checking: false,
+            error: None,
+            finger: Finger::Unknown,
+            battery_low: view::battery_low(),
+            shake: false,
+        },
+        password: pam::Secret::new(),
+        fprint_tx: None,
+        fprint_restarts: 0,
+        fprint_misses: 0,
+        unlock_pending: false,
+        check_gen: 0,
+        shake_timer: None,
+        exit: None,
+    };
+
+    if !app.opts.demo && app.opts.snapshot.is_none() {
+        // Lock first: the compositor blanks the outputs at once; drawing follows.
+        let lock = app.lock_state.lock(&qh).map_err(|_| "compositor lacks ext-session-lock-v1")?;
+        app.lock = Some(lock);
+    }
+    app.init_draw(&mut event_loop);
+
+    if let Some(dir) = app.opts.snapshot.clone() {
+        return app.snapshot(&dir).map(|_| 0);
+    }
+
+    // Outputs known by now (registry roundtrip in init_draw); later ones come via new_output.
+    let outputs: Vec<_> = app.output_state.outputs().collect();
+    for o in outputs {
+        app.add_output(o);
+    }
+    if app.opts.demo {
+        app.on_locked();
+    }
+    app.schedule_clock();
+
+    while app.exit.is_none() {
+        event_loop.dispatch(None, &mut app).map_err(|e| e.to_string())?;
+    }
+    Ok(app.exit.unwrap_or(1))
+}
+
+impl App {
+    /// Vulkan renderer on the compositor's device, else (or with --cpu) the CPU path.
+    fn init_draw(&mut self, event_loop: &mut EventLoop<'static, App>) {
+        if !self.opts.cpu {
+            match self.init_gpu(event_loop) {
+                Ok(r) => {
+                    self.draw = Some(Draw::Gpu(Box::new(r)));
+                    return;
+                }
+                Err(e) => eprintln!("luneo-lock: GPU renderer unavailable ({e}); drawing on the CPU"),
+            }
+        }
+        if self.opts.snapshot.is_none() && self.shm.is_none() {
+            eprintln!("luneo-lock: compositor lacks wl_shm; surfaces stay blank");
+        }
+        self.draw = Some(Draw::Cpu(Box::new(cpu::Cpu::new(FONT_FILES))));
+    }
+
+    fn init_gpu(&mut self, event_loop: &mut EventLoop<'static, App>) -> Result<Renderer, String> {
+        if self.syncobj.is_none() && self.opts.snapshot.is_none() {
+            return Err("no wp_linux_drm_syncobj_manager_v1".into());
+        }
+        self.dmabuf.get_default_feedback(&self.qh).map_err(|_| "no linux-dmabuf v4")?;
+        let t = Instant::now();
+        while self.feedback.is_none() && t.elapsed() < Duration::from_secs(2) {
+            event_loop.dispatch(Some(Duration::from_millis(50)), self).map_err(|e| e.to_string())?;
+        }
+        let fb = self.feedback.take().ok_or("no dmabuf feedback")?;
+        let dev = fb.main_device();
+        let table = fb.format_table();
+        let mut mods: Vec<u64> = fb
+            .tranches()
+            .iter()
+            .filter(|t| t.device == dev)
+            .flat_map(|t| t.formats.iter())
+            .filter_map(|&i| table.get(i as usize))
+            .filter(|f| f.format == DRM_FORMAT_ARGB8888)
+            .map(|f| f.modifier)
+            .collect();
+        mods.sort_unstable();
+        mods.dedup();
+        Renderer::new(dev, &mods, FONT_FILES)
+    }
+
+    fn add_output(&mut self, output: wl_output::WlOutput) {
+        if self.surfs.iter().any(|s| s.output == output) {
+            return;
+        }
+        let qh = &self.qh;
+        let surface = self.compositor.create_surface(qh);
+        let frac = self.frac_mgr.as_ref().map(|m| m.get_fractional_scale(&surface, qh, GlobalData));
+        let viewport = self.viewporter.as_ref().map(|v| v.get_viewport(&surface, qh, GlobalData));
+        let gpu = matches!(self.draw, Some(Draw::Gpu(_)));
+        let sync = if gpu { self.syncobj.as_ref().map(|m| m.get_surface(&surface, qh, GlobalData)) } else { None };
+        let shell = if let Some(lock) = &self.lock {
+            Shell::Lock(lock.create_lock_surface(surface, &output, qh))
+        } else if let Some(ls) = &self.layer_shell {
+            let l = ls.create_layer_surface(qh, surface, Layer::Overlay, Some("luneo-lock-demo"), Some(&output));
+            l.set_anchor(Anchor::all());
+            l.set_exclusive_zone(-1);
+            l.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+            l.commit();
+            Shell::Layer(l)
+        } else {
+            return;
+        };
+        self.surfs.push(Surf {
+            output,
+            shell,
+            viewport,
+            frac,
+            sync,
+            scale120: None,
+            logical: (0, 0),
+            configured: false,
+            pool: ImagePool::default(),
+            buffers: HashMap::new(),
+            shm_pool: None,
+            shm_buf: None,
+        });
+    }
+
+    fn surf_of(&self, surface: &wl_surface::WlSurface) -> Option<usize> {
+        self.surfs.iter().position(|s| s.shell.wl_surface() == surface)
+    }
+
+    fn redraw_all(&mut self) {
+        for i in 0..self.surfs.len() {
+            self.present(i);
+        }
+    }
+
+    fn present(&mut self, i: usize) {
+        let s = &self.surfs[i];
+        if !s.configured || s.logical.0 == 0 || s.logical.1 == 0 {
+            return;
+        }
+        let scale120 = s.scale120.unwrap_or(120);
+        let scale = scale120 as f64 / 120.0;
+        let (lw, lh) = s.logical;
+        let (w, h) = ((lw as f64 * scale).round() as u32, (lh as f64 * scale).round() as u32);
+        let theme = self.opts.theme;
+        let model = self.model.clone();
+        match self.draw.as_mut() {
+            Some(Draw::Gpu(r)) => {
+                {
+                    let mut c = r.canvas(scale as f32);
+                    view::paint(&mut c, &theme, &model, w as f32 / scale as f32, h as f32 / scale as f32);
+                }
+                let s = &mut self.surfs[i];
+                let frame = r.render(&mut s.pool, w, h);
+                let _ = r.take_missing();
+                for id in s.pool.take_freed() {
+                    if let Some((b, t)) = s.buffers.remove(&id) {
+                        b.destroy();
+                        t.destroy();
+                    }
+                }
+                let Some(syncobj) = &self.syncobj else { return };
+                let Some(sync) = &s.sync else { return };
+                if let Some(new) = frame.new {
+                    let Ok(params) = self.dmabuf.create_params(&self.qh) else { return };
+                    for (plane, (fd, offset, stride)) in new.planes.iter().enumerate() {
+                        params.add(fd.as_fd(), plane as u32, *offset, *stride, new.modifier);
+                    }
+                    let (buffer, _) = params.create_immed(
+                        new.w as i32,
+                        new.h as i32,
+                        DRM_FORMAT_ARGB8888,
+                        zwp_linux_buffer_params_v1::Flags::empty(),
+                        &self.qh,
+                    );
+                    let timeline = syncobj.import_timeline(new.timeline.as_fd(), &self.qh, GlobalData);
+                    s.buffers.insert(frame.id, (buffer, timeline));
+                }
+                let (buffer, timeline) = &s.buffers[&frame.id];
+                let surface = s.shell.wl_surface();
+                match &s.viewport {
+                    Some(v) => v.set_destination(lw as i32, lh as i32),
+                    None => surface.set_buffer_scale(scale.ceil() as i32),
+                }
+                sync.set_acquire_point(timeline, (frame.acquire >> 32) as u32, frame.acquire as u32);
+                sync.set_release_point(timeline, (frame.release >> 32) as u32, frame.release as u32);
+                surface.attach(Some(buffer), 0, 0);
+                surface.damage_buffer(0, 0, w as i32, h as i32);
+                surface.commit();
+            }
+            Some(Draw::Cpu(c)) => {
+                let Some(shm) = &self.shm else { return };
+                let s = &mut self.surfs[i];
+                let stride = w as i32 * 4;
+                if s.shm_pool.is_none() {
+                    match SlotPool::new((stride * h as i32) as usize * 2, shm) {
+                        Ok(p) => s.shm_pool = Some(p),
+                        Err(e) => {
+                            eprintln!("luneo-lock: shm pool: {e}");
+                            return;
+                        }
+                    }
+                }
+                let pool = s.shm_pool.as_mut().expect("pool");
+                let Ok((buffer, canvas)) = pool.create_buffer(w as i32, h as i32, stride, wl_shm::Format::Xrgb8888) else {
+                    return;
+                };
+                c.paint(w, h, scale as f32, canvas, |p, lw, lh| view::paint(p, &theme, &model, lw, lh));
+                let surface = s.shell.wl_surface();
+                match &s.viewport {
+                    Some(v) => v.set_destination(lw as i32, lh as i32),
+                    None => surface.set_buffer_scale(scale.ceil() as i32),
+                }
+                if buffer.attach_to(surface).is_err() {
+                    return;
+                }
+                surface.damage_buffer(0, 0, w as i32, h as i32);
+                surface.commit();
+                s.shm_buf = Some(buffer); // the previous one is released with it
+            }
+            None => {}
+        }
+    }
+
+    /// The compositor confirmed the lock (or demo mode started).
+    fn on_locked(&mut self) {
+        if self.locked {
+            return;
+        }
+        self.locked = true;
+        if self.lock.is_some()
+            && let Some(p) = marker_path()
+        {
+            let _ = std::fs::write(p, std::process::id().to_string());
+        }
+        say("locked");
+        if self.unlock_pending {
+            self.unlock();
+            return;
+        }
+        self.start_fprint();
+    }
+
+    fn start_fprint(&mut self) {
+        let (tx, rx) = calloop::channel::channel::<fprint::Event>();
+        let ok = self
+            .handle
+            .insert_source(rx, |ev, _, app: &mut App| {
+                if let calloop::channel::Event::Msg(e) = ev {
+                    app.fprint_event(e);
+                }
+            })
+            .is_ok();
+        if ok {
+            fprint::start(tx.clone(), self.fprint_misses);
+            self.fprint_tx = Some(tx);
+        }
+    }
+
+    fn fprint_event(&mut self, e: fprint::Event) {
+        match e {
+            fprint::Event::Ready => self.model.finger = Finger::Ready,
+            fprint::Event::NoMatch(n) => {
+                self.fprint_misses = n;
+                self.model.finger = Finger::Note(format!("Not recognised ({n} of {})", fprint::MAX_NO_MATCH))
+            }
+            fprint::Event::Retry(why) => self.model.finger = Finger::Note(format!("Scan again: {why}")),
+            fprint::Event::Match => {
+                self.unlock();
+                return;
+            }
+            fprint::Event::Off(why) => {
+                let retry = !matches!(
+                    why.as_str(),
+                    "too many attempts" | "no enrolled fingers" | "no fingerprint reader" | "fprintd not installed"
+                );
+                self.model.finger = if why == "too many attempts" {
+                    Finger::Note("Fingerprint off: too many attempts. Use your password".into())
+                } else {
+                    Finger::Off
+                };
+                if retry && self.fprint_restarts < FPRINT_RESTARTS {
+                    // Reader errors (e.g. after resume): try again a little later.
+                    self.fprint_restarts += 1;
+                    let _ = self.handle.insert_source(Timer::from_duration(Duration::from_secs(3)), |_, _, app: &mut App| {
+                        if app.exit.is_none() {
+                            app.start_fprint();
+                        }
+                        TimeoutAction::Drop
+                    });
+                } else if retry {
+                    eprintln!("luneo-lock: fingerprint: {why}");
+                }
+            }
+        }
+        self.redraw_all();
+    }
+
+    fn unlock(&mut self) {
+        if self.exit.is_some() {
+            return;
+        }
+        if !self.locked {
+            // Unlocking before `locked` would leave the compositor with an abandoned lock.
+            self.unlock_pending = true;
+            return;
+        }
+        if let Some(lock) = &self.lock {
+            lock.unlock();
+        }
+        // Surfaces go after the unlock request (protocol order: unlock_and_destroy first).
+        self.surfs.clear();
+        let _ = self.conn.roundtrip();
+        if self.lock.is_some()
+            && let Some(p) = marker_path()
+        {
+            let _ = std::fs::remove_file(p);
+        }
+        say("unlocked");
+        self.exit = Some(0);
+    }
+
+    fn submit(&mut self) {
+        if self.model.checking || self.password.is_empty() {
+            return;
+        }
+        let pw = self.password.take();
+        self.model.dots = 0;
+        self.model.checking = true;
+        self.model.error = None;
+        let user = self.user.clone();
+        self.check_gen += 1;
+        let gen_now = self.check_gen;
+        let (tx, rx) = calloop::channel::channel::<pam::Outcome>();
+        let r = self.handle.insert_source(rx, move |ev, _, app: &mut App| {
+            // A result of an abandoned (watchdog) check is still a valid authentication.
+            if let calloop::channel::Event::Msg(o) = ev {
+                app.auth_done(o, gen_now);
+            }
+        });
+        let _ = self.handle.insert_source(Timer::from_duration(PAM_WATCHDOG), move |_, _, app: &mut App| {
+            if app.model.checking && app.check_gen == gen_now {
+                eprintln!("luneo-lock: password check hangs; allowing a new attempt");
+                app.model.checking = false;
+                app.model.error = Some("The password check did not answer. Try again".into());
+                app.redraw_all();
+            }
+            TimeoutAction::Drop
+        });
+        if r.is_err() {
+            self.model.checking = false;
+            return;
+        }
+        let spawned = std::thread::Builder::new().name("pam".into()).spawn(move || {
+            let out = pam::authenticate(&user, &pw);
+            drop(pw);
+            let _ = tx.send(out);
+        });
+        if spawned.is_err() {
+            self.model.checking = false;
+            self.model.error = Some("cannot start the password check".into());
+        }
+        self.redraw_all();
+    }
+
+    fn auth_done(&mut self, o: pam::Outcome, gen_of: u64) {
+        if o.ok {
+            self.model.checking = false;
+            self.unlock();
+            return;
+        }
+        if gen_of != self.check_gen {
+            return; // an abandoned check failed: a newer one may be running
+        }
+        self.model.checking = false;
+        self.model.error = Some(if o.messages.is_empty() { "Wrong password".into() } else { o.messages.join(" ") });
+        self.model.shake = true;
+        if let Some(t) = self.shake_timer.take() {
+            self.handle.remove(t);
+        }
+        self.shake_timer = self
+            .handle
+            .insert_source(Timer::from_duration(SHAKE), |_, _, app: &mut App| {
+                app.shake_timer = None;
+                app.model.shake = false;
+                app.redraw_all();
+                TimeoutAction::Drop
+            })
+            .ok();
+        self.redraw_all();
+    }
+
+    fn key(&mut self, e: KeyEvent) {
+        let before = (self.model.dots, self.model.error.is_some());
+        match e.keysym {
+            Keysym::Return | Keysym::KP_Enter => {
+                self.submit();
+                return;
+            }
+            Keysym::BackSpace if self.mods.ctrl => self.password.clear(),
+            Keysym::BackSpace => self.password.pop(),
+            Keysym::Escape => {
+                self.password.clear();
+                self.model.error = None;
+            }
+            Keysym::u | Keysym::U if self.mods.ctrl => self.password.clear(),
+            _ => {
+                if self.mods.ctrl || self.mods.alt || self.mods.logo {
+                    return;
+                }
+                if let Some(t) = &e.utf8
+                    && !t.chars().any(char::is_control)
+                    && !t.is_empty()
+                {
+                    self.password.push_str(t);
+                    if !self.model.checking {
+                        self.model.error = None;
+                    }
+                }
+            }
+        }
+        self.model.dots = self.password.chars();
+        if (self.model.dots, self.model.error.is_some()) != before {
+            self.redraw_all();
+        }
+    }
+
+    /// Repaints at the next full minute (clock, battery).
+    fn schedule_clock(&mut self) {
+        let (_, _, sec) = view::now();
+        let wait = Duration::from_secs(60 - sec.min(59) as u64);
+        let _ = self.handle.insert_source(Timer::from_duration(wait), |_, _, app: &mut App| {
+            let (time, date, _) = view::now();
+            app.model.time = time;
+            app.model.date = date;
+            app.model.battery_low = view::battery_low();
+            app.redraw_all();
+            app.schedule_clock();
+            TimeoutAction::Drop
+        });
+    }
+
+    /// Writes GPU (if available) and CPU renders of a sample state into `dir`.
+    fn snapshot(&mut self, dir: &std::path::Path) -> Result<(), String> {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let theme = self.opts.theme;
+        let name = theme.name.as_str();
+        let (lw, lh, scale) = (1280.0_f32, 800.0_f32, 1.25_f32);
+        let (w, h) = ((lw * scale) as u32, (lh * scale) as u32);
+        let states = [
+            ("idle", Model { dots: 0, finger: Finger::Ready, ..self.model.clone() }),
+            ("typing", Model { dots: 9, finger: Finger::Ready, battery_low: Some(12), ..self.model.clone() }),
+            (
+                "error",
+                Model {
+                    dots: 0,
+                    error: Some("The account is locked due to 10 failed logins. (2 minutes left to unlock)".into()),
+                    finger: Finger::Ready,
+                    ..self.model.clone()
+                },
+            ),
+        ];
+        let save = |file: String, px: &[u8]| -> Result<(), String> {
+            let mut data = format!("P7\nWIDTH {w}\nHEIGHT {h}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n").into_bytes();
+            data.extend_from_slice(px);
+            std::fs::write(dir.join(&file), data).map_err(|e| e.to_string())?;
+            println!("{}", dir.join(file).display());
+            Ok(())
+        };
+        for (label, m) in &states {
+            if let Some(Draw::Gpu(r)) = self.draw.as_mut() {
+                {
+                    let mut c = r.canvas(scale);
+                    view::paint(&mut c, &theme, m, lw, lh);
+                }
+                let px = r.snapshot(w, h)?;
+                save(format!("lock-{name}-{label}-gpu.pam"), &px)?;
+            }
+            let mut cpu = cpu::Cpu::new(FONT_FILES);
+            let mut bgrx = vec![0u8; (w * h * 4) as usize];
+            cpu.paint(w, h, scale, &mut bgrx, |p, lw, lh| view::paint(p, &theme, m, lw, lh));
+            for px in bgrx.chunks_exact_mut(4) {
+                px.swap(0, 2);
+            }
+            save(format!("lock-{name}-{label}-cpu.pam"), &bgrx)?;
+        }
+        Ok(())
+    }
+
+    fn on_scale(&mut self, frac: &wp_fractional_scale_v1::WpFractionalScaleV1, scale120: u32) {
+        let Some(i) = self.surfs.iter().position(|s| s.frac.as_ref().map(|f| f.id()) == Some(frac.id())) else { return };
+        if self.surfs[i].scale120 == Some(scale120) {
+            return;
+        }
+        self.surfs[i].scale120 = Some(scale120);
+        // The scale changes the buffer size: the CPU pool is sized anew.
+        self.surfs[i].shm_pool = None;
+        self.present(i);
+    }
+
+    fn configured(&mut self, i: usize, size: (u32, u32)) {
+        let s = &mut self.surfs[i];
+        if s.configured && s.logical == size {
+            return;
+        }
+        if s.logical != size {
+            s.shm_pool = None;
+        }
+        s.logical = size;
+        s.configured = true;
+        self.present(i);
+    }
+}
+
+/// User data for the extra protocol objects.
+struct GlobalData;
+
+macro_rules! ignore_events {
+    ($($t:ty),* $(,)?) => {$(
+        impl Dispatch2<$t, App> for GlobalData {
+            fn event(&self, _: &mut App, _: &$t, _: <$t as Proxy>::Event, _: &Connection, _: &QueueHandle<App>) {}
+        }
+    )*};
+}
+
+ignore_events!(
+    wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+    wp_viewporter::WpViewporter,
+    wp_viewport::WpViewport,
+    wp_linux_drm_syncobj_manager_v1::WpLinuxDrmSyncobjManagerV1,
+    wp_linux_drm_syncobj_surface_v1::WpLinuxDrmSyncobjSurfaceV1,
+    wp_linux_drm_syncobj_timeline_v1::WpLinuxDrmSyncobjTimelineV1,
+);
+
+impl Dispatch2<wp_fractional_scale_v1::WpFractionalScaleV1, App> for GlobalData {
+    fn event(
+        &self,
+        app: &mut App,
+        frac: &wp_fractional_scale_v1::WpFractionalScaleV1,
+        event: wp_fractional_scale_v1::Event,
+        _: &Connection,
+        _: &QueueHandle<App>,
+    ) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+            app.on_scale(frac, scale);
+        }
+    }
+}
+
+impl SessionLockHandler for App {
+    fn locked(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
+        self.on_locked();
+    }
+
+    fn finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
+        // Refused (another locker holds the session) or ended by the compositor.
+        if self.locked {
+            eprintln!("luneo-lock: the compositor ended the lock");
+        } else {
+            eprintln!("luneo-lock: the compositor refused the lock (another lock screen active?)");
+        }
+        self.lock = None;
+        self.surfs.clear();
+        self.exit = Some(3);
+    }
+
+    fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: SessionLockSurface, cfg: SessionLockSurfaceConfigure, _: u32) {
+        if let Some(i) = self.surf_of(surface.wl_surface()) {
+            self.configured(i, cfg.new_size);
+        }
+    }
+}
+
+impl LayerShellHandler for App {
+    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
+        self.surfs.retain(|s| !matches!(&s.shell, Shell::Layer(l) if l == layer));
+    }
+
+    fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, cfg: LayerSurfaceConfigure, _: u32) {
+        if let Some(i) = self.surf_of(layer.wl_surface()) {
+            self.configured(i, cfg.new_size);
+        }
+    }
+}
+
+impl KeyboardHandler for App {
+    fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32, _: &[u32], _: &[Keysym]) {}
+    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32) {}
+    fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
+        self.key(e);
+    }
+    // No key repeat: waking a blanked display can stall the compositor so long that a held key
+    // would flood the field (Omarchy's lock has the same rule). Ctrl+Backspace / Esc clear.
+    fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
+    fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
+    fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, m: Modifiers, _: RawModifiers, _: u32) {
+        self.mods = m;
+    }
+}
+
+impl DmabufHandler for App {
+    fn dmabuf_state(&mut self) -> &mut DmabufState {
+        &mut self.dmabuf
+    }
+    fn dmabuf_feedback(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        proxy: &zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1,
+        feedback: DmabufFeedback,
+    ) {
+        self.feedback = Some(feedback);
+        proxy.destroy();
+    }
+    fn created(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1, _: wl_buffer::WlBuffer) {}
+    fn failed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1) {
+        eprintln!("luneo-lock: dmabuf import failed");
+    }
+    fn released(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_buffer::WlBuffer) {}
+}
+
+impl ShmHandler for App {
+    fn shm_state(&mut self) -> &mut Shm {
+        self.shm.as_mut().expect("shm bound")
+    }
+}
+
+impl CompositorHandler for App {
+    fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, factor: i32) {
+        if self.frac_mgr.is_none()
+            && let Some(i) = self.surf_of(surface)
+        {
+            self.surfs[i].scale120 = Some(factor as u32 * 120);
+            self.surfs[i].shm_pool = None;
+            self.present(i);
+        }
+    }
+    fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {}
+    fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
+    fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
+}
+
+impl OutputHandler for App {
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.output_state
+    }
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
+        // Hotplug while locked: the new output gets its lock surface at once.
+        // Only once the renderer is chosen (outputs also arrive while we wait for the dmabuf
+        // feedback; run() adds those afterwards).
+        if self.exit.is_none() && self.draw.is_some() && (self.lock.is_some() || self.layer_shell.is_some()) {
+            self.add_output(output);
+        }
+    }
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
+        self.surfs.retain(|s| s.output != output);
+    }
+}
+
+impl SeatHandler for App {
+    fn seat_state(&mut self) -> &mut SeatState {
+        &mut self.seat_state
+    }
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+    fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, cap: Capability) {
+        if cap == Capability::Keyboard && self.keyboard.is_none() {
+            match self.seat_state.get_keyboard(qh, &seat, None) {
+                Ok(k) => self.keyboard = Some(k),
+                Err(e) => eprintln!("luneo-lock: keyboard: {e}"),
+            }
+        }
+    }
+    fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, cap: Capability) {
+        if cap == Capability::Keyboard
+            && let Some(k) = self.keyboard.take()
+        {
+            k.release();
+        }
+    }
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+}
+
+impl ProvidesRegistryState for App {
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.registry_state
+    }
+    registry_handlers![OutputState, SeatState];
+}
+
+delegate_registry!(App);
+delegate_dispatch2!(App);

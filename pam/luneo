@@ -1,0 +1,12 @@
+#%PAM-1.0
+# luneo-lock: password check for the lock screen (fingerprint runs separately via fprintd).
+# Like Arch's system-auth, with faillock as in Omarchy's lock (10 failures lock the account for
+# 120 s), but: preauth is not silent (the lock screen shows the remaining wait) and no nullok
+# (an empty password never unlocks). luneo-lock only calls pam_authenticate.
+auth       required                    pam_faillock.so preauth deny=10 unlock_time=120
+-auth      [success=2 default=ignore]  pam_systemd_home.so
+auth       [success=1 default=bad]     pam_unix.so try_first_pass
+auth       [default=die]               pam_faillock.so authfail deny=10 unlock_time=120
+auth       optional                    pam_permit.so
+auth       required                    pam_env.so
+auth       required                    pam_faillock.so authsucc
