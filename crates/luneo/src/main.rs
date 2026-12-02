@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
 
-use luneo_proto::{Request, Response, method};
+use luneo_proto::{Request, Response, kv, level, method, value};
 use serde_json::{Value as Json, json};
 
 const USAGE: &str = "\
@@ -19,6 +19,7 @@ usage: luneo [--json] <command>
   set <key> <value> | unset <key>           edit luneo.toml (dotted keys)
   osd <volume|brightness|mic|kbd> <value>   show the OSD only
   panel [toggle|show|hide] [pointer]        info panel (default: toggle, keyboard mode)
+  palette [toggle|show|hide]                command palette with the panel (default: toggle)
   item <title> [key=value …]                add a column item (source=cli, kind=notice;
                                             kind=needs urgency=urgent body=… id=…
                                             target='{\"command\":\"…\"}' action=…)
@@ -72,44 +73,6 @@ impl Conn {
     }
 }
 
-/// JSON when it parses, else a string.
-fn value(v: &str) -> Json {
-    serde_json::from_str(v).unwrap_or_else(|_| Json::String(v.into()))
-}
-
-/// `key=value` arguments → JSON object.
-fn kv(args: &[String]) -> Result<Json, String> {
-    let mut m = serde_json::Map::new();
-    for a in args {
-        let (k, v) = a.split_once('=').ok_or_else(|| format!("expected key=value, got {a:?}"))?;
-        m.insert(k.into(), value(v));
-    }
-    Ok(Json::Object(m))
-}
-
-/// Action + params for volume/mic (`target` set) or brightness from `+`, `-`, `+N`, `-N`, `N`
-/// and the mute words.
-fn level(target: Option<&str>, arg: &str) -> Result<(&'static str, Json), String> {
-    let mut p = serde_json::Map::new();
-    if let Some(t) = target {
-        p.insert("target".into(), json!(t));
-    }
-    let (k, v) = match arg {
-        "mute" | "unmute" | "toggle" if target.is_some() => {
-            if arg != "toggle" {
-                p.insert("mute".into(), json!(arg == "mute"));
-            }
-            return Ok(("audio.mute", Json::Object(p)));
-        }
-        "+" => ("step", json!(1)),
-        "-" => ("step", json!(-1)),
-        a if a.starts_with('+') || a.starts_with('-') => ("delta", json!(a.parse::<i32>().map_err(|_| format!("not a number: {a}"))?)),
-        a => ("value", json!(a.parse::<u8>().map_err(|_| format!("expected +, -, +N, -N or N, got {a}"))?)),
-    };
-    p.insert(k.into(), v);
-    Ok((if target.is_some() { "audio.volume" } else { "display.brightness" }, Json::Object(p)))
-}
-
 fn run_action(name: &str, params: Json, dry_run: bool, confirm: bool) -> (String, Json) {
     (method::RUN.into(), json!({ "name": name, "params": params, "dry_run": dry_run, "confirm": confirm }))
 }
@@ -153,6 +116,12 @@ fn main() -> ExitCode {
         "osd" => match (a(1), a(2).and_then(|v| v.parse::<u8>().ok())) {
             (Some(k), Some(v)) => act(Ok(("osd.show", json!({ "kind": k, "value": v })))),
             _ => Err("osd <kind> <value>".into()),
+        },
+        "palette" => match a(1).unwrap_or("toggle") {
+            "toggle" => act(Ok(("palette.toggle", json!({})))),
+            "show" => act(Ok(("palette.show", json!({})))),
+            "hide" => act(Ok(("palette.hide", json!({})))),
+            v => Err(format!("palette [toggle|show|hide], got {v:?}")),
         },
         "panel" => {
             let verb = a(1).unwrap_or("toggle");

@@ -7,7 +7,8 @@ layer well below 50 MB PSS), no wakeups while idle, one consistent style, every 
 **Status: experimental.** The renderer, the OSD, the daemon skeleton (IPC, actions with undo,
 config, Hyprland/PipeWire/brightness sources) and the info panel (top strip + column, toasts,
 marker, hot corners; battery/network/VPN via UPower and NetworkManager, high load via kernel PSI)
-exist; palette, notifications and lock are next. Not ready for daily use.
+and the command palette (apps, windows, actions, settings, calculator, shell, web search) exist;
+AI input, notifications and lock are next. Not ready for daily use.
 
 ## Layout
 - `crates/render`: Vulkan renderer (SDF shapes, glyph atlas for small text, GPU vector text),
@@ -35,6 +36,7 @@ Runs on Hyprland ≥ 0.55 (Lua config) with a Vulkan driver.
 luneo volume [+|-|+N|-N|N|mute|unmute|toggle]   luneo brightness [+|-|+N|-N|N]
 luneo theme ember|lunar|glass                   luneo set osd.timeout_ms 900
 luneo panel [toggle|show|hide] [pointer]        luneo item "Title" body=… kind=needs urgency=urgent
+luneo palette [toggle|show|hide]
 luneo items [clear]                             luneo item rm <id> | item rm source=<s>
 luneo run <action> key=value … [--dry-run] [--yes]
 luneo undo | journal | actions | introspect | subscribe [prefix …]
@@ -42,10 +44,11 @@ luneo undo | journal | actions | introspect | subscribe [prefix …]
 
 Config: `~/.config/luneo/luneo.toml` (reloaded on save; settings and `luneo set` keep comments).
 
-Info panel binds (Hyprland Lua; luneo will generate these later):
+Panel and palette binds (Hyprland Lua; luneo will generate these later):
 ```lua
 hl.bind("SUPER + SUPER_L", hl.dsp.exec_cmd("luneo panel"), { release = true })  -- tap Super
 hl.bind("SUPER + N", hl.dsp.exec_cmd("luneo panel"))
+hl.bind("SUPER + K", hl.dsp.exec_cmd("luneo palette"))
 ```
 
 ## License

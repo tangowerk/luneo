@@ -1,0 +1,1159 @@
+//! Command palette: one search-first list over apps, windows, actions and settings, plus the
+//! prefixes `=` (calculator), `>` (shell command: Enter in a terminal, Shift+Enter in the
+//! background with failures as a notice) and `?` (web search).
+//!
+//! Opens with the info panel (keyboard mode; the palette takes the keyboard instead of the
+//! strip), centred on the focused monitor. Enter runs the default of the selected entry, Tab
+//! opens its sub-actions, irreversible actions need a second Enter. Theme entries preview
+//! live while selected. Ranking: fuzzy score (nucleo) plus frecency.
+
+use std::time::Instant;
+
+use luneo_proto::{Call, Class};
+use luneo_render::{Canvas, Font};
+use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
+use nucleo_matcher::{Matcher, Utf32Str};
+use serde_json::{Value as Json, json};
+use smithay_client_toolkit::seat::keyboard::Keysym;
+use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
+
+use crate::app::{App, KeyIn, Role, Spec};
+use crate::frecency::{self, Frecency};
+use crate::items::{Item, Kind as ItemKind, Urgency};
+use crate::panel::{self, Hit, Hits};
+use crate::theme::{Theme, ThemeName};
+use crate::{actions, apps, calc, ipc, spawn, ui};
+
+/// Box width (logical px).
+pub const W: f32 = 680.0;
+const INPUT_H: f32 = 54.0;
+const ROW_H: f32 = 40.0;
+const ROWS: usize = 8;
+const FOOT_H: f32 = 30.0;
+/// Entries kept after ranking.
+const MAX_RESULTS: usize = 60;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    App,
+    Window,
+    Action,
+    Setting,
+    Undo,
+    Calc,
+    Shell,
+    Web,
+    /// Sub-action in the Tab menu.
+    Sub,
+}
+
+impl Kind {
+    fn tag(self) -> &'static str {
+        match self {
+            Kind::App => "app",
+            Kind::Window => "window",
+            Kind::Action => "action",
+            Kind::Setting => "setting",
+            Kind::Undo => "undo",
+            Kind::Calc => "calc",
+            Kind::Shell => "shell",
+            Kind::Web => "web",
+            Kind::Sub => "",
+        }
+    }
+
+    /// Ranking bias for equal fuzzy scores.
+    fn bias(self) -> f32 {
+        match self {
+            Kind::App => 12.0,
+            Kind::Window => 10.0,
+            Kind::Setting => 4.0,
+            _ => 0.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Run {
+    /// A registry action.
+    Call(Call),
+    /// Puts text into the input (actions and settings that need a value).
+    Complete(String),
+    Undo,
+    /// Copies text to the clipboard.
+    Copy(String),
+    Shell(String),
+    /// Shell command in a terminal.
+    Terminal(String),
+    Web(String),
+    /// Shows a dry run's effect in the footer.
+    DryRun(Call),
+    /// Nothing to run (invalid input; the detail says why).
+    None,
+}
+
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub kind: Kind,
+    /// Frecency key.
+    pub key: String,
+    pub title: String,
+    pub detail: String,
+    hay: String,
+    pub run: Run,
+    /// Shift+Enter alternative (shell: in a terminal).
+    pub alt: Option<Run>,
+    /// Detail in the warn colour (invalid input).
+    pub warn: bool,
+    /// Ordering for an empty query among unused entries (windows: focus history).
+    order: i64,
+}
+
+impl Entry {
+    fn new(kind: Kind, key: impl Into<String>, title: impl Into<String>, detail: impl Into<String>, run: Run) -> Entry {
+        let (title, detail) = (title.into(), detail.into());
+        Entry { kind, key: key.into(), hay: format!("{title} {detail}"), title, detail, run, alt: None, warn: false, order: i64::MAX }
+    }
+
+    fn hay(mut self, h: impl Into<String>) -> Entry {
+        self.hay = h.into();
+        self
+    }
+}
+
+struct Sub {
+    title: String,
+    items: Vec<Entry>,
+    sel: usize,
+    scroll: usize,
+}
+
+/// Open palette.
+pub struct Palette {
+    pub query: String,
+    base: Vec<Entry>,
+    results: Vec<Entry>,
+    sel: usize,
+    scroll: usize,
+    sub: Option<Sub>,
+    /// Frecency key of the entry waiting for its confirming Enter, and the effect.
+    confirm: Option<(String, String)>,
+    /// Footer message (text, is error).
+    note: Option<(String, bool)>,
+    /// Theme before a live preview started.
+    preview_from: Option<Theme>,
+    matcher: Matcher,
+    pub output: Option<String>,
+    /// Key press → frame committed, last and worst (µs).
+    pub key_us: (u64, u64),
+}
+
+/// Palette state that outlives one opening.
+#[derive(Default)]
+pub struct State {
+    pub open: Option<Box<Palette>>,
+    apps: apps::Index,
+    frecency: Option<Frecency>,
+}
+
+impl ui::Ui {
+    pub fn pal_apps_refresh(&mut self) {
+        self.pal.apps.refresh();
+    }
+
+    pub fn pal_app(&self, id: &str) -> Option<&apps::Entry> {
+        self.pal.apps.get(id)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Entries
+
+fn windows(app: &App) -> Vec<Entry> {
+    let Some(h) = app.core.hypr.as_ref().filter(|h| h.connected) else { return Vec::new() };
+    let clients = match h.clients() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("luneod: palette: {e}");
+            return Vec::new();
+        }
+    };
+    let cur_ws = h.active_workspace();
+    clients
+        .into_iter()
+        .filter(|c| c.mapped && (!c.class.is_empty() || !c.title.is_empty()))
+        .map(|c| {
+            let ws = if c.workspace.name == c.workspace.id.to_string() { c.workspace.id.to_string() } else { c.workspace.name.clone() };
+            let title = if c.title.is_empty() { c.class.clone() } else { c.title.clone() };
+            let addr = c.address.clone();
+            let mut e = Entry::new(
+                Kind::Window,
+                format!("win:{}", c.class),
+                title,
+                format!("{} · ws {ws}", c.class),
+                Run::Call(Call { name: "window.focus".into(), params: json!({ "address": addr }) }),
+            )
+            .hay(format!("{} {} {}", c.class, c.title, ws));
+            e.order = c.focus_history;
+            // Tab menu needs these; kept in the alt slot as data.
+            e.alt = Some(Run::Call(Call {
+                name: "window.move".into(),
+                params: json!({ "address": c.address, "workspace": cur_ws.map(|w| w.to_string()), "from": c.workspace.id }),
+            }));
+            e
+        })
+        .collect()
+}
+
+fn app_entries(st: &State) -> Vec<Entry> {
+    st.apps
+        .apps
+        .iter()
+        .map(|a| {
+            let detail = if !a.generic.is_empty() { a.generic.clone() } else { a.comment.clone() };
+            let bin = apps::exec_line(&a.exec).split_whitespace().next().unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
+            Entry::new(Kind::App, format!("app:{}", a.id), a.name.clone(), detail, Run::Call(launch(&a.id, None, false)))
+                .hay(format!("{} {} {} {bin}", a.name, a.generic, a.keywords))
+        })
+        .collect()
+}
+
+fn launch(id: &str, action: Option<&str>, new_ws: bool) -> Call {
+    let mut p = json!({ "id": id });
+    if let Some(a) = action {
+        p["action"] = json!(a);
+    }
+    if new_ws {
+        p["workspace"] = json!("empty");
+    }
+    Call { name: "app.launch".into(), params: p }
+}
+
+fn requires_params(schema: &Json) -> bool {
+    schema.get("required").and_then(Json::as_array).is_some_and(|r| !r.is_empty())
+}
+
+fn action_entries() -> Vec<Entry> {
+    actions::list()
+        .into_iter()
+        .filter(|a| !a.name.starts_with("palette."))
+        .map(|a| {
+            let run = if requires_params(&a.params) {
+                Run::Complete(format!("{} ", a.name))
+            } else {
+                Run::Call(Call { name: a.name.clone(), params: json!({}) })
+            };
+            Entry::new(Kind::Action, format!("act:{}", a.name), a.summary.clone(), a.name.clone(), run)
+                .hay(format!("{} {}", a.name.replace(['.', '_'], " "), a.summary))
+        })
+        .collect()
+}
+
+/// Scalar config keys with their current values (theme.name handled as theme entries).
+fn config_keys(app: &App) -> Vec<(String, Json)> {
+    let mut out = Vec::new();
+    if let Json::Object(top) = json!(app.core.config) {
+        for (sec, v) in top {
+            let Json::Object(m) = v else { continue };
+            for (k, v) in m {
+                if matches!(v, Json::Bool(_) | Json::Number(_) | Json::String(_)) && !(sec == "theme" && k == "name") {
+                    out.push((format!("{sec}.{k}"), v));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn setting_entries(app: &App) -> Vec<Entry> {
+    let mut v = Vec::new();
+    let cur = app.core.config.theme.name.as_str();
+    for name in ["ember", "lunar", "glass"] {
+        let mut title = format!("Theme: {}{}", name[..1].to_uppercase(), &name[1..]);
+        if name == cur {
+            title.push_str(" (current)");
+        }
+        let run = Run::Call(Call { name: "config.set".into(), params: json!({ "key": "theme.name", "value": name }) });
+        v.push(Entry::new(Kind::Setting, format!("theme:{name}"), title, "theme.name", run).hay(format!("theme {name} look style")));
+    }
+    for (key, val) in config_keys(app) {
+        let shown = match &val {
+            Json::String(s) => s.clone(),
+            v => v.to_string(),
+        };
+        let run = match val {
+            Json::Bool(b) => Run::Call(Call { name: "config.set".into(), params: json!({ "key": key, "value": !b }) }),
+            _ => Run::Complete(format!("{key} ")),
+        };
+        let hay = key.replace(['.', '_'], " ");
+        v.push(Entry::new(Kind::Setting, format!("set:{key}"), key.clone(), shown, run).hay(hay));
+    }
+    v
+}
+
+fn undo_entry(app: &mut App) -> Option<Entry> {
+    app.core.journal.last()?;
+    let effect = actions::undo(app, true).map(|r| r.effect).unwrap_or_else(|e| e.message);
+    Some(Entry::new(Kind::Undo, "undo", format!("Undo: {effect}"), "undo last change", Run::Undo).hay(format!("undo revert {effect}")))
+}
+
+fn build_base(app: &mut App) -> Vec<Entry> {
+    let mut v = windows(app);
+    v.extend(app_entries(&app.ui.pal));
+    v.extend(action_entries());
+    v.extend(setting_entries(app));
+    v.extend(undo_entry(app));
+    v
+}
+
+/// Entries computed from the query itself: prefixes and commands with arguments.
+fn dynamic(app: &mut App, q: &str) -> Vec<Entry> {
+    let mut out = Vec::new();
+    let qt = q.trim_start();
+    if let Some(expr) = qt.strip_prefix('=') {
+        let e = match calc::eval(expr) {
+            Ok(v) => {
+                let s = calc::format(v);
+                Entry::new(Kind::Calc, "calc", format!("= {s}"), "enter copies", Run::Copy(s))
+            }
+            Err(e) if expr.trim().is_empty() => Entry::new(Kind::Calc, "calc", "Calculator", e, Run::None),
+            Err(e) => {
+                let mut x = Entry::new(Kind::Calc, "calc", format!("= {}", expr.trim()), e, Run::None);
+                x.warn = true;
+                x
+            }
+        };
+        return vec![e];
+    }
+    if let Some(cmd) = qt.strip_prefix('>') {
+        let cmd = cmd.trim().to_string();
+        if cmd.is_empty() {
+            return vec![Entry::new(Kind::Shell, "shell", "Run a shell command", "enter: terminal · shift+enter: background", Run::None)];
+        }
+        let mut e = Entry::new(Kind::Shell, "shell", cmd.clone(), "enter: terminal · shift+enter: background", Run::Terminal(cmd.clone()));
+        e.alt = Some(Run::Shell(cmd));
+        return vec![e];
+    }
+    if let Some(s) = qt.strip_prefix('?') {
+        let s = s.trim().to_string();
+        let run = if s.is_empty() { Run::None } else { Run::Web(s.clone()) };
+        return vec![Entry::new(Kind::Web, "web", if s.is_empty() { "Search the web".into() } else { s.clone() }, "web search", run)];
+    }
+
+    let words: Vec<&str> = qt.split_whitespace().collect();
+    if words.len() < 2 {
+        return out;
+    }
+    let rest = &words[1..];
+    // Shortcuts shared with the CLI.
+    let shortcut = match words[0] {
+        "volume" => Some(luneo_proto::level(Some("output"), rest[0])),
+        "mic" => Some(luneo_proto::level(Some("input"), rest[0])),
+        "brightness" => Some(luneo_proto::level(None, rest[0])),
+        "workspace" | "ws" => Some(rest[0].parse::<i64>().map(|id| ("workspace.focus", json!({ "id": id }))).map_err(|_| "workspace <id>".to_string())),
+        _ => None,
+    };
+    if let Some(r) = shortcut {
+        out.push(checked(app, Kind::Action, &format!("act:{}", words[0]), qt.trim(), r.map(|(n, p)| Call { name: n.into(), params: p })));
+    }
+    // `action.name k=v …`
+    if let Some(def) = actions::find(words[0]) {
+        let call = luneo_proto::kv(&rest.iter().map(|s| s.to_string()).collect::<Vec<_>>()).map(|p| Call { name: def.name.into(), params: p });
+        out.push(checked(app, Kind::Action, &format!("act:{}", def.name), qt.trim(), call));
+    }
+    // `<setting words> <value>`: the best matching config key.
+    let head = words[..words.len() - 1].join(" ");
+    let val = luneo_proto::value(words[words.len() - 1]);
+    let mut best: Option<(u32, String)> = None;
+    let mut keys: Vec<String> = config_keys(app).into_iter().map(|(k, _)| k).collect();
+    keys.push("theme.name".into());
+    if let Some(p) = app.ui.pal.open.as_mut() {
+        let pat = Pattern::parse(&head, CaseMatching::Ignore, Normalization::Smart);
+        let mut buf = Vec::new();
+        for k in keys {
+            let hay = k.replace(['.', '_'], " ");
+            if let Some(s) = pat.score(Utf32Str::new(&hay, &mut buf), &mut p.matcher)
+                && best.as_ref().is_none_or(|b| s > b.0)
+            {
+                best = Some((s, k));
+            }
+        }
+    }
+    if let Some((_, key)) = best {
+        let call = Call { name: "config.set".into(), params: json!({ "key": key, "value": val }) };
+        out.push(checked(app, Kind::Setting, &format!("set:{key}"), &format!("{key} = {}", words[words.len() - 1]), Ok(call)));
+    }
+    out
+}
+
+/// Entry for a parsed call, validated by a dry run (errors show in the detail).
+fn checked(app: &mut App, kind: Kind, key: &str, title: &str, call: Result<Call, String>) -> Entry {
+    let call = match call {
+        Ok(c) => c,
+        Err(e) => {
+            let mut x = Entry::new(kind, key, title, e, Run::None);
+            x.warn = true;
+            return x;
+        }
+    };
+    match actions::run(app, call.clone(), true, false, false) {
+        Ok(r) => Entry::new(kind, key, title, r.effect, Run::Call(call)),
+        Err(e) => {
+            let mut x = Entry::new(kind, key, title, e.message, Run::None);
+            x.warn = true;
+            x
+        }
+    }
+}
+
+/// Ranks the base entries for the query and prepends the dynamic ones.
+fn search(app: &mut App) {
+    let Some(p) = app.ui.pal.open.as_ref() else { return };
+    let q = p.query.clone();
+    let dynamic = dynamic(app, &q);
+    let prefixed = matches!(q.trim_start().chars().next(), Some('=' | '>' | '?'));
+    let fr = app.ui.pal.frecency.as_ref();
+    let Some(p) = app.ui.pal.open.as_mut() else { return };
+    let mut scored: Vec<(f32, usize)> = Vec::new();
+    if prefixed {
+        // Only the prefix entry.
+    } else if q.trim().is_empty() {
+        for (i, e) in p.base.iter().enumerate() {
+            let f = fr.map_or(0.0, |f| f.score(&e.key));
+            if f > 0.0 {
+                scored.push((1000.0 + f, i));
+            } else if e.kind == Kind::Window && e.order > 0 {
+                // Windows by focus history (the focused one, 0, last).
+                scored.push((500.0 - e.order as f32, i));
+            } else if e.kind == Kind::Undo {
+                scored.push((400.0, i));
+            }
+        }
+    } else {
+        let pat = Pattern::parse(q.trim(), CaseMatching::Ignore, Normalization::Smart);
+        let mut buf = Vec::new();
+        for (i, e) in p.base.iter().enumerate() {
+            if let Some(s) = pat.score(Utf32Str::new(&e.hay, &mut buf), &mut p.matcher) {
+                // A match in the title counts more than one spread over the other words.
+                let st = pat.score(Utf32Str::new(&e.title, &mut buf), &mut p.matcher).unwrap_or(0);
+                let f = fr.map_or(0.0, |f| f.score(&e.key));
+                scored.push((s.max(st * 3 / 2) as f32 + e.kind.bias() + 6.0 * f.min(40.0), i));
+            }
+        }
+    }
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut results = dynamic;
+    results.extend(scored.into_iter().take(MAX_RESULTS).map(|(_, i)| p.base[i].clone()));
+    p.results = results;
+    p.sel = 0;
+    p.scroll = 0;
+}
+
+fn sub_actions(e: &Entry, app: &App) -> Vec<Entry> {
+    let sub = |title: &str, run: Run| Entry::new(Kind::Sub, "", title, "", run);
+    let mut v = Vec::new();
+    match (&e.kind, &e.run) {
+        (Kind::App, Run::Call(c)) => {
+            let id = c.params["id"].as_str().unwrap_or_default().to_string();
+            v.push(sub("Launch", e.run.clone()));
+            v.push(sub("Launch on an empty workspace", Run::Call(launch(&id, None, true))));
+            if let Some(a) = app.ui.pal.apps.get(&id) {
+                for (aid, name) in &a.actions {
+                    v.push(sub(name, Run::Call(launch(&id, Some(aid), false))));
+                }
+            }
+        }
+        (Kind::Window, Run::Call(c)) => {
+            let addr = c.params["address"].clone();
+            v.push(sub("Focus", e.run.clone()));
+            if let Some(Run::Call(m)) = &e.alt
+                && m.params["workspace"].as_str().is_some_and(|w| m.params["from"].as_i64().map(|f| f.to_string()).as_deref() != Some(w))
+            {
+                v.push(sub("Move to the current workspace", Run::Call(Call { name: m.name.clone(), params: json!({ "address": addr, "workspace": m.params["workspace"] }) })));
+            }
+            v.push(sub("Close", Run::Call(Call { name: "window.close".into(), params: json!({ "address": addr }) })));
+        }
+        (Kind::Action, Run::Call(c)) => {
+            v.push(sub("Run", e.run.clone()));
+            v.push(sub("Dry run (show the effect)", Run::DryRun(c.clone())));
+        }
+        (Kind::Action, Run::Complete(_)) => v.push(sub("Enter parameters", e.run.clone())),
+        (Kind::Setting, _) => {
+            v.push(sub("Set", e.run.clone()));
+            let key = if e.key.starts_with("theme:") { "theme.name".to_string() } else { e.key.trim_start_matches("set:").to_string() };
+            v.push(sub("Reset to default", Run::Call(Call { name: "config.unset".into(), params: json!({ "key": key }) })));
+        }
+        _ => {}
+    }
+    v
+}
+
+// ---------------------------------------------------------------------------------------------
+// Open / close
+
+pub fn is_open(app: &App) -> bool {
+    app.ui.pal.open.is_some()
+}
+
+pub fn open(app: &mut App, output: Option<String>) {
+    if is_open(app) {
+        return;
+    }
+    let t0 = Instant::now();
+    let output = output.or_else(|| app.output.clone());
+    if app.ui.pal.frecency.is_none() {
+        app.ui.pal.frecency = Some(Frecency::open(frecency::default_path()));
+    }
+    app.ui.pal.apps.refresh();
+    app.ui.pal.open = Some(Box::new(Palette {
+        query: String::new(),
+        base: Vec::new(),
+        results: Vec::new(),
+        sel: 0,
+        scroll: 0,
+        sub: None,
+        confirm: None,
+        note: None,
+        preview_from: None,
+        matcher: Matcher::new(nucleo_matcher::Config::DEFAULT),
+        output: output.clone(),
+        key_us: (0, 0),
+    }));
+    let base = build_base(app);
+    if let Some(p) = app.ui.pal.open.as_mut() {
+        p.base = base;
+    }
+    search(app);
+    // The panel comes along; the palette holds the keyboard instead of the strip.
+    if app.ui.open.is_some() && app.ui.panel_output != output {
+        ui::close_panel_now(app);
+    }
+    if app.ui.open.is_some() {
+        ui::replace_strip(app);
+    } else {
+        ui::open_panel(app, ui::Mode::Keyboard, output.clone());
+    }
+    let spec = spec(app, output);
+    app.place(Role::Palette, spec);
+    if std::env::var_os("LUNEO_DEBUG").is_some() {
+        eprintln!("luneod: palette open in {:?}", t0.elapsed());
+    }
+    ipc::broadcast(app, "palette", json!({ "open": true }));
+}
+
+/// Closes palette and panel.
+pub fn close(app: &mut App) {
+    hide(app);
+    ui::close_panel(app);
+}
+
+/// Removes the palette only (the panel closes on its own path); restores a previewed theme.
+pub fn hide(app: &mut App) {
+    let Some(p) = app.ui.pal.open.take() else { return };
+    app.unmap(&Role::Palette);
+    if let Some(t) = p.preview_from {
+        app.set_theme(t);
+    }
+    ipc::broadcast(app, "palette", json!({ "open": false }));
+}
+
+pub fn toggle(app: &mut App, output: Option<String>) {
+    if is_open(app) { close(app) } else { open(app, output) }
+}
+
+/// Surface: fixed size for the largest box, centred; the box grows downward inside it.
+fn spec(app: &App, output: Option<String>) -> Spec {
+    let t = &app.theme;
+    let (side, top, below) = panel::shadow_room(t);
+    let box_h = INPUT_H + ROWS as f32 * ROW_H + 8.0 + FOOT_H;
+    let out_h = app.output_size(output.as_deref()).map_or(1080.0, |s| s.1);
+    let margin = ((out_h - box_h) / 2.0 - top).max(0.0);
+    Spec {
+        layer: Layer::Overlay,
+        anchor: Anchor::TOP,
+        size: ((W + 2.0 * side).ceil() as u32, (top + box_h + below.max(t.motion.enter_y)).ceil() as u32),
+        margin: [margin as i32, 0, 0, 0],
+        keyboard: KeyboardInteractivity::Exclusive,
+        input: true,
+        namespace: "luneo-palette",
+        output,
+        tiny: false,
+    }
+}
+
+pub fn theme_changed(app: &mut App) {
+    if let Some(out) = app.ui.pal.open.as_ref().map(|p| p.output.clone()) {
+        let spec = spec(app, out);
+        let same = app.surface_spec(&Role::Palette) == Some(&spec);
+        app.place(Role::Palette, spec);
+        if same {
+            draw(app, ui::panel_vis(app));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Running entries
+
+fn bump(app: &mut App, key: &str) {
+    if !key.is_empty()
+        && let Some(f) = app.ui.pal.frecency.as_mut()
+    {
+        f.bump(key);
+    }
+}
+
+fn set_note(app: &mut App, text: impl Into<String>, error: bool) {
+    if let Some(p) = app.ui.pal.open.as_mut() {
+        p.note = Some((text.into(), error));
+    }
+}
+
+fn notice(app: &mut App, title: String, body: String) {
+    let id = format!("shell-{}", crate::items::unix_now());
+    let mut it = crate::items::needs(&id, "shell", title, body, Urgency::Normal);
+    it.kind = ItemKind::Notice;
+    it.dismissable = true;
+    let item: Item = it;
+    let (id, _) = app.core.items.add(item);
+    app.items_changed(Some(&id));
+}
+
+fn shell(app: &mut App, cmd: &str, terminal: bool) -> Result<(), String> {
+    if terminal {
+        let inner = format!("{cmd}; exec \"${{SHELL:-sh}}\"");
+        let argv = spawn::session_argv(&["xdg-terminal-exec".into(), "sh".into(), "-c".into(), inner]);
+        spawn::spawn(app, &argv, None)?;
+        return Ok(());
+    }
+    let argv = spawn::session_argv(&["sh".into(), "-c".into(), cmd.into()]);
+    let shown = cmd.to_string();
+    spawn::spawn(
+        app,
+        &argv,
+        Some(Box::new(move |app: &mut App, code| {
+            if code != Some(0) {
+                let what = code.map_or("was killed".to_string(), |c| format!("failed (exit {c})"));
+                notice(app, format!("Command {what}"), shown);
+            }
+        })),
+    )?;
+    Ok(())
+}
+
+fn url_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// Runs an entry. Returns whether the palette should close.
+fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
+    let run = if alt && e.kind == Kind::Shell { e.alt.clone().unwrap_or(e.run.clone()) } else { e.run.clone() };
+    let result: Result<bool, String> = match run {
+        Run::None => Ok(false),
+        Run::Complete(s) => {
+            if let Some(p) = app.ui.pal.open.as_mut() {
+                p.query = s;
+                p.sub = None;
+            }
+            search(app);
+            return false;
+        }
+        Run::DryRun(c) => {
+            match actions::run(app, c, true, false, false) {
+                Ok(r) => set_note(app, format!("would: {}", r.effect), false),
+                Err(e) => set_note(app, e.message, true),
+            }
+            return false;
+        }
+        Run::Undo => actions::undo(app, false).map(|_| true).map_err(|e| e.message),
+        Run::Copy(s) => spawn::spawn(app, &["wl-copy".into(), s], None).map(|_| true),
+        Run::Shell(cmd) => shell(app, &cmd, false).map(|_| true),
+        Run::Terminal(cmd) => shell(app, &cmd, true).map(|_| true),
+        Run::Web(q) => {
+            let url = app.core.config.palette.web_search.replace("{q}", &url_encode(&q));
+            spawn::spawn(app, &spawn::session_argv(&["xdg-open".into(), url]), None).map(|_| true)
+        }
+        Run::Call(c) => {
+            let class = actions::find(&c.name).map(|d| d.class);
+            let ckey = format!("{}:{}", e.key, c.params);
+            let confirmed = app.ui.pal.open.as_ref().and_then(|p| p.confirm.as_ref()).is_some_and(|(k, _)| *k == ckey);
+            if class == Some(Class::Irreversible) && !confirmed {
+                let effect = actions::run(app, c.clone(), true, false, false).map(|r| r.effect).unwrap_or_else(|e| e.message);
+                if let Some(p) = app.ui.pal.open.as_mut() {
+                    p.confirm = Some((ckey, effect.clone()));
+                    p.note = Some((format!("Can't be undone: {effect}. Enter again to confirm."), true));
+                }
+                return false;
+            }
+            // A previewed theme becomes the real one.
+            if c.name == "config.set" && c.params["key"] == "theme.name"
+                && let Some(p) = app.ui.pal.open.as_mut()
+            {
+                p.preview_from = None;
+            }
+            actions::run(app, c, false, true, true).map(|_| true).map_err(|e| e.message)
+        }
+    };
+    match result {
+        Ok(done) => {
+            if done {
+                bump(app, &e.key);
+            }
+            done
+        }
+        Err(msg) => {
+            set_note(app, msg, true);
+            false
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Input
+
+fn selected(p: &Palette) -> Option<&Entry> {
+    match &p.sub {
+        Some(s) => s.items.get(s.sel),
+        None => p.results.get(p.sel),
+    }
+}
+
+/// Theme preview follows the selection.
+fn sync_preview(app: &mut App) {
+    let Some(p) = app.ui.pal.open.as_ref() else { return };
+    let want: Option<ThemeName> = selected(p).and_then(|e| match &e.run {
+        Run::Call(c) if c.name == "config.set" && c.params["key"] == "theme.name" && e.kind == Kind::Setting => {
+            c.params["value"].as_str().and_then(ThemeName::parse)
+        }
+        _ => None,
+    });
+    let from = p.preview_from;
+    match (want, from) {
+        (Some(name), _) => {
+            let mut cfg = app.core.config.clone();
+            cfg.theme.name = name.as_str().into();
+            let Ok(t) = cfg.theme() else { return };
+            if app.theme.name == t.name && from.is_some() {
+                return;
+            }
+            if app.theme.name == t.name && from.is_none() {
+                return; // the current theme: nothing to preview
+            }
+            let orig = from.unwrap_or(app.theme);
+            if let Some(p) = app.ui.pal.open.as_mut() {
+                p.preview_from = Some(orig);
+            }
+            app.set_theme(t);
+        }
+        (None, Some(t)) => {
+            if let Some(p) = app.ui.pal.open.as_mut() {
+                p.preview_from = None;
+            }
+            app.set_theme(t);
+        }
+        (None, None) => {}
+    }
+}
+
+fn move_sel(app: &mut App, d: i64) {
+    let Some(p) = app.ui.pal.open.as_mut() else { return };
+    let (sel, scroll, n) = match &mut p.sub {
+        Some(s) => (&mut s.sel, &mut s.scroll, s.items.len()),
+        None => (&mut p.sel, &mut p.scroll, p.results.len()),
+    };
+    if n == 0 {
+        return;
+    }
+    *sel = ((*sel as i64 + d).rem_euclid(n as i64)) as usize;
+    if *sel < *scroll {
+        *scroll = *sel;
+    } else if *sel >= *scroll + ROWS {
+        *scroll = *sel + 1 - ROWS;
+    }
+    p.confirm = None;
+    p.note = None;
+}
+
+fn edit(app: &mut App, f: impl FnOnce(&mut String)) {
+    let Some(p) = app.ui.pal.open.as_mut() else { return };
+    let before = p.query.clone();
+    f(&mut p.query);
+    if p.query != before {
+        p.sub = None;
+        p.confirm = None;
+        p.note = None;
+        search(app);
+    }
+}
+
+fn delete_word(s: &mut String) {
+    let t = s.trim_end().len();
+    s.truncate(t);
+    let cut = s.rfind(|c: char| c.is_whitespace() || c == '.' || c == '/').map_or(0, |i| i + 1);
+    s.truncate(cut);
+}
+
+pub fn key(app: &mut App, k: KeyIn) {
+    let t0 = Instant::now();
+    let k_sym = k.sym;
+    let Some(p) = app.ui.pal.open.as_mut() else { return };
+    let in_sub = p.sub.is_some();
+    match k.sym {
+        Keysym::Escape => {
+            if p.confirm.is_some() || p.note.is_some() {
+                p.confirm = None;
+                p.note = None;
+            } else if in_sub {
+                p.sub = None;
+            } else {
+                close(app);
+                return;
+            }
+        }
+        Keysym::Down => move_sel(app, 1),
+        Keysym::Up => move_sel(app, -1),
+        Keysym::Page_Down => move_sel(app, ROWS as i64),
+        Keysym::Page_Up => move_sel(app, -(ROWS as i64)),
+        Keysym::n | Keysym::j if k.ctrl => move_sel(app, 1),
+        Keysym::p | Keysym::k if k.ctrl => move_sel(app, -1),
+        Keysym::Tab | Keysym::ISO_Left_Tab => {
+            if in_sub {
+                p.sub = None;
+            } else if let Some(e) = p.results.get(p.sel).cloned() {
+                let items = sub_actions(&e, app);
+                if let Some(p) = app.ui.pal.open.as_mut()
+                    && !items.is_empty()
+                {
+                    p.sub = Some(Sub { title: e.title.clone(), items, sel: 0, scroll: 0 });
+                    p.confirm = None;
+                    p.note = None;
+                }
+            }
+        }
+        Keysym::Return | Keysym::KP_Enter => {
+            let Some(e) = selected(p).cloned() else { return };
+            // Sub-actions count for their parent entry's frecency.
+            let e = if in_sub {
+                let parent = p.results.get(p.sel).map(|x| x.key.clone()).unwrap_or_default();
+                Entry { key: parent, ..e }
+            } else {
+                e
+            };
+            if run(app, &e, k.shift) {
+                close(app);
+                return;
+            }
+        }
+        Keysym::BackSpace if k.ctrl || k.alt => edit(app, delete_word),
+        Keysym::BackSpace => edit(app, |q| {
+            q.pop();
+        }),
+        Keysym::u if k.ctrl => edit(app, String::clear),
+        Keysym::w if k.ctrl => edit(app, delete_word),
+        _ => {
+            if let Some(text) = k.text.filter(|s| !k.ctrl && !k.alt && !s.chars().any(char::is_control)) {
+                edit(app, |q| q.push_str(&text));
+            } else {
+                return;
+            }
+        }
+    }
+    let t1 = Instant::now();
+    sync_preview(app);
+    let t2 = Instant::now();
+    let drew = draw(app, ui::panel_vis(app));
+    if std::env::var_os("LUNEO_DEBUG").is_some() {
+        eprintln!("luneod: key {:?}: input+search {:?}, preview {:?}, draw {:?}", k_sym, t1 - t0, t2 - t1, t2.elapsed());
+    }
+    if drew
+        && let Some(p) = app.ui.pal.open.as_mut()
+    {
+        let us = t0.elapsed().as_micros() as u64;
+        p.key_us = (us, p.key_us.1.max(us));
+    }
+}
+
+pub fn click(app: &mut App, x: f32, y: f32) {
+    match app.hits(&Role::Palette).and_then(|h| h.at(x, y)).cloned() {
+        Some(Hit::Row(i)) => {
+            let Some(p) = app.ui.pal.open.as_mut() else { return };
+            match &mut p.sub {
+                Some(s) => s.sel = i,
+                None => p.sel = i,
+            }
+            key(app, KeyIn { sym: Keysym::Return, text: None, ctrl: false, shift: false, alt: false });
+        }
+        Some(_) => {}
+        // Transparent part of the surface: outside the box.
+        None => close(app),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Drawing
+
+pub fn draw(app: &mut App, vis: f32) -> bool {
+    if !is_open(app) {
+        return false;
+    }
+    let t = app.theme;
+    app.present(&Role::Palette, |app, c, _, _| match app.ui.pal.open.as_deref() {
+        Some(p) => paint(c, &t, p, vis),
+        None => Hits::default(),
+    })
+}
+
+fn ui_font(t: &Theme, size: f32, strong: bool) -> Font {
+    Font { family: t.font_ui, size, weight: if strong { t.weight_strong } else { 400 } }
+}
+
+/// `s` cut with an ellipsis to fit `max_w`.
+fn fit(c: &mut Canvas, s: &str, f: Font, max_w: f32) -> String {
+    if max_w <= 0.0 {
+        return String::new();
+    }
+    if c.measure(s, f) <= max_w {
+        return s.to_string();
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let (mut lo, mut hi) = (0usize, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let cand: String = chars[..mid].iter().collect::<String>() + "…";
+        if c.measure(&cand, f) <= max_w { lo = mid } else { hi = mid - 1 }
+    }
+    chars[..lo].iter().collect::<String>().trim_end().to_string() + "…"
+}
+
+fn label(t: &Theme, s: &str) -> String {
+    if t.label_upper { s.to_uppercase() } else { s.to_string() }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn row(c: &mut Canvas, t: &Theme, e: &Entry, x: f32, y: f32, w: f32, selected: bool) {
+    let pad = t.pad + 6.0;
+    let cy = y + ROW_H / 2.0;
+    if selected {
+        if t.selection_edge {
+            c.rect(x, y, 2.0, ROW_H, t.accent);
+            c.rect(x + 2.0, y, w - 2.0 - t.border, ROW_H, t.surface_2);
+        } else {
+            c.rrect(x + 6.0, y + 2.0, w - 12.0, ROW_H - 4.0, (t.radius * 0.7).min(10.0), t.surface_hi);
+        }
+    }
+    let mut right = x + w - pad;
+    let tag = e.kind.tag();
+    if !tag.is_empty() {
+        let lf = ui_font(t, t.fs_label, false);
+        let s = label(t, tag);
+        let tw = c.measure(&s, lf);
+        c.text(right - tw, cy, &s, lf, t.faint);
+        right -= 64.0f32.max(tw + 12.0);
+    }
+    let tf = ui_font(t, t.fs_body, selected);
+    let df = Font { family: t.font_num, size: t.fs_small, weight: 400 };
+    let avail = right - (x + pad);
+    let title = fit(c, &e.title, tf, avail * if e.detail.is_empty() { 1.0 } else { 0.62 });
+    let tw = c.text(x + pad, cy, &title, tf, t.text);
+    if !e.detail.is_empty() {
+        let dx = x + pad + tw + 14.0;
+        let d = fit(c, &e.detail, df, right - dx);
+        if !d.is_empty() {
+            let dw = c.measure(&d, df);
+            c.text((right - dw).max(dx), cy, &d, df, if e.warn { t.warn } else { t.muted });
+        }
+    }
+}
+
+pub fn paint(c: &mut Canvas, t: &Theme, p: &Palette, vis: f32) -> Hits {
+    let mut hits = Hits::default();
+    let (side, top, _) = panel::shadow_room(t);
+    let (x, y, w) = (side, top, W);
+    c.set_alpha(vis);
+    c.set_offset(0.0, -(1.0 - vis) * t.motion.enter_y);
+    let start = c.mark();
+
+    // Input line.
+    let qf = ui_font(t, t.fs_large, false);
+    let pad = t.pad + 6.0;
+    let cy = y + INPUT_H / 2.0;
+    let mut tx = x + pad;
+    if t.accent_figures || t.label_upper {
+        // Ember: a prompt glyph.
+        tx += c.text(tx, cy, ">", qf, t.accent) + 10.0;
+    }
+    match &p.sub {
+        Some(s) => {
+            let crumb = fit(c, &s.title, qf, w - 2.0 * pad - 40.0);
+            let cw = c.text(tx, cy, &crumb, qf, t.muted);
+            c.text(tx + cw + 8.0, cy, "›", qf, t.accent);
+        }
+        None if p.query.is_empty() => {
+            c.rect(tx, cy - t.fs_large * 0.65, 2.0, t.fs_large * 1.3, t.accent);
+            c.text(tx + 6.0, cy, "Search apps, windows, actions, settings", qf, t.faint);
+        }
+        None => {
+            let shown = fit_tail(c, &p.query, qf, w - (tx - x) - pad - 8.0);
+            let qw = c.text(tx, cy, &shown, qf, t.text);
+            c.rect(tx + qw + 2.0, cy - t.fs_large * 0.65, 2.0, t.fs_large * 1.3, t.accent);
+        }
+    }
+    let mut cy = y + INPUT_H;
+    c.rect(x, cy, w, t.border, t.line);
+    cy += 4.0;
+
+    // List.
+    let (items, sel, scroll) = match &p.sub {
+        Some(s) => (&s.items, s.sel, s.scroll),
+        None => (&p.results, p.sel, p.scroll),
+    };
+    if items.is_empty() {
+        c.text(x + pad, cy + ROW_H / 2.0, "No matches", ui_font(t, t.fs_body, false), t.muted);
+        cy += ROW_H;
+    }
+    for (i, e) in items.iter().enumerate().skip(scroll).take(ROWS) {
+        row(c, t, e, x, cy, w, i == sel);
+        hits.push(x, cy, w, ROW_H, Hit::Row(i));
+        cy += ROW_H;
+    }
+    cy += 4.0;
+
+    // Footer: note, confirmation, or hints.
+    c.rect(x, cy, w, t.border, t.line);
+    let ff = ui_font(t, t.fs_small, false);
+    let fy = cy + FOOT_H / 2.0;
+    let (text, col) = match &p.note {
+        Some((s, err)) => (s.clone(), if *err { t.warn } else { t.accent }),
+        None => {
+            let n = items.len();
+            let count = if n > ROWS { format!("{}–{} of {n}", scroll + 1, (scroll + ROWS).min(n)) } else { String::new() };
+            let hint = if p.sub.is_some() { "enter run · esc back" } else { "enter run · tab actions · esc close" };
+            let cw = c.measure(&count, ff);
+            c.text(x + w - pad - cw, fy, &count, ff, t.faint);
+            (format!("{hint}   = calc · > shell · ? web"), t.muted)
+        }
+    };
+    let s = fit(c, &text, ff, w - 2.0 * pad - 70.0);
+    c.text(x + pad, fy, &s, ff, col);
+    cy += FOOT_H;
+
+    let h = cy - y;
+    c.under(start, |c| {
+        if let Some(s) = t.shadow {
+            c.shadow(x, y + s.dy, w, h, t.radius, s.blur * 0.5, s.color);
+        }
+        c.rrect(x, y, w, h, t.radius, t.surface);
+        c.border(x, y, w, h, t.radius, t.border, t.line_strong);
+    });
+    // The box itself is a hit region (clicks inside but not on a row do nothing).
+    hits.push_under(x, y, w, h, Hit::Open);
+    c.set_alpha(1.0);
+    c.set_offset(0.0, 0.0);
+    hits
+}
+
+/// End of `s` (with a leading ellipsis) that fits `max_w`: the input shows what is typed last.
+fn fit_tail(c: &mut Canvas, s: &str, f: Font, max_w: f32) -> String {
+    if c.measure(s, f) <= max_w {
+        return s.to_string();
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let (mut lo, mut hi) = (0usize, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let cand: String = "…".to_string() + &chars[chars.len() - mid..].iter().collect::<String>();
+        if c.measure(&cand, f) <= max_w { lo = mid } else { hi = mid - 1 }
+    }
+    "…".to_string() + &chars[chars.len() - lo..].iter().collect::<String>()
+}
+
+/// State for `introspect`.
+pub fn state(app: &App) -> Json {
+    match app.ui.pal.open.as_deref() {
+        None => json!({ "open": false, "apps": app.ui.pal.apps.apps.len() }),
+        Some(p) => json!({
+            "open": true,
+            "query": p.query,
+            "results": p.results.iter().take(12).map(|e| json!({ "kind": e.kind.tag(), "title": e.title, "detail": e.detail })).collect::<Vec<_>>(),
+            "count": p.results.len(),
+            "selected": p.sel,
+            "sub": p.sub.as_ref().map(|s| s.items.iter().map(|e| e.title.clone()).collect::<Vec<_>>()),
+            "note": p.note.as_ref().map(|n| &n.0),
+            "preview": p.preview_from.is_some(),
+            "apps": app.ui.pal.apps.apps.len(),
+            "key_us": { "last": p.key_us.0, "max": p.key_us.1 },
+        }),
+    }
+}
+
+/// Feeds keys to the open palette (IPC `palette.type`, tests): text, or `<down>` style names.
+pub fn type_keys(app: &mut App, keys: &str) -> Result<(), String> {
+    if !is_open(app) {
+        return Err("palette is not open".into());
+    }
+    let mut rest = keys;
+    while !rest.is_empty() {
+        if let Some(r) = rest.strip_prefix('<')
+            && let Some(end) = r.find('>')
+        {
+            let name = &r[..end];
+            rest = &r[end + 1..];
+            let (mods, base) = name.rsplit_once('-').map_or(("", name), |(m, b)| (m, b));
+            let sym = match base {
+                "down" => Keysym::Down,
+                "up" => Keysym::Up,
+                "tab" => Keysym::Tab,
+                "enter" => Keysym::Return,
+                "esc" => Keysym::Escape,
+                "bs" => Keysym::BackSpace,
+                "pgdn" => Keysym::Page_Down,
+                "pgup" => Keysym::Page_Up,
+                "u" => Keysym::u,
+                "w" => Keysym::w,
+                _ => return Err(format!("unknown key <{name}>")),
+            };
+            key(app, KeyIn { sym, text: None, ctrl: mods.contains('C'), shift: mods.contains('S'), alt: mods.contains('A') });
+            if !is_open(app) {
+                return Ok(());
+            }
+            continue;
+        }
+        let ch = rest.chars().next().unwrap_or(' ');
+        rest = &rest[ch.len_utf8()..];
+        key(app, KeyIn { sym: Keysym::new(ch as u32), text: Some(ch.to_string()), ctrl: false, shift: false, alt: false });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn words_are_deleted() {
+        let mut s = String::from("osd.timeout_ms 20");
+        delete_word(&mut s);
+        assert_eq!(s, "osd.timeout_ms ");
+        delete_word(&mut s);
+        assert_eq!(s, "osd.");
+    }
+
+    #[test]
+    fn urls_are_encoded() {
+        assert_eq!(url_encode("rust & wayland?"), "rust+%26+wayland%3F");
+    }
+
+    #[test]
+    fn required_params_detected() {
+        assert!(requires_params(&json!({ "required": ["id"] })));
+        assert!(!requires_params(&json!({ "properties": {} })));
+    }
+}

@@ -2,17 +2,22 @@
 
 pub mod actions;
 pub mod app;
+pub mod apps;
 pub mod audio;
 pub mod backlight;
+pub mod calc;
 pub mod config;
 pub mod daemon;
+pub mod frecency;
 pub mod hypr;
 pub mod ipc;
 pub mod items;
 pub mod journal;
 pub mod osd;
+pub mod palette;
 pub mod panel;
 pub mod psi;
+pub mod spawn;
 pub mod status;
 pub mod sysbus;
 pub mod theme;

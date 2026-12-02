@@ -11,7 +11,7 @@ use serde_json::{Value as Json, json};
 use crate::app::App;
 use crate::audio::Target;
 use crate::osd::{OsdKind, OsdState};
-use crate::{config, daemon, ipc, items, status, ui};
+use crate::{config, daemon, hypr, ipc, items, palette, spawn, status, ui};
 
 pub struct Outcome {
     /// Human-readable effect, e.g. "volume 40 → 45".
@@ -168,6 +168,55 @@ pub const ACTIONS: &[Def] = &[
         schema: schema::<Empty>,
         run: item_clear,
     },
+    Def {
+        name: "window.focus",
+        class: Class::Reversible,
+        summary: "Focus a window (switches to its workspace)",
+        schema: schema::<WindowAddrParams>,
+        run: window_focus,
+    },
+    Def {
+        name: "window.move",
+        class: Class::Reversible,
+        summary: "Move a window to a workspace without following it",
+        schema: schema::<WindowMoveParams>,
+        run: window_move,
+    },
+    Def {
+        name: "app.launch",
+        class: Class::Reversible,
+        summary: "Launch an application by desktop id (nothing to undo)",
+        schema: schema::<LaunchParams>,
+        run: app_launch,
+    },
+    Def {
+        name: "palette.toggle",
+        class: Class::ReadOnly,
+        summary: "Open or close the command palette (with the info panel)",
+        schema: schema::<PaletteParams>,
+        run: palette_toggle,
+    },
+    Def {
+        name: "palette.show",
+        class: Class::ReadOnly,
+        summary: "Open the command palette",
+        schema: schema::<PaletteParams>,
+        run: palette_show,
+    },
+    Def {
+        name: "palette.hide",
+        class: Class::ReadOnly,
+        summary: "Close the command palette",
+        schema: schema::<Empty>,
+        run: palette_hide,
+    },
+    Def {
+        name: "palette.type",
+        class: Class::ReadOnly,
+        summary: "Feed keys to the open palette: text plus <down> <up> <tab> <enter> <esc> <bs> <C-u> <S-enter> (tests)",
+        schema: schema::<TypeParams>,
+        run: palette_type,
+    },
 ];
 
 pub fn find(name: &str) -> Option<&'static Def> {
@@ -274,6 +323,46 @@ struct ConfigSetParams {
 #[serde(deny_unknown_fields)]
 struct ConfigKeyParams {
     key: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WindowAddrParams {
+    /// Hyprland window address (0x…).
+    address: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WindowMoveParams {
+    /// Hyprland window address (0x…).
+    address: String,
+    /// Workspace id or name (default: the active workspace).
+    workspace: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct LaunchParams {
+    /// Desktop file id, e.g. `firefox.desktop`.
+    id: String,
+    /// Desktop action id (e.g. `new-private-window`).
+    action: Option<String>,
+    /// Switch to this workspace first (`empty`: the first empty one).
+    workspace: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PaletteParams {
+    /// Output name; default: the focused monitor.
+    output: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct TypeParams {
+    keys: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -502,6 +591,118 @@ fn window_close(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         h.dispatch(&format!("hl.dsp.window.close({{ window = \"address:0x{hex}\" }})")).map_err(failed)?;
     }
     Ok(Outcome { effect: format!("close window {label}"), inverse: None, key: None, state: Json::Null })
+}
+
+fn hex_addr(address: &str) -> Result<String, Error> {
+    let hex = address.strip_prefix("0x").unwrap_or(address);
+    if hex.is_empty() || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(Error::new(code::INVALID_PARAMS, format!("invalid window address {address:?}")));
+    }
+    Ok(format!("0x{hex}"))
+}
+
+fn window_focus(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: WindowAddrParams = params(p)?;
+    let addr = hex_addr(&p.address)?;
+    let h = app.core.hypr.as_ref().ok_or_else(|| Error::new(code::UNAVAILABLE, "no Hyprland connection"))?;
+    let prev = h.model.active_window.as_ref().map(|w| w.address.clone()).filter(|a| *a != addr);
+    let label = h.clients().ok().and_then(|cs| cs.into_iter().find(|c| c.address == addr)).map_or(addr.clone(), |c| format!("{} \"{}\"", c.class, c.title));
+    if !dry {
+        h.dispatch(&format!("hl.dsp.focus({{ window = \"address:{addr}\" }})")).map_err(failed)?;
+    }
+    Ok(Outcome {
+        effect: format!("focus {label}"),
+        inverse: prev.map(|a| call("window.focus", json!({ "address": a }))),
+        key: Some("window.focus".into()),
+        state: Json::Null,
+    })
+}
+
+fn window_move(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: WindowMoveParams = params(p)?;
+    let addr = hex_addr(&p.address)?;
+    let h = app.core.hypr.as_ref().ok_or_else(|| Error::new(code::UNAVAILABLE, "no Hyprland connection"))?;
+    let c = h.clients().map_err(failed)?.into_iter().find(|c| c.address == addr).ok_or_else(|| failed(format!("no window {addr}")))?;
+    let target = match p.workspace {
+        Some(w) => w,
+        None => h.active_workspace().ok_or_else(|| failed("no active workspace"))?.to_string(),
+    };
+    let from = if c.workspace.id > 0 { c.workspace.id.to_string() } else { c.workspace.name.clone() };
+    let changed = from != target;
+    if !dry && changed {
+        h.dispatch(&format!("hl.dsp.window.move({{ workspace = {}, follow = false, window = \"address:{addr}\" }})", hypr::lua_str(&target)))
+            .map_err(failed)?;
+    }
+    Ok(Outcome {
+        effect: format!("move {} \"{}\": workspace {from} → {target}", c.class, c.title),
+        inverse: changed.then(|| call("window.move", json!({ "address": addr, "workspace": from }))),
+        key: Some(format!("window.move:{addr}")),
+        state: Json::Null,
+    })
+}
+
+fn app_launch(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: LaunchParams = params(p)?;
+    app.ui.pal_apps_refresh();
+    let entry = app.ui.pal_app(&p.id).ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("unknown app {:?}", p.id)))?;
+    let name = entry.name.clone();
+    let exec = entry.exec.clone();
+    if let Some(a) = &p.action
+        && !entry.actions.iter().any(|(id, _)| id == a)
+    {
+        return Err(Error::new(code::INVALID_PARAMS, format!("{} has no action {a:?}", p.id)));
+    }
+    if !dry {
+        if let Some(ws) = &p.workspace
+            && let Some(h) = &app.core.hypr
+        {
+            h.dispatch(&format!("hl.dsp.focus({{ workspace = {} }})", hypr::lua_str(ws))).map_err(failed)?;
+        }
+        if spawn::uwsm() {
+            let id = match &p.action {
+                Some(a) => format!("{}:{a}", p.id),
+                None => p.id.clone(),
+            };
+            spawn::spawn(app, &spawn::session_argv(&[id]), None).map_err(failed)?;
+        } else {
+            ui::exec(app, &crate::apps::exec_line(&exec)).map_err(failed)?;
+        }
+    }
+    let what = p.action.as_ref().map_or(name.clone(), |a| format!("{name} ({a})"));
+    Ok(Outcome { effect: format!("launch {what}"), inverse: None, key: None, state: Json::Null })
+}
+
+fn palette_toggle(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: PaletteParams = params(p)?;
+    let open = !palette::is_open(app);
+    if !dry {
+        palette::toggle(app, p.output);
+    }
+    Ok(Outcome { effect: if open { "palette opened" } else { "palette closed" }.into(), inverse: None, key: None, state: json!({ "open": open }) })
+}
+
+fn palette_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: PaletteParams = params(p)?;
+    if !dry {
+        palette::open(app, p.output);
+    }
+    Ok(Outcome { effect: "palette opened".into(), inverse: None, key: None, state: Json::Null })
+}
+
+fn palette_hide(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let _: Empty = params(p)?;
+    if !dry {
+        palette::close(app);
+    }
+    Ok(Outcome { effect: "palette closed".into(), inverse: None, key: None, state: Json::Null })
+}
+
+fn palette_type(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: TypeParams = params(p)?;
+    if !dry {
+        palette::type_keys(app, &p.keys).map_err(failed)?;
+    }
+    Ok(Outcome { effect: format!("typed {:?}", p.keys), inverse: None, key: None, state: palette::state(app) })
 }
 
 fn osd_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {

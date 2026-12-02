@@ -13,12 +13,12 @@ use serde_json::json;
 use smithay_client_toolkit::seat::keyboard::Keysym;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
-use crate::app::{App, Input, Role, Spec};
+use crate::app::{App, Input, KeyIn, Role, Spec};
 use crate::items::{Kind, Target, Urgency};
 use crate::osd::{self, Phase};
 use crate::panel::{self, Hit, Hits, StripView, WsView};
 use crate::status::{self, Load};
-use crate::{actions, hypr, ipc};
+use crate::{actions, hypr, ipc, palette};
 
 /// Pointer mode: grace time after leaving panel and corner before it closes.
 const LEAVE_GRACE: Duration = Duration::from_millis(400);
@@ -63,6 +63,7 @@ pub struct Ui {
     marker_drawn: Option<(bool, bool, usize)>,
     /// Hot corners stay quiet until then (the pointer may still sit in a corner after closing).
     corner_quiet_until: Option<Instant>,
+    pub pal: palette::State,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -111,7 +112,11 @@ fn strip_spec(app: &App, mode: Mode, output: Option<String>) -> Spec {
         anchor: Anchor::TOP | Anchor::LEFT | Anchor::RIGHT,
         size: (0, panel::strip_surface_h(&app.theme)),
         margin: [0; 4],
-        keyboard: if mode == Mode::Keyboard { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None },
+        keyboard: if mode == Mode::Keyboard && !palette::is_open(app) {
+            KeyboardInteractivity::Exclusive
+        } else {
+            KeyboardInteractivity::None
+        },
         input: true,
         namespace: "luneo-panel",
         output,
@@ -174,8 +179,33 @@ pub fn redraw(app: &mut App, role: &Role) {
         Role::Catcher | Role::Corner(..) => {
             app.present(role, |_, _, _, _| Hits::default());
         }
+        Role::Palette => {
+            let vis = panel_vis(app);
+            palette::draw(app, vis);
+        }
         Role::Osd => {}
     }
+}
+
+/// Visibility of the panel's enter/leave motion now (palette draws along with it).
+pub fn panel_vis(app: &App) -> f32 {
+    match app.ui.phase {
+        Phase::Hidden | Phase::Pending => 0.0,
+        p => osd::progress(&app.theme, p, Instant::now()),
+    }
+}
+
+/// Re-places the strip after the palette took or gave back the keyboard.
+pub fn replace_strip(app: &mut App) {
+    if let Some(mode) = app.ui.open {
+        let out = app.ui.panel_output.clone();
+        let s = strip_spec(app, mode, out);
+        app.place(Role::Strip, s);
+    }
+}
+
+pub fn close_panel_now(app: &mut App) {
+    close_now(app);
 }
 
 fn draw_strip(app: &mut App, vis: f32) -> bool {
@@ -207,6 +237,7 @@ fn panel_frame(app: &mut App) {
     let vis = osd::progress(&t, phase, now);
     let a = draw_strip(app, vis);
     let b = draw_column(app, vis);
+    palette::draw(app, vis);
     if !a && !b {
         return;
     }
@@ -342,6 +373,7 @@ pub fn close_panel(app: &mut App) {
     if app.ui.open.is_none() {
         return;
     }
+    palette::hide(app);
     app.ui.open = None;
     stop_ticks(app);
     app.unmap(&Role::Catcher);
@@ -361,6 +393,7 @@ pub fn close_panel(app: &mut App) {
 
 /// Closes without animation (before reopening elsewhere).
 fn close_now(app: &mut App) {
+    palette::hide(app);
     app.ui.open = None;
     stop_ticks(app);
     if let Some(t) = app.ui.anim.take() {
@@ -676,12 +709,13 @@ pub fn theme_changed(app: &mut App) {
     if app.is_mapped(&Role::Marker) {
         draw_marker(app);
     }
+    palette::theme_changed(app);
 }
 
 /// The compositor closed one of our surfaces.
 pub fn closed(app: &mut App, role: &Role) {
     match role {
-        Role::Strip | Role::Column if app.ui.open.is_some() => close_now(app),
+        Role::Strip | Role::Column | Role::Palette if app.ui.open.is_some() => close_now(app),
         Role::Toast => {
             app.ui.toasts.clear();
             app.ui.toast_phase = Phase::Hidden;
@@ -777,6 +811,7 @@ fn hit(app: &mut App, h: Hit) {
             }
         }
         Hit::Open => open_panel(app, Mode::Keyboard, None),
+        Hit::Row(_) => {}
     }
 }
 
@@ -846,6 +881,8 @@ pub fn input(app: &mut App, ev: Input) {
             schedule_toast_expiry(app);
         }
         Input::Click(Role::Catcher, ..) => close_panel(app),
+        Input::Click(Role::Palette, x, y) => palette::click(app, x, y),
+        Input::Key(k) if palette::is_open(app) => palette::key(app, k),
         Input::Click(Role::Toast, x, y) => {
             let h = app.hits(&Role::Toast).and_then(|h| h.at(x, y)).cloned();
             match h {
@@ -876,7 +913,8 @@ pub fn input(app: &mut App, ev: Input) {
     }
 }
 
-fn key(app: &mut App, k: Keysym) {
+fn key(app: &mut App, k: KeyIn) {
+    let k = k.sym;
     let n = app.core.items.len();
     let sel_id = app.ui.sel.and_then(|i| app.core.items.sorted().get(i).map(|it| it.id.clone()));
     match k {
@@ -960,6 +998,7 @@ pub fn snapshot(app: &mut App, dir: &std::path::Path, scale: f32) -> Result<Vec<
 /// State for `introspect`.
 pub fn state(app: &App) -> serde_json::Value {
     json!({
+        "palette": palette::state(app),
         "panel": { "open": app.ui.open, "output": app.ui.panel_output, "selected": app.ui.sel },
         "toasts": app.ui.toasts.iter().map(|t| &t.id).collect::<Vec<_>>(),
         "marker": app.is_mapped(&Role::Marker).then(|| app.surface_output(&Role::Marker)),
