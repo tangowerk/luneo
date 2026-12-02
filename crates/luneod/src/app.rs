@@ -360,6 +360,61 @@ impl App {
         self.idx(role).map(|i| self.surfs[i].logical)
     }
 
+    /// Output-local origin of a surface (logical). Exact because every surface ignores other
+    /// layers' exclusive zones (`set_exclusive_zone(-1)`).
+    fn surface_origin(&self, s: &Surf) -> Option<(f64, f64)> {
+        let (ow, oh) = self.output_size(s.spec.output.as_deref())?;
+        let (ow, oh) = (ow as f64, oh as f64);
+        let (w, h) = (s.logical.0 as f64, s.logical.1 as f64);
+        let [t, r, b, l] = s.spec.margin.map(f64::from);
+        let a = s.spec.anchor;
+        let x = if a.contains(Anchor::LEFT) {
+            l
+        } else if a.contains(Anchor::RIGHT) {
+            ow - w - r
+        } else {
+            (ow - w) / 2.0
+        };
+        let y = if a.contains(Anchor::TOP) {
+            t
+        } else if a.contains(Anchor::BOTTOM) {
+            oh - h - b
+        } else {
+            (oh - h) / 2.0
+        };
+        Some((x, y))
+    }
+
+    /// Re-targets a pointer position that lies outside its surface. Hyprland keeps pointer
+    /// focus on a layer surface with exclusive keyboard focus (panel in keyboard mode, palette),
+    /// so clicks on the column, on other luneo surfaces or beside the panel all arrive there
+    /// with coordinates outside it. Returns the luneo surface under the point (the catcher,
+    /// which covers the output, last), or the input unchanged.
+    fn route_pointer(&self, role: Role, x: f64, y: f64) -> (Role, f64, f64) {
+        let Some(src) = self.idx(&role).map(|i| &self.surfs[i]) else { return (role, x, y) };
+        let inside = |s: &Surf, x: f64, y: f64| (0.0..s.logical.0 as f64).contains(&x) && (0.0..s.logical.1 as f64).contains(&y);
+        if inside(src, x, y) {
+            return (role, x, y);
+        }
+        let Some((ox, oy)) = self.surface_origin(src) else { return (role, x, y) };
+        let (gx, gy) = (ox + x, oy + y);
+        let mut cands: Vec<&Surf> = self
+            .surfs
+            .iter()
+            .filter(|s| s.mapped && s.spec.input && s.spec.output == src.spec.output && s.role != role)
+            .collect();
+        // Later surfaces stack above earlier ones on the same layer; the catcher goes last.
+        cands.reverse();
+        cands.sort_by_key(|s| (s.role == Role::Catcher, s.spec.layer != Layer::Overlay));
+        cands
+            .into_iter()
+            .find_map(|s| {
+                let (sx, sy) = self.surface_origin(s)?;
+                inside(s, gx - sx, gy - sy).then(|| (s.role.clone(), gx - sx, gy - sy))
+            })
+            .unwrap_or((role, x, y))
+    }
+
     /// Logical size of an output by name.
     pub fn output_size(&self, name: Option<&str>) -> Option<(f32, f32)> {
         self.output_state.outputs().find_map(|o| {
@@ -1030,6 +1085,13 @@ impl PointerHandler for App {
         for e in events {
             let Some(role) = self.role_of(&e.surface) else { continue };
             let (x, y) = e.position;
+            // Motion, clicks and scrolls outside the focused surface (see route_pointer).
+            let (role, x, y) = match e.kind {
+                PointerEventKind::Motion { .. } | PointerEventKind::Press { .. } | PointerEventKind::Axis { .. } => {
+                    self.route_pointer(role, x, y)
+                }
+                _ => (role, x, y),
+            };
             match e.kind {
                 PointerEventKind::Enter { serial } => {
                     if let Some((_, Some(shape))) = &self.pointer {
