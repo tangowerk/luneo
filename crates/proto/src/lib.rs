@@ -31,6 +31,11 @@ pub mod method {
     pub const PING: &str = "ping";
     /// Re-reads the config file now (it is also watched).
     pub const RELOAD: &str = "config.reload";
+    /// → MCP tool list `[{"name","description","inputSchema"}]` (for `luneo mcp`)
+    pub const MCP_TOOLS: &str = "mcp.tools";
+    /// `{"tool","args"?,"session"?,"agent"?}` → `{"text","is_error"}`; the reply may wait for
+    /// the user's confirmation in the palette.
+    pub const MCP_CALL: &str = "mcp.call";
 }
 
 /// Error codes in replies.

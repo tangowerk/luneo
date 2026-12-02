@@ -1,0 +1,213 @@
+//! luneod's side of `luneo mcp`: the MCP tool list and tool calls (`mcp.tools`, `mcp.call`).
+//!
+//! `luneo mcp` is a thin stdio proxy; everything is decided here. A call carries the AI session
+//! id when the palette's claude-code provider started the proxy (`LUNEO_SESSION`): its changes
+//! then join the request's undo group and its steps show in the palette. Any other caller is an
+//! external agent: reversible changes go to the journal one entry per call (with the agent's name
+//! as origin), irreversible ones open the palette for a confirmation (declined after 60 s).
+
+use std::collections::VecDeque;
+use std::time::Duration;
+
+use calloop::timer::{TimeoutAction, Timer};
+use luneo_proto::{Call, Class, Error, code};
+use serde::Deserialize;
+use serde_json::{Value as Json, json};
+
+use super::{
+    IRREVERSIBLE_DETAIL, Pending, PendingKind, READ_APPS, READ_STATE, Session, Turn, changed, exec, find_apps,
+    portable, push_step, resolve_app, snapshot, tool_name, turn_group, wait_for_user,
+};
+use crate::actions;
+use crate::app::App;
+
+/// How long an external agent's confirmation waits for the user.
+const CONFIRM_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Actions not offered over MCP: `ai.*` would call the AI from inside the AI, and
+/// `palette.type` could press Enter on the agent's own confirmation.
+fn offered(name: &str) -> bool {
+    !name.starts_with("ai.") && name != "palette.type"
+}
+
+/// MCP tool list: every offered action plus the two read tools.
+pub fn tools() -> Vec<Json> {
+    let mut v: Vec<Json> = actions::list()
+        .into_iter()
+        .filter(|a| offered(&a.name))
+        .map(|a| {
+            let mut description = a.summary.clone();
+            if a.name == "app.launch" {
+                description.push_str(". id may also be the app's name (\"Firefox\").");
+            }
+            match a.class {
+                Class::Irreversible => description.push_str(". Irreversible: the user confirms it before it runs."),
+                Class::Reversible => description.push_str(". The user can undo it."),
+                Class::ReadOnly => {}
+            }
+            json!({ "name": tool_name(&a.name), "description": description, "inputSchema": portable(&a.params) })
+        })
+        .collect();
+    v.push(json!({
+        "name": READ_STATE,
+        "description": "Read the current desktop state (windows with addresses, workspaces, monitors, audio, brightness, battery, network, settings).",
+        "inputSchema": { "type": "object", "properties": {} },
+    }));
+    v.push(json!({
+        "name": READ_APPS,
+        "description": "Search the installed applications by name, purpose or keyword; returns names, desktop ids and their extra actions.",
+        "inputSchema": { "type": "object", "properties": { "query": { "type": "string" } }, "required": ["query"] },
+    }));
+    v
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CallParams {
+    tool: String,
+    #[serde(default)]
+    args: Json,
+    /// AI session id (set by the claude-code provider).
+    session: Option<u64>,
+    /// MCP client name (external agents).
+    agent: Option<String>,
+}
+
+fn text(t: impl Into<String>, is_error: bool) -> Option<Result<Json, Error>> {
+    Some(Ok(json!({ "text": t.into(), "is_error": is_error })))
+}
+
+/// Handles `mcp.call`. None: the reply waits for the user (sent through `ipc::reply`).
+pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result<Json, Error>> {
+    let p: CallParams = match serde_json::from_value(params) {
+        Ok(p) => p,
+        Err(e) => return Some(Err(Error::new(code::INVALID_PARAMS, e.to_string()))),
+    };
+    let mut args = if p.args.is_null() { json!({}) } else { p.args };
+    if p.tool == READ_STATE {
+        return text(snapshot(app), false);
+    }
+    if p.tool == READ_APPS {
+        return text(find_apps(app, args["query"].as_str().unwrap_or("")), false);
+    }
+    let Some(info) = actions::list().into_iter().find(|a| offered(&a.name) && tool_name(&a.name) == p.tool) else {
+        return text(format!("unknown tool {}", p.tool), true);
+    };
+    if info.name == "app.launch" {
+        resolve_app(app, &mut args);
+    }
+    let call = Call { name: info.name.clone(), params: args };
+    let in_session = p.session.is_some_and(|id| {
+        app.core.ai.session.as_ref().is_some_and(|s| s.id == id && s.busy.is_some() && s.claude.is_some())
+    });
+    if in_session {
+        return session_call(app, client, req, call, info.class);
+    }
+    let agent = p.agent.filter(|a| !a.trim().is_empty()).unwrap_or_else(|| "agent".into());
+    if info.class != Class::Irreversible {
+        app.core.journal.set_origin(Some(agent));
+        let r = actions::run(app, call, false, false, true);
+        app.core.journal.set_origin(None);
+        return match r {
+            Ok(r) => text(r.effect, false),
+            Err(e) => text(format!("error: {}", e.message), true),
+        };
+    }
+    external_confirm(app, client, req, call, agent)
+}
+
+/// A call from the palette's own claude-code request.
+fn session_call(app: &mut App, client: u64, req: u64, call: Call, class: Class) -> Option<Result<Json, Error>> {
+    let s = app.core.ai.session.as_ref().expect("checked");
+    let (dry, headless) = (s.dry_run, s.headless);
+    let group = turn_group(app);
+    if class == Class::Irreversible && !dry {
+        let name = call.name.clone();
+        if headless {
+            push_step(app, format!("skipped {name}: needs confirmation"), false);
+            return text("not done: irreversible actions need a confirmation in the palette", true);
+        }
+        let effect =
+            actions::run(app, call.clone(), true, false, false).map(|r| r.effect).unwrap_or_else(|e| e.message);
+        let kind = PendingKind::Mcp { client, req, call, group: Some(group), origin: None };
+        wait_for_user(app, Pending { effect, detail: IRREVERSIBLE_DETAIL.into(), kind });
+        return None;
+    }
+    let (t, is_error) = exec(app, call, dry, false, Some(group));
+    text(t, is_error)
+}
+
+/// An external agent's irreversible call: the palette asks the user.
+fn external_confirm(app: &mut App, client: u64, req: u64, call: Call, agent: String) -> Option<Result<Json, Error>> {
+    let effect = match actions::run(app, call.clone(), true, false, false) {
+        Ok(r) => r.effect,
+        Err(e) => return text(format!("error: {}", e.message), true),
+    };
+    let kind = PendingKind::Mcp { client, req, call, group: None, origin: Some(agent.clone()) };
+    let pending =
+        Pending { effect: effect.clone(), detail: format!("asked by {agent} · {IRREVERSIBLE_DETAIL}"), kind };
+    match app.core.ai.session.as_ref() {
+        // Another agent's confirmation is already open: queue behind it.
+        Some(s) if s.agent.is_some() => {
+            wait_for_user(app, pending);
+            return None;
+        }
+        // The user is in a conversation of their own: don't take it over.
+        Some(s) if crate::palette::is_open(app) && !s.headless => {
+            return text("not done: the user is busy in the palette; try again later", true);
+        }
+        _ => {}
+    }
+    app.core.ai.next_id += 1;
+    let id = app.core.ai.next_id;
+    app.core.ai.session = Some(Session {
+        id,
+        provider: agent.clone(),
+        model: "MCP".into(),
+        messages: Vec::new(),
+        turns: vec![Turn { ask: format!("{agent} wants to run {}", call_name(&effect)), ..Turn::default() }],
+        busy: None,
+        pending: Some(pending),
+        queue: VecDeque::new(),
+        round: 0,
+        dry_run: false,
+        headless: false,
+        claude: None,
+        agent: Some(agent),
+    });
+    crate::palette::open_ai(app);
+    let timer = app.handle().insert_source(Timer::from_duration(CONFIRM_TIMEOUT), move |_, _, app: &mut App| {
+        if app.core.ai.session.as_ref().is_some_and(|s| s.id == id && s.agent.is_some()) {
+            super::decline_pending(app, "no confirmation within 60 s");
+        }
+        TimeoutAction::Drop
+    });
+    if let Err(e) = timer {
+        eprintln!("luneod: confirm timer: {e}");
+    }
+    changed(app);
+    None
+}
+
+fn call_name(effect: &str) -> String {
+    format!("\"{effect}\"")
+}
+
+/// The last confirmation of an external agent was answered: close the palette it opened.
+pub fn agent_done(app: &mut App) {
+    if app.core.ai.session.as_ref().is_some_and(|s| s.agent.is_some()) {
+        crate::palette::close(app);
+        app.core.ai.session = None;
+    }
+}
+
+/// An IPC client disconnected: its waiting confirmations are dropped.
+pub fn client_gone(app: &mut App, client: u64) {
+    let Some(s) = app.core.ai.session.as_mut() else { return };
+    let mine = |p: &Pending| matches!(p.kind, PendingKind::Mcp { client: c, .. } if c == client);
+    s.queue.retain(|p| !mine(p));
+    if s.pending.as_ref().is_some_and(mine) {
+        s.pending = None;
+        super::next_pending(app);
+    }
+}

@@ -31,6 +31,9 @@ pub struct Entry {
     /// Entries with the same group are undone together (one AI request).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<u64>,
+    /// Who caused it when not the user directly (e.g. an MCP agent's name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -49,12 +52,23 @@ pub struct Journal {
     last_recorded: Option<u64>,
     /// Group stamped on new entries while set (see [`Journal::begin_group`]).
     group: Option<u64>,
+    /// Origin stamped on new entries while set.
+    origin: Option<String>,
 }
 
 impl Default for Journal {
     /// In-memory journal (demo, tests).
     fn default() -> Self {
-        Journal { path: None, file: None, bytes: 0, entries: Vec::new(), next_seq: 1, last_recorded: None, group: None }
+        Journal {
+            path: None,
+            file: None,
+            bytes: 0,
+            entries: Vec::new(),
+            next_seq: 1,
+            last_recorded: None,
+            group: None,
+            origin: None,
+        }
     }
 }
 
@@ -135,6 +149,7 @@ impl Journal {
             && self.last_recorded == Some(last.seq)
             && last.key == key
             && last.group == self.group
+            && last.origin == self.origin
             && t.saturating_sub(last.t) <= COALESCE.as_millis() as u64
         {
             last.t = t;
@@ -143,7 +158,7 @@ impl Journal {
             self.append(line);
             return;
         }
-        let e = Entry { seq: self.next_seq, t, action, inverse, key, group: self.group };
+        let e = Entry { seq: self.next_seq, t, action, inverse, key, group: self.group, origin: self.origin.clone() };
         self.next_seq += 1;
         self.last_recorded = Some(e.seq);
         let line = serde_json::to_string(&e).expect("entry serializes");
@@ -163,6 +178,11 @@ impl Journal {
     pub fn end_group(&mut self) {
         self.group = None;
         self.last_recorded = None;
+    }
+
+    /// Origin for the following records (None: the user).
+    pub fn set_origin(&mut self, origin: Option<String>) {
+        self.origin = origin;
     }
 
     /// Resumes an earlier group (a confirmed step of the same AI request).

@@ -8,6 +8,7 @@
 //! opens its sub-actions, irreversible actions need a second Enter. Theme entries preview
 //! live while selected. Ranking: fuzzy score (nucleo) plus frecency.
 
+use std::cell::Cell;
 use std::time::Instant;
 
 use luneo_proto::{Call, Class};
@@ -157,6 +158,15 @@ pub struct Palette {
     secret: Option<String>,
     /// Selected row of the AI view (confirm / undo).
     ai_sel: usize,
+    /// AI view: lines scrolled up from the end (0: follows new output). Painting clamps it and
+    /// keeps the view still while output grows.
+    ai_scroll: Cell<usize>,
+    /// AI view at the last paint: (lines, visible lines, search hits).
+    ai_lines: Cell<(usize, usize, usize)>,
+    /// Wheel pixels not yet turned into lines/rows.
+    wheel: f32,
+    /// Search in the AI view (Ctrl+F): text and current hit (wraps at the hit count).
+    ai_find: Option<(String, usize)>,
 }
 
 impl Palette {
@@ -176,6 +186,10 @@ impl Palette {
             key_us: (0, 0),
             secret: None,
             ai_sel: 0,
+            ai_scroll: Cell::new(0),
+            ai_lines: Cell::new((0, 0, 0)),
+            wheel: 0.0,
+            ai_find: None,
         }
     }
 }
@@ -634,6 +648,18 @@ pub fn hide(app: &mut App) {
     ipc::broadcast(app, "palette", json!({ "open": false }));
 }
 
+/// Opens the palette (if needed) on the AI view of the current session.
+pub fn open_ai(app: &mut App) {
+    if !is_open(app) {
+        open(app, None);
+    }
+    if let Some(p) = app.ui.pal.open.as_mut() {
+        p.query = "<".into();
+        p.ai_sel = 0;
+    }
+    draw(app, ui::panel_vis(app));
+}
+
 pub fn toggle(app: &mut App, output: Option<String>) {
     if is_open(app) { close(app) } else { open(app, output) }
 }
@@ -756,6 +782,8 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
             } else if let Some(p) = app.ui.pal.open.as_mut() {
                 p.query = "<".into();
                 p.ai_sel = 0;
+                p.ai_scroll.set(0);
+                p.ai_find = None;
             }
             search(app);
             return false;
@@ -902,7 +930,8 @@ fn delete_word(s: &mut String) {
 
 #[derive(Clone, Debug, PartialEq)]
 enum AiRow {
-    Confirm(String),
+    /// Effect, detail line.
+    Confirm(String, String),
     Undo,
 }
 
@@ -917,7 +946,7 @@ fn ai_view(app: &App) -> bool {
 fn ai_rows(app: &App) -> Vec<AiRow> {
     let Some(s) = app.core.ai.session.as_ref() else { return Vec::new() };
     if let Some(p) = &s.pending {
-        return vec![AiRow::Confirm(p.effect.clone())];
+        return vec![AiRow::Confirm(p.effect.clone(), p.detail.clone())];
     }
     if s.busy.is_none() && crate::ai::can_undo(app) { vec![AiRow::Undo] } else { Vec::new() }
 }
@@ -958,6 +987,9 @@ fn ai_key(app: &mut App, k: &KeyIn) -> bool {
         return false;
     }
     let empty = app.ui.pal.open.as_ref().is_some_and(|p| p.query.trim() == "<");
+    if ai_view_key(app, k, empty) {
+        return true;
+    }
     let rows = ai_rows(app);
     match k.sym {
         Keysym::Escape => {
@@ -966,7 +998,7 @@ fn ai_key(app: &mut App, k: &KeyIn) -> bool {
                 return true;
             }
             if app.core.ai.session.as_ref().is_some_and(|s| s.pending.is_some()) {
-                crate::ai::decline_pending(app, "the user declined");
+                crate::ai::decline_one(app, "the user declined");
                 return true;
             }
             false
@@ -980,7 +1012,7 @@ fn ai_key(app: &mut App, k: &KeyIn) -> bool {
         Keysym::Return | Keysym::KP_Enter if empty => {
             let sel = app.ui.pal.open.as_ref().map_or(0, |p| p.ai_sel);
             match rows.get(sel) {
-                Some(AiRow::Confirm(_)) => crate::ai::confirm(app),
+                Some(AiRow::Confirm(..)) => crate::ai::confirm(app),
                 Some(AiRow::Undo) => match actions::undo(app, false) {
                     Ok(r) => set_note(app, format!("undone: {}", r.effect), false),
                     Err(e) => set_note(app, e.message, true),
@@ -991,6 +1023,92 @@ fn ai_key(app: &mut App, k: &KeyIn) -> bool {
         }
         _ => false,
     }
+}
+
+/// Scrolling, search (Ctrl+F) and copy (Ctrl+C) in the AI view. True: handled.
+fn ai_view_key(app: &mut App, k: &KeyIn, empty: bool) -> bool {
+    let Some(p) = app.ui.pal.open.as_mut() else { return false };
+    let (total, fit, hits) = p.ai_lines.get();
+    let page = fit.saturating_sub(1).max(1);
+    let max = total.saturating_sub(fit);
+    let sc = p.ai_scroll.get();
+    match k.sym {
+        Keysym::f | Keysym::F if k.ctrl => {
+            p.ai_find = Some((String::new(), 0));
+            return true;
+        }
+        Keysym::c | Keysym::C if k.ctrl => {
+            let answer = app.core.ai.session.as_ref().and_then(|s| s.turns.last()).map(|t| t.answer.trim().to_string());
+            match answer.filter(|a| !a.is_empty()) {
+                Some(a) => match spawn::spawn(app, &["wl-copy".into(), a], None) {
+                    Ok(_) => set_note(app, "answer copied".to_string(), false),
+                    Err(e) => set_note(app, e, true),
+                },
+                None => set_note(app, "no answer to copy".to_string(), true),
+            }
+            return true;
+        }
+        Keysym::Page_Up => {
+            p.ai_scroll.set((sc + page).min(max));
+            return true;
+        }
+        Keysym::Page_Down => {
+            p.ai_scroll.set(sc.saturating_sub(page));
+            return true;
+        }
+        Keysym::Home if empty && p.ai_find.is_none() => {
+            p.ai_scroll.set(max);
+            return true;
+        }
+        Keysym::End if empty && p.ai_find.is_none() => {
+            p.ai_scroll.set(0);
+            return true;
+        }
+        _ => {}
+    }
+    let Some((q, hit)) = p.ai_find.as_mut() else { return false };
+    match k.sym {
+        Keysym::Escape => p.ai_find = None,
+        Keysym::BackSpace => {
+            q.pop();
+            *hit = 0;
+        }
+        Keysym::Return | Keysym::KP_Enter | Keysym::Up | Keysym::Down if hits > 0 => {
+            let back = k.sym == Keysym::Up || k.shift;
+            *hit = if back { (*hit + hits - 1) % hits } else { (*hit + 1) % hits };
+        }
+        Keysym::Return | Keysym::KP_Enter | Keysym::Up | Keysym::Down => {}
+        _ => match k.text.as_deref().filter(|t| !k.ctrl && !k.alt && !t.chars().any(char::is_control)) {
+            Some(t) => {
+                q.push_str(t);
+                *hit = 0;
+            }
+            None => return false,
+        },
+    }
+    true
+}
+
+/// Mouse wheel: scrolls the AI view by lines, the list by rows.
+pub fn scroll(app: &mut App, dy: f32) {
+    let lh = (app.theme.fs_body * 1.5).round();
+    let ai = ai_view(app);
+    let Some(p) = app.ui.pal.open.as_mut() else { return };
+    p.wheel += dy;
+    let unit = if ai { lh } else { ROW_H };
+    let steps = (p.wheel / unit).trunc() as i32;
+    if steps == 0 {
+        return;
+    }
+    p.wheel -= steps as f32 * unit;
+    if ai {
+        let (total, fit, _) = p.ai_lines.get();
+        let sc = p.ai_scroll.get() as i32 - steps;
+        p.ai_scroll.set((sc.max(0) as usize).min(total.saturating_sub(fit)));
+    } else {
+        move_sel(app, (steps.signum() * steps.abs().min(3)) as i64);
+    }
+    draw(app, ui::panel_vis(app));
 }
 
 /// Keys while an API key is typed. True: handled.
@@ -1168,7 +1286,7 @@ fn ai_view_model(app: &App) -> Option<AiView> {
     let s = app.core.ai.session.as_ref()?;
     let n = s.turns.len();
     Some(AiView {
-        turns: s.turns[n.saturating_sub(4)..].to_vec(),
+        turns: s.turns[n.saturating_sub(MAX_TURNS)..].to_vec(),
         busy: s.busy.is_some(),
         rows: ai_rows(app),
         sel: app.ui.pal.open.as_ref().map_or(0, |p| p.ai_sel),
@@ -1217,8 +1335,11 @@ fn wrap(c: &mut Canvas, text: &str, f: Font, w: f32) -> Vec<String> {
 }
 
 /// The conversation, bottom-anchored in the list area, with the confirm/undo rows below.
+/// Turns kept in the AI view (scrollable).
+const MAX_TURNS: usize = 30;
+
 #[allow(clippy::too_many_arguments)]
-fn paint_ai(c: &mut Canvas, t: &Theme, v: &AiView, x: f32, y: f32, w: f32, h: f32, hits: &mut Hits) {
+fn paint_ai(c: &mut Canvas, t: &Theme, p: &Palette, v: &AiView, x: f32, y: f32, w: f32, h: f32, hits: &mut Hits) {
     let pad = t.pad + 6.0;
     let bf = ui_font(t, t.fs_body, false);
     let af = ui_font(t, t.fs_body, false);
@@ -1236,8 +1357,14 @@ fn paint_ai(c: &mut Canvas, t: &Theme, v: &AiView, x: f32, y: f32, w: f32, h: f3
             lines.push((l, bf, t.muted, 0.0));
         }
         for step in &turn.steps {
-            let (mark, col) = if step.ok { ("•", t.accent) } else { ("×", t.warn) };
-            for (j, l) in wrap(c, &step.effect, sf, tw - 32.0).into_iter().enumerate() {
+            let (mark, col) = match (step.ok, step.irreversible) {
+                (false, _) => ("×", t.warn),
+                (true, false) => ("•", t.accent),
+                (true, true) => ("•", t.muted),
+            };
+            let effect =
+                if step.irreversible { format!("{} · not undoable", step.effect) } else { step.effect.clone() };
+            for (j, l) in wrap(c, &effect, sf, tw - 32.0).into_iter().enumerate() {
                 lines.push((if j == 0 { format!("{mark} {l}") } else { format!("  {l}") }, sf, col, 16.0));
             }
         }
@@ -1256,19 +1383,81 @@ fn paint_ai(c: &mut Canvas, t: &Theme, v: &AiView, x: f32, y: f32, w: f32, h: f3
             lines.push(("…".into(), af, t.faint, 16.0));
         }
     }
-    let fit_n = (((h - rows_h - 8.0) / lh).floor().max(1.0)) as usize;
-    let skip = lines.len().saturating_sub(fit_n);
+    let find = p.ai_find.as_ref();
+    let mut fit_n = (((h - rows_h - 8.0) / lh).floor().max(1.0)) as usize;
     let mut cy = y + 6.0 + lh / 2.0;
-    for (text, f, col, indent) in lines.into_iter().skip(skip) {
+    if find.is_some() {
+        fit_n = fit_n.saturating_sub(1).max(1);
+        cy += lh;
+    }
+    let total = lines.len();
+    let (prev_total, _, _) = p.ai_lines.get();
+    let mut sc = p.ai_scroll.get();
+    if sc > 0 && total > prev_total {
+        sc += total - prev_total; // keep the view still while output grows below it
+    }
+    sc = sc.min(total.saturating_sub(fit_n));
+    // Search: lines containing the text (case-insensitive); the current one is scrolled into view.
+    let needle = find.map(|(q, _)| q.to_lowercase()).filter(|q| !q.is_empty());
+    let matches: Vec<usize> = match &needle {
+        Some(q) => lines.iter().enumerate().filter(|(_, l)| l.0.to_lowercase().contains(q)).map(|(i, _)| i).collect(),
+        None => Vec::new(),
+    };
+    let cur = find.and_then(|(_, hit)| matches.get(hit % matches.len().max(1)).copied());
+    if let Some(target) = cur {
+        let end = total - sc;
+        if target < end.saturating_sub(fit_n) || target >= end {
+            let end = (target.saturating_sub(fit_n / 2) + fit_n).min(total);
+            sc = total - end;
+        }
+    }
+    p.ai_scroll.set(sc);
+    p.ai_lines.set((total, fit_n, matches.len()));
+    let end = total - sc;
+    let start = end.saturating_sub(fit_n);
+    if let Some((q, hit)) = find {
+        let count = if matches.is_empty() {
+            if q.is_empty() { String::new() } else { "no match".into() }
+        } else {
+            format!("{}/{}", hit % matches.len() + 1, matches.len())
+        };
+        let bar = format!("Find: {q}▏ {count}");
+        c.rrect(x + pad - 6.0, y + 6.0, tw + 12.0, lh, 6.0, t.accent.with_alpha(0.12));
+        c.text(x + pad, y + 6.0 + lh / 2.0, &bar, sf, t.text);
+        let hint_w = c.measure("enter next · esc ends", sf);
+        c.text(x + pad + tw - hint_w, y + 6.0 + lh / 2.0, "enter next · esc ends", sf, t.faint);
+    }
+    for (i, (text, f, col, indent)) in lines.into_iter().enumerate().skip(start).take(end - start) {
+        if matches.binary_search(&i).is_ok() {
+            let a = if Some(i) == cur { 0.30 } else { 0.12 };
+            c.rrect(x + pad + indent - 4.0, cy - lh / 2.0, tw - indent + 8.0, lh, 4.0, t.accent.with_alpha(a));
+        }
         if !text.is_empty() {
             c.text(x + pad + indent, cy, &text, f, col);
         }
         cy += lh;
     }
+    // Scroll hints at the right edge.
+    if start > 0 {
+        let s = format!("↑ {start}");
+        let sw = c.measure(&s, sf);
+        c.text(x + w - pad - sw, y + 6.0 + lh / 2.0 + if find.is_some() { lh } else { 0.0 }, &s, sf, t.faint);
+    }
+    if sc > 0 {
+        let s = format!("↓ {sc}");
+        let sw = c.measure(&s, sf);
+        c.text(
+            x + w - pad - sw,
+            y + 6.0 + lh / 2.0 + (fit_n as f32 - 1.0) * lh + if find.is_some() { lh } else { 0.0 },
+            &s,
+            sf,
+            t.faint,
+        );
+    }
     let mut ry = y + h - rows_h;
     for (i, r) in v.rows.iter().enumerate() {
         let (title, detail, warn) = match r {
-            AiRow::Confirm(effect) => (format!("Confirm: {effect}"), "can't be undone · enter runs · esc skips".to_string(), true),
+            AiRow::Confirm(effect, detail) => (format!("Confirm: {effect}"), detail.clone(), true),
             AiRow::Undo => ("Undo this request".to_string(), "reverts all its changes".to_string(), false),
         };
         let mut e = Entry::new(Kind::Undo, "", title, detail, Run::None);
@@ -1403,7 +1592,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, p: &Palette, vis: f32, ai: Option<&AiVie
     };
     if let Some(v) = ai {
         let h = ROWS as f32 * ROW_H;
-        paint_ai(c, t, v, x, cy, w, h, &mut hits);
+        paint_ai(c, t, p, v, x, cy, w, h, &mut hits);
         cy += h;
     } else {
         if items.is_empty() {
@@ -1430,10 +1619,12 @@ pub fn paint(c: &mut Canvas, t: &Theme, p: &Palette, vis: f32, ai: Option<&AiVie
             c.text(x + w - pad - pw, fy, &v.provider, ff, t.faint);
             let hint = if v.busy {
                 "thinking … · esc cancel"
+            } else if p.ai_find.is_some() {
+                "type to find · enter/↓ next · ↑ previous · esc ends"
             } else if v.rows.is_empty() {
-                "type a follow-up · enter send · esc close"
+                "follow-up + enter · pgup/pgdn scroll · ctrl+f find · ctrl+c copy"
             } else {
-                "enter on a row runs it · type a follow-up · esc close"
+                "enter on a row runs it · pgup/pgdn scroll · ctrl+f find · esc close"
             };
             (hint.to_string(), t.muted)
         }

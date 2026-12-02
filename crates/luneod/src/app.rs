@@ -172,6 +172,8 @@ pub enum Input {
     Motion(Role, f32, f32),
     /// Left button pressed at a surface-local point.
     Click(Role, f32, f32),
+    /// Vertical scroll in surface pixels (positive: down).
+    Scroll(Role, f32),
     /// Key pressed or repeated (while a surface has keyboard focus).
     Key(KeyIn),
     /// Keyboard focus lost.
@@ -1049,6 +1051,9 @@ impl PointerHandler for App {
                 }
                 // BTN_LEFT
                 PointerEventKind::Press { button: 0x110, .. } => ui::input(self, Input::Click(role, x as f32, y as f32)),
+                PointerEventKind::Axis { vertical, .. } if vertical.absolute != 0.0 => {
+                    ui::input(self, Input::Scroll(role, vertical.absolute as f32))
+                }
                 _ => {}
             }
         }

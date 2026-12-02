@@ -882,6 +882,7 @@ pub fn input(app: &mut App, ev: Input) {
         }
         Input::Click(Role::Catcher, ..) => close_panel(app),
         Input::Click(Role::Palette, x, y) => palette::click(app, x, y),
+        Input::Scroll(Role::Palette, dy) => palette::scroll(app, dy),
         Input::Key(k) if palette::is_open(app) => palette::key(app, k),
         Input::Click(Role::Toast, x, y) => {
             let h = app.hits(&Role::Toast).and_then(|h| h.at(x, y)).cloned();
