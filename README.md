@@ -45,9 +45,10 @@ Runs on Hyprland ≥ 0.55 (Lua config) with a Vulkan driver.
 ## CLI
 ```
 luneo volume [+|-|+N|-N|N|mute|unmute|toggle]   luneo brightness [+|-|+N|-N|N]
-luneo theme ember|lunar|glass                   luneo set osd.timeout_ms 900
+luneo theme <name>                              luneo set osd.timeout_ms 900
 luneo panel [toggle|show|hide] [pointer]        luneo item "Title" body=… kind=needs urgency=urgent
 luneo palette [toggle|show|hide]                luneo ask [--dry-run] [--new] "mach leiser"
+luneo palette themes|backgrounds                pickers with preview
 luneo items [clear]                             luneo item rm <id> | item rm source=<s>
 luneo run <action> key=value … [--dry-run] [--yes]
 luneo undo | journal | actions | introspect | subscribe [prefix …]
@@ -91,6 +92,28 @@ Panel and palette binds (Hyprland Lua; luneo will generate these later):
 hl.bind("SUPER + SUPER_L", hl.dsp.exec_cmd("luneo panel"), { release = true })  -- tap Super
 hl.bind("SUPER + N", hl.dsp.exec_cmd("luneo panel"))
 hl.bind("SUPER + K", hl.dsp.exec_cmd("luneo palette"))
+```
+
+Backgrounds and themes: luneod draws the desktop background itself (one background layer
+surface per output, decoded at the output's size, crossfade on a change, no commits otherwise).
+Ember ships four generated backgrounds (`assets/themes/ember/backgrounds`, city by default);
+Lunar and Glass, and any image that fails to load, get a procedural backdrop from the theme
+colours. Pickers: `luneo palette themes` / `luneo palette backgrounds` (Super+Ctrl+T,
+Super+Ctrl+Space in the runtime binds) with a large preview; ↑↓ previews live, Enter applies,
+Esc reverts. The background picked per theme is kept in `~/.local/state/luneo/backgrounds.json`.
+```toml
+[background]
+enabled = true            # false: leave the background to another program
+path = ""                 # an image for every theme (overrides the picker)
+fade_ms = 400
+```
+Own themes live in `~/.config/luneo/themes/<name>/` (a directory named like a built-in theme
+only adds backgrounds to it):
+```toml
+# ~/.config/luneo/themes/dusk/theme.toml
+base = "lunar"            # ember, lunar or glass
+background = "hills.jpg"  # default from backgrounds/, or "procedural"
+accent = "#ff8800"        # any [theme.overrides] token
 ```
 
 Notifications: luneod serves `org.freedesktop.Notifications` when no other daemon holds the

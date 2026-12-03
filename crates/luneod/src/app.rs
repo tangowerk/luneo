@@ -76,6 +76,8 @@ pub enum Role {
     /// Hot corner on an output (right: top-right, else top-left).
     Corner(String, bool),
     Palette,
+    /// Desktop background of an output.
+    Background(String),
 }
 
 /// Layer surface parameters.
@@ -241,6 +243,9 @@ pub struct App {
     /// Image sources and their loading state.
     pub images: crate::images::Images,
     images_dirty: bool,
+    pub bg: crate::background::Bg,
+    /// Name of the theme shown (config's, or the one the palette previews).
+    pub theme_id: String,
 }
 
 /// Connects to Wayland, binds the globals, creates the renderer. Errors are fatal for luneod.
@@ -296,6 +301,8 @@ pub fn connect(theme: Theme) -> Result<(App, EventLoop<'static, App>), String> {
         core: Core::default(),
         images: Default::default(),
         images_dirty: false,
+        bg: Default::default(),
+        theme_id: "ember".into(),
     };
     let mut event_loop = event_loop;
     app.init_renderer(&mut event_loop)?;
@@ -342,6 +349,43 @@ impl App {
 
     pub fn has_surface(&self, role: &Role) -> bool {
         self.idx(role).is_some()
+    }
+
+    /// The renderer exists (surfaces created before it would lack their syncobj surface).
+    pub fn ready(&self) -> bool {
+        self.renderer.is_some()
+    }
+
+    /// Names of the Wayland outputs.
+    pub fn output_names(&self) -> Vec<String> {
+        self.output_state.outputs().filter_map(|o| self.output_state.info(&o)?.name).collect()
+    }
+
+    /// Physical pixel size a configured surface draws at (None before configure / scale).
+    pub fn surface_px(&self, role: &Role) -> Option<(u32, u32)> {
+        let s = &self.surfs[self.idx(role)?];
+        let scale120 = s.scale120.or(self.frac_mgr.is_none().then_some(120))?;
+        if !s.configured || s.logical.0 == 0 || s.logical.1 == 0 {
+            return None;
+        }
+        let scale = scale120 as f64 / 120.0;
+        Some(((s.logical.0 as f64 * scale).round() as u32, (s.logical.1 as f64 * scale).round() as u32))
+    }
+
+    pub fn has_image(&self, key: luneo_render::ImageKey) -> bool {
+        self.renderer.as_ref().is_some_and(|r| r.has_image(key))
+    }
+
+    pub fn pin_image(&mut self, key: luneo_render::ImageKey) {
+        if let Some(r) = self.renderer.as_mut() {
+            r.pin_image(key, true);
+        }
+    }
+
+    pub fn drop_image(&mut self, key: luneo_render::ImageKey) {
+        if let Some(r) = self.renderer.as_mut() {
+            r.drop_image(key);
+        }
     }
 
     pub fn is_mapped(&self, role: &Role) -> bool {
@@ -621,9 +665,17 @@ impl App {
     /// once per [`IMAGE_BATCH`] (frames closer than ~16 ms wait for the compositor's release).
     fn image_done(&mut self, d: crate::images::Done) {
         let key = d.key;
-        let Some(px) = self.images.done(d) else { return };
+        let px = self.images.done(d);
         let Some(r) = self.renderer.as_mut() else { return };
-        r.put_image(key, px);
+        let ok = px.is_some();
+        if let Some(px) = px {
+            r.put_image(key, px);
+        }
+        crate::background::image_done(self, key); // pins its textures before trimming
+        if !ok {
+            return;
+        }
+        let Some(r) = self.renderer.as_mut() else { return };
         r.trim_images(crate::images::BUDGET, 4);
         if !self.images_dirty {
             self.images_dirty = true;
@@ -762,6 +814,7 @@ impl App {
     fn redraw(&mut self, role: &Role) {
         match role {
             Role::Osd => self.draw_osd(),
+            Role::Background(_) => crate::background::redraw(self, role),
             _ => ui::redraw(self, role),
         }
     }
@@ -1174,9 +1227,13 @@ impl OutputHandler for App {
     fn output_state(&mut self) -> &mut OutputState {
         &mut self.output_state
     }
-    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
+        crate::background::sync(self);
+    }
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
+        crate::background::sync(self);
+    }
 }
 
 impl SeatHandler for App {

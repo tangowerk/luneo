@@ -210,7 +210,7 @@ pub fn redraw(app: &mut App, role: &Role) {
             let vis = panel_vis(app);
             palette::draw(app, vis);
         }
-        Role::Osd => {}
+        Role::Osd | Role::Background(_) => {}
     }
 }
 
@@ -752,6 +752,7 @@ pub fn theme_changed(app: &mut App) {
         draw_marker(app);
     }
     palette::theme_changed(app);
+    crate::background::sync(app);
 }
 
 /// The compositor closed one of our surfaces.
@@ -1208,8 +1209,10 @@ pub fn snapshot(app: &mut App, dir: &std::path::Path, scale: f32, query: &str) -
         })?;
         save(format!("marker-{name}.pam"), px)?;
     }
-    if let Some(px) = crate::palette::snapshot_list(app, scale, query)? {
-        save(format!("palette-{name}.pam"), px)?;
+    for (mode, tag) in [(palette::Mode::All, ""), (palette::Mode::Themes, "-themes"), (palette::Mode::Backgrounds, "-backgrounds")] {
+        if let Some(px) = crate::palette::snapshot_list(app, scale, query, mode)? {
+            save(format!("palette{tag}-{name}.pam"), px)?;
+        }
     }
     if let Some(px) = crate::palette::snapshot_ai(app, scale)? {
         save(format!("palette-ai-{name}.pam"), px)?;

@@ -76,6 +76,8 @@ struct ImgEntry {
     bytes: usize,
     /// Canvas count at the last draw (LRU).
     used: u64,
+    /// Kept out of [`Renderer::trim_images`] (backgrounds).
+    pinned: bool,
 }
 
 /// Everything a frame's content touches (borrowed by [`Canvas`]).
@@ -226,7 +228,7 @@ impl Renderer {
         let Some(slot) = self.free_slots.pop() else { return false };
         let bytes = px.len();
         self.uploads.push((slot, key.1, key.2, px));
-        self.c.images.insert(key, ImgEntry { slot, bytes, used: self.c.canvases });
+        self.c.images.insert(key, ImgEntry { slot, bytes, used: self.c.canvases, pinned: false });
         true
     }
 
@@ -250,14 +252,22 @@ impl Renderer {
         }
     }
 
-    /// Frees the least recently drawn images until they take at most `budget` bytes; images
-    /// drawn in the latest `keep` canvases stay. Returns the dropped keys.
+    /// Keeps an image out of trimming (or gives it back to it).
+    pub fn pin_image(&mut self, key: ImageKey, pinned: bool) {
+        if let Some(e) = self.c.images.get_mut(&key) {
+            e.pinned = pinned;
+        }
+    }
+
+    /// Frees the least recently drawn unpinned images until they take at most `budget` bytes;
+    /// images drawn in the latest `keep` canvases stay. Returns the dropped keys.
     pub fn trim_images(&mut self, budget: usize, keep: u64) -> Vec<ImageKey> {
-        let mut total: usize = self.c.images.values().map(|e| e.bytes).sum();
+        let mut total: usize = self.c.images.values().filter(|e| !e.pinned).map(|e| e.bytes).sum();
         if total <= budget {
             return Vec::new();
         }
-        let mut by_age: Vec<(u64, ImageKey, usize)> = self.c.images.iter().map(|(k, e)| (e.used, *k, e.bytes)).collect();
+        let mut by_age: Vec<(u64, ImageKey, usize)> =
+            self.c.images.iter().filter(|(_, e)| !e.pinned).map(|(k, e)| (e.used, *k, e.bytes)).collect();
         by_age.sort_unstable();
         let mut dropped = Vec::new();
         for (used, k, bytes) in by_age {
@@ -544,6 +554,16 @@ impl Canvas<'_> {
         let a = self.alpha;
         self.c.insts.push(Inst { rect: b, color: [a, a, a, a], a: [3.0, r * s, e.slot as f32, 0.0], b });
         true
+    }
+
+    /// Procedural background over the box: gradient `top` → `bottom` (opaque), a soft `glow`
+    /// above the centre (its alpha is the strength), cloudy variation and grain.
+    #[allow(clippy::too_many_arguments)]
+    pub fn backdrop(&mut self, x: f32, y: f32, w: f32, h: f32, top: Rgba, bottom: Rgba, glow: Rgba) {
+        let s = self.s;
+        let b = [(x + self.dx) * s, (y + self.dy) * s, w * s, h * s];
+        let g = self.color(glow);
+        self.c.insts.push(Inst { rect: b, color: self.color(top), a: [4.0, g[0], g[1], g[2]], b: self.color(bottom) });
     }
 
     pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, c: Rgba) {

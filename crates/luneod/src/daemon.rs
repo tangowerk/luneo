@@ -48,6 +48,7 @@ pub struct Core {
 /// Makes `cfg` the running config.
 pub fn apply_config(app: &mut App, cfg: Config, text: String) {
     if let Ok(t) = cfg.theme() {
+        app.theme_id = cfg.theme.name.clone();
         app.set_theme(t);
     }
     app.linger = std::time::Duration::from_millis(cfg.osd.timeout_ms as u64);
@@ -78,6 +79,7 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
         ui::sync_corners(app);
         status::sys_changed(app);
     }
+    crate::background::sync(app);
     app.core.config_text = text;
     app.core.config_error = None;
     let c = json!(app.core.config);
@@ -167,6 +169,7 @@ pub fn introspect(app: &App) -> Json {
         "load_triggers": c.psi.is_some(),
         "theme": app.theme.name.as_str(),
         "images": app.images_state(),
+        "background": crate::background::state(app),
         "hyprland": c.hypr.as_ref().map(|h| json!({ "connected": h.connected, "model": h.model })),
         "audio": c.audio.as_ref().map(|a| a.state()),
         "brightness": c.backlight.as_ref().map(|b| b.state()),

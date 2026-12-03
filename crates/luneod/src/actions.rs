@@ -443,6 +443,8 @@ struct LaunchParams {
 struct PaletteParams {
     /// Output name; default: the focused monitor.
     output: Option<String>,
+    /// What it lists: all (default), themes (theme picker) or backgrounds (background picker).
+    mode: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -840,19 +842,28 @@ fn app_launch(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     Ok(Outcome { effect: format!("launch {what}"), inverse: None, key: None, state: Json::Null })
 }
 
+fn palette_mode(p: &PaletteParams) -> Result<palette::Mode, Error> {
+    match p.mode.as_deref() {
+        None => Ok(palette::Mode::All),
+        Some(m) => palette::Mode::parse(m).ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("mode: expected all, themes or backgrounds, got {m:?}"))),
+    }
+}
+
 fn palette_toggle(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: PaletteParams = params(p)?;
-    let open = !palette::is_open(app);
+    let mode = palette_mode(&p)?;
+    let open = !palette::is_open(app) || app.ui.pal.open.as_ref().is_some_and(|x| x.mode != mode);
     if !dry {
-        palette::toggle(app, p.output);
+        if open { palette::open_mode(app, p.output, mode) } else { palette::close(app) }
     }
     Ok(Outcome { effect: if open { "palette opened" } else { "palette closed" }.into(), inverse: None, key: None, state: json!({ "open": open }) })
 }
 
 fn palette_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: PaletteParams = params(p)?;
+    let mode = palette_mode(&p)?;
     if !dry {
-        palette::open(app, p.output);
+        palette::open_mode(app, p.output, mode);
     }
     Ok(Outcome { effect: "palette opened".into(), inverse: None, key: None, state: Json::Null })
 }

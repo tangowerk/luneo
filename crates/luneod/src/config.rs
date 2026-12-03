@@ -17,6 +17,7 @@ use crate::theme::{self, Theme, ThemeName};
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub theme: ThemeCfg,
+    pub background: BackgroundCfg,
     pub osd: OsdCfg,
     pub panel: PanelCfg,
     pub palette: PaletteCfg,
@@ -62,7 +63,7 @@ impl Default for IdleCfg {
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct ThemeCfg {
-    /// ember, lunar or glass.
+    /// ember, lunar, glass or a user theme (`~/.config/luneo/themes/<name>/theme.toml`).
     pub name: String,
     /// Token overrides on top of the named theme (`accent = "#ff8800"`).
     pub overrides: BTreeMap<String, toml::Value>,
@@ -73,6 +74,24 @@ pub struct ThemeCfg {
 impl Default for ThemeCfg {
     fn default() -> Self {
         ThemeCfg { name: "ember".into(), overrides: BTreeMap::new(), icon_theme: String::new() }
+    }
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct BackgroundCfg {
+    /// luneo draws the desktop background (off: another wallpaper program does).
+    pub enabled: bool,
+    /// Image file (PNG, JPEG, SVG; `~/` allowed) for every theme; empty: the theme's background
+    /// (last one picked, else its default).
+    pub path: String,
+    /// Crossfade on a change, in milliseconds (0: switch at once).
+    pub fade_ms: u32,
+}
+
+impl Default for BackgroundCfg {
+    fn default() -> Self {
+        BackgroundCfg { enabled: true, path: String::new(), fade_ms: 400 }
     }
 }
 
@@ -313,6 +332,9 @@ impl Config {
                 return Err(format!("notify.rule[{i}].urgency: expected low, normal or critical"));
             }
         }
+        if cfg.background.fade_ms > 5000 {
+            return Err("background.fade_ms: expected 0..5000".into());
+        }
         let i = &cfg.idle;
         if (i.lock_after_s != 0 && i.lock_after_s < 30) || (i.suspend_after_s != 0 && i.suspend_after_s < 30) {
             return Err("idle.lock_after_s / idle.suspend_after_s: expected 0 (never) or at least 30".into());
@@ -320,16 +342,24 @@ impl Config {
         Ok(cfg)
     }
 
-    /// The named theme with the overrides applied.
+    /// The named theme (built-in or user theme) with the overrides applied.
     pub fn theme(&self) -> Result<Theme, String> {
-        let name = ThemeName::parse(&self.theme.name)
-            .ok_or_else(|| format!("theme.name: unknown theme {:?} (ember, lunar, glass)", self.theme.name))?;
-        let mut t = *theme::theme(name);
+        let mut t = crate::themes::load(&self.theme.name)?.build()?;
         for (k, v) in &self.theme.overrides {
             let tok = theme::token(v).ok_or_else(|| format!("theme.overrides.{k}: unsupported value type"))?;
             theme::apply_override(&mut t, k, &tok)?;
         }
         Ok(t)
+    }
+
+    /// Base theme and every token on top (theme.toml, then overrides), as luneo-lock takes them.
+    pub fn theme_tokens(&self) -> (ThemeName, Vec<(String, theme::Token)>) {
+        let (base, mut v) = match crate::themes::load(&self.theme.name) {
+            Ok(d) => (d.base, d.tokens),
+            Err(_) => (ThemeName::Ember, Vec::new()),
+        };
+        v.extend(self.theme.overrides.iter().filter_map(|(k, val)| Some((k.clone(), theme::token(val)?))));
+        (base, v)
     }
 }
 
