@@ -211,7 +211,7 @@ pub fn redraw(app: &mut App, role: &Role) {
             let vis = panel_vis(app);
             palette::draw(app, vis);
         }
-        Role::Osd | Role::Background(_) | Role::Capture(_) | Role::CapturePill => {}
+        Role::Osd | Role::Background(_) | Role::Capture(_) | Role::CapturePill | Role::AgentPill(_) | Role::AgentRing => {}
     }
 }
 

@@ -1,0 +1,1265 @@
+//! Agent input (M8f): mouse and keyboard for agents with a grant, over MCP.
+//!
+//! - Pointer: one wlr virtual pointer per output (`create_virtual_pointer_with_output`, absolute
+//!   motion in the output's physical pixels, no scale maths in the compositor).
+//! - Keyboard to the focused window: a virtual keyboard with a keymap made for each call (one
+//!   key per needed keysym, like wtype), so any character can be typed.
+//! - Keys and text to a given window without focus change: Hyprland's `send_shortcut`, with
+//!   each character looked up in the user's own keymap (level → SHIFT / MOD5).
+//! - Coordinates: image pixels of a screenshot (default: the newest one), window-relative or
+//!   global logical; see [`super::agent::Map`].
+//! - Human priority: an input idle notification (ext-idle-notify v2, [`IDLE_MS`]) runs while a
+//!   grant exists. Hyprland counts our own virtual input too, but its `resumed` arrives within
+//!   ~1 ms of an injection: a `resumed` without own input just before it is the user's. Agent
+//!   input is then refused until [`HUMAN_PAUSE`] after the user's last input.
+//! - No-go zones: lock screen, polkit dialog, luneo's own confirmations, the capture overlay.
+//! - Pill (agent name, click stops) while a grant exists; a short ring marks agent clicks.
+//! - Kill switch: `agent.stop` (Super+Ctrl+Esc) revokes every grant for good (per connection).
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::Write;
+use std::os::fd::{AsFd, FromRawFd, OwnedFd};
+use std::time::{Duration, Instant};
+
+use calloop::RegistrationToken;
+use calloop::timer::{TimeoutAction, Timer};
+use luneo_render::Font;
+use serde::Deserialize;
+use serde_json::{Value as Json, json};
+use smithay_client_toolkit::dispatch2::Dispatch2;
+use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
+use wayland_client::protocol::wl_pointer;
+use wayland_client::{Connection, Proxy, QueueHandle};
+use wayland_protocols::ext::idle_notify::v1::client::ext_idle_notification_v1::{self, ExtIdleNotificationV1};
+use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
+    zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1, zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
+};
+use wayland_protocols_wlr::virtual_pointer::v1::client::{
+    zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1, zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
+};
+use xkbcommon::xkb;
+
+use super::agent::{self, Reply, Src};
+use crate::app::{App, GlobalData, Input, Role, Spec};
+use crate::panel::Hits;
+
+/// Input idle timeout for telling the user's input from ours.
+const IDLE_MS: u32 = 200;
+/// A `resumed` this soon after our own input is ours.
+const OWN_ECHO: Duration = Duration::from_millis(120);
+/// Agent input waits this long after the user's last input.
+const HUMAN_PAUSE: Duration = Duration::from_secs(3);
+/// A luneo confirmation ignores Enter / clicks this soon after agent input.
+const CONFIRM_GUARD: Duration = Duration::from_secs(1);
+/// Wait before the screenshot that follows an action (`screenshot: true`).
+const SETTLE_SHOT: Duration = Duration::from_millis(400);
+/// Click ring: logical radius, duration, frame step.
+const RING_R: u32 = 22;
+const RING_TIME: Duration = Duration::from_millis(420);
+const RING_STEP: Duration = Duration::from_millis(35);
+/// The compositor needs this to take an unmapped surface off screen (no-anim layer rule).
+const UNMAP_SETTLE: Duration = Duration::from_millis(90);
+/// Drag: motion steps and their interval (apps start a drag only after real time passes).
+const DRAG_STEPS: u32 = 12;
+const DRAG_STEP: Duration = Duration::from_millis(16);
+/// Longest `wait`.
+const MAX_WAIT: f64 = 30.0;
+/// Longest text per call.
+const MAX_TEXT: usize = 4000;
+
+/// evdev codes.
+const BTN_LEFT: u32 = 0x110;
+const BTN_RIGHT: u32 = 0x111;
+const BTN_MIDDLE: u32 = 0x112;
+
+pub const CLICK: &str = "mouse_click";
+pub const MOVE: &str = "mouse_move";
+pub const DRAG: &str = "mouse_drag";
+pub const SCROLL: &str = "mouse_scroll";
+pub const KEY: &str = "key_press";
+pub const TYPE: &str = "type_text";
+pub const WAIT: &str = "wait";
+
+pub fn is_tool(name: &str) -> bool {
+    matches!(name, CLICK | MOVE | DRAG | SCROLL | KEY | TYPE | WAIT)
+}
+
+struct Ring {
+    start: Instant,
+    timer: Option<RegistrationToken>,
+}
+
+type DragDone = Box<dyn FnOnce(&mut App, Result<String, String>)>;
+
+struct Drag {
+    out: String,
+    from: (f64, f64),
+    to: (f64, f64),
+    button: u32,
+    step: u32,
+    timer: Option<RegistrationToken>,
+    done: Option<DragDone>,
+}
+
+/// The user's keymap: keysym → (keycode, level), for `send_shortcut`.
+struct UserKeymap {
+    id: String,
+    syms: HashMap<u32, (u32, u32)>,
+}
+
+#[derive(Default)]
+pub struct Control {
+    ptr_mgr: Option<ZwlrVirtualPointerManagerV1>,
+    kb_mgr: Option<ZwpVirtualKeyboardManagerV1>,
+    ptrs: HashMap<String, ZwlrVirtualPointerV1>,
+    kb: Option<ZwpVirtualKeyboardV1>,
+    /// Keymap text last sent to the virtual keyboard.
+    kb_map: String,
+    idle: Option<ExtIdleNotificationV1>,
+    last_inject: Option<Instant>,
+    /// The user is giving input (resumed, not idle again yet).
+    human: bool,
+    /// Agent input waits until then.
+    pause_end: Option<Instant>,
+    pause_timer: Option<RegistrationToken>,
+    expiry_timer: Option<RegistrationToken>,
+    ring: Option<Ring>,
+    drag: Option<Drag>,
+    user_km: Option<UserKeymap>,
+    /// Counters for introspection.
+    actions: u64,
+    refused_human: u64,
+    human_seen: u64,
+}
+
+impl Control {
+    pub fn new(ptr_mgr: Option<ZwlrVirtualPointerManagerV1>, kb_mgr: Option<ZwpVirtualKeyboardManagerV1>) -> Control {
+        Control { ptr_mgr, kb_mgr, ..Default::default() }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tools
+
+const COORDS: &str = "x, y are pixels of the newest screen_capture / screen_zoom image (or of `image`); with `window` (address) they are logical pixels relative to that window; with global: true global logical layout pixels.";
+
+fn point_props() -> Json {
+    json!({
+        "x": { "type": "number" }, "y": { "type": "number" },
+        "image": { "type": "integer", "description": "image id whose pixels x, y refer to (default: the newest)" },
+        "window": { "type": "string", "description": "window address: x, y relative to it" },
+        "global": { "type": "boolean" },
+        "screenshot": { "type": "boolean", "description": "return a screenshot of the monitor ~0.4 s after the action" }
+    })
+}
+
+fn with(mut base: Json, extra: Json) -> Json {
+    if let (Some(b), Some(e)) = (base.as_object_mut(), extra.as_object()) {
+        for (k, v) in e {
+            b.insert(k.clone(), v.clone());
+        }
+    }
+    base
+}
+
+pub fn tools() -> Vec<Json> {
+    let shot = json!({ "screenshot": { "type": "boolean", "description": "return a screenshot ~0.4 s after the action" } });
+    vec![
+        json!({
+            "name": CLICK,
+            "description": format!("Click with the mouse (moves the real pointer). {COORDS} button: left (default), right, middle; count: 2 = double click; mods: e.g. \"ctrl\" or \"shift+ctrl\" held while clicking."),
+            "inputSchema": { "type": "object", "properties": with(point_props(), json!({
+                "button": { "type": "string", "enum": ["left", "right", "middle"] },
+                "count": { "type": "integer", "minimum": 1, "maximum": 3 },
+                "mods": { "type": "string" }
+            })), "required": ["x", "y"] }
+        }),
+        json!({
+            "name": MOVE,
+            "description": format!("Move the mouse pointer (hover). {COORDS}"),
+            "inputSchema": { "type": "object", "properties": point_props(), "required": ["x", "y"] }
+        }),
+        json!({
+            "name": DRAG,
+            "description": format!("Press at x, y, move to to_x, to_y (same coordinate space) and release. {COORDS}"),
+            "inputSchema": { "type": "object", "properties": with(point_props(), json!({
+                "to_x": { "type": "number" }, "to_y": { "type": "number" },
+                "button": { "type": "string", "enum": ["left", "right", "middle"] }
+            })), "required": ["x", "y", "to_x", "to_y"] }
+        }),
+        json!({
+            "name": SCROLL,
+            "description": format!("Scroll with the mouse wheel at x, y: dy wheel clicks down (negative: up), dx right (negative: left). {COORDS}"),
+            "inputSchema": { "type": "object", "properties": with(point_props(), json!({
+                "dx": { "type": "number" }, "dy": { "type": "number" }
+            })), "required": ["x", "y"] }
+        }),
+        json!({
+            "name": KEY,
+            "description": "Press keys: one or more combos separated by spaces, e.g. \"ctrl+l\", \"Return\", \"ctrl+shift+t\", \"super+2\", \"Down Down Return\" (xkb key names; ctrl, shift, alt, super). Goes to the focused window, or with `window` (address) straight to that window without focusing it.",
+            "inputSchema": { "type": "object", "properties": with(shot.clone(), json!({
+                "keys": { "type": "string" },
+                "repeat": { "type": "integer", "minimum": 1, "maximum": 50 },
+                "window": { "type": "string" }
+            })), "required": ["keys"] }
+        }),
+        json!({
+            "name": TYPE,
+            "description": "Type text (any characters, \\n = Enter) into the focused window, or with `window` (address) into that window without focusing it (there only characters of the user's keyboard layout).",
+            "inputSchema": { "type": "object", "properties": with(shot, json!({
+                "text": { "type": "string" },
+                "window": { "type": "string" }
+            })), "required": ["text"] }
+        }),
+        json!({
+            "name": WAIT,
+            "description": "Wait (≤ 30 s), e.g. for an app to load; returns a screenshot of the focused monitor (or `window`) unless screenshot: false.",
+            "inputSchema": { "type": "object", "properties": {
+                "seconds": { "type": "number" },
+                "window": { "type": "string" },
+                "screenshot": { "type": "boolean" }
+            }, "required": ["seconds"] }
+        }),
+    ]
+}
+
+#[derive(Deserialize, Default, Clone)]
+#[serde(deny_unknown_fields)]
+struct In {
+    x: Option<f64>,
+    y: Option<f64>,
+    to_x: Option<f64>,
+    to_y: Option<f64>,
+    image: Option<u64>,
+    window: Option<String>,
+    global: Option<bool>,
+    button: Option<String>,
+    count: Option<u32>,
+    mods: Option<String>,
+    dx: Option<f64>,
+    dy: Option<f64>,
+    keys: Option<String>,
+    repeat: Option<u32>,
+    text: Option<String>,
+    seconds: Option<f64>,
+    screenshot: Option<bool>,
+}
+
+/// What to photograph after an action.
+#[derive(Clone)]
+enum After {
+    Output(String),
+    Window(String),
+    Focused,
+}
+
+/// Runs an input tool; `reply` gets the result (now or later).
+pub fn call(app: &mut App, tool: &str, args: Json, reply: Reply) {
+    let a: In = match serde_json::from_value(if args.is_null() { json!({}) } else { args }) {
+        Ok(a) => a,
+        Err(e) => return reply(app, Err(e.to_string())),
+    };
+    if tool == WAIT {
+        return wait(app, a, reply);
+    }
+    if let Err(e) = ready(app) {
+        return reply(app, Err(e));
+    }
+    app.cap.ctl.actions += 1;
+    let r = match tool {
+        CLICK => click(app, &a),
+        MOVE => mouse_move(app, &a),
+        SCROLL => scroll(app, &a),
+        KEY => keys(app, &a),
+        TYPE => type_text(app, &a),
+        DRAG => return drag(app, a, reply),
+        _ => Err(format!("unknown tool {tool}")),
+    };
+    match r {
+        Ok((text, after)) => finish(app, &a, text, after, reply),
+        Err(e) => reply(app, Err(e)),
+    }
+}
+
+/// Replies, with a screenshot first if asked for.
+fn finish(app: &mut App, a: &In, text: String, after: After, reply: Reply) {
+    if !a.screenshot.unwrap_or(false) {
+        return reply(app, Ok((text, Vec::new())));
+    }
+    later(app, SETTLE_SHOT, move |app| shoot(app, text, after, reply));
+}
+
+/// Runs `f` once after `d`.
+fn later(app: &mut App, d: Duration, f: impl FnOnce(&mut App) + 'static) -> Option<RegistrationToken> {
+    let mut f = Some(f);
+    let t = app.handle().insert_source(Timer::from_duration(d), move |_, _, app: &mut App| {
+        if let Some(f) = f.take() {
+            f(app);
+        }
+        TimeoutAction::Drop
+    });
+    match t {
+        Ok(t) => Some(t),
+        Err(e) => {
+            eprintln!("luneod: agent timer: {e}");
+            None
+        }
+    }
+}
+
+fn shoot(app: &mut App, text: String, after: After, reply: Reply) {
+    let args = match &after {
+        After::Output(o) => json!({ "target": "monitor", "output": o }),
+        After::Window(w) => json!({ "target": "window", "window": w }),
+        After::Focused => json!({ "target": "monitor" }),
+    };
+    agent::call(
+        app,
+        agent::CAPTURE,
+        args,
+        Box::new(move |app: &mut App, r| match r {
+            Ok((t, imgs)) => reply(app, Ok((format!("{text}\n{t}"), imgs))),
+            Err(e) => reply(app, Ok((format!("{text}\n(screenshot failed: {e})"), Vec::new()))),
+        }),
+    );
+}
+
+fn wait(app: &mut App, a: In, reply: Reply) {
+    let secs = a.seconds.unwrap_or(1.0).clamp(0.0, MAX_WAIT);
+    let after = a.window.clone().map_or(After::Focused, After::Window);
+    let shot = a.screenshot.unwrap_or(true);
+    later(app, Duration::from_secs_f64(secs), move |app| {
+        let text = format!("waited {secs} s");
+        if shot { shoot(app, text, after, reply) } else { reply(app, Ok((text, Vec::new()))) }
+    });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Checks
+
+/// Lock screen or polkit dialog: no agent access at all (not even asking for it).
+pub fn sealed(app: &App) -> Option<&'static str> {
+    if app.core.lock.state != crate::lock::State::Unlocked {
+        return Some("the screen is locked");
+    }
+    if crate::polkit::dialog_open(app) {
+        return Some("an authentication dialog is open");
+    }
+    None
+}
+
+/// Why agents may neither see nor (with `input`) control the desktop right now.
+pub fn blocked(app: &App, input: bool) -> Option<&'static str> {
+    if let Some(why) = sealed(app) {
+        return Some(why);
+    }
+    if app.core.ai.session.as_ref().is_some_and(|s| s.pending.is_some()) {
+        return Some("a luneo confirmation is waiting for the user");
+    }
+    if input && app.cap.sel.is_some() {
+        return Some("the user is selecting a screen area");
+    }
+    None
+}
+
+fn paused(app: &App) -> bool {
+    let c = &app.cap.ctl;
+    c.human || c.pause_end.is_some_and(|t| Instant::now() < t)
+}
+
+fn ready(app: &mut App) -> Result<(), String> {
+    if let Some(why) = blocked(app, true) {
+        return Err(format!("not done: {why}"));
+    }
+    if paused(app) {
+        app.cap.ctl.refused_human += 1;
+        return Err("not done: the user is using the mouse or keyboard; agent input is paused until 3 s after their last input. Take a new screenshot before trying again, the screen may have changed.".into());
+    }
+    if app.cap.ctl.drag.is_some() {
+        return Err("not done: a drag is still running".into());
+    }
+    Ok(())
+}
+
+/// A luneo confirmation must not take Enter or a click that may come from an agent.
+pub fn guard_confirm(app: &App) -> bool {
+    app.cap.ctl.last_inject.is_some_and(|t| t.elapsed() < CONFIRM_GUARD)
+}
+
+fn mark(app: &mut App) {
+    app.cap.ctl.last_inject = Some(Instant::now());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Coordinates
+
+/// A visible window by address.
+fn visible_window(app: &App, addr: &str) -> Result<crate::hypr::Client, String> {
+    let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
+    let c = h.clients()?.into_iter().find(|c| c.address == addr).ok_or_else(|| format!("no window {addr}"))?;
+    if !h.model.monitors.iter().any(|m| m.active_workspace.id == c.workspace.id) {
+        return Err(format!("window {addr} is on a hidden workspace: focus it first (window_focus)"));
+    }
+    Ok(c)
+}
+
+/// x, y of a call in global logical coordinates.
+fn point(app: &App, a: &In, x: f64, y: f64) -> Result<(f64, f64), String> {
+    if a.global == Some(true) {
+        return Ok((x, y));
+    }
+    if let Some(addr) = &a.window {
+        let c = visible_window(app, addr)?;
+        return Ok((c.at.0 as f64 + x, c.at.1 as f64 + y));
+    }
+    let id = a
+        .image
+        .or_else(|| app.cap.agent.last_image())
+        .ok_or("no image yet: call screen_capture first (or pass global: true)")?;
+    let img = app.cap.agent.image(id).ok_or_else(|| format!("no image {id} (only the newest 8 are kept)"))?;
+    if x < 0.0 || y < 0.0 || x > img.shown.0 as f64 || y > img.shown.1 as f64 {
+        return Err(format!("{x},{y} is outside image {id} ({}x{})", img.shown.0, img.shown.1));
+    }
+    let f = img.full.0 as f64 / img.shown.0.max(1) as f64;
+    let (sx, sy) = (img.map.off.0 + x * f, img.map.off.1 + y * f);
+    let origin = match &img.map.src {
+        Src::Output(n) => {
+            let o = super::outputs(app).into_iter().find(|o| &o.name == n).ok_or_else(|| format!("monitor {n} is gone"))?;
+            (o.x, o.y)
+        }
+        Src::Window(addr) => {
+            let c = visible_window(app, addr)?;
+            (c.at.0 as f64, c.at.1 as f64)
+        }
+    };
+    let scale = if img.map.scale > 0.0 { img.map.scale } else { 1.0 };
+    Ok((origin.0 + sx / scale, origin.1 + sy / scale))
+}
+
+fn xy(a: &In) -> Result<(f64, f64), String> {
+    Ok((a.x.ok_or("x missing")?, a.y.ok_or("y missing")?))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pointer
+
+fn ptr(app: &mut App, out: &str) -> Result<ZwlrVirtualPointerV1, String> {
+    if let Some(p) = app.cap.ctl.ptrs.get(out) {
+        return Ok(p.clone());
+    }
+    let mgr = app.cap.ctl.ptr_mgr.clone().ok_or("the compositor offers no virtual pointer")?;
+    if mgr.version() < 2 {
+        return Err("the compositor's virtual pointer is too old (needs version 2)".into());
+    }
+    let seat = app.seat().cloned().ok_or("no seat")?;
+    let o = app.output_by_name(out).ok_or_else(|| format!("no output {out}"))?;
+    let p = mgr.create_virtual_pointer_with_output(Some(&seat), Some(&o), &app.qh(), GlobalData);
+    app.cap.ctl.ptrs.insert(out.to_string(), p.clone());
+    Ok(p)
+}
+
+/// Moves the pointer to a global logical point; returns the output's name and its local point.
+fn move_to(app: &mut App, (gx, gy): (f64, f64)) -> Result<(ZwlrVirtualPointerV1, String, (f64, f64)), String> {
+    let o = super::outputs(app)
+        .into_iter()
+        .find(|o| o.contains(gx, gy))
+        .ok_or_else(|| format!("{gx:.0},{gy:.0} is on no monitor"))?;
+    let p = ptr(app, &o.name)?;
+    let (ew, eh) = ((o.w * o.scale).round().max(1.0) as u32, (o.h * o.scale).round().max(1.0) as u32);
+    let px = (((gx - o.x) * o.scale).round().max(0.0) as u32).min(ew - 1);
+    let py = (((gy - o.y) * o.scale).round().max(0.0) as u32).min(eh - 1);
+    mark(app);
+    // Come from one pixel beside the target: a motion to where the cursor already is may be
+    // dropped, and the surface under it would get no enter / motion before a click or scroll.
+    let t = now_ms();
+    p.motion_absolute(t, if px > 0 { px - 1 } else { px + 1 }, py, ew, eh);
+    p.frame();
+    p.motion_absolute(t, px, py, ew, eh);
+    p.frame();
+    Ok((p, o.name.clone(), (gx - o.x, gy - o.y)))
+}
+
+fn button(a: &In) -> Result<u32, String> {
+    match a.button.as_deref().unwrap_or("left") {
+        "left" => Ok(BTN_LEFT),
+        "right" => Ok(BTN_RIGHT),
+        "middle" => Ok(BTN_MIDDLE),
+        b => Err(format!("button {b:?}: left, right or middle")),
+    }
+}
+
+fn press(p: &ZwlrVirtualPointerV1, t: u32, b: u32, down: bool) {
+    let state = if down { wl_pointer::ButtonState::Pressed } else { wl_pointer::ButtonState::Released };
+    p.button(t, b, state);
+    p.frame();
+}
+
+fn click(app: &mut App, a: &In) -> Result<(String, After), String> {
+    let (x, y) = xy(a)?;
+    let g = point(app, a, x, y)?;
+    let b = button(a)?;
+    let count = a.count.unwrap_or(1).clamp(1, 3);
+    let mods = match a.mods.as_deref() {
+        Some(m) if !m.trim().is_empty() => parse_combo(&format!("{m}+x"))?.0,
+        _ => Vec::new(),
+    };
+    if !mods.is_empty() {
+        mods_down(app, &mods, true)?;
+    }
+    let (p, out, local) = move_to(app, g)?;
+    let t = now_ms();
+    for i in 0..count {
+        press(&p, t + 2 * i, b, true);
+        press(&p, t + 2 * i + 1, b, false);
+    }
+    if !mods.is_empty() {
+        mods_down(app, &mods, false)?;
+    }
+    mark(app);
+    show_ring(app, &out, local);
+    let what = match count {
+        1 => "clicked",
+        2 => "double-clicked",
+        _ => "triple-clicked",
+    };
+    let name = a.button.as_deref().unwrap_or("left");
+    Ok((format!("{what} {name} at {:.0},{:.0} (global logical, monitor {out})", g.0, g.1), After::Output(out)))
+}
+
+fn mouse_move(app: &mut App, a: &In) -> Result<(String, After), String> {
+    let (x, y) = xy(a)?;
+    let g = point(app, a, x, y)?;
+    let (_, out, _) = move_to(app, g)?;
+    Ok((format!("pointer at {:.0},{:.0} (global logical, monitor {out})", g.0, g.1), After::Output(out)))
+}
+
+fn scroll(app: &mut App, a: &In) -> Result<(String, After), String> {
+    let (x, y) = xy(a)?;
+    let g = point(app, a, x, y)?;
+    let (p, out, _) = move_to(app, g)?;
+    let t = now_ms();
+    p.axis_source(wl_pointer::AxisSource::Wheel);
+    for (axis, v) in [(wl_pointer::Axis::VerticalScroll, a.dy.unwrap_or(0.0)), (wl_pointer::Axis::HorizontalScroll, a.dx.unwrap_or(0.0))] {
+        let n = v.round() as i32;
+        if n != 0 {
+            p.axis_discrete(t, axis, 15.0 * n as f64, n);
+        }
+    }
+    p.frame();
+    mark(app);
+    Ok((format!("scrolled dy {} dx {} at {:.0},{:.0}", a.dy.unwrap_or(0.0), a.dx.unwrap_or(0.0), g.0, g.1), After::Output(out)))
+}
+
+fn drag(app: &mut App, a: In, reply: Reply) {
+    let r = (|| -> Result<Drag, String> {
+        let (x, y) = xy(&a)?;
+        let to = (a.to_x.ok_or("to_x missing")?, a.to_y.ok_or("to_y missing")?);
+        let from = point(app, &a, x, y)?;
+        let to = point(app, &a, to.0, to.1)?;
+        let b = button(&a)?;
+        let (p, out, local) = move_to(app, from)?;
+        press(&p, now_ms(), b, true);
+        show_ring(app, &out, local);
+        Ok(Drag { out, from, to, button: b, step: 0, timer: None, done: None })
+    })();
+    let mut d = match r {
+        Ok(d) => d,
+        Err(e) => return reply(app, Err(e)),
+    };
+    let (from, to) = (d.from, d.to);
+    let shot_a = a.clone();
+    d.done = Some(Box::new(move |app: &mut App, r: Result<String, String>| match r {
+        Ok(_) => {
+            let out = super::outputs(app).into_iter().find(|o| o.contains(to.0, to.1)).map(|o| o.name);
+            let after = out.map_or(After::Focused, After::Output);
+            let text = format!("dragged from {:.0},{:.0} to {:.0},{:.0} (global logical)", from.0, from.1, to.0, to.1);
+            finish(app, &shot_a, text, after, reply)
+        }
+        Err(e) => reply(app, Err(e)),
+    }));
+    app.cap.ctl.drag = Some(d);
+    drag_step(app);
+}
+
+fn drag_step(app: &mut App) {
+    let Some(d) = app.cap.ctl.drag.as_mut() else { return };
+    d.timer = None;
+    d.step += 1;
+    let (step, from, to, button, out) = (d.step, d.from, d.to, d.button, d.out.clone());
+    if step <= DRAG_STEPS {
+        let f = step as f64 / DRAG_STEPS as f64;
+        let g = (from.0 + (to.0 - from.0) * f, from.1 + (to.1 - from.1) * f);
+        if let Err(e) = move_to(app, g) {
+            return drag_end(app, Err(e));
+        }
+    } else {
+        // Release where the last motion went (its output's pointer).
+        let target = super::outputs(app).into_iter().find(|o| o.contains(to.0, to.1)).map(|o| o.name).unwrap_or(out);
+        match ptr(app, &target) {
+            Ok(p) => press(&p, now_ms(), button, false),
+            Err(e) => return drag_end(app, Err(e)),
+        }
+        mark(app);
+        return drag_end(app, Ok(String::new()));
+    }
+    let wait = if step == 1 || step == DRAG_STEPS { DRAG_STEP * 4 } else { DRAG_STEP };
+    let t = later(app, wait, drag_step);
+    if let Some(d) = app.cap.ctl.drag.as_mut() {
+        d.timer = t;
+    }
+}
+
+fn drag_end(app: &mut App, r: Result<String, String>) {
+    let Some(mut d) = app.cap.ctl.drag.take() else { return };
+    if let Some(t) = d.timer.take() {
+        app.handle().remove(t);
+    }
+    if r.is_err()
+        && let Some(p) = app.cap.ctl.ptrs.values().next().cloned()
+    {
+        press(&p, now_ms(), d.button, false);
+    }
+    if let Some(done) = d.done.take() {
+        done(app, r);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Keyboard
+
+/// Modifier keys of our keymaps: (name, keysym, evdev code, mask bit).
+const MODS: [(&str, u32, u32, u32); 4] = [
+    ("shift", 0xffe1, 42, 1),
+    ("ctrl", 0xffe3, 29, 4),
+    ("alt", 0xffe9, 56, 8),
+    ("super", 0xffeb, 125, 64),
+];
+
+fn mod_index(name: &str) -> Option<usize> {
+    match name.to_ascii_lowercase().as_str() {
+        "shift" => Some(0),
+        "ctrl" | "control" => Some(1),
+        "alt" | "meta" => Some(2),
+        "super" | "win" | "logo" | "cmd" | "mod4" => Some(3),
+        _ => None,
+    }
+}
+
+/// A key name or single character → keysym.
+fn keysym(name: &str) -> Result<xkb::Keysym, String> {
+    let mut chars = name.chars();
+    if let (Some(c), None) = (chars.next(), chars.next()) {
+        return Ok(char_sym(c));
+    }
+    let alias = match name.to_ascii_lowercase().as_str() {
+        "enter" | "return" => "Return",
+        "esc" | "escape" => "Escape",
+        "backspace" => "BackSpace",
+        "del" | "delete" => "Delete",
+        "pgup" | "pageup" => "Prior",
+        "pgdn" | "pagedown" => "Next",
+        "tab" => "Tab",
+        "space" => "space",
+        "up" => "Up",
+        "down" => "Down",
+        "left" => "Left",
+        "right" => "Right",
+        "home" => "Home",
+        "end" => "End",
+        "insert" | "ins" => "Insert",
+        "plus" => "plus",
+        "minus" => "minus",
+        _ => name,
+    };
+    let s = xkb::keysym_from_name(alias, xkb::KEYSYM_NO_FLAGS);
+    let s = if s.raw() == 0 { xkb::keysym_from_name(alias, xkb::KEYSYM_CASE_INSENSITIVE) } else { s };
+    if s.raw() == 0 { Err(format!("unknown key {name:?}")) } else { Ok(s) }
+}
+
+fn char_sym(c: char) -> xkb::Keysym {
+    match c {
+        '\n' | '\r' => xkb::Keysym::new(0xff0d),
+        '\t' => xkb::Keysym::new(0xff09),
+        c => xkb::utf32_to_keysym(c as u32),
+    }
+}
+
+/// "ctrl+shift+t" → (modifier indices, keysym).
+fn parse_combo(combo: &str) -> Result<(Vec<usize>, xkb::Keysym), String> {
+    let parts: Vec<&str> = if combo == "+" { vec!["+"] } else { combo.split('+').filter(|p| !p.is_empty()).collect() };
+    let Some((last, mods)) = parts.split_last() else { return Err("empty key".into()) };
+    let mut m = Vec::new();
+    for p in mods {
+        m.push(mod_index(p).ok_or_else(|| format!("unknown modifier {p:?} in {combo:?}"))?);
+    }
+    Ok((m, keysym(last)?))
+}
+
+/// Builds a keymap holding the modifiers and `syms`; returns it with keysym → evdev code.
+fn make_keymap(syms: &[xkb::Keysym]) -> Result<(String, HashMap<u32, u32>), String> {
+    let mut codes = HashMap::new();
+    let mut keycodes = String::new();
+    let mut symbols = String::new();
+    for (_, sym, code, _) in MODS {
+        keycodes.push_str(&format!("<K{0}> = {0};\n", code + 8));
+        symbols.push_str(&format!("key <K{}> {{ [ {} ] }};\n", code + 8, xkb::keysym_get_name(xkb::Keysym::new(sym))));
+        codes.insert(sym, code);
+    }
+    let reserved: Vec<u32> = MODS.iter().map(|m| m.2).collect();
+    let mut next = 1u32;
+    for s in syms {
+        if codes.contains_key(&s.raw()) {
+            continue;
+        }
+        while reserved.contains(&next) {
+            next += 1;
+        }
+        if next + 8 > 255 {
+            return Err("too many different characters in one call".into());
+        }
+        keycodes.push_str(&format!("<K{0}> = {0};\n", next + 8));
+        let name = xkb::keysym_get_name(*s);
+        if name.is_empty() {
+            return Err(format!("no keysym for {:#x}", s.raw()));
+        }
+        symbols.push_str(&format!("key <K{}> {{ [ {name} ] }};\n", next + 8));
+        codes.insert(s.raw(), next);
+        next += 1;
+    }
+    let map = format!(
+        "xkb_keymap {{\nxkb_keycodes \"luneo\" {{ minimum = 8; maximum = 255;\n{keycodes}}};\nxkb_types \"luneo\" {{ include \"complete\" }};\nxkb_compat \"luneo\" {{ include \"complete\" }};\nxkb_symbols \"luneo\" {{\n{symbols}modifier_map Shift {{ <K50> }};\nmodifier_map Control {{ <K37> }};\nmodifier_map Mod1 {{ <K64> }};\nmodifier_map Mod4 {{ <K133> }};\n}};\n}};\n"
+    );
+    Ok((map, codes))
+}
+
+/// The virtual keyboard with `map` loaded.
+fn keyboard(app: &mut App, map: &str) -> Result<ZwpVirtualKeyboardV1, String> {
+    if app.cap.ctl.kb.is_none() {
+        let mgr = app.cap.ctl.kb_mgr.clone().ok_or("the compositor offers no virtual keyboard")?;
+        let seat = app.seat().cloned().ok_or("no seat")?;
+        app.cap.ctl.kb = Some(mgr.create_virtual_keyboard(&seat, &app.qh(), GlobalData));
+        app.cap.ctl.kb_map.clear();
+    }
+    let kb = app.cap.ctl.kb.clone().expect("created");
+    if app.cap.ctl.kb_map != map {
+        let fd = keymap_fd(map)?;
+        kb.keymap(1 /* xkb_v1 */, fd.as_fd(), map.len() as u32 + 1);
+        app.cap.ctl.kb_map = map.to_string();
+    }
+    Ok(kb)
+}
+
+/// Presses (`down`) or releases the modifiers with the virtual keyboard.
+fn mods_down(app: &mut App, mods: &[usize], down: bool) -> Result<(), String> {
+    let (map, _) = make_keymap(&[])?;
+    let kb = keyboard(app, &map)?;
+    let t = now_ms();
+    let mut mask = 0;
+    for &i in mods {
+        mask |= MODS[i].3;
+        kb.key(t, MODS[i].2, down as u32);
+    }
+    kb.modifiers(if down { mask } else { 0 }, 0, 0, 0);
+    mark(app);
+    Ok(())
+}
+
+/// Sends `seq` (modifier indices + keysym per press) through the virtual keyboard.
+fn send_keys(app: &mut App, seq: &[(Vec<usize>, xkb::Keysym)]) -> Result<(), String> {
+    let syms: Vec<xkb::Keysym> = seq.iter().map(|(_, s)| *s).collect();
+    let (map, codes) = make_keymap(&syms)?;
+    let kb = keyboard(app, &map)?;
+    let mut t = now_ms();
+    for (mods, sym) in seq {
+        let code = codes[&sym.raw()];
+        let mut mask = 0;
+        for &i in mods {
+            mask |= MODS[i].3;
+            kb.key(t, MODS[i].2, 1);
+        }
+        if mask != 0 {
+            kb.modifiers(mask, 0, 0, 0);
+        }
+        kb.key(t, code, 1);
+        kb.key(t + 1, code, 0);
+        for &i in mods.iter().rev() {
+            kb.key(t + 1, MODS[i].2, 0);
+        }
+        if mask != 0 {
+            kb.modifiers(0, 0, 0, 0);
+        }
+        t += 2;
+    }
+    mark(app);
+    Ok(())
+}
+
+fn keys(app: &mut App, a: &In) -> Result<(String, After), String> {
+    let spec = a.keys.as_deref().unwrap_or("").trim();
+    if spec.is_empty() {
+        return Err("keys missing".into());
+    }
+    let combos: Vec<&str> = spec.split_whitespace().collect();
+    let mut seq = Vec::new();
+    for _ in 0..a.repeat.unwrap_or(1).clamp(1, 50) {
+        for c in &combos {
+            seq.push(parse_combo(c)?);
+        }
+    }
+    if let Some(w) = &a.window {
+        to_window(app, w, &seq)?;
+        return Ok((format!("sent {spec} to window {w}"), After::Window(w.clone())));
+    }
+    send_keys(app, &seq)?;
+    Ok((format!("pressed {spec} in the focused window"), After::Focused))
+}
+
+fn type_text(app: &mut App, a: &In) -> Result<(String, After), String> {
+    let text = a.text.as_deref().unwrap_or("");
+    if text.is_empty() {
+        return Err("text missing".into());
+    }
+    if text.chars().count() > MAX_TEXT {
+        return Err(format!("text too long (≤ {MAX_TEXT} characters per call)"));
+    }
+    let seq: Vec<(Vec<usize>, xkb::Keysym)> = text.chars().filter(|&c| c != '\r').map(|c| (Vec::new(), char_sym(c))).collect();
+    let n = text.chars().count();
+    if let Some(w) = &a.window {
+        to_window(app, w, &seq)?;
+        return Ok((format!("typed {n} characters into window {w}"), After::Window(w.clone())));
+    }
+    // Keymaps hold ≤ ~240 keys: long texts with many different characters go in chunks.
+    let mut chunk: Vec<(Vec<usize>, xkb::Keysym)> = Vec::new();
+    let mut distinct = std::collections::HashSet::new();
+    for k in seq {
+        if distinct.insert(k.1.raw()) && distinct.len() > 200 {
+            send_keys(app, &chunk)?;
+            chunk.clear();
+            distinct.clear();
+            distinct.insert(k.1.raw());
+        }
+        chunk.push(k);
+    }
+    send_keys(app, &chunk)?;
+    Ok((format!("typed {n} characters into the focused window"), After::Focused))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Keys to a window without focus (Hyprland send_shortcut)
+
+/// The user's main keyboard keymap (for keycodes and levels).
+fn user_keymap(app: &mut App) -> Result<&UserKeymap, String> {
+    let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
+    let devs: Json = serde_json::from_str(&h.request("j/devices")?).map_err(|e| e.to_string())?;
+    let kbs = devs["keyboards"].as_array().cloned().unwrap_or_default();
+    let main = kbs.iter().find(|k| k["main"].as_bool() == Some(true)).or(kbs.first()).ok_or("no keyboard")?;
+    let (layout, variant) = (main["layout"].as_str().unwrap_or("us"), main["variant"].as_str().unwrap_or(""));
+    let idx = main["active_layout_index"].as_u64().unwrap_or(0) as u32;
+    let id = format!("{layout}|{variant}|{idx}");
+    if app.cap.ctl.user_km.as_ref().is_none_or(|k| k.id != id) {
+        let ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        let km = xkb::Keymap::new_from_names(&ctx, "", "", layout, variant, None, xkb::KEYMAP_COMPILE_NO_FLAGS)
+            .ok_or_else(|| format!("cannot compile keymap {layout} {variant}"))?;
+        let mut syms = HashMap::new();
+        let (min, max) = (km.min_keycode().raw(), km.max_keycode().raw());
+        for code in min..=max {
+            let kc = xkb::Keycode::new(code);
+            let li = idx.min(km.num_layouts_for_key(kc).saturating_sub(1));
+            for level in 0..km.num_levels_for_key(kc, li).min(4) {
+                for s in km.key_get_syms_by_level(kc, li, level) {
+                    // Prefer the lowest level and the main block (lowest keycode) for each keysym.
+                    syms.entry(s.raw()).or_insert((code, level));
+                }
+            }
+        }
+        app.cap.ctl.user_km = Some(UserKeymap { id, syms });
+    }
+    Ok(app.cap.ctl.user_km.as_ref().expect("set"))
+}
+
+fn to_window(app: &mut App, addr: &str, seq: &[(Vec<usize>, xkb::Keysym)]) -> Result<(), String> {
+    let exists = app.core.hypr.as_ref().ok_or("no Hyprland connection")?.clients()?.iter().any(|c| c.address == addr);
+    if !exists {
+        return Err(format!("no window {addr}"));
+    }
+    let km = user_keymap(app)?;
+    let mut lua = String::new();
+    let mut missing = String::new();
+    for (mods, sym) in seq {
+        let Some(&(code, level)) = km.syms.get(&sym.raw()) else {
+            missing.push_str(&xkb::keysym_to_utf8(*sym));
+            continue;
+        };
+        let mut m: Vec<&str> = mods.iter().map(|&i| ["SHIFT", "CTRL", "ALT", "SUPER"][i]).collect();
+        if level & 1 == 1 && !m.contains(&"SHIFT") {
+            m.push("SHIFT");
+        }
+        if level >= 2 {
+            m.push("MOD5");
+        }
+        lua.push_str(&format!(
+            "hl.dispatch(hl.dsp.send_shortcut({{ mods = \"{}\", key = \"code:{code}\", window = {} }}))\n",
+            m.join(" "),
+            crate::hypr::lua_str(&format!("address:{addr}"))
+        ));
+    }
+    if !missing.is_empty() {
+        return Err(format!(
+            "not done: {missing:?} is not on the user's keyboard layout; focus the window (window_focus) and type without `window`"
+        ));
+    }
+    mark(app);
+    let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
+    let r = h.request(&format!("eval {lua}"))?;
+    if r.trim() != "ok" {
+        return Err(format!("hyprland: {}", r.trim()));
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Human priority
+
+pub struct AgentIdle;
+
+impl Dispatch2<ExtIdleNotificationV1, App> for AgentIdle {
+    fn event(&self, app: &mut App, _: &ExtIdleNotificationV1, e: ext_idle_notification_v1::Event, _: &Connection, _: &QueueHandle<App>) {
+        match e {
+            ext_idle_notification_v1::Event::Idled => idle_event(app, true),
+            ext_idle_notification_v1::Event::Resumed => idle_event(app, false),
+            _ => {}
+        }
+    }
+}
+
+fn idle_event(app: &mut App, idled: bool) {
+    let c = &mut app.cap.ctl;
+    if !idled {
+        if c.last_inject.is_some_and(|t| t.elapsed() < OWN_ECHO) {
+            return;
+        }
+        c.human = true;
+        c.human_seen += 1;
+        c.pause_end = None;
+        if let Some(t) = c.pause_timer.take() {
+            app.handle().remove(t);
+        }
+        if std::env::var_os("LUNEO_AGENT_DEBUG").is_some() {
+            eprintln!("luneod: agent input paused (user input)");
+        }
+    } else if c.human {
+        c.human = false;
+        let rest = HUMAN_PAUSE.saturating_sub(Duration::from_millis(IDLE_MS as u64));
+        c.pause_end = Some(Instant::now() + rest);
+        let t = later(app, rest, |app| {
+            app.cap.ctl.pause_timer = None;
+            refresh_pill(app);
+        });
+        app.cap.ctl.pause_timer = t;
+    } else {
+        return;
+    }
+    refresh_pill(app);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Grant lifecycle, pill, kill switch
+
+/// Brings the pill, idle watch and expiry timer in line with the grants.
+pub fn sync(app: &mut App) {
+    let next = app.cap.agent.expire();
+    if let Some(t) = app.cap.ctl.expiry_timer.take() {
+        app.handle().remove(t);
+    }
+    let Some(next) = next else { return teardown(app) };
+    if app.cap.ctl.idle.is_none() {
+        app.cap.ctl.idle = app.input_idle_notification(IDLE_MS, AgentIdle);
+    }
+    app.cap.ctl.expiry_timer = later(app, next + Duration::from_secs(1), |app| {
+        app.cap.ctl.expiry_timer = None;
+        sync(app);
+    });
+    refresh_pill(app);
+}
+
+fn teardown(app: &mut App) {
+    drag_end(app, Err("stopped".into()));
+    let c = &mut app.cap.ctl;
+    for (_, p) in c.ptrs.drain() {
+        p.destroy();
+    }
+    if let Some(kb) = c.kb.take() {
+        kb.destroy();
+    }
+    c.kb_map.clear();
+    if let Some(n) = c.idle.take() {
+        n.destroy();
+    }
+    c.human = false;
+    c.pause_end = None;
+    if let Some(t) = c.pause_timer.take() {
+        app.handle().remove(t);
+    }
+    hide_pills(app);
+    hide_ring(app);
+}
+
+/// Kill switch: every grant ends and its connection is never asked again. Returns how many.
+pub fn stop(app: &mut App) -> usize {
+    let ids: Vec<u64> = app.cap.agent.grants.keys().copied().collect();
+    for id in &ids {
+        app.cap.agent.revoked.insert(*id);
+    }
+    app.cap.agent.grants.clear();
+    sync(app);
+    ids.len()
+}
+
+fn pill_text(app: &App) -> String {
+    let mut names: Vec<&str> = app.cap.agent.grants.values().map(|g| g.agent.as_str()).collect();
+    names.sort();
+    names.dedup();
+    let who = names.join(", ");
+    if paused(app) { format!("{who} · paused while you work") } else { format!("{who} · has control · click to stop") }
+}
+
+fn pill_font(t: &crate::theme::Theme) -> Font {
+    Font { family: t.font_ui, size: t.fs_small, weight: 400 }
+}
+
+/// Pills on every monitor (the user may be looking at any of them).
+fn refresh_pill(app: &mut App) {
+    if app.cap.agent.grants.is_empty() || !app.ready() {
+        return;
+    }
+    let text = pill_text(app);
+    let t = app.theme;
+    let tw = app.measure(1.0, |_, c| c.measure(&text, pill_font(&t)));
+    let h = (t.fs_small * 2.4).round() as u32;
+    let w = (tw + h as f32 * 1.6).ceil() as u32;
+    let outs = app.output_names();
+    for r in app.roles() {
+        if let Role::AgentPill(o) = &r
+            && !outs.contains(o)
+        {
+            app.unmap(&r);
+        }
+    }
+    for out in outs {
+        let spec = Spec {
+            layer: Layer::Overlay,
+            anchor: Anchor::TOP,
+            size: (w, h),
+            margin: [(t.pad * 1.5) as i32, 0, 0, 0],
+            keyboard: KeyboardInteractivity::None,
+            input: true,
+            namespace: "luneo-capture",
+            output: Some(out.clone()),
+            tiny: false,
+        };
+        let role = Role::AgentPill(out);
+        app.place(role.clone(), spec);
+        if app.is_mapped(&role) {
+            draw_pill(app, &role);
+        }
+    }
+}
+
+fn hide_pills(app: &mut App) {
+    for r in app.roles() {
+        if matches!(r, Role::AgentPill(_)) {
+            app.unmap(&r);
+        }
+    }
+}
+
+fn draw_pill(app: &mut App, role: &Role) {
+    let text = pill_text(app);
+    let active = !paused(app);
+    let t = app.theme;
+    app.present(role, move |_, c, w, h| {
+        let r = t.radius_pill.min(h / 2.0);
+        c.rrect(0.0, 0.0, w, h, r, t.surface);
+        c.border(0.0, 0.0, w, h, r, t.border.max(1.0), if active { t.accent } else { t.line_strong });
+        let d = 8.0;
+        c.rrect(h * 0.45, (h - d) / 2.0, d, d, d / 2.0, if active { t.accent } else { t.muted });
+        c.text(h * 0.45 + d + 8.0, h / 2.0, &text, pill_font(&t), if active { t.text } else { t.muted });
+        Hits::default()
+    });
+}
+
+fn show_ring(app: &mut App, out: &str, (x, y): (f64, f64)) {
+    if let Some(t) = app.cap.ctl.ring.as_mut().and_then(|r| r.timer.take()) {
+        app.handle().remove(t);
+    }
+    let r = RING_R as i32;
+    let spec = Spec {
+        layer: Layer::Overlay,
+        anchor: Anchor::TOP | Anchor::LEFT,
+        size: (RING_R * 2, RING_R * 2),
+        margin: [y.round() as i32 - r, 0, 0, x.round() as i32 - r],
+        keyboard: KeyboardInteractivity::None,
+        input: false,
+        namespace: "luneo-capture",
+        output: Some(out.to_string()),
+        tiny: false,
+    };
+    app.cap.ctl.ring = Some(Ring { start: Instant::now(), timer: None });
+    app.place(Role::AgentRing, spec);
+    if app.is_mapped(&Role::AgentRing) {
+        draw_ring(app);
+    }
+    ring_tick(app);
+}
+
+fn ring_tick(app: &mut App) {
+    let t = later(app, RING_STEP, |app| {
+        let Some(r) = app.cap.ctl.ring.as_mut() else { return };
+        r.timer = None;
+        if r.start.elapsed() >= RING_TIME {
+            hide_ring(app);
+            return;
+        }
+        if app.is_mapped(&Role::AgentRing) {
+            draw_ring(app);
+        }
+        ring_tick(app);
+    });
+    if let Some(r) = app.cap.ctl.ring.as_mut() {
+        r.timer = t;
+    }
+}
+
+fn draw_ring(app: &mut App) {
+    let Some(r) = &app.cap.ctl.ring else { return };
+    let p = (r.start.elapsed().as_secs_f32() / RING_TIME.as_secs_f32()).min(1.0);
+    let t = app.theme;
+    app.present(&Role::AgentRing, move |_, c, w, h| {
+        let ease = 1.0 - (1.0 - p) * (1.0 - p);
+        let rad = 5.0 + (w / 2.0 - 7.0) * ease;
+        c.set_alpha(1.0 - p * 0.85);
+        c.border(w / 2.0 - rad, h / 2.0 - rad, rad * 2.0, rad * 2.0, rad, 2.5, t.accent);
+        c.rrect(w / 2.0 - 3.0, h / 2.0 - 3.0, 6.0, 6.0, 3.0, t.accent);
+        Hits::default()
+    });
+}
+
+/// Takes the click ring off screen; returns how long the compositor needs for that.
+pub fn hide_ring(app: &mut App) -> Duration {
+    let Some(mut r) = app.cap.ctl.ring.take() else { return Duration::ZERO };
+    if let Some(t) = r.timer.take() {
+        app.handle().remove(t);
+    }
+    let was = app.is_mapped(&Role::AgentRing);
+    app.unmap(&Role::AgentRing);
+    if was { UNMAP_SETTLE } else { Duration::ZERO }
+}
+
+/// Pointer events on the pill: a click stops every agent.
+pub fn input(app: &mut App, ev: &Input) -> bool {
+    match ev {
+        Input::Click(Role::AgentPill(_), ..) => {
+            stop(app);
+            true
+        }
+        Input::Enter(Role::AgentPill(_))
+        | Input::Leave(Role::AgentPill(_))
+        | Input::Motion(Role::AgentPill(_), ..)
+        | Input::Release(Role::AgentPill(_), ..)
+        | Input::Scroll(Role::AgentPill(_), _) => true,
+        _ => false,
+    }
+}
+
+pub fn redraw(app: &mut App, role: &Role) {
+    match role {
+        Role::AgentPill(_) => draw_pill(app, role),
+        Role::AgentRing => draw_ring(app),
+        _ => {}
+    }
+}
+
+pub fn state(app: &App) -> Json {
+    let c = &app.cap.ctl;
+    json!({
+        "available": { "pointer": c.ptr_mgr.as_ref().map(|m| m.version()), "keyboard": c.kb_mgr.is_some() },
+        "pointers": c.ptrs.keys().collect::<Vec<_>>(),
+        "keyboard": c.kb.is_some(),
+        "watching_input": c.idle.is_some(),
+        "user_active": c.human,
+        "paused": paused(app),
+        "pills": app.roles().iter().filter(|r| app.is_mapped(r)).filter_map(|r| match r { Role::AgentPill(o) => Some(o.clone()), _ => None }).collect::<Vec<_>>(),
+        "drag": c.drag.is_some(),
+        "actions": c.actions,
+        "refused_user_active": c.refused_human,
+        "user_input_seen": c.human_seen,
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Helpers
+
+fn now_ms() -> u32 {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: plain clock read into a local.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    (ts.tv_sec as u64 * 1000 + ts.tv_nsec as u64 / 1_000_000) as u32
+}
+
+/// A keymap in a memfd (NUL-terminated, as the protocol wants).
+fn keymap_fd(map: &str) -> Result<OwnedFd, String> {
+    // SAFETY: memfd_create with a static name.
+    let fd = unsafe { libc::memfd_create(c"luneo-agent-keymap".as_ptr(), libc::MFD_CLOEXEC) };
+    if fd < 0 {
+        return Err("memfd_create failed".into());
+    }
+    // SAFETY: fresh fd owned here.
+    let mut f = unsafe { File::from_raw_fd(fd) };
+    f.write_all(map.as_bytes()).and_then(|_| f.write_all(&[0])).map_err(|e| e.to_string())?;
+    Ok(OwnedFd::from(f))
+}
+
+macro_rules! ignore_events {
+    ($($t:ty),* $(,)?) => {$(
+        impl Dispatch2<$t, App> for GlobalData {
+            fn event(&self, _: &mut App, _: &$t, _: <$t as Proxy>::Event, _: &Connection, _: &QueueHandle<App>) {}
+        }
+    )*};
+}
+
+ignore_events!(ZwlrVirtualPointerManagerV1, ZwlrVirtualPointerV1);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn combos() {
+        let (m, s) = parse_combo("ctrl+shift+t").unwrap();
+        assert_eq!(m, vec![1, 0]);
+        assert_eq!(s.raw(), 't' as u32);
+        assert_eq!(parse_combo("Return").unwrap().1.raw(), 0xff0d);
+        assert_eq!(parse_combo("enter").unwrap().1.raw(), 0xff0d);
+        assert_eq!(parse_combo("super+2").unwrap().0, vec![3]);
+        assert_eq!(parse_combo("+").unwrap().1.raw(), '+' as u32);
+        assert!(parse_combo("hyper+x").is_err());
+        assert!(parse_combo("ctrl+nosuchkey").is_err());
+    }
+
+    #[test]
+    fn keymap_compiles() {
+        let syms: Vec<xkb::Keysym> = "Hällo €😀\n".chars().map(char_sym).collect();
+        let (map, codes) = make_keymap(&syms).unwrap();
+        let ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        let km = xkb::Keymap::new_from_string(&ctx, map, xkb::KEYMAP_FORMAT_TEXT_V1, xkb::KEYMAP_COMPILE_NO_FLAGS)
+            .expect("keymap compiles");
+        for s in &syms {
+            let code = codes[&s.raw()];
+            assert_eq!(km.key_get_syms_by_level(xkb::Keycode::new(code + 8), 0, 0), &[*s]);
+        }
+        // Modifier keys sit on their usual codes with their modifiers.
+        assert_eq!(codes[&0xffe1], 42);
+        assert_eq!(codes[&0xffe3], 29);
+    }
+}

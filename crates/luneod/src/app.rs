@@ -82,6 +82,10 @@ pub enum Role {
     Capture(String),
     /// Countdown pill of a delayed capture.
     CapturePill,
+    /// Pill naming the agents with desktop control, one per output (M8f).
+    AgentPill(String),
+    /// Short ring at an agent's click.
+    AgentRing,
 }
 
 /// Layer surface parameters.
@@ -316,12 +320,18 @@ pub fn connect(theme: Theme) -> Result<(App, EventLoop<'static, App>), String> {
         trim_timer: None,
         bg: Default::default(),
         clip: crate::clipboard::Clip::new(globals.bind(&qh, 1..=1, GlobalData).ok(), globals.bind(&qh, 1..=1, GlobalData).ok()),
-        cap: crate::capture::Cap::new(crate::capture::wl::Wl::new(
-            globals.bind(&qh, 1..=1, GlobalData).ok(),
-            globals.bind(&qh, 1..=1, GlobalData).ok(),
-            globals.bind(&qh, 1..=1, GlobalData).ok(),
-            globals.bind(&qh, 1..=1, GlobalData).ok(),
-        )),
+        cap: crate::capture::Cap::new(
+            crate::capture::wl::Wl::new(
+                globals.bind(&qh, 1..=1, GlobalData).ok(),
+                globals.bind(&qh, 1..=1, GlobalData).ok(),
+                globals.bind(&qh, 1..=1, GlobalData).ok(),
+                globals.bind(&qh, 1..=1, GlobalData).ok(),
+            ),
+            crate::capture::control::Control::new(
+                globals.bind(&qh, 1..=2, GlobalData).ok(),
+                globals.bind(&qh, 1..=1, GlobalData).ok(),
+            ),
+        ),
         theme_id: "ember".into(),
     };
     let mut event_loop = event_loop;
@@ -888,6 +898,7 @@ impl App {
             Role::Osd => self.draw_osd(),
             Role::Background(_) => crate::background::redraw(self, role),
             Role::Capture(_) | Role::CapturePill => crate::capture::redraw(self, role),
+            Role::AgentPill(_) | Role::AgentRing => crate::capture::control::redraw(self, role),
             _ => ui::redraw(self, role),
         }
     }
@@ -1182,6 +1193,19 @@ impl App {
     pub fn idle_notification(&self, ms: u64, which: crate::idle::Which) -> Option<ext_idle_notification_v1::ExtIdleNotificationV1> {
         let (n, seat) = (self.idle_notifier.as_ref()?, self.seat.as_ref()?);
         Some(n.get_idle_notification(ms.min(u32::MAX as u64) as u32, seat, &self.qh, IdleData(which)))
+    }
+
+    /// An idle notification counting input only (ext-idle-notify v2, else plain), for agent control.
+    pub fn input_idle_notification<U>(&self, ms: u32, data: U) -> Option<ext_idle_notification_v1::ExtIdleNotificationV1>
+    where
+        U: Dispatch2<ext_idle_notification_v1::ExtIdleNotificationV1, App> + Send + Sync + 'static,
+    {
+        let (n, seat) = (self.idle_notifier.as_ref()?, self.seat.as_ref()?);
+        Some(if n.version() >= 2 {
+            n.get_input_idle_notification(ms, seat, &self.qh, data)
+        } else {
+            n.get_idle_notification(ms, seat, &self.qh, data)
+        })
     }
 
     pub fn seat(&self) -> Option<&wl_seat::WlSeat> {

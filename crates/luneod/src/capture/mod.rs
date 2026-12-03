@@ -8,6 +8,7 @@
 //! picks from that image (magnifier with pixel grid).
 
 pub mod agent;
+pub mod control;
 pub mod out;
 pub mod wl;
 
@@ -155,11 +156,12 @@ pub struct Cap {
     /// Screenshot toasts: notification id → file.
     pub shots: HashMap<u32, std::path::PathBuf>,
     pub agent: agent::Agent,
+    pub ctl: control::Control,
 }
 
 impl Cap {
-    pub fn new(wl: wl::Wl) -> Cap {
-        Cap { wl, ..Default::default() }
+    pub fn new(wl: wl::Wl, ctl: control::Control) -> Cap {
+        Cap { wl, ctl, ..Default::default() }
     }
 
     pub fn open(&self) -> bool {
@@ -535,6 +537,9 @@ pub fn crop_shot(s: &Shot, (x, y, w, h): (u32, u32, u32, u32)) -> Shot {
 
 /// Pointer / key events while the overlay is open. Returns whether they were ours.
 pub fn input(app: &mut App, ev: &Input) -> bool {
+    if control::input(app, ev) {
+        return true;
+    }
     if app.cap.sel.is_none() {
         return false;
     }
@@ -983,6 +988,7 @@ pub fn state(app: &App) -> serde_json::Value {
         "countdown": app.cap.pill.as_ref().map(|p| p.left),
         "busy": app.cap.wl.busy(),
         "agent": agent::state(app),
+        "control": control::state(app),
     })
 }
 

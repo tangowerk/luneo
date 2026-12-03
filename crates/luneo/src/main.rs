@@ -16,6 +16,7 @@ usage: luneo [--json] <command>
   workspace <id>                            switch workspace
   close [--yes]                             close the active window (irreversible)
   lock                                      lock the screen (luneo-lock)
+  agent stop                                kill switch: end every agent's screen and input access
   media <play-pause|next|prev>              media player that started playing last (MPRIS)
   awake [on|off]                            stay awake: no idle lock/suspend (default: toggle)
   theme <name>                              config.set theme.name (ember, lunar, glass, user themes)
@@ -133,6 +134,10 @@ fn main() -> ExitCode {
         },
         "close" => act(Ok(("window.close", json!({})))),
         "lock" => act(Ok(("lock", json!({})))),
+        "agent" => match a(1) {
+            Some("stop") => act(Ok(("agent.stop", json!({})))),
+            _ => Err("agent stop".into()),
+        },
         "media" => match a(1) {
             Some(c) => act(Ok(("media.control", json!({ "cmd": c })))),
             None => Err("media play-pause|next|prev".into()),
