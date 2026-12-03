@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds luneo and installs it for the current user (no root):
-#   ~/.local/bin/{luneod,luneo}, ~/.local/share/luneo/{binds.sh,sounds/,emoji/,themes/,templates/},
+#   ~/.local/bin/{luneod,luneo,luneo-lock,luneo-rec}, ~/.local/share/luneo/{binds.sh,sounds/,emoji/,themes/,templates/},
 #   ~/.config/systemd/user/luneod.service (enabled; routes the keys to luneo at runtime,
 #   ~/.config/hypr is not touched; `hyprctl reload` drops the binds until the next restart).
 # Usage: scripts/install-user.sh [--no-build]
@@ -15,6 +15,7 @@ unitdir=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
 install -Dm755 "$repo/target/release/luneod" "$bin/luneod"
 install -Dm755 "$repo/target/release/luneo" "$bin/luneo"
 install -Dm755 "$repo/target/release/luneo-lock" "$bin/luneo-lock"
+install -Dm755 "$repo/target/release/luneo-rec" "$bin/luneo-rec"
 install -Dm755 "$repo/scripts/dev-binds.sh" "$share/binds.sh"
 install -Dm644 -t "$share/sounds" "$repo"/assets/sounds/*.oga
 install -Dm644 -t "$share/emoji" "$repo"/assets/emoji/*

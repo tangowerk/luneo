@@ -179,7 +179,7 @@ fn num(t: &Theme, size: f32, strong: bool) -> Font {
     Font { family: t.font_num, size, weight: if strong { t.weight_strong } else { 400 } }
 }
 
-fn icon(size: f32) -> Font {
+pub fn icon(size: f32) -> Font {
     Font { family: ICON_FONT, size, weight: 400 }
 }
 
@@ -816,7 +816,17 @@ pub fn marker_size(c: &mut Canvas, t: &Theme, dots: usize, count: usize, dnd: bo
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn paint_marker(c: &mut Canvas, t: &Theme, normal: bool, urgent: bool, count: usize, dnd: bool, w: f32, h: f32) -> Hits {
+pub fn paint_marker(
+    c: &mut Canvas,
+    t: &Theme,
+    normal: bool,
+    urgent: bool,
+    count: usize,
+    dnd: bool,
+    rec: bool,
+    w: f32,
+    h: f32,
+) -> Hits {
     let mut hits = Hits::default();
     let r = t.radius_pill.min(h / 2.0);
     c.rrect(0.0, 0.0, w, h, r, t.surface);
@@ -828,6 +838,10 @@ pub fn paint_marker(c: &mut Canvas, t: &Theme, normal: bool, urgent: bool, count
         x += 18.0;
     }
     let dot = |c: &mut Canvas, x: f32, col: Rgba| c.rrect(x, cy - 3.5, 7.0, 7.0, 3.5, col);
+    if rec {
+        dot(c, x, crate::capture::video::REC_RED);
+        x += 13.0;
+    }
     if normal {
         dot(c, x, t.accent);
         x += 13.0;

@@ -86,6 +86,8 @@ pub enum Role {
     AgentPill(String),
     /// Short ring at an agent's click.
     AgentRing,
+    /// Recording pill (time, pause, stop) on an output (M8g).
+    RecPill(String),
 }
 
 /// Layer surface parameters.
@@ -897,7 +899,7 @@ impl App {
         match role {
             Role::Osd => self.draw_osd(),
             Role::Background(_) => crate::background::redraw(self, role),
-            Role::Capture(_) | Role::CapturePill => crate::capture::redraw(self, role),
+            Role::Capture(_) | Role::CapturePill | Role::RecPill(_) => crate::capture::redraw(self, role),
             Role::AgentPill(_) | Role::AgentRing => crate::capture::control::redraw(self, role),
             _ => ui::redraw(self, role),
         }

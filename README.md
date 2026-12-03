@@ -21,12 +21,13 @@ the idle chain, the polkit agent and `luneo uninstall --restore` exist. Not read
 - `crates/luneo`: the command line interface.
 - `crates/lock`: `luneo-lock`, the lock screen and (with `--polkit`) the polkit dialog (separate
   processes: the password never enters luneod).
+- `crates/rec`: `luneo-rec`, the screen recorder (Vulkan Video H.264, Opus, fragmented MP4).
 - `crates/proto`: IPC types (JSON lines over a Unix socket).
 - `spike/`, `mockups/`, `docs/`: measurement references, style mockups, analysis and results.
 
 ## Build
-Needs Rust (2024 edition), `shaderc` (glslc), `clang` (pipewire-rs bindings), and the PipeWire,
-libudev, libdbus and libxkbcommon development files (part of the regular Arch packages).
+Needs Rust (2024 edition), `shaderc` (glslc), `clang` (pipewire-rs bindings), `opus`, and the
+PipeWire, libudev, libdbus and libxkbcommon development files (part of the regular Arch packages).
 
 ```sh
 cargo build --release --workspace
@@ -53,6 +54,7 @@ luneo palette clipboard|emoji                   clipboard history, emoji picker
 luneo palette menu                              system menu (power, toggles, audio, displays)
 luneo media play-pause|next|prev                media player that started playing last
 luneo capture [screenshot|text|ask|color] [select|monitor|window] [SECONDS] [OUTPUT]
+luneo record [toggle|stop|pause|select|monitor [OUTPUT]|window]   screen recording
 luneo items [clear]                             luneo item rm <id> | item rm source=<s>
 luneo run <action> key=value … [--dry-run] [--yes]
 luneo undo | journal | actions | introspect | subscribe [prefix …]
@@ -223,10 +225,23 @@ comes out whole). The overlay must hide without animation; for Hyprland:
 ```lua
 hl.layer_rule({ match = { namespace = "^luneo-capture$" }, no_anim = true, animation = "none" })
 ```
+Recording: R in the overlay (or `luneo record`, Alt+Print) records a window, region or monitor
+with `luneo-rec`, a separate process: H.264 via Vulkan Video (no CPU/VA-API fallback), Opus audio,
+fragmented MP4 (a crash leaves a playable file), variable frame rate up to `[capture] video_fps`
+(60), `video_quality` low/medium/high/near-lossless, `video_cursor`. D / M in the overlay toggle
+desktop audio and microphone (kept for next time). A pill outside the recorded area shows the
+time with pause and stop (on another monitor for monitor recordings it shows only "REC": every
+update there could cost the recorded monitor a frame); Alt+Print again stops, Shift+Alt+Print
+pauses. Files go to `XDG_VIDEOS_DIR/Screencasts` (`video_dir`), the toast offers open / folder /
+copy path / delete. A window recording follows the window; later resizes are fitted with borders.
+
 Agents see the screen through MCP: `screen_capture` (monitor, all, a window by address – also on
 hidden workspaces – or a region), `screen_zoom` (a part of an earlier image at full resolution)
 and `screen_ocr`. Images go out as JPEG with the long edge ≤ 1568 px; the full-resolution copy
-stays in `$XDG_RUNTIME_DIR/luneo-agent/` (last 8).
+stays in `$XDG_RUNTIME_DIR/luneo-agent/` (last 8). Over time: `screen_wait` (returns when a
+window/region/monitor changes, ≤ 120 s), `screen_contact_sheet` (up to 4x4 timestamped frames
+over ≤ 120 s in one image) and `screen_record` (start/stop a recording file, ≤ 5 min, prefix
+`luneo-agent-`, stopped by the kill switch).
 
 Agents also act like a person at the desk: `mouse_click`, `mouse_move`, `mouse_drag`,
 `mouse_scroll` (coordinates in pixels of the newest screenshot, window-relative or global),

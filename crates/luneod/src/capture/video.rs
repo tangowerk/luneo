@@ -1,0 +1,742 @@
+//! Screen recording (M8g): luneod starts and steers `luneo-rec`, shows the recording pill
+//! (time, pause/resume, stop) outside the recorded area, a red dot in the marker, and the
+//! toast with the first frame when the file is done.
+//!
+//! luneo-rec talks JSON lines on stdout (`started`, `paused`, `resumed`, `stopped`, `warning`,
+//! `error`) and takes `pause` / `resume` / `stop` on stdin. If it dies, the fragmented MP4
+//! written so far stays playable.
+
+use std::io::Write;
+use std::os::fd::{AsFd, AsRawFd};
+use std::path::{Path, PathBuf};
+use std::process::{ChildStdin, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use calloop::generic::Generic;
+use calloop::timer::{TimeoutAction, Timer};
+use calloop::{Interest, Mode as CMode, PostAction, RegistrationToken};
+use luneo_render::{Font, Rgba};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value as Json, json};
+use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
+
+use super::wl::{Shot, Source};
+use super::{Area, Out};
+use crate::app::{App, Input, Role, Spec};
+use crate::notify::{ImageHint, Request};
+use crate::panel::Hits;
+
+/// Red of the recording dot.
+pub const REC_RED: Rgba = Rgba(232, 64, 56, 255);
+/// Agent recordings end after this at the latest.
+pub const AGENT_MAX_SECS: u64 = 300;
+
+/// Audio choice of the overlay (kept in state).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct AudioChoice {
+    pub desktop: bool,
+    pub mic: bool,
+}
+
+impl Default for AudioChoice {
+    fn default() -> Self {
+        AudioChoice { desktop: true, mic: false }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum State {
+    Starting,
+    Running,
+    Paused,
+}
+
+/// Who waits for the recording to end (agent `screen_record stop`).
+pub type Waiter = Box<dyn FnOnce(&mut App, Result<Json, String>)>;
+
+pub struct Recording {
+    pid: u32,
+    stdin: Option<ChildStdin>,
+    pub path: PathBuf,
+    area: Area,
+    /// Agent connection that started it.
+    pub agent: Option<u64>,
+    state: State,
+    /// Recorded time so far: accumulated plus the running stretch.
+    acc: Duration,
+    since: Option<Instant>,
+    pill: Option<String>,
+    pill_timer: Option<RegistrationToken>,
+    /// The pill sits on another output than the recorded one: it shows no running time, as every
+    /// commit there can cost the recorded output a frame (eDP-1 PSR makes DP-2 drop one).
+    pill_static: bool,
+    preview: Option<Shot>,
+    out_token: Option<RegistrationToken>,
+    buf: Vec<u8>,
+    warnings: Vec<String>,
+    /// Pill click targets (x from, x to) for pause and stop, in logical pill coordinates.
+    pause_x: (f32, f32),
+    stop_x: (f32, f32),
+    pub started_waiters: Vec<Waiter>,
+    pub stopped_waiters: Vec<Waiter>,
+    finished: bool,
+}
+
+impl Recording {
+    pub fn elapsed(&self) -> Duration {
+        self.acc + self.since.map_or(Duration::ZERO, |s| s.elapsed())
+    }
+}
+
+#[derive(Default)]
+pub struct Video {
+    pub rec: Option<Recording>,
+    /// Recording toasts: notification id → file.
+    pub files: std::collections::HashMap<u32, PathBuf>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// State file (audio choice)
+
+fn state_path() -> PathBuf {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    base.join("luneo/record.json")
+}
+
+pub fn audio_choice() -> AudioChoice {
+    std::fs::read_to_string(state_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+pub fn save_audio_choice(a: AudioChoice) {
+    let path = state_path();
+    if let Some(d) = path.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, serde_json::to_string(&a).unwrap_or_default()).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Files
+
+/// `$XDG_VIDEOS_DIR/Screencasts` (or `[capture] video_dir`).
+pub fn video_dir(app: &App) -> PathBuf {
+    let d = app.core.config.capture.video_dir.trim();
+    if !d.is_empty() {
+        return crate::apptheme::expand(d);
+    }
+    super::out::user_dir("XDG_VIDEOS_DIR", "Videos").join("Screencasts")
+}
+
+fn file_name(prefix: &str, class: Option<&str>) -> String {
+    let stamp = super::out::stamp();
+    let app: String = class
+        .unwrap_or("")
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' { c } else { '-' })
+        .collect();
+    let app = app.trim_matches('-');
+    let suffix = if app.is_empty() { String::new() } else { format!("-{app}") };
+    format!("{prefix}{stamp}{suffix}.mp4")
+}
+
+/// The luneo-rec binary: next to luneod, else from PATH.
+fn rec_binary() -> PathBuf {
+    if let Some(p) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("luneo-rec")))
+        && p.exists()
+    {
+        return p;
+    }
+    PathBuf::from("luneo-rec")
+}
+
+// ---------------------------------------------------------------------------------------------
+// Start / stop
+
+pub fn running(app: &App) -> bool {
+    app.cap.video.rec.as_ref().is_some_and(|r| !r.finished)
+}
+
+/// Starts recording `area`. `agent` marks an agent recording (prefix, time limit).
+pub fn start(app: &mut App, area: Area, audio: AudioChoice, agent: Option<u64>, max_secs: Option<u64>) -> Result<PathBuf, String> {
+    if running(app) {
+        return Err("a recording is already running".into());
+    }
+    let cfg = app.core.config.capture.clone();
+    let dir = video_dir(app);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let class = match &area {
+        Area::Window(w) => Some(w.class.clone()),
+        _ => None,
+    };
+    let prefix = if agent.is_some() { "luneo-agent-" } else { "screencast-" };
+    let name = file_name(prefix, class.as_deref());
+    let path = (1..).map(|i| if i == 1 { dir.join(&name) } else { dir.join(name.replace(".mp4", &format!("-{i}.mp4"))) })
+        .find(|p| !p.exists())
+        .expect("a free name");
+
+    let mut args: Vec<String> = Vec::new();
+    match &area {
+        Area::Output(n) => args.extend(["--output".into(), n.clone()]),
+        Area::Region(n, r) => {
+            args.extend(["--output".into(), n.clone(), "--crop".into(), format!("{},{},{},{}", r.0, r.1, r.2, r.3)])
+        }
+        Area::Window(w) => args.extend(["--window".into(), w.stable.clone()]),
+    }
+    let onoff = |b: bool| if b { "on".to_string() } else { "off".to_string() };
+    args.extend([
+        "--out".into(),
+        path.to_string_lossy().into_owned(),
+        "--fps".into(),
+        cfg.video_fps.clamp(1, 240).to_string(),
+        "--quality".into(),
+        cfg.video_quality.clone(),
+        "--cursor".into(),
+        onoff(cfg.video_cursor),
+        "--desktop".into(),
+        onoff(audio.desktop),
+        "--mic".into(),
+        onoff(audio.mic),
+    ]);
+    if let Some(m) = max_secs {
+        args.extend(["--max-seconds".into(), m.to_string()]);
+    }
+    let mut cmd = Command::new(rec_binary());
+    cmd.args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+    // Children must not inherit our blocked signal mask (calloop Signals blocks SIGTERM …).
+    // SAFETY: only async-signal-safe calls between fork and exec.
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        cmd.pre_exec(|| {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            libc::pthread_sigmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("luneo-rec: {e}"))?;
+    let pid = child.id();
+    let stdin = child.stdin.take();
+    let stdout = child.stdout.take().ok_or("luneo-rec: no stdout")?;
+    // Non-blocking reads: lines are collected in `buf`.
+    // SAFETY: fcntl on an fd we own.
+    unsafe {
+        let fd = stdout.as_raw_fd();
+        let fl = libc::fcntl(fd, libc::F_GETFL);
+        libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK);
+    }
+    let src = Generic::new(stdout, Interest::READ, CMode::Level);
+    let token = app
+        .handle()
+        .insert_source(src, |_, out, app: &mut App| {
+            let mut chunk = [0u8; 4096];
+            loop {
+                // SAFETY: read into a local buffer from the fd we own.
+                let n = unsafe { libc::read(out.as_fd().as_raw_fd(), chunk.as_mut_ptr() as *mut _, chunk.len()) };
+                if n > 0 {
+                    if let Some(r) = app.cap.video.rec.as_mut() {
+                        r.buf.extend_from_slice(&chunk[..n as usize]);
+                    }
+                    continue;
+                }
+                let eof = n == 0;
+                lines(app);
+                return Ok(if eof { PostAction::Remove } else { PostAction::Continue });
+            }
+        })
+        .map_err(|e| format!("luneo-rec output: {e}"))?;
+    let _ = crate::spawn::watch(app, child, Some(Box::new(move |app: &mut App, code| exited(app, pid, code))));
+
+    app.cap.video.rec = Some(Recording {
+        pid,
+        stdin,
+        path: path.clone(),
+        area: area.clone(),
+        agent,
+        state: State::Starting,
+        acc: Duration::ZERO,
+        since: None,
+        pill: None,
+        pill_timer: None,
+        pill_static: false,
+        preview: None,
+        out_token: Some(token),
+        buf: Vec::new(),
+        warnings: Vec::new(),
+        pause_x: (0.0, 0.0),
+        stop_x: (0.0, 0.0),
+        started_waiters: Vec::new(),
+        stopped_waiters: Vec::new(),
+        finished: false,
+    });
+    grab_preview(app, area);
+    Ok(path)
+}
+
+/// The first frame for the toast, grabbed by luneod itself.
+fn grab_preview(app: &mut App, area: Area) {
+    let (src, crop) = match &area {
+        Area::Output(n) => (Source::Output(n.clone()), None),
+        Area::Region(n, r) => (Source::Output(n.clone()), Some(*r)),
+        Area::Window(w) => (Source::Window(w.stable.clone()), None),
+    };
+    super::wl::grab(
+        app,
+        src,
+        false,
+        Box::new(move |app: &mut App, r| {
+            let Ok(shot) = r else { return };
+            let shot = match crop {
+                Some(c) => super::crop_shot(&shot, c),
+                None => shot,
+            };
+            let small = super::agent::fit(&shot, 480);
+            if let Some(rec) = app.cap.video.rec.as_mut() {
+                rec.preview = Some(small);
+            }
+        }),
+    );
+}
+
+fn send(app: &mut App, cmd: &str) -> bool {
+    let Some(r) = app.cap.video.rec.as_mut() else { return false };
+    let Some(s) = r.stdin.as_mut() else { return false };
+    s.write_all(format!("{cmd}\n").as_bytes()).and_then(|_| s.flush()).is_ok()
+}
+
+/// Stops the running recording (the toast follows when the file is done).
+pub fn stop(app: &mut App) -> bool {
+    if !running(app) {
+        return false;
+    }
+    if !send(app, "stop")
+        && let Some(r) = app.cap.video.rec.as_ref()
+    {
+        // SAFETY: plain kill of our own child; luneo-rec finishes the file on SIGTERM.
+        unsafe { libc::kill(r.pid as libc::pid_t, libc::SIGTERM) };
+    }
+    true
+}
+
+/// Pauses or resumes. Returns the new paused state.
+pub fn toggle_pause(app: &mut App) -> Option<bool> {
+    let r = app.cap.video.rec.as_ref().filter(|r| !r.finished)?;
+    let pause = r.state == State::Running;
+    if r.state == State::Starting {
+        return None;
+    }
+    send(app, if pause { "pause" } else { "resume" });
+    Some(pause)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Events from luneo-rec
+
+fn lines(app: &mut App) {
+    loop {
+        let Some(r) = app.cap.video.rec.as_mut() else { return };
+        let Some(i) = r.buf.iter().position(|&b| b == b'\n') else { return };
+        let line: Vec<u8> = r.buf.drain(..=i).collect();
+        let Ok(v) = serde_json::from_slice::<Json>(&line) else { continue };
+        event(app, v);
+    }
+}
+
+fn event(app: &mut App, v: Json) {
+    let kind = v["event"].as_str().unwrap_or("").to_string();
+    match kind.as_str() {
+        "started" => {
+            let Some(r) = app.cap.video.rec.as_mut() else { return };
+            r.state = State::Running;
+            r.since = Some(Instant::now());
+            let waiters = std::mem::take(&mut r.started_waiters);
+            let path = r.path.clone();
+            show_pill(app);
+            crate::ui::refresh_marker(app);
+            crate::ipc::broadcast(app, "capture", json!({ "recording": "started", "path": path }));
+            for w in waiters {
+                w(app, Ok(v.clone()));
+            }
+        }
+        "paused" | "resumed" => {
+            let Some(r) = app.cap.video.rec.as_mut() else { return };
+            if kind == "paused" {
+                if let Some(s) = r.since.take() {
+                    r.acc += s.elapsed();
+                }
+                r.state = State::Paused;
+            } else {
+                r.since = Some(Instant::now());
+                r.state = State::Running;
+            }
+            draw_pill_now(app);
+            crate::ipc::broadcast(app, "capture", json!({ "recording": kind }));
+        }
+        "warning" => {
+            let msg = v["message"].as_str().unwrap_or("").to_string();
+            eprintln!("luneod: luneo-rec: {msg}");
+            if let Some(r) = app.cap.video.rec.as_mut() {
+                r.warnings.push(msg);
+            }
+        }
+        "error" => {
+            let msg = v["message"].as_str().unwrap_or("").to_string();
+            eprintln!("luneod: luneo-rec: {msg}");
+            if let Some(r) = app.cap.video.rec.as_mut() {
+                r.warnings.push(msg);
+            }
+        }
+        "stopped" => {
+            eprintln!(
+                "luneod: recording stopped ({}): {:.1} s, {} fps, frames {}, max gap {} ms, encode avg {:.1} ms",
+                v["reason"].as_str().unwrap_or("?"),
+                v["duration"].as_f64().unwrap_or(0.0),
+                v["fps"],
+                v["stats"]["frames"],
+                v["stats"]["max_gap_ms"].as_f64().map_or(0, |g| g.round() as i64),
+                v["encode_ms_avg"].as_f64().unwrap_or(0.0)
+            );
+            finished(app, Ok(v))
+        }
+        _ => {}
+    }
+}
+
+/// luneo-rec exited (after `stopped`, or crashed).
+fn exited(app: &mut App, pid: u32, code: Option<i32>) {
+    let Some(r) = app.cap.video.rec.as_ref() else { return };
+    if r.pid != pid {
+        return;
+    }
+    // Pick up anything still in the pipe.
+    lines(app);
+    if app.cap.video.rec.as_ref().is_some_and(|r| !r.finished) {
+        let why = app
+            .cap
+            .video
+            .rec
+            .as_ref()
+            .and_then(|r| r.warnings.last().cloned())
+            .unwrap_or_else(|| format!("luneo-rec ended ({})", code.map_or("signal".into(), |c| format!("exit {c}"))));
+        finished(app, Err(why));
+    }
+    if let Some(r) = app.cap.video.rec.take()
+        && let Some(t) = r.out_token
+    {
+        app.handle().remove(t);
+    }
+}
+
+fn finished(app: &mut App, r: Result<Json, String>) {
+    let Some(rec) = app.cap.video.rec.as_mut() else { return };
+    if rec.finished {
+        return;
+    }
+    rec.finished = true;
+    rec.stdin = None;
+    let path = rec.path.clone();
+    let preview = rec.preview.take();
+    let started = std::mem::take(&mut rec.started_waiters);
+    let stopped = std::mem::take(&mut rec.stopped_waiters);
+    let agent = rec.agent;
+    hide_pill(app);
+    crate::ui::refresh_marker(app);
+    for w in started {
+        w(app, r.clone().and_then(|_| Err("the recording ended before it started".to_string())));
+    }
+    let exists = std::fs::metadata(&path).is_ok_and(|m| m.len() > 0);
+    let result = match &r {
+        Ok(v) if exists => Ok(json!({
+            "path": path,
+            "duration": v["duration"],
+            "fps": v["fps"],
+            "bytes": v["stats"]["bytes"],
+            "reason": v["reason"],
+        })),
+        Ok(v) => Err(v["reason"].as_str().unwrap_or("recording failed").to_string()),
+        Err(e) if exists => Ok(json!({ "path": path, "crashed": e })),
+        Err(e) => Err(e.clone()),
+    };
+    crate::ipc::broadcast(app, "capture", json!({ "recording": "stopped", "result": result.clone().unwrap_or_else(|e| json!({ "error": e })) }));
+    match &result {
+        Ok(info) => {
+            // Agents get the path back; no toast actions for their files unless a person started it.
+            if agent.is_none() || stopped.is_empty() {
+                toast_done(app, &path, info, preview);
+            }
+        }
+        Err(e) => {
+            if let Some(p) = Some(&path).filter(|p| p.exists() && std::fs::metadata(p).is_ok_and(|m| m.len() == 0)) {
+                let _ = std::fs::remove_file(p);
+            }
+            toast(app, "Recording failed", e, None, Vec::new());
+        }
+    }
+    for w in stopped {
+        w(app, result.clone());
+    }
+}
+
+fn toast(app: &mut App, summary: &str, body: &str, image: Option<ImageHint>, actions: Vec<(String, String)>) -> u32 {
+    let req = Request {
+        app: "luneo".into(),
+        summary: summary.into(),
+        body: crate::notify::markup::escape(body),
+        image,
+        actions,
+        icon: "org.gnome.Screenshot".into(),
+        timeout: -1,
+        ..Default::default()
+    };
+    crate::notify::notify(app, req)
+}
+
+fn toast_done(app: &mut App, path: &Path, info: &Json, preview: Option<Shot>) {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let secs = info["duration"].as_f64().unwrap_or(0.0);
+    let mb = info["bytes"].as_f64().unwrap_or(0.0) / 1e6;
+    let mut body = format!("{name}\n{} · {mb:.1} MB", clock(Duration::from_secs_f64(secs)));
+    if let Some(c) = info["crashed"].as_str() {
+        body = format!("{name}\nended early: {c}");
+    }
+    let img = preview.map(|s| ImageHint::Raw(crate::images::Raw { w: s.w, h: s.h, px: s.px }));
+    let actions = [("default", "Open"), ("folder", "Folder"), ("copy", "Copy path"), ("delete", "Delete")]
+        .map(|(k, l)| (k.to_string(), l.to_string()))
+        .to_vec();
+    let nid = toast(app, "Recording saved", &body, img, actions);
+    if nid != 0 {
+        let files = &mut app.cap.video.files;
+        files.insert(nid, path.to_path_buf());
+        if files.len() > 50 {
+            let min = *files.keys().min().expect("not empty");
+            files.remove(&min);
+        }
+    }
+}
+
+/// A recording toast's action. Returns false when `nid` is not one of ours.
+pub fn action(app: &mut App, nid: u32, key: &str) -> bool {
+    let Some(path) = app.cap.video.files.get(&nid).cloned() else { return false };
+    let r = match key {
+        "default" => open(app, &path),
+        "folder" => open(app, path.parent().unwrap_or(Path::new("/"))),
+        "copy" => crate::clipboard::copy_text(app, &path.to_string_lossy()),
+        "delete" => {
+            app.cap.video.files.remove(&nid);
+            std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))
+        }
+        _ => Ok(()),
+    };
+    if let Err(e) = r {
+        toast(app, "Recording", &e, None, Vec::new());
+    }
+    true
+}
+
+fn open(app: &mut App, path: &Path) -> Result<(), String> {
+    crate::spawn::spawn(app, &["xdg-open".to_string(), path.to_string_lossy().into_owned()], None).map(|_| ())
+}
+
+pub fn clock(d: Duration) -> String {
+    let s = d.as_secs();
+    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pill
+
+/// Where the pill goes: an output, top/bottom and whether that output is another one than the
+/// recorded; outside the recorded area. None = only the marker dot.
+fn pill_place(app: &App, area: &Area, size: (f32, f32), margin: f32) -> Option<(String, bool, bool)> {
+    let outs: Vec<Out> = super::outputs(app);
+    let other = |name: &str| outs.iter().find(|o| o.name != name).map(|o| (o.name.clone(), true, true));
+    let (name, rect) = match area {
+        Area::Output(n) => return other(n),
+        Area::Region(n, r) => {
+            let o = outs.iter().find(|o| &o.name == n)?;
+            (n.clone(), (r.0 as f64 / o.scale, r.1 as f64 / o.scale, r.2 as f64 / o.scale, r.3 as f64 / o.scale))
+        }
+        Area::Window(w) => {
+            let o = outs.iter().find(|o| o.contains(w.x + w.w / 2.0, w.y + w.h / 2.0))?;
+            (o.name.clone(), (w.x - o.x, w.y - o.y, w.w, w.h))
+        }
+    };
+    let o = outs.iter().find(|o| o.name == name)?;
+    let (pw, ph) = (size.0 as f64, size.1 as f64);
+    let px = (o.w - pw) / 2.0;
+    let hits = |py: f64| {
+        px < rect.0 + rect.2 && px + pw > rect.0 && py < rect.1 + rect.3 && py + ph > rect.1
+    };
+    let m = margin as f64;
+    if !hits(m) {
+        return Some((name, true, false));
+    }
+    if !hits(o.h - m - ph) {
+        return Some((name, false, false));
+    }
+    other(&name)
+}
+
+const PILL_H: f32 = 34.0;
+const BTN: f32 = 30.0;
+
+fn pill_size(app: &mut App) -> (f32, f32) {
+    let t = app.theme;
+    let f = Font { family: t.font_num, size: t.fs_label, weight: t.weight_strong };
+    let tw = app.measure(1.0, |_, c| c.measure("00:00:00", f));
+    (12.0 + 10.0 + 8.0 + tw + 8.0 + BTN * 2.0 + 10.0, PILL_H)
+}
+
+fn show_pill(app: &mut App) {
+    let Some(r) = app.cap.video.rec.as_ref() else { return };
+    let area = r.area.clone();
+    let size = pill_size(app);
+    let margin = app.theme.pad * 1.5 + 34.0;
+    let Some((out, top, elsewhere)) = pill_place(app, &area, size, margin) else { return };
+    let spec = Spec {
+        layer: Layer::Overlay,
+        anchor: if top { Anchor::TOP } else { Anchor::BOTTOM },
+        size: (size.0.ceil() as u32, size.1 as u32),
+        margin: if top { [margin as i32, 0, 0, 0] } else { [0, 0, margin as i32, 0] },
+        keyboard: KeyboardInteractivity::None,
+        input: true,
+        namespace: "luneo-capture",
+        output: Some(out.clone()),
+        tiny: false,
+    };
+    let role = Role::RecPill(out.clone());
+    if let Some(r) = app.cap.video.rec.as_mut() {
+        r.pill = Some(out);
+        r.pill_static = elsewhere;
+    }
+    app.place(role.clone(), spec);
+    if app.is_mapped(&role) {
+        draw_pill(app, &role);
+    }
+    schedule_tick(app);
+}
+
+fn schedule_tick(app: &mut App) {
+    let Some(r) = app.cap.video.rec.as_ref() else { return };
+    if r.pill_timer.is_some() || r.finished || r.pill_static {
+        return;
+    }
+    // Next full second of recorded time.
+    let e = r.elapsed();
+    let wait = Duration::from_secs(1) - Duration::from_nanos((e.as_nanos() % 1_000_000_000) as u64) + Duration::from_millis(5);
+    let t = app.handle().insert_source(Timer::from_duration(wait), |_, _, app: &mut App| {
+        if let Some(r) = app.cap.video.rec.as_mut() {
+            r.pill_timer = None;
+            if r.state == State::Running {
+                draw_pill_now(app);
+            }
+        }
+        schedule_tick(app);
+        TimeoutAction::Drop
+    });
+    if let Some(r) = app.cap.video.rec.as_mut() {
+        r.pill_timer = t.ok();
+    }
+}
+
+fn draw_pill_now(app: &mut App) {
+    let Some(out) = app.cap.video.rec.as_ref().and_then(|r| r.pill.clone()) else { return };
+    let role = Role::RecPill(out);
+    if app.is_mapped(&role) {
+        draw_pill(app, &role);
+    }
+}
+
+fn hide_pill(app: &mut App) {
+    if let Some(r) = app.cap.video.rec.as_mut() {
+        r.pill = None;
+        if let Some(t) = r.pill_timer.take() {
+            app.handle().remove(t);
+        }
+    }
+    for role in app.roles() {
+        if matches!(role, Role::RecPill(_)) {
+            app.unmap(&role);
+        }
+    }
+}
+
+fn draw_pill(app: &mut App, role: &Role) {
+    let Some(r) = app.cap.video.rec.as_ref() else { return };
+    let paused = r.state == State::Paused;
+    let time = if r.pill_static { "REC".to_string() } else { clock(r.elapsed()) };
+    let t = app.theme;
+    let mut xs = ((0.0, 0.0), (0.0, 0.0));
+    app.present(role, |_, c, w, h| {
+        let rad = t.radius_pill.min(h / 2.0);
+        c.rrect(0.0, 0.0, w, h, rad, t.surface);
+        c.border(0.0, 0.0, w, h, rad, t.border.max(1.0), if paused { t.line_strong } else { REC_RED });
+        let d = 10.0;
+        let dot = if paused { t.muted } else { REC_RED };
+        c.rrect(12.0, (h - d) / 2.0, d, d, d / 2.0, dot);
+        let f = Font { family: t.font_num, size: t.fs_label, weight: t.weight_strong };
+        c.text(12.0 + d + 8.0, h / 2.0, &time, f, if paused { t.muted } else { t.text });
+        // Buttons: pause/resume, stop.
+        let bx = w - 10.0 - BTN * 2.0;
+        let cy = h / 2.0;
+        // Material Design glyphs of the Nerd Font: play / pause.
+        let glyph = if paused { "\u{f040a}" } else { "\u{f03e4}" };
+        let gf = crate::panel::icon(18.0);
+        let gw = c.measure(glyph, gf);
+        c.text(bx + (BTN - gw) / 2.0, cy, glyph, gf, t.text);
+        c.rrect(bx + BTN + BTN / 2.0 - 5.5, cy - 5.5, 11.0, 11.0, 2.0, REC_RED);
+        xs = ((bx, bx + BTN), (bx + BTN, bx + 2.0 * BTN));
+        Hits::default()
+    });
+    if let Some(r) = app.cap.video.rec.as_mut() {
+        r.pause_x = xs.0;
+        r.stop_x = xs.1;
+    }
+}
+
+pub fn redraw(app: &mut App, role: &Role) {
+    if matches!(role, Role::RecPill(_)) {
+        draw_pill(app, role);
+    }
+}
+
+/// Clicks on the pill: pause/resume, stop.
+pub fn input(app: &mut App, ev: &Input) -> bool {
+    match ev {
+        Input::Click(Role::RecPill(_), x, _) => {
+            let Some(r) = app.cap.video.rec.as_ref() else { return true };
+            let x = *x;
+            if x >= r.stop_x.0 && x < r.stop_x.1 {
+                stop(app);
+            } else if x >= r.pause_x.0 && x < r.pause_x.1 {
+                toggle_pause(app);
+            }
+            true
+        }
+        Input::Enter(Role::RecPill(_))
+        | Input::Leave(Role::RecPill(_))
+        | Input::Motion(Role::RecPill(_), ..)
+        | Input::Release(Role::RecPill(_), ..)
+        | Input::Scroll(Role::RecPill(_), _) => true,
+        _ => false,
+    }
+}
+
+pub fn state(app: &App) -> Json {
+    let Some(r) = app.cap.video.rec.as_ref() else { return Json::Null };
+    json!({
+        "path": r.path,
+        "state": format!("{:?}", r.state).to_lowercase(),
+        "seconds": r.elapsed().as_secs_f64(),
+        "agent": r.agent,
+        "pill": r.pill,
+        "pid": r.pid,
+        "warnings": r.warnings,
+    })
+}

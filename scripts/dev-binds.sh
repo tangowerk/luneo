@@ -41,6 +41,8 @@ on)
   bind XF86PowerOff "palette menu" '{}'
   bind PRINT "capture" '{}'
   bind "SHIFT + PRINT" "capture screenshot monitor" '{}'
+  bind "ALT + PRINT" "record" '{}'
+  bind "SHIFT + ALT + PRINT" "record pause" '{}'
   bind "SUPER + CTRL + ESCAPE" "agent stop" '{ locked = true }'
   hyprctl eval "$lua"
   ;;

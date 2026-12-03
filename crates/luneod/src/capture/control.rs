@@ -1007,6 +1007,10 @@ fn teardown(app: &mut App) {
 
 /// Kill switch: every grant ends and its connection is never asked again. Returns how many.
 pub fn stop(app: &mut App) -> usize {
+    // Agent recordings end with the kill switch too.
+    if app.cap.video.rec.as_ref().is_some_and(|r| r.agent.is_some()) {
+        super::video::stop(app);
+    }
     let ids: Vec<u64> = app.cap.agent.grants.keys().copied().collect();
     for id in &ids {
         app.cap.agent.revoked.insert(*id);

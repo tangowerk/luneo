@@ -1,0 +1,773 @@
+//! The recording: Wayland capture session (ext-image-copy-capture into own dmabufs), frame
+//! pacing, conversion + encoding, audio pumping and the MP4 fragments.
+//!
+//! Pacing: frames are requested shortly before the next 1/fps slot is due; the compositor
+//! answers on its next damaged frame, so a still screen produces no frames (variable frame
+//! rate) and a 100 Hz output yields ~60 fps without wasted copies.
+
+use std::fs::File;
+use std::os::fd::AsFd;
+use std::sync::Arc;
+use std::time::Duration;
+
+use wayland_client::{
+    Connection, Dispatch, Proxy, QueueHandle, WEnum,
+    protocol::{wl_buffer, wl_output, wl_registry},
+};
+use wayland_protocols::ext::foreign_toplevel_list::v1::client::{
+    ext_foreign_toplevel_handle_v1::{self, ExtForeignToplevelHandleV1},
+    ext_foreign_toplevel_list_v1::{self, ExtForeignToplevelListV1},
+};
+use wayland_protocols::ext::image_capture_source::v1::client::{
+    ext_foreign_toplevel_image_capture_source_manager_v1::ExtForeignToplevelImageCaptureSourceManagerV1,
+    ext_image_capture_source_v1::ExtImageCaptureSourceV1,
+    ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1,
+};
+use wayland_protocols::ext::image_copy_capture::v1::client::{
+    ext_image_copy_capture_frame_v1::{self, ExtImageCopyCaptureFrameV1},
+    ext_image_copy_capture_manager_v1::{self, ExtImageCopyCaptureManagerV1},
+    ext_image_copy_capture_session_v1::{self, ExtImageCopyCaptureSessionV1},
+};
+use wayland_protocols::wp::linux_dmabuf::zv1::client::{
+    zwp_linux_buffer_params_v1::{self, ZwpLinuxBufferParamsV1},
+    zwp_linux_dmabuf_v1::{self, ZwpLinuxDmabufV1},
+};
+
+use crate::audio::{self, Audio, Clock};
+use crate::encode::Encoder;
+use crate::gpu::{self, CaptureImage, Gpu, Nv12};
+use crate::mp4::{self, Mp4, Sample};
+
+/// What to record.
+#[derive(Clone, Debug)]
+pub enum Source {
+    Output { name: String, crop: Option<[u32; 4]> },
+    Window(String),
+}
+
+pub struct Opts {
+    pub source: Source,
+    pub path: std::path::PathBuf,
+    pub fps: u32,
+    pub qp: i32,
+    pub cursor: bool,
+    pub desktop: bool,
+    pub mic: bool,
+    pub max_secs: Option<u64>,
+}
+
+/// Frames are grouped into fragments of about this length (each starts with an IDR).
+const GOP_NS: u64 = 2_000_000_000;
+/// Fragments are also written at least this often when the screen stands still.
+const FLUSH_NS: u64 = 2_000_000_000;
+
+struct Cap {
+    img: CaptureImage,
+    buf: wl_buffer::WlBuffer,
+}
+
+/// Session constraints as announced (applied on `done`).
+#[derive(Default, Clone)]
+struct Constraints {
+    size: Option<(u32, u32)>,
+    device: Option<u64>,
+    formats: Vec<(u32, Vec<u64>)>,
+}
+
+#[derive(Default)]
+struct Pending {
+    present: Option<u64>,
+    damaged: bool,
+}
+
+pub struct Rec {
+    pub opts: Opts,
+    qh: QueueHandle<Rec>,
+    outputs: Vec<(wl_output::WlOutput, Option<String>)>,
+    dmabuf: Option<ZwpLinuxDmabufV1>,
+    copy: Option<ExtImageCopyCaptureManagerV1>,
+    out_src: Option<ExtOutputImageCaptureSourceManagerV1>,
+    top_src: Option<ExtForeignToplevelImageCaptureSourceManagerV1>,
+    list: Option<ExtForeignToplevelListV1>,
+    handles: Vec<(ExtForeignToplevelHandleV1, Option<String>)>,
+    source: Option<ExtImageCaptureSourceV1>,
+    session: Option<ExtImageCopyCaptureSessionV1>,
+    building: Constraints,
+    constraints: Option<Constraints>,
+    /// New constraints arrived while recording (window resized).
+    reconfigure: bool,
+    pub gpu: Option<Gpu>,
+    enc: Option<Encoder>,
+    nv12: Option<Nv12>,
+    caps: Vec<Cap>,
+    next_cap: usize,
+    frame: Option<(ExtImageCopyCaptureFrameV1, usize)>,
+    pending: Pending,
+    /// The capture's modifier list (for re-creating images after a resize).
+    modifiers: Vec<u64>,
+    drm_format: u32,
+    pub clock: Arc<Clock>,
+    audio: Option<Audio>,
+    mp4: Option<Mp4>,
+    video: Vec<Sample>,
+    audio_samples: Vec<Sample>,
+    /// Encoded frame waiting for its duration: (rec ns, data, idr).
+    held: Option<(u64, Vec<u8>, bool)>,
+    /// Submitted frame: its rec time and submit instant.
+    in_flight: Option<(u64, std::time::Instant)>,
+    last_idr: u64,
+    last_flush: u64,
+    /// Next frame slot (rec ns) and when to ask for it (monotonic ns).
+    slot: u64,
+    pub want_at: Option<u64>,
+    pub w: u32,
+    pub h: u32,
+    pub stopped: Option<String>,
+    pub done: bool,
+    pub stats: Stats,
+    pub events: Vec<serde_json::Value>,
+}
+
+#[derive(Default, Debug, Clone, serde::Serialize)]
+pub struct Stats {
+    pub frames: u64,
+    pub skipped_undamaged: u64,
+    pub failed: u64,
+    pub encode_ms_max: f64,
+    pub encode_ms_sum: f64,
+    pub max_gap_ms: f64,
+    pub bytes: u64,
+}
+
+impl Rec {
+    pub fn new(opts: Opts, qh: QueueHandle<Rec>) -> Rec {
+        Rec {
+            opts,
+            qh,
+            outputs: Vec::new(),
+            dmabuf: None,
+            copy: None,
+            out_src: None,
+            top_src: None,
+            list: None,
+            handles: Vec::new(),
+            source: None,
+            session: None,
+            building: Constraints::default(),
+            constraints: None,
+            reconfigure: false,
+            gpu: None,
+            enc: None,
+            nv12: None,
+            caps: Vec::new(),
+            next_cap: 0,
+            frame: None,
+            pending: Pending::default(),
+            modifiers: Vec::new(),
+            drm_format: 0,
+            clock: Arc::new(Clock::default()),
+            audio: None,
+            mp4: None,
+            video: Vec::new(),
+            audio_samples: Vec::new(),
+            held: None,
+            in_flight: None,
+            last_idr: 0,
+            last_flush: 0,
+            slot: 0,
+            want_at: None,
+            w: 0,
+            h: 0,
+            stopped: None,
+            done: false,
+            stats: Stats::default(),
+            events: Vec::new(),
+        }
+    }
+
+    pub fn needs_list(&self) -> bool {
+        matches!(self.opts.source, Source::Window(_))
+    }
+
+    pub fn bind_list(&mut self, globals: &[(u32, String, u32)], registry: &wl_registry::WlRegistry) {
+        for (name, iface, version) in globals {
+            if iface == ExtForeignToplevelListV1::interface().name {
+                self.list = Some(registry.bind(*name, (*version).min(1), &self.qh, ()));
+            }
+        }
+    }
+
+    pub fn bind(&mut self, globals: &[(u32, String, u32)], registry: &wl_registry::WlRegistry) {
+        let qh = self.qh.clone();
+        for (name, iface, version) in globals {
+            let (name, v) = (*name, *version);
+            match iface.as_str() {
+                "wl_output" => self.outputs.push((registry.bind(name, v.min(4), &qh, ()), None)),
+                "zwp_linux_dmabuf_v1" => self.dmabuf = Some(registry.bind(name, v.min(4), &qh, ())),
+                "ext_image_copy_capture_manager_v1" => self.copy = Some(registry.bind(name, 1, &qh, ())),
+                "ext_output_image_capture_source_manager_v1" => self.out_src = Some(registry.bind(name, 1, &qh, ())),
+                "ext_foreign_toplevel_image_capture_source_manager_v1" => {
+                    self.top_src = Some(registry.bind(name, 1, &qh, ()))
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Creates the capture session for the source.
+    pub fn open(&mut self) -> Result<(), String> {
+        let copy = self.copy.as_ref().ok_or("the compositor offers no ext-image-copy-capture")?;
+        if self.dmabuf.is_none() {
+            return Err("the compositor offers no linux-dmabuf".into());
+        }
+        let source = match &self.opts.source {
+            Source::Output { name, .. } => {
+                let mgr = self.out_src.as_ref().ok_or("no output capture sources")?;
+                let out = self
+                    .outputs
+                    .iter()
+                    .find(|(_, n)| n.as_deref() == Some(name))
+                    .ok_or_else(|| format!("no output {name}"))?;
+                mgr.create_source(&out.0, &self.qh, ())
+            }
+            Source::Window(id) => {
+                let mgr = self.top_src.as_ref().ok_or("the compositor can't capture single windows")?;
+                let h = self
+                    .handles
+                    .iter()
+                    .find(|(_, i)| i.as_deref() == Some(id))
+                    .ok_or_else(|| format!("no window {id}"))?;
+                mgr.create_source(&h.0, &self.qh, ())
+            }
+        };
+        let opts = if self.opts.cursor {
+            ext_image_copy_capture_manager_v1::Options::PaintCursors
+        } else {
+            ext_image_copy_capture_manager_v1::Options::empty()
+        };
+        self.session = Some(copy.create_session(&source, opts, &self.qh, ()));
+        self.source = Some(source);
+        if let Some(l) = self.list.take() {
+            for (h, _) in self.handles.drain(..) {
+                h.destroy();
+            }
+            l.stop();
+        }
+        Ok(())
+    }
+
+    pub fn has_constraints(&self) -> bool {
+        self.constraints.is_some()
+    }
+
+    /// Sets up the GPU, encoder, capture buffers, audio and the file.
+    pub fn setup(&mut self) -> Result<(), String> {
+        let c = self.constraints.clone().ok_or("no capture constraints")?;
+        let (sw, sh) = c.size.ok_or("capture without a buffer size")?;
+        let gpu = Gpu::new(c.device)?;
+        // Video size: the crop, or the source; even numbers for 4:2:0.
+        let (w, h) = match &self.opts.source {
+            Source::Output { crop: Some(r), .. } => (r[2], r[3]),
+            _ => (sw, sh),
+        };
+        let (w, h) = ((w & !1).max(2), (h & !1).max(2));
+        let (enc, nv12) = Encoder::new(&gpu, w, h, self.opts.qp)?;
+        self.w = w;
+        self.h = h;
+        self.gpu = Some(gpu);
+        self.enc = Some(enc);
+        self.nv12 = Some(nv12);
+        self.make_buffers(&c)?;
+
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&self.opts.path)
+            .map_err(|e| format!("{}: {e}", self.opts.path.display()))?;
+        if self.opts.desktop || self.opts.mic {
+            match Audio::start(self.clock.clone(), self.opts.desktop, self.opts.mic) {
+                Ok(a) => self.audio = Some(a),
+                Err(e) => self.event(serde_json::json!({"event": "warning", "message": format!("no audio: {e}")})),
+            }
+        }
+        let enc = self.enc.as_ref().expect("set");
+        let mp4 = Mp4::create(file, w, h, &enc.sps, &enc.pps, self.audio.as_ref().map(|a| (2, a.pre_skip())))
+            .map_err(|e| format!("{}: {e}", self.opts.path.display()))?;
+        self.mp4 = Some(mp4);
+        Ok(())
+    }
+
+    fn make_buffers(&mut self, c: &Constraints) -> Result<(), String> {
+        let gpu = self.gpu.as_ref().expect("gpu");
+        let (sw, sh) = c.size.ok_or("capture without a buffer size")?;
+        for cap in self.caps.drain(..) {
+            cap.buf.destroy();
+            gpu.destroy_capture(cap.img);
+        }
+        let mut pick = None;
+        for fmt in [gpu::DRM_XRGB8888, gpu::DRM_ARGB8888] {
+            if let Some((_, mods)) = c.formats.iter().find(|(f, _)| *f == fmt) {
+                let usable = gpu.usable_modifiers(mods, sw, sh);
+                if !usable.is_empty() {
+                    pick = Some((fmt, usable));
+                    break;
+                }
+            }
+        }
+        let (fmt, mods) = pick.ok_or("no usable dmabuf format/modifier for the capture")?;
+        let dmabuf = self.dmabuf.as_ref().expect("checked");
+        let nv12 = self.nv12.as_ref().expect("nv12");
+        for _ in 0..2 {
+            let img = gpu.capture_image(sw, sh, &mods, nv12)?;
+            let params = dmabuf.create_params(&self.qh, ());
+            let fd = img.dmabuf.as_ref().expect("exported");
+            for (i, (offset, stride)) in img.planes.iter().enumerate() {
+                params.add(fd.as_fd(), i as u32, *offset, *stride, (img.modifier >> 32) as u32, img.modifier as u32);
+            }
+            let buf = params.create_immed(sw as i32, sh as i32, fmt, zwp_linux_buffer_params_v1::Flags::empty(), &self.qh, ());
+            params.destroy();
+            self.caps.push(Cap { img, buf });
+        }
+        self.modifiers = mods;
+        self.drm_format = fmt;
+        Ok(())
+    }
+
+    /// Starts: clock, first capture.
+    pub fn start(&mut self) {
+        let now = audio::now_ns();
+        self.clock.start(now);
+        self.want_at = Some(now);
+        self.event(serde_json::json!({
+            "event": "started", "path": self.opts.path, "w": self.w, "h": self.h,
+            "audio": self.audio.is_some(),
+        }));
+    }
+
+    pub fn event(&mut self, v: serde_json::Value) {
+        self.events.push(v);
+    }
+
+    /// Asks for the next frame if it is due. Returns the time to wait otherwise.
+    pub fn tick(&mut self) -> Option<Duration> {
+        if self.done {
+            return None;
+        }
+        if let Err(e) = self.collect(false) {
+            self.stopped = Some(e);
+        }
+        let now = audio::now_ns();
+        // Audio and fragments.
+        if let Some(a) = self.audio.as_mut() {
+            for p in a.pump(false) {
+                self.audio_samples.push(Sample { data: p, duration: crate::opus::FRAME as u32, sync: true });
+            }
+            for e in a.take_errors() {
+                self.events.push(serde_json::json!({"event": "warning", "message": e}));
+            }
+        }
+        if let Some(rec) = self.clock.rec_ns(now) {
+            if let Some(max) = self.opts.max_secs
+                && rec >= max * 1_000_000_000
+                && self.stopped.is_none()
+            {
+                self.stopped = Some("time limit".into());
+            }
+            if rec.saturating_sub(self.last_flush) >= FLUSH_NS && !self.clock.is_paused() {
+                self.flush(rec);
+            }
+        }
+        if self.stopped.is_some() {
+            return None;
+        }
+        if self.clock.is_paused() {
+            return Some(Duration::from_millis(100));
+        }
+        let Some(at) = self.want_at else { return Some(Duration::from_millis(50)) };
+        if self.frame.is_none() && now >= at {
+            self.want_at = None;
+            self.request();
+            return Some(Duration::from_millis(50));
+        }
+        Some(Duration::from_nanos(at.saturating_sub(now)).min(Duration::from_millis(50)))
+    }
+
+    fn request(&mut self) {
+        if self.reconfigure {
+            self.reconfigure = false;
+            if let Some(c) = self.constraints.clone()
+                && let Err(e) = self.make_buffers(&c)
+            {
+                self.stopped = Some(e);
+                return;
+            }
+        }
+        let Some(session) = self.session.as_ref() else { return };
+        let i = self.next_cap;
+        let Some(cap) = self.caps.get(i) else { return };
+        let frame = session.create_frame(&self.qh, ());
+        frame.attach_buffer(&cap.buf);
+        frame.damage_buffer(0, 0, cap.img.w as i32, cap.img.h as i32);
+        frame.capture();
+        self.frame = Some((frame, i));
+        self.pending = Pending::default();
+    }
+
+    fn on_ready(&mut self) {
+        let Some((frame, i)) = self.frame.take() else { return };
+        frame.destroy();
+        let now = audio::now_ns();
+        let present = self.pending.present.filter(|&p| p > 0 && p <= now + 1_000_000_000).unwrap_or(now);
+        let fps_ns = 1_000_000_000 / self.opts.fps.max(1) as u64;
+        // Next request: 5 ms before the slot after this one.
+        let rec = self.clock.rec_ns(present).unwrap_or(0);
+        self.slot = if rec > self.slot + fps_ns { rec + fps_ns } else { self.slot + fps_ns };
+        let wait = self.slot.saturating_sub(rec).saturating_sub(5_000_000);
+        self.want_at = Some(now + wait.min(fps_ns));
+        if self.clock.is_paused() {
+            return;
+        }
+        if !self.pending.damaged && self.stats.frames > 0 {
+            self.stats.skipped_undamaged += 1;
+            return;
+        }
+        self.next_cap = 1 - i;
+        if let Err(e) = self.encode_frame(i, rec) {
+            self.stopped = Some(e);
+        }
+    }
+
+    fn encode_frame(&mut self, i: usize, rec: u64) -> Result<(), String> {
+        // The previous frame must be out before the input image is reused.
+        self.collect(true)?;
+        let gpu = self.gpu.as_ref().expect("gpu");
+        let enc = self.enc.as_mut().expect("enc");
+        let nv12 = self.nv12.as_ref().expect("nv12");
+        let cap = &mut self.caps[i];
+        let (sw, sh) = (cap.img.w as f32, cap.img.h as f32);
+        let (src, dst) = match &self.opts.source {
+            Source::Output { crop: Some(r), .. } => {
+                ([r[0] as f32, r[1] as f32, (r[0] + self.w) as f32, (r[1] + self.h) as f32], [0.0, 0.0, self.w as f32, self.h as f32])
+            }
+            _ => {
+                // Fit (never upscale), centred.
+                let s = (self.w as f32 / sw).min(self.h as f32 / sh).min(1.0);
+                let (dw, dh) = ((sw * s).round(), (sh * s).round());
+                let (dx, dy) = (((self.w as f32 - dw) / 2.0).floor(), ((self.h as f32 - dh) / 2.0).floor());
+                ([0.0, 0.0, sw, sh], [dx, dy, dw, dh])
+            }
+        };
+        let fence = cap.img.dmabuf.as_ref().and_then(gpu::export_sync_file);
+        let v = enc.value + 1;
+        gpu.convert(&mut cap.img, src, dst, nv12, fence, enc.timeline, v)?;
+        enc.value = v;
+        let idr = self.stats.frames == 0 || rec.saturating_sub(self.last_idr) >= GOP_NS;
+        enc.submit(gpu, nv12, idr)?;
+        if idr {
+            self.last_idr = rec;
+        }
+        self.stats.frames += 1;
+        self.in_flight = Some((rec, std::time::Instant::now()));
+        Ok(())
+    }
+
+    /// Takes the submitted frame's bitstream if it is ready (waits with `block`).
+    fn collect(&mut self, block: bool) -> Result<(), String> {
+        let Some((rec, t)) = self.in_flight else { return Ok(()) };
+        let (Some(gpu), Some(enc)) = (self.gpu.as_ref(), self.enc.as_mut()) else { return Ok(()) };
+        let Some(e) = enc.collect(gpu, block)? else { return Ok(()) };
+        self.in_flight = None;
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        self.stats.encode_ms_max = self.stats.encode_ms_max.max(ms);
+        self.stats.encode_ms_sum += ms;
+        let data = mp4::avc_sample(&e.nals);
+        if let Some((prev, d, sync)) = self.held.take() {
+            let gap = rec.saturating_sub(prev);
+            self.stats.max_gap_ms = self.stats.max_gap_ms.max(gap as f64 / 1e6);
+            self.video.push(Sample { data: d, duration: ns_to_ticks(gap).max(1), sync });
+        }
+        // An IDR starts a new fragment: write what came before it.
+        let flush = e.idr && !self.video.is_empty();
+        self.held = Some((rec, data, e.idr));
+        if flush {
+            self.flush(rec);
+        }
+        Ok(())
+    }
+
+    /// Writes the finished samples as one fragment.
+    fn flush(&mut self, rec: u64) {
+        self.last_flush = rec;
+        let Some(mp4) = self.mp4.as_mut() else { return };
+        let v = std::mem::take(&mut self.video);
+        let a = std::mem::take(&mut self.audio_samples);
+        if let Err(e) = mp4.fragment(&v, &a) {
+            self.stopped = Some(format!("write: {e}"));
+        }
+        self.stats.bytes = mp4.bytes;
+    }
+
+    pub fn pause(&mut self) {
+        if self.clock.is_paused() || !self.clock.started() {
+            return;
+        }
+        let now = audio::now_ns();
+        self.clock.pause(now);
+        self.event(serde_json::json!({"event": "paused", "t": self.clock.rec_ns(now).unwrap_or(0) as f64 / 1e9}));
+    }
+
+    pub fn resume(&mut self) {
+        if !self.clock.is_paused() {
+            return;
+        }
+        let now = audio::now_ns();
+        // The held frame lasts until the pause started; time continues from there.
+        self.clock.resume(now);
+        self.want_at = Some(now);
+        self.event(serde_json::json!({"event": "resumed", "t": self.clock.rec_ns(now).unwrap_or(0) as f64 / 1e9}));
+    }
+
+    /// Finishes the file. Safe to call once.
+    pub fn finish(&mut self) {
+        if self.done {
+            return;
+        }
+        self.done = true;
+        let now = audio::now_ns();
+        let end = self.clock.rec_ns(now).unwrap_or(0);
+        if let Some((frame, _)) = self.frame.take() {
+            frame.destroy();
+        }
+        if let Err(e) = self.collect(true) {
+            self.event(serde_json::json!({"event": "error", "message": e}));
+        }
+        if let Some(mut a) = self.audio.take() {
+            for p in a.pump(true) {
+                self.audio_samples.push(Sample { data: p, duration: crate::opus::FRAME as u32, sync: true });
+            }
+            a.stop();
+        }
+        if let Some((prev, d, sync)) = self.held.take() {
+            self.video.push(Sample { data: d, duration: ns_to_ticks(end.saturating_sub(prev)).max(1), sync });
+        }
+        self.flush(end);
+        let reason = self.stopped.clone().unwrap_or_else(|| "stopped".into());
+        let mut ok = true;
+        if let Some(mp4) = self.mp4.take() {
+            self.stats.bytes = mp4.bytes;
+            if let Err(e) = mp4.finish() {
+                ok = false;
+                self.event(serde_json::json!({"event": "error", "message": format!("finish: {e}")}));
+            }
+        }
+        if let Some(s) = self.session.take() {
+            s.destroy();
+        }
+        if let Some(s) = self.source.take() {
+            s.destroy();
+        }
+        let gpu = self.gpu.take();
+        if let Some(g) = gpu.as_ref() {
+            g.wait_idle();
+            for cap in self.caps.drain(..) {
+                cap.buf.destroy();
+                g.destroy_capture(cap.img);
+            }
+            if let Some(e) = self.enc.take() {
+                e.destroy(g);
+            }
+            if let Some(n) = self.nv12.take() {
+                g.destroy_nv12(n);
+            }
+        }
+        drop(gpu);
+        let stats = self.stats.clone();
+        let fps = if end > 0 { stats.frames as f64 * 1e9 / end as f64 } else { 0.0 };
+        self.event(serde_json::json!({
+            "event": "stopped", "ok": ok, "reason": reason, "path": self.opts.path,
+            "duration": end as f64 / 1e9, "fps": (fps * 10.0).round() / 10.0, "stats": stats,
+            "encode_ms_avg": if stats.frames > 0 { stats.encode_ms_sum / stats.frames as f64 } else { 0.0 },
+        }));
+    }
+}
+
+fn ns_to_ticks(ns: u64) -> u32 {
+    (ns as u128 * mp4::VIDEO_TS as u128 / 1_000_000_000) as u32
+}
+
+// -------------------------------------------------------------------------------------------
+// Dispatch
+
+impl Dispatch<wl_registry::WlRegistry, wayland_client::globals::GlobalListContents> for Rec {
+    fn event(
+        _: &mut Rec,
+        _: &wl_registry::WlRegistry,
+        _: wl_registry::Event,
+        _: &wayland_client::globals::GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Rec>,
+    ) {
+    }
+}
+
+impl Dispatch<wl_output::WlOutput, ()> for Rec {
+    fn event(state: &mut Rec, o: &wl_output::WlOutput, ev: wl_output::Event, _: &(), _: &Connection, _: &QueueHandle<Rec>) {
+        if let wl_output::Event::Name { name } = ev
+            && let Some(e) = state.outputs.iter_mut().find(|(x, _)| x == o)
+        {
+            e.1 = Some(name);
+        }
+    }
+}
+
+impl Dispatch<ExtForeignToplevelListV1, ()> for Rec {
+    fn event(
+        state: &mut Rec,
+        _: &ExtForeignToplevelListV1,
+        ev: ext_foreign_toplevel_list_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Rec>,
+    ) {
+        if let ext_foreign_toplevel_list_v1::Event::Toplevel { toplevel } = ev {
+            state.handles.push((toplevel, None));
+        }
+    }
+
+    wayland_client::event_created_child!(Rec, ExtForeignToplevelListV1, [
+        ext_foreign_toplevel_list_v1::EVT_TOPLEVEL_OPCODE => (ExtForeignToplevelHandleV1, ()),
+    ]);
+}
+
+impl Dispatch<ExtForeignToplevelHandleV1, ()> for Rec {
+    fn event(
+        state: &mut Rec,
+        h: &ExtForeignToplevelHandleV1,
+        ev: ext_foreign_toplevel_handle_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Rec>,
+    ) {
+        match ev {
+            ext_foreign_toplevel_handle_v1::Event::Identifier { identifier } => {
+                if let Some(e) = state.handles.iter_mut().find(|(x, _)| x == h) {
+                    e.1 = Some(identifier);
+                }
+            }
+            ext_foreign_toplevel_handle_v1::Event::Closed => {
+                state.handles.retain(|(x, _)| x != h);
+                h.destroy();
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ExtImageCopyCaptureSessionV1, ()> for Rec {
+    fn event(
+        state: &mut Rec,
+        _: &ExtImageCopyCaptureSessionV1,
+        ev: ext_image_copy_capture_session_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Rec>,
+    ) {
+        use ext_image_copy_capture_session_v1::Event as E;
+        match ev {
+            E::BufferSize { width, height } => state.building.size = Some((width, height)),
+            E::DmabufDevice { device } => {
+                if device.len() >= 8 {
+                    state.building.device = Some(u64::from_ne_bytes(device[..8].try_into().expect("8 bytes")));
+                }
+            }
+            E::DmabufFormat { format, modifiers } => {
+                let mods = modifiers.chunks_exact(8).map(|c| u64::from_ne_bytes(c.try_into().expect("8 bytes"))).collect();
+                state.building.formats.push((format, mods));
+            }
+            E::Done => {
+                let c = std::mem::take(&mut state.building);
+                let changed = state.constraints.as_ref().is_some_and(|old| old.size != c.size);
+                state.constraints = Some(c);
+                if changed && state.gpu.is_some() {
+                    state.reconfigure = true;
+                }
+            }
+            E::Stopped => {
+                if state.stopped.is_none() {
+                    state.stopped = Some("source gone".into());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ExtImageCopyCaptureFrameV1, ()> for Rec {
+    fn event(
+        state: &mut Rec,
+        _: &ExtImageCopyCaptureFrameV1,
+        ev: ext_image_copy_capture_frame_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Rec>,
+    ) {
+        use ext_image_copy_capture_frame_v1::Event as E;
+        match ev {
+            E::Damage { width, height, .. } => {
+                if width > 0 && height > 0 {
+                    state.pending.damaged = true;
+                }
+            }
+            E::PresentationTime { tv_sec_hi, tv_sec_lo, tv_nsec } => {
+                let s = ((tv_sec_hi as u64) << 32) | tv_sec_lo as u64;
+                state.pending.present = Some(s * 1_000_000_000 + tv_nsec as u64);
+            }
+            E::Ready => state.on_ready(),
+            E::Failed { reason } => {
+                if let Some((f, _)) = state.frame.take() {
+                    f.destroy();
+                }
+                state.stats.failed += 1;
+                match reason {
+                    WEnum::Value(ext_image_copy_capture_frame_v1::FailureReason::BufferConstraints) => {
+                        state.reconfigure = true;
+                        state.want_at = Some(audio::now_ns());
+                    }
+                    WEnum::Value(ext_image_copy_capture_frame_v1::FailureReason::Stopped) => {
+                        if state.stopped.is_none() {
+                            state.stopped = Some("source gone".into());
+                        }
+                    }
+                    _ => {
+                        if state.stats.failed > 50 && state.stats.frames == 0 {
+                            state.stopped = Some("capture keeps failing".into());
+                        }
+                        state.want_at = Some(audio::now_ns() + 10_000_000);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+macro_rules! ignore {
+    ($($t:ty),* $(,)?) => {$(
+        impl Dispatch<$t, ()> for Rec {
+            fn event(_: &mut Rec, _: &$t, _: <$t as Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Rec>) {}
+        }
+    )*};
+}
+
+ignore!(
+    ZwpLinuxDmabufV1,
+    ZwpLinuxBufferParamsV1,
+    wl_buffer::WlBuffer,
+    ExtImageCopyCaptureManagerV1,
+    ExtOutputImageCaptureSourceManagerV1,
+    ExtForeignToplevelImageCaptureSourceManagerV1,
+    ExtImageCaptureSourceV1,
+);
+
+#[allow(dead_code)]
+fn _unused(_: zwp_linux_dmabuf_v1::Event, _: File) {}

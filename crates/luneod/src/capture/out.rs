@@ -64,28 +64,29 @@ pub fn shot_dir(app: &App) -> PathBuf {
     if !d.is_empty() {
         return crate::apptheme::expand(d);
     }
-    pictures_dir().join("Screenshots")
+    user_dir("XDG_PICTURES_DIR", "Pictures").join("Screenshots")
 }
 
-fn pictures_dir() -> PathBuf {
+/// An XDG user directory (`XDG_PICTURES_DIR` …): environment, user-dirs.dirs, ~/`fallback`.
+pub fn user_dir(var: &str, fallback: &str) -> PathBuf {
     let home = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into()));
-    if let Ok(p) = std::env::var("XDG_PICTURES_DIR") {
+    if let Ok(p) = std::env::var(var) {
         return PathBuf::from(p);
     }
     let cfg = std::env::var("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|_| home.join(".config"));
     if let Ok(s) = std::fs::read_to_string(cfg.join("user-dirs.dirs")) {
         for l in s.lines() {
-            if let Some(v) = l.trim().strip_prefix("XDG_PICTURES_DIR=") {
+            if let Some(v) = l.trim().strip_prefix(&format!("{var}=")) {
                 let v = v.trim_matches('"').replace("$HOME", &home.to_string_lossy());
                 return PathBuf::from(v);
             }
         }
     }
-    home.join("Pictures")
+    home.join(fallback)
 }
 
-/// `screenshot-YYYY-MM-DD_HH-MM-SS[-app].png`
-fn file_name(class: Option<&str>) -> String {
+/// Local time as `YYYY-MM-DD_HH-MM-SS`.
+pub fn stamp() -> String {
     // SAFETY: localtime_r writes into the tm we own.
     let tm = unsafe {
         let t = libc::time(std::ptr::null_mut());
@@ -93,6 +94,19 @@ fn file_name(class: Option<&str>) -> String {
         libc::localtime_r(&t, &mut tm);
         tm
     };
+    format!(
+        "{:04}-{:02}-{:02}_{:02}-{:02}-{:02}",
+        tm.tm_year + 1900,
+        tm.tm_mon + 1,
+        tm.tm_mday,
+        tm.tm_hour,
+        tm.tm_min,
+        tm.tm_sec
+    )
+}
+
+/// `screenshot-YYYY-MM-DD_HH-MM-SS[-app].png`
+fn file_name(class: Option<&str>) -> String {
     let app: String = class
         .unwrap_or("")
         .to_lowercase()
@@ -101,15 +115,7 @@ fn file_name(class: Option<&str>) -> String {
         .collect();
     let app = app.trim_matches('-');
     let suffix = if app.is_empty() { String::new() } else { format!("-{app}") };
-    format!(
-        "screenshot-{:04}-{:02}-{:02}_{:02}-{:02}-{:02}{suffix}.png",
-        tm.tm_year + 1900,
-        tm.tm_mon + 1,
-        tm.tm_mday,
-        tm.tm_hour,
-        tm.tm_min,
-        tm.tm_sec
-    )
+    format!("screenshot-{}{suffix}.png", stamp())
 }
 
 /// A free path for `name` in `dir` (adds -2, -3 … when taken).
@@ -128,7 +134,7 @@ pub fn deliver(app: &mut App, mode: Mode, shot: Shot, class: Option<String>) {
         Mode::Shot => save(app, shot, class),
         Mode::Text => ocr(app, shot),
         Mode::Ask => ask(app, shot),
-        Mode::Color => {}
+        Mode::Color | Mode::Rec => {}
     }
 }
 
@@ -198,6 +204,9 @@ fn saved(app: &mut App, path: PathBuf) {
 
 /// A screenshot toast's action. Returns false when `nid` is not one of ours.
 pub fn action(app: &mut App, nid: u32, key: &str) -> bool {
+    if super::video::action(app, nid, key) {
+        return true;
+    }
     let Some(path) = app.cap.shots.get(&nid).cloned() else { return false };
     let r = match key {
         "default" => open(app, &path),

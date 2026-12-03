@@ -65,11 +65,26 @@ pub struct CaptureCfg {
     pub dir: String,
     /// Tesseract languages for text recognition, joined with `+`.
     pub ocr_languages: String,
+    /// Recording folder (empty: XDG_VIDEOS_DIR/Screencasts); `~/` allowed.
+    pub video_dir: String,
+    /// Recording quality: low, medium, high or near-lossless.
+    pub video_quality: String,
+    /// Highest frame rate of recordings (frames only come when the screen changes).
+    pub video_fps: u32,
+    /// Record the mouse pointer.
+    pub video_cursor: bool,
 }
 
 impl Default for CaptureCfg {
     fn default() -> Self {
-        CaptureCfg { dir: String::new(), ocr_languages: "eng+deu".into() }
+        CaptureCfg {
+            dir: String::new(),
+            ocr_languages: "eng+deu".into(),
+            video_dir: String::new(),
+            video_quality: "high".into(),
+            video_fps: 60,
+            video_cursor: true,
+        }
     }
 }
 
