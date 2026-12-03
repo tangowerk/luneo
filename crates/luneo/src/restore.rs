@@ -5,7 +5,9 @@
 //! plugins enabled again and its idle timers restored in `~/.config/omarchy/shell.json` (values
 //! from the oldest `shell.json.luneo-bak-*`), hypridle back in `~/.config/hypr/autostart.lua`,
 //! the lock redirect plugin (`luneo.lock`, serves the shell's `lock` IPC target) removed, `omarchy-sleep-lock.service` enabled, then
-//! hypridle started and the Omarchy shell restarted inside the Hyprland session. Binaries,
+//! the session cutover undone (hyprland.lua/bindings.lua/hyprland-mimeapps.list from their oldest
+//! backups, Omarchy user services enabled again), hypridle started and the Omarchy shell restarted
+//! inside the Hyprland session. Binaries,
 //! luneo's config and the backups stay. Works from a TTY (Hyprland is reached via `--instance`).
 //! Files are edited in place with the rest untouched; each edited file is saved first as
 //! `<file>.luneo-restore-<time>`.
@@ -22,6 +24,16 @@ pub const LOCK_PLUGIN: &str = "luneo.lock";
 pub const REDIRECT_MARKER: &str = "luneo: lock redirect";
 const HYPRIDLE_COMMENT: &str = "-- luneo runs the idle chain";
 const HYPRIDLE_LINE: &str = "o.launch_on_start(\"hypridle\")";
+/// hyprland.lua after the session cutover loads this module (the frozen Omarchy defaults).
+const CUTOVER_MARKER: &str = "hypr.luneo.main";
+/// Omarchy user services switched off by the session cutover.
+const CUTOVER_UNITS: [&str; 5] = [
+    "owed.service",
+    "omarchy-crash-watch.service",
+    "omarchy-fcitx5.service",
+    "omarchy-migrate-notify.service",
+    "omarchy-recover-internal-monitor.service",
+];
 
 struct Step {
     what: String,
@@ -420,6 +432,35 @@ fn plan() -> (Vec<Step>, Vec<String>) {
             what: "enable and start omarchy-sleep-lock.service (lock before sleep)".into(),
             run: Box::new(|| systemctl_user(&["enable", "--now", "omarchy-sleep-lock.service"])),
         });
+    }
+
+    // Session cutover (2026-12-03): Hyprland config frozen into hypr/luneo/, Omarchy services off.
+    for (name, marker) in [("hypr/hyprland.lua", CUTOVER_MARKER), ("hypr/bindings.lua", ""), ("hyprland-mimeapps.list", "")] {
+        let file = cfg.join(name);
+        let Some(orig) = oldest_backup(&file) else { continue };
+        let Ok(cur) = std::fs::read_to_string(&file) else { continue };
+        let Ok(text) = std::fs::read_to_string(&orig) else { continue };
+        // hyprland.lua only while it still loads luneo's frozen config; the others whenever they differ.
+        if cur == text || (!marker.is_empty() && !cur.contains(marker)) {
+            continue;
+        }
+        let ts = ts.clone();
+        steps.push(Step {
+            what: format!("{}: back to {}", file.display(), orig.display()),
+            run: Box::new(move || write_with_backup(&file, &text, &ts)),
+        });
+    }
+    let off: Vec<&str> = CUTOVER_UNITS.iter().copied().filter(|u| unit_state(&["is-enabled", u]) == "disabled").collect();
+    if !off.is_empty() {
+        steps.push(Step {
+            what: format!("enable and start {}", off.join(", ")),
+            run: Box::new(move || {
+                let mut args = vec!["enable", "--now"];
+                args.extend(off.iter().copied());
+                systemctl_user(&args)
+            }),
+        });
+        notes.push("udiskie, herdr and the monitor watcher start again with the next login (Omarchy autostart)".into());
     }
 
     if hypridle_back && Path::new("/usr/bin/hypridle").exists() && !running("hypridle") {
