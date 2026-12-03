@@ -1,0 +1,17 @@
+[package]
+name = "luneo-rec"
+description = "luneo's screen recorder: ext-image-copy-capture dmabufs, Vulkan Video H.264, Opus, fragmented MP4"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ash.workspace = true
+wayland-client.workspace = true
+wayland-protocols.workspace = true
+calloop.workspace = true
+calloop-wayland-source = "0.4"
+pipewire.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+libc = "0.2"

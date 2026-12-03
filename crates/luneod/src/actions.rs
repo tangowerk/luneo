@@ -374,9 +374,23 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "capture.start",
         class: Class::ReadOnly,
-        summary: "Screenshot, text recognition, ask the AI about the screen, or colour picker (target select opens the selection overlay)",
+        summary: "Screenshot, text recognition, ask the AI about the screen, colour picker, or screen recording (target select opens the selection overlay; record while recording stops it)",
         schema: schema::<CaptureParams>,
         run: capture_start,
+    },
+    Def {
+        name: "capture.stop",
+        class: Class::ReadOnly,
+        summary: "Stop the running screen recording (the file is kept)",
+        schema: schema::<Empty>,
+        run: capture_stop,
+    },
+    Def {
+        name: "capture.pause",
+        class: Class::ReadOnly,
+        summary: "Pause or resume the running screen recording",
+        schema: schema::<Empty>,
+        run: capture_pause,
     },
     Def {
         name: "agent.stop",
@@ -532,7 +546,7 @@ struct LaunchParams {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct CaptureParams {
-    /// screenshot (default), text, ask or color.
+    /// screenshot (default), text, ask, color or record.
     mode: Option<String>,
     /// select (overlay, default), monitor or window (the active one).
     target: Option<String>,
@@ -1023,7 +1037,7 @@ fn capture_start(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let mode = match p.mode.as_deref() {
         None => Mode::Shot,
         Some(m) => Mode::parse(m)
-            .ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("mode {m:?}: expected screenshot, text, ask or color")))?,
+            .ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("mode {m:?}: expected screenshot, text, ask, color or record")))?,
     };
     let target = match p.target.as_deref() {
         None | Some("select") => Target::Select,
@@ -1036,6 +1050,34 @@ fn capture_start(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         crate::capture::start(app, mode, target.clone(), delay).map_err(failed)?;
     }
     Ok(Outcome { effect: format!("capture {mode:?} {target:?}"), inverse: None, key: None, state: Json::Null })
+}
+
+fn capture_stop(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let _: Empty = params(p)?;
+    if !crate::capture::video::running(app) {
+        return Err(failed("no recording is running".to_string()));
+    }
+    if !dry {
+        crate::capture::video::stop(app);
+    }
+    Ok(Outcome { effect: "recording stopped".into(), inverse: None, key: None, state: Json::Null })
+}
+
+fn capture_pause(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let _: Empty = params(p)?;
+    if !crate::capture::video::running(app) {
+        return Err(failed("no recording is running".to_string()));
+    }
+    let effect = if dry {
+        "recording paused/resumed".to_string()
+    } else {
+        match crate::capture::video::toggle_pause(app) {
+            Some(true) => "recording paused".into(),
+            Some(false) => "recording resumed".into(),
+            None => return Err(failed("the recording is still starting".to_string())),
+        }
+    };
+    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
 }
 
 fn palette_hide(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {

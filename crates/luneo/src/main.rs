@@ -27,8 +27,10 @@ usage: luneo [--json] <command>
                                             MODE: themes | backgrounds (pickers),
                                             clipboard (history) | emoji | menu (system)
   capture [MODE] [TARGET] [SECONDS] [OUTPUT]
-                                            MODE: screenshot | text | ask | color,
+                                            MODE: screenshot | text | ask | color | record,
                                             TARGET: select (overlay) | monitor | window
+  record [toggle|stop|pause|TARGET [OUTPUT]] screen recording: toggle = overlay in record
+                                            mode, or stop the running one; pause toggles
   item <title> [key=value …]                add a column item (source=cli, kind=notice;
                                             kind=needs urgency=urgent body=… id=…
                                             target='{\"command\":\"…\"}' action=…)
@@ -180,7 +182,7 @@ fn main() -> ExitCode {
             for w in &args[1..] {
                 let w = w.as_str();
                 let key = match w {
-                    "screenshot" | "text" | "ask" | "color" | "colour" => "mode",
+                    "screenshot" | "text" | "ask" | "color" | "colour" | "record" => "mode",
                     "select" | "monitor" | "window" => "target",
                     _ if w.parse::<u32>().is_ok() => "delay",
                     _ => "output",
@@ -193,6 +195,19 @@ fn main() -> ExitCode {
             }
             act(Ok(("capture.start", Json::Object(p))))
         }
+        "record" => match a(1) {
+            None | Some("toggle") => act(Ok(("capture.start", json!({ "mode": "record" })))),
+            Some("stop") => act(Ok(("capture.stop", json!({})))),
+            Some("pause") => act(Ok(("capture.pause", json!({})))),
+            Some(t @ ("monitor" | "window" | "select")) => {
+                let mut p = json!({ "mode": "record", "target": t });
+                if let Some(o) = a(2) {
+                    p["output"] = json!(o);
+                }
+                act(Ok(("capture.start", p)))
+            }
+            Some(v) => Err(format!("record [toggle|stop|pause|select|monitor [OUTPUT]|window], got {v:?}")),
+        },
         "panel" => {
             let verb = a(1).unwrap_or("toggle");
             let mode = if args.iter().any(|x| x == "pointer") { json!({ "mode": "pointer" }) } else { json!({}) };

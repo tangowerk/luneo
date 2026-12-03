@@ -10,6 +10,8 @@
 pub mod agent;
 pub mod control;
 pub mod out;
+pub mod video;
+pub mod watch;
 pub mod wl;
 
 use std::collections::HashMap;
@@ -43,6 +45,8 @@ pub enum Mode {
     Text,
     Ask,
     Color,
+    /// Video recording (M8g).
+    Rec,
 }
 
 impl Mode {
@@ -52,6 +56,7 @@ impl Mode {
             "text" | "ocr" => Some(Mode::Text),
             "ask" => Some(Mode::Ask),
             "color" | "colour" => Some(Mode::Color),
+            "record" | "video" => Some(Mode::Rec),
             _ => None,
         }
     }
@@ -62,6 +67,7 @@ impl Mode {
             Mode::Text => "Text",
             Mode::Ask => "Ask AI",
             Mode::Color => "Colour",
+            Mode::Rec => "Record",
         }
     }
 
@@ -71,13 +77,14 @@ impl Mode {
             Mode::Text => "T",
             Mode::Ask => "A",
             Mode::Color => "C",
+            Mode::Rec => "R",
         }
     }
 }
 
 /// An output as the overlay sees it (global logical layout).
 #[derive(Clone, Debug)]
-struct Out {
+pub(crate) struct Out {
     name: String,
     x: f64,
     y: f64,
@@ -87,7 +94,7 @@ struct Out {
 }
 
 impl Out {
-    fn contains(&self, x: f64, y: f64) -> bool {
+    pub(crate) fn contains(&self, x: f64, y: f64) -> bool {
         x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
     }
 }
@@ -126,6 +133,8 @@ struct Sel {
     frozen: HashMap<String, Shot>,
     /// Colour mode: grabs still running.
     freezing: usize,
+    /// Record mode: desktop audio / microphone.
+    audio: video::AudioChoice,
     last_frame: Option<Instant>,
     frame_timer: Option<RegistrationToken>,
     dirty: Vec<String>,
@@ -153,15 +162,18 @@ pub struct Cap {
     pill: Option<Pill>,
     /// Pending capture after a countdown: mode and area.
     delayed: Option<(Mode, Area)>,
+    /// Audio choice for the next recording (from the overlay).
+    rec_audio: video::AudioChoice,
     /// Screenshot toasts: notification id → file.
     pub shots: HashMap<u32, std::path::PathBuf>,
     pub agent: agent::Agent,
     pub ctl: control::Control,
+    pub video: video::Video,
 }
 
 impl Cap {
     pub fn new(wl: wl::Wl, ctl: control::Control) -> Cap {
-        Cap { wl, ctl, ..Default::default() }
+        Cap { wl, ctl, rec_audio: video::audio_choice(), ..Default::default() }
     }
 
     pub fn open(&self) -> bool {
@@ -172,7 +184,7 @@ impl Cap {
 // ---------------------------------------------------------------------------------------------
 // Layout from Hyprland
 
-fn outputs(app: &App) -> Vec<Out> {
+pub(crate) fn outputs(app: &App) -> Vec<Out> {
     let names = app.output_names();
     app.core
         .hypr
@@ -235,6 +247,10 @@ pub fn start(app: &mut App, mode: Mode, target: Target, delay: u32) -> Result<()
     if !app.cap.wl.available() {
         return Err("the compositor offers no ext-image-copy-capture".into());
     }
+    if mode == Mode::Rec && video::running(app) {
+        video::stop(app);
+        return Ok(());
+    }
     if app.cap.open() {
         cancel(app);
     }
@@ -286,6 +302,7 @@ fn open_overlay(app: &mut App, mode: Mode) {
         fmt: 0,
         frozen: HashMap::new(),
         freezing: 0,
+        audio: video::audio_choice(),
         last_frame: None,
         frame_timer: None,
         dirty: Vec::new(),
@@ -391,7 +408,11 @@ pub fn cancel(app: &mut App) {
 
 /// Captures `area` for `mode` (after `delay` seconds with a countdown).
 fn take(app: &mut App, mode: Mode, area: Area, delay: u32) {
-    let had_overlay = app.cap.sel.take().is_some();
+    let sel = app.cap.sel.take();
+    if let Some(s) = &sel {
+        app.cap.rec_audio = s.audio;
+    }
+    let had_overlay = sel.is_some();
     unmap_overlay(app);
     if delay > 0 {
         let output = match &area {
@@ -462,8 +483,15 @@ fn tick_pill(app: &mut App) {
     }
 }
 
-/// Grabs the pixels of `area` and hands them on.
+/// Grabs the pixels of `area` and hands them on (or records it).
 fn grab_area(app: &mut App, mode: Mode, area: Area) {
+    if mode == Mode::Rec {
+        let audio = app.cap.rec_audio;
+        if let Err(e) = video::start(app, area, audio, None, None) {
+            out::failed(app, &e);
+        }
+        return;
+    }
     let (src, crop) = match &area {
         Area::Output(n) => (Source::Output(n.clone()), None),
         Area::Region(n, r) => (Source::Output(n.clone()), Some(*r)),
@@ -537,7 +565,7 @@ pub fn crop_shot(s: &Shot, (x, y, w, h): (u32, u32, u32, u32)) -> Shot {
 
 /// Pointer / key events while the overlay is open. Returns whether they were ours.
 pub fn input(app: &mut App, ev: &Input) -> bool {
-    if control::input(app, ev) {
+    if control::input(app, ev) || video::input(app, ev) {
         return true;
     }
     if app.cap.sel.is_none() {
@@ -673,6 +701,17 @@ fn key(app: &mut App, k: &KeyIn) {
         Keysym::t | Keysym::T => set_mode(app, Mode::Text),
         Keysym::a | Keysym::A => set_mode(app, Mode::Ask),
         Keysym::c | Keysym::C => set_mode(app, Mode::Color),
+        Keysym::r | Keysym::R => set_mode(app, Mode::Rec),
+        Keysym::d | Keysym::D | Keysym::m | Keysym::M if mode == Mode::Rec => {
+            let Some(sel) = &mut app.cap.sel else { return };
+            if matches!(k.sym, Keysym::d | Keysym::D) {
+                sel.audio.desktop = !sel.audio.desktop;
+            } else {
+                sel.audio.mic = !sel.audio.mic;
+            }
+            video::save_audio_choice(sel.audio);
+            redraw_all(app);
+        }
         Keysym::Tab | Keysym::ISO_Left_Tab if mode == Mode::Color => {
             let Some(sel) = &mut app.cap.sel else { return };
             sel.fmt = (sel.fmt + if k.sym == Keysym::Tab { 1 } else { 2 }) % 3;
@@ -827,6 +866,7 @@ pub fn redraw(app: &mut App, role: &Role) {
             draw_overlay(app, &n);
         }
         Role::CapturePill => draw_pill(app),
+        Role::RecPill(_) => video::redraw(app, role),
         _ => {}
     }
 }
@@ -856,6 +896,7 @@ fn draw_overlay(app: &mut App, name: &str) {
     let color = if mode == Mode::Color { pixel_at(sel).map(|p| p.3) } else { None };
     let bar_here = sel.ptr.map_or(Some(o.name.as_str()) == focused_output(app).as_deref(), |_| ptr_here);
     let has_mag = mode == Mode::Color && ptr_here && color.is_some();
+    let audio = sel.audio;
     let t = app.theme;
     app.present(&Role::Capture(name.to_string()), move |_, c, w, h| {
         let dim = Rgba(0, 0, 0, 90);
@@ -886,7 +927,7 @@ fn draw_overlay(app: &mut App, name: &str) {
             magnifier(c, &t, px as f32, py as f32, w, h, col, fmt);
         }
         if bar_here {
-            mode_bar(c, &t, w, h, mode);
+            mode_bar(c, &t, w, h, mode, audio);
         }
         Hits::default()
     });
@@ -918,14 +959,23 @@ fn magnifier(c: &mut Canvas, t: &crate::theme::Theme, px: f32, py: f32, w: f32, 
     c.text(x + 28.0, ly, &color_text(col, fmt), f, t.text);
 }
 
-fn mode_bar(c: &mut Canvas, t: &crate::theme::Theme, w: f32, h: f32, mode: Mode) {
+fn mode_bar(c: &mut Canvas, t: &crate::theme::Theme, w: f32, h: f32, mode: Mode, audio: video::AudioChoice) {
     let f = Font { family: t.font_ui, size: t.fs_small, weight: 400 };
     let fb = Font { family: t.font_ui, size: t.fs_small, weight: t.weight_strong };
-    let modes = [Mode::Shot, Mode::Text, Mode::Ask, Mode::Color];
-    let hint = if mode == Mode::Color {
-        "click copy · Tab format · Esc"
-    } else {
-        "click window · drag region · ⏎ monitor · 3/5 delay · Esc"
+    let modes = [Mode::Shot, Mode::Text, Mode::Ask, Mode::Color, Mode::Rec];
+    let onoff = |b: bool| if b { "on" } else { "off" };
+    let rec_hint;
+    let hint = match mode {
+        Mode::Color => "click copy · Tab format · Esc",
+        Mode::Rec => {
+            rec_hint = format!(
+                "click window · drag region · ⏎ monitor · D desktop audio {} · M mic {} · Esc",
+                onoff(audio.desktop),
+                onoff(audio.mic)
+            );
+            rec_hint.as_str()
+        }
+        _ => "click window · drag region · ⏎ monitor · 3/5 delay · Esc",
     };
     let gap = 14.0;
     let pad = 10.0;
@@ -988,6 +1038,7 @@ pub fn state(app: &App) -> serde_json::Value {
         "countdown": app.cap.pill.as_ref().map(|p| p.left),
         "busy": app.cap.wl.busy(),
         "agent": agent::state(app),
+        "recording": video::state(app),
         "control": control::state(app),
     })
 }

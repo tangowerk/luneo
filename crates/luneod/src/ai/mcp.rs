@@ -54,6 +54,7 @@ pub fn tools() -> Vec<Json> {
         "inputSchema": { "type": "object", "properties": {} },
     }));
     v.extend(crate::capture::agent::tools());
+    v.extend(crate::capture::watch::tools());
     v.extend(crate::capture::control::tools());
     v.push(json!({
         "name": READ_APPS,
@@ -93,7 +94,7 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
         return text(find_apps(app, args["query"].as_str().unwrap_or("")), false);
     }
     let input = crate::capture::control::is_tool(&p.tool);
-    if crate::capture::agent::is_tool(&p.tool) || input {
+    if crate::capture::agent::is_tool(&p.tool) || crate::capture::watch::is_tool(&p.tool) || input {
         let in_session = p.session.is_some_and(|id| app.core.ai.session.as_ref().is_some_and(|s| s.id == id));
         if in_session && input {
             // The palette holds the keyboard while its AI runs: input would land in the palette.
@@ -184,6 +185,8 @@ pub fn agent_tool(app: &mut App, client: u64, req: u64, tool: &str, args: Json) 
     });
     if crate::capture::control::is_tool(tool) {
         crate::capture::control::call(app, tool, args, reply);
+    } else if crate::capture::watch::is_tool(tool) {
+        crate::capture::watch::call(app, client, tool, args, reply);
     } else {
         crate::capture::agent::call(app, tool, args, reply);
     }
@@ -262,6 +265,10 @@ pub fn agent_done(app: &mut App) {
 /// An IPC client disconnected: its waiting confirmations are dropped.
 pub fn client_gone(app: &mut App, client: u64) {
     app.cap.agent.client_gone(client);
+    // An agent's recording ends with its connection.
+    if app.cap.video.rec.as_ref().is_some_and(|r| r.agent == Some(client)) {
+        crate::capture::video::stop(app);
+    }
     crate::capture::control::sync(app);
     let Some(s) = app.core.ai.session.as_mut() else { return };
     let mine = |p: &Pending| {

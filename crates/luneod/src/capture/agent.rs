@@ -388,7 +388,7 @@ fn grab_one(app: &mut App, src: Source, crop: Option<(u32, u32, u32, u32)>, what
     }
 }
 
-fn hand_out(app: &mut App, s: Shot, what: String, map: Map, reply: Reply) {
+pub(super) fn hand_out(app: &mut App, s: Shot, what: String, map: Map, reply: Reply) {
     app.cap.agent.next += 1;
     let id = app.cap.agent.next;
     let path = dir().join(format!("{id}.png"));

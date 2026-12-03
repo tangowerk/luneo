@@ -719,6 +719,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "luneo-rec"
+version = "0.1.0"
+dependencies = [
+ "ash",
+ "calloop",
+ "calloop-wayland-source",
+ "libc",
+ "pipewire",
+ "serde",
+ "serde_json",
+ "wayland-client",
+ "wayland-protocols",
+]
+
+[[package]]
 name = "luneo-render"
 version = "0.1.0"
 dependencies = [

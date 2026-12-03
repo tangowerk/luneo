@@ -76,7 +76,7 @@ pub struct Ui {
     toast_phase: Phase,
     toast_anim: Option<RegistrationToken>,
     toast_hover: bool,
-    marker_drawn: Option<(bool, bool, usize, bool)>,
+    marker_drawn: Option<(bool, bool, usize, bool, bool)>,
     /// Hot corners stay quiet until then (the pointer may still sit in a corner after closing).
     corner_quiet_until: Option<Instant>,
     pub pal: palette::State,
@@ -211,7 +211,13 @@ pub fn redraw(app: &mut App, role: &Role) {
             let vis = panel_vis(app);
             palette::draw(app, vis);
         }
-        Role::Osd | Role::Background(_) | Role::Capture(_) | Role::CapturePill | Role::AgentPill(_) | Role::AgentRing => {}
+        Role::Osd
+        | Role::Background(_)
+        | Role::Capture(_)
+        | Role::CapturePill
+        | Role::AgentPill(_)
+        | Role::AgentRing
+        | Role::RecPill(_) => {}
     }
 }
 
@@ -609,10 +615,16 @@ fn remove_toast(app: &mut App, id: &str) {
     sync_toasts(app);
 }
 
+/// Re-evaluates the marker (e.g. a recording started or ended).
+pub fn refresh_marker(app: &mut App) {
+    sync_marker(app);
+}
+
 fn sync_marker(app: &mut App) {
     let (any, urgent, count) = app.core.items.pending();
     let dnd = app.core.notify.is_some() && app.core.config.notify.dnd;
-    if !(any || dnd) || app.ui.open.is_some() {
+    let rec = crate::capture::video::running(app);
+    if !(any || dnd || rec) || app.ui.open.is_some() {
         if app.has_surface(&Role::Marker) {
             app.unmap(&Role::Marker);
         }
@@ -625,11 +637,11 @@ fn sync_marker(app: &mut App) {
         .all()
         .iter()
         .any(|i| (i.kind == Kind::Needs || !i.read) && i.urgency != Urgency::Urgent);
-    let content = (normal, urgent, count, dnd);
+    let content = (normal, urgent, count, dnd, rec);
     let t = app.theme;
     let output = app.output.clone();
     let scale = app.output_scale(output.as_deref());
-    let dots = normal as usize + urgent as usize;
+    let dots = normal as usize + urgent as usize + rec as usize;
     let (w, h) = app.measure(scale, |_, c| panel::marker_size(c, &t, dots, count, dnd));
     let m = panel::marker_margin(&t);
     let spec = Spec {
@@ -659,9 +671,10 @@ fn draw_marker(app: &mut App) {
         .iter()
         .any(|i| (i.kind == Kind::Needs || !i.read) && i.urgency != Urgency::Urgent);
     let dnd = app.core.notify.is_some() && app.core.config.notify.dnd;
+    let rec = crate::capture::video::running(app);
     let t = app.theme;
-    if app.present(&Role::Marker, |_, c, w, h| panel::paint_marker(c, &t, normal, urgent, count, dnd, w, h)) {
-        app.ui.marker_drawn = Some((normal, urgent, count, dnd));
+    if app.present(&Role::Marker, |_, c, w, h| panel::paint_marker(c, &t, normal, urgent, count, dnd, rec, w, h)) {
+        app.ui.marker_drawn = Some((normal, urgent, count, dnd, rec));
     }
 }
 
@@ -1220,7 +1233,7 @@ pub fn snapshot(app: &mut App, dir: &std::path::Path, scale: f32, query: &str) -
         let dnd = app.core.config.notify.dnd;
         let (w, h) = app.measure(scale, |_, c| panel::marker_size(c, &t, 1 + urgent as usize, count.max(1), dnd));
         let px = app.snapshot_with(w, h, scale, |_, c| {
-            panel::paint_marker(c, &t, true, urgent, count.max(1), dnd, w, h);
+            panel::paint_marker(c, &t, true, urgent, count.max(1), dnd, false, w, h);
         })?;
         save(format!("marker-{name}.pam"), px)?;
         if crate::media::view(app).is_some() {
