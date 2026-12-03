@@ -78,6 +78,11 @@ pub struct Images {
     dconf: Option<SystemTime>,
 }
 
+/// Raw (notification) image keys: top bit set, below the renderer's colour glyph keys.
+pub fn is_raw(k: u64) -> bool {
+    k >> 62 == 0b10
+}
+
 fn hash_key(tag: &str, s: &str, fit: Fit) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (tag, s, fit).hash(&mut h);
@@ -104,6 +109,13 @@ impl Images {
         k
     }
 
+    /// Key of an image file with an explicit fit.
+    pub fn file_fit(&self, path: &Path, fit: Fit) -> u64 {
+        let k = hash_key("file", &path.to_string_lossy(), fit);
+        self.reg.borrow_mut().entry(k).or_insert((Src::File(path.to_path_buf()), fit));
+        k
+    }
+
     /// Key of raw pixels (one per call), filling its box.
     pub fn raw(&mut self, raw: Raw) -> u64 {
         self.next_raw += 1;
@@ -114,8 +126,8 @@ impl Images {
 
     /// Drops raw images whose key `keep` rejects (their notifications are gone).
     pub fn retain_raw(&mut self, keep: impl Fn(u64) -> bool) {
-        self.reg.borrow_mut().retain(|k, _| k >> 63 == 0 || keep(*k));
-        self.failed.retain(|k| k.0 >> 63 == 0 || keep(k.0));
+        self.reg.borrow_mut().retain(|k, _| !is_raw(*k) || keep(*k));
+        self.failed.retain(|k| !is_raw(k.0) || keep(k.0));
     }
 
     /// The icon theme in effect (config override, else the GTK setting, else hicolor).
@@ -240,18 +252,24 @@ fn system_theme() -> String {
 
 fn run(rx: mpsc::Receiver<Job>, events: calloop::channel::Sender<Done>) {
     let mut themes = Themes::default();
-    while let Ok(job) = rx.recv() {
+    let mut next = rx.recv().ok();
+    while let Some(job) = next {
         let (w, h) = (job.key.1, job.key.2);
-        let big = (w as usize) * (h as usize) >= 1 << 20;
         let px = load(&mut themes, &job, w, h).map_err(|e| eprintln!("luneod: image: {e}")).ok();
         if events.send(Done { key: job.key, px }).is_err() {
             return;
         }
-        if big {
-            // Decoding a wallpaper leaves tens of MB free in this thread's arena; give them back.
-            // SAFETY: malloc_trim only releases free heap memory.
-            unsafe { libc::malloc_trim(0) };
-        }
+        next = match rx.try_recv() {
+            Ok(j) => Some(j),
+            Err(mpsc::TryRecvError::Disconnected) => None,
+            Err(mpsc::TryRecvError::Empty) => {
+                // Decoding (a wallpaper, or a thumbnail of a large file) leaves tens of MB free
+                // in this thread's arena; give them back once the queue is drained.
+                // SAFETY: malloc_trim only releases free heap memory.
+                unsafe { libc::malloc_trim(0) };
+                rx.recv().ok()
+            }
+        };
     }
 }
 

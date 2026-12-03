@@ -43,6 +43,7 @@ pub struct Core {
     pub lock: crate::lock::Lock,
     pub idle: crate::idle::Idle,
     pub polkit: Option<crate::polkit::Polkit>,
+    pub media: Option<crate::media::Media>,
 }
 
 /// Makes `cfg` the running config.
@@ -170,6 +171,7 @@ pub fn introspect(app: &App) -> Json {
         "theme": app.theme.name.as_str(),
         "images": app.images_state(),
         "background": crate::background::state(app),
+        "clipboard": crate::clipboard::state(app),
         "hyprland": c.hypr.as_ref().map(|h| json!({ "connected": h.connected, "model": h.model })),
         "audio": c.audio.as_ref().map(|a| a.state()),
         "brightness": c.backlight.as_ref().map(|b| b.state()),
@@ -179,12 +181,18 @@ pub fn introspect(app: &App) -> Json {
         "lock": crate::lock::state(app),
         "idle": crate::idle::state(app),
         "polkit": crate::polkit::state(app),
+        "media": crate::media::state(app),
         "actions": actions::list(),
     })
 }
 
 /// luneod main: everything on one calloop loop.
 pub fn run() -> Result<(), String> {
+    // Large buffers (decoded images, ~20 MB per wallpaper) always get their own mapping and go
+    // back to the system when freed. glibc would otherwise raise the threshold after the first
+    // such free and keep later ones in a thread arena that malloc_trim can't shrink.
+    // SAFETY: plain allocator tuning before any allocation-heavy work.
+    unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, 1 << 20) };
     // First: blocks the signals in this thread, so every thread started later (Vulkan,
     // PipeWire) inherits the mask and the signals reach the loop instead of killing us.
     let signals = Signals::new(&[Signal::SIGTERM, Signal::SIGINT, Signal::SIGUSR1]).map_err(|e| e.to_string())?;
@@ -221,6 +229,7 @@ pub fn run() -> Result<(), String> {
     crate::lock::start(&mut app);
     crate::idle::start(&mut app);
     crate::polkit::start(&mut app);
+    crate::media::start(&mut app);
     status::sys_changed(&mut app);
 
     app.handle()

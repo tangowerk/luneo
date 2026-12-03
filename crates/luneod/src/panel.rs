@@ -81,6 +81,8 @@ pub enum Hit {
     Link(String),
     /// Entry of the open notification menu.
     Menu(usize),
+    /// Media row button.
+    Media(crate::media::Cmd),
 }
 
 /// Per-row interaction state of the column (keyboard mode).
@@ -90,6 +92,8 @@ pub struct RowUi {
     pub menu: Option<(String, Vec<String>, usize)>,
     /// Inline reply being typed: (item id, text).
     pub reply: Option<(String, String)>,
+    /// Active media player (media row on top).
+    pub media: Option<crate::media::View>,
 }
 
 #[derive(Default, Clone, Debug)]
@@ -624,6 +628,45 @@ fn selection(c: &mut Canvas, t: &Theme, mark: usize, x: f32, y: f32, w: f32, h: 
 /// Paints the column box at (x, y) and returns its height (content decides, up to `max_h`).
 /// `items` sorted (needs first); `sel` indexes into them.
 #[allow(clippy::too_many_arguments)]
+/// Media row: cover, title and artist, previous / play-pause / next. Returns its height.
+fn media_row(c: &mut Canvas, t: &Theme, v: &crate::media::View, x: f32, y: f32, w: f32, hits: &mut Hits) -> f32 {
+    use crate::media::Cmd;
+    let pad = t.pad;
+    let s = 40.0;
+    let h = s + 2.0 * pad;
+    let (cx, cy) = (x + pad, y + pad);
+    let r = (t.radius * 0.5).min(8.0);
+    c.rrect(cx, cy, s, s, r, t.surface_2);
+    if !v.cover.is_some_and(|k| c.image(cx, cy, s, s, r, k)) {
+        let g = "\u{f075a}";
+        let gw = c.measure(g, icon(18.0));
+        c.text(cx + (s - gw) / 2.0, cy + s / 2.0, g, icon(18.0), t.muted);
+    }
+    // Buttons from the right: next, play/pause, previous.
+    let mid = y + h / 2.0;
+    let bs = 30.0;
+    let mut bx = x + w - pad - bs;
+    for (glyph, cmd) in [("\u{f04ad}", Cmd::Next), (if v.playing { "\u{f03e4}" } else { "\u{f040a}" }, Cmd::PlayPause), ("\u{f04ae}", Cmd::Previous)] {
+        let f = icon(if cmd == Cmd::PlayPause { 20.0 } else { 16.0 });
+        let gw = c.measure(glyph, f);
+        let col = if cmd == Cmd::PlayPause { t.accent } else { t.text };
+        c.text(bx + (bs - gw) / 2.0, mid, glyph, f, col);
+        hits.push(bx, mid - bs / 2.0, bs, bs, Hit::Media(cmd));
+        bx -= bs + 2.0;
+    }
+    let tx = cx + s + 12.0;
+    let tw = bx + bs - 6.0 - tx;
+    let tf = ui(t, t.fs_body, true);
+    let af = ui(t, t.fs_small, false);
+    let title = if v.title.is_empty() { v.player.clone() } else { v.title.clone() };
+    let sub = if v.artist.is_empty() { v.player.clone() } else { v.artist.clone() };
+    let tl = fit(c, &title, tf, tw);
+    c.text(tx, mid - t.fs_body * 0.62, &tl, tf, t.text);
+    let sl = fit(c, &sub, af, tw);
+    c.text(tx, mid + t.fs_small * 0.78, &sl, af, t.muted);
+    h
+}
+
 pub fn paint_column(
     c: &mut Canvas,
     t: &Theme,
@@ -647,6 +690,12 @@ pub fn paint_column(
     let limit = y + max_h - 30.0;
     let mut hidden = 0;
 
+    if let Some(v) = &ru.media {
+        cy += media_row(c, t, v, x, cy, w, &mut hits);
+        if !items.is_empty() {
+            c.rect(x, cy, w, t.border, t.line);
+        }
+    }
     if items.is_empty() {
         cy += pad + 8.0;
         c.text(x + pad, cy + 6.0, "All clear", ui(t, t.fs_body, false), t.muted);

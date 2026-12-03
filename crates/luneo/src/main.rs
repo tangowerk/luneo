@@ -16,13 +16,15 @@ usage: luneo [--json] <command>
   workspace <id>                            switch workspace
   close [--yes]                             close the active window (irreversible)
   lock                                      lock the screen (luneo-lock)
+  media <play-pause|next|prev>              media player that started playing last (MPRIS)
   awake [on|off]                            stay awake: no idle lock/suspend (default: toggle)
   theme <name>                              config.set theme.name (ember, lunar, glass, user themes)
   set <key> <value> | unset <key>           edit luneo.toml (dotted keys)
   osd <volume|brightness|mic|kbd> <value>   show the OSD only
   panel [toggle|show|hide] [pointer]        info panel (default: toggle, keyboard mode)
   palette [toggle|show|hide] [MODE]         command palette with the panel (default: toggle);
-                                            MODE: themes | backgrounds (pickers)
+                                            MODE: themes | backgrounds (pickers),
+                                            clipboard (history) | emoji
   item <title> [key=value …]                add a column item (source=cli, kind=notice;
                                             kind=needs urgency=urgent body=… id=…
                                             target='{\"command\":\"…\"}' action=…)
@@ -128,6 +130,10 @@ fn main() -> ExitCode {
         },
         "close" => act(Ok(("window.close", json!({})))),
         "lock" => act(Ok(("lock", json!({})))),
+        "media" => match a(1) {
+            Some(c) => act(Ok(("media.control", json!({ "cmd": c })))),
+            None => Err("media play-pause|next|prev".into()),
+        },
         "awake" => match a(1) {
             None => act(Ok(("idle.stay_awake", json!({})))),
             Some("on") => act(Ok(("idle.stay_awake", json!({ "on": true })))),
@@ -157,9 +163,9 @@ fn main() -> ExitCode {
             }
             "toggle" => act(Ok(("palette.toggle", json!({})))),
             "show" => act(Ok(("palette.show", json!({})))),
-            "themes" | "backgrounds" => act(Ok(("palette.toggle", json!({ "mode": a(1) })))),
+            "themes" | "backgrounds" | "clipboard" | "emoji" => act(Ok(("palette.toggle", json!({ "mode": a(1) })))),
             "hide" => act(Ok(("palette.hide", json!({})))),
-            v => Err(format!("palette [toggle|show|hide|themes|backgrounds], got {v:?}")),
+            v => Err(format!("palette [toggle|show|hide|themes|backgrounds|clipboard|emoji], got {v:?}")),
         },
         "panel" => {
             let verb = a(1).unwrap_or("toggle");

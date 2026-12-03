@@ -294,6 +294,20 @@ pub const ACTIONS: &[Def] = &[
         schema: schema::<NotifyDndParams>,
         run: stay_awake,
     },
+    Def {
+        name: "media.control",
+        class: Class::ReadOnly,
+        summary: "Play/pause, next or previous track on the media player that started playing last",
+        schema: schema::<MediaParams>,
+        run: media_control,
+    },
+    Def {
+        name: "clipboard.clear",
+        class: Class::Irreversible,
+        summary: "Delete the clipboard history",
+        schema: schema::<Empty>,
+        run: clipboard_clear,
+    },
 ];
 
 pub fn find(name: &str) -> Option<&'static Def> {
@@ -443,7 +457,8 @@ struct LaunchParams {
 struct PaletteParams {
     /// Output name; default: the focused monitor.
     output: Option<String>,
-    /// What it lists: all (default), themes (theme picker) or backgrounds (background picker).
+    /// What it lists: all (default), themes (theme picker), backgrounds (background picker),
+    /// clipboard (history) or emoji.
     mode: Option<String>,
 }
 
@@ -560,6 +575,15 @@ struct NotifyReplyParams {
     /// Notification id (`n12` or 12).
     id: String,
     text: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MediaParams {
+    /// play-pause, next or previous.
+    cmd: String,
+    /// Show the OSD (default true).
+    osd: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -845,7 +869,7 @@ fn app_launch(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 fn palette_mode(p: &PaletteParams) -> Result<palette::Mode, Error> {
     match p.mode.as_deref() {
         None => Ok(palette::Mode::All),
-        Some(m) => palette::Mode::parse(m).ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("mode: expected all, themes or backgrounds, got {m:?}"))),
+        Some(m) => palette::Mode::parse(m).ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("mode: expected all, themes, backgrounds, clipboard or emoji, got {m:?}"))),
     }
 }
 
@@ -1209,6 +1233,25 @@ fn lock_screen(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         crate::lock::lock(app).map_err(failed)?;
     }
     Ok(Outcome { effect: "screen locked".into(), inverse: None, key: None, state: Json::Null })
+}
+
+fn media_control(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: MediaParams = params(p)?;
+    let cmd = crate::media::Cmd::parse(&p.cmd).ok_or_else(|| Error::new(code::INVALID_PARAMS, "cmd: play-pause, next or previous"))?;
+    if dry {
+        return Ok(Outcome { effect: format!("media {}", p.cmd), inverse: None, key: None, state: Json::Null });
+    }
+    let player = crate::media::command(app, cmd, p.osd.unwrap_or(true)).map_err(|e| Error::new(code::UNAVAILABLE, e))?;
+    Ok(Outcome { effect: format!("media {} ({player})", p.cmd), inverse: None, key: None, state: json!({ "player": player }) })
+}
+
+fn clipboard_clear(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let _: Empty = params(p)?;
+    let n = app.clip.entries().len();
+    if !dry {
+        app.clip.clear();
+    }
+    Ok(Outcome { effect: format!("delete {n} clipboard entries"), inverse: None, key: None, state: Json::Null })
 }
 
 fn stay_awake(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
