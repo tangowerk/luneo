@@ -1232,6 +1232,7 @@ pub fn snapshot(app: &mut App, dir: &std::path::Path, scale: f32, query: &str) -
         (palette::Mode::Backgrounds, "-backgrounds"),
         (palette::Mode::Clipboard, "-clipboard"),
         (palette::Mode::Emoji, "-emoji"),
+        (palette::Mode::Menu, "-menu"),
     ] {
         if let Some(px) = crate::palette::snapshot_list(app, scale, query, mode)? {
             save(format!("palette{tag}-{name}.pam"), px)?;
@@ -1271,6 +1272,8 @@ mod tests {
             width: w,
             height: h,
             scale,
+            refresh: 60.0,
+            mirror_of: String::new(),
             active_workspace: hypr::WsRef { id: 1, name: "1".into() },
             focused: false,
         }

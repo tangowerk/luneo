@@ -513,6 +513,35 @@ pub fn suspend(app: &mut App) -> Result<(), String> {
     r
 }
 
+/// Calls a logind manager power method (`Suspend`, `Hibernate`, `Reboot`, `PowerOff`) with
+/// interactive authorisation (polkit may ask through luneo's agent).
+pub fn power(app: &mut App, method: &str) -> Result<(), String> {
+    let g = app.core.lock.logind.as_ref().ok_or("no logind connection")?;
+    let mgr = g.conn.with_proxy(LOGIND, LOGIND_PATH, CALL);
+    let r = mgr.method_call::<(), _, _, _>(MANAGER, method, (true,)).map_err(|e| format!("{}: {e}", method.to_lowercase()));
+    let _ = g.conn.process(Duration::ZERO);
+    r
+}
+
+/// logind's answer to `CanHibernate` etc. (`yes`, `no`, `na`, `challenge`, `inhibited`).
+pub fn can(app: &App, method: &str) -> Option<String> {
+    let g = app.core.lock.logind.as_ref()?;
+    let mgr = g.conn.with_proxy(LOGIND, LOGIND_PATH, CALL);
+    let r: Result<(String,), _> = mgr.method_call(MANAGER, method, ());
+    let _ = g.conn.process(Duration::ZERO);
+    r.ok().map(|(s,)| s)
+}
+
+/// Ends this session through logind (logout without uwsm).
+pub fn terminate_session(app: &mut App) -> Result<(), String> {
+    let g = app.core.lock.logind.as_ref().ok_or("no logind connection")?;
+    let s = g.session.clone().ok_or("no logind session")?;
+    let p = g.conn.with_proxy(LOGIND, s, CALL);
+    let r = p.method_call::<(), _, _, _>(SESSION, "Terminate", ()).map_err(|e| format!("logout: {e}"));
+    let _ = g.conn.process(Duration::ZERO);
+    r
+}
+
 /// Whether a logind inhibitor blocks idle handling (`systemd-inhibit --what=idle`).
 pub fn logind_idle_blocked(app: &App) -> bool {
     let Some(g) = &app.core.lock.logind else { return false };

@@ -57,6 +57,10 @@ pub enum Kind {
     /// A clipboard history entry.
     Clip,
     Emoji,
+    /// System menu entry (power, toggles, audio output, displays).
+    Menu,
+    /// The same entry in the full palette (tagged).
+    System,
 }
 
 impl Kind {
@@ -71,7 +75,8 @@ impl Kind {
             Kind::Shell => "shell",
             Kind::Web => "web",
             Kind::Ai => "ai",
-            Kind::Sub | Kind::Background | Kind::Theme | Kind::Clip | Kind::Emoji => "",
+            Kind::System => "system",
+            Kind::Sub | Kind::Background | Kind::Theme | Kind::Clip | Kind::Emoji | Kind::Menu => "",
         }
     }
 
@@ -111,6 +116,8 @@ pub enum Run {
     Clip(u64),
     /// Inserts an emoji (Shift+Enter: copies it only).
     Emoji(String),
+    /// Opens a system menu list (`audio`, `mirror`, `scale:<monitor>`) as the sub-menu.
+    Menu(String),
     /// Nothing to run (invalid input; the detail says why).
     None,
 }
@@ -128,6 +135,8 @@ pub enum Mode {
     /// Clipboard history.
     Clipboard,
     Emoji,
+    /// System menu: power, toggles, audio output, displays.
+    Menu,
 }
 
 impl Mode {
@@ -138,6 +147,7 @@ impl Mode {
             "backgrounds" | "background" => Some(Mode::Backgrounds),
             "clipboard" | "clip" => Some(Mode::Clipboard),
             "emoji" | "emojis" => Some(Mode::Emoji),
+            "menu" | "system" => Some(Mode::Menu),
             _ => None,
         }
     }
@@ -409,10 +419,157 @@ fn requires_params(schema: &Json) -> bool {
     schema.get("required").and_then(Json::as_array).is_some_and(|r| !r.is_empty())
 }
 
+/// Actions the system menu lists with their state (not repeated as plain action entries).
+const MENU_ACTIONS: &[&str] = &[
+    "lock",
+    "system.suspend",
+    "system.hibernate",
+    "system.logout",
+    "system.reboot",
+    "system.shutdown",
+    "notify.dnd",
+    "idle.stay_awake",
+    "display.nightlight",
+    "display.scale",
+    "display.mirror",
+    "audio.output",
+];
+
+fn call(name: &str, params: Json) -> Run {
+    Run::Call(Call { name: name.into(), params })
+}
+
+fn on_off(b: bool) -> &'static str {
+    if b { "on" } else { "off" }
+}
+
+/// Scale as shown: 1, 1.25, 1.6.
+fn scale_str(s: f64) -> String {
+    let t = format!("{s:.2}");
+    t.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// System menu, in the order shown: power, toggles, audio output, displays.
+fn menu_entries(app: &App) -> Vec<Entry> {
+    let mut v = Vec::new();
+    let mut add = |key: &str, title: String, detail: String, run: Run, hay: &str| {
+        let mut e = Entry::new(Kind::Menu, format!("menu:{key}"), title.clone(), detail.clone(), run).hay(format!("{title} {detail} {hay}"));
+        e.order = v.len() as i64;
+        v.push(e);
+    };
+    add("lock", "Lock".into(), String::new(), call("lock", json!({})), "screen");
+    add("suspend", "Suspend".into(), String::new(), call("system.suspend", json!({})), "sleep standby");
+    if crate::lock::can(app, "CanHibernate").is_some_and(|c| c != "na" && c != "no") {
+        add("hibernate", "Hibernate".into(), String::new(), call("system.hibernate", json!({})), "disk");
+    }
+    add("logout", "Log out".into(), String::new(), call("system.logout", json!({})), "logout exit session");
+    add("reboot", "Restart".into(), String::new(), call("system.reboot", json!({})), "reboot");
+    add("shutdown", "Shut down".into(), String::new(), call("system.shutdown", json!({})), "power off poweroff");
+    let dnd = app.core.config.notify.dnd;
+    add("dnd", "Do not disturb".into(), on_off(dnd).into(), call("notify.dnd", json!({ "on": !dnd })), "dnd notifications quiet");
+    let awake = app.core.idle.stay_awake;
+    add("awake", "Stay awake".into(), on_off(awake).into(), call("idle.stay_awake", json!({ "on": !awake })), "idle caffeine");
+    if crate::system::nightlight_available() {
+        let n = app.core.config.display.nightlight;
+        add("nightlight", "Nightlight".into(), on_off(n).into(), call("display.nightlight", json!({ "on": !n })), "night light warm sunset");
+    }
+    if let Some(a) = &app.core.audio {
+        let outs = a.outputs();
+        let cur = outs.iter().find(|o| o.default).map_or_else(|| "none".to_string(), |o| short_desc(&o.desc));
+        add("audio", "Audio output".into(), cur, Run::Menu("audio".into()), "sound speaker headphones sink device");
+    }
+    let mons = crate::system::monitors(app);
+    if mons.len() > 1 {
+        let cur: Vec<String> = mons.iter().filter(|m| crate::system::is_mirroring(m)).map(|m| format!("{} shows {}", m.name, m.mirror_of)).collect();
+        let detail = if cur.is_empty() { "off".to_string() } else { cur.join(", ") };
+        add("mirror", "Mirror displays".into(), detail, Run::Menu("mirror".into()), "monitor screen duplicate");
+    }
+    for m in mons.iter().filter(|m| crate::system::is_internal(&m.name)) {
+        add(
+            &format!("scale:{}", m.name),
+            format!("Scale {}", m.name),
+            scale_str(m.scale),
+            Run::Menu(format!("scale:{}", m.name)),
+            "monitor screen size zoom",
+        );
+    }
+    v
+}
+
+/// Sink description without the controller name: "Radeon … HDMI / DisplayPort 4 Output
+/// [PL3493WQ] (Stereo)" → "PL3493WQ (HDMI / DisplayPort 4)", "Ryzen HD Audio Controller
+/// Speaker" → "Speaker".
+fn short_desc(d: &str) -> String {
+    let d = d.trim_end_matches(" (Stereo)").trim();
+    if let (Some(a), Some(b)) = (d.find('['), d.rfind(']'))
+        && a < b
+    {
+        let port = d[..a].rsplit("Controller ").next().unwrap_or("").trim().trim_end_matches(" Output");
+        let name = &d[a + 1..b];
+        return if port.is_empty() { name.to_string() } else { format!("{name} ({port})") };
+    }
+    match d.rsplit_once("Controller ") {
+        Some((_, rest)) if !rest.trim().is_empty() => rest.trim().to_string(),
+        _ => d.to_string(),
+    }
+}
+
+/// Nerd Font glyph of a system menu entry.
+fn menu_glyph(key: &str) -> &'static str {
+    match key.trim_start_matches("menu:").split(':').next().unwrap_or("") {
+        "lock" => "\u{f023}",
+        "suspend" => "\u{f186}",
+        "hibernate" => "\u{f2dc}",
+        "logout" => "\u{f08b}",
+        "reboot" => "\u{f021}",
+        "shutdown" => "\u{f011}",
+        "dnd" => "\u{f1f6}",
+        "awake" => "\u{f0f4}",
+        "nightlight" => "\u{f0eb}",
+        "audio" => "\u{f028}",
+        "mirror" => "\u{f24d}",
+        "scale" => "\u{f108}",
+        _ => "\u{f013}",
+    }
+}
+
+/// Lists behind a menu entry.
+fn menu_sub(app: &App, id: &str) -> Vec<Entry> {
+    let sub = |title: String, detail: &str, run: Run| Entry::new(Kind::Sub, "", title, detail, run);
+    let mut v = Vec::new();
+    if id == "audio" {
+        if let Some(a) = &app.core.audio {
+            for o in a.outputs() {
+                v.push(sub(short_desc(&o.desc), if o.default { "current" } else { "" }, call("audio.output", json!({ "name": o.name }))));
+            }
+        }
+    } else if id == "mirror" {
+        let mons = crate::system::monitors(app);
+        for m in &mons {
+            for of in mons.iter().filter(|o| o.name != m.name) {
+                let on = m.mirror_of == of.name;
+                v.push(sub(format!("{} shows {}", m.name, of.name), if on { "current" } else { "" }, call("display.mirror", json!({ "output": m.name, "of": of.name }))));
+            }
+        }
+        for m in mons.iter().filter(|m| crate::system::is_mirroring(m)) {
+            v.push(sub(format!("Stop mirroring on {}", m.name), "", call("display.mirror", json!({ "output": m.name }))));
+        }
+    } else if let Some(name) = id.strip_prefix("scale:")
+        && let Ok(m) = crate::system::monitor(app, name)
+    {
+        for s in crate::system::SCALES {
+            let s = crate::system::clean_scale(s, m.width, m.height);
+            let cur = (m.scale - s).abs() < 0.005;
+            v.push(sub(scale_str(s), if cur { "current" } else { "" }, call("display.scale", json!({ "output": name, "scale": s }))));
+        }
+    }
+    v
+}
+
 fn action_entries() -> Vec<Entry> {
     actions::list()
         .into_iter()
-        .filter(|a| !a.name.starts_with("palette."))
+        .filter(|a| !a.name.starts_with("palette.") && !MENU_ACTIONS.contains(&a.name.as_str()))
         .map(|a| {
             let run = if requires_params(&a.params) {
                 Run::Complete(format!("{} ", a.name))
@@ -497,10 +654,12 @@ fn build_base(app: &mut App) -> Vec<Entry> {
         Mode::Backgrounds => return background_entries(app),
         Mode::Clipboard => return clip_entries(app),
         Mode::Emoji => return emoji_entries(app),
+        Mode::Menu => return menu_entries(app),
     }
     let mut v = windows(app);
     v.extend(app_entries(&app.ui.pal, &app.images));
     v.extend(action_entries());
+    v.extend(menu_entries(app).into_iter().map(|e| Entry { kind: Kind::System, ..e }));
     v.extend(setting_entries(app));
     v.extend(undo_entry(app));
     v
@@ -865,6 +1024,7 @@ fn sub_actions(e: &Entry, app: &App) -> Vec<Entry> {
             v.push(sub("Dry run (show the effect)", Run::DryRun(c.clone())));
         }
         (Kind::Action, Run::Complete(_)) => v.push(sub("Enter parameters", e.run.clone())),
+        (Kind::Menu | Kind::System, Run::Menu(id)) => v = menu_sub(app, id),
         (Kind::Setting, _) => {
             v.push(sub("Set", e.run.clone()));
             let key = if e.key.starts_with("theme:") { "theme.name".to_string() } else { e.key.trim_start_matches("set:").to_string() };
@@ -914,7 +1074,7 @@ pub fn open_mode(app: &mut App, output: Option<String>, mode: Mode) {
         Mode::All => None,
         Mode::Themes => Some(format!("theme:{}", app.theme_id)),
         Mode::Backgrounds => app.bg.current_pick().map(|p| format!("bg:{}", p.as_string())),
-        Mode::Clipboard | Mode::Emoji => None,
+        Mode::Clipboard | Mode::Emoji | Mode::Menu => None,
     };
     if let (Some(cur), Some(p)) = (cur, app.ui.pal.open.as_mut())
         && let Some(i) = p.results.iter().position(|e| e.key == cur)
@@ -1101,6 +1261,19 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
             res
         }
         Run::Clip(id) => crate::clipboard::use_entry(app, id, !alt).map(|_| true),
+        Run::Menu(_) => {
+            let items = sub_actions(e, app);
+            if let Some(p) = app.ui.pal.open.as_mut() {
+                if items.is_empty() {
+                    p.note = Some(("nothing to choose".into(), true));
+                } else {
+                    p.sub = Some(Sub { title: e.title.clone(), items, sel: 0, scroll: 0 });
+                    p.confirm = None;
+                    p.note = None;
+                }
+            }
+            return false;
+        }
         Run::Emoji(s) => crate::clipboard::put_text(app, &s, !alt).map(|_| true),
         Run::Complete(s) => {
             if let Some(p) = app.ui.pal.open.as_mut() {
@@ -1154,7 +1327,12 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
                 let effect = actions::run(app, c.clone(), true, false, false).map(|r| r.effect).unwrap_or_else(|e| e.message);
                 if let Some(p) = app.ui.pal.open.as_mut() {
                     p.confirm = Some((ckey, effect.clone()));
-                    p.note = Some((format!("Can't be undone: {effect}. Enter again to confirm."), true));
+                    let text = if c.name.starts_with("system.") {
+                        format!("Enter again to {effect}")
+                    } else {
+                        format!("Can't be undone: {effect}. Enter again to confirm.")
+                    };
+                    p.note = Some((text, true));
                 }
                 return false;
             }
@@ -1899,6 +2077,7 @@ fn row(c: &mut Canvas, t: &Theme, e: &Entry, x: f32, y: f32, w: f32, selected: b
             Kind::Shell => Some("\u{f120}"),
             Kind::Web => Some("\u{f0ac}"),
             Kind::Ai | Kind::Sub => Some("\u{f06a9}"),
+            Kind::Menu | Kind::System => Some(menu_glyph(&e.key)),
         };
         match glyph {
             Some(g) => {
@@ -1975,6 +2154,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, p: &Palette, vis: f32, ai: Option<&AiVie
                 Mode::Backgrounds => "Pick a background",
                 Mode::Clipboard => "Search the clipboard history",
                 Mode::Emoji => "Search emoji (english or german)",
+                Mode::Menu => "System: power, toggles, audio, displays",
             };
             c.text(tx + 6.0, cy, hint, qf, t.faint);
         }
@@ -2014,7 +2194,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, p: &Palette, vis: f32, ai: Option<&AiVie
             cy += ROW_H;
         }
         let lw = match p.mode {
-            Mode::All => w,
+            Mode::All | Mode::Menu => w,
             Mode::Clipboard => CLIP_LIST_W,
             _ => PICK_LIST_W,
         };
@@ -2024,7 +2204,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, p: &Palette, vis: f32, ai: Option<&AiVie
             hits.push(x, cy, lw, ROW_H, Hit::Row(i));
             cy += ROW_H;
         }
-        if p.mode != Mode::All {
+        if !matches!(p.mode, Mode::All | Mode::Menu) {
             cy = list_top + ROWS as f32 * ROW_H;
             if let Some((pv, sw)) = items.get(sel).and_then(|e| e.preview.as_ref()) {
                 paint_preview(c, t, pv, sw, x + lw, list_top, w - lw, ROWS as f32 * ROW_H);
@@ -2064,6 +2244,9 @@ pub fn paint(c: &mut Canvas, t: &Theme, p: &Palette, vis: f32, ai: Option<&AiVie
                 ("enter paste · shift+enter copy · del delete · type to filter".to_string(), t.muted)
             } else if p.mode == Mode::Emoji {
                 ("enter insert · shift+enter copy · type to filter".to_string(), t.muted)
+            } else if p.mode == Mode::Menu {
+                let hint = if p.sub.is_some() { "enter choose · esc back" } else { "enter run · type to filter · esc close" };
+                (hint.to_string(), t.muted)
             } else if p.mode != Mode::All {
                 ("↑↓ preview · enter apply · esc revert · type to filter".to_string(), t.muted)
             } else {
@@ -2264,6 +2447,15 @@ pub fn type_keys(app: &mut App, keys: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sink_names_are_shortened() {
+        let hdmi = "Radeon High Definition Audio Controller HDMI / DisplayPort 4 Output [PL3493WQ] (Stereo)";
+        assert_eq!(short_desc(hdmi), "PL3493WQ (HDMI / DisplayPort 4)");
+        assert_eq!(short_desc("Ryzen HD Audio Controller Speaker"), "Speaker");
+        assert_eq!(short_desc("USB-C Audio Analog Stereo"), "USB-C Audio Analog Stereo");
+        assert_eq!(short_desc("AirPods"), "AirPods");
+    }
 
     #[test]
     fn whole_words_win() {

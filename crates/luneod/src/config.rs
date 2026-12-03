@@ -26,6 +26,22 @@ pub struct Config {
     pub idle: IdleCfg,
     pub polkit: PolkitCfg,
     pub clipboard: ClipboardCfg,
+    pub display: DisplayCfg,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct DisplayCfg {
+    /// Nightlight: warmer colours on every monitor (runs hyprsunset).
+    pub nightlight: bool,
+    /// Nightlight colour temperature in kelvin.
+    pub nightlight_k: u32,
+}
+
+impl Default for DisplayCfg {
+    fn default() -> Self {
+        DisplayCfg { nightlight: false, nightlight_k: 4000 }
+    }
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]

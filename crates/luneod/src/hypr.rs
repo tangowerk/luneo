@@ -45,6 +45,11 @@ pub struct Monitor {
     pub width: i64,
     pub height: i64,
     pub scale: f64,
+    #[serde(rename(deserialize = "refreshRate"), default)]
+    pub refresh: f64,
+    /// Output this one mirrors ("none": none).
+    #[serde(rename(deserialize = "mirrorOf"), default)]
+    pub mirror_of: String,
     #[serde(rename(deserialize = "activeWorkspace"))]
     pub active_workspace: WsRef,
     pub focused: bool,
@@ -352,6 +357,7 @@ fn requery(app: &mut App) {
     }
     set_osd_output(app);
     crate::ui::hypr_changed(app, true);
+    crate::system::monitors_changed(app);
     let model = app.core.hypr.as_ref().map(|h| h.model.clone());
     ipc::broadcast(app, "hypr.changed", json!(model));
 }

@@ -57,6 +57,14 @@ impl Target {
     }
 }
 
+/// A sink in the output picker.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct Output {
+    pub name: String,
+    pub desc: String,
+    pub default: bool,
+}
+
 /// Volume of one default device as luneo shows it.
 #[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct Level {
@@ -70,6 +78,8 @@ struct NodeEntry {
     proxy: pw::node::Node,
     _listener: pw::node::NodeListener,
     name: String,
+    /// `node.description` (shown in the output picker).
+    desc: String,
     sink: bool,
     device_id: Option<u32>,
     profile_device: Option<i32>,
@@ -81,6 +91,8 @@ struct Route {
     index: i32,
     device: i32,
     output: bool,
+    /// false: the port reports nothing plugged in (unplugged HDMI/DP).
+    available: bool,
 }
 
 struct DeviceEntry {
@@ -161,6 +173,10 @@ fn parse_route(pod: &Pod) -> Option<Route> {
         index: int(spa::SPA_PARAM_ROUTE_index)?,
         device: int(spa::SPA_PARAM_ROUTE_device)?,
         output: dir.0 == spa::SPA_DIRECTION_OUTPUT,
+        available: obj
+            .find_prop(Id(spa::SPA_PARAM_ROUTE_available))
+            .and_then(|p| p.value().get_id().ok())
+            .is_none_or(|a| a.0 != spa::SPA_PARAM_AVAILABILITY_no),
     })
 }
 
@@ -281,6 +297,7 @@ impl Audio {
                             proxy: node,
                             _listener: l,
                             name: get("node.name").unwrap_or_default().to_string(),
+                            desc: get("node.description").or(get("node.nick")).unwrap_or_default().to_string(),
                             sink,
                             device_id: get("device.id").and_then(|v| v.parse().ok()),
                             profile_device: get("card.profile.device").and_then(|v| v.parse().ok()),
@@ -426,8 +443,50 @@ impl Audio {
         Ok(())
     }
 
+    /// Sinks that can play now: a sink on a card needs an active, plugged-in route (the card's
+    /// unused HDMI/DP ports have none). Sorted by description.
+    pub fn outputs(&self) -> Vec<Output> {
+        let s = self.shared.borrow();
+        let mut v: Vec<Output> = s
+            .nodes
+            .values()
+            .filter(|n| n.sink)
+            .filter(|n| match (n.device_id.and_then(|d| s.devices.get(&d)), n.profile_device) {
+                (Some(d), Some(pd)) => d.routes.iter().any(|r| r.output && r.device == pd && r.available),
+                _ => true,
+            })
+            .map(|n| Output {
+                name: n.name.clone(),
+                desc: if n.desc.is_empty() { n.name.clone() } else { n.desc.clone() },
+                default: s.default_sink.as_ref() == Some(&n.name),
+            })
+            .collect();
+        v.sort_by(|a, b| a.desc.cmp(&b.desc));
+        v
+    }
+
+    /// Makes `name` the default sink (as if picked by the user: WirePlumber remembers it and
+    /// moves the streams that follow the default).
+    pub fn set_default_output(&mut self, name: &str) -> Result<(), String> {
+        {
+            let s = self.shared.borrow();
+            if !s.nodes.values().any(|n| n.sink && n.name == name) {
+                return Err(format!("no audio output {name:?}"));
+            }
+            let (md, _) = s.metadata.as_ref().ok_or("no PipeWire default metadata")?;
+            let value = serde_json::json!({ "name": name }).to_string();
+            md.set_property(0, "default.configured.audio.sink", Some("Spa:String:JSON"), Some(&value));
+        }
+        self.iterate();
+        Ok(())
+    }
+
+    pub fn default_output(&self) -> Option<String> {
+        self.shared.borrow().default_sink.clone()
+    }
+
     pub fn state(&self) -> serde_json::Value {
-        json!({ "output": self.level(Target::Output), "input": self.level(Target::Input) })
+        json!({ "output": self.level(Target::Output), "input": self.level(Target::Input), "outputs": self.outputs() })
     }
 }
 
