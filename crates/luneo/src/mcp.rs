@@ -18,7 +18,11 @@ const PROTOCOL: &str = "2025-06-18";
 const INSTRUCTIONS: &str = "luneo controls the user's Linux desktop (Hyprland): audio, brightness, windows, \
 workspaces, apps, the info panel and luneo's settings. Reversible actions can be undone by the user \
 (`luneo undo`); irreversible ones wait for the user's confirmation on screen. desktop_state reads the current state; \
-screen_capture, screen_zoom and screen_ocr look at the screen (the user allows that once per connection).";
+screen_capture, screen_zoom and screen_ocr look at the screen; mouse_click, mouse_move, mouse_drag, mouse_scroll, \
+key_press, type_text and wait act like a person at the desk (the user allows seeing and controlling once per \
+connection and can stop it any time). Mouse coordinates are pixels of the newest screenshot unless stated otherwise. \
+Take a screenshot after acting (screenshot: true) to check the result. While the user is using mouse or keyboard \
+themselves, input is refused for a few seconds: look again before retrying.";
 
 struct Server {
     conn: Option<Conn>,

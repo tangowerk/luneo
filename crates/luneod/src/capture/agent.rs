@@ -2,11 +2,12 @@
 //!
 //! Agents get a JPEG with the long edge ≤ [`LONG_EDGE`] plus an image id; the full-resolution
 //! PNG stays in `$XDG_RUNTIME_DIR/luneo-agent/` (no memory held) for `screen_zoom`, which crops
-//! it at full resolution. External agents need a grant per MCP connection (asked in the
-//! palette, valid until the connection ends or [`GRANT_IDLE`] unused); the palette's own AI
-//! needs none.
+//! it at full resolution. Every image remembers where its pixels came from ([`Map`]), so input
+//! tools (M8f, `control.rs`) can take coordinates in image pixels. External agents need a grant
+//! per MCP connection (asked in the palette, covers seeing and controlling, valid until the
+//! connection ends or [`GRANT_IDLE`] unused); the palette's own AI needs none.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -24,30 +25,58 @@ pub const GRANT_IDLE: Duration = Duration::from_secs(30 * 60);
 /// Images kept for zooming.
 const KEEP: usize = 8;
 
+/// What an image's pixels show.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Src {
+    Output(String),
+    /// Window by address.
+    Window(String),
+}
+
+/// Where an image's full-resolution pixels sit on screen.
+#[derive(Clone, Debug)]
+pub struct Map {
+    pub src: Src,
+    /// Offset of the image's first full-resolution pixel in source pixels.
+    pub off: (f64, f64),
+    /// Source pixels per logical pixel (0: not known yet, set from the grab).
+    pub scale: f64,
+}
+
 /// One image handed out: where its full-resolution pixels are and how they map.
 #[derive(Clone, Debug)]
-struct Img {
+pub struct Img {
     path: PathBuf,
     /// Full-resolution size.
-    full: (u32, u32),
+    pub full: (u32, u32),
     /// Size of the image the agent saw.
-    shown: (u32, u32),
+    pub shown: (u32, u32),
     what: String,
+    pub map: Map,
+}
+
+/// A connection allowed to see and control the desktop.
+#[derive(Clone, Debug)]
+pub struct Grant {
+    pub last: Instant,
+    pub agent: String,
 }
 
 #[derive(Default)]
 pub struct Agent {
     imgs: Vec<(u64, Img)>,
     next: u64,
-    /// MCP client → last image call.
-    grants: HashMap<u64, Instant>,
+    /// MCP client → grant.
+    pub grants: HashMap<u64, Grant>,
+    /// Connections whose control the user stopped (kill switch, pill): never asked again.
+    pub revoked: HashSet<u64>,
 }
 
 impl Agent {
     pub fn granted(&mut self, client: u64) -> bool {
-        match self.grants.get(&client) {
-            Some(t) if t.elapsed() < GRANT_IDLE => {
-                self.grants.insert(client, Instant::now());
+        match self.grants.get_mut(&client) {
+            Some(g) if g.last.elapsed() < GRANT_IDLE => {
+                g.last = Instant::now();
                 true
             }
             Some(_) => {
@@ -58,12 +87,28 @@ impl Agent {
         }
     }
 
-    pub fn grant(&mut self, client: u64) {
-        self.grants.insert(client, Instant::now());
+    pub fn grant(&mut self, client: u64, agent: String) {
+        self.grants.insert(client, Grant { last: Instant::now(), agent });
     }
 
     pub fn client_gone(&mut self, client: u64) {
         self.grants.remove(&client);
+        self.revoked.remove(&client);
+    }
+
+    /// Drops grants unused for [`GRANT_IDLE`]; returns the time until the next one expires.
+    pub fn expire(&mut self) -> Option<Duration> {
+        self.grants.retain(|_, g| g.last.elapsed() < GRANT_IDLE);
+        self.grants.values().map(|g| GRANT_IDLE.saturating_sub(g.last.elapsed())).min()
+    }
+
+    /// The newest image (input tools default to its coordinates).
+    pub fn last_image(&self) -> Option<u64> {
+        self.imgs.last().map(|(i, _)| *i)
+    }
+
+    pub fn image(&self, id: u64) -> Option<&Img> {
+        self.imgs.iter().find(|(i, _)| *i == id).map(|(_, m)| m)
     }
 }
 
@@ -202,6 +247,9 @@ pub fn call(app: &mut App, tool: &str, args: Json, reply: Reply) {
         Ok(a) => a,
         Err(e) => return reply(app, Err(e.to_string())),
     };
+    if let Some(why) = super::control::blocked(app, false) {
+        return reply(app, Err(format!("not shown: {why}")));
+    }
     match tool {
         CAPTURE => capture(app, a, reply),
         ZOOM => zoom(app, a, reply),
@@ -220,7 +268,8 @@ fn capture(app: &mut App, a: Args, reply: Reply) {
                 return reply(app, Err("no such output".into()));
             };
             let what = format!("monitor {} at {},{} ({}x{} logical, scale {})", o.name, o.x, o.y, o.w, o.h, o.scale);
-            grab_one(app, Source::Output(o.name), None, what, reply);
+            let map = Map { src: Src::Output(o.name.clone()), off: (0.0, 0.0), scale: o.scale };
+            grab_one(app, Source::Output(o.name), None, what, map, reply);
         }
         "all" => {
             let n = outs.len();
@@ -231,11 +280,13 @@ fn capture(app: &mut App, a: Args, reply: Reply) {
             for o in outs {
                 let what = format!("monitor {} at {},{} ({}x{} logical, scale {})", o.name, o.x, o.y, o.w, o.h, o.scale);
                 let acc = acc.clone();
+                let map = Map { src: Src::Output(o.name.clone()), off: (0.0, 0.0), scale: o.scale };
                 grab_one(
                     app,
                     Source::Output(o.name),
                     None,
                     what,
+                    map,
                     Box::new(move |app: &mut App, r| {
                         let mut g = acc.borrow_mut();
                         match r {
@@ -275,7 +326,9 @@ fn capture(app: &mut App, a: Args, reply: Reply) {
                 c.size.1,
                 if visible { "" } else { "; on a hidden workspace, the image may be stale" }
             );
-            grab_one(app, Source::Window(c.stable_id), None, what, reply);
+            let lw = c.size.0 as f64;
+            let map = Map { src: Src::Window(c.address.clone()), off: (0.0, 0.0), scale: -lw };
+            grab_one(app, Source::Window(c.stable_id), None, what, map, reply);
         }
         "region" => {
             let Some((x, y, w, h)) = a.rect() else { return reply(app, Err("region: x, y, w, h needed".into())) };
@@ -287,32 +340,55 @@ fn capture(app: &mut App, a: Args, reply: Reply) {
                 return reply(app, Err("region: empty".into()));
             }
             let what = format!("region {x},{y} {w}x{h} of monitor {} (scale {})", o.name, o.scale);
-            grab_one(app, Source::Output(o.name), Some(r), what, reply);
+            let map = Map { src: Src::Output(o.name.clone()), off: (r.0 as f64, r.1 as f64), scale: o.scale };
+            grab_one(app, Source::Output(o.name), Some(r), what, map, reply);
         }
         t => reply(app, Err(format!("unknown target {t:?}"))),
     }
 }
 
-/// Grabs, crops, stores the full image and replies with the fitted JPEG.
-fn grab_one(app: &mut App, src: Source, crop: Option<(u32, u32, u32, u32)>, what: String, reply: Reply) {
-    wl::grab(
-        app,
-        src,
-        true,
-        Box::new(move |app: &mut App, r| match r {
-            Ok(s) => {
-                let s = match crop {
-                    Some(c) => super::crop_shot(&s, c),
-                    None => s,
-                };
-                hand_out(app, s, what, reply);
-            }
-            Err(e) => reply(app, Err(e)),
-        }),
-    );
+/// Grabs, crops, stores the full image and replies with the fitted JPEG. A negative
+/// `map.scale` is minus the source's logical width (the scale follows from the grab).
+fn grab_one(app: &mut App, src: Source, crop: Option<(u32, u32, u32, u32)>, what: String, map: Map, reply: Reply) {
+    // The agent's click ring would be in the picture: hide it and let the compositor catch up.
+    let wait = super::control::hide_ring(app);
+    let go = move |app: &mut App| {
+        wl::grab(
+            app,
+            src,
+            true,
+            Box::new(move |app: &mut App, r| match r {
+                Ok(s) => {
+                    let mut map = map;
+                    if map.scale < 0.0 {
+                        map.scale = s.w as f64 / -map.scale;
+                    }
+                    let s = match crop {
+                        Some(c) => super::crop_shot(&s, c),
+                        None => s,
+                    };
+                    hand_out(app, s, what, map, reply);
+                }
+                Err(e) => reply(app, Err(e)),
+            }),
+        );
+    };
+    if wait.is_zero() {
+        return go(app);
+    }
+    let mut go = Some(go);
+    let t = app.handle().insert_source(calloop::timer::Timer::from_duration(wait), move |_, _, app: &mut App| {
+        if let Some(go) = go.take() {
+            go(app);
+        }
+        calloop::timer::TimeoutAction::Drop
+    });
+    if let Err(e) = t {
+        eprintln!("luneod: agent capture timer: {e}");
+    }
 }
 
-fn hand_out(app: &mut App, s: Shot, what: String, reply: Reply) {
+fn hand_out(app: &mut App, s: Shot, what: String, map: Map, reply: Reply) {
     app.cap.agent.next += 1;
     let id = app.cap.agent.next;
     let path = dir().join(format!("{id}.png"));
@@ -329,14 +405,14 @@ fn hand_out(app: &mut App, s: Shot, what: String, reply: Reply) {
         move |app: &mut App, r| match r {
             Ok((jpg, full, shown)) => {
                 let a = &mut app.cap.agent;
-                a.imgs.push((id, Img { path, full, shown, what: what.clone() }));
+                a.imgs.push((id, Img { path, full, shown, what: what.clone(), map }));
                 while a.imgs.len() > KEEP {
                     let (_, old) = a.imgs.remove(0);
                     let _ = std::fs::remove_file(old.path);
                 }
                 let f = full.0 as f64 / shown.0 as f64;
                 let text = format!(
-                    "image {id}: {what}. Shown at {}x{} px; full resolution {}x{} px (1 image px = {f:.2} screen px). screen_zoom {id} with x, y, w, h in this image's pixels looks closer.",
+                    "image {id}: {what}. Shown at {}x{} px; full resolution {}x{} px (1 image px = {f:.2} screen px). screen_zoom {id} with x, y, w, h in this image's pixels looks closer; mouse tools take x, y in this image's pixels.",
                     shown.0, shown.1, full.0, full.1
                 );
                 reply(app, Ok((text, vec![base64(&jpg)])));
@@ -370,12 +446,14 @@ fn zoom(app: &mut App, a: Args, reply: Reply) {
     let Some(r) = part(&img, a.rect()) else { return reply(app, Err("x, y, w, h needed".into())) };
     let what = format!("part {},{} {}x{} (full-resolution px) of image {id} ({})", r.0, r.1, r.2, r.3, img.what);
     let path = img.path.clone();
+    let mut map = img.map.clone();
+    map.off = (map.off.0 + r.0 as f64, map.off.1 + r.1 as f64);
     background(
         app,
         "luneo-agent",
         move || load_png(&path).map(|s| super::crop_shot(&s, r)),
         move |app: &mut App, s| match s {
-            Ok(s) => hand_out(app, s, what, reply),
+            Ok(s) => hand_out(app, s, what, map, reply),
             Err(e) => reply(app, Err(e)),
         },
     );
@@ -422,7 +500,11 @@ fn ocr(app: &mut App, a: Args, reply: Reply) {
 /// State for introspection.
 pub fn state(app: &App) -> Json {
     let a = &app.cap.agent;
-    json!({ "images": a.imgs.iter().map(|(i, m)| json!({ "id": i, "full": m.full, "shown": m.shown })).collect::<Vec<_>>(), "grants": a.grants.len() })
+    json!({
+        "images": a.imgs.iter().map(|(i, m)| json!({ "id": i, "full": m.full, "shown": m.shown })).collect::<Vec<_>>(),
+        "grants": a.grants.values().map(|g| json!({ "agent": g.agent, "idle_s": g.last.elapsed().as_secs() })).collect::<Vec<_>>(),
+        "revoked": a.revoked.len(),
+    })
 }
 
 /// Removes images left from an earlier run.

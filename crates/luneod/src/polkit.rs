@@ -91,6 +91,11 @@ impl AsFd for Fd {
     }
 }
 
+/// An authentication dialog is on screen (agents may neither see nor touch it).
+pub fn dialog_open(app: &App) -> bool {
+    app.core.polkit.as_ref().is_some_and(|p| p.active.is_some())
+}
+
 pub fn start(app: &mut App) {
     if !app.core.config.polkit.enabled || app.core.polkit.is_some() {
         return;

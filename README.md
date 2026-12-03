@@ -57,6 +57,7 @@ luneo items [clear]                             luneo item rm <id> | item rm sou
 luneo run <action> key=value … [--dry-run] [--yes]
 luneo undo | journal | actions | introspect | subscribe [prefix …]
 luneo mcp                                       MCP server on stdio (for agents)
+luneo agent stop                                kill switch: end all agent screen/input access
 ```
 
 Config: `~/.config/luneo/luneo.toml` (reloaded on save; settings and `luneo set` keep comments).
@@ -225,8 +226,20 @@ hl.layer_rule({ match = { namespace = "^luneo-capture$" }, no_anim = true, anima
 Agents see the screen through MCP: `screen_capture` (monitor, all, a window by address – also on
 hidden workspaces – or a region), `screen_zoom` (a part of an earlier image at full resolution)
 and `screen_ocr`. Images go out as JPEG with the long edge ≤ 1568 px; the full-resolution copy
-stays in `$XDG_RUNTIME_DIR/luneo-agent/` (last 8). An external agent's first image call per MCP
-connection asks in the palette; the grant ends with the connection or after 30 minutes unused.
+stays in `$XDG_RUNTIME_DIR/luneo-agent/` (last 8).
+
+Agents also act like a person at the desk: `mouse_click`, `mouse_move`, `mouse_drag`,
+`mouse_scroll` (coordinates in pixels of the newest screenshot, window-relative or global),
+`key_press` and `type_text` (to the focused window through a virtual keyboard, any character, or
+straight to a window by address without focusing it, via Hyprland's `send_shortcut`) and `wait`;
+each can return a screenshot afterwards. An external agent's first screen or input call per MCP
+connection asks in the palette ("… wants to see and control the desktop"); the grant ends with
+the connection or after 30 minutes unused. While a grant exists, a pill on every monitor names
+the agent (click: stop), agent clicks show a short ring, and real mouse/keyboard input pauses the
+agent until 3 s after the user's last input. Super+Ctrl+Esc (`luneo agent stop`) ends every grant;
+those connections can't ask again. No access at all while the screen is locked, a polkit dialog
+or a luneo confirmation is open. The palette's own AI gets the screen tools but not the input
+tools (the palette holds the keyboard).
 
 Going back to Omarchy: `luneo uninstall --restore` (also from a TTY; `--dry-run` shows the plan)
 stops and disables luneod, re-enables Omarchy's notification, polkit and lock plugins and its idle

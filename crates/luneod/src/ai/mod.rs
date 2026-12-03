@@ -101,7 +101,7 @@ enum PendingKind {
     /// Claude Code asks whether it may use one of its own tools.
     Perm { request_id: String, input: Json },
     /// An external agent's first screen image: grant it for its connection.
-    Grant { client: u64, req: u64, tool: String, args: Json },
+    Grant { client: u64, req: u64, tool: String, args: Json, agent: String },
 }
 
 #[derive(Clone, Debug)]
@@ -794,6 +794,10 @@ fn finish(app: &mut App, error: Option<String>) {
 
 /// Enter on the pending confirmation: run / allow it.
 pub fn confirm(app: &mut App) {
+    // An agent's key or click may have landed here (it can't see the confirmation coming).
+    if crate::capture::control::guard_confirm(app) {
+        return;
+    }
     let Some(p) = app.core.ai.session.as_mut().and_then(|s| s.pending.take()) else { return };
     match p.kind {
         PendingKind::Calls(mut c) => {
@@ -820,9 +824,10 @@ pub fn confirm(app: &mut App) {
             claude::permit(app, &request_id, Ok(input));
             next_pending(app);
         }
-        PendingKind::Grant { client, req, tool, args } => {
-            app.cap.agent.grant(client);
-            mcp::image_tool(app, client, req, &tool, args);
+        PendingKind::Grant { client, req, tool, args, agent } => {
+            app.cap.agent.grant(client, agent);
+            crate::capture::control::sync(app);
+            mcp::agent_tool(app, client, req, &tool, args);
             next_pending(app);
         }
     }

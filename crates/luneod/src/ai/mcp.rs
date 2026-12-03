@@ -27,7 +27,7 @@ const CONFIRM_TIMEOUT: Duration = Duration::from_secs(60);
 /// Actions not offered over MCP: `ai.*` would call the AI from inside the AI, and
 /// `palette.type` could press Enter on the agent's own confirmation.
 fn offered(name: &str) -> bool {
-    !name.starts_with("ai.") && !name.starts_with("capture.") && name != "palette.type"
+    !name.starts_with("ai.") && !name.starts_with("capture.") && !name.starts_with("agent.") && name != "palette.type"
 }
 
 /// MCP tool list: every offered action plus the two read tools.
@@ -54,6 +54,7 @@ pub fn tools() -> Vec<Json> {
         "inputSchema": { "type": "object", "properties": {} },
     }));
     v.extend(crate::capture::agent::tools());
+    v.extend(crate::capture::control::tools());
     v.push(json!({
         "name": READ_APPS,
         "description": "Search the installed applications by name, purpose or keyword; returns names, desktop ids and their extra actions.",
@@ -91,20 +92,38 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
     if p.tool == READ_APPS {
         return text(find_apps(app, args["query"].as_str().unwrap_or("")), false);
     }
-    if crate::capture::agent::is_tool(&p.tool) {
+    let input = crate::capture::control::is_tool(&p.tool);
+    if crate::capture::agent::is_tool(&p.tool) || input {
         let in_session = p.session.is_some_and(|id| app.core.ai.session.as_ref().is_some_and(|s| s.id == id));
+        if in_session && input {
+            // The palette holds the keyboard while its AI runs: input would land in the palette.
+            return text("not available to the palette's AI: mouse and keyboard tools need an external agent", true);
+        }
         if in_session || app.cap.agent.granted(client) {
-            image_tool(app, client, req, &p.tool, args);
+            agent_tool(app, client, req, &p.tool, args);
             return None;
         }
+        if app.cap.agent.revoked.contains(&client) {
+            return text("not allowed: the user stopped desktop control for this connection", true);
+        }
+        if let Some(why) = crate::capture::control::sealed(app) {
+            return text(format!("not done: {why}"), true);
+        }
         let agent = p.agent.filter(|a| !a.trim().is_empty()).unwrap_or_else(|| "agent".into());
+        // Tests without a person at the keyboard (debug builds only).
+        #[cfg(debug_assertions)]
+        if std::env::var_os("LUNEO_AGENT_AUTOGRANT").is_some() {
+            app.cap.agent.grant(client, agent);
+            crate::capture::control::sync(app);
+            agent_tool(app, client, req, &p.tool, args);
+            return None;
+        }
         let pending = Pending {
-            effect: format!("let {agent} see the screen"),
-            detail: "screenshots for this connection (ends with it or after 30 min unused) · enter allows · esc denies"
-                .into(),
-            kind: PendingKind::Grant { client, req, tool: p.tool.clone(), args },
+            effect: format!("let {agent} see and control the desktop"),
+            detail: "screen, mouse and keyboard for this connection (ends with it or after 30 min unused; Super+Ctrl+Esc stops it) · enter allows · esc denies".into(),
+            kind: PendingKind::Grant { client, req, tool: p.tool.clone(), args, agent: agent.clone() },
         };
-        let ask = format!("{agent} wants to see the screen");
+        let ask = format!("{agent} wants to see and control the desktop");
         return ask_external(app, pending, agent, ask);
     }
     let Some(info) = actions::list().into_iter().find(|a| offered(&a.name) && tool_name(&a.name) == p.tool) else {
@@ -154,20 +173,20 @@ fn session_call(app: &mut App, client: u64, req: u64, call: Call, class: Class) 
     text(t, is_error)
 }
 
-/// Runs a screen image tool and replies with its text and images.
-pub fn image_tool(app: &mut App, client: u64, req: u64, tool: &str, args: Json) {
-    crate::capture::agent::call(
-        app,
-        tool,
-        args,
-        Box::new(move |app: &mut App, r| {
-            let v = match r {
-                Ok((t, imgs)) => json!({ "text": t, "is_error": false, "images": imgs }),
-                Err(e) => json!({ "text": format!("error: {e}"), "is_error": true }),
-            };
-            crate::ipc::reply(app, client, req, Ok(v));
-        }),
-    );
+/// Runs a screen image or input tool and replies with its text and images.
+pub fn agent_tool(app: &mut App, client: u64, req: u64, tool: &str, args: Json) {
+    let reply: crate::capture::agent::Reply = Box::new(move |app: &mut App, r| {
+        let v = match r {
+            Ok((t, imgs)) => json!({ "text": t, "is_error": false, "images": imgs }),
+            Err(e) => json!({ "text": format!("error: {e}"), "is_error": true }),
+        };
+        crate::ipc::reply(app, client, req, Ok(v));
+    });
+    if crate::capture::control::is_tool(tool) {
+        crate::capture::control::call(app, tool, args, reply);
+    } else {
+        crate::capture::agent::call(app, tool, args, reply);
+    }
 }
 
 /// An external agent's irreversible call: the palette asks the user.
@@ -243,6 +262,7 @@ pub fn agent_done(app: &mut App) {
 /// An IPC client disconnected: its waiting confirmations are dropped.
 pub fn client_gone(app: &mut App, client: u64) {
     app.cap.agent.client_gone(client);
+    crate::capture::control::sync(app);
     let Some(s) = app.core.ai.session.as_mut() else { return };
     let mine = |p: &Pending| {
         matches!(p.kind, PendingKind::Mcp { client: c, .. } | PendingKind::Grant { client: c, .. } if c == client)
