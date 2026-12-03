@@ -40,10 +40,13 @@ usage: luneo [--json] <command>
   introspect             surfaces, state, config, actions as JSON
   subscribe [prefix …]   print events until interrupted
   reload                 re-read luneo.toml now
+  uninstall --restore [--dry-run] [--yes]
+                         give the desktop back to Omarchy (undo luneo's switches; TTY-safe)
   ping
   raw <method> [json]    send any request";
 
 mod mcp;
+mod restore;
 
 struct Conn {
     stream: UnixStream,
@@ -100,6 +103,13 @@ fn main() -> ExitCode {
     }
     if args[0] == "mcp" {
         return mcp::serve();
+    }
+    if args[0] == "uninstall" {
+        if args.get(1).map(String::as_str) != Some("--restore") {
+            eprintln!("usage: luneo uninstall --restore [--dry-run] [--yes]");
+            return ExitCode::from(2);
+        }
+        return restore::run(dry_run, yes);
     }
     if args[0] == "ask" {
         return ask(&args[1..].join(" "), dry_run, new, raw_json);

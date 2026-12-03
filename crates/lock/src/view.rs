@@ -15,6 +15,8 @@ pub trait Paint {
     fn measure(&mut self, text: &str, f: Font) -> f32;
     /// Single line centred vertically on `cy`; returns the logical width.
     fn text(&mut self, x: f32, cy: f32, text: &str, f: Font, c: Rgba) -> f32;
+    /// Soft shadow (the CPU fallback skips it).
+    fn shadow(&mut self, _x: f32, _y: f32, _w: f32, _h: f32, _r: f32, _blur: f32, _c: Rgba) {}
 }
 
 impl Paint for luneo_render::Canvas<'_> {
@@ -33,10 +35,13 @@ impl Paint for luneo_render::Canvas<'_> {
     fn text(&mut self, x: f32, cy: f32, text: &str, f: Font, c: Rgba) -> f32 {
         luneo_render::Canvas::text(self, x, cy, text, f, c)
     }
+    fn shadow(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, blur: f32, c: Rgba) {
+        luneo_render::Canvas::shadow(self, x, y, w, h, r, blur, c)
+    }
 }
 
-const I_LOCK: &str = "\u{f033e}";
-const I_FINGER: &str = "\u{f0237}";
+pub(crate) const I_LOCK: &str = "\u{f033e}";
+pub(crate) const I_FINGER: &str = "\u{f0237}";
 const I_BAT_LOW: &str = "\u{f0083}";
 
 /// Fingerprint line state.
@@ -67,7 +72,7 @@ pub struct Model {
     pub shake: bool,
 }
 
-fn font(t: &Theme, size: f32, num: bool, weight: u16) -> Font {
+pub(crate) fn font(t: &Theme, size: f32, num: bool, weight: u16) -> Font {
     Font { family: if num { t.font_num } else { t.font_ui }, size, weight }
 }
 

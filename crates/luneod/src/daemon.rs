@@ -42,6 +42,7 @@ pub struct Core {
     pub notify: Option<crate::notify::Notify>,
     pub lock: crate::lock::Lock,
     pub idle: crate::idle::Idle,
+    pub polkit: Option<crate::polkit::Polkit>,
 }
 
 /// Makes `cfg` the running config.
@@ -65,6 +66,9 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
     }
     if old.notify.dnd != app.core.config.notify.dnd && app.core.ipc.is_some() {
         app.items_changed(None);
+    }
+    if old.polkit != app.core.config.polkit && app.core.ipc.is_some() {
+        if app.core.config.polkit.enabled { crate::polkit::start(app) } else { crate::polkit::stop(app) }
     }
     if old.idle != app.core.config.idle && app.core.ipc.is_some() {
         crate::lock::config_changed(app);
@@ -171,6 +175,7 @@ pub fn introspect(app: &App) -> Json {
         "notify": crate::notify::state(app),
         "lock": crate::lock::state(app),
         "idle": crate::idle::state(app),
+        "polkit": crate::polkit::state(app),
         "actions": actions::list(),
     })
 }
@@ -212,6 +217,7 @@ pub fn run() -> Result<(), String> {
     crate::notify::start(&mut app);
     crate::lock::start(&mut app);
     crate::idle::start(&mut app);
+    crate::polkit::start(&mut app);
     status::sys_changed(&mut app);
 
     app.handle()

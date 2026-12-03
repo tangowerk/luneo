@@ -17,6 +17,9 @@ install -Dm755 "$repo/target/release/luneo" "$bin/luneo"
 install -Dm755 "$repo/target/release/luneo-lock" "$bin/luneo-lock"
 install -Dm755 "$repo/scripts/dev-binds.sh" "$share/binds.sh"
 install -Dm644 -t "$share/sounds" "$repo"/assets/sounds/*.oga
+# Omarchy shell plugin that routes the shell's `lock` IPC target to `luneo lock` (copied into
+# ~/.config/omarchy/plugins only when switching; see docs/m7b-polkit.md).
+install -Dm644 -t "$share/omarchy/luneo.lock" "$repo"/contrib/omarchy/luneo.lock/*
 
 mkdir -p "$unitdir"
 sed -e "s|^ExecStart=.*|ExecStart=$bin/luneod|" \

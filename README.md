@@ -12,14 +12,15 @@ input (`<` in the palette: natural language → actions, one undo per request; O
 and Anthropic endpoints or the local Claude Code CLI), an MCP server for agents and a
 notification server (freedesktop spec 1.2: actions, markup, progress, inline reply, sounds, do
 not disturb, per-app rules) with app icons and notification images, and the lock screen with
-the idle chain exist; the polkit agent is next. Not ready for daily use.
+the idle chain, the polkit agent and `luneo uninstall --restore` exist. Not ready for daily use.
 
 ## Layout
 - `crates/render`: Vulkan renderer (SDF shapes, glyph atlas for small text, GPU vector text),
   presenting its own dmabufs with explicit sync. All `unsafe` Vulkan code lives here.
 - `crates/luneod`: the daemon (one calloop loop for Wayland, IPC, Hyprland, PipeWire, udev) and `osd-demo`.
 - `crates/luneo`: the command line interface.
-- `crates/lock`: `luneo-lock`, the lock screen (separate process: the password never enters luneod).
+- `crates/lock`: `luneo-lock`, the lock screen and (with `--polkit`) the polkit dialog (separate
+  processes: the password never enters luneod).
 - `crates/proto`: IPC types (JSON lines over a Unix socket).
 - `spike/`, `mockups/`, `docs/`: measurement references, style mockups, analysis and results.
 
@@ -128,6 +129,17 @@ lock_before_sleep = true   # logind delay inhibitor: the lock is up before the s
 Video in fullscreen (Wayland idle inhibitors), `org.freedesktop.ScreenSaver.Inhibit` and
 `luneo awake` hold lock and suspend; logind `idle` inhibitors (downloads, builds) hold only the
 suspend.
+
+Polkit agent: luneod registers as the session's authentication agent (`[polkit] enabled = true`,
+the default; it fails harmlessly while another agent such as Omarchy's shell plugin holds the
+session). Each request opens `luneo-lock --polkit`, a centred dialog on the focused monitor that
+relays the PAM conversation of polkit's own helper (fingerprint first, then the password, as
+`/etc/pam.d/polkit-1` orders them); requests are queued one at a time.
+
+Going back to Omarchy: `luneo uninstall --restore` (also from a TTY; `--dry-run` shows the plan)
+stops and disables luneod, re-enables Omarchy's notification, polkit and lock plugins and its idle
+timers, brings hypridle and `omarchy-sleep-lock.service` back and restarts the Omarchy shell.
+Binaries, luneo.toml and backups stay; `scripts/install-user.sh` brings luneod back.
 
 ## License
 GPL-3.0-only, see `LICENSE`.

@@ -438,7 +438,7 @@ fn exited(app: &mut App, seq: u64) {
             finish(app, Some(format!("Claude Code ended without an answer ({code})")));
         }
     };
-    crate::spawn::watch(app, r.child, Some(Box::new(on_exit)));
+    let _ = crate::spawn::watch(app, r.child, Some(Box::new(on_exit)));
 }
 
 /// Ends a running process (Esc, new request): SIGTERM to its process group.
@@ -452,7 +452,7 @@ pub fn kill(app: &mut App) {
     unsafe {
         libc::kill(-(r.child.id() as i32), libc::SIGTERM);
     }
-    crate::spawn::watch(app, r.child, None);
+    let _ = crate::spawn::watch(app, r.child, None);
 }
 
 #[cfg(test)]

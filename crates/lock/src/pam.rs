@@ -87,6 +87,11 @@ impl Secret {
         self.0.is_empty()
     }
 
+    /// The raw bytes (to hand them to the polkit helper without a copy).
+    pub fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+
     /// Moves the content out, leaving this empty (no copy stays behind).
     pub fn take(&mut self) -> Secret {
         std::mem::replace(self, Secret::new())

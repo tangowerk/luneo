@@ -7,12 +7,19 @@
 //! session stays locked (the compositor's fail-safe); luneod then starts a new instance, which
 //! takes over the lock (`misc:allow_session_lock_restore`).
 //!
+//! With `--polkit` the same binary is luneo's polkit dialog instead (started by luneod per
+//! authentication request, request as one JSON line on stdin): a centred dialog on one output
+//! that relays the PAM conversation of polkit's helper (see `helper.rs`) and prints `ok` or
+//! `cancelled` before exiting 0 or 1.
+//!
 //! Options: `--theme NAME`, `--override KEY=VALUE` (theme tokens, repeatable), `--cpu` (force
 //! the CPU renderer), `--demo` (overlay layer surfaces instead of a session lock, for testing the
 //! UI and PAM without locking), `--snapshot DIR` (render GPU and CPU frames as PAM images).
 
 mod cpu;
+mod dialog;
 mod fprint;
+mod helper;
 mod pam;
 mod view;
 
@@ -80,13 +87,42 @@ struct Opts {
     theme: Theme,
     cpu: bool,
     demo: bool,
+    polkit: bool,
     snapshot: Option<std::path::PathBuf>,
+}
+
+/// A polkit request as luneod sends it.
+#[derive(serde::Deserialize, Default, Clone)]
+#[serde(default)]
+struct PkRequest {
+    cookie: String,
+    /// User names allowed to authenticate, preferred first.
+    users: Vec<String>,
+    message: String,
+    action: String,
+    program: Option<String>,
+    /// Output (connector name) to show the dialog on.
+    output: Option<String>,
+}
+
+/// Polkit dialog state.
+struct Pk {
+    req: PkRequest,
+    user: usize,
+    session: Option<helper::Session>,
+    /// Current conversation (events of older ones are dropped).
+    seq: u64,
+    tx: calloop::channel::Sender<(u64, helper::Event)>,
+    model: dialog::Model,
+    /// Conversations that ended before asking anything, in a row.
+    quick_fails: u32,
+    asked: bool,
 }
 
 fn parse_args() -> Result<Opts, String> {
     let mut theme_name = ThemeName::Ember;
     let mut overrides = Vec::new();
-    let mut o = Opts { theme: *theme::theme(theme_name), cpu: false, demo: false, snapshot: None };
+    let mut o = Opts { theme: *theme::theme(theme_name), cpu: false, demo: false, polkit: false, snapshot: None };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -101,9 +137,10 @@ fn parse_args() -> Result<Opts, String> {
             }
             "--cpu" => o.cpu = true,
             "--demo" => o.demo = true,
+            "--polkit" => o.polkit = true,
             "--snapshot" => o.snapshot = Some(args.next().ok_or("--snapshot needs a directory")?.into()),
             "-h" | "--help" => {
-                println!("usage: luneo-lock [--theme ember|lunar|glass] [--override KEY=VALUE]… [--cpu] [--demo] [--snapshot DIR]");
+                println!("usage: luneo-lock [--theme ember|lunar|glass] [--override KEY=VALUE]… [--cpu] [--demo] [--polkit] [--snapshot DIR]");
                 std::process::exit(0);
             }
             _ => return Err(format!("unknown argument {a}")),
@@ -209,6 +246,7 @@ struct App {
     /// Running password check (generation), for the watchdog.
     check_gen: u64,
     shake_timer: Option<calloop::RegistrationToken>,
+    pk: Option<Pk>,
     exit: Option<i32>,
 }
 
@@ -227,7 +265,7 @@ fn main() {
         unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) };
     }
 
-    if opts.snapshot.is_none() && !std::path::Path::new(pam::SERVICE_FILE).exists() {
+    if !opts.polkit && opts.snapshot.is_none() && !std::path::Path::new(pam::SERVICE_FILE).exists() {
         eprintln!(
             "luneo-lock: {} is missing; install it with `sudo install -m644 pam/luneo /etc/pam.d/luneo` (refusing to lock without it)",
             pam::SERVICE_FILE
@@ -254,6 +292,17 @@ fn say(line: &str) {
 }
 
 fn run(opts: Opts, user: String) -> Result<i32, String> {
+    let req = if opts.polkit && opts.snapshot.is_none() && !opts.demo {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).map_err(|e| format!("request: {e}"))?;
+        let r: PkRequest = serde_json::from_str(&line).map_err(|e| format!("request: {e}"))?;
+        if r.cookie.is_empty() || r.users.is_empty() {
+            return Err("request without cookie or users".into());
+        }
+        Some(r)
+    } else {
+        None
+    };
     let conn = Connection::connect_to_env().map_err(|e| format!("no Wayland display: {e}"))?;
     let (globals, event_queue) = registry_queue_init::<App>(&conn).map_err(|e| e.to_string())?;
     let qh = event_queue.handle();
@@ -262,7 +311,7 @@ fn run(opts: Opts, user: String) -> Result<i32, String> {
     WaylandSource::new(conn.clone(), event_queue).insert(handle.clone()).map_err(|e| e.to_string())?;
 
     let (time, date, _) = view::now();
-    let demo = opts.demo;
+    let demo = opts.demo || opts.polkit;
     let mut app = App {
         conn: conn.clone(),
         qh: qh.clone(),
@@ -273,7 +322,11 @@ fn run(opts: Opts, user: String) -> Result<i32, String> {
         compositor: CompositorState::bind(&globals, &qh).map_err(|_| "compositor lacks wl_compositor")?,
         shm: Shm::bind(&globals, &qh).ok(),
         lock_state: SessionLockState::new(&globals, &qh),
-        layer_shell: if demo { Some(LayerShell::bind(&globals, &qh).map_err(|_| "compositor lacks wlr-layer-shell")?) } else { None },
+        layer_shell: if demo && opts.snapshot.is_none() {
+            Some(LayerShell::bind(&globals, &qh).map_err(|_| "compositor lacks wlr-layer-shell")?)
+        } else {
+            None
+        },
         frac_mgr: globals.bind(&qh, 1..=1, GlobalData).ok(),
         viewporter: globals.bind(&qh, 1..=1, GlobalData).ok(),
         dmabuf: DmabufState::new(&globals, &qh),
@@ -304,10 +357,39 @@ fn run(opts: Opts, user: String) -> Result<i32, String> {
         unlock_pending: false,
         check_gen: 0,
         shake_timer: None,
+        pk: None,
         exit: None,
     };
 
-    if !app.opts.demo && app.opts.snapshot.is_none() {
+    if app.opts.polkit {
+        let (tx, rx) = calloop::channel::channel::<(u64, helper::Event)>();
+        handle
+            .insert_source(rx, |ev, _, app: &mut App| {
+                if let calloop::channel::Event::Msg((seq, e)) = ev {
+                    app.pk_event(seq, e);
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        let req = req.unwrap_or_else(|| PkRequest {
+            users: vec![app.user.clone(), "root".into()],
+            message: "Authentication is needed to run `/usr/bin/true' as the super user".into(),
+            action: "org.freedesktop.policykit.exec".into(),
+            program: Some("pkexec true".into()),
+            cookie: "demo".into(),
+            ..Default::default()
+        });
+        let model = dialog::Model {
+            message: req.message.clone(),
+            action: req.action.clone(),
+            program: req.program.clone(),
+            user: req.users[0].clone(),
+            users: req.users.len(),
+            ..Default::default()
+        };
+        app.pk = Some(Pk { req, user: 0, session: None, seq: 0, tx, model, quick_fails: 0, asked: false });
+    }
+
+    if !app.opts.demo && !app.opts.polkit && app.opts.snapshot.is_none() {
         // Lock first: the compositor blanks the outputs at once; drawing follows.
         let lock = app.lock_state.lock(&qh).map_err(|_| "compositor lacks ext-session-lock-v1")?;
         app.lock = Some(lock);
@@ -319,14 +401,30 @@ fn run(opts: Opts, user: String) -> Result<i32, String> {
     }
 
     // Outputs known by now (registry roundtrip in init_draw); later ones come via new_output.
+    if app.opts.polkit {
+        // Output names (to pick the requested one) come with the outputs' info events.
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_millis(300)
+            && app.output_state.outputs().any(|o| app.output_state.info(&o).and_then(|i| i.name).is_none())
+        {
+            event_loop.dispatch(Some(Duration::from_millis(20)), &mut app).map_err(|e| e.to_string())?;
+        }
+    }
     let outputs: Vec<_> = app.output_state.outputs().collect();
     for o in outputs {
         app.add_output(o);
     }
-    if app.opts.demo {
-        app.on_locked();
+    if app.opts.polkit {
+        if app.surfs.is_empty() {
+            return Err("no output to show the dialog on".into());
+        }
+        app.pk_start();
+    } else {
+        if app.opts.demo {
+            app.on_locked();
+        }
+        app.schedule_clock();
     }
-    app.schedule_clock();
 
     while app.exit.is_none() {
         event_loop.dispatch(None, &mut app).map_err(|e| e.to_string())?;
@@ -382,6 +480,19 @@ impl App {
         if self.surfs.iter().any(|s| s.output == output) {
             return;
         }
+        if let Some(pk) = &self.pk {
+            // One dialog: on the requested output, else the first one.
+            if !self.surfs.is_empty() {
+                return;
+            }
+            let name = self.output_state.info(&output).and_then(|i| i.name);
+            let wanted = pk.req.output.as_ref().filter(|w| self.output_state.outputs().any(|o| {
+                self.output_state.info(&o).and_then(|i| i.name).as_ref() == Some(*w)
+            }));
+            if wanted.is_some() && name.as_ref() != wanted {
+                return;
+            }
+        }
         let qh = &self.qh;
         let surface = self.compositor.create_surface(qh);
         let frac = self.frac_mgr.as_ref().map(|m| m.get_fractional_scale(&surface, qh, GlobalData));
@@ -391,7 +502,8 @@ impl App {
         let shell = if let Some(lock) = &self.lock {
             Shell::Lock(lock.create_lock_surface(surface, &output, qh))
         } else if let Some(ls) = &self.layer_shell {
-            let l = ls.create_layer_surface(qh, surface, Layer::Overlay, Some("luneo-lock-demo"), Some(&output));
+            let ns = if self.pk.is_some() { "luneo-polkit" } else { "luneo-lock-demo" };
+            let l = ls.create_layer_surface(qh, surface, Layer::Overlay, Some(ns), Some(&output));
             l.set_anchor(Anchor::all());
             l.set_exclusive_zone(-1);
             l.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
@@ -437,11 +549,16 @@ impl App {
         let (w, h) = ((lw as f64 * scale).round() as u32, (lh as f64 * scale).round() as u32);
         let theme = self.opts.theme;
         let model = self.model.clone();
+        let pk_model = self.pk.as_ref().map(|p| p.model.clone());
+        let paint = move |p: &mut dyn view::Paint, lw: f32, lh: f32| match &pk_model {
+            Some(m) => dialog::paint(p, &theme, m, lw, lh),
+            None => view::paint(p, &theme, &model, lw, lh),
+        };
         match self.draw.as_mut() {
             Some(Draw::Gpu(r)) => {
                 {
                     let mut c = r.canvas(scale as f32);
-                    view::paint(&mut c, &theme, &model, w as f32 / scale as f32, h as f32 / scale as f32);
+                    paint(&mut c, w as f32 / scale as f32, h as f32 / scale as f32);
                 }
                 let s = &mut self.surfs[i];
                 let frame = r.render(&mut s.pool, w, h);
@@ -498,7 +615,7 @@ impl App {
                 let Ok((buffer, canvas)) = pool.create_buffer(w as i32, h as i32, stride, wl_shm::Format::Xrgb8888) else {
                     return;
                 };
-                c.paint(w, h, scale as f32, canvas, |p, lw, lh| view::paint(p, &theme, &model, lw, lh));
+                c.paint(w, h, scale as f32, canvas, |p, lw, lh| paint(p, lw, lh));
                 let surface = s.shell.wl_surface();
                 match &s.viewport {
                     Some(v) => v.set_destination(lw as i32, lh as i32),
@@ -667,23 +784,15 @@ impl App {
         }
         self.model.checking = false;
         self.model.error = Some(if o.messages.is_empty() { "Wrong password".into() } else { o.messages.join(" ") });
-        self.model.shake = true;
-        if let Some(t) = self.shake_timer.take() {
-            self.handle.remove(t);
-        }
-        self.shake_timer = self
-            .handle
-            .insert_source(Timer::from_duration(SHAKE), |_, _, app: &mut App| {
-                app.shake_timer = None;
-                app.model.shake = false;
-                app.redraw_all();
-                TimeoutAction::Drop
-            })
-            .ok();
+        self.shake();
         self.redraw_all();
     }
 
     fn key(&mut self, e: KeyEvent) {
+        if self.pk.is_some() {
+            self.pk_key(e);
+            return;
+        }
         let before = (self.model.dots, self.model.error.is_some());
         match e.keysym {
             Keysym::Return | Keysym::KP_Enter => {
@@ -760,22 +869,61 @@ impl App {
             println!("{}", dir.join(file).display());
             Ok(())
         };
-        for (label, m) in &states {
+        let pk_states: Vec<(&str, dialog::Model)> = match &self.pk {
+            Some(pk) => {
+                let base = pk.model.clone();
+                vec![
+                    ("finger", dialog::Model { info: Some("Place your finger on the fingerprint reader".into()), ..base.clone() }),
+                    ("password", dialog::Model { prompt: Some("Password: ".into()), dots: 7, ..base.clone() }),
+                    (
+                        "error",
+                        dialog::Model {
+                            prompt: Some("Password: ".into()),
+                            error: Some("Wrong password".into()),
+                            shake: true,
+                            ..base.clone()
+                        },
+                    ),
+                ]
+            }
+            None => Vec::new(),
+        };
+        let all: Vec<(String, Box<dyn Fn(&mut dyn view::Paint, f32, f32)>)> = if self.pk.is_some() {
+            pk_states
+                .into_iter()
+                .map(|(l, m)| {
+                    let f: Box<dyn Fn(&mut dyn view::Paint, f32, f32)> =
+                        Box::new(move |p, lw, lh| dialog::paint(p, &theme, &m, lw, lh));
+                    (format!("polkit-{name}-{l}"), f)
+                })
+                .collect()
+        } else {
+            states
+                .iter()
+                .cloned()
+                .map(|(l, m)| {
+                    let f: Box<dyn Fn(&mut dyn view::Paint, f32, f32)> =
+                        Box::new(move |p, lw, lh| view::paint(p, &theme, &m, lw, lh));
+                    (format!("lock-{name}-{l}"), f)
+                })
+                .collect()
+        };
+        for (label, paint) in &all {
             if let Some(Draw::Gpu(r)) = self.draw.as_mut() {
                 {
                     let mut c = r.canvas(scale);
-                    view::paint(&mut c, &theme, m, lw, lh);
+                    paint(&mut c, lw, lh);
                 }
                 let px = r.snapshot(w, h)?;
-                save(format!("lock-{name}-{label}-gpu.pam"), &px)?;
+                save(format!("{label}-gpu.pam"), &px)?;
             }
             let mut cpu = cpu::Cpu::new(FONT_FILES);
             let mut bgrx = vec![0u8; (w * h * 4) as usize];
-            cpu.paint(w, h, scale, &mut bgrx, |p, lw, lh| view::paint(p, &theme, m, lw, lh));
+            cpu.paint(w, h, scale, &mut bgrx, |p, lw, lh| paint(p, lw, lh));
             for px in bgrx.chunks_exact_mut(4) {
                 px.swap(0, 2);
             }
-            save(format!("lock-{name}-{label}-cpu.pam"), &bgrx)?;
+            save(format!("{label}-cpu.pam"), &bgrx)?;
         }
         Ok(())
     }
@@ -802,6 +950,202 @@ impl App {
         s.logical = size;
         s.configured = true;
         self.present(i);
+    }
+}
+
+/// Retries of a conversation that ends before PAM asked anything (helper or reader trouble).
+const PK_QUICK_FAILS: u32 = 2;
+/// Longest answer polkit's helper reads in one piece (fgets into 512 bytes incl. the newline).
+const PK_MAX_ANSWER: usize = 510;
+
+impl App {
+    /// Starts a (new) conversation with polkit's helper for the selected user.
+    fn pk_start(&mut self) {
+        let Some(pk) = &mut self.pk else { return };
+        pk.session = None; // ends the previous conversation
+        pk.seq += 1;
+        pk.asked = false;
+        pk.model.prompt = None;
+        pk.model.info = None;
+        pk.model.checking = false;
+        let user = pk.req.users[pk.user].clone();
+        pk.model.user = user.clone();
+        // A fake helper only in demo mode (never for real requests).
+        let fake = if self.opts.demo { std::env::var("LUNEO_POLKIT_HELPER_SOCKET").ok() } else { None };
+        match helper::start(&user, &pk.req.cookie, pk.seq, pk.tx.clone(), fake.as_deref()) {
+            Ok(s) => pk.session = Some(s),
+            Err(e) => {
+                eprintln!("luneo-polkit: {e}");
+                pk.model.error = Some(format!("Cannot start the authentication: {e}"));
+            }
+        }
+        self.redraw_all();
+    }
+
+    fn pk_event(&mut self, seq: u64, e: helper::Event) {
+        let Some(pk) = &mut self.pk else { return };
+        if seq != pk.seq || self.exit.is_some() {
+            return;
+        }
+        match e {
+            helper::Event::Prompt { text, .. } => {
+                pk.asked = true;
+                pk.quick_fails = 0;
+                pk.model.prompt = Some(text);
+                pk.model.info = None;
+                pk.model.checking = false;
+                if pk.model.queued && !self.password.is_empty() {
+                    self.pk_submit();
+                    return;
+                }
+                pk.model.queued = false;
+            }
+            helper::Event::Info(t) => pk.model.info = Some(t),
+            helper::Event::Error(t) => pk.model.error = Some(t),
+            helper::Event::Done(true) => {
+                self.pk_finish(true);
+                return;
+            }
+            helper::Event::Done(false) => {
+                let tried = pk.model.checking;
+                pk.model.checking = false;
+                if tried {
+                    if pk.model.error.is_none() {
+                        pk.model.error = Some("Wrong password".into());
+                    }
+                    self.shake();
+                } else if !pk.asked {
+                    pk.quick_fails += 1;
+                    if pk.quick_fails > PK_QUICK_FAILS {
+                        // Don't spin: stay with the message until Esc or Tab.
+                        pk.session = None;
+                        pk.model.prompt = None;
+                        if pk.model.error.is_none() {
+                            pk.model.error = Some("Authentication failed. Esc cancels".into());
+                        }
+                        self.redraw_all();
+                        return;
+                    }
+                }
+                self.pk_start();
+                return;
+            }
+        }
+        self.redraw_all();
+    }
+
+    /// Sends the typed answer to the waiting prompt.
+    fn pk_submit(&mut self) {
+        let Some(pk) = &mut self.pk else { return };
+        let Some(s) = &mut pk.session else { return };
+        let r = s.respond(&self.password);
+        self.password.clear();
+        pk.model.dots = 0;
+        pk.model.queued = false;
+        pk.model.prompt = None;
+        pk.model.error = None;
+        match r {
+            Ok(()) => pk.model.checking = true,
+            Err(e) => {
+                eprintln!("luneo-polkit: helper write: {e}");
+                pk.model.error = Some("The authentication helper went away".into());
+            }
+        }
+        self.redraw_all();
+    }
+
+    fn pk_key(&mut self, e: KeyEvent) {
+        let Some(pk) = &mut self.pk else { return };
+        match e.keysym {
+            Keysym::Escape => {
+                self.pk_finish(false);
+                return;
+            }
+            Keysym::Return | Keysym::KP_Enter => {
+                if self.password.is_empty() || pk.model.checking {
+                    return;
+                }
+                if pk.model.prompt.is_some() {
+                    self.pk_submit();
+                } else {
+                    pk.model.queued = true;
+                    self.redraw_all();
+                }
+                return;
+            }
+            // Not while checking: the helper already has the password (it may still succeed).
+            Keysym::Tab | Keysym::ISO_Left_Tab if pk.req.users.len() > 1 && !pk.model.checking => {
+                let n = pk.req.users.len();
+                pk.user = if self.mods.shift { (pk.user + n - 1) % n } else { (pk.user + 1) % n };
+                pk.model.error = None;
+                pk.model.queued = false;
+                pk.quick_fails = 0;
+                self.password.clear();
+                pk.model.dots = 0;
+                self.pk_start();
+                return;
+            }
+            Keysym::BackSpace if self.mods.ctrl => self.password.clear(),
+            Keysym::BackSpace => self.password.pop(),
+            Keysym::u | Keysym::U if self.mods.ctrl => self.password.clear(),
+            _ => {
+                if self.mods.ctrl || self.mods.alt || self.mods.logo || pk.model.checking {
+                    return;
+                }
+                match &e.utf8 {
+                    // polkit's helper reads answers with fgets into PAM_MAX_RESP_SIZE (512).
+                    Some(t)
+                        if !t.is_empty()
+                            && !t.chars().any(char::is_control)
+                            && self.password.bytes().len() + t.len() <= PK_MAX_ANSWER =>
+                    {
+                        self.password.push_str(t);
+                        pk.model.error = None;
+                    }
+                    _ => return,
+                }
+            }
+        }
+        let Some(pk) = &mut self.pk else { return };
+        pk.model.dots = self.password.chars();
+        self.redraw_all();
+    }
+
+    fn pk_finish(&mut self, ok: bool) {
+        if self.exit.is_some() {
+            return;
+        }
+        if let Some(pk) = &mut self.pk {
+            pk.session = None;
+        }
+        self.password.clear();
+        self.surfs.clear();
+        let _ = self.conn.roundtrip();
+        say(if ok { "ok" } else { "cancelled" });
+        self.exit = Some(if ok { 0 } else { 1 });
+    }
+
+    /// Marks the field as wrong for a moment.
+    fn shake(&mut self) {
+        if let Some(pk) = &mut self.pk {
+            pk.model.shake = true;
+        }
+        self.model.shake = true;
+        if let Some(t) = self.shake_timer.take() {
+            self.handle.remove(t);
+        }
+        self.shake_timer = self
+            .handle
+            .insert_source(Timer::from_duration(SHAKE), |_, _, app: &mut App| {
+                app.shake_timer = None;
+                app.model.shake = false;
+                if let Some(pk) = &mut app.pk {
+                    pk.model.shake = false;
+                }
+                app.redraw_all();
+                TimeoutAction::Drop
+            })
+            .ok();
     }
 }
 
@@ -867,6 +1211,9 @@ impl SessionLockHandler for App {
 impl LayerShellHandler for App {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
         self.surfs.retain(|s| !matches!(&s.shell, Shell::Layer(l) if l == layer));
+        if self.pk.is_some() && self.surfs.is_empty() {
+            self.pk_finish(false);
+        }
     }
 
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, cfg: LayerSurfaceConfigure, _: u32) {
@@ -949,6 +1296,19 @@ impl OutputHandler for App {
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
         self.surfs.retain(|s| s.output != output);
+        if self.pk.is_some() && self.surfs.is_empty() {
+            // The dialog's output went away: move to another one.
+            let outputs: Vec<_> = self.output_state.outputs().filter(|o| *o != output).collect();
+            if let Some(pk) = &mut self.pk {
+                pk.req.output = None;
+            }
+            for o in outputs {
+                self.add_output(o);
+            }
+            if self.surfs.is_empty() {
+                self.pk_finish(false);
+            }
+        }
     }
 }
 
