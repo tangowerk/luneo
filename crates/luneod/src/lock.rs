@@ -98,12 +98,11 @@ pub(crate) fn lock_bin() -> String {
 }
 
 pub(crate) fn lock_argv(app: &App, cpu: bool) -> Vec<String> {
-    let mut v = vec![lock_bin(), "--theme".into(), app.theme.name.as_str().into()];
-    for (k, val) in &app.core.config.theme.overrides {
-        if let Some(t) = crate::theme::token(val) {
-            v.push("--override".into());
-            v.push(format!("{k}={}", t.to_arg()));
-        }
+    let (base, tokens) = app.core.config.theme_tokens();
+    let mut v = vec![lock_bin(), "--theme".into(), base.as_str().into()];
+    for (k, t) in tokens {
+        v.push("--override".into());
+        v.push(format!("{k}={}", t.to_arg()));
     }
     if cpu {
         v.push("--cpu".into());

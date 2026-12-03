@@ -193,6 +193,10 @@ impl Images {
         self.theme.as_deref()
     }
 
+    pub fn is_failed(&self, key: ImageKey) -> bool {
+        self.failed.contains(&key)
+    }
+
     pub fn failed_count(&self) -> usize {
         self.failed.len()
     }
@@ -238,9 +242,15 @@ fn run(rx: mpsc::Receiver<Job>, events: calloop::channel::Sender<Done>) {
     let mut themes = Themes::default();
     while let Ok(job) = rx.recv() {
         let (w, h) = (job.key.1, job.key.2);
+        let big = (w as usize) * (h as usize) >= 1 << 20;
         let px = load(&mut themes, &job, w, h).map_err(|e| eprintln!("luneod: image: {e}")).ok();
         if events.send(Done { key: job.key, px }).is_err() {
             return;
+        }
+        if big {
+            // Decoding a wallpaper leaves tens of MB free in this thread's arena; give them back.
+            // SAFETY: malloc_trim only releases free heap memory.
+            unsafe { libc::malloc_trim(0) };
         }
     }
 }

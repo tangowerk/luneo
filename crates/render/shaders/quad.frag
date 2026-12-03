@@ -107,9 +107,37 @@ void image() {
     o_color = c * (v_color.a * cov);
 }
 
+float hash(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+float vnoise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
+}
+
+// Procedural background: vertical gradient from v_color (top) to v_b (bottom), a soft glow
+// (v_a.yzw, premultiplied) above the centre, slow cloudy variation and fine grain against banding.
+void backdrop() {
+    vec2 uv = (gl_FragCoord.xy - v_rect.xy) / v_rect.zw;
+    vec4 c = mix(v_color, v_b, smoothstep(0.0, 1.0, uv.y));
+    vec2 q = uv * vec2(v_rect.z / v_rect.w, 1.0);
+    vec2 d = (uv - vec2(0.5, 0.3)) * vec2(v_rect.z / v_rect.w, 1.0);
+    float glow = exp(-dot(d, d) * 2.5);
+    float n = 0.5 * vnoise(q * 3.0) + 0.3 * vnoise(q * 7.0 + 11.0) + 0.2 * vnoise(q * 17.0 + 37.0);
+    c.rgb += v_a.yzw * glow * (0.7 + 0.6 * n);
+    c.rgb *= 0.94 + 0.12 * n;
+    c.rgb += (hash(gl_FragCoord.xy) - 0.5) * (2.0 / 255.0) * c.a;
+    o_color = vec4(clamp(c.rgb, vec3(0.0), vec3(c.a)), c.a);
+}
+
 void main() {
     if (v_a.x < 0.5) shape();
     else if (v_a.x < 1.5) vector_glyph();
     else if (v_a.x < 2.5) atlas_glyph();
-    else image();
+    else if (v_a.x < 3.5) image();
+    else backdrop();
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Temporarily routes the media keys, Super tap, Super+N (info panel), Super+K (palette) and
-# Super+Ctrl+L (lock) to luneo
+# Super+Ctrl+L (lock), Super+Ctrl+Space/W (backgrounds) and Super+Ctrl+T (themes) to luneo
 # (runtime only, ~/.config/hypr is not touched).
 # Usage: scripts/dev-binds.sh on|off    (off = `hyprctl reload`, back to the config's binds)
 # LUNEO=/path/to/luneo overrides the binary (default: this checkout's target/release/luneo).
@@ -25,6 +25,10 @@ on)
   bind "SUPER + N" "panel" '{}'
   bind "SUPER + K" "palette" '{}'
   bind "SUPER + CTRL + L" "lock" '{}'
+  bind "SUPER + CTRL + SPACE" "palette backgrounds" '{}'
+  bind "SUPER + CTRL + W" "palette backgrounds" '{}'
+  bind "SUPER + SHIFT + CTRL + SPACE" "palette themes" '{}'
+  bind "SUPER + CTRL + T" "palette themes" '{}'
   hyprctl eval "$lua"
   ;;
 off) hyprctl reload ;;

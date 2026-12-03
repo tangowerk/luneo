@@ -783,7 +783,7 @@ fn fullscreen(app: &App) -> bool {
 // ---------------------------------------------------------------------------------------------
 // Sound
 
-fn data_dirs() -> Vec<PathBuf> {
+pub fn data_dirs() -> Vec<PathBuf> {
     let mut v = Vec::new();
     match std::env::var_os("XDG_DATA_HOME") {
         Some(d) => v.push(PathBuf::from(d)),
