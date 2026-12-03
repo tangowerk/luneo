@@ -806,6 +806,10 @@ fn display_brightness(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Erro
 }
 
 fn config_change(app: &mut App, key: &str, value: Option<&Json>, dry: bool) -> Result<Outcome, Error> {
+    // Templates carry shell commands (`reload`): only a hand edit of luneo.toml sets them.
+    if key == "template" || key.starts_with("template.") {
+        return Err(Error::new(code::INVALID_PARAMS, "template entries can only be edited in luneo.toml by hand"));
+    }
     let path = app.core.config_path.clone().unwrap_or_else(config::path);
     let text = config::read(&path).map_err(failed)?;
     let (new_text, old) = config::edit(&text, key, value).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;

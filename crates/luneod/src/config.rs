@@ -27,6 +27,19 @@ pub struct Config {
     pub polkit: PolkitCfg,
     pub clipboard: ClipboardCfg,
     pub display: DisplayCfg,
+    /// Extra app templates (`[[template]]`): rendered with the theme palette on every theme change.
+    pub template: Vec<TemplateCfg>,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct TemplateCfg {
+    /// Template file: relative to `~/.config/luneo/templates`, or absolute / `~/`.
+    pub src: String,
+    /// Output file (absolute or `~/`).
+    pub dest: String,
+    /// Shell command run after `dest` changed (empty: none).
+    pub reload: String,
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
@@ -99,11 +112,13 @@ pub struct ThemeCfg {
     pub overrides: BTreeMap<String, toml::Value>,
     /// Icon theme for app icons (empty: the system's GTK icon theme).
     pub icon_theme: String,
+    /// Theme apps too (templates into ~/.local/state/luneo/theme, GTK, browser colour).
+    pub apps: bool,
 }
 
 impl Default for ThemeCfg {
     fn default() -> Self {
-        ThemeCfg { name: "ember".into(), overrides: BTreeMap::new(), icon_theme: String::new() }
+        ThemeCfg { name: "ember".into(), overrides: BTreeMap::new(), icon_theme: String::new(), apps: true }
     }
 }
 
@@ -313,6 +328,15 @@ impl Config {
     pub fn parse(text: &str) -> Result<Config, String> {
         let cfg: Config = toml::from_str(text).map_err(|e| e.to_string().trim().to_string())?;
         cfg.theme()?;
+        for (i, t) in cfg.template.iter().enumerate() {
+            let abs = |p: &str| p.starts_with('/') || p.starts_with("~/");
+            if t.src.is_empty() || t.src.split('/').any(|c| c == "..") {
+                return Err(format!("template[{i}].src: expected a file name in ~/.config/luneo/templates or an absolute path"));
+            }
+            if !abs(&t.dest) || t.dest.split('/').any(|c| c == "..") {
+                return Err(format!("template[{i}].dest: expected an absolute or ~/ path"));
+            }
+        }
         if !(100..=60_000).contains(&cfg.osd.timeout_ms) {
             return Err("osd.timeout_ms: expected 100..60000".into());
         }

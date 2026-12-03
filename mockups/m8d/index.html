@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>luneo M8d – terminal palettes</title>
+<style>
+  body { margin: 0; background: #0b0c0f; color: #ccc; font: 14px "Adwaita Sans", sans-serif; }
+  h1 { font-weight: 600; font-size: 20px; margin: 24px 32px 4px; }
+  p.lead { margin: 0 32px 16px; color: #888; }
+  h2 { font-weight: 600; font-size: 16px; margin: 28px 32px 8px; }
+  .row { display: flex; flex-wrap: wrap; gap: 20px; padding: 0 32px; }
+  .card { width: 520px; border-radius: 10px; overflow: hidden; position: relative; }
+  .card .label { font: 600 13px "Adwaita Sans"; padding: 8px 12px; display: flex; justify-content: space-between; }
+  .term { font: 13px/1.45 "JetBrainsMono Nerd Font", monospace; padding: 10px 12px 12px; white-space: pre; }
+  .sw { display: flex; gap: 0; margin-bottom: 8px; }
+  .sw span { flex: 1; height: 18px; }
+  .glassbg { background: radial-gradient(circle at 20% 20%, #3a4b8c, transparent 55%), radial-gradient(circle at 80% 70%, #7a3f8f, transparent 50%), linear-gradient(135deg, #14182a, #2a2040); }
+  .glass .term, .glass .label { backdrop-filter: blur(18px); }
+  .tmux { display: flex; justify-content: space-between; margin-top: 8px; }
+</style>
+</head>
+<body>
+<h1>M8d – Terminal-Paletten für Lunar und Glass</h1>
+<p class="lead">Je Theme eine Variante wählen. Ember (matte-black, unverändert) als Referenz oben. Gleicher Inhalt in jeder Karte: Farbleiste 0–15, Shell, git diff, Code (so würde das generierte Neovim-Schema färben), tmux-Statuszeile.</p>
+<div id="root"></div>
+<script>
+const P = {
+  "Ember (Referenz, matte-black)": { bg:"#121212", fg:"#bebebe", sel:"#2a2a2a", accent:"#e68e0d", font:"JetBrainsMono Nerd Font",
+    c:["#121212","#D35F5F","#FFC107","#b91c1c","#e68e0d","#D35F5F","#bebebe","#bebebe","#333333","#B91C1C","#FFC107","#b90a0a","#f59e0b","#B91C1C","#eaeaea","#bebebe"] },
+  "Lunar A – Pastell": { bg:"#17181b", fg:"#e6e6e3", sel:"#2a2c31", accent:"#c9d3e6",
+    c:["#2a2c31","#e5826b","#a7c4a0","#d9c08a","#9fb3d9","#c4a7c9","#92c2c2","#c8c8c4","#55585e","#f0a090","#bfd8b8","#e8d3a4","#c9d3e6","#d8c0dc","#b0d8d6","#e6e6e3"] },
+  "Lunar B – Fast monochrom": { bg:"#17181b", fg:"#e6e6e3", sel:"#2a2c31", accent:"#c9d3e6",
+    c:["#2a2c31","#c08a80","#9aab98","#b8ad92","#8f9bb0","#a597a8","#8fa8a8","#b8b9b6","#55585e","#d4a097","#b0c0ae","#cec4a9","#c9d3e6","#bbadbe","#a7c0bf","#e6e6e3"] },
+  "Lunar C – Kühl, kräftiger": { bg:"#17181b", fg:"#e6e6e3", sel:"#2a2c31", accent:"#c9d3e6",
+    c:["#2a2c31","#d47766","#9cc48f","#e0c27a","#84a6e0","#b98fd0","#7cc4c8","#c8c8c4","#55585e","#e8907f","#b4d8a8","#ecd296","#a8c2ee","#cfaae0","#9ad6d9","#f0f0ec"] },
+  "Glass A – Pastell-bunt": { glass:true, bg:"rgba(24,26,34,0.62)", fg:"#f2f3f7", sel:"rgba(255,255,255,0.12)", accent:"#8fb0ff",
+    c:["#2c3040","#ff8a78","#8fe0b0","#f5d88a","#8fb0ff","#d0a2ff","#86dbe8","#c9ccd8","#6b7080","#ffa697","#a9ecc4","#f9e4a8","#adc6ff","#ddbaff","#a4e6f0","#f2f3f7"] },
+  "Glass B – Neon": { glass:true, bg:"rgba(24,26,34,0.62)", fg:"#f2f3f7", sel:"rgba(255,255,255,0.12)", accent:"#8fb0ff",
+    c:["#2c3040","#ff6f7d","#5ff0a8","#ffd166","#6fa0ff","#c58aff","#4fe0ff","#c9ccd8","#6b7080","#ff8f9a","#86f5bf","#ffdd8a","#8fb7ff","#d3a6ff","#7ee9ff","#ffffff"] },
+  "Glass C – Eisig zart": { glass:true, bg:"rgba(24,26,34,0.62)", fg:"#f2f3f7", sel:"rgba(255,255,255,0.12)", accent:"#8fb0ff",
+    c:["#2c3040","#f09a8c","#a3d9bf","#e6d2a0","#a9c0ff","#c7b3f0","#a0d8e0","#c9ccd8","#6b7080","#f5b0a5","#b9e4cf","#eedfb8","#c0d1ff","#d6c6f5","#b8e3ea","#f2f3f7"] },
+};
+const esc = s => s.replace(/&/g,"&amp;").replace(/</g,"&lt;");
+function card(name, p) {
+  const c = p.c, k = (i, t, b) => `<span style="color:${c[i]}${b?';font-weight:700':''}">${esc(t)}</span>`;
+  const f = t => `<span style="color:${p.fg}">${esc(t)}</span>`;
+  const dim = t => `<span style="color:${c[8]}">${esc(t)}</span>`;
+  const lines = [
+    k(4,"~/projects/luneo",1)+" "+k(5,"main")+" "+k(2,"❯ ")+f("ls --color"),
+    k(4,"crates",1)+"  "+k(4,"assets",1)+"  "+k(2,"install.sh",1)+"  "+f("Cargo.toml  README.md")+"  "+k(6,"wall.jpg@"),
+    k(4,"~/projects/luneo",1)+" "+k(5,"main")+" "+k(2,"❯ ")+f("git diff --stat"),
+    f(" crates/luneod/src/themes.rs | 42 ")+k(2,"++++++++")+k(1,"---"),
+    k(1,"error[E0308]",1)+f(": mismatched types")+"  "+k(3,"warning",1)+f(": unused"),
+    "",
+    k(5,"pub fn ",1)+k(4,"apply")+f("(theme: &")+k(3,"Theme")+f(", dry_run: ")+k(3,"bool")+f(") {"),
+    dim("    // render every template into the state dir"),
+    f("    ")+k(5,"let")+f(" n = ")+k(1,"42")+f(";  ")+k(5,"let")+f(" s = ")+k(2,"\"#e68e0d\"")+f(";"),
+    f("    ")+k(5,"for")+f(" t ")+k(5,"in")+f(" templates.")+k(6,"iter")+f("() { ")+k(4,"render")+f("(t, ")+k(1,"true")+f(")? }"),
+    f("}"),
+  ];
+  const sw = c.map(x => `<span style="background:${x}"></span>`).join("");
+  const tmux = `<div class="tmux"><span><span style="background:${c[4]};color:${c[0]};font-weight:700"> main </span> ${k(4," 1:nvim",1)} ${dim("2:zsh")}</span><span>${k(4,"PREFIX ")}${dim("x13")}</span></div>`;
+  const cls = p.glass ? "card glass glassbg" : "card";
+  return `<div class="${cls}" style="${p.glass?'':'background:'+p.bg}">
+    <div class="label" style="background:${p.glass?'rgba(24,26,34,0.75)':p.sel};color:${p.fg}"><span>${esc(name)}</span><span style="color:${p.accent}">accent</span></div>
+    <div class="term" style="background:${p.bg};color:${p.fg}"><div class="sw">${sw}</div>${lines.join("\n")}${tmux}<div style="margin-top:6px"><span style="background:${p.sel}">${esc(" ausgewählter Text ")}</span></div></div>
+  </div>`;
+}
+const groups = [["Referenz", ["Ember (Referenz, matte-black)"]],
+  ["Lunar (graphit, ruhig)", Object.keys(P).filter(n => n.startsWith("Lunar"))],
+  ["Glass (transparent über Wallpaper)", Object.keys(P).filter(n => n.startsWith("Glass"))]];
+document.getElementById("root").innerHTML = groups.map(([h, ns]) =>
+  `<h2>${h}</h2><div class="row">${ns.map(n => card(n, P[n])).join("")}</div>`).join("");
+</script>
+</body>
+</html>
