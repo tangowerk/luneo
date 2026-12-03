@@ -1,0 +1,1040 @@
+//! Native capture (M8e): live selection overlay, screenshots, colour picker, OCR, ask AI, and
+//! screen images for agents.
+//!
+//! Print opens one overlay per output (no frozen image: the capture runs after the selection,
+//! with the overlay hidden). Click = window, drag = region, Enter = monitor under the pointer,
+//! 3 / 5 = that monitor after a countdown, Esc = cancel; S/T/A/C switch between screenshot,
+//! text (OCR), ask AI and colour. The colour mode grabs the outputs once when it starts and
+//! picks from that image (magnifier with pixel grid).
+
+pub mod agent;
+pub mod out;
+pub mod wl;
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use calloop::RegistrationToken;
+use calloop::timer::{TimeoutAction, Timer};
+use luneo_render::{Canvas, Font, Rgba};
+use smithay_client_toolkit::seat::keyboard::Keysym;
+use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
+
+use crate::app::{App, Input, KeyIn, Role, Spec};
+use crate::panel::Hits;
+use wl::{Shot, Source};
+
+/// After the overlay is unmapped: time for the compositor to draw a frame without it.
+const SETTLE: Duration = Duration::from_millis(90);
+/// Pointer travel (logical px) below which a press + release is a click.
+const CLICK_SLOP: f64 = 4.0;
+/// Overlay repaints at most this often (frames closer together wait for a buffer release).
+const FRAME: Duration = Duration::from_millis(16);
+/// Magnifier: source pixels per side and the size of one magnified pixel (physical).
+const MAG_N: u32 = 11;
+const MAG_CELL: u32 = 12;
+const MAG_KEY: u64 = 0x3c41_5054_5552_4501;
+
+/// What a capture is for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    Shot,
+    Text,
+    Ask,
+    Color,
+}
+
+impl Mode {
+    pub fn parse(s: &str) -> Option<Mode> {
+        match s {
+            "screenshot" | "shot" => Some(Mode::Shot),
+            "text" | "ocr" => Some(Mode::Text),
+            "ask" => Some(Mode::Ask),
+            "color" | "colour" => Some(Mode::Color),
+            _ => None,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Mode::Shot => "Screenshot",
+            Mode::Text => "Text",
+            Mode::Ask => "Ask AI",
+            Mode::Color => "Colour",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Mode::Shot => "S",
+            Mode::Text => "T",
+            Mode::Ask => "A",
+            Mode::Color => "C",
+        }
+    }
+}
+
+/// An output as the overlay sees it (global logical layout).
+#[derive(Clone, Debug)]
+struct Out {
+    name: String,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    scale: f64,
+}
+
+impl Out {
+    fn contains(&self, x: f64, y: f64) -> bool {
+        x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
+    }
+}
+
+/// A window on a visible workspace (global logical).
+#[derive(Clone, Debug)]
+pub struct Win {
+    pub stable: String,
+    pub address: String,
+    pub class: String,
+    pub title: String,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+impl Win {
+    fn contains(&self, x: f64, y: f64) -> bool {
+        x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
+    }
+}
+
+/// The open selection overlay.
+struct Sel {
+    mode: Mode,
+    outs: Vec<Out>,
+    /// Topmost first.
+    wins: Vec<Win>,
+    /// Pointer (global logical).
+    ptr: Option<(f64, f64)>,
+    press: Option<(f64, f64)>,
+    /// Colour format shown (hex, rgb(), hsl()).
+    fmt: u8,
+    /// Colour mode: the outputs grabbed when it started.
+    frozen: HashMap<String, Shot>,
+    /// Colour mode: grabs still running.
+    freezing: usize,
+    last_frame: Option<Instant>,
+    frame_timer: Option<RegistrationToken>,
+    dirty: Vec<String>,
+}
+
+/// A finished selection.
+#[derive(Clone, Debug)]
+pub enum Area {
+    Output(String),
+    /// Output and a rectangle in its physical pixels (x, y, w, h).
+    Region(String, (u32, u32, u32, u32)),
+    Window(Win),
+}
+
+/// Countdown before a delayed capture.
+struct Pill {
+    left: u32,
+    timer: Option<RegistrationToken>,
+}
+
+#[derive(Default)]
+pub struct Cap {
+    pub wl: wl::Wl,
+    sel: Option<Sel>,
+    pill: Option<Pill>,
+    /// Pending capture after a countdown: mode and area.
+    delayed: Option<(Mode, Area)>,
+    /// Screenshot toasts: notification id → file.
+    pub shots: HashMap<u32, std::path::PathBuf>,
+    pub agent: agent::Agent,
+}
+
+impl Cap {
+    pub fn new(wl: wl::Wl) -> Cap {
+        Cap { wl, ..Default::default() }
+    }
+
+    pub fn open(&self) -> bool {
+        self.sel.is_some() || self.pill.is_some()
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Layout from Hyprland
+
+fn outputs(app: &App) -> Vec<Out> {
+    let names = app.output_names();
+    app.core
+        .hypr
+        .as_ref()
+        .map(|h| h.model.monitors.clone())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|m| names.contains(&m.name) && (m.mirror_of.is_empty() || m.mirror_of == "none"))
+        .map(|m| {
+            let (w, h) = app.output_size(Some(&m.name)).map_or(
+                (m.width as f64 / m.scale.max(0.1), m.height as f64 / m.scale.max(0.1)),
+                |(w, h)| (w as f64, h as f64),
+            );
+            Out { name: m.name, x: m.x as f64, y: m.y as f64, w, h, scale: m.scale.max(0.1) }
+        })
+        .collect()
+}
+
+/// Windows on the visible workspaces, topmost first (floating above tiled, then by focus).
+pub fn windows(app: &App) -> Vec<Win> {
+    let Some(h) = app.core.hypr.as_ref() else { return Vec::new() };
+    let visible: Vec<i64> = h.model.monitors.iter().map(|m| m.active_workspace.id).collect();
+    let mut cl = h.clients().unwrap_or_default();
+    cl.retain(|c| c.mapped && !c.hidden && visible.contains(&c.workspace.id) && c.size.0 > 0 && c.size.1 > 0);
+    cl.sort_by_key(|c| (c.fullscreen == 0, !c.floating, c.focus_history));
+    cl.into_iter()
+        .map(|c| Win {
+            stable: c.stable_id,
+            address: c.address,
+            class: c.class,
+            title: c.title,
+            x: c.at.0 as f64,
+            y: c.at.1 as f64,
+            w: c.size.0 as f64,
+            h: c.size.1 as f64,
+        })
+        .collect()
+}
+
+fn focused_output(app: &App) -> Option<String> {
+    app.output.clone().or_else(|| app.output_names().into_iter().next())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Start
+
+/// What `capture.start` asks for.
+#[derive(Clone, Debug)]
+pub enum Target {
+    /// The selection overlay.
+    Select,
+    /// An output (None: the focused one).
+    Monitor(Option<String>),
+    /// The active window.
+    Window,
+}
+
+/// Starts a capture (overlay, or directly) in `mode`, optionally after `delay` seconds.
+pub fn start(app: &mut App, mode: Mode, target: Target, delay: u32) -> Result<(), String> {
+    if !app.cap.wl.available() {
+        return Err("the compositor offers no ext-image-copy-capture".into());
+    }
+    if app.cap.open() {
+        cancel(app);
+    }
+    if crate::palette::is_open(app) {
+        crate::palette::close(app);
+    }
+    match target {
+        Target::Select => open_overlay(app, mode),
+        Target::Monitor(name) => {
+            let name = name.or_else(|| focused_output(app)).ok_or("no output")?;
+            if !app.output_names().contains(&name) {
+                return Err(format!("no output {name}"));
+            }
+            take(app, mode, Area::Output(name), delay);
+        }
+        Target::Window => {
+            let addr = app.core.hypr.as_ref().and_then(|h| h.model.active_window.as_ref().map(|w| w.address.clone()));
+            let win = windows(app).into_iter().find(|w| Some(&w.address) == addr.as_ref()).ok_or("no active window")?;
+            take(app, mode, Area::Window(win), delay);
+        }
+    }
+    Ok(())
+}
+
+fn overlay_spec(name: &str, keyboard: bool) -> Spec {
+    Spec {
+        layer: Layer::Overlay,
+        anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
+        size: (0, 0),
+        margin: [0; 4],
+        keyboard: if keyboard { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None },
+        input: true,
+        namespace: "luneo-capture",
+        output: Some(name.to_string()),
+        tiny: false,
+    }
+}
+
+fn open_overlay(app: &mut App, mode: Mode) {
+    let outs = outputs(app);
+    let focus = focused_output(app);
+    let wins = windows(app);
+    app.cap.sel = Some(Sel {
+        mode: Mode::Shot,
+        outs: outs.clone(),
+        wins,
+        ptr: None,
+        press: None,
+        fmt: 0,
+        frozen: HashMap::new(),
+        freezing: 0,
+        last_frame: None,
+        frame_timer: None,
+        dirty: Vec::new(),
+    });
+    if mode == Mode::Color {
+        // Grab first, then show the overlay (it would be in the image otherwise).
+        freeze(app, true);
+        return;
+    }
+    set_mode(app, mode);
+    map_overlay(app, focus.as_deref());
+}
+
+fn map_overlay(app: &mut App, focus: Option<&str>) {
+    let Some(sel) = &app.cap.sel else { return };
+    let names: Vec<String> = sel.outs.iter().map(|o| o.name.clone()).collect();
+    let focus = focus.map(String::from).or_else(|| names.first().cloned());
+    for n in names {
+        let kb = Some(&n) == focus.as_ref();
+        app.place(Role::Capture(n.clone()), overlay_spec(&n, kb));
+    }
+}
+
+fn set_mode(app: &mut App, mode: Mode) {
+    let Some(sel) = &mut app.cap.sel else { return };
+    if sel.mode == mode {
+        return;
+    }
+    sel.mode = mode;
+    if mode == Mode::Color && sel.frozen.is_empty() && sel.freezing == 0 {
+        // Hide, grab every output, show again.
+        unmap_overlay(app);
+        let t = app.handle().insert_source(Timer::from_duration(SETTLE), |_, _, app: &mut App| {
+            freeze(app, true);
+            TimeoutAction::Drop
+        });
+        if t.is_err() {
+            cancel(app);
+        }
+        return;
+    }
+    redraw_all(app);
+}
+
+/// Grabs every output for the colour picker; maps the overlay when all are in.
+fn freeze(app: &mut App, show: bool) {
+    let Some(sel) = &mut app.cap.sel else { return };
+    sel.mode = Mode::Color;
+    let names: Vec<String> = sel.outs.iter().map(|o| o.name.clone()).collect();
+    sel.freezing = names.len();
+    for n in names {
+        let name = n.clone();
+        wl::grab(
+            app,
+            Source::Output(n),
+            false,
+            Box::new(move |app: &mut App, r| {
+                let Some(sel) = &mut app.cap.sel else { return };
+                sel.freezing = sel.freezing.saturating_sub(1);
+                match r {
+                    Ok(s) => {
+                        sel.frozen.insert(name, s);
+                    }
+                    Err(e) => eprintln!("luneod: colour picker: {e}"),
+                }
+                if sel.freezing == 0 && show {
+                    let focus = focused_output(app);
+                    map_overlay(app, focus.as_deref());
+                }
+            }),
+        );
+    }
+}
+
+fn unmap_overlay(app: &mut App) {
+    for r in app.roles() {
+        if matches!(r, Role::Capture(_)) {
+            app.unmap(&r);
+        }
+    }
+}
+
+/// Closes the overlay and any countdown without capturing.
+pub fn cancel(app: &mut App) {
+    if let Some(mut sel) = app.cap.sel.take()
+        && let Some(t) = sel.frame_timer.take()
+    {
+        app.handle().remove(t);
+    }
+    if let Some(mut p) = app.cap.pill.take()
+        && let Some(t) = p.timer.take()
+    {
+        app.handle().remove(t);
+    }
+    app.cap.delayed = None;
+    unmap_overlay(app);
+    app.unmap(&Role::CapturePill);
+    app.drop_image((MAG_KEY, MAG_N * MAG_CELL, MAG_N * MAG_CELL));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Taking the picture
+
+/// Captures `area` for `mode` (after `delay` seconds with a countdown).
+fn take(app: &mut App, mode: Mode, area: Area, delay: u32) {
+    let had_overlay = app.cap.sel.take().is_some();
+    unmap_overlay(app);
+    if delay > 0 {
+        let output = match &area {
+            Area::Output(n) | Area::Region(n, _) => n.clone(),
+            Area::Window(_) => focused_output(app).unwrap_or_default(),
+        };
+        app.cap.delayed = Some((mode, area));
+        app.cap.pill = Some(Pill { left: delay, timer: None });
+        app.place(Role::CapturePill, pill_spec(app, &output));
+        tick_pill(app);
+        return;
+    }
+    let wait = if had_overlay { SETTLE } else { Duration::ZERO };
+    let t = app.handle().insert_source(Timer::from_duration(wait), move |_, _, app: &mut App| {
+        grab_area(app, mode, area.clone());
+        TimeoutAction::Drop
+    });
+    if let Err(e) = t {
+        eprintln!("luneod: capture timer: {e}");
+    }
+}
+
+fn pill_spec(app: &App, output: &str) -> Spec {
+    let t = &app.theme;
+    let h = (t.fs_large * 2.6).round() as u32;
+    Spec {
+        layer: Layer::Overlay,
+        anchor: Anchor::TOP,
+        size: (h * 2, h),
+        margin: [(t.pad * 3.0) as i32, 0, 0, 0],
+        keyboard: KeyboardInteractivity::None,
+        input: false,
+        namespace: "luneo-capture",
+        output: Some(output.to_string()),
+        tiny: false,
+    }
+}
+
+fn tick_pill(app: &mut App) {
+    let Some(p) = &mut app.cap.pill else { return };
+    if p.left == 0 {
+        app.cap.pill = None;
+        app.unmap(&Role::CapturePill);
+        if let Some((mode, area)) = app.cap.delayed.take() {
+            let t = app.handle().insert_source(Timer::from_duration(SETTLE), move |_, _, app: &mut App| {
+                grab_area(app, mode, area.clone());
+                TimeoutAction::Drop
+            });
+            if let Err(e) = t {
+                eprintln!("luneod: capture timer: {e}");
+            }
+        }
+        return;
+    }
+    if app.is_mapped(&Role::CapturePill) {
+        draw_pill(app);
+    }
+    let t = app.handle().insert_source(Timer::from_duration(Duration::from_secs(1)), |_, _, app: &mut App| {
+        if let Some(p) = &mut app.cap.pill {
+            p.timer = None;
+            p.left -= 1;
+            tick_pill(app);
+        }
+        TimeoutAction::Drop
+    });
+    if let Some(p) = &mut app.cap.pill {
+        p.timer = t.ok();
+    }
+}
+
+/// Grabs the pixels of `area` and hands them on.
+fn grab_area(app: &mut App, mode: Mode, area: Area) {
+    let (src, crop) = match &area {
+        Area::Output(n) => (Source::Output(n.clone()), None),
+        Area::Region(n, r) => (Source::Output(n.clone()), Some(*r)),
+        Area::Window(w) => (Source::Window(w.stable.clone()), None),
+    };
+    let class = match &area {
+        Area::Window(w) => Some(w.class.clone()),
+        _ => None,
+    };
+    let fallback = area.clone();
+    wl::grab(
+        app,
+        src,
+        false,
+        Box::new(move |app: &mut App, r| match r {
+            Ok(shot) => {
+                let shot = match crop {
+                    Some(c) => crop_shot(&shot, c),
+                    None => shot,
+                };
+                out::deliver(app, mode, shot, class);
+            }
+            Err(e) => {
+                // A window that can't be captured on its own: cut it out of its output.
+                if let Area::Window(w) = &fallback
+                    && let Some((n, r)) = window_on_output(app, w)
+                {
+                    eprintln!("luneod: window capture: {e}; cropping from {n}");
+                    grab_area(app, mode, Area::Region(n, r));
+                    return;
+                }
+                out::failed(app, &e);
+            }
+        }),
+    );
+}
+
+/// The output a window lies mostly on and its rectangle there (physical).
+fn window_on_output(app: &App, w: &Win) -> Option<(String, (u32, u32, u32, u32))> {
+    let outs = outputs(app);
+    let (cx, cy) = (w.x + w.w / 2.0, w.y + w.h / 2.0);
+    let o = outs.iter().find(|o| o.contains(cx, cy))?;
+    let r = phys_rect(o, w.x - o.x, w.y - o.y, w.x - o.x + w.w, w.y - o.y + w.h);
+    (r.2 > 0 && r.3 > 0).then(|| (o.name.clone(), r))
+}
+
+/// A rectangle from output-local logical corners to clamped physical pixels.
+fn phys_rect(o: &Out, x0: f64, y0: f64, x1: f64, y1: f64) -> (u32, u32, u32, u32) {
+    let (pw, ph) = ((o.w * o.scale).round(), (o.h * o.scale).round());
+    let px = |v: f64, max: f64| (v * o.scale).round().clamp(0.0, max);
+    let (a, b) = (px(x0.min(x1), pw), px(y0.min(y1), ph));
+    let (c, d) = (px(x0.max(x1), pw), px(y0.max(y1), ph));
+    (a as u32, b as u32, (c - a) as u32, (d - b) as u32)
+}
+
+pub fn crop_shot(s: &Shot, (x, y, w, h): (u32, u32, u32, u32)) -> Shot {
+    let x = x.min(s.w);
+    let y = y.min(s.h);
+    let w = w.min(s.w - x).max(1);
+    let h = h.min(s.h - y).max(1);
+    let mut px = Vec::with_capacity((w * h * 4) as usize);
+    for row in y..y + h {
+        let start = ((row * s.w + x) * 4) as usize;
+        px.extend_from_slice(&s.px[start..start + (w * 4) as usize]);
+    }
+    Shot { w, h, px }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Input
+
+/// Pointer / key events while the overlay is open. Returns whether they were ours.
+pub fn input(app: &mut App, ev: &Input) -> bool {
+    if app.cap.sel.is_none() {
+        return false;
+    }
+    match ev {
+        Input::Enter(Role::Capture(n)) | Input::Motion(Role::Capture(n), ..) => {
+            let (x, y) = match ev {
+                Input::Motion(_, x, y) => (*x as f64, *y as f64),
+                _ => match &app.pointer_at {
+                    Some(p) => (p.x, p.y),
+                    None => return true,
+                },
+            };
+            motion(app, n, x, y);
+        }
+        Input::Click(Role::Capture(n), x, y) => {
+            let g = global(app, n, *x as f64, *y as f64);
+            if let Some(sel) = &mut app.cap.sel {
+                sel.press = g;
+                sel.ptr = g;
+            }
+            if app.cap.sel.as_ref().is_some_and(|s| s.mode == Mode::Color) {
+                pick_color(app);
+            }
+        }
+        Input::Release(Role::Capture(n), x, y) => {
+            let g = global(app, n, *x as f64, *y as f64);
+            release(app, g);
+        }
+        Input::Key(k) => key(app, k),
+        Input::KeyboardLeave => {}
+        _ => return matches!(ev, Input::Leave(Role::Capture(_)) | Input::Scroll(Role::Capture(_), _)),
+    }
+    true
+}
+
+/// Output-local position → global logical.
+fn global(app: &App, out: &str, x: f64, y: f64) -> Option<(f64, f64)> {
+    let o = app.cap.sel.as_ref()?.outs.iter().find(|o| o.name == out)?;
+    Some((o.x + x, o.y + y))
+}
+
+fn motion(app: &mut App, out: &str, x: f64, y: f64) {
+    let Some(g) = global(app, out, x, y) else { return };
+    let Some(sel) = &mut app.cap.sel else { return };
+    let before = hover_of(sel);
+    let old_out = sel.ptr.and_then(|p| sel.outs.iter().find(|o| o.contains(p.0, p.1)).map(|o| o.name.clone()));
+    sel.ptr = Some(g);
+    let new_out = sel.outs.iter().find(|o| o.contains(g.0, g.1)).map(|o| o.name.clone());
+    let changed = sel.press.is_some() || sel.mode == Mode::Color || hover_of(sel) != before || old_out != new_out;
+    if changed {
+        let mut dirty: Vec<String> = sel.outs.iter().map(|o| o.name.clone()).collect();
+        if sel.mode == Mode::Color && sel.press.is_none() {
+            dirty.retain(|n| Some(n) == old_out.as_ref() || Some(n) == new_out.as_ref());
+        }
+        if sel.mode == Mode::Color {
+            update_magnifier(app);
+        }
+        schedule(app, dirty);
+    }
+}
+
+/// Index of the window under the pointer (no drag running).
+fn hover_of(sel: &Sel) -> Option<usize> {
+    let (x, y) = sel.ptr?;
+    if sel.press.is_some() || sel.mode == Mode::Color {
+        return None;
+    }
+    sel.wins.iter().position(|w| w.contains(x, y))
+}
+
+fn dragging(sel: &Sel) -> Option<((f64, f64), (f64, f64))> {
+    let (a, b) = (sel.press?, sel.ptr?);
+    ((a.0 - b.0).abs() >= CLICK_SLOP || (a.1 - b.1).abs() >= CLICK_SLOP).then_some((a, b))
+}
+
+fn release(app: &mut App, g: Option<(f64, f64)>) {
+    let Some(sel) = &mut app.cap.sel else { return };
+    if sel.mode == Mode::Color {
+        return;
+    }
+    if let Some(g) = g {
+        sel.ptr = Some(g);
+    }
+    let mode = sel.mode;
+    if let Some((a, b)) = dragging(sel) {
+        // Region on the output where the drag started.
+        let Some(o) = sel.outs.iter().find(|o| o.contains(a.0, a.1)).cloned() else { return };
+        let r = phys_rect(&o, a.0 - o.x, a.1 - o.y, b.0 - o.x, b.1 - o.y);
+        sel.press = None;
+        if r.2 < 2 || r.3 < 2 {
+            redraw_all(app);
+            return;
+        }
+        take(app, mode, Area::Region(o.name, r), 0);
+        return;
+    }
+    let Some(p) = sel.press.take() else { return };
+    let area = match sel.wins.iter().find(|w| w.contains(p.0, p.1)) {
+        Some(w) => Area::Window(w.clone()),
+        None => match sel.outs.iter().find(|o| o.contains(p.0, p.1)) {
+            Some(o) => Area::Output(o.name.clone()),
+            None => return,
+        },
+    };
+    take(app, mode, area, 0);
+}
+
+fn pointer_output(sel: &Sel) -> Option<String> {
+    let (x, y) = sel.ptr?;
+    sel.outs.iter().find(|o| o.contains(x, y)).map(|o| o.name.clone())
+}
+
+fn key(app: &mut App, k: &KeyIn) {
+    let Some(sel) = &app.cap.sel else { return };
+    let mode = sel.mode;
+    let out = pointer_output(sel).or_else(|| focused_output(app));
+    match k.sym {
+        Keysym::Escape => cancel(app),
+        Keysym::Return | Keysym::KP_Enter if mode != Mode::Color => {
+            if let Some(o) = out {
+                take(app, mode, Area::Output(o), 0);
+            }
+        }
+        Keysym::_3 | Keysym::_5 | Keysym::KP_3 | Keysym::KP_5 if mode != Mode::Color => {
+            let d = if matches!(k.sym, Keysym::_3 | Keysym::KP_3) { 3 } else { 5 };
+            if let Some(o) = out {
+                take(app, mode, Area::Output(o), d);
+            }
+        }
+        Keysym::s | Keysym::S => set_mode(app, Mode::Shot),
+        Keysym::t | Keysym::T => set_mode(app, Mode::Text),
+        Keysym::a | Keysym::A => set_mode(app, Mode::Ask),
+        Keysym::c | Keysym::C => set_mode(app, Mode::Color),
+        Keysym::Tab | Keysym::ISO_Left_Tab if mode == Mode::Color => {
+            let Some(sel) = &mut app.cap.sel else { return };
+            sel.fmt = (sel.fmt + if k.sym == Keysym::Tab { 1 } else { 2 }) % 3;
+            redraw_all(app);
+        }
+        Keysym::Return | Keysym::KP_Enter => pick_color(app),
+        _ => {}
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Colour picker
+
+/// The frozen pixel under the pointer: output, physical position, colour.
+fn pixel_at(sel: &Sel) -> Option<(String, u32, u32, [u8; 3])> {
+    let (x, y) = sel.ptr?;
+    let o = sel.outs.iter().find(|o| o.contains(x, y))?;
+    let s = sel.frozen.get(&o.name)?;
+    let px = (((x - o.x) * o.scale).floor() as u32).min(s.w - 1);
+    let py = (((y - o.y) * o.scale).floor() as u32).min(s.h - 1);
+    let i = ((py * s.w + px) * 4) as usize;
+    Some((o.name.clone(), px, py, [s.px[i], s.px[i + 1], s.px[i + 2]]))
+}
+
+pub fn color_text(c: [u8; 3], fmt: u8) -> String {
+    match fmt {
+        1 => format!("rgb({}, {}, {})", c[0], c[1], c[2]),
+        2 => {
+            let (h, s, l) = hsl(c);
+            format!("hsl({h}, {s}%, {l}%)")
+        }
+        _ => format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]),
+    }
+}
+
+fn hsl(c: [u8; 3]) -> (u32, u32, u32) {
+    let [r, g, b] = c.map(|v| v as f64 / 255.0);
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let l = (max + min) / 2.0;
+    let d = max - min;
+    if d == 0.0 {
+        return (0, 0, (l * 100.0).round() as u32);
+    }
+    let s = d / (1.0 - (2.0 * l - 1.0).abs());
+    let h = if max == r {
+        60.0 * (((g - b) / d).rem_euclid(6.0))
+    } else if max == g {
+        60.0 * ((b - r) / d + 2.0)
+    } else {
+        60.0 * ((r - g) / d + 4.0)
+    };
+    ((h.round() as u32) % 360, (s * 100.0).round() as u32, (l * 100.0).round() as u32)
+}
+
+/// Renders the magnifier image (pixel grid around the pointer) into the renderer.
+fn update_magnifier(app: &mut App) {
+    let Some(sel) = &app.cap.sel else { return };
+    let Some((name, cx, cy, _)) = pixel_at(sel) else { return };
+    let Some(s) = sel.frozen.get(&name) else { return };
+    let side = MAG_N * MAG_CELL;
+    let mut px = vec![0u8; (side * side * 4) as usize];
+    let half = (MAG_N / 2) as i64;
+    for gy in 0..MAG_N {
+        for gx in 0..MAG_N {
+            let (sx, sy) = (cx as i64 + gx as i64 - half, cy as i64 + gy as i64 - half);
+            let c = if sx >= 0 && sy >= 0 && (sx as u32) < s.w && (sy as u32) < s.h {
+                let i = ((sy as u32 * s.w + sx as u32) * 4) as usize;
+                [s.px[i], s.px[i + 1], s.px[i + 2]]
+            } else {
+                [0, 0, 0]
+            };
+            for yy in 0..MAG_CELL {
+                for xx in 0..MAG_CELL {
+                    let grid = xx == 0 || yy == 0;
+                    let v = if grid { c.map(|v| (v as u32 * 3 / 4) as u8) } else { c };
+                    let o = (((gy * MAG_CELL + yy) * side + gx * MAG_CELL + xx) * 4) as usize;
+                    px[o..o + 4].copy_from_slice(&[v[0], v[1], v[2], 255]);
+                }
+            }
+        }
+    }
+    // Centre cell outline.
+    let (c0, c1) = (half as u32 * MAG_CELL, (half as u32 + 1) * MAG_CELL);
+    for i in c0..=c1.min(side - 1) {
+        for (x, y) in [(i, c0), (i, c1.min(side - 1)), (c0, i), (c1.min(side - 1), i)] {
+            let o = ((y * side + x) * 4) as usize;
+            px[o..o + 4].copy_from_slice(&[255, 255, 255, 255]);
+        }
+    }
+    let key = (MAG_KEY, side, side);
+    app.put_image(key, px);
+    app.pin_image(key);
+}
+
+fn pick_color(app: &mut App) {
+    let Some(sel) = &app.cap.sel else { return };
+    let Some((_, _, _, c)) = pixel_at(sel) else { return };
+    let fmt = sel.fmt;
+    cancel(app);
+    out::color_picked(app, c, fmt);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Drawing
+
+fn schedule(app: &mut App, outs: Vec<String>) {
+    let Some(sel) = &mut app.cap.sel else { return };
+    for o in outs {
+        if !sel.dirty.contains(&o) {
+            sel.dirty.push(o);
+        }
+    }
+    if sel.frame_timer.is_some() {
+        return;
+    }
+    let wait = sel.last_frame.map_or(Duration::ZERO, |t| FRAME.saturating_sub(t.elapsed()));
+    if wait.is_zero() {
+        flush(app);
+        return;
+    }
+    let t = app.handle().insert_source(Timer::from_duration(wait), |_, _, app: &mut App| {
+        if let Some(sel) = &mut app.cap.sel {
+            sel.frame_timer = None;
+        }
+        flush(app);
+        TimeoutAction::Drop
+    });
+    if let Some(sel) = &mut app.cap.sel {
+        sel.frame_timer = t.ok();
+    }
+}
+
+fn flush(app: &mut App) {
+    let Some(sel) = &mut app.cap.sel else { return };
+    let dirty = std::mem::take(&mut sel.dirty);
+    sel.last_frame = Some(Instant::now());
+    for n in dirty {
+        draw_overlay(app, &n);
+    }
+}
+
+fn redraw_all(app: &mut App) {
+    let Some(sel) = &app.cap.sel else { return };
+    let all = sel.outs.iter().map(|o| o.name.clone()).collect();
+    schedule(app, all);
+}
+
+pub fn redraw(app: &mut App, role: &Role) {
+    match role {
+        Role::Capture(n) => {
+            let n = n.clone();
+            draw_overlay(app, &n);
+        }
+        Role::CapturePill => draw_pill(app),
+        _ => {}
+    }
+}
+
+fn draw_overlay(app: &mut App, name: &str) {
+    let Some(sel) = &app.cap.sel else { return };
+    let Some(o) = sel.outs.iter().find(|o| o.name == name).cloned() else { return };
+    // The hole: drag rectangle, else the window under the pointer (output-local, logical).
+    let hole = match dragging(sel) {
+        Some((a, b)) => {
+            let start_out = sel.outs.iter().find(|x| x.contains(a.0, a.1));
+            (start_out.map(|x| &x.name) == Some(&o.name)).then(|| {
+                let r = phys_rect(&o, a.0 - o.x, a.1 - o.y, b.0 - o.x, b.1 - o.y);
+                let s = o.scale;
+                (r.0 as f64 / s, r.1 as f64 / s, r.2 as f64 / s, r.3 as f64 / s, Some((r.2, r.3)))
+            })
+        }
+        None => hover_of(sel).map(|i| {
+            let w = &sel.wins[i];
+            (w.x - o.x, w.y - o.y, w.w, w.h, None)
+        }),
+    };
+    let ptr_here = sel.ptr.is_some_and(|p| o.contains(p.0, p.1));
+    let ptr_local = sel.ptr.map(|p| (p.0 - o.x, p.1 - o.y));
+    let mode = sel.mode;
+    let fmt = sel.fmt;
+    let color = if mode == Mode::Color { pixel_at(sel).map(|p| p.3) } else { None };
+    let bar_here = sel.ptr.map_or(Some(o.name.as_str()) == focused_output(app).as_deref(), |_| ptr_here);
+    let has_mag = mode == Mode::Color && ptr_here && color.is_some();
+    let t = app.theme;
+    app.present(&Role::Capture(name.to_string()), move |_, c, w, h| {
+        let dim = Rgba(0, 0, 0, 90);
+        if mode != Mode::Color {
+            match hole {
+                Some((x, y, hw, hh, _)) => {
+                    let (x, y, hw, hh) = (x as f32, y as f32, hw as f32, hh as f32);
+                    c.rect(0.0, 0.0, w, y.max(0.0), dim);
+                    c.rect(0.0, (y + hh).min(h), w, (h - y - hh).max(0.0), dim);
+                    c.rect(0.0, y.max(0.0), x.max(0.0), hh.min(h - y.max(0.0)), dim);
+                    c.rect((x + hw).min(w), y.max(0.0), (w - x - hw).max(0.0), hh.min(h - y.max(0.0)), dim);
+                    let bw = 2.0;
+                    c.border(x - bw, y - bw, hw + 2.0 * bw, hh + 2.0 * bw, 0.0, bw, t.accent);
+                }
+                None => c.rect(0.0, 0.0, w, h, dim),
+            }
+            if let Some((x, y, hw, hh, Some((pw, ph)))) = hole {
+                let label = format!("{pw} × {ph}");
+                let f = Font { family: t.font_num, size: t.fs_small, weight: 400 };
+                let tw = c.measure(&label, f);
+                let (lx, ly) = ((x + hw) as f32 - tw - 12.0, (y + hh) as f32 + 6.0);
+                let ly = if ly + 22.0 > h { (y + hh) as f32 - 28.0 } else { ly };
+                c.rrect(lx.max(0.0), ly, tw + 12.0, 22.0, t.radius.min(6.0), t.surface.with_alpha(0.85));
+                c.text(lx.max(0.0) + 6.0, ly + 11.0, &label, f, t.text);
+            }
+        }
+        if has_mag && let (Some((px, py)), Some(col)) = (ptr_local, color) {
+            magnifier(c, &t, px as f32, py as f32, w, h, col, fmt);
+        }
+        if bar_here {
+            mode_bar(c, &t, w, h, mode);
+        }
+        Hits::default()
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn magnifier(c: &mut Canvas, t: &crate::theme::Theme, px: f32, py: f32, w: f32, h: f32, col: [u8; 3], fmt: u8) {
+    let s = c.scale();
+    let side = (MAG_N * MAG_CELL) as f32 / s;
+    let label_h = 26.0;
+    let (bw, bh) = (side + 8.0, side + 8.0 + label_h);
+    let mut x = px + 24.0;
+    let mut y = py + 24.0;
+    if x + bw > w {
+        x = px - 24.0 - bw;
+    }
+    if y + bh > h {
+        y = py - 24.0 - bh;
+    }
+    if let Some(sh) = t.shadow {
+        c.shadow(x, y, bw, bh, t.radius, sh.blur, sh.color);
+    }
+    c.rrect(x, y, bw, bh, t.radius, t.surface);
+    c.border(x, y, bw, bh, t.radius, t.border.max(1.0), t.line_strong);
+    c.image(x + 4.0, y + 4.0, side, side, (t.radius - 4.0).max(0.0), MAG_KEY);
+    let ly = y + 4.0 + side + label_h / 2.0 + 2.0;
+    c.rrect(x + 8.0, ly - 7.0, 14.0, 14.0, 3.0, Rgba(col[0], col[1], col[2], 255));
+    let f = Font { family: t.font_num, size: t.fs_small, weight: 400 };
+    c.text(x + 28.0, ly, &color_text(col, fmt), f, t.text);
+}
+
+fn mode_bar(c: &mut Canvas, t: &crate::theme::Theme, w: f32, h: f32, mode: Mode) {
+    let f = Font { family: t.font_ui, size: t.fs_small, weight: 400 };
+    let fb = Font { family: t.font_ui, size: t.fs_small, weight: t.weight_strong };
+    let modes = [Mode::Shot, Mode::Text, Mode::Ask, Mode::Color];
+    let hint = if mode == Mode::Color {
+        "click copy · Tab format · Esc"
+    } else {
+        "click window · drag region · ⏎ monitor · 3/5 delay · Esc"
+    };
+    let gap = 14.0;
+    let pad = 10.0;
+    let mut widths = Vec::new();
+    let mut total = 0.0;
+    for m in modes {
+        let tw = c.measure(&format!("{} {}", m.key(), m.label()), if m == mode { fb } else { f });
+        widths.push(tw);
+        total += tw + 2.0 * pad + 4.0;
+    }
+    let hw = c.measure(hint, f);
+    total += gap + hw + pad;
+    let bh = 32.0;
+    let (x0, y0) = ((w - total) / 2.0, h - bh - 40.0);
+    if let Some(sh) = t.shadow {
+        c.shadow(x0, y0, total, bh, t.radius_pill.min(bh / 2.0), sh.blur, sh.color);
+    }
+    c.rrect(x0, y0, total, bh, t.radius_pill.min(bh / 2.0), t.surface);
+    c.border(x0, y0, total, bh, t.radius_pill.min(bh / 2.0), t.border.max(1.0), t.line);
+    let mut x = x0 + 4.0;
+    for (m, tw) in modes.iter().zip(widths) {
+        let cw = tw + 2.0 * pad;
+        let sel = *m == mode;
+        if sel {
+            c.rrect(x, y0 + 4.0, cw, bh - 8.0, t.radius_pill.min((bh - 8.0) / 2.0), t.accent);
+        }
+        let col = if sel { t.on_accent } else { t.text };
+        c.text(x + pad, y0 + bh / 2.0, &format!("{} {}", m.key(), m.label()), if sel { fb } else { f }, col);
+        x += cw + 4.0;
+    }
+    c.text(x + gap - 4.0, y0 + bh / 2.0, hint, f, t.muted);
+}
+
+fn draw_pill(app: &mut App) {
+    let Some(p) = &app.cap.pill else { return };
+    let n = p.left.to_string();
+    let t = app.theme;
+    app.present(&Role::CapturePill, move |_, c, w, h| {
+        let r = t.radius_pill.min(h / 2.0);
+        c.rrect(0.0, 0.0, w, h, r, t.surface);
+        c.border(0.0, 0.0, w, h, r, t.border.max(1.0), t.line_strong);
+        let f = Font { family: t.font_num, size: t.fs_large * 1.4, weight: t.weight_strong };
+        let tw = c.measure(&n, f);
+        c.text((w - tw) / 2.0, h / 2.0, &n, f, t.accent);
+        Hits::default()
+    });
+}
+
+/// State for introspection.
+pub fn state(app: &App) -> serde_json::Value {
+    let sel = app.cap.sel.as_ref();
+    serde_json::json!({
+        "available": app.cap.wl.available(),
+        "overlay": sel.map(|s| serde_json::json!({
+            "mode": s.mode.label(),
+            "outputs": s.outs.iter().map(|o| &o.name).collect::<Vec<_>>(),
+            "windows": s.wins.len(),
+            "frozen": s.frozen.len(),
+        })),
+        "countdown": app.cap.pill.as_ref().map(|p| p.left),
+        "busy": app.cap.wl.busy(),
+        "agent": agent::state(app),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colour_formats() {
+        assert_eq!(color_text([230, 142, 13], 0), "#e68e0d");
+        assert_eq!(color_text([230, 142, 13], 1), "rgb(230, 142, 13)");
+        assert_eq!(color_text([255, 0, 0], 2), "hsl(0, 100%, 50%)");
+        assert_eq!(color_text([0, 0, 255], 2), "hsl(240, 100%, 50%)");
+        assert_eq!(color_text([128, 128, 128], 2), "hsl(0, 0%, 50%)");
+    }
+
+    #[test]
+    fn region_snaps_to_physical_pixels() {
+        let o = Out { name: "eDP-1".into(), x: 0.0, y: 1440.0, w: 1536.0, h: 960.0, scale: 1.25 };
+        // Drag from (10.4, 20.0) to (110.0, 60.2) logical, either direction.
+        assert_eq!(phys_rect(&o, 10.4, 20.0, 110.0, 60.2), (13, 25, 125, 50));
+        assert_eq!(phys_rect(&o, 110.0, 60.2, 10.4, 20.0), (13, 25, 125, 50));
+        // Clamped to the output.
+        assert_eq!(phys_rect(&o, -5.0, -5.0, 2000.0, 2000.0), (0, 0, 1920, 1200));
+    }
+
+    #[test]
+    fn crop_and_fit() {
+        let px: Vec<u8> = (0..16u8).flat_map(|i| [i, i, i, 255]).collect();
+        let s = Shot { w: 4, h: 4, px };
+        let c = crop_shot(&s, (1, 1, 2, 2));
+        assert_eq!((c.w, c.h), (2, 2));
+        assert_eq!(c.px[0], 5);
+        assert_eq!(c.px[12], 10);
+        let f = agent::fit(&s, 2);
+        assert_eq!((f.w, f.h), (2, 2));
+        assert_eq!(f.px[0], (0 + 1 + 4 + 5) / 4);
+        let big = Shot { w: 3000, h: 1000, px: vec![0; 3000 * 1000 * 4] };
+        let f = agent::fit(&big, agent::LONG_EDGE);
+        assert_eq!((f.w, f.h), (1568, 523));
+    }
+
+    #[test]
+    fn base64_matches_rfc4648() {
+        assert_eq!(agent::base64(b""), "");
+        assert_eq!(agent::base64(b"f"), "Zg==");
+        assert_eq!(agent::base64(b"fo"), "Zm8=");
+        assert_eq!(agent::base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn ocr_text_is_tidied() {
+        assert_eq!(out::clean_ocr("\n\na  \n\n\n\nb\n\u{c}\n"), "a\n\nb");
+    }
+}

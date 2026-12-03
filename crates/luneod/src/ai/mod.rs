@@ -46,6 +46,9 @@ const CANNOT: &str = "cannot_do";
 
 #[derive(Default)]
 pub struct Ai {
+    /// A screenshot waiting for the next question: PNG, recognised text for providers
+    /// without vision, size.
+    pub attachment: Option<(Vec<u8>, Option<String>, (u32, u32))>,
     worker: Option<Worker>,
     /// The running `claude -p` process (provider type claude-code).
     claude: Option<claude::Run>,
@@ -97,6 +100,8 @@ enum PendingKind {
     Mcp { client: u64, req: u64, call: Call, group: Option<u64>, origin: Option<String> },
     /// Claude Code asks whether it may use one of its own tools.
     Perm { request_id: String, input: Json },
+    /// An external agent's first screen image: grant it for its connection.
+    Grant { client: u64, req: u64, tool: String, args: Json },
 }
 
 #[derive(Clone, Debug)]
@@ -436,18 +441,44 @@ pub fn ask(app: &mut App, text: &str, dry_run: bool, headless: bool, new: bool) 
         });
     }
     let snap = snapshot(app);
+    let image = app.core.ai.attachment.take();
     let s = app.core.ai.session.as_mut().expect("just set");
-    let msg = format!("Desktop state:\n{snap}\nRequest: {text}");
-    s.turns.push(Turn { ask: text.to_string(), ..Turn::default() });
+    let mut msg = format!("Desktop state:\n{snap}\nRequest: {text}");
+    let ask = if image.is_some() { format!("[screenshot] {text}") } else { text.to_string() };
+    s.turns.push(Turn { ask, ..Turn::default() });
     s.round = 0;
     let id = s.id;
+    let png = match image {
+        Some((_, Some(ocr), (w, h))) => {
+            msg.push_str(&format!(
+                "\n\nThe user attached a screenshot ({w}x{h} px) of their screen. You can't see images; its text (OCR) is:\n{ocr}"
+            ));
+            None
+        }
+        Some((png, None, (w, h))) => {
+            msg.push_str(&format!("\n\nThe user attached the screenshot below ({w}x{h} px) of part of their screen."));
+            Some(crate::capture::agent::base64(&png))
+        }
+        None => None,
+    };
     if is_claude {
-        if let Err(e) = claude::start(app, &msg) {
+        let content = match png {
+            Some(data) => json!([
+                { "type": "image", "source": { "type": "base64", "media_type": "image/jpeg", "data": data } },
+                { "type": "text", "text": msg },
+            ]),
+            None => json!(msg),
+        };
+        if let Err(e) = claude::start(app, content) {
             finish(app, Some(e));
         }
         changed(app);
     } else {
-        app.core.ai.session.as_mut().expect("just set").messages.push(Msg::User(msg));
+        let m = match png {
+            Some(png) => Msg::UserImage { text: msg, png },
+            None => Msg::User(msg),
+        };
+        app.core.ai.session.as_mut().expect("just set").messages.push(m);
         round(app);
     }
     Ok(id)
@@ -789,6 +820,11 @@ pub fn confirm(app: &mut App) {
             claude::permit(app, &request_id, Ok(input));
             next_pending(app);
         }
+        PendingKind::Grant { client, req, tool, args } => {
+            app.cap.agent.grant(client);
+            mcp::image_tool(app, client, req, &tool, args);
+            next_pending(app);
+        }
     }
 }
 
@@ -817,6 +853,11 @@ pub fn decline_one(app: &mut App, why: &str) {
             claude::permit(app, &request_id, Err(format!("not allowed: {why}")));
             next_pending(app);
         }
+        PendingKind::Grant { client, req, .. } => {
+            push_step(app, format!("not allowed: {effect}"), false);
+            ipc::reply(app, client, req, Ok(json!({ "text": format!("not allowed: {why}"), "is_error": true })));
+            next_pending(app);
+        }
     }
 }
 
@@ -841,8 +882,20 @@ pub fn cancel(app: &mut App) {
     finish(app, Some("cancelled".into()));
 }
 
+/// Whether the active provider takes images.
+pub fn vision(app: &App) -> bool {
+    app.core.config.ai.active().is_some_and(|(_, p)| p.vision.unwrap_or(p.kind != "openai"))
+}
+
+/// A screenshot for the next question: opens the palette's AI input with it attached.
+pub fn attach_image(app: &mut App, png: Vec<u8>, ocr: Option<String>, size: (u32, u32)) {
+    app.core.ai.attachment = Some((png, ocr, size));
+    palette::open_ai(app);
+}
+
 /// Drops the conversation (palette closed).
 pub fn end(app: &mut App) {
+    app.core.ai.attachment = None;
     cancel(app);
     decline_pending(app, "the palette was closed");
     if app.core.ai.session.as_ref().is_some_and(|s| !s.headless) {

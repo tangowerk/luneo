@@ -27,7 +27,7 @@ const CONFIRM_TIMEOUT: Duration = Duration::from_secs(60);
 /// Actions not offered over MCP: `ai.*` would call the AI from inside the AI, and
 /// `palette.type` could press Enter on the agent's own confirmation.
 fn offered(name: &str) -> bool {
-    !name.starts_with("ai.") && name != "palette.type"
+    !name.starts_with("ai.") && !name.starts_with("capture.") && name != "palette.type"
 }
 
 /// MCP tool list: every offered action plus the two read tools.
@@ -53,6 +53,7 @@ pub fn tools() -> Vec<Json> {
         "description": "Read the current desktop state (windows with addresses, workspaces, monitors, audio, brightness, battery, network, settings).",
         "inputSchema": { "type": "object", "properties": {} },
     }));
+    v.extend(crate::capture::agent::tools());
     v.push(json!({
         "name": READ_APPS,
         "description": "Search the installed applications by name, purpose or keyword; returns names, desktop ids and their extra actions.",
@@ -89,6 +90,22 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
     }
     if p.tool == READ_APPS {
         return text(find_apps(app, args["query"].as_str().unwrap_or("")), false);
+    }
+    if crate::capture::agent::is_tool(&p.tool) {
+        let in_session = p.session.is_some_and(|id| app.core.ai.session.as_ref().is_some_and(|s| s.id == id));
+        if in_session || app.cap.agent.granted(client) {
+            image_tool(app, client, req, &p.tool, args);
+            return None;
+        }
+        let agent = p.agent.filter(|a| !a.trim().is_empty()).unwrap_or_else(|| "agent".into());
+        let pending = Pending {
+            effect: format!("let {agent} see the screen"),
+            detail: "screenshots for this connection (ends with it or after 30 min unused) · enter allows · esc denies"
+                .into(),
+            kind: PendingKind::Grant { client, req, tool: p.tool.clone(), args },
+        };
+        let ask = format!("{agent} wants to see the screen");
+        return ask_external(app, pending, agent, ask);
     }
     let Some(info) = actions::list().into_iter().find(|a| offered(&a.name) && tool_name(&a.name) == p.tool) else {
         return text(format!("unknown tool {}", p.tool), true);
@@ -137,6 +154,22 @@ fn session_call(app: &mut App, client: u64, req: u64, call: Call, class: Class) 
     text(t, is_error)
 }
 
+/// Runs a screen image tool and replies with its text and images.
+pub fn image_tool(app: &mut App, client: u64, req: u64, tool: &str, args: Json) {
+    crate::capture::agent::call(
+        app,
+        tool,
+        args,
+        Box::new(move |app: &mut App, r| {
+            let v = match r {
+                Ok((t, imgs)) => json!({ "text": t, "is_error": false, "images": imgs }),
+                Err(e) => json!({ "text": format!("error: {e}"), "is_error": true }),
+            };
+            crate::ipc::reply(app, client, req, Ok(v));
+        }),
+    );
+}
+
 /// An external agent's irreversible call: the palette asks the user.
 fn external_confirm(app: &mut App, client: u64, req: u64, call: Call, agent: String) -> Option<Result<Json, Error>> {
     let effect = match actions::run(app, call.clone(), true, false, false) {
@@ -146,6 +179,12 @@ fn external_confirm(app: &mut App, client: u64, req: u64, call: Call, agent: Str
     let kind = PendingKind::Mcp { client, req, call, group: None, origin: Some(agent.clone()) };
     let pending =
         Pending { effect: effect.clone(), detail: format!("asked by {agent} · {IRREVERSIBLE_DETAIL}"), kind };
+    let ask = format!("{agent} wants to run {}", call_name(&effect));
+    ask_external(app, pending, agent, ask)
+}
+
+/// Opens the palette with an external agent's confirmation (or queues it).
+fn ask_external(app: &mut App, pending: Pending, agent: String, ask: String) -> Option<Result<Json, Error>> {
     match app.core.ai.session.as_ref() {
         // Another agent's confirmation is already open: queue behind it.
         Some(s) if s.agent.is_some() => {
@@ -165,7 +204,7 @@ fn external_confirm(app: &mut App, client: u64, req: u64, call: Call, agent: Str
         provider: agent.clone(),
         model: "MCP".into(),
         messages: Vec::new(),
-        turns: vec![Turn { ask: format!("{agent} wants to run {}", call_name(&effect)), ..Turn::default() }],
+        turns: vec![Turn { ask, ..Turn::default() }],
         busy: None,
         pending: Some(pending),
         queue: VecDeque::new(),
@@ -203,8 +242,11 @@ pub fn agent_done(app: &mut App) {
 
 /// An IPC client disconnected: its waiting confirmations are dropped.
 pub fn client_gone(app: &mut App, client: u64) {
+    app.cap.agent.client_gone(client);
     let Some(s) = app.core.ai.session.as_mut() else { return };
-    let mine = |p: &Pending| matches!(p.kind, PendingKind::Mcp { client: c, .. } if c == client);
+    let mine = |p: &Pending| {
+        matches!(p.kind, PendingKind::Mcp { client: c, .. } | PendingKind::Grant { client: c, .. } if c == client)
+    };
     s.queue.retain(|p| !mine(p));
     if s.pending.as_ref().is_some_and(mine) {
         s.pending = None;

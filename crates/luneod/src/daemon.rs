@@ -180,6 +180,7 @@ pub fn introspect(app: &App) -> Json {
         "images": app.images_state(),
         "background": crate::background::state(app),
         "clipboard": crate::clipboard::state(app),
+        "capture": crate::capture::state(app),
         "hyprland": c.hypr.as_ref().map(|h| json!({ "connected": h.connected, "model": h.model })),
         "audio": c.audio.as_ref().map(|a| a.state()),
         "brightness": c.backlight.as_ref().map(|b| b.state()),
@@ -242,6 +243,7 @@ pub fn run() -> Result<(), String> {
     crate::polkit::start(&mut app);
     crate::media::start(&mut app);
     crate::system::start(&mut app);
+    crate::capture::agent::clean();
     status::sys_changed(&mut app);
 
     app.handle()

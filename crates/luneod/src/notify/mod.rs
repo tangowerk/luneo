@@ -708,6 +708,13 @@ pub fn invoke(app: &mut App, id: &str, key: &str) -> Result<(), String> {
     if !known {
         return Err(format!("notification {id} has no action {key:?}"));
     }
+    // luneo's own screenshot toasts.
+    if crate::capture::out::action(app, n.nid, key) {
+        if !n.resident {
+            close(app, n.nid, DISMISSED);
+        }
+        return Ok(());
+    }
     if key != "default" || n.default_action {
         signal(app, "ActionInvoked", n.nid, key);
     }

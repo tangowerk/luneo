@@ -94,6 +94,20 @@ pub struct Client {
     pub focus_history: i64,
     #[serde(default)]
     pub pid: i64,
+    /// Global logical position and size.
+    #[serde(default)]
+    pub at: (i64, i64),
+    #[serde(default)]
+    pub size: (i64, i64),
+    #[serde(default)]
+    pub floating: bool,
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(default)]
+    pub fullscreen: i64,
+    /// Matches the ext-foreign-toplevel identifier.
+    #[serde(rename(deserialize = "stableId"), default)]
+    pub stable_id: String,
 }
 
 pub struct Hypr {

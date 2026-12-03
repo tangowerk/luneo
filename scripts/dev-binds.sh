@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Temporarily routes the volume/brightness and media (MPRIS) keys, Super tap, Super+N (info panel), Super+K (palette) and
 # Super+Ctrl+L (lock), Super+Ctrl+Space/W (backgrounds), Super+Ctrl+T (themes), Super+Ctrl+V
-# (clipboard history) and Super+Ctrl+E (emoji) to luneo
+# (clipboard history), Super+Ctrl+E (emoji), Super+Esc (menu) and Print / Shift+Print (capture) to luneo
 # (runtime only, ~/.config/hypr is not touched).
 # Usage: scripts/dev-binds.sh on|off    (off = `hyprctl reload`, back to the config's binds)
 # LUNEO=/path/to/luneo overrides the binary (default: this checkout's target/release/luneo).
@@ -38,6 +38,8 @@ on)
   bind "SUPER + CTRL + E" "palette emoji" '{}'
   bind "SUPER + ESCAPE" "palette menu" '{}'
   bind XF86PowerOff "palette menu" '{}'
+  bind PRINT "capture" '{}'
+  bind "SHIFT + PRINT" "capture screenshot monitor" '{}'
   hyprctl eval "$lua"
   ;;
 off) hyprctl reload ;;

@@ -1,0 +1,358 @@
+//! What happens with a capture: PNG file + clipboard + toast, OCR text, colour, ask AI.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use super::Mode;
+use super::wl::Shot;
+use crate::app::App;
+use crate::notify::{ImageHint, Request};
+
+/// Runs `work` on a thread and `then` with its result on the loop.
+pub fn background<T: Send + 'static>(
+    app: &mut App,
+    name: &str,
+    work: impl FnOnce() -> T + Send + 'static,
+    then: impl FnOnce(&mut App, T) + 'static,
+) {
+    let (tx, rx) = calloop::channel::channel::<T>();
+    let mut then = Some(then);
+    let token = std::rc::Rc::new(std::cell::Cell::new(None));
+    let tok = token.clone();
+    let ok = app.handle().insert_source(rx, move |ev, _, app: &mut App| {
+        // One message (or the thread died): the source is done either way.
+        if let Some(t) = tok.take() {
+            app.handle().remove(t);
+        }
+        if let calloop::channel::Event::Msg(v) = ev
+            && let Some(f) = then.take()
+        {
+            f(app, v);
+        }
+    });
+    let Ok(t) = ok else { return };
+    token.set(Some(t));
+    let spawned = std::thread::Builder::new().name(name.into()).spawn(move || {
+        let _ = tx.send(work());
+    });
+    if spawned.is_err()
+        && let Some(t) = token.take()
+    {
+        app.handle().remove(t);
+    }
+}
+
+/// PNG bytes (RGB, fast compression) of a shot.
+pub fn png(s: &Shot) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity((s.w * s.h) as usize);
+    {
+        let mut enc = png::Encoder::new(&mut out, s.w, s.h);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.set_compression(png::Compression::Fast);
+        let mut w = enc.write_header().map_err(|e| e.to_string())?;
+        let rgb: Vec<u8> = s.px.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+        w.write_image_data(&rgb).map_err(|e| e.to_string())?;
+    }
+    Ok(out)
+}
+
+/// The screenshot folder: `[capture] dir`, else XDG_PICTURES_DIR/Screenshots.
+pub fn shot_dir(app: &App) -> PathBuf {
+    let d = app.core.config.capture.dir.trim();
+    if !d.is_empty() {
+        return crate::apptheme::expand(d);
+    }
+    pictures_dir().join("Screenshots")
+}
+
+fn pictures_dir() -> PathBuf {
+    let home = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into()));
+    if let Ok(p) = std::env::var("XDG_PICTURES_DIR") {
+        return PathBuf::from(p);
+    }
+    let cfg = std::env::var("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|_| home.join(".config"));
+    if let Ok(s) = std::fs::read_to_string(cfg.join("user-dirs.dirs")) {
+        for l in s.lines() {
+            if let Some(v) = l.trim().strip_prefix("XDG_PICTURES_DIR=") {
+                let v = v.trim_matches('"').replace("$HOME", &home.to_string_lossy());
+                return PathBuf::from(v);
+            }
+        }
+    }
+    home.join("Pictures")
+}
+
+/// `screenshot-YYYY-MM-DD_HH-MM-SS[-app].png`
+fn file_name(class: Option<&str>) -> String {
+    // SAFETY: localtime_r writes into the tm we own.
+    let tm = unsafe {
+        let t = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut tm);
+        tm
+    };
+    let app: String = class
+        .unwrap_or("")
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' { c } else { '-' })
+        .collect();
+    let app = app.trim_matches('-');
+    let suffix = if app.is_empty() { String::new() } else { format!("-{app}") };
+    format!(
+        "screenshot-{:04}-{:02}-{:02}_{:02}-{:02}-{:02}{suffix}.png",
+        tm.tm_year + 1900,
+        tm.tm_mon + 1,
+        tm.tm_mday,
+        tm.tm_hour,
+        tm.tm_min,
+        tm.tm_sec
+    )
+}
+
+/// A free path for `name` in `dir` (adds -2, -3 … when taken).
+fn free_path(dir: &Path, name: &str) -> PathBuf {
+    let p = dir.join(name);
+    if !p.exists() {
+        return p;
+    }
+    let stem = name.trim_end_matches(".png");
+    (2..).map(|i| dir.join(format!("{stem}-{i}.png"))).find(|p| !p.exists()).expect("some name is free")
+}
+
+/// Hands a finished capture to its mode.
+pub fn deliver(app: &mut App, mode: Mode, shot: Shot, class: Option<String>) {
+    match mode {
+        Mode::Shot => save(app, shot, class),
+        Mode::Text => ocr(app, shot),
+        Mode::Ask => ask(app, shot),
+        Mode::Color => {}
+    }
+}
+
+pub fn failed(app: &mut App, e: &str) {
+    eprintln!("luneod: capture: {e}");
+    toast(app, "Capture failed", e, None, Vec::new());
+}
+
+fn toast(app: &mut App, summary: &str, body: &str, image: Option<ImageHint>, actions: Vec<(String, String)>) -> u32 {
+    let req = Request {
+        app: "luneo".into(),
+        summary: summary.into(),
+        body: crate::notify::markup::escape(body),
+        image,
+        actions,
+        icon: "org.gnome.Screenshot".into(),
+        timeout: -1,
+        ..Default::default()
+    };
+    crate::notify::notify(app, req)
+}
+
+fn save(app: &mut App, shot: Shot, class: Option<String>) {
+    let dir = shot_dir(app);
+    let name = file_name(class.as_deref());
+    background(
+        app,
+        "luneo-capture",
+        move || -> Result<PathBuf, String> {
+            let data = png(&shot)?;
+            std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            let path = free_path(&dir, &name);
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            f.write_all(&data).map_err(|e| format!("{}: {e}", path.display()))?;
+            Ok(path)
+        },
+        |app: &mut App, r| match r {
+            Ok(path) => saved(app, path),
+            Err(e) => failed(app, &e),
+        },
+    );
+}
+
+fn saved(app: &mut App, path: PathBuf) {
+    if let Err(e) = crate::clipboard::copy_file(app, "image/png", &path) {
+        eprintln!("luneod: screenshot to clipboard: {e}");
+    }
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let actions = [("default", "Open"), ("folder", "Folder"), ("text", "Text"), ("ask", "Ask AI"), ("delete", "Delete")]
+        .map(|(k, l)| (k.to_string(), l.to_string()))
+        .to_vec();
+    let nid = toast(app, "Screenshot copied", &name, Some(ImageHint::Path(path.to_string_lossy().into_owned())), actions);
+    if nid != 0 {
+        app.cap.shots.insert(nid, path);
+        // Forget files of toasts that are long gone.
+        if app.cap.shots.len() > 50 {
+            let min = *app.cap.shots.keys().min().expect("not empty");
+            app.cap.shots.remove(&min);
+        }
+    }
+    crate::ipc::broadcast(app, "capture", serde_json::json!({ "saved": name }));
+}
+
+/// A screenshot toast's action. Returns false when `nid` is not one of ours.
+pub fn action(app: &mut App, nid: u32, key: &str) -> bool {
+    let Some(path) = app.cap.shots.get(&nid).cloned() else { return false };
+    let r = match key {
+        "default" => open(app, &path),
+        "folder" => open(app, path.parent().unwrap_or(Path::new("/"))),
+        "text" | "ask" => {
+            let to_ai = key == "ask";
+            match load_png(&path) {
+                Ok(s) if to_ai => {
+                    ask(app, s);
+                    Ok(())
+                }
+                Ok(s) => {
+                    ocr(app, s);
+                    Ok(())
+                }
+                Err(e) => Err(e),
+            }
+        }
+        "delete" => {
+            app.cap.shots.remove(&nid);
+            std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))
+        }
+        _ => Ok(()),
+    };
+    if let Err(e) = r {
+        failed(app, &e);
+    }
+    true
+}
+
+fn open(app: &mut App, path: &Path) -> Result<(), String> {
+    crate::spawn::spawn(app, &["xdg-open".to_string(), path.to_string_lossy().into_owned()], None).map(|_| ())
+}
+
+/// Decodes a PNG file back into a shot (for toast actions).
+pub fn load_png(path: &Path) -> Result<Shot, String> {
+    let f = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut dec = png::Decoder::new(std::io::BufReader::new(f));
+    dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut r = dec.read_info().map_err(|e| e.to_string())?;
+    let mut buf = vec![0; r.output_buffer_size().ok_or("png too large")?];
+    let info = r.next_frame(&mut buf).map_err(|e| e.to_string())?;
+    let (w, h) = (info.width, info.height);
+    let px: Vec<u8> = match info.color_type {
+        png::ColorType::Rgb => buf[..(w * h * 3) as usize].chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        png::ColorType::Rgba => buf[..(w * h * 4) as usize].to_vec(),
+        png::ColorType::Grayscale => buf[..(w * h) as usize].iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        png::ColorType::GrayscaleAlpha => buf[..(w * h * 2) as usize].chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+        _ => return Err("unsupported png".into()),
+    };
+    Ok(Shot { w, h, px })
+}
+
+// ---------------------------------------------------------------------------------------------
+// OCR
+
+/// Runs tesseract on a shot (blocking; call from a thread).
+pub fn tesseract(shot: &Shot, langs: &str) -> Result<String, String> {
+    let data = png(shot)?;
+    let mut cmd = Command::new("tesseract");
+    cmd.args(["stdin", "stdout", "-l", langs]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    // SAFETY: only async-signal-safe calls between fork and exec.
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        cmd.pre_exec(|| {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            libc::pthread_sigmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("tesseract: {e} (is it installed?)"))?;
+    let mut stdin = child.stdin.take().ok_or("tesseract: no stdin")?;
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(&data);
+    });
+    let out = child.wait_with_output().map_err(|e| format!("tesseract: {e}"))?;
+    let _ = writer.join();
+    if !out.status.success() {
+        return Err(format!("tesseract failed ({}); languages {langs} installed?", out.status));
+    }
+    Ok(clean_ocr(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// Trims tesseract output: no trailing spaces, at most one empty line in a row, no form feed.
+pub fn clean_ocr(s: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for l in s.lines() {
+        let l = l.trim_end().trim_matches('\u{c}');
+        if l.is_empty() && out.last().is_none_or(|p| p.is_empty()) {
+            continue;
+        }
+        out.push(l);
+    }
+    while out.last().is_some_and(|l| l.is_empty()) {
+        out.pop();
+    }
+    out.join("\n")
+}
+
+fn ocr(app: &mut App, shot: Shot) {
+    let langs = app.core.config.capture.ocr_languages.clone();
+    background(
+        app,
+        "luneo-ocr",
+        move || tesseract(&shot, &langs),
+        |app: &mut App, r| match r {
+            Ok(t) if t.trim().is_empty() => {
+                toast(app, "No text found", "The selection holds no recognisable text.", None, Vec::new());
+            }
+            Ok(t) => {
+                if let Err(e) = crate::clipboard::copy_text(app, &t) {
+                    return failed(app, &e);
+                }
+                let lines = t.lines().count();
+                let preview: String = t.chars().take(300).collect();
+                let summary = format!("Text copied ({lines} line{})", if lines == 1 { "" } else { "s" });
+                toast(app, &summary, &preview, None, Vec::new());
+            }
+            Err(e) => failed(app, &e),
+        },
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Colour, ask AI
+
+pub fn color_picked(app: &mut App, c: [u8; 3], fmt: u8) {
+    let text = super::color_text(c, fmt);
+    if let Err(e) = crate::clipboard::copy_text(app, &text) {
+        return failed(app, &e);
+    }
+    let px: Vec<u8> = std::iter::repeat_n([c[0], c[1], c[2], 255], 64 * 64).flatten().collect();
+    let img = ImageHint::Raw(crate::images::Raw { w: 64, h: 64, px });
+    let others: Vec<String> = (0..3).filter(|f| *f != fmt).map(|f| super::color_text(c, f)).collect();
+    toast(app, &format!("Colour {text} copied"), &others.join("  ·  "), Some(img), Vec::new());
+}
+
+/// Attaches the shot to the palette AI and opens it for the question.
+pub fn ask(app: &mut App, shot: Shot) {
+    let langs = app.core.config.capture.ocr_languages.clone();
+    let vision = crate::ai::vision(app);
+    background(
+        app,
+        "luneo-capture",
+        move || -> Result<(Vec<u8>, Option<String>, (u32, u32)), String> {
+            let small = super::agent::fit(&shot, super::agent::LONG_EDGE);
+            let data = super::agent::jpeg(&small)?;
+            // Text-only providers get the recognised text instead of the picture.
+            let text = if vision { None } else { Some(tesseract(&shot, &langs).unwrap_or_default()) };
+            Ok((data, text, (small.w, small.h)))
+        },
+        |app: &mut App, r| match r {
+            Ok((png, text, size)) => crate::ai::attach_image(app, png, text, size),
+            Err(e) => failed(app, &e),
+        },
+    );
+}
