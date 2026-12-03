@@ -23,6 +23,20 @@ pub struct Config {
     pub ai: AiCfg,
     pub notify: NotifyCfg,
     pub idle: IdleCfg,
+    pub polkit: PolkitCfg,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct PolkitCfg {
+    /// luneo is the polkit authentication agent of this session (off: another agent is).
+    pub enabled: bool,
+}
+
+impl Default for PolkitCfg {
+    fn default() -> Self {
+        PolkitCfg { enabled: true }
+    }
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]

@@ -60,17 +60,19 @@ pub fn spawn(app: &mut App, argv: &[String], on_exit: Option<OnExit>) -> Result<
     }
     let child = cmd.spawn().map_err(|e| format!("{prog}: {e}"))?;
     let pid = child.id();
-    watch(app, child, on_exit);
+    let _ = watch(app, child, on_exit);
     Ok(pid)
 }
 
-pub fn watch(app: &mut App, mut child: Child, on_exit: Option<OnExit>) {
+/// Reaps `child` and runs `on_exit` with its exit code. Returns false when the callback will
+/// never run (no pidfd on an old kernel, or the source could not be added).
+pub fn watch(app: &mut App, mut child: Child, on_exit: Option<OnExit>) -> bool {
     let Some(fd) = pidfd(child.id()) else {
         // No pidfd (old kernel): a thread waits instead, without the callback.
         std::thread::spawn(move || {
             let _ = child.wait();
         });
-        return;
+        return false;
     };
     let mut on_exit = on_exit;
     let mut child = Some(child);
@@ -84,5 +86,7 @@ pub fn watch(app: &mut App, mut child: Child, on_exit: Option<OnExit>) {
     });
     if let Err(e) = r {
         eprintln!("luneod: watching child: {e}");
+        return false;
     }
+    true
 }

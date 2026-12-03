@@ -696,6 +696,8 @@ dependencies = [
  "dbus",
  "libc",
  "luneo-render",
+ "serde",
+ "serde_json",
  "smithay-client-toolkit",
  "tiny-skia",
  "wayland-client",

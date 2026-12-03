@@ -20,6 +20,7 @@ pub mod journal;
 pub mod lock;
 pub mod osd;
 pub mod palette;
+pub mod polkit;
 pub mod panel;
 pub mod psi;
 pub mod spawn;

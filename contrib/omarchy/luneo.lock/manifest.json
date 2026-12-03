@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "luneo.lock",
+  "name": "luneo lock redirect",
+  "version": "1.0.0",
+  "author": "luneo",
+  "description": "luneo: lock redirect. Serves the shell IPC target `lock` (omarchy-system-lock, Omarchy menu) with `luneo lock`, in place of omarchy.lock. Removed by `luneo uninstall --restore`.",
+  "kinds": [
+    "service"
+  ],
+  "keepLoaded": true,
+  "entryPoints": {
+    "service": "Service.qml"
+  }
+}

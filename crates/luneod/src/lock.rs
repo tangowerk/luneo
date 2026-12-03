@@ -88,7 +88,7 @@ impl AsFd for Fd {
 }
 
 /// Path of the luneo-lock binary: next to luneod, else from PATH.
-fn lock_bin() -> String {
+pub(crate) fn lock_bin() -> String {
     std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.join("luneo-lock")))
@@ -97,7 +97,7 @@ fn lock_bin() -> String {
         .unwrap_or_else(|| "luneo-lock".into())
 }
 
-fn lock_argv(app: &App, cpu: bool) -> Vec<String> {
+pub(crate) fn lock_argv(app: &App, cpu: bool) -> Vec<String> {
     let mut v = vec![lock_bin(), "--theme".into(), app.theme.name.as_str().into()];
     for (k, val) in &app.core.config.theme.overrides {
         if let Some(t) = crate::theme::token(val) {
@@ -178,7 +178,7 @@ fn spawn(app: &mut App) -> Result<(), String> {
     if let Err(e) = r {
         eprintln!("luneod: luneo-lock stdout: {e}");
     }
-    crate::spawn::watch(app, child, Some(Box::new(move |app: &mut App, code| exited(app, pid, code))));
+    let _ = crate::spawn::watch(app, child, Some(Box::new(move |app: &mut App, code| exited(app, pid, code))));
     broadcast(app);
     Ok(())
 }
@@ -387,7 +387,7 @@ pub fn start(app: &mut App) {
 }
 
 /// Our graphical session: the user's display session (luneod runs as a user service, outside it).
-fn session_path(conn: &LocalConnection) -> Option<dbus::Path<'static>> {
+pub(crate) fn session_path(conn: &LocalConnection) -> Option<dbus::Path<'static>> {
     let uid = unsafe { libc::getuid() };
     let mgr = conn.with_proxy(LOGIND, LOGIND_PATH, CALL);
     let (user,): (dbus::Path<'static>,) = mgr.method_call(MANAGER, "GetUser", (uid,)).ok()?;
