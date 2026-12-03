@@ -9,6 +9,7 @@ pub mod audio;
 pub mod background;
 pub mod backlight;
 pub mod calc;
+pub mod capture;
 pub mod clipboard;
 pub mod config;
 pub mod daemon;

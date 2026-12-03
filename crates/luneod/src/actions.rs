@@ -371,6 +371,13 @@ pub const ACTIONS: &[Def] = &[
         schema: schema::<OutputParams>,
         run: audio_output,
     },
+    Def {
+        name: "capture.start",
+        class: Class::ReadOnly,
+        summary: "Screenshot, text recognition, ask the AI about the screen, or colour picker (target select opens the selection overlay)",
+        schema: schema::<CaptureParams>,
+        run: capture_start,
+    },
 ];
 
 pub fn find(name: &str) -> Option<&'static Def> {
@@ -513,6 +520,19 @@ struct LaunchParams {
     action: Option<String>,
     /// Switch to this workspace first (`empty`: the first empty one).
     workspace: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CaptureParams {
+    /// screenshot (default), text, ask or color.
+    mode: Option<String>,
+    /// select (overlay, default), monitor or window (the active one).
+    target: Option<String>,
+    /// Monitor for target monitor (default: the focused one).
+    output: Option<String>,
+    /// Seconds to wait (with a countdown) before a monitor or window capture.
+    delay: Option<u32>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -982,6 +1002,27 @@ fn palette_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         palette::open_mode(app, p.output, mode);
     }
     Ok(Outcome { effect: "palette opened".into(), inverse: None, key: None, state: Json::Null })
+}
+
+fn capture_start(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    use crate::capture::{Mode, Target};
+    let p: CaptureParams = params(p)?;
+    let mode = match p.mode.as_deref() {
+        None => Mode::Shot,
+        Some(m) => Mode::parse(m)
+            .ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("mode {m:?}: expected screenshot, text, ask or color")))?,
+    };
+    let target = match p.target.as_deref() {
+        None | Some("select") => Target::Select,
+        Some("monitor") => Target::Monitor(p.output.clone()),
+        Some("window") => Target::Window,
+        Some(t) => return Err(Error::new(code::INVALID_PARAMS, format!("target {t:?}: expected select, monitor or window"))),
+    };
+    let delay = p.delay.unwrap_or(0).min(30);
+    if !dry {
+        crate::capture::start(app, mode, target.clone(), delay).map_err(failed)?;
+    }
+    Ok(Outcome { effect: format!("capture {mode:?} {target:?}"), inverse: None, key: None, state: Json::Null })
 }
 
 fn palette_hide(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {

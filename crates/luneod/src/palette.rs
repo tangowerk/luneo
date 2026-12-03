@@ -433,6 +433,7 @@ const MENU_ACTIONS: &[&str] = &[
     "display.scale",
     "display.mirror",
     "audio.output",
+    "capture.start",
 ];
 
 fn call(name: &str, params: Json) -> Run {
@@ -465,6 +466,14 @@ fn menu_entries(app: &App) -> Vec<Entry> {
     add("logout", "Log out".into(), String::new(), call("system.logout", json!({})), "logout exit session");
     add("reboot", "Restart".into(), String::new(), call("system.reboot", json!({})), "reboot");
     add("shutdown", "Shut down".into(), String::new(), call("system.shutdown", json!({})), "power off poweroff");
+    if app.cap.wl.available() {
+        let cap = |mode: &str, target: &str, delay: u32| call("capture.start", json!({ "mode": mode, "target": target, "delay": delay }));
+        add("shot", "Screenshot".into(), "select".into(), cap("screenshot", "select", 0), "capture screen region window print");
+        add("shot3", "Screenshot in 3 s".into(), "monitor".into(), cap("screenshot", "monitor", 3), "capture delay timer");
+        add("shot5", "Screenshot in 5 s".into(), "monitor".into(), cap("screenshot", "monitor", 5), "capture delay timer");
+        add("text", "Recognise text".into(), "select".into(), cap("text", "select", 0), "ocr text read copy capture");
+        add("color", "Colour picker".into(), String::new(), cap("color", "select", 0), "color colour pick eyedropper hex");
+    }
     let dnd = app.core.config.notify.dnd;
     add("dnd", "Do not disturb".into(), on_off(dnd).into(), call("notify.dnd", json!({ "on": !dnd })), "dnd notifications quiet");
     let awake = app.core.idle.stay_awake;
@@ -526,6 +535,9 @@ fn menu_glyph(key: &str) -> &'static str {
         "dnd" => "\u{f1f6}",
         "awake" => "\u{f0f4}",
         "nightlight" => "\u{f0eb}",
+        "shot" | "shot3" | "shot5" => "\u{f030}",
+        "text" => "\u{f031}",
+        "color" => "\u{f1fb}",
         "audio" => "\u{f028}",
         "mirror" => "\u{f24d}",
         "scale" => "\u{f108}",
@@ -844,6 +856,9 @@ fn dynamic(app: &mut App, q: &str) -> Vec<Entry> {
                 let mut x = Entry::new(Kind::Ai, "ai", "Ask the AI", e, Run::None);
                 x.warn = true;
                 x
+            }
+            Ok(l) if t.is_empty() && app.core.ai.attachment.is_some() => {
+                Entry::new(Kind::Ai, "ai", "Ask the AI about the screenshot: type a question", l, Run::None)
             }
             Ok(l) if t.is_empty() => Entry::new(Kind::Ai, "ai", "Ask the AI: type a request", l, Run::None),
             Ok(l) => Entry::new(Kind::Ai, "ai", t.clone(), l, Run::Ai(t)),

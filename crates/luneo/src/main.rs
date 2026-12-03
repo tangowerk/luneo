@@ -25,6 +25,9 @@ usage: luneo [--json] <command>
   palette [toggle|show|hide] [MODE]         command palette with the panel (default: toggle);
                                             MODE: themes | backgrounds (pickers),
                                             clipboard (history) | emoji | menu (system)
+  capture [MODE] [TARGET] [SECONDS] [OUTPUT]
+                                            MODE: screenshot | text | ask | color,
+                                            TARGET: select (overlay) | monitor | window
   item <title> [key=value …]                add a column item (source=cli, kind=notice;
                                             kind=needs urgency=urgent body=… id=…
                                             target='{\"command\":\"…\"}' action=…)
@@ -167,6 +170,24 @@ fn main() -> ExitCode {
             "hide" => act(Ok(("palette.hide", json!({})))),
             v => Err(format!("palette [toggle|show|hide|themes|backgrounds|clipboard|emoji|menu], got {v:?}")),
         },
+        "capture" => {
+            let mut p = serde_json::Map::new();
+            for w in &args[1..] {
+                let w = w.as_str();
+                let key = match w {
+                    "screenshot" | "text" | "ask" | "color" | "colour" => "mode",
+                    "select" | "monitor" | "window" => "target",
+                    _ if w.parse::<u32>().is_ok() => "delay",
+                    _ => "output",
+                };
+                let v = if key == "delay" { json!(w.parse::<u32>().unwrap_or(0)) } else { json!(w) };
+                p.insert(key.into(), v);
+            }
+            if p.contains_key("output") && !p.contains_key("target") {
+                p.insert("target".into(), json!("monitor"));
+            }
+            act(Ok(("capture.start", Json::Object(p))))
+        }
         "panel" => {
             let verb = a(1).unwrap_or("toggle");
             let mode = if args.iter().any(|x| x == "pointer") { json!({ "mode": "pointer" }) } else { json!({}) };

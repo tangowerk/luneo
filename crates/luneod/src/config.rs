@@ -27,6 +27,7 @@ pub struct Config {
     pub polkit: PolkitCfg,
     pub clipboard: ClipboardCfg,
     pub display: DisplayCfg,
+    pub capture: CaptureCfg,
     /// Extra app templates (`[[template]]`): rendered with the theme palette on every theme change.
     pub template: Vec<TemplateCfg>,
 }
@@ -54,6 +55,21 @@ pub struct DisplayCfg {
 impl Default for DisplayCfg {
     fn default() -> Self {
         DisplayCfg { nightlight: false, nightlight_k: 4000 }
+    }
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct CaptureCfg {
+    /// Screenshot folder (empty: XDG_PICTURES_DIR/Screenshots); `~/` allowed.
+    pub dir: String,
+    /// Tesseract languages for text recognition, joined with `+`.
+    pub ocr_languages: String,
+}
+
+impl Default for CaptureCfg {
+    fn default() -> Self {
+        CaptureCfg { dir: String::new(), ocr_languages: "eng+deu".into() }
     }
 }
 
@@ -307,6 +323,10 @@ pub struct ProviderCfg {
     /// claude-code: the CLI to run (default `claude` from PATH or ~/.local/bin).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    /// The model understands images (default: yes for anthropic and claude-code, no for
+    /// openai); without, screenshots go to it as recognised text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vision: Option<bool>,
 }
 
 fn yes() -> bool {

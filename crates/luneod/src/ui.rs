@@ -211,7 +211,7 @@ pub fn redraw(app: &mut App, role: &Role) {
             let vis = panel_vis(app);
             palette::draw(app, vis);
         }
-        Role::Osd | Role::Background(_) => {}
+        Role::Osd | Role::Background(_) | Role::Capture(_) | Role::CapturePill => {}
     }
 }
 
@@ -1033,6 +1033,9 @@ fn corner_hit(app: &mut App, output: Option<String>) {
 }
 
 pub fn input(app: &mut App, ev: Input) {
+    if crate::capture::input(app, &ev) {
+        return;
+    }
     match ev {
         Input::Enter(Role::Corner(out, _)) => corner_hit(app, Some(out)),
         // A flush marker (Ember) covers the top-right hot corner: its corner pixels act as one.

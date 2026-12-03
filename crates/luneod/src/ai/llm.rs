@@ -44,6 +44,8 @@ pub struct ToolResult {
 #[derive(Clone, Debug)]
 pub enum Msg {
     User(String),
+    /// A user message with an image (base64 JPEG).
+    UserImage { text: String, png: String },
     Assistant {
         text: String,
         calls: Vec<ToolCall>,
@@ -86,6 +88,10 @@ pub fn build(r: &Req) -> (String, Vec<(String, String)>, Json) {
             for m in &r.messages {
                 match m {
                     Msg::User(t) => messages.push(json!({ "role": "user", "content": t })),
+                    Msg::UserImage { text, png } => messages.push(json!({ "role": "user", "content": [
+                        { "type": "text", "text": text },
+                        { "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{png}") } },
+                    ] })),
                     Msg::Assistant { text, calls, .. } => {
                         let mut a = json!({ "role": "assistant", "content": if text.is_empty() { Json::Null } else { json!(text) } });
                         if !calls.is_empty() {
@@ -153,6 +159,10 @@ pub fn build(r: &Req) -> (String, Vec<(String, String)>, Json) {
             for m in &r.messages {
                 match m {
                     Msg::User(t) => push("user", vec![json!({ "type": "text", "text": t })]),
+                    Msg::UserImage { text, png } => push("user", vec![
+                        json!({ "type": "image", "source": { "type": "base64", "media_type": "image/jpeg", "data": png } }),
+                        json!({ "type": "text", "text": text }),
+                    ]),
                     Msg::Assistant { text, calls, raw } => {
                         let blocks = match raw.as_ref().and_then(|r| r.as_array()) {
                             Some(b) => b.clone(),

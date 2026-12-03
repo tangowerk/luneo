@@ -523,6 +523,12 @@ pub fn read_text(app: &mut App, done: impl FnOnce(&mut App, String) + 'static) {
     );
 }
 
+/// Puts a file's content on the clipboard as `mime` (kept in the history like any copy).
+pub fn copy_file(app: &mut App, mime: &str, path: &std::path::Path) -> Result<(), String> {
+    let path = path.to_path_buf();
+    set(app, &[mime], || Payload::File(path.clone()), false)
+}
+
 /// Puts plain text on the clipboard (kept in the history like any copy).
 pub fn copy_text(app: &mut App, text: &str) -> Result<(), String> {
     let bytes = text.as_bytes().to_vec();

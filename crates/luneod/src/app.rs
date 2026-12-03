@@ -78,6 +78,10 @@ pub enum Role {
     Palette,
     /// Desktop background of an output.
     Background(String),
+    /// Capture selection overlay of an output (M8e).
+    Capture(String),
+    /// Countdown pill of a delayed capture.
+    CapturePill,
 }
 
 /// Layer surface parameters.
@@ -175,6 +179,8 @@ pub enum Input {
     Motion(Role, f32, f32),
     /// Left button pressed at a surface-local point.
     Click(Role, f32, f32),
+    /// Left button released (surface-local).
+    Release(Role, f32, f32),
     /// Vertical scroll in surface pixels (positive: down).
     Scroll(Role, f32),
     /// Key pressed or repeated (while a surface has keyboard focus).
@@ -197,6 +203,7 @@ pub struct KeyIn {
 const IMAGE_BATCH: Duration = Duration::from_millis(30);
 
 pub struct App {
+    conn: Connection,
     qh: QueueHandle<App>,
     handle: LoopHandle<'static, App>,
     registry_state: RegistryState,
@@ -247,6 +254,7 @@ pub struct App {
     trim_timer: Option<RegistrationToken>,
     pub bg: crate::background::Bg,
     pub clip: crate::clipboard::Clip,
+    pub cap: crate::capture::Cap,
     /// Name of the theme shown (config's, or the one the palette previews).
     pub theme_id: String,
 }
@@ -264,6 +272,7 @@ pub fn connect(theme: Theme) -> Result<(App, EventLoop<'static, App>), String> {
         .map_err(|e| e.to_string())?;
 
     let mut app = App {
+        conn: conn.clone(),
         qh: qh.clone(),
         handle,
         registry_state: RegistryState::new(&globals),
@@ -307,6 +316,12 @@ pub fn connect(theme: Theme) -> Result<(App, EventLoop<'static, App>), String> {
         trim_timer: None,
         bg: Default::default(),
         clip: crate::clipboard::Clip::new(globals.bind(&qh, 1..=1, GlobalData).ok(), globals.bind(&qh, 1..=1, GlobalData).ok()),
+        cap: crate::capture::Cap::new(crate::capture::wl::Wl::new(
+            globals.bind(&qh, 1..=1, GlobalData).ok(),
+            globals.bind(&qh, 1..=1, GlobalData).ok(),
+            globals.bind(&qh, 1..=1, GlobalData).ok(),
+            globals.bind(&qh, 1..=1, GlobalData).ok(),
+        )),
         theme_id: "ember".into(),
     };
     let mut event_loop = event_loop;
@@ -381,6 +396,13 @@ impl App {
         self.renderer.as_ref().is_some_and(|r| r.has_image(key))
     }
 
+    /// Puts raw premultiplied RGBA pixels into the renderer under `key`.
+    pub fn put_image(&mut self, key: luneo_render::ImageKey, px: Vec<u8>) {
+        if let Some(r) = self.renderer.as_mut() {
+            r.put_image(key, px);
+        }
+    }
+
     pub fn pin_image(&mut self, key: luneo_render::ImageKey) {
         if let Some(r) = self.renderer.as_mut() {
             r.pin_image(key, true);
@@ -453,6 +475,10 @@ impl App {
     /// with coordinates outside it. Returns the luneo surface under the point (the catcher,
     /// which covers the output, last), or the input unchanged.
     fn route_pointer(&self, role: Role, x: f64, y: f64) -> (Role, f64, f64) {
+        // The capture overlay maps positions across outputs itself.
+        if matches!(role, Role::Capture(_)) {
+            return (role, x, y);
+        }
         let Some(src) = self.idx(&role).map(|i| &self.surfs[i]) else { return (role, x, y) };
         let inside = |s: &Surf, x: f64, y: f64| (0.0..s.logical.0 as f64).contains(&x) && (0.0..s.logical.1 as f64).contains(&y);
         if inside(src, x, y) {
@@ -475,6 +501,26 @@ impl App {
                 inside(s, gx - sx, gy - sy).then(|| (s.role.clone(), gx - sx, gy - sy))
             })
             .unwrap_or((role, x, y))
+    }
+
+    /// The wl_output of an output by name.
+    pub fn output_by_name(&self, name: &str) -> Option<wl_output::WlOutput> {
+        self.output_state.outputs().find(|o| self.output_state.info(o).and_then(|i| i.name).as_deref() == Some(name))
+    }
+
+    /// Binds ext-foreign-toplevel-list (None: the compositor has none).
+    pub fn bind_toplevel_list(
+        &self,
+    ) -> Option<wayland_protocols::ext::foreign_toplevel_list::v1::client::ext_foreign_toplevel_list_v1::ExtForeignToplevelListV1> {
+        self.registry_state.bind_one(&self.qh, 1..=1, GlobalData).ok()
+    }
+
+    /// Asks the compositor for a callback once it has handled everything sent so far.
+    pub fn sync_display<U>(&self, data: U)
+    where
+        U: Dispatch2<wayland_client::protocol::wl_callback::WlCallback, App> + Send + Sync + 'static,
+    {
+        self.conn.display().sync(&self.qh, data);
     }
 
     /// Logical size of an output by name.
@@ -841,6 +887,7 @@ impl App {
         match role {
             Role::Osd => self.draw_osd(),
             Role::Background(_) => crate::background::redraw(self, role),
+            Role::Capture(_) | Role::CapturePill => crate::capture::redraw(self, role),
             _ => ui::redraw(self, role),
         }
     }
@@ -1348,7 +1395,12 @@ impl PointerHandler for App {
             match e.kind {
                 PointerEventKind::Enter { serial } => {
                     if let Some((_, Some(shape))) = &self.pointer {
-                        shape.set_shape(serial, wp_cursor_shape_device_v1::Shape::Default);
+                        let s = if matches!(role, Role::Capture(_)) {
+                            wp_cursor_shape_device_v1::Shape::Crosshair
+                        } else {
+                            wp_cursor_shape_device_v1::Shape::Default
+                        };
+                        shape.set_shape(serial, s);
                     }
                     self.pointer_at = Some(PointerAt { role: role.clone(), x, y });
                     ui::input(self, Input::Enter(role.clone()));
@@ -1366,6 +1418,7 @@ impl PointerHandler for App {
                 }
                 // BTN_LEFT
                 PointerEventKind::Press { button: 0x110, .. } => ui::input(self, Input::Click(role, x as f32, y as f32)),
+                PointerEventKind::Release { button: 0x110, .. } => ui::input(self, Input::Release(role, x as f32, y as f32)),
                 PointerEventKind::Axis { vertical, .. } if vertical.absolute != 0.0 => {
                     ui::input(self, Input::Scroll(role, vertical.absolute as f32))
                 }

@@ -132,7 +132,8 @@ fn luneo_bin() -> PathBuf {
 }
 
 /// Starts `claude -p` for the current turn with `msg` as the user message.
-pub fn start(app: &mut App, msg: &str) -> Result<(), String> {
+/// `msg`: the user message content (a string, or content blocks with an image).
+pub fn start(app: &mut App, msg: Json) -> Result<(), String> {
     kill(app);
     let s = app.core.ai.session.as_ref().ok_or("no session")?;
     let p = app.core.config.ai.providers.get(&s.provider).ok_or("provider gone")?.clone();
@@ -183,6 +184,10 @@ pub fn start(app: &mut App, msg: &str) -> Result<(), String> {
         cmd.spawn().map_err(|e| format!("can't start Claude Code ({}): {e}", cmd.get_program().display()))?;
     let mut stdin = child.stdin.take().expect("piped");
     let stdout = child.stdout.take().expect("piped");
+    // Image messages are larger than the default 64 KiB pipe: room for them, so the write
+    // below doesn't wait for Claude Code to start reading.
+    // SAFETY: fcntl on a pipe fd we own; failure just keeps the default size.
+    unsafe { libc::fcntl(stdin.as_raw_fd(), libc::F_SETPIPE_SZ, 1 << 20) };
     let line = json!({ "type": "user", "message": { "role": "user", "content": msg } });
     if let Err(e) = writeln!(stdin, "{line}") {
         let _ = child.kill();

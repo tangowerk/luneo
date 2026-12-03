@@ -52,6 +52,7 @@ luneo palette themes|backgrounds                pickers with preview
 luneo palette clipboard|emoji                   clipboard history, emoji picker
 luneo palette menu                              system menu (power, toggles, audio, displays)
 luneo media play-pause|next|prev                media player that started playing last
+luneo capture [screenshot|text|ask|color] [select|monitor|window] [SECONDS] [OUTPUT]
 luneo items [clear]                             luneo item rm <id> | item rm source=<s>
 luneo run <action> key=value … [--dry-run] [--yes]
 luneo undo | journal | actions | introspect | subscribe [prefix …]
@@ -205,6 +206,27 @@ reload = "pkill -SIGUSR2 waybar"
 ```
 `[theme] apps = false` turns all of it off. The browser colour (Chrome-family managed policy)
 needs a root helper once: `sudo scripts/install-browser-helper.sh` (`--remove` undoes it).
+
+Capture: `luneo capture` (Print) opens a live selection overlay on every monitor: click a window,
+drag a region, Enter takes the monitor under the pointer, 3 or 5 the same after a countdown, Esc
+cancels. S / T / A / C switch the mode: screenshot (PNG in `XDG_PICTURES_DIR/Screenshots` as
+`screenshot-YYYY-MM-DD_HH-MM-SS-<app>.png`, copied to the clipboard, toast with preview and the
+actions open / folder / text / ask AI / delete), text (local `tesseract`, `[capture]
+ocr_languages = "eng+deu"`, the text goes to the clipboard), ask AI (the palette's `<` input with
+the image attached; providers with `vision = false` – default for `type = "openai"` – get the
+recognised text instead) and colour (magnifier with pixel grid, Tab: hex / rgb() / hsl(), click
+copies). `luneo capture screenshot monitor` (Shift+Print) skips the overlay; the system menu has
+"Screenshot in 3 s / 5 s", "Recognise text" and "Colour picker". Capture uses
+ext-image-copy-capture-v1 (windows by their ext-foreign-toplevel handle, so a covered window
+comes out whole). The overlay must hide without animation; for Hyprland:
+```lua
+hl.layer_rule({ match = { namespace = "^luneo-capture$" }, no_anim = true, animation = "none" })
+```
+Agents see the screen through MCP: `screen_capture` (monitor, all, a window by address – also on
+hidden workspaces – or a region), `screen_zoom` (a part of an earlier image at full resolution)
+and `screen_ocr`. Images go out as JPEG with the long edge ≤ 1568 px; the full-resolution copy
+stays in `$XDG_RUNTIME_DIR/luneo-agent/` (last 8). An external agent's first image call per MCP
+connection asks in the palette; the grant ends with the connection or after 30 minutes unused.
 
 Going back to Omarchy: `luneo uninstall --restore` (also from a TTY; `--dry-run` shows the plan)
 stops and disables luneod, re-enables Omarchy's notification, polkit and lock plugins and its idle

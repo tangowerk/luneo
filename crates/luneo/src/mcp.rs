@@ -17,7 +17,8 @@ const PROTOCOL: &str = "2025-06-18";
 
 const INSTRUCTIONS: &str = "luneo controls the user's Linux desktop (Hyprland): audio, brightness, windows, \
 workspaces, apps, the info panel and luneo's settings. Reversible actions can be undone by the user \
-(`luneo undo`); irreversible ones wait for the user's confirmation on screen. desktop_state reads the current state.";
+(`luneo undo`); irreversible ones wait for the user's confirmation on screen. desktop_state reads the current state; \
+screen_capture, screen_zoom and screen_ocr look at the screen (the user allows that once per connection).";
 
 struct Server {
     conn: Option<Conn>,
@@ -72,10 +73,15 @@ impl Server {
                 let p =
                     json!({ "tool": name, "args": params["arguments"], "session": self.session, "agent": self.agent });
                 Ok(match self.call(method::MCP_CALL, p) {
-                    Ok(r) => json!({
-                        "content": [{ "type": "text", "text": r["text"].as_str().unwrap_or("") }],
-                        "isError": r["is_error"].as_bool().unwrap_or(false),
-                    }),
+                    Ok(r) => {
+                        let mut content = vec![json!({ "type": "text", "text": r["text"].as_str().unwrap_or("") })];
+                        for img in r["images"].as_array().into_iter().flatten() {
+                            if let Some(data) = img.as_str() {
+                                content.push(json!({ "type": "image", "data": data, "mimeType": "image/jpeg" }));
+                            }
+                        }
+                        json!({ "content": content, "isError": r["is_error"].as_bool().unwrap_or(false) })
+                    }
                     Err(e) => {
                         json!({ "content": [{ "type": "text", "text": e }], "isError": true })
                     }
