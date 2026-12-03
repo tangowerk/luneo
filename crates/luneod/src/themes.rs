@@ -8,6 +8,9 @@
 //! base = "ember"            # built-in theme the tokens apply to
 //! background = "city.jpg"   # default background: a file in backgrounds/, or "procedural"
 //! accent = "#ff8800"        # any token of [theme.overrides]
+//!
+//! [palette]                 # app colours (see apptheme.rs), on top of the base's palette
+//! red = "#ff5555"
 //! ```
 //!
 //! A directory named like a built-in theme without `theme.toml` only adds backgrounds to it.
@@ -31,6 +34,8 @@ pub struct Def {
     pub tokens: Vec<(String, Token)>,
     /// Default background from theme.toml (file name in backgrounds/ or "procedural").
     pub background: Option<String>,
+    /// App palette entries from theme.toml's `[palette]` (on top of the base theme's palette).
+    pub palette: Vec<(String, String)>,
 }
 
 impl Def {
@@ -90,7 +95,7 @@ pub fn load(name: &str) -> Result<Def, String> {
             ThemeName::Lunar | ThemeName::Glass => Some("procedural".to_string()),
         };
         let background = file.and_then(|f| parse_toml(&f).ok()).and_then(|d| d.background).or(own);
-        return Ok(Def { name: name.into(), base, tokens: Vec::new(), background });
+        return Ok(Def { name: name.into(), base, tokens: Vec::new(), background, palette: Vec::new() });
     }
     let file = file.ok_or_else(|| format!("theme.name: unknown theme {name:?} ({})", list().join(", ")))?;
     let mut d = parse_toml(&file)?;
@@ -110,20 +115,28 @@ fn parse_toml(file: &Path) -> Result<Def, String> {
     let mut base = ThemeName::Ember;
     let mut background = None;
     let mut tokens = Vec::new();
+    let mut palette = Vec::new();
     for (k, v) in table {
         match (k.as_str(), &v) {
+            ("palette", toml::Value::Table(t)) => {
+                for (pk, pv) in t {
+                    let s = pv.as_str().ok_or_else(|| e(format!("palette.{pk}: expected a string")))?;
+                    crate::apptheme::check_entry(pk, s).map_err(e)?;
+                    palette.push((pk.clone(), s.to_string()));
+                }
+            }
             ("base", toml::Value::String(s)) => {
                 base = ThemeName::parse(s).ok_or_else(|| e(format!("base: expected ember, lunar or glass, got {s:?}")))?
             }
             ("background", toml::Value::String(s)) => background = Some(s.clone()),
-            ("base" | "background", _) => return Err(e(format!("{k}: expected a string"))),
+            ("base" | "background" | "palette", _) => return Err(e(format!("{k}: expected a string"))),
             _ => {
                 let t = theme::token(&v).ok_or_else(|| e(format!("{k}: unsupported value type")))?;
                 tokens.push((k, t));
             }
         }
     }
-    Ok(Def { name: String::new(), base, tokens, background })
+    Ok(Def { name: String::new(), base, tokens, background, palette })
 }
 
 /// Background images of a theme, from all roots (first root's file wins per name), by name.
@@ -225,7 +238,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("luneo-themes-{}", std::process::id()));
         let t = dir.join("luneo/themes/dusk");
         std::fs::create_dir_all(t.join("backgrounds")).unwrap();
-        std::fs::write(t.join("theme.toml"), "base = \"lunar\"\nbackground = \"b.png\"\naccent = \"#ff8800\"\n").unwrap();
+        std::fs::write(t.join("theme.toml"), "base = \"lunar\"\nbackground = \"b.png\"\naccent = \"#ff8800\"\n[palette]\nred = \"#ff0000\"\n").unwrap();
         std::fs::write(t.join("backgrounds/a.jpg"), b"x").unwrap();
         std::fs::write(t.join("backgrounds/b.png"), b"x").unwrap();
         std::fs::write(t.join("backgrounds/notes.txt"), b"x").unwrap();
@@ -238,6 +251,7 @@ mod tests {
         let d = load("dusk").unwrap();
         assert_eq!(d.base, ThemeName::Lunar);
         assert_eq!(d.build().unwrap().accent, theme::parse_color("#ff8800").unwrap());
+        assert_eq!(d.palette, vec![("red".to_string(), "#ff0000".to_string())]);
         assert_eq!(backgrounds("dusk").len(), 2);
         assert_eq!(background_for(&d), Pick::File(t.join("backgrounds/b.png")));
         save_pick("dusk", &Pick::Procedural).unwrap();

@@ -7,7 +7,8 @@
 //! the lock redirect plugin (`luneo.lock`, serves the shell's `lock` IPC target) removed, `omarchy-sleep-lock.service` enabled, then
 //! the session cutover undone (hyprland.lua/bindings.lua/hyprland-mimeapps.list from their oldest
 //! backups, Omarchy user services enabled again), hypridle started and the Omarchy shell restarted
-//! inside the Hyprland session. Binaries,
+//! inside the Hyprland session; app theme links/imports (btop, Neovim, foot and other terminals)
+//! go back to Omarchy's theme files. Binaries,
 //! luneo's config and the backups stay. Works from a TTY (Hyprland is reached via `--instance`).
 //! Files are edited in place with the rest untouched; each edited file is saved first as
 //! `<file>.luneo-restore-<time>`.
@@ -26,6 +27,8 @@ const HYPRIDLE_COMMENT: &str = "-- luneo runs the idle chain";
 const HYPRIDLE_LINE: &str = "o.launch_on_start(\"hypridle\")";
 /// hyprland.lua after the session cutover loads this module (the frozen Omarchy defaults).
 const CUTOVER_MARKER: &str = "hypr.luneo.main";
+/// Rendered app theme files (M8d); links and imports pointing here are luneo's.
+const APPTHEME_DIR: &str = "/luneo/theme/";
 /// Omarchy user services switched off by the session cutover.
 const CUTOVER_UNITS: [&str; 5] = [
     "owed.service",
@@ -450,6 +453,42 @@ fn plan() -> (Vec<Step>, Vec<String>) {
             run: Box::new(move || write_with_backup(&file, &text, &ts)),
         });
     }
+    // App theming (M8d, scripts/switch-apptheme.sh): links back to Omarchy's theme files.
+    for name in ["btop/themes/current.theme", "nvim/lua/plugins/theme.lua"] {
+        let file = cfg.join(name);
+        let Ok(cur) = std::fs::read_link(&file) else { continue };
+        if !cur.to_string_lossy().contains(APPTHEME_DIR) {
+            continue;
+        }
+        let Some(target) = oldest_backup(&file).and_then(|b| std::fs::read_link(b).ok()) else {
+            notes.push(format!("{}: no symlink backup (*.luneo-bak-*), stays on luneo's theme", file.display()));
+            continue;
+        };
+        steps.push(Step {
+            what: format!("{}: link back to {}", file.display(), target.display()),
+            run: Box::new(move || {
+                std::fs::remove_file(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+                std::os::unix::fs::symlink(&target, &file).map_err(|e| format!("{}: {e}", file.display()))
+            }),
+        });
+    }
+    for name in ["foot/foot.ini", "alacritty/alacritty.toml", "kitty/kitty.conf", "ghostty/config"] {
+        let file = cfg.join(name);
+        let Ok(cur) = std::fs::read_to_string(&file) else { continue };
+        if !cur.contains(APPTHEME_DIR) {
+            continue;
+        }
+        let Some(text) = oldest_backup(&file).and_then(|b| std::fs::read_to_string(b).ok()) else { continue };
+        let ts = ts.clone();
+        steps.push(Step {
+            what: format!("{}: theme import back to Omarchy's", file.display()),
+            run: Box::new(move || write_with_backup(&file, &text, &ts)),
+        });
+    }
+    if Path::new("/usr/local/lib/luneo/browser-color").exists() {
+        notes.push("browser colour helper stays installed: `sudo scripts/install-browser-helper.sh --remove`".into());
+    }
+
     let off: Vec<&str> = CUTOVER_UNITS.iter().copied().filter(|u| unit_state(&["is-enabled", u]) == "disabled").collect();
     if !off.is_empty() {
         steps.push(Step {

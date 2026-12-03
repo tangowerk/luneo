@@ -4,6 +4,7 @@ pub mod actions;
 pub mod ai;
 pub mod app;
 pub mod apps;
+pub mod apptheme;
 pub mod audio;
 pub mod background;
 pub mod backlight;

@@ -45,6 +45,7 @@ pub struct Core {
     pub polkit: Option<crate::polkit::Polkit>,
     pub media: Option<crate::media::Media>,
     pub system: crate::system::State,
+    pub apptheme: crate::apptheme::State,
 }
 
 /// Makes `cfg` the running config.
@@ -85,6 +86,9 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
         crate::system::nightlight_sync(app);
     }
     crate::background::sync(app);
+    if app.core.ipc.is_some() {
+        crate::apptheme::sync(app);
+    }
     app.core.config_text = text;
     app.core.config_error = None;
     let c = json!(app.core.config);
@@ -187,6 +191,7 @@ pub fn introspect(app: &App) -> Json {
         "polkit": crate::polkit::state(app),
         "media": crate::media::state(app),
         "display": crate::system::state(app),
+        "apptheme": crate::apptheme::state(app),
         "actions": actions::list(),
     })
 }
@@ -222,10 +227,11 @@ pub fn run() -> Result<(), String> {
     });
 
     let sock = ipc::bind(&mut app)?;
+    hypr::start(&mut app);
+    crate::apptheme::sync(&mut app);
     if let Err(e) = watch_config(&mut app) {
         eprintln!("luneod: config not watched: {e}");
     }
-    hypr::start(&mut app);
     audio::start(&mut app);
     backlight::start(&mut app);
     sysbus::start(&mut app);

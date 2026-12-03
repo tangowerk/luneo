@@ -1,0 +1,17 @@
+#!/bin/bash
+# luneo: writes the browser theme colour policy (root helper, called as `sudo -n` by luneod).
+# Takes exactly six lowercase hex digits; writes only color.json into fixed Chromium-family
+# policy dirs that already exist. Installed by scripts/install-browser-helper.sh.
+set -euo pipefail
+export PATH=/usr/bin:/bin
+(( $# == 1 )) && [[ $1 =~ ^[0-9a-f]{6}$ ]] || { echo "usage: browser-color <rrggbb>" >&2; exit 2; }
+failed=0
+for dir in /etc/chromium/policies/managed /etc/opt/chrome/policies/managed /etc/brave/policies/managed /etc/opt/edge/policies/managed; do
+  [[ -d $dir && ! -L $dir ]] || continue
+  tmp=$(mktemp "$dir/.color.XXXXXX") || { failed=1; continue; }
+  printf '{"BrowserThemeColor": "#%s", "BrowserColorScheme": "device"}\n' "$1" > "$tmp"
+  chmod 0644 "$tmp"
+  [[ -L $dir/color.json || -d $dir/color.json ]] && rm -rf -- "$dir/color.json"
+  mv -fT "$tmp" "$dir/color.json" || { rm -f "$tmp"; failed=1; }
+done
+exit $failed

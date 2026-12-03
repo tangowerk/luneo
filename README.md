@@ -186,6 +186,26 @@ session). Each request opens `luneo-lock --polkit`, a centred dialog on the focu
 relays the PAM conversation of polkit's own helper (fingerprint first, then the password, as
 `/etc/pam.d/polkit-1` orders them); requests are queued one at a time.
 
+App theming: every applied theme change (picker Enter, `luneo theme`, config edits, undo)
+renders the theme's palette into app files under `~/.local/state/luneo/theme/` and reloads what
+changed: Hyprland borders (live), foot (new windows via the include, running ones through OSC
+colour sequences on their terminals), btop (SIGUSR2), Neovim (generated `luneo` colour scheme,
+reloaded in every running instance), alacritty/kitty/ghostty, GTK (`gsettings`: dark/light,
+Adwaita, nearest libadwaita accent). The theme picker's live preview stays inside luneo.
+`scripts/switch-apptheme.sh [--dry-run]` points the app configs at these files once (backups
+`*.luneo-bak-*`). Templates (`{{ red }}`, `{{ red_strip }}`, `{{ red_rgb }}`, `{{ theme }}`,
+`{{ mode }}`) ship in `assets/templates`; a file with the same relative path in
+`~/.config/luneo/templates` replaces one. A user theme sets colours in `[palette]` of its
+theme.toml; more files with their own reload command:
+```toml
+[[template]]                # hand edits only: config.set refuses `template`
+src = "waybar.css"          # in ~/.config/luneo/templates (or an absolute path)
+dest = "~/.config/waybar/colors.css"
+reload = "pkill -SIGUSR2 waybar"
+```
+`[theme] apps = false` turns all of it off. The browser colour (Chrome-family managed policy)
+needs a root helper once: `sudo scripts/install-browser-helper.sh` (`--remove` undoes it).
+
 Going back to Omarchy: `luneo uninstall --restore` (also from a TTY; `--dry-run` shows the plan)
 stops and disables luneod, re-enables Omarchy's notification, polkit and lock plugins and its idle
 timers, brings hypridle and `omarchy-sleep-lock.service` back and restarts the Omarchy shell.
