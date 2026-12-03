@@ -50,6 +50,7 @@ luneo panel [toggle|show|hide] [pointer]        luneo item "Title" body=… kind
 luneo palette [toggle|show|hide]                luneo ask [--dry-run] [--new] "mach leiser"
 luneo palette themes|backgrounds                pickers with preview
 luneo palette clipboard|emoji                   clipboard history, emoji picker
+luneo palette menu                              system menu (power, toggles, audio, displays)
 luneo media play-pause|next|prev                media player that started playing last
 luneo items [clear]                             luneo item rm <id> | item rm source=<s>
 luneo run <action> key=value … [--dry-run] [--yes]
@@ -146,6 +147,15 @@ keyboard, so terminals paste it too), Shift+Enter only copies, Del deletes an en
 Emoji: `luneo palette emoji` (Super+Ctrl+E) searches English and German CLDR keywords
 (`assets/emoji`, built by `scripts/gen-emoji.py`; Unicode License v3) and inserts the emoji the
 same way, marked sensitive. Colour emoji render everywhere (Noto Color Emoji).
+
+System menu: `luneo palette menu` (Super+Esc, power key) lists lock, suspend, hibernate (when
+logind can), log out, restart and shut down (the last three need a second Enter), the toggles
+do not disturb, stay awake and nightlight (`[display] nightlight`, runs `hyprsunset` without its
+config file, `nightlight_k` default 4000), the audio output (available sinks only; streams move
+along) and the displays: mirroring and the scale of built-in panels (kept in
+`~/.local/state/luneo/display.json`, applied again after every Hyprland config reload). The
+entries are found in the normal palette too; agents use the `system.*`, `display.*` and
+`audio.output` actions.
 
 Media keys: `luneo media play-pause|next|prev` (XF86AudioPlay/Next/Prev) go over MPRIS to the
 player that started playing last; the OSD shows title, artist and cover (local `file://` art),

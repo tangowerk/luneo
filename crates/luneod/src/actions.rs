@@ -308,6 +308,69 @@ pub const ACTIONS: &[Def] = &[
         schema: schema::<Empty>,
         run: clipboard_clear,
     },
+    Def {
+        name: "system.suspend",
+        class: Class::ReadOnly,
+        summary: "Suspend (sleep); the screen locks first",
+        schema: schema::<Empty>,
+        run: sys_suspend,
+    },
+    Def {
+        name: "system.hibernate",
+        class: Class::ReadOnly,
+        summary: "Hibernate (save the session to disk and power off)",
+        schema: schema::<Empty>,
+        run: sys_hibernate,
+    },
+    Def {
+        name: "system.logout",
+        class: Class::Irreversible,
+        summary: "Log out (ends the session, closes every app)",
+        schema: schema::<Empty>,
+        run: sys_logout,
+    },
+    Def {
+        name: "system.reboot",
+        class: Class::Irreversible,
+        summary: "Restart the computer",
+        schema: schema::<Empty>,
+        run: sys_reboot,
+    },
+    Def {
+        name: "system.shutdown",
+        class: Class::Irreversible,
+        summary: "Shut down the computer",
+        schema: schema::<Empty>,
+        run: sys_shutdown,
+    },
+    Def {
+        name: "display.nightlight",
+        class: Class::Reversible,
+        summary: "Nightlight on/off (absent: toggle): warmer colours on every monitor",
+        schema: schema::<NotifyDndParams>,
+        run: nightlight,
+    },
+    Def {
+        name: "display.scale",
+        class: Class::Reversible,
+        summary: "Set a monitor's scale (kept across restarts), e.g. 1, 1.25, 1.5, 2",
+        schema: schema::<ScaleParams>,
+        run: display_scale,
+    },
+    Def {
+        name: "display.mirror",
+        class: Class::Reversible,
+        summary: "Let a monitor mirror another one (of absent: stop mirroring)",
+        schema: schema::<MirrorParams>,
+        run: display_mirror,
+    },
+    Def {
+        name: "audio.output",
+        class: Class::Reversible,
+        summary: "Switch the audio output device (running streams move along)",
+        schema: schema::<OutputParams>,
+        run: audio_output,
+    },
 ];
 
 pub fn find(name: &str) -> Option<&'static Def> {
@@ -458,7 +521,7 @@ struct PaletteParams {
     /// Output name; default: the focused monitor.
     output: Option<String>,
     /// What it lists: all (default), themes (theme picker), backgrounds (background picker),
-    /// clipboard (history) or emoji.
+    /// clipboard (history), emoji or menu (system menu).
     mode: Option<String>,
 }
 
@@ -632,6 +695,31 @@ struct SnapshotParams {
 struct ItemRemoveParams {
     id: Option<String>,
     source: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ScaleParams {
+    /// Monitor name, e.g. eDP-1.
+    output: String,
+    /// Scale, rounded up to one the mode supports (1.5 on 3440x1440 becomes 1.6).
+    scale: f64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MirrorParams {
+    /// Monitor that shows the other one's picture.
+    output: String,
+    /// Monitor to mirror; absent: back to its own picture.
+    of: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct OutputParams {
+    /// PipeWire node name of the sink (see desktop_state audio.outputs).
+    name: String,
 }
 
 /// New percent from value / delta / step (exactly one).
@@ -869,7 +957,7 @@ fn app_launch(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 fn palette_mode(p: &PaletteParams) -> Result<palette::Mode, Error> {
     match p.mode.as_deref() {
         None => Ok(palette::Mode::All),
-        Some(m) => palette::Mode::parse(m).ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("mode: expected all, themes, backgrounds, clipboard or emoji, got {m:?}"))),
+        Some(m) => palette::Mode::parse(m).ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("mode: expected all, themes, backgrounds, clipboard, emoji or menu, got {m:?}"))),
     }
 }
 
@@ -1266,5 +1354,104 @@ fn stay_awake(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         inverse: (on != old).then(|| call("idle.stay_awake", json!({ "on": old }))),
         key: None,
         state: json!({ "stay_awake": on }),
+    })
+}
+
+fn power(app: &mut App, p: Json, dry: bool, what: &str, method: &str) -> Result<Outcome, Error> {
+    let _: Empty = params(p)?;
+    if !dry {
+        crate::lock::power(app, method).map_err(failed)?;
+    }
+    Ok(Outcome { effect: what.into(), inverse: None, key: None, state: Json::Null })
+}
+
+fn sys_suspend(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    power(app, p, dry, "suspend", "Suspend")
+}
+
+fn sys_hibernate(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    if crate::lock::can(app, "CanHibernate").is_some_and(|c| c == "na" || c == "no") {
+        return Err(Error::new(code::UNAVAILABLE, "hibernation is not set up (no resume device or swap)"));
+    }
+    power(app, p, dry, "hibernate", "Hibernate")
+}
+
+fn sys_reboot(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    power(app, p, dry, "reboot", "Reboot")
+}
+
+fn sys_shutdown(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    power(app, p, dry, "shut down", "PowerOff")
+}
+
+fn sys_logout(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let _: Empty = params(p)?;
+    if !dry {
+        if spawn::uwsm() {
+            spawn::spawn(app, &["uwsm".into(), "stop".into()], None).map_err(failed)?;
+        } else {
+            crate::lock::terminate_session(app).map_err(failed)?;
+        }
+    }
+    Ok(Outcome { effect: "log out".into(), inverse: None, key: None, state: Json::Null })
+}
+
+fn nightlight(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: NotifyDndParams = params(p)?;
+    let on = p.on.unwrap_or(!app.core.config.display.nightlight);
+    if on && !crate::system::nightlight_available() {
+        return Err(Error::new(code::UNAVAILABLE, "nightlight needs hyprsunset (pacman -S hyprsunset)"));
+    }
+    let mut o = config_change(app, "display.nightlight", Some(&json!(on)), dry)?;
+    o.effect = format!("nightlight {}", if on { "on" } else { "off" });
+    Ok(o)
+}
+
+fn display_scale(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: ScaleParams = params(p)?;
+    let (old, new) = crate::system::set_scale(app, &p.output, p.scale, dry).map_err(failed)?;
+    Ok(Outcome {
+        effect: format!("scale {} {old} → {new}", p.output),
+        inverse: ((old - new).abs() > 0.001).then(|| call("display.scale", json!({ "output": p.output, "scale": old }))),
+        key: Some(format!("display.scale:{}", p.output)),
+        state: json!({ "output": p.output, "scale": new }),
+    })
+}
+
+fn display_mirror(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: MirrorParams = params(p)?;
+    let before = crate::system::monitor(app, &p.output).map_err(failed)?;
+    let was = crate::system::is_mirroring(&before).then(|| before.mirror_of.clone());
+    crate::system::set_mirror(app, &p.output, p.of.as_deref(), dry).map_err(failed)?;
+    let effect = match &p.of {
+        Some(of) => format!("{} mirrors {of}", p.output),
+        None => format!("{} shows its own picture", p.output),
+    };
+    Ok(Outcome {
+        effect,
+        inverse: (was != p.of).then(|| call("display.mirror", json!({ "output": p.output, "of": was }))),
+        key: Some(format!("display.mirror:{}", p.output)),
+        state: json!({ "output": p.output, "of": p.of }),
+    })
+}
+
+fn audio_output(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: OutputParams = params(p)?;
+    let a = app.core.audio.as_mut().ok_or_else(|| Error::new(code::UNAVAILABLE, "no PipeWire connection"))?;
+    let outs = a.outputs();
+    let target = outs.iter().find(|o| o.name == p.name).ok_or_else(|| {
+        let names: Vec<_> = outs.iter().map(|o| o.name.as_str()).collect();
+        Error::new(code::INVALID_PARAMS, format!("no available output {:?} (available: {})", p.name, names.join(", ")))
+    })?;
+    let desc = target.desc.clone();
+    let old = a.default_output();
+    if !dry && old.as_deref() != Some(&p.name) {
+        a.set_default_output(&p.name).map_err(failed)?;
+    }
+    Ok(Outcome {
+        effect: format!("audio output {desc}"),
+        inverse: old.filter(|o| *o != p.name).map(|o| call("audio.output", json!({ "name": o }))),
+        key: None,
+        state: json!({ "output": p.name }),
     })
 }

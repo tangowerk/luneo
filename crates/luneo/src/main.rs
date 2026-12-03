@@ -24,7 +24,7 @@ usage: luneo [--json] <command>
   panel [toggle|show|hide] [pointer]        info panel (default: toggle, keyboard mode)
   palette [toggle|show|hide] [MODE]         command palette with the panel (default: toggle);
                                             MODE: themes | backgrounds (pickers),
-                                            clipboard (history) | emoji
+                                            clipboard (history) | emoji | menu (system)
   item <title> [key=value …]                add a column item (source=cli, kind=notice;
                                             kind=needs urgency=urgent body=… id=…
                                             target='{\"command\":\"…\"}' action=…)
@@ -163,9 +163,9 @@ fn main() -> ExitCode {
             }
             "toggle" => act(Ok(("palette.toggle", json!({})))),
             "show" => act(Ok(("palette.show", json!({})))),
-            "themes" | "backgrounds" | "clipboard" | "emoji" => act(Ok(("palette.toggle", json!({ "mode": a(1) })))),
+            "themes" | "backgrounds" | "clipboard" | "emoji" | "menu" => act(Ok(("palette.toggle", json!({ "mode": a(1) })))),
             "hide" => act(Ok(("palette.hide", json!({})))),
-            v => Err(format!("palette [toggle|show|hide|themes|backgrounds|clipboard|emoji], got {v:?}")),
+            v => Err(format!("palette [toggle|show|hide|themes|backgrounds|clipboard|emoji|menu], got {v:?}")),
         },
         "panel" => {
             let verb = a(1).unwrap_or("toggle");

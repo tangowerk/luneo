@@ -36,6 +36,8 @@ on)
   bind "SUPER + CTRL + T" "palette themes" '{}'
   bind "SUPER + CTRL + V" "palette clipboard" '{}'
   bind "SUPER + CTRL + E" "palette emoji" '{}'
+  bind "SUPER + ESCAPE" "palette menu" '{}'
+  bind XF86PowerOff "palette menu" '{}'
   hyprctl eval "$lua"
   ;;
 off) hyprctl reload ;;

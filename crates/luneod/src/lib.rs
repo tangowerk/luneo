@@ -30,6 +30,7 @@ pub mod psi;
 pub mod spawn;
 pub mod status;
 pub mod sysbus;
+pub mod system;
 pub mod theme;
 pub mod themes;
 pub mod ui;

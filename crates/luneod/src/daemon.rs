@@ -44,6 +44,7 @@ pub struct Core {
     pub idle: crate::idle::Idle,
     pub polkit: Option<crate::polkit::Polkit>,
     pub media: Option<crate::media::Media>,
+    pub system: crate::system::State,
 }
 
 /// Makes `cfg` the running config.
@@ -79,6 +80,9 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
     if old.panel != app.core.config.panel {
         ui::sync_corners(app);
         status::sys_changed(app);
+    }
+    if old.display != app.core.config.display && app.core.ipc.is_some() {
+        crate::system::nightlight_sync(app);
     }
     crate::background::sync(app);
     app.core.config_text = text;
@@ -182,6 +186,7 @@ pub fn introspect(app: &App) -> Json {
         "idle": crate::idle::state(app),
         "polkit": crate::polkit::state(app),
         "media": crate::media::state(app),
+        "display": crate::system::state(app),
         "actions": actions::list(),
     })
 }
@@ -230,6 +235,7 @@ pub fn run() -> Result<(), String> {
     crate::idle::start(&mut app);
     crate::polkit::start(&mut app);
     crate::media::start(&mut app);
+    crate::system::start(&mut app);
     status::sys_changed(&mut app);
 
     app.handle()

@@ -13,7 +13,7 @@ use crate::app::App;
 
 pub type OnExit = Box<dyn FnOnce(&mut App, Option<i32>)>;
 
-fn has(bin: &str) -> bool {
+pub fn has(bin: &str) -> bool {
     std::env::var_os("PATH")
         .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(bin).is_file()))
 }
@@ -44,9 +44,14 @@ fn pidfd(pid: u32) -> Option<OwnedFd> {
 
 /// Starts `argv` detached from our stdio and reaps it when it exits.
 pub fn spawn(app: &mut App, argv: &[String], on_exit: Option<OnExit>) -> Result<u32, String> {
+    spawn_env(app, argv, &[], on_exit)
+}
+
+/// [`spawn`] with extra environment variables.
+pub fn spawn_env(app: &mut App, argv: &[String], env: &[(&str, &str)], on_exit: Option<OnExit>) -> Result<u32, String> {
     let (prog, args) = argv.split_first().ok_or("empty command")?;
     let mut cmd = Command::new(prog);
-    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null());
+    cmd.args(args).envs(env.iter().copied()).stdin(Stdio::null()).stdout(Stdio::null());
     // Children must not inherit our blocked signal mask (calloop Signals blocks SIGTERM …).
     unsafe {
         use std::os::unix::process::CommandExt;
