@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Temporarily routes the media keys, Super tap, Super+N (info panel), Super+K (palette) and
-# Super+Ctrl+L (lock), Super+Ctrl+Space/W (backgrounds) and Super+Ctrl+T (themes) to luneo
+# Temporarily routes the volume/brightness and media (MPRIS) keys, Super tap, Super+N (info panel), Super+K (palette) and
+# Super+Ctrl+L (lock), Super+Ctrl+Space/W (backgrounds), Super+Ctrl+T (themes), Super+Ctrl+V
+# (clipboard history) and Super+Ctrl+E (emoji) to luneo
 # (runtime only, ~/.config/hypr is not touched).
 # Usage: scripts/dev-binds.sh on|off    (off = `hyprctl reload`, back to the config's binds)
 # LUNEO=/path/to/luneo overrides the binary (default: this checkout's target/release/luneo).
@@ -19,6 +20,10 @@ on)
   bind XF86AudioMicMute "mic toggle" '{ locked = true }'
   bind XF86MonBrightnessUp "brightness +" "$rep"
   bind XF86MonBrightnessDown "brightness -" "$rep"
+  bind XF86AudioPlay "media play-pause" '{ locked = true }'
+  bind XF86AudioPause "media play-pause" '{ locked = true }'
+  bind XF86AudioNext "media next" '{ locked = true }'
+  bind XF86AudioPrev "media prev" '{ locked = true }'
   bind "SUPER + ALT + Z" "undo" '{}'
   # Super tap: Hyprland skips a release bind once another key came during the hold.
   bind "SUPER + SUPER_L" "panel" '{ release = true }'
@@ -29,6 +34,8 @@ on)
   bind "SUPER + CTRL + W" "palette backgrounds" '{}'
   bind "SUPER + SHIFT + CTRL + SPACE" "palette themes" '{}'
   bind "SUPER + CTRL + T" "palette themes" '{}'
+  bind "SUPER + CTRL + V" "palette clipboard" '{}'
+  bind "SUPER + CTRL + E" "palette emoji" '{}'
   hyprctl eval "$lua"
   ;;
 off) hyprctl reload ;;

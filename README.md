@@ -49,6 +49,8 @@ luneo theme <name>                              luneo set osd.timeout_ms 900
 luneo panel [toggle|show|hide] [pointer]        luneo item "Title" body=… kind=needs urgency=urgent
 luneo palette [toggle|show|hide]                luneo ask [--dry-run] [--new] "mach leiser"
 luneo palette themes|backgrounds                pickers with preview
+luneo palette clipboard|emoji                   clipboard history, emoji picker
+luneo media play-pause|next|prev                media player that started playing last
 luneo items [clear]                             luneo item rm <id> | item rm source=<s>
 luneo run <action> key=value … [--dry-run] [--yes]
 luneo undo | journal | actions | introspect | subscribe [prefix …]
@@ -133,6 +135,21 @@ Images: app icons come from the GTK icon theme (`[theme] icon_theme = "…"` ove
 notification images (`image-data`, `image-path`, local files only) show as a round avatar when
 small or square, else as a preview under the text.
 Conformance check: `scripts/notify-matrix.sh` (see the script header for a private test bus).
+
+Clipboard: luneod keeps a history of copies through `ext-data-control` (no wl-clipboard):
+text, or PNG/JPEG when there is no text, up to 200 entries and 50 MB of images in
+`~/.local/state/luneo/clipboard/`. Copies marked sensitive (`x-kde-passwordManagerHint`, as
+password managers do) are skipped. `luneo palette clipboard` (Super+Ctrl+V) lists it with a
+preview: Enter pastes (clipboard and primary selection, then Shift+Insert through a virtual
+keyboard, so terminals paste it too), Shift+Enter only copies, Del deletes an entry.
+`[clipboard] history = false` turns it off; `luneo run clipboard.clear --yes` empties it.
+Emoji: `luneo palette emoji` (Super+Ctrl+E) searches English and German CLDR keywords
+(`assets/emoji`, built by `scripts/gen-emoji.py`; Unicode License v3) and inserts the emoji the
+same way, marked sensitive. Colour emoji render everywhere (Noto Color Emoji).
+
+Media keys: `luneo media play-pause|next|prev` (XF86AudioPlay/Next/Prev) go over MPRIS to the
+player that started playing last; the OSD shows title, artist and cover (local `file://` art),
+the info panel a media row with buttons.
 
 Lock screen: `luneo lock` (also the palette and `loginctl lock-session`) starts `luneo-lock`
 (ext-session-lock-v1): password via PAM and fingerprint via fprintd at the same time, one

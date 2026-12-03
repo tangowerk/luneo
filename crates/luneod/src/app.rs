@@ -243,7 +243,10 @@ pub struct App {
     /// Image sources and their loading state.
     pub images: crate::images::Images,
     images_dirty: bool,
+    /// Pending heap trim after large images were uploaded.
+    trim_timer: Option<RegistrationToken>,
     pub bg: crate::background::Bg,
+    pub clip: crate::clipboard::Clip,
     /// Name of the theme shown (config's, or the one the palette previews).
     pub theme_id: String,
 }
@@ -301,7 +304,9 @@ pub fn connect(theme: Theme) -> Result<(App, EventLoop<'static, App>), String> {
         core: Core::default(),
         images: Default::default(),
         images_dirty: false,
+        trim_timer: None,
         bg: Default::default(),
+        clip: crate::clipboard::Clip::new(globals.bind(&qh, 1..=1, GlobalData).ok(), globals.bind(&qh, 1..=1, GlobalData).ok()),
         theme_id: "ember".into(),
     };
     let mut event_loop = event_loop;
@@ -668,8 +673,12 @@ impl App {
         let px = self.images.done(d);
         let Some(r) = self.renderer.as_mut() else { return };
         let ok = px.is_some();
+        let big = px.as_ref().is_some_and(|p| p.len() >= 1 << 20);
         if let Some(px) = px {
             r.put_image(key, px);
+        }
+        if big {
+            self.trim_later();
         }
         crate::background::image_done(self, key); // pins its textures before trimming
         if !ok {
@@ -696,13 +705,30 @@ impl App {
         }
     }
 
+    /// Gives freed heap back a little after large pixel buffers went to the GPU: they were
+    /// allocated in the image worker's arena and are freed here, after its own trim ran.
+    fn trim_later(&mut self) {
+        if let Some(t) = self.trim_timer.take() {
+            self.handle.remove(t);
+        }
+        self.trim_timer = self
+            .handle
+            .insert_source(Timer::from_duration(Duration::from_secs(1)), |_, _, app: &mut App| {
+                app.trim_timer = None;
+                // SAFETY: malloc_trim only releases free heap memory (all arenas).
+                unsafe { libc::malloc_trim(0) };
+                TimeoutAction::Drop
+            })
+            .ok();
+    }
+
     /// Image cache state for introspection.
     pub fn images_state(&self) -> serde_json::Value {
         let st = self.renderer.as_ref().map(|r| r.stats());
         serde_json::json!({
             "icon_theme": self.images.theme(),
             "held": st.map_or(0, |s| s.images),
-            "raw": self.renderer.as_ref().map_or(0, |r| r.image_keys().iter().filter(|k| k.0 >> 63 == 1).count()),
+            "raw": self.renderer.as_ref().map_or(0, |r| r.image_keys().iter().filter(|k| crate::images::is_raw(k.0)).count()),
             "bytes": st.map_or(0, |s| s.image_bytes),
             "failed": self.images.failed_count(),
             "pending": self.images.pending_count(),
@@ -716,7 +742,7 @@ impl App {
         self.images.retain_raw(|k| keep.contains(&k));
         if let Some(r) = self.renderer.as_mut() {
             for k in r.image_keys() {
-                if k.0 >> 63 == 1 && !keep.contains(&k.0) {
+                if crate::images::is_raw(k.0) && !keep.contains(&k.0) {
                     r.drop_image(k);
                 }
             }
@@ -827,7 +853,7 @@ impl App {
     }
 
     fn osd_spec(&self) -> Spec {
-        let g = osd::geometry(&self.theme);
+        let g = osd::geometry(&self.theme, self.osd_state.map_or(osd::OsdKind::Volume, |s| s.kind));
         Spec {
             layer: Layer::Overlay,
             anchor: Anchor::BOTTOM,
@@ -849,6 +875,7 @@ impl App {
             serde_json::json!({ "kind": format!("{:?}", st.kind).to_lowercase(), "value": st.value, "muted": st.muted }),
         );
         let was_visible = self.osd_visible();
+        let kind_changed = self.osd_state.is_some_and(|o| o.kind != st.kind);
         self.osd_state = Some(st);
         if !self.hold {
             if let Some(t) = self.linger_timer.take() {
@@ -862,6 +889,12 @@ impl App {
                     TimeoutAction::Drop
                 })
                 .ok();
+        }
+        if was_visible && kind_changed && self.surface_spec(&Role::Osd) != Some(&self.osd_spec()) {
+            // Media ↔ level: another size; the configure redraws.
+            let spec = self.osd_spec();
+            self.place(Role::Osd, spec);
+            return;
         }
         if was_visible {
             if matches!(self.osd_phase, Phase::Shown | Phase::Entering(_)) {
@@ -950,8 +983,9 @@ impl App {
         };
         let t = self.theme;
         let vis = osd::progress(&t, phase, now);
+        let media = if st.kind == osd::OsdKind::Media { crate::media::view(self) } else { None };
         let drawn = self.present(&Role::Osd, |_, c, _, h| {
-            osd::paint(c, &t, &st, vis, h);
+            osd::paint(c, &t, &st, vis, h, media.as_ref());
             Hits::default()
         });
         if !drawn {
@@ -992,11 +1026,12 @@ impl App {
 
     /// Renders the fully visible OSD offscreen: (w, h, premultiplied RGBA).
     pub fn snapshot_osd(&mut self, st: OsdState, scale: f32) -> Result<(u32, u32, Vec<u8>), String> {
-        let g = osd::geometry(&self.theme);
+        let g = osd::geometry(&self.theme, st.kind);
         let (w, h) = ((g.w as f32 * scale).round() as u32, (g.h as f32 * scale).round() as u32);
+        let media = crate::media::view(self);
         let r = self.renderer.as_mut().expect("renderer");
         let mut c = r.canvas(scale);
-        osd::paint(&mut c, &self.theme, &st, 1.0, h as f32 / scale);
+        osd::paint(&mut c, &self.theme, &st, 1.0, h as f32 / scale, media.as_ref());
         Ok((w, h, r.snapshot(w, h)?))
     }
 
@@ -1100,6 +1135,14 @@ impl App {
     pub fn idle_notification(&self, ms: u64, which: crate::idle::Which) -> Option<ext_idle_notification_v1::ExtIdleNotificationV1> {
         let (n, seat) = (self.idle_notifier.as_ref()?, self.seat.as_ref()?);
         Some(n.get_idle_notification(ms.min(u32::MAX as u64) as u32, seat, &self.qh, IdleData(which)))
+    }
+
+    pub fn seat(&self) -> Option<&wl_seat::WlSeat> {
+        self.seat.as_ref()
+    }
+
+    pub fn qh(&self) -> QueueHandle<App> {
+        self.qh.clone()
     }
 
     fn role_of(&self, surface: &wl_surface::WlSurface) -> Option<Role> {
@@ -1244,6 +1287,7 @@ impl SeatHandler for App {
         if self.seat.is_none() {
             self.seat = Some(seat);
             crate::idle::seat_ready(self);
+            crate::clipboard::seat_ready(self);
         }
     }
     fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, cap: Capability) {
@@ -1251,6 +1295,7 @@ impl SeatHandler for App {
         if self.seat.is_none() {
             self.seat = Some(seat.clone());
             crate::idle::seat_ready(self);
+            crate::clipboard::seat_ready(self);
         }
         if cap == Capability::Pointer && self.pointer.is_none()
             && let Ok(p) = self.seat_state.get_pointer(qh, &seat) {

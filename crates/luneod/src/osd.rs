@@ -14,6 +14,8 @@ pub enum OsdKind {
     Brightness,
     Mic,
     KbdBacklight,
+    /// Media player: artist, title and cover of the active player (`muted`: paused).
+    Media,
 }
 
 impl OsdKind {
@@ -43,6 +45,8 @@ impl OsdKind {
             OsdKind::Mic => "\u{f036c}",
             OsdKind::KbdBacklight if value == 0 => "\u{f097b}",
             OsdKind::KbdBacklight => "\u{f030c}",
+            OsdKind::Media if muted => "\u{f03e4}",
+            OsdKind::Media => "\u{f040a}",
         }
     }
 }
@@ -56,6 +60,9 @@ pub struct OsdState {
 }
 
 const BOX_W: f32 = 300.0;
+/// Media OSD: wider, with a cover.
+const MEDIA_W: f32 = 380.0;
+const COVER: f32 = 44.0;
 const PAD_X: f32 = 16.0;
 const PAD_Y: f32 = 12.0;
 const ICON: f32 = 16.0;
@@ -78,8 +85,10 @@ pub struct Geometry {
     pub box_h: f32,
 }
 
-pub fn geometry(t: &Theme) -> Geometry {
-    let box_h = (PAD_Y * 2.0 + t.fs_body * 1.3).round();
+pub fn geometry(t: &Theme, kind: OsdKind) -> Geometry {
+    let media = kind == OsdKind::Media;
+    let box_h = if media { (PAD_Y * 2.0 + COVER).round() } else { (PAD_Y * 2.0 + t.fs_body * 1.3).round() };
+    let box_w = if media { MEDIA_W } else { BOX_W };
     let (side, top, below) = match t.shadow {
         Some(s) => (s.blur, (s.blur - s.dy).max(0.0), s.blur + s.dy),
         None => (0.0, 0.0, 0.0),
@@ -88,7 +97,7 @@ pub fn geometry(t: &Theme) -> Geometry {
     // would be off-screen anyway); the slide needs room too.
     let below = below.max(t.motion.enter_y).min(BOTTOM);
     Geometry {
-        w: (BOX_W + 2.0 * side).ceil() as u32,
+        w: (box_w + 2.0 * side).ceil() as u32,
         h: (top + box_h + below).ceil() as u32,
         margin_bottom: (BOTTOM - below) as i32,
         box_x: side,
@@ -142,12 +151,13 @@ pub fn frame_interval(t: &Theme) -> Duration {
 
 /// Paints the OSD into a surface of `surface_h` logical px (physical height / scale, so the
 /// box ends on a whole pixel even at fractional scales).
-pub fn paint(c: &mut Canvas, t: &Theme, st: &OsdState, vis: f32, surface_h: f32) {
-    let g = geometry(t);
+pub fn paint(c: &mut Canvas, t: &Theme, st: &OsdState, vis: f32, surface_h: f32, media: Option<&crate::media::View>) {
+    let g = geometry(t, st.kind);
     c.set_alpha(vis);
     c.set_offset(0.0, (1.0 - vis) * t.motion.enter_y);
     let below = g.h as f32 - g.box_y - g.box_h;
-    let (x, y, w, h) = (g.box_x, g.box_y, BOX_W, surface_h - g.box_y - below);
+    let bw = if st.kind == OsdKind::Media { MEDIA_W } else { BOX_W };
+    let (x, y, w, h) = (g.box_x, g.box_y, bw, surface_h - g.box_y - below);
     let r = t.radius_pill.min(h / 2.0);
     if let Some(s) = t.shadow {
         c.shadow(x, y + s.dy, w, h, r, s.blur * 0.5, s.color);
@@ -156,6 +166,12 @@ pub fn paint(c: &mut Canvas, t: &Theme, st: &OsdState, vis: f32, surface_h: f32)
     c.border(x, y, w, h, r, t.border, t.line);
 
     let cy = y + h / 2.0;
+    if st.kind == OsdKind::Media {
+        paint_media(c, t, st, media, x, y, w, h);
+        c.set_alpha(1.0);
+        c.set_offset(0.0, 0.0);
+        return;
+    }
     let off = st.muted;
     let fg = if off { t.muted } else { t.text };
     c.text(x + PAD_X, cy, st.kind.icon(st.value, st.muted), Font { family: ICON_FONT, size: ICON, weight: 400 }, fg);
@@ -194,4 +210,60 @@ pub fn paint(c: &mut Canvas, t: &Theme, st: &OsdState, vis: f32, surface_h: f32)
     }
     c.set_alpha(1.0);
     c.set_offset(0.0, 0.0);
+}
+
+/// Media OSD content: cover (or a note glyph), title over artist, play state on the right.
+#[allow(clippy::too_many_arguments)]
+fn paint_media(c: &mut Canvas, t: &Theme, st: &OsdState, v: Option<&crate::media::View>, x: f32, y: f32, w: f32, h: f32) {
+    let r = (t.radius * 0.5).min(8.0);
+    // Same margin around the cover on all sides.
+    let (cx, cy0) = ((x + (h - COVER) / 2.0).max(x + 8.0), y + (h - COVER) / 2.0);
+    c.rrect(cx, cy0, COVER, COVER, r, t.surface_2);
+    let drawn = v.and_then(|v| v.cover).is_some_and(|k| c.image(cx, cy0, COVER, COVER, r, k));
+    if !drawn {
+        let f = Font { family: ICON_FONT, size: 20.0, weight: 400 };
+        let g = "\u{f075a}";
+        let gw = c.measure(g, f);
+        c.text(cx + (COVER - gw) / 2.0, cy0 + COVER / 2.0, g, f, t.muted);
+    }
+    let tx = cx + COVER + GAP;
+    let state_f = Font { family: ICON_FONT, size: ICON + 2.0, weight: 400 };
+    let icon = st.kind.icon(0, st.muted);
+    let iw = c.measure(icon, state_f);
+    let right = x + w - PAD_X - iw - GAP;
+    let tf = Font { family: t.font_ui, size: t.fs_body, weight: t.weight_strong };
+    let af = Font { family: t.font_ui, size: t.fs_small, weight: 400 };
+    let (title, artist) = match v {
+        Some(v) => (if v.title.is_empty() { v.player.clone() } else { v.title.clone() }, v.artist.clone()),
+        None => ("No player".to_string(), String::new()),
+    };
+    let mid = y + h / 2.0;
+    if artist.is_empty() {
+        let tl = fit(c, &title, tf, right - tx);
+        c.text(tx, mid, &tl, tf, t.text);
+    } else {
+        let tl = fit(c, &title, tf, right - tx);
+        c.text(tx, mid - t.fs_body * 0.62, &tl, tf, t.text);
+        let al = fit(c, &artist, af, right - tx);
+        c.text(tx, mid + t.fs_small * 0.78, &al, af, t.muted);
+    }
+    c.text(x + w - PAD_X - iw, mid, icon, state_f, if st.muted { t.muted } else { t.accent });
+}
+
+/// `s` cut with an ellipsis to fit `max_w`.
+pub fn fit(c: &mut Canvas, s: &str, f: Font, max_w: f32) -> String {
+    if max_w <= 0.0 {
+        return String::new();
+    }
+    if c.measure(s, f) <= max_w {
+        return s.to_string();
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let (mut lo, mut hi) = (0usize, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let cand: String = chars[..mid].iter().collect::<String>() + "…";
+        if c.measure(&cand, f) <= max_w { lo = mid } else { hi = mid - 1 }
+    }
+    chars[..lo].iter().collect::<String>().trim_end().to_string() + "…"
 }

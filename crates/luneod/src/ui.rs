@@ -89,6 +89,7 @@ fn row_ui(app: &App) -> RowUi {
     RowUi {
         menu: app.ui.menu.as_ref().map(|m| (m.id.clone(), m.entries.iter().map(|e| e.0.clone()).collect(), m.sel)),
         reply: app.ui.reply.clone(),
+        media: crate::media::view(app),
     }
 }
 
@@ -721,6 +722,11 @@ pub fn sync_corners(app: &mut App) {
 // ---------------------------------------------------------------------------------------------
 // Hooks
 
+/// The active media player or its track changed: the panel's media row follows.
+pub fn media_changed(app: &mut App) {
+    refresh_column(app);
+}
+
 pub fn status_changed(app: &mut App) {
     refresh_strip(app);
 }
@@ -852,6 +858,11 @@ fn hit(app: &mut App, h: Hit) {
             activate_and_close(app, &id);
         }
         Hit::Dismiss(id) => dismiss(app, &id),
+        Hit::Media(cmd) => {
+            if let Err(e) = crate::media::command(app, cmd, false) {
+                eprintln!("luneod: media: {e}");
+            }
+        }
         Hit::ClearAll => {
             if app.core.items.clear() > 0 {
                 items_changed(app, None);
@@ -970,11 +981,12 @@ fn reply_key(app: &mut App, k: &KeyIn) -> bool {
             }
             app.ui.reply = Some((id, t));
         }
-        Keysym::v | Keysym::V if k.ctrl => {
-            if let Some(p) = palette::clipboard() {
-                app.ui.reply = Some((id, text + &p));
+        Keysym::v | Keysym::V if k.ctrl => crate::clipboard::read_text(app, move |app, p| {
+            if let Some(r) = app.ui.reply.as_mut().filter(|r| r.0 == id) {
+                r.1.push_str(&p);
+                refresh_column(app);
             }
-        }
+        }),
         _ => {
             let typed: String = k.text.as_deref().unwrap_or("").chars().filter(|c| !c.is_control()).collect();
             if typed.is_empty() || k.ctrl || k.alt {
@@ -1208,8 +1220,19 @@ pub fn snapshot(app: &mut App, dir: &std::path::Path, scale: f32, query: &str) -
             panel::paint_marker(c, &t, true, urgent, count.max(1), dnd, w, h);
         })?;
         save(format!("marker-{name}.pam"), px)?;
+        if crate::media::view(app).is_some() {
+            let st = crate::osd::OsdState { kind: crate::osd::OsdKind::Media, value: 0, muted: false };
+            let (w, h, px) = app.snapshot_osd(st, scale)?;
+            save(format!("osd-media-{name}.pam"), (w, h, px))?;
+        }
     }
-    for (mode, tag) in [(palette::Mode::All, ""), (palette::Mode::Themes, "-themes"), (palette::Mode::Backgrounds, "-backgrounds")] {
+    for (mode, tag) in [
+        (palette::Mode::All, ""),
+        (palette::Mode::Themes, "-themes"),
+        (palette::Mode::Backgrounds, "-backgrounds"),
+        (palette::Mode::Clipboard, "-clipboard"),
+        (palette::Mode::Emoji, "-emoji"),
+    ] {
         if let Some(px) = crate::palette::snapshot_list(app, scale, query, mode)? {
             save(format!("palette{tag}-{name}.pam"), px)?;
         }

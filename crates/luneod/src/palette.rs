@@ -54,6 +54,9 @@ pub enum Kind {
     Background,
     /// A theme in the theme picker.
     Theme,
+    /// A clipboard history entry.
+    Clip,
+    Emoji,
 }
 
 impl Kind {
@@ -68,7 +71,7 @@ impl Kind {
             Kind::Shell => "shell",
             Kind::Web => "web",
             Kind::Ai => "ai",
-            Kind::Sub | Kind::Background | Kind::Theme => "",
+            Kind::Sub | Kind::Background | Kind::Theme | Kind::Clip | Kind::Emoji => "",
         }
     }
 
@@ -104,6 +107,10 @@ pub enum Run {
     SecretInput(String),
     /// Picks a background for the shown theme.
     Background(crate::themes::Pick),
+    /// Pastes a clipboard history entry (Shift+Enter: copies it only).
+    Clip(u64),
+    /// Inserts an emoji (Shift+Enter: copies it only).
+    Emoji(String),
     /// Nothing to run (invalid input; the detail says why).
     None,
 }
@@ -118,6 +125,9 @@ pub enum Mode {
     Themes,
     /// Background picker for the current theme with a preview.
     Backgrounds,
+    /// Clipboard history.
+    Clipboard,
+    Emoji,
 }
 
 impl Mode {
@@ -126,6 +136,8 @@ impl Mode {
             "all" => Some(Mode::All),
             "themes" | "theme" => Some(Mode::Themes),
             "backgrounds" | "background" => Some(Mode::Backgrounds),
+            "clipboard" | "clip" => Some(Mode::Clipboard),
+            "emoji" | "emojis" => Some(Mode::Emoji),
             _ => None,
         }
     }
@@ -137,6 +149,12 @@ pub enum Preview {
     /// Image key (cover).
     Image(u64),
     Procedural(crate::background::Proc),
+    /// Image key, fitted whole (clipboard images).
+    Contain(u64),
+    /// Text (clipboard entry).
+    Text(String),
+    /// Emoji large, with its name and keywords.
+    Emoji(String, String, String),
 }
 
 #[derive(Clone, Debug)]
@@ -477,6 +495,8 @@ fn build_base(app: &mut App) -> Vec<Entry> {
         Mode::All => {}
         Mode::Themes => return theme_picker_entries(app),
         Mode::Backgrounds => return background_entries(app),
+        Mode::Clipboard => return clip_entries(app),
+        Mode::Emoji => return emoji_entries(app),
     }
     let mut v = windows(app);
     v.extend(app_entries(&app.ui.pal, &app.images));
@@ -551,6 +571,83 @@ fn background_entries(app: &App) -> Vec<Entry> {
             e
         })
         .collect()
+}
+
+/// Short age: "now", "5m", "3h", "2d".
+fn age(t: u64) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    match now.saturating_sub(t) {
+        0..60 => "now".into(),
+        s @ 60..3600 => format!("{}m", s / 60),
+        s @ 3600..86400 => format!("{}h", s / 3600),
+        s => format!("{}d", s / 86400),
+    }
+}
+
+/// Clipboard history, newest first.
+fn clip_entries(app: &mut App) -> Vec<Entry> {
+    use crate::clipboard::Kind as K;
+    let list: Vec<crate::clipboard::Entry> = app.clip.entries().to_vec();
+    list.into_iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let (title, pv, icon) = match c.kind {
+                K::Text => {
+                    let one: String = c.preview.split_whitespace().collect::<Vec<_>>().join(" ");
+                    (one.chars().take(120).collect::<String>(), Preview::Text(c.preview.clone()), None)
+                }
+                K::Image => {
+                    let path = app.clip.path(&c);
+                    let t = match c.size {
+                        Some((w, h)) => format!("Image {w}×{h}"),
+                        None => "Image".into(),
+                    };
+                    (t, Preview::Contain(app.images.file_fit(&path, crate::images::Fit::Contain)), Some(app.images.file(&path)))
+                }
+            };
+            let mut e = Entry::new(Kind::Clip, format!("clip:{}", c.id), title, age(c.time), Run::Clip(c.id)).hay(c.preview.clone());
+            e.icon = icon;
+            e.order = i as i64;
+            e.preview = Some((pv, Vec::new()));
+            e
+        })
+        .collect()
+}
+
+/// Every emoji with a large preview.
+fn emoji_entries(app: &mut App) -> Vec<Entry> {
+    let _ = app;
+    crate::emoji::load()
+        .into_iter()
+        .enumerate()
+        .map(|(i, em)| {
+            let mut e = Entry::new(Kind::Emoji, format!("emoji:{}", em.emoji), em.name.clone(), "", Run::Emoji(em.emoji.clone()))
+                .hay(format!("{} {}", em.name, em.keywords));
+            e.order = i as i64;
+            e.preview = Some((Preview::Emoji(em.emoji, em.name, em.group), Vec::new()));
+            e
+        })
+        .collect()
+}
+
+/// The clipboard history changed while the palette is open: refresh its list.
+pub fn clipboard_changed(app: &mut App) {
+    if app.ui.pal.open.as_ref().is_none_or(|p| p.mode != Mode::Clipboard) {
+        return;
+    }
+    let sel_key = app.ui.pal.open.as_ref().and_then(|p| selected(p).map(|e| e.key.clone()));
+    let base = build_base(app);
+    if let Some(p) = app.ui.pal.open.as_mut() {
+        p.base = base;
+    }
+    search(app);
+    if let (Some(k), Some(p)) = (sel_key, app.ui.pal.open.as_mut())
+        && let Some(i) = p.results.iter().position(|e| e.key == k)
+    {
+        p.sel = i;
+        p.scroll = i.saturating_sub(ROWS - 1);
+    }
+    draw(app, ui::panel_vis(app));
 }
 
 /// Entries computed from the query itself: prefixes and commands with arguments.
@@ -680,7 +777,9 @@ fn search(app: &mut App) {
     if prefixed {
         // Only the prefix entry.
     } else if picker && q.trim().is_empty() {
-        scored = (0..p.base.len()).map(|i| (-(i as f32), i)).collect();
+        // Emoji: recently used first.
+        let recent = |e: &Entry| if p.mode == Mode::Emoji { fr.map_or(0.0, |f| f.score(&e.key)) } else { 0.0 };
+        scored = p.base.iter().enumerate().map(|(i, e)| (recent(e) * 1e6 - i as f32, i)).collect();
     } else if q.trim().is_empty() {
         for (i, e) in p.base.iter().enumerate() {
             let f = fr.map_or(0.0, |f| f.score(&e.key));
@@ -701,7 +800,12 @@ fn search(app: &mut App) {
                 // A match in the title counts more than one spread over the other words.
                 let st = pat.score(Utf32Str::new(&e.title, &mut buf), &mut p.matcher).unwrap_or(0);
                 let f = fr.map_or(0.0, |f| f.score(&e.key));
-                scored.push((s.max(st * 3 / 2) as f32 + e.kind.bias() + 6.0 * f.min(40.0), i));
+                let mut score = s.max(st * 3 / 2) as f32 + e.kind.bias() + 6.0 * f.min(40.0);
+                if p.mode == Mode::Emoji {
+                    // Keywords are words: a whole word beats a word start beats a fuzzy hit.
+                    score += word_bonus(&e.hay, q.trim());
+                }
+                scored.push((score, i));
             }
         }
     }
@@ -711,6 +815,25 @@ fn search(app: &mut App) {
     p.results = results;
     p.sel = 0;
     p.scroll = 0;
+}
+
+/// Bonus for `q` (lowercase words) found as whole words or word starts in `hay`.
+fn word_bonus(hay: &str, q: &str) -> f32 {
+    let q = q.to_lowercase();
+    let words: Vec<String> = hay.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase()).collect();
+    let mut bonus = 0.0;
+    for qw in q.split_whitespace() {
+        if words.iter().any(|w| *w == qw) {
+            bonus += 400.0;
+        } else if words.iter().any(|w| w.starts_with(qw)) {
+            bonus += 200.0;
+        }
+    }
+    // Earlier words (the name) count a little more.
+    if words.first().is_some_and(|w| q.split_whitespace().next().is_some_and(|qw| w.starts_with(qw))) {
+        bonus += 50.0;
+    }
+    bonus
 }
 
 fn sub_actions(e: &Entry, app: &App) -> Vec<Entry> {
@@ -791,6 +914,7 @@ pub fn open_mode(app: &mut App, output: Option<String>, mode: Mode) {
         Mode::All => None,
         Mode::Themes => Some(format!("theme:{}", app.theme_id)),
         Mode::Backgrounds => app.bg.current_pick().map(|p| format!("bg:{}", p.as_string())),
+        Mode::Clipboard | Mode::Emoji => None,
     };
     if let (Some(cur), Some(p)) = (cur, app.ui.pal.open.as_mut())
         && let Some(i) = p.results.iter().position(|e| e.key == cur)
@@ -824,6 +948,10 @@ pub fn close(app: &mut App) {
 /// Removes the palette only (the panel closes on its own path); restores a previewed theme.
 pub fn hide(app: &mut App) {
     let Some(p) = app.ui.pal.open.take() else { return };
+    if p.mode == Mode::Clipboard {
+        app.clip.unload();
+    }
+    let big_list = matches!(p.mode, Mode::Clipboard | Mode::Emoji);
     crate::ai::end(app);
     app.unmap(&Role::Palette);
     if let Some((t, id)) = p.preview_from {
@@ -832,6 +960,13 @@ pub fn hide(app: &mut App) {
     }
     if p.bg_preview {
         crate::background::sync(app);
+    }
+    drop(p.base);
+    drop(p.results);
+    if big_list {
+        // The emoji / clipboard lists are gone: give the freed heap back.
+        // SAFETY: malloc_trim only releases free heap memory.
+        unsafe { libc::malloc_trim(0) };
     }
     ipc::broadcast(app, "palette", json!({ "open": false }));
 }
@@ -965,6 +1100,8 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
             crate::background::sync(app);
             res
         }
+        Run::Clip(id) => crate::clipboard::use_entry(app, id, !alt).map(|_| true),
+        Run::Emoji(s) => crate::clipboard::put_text(app, &s, !alt).map(|_| true),
         Run::Complete(s) => {
             if let Some(p) = app.ui.pal.open.as_mut() {
                 p.query = s;
@@ -1002,7 +1139,7 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
             return false;
         }
         Run::Undo => actions::undo(app, false).map(|_| true).map_err(|e| e.message),
-        Run::Copy(s) => spawn::spawn(app, &["wl-copy".into(), s], None).map(|_| true),
+        Run::Copy(s) => crate::clipboard::copy_text(app, &s).map(|_| true),
         Run::Shell(cmd) => shell(app, &cmd, false).map(|_| true),
         Run::Terminal(cmd) => shell(app, &cmd, true).map(|_| true),
         Run::Web(q) => {
@@ -1191,14 +1328,16 @@ pub fn key_stored(app: &mut App, provider: &str, result: Result<(), String>) {
     }
 }
 
-/// Clipboard text (Ctrl+V); short-lived `wl-paste`.
-pub fn clipboard() -> Option<String> {
-    let out = std::process::Command::new("wl-paste").args(["--no-newline", "--type", "text/plain"]).output().ok()?;
-    if !out.status.success() {
-        return None;
+/// Ctrl+V text arrived: into the API key field (trimmed) or the query (first line).
+fn pasted(app: &mut App, t: String) {
+    let Some(p) = app.ui.pal.open.as_mut() else { return };
+    if p.secret.is_some() {
+        p.query.push_str(t.trim());
+    } else {
+        let line = t.lines().next().unwrap_or("").to_string();
+        edit(app, |q| q.push_str(&line));
     }
-    let t = String::from_utf8(out.stdout).ok()?;
-    Some(t.lines().next().unwrap_or("").to_string())
+    draw(app, ui::panel_vis(app));
 }
 
 /// Enter / Esc / arrows while the AI view is shown with an empty prompt. True: handled.
@@ -1260,7 +1399,7 @@ fn ai_view_key(app: &mut App, k: &KeyIn, empty: bool) -> bool {
         Keysym::c | Keysym::C if k.ctrl => {
             let answer = app.core.ai.session.as_ref().and_then(|s| s.turns.last()).map(|t| t.answer.trim().to_string());
             match answer.filter(|a| !a.is_empty()) {
-                Some(a) => match spawn::spawn(app, &["wl-copy".into(), a], None) {
+                Some(a) => match crate::clipboard::copy_text(app, &a) {
                     Ok(_) => set_note(app, "answer copied".to_string(), false),
                     Err(e) => set_note(app, e, true),
                 },
@@ -1359,11 +1498,7 @@ fn secret_key(app: &mut App, k: &KeyIn) -> bool {
             p.query.pop();
         }
         Keysym::u if k.ctrl => p.query.clear(),
-        Keysym::v if k.ctrl => {
-            if let Some(t) = clipboard() {
-                p.query.push_str(t.trim());
-            }
-        }
+        Keysym::v if k.ctrl => crate::clipboard::read_text(app, pasted),
         _ => {
             if let Some(text) = k.text.as_ref().filter(|s| !k.ctrl && !k.alt && !s.chars().any(char::is_control)) {
                 p.query.push_str(text);
@@ -1434,12 +1569,23 @@ pub fn key(app: &mut App, k: KeyIn) {
         Keysym::BackSpace => edit(app, |q| {
             q.pop();
         }),
-        Keysym::u if k.ctrl => edit(app, String::clear),
-        Keysym::v if k.ctrl => {
-            if let Some(t) = clipboard() {
-                edit(app, |q| q.push_str(&t));
+        Keysym::Delete if p.mode == Mode::Clipboard && !in_sub => {
+            if let Some(Run::Clip(id)) = selected(p).map(|e| e.run.clone()) {
+                let sel = p.sel;
+                app.clip.remove(id);
+                let base = build_base(app);
+                if let Some(p) = app.ui.pal.open.as_mut() {
+                    p.base = base;
+                }
+                search(app);
+                if let Some(p) = app.ui.pal.open.as_mut() {
+                    p.sel = sel.min(p.results.len().saturating_sub(1));
+                    p.scroll = p.sel.saturating_sub(ROWS - 1).min(p.scroll.max(p.sel.saturating_sub(ROWS - 1)));
+                }
             }
         }
+        Keysym::u if k.ctrl => edit(app, String::clear),
+        Keysym::v if k.ctrl => crate::clipboard::read_text(app, pasted),
         Keysym::w if k.ctrl => edit(app, delete_word),
         _ => {
             if let Some(text) = k.text.filter(|s| !k.ctrl && !k.alt && !s.chars().any(char::is_control)) {
@@ -1744,6 +1890,8 @@ fn row(c: &mut Canvas, t: &Theme, e: &Entry, x: f32, y: f32, w: f32, selected: b
             Kind::Background if e.icon.is_none() => Some("\u{f03e}"),
             Kind::Background => None,
             Kind::Theme => Some("\u{f1fc}"),
+            Kind::Clip if e.icon.is_none() => Some("\u{f0ea}"),
+            Kind::Clip | Kind::Emoji => None,
             Kind::Action => Some("\u{f0e7}"),
             Kind::Setting => Some("\u{f013}"),
             Kind::Undo => Some("\u{f0e2}"),
@@ -1757,6 +1905,20 @@ fn row(c: &mut Canvas, t: &Theme, e: &Entry, x: f32, y: f32, w: f32, selected: b
                 let f = Font { family: crate::theme::ICON_FONT, size: 15.0, weight: 400 };
                 let gw = c.measure(g, f);
                 c.text(lx + (ICON - gw) / 2.0, cy, g, f, if selected { t.accent } else { t.muted });
+            }
+            None if e.kind == Kind::Emoji => {
+                if let Run::Emoji(em) = &e.run {
+                    let f = Font { family: t.font_ui, size: 18.0, weight: 400 };
+                    let gw = c.measure(em, f);
+                    c.text(lx + (ICON - gw) / 2.0, cy, em, f, t.text);
+                }
+            }
+            None if e.kind == Kind::Clip => {
+                if let Some(k) = e.icon {
+                    let r = (t.radius * 0.3).min(4.0);
+                    c.rrect(lx, cy - ICON / 2.0, ICON, ICON, r, t.surface_2);
+                    c.image(lx, cy - ICON / 2.0, ICON, ICON, r, k);
+                }
             }
             None => panel::app_icon(c, t, lx, cy - ICON / 2.0, ICON, e.icon, &e.title),
         }
@@ -1811,6 +1973,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, p: &Palette, vis: f32, ai: Option<&AiVie
                 Mode::All => "Search apps, windows, actions, settings",
                 Mode::Themes => "Pick a theme",
                 Mode::Backgrounds => "Pick a background",
+                Mode::Clipboard => "Search the clipboard history",
+                Mode::Emoji => "Search emoji (english or german)",
             };
             c.text(tx + 6.0, cy, hint, qf, t.faint);
         }
@@ -1849,7 +2013,11 @@ pub fn paint(c: &mut Canvas, t: &Theme, p: &Palette, vis: f32, ai: Option<&AiVie
             c.text(x + pad, cy + ROW_H / 2.0, "No matches", ui_font(t, t.fs_body, false), t.muted);
             cy += ROW_H;
         }
-        let lw = if p.mode == Mode::All { w } else { PICK_LIST_W };
+        let lw = match p.mode {
+            Mode::All => w,
+            Mode::Clipboard => CLIP_LIST_W,
+            _ => PICK_LIST_W,
+        };
         let list_top = cy;
         for (i, e) in items.iter().enumerate().skip(scroll).take(ROWS) {
             row(c, t, e, x, cy, lw, i == sel);
@@ -1892,7 +2060,11 @@ pub fn paint(c: &mut Canvas, t: &Theme, p: &Palette, vis: f32, ai: Option<&AiVie
             let count = if n > ROWS { format!("{}–{} of {n}", scroll + 1, (scroll + ROWS).min(n)) } else { String::new() };
             let cw = c.measure(&count, ff);
             c.text(x + w - pad - cw, fy, &count, ff, t.faint);
-            if p.mode != Mode::All {
+            if p.mode == Mode::Clipboard {
+                ("enter paste · shift+enter copy · del delete · type to filter".to_string(), t.muted)
+            } else if p.mode == Mode::Emoji {
+                ("enter insert · shift+enter copy · type to filter".to_string(), t.muted)
+            } else if p.mode != Mode::All {
                 ("↑↓ preview · enter apply · esc revert · type to filter".to_string(), t.muted)
             } else {
                 let hint = if p.sub.is_some() { "enter run · esc back" } else { "enter run · tab actions · esc close" };
@@ -1921,15 +2093,66 @@ pub fn paint(c: &mut Canvas, t: &Theme, p: &Palette, vis: f32, ai: Option<&AiVie
 
 /// List width in the pickers; the preview takes the rest.
 const PICK_LIST_W: f32 = 250.0;
+/// Clipboard entries are text: a wider list.
+const CLIP_LIST_W: f32 = 330.0;
 
 /// Picker preview: the background (cover, 16:10) with the theme's colours below.
 #[allow(clippy::too_many_arguments)]
 fn paint_preview(c: &mut Canvas, t: &Theme, pv: &Preview, sw: &[luneo_render::Rgba], x: f32, y: f32, w: f32, h: f32) {
     let m = 14.0;
     let (bx, bw) = (x + m * 0.5, w - m * 1.5);
-    let bh = (bw * 10.0 / 16.0).min(h - m - if sw.is_empty() { 0.0 } else { 34.0 }).round();
     let by = y + m * 0.5;
     let r = (t.radius * 0.6).min(10.0);
+    match pv {
+        Preview::Text(s) => {
+            let bh = h - m;
+            c.rrect(bx, by, bw, bh, r, t.surface_2);
+            let f = Font { family: t.font_num, size: t.fs_small, weight: 400 };
+            let lh = (t.fs_small * 1.45).round();
+            let max = ((bh - 20.0) / lh).floor().max(1.0) as usize;
+            let mut lines = Vec::new();
+            for para in s.lines() {
+                lines.extend(if para.trim().is_empty() { vec![String::new()] } else { wrap(c, para, f, bw - 24.0) });
+                if lines.len() > max {
+                    break;
+                }
+            }
+            let cut = lines.len() > max;
+            lines.truncate(max);
+            if cut && let Some(l) = lines.last_mut() {
+                *l = fit(c, &format!("{l} …"), f, bw - 24.0);
+            }
+            for (i, l) in lines.iter().enumerate() {
+                c.text(bx + 12.0, by + 10.0 + lh * (i as f32 + 0.5), l, f, t.text);
+            }
+            return;
+        }
+        Preview::Contain(k) => {
+            let bh = h - m;
+            c.rrect(bx, by, bw, bh, r, t.surface_2);
+            c.image(bx + 8.0, by + 8.0, bw - 16.0, bh - 16.0, 0.0, *k);
+            return;
+        }
+        Preview::Emoji(em, name, group) => {
+            let bh = h - m;
+            c.rrect(bx, by, bw, bh, r, t.surface_2);
+            let f = Font { family: t.font_ui, size: 96.0, weight: 400 };
+            let ew = c.measure(em, f);
+            let cy = by + bh * 0.42;
+            c.text(bx + (bw - ew) / 2.0, cy, em, f, t.text);
+            let nf = ui_font(t, t.fs_body, true);
+            let n = fit(c, name, nf, bw - 24.0);
+            let nw = c.measure(&n, nf);
+            c.text(bx + (bw - nw) / 2.0, cy + 80.0, &n, nf, t.text);
+            let gf = ui_font(t, t.fs_small, false);
+            let g = label(t, group);
+            let gw = c.measure(&g, gf);
+            c.text(bx + (bw - gw) / 2.0, cy + 104.0, &g, gf, t.faint);
+            return;
+        }
+        _ => {}
+    }
+    let bh = (bw * 10.0 / 16.0).min(h - m - if sw.is_empty() { 0.0 } else { 34.0 }).round();
     c.rrect(bx, by, bw, bh, r, luneo_render::Rgba(0, 0, 0, 255));
     match pv {
         Preview::Image(k) => {
@@ -1939,6 +2162,7 @@ fn paint_preview(c: &mut Canvas, t: &Theme, pv: &Preview, sw: &[luneo_render::Rg
             // The backdrop has no rounding: draw it a corner radius inside.
             c.backdrop(bx + r * 0.3, by + r * 0.3, bw - r * 0.6, bh - r * 0.6, pr.top, pr.bottom, pr.glow);
         }
+        _ => {}
     }
     c.border(bx, by, bw, bh, r, t.border.max(1.0), t.line);
     if sw.is_empty() {
@@ -2040,6 +2264,14 @@ pub fn type_keys(app: &mut App, keys: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whole_words_win() {
+        let heart = "red heart emotion love rotes herz";
+        let bosnia = "flag: Bosnia & Herzegovina flag bosnia herzegowina";
+        assert!(word_bonus(heart, "herz") > word_bonus(bosnia, "herz"));
+        assert_eq!(word_bonus("cat face", "dog"), 0.0);
+    }
 
     #[test]
     fn words_are_deleted() {

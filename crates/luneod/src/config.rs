@@ -25,6 +25,20 @@ pub struct Config {
     pub notify: NotifyCfg,
     pub idle: IdleCfg,
     pub polkit: PolkitCfg,
+    pub clipboard: ClipboardCfg,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ClipboardCfg {
+    /// Keep a history of copies (Super+Ctrl+V); off: nothing is read or stored.
+    pub history: bool,
+}
+
+impl Default for ClipboardCfg {
+    fn default() -> Self {
+        ClipboardCfg { history: true }
+    }
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]

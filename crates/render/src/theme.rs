@@ -12,6 +12,8 @@ pub const FONT_FILES: &[&str] = &[
     "/usr/share/fonts/Adwaita/AdwaitaSans-Italic.ttf",
     "/usr/share/fonts/Adwaita/AdwaitaMono-Regular.ttf",
     "/usr/share/fonts/Adwaita/AdwaitaMono-Bold.ttf",
+    // Colour emoji (memory-mapped: only glyphs drawn cost memory).
+    "/usr/share/fonts/noto/NotoColorEmoji.ttf",
 ];
 
 /// Icons come from the Nerd Font in every theme.

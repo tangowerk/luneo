@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::os::fd::OwnedFd;
 use std::time::Duration;
 
-use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Style, SwashCache, Weight, fontdb};
+use cosmic_text::{Attrs, Buffer, CacheKey, Family, FontSystem, Metrics, Shaping, Style, SwashCache, Weight, fontdb};
 use gpu::{Buf, Gpu, Grave, Push, Target, Tex};
 
 /// Largest logical font size drawn from the bitmap atlas (KC's blind A/B in M2b).
@@ -90,6 +90,15 @@ struct Content {
     images: HashMap<ImageKey, ImgEntry>,
     missing: Vec<ImageKey>,
     canvases: u64,
+    /// Free texture slots.
+    free_slots: Vec<u32>,
+    /// Images put since the last frame: (slot, w, h, pixels).
+    uploads: Vec<(u32, u32, u32, Vec<u8>)>,
+    /// Whether a font has colour glyph tables (emoji).
+    color_fonts: HashMap<fontdb::ID, bool>,
+    /// Colour glyphs as images: (image key, left, top); None when the glyph has no colour image.
+    color_glyphs: HashMap<CacheKey, Option<(ImageKey, i32, i32)>>,
+    next_color: u64,
 }
 
 /// Memory held for text, for measurements.
@@ -113,9 +122,6 @@ pub struct Renderer {
     next_id: u64,
     /// Texture per slot.
     texs: Vec<Option<Tex>>,
-    free_slots: Vec<u32>,
-    /// Images put since the last frame: (slot, w, h, pixels).
-    uploads: Vec<(u32, u32, u32, Vec<u8>)>,
     /// Freed resources waiting for the GPU to pass a submit; slots return after that.
     graves: Vec<(u64, Grave, Option<u32>)>,
 }
@@ -183,6 +189,11 @@ impl Renderer {
                 images: HashMap::new(),
                 missing: Vec::new(),
                 canvases: 0,
+                free_slots: (0..gpu::MAX_TEX).rev().collect(),
+                uploads: Vec::new(),
+                color_fonts: HashMap::new(),
+                color_glyphs: HashMap::new(),
+                next_color: 0,
             },
             glyph_buf: None,
             glyphs_uploaded: 0,
@@ -190,8 +201,6 @@ impl Renderer {
             atlas_uploaded: 0,
             next_id: 0,
             texs: (0..gpu::MAX_TEX).map(|_| None).collect(),
-            free_slots: (0..gpu::MAX_TEX).rev().collect(),
-            uploads: Vec::new(),
             graves: Vec::new(),
         })
     }
@@ -225,9 +234,9 @@ impl Renderer {
         assert_eq!(px.len(), (key.1 * key.2 * 4) as usize, "image size");
         self.collect_graves();
         self.drop_image(key);
-        let Some(slot) = self.free_slots.pop() else { return false };
+        let Some(slot) = self.c.free_slots.pop() else { return false };
         let bytes = px.len();
-        self.uploads.push((slot, key.1, key.2, px));
+        self.c.uploads.push((slot, key.1, key.2, px));
         self.c.images.insert(key, ImgEntry { slot, bytes, used: self.c.canvases, pinned: false });
         true
     }
@@ -244,9 +253,9 @@ impl Renderer {
     /// Frees an image (once the GPU is done with frames that use it).
     pub fn drop_image(&mut self, key: ImageKey) {
         let Some(e) = self.c.images.remove(&key) else { return };
-        if let Some(i) = self.uploads.iter().position(|u| u.0 == e.slot) {
-            self.uploads.swap_remove(i);
-            self.free_slots.push(e.slot);
+        if let Some(i) = self.c.uploads.iter().position(|u| u.0 == e.slot) {
+            self.c.uploads.swap_remove(i);
+            self.c.free_slots.push(e.slot);
         } else if let Some(t) = self.texs[e.slot as usize].take() {
             self.graves.push((self.gpu.submitted(), Grave::Tex(t), Some(e.slot)));
         }
@@ -291,7 +300,7 @@ impl Renderer {
             if self.graves[i].0 <= done {
                 let (_, g, slot) = self.graves.swap_remove(i);
                 self.gpu.bury(g);
-                self.free_slots.extend(slot);
+                self.c.free_slots.extend(slot);
             } else {
                 i += 1;
             }
@@ -301,10 +310,10 @@ impl Renderer {
     /// Submits pending image uploads (before the frame that draws them, on the same queue).
     fn flush_uploads(&mut self) {
         self.collect_graves();
-        if self.uploads.is_empty() {
+        if self.c.uploads.is_empty() {
             return;
         }
-        let ups = std::mem::take(&mut self.uploads);
+        let ups = std::mem::take(&mut self.c.uploads);
         let items: Vec<(u32, u32, &[u8], u32)> = ups.iter().map(|(slot, w, h, px)| (*w, *h, px.as_slice(), *slot)).collect();
         match self.gpu.upload_textures(&items) {
             Ok((texs, graves, value)) => {
@@ -318,7 +327,7 @@ impl Renderer {
                 eprintln!("luneo-render: image upload: {e}");
                 let slots: Vec<u32> = ups.iter().map(|u| u.0).collect();
                 self.c.images.retain(|_, e| !slots.contains(&e.slot));
-                self.free_slots.extend(slots);
+                self.c.free_slots.extend(slots);
             }
         }
     }
@@ -684,13 +693,41 @@ impl Canvas<'_> {
         let s = self.s;
         let (ox, oy) = (((x + self.dx) * s).round(), ((top + self.dy) * s).round());
         let bitmap = f.size <= ATLAS_MAX_PX;
-        let Content { fonts, swash, vector, atlas, insts, .. } = &mut *self.c;
+        let Content { fonts, swash, vector, atlas, insts, color_fonts, color_glyphs, next_color, free_slots, uploads, images, canvases, .. } =
+            &mut *self.c;
         let (mut wmax, mut hmax) = (0.0f32, 0.0f32);
         for run in buf.layout_runs() {
             wmax = wmax.max(run.line_w);
             hmax = run.line_top + run.line_height;
             for g in run.glyphs {
                 let color = colors.get(g.metadata).or(colors.first()).copied().unwrap_or_default();
+                let is_color = *color_fonts.entry(g.font_id).or_insert_with(|| {
+                    fonts.get_font(g.font_id, g.font_weight).is_some_and(|f| {
+                        let f = f.as_swash();
+                        [b"CBDT", b"COLR", b"sbix"].iter().any(|t| f.table(swash::tag_from_bytes(t)).is_some())
+                    })
+                });
+                if is_color {
+                    // Emoji: the font's colour image as a texture, faded with the text's alpha.
+                    let pg = g.physical((ox, oy + run.line_y), 1.0);
+                    let known = color_glyphs.get(&pg.cache_key).copied();
+                    let cg = match known {
+                        Some(Some(cg)) if images.contains_key(&cg.0) => Some(cg),
+                        Some(None) => None,
+                        _ => {
+                            let cg = color_glyph(fonts, swash, pg.cache_key, next_color, free_slots, uploads, images, *canvases);
+                            color_glyphs.insert(pg.cache_key, cg);
+                            cg
+                        }
+                    };
+                    let Some((key, left, gtop)) = cg else { continue };
+                    let Some(e) = images.get_mut(&key) else { continue };
+                    e.used = *canvases;
+                    let rect = [(pg.x + left) as f32, (pg.y - gtop) as f32, key.1 as f32, key.2 as f32];
+                    let a = color[3];
+                    insts.push(Inst { rect, color: [a, a, a, a], a: [3.0, 0.0, e.slot as f32, 0.0], b: rect });
+                    continue;
+                }
                 if bitmap {
                     // Same placement as the CPU renderer: subpixel bins in x, whole pixels in y.
                     let pg = g.physical((ox, oy + run.line_y), 1.0);
@@ -711,3 +748,39 @@ impl Canvas<'_> {
         (wmax / s, hmax / s)
     }
 }
+
+/// Rasterizes a colour glyph (premultiplied RGBA) and queues it as an image. None: no colour
+/// image for the glyph, or no free texture slot.
+#[allow(clippy::too_many_arguments)]
+fn color_glyph(
+    fonts: &mut FontSystem,
+    swash: &mut SwashCache,
+    key: CacheKey,
+    next: &mut u64,
+    free_slots: &mut Vec<u32>,
+    uploads: &mut Vec<(u32, u32, u32, Vec<u8>)>,
+    images: &mut HashMap<ImageKey, ImgEntry>,
+    now: u64,
+) -> Option<(ImageKey, i32, i32)> {
+    let img = swash.get_image_uncached(fonts, key)?;
+    let (w, h) = (img.placement.width, img.placement.height);
+    if img.content != cosmic_text::SwashContent::Color || w == 0 || h == 0 {
+        return None;
+    }
+    let mut px = img.data;
+    for p in px.as_chunks_mut::<4>().0 {
+        let a = p[3] as u32;
+        for c in &mut p[..3] {
+            *c = ((*c as u32 * a + 127) / 255) as u8;
+        }
+    }
+    let slot = free_slots.pop()?;
+    *next += 1;
+    let k = (COLOR_GLYPH_KEYS | *next, w, h);
+    uploads.push((slot, w, h, px));
+    images.insert(k, ImgEntry { slot, bytes: (w * h * 4) as usize, used: now, pinned: false });
+    Some((k, img.placement.left, img.placement.top))
+}
+
+/// Image keys of colour glyphs: the two top bits set (callers' keys must not use that range).
+pub const COLOR_GLYPH_KEYS: u64 = 0b11 << 62;
