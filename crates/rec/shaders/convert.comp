@@ -2,26 +2,57 @@
 // Captured BGRA frame → NV12 (BT.709, limited range) in a storage buffer.
 // One invocation writes a 4x2 pixel block: two words of luma and one word of chroma (U V U V).
 // Pixels outside `dst` are black; inside, `src` (normalised texture rect) is sampled bilinearly.
+// With cam_on the webcam (binding 2) goes on top as a rounded rectangle with a thin border.
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
 layout(set = 0, binding = 0) uniform sampler2D img;
 layout(set = 0, binding = 1, std430) writeonly buffer Out { uint data[]; };
+layout(set = 0, binding = 2) uniform sampler2D cam;
 
 layout(push_constant) uniform PC {
     vec4 src;     // u0 v0 u1 v1
     vec4 dst;     // x y w h in frame pixels
+    vec4 cam;     // webcam box x y w h in frame pixels
+    vec4 cam_uv;  // webcam texture part u0 v0 u1 v1
+    vec4 border;  // rgb, width in pixels
     uvec2 size;   // aligned frame size (multiple of 16)
+    float cam_r;  // corner radius
+    uint cam_on;
 } pc;
 
 const vec3 KY = vec3(0.2126, 0.7152, 0.0722);
 
-vec3 rgb_at(vec2 p) {
+vec3 screen_at(vec2 p) {
     vec2 rel = (p - pc.dst.xy) / pc.dst.zw;
     if (any(lessThan(rel, vec2(0.0))) || any(greaterThanEqual(rel, vec2(1.0)))) {
         return vec3(0.0);
     }
     return texture(img, mix(pc.src.xy, pc.src.zw, rel)).rgb;
+}
+
+// Signed distance to the rounded webcam box.
+float cam_dist(vec2 p) {
+    vec2 h = pc.cam.zw * 0.5;
+    vec2 q = abs(p - pc.cam.xy - h) - h + pc.cam_r;
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - pc.cam_r;
+}
+
+vec3 rgb_at(vec2 p) {
+    vec3 c = screen_at(p);
+    if (pc.cam_on == 0u) {
+        return c;
+    }
+    float d = cam_dist(p);
+    if (d > 1.0) {
+        return c;
+    }
+    vec2 rel = clamp((p - pc.cam.xy) / pc.cam.zw, 0.0, 1.0);
+    vec3 v = texture(cam, mix(pc.cam_uv.xy, pc.cam_uv.zw, rel)).rgb;
+    // Border ring inside the edge.
+    float ring = clamp(d + pc.border.w + 0.5, 0.0, 1.0);
+    v = mix(v, pc.border.rgb, ring);
+    return mix(c, v, clamp(0.5 - d, 0.0, 1.0));
 }
 
 uint luma(vec3 c) {

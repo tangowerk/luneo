@@ -386,6 +386,13 @@ pub const ACTIONS: &[Def] = &[
         run: capture_start,
     },
     Def {
+        name: "capture.edit",
+        class: Class::ReadOnly,
+        summary: "Open the annotation editor (arrows, boxes, text, numbers, pixelate, crop) for an image: a file, the clipboard image, or by default the latest screenshot",
+        schema: schema::<EditParams>,
+        run: capture_edit,
+    },
+    Def {
         name: "capture.stop",
         class: Class::ReadOnly,
         summary: "Stop the running screen recording (the file is kept)",
@@ -590,6 +597,17 @@ struct CaptureParams {
     output: Option<String>,
     /// Seconds to wait (with a countdown) before a monitor or window capture.
     delay: Option<u32>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct EditParams {
+    /// Image file (PNG or JPEG); default: the latest screenshot.
+    file: Option<String>,
+    /// Edit the image on the clipboard instead.
+    clipboard: Option<bool>,
+    /// Edit this clipboard history entry (an image).
+    clipboard_id: Option<u64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1264,6 +1282,33 @@ fn capture_start(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         crate::capture::start(app, mode, target.clone(), delay).map_err(failed)?;
     }
     Ok(Outcome { effect: format!("capture {mode:?} {target:?}"), inverse: None, key: None, state: Json::Null })
+}
+
+fn capture_edit(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    use crate::clipboard::Kind;
+    let p: EditParams = params(p)?;
+    let (file, out) = if let Some(f) = &p.file {
+        (std::path::PathBuf::from(crate::capture::expand_home(f)), None)
+    } else if p.clipboard == Some(true) || p.clipboard_id.is_some() {
+        let entries = app.clip.entries();
+        let e = match p.clipboard_id {
+            Some(id) => entries.iter().find(|e| e.id == id),
+            None => entries.first(),
+        };
+        let Some(e) = e.filter(|e| e.kind == Kind::Image).cloned() else {
+            return Err(failed("the clipboard holds no image".to_string()));
+        };
+        (app.clip.path(&e), Some(crate::capture::edit::clipboard_out(app)))
+    } else {
+        let Some(f) = crate::capture::edit::last_screenshot(app) else {
+            return Err(failed("no screenshot found".to_string()));
+        };
+        (f, None)
+    };
+    if !dry {
+        crate::capture::edit::open(app, &file, out, None).map_err(failed)?;
+    }
+    Ok(Outcome { effect: format!("editor opened for {}", file.display()), inverse: None, key: None, state: Json::Null })
 }
 
 fn capture_stop(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {

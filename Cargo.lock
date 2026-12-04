@@ -694,6 +694,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "luneo-edit"
+version = "0.1.0"
+dependencies = [
+ "calloop",
+ "cosmic-text",
+ "luneo-render",
+ "png",
+ "serde",
+ "serde_json",
+ "smithay-client-toolkit",
+ "tiny-skia",
+ "wayland-client",
+ "wayland-protocols",
+ "zune-jpeg",
+]
+
+[[package]]
 name = "luneo-lock"
 version = "0.1.0"
 dependencies = [
@@ -731,6 +748,7 @@ dependencies = [
  "serde_json",
  "wayland-client",
  "wayland-protocols",
+ "zune-jpeg",
 ]
 
 [[package]]

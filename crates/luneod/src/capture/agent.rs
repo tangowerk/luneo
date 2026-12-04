@@ -219,9 +219,10 @@ pub const ZOOM: &str = "screen_zoom";
 pub const OCR: &str = "screen_ocr";
 pub const SAVE: &str = "screen_save";
 pub const COMPARE: &str = "screen_compare";
+pub const ANNOTATE: &str = "image_annotate";
 
 pub fn is_tool(name: &str) -> bool {
-    matches!(name, CAPTURE | ZOOM | OCR | SAVE | COMPARE)
+    matches!(name, CAPTURE | ZOOM | OCR | SAVE | COMPARE | ANNOTATE)
 }
 
 pub fn tools() -> Vec<Json> {
@@ -289,6 +290,22 @@ pub fn tools() -> Vec<Json> {
                 }
             }
         }),
+        json!({
+            "name": ANNOTATE,
+            "description": "Draw annotations onto a picture (to show the user something): `image` (id; coordinates in the pixels of the image you were shown) or `file` (PNG/JPEG; coordinates in file pixels). objects: list of {\"type\": \"arrow\", \"from\": [x, y], \"to\": [x, y]} (head at `to`), {\"type\": \"rect\", \"rect\": [x, y, w, h]}, {\"type\": \"pen\", \"points\": [[x, y], …]}, {\"type\": \"text\", \"at\": [x, y] (top left), \"text\": \"…\"}, {\"type\": \"number\", \"at\": [x, y] (centre), \"n\": 1 (default: next)}, {\"type\": \"pixelate\", \"rect\": [x, y, w, h]} (unreadable blocks), {\"type\": \"highlight\", \"from\": [x, y], \"to\": [x, y]}; each with optional color (accent, red (default), yellow, green, blue, white, black or #rrggbb) and width (s, m (default), l or pixels). crop: [x, y, w, h] keeps only that part. Writes a PNG (`out`, an absolute .png path; default ~/Pictures/Screenshots/agent-annotated-….png) and returns it as a picture. open: true also opens it in the user's annotation editor with the objects still editable (Enter there saves over `out` and copies it).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "image": { "type": "integer" },
+                    "file": { "type": "string" },
+                    "objects": { "type": "array", "items": { "type": "object" } },
+                    "crop": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
+                    "out": { "type": "string" },
+                    "open": { "type": "boolean" }
+                },
+                "required": ["objects"]
+            }
+        }),
     ]
 }
 
@@ -307,6 +324,10 @@ struct Args {
     reference: Option<String>,
     reference_image: Option<u64>,
     fuzz: Option<f64>,
+    objects: Option<Json>,
+    crop: Option<Json>,
+    out: Option<String>,
+    open: Option<bool>,
 }
 
 impl Args {
@@ -358,6 +379,7 @@ pub fn call(app: &mut App, tool: &str, args: Json, reply: Reply) {
             reply(app, r)
         }
         COMPARE => compare(app, a, reply),
+        ANNOTATE => annotate(app, a, reply),
         _ => reply(app, Err(format!("unknown tool {tool}"))),
     }
 }
@@ -730,6 +752,95 @@ fn compare(app: &mut App, a: Args, reply: Reply) {
         },
         move |app: &mut App, r| match r {
             Ok((t, jpg)) => reply(app, Ok((t, vec![base64(&jpg)]))),
+            Err(e) => reply(app, Err(e)),
+        },
+    );
+}
+
+/// Scales every coordinate of an annotation document (shown image → full resolution).
+fn scale_doc(v: &mut Json, f: f64) {
+    let scale = |x: &mut Json| {
+        if let Some(n) = x.as_f64() {
+            *x = json!(n * f);
+        }
+    };
+    let scale_pt = |p: &mut Json| p.as_array_mut().into_iter().flatten().for_each(scale);
+    if let Some(c) = v.get_mut("crop") {
+        scale_pt(c);
+    }
+    for o in v.get_mut("objects").and_then(|o| o.as_array_mut()).into_iter().flatten() {
+        for k in ["from", "to", "at", "rect"] {
+            if let Some(p) = o.get_mut(k) {
+                scale_pt(p);
+            }
+        }
+        if let Some(ps) = o.get_mut("points").and_then(|p| p.as_array_mut()) {
+            ps.iter_mut().for_each(scale_pt);
+        }
+        if let Some(w) = o.get_mut("width") {
+            scale(w);
+        }
+    }
+}
+
+fn annotate(app: &mut App, a: Args, reply: Reply) {
+    let (src, factor) = match (&a.file, a.image) {
+        (Some(f), None) => (PathBuf::from(super::expand_home(f)), 1.0),
+        (None, Some(id)) => match image(app, id) {
+            Ok(i) => (i.path.clone(), i.full.0 as f64 / i.shown.0.max(1) as f64),
+            Err(e) => return reply(app, Err(e)),
+        },
+        _ => return reply(app, Err("give exactly one of image, file".into())),
+    };
+    let Some(objects) = a.objects.clone().filter(|o| o.is_array()) else {
+        return reply(app, Err("objects: a list is needed".into()));
+    };
+    let out = match &a.out {
+        Some(f) => match png_target(app, 0, Some(f)) {
+            Ok(p) => p,
+            Err(e) => return reply(app, Err(e)),
+        },
+        None => {
+            let d = super::out::shot_dir(app);
+            if let Err(e) = std::fs::create_dir_all(&d) {
+                return reply(app, Err(format!("{}: {e}", d.display())));
+            }
+            let base = format!("agent-annotated-{}", super::out::stamp());
+            (1..)
+                .map(|i| d.join(if i == 1 { format!("{base}.png") } else { format!("{base}-{i}.png") }))
+                .find(|p| !p.exists())
+                .expect("a free name")
+        }
+    };
+    let mut doc = json!({ "objects": objects });
+    if let Some(c) = &a.crop {
+        doc["crop"] = c.clone();
+    }
+    if factor != 1.0 {
+        scale_doc(&mut doc, factor);
+    }
+    let theme = super::edit::theme(app);
+    let open = a.open.unwrap_or(false);
+    let (src2, out2, doc2) = (src.clone(), out.clone(), doc.clone());
+    background(
+        app,
+        "luneo-agent",
+        move || -> Result<(u32, u32, Vec<u8>), String> {
+            super::edit::annotate(&src2, &doc2, &out2, theme)?;
+            let s = load_png(&out2)?;
+            Ok((s.w, s.h, jpeg(&fit(&s, LONG_EDGE))?))
+        },
+        move |app: &mut App, r| match r {
+            Ok((w, h, jpg)) => {
+                let mut text = format!("annotated image {} ({w}x{h} px)", out.display());
+                if open {
+                    match super::edit::open(app, &src, Some(out.clone()), Some(doc)) {
+                        Ok(_) => text.push_str("; opened in the user's editor"),
+                        Err(e) => text.push_str(&format!("; editor not opened: {e}")),
+                    }
+                }
+                reply(app, Ok((text, vec![base64(&jpg)])))
+            }
             Err(e) => reply(app, Err(e)),
         },
     );

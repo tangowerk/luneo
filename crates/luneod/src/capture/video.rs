@@ -2,9 +2,13 @@
 //! (time, pause/resume, stop) outside the recorded area, a red dot in the marker, and the
 //! toast with the first frame when the file is done.
 //!
-//! luneo-rec talks JSON lines on stdout (`started`, `paused`, `resumed`, `stopped`, `warning`,
-//! `error`) and takes `pause` / `resume` / `stop` on stdin. If it dies, the fragmented MP4
-//! written so far stays playable.
+//! luneo-rec talks JSON lines on stdout (`started`, `paused`, `resumed`, `camera`, `stopped`,
+//! `warning`, `error`) and takes `pause` / `resume` / `camera …` / `stop` on stdin. If it dies,
+//! the fragmented MP4 written so far stays playable.
+//!
+//! Webcam (M8i): luneo-rec composites it into the frame. luneod never shows the camera picture
+//! itself: in the overlay and while paused a placeholder box marks where it goes (drag to move,
+//! wheel to resize); the pill toggles it during the recording.
 
 use std::io::Write;
 use std::os::fd::{AsFd, AsRawFd};
@@ -31,16 +35,84 @@ pub const REC_RED: Rgba = Rgba(232, 64, 56, 255);
 /// Agent recordings end after this at the latest.
 pub const AGENT_MAX_SECS: u64 = 300;
 
-/// Audio choice of the overlay (kept in state).
+/// Recording choices of the overlay: audio and webcam (kept in state).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(default)]
 pub struct AudioChoice {
     pub desktop: bool,
     pub mic: bool,
+    pub camera: bool,
+    /// Webcam box: left, top and width as fractions of the recorded frame (16:9 box).
+    pub cam_rect: [f32; 3],
 }
 
 impl Default for AudioChoice {
     fn default() -> Self {
-        AudioChoice { desktop: true, mic: false }
+        AudioChoice { desktop: true, mic: false, camera: false, cam_rect: CAM_RECT }
+    }
+}
+
+/// Default webcam box: bottom right, a fifth of the frame wide.
+const CAM_RECT: [f32; 3] = [0.76, 0.72, 0.2];
+const CAM_MIN_W: f32 = 0.08;
+const CAM_MAX_W: f32 = 0.5;
+
+/// The webcam box inside `frame` (x, y, w, h; any unit), clamped like luneo-rec does.
+pub fn cam_box(frame: (f64, f64, f64, f64), r: [f32; 3]) -> (f64, f64, f64, f64) {
+    let (ax, ay, aw, ah) = frame;
+    let w = (r[2] as f64 * aw).clamp(aw.min(32.0), aw);
+    let h = (w * 9.0 / 16.0).min(ah);
+    let x = ax + (r[0] as f64 * aw).clamp(0.0, (aw - w).max(0.0));
+    let y = ay + (r[1] as f64 * ah).clamp(0.0, (ah - h).max(0.0));
+    (x, y, w, h)
+}
+
+/// The box moved to (x, y) (same unit as `frame`) → fractions.
+pub fn cam_moved(frame: (f64, f64, f64, f64), r: [f32; 3], x: f64, y: f64) -> [f32; 3] {
+    let (ax, ay, aw, ah) = frame;
+    let (_, _, w, h) = cam_box(frame, r);
+    let fx = ((x - ax).clamp(0.0, (aw - w).max(0.0)) / aw.max(1.0)) as f32;
+    let fy = ((y - ay).clamp(0.0, (ah - h).max(0.0)) / ah.max(1.0)) as f32;
+    [fx, fy, r[2]]
+}
+
+/// Wheel on the box: grow (dy < 0) or shrink around its centre.
+pub fn cam_resized(frame: (f64, f64, f64, f64), r: [f32; 3], dy: f32) -> [f32; 3] {
+    let (x, y, w, h) = cam_box(frame, r);
+    let k = (1.0 - dy * 0.006).clamp(0.7, 1.4);
+    let nw = (r[2] * k).clamp(CAM_MIN_W, CAM_MAX_W);
+    let r2 = [r[0], r[1], nw];
+    let (_, _, w2, h2) = cam_box(frame, r2);
+    cam_moved(frame, r2, x + (w - w2) / 2.0, y + (h - h2) / 2.0)
+}
+
+/// Whether a video device exists at all (the overlay offers W then; luneo-rec picks the camera).
+pub fn has_camera(app: &App) -> bool {
+    let cfg = app.core.config.capture.webcam.trim();
+    if cfg.eq_ignore_ascii_case("off") {
+        return false;
+    }
+    std::fs::read_dir("/dev").is_ok_and(|d| {
+        d.filter_map(|e| e.ok()).any(|e| e.file_name().to_string_lossy().starts_with("video"))
+    })
+}
+
+/// The placeholder for the webcam picture (luneod never shows the camera itself).
+pub fn draw_cam_box(c: &mut luneo_render::Canvas, t: &crate::theme::Theme, x: f32, y: f32, w: f32, h: f32) {
+    let r = (h * 0.08).min(24.0);
+    c.rrect(x, y, w, h, r, t.surface.with_alpha(0.82));
+    c.border(x, y, w, h, r, 2.0, t.accent);
+    // Material Design glyph of the Nerd Font: video.
+    let gf = crate::panel::icon((h * 0.28).clamp(14.0, 40.0));
+    let gw = c.measure("\u{f0567}", gf);
+    let f = Font { family: t.font_ui, size: t.fs_small, weight: 400 };
+    let label = "Camera";
+    let lw = c.measure(label, f);
+    let with_label = h > 70.0 && lw < w - 16.0;
+    let cy = if with_label { y + h / 2.0 - t.fs_small * 0.8 } else { y + h / 2.0 };
+    c.text(x + (w - gw) / 2.0, cy, "\u{f0567}", gf, t.text);
+    if with_label {
+        c.text(x + (w - lw) / 2.0, cy + h * 0.14 + t.fs_small, label, f, t.muted);
     }
 }
 
@@ -74,9 +146,17 @@ pub struct Recording {
     out_token: Option<RegistrationToken>,
     buf: Vec<u8>,
     warnings: Vec<String>,
-    /// Pill click targets (x from, x to) for pause and stop, in logical pill coordinates.
+    /// Pill click targets (x from, x to) for camera, pause and stop, in logical pill coordinates.
+    cam_x: (f32, f32),
     pause_x: (f32, f32),
     stop_x: (f32, f32),
+    /// The webcam luneo-rec found (name), whether it is on, and where it goes.
+    cam: Option<String>,
+    cam_on: bool,
+    cam_rect: [f32; 3],
+    /// Paused: the placeholder box on screen (output) and the grab offset while dragging it.
+    bubble: Option<String>,
+    bubble_grab: Option<(f32, f32)>,
     pub started_waiters: Vec<Waiter>,
     pub stopped_waiters: Vec<Waiter>,
     finished: bool,
@@ -235,6 +315,22 @@ pub fn start(
     if let Some(m) = max_secs {
         args.extend(["--max-seconds".into(), m.to_string()]);
     }
+    // Webcam: offered to every person's recording (the pill switches it on later); agents' not.
+    let webcam = cfg.webcam.trim();
+    if agent.is_none() && !webcam.eq_ignore_ascii_case("off") {
+        let a = app.theme.accent;
+        let r = audio.cam_rect;
+        args.extend([
+            "--camera".into(),
+            if webcam.is_empty() { "auto".into() } else { webcam.to_string() },
+            "--camera-on".into(),
+            onoff(audio.camera),
+            "--camera-rect".into(),
+            format!("{:.4},{:.4},{:.4}", r[0], r[1], r[2]),
+            "--camera-border".into(),
+            format!("{:02x}{:02x}{:02x}", a.0, a.1, a.2),
+        ]);
+    }
     let mut cmd = Command::new(rec_binary());
     cmd.args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
     // Children must not inherit our blocked signal mask (calloop Signals blocks SIGTERM …).
@@ -297,8 +393,14 @@ pub fn start(
         out_token: Some(token),
         buf: Vec::new(),
         warnings: Vec::new(),
+        cam_x: (0.0, 0.0),
         pause_x: (0.0, 0.0),
         stop_x: (0.0, 0.0),
+        cam: None,
+        cam_on: false,
+        cam_rect: audio.cam_rect,
+        bubble: None,
+        bubble_grab: None,
         started_waiters: Vec::new(),
         stopped_waiters: Vec::new(),
         finished: false,
@@ -399,6 +501,7 @@ fn event(app: &mut App, v: Json) {
             let Some(r) = app.cap.video.rec.as_mut() else { return };
             r.state = State::Running;
             r.since = Some(Instant::now());
+            r.cam = v["camera"].as_str().map(String::from);
             let waiters = std::mem::take(&mut r.started_waiters);
             let path = r.path.clone();
             show_pill(app);
@@ -420,7 +523,26 @@ fn event(app: &mut App, v: Json) {
                 r.state = State::Running;
             }
             draw_pill_now(app);
+            update_bubble(app);
             crate::ipc::broadcast(app, "capture", json!({ "recording": kind }));
+        }
+        "camera" => {
+            let on = v["on"].as_bool().unwrap_or(false);
+            let Some(r) = app.cap.video.rec.as_mut() else { return };
+            r.cam_on = on;
+            if let Some(d) = v["device"].as_str() {
+                r.cam = Some(d.to_string());
+            }
+            let person = r.agent.is_none();
+            let rect = r.cam_rect;
+            if person {
+                let mut c = audio_choice();
+                c.camera = on;
+                c.cam_rect = rect;
+                save_audio_choice(c);
+            }
+            draw_pill_now(app);
+            update_bubble(app);
         }
         "warning" => {
             let msg = v["message"].as_str().unwrap_or("").to_string();
@@ -490,6 +612,7 @@ fn finished(app: &mut App, r: Result<Json, String>) {
     let stopped = std::mem::take(&mut rec.stopped_waiters);
     let agent = rec.agent;
     hide_pill(app);
+    hide_bubble(app);
     crate::ui::refresh_marker(app);
     for w in started {
         w(app, r.clone().and_then(|_| Err("the recording ended before it started".to_string())));
@@ -595,22 +718,33 @@ pub fn clock(d: Duration) -> String {
 // ---------------------------------------------------------------------------------------------
 // Pill
 
+/// The recorded area: its output and the rectangle on it (output-local, logical).
+fn area_frame(outs: &[Out], area: &Area) -> Option<(String, (f64, f64, f64, f64))> {
+    match area {
+        Area::Output(n) => {
+            let o = outs.iter().find(|o| &o.name == n)?;
+            Some((n.clone(), (0.0, 0.0, o.w, o.h)))
+        }
+        Area::Region(n, r) => {
+            let o = outs.iter().find(|o| &o.name == n)?;
+            Some((n.clone(), (r.0 as f64 / o.scale, r.1 as f64 / o.scale, r.2 as f64 / o.scale, r.3 as f64 / o.scale)))
+        }
+        Area::Window(w) => {
+            let o = outs.iter().find(|o| o.contains(w.x + w.w / 2.0, w.y + w.h / 2.0))?;
+            Some((o.name.clone(), (w.x - o.x, w.y - o.y, w.w, w.h)))
+        }
+    }
+}
+
 /// Where the pill goes: an output, top/bottom and whether that output is another one than the
 /// recorded; outside the recorded area. None = only the marker dot.
 fn pill_place(app: &App, area: &Area, size: (f32, f32), margin: f32) -> Option<(String, bool, bool)> {
     let outs: Vec<Out> = super::outputs(app);
     let other = |name: &str| outs.iter().find(|o| o.name != name).map(|o| (o.name.clone(), true, true));
-    let (name, rect) = match area {
-        Area::Output(n) => return other(n),
-        Area::Region(n, r) => {
-            let o = outs.iter().find(|o| &o.name == n)?;
-            (n.clone(), (r.0 as f64 / o.scale, r.1 as f64 / o.scale, r.2 as f64 / o.scale, r.3 as f64 / o.scale))
-        }
-        Area::Window(w) => {
-            let o = outs.iter().find(|o| o.contains(w.x + w.w / 2.0, w.y + w.h / 2.0))?;
-            (o.name.clone(), (w.x - o.x, w.y - o.y, w.w, w.h))
-        }
-    };
+    if let Area::Output(n) = area {
+        return other(n);
+    }
+    let (name, rect) = area_frame(&outs, area)?;
     let o = outs.iter().find(|o| o.name == name)?;
     let (pw, ph) = (size.0 as f64, size.1 as f64);
     let px = (o.w - pw) / 2.0;
@@ -634,7 +768,8 @@ fn pill_size(app: &mut App) -> (f32, f32) {
     let t = app.theme;
     let f = Font { family: t.font_num, size: t.fs_label, weight: t.weight_strong };
     let tw = app.measure(1.0, |_, c| c.measure("00:00:00", f));
-    (12.0 + 10.0 + 8.0 + tw + 8.0 + BTN * 2.0 + 10.0, PILL_H)
+    let btns = if app.cap.video.rec.as_ref().is_some_and(|r| r.cam.is_some()) { 3.0 } else { 2.0 };
+    (12.0 + 10.0 + 8.0 + tw + 8.0 + BTN * btns + 10.0, PILL_H)
 }
 
 fn show_pill(app: &mut App) {
@@ -715,8 +850,9 @@ fn draw_pill(app: &mut App, role: &Role) {
     let Some(r) = app.cap.video.rec.as_ref() else { return };
     let paused = r.state == State::Paused;
     let time = if r.pill_static { "REC".to_string() } else { clock(r.elapsed()) };
+    let cam = r.cam.is_some().then_some(r.cam_on);
     let t = app.theme;
-    let mut xs = ((0.0, 0.0), (0.0, 0.0));
+    let mut xs = ((0.0, 0.0), (0.0, 0.0), (0.0, 0.0));
     app.present(role, |_, c, w, h| {
         let rad = t.radius_pill.min(h / 2.0);
         c.rrect(0.0, 0.0, w, h, rad, t.surface);
@@ -735,18 +871,126 @@ fn draw_pill(app: &mut App, role: &Role) {
         let gw = c.measure(glyph, gf);
         c.text(bx + (BTN - gw) / 2.0, cy, glyph, gf, t.text);
         c.rrect(bx + BTN + BTN / 2.0 - 5.5, cy - 5.5, 11.0, 11.0, 2.0, REC_RED);
-        xs = ((bx, bx + BTN), (bx + BTN, bx + 2.0 * BTN));
+        xs = ((bx, bx + BTN), (bx + BTN, bx + 2.0 * BTN), (0.0, 0.0));
+        if let Some(on) = cam {
+            // Webcam on / off (video, video-off).
+            let cx = bx - BTN;
+            let glyph = if on { "\u{f0567}" } else { "\u{f0568}" };
+            let gw = c.measure(glyph, gf);
+            c.text(cx + (BTN - gw) / 2.0, cy, glyph, gf, if on { t.text } else { t.muted });
+            xs.2 = (cx, cx + BTN);
+        }
         Hits::default()
     });
     if let Some(r) = app.cap.video.rec.as_mut() {
         r.pause_x = xs.0;
         r.stop_x = xs.1;
+        r.cam_x = xs.2;
     }
 }
 
 pub fn redraw(app: &mut App, role: &Role) {
-    if matches!(role, Role::RecPill(_)) {
-        draw_pill(app, role);
+    match role {
+        Role::RecPill(_) => draw_pill(app, role),
+        Role::CamBubble(_) => draw_bubble(app, role),
+        _ => {}
+    }
+}
+
+/// Webcam on or off during the recording (pill button).
+pub fn toggle_camera(app: &mut App) -> Option<bool> {
+    let r = app.cap.video.rec.as_ref().filter(|r| !r.finished && r.cam.is_some())?;
+    let on = !r.cam_on;
+    send(app, if on { "camera on" } else { "camera off" });
+    Some(on)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Webcam box while paused
+
+fn update_bubble(app: &mut App) {
+    let Some(r) = app.cap.video.rec.as_ref() else { return };
+    if r.state != State::Paused || !r.cam_on || r.finished {
+        hide_bubble(app);
+        return;
+    }
+    let Some((out, frame)) = area_frame(&super::outputs(app), &r.area) else { return };
+    let (x, y, w, h) = cam_box(frame, r.cam_rect);
+    let spec = Spec {
+        layer: Layer::Overlay,
+        anchor: Anchor::TOP | Anchor::LEFT,
+        size: (w.round().max(1.0) as u32, h.round().max(1.0) as u32),
+        margin: [y.round() as i32, 0, 0, x.round() as i32],
+        keyboard: KeyboardInteractivity::None,
+        input: true,
+        namespace: "luneo-capture",
+        output: Some(out.clone()),
+        tiny: false,
+    };
+    let role = Role::CamBubble(out.clone());
+    if let Some(old) = app.cap.video.rec.as_ref().and_then(|r| r.bubble.clone()).filter(|o| *o != out) {
+        app.unmap(&Role::CamBubble(old));
+    }
+    if let Some(r) = app.cap.video.rec.as_mut() {
+        r.bubble = Some(out);
+    }
+    app.place(role.clone(), spec);
+    if app.is_mapped(&role) {
+        draw_bubble(app, &role);
+    }
+}
+
+fn hide_bubble(app: &mut App) {
+    end_drag(app);
+    if let Some(out) = app.cap.video.rec.as_mut().and_then(|r| r.bubble.take()) {
+        app.unmap(&Role::CamBubble(out));
+    }
+}
+
+/// Ends a drag of the box; stores where it is.
+fn end_drag(app: &mut App) {
+    let held = app.cap.video.rec.as_mut().and_then(|r| r.bubble_grab.take().map(|_| r.cam_rect));
+    if let Some(rect) = held {
+        set_cam_rect(app, rect);
+    }
+}
+
+fn draw_bubble(app: &mut App, role: &Role) {
+    let t = app.theme;
+    app.present(role, |_, c, w, h| {
+        draw_cam_box(c, &t, 0.0, 0.0, w, h);
+        Hits::default()
+    });
+}
+
+/// The held box follows the pointer (keeping the grab offset).
+fn drag_bubble(app: &mut App) {
+    let Some(r) = app.cap.video.rec.as_ref() else { return };
+    let Some((gx, gy)) = r.bubble_grab else { return };
+    let rect = r.cam_rect;
+    let outs = super::outputs(app);
+    let Some((name, frame)) = area_frame(&outs, &r.area) else { return };
+    let Some(o) = outs.iter().find(|o| o.name == name) else { return };
+    let Some((px, py)) = super::control::cursor_pos(app) else { return };
+    let (x, y) = (px as f64 - o.x - gx as f64, py as f64 - o.y - gy as f64);
+    let moved = cam_moved(frame, rect, x, y);
+    if moved != rect {
+        set_cam_rect(app, moved);
+    }
+}
+
+/// New webcam box: luneo-rec, the box on screen, the stored choice (on release / wheel only).
+fn set_cam_rect(app: &mut App, rect: [f32; 3]) {
+    let Some(r) = app.cap.video.rec.as_mut() else { return };
+    r.cam_rect = rect;
+    let dragging = r.bubble_grab.is_some();
+    let person = r.agent.is_none();
+    send(app, &format!("camera rect {:.4},{:.4},{:.4}", rect[0], rect[1], rect[2]));
+    update_bubble(app);
+    if !dragging && person {
+        let mut c = audio_choice();
+        c.cam_rect = rect;
+        save_audio_choice(c);
     }
 }
 
@@ -760,9 +1004,36 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
                 stop(app);
             } else if x >= r.pause_x.0 && x < r.pause_x.1 {
                 toggle_pause(app);
+            } else if x >= r.cam_x.0 && x < r.cam_x.1 {
+                toggle_camera(app);
             }
             true
         }
+        Input::Click(Role::CamBubble(_), x, y) => {
+            if let Some(r) = app.cap.video.rec.as_mut() {
+                r.bubble_grab = Some((*x, *y));
+            }
+            true
+        }
+        // The box moves under the held pointer: Hyprland reports positions relative to wherever
+        // it has the surface at that moment, so the drag follows its global cursor position.
+        Input::Motion(Role::CamBubble(_), ..) => {
+            drag_bubble(app);
+            true
+        }
+        Input::Release(Role::CamBubble(_), ..) => {
+            drag_bubble(app);
+            end_drag(app);
+            true
+        }
+        Input::Scroll(Role::CamBubble(_), dy) => {
+            let Some(r) = app.cap.video.rec.as_ref() else { return true };
+            let Some((_, frame)) = area_frame(&super::outputs(app), &r.area) else { return true };
+            let rect = cam_resized(frame, r.cam_rect, *dy);
+            set_cam_rect(app, rect);
+            true
+        }
+        Input::Enter(Role::CamBubble(_)) | Input::Leave(Role::CamBubble(_)) => true,
         Input::Enter(Role::RecPill(_))
         | Input::Leave(Role::RecPill(_))
         | Input::Motion(Role::RecPill(_), ..)
@@ -782,5 +1053,39 @@ pub fn state(app: &App) -> Json {
         "pill": r.pill,
         "pid": r.pid,
         "warnings": r.warnings,
+        "camera": r.cam,
+        "camera_on": r.cam_on,
+        "camera_rect": r.cam_rect,
+        "camera_box": r.bubble,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn near<const N: usize>(a: [f64; N], b: [f64; N]) -> bool {
+        a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01)
+    }
+
+    #[test]
+    fn webcam_box() {
+        let f = (100.0, 50.0, 1600.0, 900.0);
+        // Default: bottom right, 16:9.
+        let (x, y, w, h) = cam_box(f, CAM_RECT);
+        assert!(near([x, y, w, h], [100.0 + 1216.0, 50.0 + 648.0, 320.0, 180.0]));
+        // Clamped inside the frame.
+        let (x, y, ..) = cam_box(f, [0.95, 0.95, 0.2]);
+        assert!(near([x, y], [100.0 + 1280.0, 50.0 + 720.0]));
+        // Moving gives fractions back; outside is clamped.
+        assert!(near(cam_moved(f, CAM_RECT, 100.0 + 400.0, 50.0 + 90.0).map(f64::from), [0.25, 0.1, 0.2]));
+        assert!(near(cam_moved(f, CAM_RECT, -500.0, 5000.0).map(f64::from), [0.0, 0.8, 0.2]));
+        // The wheel keeps the centre and the limits.
+        let r = cam_resized(f, [0.25, 0.25, 0.2], -15.0);
+        let (a, b) = (cam_box(f, [0.25, 0.25, 0.2]), cam_box(f, r));
+        assert!(r[2] > 0.2);
+        assert!(((a.0 + a.2 / 2.0) - (b.0 + b.2 / 2.0)).abs() < 0.01);
+        assert!(((a.1 + a.3 / 2.0) - (b.1 + b.3 / 2.0)).abs() < 0.01);
+        assert_eq!(cam_resized(f, [0.0, 0.0, 0.5], -100.0)[2], CAM_MAX_W);
+    }
 }

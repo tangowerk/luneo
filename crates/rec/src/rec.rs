@@ -34,6 +34,7 @@ use wayland_protocols::wp::linux_dmabuf::zv1::client::{
 };
 
 use crate::audio::{self, Audio, Clock};
+use crate::cam::{self, Cam};
 use crate::encode::Encoder;
 use crate::gpu::{self, CaptureImage, Gpu, Nv12};
 use crate::mp4::{self, Mp4, Sample};
@@ -54,7 +55,17 @@ pub struct Opts {
     pub desktop: bool,
     pub mic: bool,
     pub max_secs: Option<u64>,
+    /// Webcam device (path or name part, "auto"); None: no webcam support this run.
+    pub camera: Option<String>,
+    pub camera_on: bool,
+    /// Webcam box as fractions of the frame: x, y, width (height follows 16:9).
+    pub camera_rect: [f32; 3],
+    /// Border colour of the webcam box.
+    pub camera_border: [u8; 3],
 }
+
+/// Webcam frames are composed at most this often when the screen stands still.
+const CAM_NS: u64 = 20_000_000;
 
 /// Frames are grouped into fragments of about this length (each starts with an IDR).
 const GOP_NS: u64 = 2_000_000_000;
@@ -126,6 +137,14 @@ pub struct Rec {
     pub done: bool,
     pub stats: Stats,
     pub events: Vec<serde_json::Value>,
+    cam_dev: Option<cam::Device>,
+    cam: Option<Cam>,
+    pub cam_on: bool,
+    /// Wakes the event loop when a webcam frame arrived.
+    pub cam_ping: Option<calloop::ping::Ping>,
+    /// Capture image of the last encoded frame (re-encoded with new webcam frames).
+    last_enc: Option<usize>,
+    last_enc_ns: u64,
 }
 
 #[derive(Default, Debug, Clone, serde::Serialize)]
@@ -182,6 +201,12 @@ impl Rec {
             done: false,
             stats: Stats::default(),
             events: Vec::new(),
+            cam_dev: None,
+            cam: None,
+            cam_on: false,
+            cam_ping: None,
+            last_enc: None,
+            last_enc_ns: 0,
         }
     }
 
@@ -274,6 +299,20 @@ impl Rec {
         let (enc, nv12) = Encoder::new(&gpu, w, h, self.opts.qp)?;
         self.w = w;
         self.h = h;
+        let mut gpu = gpu;
+        // Webcam texture size first: the capture images' descriptor sets bind it.
+        if let Some(pref) = self.opts.camera.clone() {
+            match cam::pick(Some(&pref)) {
+                Some(dev) => match cam::probe(&dev, self.cam_want()) {
+                    Ok((cw, ch)) => {
+                        gpu.set_cam_size(cw, ch)?;
+                        self.cam_dev = Some(dev);
+                    }
+                    Err(e) => self.event(serde_json::json!({"event": "warning", "message": format!("no webcam: {e}")})),
+                },
+                None => self.event(serde_json::json!({"event": "warning", "message": "no webcam found"})),
+            }
+        }
         self.gpu = Some(gpu);
         self.enc = Some(enc);
         self.nv12 = Some(nv12);
@@ -295,6 +334,68 @@ impl Rec {
             .map_err(|e| format!("{}: {e}", self.opts.path.display()))?;
         self.mp4 = Some(mp4);
         Ok(())
+    }
+
+    /// Webcam texture width wanted: the box's width in frame pixels.
+    fn cam_want(&self) -> u32 {
+        ((self.w as f32 * self.opts.camera_rect[2]).round() as u32).clamp(320, 1280)
+    }
+
+    /// Switches the webcam on (opens the device) or off (closes it: the light goes off).
+    pub fn set_camera(&mut self, on: bool) {
+        if !on {
+            if self.cam.take().is_some() || self.cam_on {
+                self.cam_on = false;
+                self.event(serde_json::json!({"event": "camera", "on": false}));
+            }
+            return;
+        }
+        if self.cam.is_some() {
+            return;
+        }
+        let Some(dev) = self.cam_dev.clone() else {
+            self.event(serde_json::json!({"event": "warning", "message": "no webcam available"}));
+            return;
+        };
+        let want = self.cam_want();
+        match Cam::open(&dev, want, self.cam_ping.clone()) {
+            Ok(c) if Some((c.w, c.h)) == self.gpu.as_ref().map(|g| g.cam_size()) => {
+                self.event(serde_json::json!({"event": "camera", "on": true, "device": c.card, "w": c.w, "h": c.h}));
+                self.cam = Some(c);
+                self.cam_on = true;
+            }
+            Ok(_) => self.event(serde_json::json!({"event": "warning", "message": "webcam size changed"})),
+            Err(e) => self.event(serde_json::json!({"event": "warning", "message": format!("webcam: {e}")})),
+        }
+    }
+
+    /// Where the webcam goes in the frame.
+    fn cam_draw(&self) -> Option<gpu::CamDraw> {
+        let c = self.cam.as_ref().filter(|_| self.cam_on)?;
+        let (fw, fh) = (self.w as f32, self.h as f32);
+        let [rx, ry, rw] = self.opts.camera_rect;
+        let w = (rw * fw).clamp(64.0, fw);
+        let h = (w * 9.0 / 16.0).min(fh);
+        let x = (rx * fw).clamp(0.0, fw - w);
+        let y = (ry * fh).clamp(0.0, fh - h);
+        // Cover: crop the camera picture to 16:9.
+        let ca = c.w as f32 / c.h as f32;
+        let ba = w / h;
+        let uv = if ca > ba {
+            let k = ba / ca;
+            [(1.0 - k) / 2.0, 0.0, (1.0 + k) / 2.0, 1.0]
+        } else {
+            let k = ca / ba;
+            [0.0, (1.0 - k) / 2.0, 1.0, (1.0 + k) / 2.0]
+        };
+        let b = self.opts.camera_border;
+        let bw = (fw / 960.0).clamp(1.5, 4.0);
+        Some(gpu::CamDraw {
+            rect: [x, y, w, h],
+            uv,
+            radius: (h * 0.08).min(24.0),
+            border: [b[0] as f32 / 255.0, b[1] as f32 / 255.0, b[2] as f32 / 255.0, bw],
+        })
     }
 
     fn make_buffers(&mut self, c: &Constraints) -> Result<(), String> {
@@ -341,6 +442,7 @@ impl Rec {
         self.event(serde_json::json!({
             "event": "started", "path": self.opts.path, "w": self.w, "h": self.h,
             "audio": self.audio.is_some(),
+            "camera": self.cam_dev.as_ref().map(|d| d.card.clone()),
         }));
     }
 
@@ -383,13 +485,36 @@ impl Rec {
         if self.clock.is_paused() {
             return Some(Duration::from_millis(100));
         }
-        let Some(at) = self.want_at else { return Some(Duration::from_millis(50)) };
+        if let Some(c) = &self.cam
+            && let Some(e) = c.error()
+        {
+            self.event(serde_json::json!({"event": "warning", "message": e}));
+            self.set_camera(false);
+        }
+        // A new webcam frame on a still screen: the last screen image again with it.
+        let cam_wait = if self.cam_on {
+            if self.cam.as_ref().is_some_and(|c| c.has_new())
+                && now.saturating_sub(self.last_enc_ns) >= CAM_NS
+                && let Some(i) = self.last_enc
+                && self.frame.as_ref().is_none_or(|f| f.1 != i)
+                && let Some(rec) = self.clock.rec_ns(now)
+                && let Err(e) = self.encode_frame(i, rec)
+            {
+                self.stopped = Some(e);
+                return None;
+            }
+            // Not yet due: look again when it is (new frames wake the loop themselves).
+            Some(Duration::from_nanos(CAM_NS.saturating_sub(now.saturating_sub(self.last_enc_ns)).max(1_000_000)))
+        } else {
+            None
+        };
+        let Some(at) = self.want_at else { return Some(cam_wait.unwrap_or(Duration::from_millis(50))) };
         if self.frame.is_none() && now >= at {
             self.want_at = None;
             self.request();
-            return Some(Duration::from_millis(50));
+            return Some(cam_wait.unwrap_or(Duration::from_millis(50)));
         }
-        Some(Duration::from_nanos(at.saturating_sub(now)).min(Duration::from_millis(50)))
+        Some(Duration::from_nanos(at.saturating_sub(now)).min(cam_wait.unwrap_or(Duration::from_millis(50))))
     }
 
     fn request(&mut self) {
@@ -440,7 +565,20 @@ impl Rec {
     fn encode_frame(&mut self, i: usize, rec: u64) -> Result<(), String> {
         // The previous frame must be out before the input image is reused.
         self.collect(true)?;
-        let gpu = self.gpu.as_ref().expect("gpu");
+        // Frame times must grow (a webcam frame right after a screen frame).
+        let rec = match &self.held {
+            Some((prev, ..)) if rec <= *prev => *prev + 1_000_000,
+            _ => rec,
+        };
+        let cam_draw = self.cam_draw();
+        if cam_draw.is_some()
+            && let Some(px) = self.cam.as_mut().and_then(|c| c.take())
+        {
+            self.gpu.as_mut().expect("gpu").put_cam(&px);
+        }
+        self.last_enc = Some(i);
+        self.last_enc_ns = audio::now_ns();
+        let gpu = self.gpu.as_mut().expect("gpu");
         let enc = self.enc.as_mut().expect("enc");
         let nv12 = self.nv12.as_ref().expect("nv12");
         let cap = &mut self.caps[i];
@@ -459,7 +597,7 @@ impl Rec {
         };
         let fence = cap.img.dmabuf.as_ref().and_then(gpu::export_sync_file);
         let v = enc.value + 1;
-        gpu.convert(&mut cap.img, src, dst, nv12, fence, enc.timeline, v)?;
+        gpu.convert(&mut cap.img, src, dst, cam_draw, nv12, fence, enc.timeline, v)?;
         enc.value = v;
         let idr = self.stats.frames == 0 || rec.saturating_sub(self.last_idr) >= GOP_NS;
         enc.submit(gpu, nv12, idr)?;

@@ -39,6 +39,36 @@ pub struct Gpu {
     dpool: vk::DescriptorPool,
     layout: vk::PipelineLayout,
     pipeline: vk::Pipeline,
+    /// Webcam texture (a 2×2 placeholder without a camera), bound in every capture's set.
+    cam: CamTex,
+}
+
+/// The webcam picture: sampled by the conversion, filled from a mapped staging buffer.
+pub struct CamTex {
+    pub w: u32,
+    pub h: u32,
+    image: vk::Image,
+    view: vk::ImageView,
+    mem: vk::DeviceMemory,
+    staging: vk::Buffer,
+    staging_mem: vk::DeviceMemory,
+    mapped: *mut u8,
+    /// Staging holds a frame not yet copied.
+    dirty: bool,
+    /// The image was filled once (layout SHADER_READ_ONLY).
+    ready: bool,
+}
+
+/// Where and how the webcam goes into the frame.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CamDraw {
+    /// Frame pixels: x, y, w, h.
+    pub rect: [f32; 4],
+    /// Texture part to show (normalised u0 v0 u1 v1; crops to the rect's aspect).
+    pub uv: [f32; 4],
+    pub radius: f32,
+    /// Border colour (straight RGB 0..1) and width in frame pixels.
+    pub border: [f32; 4],
 }
 
 pub fn vkerr(r: vk::Result) -> String {
@@ -85,7 +115,12 @@ pub struct Nv12 {
 struct Push {
     src: [f32; 4],
     dst: [f32; 4],
+    cam: [f32; 4],
+    cam_uv: [f32; 4],
+    border: [f32; 4],
     size: [u32; 2],
+    cam_r: f32,
+    cam_on: u32,
 }
 
 impl Gpu {
@@ -204,8 +239,21 @@ impl Gpu {
                 dpool: vk::DescriptorPool::null(),
                 layout: vk::PipelineLayout::null(),
                 pipeline: vk::Pipeline::null(),
+                cam: CamTex {
+                    w: 0,
+                    h: 0,
+                    image: vk::Image::null(),
+                    view: vk::ImageView::null(),
+                    mem: vk::DeviceMemory::null(),
+                    staging: vk::Buffer::null(),
+                    staging_mem: vk::DeviceMemory::null(),
+                    mapped: std::ptr::null_mut(),
+                    dirty: false,
+                    ready: false,
+                },
             };
             gpu.create_pipeline()?;
+            gpu.cam = gpu.create_cam(2, 2)?;
             Ok(gpu)
         }
     }
@@ -258,12 +306,17 @@ impl Gpu {
                     .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
                     .descriptor_count(1)
                     .stage_flags(vk::ShaderStageFlags::COMPUTE),
+                vk::DescriptorSetLayoutBinding::default()
+                    .binding(2)
+                    .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                    .descriptor_count(1)
+                    .stage_flags(vk::ShaderStageFlags::COMPUTE),
             ];
             self.set_layout = d
                 .create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None)
                 .map_err(vkerr)?;
             let sizes = [
-                vk::DescriptorPoolSize { ty: vk::DescriptorType::COMBINED_IMAGE_SAMPLER, descriptor_count: 8 },
+                vk::DescriptorPoolSize { ty: vk::DescriptorType::COMBINED_IMAGE_SAMPLER, descriptor_count: 16 },
                 vk::DescriptorPoolSize { ty: vk::DescriptorType::STORAGE_BUFFER, descriptor_count: 8 },
             ];
             self.dpool = d
@@ -450,7 +503,16 @@ impl Gpu {
                 .image_view(view)
                 .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
             let buf_info = [vk::DescriptorBufferInfo::default().buffer(nv12.buf).offset(0).range(vk::WHOLE_SIZE)];
+            let cam_info = [vk::DescriptorImageInfo::default()
+                .sampler(self.sampler)
+                .image_view(self.cam.view)
+                .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
             let writes = [
+                vk::WriteDescriptorSet::default()
+                    .dst_set(set)
+                    .dst_binding(2)
+                    .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                    .image_info(&cam_info),
                 vk::WriteDescriptorSet::default()
                     .dst_set(set)
                     .dst_binding(0)
@@ -620,10 +682,11 @@ impl Gpu {
     /// `fence` is the capture's implicit-fence sync file, if any.
     #[allow(clippy::too_many_arguments)]
     pub fn convert(
-        &self,
+        &mut self,
         c: &mut CaptureImage,
         src: [f32; 4],
         dst: [f32; 4],
+        cam: Option<CamDraw>,
         n: &Nv12,
         fence: Option<OwnedFd>,
         timeline: vk::Semaphore,
@@ -635,6 +698,21 @@ impl Gpu {
             d.reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty()).map_err(vkerr)?;
             d.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))
                 .map_err(vkerr)?;
+            // A new webcam frame: staging → texture (the previous conversion has finished:
+            // the caller waits for the encode before reusing the command buffer).
+            let cam_ok = cam.is_some() && (self.cam.ready || self.cam.dirty);
+            if cam.is_some() && self.cam.dirty {
+                let t = &mut self.cam;
+                let old = if t.ready { vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL } else { vk::ImageLayout::UNDEFINED };
+                barrier(d, cmd, t.image, color_range(), old, vk::ImageLayout::TRANSFER_DST_OPTIMAL, None);
+                let region = vk::BufferImageCopy::default()
+                    .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1))
+                    .image_extent(vk::Extent3D { width: t.w, height: t.h, depth: 1 });
+                d.cmd_copy_buffer_to_image(cmd, t.staging, t.image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &[region]);
+                barrier(d, cmd, t.image, color_range(), vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, None);
+                t.dirty = false;
+                t.ready = true;
+            }
             if c.dmabuf.is_some() {
                 // Acquire from the compositor (foreign queue), contents defined.
                 let b = [vk::ImageMemoryBarrier2::default()
@@ -651,7 +729,17 @@ impl Gpu {
             }
             d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, self.pipeline);
             d.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::COMPUTE, self.layout, 0, &[c.set], &[]);
-            let push = Push { src: [src[0] / c.w as f32, src[1] / c.h as f32, src[2] / c.w as f32, src[3] / c.h as f32], dst, size: [n.w, n.h] };
+            let cd = cam.unwrap_or_default();
+            let push = Push {
+                src: [src[0] / c.w as f32, src[1] / c.h as f32, src[2] / c.w as f32, src[3] / c.h as f32],
+                dst,
+                cam: cd.rect,
+                cam_uv: cd.uv,
+                border: cd.border,
+                size: [n.w, n.h],
+                cam_r: cd.radius,
+                cam_on: cam_ok as u32,
+            };
             let bytes = std::slice::from_raw_parts(&push as *const Push as *const u8, std::mem::size_of::<Push>());
             d.cmd_push_constants(cmd, self.layout, vk::ShaderStageFlags::COMPUTE, 0, bytes);
             d.cmd_dispatch(cmd, (n.w / 4).div_ceil(8), (n.h / 2).div_ceil(8), 1);
@@ -771,11 +859,117 @@ impl Gpu {
     }
 }
 
+impl Gpu {
+    /// A webcam texture of `w`×`h` with its mapped staging buffer.
+    fn create_cam(&self, w: u32, h: u32) -> Result<CamTex, String> {
+        unsafe {
+            let d = &self.device;
+            let image = d
+                .create_image(
+                    &vk::ImageCreateInfo::default()
+                        .image_type(vk::ImageType::TYPE_2D)
+                        .format(vk::Format::R8G8B8A8_UNORM)
+                        .extent(vk::Extent3D { width: w, height: h, depth: 1 })
+                        .mip_levels(1)
+                        .array_layers(1)
+                        .samples(vk::SampleCountFlags::TYPE_1)
+                        .tiling(vk::ImageTiling::OPTIMAL)
+                        .usage(vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST)
+                        .sharing_mode(vk::SharingMode::EXCLUSIVE)
+                        .initial_layout(vk::ImageLayout::UNDEFINED),
+                    None,
+                )
+                .map_err(vkerr)?;
+            let mem = self.alloc(d.get_image_memory_requirements(image), vk::MemoryPropertyFlags::empty(), vk::MemoryPropertyFlags::DEVICE_LOCAL)?;
+            d.bind_image_memory(image, mem, 0).map_err(vkerr)?;
+            let view = d
+                .create_image_view(
+                    &vk::ImageViewCreateInfo::default()
+                        .image(image)
+                        .view_type(vk::ImageViewType::TYPE_2D)
+                        .format(vk::Format::R8G8B8A8_UNORM)
+                        .subresource_range(color_range()),
+                    None,
+                )
+                .map_err(vkerr)?;
+            let size = (w * h * 4) as u64;
+            let staging = d
+                .create_buffer(&vk::BufferCreateInfo::default().size(size).usage(vk::BufferUsageFlags::TRANSFER_SRC), None)
+                .map_err(vkerr)?;
+            let staging_mem = self.alloc(
+                d.get_buffer_memory_requirements(staging),
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+                vk::MemoryPropertyFlags::empty(),
+            )?;
+            d.bind_buffer_memory(staging, staging_mem, 0).map_err(vkerr)?;
+            let mapped = d.map_memory(staging_mem, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty()).map_err(vkerr)? as *mut u8;
+            Ok(CamTex { w, h, image, view, mem, staging, staging_mem, mapped, dirty: false, ready: false })
+        }
+    }
+
+    fn destroy_cam(&self, t: &CamTex) {
+        unsafe {
+            let d = &self.device;
+            d.unmap_memory(t.staging_mem);
+            d.destroy_buffer(t.staging, None);
+            d.free_memory(t.staging_mem, None);
+            d.destroy_image_view(t.view, None);
+            d.destroy_image(t.image, None);
+            d.free_memory(t.mem, None);
+        }
+    }
+
+    /// Sizes the webcam texture (before any capture image exists: their sets bind it).
+    pub fn set_cam_size(&mut self, w: u32, h: u32) -> Result<(), String> {
+        if (self.cam.w, self.cam.h) == (w, h) {
+            return Ok(());
+        }
+        let t = self.create_cam(w, h)?;
+        let old = std::mem::replace(&mut self.cam, t);
+        self.destroy_cam(&old);
+        Ok(())
+    }
+
+    pub fn cam_size(&self) -> (u32, u32) {
+        (self.cam.w, self.cam.h)
+    }
+
+    /// Puts a webcam frame (RGBA, the texture's size) into staging; copied by the next convert.
+    /// Only call while no conversion is in flight.
+    pub fn put_cam(&mut self, px: &[u8]) {
+        let t = &mut self.cam;
+        if px.len() != (t.w * t.h * 4) as usize {
+            return;
+        }
+        // SAFETY: the staging buffer is mapped with this size and not read by the GPU now.
+        unsafe { std::ptr::copy_nonoverlapping(px.as_ptr(), t.mapped, px.len()) };
+        t.dirty = true;
+    }
+}
+
 impl Drop for Gpu {
     fn drop(&mut self) {
         unsafe {
             let d = &self.device;
             let _ = d.device_wait_idle();
+            let cam = std::mem::replace(
+                &mut self.cam,
+                CamTex {
+                    w: 0,
+                    h: 0,
+                    image: vk::Image::null(),
+                    view: vk::ImageView::null(),
+                    mem: vk::DeviceMemory::null(),
+                    staging: vk::Buffer::null(),
+                    staging_mem: vk::DeviceMemory::null(),
+                    mapped: std::ptr::null_mut(),
+                    dirty: false,
+                    ready: false,
+                },
+            );
+            if cam.w > 0 {
+                self.destroy_cam(&cam);
+            }
             d.destroy_pipeline(self.pipeline, None);
             d.destroy_pipeline_layout(self.layout, None);
             d.destroy_descriptor_pool(self.dpool, None);

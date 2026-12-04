@@ -218,6 +218,7 @@ pub fn redraw(app: &mut App, role: &Role) {
         | Role::AgentPill(_)
         | Role::AgentRing
         | Role::RecPill(_)
+        | Role::CamBubble(_)
         | Role::Preview(_) => {}
     }
 }

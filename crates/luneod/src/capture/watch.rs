@@ -736,7 +736,7 @@ fn ask(app: &mut App, a: Args, t: Tgt, reply: Reply) {
 
 fn record_start(app: &mut App, client: u64, a: Args, t: Tgt, reply: Reply) {
     let max = a.max_seconds.unwrap_or(super::video::AGENT_MAX_SECS as f64).clamp(1.0, super::video::AGENT_MAX_SECS as f64);
-    let audio = super::video::AudioChoice { desktop: a.audio.unwrap_or(false), mic: false };
+    let audio = super::video::AudioChoice { desktop: a.audio.unwrap_or(false), mic: false, ..Default::default() };
     let what = t.what.clone();
     let file = a.file.as_deref().map(|f| std::path::PathBuf::from(super::expand_home(f)));
     match super::video::start(app, t.area, audio, Some(client), Some(max.ceil() as u64), file) {

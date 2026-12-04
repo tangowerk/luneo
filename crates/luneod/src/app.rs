@@ -92,6 +92,8 @@ pub enum Role {
     AgentRing,
     /// Recording pill (time, pause, stop) on an output (M8g).
     RecPill(String),
+    /// Webcam placeholder box of a paused recording (M8i).
+    CamBubble(String),
     /// Preview window of an agent's test monitor (M9d): an xdg toplevel, not a layer surface.
     Preview(String),
 }
@@ -529,8 +531,8 @@ impl App {
     /// with coordinates outside it. Returns the luneo surface under the point (the catcher,
     /// which covers the output, last), or the input unchanged.
     fn route_pointer(&self, role: Role, x: f64, y: f64) -> (Role, f64, f64) {
-        // The capture overlay maps positions across outputs itself.
-        if matches!(role, Role::Capture(_)) {
+        // The capture overlay maps positions across outputs itself; the webcam box is dragged.
+        if matches!(role, Role::Capture(_) | Role::CamBubble(_)) {
             return (role, x, y);
         }
         let Some(src) = self.idx(&role).map(|i| &self.surfs[i]) else { return (role, x, y) };
@@ -967,7 +969,9 @@ impl App {
         match role {
             Role::Osd => self.draw_osd(),
             Role::Background(_) => crate::background::redraw(self, role),
-            Role::Capture(_) | Role::CapturePill | Role::RecPill(_) => crate::capture::redraw(self, role),
+            Role::Capture(_) | Role::CapturePill | Role::RecPill(_) | Role::CamBubble(_) => {
+                crate::capture::redraw(self, role)
+            }
             Role::AgentPill(_) | Role::AgentRing => crate::capture::control::redraw(self, role),
             Role::Preview(_) => crate::capture::preview::redraw(self, role),
             _ => ui::redraw(self, role),

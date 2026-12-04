@@ -73,6 +73,9 @@ pub struct CaptureCfg {
     pub video_fps: u32,
     /// Record the mouse pointer.
     pub video_cursor: bool,
+    /// Webcam for recordings: `auto` (an external camera, else the built-in one), `off`, a
+    /// device path (`/dev/video4`) or part of its name.
+    pub webcam: String,
 }
 
 impl Default for CaptureCfg {
@@ -84,6 +87,7 @@ impl Default for CaptureCfg {
             video_quality: "high".into(),
             video_fps: 60,
             video_cursor: true,
+            webcam: "auto".into(),
         }
     }
 }

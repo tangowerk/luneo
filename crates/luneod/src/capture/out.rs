@@ -131,7 +131,8 @@ fn free_path(dir: &Path, name: &str) -> PathBuf {
 /// Hands a finished capture to its mode.
 pub fn deliver(app: &mut App, mode: Mode, shot: Shot, class: Option<String>) {
     match mode {
-        Mode::Shot => save(app, shot, class),
+        Mode::Shot => save(app, shot, class, false),
+        Mode::Edit => save(app, shot, class, true),
         Mode::Text => ocr(app, shot),
         Mode::Ask => ask(app, shot),
         Mode::Color | Mode::Rec => {}
@@ -157,7 +158,8 @@ fn toast(app: &mut App, summary: &str, body: &str, image: Option<ImageHint>, act
     crate::notify::notify(app, req)
 }
 
-fn save(app: &mut App, shot: Shot, class: Option<String>) {
+/// Writes the PNG; then the usual copy + toast, or (`edit`) the annotation editor.
+fn save(app: &mut App, shot: Shot, class: Option<String>, edit: bool) {
     let dir = shot_dir(app);
     let name = file_name(class.as_deref());
     background(
@@ -175,7 +177,12 @@ fn save(app: &mut App, shot: Shot, class: Option<String>) {
             f.write_all(&data).map_err(|e| format!("{}: {e}", path.display()))?;
             Ok(path)
         },
-        |app: &mut App, r| match r {
+        move |app: &mut App, r| match r {
+            Ok(path) if edit => {
+                if let Err(e) = super::edit::open(app, &path, None, None) {
+                    failed(app, &e);
+                }
+            }
             Ok(path) => saved(app, path),
             Err(e) => failed(app, &e),
         },
@@ -187,7 +194,7 @@ fn saved(app: &mut App, path: PathBuf) {
         eprintln!("luneod: screenshot to clipboard: {e}");
     }
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let actions = [("default", "Open"), ("folder", "Folder"), ("text", "Text"), ("ask", "Ask AI"), ("delete", "Delete")]
+    let actions = [("default", "Open"), ("edit", "Edit"), ("folder", "Folder"), ("text", "Text"), ("ask", "Ask AI"), ("delete", "Delete")]
         .map(|(k, l)| (k.to_string(), l.to_string()))
         .to_vec();
     let nid = toast(app, "Screenshot copied", &name, Some(ImageHint::Path(path.to_string_lossy().into_owned())), actions);
@@ -202,6 +209,20 @@ fn saved(app: &mut App, path: PathBuf) {
     crate::ipc::broadcast(app, "capture", serde_json::json!({ "saved": name }));
 }
 
+/// The editor saved and closed: toast for the annotated file (same actions as a screenshot).
+pub fn edited(app: &mut App, path: PathBuf, copied: bool) {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let actions = [("default", "Open"), ("edit", "Edit"), ("folder", "Folder"), ("delete", "Delete")]
+        .map(|(k, l)| (k.to_string(), l.to_string()))
+        .to_vec();
+    let summary = if copied { "Annotated image copied" } else { "Annotated image saved" };
+    let nid = toast(app, summary, &name, Some(ImageHint::Path(path.to_string_lossy().into_owned())), actions);
+    if nid != 0 {
+        app.cap.shots.insert(nid, path);
+    }
+    crate::ipc::broadcast(app, "capture", serde_json::json!({ "annotated": name }));
+}
+
 /// A screenshot toast's action. Returns false when `nid` is not one of ours.
 pub fn action(app: &mut App, nid: u32, key: &str) -> bool {
     if super::video::action(app, nid, key) {
@@ -211,6 +232,7 @@ pub fn action(app: &mut App, nid: u32, key: &str) -> bool {
     let r = match key {
         "default" => open(app, &path),
         "folder" => open(app, path.parent().unwrap_or(Path::new("/"))),
+        "edit" => super::edit::open(app, &path, None, None).map(|_| ()),
         "text" | "ask" => {
             let to_ai = key == "ask";
             match load_png(&path) {

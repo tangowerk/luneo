@@ -1,9 +1,11 @@
 //! luneo-rec: records an output, a region of it or a window into a fragmented MP4 (H.264 via
-//! Vulkan Video, Opus audio). Started by luneod; control on stdin (`pause`, `resume`,
-//! `stop`, one per line), JSON events on stdout (`started`, `paused`, `resumed`, `stopped`,
-//! `warning`, `error`). SIGTERM/SIGINT stop cleanly. `--test FILE` encodes a test pattern.
+//! Vulkan Video, Opus audio), optionally with a webcam picture. Started by luneod; control on
+//! stdin (`pause`, `resume`, `camera on|off|toggle`, `camera rect FX,FY,FW`, `stop`, one per
+//! line), JSON events on stdout (`started`, `paused`, `resumed`, `camera`, `stopped`, `warning`,
+//! `error`). SIGTERM/SIGINT stop cleanly. `--test FILE` encodes a test pattern.
 
 mod audio;
+mod cam;
 mod encode;
 mod gpu;
 mod mp4;
@@ -23,7 +25,8 @@ use wayland_client::{Connection, globals::registry_queue_init};
 
 const USAGE: &str = "usage: luneo-rec (--output NAME [--crop X,Y,W,H] | --window ID) --out FILE \
 [--fps N] [--quality low|medium|high|near-lossless] [--cursor on|off] [--desktop on|off] \
-[--mic on|off] [--max-seconds N]
+[--mic on|off] [--max-seconds N] [--camera DEV|auto] [--camera-on on|off] [--camera-rect FX,FY,FW] \
+[--camera-border RRGGBB]
        luneo-rec --test FILE";
 
 fn main() {
@@ -71,6 +74,10 @@ fn parse(args: &[String]) -> Result<rec::Opts, String> {
         desktop: true,
         mic: false,
         max_secs: None,
+        camera: None,
+        camera_on: false,
+        camera_rect: [0.76, 0.72, 0.2],
+        camera_border: [255, 255, 255],
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -101,6 +108,21 @@ fn parse(args: &[String]) -> Result<rec::Opts, String> {
             "--cursor" => opts.cursor = on_off(v, "--cursor")?,
             "--desktop" => opts.desktop = on_off(v, "--desktop")?,
             "--mic" => opts.mic = on_off(v, "--mic")?,
+            "--camera" => opts.camera = Some(need(v)?),
+            "--camera-on" => opts.camera_on = on_off(v, "--camera-on")?,
+            "--camera-rect" => {
+                let s = need(v)?;
+                let n: Vec<f32> = s.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                if n.len() != 3 || n.iter().any(|x| !(0.0..=1.0).contains(x)) || n[2] < 0.05 {
+                    return Err("--camera-rect takes FX,FY,FW (fractions of the frame)".into());
+                }
+                opts.camera_rect = [n[0], n[1], n[2]];
+            }
+            "--camera-border" => {
+                let s = need(v)?;
+                let x = u32::from_str_radix(s.trim_start_matches('#'), 16).map_err(|_| "--camera-border takes RRGGBB")?;
+                opts.camera_border = [(x >> 16) as u8, (x >> 8) as u8, x as u8];
+            }
             "--max-seconds" => opts.max_secs = Some(need(v)?.parse().map_err(|_| "--max-seconds takes a number")?),
             _ => return Err(format!("unknown argument {a}\n{USAGE}")),
         }
@@ -147,6 +169,13 @@ fn record(opts: rec::Opts) -> Result<(), String> {
     let mut ev: EventLoop<rec::Rec> = EventLoop::try_new().map_err(|e| e.to_string())?;
     let handle = ev.handle();
     WaylandSource::new(conn, queue).insert(handle.clone()).map_err(|e| e.to_string())?;
+    // Webcam frames wake the loop (no polling).
+    let (ping, ping_src) = calloop::ping::make_ping().map_err(|e| e.to_string())?;
+    handle.insert_source(ping_src, |_, _, _: &mut rec::Rec| {}).map_err(|e| e.to_string())?;
+    rec.cam_ping = Some(ping);
+    if rec.opts.camera_on {
+        rec.set_camera(true);
+    }
     handle
         .insert_source(signals, |_, _, rec: &mut rec::Rec| {
             if rec.stopped.is_none() {
@@ -180,6 +209,20 @@ fn record(opts: rec::Opts) -> Result<(), String> {
                     rec.resume()
                 } else {
                     rec.pause()
+                }
+            }
+            "camera on" => rec.set_camera(true),
+            "camera off" => rec.set_camera(false),
+            "camera" | "camera toggle" => {
+                let on = !rec.cam_on;
+                rec.set_camera(on)
+            }
+            l if l.starts_with("camera rect ") => {
+                let n: Vec<f32> = l[12..].split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                if n.len() == 3 && n.iter().all(|v| (0.0..=1.0).contains(v)) {
+                    rec.opts.camera_rect = [n[0], n[1], n[2]];
+                } else {
+                    rec.event(serde_json::json!({"event": "warning", "message": "camera rect takes FX,FY,FW"}));
                 }
             }
             "stop" => {
@@ -224,7 +267,7 @@ impl OwnedStdin for std::io::Stdin {
 /// 4 s of a moving box at 60 fps plus a 440 Hz tone.
 fn test_pattern(path: &str) -> Result<(), String> {
     let (w, h) = (1278u32, 718u32);
-    let gpu = gpu::Gpu::new(None)?;
+    let mut gpu = gpu::Gpu::new(None)?;
     let (mut enc, nv12) = encode::Encoder::new(&gpu, w, h, 22)?;
     eprintln!("caps: {}", enc.caps_text);
     let mut cap = gpu.capture_image(w, h, &[], &nv12)?;
@@ -247,7 +290,7 @@ fn test_pattern(path: &str) -> Result<(), String> {
         }
         gpu.upload(&mut cap, &px)?;
         let v = enc.value + 1;
-        gpu.convert(&mut cap, [0.0, 0.0, w as f32, h as f32], [0.0, 0.0, w as f32, h as f32], &nv12, None, enc.timeline, v)?;
+        gpu.convert(&mut cap, [0.0, 0.0, w as f32, h as f32], [0.0, 0.0, w as f32, h as f32], None, &nv12, None, enc.timeline, v)?;
         enc.value = v;
         let e = enc.encode(&gpu, &nv12, i % 120 == 0)?;
         if e.idr && !video.is_empty() {
