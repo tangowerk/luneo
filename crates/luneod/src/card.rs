@@ -1,0 +1,921 @@
+//! The panel card (M11a, SPEC 2026-12-04 layout A): one centred card on the focused monitor
+//! with the search on top and the dashboard around the main area. Super+Space (CLI/MCP
+//! `panel`) is the only trigger; nothing of it is visible while closed.
+//!
+//! Wide outputs get three columns: clock + date over quick settings on the left, the search
+//! over the main area in the middle (workspace row + recent list, results, modes, the AI
+//! view), meters/network/battery over the feed on the right (media, needs, notifications).
+//! Narrow outputs (eDP-1) get two: main + one side column (feed, quick settings) with the
+//! status as a line under the search. A dimming catcher lies under the card; a click on it
+//! closes the card.
+//!
+//! The search field always has the keyboard. With an empty query the arrow keys move a
+//! selection across the areas (within a column up/down, at the edge into the neighbour);
+//! typing goes to the query and back to the main list. The query state, the entries and the
+//! main list live in [`crate::palette`].
+
+use std::time::{Duration, Instant};
+
+use calloop::RegistrationToken;
+use calloop::timer::{TimeoutAction, Timer};
+use luneo_render::{Canvas, Rgba};
+use serde_json::{Value as Json, json};
+use smithay_client_toolkit::seat::keyboard::Keysym;
+use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
+
+use crate::app::{App, KeyIn, Role, Spec};
+use crate::osd::{self, Phase};
+use crate::palette::{self, Area, Palette};
+use crate::panel::{self, Hit, Hits, RowUi, StatusView, WsView};
+use crate::status::{self, Load};
+use crate::theme::Theme;
+use crate::{actions, hypr, ipc, ui};
+
+/// Load meter refresh while open.
+const LOAD_TICK: Duration = Duration::from_secs(1);
+/// After closing, a replayed bind waits this long (the keyboard focus must be back).
+const BIND_DELAY: Duration = Duration::from_millis(120);
+/// Desktop dimming behind the card.
+const DIM: Rgba = Rgba(0, 0, 0, 102);
+/// Column widths of the wide layout and the side column of the narrow one.
+const LEFT_W: f32 = 420.0;
+const RIGHT_W: f32 = 440.0;
+const SIDE_W: f32 = 400.0;
+/// Below this card width the layout has two columns.
+const WIDE_MIN: f32 = 1800.0;
+const TOP_H: f32 = 64.0;
+const SEARCH_H: f32 = 56.0;
+const STATUS_H: f32 = 38.0;
+const FOOT_H: f32 = 34.0;
+const TILE_H: f32 = 52.0;
+
+/// Card state that outlives one opening, plus the open card's surface state.
+#[derive(Default)]
+pub struct State {
+    pub output: Option<String>,
+    phase: Phase,
+    anim: Option<RegistrationToken>,
+    pub load: Load,
+    load_timer: Option<RegistrationToken>,
+    clock_timer: Option<RegistrationToken>,
+    /// "14:32" and "Fri 4 Dec".
+    clock: (String, String),
+    /// The card's content while it fades out (the palette state is gone by then).
+    fading: Option<Box<Palette>>,
+    /// Key binds for the lookup (read at every opening: binds change with reloads).
+    pub lookup: Vec<crate::lookup::Group>,
+    /// Opening → first frame committed (ms), for introspection.
+    opened: Option<Instant>,
+    pub first_frame_ms: Option<f64>,
+}
+
+/// Layout of the card inside its surface (logical px).
+#[derive(Clone, Copy, Debug)]
+pub struct Geo {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub wide: bool,
+}
+
+impl Geo {
+    fn gap(t: &Theme) -> f32 {
+        (t.pad - 2.0).max(8.0)
+    }
+    /// Top of the body (under the search row and, narrow, the status line).
+    fn body_y(&self) -> f32 {
+        self.y + if self.wide { TOP_H } else { SEARCH_H + STATUS_H }
+    }
+    fn body_h(&self) -> f32 {
+        self.y + self.h - FOOT_H - self.body_y()
+    }
+    /// (x, w) of the left column (wide only), the main area and the right column.
+    fn columns(&self, t: &Theme) -> (Option<(f32, f32)>, (f32, f32), (f32, f32)) {
+        let g = Geo::gap(t);
+        if self.wide {
+            let lx = self.x + g;
+            let rx = self.x + self.w - g - RIGHT_W;
+            let mx = lx + LEFT_W + g;
+            (Some((lx, LEFT_W)), (mx, rx - g - mx), (rx, RIGHT_W))
+        } else {
+            let rx = self.x + self.w - g - SIDE_W;
+            let mx = self.x + g;
+            (None, (mx, rx - g - mx), (rx, SIDE_W))
+        }
+    }
+}
+
+/// Card size on an output of logical size `ow`×`oh` (2/3 × 3/4, capped at 2200×1100).
+fn card_size(ow: f32, oh: f32) -> (f32, f32) {
+    let w = (ow * 2.0 / 3.0).max(1400.0).min(2200.0).min(ow - 64.0).max(320.0);
+    let h = (oh * 3.0 / 4.0).max(820.0).min(1100.0).min(oh - 64.0).max(240.0);
+    (w.round(), h.round())
+}
+
+pub fn geo(t: &Theme, ow: f32, oh: f32) -> Geo {
+    let (w, h) = card_size(ow, oh);
+    let (side, top, _) = panel::shadow_room(t);
+    Geo { x: side, y: top, w, h, wide: w >= WIDE_MIN }
+}
+
+/// Surface size for `g`: the card plus shadow room.
+fn surface_size(t: &Theme, g: &Geo) -> (u32, u32) {
+    let (side, top, below) = panel::shadow_room(t);
+    ((g.w + 2.0 * side).ceil() as u32, (top + g.h + below.max(t.motion.enter_y)).ceil() as u32)
+}
+
+fn out_size(app: &App, output: Option<&str>) -> (f32, f32) {
+    app.output_size(output).unwrap_or((1920.0, 1080.0))
+}
+
+fn spec(app: &App, output: Option<String>) -> Spec {
+    let (ow, oh) = out_size(app, output.as_deref());
+    let g = geo(&app.theme, ow, oh);
+    Spec {
+        layer: Layer::Overlay,
+        anchor: Anchor::empty(),
+        size: surface_size(&app.theme, &g),
+        margin: [0; 4],
+        keyboard: KeyboardInteractivity::Exclusive,
+        input: true,
+        namespace: "luneo-panel",
+        output,
+        tiny: false,
+    }
+}
+
+fn catcher_spec(output: Option<String>) -> Spec {
+    Spec {
+        layer: Layer::Top,
+        anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
+        size: (0, 0),
+        margin: [0; 4],
+        keyboard: KeyboardInteractivity::None,
+        input: true,
+        namespace: "luneo-catcher",
+        output,
+        tiny: true,
+    }
+}
+
+pub fn is_open(app: &App) -> bool {
+    palette::is_open(app)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Open / close
+
+/// Shows the card for the freshly created palette state (called by [`palette::open_mode`]).
+pub fn open(app: &mut App, output: Option<String>) {
+    let t0 = Instant::now();
+    if let Some(tk) = app.ui.card.anim.take() {
+        app.handle().remove(tk);
+    }
+    app.ui.card.fading = None;
+    let here = app.is_mapped(&Role::Card) && app.ui.card.output == output;
+    if !here {
+        app.unmap(&Role::Card);
+        app.unmap(&Role::Catcher);
+    }
+    app.ui.card.output = output.clone();
+    app.ui.card.opened = Some(t0);
+    app.ui.sel = None;
+    app.ui.menu_clear();
+    // Toasts give way to the card.
+    ui::clear_toasts(app);
+    app.ui.card.load.reset();
+    app.ui.card.load.sample();
+    start_ticks(app);
+    if let Some(s) = &mut app.core.sysbus {
+        s.refresh_wifi();
+    }
+    let s = spec(app, output.clone());
+    app.place(Role::Card, s);
+    app.place(Role::Catcher, catcher_spec(output.clone()));
+    if here {
+        app.ui.card.phase = Phase::Entering(app.anim_start());
+        frame(app);
+    } else {
+        app.ui.card.phase = Phase::Pending;
+    }
+    ipc::broadcast(app, "panel", json!({ "open": true, "output": output }));
+}
+
+/// Reads the key binds for the lookup (before the entries are built).
+pub fn load_lookup(app: &mut App) {
+    let Some(h) = app.core.hypr.as_ref().filter(|h| h.connected) else { return };
+    match h.request("j/binds") {
+        Ok(j) => app.ui.card.lookup = crate::lookup::from_binds(&j, &[]),
+        Err(e) => eprintln!("luneod: lookup: {e}"),
+    }
+}
+
+/// The palette state was taken (closing): fade the card out with `last` painted, then unmap.
+pub fn closed(app: &mut App, last: Box<Palette>) {
+    stop_ticks(app);
+    app.ui.menu_clear();
+    app.ui.sel = None;
+    app.core.items.mark_read();
+    if let Some(tk) = app.ui.card.anim.take() {
+        app.handle().remove(tk);
+    }
+    if matches!(app.ui.card.phase, Phase::Pending | Phase::Hidden) || !app.is_mapped(&Role::Card) {
+        app.ui.card.phase = Phase::Hidden;
+        app.unmap(&Role::Card);
+        app.unmap(&Role::Catcher);
+    } else {
+        app.ui.card.fading = Some(last);
+        app.ui.card.phase = Phase::Leaving(app.anim_start());
+        frame(app);
+    }
+    ipc::broadcast(app, "panel", json!({ "open": false }));
+}
+
+/// Closes the card (and everything the palette previewed).
+pub fn close(app: &mut App) {
+    palette::close(app);
+}
+
+fn stop_ticks(app: &mut App) {
+    for t in [app.ui.card.load_timer.take(), app.ui.card.clock_timer.take()].into_iter().flatten() {
+        app.handle().remove(t);
+    }
+}
+
+fn clock_now() -> ((String, String), u32) {
+    let (s, sec) = status::clock();
+    // "Fri 4 Dec  14:32"
+    let (date, time) = s.rsplit_once("  ").map_or((String::new(), s.clone()), |(d, t)| (d.to_string(), t.to_string()));
+    ((time, date), sec)
+}
+
+fn start_ticks(app: &mut App) {
+    stop_ticks(app);
+    let (clock, sec) = clock_now();
+    app.ui.card.clock = clock;
+    app.ui.card.load_timer = app
+        .handle()
+        .insert_source(Timer::from_duration(LOAD_TICK), |_, _, app: &mut App| {
+            app.ui.card.load.sample();
+            refresh(app);
+            TimeoutAction::ToDuration(LOAD_TICK)
+        })
+        .ok();
+    let first = Duration::from_secs((60 - sec.min(59)) as u64) + Duration::from_millis(50);
+    app.ui.card.clock_timer = app
+        .handle()
+        .insert_source(Timer::from_duration(first), |_, _, app: &mut App| {
+            let (clock, sec) = clock_now();
+            app.ui.card.clock = clock;
+            refresh(app);
+            TimeoutAction::ToDuration(Duration::from_secs((60 - sec.min(59)) as u64) + Duration::from_millis(50))
+        })
+        .ok();
+}
+
+/// After closing: replays a bind's keys through the virtual keyboard.
+pub fn replay_bind(app: &mut App, combo: String) {
+    let _ = app.handle().insert_source(Timer::from_duration(BIND_DELAY), move |_, _, app: &mut App| {
+        if let Err(e) = crate::capture::control::press_combo(app, &combo) {
+            eprintln!("luneod: bind {combo}: {e}");
+        }
+        TimeoutAction::Drop
+    });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Drawing
+
+/// Repaint after configure / scale change.
+pub fn redraw(app: &mut App) {
+    frame(app);
+}
+
+/// Content changed: a settled card repaints now, an animating one on its next frame.
+/// Returns whether it drew.
+pub fn refresh(app: &mut App) -> bool {
+    matches!(app.ui.card.phase, Phase::Shown) && is_open(app) && paint_now(app, 1.0)
+}
+
+/// Paints card and catcher at `v`. Returns whether the card drew.
+fn paint_now(app: &mut App, v: f32) -> bool {
+    let t = app.theme;
+    let out = app.ui.card.output.clone();
+    let (ow, oh) = out_size(app, out.as_deref());
+    let g = geo(&t, ow, oh);
+    let dim = Rgba(DIM.0, DIM.1, DIM.2, (DIM.3 as f32 * v).round() as u8);
+    app.present(&Role::Catcher, |_, c, w, h| {
+        c.rect(0.0, 0.0, w.max(1.0), h.max(1.0), dim);
+        Hits::default()
+    });
+    let view = View::of(app);
+    let drew = app.present(&Role::Card, |app, c, _, _| {
+        let p = app.ui.pal.open.as_deref().or(app.ui.card.fading.as_deref());
+        match p {
+            Some(p) => paint(c, &t, &g, p, &view, app, v),
+            None => Hits::default(),
+        }
+    });
+    if drew
+        && let Some(t0) = app.ui.card.opened.take()
+    {
+        app.ui.card.first_frame_ms = Some(t0.elapsed().as_secs_f64() * 1000.0);
+    }
+    drew
+}
+
+/// One animation frame of the card, or its final frame.
+fn frame(app: &mut App) {
+    let now = Instant::now();
+    let t = app.theme;
+    let phase = match app.ui.card.phase {
+        Phase::Hidden => return,
+        Phase::Pending => Phase::Entering(now - osd::frame_interval(&t)),
+        p => p,
+    };
+    let v = osd::progress(&t, phase, now);
+    app.ui.card.phase = phase;
+    if !paint_now(app, v) {
+        return;
+    }
+    if osd::settled(&t, phase, now) {
+        if let Some(tk) = app.ui.card.anim.take() {
+            app.handle().remove(tk);
+        }
+        match phase {
+            Phase::Entering(_) => app.ui.card.phase = Phase::Shown,
+            Phase::Leaving(_) => {
+                app.ui.card.phase = Phase::Hidden;
+                app.ui.card.fading = None;
+                app.unmap(&Role::Card);
+                app.unmap(&Role::Catcher);
+            }
+            _ => {}
+        }
+    } else if app.ui.card.anim.is_none() {
+        app.ui.card.anim = app
+            .handle()
+            .insert_source(Timer::from_duration(osd::frame_interval(&t)), |_, _, app: &mut App| {
+                app.ui.card.anim = None;
+                frame(app);
+                TimeoutAction::Drop
+            })
+            .ok();
+    }
+}
+
+/// Everything the card shows besides the palette state (copied for painting).
+pub struct View {
+    clock: (String, String),
+    load: Load,
+    sys: Option<crate::sysbus::SysState>,
+    /// Workspaces per monitor (monitor name, workspaces), monitors left to right.
+    pub ws: Vec<(String, Vec<WsView>)>,
+    quick: Vec<palette::Entry>,
+    ru: RowUi,
+    sel: Option<usize>,
+}
+
+impl View {
+    fn of(app: &App) -> View {
+        View {
+            clock: app.ui.card.clock.clone(),
+            load: app.ui.card.load.clone(),
+            sys: app.core.sysbus.as_ref().map(|s| s.state.clone()),
+            ws: workspaces(app),
+            quick: palette::quick_entries(app),
+            ru: ui::row_ui(app),
+            sel: app.ui.sel,
+        }
+    }
+}
+
+/// Workspaces per monitor for the dashboard's workspace row.
+fn workspaces(app: &App) -> Vec<(String, Vec<WsView>)> {
+    let mut groups = Vec::new();
+    let Some(h) = &app.core.hypr else { return groups };
+    let m = &h.model;
+    let mut mons: Vec<&hypr::Monitor> = m.monitors.iter().filter(|mo| !crate::capture::testmon::is_test(&mo.name)).collect();
+    mons.sort_by_key(|mo| (mo.x, mo.y));
+    for mo in mons {
+        let focused_mon = m.focused_monitor.as_deref() == Some(mo.name.as_str());
+        let mut ws: Vec<WsView> = m
+            .workspaces
+            .iter()
+            .filter(|w| w.monitor == mo.name && w.id > 0)
+            .filter(|w| w.windows > 0 || w.id == mo.active_workspace.id)
+            .map(|w| {
+                let active = w.id == mo.active_workspace.id;
+                WsView {
+                    id: w.id,
+                    label: if w.name == w.id.to_string() { String::new() } else { w.name.clone() },
+                    windows: w.windows,
+                    active,
+                    focused: active && focused_mon,
+                }
+            })
+            .collect();
+        if mo.active_workspace.id > 0 && !ws.iter().any(|w| w.active) {
+            // A new, empty workspace may not be in j/workspaces yet.
+            ws.push(WsView { id: mo.active_workspace.id, label: String::new(), windows: 0, active: true, focused: focused_mon });
+        }
+        ws.sort_by_key(|w| w.id);
+        if !ws.is_empty() {
+            groups.push((mo.name.clone(), ws));
+        }
+    }
+    groups
+}
+
+/// Workspace chips in row order.
+fn ws_flat(v: &View) -> Vec<&WsView> {
+    v.ws.iter().flat_map(|(_, w)| w.iter()).collect()
+}
+
+/// A block: a framed area of the body.
+fn block(c: &mut Canvas, t: &Theme, x: f32, y: f32, w: f32, h: f32) {
+    let r = t.radius;
+    if !t.label_upper {
+        c.rrect(x, y, w, h, r, t.surface_2);
+    }
+    c.border(x, y, w, h, r, t.border.max(1.0), t.line);
+}
+
+/// Section title at the top of a block; returns the y below it.
+fn section(c: &mut Canvas, t: &Theme, x: f32, y: f32, title: &str, count: Option<&str>) -> f32 {
+    let lf = panel::ui(t, t.fs_label, false);
+    let cy = y + t.pad + 6.0;
+    let tw = c.text(x + t.pad, cy, &panel::label(t, title), lf, t.muted);
+    if let Some(n) = count {
+        c.text(x + t.pad + tw + 8.0, cy, n, panel::num(t, t.fs_label, false), t.faint);
+    }
+    cy + 12.0
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, vis: f32) -> Hits {
+    let mut hits = Hits::default();
+    panel::enter(c, t, vis);
+    let start = c.mark();
+    let gap = Geo::gap(t);
+    let (left, (mx, mw), (rx, rw)) = g.columns(t);
+    let ai = palette::ai_model(app);
+
+    // Top: clock + date | search | status (wide); search, then a status line (narrow).
+    let num_f = panel::num(t, t.fs_large + 4.0, false);
+    let date_f = panel::ui(t, t.fs_body, false);
+    let clock_col = if t.accent_figures { t.accent } else { t.text };
+    let sv = StatusView { load: &v.load, sys: v.sys.as_ref() };
+    if g.wide {
+        let cy = g.y + TOP_H / 2.0;
+        let lx = left.map_or(g.x + gap, |l| l.0) + 8.0;
+        let cw = c.text(lx, cy, &v.clock.0, num_f, clock_col);
+        c.text(lx + cw + 14.0, cy, &v.clock.1, date_f, t.muted);
+        // The status meters may reach into the main column: the search (and its hints) ends before them.
+        let sx = panel::paint_status(c, t, &sv, rx + rw - 8.0, cy);
+        palette::paint_input(c, t, p, mx, g.y, mw.min(sx - 24.0 - mx), TOP_H);
+        c.rect(g.x, g.y + TOP_H, g.w, t.border, t.line);
+    } else {
+        palette::paint_input(c, t, p, g.x + gap, g.y, g.w - 2.0 * gap, SEARCH_H);
+        c.rect(g.x, g.y + SEARCH_H, g.w, t.border, t.line);
+        let cy = g.y + SEARCH_H + STATUS_H / 2.0;
+        let lx = g.x + gap + 8.0;
+        let cf = panel::num(t, t.fs_body + 2.0, false);
+        let cw = c.text(lx, cy, &v.clock.0, cf, clock_col);
+        c.text(lx + cw + 12.0, cy, &v.clock.1, date_f, t.muted);
+        panel::paint_status(c, t, &sv, g.x + g.w - gap - 8.0, cy);
+        c.rect(g.x, g.y + SEARCH_H + STATUS_H, g.w, t.border, t.line);
+    }
+
+    // Body.
+    let by = g.body_y() + gap;
+    let bh = g.body_h() - 2.0 * gap;
+    let keyboard_area = p.area;
+    // Main area.
+    block(c, t, mx, by, mw, bh);
+    let dash = palette::dashboard(app, p);
+    palette::paint_main(c, t, p, ai.as_ref(), dash.then_some(v.ws.as_slice()), mx, by, mw, bh, &mut hits);
+
+    // Quick settings: left column (wide) or the bottom of the side column (narrow).
+    let qcols = 2usize;
+    let qrows = v.quick.len().div_ceil(qcols);
+    let q_h = 30.0 + qrows as f32 * (TILE_H + 8.0) + t.pad;
+    let (qx, qy, qw) = match left {
+        Some((lx, lw)) => (lx, by, lw),
+        None => (rx, by + bh - q_h, rw),
+    };
+    if !v.quick.is_empty() {
+        block(c, t, qx, qy, qw, q_h);
+        let ty = section(c, t, qx, qy, "Quick settings", None);
+        let tw = (qw - 2.0 * t.pad - 8.0 * (qcols as f32 - 1.0)) / qcols as f32;
+        for (i, e) in v.quick.iter().enumerate() {
+            let tx = qx + t.pad + (i % qcols) as f32 * (tw + 8.0);
+            let ty = ty + (i / qcols) as f32 * (TILE_H + 8.0);
+            let sel = keyboard_area == Area::Left && p.left_sel == i;
+            tile(c, t, e, tx, ty, tw, sel);
+            hits.push(tx, ty, tw, TILE_H, Hit::Quick(i));
+        }
+    }
+
+    // Feed: media, needs, notifications.
+    let mut fy = by;
+    let feed_end = if left.is_some() || v.quick.is_empty() { by + bh } else { qy - gap };
+    if let Some(m) = &v.ru.media {
+        let mark = c.mark();
+        let mut mh = Hits::default();
+        let h = panel::media_row(c, t, m, rx, fy, rw, &mut mh);
+        c.under(mark, |c| block(c, t, rx, fy, rw, h));
+        hits_extend(&mut hits, mh);
+        fy += h + gap;
+    }
+    let fh = (feed_end - fy).max(60.0);
+    block(c, t, rx, fy, rw, fh);
+    let items = app.core.items.sorted();
+    let sel = if keyboard_area == Area::Right { v.sel } else { None };
+    let mut fhits = Hits::default();
+    panel::paint_feed(c, t, &items, sel, rx, fy, rw, fh, &v.ru, &mut fhits);
+    hits_extend(&mut hits, fhits);
+
+    // Footer: hints and the note.
+    let fy = g.y + g.h - FOOT_H;
+    c.rect(g.x, fy, g.w, t.border, t.line);
+    let (hint, note, count) = palette::footer(p, ai.as_ref(), keyboard_area);
+    let ff = panel::ui(t, t.fs_small, false);
+    let cy = fy + FOOT_H / 2.0;
+    let mut right = g.x + g.w - gap - 8.0;
+    if !count.is_empty() {
+        let cw = c.measure(&count, ff);
+        c.text(right - cw, cy, &count, ff, t.faint);
+        right -= cw + 18.0;
+    }
+    match note {
+        Some((s, err)) => {
+            let s = panel::fit(c, &s, ff, right - g.x - 2.0 * gap);
+            c.text(g.x + gap + 8.0, cy, &s, ff, if err { t.warn } else { t.accent });
+        }
+        None => {
+            let s = panel::fit(c, &hint, ff, right - g.x - 2.0 * gap);
+            c.text(g.x + gap + 8.0, cy, &s, ff, t.muted);
+        }
+    }
+
+    // The card box beneath it all.
+    let r = (t.radius * 1.25).min(20.0);
+    c.under(start, |c| {
+        if let Some(s) = t.shadow {
+            c.shadow(g.x, g.y + s.dy, g.w, g.h, r, s.blur * 0.5, s.color);
+        }
+        c.rrect(g.x, g.y, g.w, g.h, r, t.surface);
+        c.border(g.x, g.y, g.w, g.h, r, t.border.max(1.0), t.line_strong);
+    });
+    hits.push_under(g.x, g.y, g.w, g.h, Hit::Open);
+    panel::leave(c);
+    hits
+}
+
+fn hits_extend(into: &mut Hits, from: Hits) {
+    for (r, h) in from.into_vec() {
+        into.push(r[0], r[1], r[2], r[3], h);
+    }
+}
+
+/// A quick setting tile: glyph, title, state; "on" fills it with the accent.
+fn tile(c: &mut Canvas, t: &Theme, e: &palette::Entry, x: f32, y: f32, w: f32, sel: bool) {
+    let on = e.detail == "on";
+    let r = t.radius;
+    let (bg, fg, sub) = if on { (t.accent, t.on_accent, t.on_accent) } else { (t.surface, t.text, t.muted) };
+    c.rrect(x, y, w, TILE_H, r, bg);
+    c.border(x, y, w, TILE_H, r, t.border.max(1.0), if on { t.accent } else { t.line });
+    if sel {
+        c.border(x - 3.0, y - 3.0, w + 6.0, TILE_H + 6.0, r + 2.0, 2.0, t.accent);
+    }
+    let cy = y + TILE_H / 2.0;
+    let g = palette::entry_glyph(e);
+    let gf = panel::icon(16.0);
+    let gw = c.measure(g, gf);
+    c.text(x + 12.0 + (20.0 - gw) / 2.0, cy, g, gf, if on { t.on_accent } else { t.muted });
+    let tx = x + 42.0;
+    let tf = panel::ui(t, t.fs_body, true);
+    let sf = panel::ui(t, t.fs_small, false);
+    let title = panel::fit(c, &e.title, tf, w - 50.0);
+    c.text(tx, cy - 8.0, &title, tf, fg);
+    let d = panel::fit(c, &e.detail, sf, w - 50.0);
+    c.text(tx, cy + 9.0, &d, sf, sub);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Input
+
+/// A click on the card.
+pub fn click(app: &mut App, x: f32, y: f32) {
+    match app.hits(&Role::Card).and_then(|h| h.at(x, y)).cloned() {
+        Some(Hit::Row(i)) => palette::click_row(app, i),
+        Some(Hit::Workspace(id)) => {
+            focus_workspace(app, id);
+        }
+        Some(Hit::Quick(i)) => {
+            if let Some(p) = app.ui.pal.open.as_mut() {
+                p.area = Area::Left;
+                p.left_sel = i;
+            }
+            run_quick(app, i);
+        }
+        Some(Hit::Open) => {}
+        Some(h) => ui::feed_hit(app, h),
+        // Shadow room around the card: outside.
+        None => close(app),
+    }
+}
+
+fn focus_workspace(app: &mut App, id: i64) {
+    let c = luneo_proto::Call { name: "workspace.focus".into(), params: json!({ "id": id }) };
+    if let Err(e) = actions::run(app, c, false, false, true) {
+        eprintln!("luneod: workspace {id}: {}", e.message);
+    }
+    close(app);
+}
+
+/// Runs quick setting `i`: toggles stay open (the tile shows the new state), the audio output
+/// opens its list in the main area.
+fn run_quick(app: &mut App, i: usize) {
+    palette::run_quick(app, i);
+    refresh(app);
+}
+
+/// Keys of the open card.
+pub fn key(app: &mut App, k: KeyIn) {
+    // Notification reply field and menu take the keys first.
+    if ui::reply_key(app, &k) || ui::menu_key(app, &k) {
+        refresh(app);
+        return;
+    }
+    let Some(p) = app.ui.pal.open.as_ref() else { return };
+    let area = p.area;
+    let typed = k.text.as_deref().is_some_and(|t| !t.is_empty() && !t.chars().any(char::is_control)) && !k.ctrl && !k.alt;
+    if area != Area::Main && !typed && area_key(app, area, &k) {
+        refresh(app);
+        return;
+    }
+    if area != Area::Main
+        && let Some(p) = app.ui.pal.open.as_mut()
+    {
+        // Typing (or an unhandled key) goes back to the search and the main list.
+        p.area = Area::Main;
+        app.ui.sel = None;
+    }
+    if palette::dashboard(app, app.ui.pal.open.as_deref().expect("open")) && dash_key(app, &k) {
+        refresh(app);
+        return;
+    }
+    palette::key(app, k);
+}
+
+/// Keys of the main list on the dashboard that leave it. True: handled.
+fn dash_key(app: &mut App, k: &KeyIn) -> bool {
+    let wide = is_wide(app);
+    let at_top = app.ui.pal.open.as_ref().is_some_and(|p| p.sel() == 0);
+    let has_ws = !workspaces(app).is_empty();
+    let has_quick = !palette::quick_entries(app).is_empty();
+    let focused = ws_index(app, |w| w.focused).unwrap_or(0);
+    let area = match k.sym {
+        Keysym::Left if wide && has_quick => Area::Left,
+        Keysym::Right => Area::Right,
+        Keysym::Up if at_top && has_ws => Area::Ws,
+        _ => return false,
+    };
+    if let Some(p) = app.ui.pal.open.as_mut() {
+        p.area = area;
+        p.ws_sel = focused;
+    }
+    if area == Area::Right {
+        first_feed(app);
+    }
+    true
+}
+
+fn is_wide(app: &App) -> bool {
+    let (ow, oh) = out_size(app, app.ui.card.output.as_deref());
+    geo(&app.theme, ow, oh).wide
+}
+
+fn ws_index(app: &App, f: impl Fn(&WsView) -> bool) -> Option<usize> {
+    workspaces(app).iter().flat_map(|(_, w)| w.iter()).position(f)
+}
+
+/// Selects the first feed row (none: stays on the empty feed).
+fn first_feed(app: &mut App) {
+    app.ui.sel = (!app.core.items.is_empty()).then_some(0);
+}
+
+/// Keys while the selection is outside the main list. True: handled.
+fn area_key(app: &mut App, area: Area, k: &KeyIn) -> bool {
+    let wide = is_wide(app);
+    let nq = palette::quick_entries(app).len();
+    let n = app.core.items.len();
+    let set = |app: &mut App, a: Area| {
+        if let Some(p) = app.ui.pal.open.as_mut() {
+            p.area = a;
+        }
+    };
+    match area {
+        Area::Ws => {
+            let v = View::of(app);
+            let chips = ws_flat(&v);
+            let i = app.ui.pal.open.as_ref().map_or(0, |p| p.ws_sel).min(chips.len().saturating_sub(1));
+            match k.sym {
+                Keysym::Left if i > 0 => app.ui.pal.open.as_mut().expect("open").ws_sel = i - 1,
+                Keysym::Left if wide && nq > 0 => set(app, Area::Left),
+                Keysym::Right if i + 1 < chips.len() => app.ui.pal.open.as_mut().expect("open").ws_sel = i + 1,
+                Keysym::Right => {
+                    set(app, Area::Right);
+                    first_feed(app);
+                }
+                Keysym::Down | Keysym::Tab => set(app, Area::Main),
+                Keysym::Return | Keysym::KP_Enter => {
+                    if let Some(w) = chips.get(i) {
+                        let id = w.id;
+                        focus_workspace(app, id);
+                    }
+                }
+                Keysym::Escape => close(app),
+                Keysym::Up => {}
+                _ => return false,
+            }
+        }
+        Area::Left => {
+            let cols = 2;
+            let i = app.ui.pal.open.as_ref().map_or(0, |p| p.left_sel).min(nq.saturating_sub(1));
+            let put = |app: &mut App, j: usize| app.ui.pal.open.as_mut().expect("open").left_sel = j;
+            match k.sym {
+                Keysym::Left if i % cols > 0 => put(app, i - 1),
+                Keysym::Right if i % cols + 1 < cols && i + 1 < nq => put(app, i + 1),
+                Keysym::Right | Keysym::Left if wide => set(app, Area::Main),
+                Keysym::Left => set(app, Area::Main),
+                Keysym::Right => {}
+                Keysym::Down if i + cols < nq => put(app, i + cols),
+                Keysym::Down => {}
+                Keysym::Up if i >= cols => put(app, i - cols),
+                Keysym::Up if !wide && n > 0 => {
+                    set(app, Area::Right);
+                    app.ui.sel = Some(n - 1);
+                }
+                Keysym::Up => {}
+                Keysym::Return | Keysym::KP_Enter | Keysym::space => run_quick(app, i),
+                Keysym::Escape => close(app),
+                _ => return false,
+            }
+        }
+        Area::Right => {
+            let sel_notif = app
+                .ui
+                .sel
+                .and_then(|i| app.core.items.sorted().get(i).filter(|it| it.notif.is_some()).map(|it| it.id.clone()));
+            let sel_id = app.ui.sel.and_then(|i| app.core.items.sorted().get(i).map(|it| it.id.clone()));
+            match k.sym {
+                Keysym::Left => {
+                    set(app, Area::Main);
+                    app.ui.sel = None;
+                }
+                Keysym::Down if app.ui.sel.is_some_and(|s| s + 1 < n) => app.ui.sel = app.ui.sel.map(|s| s + 1),
+                Keysym::Down if !wide && nq > 0 => {
+                    set(app, Area::Left);
+                    app.ui.sel = None;
+                }
+                Keysym::Down => {}
+                Keysym::Up if app.ui.sel.is_some_and(|s| s > 0) => app.ui.sel = app.ui.sel.map(|s| s - 1),
+                Keysym::Up => {}
+                Keysym::Tab | Keysym::Right => {
+                    if let Some(id) = &sel_notif {
+                        ui::open_menu(app, id);
+                    }
+                }
+                Keysym::Return | Keysym::KP_Enter => {
+                    if let Some(id) = sel_id {
+                        ui::activate_and_close(app, &id);
+                    }
+                }
+                Keysym::Delete | Keysym::BackSpace => {
+                    if let Some(id) = sel_id {
+                        ui::dismiss(app, &id);
+                        let n = app.core.items.len();
+                        app.ui.sel = app.ui.sel.filter(|_| n > 0).map(|s| s.min(n - 1));
+                    }
+                }
+                Keysym::Escape => close(app),
+                _ => return false,
+            }
+        }
+        Area::Main => return false,
+    }
+    true
+}
+
+pub fn scroll(app: &mut App, dy: f32) {
+    palette::scroll(app, dy);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Hooks
+
+/// Items changed while the card is open: keep the feed selection valid.
+pub fn items_changed(app: &mut App) {
+    let n = app.core.items.len();
+    if let Some(s) = app.ui.sel {
+        app.ui.sel = (n > 0).then(|| s.min(n - 1));
+    }
+    refresh(app);
+}
+
+pub fn theme_changed(app: &mut App) {
+    if !is_open(app) {
+        return;
+    }
+    let out = app.ui.card.output.clone();
+    let s = spec(app, out);
+    let same = app.surface_spec(&Role::Card) == Some(&s);
+    app.place(Role::Card, s);
+    if same {
+        refresh(app);
+    }
+}
+
+/// The compositor closed the card or the catcher.
+pub fn surface_closed(app: &mut App) {
+    if let Some(tk) = app.ui.card.anim.take() {
+        app.handle().remove(tk);
+    }
+    app.ui.card.phase = Phase::Hidden;
+    app.ui.card.fading = None;
+    if is_open(app) {
+        palette::close(app);
+    }
+    app.unmap(&Role::Card);
+    app.unmap(&Role::Catcher);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Snapshot and state
+
+/// Renders the card offscreen as PAM files into `dir` for each mode (plus a narrow layout):
+/// visual checks while the screen is off. Returns the file names.
+pub fn snapshot(app: &mut App, scale: f32, query: &str) -> Result<Vec<(String, (u32, u32, Vec<u8>))>, String> {
+    if is_open(app) {
+        return Err("close the panel first".into());
+    }
+    let (clock, _) = clock_now();
+    app.ui.card.clock = clock;
+    app.ui.card.load.sample();
+    load_lookup(app);
+    let t = app.theme;
+    let name = t.name.as_str().to_string();
+    let out = app.output.clone();
+    let (ow, oh) = out_size(app, out.as_deref());
+    let mut files = Vec::new();
+    let mut shots: Vec<(String, palette::Mode, String, (f32, f32))> = vec![
+        ("dash".into(), palette::Mode::All, String::new(), (ow, oh)),
+        ("narrow".into(), palette::Mode::All, String::new(), (1536.0, 960.0)),
+        ("themes".into(), palette::Mode::Themes, String::new(), (ow, oh)),
+        ("backgrounds".into(), palette::Mode::Backgrounds, String::new(), (ow, oh)),
+        ("clipboard".into(), palette::Mode::Clipboard, String::new(), (ow, oh)),
+        ("emoji".into(), palette::Mode::Emoji, String::new(), (ow, oh)),
+        ("menu".into(), palette::Mode::Menu, String::new(), (ow, oh)),
+        ("keys".into(), palette::Mode::Keys, String::new(), (ow, oh)),
+    ];
+    if !query.is_empty() {
+        shots.insert(1, ("query".into(), palette::Mode::All, query.to_string(), (ow, oh)));
+    }
+    if app.core.ai.session.as_ref().is_some_and(|s| !s.turns.is_empty()) {
+        shots.push(("ai".into(), palette::Mode::All, "<".into(), (ow, oh)));
+    }
+    for (tag, mode, q, (w, h)) in shots {
+        palette::snapshot_begin(app, mode, &q);
+        let g = geo(&t, w, h);
+        let (sw, sh) = surface_size(&t, &g);
+        let view = View::of(app);
+        let px = app.snapshot_with(sw as f32, sh as f32, scale, |app, c| {
+            if let Some(p) = app.ui.pal.open.as_deref() {
+                paint(c, &t, &g, p, &view, app, 1.0);
+            }
+        });
+        palette::snapshot_end(app);
+        files.push((format!("card-{tag}-{name}.pam"), px?));
+    }
+    Ok(files)
+}
+
+/// State for `introspect`.
+pub fn state(app: &App) -> Json {
+    let p = app.ui.pal.open.as_deref();
+    json!({
+        "open": is_open(app),
+        "output": app.ui.card.output,
+        "phase": format!("{:?}", app.ui.card.phase).split('(').next().unwrap_or("").to_lowercase(),
+        "area": p.map(|p| format!("{:?}", p.area).to_lowercase()),
+        "workspace": p.filter(|p| p.area == Area::Ws).map(|p| p.ws_sel),
+        "quick": p.filter(|p| p.area == Area::Left).map(|p| p.left_sel),
+        "feed": app.ui.sel,
+        "first_frame_ms": app.ui.card.first_frame_ms,
+        "binds": crate::lookup::count(&app.ui.card.lookup),
+    })
+}

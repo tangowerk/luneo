@@ -71,15 +71,11 @@ type Timeline = wp_linux_drm_syncobj_timeline_v1::WpLinuxDrmSyncobjTimelineV1;
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Role {
     Osd,
-    Strip,
-    Column,
-    /// Transparent full-output surface under the panel: a click outside closes it.
+    /// Full-output surface under the card: dims the desktop, a click on it closes the card.
     Catcher,
     Toast,
-    Marker,
-    /// Hot corner on an output (right: top-right, else top-left).
-    Corner(String, bool),
-    Palette,
+    /// The panel card (search, dashboard, modes) on the focused monitor (M11a).
+    Card,
     /// Desktop background of an output.
     Background(String),
     /// Capture selection overlay of an output (M8e).
@@ -96,8 +92,6 @@ pub enum Role {
     CamBubble(String),
     /// Preview window of an agent's test monitor (M9d): an xdg toplevel, not a layer surface.
     Preview(String),
-    /// Side column of the panel (M10): minimized windows and lookup.
-    Side,
 }
 
 /// The shell role object of a surface.
@@ -141,7 +135,7 @@ pub struct Spec {
     pub namespace: &'static str,
     /// Output by name (None: compositor's choice).
     pub output: Option<String>,
-    /// Content-free surface: a 1×1 transparent buffer stretched by the viewport.
+    /// Single-colour surface: a 1×1 buffer stretched by the viewport (paint fills that pixel).
     pub tiny: bool,
 }
 
@@ -727,7 +721,7 @@ impl App {
         let mut r = self.renderer.take().expect("renderer");
         let hits = {
             let mut c = r.canvas(scale as f32);
-            if tiny { Hits::default() } else { paint(self, &mut c, w as f32 / scale as f32, h as f32 / scale as f32) }
+            paint(self, &mut c, w as f32 / scale as f32, h as f32 / scale as f32)
         };
         let s = &mut self.surfs[i];
         let frame = r.render(&mut s.pool, w, h);
@@ -823,10 +817,7 @@ impl App {
             self.images_dirty = true;
             let t = self.handle.insert_source(Timer::from_duration(IMAGE_BATCH), |_, _, app: &mut App| {
                 app.images_dirty = false;
-                // The panel frame paints the palette along; paint each surface once.
-                // Column: panel_frame paints strip, column, side column and palette together.
-                let roles = if app.is_mapped(&Role::Column) { [Role::Column, Role::Toast] } else { [Role::Palette, Role::Toast] };
-                for role in roles {
+                for role in [Role::Card, Role::Toast] {
                     if app.is_mapped(&role) {
                         app.redraw(&role);
                     }

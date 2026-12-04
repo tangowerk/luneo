@@ -21,7 +21,7 @@ pub struct Meter {
     pub value: f32,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Load {
     pub cpu: Meter,
     pub ram: Meter,

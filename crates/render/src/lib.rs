@@ -501,6 +501,11 @@ impl Canvas<'_> {
         self.alpha = a;
     }
 
+    /// The current opacity multiplier.
+    pub fn alpha(&self) -> f32 {
+        self.alpha
+    }
+
     /// Position in the draw order, for [`Canvas::under`].
     pub fn mark(&self) -> usize {
         self.c.insts.len()

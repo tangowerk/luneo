@@ -16,14 +16,14 @@ use crate::Conn;
 const PROTOCOL: &str = "2025-06-18";
 
 const INSTRUCTIONS: &str = "luneo controls the user's Linux desktop (Hyprland): audio, brightness, windows, \
-workspaces, apps, the info panel and luneo's settings. Reversible actions can be undone by the user \
+workspaces, apps, luneo's panel and settings. Reversible actions can be undone by the user \
 (`luneo undo`); irreversible ones wait for the user's confirmation on screen. desktop_state reads the current state \
-(windows with geometry and pid, luneo's palette / panel / toasts, the palette AI's state); notifications reads them. \
+(windows with geometry and pid, luneo's panel / toasts, the panel AI's state); notifications reads them. \
 screen_capture, screen_zoom, screen_ocr, screen_wait (until a change, stillness or a text), screen_save and \
 screen_compare look at the screen; mouse_*, key_*, type_text and wait act like a person at the desk; exec starts \
 programs and window_wait / app_launch return their windows; window_set places and sizes windows; clipboard_set / \
 clipboard_read use the clipboard (the user allows seeing and controlling once per connection, reading the clipboard \
-separately, and can stop it any time). capture_ask and palette_show (query + submit) drive luneo's own palette AI \
+separately, and can stop it any time). capture_ask and panel_show (query + submit) drive luneo's own panel AI \
 visibly; ai_wait waits for its answer. test_monitor creates a virtual monitor the user doesn't see: exec with its \
 workspace starts programs there, and keys sent with `window` reach them without taking the user's focus. Mouse coordinates are pixels of the newest screenshot unless stated otherwise. \
 Take a screenshot after acting (screenshot: true) to check the result. While the user is using mouse or keyboard \

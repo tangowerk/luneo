@@ -1,14 +1,14 @@
 # luneo
 
-A desktop layer for Arch Linux + Hyprland: OSD, command palette, info panel, notifications,
+A desktop layer for Arch Linux + Hyprland: OSD, a panel card (search + dashboard), notifications,
 lock, window management and AI actions in one small Rust daemon. Goals: low memory (the whole
 layer well below 50 MB PSS), no wakeups while idle, one consistent style, every change undoable.
 
 **Status: experimental.** The renderer, the OSD, the daemon skeleton (IPC, actions with undo,
-config, Hyprland/PipeWire/brightness sources) and the info panel (top strip + column, toasts,
-marker, hot corners; battery/network/VPN via UPower and NetworkManager, high load via kernel PSI)
-the command palette (apps, windows, actions, settings, calculator, shell, web search) and AI
-input (`<` in the palette: natural language → actions, one undo per request; OpenAI-compatible
+config, Hyprland/PipeWire/brightness sources) the panel card on Super+Space (search over apps, windows, actions, settings, calculator, shell,
+web search and key binds, around it clock, status, quick settings, media and notifications;
+toasts; battery/network/VPN via UPower and NetworkManager, high load via kernel PSI) and AI
+input (`<` in the search: natural language → actions, one undo per request; OpenAI-compatible
 and Anthropic endpoints or the local Claude Code CLI), an MCP server for agents and a
 notification server (freedesktop spec 1.2: actions, markup, progress, inline reply, sounds, do
 not disturb, per-app rules) with app icons and notification images, and the lock screen with
@@ -39,7 +39,7 @@ target/release/luneo undo
 ```
 
 User install without root: `scripts/install-user.sh` (binaries to `~/.local/bin`, an enabled
-user unit that also routes the media keys, Super+Space (palette) and Super+Ctrl+Z (undo) to luneo at
+user unit that also routes the media keys, Super+Space (panel) and Super+Ctrl+Z (undo) to luneo at
 runtime; the Hyprland config is not touched, so `hyprctl reload` drops those binds until the
 next `systemctl --user restart luneod`).
 
@@ -49,11 +49,12 @@ Runs on Hyprland ≥ 0.55 (Lua config) with a Vulkan driver.
 ```
 luneo volume [+|-|+N|-N|N|mute|unmute|toggle]   luneo brightness [+|-|+N|-N|N|max|min]
 luneo theme <name>                              luneo set osd.timeout_ms 900
-luneo panel [toggle|show|hide] [pointer]        luneo item "Title" body=… kind=needs urgency=urgent
-luneo palette [toggle|show|hide]                luneo ask [--dry-run] [--new] "mach leiser"
-luneo palette themes|backgrounds                pickers with preview
-luneo palette clipboard|emoji                   clipboard history, emoji picker
-luneo palette menu                              system menu (power, toggles, audio, displays)
+luneo panel [toggle|show|hide] [MODE] [QUERY…]  luneo item "Title" body=… kind=needs urgency=urgent
+luneo panel themes|backgrounds                  pickers with preview
+luneo panel clipboard|emoji                     clipboard history, emoji picker
+luneo panel menu                                system menu (power, toggles, audio, displays)
+luneo panel keys                                key bind lookup (also F1 in the panel)
+luneo ask [--dry-run] [--new] "mach leiser"
 luneo media play-pause|next|prev                media player that started playing last
 luneo capture [screenshot|edit|text|ask|color] [select|monitor|window] [SECONDS] [OUTPUT]
 luneo edit [FILE|clipboard]                     annotate an image (default: the last screenshot)
@@ -63,21 +64,21 @@ luneo run <action> key=value … [--dry-run] [--yes]
 luneo undo | journal | actions | introspect | subscribe [prefix …]
 luneo mcp                                       MCP server on stdio (for agents)
 luneo agent stop                                kill switch: end all agent screen/input access
-luneo minimize [ADDR] | restore [ADDR]          minimize into the panel's side column / bring back
+luneo minimize [ADDR] | restore [ADDR]          minimize (restore from the panel's search) / bring back
 luneo launch [--focus REGEX] [--here] -- CMD    launch-or-focus; --here: focused terminal's directory
 luneo close-all [--yes]                         close every window (menu: second Enter)
 luneo kbd [cycle|+|-|N]                         keyboard backlight (leds *kbd_backlight*)
 luneo output next|<sink>                        next audio output (OSD)
 ```
 
-The info panel's side column (left of the column) lists minimized windows with a snapshot
-and a lookup of every described Hyprland bind, the palette prefixes and the capture overlay
-keys: type to filter, Enter runs a bind (replayed through the virtual keyboard).
+The panel's search also finds every described Hyprland bind (F1 or `luneo panel keys` lists
+them all, with the search prefixes and the capture overlay keys): Enter runs a bind (replayed
+through the virtual keyboard). Minimized windows are found as windows and restored on Enter.
 
 Config: `~/.config/luneo/luneo.toml` (reloaded on save; settings and `luneo set` keep comments).
 
 AI provider (any OpenAI-compatible endpoint or the Anthropic API; keys live in the Secret
-Service, set them with the palette setting "AI key: <name>" or `secret-tool`):
+Service, set them with the panel setting "AI key: <name>" or `secret-tool`):
 ```toml
 [ai]
 provider = "local"
@@ -91,7 +92,7 @@ temperature = 0
 
 # Claude Code CLI signed in with your own Claude subscription: luneo runs `claude -p` with its
 # own prompt and only the luneo MCP server; reading tools run freely, shell and file changes
-# are asked in the palette.
+# are asked in the panel.
 [ai.providers.claude]
 type = "claude-code"
 model = "opus"
@@ -100,24 +101,23 @@ effort = "low"
 ```
 
 MCP server for agents (all actions except `ai.*`, plus `desktop_state` and `find_apps`). Reading
-is free; the first changing call per connection asks in the palette for one grant (declined after
+is free; the first changing call per connection asks in the panel for one grant (declined after
 60 s), after that only logout, reboot and shutdown ask again. Reversible changes go to the undo
 journal:
 ```
 claude mcp add -s user luneo -- luneo mcp
 ```
 
-Palette bind (Hyprland Lua; luneo will generate these later). The palette brings the info
-panel along; the panel alone opens from its hot corners or `luneo panel`:
+Panel bind (Hyprland Lua; luneo will generate these later):
 ```lua
-hl.bind("SUPER + SPACE", hl.dsp.exec_cmd("luneo palette"))
+hl.bind("SUPER + SPACE", hl.dsp.exec_cmd("luneo panel"))
 ```
 
 Backgrounds and themes: luneod draws the desktop background itself (one background layer
 surface per output, decoded at the output's size, crossfade on a change, no commits otherwise).
 Ember ships four generated backgrounds (`assets/themes/ember/backgrounds`, city by default);
 Lunar and Glass, and any image that fails to load, get a procedural backdrop from the theme
-colours. Pickers: `luneo palette themes` / `luneo palette backgrounds` (Super+Ctrl+T,
+colours. Pickers: `luneo panel themes` / `luneo panel backgrounds` (Super+Ctrl+T,
 Super+Ctrl+Space in the runtime binds) with a large preview; ↑↓ previews live, Enter applies,
 Esc reverts. The background picked per theme is kept in `~/.local/state/luneo/backgrounds.json`.
 ```toml
@@ -156,28 +156,28 @@ Conformance check: `scripts/notify-matrix.sh` (see the script header for a priva
 Clipboard: luneod keeps a history of copies through `ext-data-control` (no wl-clipboard):
 text, or PNG/JPEG when there is no text, up to 200 entries and 50 MB of images in
 `~/.local/state/luneo/clipboard/`. Copies marked sensitive (`x-kde-passwordManagerHint`, as
-password managers do) are skipped. `luneo palette clipboard` (Super+Ctrl+V) lists it with a
+password managers do) are skipped. `luneo panel clipboard` (Super+Ctrl+V) lists it with a
 preview: Enter pastes (clipboard and primary selection, then Shift+Insert through a virtual
 keyboard, so terminals paste it too), Shift+Enter only copies, Del deletes an entry.
 `[clipboard] history = false` turns it off; `luneo run clipboard.clear --yes` empties it.
-Emoji: `luneo palette emoji` (Super+Ctrl+E) searches English and German CLDR keywords
+Emoji: `luneo panel emoji` (Super+Ctrl+E) searches English and German CLDR keywords
 (`assets/emoji`, built by `scripts/gen-emoji.py`; Unicode License v3) and inserts the emoji the
 same way, marked sensitive. Colour emoji render everywhere (Noto Color Emoji).
 
-System menu: `luneo palette menu` (Super+Esc, power key) lists lock, suspend, hibernate (when
+System menu: `luneo panel menu` (Super+Esc, power key) lists lock, suspend, hibernate (when
 logind can), log out, restart and shut down (the last three need a second Enter), the toggles
 do not disturb, stay awake and nightlight (`[display] nightlight`, runs `hyprsunset` without its
 config file, `nightlight_k` default 4000), the audio output (available sinks only; streams move
 along) and the displays: mirroring and the scale of built-in panels (kept in
 `~/.local/state/luneo/display.json`, applied again after every Hyprland config reload). The
-entries are found in the normal palette too; agents use the `system.*`, `display.*` and
+entries are found in the normal search too; agents use the `system.*`, `display.*` and
 `audio.output` actions.
 
 Media keys: `luneo media play-pause|next|prev` (XF86AudioPlay/Next/Prev) go over MPRIS to the
 player that started playing last; the OSD shows title, artist and cover (local `file://` art),
 the info panel a media row with buttons.
 
-Lock screen: `luneo lock` (also the palette and `loginctl lock-session`) starts `luneo-lock`
+Lock screen: `luneo lock` (also the panel and `loginctl lock-session`) starts `luneo-lock`
 (ext-session-lock-v1): password via PAM and fingerprint via fprintd at the same time, one
 surface per output, CPU fallback without Vulkan. It needs its PAM service file once:
 ```sh
@@ -227,7 +227,7 @@ drag a region, Enter takes the monitor under the pointer, 3 or 5 the same after 
 cancels. S / E / T / A / C switch the mode: screenshot (PNG in `XDG_PICTURES_DIR/Screenshots` as
 `screenshot-YYYY-MM-DD_HH-MM-SS-<app>.png`, copied to the clipboard, toast with preview and the
 actions open / folder / text / ask AI / delete), text (local `tesseract`, `[capture]
-ocr_languages = "eng+deu"`, the text goes to the clipboard), ask AI (the palette's `<` input with
+ocr_languages = "eng+deu"`, the text goes to the clipboard), ask AI (the panel's `<` input with
 the image attached; providers with `vision = false` – default for `type = "openai"` – get the
 recognised text instead) and colour (magnifier with pixel grid, Tab: hex / rgb() / hsl(), click
 copies). `luneo capture screenshot monitor` (Shift+Print) skips the overlay; the system menu has
@@ -278,16 +278,16 @@ Agents also act like a person at the desk: `mouse_click`, `mouse_move`, `mouse_d
 `key_press` and `type_text` (to the focused window through a virtual keyboard, any character, or
 straight to a window by address without focusing it, via Hyprland's `send_shortcut`) and `wait`;
 each can return a screenshot afterwards. An external agent's first changing call per MCP
-connection asks in the palette ("… wants to control the desktop"); that one grant covers
+connection asks in the panel ("… wants to control the desktop"); that one grant covers
 everything (also closing windows, notification actions and reading the clipboard) and ends with
 the connection or after 30 minutes unused. While a grant exists, a pill on every monitor names
 the agent and shows each action for ~2 s on the monitor it touches (click: stop), agent clicks
 show a short ring, and real mouse/keyboard input pauses the agent until 3 s after the user's last
 input. Super+Ctrl+Esc (`luneo agent stop`) ends every grant (those connections can't ask again)
-and a running palette AI request. No access at all while the screen is locked, a polkit dialog
-or a luneo confirmation is open. The palette's own AI runs without confirmations once the
+and a running panel AI request. No access at all while the screen is locked, a polkit dialog
+or a luneo confirmation is open. The panel's own AI runs without confirmations once the
 request is submitted (except logout, reboot, shutdown); it gets the screen tools but not the
-input tools (the palette holds the keyboard).
+input tools (the panel holds the keyboard).
 
 For testing their own programs, agents get more (details in `docs/m9-agent-tools.md`): `exec`
 (command, args, env, cwd; waits for the program's window, logs to
@@ -301,8 +301,8 @@ small preview window: programs started there with `exec workspace=…` can be ty
 address while the user keeps working; after a mouse action there the pointer and focus go back
 to the user. It goes when the user ends the grant, or 60 s after the connection closed (a new
 connection of the same agent takes it over); windows the agent didn't start come to the user's
-workspace. `desktop_state` also shows luneo's own palette, panel and toasts and the palette
-AI's state; `capture_ask` and `palette_show` (`query`, `submit`; a `>` command only with the grant) drive the palette visibly,
+workspace. `desktop_state` also shows luneo's own panel and toasts and the panel
+AI's state; `capture_ask` and `panel_show` (`query`, `submit`; a `>` command only with the grant) drive the panel visibly,
 `ai_wait` returns its answer.
 
 Agents read window contents through AT-SPI instead of pixels where apps support it:

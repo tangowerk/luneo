@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Temporarily routes the volume/brightness and media (MPRIS) keys, Super+Space (palette + info panel),
+# Temporarily routes the volume/brightness and media (MPRIS) keys, Super+Space (panel),
 # Super+Ctrl+Z (undo), Super+Ctrl+L (lock), Super+Ctrl+W (backgrounds), Super+Ctrl+T (themes), Super+Ctrl+V
 # (clipboard history), Super+Ctrl+E (emoji), Super+Esc (menu), Print / Shift+Print (capture) and
 # Super+Ctrl+Esc (agent kill switch) to luneo
@@ -29,14 +29,14 @@ on)
   bind XF86AudioNext "media next" '{ locked = true }' "Next track"
   bind XF86AudioPrev "media prev" '{ locked = true }' "Previous track"
   bind "SUPER + CTRL + Z" "undo" '{}' "Undo last luneo action"
-  bind "SUPER + SPACE" "palette" '{}' "Palette + info panel"
+  bind "SUPER + SPACE" "panel" '{}' "Panel"
   bind "SUPER + CTRL + L" "lock" '{}' "Lock"
-  bind "SUPER + CTRL + W" "palette backgrounds" '{}' "Background picker"
-  bind "SUPER + CTRL + T" "palette themes" '{}' "Theme picker"
-  bind "SUPER + CTRL + V" "palette clipboard" '{}' "Clipboard history"
-  bind "SUPER + CTRL + E" "palette emoji" '{}' "Emoji picker"
-  bind "SUPER + ESCAPE" "palette menu" '{}' "System menu"
-  bind XF86PowerOff "palette menu" '{}' "System menu"
+  bind "SUPER + CTRL + W" "panel backgrounds" '{}' "Background picker"
+  bind "SUPER + CTRL + T" "panel themes" '{}' "Theme picker"
+  bind "SUPER + CTRL + V" "panel clipboard" '{}' "Clipboard history"
+  bind "SUPER + CTRL + E" "panel emoji" '{}' "Emoji picker"
+  bind "SUPER + ESCAPE" "panel menu" '{}' "System menu"
+  bind XF86PowerOff "panel menu" '{}' "System menu"
   bind PRINT "capture" '{}' "Capture"
   bind "SHIFT + PRINT" "capture screenshot monitor" '{}' "Screenshot (monitor)"
   bind "ALT + PRINT" "record" '{}' "Screen recording"

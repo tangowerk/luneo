@@ -157,28 +157,35 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "panel.toggle",
         class: Class::ReadOnly,
-        summary: "Open or close the info panel (keyboard mode by default)",
+        summary: "Open or close the panel card (search + dashboard) on the focused monitor; mode opens it in a mode (an open card in another mode switches)",
         schema: schema::<PanelParams>,
         run: panel_toggle,
     },
     Def {
         name: "panel.show",
         class: Class::ReadOnly,
-        summary: "Open the info panel",
+        summary: "Open the panel card; mode: all (default), themes, backgrounds, clipboard, emoji, menu or keys; query puts text into its search (\"< …\" asks the AI), submit: true runs such an AI request right away (then ai_wait waits for the answer) or a shell command \"> …\" (in a terminal, background: true without; needs the agent grant)",
         schema: schema::<PanelParams>,
         run: panel_show,
     },
     Def {
         name: "panel.hide",
         class: Class::ReadOnly,
-        summary: "Close the info panel",
+        summary: "Close the panel card",
         schema: schema::<Empty>,
         run: panel_hide,
     },
     Def {
+        name: "panel.type",
+        class: Class::ReadOnly,
+        summary: "Feed keys to the open panel card: text plus <down> <up> <left> <right> <home> <end> <tab> <enter> <esc> <bs> <del> <f1> <C-u> <S-enter> (tests)",
+        schema: schema::<TypeParams>,
+        run: panel_type,
+    },
+    Def {
         name: "panel.snapshot",
         class: Class::ReadOnly,
-        summary: "Render strip, column, toasts and marker offscreen into PAM files (visual checks)",
+        summary: "Render the panel card in every mode (plus the narrow layout), toasts and the media OSD offscreen into PAM files (visual checks)",
         schema: schema::<SnapshotParams>,
         run: panel_snapshot,
     },
@@ -230,34 +237,6 @@ pub const ACTIONS: &[Def] = &[
         summary: "Launch an application by desktop id (nothing to undo)",
         schema: schema::<LaunchParams>,
         run: app_launch,
-    },
-    Def {
-        name: "palette.toggle",
-        class: Class::ReadOnly,
-        summary: "Open or close the command palette (with the info panel)",
-        schema: schema::<PaletteParams>,
-        run: palette_toggle,
-    },
-    Def {
-        name: "palette.show",
-        class: Class::ReadOnly,
-        summary: "Open the command palette; query puts text into its input (\"< …\" asks the AI), submit: true runs such an AI request right away (then ai_wait waits for the answer) or a shell command \"> …\" (in a terminal, background: true without; needs the agent grant)",
-        schema: schema::<PaletteParams>,
-        run: palette_show,
-    },
-    Def {
-        name: "palette.hide",
-        class: Class::ReadOnly,
-        summary: "Close the command palette",
-        schema: schema::<Empty>,
-        run: palette_hide,
-    },
-    Def {
-        name: "palette.type",
-        class: Class::ReadOnly,
-        summary: "Feed keys to the open palette: text plus <down> <up> <tab> <enter> <esc> <bs> <C-u> <S-enter> (tests)",
-        schema: schema::<TypeParams>,
-        run: palette_type,
     },
     Def {
         name: "ai.ask",
@@ -650,15 +629,16 @@ struct EditParams {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct PaletteParams {
+struct PanelParams {
     /// Output name; default: the focused monitor.
     output: Option<String>,
-    /// What it lists: all (default), themes (theme picker), backgrounds (background picker),
-    /// clipboard (history), emoji or menu (system menu).
+    /// What the main area shows: all (default: search + dashboard), themes (theme picker),
+    /// backgrounds (background picker), clipboard (history), emoji, menu (system menu) or keys
+    /// (key binds).
     mode: Option<String>,
-    /// Text put into the input (palette.show only), e.g. `< make it darker` for the AI.
+    /// Text put into the search (panel.show only), e.g. `< make it darker` for the AI.
     query: Option<String>,
-    /// Run the query right away like Enter (palette.show only; AI requests `< …` only).
+    /// Run the query right away like Enter (panel.show only; `< …` and `> …` only).
     submit: Option<bool>,
     /// With a `>` query: run it in the background (Shift+Enter) instead of a terminal.
     background: Option<bool>,
@@ -703,17 +683,6 @@ struct OsdParams {
     value: u8,
     #[serde(default)]
     muted: bool,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct PanelParams {
-    /// keyboard (default: takes the keyboard, click outside closes) or pointer (closes when
-    /// the pointer leaves).
-    #[serde(default)]
-    mode: Option<String>,
-    /// Output name; default: the focused monitor.
-    output: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -825,7 +794,7 @@ struct SnapshotParams {
     dir: String,
     /// Scale (default 1.25).
     scale: Option<f32>,
-    /// Palette query for the palette list snapshot (default: empty).
+    /// Search query for an extra results snapshot (default: none).
     query: Option<String>,
 }
 
@@ -1330,26 +1299,26 @@ fn app_launch(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     Ok(Outcome { effect: format!("launch {what}"), inverse: None, key: None, state })
 }
 
-fn palette_mode(p: &PaletteParams) -> Result<palette::Mode, Error> {
+fn panel_mode(p: &PanelParams) -> Result<palette::Mode, Error> {
     match p.mode.as_deref() {
         None => Ok(palette::Mode::All),
-        Some(m) => palette::Mode::parse(m).ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("mode: expected all, themes, backgrounds, clipboard, emoji or menu, got {m:?}"))),
+        Some(m) => palette::Mode::parse(m).ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("mode: expected all, themes, backgrounds, clipboard, emoji, menu or keys, got {m:?}"))),
     }
 }
 
-fn palette_toggle(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: PaletteParams = params(p)?;
-    let mode = palette_mode(&p)?;
+fn panel_toggle(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: PanelParams = params(p)?;
+    let mode = panel_mode(&p)?;
     let open = !palette::is_open(app) || app.ui.pal.open.as_ref().is_some_and(|x| x.mode != mode);
     if !dry {
         if open { palette::open_mode(app, p.output, mode) } else { palette::close(app) }
     }
-    Ok(Outcome { effect: if open { "palette opened" } else { "palette closed" }.into(), inverse: None, key: None, state: json!({ "open": open }) })
+    Ok(Outcome { effect: if open { "panel opened" } else { "panel closed" }.into(), inverse: None, key: None, state: json!({ "open": open }) })
 }
 
-fn palette_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: PaletteParams = params(p)?;
-    let mode = palette_mode(&p)?;
+fn panel_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: PanelParams = params(p)?;
+    let mode = panel_mode(&p)?;
     let submit = p.submit.unwrap_or(false);
     let query = p.query.clone().unwrap_or_default();
     // Submit runs an AI request (`<`) or a shell command (`>`; over MCP only with the agent
@@ -1379,9 +1348,9 @@ fn palette_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
             let how = if p.background.unwrap_or(false) { "in the background" } else { "in a terminal" };
             format!("ran {:?} {how}", t.trim_start_matches('>').trim())
         }
-        (true, _) => format!("palette opened, asked the AI {:?}", query.trim_start().trim_start_matches('<').trim()),
-        (false, true) => format!("palette opened with {query:?}"),
-        _ => "palette opened".into(),
+        (true, _) => format!("panel opened, asked the AI {:?}", query.trim_start().trim_start_matches('<').trim()),
+        (false, true) => format!("panel opened with {query:?}"),
+        _ => "panel opened".into(),
     };
     Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
 }
@@ -1496,15 +1465,15 @@ fn capture_pause(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
 }
 
-fn palette_hide(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+fn panel_hide(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let _: Empty = params(p)?;
     if !dry {
         palette::close(app);
     }
-    Ok(Outcome { effect: "palette closed".into(), inverse: None, key: None, state: Json::Null })
+    Ok(Outcome { effect: "panel closed".into(), inverse: None, key: None, state: Json::Null })
 }
 
-fn palette_type(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+fn panel_type(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: TypeParams = params(p)?;
     if !dry {
         palette::type_keys(app, &p.keys).map_err(failed)?;
@@ -1544,41 +1513,6 @@ fn osd_hide(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         app.hide_osd();
     }
     Ok(Outcome { effect: "osd hidden".into(), inverse: None, key: None, state: Json::Null })
-}
-
-fn panel_args(p: PanelParams) -> Result<(ui::Mode, Option<String>), Error> {
-    let mode = match p.mode.as_deref() {
-        None | Some("keyboard") => ui::Mode::Keyboard,
-        Some("pointer") => ui::Mode::Pointer,
-        Some(m) => return Err(Error::new(code::INVALID_PARAMS, format!("mode {m:?}: keyboard or pointer"))),
-    };
-    Ok((mode, p.output))
-}
-
-fn panel_toggle(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let (mode, output) = panel_args(params(p)?)?;
-    let open = app.ui.open.is_none();
-    if !dry {
-        ui::toggle_panel(app, mode, output);
-    }
-    let effect = if open { "panel opened" } else { "panel closed" };
-    Ok(Outcome { effect: effect.into(), inverse: None, key: None, state: json!({ "open": open }) })
-}
-
-fn panel_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let (mode, output) = panel_args(params(p)?)?;
-    if !dry {
-        ui::open_panel(app, mode, output);
-    }
-    Ok(Outcome { effect: "panel opened".into(), inverse: None, key: None, state: Json::Null })
-}
-
-fn panel_hide(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let _: Empty = params(p)?;
-    if !dry {
-        ui::close_panel(app);
-    }
-    Ok(Outcome { effect: "panel closed".into(), inverse: None, key: None, state: Json::Null })
 }
 
 fn panel_snapshot(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {

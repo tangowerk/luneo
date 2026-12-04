@@ -1,25 +1,21 @@
-//! Info panel painting: top strip (workspaces, clock, load, network, battery), right column
-//! (needs + notices), incoming toasts and the closed-state marker (M1 mockup,
-//! docs/design-tokens.md). Pure layout; surfaces and state live in `app`/`ui`.
+//! Painting of the status pieces the card shows (meters, network, battery), its feed (needs,
+//! media, notifications) and the incoming toasts (M1 mockup, docs/design-tokens.md). Pure
+//! layout; surfaces and state live in `app`/`ui`/`card`.
 
-use luneo_render::{Canvas, Font, Rgba, SpanStyle};
+use luneo_render::{Canvas, Font, SpanStyle};
 
 use crate::items::{self, Item, Kind, Urgency};
 use crate::status::Load;
 use crate::sysbus::{NetKind, SysState};
 use crate::theme::{ICON_FONT, Theme};
 
-pub const STRIP_H: f32 = 36.0;
+/// Toast width.
 pub const COL_W: f32 = 380.0;
-/// Strip → column distance.
-const COL_GAP: f32 = 8.0;
-/// Toasts sit a bit higher than the column (no strip above them).
+/// Toasts' distance from the top edge.
 const TOAST_TOP: f32 = 30.0;
 const TOAST_GAP: f32 = 8.0;
 /// Tallest notification preview image.
 const PREVIEW_MAX_H: f32 = 160.0;
-/// Room kept free below the column.
-const COL_BOTTOM: f32 = 72.0;
 
 const I_BAT_ALERT: &str = "\u{f0083}";
 const I_BAT_CHARGING: &str = "\u{f0084}";
@@ -34,7 +30,6 @@ const I_MEM: &str = "\u{f035b}";
 const I_BELL: &str = "\u{f009a}";
 const I_AGENT: &str = "\u{f06a9}";
 const I_CLOSE: &str = "\u{f0156}";
-const I_BELL_OFF: &str = "\u{f009b}";
 /// Body text shown per notification (characters).
 const BODY_MAX: usize = 320;
 
@@ -69,9 +64,9 @@ pub enum Hit {
     Item(String),
     Dismiss(String),
     ClearAll,
-    /// Marker: open the panel.
+    /// Inside the card where nothing reacts (a click there doesn't close it).
     Open,
-    /// Palette list row (index into the shown list).
+    /// Row of the card's main list (index into the shown list).
     Row(usize),
     /// Notification action button (item id, action key).
     Action(String, String),
@@ -85,13 +80,11 @@ pub enum Hit {
     Media(crate::media::Cmd),
     /// Agent pill: show the hidden test monitor previews.
     Preview,
-    /// Side column: restore a minimized window (address).
-    Restore(String),
-    /// Side column: lookup row (index into the filtered rows).
-    Bind(usize),
+    /// Quick setting tile of the card (index into its tiles).
+    Quick(usize),
 }
 
-/// Per-row interaction state of the column (keyboard mode).
+/// Per-row interaction state of the feed (keyboard).
 #[derive(Default, Clone, Debug)]
 pub struct RowUi {
     /// Notification whose menu is open: (item id, entry labels, selected entry).
@@ -113,6 +106,9 @@ impl Hits {
     pub fn push_under(&mut self, x: f32, y: f32, w: f32, h: f32, hit: Hit) {
         self.0.insert(0, ([x, y, w, h], hit));
     }
+    pub fn into_vec(self) -> Vec<([f32; 4], Hit)> {
+        self.0
+    }
     /// Last (topmost) region containing the point.
     pub fn at(&self, x: f32, y: f32) -> Option<&Hit> {
         self.0.iter().rev().find(|(r, _)| x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]).map(|(_, h)| h)
@@ -133,40 +129,10 @@ pub(crate) fn shadow(c: &mut Canvas, t: &Theme, x: f32, y: f32, w: f32, h: f32, 
     }
 }
 
-/// Strip surface height (full output width).
-pub fn strip_surface_h(t: &Theme) -> u32 {
-    let (_, _, below) = shadow_room(t);
-    (t.strip_inset + STRIP_H + below.max(t.motion.enter_y)).ceil() as u32
-}
-
-/// Top margin of the column surface and the box position inside it.
-pub fn column_top(t: &Theme) -> f32 {
-    let (_, top, _) = shadow_room(t);
-    (t.strip_inset + STRIP_H + COL_GAP - top).max(0.0)
-}
-
-/// Column surface width; the box sits at `shadow side` and ends `strip_inset` before the edge.
+/// Toast surface width; the box sits at `shadow side` and ends `strip_inset` before the edge.
 pub fn column_surface_w(t: &Theme) -> u32 {
     let (side, _, _) = shadow_room(t);
     (side + COL_W + t.strip_inset).ceil() as u32
-}
-
-/// Side column surface (M10): sits left of the column with `COL_GAP` between the boxes.
-/// Returns (surface width, right margin).
-pub fn side_surface(t: &Theme) -> (u32, i32) {
-    let (side, _, _) = shadow_room(t);
-    ((2.0 * side + COL_W).ceil() as u32, (t.strip_inset + COL_W + COL_GAP - side).round() as i32)
-}
-
-/// Largest column box height on an output of logical height `out_h`.
-pub fn column_max_h(t: &Theme, out_h: f32) -> f32 {
-    (out_h - column_top(t) - COL_BOTTOM).max(120.0)
-}
-
-/// Column box position inside the column surface.
-pub fn column_box(t: &Theme) -> (f32, f32) {
-    let (side, _, _) = shadow_room(t);
-    (side, t.strip_inset + STRIP_H + COL_GAP - column_top(t))
 }
 
 /// Toast stack position inside the toast surface.
@@ -228,7 +194,7 @@ pub(crate) fn leave(c: &mut Canvas) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Strip
+// Status
 
 #[derive(Clone, Debug)]
 pub struct WsView {
@@ -241,77 +207,15 @@ pub struct WsView {
     pub focused: bool,
 }
 
-pub struct StripView<'a> {
-    /// Workspaces per monitor, in monitor order.
-    pub groups: Vec<Vec<WsView>>,
-    pub clock: &'a str,
+pub struct StatusView<'a> {
     pub load: &'a Load,
     pub sys: Option<&'a SysState>,
 }
 
-pub fn paint_strip(c: &mut Canvas, t: &Theme, v: &StripView, surface_w: f32, vis: f32) -> Hits {
-    let mut hits = Hits::default();
-    enter(c, t, vis);
-    let inset = t.strip_inset;
-    let (x0, y0, w, h) = (inset, inset, surface_w - 2.0 * inset, STRIP_H);
-    if inset == 0.0 {
-        c.rect(x0, y0, w, h, t.surface);
-        c.rect(x0, y0 + h - t.border, w, t.border, t.line);
-    } else {
-        shadow(c, t, x0, y0, w, h, t.radius);
-        c.rrect(x0, y0, w, h, t.radius, t.surface);
-        c.border(x0, y0, w, h, t.radius, t.border, t.line);
-    }
-    let cy = y0 + h / 2.0;
-
-    // Workspaces, grouped per monitor.
-    let mut x = x0 + 8.0;
-    for (gi, group) in v.groups.iter().enumerate() {
-        if gi > 0 {
-            c.rect(x + 4.0, cy - 8.0, t.border, 16.0, t.line_strong);
-            x += 12.0;
-        }
-        for ws in group {
-            let strong = ws.active;
-            let nf = num(t, t.fs_body, strong);
-            let tf = ui(t, t.fs_body, strong);
-            let n = ws.id.to_string();
-            let name_w = if ws.label.is_empty() { 0.0 } else { 6.0 + c.measure(&ws.label, tf) };
-            let item_w = 20.0 + c.measure(&n, nf) + name_w;
-            let mark = if ws.focused { t.active } else { t.text };
-            let (ncol, tcol) = if ws.active {
-                (mark, mark)
-            } else if ws.windows > 0 {
-                (t.muted, t.text)
-            } else {
-                (t.faint, t.muted)
-            };
-            if ws.active {
-                if t.ws_underline {
-                    c.rect(x, y0 + h - 6.0, item_w, 2.0, if ws.focused { t.active } else { t.line_strong });
-                } else {
-                    let fill = if ws.focused { t.surface_hi } else { t.surface_2 };
-                    c.rrect(x, cy - 13.0, item_w, 26.0, t.radius * 0.7, fill);
-                }
-            }
-            let tx = x + 10.0 + c.text(x + 10.0, cy, &n, nf, ncol);
-            if !ws.label.is_empty() {
-                c.text(tx + 6.0, cy, &ws.label, tf, tcol);
-            }
-            hits.push(x, y0, item_w, h, Hit::Workspace(ws.id));
-            x += item_w + 4.0;
-        }
-    }
-    let ws_end = x;
-
-    // Clock, centred.
-    let cf = num(t, t.fs_body, true);
-    let cw = c.measure(v.clock, cf);
-    let clock_x = (x0 + (w - cw) / 2.0).max(ws_end + 12.0);
-    c.text(clock_x, cy, v.clock, cf, if t.accent_figures { t.accent } else { t.text });
-
-    // System, right to left: battery, network, VPN, meters.
-    let mut x = x0 + w - 14.0;
+/// Meters, VPN, network and battery right-aligned at `right`, vertically centred on `cy`.
+/// Returns the left edge of what was drawn.
+pub fn paint_status(c: &mut Canvas, t: &Theme, v: &StatusView, right: f32, cy: f32) -> f32 {
+    let mut x = right;
     if let Some(b) = v.sys.and_then(|s| s.battery.as_ref()) {
         let s = format!("{}%", b.percent);
         let bf = num(t, t.fs_body, false);
@@ -333,35 +237,45 @@ pub fn paint_strip(c: &mut Canvas, t: &Theme, v: &StripView, surface_w: f32, vis
             (false, NetKind::Wifi) => (I_WIFI_OFF, t.warn),
             (false, _) => (I_LAN_OFF, if n.unknown() { t.faint } else { t.warn }),
         };
+        let name = Some(n.name.as_str()).filter(|s| !s.is_empty() && n.connected());
+        if let Some(name) = name {
+            let nf = ui(t, t.fs_small, false);
+            let s = fit(c, name, nf, 140.0);
+            x -= c.measure(&s, nf);
+            c.text(x, cy, &s, nf, t.muted);
+            x -= 6.0;
+        }
         x -= 18.0;
         c.text(x, cy, ic, icon(16.0), col);
-        x -= 12.0;
+        x -= 14.0;
     }
     if v.sys.is_some_and(|s| s.vpns.iter().any(|v| v.up)) {
-        x -= 18.0;
+        let nf = ui(t, t.fs_small, false);
+        x -= c.measure("VPN", nf);
+        c.text(x, cy, "VPN", nf, t.muted);
+        x -= 22.0;
         c.text(x, cy, I_VPN, icon(16.0), t.accent);
-        x -= 12.0;
+        x -= 14.0;
     }
-    let mut meters = vec![("C", v.load.cpu.value), ("R", v.load.ram.value)];
+    let mut meters = vec![("CPU", v.load.cpu.value), ("RAM", v.load.ram.value)];
     if let Some(g) = v.load.gpu {
-        meters.push(("G", g.value));
+        meters.push(("GPU", g.value));
     }
     for (name, value) in meters.into_iter().rev() {
         let hot = value >= 0.85;
-        x -= 34.0;
-        let tr = t.radius_pill.min(2.0);
-        c.rrect(x, cy - 2.0, 34.0, 4.0, tr, t.line_strong);
-        let fill = if hot { t.warn } else if t.accent_figures { t.accent } else { t.text };
+        x -= 46.0;
+        let tr = t.radius_pill.min(3.0);
+        c.rrect(x, cy - 3.0, 46.0, 6.0, tr, t.surface_hi);
+        let fill = if hot { t.warn } else { t.accent };
         if value > 0.0 {
-            c.rrect(x, cy - 2.0, (34.0 * value).max(2.0), 4.0, tr, fill);
+            c.rrect(x, cy - 3.0, (46.0 * value).max(3.0), 6.0, tr, fill);
         }
-        let lf = ui(t, t.fs_small, true);
-        x -= 5.0 + c.measure(name, lf);
-        c.text(x, cy, name, lf, if hot { t.warn } else { t.text });
-        x -= 14.0;
+        let lf = num(t, t.fs_small, false);
+        x -= 6.0 + c.measure(name, lf);
+        c.text(x, cy, name, lf, if hot { t.warn } else { t.muted });
+        x -= 16.0;
     }
-    leave(c);
-    hits
+    x
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -495,7 +409,8 @@ fn notice_row(c: &mut Canvas, t: &Theme, it: &Item, x: f32, y: f32, w: f32, hits
     let pad = t.pad;
     let n = it.notif.as_deref();
     let old = it.read && it.urgency != Urgency::Urgent;
-    c.set_alpha(if old { 0.6 } else { 1.0 });
+    let a0 = c.alpha();
+    c.set_alpha(a0 * if old { 0.6 } else { 1.0 });
     let mut top_hits: Vec<([f32; 4], Hit)> = Vec::new();
     let top = y + 10.0;
     let avatar = n.and_then(|n| n.image).filter(|i| i.avatar);
@@ -620,7 +535,7 @@ fn notice_row(c: &mut Canvas, t: &Theme, it: &Item, x: f32, y: f32, w: f32, hits
             bottom += 26.0;
         }
     }
-    c.set_alpha(1.0);
+    c.set_alpha(a0);
     let h = bottom + 10.0 - y;
     hits.push(x, y, w, h, Hit::Item(it.id.clone()));
     for (r, hit) in top_hits {
@@ -638,11 +553,8 @@ pub(crate) fn selection(c: &mut Canvas, t: &Theme, mark: usize, x: f32, y: f32, 
     }
 }
 
-/// Paints the column box at (x, y) and returns its height (content decides, up to `max_h`).
-/// `items` sorted (needs first); `sel` indexes into them.
-#[allow(clippy::too_many_arguments)]
 /// Media row: cover, title and artist, previous / play-pause / next. Returns its height.
-fn media_row(c: &mut Canvas, t: &Theme, v: &crate::media::View, x: f32, y: f32, w: f32, hits: &mut Hits) -> f32 {
+pub fn media_row(c: &mut Canvas, t: &Theme, v: &crate::media::View, x: f32, y: f32, w: f32, hits: &mut Hits) -> f32 {
     use crate::media::Cmd;
     let pad = t.pad;
     let s = 40.0;
@@ -680,43 +592,37 @@ fn media_row(c: &mut Canvas, t: &Theme, v: &crate::media::View, x: f32, y: f32, 
     h
 }
 
-pub fn paint_column(
+/// The card's feed at (x, y) in width `w`: needs, then notifications with "Clear all", without
+/// a box. `items` sorted (needs first); `sel` indexes into them. Rows that don't fit `max_h`
+/// count as "+N more". Returns the height used.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_feed(
     c: &mut Canvas,
     t: &Theme,
     items: &[&Item],
     sel: Option<usize>,
     x: f32,
     y: f32,
+    w: f32,
     max_h: f32,
-    vis: f32,
     ru: &RowUi,
-) -> (f32, Hits) {
-    let mut hits = Hits::default();
-    enter(c, t, vis);
-    let w = COL_W;
+    hits: &mut Hits,
+) -> f32 {
     let pad = t.pad;
-    let start = c.mark();
     let lf = ui(t, t.fs_label, false);
+    let cf = num(t, t.fs_label, false);
     let mut cy = y;
     let needs: Vec<(usize, &&Item)> = items.iter().enumerate().filter(|(_, i)| i.kind == Kind::Needs).collect();
     let notices: Vec<(usize, &&Item)> = items.iter().enumerate().filter(|(_, i)| i.kind == Kind::Notice).collect();
-    let limit = y + max_h - 30.0;
+    let limit = y + max_h - 24.0;
     let mut hidden = 0;
-
-    if let Some(v) = &ru.media {
-        cy += media_row(c, t, v, x, cy, w, &mut hits);
-        if !items.is_empty() {
-            c.rect(x, cy, w, t.border, t.line);
-        }
-    }
-    if items.is_empty() {
-        cy += pad + 8.0;
-        c.text(x + pad, cy + 6.0, "All clear", ui(t, t.fs_body, false), t.muted);
-        cy += 24.0;
-    }
+    let head = |c: &mut Canvas, cy: f32, title: &str, n: usize| {
+        let tw = c.text(x + pad, cy, &label(t, title), lf, t.muted);
+        c.text(x + pad + tw + 8.0, cy, &n.to_string(), cf, t.faint);
+    };
     if !needs.is_empty() {
-        cy += pad + 8.0;
-        c.text(x + pad, cy, &label(t, "Needs you"), lf, t.muted);
+        cy += pad + 6.0;
+        head(c, cy, "Needs you", needs.len());
         cy += 8.0;
         for (i, it) in &needs {
             if cy + 46.0 > limit {
@@ -724,60 +630,52 @@ pub fn paint_column(
                 continue;
             }
             let m = c.mark();
-            let h = needs_row(c, t, it, x, cy, w, &mut hits);
+            let h = needs_row(c, t, it, x, cy, w, hits);
             if sel == Some(*i) {
                 selection(c, t, m, x, cy, w, h);
             }
             cy += h;
         }
+        cy += 6.0;
     }
+    if !needs.is_empty() {
+        c.rect(x, cy, w, t.border, t.line);
+    }
+    cy += pad + 6.0;
+    head(c, cy, "Notifications", notices.len());
     if !notices.is_empty() {
-        if !needs.is_empty() {
-            cy += 6.0;
-            c.rect(x, cy, w, t.border, t.line);
-        }
-        cy += 18.0;
-        c.text(x + pad, cy, &label(t, "Notifications"), lf, t.muted);
         let sf = ui(t, t.fs_small, false);
         let caw = c.measure("Clear all", sf);
         c.text(x + w - pad - caw, cy, "Clear all", sf, t.muted);
         hits.push(x + w - pad - caw - 6.0, cy - 10.0, caw + 12.0, 20.0, Hit::ClearAll);
-        cy += 8.0;
-        for (n, (i, it)) in notices.iter().enumerate() {
-            if cy + 60.0 > limit {
-                hidden += 1;
-                continue;
-            }
-            if n > 0 {
-                c.rect(x + pad, cy, w - 2.0 * pad, t.border, t.line);
-            }
-            let m = c.mark();
-            let h = notice_row(c, t, it, x, cy, w, &mut hits, ru);
-            if sel == Some(*i) {
-                selection(c, t, m, x, cy, w, h);
-            }
-            cy += h;
+    }
+    cy += 8.0;
+    if notices.is_empty() {
+        cy += 16.0;
+        c.text(x + pad, cy, "All clear", ui(t, t.fs_body, false), t.faint);
+        cy += 16.0;
+    }
+    for (n, (i, it)) in notices.iter().enumerate() {
+        if cy + 60.0 > limit {
+            hidden += 1;
+            continue;
         }
+        if n > 0 {
+            c.rect(x + pad, cy, w - 2.0 * pad, t.border, t.line);
+        }
+        let m = c.mark();
+        let h = notice_row(c, t, it, x, cy, w, hits, ru);
+        if sel == Some(*i) {
+            selection(c, t, m, x, cy, w, h);
+        }
+        cy += h;
     }
     if hidden > 0 {
         cy += 4.0;
         c.text(x + pad, cy + 8.0, &format!("+{hidden} more"), ui(t, t.fs_small, false), t.muted);
         cy += 20.0;
     }
-    cy += 6.0;
-    let h = (cy - y).ceil();
-    let flush = t.strip_inset == 0.0;
-    c.under(start, |c| {
-        shadow(c, t, x, y, w, h, t.radius);
-        c.rrect(x, y, w, h, t.radius, t.surface);
-        c.border(x, y, w, h, t.radius, t.border, t.line);
-        if flush {
-            // Ember: the column hangs from the strip (mockup: no top border).
-            c.rect(x + t.border, y, w - 2.0 * t.border, t.border, t.surface);
-        }
-    });
-    leave(c);
-    (h, hits)
+    cy + 6.0 - y
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -810,64 +708,6 @@ pub fn paint_toasts(c: &mut Canvas, t: &Theme, items: &[&Item], x: f32, y: f32, 
     }
     leave(c);
     ((cy - y - TOAST_GAP).max(0.0), hits)
-}
-
-// ---------------------------------------------------------------------------------------------
-// Marker
-
-/// Distance of the marker from the top-right corner.
-pub fn marker_margin(t: &Theme) -> i32 {
-    if t.strip_inset == 0.0 { 0 } else { 6 }
-}
-
-/// Marker box size (w, h) for `count`.
-pub fn marker_size(c: &mut Canvas, t: &Theme, dots: usize, count: usize, dnd: bool) -> (f32, f32) {
-    let f = num(t, t.fs_label, true);
-    let cw = if count > 0 { c.measure(&count.to_string(), f) } else { -5.0 };
-    let dw = if dnd { 18.0 } else { 0.0 };
-    ((8.0 + dw + dots as f32 * 13.0 + cw + 8.0).ceil(), 24.0)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn paint_marker(
-    c: &mut Canvas,
-    t: &Theme,
-    normal: bool,
-    urgent: bool,
-    count: usize,
-    dnd: bool,
-    rec: bool,
-    w: f32,
-    h: f32,
-) -> Hits {
-    let mut hits = Hits::default();
-    let r = t.radius_pill.min(h / 2.0);
-    c.rrect(0.0, 0.0, w, h, r, t.surface);
-    c.border(0.0, 0.0, w, h, r, t.border, t.line);
-    let cy = h / 2.0;
-    let mut x = 8.0;
-    if dnd {
-        c.text(x - 1.0, cy, I_BELL_OFF, icon(14.0), t.muted);
-        x += 18.0;
-    }
-    let dot = |c: &mut Canvas, x: f32, col: Rgba| c.rrect(x, cy - 3.5, 7.0, 7.0, 3.5, col);
-    if rec {
-        dot(c, x, crate::capture::video::REC_RED);
-        x += 13.0;
-    }
-    if normal {
-        dot(c, x, t.accent);
-        x += 13.0;
-    }
-    if urgent {
-        dot(c, x, t.warn);
-        x += 13.0;
-    }
-    if count > 0 {
-        c.text(x, cy, &count.to_string(), num(t, t.fs_label, true), t.muted);
-    }
-    hits.push(0.0, 0.0, w, h, Hit::Open);
-    hits
 }
 
 #[cfg(test)]

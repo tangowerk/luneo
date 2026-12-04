@@ -1,12 +1,14 @@
-//! Command palette: one search-first list over apps, windows, actions and settings, plus the
-//! prefixes `=` (calculator), `>` (shell command: Enter in a terminal, Shift+Enter in the
-//! background with failures as a notice), `?` (web search) and `<` (ask the AI: the list area
-//! becomes the conversation, see [`crate::ai`]).
+//! Search and modes of the panel card (M11a; the former command palette): one search-first
+//! list over apps, windows, key binds, actions and settings, plus the prefixes `=`
+//! (calculator), `>` (shell command: Enter in a terminal, Shift+Enter in the background with
+//! failures as a notice), `?` (web search) and `<` (ask the AI: the main area becomes the
+//! conversation, see [`crate::ai`]).
 //!
-//! Opens with the info panel (keyboard mode; the palette takes the keyboard instead of the
-//! strip), centred on the focused monitor. Enter runs the default of the selected entry, Tab
-//! opens its sub-actions, irreversible actions need a second Enter. Theme entries preview
-//! live while selected. Ranking: fuzzy score (nucleo) plus frecency.
+//! The card ([`crate::card`]) owns the surface and the layout; this module owns the query
+//! (with a cursor), the entries and the main area's list. Enter runs the default of the
+//! selected entry, Tab opens its sub-actions, irreversible actions need a second Enter. Theme
+//! entries preview live while selected. Ranking: fuzzy score (nucleo) plus frecency; matched
+//! title characters are highlighted.
 
 use std::cell::Cell;
 use std::time::Instant;
@@ -17,23 +19,19 @@ use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Matcher, Utf32Str};
 use serde_json::{Value as Json, json};
 use smithay_client_toolkit::seat::keyboard::Keysym;
-use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
-use crate::app::{App, KeyIn, Role, Spec};
+use crate::app::{App, KeyIn};
 use crate::frecency::{self, Frecency};
 use crate::items::{Item, Kind as ItemKind, Urgency};
 use crate::panel::{self, Hit, Hits};
 use crate::theme::Theme;
-use crate::{actions, apps, calc, ipc, spawn, ui};
+use crate::{actions, apps, calc, spawn, ui};
 
-/// Box width (logical px).
-pub const W: f32 = 680.0;
-const INPUT_H: f32 = 54.0;
-const ROW_H: f32 = 40.0;
+pub const ROW_H: f32 = 40.0;
 /// Icon column of the list.
 const ICON: f32 = 24.0;
+/// Visible list rows before the first paint measured the main area.
 const ROWS: usize = 8;
-const FOOT_H: f32 = 30.0;
 /// Entries kept after ranking.
 const MAX_RESULTS: usize = 60;
 
@@ -61,6 +59,9 @@ pub enum Kind {
     Menu,
     /// The same entry in the full palette (tagged).
     System,
+    /// A described key bind (Enter replays it); lookup rows without a bind (prefixes,
+    /// overlay keys) only inform.
+    Key,
 }
 
 impl Kind {
@@ -76,6 +77,7 @@ impl Kind {
             Kind::Web => "web",
             Kind::Ai => "ai",
             Kind::System => "system",
+            Kind::Key => "keys",
             Kind::Sub | Kind::Background | Kind::Theme | Kind::Clip | Kind::Emoji | Kind::Menu => "",
         }
     }
@@ -118,6 +120,8 @@ pub enum Run {
     Emoji(String),
     /// Opens a system menu list (`audio`, `mirror`, `scale:<monitor>`) as the sub-menu.
     Menu(String),
+    /// Replays a key combination (`SUPER+Return`) once the card has let go of the keyboard.
+    Bind(String),
     /// Nothing to run (invalid input; the detail says why).
     None,
 }
@@ -137,12 +141,15 @@ pub enum Mode {
     Emoji,
     /// System menu: power, toggles, audio output, displays.
     Menu,
+    /// Every key bind, palette prefix and overlay key (F1).
+    Keys,
 }
 
 impl Mode {
     pub fn parse(s: &str) -> Option<Mode> {
         match s {
             "all" => Some(Mode::All),
+            "keys" | "shortcuts" => Some(Mode::Keys),
             "themes" | "theme" => Some(Mode::Themes),
             "backgrounds" | "background" => Some(Mode::Backgrounds),
             "clipboard" | "clip" => Some(Mode::Clipboard),
@@ -186,12 +193,14 @@ pub struct Entry {
     pub icon: Option<u64>,
     /// Picker preview: background plus theme colour swatches.
     pub preview: Option<(Preview, Vec<luneo_render::Rgba>)>,
+    /// Title characters (char indices) matching the query, highlighted.
+    pub hl: Vec<u32>,
 }
 
 impl Entry {
     fn new(kind: Kind, key: impl Into<String>, title: impl Into<String>, detail: impl Into<String>, run: Run) -> Entry {
         let (title, detail) = (title.into(), detail.into());
-        Entry { kind, key: key.into(), hay: format!("{title} {detail}"), title, detail, run, alt: None, warn: false, order: i64::MAX, icon: None, preview: None }
+        Entry { kind, key: key.into(), hay: format!("{title} {detail}"), title, detail, run, alt: None, warn: false, order: i64::MAX, icon: None, preview: None, hl: Vec::new() }
     }
 
     fn hay(mut self, h: impl Into<String>) -> Entry {
@@ -207,9 +216,34 @@ struct Sub {
     scroll: usize,
 }
 
-/// Open palette.
+/// Where the card's keyboard selection is (M11a).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Area {
+    /// The main list (results, modes, the dashboard's recent list).
+    #[default]
+    Main,
+    /// The dashboard's workspace row.
+    Ws,
+    /// Quick settings.
+    Left,
+    /// The feed: needs and notifications.
+    Right,
+}
+
+/// The open card's search and main area (the card is open exactly while this exists).
 pub struct Palette {
     pub query: String,
+    /// Cursor in the query (byte offset on a char boundary).
+    pub cursor: usize,
+    pub area: Area,
+    /// Selected workspace chip (index into the dashboard's workspace row).
+    pub ws_sel: usize,
+    /// Selected quick setting tile.
+    pub left_sel: usize,
+    /// List rows that fit the main area (set while painting).
+    pub rows: Cell<usize>,
+    /// The mode was entered from inside the card (F1, a menu entry): Esc returns to the search.
+    back: bool,
     base: Vec<Entry>,
     results: Vec<Entry>,
     sel: usize,
@@ -246,9 +280,20 @@ pub struct Palette {
 }
 
 impl Palette {
+    /// Selected row of the shown list.
+    pub fn sel(&self) -> usize {
+        self.sub.as_ref().map_or(self.sel, |s| s.sel)
+    }
+
     fn new(output: Option<String>) -> Palette {
         Palette {
             query: String::new(),
+            cursor: 0,
+            area: Area::Main,
+            ws_sel: 0,
+            left_sel: 0,
+            rows: Cell::new(ROWS),
+            back: false,
             base: Vec::new(),
             results: Vec::new(),
             sel: 0,
@@ -273,13 +318,9 @@ impl Palette {
     }
 }
 
-/// Offscreen render of the palette's AI view with the current session (also a headless one),
-/// for visual checks without taking the keyboard. None: no conversation.
-/// Renders the list for `query` offscreen without opening the palette (None while it's open).
-pub fn snapshot_list(app: &mut App, scale: f32, query: &str, mode: Mode) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
-    if is_open(app) {
-        return Ok(None);
-    }
+/// Builds the palette state for `mode` and `query` without showing the card (offscreen
+/// snapshots); [`snapshot_end`] drops it again.
+pub fn snapshot_begin(app: &mut App, mode: Mode, query: &str) {
     if app.ui.pal.frecency.is_none() {
         app.ui.pal.frecency = Some(Frecency::open(frecency::default_path()));
     }
@@ -292,35 +333,18 @@ pub fn snapshot_list(app: &mut App, scale: f32, query: &str, mode: Mode) -> Resu
     if let Some(p) = app.ui.pal.open.as_mut() {
         p.base = base;
         p.query = query.into();
+        p.cursor = p.query.len();
     }
     search(app);
-    let Some(p) = app.ui.pal.open.take() else { return Ok(None) };
-    let t = app.theme;
-    let spec = spec(app, None);
-    app.snapshot_with(spec.size.0 as f32, spec.size.1 as f32, scale, |_, c| {
-        paint(c, &t, &p, 1.0, None);
-    })
-    .map(Some)
 }
 
-pub fn snapshot_ai(app: &mut App, scale: f32) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
-    let Some(s) = app.core.ai.session.as_ref().filter(|s| !s.turns.is_empty()) else { return Ok(None) };
-    let n = s.turns.len();
-    let view = AiView {
-        turns: s.turns[n.saturating_sub(4)..].to_vec(),
-        busy: s.busy.is_some(),
-        rows: ai_rows(app),
-        sel: 0,
-        provider: format!("{} · {}", s.provider, s.model),
-    };
-    let mut p = Palette::new(None);
-    p.query = "<".into();
-    let t = app.theme;
-    let spec = spec(app, None);
-    app.snapshot_with(spec.size.0 as f32, spec.size.1 as f32, scale, |_, c| {
-        paint(c, &t, &p, 1.0, Some(&view));
-    })
-    .map(Some)
+pub fn snapshot_end(app: &mut App) {
+    let big = app.ui.pal.open.take().is_some_and(|p| matches!(p.mode, Mode::Clipboard | Mode::Emoji));
+    if big {
+        app.clip.unload();
+        // SAFETY: malloc_trim only releases free heap memory.
+        unsafe { libc::malloc_trim(0) };
+    }
 }
 
 /// Palette state that outlives one opening.
@@ -678,6 +702,7 @@ fn build_base(app: &mut App) -> Vec<Entry> {
         Mode::Clipboard => return clip_entries(app),
         Mode::Emoji => return emoji_entries(app),
         Mode::Menu => return menu_entries(app),
+        Mode::Keys => return key_entries(app, true),
     }
     let mut v = windows(app);
     v.extend(app_entries(&app.ui.pal, &app.images));
@@ -685,7 +710,61 @@ fn build_base(app: &mut App) -> Vec<Entry> {
     v.extend(menu_entries(app).into_iter().map(|e| Entry { kind: Kind::System, ..e }));
     v.extend(setting_entries(app));
     v.extend(undo_entry(app));
+    v.extend(key_entries(app, false));
     v
+}
+
+/// Lookup rows as entries: described binds (Enter replays them) and, with `all`, the palette
+/// prefixes and overlay keys too.
+fn key_entries(app: &App, all: bool) -> Vec<Entry> {
+    let mut v = Vec::new();
+    for g in &app.ui.card.lookup {
+        for r in &g.rows {
+            if r.combo.is_none() && !all {
+                continue;
+            }
+            let keys = r.keys.join(" ");
+            let run = r.combo.clone().map_or(Run::None, Run::Bind);
+            let mut e = Entry::new(Kind::Key, format!("key:{}", r.name), r.name.clone(), keys.clone(), run)
+                .hay(format!("{} {} {keys}", r.name, g.name));
+            e.order = v.len() as i64;
+            if all {
+                e.detail = format!("{keys} · {}", g.name);
+            }
+            v.push(e);
+        }
+    }
+    v
+}
+
+/// The quick settings of the card: the system menu's toggles and the audio output.
+pub fn quick_entries(app: &App) -> Vec<Entry> {
+    let order = ["menu:dnd", "menu:awake", "menu:nightlight", "menu:audio"];
+    let mut v: Vec<Entry> = menu_entries(app).into_iter().filter(|e| order.contains(&e.key.as_str())).collect();
+    v.sort_by_key(|e| order.iter().position(|k| *k == e.key));
+    for e in &mut v {
+        if e.key == "menu:audio" {
+            e.title = "Audio".into();
+        }
+    }
+    v
+}
+
+/// Runs quick setting `i` (toggles stay in the card; the audio list opens in the main area).
+pub fn run_quick(app: &mut App, i: usize) {
+    let Some(e) = quick_entries(app).into_iter().nth(i) else { return };
+    if matches!(e.run, Run::Menu(_)) {
+        if let Some(p) = app.ui.pal.open.as_mut() {
+            p.area = Area::Main;
+        }
+    }
+    run(app, &e, false);
+    draw(app);
+}
+
+/// Nerd Font glyph of a system menu entry (quick setting tiles).
+pub fn entry_glyph(e: &Entry) -> &'static str {
+    menu_glyph(&e.key)
 }
 
 fn swatches(t: &Theme) -> Vec<luneo_render::Rgba> {
@@ -827,9 +906,9 @@ pub fn clipboard_changed(app: &mut App) {
         && let Some(i) = p.results.iter().position(|e| e.key == k)
     {
         p.sel = i;
-        p.scroll = i.saturating_sub(ROWS - 1);
+        p.scroll = i.saturating_sub(p.rows.get().saturating_sub(1));
     }
-    draw(app, ui::panel_vis(app));
+    draw(app);
 }
 
 /// Entries computed from the query itself: prefixes and commands with arguments.
@@ -996,7 +1075,20 @@ fn search(app: &mut App) {
     }
     scored.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut results = dynamic;
-    results.extend(scored.into_iter().take(MAX_RESULTS).map(|(_, i)| p.base[i].clone()));
+    let fuzzy = !prefixed && !q.trim().is_empty();
+    let pat = Pattern::parse(q.trim(), CaseMatching::Ignore, Normalization::Smart);
+    let mut buf = Vec::new();
+    for (_, i) in scored.into_iter().take(MAX_RESULTS) {
+        let mut e = p.base[i].clone();
+        if fuzzy {
+            let mut idx = Vec::new();
+            pat.indices(Utf32Str::new(&e.title, &mut buf), &mut p.matcher, &mut idx);
+            idx.sort_unstable();
+            idx.dedup();
+            e.hl = idx;
+        }
+        results.push(e);
+    }
     p.results = results;
     p.sel = 0;
     p.scroll = 0;
@@ -1080,21 +1172,43 @@ pub fn open(app: &mut App, output: Option<String>) {
     open_mode(app, output, Mode::All);
 }
 
-/// Opens the palette in `mode` (an open palette switches to it).
+/// The entry the pickers start on: what is shown now.
+fn select_current(app: &mut App) {
+    let Some(mode) = app.ui.pal.open.as_ref().map(|p| p.mode) else { return };
+    let cur = match mode {
+        Mode::Themes => Some(format!("theme:{}", app.theme_id)),
+        Mode::Backgrounds => app.bg.current_pick().map(|p| format!("bg:{}", p.as_string())),
+        _ => None,
+    };
+    if let (Some(cur), Some(p)) = (cur, app.ui.pal.open.as_mut())
+        && let Some(i) = p.results.iter().position(|e| e.key == cur)
+    {
+        p.sel = i;
+        p.scroll = i.saturating_sub(p.rows.get().saturating_sub(1));
+    }
+}
+
+/// Opens the card in `mode` (an open card switches to it, on its output).
 pub fn open_mode(app: &mut App, output: Option<String>, mode: Mode) {
+    let output = output.or_else(|| app.output.clone());
     if let Some(p) = app.ui.pal.open.as_ref() {
-        if p.mode == mode {
+        if p.output == output {
+            if p.mode != mode {
+                switch_mode(app, mode, false);
+            }
             return;
         }
+        // Another output: close here, open there.
         hide(app);
     }
     let t0 = Instant::now();
-    let output = output.or_else(|| app.output.clone());
     if app.ui.pal.frecency.is_none() {
         app.ui.pal.frecency = Some(Frecency::open(frecency::default_path()));
     }
     app.ui.pal.apps.refresh();
     app.refresh_icon_theme();
+    crate::minimize::refresh(app);
+    crate::card::load_lookup(app);
     let mut pal = Palette::new(output.clone());
     pal.mode = mode;
     app.ui.pal.open = Some(Box::new(pal));
@@ -1103,69 +1217,87 @@ pub fn open_mode(app: &mut App, output: Option<String>, mode: Mode) {
         p.base = base;
     }
     search(app);
-    // Pickers start on what is shown.
-    let cur = match mode {
-        Mode::All => None,
-        Mode::Themes => Some(format!("theme:{}", app.theme_id)),
-        Mode::Backgrounds => app.bg.current_pick().map(|p| format!("bg:{}", p.as_string())),
-        Mode::Clipboard | Mode::Emoji | Mode::Menu => None,
-    };
-    if let (Some(cur), Some(p)) = (cur, app.ui.pal.open.as_mut())
-        && let Some(i) = p.results.iter().position(|e| e.key == cur)
-    {
-        p.sel = i;
-        p.scroll = i.saturating_sub(ROWS - 1);
-    }
-    // The panel comes along; the palette holds the keyboard instead of the strip.
-    if app.ui.open.is_some() && app.ui.panel_output != output {
-        ui::close_panel_now(app);
-    }
-    if app.ui.open.is_some() {
-        ui::replace_strip(app);
-    } else {
-        ui::open_panel(app, ui::Mode::Keyboard, output.clone());
-    }
-    let spec = spec(app, output);
-    app.place(Role::Palette, spec);
+    select_current(app);
+    crate::card::open(app, output);
     if std::env::var_os("LUNEO_DEBUG").is_some() {
-        eprintln!("luneod: palette open in {:?}", t0.elapsed());
+        eprintln!("luneod: card open in {:?}", t0.elapsed());
     }
-    ipc::broadcast(app, "palette", json!({ "open": true }));
 }
 
-/// Closes palette and panel.
+/// Switches the open card to `mode` in place (`back`: Esc returns to the full search).
+fn switch_mode(app: &mut App, mode: Mode, back: bool) {
+    restore_previews(app);
+    let was_clip = app.ui.pal.open.as_ref().is_some_and(|p| p.mode == Mode::Clipboard);
+    if was_clip && mode != Mode::Clipboard {
+        app.clip.unload();
+    }
+    if let Some(p) = app.ui.pal.open.as_mut() {
+        p.mode = mode;
+        p.back = back && mode != Mode::All;
+        p.query.clear();
+        p.cursor = 0;
+        p.sub = None;
+        p.confirm = None;
+        p.note = None;
+        p.all = false;
+        p.area = Area::Main;
+        p.secret = None;
+    }
+    app.ui.sel = None;
+    let base = build_base(app);
+    if let Some(p) = app.ui.pal.open.as_mut() {
+        p.base = base;
+    }
+    search(app);
+    select_current(app);
+    sync_preview(app);
+    draw(app);
+}
+
+/// Closes the card.
 pub fn close(app: &mut App) {
     hide(app);
-    ui::close_panel(app);
 }
 
-/// Removes the palette only (the panel closes on its own path); restores a previewed theme.
+/// Puts back what the open palette previewed (theme, background).
+fn restore_previews(app: &mut App) {
+    let Some(p) = app.ui.pal.open.as_mut() else { return };
+    let from = p.preview_from.take();
+    let bg = std::mem::take(&mut p.bg_preview);
+    if let Some((t, id)) = from {
+        app.theme_id = id;
+        app.set_theme(t);
+    }
+    if bg {
+        crate::background::sync(app);
+    }
+}
+
+/// Drops the palette state (restoring a previewed theme) and lets the card fade out.
 pub fn hide(app: &mut App) {
-    let Some(p) = app.ui.pal.open.take() else { return };
+    if app.ui.pal.open.is_none() {
+        return;
+    }
+    restore_previews(app);
+    let Some(mut p) = app.ui.pal.open.take() else { return };
     if p.mode == Mode::Clipboard {
         app.clip.unload();
     }
     let big_list = matches!(p.mode, Mode::Clipboard | Mode::Emoji);
     crate::ai::end(app);
-    app.unmap(&Role::Palette);
-    if let Some((t, id)) = p.preview_from {
-        app.theme_id = id;
-        app.set_theme(t);
-    }
-    if p.bg_preview {
-        crate::background::sync(app);
-    }
-    drop(p.base);
-    drop(p.results);
+    // Only what the fade-out shows is kept.
+    p.base = Vec::new();
+    let keep = p.rows.get().max(1) + p.scroll;
+    p.results.truncate(keep);
     if big_list {
         // The emoji / clipboard lists are gone: give the freed heap back.
         // SAFETY: malloc_trim only releases free heap memory.
         unsafe { libc::malloc_trim(0) };
     }
-    ipc::broadcast(app, "palette", json!({ "open": false }));
+    crate::card::closed(app, p);
 }
 
-/// Replaces the query (MCP `palette_show` with `query`).
+/// Replaces the query (MCP `panel_show` with `query`).
 pub fn set_query(app: &mut App, q: &str) {
     if let Some(p) = app.ui.pal.open.as_mut() {
         p.all = false;
@@ -1173,30 +1305,31 @@ pub fn set_query(app: &mut App, q: &str) {
     let q = q.to_string();
     edit(app, |s| *s = q);
     sync_preview(app);
-    draw(app, ui::panel_vis(app));
+    draw(app);
 }
 
 /// Sends the query's AI request (`< …`) like Enter would.
 pub fn submit_ai(app: &mut App) -> Result<(), String> {
-    let q = app.ui.pal.open.as_ref().map(|p| p.query.clone()).ok_or("palette is not open")?;
+    let q = app.ui.pal.open.as_ref().map(|p| p.query.clone()).ok_or("the panel is not open")?;
     let text = q.trim_start().strip_prefix('<').map(str::trim).filter(|t| !t.is_empty()).ok_or("no AI request in the input")?;
     let text = text.to_string();
     crate::ai::ask(app, &text, false, false, false)?;
     if let Some(p) = app.ui.pal.open.as_mut() {
         p.query = "<".into();
+        p.cursor = 1;
         p.ai_sel = 0;
         p.ai_scroll.set(0);
         p.ai_find = None;
     }
     search(app);
-    draw(app, ui::panel_vis(app));
+    draw(app);
     Ok(())
 }
 
 /// Runs the query's shell command (`> …`) like Enter (terminal) or Shift+Enter (`background`)
-/// would; the palette closes like after the key.
+/// would; the card closes like after the key.
 pub fn submit_shell(app: &mut App, background: bool) -> Result<(), String> {
-    let p = app.ui.pal.open.as_ref().ok_or("palette is not open")?;
+    let p = app.ui.pal.open.as_ref().ok_or("the panel is not open")?;
     let e = p
         .results
         .iter()
@@ -1207,55 +1340,28 @@ pub fn submit_shell(app: &mut App, background: bool) -> Result<(), String> {
         close(app);
         return Ok(());
     }
-    // A failure is shown as the palette's note.
+    // A failure is shown as the card's note.
     Err(app.ui.pal.open.as_ref().and_then(|p| p.note.as_ref().map(|n| n.0.clone())).unwrap_or_else(|| "not run".into()))
 }
 
-/// Opens the palette (if needed) on the AI view of the current session.
+/// Opens the card (if needed) on the AI view of the current session.
 pub fn open_ai(app: &mut App) {
     if !is_open(app) {
         open(app, None);
+    } else if app.ui.pal.open.as_ref().is_some_and(|p| p.mode != Mode::All) {
+        switch_mode(app, Mode::All, false);
     }
     if let Some(p) = app.ui.pal.open.as_mut() {
         p.query = "<".into();
+        p.cursor = 1;
         p.ai_sel = 0;
+        p.area = Area::Main;
     }
-    draw(app, ui::panel_vis(app));
+    draw(app);
 }
 
 pub fn toggle(app: &mut App, output: Option<String>) {
     if is_open(app) { close(app) } else { open(app, output) }
-}
-
-/// Surface: fixed size for the largest box, centred; the box grows downward inside it.
-fn spec(app: &App, output: Option<String>) -> Spec {
-    let t = &app.theme;
-    let (side, top, below) = panel::shadow_room(t);
-    let box_h = INPUT_H + ROWS as f32 * ROW_H + 8.0 + FOOT_H;
-    let out_h = app.output_size(output.as_deref()).map_or(1080.0, |s| s.1);
-    let margin = ((out_h - box_h) / 2.0 - top).max(0.0);
-    Spec {
-        layer: Layer::Overlay,
-        anchor: Anchor::TOP,
-        size: ((W + 2.0 * side).ceil() as u32, (top + box_h + below.max(t.motion.enter_y)).ceil() as u32),
-        margin: [margin as i32, 0, 0, 0],
-        keyboard: KeyboardInteractivity::Exclusive,
-        input: true,
-        namespace: "luneo-palette",
-        output,
-        tiny: false,
-    }
-}
-
-pub fn theme_changed(app: &mut App) {
-    if let Some(out) = app.ui.pal.open.as_ref().map(|p| p.output.clone()) {
-        let spec = spec(app, out);
-        let same = app.surface_spec(&Role::Palette) == Some(&spec);
-        app.place(Role::Palette, spec);
-        if same {
-            draw(app, ui::panel_vis(app));
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1344,6 +1450,7 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
         Run::Menu(_) => {
             let items = sub_actions(e, app);
             if let Some(p) = app.ui.pal.open.as_mut() {
+                p.area = Area::Main;
                 if items.is_empty() {
                     p.note = Some(("nothing to choose".into(), true));
                 } else {
@@ -1355,8 +1462,14 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
             return false;
         }
         Run::Emoji(s) => crate::clipboard::put_text(app, &s, !alt).map(|_| true),
+        Run::Bind(combo) => {
+            // Replayed once the card has closed and the keyboard focus is back.
+            crate::card::replay_bind(app, combo);
+            Ok(true)
+        }
         Run::Complete(s) => {
             if let Some(p) = app.ui.pal.open.as_mut() {
+                p.cursor = s.len();
                 p.query = s;
                 p.sub = None;
             }
@@ -1375,6 +1488,7 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
                 set_note(app, e, true);
             } else if let Some(p) = app.ui.pal.open.as_mut() {
                 p.query = "<".into();
+                p.cursor = 1;
                 p.ai_sel = 0;
                 p.ai_scroll.set(0);
                 p.ai_find = None;
@@ -1385,6 +1499,7 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
         Run::SecretInput(provider) => {
             if let Some(p) = app.ui.pal.open.as_mut() {
                 p.query.clear();
+                p.cursor = 0;
                 p.sub = None;
                 p.secret = Some(provider.clone());
                 p.note = Some((format!("Type or paste the API key for {provider}, Enter stores it in the keyring"), false));
@@ -1504,6 +1619,7 @@ fn sync_preview(app: &mut App) {
 
 fn move_sel(app: &mut App, d: i64) {
     let Some(p) = app.ui.pal.open.as_mut() else { return };
+    let rows = p.rows.get().max(1);
     let (sel, scroll, n) = match &mut p.sub {
         Some(s) => (&mut s.sel, &mut s.scroll, s.items.len()),
         None => (&mut p.sel, &mut p.scroll, p.results.len()),
@@ -1512,19 +1628,38 @@ fn move_sel(app: &mut App, d: i64) {
         return;
     }
     *sel = ((*sel as i64 + d).rem_euclid(n as i64)) as usize;
-    if *sel < *scroll {
-        *scroll = *sel;
-    } else if *sel >= *scroll + ROWS {
-        *scroll = *sel + 1 - ROWS;
-    }
+    follow(sel, scroll, rows);
     p.confirm = None;
     p.note = None;
 }
 
+/// Keeps `sel` inside the `rows` shown from `scroll`.
+fn follow(sel: &usize, scroll: &mut usize, rows: usize) {
+    if *sel < *scroll {
+        *scroll = *sel;
+    } else if *sel >= *scroll + rows {
+        *scroll = *sel + 1 - rows;
+    }
+}
+
+/// Replaces the query wholesale (the cursor goes to its end).
 fn edit(app: &mut App, f: impl FnOnce(&mut String)) {
+    edit_at(app, |q, c| {
+        f(q);
+        *c = q.len();
+    });
+}
+
+/// Changes query and cursor together; a changed query searches again.
+fn edit_at(app: &mut App, f: impl FnOnce(&mut String, &mut usize)) {
     let Some(p) = app.ui.pal.open.as_mut() else { return };
     let before = p.query.clone();
-    f(&mut p.query);
+    let mut cur = p.cursor.min(p.query.len());
+    f(&mut p.query, &mut cur);
+    while cur > 0 && !p.query.is_char_boundary(cur.min(p.query.len())) {
+        cur -= 1;
+    }
+    p.cursor = cur.min(p.query.len());
     if p.query != before {
         p.sub = None;
         p.confirm = None;
@@ -1533,6 +1668,38 @@ fn edit(app: &mut App, f: impl FnOnce(&mut String)) {
     }
 }
 
+/// Inserts `text` at the cursor.
+fn insert(app: &mut App, text: &str) {
+    edit_at(app, |q, c| {
+        q.insert_str(*c, text);
+        *c += text.len();
+    });
+}
+
+/// Byte offset of the char boundary before / after `i` in `s`.
+fn prev_char(s: &str, i: usize) -> usize {
+    s[..i].char_indices().next_back().map_or(0, |(j, _)| j)
+}
+
+fn next_char(s: &str, i: usize) -> usize {
+    s[i..].chars().next().map_or(i, |ch| i + ch.len_utf8())
+}
+
+/// Start of the word before `i` (whitespace, `.` and `/` separate words).
+fn word_start(s: &str, i: usize) -> usize {
+    let t = s[..i].trim_end_matches(char::is_whitespace).len();
+    s[..t].rfind(|c: char| c.is_whitespace() || c == '.' || c == '/').map_or(0, |j| j + 1)
+}
+
+/// End of the word after `i`.
+fn word_end(s: &str, i: usize) -> usize {
+    let rest = &s[i..];
+    let skip = rest.len() - rest.trim_start_matches(|c: char| c.is_whitespace() || c == '.' || c == '/').len();
+    let after = &rest[skip..];
+    i + skip + after.find(|c: char| c.is_whitespace() || c == '.' || c == '/').unwrap_or(after.len())
+}
+
+#[cfg(test)]
 fn delete_word(s: &mut String) {
     let t = s.trim_end().len();
     s.truncate(t);
@@ -1572,7 +1739,7 @@ pub fn ai_changed(app: &mut App) {
         if let Some(p) = app.ui.pal.open.as_mut() {
             p.ai_sel = 0;
         }
-        draw(app, ui::panel_vis(app));
+        draw(app);
     }
 }
 
@@ -1582,7 +1749,7 @@ pub fn key_stored(app: &mut App, provider: &str, result: Result<(), String>) {
         Err(e) => set_note(app, e, true),
     }
     if is_open(app) {
-        draw(app, ui::panel_vis(app));
+        draw(app);
     }
 }
 
@@ -1593,9 +1760,9 @@ fn pasted(app: &mut App, t: String) {
         p.query.push_str(t.trim());
     } else {
         let line = t.lines().next().unwrap_or("").to_string();
-        edit(app, |q| q.push_str(&line));
+        insert(app, &line);
     }
-    draw(app, ui::panel_vis(app));
+    draw(app);
 }
 
 /// Enter / Esc / arrows while the AI view is shown with an empty prompt. True: handled.
@@ -1725,7 +1892,7 @@ pub fn scroll(app: &mut App, dy: f32) {
     } else {
         move_sel(app, (steps.signum() * steps.abs().min(3)) as i64);
     }
-    draw(app, ui::panel_vis(app));
+    draw(app);
 }
 
 /// Ctrl+A selects the whole query; while selected, typing replaces it, Backspace / Delete
@@ -1838,17 +2005,18 @@ pub fn key(app: &mut App, k: KeyIn) {
     let t0 = Instant::now();
     let k_sym = k.sym;
     if select_all_key(app, &k) {
-        draw(app, ui::panel_vis(app));
+        draw(app);
         return;
     }
     if secret_key(app, &k) || ai_key(app, &k) {
         if is_open(app) {
-            draw(app, ui::panel_vis(app));
+            draw(app);
         }
         return;
     }
     let Some(p) = app.ui.pal.open.as_mut() else { return };
     let in_sub = p.sub.is_some();
+    let rows = p.rows.get().max(1) as i64;
     match k.sym {
         Keysym::Escape => {
             if p.confirm.is_some() || p.note.is_some() {
@@ -1856,17 +2024,33 @@ pub fn key(app: &mut App, k: KeyIn) {
                 p.note = None;
             } else if in_sub {
                 p.sub = None;
+            } else if !p.query.is_empty() {
+                edit(app, String::clear);
+            } else if p.back {
+                switch_mode(app, Mode::All, false);
+                return;
             } else {
                 close(app);
                 return;
             }
         }
+        Keysym::F1 if p.mode != Mode::Keys => {
+            switch_mode(app, Mode::Keys, true);
+            return;
+        }
         Keysym::Down => move_sel(app, 1),
         Keysym::Up => move_sel(app, -1),
-        Keysym::Page_Down => move_sel(app, ROWS as i64),
-        Keysym::Page_Up => move_sel(app, -(ROWS as i64)),
+        Keysym::Page_Down => move_sel(app, rows),
+        Keysym::Page_Up => move_sel(app, -rows),
         Keysym::n | Keysym::j if k.ctrl => move_sel(app, 1),
         Keysym::p | Keysym::k if k.ctrl => move_sel(app, -1),
+        Keysym::Left if k.ctrl => edit_at(app, |q, c| *c = word_start(q, *c)),
+        Keysym::Right if k.ctrl => edit_at(app, |q, c| *c = word_end(q, *c)),
+        Keysym::Left => edit_at(app, |q, c| *c = prev_char(q, *c)),
+        Keysym::Right => edit_at(app, |q, c| *c = next_char(q, *c)),
+        Keysym::Home => edit_at(app, |_, c| *c = 0),
+        Keysym::End => edit_at(app, |q, c| *c = q.len()),
+        Keysym::e if k.ctrl => edit_at(app, |q, c| *c = q.len()),
         Keysym::Tab | Keysym::ISO_Left_Tab => {
             if in_sub {
                 p.sub = None;
@@ -1895,11 +2079,17 @@ pub fn key(app: &mut App, k: KeyIn) {
                 return;
             }
         }
-        Keysym::BackSpace if k.ctrl || k.alt => edit(app, delete_word),
-        Keysym::BackSpace => edit(app, |q| {
-            q.pop();
+        Keysym::BackSpace if k.ctrl || k.alt => edit_at(app, |q, c| {
+            let w = word_start(q, *c);
+            q.replace_range(w..*c, "");
+            *c = w;
         }),
-        Keysym::Delete if p.mode == Mode::Clipboard && !in_sub => {
+        Keysym::BackSpace => edit_at(app, |q, c| {
+            let b = prev_char(q, *c);
+            q.replace_range(b..*c, "");
+            *c = b;
+        }),
+        Keysym::Delete if p.mode == Mode::Clipboard && !in_sub && p.query.is_empty() => {
             if let Some(Run::Clip(id)) = selected(p).map(|e| e.run.clone()) {
                 let sel = p.sel;
                 app.clip.remove(id);
@@ -1910,16 +2100,34 @@ pub fn key(app: &mut App, k: KeyIn) {
                 search(app);
                 if let Some(p) = app.ui.pal.open.as_mut() {
                     p.sel = sel.min(p.results.len().saturating_sub(1));
-                    p.scroll = p.sel.saturating_sub(ROWS - 1).min(p.scroll.max(p.sel.saturating_sub(ROWS - 1)));
+                    let (s, mut sc) = (p.sel, p.scroll);
+                    follow(&s, &mut sc, p.rows.get().max(1));
+                    p.scroll = sc;
                 }
             }
         }
-        Keysym::u if k.ctrl => edit(app, String::clear),
+        Keysym::Delete if k.ctrl => edit_at(app, |q, c| {
+            let e = word_end(q, *c);
+            q.replace_range(*c..e, "");
+        }),
+        Keysym::Delete => edit_at(app, |q, c| {
+            let e = next_char(q, *c);
+            q.replace_range(*c..e, "");
+        }),
+        Keysym::u if k.ctrl => edit_at(app, |q, c| {
+            q.replace_range(..*c, "");
+            *c = 0;
+        }),
         Keysym::v if k.ctrl => crate::clipboard::read_text(app, pasted),
-        Keysym::w if k.ctrl => edit(app, delete_word),
+        Keysym::Insert if k.shift => crate::clipboard::read_text(app, pasted),
+        Keysym::w if k.ctrl => edit_at(app, |q, c| {
+            let w = word_start(q, *c);
+            q.replace_range(w..*c, "");
+            *c = w;
+        }),
         _ => {
             if let Some(text) = k.text.filter(|s| !k.ctrl && !k.alt && !s.chars().any(char::is_control)) {
-                edit(app, |q| q.push_str(&text));
+                insert(app, &text);
             } else {
                 return;
             }
@@ -1928,7 +2136,7 @@ pub fn key(app: &mut App, k: KeyIn) {
     let t1 = Instant::now();
     sync_preview(app);
     let t2 = Instant::now();
-    let drew = draw(app, ui::panel_vis(app));
+    let drew = draw(app);
     if std::env::var_os("LUNEO_DEBUG").is_some() {
         eprintln!("luneod: key {:?}: input+search {:?}, preview {:?}, draw {:?}", k_sym, t1 - t0, t2 - t1, t2.elapsed());
     }
@@ -1940,27 +2148,23 @@ pub fn key(app: &mut App, k: KeyIn) {
     }
 }
 
-pub fn click(app: &mut App, x: f32, y: f32) {
-    match app.hits(&Role::Palette).and_then(|h| h.at(x, y)).cloned() {
-        Some(Hit::Row(i)) if ai_view(app) => {
-            if let Some(p) = app.ui.pal.open.as_mut() {
-                p.ai_sel = i;
-                p.query = "<".into();
-            }
-            key(app, KeyIn { sym: Keysym::Return, text: None, ctrl: false, shift: false, alt: false });
+/// A click on row `i` of the main list (or the AI view's confirm/undo rows): runs it like
+/// Enter.
+pub fn click_row(app: &mut App, i: usize) {
+    let ai = ai_view(app);
+    let Some(p) = app.ui.pal.open.as_mut() else { return };
+    p.area = Area::Main;
+    if ai {
+        p.ai_sel = i;
+        p.query = "<".into();
+        p.cursor = 1;
+    } else {
+        match &mut p.sub {
+            Some(s) => s.sel = i,
+            None => p.sel = i,
         }
-        Some(Hit::Row(i)) => {
-            let Some(p) = app.ui.pal.open.as_mut() else { return };
-            match &mut p.sub {
-                Some(s) => s.sel = i,
-                None => p.sel = i,
-            }
-            key(app, KeyIn { sym: Keysym::Return, text: None, ctrl: false, shift: false, alt: false });
-        }
-        Some(_) => {}
-        // Transparent part of the surface: outside the box.
-        None => close(app),
     }
+    key(app, KeyIn { sym: Keysym::Return, text: None, ctrl: false, shift: false, alt: false });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1990,16 +2194,20 @@ fn ai_view_model(app: &App) -> Option<AiView> {
     })
 }
 
-pub fn draw(app: &mut App, vis: f32) -> bool {
-    if !is_open(app) {
-        return false;
-    }
-    let t = app.theme;
-    let view = ai_view_model(app);
-    app.present(&Role::Palette, |app, c, _, _| match app.ui.pal.open.as_deref() {
-        Some(p) => paint(c, &t, p, vis, view.as_ref()),
-        None => Hits::default(),
-    })
+/// Repaints the card after a change of the palette state. Returns whether it drew.
+pub fn draw(app: &mut App) -> bool {
+    is_open(app) && crate::card::refresh(app)
+}
+
+/// The AI view model if the main area shows the conversation.
+pub fn ai_model(app: &App) -> Option<AiView> {
+    ai_view_model(app)
+}
+
+/// The main area shows the dashboard (empty query in the full search).
+pub fn dashboard(app: &App, p: &Palette) -> bool {
+    let _ = app;
+    p.mode == Mode::All && p.query.is_empty() && p.sub.is_none() && p.secret.is_none()
 }
 
 /// Splits `text` into lines that fit `w` (words; long words are cut).
@@ -2168,6 +2376,30 @@ fn ui_font(t: &Theme, size: f32, strong: bool) -> Font {
     Font { family: t.font_ui, size, weight: if strong { t.weight_strong } else { 400 } }
 }
 
+/// `s` with the characters at `hl` (char indices) in `hf`/`hcol`. Returns the width.
+#[allow(clippy::too_many_arguments)]
+fn text_hl(c: &mut Canvas, x: f32, cy: f32, s: &str, f: Font, col: luneo_render::Rgba, hl: &[u32], hf: Font, hcol: luneo_render::Rgba) -> f32 {
+    if hl.is_empty() {
+        return c.text(x, cy, s, f, col);
+    }
+    let mut cx = x;
+    let mut run = String::new();
+    let mut run_hl = false;
+    for (i, ch) in s.chars().enumerate() {
+        let h = hl.binary_search(&(i as u32)).is_ok() && ch != '…';
+        if h != run_hl && !run.is_empty() {
+            cx += if run_hl { c.text(cx, cy, &run, hf, hcol) } else { c.text(cx, cy, &run, f, col) };
+            run.clear();
+        }
+        run_hl = h;
+        run.push(ch);
+    }
+    if !run.is_empty() {
+        cx += if run_hl { c.text(cx, cy, &run, hf, hcol) } else { c.text(cx, cy, &run, f, col) };
+    }
+    cx - x
+}
+
 /// `s` cut with an ellipsis to fit `max_w`.
 fn fit(c: &mut Canvas, s: &str, f: Font, max_w: f32) -> String {
     if max_w <= 0.0 {
@@ -2230,6 +2462,7 @@ fn row(c: &mut Canvas, t: &Theme, e: &Entry, x: f32, y: f32, w: f32, selected: b
             Kind::Web => Some("\u{f0ac}"),
             Kind::Ai | Kind::Sub => Some("\u{f06a9}"),
             Kind::Menu | Kind::System => Some(menu_glyph(&e.key)),
+            Kind::Key => Some("\u{f030c}"),
         };
         match glyph {
             Some(g) => {
@@ -2257,7 +2490,7 @@ fn row(c: &mut Canvas, t: &Theme, e: &Entry, x: f32, y: f32, w: f32, selected: b
     }
     let avail = right - lx;
     let title = fit(c, &e.title, tf, avail * if e.detail.is_empty() { 1.0 } else { 0.62 });
-    let tw = c.text(lx, cy, &title, tf, t.text);
+    let tw = text_hl(c, lx, cy, &title, tf, t.text, &e.hl, ui_font(t, t.fs_body, true), t.accent);
     if !e.detail.is_empty() {
         let dx = lx + tw + 14.0;
         let d = fit(c, &e.detail, df, right - dx);
@@ -2268,166 +2501,289 @@ fn row(c: &mut Canvas, t: &Theme, e: &Entry, x: f32, y: f32, w: f32, selected: b
     }
 }
 
-pub fn paint(c: &mut Canvas, t: &Theme, p: &Palette, vis: f32, ai: Option<&AiView>) -> Hits {
-    let mut hits = Hits::default();
-    let (side, top, _) = panel::shadow_room(t);
-    let (x, y, w) = (side, top, W);
-    c.set_alpha(vis);
-    c.set_offset(0.0, -(1.0 - vis) * t.motion.enter_y);
-    let start = c.mark();
-
-    // Input line.
-    let qf = ui_font(t, t.fs_large, false);
-    let pad = t.pad + 6.0;
-    let cy = y + INPUT_H / 2.0;
-    let mut tx = x + pad;
-    if t.accent_figures || t.label_upper {
-        // Ember: a prompt glyph.
-        tx += c.text(tx, cy, ">", qf, t.accent) + 10.0;
+/// Label of a mode in the search field.
+fn mode_label(m: Mode) -> &'static str {
+    match m {
+        Mode::All => "",
+        Mode::Themes => "Themes",
+        Mode::Backgrounds => "Backgrounds",
+        Mode::Clipboard => "Clipboard",
+        Mode::Emoji => "Emoji",
+        Mode::Menu => "System",
+        Mode::Keys => "Keys",
     }
+}
+
+/// A small filled label (mode, AI) at `x`; returns its width with spacing.
+fn chip(c: &mut Canvas, t: &Theme, x: f32, cy: f32, s: &str) -> f32 {
+    let lf = ui_font(t, t.fs_small, true);
+    let lw = c.measure(s, lf);
+    let h = t.fs_small * 2.0;
+    c.rrect(x, cy - h / 2.0, lw + 20.0, h, t.radius_pill.min(h / 2.0), t.accent);
+    c.text(x + 10.0, cy, s, lf, t.on_accent);
+    lw + 32.0
+}
+
+/// The search field in the box (x, y, w, h): glyph, mode chip, query with its cursor, hints.
+pub fn paint_input(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32, w: f32, h: f32) {
+    let qf = ui_font(t, t.fs_large, false);
+    let cy = y + h / 2.0;
+    let mut tx = x + 8.0;
+    let caret_h = t.fs_large * 1.3;
+    let glyph = match p.mode {
+        Mode::Clipboard => "\u{f0ea}",
+        Mode::Emoji => "\u{f118}",
+        Mode::Themes | Mode::Backgrounds => "\u{f1fc}",
+        Mode::Menu => "\u{f011}",
+        Mode::Keys => "\u{f030c}",
+        Mode::All => "\u{f002}",
+    };
+    let gf = Font { family: crate::theme::ICON_FONT, size: 18.0, weight: 400 };
+    tx += c.text(tx, cy, glyph, gf, t.accent) + 14.0;
+    let label = mode_label(p.mode);
+    if !label.is_empty() {
+        tx += chip(c, t, tx, cy, label);
+    }
+    let hf = ui_font(t, t.fs_small, false);
     match &p.sub {
         _ if p.secret.is_some() => {
             let label = format!("API key for {}: ", p.secret.as_deref().unwrap_or(""));
             let lw = c.text(tx, cy, &label, qf, t.muted);
             let dots: String = "•".repeat(p.query.chars().count().min(40));
             let dw = c.text(tx + lw, cy, &dots, qf, t.text);
-            c.rect(tx + lw + dw + 2.0, cy - t.fs_large * 0.65, 2.0, t.fs_large * 1.3, t.accent);
+            c.rect(tx + lw + dw + 2.0, cy - caret_h / 2.0, 2.0, caret_h, t.accent);
         }
         Some(s) => {
-            let crumb = fit(c, &s.title, qf, w - 2.0 * pad - 40.0);
+            let crumb = fit(c, &s.title, qf, w - (tx - x) - 40.0);
             let cw = c.text(tx, cy, &crumb, qf, t.muted);
             c.text(tx + cw + 8.0, cy, "›", qf, t.accent);
         }
         None if p.query.is_empty() => {
-            c.rect(tx, cy - t.fs_large * 0.65, 2.0, t.fs_large * 1.3, t.accent);
+            c.rect(tx, cy - caret_h / 2.0, 2.0, caret_h, t.accent);
             let hint = match p.mode {
-                Mode::All => "Search apps, windows, actions, settings",
+                Mode::All => "Search apps, windows, actions, settings …",
                 Mode::Themes => "Pick a theme",
                 Mode::Backgrounds => "Pick a background",
                 Mode::Clipboard => "Search the clipboard history",
                 Mode::Emoji => "Search emoji (english or german)",
-                Mode::Menu => "System: power, toggles, audio, displays",
+                Mode::Menu => "Power, toggles, audio, displays",
+                Mode::Keys => "Search key binds",
             };
-            c.text(tx + 6.0, cy, hint, qf, t.faint);
+            let hw = c.text(tx + 8.0, cy, hint, qf, t.faint);
+            if p.mode == Mode::All {
+                let pre = "= calc   > run   ? web   < AI   F1 keys";
+                let pw = c.measure(pre, hf);
+                if tx + 8.0 + hw + 24.0 + pw < x + w - 8.0 {
+                    c.text(x + w - 8.0 - pw, cy, pre, hf, t.faint);
+                }
+            }
         }
         None => {
             let mut tx = tx;
             let mut q = p.query.as_str();
+            let mut cur = p.cursor.min(q.len());
             if let Some(rest) = q.trim_start().strip_prefix('<') {
                 // AI mode: a label instead of the raw prefix.
-                let lf = ui_font(t, t.fs_label, true);
-                let lw = c.measure("AI", lf);
-                c.rrect(tx - 4.0, cy - t.fs_label, lw + 8.0, t.fs_label * 2.0, (t.radius * 0.4).min(5.0), t.surface_2);
-                c.text(tx, cy, "AI", lf, t.accent);
-                tx += lw + 14.0;
+                tx += chip(c, t, tx, cy, "AI");
+                let skip = q.len() - rest.trim_start().len();
                 q = rest.trim_start();
+                cur = cur.saturating_sub(skip).min(q.len());
             }
-            let shown = fit_tail(c, q, qf, w - (tx - x) - pad - 8.0);
+            let avail = x + w - 8.0 - tx;
+            let shown = fit_tail(c, q, qf, avail);
+            // Characters cut at the front (the shown text starts with an ellipsis then).
+            let cut = q.chars().count() + usize::from(shown.starts_with('…') && !q.starts_with('…')) - shown.chars().count();
+            let cur_chars = q[..cur].chars().count();
+            let before: String = if cur_chars <= cut {
+                if cut > 0 { "…".into() } else { String::new() }
+            } else {
+                let vis: String = q.chars().skip(cut).take(cur_chars - cut).collect();
+                if cut > 0 { format!("…{vis}") } else { vis }
+            };
             if p.all && !shown.is_empty() {
                 let sw = c.measure(&shown, qf);
                 c.rrect(tx - 3.0, cy - t.fs_large * 0.75, sw + 6.0, t.fs_large * 1.5, 3.0, t.accent.with_alpha(0.28));
             }
-            let qw = c.text(tx, cy, &shown, qf, t.text);
-            c.rect(tx + qw + 2.0, cy - t.fs_large * 0.65, 2.0, t.fs_large * 1.3, t.accent);
+            c.text(tx, cy, &shown, qf, t.text);
+            let bw = c.measure(&before, qf);
+            c.rect(tx + bw + 1.0, cy - caret_h / 2.0, 2.0, caret_h, t.accent);
         }
     }
-    let mut cy = y + INPUT_H;
-    c.rect(x, cy, w, t.border, t.line);
-    cy += 4.0;
+}
 
-    // List.
+/// The workspace chips of the dashboard from (x, y) in width `w`. Returns the height used.
+#[allow(clippy::too_many_arguments)]
+fn paint_ws(c: &mut Canvas, t: &Theme, ws: &[(String, Vec<crate::panel::WsView>)], sel: Option<usize>, x: f32, y: f32, w: f32, hits: &mut Hits) -> f32 {
+    let ch = 34.0;
+    let mf = ui_font(t, t.fs_label, false);
+    let nf = Font { family: t.font_num, size: t.fs_body, weight: 400 };
+    let sf = Font { family: t.font_num, size: t.fs_small, weight: 400 };
+    let (mut cx, mut cy) = (x, y);
+    let mut i = 0;
+    for (mon, list) in ws {
+        let m = label(t, mon);
+        let mw = c.measure(&m, mf);
+        if cx > x && cx + mw + 60.0 > x + w {
+            cx = x;
+            cy += ch + 10.0;
+        }
+        c.text(cx, cy + ch / 2.0, &m, mf, t.faint);
+        cx += mw + 10.0;
+        for ws in list {
+            let id = ws.id.to_string();
+            let nfs = Font { weight: if ws.active { t.weight_strong } else { 400 }, ..nf };
+            let name = if ws.label.is_empty() { String::new() } else { fit(c, &ws.label, ui_font(t, t.fs_small, false), 140.0) };
+            let count = if ws.windows > 0 { format!("{}", ws.windows) } else { String::new() };
+            let cw = 24.0 + c.measure(&id, nfs) + if name.is_empty() { 0.0 } else { 6.0 + c.measure(&name, ui_font(t, t.fs_small, false)) } + if count.is_empty() { 0.0 } else { 8.0 + c.measure(&count, sf) };
+            if cx + cw > x + w && cx > x {
+                cx = x;
+                cy += ch + 10.0;
+            }
+            let r = (t.radius * 0.7).min(10.0);
+            let fill = if ws.focused { t.surface_hi } else { t.surface };
+            c.rrect(cx, cy, cw, ch, r, fill);
+            c.border(cx, cy, cw, ch, r, t.border.max(1.0), if ws.active { t.line_strong } else { t.line });
+            if sel == Some(i) {
+                c.border(cx - 3.0, cy - 3.0, cw + 6.0, ch + 6.0, r + 2.0, 2.0, t.accent);
+            }
+            let col = if ws.focused { t.active } else if ws.active { t.text } else if ws.windows > 0 { t.muted } else { t.faint };
+            let mut tx = cx + 12.0;
+            tx += c.text(tx, cy + ch / 2.0, &id, nfs, col);
+            if !name.is_empty() {
+                tx += 6.0 + c.text(tx + 6.0, cy + ch / 2.0, &name, ui_font(t, t.fs_small, false), t.text);
+            }
+            if !count.is_empty() {
+                c.text(tx + 8.0, cy + ch / 2.0, &count, sf, t.faint);
+            }
+            if ws.focused && t.ws_underline {
+                c.rect(cx + 8.0, cy + ch - 4.0, cw - 16.0, 2.0, t.active);
+            }
+            hits.push(cx, cy, cw, ch, Hit::Workspace(ws.id));
+            cx += cw + 8.0;
+            i += 1;
+        }
+        cx += 14.0;
+    }
+    cy + ch - y
+}
+
+/// Section label inside the main area; returns the y below it.
+fn main_section(c: &mut Canvas, t: &Theme, x: f32, y: f32, title: &str) -> f32 {
+    let lf = ui_font(t, t.fs_label, false);
+    let cy = y + t.pad + 6.0;
+    c.text(x + t.pad + 6.0, cy, &label(t, title), lf, t.muted);
+    cy + 14.0
+}
+
+/// The main area (x, y, w, h): the AI view, the dashboard (workspace row + recent list, `ws`
+/// given), or the list of results / a mode with its preview.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_main(
+    c: &mut Canvas,
+    t: &Theme,
+    p: &Palette,
+    ai: Option<&AiView>,
+    ws: Option<&[(String, Vec<crate::panel::WsView>)]>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    hits: &mut Hits,
+) {
+    let pad = t.pad + 6.0;
+    if let Some(v) = ai {
+        paint_ai(c, t, p, v, x, y + 8.0, w, h - 16.0, hits);
+        return;
+    }
+    let mut cy = y;
+    if let Some(ws) = ws {
+        cy = main_section(c, t, x, cy, "Workspaces");
+        let sel = (p.area == Area::Ws).then_some(p.ws_sel);
+        cy += paint_ws(c, t, ws, sel, x + pad, cy, w - 2.0 * pad, hits) + 6.0;
+        cy = main_section(c, t, x, cy, if p.results.is_empty() { "Nothing used yet" } else { "Recent" });
+    } else {
+        cy += 6.0;
+    }
     let (items, sel, scroll) = match &p.sub {
         Some(s) => (&s.items, s.sel, s.scroll),
         None => (&p.results, p.sel, p.scroll),
     };
-    if let Some(v) = ai {
-        let h = ROWS as f32 * ROW_H;
-        paint_ai(c, t, p, v, x, cy, w, h, &mut hits);
-        cy += h;
-    } else {
-        if items.is_empty() {
-            c.text(x + pad, cy + ROW_H / 2.0, "No matches", ui_font(t, t.fs_body, false), t.muted);
-            cy += ROW_H;
-        }
-        let lw = match p.mode {
-            Mode::All | Mode::Menu => w,
-            Mode::Clipboard => CLIP_LIST_W,
-            _ => PICK_LIST_W,
-        };
-        let list_top = cy;
-        for (i, e) in items.iter().enumerate().skip(scroll).take(ROWS) {
-            row(c, t, e, x, cy, lw, i == sel);
-            hits.push(x, cy, lw, ROW_H, Hit::Row(i));
-            cy += ROW_H;
-        }
-        if !matches!(p.mode, Mode::All | Mode::Menu) {
-            cy = list_top + ROWS as f32 * ROW_H;
-            if let Some((pv, sw)) = items.get(sel).and_then(|e| e.preview.as_ref()) {
-                paint_preview(c, t, pv, sw, x + lw, list_top, w - lw, ROWS as f32 * ROW_H);
-            }
+    let rows = (((y + h - 6.0 - cy) / ROW_H).floor().max(1.0)) as usize;
+    p.rows.set(rows);
+    let mut scroll = scroll;
+    follow(&sel, &mut scroll, rows);
+    if items.is_empty() && ws.is_none() {
+        c.text(x + pad, cy + ROW_H / 2.0, "No matches", ui_font(t, t.fs_body, false), t.muted);
+    }
+    let lw = match p.mode {
+        Mode::All | Mode::Menu | Mode::Keys => w,
+        Mode::Clipboard => (w * 0.46).max(CLIP_LIST_W),
+        _ => (w * 0.36).max(PICK_LIST_W),
+    };
+    let list_top = cy;
+    let show_sel = p.area == Area::Main;
+    for (i, e) in items.iter().enumerate().skip(scroll).take(rows) {
+        row(c, t, e, x, cy, lw, show_sel && i == sel);
+        hits.push(x, cy, lw, ROW_H, Hit::Row(i));
+        cy += ROW_H;
+    }
+    if !matches!(p.mode, Mode::All | Mode::Menu | Mode::Keys) {
+        if let Some((pv, sw)) = items.get(sel).and_then(|e| e.preview.as_ref()) {
+            c.rect(x + lw, list_top, t.border, y + h - list_top - 8.0, t.line);
+            paint_preview(c, t, pv, sw, x + lw + 8.0, list_top, w - lw - 16.0, y + h - list_top - 8.0);
         }
     }
-    cy += 4.0;
+}
 
-    // Footer: note, confirmation, or hints.
-    c.rect(x, cy, w, t.border, t.line);
-    let ff = ui_font(t, t.fs_small, false);
-    let fy = cy + FOOT_H / 2.0;
-    let (text, col) = match &p.note {
-        Some((s, err)) => (s.clone(), if *err { t.warn } else { t.accent }),
-        None if ai.is_some() => {
-            let v = ai.expect("checked");
-            let pw = c.measure(&v.provider, ff);
-            c.text(x + w - pad - pw, fy, &v.provider, ff, t.faint);
-            let hint = if v.busy {
-                "thinking … · esc cancel"
-            } else if p.ai_find.is_some() {
-                "type to find · enter/↓ next · ↑ previous · esc ends"
-            } else if v.rows.is_empty() {
-                "follow-up + enter · pgup/pgdn scroll · ctrl+f find · ctrl+c copy"
-            } else {
-                "enter on a row runs it · pgup/pgdn scroll · ctrl+f find · esc close"
-            };
-            (hint.to_string(), t.muted)
-        }
-        None if p.secret.is_some() => ("enter store · ctrl+v paste · esc cancel".to_string(), t.muted),
-        None => {
-            let n = items.len();
-            let count = if n > ROWS { format!("{}–{} of {n}", scroll + 1, (scroll + ROWS).min(n)) } else { String::new() };
-            let cw = c.measure(&count, ff);
-            c.text(x + w - pad - cw, fy, &count, ff, t.faint);
-            if p.mode == Mode::Clipboard {
-                ("enter paste · shift+enter copy · del delete · type to filter".to_string(), t.muted)
-            } else if p.mode == Mode::Emoji {
-                ("enter insert · shift+enter copy · type to filter".to_string(), t.muted)
-            } else if p.mode == Mode::Menu {
-                let hint = if p.sub.is_some() { "enter choose · esc back" } else { "enter run · type to filter · esc close" };
-                (hint.to_string(), t.muted)
-            } else if p.mode != Mode::All {
-                ("↑↓ preview · enter apply · esc revert · type to filter".to_string(), t.muted)
-            } else {
-                let hint = if p.sub.is_some() { "enter run · esc back" } else { "enter run · tab actions · esc close" };
-                (format!("{hint}   = calc · > shell · ? web · < ai"), t.muted)
-            }
-        }
+/// Footer of the card for the palette state: (hint, note, count).
+pub fn footer(p: &Palette, ai: Option<&AiView>, area: Area) -> (String, Option<(String, bool)>, String) {
+    let note = p.note.clone();
+    let rows = p.rows.get().max(1);
+    let (items, scroll) = match &p.sub {
+        Some(s) => (&s.items, s.scroll),
+        None => (&p.results, p.scroll),
     };
-    let s = fit(c, &text, ff, w - 2.0 * pad - 70.0);
-    c.text(x + pad, fy, &s, ff, col);
-    cy += FOOT_H;
-
-    let h = cy - y;
-    c.under(start, |c| {
-        if let Some(s) = t.shadow {
-            c.shadow(x, y + s.dy, w, h, t.radius, s.blur * 0.5, s.color);
-        }
-        c.rrect(x, y, w, h, t.radius, t.surface);
-        c.border(x, y, w, h, t.radius, t.border, t.line_strong);
-    });
-    // The box itself is a hit region (clicks inside but not on a row do nothing).
-    hits.push_under(x, y, w, h, Hit::Open);
-    c.set_alpha(1.0);
-    c.set_offset(0.0, 0.0);
-    hits
+    let n = items.len();
+    let count = if n > rows && area == Area::Main && ai.is_none() {
+        format!("{}–{} of {n}", scroll + 1, (scroll + rows).min(n))
+    } else {
+        String::new()
+    };
+    let hint = match area {
+        Area::Ws => "←→ workspace · enter switch · ↓ list · type to search · esc close".to_string(),
+        Area::Left => "enter toggle · arrows move · type to search · esc close".to_string(),
+        Area::Right => "enter open · tab actions · del dismiss · ← back · type to search".to_string(),
+        Area::Main => match ai {
+            Some(v) => {
+                let h = if v.busy {
+                    "thinking … · esc cancel"
+                } else if p.ai_find.is_some() {
+                    "type to find · enter/↓ next · ↑ previous · esc ends"
+                } else if v.rows.is_empty() {
+                    "follow-up + enter · pgup/pgdn scroll · ctrl+f find · ctrl+c copy · esc back"
+                } else {
+                    "enter on a row runs it · pgup/pgdn scroll · ctrl+f find · esc back"
+                };
+                format!("{h}   {}", v.provider)
+            }
+            None if p.secret.is_some() => "enter store · ctrl+v paste · esc cancel".to_string(),
+            None => {
+                let back = if p.back { "esc back" } else { "esc close" };
+                match p.mode {
+                    Mode::Clipboard => format!("enter paste · shift+enter copy · del delete · type to filter · {back}"),
+                    Mode::Emoji => format!("enter insert · shift+enter copy · type to filter · {back}"),
+                    Mode::Menu if p.sub.is_some() => "enter choose · esc back".to_string(),
+                    Mode::Menu => format!("enter run · type to filter · {back}"),
+                    Mode::Keys => format!("enter runs the bind · type to filter · {back}"),
+                    Mode::Themes | Mode::Backgrounds => format!("↑↓ preview · enter apply · type to filter · {back}"),
+                    Mode::All if p.sub.is_some() => "enter run · esc back".to_string(),
+                    Mode::All if p.query.is_empty() => "↑↓←→ move · enter open · tab actions · type to search · F1 keys · esc close".to_string(),
+                    Mode::All => "enter run · tab actions · ←→ cursor · esc clear".to_string(),
+                }
+            }
+        },
+    };
+    (hint, note, count)
 }
 
 /// List width in the pickers; the preview takes the rest.
@@ -2540,6 +2896,8 @@ pub fn state(app: &App) -> Json {
         Some(p) => json!({
             "open": true,
             "query": p.query,
+            "cursor": p.query[..p.cursor.min(p.query.len())].chars().count(),
+            "area": format!("{:?}", p.area).to_lowercase(),
             "mode": format!("{:?}", p.mode).to_lowercase(),
             "selected_all": p.all,
             "results": p.results.iter().take(12).map(|e| json!({ "kind": e.kind.tag(), "title": e.title, "detail": e.detail })).collect::<Vec<_>>(),
@@ -2557,11 +2915,11 @@ pub fn state(app: &App) -> Json {
     }
 }
 
-/// Feeds keys to the open palette (IPC `palette.type`, tests): text, or `<down>` style names
+/// Feeds keys to the open card (IPC `panel.type`, tests): text, or `<down>` style names
 /// (`<lt>` types a literal `<`).
 pub fn type_keys(app: &mut App, keys: &str) -> Result<(), String> {
     if !is_open(app) {
-        return Err("palette is not open".into());
+        return Err("the panel is not open".into());
     }
     let mut rest = keys;
     while !rest.is_empty() {
@@ -2586,13 +2944,20 @@ pub fn type_keys(app: &mut App, keys: &str) -> Result<(), String> {
                 "a" => Keysym::a,
                 "c" => Keysym::c,
                 "del" => Keysym::Delete,
+                "left" => Keysym::Left,
+                "right" => Keysym::Right,
+                "home" => Keysym::Home,
+                "end" => Keysym::End,
+                "f1" => Keysym::F1,
+                "e" => Keysym::e,
+                "ins" => Keysym::Insert,
                 "lt" => {
-                    key(app, KeyIn { sym: Keysym::less, text: Some("<".into()), ctrl: false, shift: false, alt: false });
+                    crate::card::key(app, KeyIn { sym: Keysym::less, text: Some("<".into()), ctrl: false, shift: false, alt: false });
                     continue;
                 }
                 _ => return Err(format!("unknown key <{name}>")),
             };
-            key(app, KeyIn { sym, text: None, ctrl: mods.contains('C'), shift: mods.contains('S'), alt: mods.contains('A') });
+            crate::card::key(app, KeyIn { sym, text: None, ctrl: mods.contains('C'), shift: mods.contains('S'), alt: mods.contains('A') });
             if !is_open(app) {
                 return Ok(());
             }
@@ -2600,7 +2965,10 @@ pub fn type_keys(app: &mut App, keys: &str) -> Result<(), String> {
         }
         let ch = rest.chars().next().unwrap_or(' ');
         rest = &rest[ch.len_utf8()..];
-        key(app, KeyIn { sym: Keysym::new(ch as u32), text: Some(ch.to_string()), ctrl: false, shift: false, alt: false });
+        crate::card::key(app, KeyIn { sym: Keysym::new(ch as u32), text: Some(ch.to_string()), ctrl: false, shift: false, alt: false });
+        if !is_open(app) {
+            return Ok(());
+        }
     }
     Ok(())
 }
