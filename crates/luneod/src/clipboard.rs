@@ -168,6 +168,11 @@ impl Clip {
     }
 
     /// History, newest first.
+    /// An entry of the loaded history (None if not loaded or gone).
+    pub fn peek(&self, id: u64) -> Option<&Entry> {
+        self.entries.as_ref()?.iter().find(|e| e.id == id)
+    }
+
     pub fn entries(&mut self) -> &[Entry] {
         self.load()
     }
@@ -568,6 +573,11 @@ pub fn read_for_agent(app: &mut App, done: Box<dyn FnOnce(&mut App, Result<Strin
 pub fn copy_file(app: &mut App, mime: &str, path: &std::path::Path) -> Result<(), String> {
     let path = path.to_path_buf();
     set(app, &[mime], || Payload::File(path.clone()), false)
+}
+
+/// Puts bytes on the clipboard as `mime` (kept in the history like any copy).
+pub fn copy_bytes(app: &mut App, mime: &str, data: Vec<u8>) -> Result<(), String> {
+    set(app, &[mime], || Payload::Bytes(data.clone()), false)
 }
 
 /// Puts plain text on the clipboard (kept in the history like any copy).

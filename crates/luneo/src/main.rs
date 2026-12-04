@@ -27,11 +27,13 @@ usage: luneo [--json] <command>
                                             MODE: themes | backgrounds (pickers),
                                             clipboard (history) | emoji | menu (system)
   capture [MODE] [TARGET] [SECONDS] [[--output] OUTPUT]
-                                            MODE: screenshot | text | ask | color | record,
+                                            MODE: screenshot | edit | text | ask | color | record,
                                             TARGET: select (overlay) | monitor | window;
                                             ask without TARGET: the focused monitor
   record [toggle|stop|pause|TARGET [OUTPUT]] screen recording: toggle = overlay in record
                                             mode, or stop the running one; pause toggles
+  edit [FILE|clipboard]                     annotation editor for an image (default: the
+                                            latest screenshot)
   item <title> [key=value …]                add a column item (source=cli, kind=notice;
                                             kind=needs urgency=urgent body=… id=…
                                             target='{\"command\":\"…\"}' action=…)
@@ -190,7 +192,7 @@ fn main() -> ExitCode {
                     continue;
                 }
                 let key = match w {
-                    "screenshot" | "text" | "ask" | "color" | "colour" | "record" => "mode",
+                    "screenshot" | "edit" | "text" | "ask" | "color" | "colour" | "record" => "mode",
                     "select" | "monitor" | "window" => "target",
                     _ if w.parse::<u32>().is_ok() => "delay",
                     _ => "output",
@@ -206,6 +208,16 @@ fn main() -> ExitCode {
             }
             act(Ok(("capture.start", Json::Object(p))))
         }
+        "edit" => match a(1) {
+            None => act(Ok(("capture.edit", json!({})))),
+            Some("clipboard") => act(Ok(("capture.edit", json!({ "clipboard": true })))),
+            Some(f) => {
+                // The daemon resolves paths: make relative ones absolute here.
+                let p = std::path::Path::new(f);
+                let abs = if p.is_absolute() { p.to_path_buf() } else { std::env::current_dir().unwrap_or_default().join(p) };
+                act(Ok(("capture.edit", json!({ "file": abs }))))
+            }
+        },
         "record" => match a(1) {
             None | Some("toggle") => act(Ok(("capture.start", json!({ "mode": "record" })))),
             Some("stop") => act(Ok(("capture.stop", json!({})))),

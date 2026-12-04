@@ -567,7 +567,7 @@ pub fn release_all(app: &mut App) {
 // The shared pointer and the virtual test monitor
 
 /// Hyprland's pointer position (global logical).
-fn cursor_pos(app: &App) -> Option<(i64, i64)> {
+pub(crate) fn cursor_pos(app: &App) -> Option<(i64, i64)> {
     let r = app.core.hypr.as_ref()?.request("j/cursorpos").ok()?;
     let v: Json = serde_json::from_str(&r).ok()?;
     Some((v["x"].as_f64()?.round() as i64, v["y"].as_f64()?.round() as i64))

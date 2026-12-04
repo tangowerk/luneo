@@ -579,6 +579,41 @@ impl Canvas<'_> {
         self.shape(x, y, w, h, 0.0, 0.0, 0.0, c);
     }
 
+    /// Line from (x0, y0) to (x1, y1) of width `w` with round caps.
+    #[allow(clippy::too_many_arguments)]
+    pub fn line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, w: f32, c: Rgba) {
+        if w <= 0.0 || c.3 == 0 {
+            return;
+        }
+        let s = self.s;
+        let (ax, ay, bx, by) = ((x0 + self.dx) * s, (y0 + self.dy) * s, (x1 + self.dx) * s, (y1 + self.dy) * s);
+        let hw = w * s / 2.0;
+        let m = hw + 1.0;
+        let rect = [ax.min(bx) - m, ay.min(by) - m, (ax - bx).abs() + 2.0 * m, (ay - by).abs() + 2.0 * m];
+        let color = self.color(c);
+        self.c.insts.push(Inst { rect, color, a: [5.0, hw, 0.0, 0.0], b: [ax, ay, bx, by] });
+    }
+
+    /// Filled triangle.
+    pub fn triangle(&mut self, p: [(f32, f32); 3], c: Rgba) {
+        if c.3 == 0 {
+            return;
+        }
+        let s = self.s;
+        let q = p.map(|(x, y)| ((x + self.dx) * s, (y + self.dy) * s));
+        let x0 = q.iter().map(|p| p.0).fold(f32::MAX, f32::min) - 1.0;
+        let y0 = q.iter().map(|p| p.1).fold(f32::MAX, f32::min) - 1.0;
+        let x1 = q.iter().map(|p| p.0).fold(f32::MIN, f32::max) + 1.0;
+        let y1 = q.iter().map(|p| p.1).fold(f32::MIN, f32::max) + 1.0;
+        let color = self.color(c);
+        self.c.insts.push(Inst {
+            rect: [x0, y0, x1 - x0, y1 - y0],
+            color,
+            a: [6.0, q[2].0, q[2].1, 0.0],
+            b: [q[0].0, q[0].1, q[1].0, q[1].1],
+        });
+    }
+
     pub fn rrect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c: Rgba) {
         self.shape(x, y, w, h, r, 0.0, 0.0, c);
     }

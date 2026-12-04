@@ -437,6 +437,7 @@ const MENU_ACTIONS: &[&str] = &[
     "display.mirror",
     "audio.output",
     "capture.start",
+    "capture.edit",
 ];
 
 fn call(name: &str, params: Json) -> Run {
@@ -474,6 +475,7 @@ fn menu_entries(app: &App) -> Vec<Entry> {
         add("shot", "Screenshot".into(), "select".into(), cap("screenshot", "select", 0), "capture screen region window print");
         add("shot3", "Screenshot in 3 s".into(), "monitor".into(), cap("screenshot", "monitor", 3), "capture delay timer");
         add("shot5", "Screenshot in 5 s".into(), "monitor".into(), cap("screenshot", "monitor", 5), "capture delay timer");
+        add("edit", "Edit last screenshot".into(), String::new(), call("capture.edit", json!({})), "annotate draw arrow markup pixelate crop");
         add("text", "Recognise text".into(), "select".into(), cap("text", "select", 0), "ocr text read copy capture");
         add("color", "Colour picker".into(), String::new(), cap("color", "select", 0), "color colour pick eyedropper hex");
     }
@@ -1042,6 +1044,13 @@ fn sub_actions(e: &Entry, app: &App) -> Vec<Entry> {
             v.push(sub("Dry run (show the effect)", Run::DryRun(c.clone())));
         }
         (Kind::Action, Run::Complete(_)) => v.push(sub("Enter parameters", e.run.clone())),
+        (Kind::Clip, Run::Clip(id)) => {
+            let image = app.clip.peek(*id).is_some_and(|c| c.kind == crate::clipboard::Kind::Image);
+            v.push(sub("Paste", e.run.clone()));
+            if image {
+                v.push(sub("Edit", Run::Call(Call { name: "capture.edit".into(), params: json!({ "clipboard_id": id }) })));
+            }
+        }
         (Kind::Menu | Kind::System, Run::Menu(id)) => v = menu_sub(app, id),
         (Kind::Setting, _) => {
             v.push(sub("Set", e.run.clone()));

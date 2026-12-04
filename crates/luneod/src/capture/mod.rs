@@ -13,6 +13,7 @@ pub mod launch;
 pub mod preview;
 pub mod testmon;
 pub mod control;
+pub mod edit;
 pub mod out;
 pub mod video;
 pub mod watch;
@@ -46,6 +47,8 @@ const MAG_KEY: u64 = 0x3c41_5054_5552_4501;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
     Shot,
+    /// Screenshot straight into the annotation editor (M8i).
+    Edit,
     Text,
     Ask,
     Color,
@@ -57,6 +60,7 @@ impl Mode {
     pub fn parse(s: &str) -> Option<Mode> {
         match s {
             "screenshot" | "shot" => Some(Mode::Shot),
+            "edit" | "annotate" => Some(Mode::Edit),
             "text" | "ocr" => Some(Mode::Text),
             "ask" => Some(Mode::Ask),
             "color" | "colour" => Some(Mode::Color),
@@ -68,6 +72,7 @@ impl Mode {
     fn label(self) -> &'static str {
         match self {
             Mode::Shot => "Screenshot",
+            Mode::Edit => "Edit",
             Mode::Text => "Text",
             Mode::Ask => "Ask AI",
             Mode::Color => "Colour",
@@ -78,6 +83,7 @@ impl Mode {
     fn key(self) -> &'static str {
         match self {
             Mode::Shot => "S",
+            Mode::Edit => "E",
             Mode::Text => "T",
             Mode::Ask => "A",
             Mode::Color => "C",
@@ -122,6 +128,9 @@ impl Win {
     }
 }
 
+/// x, y, w, h (global logical).
+type Rect = (f64, f64, f64, f64);
+
 /// The open selection overlay.
 struct Sel {
     mode: Mode,
@@ -137,8 +146,12 @@ struct Sel {
     frozen: HashMap<String, Shot>,
     /// Colour mode: grabs still running.
     freezing: usize,
-    /// Record mode: desktop audio / microphone.
+    /// Record mode: desktop audio / microphone / webcam.
     audio: video::AudioChoice,
+    /// A video device exists (W offered).
+    has_cam: bool,
+    /// Webcam box held: grab offset and the frame it sits in (global logical).
+    cam_grab: Option<((f64, f64), Rect)>,
     last_frame: Option<Instant>,
     frame_timer: Option<RegistrationToken>,
     dirty: Vec<String>,
@@ -176,6 +189,7 @@ pub struct Cap {
     pub launch: launch::Launch,
     pub testmon: testmon::TestMon,
     pub preview: preview::Previews,
+    pub edit: edit::Edits,
     pub a11y: crate::a11y::A11y,
 }
 
@@ -311,6 +325,8 @@ fn open_overlay(app: &mut App, mode: Mode) {
         frozen: HashMap::new(),
         freezing: 0,
         audio: video::audio_choice(),
+        has_cam: video::has_camera(app),
+        cam_grab: None,
         last_frame: None,
         frame_timer: None,
         dirty: Vec::new(),
@@ -592,6 +608,15 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
         }
         Input::Click(Role::Capture(n), x, y) => {
             let g = global(app, n, *x as f64, *y as f64);
+            if let (Some(sel), Some(p)) = (&mut app.cap.sel, g)
+                && let Some(f) = cam_frame(sel)
+            {
+                let (bx, by, bw, bh) = video::cam_box(f, sel.audio.cam_rect);
+                if p.0 >= bx && p.0 < bx + bw && p.1 >= by && p.1 < by + bh {
+                    sel.cam_grab = Some(((p.0 - bx, p.1 - by), f));
+                    return true;
+                }
+            }
             if let Some(sel) = &mut app.cap.sel {
                 sel.press = g;
                 sel.ptr = g;
@@ -602,7 +627,22 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
         }
         Input::Release(Role::Capture(n), x, y) => {
             let g = global(app, n, *x as f64, *y as f64);
+            if let Some(sel) = &mut app.cap.sel
+                && sel.cam_grab.take().is_some()
+            {
+                video::save_audio_choice(sel.audio);
+                redraw_all(app);
+                return true;
+            }
             release(app, g);
+        }
+        Input::Scroll(Role::Capture(_), dy) => {
+            let Some(sel) = &mut app.cap.sel else { return true };
+            if let Some(f) = cam_frame(sel) {
+                sel.audio.cam_rect = video::cam_resized(f, sel.audio.cam_rect, *dy);
+                video::save_audio_choice(sel.audio);
+                redraw_all(app);
+            }
         }
         Input::Key(k) => key(app, k),
         Input::KeyboardLeave => {}
@@ -620,6 +660,12 @@ fn global(app: &App, out: &str, x: f64, y: f64) -> Option<(f64, f64)> {
 fn motion(app: &mut App, out: &str, x: f64, y: f64) {
     let Some(g) = global(app, out, x, y) else { return };
     let Some(sel) = &mut app.cap.sel else { return };
+    if let Some(((dx, dy), f)) = sel.cam_grab {
+        sel.ptr = Some(g);
+        sel.audio.cam_rect = video::cam_moved(f, sel.audio.cam_rect, g.0 - dx, g.1 - dy);
+        redraw_all(app);
+        return;
+    }
     let before = hover_of(sel);
     let old_out = sel.ptr.and_then(|p| sel.outs.iter().find(|o| o.contains(p.0, p.1)).map(|o| o.name.clone()));
     sel.ptr = Some(g);
@@ -644,6 +690,30 @@ fn hover_of(sel: &Sel) -> Option<usize> {
         return None;
     }
     sel.wins.iter().position(|w| w.contains(x, y))
+}
+
+/// Record mode with the webcam on: the frame its box sits in (global logical): the held box's,
+/// the dragged region, the window under the pointer, else the output under it.
+fn cam_frame(sel: &Sel) -> Option<(f64, f64, f64, f64)> {
+    if sel.mode != Mode::Rec || !sel.audio.camera || !sel.has_cam {
+        return None;
+    }
+    if let Some((_, f)) = sel.cam_grab {
+        return Some(f);
+    }
+    if let Some((a, b)) = dragging(sel) {
+        let o = sel.outs.iter().find(|o| o.contains(a.0, a.1))?;
+        let r = phys_rect(o, a.0 - o.x, a.1 - o.y, b.0 - o.x, b.1 - o.y);
+        let s = o.scale;
+        return Some((o.x + r.0 as f64 / s, o.y + r.1 as f64 / s, r.2 as f64 / s, r.3 as f64 / s));
+    }
+    if let Some(i) = hover_of(sel) {
+        let w = &sel.wins[i];
+        return Some((w.x, w.y, w.w, w.h));
+    }
+    let (x, y) = sel.ptr?;
+    let o = sel.outs.iter().find(|o| o.contains(x, y))?;
+    Some((o.x, o.y, o.w, o.h))
 }
 
 fn dragging(sel: &Sel) -> Option<((f64, f64), (f64, f64))> {
@@ -706,6 +776,7 @@ fn key(app: &mut App, k: &KeyIn) {
             }
         }
         Keysym::s | Keysym::S => set_mode(app, Mode::Shot),
+        Keysym::e | Keysym::E => set_mode(app, Mode::Edit),
         Keysym::t | Keysym::T => set_mode(app, Mode::Text),
         Keysym::a | Keysym::A => set_mode(app, Mode::Ask),
         Keysym::c | Keysym::C => set_mode(app, Mode::Color),
@@ -719,6 +790,14 @@ fn key(app: &mut App, k: &KeyIn) {
             }
             video::save_audio_choice(sel.audio);
             redraw_all(app);
+        }
+        Keysym::w | Keysym::W if mode == Mode::Rec => {
+            let Some(sel) = &mut app.cap.sel else { return };
+            if sel.has_cam {
+                sel.audio.camera = !sel.audio.camera;
+                video::save_audio_choice(sel.audio);
+                redraw_all(app);
+            }
         }
         Keysym::Tab | Keysym::ISO_Left_Tab if mode == Mode::Color => {
             let Some(sel) = &mut app.cap.sel else { return };
@@ -874,7 +953,7 @@ pub fn redraw(app: &mut App, role: &Role) {
             draw_overlay(app, &n);
         }
         Role::CapturePill => draw_pill(app),
-        Role::RecPill(_) => video::redraw(app, role),
+        Role::RecPill(_) | Role::CamBubble(_) => video::redraw(app, role),
         _ => {}
     }
 }
@@ -905,6 +984,12 @@ fn draw_overlay(app: &mut App, name: &str) {
     let bar_here = sel.ptr.map_or(Some(o.name.as_str()) == focused_output(app).as_deref(), |_| ptr_here);
     let has_mag = mode == Mode::Color && ptr_here && color.is_some();
     let audio = sel.audio;
+    let has_cam = sel.has_cam;
+    // Webcam box (output-local) when its frame is on this output.
+    let cam = cam_frame(sel).filter(|f| o.contains(f.0 + f.2 / 2.0, f.1 + f.3 / 2.0)).map(|f| {
+        let (x, y, w, h) = video::cam_box(f, audio.cam_rect);
+        ((x - o.x) as f32, (y - o.y) as f32, w as f32, h as f32)
+    });
     let t = app.theme;
     app.present(&Role::Capture(name.to_string()), move |_, c, w, h| {
         let dim = Rgba(0, 0, 0, 90);
@@ -934,8 +1019,11 @@ fn draw_overlay(app: &mut App, name: &str) {
         if has_mag && let (Some((px, py)), Some(col)) = (ptr_local, color) {
             magnifier(c, &t, px as f32, py as f32, w, h, col, fmt);
         }
+        if let Some((x, y, bw, bh)) = cam {
+            video::draw_cam_box(c, &t, x, y, bw, bh);
+        }
         if bar_here {
-            mode_bar(c, &t, w, h, mode, audio);
+            mode_bar(c, &t, w, h, mode, audio, has_cam);
         }
         Hits::default()
     });
@@ -967,17 +1055,19 @@ fn magnifier(c: &mut Canvas, t: &crate::theme::Theme, px: f32, py: f32, w: f32, 
     c.text(x + 28.0, ly, &color_text(col, fmt), f, t.text);
 }
 
-fn mode_bar(c: &mut Canvas, t: &crate::theme::Theme, w: f32, h: f32, mode: Mode, audio: video::AudioChoice) {
+#[allow(clippy::too_many_arguments)]
+fn mode_bar(c: &mut Canvas, t: &crate::theme::Theme, w: f32, h: f32, mode: Mode, audio: video::AudioChoice, cam: bool) {
     let f = Font { family: t.font_ui, size: t.fs_small, weight: 400 };
     let fb = Font { family: t.font_ui, size: t.fs_small, weight: t.weight_strong };
-    let modes = [Mode::Shot, Mode::Text, Mode::Ask, Mode::Color, Mode::Rec];
+    let modes = [Mode::Shot, Mode::Edit, Mode::Text, Mode::Ask, Mode::Color, Mode::Rec];
     let onoff = |b: bool| if b { "on" } else { "off" };
     let rec_hint;
     let hint = match mode {
         Mode::Color => "click copy · Tab format · Esc",
         Mode::Rec => {
+            let cam = if cam { format!(" · W camera {}", onoff(audio.camera)) } else { String::new() };
             rec_hint = format!(
-                "click window · drag region · ⏎ monitor · D desktop audio {} · M mic {} · Esc",
+                "click window · drag region · ⏎ monitor · D desktop audio {} · M mic {}{cam} · Esc",
                 onoff(audio.desktop),
                 onoff(audio.mic)
             );
@@ -1047,6 +1137,7 @@ pub fn state(app: &App) -> serde_json::Value {
         "busy": app.cap.wl.busy(),
         "agent": agent::state(app),
         "recording": video::state(app),
+        "edit": edit::state(app),
         "control": control::state(app),
         "a11y": crate::a11y::state(app),
         "test_monitor": testmon::state(app),

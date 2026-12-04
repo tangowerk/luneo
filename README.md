@@ -21,7 +21,9 @@ the idle chain, the polkit agent and `luneo uninstall --restore` exist. Not read
 - `crates/luneo`: the command line interface.
 - `crates/lock`: `luneo-lock`, the lock screen and (with `--polkit`) the polkit dialog (separate
   processes: the password never enters luneod).
-- `crates/rec`: `luneo-rec`, the screen recorder (Vulkan Video H.264, Opus, fragmented MP4).
+- `crates/rec`: `luneo-rec`, the screen recorder (Vulkan Video H.264, Opus, fragmented MP4,
+  webcam picture via V4L2).
+- `crates/edit`: `luneo-edit`, the screenshot annotation editor (GPU window, CPU export).
 - `crates/proto`: IPC types (JSON lines over a Unix socket).
 - `spike/`, `mockups/`, `docs/`: measurement references, style mockups, analysis and results.
 
@@ -53,7 +55,8 @@ luneo palette themes|backgrounds                pickers with preview
 luneo palette clipboard|emoji                   clipboard history, emoji picker
 luneo palette menu                              system menu (power, toggles, audio, displays)
 luneo media play-pause|next|prev                media player that started playing last
-luneo capture [screenshot|text|ask|color] [select|monitor|window] [SECONDS] [OUTPUT]
+luneo capture [screenshot|edit|text|ask|color] [select|monitor|window] [SECONDS] [OUTPUT]
+luneo edit [FILE|clipboard]                     annotate an image (default: the last screenshot)
 luneo record [toggle|stop|pause|select|monitor [OUTPUT]|window]   screen recording
 luneo items [clear]                             luneo item rm <id> | item rm source=<s>
 luneo run <action> key=value … [--dry-run] [--yes]
@@ -213,7 +216,7 @@ needs a root helper once: `sudo scripts/install-browser-helper.sh` (`--remove` u
 
 Capture: `luneo capture` (Print) opens a live selection overlay on every monitor: click a window,
 drag a region, Enter takes the monitor under the pointer, 3 or 5 the same after a countdown, Esc
-cancels. S / T / A / C switch the mode: screenshot (PNG in `XDG_PICTURES_DIR/Screenshots` as
+cancels. S / E / T / A / C switch the mode: screenshot (PNG in `XDG_PICTURES_DIR/Screenshots` as
 `screenshot-YYYY-MM-DD_HH-MM-SS-<app>.png`, copied to the clipboard, toast with preview and the
 actions open / folder / text / ask AI / delete), text (local `tesseract`, `[capture]
 ocr_languages = "eng+deu"`, the text goes to the clipboard), ask AI (the palette's `<` input with
@@ -226,12 +229,26 @@ comes out whole). The overlay must hide without animation; for Hyprland:
 ```lua
 hl.layer_rule({ match = { namespace = "^luneo-capture$" }, no_anim = true, animation = "none" })
 ```
+Annotating: mode E in the overlay, the screenshot toast's "Edit", `luneo edit [FILE]`, the system
+menu's "Edit last screenshot" or Tab on an image in the clipboard history open `luneo-edit`, a
+floating window of its own process. Tools (toolbar or keys): V select, A arrow, R rectangle,
+P pen, T text, N numbered markers, B pixelate (coarse blocks, no blur), H highlighter, C crop;
+1–6 colours, three sizes. Objects stay editable (select, move, Delete, change colour/size),
+Ctrl+Z / Ctrl+Shift+Z undo and redo, wheel or +/− zoom at the pointer, 0 fits, Space+drag pans.
+Enter copies the result, saves it as `<name>-annotated.png` next to the original and closes;
+Ctrl+C copies, Ctrl+S saves, Esc discards (asks once when something changed). The window draws
+on the GPU, the PNG is drawn by the same code on the CPU (tiny-skia).
 Recording: R in the overlay (or `luneo record`, Alt+Print) records a window, region or monitor
 with `luneo-rec`, a separate process: H.264 via Vulkan Video (no CPU/VA-API fallback), Opus audio,
 fragmented MP4 (a crash leaves a playable file), variable frame rate up to `[capture] video_fps`
 (60), `video_quality` low/medium/high/near-lossless, `video_cursor`. D / M in the overlay toggle
-desktop audio and microphone (kept for next time). A pill outside the recorded area shows the
-time with pause and stop (on another monitor for monitor recordings it shows only "REC": every
+desktop audio and microphone, W the webcam (all kept for next time). The webcam picture is
+composited by luneo-rec into the video (also for window recordings) as a rounded 16:9 box with
+an accent border; luneod never shows the camera itself: the overlay and a paused recording show
+a placeholder box where it goes (drag to move, wheel to resize, remembered). `[capture] webcam`
+= `auto` (an external camera, else the built-in one), `off`, a device path or part of its name.
+A pill outside the recorded area shows the time with pause and stop (and a camera button when a
+webcam exists) (on another monitor for monitor recordings it shows only "REC": every
 update there could cost the recorded monitor a frame); Alt+Print again stops, Shift+Alt+Print
 pauses. Files go to `XDG_VIDEOS_DIR/Screencasts` (`video_dir`), the toast offers open / folder /
 copy path / delete. A window recording follows the window; later resizes are fitted with borders.
@@ -242,7 +259,10 @@ and `screen_ocr`. Images go out as JPEG with the long edge ≤ 1568 px; the full
 stays in `$XDG_RUNTIME_DIR/luneo-agent/` (last 8). Over time: `screen_wait` (returns when a
 window/region/monitor changes, ≤ 120 s), `screen_contact_sheet` (up to 4x4 timestamped frames
 over ≤ 120 s in one image) and `screen_record` (start/stop a recording file, ≤ 5 min, prefix
-`luneo-agent-`, stopped by the kill switch).
+`luneo-agent-`, stopped by the kill switch; never with the webcam). `image_annotate` draws arrows,
+boxes, text, numbered markers, pixelation, highlights and a crop onto a screenshot (image id) or
+file without a window and returns the result; `open: true` opens it in the editor with the
+objects still editable.
 
 Agents also act like a person at the desk: `mouse_click`, `mouse_move`, `mouse_drag`,
 `mouse_scroll` (coordinates in pixels of the newest screenshot, window-relative or global),
