@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>luneo M12b – setup in the panel</title>
+<script src="options.js"></script>
+<style>
+/* Ember tokens from crates/render/src/theme.rs (same as mockups/m11) */
+body {
+  --font: "JetBrainsMono Nerd Font", monospace; --num: "JetBrainsMono Nerd Font", monospace;
+  --surface: #000; --surface-2: #0e0e0e; --surface-hi: #1a1a1a; --line: #2a2a2a; --line-strong: #3a3a3a;
+  --text: #d8d2c6; --muted: #7d776c; --faint: #4a463f; --accent: #e68e0d; --on-accent: #000; --active: #00f0ff;
+  --warn: #d35f5f; --radius: 2px;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #20242a; color: #ddd; font: 13px "Adwaita Sans", sans-serif; }
+header.ctl { position: sticky; top: 0; z-index: 10; display: flex; gap: 18px; align-items: center; padding: 8px 16px; background: #111; border-bottom: 1px solid #333; }
+header.ctl button { background: #222; color: #ccc; border: 1px solid #444; border-radius: 4px; padding: 4px 10px; font: inherit; cursor: pointer; }
+header.ctl button.on { background: #e68e0d; color: #000; border-color: #e68e0d; }
+header.ctl .hint { color: #777; margin-left: auto; }
+.note { padding: 8px 16px; color: #aaa; max-width: 1400px; line-height: 1.45; }
+.note b { color: #ddd; }
+.stage { padding: 8px 16px 40px; }
+.screen { position: relative; width: 1280px; height: 800px; overflow: hidden; border-radius: 4px;
+  background: #303640 url("../m1/wall.jpg") center / cover; font-family: var(--font); color: var(--text); font-size: 13px; }
+.dim { position: absolute; inset: 0; background: rgba(0,0,0,.4); }
+.card { position: absolute; left: 32px; top: 32px; width: 1216px; height: 736px; background: var(--surface);
+  border: 1px solid var(--line-strong); display: flex; flex-direction: column; }
+.search { height: 56px; flex: none; display: flex; align-items: center; gap: 12px; padding: 0 18px; border-bottom: 1px solid var(--line); }
+.search .glyph { color: var(--accent); font-size: 18px; }
+.search .chip { font-size: 12px; padding: 3px 10px; background: var(--accent); color: var(--on-accent); font-weight: 700; }
+.search .q { font-size: 16px; color: var(--muted); flex: 1; }
+.search .q .caret { display: inline-block; width: 2px; height: 20px; background: var(--accent); vertical-align: -4px; }
+.search .hints { color: var(--faint); font-size: 12px; display: flex; gap: 14px; }
+.tabs { height: 40px; flex: none; display: flex; align-items: stretch; border-bottom: 1px solid var(--line); padding: 0 8px; overflow: hidden; }
+.tabs .tab { padding: 0 12px; display: flex; align-items: center; gap: 6px; color: var(--muted); cursor: pointer; white-space: nowrap; border-bottom: 2px solid transparent; }
+.tabs .tab.on { color: var(--text); border-bottom-color: var(--accent); }
+.tabs .tab.soon { color: var(--faint); cursor: default; }
+.tabs .sep { width: 1px; background: var(--line); margin: 10px 6px; }
+.body { flex: 1; display: flex; min-height: 0; }
+.nav { width: 232px; flex: none; border-right: 1px solid var(--line); padding: 10px 0; overflow: hidden; }
+.nav .blk { color: var(--faint); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; padding: 8px 18px 4px; }
+.nav .it { display: flex; align-items: center; gap: 10px; padding: 0 18px; height: 25px; color: var(--muted); cursor: pointer; }
+.nav .it .c { margin-left: auto; color: var(--faint); font-size: 11px; }
+.nav .it.on { background: var(--surface-hi); color: var(--text); box-shadow: inset 2px 0 0 var(--accent); }
+.nav .it.soon { color: var(--faint); cursor: default; }
+.nav .it .ch { color: var(--accent); }
+.main { flex: 1; display: flex; flex-direction: column; min-width: 0; position: relative; }
+.list { flex: 1; overflow: hidden; padding: 6px 0; }
+.sub { color: var(--faint); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; padding: 12px 20px 4px; }
+.row { height: 30px; display: flex; align-items: center; padding: 0 20px; gap: 10px; cursor: pointer; }
+.row.sel { background: var(--surface-hi); box-shadow: inset 2px 0 0 var(--accent); }
+.row .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+.row .dot.ch { background: var(--accent); }
+.row .lbl { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .val { flex: none; display: flex; align-items: center; gap: 8px; color: var(--text); font-family: var(--num); }
+.row .theme { color: var(--active); font-size: 11px; }
+.tog { width: 34px; height: 16px; border: 1px solid var(--line-strong); position: relative; background: var(--surface-2); }
+.tog i { position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; background: var(--muted); }
+.tog.on { border-color: var(--accent); } .tog.on i { left: 20px; background: var(--accent); }
+.num { display: flex; align-items: center; gap: 8px; }
+.num .bar { width: 90px; height: 4px; background: var(--surface-hi); position: relative; }
+.num .bar i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--muted); }
+.row.sel .num .bar i { background: var(--accent); }
+.num b { font-weight: 400; min-width: 44px; text-align: right; }
+.enum { display: flex; align-items: center; gap: 6px; } .enum .ar { color: var(--faint); }
+.sw { width: 26px; height: 14px; border: 1px solid var(--line-strong); }
+.gaps { display: flex; gap: 4px; } .gaps span { border: 1px solid var(--line); padding: 0 5px; min-width: 22px; text-align: center; }
+.txt { color: var(--muted); border-bottom: 1px dotted var(--line-strong); max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.detail { height: 72px; flex: none; border-top: 1px solid var(--line); padding: 10px 20px; display: grid; grid-template-columns: 1fr auto; gap: 4px 20px; }
+.detail .d { color: var(--text); }
+.detail .m { color: var(--faint); font-size: 12px; }
+.detail .r { grid-row: 1 / span 2; grid-column: 2; text-align: right; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.foot { height: 34px; flex: none; border-top: 1px solid var(--line); display: flex; align-items: center; padding: 0 18px; color: var(--faint); font-size: 12px; gap: 6px; }
+.foot .r { margin-left: auto; }
+/* popovers */
+.pop { position: absolute; right: 20px; width: 360px; background: var(--surface-2); border: 1px solid var(--accent); padding: 14px; z-index: 3; box-shadow: 0 10px 30px rgba(0,0,0,.6); }
+.pop h4 { margin: 0 0 10px; font-weight: 700; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.pop .grad { height: 22px; border: 1px solid var(--line-strong); margin-bottom: 6px; position: relative; }
+.pop .stops { position: relative; height: 16px; margin-bottom: 12px; }
+.pop .stops i { position: absolute; top: 0; width: 12px; height: 12px; margin-left: -6px; border: 2px solid var(--text); }
+.pop .stops i.on { border-color: var(--accent); outline: 1px solid var(--accent); }
+.pop .line { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.pop .line .k { width: 64px; color: var(--muted); }
+.pop .in { flex: 1; border: 1px solid var(--line-strong); padding: 3px 8px; font-family: var(--num); }
+.pop .in.on { border-color: var(--accent); }
+.pop .al { flex: 1; height: 10px; background: linear-gradient(90deg, transparent, #e68e0d), repeating-conic-gradient(#333 0 25%, #222 0 50%) 0 0 / 10px 10px; position: relative; }
+.pop .al i { position: absolute; top: -3px; width: 4px; height: 16px; background: var(--text); }
+.pop .sws { display: flex; gap: 6px; flex-wrap: wrap; }
+.pop .sws i { width: 22px; height: 22px; border: 1px solid var(--line-strong); }
+.pop .btns { display: flex; gap: 8px; margin-top: 12px; color: var(--faint); font-size: 12px; }
+.pop .btns span { border: 1px solid var(--line-strong); padding: 2px 8px; color: var(--muted); }
+.pop .note2 { color: var(--active); font-size: 12px; margin-bottom: 10px; }
+.menu { position: absolute; right: 20px; width: 220px; background: var(--surface-2); border: 1px solid var(--accent); z-index: 3; padding: 4px 0; }
+.menu div { padding: 4px 12px; color: var(--muted); } .menu div.on { background: var(--surface-hi); color: var(--text); }
+.menu div .k { float: right; color: var(--faint); }
+.hidden { display: none; }
+</style>
+</head>
+<body>
+<header class="ctl">
+  <span>Arrangement:</span>
+  <button id="bA" class="on">A · nav column</button>
+  <button id="bB">B · tabs on top</button>
+  <span>State:</span>
+  <button id="sC" class="on">colour editor</button>
+  <button id="sN">number</button>
+  <button id="sE">enum list</button>
+  <button id="sQ">search "blur"</button>
+  <span class="hint">Click nav / rows · ↑↓ select · ←→ change · Space toggles · Esc closes a popover</span>
+</header>
+<div class="note">
+  <b>M12b mockup</b> (panel 1216×736 on eDP-1, Ember). Real option data from <code>hyprctl descriptions</code> (Hyprland 0.57.2), values as luneo
+  generates them now. <b>A</b>: navigation as a left column (blocks Hyprland / luneo, built and coming sections, Advanced). <b>B</b>: sections as tabs
+  under the search, full width for the list. Both: one line per option, changed values with a dot, the selected option's description, default and
+  Hyprland name in the strip at the bottom, status line hidden in setup. Theme-owned colours carry "theme" (a theme switch sets them again).
+</div>
+<div class="stage"><div class="screen"><div class="dim"></div><div class="card" id="card"></div></div></div>
+<script>
+const THEME_OWNED = new Set(["general:col.active_border","general:col.inactive_border","group:col.border_active","group:col.border_inactive"]);
+const ADV = new Set(["debug","experimental","quirks"]);
+const HIDDEN_ENUMS = {
+  "general:layout": ["dwindle","master","scrolling","monocle"], "master:new_status": ["master","slave","inherit"],
+  "master:new_on_active": ["before","after","none"], "master:orientation": ["left","right","top","bottom","center"],
+  "master:center_master_fallback": ["left","right","top","bottom"], "scrolling:direction": ["right","left","down","up"],
+  "input:kb_layout": ["us","de","fr","gb","es","it","ch","at","nl","se","…"], "render:cm_sdr_eotf": ["default","gamma22","srgb"],
+};
+const SECTION_LABEL = { general:"General", decoration:"Decoration", input:"Input", gestures:"Gestures", group:"Groups", misc:"Misc",
+  binds:"Bind behaviour", dwindle:"Dwindle", master:"Master", scrolling:"Scrolling", layout:"Layout", cursor:"Cursor", render:"Render",
+  xwayland:"XWayland", ecosystem:"Ecosystem", layers:"Layers", animations:"Animations", opengl:"OpenGL", "input-capture":"Input capture" };
+// Nav entries: Hyprland sections, small ones grouped (their own name becomes the sub-heading).
+const GROUP = { layout: "layouts", dwindle: "layouts", master: "layouts", scrolling: "layouts", opengl: "render", "input-capture": "input", animations: "anim" };
+Object.assign(SECTION_LABEL, { layouts: "Layouts", anim: "Animations" });
+const ORDER = ["general","decoration","input","gestures","cursor","group","misc","binds","layouts","layers","render","xwayland","ecosystem"];
+const COMING = ["Monitors","Keys","Rules","Workspaces"];
+const COMING2 = ["Autostart","Environment"];
+
+const opts = OPTS.map(o => { const p = o.n.split(":"); const g = GROUP[p[0]]; const subs = (g ? [SECTION_LABEL[p[0]] || p[0]] : []).concat(p.slice(1, -1)); return { ...o, sec: g || p[0], sub: subs.join(" › "), key: p[p.length-1] }; });
+const bySec = {}; for (const o of opts) (bySec[o.sec] ||= []).push(o);
+const changed = o => JSON.stringify(o.cur) !== JSON.stringify(o.def);
+const label = o => { let k = o.key.replace(/^col\./, "").replace(/_/g, " "); if (o.key.startsWith("col.")) k += " colour"; return k[0].toUpperCase() + k.slice(1); };
+const isColour = v => typeof v === "string" && /^([0-9a-f]{8})( [0-9a-f]{8})*( -?\d+deg)?$/i.test(v.trim());
+const css = h => { h = h.slice(0, 8); const a = parseInt(h.slice(0,2),16)/255; return `rgba(${parseInt(h.slice(2,4),16)},${parseInt(h.slice(4,6),16)},${parseInt(h.slice(6,8),16)},${a.toFixed(2)})`; };
+function colourOf(o) { // theme-owned: show what the theme sets (Ember)
+  if (o.n === "general:col.active_border" || o.n === "group:col.border_active") return "ffe68e0d";
+  if (o.n === "general:col.inactive_border" || o.n === "group:col.border_inactive") return "aa595959";
+  return String(o.cur);
+}
+
+let arr = "A", sec = "decoration", sel = 0, state = "C", query = "";
+function rows() {
+  if (query) return opts.filter(o => !ADV.has(o.sec) && (o.n + " " + o.d).toLowerCase().includes(query));
+  if (sec === "advanced") return opts.filter(o => ADV.has(o.sec));
+  return bySec[sec] || [];
+}
+function valueHtml(o) {
+  const v = o.cur;
+  if (typeof v === "boolean") return `<span class="tog ${v ? "on" : ""}"><i></i></span>`;
+  if (o.map) { const m = o.map.find(e => e.v === v); return `<span class="enum"><span class="ar">‹</span>${m ? m.k.replace(/_/g," ") : v}<span class="ar">›</span></span>`; }
+  if (HIDDEN_ENUMS[o.n]) return `<span class="enum"><span class="ar">‹</span>${v}<span class="ar">›</span></span>`;
+  if (typeof v === "number") {
+    const lo = o.min ?? 0, hi = o.max ?? Math.max(1, v * 2), f = hi > lo ? Math.min(1, Math.max(0, (v - lo) / (hi - lo))) : 0;
+    const shown = Number.isInteger(v) ? v : v.toFixed(2);
+    return `<span class="num"><span class="bar"><i style="width:${(f*100).toFixed(0)}%"></i></span><b>${shown}</b></span>`;
+  }
+  if (Array.isArray(v)) return `<span class="gaps"><span>${v[0]}</span><span>${v[1]}</span></span>`;
+  if (typeof v === "string" && /^-?\d+ -?\d+ -?\d+ -?\d+$/.test(v)) { const p = v.split(" "); return p.every(x => x === p[0]) ? `<span class="gaps"><span>${p[0]}</span></span><span style="color:var(--faint);font-size:11px">all sides</span>` : `<span class="gaps">${p.map(x=>`<span>${x}</span>`).join("")}</span>`; }
+  const cv = colourOf(o);
+  if (isColour(cv)) { const parts = cv.split(" ").filter(x => !x.endsWith("deg")); const bg = parts.length > 1 ? `linear-gradient(90deg,${parts.map(css).join(",")})` : css(parts[0]); return `<span class="sw" style="background:${bg}"></span><span style="color:var(--muted)">${parts[0]}${parts.length>1?" +"+(parts.length-1):""}</span>`; }
+  if (o.key.includes("font_family")) return `<span class="enum">${v === "[[EMPTY]]" ? "<span style='color:var(--faint)'>default</span>" : v}<span class="ar">▾</span></span>`;
+  return `<span class="txt">${v === "[[EMPTY]]" ? "<span style='color:var(--faint)'>empty</span>" : String(v).replace(/</g,"&lt;")}</span>`;
+}
+function navHtml() {
+  const count = s => (bySec[s] || []).filter(changed).length;
+  let h = `<div class="blk">Hyprland</div>`;
+  for (const s of ORDER) if (bySec[s]) h += `<div class="it ${s === sec && !query ? "on" : ""}" data-s="${s}">${SECTION_LABEL[s] || s}${count(s) ? `<span class="c"><span class="ch">●</span> ${count(s)}</span>` : `<span class="c">${bySec[s].length}</span>`}</div>`;
+  for (const c of COMING) h += `<div class="it soon">${c}<span class="c">coming</span></div>`;
+  h += `<div class="it ${sec === "anim" ? "on" : ""}" data-s="anim">Animations<span class="c">2 +</span></div>`;
+  for (const c of COMING2) h += `<div class="it soon">${c}<span class="c">coming</span></div>`;
+  h += `<div class="it ${sec === "advanced" ? "on" : ""}" data-s="advanced">Advanced<span class="c">${opts.filter(o => ADV.has(o.sec)).length}</span></div>`;
+  h += `<div class="blk">luneo</div><div class="it soon">Panel, OSD, AI …<span class="c">coming</span></div>`;
+  return h;
+}
+function tabsHtml() {
+  let h = "";
+  const main = ["general","decoration","input","gestures","cursor","group","misc","binds","layouts","render"];
+  for (const s of main) h += `<div class="tab ${s === sec && !query ? "on" : ""}" data-s="${s}">${SECTION_LABEL[s]}</div>`;
+  h += `<div class="tab" data-s="more">More ▾</div><div class="sep"></div>`;
+  for (const c of ["Monitors","Keys","Rules","Anim."]) h += `<div class="tab soon">${c}</div>`;
+  return h;
+}
+function render() {
+  const card = document.getElementById("card");
+  const list = rows();
+  sel = Math.min(sel, list.length - 1);
+  const qhtml = query ? `<span style="color:var(--text)">${query}</span><span class="caret"></span>` : `<span class="caret"></span> filter all settings …`;
+  let h = `<div class="search"><span class="glyph"></span><span class="chip">setup</span><span class="q">${qhtml}</span>
+    <span class="hints"><span>${list.length} options</span><span>F1 keys</span><span>esc back</span></span></div>`;
+  if (arr === "B") h += `<div class="tabs">${tabsHtml()}</div>`;
+  h += `<div class="body">`;
+  if (arr === "A") h += `<div class="nav">${navHtml()}</div>`;
+  h += `<div class="main"><div class="list" id="list">`;
+  let lastSub = null, i = 0;
+  const vis = arr === "A" ? 17 : 16;
+  const start = Math.max(0, Math.min(sel - 6, list.length - vis));
+  list.forEach((o, idx) => {
+    if (idx < start || idx >= start + vis + 3) return;
+    const sub = query ? SECTION_LABEL[o.sec] + (o.sub ? " › " + o.sub : "") : o.sub;
+    if (sub !== lastSub && sub) h += `<div class="sub">${sub}</div>`;
+    lastSub = sub;
+    const th = THEME_OWNED.has(o.n) ? `<span class="theme">theme</span>` : "";
+    h += `<div class="row ${idx === sel ? "sel" : ""}" data-i="${idx}"><span class="dot ${changed(o) ? "ch" : ""}"></span><span class="lbl">${label(o)}</span>${th}<span class="val">${valueHtml(o)}</span></div>`;
+  });
+  h += `</div>`;
+  const o = list[sel];
+  if (o) {
+    const def = o.def === "[[EMPTY]]" ? "empty" : JSON.stringify(o.def).replace(/"/g, "");
+    h += `<div class="detail"><div class="d">${o.d.replace(/</g,"&lt;")}</div>
+      <div class="m">${o.n}${o.min != null ? ` · ${o.min} – ${o.max}` : ""}${THEME_OWNED.has(o.n) ? " · set by the theme, a theme switch sets it again" : ""}</div>
+      <div class="r">default ${def}${changed(o) ? `<br><span style="color:var(--accent)">● changed · del resets</span>` : "<br>&nbsp;"}</div></div>`;
+  }
+  h += popHtml(o) + `</div></div>`;
+  h += `<div class="foot"><span>↑↓ move · ←→ change · space toggle · enter edit · del default · tab sections</span><span class="r">changes apply at once · super+ctrl+z undo</span></div>`;
+  card.innerHTML = h;
+  card.querySelectorAll("[data-s]").forEach(e => e.onclick = () => { if (e.dataset.s !== "more") { sec = e.dataset.s; sel = 0; query = ""; render(); } });
+  card.querySelectorAll(".row").forEach(e => e.onclick = () => { sel = +e.dataset.i; render(); });
+  const selRow = card.querySelector(".row.sel"), pop = card.querySelector(".pop,.menu");
+  if (selRow && pop) pop.style.top = Math.min(selRow.offsetTop + selRow.offsetHeight + (arr === "B" ? 4 : 4), 736 - 56 - (arr==="B"?40:0) - pop.offsetHeight - 40) + "px";
+}
+function popHtml(o) {
+  if (!o) return "";
+  if (state === "C" && (isColour(colourOf(o)))) {
+    const cv = colourOf(o), parts = cv.split(" ").filter(x => !x.endsWith("deg")), ang = (cv.match(/(-?\d+)deg/) || [0, "0"])[1];
+    const stops = parts.length > 1 ? parts : [parts[0], parts[0]];
+    const bg = `linear-gradient(90deg,${stops.map(css).join(",")})`;
+    return `<div class="pop"><h4>${label(o)}</h4>${THEME_OWNED.has(o.n) ? `<div class="note2">Set by the Ember theme · a change lasts until the next theme switch</div>` : ""}
+      <div class="grad" style="background:${bg}"></div>
+      <div class="stops">${stops.map((s, i) => `<i class="${i === 0 ? "on" : ""}" style="left:${stops.length > 1 ? i / (stops.length - 1) * 100 : 0}%;background:${css(s)}"></i>`).join("")}</div>
+      <div class="line"><span class="k">Stop 1</span><span class="in on">#${stops[0].slice(2)}</span><span class="k" style="width:auto">angle</span><span class="in" style="flex:none;width:60px">${ang}°</span></div>
+      <div class="line"><span class="k">Opacity</span><span class="al"><i style="left:${(parseInt(stops[0].slice(0,2),16)/255*100).toFixed(0)}%"></i></span><span style="width:36px;text-align:right">${Math.round(parseInt(stops[0].slice(0,2),16)/255*100)}%</span></div>
+      <div class="line"><span class="k">Theme</span><span class="sws">${["#e68e0d","#d8d2c6","#7d776c","#4a463f","#d35f5f","#ffc107","#00f0ff","#000000"].map(c => `<i style="background:${c}"></i>`).join("")}</span></div>
+      <div class="btns"><span>+ stop</span><span>− stop</span><span> pick from screen</span><span style="margin-left:auto;border-color:var(--accent);color:var(--accent)">enter apply</span></div></div>`;
+  }
+  if (state === "E" && (o.map || HIDDEN_ENUMS[o.n])) {
+    const items = o.map ? o.map.map(e => [e.k.replace(/_/g, " "), e.v]) : HIDDEN_ENUMS[o.n].map(k => [k, k]);
+    return `<div class="menu">${items.map(([k, v]) => `<div class="${v === o.cur ? "on" : ""}">${k}<span class="k">${o.map ? v : ""}</span></div>`).join("")}</div>`;
+  }
+  return "";
+}
+function setState(s) {
+  state = s; query = "";
+  for (const b of ["sC","sN","sE","sQ"]) document.getElementById(b).classList.toggle("on", b === "s" + s);
+  if (s === "C") { sec = arr === "A" ? "general" : "general"; sel = rows().findIndex(o => o.n === "general:col.active_border"); }
+  if (s === "N") { sec = "decoration"; sel = rows().findIndex(o => o.n === "decoration:rounding_power"); }
+  if (s === "E") { sec = "general"; sel = rows().findIndex(o => o.n === "general:layout"); }
+  if (s === "Q") { query = "blur"; sel = 2; }
+  render();
+}
+document.getElementById("bA").onclick = () => { arr = "A"; bA.classList.add("on"); bB.classList.remove("on"); render(); };
+document.getElementById("bB").onclick = () => { arr = "B"; bB.classList.add("on"); bA.classList.remove("on"); render(); };
+for (const s of ["C","N","E","Q"]) document.getElementById("s" + s).onclick = () => setState(s);
+document.addEventListener("keydown", e => {
+  const list = rows(), o = list[sel];
+  if (e.key === "ArrowDown") { sel = Math.min(sel + 1, list.length - 1); state = ""; }
+  else if (e.key === "ArrowUp") { sel = Math.max(sel - 1, 0); state = ""; }
+  else if (e.key === "Escape") state = "";
+  else if (e.key === " " && typeof o?.cur === "boolean") { o.cur = !o.cur; }
+  else if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && o) {
+    const d = e.key === "ArrowLeft" ? -1 : 1;
+    if (typeof o.cur === "number") { const step = Number.isInteger(o.def) ? (e.shiftKey ? 10 : 1) : (e.shiftKey ? 0.5 : 0.05); o.cur = +(Math.min(o.max ?? 1e9, Math.max(o.min ?? -1e9, o.cur + d * step))).toFixed(2); }
+    else if (o.map) { const i = o.map.findIndex(m => m.v === o.cur); o.cur = o.map[(i + d + o.map.length) % o.map.length].v; }
+    else if (HIDDEN_ENUMS[o.n]) { const l = HIDDEN_ENUMS[o.n], i = l.indexOf(o.cur); o.cur = l[(i + d + l.length) % l.length]; }
+    else if (typeof o.cur === "boolean") o.cur = d > 0;
+  } else if (e.key === "Delete" && o) o.cur = o.def;
+  else if (e.key === "Enter" && o) state = isColour(colourOf(o)) ? "C" : (o.map || HIDDEN_ENUMS[o.n]) ? "E" : state;
+  else return;
+  e.preventDefault(); render();
+});
+const P = new URLSearchParams(location.search);
+if (P.get("arr") === "B") { arr = "B"; bB.classList.add("on"); bA.classList.remove("on"); }
+setState(P.get("state") || "C");
+</script>
+</body>
+</html>

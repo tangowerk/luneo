@@ -199,6 +199,7 @@ pub fn introspect(app: &App) -> Json {
         "display": crate::system::state(app),
         "apptheme": crate::apptheme::state(app),
         "hyprconf": crate::hyprconf::state(app),
+        "setup": crate::setup::state(app),
         "actions": actions::list(),
     })
 }

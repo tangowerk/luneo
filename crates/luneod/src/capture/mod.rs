@@ -191,6 +191,8 @@ pub struct Cap {
     pub preview: preview::Previews,
     pub edit: edit::Edits,
     pub a11y: crate::a11y::A11y,
+    /// Takes the next picked colour instead of the clipboard (the setup's colour editor).
+    pub on_color: Option<Box<dyn FnOnce(&mut App, [u8; 3])>>,
 }
 
 impl Cap {
@@ -426,6 +428,7 @@ fn unmap_overlay(app: &mut App) {
 
 /// Closes the overlay and any countdown without capturing.
 pub fn cancel(app: &mut App) {
+    app.cap.on_color = None;
     video::preview_want(app, false);
     if let Some(mut sel) = app.cap.sel.take()
         && let Some(t) = sel.frame_timer.take()
@@ -916,8 +919,12 @@ fn pick_color(app: &mut App) {
     let Some(sel) = &app.cap.sel else { return };
     let Some((_, _, _, c)) = pixel_at(sel) else { return };
     let fmt = sel.fmt;
+    let hook = app.cap.on_color.take();
     cancel(app);
-    out::color_picked(app, c, fmt);
+    match hook {
+        Some(f) => f(app, c),
+        None => out::color_picked(app, c, fmt),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
