@@ -27,12 +27,14 @@ const USAGE: &str = "usage: luneo-rec (--output NAME [--crop X,Y,W,H] | --window
 [--fps N] [--quality low|medium|high|near-lossless] [--cursor on|off] [--desktop on|off] \
 [--mic on|off] [--max-seconds N] [--camera DEV|auto] [--camera-on on|off] [--camera-rect FX,FY,FW] \
 [--camera-border RRGGBB]
+       luneo-rec --preview [--camera DEV|auto]
        luneo-rec --test FILE";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let r = match args.first().map(String::as_str) {
         Some("--test") => test_pattern(args.get(1).map(String::as_str).unwrap_or("/tmp/luneo-rec-test.mp4")),
+        Some("--preview") => preview(&args[1..]),
         Some("--help" | "-h") | None => {
             println!("{USAGE}");
             Ok(())
@@ -250,7 +252,49 @@ fn record(opts: rec::Opts) -> Result<(), String> {
     for e in std::mem::take(&mut rec.events) {
         emit(&e);
     }
+    let _ = std::fs::remove_file(cam::preview_path());
     Ok(())
+}
+
+/// `--preview`: only the webcam, for luneod's overlay while the user places the box. Writes
+/// preview frames (≤ 15/s) and prints `preview` events until stdin says `stop` or closes.
+fn preview(args: &[String]) -> Result<(), String> {
+    let pref = match args {
+        [] => "auto".to_string(),
+        [a, v] if a == "--camera" => v.clone(),
+        _ => return Err(USAGE.into()),
+    };
+    let dev = cam::pick(Some(&pref)).ok_or("no webcam found")?;
+    let mut c = cam::Cam::open(&dev, 640, None)?;
+    emit(&serde_json::json!({"event": "camera", "on": true, "device": c.card, "w": c.w, "h": c.h}));
+    let mut last: Option<std::time::Instant> = None;
+    let r = loop {
+        let mut pfd = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
+        // SAFETY: one pollfd on stdin.
+        if unsafe { libc::poll(&mut pfd, 1, 33) } > 0 {
+            let mut buf = [0u8; 256];
+            // SAFETY: read into a local buffer.
+            let n = unsafe { libc::read(0, buf.as_mut_ptr() as *mut _, buf.len()) };
+            if n <= 0 || String::from_utf8_lossy(&buf[..n as usize]).contains("stop") {
+                break Ok(());
+            }
+        }
+        if let Some(e) = c.error() {
+            break Err(e);
+        }
+        if last.is_none_or(|t| t.elapsed() >= Duration::from_millis(66))
+            && let Some(px) = c.take()
+        {
+            last = Some(std::time::Instant::now());
+            match cam::write_preview(&px, c.w, c.h) {
+                Ok(e) => emit(&e),
+                Err(e) => break Err(e),
+            }
+        }
+    };
+    drop(c);
+    let _ = std::fs::remove_file(cam::preview_path());
+    r
 }
 
 trait OwnedStdin {

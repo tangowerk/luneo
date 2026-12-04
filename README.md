@@ -244,8 +244,9 @@ fragmented MP4 (a crash leaves a playable file), variable frame rate up to `[cap
 (60), `video_quality` low/medium/high/near-lossless, `video_cursor`. D / M in the overlay toggle
 desktop audio and microphone, W the webcam (all kept for next time). The webcam picture is
 composited by luneo-rec into the video (also for window recordings) as a rounded 16:9 box with
-an accent border; luneod never shows the camera itself: the overlay and a paused recording show
-a placeholder box where it goes (drag to move, wheel to resize, remembered). `[capture] webcam`
+an accent border. The overlay and a paused recording show the live camera picture where it goes
+(drag to move, wheel to resize, remembered); luneod itself never opens the camera (`luneo-rec
+--preview` or the paused recorder send small frames). `[capture] webcam`
 = `auto` (an external camera, else the built-in one), `off`, a device path or part of its name.
 A pill outside the recorded area shows the time with pause and stop (and a camera button when a
 webcam exists) (on another monitor for monitor recordings it shows only "REC": every

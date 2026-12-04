@@ -6,9 +6,10 @@
 //! `warning`, `error`) and takes `pause` / `resume` / `camera …` / `stop` on stdin. If it dies,
 //! the fragmented MP4 written so far stays playable.
 //!
-//! Webcam (M8i): luneo-rec composites it into the frame. luneod never shows the camera picture
-//! itself: in the overlay and while paused a placeholder box marks where it goes (drag to move,
-//! wheel to resize); the pill toggles it during the recording.
+//! Webcam (M8i): luneo-rec composites it into the frame. luneod never opens the camera: in the
+//! overlay `luneo-rec --preview` sends small frames, while paused the recorder itself; luneod
+//! shows them in the box where the picture goes (drag to move, wheel to resize). The pill
+//! toggles the webcam during the recording.
 
 use std::io::Write;
 use std::os::fd::{AsFd, AsRawFd};
@@ -97,9 +98,14 @@ pub fn has_camera(app: &App) -> bool {
     })
 }
 
-/// The placeholder for the webcam picture (luneod never shows the camera itself).
-pub fn draw_cam_box(c: &mut luneo_render::Canvas, t: &crate::theme::Theme, x: f32, y: f32, w: f32, h: f32) {
+/// The webcam box: the preview picture when uploaded (`cam_upload`), else a placeholder.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_cam_box(c: &mut luneo_render::Canvas, t: &crate::theme::Theme, x: f32, y: f32, w: f32, h: f32, live: bool) {
     let r = (h * 0.08).min(24.0);
+    if live && c.image(x, y, w, h, r, CAM_KEY) {
+        c.border(x, y, w, h, r, 2.0, t.accent);
+        return;
+    }
     c.rrect(x, y, w, h, r, t.surface.with_alpha(0.82));
     c.border(x, y, w, h, r, 2.0, t.accent);
     // Material Design glyph of the Nerd Font: video.
@@ -173,7 +179,28 @@ pub struct Video {
     pub rec: Option<Recording>,
     /// Recording toasts: notification id → file.
     pub files: std::collections::HashMap<u32, PathBuf>,
+    /// The latest webcam preview frame (overlay or paused recording).
+    pic: Option<CamPic>,
+    /// `luneo-rec --preview` while the overlay shows the webcam box.
+    preview: Option<Helper>,
 }
+
+/// A webcam preview frame and the size it is uploaded at.
+struct CamPic {
+    shot: Shot,
+    uploaded: Option<(u32, u32)>,
+    fresh: bool,
+}
+
+struct Helper {
+    pid: u32,
+    /// Held only: dropping it (EOF) ends the helper.
+    _stdin: Option<ChildStdin>,
+    buf: Vec<u8>,
+}
+
+/// Renderer key of the webcam preview image.
+const CAM_KEY: u64 = 0x3c43_414d_5052_4556;
 
 // ---------------------------------------------------------------------------------------------
 // State file (audio choice)
@@ -526,6 +553,7 @@ fn event(app: &mut App, v: Json) {
             update_bubble(app);
             crate::ipc::broadcast(app, "capture", json!({ "recording": kind }));
         }
+        "preview" => preview_frame(app, &v),
         "camera" => {
             let on = v["on"].as_bool().unwrap_or(false);
             let Some(r) = app.cap.video.rec.as_mut() else { return };
@@ -944,6 +972,7 @@ fn hide_bubble(app: &mut App) {
     end_drag(app);
     if let Some(out) = app.cap.video.rec.as_mut().and_then(|r| r.bubble.take()) {
         app.unmap(&Role::CamBubble(out));
+        cam_drop(app);
     }
 }
 
@@ -957,10 +986,149 @@ fn end_drag(app: &mut App) {
 
 fn draw_bubble(app: &mut App, role: &Role) {
     let t = app.theme;
+    let live = app.surface_px(role).is_some_and(|px| cam_upload_px(app, px));
     app.present(role, |_, c, w, h| {
-        draw_cam_box(c, &t, 0.0, 0.0, w, h);
+        draw_cam_box(c, &t, 0.0, 0.0, w, h, live);
         Hits::default()
     });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Webcam preview pictures
+
+/// Uploads the preview picture for a box of `w`×`h` logical at `scale` (the size `Canvas::image`
+/// looks up). Returns whether a picture is there.
+pub fn cam_upload(app: &mut App, scale: f32, w: f32, h: f32) -> bool {
+    let px = (((w * scale).round() as u32).max(1), ((h * scale).round() as u32).max(1));
+    cam_upload_px(app, px)
+}
+
+fn cam_upload_px(app: &mut App, size: (u32, u32)) -> bool {
+    let Some(mut p) = app.cap.video.pic.take() else { return false };
+    if p.fresh || p.uploaded != Some(size) {
+        let img = super::agent::resample(&p.shot, size.0, size.1);
+        if let Some((w, h)) = p.uploaded.take() {
+            app.drop_image((CAM_KEY, w, h));
+        }
+        app.put_image((CAM_KEY, size.0, size.1), img.px);
+        app.pin_image((CAM_KEY, size.0, size.1));
+        p.uploaded = Some(size);
+        p.fresh = false;
+    }
+    app.cap.video.pic = Some(p);
+    true
+}
+
+/// Forgets the preview picture (frees the image).
+pub fn cam_drop(app: &mut App) {
+    if let Some((w, h)) = app.cap.video.pic.take().and_then(|p| p.uploaded) {
+        app.drop_image((CAM_KEY, w, h));
+    }
+}
+
+/// A `preview` event: read the frame file, show it where the box is.
+fn preview_frame(app: &mut App, v: &Json) {
+    let (Some(path), Some(w), Some(h)) = (v["path"].as_str(), v["w"].as_u64(), v["h"].as_u64()) else { return };
+    let Ok(px) = std::fs::read(path) else { return };
+    if px.len() as u64 != w * h * 4 {
+        return;
+    }
+    let uploaded = app.cap.video.pic.as_mut().and_then(|p| p.uploaded.take());
+    app.cap.video.pic = Some(CamPic { shot: Shot { w: w as u32, h: h as u32, px }, uploaded, fresh: true });
+    if let Some(out) = app.cap.video.rec.as_ref().and_then(|r| r.bubble.clone()) {
+        let role = Role::CamBubble(out);
+        if app.is_mapped(&role) {
+            draw_bubble(app, &role);
+        }
+    } else {
+        super::cam_pic_changed(app);
+    }
+}
+
+/// Starts or stops `luneo-rec --preview` (the overlay wants the live picture or not).
+pub fn preview_want(app: &mut App, want: bool) {
+    let running = app.cap.video.preview.is_some();
+    if want == running {
+        return;
+    }
+    if !want {
+        // Closing stdin ends it; its exit cleans up.
+        app.cap.video.preview = None;
+        cam_drop(app);
+        return;
+    }
+    let webcam = app.core.config.capture.webcam.trim().to_string();
+    let mut cmd = Command::new(rec_binary());
+    cmd.arg("--preview");
+    if !webcam.is_empty() {
+        cmd.args(["--camera", &webcam]);
+    }
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+    // SAFETY: only async-signal-safe calls between fork and exec.
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        cmd.pre_exec(|| {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            libc::pthread_sigmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
+            Ok(())
+        });
+    }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("luneod: webcam preview: {e}");
+            return;
+        }
+    };
+    let pid = child.id();
+    let stdin = child.stdin.take();
+    let Some(stdout) = child.stdout.take() else { return };
+    // SAFETY: fcntl on an fd we own.
+    unsafe {
+        let fd = stdout.as_raw_fd();
+        let fl = libc::fcntl(fd, libc::F_GETFL);
+        libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK);
+    }
+    let src = Generic::new(stdout, Interest::READ, CMode::Level);
+    let r = app.handle().insert_source(src, move |_, out, app: &mut App| {
+        let mut chunk = [0u8; 4096];
+        loop {
+            // SAFETY: read into a local buffer from the fd we own.
+            let n = unsafe { libc::read(out.as_fd().as_raw_fd(), chunk.as_mut_ptr() as *mut _, chunk.len()) };
+            if n > 0 {
+                if let Some(h) = app.cap.video.preview.as_mut().filter(|h| h.pid == pid) {
+                    h.buf.extend_from_slice(&chunk[..n as usize]);
+                }
+                continue;
+            }
+            loop {
+                let Some(h) = app.cap.video.preview.as_mut().filter(|h| h.pid == pid) else { break };
+                let Some(i) = h.buf.iter().position(|&b| b == b'\n') else { break };
+                let line: Vec<u8> = h.buf.drain(..=i).collect();
+                let Ok(v) = serde_json::from_slice::<Json>(&line) else { continue };
+                match v["event"].as_str() {
+                    Some("preview") => preview_frame(app, &v),
+                    Some("warning" | "error") => eprintln!("luneod: webcam preview: {}", v["message"].as_str().unwrap_or("")),
+                    _ => {}
+                }
+            }
+            return Ok(if n == 0 { PostAction::Remove } else { PostAction::Continue });
+        }
+    });
+    if let Err(e) = r {
+        eprintln!("luneod: webcam preview output: {e}");
+    }
+    let _ = crate::spawn::watch(
+        app,
+        child,
+        Some(Box::new(move |app: &mut App, _| {
+            if app.cap.video.preview.as_ref().is_some_and(|h| h.pid == pid) {
+                app.cap.video.preview = None;
+            }
+        })),
+    );
+    app.cap.video.preview = Some(Helper { pid, _stdin: stdin, buf: Vec::new() });
 }
 
 /// The held box follows the pointer (keeping the grab offset).

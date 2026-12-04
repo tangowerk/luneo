@@ -350,12 +350,27 @@ fn map_overlay(app: &mut App, focus: Option<&str>) {
     }
 }
 
+/// The overlay shows the webcam box: run the camera preview helper, else stop it.
+fn sync_preview(app: &mut App) {
+    let want = app.cap.sel.as_ref().is_some_and(|s| s.mode == Mode::Rec && s.audio.camera && s.has_cam);
+    video::preview_want(app, want);
+}
+
+/// A new webcam preview frame for the overlay.
+pub(super) fn cam_pic_changed(app: &mut App) {
+    if app.cap.sel.as_ref().is_some_and(|s| s.mode == Mode::Rec && s.audio.camera) {
+        redraw_all(app);
+    }
+}
+
 fn set_mode(app: &mut App, mode: Mode) {
     let Some(sel) = &mut app.cap.sel else { return };
     if sel.mode == mode {
         return;
     }
     sel.mode = mode;
+    sync_preview(app);
+    let Some(sel) = &mut app.cap.sel else { return };
     if mode == Mode::Color && sel.frozen.is_empty() && sel.freezing == 0 {
         // Hide, grab every output, show again.
         unmap_overlay(app);
@@ -411,6 +426,7 @@ fn unmap_overlay(app: &mut App) {
 
 /// Closes the overlay and any countdown without capturing.
 pub fn cancel(app: &mut App) {
+    video::preview_want(app, false);
     if let Some(mut sel) = app.cap.sel.take()
         && let Some(t) = sel.frame_timer.take()
     {
@@ -432,6 +448,8 @@ pub fn cancel(app: &mut App) {
 
 /// Captures `area` for `mode` (after `delay` seconds with a countdown).
 fn take(app: &mut App, mode: Mode, area: Area, delay: u32) {
+    // Frees the camera for luneo-rec (it retries while the helper lets go).
+    video::preview_want(app, false);
     let sel = app.cap.sel.take();
     if let Some(s) = &sel {
         app.cap.rec_audio = s.audio;
@@ -796,6 +814,7 @@ fn key(app: &mut App, k: &KeyIn) {
             if sel.has_cam {
                 sel.audio.camera = !sel.audio.camera;
                 video::save_audio_choice(sel.audio);
+                sync_preview(app);
                 redraw_all(app);
             }
         }
@@ -990,6 +1009,7 @@ fn draw_overlay(app: &mut App, name: &str) {
         let (x, y, w, h) = video::cam_box(f, audio.cam_rect);
         ((x - o.x) as f32, (y - o.y) as f32, w as f32, h as f32)
     });
+    let live = cam.is_some_and(|(_, _, bw, bh)| video::cam_upload(app, o.scale as f32, bw, bh));
     let t = app.theme;
     app.present(&Role::Capture(name.to_string()), move |_, c, w, h| {
         let dim = Rgba(0, 0, 0, 90);
@@ -1020,7 +1040,7 @@ fn draw_overlay(app: &mut App, name: &str) {
             magnifier(c, &t, px as f32, py as f32, w, h, col, fmt);
         }
         if let Some((x, y, bw, bh)) = cam {
-            video::draw_cam_box(c, &t, x, y, bw, bh);
+            video::draw_cam_box(c, &t, x, y, bw, bh, live);
         }
         if bar_here {
             mode_bar(c, &t, w, h, mode, audio, has_cam);
