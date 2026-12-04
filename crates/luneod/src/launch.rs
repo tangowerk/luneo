@@ -62,29 +62,36 @@ pub enum Done {
     Started(Option<PathBuf>),
 }
 
+/// Focuses (or restores, if minimized) the most recently focused mapped window whose class
+/// `matches`; `None` when there is none.
+pub fn focus_existing(app: &mut App, matches: impl Fn(&App, &str) -> bool, dry: bool) -> Result<Option<Done>, String> {
+    let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
+    let found = h
+        .clients()?
+        .into_iter()
+        .filter(|c| c.mapped && matches(app, &c.class))
+        .min_by_key(|c| if c.focus_history < 0 { i64::MAX } else { c.focus_history });
+    let Some(c) = found else { return Ok(None) };
+    let label = format!("{} \"{}\"", c.class, c.title);
+    if c.workspace.name == crate::minimize::WS {
+        if !dry {
+            crate::minimize::restore(app, Some(&c.address), false)?;
+        }
+        return Ok(Some(Done::Restored(label)));
+    }
+    if !dry {
+        h.dispatch(&format!("hl.dsp.focus({{ window = \"address:{}\" }})", c.address))?;
+    }
+    Ok(Some(Done::Focused(label)))
+}
+
 /// Focuses (or restores) the most recent window whose class matches `focus`, else starts
 /// `command`, in the focused terminal's directory when `here` is set.
 pub fn run(app: &mut App, command: &str, focus: Option<&str>, here: bool, dry: bool) -> Result<Done, String> {
     if let Some(pat) = focus {
         let re = regex_lite::Regex::new(pat).map_err(|e| format!("focus pattern: {e}"))?;
-        let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
-        let found = h
-            .clients()?
-            .into_iter()
-            .filter(|c| c.mapped && re.is_match(&c.class))
-            .min_by_key(|c| if c.focus_history < 0 { i64::MAX } else { c.focus_history });
-        if let Some(c) = found {
-            let label = format!("{} \"{}\"", c.class, c.title);
-            if c.workspace.name == crate::minimize::WS {
-                if !dry {
-                    crate::minimize::restore(app, Some(&c.address), false)?;
-                }
-                return Ok(Done::Restored(label));
-            }
-            if !dry {
-                h.dispatch(&format!("hl.dsp.focus({{ window = \"address:{}\" }})", c.address))?;
-            }
-            return Ok(Done::Focused(label));
+        if let Some(done) = focus_existing(app, |_, class| re.is_match(class), dry)? {
+            return Ok(done);
         }
     }
     let dir = if here { focused_dir(app) } else { None };

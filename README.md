@@ -39,7 +39,7 @@ target/release/luneo undo
 ```
 
 User install without root: `scripts/install-user.sh` (binaries to `~/.local/bin`, an enabled
-user unit that also routes the media keys, Super tap, Super+N/K and Super+Alt+Z to luneo at
+user unit that also routes the media keys, Super+Space (palette) and Super+Ctrl+Z (undo) to luneo at
 runtime; the Hyprland config is not touched, so `hyprctl reload` drops those binds until the
 next `systemctl --user restart luneod`).
 
@@ -107,11 +107,10 @@ journal:
 claude mcp add -s user luneo -- luneo mcp
 ```
 
-Panel and palette binds (Hyprland Lua; luneo will generate these later):
+Palette bind (Hyprland Lua; luneo will generate these later). The palette brings the info
+panel along; the panel alone opens from its hot corners or `luneo panel`:
 ```lua
-hl.bind("SUPER + SUPER_L", hl.dsp.exec_cmd("luneo panel"), { release = true })  -- tap Super
-hl.bind("SUPER + N", hl.dsp.exec_cmd("luneo panel"))
-hl.bind("SUPER + K", hl.dsp.exec_cmd("luneo palette"))
+hl.bind("SUPER + SPACE", hl.dsp.exec_cmd("luneo palette"))
 ```
 
 Backgrounds and themes: luneod draws the desktop background itself (one background layer

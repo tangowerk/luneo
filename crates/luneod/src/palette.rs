@@ -399,7 +399,7 @@ fn app_entries(st: &State, images: &crate::images::Images) -> Vec<Entry> {
         .map(|a| {
             let detail = if !a.generic.is_empty() { a.generic.clone() } else { a.comment.clone() };
             let bin = apps::exec_line(&a.exec).split_whitespace().next().unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
-            let mut e = Entry::new(Kind::App, format!("app:{}", a.id), a.name.clone(), detail, Run::Call(launch(&a.id, None, false)))
+            let mut e = Entry::new(Kind::App, format!("app:{}", a.id), a.name.clone(), detail, Run::Call(launch(&a.id, None, false, true)))
                 .hay(format!("{} {} {} {bin}", a.name, a.generic, a.keywords));
             e.icon = (!a.icon.is_empty()).then(|| images.icon(&a.icon));
             e
@@ -407,8 +407,12 @@ fn app_entries(st: &State, images: &crate::images::Images) -> Vec<Entry> {
         .collect()
 }
 
-fn launch(id: &str, action: Option<&str>, new_ws: bool) -> Call {
+/// `focus`: Enter on an app focuses its most recent window if it has one (launch-or-focus).
+fn launch(id: &str, action: Option<&str>, new_ws: bool, focus: bool) -> Call {
     let mut p = json!({ "id": id });
+    if focus {
+        p["focus"] = json!(true);
+    }
     if let Some(a) = action {
         p["action"] = json!(a);
     }
@@ -1023,11 +1027,12 @@ fn sub_actions(e: &Entry, app: &App) -> Vec<Entry> {
     match (&e.kind, &e.run) {
         (Kind::App, Run::Call(c)) => {
             let id = c.params["id"].as_str().unwrap_or_default().to_string();
-            v.push(sub("Launch", e.run.clone()));
-            v.push(sub("Launch on an empty workspace", Run::Call(launch(&id, None, true))));
+            v.push(sub("Open or focus", e.run.clone()));
+            v.push(sub("Open a new window", Run::Call(launch(&id, None, false, false))));
+            v.push(sub("Open on an empty workspace", Run::Call(launch(&id, None, true, false))));
             if let Some(a) = app.ui.pal.apps.get(&id) {
                 for (aid, name) in &a.actions {
-                    v.push(sub(name, Run::Call(launch(&id, Some(aid), false))));
+                    v.push(sub(name, Run::Call(launch(&id, Some(aid), false, false))));
                 }
             }
         }

@@ -619,6 +619,9 @@ struct LaunchParams {
     /// Agents (MCP): wait up to 10 s for the app's new window and return its address
     /// (default true).
     wait_window: Option<bool>,
+    /// Focus (or restore) the app's most recent window instead of starting it again, if it
+    /// has one (default false; the palette sets it).
+    focus: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1293,6 +1296,18 @@ fn app_launch(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         && !entry.actions.iter().any(|(id, _)| id == a)
     {
         return Err(Error::new(code::INVALID_PARAMS, format!("{} has no action {a:?}", p.id)));
+    }
+    if p.focus.unwrap_or(false) && p.action.is_none() && p.workspace.is_none() {
+        let id = p.id.clone();
+        let mine = |app: &App, class: &str| app.ui.pal.apps.for_class(class).is_some_and(|a| a.id == id);
+        if let Some(done) = crate::launch::focus_existing(app, mine, dry).map_err(failed)? {
+            let effect = match done {
+                crate::launch::Done::Restored(w) => format!("restore {w}"),
+                crate::launch::Done::Focused(w) => format!("focus {w}"),
+                crate::launch::Done::Started(_) => format!("launch {name}"),
+            };
+            return Ok(Outcome { effect, inverse: None, key: None, state: json!({ "focused": true, "id": p.id }) });
+        }
     }
     if !dry {
         if let Some(ws) = &p.workspace
