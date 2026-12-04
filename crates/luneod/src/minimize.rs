@@ -133,13 +133,13 @@ pub fn minimize(app: &mut App, address: Option<&str>, dry: bool) -> Result<(Stri
                     None => return,
                 }
                 if refresh(app) {
-                    crate::ui::side_changed(app);
+                    crate::ui::minimized_changed(app);
                 }
             }),
         );
     }
     refresh(app);
-    crate::ui::side_changed(app);
+    crate::ui::minimized_changed(app);
     Ok((c.class, c.title, from))
 }
 
@@ -161,7 +161,7 @@ pub fn restore(app: &mut App, address: Option<&str>, dry: bool) -> Result<(Strin
         h.dispatch(&format!("hl.dsp.window.move({{ workspace = {}, follow = false, window = \"address:{a}\" }})", hypr::lua_str(&to)))?;
         h.dispatch(&format!("hl.dsp.focus({{ window = \"address:{a}\" }})"))?;
         refresh(app);
-        crate::ui::side_changed(app);
+        crate::ui::minimized_changed(app);
     }
     Ok((m.address, m.class, m.title, to))
 }

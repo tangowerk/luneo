@@ -211,8 +211,6 @@ pub struct PanelCfg {
     pub toast_ms: u32,
     /// Toasts shown at once.
     pub toast_max: u8,
-    /// Hot corners top-left and top-right open the panel.
-    pub hot_corners: bool,
 }
 
 impl Default for PanelCfg {
@@ -225,7 +223,6 @@ impl Default for PanelCfg {
             vpn_devices: Vec::new(),
             toast_ms: 4000,
             toast_max: 3,
-            hot_corners: true,
         }
     }
 }

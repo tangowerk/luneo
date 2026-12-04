@@ -79,7 +79,7 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
         crate::idle::config_changed(app);
     }
     if old.panel != app.core.config.panel {
-        ui::sync_corners(app);
+
         status::sys_changed(app);
     }
     if old.display != app.core.config.display && app.core.ipc.is_some() {

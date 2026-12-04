@@ -16,7 +16,7 @@ usage: luneo [--json] <command>
   workspace <id>                            switch workspace
   close [--yes]                             close the active window (irreversible)
   close-all [--yes]                         close every window, minimized ones too
-  minimize [ADDRESS] | restore [ADDRESS]    minimize into the info panel / bring back
+  minimize [ADDRESS] | restore [ADDRESS]    minimize a window (search: restore) / bring back
                                             (default: active window / newest minimized)
   launch [--focus REGEX] [--here] [--] CMD  run CMD; --focus: focus (or restore) the newest
                                             window whose class matches instead; --here:
@@ -30,10 +30,10 @@ usage: luneo [--json] <command>
   theme <name>                              config.set theme.name (ember, lunar, glass, user themes)
   set <key> <value> | unset <key>           edit luneo.toml (dotted keys)
   osd <volume|brightness|mic|kbd> <value>   show the OSD only
-  panel [toggle|show|hide] [pointer]        info panel (default: toggle, keyboard mode)
-  palette [toggle|show|hide] [MODE]         command palette with the panel (default: toggle);
-                                            MODE: themes | backgrounds (pickers),
-                                            clipboard (history) | emoji | menu (system)
+  panel [toggle|show|hide] [MODE] [QUERY]   the panel card (default: toggle); MODE: themes |
+                                            backgrounds (pickers), clipboard (history) |
+                                            emoji | menu (system) | keys (key binds);
+                                            QUERY goes into its search (opens it)
   capture [MODE] [TARGET] [SECONDS] [[--output] OUTPUT]
                                             MODE: screenshot | edit | text | ask | color | record,
                                             TARGET: select (overlay) | monitor | window;
@@ -42,7 +42,7 @@ usage: luneo [--json] <command>
                                             mode, or stop the running one; pause toggles
   edit [FILE|clipboard]                     annotation editor for an image (default: the
                                             latest screenshot)
-  item <title> [key=value …]                add a column item (source=cli, kind=notice;
+  item <title> [key=value …]                add a panel feed item (source=cli, kind=notice;
                                             kind=needs urgency=urgent body=… id=…
                                             target='{\"command\":\"…\"}' action=…)
   item rm <id> | item rm source=<s>         remove items
@@ -221,17 +221,6 @@ fn main() -> ExitCode {
             (Some(k), Some(v)) => act(Ok(("osd.show", json!({ "kind": k, "value": v })))),
             _ => Err("osd <kind> <value>".into()),
         },
-        "palette" => match a(1).unwrap_or("toggle") {
-            "toggle" | "show" if a(2).is_some() => {
-                let name = if a(1) == Some("show") { "palette.show" } else { "palette.toggle" };
-                act(Ok((name, json!({ "mode": a(2) }))))
-            }
-            "toggle" => act(Ok(("palette.toggle", json!({})))),
-            "show" => act(Ok(("palette.show", json!({})))),
-            "themes" | "backgrounds" | "clipboard" | "emoji" | "menu" => act(Ok(("palette.toggle", json!({ "mode": a(1) })))),
-            "hide" => act(Ok(("palette.hide", json!({})))),
-            v => Err(format!("palette [toggle|show|hide|themes|backgrounds|clipboard|emoji|menu], got {v:?}")),
-        },
         "capture" => {
             let mut p = serde_json::Map::new();
             let mut it = args[1..].iter();
@@ -284,13 +273,32 @@ fn main() -> ExitCode {
             Some(v) => Err(format!("record [toggle|stop|pause|select|monitor [OUTPUT]|window], got {v:?}")),
         },
         "panel" => {
-            let verb = a(1).unwrap_or("toggle");
-            let mode = if args.iter().any(|x| x == "pointer") { json!({ "mode": "pointer" }) } else { json!({}) };
+            // panel [toggle|show|hide] [MODE] [QUERY …]
+            let mut rest: Vec<&str> = args[1..].iter().map(String::as_str).collect();
+            let verb = match rest.first().copied() {
+                Some(v @ ("toggle" | "show" | "hide")) => {
+                    rest.remove(0);
+                    v
+                }
+                _ => "toggle",
+            };
+            let mut p = serde_json::Map::new();
+            const MODES: &[&str] = &["all", "themes", "backgrounds", "clipboard", "emoji", "menu", "keys"];
+            if let Some(m) = rest.first().copied().filter(|m| MODES.contains(m)) {
+                p.insert("mode".into(), json!(m));
+                rest.remove(0);
+            }
+            let query = rest.join(" ");
             match verb {
-                "toggle" | "pointer" => act(Ok(("panel.toggle", mode))),
-                "show" => act(Ok(("panel.show", mode))),
-                "hide" => act(Ok(("panel.hide", json!({})))),
-                v => Err(format!("panel [toggle|show|hide], got {v:?}")),
+                "hide" if p.is_empty() && query.is_empty() => act(Ok(("panel.hide", json!({})))),
+                "hide" => Err("panel hide takes no mode or query".into()),
+                "toggle" if query.is_empty() => act(Ok(("panel.toggle", Json::Object(p)))),
+                _ => {
+                    if !query.is_empty() {
+                        p.insert("query".into(), json!(query));
+                    }
+                    act(Ok(("panel.show", Json::Object(p))))
+                }
             }
         }
         "item" => match a(1) {

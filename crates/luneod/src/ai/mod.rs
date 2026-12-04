@@ -476,7 +476,7 @@ pub fn notifications(app: &App) -> String {
     out
 }
 
-/// luneo's own surfaces: palette, panel, toasts.
+/// luneo's own surfaces: the panel card, toasts.
 fn ui_summary(app: &App) -> String {
     let pal = match app.ui.pal.open.as_deref() {
         Some(p) => format!(
@@ -487,10 +487,6 @@ fn ui_summary(app: &App) -> String {
         ),
         None => "closed".into(),
     };
-    let panel = match &app.ui.open {
-        Some(m) => format!("open ({}) on {}", format!("{m:?}").to_lowercase(), app.ui.panel_output.as_deref().unwrap_or("?")),
-        None => "closed".into(),
-    };
     let toasts: Vec<String> = crate::ui::toast_ids(app)
         .iter()
         .filter_map(|id| app.core.items.all().iter().find(|i| &i.id == id))
@@ -498,7 +494,7 @@ fn ui_summary(app: &App) -> String {
         .collect();
     let toasts = if toasts.is_empty() { "none".to_string() } else { toasts.join(", ") };
     let rec = if crate::capture::video::running(app) { "; screen recording running" } else { "" };
-    format!("luneo UI: palette {pal}; info panel {panel}; toasts on screen: {toasts}{rec}\n")
+    format!("luneo UI: panel {pal}; toasts on screen: {toasts}{rec}\n")
 }
 
 /// The palette AI's provider, state and last request (desktop_state, ai_wait).

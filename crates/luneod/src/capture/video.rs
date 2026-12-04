@@ -532,7 +532,6 @@ fn event(app: &mut App, v: Json) {
             let waiters = std::mem::take(&mut r.started_waiters);
             let path = r.path.clone();
             show_pill(app);
-            crate::ui::refresh_marker(app);
             crate::ipc::broadcast(app, "capture", json!({ "recording": "started", "path": path }));
             for w in waiters {
                 w(app, Ok(v.clone()));
@@ -641,7 +640,6 @@ fn finished(app: &mut App, r: Result<Json, String>) {
     let agent = rec.agent;
     hide_pill(app);
     hide_bubble(app);
-    crate::ui::refresh_marker(app);
     for w in started {
         w(app, r.clone().and_then(|_| Err("the recording ended before it started".to_string())));
     }

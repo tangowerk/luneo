@@ -23,8 +23,8 @@ use super::{
 use crate::actions;
 use crate::app::App;
 
-/// `palette.show` as an MCP tool (submitting `> …` needs the grant).
-const PALETTE_SHOW: &str = "palette_show";
+/// `panel.show` as an MCP tool (submitting `> …` needs the grant).
+const PANEL_SHOW: &str = "panel_show";
 /// `ai_wait`: default and longest wait.
 const AI_WAIT: &str = "ai_wait";
 const AI_WAIT_DEFAULT: f64 = 60.0;
@@ -34,9 +34,9 @@ const AI_WAIT_MAX: f64 = 300.0;
 const CONFIRM_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Actions not offered over MCP: `ai.*` would call the AI from inside the AI, and
-/// `palette.type` could press Enter on the agent's own confirmation.
+/// `panel.type` could press Enter on the agent's own confirmation.
 fn offered(name: &str) -> bool {
-    !name.starts_with("ai.") && !name.starts_with("capture.") && !name.starts_with("agent.") && name != "palette.type"
+    !name.starts_with("ai.") && !name.starts_with("capture.") && !name.starts_with("agent.") && name != "panel.type"
 }
 
 /// MCP tool list: every offered action plus the two read tools.
@@ -66,7 +66,7 @@ pub fn tools() -> Vec<Json> {
     v.push(json!({ "name": READ_NOTES, "description": NOTES_DOC, "inputSchema": { "type": "object", "properties": {} } }));
     v.push(json!({
         "name": AI_WAIT,
-        "description": "Wait until the palette AI (luneo's own assistant, started with palette_show submit or capture_ask) has finished its request or waits for the user's confirmation; returns its state, the steps it took and its answer. timeout in seconds (default 60, at most 300).",
+        "description": "Wait until the palette AI (luneo's own assistant, started with panel_show submit or capture_ask) has finished its request or waits for the user's confirmation; returns its state, the steps it took and its answer. timeout in seconds (default 60, at most 300).",
         "inputSchema": { "type": "object", "properties": { "timeout": { "type": "number" } } },
     }));
     v.extend(crate::capture::agent::tools());
@@ -263,7 +263,7 @@ fn session_tool(
     live: bool,
 ) -> Option<Result<Json, Error>> {
     use crate::capture::{clip, control, launch, testmon, watch};
-    let shell_submit = tool == PALETTE_SHOW
+    let shell_submit = tool == PANEL_SHOW
         && args["submit"].as_bool() == Some(true)
         && args["query"].as_str().is_some_and(|q| q.trim_start().starts_with('>'));
     if launch::is_tool(tool) || clip::is_tool(tool) || tool == testmon::TOOL || shell_submit {
@@ -366,7 +366,7 @@ fn ask_external(app: &mut App, pending: Pending, agent: String, ask: String) -> 
         }
         // The user is in a conversation of their own: don't take it over.
         Some(s) if crate::palette::is_open(app) && !s.headless => {
-            return text("not done: the user is busy in the palette; try again later", true);
+            return text("not done: the user is busy in the panel; try again later", true);
         }
         _ => {}
     }
