@@ -185,7 +185,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "panel.snapshot",
         class: Class::ReadOnly,
-        summary: "Render the panel in every mode (plus the narrow layout), toasts and the media OSD offscreen into PAM files (visual checks)",
+        summary: "Render the panel in every mode, toasts and the media OSD offscreen into PAM files (visual checks)",
         schema: schema::<SnapshotParams>,
         run: panel_snapshot,
     },

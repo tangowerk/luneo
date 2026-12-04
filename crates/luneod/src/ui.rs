@@ -599,7 +599,7 @@ pub fn input(app: &mut App, ev: Input) {
     }
 }
 
-/// Renders the card (each mode, plus the narrow layout), toasts and the media OSD offscreen as
+/// Renders the card (each mode), toasts and the media OSD offscreen as
 /// PAM files into `dir` (visual checks while the screen is off). Returns the file names.
 pub fn snapshot(app: &mut App, dir: &std::path::Path, scale: f32, query: &str) -> Result<Vec<String>, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
