@@ -276,6 +276,18 @@ workspace. `desktop_state` also shows luneo's own palette, panel and toasts and 
 AI's state; `capture_ask` and `palette_show` (`query`, `submit`; a `>` command only with the grant) drive the palette visibly,
 `ai_wait` returns its answer.
 
+Agents read window contents through AT-SPI instead of pixels where apps support it:
+`window_tree` returns the visible accessibility tree as indented lines with refs
+(`- button "Send" [focused] ref=e12`, fields with their value, text of paragraphs; a ref loads a
+subtree), `window_find` searches it by role, name or text, and `window_act` uses an element
+without the mouse: its action (press, toggle …), focus, scroll into view, set or insert text,
+set a value, select. Text, value, selection and checked-state changes go into the undo journal
+(not for password fields). Refs also work in the mouse tools (`ref` instead of x, y: the element's
+centre). Acted-on elements get a short frame. Windows without a tree (foot, games) get OCR text
+lines with window-relative boxes. luneod switches `toolkit-accessibility` on once (gsettings) so
+Chromium and Electron start with their bridge, which stays dormant until an agent reads; the
+AT-SPI client runs in its own thread, started on the first call.
+
 Going back to Omarchy: `luneo uninstall --restore` (also from a TTY; `--dry-run` shows the plan)
 stops and disables luneod, re-enables Omarchy's notification, polkit and lock plugins and its idle
 timers, brings hypridle and `omarchy-sleep-lock.service` back and restarts the Omarchy shell.

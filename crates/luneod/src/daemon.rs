@@ -230,6 +230,7 @@ pub fn run() -> Result<(), String> {
     let sock = ipc::bind(&mut app)?;
     hypr::start(&mut app);
     crate::apptheme::sync(&mut app);
+    crate::a11y::enable_bridge(&mut app);
     if let Err(e) = watch_config(&mut app) {
         eprintln!("luneod: config not watched: {e}");
     }

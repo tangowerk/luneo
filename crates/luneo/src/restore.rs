@@ -485,6 +485,19 @@ fn plan() -> (Vec<Step>, Vec<String>) {
             run: Box::new(move || write_with_backup(&file, &text, &ts)),
         });
     }
+    // Agent accessibility (M8h): toolkit accessibility, only if luneod switched it on.
+    let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".local/state"));
+    let marker = state.join("luneo/a11y-enabled");
+    if marker.exists() {
+        steps.push(Step {
+            what: "gsettings org.gnome.desktop.interface toolkit-accessibility back to false".into(),
+            run: Box::new(move || {
+                quiet(Command::new("gsettings").args(["set", "org.gnome.desktop.interface", "toolkit-accessibility", "false"]))?;
+                let _ = quiet(Command::new("busctl").args(["--user", "set-property", "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Status", "IsEnabled", "b", "false"]));
+                std::fs::remove_file(&marker).map_err(|e| format!("{}: {e}", marker.display()))
+            }),
+        });
+    }
     if Path::new("/usr/local/lib/luneo/browser-color").exists() {
         notes.push("browser colour helper stays installed: `sudo scripts/install-browser-helper.sh --remove`".into());
     }
