@@ -434,9 +434,67 @@ fn decode(data: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
     ((dw as u32, dh as u32) == (w, h)).then_some(px)
 }
 
+/// Width of the preview frames luneod shows while placing the webcam box.
+pub const PREVIEW_W: u32 = 480;
+
+/// A preview frame: the camera picture cover-cropped to 16:9 and averaged down to at most
+/// `PREVIEW_W` wide (RGBA). Returns (pixels, width, height).
+pub fn preview(px: &[u8], w: u32, h: u32) -> (Vec<u8>, u32, u32) {
+    // 16:9 crop, centred.
+    let (cw, ch) = if w * 9 > h * 16 { (h * 16 / 9, h) } else { (w, w * 9 / 16) };
+    let (x0, y0) = ((w - cw) / 2, (h - ch) / 2);
+    let k = cw.div_ceil(PREVIEW_W).max(1);
+    let (pw, ph) = (cw / k, ch / k);
+    let mut out = Vec::with_capacity((pw * ph * 4) as usize);
+    for y in 0..ph {
+        for x in 0..pw {
+            let mut acc = [0u32; 3];
+            for dy in 0..k {
+                let row = ((y0 + y * k + dy) * w + x0 + x * k) as usize * 4;
+                for dx in 0..k as usize {
+                    let i = row + dx * 4;
+                    acc[0] += px[i] as u32;
+                    acc[1] += px[i + 1] as u32;
+                    acc[2] += px[i + 2] as u32;
+                }
+            }
+            let n = k * k;
+            out.extend_from_slice(&[(acc[0] / n) as u8, (acc[1] / n) as u8, (acc[2] / n) as u8, 255]);
+        }
+    }
+    (out, pw, ph)
+}
+
+/// Where this process writes its preview frames (raw RGBA; replaced atomically).
+pub fn preview_path() -> PathBuf {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    dir.join(format!("luneo-cam-{}.rgba", std::process::id()))
+}
+
+/// Writes a preview frame; returns the event for luneod.
+pub fn write_preview(px: &[u8], w: u32, h: u32) -> Result<serde_json::Value, String> {
+    let (data, pw, ph) = preview(px, w, h);
+    let path = preview_path();
+    let tmp = path.with_extension("rgba.part");
+    std::fs::write(&tmp, &data).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(serde_json::json!({"event": "preview", "path": path, "w": pw, "h": ph}))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::choose;
+    use super::{choose, preview};
+
+    #[test]
+    fn preview_crops_and_shrinks() {
+        // 1280x960 (4:3) → 16:9 crop 1280x720 → k = 3 → 426x240.
+        let px = vec![200u8; 1280 * 960 * 4];
+        let (p, w, h) = preview(&px, 1280, 960);
+        assert_eq!((w, h), (426, 240));
+        assert_eq!(p.len(), 426 * 240 * 4);
+        assert_eq!(&p[..4], &[200, 200, 200, 255]);
+        let (_, w, h) = preview(&vec![0u8; 320 * 180 * 4], 320, 180);
+        assert_eq!((w, h), (320, 180));
+    }
 
     #[test]
     fn picks_small_wide() {

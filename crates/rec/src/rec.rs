@@ -66,6 +66,8 @@ pub struct Opts {
 
 /// Webcam frames are composed at most this often when the screen stands still.
 const CAM_NS: u64 = 20_000_000;
+/// Preview frames for luneod while paused: at most every 66 ms.
+const PREVIEW_NS: u64 = 66_000_000;
 
 /// Frames are grouped into fragments of about this length (each starts with an IDR).
 const GOP_NS: u64 = 2_000_000_000;
@@ -142,6 +144,7 @@ pub struct Rec {
     pub cam_on: bool,
     /// Wakes the event loop when a webcam frame arrived.
     pub cam_ping: Option<calloop::ping::Ping>,
+    last_preview_ns: u64,
     /// Capture image of the last encoded frame (re-encoded with new webcam frames).
     last_enc: Option<usize>,
     last_enc_ns: u64,
@@ -205,6 +208,7 @@ impl Rec {
             cam: None,
             cam_on: false,
             cam_ping: None,
+            last_preview_ns: 0,
             last_enc: None,
             last_enc_ns: 0,
         }
@@ -358,7 +362,18 @@ impl Rec {
             return;
         };
         let want = self.cam_want();
-        match Cam::open(&dev, want, self.cam_ping.clone()) {
+        // luneod's preview helper may still hold the camera for a moment: retry while busy.
+        let mut opened = Cam::open(&dev, want, self.cam_ping.clone());
+        for _ in 0..10 {
+            match &opened {
+                Err(e) if e.contains("busy") => {
+                    std::thread::sleep(Duration::from_millis(100));
+                    opened = Cam::open(&dev, want, self.cam_ping.clone());
+                }
+                _ => break,
+            }
+        }
+        match opened {
             Ok(c) if Some((c.w, c.h)) == self.gpu.as_ref().map(|g| g.cam_size()) => {
                 self.event(serde_json::json!({"event": "camera", "on": true, "device": c.card, "w": c.w, "h": c.h}));
                 self.cam = Some(c);
@@ -483,6 +498,18 @@ impl Rec {
             return None;
         }
         if self.clock.is_paused() {
+            // Paused: luneod shows the camera picture where it goes (≤ 15 frames/s).
+            if now.saturating_sub(self.last_preview_ns) >= PREVIEW_NS
+                && let Some(c) = self.cam.as_mut().filter(|_| self.cam_on)
+                && let Some(px) = c.take()
+            {
+                self.last_preview_ns = now;
+                let (w, h) = (c.w, c.h);
+                match cam::write_preview(&px, w, h) {
+                    Ok(e) => self.event(e),
+                    Err(e) => self.event(serde_json::json!({"event": "warning", "message": e})),
+                }
+            }
             return Some(Duration::from_millis(100));
         }
         if let Some(c) = &self.cam

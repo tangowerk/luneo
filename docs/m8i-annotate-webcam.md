@@ -39,10 +39,16 @@ writes `window.pam` (GPU) and `export.pam` (CPU).
 - On a still screen no screen frames come (VFR): a new camera frame re-encodes the last capture image.
 - stdin: `camera on|off|toggle`, `camera rect FX,FY,FW`; events: `camera` (on, device, size); `started` names
   the camera found.
-- luneod: W in the record overlay; the placeholder box sits in the frame that would be recorded (hovered
-  window, dragged region, else the monitor); drag and wheel there. The pill gets a camera button when a camera
-  exists. While paused the box is a small layer surface over the recorded area. Agents' recordings never get
-  `--camera`.
+- luneod: W in the record overlay; the box sits in the frame that would be recorded (hovered window, dragged
+  region, else the monitor); drag and wheel there. The pill gets a camera button when a camera exists. While
+  paused the box is a small layer surface over the recorded area. Agents' recordings never get `--camera`.
+- Live picture in the box (KC, after first seeing a placeholder): luneod still never opens the camera.
+  In the overlay it runs `luneo-rec --preview [--camera DEV]` (camera only, no Wayland); while paused the
+  recorder itself. Both write 16:9 frames (≤ 480 px wide, ≤ 15/s) to `$XDG_RUNTIME_DIR/luneo-cam-<pid>.rgba`
+  (atomic rename) and print `{"event":"preview","path","w","h"}`; luneod resamples to the box's exact pixel
+  size and draws it with the accent border (placeholder until the first frame). Closing the helper's stdin
+  ends it; luneo-rec retries opening a busy camera for up to 1 s, as the helper may still hold it when the
+  recording starts.
 
 ### Dragging a moving layer surface
 
