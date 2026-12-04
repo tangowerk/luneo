@@ -32,6 +32,10 @@ use smithay_client_toolkit::{
     shell::{
         WaylandSurface,
         wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
+        xdg::{
+            XdgShell,
+            window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
+        },
     },
 };
 use wayland_client::{
@@ -88,6 +92,34 @@ pub enum Role {
     AgentRing,
     /// Recording pill (time, pause, stop) on an output (M8g).
     RecPill(String),
+    /// Preview window of an agent's test monitor (M9d): an xdg toplevel, not a layer surface.
+    Preview(String),
+}
+
+/// The shell role object of a surface.
+enum Shell {
+    Layer(LayerSurface),
+    Window(Window),
+}
+
+impl Shell {
+    fn wl_surface(&self) -> &wl_surface::WlSurface {
+        match self {
+            Shell::Layer(l) => l.wl_surface(),
+            Shell::Window(w) => w.wl_surface(),
+        }
+    }
+
+    fn commit(&self) {
+        self.wl_surface().commit();
+    }
+
+    fn layer(&self) -> Option<&LayerSurface> {
+        match self {
+            Shell::Layer(l) => Some(l),
+            Shell::Window(_) => None,
+        }
+    }
 }
 
 /// Layer surface parameters.
@@ -113,7 +145,7 @@ pub struct Spec {
 struct Surf {
     role: Role,
     spec: Spec,
-    layer: LayerSurface,
+    shell: Shell,
     viewport: Option<wp_viewport::WpViewport>,
     frac: Option<wp_fractional_scale_v1::WpFractionalScaleV1>,
     sync: wp_linux_drm_syncobj_surface_v1::WpLinuxDrmSyncobjSurfaceV1,
@@ -217,6 +249,8 @@ pub struct App {
     seat_state: SeatState,
     compositor: CompositorState,
     layer_shell: LayerShell,
+    /// For the test monitors' preview windows (M9d).
+    xdg_shell: Option<XdgShell>,
     frac_mgr: Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>,
     viewporter: Option<wp_viewporter::WpViewporter>,
     cursor_shape: Option<CursorShapeManager>,
@@ -286,6 +320,7 @@ pub fn connect(theme: Theme) -> Result<(App, EventLoop<'static, App>), String> {
         seat_state: SeatState::new(&globals, &qh),
         compositor: CompositorState::bind(&globals, &qh).map_err(|_| "compositor lacks wl_compositor")?,
         layer_shell: LayerShell::bind(&globals, &qh).map_err(|_| "compositor lacks wlr-layer-shell")?,
+        xdg_shell: XdgShell::bind(&globals, &qh).ok(),
         frac_mgr: globals.bind(&qh, 1..=1, GlobalData).ok(),
         viewporter: globals.bind(&qh, 1..=1, GlobalData).ok(),
         cursor_shape: CursorShapeManager::bind(&globals, &qh).ok(),
@@ -523,6 +558,15 @@ impl App {
     }
 
     /// The wl_output of an output by name.
+    /// Sets the title of a toplevel surface (preview windows).
+    pub fn set_title(&self, role: &Role, title: &str) {
+        if let Some(i) = self.idx(role)
+            && let Shell::Window(w) = &self.surfs[i].shell
+        {
+            w.set_title(title);
+        }
+    }
+
     pub fn output_by_name(&self, name: &str) -> Option<wl_output::WlOutput> {
         self.output_state.outputs().find(|o| self.output_state.info(o).and_then(|i| i.name).as_deref() == Some(name))
     }
@@ -573,19 +617,21 @@ impl App {
                 s.want = true;
                 let changed = s.spec != spec;
                 if changed {
-                    s.layer.set_anchor(spec.anchor);
-                    s.layer.set_size(spec.size.0, spec.size.1);
-                    let [t, r, b, l] = spec.margin;
-                    s.layer.set_margin(t, r, b, l);
-                    s.layer.set_keyboard_interactivity(spec.keyboard);
+                    if let Some(l) = s.shell.layer() {
+                        l.set_anchor(spec.anchor);
+                        l.set_size(spec.size.0, spec.size.1);
+                        let [t, r, b, l2] = spec.margin;
+                        l.set_margin(t, r, b, l2);
+                        l.set_keyboard_interactivity(spec.keyboard);
+                    }
                     s.spec = spec;
                 }
                 if !s.mapped {
                     // Unmapped: a commit without buffer asks for a new configure.
                     s.configured = false;
-                    s.layer.commit();
-                } else if changed {
-                    s.layer.commit(); // the configure redraws if the size changed
+                    s.shell.commit();
+                } else if changed && s.shell.layer().is_some() {
+                    s.shell.commit(); // the configure redraws if the size changed
                 }
                 return;
             }
@@ -609,20 +655,35 @@ impl App {
         let frac = self.frac_mgr.as_ref().map(|m| m.get_fractional_scale(&surface, qh, GlobalData));
         let viewport = self.viewporter.as_ref().map(|v| v.get_viewport(&surface, qh, GlobalData));
         let sync = self.syncobj.get_surface(&surface, qh, GlobalData);
-        let layer = self.layer_shell.create_layer_surface(qh, surface, spec.layer, Some(spec.namespace), output.as_ref());
-        layer.set_keyboard_interactivity(spec.keyboard);
-        layer.set_anchor(spec.anchor);
-        layer.set_size(spec.size.0, spec.size.1);
-        let [t, r, b, l] = spec.margin;
-        layer.set_margin(t, r, b, l);
-        layer.set_exclusive_zone(-1);
-        layer.commit();
+        let shell = if matches!(role, Role::Preview(_)) {
+            let Some(xdg) = self.xdg_shell.as_ref() else {
+                eprintln!("luneod: no xdg-shell for {role:?}");
+                return;
+            };
+            let w = xdg.create_window(surface, WindowDecorations::RequestServer, qh);
+            w.set_app_id(spec.namespace);
+            w.set_title(spec.namespace);
+            w.set_min_size(Some((160, 90)));
+            w.commit();
+            Shell::Window(w)
+        } else {
+            let layer = self.layer_shell.create_layer_surface(qh, surface, spec.layer, Some(spec.namespace), output.as_ref());
+            layer.set_keyboard_interactivity(spec.keyboard);
+            layer.set_anchor(spec.anchor);
+            layer.set_size(spec.size.0, spec.size.1);
+            let [t, r, b, l] = spec.margin;
+            layer.set_margin(t, r, b, l);
+            layer.set_exclusive_zone(-1);
+            layer.commit();
+            Shell::Layer(layer)
+        };
         let spec = Spec { output: output.is_some().then(|| spec.output.clone()).flatten(), ..spec };
-        let scale120 = spec.output.as_ref().and_then(|n| self.scales.get(n).copied());
+        // A toplevel has no output before it maps: start with the focused one's scale.
+        let scale120 = spec.output.as_ref().or(if matches!(role, Role::Preview(_)) { self.output.as_ref() } else { None }).and_then(|n| self.scales.get(n).copied());
         self.surfs.push(Surf {
             role,
             spec,
-            layer,
+            shell,
             viewport,
             frac,
             sync,
@@ -693,7 +754,7 @@ impl App {
             s.buffers.insert(frame.id, (buffer, timeline));
         }
         let (buffer, timeline) = &s.buffers[&frame.id];
-        let surface = s.layer.wl_surface();
+        let surface = s.shell.wl_surface();
         match &s.viewport {
             Some(v) => v.set_destination(lw as i32, lh as i32),
             None => surface.set_buffer_scale(scale.ceil() as i32),
@@ -857,7 +918,7 @@ impl App {
         let s = &mut self.surfs[i];
         s.want = false;
         if s.mapped {
-            let surface = s.layer.wl_surface();
+            let surface = s.shell.wl_surface();
             surface.attach(None, 0, 0);
             surface.commit();
             self.metrics.commits += 1;
@@ -908,6 +969,7 @@ impl App {
             Role::Background(_) => crate::background::redraw(self, role),
             Role::Capture(_) | Role::CapturePill | Role::RecPill(_) => crate::capture::redraw(self, role),
             Role::AgentPill(_) | Role::AgentRing => crate::capture::control::redraw(self, role),
+            Role::Preview(_) => crate::capture::preview::redraw(self, role),
             _ => ui::redraw(self, role),
         }
     }
@@ -1021,10 +1083,11 @@ impl App {
                     }
                 } else {
                     self.surfs[i].spec = spec.clone();
-                    let s = &self.surfs[i];
-                    s.layer.set_size(spec.size.0, spec.size.1);
-                    let [t, r, b, l] = spec.margin;
-                    s.layer.set_margin(t, r, b, l);
+                    if let Some(l) = self.surfs[i].shell.layer() {
+                        l.set_size(spec.size.0, spec.size.1);
+                        let [t, r, b, l2] = spec.margin;
+                        l.set_margin(t, r, b, l2);
+                    }
                 }
             }
         }
@@ -1226,7 +1289,7 @@ impl App {
     }
 
     fn role_of(&self, surface: &wl_surface::WlSurface) -> Option<Role> {
-        self.surfs.iter().find(|s| s.layer.wl_surface() == surface).map(|s| s.role.clone())
+        self.surfs.iter().find(|s| s.shell.wl_surface() == surface).map(|s| s.role.clone())
     }
 }
 
@@ -1331,7 +1394,7 @@ impl CompositorHandler for App {
     fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, factor: i32) {
         // Integer fallback only when fractional-scale-v1 is missing.
         if self.frac_mgr.is_none()
-            && let Some(i) = self.surfs.iter().position(|s| s.layer.wl_surface() == surface)
+            && let Some(i) = self.surfs.iter().position(|s| s.shell.wl_surface() == surface)
         {
             self.surfs[i].scale120 = Some(factor as u32 * 120);
             let role = self.surfs[i].role.clone();
@@ -1464,7 +1527,7 @@ impl PointerHandler for App {
 impl LayerShellHandler for App {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
         // The compositor removed it (e.g. its output is gone): forget it, recreate on next show.
-        let Some(role) = self.surfs.iter().find(|s| &s.layer == layer).map(|s| s.role.clone()) else { return };
+        let Some(role) = self.surfs.iter().find(|s| s.shell.layer() == Some(layer)).map(|s| s.role.clone()) else { return };
         if role == Role::Osd {
             self.osd_phase = Phase::Hidden;
             self.cancel_anim();
@@ -1474,11 +1537,39 @@ impl LayerShellHandler for App {
     }
 
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, cfg: LayerSurfaceConfigure, _: u32) {
-        let Some(i) = self.surfs.iter().position(|s| &s.layer == layer) else { return };
+        let Some(i) = self.surfs.iter().position(|s| s.shell.layer() == Some(layer)) else { return };
         let s = &mut self.surfs[i];
         let size = (cfg.new_size.0, cfg.new_size.1);
         if s.configured && s.logical == size && s.mapped {
             return; // nothing changed: no repaint, no commit
+        }
+        s.logical = size;
+        s.configured = true;
+        if s.want {
+            let role = s.role.clone();
+            self.redraw(&role);
+        }
+    }
+}
+
+impl WindowHandler for App {
+    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, window: &Window) {
+        let Some(role) = self.surfs.iter().find(|s| matches!(&s.shell, Shell::Window(w) if w == window)).map(|s| s.role.clone()) else {
+            return;
+        };
+        self.destroy(&role);
+        ui::closed(self, &role);
+    }
+
+    fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, window: &Window, cfg: WindowConfigure, _: u32) {
+        let Some(i) = self.surfs.iter().position(|s| matches!(&s.shell, Shell::Window(w) if w == window)) else { return };
+        let s = &mut self.surfs[i];
+        let size = (
+            cfg.new_size.0.map_or(s.spec.size.0, |v| v.get()),
+            cfg.new_size.1.map_or(s.spec.size.1, |v| v.get()),
+        );
+        if s.configured && s.logical == size && s.mapped {
+            return;
         }
         s.logical = size;
         s.configured = true;

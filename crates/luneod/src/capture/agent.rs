@@ -70,8 +70,6 @@ pub struct Agent {
     pub grants: HashMap<u64, Grant>,
     /// Connections whose control the user stopped (kill switch, pill): never asked again.
     pub revoked: HashSet<u64>,
-    /// Connections the user allowed to read the clipboard (with their grant).
-    pub clip_read: HashSet<u64>,
 }
 
 impl Agent {
@@ -96,19 +94,11 @@ impl Agent {
     pub fn client_gone(&mut self, client: u64) {
         self.grants.remove(&client);
         self.revoked.remove(&client);
-        self.clip_read.remove(&client);
-    }
-
-    /// Whether `client` may read the clipboard (needs a live grant too).
-    pub fn may_read_clipboard(&mut self, client: u64) -> bool {
-        self.clip_read.contains(&client) && self.granted(client)
     }
 
     /// Drops grants unused for [`GRANT_IDLE`]; returns the time until the next one expires.
     pub fn expire(&mut self) -> Option<Duration> {
         self.grants.retain(|_, g| g.last.elapsed() < GRANT_IDLE);
-        let grants = &self.grants;
-        self.clip_read.retain(|c| grants.contains_key(c));
         self.grants.values().map(|g| GRANT_IDLE.saturating_sub(g.last.elapsed())).min()
     }
 
@@ -134,25 +124,68 @@ pub fn fit(s: &Shot, edge: u32) -> Shot {
         return Shot { w: s.w, h: s.h, px: s.px.clone() };
     }
     let f = edge as f64 / long as f64;
-    let (w, h) = (((s.w as f64 * f).round() as u32).max(1), ((s.h as f64 * f).round() as u32).max(1));
-    let mut px = vec![0u8; (w * h * 4) as usize];
-    for y in 0..h {
-        let (y0, y1) = ((y as f64 / f) as u32, (((y + 1) as f64 / f).ceil() as u32).min(s.h));
-        for x in 0..w {
-            let (x0, x1) = ((x as f64 / f) as u32, (((x + 1) as f64 / f).ceil() as u32).min(s.w));
-            let mut acc = [0u32; 3];
-            let mut n = 0;
-            for sy in y0..y1.max(y0 + 1) {
-                for sx in x0..x1.max(x0 + 1) {
-                    let i = ((sy.min(s.h - 1) * s.w + sx.min(s.w - 1)) * 4) as usize;
-                    acc[0] += s.px[i] as u32;
-                    acc[1] += s.px[i + 1] as u32;
-                    acc[2] += s.px[i + 2] as u32;
-                    n += 1;
-                }
+    resample(s, ((s.w as f64 * f).round() as u32).max(1), ((s.h as f64 * f).round() as u32).max(1))
+}
+
+/// Per output pixel: first source index and its weights. Shrinking weighs each source pixel by
+/// the share of it the output pixel covers (area average); enlarging interpolates linearly.
+fn taps(src: u32, dst: u32) -> Vec<(u32, Vec<f32>)> {
+    let r = src as f64 / dst as f64;
+    (0..dst)
+        .map(|i| {
+            if r >= 1.0 {
+                let (a, b) = (i as f64 * r, ((i + 1) as f64 * r).min(src as f64));
+                let first = a.floor() as u32;
+                let last = (b.ceil() as u32).min(src).max(first + 1);
+                let w = (first..last).map(|k| ((b.min(k as f64 + 1.0) - a.max(k as f64)) / r).max(0.0) as f32).collect();
+                (first, w)
+            } else {
+                let c = ((i as f64 + 0.5) * r - 0.5).clamp(0.0, (src - 1) as f64);
+                let first = (c.floor() as u32).min(src.saturating_sub(2));
+                let t = (c - first as f64) as f32;
+                if src == 1 { (0, vec![1.0]) } else { (first, vec![1.0 - t, t]) }
             }
-            let o = ((y * w + x) * 4) as usize;
-            px[o..o + 4].copy_from_slice(&[(acc[0] / n) as u8, (acc[1] / n) as u8, (acc[2] / n) as u8, 255]);
+        })
+        .collect()
+}
+
+/// Scales an image to `w`x`h` (separable: rows first, then columns; alpha becomes opaque).
+pub fn resample(s: &Shot, w: u32, h: u32) -> Shot {
+    let (w, h) = (w.max(1), h.max(1));
+    if (w, h) == (s.w, s.h) {
+        return Shot { w, h, px: s.px.clone() };
+    }
+    let (tx, ty) = (taps(s.w, w), taps(s.h, h));
+    // Rows: s.h x w, three channels.
+    let mut mid = vec![0f32; (s.h * w * 3) as usize];
+    for y in 0..s.h as usize {
+        let row = &s.px[y * s.w as usize * 4..(y + 1) * s.w as usize * 4];
+        for (x, (first, ws)) in tx.iter().enumerate() {
+            let mut acc = [0f32; 3];
+            for (k, wt) in ws.iter().enumerate() {
+                let i = (*first as usize + k) * 4;
+                acc[0] += row[i] as f32 * wt;
+                acc[1] += row[i + 1] as f32 * wt;
+                acc[2] += row[i + 2] as f32 * wt;
+            }
+            let o = (y * w as usize + x) * 3;
+            mid[o..o + 3].copy_from_slice(&acc);
+        }
+    }
+    let mut px = vec![255u8; (w * h * 4) as usize];
+    for (y, (first, ws)) in ty.iter().enumerate() {
+        for x in 0..w as usize {
+            let mut acc = [0f32; 3];
+            for (k, wt) in ws.iter().enumerate() {
+                let i = ((*first as usize + k) * w as usize + x) * 3;
+                acc[0] += mid[i] * wt;
+                acc[1] += mid[i + 1] * wt;
+                acc[2] += mid[i + 2] * wt;
+            }
+            let o = (y * w as usize + x) * 4;
+            for c in 0..3 {
+                px[o + c] = acc[c].round().clamp(0.0, 255.0) as u8;
+            }
         }
     }
     Shot { w, h, px }
@@ -709,7 +742,6 @@ pub fn state(app: &App) -> Json {
         "images": a.imgs.iter().map(|(i, m)| json!({ "id": i, "full": m.full, "shown": m.shown })).collect::<Vec<_>>(),
         "grants": a.grants.values().map(|g| json!({ "agent": g.agent, "idle_s": g.last.elapsed().as_secs() })).collect::<Vec<_>>(),
         "revoked": a.revoked.len(),
-        "clipboard_read": a.clip_read.len(),
     })
 }
 
@@ -730,5 +762,39 @@ mod tests {
         assert_eq!((n, max), (1, 200));
         assert_eq!(&d.px[4..8], &[255, 0, 0, 255]);
         assert_ne!(&d.px[0..4], &[255, 0, 0, 255]);
+    }
+}
+
+#[cfg(test)]
+mod resample_tests {
+    use super::*;
+
+    fn img(w: u32, h: u32, f: impl Fn(u32, u32) -> u8) -> Shot {
+        let mut px = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                let v = f(x, y);
+                px.extend_from_slice(&[v, v, v, 255]);
+            }
+        }
+        Shot { w, h, px }
+    }
+
+    #[test]
+    fn flat_stays_flat() {
+        let s = img(1920, 1080, |_, _| 77);
+        for (w, h) in [(600, 338), (1280, 720), (2400, 1350), (7, 3)] {
+            let r = resample(&s, w, h);
+            assert_eq!((r.w, r.h), (w, h));
+            assert!(r.px.chunks(4).all(|p| p == [77, 77, 77, 255]), "{w}x{h}");
+        }
+    }
+
+    #[test]
+    fn shrink_keeps_mean() {
+        // Vertical stripes 1 px wide, 4x down: area weights give the exact mean grey.
+        let s = img(1920, 10, |x, _| if x % 2 == 0 { 0 } else { 200 });
+        let r = resample(&s, 480, 10);
+        assert!(r.px.chunks(4).all(|p| p[0] == 100), "{:?}", &r.px[..40]);
     }
 }

@@ -54,6 +54,11 @@ impl std::fmt::Debug for Shot {
 }
 
 pub type Done = Box<dyn FnOnce(&mut App, Result<Shot, String>)>;
+/// Called with every frame of a stream (an error ends it).
+pub type Each = Box<dyn FnMut(&mut App, Result<Shot, String>)>;
+
+/// Shortest time between two frames of a stream.
+const STREAM_GAP: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// Globals and running grabs.
 #[derive(Default)]
@@ -74,6 +79,9 @@ pub struct Wl {
 
 struct Job {
     done: Option<Done>,
+    /// Stream: a new frame after each one (the compositor sends it once the source changed).
+    each: Option<Each>,
+    gap: Option<calloop::RegistrationToken>,
     source: ExtImageCaptureSourceV1,
     session: Option<ExtImageCopyCaptureSessionV1>,
     frame: Option<ExtImageCopyCaptureFrameV1>,
@@ -173,7 +181,68 @@ thread_local! {
 
 impl Job {
     fn new(source: ExtImageCaptureSourceV1, done: Done) -> Job {
-        Job { done: Some(done), source, session: None, frame: None, size: None, formats: Vec::new(), buf: None, retries: 0 }
+        Job { done: Some(done), each: None, gap: None, source, session: None, frame: None, size: None, formats: Vec::new(), buf: None, retries: 0 }
+    }
+}
+
+/// Streams an output: `each` gets a frame now and then one whenever the output changed, at
+/// most every [`STREAM_GAP`] (nothing while it is still). Returns the stream's id.
+pub fn stream(app: &mut App, output: &str, cursor: bool, each: Each) -> Result<u64, String> {
+    if !app.cap.wl.available() {
+        return Err("the compositor offers no ext-image-copy-capture".into());
+    }
+    let Some(out) = app.output_by_name(output) else { return Err(format!("no output {output}")) };
+    let qh = app.qh();
+    let w = &mut app.cap.wl;
+    w.next += 1;
+    let id = w.next;
+    let src = w.outputs.as_ref().expect("checked").create_source(&out, &qh, GlobalData);
+    let mut job = Job::new(src, Box::new(|_, _| {}));
+    job.done = None;
+    job.each = Some(each);
+    w.jobs.insert(id, job);
+    start(app, id, cursor);
+    Ok(id)
+}
+
+/// Ends a stream (its callback isn't called again).
+pub fn stop_stream(app: &mut App, id: u64) {
+    if let Some(mut job) = app.cap.wl.jobs.remove(&id)
+        && let Some(t) = job.gap.take()
+    {
+        app.handle().remove(t);
+    }
+}
+
+/// A stream's frame is ready: hand it over, then ask for the next one after a gap.
+fn stream_ready(app: &mut App, id: u64) {
+    let Some(job) = app.cap.wl.jobs.get_mut(&id) else { return };
+    let Some((file, _, fmt, (w, h))) = job.buf.as_ref() else {
+        return finish(app, id, Err("frame without buffer".into()));
+    };
+    let (w, h) = (*w, *h);
+    let r = read_rgba(file, w, h, *fmt).map(|px| Shot { w, h, px });
+    if let Some(f) = job.frame.take() {
+        f.destroy();
+    }
+    let Some(mut each) = job.each.take() else { return };
+    each(app, r);
+    let Some(job) = app.cap.wl.jobs.get_mut(&id) else { return };
+    job.each = Some(each);
+    let t = app.handle().insert_source(calloop::timer::Timer::from_duration(STREAM_GAP), move |_, _, app: &mut App| {
+        if let Some(j) = app.cap.wl.jobs.get_mut(&id) {
+            j.gap = None;
+            constraints_done(app, id);
+        }
+        calloop::timer::TimeoutAction::Drop
+    });
+    match t {
+        Ok(t) => {
+            if let Some(j) = app.cap.wl.jobs.get_mut(&id) {
+                j.gap = Some(t);
+            }
+        }
+        Err(e) => finish(app, id, Err(format!("stream timer: {e}"))),
     }
 }
 
@@ -192,9 +261,15 @@ fn start(app: &mut App, id: u64, cursor: bool) {
 fn finish(app: &mut App, id: u64, r: Result<Shot, String>) {
     let Some(mut job) = app.cap.wl.jobs.remove(&id) else { return };
     let done = job.done.take();
+    let each = job.each.take();
+    if let Some(t) = job.gap.take() {
+        app.handle().remove(t);
+    }
     drop(job);
     if let Some(d) = done {
         d(app, r);
+    } else if let Some(mut e) = each {
+        e(app, r.and(Err("the stream ended".into())));
     }
 }
 
@@ -273,6 +348,9 @@ fn constraints_done(app: &mut App, id: u64) {
 
 fn ready(app: &mut App, id: u64) {
     let Some(job) = app.cap.wl.jobs.get(&id) else { return };
+    if job.each.is_some() {
+        return stream_ready(app, id);
+    }
     // The buffer's own size: the session may announce a new one (window resized) before the
     // frame is ready, and reading past the memfd's end would be SIGBUS.
     let Some((file, _, fmt, (w, h))) = job.buf.as_ref() else {

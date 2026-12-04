@@ -87,9 +87,10 @@ effort = "low"
 # command = "/path/to/claude"         # default: claude from PATH or ~/.local/bin
 ```
 
-MCP server for agents (all actions except `ai.*`, plus `desktop_state` and `find_apps`;
-reversible changes go to the undo journal, irreversible ones open the palette for your
-confirmation, declined after 60 s):
+MCP server for agents (all actions except `ai.*`, plus `desktop_state` and `find_apps`). Reading
+is free; the first changing call per connection asks in the palette for one grant (declined after
+60 s), after that only logout, reboot and shutdown ask again. Reversible changes go to the undo
+journal:
 ```
 claude mcp add -s user luneo -- luneo mcp
 ```
@@ -247,14 +248,17 @@ Agents also act like a person at the desk: `mouse_click`, `mouse_move`, `mouse_d
 `mouse_scroll` (coordinates in pixels of the newest screenshot, window-relative or global),
 `key_press` and `type_text` (to the focused window through a virtual keyboard, any character, or
 straight to a window by address without focusing it, via Hyprland's `send_shortcut`) and `wait`;
-each can return a screenshot afterwards. An external agent's first screen or input call per MCP
-connection asks in the palette ("… wants to see and control the desktop"); the grant ends with
+each can return a screenshot afterwards. An external agent's first changing call per MCP
+connection asks in the palette ("… wants to control the desktop"); that one grant covers
+everything (also closing windows, notification actions and reading the clipboard) and ends with
 the connection or after 30 minutes unused. While a grant exists, a pill on every monitor names
-the agent (click: stop), agent clicks show a short ring, and real mouse/keyboard input pauses the
-agent until 3 s after the user's last input. Super+Ctrl+Esc (`luneo agent stop`) ends every grant;
-those connections can't ask again. No access at all while the screen is locked, a polkit dialog
-or a luneo confirmation is open. The palette's own AI gets the screen tools but not the input
-tools (the palette holds the keyboard).
+the agent and shows each action for ~2 s on the monitor it touches (click: stop), agent clicks
+show a short ring, and real mouse/keyboard input pauses the agent until 3 s after the user's last
+input. Super+Ctrl+Esc (`luneo agent stop`) ends every grant (those connections can't ask again)
+and a running palette AI request. No access at all while the screen is locked, a polkit dialog
+or a luneo confirmation is open. The palette's own AI runs without confirmations once the
+request is submitted (except logout, reboot, shutdown); it gets the screen tools but not the
+input tools (the palette holds the keyboard).
 
 For testing their own programs, agents get more (details in `docs/m9-agent-tools.md`): `exec`
 (command, args, env, cwd; waits for the program's window, logs to
@@ -262,11 +266,13 @@ For testing their own programs, agents get more (details in `docs/m9-agent-tools
 fullscreen; undoable), `screen_wait` until a change, stillness or a text (OCR), held keys and
 buttons (`key_down`/`key_up`, `mouse_down`/`mouse_up`, `hold_ms`; released when the user takes
 over, the connection ends or after 30 s), lossless PNG files and `screen_compare` with a diff
-image, `clipboard_set` and `clipboard_read` (reading asks separately, never password-manager
-entries). `test_monitor` creates a virtual monitor the user never sees: programs started there
-with `exec workspace=…` can be typed into by window address while the user keeps working; after
-a mouse action there the pointer and focus go back to the user. It goes away with the agent's
-connection. `desktop_state` also shows luneo's own palette, panel and toasts and the palette
+image, `clipboard_set` and `clipboard_read` (never password-manager entries). `test_monitor`
+creates a virtual monitor of the agent's own (up to 4, `LUNEO-TEST-n`) that the user watches in a
+small preview window: programs started there with `exec workspace=…` can be typed into by window
+address while the user keeps working; after a mouse action there the pointer and focus go back
+to the user. It goes when the user ends the grant, or 60 s after the connection closed (a new
+connection of the same agent takes it over); windows the agent didn't start come to the user's
+workspace. `desktop_state` also shows luneo's own palette, panel and toasts and the palette
 AI's state; `capture_ask` and `palette_show` (`query`, `submit`; a `>` command only with the grant) drive the palette visibly,
 `ai_wait` returns its answer.
 

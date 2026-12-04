@@ -1,6 +1,6 @@
-//! Clipboard for agents (M9b): `clipboard_set` under the agent grant, `clipboard_read` with
-//! its own per-connection permission (asked in the palette on first use). Only the current
-//! text is handed out, never password-manager entries, never the history.
+//! Clipboard for agents (M9b): `clipboard_set` and `clipboard_read` under the agent grant (M9d:
+//! no second permission for reading). Only the current text is handed out, never
+//! password-manager entries, never the history.
 
 use serde_json::{Value as Json, json};
 
@@ -26,7 +26,7 @@ pub fn tools() -> Vec<Json> {
         }),
         json!({
             "name": READ,
-            "description": "Read the text on the clipboard, e.g. after copying in an app. The user allows it once per connection (asked on the first call); password-manager entries are never given out.",
+            "description": "Read the text on the clipboard, e.g. after copying in an app. Password-manager entries and the history are never given out.",
             "inputSchema": { "type": "object", "properties": {} }
         }),
     ]

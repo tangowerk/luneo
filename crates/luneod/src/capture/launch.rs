@@ -34,8 +34,25 @@ pub fn is_tool(name: &str) -> bool {
 }
 
 /// Tools that need the agent grant (window_wait only reads, like desktop_state).
-pub fn needs_grant(name: &str) -> bool {
-    name == EXEC
+/// Where `exec`'s pids outlive a luneod restart (the next start closes their windows with a
+/// leftover test monitor instead of handing them to the user).
+fn placed_file() -> PathBuf {
+    let base = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_else(|| "/tmp".into());
+    PathBuf::from(base).join("luneo-exec-pids")
+}
+
+fn save_placed(pids: &[u32]) {
+    let text: String = pids.iter().map(|p| format!("{p}\n")).collect();
+    if let Err(e) = std::fs::write(placed_file(), text) {
+        eprintln!("luneod: {}: {e}", placed_file().display());
+    }
+}
+
+/// Pids `exec` started in an earlier run that still live (read once at start).
+pub fn load_placed() -> Vec<u32> {
+    let Ok(text) = std::fs::read_to_string(placed_file()) else { return Vec::new() };
+    let _ = std::fs::remove_file(placed_file());
+    text.lines().filter_map(|l| l.trim().parse().ok()).filter(|p| std::path::Path::new(&format!("/proc/{p}")).exists()).collect()
 }
 
 #[derive(Default)]
@@ -430,6 +447,7 @@ fn exec_on(app: &mut App, a: Args, cmd: String, cwd: Option<PathBuf>, ws: String
         let placed = &mut app.cap.launch.placed;
         placed.retain(|p| std::path::Path::new(&format!("/proc/{p}")).exists());
         placed.push(pid);
+        save_placed(&app.cap.launch.placed);
         let head = format!("started {cmd} (pid {pid}) on workspace {ws}; output in {}", log.display());
         if !a.wait_window.unwrap_or(true) {
             return reply(app, Ok((head, Vec::new())));
