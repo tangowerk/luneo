@@ -176,6 +176,7 @@ pub struct Cap {
     pub launch: launch::Launch,
     pub testmon: testmon::TestMon,
     pub preview: preview::Previews,
+    pub a11y: crate::a11y::A11y,
 }
 
 impl Cap {
@@ -1047,6 +1048,7 @@ pub fn state(app: &App) -> serde_json::Value {
         "agent": agent::state(app),
         "recording": video::state(app),
         "control": control::state(app),
+        "a11y": crate::a11y::state(app),
         "test_monitor": testmon::state(app),
     })
 }

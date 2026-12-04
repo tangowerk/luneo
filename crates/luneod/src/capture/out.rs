@@ -275,12 +275,67 @@ pub fn tesseract(shot: &Shot, langs: &str) -> Result<String, String> {
     Ok(text)
 }
 
+/// One line of OCR text with its box in shot pixels (x, y, w, h).
+pub struct OcrLine {
+    pub text: String,
+    pub rect: (u32, u32, u32, u32),
+}
+
+/// Runs tesseract with TSV output: text lines with their boxes (blocking; call from a thread).
+pub fn tesseract_lines(shot: &Shot, langs: &str) -> Result<Vec<OcrLine>, String> {
+    let data = png(shot)?;
+    let mut lines = parse_tsv(&tesseract_raw(&data, langs, None, true)?);
+    if lines.is_empty() {
+        lines = parse_tsv(&tesseract_raw(&data, langs, Some("11"), true)?);
+    }
+    Ok(lines)
+}
+
+/// Groups TSV words (level 5) by block, paragraph and line.
+fn parse_tsv(tsv: &str) -> Vec<OcrLine> {
+    let mut out: Vec<((u32, u32, u32), OcrLine)> = Vec::new();
+    for l in tsv.lines().skip(1) {
+        let f: Vec<&str> = l.split('\t').collect();
+        if f.len() < 12 || f[0] != "5" {
+            continue;
+        }
+        let word = f[11].trim();
+        let conf: f64 = f[10].parse().unwrap_or(-1.0);
+        if word.is_empty() || conf < 0.0 {
+            continue;
+        }
+        let n = |i: usize| f[i].parse::<u32>().unwrap_or(0);
+        let key = (n(2), n(3), n(4));
+        let (x, y, w, h) = (n(6), n(7), n(8), n(9));
+        match out.last_mut() {
+            Some((k, line)) if *k == key => {
+                let (lx, ly, lw, lh) = line.rect;
+                let (x0, y0) = (lx.min(x), ly.min(y));
+                let (x1, y1) = ((lx + lw).max(x + w), (ly + lh).max(y + h));
+                line.rect = (x0, y0, x1 - x0, y1 - y0);
+                line.text.push(' ');
+                line.text.push_str(word);
+            }
+            _ => out.push((key, OcrLine { text: word.to_string(), rect: (x, y, w, h) })),
+        }
+    }
+    out.into_iter().map(|(_, l)| l).collect()
+}
+
 fn tesseract_run(data: &[u8], langs: &str, psm: Option<&str>) -> Result<String, String> {
+    Ok(clean_ocr(&tesseract_raw(data, langs, psm, false)?))
+}
+
+fn tesseract_raw(data: &[u8], langs: &str, psm: Option<&str>, tsv: bool) -> Result<String, String> {
     let data = data.to_vec();
     let mut cmd = Command::new("tesseract");
     cmd.args(["stdin", "stdout", "-l", langs]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     if let Some(p) = psm {
         cmd.args(["--psm", p]);
+    }
+    // The config name goes after the options.
+    if tsv {
+        cmd.arg("tsv");
     }
     // SAFETY: only async-signal-safe calls between fork and exec.
     unsafe {
@@ -302,7 +357,7 @@ fn tesseract_run(data: &[u8], langs: &str, psm: Option<&str>) -> Result<String, 
     if !out.status.success() {
         return Err(format!("tesseract failed ({}); languages {langs} installed?", out.status));
     }
-    Ok(clean_ocr(&String::from_utf8_lossy(&out.stdout)))
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Trims tesseract output: no trailing spaces, at most one empty line in a row, no form feed.

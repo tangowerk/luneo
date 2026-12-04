@@ -406,6 +406,13 @@ pub const ACTIONS: &[Def] = &[
         schema: schema::<Empty>,
         run: agent_stop,
     },
+    Def {
+        name: crate::a11y::RESTORE,
+        class: Class::Reversible,
+        summary: "Set an element's text, value, checked state or selection back (undo of an agent's element change)",
+        schema: schema::<ElementRestoreParams>,
+        run: element_restore,
+    },
 ];
 
 pub fn find(name: &str) -> Option<&'static Def> {
@@ -1200,6 +1207,32 @@ fn palette_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         (true, _) => format!("palette opened, asked the AI {:?}", query.trim_start().trim_start_matches('<').trim()),
         (false, true) => format!("palette opened with {query:?}"),
         _ => "palette opened".into(),
+    };
+    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ElementRestoreParams {
+    bus: String,
+    path: String,
+    /// text, value, checked or selection
+    kind: String,
+    value: Json,
+    #[serde(default)]
+    label: Option<String>,
+}
+
+fn element_restore(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let q: ElementRestoreParams = params(p.clone())?;
+    if q.bus.is_empty() || q.path.is_empty() {
+        return Err(Error::new(code::INVALID_PARAMS, "bus and path of the element missing"));
+    }
+    let what = q.label.clone().unwrap_or_else(|| "element".into());
+    let effect = if dry {
+        format!("{what}: {} back to {}", q.kind, q.value)
+    } else {
+        crate::a11y::restore(app, p).map_err(failed)?
     };
     Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
 }

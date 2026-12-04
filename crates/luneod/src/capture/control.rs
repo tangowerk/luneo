@@ -58,6 +58,8 @@ const SETTLE_SHOT: Duration = Duration::from_millis(400);
 const RING_R: u32 = 22;
 const RING_TIME: Duration = Duration::from_millis(420);
 const RING_STEP: Duration = Duration::from_millis(35);
+/// Element frame (AT-SPI actions): how long it shows.
+const FRAME_TIME: Duration = Duration::from_millis(900);
 /// The compositor needs this to take an unmapped surface off screen (no-anim layer rule).
 const UNMAP_SETTLE: Duration = Duration::from_millis(90);
 /// Drag: motion steps and their interval (apps start a drag only after real time passes).
@@ -96,6 +98,8 @@ pub fn is_tool(name: &str) -> bool {
 struct Ring {
     start: Instant,
     timer: Option<RegistrationToken>,
+    /// A frame around an element (AT-SPI action) instead of the click ring.
+    frame: bool,
 }
 
 type DragDone = Box<dyn FnOnce(&mut App, Result<String, String>)>;
@@ -180,6 +184,7 @@ const COORDS: &str = "x, y are pixels of the newest screen_capture / screen_zoom
 fn point_props() -> Json {
     json!({
         "x": { "type": "number" }, "y": { "type": "number" },
+        "ref": { "type": "string", "description": "element ref from window_tree / window_find instead of x, y (its centre)" },
         "image": { "type": "integer", "description": "image id whose pixels x, y refer to (default: the newest)" },
         "window": { "type": "string", "description": "window address: x, y relative to it" },
         "global": { "type": "boolean" },
@@ -719,7 +724,10 @@ fn wait(app: &mut App, a: In, reply: Reply) {
         (None, Some(o)) => After::Output(o.clone()),
         (None, None) => After::Seen,
     };
-    let shot = a.screenshot.unwrap_or(true);
+    // An agent with a test monitor that hasn't looked at anything yet: don't photograph the
+    // user's own monitor unasked.
+    let unasked_user_screen = matches!(after, After::Seen) && app.cap.agent.last_image().is_none() && super::testmon::any(app);
+    let shot = a.screenshot.unwrap_or(!unasked_user_screen);
     later(app, Duration::from_secs_f64(secs), move |app| {
         let text = format!("waited {secs} s");
         if shot { shoot(app, text, after, reply) } else { reply(app, Ok((text, Vec::new()))) }
@@ -771,6 +779,13 @@ fn ready(app: &mut App, pause: bool) -> Result<(), String> {
         return Err("not done: a drag is still running".into());
     }
     Ok(())
+}
+
+/// Whether an element action (AT-SPI) on window `addr` may run now. The user's own input pauses
+/// it like mouse and keyboard tools, except in windows on a test monitor (like keys sent there).
+pub fn ready_for_element(app: &mut App, addr: &str) -> Result<(), String> {
+    let unseen = super::testmon::has_window(app, addr);
+    ready(app, !unseen)
 }
 
 /// A luneo confirmation must not take Enter or a click that may come from an agent.
@@ -1512,6 +1527,15 @@ fn act_text(app: &App, tool: &str, args: &Json) -> (String, Option<String>) {
         super::watch::ASK => "asks the palette AI".into(),
         super::testmon::TOOL => "uses its test monitor".into(),
         t if t.starts_with("screen_") => "looks at the screen".into(),
+        crate::a11y::TREE | crate::a11y::FIND => in_win("reads"),
+        crate::a11y::ACT => match args["action"].as_str() {
+            Some("set_text" | "insert_text") => in_win("fills in a field"),
+            Some("set_value") => in_win("sets a value"),
+            Some("select" | "deselect") => in_win("selects"),
+            Some("focus") => in_win("focuses an element"),
+            Some("scroll") => in_win("scrolls"),
+            _ => in_win("presses"),
+        },
         "window_close" => format!("closes {}", win.as_ref().map_or("a window", |w| w.0.as_str())),
         t if t.starts_with("window_") => format!("arranges {}", win.as_ref().map_or("a window", |w| w.0.as_str())),
         t => t.replace('_', " "),
@@ -1641,25 +1665,44 @@ fn draw_pill(app: &mut App, role: &Role) {
 }
 
 fn show_ring(app: &mut App, out: &str, (x, y): (f64, f64)) {
+    let r = RING_R as f64;
+    show_mark(app, out, (x - r, y - r, r * 2.0, r * 2.0), false);
+}
+
+/// Marks an element an agent acted on: a short fading frame around `rect` (global logical).
+pub fn show_frame(app: &mut App, (x, y, w, h): (f64, f64, f64, f64)) {
+    let Some(o) = super::outputs(app).into_iter().find(|o| o.contains(x + w / 2.0, y + h / 2.0)) else { return };
+    let pad = FRAME_PAD;
+    let (lx, ly) = ((x - o.x - pad).max(0.0), (y - o.y - pad).max(0.0));
+    let (lw, lh) = ((w + pad * 2.0).min(o.w - lx), (h + pad * 2.0).min(o.h - ly));
+    if lw < 4.0 || lh < 4.0 {
+        return;
+    }
+    show_mark(app, &o.name, (lx, ly, lw, lh), true);
+}
+
+/// Room around a marked element.
+const FRAME_PAD: f64 = 4.0;
+
+fn show_mark(app: &mut App, out: &str, (x, y, w, h): (f64, f64, f64, f64), frame: bool) {
     if super::testmon::is_test(out) {
         return;
     }
     if let Some(t) = app.cap.ctl.ring.as_mut().and_then(|r| r.timer.take()) {
         app.handle().remove(t);
     }
-    let r = RING_R as i32;
     let spec = Spec {
         layer: Layer::Overlay,
         anchor: Anchor::TOP | Anchor::LEFT,
-        size: (RING_R * 2, RING_R * 2),
-        margin: [y.round() as i32 - r, 0, 0, x.round() as i32 - r],
+        size: (w.round().max(1.0) as u32, h.round().max(1.0) as u32),
+        margin: [y.round() as i32, 0, 0, x.round() as i32],
         keyboard: KeyboardInteractivity::None,
         input: false,
         namespace: "luneo-capture",
         output: Some(out.to_string()),
         tiny: false,
     };
-    app.cap.ctl.ring = Some(Ring { start: Instant::now(), timer: None });
+    app.cap.ctl.ring = Some(Ring { start: Instant::now(), timer: None, frame });
     app.place(Role::AgentRing, spec);
     if app.is_mapped(&Role::AgentRing) {
         draw_ring(app);
@@ -1671,11 +1714,13 @@ fn ring_tick(app: &mut App) {
     let t = later(app, RING_STEP, |app| {
         let Some(r) = app.cap.ctl.ring.as_mut() else { return };
         r.timer = None;
-        if r.start.elapsed() >= RING_TIME {
+        if r.start.elapsed() >= if r.frame { FRAME_TIME } else { RING_TIME } {
             hide_ring(app);
             return;
         }
-        if app.is_mapped(&Role::AgentRing) {
+        // A frame doesn't change while it holds: no needless commits.
+        let holding = r.frame && r.start.elapsed() < FRAME_TIME.mul_f32(0.66);
+        if app.is_mapped(&Role::AgentRing) && !holding {
             draw_ring(app);
         }
         ring_tick(app);
@@ -1687,9 +1732,17 @@ fn ring_tick(app: &mut App) {
 
 fn draw_ring(app: &mut App) {
     let Some(r) = &app.cap.ctl.ring else { return };
-    let p = (r.start.elapsed().as_secs_f32() / RING_TIME.as_secs_f32()).min(1.0);
+    let frame = r.frame;
+    let total = if frame { FRAME_TIME } else { RING_TIME };
+    let p = (r.start.elapsed().as_secs_f32() / total.as_secs_f32()).min(1.0);
     let t = app.theme;
     app.present(&Role::AgentRing, move |_, c, w, h| {
+        if frame {
+            // Holds, then fades in the last third.
+            c.set_alpha(if p < 0.66 { 1.0 } else { 1.0 - (p - 0.66) / 0.34 * 0.9 });
+            c.border(1.0, 1.0, w - 2.0, h - 2.0, 6.0, 2.5, t.accent);
+            return Hits::default();
+        }
         let ease = 1.0 - (1.0 - p) * (1.0 - p);
         let rad = 5.0 + (w / 2.0 - 7.0) * ease;
         c.set_alpha(1.0 - p * 0.85);

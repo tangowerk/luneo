@@ -75,6 +75,7 @@ pub fn tools() -> Vec<Json> {
     v.extend(crate::capture::launch::tools());
     v.extend(crate::capture::clip::tools());
     v.extend(crate::capture::testmon::tools());
+    v.extend(crate::a11y::tools());
     v.push(json!({
         "name": READ_APPS,
         "description": "Search the installed applications by name, purpose or keyword; returns names, desktop ids and their extra actions.",
@@ -198,7 +199,13 @@ pub const POWER: [&str; 3] = ["system.logout", "system.reboot", "system.shutdown
 /// Tools that aren't actions (screen, input, launch, clipboard, test monitor).
 fn is_agent_tool(tool: &str) -> bool {
     use crate::capture::{agent, clip, control, launch, testmon, watch};
-    agent::is_tool(tool) || watch::is_tool(tool) || control::is_tool(tool) || launch::is_tool(tool) || clip::is_tool(tool) || tool == testmon::TOOL
+    agent::is_tool(tool)
+        || watch::is_tool(tool)
+        || control::is_tool(tool)
+        || launch::is_tool(tool)
+        || clip::is_tool(tool)
+        || tool == testmon::TOOL
+        || crate::a11y::is_tool(tool)
 }
 
 /// A tool call of a connection with a grant (also right after the user granted it).
@@ -319,7 +326,10 @@ pub fn agent_tool(app: &mut App, client: u64, req: u64, tool: &str, args: Json) 
         crate::ipc::reply(app, client, req, Ok(v));
     });
     if crate::capture::control::is_tool(tool) {
-        crate::capture::control::call(app, tool, args, reply);
+        let tool = tool.to_string();
+        crate::a11y::with_ref(app, args, reply, move |app, args, reply| crate::capture::control::call(app, &tool, args, reply));
+    } else if crate::a11y::is_tool(tool) {
+        crate::a11y::call(app, client, tool, args, reply);
     } else if crate::capture::launch::is_tool(tool) {
         crate::capture::launch::call(app, tool, args, reply);
     } else if crate::capture::clip::is_tool(tool) {

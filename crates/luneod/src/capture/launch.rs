@@ -148,7 +148,7 @@ impl Want {
 }
 
 /// Whether process `p` is `root` or one of its descendants.
-pub(super) fn descends(mut p: u32, root: u32) -> bool {
+pub(crate) fn descends(mut p: u32, root: u32) -> bool {
     for _ in 0..64 {
         if p == root {
             return true;
@@ -465,6 +465,9 @@ fn exec_on(app: &mut App, a: Args, cmd: String, cwd: Option<PathBuf>, ws: String
             t,
             Some(Box::new(move |_: &App| ended().is_some())),
             Box::new(move |app: &mut App, c, waited| {
+                // Hyprland's exec rule misses some apps (Chrome mapped on the user's workspace):
+                // move the window where it was asked for.
+                let c = c.map(|c| place_on(app, c, &ws));
                 let text = match (c, exit_code()) {
                     (Some(c), _) => format!("{head}\n{} (after {:.1} s)", describe(app, &c), waited.as_secs_f64()),
                     (None, Some(code)) => format!(
@@ -481,6 +484,26 @@ fn exec_on(app: &mut App, a: Args, cmd: String, cwd: Option<PathBuf>, ws: String
             }),
         );
     }));
+}
+
+/// Moves a window to workspace `ws` (silently) unless it is there; returns it as it is now.
+fn place_on(app: &mut App, c: Client, ws: &str) -> Client {
+    if c.workspace.name == ws || c.workspace.id.to_string() == ws {
+        return c;
+    }
+    let Some(h) = app.core.hypr.as_ref() else { return c };
+    let target = crate::hypr::lua_str(ws);
+    let addr = c.address.clone();
+    match h.dispatch(&format!("hl.dsp.window.move({{ workspace = {target}, follow = false, window = \"address:{addr}\" }})")) {
+        Ok(()) => {
+            eprintln!("luneod: exec: window {addr} mapped on workspace {}, moved to {ws}", c.workspace.name);
+            clients(app).into_iter().find(|x| x.address == addr).unwrap_or(c)
+        }
+        Err(e) => {
+            eprintln!("luneod: exec: moving {addr} to workspace {ws}: {e}");
+            c
+        }
+    }
 }
 
 type PidDone = Box<dyn FnOnce(&mut App, Option<u32>)>;
