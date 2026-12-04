@@ -182,6 +182,9 @@ pub fn level(target: Option<&str>, arg: &str) -> Result<(&'static str, Value), S
             }
             return Ok(("audio.mute", Value::Object(p)));
         }
+        "max" => ("value", json!(100)),
+        "min" if target.is_none() => ("value", json!(1)),
+        "min" => ("value", json!(0)),
         "+" => ("step", json!(1)),
         "-" => ("step", json!(-1)),
         a if a.starts_with('+') || a.starts_with('-') => ("delta", json!(a.parse::<i32>().map_err(|_| format!("not a number: {a}"))?)),

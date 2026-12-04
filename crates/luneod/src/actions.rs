@@ -106,6 +106,41 @@ pub const ACTIONS: &[Def] = &[
         run: window_close,
     },
     Def {
+        name: "display.kbd_backlight",
+        class: Class::Reversible,
+        summary: "Set or change the keyboard backlight (percent, or step = one device level; cycle = next level, wrapping)",
+        schema: schema::<KbdParams>,
+        run: display_kbd_backlight,
+    },
+    Def {
+        name: "app.run",
+        class: Class::Reversible,
+        summary: "Run a command (nothing to undo): focus = launch-or-focus by window class regex (restores a minimized match), here = start in the focused terminal's directory",
+        schema: schema::<RunParams>,
+        run: app_run,
+    },
+    Def {
+        name: "window.minimize",
+        class: Class::Reversible,
+        summary: "Minimize a window (default: the active one) into the info panel",
+        schema: schema::<WindowParams>,
+        run: window_minimize,
+    },
+    Def {
+        name: "window.restore",
+        class: Class::Reversible,
+        summary: "Restore a minimized window (default: the newest) to the current workspace",
+        schema: schema::<WindowParams>,
+        run: window_restore,
+    },
+    Def {
+        name: "window.close_all",
+        class: Class::Irreversible,
+        summary: "Close all windows, minimized ones included; unsaved data may be lost",
+        schema: schema::<Empty>,
+        run: window_close_all,
+    },
+    Def {
         name: "osd.show",
         class: Class::ReadOnly,
         summary: "Show the OSD with a value (no system change)",
@@ -819,8 +854,34 @@ struct MirrorParams {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct OutputParams {
-    /// PipeWire node name of the sink (see desktop_state audio.outputs).
+    /// PipeWire node name of the sink (see desktop_state audio.outputs), or "next" for the
+    /// available output after the current one (shows an OSD).
     name: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RunParams {
+    /// Shell command line.
+    command: String,
+    /// Regex on window classes: focus the most recent match instead of starting.
+    focus: Option<String>,
+    /// Start in the focused terminal's directory (else the home directory).
+    #[serde(default)]
+    here: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct KbdParams {
+    /// Absolute value in percent (rounded to the nearest device level).
+    value: Option<u8>,
+    /// Relative change in percent.
+    delta: Option<i32>,
+    /// Relative change in device levels.
+    step: Option<i32>,
+    /// Next level, wrapping from the brightest to off.
+    cycle: Option<bool>,
 }
 
 /// New percent from value / delta / step (exactly one).
@@ -903,6 +964,32 @@ fn display_brightness(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Erro
         inverse: changed.then(|| call("display.brightness", json!({ "value": cur }))),
         key: Some("display.brightness".into()),
         state: json!({ "value": new }),
+    })
+}
+
+fn display_kbd_backlight(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: KbdParams = params(p)?;
+    let k = crate::kbd::Kbd::find().ok_or_else(|| Error::new(code::UNAVAILABLE, "no keyboard backlight"))?;
+    let cur = k.level().ok_or_else(|| failed("cannot read the keyboard backlight"))?;
+    let new = match (p.value, p.delta, p.step, p.cycle) {
+        (Some(v), None, None, None) => k.level_of(v),
+        (None, Some(d), None, None) => k.level_of((k.percent_of(cur) as i32 + d).clamp(0, 100) as u8),
+        (None, None, Some(s), None) => (cur as i64 + s as i64).clamp(0, k.max as i64) as u32,
+        (None, None, None, Some(true)) => (cur + 1) % (k.max + 1),
+        _ => return Err(Error::new(code::INVALID_PARAMS, "give exactly one of value, delta, step, cycle")),
+    };
+    let changed = new != cur;
+    if !dry && changed {
+        k.set(new).map_err(failed)?;
+    }
+    if !dry {
+        app.show_osd(OsdState { kind: OsdKind::KbdBacklight, value: k.percent_of(new), muted: false });
+    }
+    Ok(Outcome {
+        effect: format!("keyboard backlight {cur} → {new} (of {})", k.max),
+        inverse: changed.then(|| call("display.kbd_backlight", json!({ "value": k.percent_of(cur) }))),
+        key: Some("display.kbd_backlight".into()),
+        state: json!({ "level": new, "max": k.max }),
     })
 }
 
@@ -996,6 +1083,61 @@ fn window_close(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         h.dispatch(&format!("hl.dsp.window.close({{ window = \"address:0x{hex}\" }})")).map_err(failed)?;
     }
     Ok(Outcome { effect: format!("close window {label}"), inverse: None, key: None, state: Json::Null })
+}
+
+fn app_run(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: RunParams = params(p)?;
+    if p.command.trim().is_empty() {
+        return Err(Error::new(code::INVALID_PARAMS, "command is empty"));
+    }
+    let done = crate::launch::run(app, &p.command, p.focus.as_deref(), p.here, dry).map_err(failed)?;
+    let effect = match done {
+        crate::launch::Done::Focused(w) => format!("focus {w}"),
+        crate::launch::Done::Restored(w) => format!("restore {w}"),
+        crate::launch::Done::Started(Some(d)) => format!("start {} in {}", p.command, d.display()),
+        crate::launch::Done::Started(None) => format!("start {}", p.command),
+    };
+    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
+}
+
+fn window_minimize(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: WindowParams = params(p)?;
+    let addr = match &p.address {
+        Some(a) => Some(hex_addr(a)?),
+        None => app.core.hypr.as_ref().and_then(|h| h.model.active_window.as_ref()).map(|w| w.address.clone()),
+    };
+    let (class, title, from) = crate::minimize::minimize(app, addr.as_deref(), dry).map_err(failed)?;
+    Ok(Outcome {
+        effect: format!("minimize {class} \"{title}\" (from workspace {from})"),
+        inverse: addr.map(|a| call("window.restore", json!({ "address": a }))),
+        key: None,
+        state: Json::Null,
+    })
+}
+
+fn window_restore(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: WindowParams = params(p)?;
+    let (addr, class, title, to) = crate::minimize::restore(app, p.address.as_deref(), dry).map_err(failed)?;
+    Ok(Outcome {
+        effect: format!("restore {class} \"{title}\" to workspace {to}"),
+        inverse: Some(call("window.minimize", json!({ "address": addr }))),
+        key: None,
+        state: Json::Null,
+    })
+}
+
+fn window_close_all(app: &mut App, _p: Json, dry: bool) -> Result<Outcome, Error> {
+    let h = app.core.hypr.as_ref().ok_or_else(|| Error::new(code::UNAVAILABLE, "no Hyprland connection"))?;
+    let clients: Vec<hypr::Client> = h.clients().map_err(failed)?.into_iter().filter(|c| c.mapped).collect();
+    if !dry {
+        for c in &clients {
+            if let Err(e) = h.dispatch(&format!("hl.dsp.window.close({{ window = \"address:{}\" }})", c.address)) {
+                eprintln!("luneod: close all: {}: {e}", c.address);
+            }
+        }
+    }
+    let n = clients.len();
+    Ok(Outcome { effect: format!("close all {n} windows"), inverse: None, key: None, state: json!({ "windows": n }) })
 }
 
 fn hex_addr(address: &str) -> Result<String, Error> {
@@ -1804,9 +1946,18 @@ fn display_mirror(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 }
 
 fn audio_output(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: OutputParams = params(p)?;
+    let mut p: OutputParams = params(p)?;
     let a = app.core.audio.as_mut().ok_or_else(|| Error::new(code::UNAVAILABLE, "no PipeWire connection"))?;
     let outs = a.outputs();
+    let next = p.name == "next";
+    if next {
+        if outs.is_empty() {
+            return Err(failed("no available audio output"));
+        }
+        let cur = a.default_output();
+        let i = outs.iter().position(|o| Some(&o.name) == cur.as_ref()).map_or(0, |i| (i + 1) % outs.len());
+        p.name = outs[i].name.clone();
+    }
     let target = outs.iter().find(|o| o.name == p.name).ok_or_else(|| {
         let names: Vec<_> = outs.iter().map(|o| o.name.as_str()).collect();
         Error::new(code::INVALID_PARAMS, format!("no available output {:?} (available: {})", p.name, names.join(", ")))
@@ -1815,6 +1966,10 @@ fn audio_output(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let old = a.default_output();
     if !dry && old.as_deref() != Some(&p.name) {
         a.set_default_output(&p.name).map_err(failed)?;
+    }
+    if !dry && next {
+        app.osd_text = desc.clone();
+        app.show_osd(OsdState { kind: OsdKind::Output, value: 0, muted: false });
     }
     Ok(Outcome {
         effect: format!("audio output {desc}"),

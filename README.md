@@ -47,7 +47,7 @@ Runs on Hyprland ≥ 0.55 (Lua config) with a Vulkan driver.
 
 ## CLI
 ```
-luneo volume [+|-|+N|-N|N|mute|unmute|toggle]   luneo brightness [+|-|+N|-N|N]
+luneo volume [+|-|+N|-N|N|mute|unmute|toggle]   luneo brightness [+|-|+N|-N|N|max|min]
 luneo theme <name>                              luneo set osd.timeout_ms 900
 luneo panel [toggle|show|hide] [pointer]        luneo item "Title" body=… kind=needs urgency=urgent
 luneo palette [toggle|show|hide]                luneo ask [--dry-run] [--new] "mach leiser"
@@ -63,7 +63,16 @@ luneo run <action> key=value … [--dry-run] [--yes]
 luneo undo | journal | actions | introspect | subscribe [prefix …]
 luneo mcp                                       MCP server on stdio (for agents)
 luneo agent stop                                kill switch: end all agent screen/input access
+luneo minimize [ADDR] | restore [ADDR]          minimize into the panel's side column / bring back
+luneo launch [--focus REGEX] [--here] -- CMD    launch-or-focus; --here: focused terminal's directory
+luneo close-all [--yes]                         close every window (menu: second Enter)
+luneo kbd [cycle|+|-|N]                         keyboard backlight (leds *kbd_backlight*)
+luneo output next|<sink>                        next audio output (OSD)
 ```
+
+The info panel's side column (left of the column) lists minimized windows with a snapshot
+and a lookup of every described Hyprland bind, the palette prefixes and the capture overlay
+keys: type to filter, Enter runs a bind (replayed through the virtual keyboard).
 
 Config: `~/.config/luneo/luneo.toml` (reloaded on save; settings and `luneo set` keep comments).
 

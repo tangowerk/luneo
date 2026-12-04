@@ -16,6 +16,8 @@ pub enum OsdKind {
     KbdBacklight,
     /// Media player: artist, title and cover of the active player (`muted`: paused).
     Media,
+    /// Audio output switched: its name (`App::osd_text`), no bar.
+    Output,
 }
 
 impl OsdKind {
@@ -47,6 +49,7 @@ impl OsdKind {
             OsdKind::KbdBacklight => "\u{f030c}",
             OsdKind::Media if muted => "\u{f03e4}",
             OsdKind::Media => "\u{f040a}",
+            OsdKind::Output => "\u{f04c3}",
         }
     }
 }
@@ -151,7 +154,7 @@ pub fn frame_interval(t: &Theme) -> Duration {
 
 /// Paints the OSD into a surface of `surface_h` logical px (physical height / scale, so the
 /// box ends on a whole pixel even at fractional scales).
-pub fn paint(c: &mut Canvas, t: &Theme, st: &OsdState, vis: f32, surface_h: f32, media: Option<&crate::media::View>) {
+pub fn paint(c: &mut Canvas, t: &Theme, st: &OsdState, vis: f32, surface_h: f32, media: Option<&crate::media::View>, text: &str) {
     let g = geometry(t, st.kind);
     c.set_alpha(vis);
     c.set_offset(0.0, (1.0 - vis) * t.motion.enter_y);
@@ -175,6 +178,15 @@ pub fn paint(c: &mut Canvas, t: &Theme, st: &OsdState, vis: f32, surface_h: f32,
     let off = st.muted;
     let fg = if off { t.muted } else { t.text };
     c.text(x + PAD_X, cy, st.kind.icon(st.value, st.muted), Font { family: ICON_FONT, size: ICON, weight: 400 }, fg);
+    if st.kind == OsdKind::Output {
+        let f = Font { family: t.font_ui, size: t.fs_body, weight: 400 };
+        let tx = x + PAD_X + ICON + GAP;
+        let s = fit(c, text, f, x + w - PAD_X - tx);
+        c.text(tx, cy, &s, f, t.text);
+        c.set_alpha(1.0);
+        c.set_offset(0.0, 0.0);
+        return;
+    }
 
     let num_font = Font { family: t.font_num, size: t.fs_body, weight: 400 };
     let num_w = c.measure("100", num_font);

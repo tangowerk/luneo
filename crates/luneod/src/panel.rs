@@ -85,6 +85,10 @@ pub enum Hit {
     Media(crate::media::Cmd),
     /// Agent pill: show the hidden test monitor previews.
     Preview,
+    /// Side column: restore a minimized window (address).
+    Restore(String),
+    /// Side column: lookup row (index into the filtered rows).
+    Bind(usize),
 }
 
 /// Per-row interaction state of the column (keyboard mode).
@@ -123,7 +127,7 @@ pub fn shadow_room(t: &Theme) -> (f32, f32, f32) {
     }
 }
 
-fn shadow(c: &mut Canvas, t: &Theme, x: f32, y: f32, w: f32, h: f32, r: f32) {
+pub(crate) fn shadow(c: &mut Canvas, t: &Theme, x: f32, y: f32, w: f32, h: f32, r: f32) {
     if let Some(s) = t.shadow {
         c.shadow(x, y + s.dy, w, h, r, s.blur * 0.5, s.color);
     }
@@ -145,6 +149,13 @@ pub fn column_top(t: &Theme) -> f32 {
 pub fn column_surface_w(t: &Theme) -> u32 {
     let (side, _, _) = shadow_room(t);
     (side + COL_W + t.strip_inset).ceil() as u32
+}
+
+/// Side column surface (M10): sits left of the column with `COL_GAP` between the boxes.
+/// Returns (surface width, right margin).
+pub fn side_surface(t: &Theme) -> (u32, i32) {
+    let (side, _, _) = shadow_room(t);
+    ((2.0 * side + COL_W).ceil() as u32, (t.strip_inset + COL_W + COL_GAP - side).round() as i32)
 }
 
 /// Largest column box height on an output of logical height `out_h`.
@@ -169,15 +180,15 @@ pub fn toast_top(t: &Theme) -> f32 {
     (t.strip_inset + TOAST_TOP - top).max(0.0)
 }
 
-fn label(t: &Theme, s: &str) -> String {
+pub(crate) fn label(t: &Theme, s: &str) -> String {
     if t.label_upper { s.to_uppercase() } else { s.to_string() }
 }
 
-fn ui(t: &Theme, size: f32, strong: bool) -> Font {
+pub(crate) fn ui(t: &Theme, size: f32, strong: bool) -> Font {
     Font { family: t.font_ui, size, weight: if strong { t.weight_strong } else { 400 } }
 }
 
-fn num(t: &Theme, size: f32, strong: bool) -> Font {
+pub(crate) fn num(t: &Theme, size: f32, strong: bool) -> Font {
     Font { family: t.font_num, size, weight: if strong { t.weight_strong } else { 400 } }
 }
 
@@ -206,12 +217,12 @@ fn preview_h(img: &crate::notify::NImage, w: f32) -> f32 {
     (w * img.h as f32 / img.w as f32).clamp(24.0, PREVIEW_MAX_H).round()
 }
 
-fn enter(c: &mut Canvas, t: &Theme, vis: f32) {
+pub(crate) fn enter(c: &mut Canvas, t: &Theme, vis: f32) {
     c.set_alpha(vis);
     c.set_offset(0.0, -(1.0 - vis) * t.motion.enter_y);
 }
 
-fn leave(c: &mut Canvas) {
+pub(crate) fn leave(c: &mut Canvas) {
     c.set_alpha(1.0);
     c.set_offset(0.0, 0.0);
 }
@@ -410,7 +421,7 @@ fn needs_row(c: &mut Canvas, t: &Theme, it: &Item, x: f32, y: f32, w: f32, hits:
 }
 
 /// `s` shortened with "…" to fit `max_w`.
-fn fit(c: &mut Canvas, s: &str, f: Font, max_w: f32) -> String {
+pub(crate) fn fit(c: &mut Canvas, s: &str, f: Font, max_w: f32) -> String {
     if c.measure(s, f) <= max_w {
         return s.to_string();
     }
@@ -619,7 +630,7 @@ fn notice_row(c: &mut Canvas, t: &Theme, it: &Item, x: f32, y: f32, w: f32, hits
     h
 }
 
-fn selection(c: &mut Canvas, t: &Theme, mark: usize, x: f32, y: f32, w: f32, h: f32) {
+pub(crate) fn selection(c: &mut Canvas, t: &Theme, mark: usize, x: f32, y: f32, w: f32, h: f32) {
     if t.selection_edge {
         c.rect(x, y, 2.0, h, t.accent);
     } else {

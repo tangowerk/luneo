@@ -1238,6 +1238,13 @@ fn send_keys(app: &mut App, seq: &[(Vec<usize>, xkb::Keysym)]) -> Result<(), Str
     Ok(())
 }
 
+/// Presses one combination ("super+shift+b") with the virtual keyboard, for luneo's own use
+/// (the panel's lookup replays a bind); no agent grant involved.
+pub fn press_combo(app: &mut App, combo: &str) -> Result<(), String> {
+    let k = parse_combo(combo)?;
+    send_keys(app, &[k])
+}
+
 fn keys(app: &mut App, a: &In) -> Result<(String, After), String> {
     let spec = a.keys.as_deref().unwrap_or("").trim();
     if spec.is_empty() {
