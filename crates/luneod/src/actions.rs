@@ -164,7 +164,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "panel.show",
         class: Class::ReadOnly,
-        summary: "Open the panel; mode: all (default), themes, backgrounds, clipboard, emoji, menu or keys; query puts text into its search (\"< …\" asks the AI), submit: true runs such an AI request right away (then ai_wait waits for the answer) or a shell command \"> …\" (in a terminal, background: true without; needs the agent grant)",
+        summary: "Open the panel; mode: all (default), themes, backgrounds, clipboard, emoji, menu, keys or setup; query puts text into its search (\"< …\" asks the AI), submit: true runs such an AI request right away (then ai_wait waits for the answer) or a shell command \"> …\" (in a terminal, background: true without; needs the agent grant)",
         schema: schema::<PanelParams>,
         run: panel_show,
     },
@@ -1309,7 +1309,7 @@ fn app_launch(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 fn panel_mode(p: &PanelParams) -> Result<palette::Mode, Error> {
     match p.mode.as_deref() {
         None => Ok(palette::Mode::All),
-        Some(m) => palette::Mode::parse(m).ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("mode: expected all, themes, backgrounds, clipboard, emoji, menu or keys, got {m:?}"))),
+        Some(m) => palette::Mode::parse(m).ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("mode: expected all, themes, backgrounds, clipboard, emoji, menu, keys or setup, got {m:?}"))),
     }
 }
 
