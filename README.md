@@ -1,11 +1,11 @@
 # luneo
 
-A desktop layer for Arch Linux + Hyprland: OSD, a panel card (search + dashboard), notifications,
+A desktop layer for Arch Linux + Hyprland: OSD, a panel (search + dashboard), notifications,
 lock, window management and AI actions in one small Rust daemon. Goals: low memory (the whole
 layer well below 50 MB PSS), no wakeups while idle, one consistent style, every change undoable.
 
 **Status: experimental.** The renderer, the OSD, the daemon skeleton (IPC, actions with undo,
-config, Hyprland/PipeWire/brightness sources) the panel card on Super+Space (search over apps, windows, actions, settings, calculator, shell,
+config, Hyprland/PipeWire/brightness sources) the panel on Super+Space (search over apps, windows, actions, settings, calculator, shell,
 web search and key binds, around it clock, status, quick settings, media and notifications;
 toasts; battery/network/VPN via UPower and NetworkManager, high load via kernel PSI) and AI
 input (`<` in the search: natural language → actions, one undo per request; OpenAI-compatible

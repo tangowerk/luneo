@@ -1,17 +1,17 @@
-# M11a – the panel card
+# M11a – the panel (code: card.rs)
 
 Decisions: SPEC 2026-12-04 (layout redesign, M11 mockup layout A, M11a gaps). Built in one session together with
 B-007 (cursor, paste at the cursor, match highlighting).
 
 ## What changed
 One surface replaces the palette, the info panel (strip + column), the side column, the marker and the hot
-corners: the card on Super+Space (`luneo panel`). Hidden, luneo shows nothing but OSD, toasts and pills.
+corners: the panel on Super+Space (`luneo panel`). Hidden, luneo shows nothing but OSD, toasts and pills.
 
 - `card.rs`: card state, geometry, open/close fade (alpha + offset), the dim catcher, the dashboard paint, areas
   and keys, snapshots. Size: w = min(max(W·2/3, 1400), 2200, W−64), h = min(max(H·3/4, 820), 1100, H−64);
   wide (three columns: quick settings 420 | main | notifications 440) from w ≥ 1800, else narrow (main +
   notifications/quick settings 400, status line under the search).
-- `palette.rs` is now the search and the modes of the card: all, themes, backgrounds, clipboard, emoji, menu and
+- `palette.rs` is now the search and the modes of the panel: all, themes, backgrounds, clipboard, emoji, menu and
   the new `keys` (F1). Results carry match indices (nucleo) for highlighting. The input has a cursor
   (Left/Right, Ctrl = word, Home/End, Ctrl+E, Backspace/Delete at the cursor, Ctrl+U/W, Shift+Insert and
   clipboard paste at the cursor).
@@ -30,7 +30,7 @@ corners: the card on Super+Space (`luneo panel`). Hidden, luneo shows nothing bu
 ## Rename (hard, no aliases)
 CLI `luneo palette …` → `luneo panel [toggle|show|hide] [MODE] [QUERY…]`; actions `palette.*` → `panel.show`,
 `panel.toggle`, `panel.hide`, `panel.type`, `panel.snapshot`; MCP `palette_show` → `panel_show`.
-`desktop_state` reports `ui.panel` (card) and `ui.search` (mode, query, cursor, area, results). KC's
+`desktop_state` reports `ui.panel` and `ui.search` (mode, query, cursor, area, results). KC's
 `~/.config/hypr/luneo/bindings/utilities.lua` (backup `*.luneo-bak-20261204-174149`) and `scripts/dev-binds.sh`
 switched.
 
@@ -44,7 +44,7 @@ switched.
 | first frame | 17–24 ms (DP-2), 20 ms (eDP-1) |
 
 ## Deviations
-- No 98 → 100 % scale on open: the renderer has no scale transform; the card fades and slides instead.
+- No 98 → 100 % scale on open: the renderer has no scale transform; the panel fades and slides instead.
 - The notification `r` reply shortcut is gone (typing goes to the search); reply via Tab menu or the button.
 - Results have no group headers yet; the kind tag at the right names the group.
 - Minimized windows have no own section until M11b; they are found as windows (Enter restores).

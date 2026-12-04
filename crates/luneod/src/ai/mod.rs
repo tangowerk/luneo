@@ -476,7 +476,7 @@ pub fn notifications(app: &App) -> String {
     out
 }
 
-/// luneo's own surfaces: the panel card, toasts.
+/// luneo's own surfaces: the panel, toasts.
 fn ui_summary(app: &App) -> String {
     let pal = match app.ui.pal.open.as_deref() {
         Some(p) => format!(
