@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>luneo – Tastenbelegung (Vorschlag)</title>
+<style>
+  :root {
+    --bg: #15171a; --panel: #1d2024; --key: #262a30; --line: #343a42; --text: #e6e6e6; --dim: #8b929b;
+    --nav: #4f8fd6; --move: #b07be0; --sys: #e08a4f; --app: #5cb37a; --clip: #d1b84a;
+    --new: #5cd68a; --moved: #e6b84a; --removed: #e0605c;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 "Adwaita Sans", sans-serif; }
+  main { max-width: 1280px; margin: 0 auto; padding: 28px 32px 80px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 17px; margin: 36px 0 10px; display: flex; align-items: baseline; gap: 12px; }
+  h2 small { color: var(--dim); font-weight: normal; font-size: 13px; }
+  p.lead { color: var(--dim); margin: 0 0 18px; max-width: 900px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; background: var(--panel);
+            padding: 10px 14px; border-radius: 10px; position: sticky; top: 0; z-index: 5; border: 1px solid var(--line); }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+  .sw { width: 14px; height: 14px; border-radius: 4px; display: inline-block; }
+  .legend label { margin-left: auto; font-size: 13px; color: var(--dim); cursor: pointer; }
+  .kbd { display: flex; gap: 18px; align-items: flex-start; }
+  .main-block { display: flex; flex-direction: column; gap: 5px; }
+  .row { display: flex; gap: 5px; }
+  .key { --u: 58px; width: calc(var(--w, 1) * var(--u) + (var(--w, 1) - 1) * 5px); height: 66px; border-radius: 7px;
+         background: var(--key); border: 1px solid var(--line); position: relative; padding: 4px 5px 3px;
+         display: flex; flex-direction: column; justify-content: flex-end; overflow: hidden; }
+  .key .cap { position: absolute; top: 3px; left: 6px; font: 11px "JetBrainsMono Nerd Font", monospace; color: var(--dim); }
+  .key .lbl { font-size: 10px; line-height: 1.12; font-weight: 600; hyphens: auto; overflow-wrap: anywhere; }
+  .key .old { font-size: 9px; hyphens: auto; overflow-wrap: anywhere; line-height: 1.1; color: var(--removed); text-decoration: line-through; opacity: .85; }
+  .key.mod { background: #1f2227; color: var(--dim); }
+  .key.mod .cap { font-size: 12px; }
+  .key.held { background: #2f3540; border-color: #6a7380; }
+  .key.held .cap { color: var(--text); font-weight: 600; }
+  .key.k-nav { background: color-mix(in srgb, var(--nav) 28%, var(--key)); border-color: color-mix(in srgb, var(--nav) 60%, var(--line)); }
+  .key.k-move { background: color-mix(in srgb, var(--move) 28%, var(--key)); border-color: color-mix(in srgb, var(--move) 60%, var(--line)); }
+  .key.k-sys { background: color-mix(in srgb, var(--sys) 28%, var(--key)); border-color: color-mix(in srgb, var(--sys) 60%, var(--line)); }
+  .key.k-app { background: color-mix(in srgb, var(--app) 28%, var(--key)); border-color: color-mix(in srgb, var(--app) 60%, var(--line)); }
+  .key.k-clip { background: color-mix(in srgb, var(--clip) 26%, var(--key)); border-color: color-mix(in srgb, var(--clip) 60%, var(--line)); }
+  .key .badge { position: absolute; top: 4px; right: 4px; width: 9px; height: 9px; border-radius: 50%; }
+  .badge.new { background: var(--new); } .badge.moved { background: var(--moved); }
+  .key.only-removed { border-style: dashed; border-color: color-mix(in srgb, var(--removed) 70%, var(--line)); }
+  body.hide-removed .old, body.hide-removed .only-removed .old { display: none; }
+  body.hide-removed .key.only-removed { border-style: solid; border-color: var(--line); }
+  .arrows { display: grid; grid-template-columns: repeat(3, 58px); gap: 5px; margin-top: calc(3 * 71px); }
+  .arrows .key { width: 58px; }
+  .extra { margin-top: 10px; color: var(--dim); font-size: 13px; }
+  .extra b { color: var(--text); font-weight: 600; }
+  .empty-note { color: var(--dim); font-size: 13px; margin: -4px 0 8px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; background: var(--panel); border-radius: 10px; overflow: hidden; }
+  th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--dim); font-weight: 600; background: #23272c; }
+  td.combo { font-family: "JetBrainsMono Nerd Font", monospace; font-size: 12px; white-space: nowrap; }
+  tr.s-removed td { color: var(--dim); } tr.s-removed td.what { text-decoration: line-through; }
+  .st { font-size: 11px; padding: 1px 7px; border-radius: 9px; white-space: nowrap; }
+  .st.new { background: color-mix(in srgb, var(--new) 30%, transparent); }
+  .st.moved { background: color-mix(in srgb, var(--moved) 30%, transparent); }
+  .st.removed { background: color-mix(in srgb, var(--removed) 30%, transparent); }
+  .st.keep { background: #30353c; color: var(--dim); }
+  ol.open li { margin-bottom: 6px; }
+  ol.open b { color: var(--moved); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Tastenbelegung – Vorschlag</h1>
+  <p class="lead">Grundregel: der Modifier sagt die Aktionsart. <b>Super</b> = häufigste Aktionen, <b>+Shift</b> = dieselbe Taste, aber verschieben,
+    <b>+Strg</b> = System und luneo, <b>+Alt</b> = Apps (vorerst leer bis auf die Return-Familie). Super+Space öffnet Palette und Info-Panel,
+    App-Binds entfallen (Apps über die Palette, Enter fokussiert ein vorhandenes Fenster, Tab → neues Fenster). Deutsche Tastatur (QWERTZ).</p>
+
+  <div class="legend">
+    <span><i class="sw" style="background:var(--nav)"></i>Fenster &amp; Navigation</span>
+    <span><i class="sw" style="background:var(--move)"></i>Verschieben</span>
+    <span><i class="sw" style="background:var(--sys)"></i>System &amp; luneo</span>
+    <span><i class="sw" style="background:var(--app)"></i>Starten</span>
+    <span><i class="sw" style="background:var(--clip)"></i>Zwischenablage</span>
+    <span><i class="sw" style="background:var(--new);border-radius:50%"></i>neu</span>
+    <span><i class="sw" style="background:var(--moved);border-radius:50%"></i>hierher verschoben</span>
+    <span><s style="color:var(--removed)">rot durchgestrichen</s> = entfällt</span>
+    <label><input type="checkbox" id="showRemoved" checked> Gestrichenes zeigen</label>
+  </div>
+
+  <div id="layers"></div>
+
+  <h2>Ohne Super <small>unverändert, zur Vollständigkeit</small></h2>
+  <table id="nosuper"></table>
+
+  <h2>Offene Punkte <small>meine Wahl, bitte bestätigen oder ändern</small></h2>
+  <ol class="open">
+    <li><b>Schließen:</b> Super+W behalten, Super+Q streichen (W ist der Omarchy-Standard, den du gewohnt bist). Oder umgekehrt?</li>
+    <li><b>Größe ändern:</b> nur noch eine Stufe (±100 px) auf Super+ß/´ (Breite) und Super+Shift+ß/´ (Höhe); die feinen (Alt, ±25) und groben (Strg, ±300) Stufen entfallen, die Maus (Super+Rechtsklick) bleibt.</li>
+    <li><b>Zoom</b> zieht von Super+Strg+Z auf Super+Strg+´ / ß / 0 (rein, raus, zurück); Super+Strg+Z wird <b>Rückgängig</b> (bisher Super+Alt+Z).</li>
+    <li><b>Super+Strg+Tab</b> (vorheriger Workspace) ist Navigation auf der Strg-Schicht, also eine Ausnahme vom Prinzip. Behalten oder streichen?</li>
+    <li><b>Volle Breite</b> (bisher Super+Alt+F) und <b>Fenster → Scratchpad</b> (bisher Super+Alt+S) ziehen auf Super+Shift+F / Super+Shift+S, weil Alt für Apps reserviert ist.</li>
+    <li><b>Return-Familie</b> bricht das Prinzip bewusst: Browser auf Super+Shift+Return, Herdr auf Super+Strg+Return.</li>
+    <li><b>Super+^</b> (Quake-Konsole) ist in der Config als <code>grave</code> gebunden; auf deinem deutschen Layout ist noch zu prüfen, welche Taste das wirklich ist (verify).</li>
+  </ol>
+
+  <h2>Alle Änderungen <small>alt → neu</small></h2>
+  <table id="changes"></table>
+</main>
+
+<script>
+// Keyboard geometry (German QWERTZ, main block). Each entry: [id, cap, width].
+const ROWS = [
+  [["Esc","Esc",1],["gap","",0.5],["Print","Druck",1]],
+  [["^","^",1],["1","1",1],["2","2",1],["3","3",1],["4","4",1],["5","5",1],["6","6",1],["7","7",1],["8","8",1],["9","9",1],["0","0",1],["ß","ß",1],["´","´",1],["BS","⌫",1.8]],
+  [["Tab","Tab",1.4],["Q","Q",1],["W","W",1],["E","E",1],["R","R",1],["T","T",1],["Z","Z",1],["U","U",1],["I","I",1],["O","O",1],["P","P",1],["Ü","Ü",1],["+","+",1],["Return","⏎",1.4]],
+  [["Caps","Caps",1.7],["A","A",1],["S","S",1],["D","D",1],["F","F",1],["G","G",1],["H","H",1],["J","J",1],["K","K",1],["L","L",1],["Ö","Ö",1],["Ä","Ä",1],["#","#",1],["gap","",1.1]],
+  [["LShift","Shift",1.3],["<","<",1],["Y","Y",1],["X","X",1],["C","C",1],["V","V",1],["B","B",1],["N","N",1],["M","M",1],[",",",",1],[".",".",1],["-","-",1],["RShift","Shift",2.4]],
+  [["LCtrl","Strg",1.3],["Super","Super",1.3],["LAlt","Alt",1.3],["Space","Leertaste",6.2],["AltGr","AltGr",1.3],["RCtrl","Strg",1.3]],
+];
+const MODKEYS = new Set(["LShift","RShift","LCtrl","RCtrl","Super","LAlt","AltGr","Caps","BS"]);
+
+const LAYERS = [
+  {id:"super", title:"Super", held:["Super"]},
+  {id:"shift", title:"Super + Shift", held:["Super","LShift"], sub:"verschieben / stärkere Variante"},
+  {id:"ctrl", title:"Super + Strg", held:["Super","LCtrl"], sub:"System und luneo"},
+  {id:"alt", title:"Super + Alt", held:["Super","LAlt"], sub:"Apps (vorerst nur Tmux)"},
+  {id:"shiftalt", title:"Super + Shift + Alt", held:["Super","LShift","LAlt"], sub:"leise verschieben, Workspace → Monitor"},
+  {id:"shiftctrl", title:"Super + Shift + Strg", held:["Super","LShift","LCtrl"], sub:"Fenster → Monitor"},
+  {id:"ctrlalt", title:"Super + Strg + Alt", held:["Super","LCtrl","LAlt"], sub:"wird leer"},
+];
+
+// [layer, key, label, kind, status, note]   status: keep | new | moved | removed
+const D = [];
+const b = (layer, key, label, kind, status = "keep", note = "") => D.push({layer, key, label, kind, status, note});
+const digits = ["1","2","3","4","5","6","7","8","9","0"];
+
+// Super
+b("super","Space","Palette + Info-Panel","sys","new","bisher Super+K (Palette); Super+Space war Info-Panel");
+b("super","K","Palette","sys","removed","→ Super+Space");
+b("super","N","Info-Panel","sys","removed","Panel kommt mit Super+Space und über die Hot Corners");
+b("super","Super","Info-Panel (Super-Tap)","sys","removed","Tap tut nichts mehr");
+b("super","Return","Terminal (cwd)","app");
+b("super","W","Fenster schließen","nav","keep","offen: W oder Q");
+b("super","Q","Fenster schließen","nav","removed","Dublette von Super+W");
+b("super","F","Vollbild","nav");
+b("super","T","Floating ↔ Tiling","nav");
+b("super","J","Split umschalten","nav");
+b("super","P","Pseudo-Tiling","nav");
+b("super","M","Minimieren","nav");
+b("super","S","Scratchpad zeigen","nav");
+b("super","^","Quake-Konsole","nav","keep","gebunden als grave (verify)");
+b("super","Tab","Nächster Workspace","nav");
+digits.forEach((k,i)=>b("super",k,"WS "+(i+1),"nav"));
+b("super","ß","Breite −","nav");
+b("super","´","Breite +","nav");
+b("super","Left","Fokus ←","nav"); b("super","Right","Fokus →","nav"); b("super","Up","Fokus ↑","nav"); b("super","Down","Fokus ↓","nav");
+b("super","A","Alles auswählen","clip"); b("super","C","Kopieren","clip"); b("super","V","Einfügen","clip"); b("super","X","Ausschneiden","clip");
+b("super","Esc","Systemmenü","sys");
+b("super","G","Fenstergruppe an/aus","nav","removed","Gruppen gestrichen");
+
+// Super+Shift
+b("shift","Return","Browser","app","keep","Return-Familie (Ausnahme)");
+digits.forEach((k,i)=>b("shift",k,"Fenster → WS "+(i+1),"move"));
+b("shift","Left","Fenster tauschen ←","move"); b("shift","Right","Fenster tauschen →","move");
+b("shift","Up","Fenster tauschen ↑","move"); b("shift","Down","Fenster tauschen ↓","move");
+b("shift","Tab","Vorheriger Workspace","nav");
+b("shift","^","Fenster → Quake-Konsole","move");
+b("shift","S","Fenster → Scratchpad","move","moved","bisher Super+Alt+S");
+b("shift","F","Volle Breite","nav","moved","bisher Super+Alt+F");
+b("shift","ß","Höhe −","nav"); b("shift","´","Höhe +","nav");
+[["A","ChatGPT"],["B","Browser"],["C","Kalender"],["E","E-Mail"],["F","Dateimanager"],["G","Signal"],["M","Musik"],["N","Editor"],
+ ["O","Obsidian"],["P","Google Fotos"],["Q","Rechner"],["S","Google Maps"],["T","Aktivität (btop)"],["W","Omawrite"],["X","X"],["Y","YouTube"],["D","Docker"],["-","Passwörter"]]
+  .forEach(([k,l])=>b("shift",k,l,"app","removed","App-Binds entfallen (Palette)"));
+
+// Super+Ctrl
+b("ctrl","L","Sperren","sys");
+b("ctrl","V","Zwischenablage-Verlauf","sys");
+b("ctrl","E","Emoji","sys");
+b("ctrl","T","Theme-Picker","sys");
+b("ctrl","W","Hintergrund-Picker","sys");
+b("ctrl","Space","Hintergrund-Picker","sys","removed","Dublette von Super+Strg+W");
+b("ctrl","Esc","Agenten stoppen","sys");
+b("ctrl","Z","Rückgängig (luneo)","sys","moved","bisher Super+Alt+Z; Zoom zieht auf ´/ß/0");
+b("ctrl","´","Zoom +","sys","moved","bisher Super+Strg+Z");
+b("ctrl","ß","Zoom −","sys","new","");
+b("ctrl","0","Zoom zurücksetzen","sys","moved","bisher Super+Strg+Alt+Z");
+b("ctrl","Tab","Vorheriger Workspace (zuletzt)","nav","keep","Ausnahme vom Prinzip, offen");
+b("ctrl","Return","Herdr","app","keep","Return-Familie (Ausnahme)");
+b("ctrl","Left","Gruppe ←","nav","removed","Gruppen gestrichen"); b("ctrl","Right","Gruppe →","nav","removed","Gruppen gestrichen");
+
+// Super+Alt
+b("alt","Return","Tmux","app","keep","Return-Familie");
+b("alt","F","Volle Breite","nav","removed","→ Super+Shift+F");
+b("alt","S","Fenster → Scratchpad","move","removed","→ Super+Shift+S");
+b("alt","Z","Rückgängig","sys","removed","→ Super+Strg+Z");
+b("alt","G","Aus Gruppe lösen","nav","removed","Gruppen gestrichen");
+b("alt","Tab","Nächstes Gruppenfenster","nav","removed","Gruppen gestrichen");
+["Left","Right","Up","Down"].forEach(k=>b("alt",k,"In Gruppe","nav","removed","Gruppen gestrichen"));
+["1","2","3","4","5"].forEach(k=>b("alt",k,"Gruppenfenster "+k,"nav","removed","Gruppen gestrichen"));
+b("alt","ß","Breite − fein","nav","removed","nur noch eine Stufe"); b("alt","´","Breite + fein","nav","removed","nur noch eine Stufe");
+
+// Super+Shift+Alt
+digits.forEach((k,i)=>b("shiftalt",k,"still → WS "+(i+1),"move"));
+b("shiftalt","Left","Workspace → Monitor ←","move"); b("shiftalt","Right","Workspace → Monitor →","move");
+b("shiftalt","Up","Workspace → Monitor ↑","move"); b("shiftalt","Down","Workspace → Monitor ↓","move");
+[["A","Grok"],["B","Browser privat"],["E","Neue E-Mail"],["F","Dateimanager (cwd)"],["G","WhatsApp"],["M","Musik-TUI"],["X","X-Post"]]
+  .forEach(([k,l])=>b("shiftalt",k,l,"app","removed","App-Binds entfallen (Palette)"));
+b("shiftalt","Tab","Voriges Gruppenfenster","nav","removed","Gruppen gestrichen");
+b("shiftalt","ß","Höhe − fein","nav","removed","nur noch eine Stufe"); b("shiftalt","´","Höhe + fein","nav","removed","nur noch eine Stufe");
+
+// Super+Shift+Ctrl
+b("shiftctrl","Left","Fenster → Monitor ←","move"); b("shiftctrl","Right","Fenster → Monitor →","move");
+b("shiftctrl","Up","Fenster → Monitor ↑","move"); b("shiftctrl","Down","Fenster → Monitor ↓","move");
+b("shiftctrl","G","Google Messages","app","removed","App-Binds entfallen (Palette)");
+b("shiftctrl","Space","Theme-Picker","sys","removed","Dublette von Super+Strg+T");
+b("shiftctrl","ß","Höhe − grob","nav","removed","nur noch eine Stufe"); b("shiftctrl","´","Höhe + grob","nav","removed","nur noch eine Stufe");
+
+// Super+Ctrl+Alt
+b("ctrlalt","Z","Zoom zurücksetzen","sys","removed","→ Super+Strg+0");
+b("ctrl","ß","Breite − grob","nav","removed","nur noch eine Stufe"); b("ctrl","´","Breite + grob","nav","removed","nur noch eine Stufe");
+
+const MOUSE = {
+  super: "Maus: <b>Super + Links ziehen</b> Fenster bewegen · <b>Super + Rechts ziehen</b> Größe ändern · <b>Super + Rad</b> Workspace vor/zurück",
+  alt: "Maus: <s style='color:var(--removed)'>Super + Alt + Rad</s> Gruppenfenster wechseln (entfällt)",
+};
+
+const NOSUPER = [
+  ["Druck","Erfassen (Overlay)"],["Shift + Druck","Screenshot Monitor"],["Alt + Druck","Bildschirmaufnahme"],["Shift + Alt + Druck","Aufnahme pausieren"],
+  ["Alt + Tab / Shift + Alt + Tab","Nächstes / voriges Fenster"],["Strg + Alt + Tab / + Shift","Nächster / voriger Monitor"],
+  ["Strg + Alt + Entf","Alle Fenster schließen (Menü)"],["Strg + Alt + Leertaste","Superwhisper (eigene Config, nicht luneo)"],
+  ["Medientasten (± Alt / Shift)","Lautstärke, Helligkeit, Medien, Tastaturlicht"],["Power-Taste","Systemmenü"],["Deckel","Sperren / Clamshell"],
+];
+
+const LAYERNAME = Object.fromEntries(LAYERS.map(l => [l.id, l.title]));
+const KEYNAME = {Left:"←",Right:"→",Up:"↑",Down:"↓",Space:"Leertaste",Return:"Return",Esc:"Esc",Super:"(Tap)"};
+
+function keyEl(id, cap, w, layer, held) {
+  const el = document.createElement("div");
+  el.className = "key";
+  el.style.setProperty("--w", w);
+  if (id === "gap") { el.style.visibility = "hidden"; return el; }
+  el.innerHTML = `<span class="cap">${cap}</span>`;
+  const here = D.filter(x => x.layer === layer.id && x.key === id);
+  const active = here.filter(x => x.status !== "removed");
+  const removed = here.filter(x => x.status === "removed");
+  if (held.includes(id)) el.classList.add("held");
+  else if (MODKEYS.has(id)) el.classList.add("mod");
+  if (active.length) {
+    const a = active[0];
+    el.classList.add("k-" + a.kind);
+    el.title = active.map(x => x.label + (x.note ? " – " + x.note : "")).join("\n");
+    el.insertAdjacentHTML("beforeend", `<span class="lbl">${a.label}</span>`);
+    if (a.status === "new" || a.status === "moved") el.insertAdjacentHTML("beforeend", `<i class="badge ${a.status}"></i>`);
+  } else if (removed.length) {
+    el.classList.add("only-removed");
+  }
+  removed.forEach(r => {
+    el.insertAdjacentHTML("beforeend", `<span class="old">${r.label}</span>`);
+    el.title = (el.title ? el.title + "\n" : "") + "entfällt: " + r.label + (r.note ? " – " + r.note : "");
+  });
+  return el;
+}
+
+const root = document.getElementById("layers");
+for (const layer of LAYERS) {
+  const h = document.createElement("h2");
+  h.innerHTML = `${layer.title}${layer.sub ? ` <small>${layer.sub}</small>` : ""}`;
+  root.append(h);
+  const kbd = document.createElement("div"); kbd.className = "kbd";
+  const main = document.createElement("div"); main.className = "main-block";
+  for (const row of ROWS) {
+    const r = document.createElement("div"); r.className = "row";
+    for (const [id, cap, w] of row) r.append(keyEl(id, cap, w, layer, layer.held));
+    main.append(r);
+  }
+  kbd.append(main);
+  const ar = document.createElement("div"); ar.className = "arrows";
+  for (const [id, cap] of [["gap",""],["Up","↑"],["gap",""],["Left","←"],["Down","↓"],["Right","→"]])
+    ar.append(keyEl(id, cap, 1, layer, layer.held));
+  kbd.append(ar);
+  root.append(kbd);
+  if (MOUSE[layer.id]) root.insertAdjacentHTML("beforeend", `<div class="extra">${MOUSE[layer.id]}</div>`);
+}
+
+document.getElementById("nosuper").innerHTML =
+  "<tr><th>Kombination</th><th>Aktion</th></tr>" + NOSUPER.map(([k, a]) => `<tr><td class="combo">${k}</td><td>${a}</td></tr>`).join("");
+
+const STLABEL = {new:"neu", moved:"verschoben", removed:"entfällt"};
+const changes = D.filter(x => x.status !== "keep");
+document.getElementById("changes").innerHTML =
+  "<tr><th>Kombination</th><th>Aktion</th><th>Status</th><th>Anmerkung</th></tr>" +
+  changes.map(x => `<tr class="s-${x.status}"><td class="combo">${LAYERNAME[x.layer]} + ${KEYNAME[x.key] || x.key}</td>` +
+    `<td class="what">${x.label}</td><td><span class="st ${x.status}">${STLABEL[x.status]}</span></td><td>${x.note}</td></tr>`).join("");
+
+document.getElementById("showRemoved").addEventListener("change", e => document.body.classList.toggle("hide-removed", !e.target.checked));
+</script>
+</body>
+</html>

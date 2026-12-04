@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Temporarily routes the volume/brightness and media (MPRIS) keys, Super tap, Super+N (info panel), Super+K (palette) and
-# Super+Ctrl+L (lock), Super+Ctrl+Space/W (backgrounds), Super+Ctrl+T (themes), Super+Ctrl+V
+# Temporarily routes the volume/brightness and media (MPRIS) keys, Super+Space (palette + info panel),
+# Super+Ctrl+Z (undo), Super+Ctrl+L (lock), Super+Ctrl+W (backgrounds), Super+Ctrl+T (themes), Super+Ctrl+V
 # (clipboard history), Super+Ctrl+E (emoji), Super+Esc (menu), Print / Shift+Print (capture) and
 # Super+Ctrl+Esc (agent kill switch) to luneo
 # (runtime only, ~/.config/hypr is not touched).
@@ -28,15 +28,10 @@ on)
   bind XF86AudioPause "media play-pause" '{ locked = true }' "Play / pause"
   bind XF86AudioNext "media next" '{ locked = true }' "Next track"
   bind XF86AudioPrev "media prev" '{ locked = true }' "Previous track"
-  bind "SUPER + ALT + Z" "undo" '{}' "Undo last luneo action"
-  # Super tap: Hyprland skips a release bind once another key came during the hold.
-  bind "SUPER + SUPER_L" "panel" '{ release = true }' "Info panel (Super tap)"
-  bind "SUPER + N" "panel" '{}' "Info panel"
-  bind "SUPER + K" "palette" '{}' "Palette"
+  bind "SUPER + CTRL + Z" "undo" '{}' "Undo last luneo action"
+  bind "SUPER + SPACE" "palette" '{}' "Palette + info panel"
   bind "SUPER + CTRL + L" "lock" '{}' "Lock"
-  bind "SUPER + CTRL + SPACE" "palette backgrounds" '{}' "Background picker"
   bind "SUPER + CTRL + W" "palette backgrounds" '{}' "Background picker"
-  bind "SUPER + SHIFT + CTRL + SPACE" "palette themes" '{}' "Theme picker"
   bind "SUPER + CTRL + T" "palette themes" '{}' "Theme picker"
   bind "SUPER + CTRL + V" "palette clipboard" '{}' "Clipboard history"
   bind "SUPER + CTRL + E" "palette emoji" '{}' "Emoji picker"
