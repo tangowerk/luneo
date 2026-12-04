@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>luneo M11 – integrated card</title>
+<style>
+/* Tokens copied from crates/render/src/theme.rs (same as mockups/m10) */
+body[data-theme="ember"] {
+  --font: "JetBrainsMono Nerd Font", monospace; --num: "JetBrainsMono Nerd Font", monospace;
+  --surface: #000; --surface-2: #0e0e0e; --surface-hi: #1a1a1a; --line: #2a2a2a; --line-strong: #3a3a3a;
+  --text: #d8d2c6; --muted: #7d776c; --faint: #4a463f; --accent: #e68e0d; --on-accent: #000; --active: #00f0ff;
+  --warn: #d35f5f; --ok: #ffc107; --radius: 2px; --pill: 2px; --pad: 10px; --gap: 8px; --shadow: none;
+  --strong: 700; --label-tt: uppercase; --fs-large: 18px; --fs-xl: 40px;
+}
+body[data-theme="lunar"] {
+  --font: "Adwaita Sans", sans-serif; --num: "Adwaita Mono", monospace;
+  --surface: #17181b; --surface-2: #1e1f23; --surface-hi: #2a2c31; --line: #2c2e33; --line-strong: #3b3e44;
+  --text: #e6e6e3; --muted: #8d8f94; --faint: #55585e; --accent: #c9d3e6; --on-accent: #101114; --active: #fff;
+  --warn: #e5826b; --ok: #a7c4a0; --radius: 10px; --pill: 999px; --pad: 12px; --gap: 10px;
+  --shadow: 0 8px 28px rgba(0,0,0,.45); --strong: 600; --label-tt: none; --fs-large: 20px; --fs-xl: 44px;
+}
+body[data-theme="glass"] {
+  --font: "Adwaita Sans", sans-serif; --num: "Adwaita Sans", sans-serif;
+  --surface: rgba(24,26,34,.58); --surface-2: rgba(255,255,255,.06); --surface-hi: rgba(255,255,255,.12);
+  --line: rgba(255,255,255,.09); --line-strong: rgba(255,255,255,.16);
+  --text: #f2f3f7; --muted: #a4a9b6; --faint: #6b7080; --accent: #8fb0ff; --on-accent: #0c1020; --active: #fff;
+  --warn: #ff8a78; --ok: #8fe0b0; --radius: 16px; --pill: 999px; --pad: 14px; --gap: 10px;
+  --shadow: 0 12px 40px rgba(0,0,0,.35); --strong: 600; --label-tt: none; --fs-large: 22px; --fs-xl: 48px;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #20242a; color: #ddd; font: 13px "Adwaita Sans", sans-serif; }
+header.ctl { position: sticky; top: 0; z-index: 10; display: flex; gap: 18px; align-items: center; padding: 8px 16px; background: #111; border-bottom: 1px solid #333; flex-wrap: wrap; }
+header.ctl .grp { display: flex; gap: 4px; align-items: center; }
+header.ctl .grp b { color: #888; font-weight: 400; margin-right: 6px; }
+header.ctl button { background: #222; color: #ccc; border: 1px solid #444; border-radius: 4px; padding: 4px 10px; font: inherit; cursor: pointer; }
+header.ctl button.on { background: #e68e0d; color: #000; border-color: #e68e0d; }
+header.ctl .hint { color: #777; margin-left: auto; }
+.note { padding: 8px 16px; color: #aaa; max-width: 1500px; line-height: 1.45; }
+.note b { color: #ddd; }
+
+/* the monitor, in logical pixels */
+.stage { padding: 8px 16px 40px; }
+.screen { position: relative; overflow: hidden; transform-origin: 0 0; border-radius: 4px;
+  background: #303640 url("../m1/wall.jpg") center / cover; font-family: var(--font); color: var(--text); font-size: 14px; }
+.screen.dp2 { width: 3440px; height: 1440px; }
+.screen.edp { width: 1536px; height: 960px; }
+.win { position: absolute; background: #14161a; border: 1px solid #2a2e35; border-radius: 6px; overflow: hidden; }
+.win .bar { height: 26px; background: #1b1e23; border-bottom: 1px solid #2a2e35; }
+.win .ln { height: 9px; margin: 12px 16px 0; background: #2c3038; border-radius: 3px; }
+.dim { position: absolute; inset: 0; background: rgba(0,0,0,.4); }
+
+/* the card */
+.card { position: absolute; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line-strong);
+  border-radius: calc(var(--radius) * 1.25); box-shadow: 0 24px 80px rgba(0,0,0,.55); overflow: hidden; }
+body[data-theme="glass"] .card { backdrop-filter: blur(28px) saturate(1.4); }
+.card > .body { flex: 1; min-height: 0; display: flex; gap: var(--gap); padding: var(--gap); }
+.card .colw { display: flex; flex-direction: column; gap: var(--gap); min-width: 0; min-height: 0; }
+.card .roww { display: flex; gap: var(--gap); min-width: 0; min-height: 0; }
+.foot { display: flex; gap: 18px; padding: 8px calc(var(--pad) + 4px); border-top: 1px solid var(--line); color: var(--faint); font-size: 12px; }
+.foot span b { color: var(--muted); font-weight: 400; }
+.foot .r { margin-left: auto; }
+
+.blk { background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius); min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+body[data-theme="ember"] .blk { background: transparent; }
+.blk.grow { flex: 1; }
+.blk.bare { background: transparent; border: 0; }
+.sec { display: flex; justify-content: space-between; align-items: baseline; padding: var(--pad) var(--pad) 6px; font-size: 11px; color: var(--muted); text-transform: var(--label-tt); letter-spacing: .05em; }
+.sec .cnt { font-family: var(--num); color: var(--faint); text-transform: none; }
+.nf { font-family: "JetBrainsMono Nerd Font"; font-style: normal; }
+kbd { font-family: var(--num); font-size: 11px; color: var(--muted); border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: max(2px, calc(var(--radius) - 8px)); padding: 0 5px; line-height: 17px; background: var(--surface-2); }
+.ico { width: 20px; height: 20px; border-radius: 5px; display: inline-grid; place-items: center; font-size: 11px; font-weight: 700; flex: none; color: #fff; font-family: "Adwaita Sans", sans-serif; }
+.ico.t { background: #3a3f4a; } .ico.c { background: #3b6fd6; } .ico.o { background: #7a4fd0; } .ico.n { background: #4a8a5a; } .ico.s { background: #2f6fbd; } .ico.b { background: #b5523b; } .ico.m { background: #c0882a; }
+.sel { background: var(--surface-hi) !important; }
+body[data-theme="ember"] .sel { box-shadow: inset 2px 0 0 var(--accent); }
+.selbox { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* search */
+.search { display: flex; align-items: center; gap: 10px; padding: 0 16px; height: 52px; font-size: 18px; border-bottom: 1px solid var(--line); flex: none; }
+.search .glyph { color: var(--accent); font-size: 18px; }
+.search .q { flex: 1; color: var(--text); white-space: nowrap; }
+.search .q.ph { color: var(--faint); }
+.search .q .caret { display: inline-block; width: 2px; height: 20px; background: var(--accent); vertical-align: -3px; margin-left: 1px; }
+.search .chip { font-size: 12px; padding: 3px 10px; border-radius: var(--pill); background: var(--accent); color: var(--on-accent); font-weight: var(--strong); }
+.search .pfx { font-size: 12px; color: var(--faint); display: flex; gap: 10px; }
+.search.inblk { border: 1px solid var(--line-strong); border-radius: var(--radius); margin: 0; background: var(--surface-2); }
+
+/* status */
+.status { display: flex; align-items: center; gap: 22px; padding: 0 16px; font-family: var(--num); color: var(--muted); font-size: 13px; flex: none; }
+.clock-l { font-size: 22px; color: var(--text); } body[data-theme="ember"] .clock-l { color: var(--accent); }
+.status .clock { color: var(--text); font-size: 18px; } body[data-theme="ember"] .clock-l { font-size: 22px; color: var(--text); } body[data-theme="ember"] .clock-l { color: var(--accent); }
+.status .clock { color: var(--accent); }
+.status .m { display: flex; align-items: center; gap: 6px; }
+.status .bar { width: 46px; height: 6px; background: var(--surface-hi); border-radius: 3px; overflow: hidden; } .status .bar i { display: block; height: 100%; background: var(--accent); }
+.hero { padding: 14px 18px; display: flex; align-items: flex-end; gap: 28px; flex: none; }
+.hero .t { font-family: var(--num); font-size: var(--fs-xl); line-height: 1; color: var(--text); } body[data-theme="ember"] .hero .t { color: var(--accent); }
+.hero .d { color: var(--muted); font-size: 14px; margin-bottom: 4px; }
+.hero .meters { margin-left: auto; display: flex; gap: 22px; font-family: var(--num); font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+.hero .meters .m { display: flex; align-items: center; gap: 6px; } .hero .bar { width: 60px; height: 6px; background: var(--surface-hi); border-radius: 3px; overflow: hidden; } .hero .bar i { display: block; height: 100%; background: var(--accent); }
+
+/* workspaces */
+.wsx { padding: 0 var(--pad) var(--pad); overflow: hidden; display: flex; flex-direction: column; gap: 12px; }
+.wsx .mon { font-size: 11px; color: var(--faint); text-transform: var(--label-tt); letter-spacing: .05em; display: flex; gap: 8px; align-items: center; }
+.wsx .mon::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+.wsgrid { display: grid; gap: 12px; }
+.ws { min-width: 0; }
+.ws .hd { display: flex; gap: 8px; align-items: baseline; font-size: 12px; color: var(--muted); margin-bottom: 5px; font-family: var(--num); }
+.ws .hd b { color: var(--text); font-weight: var(--strong); }
+.ws.cur .hd b { color: var(--active); } body[data-theme="ember"] .ws.cur .hd b { box-shadow: inset 0 -2px 0 var(--active); }
+.ws .box { position: relative; border: 1px solid var(--line); border-radius: max(2px, calc(var(--radius) - 4px)); background: rgba(255,255,255,.03); overflow: hidden; }
+.ws.cur .box { border-color: var(--line-strong); }
+.ws .w { position: absolute; background: #121418; border: 1px solid #2c3039; border-radius: 3px; overflow: hidden; }
+.ws .w .tb { display: flex; gap: 5px; align-items: center; padding: 3px 5px; font-size: 11px; background: rgba(0,0,0,.55); color: #d8d8d8; white-space: nowrap; overflow: hidden; font-family: "Adwaita Sans", sans-serif; }
+.ws .w .tb .ico { width: 14px; height: 14px; font-size: 8px; border-radius: 3px; }
+.ws .w .c1 { height: 4px; margin: 5px 6px 0; background: #2c3038; border-radius: 2px; }
+.ws .w .c1.g { background: #3d5c3a; } .ws .w .c1.y { background: #6b5a2c; } .ws .w .c1.b { background: #2f4566; }
+.ws .w .img { position: absolute; inset: 22px 6px 6px; background: linear-gradient(135deg,#4a5c74,#8d6e52 60%,#2e3a48); border-radius: 2px; }
+.ws .w.foc { border-color: var(--accent); }
+.ws .w.pick { outline: 2px solid var(--accent); outline-offset: 1px; z-index: 2; }
+.minrow { display: flex; gap: 10px; }
+.minrow .mi { display: flex; gap: 8px; align-items: center; padding: 5px 8px 5px 5px; border: 1px solid var(--line); border-radius: var(--radius); font-size: 12px; min-width: 0; }
+.minrow .mi .th { width: 64px; aspect-ratio: 16/10; background: #121418; border: 1px solid #2c3039; border-radius: 3px; flex: none; }
+.minrow .mi small { color: var(--muted); display: block; font-family: var(--num); }
+
+/* notifications + needs + media */
+.need { display: flex; gap: 10px; align-items: center; padding: 7px var(--pad); font-size: 13px; }
+.need .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); flex: none; }
+.need .dot.a { background: var(--accent); }
+.need small { color: var(--muted); margin-left: auto; font-family: var(--num); }
+.media { display: flex; gap: 12px; align-items: center; padding: var(--pad); }
+.media .cover { width: 54px; height: 54px; border-radius: var(--radius); background: linear-gradient(135deg,#7a3b2a,#e6a04a); flex: none; }
+.media .t { min-width: 0; flex: 1; } .media .t b { display: block; font-weight: var(--strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .media .t small { color: var(--muted); }
+.media .ctl { display: flex; gap: 14px; color: var(--muted); font-size: 16px; }
+.media .prog { height: 3px; background: var(--surface-hi); margin-top: 7px; border-radius: 2px; } .media .prog i { display: block; width: 38%; height: 100%; background: var(--accent); }
+.notif { margin: 0 var(--pad) var(--gap); padding: var(--pad); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+body[data-theme="ember"] .notif { box-shadow: inset 2px 0 0 var(--accent); background: var(--surface-2); }
+.notif .h { display: flex; gap: 8px; align-items: center; } .notif .h b { font-weight: var(--strong); flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.notif .h span { color: var(--muted); font-size: 12px; font-family: var(--num); }
+.notif .b { color: var(--muted); margin-top: 4px; font-size: 13px; line-height: 1.4; }
+.notif .acts { display: flex; gap: 6px; margin-top: 8px; } .notif .acts span { font-size: 12px; padding: 3px 10px; border: 1px solid var(--line-strong); border-radius: var(--pill); color: var(--text); }
+.clear { margin-left: auto; color: var(--muted); text-transform: none; font-size: 12px; }
+
+/* quick settings */
+.qs { padding: 0 var(--pad) var(--pad); display: flex; flex-direction: column; gap: 10px; }
+.qs .tg { display: grid; grid-template-columns: repeat(var(--qcols, 2), minmax(0, 1fr)); gap: 8px; }
+.qs .t { display: flex; gap: 10px; align-items: center; padding: 9px 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); min-width: 0; }
+.qs .t .g { font-size: 16px; width: 20px; text-align: center; color: var(--muted); }
+.qs .t .x { min-width: 0; } .qs .t b { display: block; font-size: 13px; font-weight: var(--strong); } .qs .t small { display: block; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.qs .t.on { background: var(--accent); border-color: var(--accent); } .qs .t.on .g, .qs .t.on b, .qs .t.on small { color: var(--on-accent); }
+.qs .sl { display: flex; gap: 10px; align-items: center; font-size: 13px; }
+.qs .sl .g { width: 20px; text-align: center; color: var(--muted); font-size: 16px; }
+.qs .sl .tr { flex: 1; height: 8px; background: var(--surface-hi); border-radius: var(--pill); overflow: hidden; } .qs .sl .tr i { display: block; height: 100%; background: var(--accent); }
+body[data-theme="ember"] .qs .sl .tr { background: repeating-linear-gradient(90deg, var(--surface-hi) 0 10px, transparent 10px 12px); border-radius: 0; }
+body[data-theme="ember"] .qs .sl .tr i { background: repeating-linear-gradient(90deg, var(--accent) 0 10px, transparent 10px 12px); }
+.qs .sl small { width: 74px; text-align: right; color: var(--muted); font-family: var(--num); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* agents */
+.ag { display: flex; gap: 10px; align-items: center; padding: 8px var(--pad); font-size: 13px; }
+.ag .st { font-size: 11px; padding: 2px 8px; border-radius: var(--pill); border: 1px solid var(--line-strong); color: var(--muted); font-family: var(--num); flex: none; }
+.ag .st.wait { background: var(--warn); border-color: var(--warn); color: #000; }
+.ag .st.run { color: var(--accent); border-color: var(--accent); }
+.ag .x { min-width: 0; flex: 1; } .ag .x b { display: block; font-weight: var(--strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .ag .x small { color: var(--muted); display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ag .tm { color: var(--faint); font-family: var(--num); font-size: 12px; }
+
+/* results */
+.res { padding: 4px 0 var(--pad); overflow: hidden; }
+.res .grp { padding: 10px 16px 4px; font-size: 11px; color: var(--faint); text-transform: var(--label-tt); letter-spacing: .05em; }
+.res .row { display: flex; align-items: center; gap: 12px; padding: 8px 16px; font-size: 14px; }
+.res .row .ico { width: 24px; height: 24px; font-size: 12px; }
+.res .row .n { flex: 1; min-width: 0; } .res .row .n em { font-style: normal; color: var(--accent); font-weight: var(--strong); }
+.res .row .n small { display: block; color: var(--muted); font-size: 12px; }
+.res .row .k { color: var(--faint); font-size: 12px; }
+/* clipboard mode */
+.clip { display: flex; flex: 1; min-height: 0; }
+.clip .list { width: 46%; border-right: 1px solid var(--line); padding: 6px 0; overflow: hidden; }
+.clip .list .row { padding: 8px 16px; font-size: 13px; display: flex; gap: 10px; align-items: center; white-space: nowrap; overflow: hidden; }
+.clip .list .row span { overflow: hidden; text-overflow: ellipsis; flex: 1; font-family: var(--num); }
+.clip .list .row small { color: var(--faint); font-family: var(--num); }
+.clip .pv { flex: 1; padding: 18px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.clip .pv .imgpv { flex: 1; border-radius: var(--radius); background: linear-gradient(135deg,#4a5c74,#8d6e52 60%,#2e3a48); border: 1px solid var(--line); }
+.clip .pv small { color: var(--muted); font-family: var(--num); }
+/* AI view */
+.ai { padding: 16px 22px; display: flex; flex-direction: column; gap: 12px; font-size: 14px; line-height: 1.5; overflow: hidden; }
+.ai .q { color: var(--muted); } .ai .q b { color: var(--text); font-weight: var(--strong); }
+.ai .step { display: flex; gap: 10px; align-items: center; color: var(--muted); font-size: 13px; font-family: var(--num); }
+.ai .step .ok { color: var(--ok); }
+.ai .a { color: var(--text); }
+.ai .undo { color: var(--faint); font-size: 12px; }
+</style>
+</head>
+<body data-theme="ember">
+<header class="ctl">
+  <div class="grp" id="themes"><b>Theme</b><button data-v="ember" class="on">1 Ember</button><button data-v="lunar">2 Lunar</button><button data-v="glass">3 Glass</button></div>
+  <div class="grp" id="variants"><b>Layout</b><button data-v="A" class="on">A three columns</button><button data-v="B">B header + side</button><button data-v="C">C halves</button></div>
+  <div class="grp" id="scenes"><b>Scene</b><button data-v="dash" class="on">Q dashboard</button><button data-v="search">W typing "term"</button><button data-v="clip">E clipboard mode</button><button data-v="ai">R AI answer</button></div>
+  <div class="grp" id="mons"><b>Monitor</b><button data-v="dp2" class="on">D DP-2</button><button data-v="edp">L eDP-1</button></div>
+  <div class="grp" id="zoom"><b>Zoom</b><button data-v="1" class="on">Z 1:1</button><button data-v="fit">fit</button></div>
+  <span class="hint">keys: 1–3 · A B C · Q W E R · D L · Z</span>
+</header>
+<div class="note" id="note"></div>
+<div class="stage"><div class="screen dp2" id="screen"></div></div>
+
+<script>
+const S = { theme: 'ember', v: 'A', scene: 'dash', mon: 'dp2', zoom: '1' };
+const NOTES = {
+  A: '<b>A – three columns (chosen).</b> Top row: clock + date over the left column, search exactly over the main area, meters/network/battery over the right column. Left: quick settings + agents. Middle (main area): workspaces + windows, replaced by results or a mode while you type. Right: needs, media, notifications.',
+  B: '<b>B – header + side.</b> Large clock/date with meters and media as a header, search below it across the full width. Main area left (wide), one side column right: agents, notifications, quick settings.',
+  C: '<b>C – halves.</b> Left half: search + main area (workspaces, results, modes). Right half: dashboard tiles (status + media, agents, quick settings, notifications) in a 2-column grid.',
+};
+const G = { wifi: '', bt: '', moon: '', bell: '', cup: '', vol: '', sun: '', shield: '', bat: '', play: '', pause: '', next: '', prev: '', srch: '', head: '', clip: '' };
+
+// ---- desktop behind the card ----
+function desktop(mon) {
+  if (mon === 'dp2') return `<div class="win" style="left:12px;top:12px;width:1700px;height:1416px"><div class="bar"></div>${'<div class="ln"></div>'.repeat(14)}</div>
+    <div class="win" style="left:1724px;top:12px;width:1704px;height:700px"><div class="bar"></div>${'<div class="ln"></div>'.repeat(6)}</div>
+    <div class="win" style="left:1724px;top:724px;width:1704px;height:704px"><div class="bar"></div>${'<div class="ln"></div>'.repeat(6)}</div>`;
+  return `<div class="win" style="left:10px;top:10px;width:1516px;height:940px"><div class="bar"></div>${'<div class="ln"></div>'.repeat(10)}</div>`;
+}
+
+// ---- blocks ----
+const status = () => `<div class="status"><span class="clock">14:32</span><span>Fr 4. Dez</span>
+  <span class="m">C <span class="bar"><i style="width:22%"></i></span></span><span class="m">R <span class="bar"><i style="width:48%"></i></span></span><span class="m">G <span class="bar"><i style="width:9%"></i></span></span>
+  <span><span class="nf">${G.shield}</span> VPN</span><span><span class="nf">${G.wifi}</span> kc-5g</span><span><span class="nf">${G.bat}</span> 78 %</span></div>`;
+const hero = () => `<div class="hero"><span class="t">14:32</span><span class="d">Freitag, 4. Dezember</span>
+  <span class="meters"><span class="m">CPU <span class="bar"><i style="width:22%"></i></span></span><span class="m">RAM <span class="bar"><i style="width:48%"></i></span></span><span class="m">GPU <span class="bar"><i style="width:9%"></i></span></span>
+  <span><span class="nf">${G.shield}</span> VPN</span><span><span class="nf">${G.wifi}</span> kc-5g</span><span><span class="nf">${G.bat}</span> 78 % · 3:40 h</span></span></div>`;
+
+function search(inblk) {
+  const cls = 'search' + (inblk ? ' inblk' : '');
+  if (S.scene === 'search') return `<div class="${cls}"><span class="glyph nf">${G.srch}</span><span class="q">term<span class="caret"></span></span><span class="pfx"><kbd>↑↓</kbd> select <kbd>Tab</kbd> actions</span></div>`;
+  if (S.scene === 'clip') return `<div class="${cls}"><span class="glyph nf">${G.clip}</span><span class="chip">Clipboard</span><span class="q">lu<span class="caret"></span></span><span class="pfx"><kbd>Super+Ctrl+V</kbd> opened here · <kbd>Esc</kbd> back</span></div>`;
+  if (S.scene === 'ai') return `<div class="${cls}"><span class="glyph">&lt;</span><span class="chip">AI · Claude</span><span class="q ph">follow-up …</span><span class="pfx"><kbd>Ctrl+F</kbd> find <kbd>Ctrl+C</kbd> copy</span></div>`;
+  return `<div class="${cls}"><span class="glyph nf">${G.srch}</span><span class="q ph"><span class="caret"></span> Search apps, windows, actions, settings …</span><span class="pfx"><span>= calc</span><span>&gt; run</span><span>? web</span><span>&lt; AI</span><span><kbd>F1</kbd> keys</span></span></div>`;
+}
+
+const WIN = {
+  term: (t, c) => `<div class="tb"><span class="ico t">›_</span>${t}</div>` + ['g','','y','','b',''].map(k => `<div class="c1 ${k}" style="width:${30 + (c * 17 + k.length * 23) % 60}%"></div>`).join(''),
+  chrome: t => `<div class="tb"><span class="ico c">C</span>${t}</div><div class="img"></div>`,
+  naut: t => `<div class="tb"><span class="ico n">N</span>${t}</div>` + '<div class="c1"></div>'.repeat(4),
+  obs: t => `<div class="tb"><span class="ico o">O</span>${t}</div>` + '<div class="c1 b"></div><div class="c1"></div><div class="c1"></div>',
+  sig: t => `<div class="tb"><span class="ico s">S</span>${t}</div>` + '<div class="c1"></div><div class="c1 b"></div>',
+};
+// window rects in % of the workspace
+const WS_DP = [
+  { n: 1, w: [['chrome', 'GitHub – tangowerk/luneo', 0, 0, 50, 100], ['term', 'nvim app.rs', 50, 0, 50, 100]] },
+  { n: 2, cur: true, w: [['term', 'claude · ~/projects/luneo', 0, 0, 50, 100, 'foc'], ['term', 'cargo build', 50, 0, 50, 50], ['term', 'claude · x13', 50, 50, 50, 50, 'pick']] },
+  { n: 3, w: [['obs', 'Obsidian – Notes', 0, 0, 100, 100]] },
+  { n: 4, w: [['sig', 'Signal', 0, 0, 34, 100], ['chrome', 'YouTube Music', 34, 0, 66, 100]] },
+];
+const WS_EDP = [{ n: 6, cur: true, w: [['naut', 'Downloads', 0, 0, 100, 100]] }];
+function wsBox(ws, ratio) {
+  const wins = ws.w.map(([k, t, x, y, w, h, cl], i) => `<div class="w ${cl || ''}" style="left:calc(${x}% + 3px);top:calc(${y}% + 3px);width:calc(${w}% - 6px);height:calc(${h}% - 6px)">${WIN[k](t, i)}</div>`).join('');
+  return `<div class="ws ${ws.cur ? 'cur' : ''}"><div class="hd"><b>${ws.n}</b><span>${ws.w.length} windows</span></div><div class="box" style="aspect-ratio:${ratio}">${wins}</div></div>`;
+}
+function workspaces(cols) {
+  return `<div class="sec">Workspaces <span class="cnt">5 workspaces · 9 windows</span></div><div class="wsx">
+    <div class="mon">DP-2</div><div class="wsgrid" style="grid-template-columns:repeat(${cols},minmax(0,1fr))">${WS_DP.map(w => wsBox(w, '43/18')).join('')}</div>
+    <div class="mon">eDP-1</div><div class="wsgrid" style="grid-template-columns:repeat(${cols * 2},minmax(0,1fr))">${WS_EDP.map(w => wsBox(w, '16/10')).join('')}</div>
+    <div class="mon">Minimized</div><div class="minrow"><div class="mi"><div class="th"></div><div><span class="ico m" style="width:14px;height:14px;font-size:8px">M</span> Thunderbird<small>from ws 3</small></div></div><div class="mi"><div class="th"></div><div><span class="ico t" style="width:14px;height:14px;font-size:8px">›</span> btop<small>from ws 2</small></div></div></div>
+  </div>`;
+}
+function results() {
+  const r = (ic, cl, n, sub, k, sel) => `<div class="row ${sel ? 'sel' : ''}"><span class="ico ${cl}">${ic}</span><span class="n">${n}<small>${sub}</small></span><span class="k">${k}</span></div>`;
+  return `<div class="res">
+    <div class="grp">Apps</div>${r('›_', 't', '<em>Term</em>inal (foot)', 'Enter focuses the latest window · Tab: new window', '<kbd>Super+Return</kbd>', true)}${r('B', 'b', 'B<em>t</em>op', 'Resource monitor in a <em>term</em>inal', '')}
+    <div class="grp">Windows</div>${r('›_', 't', 'claude · ~/projects/luneo', 'foot · workspace 2 · <em>term</em>inal', 'ws 2')}${r('›_', 't', 'cargo build', 'foot · workspace 2 · <em>term</em>inal', 'ws 2')}
+    <div class="grp">Keys</div>${r('⌨', 't', 'Open <em>term</em>inal here', 'Binding · Utilities', '<kbd>Super+Return</kbd>')}
+    <div class="grp">Actions</div>${r('⏻', 't', 'Close all <em>term</em>inal windows', 'Second Enter confirms', '')}
+  </div>`;
+}
+function clipboard() {
+  const rows = [['luneo panel show --mode clipboard', '2 min'], ['[image] 1920×1080 screenshot', '6 min'], ['https://github.com/tangowerk/luneo', '12 min'], ['cargo build --release --workspace', '20 min'], ['luneo --json introspect | jq .ui', '41 min'], ['Freitag 10 Uhr Termin bestätigt', '1 h']];
+  return `<div class="clip"><div class="list">${rows.map(([t, a], i) => `<div class="row ${i === 1 ? 'sel' : ''}"><span>${t}</span><small>${a}</small></div>`).join('')}</div>
+    <div class="pv"><div class="imgpv"></div><small>screenshot-2026-12-04_14-26-11-foot.png · 1920×1080 · <kbd>Enter</kbd> paste <kbd>Tab</kbd> edit / delete</small></div></div>`;
+}
+function ai() {
+  return `<div class="ai"><div class="q"><b>Arrange my terminals on workspace 2 next to each other and lower the volume a bit</b></div>
+    <div class="step"><span class="ok">✓</span> window.move · claude · x13 → column 3</div><div class="step"><span class="ok">✓</span> audio.volume 62 → 50</div>
+    <div class="a">Done. The three terminals on workspace 2 now sit side by side in equal columns, and the volume is at 50 %.</div>
+    <div class="undo">2 changes · <kbd>Super+Ctrl+Z</kbd> undoes both</div></div>`;
+}
+function main(cols) {
+  if (S.scene === 'search') return results();
+  if (S.scene === 'clip') return clipboard();
+  if (S.scene === 'ai') return ai();
+  return workspaces(cols);
+}
+const needs = () => `<div class="sec">Needs you <span class="cnt">2</span></div>
+  <div class="need"><span class="dot"></span>claude · x13 waits for an answer<small>ws 2</small></div>
+  <div class="need"><span class="dot a"></span>Battery at 78 %, unplugged<small>3:40 h</small></div>`;
+const media = () => `<div class="media"><div class="cover"></div><div class="t"><b>Nils Frahm – Says</b><small>YouTube Music</small><div class="prog"><i></i></div></div><div class="ctl nf"><span>${G.prev}</span><span>${G.pause}</span><span>${G.next}</span></div></div>`;
+const notifs = n => {
+  const list = [
+    ['ico s', 'S', 'Anna', '14:21', 'Steht das mit Freitag noch? Ich bring den Beamer mit.', '<span>Reply</span><span>Open</span>'],
+    ['ico c', 'C', 'Chrome – Download finished', '13:58', 'omarchy-4.6.iso · 2.1 GB', '<span>Open</span><span>Folder</span>'],
+    ['ico m', 'M', 'Thunderbird · 3 new mails', '13:40', 'Rechnung Dezember, Newsletter, Re: Treffen', ''],
+    ['ico t', '›', 'cargo', '13:12', 'build finished in 41 s', ''],
+  ].slice(0, n);
+  return `<div class="sec">Notifications <span class="cnt">${list.length}</span><span class="clear">Clear all</span></div>` + list.map(([c, l, t, tm, b, a]) => `<div class="notif"><div class="h"><span class="${c}">${l}</span><b>${t}</b><span>${tm}</span></div><div class="b">${b}</div>${a ? `<div class="acts">${a}</div>` : ''}</div>`).join('');
+};
+const qs = qc => `<div class="sec">Quick settings</div><div class="qs" style="--qcols:${qc}"><div class="tg">
+  <div class="t on"><span class="g nf">${G.wifi}</span><span class="x"><b>Wi-Fi</b><small>kc-5g</small></span></div>
+  <div class="t"><span class="g nf">${G.bt}</span><span class="x"><b>Bluetooth</b><small>WH-1000XM4 · 80 %</small></span></div>
+  <div class="t"><span class="g nf">${G.bell}</span><span class="x"><b>Do not disturb</b><small>off</small></span></div>
+  <div class="t"><span class="g nf">${G.moon}</span><span class="x"><b>Night light</b><small>off</small></span></div>
+  <div class="t on"><span class="g nf">${G.shield}</span><span class="x"><b>VPN</b><small>home</small></span></div>
+  <div class="t"><span class="g nf">${G.cup}</span><span class="x"><b>Stay awake</b><small>off</small></span></div>
+  </div>
+  <div class="sl"><span class="g nf">${G.vol}</span><span class="tr"><i style="width:62%"></i></span><small>Speakers</small></div>
+  <div class="sl"><span class="g nf">${G.sun}</span><span class="tr"><i style="width:45%"></i></span><small>45 %</small></div></div>`;
+const agents = () => `<div class="sec">Agents <span class="cnt">3</span></div>
+  <div class="ag"><span class="st wait">waits</span><span class="x"><b>claude · x13-customizations</b><small>Permission: edit hyprland.lua?</small></span><span class="tm">2 m</span></div>
+  <div class="ag sel"><span class="st run">works</span><span class="x"><b>claude · luneo</b><small>Running cargo build --release</small></span><span class="tm">14 m</span></div>
+  <div class="ag"><span class="st">done</span><span class="x"><b>opencode · solidcraft</b><small>Finished: 3 files changed</small></span><span class="tm">1 h</span></div>`;
+const blk = (html, extra = '') => `<div class="blk ${extra}">${html}</div>`;
+const footer = () => `<div class="foot"><span><b>↑↓←→</b> move</span><span><b>Enter</b> open</span><span><b>Tab</b> actions</span><span><b>type</b> to search</span><span><b>F1</b> keys</span><span class="r"><b>Esc</b> close</span></div>`;
+
+// ---- layouts ----
+function layout(edp) {
+  const v = S.v;
+  if (v === 'A') {
+    if (!edp) return `<div style="display:flex;align-items:center;gap:var(--gap);padding:0 var(--gap);border-bottom:1px solid var(--line)">
+        <div style="width:420px;display:flex;align-items:baseline;gap:14px;padding-left:8px;font-family:var(--num)"><span class="clock-l">14:32</span><span style="color:var(--muted)">Freitag, 4. Dezember</span></div>
+        ${search().replace('class="search"', 'class="search" style="flex:1;border:0;padding:0 8px"')}
+        <div style="width:440px;display:flex;justify-content:flex-end">${status().replace('<span class="clock">14:32</span><span>Fr 4. Dez</span>', '')}</div></div>
+      <div class="body"><div class="colw" style="width:420px">${blk(qs(2))}${blk(agents(), 'grow')}</div>
+      <div class="colw" style="flex:1">${blk(main(3), 'grow')}</div>
+      <div class="colw" style="width:440px">${blk(needs())}${blk(media())}${blk(notifs(4), 'grow')}</div></div>${footer()}`;
+    return `${search()}<div style="border-bottom:1px solid var(--line);padding:8px 0">${status()}</div>
+      <div class="body"><div class="colw" style="flex:1">${blk(main(2), 'grow')}</div>
+      <div class="colw" style="width:400px">${blk(needs())}${blk(agents())}${blk(notifs(2), 'grow')}${blk(qs(3))}</div></div>${footer()}`;
+  }
+  if (v === 'B') {
+    return `<div style="border-bottom:1px solid var(--line);display:flex;align-items:center">${hero()}</div>${search()}
+      <div class="body"><div class="colw" style="flex:1">${blk(main(edp ? 2 : 3), 'grow')}${edp ? '' : blk(media())}</div>
+      <div class="colw" style="width:${edp ? 400 : 480}px">${blk(agents())}${blk(needs() + notifs(edp ? 1 : 3), 'grow')}${blk(qs(edp ? 3 : 3))}</div></div>${footer()}`;
+  }
+  // C halves
+  return `<div class="body" style="padding:var(--gap)">
+    <div class="colw" style="flex:${edp ? 1.25 : 1.15}">${search(true)}${blk(main(2), 'grow')}</div>
+    <div class="colw" style="flex:1">
+      ${blk(status().replace('class="status"', 'class="status" style="padding:12px 14px;flex-wrap:wrap;row-gap:8px"') + media())}
+      <div class="roww" style="flex:1"><div class="colw" style="flex:1">${blk(agents())}${blk(qs(edp ? 1 : 2), 'grow')}</div><div class="colw" style="flex:1">${blk(needs() + notifs(edp ? 2 : 3), 'grow')}</div></div>
+    </div></div>${footer()}`;
+}
+
+function cardRect(W, H) {
+  const w = Math.min(Math.max(W * 2 / 3, 1400), 2200, W - 64), h = Math.min(Math.max(H * 3 / 4, 820), 1100, H - 64);
+  return { w: Math.round(w), h: Math.round(h), x: Math.round((W - w) / 2), y: Math.round((H - h) / 2) };
+}
+
+function render() {
+  document.body.dataset.theme = S.theme;
+  for (const [id, k] of [['themes', 'theme'], ['variants', 'v'], ['scenes', 'scene'], ['mons', 'mon'], ['zoom', 'zoom']])
+    document.querySelectorAll(`#${id} button`).forEach(b => b.classList.toggle('on', b.dataset.v === S[k]));
+  const edp = S.mon === 'edp', W = edp ? 1536 : 3440, H = edp ? 960 : 1440, r = cardRect(W, H);
+  const sc = document.getElementById('screen');
+  sc.className = 'screen ' + S.mon;
+  sc.innerHTML = desktop(S.mon) + '<div class="dim"></div>' + `<div class="card" style="left:${r.x}px;top:${r.y}px;width:${r.w}px;height:${r.h}px">${layout(edp)}</div>`;
+  const avail = document.querySelector('.stage').clientWidth - 32, f = S.zoom === 'fit' ? Math.min(1, avail / W) : 1;
+  sc.style.transform = f < 1 ? `scale(${f})` : '';
+  sc.parentElement.style.height = (H * f + 48) + 'px';
+  document.getElementById('note').innerHTML = NOTES[S.v] + ` &nbsp;Card ${r.w}×${r.h} logical on ${edp ? 'eDP-1 (1536×960 logical)' : 'DP-2 (3440×1440)'}; desktop dimmed 40 %. Scene Q has keyboard selection on the window "claude · x13" (workspace 2).`;
+  // keyboard selection on a window thumbnail lives in the dashboard scene only
+}
+for (const [id, k] of [['themes', 'theme'], ['variants', 'v'], ['scenes', 'scene'], ['mons', 'mon'], ['zoom', 'zoom']])
+  document.querySelectorAll(`#${id} button`).forEach(b => b.onclick = () => { S[k] = b.dataset.v; render(); });
+const KEYS = { '1': ['theme', 'ember'], '2': ['theme', 'lunar'], '3': ['theme', 'glass'], a: ['v', 'A'], b: ['v', 'B'], c: ['v', 'C'], q: ['scene', 'dash'], w: ['scene', 'search'], e: ['scene', 'clip'], r: ['scene', 'ai'], d: ['mon', 'dp2'], l: ['mon', 'edp'] };
+addEventListener('keydown', e => { const k = e.key.toLowerCase(); if (k === 'z') { S.zoom = S.zoom === '1' ? 'fit' : '1'; render(); } else if (KEYS[k]) { S[KEYS[k][0]] = KEYS[k][1]; render(); } });
+addEventListener('resize', render);
+render();
+</script>
+</body>
+</html>
