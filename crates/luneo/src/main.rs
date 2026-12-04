@@ -30,7 +30,7 @@ usage: luneo [--json] <command>
   theme <name>                              config.set theme.name (ember, lunar, glass, user themes)
   set <key> <value> | unset <key>           edit luneo.toml (dotted keys)
   osd <volume|brightness|mic|kbd> <value>   show the OSD only
-  panel [toggle|show|hide] [MODE] [QUERY]   the panel card (default: toggle); MODE: themes |
+  panel [toggle|show|hide] [MODE] [QUERY]   the panel (default: toggle); MODE: themes |
                                             backgrounds (pickers), clipboard (history) |
                                             emoji | menu (system) | keys (key binds);
                                             QUERY goes into its search (opens it)

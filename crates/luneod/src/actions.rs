@@ -157,21 +157,21 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "panel.toggle",
         class: Class::ReadOnly,
-        summary: "Open or close the panel card (search + dashboard) on the focused monitor; mode opens it in a mode (an open card in another mode switches)",
+        summary: "Open or close the panel (search + dashboard) on the focused monitor; mode opens it in a mode (an open panel in another mode switches)",
         schema: schema::<PanelParams>,
         run: panel_toggle,
     },
     Def {
         name: "panel.show",
         class: Class::ReadOnly,
-        summary: "Open the panel card; mode: all (default), themes, backgrounds, clipboard, emoji, menu or keys; query puts text into its search (\"< …\" asks the AI), submit: true runs such an AI request right away (then ai_wait waits for the answer) or a shell command \"> …\" (in a terminal, background: true without; needs the agent grant)",
+        summary: "Open the panel; mode: all (default), themes, backgrounds, clipboard, emoji, menu or keys; query puts text into its search (\"< …\" asks the AI), submit: true runs such an AI request right away (then ai_wait waits for the answer) or a shell command \"> …\" (in a terminal, background: true without; needs the agent grant)",
         schema: schema::<PanelParams>,
         run: panel_show,
     },
     Def {
         name: "panel.hide",
         class: Class::ReadOnly,
-        summary: "Close the panel card",
+        summary: "Close the panel",
         schema: schema::<Empty>,
         run: panel_hide,
     },
@@ -185,7 +185,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "panel.snapshot",
         class: Class::ReadOnly,
-        summary: "Render the panel card in every mode (plus the narrow layout), toasts and the media OSD offscreen into PAM files (visual checks)",
+        summary: "Render the panel in every mode (plus the narrow layout), toasts and the media OSD offscreen into PAM files (visual checks)",
         schema: schema::<SnapshotParams>,
         run: panel_snapshot,
     },
