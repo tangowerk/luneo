@@ -178,7 +178,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "panel.type",
         class: Class::ReadOnly,
-        summary: "Feed keys to the open panel card: text plus <down> <up> <left> <right> <home> <end> <tab> <enter> <esc> <bs> <del> <f1> <C-u> <S-enter> (tests)",
+        summary: "Feed keys to the open panel: text plus <down> <up> <left> <right> <home> <end> <tab> <enter> <esc> <bs> <del> <f1> <C-u> <S-enter> (tests)",
         schema: schema::<TypeParams>,
         run: panel_type,
     },

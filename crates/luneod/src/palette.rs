@@ -87,6 +87,7 @@ impl Kind {
         match self {
             Kind::App => 12.0,
             Kind::Window => 10.0,
+            Kind::Key => 8.0,
             Kind::Setting => 4.0,
             _ => 0.0,
         }
@@ -1058,6 +1059,7 @@ fn search(app: &mut App) {
         }
     } else {
         let pat = Pattern::parse(q.trim(), CaseMatching::Ignore, Normalization::Smart);
+        let ql = q.trim().to_lowercase();
         let mut buf = Vec::new();
         for (i, e) in p.base.iter().enumerate() {
             if let Some(s) = pat.score(Utf32Str::new(&e.hay, &mut buf), &mut p.matcher) {
@@ -1065,6 +1067,11 @@ fn search(app: &mut App) {
                 let st = pat.score(Utf32Str::new(&e.title, &mut buf), &mut p.matcher).unwrap_or(0);
                 let f = fr.map_or(0.0, |f| f.score(&e.key));
                 let mut score = s.max(st * 3 / 2) as f32 + e.kind.bias() + 6.0 * f.min(40.0);
+                // A title that starts with the query ("term" → Terminal) beats a hit deep inside a long
+                // action summary.
+                if e.title.to_lowercase().starts_with(&ql) {
+                    score += 40.0;
+                }
                 if p.mode == Mode::Emoji {
                     // Keywords are words: a whole word beats a word start beats a fuzzy hit.
                     score += word_bonus(&e.hay, q.trim());
