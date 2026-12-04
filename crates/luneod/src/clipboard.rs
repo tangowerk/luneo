@@ -114,6 +114,8 @@ pub struct Clip {
     read: Option<(RegistrationToken, RegistrationToken)>,
     /// Running read for a Ctrl+V.
     paste_read: Option<(RegistrationToken, RegistrationToken)>,
+    /// Running read for an agent (`clipboard_read`).
+    agent_read: Option<(RegistrationToken, RegistrationToken)>,
     entries: Option<Vec<Entry>>,
     /// Overrides the state dir (tests).
     dir: Option<PathBuf>,
@@ -521,6 +523,45 @@ pub fn read_text(app: &mut App, done: impl FnOnce(&mut App, String) + 'static) {
             }
         }),
     );
+}
+
+/// The current clipboard text for an agent (MCP `clipboard_read`): never sensitive offers
+/// (password managers); images and other types are only described.
+pub fn read_for_agent(app: &mut App, done: Box<dyn FnOnce(&mut App, Result<String, String>)>) {
+    let Some(offer) = app.clip.selection.clone() else { return done(app, Err("the clipboard is empty".into())) };
+    if app.clip.agent_read.is_some() {
+        return done(app, Err("another clipboard read is still running".into()));
+    }
+    let mimes = offer_mimes(&offer);
+    if mimes.iter().any(|m| m == SENSITIVE) {
+        return done(app, Err("the clipboard holds a password-manager entry: not handed out".into()));
+    }
+    let Some(mime) = TEXT_MIMES.iter().find(|t| mimes.iter().any(|m| m == *t)) else {
+        let shown: Vec<&str> = mimes.iter().map(String::as_str).take(6).collect();
+        return done(app, Err(format!("the clipboard holds no text (types: {})", shown.join(", "))));
+    };
+    let done = Rc::new(RefCell::new(Some(done)));
+    let d2 = done.clone();
+    let token = read_offer(
+        app,
+        &offer,
+        mime,
+        MAX_TEXT,
+        Box::new(move |app, data| {
+            app.clip.agent_read = None;
+            if let Some(f) = d2.borrow_mut().take() {
+                f(app, data.map(|d| String::from_utf8_lossy(&d).into_owned()).ok_or_else(|| "reading the clipboard failed (too large or no answer)".to_string()));
+            }
+        }),
+    );
+    match token {
+        Some(t) => app.clip.agent_read = Some(t),
+        None => {
+            if let Some(f) = done.borrow_mut().take() {
+                f(app, Err("reading the clipboard failed".into()));
+            }
+        }
+    }
 }
 
 /// Puts a file's content on the clipboard as `mime` (kept in the history like any copy).

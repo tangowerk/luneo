@@ -1,0 +1,528 @@
+//! Starting programs and finding their windows for agents (M9b): `exec` runs any command
+//! (under the agent grant), `window_wait` waits for a window by class, title or process, and
+//! `app_launch` over MCP returns the new window's address ([`after_launch`]).
+//!
+//! Windows are found by polling Hyprland's client list (cheap, only while someone waits). A
+//! process owns a window when the window's pid is the process or one of its descendants; apps
+//! that hand over to a running instance (browsers) are found by their class instead.
+
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde::Deserialize;
+use serde_json::{Value as Json, json};
+
+use super::agent::Reply;
+use crate::app::App;
+use crate::hypr::Client;
+
+pub const EXEC: &str = "exec";
+pub const WINDOW_WAIT: &str = "window_wait";
+
+/// Default and longest wait for a window.
+const WAIT_DEFAULT: f64 = 10.0;
+const WAIT_MAX: f64 = 60.0;
+const POLL: Duration = Duration::from_millis(100);
+/// Exit codes kept for `exec` replies.
+const KEEP_EXITS: usize = 64;
+
+pub fn is_tool(name: &str) -> bool {
+    matches!(name, EXEC | WINDOW_WAIT)
+}
+
+/// Tools that need the agent grant (window_wait only reads, like desktop_state).
+pub fn needs_grant(name: &str) -> bool {
+    name == EXEC
+}
+
+#[derive(Default)]
+pub struct Launch {
+    /// pid → exit code (None: killed by a signal) of commands started by `exec`.
+    exited: HashMap<u32, Option<i32>>,
+    next: u64,
+    /// Start scripts of `exec` with a workspace: their windows on the test monitor are closed
+    /// (not parked) when it goes.
+    pub placed: Vec<u32>,
+}
+
+pub fn tools() -> Vec<Json> {
+    vec![
+        json!({
+            "name": EXEC,
+            "description": "Start a program (e.g. one you just built): cmd = program (path or name in PATH), args, env (extra variables), cwd (absolute). It runs detached in its own scope; stdout and stderr go to a log file (path in the reply). By default waits up to `timeout` s (default 10, at most 60) for the first window of the process (or its children) and returns its address; reports the exit code if it ends before. Needs the user's permission like the screen tools.",
+            "inputSchema": { "type": "object", "properties": {
+                "cmd": { "type": "string" },
+                "args": { "type": "array", "items": { "type": "string" } },
+                "env": { "type": "object", "additionalProperties": { "type": "string" } },
+                "cwd": { "type": "string" },
+                "workspace": { "type": "string", "description": "open its windows on this workspace without switching to it (e.g. the test monitor's workspace from test_monitor)" },
+                "wait_window": { "type": "boolean", "description": "default true" },
+                "timeout": { "type": "number" }
+            }, "required": ["cmd"] }
+        }),
+        json!({
+            "name": WINDOW_WAIT,
+            "description": "Wait until a window matching all given criteria is open and return its address and geometry: class (exact, case-insensitive), title (regular expression), pid (the process or one of its children), new_only (ignore windows open at the time of the call). timeout in seconds (default 10, at most 60).",
+            "inputSchema": { "type": "object", "properties": {
+                "class": { "type": "string" },
+                "title": { "type": "string" },
+                "pid": { "type": "integer" },
+                "new_only": { "type": "boolean" },
+                "timeout": { "type": "number" }
+            } }
+        }),
+    ]
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Args {
+    cmd: Option<String>,
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default)]
+    env: HashMap<String, String>,
+    cwd: Option<String>,
+    workspace: Option<Json>,
+    wait_window: Option<bool>,
+    timeout: Option<f64>,
+    class: Option<String>,
+    title: Option<String>,
+    pid: Option<u32>,
+    new_only: Option<bool>,
+}
+
+/// Ends a window wait early (the process exited).
+type Stop = Box<dyn Fn(&App) -> bool>;
+/// Gets the window found (None: none in time) and the time waited.
+type Found = Box<dyn FnOnce(&mut App, Option<Client>, Duration)>;
+
+/// What a wanted window looks like.
+pub struct Want {
+    class: Option<String>,
+    title: Option<regex_lite::Regex>,
+    pid: Option<u32>,
+    /// Windows open before: never match.
+    before: Option<HashSet<String>>,
+    /// pid OR class instead of AND (app launches: the app may hand over to a running instance).
+    either: bool,
+}
+
+impl Want {
+    fn matches(&self, c: &Client) -> bool {
+        if !c.mapped || self.before.as_ref().is_some_and(|b| b.contains(&c.address)) {
+            return false;
+        }
+        if let Some(t) = &self.title
+            && !t.is_match(&c.title)
+        {
+            return false;
+        }
+        let class = self.class.as_ref().map(|w| c.class.eq_ignore_ascii_case(w));
+        let pid = self.pid.map(|p| c.pid > 0 && descends(c.pid as u32, p));
+        match (self.either, class, pid) {
+            (true, Some(a), Some(b)) => a || b,
+            (_, a, b) => a.unwrap_or(true) && b.unwrap_or(true),
+        }
+    }
+}
+
+/// Whether process `p` is `root` or one of its descendants.
+pub(super) fn descends(mut p: u32, root: u32) -> bool {
+    for _ in 0..64 {
+        if p == root {
+            return true;
+        }
+        if p <= 1 {
+            return false;
+        }
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{p}/stat")) else { return false };
+        // pid (comm) state ppid …; comm may contain spaces and parentheses.
+        let Some(rest) = stat.rfind(')').map(|i| &stat[i + 1..]) else { return false };
+        match rest.split_whitespace().nth(1).and_then(|x| x.parse().ok()) {
+            Some(pp) => p = pp,
+            None => return false,
+        }
+    }
+    false
+}
+
+fn clients(app: &App) -> Vec<Client> {
+    app.core.hypr.as_ref().and_then(|h| h.clients().ok()).unwrap_or_default()
+}
+
+/// Addresses of the windows open now.
+pub fn open_windows(app: &App) -> HashSet<String> {
+    clients(app).into_iter().map(|c| c.address).collect()
+}
+
+/// One line about a window (address, class, title, workspace, monitor, pid, geometry).
+pub fn describe(app: &App, c: &Client) -> String {
+    let mon = app
+        .core
+        .hypr
+        .as_ref()
+        .and_then(|h| h.model.monitors.iter().find(|m| m.id == c.monitor).map(|m| m.name.clone()))
+        .unwrap_or_else(|| "?".into());
+    format!(
+        "window {} {} {:?} on workspace {} (monitor {mon}, pid {}, at {},{} size {}x{}, {}{})",
+        c.address,
+        c.class,
+        c.title,
+        c.workspace.name,
+        c.pid,
+        c.at.0,
+        c.at.1,
+        c.size.0,
+        c.size.1,
+        if c.floating { "floating" } else { "tiled" },
+        if c.fullscreen > 0 { ", fullscreen" } else { "" }
+    )
+}
+
+/// Polls until a window matches `want` or `timeout` passes; `done` gets the window (or None).
+/// `stop` ends the wait early (e.g. the process exited).
+pub fn wait_for(
+    app: &mut App,
+    want: Want,
+    timeout: Duration,
+    stop: Option<Stop>,
+    done: Found,
+) {
+    let start = Instant::now();
+    poll(app, want, start, timeout, stop, done);
+}
+
+fn poll(
+    app: &mut App,
+    want: Want,
+    start: Instant,
+    timeout: Duration,
+    stop: Option<Stop>,
+    done: Found,
+) {
+    if let Some(c) = clients(app).into_iter().find(|c| want.matches(c)) {
+        return done(app, Some(c), start.elapsed());
+    }
+    if start.elapsed() >= timeout || stop.as_ref().is_some_and(|f| f(app)) {
+        return done(app, None, start.elapsed());
+    }
+    let mut next = Some((want, stop, done));
+    let r = app.handle().insert_source(calloop::timer::Timer::from_duration(POLL), move |_, _, app: &mut App| {
+        if let Some((want, stop, done)) = next.take() {
+            poll(app, want, start, timeout, stop, done);
+        }
+        calloop::timer::TimeoutAction::Drop
+    });
+    if let Err(e) = r {
+        eprintln!("luneod: window wait timer: {e}");
+    }
+}
+
+pub fn call(app: &mut App, tool: &str, args: Json, reply: Reply) {
+    let a: Args = match serde_json::from_value(if args.is_null() { json!({}) } else { args }) {
+        Ok(a) => a,
+        Err(e) => return reply(app, Err(e.to_string())),
+    };
+    match tool {
+        EXEC => exec(app, a, reply),
+        WINDOW_WAIT => window_wait(app, a, reply),
+        _ => reply(app, Err(format!("unknown tool {tool}"))),
+    }
+}
+
+fn timeout(a: &Args) -> Duration {
+    Duration::from_secs_f64(a.timeout.unwrap_or(WAIT_DEFAULT).clamp(0.0, WAIT_MAX))
+}
+
+fn window_wait(app: &mut App, a: Args, reply: Reply) {
+    if a.class.is_none() && a.title.is_none() && a.pid.is_none() {
+        return reply(app, Err("give class, title or pid".into()));
+    }
+    let title = match a.title.as_deref().map(regex_lite::Regex::new).transpose() {
+        Ok(t) => t,
+        Err(e) => return reply(app, Err(format!("title: {e}"))),
+    };
+    let before = a.new_only.unwrap_or(false).then(|| open_windows(app));
+    let want = Want { class: a.class.clone(), title, pid: a.pid, before, either: false };
+    let t = timeout(&a);
+    wait_for(
+        app,
+        want,
+        t,
+        None,
+        Box::new(move |app: &mut App, c, waited| match c {
+            Some(c) => reply(app, Ok((format!("{} (after {:.1} s)", describe(app, &c), waited.as_secs_f64()), Vec::new()))),
+            None => reply(app, Err(format!("no matching window within {:.1} s", t.as_secs_f64()))),
+        }),
+    );
+}
+
+fn log_dir() -> PathBuf {
+    let base = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
+    PathBuf::from(base).join("luneo-agent")
+}
+
+/// The last `n` lines of a file.
+fn tail(path: &PathBuf, n: usize) -> String {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(n)..].join("\n")
+}
+
+fn exec(app: &mut App, a: Args, reply: Reply) {
+    let Some(cmd) = a.cmd.clone().filter(|c| !c.trim().is_empty()) else {
+        return reply(app, Err("cmd missing".into()));
+    };
+    let cmd = super::expand_home(&cmd);
+    let cwd = match &a.cwd {
+        Some(d) => {
+            let d = PathBuf::from(super::expand_home(d));
+            if !d.is_absolute() || !d.is_dir() {
+                return reply(app, Err(format!("cwd {}: needs an existing absolute directory", d.display())));
+            }
+            Some(d)
+        }
+        None => std::env::var_os("HOME").map(PathBuf::from),
+    };
+    app.cap.launch.next += 1;
+    let base = std::path::Path::new(&cmd).file_name().and_then(|f| f.to_str()).unwrap_or("cmd").to_string();
+    let log = log_dir().join(format!("exec-{}-{base}.log", app.cap.launch.next));
+    let file = match std::fs::create_dir_all(log_dir()).and_then(|_| File::create(&log)) {
+        Ok(f) => f,
+        Err(e) => return reply(app, Err(format!("{}: {e}", log.display()))),
+    };
+    let err = match file.try_clone() {
+        Ok(f) => f,
+        Err(e) => return reply(app, Err(e.to_string())),
+    };
+    if let Some(ws) = &a.workspace {
+        let ws = match ws {
+            Json::String(s) => s.trim().to_string(),
+            Json::Number(n) => n.to_string(),
+            _ => String::new(),
+        };
+        if ws.is_empty() {
+            return reply(app, Err("workspace: a name or id".into()));
+        }
+        drop((file, err));
+        return exec_on(app, a, cmd, cwd, ws, log, reply);
+    }
+    let mut argv = vec![cmd.clone()];
+    argv.extend(a.args.iter().cloned());
+    let argv = crate::spawn::session_argv(&argv);
+    let mut c = Command::new(&argv[0]);
+    c.args(&argv[1..]).envs(&a.env).stdin(Stdio::null()).stdout(Stdio::from(file)).stderr(Stdio::from(err));
+    if let Some(d) = &cwd {
+        c.current_dir(d);
+    }
+    // Children must not inherit our blocked signal mask (calloop Signals blocks SIGTERM …).
+    // SAFETY: only async-signal-safe calls between fork and exec.
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        c.pre_exec(|| {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            libc::pthread_sigmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
+            libc::setsid();
+            Ok(())
+        });
+    }
+    let before = open_windows(app);
+    let child = match c.spawn() {
+        Ok(ch) => ch,
+        Err(e) => return reply(app, Err(format!("{cmd}: {e}"))),
+    };
+    let pid = child.id();
+    let _ = crate::spawn::watch(
+        app,
+        child,
+        Some(Box::new(move |app: &mut App, code| {
+            let ex = &mut app.cap.launch.exited;
+            if ex.len() >= KEEP_EXITS {
+                ex.clear();
+            }
+            ex.insert(pid, code);
+        })),
+    );
+    let head = format!("started {cmd} (pid {pid}); output in {}", log.display());
+    if !a.wait_window.unwrap_or(true) {
+        return reply(app, Ok((head, Vec::new())));
+    }
+    let want = Want { class: None, title: None, pid: Some(pid), before: Some(before), either: false };
+    let t = timeout(&a);
+    wait_for(
+        app,
+        want,
+        t,
+        Some(Box::new(move |app: &App| app.cap.launch.exited.contains_key(&pid))),
+        Box::new(move |app: &mut App, c, waited| {
+            let text = match (c, app.cap.launch.exited.get(&pid)) {
+                (Some(c), _) => format!("{head}\n{} (after {:.1} s)", describe(app, &c), waited.as_secs_f64()),
+                (None, Some(code)) => {
+                    let code = code.map_or("a signal".to_string(), |c| format!("code {c}"));
+                    format!("{head}\nit exited with {code} after {:.1} s, without a window. Last output:\n{}", waited.as_secs_f64(), tail(&log, 20))
+                }
+                (None, None) => format!("{head}\nno window within {:.0} s (still running; window_wait with pid {pid} waits longer)", t.as_secs_f64()),
+            };
+            reply(app, Ok((text, Vec::new())))
+        }),
+    );
+}
+
+/// Shell single quotes.
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// `exec` with a workspace: Hyprland starts it (its exec rules put the windows of that process
+/// tree on the workspace, silently). Hyprland's child isn't ours: a small script records its pid
+/// and the exit code in files next to the log.
+fn exec_on(app: &mut App, a: Args, cmd: String, cwd: Option<PathBuf>, ws: String, log: PathBuf, reply: Reply) {
+    let stem = log.with_extension("");
+    let (script, pidf, exitf) = (stem.with_extension("sh"), stem.with_extension("pid"), stem.with_extension("exit"));
+    // Numbering restarts with luneod: files of an earlier run must not answer for this one.
+    let _ = (std::fs::remove_file(&pidf), std::fs::remove_file(&exitf));
+    let mut sh = String::from("echo $$ > ") + &sh_quote(&pidf.to_string_lossy()) + "\n";
+    if let Some(d) = &cwd {
+        sh += &format!("cd {} || exit 127\n", sh_quote(&d.to_string_lossy()));
+    }
+    for (k, v) in &a.env {
+        if k.is_empty() || !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return reply(app, Err(format!("env: bad name {k:?}")));
+        }
+        sh += &format!("export {k}={}\n", sh_quote(v));
+    }
+    sh += &sh_quote(&cmd);
+    for x in &a.args {
+        sh += " ";
+        sh += &sh_quote(x);
+    }
+    sh += &format!(
+        " < /dev/null > {log} 2>&1\necho $? > {exit}.tmp && mv {exit}.tmp {exit}\n",
+        log = sh_quote(&log.to_string_lossy()),
+        exit = sh_quote(&exitf.to_string_lossy())
+    );
+    if let Err(e) = std::fs::write(&script, sh) {
+        return reply(app, Err(format!("{}: {e}", script.display())));
+    }
+    let line = format!("sh {}", sh_quote(&script.to_string_lossy()));
+    let lua = format!(
+        "hl.dispatch(hl.dsp.exec_cmd({}, {{ workspace = {} }}))",
+        crate::hypr::lua_str(&line),
+        crate::hypr::lua_str(&format!("{ws} silent"))
+    );
+    let r = app.core.hypr.as_ref().ok_or("no Hyprland connection".to_string()).and_then(|h| h.request(&format!("eval {lua}")));
+    match r {
+        Ok(r) if r.trim() == "ok" => {}
+        Ok(r) => return reply(app, Err(format!("hyprland: {}", r.trim()))),
+        Err(e) => return reply(app, Err(e)),
+    }
+    let before = open_windows(app);
+    let started = Instant::now();
+    pid_then(app, pidf, started, Box::new(move |app: &mut App, pid| {
+        let Some(pid) = pid else {
+            return reply(app, Err(format!("{cmd} did not start (see {})", log.display())));
+        };
+        let placed = &mut app.cap.launch.placed;
+        placed.retain(|p| std::path::Path::new(&format!("/proc/{p}")).exists());
+        placed.push(pid);
+        let head = format!("started {cmd} (pid {pid}) on workspace {ws}; output in {}", log.display());
+        if !a.wait_window.unwrap_or(true) {
+            return reply(app, Ok((head, Vec::new())));
+        }
+        let exit_code = {
+            let exitf = exitf.clone();
+            move || std::fs::read_to_string(&exitf).ok().map(|s| s.trim().to_string())
+        };
+        let ended = exit_code.clone();
+        let want = Want { class: None, title: None, pid: Some(pid), before: Some(before), either: false };
+        let t = timeout(&a);
+        wait_for(
+            app,
+            want,
+            t,
+            Some(Box::new(move |_: &App| ended().is_some())),
+            Box::new(move |app: &mut App, c, waited| {
+                let text = match (c, exit_code()) {
+                    (Some(c), _) => format!("{head}\n{} (after {:.1} s)", describe(app, &c), waited.as_secs_f64()),
+                    (None, Some(code)) => format!(
+                        "{head}\nit exited with code {code} after {:.1} s, without a window. Last output:\n{}",
+                        waited.as_secs_f64(),
+                        tail(&log, 20)
+                    ),
+                    (None, None) => format!(
+                        "{head}\nno window within {:.0} s (still running; window_wait with pid {pid} waits longer)",
+                        t.as_secs_f64()
+                    ),
+                };
+                reply(app, Ok((text, Vec::new())))
+            }),
+        );
+    }));
+}
+
+type PidDone = Box<dyn FnOnce(&mut App, Option<u32>)>;
+
+/// Waits (up to 3 s) for the start script's pid file.
+fn pid_then(app: &mut App, pidf: PathBuf, started: Instant, done: PidDone) {
+    if let Some(pid) = std::fs::read_to_string(&pidf).ok().and_then(|s| s.trim().parse().ok()) {
+        return done(app, Some(pid));
+    }
+    if started.elapsed() > Duration::from_secs(3) {
+        return done(app, None);
+    }
+    let mut next = Some((pidf, done));
+    let r = app.handle().insert_source(calloop::timer::Timer::from_duration(Duration::from_millis(20)), move |_, _, app: &mut App| {
+        if let Some((pidf, done)) = next.take() {
+            pid_then(app, pidf, started, done);
+        }
+        calloop::timer::TimeoutAction::Drop
+    });
+    if let Err(e) = r {
+        eprintln!("luneod: exec pid timer: {e}");
+    }
+}
+
+/// After `app_launch` over MCP: waits for the app's new window (its process tree or its class).
+pub fn after_launch(app: &mut App, before: HashSet<String>, state: &Json, effect: String, reply: Reply) {
+    let pid = state["pid"].as_u64().map(|p| p as u32);
+    let id = state["id"].as_str().unwrap_or("");
+    let class = state["wm_class"].as_str().filter(|c| !c.is_empty()).map(str::to_string).unwrap_or_else(|| {
+        // Without StartupWMClass the class is usually the desktop id without `.desktop`.
+        id.trim_end_matches(".desktop").to_string()
+    });
+    let want = Want { class: Some(class), title: None, pid, before: Some(before), either: true };
+    wait_for(
+        app,
+        want,
+        Duration::from_secs_f64(WAIT_DEFAULT),
+        None,
+        Box::new(move |app: &mut App, c, waited| {
+            let text = match c {
+                Some(c) => format!("{effect}\n{} (after {:.1} s)", describe(app, &c), waited.as_secs_f64()),
+                None => format!(
+                    "{effect}\nno new window within {WAIT_DEFAULT:.0} s{}",
+                    pid.map_or(String::new(), |p| format!(" (window_wait with pid {p} or the app's class waits longer)"))
+                ),
+            };
+            reply(app, Ok((text, Vec::new())))
+        }),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn own_process_descends_from_itself_and_init() {
+        let me = std::process::id();
+        assert!(descends(me, me));
+        assert!(descends(me, 1));
+        assert!(!descends(1, me));
+    }
+}

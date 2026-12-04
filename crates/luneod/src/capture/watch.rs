@@ -15,14 +15,17 @@ use crate::app::App;
 pub const WAIT: &str = "screen_wait";
 pub const SHEET: &str = "screen_contact_sheet";
 pub const RECORD: &str = "screen_record";
+pub const ASK: &str = "capture_ask";
 
 /// Longest wait / sheet span.
 const MAX_SECS: f64 = 120.0;
+/// Fewer differing pixels than this count as still (`screen_wait` until stable).
+const STILL_PX: u64 = 400;
 /// A pixel counts as changed above this difference in any channel.
 const PIXEL_DIFF: u8 = 24;
 
 pub fn is_tool(name: &str) -> bool {
-    matches!(name, WAIT | SHEET | RECORD)
+    matches!(name, WAIT | SHEET | RECORD | ASK)
 }
 
 fn target_schema() -> Json {
@@ -45,8 +48,11 @@ pub fn tools() -> Vec<Json> {
     vec![
         json!({
             "name": WAIT,
-            "description": "Wait until something on screen changes, then look at it: target \"monitor\" (default: the focused one, or `output`), \"window\" (`window` address) or \"region\" (x, y, w, h in global layout coordinates). Returns as soon as at least `threshold` (share of pixels, default 0.005) differs from the moment of the call, or after `timeout` seconds (default 30, at most 120), with a screenshot (image id like screen_capture).",
+            "description": "Wait for the screen, then look at it: target \"monitor\" (default: the focused one, or `output`), \"window\" (`window` address) or \"region\" (x, y, w, h in global layout coordinates). until: \"change\" (default: returns once at least `threshold` of the pixels, default 0.005, differs from the moment of the call), \"stable\" (returns once nothing changed for `quiet_ms`, default 700: loading or animations are done) or \"text\" (returns once local OCR finds the regular expression `text` on the target, case-insensitive; checks about twice a second, a window or region is faster than a whole monitor). Gives up after `timeout` seconds (default 30, at most 120). Returns a screenshot (image id like screen_capture).",
             "inputSchema": { "type": "object", "properties": with(json!({
+                "until": { "type": "string", "enum": ["change", "stable", "text"] },
+                "text": { "type": "string" },
+                "quiet_ms": { "type": "number" },
                 "timeout": { "type": "number" }, "threshold": { "type": "number" }
             })) }
         }),
@@ -58,10 +64,20 @@ pub fn tools() -> Vec<Json> {
             })) }
         }),
         json!({
-            "name": RECORD,
-            "description": "Record the screen into an MP4 file (H.264, ~60 fps when the screen changes): action \"start\" (default) with a target like screen_wait and optional `max_seconds` (at most 300, default 300) and `audio` (desktop sound, default false); action \"stop\" ends this connection's recording and returns the file path. The user sees a recording pill and can stop it any time.",
+            "name": ASK,
+            "description": "Ask luneo's palette AI about the screen, visibly, like the user's \"Ask AI\" capture: grabs a monitor (`output`, default: the focused one), a `window` or a region (x, y, w, h), opens the palette with the picture and sends `prompt`. With wait (default true) it returns the AI's answer when it is done (at most `timeout` seconds, default 60); otherwise call ai_wait later.",
             "inputSchema": { "type": "object", "properties": with(json!({
-                "action": { "type": "string", "enum": ["start", "stop"] },
+                "prompt": { "type": "string" },
+                "wait": { "type": "boolean" },
+                "timeout": { "type": "number" }
+            })), "required": ["prompt"] }
+        }),
+        json!({
+            "name": RECORD,
+            "description": "Record the screen into an MP4 file (H.264, ~60 fps when the screen changes). action \"start\" (default): what to record like screen_wait (`output` is the monitor to record, `window`, or a region), `file` = absolute path of the .mp4 to write (default: ~/Videos/Screencasts/luneo-agent-….mp4), `max_seconds` of recorded time (at most 300, default 300; paused time doesn't count), `audio` (desktop sound, default false). action \"pause\" / \"resume\" leave out the time in between (e.g. while you think), \"stop\" ends this connection's recording and returns the file path. The user sees a recording pill and can stop it any time.",
+            "inputSchema": { "type": "object", "properties": with(json!({
+                "action": { "type": "string", "enum": ["start", "pause", "resume", "stop"] },
+                "file": { "type": "string", "description": "absolute path of the .mp4 to write (start only)" },
                 "max_seconds": { "type": "number" },
                 "audio": { "type": "boolean" }
             })) }
@@ -85,6 +101,12 @@ struct Args {
     action: Option<String>,
     max_seconds: Option<f64>,
     audio: Option<bool>,
+    file: Option<String>,
+    prompt: Option<String>,
+    wait: Option<bool>,
+    until: Option<String>,
+    text: Option<String>,
+    quiet_ms: Option<f64>,
 }
 
 /// A resolved target: how to grab it, how to describe it, where its pixels are.
@@ -166,8 +188,13 @@ pub fn call(app: &mut App, client: u64, tool: &str, args: Json, reply: Reply) {
         Ok(a) => a,
         Err(e) => return reply(app, Err(e.to_string())),
     };
-    if tool == RECORD && a.action.as_deref() == Some("stop") {
-        return record_stop(app, client, reply);
+    if tool == RECORD {
+        match a.action.as_deref() {
+            Some("stop") => return record_stop(app, client, reply),
+            Some(act @ ("pause" | "resume")) => return record_pause(app, client, act == "pause", reply),
+            None | Some("start") => {}
+            Some(x) => return reply(app, Err(format!("action {x:?}: start, pause, resume or stop"))),
+        }
     }
     if let Some(why) = super::control::blocked(app, false) {
         return reply(app, Err(format!("not shown: {why}")));
@@ -180,6 +207,7 @@ pub fn call(app: &mut App, client: u64, tool: &str, args: Json, reply: Reply) {
         WAIT => wait(app, client, a, t, reply),
         SHEET => sheet(app, client, a, t, reply),
         RECORD => record_start(app, client, a, t, reply),
+        ASK => ask(app, a, t, reply),
         _ => reply(app, Err(format!("unknown tool {tool}"))),
     }
 }
@@ -214,8 +242,22 @@ fn later(app: &mut App, d: Duration, f: impl FnOnce(&mut App) + 'static) {
 
 /// Share of sampled pixels that differ (sizes differ: everything changed).
 pub fn changed(a: &Shot, b: &Shot) -> f64 {
+    let (n, d) = diff_count(a, b);
+    if n == 0 { 0.0 } else { d as f64 / n as f64 }
+}
+
+/// Differing pixels, estimated from every 4th (2×2 sampling); sizes differ: all.
+fn changed_px(a: &Shot, b: &Shot) -> u64 {
     if a.w != b.w || a.h != b.h {
-        return 1.0;
+        return a.w as u64 * a.h as u64;
+    }
+    diff_count(a, b).1 * 4
+}
+
+/// (sampled pixels, differing ones).
+fn diff_count(a: &Shot, b: &Shot) -> (u64, u64) {
+    if a.w != b.w || a.h != b.h {
+        return (1, 1);
     }
     let (mut n, mut d) = (0u64, 0u64);
     for y in (0..a.h).step_by(2) {
@@ -227,7 +269,7 @@ pub fn changed(a: &Shot, b: &Shot) -> f64 {
             }
         }
     }
-    if n == 0 { 0.0 } else { d as f64 / n as f64 }
+    (n, d)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -239,6 +281,12 @@ fn revoked(app: &App, client: u64) -> Option<String> {
 }
 
 fn wait(app: &mut App, client: u64, a: Args, t: Tgt, reply: Reply) {
+    match a.until.as_deref() {
+        None | Some("change") => {}
+        Some("stable") => return wait_stable(app, client, a, t, reply),
+        Some("text") => return wait_text(app, client, a, t, reply),
+        Some(u) => return reply(app, Err(format!("until {u:?}: change, stable or text"))),
+    }
     let timeout = Duration::from_secs_f64(a.timeout.unwrap_or(30.0).clamp(0.5, MAX_SECS));
     let threshold = a.threshold.unwrap_or(0.005).clamp(0.0001, 1.0);
     let start = Instant::now();
@@ -299,6 +347,162 @@ fn poll(app: &mut App, p: Poll, reply: Reply) {
             }
             agent::hand_out(app, s, what, map, reply);
         });
+    });
+}
+
+/// Ends a wait: checks access again and hands out the last frame.
+fn wait_done(app: &mut App, client: u64, t: Tgt, s: Shot, head: String, reply: Reply) {
+    if let Some(why) = revoked(app, client) {
+        return reply(app, Err(why));
+    }
+    if let Some(why) = super::control::blocked(app, false) {
+        return reply(app, Err(format!("not shown: {why}")));
+    }
+    let what = format!("{} — {head}", t.what);
+    let mut map = t.map;
+    if map.scale < 0.0 {
+        map.scale = s.w as f64 / -map.scale;
+    }
+    agent::hand_out(app, s, what, map, reply);
+}
+
+struct Stable {
+    last: Shot,
+    /// When the frames stopped changing.
+    quiet_since: Instant,
+    t: Tgt,
+    start: Instant,
+    timeout: Duration,
+    quiet: Duration,
+    /// Differing pixels that count as a change.
+    min_px: u64,
+    every: Duration,
+    client: u64,
+}
+
+fn wait_stable(app: &mut App, client: u64, a: Args, t: Tgt, reply: Reply) {
+    let timeout = Duration::from_secs_f64(a.timeout.unwrap_or(30.0).clamp(0.5, MAX_SECS));
+    let quiet = Duration::from_secs_f64((a.quiet_ms.unwrap_or(700.0) / 1000.0).clamp(0.1, 30.0));
+    // A blinking cursor changes a couple of hundred pixels, a new line of text more: "still"
+    // allows a little (`threshold` as a share of the pixels overrides it).
+    let threshold = a.threshold;
+    let start = Instant::now();
+    let src = t.src.clone();
+    let crop = t.crop;
+    grab(app, &src, crop, move |app, r| {
+        let last = match r {
+            Ok(s) => s,
+            Err(e) => return reply(app, Err(e)),
+        };
+        let every = if last.w * last.h > 2_000_000 { Duration::from_millis(200) } else { Duration::from_millis(100) };
+        let min_px = threshold.map_or(STILL_PX, |t| (t.clamp(0.0, 1.0) * (last.w * last.h) as f64) as u64).max(1);
+        let st = Stable { last, quiet_since: Instant::now(), t, start, timeout, quiet, min_px, every, client };
+        stable_poll(app, st, reply);
+    });
+}
+
+fn stable_poll(app: &mut App, st: Stable, reply: Reply) {
+    later(app, st.every, move |app| {
+        if let Some(why) = revoked(app, st.client) {
+            return reply(app, Err(why));
+        }
+        let src = st.t.src.clone();
+        let crop = st.t.crop;
+        grab(app, &src, crop, move |app, r| {
+            let s = match r {
+                Ok(s) => s,
+                Err(e) => return reply(app, Err(e)),
+            };
+            let mut st = st;
+            if changed_px(&st.last, &s) >= st.min_px {
+                st.quiet_since = Instant::now();
+            }
+            st.last = s;
+            let still = st.quiet_since.elapsed();
+            let waited = st.start.elapsed();
+            if still >= st.quiet {
+                let head = format!("still for {:.1} s after {:.1} s", still.as_secs_f64(), waited.as_secs_f64());
+                let Stable { last, t, client, .. } = st;
+                return wait_done(app, client, t, last, head, reply);
+            }
+            if waited >= st.timeout {
+                let head = format!("still changing after {:.0} s", st.timeout.as_secs_f64());
+                let Stable { last, t, client, .. } = st;
+                return wait_done(app, client, t, last, head, reply);
+            }
+            stable_poll(app, st, reply);
+        });
+    });
+}
+
+struct TextWait {
+    re: regex_lite::Regex,
+    t: Tgt,
+    start: Instant,
+    timeout: Duration,
+    client: u64,
+    langs: String,
+}
+
+fn wait_text(app: &mut App, client: u64, a: Args, t: Tgt, reply: Reply) {
+    let Some(pat) = a.text.clone().filter(|p| !p.is_empty()) else {
+        return reply(app, Err("until text: `text` (regular expression) missing".into()));
+    };
+    let re = match regex_lite::Regex::new(&format!("(?i){pat}")) {
+        Ok(r) => r,
+        Err(e) => return reply(app, Err(format!("text: {e}"))),
+    };
+    let timeout = Duration::from_secs_f64(a.timeout.unwrap_or(30.0).clamp(0.5, MAX_SECS));
+    let langs = app.core.config.capture.ocr_languages.clone();
+    let tw = TextWait { re, t, start: Instant::now(), timeout, client, langs };
+    text_poll(app, tw, reply);
+}
+
+fn text_poll(app: &mut App, tw: TextWait, reply: Reply) {
+    if let Some(why) = revoked(app, tw.client) {
+        return reply(app, Err(why));
+    }
+    let src = tw.t.src.clone();
+    let crop = tw.t.crop;
+    let round = Instant::now();
+    grab(app, &src, crop, move |app, r| {
+        let s = match r {
+            Ok(s) => s,
+            Err(e) => return reply(app, Err(e)),
+        };
+        let langs = tw.langs.clone();
+        super::out::background(
+            app,
+            "luneo-ocr",
+            move || {
+                let text = super::out::tesseract(&s, &langs);
+                (s, text)
+            },
+            move |app: &mut App, (s, text): (Shot, Result<String, String>)| {
+                let text = match text {
+                    Ok(t) => t,
+                    Err(e) => return reply(app, Err(e)),
+                };
+                let waited = tw.start.elapsed();
+                let hit = text.lines().find(|l| tw.re.is_match(l)).map(str::to_string).or_else(|| {
+                    // A match across a line break.
+                    tw.re.find(&text.replace('\n', " ")).map(|m| m.as_str().to_string())
+                });
+                if let Some(line) = hit {
+                    let head = format!("found {:?} after {:.1} s in the line {line:?}", tw.re.as_str().trim_start_matches("(?i)"), waited.as_secs_f64());
+                    let TextWait { t, client, .. } = tw;
+                    return wait_done(app, client, t, s, head, reply);
+                }
+                if waited >= tw.timeout {
+                    let head = format!("{:?} not found within {:.0} s", tw.re.as_str().trim_start_matches("(?i)"), tw.timeout.as_secs_f64());
+                    let TextWait { t, client, .. } = tw;
+                    return wait_done(app, client, t, s, head, reply);
+                }
+                // About twice a second, OCR time included.
+                let rest = Duration::from_millis(500).saturating_sub(round.elapsed());
+                later(app, rest, move |app| text_poll(app, tw, reply));
+            },
+        );
     });
 }
 
@@ -464,13 +668,78 @@ fn label(px: &mut [u8], w: u32, x: u32, y: u32, text: &str) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// capture_ask
+
+fn ask(app: &mut App, a: Args, t: Tgt, reply: Reply) {
+    let Some(prompt) = a.prompt.clone().filter(|p| !p.trim().is_empty()) else {
+        return reply(app, Err("prompt missing".into()));
+    };
+    if let Err(e) = crate::ai::provider_label(app) {
+        return reply(app, Err(e));
+    }
+    if crate::ai::is_busy(app) {
+        return reply(app, Err("the palette AI is busy with another request; ai_wait waits for it".into()));
+    }
+    let wait = a.wait.unwrap_or(true);
+    let timeout = Duration::from_secs_f64(a.timeout.unwrap_or(60.0).clamp(1.0, 300.0));
+    let what = t.what.clone();
+    let area = t.area.clone();
+    grab(app, &t.src, t.crop, move |app, r| {
+        let shot = match r {
+            Ok(s) => s,
+            Err(e) => return reply(app, Err(e)),
+        };
+        let (w, h) = (shot.w, shot.h);
+        // The palette shows the question where the picture came from.
+        if !crate::palette::is_open(app) {
+            let out = match &area {
+                Area::Output(n) | Area::Region(n, _) => Some(n.clone()),
+                Area::Window(w) => super::outputs(app).into_iter().find(|o| o.contains(w.x + 1.0, w.y + 1.0)).map(|o| o.name),
+            };
+            crate::palette::open(app, out);
+        }
+        super::out::ask_then(
+            app,
+            shot,
+            Some(Box::new(move |app: &mut App, r: Result<(), String>| {
+                if let Err(e) = r {
+                    return reply(app, Err(e));
+                }
+                crate::palette::set_query(app, &format!("< {}", prompt.trim()));
+                if let Err(e) = crate::palette::submit_ai(app) {
+                    return reply(app, Err(e));
+                }
+                let head = format!("asked the palette AI about {what} ({w}x{h} px)");
+                if !wait {
+                    return reply(app, Ok((format!("{head}; ai_wait returns the answer"), Vec::new())));
+                }
+                let start = Instant::now();
+                crate::ai::wait_settled(
+                    app,
+                    timeout,
+                    Box::new(move |app: &mut App, timed_out| {
+                        let state = if timed_out {
+                            format!("still working after {:.0} s (ai_wait waits longer)", timeout.as_secs_f64())
+                        } else {
+                            format!("done after {:.1} s", start.elapsed().as_secs_f64())
+                        };
+                        reply(app, Ok((format!("{head}; {state}\n{}", crate::ai::summary(app)), Vec::new())));
+                    }),
+                );
+            })),
+        );
+    });
+}
+
+// ---------------------------------------------------------------------------------------------
 // screen_record
 
 fn record_start(app: &mut App, client: u64, a: Args, t: Tgt, reply: Reply) {
     let max = a.max_seconds.unwrap_or(super::video::AGENT_MAX_SECS as f64).clamp(1.0, super::video::AGENT_MAX_SECS as f64);
     let audio = super::video::AudioChoice { desktop: a.audio.unwrap_or(false), mic: false };
     let what = t.what.clone();
-    match super::video::start(app, t.area, audio, Some(client), Some(max.ceil() as u64)) {
+    let file = a.file.as_deref().map(|f| std::path::PathBuf::from(super::expand_home(f)));
+    match super::video::start(app, t.area, audio, Some(client), Some(max.ceil() as u64), file) {
         Ok(path) => {
             let r = app.cap.video.rec.as_mut().expect("just started");
             r.started_waiters.push(Box::new(move |app: &mut App, res: Result<Json, String>| match res {
@@ -478,7 +747,7 @@ fn record_start(app: &mut App, client: u64, a: Args, t: Tgt, reply: Reply) {
                     app,
                     Ok((
                         format!(
-                            "recording {what} into {} ({}x{}); it stops after {max:.0} s, or call screen_record with action \"stop\"",
+                            "recording {what} into {} ({}x{}); it stops after {max:.0} s of recorded time, or call screen_record with action \"pause\", \"resume\" or \"stop\"",
                             path.display(),
                             v["w"],
                             v["h"]
@@ -488,6 +757,20 @@ fn record_start(app: &mut App, client: u64, a: Args, t: Tgt, reply: Reply) {
                 ),
                 Err(e) => reply(app, Err(e)),
             }));
+        }
+        Err(e) => reply(app, Err(e)),
+    }
+}
+
+fn record_pause(app: &mut App, client: u64, pause: bool, reply: Reply) {
+    let ours = app.cap.video.rec.as_ref().is_some_and(|r| r.agent == Some(client));
+    if !super::video::running(app) || !ours {
+        return reply(app, Err("no recording of this connection is running".into()));
+    }
+    match super::video::set_paused(app, pause) {
+        Ok(t) => {
+            let verb = if pause { "paused" } else { "resumed" };
+            reply(app, Ok((format!("recording {verb} at {:.1} s of recorded time", t.as_secs_f64()), Vec::new())))
         }
         Err(e) => reply(app, Err(e)),
     }

@@ -35,6 +35,7 @@ const AI_ACTIONS: &[&str] = &[
     "workspace.focus",
     "window.focus",
     "window.move",
+    "window.set",
     "window.close",
     "app.launch",
     "item.clear",
@@ -42,6 +43,7 @@ const AI_ACTIONS: &[&str] = &[
 
 const READ_STATE: &str = "desktop_state";
 const READ_APPS: &str = "find_apps";
+pub(crate) const READ_NOTES: &str = "notifications";
 const CANNOT: &str = "cannot_do";
 
 #[derive(Default)]
@@ -55,6 +57,8 @@ pub struct Ai {
     pub session: Option<Session>,
     next_gen: u64,
     next_id: u64,
+    /// Called once the AI has settled (idle, or waiting for the user's confirmation).
+    waiters: Vec<Box<dyn FnOnce(&mut App)>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -198,6 +202,8 @@ fn portable(schema: &Json) -> Json {
     s
 }
 
+pub(crate) const NOTES_DOC: &str = "Read the desktop notifications and the info panel's items (app, title, text, urgency, age, actions; items that need attention such as low battery), newest first.";
+
 pub fn tools() -> Vec<Tool> {
     let mut v: Vec<Tool> = actions::list()
         .into_iter()
@@ -219,8 +225,13 @@ pub fn tools() -> Vec<Tool> {
         schema: json!({ "type": "object", "properties": {} }),
     });
     v.push(Tool {
+        name: READ_NOTES.into(),
+        description: NOTES_DOC.into(),
+        schema: json!({ "type": "object", "properties": {} }),
+    });
+    v.push(Tool {
         name: CANNOT.into(),
-        description: "Call this instead of any other tool when no tool does exactly what the user asked (window layouts or sizes, files, the web, other programs' internals …). reason: one short sentence in the user's language.".into(),
+        description: "Call this instead of any other tool when no tool does exactly what the user asked (arranging several windows into layouts, files, the web, other programs' internals …). reason: one short sentence in the user's language.".into(),
         schema: json!({ "type": "object", "properties": { "reason": { "type": "string" } }, "required": ["reason"] }),
     });
     v.push(Tool {
@@ -267,7 +278,7 @@ same reply. \"Open\" or \"start\" an app means app_launch, even when the app is 
 desktop state. For relative changes (\"louder\", \"darker\") use delta or step, for exact ones value.\n\
 \n\
 If you need information that is not in the desktop state below, call {READ_STATE} or {READ_APPS} and continue \
-after the result. If no tool does exactly what the user wants (for example window layouts), call {CANNOT} and \
+after the result. If no tool does exactly what the user wants (for example layouts of several windows), call {CANNOT} and \
 nothing else: no workarounds with other tools, no launching programs to get there.\n\
 \n\
 Reply in the user's language, in at most two short sentences of plain text (no markdown). After actions a brief \
@@ -300,6 +311,24 @@ fn now_local() -> String {
 
 /// Compact desktop state for the model.
 pub fn snapshot(app: &App) -> String {
+    snapshot_with(app, false)
+}
+
+/// Desktop state with window geometry, pid and monitor (the read tool).
+pub fn snapshot_detail(app: &App) -> String {
+    snapshot_with(app, true)
+}
+
+/// Desktop state for external agents (`desktop_state` over MCP): the detailed snapshot plus
+/// luneo's own surfaces and the palette AI.
+pub fn desktop_state(app: &App) -> String {
+    let mut s = snapshot_with(app, true);
+    s.push_str(&ui_summary(app));
+    s.push_str(&summary(app));
+    s
+}
+
+fn snapshot_with(app: &App, detail: bool) -> String {
     let c = &app.core;
     let mut s = format!("Time: {}\n", now_local());
     if let Some(h) = c.hypr.as_ref().filter(|h| h.connected) {
@@ -328,7 +357,25 @@ pub fn snapshot(app: &App) -> String {
             s.push_str("Windows:\n");
             for w in cs.iter().filter(|w| w.mapped) {
                 let title: String = w.title.chars().take(80).collect();
-                s.push_str(&format!("- {} {} \"{}\" on workspace {}\n", w.address, w.class, title, w.workspace.name));
+                s.push_str(&format!("- {} {} \"{}\" on workspace {}", w.address, w.class, title, w.workspace.name));
+                if detail {
+                    let mon = m.monitors.iter().find(|mo| mo.id == w.monitor).map_or("?", |mo| mo.name.as_str());
+                    s.push_str(&format!(
+                        " (monitor {mon}, pid {}, at {},{} size {}x{}{}{})",
+                        w.pid,
+                        w.at.0,
+                        w.at.1,
+                        w.size.0,
+                        w.size.1,
+                        if w.floating { ", floating" } else { ", tiled" },
+                        match w.fullscreen {
+                            0 => "",
+                            1 => ", maximized",
+                            _ => ", fullscreen",
+                        }
+                    ));
+                }
+                s.push('\n');
             }
         }
     }
@@ -341,12 +388,184 @@ pub fn snapshot(app: &App) -> String {
     if let Some(sb) = &c.sysbus {
         s.push_str(&format!("System: {}\n", json!(sb.state)));
     }
+    s.push_str(&notes_line(app));
     let mut cfg = json!(c.config);
     if let Some(ai) = cfg.get_mut("ai").and_then(Json::as_object_mut) {
         ai.remove("providers");
     }
     s.push_str(&format!("Settings: {cfg}\n"));
     s
+}
+
+/// One line: how many notifications and items, with the titles of the urgent ones.
+fn notes_line(app: &App) -> String {
+    let items = app.core.items.sorted();
+    let notifs = items.iter().filter(|i| i.notif.is_some()).count();
+    let needs: Vec<String> = items.iter().filter(|i| i.kind == crate::items::Kind::Needs).map(|i| format!("{:?}", i.title)).collect();
+    let urgent: Vec<String> = items
+        .iter()
+        .filter(|i| i.urgency == crate::items::Urgency::Urgent && i.kind != crate::items::Kind::Needs)
+        .map(|i| format!("{:?}", i.title))
+        .collect();
+    let mut s = format!("Notifications: {notifs}");
+    if !urgent.is_empty() {
+        s.push_str(&format!(" (urgent: {})", urgent.join(", ")));
+    }
+    if !needs.is_empty() {
+        s.push_str(&format!("; needing attention: {}", needs.join(", ")));
+    }
+    if notifs + needs.len() > 0 {
+        s.push_str(&format!(" (details: {READ_NOTES})"));
+    }
+    s.push('\n');
+    s
+}
+
+fn clip(s: &str, n: usize) -> String {
+    if s.chars().count() <= n { s.to_string() } else { s.chars().take(n).collect::<String>() + "…" }
+}
+
+/// Notifications and items in full (the `notifications` read tool).
+pub fn notifications(app: &App) -> String {
+    let items = app.core.items.sorted();
+    if items.is_empty() {
+        return "no notifications and no items".into();
+    }
+    let mut out = String::new();
+    for i in items.iter().take(30) {
+        let kind = match (&i.notif, i.kind) {
+            (Some(_), _) => "notification",
+            (None, crate::items::Kind::Needs) => "needs attention",
+            (None, crate::items::Kind::Notice) => "notice",
+        };
+        let urgency = match (&i.notif, i.urgency) {
+            (Some(n), _) => format!("{:?}", n.level).to_lowercase(),
+            (None, u) => format!("{u:?}").to_lowercase(),
+        };
+        let source = i.notif.as_ref().map_or(i.source.as_str(), |n| n.app.as_str());
+        out.push_str(&format!(
+            "- [{}] {kind} from {source:?} ({urgency}, {}{}): {:?}",
+            i.id,
+            crate::items::age(i.created),
+            if i.read { ", read" } else { "" },
+            i.title
+        ));
+        if !i.body.trim().is_empty() {
+            out.push_str(&format!(" — {:?}", clip(i.body.trim(), 600)));
+        }
+        if let Some(n) = &i.notif {
+            let acts: Vec<String> = n.actions.iter().map(|a| format!("{} ({:?})", a.key, a.label)).collect();
+            if !acts.is_empty() {
+                out.push_str(&format!("; actions: {}", acts.join(", ")));
+            }
+            if let Some(v) = n.value {
+                out.push_str(&format!("; progress {v} %"));
+            }
+            if n.reply.is_some() {
+                out.push_str("; can be replied to");
+            }
+        }
+        out.push('\n');
+    }
+    if items.len() > 30 {
+        out.push_str(&format!("… and {} more\n", items.len() - 30));
+    }
+    out
+}
+
+/// luneo's own surfaces: palette, panel, toasts.
+fn ui_summary(app: &App) -> String {
+    let pal = match app.ui.pal.open.as_deref() {
+        Some(p) => format!(
+            "open on {} (mode {}, input {:?})",
+            p.output.as_deref().unwrap_or("?"),
+            format!("{:?}", p.mode).to_lowercase(),
+            p.query
+        ),
+        None => "closed".into(),
+    };
+    let panel = match &app.ui.open {
+        Some(m) => format!("open ({}) on {}", format!("{m:?}").to_lowercase(), app.ui.panel_output.as_deref().unwrap_or("?")),
+        None => "closed".into(),
+    };
+    let toasts: Vec<String> = crate::ui::toast_ids(app)
+        .iter()
+        .filter_map(|id| app.core.items.all().iter().find(|i| &i.id == id))
+        .map(|i| format!("{:?}", i.title))
+        .collect();
+    let toasts = if toasts.is_empty() { "none".to_string() } else { toasts.join(", ") };
+    let rec = if crate::capture::video::running(app) { "; screen recording running" } else { "" };
+    format!("luneo UI: palette {pal}; info panel {panel}; toasts on screen: {toasts}{rec}\n")
+}
+
+/// The palette AI's provider, state and last request (desktop_state, ai_wait).
+pub fn summary(app: &App) -> String {
+    let prov = provider_label(app).unwrap_or_else(|e| e);
+    let Some(s) = app.core.ai.session.as_ref().filter(|s| s.agent.is_none()) else {
+        return format!("Palette AI: provider {prov}; idle, no conversation open\n");
+    };
+    let state = match (&s.pending, s.busy) {
+        (Some(p), _) => format!("waiting for the user's confirmation of {:?}", p.effect),
+        (None, Some(_)) => "working".to_string(),
+        (None, None) => "idle".to_string(),
+    };
+    let mut out = format!("Palette AI: provider {} · {}; {state}\n", s.provider, s.model);
+    if let Some(t) = s.turns.last() {
+        out.push_str(&format!("Last request: {:?}\n", t.ask));
+        for st in &t.steps {
+            out.push_str(&format!("  step: {}{}\n", st.effect, if st.ok { "" } else { " (failed)" }));
+        }
+        if !t.answer.trim().is_empty() {
+            out.push_str(&format!("Answer: {}\n", clip(t.answer.trim(), 4000)));
+        }
+        if let Some(e) = &t.error {
+            out.push_str(&format!("Error: {e}\n"));
+        }
+    }
+    out
+}
+
+/// Gets whether the wait timed out.
+pub type Settled = Box<dyn FnOnce(&mut App, bool)>;
+
+/// Calls `done` once the AI has settled or after `timeout` (then with `true`), whichever
+/// comes first; exactly once.
+pub fn wait_settled(app: &mut App, timeout: std::time::Duration, done: Settled) {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let slot: Rc<RefCell<Option<Settled>>> = Rc::new(RefCell::new(Some(done)));
+    let s2 = slot.clone();
+    let timer = app.handle().insert_source(calloop::timer::Timer::from_duration(timeout), move |_, _, app: &mut App| {
+        let f = s2.borrow_mut().take();
+        if let Some(f) = f {
+            f(app, true);
+        }
+        calloop::timer::TimeoutAction::Drop
+    });
+    let token = timer.ok();
+    on_settled(app, move |app| {
+        if let Some(t) = token {
+            app.handle().remove(t);
+        }
+        let f = slot.borrow_mut().take();
+        if let Some(f) = f {
+            f(app, false);
+        }
+    });
+}
+
+/// Idle, or waiting for the user's confirmation.
+pub fn settled(app: &App) -> bool {
+    app.core.ai.session.as_ref().is_none_or(|s| s.busy.is_none() || s.pending.is_some())
+}
+
+/// Calls `f` once the AI has settled (now, if it is).
+pub fn on_settled(app: &mut App, f: impl FnOnce(&mut App) + 'static) {
+    if settled(app) {
+        f(app);
+    } else {
+        app.core.ai.waiters.push(Box::new(f));
+    }
 }
 
 fn find_apps(app: &mut App, query: &str) -> String {
@@ -681,10 +900,13 @@ fn run_calls(app: &mut App, mut p: Calls) {
         let c = p.calls[p.next].clone();
         let (content, error) = match &c.args {
             Err(e) => (e.clone(), true),
-            Ok(args) if c.name == READ_STATE => {
-                let _ = args;
+            Ok(_) if c.name == READ_STATE => {
                 p.more = true;
-                (snapshot(app), false)
+                (snapshot_detail(app), false)
+            }
+            Ok(_) if c.name == READ_NOTES => {
+                p.more = true;
+                (notifications(app), false)
             }
             Ok(args) if c.name == CANNOT => {
                 let reason = args["reason"].as_str().unwrap_or("That isn't possible yet.").to_string();
@@ -750,12 +972,17 @@ fn exec(app: &mut App, call: Call, dry: bool, confirm: bool, group: Option<u64>)
     if let Some(g) = group {
         app.core.journal.resume_group(g);
     }
+    let read_only = actions::find(&call.name).is_some_and(|d| d.class == Class::ReadOnly);
     let r = actions::run(app, call, dry, confirm, true);
     app.core.journal.end_group();
     match r {
         Ok(r) => {
             let effect = if dry { format!("would: {}", r.effect) } else { r.effect };
             push_step(app, effect.clone(), true);
+            // Read-only actions answer with data (notify.list …), not only a summary line.
+            if read_only && !r.state.is_null() && !dry {
+                return (format!("{effect}\n{}", r.state), false);
+            }
             (effect, false)
         }
         Err(e) => {
@@ -826,6 +1053,9 @@ pub fn confirm(app: &mut App) {
         }
         PendingKind::Grant { client, req, tool, args, agent } => {
             app.cap.agent.grant(client, agent);
+            if tool == crate::capture::clip::READ {
+                app.cap.agent.clip_read.insert(client);
+            }
             crate::capture::control::sync(app);
             mcp::agent_tool(app, client, req, &tool, args);
             next_pending(app);
@@ -922,6 +1152,11 @@ pub fn can_undo(app: &App) -> bool {
 
 fn changed(app: &mut App) {
     palette::ai_changed(app);
+    if !app.core.ai.waiters.is_empty() && settled(app) {
+        for w in std::mem::take(&mut app.core.ai.waiters) {
+            w(app);
+        }
+    }
 }
 
 pub fn state(app: &App) -> Json {

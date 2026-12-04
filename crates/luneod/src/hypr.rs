@@ -105,6 +105,9 @@ pub struct Client {
     pub hidden: bool,
     #[serde(default)]
     pub fullscreen: i64,
+    /// Monitor id.
+    #[serde(default)]
+    pub monitor: i64,
     /// Matches the ext-foreign-toplevel identifier.
     #[serde(rename(deserialize = "stableId"), default)]
     pub stable_id: String,

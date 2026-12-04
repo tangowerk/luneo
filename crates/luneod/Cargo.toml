@@ -31,3 +31,4 @@ png = "0.18"
 zune-jpeg = "0.5.15"
 resvg = { version = "0.50", default-features = false, features = ["svgz"] }
 jpeg-encoder = "0.7.1"
+regex-lite = "0.1"

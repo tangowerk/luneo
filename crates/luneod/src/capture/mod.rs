@@ -8,6 +8,9 @@
 //! picks from that image (magnifier with pixel grid).
 
 pub mod agent;
+pub mod clip;
+pub mod launch;
+pub mod testmon;
 pub mod control;
 pub mod out;
 pub mod video;
@@ -169,6 +172,8 @@ pub struct Cap {
     pub agent: agent::Agent,
     pub ctl: control::Control,
     pub video: video::Video,
+    pub launch: launch::Launch,
+    pub testmon: testmon::TestMon,
 }
 
 impl Cap {
@@ -225,7 +230,7 @@ pub fn windows(app: &App) -> Vec<Win> {
 }
 
 fn focused_output(app: &App) -> Option<String> {
-    app.output.clone().or_else(|| app.output_names().into_iter().next())
+    app.output.clone().or_else(|| app.user_output_names().into_iter().next())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -487,7 +492,7 @@ fn tick_pill(app: &mut App) {
 fn grab_area(app: &mut App, mode: Mode, area: Area) {
     if mode == Mode::Rec {
         let audio = app.cap.rec_audio;
-        if let Err(e) = video::start(app, area, audio, None, None) {
+        if let Err(e) = video::start(app, area, audio, None, None, None) {
             out::failed(app, &e);
         }
         return;
@@ -1040,7 +1045,16 @@ pub fn state(app: &App) -> serde_json::Value {
         "agent": agent::state(app),
         "recording": video::state(app),
         "control": control::state(app),
+        "test_monitor": testmon::state(app),
     })
+}
+
+/// `~/x` → `$HOME/x` (agent file paths).
+pub fn expand_home(p: &str) -> String {
+    match (p.strip_prefix("~/"), std::env::var("HOME")) {
+        (Some(rest), Ok(home)) => format!("{home}/{rest}"),
+        _ => p.to_string(),
+    }
 }
 
 #[cfg(test)]

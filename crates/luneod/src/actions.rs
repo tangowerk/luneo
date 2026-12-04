@@ -183,6 +183,13 @@ pub const ACTIONS: &[Def] = &[
         run: window_move,
     },
     Def {
+        name: "window.set",
+        class: Class::Reversible,
+        summary: "Set a window's position and size (global logical pixels; a tiled window becomes floating), floating or tiled, fullscreen or maximized",
+        schema: schema::<WindowSetParams>,
+        run: window_set,
+    },
+    Def {
         name: "app.launch",
         class: Class::Reversible,
         summary: "Launch an application by desktop id (nothing to undo)",
@@ -199,7 +206,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "palette.show",
         class: Class::ReadOnly,
-        summary: "Open the command palette",
+        summary: "Open the command palette; query puts text into its input (\"< …\" asks the AI), submit: true runs such an AI request right away (then ai_wait waits for the answer) or a shell command \"> …\" (in a terminal, background: true without; needs the agent grant)",
         schema: schema::<PaletteParams>,
         run: palette_show,
     },
@@ -534,6 +541,25 @@ struct WindowMoveParams {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct WindowSetParams {
+    /// Hyprland window address (0x…); default: the active window.
+    address: Option<String>,
+    /// Left edge in global logical pixels (desktop_state lists monitor positions).
+    x: Option<i64>,
+    /// Top edge in global logical pixels.
+    y: Option<i64>,
+    /// Width in logical pixels.
+    width: Option<i64>,
+    /// Height in logical pixels.
+    height: Option<i64>,
+    /// true: floating, false: back into the tiling layout.
+    floating: Option<bool>,
+    /// off, maximized (keeps bars and gaps) or fullscreen.
+    fullscreen: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct LaunchParams {
     /// Desktop file id, e.g. `firefox.desktop`.
     id: String,
@@ -541,6 +567,9 @@ struct LaunchParams {
     action: Option<String>,
     /// Switch to this workspace first (`empty`: the first empty one).
     workspace: Option<String>,
+    /// Agents (MCP): wait up to 10 s for the app's new window and return its address
+    /// (default true).
+    wait_window: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -564,6 +593,12 @@ struct PaletteParams {
     /// What it lists: all (default), themes (theme picker), backgrounds (background picker),
     /// clipboard (history), emoji or menu (system menu).
     mode: Option<String>,
+    /// Text put into the input (palette.show only), e.g. `< make it darker` for the AI.
+    query: Option<String>,
+    /// Run the query right away like Enter (palette.show only; AI requests `< …` only).
+    submit: Option<bool>,
+    /// With a `>` query: run it in the background (Shift+Enter) instead of a terminal.
+    background: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -875,7 +910,25 @@ fn config_change(app: &mut App, key: &str, value: Option<&Json>, dry: bool) -> R
 
 fn config_set(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: ConfigSetParams = params(p)?;
-    config_change(app, &p.key, Some(&p.value), dry)
+    config_change(app, &p.key, Some(&unquote(p.value)), dry)
+}
+
+/// Models sometimes send a string with its JSON quotes kept (`"\"ember\""`, `"'ember'"`):
+/// one such layer is removed.
+fn unquote(v: Json) -> Json {
+    let Json::String(s) = &v else { return v };
+    let t = s.trim();
+    if t.len() >= 2
+        && t.starts_with('"')
+        && t.ends_with('"')
+        && let Ok(Json::String(inner)) = serde_json::from_str::<Json>(t)
+    {
+        return Json::String(inner);
+    }
+    if t.len() >= 2 && t.starts_with('\'') && t.ends_with('\'') {
+        return Json::String(t[1..t.len() - 1].to_string());
+    }
+    v
 }
 
 fn config_unset(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
@@ -968,12 +1021,107 @@ fn window_move(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     })
 }
 
+fn window_set(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: WindowSetParams = params(p)?;
+    let h = app.core.hypr.as_ref().ok_or_else(|| Error::new(code::UNAVAILABLE, "no Hyprland connection"))?;
+    let addr = match &p.address {
+        Some(a) => hex_addr(a)?,
+        None => h.model.active_window.as_ref().map(|w| w.address.clone()).ok_or_else(|| failed("no active window"))?,
+    };
+    let c = h.clients().map_err(failed)?.into_iter().find(|c| c.address == addr).ok_or_else(|| failed(format!("no window {addr}")))?;
+    let fs_name = |v: i64| match v {
+        0 => "off",
+        1 => "maximized",
+        _ => "fullscreen",
+    };
+    let want_fs = match p.fullscreen.as_deref() {
+        None => None,
+        Some(m @ ("off" | "maximized" | "fullscreen")) => Some(m),
+        Some(m) => return Err(Error::new(code::INVALID_PARAMS, format!("fullscreen {m:?}: off, maximized or fullscreen"))),
+    };
+    if [p.width, p.height].iter().flatten().any(|v| *v < 20) {
+        return Err(Error::new(code::INVALID_PARAMS, "width and height must be at least 20"));
+    }
+    let geometry = p.x.is_some() || p.y.is_some() || p.width.is_some() || p.height.is_some();
+    if geometry && p.floating == Some(false) {
+        return Err(Error::new(code::INVALID_PARAMS, "a tiled window has no own position or size: leave floating out or set it true"));
+    }
+    if geometry && matches!(want_fs, Some("maximized" | "fullscreen")) {
+        return Err(Error::new(code::INVALID_PARAMS, "position and size don't apply to a fullscreen window"));
+    }
+    let old_fs = fs_name(c.fullscreen);
+    let float = if geometry { Some(true) } else { p.floating };
+    // Leaving fullscreen first: geometry and floating apply to the normal window.
+    let fs_off_first = old_fs != "off" && (geometry || float.is_some() || want_fs.is_some_and(|f| f != old_fs));
+    let mut cmds: Vec<String> = Vec::new();
+    let w = format!("window = \"address:{addr}\"");
+    if fs_off_first {
+        cmds.push(format!("hl.dsp.window.fullscreen({{ mode = \"{old_fs}\", action = \"unset\", {w} }})"));
+    }
+    if let Some(f) = float
+        && f != c.floating
+    {
+        cmds.push(format!("hl.dsp.window.float({{ action = \"{}\", {w} }})", if f { "enable" } else { "disable" }));
+    }
+    let size = (p.width.unwrap_or(c.size.0), p.height.unwrap_or(c.size.1));
+    let pos = (p.x.unwrap_or(c.at.0), p.y.unwrap_or(c.at.1));
+    if p.width.is_some() || p.height.is_some() {
+        cmds.push(format!("hl.dsp.window.resize({{ x = {}, y = {}, {w} }})", size.0, size.1));
+    }
+    if p.x.is_some() || p.y.is_some() {
+        cmds.push(format!("hl.dsp.window.move({{ x = {}, y = {}, {w} }})", pos.0, pos.1));
+    }
+    if let Some(f) = want_fs.filter(|f| *f != "off" && (*f != old_fs || fs_off_first)) {
+        cmds.push(format!("hl.dsp.window.fullscreen({{ mode = \"{f}\", action = \"set\", {w} }})"));
+    }
+    if !dry {
+        let lua: String = cmds.iter().map(|c| format!("hl.dispatch({c})\n")).collect();
+        if !lua.is_empty() {
+            let r = h.request(&format!("eval {lua}")).map_err(failed)?;
+            if r.trim() != "ok" {
+                return Err(failed(format!("hyprland: {}", r.trim())));
+            }
+        }
+    }
+    let mut parts = Vec::new();
+    if let Some(f) = float.filter(|f| *f != c.floating) {
+        parts.push(if f { "floating".to_string() } else { "tiled".to_string() });
+    }
+    if p.width.is_some() || p.height.is_some() {
+        parts.push(format!("size {}x{}", size.0, size.1));
+    }
+    if p.x.is_some() || p.y.is_some() {
+        parts.push(format!("at {},{}", pos.0, pos.1));
+    }
+    if let Some(f) = want_fs.filter(|f| *f != old_fs) {
+        parts.push(format!("fullscreen {f}"));
+    }
+    let changed = !cmds.is_empty();
+    // The way back: the old floating state, its geometry (floating only) and fullscreen mode.
+    let mut back = json!({ "address": addr, "floating": c.floating, "fullscreen": old_fs });
+    if c.floating && old_fs == "off" {
+        back["x"] = json!(c.at.0);
+        back["y"] = json!(c.at.1);
+        back["width"] = json!(c.size.0);
+        back["height"] = json!(c.size.1);
+    }
+    let what = if parts.is_empty() { "unchanged".to_string() } else { parts.join(", ") };
+    Ok(Outcome {
+        effect: format!("window {} \"{}\": {what}", c.class, c.title.chars().take(60).collect::<String>()),
+        inverse: changed.then(|| call("window.set", back)),
+        key: Some(format!("window.set:{addr}")),
+        state: Json::Null,
+    })
+}
+
 fn app_launch(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: LaunchParams = params(p)?;
     app.ui.pal_apps_refresh();
     let entry = app.ui.pal_app(&p.id).ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("unknown app {:?}", p.id)))?;
     let name = entry.name.clone();
     let exec = entry.exec.clone();
+    let wm_class = entry.wm_class.clone();
+    let mut pid: Option<u32> = None;
     if let Some(a) = &p.action
         && !entry.actions.iter().any(|(id, _)| id == a)
     {
@@ -990,13 +1138,14 @@ fn app_launch(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
                 Some(a) => format!("{}:{a}", p.id),
                 None => p.id.clone(),
             };
-            spawn::spawn(app, &spawn::session_argv(&[id]), None).map_err(failed)?;
+            pid = Some(spawn::spawn(app, &spawn::session_argv(&[id]), None).map_err(failed)?);
         } else {
             ui::exec(app, &crate::apps::exec_line(&exec)).map_err(failed)?;
         }
     }
     let what = p.action.as_ref().map_or(name.clone(), |a| format!("{name} ({a})"));
-    Ok(Outcome { effect: format!("launch {what}"), inverse: None, key: None, state: Json::Null })
+    let state = json!({ "pid": pid, "wm_class": wm_class, "id": p.id, "wait_window": p.wait_window.unwrap_or(true) });
+    Ok(Outcome { effect: format!("launch {what}"), inverse: None, key: None, state })
 }
 
 fn palette_mode(p: &PaletteParams) -> Result<palette::Mode, Error> {
@@ -1019,10 +1168,40 @@ fn palette_toggle(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 fn palette_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: PaletteParams = params(p)?;
     let mode = palette_mode(&p)?;
+    let submit = p.submit.unwrap_or(false);
+    let query = p.query.clone().unwrap_or_default();
+    // Submit runs an AI request (`<`) or a shell command (`>`; over MCP only with the agent
+    // grant, checked in ai/mcp.rs). Enter on anything else (power entries, a waiting
+    // confirmation) needs real keys (key_press, under the agent grant).
+    let t = query.trim_start();
+    let shell = t.strip_prefix('>').is_some_and(|c| !c.trim().is_empty());
+    if submit && !shell && t.strip_prefix('<').is_none_or(|q| q.trim().is_empty()) {
+        return Err(Error::new(code::INVALID_PARAMS, "submit works only for AI requests (\"< …\") and shell commands (\"> …\"); press Enter with key_press for other entries"));
+    }
+    if submit && mode != palette::Mode::All {
+        return Err(Error::new(code::INVALID_PARAMS, "submit needs mode all"));
+    }
     if !dry {
         palette::open_mode(app, p.output, mode);
+        if p.query.is_some() {
+            palette::set_query(app, &query);
+        }
+        if submit && shell {
+            palette::submit_shell(app, p.background.unwrap_or(false)).map_err(failed)?;
+        } else if submit {
+            palette::submit_ai(app).map_err(failed)?;
+        }
     }
-    Ok(Outcome { effect: "palette opened".into(), inverse: None, key: None, state: Json::Null })
+    let effect = match (submit, p.query.is_some()) {
+        (true, _) if shell => {
+            let how = if p.background.unwrap_or(false) { "in the background" } else { "in a terminal" };
+            format!("ran {:?} {how}", t.trim_start_matches('>').trim())
+        }
+        (true, _) => format!("palette opened, asked the AI {:?}", query.trim_start().trim_start_matches('<').trim()),
+        (false, true) => format!("palette opened with {query:?}"),
+        _ => "palette opened".into(),
+    };
+    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
 }
 
 fn agent_stop(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
@@ -1396,6 +1575,15 @@ fn notify_send(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quoted_strings_are_unwrapped() {
+        assert_eq!(unquote(json!("\"ember\"")), json!("ember"));
+        assert_eq!(unquote(json!("'glass'")), json!("glass"));
+        assert_eq!(unquote(json!("ember")), json!("ember"));
+        assert_eq!(unquote(json!("\"")), json!("\""));
+        assert_eq!(unquote(json!(42)), json!(42));
+    }
 
     #[test]
     fn steps_snap_to_grid() {

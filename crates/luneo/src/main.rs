@@ -26,9 +26,10 @@ usage: luneo [--json] <command>
   palette [toggle|show|hide] [MODE]         command palette with the panel (default: toggle);
                                             MODE: themes | backgrounds (pickers),
                                             clipboard (history) | emoji | menu (system)
-  capture [MODE] [TARGET] [SECONDS] [OUTPUT]
+  capture [MODE] [TARGET] [SECONDS] [[--output] OUTPUT]
                                             MODE: screenshot | text | ask | color | record,
-                                            TARGET: select (overlay) | monitor | window
+                                            TARGET: select (overlay) | monitor | window;
+                                            ask without TARGET: the focused monitor
   record [toggle|stop|pause|TARGET [OUTPUT]] screen recording: toggle = overlay in record
                                             mode, or stop the running one; pause toggles
   item <title> [key=value …]                add a column item (source=cli, kind=notice;
@@ -179,8 +180,15 @@ fn main() -> ExitCode {
         },
         "capture" => {
             let mut p = serde_json::Map::new();
-            for w in &args[1..] {
+            let mut it = args[1..].iter();
+            while let Some(w) = it.next() {
                 let w = w.as_str();
+                if w == "--output" {
+                    if let Some(o) = it.next() {
+                        p.insert("output".into(), json!(o));
+                    }
+                    continue;
+                }
                 let key = match w {
                     "screenshot" | "text" | "ask" | "color" | "colour" | "record" => "mode",
                     "select" | "monitor" | "window" => "target",
@@ -190,7 +198,10 @@ fn main() -> ExitCode {
                 let v = if key == "delay" { json!(w.parse::<u32>().unwrap_or(0)) } else { json!(w) };
                 p.insert(key.into(), v);
             }
-            if p.contains_key("output") && !p.contains_key("target") {
+            // An output, or asking the AI (the focused monitor, not the one under the pointer),
+            // goes straight to a monitor; `select` still opens the overlay.
+            let ask = p.get("mode").and_then(Json::as_str) == Some("ask");
+            if (p.contains_key("output") || ask) && !p.contains_key("target") {
                 p.insert("target".into(), json!("monitor"));
             }
             act(Ok(("capture.start", Json::Object(p))))
@@ -198,7 +209,7 @@ fn main() -> ExitCode {
         "record" => match a(1) {
             None | Some("toggle") => act(Ok(("capture.start", json!({ "mode": "record" })))),
             Some("stop") => act(Ok(("capture.stop", json!({})))),
-            Some("pause") => act(Ok(("capture.pause", json!({})))),
+            Some("pause" | "resume") => act(Ok(("capture.pause", json!({})))),
             Some(t @ ("monitor" | "window" | "select")) => {
                 let mut p = json!({ "mode": "record", "target": t });
                 if let Some(o) = a(2) {

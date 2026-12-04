@@ -256,6 +256,20 @@ those connections can't ask again. No access at all while the screen is locked, 
 or a luneo confirmation is open. The palette's own AI gets the screen tools but not the input
 tools (the palette holds the keyboard).
 
+For testing their own programs, agents get more (details in `docs/m9-agent-tools.md`): `exec`
+(command, args, env, cwd; waits for the program's window, logs to
+`$XDG_RUNTIME_DIR/luneo-agent/`), `window_wait`, `window_set` (position, size, floating,
+fullscreen; undoable), `screen_wait` until a change, stillness or a text (OCR), held keys and
+buttons (`key_down`/`key_up`, `mouse_down`/`mouse_up`, `hold_ms`; released when the user takes
+over, the connection ends or after 30 s), lossless PNG files and `screen_compare` with a diff
+image, `clipboard_set` and `clipboard_read` (reading asks separately, never password-manager
+entries). `test_monitor` creates a virtual monitor the user never sees: programs started there
+with `exec workspace=…` can be typed into by window address while the user keeps working; after
+a mouse action there the pointer and focus go back to the user. It goes away with the agent's
+connection. `desktop_state` also shows luneo's own palette, panel and toasts and the palette
+AI's state; `capture_ask` and `palette_show` (`query`, `submit`; a `>` command only with the grant) drive the palette visibly,
+`ai_wait` returns its answer.
+
 Going back to Omarchy: `luneo uninstall --restore` (also from a TTY; `--dry-run` shows the plan)
 stops and disables luneod, re-enables Omarchy's notification, polkit and lock plugins and its idle
 timers, brings hypridle and `omarchy-sleep-lock.service` back and restarts the Omarchy shell.

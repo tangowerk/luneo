@@ -393,6 +393,13 @@ impl App {
         self.output_state.outputs().filter_map(|o| self.output_state.info(&o)?.name).collect()
     }
 
+    /// Outputs the user looks at: without an agent's virtual test monitor (luneo draws nothing there).
+    pub fn user_output_names(&self) -> Vec<String> {
+        let mut v = self.output_names();
+        v.retain(|n| !crate::capture::testmon::is_test(n));
+        v
+    }
+
     /// Physical pixel size a configured surface draws at (None before configure / scale).
     pub fn surface_px(&self, role: &Role) -> Option<(u32, u32)> {
         let s = &self.surfs[self.idx(role)?];

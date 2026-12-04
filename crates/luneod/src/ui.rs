@@ -699,7 +699,7 @@ pub fn sync_corners(app: &mut App) {
     if app.core.config.panel.hot_corners
         && let Some(h) = &app.core.hypr
     {
-        for m in &h.model.monitors {
+        for m in h.model.monitors.iter().filter(|m| !crate::capture::testmon::is_test(&m.name)) {
             for right in [false, true] {
                 if corner_free(m, right, &h.model.monitors) {
                     want.push(Role::Corner(m.name.clone(), right));
@@ -1261,6 +1261,11 @@ pub fn snapshot(app: &mut App, dir: &std::path::Path, scale: f32, query: &str) -
 }
 
 /// State for `introspect`.
+/// Item ids of the toasts on screen.
+pub fn toast_ids(app: &App) -> Vec<String> {
+    app.ui.toasts.iter().map(|t| t.id.clone()).collect()
+}
+
 pub fn state(app: &App) -> serde_json::Value {
     json!({
         "palette": palette::state(app),
