@@ -147,6 +147,12 @@ pub struct Control {
     /// Where the user's pointer and focus were before an agent's pointer action on the virtual
     /// test monitor (restored after it; kept while a button is held there).
     spot: Option<Spot>,
+    /// What an agent just did (pill text), on which output, since when.
+    act: Option<(String, Option<String>, Instant)>,
+    act_timer: Option<RegistrationToken>,
+    /// Text last drawn per pill (pills whose text didn't change aren't redrawn: an idle eDP-1
+    /// commit costs DP-2 a frame).
+    pill_drawn: HashMap<String, (String, bool, bool)>,
     /// Counters for introspection.
     actions: u64,
     refused_human: u64,
@@ -565,7 +571,7 @@ fn cursor_pos(app: &App) -> Option<(i64, i64)> {
 /// A pointer tool's reply that first puts the user's pointer and focus back when the action
 /// left them on the test monitor (one seat: the user would otherwise move an invisible pointer).
 fn give_back(app: &mut App, reply: Reply) -> Reply {
-    if !app.cap.testmon.on {
+    if !super::testmon::any(app) {
         return reply;
     }
     if app.cap.ctl.spot.is_none()
@@ -598,7 +604,7 @@ fn restore_spot(app: &mut App) {
     let Some(s) = app.cap.ctl.spot.take() else { return };
     let Some(h) = app.core.hypr.as_ref() else { return };
     let here = cursor_pos(app);
-    if here.is_some_and(|(x, y)| !super::testmon::contains(app, x as f64, y as f64)) && h.model.focused_monitor.as_deref() != Some(super::testmon::NAME) {
+    if here.is_some_and(|(x, y)| !super::testmon::contains(app, x as f64, y as f64)) && !h.model.focused_monitor.as_deref().is_some_and(super::testmon::is_test) {
         return;
     }
     let mut lua = String::new();
@@ -1393,6 +1399,8 @@ fn idle_event(app: &mut App, idled: bool) {
 /// Brings the pill, idle watch and expiry timer in line with the grants.
 pub fn sync(app: &mut App) {
     let next = app.cap.agent.expire();
+    // Test monitors live as long as their agent's grant (closed connections: see testmon).
+    super::testmon::prune(app);
     if let Some(t) = app.cap.ctl.expiry_timer.take() {
         app.handle().remove(t);
     }
@@ -1409,12 +1417,6 @@ pub fn sync(app: &mut App) {
 
 fn teardown(app: &mut App) {
     release_all(app);
-    // The virtual test monitor lives as long as some agent may use it.
-    if app.cap.testmon.on
-        && let Err(e) = super::testmon::remove(app)
-    {
-        eprintln!("luneod: removing the test monitor: {e}");
-    }
     drag_end(app, Err("stopped".into()));
     let c = &mut app.cap.ctl;
     for (_, p) in c.ptrs.drain() {
@@ -1436,8 +1438,12 @@ fn teardown(app: &mut App) {
     hide_ring(app);
 }
 
-/// Kill switch: every grant ends and its connection is never asked again. Returns how many.
+/// Kill switch: every grant ends and its connection is never asked again; a running palette AI
+/// request is cancelled with its processes. Returns how many agents were stopped.
 pub fn stop(app: &mut App) -> usize {
+    if app.core.ai.session.as_ref().is_some_and(|s| s.busy.is_some()) {
+        crate::ai::cancel_as(app, "stopped with the kill switch");
+    }
     // Agent recordings end with the kill switch too.
     if app.cap.video.rec.as_ref().is_some_and(|r| r.agent.is_some()) {
         super::video::stop(app);
@@ -1447,42 +1453,133 @@ pub fn stop(app: &mut App) -> usize {
         app.cap.agent.revoked.insert(*id);
     }
     app.cap.agent.grants.clear();
-    app.cap.agent.clip_read.clear();
+    super::testmon::remove_all(app);
     sync(app);
     ids.len()
 }
 
-fn pill_text(app: &App) -> String {
+/// How long the pill shows an agent's action.
+const ACT_SHOW: Duration = Duration::from_secs(2);
+
+/// An agent with a grant is about to run `tool`: the pill on the affected monitor names it.
+pub fn acting(app: &mut App, client: u64, tool: &str, args: &Json) {
+    let who = app.cap.agent.grants.get(&client).map(|g| g.agent.clone()).unwrap_or_else(|| "agent".into());
+    let (what, out) = act_text(app, tool, args);
+    // Nothing is drawn on test monitors: their actions show where the user looks.
+    let out = out.filter(|o| !super::testmon::is_test(o)).or_else(|| super::focused_output(app));
+    app.cap.ctl.act = Some((format!("{who} · {what}"), out, Instant::now()));
+    if let Some(t) = app.cap.ctl.act_timer.take() {
+        app.handle().remove(t);
+    }
+    app.cap.ctl.act_timer = later(app, ACT_SHOW, |app| {
+        app.cap.ctl.act_timer = None;
+        app.cap.ctl.act = None;
+        refresh_pill(app);
+    });
+    refresh_pill(app);
+}
+
+/// A short description of a tool call and the monitor it touches.
+fn act_text(app: &App, tool: &str, args: &Json) -> (String, Option<String>) {
+    let win = args["window"].as_str().and_then(|a| {
+        let h = app.core.hypr.as_ref()?;
+        let c = h.clients().ok()?.into_iter().find(|c| c.address == a)?;
+        let out = h.model.monitors.iter().find(|m| m.id == c.monitor).map(|m| m.name.clone());
+        Some((if c.class.is_empty() { "a window".to_string() } else { c.class }, out))
+    });
+    let in_win = |verb: &str| match &win {
+        Some((class, _)) => format!("{verb} in {class}"),
+        None => verb.to_string(),
+    };
+    let arg = |k: &str| args[k].as_str().map(|v| v.chars().take(40).collect::<String>()).unwrap_or_default();
+    let what = match tool {
+        CLICK | MOUSE_DOWN | MOUSE_UP => in_win("clicks"),
+        DRAG => in_win("drags"),
+        SCROLL => in_win("scrolls"),
+        MOVE => "moves the pointer".into(),
+        KEY | KEY_DOWN => format!("{} {}", in_win("presses"), arg("keys")),
+        KEY_UP => format!("releases {}", arg("keys")),
+        TYPE => in_win("types"),
+        WAIT => "waits".into(),
+        super::launch::EXEC => {
+            let cmd = arg("cmd");
+            format!("starts {}", std::path::Path::new(&cmd).file_name().and_then(|f| f.to_str()).unwrap_or("a program"))
+        }
+        "app_launch" => format!("starts {}", arg("id")),
+        super::clip::READ => "reads the clipboard".into(),
+        super::clip::SET => "sets the clipboard".into(),
+        super::watch::RECORD => "records the screen".into(),
+        super::watch::ASK => "asks the palette AI".into(),
+        super::testmon::TOOL => "uses its test monitor".into(),
+        t if t.starts_with("screen_") => "looks at the screen".into(),
+        "window_close" => format!("closes {}", win.as_ref().map_or("a window", |w| w.0.as_str())),
+        t if t.starts_with("window_") => format!("arranges {}", win.as_ref().map_or("a window", |w| w.0.as_str())),
+        t => t.replace('_', " "),
+    };
+    let out = win
+        .and_then(|w| w.1)
+        .or_else(|| args["output"].as_str().map(str::to_string))
+        .or_else(|| (is_tool(tool) && args["global"] != true).then(|| after_output(app, &After::Seen)).flatten());
+    (what, out)
+}
+
+/// The pill text on `out`: the current action there, else who has control.
+fn pill_text(app: &App, out: &str) -> String {
     let mut names: Vec<&str> = app.cap.agent.grants.values().map(|g| g.agent.as_str()).collect();
     names.sort();
     names.dedup();
     let who = names.join(", ");
-    if paused(app) { format!("{who} · paused while you work") } else { format!("{who} · has control · click to stop") }
+    if paused(app) {
+        return format!("{who} · paused while you work");
+    }
+    match &app.cap.ctl.act {
+        Some((t, o, _)) if o.as_deref() == Some(out) => t.clone(),
+        _ => format!("{who} · has control · click to stop"),
+    }
 }
 
 fn pill_font(t: &crate::theme::Theme) -> Font {
     Font { family: t.font_ui, size: t.fs_small, weight: 400 }
 }
 
-/// Pills on every monitor (the user may be looking at any of them).
+/// Label of the pill's button that brings hidden test monitor previews back.
+const PREVIEW_CHIP: &str = "show test monitor";
+
+/// Pill size (logical) for a text, with or without the preview button; returns (w, h, chip w).
+fn pill_size(app: &mut App, text: &str, chip: bool) -> (u32, u32, f32) {
+    let t = app.theme;
+    let tw = app.measure(1.0, |_, c| c.measure(text, pill_font(&t)));
+    let h = (t.fs_small * 2.4).round() as u32;
+    let cw = if chip { app.measure(1.0, |_, c| c.measure(PREVIEW_CHIP, pill_font(&t))) + h as f32 } else { 0.0 };
+    ((tw + h as f32 * 1.6 + cw).ceil() as u32, h, cw)
+}
+
+/// A preview was hidden or shown again: the pills offer or drop their button.
+pub fn previews_changed(app: &mut App) {
+    refresh_pill(app);
+}
+
+/// Pills on every monitor (the user may be looking at any of them). A pill is only redrawn
+/// when its text changes.
 fn refresh_pill(app: &mut App) {
     if app.cap.agent.grants.is_empty() || !app.ready() {
         return;
     }
-    let text = pill_text(app);
     let t = app.theme;
-    let tw = app.measure(1.0, |_, c| c.measure(&text, pill_font(&t)));
-    let h = (t.fs_small * 2.4).round() as u32;
-    let w = (tw + h as f32 * 1.6).ceil() as u32;
     let outs = app.user_output_names();
     for r in app.roles() {
         if let Role::AgentPill(o) = &r
             && !outs.contains(o)
         {
             app.unmap(&r);
+            app.cap.ctl.pill_drawn.remove(o);
         }
     }
+    let active = !paused(app);
+    let chip = super::preview::any_hidden(app);
     for out in outs {
+        let text = pill_text(app, &out);
+        let (w, h, _) = pill_size(app, &text, chip);
         let spec = Spec {
             layer: Layer::Overlay,
             anchor: Anchor::TOP,
@@ -1494,9 +1591,11 @@ fn refresh_pill(app: &mut App) {
             output: Some(out.clone()),
             tiny: false,
         };
-        let role = Role::AgentPill(out);
+        let role = Role::AgentPill(out.clone());
+        let was = app.is_mapped(&role);
         app.place(role.clone(), spec);
-        if app.is_mapped(&role) {
+        let key = (text, active, chip);
+        if app.is_mapped(&role) && (!was || app.cap.ctl.pill_drawn.get(&out) != Some(&key)) {
             draw_pill(app, &role);
         }
     }
@@ -1508,11 +1607,20 @@ fn hide_pills(app: &mut App) {
             app.unmap(&r);
         }
     }
+    app.cap.ctl.pill_drawn.clear();
+    app.cap.ctl.act = None;
+    if let Some(t) = app.cap.ctl.act_timer.take() {
+        app.handle().remove(t);
+    }
 }
 
 fn draw_pill(app: &mut App, role: &Role) {
-    let text = pill_text(app);
+    let Role::AgentPill(out) = role else { return };
+    let text = pill_text(app, out);
     let active = !paused(app);
+    let chip = super::preview::any_hidden(app);
+    app.cap.ctl.pill_drawn.insert(out.clone(), (text.clone(), active, chip));
+    let (_, _, cw) = pill_size(app, &text, chip);
     let t = app.theme;
     app.present(role, move |_, c, w, h| {
         let r = t.radius_pill.min(h / 2.0);
@@ -1521,7 +1629,14 @@ fn draw_pill(app: &mut App, role: &Role) {
         let d = 8.0;
         c.rrect(h * 0.45, (h - d) / 2.0, d, d, d / 2.0, if active { t.accent } else { t.muted });
         c.text(h * 0.45 + d + 8.0, h / 2.0, &text, pill_font(&t), if active { t.text } else { t.muted });
-        Hits::default()
+        let mut hits = Hits::default();
+        if chip {
+            let (cx, inset) = (w - cw - h * 0.2, h * 0.16);
+            c.rrect(cx, inset, cw, h - inset * 2.0, (h - inset * 2.0) / 2.0, t.surface_hi);
+            c.text(cx + h * 0.5, h / 2.0, PREVIEW_CHIP, pill_font(&t), t.text);
+            hits.push(cx, 0.0, cw, h, crate::panel::Hit::Preview);
+        }
+        hits
     });
 }
 
@@ -1598,8 +1713,13 @@ pub fn hide_ring(app: &mut App) -> Duration {
 /// Pointer events on the pill: a click stops every agent.
 pub fn input(app: &mut App, ev: &Input) -> bool {
     match ev {
-        Input::Click(Role::AgentPill(_), ..) => {
-            stop(app);
+        Input::Click(r @ Role::AgentPill(_), x, y) => {
+            // The preview button brings hidden test monitor previews back; anywhere else stops.
+            if app.hits(r).and_then(|h| h.at(*x, *y)) == Some(&crate::panel::Hit::Preview) {
+                super::preview::show_hidden(app);
+            } else {
+                stop(app);
+            }
             true
         }
         Input::Enter(Role::AgentPill(_))

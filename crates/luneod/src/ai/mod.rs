@@ -2,7 +2,7 @@
 //!
 //! A request sends the conversation, a compact snapshot of the desktop and the AI-facing actions
 //! as tools to the active provider. Reversible calls run at once inside one journal group (one
-//! undo reverts the whole request); an irreversible call pauses until the user confirms it.
+//! undo reverts the whole request); only logout, reboot and shutdown pause until the user confirms them.
 //! Mode `auto` continues as a loop (≤ `ai.max_rounds`) only when the model called a read tool or
 //! a call failed; mode `plan` always stops after one model call.
 //!
@@ -102,8 +102,6 @@ enum PendingKind {
     Calls(Calls),
     /// An irreversible action called through `luneo mcp`; the IPC reply waits.
     Mcp { client: u64, req: u64, call: Call, group: Option<u64>, origin: Option<String> },
-    /// Claude Code asks whether it may use one of its own tools.
-    Perm { request_id: String, input: Json },
     /// An external agent's first screen image: grant it for its connection.
     Grant { client: u64, req: u64, tool: String, args: Json, agent: String },
 }
@@ -213,8 +211,10 @@ pub fn tools() -> Vec<Tool> {
             if a.name == "app.launch" {
                 description.push_str(". id may also be the app's name (\"Firefox\").");
             }
-            if a.class == Class::Irreversible {
-                description.push_str(". Irreversible: the user confirms it before it runs.");
+            if mcp::POWER.contains(&a.name.as_str()) {
+                description.push_str(". The user confirms it before it runs.");
+            } else if a.class == Class::Irreversible {
+                description.push_str(". Can't be undone.");
             }
             Tool { name: tool_name(&a.name), description, schema: portable(&a.params) }
         })
@@ -272,8 +272,8 @@ pub fn system_prompt() -> String {
 command palette, in German or English.\n\
 \n\
 Act through the tools; each one is a desktop action. Call them directly as tool calls (never write a call as \
-text): changes run at once and the user can undo the whole request with one step. Irreversible actions are \
-confirmed by the user before they run. A request with several parts needs one tool call per part, all in the \
+text): changes run at once and the user can undo the whole request with one step (some, like closing a window, \
+can't be undone). Logging out, rebooting and shutting down are confirmed by the user before they run. A request with several parts needs one tool call per part, all in the \
 same reply. \"Open\" or \"start\" an app means app_launch, even when the app is already running. Windows are addressed by their address from the \
 desktop state. For relative changes (\"louder\", \"darker\") use delta or step, for exact ones value.\n\
 \n\
@@ -891,7 +891,7 @@ fn next_pending(app: &mut App) {
     changed(app);
 }
 
-/// Runs the tool calls from `p.next` on; pauses at an irreversible one.
+/// Runs the tool calls from `p.next` on; pauses at logout, reboot or shutdown.
 fn run_calls(app: &mut App, mut p: Calls) {
     let Some(s) = app.core.ai.session.as_ref() else { return };
     let (dry, headless) = (s.dry_run, s.headless);
@@ -935,8 +935,9 @@ fn run_calls(app: &mut App, mut p: Calls) {
                     resolve_app(app, &mut args);
                 }
                 let call = Call { name: name.to_string(), params: args };
+                // Submitting the request was the permission; only logout, reboot and shutdown ask.
                 let irreversible = actions::find(name).is_some_and(|d| d.class == Class::Irreversible);
-                if irreversible && !dry {
+                if mcp::POWER.contains(name) && !dry {
                     if headless {
                         p.results.push(ToolResult {
                             id: c.id.clone(),
@@ -955,7 +956,7 @@ fn run_calls(app: &mut App, mut p: Calls) {
                     );
                     return;
                 }
-                exec(app, call, dry, false, group)
+                exec(app, call, dry, irreversible, group)
             }
         };
         if error {
@@ -1046,18 +1047,12 @@ pub fn confirm(app: &mut App) {
             ipc::reply(app, client, req, Ok(json!({ "text": text, "is_error": is_error })));
             next_pending(app);
         }
-        PendingKind::Perm { request_id, input } => {
-            // The step line came with Claude's tool use; a failed result marks it.
-            claude::permit(app, &request_id, Ok(input));
-            next_pending(app);
-        }
         PendingKind::Grant { client, req, tool, args, agent } => {
             app.cap.agent.grant(client, agent);
-            if tool == crate::capture::clip::READ {
-                app.cap.agent.clip_read.insert(client);
-            }
             crate::capture::control::sync(app);
-            mcp::agent_tool(app, client, req, &tool, args);
+            if let Some(r) = mcp::granted_call(app, client, req, &tool, args) {
+                ipc::reply(app, client, req, r);
+            }
             next_pending(app);
         }
     }
@@ -1084,10 +1079,6 @@ pub fn decline_one(app: &mut App, why: &str) {
             ipc::reply(app, client, req, Ok(json!({ "text": format!("not done: {why}"), "is_error": true })));
             next_pending(app);
         }
-        PendingKind::Perm { request_id, .. } => {
-            claude::permit(app, &request_id, Err(format!("not allowed: {why}")));
-            next_pending(app);
-        }
         PendingKind::Grant { client, req, .. } => {
             push_step(app, format!("not allowed: {effect}"), false);
             ipc::reply(app, client, req, Ok(json!({ "text": format!("not allowed: {why}"), "is_error": true })));
@@ -1105,6 +1096,11 @@ pub fn decline_pending(app: &mut App, why: &str) {
 
 /// Cancels a running model call or Claude Code process (its reply is dropped).
 pub fn cancel(app: &mut App) {
+    cancel_as(app, "cancelled");
+}
+
+/// [`cancel`] with the reason shown in the AI view.
+pub fn cancel_as(app: &mut App, why: &str) {
     let Some(s) = app.core.ai.session.as_mut() else { return };
     if s.busy.take().is_none() {
         return;
@@ -1114,7 +1110,7 @@ pub fn cancel(app: &mut App) {
     }
     claude::kill(app);
     decline_pending(app, "the request was cancelled");
-    finish(app, Some("cancelled".into()));
+    finish(app, Some(why.into()));
 }
 
 /// Whether the active provider takes images.

@@ -10,6 +10,7 @@
 pub mod agent;
 pub mod clip;
 pub mod launch;
+pub mod preview;
 pub mod testmon;
 pub mod control;
 pub mod out;
@@ -174,6 +175,7 @@ pub struct Cap {
     pub video: video::Video,
     pub launch: launch::Launch,
     pub testmon: testmon::TestMon,
+    pub preview: preview::Previews,
 }
 
 impl Cap {

@@ -83,6 +83,8 @@ pub enum Hit {
     Menu(usize),
     /// Media row button.
     Media(crate::media::Cmd),
+    /// Agent pill: show the hidden test monitor previews.
+    Preview,
 }
 
 /// Per-row interaction state of the column (keyboard mode).

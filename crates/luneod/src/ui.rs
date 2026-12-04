@@ -217,7 +217,8 @@ pub fn redraw(app: &mut App, role: &Role) {
         | Role::CapturePill
         | Role::AgentPill(_)
         | Role::AgentRing
-        | Role::RecPill(_) => {}
+        | Role::RecPill(_)
+        | Role::Preview(_) => {}
     }
 }
 
@@ -783,6 +784,7 @@ pub fn closed(app: &mut App, role: &Role) {
             app.ui.toast_phase = Phase::Hidden;
         }
         Role::Marker => app.ui.marker_drawn = None,
+        Role::Preview(n) => crate::capture::preview::closed(app, n),
         _ => {}
     }
 }
@@ -882,7 +884,7 @@ fn hit(app: &mut App, h: Hit) {
             }
         }
         Hit::Open => open_panel(app, Mode::Keyboard, None),
-        Hit::Row(_) => {}
+        Hit::Row(_) | Hit::Preview => {}
         Hit::Action(id, key) => {
             if let Err(e) = crate::notify::invoke(app, &id, &key) {
                 eprintln!("luneod: {e}");

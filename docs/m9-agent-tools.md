@@ -98,3 +98,52 @@ Measured (release, installed unit, after start): luneod 22.6–23.8 MB PSS (two 
 - `window_set` undo entries coalesce per window (`window.set:<addr>`): several sets in a row undo in one step.
 - `capture_ask` images include the agent pill (it is on every user output while a grant exists).
 - M9c had no grilling (KC away): the defaults above are Claude's; see SPEC open questions.
+
+## M9d – agent principle (2026-12-04)
+
+Decisions: SPEC 2026-12-04 (agent principle). Code: `ai/mcp.rs` (gate), `ai/mod.rs` + `ai/claude.rs` (palette AI),
+`capture/control.rs` (pill, kill switch), `capture/testmon.rs` (per-agent monitors), `capture/preview.rs` +
+`capture/wl.rs` (`stream`) + `app.rs` (xdg toplevel role `Preview`).
+
+- Grant: every MCP tool that changes something needs the connection's one grant ("… wants to control the
+  desktop"); free: `desktop_state`, `notifications`, `find_apps`, `ai_wait`, `window_wait` and read-only actions
+  (`notify_list`). Under the grant irreversible actions run without asking (window_close, notify_invoke/reply,
+  clipboard_clear) and `clipboard_read` needs no second grant. `system.logout|reboot|shutdown` still ask
+  (`mcp::POWER`).
+- Palette AI: submitting is the permission. API providers and claude-code (luneo MCP tools and Claude Code's own
+  tools via `can_use_tool`) run without confirmations except POWER. Headless `luneo ask` still denies Claude
+  Code's own tools (nobody sees them).
+- Kill switch (`agent.stop`, Super+Ctrl+Esc, pill click): also cancels a running palette AI request
+  ("stopped with the kill switch", Claude Code's process group gets SIGTERM) and removes every test monitor.
+- Pill: each granted call shows "<agent> · <what>" (e.g. "types in foot", "starts cargo", "reads the clipboard")
+  for 2 s on the monitor it touches (window's monitor, `output`, last image; test monitor actions show on the
+  focused monitor); other pills keep their static text and are not redrawn (text-keyed redraw).
+- Test monitors: one per connection, at most 4 (`LUNEO-TEST-1…4`, each 2000 px right of the previous right edge).
+  Connection closed → 60 s grace; the next granted call of a connection with the same agent name adopts it.
+  Kill switch / grant expiry → removed at once. Removal closes windows started by `exec` (pids also kept in
+  `$XDG_RUNTIME_DIR/luneo-exec-pids`, so a restart's leftover cleanup closes them too) and floats other windows
+  onto the user's focused workspace. On `configreloaded` (requery) luneod re-applies each monitor's rule.
+- Preview: xdg toplevel (`app_id` luneo-preview, title "LUNEO-TEST-n · agent"), runtime window rule per title
+  (float, pin – follows the open workspace, KC –, no_initial_focus, 480 px wide at the monitor's aspect, bottom right, stacked upwards). Picture from a
+  persistent ext-image-copy-capture session: the compositor delivers the next frame only after the test monitor
+  changed, at most every 200 ms; the full-size frame is kept and scaled on the CPU in one step to the window's
+  physical size (area-weighted when shrinking, linear when enlarging; `agent::resample`, also used by `fit`) and
+  uploaded as a pinned texture. Closing the window hides it and stops the stream; the pill then shows a "show test monitor" button
+  (click there reopens, anywhere else stops).
+
+Tests (live, debug build with autogrant; KC at the desk): read tools without grant; pill action text
+("m9-test · audio volume"); test monitor + exec foot + typing seen live in the preview (0 frames over 5 s while
+still); same agent adopted LUNEO-TEST-1 within the grace time, a second agent got LUNEO-TEST-2 (x 8720), previews
+stacked; grace removal after 60 s closed exec windows and floated a foreign one to the user's workspace;
+`hyprctl reload` → rule re-applied (x 5440 kept); preview closed → pill button; kill switch removed monitors in
+grace too and cancelled a running `luneo ask` after 3 s; `luneo ask` closed a test window (irreversible) without a confirmation.
+Release luneod 21.4 MB PSS after start.
+
+Found: a toplevel has no output before it maps, so no preferred scale arrives and it never drew (seeded with the
+focused output's scale); a new headless output reaches luneod's registry after Hyprland answers (stream start
+retries ≤ 3 s); Hyprland sizes a floating toplevel without a buffer at its min size (size comes from the rule).
+
+Accepted by KC on screen (2026-12-04, release build): real grant prompt, preview with live typing, closing it →
+pill button → reopened, pill click stops. KC found the resized preview capped and blurry: frames were first shrunk
+to 1280 px and box-filtered again with overlapping boxes → kept at full size and resampled once (fills any window
+size, sharper).

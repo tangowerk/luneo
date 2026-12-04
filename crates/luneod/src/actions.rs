@@ -402,7 +402,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "agent.stop",
         class: Class::ReadOnly,
-        summary: "Kill switch: end every agent's screen and input access (those connections can't ask again)",
+        summary: "Kill switch: end every agent's access (those connections can't ask again) and stop a running palette AI request",
         schema: schema::<Empty>,
         run: agent_stop,
     },
@@ -1206,8 +1206,10 @@ fn palette_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 
 fn agent_stop(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let _: Empty = params(p)?;
+    let ai = crate::ai::is_busy(app);
     let n = if dry { app.cap.agent.grants.len() } else { crate::capture::control::stop(app) };
-    Ok(Outcome { effect: format!("agent control stopped ({n} agent(s))"), inverse: None, key: None, state: Json::Null })
+    let also = if ai { " and the palette AI request" } else { "" };
+    Ok(Outcome { effect: format!("agent control stopped ({n} agent(s)){also}"), inverse: None, key: None, state: Json::Null })
 }
 
 fn capture_start(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {

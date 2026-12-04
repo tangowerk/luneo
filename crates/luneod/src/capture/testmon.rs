@@ -1,48 +1,62 @@
-//! A virtual test monitor for agents (M9c): a Hyprland headless output the user never sees.
+//! Virtual test monitors for agents (M9c, per agent since M9d): Hyprland headless outputs.
 //!
-//! Agents start programs there (`exec` with its workspace), look at it (`screen_*` with
-//! `output`) and type into its windows without taking the user's focus (`key_press` /
-//! `type_text` with `window`; those are not paused while the user types). Hyprland has one
-//! seat, so the pointer is shared: after a pointer action on the test monitor the pointer and the
-//! keyboard focus go back to where the user had them.
+//! Each agent connection with a grant may have one (`LUNEO-TEST-1` … `-4`). Agents start programs
+//! there (`exec` with its workspace), look at it (`screen_*` with `output`) and type into its
+//! windows without taking the user's focus (`key_press` / `type_text` with `window`; those are not
+//! paused while the user types). Hyprland has one seat, so the pointer is shared: after a pointer
+//! action on a test monitor the pointer and the keyboard focus go back to where the user had them.
 //!
-//! The output sits far right of the layout with a gap, so the user's pointer can't wander onto
-//! it. luneo draws nothing of its own there. It is removed when the agent asks, when the last
-//! grant ends (connection closed, kill switch, timeout) and at luneod's start (leftover after a
-//! crash). Windows that `exec` started there are closed first; other windows on it move to a
-//! hidden special workspace instead of landing on the user's screens.
+//! The outputs sit far right of the layout with gaps, so the user's pointer can't wander onto
+//! them; the user watches them in luneo's preview windows (`preview.rs`). A monitor is removed
+//! when its agent asks, when the user ends the grant (kill switch, timeout) and at luneod's start
+//! (leftover after a crash). When the connection closes it waits 60 s: a new granted connection
+//! of the same agent takes it over. Windows that `exec` started there are closed on removal;
+//! other windows come floating to the user's current workspace (nothing is hidden).
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use calloop::RegistrationToken;
 use serde_json::{Value as Json, json};
 
 use super::agent::Reply;
 use crate::app::App;
 
 pub const TOOL: &str = "test_monitor";
-/// Name of the headless output.
-pub const NAME: &str = "LUNEO-TEST";
-/// Windows left on the test monitor when it goes.
-const PARKING: &str = "special:luneo-test";
-/// Gap between the user's layout and the test monitor (logical px).
+/// Name prefix of the headless outputs.
+pub const PREFIX: &str = "LUNEO-TEST";
+/// At most this many test monitors (one per agent connection).
+const MAX: usize = 4;
+/// Gap between the user's layout and a test monitor, and between test monitors (logical px).
 const GAP: i64 = 2000;
+/// A closed connection's monitor waits this long for its agent to come back.
+const GRACE: Duration = Duration::from_secs(60);
+
+pub struct Mon {
+    pub name: String,
+    /// The agent connection it belongs to (None: connection closed, in its grace time).
+    pub owner: Option<u64>,
+    pub agent: String,
+    /// Wanted mode in px, scale and x (re-applied after Hyprland config reloads).
+    want: (i64, i64, f64, i64),
+    /// Geometry once applied (logical): x, y, w, h, scale.
+    pub geo: Option<(i64, i64, i64, i64, f64)>,
+    grace: Option<RegistrationToken>,
+    applied: Option<Instant>,
+}
 
 #[derive(Default)]
 pub struct TestMon {
-    /// The test monitor exists (made by us).
-    pub on: bool,
-    /// Its geometry (logical): x, y, w, h, scale.
-    pub geo: Option<(i64, i64, i64, i64, f64)>,
+    pub mons: Vec<Mon>,
 }
 
 pub fn is_test(name: &str) -> bool {
-    name == NAME
+    name.starts_with(PREFIX)
 }
 
 pub fn tools() -> Vec<Json> {
     vec![json!({
         "name": TOOL,
-        "description": "A virtual monitor the user doesn't see, for testing apps without disturbing them. action \"create\" (width, height in pixels, default 1920x1080; scale default 1) returns its name, position and workspace: start programs there with exec workspace=<that id>, look with screen_capture/screen_wait output=\"LUNEO-TEST\", type with key_press/type_text and `window` (these don't take the user's focus and aren't paused while the user types). Mouse tools work there too, but share the one pointer: after each action pointer and focus go back to the user. action \"remove\" closes it (windows started there with exec are closed, others move to a hidden workspace); it also goes when your connection or permission ends. action \"status\" tells whether it exists.",
+        "description": "A virtual monitor of your own for testing apps without disturbing the user (they watch it in a small preview window). action \"create\" (width, height in pixels, default 1920x1080; scale default 1) returns its name (LUNEO-TEST-n), position and workspace: start programs there with exec workspace=<that id>, look with screen_capture/screen_wait output=<its name>, type with key_press/type_text and `window` (these don't take the user's focus and aren't paused while the user types). Mouse tools work there too, but share the one pointer: after each action pointer and focus go back to the user. action \"remove\" closes it (windows started there with exec are closed, others move to the user's screen); it also goes when the user ends your permission, and 60 s after your connection closes (a new connection of the same agent takes it over). action \"status\" tells whether you have one.",
         "inputSchema": { "type": "object", "properties": {
             "action": { "type": "string", "enum": ["create", "remove", "status"] },
             "width": { "type": "integer" },
@@ -65,14 +79,15 @@ fn cursor_pos(app: &App) -> Option<(i64, i64)> {
     Some((v["x"].as_f64()?.round() as i64, v["y"].as_f64()?.round() as i64))
 }
 
-/// The test monitor's entry in `j/monitors`.
-fn entry(app: &App) -> Option<Json> {
-    monitors(app).ok()?.as_array()?.iter().find(|m| m["name"] == NAME).cloned()
+/// A test monitor's entry in `j/monitors`.
+fn entry(app: &App, name: &str) -> Option<Json> {
+    monitors(app).ok()?.as_array()?.iter().find(|m| m["name"] == name).cloned()
 }
 
 fn describe(m: &Json) -> String {
     format!(
-        "test monitor {NAME} at {},{} ({}x{} px, scale {}), workspace {} — exec with workspace \"{}\" starts programs there",
+        "test monitor {} at {},{} ({}x{} px, scale {}), workspace {} — exec with workspace \"{}\" starts programs there",
+        m["name"].as_str().unwrap_or(PREFIX),
         m["x"],
         m["y"],
         m["width"],
@@ -83,22 +98,64 @@ fn describe(m: &Json) -> String {
     )
 }
 
-pub fn call(app: &mut App, args: Json, reply: Reply) {
+/// The test monitor of a connection.
+pub fn of_client(app: &App, client: u64) -> Option<&Mon> {
+    app.cap.testmon.mons.iter().find(|m| m.owner == Some(client))
+}
+
+pub fn call(app: &mut App, client: u64, args: Json, reply: Reply) {
     match args["action"].as_str().unwrap_or("status") {
-        "create" => create(app, &args, reply),
+        "create" => create(app, client, &args, reply),
         "remove" => {
-            let r = remove(app).map(|had| (if had { format!("{NAME} removed") } else { "no test monitor".into() }, Vec::new()));
+            let name = of_client(app, client).map(|m| m.name.clone());
+            let r = match name {
+                Some(n) => remove(app, &n).map(|_| (format!("{n} removed"), Vec::new())),
+                None => Ok(("you have no test monitor".into(), Vec::new())),
+            };
             reply(app, r)
         }
         "status" => {
-            let t = entry(app).map_or_else(|| "no test monitor".to_string(), |m| describe(&m));
+            let t = of_client(app, client)
+                .map(|m| m.name.clone())
+                .and_then(|n| entry(app, &n))
+                .map_or_else(|| "you have no test monitor".to_string(), |m| describe(&m));
             reply(app, Ok((t, Vec::new())))
         }
         a => reply(app, Err(format!("action {a:?}: create, remove or status"))),
     }
 }
 
-fn create(app: &mut App, args: &Json, reply: Reply) {
+/// A granted connection of an agent whose earlier connection left a monitor in its grace time
+/// takes it over.
+pub fn adopt(app: &mut App, client: u64) {
+    if of_client(app, client).is_some() {
+        return;
+    }
+    let Some(agent) = app.cap.agent.grants.get(&client).map(|g| g.agent.clone()) else { return };
+    let Some(i) = app.cap.testmon.mons.iter().position(|m| m.owner.is_none() && m.agent == agent) else { return };
+    if let Some(t) = app.cap.testmon.mons[i].grace.take() {
+        app.handle().remove(t);
+    }
+    app.cap.testmon.mons[i].owner = Some(client);
+    eprintln!("luneod: {} taken over by a new connection of {agent}", app.cap.testmon.mons[i].name);
+}
+
+/// Right edge of every output (logical), test monitors included.
+fn right_edge(mons: &Json, skip: &str) -> i64 {
+    mons.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["name"] != skip)
+        .map(|m| {
+            let s = m["scale"].as_f64().unwrap_or(1.0).max(0.1);
+            m["x"].as_i64().unwrap_or(0) + (m["width"].as_f64().unwrap_or(0.0) / s).round() as i64
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+fn create(app: &mut App, client: u64, args: &Json, reply: Reply) {
+    adopt(app, client);
     let w = args["width"].as_i64().unwrap_or(1920).clamp(320, 7680);
     let h = args["height"].as_i64().unwrap_or(1080).clamp(240, 4320);
     let scale = args["scale"].as_f64().unwrap_or(1.0).clamp(0.5, 3.0);
@@ -106,59 +163,75 @@ fn create(app: &mut App, args: &Json, reply: Reply) {
         Ok(m) => m,
         Err(e) => return reply(app, Err(e)),
     };
-    let exists = mons.as_array().is_some_and(|a| a.iter().any(|m| m["name"] == NAME));
+    let present = |n: &str| mons.as_array().is_some_and(|a| a.iter().any(|m| m["name"] == n));
+    let name = match of_client(app, client) {
+        Some(m) => m.name.clone(),
+        None => {
+            if app.cap.testmon.mons.len() >= MAX {
+                return reply(app, Err(format!("all {MAX} test monitors are in use by other agents")));
+            }
+            let Some(n) = (1..=MAX)
+                .map(|i| format!("{PREFIX}-{i}"))
+                .find(|n| !app.cap.testmon.mons.iter().any(|m| &m.name == n) && !present(n))
+            else {
+                return reply(app, Err("no free test monitor name".into()));
+            };
+            n
+        }
+    };
     // Right of everything else, with a gap: the user's pointer can't cross into it.
-    let right = mons
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|m| m["name"] != NAME)
-        .map(|m| {
-            let s = m["scale"].as_f64().unwrap_or(1.0).max(0.1);
-            m["x"].as_i64().unwrap_or(0) + (m["width"].as_f64().unwrap_or(0.0) / s).round() as i64
-        })
-        .max()
-        .unwrap_or(0);
-    let x = right + GAP;
+    let x = right_edge(&mons, &name) + GAP;
     // Hyprland centres the pointer on the focused monitor when one is added: put it back after.
     let cursor = cursor_pos(app);
-    if !exists {
-        match request(app, &format!("output create headless {NAME}")) {
+    if !present(&name) {
+        match request(app, &format!("output create headless {name}")) {
             Ok(r) if r.trim() == "ok" => {}
             Ok(r) => return reply(app, Err(format!("hyprland: {}", r.trim()))),
             Err(e) => return reply(app, Err(e)),
         }
     }
-    app.cap.testmon.on = true;
-    let lua = format!(
-        "hl.monitor({{ output = {}, mode = \"{w}x{h}@60\", position = \"{x}x0\", scale = {scale} }})",
-        crate::hypr::lua_str(NAME)
-    );
-    if let Err(e) = request(app, &format!("eval {lua}")).and_then(|r| if r.trim() == "ok" { Ok(()) } else { Err(r) }) {
-        return reply(app, Err(format!("hyprland: {}", e.trim())));
+    let agent = app.cap.agent.grants.get(&client).map(|g| g.agent.clone()).unwrap_or_else(|| "agent".into());
+    let want = (w, h, scale, x);
+    match app.cap.testmon.mons.iter_mut().find(|m| m.name == name) {
+        Some(m) => m.want = want,
+        None => app.cap.testmon.mons.push(Mon { name: name.clone(), owner: Some(client), agent, want, geo: None, grace: None, applied: None }),
+    }
+    if let Err(e) = apply(app, &name) {
+        return reply(app, Err(e));
     }
     // The new mode applies asynchronously.
-    wait_mode(app, (w, h, x), cursor, 0, reply);
+    wait_mode(app, name, cursor, 0, reply);
 }
 
-/// Waits until Hyprland applied the mode and position (`want`: width, height in px, x).
-fn wait_mode(app: &mut App, want: (i64, i64, i64), cursor: Option<(i64, i64)>, tries: u32, reply: Reply) {
-    if let Some(m) = entry(app) {
-        let ok = m["width"].as_i64() == Some(want.0) && m["height"].as_i64() == Some(want.1) && m["x"].as_i64() == Some(want.2);
+/// Sends the monitor rule of a test monitor.
+fn apply(app: &mut App, name: &str) -> Result<(), String> {
+    let Some(m) = app.cap.testmon.mons.iter_mut().find(|m| m.name == name) else { return Ok(()) };
+    let (w, h, scale, x) = m.want;
+    m.applied = Some(Instant::now());
+    let lua = format!(
+        "hl.monitor({{ output = {}, mode = \"{w}x{h}@60\", position = \"{x}x0\", scale = {scale} }})",
+        crate::hypr::lua_str(name)
+    );
+    request(app, &format!("eval {lua}"))
+        .and_then(|r| if r.trim() == "ok" { Ok(()) } else { Err(r) })
+        .map_err(|e| format!("hyprland: {}", e.trim()))
+}
+
+/// Waits until Hyprland applied the mode and position.
+fn wait_mode(app: &mut App, name: String, cursor: Option<(i64, i64)>, tries: u32, reply: Reply) {
+    let Some(want) = app.cap.testmon.mons.iter().find(|m| m.name == name).map(|m| m.want) else {
+        return reply(app, Err("the test monitor was removed".into()));
+    };
+    if let Some(m) = entry(app, &name) {
+        let ok = m["width"].as_i64() == Some(want.0) && m["height"].as_i64() == Some(want.1) && m["x"].as_i64() == Some(want.3);
         if ok || tries >= 20 {
-            let s = m["scale"].as_f64().unwrap_or(1.0);
-            app.cap.testmon.geo = Some((
-                m["x"].as_i64().unwrap_or(0),
-                m["y"].as_i64().unwrap_or(0),
-                (want.0 as f64 / s).round() as i64,
-                (want.1 as f64 / s).round() as i64,
-                s,
-            ));
+            note_geo(app, &name, &m);
             if let Some((cx, cy)) = cursor
                 && cursor_pos(app) != cursor
             {
                 let _ = request(app, &format!("eval hl.dispatch(hl.dsp.cursor.move({{ x = {cx}, y = {cy} }}))"));
             }
+            super::preview::open(app, &name);
             let note = if ok { String::new() } else { " (the requested mode did not apply)".into() };
             return reply(app, Ok((format!("{}{note}", describe(&m)), Vec::new())));
         }
@@ -168,7 +241,7 @@ fn wait_mode(app: &mut App, want: (i64, i64, i64), cursor: Option<(i64, i64)>, t
     let mut f = Some(reply);
     let r = app.handle().insert_source(calloop::timer::Timer::from_duration(Duration::from_millis(50)), move |_, _, app: &mut App| {
         if let Some(reply) = f.take() {
-            wait_mode(app, want, cursor, tries + 1, reply);
+            wait_mode(app, name.clone(), cursor, tries + 1, reply);
         }
         calloop::timer::TimeoutAction::Drop
     });
@@ -177,35 +250,87 @@ fn wait_mode(app: &mut App, want: (i64, i64, i64), cursor: Option<(i64, i64)>, t
     }
 }
 
-/// Removes the test monitor (windows on it go to a hidden special workspace first). Returns
-/// whether there was one.
-pub fn remove(app: &mut App) -> Result<bool, String> {
-    let Some(m) = entry(app) else {
-        app.cap.testmon = TestMon::default();
-        return Ok(false);
-    };
+fn note_geo(app: &mut App, name: &str, m: &Json) {
+    let s = m["scale"].as_f64().unwrap_or(1.0).max(0.1);
+    let geo = (
+        m["x"].as_i64().unwrap_or(0),
+        m["y"].as_i64().unwrap_or(0),
+        (m["width"].as_f64().unwrap_or(0.0) / s).round() as i64,
+        (m["height"].as_f64().unwrap_or(0.0) / s).round() as i64,
+        s,
+    );
+    if let Some(t) = app.cap.testmon.mons.iter_mut().find(|t| t.name == name) {
+        t.geo = Some(geo);
+    }
+}
+
+/// Hyprland replaced the runtime monitor rules (config reload): our test monitors get theirs
+/// back, so they don't land next to the user's screens.
+pub fn monitors_changed(app: &mut App) {
+    let Some(h) = app.core.hypr.as_ref() else { return };
+    let mut redo = Vec::new();
+    for t in &app.cap.testmon.mons {
+        let Some(m) = h.model.monitors.iter().find(|m| m.name == t.name) else { continue };
+        let (w, hh, _, x) = t.want;
+        if m.width == w && m.height == hh && m.x == x {
+            continue;
+        }
+        // Applied moments ago: Hyprland is still busy with it.
+        if t.applied.is_some_and(|a| a.elapsed() < Duration::from_secs(2)) {
+            continue;
+        }
+        redo.push(t.name.clone());
+    }
+    for n in redo {
+        let cursor = cursor_pos(app);
+        match apply(app, &n) {
+            Ok(()) => eprintln!("luneod: re-applied the rule of {n}"),
+            Err(e) => eprintln!("luneod: {n}: {e}"),
+        }
+        if let Some(c) = cursor {
+            put_back(app, c, None);
+        }
+    }
+}
+
+/// Removes a test monitor: windows `exec` started there are closed, others come floating to
+/// the user's current workspace.
+pub fn remove(app: &mut App, name: &str) -> Result<(), String> {
+    if let Some(i) = app.cap.testmon.mons.iter().position(|m| m.name == name) {
+        let m = app.cap.testmon.mons.remove(i);
+        if let Some(t) = m.grace {
+            app.handle().remove(t);
+        }
+    }
+    super::preview::close(app, name);
+    let Some(m) = entry(app, name) else { return Ok(()) };
     let id = m["id"].as_i64().unwrap_or(-1);
     let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
+    let user_ws = h
+        .model
+        .focused_monitor
+        .as_ref()
+        .and_then(|f| h.model.monitors.iter().find(|m| &m.name == f))
+        .map(|m| m.active_workspace.id);
     let mut lua = String::new();
     let placed = &app.cap.launch.placed;
     for c in h.clients()?.iter().filter(|c| c.monitor == id) {
         let w = crate::hypr::lua_str(&format!("address:{}", c.address));
-        // Started there by `exec`: closed. Anything else (moved there): parked, not lost.
+        // Started there by `exec`: closed. Anything else (moved there): back to the user.
         if placed.iter().any(|&p| super::launch::descends(c.pid as u32, p)) {
             lua.push_str(&format!("hl.dispatch(hl.dsp.window.close({{ window = {w} }}))\n"));
-        } else {
-            lua.push_str(&format!(
-                "hl.dispatch(hl.dsp.window.move({{ workspace = {}, follow = false, window = {w} }}))\n",
-                crate::hypr::lua_str(PARKING)
-            ));
+        } else if let Some(ws) = user_ws {
+            if !c.floating {
+                lua.push_str(&format!("hl.dispatch(hl.dsp.window.float({{ action = \"enable\", window = {w} }}))\n"));
+            }
+            lua.push_str(&format!("hl.dispatch(hl.dsp.window.move({{ workspace = \"{ws}\", follow = false, window = {w} }}))\n"));
         }
     }
     if !lua.is_empty() {
         let _ = h.request(&format!("eval {lua}"));
     }
     let cursor = cursor_pos(app);
-    let r = h.request(&format!("output remove {NAME}"))?;
-    app.cap.testmon = TestMon::default();
+    let r = request(app, &format!("output remove {name}"))?;
     if r.trim() != "ok" {
         return Err(format!("hyprland: {}", r.trim()));
     }
@@ -225,7 +350,58 @@ pub fn remove(app: &mut App) -> Result<bool, String> {
             eprintln!("luneod: test monitor timer: {e}");
         }
     }
-    Ok(true)
+    Ok(())
+}
+
+fn remove_logged(app: &mut App, name: &str) {
+    if let Err(e) = remove(app, name) {
+        eprintln!("luneod: removing {name}: {e}");
+    }
+}
+
+/// A connection closed: its monitor waits [`GRACE`] for the agent to come back.
+pub fn client_gone(app: &mut App, client: u64) {
+    let Some(i) = app.cap.testmon.mons.iter().position(|m| m.owner == Some(client)) else { return };
+    app.cap.testmon.mons[i].owner = None;
+    let name = app.cap.testmon.mons[i].name.clone();
+    let n = name.clone();
+    let t = app.handle().insert_source(calloop::timer::Timer::from_duration(GRACE), move |_, _, app: &mut App| {
+        if let Some(m) = app.cap.testmon.mons.iter_mut().find(|m| m.name == n && m.owner.is_none()) {
+            m.grace = None;
+            remove_logged(app, &n);
+        }
+        calloop::timer::TimeoutAction::Drop
+    });
+    match t {
+        Ok(t) => app.cap.testmon.mons[i].grace = Some(t),
+        Err(e) => {
+            eprintln!("luneod: test monitor timer: {e}");
+            remove_logged(app, &name);
+        }
+    }
+}
+
+/// Grants changed: monitors of connections without a grant go at once (the user ended it).
+pub fn prune(app: &mut App) {
+    let gone: Vec<String> = app
+        .cap
+        .testmon
+        .mons
+        .iter()
+        .filter(|m| m.owner.is_some_and(|c| !app.cap.agent.grants.contains_key(&c)))
+        .map(|m| m.name.clone())
+        .collect();
+    for n in gone {
+        remove_logged(app, &n);
+    }
+}
+
+/// Kill switch: every test monitor goes, also those waiting for their agent.
+pub fn remove_all(app: &mut App) {
+    let all: Vec<String> = app.cap.testmon.mons.iter().map(|m| m.name.clone()).collect();
+    for n in all {
+        remove_logged(app, &n);
+    }
 }
 
 /// Moves the pointer back to `to` if it is elsewhere (and, with `only_from`, still there).
@@ -237,33 +413,56 @@ fn put_back(app: &App, to: (i64, i64), only_from: Option<(i64, i64)>) {
     let _ = request(app, &format!("eval hl.dispatch(hl.dsp.cursor.move({{ x = {}, y = {} }}))", to.0, to.1));
 }
 
-/// Whether a global logical point lies on the test monitor.
+/// Whether any test monitor exists.
+pub fn any(app: &App) -> bool {
+    !app.cap.testmon.mons.is_empty()
+}
+
+/// Whether a global logical point lies on a test monitor.
 pub fn contains(app: &App, x: f64, y: f64) -> bool {
-    app.cap.testmon.geo.is_some_and(|(mx, my, w, h, _)| {
+    app.cap.testmon.mons.iter().filter_map(|m| m.geo).any(|(mx, my, w, h, _)| {
         x >= mx as f64 && y >= my as f64 && x < (mx + w) as f64 && y < (my + h) as f64
     })
 }
 
-/// Whether a window is on the test monitor.
+/// Whether a window is on a test monitor.
 pub fn has_window(app: &App, addr: &str) -> bool {
-    if !app.cap.testmon.on {
+    if !any(app) {
         return false;
     }
     let Some(h) = app.core.hypr.as_ref() else { return false };
-    let Some(mon) = h.model.monitors.iter().find(|m| m.name == NAME).map(|m| m.id) else { return false };
-    h.clients().ok().is_some_and(|cs| cs.iter().any(|c| c.address == addr && c.monitor == mon))
+    let ids: Vec<i64> = h.model.monitors.iter().filter(|m| is_test(&m.name)).map(|m| m.id).collect();
+    h.clients().ok().is_some_and(|cs| cs.iter().any(|c| c.address == addr && ids.contains(&c.monitor)))
 }
 
-/// A leftover test monitor from an earlier run (crash): removed at start.
+/// Leftover test monitors from an earlier run (crash): removed at start.
 pub fn clean(app: &mut App) {
-    if entry(app).is_some() {
-        match remove(app) {
-            Ok(_) => eprintln!("luneod: removed a leftover {NAME}"),
-            Err(e) => eprintln!("luneod: removing a leftover {NAME}: {e}"),
+    // Programs the last run started there are closed, not handed to the user.
+    let old = super::launch::load_placed();
+    app.cap.launch.placed.extend(old);
+    let Ok(mons) = monitors(app) else { return };
+    let names: Vec<String> =
+        mons.as_array().into_iter().flatten().filter_map(|m| m["name"].as_str()).filter(|n| is_test(n)).map(str::to_string).collect();
+    for n in names {
+        match remove(app, &n) {
+            Ok(()) => eprintln!("luneod: removed a leftover {n}"),
+            Err(e) => eprintln!("luneod: removing a leftover {n}: {e}"),
         }
     }
 }
 
 pub fn state(app: &App) -> Json {
-    json!({ "on": app.cap.testmon.on, "geometry": app.cap.testmon.geo.map(|g| [g.0, g.1, g.2, g.3]) })
+    json!(app
+        .cap
+        .testmon
+        .mons
+        .iter()
+        .map(|m| json!({
+            "name": m.name,
+            "agent": m.agent,
+            "connected": m.owner.is_some(),
+            "geometry": m.geo.map(|g| [g.0, g.1, g.2, g.3]),
+            "preview": super::preview::state(app, &m.name),
+        }))
+        .collect::<Vec<_>>())
 }

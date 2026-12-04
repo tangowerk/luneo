@@ -22,7 +22,7 @@ use calloop::generic::Generic;
 use calloop::{Interest, Mode, PostAction, RegistrationToken};
 use serde_json::{Value as Json, json};
 
-use super::{Pending, PendingKind, Session, changed, finish, push_step_ext, settings_doc, wait_for_user};
+use super::{Session, changed, finish, push_step_ext, settings_doc};
 use crate::app::App;
 
 pub const KIND: &str = "claude-code";
@@ -364,17 +364,18 @@ fn on_message(app: &mut App, seq: u64, v: Json) {
             let tool = r["tool_name"].as_str().unwrap_or("").to_string();
             let input = r["input"].clone();
             if tool.starts_with(MCP_PREFIX) {
-                // luneod confirms its own irreversible actions.
+                // luneod handles its own actions (logout, reboot and shutdown still ask there).
                 permit(app, &rid, Ok(input));
                 return;
             }
             if s.headless {
-                permit(app, &rid, Err("not allowed: nobody can confirm it (luneo ask)".into()));
+                // Nobody watches `luneo ask`: Claude Code's own tools stay off there.
+                permit(app, &rid, Err("not allowed: nobody can see it (luneo ask)".into()));
                 return;
             }
-            let effect = describe(&tool, &input);
-            let detail = "Claude Code asks · can't be undone · enter allows · esc denies".to_string();
-            wait_for_user(app, Pending { effect, detail, kind: PendingKind::Perm { request_id: rid, input } });
+            // Submitting the request was the permission (SPEC 2026-12-04): the step shows in
+            // the AI view as it runs and the kill switch stops the process.
+            permit(app, &rid, Ok(input));
         }
         "result" => {
             if let Some(id) = v["session_id"].as_str() {
