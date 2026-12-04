@@ -1095,6 +1095,12 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         lines.push((None, r));
     }
     let height = |l: &(Option<String>, usize)| if l.0.is_some() { SUB_H } else { ROW_H };
+    if lines.is_empty() {
+        s.scroll.set(0);
+        let msg = if searching { "No setting matches" } else if s.opts.is_empty() { "Loading Hyprland's options failed" } else { "Nothing here yet" };
+        c.text(lx + 20.0, y + 30.0, msg, bf, t.muted);
+        return;
+    }
     let sel_line = lines.iter().position(|l| l.0.is_none() && l.1 == sel).unwrap_or(0);
     let mut first = s.scroll.get().min(lines.len().saturating_sub(1));
     if sel_line < first {
