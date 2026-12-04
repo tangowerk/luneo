@@ -1,0 +1,1488 @@
+//! Setup mode of the panel (M12b, SPEC 2026-12-05): every Hyprland option, edited live.
+//!
+//! The options come from the running Hyprland (`j/descriptions`: description, default, current,
+//! min/max, enum map) and their value types from Hyprland's Lua stubs (integer vs number,
+//! gradient, CSS gap, vector). Left the navigation (Hyprland's sections, small ones grouped, the
+//! blocks still to come greyed out, Advanced), right one line per option, the selected option's
+//! description in a strip at the bottom. A change goes through `config.set` / `config.unset` on
+//! `hypr.<path>` (journalled: `luneo undo`), luneod regenerates the Hyprland config and reloads.
+//! A value equal to luneo's default is removed from luneo.toml instead of written.
+
+use std::cell::Cell;
+
+use luneo_render::{Canvas, Font, Rgba};
+use serde_json::{Value as Json, json};
+use smithay_client_toolkit::seat::keyboard::Keysym;
+
+use crate::app::{App, KeyIn};
+use crate::panel::{Hit, Hits};
+use crate::theme::Theme;
+
+const NAV_W: f32 = 232.0;
+const NAV_ROW: f32 = 25.0;
+const ROW_H: f32 = 30.0;
+const SUB_H: f32 = 26.0;
+const DETAIL_H: f32 = 72.0;
+const STUBS: &str = "/usr/share/hypr/stubs/hl.meta.lua";
+/// Options the app theme sets (apptheme's hyprland.lua): a theme switch sets them again.
+const THEME_OWNED: [&str; 4] =
+    ["general:col.active_border", "general:col.inactive_border", "group:col.border_active", "group:col.border_inactive"];
+/// String options with a fixed set of values.
+const CHOICES: [(&str, &[&str]); 8] = [
+    ("general:layout", &["dwindle", "master", "scrolling", "monocle"]),
+    ("master:new_status", &["master", "slave", "inherit"]),
+    ("master:new_on_active", &["before", "after", "none"]),
+    ("master:orientation", &["left", "right", "top", "bottom", "center"]),
+    ("master:center_master_fallback", &["left", "right", "top", "bottom"]),
+    ("scrolling:direction", &["right", "left", "down", "up"]),
+    ("render:cm_sdr_eotf", &["default", "gamma22", "srgb"]),
+    ("input:accel_profile", &["", "adaptive", "flat", "custom"]),
+];
+
+#[derive(Clone, Debug, PartialEq)]
+enum Kind {
+    Bool,
+    Int,
+    Float,
+    /// Integer with names (Hyprland's map).
+    Enum(Vec<(String, i64)>),
+    /// String with fixed values.
+    Choice(Vec<String>),
+    Gaps,
+    Colour,
+    Gradient,
+    Font,
+    Vec2,
+    Text,
+}
+
+#[derive(Clone, Debug)]
+struct Opt {
+    /// Hyprland's name, e.g. "decoration:shadow:enabled".
+    name: String,
+    desc: String,
+    def: Json,
+    cur: Json,
+    min: Option<f64>,
+    max: Option<f64>,
+    kind: Kind,
+    /// Navigation entry id.
+    nav: &'static str,
+    sub: String,
+    label: String,
+}
+
+impl Opt {
+    /// The luneo.toml key: `hypr.decoration.shadow.enabled`, `hypr.general.col.active_border`.
+    fn key(&self) -> String {
+        format!("hypr.{}", self.name.replace(':', "."))
+    }
+    fn theme_owned(&self) -> bool {
+        THEME_OWNED.contains(&self.name.as_str())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+enum Focus {
+    #[default]
+    Nav,
+    List,
+}
+
+#[derive(Clone, Debug)]
+enum Edit {
+    Text(String),
+    Menu(Vec<(String, Json)>, usize),
+    Colour(ColourEd),
+}
+
+#[derive(Clone, Debug)]
+struct ColourEd {
+    stops: Vec<[u8; 4]>,
+    stop: usize,
+    angle: i64,
+    /// 0 stops, 1 hex, 2 opacity, 3 angle, 4 theme swatches, 5 buttons.
+    field: usize,
+    hex: String,
+    swatch: usize,
+    button: usize,
+    gradient: bool,
+}
+
+struct Nav {
+    id: &'static str,
+    label: &'static str,
+    /// Hyprland sections shown here; empty: still to come.
+    sections: &'static [&'static str],
+}
+
+const NAV: [Nav; 23] = [
+    Nav { id: "general", label: "General", sections: &["general"] },
+    Nav { id: "decoration", label: "Decoration", sections: &["decoration"] },
+    Nav { id: "input", label: "Input", sections: &["input", "input-capture"] },
+    Nav { id: "gestures", label: "Gestures", sections: &["gestures"] },
+    Nav { id: "cursor", label: "Cursor", sections: &["cursor"] },
+    Nav { id: "group", label: "Groups", sections: &["group"] },
+    Nav { id: "misc", label: "Misc", sections: &["misc"] },
+    Nav { id: "binds", label: "Bind behaviour", sections: &["binds"] },
+    Nav { id: "layouts", label: "Layouts", sections: &["layout", "dwindle", "master", "scrolling"] },
+    Nav { id: "layers", label: "Layers", sections: &["layers"] },
+    Nav { id: "render", label: "Render", sections: &["render", "opengl"] },
+    Nav { id: "xwayland", label: "XWayland", sections: &["xwayland"] },
+    Nav { id: "ecosystem", label: "Ecosystem", sections: &["ecosystem"] },
+    Nav { id: "monitors", label: "Monitors", sections: &[] },
+    Nav { id: "keys", label: "Keys", sections: &[] },
+    Nav { id: "rules", label: "Rules", sections: &[] },
+    Nav { id: "workspaces", label: "Workspaces", sections: &[] },
+    Nav { id: "animations", label: "Animations", sections: &["animations"] },
+    Nav { id: "autostart", label: "Autostart", sections: &[] },
+    Nav { id: "env", label: "Environment", sections: &[] },
+    Nav { id: "advanced", label: "Advanced", sections: &["debug", "experimental", "quirks"] },
+    Nav { id: "luneo", label: "Panel, OSD, AI …", sections: &[] },
+    Nav { id: "", label: "", sections: &[] },
+];
+/// NAV entries in the Hyprland block (the rest of the list is the luneo block).
+const HYPR_NAV: usize = 21;
+
+#[derive(Default)]
+pub struct State {
+    opts: Vec<Opt>,
+    error: Option<String>,
+    nav: usize,
+    focus: Focus,
+    sel: usize,
+    scroll: Cell<usize>,
+    rows_vis: Cell<usize>,
+    edit: Option<Edit>,
+    /// Option waiting for the screen colour picker.
+    pub picking: Option<String>,
+}
+
+fn nav_of(section: &str) -> &'static str {
+    NAV.iter().find(|n| n.sections.contains(&section)).map_or("misc", |n| n.id)
+}
+
+fn humanize(key: &str) -> String {
+    let (k, colour) = match key.strip_prefix("col.") {
+        Some(k) => (k, true),
+        None => (key, false),
+    };
+    let mut s = k.replace('_', " ");
+    if colour {
+        s.push_str(" colour");
+    }
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
+/// Value types from the stubs: `['decoration.shadow.color'] string|HL.Gradient`, keyed by the dotted
+/// name (Hyprland's `general:col.active_border` is `general.col.active_border` there).
+fn stub_types() -> std::collections::HashMap<String, String> {
+    let mut m = std::collections::HashMap::new();
+    let Ok(text) = std::fs::read_to_string(STUBS) else { return m };
+    for l in text.lines() {
+        let Some(rest) = l.strip_prefix("---@field ['") else { continue };
+        let Some((name, ty)) = rest.split_once("'] ") else { continue };
+        m.insert(name.to_string(), ty.trim_start_matches("? ").trim().to_string());
+    }
+    m
+}
+
+fn is_hex_colour(s: &str) -> bool {
+    let t: Vec<&str> = s.split_whitespace().collect();
+    !t.is_empty() && t.iter().all(|p| (p.len() == 8 && p.chars().all(|c| c.is_ascii_hexdigit())) || p.ends_with("deg"))
+}
+
+fn kind_of(name: &str, d: &Json, ty: Option<&String>) -> Kind {
+    let ty = ty.map(String::as_str).unwrap_or("");
+    let def = &d["default"];
+    if let Some(m) = d["map"].as_array().filter(|m| !m.is_empty()) {
+        let mut v: Vec<(String, i64)> = m
+            .iter()
+            .filter_map(|e| e.as_object()?.iter().next().and_then(|(k, v)| Some((k.replace('_', " "), v.as_i64()?))))
+            .collect();
+        v.sort_by_key(|e| e.1);
+        return Kind::Enum(v);
+    }
+    if let Some((_, c)) = CHOICES.iter().find(|(n, _)| *n == name) {
+        return Kind::Choice(c.iter().map(|s| s.to_string()).collect());
+    }
+    if name == "input:kb_layout" {
+        return Kind::Choice(xkb_layouts());
+    }
+    if ty.contains("Gradient") {
+        return Kind::Gradient;
+    }
+    if ty.contains("CssGap") {
+        return Kind::Gaps;
+    }
+    if ty.contains("Vec2") || def.is_array() {
+        return Kind::Vec2;
+    }
+    if def.is_boolean() || ty == "boolean" {
+        return Kind::Bool;
+    }
+    if def.is_number() {
+        return if ty.starts_with("integer") || (ty.is_empty() && def.is_i64()) { Kind::Int } else { Kind::Float };
+    }
+    if name.ends_with("font_family") {
+        return Kind::Font;
+    }
+    if def.as_str().is_some_and(is_hex_colour) {
+        return Kind::Colour;
+    }
+    Kind::Text
+}
+
+/// xkb layout names (`/usr/share/X11/xkb/rules/base.lst`, section `! layout`).
+fn xkb_layouts() -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string("/usr/share/X11/xkb/rules/base.lst") else {
+        return ["us", "de", "fr", "gb", "es", "it"].iter().map(|s| s.to_string()).collect();
+    };
+    let mut v = Vec::new();
+    let mut on = false;
+    for l in text.lines() {
+        if l.starts_with('!') {
+            on = l.trim() == "! layout";
+            continue;
+        }
+        if on && let Some(n) = l.split_whitespace().next() {
+            v.push(n.to_string());
+        }
+    }
+    v
+}
+
+/// Loads the options from the running Hyprland.
+pub fn load(app: &mut App) {
+    let Some(h) = app.core.hypr.as_ref() else {
+        app.ui.setup.error = Some("Hyprland is not reachable".into());
+        return;
+    };
+    let descs: Json = match h.request("j/descriptions").map(|r| serde_json::from_str(&r)) {
+        Ok(Ok(j)) => j,
+        Ok(Err(e)) => return app.ui.setup.error = Some(format!("descriptions: {e}")),
+        Err(e) => return app.ui.setup.error = Some(e),
+    };
+    let types = stub_types();
+    let mut opts = Vec::new();
+    for d in descs.as_array().into_iter().flatten() {
+        let Some(name) = d["name"].as_str() else { continue };
+        let parts: Vec<&str> = name.split(':').collect();
+        let section = parts[0];
+        let nav = nav_of(section);
+        let group = NAV.iter().find(|n| n.id == nav).is_some_and(|n| n.sections.len() > 1 && n.id != "advanced");
+        let mut subs: Vec<String> = Vec::new();
+        if group || nav == "advanced" {
+            subs.push(humanize(section));
+        }
+        subs.extend(parts[1..parts.len() - 1].iter().map(|s| humanize(s)));
+        let key = parts[parts.len() - 1];
+        opts.push(Opt {
+            name: name.to_string(),
+            desc: d["description"].as_str().unwrap_or_default().to_string(),
+            def: d["default"].clone(),
+            cur: d["current"].clone(),
+            min: d["min"].as_f64(),
+            max: d["max"].as_f64(),
+            kind: kind_of(name, d, types.get(&name.replace(':', "."))),
+            nav,
+            sub: subs.join(" › "),
+            label: humanize(key),
+        });
+    }
+    // Stable order: navigation order, then Hyprland's own order within a section.
+    let pos = |o: &Opt| NAV.iter().position(|n| n.id == o.nav).unwrap_or(99);
+    opts.sort_by_key(|o| (pos(o), o.sub.is_empty().then_some(0).unwrap_or(1)));
+    let s = &mut app.ui.setup;
+    s.opts = opts;
+    s.error = None;
+    if NAV[s.nav].sections.is_empty() {
+        s.nav = 0;
+    }
+}
+
+/// Entering setup (the panel switched to the mode).
+pub fn enter(app: &mut App) {
+    load(app);
+    let s = &mut app.ui.setup;
+    s.edit = None;
+    s.focus = Focus::List;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Rows and values
+
+fn query(app: &App) -> String {
+    app.ui.pal.open.as_ref().map(|p| p.query.trim().to_lowercase()).unwrap_or_default()
+}
+
+/// Indices of the shown options.
+fn rows(app: &App) -> Vec<usize> {
+    let s = &app.ui.setup;
+    let q = query(app);
+    if !q.is_empty() {
+        let words: Vec<&str> = q.split_whitespace().collect();
+        return (0..s.opts.len())
+            .filter(|&i| {
+                let o = &s.opts[i];
+                if o.nav == "advanced" {
+                    return false;
+                }
+                let hay = format!("{} {} {} {}", o.label, o.name, o.desc, o.sub).to_lowercase();
+                words.iter().all(|w| hay.contains(w))
+            })
+            .collect();
+    }
+    let id = NAV[s.nav].id;
+    (0..s.opts.len()).filter(|&i| s.opts[i].nav == id).collect()
+}
+
+/// The user's value in luneo.toml, if set.
+fn user_value<'a>(app: &'a App, o: &Opt) -> Option<&'a toml::Value> {
+    let mut cur = app.core.config.hypr.get(o.name.split([':', '.']).next()?)?;
+    for p in o.name.split([':', '.']).skip(1) {
+        cur = cur.as_table()?.get(p)?;
+    }
+    Some(cur)
+}
+
+fn defaults_value(o: &Opt) -> Option<toml::Value> {
+    let d = crate::hyprconf::merged(&toml::Table::new()).ok()?;
+    let mut cur = d.get(o.name.split([':', '.']).next()?)?.clone();
+    for p in o.name.split([':', '.']).skip(1) {
+        cur = cur.as_table()?.get(p)?.clone();
+    }
+    Some(cur)
+}
+
+/// AARRGGBB tokens → RGBA.
+fn parse_colours(s: &str) -> (Vec<[u8; 4]>, i64) {
+    let mut stops = Vec::new();
+    let mut angle = 0;
+    for t in s.split_whitespace() {
+        if let Some(a) = t.strip_suffix("deg") {
+            angle = a.parse::<f64>().map(|a| a as i64).unwrap_or(0);
+        } else if t.len() == 8
+            && let Ok(v) = u32::from_str_radix(t, 16)
+        {
+            stops.push([(v >> 16) as u8, (v >> 8) as u8, v as u8, (v >> 24) as u8]);
+        }
+    }
+    (stops, angle)
+}
+
+fn rgba(c: [u8; 4]) -> Rgba {
+    Rgba(c[0], c[1], c[2], c[3])
+}
+
+fn hex6(c: [u8; 4]) -> String {
+    format!("{:02x}{:02x}{:02x}", c[0], c[1], c[2])
+}
+
+/// The colour value Hyprland reports now (theme-owned ones: what the theme set).
+fn colour_now(o: &Opt) -> (Vec<[u8; 4]>, i64) {
+    let (mut s, a) = parse_colours(o.cur.as_str().unwrap_or(""));
+    if s.is_empty() {
+        s.push([0, 0, 0, 255]);
+    }
+    (s, a)
+}
+
+fn num_str(v: f64, int: bool) -> String {
+    if int {
+        format!("{}", v.round() as i64)
+    } else {
+        let s = format!("{v:.3}");
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    }
+}
+
+/// Short text for a value (descriptions format).
+fn show(o: &Opt, v: &Json) -> String {
+    match (&o.kind, v) {
+        (Kind::Bool, Json::Bool(b)) => if *b { "on" } else { "off" }.into(),
+        (Kind::Enum(m), v) => {
+            let i = v.as_i64().unwrap_or(0);
+            m.iter().find(|e| e.1 == i).map_or(i.to_string(), |e| e.0.clone())
+        }
+        (Kind::Int | Kind::Float, v) => num_str(v.as_f64().unwrap_or(0.0), o.kind == Kind::Int),
+        (Kind::Vec2, Json::Array(a)) => a.iter().map(|x| num_str(x.as_f64().unwrap_or(0.0), false)).collect::<Vec<_>>().join(" "),
+        (_, Json::String(s)) if s == "[[EMPTY]]" || s.is_empty() => "empty".into(),
+        (_, Json::String(s)) => s.clone(),
+        (_, v) => v.to_string(),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Changing values
+
+/// Writes `value` (TOML-shaped JSON; None: back to luneo's default) for `o`.
+fn set(app: &mut App, idx: usize, value: Option<Json>) {
+    let Some(o) = app.ui.setup.opts.get(idx).cloned() else { return };
+    let value = value.filter(|v| {
+        let d = defaults_value(&o).map(|d| serde_json::to_value(d).unwrap_or(Json::Null));
+        let same = match (&d, v) {
+            (Some(Json::Number(a)), Json::Number(b)) => (a.as_f64().unwrap_or(0.0) - b.as_f64().unwrap_or(1.0)).abs() < 1e-9,
+            (Some(d), v) => d == v,
+            (None, _) => false,
+        };
+        !same
+    });
+    let call = match &value {
+        Some(v) => luneo_proto::Call { name: "config.set".into(), params: json!({ "key": o.key(), "value": v }) },
+        None => luneo_proto::Call { name: "config.unset".into(), params: json!({ "key": o.key() }) },
+    };
+    match crate::actions::run(app, call, false, false, true) {
+        Ok(_) => {
+            reload_values(app);
+            match app.core.hyprconf.error.clone() {
+                Some(e) => note(app, &e, true),
+                None => note(app, "", false),
+            }
+        }
+        Err(e) => note(app, &e.message, true),
+    }
+}
+
+fn note(app: &mut App, msg: &str, err: bool) {
+    if let Some(p) = app.ui.pal.open.as_mut() {
+        p.set_note((!msg.is_empty()).then(|| (msg.to_string(), err)));
+    }
+}
+
+/// Current values after a reload (cheap: one request).
+fn reload_values(app: &mut App) {
+    let Some(h) = app.core.hypr.as_ref() else { return };
+    let Ok(Ok(Json::Array(d))) = h.request("j/descriptions").map(|r| serde_json::from_str::<Json>(&r)) else { return };
+    let cur: std::collections::HashMap<&str, &Json> =
+        d.iter().filter_map(|e| Some((e["name"].as_str()?, &e["current"]))).collect();
+    for o in &mut app.ui.setup.opts {
+        if let Some(v) = cur.get(o.name.as_str()) {
+            o.cur = (*v).clone();
+        }
+    }
+}
+
+fn colour_toml(stops: &[[u8; 4]], angle: i64, gradient: bool) -> Json {
+    let one = |c: &[u8; 4]| format!("rgba({:02x}{:02x}{:02x}{:02x})", c[0], c[1], c[2], c[3]);
+    if !gradient || (stops.len() == 1 && angle == 0) {
+        return Json::String(one(&stops[0]));
+    }
+    json!({ "colors": stops.iter().map(one).collect::<Vec<_>>(), "angle": angle })
+}
+
+/// Parses typed text into the TOML value for `o`.
+fn parse_text(o: &Opt, text: &str) -> Result<Json, String> {
+    let t = text.trim();
+    let num = |s: &str| s.parse::<f64>().map_err(|_| format!("not a number: {s}"));
+    match &o.kind {
+        Kind::Int | Kind::Float => {
+            let mut v = num(t)?;
+            if let Some(lo) = o.min {
+                v = v.max(lo);
+            }
+            if let Some(hi) = o.max {
+                v = v.min(hi);
+            }
+            Ok(if o.kind == Kind::Int { json!(v.round() as i64) } else { json!(v) })
+        }
+        Kind::Gaps => {
+            let p: Vec<i64> = t.split_whitespace().map(|s| s.parse::<i64>().map_err(|_| format!("not a number: {s}"))).collect::<Result<_, _>>()?;
+            gaps_toml(&p)
+        }
+        Kind::Vec2 => {
+            let p: Vec<f64> = t.split([' ', ',']).filter(|s| !s.is_empty()).map(num).collect::<Result<_, _>>()?;
+            if p.len() != 2 {
+                return Err("two numbers: x y".into());
+            }
+            Ok(json!(p))
+        }
+        Kind::Colour | Kind::Gradient => {
+            let h = t.trim_start_matches('#');
+            let v = u32::from_str_radix(h, 16).map_err(|_| "hex colour: rrggbb or rrggbbaa".to_string())?;
+            let c = match h.len() {
+                6 => [(v >> 16) as u8, (v >> 8) as u8, v as u8, 255],
+                8 => [(v >> 24) as u8, (v >> 16) as u8, (v >> 8) as u8, v as u8],
+                _ => return Err("hex colour: rrggbb or rrggbbaa".into()),
+            };
+            Ok(colour_toml(&[c], 0, false))
+        }
+        _ => Ok(Json::String(t.to_string())),
+    }
+}
+
+fn gaps_toml(p: &[i64]) -> Result<Json, String> {
+    match p {
+        [a] => Ok(json!(a)),
+        [a, b, c, d] if a == b && b == c && c == d => Ok(json!(a)),
+        [a, b, c, d] => Ok(json!({ "top": a, "right": b, "bottom": c, "left": d })),
+        _ => Err("one value or four: top right bottom left".into()),
+    }
+}
+
+fn gaps_now(o: &Opt) -> Vec<i64> {
+    o.cur.as_str().unwrap_or("0 0 0 0").split_whitespace().filter_map(|s| s.parse().ok()).collect()
+}
+
+/// ←→ on the selected option.
+fn step(app: &mut App, idx: usize, dir: i64, big: bool) -> bool {
+    let Some(o) = app.ui.setup.opts.get(idx).cloned() else { return false };
+    let v = match &o.kind {
+        Kind::Bool => json!(dir > 0),
+        Kind::Int | Kind::Float => {
+            let cur = o.cur.as_f64().unwrap_or(0.0);
+            let range = match (o.min, o.max) {
+                (Some(a), Some(b)) if b > a => b - a,
+                _ => 0.0,
+            };
+            let unit = if o.kind == Kind::Int {
+                if big { 10.0 } else { 1.0 }
+            } else if range > 0.0 && range <= 2.0 {
+                if big { 0.1 } else { 0.01 }
+            } else if big {
+                1.0
+            } else {
+                0.1
+            };
+            let mut n = cur + dir as f64 * unit;
+            if let Some(lo) = o.min {
+                n = n.max(lo);
+            }
+            if let Some(hi) = o.max {
+                n = n.min(hi);
+            }
+            if o.kind == Kind::Int { json!(n.round() as i64) } else { json!((n * 1000.0).round() / 1000.0) }
+        }
+        Kind::Enum(m) => {
+            let i = m.iter().position(|e| Some(e.1) == o.cur.as_i64()).unwrap_or(0) as i64;
+            let j = (i + dir).rem_euclid(m.len() as i64) as usize;
+            json!(m[j].1)
+        }
+        Kind::Choice(c) => {
+            let i = c.iter().position(|e| Some(e.as_str()) == o.cur.as_str()).unwrap_or(0) as i64;
+            let j = (i + dir).rem_euclid(c.len() as i64) as usize;
+            json!(c[j])
+        }
+        Kind::Gaps => {
+            let g = gaps_now(&o);
+            let base = g.first().copied().unwrap_or(0);
+            json!((base + dir * if big { 10 } else { 1 }).max(0))
+        }
+        _ => return false,
+    };
+    set(app, idx, Some(v));
+    true
+}
+
+/// Enter on the selected option: toggle, or open its editor.
+fn open_editor(app: &mut App, idx: usize) {
+    let Some(o) = app.ui.setup.opts.get(idx).cloned() else { return };
+    let edit = match &o.kind {
+        Kind::Bool => {
+            set(app, idx, Some(json!(!o.cur.as_bool().unwrap_or(false))));
+            return;
+        }
+        Kind::Enum(m) => {
+            let sel = m.iter().position(|e| Some(e.1) == o.cur.as_i64()).unwrap_or(0);
+            Edit::Menu(m.iter().map(|(k, v)| (k.clone(), json!(v))).collect(), sel)
+        }
+        Kind::Choice(c) => {
+            let sel = c.iter().position(|e| Some(e.as_str()) == o.cur.as_str()).unwrap_or(0);
+            Edit::Menu(c.iter().map(|k| (if k.is_empty() { "(none)".into() } else { k.clone() }, json!(k))).collect(), sel)
+        }
+        Kind::Font => {
+            let fams = font_families();
+            let cur = o.cur.as_str().unwrap_or("");
+            let sel = fams.iter().position(|f| f == cur).unwrap_or(0);
+            Edit::Menu(fams.into_iter().map(|f| (f.clone(), json!(f))).collect(), sel)
+        }
+        Kind::Colour | Kind::Gradient => {
+            let (stops, angle) = colour_now(&o);
+            Edit::Colour(ColourEd {
+                hex: hex6(stops[0]),
+                stops,
+                stop: 0,
+                angle,
+                field: 1,
+                swatch: 0,
+                button: 0,
+                gradient: o.kind == Kind::Gradient,
+            })
+        }
+        Kind::Gaps => Edit::Text(gaps_now(&o).iter().map(i64::to_string).collect::<Vec<_>>().join(" ")),
+        _ => Edit::Text(match show(&o, &o.cur).as_str() {
+            "empty" => String::new(),
+            s => s.to_string(),
+        }),
+    };
+    app.ui.setup.edit = Some(edit);
+}
+
+fn font_families() -> Vec<String> {
+    let out = std::process::Command::new("fc-list").args([":", "family"]).output();
+    let mut v: Vec<String> = out
+        .map(|o| String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| l.split(',').next()).map(str::to_string).collect())
+        .unwrap_or_default();
+    v.sort();
+    v.dedup();
+    v.retain(|f| !f.is_empty());
+    v.insert(0, "monospace".into());
+    v.insert(0, "sans-serif".into());
+    v
+}
+
+/// Theme colours offered as swatches.
+fn swatches(t: &Theme) -> [Rgba; 8] {
+    [t.accent, t.text, t.muted, t.faint, t.warn, t.ok, t.active, t.surface]
+}
+
+// ---------------------------------------------------------------------------------------------
+// Keys
+
+/// Keys of the setup mode. False: not handled (typing goes to the search).
+pub fn key(app: &mut App, k: &KeyIn) -> bool {
+    if app.ui.setup.edit.is_some() {
+        edit_key(app, k);
+        return true;
+    }
+    let list = rows(app);
+    let searching = !query(app).is_empty();
+    let s = &mut app.ui.setup;
+    if searching {
+        s.focus = Focus::List;
+    }
+    match (s.focus, k.sym) {
+        (_, Keysym::Tab | Keysym::ISO_Left_Tab) if !searching => {
+            s.focus = if s.focus == Focus::Nav { Focus::List } else { Focus::Nav };
+            s.sel = 0;
+            s.scroll.set(0);
+        }
+        (Focus::Nav, Keysym::Down | Keysym::Up) => {
+            let d: i64 = if k.sym == Keysym::Down { 1 } else { -1 };
+            let mut i = s.nav as i64;
+            loop {
+                i += d;
+                if i < 0 || i as usize >= HYPR_NAV {
+                    break;
+                }
+                if !NAV[i as usize].sections.is_empty() {
+                    s.nav = i as usize;
+                    s.sel = 0;
+                    s.scroll.set(0);
+                    break;
+                }
+            }
+        }
+        (Focus::Nav, Keysym::Right | Keysym::Return | Keysym::KP_Enter) => {
+            s.focus = Focus::List;
+            s.sel = 0;
+        }
+        (Focus::List, Keysym::Down) => s.sel = (s.sel + 1).min(list.len().saturating_sub(1)),
+        (Focus::List, Keysym::Up) => s.sel = s.sel.saturating_sub(1),
+        (Focus::List, Keysym::Page_Down) => s.sel = (s.sel + s.rows_vis.get().max(1)).min(list.len().saturating_sub(1)),
+        (Focus::List, Keysym::Page_Up) => s.sel = s.sel.saturating_sub(s.rows_vis.get().max(1)),
+        (Focus::List, Keysym::Left | Keysym::Right) => {
+            let Some(&idx) = list.get(s.sel) else { return true };
+            let dir = if k.sym == Keysym::Right { 1 } else { -1 };
+            if !step(app, idx, dir, k.shift) && k.sym == Keysym::Left && !searching {
+                app.ui.setup.focus = Focus::Nav;
+            }
+        }
+        (Focus::List, Keysym::space) => {
+            let Some(&idx) = list.get(s.sel) else { return true };
+            if s.opts[idx].kind == Kind::Bool {
+                open_editor(app, idx);
+            } else {
+                return false;
+            }
+        }
+        (Focus::List, Keysym::Return | Keysym::KP_Enter) => {
+            if let Some(&idx) = list.get(s.sel) {
+                open_editor(app, idx);
+            }
+        }
+        (Focus::List, Keysym::Delete) => {
+            if let Some(&idx) = list.get(s.sel) {
+                set(app, idx, None);
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+fn selected_idx(app: &App) -> Option<usize> {
+    rows(app).get(app.ui.setup.sel).copied()
+}
+
+fn edit_key(app: &mut App, k: &KeyIn) {
+    let Some(idx) = selected_idx(app) else {
+        app.ui.setup.edit = None;
+        return;
+    };
+    let Some(edit) = app.ui.setup.edit.take() else { return };
+    let o = app.ui.setup.opts[idx].clone();
+    let typed = k.text.as_deref().filter(|t| !t.is_empty() && !t.chars().any(char::is_control) && !k.ctrl && !k.alt);
+    match edit {
+        Edit::Text(mut buf) => match k.sym {
+            Keysym::Escape => {}
+            Keysym::Return | Keysym::KP_Enter => match parse_text(&o, &buf) {
+                Ok(v) => set(app, idx, Some(v)),
+                Err(e) => {
+                    note(app, &e, true);
+                    app.ui.setup.edit = Some(Edit::Text(buf));
+                }
+            },
+            Keysym::BackSpace => {
+                buf.pop();
+                app.ui.setup.edit = Some(Edit::Text(buf));
+            }
+            Keysym::u if k.ctrl => app.ui.setup.edit = Some(Edit::Text(String::new())),
+            _ => {
+                if let Some(t) = typed {
+                    buf.push_str(t);
+                }
+                app.ui.setup.edit = Some(Edit::Text(buf));
+            }
+        },
+        Edit::Menu(items, mut sel) => match k.sym {
+            Keysym::Escape => {}
+            Keysym::Down => {
+                sel = (sel + 1).min(items.len().saturating_sub(1));
+                app.ui.setup.edit = Some(Edit::Menu(items, sel));
+            }
+            Keysym::Up => {
+                sel = sel.saturating_sub(1);
+                app.ui.setup.edit = Some(Edit::Menu(items, sel));
+            }
+            Keysym::Page_Down | Keysym::Page_Up => {
+                sel = if k.sym == Keysym::Page_Down { (sel + 10).min(items.len().saturating_sub(1)) } else { sel.saturating_sub(10) };
+                app.ui.setup.edit = Some(Edit::Menu(items, sel));
+            }
+            Keysym::Return | Keysym::KP_Enter => {
+                if let Some((_, v)) = items.get(sel) {
+                    set(app, idx, Some(v.clone()));
+                }
+            }
+            _ => {
+                // Typing jumps to the first entry starting with the letter.
+                if let Some(t) = typed.map(str::to_lowercase)
+                    && let Some(j) = items.iter().position(|(l, _)| l.to_lowercase().starts_with(&t))
+                {
+                    sel = j;
+                }
+                app.ui.setup.edit = Some(Edit::Menu(items, sel));
+            }
+        },
+        Edit::Colour(mut ed) => {
+            let keep = colour_key(app, idx, &mut ed, k, typed);
+            if keep {
+                app.ui.setup.edit = Some(Edit::Colour(ed));
+            }
+        }
+    }
+}
+
+/// Keys of the colour editor; false: it closes.
+fn colour_key(app: &mut App, idx: usize, ed: &mut ColourEd, k: &KeyIn, typed: Option<&str>) -> bool {
+    let last_field = 5;
+    let dir: i64 = match k.sym {
+        Keysym::Right => 1,
+        Keysym::Left => -1,
+        _ => 0,
+    };
+    let sync_hex = |ed: &mut ColourEd| ed.hex = hex6(ed.stops[ed.stop]);
+    match k.sym {
+        Keysym::Escape => return false,
+        Keysym::Down | Keysym::Tab => {
+            ed.field = (ed.field + 1).min(last_field);
+            if ed.field == 3 && !ed.gradient {
+                ed.field = 4;
+            }
+            if ed.field == 0 && !ed.gradient {
+                ed.field = 1;
+            }
+        }
+        Keysym::Up | Keysym::ISO_Left_Tab => {
+            ed.field = ed.field.saturating_sub(1);
+            if ed.field == 3 && !ed.gradient {
+                ed.field = 2;
+            }
+            if ed.field == 0 && !ed.gradient {
+                ed.field = 1;
+            }
+        }
+        Keysym::Return | Keysym::KP_Enter => match ed.field {
+            4 => {
+                let c = swatches(&app.theme)[ed.swatch];
+                ed.stops[ed.stop] = [c.0, c.1, c.2, ed.stops[ed.stop][3]];
+                sync_hex(ed);
+            }
+            5 if ed.button == 0 && ed.gradient && ed.stops.len() < 8 => {
+                let c = *ed.stops.last().expect("stop");
+                ed.stops.push(c);
+                ed.stop = ed.stops.len() - 1;
+                sync_hex(ed);
+            }
+            5 if ed.button == 1 && ed.stops.len() > 1 => {
+                ed.stops.remove(ed.stop);
+                ed.stop = ed.stop.min(ed.stops.len() - 1);
+                sync_hex(ed);
+            }
+            5 if ed.button == 2 => {
+                pick(app, idx, ed.clone());
+                return false;
+            }
+            _ => {
+                let v = colour_toml(&ed.stops, ed.angle, ed.gradient);
+                set(app, idx, Some(v));
+                return false;
+            }
+        },
+        _ if dir != 0 => match ed.field {
+            0 => {
+                ed.stop = (ed.stop as i64 + dir).clamp(0, ed.stops.len() as i64 - 1) as usize;
+                sync_hex(ed);
+            }
+            1 => {}
+            2 => {
+                let a = &mut ed.stops[ed.stop][3];
+                *a = (*a as i64 + dir * if k.shift { 64 } else { 13 }).clamp(0, 255) as u8;
+            }
+            3 => ed.angle = (ed.angle + dir * if k.shift { 45 } else { 15 }).rem_euclid(360),
+            4 => ed.swatch = (ed.swatch as i64 + dir).clamp(0, 7) as usize,
+            _ => ed.button = (ed.button as i64 + dir).clamp(0, 2) as usize,
+        },
+        Keysym::BackSpace if ed.field == 1 => {
+            ed.hex.pop();
+        }
+        _ => {
+            if ed.field == 1
+                && let Some(t) = typed
+            {
+                for ch in t.chars().filter(char::is_ascii_hexdigit) {
+                    if ed.hex.len() < 6 {
+                        ed.hex.push(ch.to_ascii_lowercase());
+                    }
+                }
+                if ed.hex.len() == 6
+                    && let Ok(v) = u32::from_str_radix(&ed.hex, 16)
+                {
+                    let a = ed.stops[ed.stop][3];
+                    ed.stops[ed.stop] = [(v >> 16) as u8, (v >> 8) as u8, v as u8, a];
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Closes the panel and starts the screen colour picker for the open colour editor's stop.
+fn pick(app: &mut App, idx: usize, ed: ColourEd) {
+    let name = app.ui.setup.opts[idx].name.clone();
+    app.ui.setup.picking = Some(name.clone());
+    crate::palette::close(app);
+    let res = crate::capture::start(app, crate::capture::Mode::Color, crate::capture::Target::Select, 0);
+    if let Err(e) = res {
+        app.ui.setup.picking = None;
+        eprintln!("luneod: setup colour pick: {e}");
+        return;
+    }
+    app.cap.on_color = Some(Box::new(move |app: &mut App, c: [u8; 3]| {
+        app.ui.setup.picking = None;
+        let mut ed = ed;
+        let a = ed.stops[ed.stop][3];
+        ed.stops[ed.stop] = [c[0], c[1], c[2], a];
+        if app.ui.setup.opts.get(idx).is_none_or(|o| o.name != name) {
+            load(app);
+        }
+        let Some(i) = app.ui.setup.opts.iter().position(|o| o.name == name) else { return };
+        let v = colour_toml(&ed.stops, ed.angle, ed.gradient);
+        set(app, i, Some(v));
+    }));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Mouse
+
+pub fn click(app: &mut App, hit: &Hit, x: f32) {
+    match *hit {
+        Hit::SetupNav(i) if !NAV[i].sections.is_empty() => {
+            let s = &mut app.ui.setup;
+            s.nav = i;
+            s.sel = 0;
+            s.scroll.set(0);
+            s.focus = Focus::List;
+            s.edit = None;
+            if let Some(p) = app.ui.pal.open.as_mut() {
+                p.query.clear();
+                p.cursor = 0;
+            }
+        }
+        Hit::SetupRow(r) => {
+            let s = &mut app.ui.setup;
+            let again = s.sel == r && s.focus == Focus::List;
+            s.sel = r;
+            s.focus = Focus::List;
+            s.edit = None;
+            if again && let Some(&idx) = rows(app).get(r) {
+                open_editor(app, idx);
+            }
+        }
+        Hit::SetupBar(r, x0, w) => {
+            let Some(&idx) = rows(app).get(r) else { return };
+            let o = app.ui.setup.opts[idx].clone();
+            app.ui.setup.sel = r;
+            if let (Some(lo), Some(hi)) = (o.min, o.max) {
+                let f = ((x - x0) / w).clamp(0.0, 1.0) as f64;
+                let v = lo + f * (hi - lo);
+                let v = if o.kind == Kind::Int { json!(v.round() as i64) } else { json!((v * 100.0).round() / 100.0) };
+                set(app, idx, Some(v));
+            }
+        }
+        Hit::SetupToggle(r) => {
+            if let Some(&idx) = rows(app).get(r) {
+                app.ui.setup.sel = r;
+                open_editor(app, idx);
+            }
+        }
+        Hit::SetupMenu(j) => {
+            let Some(idx) = selected_idx(app) else { return };
+            if let Some(Edit::Menu(items, _)) = app.ui.setup.edit.take()
+                && let Some((_, v)) = items.get(j)
+            {
+                set(app, idx, Some(v.clone()));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Wheel over the list or an open menu.
+pub fn scroll(app: &mut App, rows_delta: i64) {
+    let s = &mut app.ui.setup;
+    if let Some(Edit::Menu(items, sel)) = s.edit.as_mut() {
+        *sel = (*sel as i64 + rows_delta).clamp(0, items.len() as i64 - 1) as usize;
+        return;
+    }
+    let n = rows(app).len();
+    let s = &mut app.ui.setup;
+    s.sel = (s.sel as i64 + rows_delta).clamp(0, n.saturating_sub(1) as i64) as usize;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Paint
+
+fn ui(t: &Theme, size: f32, strong: bool) -> Font {
+    Font { family: t.font_ui, size, weight: if strong { t.weight_strong } else { 400 } }
+}
+
+fn num_font(t: &Theme, size: f32) -> Font {
+    Font { family: t.font_num, size, weight: 400 }
+}
+
+fn upper(t: &Theme, s: &str) -> String {
+    if t.label_upper { s.to_uppercase() } else { s.to_string() }
+}
+
+fn fit(c: &mut Canvas, s: &str, f: Font, w: f32) -> String {
+    if c.measure(s, f) <= w {
+        return s.to_string();
+    }
+    let mut out: String = s.to_string();
+    while !out.is_empty() && c.measure(&(out.clone() + "…"), f) > w {
+        out.pop();
+    }
+    out + "…"
+}
+
+fn selection(c: &mut Canvas, t: &Theme, x: f32, y: f32, w: f32, h: f32) {
+    if t.selection_edge {
+        c.rect(x, y, 2.0, h, t.accent);
+        c.rect(x + 2.0, y, w - 2.0, h, t.surface_hi);
+    } else {
+        c.rrect(x + 6.0, y + 1.0, w - 12.0, h - 2.0, (t.radius * 0.7).min(8.0), t.surface_hi);
+    }
+}
+
+/// Horizontal gradient strip (stops spread evenly).
+fn gradient(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, stops: &[[u8; 4]]) {
+    if stops.len() == 1 {
+        c.rect(x, y, w, h, rgba(stops[0]));
+        return;
+    }
+    let n = 48;
+    for i in 0..n {
+        let f = i as f32 / (n - 1) as f32 * (stops.len() - 1) as f32;
+        let a = (f.floor() as usize).min(stops.len() - 2);
+        let u = f - a as f32;
+        let mix = |p: u8, q: u8| (p as f32 + (q as f32 - p as f32) * u).round() as u8;
+        let (s, e) = (stops[a], stops[a + 1]);
+        let col = Rgba(mix(s[0], e[0]), mix(s[1], e[1]), mix(s[2], e[2]), mix(s[3], e[3]));
+        c.rect(x + w * i as f32 / n as f32, y, w / n as f32 + 0.5, h, col);
+    }
+}
+
+/// The setup body in (x, y, w, h): navigation, list, detail strip and an open editor.
+pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f32, hits: &mut Hits) {
+    let s = &app.ui.setup;
+    let searching = !query(app).is_empty();
+    // Navigation.
+    c.rect(x + NAV_W, y, t.border.max(1.0), h, t.line);
+    let lf = ui(t, t.fs_label, false);
+    let bf = ui(t, t.fs_body, false);
+    let mut ny = y + 10.0;
+    let counts = |id: &str| s.opts.iter().filter(|o| o.nav == id && user_value(app, o).is_some()).count();
+    let totals = |id: &str| s.opts.iter().filter(|o| o.nav == id).count();
+    for (i, n) in NAV.iter().enumerate() {
+        if n.id.is_empty() {
+            continue;
+        }
+        if i == 0 || i == HYPR_NAV {
+            ny += 4.0;
+            c.text(x + 18.0, ny + 8.0, &upper(t, if i == 0 { "Hyprland" } else { "luneo" }), lf, t.faint);
+            ny += 22.0;
+        }
+        let soon = n.sections.is_empty();
+        let on = i == s.nav && !searching;
+        if on {
+            if s.focus == Focus::Nav { selection(c, t, x, ny, NAV_W, NAV_ROW) } else { c.rect(x, ny, NAV_W, NAV_ROW, t.surface_2) }
+        }
+        let cy = ny + NAV_ROW / 2.0;
+        let col = if soon { t.faint } else if on { t.text } else { t.muted };
+        c.text(x + 18.0, cy, n.label, bf, col);
+        let sf = num_font(t, t.fs_small);
+        let right = x + NAV_W - 16.0;
+        if soon {
+            let tw = c.measure("coming", sf);
+            c.text(right - tw, cy, "coming", sf, t.faint);
+        } else {
+            let ch = counts(n.id);
+            let txt = if ch > 0 { format!("● {ch}") } else { totals(n.id).to_string() };
+            let tw = c.measure(&txt, sf);
+            c.text(right - tw, cy, &txt, sf, if ch > 0 { t.accent } else { t.faint });
+            hits.push(x, ny, NAV_W, NAV_ROW, Hit::SetupNav(i));
+        }
+        ny += NAV_ROW;
+    }
+
+    // List.
+    let lx = x + NAV_W + 1.0;
+    let lw = w - NAV_W - 1.0;
+    let list_h = h - DETAIL_H;
+    if let Some(e) = &s.error {
+        c.text(lx + 20.0, y + 30.0, e, bf, t.warn);
+        return;
+    }
+    let list = rows(app);
+    let sel = s.sel.min(list.len().saturating_sub(1));
+    // Rows with their sub-headings, laid out first to scroll the selection into view.
+    let mut lines: Vec<(Option<String>, usize)> = Vec::new(); // (heading, row index)
+    let mut last_sub: Option<String> = None;
+    for (r, &idx) in list.iter().enumerate() {
+        let o = &s.opts[idx];
+        let sub = if searching {
+            let nav = NAV.iter().find(|n| n.id == o.nav).map_or("", |n| n.label);
+            if o.sub.is_empty() { nav.to_string() } else { format!("{nav} › {}", o.sub) }
+        } else {
+            o.sub.clone()
+        };
+        if !sub.is_empty() && last_sub.as_deref() != Some(&sub) {
+            lines.push((Some(sub.clone()), r));
+        }
+        last_sub = Some(sub);
+        lines.push((None, r));
+    }
+    let height = |l: &(Option<String>, usize)| if l.0.is_some() { SUB_H } else { ROW_H };
+    let sel_line = lines.iter().position(|l| l.0.is_none() && l.1 == sel).unwrap_or(0);
+    let mut first = s.scroll.get().min(lines.len().saturating_sub(1));
+    if sel_line < first {
+        first = sel_line.saturating_sub(1);
+    }
+    loop {
+        let used: f32 = lines[first..=sel_line.max(first)].iter().map(height).sum();
+        if used + 12.0 <= list_h || first >= sel_line {
+            break;
+        }
+        first += 1;
+    }
+    s.scroll.set(first);
+    s.rows_vis.set(((list_h - 12.0) / ROW_H) as usize);
+    let mut ry = y + 6.0;
+    let mut sel_y = None;
+    for l in &lines[first..] {
+        if ry + height(l) > y + list_h - 4.0 {
+            break;
+        }
+        match &l.0 {
+            Some(sub) => {
+                c.text(lx + 20.0, ry + SUB_H - 9.0, &upper(t, sub), lf, t.faint);
+                ry += SUB_H;
+            }
+            None => {
+                let r = l.1;
+                let o = &s.opts[list[r]];
+                let is_sel = r == sel && s.focus == Focus::List;
+                if is_sel {
+                    selection(c, t, lx, ry, lw, ROW_H);
+                    sel_y = Some(ry);
+                }
+                paint_row(c, t, app, o, r, lx, ry, lw, is_sel, hits);
+                ry += ROW_H;
+            }
+        }
+    }
+    if list.is_empty() {
+        c.text(lx + 20.0, y + 30.0, if searching { "No setting matches" } else { "Nothing here yet" }, bf, t.muted);
+    }
+
+    // Detail strip.
+    let dy = y + list_h;
+    c.rect(lx, dy, lw, t.border.max(1.0), t.line);
+    if let Some(&idx) = list.get(sel) {
+        let o = &s.opts[idx];
+        let user = user_value(app, o).is_some();
+        let right_w = 260.0;
+        let df = ui(t, t.fs_body, false);
+        let mf = num_font(t, t.fs_small);
+        let desc = fit(c, &o.desc, df, lw - 40.0 - right_w);
+        c.text(lx + 20.0, dy + 24.0, &desc, df, t.text);
+        let mut meta = o.name.clone();
+        if let (Some(a), Some(b)) = (o.min, o.max) {
+            meta.push_str(&format!(" · {} – {}", num_str(a, o.kind == Kind::Int), num_str(b, o.kind == Kind::Int)));
+        }
+        if o.theme_owned() {
+            meta.push_str(" · set by the theme, a theme switch sets it again");
+        }
+        let meta = fit(c, &meta, mf, lw - 40.0 - right_w);
+        c.text(lx + 20.0, dy + 50.0, &meta, mf, t.faint);
+        let def = defaults_value(o)
+            .map(|v| match v {
+                toml::Value::String(s) => s,
+                v => serde_json::to_value(&v).map(|j| j.to_string()).unwrap_or_default(),
+            })
+            .unwrap_or_else(|| show(o, &o.def));
+        let d = fit(c, &format!("default {def}"), mf, right_w);
+        let dw = c.measure(&d, mf);
+        c.text(lx + lw - 20.0 - dw, dy + 24.0, &d, mf, t.muted);
+        if user {
+            let m = "● changed · del resets";
+            let mw = c.measure(m, mf);
+            c.text(lx + lw - 20.0 - mw, dy + 50.0, m, mf, t.accent);
+        }
+    }
+
+    // Editor popover under the selected row.
+    if let (Some(edit), Some(ry), Some(&idx)) = (&s.edit, sel_y, list.get(sel)) {
+        paint_editor(c, t, &s.opts[idx], edit, lx, lw, ry + ROW_H + 4.0, y, y + list_h, hits);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_row(c: &mut Canvas, t: &Theme, app: &App, o: &Opt, r: usize, x: f32, y: f32, w: f32, sel: bool, hits: &mut Hits) {
+    let cy = y + ROW_H / 2.0;
+    hits.push(x, y, w, ROW_H, Hit::SetupRow(r));
+    if user_value(app, o).is_some() {
+        c.rrect(x + 20.0, cy - 3.0, 6.0, 6.0, 3.0, t.accent);
+    }
+    let bf = ui(t, t.fs_body, sel);
+    let nf = num_font(t, t.fs_body);
+    let mut right = x + w - 20.0;
+    // Value / editor preview.
+    match &o.kind {
+        Kind::Bool => {
+            let on = o.cur.as_bool().unwrap_or(false);
+            let (tw, th) = (34.0, 16.0);
+            let tx = right - tw;
+            c.border(tx, cy - th / 2.0, tw, th, t.radius.min(8.0), 1.0, if on { t.accent } else { t.line_strong });
+            let kx = if on { tx + tw - 13.0 } else { tx + 3.0 };
+            c.rrect(kx, cy - 5.0, 10.0, 10.0, t.radius.min(5.0), if on { t.accent } else { t.muted });
+            hits.push(tx - 4.0, y, tw + 8.0, ROW_H, Hit::SetupToggle(r));
+            right = tx - 12.0;
+        }
+        Kind::Int | Kind::Float => {
+            let v = o.cur.as_f64().unwrap_or(0.0);
+            let s = num_str(v, o.kind == Kind::Int);
+            let sw = c.measure(&s, nf).max(44.0);
+            let w0 = c.measure(&s, nf);
+            c.text(right - w0, cy, &s, nf, t.text);
+            right -= sw + 10.0;
+            if let (Some(lo), Some(hi)) = (o.min, o.max)
+                && hi > lo
+                && hi - lo < 1e6
+            {
+                let bw = 90.0;
+                let f = ((v - lo) / (hi - lo)).clamp(0.0, 1.0) as f32;
+                c.rect(right - bw, cy - 2.0, bw, 4.0, t.surface_hi);
+                c.rect(right - bw, cy - 2.0, (bw * f).max(2.0), 4.0, if sel { t.accent } else { t.muted });
+                hits.push(right - bw, y, bw, ROW_H, Hit::SetupBar(r, right - bw, bw));
+                right -= bw + 12.0;
+            }
+        }
+        Kind::Colour | Kind::Gradient => {
+            let (stops, _) = colour_now(o);
+            let txt = format!("{}{}", hex6(stops[0]), if stops.len() > 1 { format!(" +{}", stops.len() - 1) } else { String::new() });
+            let tw = c.measure(&txt, nf);
+            c.text(right - tw, cy, &txt, nf, t.muted);
+            right -= tw + 10.0;
+            gradient(c, right - 26.0, cy - 7.0, 26.0, 14.0, &stops);
+            c.border(right - 26.0, cy - 7.0, 26.0, 14.0, 0.0, 1.0, t.line_strong);
+            right -= 38.0;
+            if o.theme_owned() {
+                let sf = ui(t, t.fs_small, false);
+                let lw = c.measure("theme", sf);
+                c.text(right - lw, cy, "theme", sf, t.active);
+                right -= lw + 12.0;
+            }
+        }
+        Kind::Gaps => {
+            let g = gaps_now(o);
+            let all = g.iter().all(|v| Some(v) == g.first());
+            let shown: Vec<String> = if all { vec![g.first().copied().unwrap_or(0).to_string()] } else { g.iter().map(i64::to_string).collect() };
+            if all {
+                let sf = ui(t, t.fs_small, false);
+                let lw = c.measure("all sides", sf);
+                c.text(right - lw, cy, "all sides", sf, t.faint);
+                right -= lw + 10.0;
+            }
+            for v in shown.iter().rev() {
+                let bw = c.measure(v, nf).max(14.0) + 10.0;
+                c.border(right - bw, cy - 9.0, bw, 18.0, 0.0, 1.0, t.line);
+                let vw = c.measure(v, nf);
+                c.text(right - bw + (bw - vw) / 2.0, cy, v, nf, t.text);
+                right -= bw + 4.0;
+            }
+            right -= 8.0;
+        }
+        Kind::Enum(_) | Kind::Choice(_) | Kind::Font => {
+            let v = show(o, &o.cur);
+            let v = if v == "empty" { "default".to_string() } else { v };
+            let af = ui(t, t.fs_body, false);
+            let arrow = if matches!(o.kind, Kind::Font) { " ▾" } else { " ›" };
+            let aw = c.measure(arrow, af);
+            c.text(right - aw, cy, arrow, af, t.faint);
+            right -= aw;
+            let v = fit(c, &v, nf, 260.0);
+            let vw = c.measure(&v, nf);
+            c.text(right - vw, cy, &v, nf, t.text);
+            right -= vw;
+            if !matches!(o.kind, Kind::Font) {
+                let lw = c.measure("‹ ", af);
+                c.text(right - lw, cy, "‹ ", af, t.faint);
+                right -= lw;
+            }
+            right -= 12.0;
+        }
+        Kind::Vec2 | Kind::Text => {
+            let v = show(o, &o.cur);
+            let col = if v == "empty" { t.faint } else { t.muted };
+            let v = fit(c, &v, nf, 300.0);
+            let vw = c.measure(&v, nf);
+            c.text(right - vw, cy, &v, nf, col);
+            right -= vw + 12.0;
+        }
+    }
+    let label = fit(c, &o.label, bf, right - x - 40.0);
+    c.text(x + 36.0, cy, &label, bf, if sel { t.text } else { t.text });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_editor(c: &mut Canvas, t: &Theme, o: &Opt, edit: &Edit, lx: f32, lw: f32, top: f32, min_y: f32, max_y: f32, hits: &mut Hits) {
+    let bf = ui(t, t.fs_body, false);
+    let nf = num_font(t, t.fs_body);
+    let lf = ui(t, t.fs_label, false);
+    let pw = 380.0;
+    let px = lx + lw - 20.0 - pw;
+    let panel_box = |c: &mut Canvas, y: f32, h: f32| {
+        c.shadow(px, y, pw, h, t.radius.min(10.0), 24.0, Rgba(0, 0, 0, 150));
+        c.rrect(px, y, pw, h, t.radius.min(10.0), t.surface_2);
+        c.border(px, y, pw, h, t.radius.min(10.0), 1.0, t.accent);
+    };
+    let place = |h: f32| if top + h <= max_y { top } else { (top - ROW_H - 8.0 - h).max(min_y + 4.0) };
+    match edit {
+        Edit::Text(buf) => {
+            let h = 62.0;
+            let y = place(h);
+            panel_box(c, y, h);
+            c.text(px + 14.0, y + 16.0, &upper(t, &o.label), lf, t.muted);
+            c.border(px + 12.0, y + 28.0, pw - 24.0, 24.0, 0.0, 1.0, t.accent);
+            let shown = fit(c, buf, nf, pw - 44.0);
+            let tw = c.text(px + 20.0, y + 40.0, &shown, nf, t.text);
+            c.rect(px + 21.0 + tw, y + 32.0, 2.0, 16.0, t.accent);
+        }
+        Edit::Menu(items, sel) => {
+            let vis = items.len().min(10);
+            let h = vis as f32 * 26.0 + 10.0;
+            let y = place(h);
+            panel_box(c, y, h);
+            let start = sel.saturating_sub(vis / 2).min(items.len().saturating_sub(vis));
+            for (k, (label, _)) in items.iter().enumerate().skip(start).take(vis) {
+                let ry = y + 5.0 + (k - start) as f32 * 26.0;
+                if k == *sel {
+                    c.rect(px + 1.0, ry, pw - 2.0, 26.0, t.surface_hi);
+                }
+                let l = fit(c, label, bf, pw - 28.0);
+                c.text(px + 14.0, ry + 13.0, &l, bf, if k == *sel { t.text } else { t.muted });
+                hits.push(px, ry, pw, 26.0, Hit::SetupMenu(k));
+            }
+        }
+        Edit::Colour(ed) => {
+            let h = 172.0 + if ed.gradient { 22.0 } else { 0.0 } + if o.theme_owned() { 18.0 } else { 0.0 };
+            let y = place(h);
+            panel_box(c, y, h);
+            let mut yy = y + 16.0;
+            c.text(px + 14.0, yy, &upper(t, &o.label), lf, t.muted);
+            yy += 14.0;
+            if o.theme_owned() {
+                let sf = ui(t, t.fs_small, false);
+                let l = fit(c, "Theme colour · the next theme switch resets it", sf, pw - 28.0);
+                c.text(px + 14.0, yy + 4.0, &l, sf, t.active);
+                yy += 18.0;
+            }
+            // Gradient bar + stop markers.
+            gradient(c, px + 14.0, yy, pw - 28.0, 20.0, &ed.stops);
+            c.border(px + 14.0, yy, pw - 28.0, 20.0, 0.0, 1.0, t.line_strong);
+            yy += 24.0;
+            if ed.gradient {
+                let n = ed.stops.len();
+                for (i, s) in ed.stops.iter().enumerate() {
+                    let fx = if n > 1 { i as f32 / (n - 1) as f32 } else { 0.0 };
+                    let mx = px + 14.0 + fx * (pw - 40.0);
+                    c.rect(mx, yy, 12.0, 12.0, rgba(*s));
+                    let on = i == ed.stop;
+                    c.border(mx, yy, 12.0, 12.0, 0.0, 2.0, if on && ed.field == 0 { t.accent } else if on { t.text } else { t.line_strong });
+                }
+                yy += 22.0;
+            }
+            let field = |c: &mut Canvas, x: f32, y: f32, w: f32, txt: &str, on: bool| {
+                c.border(x, y - 11.0, w, 22.0, 0.0, 1.0, if on { t.accent } else { t.line_strong });
+                c.text(x + 8.0, y, txt, nf, t.text);
+            };
+            let kf = ui(t, t.fs_small, false);
+            c.text(px + 14.0, yy + 8.0, &format!("Stop {}", ed.stop + 1), kf, t.muted);
+            field(c, px + 80.0, yy + 8.0, 120.0, &format!("#{}", ed.hex), ed.field == 1);
+            if ed.gradient {
+                c.text(px + 214.0, yy + 8.0, "angle", kf, t.muted);
+                field(c, px + 262.0, yy + 8.0, 70.0, &format!("{}°", ed.angle), ed.field == 3);
+            }
+            yy += 32.0;
+            c.text(px + 14.0, yy, "Opacity", kf, t.muted);
+            let a = ed.stops[ed.stop][3];
+            let (bx, bw) = (px + 80.0, pw - 150.0);
+            c.rect(bx, yy - 4.0, bw, 8.0, t.surface_hi);
+            c.rect(bx, yy - 4.0, bw * a as f32 / 255.0, 8.0, if ed.field == 2 { t.accent } else { t.muted });
+            c.text(bx + bw + 12.0, yy, &format!("{}%", (a as f32 / 2.55).round()), nf, t.text);
+            yy += 26.0;
+            c.text(px + 14.0, yy, "Theme", kf, t.muted);
+            for (i, col) in swatches(t).iter().enumerate() {
+                let sx = px + 80.0 + i as f32 * 28.0;
+                c.rect(sx, yy - 10.0, 20.0, 20.0, *col);
+                let on = ed.field == 4 && ed.swatch == i;
+                c.border(sx - 2.0, yy - 12.0, 24.0, 24.0, 0.0, if on { 2.0 } else { 1.0 }, if on { t.accent } else { t.line_strong });
+            }
+            yy += 30.0;
+            let labels = ["+ stop", "− stop", "pick"];
+            let mut bx = px + 14.0;
+            for (i, l) in labels.iter().enumerate() {
+                if !ed.gradient && i < 2 {
+                    continue;
+                }
+                let lw = c.measure(l, kf) + 16.0;
+                let on = ed.field == 5 && ed.button == i;
+                c.border(bx, yy - 11.0, lw, 22.0, 0.0, 1.0, if on { t.accent } else { t.line_strong });
+                c.text(bx + 8.0, yy, l, kf, if on { t.text } else { t.muted });
+                bx += lw + 8.0;
+            }
+            let ap = "enter apply";
+            let aw = c.measure(ap, kf) + 16.0;
+            c.border(px + pw - 14.0 - aw, yy - 11.0, aw, 22.0, 0.0, 1.0, t.accent);
+            c.text(px + pw - 6.0 - aw, yy, ap, kf, t.accent);
+        }
+    }
+}
+
+/// The search text changed: start at the first match.
+pub fn query_changed(app: &mut App) {
+    let s = &mut app.ui.setup;
+    s.sel = 0;
+    s.scroll.set(0);
+    s.edit = None;
+}
+
+/// Snapshot variants: `colour` (active border colour editor open), `menu` (layout list open).
+pub fn snapshot_state(app: &mut App, which: &str) {
+    let (nav, name) = match which {
+        "colour" => ("general", "general:col.active_border"),
+        "menu" => ("general", "general:layout"),
+        _ => return,
+    };
+    let s = &mut app.ui.setup;
+    s.nav = NAV.iter().position(|n| n.id == nav).unwrap_or(0);
+    s.focus = Focus::List;
+    let list = rows(app);
+    if let Some(r) = list.iter().position(|&i| app.ui.setup.opts[i].name == name) {
+        app.ui.setup.sel = r;
+        let idx = list[r];
+        if !matches!(app.ui.setup.opts[idx].kind, Kind::Bool) {
+            open_editor(app, idx);
+        }
+    }
+}
+
+/// Footer hint of the setup mode.
+pub fn hint(app: &App) -> &'static str {
+    match &app.ui.setup.edit {
+        Some(Edit::Text(_)) => "type · enter apply · esc cancel",
+        Some(Edit::Menu(..)) => "↑↓ choose · enter apply · type a letter to jump · esc cancel",
+        Some(Edit::Colour(_)) => "↑↓ field · ←→ change · hex digits · enter apply · esc cancel",
+        None if app.ui.setup.focus == Focus::Nav => "↑↓ sections · → or enter settings · type to search all · esc back",
+        None => "↑↓ move · ←→ change · space toggle · enter edit · del reset · tab sections · esc back",
+    }
+}
+
+/// Esc in setup: closes an editor first. True: handled.
+pub fn escape(app: &mut App) -> bool {
+    app.ui.setup.edit.take().is_some()
+}
+
+/// Introspection.
+pub fn state(app: &App) -> Json {
+    let s = &app.ui.setup;
+    let sel = selected_idx(app).and_then(|i| s.opts.get(i)).map(|o| o.name.clone());
+    json!({
+        "options": s.opts.len(),
+        "nav": NAV[s.nav].id,
+        "focus": format!("{:?}", s.focus),
+        "selected": sel,
+        "editing": s.edit.as_ref().map(|e| match e { Edit::Text(b) => format!("text {b}"), Edit::Menu(_, i) => format!("menu {i}"), Edit::Colour(c) => format!("colour field {}", c.field) }),
+        "error": s.error,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colours_round_trip() {
+        let (s, a) = parse_colours("ffe68e0d 66777700 45deg");
+        assert_eq!(s, vec![[0xe6, 0x8e, 0x0d, 0xff], [0x77, 0x77, 0x00, 0x66]]);
+        assert_eq!(a, 45);
+        assert_eq!(colour_toml(&s[..1], 0, true), json!("rgba(e68e0dff)"));
+        assert_eq!(colour_toml(&s, 45, true), json!({ "colors": ["rgba(e68e0dff)", "rgba(77770066)"], "angle": 45 }));
+    }
+
+    #[test]
+    fn gaps_values() {
+        assert_eq!(gaps_toml(&[5, 5, 5, 5]).unwrap(), json!(5));
+        assert_eq!(gaps_toml(&[1, 2, 3, 4]).unwrap(), json!({ "top": 1, "right": 2, "bottom": 3, "left": 4 }));
+        assert!(gaps_toml(&[1, 2]).is_err());
+    }
+
+    #[test]
+    fn labels() {
+        assert_eq!(humanize("col.active_border"), "Active border colour");
+        assert_eq!(humanize("gaps_in"), "Gaps in");
+    }
+}

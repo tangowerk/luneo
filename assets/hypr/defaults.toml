@@ -796,6 +796,11 @@ desc = "Theme picker"
 luneo = "panel themes"
 
 [[hypr.bind]]
+keys = "SUPER + CTRL + S"
+desc = "Setup"
+luneo = "panel setup"
+
+[[hypr.bind]]
 keys = "SUPER + CTRL + V"
 desc = "Clipboard history"
 luneo = "panel clipboard"

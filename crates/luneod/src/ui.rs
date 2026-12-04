@@ -51,6 +51,8 @@ pub struct Ui {
     toast_hover: bool,
     pub pal: palette::State,
     pub card: card::State,
+    /// Setup mode of the panel (M12b).
+    pub setup: crate::setup::State,
     menu: Option<Menu>,
     /// Inline reply being typed: (item id, text).
     reply: Option<(String, String)>,
@@ -407,6 +409,7 @@ pub fn feed_hit(app: &mut App, h: Hit) {
             run_menu(app);
         }
         Hit::Workspace(_) | Hit::Open | Hit::Row(_) | Hit::Preview | Hit::Quick(_) => {}
+        Hit::SetupNav(_) | Hit::SetupRow(_) | Hit::SetupBar(..) | Hit::SetupToggle(_) | Hit::SetupMenu(_) => {}
     }
     card::refresh(app);
 }

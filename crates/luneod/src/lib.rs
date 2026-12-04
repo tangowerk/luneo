@@ -7,6 +7,7 @@ pub mod app;
 pub mod apps;
 pub mod apptheme;
 pub mod hyprconf;
+pub mod setup;
 pub mod audio;
 pub mod background;
 pub mod backlight;

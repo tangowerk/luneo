@@ -144,6 +144,8 @@ pub enum Mode {
     Menu,
     /// Every key bind, palette prefix and overlay key (F1).
     Keys,
+    /// Setup: Hyprland's options (M12b, crate::setup).
+    Setup,
 }
 
 impl Mode {
@@ -156,6 +158,7 @@ impl Mode {
             "clipboard" | "clip" => Some(Mode::Clipboard),
             "emoji" | "emojis" => Some(Mode::Emoji),
             "menu" | "system" => Some(Mode::Menu),
+            "setup" | "settings" => Some(Mode::Setup),
             _ => None,
         }
     }
@@ -232,6 +235,13 @@ pub enum Area {
 }
 
 /// The open card's search and main area (the card is open exactly while this exists).
+impl Palette {
+    /// Footer message (text, is error); None clears it.
+    pub fn set_note(&mut self, n: Option<(String, bool)>) {
+        self.note = n;
+    }
+}
+
 pub struct Palette {
     pub query: String,
     /// Cursor in the query (byte offset on a char boundary).
@@ -321,6 +331,11 @@ impl Palette {
 
 /// Builds the palette state for `mode` and `query` without showing the card (offscreen
 /// snapshots); [`snapshot_end`] drops it again.
+/// The open panel's search text.
+pub fn query_of(app: &App) -> String {
+    app.ui.pal.open.as_ref().map(|p| p.query.clone()).unwrap_or_default()
+}
+
 pub fn snapshot_begin(app: &mut App, mode: Mode, query: &str) {
     if app.ui.pal.frecency.is_none() {
         app.ui.pal.frecency = Some(Frecency::open(frecency::default_path()));
@@ -330,6 +345,9 @@ pub fn snapshot_begin(app: &mut App, mode: Mode, query: &str) {
     let mut pal = Palette::new(None);
     pal.mode = mode;
     app.ui.pal.open = Some(Box::new(pal));
+    if mode == Mode::Setup {
+        crate::setup::enter(app);
+    }
     let base = build_base(app);
     if let Some(p) = app.ui.pal.open.as_mut() {
         p.base = base;
@@ -704,6 +722,7 @@ fn build_base(app: &mut App) -> Vec<Entry> {
         Mode::Emoji => return emoji_entries(app),
         Mode::Menu => return menu_entries(app),
         Mode::Keys => return key_entries(app, true),
+        Mode::Setup => return Vec::new(),
     }
     let mut v = windows(app);
     v.extend(app_entries(&app.ui.pal, &app.images));
@@ -1251,6 +1270,9 @@ fn switch_mode(app: &mut App, mode: Mode, back: bool) {
         p.secret = None;
     }
     app.ui.sel = None;
+    if mode == Mode::Setup {
+        crate::setup::enter(app);
+    }
     let base = build_base(app);
     if let Some(p) = app.ui.pal.open.as_mut() {
         p.base = base;
@@ -2033,7 +2055,7 @@ pub fn key(app: &mut App, k: KeyIn) {
                 p.sub = None;
             } else if !p.query.is_empty() {
                 edit(app, String::clear);
-            } else if p.back {
+            } else if p.back || p.mode == Mode::Setup {
                 switch_mode(app, Mode::All, false);
                 return;
             } else {
@@ -2518,6 +2540,7 @@ fn mode_label(m: Mode) -> &'static str {
         Mode::Emoji => "Emoji",
         Mode::Menu => "System",
         Mode::Keys => "Keys",
+        Mode::Setup => "Setup",
     }
 }
 
@@ -2543,6 +2566,7 @@ pub fn paint_input(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32, w: f3
         Mode::Themes | Mode::Backgrounds => "\u{f1fc}",
         Mode::Menu => "\u{f011}",
         Mode::Keys => "\u{f030c}",
+        Mode::Setup => "\u{f013}",
         Mode::All => "\u{f002}",
     };
     let gf = Font { family: crate::theme::ICON_FONT, size: 18.0, weight: 400 };
@@ -2575,6 +2599,7 @@ pub fn paint_input(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32, w: f3
                 Mode::Emoji => "Search emoji (english or german)",
                 Mode::Menu => "Power, toggles, audio, displays",
                 Mode::Keys => "Search key binds",
+                Mode::Setup => "Filter all settings",
             };
             let hw = c.text(tx + 8.0, cy, hint, qf, t.faint);
             if p.mode == Mode::All {
@@ -2723,7 +2748,7 @@ pub fn paint_main(
         c.text(x + pad, cy + ROW_H / 2.0, "No matches", ui_font(t, t.fs_body, false), t.muted);
     }
     let lw = match p.mode {
-        Mode::All | Mode::Menu | Mode::Keys => w,
+        Mode::All | Mode::Menu | Mode::Keys | Mode::Setup => w,
         Mode::Clipboard => (w * 0.46).max(CLIP_LIST_W),
         _ => (w * 0.36).max(PICK_LIST_W),
     };
@@ -2782,6 +2807,7 @@ pub fn footer(p: &Palette, ai: Option<&AiView>, area: Area) -> (String, Option<(
                     Mode::Menu if p.sub.is_some() => "enter choose · esc back".to_string(),
                     Mode::Menu => format!("enter run · type to filter · {back}"),
                     Mode::Keys => format!("enter runs the bind · type to filter · {back}"),
+                    Mode::Setup => String::new(),
                     Mode::Themes | Mode::Backgrounds => format!("↑↓ preview · enter apply · type to filter · {back}"),
                     Mode::All if p.sub.is_some() => "enter run · esc back".to_string(),
                     Mode::All if p.query.is_empty() => "↑↓←→ move · enter open · tab actions · type to search · F1 keys · esc close".to_string(),

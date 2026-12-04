@@ -503,7 +503,12 @@ pub fn edit(text: &str, key: &str, value: Option<&Json>) -> Result<(String, Opti
         if item.get(p).is_none() {
             item.as_table_like_mut()
                 .ok_or_else(|| format!("{key}: {p} is not a table"))?
-                .insert(p, Item::Table(toml_edit::Table::new()));
+                .insert(p, Item::Table({
+                    // Implicit: a table holding only subtables gets no header of its own.
+                    let mut t = toml_edit::Table::new();
+                    t.set_implicit(true);
+                    t
+                }));
         }
         item = item.get_mut(p).expect("just ensured");
         if !item.is_table_like() {
@@ -523,6 +528,18 @@ pub fn edit(text: &str, key: &str, value: Option<&Json>) -> Result<(String, Opti
         }
         None => {
             table.remove(last);
+            // Drop the tables the removal left empty, deepest first.
+            for depth in (1..=parents.len()).rev() {
+                let (name, path) = parents[..depth].split_last().expect("depth >= 1");
+                let mut it: &mut Item = doc.as_item_mut();
+                for p in path {
+                    it = it.get_mut(p).expect("walked before");
+                }
+                let tl = it.as_table_like_mut().expect("walked before");
+                if tl.get(name).and_then(|i| i.as_table_like()).is_some_and(|t| t.is_empty()) {
+                    tl.remove(name);
+                }
+            }
         }
     }
     Ok((doc.to_string(), old))
@@ -575,7 +592,14 @@ fn from_json(v: &Json) -> Result<toml_edit::Value, String> {
             }
             toml_edit::Value::Array(arr)
         }
-        Json::Null | Json::Object(_) => return Err("value must be a bool, number, string or array".into()),
+        Json::Object(m) => {
+            let mut t = toml_edit::InlineTable::new();
+            for (k, x) in m {
+                t.insert(k, from_json(x)?);
+            }
+            toml_edit::Value::InlineTable(t)
+        }
+        Json::Null => return Err("value must be a bool, number, string, array or table".into()),
     })
 }
 
@@ -586,6 +610,7 @@ fn to_json(v: &toml_edit::Value) -> Json {
         toml_edit::Value::Float(f) => Json::from(*f.value()),
         toml_edit::Value::String(s) => Json::String(s.value().clone()),
         toml_edit::Value::Array(a) => Json::Array(a.iter().map(to_json).collect()),
+        toml_edit::Value::InlineTable(t) => Json::Object(t.iter().map(|(k, v)| (k.to_string(), to_json(v))).collect()),
         other => Json::String(other.to_string().trim().to_string()),
     }
 }
@@ -607,6 +632,14 @@ mod tests {
         assert_eq!(old, Some(Json::from("glass")));
         assert!(!new.contains("glass"));
         Config::parse(&new).unwrap();
+    }
+
+    #[test]
+    fn edit_prunes_empty_tables() {
+        let (t, _) = edit("[a]\nx = 1\n", "hypr.general.col.b", Some(&serde_json::json!("y"))).unwrap();
+        assert!(!t.contains("[hypr]") && !t.contains("[hypr.general]\n"), "{t}");
+        let (t, _) = edit(&t, "hypr.general.col.b", None).unwrap();
+        assert_eq!(t, "[a]\nx = 1\n");
     }
 
     #[test]

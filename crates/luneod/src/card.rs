@@ -457,6 +457,27 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
     let ((mx, mw), (rx, rw)) = g.columns(t);
     let ai = palette::ai_model(app);
 
+    // Setup: the search on top, the setup body, the footer (no status line).
+    if p.mode == palette::Mode::Setup {
+        palette::paint_input(c, t, p, g.x + gap, g.y, g.w - 2.0 * gap, SEARCH_H);
+        c.rect(g.x, g.y + SEARCH_H, g.w, t.border, t.line);
+        let by = g.y + SEARCH_H + t.border;
+        crate::setup::paint(c, t, app, g.x, by, g.w, g.y + g.h - FOOT_H - by, &mut hits);
+        let fy = g.y + g.h - FOOT_H;
+        c.rect(g.x, fy, g.w, t.border, t.line);
+        let (_, note, _) = palette::footer(p, None, Area::Main);
+        let ff = panel::ui(t, t.fs_small, false);
+        let (s, col) = match note {
+            Some((s, err)) => (s, if err { t.warn } else { t.accent }),
+            None => (crate::setup::hint(app).to_string(), t.muted),
+        };
+        let s = panel::fit(c, &s, ff, g.w - 4.0 * gap);
+        c.text(g.x + gap + 8.0, fy + FOOT_H / 2.0, &s, ff, col);
+        card_box(c, t, g, start, &mut hits);
+        panel::leave(c);
+        return hits;
+    }
+
     // Top: the search, then a status line (clock + date, meters/network/battery).
     let date_f = panel::ui(t, t.fs_body, false);
     let clock_col = if t.accent_figures { t.accent } else { t.text };
@@ -540,7 +561,13 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
         }
     }
 
-    // The card box beneath it all.
+    card_box(c, t, g, start, &mut hits);
+    panel::leave(c);
+    hits
+}
+
+/// The card box beneath everything painted since `start`.
+fn card_box(c: &mut Canvas, t: &Theme, g: &Geo, start: usize, hits: &mut Hits) {
     let r = (t.radius * 1.25).min(20.0);
     c.under(start, |c| {
         if let Some(s) = t.shadow {
@@ -550,8 +577,6 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
         c.border(g.x, g.y, g.w, g.h, r, t.border.max(1.0), t.line_strong);
     });
     hits.push_under(g.x, g.y, g.w, g.h, Hit::Open);
-    panel::leave(c);
-    hits
 }
 
 fn hits_extend(into: &mut Hits, from: Hits) {
@@ -602,6 +627,10 @@ pub fn click(app: &mut App, x: f32, y: f32) {
             run_quick(app, i);
         }
         Some(Hit::Open) => {}
+        Some(h @ (Hit::SetupNav(_) | Hit::SetupRow(_) | Hit::SetupBar(..) | Hit::SetupToggle(_) | Hit::SetupMenu(_))) => {
+            crate::setup::click(app, &h, x);
+            refresh(app);
+        }
         Some(h) => ui::feed_hit(app, h),
         // Shadow room around the card: outside.
         None => close(app),
@@ -631,6 +660,19 @@ pub fn key(app: &mut App, k: KeyIn) {
         return;
     }
     let Some(p) = app.ui.pal.open.as_ref() else { return };
+    if p.mode == palette::Mode::Setup {
+        if crate::setup::key(app, &k) {
+            refresh(app);
+        } else {
+            let before = palette::query_of(app);
+            palette::key(app, k);
+            if palette::query_of(app) != before {
+                crate::setup::query_changed(app);
+                refresh(app);
+            }
+        }
+        return;
+    }
     let area = p.area;
     let typed = k.text.as_deref().is_some_and(|t| !t.is_empty() && !t.chars().any(char::is_control)) && !k.ctrl && !k.alt;
     if area != Area::Main && !typed && area_key(app, area, &k) {
@@ -781,6 +823,15 @@ fn area_key(app: &mut App, area: Area, k: &KeyIn) -> bool {
 }
 
 pub fn scroll(app: &mut App, dy: f32) {
+    if app.ui.pal.open.as_ref().is_some_and(|p| p.mode == palette::Mode::Setup) {
+        // One row per wheel notch (dy in px, ~15 per notch).
+        let rows = (dy / 15.0).round() as i64;
+        if rows != 0 {
+            crate::setup::scroll(app, rows);
+            refresh(app);
+        }
+        return;
+    }
     palette::scroll(app, dy);
 }
 
@@ -849,6 +900,10 @@ pub fn snapshot(app: &mut App, scale: f32, query: &str) -> Result<Vec<(String, (
         ("emoji".into(), palette::Mode::Emoji, String::new(), (ow, oh)),
         ("menu".into(), palette::Mode::Menu, String::new(), (ow, oh)),
         ("keys".into(), palette::Mode::Keys, String::new(), (ow, oh)),
+        ("setup".into(), palette::Mode::Setup, String::new(), (ow, oh)),
+        ("setup-colour".into(), palette::Mode::Setup, String::new(), (ow, oh)),
+        ("setup-menu".into(), palette::Mode::Setup, String::new(), (ow, oh)),
+        ("setup-search".into(), palette::Mode::Setup, "blur".into(), (ow, oh)),
     ];
     if !query.is_empty() {
         shots.insert(1, ("query".into(), palette::Mode::All, query.to_string(), (ow, oh)));
@@ -858,6 +913,10 @@ pub fn snapshot(app: &mut App, scale: f32, query: &str) -> Result<Vec<(String, (
     }
     for (tag, mode, q, (w, h)) in shots {
         palette::snapshot_begin(app, mode, &q);
+        crate::setup::query_changed(app);
+        if let Some(v) = tag.strip_prefix("setup-") {
+            crate::setup::snapshot_state(app, v);
+        }
         let g = geo(&t, w, h);
         let (sw, sh) = surface_size(&t, &g);
         let view = View::of(app);

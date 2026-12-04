@@ -82,6 +82,13 @@ pub enum Hit {
     Preview,
     /// Quick setting tile of the card (index into its tiles).
     Quick(usize),
+    /// Setup: navigation entry, option row, a number's bar (row, bar x, bar width), a toggle, an
+    /// entry of the open choice list.
+    SetupNav(usize),
+    SetupRow(usize),
+    SetupBar(usize, f32, f32),
+    SetupToggle(usize),
+    SetupMenu(usize),
 }
 
 /// Per-row interaction state of the feed (keyboard).
