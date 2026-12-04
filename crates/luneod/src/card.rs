@@ -225,6 +225,11 @@ pub fn closed(app: &mut App, last: Box<Palette>) {
         app.unmap(&Role::Card);
         app.unmap(&Role::Catcher);
     } else {
+        // Hand the keyboard back right away, not after the fade: a replayed bind and the user's next
+        // keys must reach the window underneath.
+        let mut sp = spec(app, app.ui.card.output.clone());
+        sp.keyboard = KeyboardInteractivity::None;
+        app.place(Role::Card, sp);
         app.ui.card.fading = Some(last);
         app.ui.card.phase = Phase::Leaving(app.anim_start());
         frame(app);

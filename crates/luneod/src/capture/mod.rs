@@ -1205,7 +1205,8 @@ mod tests {
         assert_eq!(c.px[12], 10);
         let f = agent::fit(&s, 2);
         assert_eq!((f.w, f.h), (2, 2));
-        assert_eq!(f.px[0], (0 + 1 + 4 + 5) / 4);
+        // Area average, rounded: (0 + 1 + 4 + 5) / 4 = 2.5 → 3.
+        assert_eq!(f.px[0], 3);
         let big = Shot { w: 3000, h: 1000, px: vec![0; 3000 * 1000 * 4] };
         let f = agent::fit(&big, agent::LONG_EDGE);
         assert_eq!((f.w, f.h), (1568, 523));
