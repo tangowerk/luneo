@@ -518,6 +518,7 @@ fn menu_entries(app: &App) -> Vec<Entry> {
     add("reboot", "Restart".into(), String::new(), call("system.reboot", json!({})), "reboot");
     add("shutdown", "Shut down".into(), String::new(), call("system.shutdown", json!({})), "power off poweroff");
     let windows = app.core.hypr.as_ref().and_then(|h| h.clients().ok()).map_or(0, |cs| cs.iter().filter(|c| c.mapped).count());
+    add("setup", "Setup".into(), "Hyprland options".into(), call("panel.show", json!({ "mode": "setup" })), "settings preferences configure options hyprland config");
     add("closeall", "Close all windows".into(), format!("{windows} open"), call("window.close_all", json!({})), "quit kill everything apps");
     if app.cap.wl.available() {
         let cap = |mode: &str, target: &str, delay: u32| call("capture.start", json!({ "mode": mode, "target": target, "delay": delay }));
@@ -1238,6 +1239,9 @@ pub fn open_mode(app: &mut App, output: Option<String>, mode: Mode) {
     let mut pal = Palette::new(output.clone());
     pal.mode = mode;
     app.ui.pal.open = Some(Box::new(pal));
+    if mode == Mode::Setup {
+        crate::setup::enter(app);
+    }
     let base = build_base(app);
     if let Some(p) = app.ui.pal.open.as_mut() {
         p.base = base;
