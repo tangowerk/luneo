@@ -117,7 +117,7 @@ pub fn sync(app: &mut App) {
     if !app.ready() {
         return;
     }
-    let outputs = if app.core.config.background.enabled { app.output_names() } else { Vec::new() };
+    let outputs = if app.core.config.background.enabled { app.user_output_names() } else { Vec::new() };
     for r in roles(app) {
         if let Role::Background(n) = &r
             && !outputs.contains(n)

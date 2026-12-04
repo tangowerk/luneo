@@ -67,6 +67,10 @@ const DRAG_STEP: Duration = Duration::from_millis(16);
 const MAX_WAIT: f64 = 30.0;
 /// Longest text per call.
 const MAX_TEXT: usize = 4000;
+/// Held keys and buttons are released after this long without an input call.
+const HOLD_IDLE: Duration = Duration::from_secs(30);
+/// Longest `hold_ms`.
+const MAX_HOLD_MS: f64 = 30_000.0;
 
 /// evdev codes.
 const BTN_LEFT: u32 = 0x110;
@@ -80,9 +84,13 @@ pub const SCROLL: &str = "mouse_scroll";
 pub const KEY: &str = "key_press";
 pub const TYPE: &str = "type_text";
 pub const WAIT: &str = "wait";
+pub const KEY_DOWN: &str = "key_down";
+pub const KEY_UP: &str = "key_up";
+pub const MOUSE_DOWN: &str = "mouse_down";
+pub const MOUSE_UP: &str = "mouse_up";
 
 pub fn is_tool(name: &str) -> bool {
-    matches!(name, CLICK | MOVE | DRAG | SCROLL | KEY | TYPE | WAIT)
+    matches!(name, CLICK | MOVE | DRAG | SCROLL | KEY | TYPE | WAIT | KEY_DOWN | KEY_UP | MOUSE_DOWN | MOUSE_UP)
 }
 
 struct Ring {
@@ -127,10 +135,29 @@ pub struct Control {
     ring: Option<Ring>,
     drag: Option<Drag>,
     user_km: Option<UserKeymap>,
+    /// Keys held down by `key_down` / `hold_ms`: keysym → keycode of our keymap (kept in every
+    /// later keymap with the same code, so the release matches).
+    held_keys: Vec<(u32, u32)>,
+    /// Modifier indices held down.
+    held_mods: Vec<usize>,
+    /// Mouse buttons held down: (output of the pointer, button).
+    held_buttons: Vec<(String, u32)>,
+    /// Releases everything held after [`HOLD_IDLE`] without an input call.
+    hold_timer: Option<RegistrationToken>,
+    /// Where the user's pointer and focus were before an agent's pointer action on the virtual
+    /// test monitor (restored after it; kept while a button is held there).
+    spot: Option<Spot>,
     /// Counters for introspection.
     actions: u64,
     refused_human: u64,
     human_seen: u64,
+}
+
+/// The user's pointer position (global logical) and focus.
+struct Spot {
+    cursor: (i64, i64),
+    window: Option<String>,
+    monitor: Option<String>,
 }
 
 impl Control {
@@ -150,7 +177,8 @@ fn point_props() -> Json {
         "image": { "type": "integer", "description": "image id whose pixels x, y refer to (default: the newest)" },
         "window": { "type": "string", "description": "window address: x, y relative to it" },
         "global": { "type": "boolean" },
-        "screenshot": { "type": "boolean", "description": "return a screenshot of the monitor ~0.4 s after the action" }
+        "screenshot": { "type": "boolean", "description": "return a screenshot of the monitor ~0.4 s after the action" },
+        "output": { "type": "string", "description": "monitor for the screenshot (default: where the action happened)" }
     })
 }
 
@@ -164,7 +192,10 @@ fn with(mut base: Json, extra: Json) -> Json {
 }
 
 pub fn tools() -> Vec<Json> {
-    let shot = json!({ "screenshot": { "type": "boolean", "description": "return a screenshot ~0.4 s after the action" } });
+    let shot = json!({
+        "screenshot": { "type": "boolean", "description": "return a screenshot ~0.4 s after the action" },
+        "output": { "type": "string", "description": "monitor for the screenshot (default: the one with the window that got the input)" }
+    });
     vec![
         json!({
             "name": CLICK,
@@ -197,9 +228,10 @@ pub fn tools() -> Vec<Json> {
         }),
         json!({
             "name": KEY,
-            "description": "Press keys: one or more combos separated by spaces, e.g. \"ctrl+l\", \"Return\", \"ctrl+shift+t\", \"super+2\", \"Down Down Return\" (xkb key names; ctrl, shift, alt, super). Goes to the focused window, or with `window` (address) straight to that window without focusing it.",
+            "description": "Press keys: one or more combos separated by spaces, e.g. \"ctrl+l\", \"Return\", \"ctrl+shift+t\", \"super+2\", \"Down Down Return\" (xkb key names; ctrl, shift, alt, super). Goes to the focused window, or with `window` (address) straight to that window without focusing it. hold_ms (≤ 30000, focused window only): hold all keys of `keys` down together that long, e.g. keys \"w\" hold_ms 2000 walks forward in a game.",
             "inputSchema": { "type": "object", "properties": with(shot.clone(), json!({
                 "keys": { "type": "string" },
+                "hold_ms": { "type": "number" },
                 "repeat": { "type": "integer", "minimum": 1, "maximum": 50 },
                 "window": { "type": "string" }
             })), "required": ["keys"] }
@@ -207,17 +239,46 @@ pub fn tools() -> Vec<Json> {
         json!({
             "name": TYPE,
             "description": "Type text (any characters, \\n = Enter) into the focused window, or with `window` (address) into that window without focusing it (there only characters of the user's keyboard layout).",
-            "inputSchema": { "type": "object", "properties": with(shot, json!({
+            "inputSchema": { "type": "object", "properties": with(shot.clone(), json!({
                 "text": { "type": "string" },
                 "window": { "type": "string" }
             })), "required": ["text"] }
         }),
         json!({
+            "name": KEY_DOWN,
+            "description": "Press and hold keys (e.g. \"w\", \"shift\", \"ctrl a\": each name is held) in the focused window until key_up, e.g. for games. Held keys are released by key_up, when the user takes over the keyboard or mouse, when access ends, and after 30 s without any input call.",
+            "inputSchema": { "type": "object", "properties": with(shot.clone(), json!({
+                "keys": { "type": "string" }
+            })), "required": ["keys"] }
+        }),
+        json!({
+            "name": KEY_UP,
+            "description": "Release keys held with key_down (`keys`, default: all).",
+            "inputSchema": { "type": "object", "properties": with(shot.clone(), json!({
+                "keys": { "type": "string" }
+            })) }
+        }),
+        json!({
+            "name": MOUSE_DOWN,
+            "description": format!("Move the pointer to x, y and press a mouse button (left default, right, middle) without releasing it: then mouse_move (drag with pauses) and mouse_up. Released like held keys. {COORDS}"),
+            "inputSchema": { "type": "object", "properties": with(point_props(), json!({
+                "button": { "type": "string", "enum": ["left", "right", "middle"] }
+            })), "required": ["x", "y"] }
+        }),
+        json!({
+            "name": MOUSE_UP,
+            "description": format!("Release a mouse button held with mouse_down (default: all), optionally after moving to x, y. {COORDS}"),
+            "inputSchema": { "type": "object", "properties": with(point_props(), json!({
+                "button": { "type": "string", "enum": ["left", "right", "middle"] }
+            })) }
+        }),
+        json!({
             "name": WAIT,
-            "description": "Wait (≤ 30 s), e.g. for an app to load; returns a screenshot of the focused monitor (or `window`) unless screenshot: false.",
+            "description": "Wait (≤ 30 s), e.g. for an app to load; returns a screenshot unless screenshot: false: of `window`, of monitor `output`, else of the monitor of your newest screenshot (else the focused one).",
             "inputSchema": { "type": "object", "properties": {
                 "seconds": { "type": "number" },
                 "window": { "type": "string" },
+                "output": { "type": "string" },
                 "screenshot": { "type": "boolean" }
             }, "required": ["seconds"] }
         }),
@@ -244,6 +305,8 @@ struct In {
     text: Option<String>,
     seconds: Option<f64>,
     screenshot: Option<bool>,
+    output: Option<String>,
+    hold_ms: Option<f64>,
 }
 
 /// What to photograph after an action.
@@ -251,7 +314,47 @@ struct In {
 enum After {
     Output(String),
     Window(String),
+    /// Where keyboard input went: the palette's output while it holds the keyboard, else the
+    /// active window's monitor.
     Focused,
+    /// No input (wait): the monitor of the newest image.
+    Seen,
+}
+
+/// The monitor an `After` resolves to (None: photograph the window).
+fn after_output(app: &App, after: &After) -> Option<String> {
+    let last_image = || {
+        let id = app.cap.agent.last_image()?;
+        match &app.cap.agent.image(id)?.map.src {
+            Src::Output(n) => Some(n.clone()),
+            Src::Window(addr) => window_output(app, addr),
+        }
+    };
+    match after {
+        After::Output(o) => Some(o.clone()),
+        After::Window(_) => None,
+        After::Focused => app
+            .ui
+            .pal
+            .open
+            .as_ref()
+            .and_then(|p| p.output.clone())
+            .or_else(|| {
+                let h = app.core.hypr.as_ref()?;
+                let addr = h.model.active_window.as_ref()?.address.clone();
+                window_output(app, &addr)
+            })
+            .or_else(last_image)
+            .or_else(|| super::focused_output(app)),
+        After::Seen => last_image().or_else(|| super::focused_output(app)),
+    }
+}
+
+/// The monitor a window is on.
+fn window_output(app: &App, addr: &str) -> Option<String> {
+    let h = app.core.hypr.as_ref()?;
+    let c = h.clients().ok()?.into_iter().find(|c| c.address == addr)?;
+    h.model.monitors.iter().find(|m| m.id == c.monitor).map(|m| m.name.clone())
 }
 
 /// Runs an input tool; `reply` gets the result (now or later).
@@ -263,11 +366,22 @@ pub fn call(app: &mut App, tool: &str, args: Json, reply: Reply) {
     if tool == WAIT {
         return wait(app, a, reply);
     }
-    if let Err(e) = ready(app) {
+    // Keys sent to a window on the virtual test monitor don't touch the user's focus: they go
+    // on while the user works.
+    let unseen = matches!(tool, KEY | TYPE) && a.window.as_deref().is_some_and(|w| super::testmon::has_window(app, w));
+    if let Err(e) = ready(app, !unseen) {
         return reply(app, Err(e));
     }
     app.cap.ctl.actions += 1;
+    let reply = if matches!(tool, CLICK | MOVE | SCROLL | DRAG | MOUSE_DOWN | MOUSE_UP) { give_back(app, reply) } else { reply };
+    if tool == KEY && a.hold_ms.is_some() {
+        return hold_keys(app, a, reply);
+    }
     let r = match tool {
+        KEY_DOWN => key_down(app, &a),
+        KEY_UP => key_up(app, &a),
+        MOUSE_DOWN => mouse_down(app, &a),
+        MOUSE_UP => mouse_up(app, &a),
         CLICK => click(app, &a),
         MOVE => mouse_move(app, &a),
         SCROLL => scroll(app, &a),
@@ -276,10 +390,276 @@ pub fn call(app: &mut App, tool: &str, args: Json, reply: Reply) {
         DRAG => return drag(app, a, reply),
         _ => Err(format!("unknown tool {tool}")),
     };
+    arm_hold_timer(app);
     match r {
         Ok((text, after)) => finish(app, &a, text, after, reply),
         Err(e) => reply(app, Err(e)),
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Holding keys and buttons
+
+fn held_text(app: &App) -> String {
+    let c = &app.cap.ctl;
+    let mut names: Vec<String> = c.held_mods.iter().map(|&i| MODS[i].0.to_string()).collect();
+    names.extend(c.held_keys.iter().map(|(s, _)| xkb::keysym_get_name(xkb::Keysym::new(*s))));
+    names.extend(c.held_buttons.iter().map(|(_, b)| match *b {
+        BTN_LEFT => "left button".to_string(),
+        BTN_RIGHT => "right button".to_string(),
+        _ => "middle button".to_string(),
+    }));
+    if names.is_empty() { "nothing held".into() } else { format!("held: {}", names.join(", ")) }
+}
+
+fn held_mask(app: &App) -> u32 {
+    app.cap.ctl.held_mods.iter().fold(0, |m, &i| m | MODS[i].3)
+}
+
+/// Splits "ctrl a shift+w" into modifier indices and keysyms (combos are flattened).
+fn hold_names(spec: &str) -> Result<(Vec<usize>, Vec<xkb::Keysym>), String> {
+    let (mut mods, mut syms) = (Vec::new(), Vec::new());
+    for part in spec.split_whitespace().flat_map(|c| if c == "+" { vec!["+"] } else { c.split('+').filter(|p| !p.is_empty()).collect() }) {
+        match mod_index(part) {
+            Some(i) => mods.push(i),
+            None => syms.push(keysym(part)?),
+        }
+    }
+    if mods.is_empty() && syms.is_empty() {
+        return Err("keys missing".into());
+    }
+    Ok((mods, syms))
+}
+
+fn key_down(app: &mut App, a: &In) -> Result<(String, After), String> {
+    let (mods, syms) = hold_names(a.keys.as_deref().unwrap_or(""))?;
+    let new: Vec<xkb::Keysym> = syms.into_iter().filter(|s| !app.cap.ctl.held_keys.iter().any(|(h, _)| *h == s.raw())).collect();
+    let fixed = app.cap.ctl.held_keys.clone();
+    let (map, codes) = make_keymap_fixed(&fixed, &new)?;
+    let kb = keyboard(app, &map)?;
+    let t = now_ms();
+    for i in mods {
+        if !app.cap.ctl.held_mods.contains(&i) {
+            kb.key(t, MODS[i].2, 1);
+            app.cap.ctl.held_mods.push(i);
+        }
+    }
+    kb.modifiers(held_mask(app), 0, 0, 0);
+    for s in new {
+        let code = codes[&s.raw()];
+        kb.key(t, code, 1);
+        app.cap.ctl.held_keys.push((s.raw(), code));
+    }
+    mark(app);
+    Ok((format!("pressed and holding; {}", held_text(app)), After::Focused))
+}
+
+fn key_up(app: &mut App, a: &In) -> Result<(String, After), String> {
+    let (mods, syms) = match a.keys.as_deref().filter(|k| !k.trim().is_empty()) {
+        Some(k) => hold_names(k)?,
+        None => (app.cap.ctl.held_mods.clone(), app.cap.ctl.held_keys.iter().map(|(s, _)| xkb::Keysym::new(*s)).collect()),
+    };
+    release_keys(app, &mods, &syms);
+    Ok((format!("released; {}", held_text(app)), After::Focused))
+}
+
+/// Releases held keys and modifiers (those not held are skipped).
+fn release_keys(app: &mut App, mods: &[usize], syms: &[xkb::Keysym]) {
+    let Some(kb) = app.cap.ctl.kb.clone() else {
+        app.cap.ctl.held_keys.clear();
+        app.cap.ctl.held_mods.clear();
+        return;
+    };
+    let t = now_ms();
+    for s in syms {
+        if let Some(pos) = app.cap.ctl.held_keys.iter().position(|(h, _)| *h == s.raw()) {
+            let (_, code) = app.cap.ctl.held_keys.remove(pos);
+            kb.key(t, code, 0);
+        }
+    }
+    for i in mods {
+        if let Some(pos) = app.cap.ctl.held_mods.iter().position(|m| m == i) {
+            app.cap.ctl.held_mods.remove(pos);
+            kb.key(t, MODS[*i].2, 0);
+        }
+    }
+    kb.modifiers(held_mask(app), 0, 0, 0);
+    mark(app);
+}
+
+fn mouse_down(app: &mut App, a: &In) -> Result<(String, After), String> {
+    let (x, y) = xy(a)?;
+    let g = point(app, a, x, y)?;
+    let b = button(a)?;
+    if app.cap.ctl.held_buttons.iter().any(|(_, h)| *h == b) {
+        return Err("that button is held already: mouse_up first".into());
+    }
+    let (p, out, local) = move_to(app, g)?;
+    press(&p, now_ms(), b, true);
+    app.cap.ctl.held_buttons.push((out.clone(), b));
+    mark(app);
+    show_ring(app, &out, local);
+    Ok((format!("pressed at {:.0},{:.0} (global logical); {}", g.0, g.1, held_text(app)), After::Output(out)))
+}
+
+fn mouse_up(app: &mut App, a: &In) -> Result<(String, After), String> {
+    let mut out = None;
+    if let (Some(x), Some(y)) = (a.x, a.y) {
+        let g = point(app, a, x, y)?;
+        out = Some(move_to(app, g)?.1);
+    }
+    let which = match &a.button {
+        Some(_) => Some(button(a)?),
+        None => None,
+    };
+    release_buttons(app, which);
+    let after = out.map_or(After::Focused, After::Output);
+    Ok((format!("released; {}", held_text(app)), after))
+}
+
+/// Releases held mouse buttons (`which`: one, None: all) on the pointer that pressed them.
+fn release_buttons(app: &mut App, which: Option<u32>) {
+    let held = std::mem::take(&mut app.cap.ctl.held_buttons);
+    let t = now_ms();
+    for (out, b) in held {
+        if which.is_some_and(|w| w != b) {
+            app.cap.ctl.held_buttons.push((out, b));
+            continue;
+        }
+        // The pointer of the output it now is on would do too; ours is the one that pressed.
+        let p = app.cap.ctl.ptrs.get(&out).cloned().or_else(|| app.cap.ctl.ptrs.values().next().cloned());
+        if let Some(p) = p {
+            press(&p, t, b, false);
+        }
+    }
+    mark(app);
+}
+
+/// Releases everything held (access ends, the user takes over, 30 s without input).
+pub fn release_all(app: &mut App) {
+    let c = &app.cap.ctl;
+    if c.held_keys.is_empty() && c.held_mods.is_empty() && c.held_buttons.is_empty() {
+        restore_spot(app);
+        return;
+    }
+    let mods = c.held_mods.clone();
+    let syms: Vec<xkb::Keysym> = c.held_keys.iter().map(|(s, _)| xkb::Keysym::new(*s)).collect();
+    release_keys(app, &mods, &syms);
+    release_buttons(app, None);
+    if let Some(t) = app.cap.ctl.hold_timer.take() {
+        app.handle().remove(t);
+    }
+    restore_spot(app);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The shared pointer and the virtual test monitor
+
+/// Hyprland's pointer position (global logical).
+fn cursor_pos(app: &App) -> Option<(i64, i64)> {
+    let r = app.core.hypr.as_ref()?.request("j/cursorpos").ok()?;
+    let v: Json = serde_json::from_str(&r).ok()?;
+    Some((v["x"].as_f64()?.round() as i64, v["y"].as_f64()?.round() as i64))
+}
+
+/// A pointer tool's reply that first puts the user's pointer and focus back when the action
+/// left them on the test monitor (one seat: the user would otherwise move an invisible pointer).
+fn give_back(app: &mut App, reply: Reply) -> Reply {
+    if !app.cap.testmon.on {
+        return reply;
+    }
+    if app.cap.ctl.spot.is_none()
+        && let Some(cursor) = cursor_pos(app)
+        && !super::testmon::contains(app, cursor.0 as f64, cursor.1 as f64)
+    {
+        let h = app.core.hypr.as_ref();
+        app.cap.ctl.spot = Some(Spot {
+            cursor,
+            window: h.and_then(|h| h.model.active_window.as_ref().map(|w| w.address.clone())),
+            monitor: h.and_then(|h| h.model.focused_monitor.clone()),
+        });
+    }
+    Box::new(move |app: &mut App, r| {
+        if !app.cap.ctl.held_buttons.is_empty() || app.cap.ctl.drag.is_some() {
+            // A button held on the test monitor: the pointer stays until mouse_up (or the
+            // release when the user moves).
+            return reply(app, r);
+        }
+        // The virtual pointer's events go out with the next flush: put things back after them.
+        later(app, Duration::from_millis(40), move |app| {
+            restore_spot(app);
+            reply(app, r);
+        });
+    })
+}
+
+/// Puts the user's pointer and focus back where they were before the test-monitor action.
+fn restore_spot(app: &mut App) {
+    let Some(s) = app.cap.ctl.spot.take() else { return };
+    let Some(h) = app.core.hypr.as_ref() else { return };
+    let here = cursor_pos(app);
+    if here.is_some_and(|(x, y)| !super::testmon::contains(app, x as f64, y as f64)) && h.model.focused_monitor.as_deref() != Some(super::testmon::NAME) {
+        return;
+    }
+    let mut lua = String::new();
+    if let Some(w) = &s.window {
+        lua += &format!("hl.dispatch(hl.dsp.focus({{ window = {} }}))\n", crate::hypr::lua_str(&format!("address:{w}")));
+    } else if let Some(m) = &s.monitor {
+        lua += &format!("hl.dispatch(hl.dsp.focus({{ monitor = {} }}))\n", crate::hypr::lua_str(m));
+    }
+    lua += &format!("hl.dispatch(hl.dsp.cursor.move({{ x = {}, y = {} }}))\n", s.cursor.0, s.cursor.1);
+    match h.request(&format!("eval {lua}")) {
+        Ok(r) if r.trim() == "ok" => {}
+        Ok(r) => eprintln!("luneod: restoring the pointer: {}", r.trim()),
+        Err(e) => eprintln!("luneod: restoring the pointer: {e}"),
+    }
+}
+
+/// (Re)starts the 30 s release timer while anything is held.
+fn arm_hold_timer(app: &mut App) {
+    if let Some(t) = app.cap.ctl.hold_timer.take() {
+        app.handle().remove(t);
+    }
+    let c = &app.cap.ctl;
+    if c.held_keys.is_empty() && c.held_mods.is_empty() && c.held_buttons.is_empty() {
+        return;
+    }
+    app.cap.ctl.hold_timer = later(app, HOLD_IDLE, |app| {
+        app.cap.ctl.hold_timer = None;
+        eprintln!("luneod: agent input held 30 s without a call: released");
+        release_all(app);
+    });
+}
+
+/// `key_press` with `hold_ms`: everything down together, released after the time.
+fn hold_keys(app: &mut App, a: In, reply: Reply) {
+    if a.window.is_some() {
+        return reply(app, Err("hold_ms works on the focused window only (leave out `window`)".into()));
+    }
+    let ms = a.hold_ms.unwrap_or(0.0).clamp(1.0, MAX_HOLD_MS);
+    let before_keys = app.cap.ctl.held_keys.clone();
+    let before_mods = app.cap.ctl.held_mods.clone();
+    if let Err(e) = key_down(app, &a) {
+        return reply(app, Err(e));
+    }
+    // Only what this call pressed is released at the end.
+    let pressed_keys: Vec<xkb::Keysym> =
+        app.cap.ctl.held_keys.iter().filter(|k| !before_keys.contains(k)).map(|(s, _)| xkb::Keysym::new(*s)).collect();
+    let pressed_mods: Vec<usize> = app.cap.ctl.held_mods.iter().copied().filter(|m| !before_mods.contains(m)).collect();
+    arm_hold_timer(app);
+    let spec = a.keys.clone().unwrap_or_default();
+    later(app, Duration::from_secs_f64(ms / 1000.0), move |app| {
+        let still = pressed_keys.iter().any(|s| app.cap.ctl.held_keys.iter().any(|(h, _)| *h == s.raw()))
+            || pressed_mods.iter().any(|m| app.cap.ctl.held_mods.contains(m));
+        release_keys(app, &pressed_mods, &pressed_keys);
+        arm_hold_timer(app);
+        let text = if still {
+            format!("held {spec} for {ms:.0} ms")
+        } else {
+            format!("pressed {spec}; released early (the user took over or access ended)")
+        };
+        finish(app, &a, text, After::Focused, reply);
+    });
 }
 
 /// Replies, with a screenshot first if asked for.
@@ -287,6 +667,7 @@ fn finish(app: &mut App, a: &In, text: String, after: After, reply: Reply) {
     if !a.screenshot.unwrap_or(false) {
         return reply(app, Ok((text, Vec::new())));
     }
+    let after = a.output.clone().map_or(after, After::Output);
     later(app, SETTLE_SHOT, move |app| shoot(app, text, after, reply));
 }
 
@@ -309,10 +690,10 @@ fn later(app: &mut App, d: Duration, f: impl FnOnce(&mut App) + 'static) -> Opti
 }
 
 fn shoot(app: &mut App, text: String, after: After, reply: Reply) {
-    let args = match &after {
-        After::Output(o) => json!({ "target": "monitor", "output": o }),
-        After::Window(w) => json!({ "target": "window", "window": w }),
-        After::Focused => json!({ "target": "monitor" }),
+    let args = match (&after, after_output(app, &after)) {
+        (After::Window(w), _) => json!({ "target": "window", "window": w }),
+        (_, Some(o)) => json!({ "target": "monitor", "output": o }),
+        (_, None) => json!({ "target": "monitor" }),
     };
     agent::call(
         app,
@@ -327,7 +708,11 @@ fn shoot(app: &mut App, text: String, after: After, reply: Reply) {
 
 fn wait(app: &mut App, a: In, reply: Reply) {
     let secs = a.seconds.unwrap_or(1.0).clamp(0.0, MAX_WAIT);
-    let after = a.window.clone().map_or(After::Focused, After::Window);
+    let after = match (&a.window, &a.output) {
+        (Some(w), _) => After::Window(w.clone()),
+        (None, Some(o)) => After::Output(o.clone()),
+        (None, None) => After::Seen,
+    };
     let shot = a.screenshot.unwrap_or(true);
     later(app, Duration::from_secs_f64(secs), move |app| {
         let text = format!("waited {secs} s");
@@ -368,11 +753,11 @@ fn paused(app: &App) -> bool {
     c.human || c.pause_end.is_some_and(|t| Instant::now() < t)
 }
 
-fn ready(app: &mut App) -> Result<(), String> {
+fn ready(app: &mut App, pause: bool) -> Result<(), String> {
     if let Some(why) = blocked(app, true) {
         return Err(format!("not done: {why}"));
     }
-    if paused(app) {
+    if pause && paused(app) {
         app.cap.ctl.refused_human += 1;
         return Err("not done: the user is using the mouse or keyboard; agent input is paused until 3 s after their last input. Take a new screenshot before trying again, the screen may have changed.".into());
     }
@@ -696,8 +1081,21 @@ fn parse_combo(combo: &str) -> Result<(Vec<usize>, xkb::Keysym), String> {
     Ok((m, keysym(last)?))
 }
 
+/// The keysym name of a lower-case letter's capital (None: not a lower-case letter).
+fn upper_name(s: xkb::Keysym) -> Option<String> {
+    let c = char::from_u32(xkb::keysym_to_utf32(s))?;
+    if !c.is_lowercase() {
+        return None;
+    }
+    let mut up = c.to_uppercase();
+    let (u, None) = (up.next()?, up.next()) else { return None };
+    let name = xkb::keysym_get_name(xkb::utf32_to_keysym(u as u32));
+    (!name.is_empty()).then_some(name)
+}
+
 /// Builds a keymap holding the modifiers and `syms`; returns it with keysym → evdev code.
-fn make_keymap(syms: &[xkb::Keysym]) -> Result<(String, HashMap<u32, u32>), String> {
+/// `fixed` keys (keysym, code; held down right now) keep their codes.
+fn make_keymap_fixed(fixed: &[(u32, u32)], syms: &[xkb::Keysym]) -> Result<(String, HashMap<u32, u32>), String> {
     let mut codes = HashMap::new();
     let mut keycodes = String::new();
     let mut symbols = String::new();
@@ -706,7 +1104,16 @@ fn make_keymap(syms: &[xkb::Keysym]) -> Result<(String, HashMap<u32, u32>), Stri
         symbols.push_str(&format!("key <K{}> {{ [ {} ] }};\n", code + 8, xkb::keysym_get_name(xkb::Keysym::new(sym))));
         codes.insert(sym, code);
     }
-    let reserved: Vec<u32> = MODS.iter().map(|m| m.2).collect();
+    for &(sym, code) in fixed {
+        if codes.contains_key(&sym) {
+            continue;
+        }
+        keycodes.push_str(&format!("<K{0}> = {0};\n", code + 8));
+        symbols.push_str(&format!("key <K{}> {{ [ {} ] }};\n", code + 8, xkb::keysym_get_name(xkb::Keysym::new(sym))));
+        codes.insert(sym, code);
+    }
+    let mut reserved: Vec<u32> = MODS.iter().map(|m| m.2).collect();
+    reserved.extend(fixed.iter().map(|f| f.1));
     let mut next = 1u32;
     for s in syms {
         if codes.contains_key(&s.raw()) {
@@ -723,7 +1130,11 @@ fn make_keymap(syms: &[xkb::Keysym]) -> Result<(String, HashMap<u32, u32>), Stri
         if name.is_empty() {
             return Err(format!("no keysym for {:#x}", s.raw()));
         }
-        symbols.push_str(&format!("key <K{}> {{ [ {name} ] }};\n", next + 8));
+        // Lower-case letters get their capital on the shift level (a held shift, games).
+        match upper_name(*s) {
+            Some(up) => symbols.push_str(&format!("key <K{}> {{ [ {name}, {up} ] }};\n", next + 8)),
+            None => symbols.push_str(&format!("key <K{}> {{ [ {name} ] }};\n", next + 8)),
+        }
         codes.insert(s.raw(), next);
         next += 1;
     }
@@ -752,15 +1163,17 @@ fn keyboard(app: &mut App, map: &str) -> Result<ZwpVirtualKeyboardV1, String> {
 
 /// Presses (`down`) or releases the modifiers with the virtual keyboard.
 fn mods_down(app: &mut App, mods: &[usize], down: bool) -> Result<(), String> {
-    let (map, _) = make_keymap(&[])?;
+    let fixed = app.cap.ctl.held_keys.clone();
+    let (map, _) = make_keymap_fixed(&fixed, &[])?;
     let kb = keyboard(app, &map)?;
     let t = now_ms();
+    let base = held_mask(app);
     let mut mask = 0;
     for &i in mods {
         mask |= MODS[i].3;
         kb.key(t, MODS[i].2, down as u32);
     }
-    kb.modifiers(if down { mask } else { 0 }, 0, 0, 0);
+    kb.modifiers(if down { mask | base } else { base }, 0, 0, 0);
     mark(app);
     Ok(())
 }
@@ -768,8 +1181,14 @@ fn mods_down(app: &mut App, mods: &[usize], down: bool) -> Result<(), String> {
 /// Sends `seq` (modifier indices + keysym per press) through the virtual keyboard.
 fn send_keys(app: &mut App, seq: &[(Vec<usize>, xkb::Keysym)]) -> Result<(), String> {
     let syms: Vec<xkb::Keysym> = seq.iter().map(|(_, s)| *s).collect();
-    let (map, codes) = make_keymap(&syms)?;
+    let fixed = app.cap.ctl.held_keys.clone();
+    let (map, codes) = make_keymap_fixed(&fixed, &syms)?;
     let kb = keyboard(app, &map)?;
+    let base = held_mask(app);
+    // A new keymap resets the compositor's modifier state: held modifiers again.
+    if base != 0 {
+        kb.modifiers(base, 0, 0, 0);
+    }
     let mut t = now_ms();
     for (mods, sym) in seq {
         let code = codes[&sym.raw()];
@@ -779,15 +1198,18 @@ fn send_keys(app: &mut App, seq: &[(Vec<usize>, xkb::Keysym)]) -> Result<(), Str
             kb.key(t, MODS[i].2, 1);
         }
         if mask != 0 {
-            kb.modifiers(mask, 0, 0, 0);
+            kb.modifiers(mask | base, 0, 0, 0);
         }
         kb.key(t, code, 1);
         kb.key(t + 1, code, 0);
         for &i in mods.iter().rev() {
-            kb.key(t + 1, MODS[i].2, 0);
+            // A modifier the agent holds stays down.
+            if !app.cap.ctl.held_mods.contains(&i) {
+                kb.key(t + 1, MODS[i].2, 0);
+            }
         }
         if mask != 0 {
-            kb.modifiers(0, 0, 0, 0);
+            kb.modifiers(base, 0, 0, 0);
         }
         t += 2;
     }
@@ -945,6 +1367,8 @@ fn idle_event(app: &mut App, idled: bool) {
         if let Some(t) = c.pause_timer.take() {
             app.handle().remove(t);
         }
+        // The user takes over: nothing the agent holds stays down.
+        release_all(app);
         if std::env::var_os("LUNEO_AGENT_DEBUG").is_some() {
             eprintln!("luneod: agent input paused (user input)");
         }
@@ -984,6 +1408,13 @@ pub fn sync(app: &mut App) {
 }
 
 fn teardown(app: &mut App) {
+    release_all(app);
+    // The virtual test monitor lives as long as some agent may use it.
+    if app.cap.testmon.on
+        && let Err(e) = super::testmon::remove(app)
+    {
+        eprintln!("luneod: removing the test monitor: {e}");
+    }
     drag_end(app, Err("stopped".into()));
     let c = &mut app.cap.ctl;
     for (_, p) in c.ptrs.drain() {
@@ -1016,6 +1447,7 @@ pub fn stop(app: &mut App) -> usize {
         app.cap.agent.revoked.insert(*id);
     }
     app.cap.agent.grants.clear();
+    app.cap.agent.clip_read.clear();
     sync(app);
     ids.len()
 }
@@ -1042,7 +1474,7 @@ fn refresh_pill(app: &mut App) {
     let tw = app.measure(1.0, |_, c| c.measure(&text, pill_font(&t)));
     let h = (t.fs_small * 2.4).round() as u32;
     let w = (tw + h as f32 * 1.6).ceil() as u32;
-    let outs = app.output_names();
+    let outs = app.user_output_names();
     for r in app.roles() {
         if let Role::AgentPill(o) = &r
             && !outs.contains(o)
@@ -1094,6 +1526,9 @@ fn draw_pill(app: &mut App, role: &Role) {
 }
 
 fn show_ring(app: &mut App, out: &str, (x, y): (f64, f64)) {
+    if super::testmon::is_test(out) {
+        return;
+    }
     if let Some(t) = app.cap.ctl.ring.as_mut().and_then(|r| r.timer.take()) {
         app.handle().remove(t);
     }
@@ -1195,6 +1630,7 @@ pub fn state(app: &App) -> Json {
         "paused": paused(app),
         "pills": app.roles().iter().filter(|r| app.is_mapped(r)).filter_map(|r| match r { Role::AgentPill(o) => Some(o.clone()), _ => None }).collect::<Vec<_>>(),
         "drag": c.drag.is_some(),
+        "held": held_text(app),
         "actions": c.actions,
         "refused_user_active": c.refused_human,
         "user_input_seen": c.human_seen,
@@ -1236,6 +1672,25 @@ ignore_events!(ZwlrVirtualPointerManagerV1, ZwlrVirtualPointerV1);
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn letters_get_their_capital_on_the_shift_level() {
+        assert_eq!(upper_name(char_sym('a')).as_deref(), Some("A"));
+        assert_eq!(upper_name(char_sym('ü')).as_deref(), Some("Udiaeresis"));
+        assert_eq!(upper_name(char_sym('A')), None);
+        assert_eq!(upper_name(char_sym('1')), None);
+        let (map, codes) = make_keymap_fixed(&[(0x77, 40)], &[char_sym('a')]).unwrap();
+        assert_eq!(codes[&0x77], 40, "a held key keeps its code");
+        assert!(map.contains("[ a, A ]"));
+    }
+
+    #[test]
+    fn hold_names_split_combos() {
+        let (m, k) = hold_names("ctrl+shift w").unwrap();
+        assert_eq!(m, vec![1, 0]);
+        assert_eq!(k.len(), 1);
+    }
+
     use super::*;
 
     #[test]
@@ -1254,7 +1709,7 @@ mod tests {
     #[test]
     fn keymap_compiles() {
         let syms: Vec<xkb::Keysym> = "Hällo €😀\n".chars().map(char_sym).collect();
-        let (map, codes) = make_keymap(&syms).unwrap();
+        let (map, codes) = make_keymap_fixed(&[], &syms).unwrap();
         let ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
         let km = xkb::Keymap::new_from_string(&ctx, map, xkb::KEYMAP_FORMAT_TEXT_V1, xkb::KEYMAP_COMPILE_NO_FLAGS)
             .expect("keymap compiles");

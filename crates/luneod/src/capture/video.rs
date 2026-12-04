@@ -164,22 +164,50 @@ pub fn running(app: &App) -> bool {
 }
 
 /// Starts recording `area`. `agent` marks an agent recording (prefix, time limit).
-pub fn start(app: &mut App, area: Area, audio: AudioChoice, agent: Option<u64>, max_secs: Option<u64>) -> Result<PathBuf, String> {
+/// `file`: the agent's own target path (absolute, `.mp4`, not existing yet).
+pub fn start(
+    app: &mut App,
+    area: Area,
+    audio: AudioChoice,
+    agent: Option<u64>,
+    max_secs: Option<u64>,
+    file: Option<PathBuf>,
+) -> Result<PathBuf, String> {
     if running(app) {
         return Err("a recording is already running".into());
     }
     let cfg = app.core.config.capture.clone();
-    let dir = video_dir(app);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let class = match &area {
-        Area::Window(w) => Some(w.class.clone()),
-        _ => None,
+    let path = match file {
+        Some(f) => {
+            if !f.is_absolute() {
+                return Err(format!("file {}: needs an absolute path", f.display()));
+            }
+            if f.extension().and_then(|e| e.to_str()).is_none_or(|e| !e.eq_ignore_ascii_case("mp4")) {
+                return Err(format!("file {}: must end in .mp4", f.display()));
+            }
+            if f.exists() {
+                return Err(format!("file {} exists already", f.display()));
+            }
+            if let Some(d) = f.parent() {
+                std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+            }
+            f
+        }
+        None => {
+            let dir = video_dir(app);
+            std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            let class = match &area {
+                Area::Window(w) => Some(w.class.clone()),
+                _ => None,
+            };
+            let prefix = if agent.is_some() { "luneo-agent-" } else { "screencast-" };
+            let name = file_name(prefix, class.as_deref());
+            (1..)
+                .map(|i| if i == 1 { dir.join(&name) } else { dir.join(name.replace(".mp4", &format!("-{i}.mp4"))) })
+                .find(|p| !p.exists())
+                .expect("a free name")
+        }
     };
-    let prefix = if agent.is_some() { "luneo-agent-" } else { "screencast-" };
-    let name = file_name(prefix, class.as_deref());
-    let path = (1..).map(|i| if i == 1 { dir.join(&name) } else { dir.join(name.replace(".mp4", &format!("-{i}.mp4"))) })
-        .find(|p| !p.exists())
-        .expect("a free name");
 
     let mut args: Vec<String> = Vec::new();
     match &area {
@@ -322,6 +350,22 @@ pub fn stop(app: &mut App) -> bool {
         unsafe { libc::kill(r.pid as libc::pid_t, libc::SIGTERM) };
     }
     true
+}
+
+/// Pauses (`pause`) or resumes the running recording. Returns the recorded time so far.
+pub fn set_paused(app: &mut App, pause: bool) -> Result<Duration, String> {
+    let r = app.cap.video.rec.as_ref().filter(|r| !r.finished).ok_or("no recording is running")?;
+    match (r.state, pause) {
+        (State::Starting, _) => return Err("the recording is still starting".into()),
+        (State::Paused, true) => return Err("the recording is paused already".into()),
+        (State::Running, false) => return Err("the recording is not paused".into()),
+        _ => {}
+    }
+    let t = r.elapsed();
+    if !send(app, if pause { "pause" } else { "resume" }) {
+        return Err("luneo-rec does not answer".into());
+    }
+    Ok(t)
 }
 
 /// Pauses or resumes. Returns the new paused state.

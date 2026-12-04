@@ -15,11 +15,18 @@ use serde::Deserialize;
 use serde_json::{Value as Json, json};
 
 use super::{
-    IRREVERSIBLE_DETAIL, Pending, PendingKind, READ_APPS, READ_STATE, Session, Turn, changed, exec, find_apps,
-    portable, push_step, resolve_app, snapshot, tool_name, turn_group, wait_for_user,
+    IRREVERSIBLE_DETAIL, NOTES_DOC, Pending, PendingKind, READ_APPS, READ_NOTES, READ_STATE, Session, Turn, changed, exec, find_apps,
+    portable, push_step, resolve_app, tool_name, turn_group, wait_for_user,
 };
 use crate::actions;
 use crate::app::App;
+
+/// `palette.show` as an MCP tool (submitting `> …` needs the grant).
+const PALETTE_SHOW: &str = "palette_show";
+/// `ai_wait`: default and longest wait.
+const AI_WAIT: &str = "ai_wait";
+const AI_WAIT_DEFAULT: f64 = 60.0;
+const AI_WAIT_MAX: f64 = 300.0;
 
 /// How long an external agent's confirmation waits for the user.
 const CONFIRM_TIMEOUT: Duration = Duration::from_secs(60);
@@ -50,12 +57,21 @@ pub fn tools() -> Vec<Json> {
         .collect();
     v.push(json!({
         "name": READ_STATE,
-        "description": "Read the current desktop state (windows with addresses, workspaces, monitors, audio, brightness, battery, network, settings).",
+        "description": "Read the current desktop state: windows (address, class, title, workspace, monitor, pid, position, size, floating/tiled, fullscreen), workspaces, monitors, audio, brightness, battery, network, settings, notification count, luneo's own UI (palette open + input, info panel, toasts on screen, recording) and the palette AI (provider, idle / working / waiting for a confirmation, last request and answer).",
         "inputSchema": { "type": "object", "properties": {} },
+    }));
+    v.push(json!({ "name": READ_NOTES, "description": NOTES_DOC, "inputSchema": { "type": "object", "properties": {} } }));
+    v.push(json!({
+        "name": AI_WAIT,
+        "description": "Wait until the palette AI (luneo's own assistant, started with palette_show submit or capture_ask) has finished its request or waits for the user's confirmation; returns its state, the steps it took and its answer. timeout in seconds (default 60, at most 300).",
+        "inputSchema": { "type": "object", "properties": { "timeout": { "type": "number" } } },
     }));
     v.extend(crate::capture::agent::tools());
     v.extend(crate::capture::watch::tools());
     v.extend(crate::capture::control::tools());
+    v.extend(crate::capture::launch::tools());
+    v.extend(crate::capture::clip::tools());
+    v.extend(crate::capture::testmon::tools());
     v.push(json!({
         "name": READ_APPS,
         "description": "Search the installed applications by name, purpose or keyword; returns names, desktop ids and their extra actions.",
@@ -88,19 +104,62 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
     };
     let mut args = if p.args.is_null() { json!({}) } else { p.args };
     if p.tool == READ_STATE {
-        return text(snapshot(app), false);
+        return text(super::desktop_state(app), false);
+    }
+    if p.tool == READ_NOTES {
+        return text(super::notifications(app), false);
+    }
+    if p.tool == AI_WAIT {
+        if p.session.is_some() {
+            return text("not available to the palette's AI", true);
+        }
+        let secs = args["timeout"].as_f64().unwrap_or(AI_WAIT_DEFAULT).clamp(0.0, AI_WAIT_MAX);
+        let start = std::time::Instant::now();
+        super::wait_settled(
+            app,
+            Duration::from_secs_f64(secs),
+            Box::new(move |app: &mut App, timed_out| {
+                let head = if timed_out {
+                    format!("still working after {secs:.0} s\n")
+                } else {
+                    format!("settled after {:.1} s\n", start.elapsed().as_secs_f64())
+                };
+                let v = json!({ "text": head + &super::summary(app), "is_error": false });
+                crate::ipc::reply(app, client, req, Ok(v));
+            }),
+        );
+        return None;
     }
     if p.tool == READ_APPS {
         return text(find_apps(app, args["query"].as_str().unwrap_or("")), false);
     }
     let input = crate::capture::control::is_tool(&p.tool);
-    if crate::capture::agent::is_tool(&p.tool) || crate::capture::watch::is_tool(&p.tool) || input {
+    // `palette_show` submitting a shell command (`> …`) runs it: gated like exec.
+    let shell_submit = p.tool == PALETTE_SHOW
+        && args["submit"].as_bool() == Some(true)
+        && args["query"].as_str().is_some_and(|q| q.trim_start().starts_with('>'));
+    let launch = crate::capture::launch::is_tool(&p.tool) || shell_submit;
+    if launch && !shell_submit && !crate::capture::launch::needs_grant(&p.tool) {
+        agent_tool(app, client, req, &p.tool, args);
+        return None;
+    }
+    let clip = crate::capture::clip::is_tool(&p.tool);
+    let testmon = p.tool == crate::capture::testmon::TOOL;
+    if (launch || clip || testmon) && p.session.is_some() {
+        return text("not available to the palette's AI", true);
+    }
+    let clip_read = p.tool == crate::capture::clip::READ;
+    if crate::capture::agent::is_tool(&p.tool) || crate::capture::watch::is_tool(&p.tool) || input || launch || clip || testmon {
         let in_session = p.session.is_some_and(|id| app.core.ai.session.as_ref().is_some_and(|s| s.id == id));
         if in_session && input {
             // The palette holds the keyboard while its AI runs: input would land in the palette.
             return text("not available to the palette's AI: mouse and keyboard tools need an external agent", true);
         }
-        if in_session || app.cap.agent.granted(client) {
+        if in_session && p.tool == crate::capture::watch::ASK {
+            return text("not available to the palette's AI: it would replace its own conversation", true);
+        }
+        let allowed = if clip_read { app.cap.agent.may_read_clipboard(client) } else { app.cap.agent.granted(client) };
+        if in_session || allowed {
             agent_tool(app, client, req, &p.tool, args);
             return None;
         }
@@ -115,16 +174,35 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
         #[cfg(debug_assertions)]
         if std::env::var_os("LUNEO_AGENT_AUTOGRANT").is_some() {
             app.cap.agent.grant(client, agent);
+            if clip_read {
+                app.cap.agent.clip_read.insert(client);
+            }
             crate::capture::control::sync(app);
             agent_tool(app, client, req, &p.tool, args);
             return None;
         }
-        let pending = Pending {
-            effect: format!("let {agent} see and control the desktop"),
-            detail: "screen, mouse and keyboard for this connection (ends with it or after 30 min unused; Super+Ctrl+Esc stops it) · enter allows · esc denies".into(),
-            kind: PendingKind::Grant { client, req, tool: p.tool.clone(), args, agent: agent.clone() },
+        let has_grant = app.cap.agent.granted(client);
+        let (effect, detail, ask) = if clip_read && has_grant {
+            (
+                format!("let {agent} read the clipboard"),
+                "the current clipboard text for this connection (never password-manager entries, never the history) · enter allows · esc denies".to_string(),
+                format!("{agent} wants to read the clipboard"),
+            )
+        } else if clip_read {
+            (
+                format!("let {agent} see and control the desktop and read the clipboard"),
+                "screen, mouse, keyboard and the current clipboard text for this connection (ends with it or after 30 min unused; Super+Ctrl+Esc stops it) · enter allows · esc denies".to_string(),
+                format!("{agent} wants to control the desktop and read the clipboard"),
+            )
+        } else {
+            (
+                format!("let {agent} see and control the desktop"),
+                "screen, mouse and keyboard for this connection (ends with it or after 30 min unused; Super+Ctrl+Esc stops it) · enter allows · esc denies".to_string(),
+                format!("{agent} wants to see and control the desktop"),
+            )
         };
-        let ask = format!("{agent} wants to see and control the desktop");
+        let pending =
+            Pending { effect, detail, kind: PendingKind::Grant { client, req, tool: p.tool.clone(), args, agent: agent.clone() } };
         return ask_external(app, pending, agent, ask);
     }
     let Some(info) = actions::list().into_iter().find(|a| offered(&a.name) && tool_name(&a.name) == p.tool) else {
@@ -142,10 +220,27 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
     }
     let agent = p.agent.filter(|a| !a.trim().is_empty()).unwrap_or_else(|| "agent".into());
     if info.class != Class::Irreversible {
+        let launching = info.name == "app.launch";
+        let before = launching.then(|| crate::capture::launch::open_windows(app));
         app.core.journal.set_origin(Some(agent));
         let r = actions::run(app, call, false, false, true);
         app.core.journal.set_origin(None);
+        if let (Some(before), Ok(r)) = (before, &r)
+            && r.state["wait_window"].as_bool() == Some(true)
+        {
+            let reply: crate::capture::agent::Reply = Box::new(move |app: &mut App, r| {
+                let v = match r {
+                    Ok((t, _)) => json!({ "text": t, "is_error": false }),
+                    Err(e) => json!({ "text": format!("error: {e}"), "is_error": true }),
+                };
+                crate::ipc::reply(app, client, req, Ok(v));
+            });
+            crate::capture::launch::after_launch(app, before, &r.state, r.effect.clone(), reply);
+            return None;
+        }
         return match r {
+            // Read-only actions answer with their data (notify.list …).
+            Ok(r) if info.class == Class::ReadOnly && !r.state.is_null() => text(format!("{}\n{}", r.effect, r.state), false),
             Ok(r) => text(r.effect, false),
             Err(e) => text(format!("error: {}", e.message), true),
         };
@@ -185,6 +280,15 @@ pub fn agent_tool(app: &mut App, client: u64, req: u64, tool: &str, args: Json) 
     });
     if crate::capture::control::is_tool(tool) {
         crate::capture::control::call(app, tool, args, reply);
+    } else if crate::capture::launch::is_tool(tool) {
+        crate::capture::launch::call(app, tool, args, reply);
+    } else if crate::capture::clip::is_tool(tool) {
+        crate::capture::clip::call(app, tool, args, reply);
+    } else if tool == crate::capture::testmon::TOOL {
+        crate::capture::testmon::call(app, args, reply);
+    } else if tool == PALETTE_SHOW {
+        let r = actions::run(app, Call { name: "palette.show".into(), params: args }, false, false, true);
+        reply(app, r.map(|r| (r.effect, Vec::new())).map_err(|e| e.message));
     } else if crate::capture::watch::is_tool(tool) {
         crate::capture::watch::call(app, client, tool, args, reply);
     } else {
@@ -264,6 +368,10 @@ pub fn agent_done(app: &mut App) {
 
 /// An IPC client disconnected: its waiting confirmations are dropped.
 pub fn client_gone(app: &mut App, client: u64) {
+    // Keys or buttons an agent held must not stay down after its connection ends.
+    if app.cap.agent.grants.contains_key(&client) {
+        crate::capture::control::release_all(app);
+    }
     app.cap.agent.client_gone(client);
     // An agent's recording ends with its connection.
     if app.cap.video.rec.as_ref().is_some_and(|r| r.agent == Some(client)) {

@@ -266,8 +266,22 @@ pub fn load_png(path: &Path) -> Result<Shot, String> {
 /// Runs tesseract on a shot (blocking; call from a thread).
 pub fn tesseract(shot: &Shot, langs: &str) -> Result<String, String> {
     let data = png(shot)?;
+    let text = tesseract_run(&data, langs, None)?;
+    // The default page segmentation finds nothing when a little text sits on a large empty
+    // area (a prompt in a fresh terminal); sparse-text mode reads it.
+    if text.trim().is_empty() {
+        return tesseract_run(&data, langs, Some("11"));
+    }
+    Ok(text)
+}
+
+fn tesseract_run(data: &[u8], langs: &str, psm: Option<&str>) -> Result<String, String> {
+    let data = data.to_vec();
     let mut cmd = Command::new("tesseract");
     cmd.args(["stdin", "stdout", "-l", langs]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    if let Some(p) = psm {
+        cmd.args(["--psm", p]);
+    }
     // SAFETY: only async-signal-safe calls between fork and exec.
     unsafe {
         use std::os::unix::process::CommandExt;
@@ -347,6 +361,14 @@ pub fn color_picked(app: &mut App, c: [u8; 3], fmt: u8) {
 
 /// Attaches the shot to the palette AI and opens it for the question.
 pub fn ask(app: &mut App, shot: Shot) {
+    ask_then(app, shot, None);
+}
+
+/// Called once the shot is attached (or preparing it failed).
+pub type Attached = Box<dyn FnOnce(&mut App, Result<(), String>)>;
+
+/// Like [`ask`]; `then` runs after the palette shows the attachment (MCP `capture_ask`).
+pub fn ask_then(app: &mut App, shot: Shot, then: Option<Attached>) {
     let langs = app.core.config.capture.ocr_languages.clone();
     let vision = crate::ai::vision(app);
     background(
@@ -359,9 +381,17 @@ pub fn ask(app: &mut App, shot: Shot) {
             let text = if vision { None } else { Some(tesseract(&shot, &langs).unwrap_or_default()) };
             Ok((data, text, (small.w, small.h)))
         },
-        |app: &mut App, r| match r {
-            Ok((png, text, size)) => crate::ai::attach_image(app, png, text, size),
-            Err(e) => failed(app, &e),
+        move |app: &mut App, r| match r {
+            Ok((png, text, size)) => {
+                crate::ai::attach_image(app, png, text, size);
+                if let Some(t) = then {
+                    t(app, Ok(()));
+                }
+            }
+            Err(e) => match then {
+                Some(t) => t(app, Err(e)),
+                None => failed(app, &e),
+            },
         },
     );
 }

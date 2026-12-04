@@ -244,6 +244,7 @@ pub fn run() -> Result<(), String> {
     crate::media::start(&mut app);
     crate::system::start(&mut app);
     crate::capture::agent::clean();
+    crate::capture::testmon::clean(&mut app);
     status::sys_changed(&mut app);
 
     app.handle()

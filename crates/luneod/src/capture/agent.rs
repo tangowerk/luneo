@@ -70,6 +70,8 @@ pub struct Agent {
     pub grants: HashMap<u64, Grant>,
     /// Connections whose control the user stopped (kill switch, pill): never asked again.
     pub revoked: HashSet<u64>,
+    /// Connections the user allowed to read the clipboard (with their grant).
+    pub clip_read: HashSet<u64>,
 }
 
 impl Agent {
@@ -94,11 +96,19 @@ impl Agent {
     pub fn client_gone(&mut self, client: u64) {
         self.grants.remove(&client);
         self.revoked.remove(&client);
+        self.clip_read.remove(&client);
+    }
+
+    /// Whether `client` may read the clipboard (needs a live grant too).
+    pub fn may_read_clipboard(&mut self, client: u64) -> bool {
+        self.clip_read.contains(&client) && self.granted(client)
     }
 
     /// Drops grants unused for [`GRANT_IDLE`]; returns the time until the next one expires.
     pub fn expire(&mut self) -> Option<Duration> {
         self.grants.retain(|_, g| g.last.elapsed() < GRANT_IDLE);
+        let grants = &self.grants;
+        self.clip_read.retain(|c| grants.contains_key(c));
         self.grants.values().map(|g| GRANT_IDLE.saturating_sub(g.last.elapsed())).min()
     }
 
@@ -174,21 +184,25 @@ pub fn base64(data: &[u8]) -> String {
 pub const CAPTURE: &str = "screen_capture";
 pub const ZOOM: &str = "screen_zoom";
 pub const OCR: &str = "screen_ocr";
+pub const SAVE: &str = "screen_save";
+pub const COMPARE: &str = "screen_compare";
 
 pub fn is_tool(name: &str) -> bool {
-    matches!(name, CAPTURE | ZOOM | OCR)
+    matches!(name, CAPTURE | ZOOM | OCR | SAVE | COMPARE)
 }
 
 pub fn tools() -> Vec<Json> {
     vec![
         json!({
             "name": CAPTURE,
-            "description": "Take a screenshot and look at it. target: \"monitor\" (default: the focused one, or `output`), \"all\" (one image per monitor), \"window\" (by `window` address from read_desktop_state, also on hidden workspaces, where it may be stale) or \"region\" (x, y, w, h in global layout coordinates). Returns a JPEG (long edge ≤ 1568 px) and an image id for screen_zoom / screen_ocr.",
+            "description": "Take a screenshot and look at it. target: \"monitor\" (default: the focused one, or `output`), \"all\" (one image per monitor), \"window\" (by `window` address from desktop_state, also on hidden workspaces, where it may be stale) or \"region\" (x, y, w, h in global layout coordinates). Returns a JPEG (long edge ≤ 1568 px) and an image id for screen_zoom / screen_ocr / screen_save / screen_compare. save: true (or `file`, an absolute .png path) also writes the lossless full-resolution PNG (default folder ~/Pictures/Screenshots, name agent-…).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "target": { "type": "string", "enum": ["monitor", "all", "window", "region"] },
                     "output": { "type": "string" },
+                    "save": { "type": "boolean" },
+                    "file": { "type": "string" },
                     "window": { "type": "string" },
                     "x": { "type": "number" }, "y": { "type": "number" }, "w": { "type": "number" }, "h": { "type": "number" }
                 }
@@ -208,12 +222,37 @@ pub fn tools() -> Vec<Json> {
         }),
         json!({
             "name": OCR,
-            "description": "Read the text on screen (local OCR, English + German): of an image id (optionally a part x, y, w, h in its pixels), or of the focused monitor when no image is given.",
+            "description": "Read the text on screen (local OCR, English + German): of an image id (optionally a part x, y, w, h in its pixels), else of `window` (address) or of a monitor (`output`, default the focused one).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "image": { "type": "integer" },
+                    "output": { "type": "string" },
+                    "window": { "type": "string" },
                     "x": { "type": "number" }, "y": { "type": "number" }, "w": { "type": "number" }, "h": { "type": "number" }
+                }
+            }
+        }),
+        json!({
+            "name": SAVE,
+            "description": "Write an image (id from screen_capture, screen_zoom, screen_wait …) as a lossless full-resolution PNG: `file` (absolute .png path) or by default ~/Pictures/Screenshots/agent-….png. Returns the path.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "image": { "type": "integer" }, "file": { "type": "string" } },
+                "required": ["image"]
+            }
+        }),
+        json!({
+            "name": COMPARE,
+            "description": "Compare a screenshot with a reference picture pixel by pixel: `image` (id) or `file` (PNG) against `reference` (PNG path) or `reference_image` (id); same size needed. fuzz: allowed difference per colour channel in percent (default 8, like ImageMagick -fuzz). Returns the share of differing pixels and writes a difference image (reference greyed, differences red) next to the compared file as …-diff.png (an image id is saved first), shown as a picture.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "image": { "type": "integer" },
+                    "file": { "type": "string" },
+                    "reference": { "type": "string" },
+                    "reference_image": { "type": "integer" },
+                    "fuzz": { "type": "number" }
                 }
             }
         }),
@@ -230,6 +269,11 @@ struct Args {
     y: Option<f64>,
     w: Option<f64>,
     h: Option<f64>,
+    save: Option<bool>,
+    file: Option<String>,
+    reference: Option<String>,
+    reference_image: Option<u64>,
+    fuzz: Option<f64>,
 }
 
 impl Args {
@@ -251,9 +295,36 @@ pub fn call(app: &mut App, tool: &str, args: Json, reply: Reply) {
         return reply(app, Err(format!("not shown: {why}")));
     }
     match tool {
+        CAPTURE if a.save == Some(true) || a.file.is_some() => {
+            let file = a.file.clone();
+            let reply = Box::new(move |app: &mut App, r: Result<(String, Vec<String>), String>| match r {
+                Ok((t, imgs)) => {
+                    // "all" hands out several images: save each of this call's.
+                    let n = imgs.len().max(1);
+                    let ids: Vec<u64> = app.cap.agent.imgs.iter().rev().take(n).map(|(i, _)| *i).collect();
+                    let mut notes = Vec::new();
+                    for (k, id) in ids.iter().rev().enumerate() {
+                        let f = file.as_ref().map(|f| if n > 1 { f.replace(".png", &format!("-{}.png", k + 1)) } else { f.clone() });
+                        match save_image(app, *id, f.as_deref()) {
+                            Ok(p) => notes.push(format!("image {id} saved as {}", p.display())),
+                            Err(e) => notes.push(format!("image {id} not saved: {e}")),
+                        }
+                    }
+                    reply(app, Ok((format!("{t}\n{}", notes.join("\n")), imgs)))
+                }
+                Err(e) => reply(app, Err(e)),
+            });
+            capture(app, a, reply)
+        }
         CAPTURE => capture(app, a, reply),
         ZOOM => zoom(app, a, reply),
         OCR => ocr(app, a, reply),
+        SAVE => {
+            let Some(id) = a.image else { return reply(app, Err("image id missing".into())) };
+            let r = save_image(app, id, a.file.as_deref()).map(|p| (format!("image {id} saved as {}", p.display()), Vec::new()));
+            reply(app, r)
+        }
+        COMPARE => compare(app, a, reply),
         _ => reply(app, Err(format!("unknown tool {tool}"))),
     }
 }
@@ -485,15 +556,149 @@ fn ocr(app: &mut App, a: Args, reply: Reply) {
             done,
         );
     }
-    let Some(name) = super::focused_output(app) else { return done(app, Err("no output".into())) };
+    let src = match (&a.window, &a.output) {
+        (Some(w), _) => match window_source(app, w) {
+            Ok(s) => s,
+            Err(e) => return done(app, Err(e)),
+        },
+        (None, Some(o)) => Source::Output(o.clone()),
+        (None, None) => match super::focused_output(app) {
+            Some(n) => Source::Output(n),
+            None => return done(app, Err("no output".into())),
+        },
+    };
     wl::grab(
         app,
-        Source::Output(name),
+        src,
         false,
         Box::new(move |app: &mut App, r| match r {
             Ok(s) => background(app, "luneo-ocr", move || tesseract(&s, &langs), done),
             Err(e) => done(app, Err(e)),
         }),
+    );
+}
+
+/// The capture source of a window by address.
+fn window_source(app: &App, addr: &str) -> Result<Source, String> {
+    let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
+    let c = h.clients()?.into_iter().find(|c| c.address == addr).ok_or_else(|| format!("no window {addr}"))?;
+    Ok(Source::Window(c.stable_id))
+}
+
+/// Where an agent's PNG goes: `file` (absolute, .png, `~` expanded) or the screenshot folder.
+fn png_target(app: &App, id: u64, file: Option<&str>) -> Result<PathBuf, String> {
+    match file {
+        Some(f) => {
+            let p = PathBuf::from(super::expand_home(f));
+            if !p.is_absolute() {
+                return Err(format!("file {f}: needs an absolute path"));
+            }
+            if p.extension().and_then(|e| e.to_str()).is_none_or(|e| !e.eq_ignore_ascii_case("png")) {
+                return Err(format!("file {f}: must end in .png"));
+            }
+            if let Some(d) = p.parent() {
+                std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+            }
+            Ok(p)
+        }
+        None => {
+            let d = super::out::shot_dir(app);
+            std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
+            Ok(d.join(format!("agent-{}-{id}.png", super::out::stamp())))
+        }
+    }
+}
+
+/// Copies an image's full-resolution PNG out of the runtime dir.
+fn save_image(app: &App, id: u64, file: Option<&str>) -> Result<PathBuf, String> {
+    let img = image(app, id)?;
+    let to = png_target(app, id, file)?;
+    std::fs::copy(&img.path, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+    Ok(to)
+}
+
+/// `name.png` → `name-diff.png` next to it.
+fn diff_path(p: &std::path::Path) -> PathBuf {
+    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("image");
+    p.with_file_name(format!("{stem}-diff.png"))
+}
+
+/// Pixels differing by more than `fuzz` (0..255) in any channel, the largest difference and
+/// the difference picture (reference greyed and dimmed, differing pixels red).
+pub fn diff_images(a: &Shot, b: &Shot, fuzz: u8) -> (u64, u8, Shot) {
+    let mut px = vec![0u8; a.px.len()];
+    let (mut n, mut max) = (0u64, 0u8);
+    for ((o, p), q) in px.chunks_exact_mut(4).zip(a.px.chunks_exact(4)).zip(b.px.chunks_exact(4)) {
+        let d = (0..3).map(|k| p[k].abs_diff(q[k])).max().unwrap_or(0);
+        max = max.max(d);
+        if d > fuzz {
+            n += 1;
+            o.copy_from_slice(&[255, 0, 0, 255]);
+        } else {
+            let g = ((q[0] as u32 * 3 + q[1] as u32 * 6 + q[2] as u32) / 10 / 3 + 40) as u8;
+            o.copy_from_slice(&[g, g, g, 255]);
+        }
+    }
+    (n, max, Shot { w: a.w, h: a.h, px })
+}
+
+fn compare(app: &mut App, a: Args, reply: Reply) {
+    // The compared picture: a file, or an image id (saved first, so the diff has a place).
+    let actual = match (&a.file, a.image) {
+        (Some(f), None) => PathBuf::from(super::expand_home(f)),
+        (None, Some(id)) => match save_image(app, id, None) {
+            Ok(p) => p,
+            Err(e) => return reply(app, Err(e)),
+        },
+        _ => return reply(app, Err("give exactly one of image, file".into())),
+    };
+    let reference = match (&a.reference, a.reference_image) {
+        (Some(f), None) => PathBuf::from(super::expand_home(f)),
+        (None, Some(id)) => match image(app, id) {
+            Ok(i) => i.path,
+            Err(e) => return reply(app, Err(e)),
+        },
+        _ => return reply(app, Err("give exactly one of reference, reference_image".into())),
+    };
+    let fuzz = (a.fuzz.unwrap_or(8.0).clamp(0.0, 100.0) / 100.0 * 255.0).round() as u8;
+    let out = diff_path(&actual);
+    background(
+        app,
+        "luneo-agent",
+        move || -> Result<(String, Vec<u8>), String> {
+            let x = load_png(&actual)?;
+            let r = load_png(&reference)?;
+            if (x.w, x.h) != (r.w, r.h) {
+                return Err(format!(
+                    "sizes differ: {} is {}x{}, {} is {}x{}",
+                    actual.display(),
+                    x.w,
+                    x.h,
+                    reference.display(),
+                    r.w,
+                    r.h
+                ));
+            }
+            let (n, max, d) = diff_images(&x, &r, fuzz);
+            std::fs::write(&out, png(&d)?).map_err(|e| format!("{}: {e}", out.display()))?;
+            let total = x.w as u64 * x.h as u64;
+            let text = format!(
+                "{} of {total} pixels differ ({:.3} %) beyond fuzz {:.0} %; largest channel difference {max}/255 ({}x{} px). Compared {} with {}; difference image {} (red = different).",
+                n,
+                n as f64 * 100.0 / total.max(1) as f64,
+                fuzz as f64 / 2.55,
+                x.w,
+                x.h,
+                actual.display(),
+                reference.display(),
+                out.display()
+            );
+            Ok((text, jpeg(&fit(&d, LONG_EDGE))?))
+        },
+        move |app: &mut App, r| match r {
+            Ok((t, jpg)) => reply(app, Ok((t, vec![base64(&jpg)]))),
+            Err(e) => reply(app, Err(e)),
+        },
     );
 }
 
@@ -504,10 +709,26 @@ pub fn state(app: &App) -> Json {
         "images": a.imgs.iter().map(|(i, m)| json!({ "id": i, "full": m.full, "shown": m.shown })).collect::<Vec<_>>(),
         "grants": a.grants.values().map(|g| json!({ "agent": g.agent, "idle_s": g.last.elapsed().as_secs() })).collect::<Vec<_>>(),
         "revoked": a.revoked.len(),
+        "clipboard_read": a.clip_read.len(),
     })
 }
 
 /// Removes images left from an earlier run.
 pub fn clean() {
     let _ = std::fs::remove_dir_all(dir());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diff_counts_pixels_beyond_fuzz() {
+        let a = Shot { w: 2, h: 1, px: vec![10, 10, 10, 255, 200, 0, 0, 255] };
+        let b = Shot { w: 2, h: 1, px: vec![12, 10, 10, 255, 0, 0, 0, 255] };
+        let (n, max, d) = diff_images(&a, &b, 20);
+        assert_eq!((n, max), (1, 200));
+        assert_eq!(&d.px[4..8], &[255, 0, 0, 255]);
+        assert_ne!(&d.px[0..4], &[255, 0, 0, 255]);
+    }
 }

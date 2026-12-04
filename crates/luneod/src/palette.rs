@@ -241,6 +241,8 @@ pub struct Palette {
     wheel: f32,
     /// Search in the AI view (Ctrl+F): text and current hit (wraps at the hit count).
     ai_find: Option<(String, usize)>,
+    /// Ctrl+A: the whole query is selected (typing replaces it, Backspace clears it).
+    all: bool,
 }
 
 impl Palette {
@@ -266,6 +268,7 @@ impl Palette {
             ai_lines: Cell::new((0, 0, 0)),
             wheel: 0.0,
             ai_find: None,
+            all: false,
         }
     }
 }
@@ -1146,6 +1149,52 @@ pub fn hide(app: &mut App) {
     ipc::broadcast(app, "palette", json!({ "open": false }));
 }
 
+/// Replaces the query (MCP `palette_show` with `query`).
+pub fn set_query(app: &mut App, q: &str) {
+    if let Some(p) = app.ui.pal.open.as_mut() {
+        p.all = false;
+    }
+    let q = q.to_string();
+    edit(app, |s| *s = q);
+    sync_preview(app);
+    draw(app, ui::panel_vis(app));
+}
+
+/// Sends the query's AI request (`< …`) like Enter would.
+pub fn submit_ai(app: &mut App) -> Result<(), String> {
+    let q = app.ui.pal.open.as_ref().map(|p| p.query.clone()).ok_or("palette is not open")?;
+    let text = q.trim_start().strip_prefix('<').map(str::trim).filter(|t| !t.is_empty()).ok_or("no AI request in the input")?;
+    let text = text.to_string();
+    crate::ai::ask(app, &text, false, false, false)?;
+    if let Some(p) = app.ui.pal.open.as_mut() {
+        p.query = "<".into();
+        p.ai_sel = 0;
+        p.ai_scroll.set(0);
+        p.ai_find = None;
+    }
+    search(app);
+    draw(app, ui::panel_vis(app));
+    Ok(())
+}
+
+/// Runs the query's shell command (`> …`) like Enter (terminal) or Shift+Enter (`background`)
+/// would; the palette closes like after the key.
+pub fn submit_shell(app: &mut App, background: bool) -> Result<(), String> {
+    let p = app.ui.pal.open.as_ref().ok_or("palette is not open")?;
+    let e = p
+        .results
+        .iter()
+        .find(|e| e.kind == Kind::Shell && matches!(e.run, Run::Terminal(_)))
+        .cloned()
+        .ok_or("no shell command in the input")?;
+    if run(app, &e, background) {
+        close(app);
+        return Ok(());
+    }
+    // A failure is shown as the palette's note.
+    Err(app.ui.pal.open.as_ref().and_then(|p| p.note.as_ref().map(|n| n.0.clone())).unwrap_or_else(|| "not run".into()))
+}
+
 /// Opens the palette (if needed) on the AI view of the current session.
 pub fn open_ai(app: &mut App) {
     if !is_open(app) {
@@ -1663,6 +1712,74 @@ pub fn scroll(app: &mut App, dy: f32) {
     draw(app, ui::panel_vis(app));
 }
 
+/// Ctrl+A selects the whole query; while selected, typing replaces it, Backspace / Delete
+/// clear it, Ctrl+C copies it and Ctrl+V replaces it. Other keys drop the selection and go on
+/// as usual. True: handled.
+fn select_all_key(app: &mut App, k: &KeyIn) -> bool {
+    let Some(p) = app.ui.pal.open.as_mut() else { return false };
+    if p.secret.is_some() || p.sub.is_some() {
+        p.all = false;
+        return false;
+    }
+    let modifier = matches!(
+        k.sym,
+        Keysym::Control_L | Keysym::Control_R | Keysym::Shift_L | Keysym::Shift_R | Keysym::Alt_L | Keysym::Alt_R
+    );
+    if modifier {
+        return false;
+    }
+    if k.ctrl && matches!(k.sym, Keysym::a | Keysym::A) {
+        // The AI view's bare "<" counts as empty.
+        let empty = selected_text(&p.query).trim().is_empty();
+        p.all = !empty;
+        return true;
+    }
+    if !p.all {
+        return false;
+    }
+    p.all = false;
+    match k.sym {
+        Keysym::c | Keysym::C if k.ctrl => {
+            let q = selected_text(&p.query).to_string();
+            p.all = true;
+            match crate::clipboard::copy_text(app, &q) {
+                Ok(_) => set_note(app, "input copied".to_string(), false),
+                Err(e) => set_note(app, e, true),
+            }
+            true
+        }
+        Keysym::BackSpace | Keysym::Delete => {
+            edit(app, |q| *q = keep_prefix(q).to_string());
+            sync_preview(app);
+            true
+        }
+        Keysym::v | Keysym::V if k.ctrl => {
+            edit(app, |q| *q = keep_prefix(q).to_string());
+            crate::clipboard::read_text(app, pasted);
+            true
+        }
+        _ => match k.text.as_deref().filter(|t| !k.ctrl && !k.alt && !t.chars().any(char::is_control)) {
+            Some(t) => {
+                let t = t.to_string();
+                edit(app, |q| *q = format!("{}{t}", keep_prefix(q)));
+                sync_preview(app);
+                true
+            }
+            None => false,
+        },
+    }
+}
+
+/// The AI prefix stays when a selected query is replaced (the AI view stays open).
+fn keep_prefix(q: &str) -> &'static str {
+    if q.trim_start().starts_with('<') { "<" } else { "" }
+}
+
+/// What Ctrl+A selects: the query without the AI prefix (shown as a label).
+fn selected_text(q: &str) -> &str {
+    q.trim_start().strip_prefix('<').map_or(q, str::trim_start)
+}
+
 /// Keys while an API key is typed. True: handled.
 fn secret_key(app: &mut App, k: &KeyIn) -> bool {
     let Some(provider) = app.ui.pal.open.as_ref().and_then(|p| p.secret.clone()) else { return false };
@@ -1704,6 +1821,10 @@ fn secret_key(app: &mut App, k: &KeyIn) -> bool {
 pub fn key(app: &mut App, k: KeyIn) {
     let t0 = Instant::now();
     let k_sym = k.sym;
+    if select_all_key(app, &k) {
+        draw(app, ui::panel_vis(app));
+        return;
+    }
     if secret_key(app, &k) || ai_key(app, &k) {
         if is_open(app) {
             draw(app, ui::panel_vis(app));
@@ -2186,6 +2307,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, p: &Palette, vis: f32, ai: Option<&AiVie
                 q = rest.trim_start();
             }
             let shown = fit_tail(c, q, qf, w - (tx - x) - pad - 8.0);
+            if p.all && !shown.is_empty() {
+                let sw = c.measure(&shown, qf);
+                c.rrect(tx - 3.0, cy - t.fs_large * 0.75, sw + 6.0, t.fs_large * 1.5, 3.0, t.accent.with_alpha(0.28));
+            }
             let qw = c.text(tx, cy, &shown, qf, t.text);
             c.rect(tx + qw + 2.0, cy - t.fs_large * 0.65, 2.0, t.fs_large * 1.3, t.accent);
         }
@@ -2399,6 +2524,8 @@ pub fn state(app: &App) -> Json {
         Some(p) => json!({
             "open": true,
             "query": p.query,
+            "mode": format!("{:?}", p.mode).to_lowercase(),
+            "selected_all": p.all,
             "results": p.results.iter().take(12).map(|e| json!({ "kind": e.kind.tag(), "title": e.title, "detail": e.detail })).collect::<Vec<_>>(),
             "count": p.results.len(),
             "selected": p.sel,
@@ -2440,6 +2567,9 @@ pub fn type_keys(app: &mut App, keys: &str) -> Result<(), String> {
                 "u" => Keysym::u,
                 "w" => Keysym::w,
                 "v" => Keysym::v,
+                "a" => Keysym::a,
+                "c" => Keysym::c,
+                "del" => Keysym::Delete,
                 "lt" => {
                     key(app, KeyIn { sym: Keysym::less, text: Some("<".into()), ctrl: false, shift: false, alt: false });
                     continue;
@@ -2461,6 +2591,15 @@ pub fn type_keys(app: &mut App, keys: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn select_all_keeps_the_ai_prefix() {
+        assert_eq!(selected_text("< make it dark"), "make it dark");
+        assert_eq!(selected_text("firefox"), "firefox");
+        assert_eq!(keep_prefix("< x"), "<");
+        assert_eq!(keep_prefix("x"), "");
+    }
+
     use super::*;
 
     #[test]

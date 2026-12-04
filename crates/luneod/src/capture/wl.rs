@@ -79,7 +79,10 @@ struct Job {
     frame: Option<ExtImageCopyCaptureFrameV1>,
     size: Option<(u32, u32)>,
     formats: Vec<wl_shm::Format>,
-    buf: Option<(File, wl_buffer::WlBuffer, wl_shm::Format)>,
+    /// The buffer and the size it was made for (the session's size may change later).
+    buf: Option<(File, wl_buffer::WlBuffer, wl_shm::Format, (u32, u32))>,
+    /// Frames retried after the source changed size.
+    retries: u8,
 }
 
 impl Drop for Job {
@@ -91,7 +94,7 @@ impl Drop for Job {
             s.destroy();
         }
         self.source.destroy();
-        if let Some((_, b, _)) = self.buf.take() {
+        if let Some((_, b, _, _)) = self.buf.take() {
             b.destroy();
         }
     }
@@ -170,7 +173,7 @@ thread_local! {
 
 impl Job {
     fn new(source: ExtImageCaptureSourceV1, done: Done) -> Job {
-        Job { done: Some(done), source, session: None, frame: None, size: None, formats: Vec::new(), buf: None }
+        Job { done: Some(done), source, session: None, frame: None, size: None, formats: Vec::new(), buf: None, retries: 0 }
     }
 }
 
@@ -256,7 +259,7 @@ fn constraints_done(app: &mut App, id: u64) {
         let pool = w.shm.as_ref().expect("checked").create_pool(file.as_fd(), len as i32, &qh, GlobalData);
         let buf = pool.create_buffer(0, bw as i32, bh as i32, bw as i32 * 4, fmt, &qh, GlobalData);
         pool.destroy();
-        job.buf = Some((file, buf, fmt));
+        job.buf = Some((file, buf, fmt, (bw, bh)));
     }
     if job.frame.is_none() {
         let session = job.session.as_ref().expect("session");
@@ -270,11 +273,35 @@ fn constraints_done(app: &mut App, id: u64) {
 
 fn ready(app: &mut App, id: u64) {
     let Some(job) = app.cap.wl.jobs.get(&id) else { return };
-    let (Some((w, h)), Some((file, _, fmt))) = (job.size, job.buf.as_ref()) else {
+    // The buffer's own size: the session may announce a new one (window resized) before the
+    // frame is ready, and reading past the memfd's end would be SIGBUS.
+    let Some((file, _, fmt, (w, h))) = job.buf.as_ref() else {
         return finish(app, id, Err("frame without buffer".into()));
     };
+    let (w, h) = (*w, *h);
     let r = read_rgba(file, w, h, *fmt).map(|px| Shot { w, h, px });
     finish(app, id, r);
+}
+
+/// The frame failed: after a size change (window still opening or resizing) a new buffer
+/// is made for the new size and the frame is taken again.
+fn frame_failed(app: &mut App, id: u64, reason: wayland_client::WEnum<ext_image_copy_capture_frame_v1::FailureReason>) {
+    use ext_image_copy_capture_frame_v1::FailureReason as R;
+    let retry = matches!(reason, wayland_client::WEnum::Value(R::BufferConstraints))
+        && app.cap.wl.jobs.get(&id).is_some_and(|j| j.retries < 5 && j.session.is_some());
+    if !retry {
+        return finish(app, id, Err(format!("capture failed ({reason:?})")));
+    }
+    if let Some(j) = app.cap.wl.jobs.get_mut(&id) {
+        j.retries += 1;
+        if let Some(f) = j.frame.take() {
+            f.destroy();
+        }
+        if let Some((_, b, _, _)) = j.buf.take() {
+            b.destroy();
+        }
+    }
+    constraints_done(app, id);
 }
 
 fn memfd(len: usize) -> Result<File, String> {
@@ -362,7 +389,7 @@ impl Dispatch2<ExtImageCopyCaptureFrameV1, App> for JobData {
         use ext_image_copy_capture_frame_v1::Event as E;
         match ev {
             E::Ready => ready(app, self.0),
-            E::Failed { reason } => finish(app, self.0, Err(format!("capture failed ({reason:?})"))),
+            E::Failed { reason } => frame_failed(app, self.0, reason),
             _ => {}
         }
     }
