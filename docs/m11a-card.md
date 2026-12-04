@@ -8,9 +8,9 @@ One surface replaces the palette, the info panel (strip + column), the side colu
 corners: the panel on Super+Space (`luneo panel`). Hidden, luneo shows nothing but OSD, toasts and pills.
 
 - `card.rs`: card state, geometry, open/close fade (alpha + offset), the dim catcher, the dashboard paint, areas
-  and keys, snapshots. Size: w = min(max(W·2/3, 1400), 2200, W−64), h = min(max(H·3/4, 820), 1100, H−64);
-  wide (three columns: quick settings 420 | main | notifications 440) from w ≥ 1800, else narrow (main +
-  notifications/quick settings 400, status line under the search).
+  and keys, snapshots. Size: fixed 1216×736 logical px on every output (eDP-1 as reference, KC 2026-12-04;
+  clipped to W−64 × H−64 on smaller outputs): search, status line under it, main area + side column 400
+  (feed, quick settings at the bottom). The three-column wide layout of M11a is gone.
 - `palette.rs` is now the search and the modes of the panel: all, themes, backgrounds, clipboard, emoji, menu and
   the new `keys` (F1). Results carry match indices (nucleo) for highlighting. The input has a cursor
   (Left/Right, Ctrl = word, Home/End, Ctrl+E, Backspace/Delete at the cursor, Ctrl+U/W, Shift+Insert and

@@ -2,12 +2,11 @@
 //! with the search on top and the dashboard around the main area. Super+Space (CLI/MCP
 //! `panel`) is the only trigger; nothing of it is visible while closed.
 //!
-//! Wide outputs get three columns: clock + date over quick settings on the left, the search
-//! over the main area in the middle (workspace row + recent list, results, modes, the AI
-//! view), meters/network/battery over the feed on the right (media, needs, notifications).
-//! Narrow outputs (eDP-1) get two: main + one side column (feed, quick settings) with the
-//! status as a line under the search. A dimming catcher lies under the card; a click on it
-//! closes the card.
+//! The card has the same size on every output, sized for the internal display (eDP-1, KC 2026-12-04):
+//! the search, a status line under it (clock + date, meters/network/battery), then two columns:
+//! the main area (workspace row + recent list, results, modes, the AI view) and a side column
+//! (media, needs, notifications, quick settings at the bottom). A dimming catcher lies under the
+//! card; a click on it closes the card.
 //!
 //! The search field always has the keyboard. With an empty query the arrow keys move a
 //! selection across the areas (within a column up/down, at the edge into the neighbour);
@@ -37,13 +36,12 @@ const LOAD_TICK: Duration = Duration::from_secs(1);
 const BIND_DELAY: Duration = Duration::from_millis(120);
 /// Desktop dimming behind the card.
 const DIM: Rgba = Rgba(0, 0, 0, 102);
-/// Column widths of the wide layout and the side column of the narrow one.
-const LEFT_W: f32 = 420.0;
-const RIGHT_W: f32 = 440.0;
+/// Card size on every output (logical px): what fits KC's internal display (eDP-1, 1280×800 logical at
+/// scale 1.5, minus 32 px on each side). Larger outputs get the same card, smaller ones a clipped one.
+const CARD_W: f32 = 1216.0;
+const CARD_H: f32 = 736.0;
+/// Width of the side column (feed, quick settings).
 const SIDE_W: f32 = 400.0;
-/// Below this card width the layout has two columns.
-const WIDE_MIN: f32 = 1800.0;
-const TOP_H: f32 = 64.0;
 const SEARCH_H: f32 = 56.0;
 const STATUS_H: f32 = 38.0;
 const FOOT_H: f32 = 34.0;
@@ -76,47 +74,39 @@ pub struct Geo {
     pub y: f32,
     pub w: f32,
     pub h: f32,
-    pub wide: bool,
 }
 
 impl Geo {
     fn gap(t: &Theme) -> f32 {
         (t.pad - 2.0).max(8.0)
     }
-    /// Top of the body (under the search row and, narrow, the status line).
+    /// Top of the body (under the search row and the status line).
     fn body_y(&self) -> f32 {
-        self.y + if self.wide { TOP_H } else { SEARCH_H + STATUS_H }
+        self.y + SEARCH_H + STATUS_H
     }
     fn body_h(&self) -> f32 {
         self.y + self.h - FOOT_H - self.body_y()
     }
-    /// (x, w) of the left column (wide only), the main area and the right column.
-    fn columns(&self, t: &Theme) -> (Option<(f32, f32)>, (f32, f32), (f32, f32)) {
+    /// (x, w) of the main area and the side column.
+    fn columns(&self, t: &Theme) -> ((f32, f32), (f32, f32)) {
         let g = Geo::gap(t);
-        if self.wide {
-            let lx = self.x + g;
-            let rx = self.x + self.w - g - RIGHT_W;
-            let mx = lx + LEFT_W + g;
-            (Some((lx, LEFT_W)), (mx, rx - g - mx), (rx, RIGHT_W))
-        } else {
-            let rx = self.x + self.w - g - SIDE_W;
-            let mx = self.x + g;
-            (None, (mx, rx - g - mx), (rx, SIDE_W))
-        }
+        let rx = self.x + self.w - g - SIDE_W;
+        let mx = self.x + g;
+        ((mx, rx - g - mx), (rx, SIDE_W))
     }
 }
 
-/// Card size on an output of logical size `ow`×`oh` (2/3 × 3/4, capped at 2200×1100).
+/// Card size on an output of logical size `ow`×`oh`: the fixed card, clipped to outputs smaller than it.
 fn card_size(ow: f32, oh: f32) -> (f32, f32) {
-    let w = (ow * 2.0 / 3.0).max(1400.0).min(2200.0).min(ow - 64.0).max(320.0);
-    let h = (oh * 3.0 / 4.0).max(820.0).min(1100.0).min(oh - 64.0).max(240.0);
+    let w = CARD_W.min(ow - 64.0).max(320.0);
+    let h = CARD_H.min(oh - 64.0).max(240.0);
     (w.round(), h.round())
 }
 
 pub fn geo(t: &Theme, ow: f32, oh: f32) -> Geo {
     let (w, h) = card_size(ow, oh);
     let (side, top, _) = panel::shadow_room(t);
-    Geo { x: side, y: top, w, h, wide: w >= WIDE_MIN }
+    Geo { x: side, y: top, w, h }
 }
 
 /// Surface size for `g`: the card plus shadow room.
@@ -464,34 +454,22 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
     panel::enter(c, t, vis);
     let start = c.mark();
     let gap = Geo::gap(t);
-    let (left, (mx, mw), (rx, rw)) = g.columns(t);
+    let ((mx, mw), (rx, rw)) = g.columns(t);
     let ai = palette::ai_model(app);
 
-    // Top: clock + date | search | status (wide); search, then a status line (narrow).
-    let num_f = panel::num(t, t.fs_large + 4.0, false);
+    // Top: the search, then a status line (clock + date, meters/network/battery).
     let date_f = panel::ui(t, t.fs_body, false);
     let clock_col = if t.accent_figures { t.accent } else { t.text };
     let sv = StatusView { load: &v.load, sys: v.sys.as_ref() };
-    if g.wide {
-        let cy = g.y + TOP_H / 2.0;
-        let lx = left.map_or(g.x + gap, |l| l.0) + 8.0;
-        let cw = c.text(lx, cy, &v.clock.0, num_f, clock_col);
-        c.text(lx + cw + 14.0, cy, &v.clock.1, date_f, t.muted);
-        // The status meters may reach into the main column: the search (and its hints) ends before them.
-        let sx = panel::paint_status(c, t, &sv, rx + rw - 8.0, cy);
-        palette::paint_input(c, t, p, mx, g.y, mw.min(sx - 24.0 - mx), TOP_H);
-        c.rect(g.x, g.y + TOP_H, g.w, t.border, t.line);
-    } else {
-        palette::paint_input(c, t, p, g.x + gap, g.y, g.w - 2.0 * gap, SEARCH_H);
-        c.rect(g.x, g.y + SEARCH_H, g.w, t.border, t.line);
-        let cy = g.y + SEARCH_H + STATUS_H / 2.0;
-        let lx = g.x + gap + 8.0;
-        let cf = panel::num(t, t.fs_body + 2.0, false);
-        let cw = c.text(lx, cy, &v.clock.0, cf, clock_col);
-        c.text(lx + cw + 12.0, cy, &v.clock.1, date_f, t.muted);
-        panel::paint_status(c, t, &sv, g.x + g.w - gap - 8.0, cy);
-        c.rect(g.x, g.y + SEARCH_H + STATUS_H, g.w, t.border, t.line);
-    }
+    palette::paint_input(c, t, p, g.x + gap, g.y, g.w - 2.0 * gap, SEARCH_H);
+    c.rect(g.x, g.y + SEARCH_H, g.w, t.border, t.line);
+    let cy = g.y + SEARCH_H + STATUS_H / 2.0;
+    let lx = g.x + gap + 8.0;
+    let cf = panel::num(t, t.fs_body + 2.0, false);
+    let cw = c.text(lx, cy, &v.clock.0, cf, clock_col);
+    c.text(lx + cw + 12.0, cy, &v.clock.1, date_f, t.muted);
+    panel::paint_status(c, t, &sv, g.x + g.w - gap - 8.0, cy);
+    c.rect(g.x, g.y + SEARCH_H + STATUS_H, g.w, t.border, t.line);
 
     // Body.
     let by = g.body_y() + gap;
@@ -502,14 +480,11 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
     let dash = palette::dashboard(app, p);
     palette::paint_main(c, t, p, ai.as_ref(), dash.then_some(v.ws.as_slice()), mx, by, mw, bh, &mut hits);
 
-    // Quick settings: left column (wide) or the bottom of the side column (narrow).
+    // Quick settings: the bottom of the side column.
     let qcols = 2usize;
     let qrows = v.quick.len().div_ceil(qcols);
     let q_h = 30.0 + qrows as f32 * (TILE_H + 8.0) + t.pad;
-    let (qx, qy, qw) = match left {
-        Some((lx, lw)) => (lx, by, lw),
-        None => (rx, by + bh - q_h, rw),
-    };
+    let (qx, qy, qw) = (rx, by + bh - q_h, rw);
     if !v.quick.is_empty() {
         block(c, t, qx, qy, qw, q_h);
         let ty = section(c, t, qx, qy, "Quick settings", None);
@@ -525,7 +500,7 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
 
     // Feed: media, needs, notifications.
     let mut fy = by;
-    let feed_end = if left.is_some() || v.quick.is_empty() { by + bh } else { qy - gap };
+    let feed_end = if v.quick.is_empty() { by + bh } else { qy - gap };
     if let Some(m) = &v.ru.media {
         let mark = c.mark();
         let mut mh = Hits::default();
@@ -678,13 +653,10 @@ pub fn key(app: &mut App, k: KeyIn) {
 
 /// Keys of the main list on the dashboard that leave it. True: handled.
 fn dash_key(app: &mut App, k: &KeyIn) -> bool {
-    let wide = is_wide(app);
     let at_top = app.ui.pal.open.as_ref().is_some_and(|p| p.sel() == 0);
     let has_ws = !workspaces(app).is_empty();
-    let has_quick = !palette::quick_entries(app).is_empty();
     let focused = ws_index(app, |w| w.focused).unwrap_or(0);
     let area = match k.sym {
-        Keysym::Left if wide && has_quick => Area::Left,
         Keysym::Right => Area::Right,
         Keysym::Up if at_top && has_ws => Area::Ws,
         _ => return false,
@@ -699,11 +671,6 @@ fn dash_key(app: &mut App, k: &KeyIn) -> bool {
     true
 }
 
-fn is_wide(app: &App) -> bool {
-    let (ow, oh) = out_size(app, app.ui.card.output.as_deref());
-    geo(&app.theme, ow, oh).wide
-}
-
 fn ws_index(app: &App, f: impl Fn(&WsView) -> bool) -> Option<usize> {
     workspaces(app).iter().flat_map(|(_, w)| w.iter()).position(f)
 }
@@ -715,7 +682,6 @@ fn first_feed(app: &mut App) {
 
 /// Keys while the selection is outside the main list. True: handled.
 fn area_key(app: &mut App, area: Area, k: &KeyIn) -> bool {
-    let wide = is_wide(app);
     let nq = palette::quick_entries(app).len();
     let n = app.core.items.len();
     let set = |app: &mut App, a: Area| {
@@ -730,7 +696,6 @@ fn area_key(app: &mut App, area: Area, k: &KeyIn) -> bool {
             let i = app.ui.pal.open.as_ref().map_or(0, |p| p.ws_sel).min(chips.len().saturating_sub(1));
             match k.sym {
                 Keysym::Left if i > 0 => app.ui.pal.open.as_mut().expect("open").ws_sel = i - 1,
-                Keysym::Left if wide && nq > 0 => set(app, Area::Left),
                 Keysym::Right if i + 1 < chips.len() => app.ui.pal.open.as_mut().expect("open").ws_sel = i + 1,
                 Keysym::Right => {
                     set(app, Area::Right);
@@ -755,13 +720,12 @@ fn area_key(app: &mut App, area: Area, k: &KeyIn) -> bool {
             match k.sym {
                 Keysym::Left if i % cols > 0 => put(app, i - 1),
                 Keysym::Right if i % cols + 1 < cols && i + 1 < nq => put(app, i + 1),
-                Keysym::Right | Keysym::Left if wide => set(app, Area::Main),
                 Keysym::Left => set(app, Area::Main),
                 Keysym::Right => {}
                 Keysym::Down if i + cols < nq => put(app, i + cols),
                 Keysym::Down => {}
                 Keysym::Up if i >= cols => put(app, i - cols),
-                Keysym::Up if !wide && n > 0 => {
+                Keysym::Up if n > 0 => {
                     set(app, Area::Right);
                     app.ui.sel = Some(n - 1);
                 }
@@ -783,7 +747,7 @@ fn area_key(app: &mut App, area: Area, k: &KeyIn) -> bool {
                     app.ui.sel = None;
                 }
                 Keysym::Down if app.ui.sel.is_some_and(|s| s + 1 < n) => app.ui.sel = app.ui.sel.map(|s| s + 1),
-                Keysym::Down if !wide && nq > 0 => {
+                Keysym::Down if nq > 0 => {
                     set(app, Area::Left);
                     app.ui.sel = None;
                 }
@@ -862,7 +826,7 @@ pub fn surface_closed(app: &mut App) {
 // ---------------------------------------------------------------------------------------------
 // Snapshot and state
 
-/// Renders the card offscreen as PAM files into `dir` for each mode (plus a narrow layout):
+/// Renders the card offscreen as PAM files into `dir` for each mode:
 /// visual checks while the screen is off. Returns the file names.
 pub fn snapshot(app: &mut App, scale: f32, query: &str) -> Result<Vec<(String, (u32, u32, Vec<u8>))>, String> {
     if is_open(app) {
@@ -879,7 +843,6 @@ pub fn snapshot(app: &mut App, scale: f32, query: &str) -> Result<Vec<(String, (
     let mut files = Vec::new();
     let mut shots: Vec<(String, palette::Mode, String, (f32, f32))> = vec![
         ("dash".into(), palette::Mode::All, String::new(), (ow, oh)),
-        ("narrow".into(), palette::Mode::All, String::new(), (1536.0, 960.0)),
         ("themes".into(), palette::Mode::Themes, String::new(), (ow, oh)),
         ("backgrounds".into(), palette::Mode::Backgrounds, String::new(), (ow, oh)),
         ("clipboard".into(), palette::Mode::Clipboard, String::new(), (ow, oh)),
