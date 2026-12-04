@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>luneo M10 – second panel column</title>
+<style>
+/* Tokens copied from crates/render/src/theme.rs */
+body[data-theme="ember"] {
+  --font: "JetBrainsMono Nerd Font", monospace; --num: "JetBrainsMono Nerd Font", monospace;
+  --surface: #000; --surface-2: #0e0e0e; --surface-hi: #1a1a1a; --line: #2a2a2a; --line-strong: #3a3a3a;
+  --text: #d8d2c6; --muted: #7d776c; --faint: #4a463f; --accent: #e68e0d; --on-accent: #000; --active: #00f0ff;
+  --warn: #d35f5f; --radius: 2px; --pill: 2px; --pad: 10px; --gap: 8px; --inset: 0px; --shadow: none;
+  --strong: 700; --label-tt: uppercase; --fs-large: 18px;
+}
+body[data-theme="lunar"] {
+  --font: "Adwaita Sans", sans-serif; --num: "Adwaita Mono", monospace;
+  --surface: #17181b; --surface-2: #1e1f23; --surface-hi: #2a2c31; --line: #2c2e33; --line-strong: #3b3e44;
+  --text: #e6e6e3; --muted: #8d8f94; --faint: #55585e; --accent: #c9d3e6; --on-accent: #101114; --active: #fff;
+  --warn: #e5826b; --radius: 10px; --pill: 999px; --pad: 12px; --gap: 10px; --inset: 8px;
+  --shadow: 0 8px 28px rgba(0,0,0,.45); --strong: 600; --label-tt: none; --fs-large: 20px;
+}
+body[data-theme="glass"] {
+  --font: "Adwaita Sans", sans-serif; --num: "Adwaita Sans", sans-serif;
+  --surface: rgba(24,26,34,.58); --surface-2: rgba(255,255,255,.06); --surface-hi: rgba(255,255,255,.12);
+  --line: rgba(255,255,255,.09); --line-strong: rgba(255,255,255,.16);
+  --text: #f2f3f7; --muted: #a4a9b6; --faint: #6b7080; --accent: #8fb0ff; --on-accent: #0c1020; --active: #fff;
+  --warn: #ff8a78; --radius: 16px; --pill: 999px; --pad: 14px; --gap: 10px; --inset: 8px;
+  --shadow: 0 12px 40px rgba(0,0,0,.35); --strong: 600; --label-tt: none; --fs-large: 22px;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #20242a; color: #ddd; font: 13px "Adwaita Sans", sans-serif; }
+header.ctl { display: flex; gap: 18px; align-items: center; padding: 10px 16px; background: #111; border-bottom: 1px solid #333; flex-wrap: wrap; }
+header.ctl .grp { display: flex; gap: 4px; align-items: center; }
+header.ctl .grp b { color: #888; font-weight: 400; margin-right: 6px; }
+header.ctl button { background: #222; color: #ccc; border: 1px solid #444; border-radius: 4px; padding: 4px 10px; font: inherit; cursor: pointer; }
+header.ctl button.on { background: #e68e0d; color: #000; border-color: #e68e0d; }
+header.ctl .hint { color: #777; margin-left: auto; }
+.note { padding: 8px 16px; color: #aaa; max-width: 1300px; line-height: 1.45; }
+.note b { color: #ddd; }
+
+.screen { position: relative; width: 1180px; height: 860px; margin: 8px 16px 24px; overflow: hidden;
+  background: #303640 url("../m1/wall.jpg") right top / cover; border-radius: 6px; font-family: var(--font); color: var(--text); font-size: 14px; }
+.win { position: absolute; background: #14161a; border: 1px solid #2a2e35; border-radius: 6px; }
+.surf { position: absolute; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
+body[data-theme="glass"] .surf { backdrop-filter: blur(24px) saturate(1.2); }
+
+/* strip */
+.strip { left: var(--inset); right: var(--inset); top: var(--inset); height: 36px; display: flex; align-items: center; padding: 0 12px; gap: 18px; }
+body[data-theme="ember"] .strip { border-width: 0 0 1px 0; border-radius: 0; }
+.strip .ws { display: flex; gap: 4px; }
+.strip .ws span { padding: 2px 8px; color: var(--muted); border-radius: var(--pill); }
+.strip .ws span.cur { color: var(--text); background: var(--surface-hi); }
+body[data-theme="ember"] .strip .ws span.cur { background: none; box-shadow: inset 0 -2px 0 var(--active); border-radius: 0; }
+.strip .clock { margin: 0 auto; font-family: var(--num); }
+body[data-theme="ember"] .strip .clock { color: var(--accent); }
+.strip .sys { color: var(--muted); font-family: var(--num); font-size: 12px; display: flex; gap: 12px; }
+
+/* columns */
+.col { top: calc(36px + var(--inset) + 8px); width: 380px; padding: 0; }
+.col.right { right: var(--inset); }
+.col.left { right: calc(var(--inset) + 380px + 8px); }
+.sec { display: flex; justify-content: space-between; align-items: baseline; padding: var(--pad) var(--pad) 6px; font-size: 11px; color: var(--muted); text-transform: var(--label-tt); letter-spacing: .04em; }
+.sec a { color: var(--muted); text-decoration: none; text-transform: none; font-size: 12px; }
+.sec .cnt { font-family: var(--num); color: var(--faint); }
+hr.sep { border: 0; border-top: 1px solid var(--line); margin: 4px 0 0; }
+
+/* right column contents (abbreviated) */
+.media { display: flex; gap: 12px; align-items: center; padding: var(--pad); border-bottom: 1px solid var(--line); }
+.media .cover { width: 52px; height: 52px; background: var(--surface-hi); border-radius: var(--radius); display: grid; place-items: center; color: var(--muted); font-size: 22px; }
+.media .t b { display: block; font-size: var(--fs-large); font-weight: var(--strong); }
+.media .t small { color: var(--muted); }
+.notif { margin: 0 var(--pad) var(--gap); padding: var(--pad); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius); }
+body[data-theme="ember"] .notif { box-shadow: inset 2px 0 0 var(--accent); }
+.notif .h { display: flex; justify-content: space-between; } .notif .h b { font-weight: var(--strong); }
+.notif .h span { color: var(--muted); font-size: 12px; } .notif .b { color: var(--muted); margin-top: 4px; font-size: 13px; }
+
+/* tiles: shared */
+.thumb { position: relative; overflow: hidden; background: #111317; border: 1px solid var(--line); border-radius: max(2px, calc(var(--radius) - 6px)); }
+.thumb .ln { height: 5px; margin: 6px 8px 0; background: #2c3038; border-radius: 2px; }
+.thumb .ln.g { background: #3d5c3a; } .thumb .ln.y { background: #6b5a2c; } .thumb .ln.b { background: #2f4566; }
+.thumb .bar { height: 12px; background: #23262c; border-bottom: 1px solid #2e323a; }
+.thumb .blk { margin: 8px 8px 0; height: 26px; background: #262a31; border-radius: 3px; }
+.thumb .img { margin: 8px; height: calc(100% - 36px); background: linear-gradient(135deg,#4a5c74,#8d6e52 60%,#2e3a48); border-radius: 3px; }
+.thumb.mon { background: #0c0d10; }
+.thumb .noimg { position: absolute; inset: 0; display: grid; place-items: center; font-size: 30px; color: var(--faint); background: var(--surface-2); }
+.ico { width: 18px; height: 18px; border-radius: 4px; display: inline-grid; place-items: center; font-size: 11px; font-weight: 700; flex: none; color: #fff; }
+.ico.t { background: #3a3f4a; } .ico.c { background: #3b6fd6; } .ico.o { background: #7a4fd0; } .ico.n { background: #4a8a5a; } .ico.s { background: #2f6fbd; }
+.sel { outline: 2px solid var(--accent); outline-offset: 2px; }
+body[data-theme="lunar"] .sel, body[data-theme="glass"] .sel { outline: none; background: var(--surface-hi); }
+.tile .ttl { display: flex; gap: 6px; align-items: center; margin-top: 6px; font-size: 13px; min-width: 0; }
+.tile .ttl span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.tile small { color: var(--muted); font-size: 12px; font-family: var(--num); }
+
+/* variant A: 2-column grid */
+.tiles.A { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: var(--gap); padding: 0 var(--pad) var(--pad); }
+.tiles.A .tile { min-width: 0; padding: 6px; border-radius: var(--radius); }
+.tiles.A .thumb { aspect-ratio: 16/10; }
+/* variant B: rows */
+.tiles.B { padding: 0 calc(var(--pad) - 6px) var(--pad); }
+.tiles.B .tile { display: flex; gap: 10px; align-items: center; padding: 6px; border-radius: var(--radius); }
+.tiles.B .thumb { width: 112px; aspect-ratio: 16/10; flex: none; }
+.tiles.B .tile .meta { min-width: 0; }
+.tiles.B .tile .ttl { margin-top: 0; }
+.tiles.B .tile small { display: block; margin-top: 3px; }
+body[data-theme="ember"] .tiles.B .tile.sel, body[data-theme="ember"] .lk .row.sel { outline: none; box-shadow: inset 2px 0 0 var(--accent); background: var(--surface-hi); }
+/* variant C: one big + strip */
+.tiles.C { padding: 0 var(--pad) var(--pad); display: flex; gap: var(--gap); overflow: hidden; }
+.tiles.C .tile { flex: none; width: 168px; padding: 6px; border-radius: var(--radius); }
+.tiles.C .thumb { aspect-ratio: 16/10; }
+.tiles.C .more { flex: none; width: 30px; display: grid; place-items: center; color: var(--muted); font-family: var(--num); }
+
+/* lookup */
+.lk .q { margin: 0 var(--pad) 8px; padding: 7px 10px; border: 1px solid var(--line-strong); border-radius: var(--pill); background: var(--surface-2); color: var(--muted); font-size: 13px; display: flex; gap: 8px; }
+.lk .q .cur { color: var(--text); } .lk .q .cur::after { content: ""; display: inline-block; width: 1px; height: 14px; background: var(--accent); vertical-align: -2px; margin-left: 1px; }
+.lk .grp { padding: 6px var(--pad) 2px; font-size: 11px; color: var(--faint); text-transform: var(--label-tt); letter-spacing: .04em; }
+.lk .row { display: flex; align-items: center; gap: 8px; padding: 4px var(--pad); font-size: 13px; }
+.lk .row .n { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.lk .row .n em { font-style: normal; color: var(--accent); }
+.lk .row.sel { outline: none; background: var(--surface-hi); border-radius: 0; }
+.nf { font-family: "JetBrainsMono Nerd Font"; font-style: normal; }
+.lk .row .lf { color: var(--accent); margin-left: 4px; }
+kbd { font-family: var(--num); font-size: 11px; color: var(--muted); border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: max(2px, calc(var(--radius) - 8px)); padding: 0 5px; line-height: 17px; background: var(--surface-2); }
+.lk .foot { display: flex; justify-content: space-between; padding: 8px var(--pad) var(--pad); color: var(--faint); font-size: 11px; border-top: 1px solid var(--line); margin-top: 6px; }
+.lk .chips { display: flex; gap: 6px; padding: 0 var(--pad) 6px; flex-wrap: wrap; }
+.lk .chips span { font-size: 12px; padding: 2px 9px; border: 1px solid var(--line); border-radius: var(--pill); color: var(--muted); }
+.lk .chips span.on { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
+.hidden { display: none !important; }
+</style>
+</head>
+<body data-theme="ember">
+<header class="ctl">
+  <div class="grp" id="themes"><b>Theme</b><button data-v="ember" class="on">1 Ember</button><button data-v="lunar">2 Lunar</button><button data-v="glass">3 Glass</button></div>
+  <div class="grp" id="variants"><b>Tiles</b><button data-v="A" class="on">A grid</button><button data-v="B">B rows</button><button data-v="C">C strip</button></div>
+  <div class="grp" id="scenes"><b>Scene</b><button data-v="idle" class="on">Q panel open</button><button data-v="filter">W lookup typed "scr"</button><button data-v="none">E nothing minimized</button><button data-v="restart">R after restart (no snapshot)</button></div>
+  <span class="hint">keys: 1–3 · A B C · Q W E R</span>
+</header>
+<div class="note">
+  <b>New column</b> left of the existing right column (same width 380, 8 px gap). Top: <b>Minimized</b> (only when something is minimized; snapshot taken at Super+M, click/Enter restores to the current workspace, Delete closes it). Below: <b>Lookup</b> – all binds grouped, plus palette prefixes and overlay keys; typing in keyboard mode filters, Enter runs the bind. ←/→ moves between the columns.
+  Scene Q shows keyboard focus on the left column.
+</div>
+
+<div class="screen" id="screen">
+  <div class="win" style="left:20px;top:70px;width:560px;height:760px"></div>
+
+  <div class="surf strip">
+    <div class="ws"><span class="cur">1</span><span>2</span><span>3</span><span>4</span></div>
+    <div class="clock">Fri 4 Dec  14:52</div>
+    <div class="sys"><span>C 12%</span><span>R 41%</span><span class="nf">󰖩</span><span><i class="nf">󰁹</i> 78%</span></div>
+  </div>
+
+  <!-- right column (abbreviated) -->
+  <div class="surf col right">
+    <div class="media"><div class="cover nf">󰝚</div><div class="t"><b>Night Drive</b><small>cliamp · Kavinsky</small></div></div>
+    <div class="sec">Notifications <a href="#">Clear all</a></div>
+    <div class="notif"><div class="h"><b>Recording saved</b><span>luneo · 30 min</span></div><div class="b">screencast-2026-12-04_14-08-27.mp4 · 0:16</div></div>
+    <div class="notif"><div class="h"><b>Build finished</b><span>cargo · 1 h</span></div><div class="b">luneod release build, 0 warnings.</div></div>
+    <div style="height:4px"></div>
+  </div>
+
+  <!-- new left column -->
+  <div class="surf col left" id="left">
+    <div id="minsec">
+      <div class="sec">Minimized <span class="cnt" id="mincnt">3</span></div>
+      <div class="tiles A" id="tiles"></div>
+      <hr class="sep">
+    </div>
+    <div class="lk" id="lookup"></div>
+  </div>
+</div>
+
+<script>
+const wins = [
+  { ico: "t", ch: "", title: "nvim ~/projects/luneo/crates/luneod/src/panel.rs", app: "foot", ws: "ws 1", th: "term" },
+  { ico: "c", ch: "", title: "Hyprland Wiki – Dispatchers", app: "Chrome", ws: "ws 2", th: "web" },
+  { ico: "o", ch: "O", title: "Weekly plan – Obsidian", app: "Obsidian", ws: "ws 3", th: "doc" },
+  { ico: "s", ch: "", title: "IMG_2041.jpg – Image Viewer", app: "Loupe", ws: "ws 2", th: "img" },
+];
+const thumbs = {
+  term: '<div class="ln g" style="width:40%"></div><div class="ln" style="width:72%"></div><div class="ln" style="width:58%"></div><div class="ln y" style="width:66%"></div><div class="ln" style="width:44%"></div><div class="ln b" style="width:80%"></div><div class="ln" style="width:52%"></div>',
+  web: '<div class="bar"></div><div class="blk" style="width:50%;height:12px"></div><div class="ln" style="width:80%"></div><div class="ln" style="width:70%"></div><div class="blk"></div>',
+  doc: '<div class="ln" style="width:35%;height:8px"></div><div class="ln" style="width:85%"></div><div class="ln" style="width:78%"></div><div class="ln" style="width:82%"></div><div class="ln" style="width:40%"></div><div class="ln" style="width:75%"></div>',
+  img: '<div class="bar"></div><div class="img"></div>',
+};
+const binds = [
+  ["Apps", [["Terminal (cwd)", "Super", "Return"], ["Browser", "Super", "Shift", "B"], ["File manager (cwd)", "Super", "Alt", "Shift", "F"], ["Obsidian ↻", "Super", "Shift", "O"], ["WhatsApp ↻", "Super", "Shift", "Alt", "G"]]],
+  ["luneo", [["Palette", "Super", "K"], ["Info panel", "Super", "Space"], ["Minimize window", "Super", "M"], ["System menu", "Super", "Esc"], ["Clipboard history", "Super", "Ctrl", "V"], ["Undo last action", "Super", "Alt", "Z"]]],
+  ["Capture", [["Capture (overlay)", "Print"], ["Screenshot monitor", "Shift", "Print"], ["Screen recording", "Alt", "Print"], ["Pause recording", "Shift", "Alt", "Print"]]],
+  ["Palette prefixes", [["Calculator", "="], ["Run command", ">"], ["Ask AI", "<"], ["Help", "?"]]],
+  ["Capture overlay", [["Screenshot / text / AI / colour", "S", "T", "A", "C"], ["Record · edit", "R", "E"], ["Delay 3 s / 5 s", "3", "5"]]],
+];
+let theme = "ember", variant = "A", scene = "idle";
+
+function kbd(keys) { return keys.map(k => `<kbd>${k}</kbd>`).join(""); }
+function hl(s, q) { if (!q) return s; const i = s.toLowerCase().indexOf(q); return i < 0 ? s : s.slice(0, i) + "<em>" + s.slice(i, i + q.length) + "</em>" + s.slice(i + q.length); }
+
+function renderTiles() {
+  const box = document.getElementById("tiles");
+  box.className = "tiles " + variant;
+  const list = variant === "C" ? wins : wins.slice(0, 3);
+  const noimg = scene === "restart";
+  let html = list.map((w, i) => {
+    const th = `<div class="thumb">${noimg ? `<div class="noimg"><span class="ico ${w.ico}" style="width:34px;height:34px;font-size:18px;border-radius:8px">${w.ch}</span></div>` : thumbs[w.th]}</div>`;
+    const sel = scene === "idle" && i === 0 ? " sel" : "";
+    if (variant === "B") return `<div class="tile${sel}">${th}<div class="meta"><div class="ttl"><span class="ico ${w.ico}">${w.ch}</span><span>${w.title}</span></div><small>${w.app} · from ${w.ws}</small></div></div>`;
+    return `<div class="tile${sel}">${th}<div class="ttl"><span class="ico ${w.ico}">${w.ch}</span><span>${w.title}</span></div></div>`;
+  }).join("");
+  if (variant === "C") html = html.replace(/(<div class="tile[^]*?<\/div><\/div><\/div>)$/, "$1") + "";
+  box.innerHTML = html;
+  document.getElementById("mincnt").textContent = list.length;
+}
+
+function renderLookup() {
+  const q = scene === "filter" ? "scr" : "";
+  let html = `<div class="sec">Lookup <span class="cnt">${q ? "type to filter" : "62 binds"}</span></div>`;
+  html += `<div class="q"><i class="nf">󰍉</i> ${q ? `<span class="cur">${q}</span>` : `<span>Filter binds, prefixes, keys…</span>`}</div>`;
+  let first = true, shown = 0;
+  for (const [g, rows] of binds) {
+    const rs = rows.filter(r => !q || r[0].toLowerCase().includes(q) || g.toLowerCase().includes(q) || (q === "scr" && /Screen|Capture|Print/.test(r[0])));
+    if (!rs.length) continue;
+    if (!q && shown >= 13) break;
+    html += `<div class="grp">${g}</div>`;
+    for (const r of rs) {
+      if (!q && shown >= 13) break;
+      const sel = q && first ? " sel" : "";
+      first = false; shown++;
+      html += `<div class="row${sel}"><span class="n">${hl(r[0].replace(" ↻",""), q)}${r[0].endsWith("↻") ? '<i class="nf lf">󰑓</i>' : ""}</span>${kbd(r.slice(1))}</div>`;
+    }
+  }
+  html += `<div class="foot"><span>${q ? "Enter runs · Esc clears" : '<i class="nf">󰑓</i> = launch or focus'}</span><span>${q ? `${shown} of 62` : "↓ 49 more"}</span></div>`;
+  document.getElementById("lookup").innerHTML = html;
+}
+
+function render() {
+  document.body.dataset.theme = theme;
+  document.getElementById("minsec").classList.toggle("hidden", scene === "none");
+  renderTiles(); renderLookup();
+  for (const [id, v] of [["themes", theme], ["variants", variant], ["scenes", scene]])
+    document.querySelectorAll(`#${id} button`).forEach(b => b.classList.toggle("on", b.dataset.v === v));
+}
+document.querySelectorAll("#themes button").forEach(b => b.onclick = () => { theme = b.dataset.v; render(); });
+document.querySelectorAll("#variants button").forEach(b => b.onclick = () => { variant = b.dataset.v; render(); });
+document.querySelectorAll("#scenes button").forEach(b => b.onclick = () => { scene = b.dataset.v; render(); });
+addEventListener("keydown", e => {
+  const k = e.key.toLowerCase();
+  if ("123".includes(k)) theme = ["ember", "lunar", "glass"][+k - 1];
+  else if ("abc".includes(k)) variant = k.toUpperCase();
+  else if ({ q: 1, w: 1, e: 1, r: 1 }[k]) scene = { q: "idle", w: "filter", e: "none", r: "restart" }[k];
+  else return;
+  render();
+});
+render();
+</script>
+</body>
+</html>

@@ -11,39 +11,42 @@ luneo=${LUNEO:-$(realpath "$(dirname "$0")/../target/release/luneo")}
 case ${1:-} in
 on)
   lua=""
-  bind() { # keys, args, opts
-    lua+="hl.unbind(\"$1\"); hl.bind(\"$1\", hl.dsp.exec_cmd(\"$luneo $2\"), $3); "
+  bind() { # keys, args, opts, description (shown in the panel's lookup)
+    local opts=${3% \}} sep=","
+    opts=${opts%\}}
+    [ "$opts" = "{" ] && sep=""
+    lua+="hl.unbind(\"$1\"); hl.bind(\"$1\", hl.dsp.exec_cmd(\"$luneo $2\"), $opts$sep description = \"$4\" }); "
   }
   rep='{ locked = true, repeating = true }'
-  bind XF86AudioRaiseVolume "volume +" "$rep"
-  bind XF86AudioLowerVolume "volume -" "$rep"
-  bind XF86AudioMute "volume toggle" '{ locked = true }'
-  bind XF86AudioMicMute "mic toggle" '{ locked = true }'
-  bind XF86MonBrightnessUp "brightness +" "$rep"
-  bind XF86MonBrightnessDown "brightness -" "$rep"
-  bind XF86AudioPlay "media play-pause" '{ locked = true }'
-  bind XF86AudioPause "media play-pause" '{ locked = true }'
-  bind XF86AudioNext "media next" '{ locked = true }'
-  bind XF86AudioPrev "media prev" '{ locked = true }'
-  bind "SUPER + ALT + Z" "undo" '{}'
+  bind XF86AudioRaiseVolume "volume +" "$rep" "Volume up"
+  bind XF86AudioLowerVolume "volume -" "$rep" "Volume down"
+  bind XF86AudioMute "volume toggle" '{ locked = true }' "Mute"
+  bind XF86AudioMicMute "mic toggle" '{ locked = true }' "Mute microphone"
+  bind XF86MonBrightnessUp "brightness +" "$rep" "Brightness up"
+  bind XF86MonBrightnessDown "brightness -" "$rep" "Brightness down"
+  bind XF86AudioPlay "media play-pause" '{ locked = true }' "Play / pause"
+  bind XF86AudioPause "media play-pause" '{ locked = true }' "Play / pause"
+  bind XF86AudioNext "media next" '{ locked = true }' "Next track"
+  bind XF86AudioPrev "media prev" '{ locked = true }' "Previous track"
+  bind "SUPER + ALT + Z" "undo" '{}' "Undo last luneo action"
   # Super tap: Hyprland skips a release bind once another key came during the hold.
-  bind "SUPER + SUPER_L" "panel" '{ release = true }'
-  bind "SUPER + N" "panel" '{}'
-  bind "SUPER + K" "palette" '{}'
-  bind "SUPER + CTRL + L" "lock" '{}'
-  bind "SUPER + CTRL + SPACE" "palette backgrounds" '{}'
-  bind "SUPER + CTRL + W" "palette backgrounds" '{}'
-  bind "SUPER + SHIFT + CTRL + SPACE" "palette themes" '{}'
-  bind "SUPER + CTRL + T" "palette themes" '{}'
-  bind "SUPER + CTRL + V" "palette clipboard" '{}'
-  bind "SUPER + CTRL + E" "palette emoji" '{}'
-  bind "SUPER + ESCAPE" "palette menu" '{}'
-  bind XF86PowerOff "palette menu" '{}'
-  bind PRINT "capture" '{}'
-  bind "SHIFT + PRINT" "capture screenshot monitor" '{}'
-  bind "ALT + PRINT" "record" '{}'
-  bind "SHIFT + ALT + PRINT" "record pause" '{}'
-  bind "SUPER + CTRL + ESCAPE" "agent stop" '{ locked = true }'
+  bind "SUPER + SUPER_L" "panel" '{ release = true }' "Info panel (Super tap)"
+  bind "SUPER + N" "panel" '{}' "Info panel"
+  bind "SUPER + K" "palette" '{}' "Palette"
+  bind "SUPER + CTRL + L" "lock" '{}' "Lock"
+  bind "SUPER + CTRL + SPACE" "palette backgrounds" '{}' "Background picker"
+  bind "SUPER + CTRL + W" "palette backgrounds" '{}' "Background picker"
+  bind "SUPER + SHIFT + CTRL + SPACE" "palette themes" '{}' "Theme picker"
+  bind "SUPER + CTRL + T" "palette themes" '{}' "Theme picker"
+  bind "SUPER + CTRL + V" "palette clipboard" '{}' "Clipboard history"
+  bind "SUPER + CTRL + E" "palette emoji" '{}' "Emoji picker"
+  bind "SUPER + ESCAPE" "palette menu" '{}' "System menu"
+  bind XF86PowerOff "palette menu" '{}' "System menu"
+  bind PRINT "capture" '{}' "Capture"
+  bind "SHIFT + PRINT" "capture screenshot monitor" '{}' "Screenshot (monitor)"
+  bind "ALT + PRINT" "record" '{}' "Screen recording"
+  bind "SHIFT + ALT + PRINT" "record pause" '{}' "Pause recording"
+  bind "SUPER + CTRL + ESCAPE" "agent stop" '{ locked = true }' "Stop agents"
   hyprctl eval "$lua"
   ;;
 off) hyprctl reload ;;

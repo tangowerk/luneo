@@ -26,6 +26,8 @@ const LEAVE_GRACE: Duration = Duration::from_millis(400);
 const LOAD_TICK: Duration = Duration::from_secs(1);
 /// After hovering a toast, it stays at least this long.
 const TOAST_AFTER_HOVER: Duration = Duration::from_secs(2);
+/// After closing the panel, the bind's keys wait this long (keyboard focus must be back).
+const BIND_DELAY: Duration = Duration::from_millis(120);
 /// Hot corner size (logical px).
 const CORNER: u32 = 2;
 
@@ -83,6 +85,10 @@ pub struct Ui {
     menu: Option<Menu>,
     /// Inline reply being typed: (item id, text).
     reply: Option<(String, String)>,
+    /// Minimized windows (M10).
+    pub min: crate::minimize::State,
+    /// Side column: focus, selection, lookup (M10).
+    pub side: crate::side::State,
 }
 
 fn row_ui(app: &App) -> RowUi {
@@ -160,7 +166,7 @@ fn column_spec(app: &mut App, output: Option<String>) -> Spec {
     let t = app.theme;
     let (x, y) = panel::column_box(&t);
     let max_h = column_max_h(app, output.as_deref());
-    let sel = app.ui.sel;
+    let sel = if app.ui.side.focus { None } else { app.ui.sel };
     let ru = row_ui(app);
     let scale = app.output_scale(output.as_deref());
     let h = app.measure(scale, |app, c| {
@@ -173,6 +179,41 @@ fn column_spec(app: &mut App, output: Option<String>) -> Spec {
         anchor: Anchor::TOP | Anchor::RIGHT,
         size: (panel::column_surface_w(&t), (y + h + below.max(t.motion.enter_y)).ceil() as u32),
         margin: [panel::column_top(&t) as i32, 0, 0, 0],
+        keyboard: KeyboardInteractivity::None,
+        input: true,
+        namespace: "luneo-panel",
+        output,
+        tiny: false,
+    }
+}
+
+fn side_view(app: &App) -> crate::side::View<'_> {
+    let icons = app
+        .ui
+        .min
+        .list
+        .iter()
+        .map(|m| {
+            let icon = app.ui.pal.apps.for_class(&m.class).map(|a| a.icon.clone()).filter(|i| !i.is_empty());
+            Some(app.images.icon(icon.as_deref().unwrap_or(&m.class.to_lowercase())))
+        })
+        .collect();
+    crate::side::View { min: &app.ui.min.list, icons, st: &app.ui.side, keyboard: app.ui.open == Some(Mode::Keyboard) }
+}
+
+fn side_spec(app: &mut App, output: Option<String>) -> Spec {
+    let t = app.theme;
+    let (x, y) = panel::column_box(&t);
+    let max_h = column_max_h(app, output.as_deref());
+    let scale = app.output_scale(output.as_deref());
+    let h = app.measure(scale, |app, c| crate::side::paint(c, &t, &side_view(app), x, y, max_h, 1.0).0);
+    let (_, _, below) = panel::shadow_room(&t);
+    let (w, right) = panel::side_surface(&t);
+    Spec {
+        layer: Layer::Overlay,
+        anchor: Anchor::TOP | Anchor::RIGHT,
+        size: (w, (y + h + below.max(t.motion.enter_y)).ceil() as u32),
+        margin: [panel::column_top(&t) as i32, right, 0, 0],
         keyboard: KeyboardInteractivity::None,
         input: true,
         namespace: "luneo-panel",
@@ -201,7 +242,7 @@ fn catcher_spec(output: Option<String>) -> Spec {
 /// Repaint after configure / scale change.
 pub fn redraw(app: &mut App, role: &Role) {
     match role {
-        Role::Strip | Role::Column => panel_frame(app),
+        Role::Strip | Role::Column | Role::Side => panel_frame(app),
         Role::Toast => toast_frame(app),
         Role::Marker => draw_marker(app),
         Role::Catcher | Role::Corner(..) => {
@@ -254,7 +295,7 @@ fn draw_column(app: &mut App, vis: f32) -> bool {
     let (x, y) = panel::column_box(&t);
     let out = app.ui.panel_output.clone();
     let max_h = column_max_h(app, out.as_deref());
-    let sel = app.ui.sel;
+    let sel = if app.ui.side.focus { None } else { app.ui.sel };
     let ru = row_ui(app);
     app.present(&Role::Column, |app, c, _, _| {
         let items = app.core.items.sorted();
@@ -262,7 +303,24 @@ fn draw_column(app: &mut App, vis: f32) -> bool {
     })
 }
 
-/// One animation frame of the panel (both parts), or its final frame.
+fn draw_side(app: &mut App, vis: f32) -> bool {
+    let t = app.theme;
+    let (x, y) = panel::column_box(&t);
+    let out = app.ui.panel_output.clone();
+    let max_h = column_max_h(app, out.as_deref());
+    let mut fits = None;
+    let drawn = app.present(&Role::Side, |app, c, _, _| {
+        let (_, hits, n) = crate::side::paint(c, &t, &side_view(app), x, y, max_h, vis);
+        fits = Some(n);
+        hits
+    });
+    if let Some(n) = fits {
+        app.ui.side.fits = n;
+    }
+    drawn
+}
+
+/// One animation frame of the panel (all parts), or its final frame.
 fn panel_frame(app: &mut App) {
     let now = Instant::now();
     let t = app.theme;
@@ -274,8 +332,9 @@ fn panel_frame(app: &mut App) {
     let vis = osd::progress(&t, phase, now);
     let a = draw_strip(app, vis);
     let b = draw_column(app, vis);
+    let s = draw_side(app, vis);
     palette::draw(app, vis);
-    if !a && !b {
+    if !a && !b && !s {
         return;
     }
     app.ui.phase = phase;
@@ -289,6 +348,7 @@ fn panel_frame(app: &mut App) {
                 app.ui.phase = Phase::Hidden;
                 app.unmap(&Role::Strip);
                 app.unmap(&Role::Column);
+                app.unmap(&Role::Side);
             }
             _ => {}
         }
@@ -325,6 +385,34 @@ fn refresh_column(app: &mut App) {
     }
 }
 
+fn refresh_side(app: &mut App) {
+    if app.ui.open.is_none() {
+        return;
+    }
+    let out = app.ui.panel_output.clone();
+    let spec = side_spec(app, out);
+    let same = app.is_mapped(&Role::Side) && app.surface_spec(&Role::Side) == Some(&spec);
+    app.place(Role::Side, spec);
+    if same && matches!(app.ui.phase, Phase::Shown) {
+        draw_side(app, 1.0);
+    }
+}
+
+/// Minimized windows changed (minimize, restore, snapshot arrived).
+pub fn side_changed(app: &mut App) {
+    clamp_side(app);
+    refresh_side(app);
+}
+
+/// Lookup data from Hyprland's binds (read at every panel open: binds change with reloads).
+fn load_lookup(app: &mut App) {
+    let Some(h) = app.core.hypr.as_ref().filter(|h| h.connected) else { return };
+    match h.request("j/binds") {
+        Ok(j) => app.ui.side.groups = crate::lookup::from_binds(&j, &[]),
+        Err(e) => eprintln!("luneod: lookup: {e}"),
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Panel open / close
 
@@ -339,6 +427,12 @@ pub fn open_panel(app: &mut App, mode: Mode, output: Option<String>) {
     app.ui.open = Some(mode);
     app.ui.panel_output = output.clone();
     app.ui.sel = (mode == Mode::Keyboard && !app.core.items.is_empty()).then_some(0);
+    crate::minimize::refresh(app);
+    load_lookup(app);
+    app.ui.side.query.clear();
+    app.ui.side.scroll = 0;
+    app.ui.side.sel = 0;
+    app.ui.side.focus = mode == Mode::Keyboard && app.core.items.is_empty();
     if let Some(t) = app.ui.leave_timer.take() {
         app.handle().remove(t);
     }
@@ -360,6 +454,8 @@ pub fn open_panel(app: &mut App, mode: Mode, output: Option<String>) {
     app.place(Role::Strip, strip);
     let col = column_spec(app, output.clone());
     app.place(Role::Column, col);
+    let side = side_spec(app, output.clone());
+    app.place(Role::Side, side);
     if mode == Mode::Keyboard {
         app.place(Role::Catcher, catcher_spec(output));
     }
@@ -422,6 +518,7 @@ pub fn close_panel(app: &mut App) {
         app.ui.phase = Phase::Hidden;
         app.unmap(&Role::Strip);
         app.unmap(&Role::Column);
+        app.unmap(&Role::Side);
     } else {
         app.ui.phase = Phase::Leaving(app.anim_start());
         panel_frame(app);
@@ -441,7 +538,7 @@ fn close_now(app: &mut App) {
         app.handle().remove(t);
     }
     app.ui.phase = Phase::Hidden;
-    for r in [Role::Catcher, Role::Strip, Role::Column] {
+    for r in [Role::Catcher, Role::Strip, Role::Column, Role::Side] {
         app.unmap(&r);
     }
 }
@@ -753,6 +850,10 @@ pub fn hypr_changed(app: &mut App, structural: bool) {
     }
     refresh_strip(app);
     sync_marker(app);
+    // A minimized window closed or was moved out while the panel shows them.
+    if app.ui.open.is_some() && crate::minimize::refresh(app) {
+        side_changed(app);
+    }
 }
 
 pub fn theme_changed(app: &mut App) {
@@ -779,7 +880,7 @@ pub fn theme_changed(app: &mut App) {
 /// The compositor closed one of our surfaces.
 pub fn closed(app: &mut App, role: &Role) {
     match role {
-        Role::Strip | Role::Column | Role::Palette if app.ui.open.is_some() => close_now(app),
+        Role::Strip | Role::Column | Role::Side | Role::Palette if app.ui.open.is_some() => close_now(app),
         Role::Toast => {
             app.ui.toasts.clear();
             app.ui.toast_phase = Phase::Hidden;
@@ -886,6 +987,18 @@ fn hit(app: &mut App, h: Hit) {
         }
         Hit::Open => open_panel(app, Mode::Keyboard, None),
         Hit::Row(_) | Hit::Preview => {}
+        Hit::Restore(addr) => {
+            let c = luneo_proto::Call { name: "window.restore".into(), params: json!({ "address": addr }) };
+            if let Err(e) = actions::run(app, c, false, false, true) {
+                eprintln!("luneod: restore: {}", e.message);
+            }
+            close_panel(app);
+        }
+        Hit::Bind(i) => {
+            let n = app.ui.min.list.len();
+            app.ui.side.sel = n + i;
+            run_bind(app);
+        }
         Hit::Action(id, key) => {
             if let Err(e) = crate::notify::invoke(app, &id, &key) {
                 eprintln!("luneod: {e}");
@@ -1036,7 +1149,7 @@ fn menu_key(app: &mut App, k: &KeyIn) -> bool {
 fn pointer_in_panel(app: &App) -> bool {
     app.pointer_at
         .as_ref()
-        .is_some_and(|p| matches!(p.role, Role::Strip | Role::Column | Role::Corner(..)))
+        .is_some_and(|p| matches!(p.role, Role::Strip | Role::Column | Role::Side | Role::Corner(..)))
 }
 
 fn corner_hit(app: &mut App, output: Option<String>) {
@@ -1066,12 +1179,12 @@ pub fn input(app: &mut App, ev: Input) {
                 }
             }
         }
-        Input::Enter(Role::Strip | Role::Column) => {
+        Input::Enter(Role::Strip | Role::Column | Role::Side) => {
             if let Some(t) = app.ui.leave_timer.take() {
                 app.handle().remove(t);
             }
         }
-        Input::Leave(Role::Strip | Role::Column | Role::Corner(..)) => {
+        Input::Leave(Role::Strip | Role::Column | Role::Side | Role::Corner(..)) => {
             if app.ui.open == Some(Mode::Pointer) && app.ui.leave_timer.is_none() {
                 app.ui.leave_timer = app
                     .handle()
@@ -1133,7 +1246,8 @@ pub fn input(app: &mut App, ev: Input) {
                 _ => {}
             }
         }
-        Input::Click(role @ (Role::Strip | Role::Column | Role::Marker), x, y) => {
+        Input::Scroll(Role::Side, dy) => side_scroll(app, dy),
+        Input::Click(role @ (Role::Strip | Role::Column | Role::Side | Role::Marker), x, y) => {
             if let Some(h) = app.hits(&role).and_then(|h| h.at(x, y)).cloned() {
                 hit(app, h);
             }
@@ -1145,6 +1259,22 @@ pub fn input(app: &mut App, ev: Input) {
 
 fn key(app: &mut App, k: KeyIn) {
     if reply_key(app, &k) || menu_key(app, &k) {
+        return;
+    }
+    if app.ui.side.focus {
+        side_key(app, k);
+        return;
+    }
+    let typed: String = k.text.as_deref().unwrap_or("").chars().filter(|c| !c.is_control()).collect();
+    let reply_r = k.sym == Keysym::r && app.ui.sel.and_then(|i| app.core.items.sorted().get(i).map(|it| it.notif.is_some())).unwrap_or(false);
+    if k.sym == Keysym::Left || (!typed.is_empty() && !typed.starts_with(' ') && !k.ctrl && !k.alt && !reply_r) {
+        app.ui.side.focus = true;
+        refresh_column(app);
+        if k.sym == Keysym::Left {
+            refresh_side(app);
+        } else {
+            side_key(app, k);
+        }
         return;
     }
     let sel_notif = app.ui.sel.and_then(|i| app.core.items.sorted().get(i).filter(|it| it.notif.is_some()).map(|it| it.id.clone()));
@@ -1187,6 +1317,130 @@ fn key(app: &mut App, k: KeyIn) {
     }
 }
 
+/// Rows the side column selects over: minimized windows, then filtered lookup rows.
+fn side_len(app: &App) -> usize {
+    app.ui.min.list.len() + crate::lookup::filter(&app.ui.side.groups, &app.ui.side.query).len()
+}
+
+fn clamp_side(app: &mut App) {
+    let n = side_len(app);
+    if app.ui.side.sel >= n {
+        app.ui.side.sel = n.saturating_sub(1);
+    }
+}
+
+/// Keeps the selected lookup row inside the shown range.
+fn follow_side(app: &mut App) {
+    let n_min = app.ui.min.list.len();
+    let s = &mut app.ui.side;
+    if let Some(i) = s.sel.checked_sub(n_min) {
+        let fits = s.fits.max(1);
+        if i < s.scroll {
+            s.scroll = i;
+        } else if i >= s.scroll + fits {
+            s.scroll = i + 1 - fits;
+        }
+    } else {
+        s.scroll = 0;
+    }
+}
+
+fn side_scroll(app: &mut App, dy: f32) {
+    let rows = crate::lookup::filter(&app.ui.side.groups, &app.ui.side.query).len();
+    let steps = (dy / 24.0).round() as i64;
+    let steps = if steps == 0 { dy.signum() as i64 } else { steps };
+    let max = rows.saturating_sub(app.ui.side.fits.max(1)) as i64;
+    let new = (app.ui.side.scroll as i64 + steps).clamp(0, max.max(0)) as usize;
+    if new != app.ui.side.scroll {
+        app.ui.side.scroll = new;
+        refresh_side(app);
+    }
+}
+
+/// Keys while the side column has the focus.
+fn side_key(app: &mut App, k: KeyIn) {
+    let n_min = app.ui.min.list.len();
+    let n = side_len(app);
+    match k.sym {
+        Keysym::Escape => {
+            if app.ui.side.query.is_empty() {
+                close_panel(app);
+                return;
+            }
+            app.ui.side.query.clear();
+            app.ui.side.sel = 0;
+            app.ui.side.scroll = 0;
+        }
+        Keysym::Right if !app.core.items.is_empty() => {
+            app.ui.side.focus = false;
+            if app.ui.sel.is_none() {
+                app.ui.sel = Some(0);
+            }
+            refresh_side(app);
+            refresh_column(app);
+            return;
+        }
+        Keysym::Down | Keysym::Tab if n > 0 => app.ui.side.sel = (app.ui.side.sel + 1) % n,
+        Keysym::Up | Keysym::ISO_Left_Tab if n > 0 => app.ui.side.sel = (app.ui.side.sel + n - 1) % n,
+        Keysym::Next => app.ui.side.sel = (app.ui.side.sel + app.ui.side.fits.max(1)).min(n.saturating_sub(1)),
+        Keysym::Prior => app.ui.side.sel = app.ui.side.sel.saturating_sub(app.ui.side.fits.max(1)),
+        Keysym::Return | Keysym::KP_Enter => {
+            if let Some(m) = app.ui.min.list.get(app.ui.side.sel) {
+                let addr = m.address.clone();
+                hit(app, Hit::Restore(addr));
+            } else {
+                run_bind(app);
+            }
+            return;
+        }
+        Keysym::Delete => {
+            // Closes the selected minimized window (the user's explicit key in the panel).
+            if let Some(m) = app.ui.min.list.get(app.ui.side.sel) {
+                let c = luneo_proto::Call { name: "window.close".into(), params: json!({ "address": m.address }) };
+                if let Err(e) = actions::run(app, c, false, true, true) {
+                    eprintln!("luneod: close: {}", e.message);
+                }
+                crate::minimize::refresh(app);
+            }
+        }
+        Keysym::BackSpace => {
+            if k.ctrl {
+                app.ui.side.query.clear();
+            } else {
+                app.ui.side.query.pop();
+            }
+            app.ui.side.sel = n_min;
+            app.ui.side.scroll = 0;
+        }
+        _ => {
+            let typed: String = k.text.as_deref().unwrap_or("").chars().filter(|c| !c.is_control()).collect();
+            if typed.is_empty() || k.ctrl || k.alt || app.ui.side.query.chars().count() >= 40 {
+                return;
+            }
+            app.ui.side.query.push_str(&typed);
+            app.ui.side.sel = n_min;
+            app.ui.side.scroll = 0;
+        }
+    }
+    clamp_side(app);
+    follow_side(app);
+    refresh_side(app);
+}
+
+/// Runs the selected lookup row: closes the panel (it holds the keyboard) and replays the
+/// bind's keys through the virtual keyboard once the focus is back.
+fn run_bind(app: &mut App) {
+    let n_min = app.ui.min.list.len();
+    let Some(combo) = crate::side::selected_row(&app.ui.side, n_min).and_then(|r| r.combo.clone()) else { return };
+    close_panel(app);
+    let _ = app.handle().insert_source(Timer::from_duration(BIND_DELAY), move |_, _, app: &mut App| {
+        if let Err(e) = crate::capture::control::press_combo(app, &combo) {
+            eprintln!("luneod: lookup {combo}: {e}");
+        }
+        TimeoutAction::Drop
+    });
+}
+
 /// Renders strip, column, toasts and marker offscreen as PAM files into `dir` (visual checks
 /// while the screen is off). Returns the file names.
 pub fn snapshot(app: &mut App, dir: &std::path::Path, scale: f32, query: &str) -> Result<Vec<String>, String> {
@@ -1213,13 +1467,23 @@ pub fn snapshot(app: &mut App, dir: &std::path::Path, scale: f32, query: &str) -
     save(format!("strip-{name}.pam"), px)?;
     let spec = column_spec(app, None);
     let (x, y) = panel::column_box(&t);
-    let sel = app.ui.sel;
+    let sel = if app.ui.side.focus { None } else { app.ui.sel };
     let ru = row_ui(app);
     let px = app.snapshot_with(spec.size.0 as f32, spec.size.1 as f32, scale, |app, c| {
         let items = app.core.items.sorted();
         panel::paint_column(c, &t, &items, sel, x, y, 2000.0, 1.0, &ru);
     })?;
     save(format!("column-{name}.pam"), px)?;
+    // Side column (M10), with the current minimized windows and the lookup as at panel open.
+    if app.ui.open.is_none() {
+        crate::minimize::refresh(app);
+        load_lookup(app);
+    }
+    let sspec = side_spec(app, None);
+    let px = app.snapshot_with(sspec.size.0 as f32, sspec.size.1 as f32, scale, |app, c| {
+        crate::side::paint(c, &t, &side_view(app), x, y, column_max_h(app, None), 1.0);
+    })?;
+    save(format!("side-{name}.pam"), px)?;
     let ids: Vec<String> = app.core.items.sorted().iter().take(3).map(|i| i.id.clone()).collect();
     if !ids.is_empty() {
         let (x, y) = panel::toast_box(&t);
@@ -1273,6 +1537,15 @@ pub fn state(app: &App) -> serde_json::Value {
     json!({
         "palette": palette::state(app),
         "panel": { "open": app.ui.open, "output": app.ui.panel_output, "selected": app.ui.sel },
+        "side": {
+            "focus": app.ui.side.focus,
+            "selected": app.ui.side.sel,
+            "query": app.ui.side.query,
+            "scroll": app.ui.side.scroll,
+            "row": crate::side::selected_row(&app.ui.side, app.ui.min.list.len()).map(|r| json!({ "name": r.name, "combo": r.combo })),
+            "entries": crate::lookup::count(&app.ui.side.groups),
+        },
+        "minimized": crate::minimize::state(app),
         "toasts": app.ui.toasts.iter().map(|t| &t.id).collect::<Vec<_>>(),
         "marker": app.is_mapped(&Role::Marker).then(|| app.surface_output(&Role::Marker)),
         "corners": app.roles().iter().filter_map(|r| match r {

@@ -96,6 +96,8 @@ pub enum Role {
     CamBubble(String),
     /// Preview window of an agent's test monitor (M9d): an xdg toplevel, not a layer surface.
     Preview(String),
+    /// Side column of the panel (M10): minimized windows and lookup.
+    Side,
 }
 
 /// The shell role object of a surface.
@@ -279,6 +281,8 @@ pub struct App {
     surfs: Vec<Surf>,
     pub osd_state: Option<OsdState>,
     osd_phase: Phase,
+    /// Text of a text OSD (audio output name).
+    pub osd_text: String,
     osd_requested: Option<Instant>,
     linger_timer: Option<RegistrationToken>,
     anim: Option<RegistrationToken>,
@@ -346,6 +350,7 @@ pub fn connect(theme: Theme) -> Result<(App, EventLoop<'static, App>), String> {
         surfs: Vec::new(),
         osd_state: None,
         osd_phase: Phase::Hidden,
+        osd_text: String::new(),
         osd_requested: None,
         linger_timer: None,
         anim: None,
@@ -819,6 +824,7 @@ impl App {
             let t = self.handle.insert_source(Timer::from_duration(IMAGE_BATCH), |_, _, app: &mut App| {
                 app.images_dirty = false;
                 // The panel frame paints the palette along; paint each surface once.
+                // Column: panel_frame paints strip, column, side column and palette together.
                 let roles = if app.is_mapped(&Role::Column) { [Role::Column, Role::Toast] } else { [Role::Palette, Role::Toast] };
                 for role in roles {
                     if app.is_mapped(&role) {
@@ -865,8 +871,9 @@ impl App {
 
     /// Frees raw notification images whose notification is gone.
     pub fn gc_raw_images(&mut self) {
-        let keep: std::collections::HashSet<u64> =
+        let mut keep: std::collections::HashSet<u64> =
             self.core.items.all().iter().filter_map(|i| i.notif.as_ref()?.image.map(|m| m.key)).collect();
+        keep.extend(self.ui.min.snap_keys());
         self.images.retain_raw(|k| keep.contains(&k));
         if let Some(r) = self.renderer.as_mut() {
             for k in r.image_keys() {
@@ -1118,8 +1125,9 @@ impl App {
         let t = self.theme;
         let vis = osd::progress(&t, phase, now);
         let media = if st.kind == osd::OsdKind::Media { crate::media::view(self) } else { None };
+        let app_text = self.osd_text.clone();
         let drawn = self.present(&Role::Osd, |_, c, _, h| {
-            osd::paint(c, &t, &st, vis, h, media.as_ref());
+            osd::paint(c, &t, &st, vis, h, media.as_ref(), &app_text);
             Hits::default()
         });
         if !drawn {
@@ -1165,7 +1173,7 @@ impl App {
         let media = crate::media::view(self);
         let r = self.renderer.as_mut().expect("renderer");
         let mut c = r.canvas(scale);
-        osd::paint(&mut c, &self.theme, &st, 1.0, h as f32 / scale, media.as_ref());
+        osd::paint(&mut c, &self.theme, &st, 1.0, h as f32 / scale, media.as_ref(), &self.osd_text);
         Ok((w, h, r.snapshot(w, h)?))
     }
 

@@ -12,9 +12,17 @@ usage: luneo [--json] <command>
 
   volume [+|-|+N|-N|N|mute|unmute|toggle]   default output (+/- use osd.volume_step)
   mic [+|-|+N|-N|N|mute|unmute|toggle]      default input (no argument: toggle mute)
-  brightness [+|-|+N|-N|N]                  display backlight
+  brightness [+|-|+N|-N|N|max|min]          display backlight
   workspace <id>                            switch workspace
   close [--yes]                             close the active window (irreversible)
+  close-all [--yes]                         close every window, minimized ones too
+  minimize [ADDRESS] | restore [ADDRESS]    minimize into the info panel / bring back
+                                            (default: active window / newest minimized)
+  launch [--focus REGEX] [--here] [--] CMD  run CMD; --focus: focus (or restore) the newest
+                                            window whose class matches instead; --here:
+                                            start in the focused terminal's directory
+  kbd [cycle|+|-|N]                         keyboard backlight (default: next level)
+  output next|<sink>                        audio output (next: cycle, with OSD)
   lock                                      lock the screen (luneo-lock)
   agent stop                                kill switch: end every agent's screen and input access
   media <play-pause|next|prev>              media player that started playing last (MPRIS)
@@ -138,6 +146,50 @@ fn main() -> ExitCode {
             None => Err("workspace <id>".into()),
         },
         "close" => act(Ok(("window.close", json!({})))),
+        "close-all" => act(Ok(("window.close_all", json!({})))),
+        "minimize" => act(Ok(("window.minimize", json!({ "address": a(1) })))),
+        "restore" => act(Ok(("window.restore", json!({ "address": a(1) })))),
+        "kbd" => match a(1).unwrap_or("cycle") {
+            "cycle" => act(Ok(("display.kbd_backlight", json!({ "cycle": true })))),
+            "+" => act(Ok(("display.kbd_backlight", json!({ "step": 1 })))),
+            "-" => act(Ok(("display.kbd_backlight", json!({ "step": -1 })))),
+            v => match v.parse::<u8>() {
+                Ok(n) => act(Ok(("display.kbd_backlight", json!({ "value": n })))),
+                Err(_) => Err(format!("kbd [cycle|+|-|N], got {v:?}")),
+            },
+        },
+        "output" => match a(1) {
+            Some(n) => act(Ok(("audio.output", json!({ "name": n })))),
+            None => Err("output next|<sink name>".into()),
+        },
+        "launch" => {
+            let mut focus = None;
+            let mut here = false;
+            let mut i = 1;
+            while let Some(arg) = a(i) {
+                match arg {
+                    "--focus" => {
+                        focus = a(i + 1);
+                        i += 2;
+                    }
+                    "--here" => {
+                        here = true;
+                        i += 1;
+                    }
+                    "--" => {
+                        i += 1;
+                        break;
+                    }
+                    _ => break,
+                }
+            }
+            let cmd = args.get(i..).unwrap_or_default().join(" ");
+            if cmd.is_empty() {
+                Err("launch [--focus REGEX] [--here] [--] <command …>".into())
+            } else {
+                act(Ok(("app.run", json!({ "command": cmd, "focus": focus, "here": here }))))
+            }
+        }
         "lock" => act(Ok(("lock", json!({})))),
         "agent" => match a(1) {
             Some("stop") => act(Ok(("agent.stop", json!({})))),

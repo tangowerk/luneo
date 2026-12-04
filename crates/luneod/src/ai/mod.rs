@@ -37,6 +37,9 @@ const AI_ACTIONS: &[&str] = &[
     "window.move",
     "window.set",
     "window.close",
+    "window.minimize",
+    "window.restore",
+    "display.kbd_backlight",
     "app.launch",
     "item.clear",
 ];

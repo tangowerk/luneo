@@ -327,7 +327,7 @@ pub fn snapshot_ai(app: &mut App, scale: f32) -> Result<Option<(u32, u32, Vec<u8
 #[derive(Default)]
 pub struct State {
     pub open: Option<Box<Palette>>,
-    apps: apps::Index,
+    pub(crate) apps: apps::Index,
     frecency: Option<Frecency>,
 }
 
@@ -371,13 +371,13 @@ fn windows(app: &App) -> Vec<Entry> {
             let ws = if c.workspace.name == c.workspace.id.to_string() { c.workspace.id.to_string() } else { c.workspace.name.clone() };
             let title = if c.title.is_empty() { c.class.clone() } else { c.title.clone() };
             let addr = c.address.clone();
-            let mut e = Entry::new(
-                Kind::Window,
-                format!("win:{}", c.class),
-                title,
-                format!("{} · ws {ws}", c.class),
-                Run::Call(Call { name: "window.focus".into(), params: json!({ "address": addr }) }),
-            )
+            let minimized = c.workspace.name == crate::minimize::WS;
+            let (detail, run) = if minimized {
+                (format!("{} · minimized", c.class), Run::Call(Call { name: "window.restore".into(), params: json!({ "address": addr }) }))
+            } else {
+                (format!("{} · ws {ws}", c.class), Run::Call(Call { name: "window.focus".into(), params: json!({ "address": addr }) }))
+            };
+            let mut e = Entry::new(Kind::Window, format!("win:{}", c.class), title, detail, run)
             .hay(format!("{} {} {}", c.class, c.title, ws));
             e.order = c.focus_history;
             let icon = app.ui.pal.apps.for_class(&c.class).map(|a| a.icon.clone()).filter(|i| !i.is_empty());
@@ -470,6 +470,8 @@ fn menu_entries(app: &App) -> Vec<Entry> {
     add("logout", "Log out".into(), String::new(), call("system.logout", json!({})), "logout exit session");
     add("reboot", "Restart".into(), String::new(), call("system.reboot", json!({})), "reboot");
     add("shutdown", "Shut down".into(), String::new(), call("system.shutdown", json!({})), "power off poweroff");
+    let windows = app.core.hypr.as_ref().and_then(|h| h.clients().ok()).map_or(0, |cs| cs.iter().filter(|c| c.mapped).count());
+    add("closeall", "Close all windows".into(), format!("{windows} open"), call("window.close_all", json!({})), "quit kill everything apps");
     if app.cap.wl.available() {
         let cap = |mode: &str, target: &str, delay: u32| call("capture.start", json!({ "mode": mode, "target": target, "delay": delay }));
         add("shot", "Screenshot".into(), "select".into(), cap("screenshot", "select", 0), "capture screen region window print");
