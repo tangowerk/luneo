@@ -30,6 +30,9 @@ pub struct Config {
     pub capture: CaptureCfg,
     /// Extra app templates (`[[template]]`): rendered with the theme palette on every theme change.
     pub template: Vec<TemplateCfg>,
+    /// Hyprland config (M12a, docs/m12a-hypr.md): deviations from luneo's defaults, generated into
+    /// ~/.config/hypr/luneo.lua by `hyprconf`.
+    pub hypr: toml::Table,
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Default)]

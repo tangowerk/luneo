@@ -27,6 +27,8 @@ const HYPRIDLE_COMMENT: &str = "-- luneo runs the idle chain";
 const HYPRIDLE_LINE: &str = "o.launch_on_start(\"hypridle\")";
 /// hyprland.lua after the session cutover loads this module (the frozen Omarchy defaults).
 const CUTOVER_MARKER: &str = "hypr.luneo.main";
+/// hyprland.lua since M12a: luneo's loader of the generated luneo.lua (hyprconf::LOADER_MARKER).
+const LOADER_MARKER: &str = "-- luneo: generated Hyprland config";
 /// Rendered app theme files (M8d); links and imports pointing here are luneo's.
 const APPTHEME_DIR: &str = "/luneo/theme/";
 /// Omarchy user services switched off by the session cutover.
@@ -443,8 +445,9 @@ fn plan() -> (Vec<Step>, Vec<String>) {
         let Some(orig) = oldest_backup(&file) else { continue };
         let Ok(cur) = std::fs::read_to_string(&file) else { continue };
         let Ok(text) = std::fs::read_to_string(&orig) else { continue };
-        // hyprland.lua only while it still loads luneo's frozen config; the others whenever they differ.
-        if cur == text || (!marker.is_empty() && !cur.contains(marker)) {
+        // hyprland.lua only while it still loads luneo's frozen or generated config; the others whenever they differ.
+        let ours = marker.is_empty() || cur.contains(marker) || (name == "hypr/hyprland.lua" && cur.contains(LOADER_MARKER));
+        if cur == text || !ours {
             continue;
         }
         let ts = ts.clone();

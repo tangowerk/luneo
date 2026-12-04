@@ -46,6 +46,7 @@ pub struct Core {
     pub media: Option<crate::media::Media>,
     pub system: crate::system::State,
     pub apptheme: crate::apptheme::State,
+    pub hyprconf: crate::hyprconf::State,
 }
 
 /// Makes `cfg` the running config.
@@ -89,7 +90,11 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
     if app.core.ipc.is_some() {
         crate::apptheme::sync(app);
     }
+    let hypr_changed = old.hypr != app.core.config.hypr;
     app.core.config_text = text;
+    if hypr_changed && app.core.ipc.is_some() {
+        crate::hyprconf::sync(app);
+    }
     app.core.config_error = None;
     let c = json!(app.core.config);
     ipc::broadcast(app, "config", c);
@@ -193,6 +198,7 @@ pub fn introspect(app: &App) -> Json {
         "media": crate::media::state(app),
         "display": crate::system::state(app),
         "apptheme": crate::apptheme::state(app),
+        "hyprconf": crate::hyprconf::state(app),
         "actions": actions::list(),
     })
 }
@@ -230,6 +236,7 @@ pub fn run() -> Result<(), String> {
     let sock = ipc::bind(&mut app)?;
     hypr::start(&mut app);
     crate::apptheme::sync(&mut app);
+    crate::hyprconf::sync(&mut app);
     crate::a11y::enable_bridge(&mut app);
     if let Err(e) = watch_config(&mut app) {
         eprintln!("luneod: config not watched: {e}");
