@@ -1,0 +1,631 @@
+//! Hyprland config generated from luneo.toml (M12a, docs/m12a-hypr.md).
+//!
+//! luneo's shipped defaults (`assets/hypr/defaults.toml`, compiled in) merged with `[hypr]` of
+//! luneo.toml become `~/.config/hypr/luneo.lua`; `hyprland.lua` is a loader written by luneo. The
+//! first run backs the old `hyprland.lua` up (`*.luneo-bak-<stamp>`, `luneo uninstall --restore`
+//! puts it back) and imports what belongs to this machine: the monitor layout and the keyboard
+//! layout as Hyprland runs them now.
+//!
+//! Every change is checked with `Hyprland --verify-config` before it replaces the live file; a
+//! config that fails keeps the previous one (introspect `.hyprconf.error`).
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value as Json, json};
+use toml::{Table, Value};
+
+use crate::app::App;
+
+const DEFAULTS: &str = include_str!("../../../assets/hypr/defaults.toml");
+/// The loader's marker: a hyprland.lua containing it is luneo's (restore.rs knows it too).
+pub const LOADER_MARKER: &str = "-- luneo: generated Hyprland config";
+/// `[hypr]` keys that are not hl.config option sections.
+const RESERVED: [&str; 9] =
+    ["monitor", "bind", "window_rule", "layer_rule", "workspace_rule", "curve", "animation", "env", "exec"];
+/// Keyboard options imported on the first run (machine-specific, not in the defaults).
+const KB_OPTIONS: [&str; 4] = ["kb_layout", "kb_variant", "kb_model", "kb_options"];
+
+#[derive(Default)]
+pub struct State {
+    /// Last generated Lua (written or not).
+    lua: String,
+    pub error: Option<String>,
+    pub written: Option<String>,
+    pub migrated: Option<String>,
+}
+
+/// Where the Hyprland files go: `$LUNEO_HYPR_DIR`, else `~/.config/hypr`. Isolated test runs
+/// (`LUNEO_CONFIG` set) never touch the real Hyprland config unless `LUNEO_HYPR_DIR` says where.
+fn hypr_dir() -> Option<PathBuf> {
+    if let Some(d) = std::env::var_os("LUNEO_HYPR_DIR") {
+        return Some(PathBuf::from(d));
+    }
+    if std::env::var_os("LUNEO_CONFIG").is_some() {
+        return None;
+    }
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(base.join("hypr"))
+}
+
+/// The `luneo` CLI next to this luneod (installed: ~/.local/bin or /usr/bin; dev: target/…).
+fn luneo_bin() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("luneo")))
+        .filter(|p| p.is_file())
+        .map_or_else(|| "luneo".into(), |p| p.to_string_lossy().into_owned())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Merge
+
+/// luneo's defaults merged with the user's `[hypr]`.
+pub fn merged(user: &Table) -> Result<Table, String> {
+    let defaults: Table = toml::from_str::<Table>(DEFAULTS)
+        .map_err(|e| format!("defaults.toml: {e}"))?
+        .get("hypr")
+        .and_then(|v| v.as_table().cloned())
+        .unwrap_or_default();
+    Ok(merge(defaults, user))
+}
+
+fn merge(mut base: Table, user: &Table) -> Table {
+    for (k, v) in user {
+        match k.as_str() {
+            "monitor" => keyed(&mut base, k, v, "output"),
+            "window_rule" | "layer_rule" => keyed(&mut base, k, v, "name"),
+            "workspace_rule" => keyed(&mut base, k, v, "workspace"),
+            "exec" => keyed(&mut base, k, v, "cmd"),
+            "bind" => binds(&mut base, v),
+            _ => {
+                let new = match (base.remove(k), v) {
+                    (Some(Value::Table(b)), Value::Table(u)) => Value::Table(merge(b, u)),
+                    (_, v) => v.clone(),
+                };
+                base.insert(k.clone(), new);
+            }
+        }
+    }
+    base
+}
+
+fn list(v: &Value) -> Vec<Table> {
+    v.as_array().map(|a| a.iter().filter_map(|e| e.as_table().cloned()).collect()).unwrap_or_default()
+}
+
+/// Arrays of tables merged by `key`: a user entry replaces the default with the same key (in its
+/// place), others are appended. `enabled = false` on a keyed entry removes it.
+fn keyed(base: &mut Table, name: &str, user: &Value, key: &str) {
+    let mut out = base.get(name).map(list).unwrap_or_default();
+    for u in list(user) {
+        let off = u.get("enabled").and_then(Value::as_bool) == Some(false);
+        match u.get(key).and_then(|k| out.iter().position(|d| d.get(key) == Some(k))) {
+            Some(i) if off => {
+                out.remove(i);
+            }
+            Some(i) => out[i] = u,
+            None if off => {}
+            None => out.push(u),
+        }
+    }
+    base.insert(name.into(), Value::Array(out.into_iter().map(Value::Table).collect()));
+}
+
+/// User binds on keys K replace every default bind on K; `unbind = true` only removes.
+fn binds(base: &mut Table, user: &Value) {
+    let user = list(user);
+    let norm = |t: &Table| t.get("keys").and_then(Value::as_str).map(norm_keys);
+    let taken: Vec<String> = user.iter().filter_map(norm).collect();
+    let mut out: Vec<Table> =
+        base.get("bind").map(list).unwrap_or_default().into_iter().filter(|d| norm(d).is_none_or(|k| !taken.contains(&k))).collect();
+    out.extend(user.into_iter().filter(|u| u.get("unbind").and_then(Value::as_bool) != Some(true)));
+    base.insert("bind".into(), Value::Array(out.into_iter().map(Value::Table).collect()));
+}
+
+/// "super+ shift + w" → "SHIFT + SUPER + W" (modifier order and case don't matter to Hyprland).
+fn norm_keys(k: &str) -> String {
+    let mut parts: Vec<String> = k.split('+').map(|p| p.trim().to_uppercase()).filter(|p| !p.is_empty()).collect();
+    let key = parts.pop().unwrap_or_default();
+    parts.sort();
+    parts.push(key);
+    parts.join(" + ")
+}
+
+// ---------------------------------------------------------------------------------------------
+// Lua
+
+fn lua_str(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    o.push('"');
+    for c in s.chars() {
+        match c {
+            '\\' => o.push_str("\\\\"),
+            '"' => o.push_str("\\\""),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            '\t' => o.push_str("\\t"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\{}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+fn lua_key(k: &str) -> String {
+    let ident = k.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if ident { k.to_string() } else { format!("[{}]", lua_str(k)) }
+}
+
+fn lua_val(v: &Value, ind: usize) -> String {
+    match v {
+        Value::String(s) => lua_str(s),
+        Value::Integer(i) => i.to_string(),
+        Value::Float(f) if f.is_finite() => f.to_string(),
+        Value::Float(_) => "0".into(),
+        Value::Boolean(b) => b.to_string(),
+        Value::Datetime(d) => lua_str(&d.to_string()),
+        Value::Array(a) => {
+            let items: Vec<String> = a.iter().map(|e| lua_val(e, ind + 1)).collect();
+            format!("{{ {} }}", items.join(", "))
+        }
+        Value::Table(t) => lua_table(t, ind),
+    }
+}
+
+fn lua_table(t: &Table, ind: usize) -> String {
+    if t.is_empty() {
+        return "{}".into();
+    }
+    let pad = "  ".repeat(ind + 1);
+    let mut o = String::from("{\n");
+    for (k, v) in t {
+        o.push_str(&format!("{pad}{} = {},\n", lua_key(k), lua_val(v, ind + 1)));
+    }
+    o.push_str(&"  ".repeat(ind));
+    o.push('}');
+    o
+}
+
+/// One-line form for calls: `{ a = 1, b = { c = "x" } }`.
+fn lua_inline(t: &Table) -> String {
+    if t.is_empty() {
+        return "{}".into();
+    }
+    let items: Vec<String> = t.iter().map(|(k, v)| format!("{} = {}", lua_key(k), inline_val(v))).collect();
+    format!("{{ {} }}", items.join(", "))
+}
+
+fn inline_val(v: &Value) -> String {
+    match v {
+        Value::Table(t) => lua_inline(t),
+        Value::Array(a) => format!("{{ {} }}", a.iter().map(inline_val).collect::<Vec<_>>().join(", ")),
+        v => lua_val(v, 0),
+    }
+}
+
+/// Option tables with Hyprland's flat names ("col.active_border", "shadow:enabled") nested.
+fn nest(t: &Table) -> Table {
+    let mut out = Table::new();
+    for (k, v) in t {
+        let v = match v {
+            Value::Table(s) => Value::Table(nest(s)),
+            v => v.clone(),
+        };
+        let parts: Vec<&str> = k.split([':', '.']).filter(|p| !p.is_empty()).collect();
+        let mut cur = &mut out;
+        for p in &parts[..parts.len().saturating_sub(1)] {
+            let e = cur.entry(p.to_string()).or_insert_with(|| Value::Table(Table::new()));
+            if !e.is_table() {
+                *e = Value::Table(Table::new());
+            }
+            cur = e.as_table_mut().expect("table");
+        }
+        let last = parts.last().map_or(k.as_str(), |p| p).to_string();
+        match (cur.get_mut(&last), v) {
+            (Some(Value::Table(a)), Value::Table(b)) => *a = merge(a.clone(), &b),
+            (_, v) => {
+                cur.insert(last, v);
+            }
+        }
+    }
+    out
+}
+
+fn without(t: &Table, keys: &[&str]) -> Table {
+    t.iter().filter(|(k, _)| !keys.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect()
+}
+
+fn bind_lua(b: &Table, luneo: &str) -> Result<String, String> {
+    let keys = b.get("keys").and_then(Value::as_str).ok_or("bind without keys")?;
+    let dsp = if let Some(cmd) = b.get("luneo").and_then(Value::as_str) {
+        format!("hl.dsp.exec_cmd({})", lua_str(&format!("{luneo} {cmd}")))
+    } else if let Some(cmd) = b.get("exec").and_then(Value::as_str) {
+        format!("hl.dsp.exec_cmd({})", lua_str(cmd))
+    } else if let Some(d) = b.get("dsp").and_then(Value::as_str) {
+        let ok = !d.is_empty() && d.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+        if !ok {
+            return Err(format!("bind {keys}: bad dsp {d:?}"));
+        }
+        let args = b.get("args").map(inline_val).unwrap_or_default();
+        format!("hl.dsp.{d}({args})")
+    } else {
+        return Err(format!("bind {keys}: needs luneo, exec or dsp"));
+    };
+    let mut opts = without(b, &["keys", "luneo", "exec", "dsp", "args", "desc", "unbind"]);
+    if let Some(d) = b.get("desc") {
+        opts.insert("description".into(), d.clone());
+    }
+    Ok(if opts.is_empty() {
+        format!("hl.bind({}, {dsp})\n", lua_str(keys))
+    } else {
+        format!("hl.bind({}, {dsp}, {})\n", lua_str(keys), lua_inline(&opts))
+    })
+}
+
+/// The generated luneo.lua for `cfg` (merged defaults + user).
+pub fn render(cfg: &Table, luneo: &str, theme: &Path) -> Result<String, String> {
+    let mut o = String::new();
+    o.push_str("-- Generated by luneo from luneo.toml ([hypr]) and luneo's defaults. Do not edit: luneo overwrites it.\n\n");
+    o.push_str("-- App theme (border colours); [hypr] options below win until the next theme switch.\n");
+    o.push_str(&format!("pcall(dofile, {})\n\n", lua_str(&theme.to_string_lossy())));
+    let opts = nest(&without(cfg, &RESERVED));
+    if !opts.is_empty() {
+        o.push_str(&format!("hl.config({})\n\n", lua_table(&opts, 0)));
+    }
+    if let Some(Value::Table(env)) = cfg.get("env") {
+        for (k, v) in env {
+            let v = v.as_str().map(str::to_string).unwrap_or_else(|| lua_val(v, 0).trim_matches('"').to_string());
+            o.push_str(&format!("hl.env({}, {})\n", lua_str(k), lua_str(&v)));
+        }
+        o.push('\n');
+    }
+    for m in cfg.get("monitor").map(list).unwrap_or_default() {
+        o.push_str(&format!("hl.monitor({})\n", lua_inline(&m)));
+    }
+    if let Some(Value::Table(c)) = cfg.get("curve") {
+        o.push('\n');
+        for (name, pts) in c {
+            let p: Vec<f64> =
+                pts.as_array().map(|a| a.iter().filter_map(|x| x.as_float().or(x.as_integer().map(|i| i as f64))).collect()).unwrap_or_default();
+            let [x1, y1, x2, y2] = p[..] else { return Err(format!("curve {name}: needs [x1, y1, x2, y2]")) };
+            o.push_str(&format!(
+                "hl.curve({}, {{ type = \"bezier\", points = {{ {{ {x1}, {y1} }}, {{ {x2}, {y2} }} }} }})\n",
+                lua_str(name)
+            ));
+        }
+    }
+    if let Some(Value::Table(a)) = cfg.get("animation") {
+        for (leaf, v) in a {
+            let Value::Table(t) = v else { continue };
+            let mut s = Table::new();
+            s.insert("leaf".into(), Value::String(leaf.clone()));
+            s.insert("enabled".into(), t.get("enabled").cloned().unwrap_or(Value::Boolean(true)));
+            for (k, v) in t {
+                match k.as_str() {
+                    "enabled" => {}
+                    "curve" => {
+                        s.insert("bezier".into(), v.clone());
+                    }
+                    _ => {
+                        s.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+            o.push_str(&format!("hl.animation({})\n", lua_inline(&s)));
+        }
+    }
+    for (name, f) in [("window_rule", "hl.window_rule"), ("layer_rule", "hl.layer_rule"), ("workspace_rule", "hl.workspace_rule")] {
+        let rules = cfg.get(name).map(list).unwrap_or_default();
+        if !rules.is_empty() {
+            o.push('\n');
+        }
+        for r in rules {
+            o.push_str(&format!("{f}({})\n", lua_inline(&r)));
+        }
+    }
+    let binds = cfg.get("bind").map(list).unwrap_or_default();
+    if !binds.is_empty() {
+        o.push('\n');
+    }
+    for b in binds {
+        o.push_str(&bind_lua(&b, luneo)?);
+    }
+    let execs: Vec<String> = cfg
+        .get("exec")
+        .map(list)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|e| e.get("cmd").and_then(Value::as_str).map(|c| format!("  hl.exec_cmd({})\n", lua_str(c))))
+        .collect();
+    if !execs.is_empty() {
+        o.push_str(&format!("\nhl.on(\"hyprland.start\", function()\n{}end)\n", execs.concat()));
+    }
+    Ok(o)
+}
+
+/// The two-line hyprland.lua.
+fn loader(generated: &Path) -> String {
+    format!("{LOADER_MARKER}: settings live in luneo.toml ([hypr]), see `luneo panel setup`.\ndofile({})\n", lua_str(&generated.to_string_lossy()))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Files
+
+/// `Hyprland --verify-config` on a candidate file (must end in .lua).
+fn verify(path: &Path) -> Result<(), String> {
+    let out = std::process::Command::new("Hyprland")
+        .arg("--verify-config")
+        .arg("-c")
+        .arg(path)
+        .output()
+        .map_err(|e| format!("Hyprland --verify-config: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    if out.status.success() && text.contains("config ok") {
+        return Ok(());
+    }
+    let result = text.split("Config parsing result:").nth(1).unwrap_or(&text);
+    let msg: Vec<&str> = result.lines().map(str::trim).filter(|l| !l.is_empty()).take(6).collect();
+    Err(format!("Hyprland rejects the generated config: {}", msg.join(" | ")))
+}
+
+fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
+    let tmp = path.with_extension("lua.luneo-tmp");
+    std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// "20261205-013012" (local time), the stamp of `*.luneo-bak-*` files.
+fn stamp() -> String {
+    let now = unsafe { libc::time(std::ptr::null_mut()) };
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe { libc::localtime_r(&now, &mut tm) };
+    format!("{:04}{:02}{:02}-{:02}{:02}{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Migration (first run)
+
+/// What the running Hyprland has that belongs to this machine: monitor rules and keyboard options.
+fn machine_import(app: &App, defaults: &Table) -> (Vec<Table>, Table) {
+    let Some(h) = app.core.hypr.as_ref() else { return (Vec::new(), Table::new()) };
+    let mut mons = Vec::new();
+    if let Ok(Json::Array(ms)) = h.request("j/monitors all").map(|r| serde_json::from_str::<Json>(&r).unwrap_or(Json::Null)) {
+        for m in ms {
+            let name = m["name"].as_str().unwrap_or_default();
+            if name.is_empty() || name.starts_with("HEADLESS") || name.starts_with("LUNEO-TEST") {
+                continue;
+            }
+            let desc = m["description"].as_str().unwrap_or_default();
+            let output = if name.starts_with("eDP") || desc.is_empty() { name.to_string() } else { format!("desc:{desc}") };
+            let mut t = Table::new();
+            t.insert("output".into(), Value::String(output));
+            if m["disabled"].as_bool() == Some(true) {
+                t.insert("disabled".into(), Value::Boolean(true));
+            } else {
+                let (w, hh, r) = (m["width"].as_i64().unwrap_or(0), m["height"].as_i64().unwrap_or(0), m["refreshRate"].as_f64().unwrap_or(60.0));
+                t.insert("mode".into(), Value::String(format!("{w}x{hh}@{:.2}", r)));
+                t.insert("position".into(), Value::String(format!("{}x{}", m["x"].as_i64().unwrap_or(0), m["y"].as_i64().unwrap_or(0))));
+                let s = m["scale"].as_f64().unwrap_or(1.0);
+                t.insert("scale".into(), Value::Float((s * 1000.0).round() / 1000.0));
+                if let Some(tr) = m["transform"].as_i64().filter(|t| *t != 0) {
+                    t.insert("transform".into(), Value::Integer(tr));
+                }
+            }
+            mons.push(t);
+        }
+    }
+    let mut input = Table::new();
+    let def_input = defaults.get("input").and_then(Value::as_table);
+    for k in KB_OPTIONS {
+        let Ok(r) = h.request(&format!("j/getoption input:{k}")) else { continue };
+        let Ok(j) = serde_json::from_str::<Json>(&r) else { continue };
+        let Some(v) = j["str"].as_str().filter(|v| !v.is_empty() && *v != "[[EMPTY]]") else { continue };
+        let def = def_input.and_then(|t| t.get(k)).and_then(Value::as_str).unwrap_or(if k == "kb_layout" { "us" } else { "" });
+        if v != def {
+            input.insert(k.into(), Value::String(v.to_string()));
+        }
+    }
+    (mons, input)
+}
+
+/// luneo.toml with the imported monitors (if it has none) and keyboard options added.
+fn import_into(text: &str, mons: &[Table], input: &Table, has_monitors: bool) -> Result<String, String> {
+    use toml_edit::{ArrayOfTables, DocumentMut, Item, Table as ETable};
+    let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
+    let hypr = doc.entry("hypr").or_insert(Item::Table(ETable::new())).as_table_mut().ok_or("[hypr] is not a table")?;
+    hypr.set_implicit(true);
+    if !input.is_empty() {
+        let it = hypr.entry("input").or_insert(Item::Table(ETable::new())).as_table_mut().ok_or("[hypr.input] is not a table")?;
+        for (k, v) in input {
+            if !it.contains_key(k) {
+                it.insert(k, toml_edit::value(v.as_str().unwrap_or_default()));
+            }
+        }
+    }
+    if !has_monitors && !mons.is_empty() {
+        let mut aot = ArrayOfTables::new();
+        for m in mons {
+            let mut t = ETable::new();
+            for (k, v) in m {
+                let ev = match v {
+                    Value::String(s) => toml_edit::value(s.as_str()),
+                    Value::Float(f) => toml_edit::value(*f),
+                    Value::Integer(i) => toml_edit::value(*i),
+                    Value::Boolean(b) => toml_edit::value(*b),
+                    _ => continue,
+                };
+                t.insert(k, ev);
+            }
+            aot.push(t);
+        }
+        hypr.insert("monitor", Item::ArrayOfTables(aot));
+    }
+    Ok(doc.to_string())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sync
+
+/// Brings the Hyprland files in line with the config: migrates on the first run, regenerates
+/// luneo.lua when it changed (verified first) and reloads Hyprland.
+pub fn sync(app: &mut App) {
+    if let Err(e) = sync_inner(app) {
+        eprintln!("luneod: hyprland config: {e}");
+        app.core.hyprconf.error = Some(e);
+    }
+}
+
+fn sync_inner(app: &mut App) -> Result<(), String> {
+    let Some(dir) = hypr_dir() else { return Ok(()) };
+    if app.core.hypr.is_none() {
+        return Ok(());
+    }
+    let main = dir.join("hyprland.lua");
+    let generated = dir.join("luneo.lua");
+    let current_main = std::fs::read_to_string(&main).unwrap_or_default();
+    let migrate = !current_main.contains(LOADER_MARKER);
+
+    let mut user = app.core.config.hypr.clone();
+    let mut new_config_text = None;
+    if migrate {
+        let defaults = merged(&Table::new())?;
+        let (mons, input) = machine_import(app, &defaults);
+        let has_monitors = user.get("monitor").is_some_and(|m| !list(m).is_empty());
+        let text = import_into(&app.core.config_text, &mons, &input, has_monitors)?;
+        let cfg = crate::config::Config::parse(&text)?;
+        user = cfg.hypr.clone();
+        new_config_text = Some(text);
+    }
+
+    let cfg = merged(&user)?;
+    let lua = render(&cfg, &luneo_bin(), &crate::apptheme::out_dir().join("hyprland.lua"))?;
+    let on_disk = std::fs::read_to_string(&generated).unwrap_or_default();
+    if lua == app.core.hyprconf.lua && on_disk == lua && !migrate {
+        return Ok(());
+    }
+    app.core.hyprconf.lua = lua.clone();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    if on_disk != lua {
+        let cand = dir.join("luneo.verify.lua");
+        std::fs::write(&cand, &lua).map_err(|e| format!("{}: {e}", cand.display()))?;
+        let ok = verify(&cand);
+        let _ = std::fs::remove_file(&cand);
+        ok?;
+        write_atomic(&generated, &lua)?;
+        app.core.hyprconf.written = Some(stamp());
+    }
+    if migrate {
+        let ts = stamp();
+        if !current_main.is_empty() {
+            let bak = dir.join(format!("hyprland.lua.luneo-bak-{ts}"));
+            std::fs::write(&bak, &current_main).map_err(|e| format!("{}: {e}", bak.display()))?;
+        }
+        if let Some(text) = new_config_text.filter(|t| *t != app.core.config_text) {
+            let path = app.core.config_path.clone().unwrap_or_else(crate::config::path);
+            std::fs::write(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        write_atomic(&main, &loader(&generated))?;
+        app.core.hyprconf.migrated = Some(ts);
+        eprintln!("luneod: hyprland config migrated (hyprland.lua backed up, luneo.lua generated)");
+    }
+    app.core.hyprconf.error = None;
+    if let Some(h) = app.core.hypr.as_ref() {
+        match h.request("reload") {
+            Ok(r) if r.trim() == "ok" => {}
+            Ok(r) => eprintln!("luneod: hyprctl reload: {}", r.trim()),
+            Err(e) => eprintln!("luneod: hyprctl reload: {e}"),
+        }
+    }
+    Ok(())
+}
+
+/// Introspection.
+pub fn state(app: &App) -> Json {
+    let s = &app.core.hyprconf;
+    json!({
+        "dir": hypr_dir().map(|d| d.to_string_lossy().into_owned()),
+        "error": s.error,
+        "written": s.written,
+        "migrated": s.migrated,
+        "bytes": s.lua.len(),
+    })
+}
+
+/// The Lua luneo would generate now (`luneo run hypr.preview`).
+pub fn preview(app: &App) -> Result<String, String> {
+    let cfg = merged(&app.core.config.hypr)?;
+    render(&cfg, &luneo_bin(), &crate::apptheme::out_dir().join("hyprland.lua"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn t(s: &str) -> Table {
+        toml::from_str(s).unwrap()
+    }
+
+    #[test]
+    fn defaults_parse_and_render() {
+        let cfg = merged(&Table::new()).unwrap();
+        let lua = render(&cfg, "/x/luneo", Path::new("/t/hyprland.lua")).unwrap();
+        assert!(lua.contains("hl.config({"));
+        assert!(lua.contains("hl.bind("));
+        // LUNEO_HYPR_DUMP=/path.lua: write it out for `Hyprland --verify-config`.
+        if let Some(p) = std::env::var_os("LUNEO_HYPR_DUMP") {
+            std::fs::write(p, lua).unwrap();
+        }
+    }
+
+    #[test]
+    fn binds_replace_by_keys() {
+        let mut base = t("[[bind]]\nkeys = \"SUPER + W\"\ndsp = \"window.close\"\n[[bind]]\nkeys = \"SUPER + Q\"\nexec = \"x\"");
+        binds(&mut base, &Value::Array(vec![Value::Table(t("keys = \"super+w\"\nunbind = true"))]));
+        let l = list(&base["bind"]);
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0]["keys"].as_str(), Some("SUPER + Q"));
+    }
+
+    #[test]
+    fn keyed_replace_and_disable() {
+        let mut base = t("[[exec]]\ncmd = \"a\"\n[[exec]]\ncmd = \"b\"");
+        keyed(&mut base, "exec", &Value::Array(vec![Value::Table(t("cmd = \"a\"\nenabled = false"))]), "cmd");
+        assert_eq!(list(&base["exec"]).len(), 1);
+    }
+
+    #[test]
+    fn nests_flat_option_names() {
+        let n = nest(&t("[general]\n\"col.active_border\" = \"x\"\n[decoration]\n\"shadow:enabled\" = false"));
+        assert_eq!(n["general"]["col"]["active_border"].as_str(), Some("x"));
+        assert_eq!(n["decoration"]["shadow"]["enabled"].as_bool(), Some(false));
+    }
+
+    #[test]
+    fn bind_lua_forms() {
+        let b = bind_lua(&t("keys = \"SUPER + F\"\ndsp = \"window.fullscreen\"\nargs = { mode = \"fullscreen\" }\ndesc = \"Full\""), "l").unwrap();
+        assert!(b.starts_with("hl.bind(\"SUPER + F\", hl.dsp.window.fullscreen({"));
+        assert!(b.contains("description = \"Full\""));
+        let b = bind_lua(&t("keys = \"SUPER + S\"\ndsp = \"workspace.toggle_special\"\nargs = \"scratchpad\""), "l").unwrap();
+        assert_eq!(b, "hl.bind(\"SUPER + S\", hl.dsp.workspace.toggle_special(\"scratchpad\"))\n");
+        let b = bind_lua(&t("keys = \"SUPER + SPACE\"\nluneo = \"panel\""), "/b/luneo").unwrap();
+        assert!(b.contains("hl.dsp.exec_cmd(\"/b/luneo panel\")"));
+        assert!(bind_lua(&t("keys = \"A\"\ndsp = \"x(); os.exit\""), "l").is_err());
+    }
+
+    #[test]
+    fn imports_into_toml() {
+        let mut m = Table::new();
+        m.insert("output".into(), Value::String("eDP-1".into()));
+        m.insert("scale".into(), Value::Float(1.5));
+        let mut i = Table::new();
+        i.insert("kb_layout".into(), Value::String("de".into()));
+        let out = import_into("[theme]\nname = \"ember\"\n", &[m], &i, false).unwrap();
+        let c = crate::config::Config::parse(&out).unwrap();
+        assert_eq!(c.hypr["input"]["kb_layout"].as_str(), Some("de"));
+        assert_eq!(list(&c.hypr["monitor"])[0]["scale"].as_float(), Some(1.5));
+    }
+}

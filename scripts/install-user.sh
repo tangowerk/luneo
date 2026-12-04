@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Builds luneo and installs it for the current user (no root):
-#   ~/.local/bin/{luneod,luneo,luneo-lock,luneo-rec,luneo-edit}, ~/.local/share/luneo/{binds.sh,sounds/,emoji/,themes/,templates/},
-#   ~/.config/systemd/user/luneod.service (enabled; routes the keys to luneo at runtime,
-#   ~/.config/hypr is not touched; `hyprctl reload` drops the binds until the next restart).
+#   ~/.local/bin/{luneod,luneo,luneo-lock,luneo-rec,luneo-edit}, ~/.local/share/luneo/{sounds/,emoji/,themes/,templates/},
+#   ~/.config/systemd/user/luneod.service (enabled). luneod generates the Hyprland config, binds included
+#   (~/.config/hypr/luneo.lua from luneo.toml, M12a; the first start backs up hyprland.lua).
 # Usage: scripts/install-user.sh [--no-build]
 set -euo pipefail
 repo=$(realpath "$(dirname "$0")/..")
@@ -17,7 +17,7 @@ install -Dm755 "$repo/target/release/luneo" "$bin/luneo"
 install -Dm755 "$repo/target/release/luneo-lock" "$bin/luneo-lock"
 install -Dm755 "$repo/target/release/luneo-rec" "$bin/luneo-rec"
 install -Dm755 "$repo/target/release/luneo-edit" "$bin/luneo-edit"
-install -Dm755 "$repo/scripts/dev-binds.sh" "$share/binds.sh"
+rm -f "$share/binds.sh"
 install -Dm644 -t "$share/sounds" "$repo"/assets/sounds/*.oga
 install -Dm644 -t "$share/emoji" "$repo"/assets/emoji/*
 # App theme templates (rendered by luneod into ~/.local/state/luneo/theme).
@@ -33,7 +33,7 @@ install -Dm644 -t "$share/omarchy/luneo.lock" "$repo"/contrib/omarchy/luneo.lock
 
 mkdir -p "$unitdir"
 sed -e "s|^ExecStart=.*|ExecStart=$bin/luneod|" \
-    -e "/^ExecStart=/a Environment=LUNEO=$bin/luneo\nExecStartPost=-$share/binds.sh on\nExecStopPost=-$share/binds.sh off" \
+    -e "/^ExecStart=/a Environment=LUNEO=$bin/luneo" \
     "$repo/contrib/systemd/luneod.service" > "$unitdir/luneod.service"
 
 systemctl --user daemon-reload

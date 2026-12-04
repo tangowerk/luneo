@@ -183,6 +183,13 @@ pub const ACTIONS: &[Def] = &[
         run: panel_type,
     },
     Def {
+        name: "hypr.preview",
+        class: Class::ReadOnly,
+        summary: "The Hyprland config luneo generates from luneo.toml ([hypr]) and its defaults, as Lua",
+        schema: schema::<Empty>,
+        run: hypr_preview,
+    },
+    Def {
         name: "panel.snapshot",
         class: Class::ReadOnly,
         summary: "Render the panel in every mode, toasts and the media OSD offscreen into PAM files (visual checks)",
@@ -1519,6 +1526,11 @@ fn panel_snapshot(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: SnapshotParams = params(p)?;
     let files = if dry { Vec::new() } else { ui::snapshot(app, std::path::Path::new(&p.dir), p.scale.unwrap_or(1.25), p.query.as_deref().unwrap_or("")).map_err(failed)? };
     Ok(Outcome { effect: format!("{} file(s) in {}", files.len(), p.dir), inverse: None, key: None, state: json!({ "files": files }) })
+}
+
+fn hypr_preview(app: &mut App, _p: Json, _dry: bool) -> Result<Outcome, Error> {
+    let lua = crate::hyprconf::preview(app).map_err(failed)?;
+    Ok(Outcome { effect: format!("{} lines", lua.lines().count()), inverse: None, key: None, state: json!({ "lua": lua }) })
 }
 
 fn item_add(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {

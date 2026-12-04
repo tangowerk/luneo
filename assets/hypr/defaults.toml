@@ -1,0 +1,1183 @@
+# luneo's shipped Hyprland defaults (compiled into luneod). luneo generates ~/.config/hypr/luneo.lua from this
+# file merged with [hypr] in luneo.toml: put only your deviations there (schema: docs/m12a-hypr.md).
+# Options list only values that differ from Hyprland's defaults; border colours come from the theme.
+
+# --- Options (hl.config) ---
+[hypr.general]
+gaps_in = 0
+gaps_out = 0
+border_size = 0
+resize_on_border = true
+extend_border_grab_area = 8
+
+[hypr.decoration]
+rounding = 6
+rounding_power = 3
+dim_special = 0.6
+
+[hypr.decoration.shadow]
+enabled = false
+
+[hypr.decoration.blur]
+enabled = false
+
+[hypr.group.groupbar]
+font_size = 12
+font_family = "monospace"
+font_weight_active = "ultraheavy"
+indicator_height = 1
+indicator_gap = 5
+height = 22
+gaps_in = 5
+gaps_out = 0
+text_color_inactive = "rgba(ffffff90)"
+col = { active = "rgba(00000040)", inactive = "rgba(00000020)" }
+gradients = true
+gradient_rounding = 0
+gradient_round_only_edges = false
+
+[hypr.dwindle]
+preserve_split = true
+force_split = 2
+
+[hypr.scrolling]
+column_width = 0.49
+
+[hypr.master]
+new_status = "master"
+
+[hypr.misc]
+disable_hyprland_logo = true
+disable_splash_rendering = true
+background_color = "rgb(000000)"
+disable_scale_notification = true
+focus_on_activate = true
+anr_missed_pings = 3
+on_focus_under_fullscreen = 1
+initial_workspace_tracking = 0
+allow_session_lock_restore = true
+vrr = 2
+key_press_enables_dpms = true
+mouse_move_enables_dpms = true
+
+[hypr.cursor]
+hide_on_key_press = true
+warp_on_change_workspace = 1
+
+[hypr.render]
+cm_auto_hdr = 0
+
+[hypr.binds]
+hide_special_on_workspace_change = true
+
+[hypr.input]
+repeat_rate = 40
+repeat_delay = 250
+numlock_by_default = true
+
+[hypr.input.touchpad]
+clickfinger_behavior = true
+scroll_factor = 0.4
+
+[hypr.xwayland]
+force_zero_scaling = true
+
+[hypr.ecosystem]
+no_update_news = true
+no_donation_nag = true
+
+# --- Animations ---
+[hypr.curve]
+easeOutQuint = [0.23, 1, 0.32, 1]
+easeInOutCubic = [0.65, 0.05, 0.36, 1]
+linear = [0, 0, 1, 1]
+almostLinear = [0.5, 0.5, 0.75, 1.0]
+quick = [0.15, 0, 0.1, 1]
+
+[hypr.animation.global]
+speed = 10
+curve = "default"
+
+[hypr.animation.border]
+speed = 5.39
+curve = "easeOutQuint"
+
+[hypr.animation.windows]
+speed = 3.79
+curve = "easeOutQuint"
+
+[hypr.animation.windowsIn]
+speed = 4.1
+curve = "easeOutQuint"
+style = "popin 87%"
+
+[hypr.animation.windowsOut]
+speed = 1.49
+curve = "linear"
+style = "popin 87%"
+
+[hypr.animation.fadeIn]
+speed = 1.73
+curve = "almostLinear"
+
+[hypr.animation.fadeOut]
+speed = 1.46
+curve = "almostLinear"
+
+[hypr.animation.fade]
+speed = 3.03
+curve = "quick"
+
+[hypr.animation.fadeSwitch]
+enabled = false
+
+[hypr.animation.layers]
+speed = 3.81
+curve = "easeOutQuint"
+
+[hypr.animation.layersIn]
+speed = 4
+curve = "easeOutQuint"
+style = "fade"
+
+[hypr.animation.layersOut]
+speed = 1.5
+curve = "linear"
+style = "fade"
+
+[hypr.animation.fadeLayersIn]
+speed = 1.79
+curve = "almostLinear"
+
+[hypr.animation.fadeLayersOut]
+speed = 1.39
+curve = "almostLinear"
+
+[hypr.animation.workspaces]
+enabled = false
+
+# The Quake console drops down from the top and retracts upwards.
+[hypr.animation.specialWorkspaceIn]
+speed = 3
+curve = "easeOutQuint"
+style = "slide top"
+
+[hypr.animation.specialWorkspaceOut]
+speed = 2
+curve = "easeInOutCubic"
+style = "slide bottom"
+
+# --- Environment and autostart ---
+[hypr.env]
+XCURSOR_SIZE = "24"
+HYPRCURSOR_SIZE = "24"
+GDK_BACKEND = "wayland,x11,*"
+QT_QPA_PLATFORM = "wayland;xcb"
+QT_QPA_PLATFORMTHEME = "gtk3"
+MOZ_ENABLE_WAYLAND = "1"
+ELECTRON_OZONE_PLATFORM_HINT = "wayland"
+OZONE_PLATFORM = "wayland"
+XDG_SESSION_TYPE = "wayland"
+XDG_CURRENT_DESKTOP = "Hyprland"
+XDG_SESSION_DESKTOP = "Hyprland"
+GDK_SCALE = "1"
+
+[[hypr.exec]]
+cmd = "dbus-update-activation-environment --systemd --all"
+
+# --- Binds: audio, brightness, media and hardware keys ---
+[[hypr.bind]]
+keys = "XF86AudioRaiseVolume"
+desc = "Volume up"
+luneo = "volume +"
+locked = true
+repeating = true
+
+[[hypr.bind]]
+keys = "XF86AudioLowerVolume"
+desc = "Volume down"
+luneo = "volume -"
+locked = true
+repeating = true
+
+[[hypr.bind]]
+keys = "XF86AudioMute"
+desc = "Mute"
+luneo = "volume toggle"
+locked = true
+
+[[hypr.bind]]
+keys = "XF86AudioMicMute"
+desc = "Mute microphone"
+luneo = "mic toggle"
+locked = true
+
+[[hypr.bind]]
+keys = "XF86MonBrightnessUp"
+desc = "Brightness up"
+luneo = "brightness +"
+locked = true
+repeating = true
+
+[[hypr.bind]]
+keys = "XF86MonBrightnessDown"
+desc = "Brightness down"
+luneo = "brightness -"
+locked = true
+repeating = true
+
+[[hypr.bind]]
+keys = "ALT + XF86AudioRaiseVolume"
+desc = "Volume up precisely"
+luneo = "volume +1"
+locked = true
+repeating = true
+
+[[hypr.bind]]
+keys = "ALT + XF86AudioLowerVolume"
+desc = "Volume down precisely"
+luneo = "volume -1"
+locked = true
+repeating = true
+
+[[hypr.bind]]
+keys = "ALT + XF86MonBrightnessUp"
+desc = "Brightness up precisely"
+luneo = "brightness +1"
+locked = true
+repeating = true
+
+[[hypr.bind]]
+keys = "ALT + XF86MonBrightnessDown"
+desc = "Brightness down precisely"
+luneo = "brightness -1"
+locked = true
+repeating = true
+
+[[hypr.bind]]
+keys = "XF86AudioPlay"
+desc = "Play / pause"
+luneo = "media play-pause"
+locked = true
+
+[[hypr.bind]]
+keys = "XF86AudioPause"
+desc = "Play / pause"
+luneo = "media play-pause"
+locked = true
+
+[[hypr.bind]]
+keys = "XF86AudioNext"
+desc = "Next track"
+luneo = "media next"
+locked = true
+
+[[hypr.bind]]
+keys = "XF86AudioPrev"
+desc = "Previous track"
+luneo = "media prev"
+locked = true
+
+[[hypr.bind]]
+keys = "XF86Eject"
+desc = "Eject media"
+exec = "eject"
+locked = true
+
+[[hypr.bind]]
+keys = "SHIFT + XF86MonBrightnessUp"
+desc = "Brightness max"
+luneo = "brightness max"
+locked = true
+
+[[hypr.bind]]
+keys = "SHIFT + XF86MonBrightnessDown"
+desc = "Brightness min"
+luneo = "brightness min"
+locked = true
+
+[[hypr.bind]]
+keys = "SHIFT + XF86AudioMute"
+desc = "Next audio output"
+luneo = "output next"
+locked = true
+
+[[hypr.bind]]
+keys = "XF86KbdBrightnessUp"
+desc = "Keyboard backlight up"
+luneo = "kbd +"
+locked = true
+repeating = true
+
+[[hypr.bind]]
+keys = "XF86KbdBrightnessDown"
+desc = "Keyboard backlight down"
+luneo = "kbd -"
+locked = true
+repeating = true
+
+[[hypr.bind]]
+keys = "XF86KbdLightOnOff"
+desc = "Keyboard backlight next level"
+luneo = "kbd cycle"
+locked = true
+
+# --- Binds: windows, workspaces and monitors ---
+[[hypr.bind]]
+keys = "SUPER + W"
+desc = "Close window"
+dsp = "window.close"
+
+[[hypr.bind]]
+keys = "SUPER + J"
+desc = "Toggle window split"
+dsp = "layout"
+args = "togglesplit"
+
+[[hypr.bind]]
+keys = "SUPER + P"
+desc = "Pseudo window"
+dsp = "window.pseudo"
+
+[[hypr.bind]]
+keys = "SUPER + T"
+desc = "Toggle window floating/tiling"
+dsp = "window.float"
+args = { action = "toggle" }
+
+[[hypr.bind]]
+keys = "SUPER + F"
+desc = "Full screen"
+dsp = "window.fullscreen"
+args = { mode = "fullscreen" }
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + F"
+desc = "Full width"
+dsp = "window.fullscreen"
+args = { mode = "maximized" }
+
+[[hypr.bind]]
+keys = "SUPER + LEFT"
+desc = "Focus on left window"
+dsp = "focus"
+args = { direction = "l" }
+
+[[hypr.bind]]
+keys = "SUPER + RIGHT"
+desc = "Focus on right window"
+dsp = "focus"
+args = { direction = "r" }
+
+[[hypr.bind]]
+keys = "SUPER + UP"
+desc = "Focus on above window"
+dsp = "focus"
+args = { direction = "u" }
+
+[[hypr.bind]]
+keys = "SUPER + DOWN"
+desc = "Focus on below window"
+dsp = "focus"
+args = { direction = "d" }
+
+# Workspaces 1-10 on the number row (plain fallbacks; per-monitor workspaces come with M12f).
+[[hypr.bind]]
+keys = "SUPER + code:10"
+desc = "Switch to workspace 1"
+dsp = "focus"
+args = { workspace = 1 }
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + code:10"
+desc = "Move window to workspace 1"
+dsp = "window.move"
+args = { workspace = 1 }
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + ALT + code:10"
+desc = "Move window silently to workspace 1"
+dsp = "window.move"
+args = { workspace = 1, follow = false }
+
+[[hypr.bind]]
+keys = "SUPER + code:11"
+desc = "Switch to workspace 2"
+dsp = "focus"
+args = { workspace = 2 }
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + code:11"
+desc = "Move window to workspace 2"
+dsp = "window.move"
+args = { workspace = 2 }
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + ALT + code:11"
+desc = "Move window silently to workspace 2"
+dsp = "window.move"
+args = { workspace = 2, follow = false }
+
+[[hypr.bind]]
+keys = "SUPER + code:12"
+desc = "Switch to workspace 3"
+dsp = "focus"
+args = { workspace = 3 }
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + code:12"
+desc = "Move window to workspace 3"
+dsp = "window.move"
+args = { workspace = 3 }
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + ALT + code:12"
+desc = "Move window silently to workspace 3"
+dsp = "window.move"
+args = { workspace = 3, follow = false }
+
+[[hypr.bind]]
+keys = "SUPER + code:13"
+desc = "Switch to workspace 4"
+dsp = "focus"
+args = { workspace = 4 }
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + code:13"
+desc = "Move window to workspace 4"
+dsp = "window.move"
+args = { workspace = 4 }
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + ALT + code:13"
+desc = "Move window silently to workspace 4"
+dsp = "window.move"
+args = { workspace = 4, follow = false }
+
+[[hypr.bind]]
+keys = "SUPER + code:14"
+desc = "Switch to workspace 5"
+dsp = "focus"
+args = { workspace = 5 }
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + code:14"
+desc = "Move window to workspace 5"
+dsp = "window.move"
+args = { workspace = 5 }
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + ALT + code:14"
+desc = "Move window silently to workspace 5"
+dsp = "window.move"
+args = { workspace = 5, follow = false }
+
+[[hypr.bind]]
+keys = "SUPER + code:15"
+desc = "Switch to workspace 6"
+dsp = "focus"
+args = { workspace = 6 }
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + code:15"
+desc = "Move window to workspace 6"
+dsp = "window.move"
+args = { workspace = 6 }
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + ALT + code:15"
+desc = "Move window silently to workspace 6"
+dsp = "window.move"
+args = { workspace = 6, follow = false }
+
+[[hypr.bind]]
+keys = "SUPER + code:16"
+desc = "Switch to workspace 7"
+dsp = "focus"
+args = { workspace = 7 }
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + code:16"
+desc = "Move window to workspace 7"
+dsp = "window.move"
+args = { workspace = 7 }
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + ALT + code:16"
+desc = "Move window silently to workspace 7"
+dsp = "window.move"
+args = { workspace = 7, follow = false }
+
+[[hypr.bind]]
+keys = "SUPER + code:17"
+desc = "Switch to workspace 8"
+dsp = "focus"
+args = { workspace = 8 }
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + code:17"
+desc = "Move window to workspace 8"
+dsp = "window.move"
+args = { workspace = 8 }
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + ALT + code:17"
+desc = "Move window silently to workspace 8"
+dsp = "window.move"
+args = { workspace = 8, follow = false }
+
+[[hypr.bind]]
+keys = "SUPER + code:18"
+desc = "Switch to workspace 9"
+dsp = "focus"
+args = { workspace = 9 }
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + code:18"
+desc = "Move window to workspace 9"
+dsp = "window.move"
+args = { workspace = 9 }
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + ALT + code:18"
+desc = "Move window silently to workspace 9"
+dsp = "window.move"
+args = { workspace = 9, follow = false }
+
+[[hypr.bind]]
+keys = "SUPER + code:19"
+desc = "Switch to workspace 10"
+dsp = "focus"
+args = { workspace = 10 }
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + code:19"
+desc = "Move window to workspace 10"
+dsp = "window.move"
+args = { workspace = 10 }
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + ALT + code:19"
+desc = "Move window silently to workspace 10"
+dsp = "window.move"
+args = { workspace = 10, follow = false }
+
+[[hypr.bind]]
+keys = "SUPER + S"
+desc = "Toggle scratchpad"
+dsp = "workspace.toggle_special"
+args = "scratchpad"
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + S"
+desc = "Move window to scratchpad"
+dsp = "window.move"
+args = { workspace = "special:scratchpad", follow = false }
+
+[[hypr.bind]]
+keys = "SUPER + code:49"
+desc = "Toggle Quake console"
+dsp = "workspace.toggle_special"
+args = "qconsole"
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + code:49"
+desc = "Move window to Quake console"
+dsp = "window.move"
+args = { workspace = "special:qconsole", follow = false }
+
+[[hypr.bind]]
+keys = "SUPER + TAB"
+desc = "Next workspace"
+dsp = "focus"
+args = { workspace = "m+1" }
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + TAB"
+desc = "Previous workspace"
+dsp = "focus"
+args = { workspace = "m-1" }
+
+[[hypr.bind]]
+keys = "SUPER + CTRL + TAB"
+desc = "Former workspace"
+dsp = "focus"
+args = { workspace = "previous_per_monitor" }
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + ALT + LEFT"
+desc = "Move workspace to left monitor"
+dsp = "workspace.move"
+args = { monitor = "l" }
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + ALT + RIGHT"
+desc = "Move workspace to right monitor"
+dsp = "workspace.move"
+args = { monitor = "r" }
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + ALT + UP"
+desc = "Move workspace to up monitor"
+dsp = "workspace.move"
+args = { monitor = "u" }
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + ALT + DOWN"
+desc = "Move workspace to down monitor"
+dsp = "workspace.move"
+args = { monitor = "d" }
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + CTRL + LEFT"
+desc = "Move window to left monitor"
+dsp = "window.move"
+args = { monitor = "l" }
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + CTRL + RIGHT"
+desc = "Move window to right monitor"
+dsp = "window.move"
+args = { monitor = "r" }
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + CTRL + UP"
+desc = "Move window to up monitor"
+dsp = "window.move"
+args = { monitor = "u" }
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + CTRL + DOWN"
+desc = "Move window to down monitor"
+dsp = "window.move"
+args = { monitor = "d" }
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + LEFT"
+desc = "Swap window to the left"
+dsp = "window.swap"
+args = { direction = "l" }
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + RIGHT"
+desc = "Swap window to the right"
+dsp = "window.swap"
+args = { direction = "r" }
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + UP"
+desc = "Swap window up"
+dsp = "window.swap"
+args = { direction = "u" }
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + DOWN"
+desc = "Swap window down"
+dsp = "window.swap"
+args = { direction = "d" }
+
+# Window cycling: two binds per key, run in this order (backwards lowers the window it leaves).
+[[hypr.bind]]
+keys = "ALT + SHIFT + TAB"
+desc = "Reveal active window on top"
+dsp = "window.alter_zorder"
+args = { mode = "bottom" }
+
+[[hypr.bind]]
+keys = "ALT + TAB"
+desc = "Focus on next window"
+dsp = "window.cycle_next"
+
+[[hypr.bind]]
+keys = "ALT + SHIFT + TAB"
+desc = "Focus on previous window"
+dsp = "window.cycle_next"
+args = { next = false }
+
+[[hypr.bind]]
+keys = "ALT + TAB"
+desc = "Reveal active window on top"
+dsp = "window.bring_to_top"
+
+[[hypr.bind]]
+keys = "CTRL + ALT + TAB"
+desc = "Focus on next monitor"
+dsp = "focus"
+args = { monitor = "+1" }
+
+[[hypr.bind]]
+keys = "CTRL + ALT + SHIFT + TAB"
+desc = "Focus on previous monitor"
+dsp = "focus"
+args = { monitor = "-1" }
+
+[[hypr.bind]]
+keys = "SUPER + code:20"
+desc = "Expand window left"
+dsp = "window.resize"
+args = { x = -100, y = 0, relative = true }
+
+[[hypr.bind]]
+keys = "SUPER + code:21"
+desc = "Shrink window left"
+dsp = "window.resize"
+args = { x = 100, y = 0, relative = true }
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + code:20"
+desc = "Shrink window up"
+dsp = "window.resize"
+args = { x = 0, y = -100, relative = true }
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + code:21"
+desc = "Expand window down"
+dsp = "window.resize"
+args = { x = 0, y = 100, relative = true }
+
+[[hypr.bind]]
+keys = "SUPER + mouse_down"
+desc = "Scroll active workspace forward"
+dsp = "focus"
+args = { workspace = "m+1" }
+
+[[hypr.bind]]
+keys = "SUPER + mouse_up"
+desc = "Scroll active workspace backward"
+dsp = "focus"
+args = { workspace = "m-1" }
+
+[[hypr.bind]]
+keys = "SUPER + mouse:272"
+desc = "Move window"
+dsp = "window.drag"
+mouse = true
+
+[[hypr.bind]]
+keys = "SUPER + mouse:273"
+desc = "Resize window"
+dsp = "window.resize"
+mouse = true
+
+# --- Binds: luneo surfaces, system, capture and apps ---
+[[hypr.bind]]
+keys = "SUPER + SPACE"
+desc = "Panel"
+luneo = "panel"
+
+[[hypr.bind]]
+keys = "SUPER + M"
+desc = "Minimize window"
+luneo = "minimize"
+
+[[hypr.bind]]
+keys = "CTRL + ALT + DELETE"
+desc = "Close all windows"
+luneo = "run panel.show mode=menu 'query=\"Close all\"'"
+
+[[hypr.bind]]
+keys = "SUPER + CTRL + Z"
+desc = "Undo last luneo action"
+luneo = "undo"
+
+[[hypr.bind]]
+keys = "SUPER + CTRL + L"
+desc = "Lock"
+luneo = "lock"
+
+[[hypr.bind]]
+keys = "SUPER + CTRL + W"
+desc = "Background picker"
+luneo = "panel backgrounds"
+
+[[hypr.bind]]
+keys = "SUPER + CTRL + T"
+desc = "Theme picker"
+luneo = "panel themes"
+
+[[hypr.bind]]
+keys = "SUPER + CTRL + V"
+desc = "Clipboard history"
+luneo = "panel clipboard"
+
+[[hypr.bind]]
+keys = "SUPER + CTRL + E"
+desc = "Emoji picker"
+luneo = "panel emoji"
+
+[[hypr.bind]]
+keys = "SUPER + ESCAPE"
+desc = "System menu"
+luneo = "panel menu"
+
+[[hypr.bind]]
+keys = "XF86PowerOff"
+desc = "System menu"
+luneo = "panel menu"
+
+[[hypr.bind]]
+keys = "SUPER + CTRL + ESCAPE"
+desc = "Stop agents"
+luneo = "agent stop"
+locked = true
+
+[[hypr.bind]]
+keys = "PRINT"
+desc = "Capture"
+luneo = "capture"
+
+[[hypr.bind]]
+keys = "SHIFT + PRINT"
+desc = "Screenshot (monitor)"
+luneo = "capture screenshot monitor"
+
+[[hypr.bind]]
+keys = "ALT + PRINT"
+desc = "Screen recording"
+luneo = "record"
+
+[[hypr.bind]]
+keys = "SHIFT + ALT + PRINT"
+desc = "Pause recording"
+luneo = "record pause"
+
+[[hypr.bind]]
+keys = "SUPER + RETURN"
+desc = "Terminal"
+luneo = "launch --here -- xdg-terminal-exec"
+
+[[hypr.bind]]
+keys = "SUPER + SHIFT + RETURN"
+desc = "Browser"
+exec = "google-chrome-stable"
+
+# --- Window rules: scrolling, general fixes, tags ---
+[[hypr.window_rule]]
+name = "scroll-alacritty-kitty"
+match = { class = "(Alacritty|kitty)" }
+scroll_touchpad = 1.5
+
+[[hypr.window_rule]]
+name = "scroll-alacritty-kitty-tui"
+match = { class = 'TUI\..*', initial_title = "(Alacritty|kitty)" }
+scroll_touchpad = 1.5
+
+[[hypr.window_rule]]
+name = "scroll-foot"
+match = { class = "foot" }
+scroll_touchpad = 2.0
+
+[[hypr.window_rule]]
+name = "scroll-foot-tui"
+match = { class = 'TUI\..*', initial_title = "foot" }
+scroll_touchpad = 2.0
+
+[[hypr.window_rule]]
+name = "scroll-ghostty"
+match = { class = "com.mitchellh.ghostty" }
+scroll_touchpad = 0.2
+
+[[hypr.window_rule]]
+name = "scroll-ghostty-tui"
+match = { class = 'TUI\..*', initial_title = "Ghostty" }
+scroll_touchpad = 0.2
+
+[[hypr.window_rule]]
+name = "suppress-maximize"
+match = { class = ".*" }
+suppress_event = "maximize"
+
+[[hypr.window_rule]]
+name = "xwayland-drag-fix"
+match = { class = "^$", title = "^$", xwayland = true, float = true, fullscreen = false, pin = false }
+no_focus = true
+
+[[hypr.window_rule]]
+name = "1password"
+match = { class = '^(1[pP]assword|com\.onepassword\.OnePassword)$' }
+no_screen_share = true
+tag = "+floating-window"
+
+[[hypr.window_rule]]
+name = "battlenet-launcher"
+match = { class = "^steam_app_battlenet$", title = '^Battle\.net$' }
+float = true
+center = true
+size = [1280, 800]
+
+[[hypr.window_rule]]
+name = "battlenet-setup"
+match = { class = "^steam_app_battlenet$", title = '^Battle\.net Setup$' }
+decorate = false
+no_blur = true
+no_shadow = true
+
+[[hypr.window_rule]]
+name = "bitwarden"
+match = { class = "^([bB]itwarden)$" }
+no_screen_share = true
+tag = "+floating-window"
+
+[[hypr.window_rule]]
+name = "bitwarden-extension-popout"
+match = { class = ".*nngceckbapebfimnlniiiahkandclblb.*" }
+no_screen_share = true
+float = true
+center = true
+
+[[hypr.window_rule]]
+name = "chromium-browser-tag"
+match = { class = "((google-)?[cC]hrom(e|ium)|[bB]rave-browser|[mM]icrosoft-edge|Vivaldi-stable|helium)" }
+tag = "+chromium-based-browser"
+
+[[hypr.window_rule]]
+name = "firefox-browser-tag"
+match = { class = "([fF]irefox|zen|librewolf)" }
+tag = "+firefox-based-browser"
+
+[[hypr.window_rule]]
+name = "chromium-browser-tile"
+match = { tag = "chromium-based-browser" }
+tile = true
+
+[[hypr.window_rule]]
+name = "video-apps-untag"
+match = { class = '(^.+-youtube\.com__.*$|^.+-app\.zoom\.us__wc_home.*$)' }
+tag = "-chromium-based-browser"
+
+[[hypr.window_rule]]
+name = "screen-share-indicator-hide"
+match = { title = ".*is sharing.*" }
+workspace = "special silent"
+
+[[hypr.window_rule]]
+name = "davinci-resolve-float"
+match = { class = ".*[Rr]esolve.*" }
+float = true
+stay_focused = true
+no_follow_mouse = true
+
+[[hypr.window_rule]]
+name = "davinci-resolve-main-fullscreen"
+match = { class = ".*[Rr]esolve.*", title = "^DaVinci Resolve( Studio)? - .+$" }
+fullscreen = true
+
+[[hypr.window_rule]]
+name = "davinci-resolve-dialogs-release-focus"
+match = { class = ".*[Rr]esolve.*", title = "^(DaVinci Resolve( Studio)? - .+|Project Manager|Preferences|Find Directory|Dialog)$" }
+stay_focused = false
+
+[[hypr.window_rule]]
+name = "geforce-now-idle-inhibit"
+match = { class = "GeForceNOW" }
+idle_inhibit = "fullscreen"
+
+[[hypr.window_rule]]
+name = "hermes-hud"
+match = { class = "^Hermes$", title = "^Hermes HUD$" }
+float = true
+border_size = 0
+
+[[hypr.window_rule]]
+name = "inkscape-file-dialog"
+match = { class = '^org\.inkscape\.Inkscape$', title = "^Select file to (import|open|save to|save a copy to)$" }
+tag = "+floating-window"
+
+[[hypr.window_rule]]
+name = "jetbrains-no-follow-mouse"
+match = { class = "^(jetbrains-.*)$" }
+no_follow_mouse = true
+
+[[hypr.window_rule]]
+name = "share-picker-float"
+match = { class = "Share" }
+float = true
+center = true
+
+[[hypr.window_rule]]
+name = "localsend"
+match = { class = '(org\.localsend\.)?localsend(_app)?' }
+float = true
+center = true
+size = [1100, 700]
+
+[[hypr.window_rule]]
+name = "localsend-transparent"
+match = { class = '(org\.localsend\.)?localsend(_app)?' }
+opacity = "0.985 0.96"
+tag = "+transparent-window"
+
+[[hypr.window_rule]]
+name = "moonlight"
+match = { class = "com.moonlight_stream.Moonlight" }
+fullscreen = true
+idle_inhibit = "fullscreen"
+
+[[hypr.window_rule]]
+name = "pip-tag"
+match = { title = "(Picture.?in.?[Pp]icture)" }
+tag = "+pip"
+
+[[hypr.window_rule]]
+name = "pip-float"
+match = { tag = "pip" }
+float = true
+pin = true
+size = [600, 338]
+keep_aspect_ratio = true
+border_size = 0
+move = ["(monitor_w-window_w-40)", "(monitor_h*0.04)"]
+
+[[hypr.window_rule]]
+name = "meet-pip-float"
+match = { tag = "chromium-based-browser", title = "^Meet - .+" }
+float = true
+pin = true
+size = [600, 338]
+keep_aspect_ratio = true
+border_size = 0
+move = ["(monitor_w-window_w-40)", "(monitor_h-window_h-40)"]
+
+[[hypr.window_rule]]
+name = "retroarch"
+match = { class = "com.libretro.RetroArch" }
+fullscreen = true
+idle_inhibit = "fullscreen"
+
+[[hypr.window_rule]]
+name = "steam-float"
+match = { class = "steam" }
+float = true
+idle_inhibit = "fullscreen"
+
+[[hypr.window_rule]]
+name = "steam-main-window"
+match = { class = "steam", title = "Steam" }
+center = true
+size = [1100, 700]
+
+[[hypr.window_rule]]
+name = "steam-friends-list"
+match = { class = "steam", title = "Friends List" }
+size = [460, 800]
+
+# Floating windows: apps tag themselves floating-window, one rule floats, centres and sizes them.
+[[hypr.window_rule]]
+name = "floating-window-float"
+match = { tag = "floating-window" }
+float = true
+center = true
+size = [875, 600]
+
+[[hypr.window_rule]]
+name = "floating-apps-tag"
+match = { class = "(org.codeberg.dnkl.foot|org.gnome.NautilusPreviewer|org.gnome.Evince|About|TUI.float|imv|mpv)" }
+tag = "+floating-window"
+
+[[hypr.window_rule]]
+name = "portal-dialogs-tag"
+match = { class = "xdg-desktop-portal-gtk" }
+tag = "+floating-window"
+
+[[hypr.window_rule]]
+name = "file-dialogs-tag"
+match = { class = "(sublime_text|DesktopEditors|org.gnome.Nautilus)", title = "^(Open.*Files?|Open [F|f]older.*|Save.*Files?|Save.*As|Save|All Files|.*wants to [open|save].*|[C|c]hoose.*)" }
+tag = "+floating-window"
+
+[[hypr.window_rule]]
+name = "pop-rounding"
+match = { tag = "pop" }
+rounding = 8
+
+[[hypr.window_rule]]
+name = "noidle-inhibit"
+match = { tag = "noidle" }
+idle_inhibit = "always"
+
+[[hypr.window_rule]]
+name = "telegram-no-focus-steal"
+match = { class = "org.telegram.desktop" }
+focus_on_activate = false
+
+[[hypr.window_rule]]
+name = "terminal-tag"
+match = { class = '(Alacritty|kitty|com.mitchellh.ghostty|foot|org\.codeberg\.dnkl\.foot|wezterm|TUI\..*)' }
+tag = "+terminal"
+
+# Webcam overlay presets (8:9 portrait, sized from the monitor height).
+[[hypr.window_rule]]
+name = "webcam-overlay-small"
+match = { class = "^WebcamOverlay-small$" }
+size = ["(monitor_h*4/25)", "(monitor_h*9/50)"]
+move = ["(monitor_w-monitor_h*4/25-40)", "(monitor_h-monitor_h*9/50-40)"]
+
+[[hypr.window_rule]]
+name = "webcam-overlay-medium"
+match = { class = "^WebcamOverlay-medium$" }
+size = ["(monitor_h*2/9)", "(monitor_h/4)"]
+move = ["(monitor_w-monitor_h*2/9-40)", "(monitor_h-monitor_h/4-40)"]
+
+[[hypr.window_rule]]
+name = "webcam-overlay-large"
+match = { class = "^WebcamOverlay-large$" }
+size = ["(monitor_h*3/10)", "(monitor_h*27/80)"]
+move = ["(monitor_w-monitor_h*3/10-40)", "(monitor_h-monitor_h*27/80-40)"]
+
+[[hypr.window_rule]]
+name = "webcam-overlay-float"
+match = { class = "^WebcamOverlay-(small|medium|large)$", title = "^WebcamOverlay$" }
+float = true
+pin = true
+no_initial_focus = true
+no_dim = true
+
+# Transparency: terminals, a few desktop apps and windows tagged by the transparency hotkey.
+[[hypr.window_rule]]
+name = "terminal-transparent"
+match = { tag = "terminal" }
+opacity = "0.985 0.96"
+tag = "+transparent-window"
+
+[[hypr.window_rule]]
+name = "apps-transparent"
+match = { class = '(1[pP]assword|com\.onepassword\.OnePassword|org\.gnome\.Nautilus)' }
+opacity = "0.985 0.96"
+tag = "+transparent-window"
+
+[[hypr.window_rule]]
+name = "transparent-tag"
+match = { tag = "transparent" }
+opacity = "0.985 0.96"
+tag = "+transparent-window"
+
+# --- Layer rules: no fade for overlays that must vanish at once ---
+[[hypr.layer_rule]]
+name = "luneo-capture"
+match = { namespace = "^luneo-capture$" }
+no_anim = true
+animation = "none"
+
+[[hypr.layer_rule]]
+name = "selection"
+match = { namespace = "selection" }
+no_anim = true
+animation = "none"
+
+[[hypr.layer_rule]]
+name = "kc-glitch"
+match = { namespace = "^kc-glitch$" }
+no_anim = true
+animation = "none"
+
+[[hypr.layer_rule]]
+name = "kc-wininfo"
+match = { namespace = "^kc-wininfo$" }
+no_anim = true
+animation = "none"
+
+# M12f (Lua logic luneo will implement, not expressible here): per-monitor workspace blocks (the SUPER
+# workspace binds above are plain fallbacks; workspace moves between monitors also renumbered/settled them),
+# universal clipboard SUPER + A/C/V/X (terminal-aware send_key_state), zoom SUPER + CTRL + code:21/20/19,
+# lid switch (clamshell: eDP-1 off with an external monitor, else lock), Quake console sizing (dynamic
+# special:qconsole workspace rule: top half, centred 2:1 box for one window), re-centring popped windows
+# moved to another monitor (pop.lua).
