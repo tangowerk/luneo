@@ -602,6 +602,73 @@ pub fn set_monitor_rules(text: &str, changes: &[(String, Option<Json>)]) -> Resu
     Ok((doc.to_string(), olds))
 }
 
+/// Replaces the user's `[[hypr.bind]]` entries on each key combination (compared normalised, so
+/// "super + w" is "SUPER + W"): Some(list) writes those entries where the first old one was (or at
+/// the end), None removes them. Returns the new text and the old entries of each change.
+/// Entries per key combination (None: none of the user's).
+pub type BindEntries = Option<Vec<Json>>;
+
+pub fn set_binds(text: &str, changes: &[(String, BindEntries)]) -> Result<(String, Vec<BindEntries>), String> {
+    let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
+    let hypr = doc.as_table_mut().entry("hypr").or_insert_with(|| {
+        let mut t = toml_edit::Table::new();
+        t.set_implicit(true);
+        Item::Table(t)
+    });
+    let hypr = hypr.as_table_like_mut().ok_or("hypr is not a table")?;
+    let mut tables: Vec<toml_edit::Table> = match hypr.get("bind") {
+        None => Vec::new(),
+        Some(i) => i.as_array_of_tables().ok_or("hypr.bind is not an array of tables")?.iter().cloned().collect(),
+    };
+    let norm = |t: &toml_edit::Table| t.get("keys").and_then(Item::as_str).map(crate::hyprconf::norm_keys);
+    let as_json = |t: &toml_edit::Table| Json::Object(t.iter().filter_map(|(k, v)| Some((k.to_string(), to_json(v.as_value()?)))).collect());
+    let mut olds = Vec::new();
+    for (keys, entries) in changes {
+        let want = crate::hyprconf::norm_keys(keys);
+        if want.is_empty() {
+            return Err("keys is empty".into());
+        }
+        let hit: Vec<usize> = (0..tables.len()).filter(|&i| norm(&tables[i]).as_deref() == Some(want.as_str())).collect();
+        olds.push((!hit.is_empty()).then(|| hit.iter().map(|&i| as_json(&tables[i])).collect()));
+        let at = hit.first().copied().unwrap_or(tables.len());
+        for &i in hit.iter().rev() {
+            tables.remove(i);
+        }
+        let mut new = Vec::new();
+        for e in entries.iter().flatten() {
+            let Json::Object(m) = e else { return Err(format!("bind on {keys} must be a table")) };
+            let mut t = toml_edit::Table::new();
+            t.insert("keys", Item::Value(keys.as_str().into()));
+            let order = ["desc", "luneo", "exec", "dsp", "args"];
+            for k in order {
+                if let Some(v) = m.get(k).filter(|v| !v.is_null()) {
+                    t.insert(k, Item::Value(from_json(v)?));
+                }
+            }
+            for (k, v) in m.iter().filter(|(k, v)| k.as_str() != "keys" && !order.contains(&k.as_str()) && !v.is_null()) {
+                t.insert(k, Item::Value(from_json(v)?));
+            }
+            new.push(t);
+        }
+        for (j, t) in new.into_iter().enumerate() {
+            tables.insert(at + j, t);
+        }
+    }
+    if tables.is_empty() {
+        hypr.remove("bind");
+        if hypr.is_empty() {
+            doc.as_table_mut().remove("hypr");
+        }
+    } else {
+        let mut arr = toml_edit::ArrayOfTables::new();
+        for t in tables {
+            arr.push(t);
+        }
+        hypr.insert("bind", Item::ArrayOfTables(arr));
+    }
+    Ok((doc.to_string(), olds))
+}
+
 /// Adds (`mute`) or removes a plain mute rule `[[notify.rule]] app = "<app>" mute = true`.
 /// Returns the new text (unchanged if there was nothing to do).
 pub fn set_mute_rule(text: &str, app: &str, mute: bool) -> Result<String, String> {

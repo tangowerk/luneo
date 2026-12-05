@@ -67,7 +67,7 @@ fn group_of(desc: &str, key: &str) -> &'static str {
 const MODS: &[(u32, &str, &str)] = &[(64, "Super", "super"), (1, "Shift", "shift"), (4, "Ctrl", "ctrl"), (8, "Alt", "alt")];
 
 /// Display form of a Hyprland key name.
-fn key_chip(key: &str) -> String {
+pub fn key_chip(key: &str) -> String {
     let named = match key.to_ascii_lowercase().as_str() {
         "return" => "Return",
         "space" => "Space",

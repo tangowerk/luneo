@@ -91,6 +91,8 @@ pub enum Hit {
     SetupMenu(usize),
     /// Setup: a monitor rectangle in the arrangement (index into the monitor list).
     SetupMon(usize),
+    /// Setup → Keys: a line of the bind form (or its buttons).
+    SetupField(usize),
     /// Keep dialog buttons (M12c).
     KeepYes,
     /// Bluetooth pairing dialog buttons.
