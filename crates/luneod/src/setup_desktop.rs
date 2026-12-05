@@ -32,6 +32,31 @@ enum Row {
     Automount,
     /// Claude Code's status line feeds the subscription gauges (agents.claude_limits).
     ClaudeLimits,
+    /// `[corners]` action of a corner: 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right.
+    Corner(usize),
+    /// `[corners] delay_ms`.
+    CornerDelay,
+    /// `[corners] fullscreen`.
+    CornerFull,
+}
+
+const CORNER_KEYS: [&str; 4] = ["top_left", "top_right", "bottom_left", "bottom_right"];
+const CORNER_DELAYS: [u32; 5] = [0, 150, 300, 500, 1000];
+
+fn corner_label(a: &str) -> &'static str {
+    match a {
+        "panel" => "Panel",
+        "clipboard" => "Clipboard",
+        "emoji" => "Emoji",
+        "menu" => "System menu",
+        "network" => "Network",
+        "audio" => "Audio",
+        "bluetooth" => "Bluetooth",
+        "setup" => "Setup",
+        "keys" => "Key binds",
+        "themes" => "Themes",
+        _ => "Nothing",
+    }
 }
 
 const PROFILES: [&str; 4] = ["", "power-saver", "balanced", "performance"];
@@ -80,7 +105,7 @@ impl Page {
 fn rows(app: &App) -> Vec<Row> {
     let n = crate::wsmap::monitors(app).len();
     let mut r: Vec<Row> = (0..n).map(Row::Grid).collect();
-    r.extend([Row::LidDocked, Row::LidAlone, Row::ZoomStep, Row::PopCenter, Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::ClaudeLimits, Row::Power(0), Row::Power(1), Row::Crash, Row::Automount]);
+    r.extend([Row::LidDocked, Row::LidAlone, Row::ZoomStep, Row::PopCenter, Row::Corner(0), Row::Corner(1), Row::Corner(2), Row::Corner(3), Row::CornerDelay, Row::CornerFull, Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::ClaudeLimits, Row::Power(0), Row::Power(1), Row::Crash, Row::Automount]);
     r
 }
 
@@ -101,6 +126,9 @@ fn changed(app: &App, r: Row) -> bool {
         Row::Crash => app.core.config.crash.toasts != crate::config::CrashCfg::default().toasts,
         Row::Automount => app.core.config.drives.automount != crate::config::DrivesCfg::default().automount,
         Row::ClaudeLimits => crate::agents::statusline_on(),
+        Row::Corner(i) => app.core.config.corners.get(i) != crate::config::CornersCfg::default().get(i),
+        Row::CornerDelay => app.core.config.corners.delay_ms != crate::config::CornersCfg::default().delay_ms,
+        Row::CornerFull => app.core.config.corners.fullscreen != crate::config::CornersCfg::default().fullscreen,
     }
 }
 
@@ -213,6 +241,23 @@ fn change(app: &mut App, r: Row, d: i64) {
             set(app, "drives.automount", (v != crate::config::DrivesCfg::default().automount).then_some(json!(v)));
         }
         Row::ClaudeLimits => claude_limits(app, !crate::agents::statusline_on()),
+        Row::Corner(i) => {
+            let cur = app.core.config.corners.get(i).to_string();
+            let cur = crate::corners::ACTIONS.iter().copied().find(|a| *a == cur).unwrap_or("off");
+            let v = cycle(&crate::corners::ACTIONS, cur, d);
+            let def = crate::config::CornersCfg::default();
+            set(app, &format!("corners.{}", CORNER_KEYS[i]), (v != def.get(i)).then_some(json!(v)));
+        }
+        Row::CornerDelay => {
+            let cur = app.core.config.corners.delay_ms;
+            let near = *CORNER_DELAYS.iter().min_by_key(|x| x.abs_diff(cur)).unwrap_or(&0);
+            let v = cycle(&CORNER_DELAYS, near, d);
+            set(app, "corners.delay_ms", (v != crate::config::CornersCfg::default().delay_ms).then_some(json!(v)));
+        }
+        Row::CornerFull => {
+            let v = !app.core.config.corners.fullscreen;
+            set(app, "corners.fullscreen", (v != crate::config::CornersCfg::default().fullscreen).then_some(json!(v)));
+        }
     }
 }
 
@@ -260,6 +305,16 @@ fn reset(app: &mut App, r: Row) {
             claude_limits(app, false);
             return;
         }
+        Row::Corner(i) => {
+            set(app, &format!("corners.{}", CORNER_KEYS[i]), None);
+            note(app, "back to luneo's default", false);
+            return;
+        }
+        Row::CornerDelay | Row::CornerFull => {
+            set(app, if r == Row::CornerDelay { "corners.delay_ms" } else { "corners.fullscreen" }, None);
+            note(app, "back to luneo's default", false);
+            return;
+        }
     };
     set(app, &format!("desktop.{key}"), None);
     note(app, if key == "workspaces" { "workspaces: split evenly again" } else { "back to luneo's default" }, false);
@@ -304,7 +359,7 @@ pub fn left(app: &mut App) -> bool {
             app.ui.setup.desktop.col -= 1;
             true
         }
-        Row::Grid(_) | Row::PopCenter | Row::Agent(_) | Row::Crash | Row::Automount | Row::ClaudeLimits => false,
+        Row::Grid(_) | Row::PopCenter | Row::Agent(_) | Row::Crash | Row::Automount | Row::ClaudeLimits | Row::CornerFull => false,
         _ => {
             change(app, r, -1);
             true
@@ -346,7 +401,7 @@ pub fn scroll(app: &mut App, delta: i64) {
 pub fn hint(app: &App) -> &'static str {
     match rows(app).get(app.ui.setup.desktop.sel) {
         Some(Row::Grid(_)) => "←→ workspace (or type 1…0) · space give it to this monitor · del split evenly · tab sections",
-        Some(Row::PopCenter | Row::Agent(_) | Row::Crash | Row::Automount | Row::ClaudeLimits) => "space on/off · del default · tab sections",
+        Some(Row::PopCenter | Row::Agent(_) | Row::Crash | Row::Automount | Row::ClaudeLimits | Row::CornerFull) => "space on/off · del default · tab sections",
         _ => "←→ change · del default · tab sections · esc back",
     }
 }
@@ -408,6 +463,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         Row::LidDocked => Some("Lid"),
         Row::ZoomStep => Some("Zoom · Super+Ctrl and the keys right of 0"),
         Row::PopCenter => Some("Popped windows (Super+O)"),
+        Row::Corner(0) => Some("Hot corners · push the pointer into a screen corner"),
         Row::Agent(0) => Some("Agents · Claude Code sessions (panel, right column)"),
         Row::Power(0) => Some("Power profile · set when the power source changes"),
         Row::Crash => Some("Crashes"),
@@ -538,6 +594,29 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 what(c, "5-hour and weekly gauges in the panel's status line, from Claude Code's status line");
                 toggle(c, t, vx, ly, crate::agents::statusline_on());
             }
+            Row::Corner(i) => {
+                let v = app.core.config.corners.get(i);
+                c.text(lx + 36.0, ly, ["Top left", "Top right", "Bottom left", "Bottom right"][i], label_f, t.text);
+                what(c, "what this corner opens");
+                chooser(c, corner_label(v));
+                meaning(c, match v {
+                    "panel" => "search, overview, agents and notifications",
+                    "off" | "" => "the corner stays quiet",
+                    _ => "the panel in this mode",
+                });
+            }
+            Row::CornerDelay => {
+                let v = app.core.config.corners.delay_ms;
+                c.text(lx + 36.0, ly, "Wait before opening", label_f, t.text);
+                what(c, "how long the pointer rests in the corner");
+                chooser(c, &if v == 0 { "at once".to_string() } else { format!("{v} ms") });
+                meaning(c, if v == 0 { "fastest; a quick swipe past the corner opens it too" } else { "a swipe past the corner doesn't count" });
+            }
+            Row::CornerFull => {
+                c.text(lx + 36.0, ly, "Also over fullscreen windows", label_f, t.text);
+                what(c, "games and videos in fullscreen: off keeps the corners quiet there");
+                toggle(c, t, vx, ly, app.core.config.corners.fullscreen);
+            }
             Row::Automount => {
                 c.text(lx + 36.0, ly, "Mount USB sticks and SD cards", label_f, t.text);
                 what(c, "when one is plugged in; a toast opens it, \"Eject …\" in the search removes it");
@@ -583,6 +662,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         ),
         Some(Row::Power(_)) => (
             "A profile you pick yourself stays until the power source changes again.",
+            "←→ choose · del: luneo's default",
+        ),
+        Some(Row::Corner(_) | Row::CornerDelay | Row::CornerFull) => (
+            "Only real screen corners count: corners on an edge shared with another monitor stay off.",
             "←→ choose · del: luneo's default",
         ),
         Some(Row::ClaudeLimits) => (

@@ -42,6 +42,8 @@ struct Toast {
 
 #[derive(Default)]
 pub struct Ui {
+    /// Hot corners (B-098).
+    pub corners: crate::corners::State,
     /// Selected feed row (index into the sorted items) while the card's selection is there.
     pub sel: Option<usize>,
     toasts: Vec<Toast>,
@@ -92,6 +94,7 @@ pub fn redraw(app: &mut App, role: &Role) {
     match role {
         Role::Card | Role::Catcher => card::redraw(app),
         Role::Toast => toast_frame(app),
+        Role::Corner(..) => crate::corners::redraw(app, role),
         Role::Osd
         | Role::Background(_)
         | Role::Capture(_)
@@ -288,7 +291,9 @@ pub fn status_changed(app: &mut App) {
 
 /// Hyprland model changed (`structural`: monitors/workspaces re-queried).
 pub fn hypr_changed(app: &mut App, structural: bool) {
-    let _ = structural;
+    if structural {
+        crate::corners::sync(app);
+    }
     if card::is_open(app) {
         crate::minimize::refresh(app);
         crate::overview::refresh(app);
@@ -570,6 +575,9 @@ pub fn input(app: &mut App, ev: Input) {
         return;
     }
     match ev {
+        Input::Enter(r @ Role::Corner(..)) => crate::corners::enter(app, r),
+        Input::Leave(ref r @ Role::Corner(..)) => crate::corners::leave(app, &r.clone()),
+        Input::Motion(Role::Corner(..), ..) | Input::Click(Role::Corner(..), ..) | Input::Release(Role::Corner(..), ..) | Input::Scroll(Role::Corner(..), _) => {}
         Input::Enter(Role::Toast) => {
             app.ui.toast_hover = true;
             if let Some(t) = app.ui.toast_timer.take() {
