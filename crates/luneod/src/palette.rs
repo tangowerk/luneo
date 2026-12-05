@@ -2255,7 +2255,19 @@ pub fn key(app: &mut App, k: KeyIn) {
             } else {
                 e
             };
+            let bt_mode = p.mode == Mode::Bluetooth;
             if run(app, &e, k.shift) {
+                // The Bluetooth mode stays: its rows show pairing / connecting and the result.
+                if bt_mode {
+                    if let Some(p) = app.ui.pal.open.as_mut() {
+                        p.sub = None;
+                        p.confirm = None;
+                        p.note = None;
+                    }
+                    bluetooth_changed(app);
+                    draw(app);
+                    return;
+                }
                 close(app);
                 return;
             }

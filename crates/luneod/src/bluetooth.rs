@@ -475,6 +475,12 @@ fn name_of(app: &App, addr: &str) -> String {
 }
 
 fn replied(app: &mut App, op: Op, res: Result<(), (String, String)>) {
+    if !matches!(op, Op::Other("stop-discovery") | Op::Other("discovery")) {
+        match &res {
+            Ok(()) => eprintln!("luneod: bluetooth {op:?}: ok"),
+            Err((name, e)) => eprintln!("luneod: bluetooth {op:?}: {name}: {e}"),
+        }
+    }
     match op {
         Op::Register => match res {
             Ok(()) => {
@@ -562,6 +568,8 @@ fn replied(app: &mut App, op: Op, res: Result<(), (String, String)>) {
             if let Err((name, e)) = res
                 && what != "stop-discovery"
                 && !name.ends_with(".NotReady")
+                // Another client (or our earlier search) is already discovering: fine.
+                && !name.ends_with(".InProgress")
             {
                 eprintln!("luneod: bluetooth {what}: {e}");
             }
@@ -715,6 +723,7 @@ pub fn connect(app: &mut App, d: &Device) -> Result<(), String> {
     if !b.adapter.as_ref().is_some_and(|a| a.powered) {
         return Err("Bluetooth is off".into());
     }
+    eprintln!("luneod: bluetooth connecting {} ({})", d.name, d.address);
     b.send(method(&d.path, DEVICE, "Connect")?, Op::Connect(d.address.clone()))?;
     b.busy.insert(d.address.clone(), "connecting");
     changed_quiet(app);
@@ -737,6 +746,7 @@ pub fn pair(app: &mut App, d: &Device) -> Result<(), String> {
     if !b.agent {
         return Err(b.error.clone().unwrap_or_else(|| "luneo's pairing agent is not registered".into()));
     }
+    eprintln!("luneod: bluetooth pairing {} ({}, {})", d.name, d.address, d.icon);
     b.send(method(&d.path, DEVICE, "Pair")?, Op::Pair(d.address.clone()))?;
     b.busy.insert(d.address.clone(), "pairing");
     changed_quiet(app);
@@ -886,6 +896,7 @@ fn agent_call(app: &mut App, m: Message) {
         };
         prompt_open(app, Prompt { call, ask, device, device_path, input: String::new() });
     };
+    eprintln!("luneod: bluetooth agent: {member}");
     match member.as_str() {
         "Release" => {
             b.reply(m.method_return());
