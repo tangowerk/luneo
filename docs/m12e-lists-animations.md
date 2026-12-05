@@ -28,19 +28,31 @@ One generic page (`setup_lists.rs`) for Hyprland's keyed lists:
 - Hyprland verifies the generated config; a rejected change is rolled back and its message shown.
 
 ## Animations
-`setup_anim.rs`:
-- The two options `animations:enabled` and `workspace_wraparound` (Space toggles).
-- The animation tree (Hyprland has no parent info in `hyprctl animations -j`, so the tree is fixed in the code): each leaf shows speed, curve, style and on/off. A leaf without own settings inherits its parent's and is shown dimmed with "from <parent>".
-  - Space toggles a leaf, Enter edits it (enabled, speed ←→ 0.1 / Shift 1, curve ←→ through the known curves, style ←→ through the styles of that animation group), Delete resets it to luneo's default.
-  - The form shows the chosen curve with a moving dot (play demo).
-- Curves: Hyprland's `default` plus `[hypr.curve]`. The curve editor has name and the four control points (←→ 0.01 / Shift 0.1, or type), a plot with handles, and a block that moves with the curve. Changing a point replays it; Play replays on demand. Saving under a new name keeps the old curve; `default` can't be overwritten.
-- Writes: `config.set` on `hypr.animation.<leaf>` (only the fields that differ from luneo's default; leaves merge deeply) and `hypr.curve.<name>`.
+Simplified on KC's request (2026-12-05): the first version (animation tree, per-leaf speed/curve/
+style, Bézier curve editor) was too complex. `setup_anim.rs` now has seven rows in plain words:
+
+| Row | Choices | luneo.toml |
+|---|---|---|
+| Style | Off · Calm · Normal · Brisk · Playful | `[hypr.motion] style` |
+| Tempo | slider 0.5 … 2 (slower ↔ faster) | `tempo` |
+| Windows open and close | Pop in · Slide in · Fade only · Off | `windows` |
+| Switching workspaces | Off · Slide sideways · Slide up and down · Fade | `workspaces` |
+| Fading in and out | on / off | `fade` |
+| Border colour | on / off | `border` |
+| Workspace wraparound | on / off | `[hypr.animations] workspace_wraparound` |
+
+- ←→ change (Shift: big tempo steps), Space / → toggle, Enter or a click on the box plays the preview, Delete back to luneo's default. ← on a toggle goes back to the navigation.
+- The two preview boxes show a window opening and a workspace switch with the current style, tempo, fade and border settings (duration = speed × style factor ÷ tempo).
+- Only values that differ from the defaults are written (Normal, ×1.0, Pop in, workspaces Off, fade and border on).
+- `hyprconf::Motion` expands `[hypr.motion]` into the default animation leaves before the user's own `[hypr.animation]` / `[hypr.curve]` are merged, so hand-written leaves still win:
+  - Style: duration factor Calm 1.5, Brisk 0.6, Playful 1.2 plus an overshooting curve `overshot` on windowsIn and workspaces; Off sets `animations:enabled = false`. Tempo divides every duration.
+  - An area turned off disables the leaf and every leaf below it that has own settings (they would still run otherwise).
+  - Workspaces on: speed 3, easeOutQuint, the chosen style. The Quake console (specialWorkspace) keeps its own slide.
 
 ## As built (2026-12-05)
 - Tested by Claude on an isolated dev instance (`LUNEO_CONFIG` copy, `LUNEO_HYPR_DIR` in the scratchpad), through the panel with `panel.type`:
   - window rule add, a default turned off, delete; env add / default off; workspace rule add / delete; autostart add / delete; Fill from window; a rejected effect value (`float = "abc"`) rolled back with Hyprland's message.
-  - animations: toggle a leaf, Delete reset, new curve, a leaf switched to it (writes only `windowsIn = { curve = … }`).
+  - animations: style, tempo, workspaces, fade through the panel; Playful (curve `overshot`) and Off (`animations.enabled = false`) in the generated config, accepted by Hyprland.
   - luneo.toml byte-identical after the undos every time.
-- Unit tests: Bézier evaluation, tree consistency.
+- Unit tests: Bézier evaluation, style cycling, `[hypr.motion]` expansion (areas off incl. leaves below, tempo, user leaves win).
 - Snapshots: `card-setup-{rules,rules-edit,workspaces,autostart,env,animations,animations-edit}-<theme>.pam`.
-- Not done: dragging the curve handles with the mouse (keys and typing only).

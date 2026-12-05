@@ -1050,12 +1050,15 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
         return crate::setup_keys::key(app, k);
     }
     if anim_page(app) && app.ui.setup.focus != Focus::Nav {
-        let free = app.ui.setup.anim.form_closed();
-        if free && matches!(k.sym, Keysym::Tab | Keysym::ISO_Left_Tab | Keysym::Left) {
+        let back = match k.sym {
+            Keysym::Tab | Keysym::ISO_Left_Tab => true,
+            Keysym::Left => !crate::setup_anim::left(app, k),
+            _ => return crate::setup_anim::key(app, k),
+        };
+        if back {
             app.ui.setup.focus = Focus::Nav;
-            return true;
         }
-        return crate::setup_anim::key(app, k);
+        return true;
     }
     if let Some(nav) = list_page(app)
         && app.ui.setup.focus != Focus::Nav
