@@ -435,6 +435,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, ov: &Ov, sel: Option<&Target>, drag: Opt
     for (g, &(lx, ly, lw)) in ov.groups.iter().zip(&pl.labels) {
         mon_line(c, lx, ly, lw, &g.monitor);
     }
+    // Where the dragged window sits in its box (the miniature keeps the grab offset).
+    let mut ghost: Option<(f32, f32, f32, f32)> = None;
     for &(gi, wi, bx, by, bw) in &pl.boxes {
         let ws = &ov.groups[gi].ws[wi];
         {
@@ -477,6 +479,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, ov: &Ov, sel: Option<&Target>, drag: Opt
                 let (ww, wh) = ((win.rect[2] * (bw - 4.0) - 2.0).max(6.0), (win.rect[3] * (bh - 4.0) - 2.0).max(6.0));
                 let faded = dragged == Some(win.address.as_str());
                 if faded {
+                    ghost = Some((wx, wy, ww, wh));
                     c.set_alpha(c.alpha() * 0.4);
                 }
                 window(c, t, win, wx, wy, ww, wh, sel == Some(&Target::Win(win.address.clone())));
@@ -518,18 +521,21 @@ pub fn paint(c: &mut Canvas, t: &Theme, ov: &Ov, sel: Option<&Target>, drag: Opt
         }
         cy += MIN_H + GAP;
     }
-    // The dragged window follows the pointer.
-    if let (Some(d), Some(a)) = (drag, dragged)
+    // The dragged window follows the pointer as a miniature of itself (snapshot, title bar),
+    // enlarged when it is tiny, lifted by a shadow.
+    if let (Some(d), Some(a), Some((wx, wy, ww, wh))) = (drag, dragged, ghost)
         && let Some(win) = ov.win(a)
     {
-        let tf = panel::ui(t, t.fs_small, false);
-        let s = panel::fit(c, win.caption(), tf, 220.0);
-        let gw = 34.0 + c.measure(&s, tf);
-        let (gx, gy) = (d.3 + 8.0, d.4 + 8.0);
-        c.rrect(gx, gy, gw, 28.0, 6.0, t.surface_hi);
-        c.border(gx, gy, gw, 28.0, 6.0, 1.0, t.accent);
-        panel::app_icon(c, t, gx + 6.0, gy + 6.0, 16.0, win.icon, &win.class);
-        c.text(gx + 28.0, gy + 14.0, &s, tf, t.text);
+        let k = (140.0 / ww).clamp(1.0, 1.8);
+        let (gw, gh) = (ww * k, wh * k);
+        // Keep the point that was grabbed under the pointer.
+        let (ox, oy) = ((d.1 - wx).clamp(0.0, ww) * k, (d.2 - wy).clamp(0.0, wh) * k);
+        let (gx, gy) = (d.3 - ox, d.4 - oy);
+        c.shadow(gx, gy + 6.0, gw, gh, 4.0, 18.0, Rgba(0, 0, 0, 150));
+        c.set_alpha(c.alpha() * 0.92);
+        window(c, t, win, gx, gy, gw, gh, false);
+        c.set_alpha(c.alpha() / 0.92);
+        c.border(gx, gy, gw, gh, 3.0, 2.0, t.accent);
     }
     cy - y
 }
