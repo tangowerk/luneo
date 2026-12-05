@@ -556,7 +556,8 @@ fn window(c: &mut Canvas, t: &Theme, win: &Win, x: f32, y: f32, w: f32, h: f32, 
         let s = panel::fit(c, win.caption(), f, x + w - tx - 3.0);
         c.text(tx, y + bar / 2.0, &s, f, Rgba(216, 216, 216, 255));
     }
-    let edge = if win.focused { t.accent } else { Rgba(44, 48, 57, 255) };
+    // The active window: a quiet light edge; the accent is the keyboard selection only.
+    let edge = if win.focused { Rgba(150, 156, 168, 255) } else { Rgba(44, 48, 57, 255) };
     c.border(x, y, w, h, r, 1.0, edge);
     if sel {
         c.border(x - 3.0, y - 3.0, w + 6.0, h + 6.0, r + 2.0, 2.0, t.accent);
@@ -730,10 +731,7 @@ fn neighbour(app: &App, cur: &Target, dir: Keysym) -> Option<Target> {
 
 /// A click on a window: starts a possible drag (a click without moving switches to it).
 pub fn press(app: &mut App, addr: String, x: f32, y: f32) {
-    app.ui.ov.sel = Some(Target::Win(addr.clone()));
-    if let Some(p) = app.ui.pal.open.as_mut() {
-        p.area = Area::Ws;
-    }
+    // No keyboard selection: the pointer is the marker (two outlines looked like two picks).
     app.ui.ov.drag = Some((addr, x, y, x, y));
 }
 
