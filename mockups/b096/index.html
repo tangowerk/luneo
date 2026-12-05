@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>luneo B-096 – gauges</title>
+<style>
+/* Ember tokens (same as mockups/m11c) */
+body {
+  --font: "JetBrainsMono Nerd Font", monospace;
+  --surface: #000; --surface-2: #0e0e0e; --surface-hi: #1a1a1a; --line: #2a2a2a; --line-strong: #3a3a3a;
+  --text: #d8d2c6; --muted: #7d776c; --faint: #4a463f; --accent: #e68e0d; --on-accent: #000; --active: #00f0ff;
+  --warn: #d35f5f; --ok: #7fb069;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #20242a; color: #ddd; font: 13px "Adwaita Sans", sans-serif; }
+header.ctl { position: sticky; top: 0; z-index: 10; display: flex; gap: 10px; align-items: center; padding: 8px 16px; background: #111; border-bottom: 1px solid #333; flex-wrap: wrap; }
+header.ctl button { background: #222; color: #ccc; border: 1px solid #444; border-radius: 4px; padding: 4px 10px; font: inherit; cursor: pointer; }
+header.ctl button.on { background: #e68e0d; color: #000; border-color: #e68e0d; }
+header.ctl .sep { width: 1px; height: 20px; background: #444; }
+.note { padding: 8px 16px; color: #aaa; max-width: 1300px; line-height: 1.45; }
+.note b { color: #ddd; }
+.stage { padding: 8px 16px 40px; }
+.screen { position: relative; width: 1280px; height: 800px; overflow: hidden; border-radius: 4px;
+  background: #303640 url("../m1/wall.jpg") center / cover; font-family: var(--font); color: var(--text); font-size: 13px; }
+.dim { position: absolute; inset: 0; background: rgba(0,0,0,.4); }
+.card { position: absolute; left: 32px; top: 32px; width: 1216px; height: 736px; background: var(--surface);
+  border: 1px solid var(--line-strong); display: flex; flex-direction: column; }
+.search { height: 56px; flex: none; display: flex; align-items: center; gap: 12px; padding: 0 16px; border-bottom: 1px solid var(--line); }
+.search .glyph { color: var(--accent); font-size: 18px; }
+.search .q { font-size: 17px; color: var(--faint); flex: 1; border-left: 2px solid var(--accent); padding-left: 6px; }
+.search .hints { color: var(--muted); font-size: 12px; display: flex; gap: 22px; }
+.status { flex: none; display: flex; align-items: center; gap: 14px; padding: 0 16px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; height: 38px; }
+.status.tall { height: 78px; }
+.status .clock { color: var(--accent); font-size: 15px; } .status .date { font-size: 14px; }
+.status .r { margin-left: auto; display: flex; gap: 18px; align-items: center; }
+.status .meter { display: inline-block; width: 46px; height: 5px; background: var(--surface-hi); vertical-align: middle; margin-left: 6px; }
+.status .meter i { display: block; height: 5px; background: var(--accent); }
+.body { flex: 1; display: flex; gap: 8px; padding: 8px; min-height: 0; }
+.left { flex: 1; border: 1px solid var(--line); display: flex; flex-direction: column; overflow: hidden; }
+.right { width: 400px; flex: none; display: flex; flex-direction: column; gap: 8px; }
+.box { border: 1px solid var(--line); padding: 10px 12px; }
+.box.grow { flex: 1; }
+.lbl { color: var(--faint); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; display: flex; gap: 8px; align-items: center; }
+.lbl .x { margin-left: auto; text-transform: none; letter-spacing: 0; color: var(--faint); font-size: 11px; }
+.foot { height: 34px; flex: none; border-top: 1px solid var(--line); display: flex; align-items: center; padding: 0 16px; color: var(--muted); font-size: 12px; }
+.ws { padding: 12px 18px; flex: 1; }
+.ws .mon { color: var(--faint); font-size: 11px; margin: 4px 0 6px; }
+.ws .boxes { display: flex; gap: 10px; margin-bottom: 10px; }
+.ws .b { border: 1px solid var(--line-strong); background: #0b0b0b; height: 110px; }
+.recent { border-top: 1px solid var(--line); padding: 10px 18px; }
+.row { height: 34px; display: flex; align-items: center; gap: 12px; color: var(--text); }
+.row .m { margin-left: auto; color: var(--muted); font-size: 12px; }
+.agent { display: flex; justify-content: space-between; padding: 6px 0 2px; }
+.agent .n { color: var(--text); } .agent .n::before { content: "●"; color: var(--accent); margin-right: 8px; font-size: 9px; }
+.agent .s { color: var(--muted); font-size: 12px; }
+.agent + .sub { color: var(--faint); font-size: 12px; padding-left: 17px; }
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+.tile { border: 1px solid var(--line-strong); padding: 8px 10px; height: 52px; }
+.tile.on { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.tile small { display: block; color: inherit; opacity: .75; font-size: 11px; }
+/* gauges */
+.gauges { display: flex; justify-content: space-between; align-items: flex-end; gap: 6px; }
+.g { display: flex; flex-direction: column; align-items: center; }
+.g .name { font-size: 11px; color: var(--muted); letter-spacing: .05em; margin-top: -2px; }
+.g .sub { font-size: 10px; color: var(--faint); margin-top: 1px; white-space: nowrap; }
+.g.hot .name { color: var(--warn); }
+.gsep { width: 1px; align-self: stretch; background: var(--line); margin: 6px 4px; }
+.stale { color: var(--faint); font-size: 10px; }
+</style>
+</head>
+<body>
+<header class="ctl">
+  <b style="color:#ddd">B-096 Tachos</b>
+  <button data-v="A" class="on">A · rechte Spalte oben</button>
+  <button data-v="B">B · Statuszeile, groß</button>
+  <button data-v="C">C · Leiste links unten</button>
+  <span class="sep"></span>
+  <button data-l="calm" class="on">ruhig</button>
+  <button data-l="busy">Last (cargo build)</button>
+  <button data-l="limit">KI-Limit fast voll</button>
+  <button data-l="none">keine Claude-Sitzung</button>
+</header>
+<div class="note">
+  <b>Tachos</b> (Halbkreis, Wert in der Mitte): CPU, RAM, GPU aus /proc und sysfs, nur bei offenem Panel gelesen (wie heute die kleinen Balken).
+  <b>KI-Abo</b>: 5-Stunden-Fenster und Woche aus Claude Codes Statuszeile (Prozent + Reset-Uhrzeit); ohne laufende Sitzung bleibt der letzte Stand mit „Stand 14:02“ stehen, ohne jeden Wert sind die Tachos leer.
+  Ab 85 % wird ein Tacho rot. Klick auf einen Tacho: CPU/RAM → Prozessliste (btop), KI → nichts (nur Anzeige).
+</div>
+<div class="stage"><div class="screen"><div class="dim"></div><div class="card" id="card"></div></div></div>
+<script>
+let V = "A", L = "calm";
+const loads = {
+  calm:  { cpu: 7,  ram: 38, gpu: 3,  h5: 23, wk: 41, h5r: "18:40", wkr: "Mo 09:00", stale: null },
+  busy:  { cpu: 94, ram: 71, gpu: 12, h5: 23, wk: 41, h5r: "18:40", wkr: "Mo 09:00", stale: null },
+  limit: { cpu: 12, ram: 40, gpu: 4,  h5: 91, wk: 64, h5r: "17:05", wkr: "Mo 09:00", stale: null },
+  none:  { cpu: 5,  ram: 35, gpu: 2,  h5: 23, wk: 41, h5r: "18:40", wkr: "Mo 09:00", stale: "Stand 14:02" },
+};
+function arc(r, pct) {
+  // semicircle from 180° to 0°, fraction pct
+  const a = Math.PI * (1 - Math.min(pct, 100) / 100);
+  const x = r * Math.cos(a), y = -r * Math.sin(a);
+  return `M ${-r} 0 A ${r} ${r} 0 0 1 ${x.toFixed(2)} ${y.toFixed(2)}`;
+}
+function gauge(name, pct, size, sub, dimmed) {
+  const r = size / 2 - 5, hot = pct >= 85;
+  const col = dimmed ? "var(--faint)" : hot ? "var(--warn)" : "var(--accent)";
+  const fs = Math.round(size / 4.6);
+  return `<div class="g${hot && !dimmed ? " hot" : ""}">
+    <svg width="${size}" height="${size / 2 + 6}" viewBox="${-size / 2} ${-size / 2} ${size} ${size / 2 + 6}">
+      <path d="${arc(r, 100)}" stroke="var(--surface-hi)" stroke-width="${size / 11}" fill="none" stroke-linecap="butt"/>
+      <path d="${arc(r, Math.max(pct, 1))}" stroke="${col}" stroke-width="${size / 11}" fill="none" stroke-linecap="butt"/>
+      <text x="0" y="-2" text-anchor="middle" font-size="${fs}" fill="${dimmed ? "var(--muted)" : "var(--text)"}" font-family="JetBrainsMono Nerd Font">${pct}<tspan font-size="${fs * 0.55}" fill="var(--muted)">%</tspan></text>
+    </svg>
+    <div class="name">${name}</div>${sub ? `<div class="sub">${sub}</div>` : ""}
+  </div>`;
+}
+function sysGauges(size, withSub = true) {
+  const d = loads[L];
+  return gauge("CPU", d.cpu, size, withSub ? "8 Kerne" : "") + gauge("RAM", d.ram, size, withSub ? "12 / 32 GB" : "") + gauge("GPU", d.gpu, size, withSub ? "radv" : "");
+}
+function aiGauges(size, withSub = true) {
+  const d = loads[L], dim = !!d.stale;
+  return gauge("5 STD", d.h5, size, withSub ? `reset ${d.h5r}` : "", dim) + gauge("WOCHE", d.wk, size, withSub ? `reset ${d.wkr}` : "", dim);
+}
+const searchBar = `<div class="search"><span class="glyph"></span><span class="q">Search apps, windows, actions, settings …</span><span class="hints"><span>= calc</span><span>&gt; run</span><span>? web</span><span>&lt; AI</span><span>F1 keys</span></span></div>`;
+function status() {
+  const d = loads[L];
+  if (V === "B") {
+    return `<div class="status tall"><span class="clock">16:25</span><span class="date">Sat 5 Dec</span>
+      <span class="r"><span class="gauges" style="gap:14px">${sysGauges(64, false)}<span class="gsep"></span>${aiGauges(64, false)}</span>
+      <span style="display:flex;flex-direction:column;gap:6px;align-items:flex-end"><span>0 Wired connection 1</span><span> 79%</span></span></span></div>`;
+  }
+  const m = (n, v) => `<span>${n}<span class="meter"><i style="width:${v}%;${v >= 85 ? "background:var(--warn)" : ""}"></i></span></span>`;
+  return `<div class="status"><span class="clock">16:25</span><span class="date">Sat 5 Dec</span>
+    <span class="r">${V === "A" || V === "C" ? "" : m("CPU", d.cpu) + m("RAM", d.ram) + m("GPU", d.gpu)}<span>0 Wired connection 1</span><span> 79%</span></span></div>`;
+}
+function left() {
+  const ws = `<div class="ws"><div class="lbl">Workspaces</div><div class="mon">DP-2</div>
+    <div class="boxes"><div class="b" style="width:130px"></div><div class="b" style="width:130px"></div><div class="b" style="width:130px"></div><div class="b" style="width:390px"></div></div>
+    <div class="mon">EDP-1</div><div class="boxes"><div class="b" style="width:260px;height:${V === "C" ? 90 : 130}px"></div></div></div>`;
+  const strip = V === "C" ? `<div style="border-top:1px solid var(--line);padding:10px 18px 8px"><div class="lbl">System<span class="x">${loads[L].stale ? `KI: ${loads[L].stale}` : "KI-Abo: Claude Max"}</span></div>
+    <div class="gauges" style="justify-content:flex-start;gap:28px;margin-top:6px">${sysGauges(92)}<span class="gsep"></span>${aiGauges(92)}</div></div>` : "";
+  const recent = `<div class="recent"><div class="lbl">Recent</div><div class="row">&nbsp; Setup<span class="m">Super Ctrl S</span></div><div class="row">&nbsp; Bluetooth<span class="m">on</span></div>${V === "C" ? "" : `<div class="row">&nbsp; Terminal<span class="m">Super Return</span></div>`}</div>`;
+  return `<div class="left">${ws}${strip}${recent}</div>`;
+}
+function right() {
+  const d = loads[L];
+  const sys = V === "A" ? `<div class="box"><div class="lbl">System<span class="x">${d.stale ? `KI ${d.stale}` : "KI-Abo · Claude Max"}</span></div>
+    <div class="gauges" style="margin-top:8px">${sysGauges(70)}<span class="gsep"></span>${aiGauges(70)}</div></div>` : "";
+  const agents = `<div class="box"><div class="lbl">Agents 3</div>
+    <div class="agent"><span class="n">flash-1c</span><span class="s">working · 6 min</span></div><div class="sub">Claude Code · ~/projects/flash</div>
+    <div class="agent"><span class="n">luneo-70</span><span class="s">working · 9 min</span></div><div class="sub">Claude Code · ~/projects/luneo</div></div>`;
+  const notif = `<div class="box grow"><div class="lbl">Notifications 0</div><div style="color:var(--faint);margin-top:8px">All clear</div></div>`;
+  const qs = `<div class="box"><div class="lbl">Quick settings</div><div class="tiles">
+    <div class="tile">Do not disturb<small>off</small></div><div class="tile">Stay awake<small>off</small></div>
+    <div class="tile on">Nightlight<small>on</small></div><div class="tile">Audio<small>70 %</small></div></div></div>`;
+  return `<div class="right">${sys}${agents}${notif}${qs}</div>`;
+}
+function render() {
+  document.getElementById("card").innerHTML = searchBar + status() + `<div class="body">${left()}${right()}</div>` +
+    `<div class="foot">↑↓←→ move · enter open · tab actions · type to search · F1 keys · esc close</div>`;
+  document.querySelectorAll("[data-v]").forEach(b => b.classList.toggle("on", b.dataset.v === V));
+  document.querySelectorAll("[data-l]").forEach(b => b.classList.toggle("on", b.dataset.l === L));
+}
+document.querySelectorAll("[data-v]").forEach(b => b.onclick = () => { V = b.dataset.v; render(); });
+document.querySelectorAll("[data-l]").forEach(b => b.onclick = () => { L = b.dataset.l; render(); });
+render();
+</script>
+</body>
+</html>
