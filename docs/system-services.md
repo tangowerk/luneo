@@ -54,3 +54,25 @@ to identity (also when luneod dies). If another client holds the CTM (`blocked`)
 to a hyprsunset child as before. `luneo --json introspect | jq .display` (backend ctm/hyprsunset).
 Tested: on/off via `display.nightlight`, no protocol error; `grim` doesn't show the matrix, so the
 colour itself needs KC's eyes.
+
+## Wired network health and adapter reset (`wired.rs`, 2026-12-05)
+
+Background: unplugging KC's USB-C dock and plugging it back left its RTL8153 Ethernet with
+carrier but receiving nothing (rx_packets stuck at 18): DHCP never answered, NetworkManager
+retried every 45 s. A USB de-/re-authorize fixed it at once.
+
+- luneod checks NetworkManager's wired device on every NM change (sysbus) and every 15 s only
+  while a cable waits for its address. After 50 s (longer than one DHCP try) a toast: received
+  < 5 packets on a USB adapter → "Wired network adapter hangs" with Reset; otherwise "Wired
+  network: no address" with Network (opens the panel's network mode).
+- `network.reset_adapter` (also "Reset wired adapter" in the network mode and the search) runs
+  `pkexec /usr/local/lib/luneo/net-reset <iface>`: luneo's own polkit dialog asks for the
+  password (auth_admin_keep). The helper only takes an interface name on a USB device and
+  toggles that device's `authorized`. Install once: `sudo scripts/install-net-helper.sh`
+  (helper + polkit action `org.luneo.net-reset`; `--remove` takes them away).
+- The "No network" toast opens the panel's network mode (was nmtui in a terminal).
+- Network list: Enter on a connection that is still coming up tries again (was: disconnect);
+  a wired one waiting for DHCP says "waiting for an address". Activating a wired connection
+  re-reads the device first (a replugged adapter is a new NetworkManager device).
+- `luneo --json introspect | jq .wired` (verdict ok / no cable / waiting / adapter hangs / no
+  dhcp, helper installed, usb).

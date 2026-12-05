@@ -129,7 +129,7 @@ pub fn items_changed(app: &mut App) {
     app.items_changed(None);
 }
 
-fn set(app: &mut App, id: &str, item: Option<Item>) {
+pub(crate) fn set(app: &mut App, id: &str, item: Option<Item>) {
     match item {
         Some(new) => {
             let same = app
@@ -210,7 +210,7 @@ pub fn sys_changed(app: &mut App) {
                     .is_some_and(|n| !n.unknown() && !n.connected());
                 if still {
                     let mut it = items::needs("network", "network", "No network", "Not connected", Urgency::Normal);
-                    it.target = Some(items::Target::Command("xdg-terminal-exec nmtui".into()));
+                    it.target = Some(items::Target::Run("panel.show".into(), serde_json::json!({ "mode": "network" })));
                     it.action = Some("Connect".into());
                     set(app, "network", Some(it));
                 }

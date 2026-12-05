@@ -59,6 +59,8 @@ pub struct Core {
     pub power: crate::power::State,
     /// Crash watch (B-051).
     pub crash: crate::crash::State,
+    /// Wired network health (adapter reset).
+    pub wired: crate::wired::State,
     /// Removable drives (B-045).
     pub drives: crate::drives::State,
 }
@@ -203,6 +205,7 @@ pub fn introspect(app: &App) -> Json {
         "agents": crate::agents::state(app),
         "power": crate::power::state(app),
         "crash": crate::crash::state(app),
+        "wired": crate::wired::state(app),
         "drives": crate::drives::state(app),
         "items": c.items.all(),
         "system": c.sysbus.as_ref().map(|s| &s.state),
@@ -284,6 +287,7 @@ pub fn run() -> Result<(), String> {
     crate::polkit::start(&mut app);
     crate::bluetooth::start(&mut app);
     crate::network::start(&mut app);
+    crate::wired::check(&mut app);
     crate::media::start(&mut app);
     crate::system::start(&mut app);
     crate::capture::agent::clean();

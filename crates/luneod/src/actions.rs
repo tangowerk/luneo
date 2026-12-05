@@ -71,6 +71,13 @@ pub const ACTIONS: &[Def] = &[
         run: desktop_zoom,
     },
     Def {
+        name: "network.reset_adapter",
+        class: Class::ReadOnly,
+        summary: "Reset a hung USB network adapter (like replugging it; asks for the password); interface default: the wired one",
+        schema: schema::<ResetAdapterParams>,
+        run: network_reset_adapter,
+    },
+    Def {
         name: "drive.eject",
         class: Class::ReadOnly,
         summary: "Unmount a removable drive and power it off (drive = device, label or mount point; default: the last mounted)",
@@ -910,6 +917,20 @@ struct TypeParams {
 struct LidParams {
     /// true: the lid was closed; false: opened.
     closed: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ResetAdapterParams {
+    /// Interface name (eth0); default: the wired adapter.
+    #[serde(default)]
+    interface: Option<String>,
+}
+
+fn network_reset_adapter(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: ResetAdapterParams = params(p)?;
+    let effect = crate::wired::reset(app, p.interface.as_deref(), dry).map_err(failed)?;
+    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -2536,12 +2557,18 @@ fn net_connect(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: NetParams = params(p)?;
     match net_target(app, &p.network)? {
         crate::network::Target::Saved(s) => {
-            let up = app.core.network.as_ref().is_some_and(|n| n.active_of(&s.uuid).is_some());
+            let state = app.core.network.as_ref().and_then(|n| n.active_of(&s.uuid)).map(|a| a.state);
+            let up = state == Some(2);
+            // Still coming up (e.g. no DHCP answer): activating again starts over.
             if !dry && !up {
                 crate::network::activate(app, &s).map_err(failed)?;
             }
-            let effect = if up { format!("{} is already connected", s.id) } else { format!("connecting {}", s.id) };
-            let inverse = (!up).then(|| call("network.disconnect", json!({ "network": s.uuid })));
+            let effect = match state {
+                Some(2) => format!("{} is already connected", s.id),
+                Some(_) => format!("trying {} again", s.id),
+                None => format!("connecting {}", s.id),
+            };
+            let inverse = state.is_none().then(|| call("network.disconnect", json!({ "network": s.uuid })));
             Ok(net_outcome(effect, inverse, format!("network.link:{}", s.uuid), json!({ "network": s.id })))
         }
         crate::network::Target::New(w) => {

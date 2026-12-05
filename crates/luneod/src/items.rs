@@ -38,6 +38,8 @@ pub enum Target {
     Command(String),
     /// Open a folder or file with the default app (xdg-open).
     Open(String),
+    /// Run a luneo action: name and params.
+    Run(String, serde_json::Value),
 }
 
 #[derive(Serialize, Clone, Debug)]
