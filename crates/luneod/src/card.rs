@@ -944,6 +944,11 @@ pub fn snapshot(app: &mut App, scale: f32, query: &str) -> Result<Vec<(String, (
         ("setup-monitors-mode".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-keys".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-keys-edit".into(), palette::Mode::Setup, String::new(), (ow, oh)),
+        ("setup-rules".into(), palette::Mode::Setup, String::new(), (ow, oh)),
+        ("setup-rules-edit".into(), palette::Mode::Setup, String::new(), (ow, oh)),
+        ("setup-workspaces".into(), palette::Mode::Setup, String::new(), (ow, oh)),
+        ("setup-autostart".into(), palette::Mode::Setup, String::new(), (ow, oh)),
+        ("setup-env".into(), palette::Mode::Setup, String::new(), (ow, oh)),
     ];
     if !query.is_empty() {
         shots.insert(1, ("query".into(), palette::Mode::All, query.to_string(), (ow, oh)));

@@ -311,6 +311,10 @@ pub fn render(cfg: &Table, luneo: &str, theme: &Path) -> Result<String, String> 
     }
     if let Some(Value::Table(env)) = cfg.get("env") {
         for (k, v) in env {
+            // `NAME = false` in the user file turns a default variable off.
+            if v.as_bool() == Some(false) {
+                continue;
+            }
             let v = v.as_str().map(str::to_string).unwrap_or_else(|| lua_val(v, 0).trim_matches('"').to_string());
             o.push_str(&format!("hl.env({}, {})\n", lua_str(k), lua_str(&v)));
         }

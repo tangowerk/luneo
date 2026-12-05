@@ -549,6 +549,13 @@ pub fn edit(text: &str, key: &str, value: Option<&Json>) -> Result<(String, Opti
 /// None removes a rule. Returns the new text and each output's previous rule. Other rules,
 /// comments and order stay; a new rule is appended.
 pub fn set_monitor_rules(text: &str, changes: &[(String, Option<Json>)]) -> Result<(String, Vec<Option<Json>>), String> {
+    set_keyed(text, "monitor", "output", changes)
+}
+
+/// Replaces or removes entries of the array of tables `[[hypr.<list>]]` matched by `field`
+/// (monitor/output, window_rule/name, exec/cmd …): Some(table) replaces the entry in place (or
+/// appends it, `field` first), None removes it. Returns the new text and the old entries.
+pub fn set_keyed(text: &str, list: &str, field: &str, changes: &[(String, Option<Json>)]) -> Result<(String, Vec<Option<Json>>), String> {
     let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
     let hypr = doc.as_table_mut().entry("hypr").or_insert_with(|| {
         let mut t = toml_edit::Table::new();
@@ -556,27 +563,30 @@ pub fn set_monitor_rules(text: &str, changes: &[(String, Option<Json>)]) -> Resu
         Item::Table(t)
     });
     let hypr = hypr.as_table_like_mut().ok_or("hypr is not a table")?;
-    if hypr.get("monitor").is_none() {
-        hypr.insert("monitor", Item::ArrayOfTables(toml_edit::ArrayOfTables::new()));
+    if hypr.get(list).is_none() {
+        hypr.insert(list, Item::ArrayOfTables(toml_edit::ArrayOfTables::new()));
     }
-    let arr = hypr.get_mut("monitor").and_then(Item::as_array_of_tables_mut).ok_or("hypr.monitor is not an array of tables")?;
+    let arr = hypr.get_mut(list).and_then(Item::as_array_of_tables_mut).ok_or_else(|| format!("hypr.{list} is not an array of tables"))?;
     let mut olds = Vec::new();
-    for (output, rule) in changes {
-        let pos = arr.iter().position(|t| t.get("output").and_then(Item::as_str) == Some(output.as_str()));
+    for (key, entry) in changes {
+        let pos = arr.iter().position(|t| t.get(field).and_then(Item::as_str) == Some(key.as_str()));
         olds.push(pos.and_then(|i| arr.get(i)).map(|t| {
             Json::Object(t.iter().filter_map(|(k, v)| Some((k.to_string(), to_json(v.as_value()?)))).collect())
         }));
-        let new = match rule {
+        let new = match entry {
             Some(Json::Object(m)) => {
                 let mut t = toml_edit::Table::new();
-                // output first, then the rest in a fixed order.
-                t.insert("output", Item::Value(output.as_str().into()));
-                for (k, v) in m.iter().filter(|(k, _)| k.as_str() != "output") {
+                t.insert(field, Item::Value(key.as_str().into()));
+                // Conditions right after the key, then the rest.
+                if let Some(v) = m.get("match").filter(|v| !v.is_null()) {
+                    t.insert("match", Item::Value(from_json(v)?));
+                }
+                for (k, v) in m.iter().filter(|(k, v)| k.as_str() != field && k.as_str() != "match" && !v.is_null()) {
                     t.insert(k, Item::Value(from_json(v)?));
                 }
                 Some(t)
             }
-            Some(_) => return Err(format!("monitor rule for {output} must be a table")),
+            Some(_) => return Err(format!("hypr.{list} entry {key} must be a table")),
             None => None,
         };
         match (pos, new) {
@@ -594,7 +604,7 @@ pub fn set_monitor_rules(text: &str, changes: &[(String, Option<Json>)]) -> Resu
         }
     }
     if arr.is_empty() {
-        hypr.remove("monitor");
+        hypr.remove(list);
         if hypr.is_empty() {
             doc.as_table_mut().remove("hypr");
         }
