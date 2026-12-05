@@ -207,6 +207,7 @@ pub fn load_lookup(app: &mut App) {
 pub fn closed(app: &mut App, last: Box<Palette>) {
     stop_ticks(app);
     crate::setup_keys::closed(app);
+    crate::setup_anim::closed(app);
     app.ui.menu_clear();
     app.ui.sel = None;
     app.core.items.mark_read();
@@ -949,6 +950,8 @@ pub fn snapshot(app: &mut App, scale: f32, query: &str) -> Result<Vec<(String, (
         ("setup-workspaces".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-autostart".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-env".into(), palette::Mode::Setup, String::new(), (ow, oh)),
+        ("setup-animations".into(), palette::Mode::Setup, String::new(), (ow, oh)),
+        ("setup-animations-edit".into(), palette::Mode::Setup, String::new(), (ow, oh)),
     ];
     if !query.is_empty() {
         shots.insert(1, ("query".into(), palette::Mode::All, query.to_string(), (ow, oh)));

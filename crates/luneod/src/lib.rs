@@ -8,6 +8,7 @@ pub mod apps;
 pub mod apptheme;
 pub mod hyprconf;
 pub mod setup;
+pub mod setup_anim;
 pub mod setup_keys;
 pub mod setup_lists;
 pub mod bluetooth;
