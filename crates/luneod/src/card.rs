@@ -971,6 +971,7 @@ pub fn snapshot(app: &mut App, scale: f32, query: &str) -> Result<Vec<(String, (
         ("setup-animations".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-animations-edit".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-desktop".into(), palette::Mode::Setup, String::new(), (ow, oh)),
+        ("setup-desktop-end".into(), palette::Mode::Setup, String::new(), (ow, oh)),
     ];
     if !query.is_empty() {
         shots.insert(1, ("query".into(), palette::Mode::All, query.to_string(), (ow, oh)));

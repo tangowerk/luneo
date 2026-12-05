@@ -36,6 +36,8 @@ pub enum Target {
     Workspace(i64),
     /// Run a shell command.
     Command(String),
+    /// Open a folder or file with the default app (xdg-open).
+    Open(String),
 }
 
 #[derive(Serialize, Clone, Debug)]

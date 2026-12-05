@@ -59,6 +59,8 @@ pub struct Core {
     pub power: crate::power::State,
     /// Crash watch (B-051).
     pub crash: crate::crash::State,
+    /// Removable drives (B-045).
+    pub drives: crate::drives::State,
 }
 
 /// Makes `cfg` the running config.
@@ -201,6 +203,7 @@ pub fn introspect(app: &App) -> Json {
         "agents": crate::agents::state(app),
         "power": crate::power::state(app),
         "crash": crate::crash::state(app),
+        "drives": crate::drives::state(app),
         "items": c.items.all(),
         "system": c.sysbus.as_ref().map(|s| &s.state),
         "load_triggers": c.psi.is_some(),
@@ -269,6 +272,7 @@ pub fn run() -> Result<(), String> {
     }
     crate::agents::start(&mut app);
     crate::crash::start(&mut app);
+    crate::drives::start(&mut app);
     audio::start(&mut app);
     backlight::start(&mut app);
     sysbus::start(&mut app);
