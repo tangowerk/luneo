@@ -57,6 +57,8 @@ pub struct Core {
     pub agents: crate::agents::State,
     /// Power profile per power source (B-052).
     pub power: crate::power::State,
+    /// Crash watch (B-051).
+    pub crash: crate::crash::State,
 }
 
 /// Makes `cfg` the running config.
@@ -198,6 +200,7 @@ pub fn introspect(app: &App) -> Json {
         "ui": ui::state(app),
         "agents": crate::agents::state(app),
         "power": crate::power::state(app),
+        "crash": crate::crash::state(app),
         "items": c.items.all(),
         "system": c.sysbus.as_ref().map(|s| &s.state),
         "load_triggers": c.psi.is_some(),
@@ -265,6 +268,7 @@ pub fn run() -> Result<(), String> {
         eprintln!("luneod: config not watched: {e}");
     }
     crate::agents::start(&mut app);
+    crate::crash::start(&mut app);
     audio::start(&mut app);
     backlight::start(&mut app);
     sysbus::start(&mut app);
