@@ -23,7 +23,7 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
 use crate::app::{App, KeyIn, Role, Spec};
-use crate::osd::{self, Phase};
+use crate::osd::Phase;
 use crate::palette::{self, Area, Palette};
 use crate::panel::{self, Hit, Hits, RowUi, StatusView};
 use crate::status::{self, Load};
@@ -68,8 +68,6 @@ pub struct State {
     /// Opening → first frame committed (ms), for introspection.
     opened: Option<Instant>,
     pub first_frame_ms: Option<f64>,
-    /// Animation value the card was last painted at (the darkening ticks more often).
-    painted_v: Option<f32>,
 }
 
 /// Layout of the card inside its surface (logical px).
@@ -148,7 +146,9 @@ fn catcher_spec(output: Option<String>) -> Spec {
         margin: [0; 4],
         keyboard: KeyboardInteractivity::None,
         input: true,
-        namespace: "luneo-catcher",
+        // Not "luneo-…": the `luneo` layer rule (no animation) must not match; Hyprland fades
+        // this one in and out itself (layer rule `luneo-dim`), in step with the display.
+        namespace: "luneo_dim",
         output,
         tiny: true,
     }
@@ -175,7 +175,6 @@ pub fn open(app: &mut App, output: Option<String>) {
     }
     app.ui.card.output = output.clone();
     app.ui.card.opened = Some(t0);
-    app.ui.card.painted_v = None;
     app.ui.sel = None;
     app.ui.menu_clear();
     crate::overview::opened(app);
@@ -235,8 +234,7 @@ pub fn closed(app: &mut App, last: Box<Palette>) {
         sp.keyboard = KeyboardInteractivity::None;
         app.place(Role::Card, sp);
         app.ui.card.fading = Some(last);
-        app.ui.card.painted_v = None;
-        app.ui.card.phase = Phase::Leaving(app.anim_start());
+            app.ui.card.phase = Phase::Leaving(app.anim_start());
         frame(app);
     }
     ipc::broadcast(app, "panel", json!({ "open": false }));
@@ -357,7 +355,9 @@ fn paint_now(app: &mut App, v: f32) -> bool {
     let out = app.ui.card.output.clone();
     let (ow, oh) = out_size(app, out.as_deref());
     let g = geo(&t, ow, oh);
-    paint_dim(app, v);
+    if !matches!(app.ui.card.phase, Phase::Shown) {
+        paint_dim(app);
+    }
     let view = View::of(app);
     let drew = app.present(&Role::Card, |app, c, _, _| {
         let p = app.ui.pal.open.as_deref().or(app.ui.card.fading.as_deref());
@@ -374,10 +374,10 @@ fn paint_now(app: &mut App, v: f32) -> bool {
     drew
 }
 
-/// The darkening behind the card at `v` (0..1 of `[panel] dim_pct`); the catcher stays mapped
-/// at 0 % for clicks outside.
-fn paint_dim(app: &mut App, v: f32) {
-    let a = 255.0 * app.core.config.panel.dim_pct.min(90) as f32 / 100.0 * v;
+/// The darkening behind the card, painted once at full strength (`[panel] dim_pct`); Hyprland
+/// fades the layer in and out. At 0 % the catcher stays mapped, transparent, for clicks outside.
+fn paint_dim(app: &mut App) {
+    let a = 255.0 * app.core.config.panel.dim_pct.min(90) as f32 / 100.0;
     let dim = Rgba(DIM.0, DIM.1, DIM.2, a.round() as u8);
     app.present(&Role::Catcher, |_, c, w, h| {
         c.rect(0.0, 0.0, w.max(1.0), h.max(1.0), dim);
@@ -385,54 +385,26 @@ fn paint_dim(app: &mut App, v: f32) {
     });
 }
 
-/// Animation tick: the darkening fades smoothly every 16 ms (one stretched pixel, cheap); the card
-/// follows the theme's motion (Ember in steps) and is only repainted when its value changes.
-const DIM_TICK: Duration = Duration::from_millis(16);
-
-/// One animation frame of the card, or its final frame.
+/// The card appears and disappears at once (KC 2026-12-05: no effect, as fast as possible);
+/// `phase` only tracks whether its first frame is still waiting for the configure.
 fn frame(app: &mut App) {
-    let now = Instant::now();
-    let t = app.theme;
-    let phase = match app.ui.card.phase {
-        Phase::Hidden => return,
-        Phase::Pending => Phase::Entering(now - DIM_TICK.min(osd::frame_interval(&t))),
-        p => p,
-    };
-    let v = osd::progress(&t, phase, now);
-    let smooth = osd::progress(&Theme { motion: crate::theme::Motion { steps: None, ..t.motion }, ..t }, phase, now);
-    let card_due = app.ui.card.painted_v != Some(v) || osd::settled(&t, phase, now);
-    app.ui.card.phase = phase;
-    if card_due {
-        if !paint_now(app, v) {
-            return;
-        }
-        app.ui.card.painted_v = Some(v);
+    if let Some(tk) = app.ui.card.anim.take() {
+        app.handle().remove(tk);
     }
-    paint_dim(app, if osd::settled(&t, phase, now) { v } else { smooth });
-    if osd::settled(&t, phase, now) {
-        if let Some(tk) = app.ui.card.anim.take() {
-            app.handle().remove(tk);
+    match app.ui.card.phase {
+        Phase::Hidden => {}
+        Phase::Leaving(_) => {
+            app.ui.card.phase = Phase::Hidden;
+            app.ui.card.fading = None;
+            app.unmap(&Role::Card);
+            app.unmap(&Role::Catcher);
+            crate::overview::release(app);
         }
-        match phase {
-            Phase::Entering(_) => app.ui.card.phase = Phase::Shown,
-            Phase::Leaving(_) => {
-                app.ui.card.phase = Phase::Hidden;
-                app.ui.card.fading = None;
-                app.unmap(&Role::Card);
-                app.unmap(&Role::Catcher);
-                crate::overview::release(app);
+        _ => {
+            if paint_now(app, 1.0) {
+                app.ui.card.phase = Phase::Shown;
             }
-            _ => {}
         }
-    } else if app.ui.card.anim.is_none() {
-        app.ui.card.anim = app
-            .handle()
-            .insert_source(Timer::from_duration(DIM_TICK.min(osd::frame_interval(&t)).max(Duration::from_millis(1))), |_, _, app: &mut App| {
-                app.ui.card.anim = None;
-                frame(app);
-                TimeoutAction::Drop
-            })
-            .ok();
     }
 }
 
