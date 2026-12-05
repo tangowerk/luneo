@@ -20,8 +20,8 @@ const DEFAULTS: &str = include_str!("../../../assets/hypr/defaults.toml");
 /// The loader's marker: a hyprland.lua containing it is luneo's (restore.rs knows it too).
 pub const LOADER_MARKER: &str = "-- luneo: generated Hyprland config";
 /// `[hypr]` keys that are not hl.config option sections.
-const RESERVED: [&str; 9] =
-    ["monitor", "bind", "window_rule", "layer_rule", "workspace_rule", "curve", "animation", "env", "exec"];
+const RESERVED: [&str; 10] =
+    ["monitor", "bind", "window_rule", "layer_rule", "workspace_rule", "curve", "animation", "env", "exec", "motion"];
 /// Keyboard options imported on the first run (machine-specific, not in the defaults).
 const KB_OPTIONS: [&str; 4] = ["kb_layout", "kb_variant", "kb_model", "kb_options"];
 
@@ -63,7 +63,148 @@ pub fn luneo_bin() -> String {
 
 /// luneo's defaults merged with the user's `[hypr]`.
 pub fn merged(user: &Table) -> Result<Table, String> {
-    Ok(merge(defaults()?.clone(), user))
+    let mut base = defaults()?.clone();
+    let motion = Motion::from(user.get("motion"));
+    motion.apply(&mut base);
+    Ok(merge(base, user))
+}
+
+/// The simple animation settings (`[hypr.motion]`, setup → Animations, SPEC 2026-12-05): a style,
+/// a tempo and four areas. They are expanded into luneo's default animation leaves before the
+/// user's own `[hypr.animation]` entries, which still win.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Motion {
+    /// off | calm | normal | brisk | playful
+    pub style: String,
+    /// 0.5 … 2: higher is faster.
+    pub tempo: f64,
+    /// popin | slide | fade | off
+    pub windows: String,
+    /// off | slide | slidevert | fade
+    pub workspaces: String,
+    pub fade: bool,
+    pub border: bool,
+}
+
+pub const MOTION_STYLES: [&str; 5] = ["off", "calm", "normal", "brisk", "playful"];
+pub const MOTION_WINDOWS: [&str; 4] = ["popin", "slide", "fade", "off"];
+pub const MOTION_WORKSPACES: [&str; 4] = ["off", "slide", "slidevert", "fade"];
+
+impl Default for Motion {
+    fn default() -> Self {
+        Motion { style: "normal".into(), tempo: 1.0, windows: "popin".into(), workspaces: "off".into(), fade: true, border: true }
+    }
+}
+
+impl Motion {
+    pub fn from(v: Option<&Value>) -> Motion {
+        let d = Motion::default();
+        let Some(t) = v.and_then(Value::as_table) else { return d };
+        let s = |k: &str, list: &[&str], def: &str| {
+            t.get(k).and_then(Value::as_str).filter(|v| list.contains(v)).unwrap_or(def).to_string()
+        };
+        Motion {
+            style: s("style", &MOTION_STYLES, &d.style),
+            tempo: t.get("tempo").and_then(|v| v.as_float().or(v.as_integer().map(|i| i as f64))).unwrap_or(1.0).clamp(0.5, 2.0),
+            windows: s("windows", &MOTION_WINDOWS, &d.windows),
+            workspaces: s("workspaces", &MOTION_WORKSPACES, &d.workspaces),
+            fade: t.get("fade").and_then(Value::as_bool).unwrap_or(true),
+            border: t.get("border").and_then(Value::as_bool).unwrap_or(true),
+        }
+    }
+
+    /// Duration factor of the style (Hyprland's speed is a duration in 100 ms).
+    pub fn factor(&self) -> f64 {
+        let style = match self.style.as_str() {
+            "calm" => 1.5,
+            "brisk" => 0.6,
+            "playful" => 1.2,
+            _ => 1.0,
+        };
+        style / self.tempo
+    }
+
+    fn apply(&self, base: &mut Table) {
+        if self.style == "off" {
+            let a = base.entry("animations").or_insert_with(|| Value::Table(Table::new()));
+            if let Value::Table(a) = a {
+                a.insert("enabled".into(), Value::Boolean(false));
+            }
+        }
+        if self.style == "playful" {
+            let c = base.entry("curve").or_insert_with(|| Value::Table(Table::new()));
+            if let Value::Table(c) = c {
+                c.insert("overshot".into(), Value::Array([0.05, 0.9, 0.1, 1.1].into_iter().map(Value::Float).collect()));
+            }
+        }
+        let Some(Value::Table(anim)) = base.get_mut("animation") else { return };
+        let leaf = |anim: &mut Table, name: &str| -> Table {
+            anim.get(name).and_then(Value::as_table).cloned().unwrap_or_default()
+        };
+        let set = |anim: &mut Table, name: &str, t: Table| {
+            anim.insert(name.into(), Value::Table(t));
+        };
+        // Off for a leaf and every leaf below it that has own settings (those would still run).
+        let off = |anim: &mut Table, name: &str| {
+            let mut t = Table::new();
+            t.insert("enabled".into(), Value::Boolean(false));
+            let below: Vec<String> = anim.keys().filter(|k| k.starts_with(name)).cloned().collect();
+            for k in below {
+                anim.insert(k, Value::Table(t.clone()));
+            }
+            anim.insert(name.into(), Value::Table(t));
+        };
+        // Windows.
+        match self.windows.as_str() {
+            "off" => off(anim, "windows"),
+            "fade" => {
+                off(anim, "windowsIn");
+                off(anim, "windowsOut");
+            }
+            "slide" => {
+                for n in ["windowsIn", "windowsOut"] {
+                    let mut t = leaf(anim, n);
+                    t.insert("style".into(), Value::String("slide".into()));
+                    set(anim, n, t);
+                }
+            }
+            _ => {}
+        }
+        // Workspaces (luneo's default: off).
+        if self.workspaces != "off" {
+            let mut t = Table::new();
+            t.insert("speed".into(), Value::Float(3.0));
+            t.insert("curve".into(), Value::String("easeOutQuint".into()));
+            t.insert("style".into(), Value::String(self.workspaces.clone()));
+            set(anim, "workspaces", t);
+        }
+        if !self.fade {
+            off(anim, "fade");
+        }
+        if !self.border {
+            off(anim, "border");
+        }
+        if self.style == "playful" {
+            for n in ["windowsIn", "workspaces"] {
+                let mut t = leaf(anim, n);
+                if t.get("enabled").and_then(Value::as_bool) != Some(false) && t.contains_key("curve") {
+                    t.insert("curve".into(), Value::String("overshot".into()));
+                    set(anim, n, t);
+                }
+            }
+        }
+        // Tempo and style scale every duration.
+        let f = self.factor();
+        if (f - 1.0).abs() > 1e-6 {
+            for (_, v) in anim.iter_mut() {
+                if let Some(sp) = v.get_mut("speed")
+                    && let Some(x) = sp.as_float().or(sp.as_integer().map(|i| i as f64))
+                {
+                    *sp = Value::Float(((x * f).clamp(0.1, 50.0) * 100.0).round() / 100.0);
+                }
+            }
+        }
+    }
 }
 
 /// luneo's `[hypr]` defaults, parsed once.
@@ -629,6 +770,25 @@ mod tests {
         if let Some(p) = std::env::var_os("LUNEO_HYPR_DUMP") {
             std::fs::write(p, lua).unwrap();
         }
+    }
+
+    #[test]
+    fn motion_expands() {
+        let anim = |user: &str| merged(&t(user)).unwrap().get("animation").unwrap().as_table().unwrap().clone();
+        let en = |a: &Table, l: &str| a.get(l).and_then(|v| v.get("enabled")).and_then(Value::as_bool).unwrap_or(true);
+        let sp = |a: &Table, l: &str| a.get(l).and_then(|v| v.get("speed")).and_then(Value::as_float);
+        let d = anim("");
+        let a = anim("[motion]\nwindows = \"off\"\nfade = false\nworkspaces = \"slidevert\"\ntempo = 2.0");
+        assert!(!en(&a, "windows") && !en(&a, "windowsIn") && !en(&a, "fadeIn") && !en(&a, "fadeLayersOut"));
+        assert!(en(&a, "workspaces") && en(&a, "border"));
+        assert_eq!(a["workspaces"].get("style").and_then(Value::as_str), Some("slidevert"));
+        assert_eq!(sp(&a, "layersIn"), Some(2.0));
+        assert_eq!(sp(&d, "layersIn"), None); // integer 4 in the defaults, untouched without motion
+        // The user's own leaves still win.
+        let u = anim("[motion]\nwindows = \"off\"\n[animation.windowsIn]\nenabled = true\nspeed = 3");
+        assert!(en(&u, "windowsIn"));
+        let off = merged(&t("[motion]\nstyle = \"off\"")).unwrap();
+        assert_eq!(off["animations"].get("enabled").and_then(Value::as_bool), Some(false));
     }
 
     #[test]
