@@ -405,6 +405,7 @@ fn requery(app: &mut App) {
     crate::monitors::changed(app);
     crate::bluetooth::outputs_changed(app);
     if let Some(reloaded) = app.core.hypr.as_mut().and_then(|h| h.layout.take()) {
+        crate::desktop::layout_changed(app);
         crate::wsmap::reconcile(app, reloaded);
         if reloaded {
             crate::desktop::reloaded(app);
