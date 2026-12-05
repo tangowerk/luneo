@@ -56,6 +56,8 @@ pub struct State {
     pub load: Load,
     load_timer: Option<RegistrationToken>,
     clock_timer: Option<RegistrationToken>,
+    /// A coalesced repaint is scheduled (refresh_soon).
+    soon: bool,
     /// "14:32" and "Fri 4 Dec".
     clock: (String, String),
     /// The card's content while it fades out (the palette state is gone by then).
@@ -294,6 +296,22 @@ pub fn replay_bind(app: &mut App, combo: String) {
 /// Repaint after configure / scale change.
 pub fn redraw(app: &mut App) {
     frame(app);
+}
+
+/// Repaints at most once per SOON_GAP however often it is asked (pointer drags, bursts of
+/// Hyprland events): frames committed faster wait in the image pool for Hyprland to release a
+/// buffer, and synchronous paints per motion event pile up into slow motion.
+pub fn refresh_soon(app: &mut App) {
+    const SOON_GAP: Duration = Duration::from_millis(16);
+    if app.ui.card.soon {
+        return;
+    }
+    app.ui.card.soon = true;
+    let _ = app.handle().insert_source(Timer::from_duration(SOON_GAP), |_, _, app: &mut App| {
+        app.ui.card.soon = false;
+        refresh(app);
+        TimeoutAction::Drop
+    });
 }
 
 /// Content changed: a settled card repaints now, an animating one on its next frame.
