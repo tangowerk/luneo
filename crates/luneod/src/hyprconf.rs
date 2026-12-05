@@ -692,10 +692,15 @@ fn sync_inner(app: &mut App) -> Result<(), String> {
         new_config_text = Some(text);
     }
 
+    crate::focusfx::hypr_overrides(app, &mut user);
+    let shader_changed = crate::focusfx::sync_shader(app);
     let cfg = merged(&user)?;
     let lua = render(&cfg, &luneo_bin(), &crate::apptheme::out_dir().join("hyprland.lua"))?;
     let on_disk = std::fs::read_to_string(&generated).unwrap_or_default();
     if lua == app.core.hyprconf.lua && on_disk == lua && !migrate {
+        if shader_changed {
+            reload_shaders(app);
+        }
         return Ok(());
     }
     app.core.hyprconf.lua = lua.clone();
@@ -731,7 +736,21 @@ fn sync_inner(app: &mut App) -> Result<(), String> {
             Err(e) => eprintln!("luneod: hyprctl reload: {e}"),
         }
     }
+    if shader_changed {
+        reload_shaders(app);
+    }
     Ok(())
+}
+
+/// Hyprland reads `~/.config/hypr/shaders/*` only on `reloadshaders` (a config reload doesn't).
+fn reload_shaders(app: &App) {
+    if let Some(h) = app.core.hypr.as_ref() {
+        match h.request("reloadshaders") {
+            Ok(r) if r.trim() == "ok" => {}
+            Ok(r) => eprintln!("luneod: hyprctl reloadshaders: {}", r.trim()),
+            Err(e) => eprintln!("luneod: hyprctl reloadshaders: {e}"),
+        }
+    }
 }
 
 /// Introspection.

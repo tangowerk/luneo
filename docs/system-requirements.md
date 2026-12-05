@@ -23,6 +23,14 @@ will use `/usr/lib/luneo`. luneod should try both (package first) before the AUR
 
 ## Changes to other programs' configs in the user's home
 
+- **`~/.config/hypr/shaders/surface.frag`** (B-099, focus effects): only while "Inactive windows
+  grey / darker" is on. Generated from the installed Hyprland's own shader
+  (`/usr/include/hyprland/src/render/shaders/surface.frag.inc`, part of the `hyprland` package),
+  marked as luneo's; a file luneo didn't write is never touched; removed when the effect is off.
+  Applied with `hyprctl reloadshaders`. Check: `luneo --json introspect | jq .focus`. The AUR
+  package needs nothing extra (the header comes with hyprland); after a Hyprland update luneo
+  regenerates it at the next start, and drops it with an error if the shader changed shape.
+
 Also part of the first-login setup / system check (B-095) and of `luneo uninstall` (B-004): each
 is offered (opt-in where it changes behaviour), done by luneo itself, and undone on uninstall.
 

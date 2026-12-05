@@ -42,6 +42,8 @@ struct Toast {
 
 #[derive(Default)]
 pub struct Ui {
+    /// Focus effects (B-099).
+    pub focusfx: crate::focusfx::State,
     /// Hot corners (B-098).
     pub corners: crate::corners::State,
     /// Selected feed row (index into the sorted items) while the card's selection is there.
@@ -95,6 +97,7 @@ pub fn redraw(app: &mut App, role: &Role) {
         Role::Card | Role::Catcher => card::redraw(app),
         Role::Toast => toast_frame(app),
         Role::Corner(..) => crate::corners::redraw(app, role),
+        Role::Flash => crate::focusfx::redraw(app),
         Role::Osd
         | Role::Background(_)
         | Role::Capture(_)
