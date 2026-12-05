@@ -272,6 +272,15 @@ fn start_ticks(app: &mut App) {
 /// After closing: replays a bind's keys through the virtual keyboard.
 pub fn replay_bind(app: &mut App, combo: String) {
     let _ = app.handle().insert_source(Timer::from_duration(BIND_DELAY), move |_, _, app: &mut App| {
+        // A bind luneo generated runs its dispatcher directly; others are replayed as keys.
+        if let Some(lua) = crate::hyprconf::bind_dispatch(app, &combo)
+            && let Some(h) = app.core.hypr.as_ref()
+        {
+            if let Err(e) = h.dispatch(&lua) {
+                eprintln!("luneod: bind {combo}: {e}");
+            }
+            return TimeoutAction::Drop;
+        }
         if let Err(e) = crate::capture::control::press_combo(app, &combo) {
             eprintln!("luneod: bind {combo}: {e}");
         }

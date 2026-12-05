@@ -239,9 +239,18 @@ fn without(t: &Table, keys: &[&str]) -> Table {
     t.iter().filter(|(k, _)| !keys.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect()
 }
 
-fn bind_lua(b: &Table, luneo: &str) -> Result<String, String> {
+/// The dispatcher expression (`hl.dsp.…(…)`) of the generated bind on `combo` ("super+RETURN"):
+/// the panel runs it directly, since replayed keys don't trigger Hyprland binds (B-082).
+pub fn bind_dispatch(app: &App, combo: &str) -> Option<String> {
+    let cfg = merged(&app.core.config.hypr).ok()?;
+    let want = norm_keys(combo);
+    let b = cfg.get("bind").map(list)?.into_iter().find(|b| b.get("keys").and_then(Value::as_str).is_some_and(|k| norm_keys(k) == want))?;
+    dsp_lua(&b, &luneo_bin()).ok()
+}
+
+fn dsp_lua(b: &Table, luneo: &str) -> Result<String, String> {
     let keys = b.get("keys").and_then(Value::as_str).ok_or("bind without keys")?;
-    let dsp = if let Some(cmd) = b.get("luneo").and_then(Value::as_str) {
+    Ok(if let Some(cmd) = b.get("luneo").and_then(Value::as_str) {
         format!("hl.dsp.exec_cmd({})", lua_str(&format!("{luneo} {cmd}")))
     } else if let Some(cmd) = b.get("exec").and_then(Value::as_str) {
         format!("hl.dsp.exec_cmd({})", lua_str(cmd))
@@ -254,7 +263,12 @@ fn bind_lua(b: &Table, luneo: &str) -> Result<String, String> {
         format!("hl.dsp.{d}({args})")
     } else {
         return Err(format!("bind {keys}: needs luneo, exec or dsp"));
-    };
+    })
+}
+
+fn bind_lua(b: &Table, luneo: &str) -> Result<String, String> {
+    let keys = b.get("keys").and_then(Value::as_str).ok_or("bind without keys")?;
+    let dsp = dsp_lua(b, luneo)?;
     let mut opts = without(b, &["keys", "luneo", "exec", "dsp", "args", "desc", "unbind"]);
     if let Some(d) = b.get("desc") {
         opts.insert("description".into(), d.clone());
@@ -602,6 +616,14 @@ mod tests {
         let n = nest(&t("[general]\n\"col.active_border\" = \"x\"\n[decoration]\n\"shadow:enabled\" = false"));
         assert_eq!(n["general"]["col"]["active_border"].as_str(), Some("x"));
         assert_eq!(n["decoration"]["shadow"]["enabled"].as_bool(), Some(false));
+    }
+
+    #[test]
+    fn panel_combo_finds_default_bind() {
+        let cfg = merged(&Table::new()).unwrap();
+        let b = cfg["bind"].as_array().unwrap().iter().filter_map(Value::as_table)
+            .find(|b| norm_keys(b["keys"].as_str().unwrap()) == norm_keys("super+RETURN")).unwrap().clone();
+        assert_eq!(dsp_lua(&b, "/b/luneo").unwrap(), "hl.dsp.exec_cmd(\"/b/luneo launch --here -- xdg-terminal-exec\")");
     }
 
     #[test]
