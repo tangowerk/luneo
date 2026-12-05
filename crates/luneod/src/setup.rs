@@ -348,7 +348,7 @@ fn cur_mon(app: &App) -> Option<&crate::monitors::Mon> {
 pub fn monitors_changed(app: &mut App) {
     if app.ui.pal.open.as_ref().is_some_and(|p| p.mode == crate::palette::Mode::Setup) && !app.ui.setup.opts.is_empty() {
         load_monitors(app);
-        crate::card::refresh(app);
+        crate::card::refresh_soon(app);
     }
 }
 
@@ -676,7 +676,9 @@ fn user_value<'a>(app: &'a App, o: &Opt) -> Option<&'a toml::Value> {
 }
 
 fn defaults_value(o: &Opt) -> Option<toml::Value> {
-    let d = crate::hyprconf::merged(&toml::Table::new()).ok()?;
+    // Compiled-in defaults: parse once, not on every paint.
+    static DEFAULTS: std::sync::OnceLock<Option<toml::Table>> = std::sync::OnceLock::new();
+    let d = DEFAULTS.get_or_init(|| crate::hyprconf::merged(&toml::Table::new()).ok()).as_ref()?;
     let mut cur = d.get(o.name.split([':', '.']).next()?)?.clone();
     for p in o.name.split([':', '.']).skip(1) {
         cur = cur.as_table()?.get(p)?.clone();
