@@ -116,7 +116,7 @@ pub struct FocusCfg {
 
 impl Default for FocusCfg {
     fn default() -> Self {
-        FocusCfg { gray: 0, dark: 0, flash: false, flash_pct: 20, flash_ms: 100 }
+        FocusCfg { gray: 100, dark: 0, flash: true, flash_pct: 20, flash_ms: 100 }
     }
 }
 
