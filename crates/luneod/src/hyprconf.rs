@@ -339,7 +339,7 @@ fn lua_table(t: &Table, ind: usize) -> String {
 }
 
 /// One-line form for calls: `{ a = 1, b = { c = "x" } }`.
-fn lua_inline(t: &Table) -> String {
+pub(crate) fn lua_inline(t: &Table) -> String {
     if t.is_empty() {
         return "{}".into();
     }

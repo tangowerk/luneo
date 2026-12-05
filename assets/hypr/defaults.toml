@@ -1189,9 +1189,54 @@ match = { namespace = "^kc-wininfo$" }
 no_anim = true
 animation = "none"
 
-# M12f (Lua logic luneo will implement, not expressible here): per-monitor workspace blocks (the SUPER
-# workspace binds above are plain fallbacks; workspace moves between monitors also renumbered/settled them),
-# universal clipboard SUPER + A/C/V/X (terminal-aware send_key_state), zoom SUPER + CTRL + code:21/20/19,
-# lid switch (clamshell: eDP-1 off with an external monitor, else lock), Quake console sizing (dynamic
-# special:qconsole workspace rule: top half, centred 2:1 box for one window), re-centring popped windows
-# moved to another monitor (pop.lua).
+# --- Desktop behaviour (M12f, configured in [desktop] / Setup → Desktop) ---
+# Per-monitor workspaces, popped-window centring and the Quake console size run in luneod.
+[[hypr.bind]]
+keys = "switch:on:Lid Switch"
+desc = "Lid closed"
+luneo = "run desktop.lid closed=true"
+locked = true
+
+[[hypr.bind]]
+keys = "switch:off:Lid Switch"
+desc = "Lid opened"
+luneo = "run desktop.lid closed=false"
+locked = true
+
+[[hypr.bind]]
+keys = "SUPER + C"
+desc = "Universal copy"
+luneo = "run desktop.key what=copy"
+
+[[hypr.bind]]
+keys = "SUPER + V"
+desc = "Universal paste"
+luneo = "run desktop.key what=paste"
+
+[[hypr.bind]]
+keys = "SUPER + X"
+desc = "Universal cut"
+luneo = "run desktop.key what=cut"
+
+[[hypr.bind]]
+keys = "SUPER + A"
+desc = "Select all"
+luneo = "run desktop.key what=all"
+
+# Zoom on the keys right of 0 (German layout: ´ in, ß out, 0 reset).
+[[hypr.bind]]
+keys = "SUPER + CTRL + code:21"
+desc = "Zoom in"
+luneo = "run desktop.zoom step=in"
+repeating = true
+
+[[hypr.bind]]
+keys = "SUPER + CTRL + code:20"
+desc = "Zoom out"
+luneo = "run desktop.zoom step=out"
+repeating = true
+
+[[hypr.bind]]
+keys = "SUPER + CTRL + code:19"
+desc = "Reset zoom"
+luneo = "run desktop.zoom step=reset"

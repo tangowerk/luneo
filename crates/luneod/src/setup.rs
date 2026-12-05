@@ -122,7 +122,7 @@ struct Nav {
     sections: &'static [&'static str],
 }
 
-const NAV: [Nav; 23] = [
+const NAV: [Nav; 24] = [
     Nav { id: "general", label: "General", sections: &["general"] },
     Nav { id: "decoration", label: "Decoration", sections: &["decoration"] },
     Nav { id: "input", label: "Input", sections: &["input", "input-capture"] },
@@ -144,6 +144,7 @@ const NAV: [Nav; 23] = [
     Nav { id: "autostart", label: "Autostart", sections: &["autostart"] },
     Nav { id: "env", label: "Environment", sections: &["env"] },
     Nav { id: "advanced", label: "Advanced", sections: &["debug", "experimental", "quirks"] },
+    Nav { id: "desktop", label: "Desktop", sections: &["desktop"] },
     Nav { id: "luneo", label: "Panel, OSD, AI …", sections: &[] },
     Nav { id: "", label: "", sections: &[] },
 ];
@@ -175,6 +176,12 @@ pub struct State {
     pub lists: crate::setup_lists::Page,
     /// Animations page (M12e).
     pub anim: crate::setup_anim::Page,
+    /// Desktop page (M12f).
+    pub desktop: crate::setup_desktop::Page,
+}
+
+fn desktop_page(app: &App) -> bool {
+    NAV[app.ui.setup.nav].id == "desktop"
 }
 
 fn anim_page(app: &App) -> bool {
@@ -193,7 +200,7 @@ fn list_page(app: &App) -> Option<&'static str> {
 
 /// Keys or a list page: the page handles its own rows, search and form.
 fn custom_page(app: &App) -> bool {
-    keys_page(app) || list_page(app).is_some() || anim_page(app)
+    keys_page(app) || list_page(app).is_some() || anim_page(app) || desktop_page(app)
 }
 
 impl State {
@@ -1049,6 +1056,17 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
         }
         return crate::setup_keys::key(app, k);
     }
+    if desktop_page(app) && app.ui.setup.focus != Focus::Nav {
+        let back = match k.sym {
+            Keysym::Tab | Keysym::ISO_Left_Tab => true,
+            Keysym::Left => !crate::setup_desktop::left(app),
+            _ => return crate::setup_desktop::key(app, k),
+        };
+        if back {
+            app.ui.setup.focus = Focus::Nav;
+        }
+        return true;
+    }
     if anim_page(app) && app.ui.setup.focus != Focus::Nav {
         let back = match k.sym {
             Keysym::Tab | Keysym::ISO_Left_Tab => true,
@@ -1122,6 +1140,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                     }
                     s.lists.reset_view();
                     s.anim.reset_view();
+                    s.desktop.reset_view();
                     s.nav = i as usize;
                     s.sel = 0;
                     s.scroll.set(0);
@@ -1369,6 +1388,11 @@ pub fn click(app: &mut App, hit: &Hit, x: f32, y: f32) {
         crate::setup_keys::click(app, hit);
         return;
     }
+    if desktop_page(app) && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_)) {
+        app.ui.setup.focus = Focus::List;
+        crate::setup_desktop::click(app, hit);
+        return;
+    }
     if anim_page(app) && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_)) {
         app.ui.setup.focus = Focus::List;
         crate::setup_anim::click(app, hit);
@@ -1398,6 +1422,7 @@ pub fn click(app: &mut App, hit: &Hit, x: f32, y: f32) {
             }
             s.lists.reset_view();
             s.anim.reset_view();
+            s.desktop.reset_view();
             s.nav = i;
             s.sel = 0;
             s.scroll.set(0);
@@ -1457,6 +1482,9 @@ pub fn scroll(app: &mut App, rows_delta: i64) {
     }
     if anim_page(app) {
         return crate::setup_anim::scroll(app, rows_delta);
+    }
+    if desktop_page(app) {
+        return crate::setup_desktop::scroll(app, rows_delta);
     }
     let s = &mut app.ui.setup;
     if let Some(Edit::Menu(items, sel)) = s.edit.as_mut() {
@@ -1529,9 +1557,13 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     let list_counts: Vec<(&str, (usize, usize))> =
         ["rules", "workspaces", "autostart", "env"].iter().map(|id| (*id, crate::setup_lists::counts(app, id))).collect();
     let anim_counts = crate::setup_anim::counts(app);
+    let desktop_counts = crate::setup_desktop::counts(app);
     let list_count = |id: &str| {
         if id == "animations" {
             return Some(anim_counts);
+        }
+        if id == "desktop" {
+            return Some(desktop_counts);
         }
         list_counts.iter().find(|(i, _)| *i == id).map(|(_, c)| *c)
     };
@@ -1606,6 +1638,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     }
     if anim_page(app) {
         crate::setup_anim::paint(c, t, app, lx, y, lw, h, hits);
+        return;
+    }
+    if desktop_page(app) {
+        crate::setup_desktop::paint(c, t, app, lx, y, lw, h, hits);
         return;
     }
     let full_h = h;
@@ -1967,6 +2003,13 @@ pub fn query_changed(app: &mut App) {
 
 /// Snapshot variants: `colour` (active border colour editor open), `menu` (layout list open).
 pub fn snapshot_state(app: &mut App, which: &str) {
+    if which == "desktop" {
+        let s = &mut app.ui.setup;
+        s.nav = NAV.iter().position(|n| n.id == "desktop").unwrap_or(0);
+        s.focus = Focus::List;
+        crate::setup_desktop::snapshot_state(app);
+        return;
+    }
     if let Some(rest) = which.strip_prefix("animations") {
         let s = &mut app.ui.setup;
         s.nav = NAV.iter().position(|n| n.id == "animations").unwrap_or(0);
@@ -2037,6 +2080,9 @@ pub fn hint(app: &App) -> &'static str {
     if anim_page(app) && app.ui.setup.focus != Focus::Nav {
         return crate::setup_anim::hint(app);
     }
+    if desktop_page(app) && app.ui.setup.focus != Focus::Nav {
+        return crate::setup_desktop::hint(app);
+    }
     match &app.ui.setup.edit {
         Some(Edit::Text(_)) => "type · enter apply · esc cancel",
         Some(Edit::Menu(..)) => "↑↓ choose · enter apply · type a letter to jump · esc cancel",
@@ -2065,6 +2111,7 @@ pub fn state(app: &App) -> Json {
         "keys": crate::setup_keys::state(app),
         "lists": crate::setup_lists::state(app),
         "anim": crate::setup_anim::state(app),
+        "desktop": crate::setup_desktop::state(app),
     })
 }
 

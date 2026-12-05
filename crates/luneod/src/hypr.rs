@@ -52,7 +52,16 @@ pub struct Monitor {
     pub mirror_of: String,
     #[serde(rename(deserialize = "activeWorkspace"))]
     pub active_workspace: WsRef,
+    /// The special workspace open on it (empty name: none).
+    #[serde(rename(deserialize = "specialWorkspace"), default)]
+    pub special: Option<WsRef>,
     pub focused: bool,
+}
+
+impl Monitor {
+    pub fn special_name(&self) -> Option<&str> {
+        self.special.as_ref().map(|s| s.name.as_str()).filter(|n| !n.is_empty())
+    }
 }
 
 /// Hyprland 0.57 sends no `id` for special workspaces (older versions a negative one): read a
@@ -131,6 +140,9 @@ pub struct Hypr {
     /// `activewindow>>class,title` arrives just before `activewindowv2>>addr`.
     pending_window: Option<(String, String)>,
     pub connected: bool,
+    /// Monitors changed or the config reloaded since the last requery (wsmap reconciles); the
+    /// first requery after connecting counts as one.
+    layout: Option<bool>,
 }
 
 impl Hypr {
@@ -151,7 +163,7 @@ impl Hypr {
         if r.trim() == "ok" { Ok(()) } else { Err(format!("hyprland: {}", r.trim())) }
     }
 
-    fn query<T: for<'de> Deserialize<'de>>(&self, what: &str) -> Result<T, String> {
+    pub(crate) fn query<T: for<'de> Deserialize<'de>>(&self, what: &str) -> Result<T, String> {
         let r = self.request(&format!("j/{what}"))?;
         serde_json::from_str(&r).map_err(|e| format!("hyprland j/{what}: {e}"))
     }
@@ -201,6 +213,7 @@ pub fn start(app: &mut App) {
         backoff: Duration::from_secs(1),
         pending_window: None,
         connected: false,
+        layout: Some(false),
     });
     connect(app);
 }
@@ -211,6 +224,8 @@ fn connect(app: &mut App) {
         Ok(stream) => {
             h.buf.clear();
             h.connected = true;
+            // A (re)connect may follow a Hyprland restart: rules are gone.
+            h.layout = Some(true);
             h.backoff = Duration::from_secs(1);
             let res = app.handle().insert_source(Generic::new(stream, Interest::READ, Mode::Level), |_, s, app: &mut App| {
                 Ok(read_events(app, s))
@@ -349,9 +364,35 @@ fn handle_event(app: &mut App, ev: &str, data: &str) {
         "urgent" => {
             ipc::broadcast(app, "hypr.urgent", json!({ "address": addr(data) }));
         }
-        "openwindow" | "closewindow" | "movewindowv2" | "createworkspacev2" | "destroyworkspacev2"
-        | "moveworkspacev2" | "renameworkspace" | "monitoraddedv2" | "monitorremovedv2" | "configreloaded"
-        | "fullscreen" => h.dirty = true,
+        "monitoraddedv2" | "monitorremovedv2" => {
+            h.layout = Some(h.layout.unwrap_or(false));
+            h.dirty = true;
+        }
+        "configreloaded" => {
+            h.layout = Some(true);
+            h.dirty = true;
+        }
+        "movewindowv2" => {
+            h.dirty = true;
+            let d = data.to_string();
+            crate::desktop::window_moved(app, &d);
+            if d.contains("special:qconsole") {
+                crate::desktop::quake_refit(app, false);
+            }
+        }
+        "activespecialv2" => {
+            h.dirty = true;
+            if data.contains("special:qconsole") {
+                crate::desktop::quake_refit(app, false);
+            }
+        }
+        "openwindow" | "closewindow" => {
+            h.dirty = true;
+            if app.core.hypr.as_ref().is_some_and(|h| h.model.monitors.iter().any(|m| m.special_name() == Some("special:qconsole"))) {
+                crate::desktop::quake_refit(app, false);
+            }
+        }
+        "createworkspacev2" | "destroyworkspacev2" | "moveworkspacev2" | "renameworkspace" | "fullscreen" => h.dirty = true,
         // v1 duplicates of v2 events and everything else: ignored. Layer events
         // (openlayer/closelayer) come in bursts from other shells and change nothing in the
         // model yet; they matter once surfaces need reserved zones.
@@ -386,6 +427,14 @@ fn requery(app: &mut App) {
     crate::capture::testmon::monitors_changed(app);
     crate::monitors::changed(app);
     crate::bluetooth::outputs_changed(app);
+    if let Some(reloaded) = app.core.hypr.as_mut().and_then(|h| h.layout.take()) {
+        crate::wsmap::reconcile(app, reloaded);
+        if reloaded {
+            crate::desktop::reloaded(app);
+        } else {
+            crate::desktop::quake_refit(app, false);
+        }
+    }
     let model = app.core.hypr.as_ref().map(|h| h.model.clone());
     ipc::broadcast(app, "hypr.changed", json!(model));
 }

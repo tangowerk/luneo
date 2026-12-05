@@ -94,7 +94,7 @@ fn rules(app: &App) -> Vec<Map<String, Json>> {
     .collect()
 }
 
-fn rule_matches(out: &str, name: &str, desc: &str) -> bool {
+pub fn rule_matches(out: &str, name: &str, desc: &str) -> bool {
     out == name || out.strip_prefix("desc:").is_some_and(|d| !d.is_empty() && desc.starts_with(d.trim()))
 }
 

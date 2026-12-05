@@ -28,6 +28,8 @@ pub struct Config {
     pub clipboard: ClipboardCfg,
     pub display: DisplayCfg,
     pub capture: CaptureCfg,
+    /// Desktop behaviour (M12f): workspaces per monitor, lid, Quake console, zoom, popped windows.
+    pub desktop: DesktopCfg,
     /// Extra app templates (`[[template]]`): rendered with the theme palette on every theme change.
     pub template: Vec<TemplateCfg>,
     /// Hyprland config (M12a, docs/m12a-hypr.md): deviations from luneo's defaults, generated into
@@ -58,6 +60,49 @@ pub struct DisplayCfg {
 impl Default for DisplayCfg {
     fn default() -> Self {
         DisplayCfg { nightlight: false, nightlight_k: 4000 }
+    }
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct DesktopCfg {
+    /// Which monitor shows which of the workspaces 1–10 (`[[desktop.workspaces]]`). Empty, or when
+    /// a connected monitor has no entry: split evenly left to right.
+    pub workspaces: Vec<WsAssign>,
+    /// Lid closed with an external monitor: display-off, lock or nothing.
+    pub lid_docked: String,
+    /// Lid closed without an external monitor: lock, suspend or nothing.
+    pub lid_alone: String,
+    /// Quake console height as a share of the screen (0.3 … 0.9).
+    pub quake_height: f64,
+    /// Width / height of a Quake console holding one window (0: full width).
+    pub quake_aspect: f64,
+    /// Zoom step of Super+Ctrl+´ / ß.
+    pub zoom_step: f64,
+    /// Centre a popped (floating, tag pop) window when it moves to another monitor.
+    pub pop_center: bool,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct WsAssign {
+    /// `desc:<description>` or a connector name, as in monitor rules.
+    pub monitor: String,
+    /// Workspace numbers 1–10 (10 is the 0 key).
+    pub workspaces: Vec<i64>,
+}
+
+impl Default for DesktopCfg {
+    fn default() -> Self {
+        DesktopCfg {
+            workspaces: Vec::new(),
+            lid_docked: "display-off".into(),
+            lid_alone: "lock".into(),
+            quake_height: 0.5,
+            quake_aspect: 2.0,
+            zoom_step: 1.0,
+            pop_center: true,
+        }
     }
 }
 
