@@ -26,6 +26,8 @@ enum Row {
     Agent(usize),
     /// `[power]` profile: 0 on AC, 1 on battery.
     Power(usize),
+    /// `[crash] toasts`.
+    Crash,
 }
 
 const PROFILES: [&str; 4] = ["", "power-saver", "balanced", "performance"];
@@ -74,7 +76,7 @@ impl Page {
 fn rows(app: &App) -> Vec<Row> {
     let n = crate::wsmap::monitors(app).len();
     let mut r: Vec<Row> = (0..n).map(Row::Grid).collect();
-    r.extend([Row::LidDocked, Row::LidAlone, Row::ZoomStep, Row::PopCenter, Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::Power(0), Row::Power(1)]);
+    r.extend([Row::LidDocked, Row::LidAlone, Row::ZoomStep, Row::PopCenter, Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::Power(0), Row::Power(1), Row::Crash]);
     r
 }
 
@@ -92,6 +94,7 @@ fn changed(app: &App, r: Row) -> bool {
         Row::PopCenter => c.pop_center != d.pop_center,
         Row::Agent(i) => agent_val(&app.core.config.agents, i) != agent_val(&Default::default(), i),
         Row::Power(i) => power_val(&app.core.config.power, i) != power_val(&Default::default(), i),
+        Row::Crash => app.core.config.crash.toasts != crate::config::CrashCfg::default().toasts,
     }
 }
 
@@ -195,6 +198,10 @@ fn change(app: &mut App, r: Row, d: i64) {
             let key = if i == 0 { "profile_ac" } else { "profile_battery" };
             set(app, &format!("power.{key}"), (v != power_val(&def, i)).then_some(json!(v)));
         }
+        Row::Crash => {
+            let v = !app.core.config.crash.toasts;
+            set(app, "crash.toasts", (v != crate::config::CrashCfg::default().toasts).then_some(json!(v)));
+        }
     }
 }
 
@@ -216,6 +223,11 @@ fn reset(app: &mut App, r: Row) {
         }
         Row::Power(i) => {
             set(app, if i == 0 { "power.profile_ac" } else { "power.profile_battery" }, None);
+            note(app, "back to luneo's default", false);
+            return;
+        }
+        Row::Crash => {
+            set(app, "crash.toasts", None);
             note(app, "back to luneo's default", false);
             return;
         }
@@ -263,7 +275,7 @@ pub fn left(app: &mut App) -> bool {
             app.ui.setup.desktop.col -= 1;
             true
         }
-        Row::Grid(_) | Row::PopCenter | Row::Agent(_) => false,
+        Row::Grid(_) | Row::PopCenter | Row::Agent(_) | Row::Crash => false,
         _ => {
             change(app, r, -1);
             true
@@ -305,7 +317,7 @@ pub fn scroll(app: &mut App, delta: i64) {
 pub fn hint(app: &App) -> &'static str {
     match rows(app).get(app.ui.setup.desktop.sel) {
         Some(Row::Grid(_)) => "←→ workspace (or type 1…0) · space give it to this monitor · del split evenly · tab sections",
-        Some(Row::PopCenter | Row::Agent(_)) => "space on/off · del default · tab sections",
+        Some(Row::PopCenter | Row::Agent(_) | Row::Crash) => "space on/off · del default · tab sections",
         _ => "←→ change · del default · tab sections · esc back",
     }
 }
@@ -368,6 +380,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         Row::PopCenter => Some("Popped windows (Super+O)"),
         Row::Agent(0) => Some("Agents · Claude Code sessions (panel, right column)"),
         Row::Power(0) => Some("Power profile · set when the power source changes"),
+        Row::Crash => Some("Crashes"),
         _ => None,
     };
     // Scroll so the selected row is in view.
@@ -489,6 +502,11 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 what(c, w);
                 toggle(c, t, vx, ly, agent_val(&app.core.config.agents, i));
             }
+            Row::Crash => {
+                c.text(lx + 36.0, ly, "Tell me when a program crashes", label_f, t.text);
+                what(c, "a toast with the program's name; test binaries and build artefacts stay quiet");
+                toggle(c, t, vx, ly, app.core.config.crash.toasts);
+            }
             Row::Power(i) => {
                 let v = power_val(&app.core.config.power, i);
                 c.text(lx + 36.0, ly, if i == 0 { "On AC" } else { "On battery" }, label_f, t.text);
@@ -514,6 +532,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         ),
         Some(Row::LidDocked | Row::LidAlone) => ("What closing the laptop lid does.", "←→ choose · del: luneo's default"),
         Some(Row::ZoomStep) => ("Magnifies the screen around the pointer.", "←→ choose · del: luneo's default"),
+        Some(Row::Crash) => (
+            "systemd-coredump saved a core: Details opens coredumpctl info in a terminal.",
+            "space on/off · del: luneo's default",
+        ),
         Some(Row::Power(_)) => (
             "A profile you pick yourself stays until the power source changes again.",
             "←→ choose · del: luneo's default",

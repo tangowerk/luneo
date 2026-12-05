@@ -34,6 +34,8 @@ pub struct Config {
     pub agents: AgentsCfg,
     /// Power profile on AC and on battery (B-052).
     pub power: PowerCfg,
+    /// Crash notifications (B-051).
+    pub crash: CrashCfg,
     /// Extra app templates (`[[template]]`): rendered with the theme palette on every theme change.
     pub template: Vec<TemplateCfg>,
     /// Hyprland config (M12a, docs/m12a-hypr.md): deviations from luneo's defaults, generated into
@@ -81,6 +83,20 @@ pub struct DesktopCfg {
     pub zoom_step: f64,
     /// Centre a popped (floating, tag pop) window when it moves to another monitor.
     pub pop_center: bool,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct CrashCfg {
+    /// A toast when one of your programs crashes (systemd-coredump saved a core). Test binaries
+    /// and build artefacts are left out; one toast per program per 10 minutes.
+    pub toasts: bool,
+}
+
+impl Default for CrashCfg {
+    fn default() -> Self {
+        CrashCfg { toasts: true }
+    }
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
