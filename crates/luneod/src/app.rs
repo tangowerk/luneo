@@ -590,6 +590,21 @@ impl App {
         self.registry_state.bind_one(&self.qh, 1..=1, GlobalData).ok()
     }
 
+    /// The compositor offers a global with this interface name.
+    pub fn has_global(&self, interface: &str) -> bool {
+        self.registry_state.globals().any(|g| g.interface == interface)
+    }
+
+    /// Binds Hyprland's CTM control (nightlight, B-083).
+    pub fn bind_ctm(&self) -> Result<crate::ctm::Manager, String> {
+        self.registry_state.bind_one(&self.qh, 1..=2, GlobalData).map_err(|e| e.to_string())
+    }
+
+    /// Every output currently known.
+    pub fn all_outputs(&self) -> Vec<wl_output::WlOutput> {
+        self.output_state.outputs().collect()
+    }
+
     /// Asks the compositor for a callback once it has handled everything sent so far.
     pub fn sync_display<U>(&self, data: U)
     where
@@ -1435,6 +1450,7 @@ impl OutputHandler for App {
     }
     fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
         crate::background::sync(self);
+        crate::system::outputs_changed(self);
     }
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {

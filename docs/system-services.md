@@ -43,3 +43,14 @@ the panel search) unmounts and powers off. Internal disks (HintSystem) are never
 Tests: `cargo test -p luneod drives -- --ignored` reads the real bus (root filesystem found with
 its mount point, filtered out of the normal list). A loop device can't be set up from Claude's
 shell (polkit asks for authentication): the plug test needs KC with a USB stick or SD card.
+
+## B-083 – nightlight without hyprsunset (`ctm.rs`)
+
+hyprsunset is not installed on the fresh system. luneod now binds Hyprland's
+`hyprland_ctm_control_manager_v1` (XML vendored from hyprland-protocols, BSD-3) only while the
+nightlight is on and sets a diagonal matrix (Tanner Helland's Kelvin fit, as hyprsunset) on every
+output, again for outputs that appear later. Off = destroy the manager, which resets all outputs
+to identity (also when luneod dies). If another client holds the CTM (`blocked`), luneo falls back
+to a hyprsunset child as before. `luneo --json introspect | jq .display` (backend ctm/hyprsunset).
+Tested: on/off via `display.nightlight`, no protocol error; `grim` doesn't show the matrix, so the
+colour itself needs KC's eyes.

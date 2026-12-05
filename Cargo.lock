@@ -784,10 +784,12 @@ dependencies = [
  "toml_edit",
  "udev",
  "ureq",
+ "wayland-backend",
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-misc",
  "wayland-protocols-wlr",
+ "wayland-scanner",
  "xkbcommon",
  "zune-jpeg",
 ]

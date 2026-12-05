@@ -1,4 +1,5 @@
-//! System menu backends: power (logind), nightlight (a hyprsunset child), monitor scale and
+//! System menu backends: power (logind), nightlight (Hyprland's CTM control, else a hyprsunset
+//! child), monitor scale and
 //! mirroring.
 //!
 //! Scale and mirroring change the monitor's rule in luneo.toml (crate::monitors, M12c). Scales
@@ -21,6 +22,11 @@ pub struct State {
     /// Running hyprsunset child: pid, temperature, start number.
     nightlight: Option<(u32, u32, u64)>,
     nightlight_seq: u64,
+    /// Bound CTM control while the nightlight runs through it (B-083).
+    pub(crate) ctm: Option<crate::ctm::Manager>,
+    ctm_kelvin: Option<u32>,
+    /// Another client holds the CTM: use hyprsunset.
+    ctm_blocked: bool,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -54,7 +60,9 @@ fn save(s: &Saved) -> Result<(), String> {
 /// Introspection: nightlight and luneo's monitor scales.
 pub fn state(app: &App) -> serde_json::Value {
     serde_json::json!({
-        "nightlight": app.core.system.nightlight.map(|(pid, k, _)| serde_json::json!({ "pid": pid, "kelvin": k })),
+        "nightlight": app.core.system.ctm_kelvin.map(|k| serde_json::json!({ "backend": "ctm", "kelvin": k }))
+            .or_else(|| app.core.system.nightlight.map(|(pid, k, _)| serde_json::json!({ "backend": "hyprsunset", "pid": pid, "kelvin": k }))),
+        "ctm": { "offered": crate::ctm::available(app), "blocked": app.core.system.ctm_blocked },
         "scales_to_move": load().scale,
     })
 }
@@ -66,27 +74,68 @@ pub fn start(app: &mut App) {
 // ---------------------------------------------------------------------------------------------
 // Nightlight
 
-pub fn nightlight_available() -> bool {
-    spawn::has("hyprsunset")
+pub fn nightlight_available(app: &App) -> bool {
+    crate::ctm::available(app) || spawn::has("hyprsunset")
 }
 
 pub fn nightlight_on(app: &App) -> bool {
-    app.core.system.nightlight.is_some()
+    app.core.system.ctm_kelvin.is_some() || app.core.system.nightlight.is_some()
+}
+
+/// Another client holds the CTM: switch to hyprsunset.
+pub fn ctm_blocked(app: &mut App) {
+    app.core.system.ctm_blocked = true;
+    app.core.system.ctm_kelvin = None;
+    nightlight_sync(app);
+}
+
+/// A monitor came or went: new outputs get the matrix too.
+pub fn outputs_changed(app: &mut App) {
+    if let Some(k) = app.core.system.ctm_kelvin
+        && let Err(e) = crate::ctm::apply(app, k)
+    {
+        eprintln!("luneod: nightlight: {e}");
+    }
 }
 
 /// Starts, restarts or stops hyprsunset to match the config.
 pub fn nightlight_sync(app: &mut App) {
     let want = app.core.config.display.nightlight.then_some(app.core.config.display.nightlight_k.clamp(1000, 20000));
-    let have = app.core.system.nightlight.map(|(_, k, _)| k);
+    let have = app.core.system.ctm_kelvin.or(app.core.system.nightlight.map(|(_, k, _)| k));
     if want == have {
         return;
     }
+    // Through the CTM control: one matrix per output, no process.
+    if let Some(k) = want
+        && !app.core.system.ctm_blocked
+        && crate::ctm::available(app)
+    {
+        match crate::ctm::apply(app, k) {
+            Ok(()) => {
+                app.core.system.ctm_kelvin = Some(k);
+                stop_hyprsunset(app);
+                return;
+            }
+            Err(e) => eprintln!("luneod: nightlight: CTM control: {e}"),
+        }
+    }
+    if app.core.system.ctm_kelvin.take().is_some() || app.core.system.ctm.is_some() {
+        crate::ctm::release(app);
+    }
+    stop_hyprsunset(app);
+    hyprsunset(app, want);
+}
+
+fn stop_hyprsunset(app: &mut App) {
     if let Some((pid, _, _)) = app.core.system.nightlight.take() {
         // SAFETY: plain syscall on our own child (reaped by its pidfd watch).
         unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
     }
+}
+
+fn hyprsunset(app: &mut App, want: Option<u32>) {
     let Some(k) = want else { return };
-    if !nightlight_available() {
+    if !spawn::has("hyprsunset") {
         eprintln!("luneod: nightlight needs hyprsunset");
         return;
     }

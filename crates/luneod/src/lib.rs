@@ -16,6 +16,7 @@ pub mod overview;
 pub mod agents;
 pub mod power;
 pub mod crash;
+pub mod ctm;
 pub mod drives;
 pub mod setup_lists;
 pub mod bluetooth;
