@@ -1142,6 +1142,14 @@ opacity = "0.985 0.96"
 tag = "+transparent-window"
 
 # --- Layer rules: no fade for overlays that must vanish at once ---
+# luneo animates its own surfaces (panel, toasts, OSD) with the theme's motion; Hyprland's
+# layer animation on top doubled it (Setup → Desktop → Effects switches this rule off).
+[[hypr.layer_rule]]
+name = "luneo"
+match = { namespace = "^luneo-" }
+no_anim = true
+animation = "none"
+
 [[hypr.layer_rule]]
 name = "luneo-capture"
 match = { namespace = "^luneo-capture$" }
