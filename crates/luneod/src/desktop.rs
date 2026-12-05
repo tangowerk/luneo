@@ -187,6 +187,81 @@ pub fn window_moved(app: &mut App, data: &str) {
     });
 }
 
+// ---------------------------------------------------------------------------------------------
+// Monitor recovery (B-046)
+
+#[derive(Debug, PartialEq)]
+enum Recover {
+    Nothing,
+    /// luneo turned the internal panel off for a closed lid and the last external screen left:
+    /// turn it back on, then do what a closed lid without a monitor does.
+    LidAlone(String),
+    /// No screen is on at all: turn this (disabled) internal panel on.
+    Enable(String),
+}
+
+/// `on`: connected, enabled monitors (not test monitors); `disabled`: connected but disabled ones.
+fn recover(lid_off: Option<&str>, on: &[&str], disabled: &[&str]) -> Recover {
+    let external = on.iter().any(|m| !internal(m));
+    if let Some(name) = lid_off
+        && !external
+    {
+        return Recover::LidAlone(name.to_string());
+    }
+    if on.is_empty()
+        && let Some(i) = disabled.iter().find(|m| internal(m))
+    {
+        return Recover::Enable(i.to_string());
+    }
+    Recover::Nothing
+}
+
+#[derive(Deserialize)]
+struct MonAll {
+    name: String,
+    #[serde(default)]
+    disabled: bool,
+}
+
+/// Monitors came or went: never leave the user without a screen (Omarchy's
+/// recover-internal-monitor did this).
+pub fn layout_changed(app: &mut App) {
+    let Some(h) = &app.core.hypr else { return };
+    let all = h.query::<Vec<MonAll>>("monitors all").unwrap_or_default();
+    let on: Vec<&str> = all.iter().filter(|m| !m.disabled && !crate::capture::testmon::is_test(&m.name)).map(|m| m.name.as_str()).collect();
+    let off: Vec<&str> = all.iter().filter(|m| m.disabled).map(|m| m.name.as_str()).collect();
+    match recover(app.core.desktop.lid_off.as_deref(), &on, &off) {
+        Recover::Nothing => {}
+        Recover::LidAlone(name) => {
+            app.core.desktop.lid_off = None;
+            eprintln!("luneod: last external monitor gone with the lid closed: {name} on");
+            enable(app, &name);
+            let what = app.core.config.desktop.lid_alone.clone();
+            let r = match what.as_str() {
+                "lock" => crate::lock::lock(app).map(|_| ()),
+                "suspend" => crate::lock::power(app, "Suspend").map(|_| ()),
+                _ => Ok(()),
+            };
+            if let Err(e) = r {
+                eprintln!("luneod: lid: {e}");
+            }
+        }
+        Recover::Enable(name) => {
+            eprintln!("luneod: no screen on: enabling {name}");
+            enable(app, &name);
+        }
+    }
+}
+
+fn enable(app: &mut App, name: &str) {
+    let rule = monitor_rule(app, name);
+    if let Some(h) = &app.core.hypr
+        && let Err(e) = h.request(&format!("eval hl.monitor({})", crate::hyprconf::lua_inline(&rule)))
+    {
+        eprintln!("luneod: enable {name}: {e}");
+    }
+}
+
 /// After a Hyprland reload (runtime monitor state is gone).
 pub fn reloaded(app: &mut App) {
     if let Some(name) = app.core.desktop.lid_off.clone()
@@ -194,5 +269,24 @@ pub fn reloaded(app: &mut App) {
         && let Err(e) = h.request(&format!("eval hl.monitor({{ output = {}, disabled = true }})", lua_str(&name)))
     {
         eprintln!("luneod: lid: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recovery() {
+        // Docked with the lid closed: nothing to do.
+        assert_eq!(recover(Some("eDP-1"), &["DP-2"], &["eDP-1"]), Recover::Nothing);
+        // The external left: the panel comes back.
+        assert_eq!(recover(Some("eDP-1"), &[], &["eDP-1"]), Recover::LidAlone("eDP-1".into()));
+        // Disabled by a rule and nothing else on: enable it anyway.
+        assert_eq!(recover(None, &[], &["eDP-1"]), Recover::Enable("eDP-1".into()));
+        // An external disabled on purpose while the panel is on: leave it.
+        assert_eq!(recover(None, &["eDP-1"], &["DP-2"]), Recover::Nothing);
+        // Only an external is disabled and nothing is on: no internal to rescue.
+        assert_eq!(recover(None, &[], &["DP-2"]), Recover::Nothing);
     }
 }
