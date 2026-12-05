@@ -91,7 +91,7 @@ fn merge(mut base: Table, user: &Table) -> Table {
     base
 }
 
-fn list(v: &Value) -> Vec<Table> {
+pub fn list(v: &Value) -> Vec<Table> {
     v.as_array().map(|a| a.iter().filter_map(|e| e.as_table().cloned()).collect()).unwrap_or_default()
 }
 
@@ -125,7 +125,7 @@ fn binds(base: &mut Table, user: &Value) {
 }
 
 /// "super+ shift + w" → "SHIFT + SUPER + W" (modifier order and case don't matter to Hyprland).
-fn norm_keys(k: &str) -> String {
+pub fn norm_keys(k: &str) -> String {
     let mut parts: Vec<String> = k.split('+').map(|p| p.trim().to_uppercase()).filter(|p| !p.is_empty()).collect();
     let key = parts.pop().unwrap_or_default();
     parts.sort();
@@ -239,6 +239,25 @@ fn without(t: &Table, keys: &[&str]) -> Table {
     t.iter().filter(|(k, _)| !keys.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect()
 }
 
+/// Submap without binds for recording a key combination (setup → Keys).
+pub const RECORD_SUBMAP: &str = "luneo_record";
+
+/// Enters (`on`) or leaves the recording submap.
+pub fn record(app: &App, on: bool) {
+    let Some(h) = app.core.hypr.as_ref() else { return };
+    let target = if on { RECORD_SUBMAP } else { "reset" };
+    if let Err(e) = h.dispatch(&format!("hl.dsp.submap({})", lua_str(target))) {
+        eprintln!("luneod: submap {target}: {e}");
+    }
+}
+
+/// The merged binds (luneo's defaults + the user's), and the defaults alone.
+pub fn bind_lists(app: &App) -> Result<(Vec<Table>, Vec<Table>), String> {
+    let all = merged(&app.core.config.hypr)?.get("bind").map(list).unwrap_or_default();
+    let defaults = merged(&Table::new())?.get("bind").map(list).unwrap_or_default();
+    Ok((all, defaults))
+}
+
 /// The dispatcher expression (`hl.dsp.…(…)`) of the generated bind on `combo` ("super+RETURN"):
 /// the panel runs it directly, since replayed keys don't trigger Hyprland binds (B-082).
 pub fn bind_dispatch(app: &App, combo: &str) -> Option<String> {
@@ -248,7 +267,7 @@ pub fn bind_dispatch(app: &App, combo: &str) -> Option<String> {
     dsp_lua(&b, &luneo_bin()).ok()
 }
 
-fn dsp_lua(b: &Table, luneo: &str) -> Result<String, String> {
+pub fn dsp_lua(b: &Table, luneo: &str) -> Result<String, String> {
     let keys = b.get("keys").and_then(Value::as_str).ok_or("bind without keys")?;
     Ok(if let Some(cmd) = b.get("luneo").and_then(Value::as_str) {
         format!("hl.dsp.exec_cmd({})", lua_str(&format!("{luneo} {cmd}")))
@@ -348,6 +367,12 @@ pub fn render(cfg: &Table, luneo: &str, theme: &Path) -> Result<String, String> 
     for b in binds {
         o.push_str(&bind_lua(&b, luneo)?);
     }
+    // Setup records a key combination in this submap: no binds fire, so every key reaches the
+    // panel. Escape leaves it in any case (also if luneod died while recording).
+    o.push_str(&format!(
+        "\nhl.define_submap({}, function()\n  hl.bind(\"Escape\", hl.dsp.submap(\"reset\"), {{ non_consuming = true }})\nend)\n",
+        lua_str(RECORD_SUBMAP)
+    ));
     let execs: Vec<String> = cfg
         .get("exec")
         .map(list)

@@ -237,6 +237,10 @@ pub struct KeyIn {
     pub ctrl: bool,
     pub shift: bool,
     pub alt: bool,
+    /// Super held (only setup's key recording looks at it).
+    pub logo: bool,
+    /// Raw evdev code (0: synthetic).
+    pub code: u32,
 }
 
 /// Images arriving within this time share one repaint.
@@ -266,6 +270,8 @@ pub struct App {
     seat: Option<wl_seat::WlSeat>,
     pub pointer_at: Option<PointerAt>,
     mods: Modifiers,
+    /// The seat's keymap as text (setup's key recording and key labels compile it on demand).
+    pub keymap: Option<String>,
     pub theme: Theme,
     /// How long the OSD stays after the last change.
     pub linger: Duration,
@@ -340,6 +346,7 @@ pub fn connect(theme: Theme) -> Result<(App, EventLoop<'static, App>), String> {
         seat: None,
         pointer_at: None,
         mods: Modifiers::default(),
+        keymap: None,
         theme,
         linger: osd::LINGER,
         output: None,
@@ -1267,7 +1274,7 @@ impl App {
     }
 
     fn key_in(&self, e: KeyEvent) -> KeyIn {
-        KeyIn { sym: e.keysym, text: e.utf8, ctrl: self.mods.ctrl, shift: self.mods.shift, alt: self.mods.alt }
+        KeyIn { sym: e.keysym, text: e.utf8, ctrl: self.mods.ctrl, shift: self.mods.shift, alt: self.mods.alt, logo: self.mods.logo, code: e.raw_code }
     }
 
     /// An idle notification after `ms` without input on our seat (None: no idle-notify global).
@@ -1374,6 +1381,9 @@ impl KeyboardHandler for App {
     fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
     fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, m: Modifiers, _: RawModifiers, _: u32) {
         self.mods = m;
+    }
+    fn update_keymap(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, keymap: smithay_client_toolkit::seat::keyboard::Keymap<'_>) {
+        self.keymap = Some(keymap.as_string());
     }
 }
 

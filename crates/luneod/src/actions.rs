@@ -192,7 +192,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "panel.type",
         class: Class::ReadOnly,
-        summary: "Feed keys to the open panel: text plus <down> <up> <left> <right> <home> <end> <tab> <enter> <esc> <bs> <del> <f1> <C-u> <S-enter> (tests)",
+        summary: "Feed keys to the open panel: text plus <down> <up> <left> <right> <home> <end> <tab> <enter> <esc> <bs> <del> <f1>…<f24> <C-u> <S-enter>, modifiers C S A and M (Super) (tests)",
         schema: schema::<TypeParams>,
         run: panel_type,
     },
@@ -498,6 +498,13 @@ pub const ACTIONS: &[Def] = &[
         run: monitor_rules,
     },
     Def {
+        name: "keys.bind",
+        class: Class::Reversible,
+        summary: "Set the user's key binds on key combinations ([[hypr.bind]] in luneo.toml; keys like \"SUPER + SHIFT + W\" or \"SUPER + code:20\"; each entry: desc plus one of luneo (luneo CLI command), exec (shell command) or dsp (+ args, a Hyprland dispatcher under hl.dsp), options repeating/locked/release; {unbind: true} switches luneo's default off; entries null goes back to luneo's defaults); Hyprland reloads",
+        schema: schema::<KeysBindParams>,
+        run: keys_bind,
+    },
+    Def {
         name: "display.mirror",
         class: Class::Reversible,
         summary: "Let a monitor mirror another one (of absent: stop mirroring)",
@@ -687,6 +694,21 @@ struct LevelParams {
     delta: Option<i32>,
     /// Relative change in configured steps (osd.brightness_step).
     step: Option<i32>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct KeysBindParams {
+    binds: Vec<KeysBindParam>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct KeysBindParam {
+    /// Key combination: modifiers and key joined by "+" ("SUPER + SHIFT + W", "XF86AudioMute", "SUPER + code:20").
+    keys: String,
+    /// The user's binds on these keys; null removes them (luneo's defaults apply again).
+    entries: Option<Vec<Json>>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1288,6 +1310,72 @@ fn monitor_rules(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         inverse,
         key: Some(format!("monitor:{}", outputs.join(","))),
         state: json!({ "outputs": outputs }),
+    })
+}
+
+/// Checks one bind entry: an object with exactly one of luneo / exec / dsp, or `unbind = true`.
+fn check_bind(keys: &str, e: &Json) -> Result<(), String> {
+    let Json::Object(m) = e else { return Err(format!("{keys}: an entry must be an object")) };
+    const KNOWN: [&str; 18] = [
+        "desc", "luneo", "exec", "dsp", "args", "unbind", "repeating", "locked", "release", "non_consuming", "transparent", "ignore_mods",
+        "dont_inhibit", "long_press", "click", "drag", "allow_input_capture", "mouse",
+    ];
+    if let Some(k) = m.keys().find(|k| !KNOWN.contains(&k.as_str())) {
+        return Err(format!("{keys}: unknown field {k:?}"));
+    }
+    if m.get("unbind").and_then(Json::as_bool) == Some(true) {
+        return Ok(());
+    }
+    let actions = ["luneo", "exec", "dsp"].iter().filter(|k| m.get(**k).and_then(Json::as_str).is_some_and(|s| !s.trim().is_empty())).count();
+    if actions != 1 {
+        return Err(format!("{keys}: needs exactly one of luneo, exec or dsp"));
+    }
+    if let Some(d) = m.get("dsp").and_then(Json::as_str)
+        && !d.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+    {
+        return Err(format!("{keys}: dsp {d:?} is not a dispatcher name like window.close"));
+    }
+    Ok(())
+}
+
+fn keys_bind(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: KeysBindParams = params(p)?;
+    if p.binds.is_empty() {
+        return Err(Error::new(code::INVALID_PARAMS, "binds is empty"));
+    }
+    for b in &p.binds {
+        for e in b.entries.iter().flatten() {
+            check_bind(&b.keys, e).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
+        }
+    }
+    let changes: Vec<(String, Option<Vec<Json>>)> = p.binds.into_iter().map(|b| (b.keys, b.entries)).collect();
+    let path = app.core.config_path.clone().unwrap_or_else(config::path);
+    let text = config::read(&path).map_err(failed)?;
+    let (new_text, olds) = config::set_binds(&text, &changes).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
+    let cfg = config::Config::parse(&new_text).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
+    let changed = new_text != text;
+    if !dry && changed {
+        config::write(&path, &new_text).map_err(failed)?;
+        daemon::apply_config(app, cfg, new_text);
+        // Hyprland rejected the generated config (unknown dispatcher …): put the old text back.
+        if let Some(e) = app.core.hyprconf.error.clone() {
+            config::write(&path, &text).map_err(failed)?;
+            if let Ok(old) = config::Config::parse(&text) {
+                daemon::apply_config(app, old, text);
+            }
+            return Err(Error::new(code::INVALID_PARAMS, format!("Hyprland rejected the bind: {e}")));
+        }
+    }
+    let keys: Vec<&str> = changes.iter().map(|(k, _)| k.as_str()).collect();
+    let inverse = changed.then(|| {
+        let binds: Vec<Json> = changes.iter().zip(&olds).map(|((k, _), old)| json!({ "keys": k, "entries": old })).collect();
+        call("keys.bind", json!({ "binds": binds }))
+    });
+    Ok(Outcome {
+        effect: format!("key binds: {}", keys.join(", ")),
+        inverse,
+        key: Some(format!("keys:{}", keys.join(","))),
+        state: json!({ "keys": keys }),
     })
 }
 

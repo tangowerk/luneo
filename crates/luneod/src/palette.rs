@@ -2768,7 +2768,7 @@ pub fn click_row(app: &mut App, i: usize) {
             None => p.sel = i,
         }
     }
-    key(app, KeyIn { sym: Keysym::Return, text: None, ctrl: false, shift: false, alt: false });
+    key(app, KeyIn { sym: Keysym::Return, text: None, ctrl: false, shift: false, alt: false, logo: false, code: 0 });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3603,16 +3603,18 @@ pub fn type_keys(app: &mut App, keys: &str) -> Result<(), String> {
                 "right" => Keysym::Right,
                 "home" => Keysym::Home,
                 "end" => Keysym::End,
-                "f1" => Keysym::F1,
+                f if f.len() > 1 && f.starts_with('f') && f[1..].parse::<u32>().is_ok_and(|n| (1..=24).contains(&n)) => {
+                    Keysym::new(Keysym::F1.raw() + f[1..].parse::<u32>().unwrap_or(1) - 1)
+                }
                 "e" => Keysym::e,
                 "ins" => Keysym::Insert,
                 "lt" => {
-                    crate::card::key(app, KeyIn { sym: Keysym::less, text: Some("<".into()), ctrl: false, shift: false, alt: false });
+                    crate::card::key(app, KeyIn { sym: Keysym::less, text: Some("<".into()), ctrl: false, shift: false, alt: false, logo: false, code: 0 });
                     continue;
                 }
                 _ => return Err(format!("unknown key <{name}>")),
             };
-            crate::card::key(app, KeyIn { sym, text: None, ctrl: mods.contains('C'), shift: mods.contains('S'), alt: mods.contains('A') });
+            crate::card::key(app, KeyIn { sym, text: None, ctrl: mods.contains('C'), shift: mods.contains('S'), alt: mods.contains('A'), logo: mods.contains('M'), code: 0 });
             if !is_open(app) {
                 return Ok(());
             }
@@ -3620,7 +3622,7 @@ pub fn type_keys(app: &mut App, keys: &str) -> Result<(), String> {
         }
         let ch = rest.chars().next().unwrap_or(' ');
         rest = &rest[ch.len_utf8()..];
-        crate::card::key(app, KeyIn { sym: Keysym::new(ch as u32), text: Some(ch.to_string()), ctrl: false, shift: false, alt: false });
+        crate::card::key(app, KeyIn { sym: Keysym::new(ch as u32), text: Some(ch.to_string()), ctrl: false, shift: false, alt: false, logo: false, code: 0 });
         if !is_open(app) {
             return Ok(());
         }

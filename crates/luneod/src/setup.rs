@@ -20,9 +20,9 @@ use crate::theme::Theme;
 
 const NAV_W: f32 = 232.0;
 const NAV_ROW: f32 = 25.0;
-const ROW_H: f32 = 30.0;
-const SUB_H: f32 = 26.0;
-const DETAIL_H: f32 = 72.0;
+pub(crate) const ROW_H: f32 = 30.0;
+pub(crate) const SUB_H: f32 = 26.0;
+pub(crate) const DETAIL_H: f32 = 72.0;
 const STUBS: &str = "/usr/share/hypr/stubs/hl.meta.lua";
 /// Options the app theme sets (apptheme's hyprland.lua): a theme switch sets them again.
 const THEME_OWNED: [&str; 4] =
@@ -137,7 +137,7 @@ const NAV: [Nav; 23] = [
     Nav { id: "xwayland", label: "XWayland", sections: &["xwayland"] },
     Nav { id: "ecosystem", label: "Ecosystem", sections: &["ecosystem"] },
     Nav { id: "monitors", label: "Monitors", sections: &["monitors"] },
-    Nav { id: "keys", label: "Keys", sections: &[] },
+    Nav { id: "keys", label: "Keys", sections: &["keys"] },
     Nav { id: "rules", label: "Rules", sections: &[] },
     Nav { id: "workspaces", label: "Workspaces", sections: &[] },
     Nav { id: "animations", label: "Animations", sections: &["animations"] },
@@ -169,6 +169,21 @@ pub struct State {
     drag: Option<(usize, f32, f32, f32, f32)>,
     /// Last painted arrangement: origin x, y, px per logical px, layout min x, y.
     arr: Cell<(f32, f32, f32, i64, i64)>,
+    /// Keys page (M12d).
+    pub keys: crate::setup_keys::Page,
+}
+
+fn keys_page(app: &App) -> bool {
+    NAV[app.ui.setup.nav].id == "keys"
+}
+
+impl State {
+    fn keys_form_closed(&self) -> bool {
+        self.keys.form_closed()
+    }
+    fn keys_reset(&mut self) {
+        self.keys.reset_view();
+    }
 }
 
 fn nav_of(section: &str) -> &'static str {
@@ -315,6 +330,7 @@ pub fn load(app: &mut App) {
         s.nav = 0;
     }
     load_monitors(app);
+    crate::setup_keys::load(app);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -632,6 +648,7 @@ fn paint_arrangement(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f3
 
 /// Entering setup (the panel switched to the mode).
 pub fn enter(app: &mut App) {
+    crate::setup_keys::closed(app);
     load(app);
     let s = &mut app.ui.setup;
     s.edit = None;
@@ -789,7 +806,7 @@ fn set(app: &mut App, idx: usize, value: Option<Json>) {
     }
 }
 
-fn note(app: &mut App, msg: &str, err: bool) {
+pub(crate) fn note(app: &mut App, msg: &str, err: bool) {
     if let Some(p) = app.ui.pal.open.as_mut() {
         p.set_note((!msg.is_empty()).then(|| (msg.to_string(), err)));
     }
@@ -1001,8 +1018,16 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
         edit_key(app, k);
         return true;
     }
+    if keys_page(app) && app.ui.setup.focus != Focus::Nav {
+        let free = app.ui.setup.keys_form_closed();
+        if free && matches!(k.sym, Keysym::Tab | Keysym::ISO_Left_Tab | Keysym::Left) {
+            app.ui.setup.focus = Focus::Nav;
+            return true;
+        }
+        return crate::setup_keys::key(app, k);
+    }
     let list = rows(app);
-    let searching = !query(app).is_empty();
+    let searching = !query(app).is_empty() && !keys_page(app);
     let mon_page = NAV[app.ui.setup.nav].id == "monitors" && !searching;
     let s = &mut app.ui.setup;
     if searching {
@@ -1046,6 +1071,9 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                     break;
                 }
                 if !NAV[i as usize].sections.is_empty() {
+                    if NAV[i as usize].id == "keys" {
+                        s.keys_reset();
+                    }
                     s.nav = i as usize;
                     s.sel = 0;
                     s.scroll.set(0);
@@ -1286,6 +1314,11 @@ fn pick(app: &mut App, idx: usize, ed: ColourEd) {
 // Mouse
 
 pub fn click(app: &mut App, hit: &Hit, x: f32, y: f32) {
+    if keys_page(app) && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_)) {
+        app.ui.setup.focus = Focus::List;
+        crate::setup_keys::click(app, hit);
+        return;
+    }
     match *hit {
         Hit::SetupMon(i) => {
             select_mon(app, i);
@@ -1296,7 +1329,11 @@ pub fn click(app: &mut App, hit: &Hit, x: f32, y: f32) {
             }
         }
         Hit::SetupNav(i) if !NAV[i].sections.is_empty() => {
+            crate::setup_keys::closed(app);
             let s = &mut app.ui.setup;
+            if NAV[i].id == "keys" {
+                s.keys_reset();
+            }
             s.nav = i;
             s.sel = 0;
             s.scroll.set(0);
@@ -1348,6 +1385,9 @@ pub fn click(app: &mut App, hit: &Hit, x: f32, y: f32) {
 
 /// Wheel over the list or an open menu.
 pub fn scroll(app: &mut App, rows_delta: i64) {
+    if keys_page(app) {
+        return crate::setup_keys::scroll(app, rows_delta);
+    }
     let s = &mut app.ui.setup;
     if let Some(Edit::Menu(items, sel)) = s.edit.as_mut() {
         *sel = (*sel as i64 + rows_delta).clamp(0, items.len() as i64 - 1) as usize;
@@ -1361,19 +1401,19 @@ pub fn scroll(app: &mut App, rows_delta: i64) {
 // ---------------------------------------------------------------------------------------------
 // Paint
 
-fn ui(t: &Theme, size: f32, strong: bool) -> Font {
+pub(crate) fn ui(t: &Theme, size: f32, strong: bool) -> Font {
     Font { family: t.font_ui, size, weight: if strong { t.weight_strong } else { 400 } }
 }
 
-fn num_font(t: &Theme, size: f32) -> Font {
+pub(crate) fn num_font(t: &Theme, size: f32) -> Font {
     Font { family: t.font_num, size, weight: 400 }
 }
 
-fn upper(t: &Theme, s: &str) -> String {
+pub(crate) fn upper(t: &Theme, s: &str) -> String {
     if t.label_upper { s.to_uppercase() } else { s.to_string() }
 }
 
-fn fit(c: &mut Canvas, s: &str, f: Font, w: f32) -> String {
+pub(crate) fn fit(c: &mut Canvas, s: &str, f: Font, w: f32) -> String {
     if c.measure(s, f) <= w {
         return s.to_string();
     }
@@ -1384,7 +1424,7 @@ fn fit(c: &mut Canvas, s: &str, f: Font, w: f32) -> String {
     out + "…"
 }
 
-fn selection(c: &mut Canvas, t: &Theme, x: f32, y: f32, w: f32, h: f32) {
+pub(crate) fn selection(c: &mut Canvas, t: &Theme, x: f32, y: f32, w: f32, h: f32) {
     if t.selection_edge {
         c.rect(x, y, 2.0, h, t.accent);
         c.rect(x + 2.0, y, w - 2.0, h, t.surface_hi);
@@ -1414,7 +1454,8 @@ fn gradient(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, stops: &[[u8; 4]]) {
 /// The setup body in (x, y, w, h): navigation, list, detail strip and an open editor.
 pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f32, hits: &mut Hits) {
     let s = &app.ui.setup;
-    let searching = !query(app).is_empty();
+    let searching = !query(app).is_empty() && !keys_page(app);
+    let (keys_changed, keys_total) = crate::setup_keys::counts(app);
     // Navigation.
     c.rect(x + NAV_W, y, t.border.max(1.0), h, t.line);
     let lf = ui(t, t.fs_label, false);
@@ -1423,11 +1464,17 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     let counts = |id: &str| {
         if id == "monitors" {
             s.mons.iter().filter(|m| m.rule.is_some()).count()
+        } else if id == "keys" {
+            keys_changed
         } else {
             s.opts.iter().filter(|o| o.nav == id && user_value(app, o).is_some()).count()
         }
     };
-    let totals = |id: &str| if id == "monitors" { s.mons.len() } else { s.opts.iter().filter(|o| o.nav == id).count() };
+    let totals = |id: &str| match id {
+        "monitors" => s.mons.len(),
+        "keys" => keys_total,
+        _ => s.opts.iter().filter(|o| o.nav == id).count(),
+    };
     for (i, n) in NAV.iter().enumerate() {
         if n.id.is_empty() {
             continue;
@@ -1465,6 +1512,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     let lw = w - NAV_W - 1.0;
     if let Some(e) = &s.error {
         c.text(lx + 20.0, y + 30.0, e, bf, t.warn);
+        return;
+    }
+    if keys_page(app) {
+        crate::setup_keys::paint(c, t, app, lx, y, lw, h, hits);
         return;
     }
     let full_h = h;
@@ -1810,6 +1861,7 @@ fn paint_editor(c: &mut Canvas, t: &Theme, o: &Opt, edit: &Edit, lx: f32, lw: f3
 
 /// The search text changed: start at the first match.
 pub fn query_changed(app: &mut App) {
+    crate::setup_keys::query_changed(app);
     let s = &mut app.ui.setup;
     s.sel = 0;
     s.scroll.set(0);
@@ -1818,6 +1870,13 @@ pub fn query_changed(app: &mut App) {
 
 /// Snapshot variants: `colour` (active border colour editor open), `menu` (layout list open).
 pub fn snapshot_state(app: &mut App, which: &str) {
+    if let Some(rest) = which.strip_prefix("keys") {
+        let s = &mut app.ui.setup;
+        s.nav = NAV.iter().position(|n| n.id == "keys").unwrap_or(0);
+        s.focus = Focus::List;
+        crate::setup_keys::snapshot_state(app, rest == "-edit");
+        return;
+    }
     if let Some(rest) = which.strip_prefix("monitors") {
         let s = &mut app.ui.setup;
         s.nav = NAV.iter().position(|n| n.id == "monitors").unwrap_or(0);
@@ -1853,6 +1912,9 @@ pub fn snapshot_state(app: &mut App, which: &str) {
 
 /// Footer hint of the setup mode.
 pub fn hint(app: &App) -> &'static str {
+    if keys_page(app) && app.ui.setup.focus != Focus::Nav {
+        return crate::setup_keys::hint(app);
+    }
     match &app.ui.setup.edit {
         Some(Edit::Text(_)) => "type · enter apply · esc cancel",
         Some(Edit::Menu(..)) => "↑↓ choose · enter apply · type a letter to jump · esc cancel",
@@ -1878,6 +1940,7 @@ pub fn state(app: &App) -> Json {
         "selected": sel,
         "editing": s.edit.as_ref().map(|e| match e { Edit::Text(b) => format!("text {b}"), Edit::Menu(_, i) => format!("menu {i}"), Edit::Colour(c) => format!("colour field {}", c.field) }),
         "error": s.error,
+        "keys": crate::setup_keys::state(app),
     })
 }
 
