@@ -175,6 +175,9 @@ pub fn open(app: &mut App, output: Option<String>) {
     app.ui.sel = None;
     app.ui.menu_clear();
     crate::overview::opened(app);
+    // Catches sessions whose process died without removing its file.
+    crate::agents::scan(app, false);
+    app.ui.agent_sel = None;
     // Toasts give way to the card.
     ui::clear_toasts(app);
     app.ui.card.load.reset();
@@ -507,8 +510,19 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
         }
     }
 
-    // Feed: media, needs, notifications.
+    // Feed: agents, media, needs, notifications.
     let mut fy = by;
+    let agents = &app.core.agents.list;
+    if !agents.is_empty() {
+        let ah = crate::agents::block_h(t, agents.len());
+        block(c, t, rx, fy, rw, ah);
+        let waiting = agents.iter().filter(|s| s.phase == crate::agents::Phase::NeedsYou).count();
+        let cnt = if waiting > 0 { format!("{waiting} need you") } else { agents.len().to_string() };
+        let ty = section(c, t, rx, fy, "Agents", Some(&cnt));
+        let sel = if keyboard_area == Area::Right { app.ui.agent_sel } else { None };
+        crate::agents::paint(c, t, agents, sel, rx, ty, rw, &mut hits);
+        fy += ah + gap;
+    }
     let feed_end = if v.quick.is_empty() { by + bh } else { qy - gap };
     if let Some(m) = &v.ru.media {
         let mark = c.mark();
@@ -609,6 +623,7 @@ pub fn click(app: &mut App, x: f32, y: f32) {
         }
         Some(Hit::OvWin(a)) => crate::overview::press(app, a, x, y),
         Some(Hit::OvMin(a)) => crate::overview::click_min(app, a),
+        Some(Hit::Agent(pid)) => crate::agents::jump(app, pid),
         Some(Hit::Quick(i)) => {
             if let Some(p) = app.ui.pal.open.as_mut() {
                 p.area = Area::Left;
@@ -683,6 +698,7 @@ pub fn key(app: &mut App, k: KeyIn) {
         // Typing (or an unhandled key) goes back to the search and the main list.
         p.area = Area::Main;
         app.ui.sel = None;
+        app.ui.agent_sel = None;
     }
     if palette::dashboard(app, app.ui.pal.open.as_deref().expect("open")) && dash_key(app, &k) {
         refresh(app);
@@ -712,8 +728,53 @@ fn dash_key(app: &mut App, k: &KeyIn) -> bool {
 }
 
 /// Selects the first feed row (none: stays on the empty feed).
-fn first_feed(app: &mut App) {
-    app.ui.sel = (!app.core.items.is_empty()).then_some(0);
+/// Selects the top of the right column: the first agent session, else the first feed row.
+pub fn first_feed(app: &mut App) {
+    if app.core.agents.list.is_empty() {
+        app.ui.agent_sel = None;
+        app.ui.sel = (!app.core.items.is_empty()).then_some(0);
+    } else {
+        app.ui.agent_sel = Some(0);
+        app.ui.sel = None;
+    }
+}
+
+/// Keys on the agents block (top of the right column). True: handled.
+fn agent_key(app: &mut App, i: usize, k: &KeyIn) -> bool {
+    let na = app.core.agents.list.len();
+    let i = i.min(na.saturating_sub(1));
+    match k.sym {
+        Keysym::Up if i > 0 => app.ui.agent_sel = Some(i - 1),
+        Keysym::Up => {}
+        Keysym::Down if i + 1 < na => app.ui.agent_sel = Some(i + 1),
+        Keysym::Down => {
+            app.ui.agent_sel = None;
+            if app.core.items.is_empty() {
+                let nq = palette::quick_entries(app).len();
+                if nq > 0
+                    && let Some(p) = app.ui.pal.open.as_mut()
+                {
+                    p.area = Area::Left;
+                }
+            } else {
+                app.ui.sel = Some(0);
+            }
+        }
+        Keysym::Left => {
+            app.ui.agent_sel = None;
+            if let Some(p) = app.ui.pal.open.as_mut() {
+                p.area = Area::Main;
+            }
+        }
+        Keysym::Return | Keysym::KP_Enter => {
+            if let Some(pid) = app.core.agents.list.get(i).map(|s| s.pid) {
+                crate::agents::jump(app, pid);
+            }
+        }
+        Keysym::Escape => close(app),
+        _ => return false,
+    }
+    true
 }
 
 /// Keys while the selection is outside the main list. True: handled.
@@ -743,6 +804,10 @@ fn area_key(app: &mut App, area: Area, k: &KeyIn) -> bool {
                     set(app, Area::Right);
                     app.ui.sel = Some(n - 1);
                 }
+                Keysym::Up if !app.core.agents.list.is_empty() => {
+                    set(app, Area::Right);
+                    app.ui.agent_sel = Some(app.core.agents.list.len() - 1);
+                }
                 Keysym::Up => {}
                 Keysym::Return | Keysym::KP_Enter => run_quick(app, i, false),
                 Keysym::space => run_quick(app, i, true),
@@ -751,6 +816,9 @@ fn area_key(app: &mut App, area: Area, k: &KeyIn) -> bool {
             }
         }
         Area::Right => {
+            if let Some(i) = app.ui.agent_sel {
+                return agent_key(app, i, k);
+            }
             let sel_notif = app
                 .ui
                 .sel
@@ -760,6 +828,10 @@ fn area_key(app: &mut App, area: Area, k: &KeyIn) -> bool {
                 Keysym::Left => {
                     set(app, Area::Main);
                     app.ui.sel = None;
+                }
+                Keysym::Up if app.ui.sel.is_none_or(|s| s == 0) && !app.core.agents.list.is_empty() => {
+                    app.ui.sel = None;
+                    app.ui.agent_sel = Some(app.core.agents.list.len() - 1);
                 }
                 Keysym::Down if app.ui.sel.is_some_and(|s| s + 1 < n) => app.ui.sel = app.ui.sel.map(|s| s + 1),
                 Keysym::Down if nq > 0 => {

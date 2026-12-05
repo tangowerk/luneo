@@ -53,6 +53,8 @@ pub struct Core {
     pub wsmap_rules: Option<String>,
     /// Lid state (M12f).
     pub desktop: crate::desktop::State,
+    /// Claude Code sessions (M11d).
+    pub agents: crate::agents::State,
 }
 
 /// Makes `cfg` the running config.
@@ -189,6 +191,7 @@ pub fn introspect(app: &App) -> Json {
             "state": app.osd_state.map(|s| json!({ "kind": format!("{:?}", s.kind).to_lowercase(), "value": s.value, "muted": s.muted })),
         }],
         "ui": ui::state(app),
+        "agents": crate::agents::state(app),
         "items": c.items.all(),
         "system": c.sysbus.as_ref().map(|s| &s.state),
         "load_triggers": c.psi.is_some(),
@@ -255,6 +258,7 @@ pub fn run() -> Result<(), String> {
     if let Err(e) = watch_config(&mut app) {
         eprintln!("luneod: config not watched: {e}");
     }
+    crate::agents::start(&mut app);
     audio::start(&mut app);
     backlight::start(&mut app);
     sysbus::start(&mut app);

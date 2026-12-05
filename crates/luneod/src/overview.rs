@@ -678,7 +678,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                     Keysym::Right => {
                         set_area(app, Area::Right);
                         app.ui.ov.sel = None;
-                        app.ui.sel = (!app.core.items.is_empty()).then_some(0);
+                        crate::card::first_feed(app);
                     }
                     _ => {}
                 }

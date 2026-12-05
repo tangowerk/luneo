@@ -822,7 +822,7 @@ fn sound_by_name(name: &str) -> Option<PathBuf> {
 }
 
 /// luneo's bundled sound (`<data dir>/luneo/sounds/<name>.oga`).
-fn bundled(name: &str) -> Option<PathBuf> {
+pub(crate) fn bundled(name: &str) -> Option<PathBuf> {
     data_dirs().into_iter().map(|d| d.join("luneo/sounds").join(format!("{name}.oga"))).find(|p| p.is_file())
 }
 

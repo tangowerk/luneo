@@ -13,6 +13,7 @@ pub mod setup_desktop;
 pub mod setup_keys;
 pub mod wsmap;
 pub mod overview;
+pub mod agents;
 pub mod setup_lists;
 pub mod bluetooth;
 pub mod network;

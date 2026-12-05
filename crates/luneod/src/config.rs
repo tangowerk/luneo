@@ -30,6 +30,8 @@ pub struct Config {
     pub capture: CaptureCfg,
     /// Desktop behaviour (M12f): workspaces per monitor, lid, zoom, popped windows.
     pub desktop: DesktopCfg,
+    /// Coding agent sessions (M11d): Claude Code sessions in the panel and their toasts.
+    pub agents: AgentsCfg,
     /// Extra app templates (`[[template]]`): rendered with the theme palette on every theme change.
     pub template: Vec<TemplateCfg>,
     /// Hyprland config (M12a, docs/m12a-hypr.md): deviations from luneo's defaults, generated into
@@ -77,6 +79,23 @@ pub struct DesktopCfg {
     pub zoom_step: f64,
     /// Centre a popped (floating, tag pop) window when it moves to another monitor.
     pub pop_center: bool,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentsCfg {
+    /// Toast when a session needs you (a permission or an answer) and its window isn't focused.
+    pub toast_waiting: bool,
+    /// Toast when a session has finished its turn and its window isn't focused.
+    pub toast_done: bool,
+    /// Play luneo's notification sound with these toasts (not during do-not-disturb).
+    pub sound: bool,
+}
+
+impl Default for AgentsCfg {
+    fn default() -> Self {
+        AgentsCfg { toast_waiting: true, toast_done: true, sound: true }
+    }
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Default)]
