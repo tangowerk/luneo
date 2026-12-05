@@ -2806,7 +2806,13 @@ pub fn key(app: &mut App, k: KeyIn) {
                 e
             };
             let live = p.mode.live();
+            let mode_before = p.mode;
             if run(app, &e, k.shift) {
+                // The entry switched the mode (Music, Setup …): stay in it.
+                if app.ui.pal.open.as_ref().is_some_and(|p| p.mode != mode_before) {
+                    draw(app);
+                    return;
+                }
                 // Live modes stay: their rows show connecting / the new volume and the result.
                 if live {
                     if let Some(p) = app.ui.pal.open.as_mut() {
