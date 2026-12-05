@@ -2007,7 +2007,7 @@ pub fn snapshot_state(app: &mut App, which: &str) {
         let s = &mut app.ui.setup;
         s.nav = NAV.iter().position(|n| n.id == "desktop").unwrap_or(0);
         s.focus = Focus::List;
-        crate::setup_desktop::snapshot_state(app, rest == "-end");
+        crate::setup_desktop::snapshot_state(app, rest);
         return;
     }
     if let Some(rest) = which.strip_prefix("animations") {

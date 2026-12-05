@@ -42,7 +42,11 @@ enum Row {
     HyprAnim,
     /// `theme.overrides.motion_ms`: luneo's own fade (None = the theme's).
     Fade,
+    /// `[panel] dim_pct`: darkening behind the open panel.
+    Dim,
 }
+
+const DIMS: [u8; 6] = [0, 20, 30, 40, 50, 60];
 
 /// Fade choices: the theme's own, off (1 ms), then fixed durations.
 const FADES: [Option<u32>; 6] = [None, Some(1), Some(60), Some(120), Some(200), Some(300)];
@@ -132,7 +136,7 @@ impl Page {
 fn rows(app: &App) -> Vec<Row> {
     let n = crate::wsmap::monitors(app).len();
     let mut r: Vec<Row> = (0..n).map(Row::Grid).collect();
-    r.extend([Row::LidDocked, Row::LidAlone, Row::ZoomStep, Row::PopCenter, Row::Corner(0), Row::Corner(1), Row::Corner(2), Row::Corner(3), Row::CornerDelay, Row::CornerFull, Row::Fade, Row::HyprAnim, Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::ClaudeLimits, Row::Power(0), Row::Power(1), Row::Crash, Row::Automount]);
+    r.extend([Row::LidDocked, Row::LidAlone, Row::ZoomStep, Row::PopCenter, Row::Corner(0), Row::Corner(1), Row::Corner(2), Row::Corner(3), Row::CornerDelay, Row::CornerFull, Row::Fade, Row::Dim, Row::HyprAnim, Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::ClaudeLimits, Row::Power(0), Row::Power(1), Row::Crash, Row::Automount]);
     r
 }
 
@@ -158,6 +162,7 @@ fn changed(app: &App, r: Row) -> bool {
         Row::CornerFull => app.core.config.corners.fullscreen != crate::config::CornersCfg::default().fullscreen,
         Row::HyprAnim => hypr_anim(app),
         Row::Fade => fade_val(app).is_some(),
+        Row::Dim => app.core.config.panel.dim_pct != crate::config::PanelCfg::default().dim_pct,
     }
 }
 
@@ -292,6 +297,12 @@ fn change(app: &mut App, r: Row, d: i64) {
             let v = cycle(&FADES, FADES.iter().copied().find(|f| *f == fade_val(app)).unwrap_or(None), d);
             set(app, "theme.overrides.motion_ms", v.map(|n| json!(n)));
         }
+        Row::Dim => {
+            let cur = app.core.config.panel.dim_pct;
+            let near = *DIMS.iter().min_by_key(|x| x.abs_diff(cur)).unwrap_or(&40);
+            let v = cycle(&DIMS, near, d);
+            set(app, "panel.dim_pct", (v != crate::config::PanelCfg::default().dim_pct).then_some(json!(v)));
+        }
     }
 }
 
@@ -346,6 +357,11 @@ fn reset(app: &mut App, r: Row) {
         }
         Row::HyprAnim => {
             set_hypr_anim(app, false);
+            return;
+        }
+        Row::Dim => {
+            set(app, "panel.dim_pct", None);
+            note(app, "back to luneo's default", false);
             return;
         }
         Row::Fade => {
@@ -468,9 +484,14 @@ pub fn state(app: &App) -> Json {
     })
 }
 
-/// `end`: the last row selected (the page scrolled down).
-pub fn snapshot_state(app: &mut App, end: bool) {
-    app.ui.setup.desktop.sel = if end { rows(app).len() - 1 } else { 0 };
+/// `which`: "" the first row, "-end" the last (page scrolled down), "-effects" the Effects rows.
+pub fn snapshot_state(app: &mut App, which: &str) {
+    let list = rows(app);
+    app.ui.setup.desktop.sel = match which {
+        "-end" => list.len() - 1,
+        "-effects" => list.iter().position(|r| *r == Row::HyprAnim).unwrap_or(0),
+        _ => 0,
+    };
     app.ui.setup.desktop.col = 2;
 }
 
@@ -664,7 +685,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             Row::Fade => {
                 let v = fade_val(app);
                 c.text(lx + 36.0, ly, "Fade in and out", label_f, t.text);
-                what(c, "luneo's own animation when the panel, a toast or the OSD appears");
+                what(c, "luneo's own, as things appear");
                 chooser(c, &match v {
                     None => "theme".to_string(),
                     Some(1) => "off".to_string(),
@@ -675,6 +696,13 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                     Some(1) => "appears and vanishes at once".to_string(),
                     Some(_) => "the same for every theme".to_string(),
                 });
+            }
+            Row::Dim => {
+                let v = app.core.config.panel.dim_pct;
+                c.text(lx + 36.0, ly, "Darken behind the panel", label_f, t.text);
+                what(c, "the desktop around the open panel");
+                chooser(c, &if v == 0 { "off".to_string() } else { format!("{v} %") });
+                meaning(c, if v == 0 { "the desktop stays as it is" } else { "fades in smoothly with the panel" });
             }
             Row::HyprAnim => {
                 c.text(lx + 36.0, ly, "Hyprland animation on top", label_f, t.text);
@@ -732,7 +760,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             "Only real screen corners count: corners on an edge shared with another monitor stay off.",
             "←→ choose · del: luneo's default",
         ),
-        Some(Row::Fade | Row::HyprAnim) => (
+        Some(Row::Fade | Row::Dim | Row::HyprAnim) => (
             "Off for Hyprland keeps only luneo's fade: both together made the panel feel slow.",
             "←→ choose · space on/off · del: luneo's default",
         ),
