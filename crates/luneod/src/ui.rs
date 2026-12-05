@@ -79,6 +79,7 @@ pub fn row_ui(app: &App) -> RowUi {
         menu: app.ui.menu.as_ref().map(|m| (m.id.clone(), m.entries.iter().map(|e| e.0.clone()).collect(), m.sel)),
         reply: app.ui.reply.clone(),
         media: crate::media::view(app),
+        no_preview: false,
     }
 }
 

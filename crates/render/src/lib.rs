@@ -511,6 +511,11 @@ impl Canvas<'_> {
         self.c.insts.len()
     }
 
+    /// Throws away everything drawn since `mark` (content that turned out not to fit).
+    pub fn discard(&mut self, mark: usize) {
+        self.c.insts.truncate(mark);
+    }
+
     /// Draws with `f` beneath everything drawn since `mark` (backgrounds whose size is known
     /// only after the content was laid out).
     pub fn under(&mut self, mark: usize, f: impl FnOnce(&mut Self)) {
