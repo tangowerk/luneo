@@ -586,15 +586,18 @@ fn note(app: &mut App, r: Result<String, String>) {
 
 /// Switches to a window (or restores a minimized one) and closes the panel.
 fn activate(app: &mut App, t: &Target) {
-    let r = match t {
-        Target::Win(a) => run(app, "window.focus", json!({ "address": a })),
-        Target::Min(a) => run(app, "window.restore", json!({ "address": a })),
-        Target::Ws(id) => run(app, "workspace.focus", json!({ "id": id })),
+    // Focusing needs the keyboard back from the card first (Hyprland refuses it before).
+    let (name, params) = match t {
+        Target::Win(a) => ("window.focus", json!({ "address": a })),
+        Target::Min(a) => ("window.restore", json!({ "address": a })),
+        Target::Ws(id) => ("workspace.focus", json!({ "id": id })),
     };
-    match r {
-        Ok(_) => crate::card::close(app),
-        Err(e) => note(app, Err(e)),
+    // A dry run first: a window that is gone keeps the panel open with the reason.
+    if let Err(e) = crate::actions::run(app, Call { name: name.into(), params: params.clone() }, true, false, false) {
+        note(app, Err(e.message));
+        return;
     }
+    crate::card::close_then(app, Call { name: name.into(), params });
 }
 
 /// Moves a window to workspace `id` (stays in the panel).

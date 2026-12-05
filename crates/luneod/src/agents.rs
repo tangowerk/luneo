@@ -295,11 +295,8 @@ pub fn jump(app: &mut App, pid: i64) {
         crate::palette::set_note(app, "no window found for this session", true);
         return;
     };
-    let c = Call { name: "window.focus".into(), params: json!({ "address": w }) };
-    match crate::actions::run(app, c, false, false, true) {
-        Ok(_) => crate::card::close(app),
-        Err(e) => crate::palette::set_note(app, e.message, true),
-    }
+    // Focusing needs the keyboard back from the card first (Hyprland refuses it before).
+    crate::card::close_then(app, Call { name: "window.focus".into(), params: json!({ "address": w }) });
 }
 
 fn ago(ms: u64) -> String {
