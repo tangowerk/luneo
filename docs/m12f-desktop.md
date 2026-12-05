@@ -47,17 +47,12 @@ luneo block).
 - `movewindowv2`: a floating window tagged `pop` that lands on another monitor is centred there
   (30 ms later) when `pop_center` is on.
 
-## Quake console (`desktop::quake_refit`)
-- Runtime workspace rule for `special:qconsole`: no inner gaps, no border, outer gaps that leave a
-  band of `quake_height` of the usable height at the top; with one tiled window a centred box
-  `quake_aspect` × its height (0 = full width).
-- Re-fitted when the console opens on a monitor, windows open/close/move while it is open, monitors
-  change and after a reload; only sent when the gaps change.
+## Quake console
+Removed on KC's request (2026-12-05): no binds, no `special:qconsole` rule, no settings. The
+slide animations of special workspaces went with it (Super+S now follows the workspaces setting).
 
 ## As built (2026-12-05)
 - Live on KC's desktop: workspace 2 (with windows) moved to eDP-1, DP-2 switched to 6; workspace 7
-  opened on DP-2 while eDP-1 had focus; rules visible in `hyprctl workspacerules`; the Quake rule
-  `gaps_out = [0, 1000, 720, 1000]` on DP-2; zoom in/reset.
-- Unit tests: even and configured splits (unplugged owner, unknown third monitor), labels, Quake gaps.
-- Open for KC: closing the lid (docked and alone), Super+C/V in a browser and a terminal, Super+^ on
-  both monitors, Super+O window moved to the other monitor, unplug/replug the iiyama.
+  opened on DP-2 while eDP-1 had focus; rules visible in `hyprctl workspacerules`; zoom in/reset.
+- Unit tests: even and configured splits (unplugged owner, unknown third monitor), labels.
+- Open for KC: closing the lid (docked and alone), Super+C/V in a browser and a terminal, Super+O window moved to the other monitor, unplug/replug the iiyama.

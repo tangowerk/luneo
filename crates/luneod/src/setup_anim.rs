@@ -527,7 +527,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         R_STYLE => ("Style and Tempo apply to every animation; the rows below choose which kinds run.", "←→ choose a style · the window preview plays it"),
         R_TEMPO => ("Tempo multiplies the style's speed: ×2 is twice as fast, ×0,5 half as fast.", "←→ in steps of 0,1 · Shift+←→ in steps of 0,5"),
         R_WINDOWS => ("Opening and closing windows, e.g. a new terminal or a closed browser.", "←→ choose · Enter or a click on the box plays the preview"),
-        R_WORKSPACES => ("Switching workspaces with Super+1…9 or the panel. luneo's default is Off.", "The Quake console keeps its own slide."),
+        R_WORKSPACES => ("Switching workspaces with Super+1…9 or the panel. luneo's default is Off.", "Super+S (scratchpad) uses the same setting."),
         R_FADE => ("Fading of windows, menus, notifications and the panel.", "Space turns it on or off"),
         R_BORDER => ("When focus moves, the border colour blends from the old window to the new one.", "Space turns it on or off"),
         _ => ("On: going from the last workspace to the first slides onwards, as if they were neighbours. Off: it slides back.", "Hyprland option animations:workspace_wraparound · Space turns it on or off"),

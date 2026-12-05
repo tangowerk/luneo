@@ -165,17 +165,6 @@ curve = "almostLinear"
 [hypr.animation.workspaces]
 enabled = false
 
-# The Quake console drops down from the top and retracts upwards.
-[hypr.animation.specialWorkspaceIn]
-speed = 3
-curve = "easeOutQuint"
-style = "slide top"
-
-[hypr.animation.specialWorkspaceOut]
-speed = 2
-curve = "easeInOutCubic"
-style = "slide bottom"
-
 # --- Environment and autostart ---
 [hypr.env]
 XCURSOR_SIZE = "24"
@@ -582,18 +571,6 @@ keys = "SUPER + SHIFT + S"
 desc = "Move window to scratchpad"
 dsp = "window.move"
 args = { workspace = "special:scratchpad", follow = false }
-
-[[hypr.bind]]
-keys = "SUPER + code:49"
-desc = "Toggle Quake console"
-dsp = "workspace.toggle_special"
-args = "qconsole"
-
-[[hypr.bind]]
-keys = "SUPER + SHIFT + code:49"
-desc = "Move window to Quake console"
-dsp = "window.move"
-args = { workspace = "special:qconsole", follow = false }
 
 [[hypr.bind]]
 keys = "SUPER + TAB"
@@ -1190,7 +1167,7 @@ no_anim = true
 animation = "none"
 
 # --- Desktop behaviour (M12f, configured in [desktop] / Setup → Desktop) ---
-# Per-monitor workspaces, popped-window centring and the Quake console size run in luneod.
+# Per-monitor workspaces and popped-window centring run in luneod.
 [[hypr.bind]]
 keys = "switch:on:Lid Switch"
 desc = "Lid closed"

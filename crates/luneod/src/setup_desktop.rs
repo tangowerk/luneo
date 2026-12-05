@@ -1,6 +1,6 @@
 //! Setup → Desktop (M12f, SPEC 2026-12-05): luneo's desktop behaviour. Which monitor shows which
-//! workspace (a grid: one row per connected monitor, ten columns 1…0), the lid, the Quake
-//! console's size, the zoom step and re-centring popped windows. Everything lives in `[desktop]`
+//! workspace (a grid: one row per connected monitor, ten columns 1…0), the lid, the zoom step
+//! and re-centring popped windows. Everything lives in `[desktop]`
 //! and is written through `config.set` / `config.unset` (journalled).
 
 use serde_json::{Value as Json, json};
@@ -20,15 +20,12 @@ enum Row {
     Grid(usize),
     LidDocked,
     LidAlone,
-    QuakeHeight,
-    QuakeShape,
     ZoomStep,
     PopCenter,
 }
 
 const LID_DOCKED: [&str; 3] = ["display-off", "lock", "nothing"];
 const LID_ALONE: [&str; 3] = ["lock", "suspend", "nothing"];
-const SHAPES: [f64; 4] = [0.0, 2.0, 16.0 / 9.0, 4.0 / 3.0];
 const ZOOM_STEPS: [f64; 3] = [0.5, 1.0, 2.0];
 
 #[derive(Default)]
@@ -48,7 +45,7 @@ impl Page {
 fn rows(app: &App) -> Vec<Row> {
     let n = crate::wsmap::monitors(app).len();
     let mut r: Vec<Row> = (0..n).map(Row::Grid).collect();
-    r.extend([Row::LidDocked, Row::LidAlone, Row::QuakeHeight, Row::QuakeShape, Row::ZoomStep, Row::PopCenter]);
+    r.extend([Row::LidDocked, Row::LidAlone, Row::ZoomStep, Row::PopCenter]);
     r
 }
 
@@ -62,8 +59,6 @@ fn changed(app: &App, r: Row) -> bool {
         Row::Grid(_) => !c.workspaces.is_empty(),
         Row::LidDocked => c.lid_docked != d.lid_docked,
         Row::LidAlone => c.lid_alone != d.lid_alone,
-        Row::QuakeHeight => (c.quake_height - d.quake_height).abs() > 1e-6,
-        Row::QuakeShape => (c.quake_aspect - d.quake_aspect).abs() > 1e-6,
         Row::ZoomStep => (c.zoom_step - d.zoom_step).abs() > 1e-6,
         Row::PopCenter => c.pop_center != d.pop_center,
     }
@@ -152,14 +147,6 @@ fn change(app: &mut App, r: Row, d: i64) {
         Row::Grid(mi) => assign(app, mi, app.ui.setup.desktop.col as i64 + 1),
         Row::LidDocked => set_field(app, "lid_docked", json!(cycle(&LID_DOCKED, c.lid_docked.as_str(), d)), json!(def.lid_docked)),
         Row::LidAlone => set_field(app, "lid_alone", json!(cycle(&LID_ALONE, c.lid_alone.as_str(), d)), json!(def.lid_alone)),
-        Row::QuakeHeight => {
-            let v = ((c.quake_height + 0.05 * d as f64).clamp(0.3, 0.9) * 100.0).round() / 100.0;
-            set_field(app, "quake_height", json!(v), json!(def.quake_height));
-        }
-        Row::QuakeShape => {
-            let v = cycle(&SHAPES, closest(&SHAPES, c.quake_aspect), d);
-            set_field(app, "quake_aspect", json!(v), json!(def.quake_aspect));
-        }
         Row::ZoomStep => {
             let v = cycle(&ZOOM_STEPS, closest(&ZOOM_STEPS, c.zoom_step), d);
             set_field(app, "zoom_step", json!(v), json!(def.zoom_step));
@@ -177,8 +164,6 @@ fn reset(app: &mut App, r: Row) {
         Row::Grid(_) => "workspaces",
         Row::LidDocked => "lid_docked",
         Row::LidAlone => "lid_alone",
-        Row::QuakeHeight => "quake_height",
-        Row::QuakeShape => "quake_aspect",
         Row::ZoomStep => "zoom_step",
         Row::PopCenter => "pop_center",
     };
@@ -328,7 +313,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 "Workspaces on monitors · split evenly left to right (automatic)"
             }),
             Row::LidDocked => Some("Lid"),
-            Row::QuakeHeight => Some("Quake console (Super+^)"),
             Row::ZoomStep => Some("Zoom · Super+Ctrl and the keys right of 0"),
             Row::PopCenter => Some("Popped windows (Super+O)"),
             _ => None,
@@ -367,9 +351,9 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 let d = fit(c, &m.description, sf, 280.0);
                 what(c, &d);
                 let (cw, ch, gap) = (40.0, 30.0, 6.0);
-                for w in 0..COUNT {
+                for (w, owner) in own.iter().enumerate() {
                     let x = vx + w as f32 * (cw + gap);
-                    let mine = own[w] == Some(mi);
+                    let mine = *owner == Some(mi);
                     let cursor = is_sel && p.col == w;
                     if mine {
                         c.rrect(x, cy - ch / 2.0, cw, ch, t.radius.min(6.0), t.accent);
@@ -417,24 +401,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                     _ => "the screen locks; whether the laptop sleeps is the system's setting",
                 });
             }
-            Row::QuakeHeight => {
-                c.text(lx + 36.0, ly, "Height", label_f, t.text);
-                what(c, "how far the console drops down");
-                let (bx, bw) = (vx, 260.0);
-                let f = ((c_.quake_height - 0.3) / 0.6) as f32;
-                c.rect(bx, ly - 1.0, bw, 2.0, t.line_strong);
-                c.rect(bx, ly - 1.0, bw * f, 2.0, t.accent);
-                c.rrect(bx + bw * f - 6.0, ly - 6.0, 12.0, 12.0, 6.0, t.accent);
-                c.text(bx + bw + 16.0, ly, &format!("{:.0} %", c_.quake_height * 100.0), num_font(t, t.fs_small), t.muted);
-                meaning(c, "share of the screen height, from the top");
-            }
-            Row::QuakeShape => {
-                c.text(lx + 36.0, ly, "With one window", label_f, t.text);
-                what(c, "more windows: always full width");
-                let a = closest(&SHAPES, c_.quake_aspect);
-                chooser(c, if a == 0.0 { "Full width".into() } else if a == 2.0 { "Box 2:1".into() } else if (a - 16.0 / 9.0).abs() < 0.01 { "Box 16:9".to_string() } else { "Box 4:3".to_string() }.as_str());
-                meaning(c, if a == 0.0 { "the window spans the whole width" } else { "a centred box, as wide as this times its height" });
-            }
             Row::ZoomStep => {
                 c.text(lx + 36.0, ly, "Step", label_f, t.text);
                 what(c, "how much one press zooms in or out");
@@ -458,7 +424,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             if explicit { "Space gives the marked workspace to this monitor · del: split evenly again" } else { "Space gives the marked workspace to this monitor (saves the split for these monitors)" },
         ),
         Some(Row::LidDocked | Row::LidAlone) => ("What closing the laptop lid does.", "←→ choose · del: luneo's default"),
-        Some(Row::QuakeHeight | Row::QuakeShape) => ("The drop-down console on Super+^ (a special workspace).", "←→ change · del: luneo's default"),
         Some(Row::ZoomStep) => ("Magnifies the screen around the pointer.", "←→ choose · del: luneo's default"),
         _ => ("Popped windows float above the others (Super+O).", "space on/off · del: luneo's default"),
     };

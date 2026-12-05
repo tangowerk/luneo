@@ -28,7 +28,7 @@ pub struct Config {
     pub clipboard: ClipboardCfg,
     pub display: DisplayCfg,
     pub capture: CaptureCfg,
-    /// Desktop behaviour (M12f): workspaces per monitor, lid, Quake console, zoom, popped windows.
+    /// Desktop behaviour (M12f): workspaces per monitor, lid, zoom, popped windows.
     pub desktop: DesktopCfg,
     /// Extra app templates (`[[template]]`): rendered with the theme palette on every theme change.
     pub template: Vec<TemplateCfg>,
@@ -73,10 +73,6 @@ pub struct DesktopCfg {
     pub lid_docked: String,
     /// Lid closed without an external monitor: lock, suspend or nothing.
     pub lid_alone: String,
-    /// Quake console height as a share of the screen (0.3 … 0.9).
-    pub quake_height: f64,
-    /// Width / height of a Quake console holding one window (0: full width).
-    pub quake_aspect: f64,
     /// Zoom step of Super+Ctrl+´ / ß.
     pub zoom_step: f64,
     /// Centre a popped (floating, tag pop) window when it moves to another monitor.
@@ -98,8 +94,6 @@ impl Default for DesktopCfg {
             workspaces: Vec::new(),
             lid_docked: "display-off".into(),
             lid_alone: "lock".into(),
-            quake_height: 0.5,
-            quake_aspect: 2.0,
             zoom_step: 1.0,
             pop_center: true,
         }

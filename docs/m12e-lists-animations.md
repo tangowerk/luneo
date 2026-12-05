@@ -48,7 +48,7 @@ style, Bézier curve editor) was too complex. `setup_anim.rs` now has seven rows
 - `hyprconf::Motion` expands `[hypr.motion]` into the default animation leaves before the user's own `[hypr.animation]` / `[hypr.curve]` are merged, so hand-written leaves still win:
   - Style: duration factor Calm 1.5, Brisk 0.6, Playful 1.2 plus an overshooting curve `overshot` on windowsIn and workspaces; Off sets `animations:enabled = false`. Tempo divides every duration.
   - An area turned off disables the leaf and every leaf below it that has own settings (they would still run otherwise).
-  - Workspaces on: speed 3, easeOutQuint, the chosen style. The Quake console (specialWorkspace) keeps its own slide.
+  - Workspaces on: speed 3, easeOutQuint, the chosen style. Special workspaces (Super+S) follow the workspaces setting.
 
 ## As built (2026-12-05)
 - Tested by Claude on an isolated dev instance (`LUNEO_CONFIG` copy, `LUNEO_HYPR_DIR` in the scratchpad), through the panel with `panel.type`:

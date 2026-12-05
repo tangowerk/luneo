@@ -52,17 +52,9 @@ pub struct Monitor {
     pub mirror_of: String,
     #[serde(rename(deserialize = "activeWorkspace"))]
     pub active_workspace: WsRef,
-    /// The special workspace open on it (empty name: none).
-    #[serde(rename(deserialize = "specialWorkspace"), default)]
-    pub special: Option<WsRef>,
     pub focused: bool,
 }
 
-impl Monitor {
-    pub fn special_name(&self) -> Option<&str> {
-        self.special.as_ref().map(|s| s.name.as_str()).filter(|n| !n.is_empty())
-    }
-}
 
 /// Hyprland 0.57 sends no `id` for special workspaces (older versions a negative one): read a
 /// missing id as negative, which the rest of luneod already treats as special.
@@ -376,23 +368,8 @@ fn handle_event(app: &mut App, ev: &str, data: &str) {
             h.dirty = true;
             let d = data.to_string();
             crate::desktop::window_moved(app, &d);
-            if d.contains("special:qconsole") {
-                crate::desktop::quake_refit(app, false);
-            }
         }
-        "activespecialv2" => {
-            h.dirty = true;
-            if data.contains("special:qconsole") {
-                crate::desktop::quake_refit(app, false);
-            }
-        }
-        "openwindow" | "closewindow" => {
-            h.dirty = true;
-            if app.core.hypr.as_ref().is_some_and(|h| h.model.monitors.iter().any(|m| m.special_name() == Some("special:qconsole"))) {
-                crate::desktop::quake_refit(app, false);
-            }
-        }
-        "createworkspacev2" | "destroyworkspacev2" | "moveworkspacev2" | "renameworkspace" | "fullscreen" => h.dirty = true,
+        "openwindow" | "closewindow" | "createworkspacev2" | "destroyworkspacev2" | "moveworkspacev2" | "renameworkspace" | "fullscreen" => h.dirty = true,
         // v1 duplicates of v2 events and everything else: ignored. Layer events
         // (openlayer/closelayer) come in bursts from other shells and change nothing in the
         // model yet; they matter once surfaces need reserved zones.
@@ -431,8 +408,6 @@ fn requery(app: &mut App) {
         crate::wsmap::reconcile(app, reloaded);
         if reloaded {
             crate::desktop::reloaded(app);
-        } else {
-            crate::desktop::quake_refit(app, false);
         }
     }
     let model = app.core.hypr.as_ref().map(|h| h.model.clone());
