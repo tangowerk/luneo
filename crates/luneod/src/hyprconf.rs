@@ -63,12 +63,19 @@ pub fn luneo_bin() -> String {
 
 /// luneo's defaults merged with the user's `[hypr]`.
 pub fn merged(user: &Table) -> Result<Table, String> {
-    let defaults: Table = toml::from_str::<Table>(DEFAULTS)
-        .map_err(|e| format!("defaults.toml: {e}"))?
-        .get("hypr")
-        .and_then(|v| v.as_table().cloned())
-        .unwrap_or_default();
-    Ok(merge(defaults, user))
+    Ok(merge(defaults()?.clone(), user))
+}
+
+/// luneo's `[hypr]` defaults, parsed once.
+pub fn defaults() -> Result<&'static Table, String> {
+    static D: std::sync::OnceLock<Result<Table, String>> = std::sync::OnceLock::new();
+    D.get_or_init(|| {
+        toml::from_str::<Table>(DEFAULTS)
+            .map_err(|e| format!("defaults.toml: {e}"))
+            .map(|t| t.get("hypr").and_then(|v| v.as_table().cloned()).unwrap_or_default())
+    })
+    .as_ref()
+    .map_err(Clone::clone)
 }
 
 fn merge(mut base: Table, user: &Table) -> Table {

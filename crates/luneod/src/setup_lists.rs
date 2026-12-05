@@ -191,7 +191,7 @@ impl Page {
 type Keyed = Vec<(String, Table)>;
 
 fn defaults_and_user(app: &App, w: Which) -> Result<(Keyed, Keyed), String> {
-    let defaults = crate::hyprconf::merged(&Table::new())?;
+    let defaults = crate::hyprconf::defaults()?;
     let user = &app.core.config.hypr;
     if w == Which::Env {
         let pairs = |t: Option<&Value>| -> Keyed {

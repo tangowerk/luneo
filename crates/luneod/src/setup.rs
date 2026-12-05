@@ -173,6 +173,12 @@ pub struct State {
     pub keys: crate::setup_keys::Page,
     /// Rules, Workspaces, Autostart, Environment pages (M12e).
     pub lists: crate::setup_lists::Page,
+    /// Animations page (M12e).
+    pub anim: crate::setup_anim::Page,
+}
+
+fn anim_page(app: &App) -> bool {
+    NAV[app.ui.setup.nav].id == "animations"
 }
 
 fn keys_page(app: &App) -> bool {
@@ -187,7 +193,7 @@ fn list_page(app: &App) -> Option<&'static str> {
 
 /// Keys or a list page: the page handles its own rows, search and form.
 fn custom_page(app: &App) -> bool {
-    keys_page(app) || list_page(app).is_some()
+    keys_page(app) || list_page(app).is_some() || anim_page(app)
 }
 
 impl State {
@@ -663,6 +669,7 @@ fn paint_arrangement(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f3
 pub fn enter(app: &mut App) {
     crate::setup_keys::closed(app);
     crate::setup_lists::closed(app);
+    crate::setup_anim::closed(app);
     load(app);
     let id = NAV[app.ui.setup.nav].id;
     crate::setup_lists::load(app, id);
@@ -1042,6 +1049,14 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
         }
         return crate::setup_keys::key(app, k);
     }
+    if anim_page(app) && app.ui.setup.focus != Focus::Nav {
+        let free = app.ui.setup.anim.form_closed();
+        if free && matches!(k.sym, Keysym::Tab | Keysym::ISO_Left_Tab | Keysym::Left) {
+            app.ui.setup.focus = Focus::Nav;
+            return true;
+        }
+        return crate::setup_anim::key(app, k);
+    }
     if let Some(nav) = list_page(app)
         && app.ui.setup.focus != Focus::Nav
     {
@@ -1103,6 +1118,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                         s.keys_reset();
                     }
                     s.lists.reset_view();
+                    s.anim.reset_view();
                     s.nav = i as usize;
                     s.sel = 0;
                     s.scroll.set(0);
@@ -1350,6 +1366,11 @@ pub fn click(app: &mut App, hit: &Hit, x: f32, y: f32) {
         crate::setup_keys::click(app, hit);
         return;
     }
+    if anim_page(app) && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_)) {
+        app.ui.setup.focus = Focus::List;
+        crate::setup_anim::click(app, hit);
+        return;
+    }
     if let Some(nav) = list_page(app)
         && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_))
     {
@@ -1373,6 +1394,7 @@ pub fn click(app: &mut App, hit: &Hit, x: f32, y: f32) {
                 s.keys_reset();
             }
             s.lists.reset_view();
+            s.anim.reset_view();
             s.nav = i;
             s.sel = 0;
             s.scroll.set(0);
@@ -1429,6 +1451,9 @@ pub fn scroll(app: &mut App, rows_delta: i64) {
     }
     if list_page(app).is_some() {
         return crate::setup_lists::scroll(app, rows_delta);
+    }
+    if anim_page(app) {
+        return crate::setup_anim::scroll(app, rows_delta);
     }
     let s = &mut app.ui.setup;
     if let Some(Edit::Menu(items, sel)) = s.edit.as_mut() {
@@ -1500,7 +1525,13 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     let (keys_changed, keys_total) = crate::setup_keys::counts(app);
     let list_counts: Vec<(&str, (usize, usize))> =
         ["rules", "workspaces", "autostart", "env"].iter().map(|id| (*id, crate::setup_lists::counts(app, id))).collect();
-    let list_count = |id: &str| list_counts.iter().find(|(i, _)| *i == id).map(|(_, c)| *c);
+    let anim_counts = crate::setup_anim::counts(app);
+    let list_count = |id: &str| {
+        if id == "animations" {
+            return Some(anim_counts);
+        }
+        list_counts.iter().find(|(i, _)| *i == id).map(|(_, c)| *c)
+    };
     // Navigation.
     c.rect(x + NAV_W, y, t.border.max(1.0), h, t.line);
     let lf = ui(t, t.fs_label, false);
@@ -1568,6 +1599,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     }
     if let Some(nav) = list_page(app) {
         crate::setup_lists::paint(c, t, app, nav, lx, y, lw, h, hits);
+        return;
+    }
+    if anim_page(app) {
+        crate::setup_anim::paint(c, t, app, lx, y, lw, h, hits);
         return;
     }
     let full_h = h;
@@ -1929,6 +1964,13 @@ pub fn query_changed(app: &mut App) {
 
 /// Snapshot variants: `colour` (active border colour editor open), `menu` (layout list open).
 pub fn snapshot_state(app: &mut App, which: &str) {
+    if let Some(rest) = which.strip_prefix("animations") {
+        let s = &mut app.ui.setup;
+        s.nav = NAV.iter().position(|n| n.id == "animations").unwrap_or(0);
+        s.focus = Focus::List;
+        crate::setup_anim::snapshot_state(app, rest == "-edit");
+        return;
+    }
     for nav in ["rules", "workspaces", "autostart", "env"] {
         if let Some(rest) = which.strip_prefix(nav) {
             let s = &mut app.ui.setup;
@@ -1989,6 +2031,9 @@ pub fn hint(app: &App) -> &'static str {
     {
         return crate::setup_lists::hint(app, nav);
     }
+    if anim_page(app) && app.ui.setup.focus != Focus::Nav {
+        return crate::setup_anim::hint(app);
+    }
     match &app.ui.setup.edit {
         Some(Edit::Text(_)) => "type · enter apply · esc cancel",
         Some(Edit::Menu(..)) => "↑↓ choose · enter apply · type a letter to jump · esc cancel",
@@ -2016,6 +2061,7 @@ pub fn state(app: &App) -> Json {
         "error": s.error,
         "keys": crate::setup_keys::state(app),
         "lists": crate::setup_lists::state(app),
+        "anim": crate::setup_anim::state(app),
     })
 }
 
