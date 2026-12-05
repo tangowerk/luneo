@@ -18,6 +18,7 @@ pub mod power;
 pub mod crash;
 pub mod ctm;
 pub mod drives;
+pub mod wired;
 pub mod setup_lists;
 pub mod bluetooth;
 pub mod network;

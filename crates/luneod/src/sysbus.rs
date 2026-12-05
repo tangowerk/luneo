@@ -293,6 +293,7 @@ fn schedule(app: &mut App) {
         s.drain();
         let dirty_again = s.dirty.get();
         crate::network::radio_changed(app);
+        crate::wired::check(app);
         if let Some(s) = &mut app.core.sysbus
             && new != s.state
         {

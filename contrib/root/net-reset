@@ -1,0 +1,18 @@
+#!/bin/bash
+# luneo: resets a hung USB network adapter (root helper, run through pkexec by luneod).
+# Takes exactly one interface name; only acts on interfaces that sit on a USB device, which it
+# de- and re-authorizes (the same as unplugging and plugging it). Installed with the polkit
+# action org.luneo.net-reset by scripts/install-net-helper.sh.
+set -euo pipefail
+export PATH=/usr/bin:/bin
+(( $# == 1 )) && [[ $1 =~ ^[A-Za-z0-9_.-]{1,15}$ ]] || { echo "usage: net-reset <interface>" >&2; exit 2; }
+dev=$(realpath -e "/sys/class/net/$1/device" 2>/dev/null) || { echo "no interface $1" >&2; exit 3; }
+# Walk up from the USB interface to the USB device (the directory with idVendor + authorized).
+d=$dev
+while [[ $d == /sys/devices/* && ! -f $d/idVendor ]]; do d=${d%/*}; done
+[[ $d == /sys/devices/* && -f $d/authorized && $(realpath "$d/subsystem") == /sys/bus/usb ]] || {
+  echo "$1 is not a USB network adapter" >&2; exit 4; }
+echo 0 > "$d/authorized"
+sleep 2
+echo 1 > "$d/authorized"
+echo "reset ${d##*/} ($1)"

@@ -1050,10 +1050,16 @@ fn net_entries(app: &App, mode: bool) -> Vec<Entry> {
         let in_range = strength_of(s.ssid.as_deref());
         // Wi-Fi that is neither up nor in range: only in the mode, and only when searched.
         let p = json!({ "network": s.uuid });
-        let run = if active.is_some() { call("network.disconnect", p) } else { call("network.connect", p) };
+        // A connection still coming up: Enter tries again instead of cutting it off.
+        let run = match active {
+            Some(a) if a.state == 2 => call("network.disconnect", p),
+            _ => call("network.connect", p),
+        };
+        let wired_wait = s.kind == "ethernet" && n.radio.wired_state == 70;
         let detail = match (n.busy.get(&s.uuid), active) {
             (Some(b), _) => format!("{b} …"),
-            (None, Some(a)) if a.state == 1 => "connecting …".into(),
+            (None, Some(a)) if a.state == 1 && wired_wait => "waiting for an address … · Enter tries again".into(),
+            (None, Some(a)) if a.state == 1 => "connecting … · Enter tries again".into(),
             (None, Some(_)) => match in_range {
                 Some(st) => format!("connected · {}", wifi_bars(st)),
                 None => "connected".into(),
@@ -1079,6 +1085,22 @@ fn net_entries(app: &App, mode: bool) -> Vec<Entry> {
         });
         if mode {
             e.group = if active.is_some() { "Connected".into() } else { "Saved".into() };
+        }
+        v.push(e);
+    }
+    // Reset for a USB Ethernet adapter (dock, dongle): in the mode, and searchable.
+    if let Some(iface) = n.radio.wired_iface.as_deref().filter(|i| crate::wired::is_usb(i)) {
+        let mut e = Entry::new(
+            Kind::Action,
+            "net:reset",
+            "Reset wired adapter",
+            format!("{iface} · like replugging it, asks for your password"),
+            call("network.reset_adapter", json!({ "interface": iface })),
+        )
+        .hay("reset restart wired ethernet lan adapter dock usb network");
+        e.glyph = Some("\u{f0200}");
+        if mode {
+            e.group = "Saved".into();
         }
         v.push(e);
     }

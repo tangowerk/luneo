@@ -113,6 +113,10 @@ pub struct Radio {
     pub device: String,
     #[serde(skip)]
     pub wired_device: Option<String>,
+    /// Wired interface name (eth0) and NetworkManager's device state (NM_DEVICE_STATE_*: 20
+    /// no cable, 30 disconnected, 40–90 activating, 70 waiting for an address, 100 up, 120 failed).
+    pub wired_iface: Option<String>,
+    pub wired_state: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -222,6 +226,8 @@ impl Network {
                 }
             } else if ty == DEV_TYPE_ETHERNET && radio.wired_device.is_none() {
                 radio.wired_device = Some(path.to_string());
+                radio.wired_iface = prop_cast::<String>(d, "Interface").cloned();
+                radio.wired_state = prop_cast::<u32>(d, "State").copied().unwrap_or(0);
             }
         }
         let mut by_ssid: HashMap<String, Wifi> = HashMap::new();
@@ -711,6 +717,10 @@ pub fn find(app: &App, q: &str) -> Result<Target, String> {
 /// Activates a saved connection.
 pub fn activate(app: &mut App, s: &Saved) -> Result<(), String> {
     let n = app.core.network.as_mut().ok_or("no NetworkManager")?;
+    if s.kind == "ethernet" {
+        // A replugged adapter is a new NetworkManager device: don't use a stale path.
+        let _ = n.read();
+    }
     let device = match s.kind.as_str() {
         "wifi" if !n.radio.device.is_empty() => n.radio.device.clone(),
         "ethernet" => n.radio.wired_device.clone().unwrap_or_else(|| "/".into()),
