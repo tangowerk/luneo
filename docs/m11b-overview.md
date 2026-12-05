@@ -23,7 +23,7 @@ The panel's dashboard (empty query) shows the workspaces in its main area (`crat
   move to workspace 1–0, close); Delete closes; a digit moves the window to that workspace
   (0 = 10) and stays in the panel.
 - **Mouse:** click a window switches to it (a press sets no keyboard selection; only the keyboard selection uses the accent, the active window has a quiet light edge); drag it onto another workspace box moves it there
-  (the box lights up, the window follows the pointer as a chip); click a minimized window
+  (the box lights up; a miniature of the window with its snapshot follows the pointer, keeping the grab point, enlarged to ≥ 140 px when tiny); click a minimized window
   restores it; click a box's header/background switches to the workspace.
 
 Checks: `luneo --json introspect | jq .ui.overview` (groups, captions, snapshot flags, pending
