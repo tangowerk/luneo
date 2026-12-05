@@ -1,0 +1,45 @@
+# System services formerly from Omarchy (2026-12-05)
+
+Omarchy is gone since the 2026-12-04 reinstall; these functions now live in luneod. All are
+configurable on Setup → Desktop (defaults in parentheses).
+
+## B-046 – never without a screen (`desktop.rs`)
+
+On every monitor add/remove/reload (`desktop::layout_changed`, before `wsmap::reconcile`):
+
+- luneo turned the laptop panel off for a closed lid (`lid_docked = display-off`) and the last
+  external monitor goes → the panel comes back on (its configured rule) and `lid_alone` runs
+  (lock).
+- No monitor is on at all and an internal panel is disabled (e.g. by a rule) → enabled at runtime.
+
+Unit-tested decision (`recover`); the real unplug needs KC.
+
+## B-052 – power profile (`power.rs`, `[power]`)
+
+At start and when the power source changes (UPower DisplayDevice state → plugged), luneod sets
+`profile_ac` (balanced) / `profile_battery` (power-saver) through power-profiles-daemon
+(`org.freedesktop.UPower.PowerProfiles.ActiveProfile`, allowed for the active user without a
+password). A profile picked in between stays until the next change; empty leaves it alone.
+`luneo --json introspect | jq .power`. A desktop without battery is never touched.
+
+## B-051 – crash toasts (`crash.rs`, `[crash] toasts`)
+
+inotify on `/var/lib/systemd/coredump` (systemd-coredump links cores in: CREATE). The file name
+gives program, uid and pid; only the user's own count. A 2 s batch, one toast per program per
+10 min, "Details" runs `coredumpctl info <pid>` in a terminal. Left out: Rust test threads
+(`tests::x`), names starting with `test`, cargo artefacts (`name-<hex>` at comm length).
+Live-tested with a SIGSEGV'd `sleep`. `luneo --json introspect | jq .crash`.
+
+## B-045 – removable drives (`drives.rs`, `[drives] automount`)
+
+udisks2 installed 2026-12-05 (was missing on the fresh system). luneod keeps its own system bus
+connection with matches on UDisks2's ObjectManager and Filesystem property changes; the list comes
+from `GetManagedObjects` (300 ms after a burst). A filesystem that appears on a removable drive
+(Drive.Removable / MediaRemovable) or a loop device set up by the user is mounted with
+`udisksctl mount --no-user-interaction` as a child; the toast "<label> mounted" opens the folder
+(item target `open` → xdg-open). `drive.eject` (default: the last mounted; also "Eject <label>" in
+the panel search) unmounts and powers off. Internal disks (HintSystem) are never listed.
+
+Tests: `cargo test -p luneod drives -- --ignored` reads the real bus (root filesystem found with
+its mount point, filtered out of the normal list). A loop device can't be set up from Claude's
+shell (polkit asks for authentication): the plug test needs KC with a USB stick or SD card.
