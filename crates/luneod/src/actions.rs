@@ -71,6 +71,13 @@ pub const ACTIONS: &[Def] = &[
         run: desktop_zoom,
     },
     Def {
+        name: "drive.eject",
+        class: Class::ReadOnly,
+        summary: "Unmount a removable drive and power it off (drive = device, label or mount point; default: the last mounted)",
+        schema: schema::<DriveParams>,
+        run: drive_eject,
+    },
+    Def {
         name: "desktop.key",
         class: Class::ReadOnly,
         summary: "Universal copy/paste: send Ctrl+C/V/X/A to the focused window (Ctrl+Shift+C/V in terminals); what = copy, paste, cut or all",
@@ -903,6 +910,20 @@ struct TypeParams {
 struct LidParams {
     /// true: the lid was closed; false: opened.
     closed: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct DriveParams {
+    /// Device (/dev/sdb1), label or mount point; empty: the last mounted drive.
+    #[serde(default)]
+    drive: String,
+}
+
+fn drive_eject(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: DriveParams = params(p)?;
+    let effect = crate::drives::eject(app, &p.drive, dry).map_err(failed)?;
+    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
 }
 
 #[derive(Deserialize, JsonSchema)]

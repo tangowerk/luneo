@@ -36,6 +36,8 @@ pub struct Config {
     pub power: PowerCfg,
     /// Crash notifications (B-051).
     pub crash: CrashCfg,
+    /// Removable drives (B-045).
+    pub drives: DrivesCfg,
     /// Extra app templates (`[[template]]`): rendered with the theme palette on every theme change.
     pub template: Vec<TemplateCfg>,
     /// Hyprland config (M12a, docs/m12a-hypr.md): deviations from luneo's defaults, generated into
@@ -83,6 +85,20 @@ pub struct DesktopCfg {
     pub zoom_step: f64,
     /// Centre a popped (floating, tag pop) window when it moves to another monitor.
     pub pop_center: bool,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct DrivesCfg {
+    /// Mount a removable drive (USB stick, SD card) or a disk image you set up when it appears,
+    /// with a toast to open it. Eject from the panel search or `luneo run drive.eject`.
+    pub automount: bool,
+}
+
+impl Default for DrivesCfg {
+    fn default() -> Self {
+        DrivesCfg { automount: true }
+    }
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]

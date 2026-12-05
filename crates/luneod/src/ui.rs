@@ -347,6 +347,7 @@ pub fn activate(app: &mut App, id: &str) -> Result<bool, String> {
             actions::run(app, c, false, false, true).map_err(|e| e.message)?;
         }
         Target::Command(cmd) => exec(app, &crate::spawn::terminal_cmd(&cmd))?,
+        Target::Open(path) => exec(app, &format!("xdg-open '{}'", path.replace('\'', "'\\''")))?,
     }
     Ok(true)
 }

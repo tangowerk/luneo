@@ -798,6 +798,7 @@ fn build_base(app: &mut App) -> Vec<Entry> {
     v.extend(undo_entry(app));
     v.extend(key_entries(app, false));
     v.extend(bt_devices(app, false));
+    v.extend(drive_entries(app));
     v.extend(net_entries(app, false));
     v
 }
@@ -883,6 +884,22 @@ fn signal(rssi: Option<i16>) -> String {
 }
 
 /// The Bluetooth mode: the power row, devices, and "search again" when discovery ended.
+/// Mounted removable drives: Enter ejects, the alt run opens the folder.
+fn drive_entries(app: &App) -> Vec<Entry> {
+    app.core
+        .drives
+        .list
+        .iter()
+        .filter_map(|d| {
+            let m = d.mount.as_ref()?;
+            let detail = format!("{} · {} · {}", d.device, crate::drives::size_text(d.size), m);
+            let e = Entry::new(Kind::Action, format!("drive:{}", d.device), format!("Eject {}", d.label), detail, call("drive.eject", json!({ "drive": d.device })))
+                .hay(format!("eject unmount remove drive usb stick sd card {} {}", d.label, d.device));
+            Some(e)
+        })
+        .collect()
+}
+
 fn bt_entries(app: &App) -> Vec<Entry> {
     let mut v = Vec::new();
     let Some(b) = app.core.bluetooth.as_ref() else { return v };

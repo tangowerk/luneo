@@ -2003,11 +2003,11 @@ pub fn query_changed(app: &mut App) {
 
 /// Snapshot variants: `colour` (active border colour editor open), `menu` (layout list open).
 pub fn snapshot_state(app: &mut App, which: &str) {
-    if which == "desktop" {
+    if let Some(rest) = which.strip_prefix("desktop") {
         let s = &mut app.ui.setup;
         s.nav = NAV.iter().position(|n| n.id == "desktop").unwrap_or(0);
         s.focus = Focus::List;
-        crate::setup_desktop::snapshot_state(app);
+        crate::setup_desktop::snapshot_state(app, rest == "-end");
         return;
     }
     if let Some(rest) = which.strip_prefix("animations") {
