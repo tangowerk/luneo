@@ -14,3 +14,12 @@ KC: a minimal music player right in the panel, a simple search field, music from
 - Packages: yt-dlp, mpv, mpv-mpris (docs/system-requirements.md, optdepends).
 - Checked 2026-12-05: search via `music.search` + snapshot (15 results); mpv streams a YouTube
   URL with `--ao=null`. Playing through the speakers: KC.
+
+## Repeat and own scope (same day)
+
+- The media row has a repeat button when the player offers MPRIS `LoopStatus` (mpv-mpris does):
+  off → whole list → this track → off (`media.control cmd=repeat`). Accent when on, the
+  repeat-once glyph for a single track.
+- mpv runs in its own transient scope (`systemd-run --user --scope --unit=luneo-music-<ms>`; the
+  pid stays mpv's): restarting luneod no longer stops the music. `music.stop` / a new play end any
+  luneo mpv by its `--title=luneo music` argument, also one an earlier luneod started.

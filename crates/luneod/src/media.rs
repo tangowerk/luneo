@@ -41,6 +41,8 @@ pub struct Player {
     pub artist: String,
     pub album: String,
     pub art: String,
+    /// MPRIS LoopStatus (None, Track, Playlist); None: the player doesn't offer it.
+    pub loop_status: Option<String>,
     /// Order of the last start of playback (higher: later).
     stamp: u64,
 }
@@ -66,6 +68,8 @@ pub struct View {
     pub playing: bool,
     /// Image key of the cover (local files only).
     pub cover: Option<u64>,
+    /// Repeat state when the player offers one: "None", "Playlist" or "Track".
+    pub repeat: Option<String>,
 }
 
 pub struct Media {
@@ -172,6 +176,9 @@ fn apply(p: &mut Player, props: &PropMap) {
     if let Some(s) = prop_cast::<String>(props, "PlaybackStatus") {
         p.status = s.clone();
     }
+    if let Some(s) = prop_cast::<String>(props, "LoopStatus") {
+        p.loop_status = Some(s.clone());
+    }
     if let Some(md) = prop_cast::<PropMap>(props, "Metadata") {
         let s = |k: &str| prop_cast::<String>(md, k).cloned().unwrap_or_default();
         p.title = s("xesam:title");
@@ -276,7 +283,7 @@ pub fn view(app: &App) -> Option<View> {
         .strip_prefix("file://")
         .filter(|f| f.starts_with('/'))
         .map(|f| app.images.file_fit(std::path::Path::new(&percent_decode(f)), crate::images::Fit::Cover));
-    Some(View { title: p.title.clone(), artist: p.artist.clone(), player: p.short().to_string(), playing: p.playing(), cover })
+    Some(View { title: p.title.clone(), artist: p.artist.clone(), player: p.short().to_string(), playing: p.playing(), cover, repeat: p.loop_status.clone() })
 }
 
 fn percent_decode(s: &str) -> String {
@@ -303,6 +310,8 @@ pub enum Cmd {
     PlayPause,
     Next,
     Previous,
+    /// Cycles the repeat mode: off → playlist → track → off (MPRIS LoopStatus).
+    Repeat,
 }
 
 impl Cmd {
@@ -311,6 +320,7 @@ impl Cmd {
             "play-pause" | "play_pause" | "toggle" | "play" | "pause" => Some(Cmd::PlayPause),
             "next" => Some(Cmd::Next),
             "previous" | "prev" => Some(Cmd::Previous),
+            "repeat" | "loop" => Some(Cmd::Repeat),
             _ => None,
         }
     }
@@ -320,6 +330,7 @@ impl Cmd {
             Cmd::PlayPause => "PlayPause",
             Cmd::Next => "Next",
             Cmd::Previous => "Previous",
+            Cmd::Repeat => "",
         }
     }
 }
@@ -328,6 +339,25 @@ impl Cmd {
 pub fn command(app: &mut App, cmd: Cmd, osd: bool) -> Result<String, String> {
     let m = app.core.media.as_mut().ok_or("no session bus")?;
     let p = active(m).ok_or("no media player")?.clone();
+    if cmd == Cmd::Repeat {
+        let cur = p.loop_status.clone().ok_or("this player has no repeat")?;
+        let next = match cur.as_str() {
+            "None" => "Playlist",
+            "Playlist" => "Track",
+            _ => "None",
+        };
+        let msg = Message::new_method_call(&p.name, PATH, PROPS, "Set")
+            .map_err(|e| e.to_string())?
+            .append3(PLAYER, "LoopStatus", dbus::arg::Variant(next.to_string()));
+        m.conn.send(msg).map_err(|_| "send failed".to_string())?;
+        m.conn.channel().flush();
+        // Shown at once; the player's PropertiesChanged confirms it.
+        if let Some(q) = m.players.iter_mut().find(|q| q.name == p.name) {
+            q.loop_status = Some(next.to_string());
+        }
+        crate::ui::media_changed(app);
+        return Ok(format!("{} repeat: {next}", p.short()));
+    }
     let msg = Message::new_method_call(&p.name, PATH, PLAYER, cmd.method()).map_err(|e| e.to_string())?;
     m.conn.send(msg).map_err(|_| "send failed".to_string())?;
     m.conn.channel().flush();
