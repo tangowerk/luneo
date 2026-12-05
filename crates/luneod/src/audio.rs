@@ -1,4 +1,5 @@
-//! Native PipeWire connection: default sink/source volume and mute, read and set.
+//! Native PipeWire connection: volume and mute of sinks, sources and app streams, read and
+//! set; default devices; moving a stream to another sink (M11c).
 //!
 //! The PipeWire loop's fd sits in calloop; PipeWire callbacks only update [`Shared`], and
 //! luneod compares a snapshot after each iteration (OSD for external changes). Volume is set
@@ -57,12 +58,50 @@ impl Target {
     }
 }
 
-/// A sink in the output picker.
+/// A sink (output picker) or source (input picker).
 #[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct Output {
     pub name: String,
     pub desc: String,
     pub default: bool,
+    /// None until PipeWire sent the node's Props.
+    pub percent: Option<u8>,
+    pub muted: bool,
+}
+
+/// An app playing sound (`Stream/Output/Audio`).
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct Stream {
+    pub id: u32,
+    /// `application.name` (else the node name).
+    pub app: String,
+    /// `media.name`: what it plays ("Playback", a tab title …).
+    pub media: String,
+    /// Icon name for the icon theme (`application.icon-name`), if any.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub icon: String,
+    /// Node name of the sink it plays on (None: not linked yet).
+    pub output: Option<String>,
+    /// Pinned to that output (else it follows the default).
+    pub pinned: bool,
+    pub percent: Option<u8>,
+    pub muted: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Class {
+    Sink,
+    Source,
+    Stream,
+}
+
+impl Class {
+    fn of(t: Target) -> Class {
+        match t {
+            Target::Output => Class::Sink,
+            Target::Input => Class::Source,
+        }
+    }
 }
 
 /// Volume of one default device as luneo shows it.
@@ -80,7 +119,13 @@ struct NodeEntry {
     name: String,
     /// `node.description` (shown in the output picker).
     desc: String,
-    sink: bool,
+    class: Class,
+    /// `object.serial` (what `target.object` names).
+    serial: Option<String>,
+    /// Streams: `application.name`, `media.name`, `application.icon-name`.
+    app: String,
+    media: String,
+    icon: String,
     device_id: Option<u32>,
     profile_device: Option<i32>,
     volumes: Option<Vec<f32>>,
@@ -108,6 +153,15 @@ struct Shared {
     nodes: HashMap<u32, NodeEntry>,
     devices: HashMap<u32, DeviceEntry>,
     metadata: Option<(pw::metadata::Metadata, pw::metadata::MetadataListener)>,
+    /// Stream id → sink serial or name it is pinned to (`target.object` metadata).
+    targets: HashMap<u32, String>,
+    /// Links: output node id → input node id (which sink a stream plays on).
+    links: HashMap<u32, (u32, u32)>,
+    /// Bumped on every change the audio mode shows.
+    seq: u64,
+    /// Values set on a node (by id) that PipeWire has not echoed yet: (percent, mute, when).
+    /// Reads show them meanwhile, so quick steps (key repeat) build on each other.
+    node_pending: HashMap<u32, (Option<u8>, Option<bool>, Instant)>,
     dead: bool,
 }
 
@@ -134,6 +188,8 @@ pub struct Audio {
     /// Level we set and PipeWire has not confirmed yet. Older values arriving meanwhile are
     /// stale echoes of earlier steps (key repeat is faster than the round trip).
     pending: [Option<(Level, Instant)>; 2],
+    /// `Shared::seq` last shown.
+    seen: u64,
 }
 
 fn idx(t: Target) -> usize {
@@ -234,10 +290,20 @@ impl Audio {
                             .add_listener_local()
                             .property(move |subject, key, _type, value| {
                                 let Some(s) = sh.upgrade() else { return 0 };
+                                let mut s = s.borrow_mut();
+                                s.seq += 1;
                                 if subject != 0 {
+                                    match (key, value) {
+                                        (Some("target.object"), Some(v)) => {
+                                            s.targets.insert(subject, v.trim_matches('"').to_string());
+                                        }
+                                        (Some("target.object") | None, None) => {
+                                            s.targets.remove(&subject);
+                                        }
+                                        _ => {}
+                                    }
                                     return 0;
                                 }
-                                let mut s = s.borrow_mut();
                                 match key {
                                     Some("default.audio.sink") => s.default_sink = default_name(value),
                                     Some("default.audio.source") => s.default_source = default_name(value),
@@ -252,10 +318,19 @@ impl Audio {
                             .register();
                         shared.borrow_mut().metadata = Some((md, l));
                     }
+                    ObjectType::Link => {
+                        let num = |k: &str| get(k).and_then(|v| v.parse::<u32>().ok());
+                        if let (Some(o), Some(i)) = (num("link.output.node"), num("link.input.node")) {
+                            let mut s = shared.borrow_mut();
+                            s.links.insert(g.id, (o, i));
+                            s.seq += 1;
+                        }
+                    }
                     ObjectType::Node => {
-                        let sink = match get("media.class") {
-                            Some("Audio/Sink") => true,
-                            Some("Audio/Source") => false,
+                        let class = match get("media.class") {
+                            Some("Audio/Sink") => Class::Sink,
+                            Some("Audio/Source") => Class::Source,
+                            Some("Stream/Output/Audio") => Class::Stream,
                             _ => return,
                         };
                         let Ok(node) = reg.bind::<pw::node::Node, _>(g) else { return };
@@ -267,7 +342,12 @@ impl Audio {
                             // card.profile.device is only in the full node info, not the global.
                             .info(move |info| {
                                 let (Some(s), Some(props)) = (sh_info.upgrade(), info.props()) else { return };
-                                if let Some(n) = s.borrow_mut().nodes.get_mut(&id) {
+                                let mut s = s.borrow_mut();
+                                s.seq += 1;
+                                if let Some(n) = s.nodes.get_mut(&id) {
+                                    if let Some(m) = props.get("media.name") {
+                                        n.media = m.to_string();
+                                    }
                                     if let Some(d) = props.get("device.id").and_then(|v| v.parse().ok()) {
                                         n.device_id = Some(d);
                                     }
@@ -282,13 +362,23 @@ impl Audio {
                                     return;
                                 }
                                 let (vols, mute) = parse_props(pod);
-                                if let Some(n) = s.borrow_mut().nodes.get_mut(&id) {
+                                let mut s = s.borrow_mut();
+                                s.seq += 1;
+                                if let Some(n) = s.nodes.get_mut(&id) {
                                     if vols.is_some() {
                                         n.volumes = vols;
                                     }
                                     if mute.is_some() {
                                         n.mute = mute;
                                     }
+                                }
+                                // Our own value arrived: reads show PipeWire's again.
+                                let now = s.nodes.get(&id).map(|n| (n.volumes.as_deref().map(percent), n.mute));
+                                if let (Some((p, m)), Some((wp, wm, _))) = (now, s.node_pending.get(&id))
+                                    && wp.is_none_or(|w| p == Some(w))
+                                    && wm.is_none_or(|w| m == Some(w))
+                                {
+                                    s.node_pending.remove(&id);
                                 }
                             })
                             .register();
@@ -298,13 +388,19 @@ impl Audio {
                             _listener: l,
                             name: get("node.name").unwrap_or_default().to_string(),
                             desc: get("node.description").or(get("node.nick")).unwrap_or_default().to_string(),
-                            sink,
+                            class,
+                            serial: get("object.serial").map(str::to_string),
+                            app: get("application.name").or(get("node.name")).unwrap_or_default().to_string(),
+                            media: get("media.name").unwrap_or_default().to_string(),
+                            icon: get("application.icon-name").unwrap_or_default().to_string(),
                             device_id: get("device.id").and_then(|v| v.parse().ok()),
                             profile_device: get("card.profile.device").and_then(|v| v.parse().ok()),
                             volumes: None,
                             mute: None,
                         };
-                        shared.borrow_mut().nodes.insert(id, entry);
+                        let mut s = shared.borrow_mut();
+                        s.nodes.insert(id, entry);
+                        s.seq += 1;
                     }
                     ObjectType::Device if get("media.class") == Some("Audio/Device") => {
                         let Ok(dev) = reg.bind::<pw::device::Device, _>(g) else { return };
@@ -335,6 +431,9 @@ impl Audio {
                     let mut s = s.borrow_mut();
                     s.nodes.remove(&id);
                     s.devices.remove(&id);
+                    s.links.remove(&id);
+                    s.targets.remove(&id);
+                    s.seq += 1;
                 }
             })
             .register();
@@ -350,6 +449,7 @@ impl Audio {
             token: None,
             last: [None, None],
             pending: [None, None],
+            seen: 0,
         })
     }
 
@@ -364,7 +464,7 @@ impl Audio {
             Target::Output => s.default_sink.as_ref()?,
             Target::Input => s.default_source.as_ref()?,
         };
-        let n = s.nodes.values().find(|n| &n.name == name && n.sink == (t == Target::Output))?;
+        let n = s.nodes.values().find(|n| &n.name == name && n.class == Class::of(t))?;
         Some(Level { node: n.name.clone(), percent: percent(n.volumes.as_deref()?), muted: n.mute.unwrap_or(false) })
     }
 
@@ -378,56 +478,16 @@ impl Audio {
 
     /// Sets volume (percent) and/or mute of the default device for `t`.
     pub fn set(&mut self, t: Target, percent_new: Option<u8>, mute: Option<bool>) -> Result<(), String> {
-        {
+        let id = {
             let s = self.shared.borrow();
             let name = match t {
                 Target::Output => s.default_sink.as_ref(),
                 Target::Input => s.default_source.as_ref(),
             }
             .ok_or("no default audio device")?;
-            let n = s
-                .nodes
-                .values()
-                .find(|n| &n.name == name && n.sink == (t == Target::Output))
-                .ok_or("default audio device not found")?;
-            let channels = n.volumes.as_ref().map_or(2, |v| v.len().max(1));
-            let mut props = Vec::new();
-            if let Some(p) = percent_new {
-                props.push(prop(spa::SPA_PROP_channelVolumes, Value::ValueArray(ValueArray::Float(vec![linear(p); channels]))));
-            }
-            if let Some(m) = mute {
-                props.push(prop(spa::SPA_PROP_mute, Value::Bool(m)));
-            }
-            let route = n.device_id.zip(n.profile_device).and_then(|(dev, pd)| {
-                let d = s.devices.get(&dev)?;
-                let r = d.routes.iter().find(|r| r.device == pd && r.output == n.sink)?;
-                Some((d, r.index, r.device))
-            });
-            match route {
-                Some((d, index, device)) => {
-                    let obj = Value::Object(Object {
-                        type_: spa::SPA_TYPE_OBJECT_ParamRoute,
-                        id: spa::SPA_PARAM_Route,
-                        properties: vec![
-                            prop(spa::SPA_PARAM_ROUTE_index, Value::Int(index)),
-                            prop(spa::SPA_PARAM_ROUTE_device, Value::Int(device)),
-                            prop(
-                                spa::SPA_PARAM_ROUTE_props,
-                                Value::Object(Object { type_: spa::SPA_TYPE_OBJECT_Props, id: spa::SPA_PARAM_Route, properties: props }),
-                            ),
-                            prop(spa::SPA_PARAM_ROUTE_save, Value::Bool(true)),
-                        ],
-                    });
-                    let bytes = serialize(&obj)?;
-                    d.proxy.set_param(ParamType::Route, 0, Pod::from_bytes(&bytes).ok_or("pod")?);
-                }
-                None => {
-                    let obj = Value::Object(Object { type_: spa::SPA_TYPE_OBJECT_Props, id: spa::SPA_PARAM_Props, properties: props });
-                    let bytes = serialize(&obj)?;
-                    n.proxy.set_param(ParamType::Props, 0, Pod::from_bytes(&bytes).ok_or("pod")?);
-                }
-            }
-        }
+            *s.nodes.iter().find(|(_, n)| &n.name == name && n.class == Class::of(t)).ok_or("default audio device not found")?.0
+        };
+        self.set_raw(id, percent_new, mute)?;
         // Remember the expected result so the echo from PipeWire shows no second OSD.
         if let Some(mut l) = self.current(t) {
             if let Some(p) = percent_new {
@@ -443,24 +503,251 @@ impl Audio {
         Ok(())
     }
 
+    /// Sets volume and/or mute of node `id`: on the device's active route when the node has
+    /// one (sinks and sources of a card), else on the node's Props (streams, virtual devices).
+    fn set_raw(&self, id: u32, percent_new: Option<u8>, mute: Option<bool>) -> Result<(), String> {
+        {
+            let mut s = self.shared.borrow_mut();
+            let old = s.node_pending.get(&id).filter(|p| p.2.elapsed() < PENDING_MAX).copied();
+            let entry = (percent_new.or(old.and_then(|o| o.0)), mute.or(old.and_then(|o| o.1)), Instant::now());
+            s.node_pending.insert(id, entry);
+        }
+        let s = self.shared.borrow();
+        let n = s.nodes.get(&id).ok_or("audio node is gone")?;
+        let channels = n.volumes.as_ref().map_or(2, |v| v.len().max(1));
+        let mut props = Vec::new();
+        if let Some(p) = percent_new {
+            props.push(prop(spa::SPA_PROP_channelVolumes, Value::ValueArray(ValueArray::Float(vec![linear(p); channels]))));
+        }
+        if let Some(m) = mute {
+            props.push(prop(spa::SPA_PROP_mute, Value::Bool(m)));
+        }
+        let route = n.device_id.zip(n.profile_device).filter(|_| n.class != Class::Stream).and_then(|(dev, pd)| {
+            let d = s.devices.get(&dev)?;
+            let r = d.routes.iter().find(|r| r.device == pd && r.output == (n.class == Class::Sink))?;
+            Some((d, r.index, r.device))
+        });
+        match route {
+            Some((d, index, device)) => {
+                let obj = Value::Object(Object {
+                    type_: spa::SPA_TYPE_OBJECT_ParamRoute,
+                    id: spa::SPA_PARAM_Route,
+                    properties: vec![
+                        prop(spa::SPA_PARAM_ROUTE_index, Value::Int(index)),
+                        prop(spa::SPA_PARAM_ROUTE_device, Value::Int(device)),
+                        prop(
+                            spa::SPA_PARAM_ROUTE_props,
+                            Value::Object(Object { type_: spa::SPA_TYPE_OBJECT_Props, id: spa::SPA_PARAM_Route, properties: props }),
+                        ),
+                        prop(spa::SPA_PARAM_ROUTE_save, Value::Bool(true)),
+                    ],
+                });
+                let bytes = serialize(&obj)?;
+                d.proxy.set_param(ParamType::Route, 0, Pod::from_bytes(&bytes).ok_or("pod")?);
+            }
+            None => {
+                let obj = Value::Object(Object { type_: spa::SPA_TYPE_OBJECT_Props, id: spa::SPA_PARAM_Props, properties: props });
+                let bytes = serialize(&obj)?;
+                n.proxy.set_param(ParamType::Props, 0, Pod::from_bytes(&bytes).ok_or("pod")?);
+            }
+        }
+        Ok(())
+    }
+
+    /// (percent, muted) of node `n` (id `id`) as reads show it: a value we set and PipeWire
+    /// has not echoed yet wins.
+    fn shown(s: &Shared, id: u32, n: &NodeEntry) -> (Option<u8>, bool) {
+        let (mut p, mut m) = (n.volumes.as_deref().map(percent), n.mute.unwrap_or(false));
+        if let Some((wp, wm, at)) = s.node_pending.get(&id)
+            && at.elapsed() < PENDING_MAX
+        {
+            p = wp.or(p);
+            m = wm.unwrap_or(m);
+        }
+        (p, m)
+    }
+
+    /// Node id of a sink or source by node name.
+    fn device_id(&self, name: &str, input: bool) -> Option<u32> {
+        let class = if input { Class::Source } else { Class::Sink };
+        self.shared.borrow().nodes.iter().find(|(_, n)| n.class == class && n.name == name).map(|(id, _)| *id)
+    }
+
+    /// Volume and mute of a sink or source by name (`input`: a source).
+    pub fn device_level(&self, name: &str, input: bool) -> Option<Level> {
+        let id = self.device_id(name, input)?;
+        let s = self.shared.borrow();
+        let n = s.nodes.get(&id)?;
+        let (p, muted) = Self::shown(&s, id, n);
+        Some(Level { node: n.name.clone(), percent: p?, muted })
+    }
+
+    /// Sets volume and/or mute of a sink or source by name (not necessarily the default).
+    pub fn set_device(&mut self, name: &str, input: bool, percent_new: Option<u8>, mute: Option<bool>) -> Result<(), String> {
+        let t = if input { Target::Input } else { Target::Output };
+        let is_default = {
+            let s = self.shared.borrow();
+            let d = if input { &s.default_source } else { &s.default_sink };
+            d.as_deref() == Some(name)
+        };
+        if is_default {
+            return self.set(t, percent_new, mute);
+        }
+        let id = self.device_id(name, input).ok_or_else(|| format!("no audio {} {name:?}", if input { "input" } else { "output" }))?;
+        self.set_raw(id, percent_new, mute)?;
+        self.iterate();
+        Ok(())
+    }
+
+    /// Apps playing sound, by app name.
+    pub fn streams(&self) -> Vec<Stream> {
+        let s = self.shared.borrow();
+        let sink_of = |id: u32| -> Option<String> {
+            s.links.values().filter(|(o, _)| *o == id).find_map(|(_, i)| s.nodes.get(i).filter(|n| n.class == Class::Sink).map(|n| n.name.clone()))
+        };
+        let mut v: Vec<Stream> = s
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.class == Class::Stream)
+            .map(|(id, n)| {
+                let (percent, muted) = Self::shown(&s, *id, n);
+                Stream {
+                    id: *id,
+                    app: n.app.clone(),
+                    media: n.media.clone(),
+                    icon: n.icon.clone(),
+                    output: sink_of(*id),
+                    pinned: s.targets.contains_key(id),
+                    percent,
+                    muted,
+                }
+            })
+            .collect();
+        v.sort_by_key(|a| (a.app.to_lowercase(), a.id));
+        v
+    }
+
+    /// The stream for `q`: its id, or its app name (whole or a unique part; several streams
+    /// of one app count as one when they all match the same app).
+    pub fn find_streams(&self, q: &str) -> Result<Vec<Stream>, String> {
+        let all = self.streams();
+        if let Ok(id) = q.trim().parse::<u32>() {
+            return all.into_iter().find(|s| s.id == id).map(|s| vec![s]).ok_or_else(|| format!("no app stream {id}"));
+        }
+        let ql = q.trim().to_lowercase();
+        if ql.is_empty() {
+            return Err("no app given".into());
+        }
+        let exact: Vec<Stream> = all.iter().filter(|s| s.app.to_lowercase() == ql).cloned().collect();
+        if !exact.is_empty() {
+            return Ok(exact);
+        }
+        let hits: Vec<Stream> = all.iter().filter(|s| s.app.to_lowercase().contains(&ql) || s.media.to_lowercase().contains(&ql)).cloned().collect();
+        let mut apps: Vec<&str> = hits.iter().map(|s| s.app.as_str()).collect();
+        apps.dedup();
+        match apps.len() {
+            0 => {
+                let names: Vec<&str> = all.iter().map(|s| s.app.as_str()).collect();
+                Err(format!("no app {q:?} playing sound (playing: {})", if names.is_empty() { "none".into() } else { names.join(", ") }))
+            }
+            1 => Ok(hits),
+            _ => Err(format!("{q:?} matches {}: be more specific or give the stream id", apps.join(", "))),
+        }
+    }
+
+    /// Sets volume and/or mute of app streams.
+    pub fn set_streams(&mut self, ids: &[u32], percent_new: Option<u8>, mute: Option<bool>) -> Result<(), String> {
+        for id in ids {
+            self.set_raw(*id, percent_new, mute)?;
+        }
+        self.iterate();
+        Ok(())
+    }
+
+    /// Plays stream `id` on sink `output` (None: back to following the default output).
+    pub fn move_stream(&mut self, id: u32, output: Option<&str>) -> Result<(), String> {
+        {
+            let s = self.shared.borrow();
+            let (md, _) = s.metadata.as_ref().ok_or("no PipeWire default metadata")?;
+            match output {
+                Some(name) => {
+                    let n = s.nodes.values().find(|n| n.class == Class::Sink && n.name == name).ok_or_else(|| format!("no audio output {name:?}"))?;
+                    let serial = n.serial.clone().ok_or("output has no serial")?;
+                    md.set_property(id, "target.object", Some("Spa:Id"), Some(&serial));
+                }
+                None => {
+                    md.set_property(id, "target.object", None, None);
+                    md.set_property(id, "target.node", None, None);
+                }
+            }
+        }
+        self.iterate();
+        Ok(())
+    }
+
+    /// Sources that can record now (unplugged jacks hidden), sorted by description.
+    pub fn inputs(&self) -> Vec<Output> {
+        self.devices(Class::Source)
+    }
+
+    /// Makes `name` the default source.
+    pub fn set_default_input(&mut self, name: &str) -> Result<(), String> {
+        {
+            let s = self.shared.borrow();
+            if !s.nodes.values().any(|n| n.class == Class::Source && n.name == name) {
+                return Err(format!("no audio input {name:?}"));
+            }
+            let (md, _) = s.metadata.as_ref().ok_or("no PipeWire default metadata")?;
+            let value = serde_json::json!({ "name": name }).to_string();
+            md.set_property(0, "default.configured.audio.source", Some("Spa:String:JSON"), Some(&value));
+        }
+        self.iterate();
+        Ok(())
+    }
+
+    pub fn default_input(&self) -> Option<String> {
+        self.shared.borrow().default_source.clone()
+    }
+
+    /// Something the audio mode shows changed since the last call.
+    pub fn take_changed(&mut self) -> bool {
+        let seq = self.shared.borrow().seq;
+        let changed = seq != self.seen;
+        self.seen = seq;
+        changed
+    }
+
     /// Sinks that can play now: a sink on a card needs an active, plugged-in route (the card's
     /// unused HDMI/DP ports have none). Sorted by description.
     pub fn outputs(&self) -> Vec<Output> {
+        self.devices(Class::Sink)
+    }
+
+    fn devices(&self, class: Class) -> Vec<Output> {
         let s = self.shared.borrow();
+        let out = class == Class::Sink;
+        let default = if out { &s.default_sink } else { &s.default_source };
         let mut v: Vec<Output> = s
             .nodes
-            .values()
-            .filter(|n| n.sink)
-            .filter(|n| match (n.device_id.and_then(|d| s.devices.get(&d)), n.profile_device) {
-                // Hide unplugged ports (ALSA jacks); devices without output routes (Bluetooth
-                // until its routes arrive) always show.
-                (Some(d), Some(pd)) if d.routes.iter().any(|r| r.output) => d.routes.iter().any(|r| r.output && r.device == pd && r.available),
+            .iter()
+            .filter(|(_, n)| n.class == class)
+            .filter(|(_, n)| match (n.device_id.and_then(|d| s.devices.get(&d)), n.profile_device) {
+                // Hide unplugged ports (ALSA jacks); devices without routes in that direction
+                // (Bluetooth until its routes arrive) always show.
+                (Some(d), Some(pd)) if d.routes.iter().any(|r| r.output == out) => {
+                    d.routes.iter().any(|r| r.output == out && r.device == pd && r.available)
+                }
                 _ => true,
             })
-            .map(|n| Output {
-                name: n.name.clone(),
-                desc: if n.desc.is_empty() { n.name.clone() } else { n.desc.clone() },
-                default: s.default_sink.as_ref() == Some(&n.name),
+            .map(|(id, n)| {
+                let (percent, muted) = Self::shown(&s, *id, n);
+                Output {
+                    name: n.name.clone(),
+                    desc: if n.desc.is_empty() { n.name.clone() } else { n.desc.clone() },
+                    default: default.as_ref() == Some(&n.name),
+                    percent,
+                    muted,
+                }
             })
             .collect();
         v.sort_by(|a, b| a.desc.cmp(&b.desc));
@@ -472,7 +759,7 @@ impl Audio {
     pub fn set_default_output(&mut self, name: &str) -> Result<(), String> {
         {
             let s = self.shared.borrow();
-            if !s.nodes.values().any(|n| n.sink && n.name == name) {
+            if !s.nodes.values().any(|n| n.class == Class::Sink && n.name == name) {
                 return Err(format!("no audio output {name:?}"));
             }
             let (md, _) = s.metadata.as_ref().ok_or("no PipeWire default metadata")?;
@@ -488,7 +775,13 @@ impl Audio {
     }
 
     pub fn state(&self) -> serde_json::Value {
-        json!({ "output": self.level(Target::Output), "input": self.level(Target::Input), "outputs": self.outputs() })
+        json!({
+            "output": self.level(Target::Output),
+            "input": self.level(Target::Input),
+            "outputs": self.outputs(),
+            "inputs": self.inputs(),
+            "streams": self.streams(),
+        })
     }
 }
 
@@ -557,7 +850,11 @@ fn poll(app: &mut App) {
         }
         *prev = now;
     }
+    let changed = a.take_changed();
     if external && let Some((t, percent, muted)) = show {
         app.show_osd(OsdState { kind: t.osd_kind(), value: percent.min(100), muted });
+    }
+    if changed {
+        crate::palette::audio_changed(app);
     }
 }

@@ -614,8 +614,7 @@ fn hits_extend(into: &mut Hits, from: Hits) {
 
 /// A quick setting tile: glyph, title, state; "on" fills it with the accent.
 fn tile(c: &mut Canvas, t: &Theme, e: &palette::Entry, x: f32, y: f32, w: f32, sel: bool) {
-    // Bluetooth shows its connected device instead of "on".
-    let on = e.detail == "on" || (e.key == "menu:bluetooth" && e.detail != "off" && e.detail != "no adapter");
+    let on = e.on;
     let r = t.radius;
     let (bg, fg, sub) = if on { (t.accent, t.on_accent, t.on_accent) } else { (t.surface, t.text, t.muted) };
     c.rrect(x, y, w, TILE_H, r, bg);
@@ -652,7 +651,7 @@ pub fn click(app: &mut App, x: f32, y: f32) {
                 p.area = Area::Left;
                 p.left_sel = i;
             }
-            run_quick(app, i);
+            run_quick(app, i, false);
         }
         Some(Hit::Open) => {}
         Some(h @ (Hit::SetupNav(_) | Hit::SetupRow(_) | Hit::SetupBar(..) | Hit::SetupToggle(_) | Hit::SetupMenu(_) | Hit::SetupMon(_))) => {
@@ -675,8 +674,8 @@ fn focus_workspace(app: &mut App, id: i64) {
 
 /// Runs quick setting `i`: toggles stay open (the tile shows the new state), the audio output
 /// opens its list in the main area.
-fn run_quick(app: &mut App, i: usize) {
-    palette::run_quick(app, i);
+fn run_quick(app: &mut App, i: usize, toggle: bool) {
+    palette::run_quick(app, i, toggle);
     refresh(app);
 }
 
@@ -702,7 +701,11 @@ pub fn key(app: &mut App, k: KeyIn) {
         return;
     }
     let area = p.area;
-    let typed = k.text.as_deref().is_some_and(|t| !t.is_empty() && !t.chars().any(char::is_control)) && !k.ctrl && !k.alt;
+    let typed = k.text.as_deref().is_some_and(|t| !t.is_empty() && !t.chars().any(char::is_control))
+        && !k.ctrl
+        && !k.alt
+        // Space toggles a quick settings tile.
+        && !(area == Area::Left && k.sym == Keysym::space);
     if area != Area::Main && !typed && area_key(app, area, &k) {
         refresh(app);
         return;
@@ -800,7 +803,8 @@ fn area_key(app: &mut App, area: Area, k: &KeyIn) -> bool {
                     app.ui.sel = Some(n - 1);
                 }
                 Keysym::Up => {}
-                Keysym::Return | Keysym::KP_Enter | Keysym::space => run_quick(app, i),
+                Keysym::Return | Keysym::KP_Enter => run_quick(app, i, false),
+                Keysym::space => run_quick(app, i, true),
                 Keysym::Escape => close(app),
                 _ => return false,
             }
@@ -928,6 +932,8 @@ pub fn snapshot(app: &mut App, scale: f32, query: &str) -> Result<Vec<(String, (
         ("emoji".into(), palette::Mode::Emoji, String::new(), (ow, oh)),
         ("menu".into(), palette::Mode::Menu, String::new(), (ow, oh)),
         ("bluetooth".into(), palette::Mode::Bluetooth, String::new(), (ow, oh)),
+        ("audio".into(), palette::Mode::Audio, String::new(), (ow, oh)),
+        ("network".into(), palette::Mode::Network, String::new(), (ow, oh)),
         ("keys".into(), palette::Mode::Keys, String::new(), (ow, oh)),
         ("setup".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-colour".into(), palette::Mode::Setup, String::new(), (ow, oh)),

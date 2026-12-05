@@ -126,6 +126,9 @@ impl Hits {
     pub fn len(&self) -> usize {
         self.0.len()
     }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
     pub fn truncate(&mut self, n: usize) {
         self.0.truncate(n);
     }
