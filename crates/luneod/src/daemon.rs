@@ -51,7 +51,7 @@ pub struct Core {
     pub hyprconf: crate::hyprconf::State,
     /// Workspace rules last sent by `wsmap` (None: send again).
     pub wsmap_rules: Option<String>,
-    /// Lid and Quake console state (M12f).
+    /// Lid state (M12f).
     pub desktop: crate::desktop::State,
 }
 

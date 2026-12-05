@@ -1,6 +1,6 @@
 //! Desktop behaviour from KC's old Hyprland Lua (M12f, SPEC 2026-12-05), configured in
-//! `[desktop]` (Setup → Desktop): the lid, zoom, universal copy/paste, re-centring popped windows
-//! and the Quake console's size. Workspaces per monitor live in `wsmap`.
+//! `[desktop]` (Setup → Desktop): the lid, zoom, universal copy/paste and re-centring popped
+//! windows. Workspaces per monitor live in `wsmap`.
 
 use std::time::Duration;
 
@@ -20,8 +20,6 @@ pub fn internal(name: &str) -> bool {
 pub struct State {
     /// The internal display this luneod turned off for a closed lid.
     pub lid_off: Option<String>,
-    /// Last Quake console gaps sent: (side, bottom); None after a reload.
-    quake: Option<(i64, i64)>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -189,114 +187,12 @@ pub fn window_moved(app: &mut App, data: &str) {
     });
 }
 
-// ---------------------------------------------------------------------------------------------
-// Quake console
-
-const CONSOLE: &str = "special:qconsole";
-
-#[derive(Deserialize)]
-struct MonFull {
-    name: String,
-    width: i64,
-    height: i64,
-    scale: f64,
-    #[serde(default)]
-    transform: i64,
-    #[serde(default)]
-    reserved: Vec<i64>,
-    #[serde(rename = "specialWorkspace", default)]
-    special: Option<SpecialRef>,
-    #[serde(default)]
-    focused: bool,
-}
-
-#[derive(Deserialize)]
-struct SpecialRef {
-    #[serde(default)]
-    name: String,
-}
-
-#[derive(Deserialize)]
-struct ClientWs {
-    #[serde(default)]
-    floating: bool,
-    workspace: crate::hypr::WsRef,
-}
-
-/// Gaps that size the console on `m`: (side, bottom).
-pub fn quake_gaps(w: f64, h: f64, share: f64, aspect: f64, alone: bool) -> (i64, i64) {
-    let tall = (h * share.clamp(0.1, 1.0)).floor();
-    let wide = if alone && aspect > 0.0 { w.min(tall * aspect) } else { w };
-    (((w - wide) / 2.0).floor() as i64, (h - tall).floor() as i64)
-}
-
-/// Re-sizes the console for the monitor it is on (or the focused one while hidden). `force`
-/// after a reload, when Hyprland dropped the runtime rule.
-pub fn quake_refit(app: &mut App, force: bool) {
-    if force {
-        app.core.desktop.quake = None;
-    }
-    let Some(h) = &app.core.hypr else { return };
-    let Ok(mons) = h.query::<Vec<MonFull>>("monitors") else { return };
-    let m = mons
-        .iter()
-        .find(|m| m.special.as_ref().is_some_and(|s| s.name == CONSOLE))
-        .or_else(|| mons.iter().find(|m| m.focused));
-    let Some(m) = m else { return };
-    if m.scale <= 0.0 {
-        return;
-    }
-    let (mut w, mut hgt) = (m.width as f64, m.height as f64);
-    if m.transform % 2 == 1 {
-        std::mem::swap(&mut w, &mut hgt);
-    }
-    let r = |i: usize| m.reserved.get(i).copied().unwrap_or(0) as f64;
-    let w = w / m.scale - r(0) - r(2);
-    let hgt = hgt / m.scale - r(1) - r(3);
-    let tiled = h
-        .query::<Vec<ClientWs>>("clients")
-        .map(|c| c.iter().filter(|c| c.workspace.name == CONSOLE && !c.floating).count())
-        .unwrap_or(0);
-    let d = &app.core.config.desktop;
-    let gaps = quake_gaps(w, hgt, d.quake_height, d.quake_aspect, tiled <= 1);
-    if app.core.desktop.quake == Some(gaps) {
-        return;
-    }
-    let lua = format!(
-        "hl.workspace_rule({{ workspace = \"{CONSOLE}\", gaps_in = 0, gaps_out = {{ top = 0, right = {s}, bottom = {b}, left = {s} }}, no_border = true }})\nhl.exec_scheduled_prop_refresh_immediately()",
-        s = gaps.0,
-        b = gaps.1
-    );
-    match h.request(&format!("eval {lua}")) {
-        Ok(r) if r.trim() == "ok" => app.core.desktop.quake = Some(gaps),
-        Ok(r) | Err(r) => eprintln!("luneod: quake console: {} ({})", r.trim(), m.name),
-    }
-}
-
-/// After a Hyprland reload (runtime rules and monitor state are gone).
+/// After a Hyprland reload (runtime monitor state is gone).
 pub fn reloaded(app: &mut App) {
-    quake_refit(app, true);
     if let Some(name) = app.core.desktop.lid_off.clone()
         && let Some(h) = &app.core.hypr
         && let Err(e) = h.request(&format!("eval hl.monitor({{ output = {}, disabled = true }})", lua_str(&name)))
     {
         eprintln!("luneod: lid: {e}");
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn quake_sizes() {
-        // 3440×1440 logical, half height, one window: centred 2:1 box 1440×720.
-        assert_eq!(quake_gaps(3440.0, 1440.0, 0.5, 2.0, true), (1000, 720));
-        // Two windows: full width.
-        assert_eq!(quake_gaps(3440.0, 1440.0, 0.5, 2.0, false), (0, 720));
-        // Laptop: a 800×400 box.
-        assert_eq!(quake_gaps(1280.0, 800.0, 0.5, 2.0, true), (240, 400));
-        // Tall console on a narrow screen: the box can't be wider than the screen.
-        assert_eq!(quake_gaps(1280.0, 800.0, 0.9, 2.0, true), (0, 80));
     }
 }
