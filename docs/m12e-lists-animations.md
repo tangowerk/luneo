@@ -39,8 +39,9 @@ style, Bézier curve editor) was too complex. `setup_anim.rs` now has seven rows
 | Switching workspaces | Off · Slide sideways · Slide up and down · Fade | `workspaces` |
 | Fading in and out | on / off | `fade` |
 | Border colour | on / off | `border` |
-| Workspace wraparound | on / off | `[hypr.animations] workspace_wraparound` |
+| Slide between last and first | on / off (only matters when workspaces slide) | `[hypr.animations] workspace_wraparound` |
 
+- Each row has a second line saying what it does, and the value a line saying what the choice means (the tempo row shows the real durations, e.g. "a window opens in 0,41 s"). Headings: "All animations" over Style and Tempo, "What moves" over the areas.
 - ←→ change (Shift: big tempo steps), Space / → toggle, Enter or a click on the box plays the preview, Delete back to luneo's default. ← on a toggle goes back to the navigation.
 - The two preview boxes show a window opening and a workspace switch with the current style, tempo, fade and border settings (duration = speed × style factor ÷ tempo).
 - Only values that differ from the defaults are written (Normal, ×1.0, Pop in, workspaces Off, fade and border on).
