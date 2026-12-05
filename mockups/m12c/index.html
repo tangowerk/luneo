@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>luneo M12c – monitors in setup</title>
+<style>
+/* Ember tokens (same as mockups/m12b) */
+body {
+  --font: "JetBrainsMono Nerd Font", monospace; --num: "JetBrainsMono Nerd Font", monospace;
+  --surface: #000; --surface-2: #0e0e0e; --surface-hi: #1a1a1a; --line: #2a2a2a; --line-strong: #3a3a3a;
+  --text: #d8d2c6; --muted: #7d776c; --faint: #4a463f; --accent: #e68e0d; --on-accent: #000; --active: #00f0ff;
+  --warn: #d35f5f;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #20242a; color: #ddd; font: 13px "Adwaita Sans", sans-serif; }
+header.ctl { position: sticky; top: 0; z-index: 10; display: flex; gap: 10px; align-items: center; padding: 8px 16px; background: #111; border-bottom: 1px solid #333; }
+header.ctl button { background: #222; color: #ccc; border: 1px solid #444; border-radius: 4px; padding: 4px 10px; font: inherit; cursor: pointer; }
+header.ctl button.on { background: #e68e0d; color: #000; border-color: #e68e0d; }
+header.ctl .hint { color: #777; margin-left: auto; }
+.note { padding: 8px 16px; color: #aaa; max-width: 1300px; line-height: 1.45; }
+.note b { color: #ddd; }
+.stage { padding: 8px 16px 40px; }
+.screen { position: relative; width: 1280px; height: 800px; overflow: hidden; border-radius: 4px;
+  background: #303640 url("../m1/wall.jpg") center / cover; font-family: var(--font); color: var(--text); font-size: 13px; }
+.dim { position: absolute; inset: 0; background: rgba(0,0,0,.4); }
+.card { position: absolute; left: 32px; top: 32px; width: 1216px; height: 736px; background: var(--surface);
+  border: 1px solid var(--line-strong); display: flex; flex-direction: column; }
+.search { height: 56px; flex: none; display: flex; align-items: center; gap: 12px; padding: 0 18px; border-bottom: 1px solid var(--line); }
+.search .glyph { color: var(--accent); font-size: 18px; }
+.search .chip { font-size: 12px; padding: 3px 10px; background: var(--accent); color: var(--on-accent); font-weight: 700; }
+.search .q { font-size: 16px; color: var(--faint); flex: 1; }
+.body { flex: 1; display: flex; min-height: 0; }
+.nav { width: 232px; flex: none; border-right: 1px solid var(--line); padding: 10px 0; overflow: hidden; }
+.nav .blk { color: var(--faint); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; padding: 8px 18px 4px; }
+.nav .it { display: flex; align-items: center; padding: 0 18px; height: 25px; color: var(--muted); }
+.nav .it .c { margin-left: auto; color: var(--faint); font-size: 11px; }
+.nav .it.on { background: var(--surface-2); color: var(--text); }
+.nav .it.soon { color: var(--faint); }
+.main { flex: 1; display: flex; flex-direction: column; min-width: 0; position: relative; }
+/* arrangement */
+.arr { height: 214px; flex: none; border-bottom: 1px solid var(--line); position: relative; background:
+  radial-gradient(circle, #1c1c1c 1px, transparent 1px) 0 0 / 16px 16px; }
+.arr .lbl { position: absolute; left: 20px; top: 10px; color: var(--faint); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+.arr .hint { position: absolute; right: 20px; top: 10px; color: var(--faint); font-size: 11px; }
+.mon { position: absolute; border: 1px solid var(--line-strong); background: var(--surface-2); padding: 8px 10px; cursor: grab; overflow: hidden; }
+.mon .n { color: var(--text); font-weight: 700; white-space: nowrap; }
+.mon .s { color: var(--muted); font-size: 11px; margin-top: 3px; white-space: nowrap; font-family: var(--num); }
+.mon .k { position: absolute; right: 8px; bottom: 6px; color: var(--faint); font-size: 11px; }
+.mon.sel { border: 2px solid var(--accent); background: #17120a; }
+.mon.sel .k { color: var(--accent); }
+.mon.focus::after { content: "● panel"; position: absolute; left: 10px; bottom: 6px; color: var(--active); font-size: 9px; }
+/* list */
+.list { flex: 1; overflow: hidden; padding: 4px 0; }
+.sub { color: var(--faint); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; padding: 10px 20px 4px; display: flex; gap: 10px; }
+.sub .x { color: var(--muted); text-transform: none; letter-spacing: 0; }
+.row { height: 30px; display: flex; align-items: center; padding: 0 20px; gap: 10px; }
+.row.sel { background: var(--surface-hi); box-shadow: inset 2px 0 0 var(--accent); }
+.row .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+.row .dot.ch { background: var(--accent); }
+.row .lbl { flex: 1; }
+.row .val { display: flex; align-items: center; gap: 8px; font-family: var(--num); }
+.row .warnmark { color: var(--muted); font-size: 11px; }
+.row.off { color: var(--faint); }
+.ar { color: var(--faint); }
+.tog { width: 34px; height: 16px; border: 1px solid var(--line-strong); position: relative; }
+.tog i { position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; background: var(--muted); }
+.tog.on { border-color: var(--accent); } .tog.on i { left: 20px; background: var(--accent); }
+.detail { height: 72px; flex: none; border-top: 1px solid var(--line); padding: 12px 20px; display: grid; grid-template-columns: 1fr auto; gap: 6px 20px; }
+.detail .d { color: var(--text); } .detail .m { color: var(--faint); font-size: 12px; }
+.detail .r { grid-row: 1 / span 2; grid-column: 2; text-align: right; color: var(--muted); font-size: 12px; line-height: 1.7; }
+.detail .r b { color: var(--accent); font-weight: 400; }
+.foot { height: 34px; flex: none; border-top: 1px solid var(--line); display: flex; align-items: center; padding: 0 18px; color: var(--muted); font-size: 12px; }
+/* popover list */
+.pop { position: absolute; right: 20px; width: 380px; background: var(--surface-2); border: 1px solid var(--accent); z-index: 3; box-shadow: 0 10px 30px rgba(0,0,0,.6); padding: 5px 0; }
+.pop .g { color: var(--faint); font-size: 11px; padding: 6px 14px 2px; text-transform: uppercase; letter-spacing: .06em; }
+.pop .o { height: 26px; display: flex; align-items: center; padding: 0 14px; color: var(--muted); font-family: var(--num); }
+.pop .o.on { background: var(--surface-hi); color: var(--text); }
+.pop .o .t { margin-left: auto; color: var(--faint); font-size: 11px; }
+.pop .o.cur .t { color: var(--accent); }
+/* keep dialog */
+.keep { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 420px; background: var(--surface); border: 1px solid var(--accent);
+  box-shadow: 0 16px 50px rgba(0,0,0,.7); padding: 18px 20px; z-index: 6; }
+.keep h3 { margin: 0 0 6px; font-size: 15px; }
+.keep p { margin: 0 0 14px; color: var(--muted); line-height: 1.5; }
+.keep .bar { height: 4px; background: var(--surface-hi); margin-bottom: 14px; } .keep .bar i { display: block; height: 4px; width: 66%; background: var(--accent); }
+.keep .btns { display: flex; gap: 10px; justify-content: flex-end; }
+.keep .btns span { border: 1px solid var(--line-strong); padding: 4px 12px; color: var(--muted); }
+.keep .btns span.pri { border-color: var(--accent); color: var(--text); }
+/* toast */
+.toast { position: absolute; right: 18px; top: 18px; width: 380px; background: var(--surface); border: 1px solid var(--line-strong); padding: 12px 14px; z-index: 6; box-shadow: 0 10px 30px rgba(0,0,0,.6); }
+.toast .a { color: var(--accent); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+.toast .t { margin: 4px 0; font-weight: 700; }
+.toast .b { color: var(--muted); }
+.toast .acts { display: flex; gap: 8px; margin-top: 10px; } .toast .acts span { border: 1px solid var(--line-strong); padding: 3px 10px; color: var(--muted); }
+.toast .acts span.pri { border-color: var(--accent); color: var(--text); }
+.second { margin-top: 18px; }
+.second .cap { color: #999; margin-bottom: 6px; }
+.mini { position: relative; width: 860px; height: 360px; border-radius: 4px; background: #303640 url("../m1/wall.jpg") center / cover; font-family: var(--font); color: var(--text); overflow: hidden; }
+</style>
+</head>
+<body>
+<header class="ctl">
+  <button data-s="page" class="on">Page</button>
+  <button data-s="mode">Mode list open</button>
+  <button data-s="scale">Scale list open</button>
+  <button data-s="keep">Keep? dialog</button>
+  <button data-s="new">New monitor + not connected</button>
+  <span class="hint">Mockup with KC's real monitors (eDP-1 1920×1200 @ 1.5, iiyama 3440×1440 @ 99.98 Hz)</span>
+</header>
+<div class="note">
+  <b>M12c</b> (SPEC 2026-12-05 grilling): the arrangement is on top; monitors dock edge to edge (drag, or arrow keys with Shift for fine steps along the edge).
+  Below it are the lines of the selected monitor, Colour &amp; HDR and Reserved area as sub-headings. The cyan dot marks the monitor the panel is on.
+  Risky changes (mode, scale, rotation, bit depth, mirror, off) show the keep dialog on every monitor; position and VRR apply at once.
+</div>
+<div class="stage"><div class="screen" id="screen"></div><div id="extra"></div></div>
+<script>
+const MONS = [
+  { id: "eDP-1", name: "Internal display", desc: "Lenovo TL133VDMP01", w: 1920, h: 1200, hz: "60.00", scale: 1.5, x: 0, y: 0, match: "eDP-1", hdr: false, vrr: true, focus: true },
+  { id: "DP-2", name: "iiyama PL3493WQ", desc: "iiyama Corporation PL3493WQ", w: 3440, h: 1440, hz: "99.98", scale: 1, x: 1280, y: 0, match: "desc:iiyama Corporation PL3493WQ …", hdr: false, vrr: true },
+];
+const MODES_DP2 = {"3440×1440": ["120.00", "99.98", "59.97"], "2560×1440": ["120.00", "59.95"], "2048×1152": ["60.00"], "1920×1200": ["59.88"], "1920×1080": ["120.00", "119.88", "60.00", "59.94"], "1600×1200": ["60.00"], "1680×1050": ["59.95"]};
+const SCALES_DP2 = ["auto", "0.8", "0.8333", "1", "1.0667", "1.25", "1.3333", "1.6", "1.6667", "2"];
+let state = "page";
+
+function nav() {
+  let h = `<div class="blk">Hyprland</div>`;
+  for (const [n, c] of [["General", 23], ["Decoration", 85], ["Input", "● 1"], ["Gestures", 14], ["Cursor", 23], ["Groups", 47], ["Misc", 43], ["Bind behaviour", 16], ["Layouts", 36], ["Layers", 2], ["Render", 20], ["XWayland", 4], ["Ecosystem", 3]])
+    h += `<div class="it">${n}<span class="c" ${String(c).startsWith("●") ? 'style="color:var(--accent)"' : ""}>${c}</span></div>`;
+  h += `<div class="it on">Monitors<span class="c" style="color:var(--accent)">● 2</span></div>`;
+  for (const n of ["Keys", "Rules", "Workspaces"]) h += `<div class="it soon">${n}<span class="c">coming</span></div>`;
+  h += `<div class="it">Animations<span class="c">2</span></div>`;
+  for (const n of ["Autostart", "Environment"]) h += `<div class="it soon">${n}<span class="c">coming</span></div>`;
+  h += `<div class="it">Advanced<span class="c">25</span></div><div class="blk">luneo</div><div class="it soon">Panel, OSD, AI …<span class="c">coming</span></div>`;
+  return h;
+}
+
+function arrangement(sel, extra) {
+  const mons = extra ? [...MONS, extra] : MONS;
+  // logical rects, fitted into 940×170
+  const L = mons.map(m => ({ ...m, lw: Math.round(m.w / m.scale), lh: Math.round(m.h / m.scale) }));
+  const minx = Math.min(...L.map(m => m.x)), maxx = Math.max(...L.map(m => m.x + m.lw)), maxy = Math.max(...L.map(m => m.y + m.lh));
+  const k = Math.min(900 / (maxx - minx), 150 / maxy);
+  const ox = (984 - (maxx - minx) * k) / 2, oy = 40;
+  let h = `<div class="lbl">Arrangement</div><div class="hint">drag · ←→↑↓ dock · shift+arrow slide · enter settings</div>`;
+  for (const m of L) {
+    const cls = ["mon", m.id === sel ? "sel" : "", m.focus ? "focus" : ""].join(" ");
+    h += `<div class="${cls}" style="left:${ox + (m.x - minx) * k}px;top:${oy + m.y * k}px;width:${m.lw * k}px;height:${m.lh * k}px">
+      <div class="n">${m.name}</div><div class="s">${m.w}×${m.h} @ ${m.hz}</div><div class="s">scale ${m.scale} · ${m.id}</div><div class="k">${m.lw}×${m.lh}</div></div>`;
+  }
+  return `<div class="arr">${h}</div>`;
+}
+
+function rows(selRow) {
+  const r = [
+    ["", "Mode", `3440×1440 @ 99.98 Hz <span class="ar">›</span>`, true],
+    ["", "Scale", `<span class="ar">‹</span> 1 <span class="ar">›</span>`],
+    ["", "Rotation", `<span class="ar">‹</span> normal <span class="ar">›</span>`],
+    ["", "Variable refresh rate", `<span class="tog"><i></i></span>`],
+    ["", "Bit depth", `<span class="ar">‹</span> 8 <span class="ar">›</span>`],
+    ["", "Mirror", `<span class="ar">‹</span> none <span class="ar">›</span>`],
+    ["", "Enabled", `<span class="tog on"><i></i></span>`],
+  ];
+  let h = `<div class="sub">iiyama PL3493WQ <span class="x">DP-2 · matched by desc: · right of Internal display</span></div>`;
+  r.forEach(([d, l, v, ch], i) => h += `<div class="row ${i === selRow ? "sel" : ""}"><span class="dot ${ch ? "ch" : ""}"></span><span class="lbl">${l}</span><span class="val">${v}</span></div>`);
+  h += `<div class="sub">Colour &amp; HDR</div>`;
+  h += `<div class="row"><span class="dot"></span><span class="lbl">Colour management</span><span class="val"><span class="ar">‹</span> srgb <span class="ar">›</span></span></div>`;
+  h += `<div class="row"><span class="dot"></span><span class="lbl">ICC profile</span><span class="val" style="color:var(--faint)">none</span></div>`;
+  h += `<div class="row"><span class="dot"></span><span class="lbl">SDR brightness</span><span class="val">1</span></div>`;
+  return h;
+}
+
+function card(inner, foot, detail) {
+  return `<div class="dim"></div><div class="card">
+    <div class="search"><span class="glyph">\u{f013}</span><span class="chip">Setup</span><span class="q">Filter all settings</span></div>
+    <div class="body"><div class="nav">${nav()}</div><div class="main">${inner}<div class="detail">${detail}</div></div></div>
+    <div class="foot">${foot}</div></div>`;
+}
+
+const DETAIL_MODE = `<div class="d">Resolution and refresh rate. "preferred" lets the monitor choose.</div><div class="m">hypr.monitor[desc:iiyama …].mode · changing it asks “Keep?” for 15 s</div>
+  <div class="r">default preferred<br><b>● changed · del resets</b></div>`;
+
+function render() {
+  const s = document.getElementById("screen");
+  document.getElementById("extra").innerHTML = "";
+  let inner = arrangement("DP-2") + `<div class="list">${rows(0)}</div>`;
+  let foot = "←→ change · enter edit · del reset · tab arrangement · esc back";
+  if (state === "mode") {
+    let p = `<div class="pop" style="top:262px">`;
+    p += `<div class="o">preferred<span class="t">monitor's choice</span></div>`;
+    for (const [res, hz] of Object.entries(MODES_DP2)) {
+      p += `<div class="g">${res}</div>`;
+      for (const f of hz) {
+        const cur = res === "3440×1440" && f === "99.98";
+        p += `<div class="o ${cur ? "on cur" : ""}">${res} @ ${f} Hz<span class="t">${cur ? "current" : ""}</span></div>`;
+      }
+      if (res === "1920×1200") { p += `<div class="o" style="color:var(--faint)">… 33 more</div>`; break; }
+    }
+    p += `</div>`;
+    inner += p;
+    foot = "↑↓ choose · enter apply (asks “Keep?”) · type to jump · esc cancel";
+  }
+  if (state === "scale") {
+    inner = arrangement("DP-2") + `<div class="list">${rows(1)}</div>`;
+    let p = `<div class="pop" style="top:296px;width:300px">`;
+    for (const v of SCALES_DP2) {
+      const cur = v === "1";
+      const lw = v === "auto" ? "" : `${Math.round(3440 / v)}×${Math.round(1440 / v)}`;
+      p += `<div class="o ${cur ? "on cur" : ""}">${v}<span class="t">${cur ? "current · " : ""}${lw}</span></div>`;
+    }
+    p += `</div>`;
+    inner += p;
+    foot = "↑↓ choose · only scales with a whole-pixel logical size · enter apply · esc cancel";
+  }
+  s.innerHTML = card(inner, foot, DETAIL_MODE);
+  if (state === "keep") {
+    s.innerHTML += `<div class="keep"><h3>Keep this display setting?</h3>
+      <p>iiyama PL3493WQ: 3440×1440 @ 99.98 Hz → <span style="color:var(--text)">120.00 Hz</span>.<br>Reverting in <b style="color:var(--accent)">10 s</b> unless you keep it.</p>
+      <div class="bar"><i></i></div><div class="btns"><span>Revert · esc</span><span class="pri">Keep · enter</span></div></div>`;
+    document.getElementById("extra").innerHTML = `<div class="second"><div class="cap">The same dialog shows on the other monitor at the same time (eDP-1):</div>
+      <div class="mini"><div class="keep" style="width:380px"><h3>Keep this display setting?</h3><p>Reverting in <b style="color:var(--accent)">10 s</b> unless you keep it.</p><div class="bar"><i></i></div><div class="btns"><span>Revert · esc</span><span class="pri">Keep · enter</span></div></div></div></div>`;
+  }
+  if (state === "new") {
+    const beamer = { id: "HDMI-A-1", name: "BenQ MW632ST", desc: "BenQ", w: 1920, h: 1080, hz: "60.00", scale: 1, x: 4720, y: 0 };
+    let list = `<div class="list">${rows(-1)}`;
+    list = `<div class="list"><div class="sub">Not connected</div>
+      <div class="row off"><span class="dot ch"></span><span class="lbl">Dell U2720Q <span style="color:var(--faint)">· desc:Dell Inc. DELL U2720Q … · 3840×2160 @ 1.5, left of Internal display</span></span><span class="val" style="color:var(--faint)">del forgets</span></div>
+      ${rows(-1).replace('<div class="sub">', '<div class="sub" style="padding-top:14px">')}</div>`;
+    s.innerHTML = card(arrangement("HDMI-A-1", beamer) + list, foot, DETAIL_MODE);
+    s.innerHTML += `<div class="toast"><div class="a">Display</div><div class="t">New monitor: BenQ MW632ST</div>
+      <div class="b">HDMI-A-1 · 1920×1080 @ 60 Hz, placed right of the iiyama.</div>
+      <div class="acts"><span class="pri">Set up</span><span>Mirror internal</span><span>Dismiss</span></div></div>`;
+  }
+}
+document.querySelectorAll("header button").forEach(b => b.onclick = () => {
+  state = b.dataset.s;
+  document.querySelectorAll("header button").forEach(x => x.classList.toggle("on", x === b));
+  render();
+});
+render();
+</script>
+</body>
+</html>

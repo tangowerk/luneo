@@ -2,6 +2,15 @@
 # file merged with [hypr] in luneo.toml: put only your deviations there (schema: docs/m12a-hypr.md).
 # Options list only values that differ from Hyprland's defaults; border colours come from the theme.
 
+# --- Monitors ---
+# Any monitor without its own rule (a projector, a new screen): Hyprland takes it at once; luneo shows a
+# hint to set it up (M12c). Your monitors' rules go into luneo.toml (setup → Monitors).
+[[hypr.monitor]]
+output = ""
+mode = "preferred"
+position = "auto"
+scale = "auto"
+
 # --- Options (hl.config) ---
 [hypr.general]
 gaps_in = 0

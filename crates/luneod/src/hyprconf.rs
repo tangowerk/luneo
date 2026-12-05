@@ -50,7 +50,7 @@ fn hypr_dir() -> Option<PathBuf> {
 }
 
 /// The `luneo` CLI next to this luneod (installed: ~/.local/bin or /usr/bin; dev: target/…).
-fn luneo_bin() -> String {
+pub fn luneo_bin() -> String {
     std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.join("luneo")))
@@ -616,6 +616,14 @@ mod tests {
         let n = nest(&t("[general]\n\"col.active_border\" = \"x\"\n[decoration]\n\"shadow:enabled\" = false"));
         assert_eq!(n["general"]["col"]["active_border"].as_str(), Some("x"));
         assert_eq!(n["decoration"]["shadow"]["enabled"].as_bool(), Some(false));
+    }
+
+    #[test]
+    fn monitor_values_are_escaped() {
+        let user: Table = toml::from_str("[[hypr.monitor]]\noutput = 'x\" }) os.execute(\"rm'\nscale = 1\n").unwrap();
+        let cfg = merged(user.get("hypr").and_then(Value::as_table).unwrap()).unwrap();
+        let lua = render(&cfg, "/b/luneo", Path::new("/t.lua")).unwrap();
+        assert!(lua.contains("output = \"x\\\" }) os.execute(\\\"rm\""), "{lua}");
     }
 
     #[test]

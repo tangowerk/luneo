@@ -636,8 +636,8 @@ pub fn click(app: &mut App, x: f32, y: f32) {
             run_quick(app, i);
         }
         Some(Hit::Open) => {}
-        Some(h @ (Hit::SetupNav(_) | Hit::SetupRow(_) | Hit::SetupBar(..) | Hit::SetupToggle(_) | Hit::SetupMenu(_))) => {
-            crate::setup::click(app, &h, x);
+        Some(h @ (Hit::SetupNav(_) | Hit::SetupRow(_) | Hit::SetupBar(..) | Hit::SetupToggle(_) | Hit::SetupMenu(_) | Hit::SetupMon(_))) => {
+            crate::setup::click(app, &h, x, y);
             refresh(app);
         }
         Some(h) => ui::feed_hit(app, h),
@@ -913,6 +913,8 @@ pub fn snapshot(app: &mut App, scale: f32, query: &str) -> Result<Vec<(String, (
         ("setup-colour".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-menu".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-search".into(), palette::Mode::Setup, "blur".into(), (ow, oh)),
+        ("setup-monitors".into(), palette::Mode::Setup, String::new(), (ow, oh)),
+        ("setup-monitors-mode".into(), palette::Mode::Setup, String::new(), (ow, oh)),
     ];
     if !query.is_empty() {
         shots.insert(1, ("query".into(), palette::Mode::All, query.to_string(), (ow, oh)));

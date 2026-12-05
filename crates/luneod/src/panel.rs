@@ -89,6 +89,11 @@ pub enum Hit {
     SetupBar(usize, f32, f32),
     SetupToggle(usize),
     SetupMenu(usize),
+    /// Setup: a monitor rectangle in the arrangement (index into the monitor list).
+    SetupMon(usize),
+    /// Keep dialog buttons (M12c).
+    KeepYes,
+    KeepRevert,
 }
 
 /// Per-row interaction state of the feed (keyboard).
