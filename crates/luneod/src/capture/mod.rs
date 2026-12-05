@@ -51,6 +51,10 @@ pub enum Mode {
     Edit,
     Text,
     Ask,
+    /// Ask AI with a fixed question: explain what the picture shows (B-032).
+    Explain,
+    /// Ask AI with a fixed question: translate the text in the picture (B-032).
+    Translate,
     Color,
     /// Video recording (M8g).
     Rec,
@@ -63,6 +67,8 @@ impl Mode {
             "edit" | "annotate" => Some(Mode::Edit),
             "text" | "ocr" => Some(Mode::Text),
             "ask" => Some(Mode::Ask),
+            "explain" => Some(Mode::Explain),
+            "translate" => Some(Mode::Translate),
             "color" | "colour" => Some(Mode::Color),
             "record" | "video" => Some(Mode::Rec),
             _ => None,
@@ -75,6 +81,8 @@ impl Mode {
             Mode::Edit => "Edit",
             Mode::Text => "Text",
             Mode::Ask => "Ask AI",
+            Mode::Explain => "Explain",
+            Mode::Translate => "Translate",
             Mode::Color => "Colour",
             Mode::Rec => "Record",
         }
@@ -86,6 +94,8 @@ impl Mode {
             Mode::Edit => "E",
             Mode::Text => "T",
             Mode::Ask => "A",
+            Mode::Explain => "X",
+            Mode::Translate => "L",
             Mode::Color => "C",
             Mode::Rec => "R",
         }
@@ -227,6 +237,14 @@ pub(crate) fn outputs(app: &App) -> Vec<Out> {
         .collect()
 }
 
+/// [`outputs`] the user looks at: without agents' test monitors (B-039: the selection overlay
+/// and recording pills must not land there).
+pub(crate) fn user_outputs(app: &App) -> Vec<Out> {
+    let mut v = outputs(app);
+    v.retain(|o| !testmon::is_test(&o.name));
+    v
+}
+
 /// Windows on the visible workspaces, topmost first (floating above tiled, then by focus).
 pub fn windows(app: &App) -> Vec<Win> {
     let Some(h) = app.core.hypr.as_ref() else { return Vec::new() };
@@ -314,7 +332,7 @@ fn overlay_spec(name: &str, keyboard: bool) -> Spec {
 }
 
 fn open_overlay(app: &mut App, mode: Mode) {
-    let outs = outputs(app);
+    let outs = user_outputs(app);
     let focus = focused_output(app);
     let wins = windows(app);
     app.cap.sel = Some(Sel {
@@ -576,7 +594,7 @@ fn grab_area(app: &mut App, mode: Mode, area: Area) {
 
 /// The output a window lies mostly on and its rectangle there (physical).
 fn window_on_output(app: &App, w: &Win) -> Option<(String, (u32, u32, u32, u32))> {
-    let outs = outputs(app);
+    let outs = user_outputs(app);
     let (cx, cy) = (w.x + w.w / 2.0, w.y + w.h / 2.0);
     let o = outs.iter().find(|o| o.contains(cx, cy))?;
     let r = phys_rect(o, w.x - o.x, w.y - o.y, w.x - o.x + w.w, w.y - o.y + w.h);
@@ -800,6 +818,8 @@ fn key(app: &mut App, k: &KeyIn) {
         Keysym::e | Keysym::E => set_mode(app, Mode::Edit),
         Keysym::t | Keysym::T => set_mode(app, Mode::Text),
         Keysym::a | Keysym::A => set_mode(app, Mode::Ask),
+        Keysym::x | Keysym::X => set_mode(app, Mode::Explain),
+        Keysym::l | Keysym::L => set_mode(app, Mode::Translate),
         Keysym::c | Keysym::C => set_mode(app, Mode::Color),
         Keysym::r | Keysym::R => set_mode(app, Mode::Rec),
         Keysym::d | Keysym::D | Keysym::m | Keysym::M if mode == Mode::Rec => {
@@ -1086,7 +1106,9 @@ fn magnifier(c: &mut Canvas, t: &crate::theme::Theme, px: f32, py: f32, w: f32, 
 fn mode_bar(c: &mut Canvas, t: &crate::theme::Theme, w: f32, h: f32, mode: Mode, audio: video::AudioChoice, cam: bool) {
     let f = Font { family: t.font_ui, size: t.fs_small, weight: 400 };
     let fb = Font { family: t.font_ui, size: t.fs_small, weight: t.weight_strong };
-    let modes = [Mode::Shot, Mode::Edit, Mode::Text, Mode::Ask, Mode::Color, Mode::Rec];
+    // Explain and translate share the Ask AI chip (the bar must fit a narrow laptop screen).
+    let ask = if matches!(mode, Mode::Explain | Mode::Translate) { mode } else { Mode::Ask };
+    let modes = [Mode::Shot, Mode::Edit, Mode::Text, ask, Mode::Color, Mode::Rec];
     let onoff = |b: bool| if b { "on" } else { "off" };
     let rec_hint;
     let hint = match mode {
@@ -1100,6 +1122,9 @@ fn mode_bar(c: &mut Canvas, t: &crate::theme::Theme, w: f32, h: f32, mode: Mode,
             );
             rec_hint.as_str()
         }
+        Mode::Ask => "click window · drag region · ⏎ monitor · X explain · L translate · Esc",
+        Mode::Explain => "click window · drag region · ⏎ monitor · A ask · L translate · Esc",
+        Mode::Translate => "click window · drag region · ⏎ monitor · A ask · X explain · Esc",
         _ => "click window · drag region · ⏎ monitor · 3/5 delay · Esc",
     };
     let gap = 14.0;

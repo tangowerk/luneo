@@ -15,24 +15,77 @@ use crate::Conn;
 /// Protocol version answered when the client doesn't name one.
 const PROTOCOL: &str = "2025-06-18";
 
-const INSTRUCTIONS: &str = "luneo controls the user's Linux desktop (Hyprland): audio, brightness, windows, \
-workspaces, apps, luneo's panel and settings. Reversible actions can be undone by the user \
-(`luneo undo`); irreversible ones wait for the user's confirmation on screen. desktop_state reads the current state \
-(windows with geometry and pid, luneo's panel / toasts, the panel AI's state); notifications reads them. \
-screen_capture, screen_zoom, screen_ocr, screen_wait (until a change, stillness or a text), screen_save and \
-screen_compare look at the screen; mouse_*, key_*, type_text and wait act like a person at the desk; exec starts \
-programs and window_wait / app_launch return their windows; window_set places and sizes windows; clipboard_set / \
-clipboard_read use the clipboard (the user allows seeing and controlling once per connection, reading the clipboard \
-separately, and can stop it any time). capture_ask and panel_show (query + submit) drive luneo's own panel AI \
-visibly; ai_wait waits for its answer. test_monitor creates a virtual monitor the user doesn't see: exec with its \
-workspace starts programs there, and keys sent with `window` reach them without taking the user's focus. Mouse coordinates are pixels of the newest screenshot unless stated otherwise. \
-Take a screenshot after acting (screenshot: true) to check the result. While the user is using mouse or keyboard \
-themselves, input is refused for a few seconds and held keys are released: look again before retrying.";
+const INSTRUCTIONS: &str = "luneo controls the user's Linux desktop (Hyprland). Tools are grouped: each takes `op` \
+plus that op's parameters (listed in the tool description; `group:op` names one op). desktop_state reads windows \
+(address, geometry, pid), workspaces, monitors, audio, network, luneo's panel and its AI. Reversible changes can be \
+undone by the user (`luneo undo`). Reading is free; anything that changes the desktop needs the user's grant once per \
+connection (asked on screen; logout, reboot and shutdown ask each time), and the user can stop it any time. \
+screen looks (capture, zoom, ocr, wait, record), mouse and keyboard act like a person at the desk (coordinates are \
+pixels of the newest screenshot unless stated otherwise; pass screenshot: true to see the result), ui reads and \
+drives app content through accessibility, app:exec starts programs and window:wait returns their windows. \
+test_monitor creates a virtual monitor the user doesn't see: app:exec with its workspace starts programs there. \
+While the user is using mouse or keyboard, input is refused for a few seconds: look again before retrying.";
+
+/// MCP resources (read-only views a client can attach as context).
+struct Resource {
+    uri: &'static str,
+    name: &'static str,
+    description: &'static str,
+    /// The (grouped) tool and its JSON arguments that produce it.
+    tool: &'static str,
+    args: &'static str,
+}
+
+const RESOURCES: &[Resource] = &[
+    Resource {
+        uri: "luneo://desktop",
+        name: "Desktop state",
+        description: "Windows, workspaces, monitors, audio, network, luneo's UI and its AI (as desktop_state)",
+        tool: "desktop_state",
+        args: "{}",
+    },
+    Resource {
+        uri: "luneo://notifications",
+        name: "Notifications",
+        description: "Desktop notifications and the panel's items, newest first",
+        tool: "notify",
+        args: r#"{"op":"list"}"#,
+    },
+    Resource {
+        uri: "luneo://health",
+        name: "System health",
+        description: "Load, pressure, memory, temperatures, battery, disks, failed units",
+        tool: "debug",
+        args: r#"{"op":"health"}"#,
+    },
+    Resource {
+        uri: "luneo://journal",
+        name: "luneod journal",
+        description: "The last 200 lines of luneod's own log",
+        tool: "debug",
+        args: r#"{"op":"journal","unit":"luneod","lines":200}"#,
+    },
+    Resource {
+        uri: "luneo://config",
+        name: "luneo.toml",
+        description: "luneo's settings file (only what differs from the defaults)",
+        tool: "",
+        args: "{}",
+    },
+    Resource {
+        uri: "luneo://hyprland",
+        name: "Generated Hyprland config",
+        description: "The Lua config luneo generates for Hyprland from luneo.toml and its defaults",
+        tool: "config",
+        args: r#"{"op":"preview"}"#,
+    },
+];
 
 struct Server {
     conn: Option<Conn>,
     session: Option<u64>,
     agent: Option<String>,
+    profile: Option<String>,
 }
 
 impl Server {
@@ -58,6 +111,33 @@ impl Server {
         unreachable!()
     }
 
+    /// A resource's text: a read-only tool's reply, or a file luneod names.
+    fn read_resource(&mut self, r: &Resource) -> Result<String, String> {
+        if r.uri == "luneo://config" {
+            let info = self.call(method::INTROSPECT, Json::Null)?;
+            let path = info["config"]["path"].as_str().ok_or("no config path")?.to_string();
+            return std::fs::read_to_string(&path).or_else(|e| match e.kind() {
+                std::io::ErrorKind::NotFound => Ok(format!("# {path} does not exist: all defaults\n")),
+                _ => Err(format!("{path}: {e}")),
+            });
+        }
+        let args: Json = serde_json::from_str(r.args).map_err(|e| e.to_string())?;
+        let p = json!({ "tool": r.tool, "args": args, "session": self.session, "agent": self.agent, "profile": self.profile });
+        let v = self.call(method::MCP_CALL, p)?;
+        let text = v["text"].as_str().unwrap_or("").to_string();
+        if v["is_error"].as_bool() == Some(true) {
+            return Err(text);
+        }
+        // config:preview answers "N lines" plus JSON with the Lua text: give the Lua itself.
+        if let Some((_, rest)) = text.split_once('\n')
+            && let Ok(j) = serde_json::from_str::<Json>(rest)
+            && let Some(lua) = j["lua"].as_str()
+        {
+            return Ok(lua.to_string());
+        }
+        Ok(text)
+    }
+
     /// The reply's result, or Err((code, message)).
     fn handle(&mut self, m: &str, params: &Json) -> Result<Json, (i64, String)> {
         match m {
@@ -65,14 +145,26 @@ impl Server {
                 self.agent = params["clientInfo"]["name"].as_str().map(str::to_string);
                 Ok(json!({
                     "protocolVersion": params["protocolVersion"].as_str().unwrap_or(PROTOCOL),
-                    "capabilities": { "tools": {} },
+                    "capabilities": { "tools": {}, "resources": {} },
                     "serverInfo": { "name": "luneo", "version": env!("CARGO_PKG_VERSION") },
                     "instructions": INSTRUCTIONS,
                 }))
             }
             "ping" => Ok(json!({})),
+            "resources/list" => Ok(json!({ "resources": RESOURCES.iter().map(|r| json!({
+                "uri": r.uri, "name": r.name, "description": r.description, "mimeType": "text/plain",
+            })).collect::<Vec<_>>() })),
+            "resources/templates/list" => Ok(json!({ "resourceTemplates": [] })),
+            "resources/read" => {
+                let uri = params["uri"].as_str().unwrap_or("");
+                let Some(r) = RESOURCES.iter().find(|r| r.uri == uri) else {
+                    return Err((-32002, format!("resource not found: {uri}")));
+                };
+                let text = self.read_resource(r).map_err(|e| (-32603, e))?;
+                Ok(json!({ "contents": [{ "uri": r.uri, "mimeType": "text/plain", "text": text }] }))
+            }
             "tools/list" => {
-                let tools = self.call(method::MCP_TOOLS, Json::Null).map_err(|e| (-32603, e))?;
+                let tools = self.call(method::MCP_TOOLS, json!({ "profile": self.profile })).map_err(|e| (-32603, e))?;
                 Ok(json!({ "tools": tools }))
             }
             "tools/call" => {
@@ -80,7 +172,8 @@ impl Server {
                     return Err((-32602, "tools/call: name missing".into()));
                 };
                 let p =
-                    json!({ "tool": name, "args": params["arguments"], "session": self.session, "agent": self.agent });
+                    json!({ "tool": name, "args": params["arguments"], "session": self.session, "agent": self.agent,
+                        "profile": self.profile });
                 Ok(match self.call(method::MCP_CALL, p) {
                     Ok(r) => {
                         let mut content = vec![json!({ "type": "text", "text": r["text"].as_str().unwrap_or("") })];
@@ -101,9 +194,9 @@ impl Server {
     }
 }
 
-pub fn serve() -> ExitCode {
+pub fn serve(profile: Option<String>) -> ExitCode {
     let session = std::env::var("LUNEO_SESSION").ok().and_then(|s| s.parse().ok());
-    let mut srv = Server { conn: None, session, agent: None };
+    let mut srv = Server { conn: None, session, agent: None, profile };
     let stdin = std::io::stdin();
     let mut out = std::io::stdout().lock();
     for line in stdin.lock().lines() {

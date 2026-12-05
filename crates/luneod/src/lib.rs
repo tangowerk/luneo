@@ -35,6 +35,7 @@ pub mod clipboard;
 pub mod config;
 pub mod daemon;
 pub mod desktop;
+pub mod diag;
 pub mod emoji;
 pub mod frecency;
 pub mod hypr;

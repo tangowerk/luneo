@@ -35,9 +35,11 @@ usage: luneo [--json] <command>
                                             emoji | menu (system) | keys (key binds);
                                             QUERY goes into its search (opens it)
   capture [MODE] [TARGET] [SECONDS] [[--output] OUTPUT]
-                                            MODE: screenshot | edit | text | ask | color | record,
+                                            MODE: screenshot | edit | text | ask | explain |
+                                            translate | color | record,
                                             TARGET: select (overlay) | monitor | window;
-                                            ask without TARGET: the focused monitor
+                                            ask/explain/translate without TARGET: the
+                                            focused monitor
   record [toggle|stop|pause|TARGET [OUTPUT]] screen recording: toggle = overlay in record
                                             mode, or stop the running one; pause toggles
   edit [FILE|clipboard]                     annotation editor for an image (default: the
@@ -50,8 +52,9 @@ usage: luneo [--json] <command>
 
   ask [--dry-run] [--new] <text …>         ask the AI (headless; --dry-run: calls are
                                             dry runs; --new: new conversation)
-  mcp                                       MCP server on stdin/stdout (for agents, e.g.
-                                            claude mcp add -s user luneo -- luneo mcp)
+  mcp [--profile full|core]                 MCP server on stdin/stdout (for agents, e.g.
+                                            claude mcp add -s user luneo -- luneo mcp);
+                                            core: the panel AI's smaller tool set
 
   run <action> [key=value …] [--dry-run] [--yes]
   undo [--dry-run]       revert the newest journal entry
@@ -124,7 +127,8 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if args[0] == "mcp" {
-        return mcp::serve();
+        let profile = args.iter().position(|a| a == "--profile").and_then(|i| args.get(i + 1)).cloned();
+        return mcp::serve(profile);
     }
     if args[0] == "claude-statusline" {
         return statusline::run();
@@ -238,7 +242,7 @@ fn main() -> ExitCode {
                     continue;
                 }
                 let key = match w {
-                    "screenshot" | "edit" | "text" | "ask" | "color" | "colour" | "record" => "mode",
+                    "screenshot" | "edit" | "text" | "ask" | "explain" | "translate" | "color" | "colour" | "record" => "mode",
                     "select" | "monitor" | "window" => "target",
                     _ if w.parse::<u32>().is_ok() => "delay",
                     _ => "output",
@@ -248,7 +252,7 @@ fn main() -> ExitCode {
             }
             // An output, or asking the AI (the focused monitor, not the one under the pointer),
             // goes straight to a monitor; `select` still opens the overlay.
-            let ask = p.get("mode").and_then(Json::as_str) == Some("ask");
+            let ask = matches!(p.get("mode").and_then(Json::as_str), Some("ask" | "explain" | "translate"));
             if (p.contains_key("output") || ask) && !p.contains_key("target") {
                 p.insert("target".into(), json!("monitor"));
             }

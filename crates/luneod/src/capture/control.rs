@@ -503,7 +503,7 @@ fn mouse_down(app: &mut App, a: &In) -> Result<(String, After), String> {
     let g = point(app, a, x, y)?;
     let b = button(a)?;
     if app.cap.ctl.held_buttons.iter().any(|(_, h)| *h == b) {
-        return Err("that button is held already: mouse_up first".into());
+        return Err("that button is held already: mouse:up first".into());
     }
     let (p, out, local) = move_to(app, g)?;
     press(&p, now_ms(), b, true);
@@ -822,7 +822,7 @@ fn point(app: &App, a: &In, x: f64, y: f64) -> Result<(f64, f64), String> {
     let id = a
         .image
         .or_else(|| app.cap.agent.last_image())
-        .ok_or("no image yet: call screen_capture first (or pass global: true)")?;
+        .ok_or("no image yet: call screen:capture first (or pass global: true)")?;
     let img = app.cap.agent.image(id).ok_or_else(|| format!("no image {id} (only the newest 8 are kept)"))?;
     if x < 0.0 || y < 0.0 || x > img.shown.0 as f64 || y > img.shown.1 as f64 {
         return Err(format!("{x},{y} is outside image {id} ({}x{})", img.shown.0, img.shown.1));

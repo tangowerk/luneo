@@ -110,7 +110,7 @@ pub fn parse_ref(s: &str) -> Result<u32, String> {
     let t = s.trim();
     let t = t.strip_prefix("ref=").unwrap_or(t);
     let t = t.strip_prefix('e').unwrap_or(t);
-    t.parse().map_err(|_| format!("ref {s:?}: expected e<number> from window_tree"))
+    t.parse().map_err(|_| format!("ref {s:?}: expected e<number> from ui:tree"))
 }
 
 /// Starts the worker thread on first use.

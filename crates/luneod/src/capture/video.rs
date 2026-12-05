@@ -765,7 +765,7 @@ fn area_frame(outs: &[Out], area: &Area) -> Option<(String, (f64, f64, f64, f64)
 /// Where the pill goes: an output, top/bottom and whether that output is another one than the
 /// recorded; outside the recorded area. None = only the marker dot.
 fn pill_place(app: &App, area: &Area, size: (f32, f32), margin: f32) -> Option<(String, bool, bool)> {
-    let outs: Vec<Out> = super::outputs(app);
+    let outs: Vec<Out> = super::user_outputs(app);
     let other = |name: &str| outs.iter().find(|o| o.name != name).map(|o| (o.name.clone(), true, true));
     if let Area::Output(n) = area {
         return other(n);

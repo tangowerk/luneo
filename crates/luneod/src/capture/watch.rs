@@ -213,11 +213,18 @@ pub fn call(app: &mut App, client: u64, tool: &str, args: Json, reply: Reply) {
 }
 
 /// One grab of a target (cropped), then `then`.
-fn grab(app: &mut App, src: &Source, crop: Option<(u32, u32, u32, u32)>, then: impl FnOnce(&mut App, Result<Shot, String>) + 'static) {
+/// `cursor`: with the mouse pointer (agents watching; the panel AI's picture goes without).
+fn grab(
+    app: &mut App,
+    src: &Source,
+    crop: Option<(u32, u32, u32, u32)>,
+    cursor: bool,
+    then: impl FnOnce(&mut App, Result<Shot, String>) + 'static,
+) {
     wl::grab(
         app,
         src.clone(),
-        true,
+        cursor,
         Box::new(move |app: &mut App, r| {
             then(app, r.map(|s| match crop {
                 Some(c) => super::crop_shot(&s, c),
@@ -292,7 +299,7 @@ fn wait(app: &mut App, client: u64, a: Args, t: Tgt, reply: Reply) {
     let start = Instant::now();
     let src = t.src.clone();
     let crop = t.crop;
-    grab(app, &src, crop, move |app, r| {
+    grab(app, &src, crop, true, move |app, r| {
         let base = match r {
             Ok(s) => s,
             Err(e) => return reply(app, Err(e)),
@@ -319,7 +326,7 @@ fn poll(app: &mut App, p: Poll, reply: Reply) {
         }
         let src = p.t.src.clone();
         let crop = p.t.crop;
-        grab(app, &src, crop, move |app, r| {
+        grab(app, &src, crop, true, move |app, r| {
             let s = match r {
                 Ok(s) => s,
                 Err(e) => return reply(app, Err(e)),
@@ -389,7 +396,7 @@ fn wait_stable(app: &mut App, client: u64, a: Args, t: Tgt, reply: Reply) {
     let start = Instant::now();
     let src = t.src.clone();
     let crop = t.crop;
-    grab(app, &src, crop, move |app, r| {
+    grab(app, &src, crop, true, move |app, r| {
         let last = match r {
             Ok(s) => s,
             Err(e) => return reply(app, Err(e)),
@@ -408,7 +415,7 @@ fn stable_poll(app: &mut App, st: Stable, reply: Reply) {
         }
         let src = st.t.src.clone();
         let crop = st.t.crop;
-        grab(app, &src, crop, move |app, r| {
+        grab(app, &src, crop, true, move |app, r| {
             let s = match r {
                 Ok(s) => s,
                 Err(e) => return reply(app, Err(e)),
@@ -465,7 +472,7 @@ fn text_poll(app: &mut App, tw: TextWait, reply: Reply) {
     let src = tw.t.src.clone();
     let crop = tw.t.crop;
     let round = Instant::now();
-    grab(app, &src, crop, move |app, r| {
+    grab(app, &src, crop, true, move |app, r| {
         let s = match r {
             Ok(s) => s,
             Err(e) => return reply(app, Err(e)),
@@ -534,7 +541,7 @@ fn take_frame(app: &mut App, mut s: Sheet, reply: Reply) {
     }
     let src = s.t.src.clone();
     let crop = s.t.crop;
-    grab(app, &src, crop, move |app, r| {
+    grab(app, &src, crop, true, move |app, r| {
         let shot = match r {
             Ok(x) => x,
             Err(e) => return reply(app, Err(e)),
@@ -678,13 +685,13 @@ fn ask(app: &mut App, a: Args, t: Tgt, reply: Reply) {
         return reply(app, Err(e));
     }
     if crate::ai::is_busy(app) {
-        return reply(app, Err("the palette AI is busy with another request; ai_wait waits for it".into()));
+        return reply(app, Err("the palette AI is busy with another request; panel:ai_wait waits for it".into()));
     }
     let wait = a.wait.unwrap_or(true);
     let timeout = Duration::from_secs_f64(a.timeout.unwrap_or(60.0).clamp(1.0, 300.0));
     let what = t.what.clone();
     let area = t.area.clone();
-    grab(app, &t.src, t.crop, move |app, r| {
+    grab(app, &t.src, t.crop, false, move |app, r| {
         let shot = match r {
             Ok(s) => s,
             Err(e) => return reply(app, Err(e)),
@@ -711,7 +718,7 @@ fn ask(app: &mut App, a: Args, t: Tgt, reply: Reply) {
                 }
                 let head = format!("asked the palette AI about {what} ({w}x{h} px)");
                 if !wait {
-                    return reply(app, Ok((format!("{head}; ai_wait returns the answer"), Vec::new())));
+                    return reply(app, Ok((format!("{head}; panel:ai_wait returns the answer"), Vec::new())));
                 }
                 let start = Instant::now();
                 crate::ai::wait_settled(
@@ -719,7 +726,7 @@ fn ask(app: &mut App, a: Args, t: Tgt, reply: Reply) {
                     timeout,
                     Box::new(move |app: &mut App, timed_out| {
                         let state = if timed_out {
-                            format!("still working after {:.0} s (ai_wait waits longer)", timeout.as_secs_f64())
+                            format!("still working after {:.0} s (panel:ai_wait waits longer)", timeout.as_secs_f64())
                         } else {
                             format!("done after {:.1} s", start.elapsed().as_secs_f64())
                         };
@@ -747,7 +754,7 @@ fn record_start(app: &mut App, client: u64, a: Args, t: Tgt, reply: Reply) {
                     app,
                     Ok((
                         format!(
-                            "recording {what} into {} ({}x{}); it stops after {max:.0} s of recorded time, or call screen_record with action \"pause\", \"resume\" or \"stop\"",
+                            "recording {what} into {} ({}x{}); it stops after {max:.0} s of recorded time, or call screen:record with action \"pause\", \"resume\" or \"stop\"",
                             path.display(),
                             v["w"],
                             v["h"]

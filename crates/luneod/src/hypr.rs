@@ -409,6 +409,8 @@ fn requery(app: &mut App) {
     crate::monitors::changed(app);
     crate::bluetooth::outputs_changed(app);
     if let Some(reloaded) = app.core.hypr.as_mut().and_then(|h| h.layout.take()) {
+        // A wl_output counts once Hyprland lists it (App::user_output_names).
+        crate::background::sync(app);
         crate::desktop::layout_changed(app);
         crate::wsmap::reconcile(app, reloaded);
         if reloaded {

@@ -13,6 +13,7 @@ pub mod claude;
 pub mod llm;
 pub mod mcp;
 pub mod secret;
+pub mod surface;
 pub mod worker;
 
 use std::collections::VecDeque;
@@ -55,8 +56,11 @@ pub struct Ai {
     /// without vision, size.
     pub attachment: Option<(Vec<u8>, Option<String>, (u32, u32))>,
     worker: Option<Worker>,
-    /// The running `claude -p` process (provider type claude-code).
+    /// The conversation's `claude -p` process (provider type claude-code).
     claude: Option<claude::Run>,
+    /// A warm `claude -p` for the next conversation.
+    spare: Option<claude::Spare>,
+    spare_failures: u8,
     pub session: Option<Session>,
     next_gen: u64,
     next_id: u64,
@@ -70,6 +74,8 @@ pub struct Step {
     pub ok: bool,
     /// A change outside luneo's journal (Claude Code's shell and file tools): undo can't revert it.
     pub irreversible: bool,
+    /// What the tool returned (Claude Code's own tools), shown folded under the step.
+    pub output: Option<String>,
 }
 
 impl Step {
@@ -88,6 +94,30 @@ pub struct Turn {
     pub done: bool,
     /// Journal group of the changes this turn made.
     pub group: Option<u64>,
+    pub started: Option<std::time::Instant>,
+    /// Time to the first text or tool call, and to the end (footer).
+    pub first: Option<std::time::Duration>,
+    pub took: Option<std::time::Duration>,
+}
+
+impl Turn {
+    /// "first 0.7 s · 1.1 s" once known.
+    pub fn timing(&self) -> String {
+        let f = |d: std::time::Duration| format!("{:.1} s", d.as_secs_f64());
+        match (self.first, self.took) {
+            (Some(a), Some(b)) => format!("first {} · {}", f(a), f(b)),
+            (Some(a), None) => format!("first {}", f(a)),
+            (None, Some(b)) => f(b),
+            _ => String::new(),
+        }
+    }
+
+    /// Records the first output of the reply.
+    pub fn first_output(&mut self) {
+        if self.first.is_none() {
+            self.first = self.started.map(|s| s.elapsed());
+        }
+    }
 }
 
 /// Something waiting for the user's Enter (run/allow) or Esc (skip/deny).
@@ -314,24 +344,24 @@ fn now_local() -> String {
 
 /// Compact desktop state for the model.
 pub fn snapshot(app: &App) -> String {
-    snapshot_with(app, false)
+    snapshot_with(app, false, false)
 }
 
 /// Desktop state with window geometry, pid and monitor (the read tool).
 pub fn snapshot_detail(app: &App) -> String {
-    snapshot_with(app, true)
+    snapshot_with(app, true, false)
 }
 
 /// Desktop state for external agents (`desktop_state` over MCP): the detailed snapshot plus
 /// luneo's own surfaces and the palette AI.
-pub fn desktop_state(app: &App) -> String {
-    let mut s = snapshot_with(app, true);
+pub fn desktop_state(app: &App, all_settings: bool) -> String {
+    let mut s = snapshot_with(app, true, all_settings);
     s.push_str(&ui_summary(app));
     s.push_str(&summary(app));
     s
 }
 
-fn snapshot_with(app: &App, detail: bool) -> String {
+fn snapshot_with(app: &App, detail: bool, all_settings: bool) -> String {
     let c = &app.core;
     let mut s = format!("Time: {}\n", now_local());
     if let Some(h) = c.hypr.as_ref().filter(|h| h.connected) {
@@ -383,7 +413,7 @@ fn snapshot_with(app: &App, detail: bool) -> String {
         }
     }
     if let Some(a) = &c.audio {
-        s.push_str(&format!("Audio: {}\n", a.state()));
+        s.push_str(&audio_lines(&a.state()));
     }
     if let Some(b) = &c.backlight {
         s.push_str(&format!("Brightness: {}\n", b.state()["percent"]));
@@ -396,7 +426,75 @@ fn snapshot_with(app: &App, detail: bool) -> String {
     if let Some(ai) = cfg.get_mut("ai").and_then(Json::as_object_mut) {
         ai.remove("providers");
     }
-    s.push_str(&format!("Settings: {cfg}\n"));
+    let changed = diff(&cfg, &json!(crate::config::Config::default()));
+    if all_settings {
+        s.push_str(&format!("Settings: {cfg}\n"));
+        return s;
+    }
+    match changed {
+        Some(d) => s.push_str(&format!("Settings changed from the defaults: {d}\n")),
+        None => s.push_str("Settings: all defaults\n"),
+    }
+    s
+}
+
+/// The parts of `v` that differ from `base` (None: equal). Arrays and scalars compare whole.
+fn diff(v: &Json, base: &Json) -> Option<Json> {
+    match (v, base) {
+        (Json::Object(a), Json::Object(b)) => {
+            let mut out = serde_json::Map::new();
+            for (k, x) in a {
+                match b.get(k) {
+                    Some(y) => {
+                        if let Some(d) = diff(x, y) {
+                            out.insert(k.clone(), d);
+                        }
+                    }
+                    None => {
+                        out.insert(k.clone(), x.clone());
+                    }
+                }
+            }
+            (!out.is_empty()).then_some(Json::Object(out))
+        }
+        _ => (v != base).then(|| v.clone()),
+    }
+}
+
+/// Audio as a few lines: devices (default marked), app streams.
+fn audio_lines(a: &Json) -> String {
+    let dev = |d: &Json| {
+        format!(
+            "{}{} \"{}\" {}%{}",
+            if d["default"] == true { "* " } else { "" },
+            d["name"].as_str().unwrap_or("?"),
+            d["desc"].as_str().unwrap_or(""),
+            d["percent"],
+            if d["muted"] == true { " muted" } else { "" }
+        )
+    };
+    let list = |k: &str| a[k].as_array().into_iter().flatten().map(dev).collect::<Vec<_>>().join("; ");
+    let mut s = format!("Audio outputs (* default): {}\nAudio inputs: {}\n", list("outputs"), list("inputs"));
+    let streams: Vec<String> = a["streams"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|t| {
+            format!(
+                "{} {}{} \"{}\" {}%{} → {}",
+                t["id"],
+                t["app"].as_str().unwrap_or("?"),
+                if t["pinned"] == true { " (pinned)" } else { "" },
+                t["media"].as_str().unwrap_or(""),
+                t["percent"],
+                if t["muted"] == true { " muted" } else { "" },
+                t["output"].as_str().unwrap_or("?")
+            )
+        })
+        .collect();
+    if !streams.is_empty() {
+        s.push_str(&format!("Audio streams: {}\n", streams.join("; ")));
+    }
     s
 }
 
@@ -641,9 +739,17 @@ pub fn ask(app: &mut App, text: &str, dry_run: bool, headless: bool, new: bool) 
                 && s.agent.is_none()
         });
     if !keep {
-        app.core.ai.next_id += 1;
+        // A new conversation: the old one's Claude Code process goes; the warm one takes over.
+        claude::kill(app);
+        let id = match is_claude.then(|| claude::spare_id(app, &name, dry_run)).flatten() {
+            Some(id) => id,
+            None => {
+                app.core.ai.next_id += 1;
+                app.core.ai.next_id
+            }
+        };
         app.core.ai.session = Some(Session {
-            id: app.core.ai.next_id,
+            id,
             provider: name,
             model: p.model.clone(),
             messages: Vec::new(),
@@ -663,7 +769,7 @@ pub fn ask(app: &mut App, text: &str, dry_run: bool, headless: bool, new: bool) 
     let s = app.core.ai.session.as_mut().expect("just set");
     let mut msg = format!("Desktop state:\n{snap}\nRequest: {text}");
     let ask = if image.is_some() { format!("[screenshot] {text}") } else { text.to_string() };
-    s.turns.push(Turn { ask, ..Turn::default() });
+    s.turns.push(Turn { ask, started: Some(std::time::Instant::now()), ..Turn::default() });
     s.round = 0;
     let id = s.id;
     let png = match image {
@@ -766,6 +872,7 @@ fn on_event(app: &mut App, e: Event) {
         Event::Delta { seq, text } => {
             let Some(s) = app.core.ai.session.as_mut().filter(|s| s.busy == Some(seq)) else { return };
             if let Some(t) = s.turn() {
+                t.first_output();
                 t.answer.push_str(&text);
             }
             changed(app);
@@ -773,6 +880,9 @@ fn on_event(app: &mut App, e: Event) {
         Event::Done { seq, result } => {
             let Some(s) = app.core.ai.session.as_mut().filter(|s| s.busy == Some(seq)) else { return };
             s.busy = None;
+            if let Some(t) = s.turn() {
+                t.first_output();
+            }
             match result {
                 Err(e) => finish(app, Some(e)),
                 Ok(turn) => {
@@ -853,7 +963,7 @@ fn turn_group(app: &mut App) -> u64 {
 
 /// Adds a step to the current turn; returns its index.
 fn push_step_ext(app: &mut App, effect: String, ok: bool, irreversible: bool) -> usize {
-    let step = Step { effect, ok, irreversible };
+    let step = Step { effect, ok, irreversible, output: None };
     let data = step.json();
     let mut i = 0;
     if let Some(t) = app.core.ai.session.as_mut().and_then(Session::turn) {
@@ -1014,7 +1124,10 @@ fn finish(app: &mut App, error: Option<String>) {
         t.error = error;
     }
     t.done = true;
-    let done = json!({ "session": id, "ask": t.ask, "answer": t.answer, "steps": t.steps.iter().map(Step::json).collect::<Vec<_>>(), "error": t.error });
+    t.took = t.started.map(|s| s.elapsed());
+    let ms = |d: Option<std::time::Duration>| d.map(|d| d.as_millis() as u64);
+    let done = json!({ "session": id, "ask": t.ask, "answer": t.answer, "steps": t.steps.iter().map(Step::json).collect::<Vec<_>>(), "error": t.error,
+        "first_ms": ms(t.first), "ms": ms(t.took) });
     ipc::broadcast(app, "ai.done", done);
     changed(app);
 }
@@ -1130,6 +1243,7 @@ pub fn end(app: &mut App) {
     decline_pending(app, "the palette was closed");
     if app.core.ai.session.as_ref().is_some_and(|s| !s.headless) {
         app.core.ai.session = None;
+        claude::kill(app);
     }
 }
 
@@ -1155,7 +1269,7 @@ fn changed(app: &mut App) {
 }
 
 pub fn state(app: &App) -> Json {
-    match &app.core.ai.session {
+    let mut v = match &app.core.ai.session {
         None => json!({ "session": null, "provider": provider_label(app).ok() }),
         Some(s) => json!({
             "session": s.id,
@@ -1166,10 +1280,13 @@ pub fn state(app: &App) -> Json {
             "queued": s.queue.len(),
             "agent": s.agent,
             "claude_session": s.claude,
-            "turns": s.turns.iter().map(|t| json!({ "ask": t.ask, "answer": t.answer, "steps": t.steps.iter().map(Step::json).collect::<Vec<_>>(), "error": t.error, "done": t.done })).collect::<Vec<_>>(),
+            "turns": s.turns.iter().map(|t| json!({ "ask": t.ask, "answer": t.answer, "steps": t.steps.iter().map(Step::json).collect::<Vec<_>>(), "error": t.error, "done": t.done, "timing": t.timing() })).collect::<Vec<_>>(),
             "dry_run": s.dry_run,
         }),
-    }
+    };
+    v["warm"] = json!(claude::warm_pid(app));
+    v["process"] = json!(claude::conversation_pid(app));
+    v
 }
 
 #[cfg(test)]

@@ -273,7 +273,7 @@ pub struct App {
     idle_notifier: Option<ext_idle_notifier_v1::ExtIdleNotifierV1>,
     seat: Option<wl_seat::WlSeat>,
     pub pointer_at: Option<PointerAt>,
-    mods: Modifiers,
+    pub(crate) mods: Modifiers,
     /// The seat's keymap as text (setup's key recording and key labels compile it on demand).
     pub keymap: Option<String>,
     pub theme: Theme,
@@ -444,10 +444,22 @@ impl App {
         self.output_state.outputs().filter_map(|o| self.output_state.info(&o)?.name).collect()
     }
 
-    /// Outputs the user looks at: without an agent's virtual test monitor (luneo draws nothing there).
+    /// Outputs the user looks at: without an agent's virtual test monitor (luneo draws nothing
+    /// there), and without wl_outputs Hyprland doesn't list as a monitor (B-037: a stale
+    /// `BLTEST` got backgrounds and pills). Before Hyprland's model knows any monitor, all count.
     pub fn user_output_names(&self) -> Vec<String> {
         let mut v = self.output_names();
         v.retain(|n| !crate::capture::testmon::is_test(n));
+        let mons: Vec<&str> = self
+            .core
+            .hypr
+            .as_ref()
+            .filter(|h| h.connected)
+            .map(|h| h.model.monitors.iter().map(|m| m.name.as_str()).collect())
+            .unwrap_or_default();
+        if !mons.is_empty() {
+            v.retain(|n| mons.contains(&n.as_str()));
+        }
         v
     }
 

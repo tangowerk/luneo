@@ -326,7 +326,7 @@ fn handle(app: &mut App, client: u64, req: Request) -> Result<Json, Error> {
             }
             Ok(json!({ "subscribed": s.events }))
         }
-        method::MCP_TOOLS => Ok(json!(crate::ai::mcp::tools())),
+        method::MCP_TOOLS => crate::ai::mcp::tools(&req.params).map(|t| json!(t)),
         method::PING => Ok(json!({ "version": env!("CARGO_PKG_VERSION") })),
         method::RELOAD => match daemon::reload_config(app) {
             Ok(changed) => Ok(json!({ "changed": changed })),

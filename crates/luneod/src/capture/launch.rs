@@ -63,6 +63,8 @@ pub struct Launch {
     /// Start scripts of `exec` with a workspace: their windows on the test monitor are closed
     /// (not parked) when it goes.
     pub placed: Vec<u32>,
+    /// pid → output log of commands started by `exec` (debug:output).
+    pub logs: HashMap<u32, PathBuf>,
 }
 
 pub fn tools() -> Vec<Json> {
@@ -284,6 +286,23 @@ fn log_dir() -> PathBuf {
 }
 
 /// The last `n` lines of a file.
+fn remember_log(app: &mut App, pid: u32, log: &std::path::Path) {
+    let logs = &mut app.cap.launch.logs;
+    if logs.len() >= KEEP_EXITS {
+        logs.clear();
+    }
+    logs.insert(pid, log.to_path_buf());
+}
+
+/// The exit code of a command `exec` started: Some(None) killed by a signal, None still running.
+pub fn exit_of(app: &App, pid: u32) -> Option<Option<i32>> {
+    app.cap.launch.exited.get(&pid).copied()
+}
+
+pub fn log_folder() -> PathBuf {
+    log_dir()
+}
+
 fn tail(path: &PathBuf, n: usize) -> String {
     let text = std::fs::read_to_string(path).unwrap_or_default();
     let lines: Vec<&str> = text.lines().collect();
@@ -365,6 +384,7 @@ fn exec(app: &mut App, a: Args, reply: Reply) {
             ex.insert(pid, code);
         })),
     );
+    remember_log(app, pid, &log);
     let head = format!("started {cmd} (pid {pid}); output in {}", log.display());
     if !a.wait_window.unwrap_or(true) {
         return reply(app, Ok((head, Vec::new())));
@@ -383,7 +403,7 @@ fn exec(app: &mut App, a: Args, reply: Reply) {
                     let code = code.map_or("a signal".to_string(), |c| format!("code {c}"));
                     format!("{head}\nit exited with {code} after {:.1} s, without a window. Last output:\n{}", waited.as_secs_f64(), tail(&log, 20))
                 }
-                (None, None) => format!("{head}\nno window within {:.0} s (still running; window_wait with pid {pid} waits longer)", t.as_secs_f64()),
+                (None, None) => format!("{head}\nno window within {:.0} s (still running; window:wait with pid {pid} waits longer)", t.as_secs_f64()),
             };
             reply(app, Ok((text, Vec::new())))
         }),
@@ -448,6 +468,7 @@ fn exec_on(app: &mut App, a: Args, cmd: String, cwd: Option<PathBuf>, ws: String
         placed.retain(|p| std::path::Path::new(&format!("/proc/{p}")).exists());
         placed.push(pid);
         save_placed(&app.cap.launch.placed);
+        remember_log(app, pid, &log);
         let head = format!("started {cmd} (pid {pid}) on workspace {ws}; output in {}", log.display());
         if !a.wait_window.unwrap_or(true) {
             return reply(app, Ok((head, Vec::new())));
@@ -476,7 +497,7 @@ fn exec_on(app: &mut App, a: Args, cmd: String, cwd: Option<PathBuf>, ws: String
                         tail(&log, 20)
                     ),
                     (None, None) => format!(
-                        "{head}\nno window within {:.0} s (still running; window_wait with pid {pid} waits longer)",
+                        "{head}\nno window within {:.0} s (still running; window:wait with pid {pid} waits longer)",
                         t.as_secs_f64()
                     ),
                 };
@@ -547,7 +568,7 @@ pub fn after_launch(app: &mut App, before: HashSet<String>, state: &Json, effect
                 Some(c) => format!("{effect}\n{} (after {:.1} s)", describe(app, &c), waited.as_secs_f64()),
                 None => format!(
                     "{effect}\nno new window within {WAIT_DEFAULT:.0} s{}",
-                    pid.map_or(String::new(), |p| format!(" (window_wait with pid {p} or the app's class waits longer)"))
+                    pid.map_or(String::new(), |p| format!(" (window:wait with pid {p} or the app's class waits longer)"))
                 ),
             };
             reply(app, Ok((text, Vec::new())))

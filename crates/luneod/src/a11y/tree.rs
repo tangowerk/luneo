@@ -378,7 +378,7 @@ pub fn write(nodes: &[Node], interactive_only: bool, budget: usize, refs: &mut d
     if left_out > 0 {
         out += &format!(
             "… {left_out} more nodes left out (size limit){}\n",
-            cut_at.map_or(String::new(), |r| format!("; window_tree with ref=e{r} or a parent's ref shows them"))
+            cut_at.map_or(String::new(), |r| format!("; ui:tree with ref=e{r} or a parent's ref shows them"))
         );
     }
     out

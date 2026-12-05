@@ -73,6 +73,8 @@ pub enum Hit {
     Open,
     /// Row of the card's main list (index into the shown list).
     Row(usize),
+    /// A line of the AI conversation (index into all its lines).
+    AiLine(usize),
     /// Notification action button (item id, action key).
     Action(String, String),
     /// Reply button of a notification.

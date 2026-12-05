@@ -39,8 +39,15 @@ fn offered(name: &str) -> bool {
     !name.starts_with("ai.") && !name.starts_with("capture.") && !name.starts_with("agent.") && name != "panel.type"
 }
 
-/// MCP tool list: every offered action plus the two read tools.
-pub fn tools() -> Vec<Json> {
+/// The grouped MCP tool list of a profile (`mcp.tools`).
+pub fn tools(params: &Json) -> Result<Vec<Json>, Error> {
+    let profile = super::surface::Profile::parse(params["profile"].as_str())
+        .map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
+    Ok(super::surface::tools(&internal_tools(), profile))
+}
+
+/// Every internal tool: one per offered action plus the read and agent tools.
+pub fn internal_tools() -> Vec<Json> {
     let mut v: Vec<Json> = actions::list()
         .into_iter()
         .filter(|a| offered(&a.name))
@@ -61,7 +68,9 @@ pub fn tools() -> Vec<Json> {
     v.push(json!({
         "name": READ_STATE,
         "description": "Read the current desktop state: windows (address, class, title, workspace, monitor, pid, position, size, floating/tiled, fullscreen), workspaces, monitors, audio, brightness, battery, network, settings, notification count, luneo's own UI (palette open + input, info panel, toasts on screen, recording) and the palette AI (provider, idle / working / waiting for a confirmation, last request and answer).",
-        "inputSchema": { "type": "object", "properties": {} },
+        "inputSchema": { "type": "object", "properties": {
+            "settings": { "type": "boolean", "description": "all of luneo's settings (default: only those changed from the defaults)" },
+        } },
     }));
     v.push(json!({ "name": READ_NOTES, "description": NOTES_DOC, "inputSchema": { "type": "object", "properties": {} } }));
     v.push(json!({
@@ -76,6 +85,7 @@ pub fn tools() -> Vec<Json> {
     v.extend(crate::capture::clip::tools());
     v.extend(crate::capture::testmon::tools());
     v.extend(crate::a11y::tools());
+    v.extend(crate::diag::tools());
     v.push(json!({
         "name": READ_APPS,
         "description": "Search the installed applications by name, purpose or keyword; returns names, desktop ids and their extra actions.",
@@ -94,6 +104,9 @@ struct CallParams {
     session: Option<u64>,
     /// MCP client name (external agents).
     agent: Option<String>,
+    /// Tool profile of the client (`luneo mcp --profile`).
+    #[serde(default)]
+    profile: Option<String>,
 }
 
 fn text(t: impl Into<String>, is_error: bool) -> Option<Result<Json, Error>> {
@@ -102,13 +115,24 @@ fn text(t: impl Into<String>, is_error: bool) -> Option<Result<Json, Error>> {
 
 /// Handles `mcp.call`. None: the reply waits for the user (sent through `ipc::reply`).
 pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result<Json, Error>> {
-    let p: CallParams = match serde_json::from_value(params) {
+    let mut p: CallParams = match serde_json::from_value(params) {
         Ok(p) => p,
         Err(e) => return Some(Err(Error::new(code::INVALID_PARAMS, e.to_string()))),
     };
-    let args = if p.args.is_null() { json!({}) } else { p.args };
+    let args = if p.args.is_null() { json!({}) } else { std::mem::take(&mut p.args) };
+    // The palette's own AI always gets the core profile, whatever its proxy says.
+    let profile = match p.session {
+        Some(_) => Ok(super::surface::Profile::Core),
+        None => super::surface::Profile::parse(p.profile.as_deref()),
+    };
+    let resolved = profile.and_then(|pr| super::surface::resolve(&p.tool, args, pr));
+    let (tool, args) = match resolved {
+        Ok(r) => r,
+        Err(e) => return text(e, true),
+    };
+    p.tool = tool;
     if p.tool == READ_STATE {
-        return text(super::desktop_state(app), false);
+        return text(super::desktop_state(app, args["settings"].as_bool() == Some(true)), false);
     }
     if p.tool == READ_NOTES {
         return text(super::notifications(app), false);
@@ -137,8 +161,8 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
     if p.tool == READ_APPS {
         return text(find_apps(app, args["query"].as_str().unwrap_or("")), false);
     }
-    // Waiting for a window changes nothing: free like the other read tools.
-    if p.tool == crate::capture::launch::WINDOW_WAIT {
+    // Waiting for a window and diagnosis change nothing: free like the other read tools.
+    if p.tool == crate::capture::launch::WINDOW_WAIT || crate::diag::is_tool(&p.tool) {
         agent_tool(app, client, req, &p.tool, args);
         return None;
     }
@@ -152,9 +176,11 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
         let live = app.core.ai.session.as_ref().is_some_and(|s| s.id == sid);
         return session_tool(app, client, req, &p.tool, args, action, live);
     }
-    // Read-only actions (notify_list …) need no grant.
+    // Actions that only read (notify.list …) need no grant. Class ReadOnly alone isn't enough:
+    // it also covers actions without undo that do change something (lock, suspend, eject …).
     if let Some(info) = &action
         && info.class == Class::ReadOnly
+        && READS.contains(&info.name.as_str())
     {
         let r = actions::run(app, Call { name: info.name.clone(), params: args }, false, false, true);
         return match r {
@@ -193,6 +219,9 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
 /// Second line of the grant question.
 const GRANT_DETAIL: &str = "screen, mouse, keyboard, apps, settings and the clipboard for this connection, without further questions (ends with it or after 30 min unused; Super+Ctrl+Esc stops it) · enter allows · esc denies";
 
+/// Actions an external agent may call without the grant: they only read.
+const READS: &[&str] = &["notify.list", "music.search", "hypr.preview", "network.scan", "bluetooth.discover"];
+
 /// Actions that keep their confirmation under a grant and in the palette AI.
 pub const POWER: [&str; 3] = ["system.logout", "system.reboot", "system.shutdown"];
 
@@ -206,6 +235,7 @@ fn is_agent_tool(tool: &str) -> bool {
         || clip::is_tool(tool)
         || tool == testmon::TOOL
         || crate::a11y::is_tool(tool)
+        || crate::diag::is_tool(tool)
 }
 
 /// A tool call of a connection with a grant (also right after the user granted it).
@@ -328,6 +358,8 @@ pub fn agent_tool(app: &mut App, client: u64, req: u64, tool: &str, args: Json) 
     if crate::capture::control::is_tool(tool) {
         let tool = tool.to_string();
         crate::a11y::with_ref(app, args, reply, move |app, args, reply| crate::capture::control::call(app, &tool, args, reply));
+    } else if crate::diag::is_tool(tool) {
+        crate::diag::call(app, tool, args, reply);
     } else if crate::a11y::is_tool(tool) {
         crate::a11y::call(app, client, tool, args, reply);
     } else if crate::capture::launch::is_tool(tool) {

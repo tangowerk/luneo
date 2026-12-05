@@ -135,6 +135,7 @@ pub fn deliver(app: &mut App, mode: Mode, shot: Shot, class: Option<String>) {
         Mode::Edit => save(app, shot, class, true),
         Mode::Text => ocr(app, shot),
         Mode::Ask => ask(app, shot),
+        Mode::Explain | Mode::Translate => ask_fixed(app, shot, mode),
         Mode::Color | Mode::Rec => {}
     }
 }
@@ -439,6 +440,59 @@ pub fn color_picked(app: &mut App, c: [u8; 3], fmt: u8) {
 /// Attaches the shot to the palette AI and opens it for the question.
 pub fn ask(app: &mut App, shot: Shot) {
     ask_then(app, shot, None);
+}
+
+/// The user's language for explanations and translations, from the locale (de_DE → German).
+fn user_language() -> String {
+    let lang = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty() && v != "C"));
+    let code = lang.as_deref().unwrap_or("en").split(['_', '.', '@']).next().unwrap_or("en").to_lowercase();
+    match code.as_str() {
+        "de" => "German",
+        "en" => "English",
+        "fr" => "French",
+        "es" => "Spanish",
+        "it" => "Italian",
+        "nl" => "Dutch",
+        "pl" => "Polish",
+        "pt" => "Portuguese",
+        "ar" => "Arabic",
+        "tr" => "Turkish",
+        "ja" => "Japanese",
+        "zh" => "Chinese",
+        _ => return code,
+    }
+    .to_string()
+}
+
+/// The fixed question of explain / translate.
+pub fn fixed_prompt(mode: Mode) -> String {
+    let lang = user_language();
+    match mode {
+        Mode::Translate => {
+            format!("Translate the text in this picture into {lang} (if it is {lang} already: into English). Only the translation, any length.")
+        }
+        _ => format!("Explain in {lang} what this picture shows (up to five short sentences)."),
+    }
+}
+
+/// Explain / translate: attaches the shot and asks the fixed question at once.
+fn ask_fixed(app: &mut App, shot: Shot, mode: Mode) {
+    if !crate::palette::is_open(app) {
+        crate::palette::open(app, None);
+    }
+    ask_then(
+        app,
+        shot,
+        Some(Box::new(move |app: &mut App, r: Result<(), String>| {
+            if let Err(e) = r {
+                return failed(app, &e);
+            }
+            crate::palette::set_query(app, &format!("< {}", fixed_prompt(mode)));
+            if let Err(e) = crate::palette::submit_ai(app) {
+                failed(app, &e);
+            }
+        })),
+    );
 }
 
 /// Called once the shot is attached (or preparing it failed).

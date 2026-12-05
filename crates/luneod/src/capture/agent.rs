@@ -70,6 +70,8 @@ pub struct Agent {
     pub grants: HashMap<u64, Grant>,
     /// Connections whose control the user stopped (kill switch, pill): never asked again.
     pub revoked: HashSet<u64>,
+    /// The current screen:capture call hides the pointer (`cursor: false`).
+    no_cursor: bool,
 }
 
 impl Agent {
@@ -237,6 +239,7 @@ pub fn tools() -> Vec<Json> {
                     "output": { "type": "string" },
                     "save": { "type": "boolean" },
                     "file": { "type": "string" },
+                    "cursor": { "type": "boolean", "description": "false: without the mouse pointer (default: with it)" },
                     "window": { "type": "string" },
                     "x": { "type": "number" }, "y": { "type": "number" }, "w": { "type": "number" }, "h": { "type": "number" }
                 }
@@ -321,6 +324,7 @@ struct Args {
     h: Option<f64>,
     save: Option<bool>,
     file: Option<String>,
+    cursor: Option<bool>,
     reference: Option<String>,
     reference_image: Option<u64>,
     fuzz: Option<f64>,
@@ -385,6 +389,7 @@ pub fn call(app: &mut App, tool: &str, args: Json, reply: Reply) {
 }
 
 fn capture(app: &mut App, a: Args, reply: Reply) {
+    app.cap.agent.no_cursor = a.cursor == Some(false);
     let target = a.target.clone().unwrap_or_else(|| if a.window.is_some() { "window".into() } else { "monitor".into() });
     let outs = super::outputs(app);
     match target.as_str() {
@@ -398,6 +403,8 @@ fn capture(app: &mut App, a: Args, reply: Reply) {
             grab_one(app, Source::Output(o.name), None, what, map, reply);
         }
         "all" => {
+            // The user's monitors (B-039); an agent's test monitor is taken by its name.
+            let outs = super::user_outputs(app);
             let n = outs.len();
             if n == 0 {
                 return reply(app, Err("no outputs".into()));
@@ -478,11 +485,12 @@ fn capture(app: &mut App, a: Args, reply: Reply) {
 fn grab_one(app: &mut App, src: Source, crop: Option<(u32, u32, u32, u32)>, what: String, map: Map, reply: Reply) {
     // The agent's click ring would be in the picture: hide it and let the compositor catch up.
     let wait = super::control::hide_ring(app);
+    let cursor = !app.cap.agent.no_cursor;
     let go = move |app: &mut App| {
         wl::grab(
             app,
             src,
-            true,
+            cursor,
             Box::new(move |app: &mut App, r| match r {
                 Ok(s) => {
                     let mut map = map;
@@ -538,7 +546,7 @@ pub(super) fn hand_out(app: &mut App, s: Shot, what: String, map: Map, reply: Re
                 }
                 let f = full.0 as f64 / shown.0 as f64;
                 let text = format!(
-                    "image {id}: {what}. Shown at {}x{} px; full resolution {}x{} px (1 image px = {f:.2} screen px). screen_zoom {id} with x, y, w, h in this image's pixels looks closer; mouse tools take x, y in this image's pixels.",
+                    "image {id}: {what}. Shown at {}x{} px; full resolution {}x{} px (1 image px = {f:.2} screen px). screen:zoom with image {id} and x, y, w, h in this image's pixels looks closer; mouse tools take x, y in this image's pixels.",
                     shown.0, shown.1, full.0, full.1
                 );
                 reply(app, Ok((text, vec![base64(&jpg)])));

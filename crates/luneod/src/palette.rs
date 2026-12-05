@@ -339,6 +339,12 @@ pub struct Palette {
     wheel: f32,
     /// Search in the AI view (Ctrl+F): text and current hit (wraps at the hit count).
     ai_find: Option<(String, usize)>,
+    /// Picked lines of the AI view (anchor, head; indices into all its lines): Ctrl+C copies them.
+    ai_pick: Option<(usize, usize)>,
+    /// Unfolded tool outputs: (turn index in the session, step index).
+    ai_unfold: std::collections::HashSet<(usize, usize)>,
+    /// AI view at the last paint: each line's text and, for a fold line, the output it opens.
+    ai_text: std::cell::RefCell<Vec<(String, Option<(usize, usize)>)>>,
     /// Ctrl+A: the whole query is selected (typing replaces it, Backspace clears it).
     all: bool,
 }
@@ -376,6 +382,9 @@ impl Palette {
             ai_lines: Cell::new((0, 0, 0)),
             wheel: 0.0,
             ai_find: None,
+            ai_pick: None,
+            ai_unfold: std::collections::HashSet::new(),
+            ai_text: std::cell::RefCell::new(Vec::new()),
             all: false,
         }
     }
@@ -585,6 +594,8 @@ fn menu_entries(app: &App) -> Vec<Entry> {
         add("edit", "Edit last screenshot".into(), String::new(), call("capture.edit", json!({})), "annotate draw arrow markup pixelate crop");
         add("text", "Recognise text".into(), "select".into(), cap("text", "select", 0), "ocr text read copy capture");
         add("color", "Colour picker".into(), String::new(), cap("color", "select", 0), "color colour pick eyedropper hex");
+        add("explain", "Explain screen region".into(), "select".into(), cap("explain", "select", 0), "ai what is this erklären explain capture");
+        add("translate", "Translate screen region".into(), "select".into(), cap("translate", "select", 0), "ai übersetzen translate language capture");
     }
     let dnd = app.core.config.notify.dnd;
     add("dnd", "Do not disturb".into(), on_off(dnd).into(), call("notify.dnd", json!({ "on": !dnd })), "dnd notifications quiet");
@@ -2525,6 +2536,56 @@ fn ai_view_key(app: &mut App, k: &KeyIn, empty: bool) -> bool {
             p.ai_find = Some((String::new(), 0));
             return true;
         }
+        Keysym::c | Keysym::C if k.ctrl && p.ai_pick.is_some() => {
+            if let Some((text, n)) = ai_picked(p) {
+                match crate::clipboard::copy_text(app, &text) {
+                    Ok(_) => set_note(app, format!("{n} line{} copied", if n == 1 { "" } else { "s" }), false),
+                    Err(e) => set_note(app, e, true),
+                }
+            }
+            return true;
+        }
+        Keysym::Up | Keysym::Down if k.shift && empty && p.ai_find.is_none() => {
+            // Pick lines by keyboard: from the newest line visible, then extend.
+            let (total, fit, _) = p.ai_lines.get();
+            if total == 0 {
+                return true;
+            }
+            let up = k.sym == Keysym::Up;
+            p.ai_pick = Some(match p.ai_pick {
+                None => {
+                    let last = total - 1 - p.ai_scroll.get().min(total - 1);
+                    (last, last)
+                }
+                Some((a, b)) => (a, if up { b.saturating_sub(1) } else { (b + 1).min(total - 1) }),
+            });
+            // Keep the head in view.
+            let head = p.ai_pick.map_or(0, |x| x.1);
+            let end = total - p.ai_scroll.get();
+            if head < end.saturating_sub(fit) {
+                p.ai_scroll.set(total - (head + fit).min(total));
+            } else if head >= end {
+                p.ai_scroll.set(total - 1 - head);
+            }
+            return true;
+        }
+        Keysym::Escape if p.ai_pick.is_some() && p.ai_find.is_none() => {
+            p.ai_pick = None;
+            return true;
+        }
+        Keysym::Return | Keysym::KP_Enter if empty && p.ai_find.is_none() && p.ai_pick.is_some() => {
+            // Enter with the pick's head on a fold line opens / closes its output.
+            let i = p.ai_pick.map_or(0, |x| x.1);
+            let fold = p.ai_text.borrow().get(i).and_then(|l| l.1);
+            if let Some(key) = fold {
+                if !p.ai_unfold.remove(&key) {
+                    p.ai_unfold.insert(key);
+                }
+                // Lines below move: keep only the fold line picked.
+                p.ai_pick = Some((i, i));
+                return true;
+            }
+        }
         Keysym::c | Keysym::C if k.ctrl => {
             let answer = app.core.ai.session.as_ref().and_then(|s| s.turns.last()).map(|t| t.answer.trim().to_string());
             match answer.filter(|a| !a.is_empty()) {
@@ -2899,6 +2960,36 @@ pub fn key(app: &mut App, k: KeyIn) {
 
 /// A click on row `i` of the main list (or the AI view's confirm/undo rows): runs it like
 /// Enter.
+/// A click on a line of the AI view: a fold line opens / closes its output; otherwise the line
+/// is picked (Shift: the range from the picked one), a second click on it drops the pick.
+pub fn click_ai_line(app: &mut App, i: usize) {
+    let shift = app.mods.shift;
+    let Some(p) = app.ui.pal.open.as_mut() else { return };
+    p.area = Area::Main;
+    let fold = p.ai_text.borrow().get(i).and_then(|l| l.1);
+    if let Some(key) = fold.filter(|_| !shift) {
+        if !p.ai_unfold.remove(&key) {
+            p.ai_unfold.insert(key);
+        }
+        p.ai_pick = None;
+        return;
+    }
+    p.ai_pick = match p.ai_pick {
+        Some((a, _)) if shift => Some((a, i)),
+        Some((a, b)) if a == i && b == i => None,
+        _ => Some((i, i)),
+    };
+}
+
+/// The picked lines of the AI view as text.
+fn ai_picked(p: &Palette) -> Option<(String, usize)> {
+    let (a, b) = p.ai_pick?;
+    let (a, b) = (a.min(b), a.max(b));
+    let lines = p.ai_text.borrow();
+    let picked: Vec<&str> = lines.get(a..=b.min(lines.len().saturating_sub(1)))?.iter().map(|l| l.0.as_str()).collect();
+    Some((picked.join("\n"), picked.len()))
+}
+
 pub fn click_row(app: &mut App, i: usize) {
     let ai = ai_view(app);
     let Some(p) = app.ui.pal.open.as_mut() else { return };
@@ -2922,6 +3013,8 @@ pub fn click_row(app: &mut App, i: usize) {
 /// What the AI view shows (copied out of the session for painting).
 pub struct AiView {
     pub turns: Vec<crate::ai::Turn>,
+    /// Index of `turns[0]` in the session (older turns aren't shown).
+    turn_base: usize,
     pub busy: bool,
     rows: Vec<AiRow>,
     sel: usize,
@@ -2936,6 +3029,7 @@ fn ai_view_model(app: &App) -> Option<AiView> {
     let n = s.turns.len();
     Some(AiView {
         turns: s.turns[n.saturating_sub(MAX_TURNS)..].to_vec(),
+        turn_base: n.saturating_sub(MAX_TURNS),
         busy: s.busy.is_some(),
         rows: ai_rows(app),
         sel: app.ui.pal.open.as_ref().map_or(0, |p| p.ai_sel),
@@ -3000,16 +3094,16 @@ fn paint_ai(c: &mut Canvas, t: &Theme, p: &Palette, v: &AiView, x: f32, y: f32, 
     let lh = (t.fs_body * 1.5).round();
     let rows_h = v.rows.len() as f32 * ROW_H;
     let tw = w - 2.0 * pad;
-    // (text, font, colour, indent)
-    let mut lines: Vec<(String, Font, luneo_render::Rgba, f32)> = Vec::new();
+    // (text, font, colour, indent, fold: the tool output this line opens or closes)
+    let mut lines: Vec<(String, Font, luneo_render::Rgba, f32, Option<(usize, usize)>)> = Vec::new();
     for (i, turn) in v.turns.iter().enumerate() {
         if i > 0 {
-            lines.push((String::new(), bf, t.muted, 0.0));
+            lines.push((String::new(), bf, t.muted, 0.0, None));
         }
         for l in wrap(c, &turn.ask, bf, tw - 16.0) {
-            lines.push((l, bf, t.muted, 0.0));
+            lines.push((l, bf, t.muted, 0.0, None));
         }
-        for step in &turn.steps {
+        for (si, step) in turn.steps.iter().enumerate() {
             let (mark, col) = match (step.ok, step.irreversible) {
                 (false, _) => ("×", t.warn),
                 (true, false) => ("•", t.accent),
@@ -3018,24 +3112,43 @@ fn paint_ai(c: &mut Canvas, t: &Theme, p: &Palette, v: &AiView, x: f32, y: f32, 
             let effect =
                 if step.irreversible { format!("{} · not undoable", step.effect) } else { step.effect.clone() };
             for (j, l) in wrap(c, &effect, sf, tw - 32.0).into_iter().enumerate() {
-                lines.push((if j == 0 { format!("{mark} {l}") } else { format!("  {l}") }, sf, col, 16.0));
+                lines.push((if j == 0 { format!("{mark} {l}") } else { format!("  {l}") }, sf, col, 16.0, None));
+            }
+            // Claude Code's tool output: one fold line, the output below it when unfolded.
+            if let Some(out) = step.output.as_deref() {
+                let key = (v.turn_base + i, si);
+                let n = out.lines().count();
+                let open = p.ai_unfold.contains(&key);
+                let head = if open {
+                    "− output (enter or click folds)".to_string()
+                } else {
+                    format!("+ {n} line{} of output", if n == 1 { "" } else { "s" })
+                };
+                lines.push((head, sf, t.faint, 32.0, Some(key)));
+                if open {
+                    for l in wrap(c, out, sf, tw - 48.0) {
+                        lines.push((l, sf, t.muted, 40.0, None));
+                    }
+                }
             }
         }
         let answer = turn.answer.trim();
         if !answer.is_empty() {
             for l in wrap(c, answer, af, tw - 16.0) {
-                lines.push((l, af, t.text, 16.0));
+                lines.push((l, af, t.text, 16.0, None));
             }
         }
         if let Some(e) = &turn.error {
             for l in wrap(c, e, sf, tw - 16.0) {
-                lines.push((l, sf, t.warn, 16.0));
+                lines.push((l, sf, t.warn, 16.0, None));
             }
         }
         if !turn.done && answer.is_empty() && turn.steps.is_empty() {
-            lines.push(("…".into(), af, t.faint, 16.0));
+            lines.push(("…".into(), af, t.faint, 16.0, None));
         }
     }
+    *p.ai_text.borrow_mut() = lines.iter().map(|l| (l.0.clone(), l.4)).collect();
+    let pick = p.ai_pick.map(|(a, b)| (a.min(b), a.max(b)));
     let find = p.ai_find.as_ref();
     let mut fit_n = (((h - rows_h - 8.0) / lh).floor().max(1.0)) as usize;
     let mut cy = y + 6.0 + lh / 2.0;
@@ -3080,7 +3193,11 @@ fn paint_ai(c: &mut Canvas, t: &Theme, p: &Palette, v: &AiView, x: f32, y: f32, 
         let hint_w = c.measure("enter next · esc ends", sf);
         c.text(x + pad + tw - hint_w, y + 6.0 + lh / 2.0, "enter next · esc ends", sf, t.faint);
     }
-    for (i, (text, f, col, indent)) in lines.into_iter().enumerate().skip(start).take(end - start) {
+    for (i, (text, f, col, indent, _)) in lines.into_iter().enumerate().skip(start).take(end - start) {
+        if pick.is_some_and(|(a, b)| (a..=b).contains(&i)) {
+            c.rrect(x + pad - 4.0, cy - lh / 2.0, tw + 8.0, lh, 4.0, t.accent.with_alpha(0.18));
+        }
+        hits.push(x, cy - lh / 2.0, w, lh, Hit::AiLine(i));
         if matches.binary_search(&i).is_ok() {
             let a = if Some(i) == cur { 0.30 } else { 0.12 };
             c.rrect(x + pad + indent - 4.0, cy - lh / 2.0, tw - indent + 8.0, lh, 4.0, t.accent.with_alpha(a));
@@ -3502,11 +3619,12 @@ pub fn footer(p: &Palette, ai: Option<&AiView>, area: Area) -> (String, Option<(
                 } else if p.ai_find.is_some() {
                     "type to find · enter/↓ next · ↑ previous · esc ends"
                 } else if v.rows.is_empty() {
-                    "follow-up + enter · pgup/pgdn scroll · ctrl+f find · ctrl+c copy · esc back"
+                    "follow-up + enter · shift+↑↓ or click pick lines · ctrl+c copy · ctrl+f find · esc back"
                 } else {
                     "enter on a row runs it · pgup/pgdn scroll · ctrl+f find · esc back"
                 };
-                format!("{h}   {}", v.provider)
+                let timing = v.turns.last().filter(|_| !v.busy).map(crate::ai::Turn::timing).unwrap_or_default();
+                if timing.is_empty() { format!("{h}   {}", v.provider) } else { format!("{h}   {} · {timing}", v.provider) }
             }
             None if matches!(p.secret, Some(Secret::Wifi(_))) => "enter connect · ctrl+v paste · esc cancel".to_string(),
             None if p.secret.is_some() => "enter store · ctrl+v paste · esc cancel".to_string(),

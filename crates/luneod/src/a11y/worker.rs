@@ -127,7 +127,7 @@ impl Refs {
     }
 
     fn of(&self, r: u32) -> Result<(Obj, String), String> {
-        self.by_id.get(&r).cloned().ok_or_else(|| format!("unknown ref e{r}: read the window again (window_tree)"))
+        self.by_id.get(&r).cloned().ok_or_else(|| format!("unknown ref e{r}: read the window again (ui:tree)"))
     }
 }
 
@@ -344,7 +344,7 @@ fn where_job(st: &mut State, r: u32) -> Result<Out, String> {
     let n = node(st.bus()?, &o)?;
     let ext = n.ext.filter(|e| e.2 > 0 && e.3 > 0).ok_or_else(|| format!("{} has no position on screen", label(&n)))?;
     if !n.has(tree::S_SHOWING) {
-        return Err(format!("{} isn't showing (scrolled out or hidden): window_act scroll first", label(&n)));
+        return Err(format!("{} isn't showing (scrolled out or hidden): ui:act scroll first", label(&n)));
     }
     Ok(Out { text: label(&n), place: Some((win, ext)), ..Out::default() })
 }
@@ -412,7 +412,7 @@ fn act_job(st: &mut State, r: u32, act: Act) -> Result<Out, String> {
                 // No main action (GTK4 list rows and grid cells): what a person would do.
                 Err(e) if name.is_none() => {
                     if win.is_empty() {
-                        return Err(format!("{e}: click it with mouse_click and ref=e{r}"));
+                        return Err(format!("{e}: click it with mouse:click and ref=e{r}"));
                     }
                     // A list row (GTK4 sidebar): selecting it moves no keyboard focus, a click
                     // activates it. The main thread clicks only in a visible window and falls

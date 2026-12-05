@@ -883,7 +883,7 @@ struct LaunchParams {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct CaptureParams {
-    /// screenshot (default), text, ask, color or record.
+    /// screenshot (default), edit, text, ask, explain, translate, color or record.
     mode: Option<String>,
     /// select (overlay, default), monitor or window (the active one).
     target: Option<String>,
@@ -1965,7 +1965,7 @@ fn panel_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let t = query.trim_start();
     let shell = t.strip_prefix('>').is_some_and(|c| !c.trim().is_empty());
     if submit && !shell && t.strip_prefix('<').is_none_or(|q| q.trim().is_empty()) {
-        return Err(Error::new(code::INVALID_PARAMS, "submit works only for AI requests (\"< …\") and shell commands (\"> …\"); press Enter with key_press for other entries"));
+        return Err(Error::new(code::INVALID_PARAMS, "submit works only for AI requests (\"< …\") and shell commands (\"> …\"); press Enter with keyboard:press for other entries"));
     }
     if submit && mode != palette::Mode::All {
         return Err(Error::new(code::INVALID_PARAMS, "submit needs mode all"));
@@ -2657,7 +2657,7 @@ fn net_connect(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
             if w.secured() {
                 return Err(Error::new(
                     code::INVALID_PARAMS,
-                    format!("{} needs a password: the user joins it in the panel (panel_show mode network)", w.ssid),
+                    format!("{} needs a password: the user joins it in the panel (panel:show mode network)", w.ssid),
                 ));
             }
             if !dry {

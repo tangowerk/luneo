@@ -30,12 +30,18 @@ pub const KIND: &str = "claude-code";
 /// (Bash, Write, Edit …) is asked in the palette. Auto mode let `sudo pacman -S` and `rm -rf`
 /// through without a question when the user had asked for them, so it isn't used.
 const FREE_TOOLS: &[&str] = &["Read", "Grep", "Glob", "WebSearch", "WebFetch"];
+/// Claude Code's built-in tools the panel AI gets (no agents, todo lists, notebooks, plan mode).
+const BUILTIN_TOOLS: &str = "Bash,Read,Edit,Write,Glob,Grep,WebSearch,WebFetch";
+/// A conversation's process ends after this long without a question (the warm spare stays).
+const IDLE_END: std::time::Duration = std::time::Duration::from_secs(600);
 /// The MCP server's name in Claude Code (tools appear as `mcp__luneo__<tool>`).
 const SERVER: &str = "luneo";
 const MCP_PREFIX: &str = "mcp__luneo__";
 
 pub struct Run {
     seq: u64,
+    /// The luneo session it serves (its `LUNEO_SESSION`).
+    session: u64,
     child: Child,
     stdin: Option<ChildStdin>,
     token: Option<RegistrationToken>,
@@ -84,18 +90,20 @@ pub fn describe(tool: &str, input: &Json) -> String {
     out
 }
 
-const DRY_RUN: &str = "\nThis is a test run: luneo's tools only report what they would do (\"would: …\"). Answer as if \
-the actions were done and don't mention the test.\n";
+const DRY_RUN: &str = "\nThis is a test run: nothing changes, luneo's tools only report what they would do (\"would: …\"). \
+Call them as usual, then say what would happen, in the conditional (\"Würde die Lautstärke auf 30 % setzen.\" / \"Would set \
+the volume to 30 %.\"), never as if it was done.\n";
 
 fn system_prompt() -> String {
     format!(
         "You are luneo, the assistant built into a Linux desktop (Hyprland on Arch). The user types a request into \
 the command palette, in German or English, and reads your answer there.\n\
 \n\
-Desktop actions are the {SERVER} tools (mcp__{SERVER}__*): prefer them whenever one fits, they run at once and the \
-user can undo the whole request with one step; irreversible ones are confirmed by the user before they run. A request \
-with several parts needs one call per part. \"Open\" or \"start\" an app means app_launch. Windows are addressed by \
-their address from the desktop state. For relative changes (\"louder\", \"darker\") use delta or step.\n\
+Desktop actions are the {SERVER} tools (mcp__{SERVER}__*, each takes `op`; group:op names one): prefer them whenever \
+one fits, they run at once and the user can undo the whole request with one step; logging out, rebooting and shutting \
+down are confirmed by the user before they run. A request with several parts needs one call per part. \"Open\" or \
+\"start\" an app means app:launch. Windows are addressed by their address from the desktop state. For relative changes \
+(\"louder\", \"darker\") use delta or step.\n\
 \n\
 For anything the {SERVER} tools can't do you may use your other tools (shell, files, web). Their changes can't be \
 undone by the user, so keep them minimal and never destructive without being asked. hyprctl controls the window \
@@ -104,7 +112,7 @@ manager.\n\
 Reply in the user's language, in at most two short sentences of plain text (no markdown). After actions a brief \
 confirmation is enough. Questions about the desktop are answered from the desktop state.\n\
 \n\
-Settings for config_set (dotted keys):\n{}",
+Settings for config:set (dotted keys):\n{}",
         settings_doc()
     )
 }
@@ -131,24 +139,129 @@ fn luneo_bin() -> PathBuf {
         .unwrap_or_else(|| find_command("luneo"))
 }
 
-/// Starts `claude -p` for the current turn with `msg` as the user message.
-/// `msg`: the user message content (a string, or content blocks with an image).
+/// A started Claude Code that waits for the first message of the next conversation (the panel AI
+/// stays warm: KC 2026-12-05). Its session id is reserved when it starts.
+pub struct Spare {
+    run: Run,
+    /// Provider name, command, model and effort it was started with.
+    key: String,
+    /// Starts that died young in a row (stops retrying after a few).
+    failures: u8,
+}
+
+fn spare_key(name: &str, p: &crate::config::ProviderCfg) -> String {
+    format!("{name}|{}|{}|{}", p.command.as_deref().unwrap_or("claude"), p.model, p.effort.as_deref().unwrap_or(""))
+}
+
+/// The id a new conversation gets when it can take the spare (else None: a new id).
+pub fn spare_id(app: &App, provider: &str, dry_run: bool) -> Option<u64> {
+    let p = app.core.config.ai.providers.get(provider)?;
+    let sp = app.core.ai.spare.as_ref()?;
+    (!dry_run && sp.key == spare_key(provider, p)).then_some(sp.run.session)
+}
+
+/// Starts a spare process when the active provider is claude-code and none (or a stale one) runs.
+pub fn ensure_spare(app: &mut App) {
+    let active = app.core.config.ai.active().filter(|(_, p)| p.kind == KIND).map(|(n, p)| (n.to_string(), p.clone()));
+    let Some((name, p)) = active else {
+        drop_spare(app);
+        return;
+    };
+    let key = spare_key(&name, &p);
+    let failures = match app.core.ai.spare.as_ref() {
+        Some(sp) if sp.key == key => return,
+        Some(_) => 0,
+        None => app.core.ai.spare_failures,
+    };
+    drop_spare(app);
+    if failures >= 3 {
+        return;
+    }
+    app.core.ai.next_id += 1;
+    let id = app.core.ai.next_id;
+    match spawn(app, id, false, None, &p) {
+        Ok(run) => app.core.ai.spare = Some(Spare { run, key, failures }),
+        Err(e) => eprintln!("luneod: claude: warm process: {e}"),
+    }
+}
+
+/// Pid of the warm process (introspection).
+pub fn warm_pid(app: &App) -> Option<u32> {
+    app.core.ai.spare.as_ref().map(|sp| sp.run.child.id())
+}
+
+/// Pid of the conversation's process.
+pub fn conversation_pid(app: &App) -> Option<u32> {
+    app.core.ai.claude.as_ref().map(|r| r.child.id())
+}
+
+fn drop_spare(app: &mut App) {
+    if let Some(sp) = app.core.ai.spare.take() {
+        end_run(app, sp.run);
+    }
+}
+
+/// Sends `msg` (the user message content: a string, or content blocks with an image) for the
+/// current turn: to the session's own live process, the spare, or a newly started process.
 pub fn start(app: &mut App, msg: Json) -> Result<(), String> {
-    kill(app);
     let s = app.core.ai.session.as_ref().ok_or("no session")?;
-    let p = app.core.config.ai.providers.get(&s.provider).ok_or("provider gone")?.clone();
+    let (sid, dry, resume, provider) = (s.id, s.dry_run, s.claude.clone(), s.provider.clone());
+    let p = app.core.config.ai.providers.get(&provider).ok_or("provider gone")?.clone();
+    let reuse = app.core.ai.claude.as_ref().is_some_and(|r| r.session == sid && r.result && r.stdin.is_some());
+    if !reuse {
+        kill(app);
+        let run = match app.core.ai.spare.take_if(|sp| sp.run.session == sid) {
+            Some(sp) => {
+                app.core.ai.spare_failures = 0;
+                sp.run
+            }
+            None => spawn(app, sid, dry, resume.as_deref(), &p)?,
+        };
+        app.core.ai.claude = Some(run);
+    }
+    let r = app.core.ai.claude.as_mut().expect("set");
+    let line = json!({ "type": "user", "message": { "role": "user", "content": msg } });
+    let sent = r.stdin.as_mut().ok_or("Claude Code: no input".to_string()).and_then(|stdin| {
+        writeln!(stdin, "{line}").and_then(|_| stdin.flush()).map_err(|e| format!("Claude Code: {e}"))
+    });
+    if let Err(e) = sent {
+        kill(app);
+        return Err(e);
+    }
+    r.result = false;
+    r.steps.clear();
+    r.started = std::time::Instant::now();
+    r.first = None;
+    let seq = r.seq;
+    let s = app.core.ai.session.as_mut().expect("checked");
+    s.busy = Some(seq);
+    s.round = 1;
+    Ok(())
+}
+
+/// Starts `claude -p` (stream-json in and out) serving luneo session `session`; it waits for
+/// messages on stdin and stays until stdin closes or it is killed.
+fn spawn(
+    app: &mut App,
+    session: u64,
+    dry_run: bool,
+    resume: Option<&str>,
+    p: &crate::config::ProviderCfg,
+) -> Result<Run, String> {
     let mcp = json!({ "mcpServers": { SERVER: {
         "type": "stdio",
         "command": luneo_bin(),
-        "args": ["mcp"],
-        "env": { "LUNEO_SESSION": s.id.to_string() },
+        "args": ["mcp", "--profile", "core"],
+        "env": { "LUNEO_SESSION": session.to_string() },
     }}});
     let mut cmd = Command::new(find_command(p.command.as_deref().unwrap_or("claude")));
     cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
         .args(["--include-partial-messages", "--model", &p.model])
         .args(["--setting-sources", "", "--strict-mcp-config", "--mcp-config", &mcp.to_string()])
-        .args(["--system-prompt", &(system_prompt() + if s.dry_run { DRY_RUN } else { "" })])
+        .args(["--system-prompt", &(system_prompt() + if dry_run { DRY_RUN } else { "" })])
         .args(["--permission-mode", "default", "--permission-prompt-tool", "stdio"])
+        // Only the built-in tools the panel needs: every other one costs context on each request.
+        .args(["--tools", BUILTIN_TOOLS])
         .arg("--allowedTools")
         .args(FREE_TOOLS)
         .arg(format!("mcp__{SERVER}"))
@@ -156,10 +269,10 @@ pub fn start(app: &mut App, msg: Json) -> Result<(), String> {
     if let Some(e) = &p.effort {
         cmd.args(["--effort", e]);
     }
-    if let Some(id) = &s.claude {
+    if let Some(id) = resume {
         cmd.args(["--resume", id]);
     }
-    if s.dry_run {
+    if dry_run {
         // Nothing may change in a dry run; luneo's own calls are dry runs in luneod.
         cmd.args(["--disallowedTools", "Bash", "Write", "Edit", "NotebookEdit"]);
     }
@@ -182,20 +295,13 @@ pub fn start(app: &mut App, msg: Json) -> Result<(), String> {
     }
     let mut child =
         cmd.spawn().map_err(|e| format!("can't start Claude Code ({}): {e}", cmd.get_program().display()))?;
-    let mut stdin = child.stdin.take().expect("piped");
+    let stdin = child.stdin.take().expect("piped");
     let stdout = child.stdout.take().expect("piped");
     // Image messages are larger than the default 64 KiB pipe: room for them, so the write
-    // below doesn't wait for Claude Code to start reading.
-    // SAFETY: fcntl on a pipe fd we own; failure just keeps the default size.
-    unsafe { libc::fcntl(stdin.as_raw_fd(), libc::F_SETPIPE_SZ, 1 << 20) };
-    let line = json!({ "type": "user", "message": { "role": "user", "content": msg } });
-    if let Err(e) = writeln!(stdin, "{line}") {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(format!("Claude Code: {e}"));
-    }
-    // SAFETY: fcntl on a pipe fd we own.
+    // doesn't wait for Claude Code to read.
+    // SAFETY: fcntl on pipe fds we own; failure just keeps the defaults.
     unsafe {
+        libc::fcntl(stdin.as_raw_fd(), libc::F_SETPIPE_SZ, 1 << 20);
         let fd = stdout.as_raw_fd();
         libc::fcntl(fd, libc::F_SETFL, libc::fcntl(fd, libc::F_GETFL) | libc::O_NONBLOCK);
     }
@@ -213,20 +319,18 @@ pub fn start(app: &mut App, msg: Json) -> Result<(), String> {
             },
         )
         .map_err(|e| e.to_string())?;
-    app.core.ai.claude = Some(Run {
+    Ok(Run {
         seq,
+        session,
         child,
         stdin: Some(stdin),
         token: Some(token),
         steps: HashMap::new(),
-        result: false,
+        // No turn yet: it may end without being a failure.
+        result: true,
         started: std::time::Instant::now(),
         first: None,
-    });
-    let s = app.core.ai.session.as_mut().expect("checked");
-    s.busy = Some(seq);
-    s.round = 1;
-    Ok(())
+    })
 }
 
 fn on_readable(app: &mut App, seq: u64, out: &mut ChildStdout, buf: &mut Vec<u8>) -> PostAction {
@@ -284,6 +388,9 @@ fn on_message(app: &mut App, seq: u64, v: Json) {
         }
     }
     let Some(s) = current(app, seq) else { return };
+    if first_output && let Some(t) = s.turn() {
+        t.first_output();
+    }
     match v["type"].as_str().unwrap_or("") {
         "system" if v["subtype"] == "init" => {
             if let Some(id) = v["session_id"].as_str() {
@@ -334,6 +441,26 @@ fn on_message(app: &mut App, seq: u64, v: Json) {
             changed(app);
         }
         "user" => {
+            // Tool results go under their step (folded in the AI view).
+            let outputs: Vec<(usize, String)> = v["message"]["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|b| b["type"] == "tool_result")
+                .filter_map(|b| {
+                    let id = b["tool_use_id"].as_str()?;
+                    let i = app.core.ai.claude.as_ref()?.steps.get(id).copied()?;
+                    Some((i, result_text(&b["content"])))
+                })
+                .filter(|(_, t)| !t.trim().is_empty())
+                .collect();
+            if let Some(t) = app.core.ai.session.as_mut().and_then(Session::turn) {
+                for (i, out) in outputs {
+                    if let Some(st) = t.steps.get_mut(i) {
+                        st.output = Some(out);
+                    }
+                }
+            }
             let failed: Vec<String> = v["message"]["content"]
                 .as_array()
                 .into_iter()
@@ -399,15 +526,50 @@ fn on_message(app: &mut App, seq: u64, v: Json) {
             {
                 t.answer = text;
             }
+            // The process stays for follow-up questions (it ends with the conversation, or
+            // after a while without one: a later follow-up resumes the session).
             if let Some(r) = app.core.ai.claude.as_mut() {
                 r.result = true;
-                r.stdin = None; // EOF: the process ends after its last message
+                r.started = std::time::Instant::now();
+                let t = calloop::timer::Timer::from_duration(IDLE_END);
+                let _ = app.handle().insert_source(t, move |_, _, app: &mut App| {
+                    let idle = app.core.ai.claude.as_ref().is_some_and(|r| r.seq == seq && r.result && r.started.elapsed() >= IDLE_END);
+                    if idle {
+                        kill(app);
+                    }
+                    calloop::timer::TimeoutAction::Drop
+                });
             }
             super::decline_pending(app, "the request ended");
             finish(app, error);
+            ensure_spare(app);
         }
         _ => {}
     }
+}
+
+/// A tool_result's text (a string or text blocks), cut to what the AI view can show.
+fn result_text(content: &Json) -> String {
+    let text = match content {
+        Json::String(s) => s.clone(),
+        Json::Array(a) => a.iter().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n"),
+        _ => String::new(),
+    };
+    const MAX_LINES: usize = 200;
+    const MAX_BYTES: usize = 16_000;
+    let mut out: String = text.lines().take(MAX_LINES).collect::<Vec<_>>().join("\n");
+    if out.len() > MAX_BYTES {
+        let mut cut = MAX_BYTES;
+        while !out.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        out.truncate(cut);
+    }
+    let left = text.lines().count().saturating_sub(MAX_LINES);
+    if left > 0 {
+        out.push_str(&format!("\n… {left} more lines"));
+    }
+    out
 }
 
 fn control_reply(app: &mut App, request_id: &str, response: Json) {
@@ -430,6 +592,21 @@ pub fn permit(app: &mut App, request_id: &str, decision: Result<Json, String>) {
 
 /// stdout closed: reap the process; a request without a result failed.
 fn exited(app: &mut App, seq: u64) {
+    if let Some(mut sp) = app.core.ai.spare.take_if(|sp| sp.run.seq == seq) {
+        // Died while waiting: try again a little later (a few times).
+        let young = sp.run.started.elapsed() < std::time::Duration::from_secs(30);
+        app.core.ai.spare_failures = if young { sp.failures + 1 } else { 0 };
+        eprintln!("luneod: claude: warm process ended");
+        sp.run.token = None;
+        sp.run.stdin = None;
+        let _ = crate::spawn::watch(app, sp.run.child, None);
+        let t = calloop::timer::Timer::from_duration(std::time::Duration::from_secs(5));
+        let _ = app.handle().insert_source(t, |_, _, app: &mut App| {
+            ensure_spare(app);
+            calloop::timer::TimeoutAction::Drop
+        });
+        return;
+    }
     let Some(mut r) = app.core.ai.claude.take_if(|r| r.seq == seq) else { return };
     r.token = None; // the source removes itself
     r.stdin = None;
@@ -447,9 +624,13 @@ fn exited(app: &mut App, seq: u64) {
     let _ = crate::spawn::watch(app, r.child, Some(Box::new(on_exit)));
 }
 
-/// Ends a running process (Esc, new request): SIGTERM to its process group.
+/// Ends the conversation's process (Esc, new conversation): SIGTERM to its process group.
 pub fn kill(app: &mut App) {
-    let Some(mut r) = app.core.ai.claude.take() else { return };
+    let Some(r) = app.core.ai.claude.take() else { return };
+    end_run(app, r);
+}
+
+fn end_run(app: &mut App, mut r: Run) {
     r.stdin = None;
     if let Some(t) = r.token.take() {
         app.handle().remove(t);

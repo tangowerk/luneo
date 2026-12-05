@@ -431,6 +431,9 @@ impl View {
     }
 }
 
+/// Height the notifications block keeps below the agents and media.
+const FEED_MIN: f32 = 96.0;
+
 /// A block: a framed area of the body.
 fn block(c: &mut Canvas, t: &Theme, x: f32, y: f32, w: f32, h: f32) {
     let r = t.radius;
@@ -524,18 +527,31 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
 
     // Feed: agents, media, needs, notifications.
     let mut fy = by;
-    let agents = &app.core.agents.list;
+    let feed_end = if v.quick.is_empty() { by + bh } else { qy - gap };
+    let all_agents = &app.core.agents.list;
+    // The notifications keep at least FEED_MIN below the agents and media: with many sessions
+    // the agents block shows the first ones only (it overlapped the quick settings).
+    let media_h = if v.ru.media.is_some() { 40.0 + 2.0 * t.pad + gap } else { 0.0 };
+    let room = feed_end - by - media_h - FEED_MIN - gap;
+    let mut shown = all_agents.len();
+    while shown > 1 && crate::agents::block_h(t, shown) > room {
+        shown -= 1;
+    }
+    let agents = &all_agents[..shown];
     if !agents.is_empty() {
         let ah = crate::agents::block_h(t, agents.len());
         block(c, t, rx, fy, rw, ah);
-        let waiting = agents.iter().filter(|s| s.phase == crate::agents::Phase::NeedsYou).count();
-        let cnt = if waiting > 0 { format!("{waiting} need you") } else { agents.len().to_string() };
+        let waiting = all_agents.iter().filter(|s| s.phase == crate::agents::Phase::NeedsYou).count();
+        let cnt = match (waiting, all_agents.len() - shown) {
+            (0, 0) => shown.to_string(),
+            (0, more) => format!("{} · {more} more", all_agents.len()),
+            (w, _) => format!("{w} need you"),
+        };
         let ty = section(c, t, rx, fy, "Agents", Some(&cnt));
         let sel = if keyboard_area == Area::Right { app.ui.agent_sel } else { None };
         crate::agents::paint(c, t, agents, sel, rx, ty, rw, &mut hits);
         fy += ah + gap;
     }
-    let feed_end = if v.quick.is_empty() { by + bh } else { qy - gap };
     if let Some(m) = &v.ru.media {
         let mark = c.mark();
         let mut mh = Hits::default();
@@ -544,7 +560,7 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
         hits_extend(&mut hits, mh);
         fy += h + gap;
     }
-    let fh = (feed_end - fy).max(60.0);
+    let fh = (feed_end - fy).max(0.0);
     block(c, t, rx, fy, rw, fh);
     let items = app.core.items.sorted();
     let sel = if keyboard_area == Area::Right { v.sel } else { None };
@@ -630,6 +646,7 @@ fn tile(c: &mut Canvas, t: &Theme, e: &palette::Entry, x: f32, y: f32, w: f32, s
 pub fn click(app: &mut App, x: f32, y: f32) {
     match app.hits(&Role::Card).and_then(|h| h.at(x, y)).cloned() {
         Some(Hit::Row(i)) => palette::click_row(app, i),
+        Some(Hit::AiLine(i)) => palette::click_ai_line(app, i),
         Some(Hit::Workspace(id)) => {
             focus_workspace(app, id);
         }
