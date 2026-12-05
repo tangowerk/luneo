@@ -46,3 +46,9 @@ if command -v claude >/dev/null && claude mcp get luneo >/dev/null 2>&1; then
   claude mcp add -s user luneo -- "$bin/luneo" mcp >/dev/null
 fi
 systemctl --user --no-pager status luneod.service | head -5
+
+# luneo-lock refuses to lock without its PAM service (system file, needs root).
+if ! cmp -s "$repo/pam/luneo" /etc/pam.d/luneo; then
+  echo "warning: /etc/pam.d/luneo is missing or differs; the lock screen won't lock. Install it with:" >&2
+  echo "  sudo install -m644 $repo/pam/luneo /etc/pam.d/luneo" >&2
+fi
