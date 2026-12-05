@@ -47,6 +47,8 @@ Decisions: SPEC 2026-12-05 (M11c Bluetooth). Mockup: `mockups/m11c/`.
 - Discovery cost luneod 10 ms CPU in 30 s.
 - Pss_Anon 6.9 MB (+0.3).
 - Snapshot `card-bluetooth-<theme>.pam`.
+- KC paired an Xbox Wireless Controller (first try `AuthenticationCanceled` after 6 s, second ok; trusted, connected, battery 81 %) and AirPods.
+- Audio outputs: Bluetooth sinks were hidden by the route filter (fixed in cf89a76; AirPods as output still to be confirmed).
 - Not tested by Claude (no device of KC's paired yet; the dialog takes the keyboard):
   - pairing and its dialog;
   - connect/disconnect toasts;
