@@ -38,6 +38,33 @@ enum Row {
     CornerDelay,
     /// `[corners] fullscreen`.
     CornerFull,
+    /// Hyprland's layer animation on luneo's surfaces (the default layer rule "luneo" off = on).
+    HyprAnim,
+    /// `theme.overrides.motion_ms`: luneo's own fade (None = the theme's).
+    Fade,
+}
+
+/// Fade choices: the theme's own, off (1 ms), then fixed durations.
+const FADES: [Option<u32>; 6] = [None, Some(1), Some(60), Some(120), Some(200), Some(300)];
+
+fn fade_val(app: &App) -> Option<u32> {
+    app.core.config.theme.overrides.get("motion_ms").and_then(|v| v.as_integer().or_else(|| v.as_float().map(|f| f as i64))).map(|n| n.max(1) as u32)
+}
+
+/// Whether Hyprland animates luneo's surfaces: the user switched the "luneo" layer rule off.
+fn hypr_anim(app: &App) -> bool {
+    app.core.config.hypr.get("layer_rule").and_then(|v| v.as_array()).is_some_and(|a| {
+        a.iter().any(|e| e.get("name").and_then(|n| n.as_str()) == Some("luneo") && e.get("enabled").and_then(|b| b.as_bool()) == Some(false))
+    })
+}
+
+fn set_hypr_anim(app: &mut App, on: bool) {
+    let entry = if on { json!({ "name": "luneo", "enabled": false }) } else { Json::Null };
+    let c = luneo_proto::Call { name: "hypr.entries".into(), params: json!({ "section": "layer_rule", "changes": [{ "key": "luneo", "entry": entry }] }) };
+    match crate::actions::run(app, c, false, true, true) {
+        Ok(_) => note(app, if on { "Hyprland animates luneo's surfaces again" } else { "only luneo's own fade" }, false),
+        Err(e) => note(app, &e.message, true),
+    }
 }
 
 const CORNER_KEYS: [&str; 4] = ["top_left", "top_right", "bottom_left", "bottom_right"];
@@ -105,7 +132,7 @@ impl Page {
 fn rows(app: &App) -> Vec<Row> {
     let n = crate::wsmap::monitors(app).len();
     let mut r: Vec<Row> = (0..n).map(Row::Grid).collect();
-    r.extend([Row::LidDocked, Row::LidAlone, Row::ZoomStep, Row::PopCenter, Row::Corner(0), Row::Corner(1), Row::Corner(2), Row::Corner(3), Row::CornerDelay, Row::CornerFull, Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::ClaudeLimits, Row::Power(0), Row::Power(1), Row::Crash, Row::Automount]);
+    r.extend([Row::LidDocked, Row::LidAlone, Row::ZoomStep, Row::PopCenter, Row::Corner(0), Row::Corner(1), Row::Corner(2), Row::Corner(3), Row::CornerDelay, Row::CornerFull, Row::Fade, Row::HyprAnim, Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::ClaudeLimits, Row::Power(0), Row::Power(1), Row::Crash, Row::Automount]);
     r
 }
 
@@ -129,6 +156,8 @@ fn changed(app: &App, r: Row) -> bool {
         Row::Corner(i) => app.core.config.corners.get(i) != crate::config::CornersCfg::default().get(i),
         Row::CornerDelay => app.core.config.corners.delay_ms != crate::config::CornersCfg::default().delay_ms,
         Row::CornerFull => app.core.config.corners.fullscreen != crate::config::CornersCfg::default().fullscreen,
+        Row::HyprAnim => hypr_anim(app),
+        Row::Fade => fade_val(app).is_some(),
     }
 }
 
@@ -258,6 +287,11 @@ fn change(app: &mut App, r: Row, d: i64) {
             let v = !app.core.config.corners.fullscreen;
             set(app, "corners.fullscreen", (v != crate::config::CornersCfg::default().fullscreen).then_some(json!(v)));
         }
+        Row::HyprAnim => set_hypr_anim(app, !hypr_anim(app)),
+        Row::Fade => {
+            let v = cycle(&FADES, FADES.iter().copied().find(|f| *f == fade_val(app)).unwrap_or(None), d);
+            set(app, "theme.overrides.motion_ms", v.map(|n| json!(n)));
+        }
     }
 }
 
@@ -310,6 +344,15 @@ fn reset(app: &mut App, r: Row) {
             note(app, "back to luneo's default", false);
             return;
         }
+        Row::HyprAnim => {
+            set_hypr_anim(app, false);
+            return;
+        }
+        Row::Fade => {
+            set(app, "theme.overrides.motion_ms", None);
+            note(app, "back to the theme's fade", false);
+            return;
+        }
         Row::CornerDelay | Row::CornerFull => {
             set(app, if r == Row::CornerDelay { "corners.delay_ms" } else { "corners.fullscreen" }, None);
             note(app, "back to luneo's default", false);
@@ -359,7 +402,7 @@ pub fn left(app: &mut App) -> bool {
             app.ui.setup.desktop.col -= 1;
             true
         }
-        Row::Grid(_) | Row::PopCenter | Row::Agent(_) | Row::Crash | Row::Automount | Row::ClaudeLimits | Row::CornerFull => false,
+        Row::Grid(_) | Row::PopCenter | Row::Agent(_) | Row::Crash | Row::Automount | Row::ClaudeLimits | Row::CornerFull | Row::HyprAnim => false,
         _ => {
             change(app, r, -1);
             true
@@ -401,7 +444,7 @@ pub fn scroll(app: &mut App, delta: i64) {
 pub fn hint(app: &App) -> &'static str {
     match rows(app).get(app.ui.setup.desktop.sel) {
         Some(Row::Grid(_)) => "←→ workspace (or type 1…0) · space give it to this monitor · del split evenly · tab sections",
-        Some(Row::PopCenter | Row::Agent(_) | Row::Crash | Row::Automount | Row::ClaudeLimits | Row::CornerFull) => "space on/off · del default · tab sections",
+        Some(Row::PopCenter | Row::Agent(_) | Row::Crash | Row::Automount | Row::ClaudeLimits | Row::CornerFull | Row::HyprAnim) => "space on/off · del default · tab sections",
         _ => "←→ change · del default · tab sections · esc back",
     }
 }
@@ -464,6 +507,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         Row::ZoomStep => Some("Zoom · Super+Ctrl and the keys right of 0"),
         Row::PopCenter => Some("Popped windows (Super+O)"),
         Row::Corner(0) => Some("Hot corners · push the pointer into a screen corner"),
+        Row::Fade => Some("Effects · panel, toasts, OSD"),
         Row::Agent(0) => Some("Agents · Claude Code sessions (panel, right column)"),
         Row::Power(0) => Some("Power profile · set when the power source changes"),
         Row::Crash => Some("Crashes"),
@@ -617,6 +661,26 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 what(c, "games and videos in fullscreen: off keeps the corners quiet there");
                 toggle(c, t, vx, ly, app.core.config.corners.fullscreen);
             }
+            Row::Fade => {
+                let v = fade_val(app);
+                c.text(lx + 36.0, ly, "Fade in and out", label_f, t.text);
+                what(c, "luneo's own animation when the panel, a toast or the OSD appears");
+                chooser(c, &match v {
+                    None => "theme".to_string(),
+                    Some(1) => "off".to_string(),
+                    Some(n) => format!("{n} ms"),
+                });
+                meaning(c, &match v {
+                    None => format!("as the theme has it ({} ms)", app.theme.motion.ms),
+                    Some(1) => "appears and vanishes at once".to_string(),
+                    Some(_) => "the same for every theme".to_string(),
+                });
+            }
+            Row::HyprAnim => {
+                c.text(lx + 36.0, ly, "Hyprland animation on top", label_f, t.text);
+                what(c, "Hyprland's layer animation (Setup → Animations) for luneo's surfaces too");
+                toggle(c, t, vx, ly, hypr_anim(app));
+            }
             Row::Automount => {
                 c.text(lx + 36.0, ly, "Mount USB sticks and SD cards", label_f, t.text);
                 what(c, "when one is plugged in; a toast opens it, \"Eject …\" in the search removes it");
@@ -667,6 +731,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         Some(Row::Corner(_) | Row::CornerDelay | Row::CornerFull) => (
             "Only real screen corners count: corners on an edge shared with another monitor stay off.",
             "←→ choose · del: luneo's default",
+        ),
+        Some(Row::Fade | Row::HyprAnim) => (
+            "Off for Hyprland keeps only luneo's fade: both together made the panel feel slow.",
+            "←→ choose · space on/off · del: luneo's default",
         ),
         Some(Row::ClaudeLimits) => (
             "Puts luneo's command into Claude Code's settings (statusLine); your own status line keeps showing.",

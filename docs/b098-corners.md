@@ -17,3 +17,12 @@ KC wanted hot corners back (removed with M11a), configurable, opening the panel.
   corner's monitor with the keyboard, like Super+Space.
 - `luneo --json introspect | jq .corners` shows config, surfaces and a pending delay.
 - Idle cost: the surfaces commit once when created; nothing after that.
+
+## Effects (same day)
+
+- Hyprland animated luneo's layer surfaces on top of luneo's own fade (layersIn ~400 ms fade,
+  fadeLayersIn ~180 ms): the panel felt slow. Default layer rule `luneo` (namespace `^luneo-`,
+  no_anim) in `assets/hypr/defaults.toml`.
+- Setup → Desktop → Effects: "Fade in and out" (theme / off / 60 / 120 / 200 / 300 ms, written as
+  `theme.overrides.motion_ms`; off = 1 ms) and "Hyprland animation on top" (switches the `luneo`
+  layer rule off through `hypr.entries`, so it is also visible under Setup → Rules).
