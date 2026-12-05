@@ -95,6 +95,7 @@ pub fn run(app: &mut App, command: &str, focus: Option<&str>, here: bool, dry: b
         }
     }
     let dir = if here { focused_dir(app) } else { None };
+    let command = &crate::spawn::terminal_cmd(command);
     if !dry {
         let line = match (&dir, here) {
             (Some(d), _) => format!("cd {} && exec {command}", sh_quote(&d.to_string_lossy())),
