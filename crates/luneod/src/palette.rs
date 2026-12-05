@@ -59,6 +59,10 @@ pub enum Kind {
     Menu,
     /// A Bluetooth device (M11c).
     Device,
+    /// An audio output, input or app stream (M11c audio mode).
+    Sound,
+    /// A network connection or Wi-Fi in range (M11c network mode).
+    Net,
     /// The same entry in the full palette (tagged).
     System,
     /// A described key bind (Enter replays it); lookup rows without a bind (prefixes,
@@ -81,6 +85,8 @@ impl Kind {
             Kind::System => "system",
             Kind::Key => "keys",
             Kind::Device => "bluetooth",
+            Kind::Sound => "audio",
+            Kind::Net => "network",
             Kind::Sub | Kind::Background | Kind::Theme | Kind::Clip | Kind::Emoji | Kind::Menu => "",
         }
     }
@@ -116,6 +122,8 @@ pub enum Run {
     Ai(String),
     /// Masked input of the API key for a provider.
     SecretInput(String),
+    /// Masked input of the password for a Wi-Fi network in range (SSID).
+    WifiPassword(String),
     /// Picks a background for the shown theme.
     Background(crate::themes::Pick),
     /// Pastes a clipboard history entry (Shift+Enter: copies it only).
@@ -151,9 +159,18 @@ pub enum Mode {
     Setup,
     /// Bluetooth devices (M11c, crate::bluetooth).
     Bluetooth,
+    /// Outputs, inputs and apps with volume (M11c).
+    Audio,
+    /// Wi-Fi, wired and VPN connections (M11c, crate::network).
+    Network,
 }
 
 impl Mode {
+    /// Modes whose rows show live state: Enter keeps them open.
+    fn live(self) -> bool {
+        matches!(self, Mode::Bluetooth | Mode::Audio | Mode::Network)
+    }
+
     pub fn parse(s: &str) -> Option<Mode> {
         match s {
             "all" => Some(Mode::All),
@@ -165,6 +182,8 @@ impl Mode {
             "menu" | "system" => Some(Mode::Menu),
             "setup" | "settings" => Some(Mode::Setup),
             "bluetooth" | "bt" => Some(Mode::Bluetooth),
+            "audio" | "sound" | "volume" => Some(Mode::Audio),
+            "network" | "net" | "wifi" | "wlan" => Some(Mode::Network),
             _ => None,
         }
     }
@@ -208,19 +227,41 @@ pub struct Entry {
     /// Row glyph and tag overriding the kind's (Bluetooth devices).
     pub glyph: Option<&'static str>,
     pub tag: Option<&'static str>,
-    /// Section heading in modes that group their rows (Bluetooth).
+    /// Section heading in modes that group their rows (Bluetooth, audio, network).
     pub group: String,
+    /// Volume bar on the right: (percent, muted) (audio mode).
+    pub level: Option<(u8, bool)>,
+    /// Quick settings tile drawn as switched on.
+    pub on: bool,
 }
 
 impl Entry {
     fn new(kind: Kind, key: impl Into<String>, title: impl Into<String>, detail: impl Into<String>, run: Run) -> Entry {
         let (title, detail) = (title.into(), detail.into());
-        Entry { kind, key: key.into(), hay: format!("{title} {detail}"), title, detail, run, alt: None, warn: false, order: i64::MAX, icon: None, preview: None, hl: Vec::new(), glyph: None, tag: None, group: String::new() }
+        Entry { kind, key: key.into(), hay: format!("{title} {detail}"), title, detail, run, alt: None, warn: false, order: i64::MAX, icon: None, preview: None, hl: Vec::new(), glyph: None, tag: None, group: String::new(), level: None, on: false }
     }
 
     fn hay(mut self, h: impl Into<String>) -> Entry {
         self.hay = h.into();
         self
+    }
+}
+
+/// Masked input in the search field.
+#[derive(Clone, Debug, PartialEq)]
+enum Secret {
+    /// API key for an AI provider.
+    ApiKey(String),
+    /// Password of a Wi-Fi network in range.
+    Wifi(crate::network::Wifi),
+}
+
+impl Secret {
+    fn label(&self) -> String {
+        match self {
+            Secret::ApiKey(p) => format!("API key for {p}: "),
+            Secret::Wifi(w) => format!("Password for {}: ", w.ssid),
+        }
     }
 }
 
@@ -285,7 +326,7 @@ pub struct Palette {
     /// Key press → frame committed, last and worst (µs).
     pub key_us: (u64, u64),
     /// Provider whose API key is being typed (the query is masked).
-    secret: Option<String>,
+    secret: Option<Secret>,
     /// Selected row of the AI view (confirm / undo).
     ai_sel: usize,
     /// AI view: lines scrolled up from the end (0: follows new output). Painting clamps it and
@@ -610,6 +651,9 @@ fn menu_glyph(key: &str) -> &'static str {
         "audio" => "\u{f028}",
         "bluetooth" => "\u{f00af}",
         "btsearch" => "\u{f0349}",
+        "network" => "\u{f05a9}",
+        "wifi" => "\u{f05a9}",
+        "wifioff" => "\u{f05aa}",
         "mirror" => "\u{f24d}",
         "scale" => "\u{f108}",
         _ => "\u{f013}",
@@ -741,6 +785,8 @@ fn build_base(app: &mut App) -> Vec<Entry> {
         Mode::Keys => return key_entries(app, true),
         Mode::Setup => return Vec::new(),
         Mode::Bluetooth => return bt_entries(app),
+        Mode::Audio => return audio_entries(app),
+        Mode::Network => return net_entries(app, true),
     }
     let mut v = windows(app);
     v.extend(app_entries(&app.ui.pal, &app.images));
@@ -750,6 +796,7 @@ fn build_base(app: &mut App) -> Vec<Entry> {
     v.extend(undo_entry(app));
     v.extend(key_entries(app, false));
     v.extend(bt_devices(app, false));
+    v.extend(net_entries(app, false));
     v
 }
 
@@ -862,6 +909,221 @@ fn bt_entries(app: &App) -> Vec<Entry> {
     v
 }
 
+/// Short sink/source name with its kind for the audio mode.
+fn device_title(desc: &str) -> String {
+    short_desc(desc)
+}
+
+/// The audio mode: outputs, inputs, apps playing sound, each with its volume.
+fn audio_entries(app: &App) -> Vec<Entry> {
+    let mut v = Vec::new();
+    let Some(a) = &app.core.audio else {
+        v.push(Entry::new(Kind::Menu, "menu:audio", "Audio", "no PipeWire connection", Run::None));
+        return v;
+    };
+    for (input, list) in [(false, a.outputs()), (true, a.inputs())] {
+        let target = if input { "input" } else { "output" };
+        for o in list {
+            let p = json!({ "target": target, "device": o.name });
+            let run = if o.default {
+                let mut m = p.clone();
+                m["mute"] = json!(!o.muted);
+                call("audio.mute", m)
+            } else {
+                call(if input { "audio.input" } else { "audio.output" }, json!({ "name": o.name }))
+            };
+            let title = device_title(&o.desc);
+            let mut e = Entry::new(Kind::Sound, format!("snd:{target}:{}", o.name), title.clone(), "", run)
+                .hay(format!("{title} {} {target} {}", o.desc, if input { "microphone mic source record" } else { "speaker headphones sink" }));
+            e.glyph = Some(if input { "\u{f036c}" } else if o.desc.to_lowercase().contains("headphone") || o.name.starts_with("bluez") { "\u{f02cb}" } else { "\u{f04c3}" });
+            e.tag = Some(if o.default { "default" } else { "" });
+            e.group = if input { "Inputs".into() } else { "Outputs".into() };
+            e.level = o.percent.map(|p| (p, o.muted));
+            v.push(e);
+        }
+    }
+    let outs = a.outputs();
+    for st in a.streams() {
+        let mut detail = st.media.clone();
+        if st.pinned
+            && let Some(o) = outs.iter().find(|o| Some(&o.name) == st.output.as_ref())
+        {
+            let d = format!("→ {}", device_title(&o.desc));
+            detail = if detail.is_empty() { d } else { format!("{detail} {d}") };
+        }
+        let mut e = Entry::new(Kind::Sound, format!("snd:app:{}", st.id), st.app.clone(), detail, call("audio.mute", json!({ "app": st.id.to_string(), "mute": !st.muted })))
+            .hay(format!("{} {} app stream playing", st.app, st.media));
+        let icon = if st.icon.is_empty() { st.app.to_lowercase().replace(' ', "-") } else { st.icon.clone() };
+        e.icon = Some(app.images.icon(&icon));
+        e.tag = Some("");
+        e.group = "Apps".into();
+        e.level = st.percent.map(|p| (p, st.muted));
+        v.push(e);
+    }
+    for (i, e) in v.iter_mut().enumerate() {
+        e.order = i as i64;
+    }
+    v
+}
+
+/// audio.volume / audio.mute parameters naming an audio mode row.
+fn sound_params(e: &Entry) -> Option<serde_json::Value> {
+    let rest = e.key.strip_prefix("snd:")?;
+    let (kind, name) = rest.split_once(':')?;
+    match kind {
+        "app" => Some(json!({ "app": name })),
+        "output" | "input" => Some(json!({ "target": kind, "device": name })),
+        _ => None,
+    }
+}
+
+fn wifi_bars(strength: u8) -> String {
+    let n = match strength {
+        s if s >= 75 => 4,
+        s if s >= 50 => 3,
+        s if s >= 25 => 2,
+        _ => 1,
+    };
+    let bars = ["▂", "▄", "▆", "█"];
+    (0..4).map(|i| if i < n { bars[i] } else { "·" }).collect()
+}
+
+/// The network mode (`mode`): the Wi-Fi row, active connections, saved ones, networks in
+/// range. In the full palette (`!mode`) saved connections only (Enter connects/disconnects).
+fn net_entries(app: &App, mode: bool) -> Vec<Entry> {
+    let mut v = Vec::new();
+    let Some(n) = &app.core.network else {
+        if mode {
+            v.push(Entry::new(Kind::Menu, "menu:network", "Network", "NetworkManager not reachable", Run::None));
+        }
+        return v;
+    };
+    if mode && n.radio.iface.is_some() {
+        let detail = match (n.radio.enabled, n.radio.hw_enabled) {
+            (_, false) => "off (hardware switch)".to_string(),
+            (true, _) => format!("on · {}", n.radio.iface.as_deref().unwrap_or("")),
+            (false, _) => "off".to_string(),
+        };
+        let mut e = Entry::new(Kind::Menu, "menu:wifi", "Wi-Fi", detail, call("network.wifi", json!({ "on": !n.radio.enabled })))
+            .hay("wifi wlan wireless power on off");
+        e.key = if n.radio.enabled { "menu:wifi".into() } else { "menu:wifioff".into() };
+        v.push(e);
+    }
+    let glyph = |kind: &str, strength: Option<u8>| -> &'static str {
+        match kind {
+            "wifi" => match strength {
+                Some(s) if s >= 67 => "\u{f0928}",
+                Some(s) if s >= 34 => "\u{f0925}",
+                Some(_) => "\u{f0922}",
+                None => "\u{f05a9}",
+            },
+            "ethernet" => "\u{f0200}",
+            "vpn" | "wireguard" => "\u{f0582}",
+            _ => "\u{f06f3}",
+        }
+    };
+    let strength_of = |ssid: Option<&str>| ssid.and_then(|s| n.wifis.iter().find(|w| w.ssid == s)).map(|w| w.strength);
+    // Saved connections: active ones first.
+    let mut saved: Vec<&crate::network::Saved> = n.saved.iter().collect();
+    saved.sort_by_key(|s| (n.active_of(&s.uuid).is_none(), s.kind != "ethernet", s.id.to_lowercase()));
+    for s in saved {
+        let active = n.active_of(&s.uuid);
+        let in_range = strength_of(s.ssid.as_deref());
+        // Wi-Fi that is neither up nor in range: only in the mode, and only when searched.
+        let p = json!({ "network": s.uuid });
+        let run = if active.is_some() { call("network.disconnect", p) } else { call("network.connect", p) };
+        let detail = match (n.busy.get(&s.uuid), active) {
+            (Some(b), _) => format!("{b} …"),
+            (None, Some(a)) if a.state == 1 => "connecting …".into(),
+            (None, Some(_)) => match in_range {
+                Some(st) => format!("connected · {}", wifi_bars(st)),
+                None => "connected".into(),
+            },
+            (None, None) => match (s.kind.as_str(), in_range) {
+                ("wifi", Some(st)) => wifi_bars(st),
+                ("wifi", None) => "not in range".into(),
+                _ if !s.autoconnect => "manual".into(),
+                _ => String::new(),
+            },
+        };
+        if !mode && active.is_none() && s.kind == "wifi" && in_range.is_none() {
+            continue;
+        }
+        let mut e = Entry::new(Kind::Net, format!("net:{}", s.uuid), s.id.clone(), detail, run)
+            .hay(format!("{} {} {} network connect disconnect", s.id, s.kind, s.ssid.as_deref().unwrap_or("")));
+        e.glyph = Some(glyph(&s.kind, in_range));
+        e.tag = Some(match s.kind.as_str() {
+            "wifi" => "wi-fi",
+            "ethernet" => "wired",
+            "vpn" | "wireguard" => "vpn",
+            _ => "network",
+        });
+        if mode {
+            e.group = if active.is_some() { "Connected".into() } else { "Saved".into() };
+        }
+        v.push(e);
+    }
+    if mode && n.radio.enabled {
+        for w in n.wifis.iter().filter(|w| n.saved_wifi(&w.ssid).is_none()) {
+            let busy = n.busy.get(&w.ssid);
+            let lock = if w.secured() { "\u{f033e}  " } else { "" };
+            let detail = match busy {
+                Some(b) => format!("{b} …"),
+                None => format!("{lock}{}", wifi_bars(w.strength)),
+            };
+            let run = if w.secured() { Run::WifiPassword(w.ssid.clone()) } else { call("network.connect", json!({ "network": w.ssid })) };
+            let mut e = Entry::new(Kind::Net, format!("wifi:{}", w.ssid), w.ssid.clone(), detail, run)
+                .hay(format!("{} wifi wlan join {}", w.ssid, w.security));
+            e.glyph = Some(glyph("wifi", Some(w.strength)));
+            e.tag = Some(if w.freq >= 5900 { "6 ghz" } else if w.freq >= 4900 { "5 ghz" } else { "2.4 ghz" });
+            e.group = "In range".into();
+            v.push(e);
+        }
+    }
+    for (i, e) in v.iter_mut().enumerate() {
+        e.order = i as i64;
+    }
+    v
+}
+
+/// Audio changed (PipeWire): refresh an open audio mode or the card's tile.
+pub fn audio_changed(app: &mut App) {
+    if !is_open(app) {
+        return;
+    }
+    if app.ui.pal.open.as_ref().is_some_and(|p| p.mode == Mode::Audio) {
+        mode_changed(app);
+    }
+    crate::card::refresh_soon(app);
+}
+
+/// Network changed: refresh an open network mode.
+pub fn network_changed(app: &mut App) {
+    if app.ui.pal.open.as_ref().is_some_and(|p| p.mode == Mode::Network) {
+        mode_changed(app);
+        crate::card::refresh_soon(app);
+    }
+}
+
+/// Rebuilds the rows of an open live mode, keeping the selection on the same entry.
+fn mode_changed(app: &mut App) {
+    let Some(p) = app.ui.pal.open.as_ref() else { return };
+    if !p.mode.live() || p.sub.is_some() || p.secret.is_some() {
+        return;
+    }
+    let sel_key = selected(p).map(|e| e.key.clone());
+    let base = build_base(app);
+    if let Some(p) = app.ui.pal.open.as_mut() {
+        p.base = base;
+    }
+    search(app);
+    if let (Some(k), Some(p)) = (sel_key, app.ui.pal.open.as_mut())
+        && let Some(i) = p.results.iter().position(|e| e.key == k)
+    {
+        p.sel = i;
+    }
+}
+
 /// Bluetooth state changed: refresh an open Bluetooth mode (keeping the selection) or the
 /// dashboard's tile.
 pub fn bluetooth_changed(app: &mut App) {
@@ -882,26 +1144,81 @@ pub fn bluetooth_changed(app: &mut App) {
     crate::card::refresh_soon(app);
 }
 
-/// The quick settings of the card: the system menu's toggles and the audio output.
+/// Tile text of the network: "Wired", "Home · ▂▄▆·", "Wi-Fi off", "disconnected" (+ VPN).
+fn network_summary(app: &App) -> (String, bool) {
+    let Some(s) = app.core.sysbus.as_ref().map(|s| &s.state) else { return ("unknown".into(), false) };
+    let wifi_off = app.core.network.as_ref().is_some_and(|n| n.radio.iface.is_some() && !n.radio.enabled);
+    let vpn = s.vpns.iter().any(|v| v.up);
+    let (mut text, on) = match &s.net {
+        Some(n) if n.connected() => match n.kind {
+            crate::sysbus::NetKind::Wifi => (match n.strength {
+                Some(st) => format!("{} · {}", n.name, wifi_bars(st)),
+                None => n.name.clone(),
+            }, true),
+            crate::sysbus::NetKind::Wired => ("Wired".to_string(), true),
+            _ => (n.name.clone(), true),
+        },
+        _ if wifi_off => ("Wi-Fi off".to_string(), false),
+        _ => ("disconnected".to_string(), false),
+    };
+    if vpn {
+        text.push_str(" · VPN");
+    }
+    (text, on)
+}
+
+/// The quick settings of the card: toggles, audio, network, Bluetooth. Enter runs a tile (the
+/// audio, network and Bluetooth tiles open their mode); Space runs `alt` when there is one
+/// (mute, Wi-Fi, Bluetooth power).
 pub fn quick_entries(app: &App) -> Vec<Entry> {
-    let order = ["menu:dnd", "menu:awake", "menu:nightlight", "menu:audio", "menu:bluetooth"];
+    let order = ["menu:dnd", "menu:awake", "menu:nightlight", "menu:audio", "menu:network", "menu:bluetooth"];
     let mut v: Vec<Entry> = menu_entries(app).into_iter().filter(|e| order.contains(&e.key.as_str())).collect();
+    if app.core.network.is_some() && app.core.sysbus.is_some() {
+        let (detail, on) = network_summary(app);
+        let mut e = Entry::new(Kind::Menu, "menu:network", "Network", detail, call("panel.show", json!({ "mode": "network" })));
+        e.on = on;
+        if let Some(n) = app.core.network.as_ref().filter(|n| n.radio.iface.is_some()) {
+            e.alt = Some(call("network.wifi", json!({ "on": !n.radio.enabled })));
+        }
+        v.push(e);
+    }
     v.sort_by_key(|e| order.iter().position(|k| *k == e.key));
     for e in &mut v {
-        if e.key == "menu:audio" {
-            e.title = "Audio".into();
+        if e.detail == "on" {
+            e.on = true;
+        }
+        match e.key.as_str() {
+            "menu:audio" => {
+                e.title = "Audio".into();
+                if let Some(l) = app.core.audio.as_ref().and_then(|a| a.level(crate::audio::Target::Output)) {
+                    e.detail = if l.muted { format!("muted · {}", e.detail) } else { format!("{} % · {}", l.percent, e.detail) };
+                    e.alt = Some(call("audio.mute", json!({ "mute": !l.muted })));
+                }
+                e.run = call("panel.show", json!({ "mode": "audio" }));
+            }
+            "menu:bluetooth" => {
+                if let Some(a) = app.core.bluetooth.as_ref().and_then(|b| b.adapter.as_ref()) {
+                    e.alt = Some(call("bluetooth.power", json!({ "on": !a.powered })));
+                    // Shows the connected device instead of "on".
+                    e.on = a.powered;
+                }
+            }
+            _ => {}
         }
     }
     v
 }
 
-/// Runs quick setting `i` (toggles stay in the card; the audio list opens in the main area).
-pub fn run_quick(app: &mut App, i: usize) {
-    let Some(e) = quick_entries(app).into_iter().nth(i) else { return };
-    if matches!(e.run, Run::Menu(_)) {
-        if let Some(p) = app.ui.pal.open.as_mut() {
-            p.area = Area::Main;
-        }
+/// Runs quick setting `i` (toggles stay in the card; audio, network and Bluetooth open their
+/// mode in the main area). `toggle` (Space): the tile's quick toggle when it has one.
+pub fn run_quick(app: &mut App, i: usize, toggle: bool) {
+    let Some(mut e) = quick_entries(app).into_iter().nth(i) else { return };
+    if toggle && let Some(alt) = e.alt.take() {
+        e.run = alt;
+    } else if (matches!(&e.run, Run::Menu(_)) || matches!(&e.run, Run::Call(c) if c.name == "panel.show"))
+        && let Some(p) = app.ui.pal.open.as_mut()
+    {
+        p.area = Area::Main;
     }
     run(app, &e, false);
     draw(app);
@@ -1320,6 +1637,56 @@ fn sub_actions(e: &Entry, app: &App) -> Vec<Entry> {
                 }
             }
         }
+        (Kind::Sound, _) => {
+            let Some(a) = &app.core.audio else { return v };
+            let Some(params) = sound_params(e) else { return v };
+            let muted = e.level.is_some_and(|l| l.1);
+            let mut m = params.clone();
+            m["mute"] = json!(!muted);
+            if let Some(id) = e.key.strip_prefix("snd:app:") {
+                v.push(sub(if muted { "Unmute" } else { "Mute" }, call("audio.mute", m)));
+                let st = a.streams().into_iter().find(|s| s.id.to_string() == id);
+                for o in a.outputs() {
+                    if st.as_ref().is_some_and(|s| s.output.as_ref() == Some(&o.name) && s.pinned) {
+                        continue;
+                    }
+                    v.push(sub(&format!("Play on {}", device_title(&o.desc)), call("audio.move", json!({ "app": id, "output": o.name }))));
+                }
+                if st.is_some_and(|s| s.pinned) {
+                    v.push(sub("Follow the default output", call("audio.move", json!({ "app": id }))));
+                }
+            } else {
+                let input = e.key.starts_with("snd:input:");
+                let name = params["device"].as_str().unwrap_or("").to_string();
+                let is_default = if input { a.default_input() } else { a.default_output() }.as_deref() == Some(name.as_str());
+                if !is_default {
+                    v.push(sub("Make default", call(if input { "audio.input" } else { "audio.output" }, json!({ "name": name }))));
+                }
+                v.push(sub(if muted { "Unmute" } else { "Mute" }, call("audio.mute", m)));
+                for pct in [100, 50] {
+                    let mut p = params.clone();
+                    p["value"] = json!(pct);
+                    v.push(sub(&format!("Volume {pct} %"), call("audio.volume", p)));
+                }
+            }
+        }
+        (Kind::Net, _) => {
+            let Some(n) = &app.core.network else { return v };
+            if let Some(uuid) = e.key.strip_prefix("net:") {
+                let Some(s) = n.saved.iter().find(|s| s.uuid == uuid) else { return v };
+                let p = json!({ "network": s.uuid });
+                if n.active_of(&s.uuid).is_some() {
+                    v.push(sub("Disconnect", call("network.disconnect", p.clone())));
+                } else {
+                    v.push(sub("Connect", call("network.connect", p.clone())));
+                }
+                let t = if s.autoconnect { "Connects by itself: on" } else { "Connects by itself: off" };
+                v.push(sub(t, call("network.autoconnect", json!({ "network": s.uuid, "on": !s.autoconnect }))));
+                v.push(sub("Forget (deletes its password)", call("network.forget", p)));
+            } else if e.key.starts_with("wifi:") {
+                v.push(sub(if matches!(e.run, Run::WifiPassword(_)) { "Join (asks for the password)" } else { "Join" }, e.run.clone()));
+            }
+        }
         (Kind::Setting, _) => {
             v.push(sub("Set", e.run.clone()));
             let key = if e.key.starts_with("theme:") { "theme.name".to_string() } else { e.key.trim_start_matches("set:").to_string() };
@@ -1387,6 +1754,7 @@ pub fn open_mode(app: &mut App, output: Option<String>, mode: Mode) {
     if mode == Mode::Bluetooth {
         crate::bluetooth::discover(app, true, true);
     }
+    crate::network::mode(app, mode == Mode::Network);
     let base = build_base(app);
     if let Some(p) = app.ui.pal.open.as_mut() {
         p.base = base;
@@ -1425,6 +1793,7 @@ fn switch_mode(app: &mut App, mode: Mode, back: bool) {
     if mode == Mode::Bluetooth {
         crate::bluetooth::discover(app, true, true);
     }
+    crate::network::mode(app, mode == Mode::Network);
     let base = build_base(app);
     if let Some(p) = app.ui.pal.open.as_mut() {
         p.base = base;
@@ -1464,6 +1833,7 @@ pub fn hide(app: &mut App) {
     if p.mode == Mode::Clipboard {
         app.clip.unload();
     }
+    crate::network::mode(app, false);
     let big_list = matches!(p.mode, Mode::Clipboard | Mode::Emoji);
     crate::ai::end(app);
     // Only what the fade-out shows is kept.
@@ -1682,8 +2052,19 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
                 p.query.clear();
                 p.cursor = 0;
                 p.sub = None;
-                p.secret = Some(provider.clone());
+                p.secret = Some(Secret::ApiKey(provider.clone()));
                 p.note = Some((format!("Type or paste the API key for {provider}, Enter stores it in the keyring"), false));
+            }
+            return false;
+        }
+        Run::WifiPassword(ssid) => {
+            let w = app.core.network.as_ref().and_then(|n| n.wifis.iter().find(|w| w.ssid == ssid).cloned());
+            if let (Some(w), Some(p)) = (w, app.ui.pal.open.as_mut()) {
+                p.query.clear();
+                p.cursor = 0;
+                p.sub = None;
+                p.note = Some((format!("Type the password for {}, Enter connects", w.ssid), false));
+                p.secret = Some(Secret::Wifi(w));
             }
             return false;
         }
@@ -1937,7 +2318,10 @@ pub fn key_stored(app: &mut App, provider: &str, result: Result<(), String>) {
 /// Ctrl+V text arrived: into the API key field (trimmed) or the query (first line).
 fn pasted(app: &mut App, t: String) {
     let Some(p) = app.ui.pal.open.as_mut() else { return };
-    if p.secret.is_some() {
+    if matches!(p.secret, Some(Secret::Wifi(_))) {
+        // A password may have meaningful spaces inside; only the line break goes.
+        p.query.push_str(t.trim_end_matches(['\r', '\n']));
+    } else if p.secret.is_some() {
         p.query.push_str(t.trim());
     } else {
         let line = t.lines().next().unwrap_or("").to_string();
@@ -2146,7 +2530,7 @@ fn selected_text(q: &str) -> &str {
 
 /// Keys while an API key is typed. True: handled.
 fn secret_key(app: &mut App, k: &KeyIn) -> bool {
-    let Some(provider) = app.ui.pal.open.as_ref().and_then(|p| p.secret.clone()) else { return false };
+    let Some(secret) = app.ui.pal.open.as_ref().and_then(|p| p.secret.clone()) else { return false };
     let Some(p) = app.ui.pal.open.as_mut() else { return false };
     match k.sym {
         Keysym::Escape => {
@@ -2156,14 +2540,28 @@ fn secret_key(app: &mut App, k: &KeyIn) -> bool {
             search(app);
         }
         Keysym::Return | Keysym::KP_Enter => {
-            let key = std::mem::take(&mut p.query).trim().to_string();
+            let key = std::mem::take(&mut p.query);
             p.secret = None;
-            if key.is_empty() {
-                p.note = None;
-            } else {
-                p.note = Some(("storing the key …".into(), false));
-                if let Err(e) = crate::ai::store_key(app, &provider, key) {
-                    set_note(app, e, true);
+            p.cursor = 0;
+            match secret {
+                Secret::ApiKey(provider) => {
+                    let key = key.trim().to_string();
+                    if key.is_empty() {
+                        p.note = None;
+                    } else {
+                        p.note = Some(("storing the key …".into(), false));
+                        if let Err(e) = crate::ai::store_key(app, &provider, key) {
+                            set_note(app, e, true);
+                        }
+                    }
+                }
+                Secret::Wifi(w) => {
+                    p.note = None;
+                    // Not an action: the password stays out of the journal and the AI.
+                    match crate::network::connect_new(app, &w, Some(key)) {
+                        Ok(()) => set_note(app, format!("connecting to {} …", w.ssid), false),
+                        Err(e) => set_note(app, e, true),
+                    }
                 }
             }
             search(app);
@@ -2225,6 +2623,19 @@ pub fn key(app: &mut App, k: KeyIn) {
         Keysym::Page_Up => move_sel(app, -rows),
         Keysym::n | Keysym::j if k.ctrl => move_sel(app, 1),
         Keysym::p | Keysym::k if k.ctrl => move_sel(app, -1),
+        Keysym::Left | Keysym::Right if p.mode == Mode::Audio && !in_sub && selected(p).is_some_and(|e| e.level.is_some()) => {
+            let e = selected(p).cloned().expect("selected");
+            let up = k.sym == Keysym::Right;
+            let step = if k.shift { 1 } else { app.core.config.osd.volume_step.max(1) as i32 };
+            if let Some(mut params) = sound_params(&e) {
+                params["delta"] = json!(if up { step } else { -step });
+                let c = Call { name: "audio.volume".into(), params };
+                if let Err(err) = actions::run(app, c, false, false, true) {
+                    set_note(app, err.message, true);
+                }
+                mode_changed(app);
+            }
+        }
         Keysym::Left if k.ctrl => edit_at(app, |q, c| *c = word_start(q, *c)),
         Keysym::Right if k.ctrl => edit_at(app, |q, c| *c = word_end(q, *c)),
         Keysym::Left => edit_at(app, |q, c| *c = prev_char(q, *c)),
@@ -2255,16 +2666,16 @@ pub fn key(app: &mut App, k: KeyIn) {
             } else {
                 e
             };
-            let bt_mode = p.mode == Mode::Bluetooth;
+            let live = p.mode.live();
             if run(app, &e, k.shift) {
-                // The Bluetooth mode stays: its rows show pairing / connecting and the result.
-                if bt_mode {
+                // Live modes stay: their rows show connecting / the new volume and the result.
+                if live {
                     if let Some(p) = app.ui.pal.open.as_mut() {
                         p.sub = None;
                         p.confirm = None;
                         p.note = None;
                     }
-                    bluetooth_changed(app);
+                    mode_changed(app);
                     draw(app);
                     return;
                 }
@@ -2636,6 +3047,22 @@ fn row(c: &mut Canvas, t: &Theme, e: &Entry, x: f32, y: f32, w: f32, selected: b
         c.text(right - tw, cy, &s, lf, t.faint);
         right -= 64.0f32.max(tw + 12.0);
     }
+    if let Some((pct, muted)) = e.level {
+        let nf = Font { family: t.font_num, size: t.fs_small, weight: 400 };
+        let txt = if muted { "muted".to_string() } else { format!("{pct} %") };
+        let slot = c.measure("100 %", nf).max(c.measure("muted", nf));
+        let tw = c.measure(&txt, nf);
+        c.text(right - tw, cy, &txt, nf, if muted { t.warn } else { t.muted });
+        right -= slot + 12.0;
+        let bw = 120.0;
+        let r = t.radius_pill.min(2.0);
+        c.rrect(right - bw, cy - 2.0, bw, 4.0, r, t.line_strong);
+        if pct > 0 {
+            let fill = if muted { t.faint } else if selected { t.accent } else { t.muted };
+            c.rrect(right - bw, cy - 2.0, (bw * pct.min(100) as f32 / 100.0).max(2.0), 4.0, r, fill);
+        }
+        right -= bw + 18.0;
+    }
     let tf = ui_font(t, t.fs_body, selected);
     let df = Font { family: t.font_num, size: t.fs_small, weight: 400 };
     let mut lx = x + pad;
@@ -2656,6 +3083,9 @@ fn row(c: &mut Canvas, t: &Theme, e: &Entry, x: f32, y: f32, w: f32, selected: b
             Kind::Ai | Kind::Sub => Some("\u{f06a9}"),
             Kind::Menu | Kind::System => Some(menu_glyph(&e.key)),
             Kind::Device => Some(e.glyph.unwrap_or("\u{f00af}")),
+            Kind::Net => Some(e.glyph.unwrap_or("\u{f05a9}")),
+            Kind::Sound if e.icon.is_some() => None,
+            Kind::Sound => Some(e.glyph.unwrap_or("\u{f04c3}")),
             Kind::Key => Some("\u{f030c}"),
         };
         match glyph {
@@ -2707,6 +3137,8 @@ fn mode_label(m: Mode) -> &'static str {
         Mode::Keys => "Keys",
         Mode::Setup => "Setup",
         Mode::Bluetooth => "Bluetooth",
+        Mode::Audio => "Audio",
+        Mode::Network => "Network",
     }
 }
 
@@ -2734,6 +3166,8 @@ pub fn paint_input(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32, w: f3
         Mode::Keys => "\u{f030c}",
         Mode::Setup => "\u{f013}",
         Mode::Bluetooth => "\u{f00af}",
+        Mode::Audio => "\u{f04c3}",
+        Mode::Network => "\u{f05a9}",
         Mode::All => "\u{f002}",
     };
     let gf = Font { family: crate::theme::ICON_FONT, size: 18.0, weight: 400 };
@@ -2745,7 +3179,7 @@ pub fn paint_input(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32, w: f3
     let hf = ui_font(t, t.fs_small, false);
     match &p.sub {
         _ if p.secret.is_some() => {
-            let label = format!("API key for {}: ", p.secret.as_deref().unwrap_or(""));
+            let label = p.secret.as_ref().map(Secret::label).unwrap_or_default();
             let lw = c.text(tx, cy, &label, qf, t.muted);
             let dots: String = "•".repeat(p.query.chars().count().min(40));
             let dw = c.text(tx + lw, cy, &dots, qf, t.text);
@@ -2768,6 +3202,8 @@ pub fn paint_input(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32, w: f3
                 Mode::Keys => "Search key binds",
                 Mode::Setup => "Filter all settings",
                 Mode::Bluetooth => "Devices: connect, pair, forget",
+                Mode::Audio => "Outputs, inputs, apps",
+                Mode::Network => "Wi-Fi, wired, VPN",
             };
             let hw = c.text(tx + 8.0, cy, hint, qf, t.faint);
             if p.mode == Mode::All {
@@ -2909,7 +3345,7 @@ pub fn paint_main(
         None => (&p.results, p.sel, p.scroll),
     };
     // Bluetooth groups its rows (paired / nearby): headings take about a row each.
-    let grouped = p.mode == Mode::Bluetooth && p.sub.is_none();
+    let grouped = matches!(p.mode, Mode::Bluetooth | Mode::Audio | Mode::Network) && p.sub.is_none();
     let groups = if grouped { items.iter().map(|e| e.group.as_str()).filter(|g| !g.is_empty()).collect::<std::collections::BTreeSet<_>>().len() } else { 0 };
     let rows = ((((y + h - 6.0 - cy) / ROW_H).floor() as usize).saturating_sub(groups)).max(1);
     p.rows.set(rows);
@@ -2919,7 +3355,7 @@ pub fn paint_main(
         c.text(x + pad, cy + ROW_H / 2.0, "No matches", ui_font(t, t.fs_body, false), t.muted);
     }
     let lw = match p.mode {
-        Mode::All | Mode::Menu | Mode::Keys | Mode::Setup | Mode::Bluetooth => w,
+        Mode::All | Mode::Menu | Mode::Keys | Mode::Setup | Mode::Bluetooth | Mode::Audio | Mode::Network => w,
         Mode::Clipboard => (w * 0.46).max(CLIP_LIST_W),
         _ => (w * 0.36).max(PICK_LIST_W),
     };
@@ -2935,7 +3371,7 @@ pub fn paint_main(
         hits.push(x, cy, lw, ROW_H, Hit::Row(i));
         cy += ROW_H;
     }
-    if !matches!(p.mode, Mode::All | Mode::Menu | Mode::Keys | Mode::Bluetooth) {
+    if !matches!(p.mode, Mode::All | Mode::Menu | Mode::Keys | Mode::Bluetooth | Mode::Audio | Mode::Network) {
         if let Some((pv, sw)) = items.get(sel).and_then(|e| e.preview.as_ref()) {
             c.rect(x + lw, list_top, t.border, y + h - list_top - 8.0, t.line);
             paint_preview(c, t, pv, sw, x + lw + 8.0, list_top, w - lw - 16.0, y + h - list_top - 8.0);
@@ -2974,6 +3410,7 @@ pub fn footer(p: &Palette, ai: Option<&AiView>, area: Area) -> (String, Option<(
                 };
                 format!("{h}   {}", v.provider)
             }
+            None if matches!(p.secret, Some(Secret::Wifi(_))) => "enter connect · ctrl+v paste · esc cancel".to_string(),
             None if p.secret.is_some() => "enter store · ctrl+v paste · esc cancel".to_string(),
             None => {
                 let back = if p.back { "esc back" } else { "esc close" };
@@ -2986,6 +3423,10 @@ pub fn footer(p: &Palette, ai: Option<&AiView>, area: Area) -> (String, Option<(
                     Mode::Setup => String::new(),
                     Mode::Bluetooth if p.sub.is_some() => "enter run · esc back".to_string(),
                     Mode::Bluetooth => format!("enter connect / disconnect / pair · tab actions · type to filter · {back}"),
+                    Mode::Audio if p.sub.is_some() => "enter run · esc back".to_string(),
+                    Mode::Audio => format!("←→ volume (shift: 1 %) · enter default / mute · tab actions · {back}"),
+                    Mode::Network if p.sub.is_some() => "enter run · esc back".to_string(),
+                    Mode::Network => format!("enter connect / disconnect · tab actions · type to filter · {back}"),
                     Mode::Themes | Mode::Backgrounds => format!("↑↓ preview · enter apply · type to filter · {back}"),
                     Mode::All if p.sub.is_some() => "enter run · esc back".to_string(),
                     Mode::All if p.query.is_empty() => "↑↓←→ move · enter open · tab actions · type to search · F1 keys · esc close".to_string(),
@@ -3119,7 +3560,10 @@ pub fn state(app: &App) -> Json {
             "preview": p.preview_from.is_some(),
             "apps": app.ui.pal.apps.apps.len(),
             "key_us": { "last": p.key_us.0, "max": p.key_us.1 },
-            "secret_input": p.secret,
+            "secret_input": p.secret.as_ref().map(|s| match s {
+                Secret::ApiKey(p) => format!("api key {p}"),
+                Secret::Wifi(w) => format!("wifi password {}", w.ssid),
+            }),
             "ai_view": ai_view(app),
             "ai_rows": ai_rows(app).iter().map(|r| format!("{r:?}")).collect::<Vec<_>>(),
         }),

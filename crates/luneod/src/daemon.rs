@@ -44,6 +44,7 @@ pub struct Core {
     pub idle: crate::idle::Idle,
     pub polkit: Option<crate::polkit::Polkit>,
     pub bluetooth: Option<crate::bluetooth::Bluetooth>,
+    pub network: Option<crate::network::Network>,
     pub media: Option<crate::media::Media>,
     pub system: crate::system::State,
     pub apptheme: crate::apptheme::State,
@@ -197,6 +198,7 @@ pub fn introspect(app: &App) -> Json {
         "idle": crate::idle::state(app),
         "polkit": crate::polkit::state(app),
         "bluetooth": crate::bluetooth::state(app),
+        "network": crate::network::state(app),
         "media": crate::media::state(app),
         "display": crate::system::state(app),
         "apptheme": crate::apptheme::state(app),
@@ -253,6 +255,7 @@ pub fn run() -> Result<(), String> {
     crate::idle::start(&mut app);
     crate::polkit::start(&mut app);
     crate::bluetooth::start(&mut app);
+    crate::network::start(&mut app);
     crate::media::start(&mut app);
     crate::system::start(&mut app);
     crate::capture::agent::clean();
