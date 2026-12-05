@@ -982,11 +982,13 @@ fn music_play(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 
 fn music_stop(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let _: EmptyMusicParams = params(p)?;
-    let playing = app.ui.music.player.is_some();
-    if !dry {
-        crate::music::stop(app);
+    let playing = if dry {
+        app.ui.music.player.is_some()
+    } else {
+        let stopped = crate::music::stop(app);
         crate::palette::music_changed(app);
-    }
+        stopped
+    };
     Ok(Outcome { effect: if playing { "music stopped" } else { "no music playing" }.into(), inverse: None, key: Some("music".into()), state: Json::Null })
 }
 
