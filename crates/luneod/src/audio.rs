@@ -452,7 +452,9 @@ impl Audio {
             .values()
             .filter(|n| n.sink)
             .filter(|n| match (n.device_id.and_then(|d| s.devices.get(&d)), n.profile_device) {
-                (Some(d), Some(pd)) => d.routes.iter().any(|r| r.output && r.device == pd && r.available),
+                // Hide unplugged ports (ALSA jacks); devices without output routes (Bluetooth
+                // until its routes arrive) always show.
+                (Some(d), Some(pd)) if d.routes.iter().any(|r| r.output) => d.routes.iter().any(|r| r.output && r.device == pd && r.available),
                 _ => true,
             })
             .map(|n| Output {
