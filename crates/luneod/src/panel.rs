@@ -699,6 +699,19 @@ pub fn media_row(c: &mut Canvas, t: &Theme, v: &crate::media::View, x: f32, y: f
         hits.push(bx, mid - bs / 2.0, bs, bs, Hit::Media(cmd));
         bx -= bs + 2.0;
     }
+    // Repeat (when the player offers it): off, the whole list, this track.
+    if let Some(r) = &v.repeat {
+        let (glyph, col) = match r.as_str() {
+            "Track" => ("\u{f0458}", t.accent),
+            "Playlist" => ("\u{f0456}", t.accent),
+            _ => ("\u{f0456}", t.faint),
+        };
+        let f = icon(16.0);
+        let gw = c.measure(glyph, f);
+        c.text(bx + (bs - gw) / 2.0, mid, glyph, f, col);
+        hits.push(bx, mid - bs / 2.0, bs, bs, Hit::Media(Cmd::Repeat));
+        bx -= bs + 2.0;
+    }
     let tx = cx + s + 12.0;
     let tw = bx + bs - 6.0 - tx;
     let tf = ui(t, t.fs_body, true);

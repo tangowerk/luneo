@@ -158,10 +158,11 @@ pub fn query_changed(app: &mut App, q: &str) {
 pub fn play(app: &mut App, tracks: Vec<Track>) -> Result<String, String> {
     let first = tracks.first().cloned().ok_or("nothing to play")?;
     stop(app);
-    let mut argv: Vec<String> = ["mpv", "--no-video", "--no-terminal", "--force-window=no", "--ytdl-format=bestaudio/best", TITLE_ARG]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    // In its own scope: a restart of luneod (update) doesn't stop the music. systemd-run --scope
+    // execs mpv in its own process, so the pid stays mpv's.
+    let unit = format!("luneo-music-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis()));
+    let mut argv: Vec<String> = vec!["systemd-run".into(), "--user".into(), "--scope".into(), "--quiet".into(), "--collect".into(), format!("--unit={unit}")];
+    argv.extend(["mpv", "--no-video", "--no-terminal", "--force-window=no", "--ytdl-format=bestaudio/best", TITLE_ARG].iter().map(|s| s.to_string()));
     argv.extend(tracks.iter().map(Track::url));
     // The callback needs the pid it belongs to: a stopped player exits after the next one started
     // and must not clear that one (it would then play on, untracked, next to the following one).

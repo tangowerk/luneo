@@ -402,7 +402,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "media.control",
         class: Class::ReadOnly,
-        summary: "Play/pause, next or previous track on the media player that started playing last",
+        summary: "Play/pause, next or previous track, or cycle repeat (off → list → track) on the media player that started playing last",
         schema: schema::<MediaParams>,
         run: media_control,
     },
