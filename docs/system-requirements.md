@@ -20,3 +20,15 @@ that needs root, a system package or a system service adds its row here when it 
 
 Not yet decided: helper paths. luneod looks in `/usr/local/lib/luneo` (dev install); the package
 will use `/usr/lib/luneo`. luneod should try both (package first) before the AUR release.
+
+## Changes to other programs' configs in the user's home
+
+Also part of the first-login setup / system check (B-095) and of `luneo uninstall` (B-004): each
+is offered (opt-in where it changes behaviour), done by luneo itself, and undone on uninstall.
+
+| What | Needed for | How luneo does it | Undo |
+|---|---|---|---|
+| `~/.config/hypr/hyprland.lua` → loader of the generated `luneo.lua` | Hyprland config (M12a) | backup `hyprland.lua.luneo-bak-*`, then the loader | restore the backup |
+| `include ~/.local/state/luneo/theme/kitty.conf` in `~/.config/kitty/kitty.conf` (likewise foot/alacritty/ghostty) | app theming (M8d, B-088) | one appended include line | remove that line |
+| GTK settings (gsettings color-scheme, gtk-theme, accent-color) | app theming | applied on theme switch, last value in `apptheme.json` | previous values |
+| `statusLine` in `~/.claude/settings.json` → `luneo claude-statusline` | KI-Abo gauges (B-096) | switch in Setup; an existing status line command is kept and chained (its output is shown) | put the previous `statusLine` back |
