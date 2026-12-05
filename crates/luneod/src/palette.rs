@@ -587,7 +587,7 @@ fn menu_entries(app: &App) -> Vec<Entry> {
     add("dnd", "Do not disturb".into(), on_off(dnd).into(), call("notify.dnd", json!({ "on": !dnd })), "dnd notifications quiet");
     let awake = app.core.idle.stay_awake;
     add("awake", "Stay awake".into(), on_off(awake).into(), call("idle.stay_awake", json!({ "on": !awake })), "idle caffeine");
-    if crate::system::nightlight_available() {
+    if crate::system::nightlight_available(app) {
         let n = app.core.config.display.nightlight;
         add("nightlight", "Nightlight".into(), on_off(n).into(), call("display.nightlight", json!({ "on": !n })), "night light warm sunset");
     }

@@ -2398,8 +2398,8 @@ fn sys_logout(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 fn nightlight(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: NotifyDndParams = params(p)?;
     let on = p.on.unwrap_or(!app.core.config.display.nightlight);
-    if on && !crate::system::nightlight_available() {
-        return Err(Error::new(code::UNAVAILABLE, "nightlight needs hyprsunset (pacman -S hyprsunset)"));
+    if on && !crate::system::nightlight_available(app) {
+        return Err(Error::new(code::UNAVAILABLE, "nightlight needs Hyprland's CTM control or hyprsunset"));
     }
     let mut o = config_change(app, "display.nightlight", Some(&json!(on)), dry)?;
     o.effect = format!("nightlight {}", if on { "on" } else { "off" });
