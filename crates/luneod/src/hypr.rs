@@ -55,14 +55,22 @@ pub struct Monitor {
     pub focused: bool,
 }
 
+/// Hyprland 0.57 sends no `id` for special workspaces (older versions a negative one): read a
+/// missing id as negative, which the rest of luneod already treats as special.
+fn special_id() -> i64 {
+    -99
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct WsRef {
+    #[serde(default = "special_id")]
     pub id: i64,
     pub name: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Workspace {
+    #[serde(default = "special_id")]
     pub id: i64,
     pub name: String,
     pub monitor: String,

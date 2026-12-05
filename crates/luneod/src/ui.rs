@@ -331,7 +331,7 @@ pub fn activate(app: &mut App, id: &str) -> Result<bool, String> {
             let c = luneo_proto::Call { name: "workspace.focus".into(), params: json!({ "id": ws }) };
             actions::run(app, c, false, false, true).map_err(|e| e.message)?;
         }
-        Target::Command(cmd) => exec(app, &cmd)?,
+        Target::Command(cmd) => exec(app, &crate::spawn::terminal_cmd(&cmd))?,
     }
     Ok(true)
 }

@@ -1427,7 +1427,7 @@ fn notice(app: &mut App, title: String, body: String) {
 fn shell(app: &mut App, cmd: &str, terminal: bool) -> Result<(), String> {
     if terminal {
         let inner = format!("{cmd}; exec \"${{SHELL:-sh}}\"");
-        let argv = spawn::session_argv(&["xdg-terminal-exec".into(), "sh".into(), "-c".into(), inner]);
+        let argv = spawn::session_argv(&spawn::terminal_argv(&["sh".into(), "-c".into(), inner]));
         spawn::spawn(app, &argv, None)?;
         return Ok(());
     }

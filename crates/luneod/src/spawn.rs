@@ -26,6 +26,54 @@ pub fn uwsm() -> bool {
 }
 
 /// argv wrapped for the session: `uwsm app -- argv…`, or as is without uwsm.
+/// Terminals tried when `xdg-terminal-exec` is missing, with the words that come before a command.
+const TERMINALS: &[(&str, &[&str])] = &[
+    ("kitty", &[]),
+    ("foot", &[]),
+    ("ghostty", &["-e"]),
+    ("alacritty", &["-e"]),
+    ("wezterm", &["start", "--"]),
+    ("konsole", &["-e"]),
+    ("gnome-terminal", &["--"]),
+    ("xterm", &["-e"]),
+];
+
+/// The terminal to use: `xdg-terminal-exec` if installed, else the first installed of `TERMINALS`
+/// (name, words before a command).
+fn terminal() -> Option<(&'static str, &'static [&'static str])> {
+    if has("xdg-terminal-exec") {
+        return Some(("xdg-terminal-exec", &[]));
+    }
+    TERMINALS.iter().copied().find(|(t, _)| has(t))
+}
+
+/// argv for running `cmd` (empty: a plain shell) in a terminal.
+pub fn terminal_argv(cmd: &[String]) -> Vec<String> {
+    let (t, pre) = terminal().unwrap_or(("xdg-terminal-exec", &[]));
+    let mut v = vec![t.to_string()];
+    if !cmd.is_empty() {
+        v.extend(pre.iter().map(|s| s.to_string()));
+        v.extend(cmd.iter().cloned());
+    }
+    v
+}
+
+/// Shell command line: a leading `xdg-terminal-exec` (luneo's default binds and targets) becomes the
+/// installed terminal when xdg-terminal-exec itself is missing.
+pub fn terminal_cmd(line: &str) -> String {
+    let t = line.trim_start();
+    let Some(rest) = t.strip_prefix("xdg-terminal-exec").filter(|r| r.is_empty() || r.starts_with(' ')) else {
+        return line.to_string();
+    };
+    match terminal() {
+        Some(("xdg-terminal-exec", _)) | None => line.to_string(),
+        Some((term, pre)) => {
+            let rest = rest.trim();
+            if rest.is_empty() { term.to_string() } else { format!("{term} {}{rest}", pre.iter().map(|p| format!("{p} ")).collect::<String>()) }
+        }
+    }
+}
+
 pub fn session_argv(argv: &[String]) -> Vec<String> {
     if uwsm() {
         let mut v = vec!["uwsm".into(), "app".into(), "--".into()];
