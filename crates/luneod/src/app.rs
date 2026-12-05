@@ -876,6 +876,7 @@ impl App {
         let mut keep: std::collections::HashSet<u64> =
             self.core.items.all().iter().filter_map(|i| i.notif.as_ref()?.image.map(|m| m.key)).collect();
         keep.extend(self.ui.min.snap_keys());
+        keep.extend(self.ui.ov.snap_keys());
         self.images.retain_raw(|k| keep.contains(&k));
         if let Some(r) = self.renderer.as_mut() {
             for k in r.image_keys() {

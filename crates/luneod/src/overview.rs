@@ -1,0 +1,835 @@
+//! Workspaces + windows overview in the panel (M11b, SPEC 2026-12-05): the dashboard's main area
+//! shows the workspaces that have windows plus the visible ones, grouped by monitor left to
+//! right, each as a box in its monitor's shape with the windows as rectangles (a snapshot taken
+//! once when the panel opens, icon + title until it arrives), and the minimized windows below.
+//! Terminals show what they work on (the directory, "Claude Code · dir"; B-012).
+//!
+//! Keys while the selection is in the overview: arrows move between windows (and empty visible
+//! workspaces), Enter switches to it, Tab opens its menu, Delete closes it, a digit moves it to
+//! that workspace (0 = 10). A window can be dragged onto another workspace box.
+
+use std::collections::HashMap;
+
+use luneo_proto::Call;
+use luneo_render::{Canvas, Rgba};
+use serde_json::json;
+use smithay_client_toolkit::seat::keyboard::Keysym;
+
+use crate::app::{App, KeyIn, Role};
+use crate::capture::wl::{self, Source};
+use crate::palette::{self, Area};
+use crate::panel::{self, Hit, Hits};
+use crate::theme::Theme;
+
+/// Longest side of a stored snapshot (the renderer resamples to the drawn size).
+const SNAP_MAX: u32 = 480;
+
+#[derive(Clone, Debug)]
+pub struct Win {
+    pub address: String,
+    pub class: String,
+    pub title: String,
+    /// Terminal: the directory / Claude Code session it works on.
+    pub ident: Option<String>,
+    pub icon: Option<u64>,
+    pub snap: Option<u64>,
+    /// Position and size as fractions of the monitor (minimized: unused).
+    pub rect: [f32; 4],
+    pub floating: bool,
+    pub focused: bool,
+    /// Workspace it is on (minimized: where it came from, may be empty).
+    pub ws: String,
+}
+
+impl Win {
+    /// What the window shows in its title bar: the identity of a terminal, else its title.
+    pub fn caption(&self) -> &str {
+        match &self.ident {
+            Some(i) => i,
+            None if self.title.is_empty() => &self.class,
+            None => &self.title,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Ws {
+    pub id: i64,
+    /// Name when it differs from the number.
+    pub label: String,
+    /// Visible on its monitor.
+    pub active: bool,
+    /// Visible on the focused monitor.
+    pub focused: bool,
+    pub wins: Vec<Win>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Group {
+    pub monitor: String,
+    /// Logical width / height.
+    pub aspect: f32,
+    pub ws: Vec<Ws>,
+}
+
+/// What the overview shows (copied into the card's view).
+#[derive(Clone, Debug, Default)]
+pub struct Ov {
+    pub groups: Vec<Group>,
+    pub min: Vec<Win>,
+}
+
+impl Ov {
+    pub fn is_empty(&self) -> bool {
+        self.groups.is_empty() && self.min.is_empty()
+    }
+
+    fn win(&self, addr: &str) -> Option<&Win> {
+        self.groups.iter().flat_map(|g| g.ws.iter()).flat_map(|w| w.wins.iter()).chain(self.min.iter()).find(|w| w.address == addr)
+    }
+
+    /// Workspace boxes without windows (selectable as such).
+    fn empty_ws(&self, id: i64) -> bool {
+        self.groups.iter().flat_map(|g| g.ws.iter()).any(|w| w.id == id && w.wins.is_empty())
+    }
+}
+
+/// What the keyboard selection is on.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    Win(String),
+    Ws(i64),
+    Min(String),
+}
+
+/// A window being dragged: (address, press x, y, pointer x, y) in card coordinates.
+type Drag = (String, f32, f32, f32, f32);
+
+#[derive(Default)]
+pub struct State {
+    pub ov: Ov,
+    pub sel: Option<Target>,
+    pub drag: Option<Drag>,
+    /// Snapshot key per window address (taken on open, dropped on close).
+    snaps: HashMap<String, u64>,
+    /// Terminal identity per address (read on open and for new windows).
+    idents: HashMap<String, Option<String>>,
+    /// Windows still to snapshot: (address, stable id). One grab at a time keeps the peak low.
+    queue: Vec<(String, String)>,
+    grabbing: bool,
+    open: bool,
+}
+
+impl State {
+    pub fn snap_keys(&self) -> impl Iterator<Item = u64> + '_ {
+        self.snaps.values().copied()
+    }
+
+    /// Terminal identity of a window, if known (read while the panel is open).
+    pub fn ident(&self, addr: &str) -> Option<&str> {
+        self.idents.get(addr).and_then(|i| i.as_deref())
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Model
+
+/// The panel opened: read everything, snapshot the windows.
+pub fn opened(app: &mut App) {
+    let st = &mut app.ui.ov;
+    st.open = true;
+    st.idents.clear();
+    st.sel = None;
+    st.drag = None;
+    st.queue.clear();
+    if !st.snaps.is_empty() {
+        st.snaps.clear();
+        app.gc_raw_images();
+    }
+    refresh(app);
+    let Some(h) = app.core.hypr.as_ref().filter(|h| h.connected) else { return };
+    let Ok(clients) = h.clients() else { return };
+    // Windows on the focused monitor's visible workspace first: they are what the user looks at.
+    let mut order: Vec<(i64, String, String)> = clients
+        .into_iter()
+        .filter(|c| c.mapped && !c.hidden && !c.stable_id.is_empty() && (c.workspace.id > 0 || c.workspace.name == crate::minimize::WS))
+        .map(|c| (c.focus_history.max(0), c.address, c.stable_id))
+        .collect();
+    order.sort();
+    app.ui.ov.queue = order.into_iter().rev().map(|(_, a, s)| (a, s)).collect();
+    next_grab(app);
+}
+
+/// The panel closes: no more grabs or updates (the fade still paints what is there).
+pub fn closed(app: &mut App) {
+    let st = &mut app.ui.ov;
+    st.open = false;
+    st.queue.clear();
+    st.drag = None;
+    st.sel = None;
+}
+
+/// The card is gone: drop the snapshots (memory goes back to the closed budget).
+pub fn release(app: &mut App) {
+    let st = &mut app.ui.ov;
+    if st.open {
+        return;
+    }
+    st.snaps.clear();
+    st.ov = Ov::default();
+    app.gc_raw_images();
+}
+
+fn next_grab(app: &mut App) {
+    if app.ui.ov.grabbing || !app.ui.ov.open {
+        return;
+    }
+    let Some((addr, stable)) = app.ui.ov.queue.pop() else { return };
+    app.ui.ov.grabbing = true;
+    wl::grab(
+        app,
+        Source::Window(stable),
+        false,
+        Box::new(move |app: &mut App, r| {
+            app.ui.ov.grabbing = false;
+            if app.ui.ov.open
+                && let Ok(shot) = r
+            {
+                let (w, h) = (shot.w.max(1), shot.h.max(1));
+                let k = (SNAP_MAX as f32 / w.max(h) as f32).min(1.0);
+                let (sw, sh) = (((w as f32 * k).round() as u32).max(1), ((h as f32 * k).round() as u32).max(1));
+                let small = if (sw, sh) != (w, h) { crate::capture::agent::resample(&shot, sw, sh) } else { shot };
+                let key = app.images.raw(crate::images::Raw { w: small.w, h: small.h, px: small.px });
+                if let Some(old) = app.ui.ov.snaps.insert(addr.clone(), key) {
+                    let _ = old;
+                    app.gc_raw_images();
+                }
+                refresh(app);
+                crate::card::refresh_soon(app);
+            }
+            next_grab(app);
+        }),
+    );
+}
+
+/// Re-reads windows and workspaces (panel open, Hyprland changed).
+pub fn refresh(app: &mut App) {
+    if !app.ui.ov.open {
+        return;
+    }
+    let Some(h) = app.core.hypr.as_ref().filter(|h| h.connected) else { return };
+    let Ok(clients) = h.clients() else { return };
+    let m = &h.model;
+    let active_addr = m.active_window.as_ref().map(|w| w.address.clone());
+    // Terminal identities for windows not seen yet (the process tree is read once for all).
+    let new_terms: Vec<(String, i64)> = clients
+        .iter()
+        .filter(|c| c.pid > 0 && crate::launch::is_terminal(&c.class) && !app.ui.ov.idents.contains_key(&c.address))
+        .map(|c| (c.address.clone(), c.pid))
+        .collect();
+    if !new_terms.is_empty() {
+        let kids = crate::launch::children();
+        for (a, pid) in new_terms {
+            let id = crate::launch::identity(&kids, pid);
+            app.ui.ov.idents.insert(a, id);
+        }
+    }
+    let st = &app.ui.ov;
+    let icon = |class: &str| {
+        let name = app.ui.pal.apps.for_class(class).map(|a| a.icon.clone()).filter(|i| !i.is_empty());
+        Some(app.images.icon(name.as_deref().unwrap_or(&class.to_lowercase())))
+    };
+    let make = |c: &crate::hypr::Client, mon: Option<&crate::hypr::Monitor>| {
+        let rect = match mon {
+            Some(mo) => {
+                let s = if mo.scale > 0.0 { mo.scale } else { 1.0 };
+                let (lw, lh) = ((mo.width as f64 / s).max(1.0), (mo.height as f64 / s).max(1.0));
+                let fx = |v: i64, o: i64, l: f64| (((v - o) as f64) / l).clamp(0.0, 1.0) as f32;
+                let x = fx(c.at.0, mo.x, lw);
+                let y = fx(c.at.1, mo.y, lh);
+                [x, y, ((c.size.0 as f64 / lw) as f32).min(1.0 - x), ((c.size.1 as f64 / lh) as f32).min(1.0 - y)]
+            }
+            None => [0.0, 0.0, 1.0, 1.0],
+        };
+        Win {
+            address: c.address.clone(),
+            class: c.class.clone(),
+            title: c.title.clone(),
+            ident: st.idents.get(&c.address).cloned().flatten(),
+            icon: icon(&c.class),
+            snap: st.snaps.get(&c.address).copied(),
+            rect,
+            floating: c.floating,
+            focused: active_addr.as_deref() == Some(c.address.as_str()),
+            ws: if c.workspace.id > 0 { c.workspace.id.to_string() } else { c.workspace.name.clone() },
+        }
+    };
+    let mut mons: Vec<&crate::hypr::Monitor> = m.monitors.iter().filter(|mo| !crate::capture::testmon::is_test(&mo.name)).collect();
+    mons.sort_by_key(|mo| (mo.x, mo.y));
+    let mut groups = Vec::new();
+    for mo in mons {
+        let focused_mon = m.focused_monitor.as_deref() == Some(mo.name.as_str());
+        let s = if mo.scale > 0.0 { mo.scale } else { 1.0 };
+        let aspect = ((mo.width as f64 / s) / (mo.height as f64 / s).max(1.0)) as f32;
+        let mut ids: Vec<(i64, String)> = m
+            .workspaces
+            .iter()
+            .filter(|w| w.monitor == mo.name && w.id > 0)
+            .filter(|w| w.windows > 0 || w.id == mo.active_workspace.id)
+            .map(|w| (w.id, w.name.clone()))
+            .collect();
+        if mo.active_workspace.id > 0 && !ids.iter().any(|(i, _)| *i == mo.active_workspace.id) {
+            // A new, empty workspace may not be in j/workspaces yet.
+            ids.push((mo.active_workspace.id, mo.active_workspace.id.to_string()));
+        }
+        ids.sort();
+        let ws: Vec<Ws> = ids
+            .into_iter()
+            .map(|(id, name)| {
+                let mut wins: Vec<Win> =
+                    clients.iter().filter(|c| c.mapped && !c.hidden && c.workspace.id == id).map(|c| make(c, Some(mo))).collect();
+                // Tiled first, floating on top; within each top to bottom, left to right.
+                wins.sort_by(|a, b| (a.floating, a.rect[1], a.rect[0]).partial_cmp(&(b.floating, b.rect[1], b.rect[0])).unwrap_or(std::cmp::Ordering::Equal));
+                let active = id == mo.active_workspace.id;
+                Ws { id, label: if name == id.to_string() { String::new() } else { name }, active, focused: active && focused_mon, wins }
+            })
+            .collect();
+        if !ws.is_empty() {
+            groups.push(Group { monitor: mo.name.clone(), aspect, ws });
+        }
+    }
+    let mut min: Vec<Win> = Vec::new();
+    for mm in &app.ui.min.list {
+        if let Some(c) = clients.iter().find(|c| c.address == mm.address) {
+            let mut w = make(c, None);
+            w.ws = mm.from.clone();
+            w.snap = w.snap.or(mm.snap);
+            min.push(w);
+        }
+    }
+    let ov = Ov { groups, min };
+    // A selection whose window went away falls back to the focused window.
+    let st = &mut app.ui.ov;
+    if let Some(Target::Win(a) | Target::Min(a)) = &st.sel
+        && ov.win(a).is_none()
+    {
+        st.sel = None;
+    }
+    st.ov = ov;
+}
+
+/// Where the keyboard selection starts: the focused window, else the focused workspace.
+pub fn first_target(app: &App) -> Option<Target> {
+    let ov = &app.ui.ov.ov;
+    let all = || ov.groups.iter().flat_map(|g| g.ws.iter());
+    if let Some(w) = all().flat_map(|w| w.wins.iter()).find(|w| w.focused) {
+        return Some(Target::Win(w.address.clone()));
+    }
+    if let Some(w) = all().find(|w| w.focused) {
+        return Some(match w.wins.first() {
+            Some(x) => Target::Win(x.address.clone()),
+            None => Target::Ws(w.id),
+        });
+    }
+    all().find_map(|w| w.wins.first()).map(|x| Target::Win(x.address.clone())).or_else(|| ov.min.first().map(|w| Target::Min(w.address.clone())))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Paint
+
+const HD: f32 = 20.0;
+const GAP: f32 = 12.0;
+const MON: f32 = 22.0;
+const MIN_H: f32 = 46.0;
+const BH_MAX: f32 = 260.0;
+
+fn per_row(w: f32, bw: f32) -> usize {
+    (((w + GAP) / (bw + GAP)).floor() as usize).max(1)
+}
+
+fn box_w(g: &Group, w: f32, bh: f32) -> f32 {
+    (bh * g.aspect).min(w)
+}
+
+/// Where everything goes: box height, monitor labels (x, y, w) and boxes (group, workspace,
+/// x, y, w); the y below.
+struct Place {
+    bh: f32,
+    labels: Vec<(f32, f32, f32)>,
+    boxes: Vec<(usize, usize, f32, f32, f32)>,
+    end: f32,
+}
+
+/// Monitors side by side when every monitor's boxes fit one row, else stacked; the larger boxes
+/// win. Box height is capped so everything fits `max_h`.
+fn place(ov: &Ov, x: f32, y: f32, w: f32, max_h: f32) -> Place {
+    let min_h = if ov.min.is_empty() { 0.0 } else { MON + MIN_H + GAP };
+    let ng = ov.groups.len();
+    // Side by side: width is linear in the box height.
+    let units: f32 = ov.groups.iter().map(|g| g.ws.len() as f32 * g.aspect).sum();
+    let gaps: f32 = ov.groups.iter().map(|g| g.ws.len().saturating_sub(1) as f32 * GAP).sum::<f32>() + ng.saturating_sub(1) as f32 * 2.0 * GAP;
+    let row_bh = ((w - gaps) / units.max(0.01)).min(BH_MAX).min(max_h - min_h - MON - HD - GAP);
+    let stack_h = |bh: f32| -> f32 {
+        ov.groups
+            .iter()
+            .map(|g| {
+                let rows = g.ws.len().div_ceil(per_row(w, box_w(g, w, bh)));
+                MON + rows as f32 * (HD + bh) + rows.saturating_sub(1) as f32 * GAP + GAP
+            })
+            .sum::<f32>()
+            + min_h
+    };
+    let mut stack_bh = BH_MAX;
+    while stack_bh > 36.0 && stack_h(stack_bh) > max_h {
+        stack_bh -= 4.0;
+    }
+    let mut p = Place { bh: 0.0, labels: Vec::new(), boxes: Vec::new(), end: y };
+    if ng > 0 && row_bh >= stack_bh && row_bh >= 36.0 {
+        p.bh = row_bh.floor();
+        let mut gx = x;
+        for (gi, g) in ov.groups.iter().enumerate() {
+            let bw = box_w(g, w, p.bh);
+            let gw = g.ws.len() as f32 * (bw + GAP) - GAP;
+            p.labels.push((gx, y, gw));
+            for wi in 0..g.ws.len() {
+                p.boxes.push((gi, wi, gx + wi as f32 * (bw + GAP), y + MON, bw));
+            }
+            gx += gw + 2.0 * GAP;
+        }
+        p.end = y + MON + HD + p.bh + GAP;
+    } else {
+        p.bh = stack_bh;
+        let mut cy = y;
+        for (gi, g) in ov.groups.iter().enumerate() {
+            p.labels.push((x, cy, w));
+            cy += MON;
+            let bw = box_w(g, w, p.bh);
+            let n = per_row(w, bw);
+            for wi in 0..g.ws.len() {
+                p.boxes.push((gi, wi, x + (wi % n) as f32 * (bw + GAP), cy + (wi / n) as f32 * (HD + p.bh + GAP), bw));
+            }
+            let rows = g.ws.len().div_ceil(n);
+            cy += rows as f32 * (HD + p.bh) + rows.saturating_sub(1) as f32 * GAP + GAP;
+        }
+        p.end = cy;
+    }
+    p
+}
+
+/// Paints the overview into (x, y, w) using at most `max_h`; returns the height used.
+#[allow(clippy::too_many_arguments)]
+pub fn paint(c: &mut Canvas, t: &Theme, ov: &Ov, sel: Option<&Target>, drag: Option<&Drag>, x: f32, y: f32, w: f32, max_h: f32, hits: &mut Hits) -> f32 {
+    if ov.is_empty() {
+        return 0.0;
+    }
+    let pl = place(ov, x, y, w, max_h);
+    let bh = pl.bh;
+    let mf = panel::ui(t, t.fs_label, false);
+    let nf = panel::num(t, t.fs_small, false);
+    let mon_line = |c: &mut Canvas, lx: f32, ly: f32, lw: f32, s: &str| {
+        let l = panel::label(t, s);
+        let tw = c.text(lx, ly + MON / 2.0 - 2.0, &l, mf, t.faint);
+        c.rect(lx + tw + 8.0, ly + MON / 2.0 - 2.0, (lw - tw - 8.0).max(0.0), t.border.max(1.0), t.line);
+    };
+    let dragged = drag.filter(|d| (d.3 - d.1).abs() >= 4.0 || (d.4 - d.2).abs() >= 4.0).map(|d| d.0.as_str());
+    for (g, &(lx, ly, lw)) in ov.groups.iter().zip(&pl.labels) {
+        mon_line(c, lx, ly, lw, &g.monitor);
+    }
+    for &(gi, wi, bx, by, bw) in &pl.boxes {
+        let ws = &ov.groups[gi].ws[wi];
+        {
+            // Header: number (name), window count.
+            let id = if ws.id == 10 { "0".to_string() } else { ws.id.to_string() };
+            let idf = panel::num(t, t.fs_body, ws.active);
+            let col_id = if ws.focused { t.active } else if ws.active { t.text } else { t.muted };
+            let mut hx = bx + 2.0;
+            hx += c.text(hx, by + HD / 2.0 - 2.0, &id, idf, col_id);
+            if !ws.label.is_empty() {
+                let l = panel::fit(c, &ws.label, panel::ui(t, t.fs_small, false), bw * 0.5);
+                hx += 6.0 + c.text(hx + 6.0, by + HD / 2.0 - 2.0, &l, panel::ui(t, t.fs_small, false), t.text);
+            }
+            let cnt = match ws.wins.len() {
+                0 => "empty".to_string(),
+                1 => "1 window".to_string(),
+                k => format!("{k} windows"),
+            };
+            c.text(hx + 8.0, by + HD / 2.0 - 2.0, &cnt, nf, t.faint);
+            if ws.focused && t.ws_underline {
+                let iw = c.measure(&id, idf);
+                c.rect(bx + 1.0, by + HD - 4.0, iw + 2.0, 2.0, t.active);
+            }
+            let (ty, r) = (by + HD, (t.radius * 0.5).clamp(2.0, 8.0));
+            c.rrect(bx, ty, bw, bh, r, Rgba(255, 255, 255, 8));
+            let edge = if dragged.is_some() && drag.is_some_and(|d| d.3 >= bx && d.3 < bx + bw && d.4 >= ty && d.4 < ty + bh) {
+                t.accent
+            } else if ws.active {
+                t.line_strong
+            } else {
+                t.line
+            };
+            c.border(bx, ty, bw, bh, r, t.border.max(1.0), edge);
+            hits.push(bx, by, bw, HD + bh, Hit::Workspace(ws.id));
+            if sel == Some(&Target::Ws(ws.id)) {
+                c.border(bx - 3.0, ty - 3.0, bw + 6.0, bh + 6.0, r + 2.0, 2.0, t.accent);
+            }
+            for win in &ws.wins {
+                let (wx, wy) = (bx + 2.0 + win.rect[0] * (bw - 4.0), ty + 2.0 + win.rect[1] * (bh - 4.0));
+                let (ww, wh) = ((win.rect[2] * (bw - 4.0) - 2.0).max(6.0), (win.rect[3] * (bh - 4.0) - 2.0).max(6.0));
+                let faded = dragged == Some(win.address.as_str());
+                if faded {
+                    c.set_alpha(c.alpha() * 0.4);
+                }
+                window(c, t, win, wx, wy, ww, wh, sel == Some(&Target::Win(win.address.clone())));
+                if faded {
+                    c.set_alpha(c.alpha() / 0.4);
+                }
+                hits.push(wx, wy, ww, wh, Hit::OvWin(win.address.clone()));
+            }
+        }
+    }
+    let mut cy = pl.end;
+    if !ov.min.is_empty() {
+        mon_line(c, x, cy, w, "Minimized");
+        cy += MON;
+        let mut mx = x;
+        let tf = panel::ui(t, t.fs_small, false);
+        for win in &ov.min {
+            let tw = MIN_H * 1.6;
+            let label = panel::fit(c, win.caption(), tf, 200.0);
+            let from = if win.ws.is_empty() { String::new() } else { format!("from ws {}", win.ws) };
+            let cw = tw + 16.0 + c.measure(&label, tf).max(c.measure(&from, nf)) + 10.0;
+            if mx + cw > x + w && mx > x {
+                break;
+            }
+            let r = (t.radius * 0.6).min(10.0);
+            c.border(mx, cy, cw, MIN_H, r, t.border.max(1.0), t.line);
+            if sel == Some(&Target::Min(win.address.clone())) {
+                c.border(mx - 3.0, cy - 3.0, cw + 6.0, MIN_H + 6.0, r + 2.0, 2.0, t.accent);
+            }
+            let (ix, iy, ih) = (mx + 4.0, cy + 4.0, MIN_H - 8.0);
+            c.rrect(ix, iy, tw, ih, 3.0, t.surface_hi);
+            if !win.snap.is_some_and(|k| c.image(ix, iy, tw, ih, 3.0, k)) {
+                panel::app_icon(c, t, ix + (tw - 20.0) / 2.0, iy + (ih - 20.0) / 2.0, 20.0, win.icon, &win.class);
+            }
+            c.text(ix + tw + 8.0, cy + MIN_H / 2.0 - 8.0, &label, tf, t.text);
+            c.text(ix + tw + 8.0, cy + MIN_H / 2.0 + 8.0, &from, nf, t.muted);
+            hits.push(mx, cy, cw, MIN_H, Hit::OvMin(win.address.clone()));
+            mx += cw + 10.0;
+        }
+        cy += MIN_H + GAP;
+    }
+    // The dragged window follows the pointer.
+    if let (Some(d), Some(a)) = (drag, dragged)
+        && let Some(win) = ov.win(a)
+    {
+        let tf = panel::ui(t, t.fs_small, false);
+        let s = panel::fit(c, win.caption(), tf, 220.0);
+        let gw = 34.0 + c.measure(&s, tf);
+        let (gx, gy) = (d.3 + 8.0, d.4 + 8.0);
+        c.rrect(gx, gy, gw, 28.0, 6.0, t.surface_hi);
+        c.border(gx, gy, gw, 28.0, 6.0, 1.0, t.accent);
+        panel::app_icon(c, t, gx + 6.0, gy + 6.0, 16.0, win.icon, &win.class);
+        c.text(gx + 28.0, gy + 14.0, &s, tf, t.text);
+    }
+    cy - y
+}
+
+/// One window rectangle: snapshot (or icon), a title bar with icon and caption.
+#[allow(clippy::too_many_arguments)]
+fn window(c: &mut Canvas, t: &Theme, win: &Win, x: f32, y: f32, w: f32, h: f32, sel: bool) {
+    let r = 3.0;
+    c.rrect(x, y, w, h, r, Rgba(18, 20, 24, 255));
+    let shown = win.snap.is_some_and(|k| c.image(x, y, w, h, r, k));
+    if !shown {
+        let s = (h * 0.4).clamp(10.0, 28.0).min(w * 0.6);
+        panel::app_icon(c, t, x + (w - s) / 2.0, y + (h - s) / 2.0 + if h > 40.0 { 6.0 } else { 0.0 }, s, win.icon, &win.class);
+    }
+    if h >= 30.0 && w >= 48.0 {
+        let bar = 16.0_f32.min(h * 0.4);
+        c.rrect(x, y, w, bar, r, Rgba(0, 0, 0, 150));
+        let mut tx = x + 3.0;
+        if w >= 70.0 {
+            panel::app_icon(c, t, tx, y + (bar - 11.0) / 2.0, 11.0, win.icon, &win.class);
+            tx += 14.0;
+        }
+        let f = panel::ui(t, 10.5, false);
+        let s = panel::fit(c, win.caption(), f, x + w - tx - 3.0);
+        c.text(tx, y + bar / 2.0, &s, f, Rgba(216, 216, 216, 255));
+    }
+    let edge = if win.focused { t.accent } else { Rgba(44, 48, 57, 255) };
+    c.border(x, y, w, h, r, 1.0, edge);
+    if sel {
+        c.border(x - 3.0, y - 3.0, w + 6.0, h + 6.0, r + 2.0, 2.0, t.accent);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Input
+
+fn run(app: &mut App, name: &str, params: serde_json::Value) -> Result<String, String> {
+    crate::actions::run(app, Call { name: name.into(), params }, false, true, true).map(|r| r.effect).map_err(|e| e.message)
+}
+
+fn note(app: &mut App, r: Result<String, String>) {
+    match r {
+        Ok(s) => palette::set_note(app, s, false),
+        Err(e) => palette::set_note(app, e, true),
+    }
+}
+
+/// Switches to a window (or restores a minimized one) and closes the panel.
+fn activate(app: &mut App, t: &Target) {
+    let r = match t {
+        Target::Win(a) => run(app, "window.focus", json!({ "address": a })),
+        Target::Min(a) => run(app, "window.restore", json!({ "address": a })),
+        Target::Ws(id) => run(app, "workspace.focus", json!({ "id": id })),
+    };
+    match r {
+        Ok(_) => crate::card::close(app),
+        Err(e) => note(app, Err(e)),
+    }
+}
+
+/// Moves a window to workspace `id` (stays in the panel).
+fn move_to(app: &mut App, addr: &str, id: i64) {
+    let same = app.ui.ov.ov.win(addr).is_some_and(|w| w.ws == id.to_string());
+    if same {
+        return;
+    }
+    let r = run(app, "window.move", json!({ "address": addr, "workspace": id.to_string() }));
+    note(app, r.map(|_| format!("moved to workspace {}", if id == 10 { 0 } else { id })));
+    refresh(app);
+}
+
+fn close_window(app: &mut App, addr: &str) {
+    let r = run(app, "window.close", json!({ "address": addr }));
+    note(app, r.map(|_| "closed".to_string()));
+}
+
+/// Tab: the window's menu in the main area.
+fn menu(app: &mut App, addr: &str, minimized: bool) {
+    let Some(w) = app.ui.ov.ov.win(addr).cloned() else { return };
+    let mut items: Vec<(String, Call)> = Vec::new();
+    let call = |n: &str, p: serde_json::Value| Call { name: n.into(), params: p };
+    if minimized {
+        items.push(("Restore here".into(), call("window.restore", json!({ "address": addr }))));
+    } else {
+        items.push(("Switch to it".into(), call("window.focus", json!({ "address": addr }))));
+        items.push(("Minimize".into(), call("window.minimize", json!({ "address": addr }))));
+    }
+    // Visible workspaces of the other monitors first, then the numbers.
+    for g in &app.ui.ov.ov.groups {
+        if let Some(v) = g.ws.iter().find(|x| x.active)
+            && v.id.to_string() != w.ws
+        {
+            items.push((format!("Move to {} (workspace {})", g.monitor, v.id), call("window.move", json!({ "address": addr, "workspace": v.id.to_string() }))));
+        }
+    }
+    for id in 1..=10 {
+        if id.to_string() != w.ws {
+            let k = if id == 10 { 0 } else { id };
+            items.push((format!("Move to workspace {k}"), call("window.move", json!({ "address": addr, "workspace": id.to_string() }))));
+        }
+    }
+    items.push(("Close".into(), call("window.close", json!({ "address": addr }))));
+    palette::open_sub(app, w.caption(), items);
+}
+
+/// Keys while the selection is in the overview. True: handled.
+pub fn key(app: &mut App, k: &KeyIn) -> bool {
+    let cur = app.ui.ov.sel.clone().or_else(|| first_target(app));
+    let set_area = |app: &mut App, a: Area| {
+        if let Some(p) = app.ui.pal.open.as_mut() {
+            p.area = a;
+        }
+    };
+    let Some(cur) = cur else {
+        // Nothing to select: back to the list.
+        set_area(app, Area::Main);
+        return k.sym == Keysym::Up;
+    };
+    app.ui.ov.sel = Some(cur.clone());
+    let digit = k.text.as_deref().and_then(|s| s.chars().next()).and_then(|ch| ch.to_digit(10)).filter(|_| !k.ctrl && !k.alt);
+    if let Some(d) = digit {
+        if let Target::Win(a) | Target::Min(a) = &cur {
+            let id = if d == 0 { 10 } else { d as i64 };
+            let a = a.clone();
+            move_to(app, &a, id);
+        }
+        return true;
+    }
+    match k.sym {
+        Keysym::Left | Keysym::Right | Keysym::Up | Keysym::Down => {
+            if let Some(n) = neighbour(app, &cur, k.sym) {
+                app.ui.ov.sel = Some(n);
+            } else {
+                match k.sym {
+                    Keysym::Down => {
+                        set_area(app, Area::Main);
+                        app.ui.ov.sel = None;
+                    }
+                    Keysym::Right => {
+                        set_area(app, Area::Right);
+                        app.ui.ov.sel = None;
+                        app.ui.sel = (!app.core.items.is_empty()).then_some(0);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Keysym::Return | Keysym::KP_Enter => activate(app, &cur),
+        Keysym::Tab => match &cur {
+            Target::Win(a) => menu(app, &a.clone(), false),
+            Target::Min(a) => menu(app, &a.clone(), true),
+            Target::Ws(_) => {}
+        },
+        Keysym::Delete => {
+            if let Target::Win(a) | Target::Min(a) = &cur {
+                close_window(app, &a.clone());
+            }
+        }
+        Keysym::Escape => crate::card::close(app),
+        _ => return false,
+    }
+    true
+}
+
+/// The selectable target nearest to `cur` in direction `dir`, from the last paint's regions.
+fn neighbour(app: &App, cur: &Target, dir: Keysym) -> Option<Target> {
+    let hits = app.hits(&Role::Card)?;
+    let ov = &app.ui.ov.ov;
+    let targets: Vec<(Target, [f32; 4])> = hits
+        .regions()
+        .iter()
+        .filter_map(|(r, h)| match h {
+            Hit::OvWin(a) => Some((Target::Win(a.clone()), *r)),
+            Hit::OvMin(a) => Some((Target::Min(a.clone()), *r)),
+            Hit::Workspace(id) if ov.empty_ws(*id) => Some((Target::Ws(*id), *r)),
+            _ => None,
+        })
+        .collect();
+    let (_, r0) = targets.iter().find(|(t, _)| t == cur)?;
+    let c0 = (r0[0] + r0[2] / 2.0, r0[1] + r0[3] / 2.0);
+    targets
+        .iter()
+        .filter(|(t, _)| t != cur)
+        .filter_map(|(t, r)| {
+            let c = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+            let (dx, dy) = (c.0 - c0.0, c.1 - c0.1);
+            let (along, across) = match dir {
+                Keysym::Right => (dx, dy),
+                Keysym::Left => (-dx, dy),
+                Keysym::Down => (dy, dx),
+                _ => (-dy, dx),
+            };
+            (along > 1.0).then_some((along + 2.0 * across.abs(), t.clone()))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, t)| t)
+}
+
+/// A click on a window: starts a possible drag (a click without moving switches to it).
+pub fn press(app: &mut App, addr: String, x: f32, y: f32) {
+    app.ui.ov.sel = Some(Target::Win(addr.clone()));
+    if let Some(p) = app.ui.pal.open.as_mut() {
+        p.area = Area::Ws;
+    }
+    app.ui.ov.drag = Some((addr, x, y, x, y));
+}
+
+pub fn click_min(app: &mut App, addr: String) {
+    activate(app, &Target::Min(addr));
+}
+
+pub fn dragging(app: &App) -> bool {
+    app.ui.ov.drag.is_some()
+}
+
+pub fn drag_motion(app: &mut App, x: f32, y: f32) {
+    if let Some(d) = app.ui.ov.drag.as_mut() {
+        d.3 = x;
+        d.4 = y;
+    }
+}
+
+/// Release: a click switches to the window, a drop onto a workspace box moves it there.
+pub fn drag_end(app: &mut App, x: f32, y: f32) {
+    let Some((addr, px, py, _, _)) = app.ui.ov.drag.take() else { return };
+    if (x - px).abs() < 4.0 && (y - py).abs() < 4.0 {
+        activate(app, &Target::Win(addr));
+        return;
+    }
+    let target = app.hits(&Role::Card).and_then(|h| {
+        h.regions().iter().rev().find_map(|(r, hit)| match hit {
+            Hit::Workspace(id) if x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3] => Some(*id),
+            _ => None,
+        })
+    });
+    if let Some(id) = target {
+        move_to(app, &addr, id);
+    }
+}
+
+/// State for `introspect`.
+pub fn state(app: &App) -> serde_json::Value {
+    let st = &app.ui.ov;
+    let win = |w: &Win| json!({ "address": w.address, "class": w.class, "caption": w.caption(), "snapshot": w.snap.is_some(), "ws": w.ws });
+    json!({
+        "open": st.open,
+        "groups": st.ov.groups.iter().map(|g| json!({
+            "monitor": g.monitor,
+            "workspaces": g.ws.iter().map(|w| json!({ "id": w.id, "active": w.active, "windows": w.wins.iter().map(win).collect::<Vec<_>>() })).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+        "minimized": st.ov.min.iter().map(win).collect::<Vec<_>>(),
+        "selected": format!("{:?}", st.sel),
+        "pending_snapshots": st.queue.len(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ws(id: i64, n: usize) -> Ws {
+        let w = Win {
+            address: format!("0x{id}{n}"),
+            class: "kitty".into(),
+            title: "t".into(),
+            ident: None,
+            icon: None,
+            snap: None,
+            rect: [0.0, 0.0, 1.0, 1.0],
+            floating: false,
+            focused: false,
+            ws: id.to_string(),
+        };
+        Ws { id, label: String::new(), active: false, focused: false, wins: vec![w; n] }
+    }
+
+    #[test]
+    fn side_by_side_when_it_fits() {
+        let ov = Ov {
+            groups: vec![Group { monitor: "DP-2".into(), aspect: 2.39, ws: vec![ws(6, 3)] }, Group { monitor: "eDP-1".into(), aspect: 1.6, ws: vec![ws(1, 2)] }],
+            min: Vec::new(),
+        };
+        let p = place(&ov, 0.0, 0.0, 970.0, 500.0);
+        assert_eq!(p.labels.len(), 2);
+        assert_eq!(p.labels[0].1, p.labels[1].1, "one row");
+        assert!(p.bh > 200.0);
+        let last = p.boxes.last().unwrap();
+        assert!(last.2 + last.4 <= 970.0);
+        // Many workspaces: stacked, everything inside the height.
+        let many = Ov { groups: vec![Group { monitor: "DP-2".into(), aspect: 2.39, ws: (6..=10).map(|i| ws(i, 1)).collect() }, Group { monitor: "eDP-1".into(), aspect: 1.6, ws: (1..=5).map(|i| ws(i, 1)).collect() }], min: Vec::new() };
+        let p = place(&many, 0.0, 0.0, 970.0, 500.0);
+        assert!(p.labels[1].1 > p.labels[0].1, "stacked");
+        assert!(p.end <= 500.0 + 1.0, "{}", p.end);
+    }
+
+    #[test]
+    fn caption_prefers_identity() {
+        let mut w = ws(1, 1).wins.remove(0);
+        assert_eq!(w.caption(), "t");
+        w.ident = Some("Claude Code · ~/p".into());
+        assert_eq!(w.caption(), "Claude Code · ~/p");
+    }
+}

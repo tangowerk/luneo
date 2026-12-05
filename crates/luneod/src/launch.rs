@@ -10,7 +10,7 @@ const TERMINALS: &[&str] =
     &["foot", "footclient", "alacritty", "kitty", "com.mitchellh.ghostty", "org.wezfurlong.wezterm", "xterm", "konsole"];
 
 /// Process ids by parent (from /proc).
-fn children() -> HashMap<i64, Vec<i64>> {
+pub fn children() -> HashMap<i64, Vec<i64>> {
     let mut map: HashMap<i64, Vec<i64>> = HashMap::new();
     let Ok(rd) = std::fs::read_dir("/proc") else { return map };
     for e in rd.flatten() {
@@ -25,19 +25,63 @@ fn children() -> HashMap<i64, Vec<i64>> {
     map
 }
 
+fn comm(pid: i64) -> String {
+    std::fs::read_to_string(format!("/proc/{pid}/comm")).map(|s| s.trim().to_string()).unwrap_or_default()
+}
+
+/// Terminal helpers that are not what runs in it (kitty's `kitten __watch_conf__` is newer
+/// than the shell).
+fn helper(pid: i64) -> bool {
+    comm(pid).starts_with("kitten")
+}
+
+/// The newest process along the chain below `pid` (skipping terminal helpers): the shell, or
+/// what runs in it.
+fn leaf(kids: &HashMap<i64, Vec<i64>>, pid: i64) -> Vec<i64> {
+    let mut chain = vec![pid];
+    let mut cur = pid;
+    for _ in 0..16 {
+        let Some(next) = kids.get(&cur).and_then(|k| k.iter().copied().filter(|p| !helper(*p)).max()) else { break };
+        cur = next;
+        chain.push(cur);
+    }
+    chain
+}
+
+fn cwd(pid: i64) -> Option<PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+}
+
 /// Working directory of the newest leaf process below `pid` (the shell, or what runs in it).
 fn leaf_cwd(pid: i64) -> Option<PathBuf> {
-    let kids = children();
-    let mut cur = pid;
-    let mut best = std::fs::read_link(format!("/proc/{pid}/cwd")).ok();
-    for _ in 0..16 {
-        let Some(next) = kids.get(&cur).and_then(|k| k.iter().max().copied()) else { break };
-        cur = next;
-        if let Ok(d) = std::fs::read_link(format!("/proc/{cur}/cwd")) {
-            best = Some(d);
+    leaf(&children(), pid).into_iter().rev().find_map(cwd).filter(|d| d.is_dir())
+}
+
+pub fn is_terminal(class: &str) -> bool {
+    TERMINALS.contains(&class.to_lowercase().as_str())
+}
+
+/// What a terminal window is working on (M11b, B-012): "Claude Code · <dir>" when a Claude Code
+/// session runs anywhere below it, else the directory of the newest process in it. `kids` from
+/// `children()` (read once per refresh).
+pub fn identity(kids: &HashMap<i64, Vec<i64>>, pid: i64) -> Option<String> {
+    let short = |d: &std::path::Path| {
+        let s = d.to_string_lossy().to_string();
+        match std::env::var("HOME") {
+            Ok(h) if !h.is_empty() && s.starts_with(&h) => format!("~{}", &s[h.len()..]),
+            _ => s,
+        }
+    };
+    let mut stack = vec![(pid, 0)];
+    while let Some((p, depth)) = stack.pop() {
+        if p != pid && comm(p) == "claude" {
+            return cwd(p).map(|d| format!("Claude Code · {}", short(&d)));
+        }
+        if depth < 12 {
+            stack.extend(kids.get(&p).into_iter().flatten().map(|k| (*k, depth + 1)));
         }
     }
-    best.filter(|d| d.is_dir())
+    leaf(kids, pid).into_iter().rev().find_map(cwd).filter(|d| d.is_dir()).map(|d| short(&d))
 }
 
 /// The focused terminal's directory, if a terminal has the focus.

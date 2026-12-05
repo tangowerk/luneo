@@ -25,10 +25,10 @@ use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, La
 use crate::app::{App, KeyIn, Role, Spec};
 use crate::osd::{self, Phase};
 use crate::palette::{self, Area, Palette};
-use crate::panel::{self, Hit, Hits, RowUi, StatusView, WsView};
+use crate::panel::{self, Hit, Hits, RowUi, StatusView};
 use crate::status::{self, Load};
 use crate::theme::Theme;
-use crate::{actions, hypr, ipc, ui};
+use crate::{actions, ipc, ui};
 
 /// Load meter refresh while open.
 const LOAD_TICK: Duration = Duration::from_secs(1);
@@ -174,6 +174,7 @@ pub fn open(app: &mut App, output: Option<String>) {
     app.ui.card.opened = Some(t0);
     app.ui.sel = None;
     app.ui.menu_clear();
+    crate::overview::opened(app);
     // Toasts give way to the card.
     ui::clear_toasts(app);
     app.ui.card.load.reset();
@@ -208,6 +209,7 @@ pub fn closed(app: &mut App, last: Box<Palette>) {
     stop_ticks(app);
     crate::setup_keys::closed(app);
     crate::setup_anim::closed(app);
+    crate::overview::closed(app);
     app.ui.menu_clear();
     app.ui.sel = None;
     app.core.items.mark_read();
@@ -218,6 +220,7 @@ pub fn closed(app: &mut App, last: Box<Palette>) {
         app.ui.card.phase = Phase::Hidden;
         app.unmap(&Role::Card);
         app.unmap(&Role::Catcher);
+        crate::overview::release(app);
     } else {
         // Hand the keyboard back right away, not after the fade: a replayed bind and the user's next
         // keys must reach the window underneath.
@@ -374,6 +377,7 @@ fn frame(app: &mut App) {
                 app.ui.card.fading = None;
                 app.unmap(&Role::Card);
                 app.unmap(&Role::Catcher);
+                crate::overview::release(app);
             }
             _ => {}
         }
@@ -394,8 +398,6 @@ pub struct View {
     clock: (String, String),
     load: Load,
     sys: Option<crate::sysbus::SysState>,
-    /// Workspaces per monitor (monitor name, workspaces), monitors left to right.
-    pub ws: Vec<(String, Vec<WsView>)>,
     quick: Vec<palette::Entry>,
     ru: RowUi,
     sel: Option<usize>,
@@ -407,54 +409,11 @@ impl View {
             clock: app.ui.card.clock.clone(),
             load: app.ui.card.load.clone(),
             sys: app.core.sysbus.as_ref().map(|s| s.state.clone()),
-            ws: workspaces(app),
             quick: palette::quick_entries(app),
             ru: ui::row_ui(app),
             sel: app.ui.sel,
         }
     }
-}
-
-/// Workspaces per monitor for the dashboard's workspace row.
-fn workspaces(app: &App) -> Vec<(String, Vec<WsView>)> {
-    let mut groups = Vec::new();
-    let Some(h) = &app.core.hypr else { return groups };
-    let m = &h.model;
-    let mut mons: Vec<&hypr::Monitor> = m.monitors.iter().filter(|mo| !crate::capture::testmon::is_test(&mo.name)).collect();
-    mons.sort_by_key(|mo| (mo.x, mo.y));
-    for mo in mons {
-        let focused_mon = m.focused_monitor.as_deref() == Some(mo.name.as_str());
-        let mut ws: Vec<WsView> = m
-            .workspaces
-            .iter()
-            .filter(|w| w.monitor == mo.name && w.id > 0)
-            .filter(|w| w.windows > 0 || w.id == mo.active_workspace.id)
-            .map(|w| {
-                let active = w.id == mo.active_workspace.id;
-                WsView {
-                    id: w.id,
-                    label: if w.name == w.id.to_string() { String::new() } else { w.name.clone() },
-                    windows: w.windows,
-                    active,
-                    focused: active && focused_mon,
-                }
-            })
-            .collect();
-        if mo.active_workspace.id > 0 && !ws.iter().any(|w| w.active) {
-            // A new, empty workspace may not be in j/workspaces yet.
-            ws.push(WsView { id: mo.active_workspace.id, label: String::new(), windows: 0, active: true, focused: focused_mon });
-        }
-        ws.sort_by_key(|w| w.id);
-        if !ws.is_empty() {
-            groups.push((mo.name.clone(), ws));
-        }
-    }
-    groups
-}
-
-/// Workspace chips in row order.
-fn ws_flat(v: &View) -> Vec<&WsView> {
-    v.ws.iter().flat_map(|(_, w)| w.iter()).collect()
 }
 
 /// A block: a framed area of the body.
@@ -528,7 +487,7 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
     // Main area.
     block(c, t, mx, by, mw, bh);
     let dash = palette::dashboard(app, p);
-    palette::paint_main(c, t, p, ai.as_ref(), dash.then_some(v.ws.as_slice()), mx, by, mw, bh, &mut hits);
+    palette::paint_main(c, t, p, ai.as_ref(), dash.then_some(&app.ui.ov), mx, by, mw, bh, &mut hits);
 
     // Quick settings: the bottom of the side column.
     let qcols = 2usize;
@@ -648,6 +607,8 @@ pub fn click(app: &mut App, x: f32, y: f32) {
         Some(Hit::Workspace(id)) => {
             focus_workspace(app, id);
         }
+        Some(Hit::OvWin(a)) => crate::overview::press(app, a, x, y),
+        Some(Hit::OvMin(a)) => crate::overview::click_min(app, a),
         Some(Hit::Quick(i)) => {
             if let Some(p) = app.ui.pal.open.as_mut() {
                 p.area = Area::Left;
@@ -703,6 +664,10 @@ pub fn key(app: &mut App, k: KeyIn) {
         return;
     }
     let area = p.area;
+    if area == Area::Ws && !palette::sub_open(app) && crate::overview::key(app, &k) {
+        refresh(app);
+        return;
+    }
     let typed = k.text.as_deref().is_some_and(|t| !t.is_empty() && !t.chars().any(char::is_control))
         && !k.ctrl
         && !k.alt
@@ -729,25 +694,21 @@ pub fn key(app: &mut App, k: KeyIn) {
 /// Keys of the main list on the dashboard that leave it. True: handled.
 fn dash_key(app: &mut App, k: &KeyIn) -> bool {
     let at_top = app.ui.pal.open.as_ref().is_some_and(|p| p.sel() == 0);
-    let has_ws = !workspaces(app).is_empty();
-    let focused = ws_index(app, |w| w.focused).unwrap_or(0);
+    let first = crate::overview::first_target(app);
     let area = match k.sym {
         Keysym::Right => Area::Right,
-        Keysym::Up if at_top && has_ws => Area::Ws,
+        Keysym::Up if at_top && first.is_some() => Area::Ws,
         _ => return false,
     };
     if let Some(p) = app.ui.pal.open.as_mut() {
         p.area = area;
-        p.ws_sel = focused;
     }
     if area == Area::Right {
         first_feed(app);
+    } else {
+        app.ui.ov.sel = first;
     }
     true
-}
-
-fn ws_index(app: &App, f: impl Fn(&WsView) -> bool) -> Option<usize> {
-    workspaces(app).iter().flat_map(|(_, w)| w.iter()).position(f)
 }
 
 /// Selects the first feed row (none: stays on the empty feed).
@@ -765,29 +726,7 @@ fn area_key(app: &mut App, area: Area, k: &KeyIn) -> bool {
         }
     };
     match area {
-        Area::Ws => {
-            let v = View::of(app);
-            let chips = ws_flat(&v);
-            let i = app.ui.pal.open.as_ref().map_or(0, |p| p.ws_sel).min(chips.len().saturating_sub(1));
-            match k.sym {
-                Keysym::Left if i > 0 => app.ui.pal.open.as_mut().expect("open").ws_sel = i - 1,
-                Keysym::Right if i + 1 < chips.len() => app.ui.pal.open.as_mut().expect("open").ws_sel = i + 1,
-                Keysym::Right => {
-                    set(app, Area::Right);
-                    first_feed(app);
-                }
-                Keysym::Down | Keysym::Tab => set(app, Area::Main),
-                Keysym::Return | Keysym::KP_Enter => {
-                    if let Some(w) = chips.get(i) {
-                        let id = w.id;
-                        focus_workspace(app, id);
-                    }
-                }
-                Keysym::Escape => close(app),
-                Keysym::Up => {}
-                _ => return false,
-            }
-        }
+        Area::Ws => return crate::overview::key(app, k),
         Area::Left => {
             let cols = 2;
             let i = app.ui.pal.open.as_ref().map_or(0, |p| p.left_sel).min(nq.saturating_sub(1));
@@ -906,6 +845,7 @@ pub fn surface_closed(app: &mut App) {
     }
     app.unmap(&Role::Card);
     app.unmap(&Role::Catcher);
+    crate::overview::release(app);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -921,6 +861,12 @@ pub fn snapshot(app: &mut App, scale: f32, query: &str) -> Result<Vec<(String, (
     app.ui.card.clock = clock;
     app.ui.card.load.sample();
     load_lookup(app);
+    // Window snapshots arrive asynchronously: they show from the second snapshot on.
+    if app.ui.ov.snap_keys().next().is_none() {
+        crate::overview::opened(app);
+    } else {
+        crate::overview::refresh(app);
+    }
     let t = app.theme;
     let name = t.name.as_str().to_string();
     let out = app.output.clone();
@@ -988,7 +934,7 @@ pub fn state(app: &App) -> Json {
         "output": app.ui.card.output,
         "phase": format!("{:?}", app.ui.card.phase).split('(').next().unwrap_or("").to_lowercase(),
         "area": p.map(|p| format!("{:?}", p.area).to_lowercase()),
-        "workspace": p.filter(|p| p.area == Area::Ws).map(|p| p.ws_sel),
+        "workspace": p.filter(|p| p.area == Area::Ws).map(|_| format!("{:?}", app.ui.ov.sel)),
         "quick": p.filter(|p| p.area == Area::Left).map(|p| p.left_sel),
         "feed": app.ui.sel,
         "first_frame_ms": app.ui.card.first_frame_ms,

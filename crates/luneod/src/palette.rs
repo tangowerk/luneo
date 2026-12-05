@@ -299,8 +299,6 @@ pub struct Palette {
     /// Cursor in the query (byte offset on a char boundary).
     pub cursor: usize,
     pub area: Area,
-    /// Selected workspace chip (index into the dashboard's workspace row).
-    pub ws_sel: usize,
     /// Selected quick setting tile.
     pub left_sel: usize,
     /// List rows that fit the main area (set while painting).
@@ -353,7 +351,6 @@ impl Palette {
             query: String::new(),
             cursor: 0,
             area: Area::Main,
-            ws_sel: 0,
             left_sel: 0,
             rows: Cell::new(ROWS),
             back: false,
@@ -472,8 +469,13 @@ fn windows(app: &App) -> Vec<Entry> {
             } else {
                 (format!("{} · ws {ws}", c.class), Run::Call(Call { name: "window.focus".into(), params: json!({ "address": addr }) }))
             };
+            let ident = app.ui.ov.ident(&addr).map(str::to_string);
+            let detail = match &ident {
+                Some(i) => format!("{detail} · {i}"),
+                None => detail,
+            };
             let mut e = Entry::new(Kind::Window, format!("win:{}", c.class), title, detail, run)
-            .hay(format!("{} {} {}", c.class, c.title, ws));
+            .hay(format!("{} {} {} {}", c.class, c.title, ws, ident.unwrap_or_default()));
             e.order = c.focus_history;
             let icon = app.ui.pal.apps.for_class(&c.class).map(|a| a.icon.clone()).filter(|i| !i.is_empty());
             e.icon = Some(app.images.icon(icon.as_deref().unwrap_or(&c.class.to_lowercase())));
@@ -1926,7 +1928,7 @@ fn bump(app: &mut App, key: &str) {
     }
 }
 
-fn set_note(app: &mut App, text: impl Into<String>, error: bool) {
+pub(crate) fn set_note(app: &mut App, text: impl Into<String>, error: bool) {
     if let Some(p) = app.ui.pal.open.as_mut() {
         p.note = Some((text.into(), error));
     }
@@ -1974,6 +1976,22 @@ fn url_encode(s: &str) -> String {
         }
     }
     out
+}
+
+/// Whether a sub menu is open.
+pub fn sub_open(app: &App) -> bool {
+    app.ui.pal.open.as_ref().is_some_and(|p| p.sub.is_some())
+}
+
+/// Opens a menu of calls in the main area (the overview's window menu).
+pub fn open_sub(app: &mut App, title: &str, items: Vec<(String, Call)>) {
+    let items: Vec<Entry> = items.into_iter().map(|(t, c)| Entry::new(Kind::Sub, "", &t, "", Run::Call(c))).collect();
+    if let Some(p) = app.ui.pal.open.as_mut() {
+        p.area = Area::Main;
+        p.sub = Some(Sub { title: title.to_string(), items, sel: 0, scroll: 0 });
+        p.confirm = None;
+        p.note = None;
+    }
 }
 
 /// Runs an entry. Returns whether the palette should close.
@@ -3249,60 +3267,6 @@ pub fn paint_input(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32, w: f3
 
 /// The workspace chips of the dashboard from (x, y) in width `w`. Returns the height used.
 #[allow(clippy::too_many_arguments)]
-fn paint_ws(c: &mut Canvas, t: &Theme, ws: &[(String, Vec<crate::panel::WsView>)], sel: Option<usize>, x: f32, y: f32, w: f32, hits: &mut Hits) -> f32 {
-    let ch = 34.0;
-    let mf = ui_font(t, t.fs_label, false);
-    let nf = Font { family: t.font_num, size: t.fs_body, weight: 400 };
-    let sf = Font { family: t.font_num, size: t.fs_small, weight: 400 };
-    let (mut cx, mut cy) = (x, y);
-    let mut i = 0;
-    for (mon, list) in ws {
-        let m = label(t, mon);
-        let mw = c.measure(&m, mf);
-        if cx > x && cx + mw + 60.0 > x + w {
-            cx = x;
-            cy += ch + 10.0;
-        }
-        c.text(cx, cy + ch / 2.0, &m, mf, t.faint);
-        cx += mw + 10.0;
-        for ws in list {
-            let id = ws.id.to_string();
-            let nfs = Font { weight: if ws.active { t.weight_strong } else { 400 }, ..nf };
-            let name = if ws.label.is_empty() { String::new() } else { fit(c, &ws.label, ui_font(t, t.fs_small, false), 140.0) };
-            let count = if ws.windows > 0 { format!("{}", ws.windows) } else { String::new() };
-            let cw = 24.0 + c.measure(&id, nfs) + if name.is_empty() { 0.0 } else { 6.0 + c.measure(&name, ui_font(t, t.fs_small, false)) } + if count.is_empty() { 0.0 } else { 8.0 + c.measure(&count, sf) };
-            if cx + cw > x + w && cx > x {
-                cx = x;
-                cy += ch + 10.0;
-            }
-            let r = (t.radius * 0.7).min(10.0);
-            let fill = if ws.focused { t.surface_hi } else { t.surface };
-            c.rrect(cx, cy, cw, ch, r, fill);
-            c.border(cx, cy, cw, ch, r, t.border.max(1.0), if ws.active { t.line_strong } else { t.line });
-            if sel == Some(i) {
-                c.border(cx - 3.0, cy - 3.0, cw + 6.0, ch + 6.0, r + 2.0, 2.0, t.accent);
-            }
-            let col = if ws.focused { t.active } else if ws.active { t.text } else if ws.windows > 0 { t.muted } else { t.faint };
-            let mut tx = cx + 12.0;
-            tx += c.text(tx, cy + ch / 2.0, &id, nfs, col);
-            if !name.is_empty() {
-                tx += 6.0 + c.text(tx + 6.0, cy + ch / 2.0, &name, ui_font(t, t.fs_small, false), t.text);
-            }
-            if !count.is_empty() {
-                c.text(tx + 8.0, cy + ch / 2.0, &count, sf, t.faint);
-            }
-            if ws.focused && t.ws_underline {
-                c.rect(cx + 8.0, cy + ch - 4.0, cw - 16.0, 2.0, t.active);
-            }
-            hits.push(cx, cy, cw, ch, Hit::Workspace(ws.id));
-            cx += cw + 8.0;
-            i += 1;
-        }
-        cx += 14.0;
-    }
-    cy + ch - y
-}
-
 /// Section label inside the main area; returns the y below it.
 fn main_section(c: &mut Canvas, t: &Theme, x: f32, y: f32, title: &str) -> f32 {
     let lf = ui_font(t, t.fs_label, false);
@@ -3319,7 +3283,7 @@ pub fn paint_main(
     t: &Theme,
     p: &Palette,
     ai: Option<&AiView>,
-    ws: Option<&[(String, Vec<crate::panel::WsView>)]>,
+    ws: Option<&crate::overview::State>,
     x: f32,
     y: f32,
     w: f32,
@@ -3332,10 +3296,14 @@ pub fn paint_main(
         return;
     }
     let mut cy = y;
-    if let Some(ws) = ws {
-        cy = main_section(c, t, x, cy, "Workspaces");
-        let sel = (p.area == Area::Ws).then_some(p.ws_sel);
-        cy += paint_ws(c, t, ws, sel, x + pad, cy, w - 2.0 * pad, hits) + 6.0;
+    if let Some(st) = ws {
+        if !st.ov.is_empty() {
+            cy = main_section(c, t, x, cy, "Workspaces");
+            let sel = if p.area == Area::Ws { st.sel.as_ref() } else { None };
+            // The overview takes what it needs up to about two thirds; the recent list the rest.
+            let max_h = (y + h - cy) * 0.68;
+            cy += crate::overview::paint(c, t, &st.ov, sel, st.drag.as_ref(), x + pad, cy + 4.0, w - 2.0 * pad, max_h, hits) + 4.0;
+        }
         cy = main_section(c, t, x, cy, if p.results.is_empty() { "Nothing used yet" } else { "Recent" });
     } else {
         cy += 6.0;
@@ -3394,7 +3362,7 @@ pub fn footer(p: &Palette, ai: Option<&AiView>, area: Area) -> (String, Option<(
         String::new()
     };
     let hint = match area {
-        Area::Ws => "←→ workspace · enter switch · ↓ list · type to search · esc close".to_string(),
+        Area::Ws => "arrows move · enter switch · tab menu · del close · 0–9 move to workspace · drag onto a workspace".to_string(),
         Area::Left => "enter toggle · arrows move · type to search · esc close".to_string(),
         Area::Right => "enter open · tab actions · del dismiss · ← back · type to search".to_string(),
         Area::Main => match ai {
