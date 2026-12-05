@@ -108,6 +108,8 @@ pub struct RowUi {
     pub reply: Option<(String, String)>,
     /// Active media player (media row on top).
     pub media: Option<crate::media::View>,
+    /// Leave preview images out (a row that doesn't fit with its image).
+    pub no_preview: bool,
 }
 
 #[derive(Default, Clone, Debug)]
@@ -120,6 +122,12 @@ impl Hits {
     /// Region below all others (picked only where nothing else is).
     pub fn push_under(&mut self, x: f32, y: f32, w: f32, h: f32, hit: Hit) {
         self.0.insert(0, ([x, y, w, h], hit));
+    }
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+    pub fn truncate(&mut self, n: usize) {
+        self.0.truncate(n);
     }
     pub fn into_vec(self) -> Vec<([f32; 4], Hit)> {
         self.0
@@ -467,7 +475,7 @@ fn notice_row(c: &mut Canvas, t: &Theme, it: &Item, x: f32, y: f32, w: f32, hits
         bottom += body(c, t, it, tx, top + 20.0, tw, &mut links);
         top_hits.extend(links.into_iter().map(|(r, u)| (r, Hit::Link(u))));
     }
-    if let Some(img) = n.and_then(|n| n.image).filter(|i| !i.avatar) {
+    if let Some(img) = n.and_then(|n| n.image).filter(|i| !i.avatar && !ru.no_preview) {
         let ph = preview_h(&img, tw);
         let r = (t.radius * 0.7).min(8.0);
         if !c.image(tx, bottom + 8.0, tw, ph, r, img.key) {
@@ -675,11 +683,29 @@ pub fn paint_feed(
             hidden += 1;
             continue;
         }
+        let (m, nh) = (c.mark(), hits.len());
         if n > 0 {
             c.rect(x + pad, cy, w - 2.0 * pad, t.border, t.line);
         }
-        let m = c.mark();
-        let h = notice_row(c, t, it, x, cy, w, hits, ru);
+        // The last row may use the room kept for "+N more".
+        let room = if n + 1 == notices.len() { limit + 24.0 } else { limit };
+        let mut h = notice_row(c, t, it, x, cy, w, hits, ru);
+        if cy + h > room && !ru.no_preview {
+            // Too tall with its preview image: try once without it.
+            c.discard(m);
+            hits.truncate(nh);
+            if n > 0 {
+                c.rect(x + pad, cy, w - 2.0 * pad, t.border, t.line);
+            }
+            let lean = RowUi { no_preview: true, ..ru.clone() };
+            h = notice_row(c, t, it, x, cy, w, hits, &lean);
+        }
+        if cy + h > room {
+            c.discard(m);
+            hits.truncate(nh);
+            hidden += 1;
+            continue;
+        }
         if sel == Some(*i) {
             selection(c, t, m, x, cy, w, h);
         }
