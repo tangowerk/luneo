@@ -339,8 +339,12 @@ fn handle_event(app: &mut App, ev: &str, data: &str) {
             if h.model.active_window == w {
                 return;
             }
+            let moved = h.model.active_window.as_ref().map(|a| &a.address) != w.as_ref().map(|a| &a.address);
             h.model.active_window = w.clone();
             ipc::broadcast(app, "hypr.window", json!(w));
+            if moved && let Some(w) = &w {
+                crate::focusfx::focused(app, &w.address);
+            }
         }
         "windowtitlev2" => {
             let (a, title) = data.split_once(',').unwrap_or((data, ""));

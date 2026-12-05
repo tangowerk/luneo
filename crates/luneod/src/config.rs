@@ -40,6 +40,8 @@ pub struct Config {
     pub drives: DrivesCfg,
     /// Hot corners (B-098).
     pub corners: CornersCfg,
+    /// Focus effects (B-099).
+    pub focus: FocusCfg,
     /// Extra app templates (`[[template]]`): rendered with the theme palette on every theme change.
     pub template: Vec<TemplateCfg>,
     /// Hyprland config (M12a, docs/m12a-hypr.md): deviations from luneo's defaults, generated into
@@ -95,6 +97,27 @@ pub struct DrivesCfg {
     /// Mount a removable drive (USB stick, SD card) or a disk image you set up when it appears,
     /// with a toast to open it. Eject from the panel search or `luneo run drive.eject`.
     pub automount: bool,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct FocusCfg {
+    /// Inactive windows towards grey, percent (0 = colour as is).
+    pub gray: u8,
+    /// Inactive windows darker, percent.
+    pub dark: u8,
+    /// The window that gets the focus flashes briefly.
+    pub flash: bool,
+    /// Brightness of the flash, percent.
+    pub flash_pct: u8,
+    /// How long the flash stays before it fades (ms).
+    pub flash_ms: u32,
+}
+
+impl Default for FocusCfg {
+    fn default() -> Self {
+        FocusCfg { gray: 0, dark: 0, flash: false, flash_pct: 20, flash_ms: 100 }
+    }
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]

@@ -44,6 +44,21 @@ enum Row {
     Fade,
     /// `[panel] dim_pct`: darkening behind the open panel.
     Dim,
+    /// `[focus]`: 0 gray, 1 dark, 2 flash, 3 flash_pct, 4 flash_ms (B-099).
+    Focus(usize),
+}
+
+const FOCUS_KEYS: [&str; 5] = ["gray", "dark", "flash", "flash_pct", "flash_ms"];
+const FOCUS_STEPS: [&[u32]; 5] = [&[0, 25, 50, 75, 100], &[0, 10, 20, 30, 50], &[], &[10, 20, 30, 50], &[60, 100, 150, 250]];
+
+fn focus_val(c: &crate::config::FocusCfg, i: usize) -> u32 {
+    match i {
+        0 => c.gray as u32,
+        1 => c.dark as u32,
+        2 => c.flash as u32,
+        3 => c.flash_pct as u32,
+        _ => c.flash_ms,
+    }
 }
 
 const DIMS: [u8; 6] = [0, 20, 30, 40, 50, 60];
@@ -136,7 +151,7 @@ impl Page {
 fn rows(app: &App) -> Vec<Row> {
     let n = crate::wsmap::monitors(app).len();
     let mut r: Vec<Row> = (0..n).map(Row::Grid).collect();
-    r.extend([Row::LidDocked, Row::LidAlone, Row::ZoomStep, Row::PopCenter, Row::Corner(0), Row::Corner(1), Row::Corner(2), Row::Corner(3), Row::CornerDelay, Row::CornerFull, Row::Fade, Row::Dim, Row::HyprAnim, Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::ClaudeLimits, Row::Power(0), Row::Power(1), Row::Crash, Row::Automount]);
+    r.extend([Row::LidDocked, Row::LidAlone, Row::ZoomStep, Row::PopCenter, Row::Corner(0), Row::Corner(1), Row::Corner(2), Row::Corner(3), Row::CornerDelay, Row::CornerFull, Row::Fade, Row::Dim, Row::HyprAnim, Row::Focus(0), Row::Focus(1), Row::Focus(2), Row::Focus(3), Row::Focus(4), Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::ClaudeLimits, Row::Power(0), Row::Power(1), Row::Crash, Row::Automount]);
     r
 }
 
@@ -163,6 +178,7 @@ fn changed(app: &App, r: Row) -> bool {
         Row::HyprAnim => hypr_anim(app),
         Row::Fade => fade_val(app).is_some(),
         Row::Dim => app.core.config.panel.dim_pct != crate::config::PanelCfg::default().dim_pct,
+        Row::Focus(i) => focus_val(&app.core.config.focus, i) != focus_val(&Default::default(), i),
     }
 }
 
@@ -297,6 +313,19 @@ fn change(app: &mut App, r: Row, d: i64) {
             let v = cycle(&FADES, FADES.iter().copied().find(|f| *f == fade_val(app)).unwrap_or(None), d);
             set(app, "theme.overrides.motion_ms", v.map(|n| json!(n)));
         }
+        Row::Focus(i) => {
+            let cur = focus_val(&app.core.config.focus, i);
+            let def = focus_val(&Default::default(), i);
+            let v = if i == 2 {
+                json!(cur == 0)
+            } else {
+                let steps = FOCUS_STEPS[i];
+                let near = *steps.iter().min_by_key(|x| x.abs_diff(cur)).unwrap_or(&steps[0]);
+                json!(cycle(steps, near, d))
+            };
+            let same = if i == 2 { v == json!(def == 1) } else { v == json!(def) };
+            set(app, &format!("focus.{}", FOCUS_KEYS[i]), (!same).then_some(v));
+        }
         Row::Dim => {
             let cur = app.core.config.panel.dim_pct;
             let near = *DIMS.iter().min_by_key(|x| x.abs_diff(cur)).unwrap_or(&40);
@@ -359,6 +388,11 @@ fn reset(app: &mut App, r: Row) {
             set_hypr_anim(app, false);
             return;
         }
+        Row::Focus(i) => {
+            set(app, &format!("focus.{}", FOCUS_KEYS[i]), None);
+            note(app, "back to luneo's default", false);
+            return;
+        }
         Row::Dim => {
             set(app, "panel.dim_pct", None);
             note(app, "back to luneo's default", false);
@@ -418,7 +452,7 @@ pub fn left(app: &mut App) -> bool {
             app.ui.setup.desktop.col -= 1;
             true
         }
-        Row::Grid(_) | Row::PopCenter | Row::Agent(_) | Row::Crash | Row::Automount | Row::ClaudeLimits | Row::CornerFull | Row::HyprAnim => false,
+        Row::Grid(_) | Row::PopCenter | Row::Agent(_) | Row::Crash | Row::Automount | Row::ClaudeLimits | Row::CornerFull | Row::HyprAnim | Row::Focus(2) => false,
         _ => {
             change(app, r, -1);
             true
@@ -460,7 +494,7 @@ pub fn scroll(app: &mut App, delta: i64) {
 pub fn hint(app: &App) -> &'static str {
     match rows(app).get(app.ui.setup.desktop.sel) {
         Some(Row::Grid(_)) => "←→ workspace (or type 1…0) · space give it to this monitor · del split evenly · tab sections",
-        Some(Row::PopCenter | Row::Agent(_) | Row::Crash | Row::Automount | Row::ClaudeLimits | Row::CornerFull | Row::HyprAnim) => "space on/off · del default · tab sections",
+        Some(Row::PopCenter | Row::Agent(_) | Row::Crash | Row::Automount | Row::ClaudeLimits | Row::CornerFull | Row::HyprAnim | Row::Focus(2)) => "space on/off · del default · tab sections",
         _ => "←→ change · del default · tab sections · esc back",
     }
 }
@@ -489,7 +523,7 @@ pub fn snapshot_state(app: &mut App, which: &str) {
     let list = rows(app);
     app.ui.setup.desktop.sel = match which {
         "-end" => list.len() - 1,
-        "-effects" => list.iter().position(|r| *r == Row::HyprAnim).unwrap_or(0),
+        "-effects" => list.iter().position(|r| *r == Row::Focus(4)).unwrap_or(0),
         _ => 0,
     };
     app.ui.setup.desktop.col = 2;
@@ -529,6 +563,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         Row::PopCenter => Some("Popped windows (Super+O)"),
         Row::Corner(0) => Some("Hot corners · push the pointer into a screen corner"),
         Row::Fade => Some("Effects · panel, toasts, OSD"),
+        Row::Focus(0) => Some("Focus · the active window and the others"),
         Row::Agent(0) => Some("Agents · Claude Code sessions (panel, right column)"),
         Row::Power(0) => Some("Power profile · set when the power source changes"),
         Row::Crash => Some("Crashes"),
@@ -685,7 +720,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             Row::Fade => {
                 let v = fade_val(app);
                 c.text(lx + 36.0, ly, "Fade in and out", label_f, t.text);
-                what(c, "toasts and the OSD; the panel always appears at once");
+                what(c, "toasts and the OSD");
                 chooser(c, &match v {
                     None => "theme".to_string(),
                     Some(1) => "off".to_string(),
@@ -696,6 +731,37 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                     Some(1) => "appears and vanishes at once".to_string(),
                     Some(_) => "the same for every theme".to_string(),
                 });
+            }
+            Row::Focus(i) => {
+                let f = &app.core.config.focus;
+                let v = focus_val(f, i);
+                let (l, w) = [
+                    ("Inactive windows grey", "windows without the focus lose colour"),
+                    ("Inactive windows darker", "how much darker they get"),
+                    ("Flash on focus", "the window that gets the focus lights up briefly"),
+                    ("Flash brightness", "how bright the flash is"),
+                    ("Flash length", "how long it stays before it fades"),
+                ][i];
+                c.text(lx + 36.0, ly, l, label_f, t.text);
+                what(c, w);
+                if i == 2 {
+                    toggle(c, t, vx, ly, f.flash);
+                } else {
+                    chooser(c, &match i {
+                        4 => format!("{v} ms"),
+                        _ if v == 0 => "off".to_string(),
+                        _ => format!("{v} %"),
+                    });
+                    meaning(c, match i {
+                        0 if v == 0 => "colours as they are",
+                        0 if v == 100 => "black and white; Hyprland fades it with the dim animation",
+                        0 => "paler; Hyprland fades it with the dim animation",
+                        1 if v == 0 => "as bright as the active one",
+                        1 => "Hyprland fades it with the dim animation",
+                        3 => "a light veil over the window",
+                        _ => "Hyprland fades it in and out (Setup → Animations, layers)",
+                    });
+                }
             }
             Row::Dim => {
                 let v = app.core.config.panel.dim_pct;
@@ -759,6 +825,13 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         Some(Row::Corner(_) | Row::CornerDelay | Row::CornerFull) => (
             "Only real screen corners count: corners on an edge shared with another monitor stay off.",
             "←→ choose · del: luneo's default",
+        ),
+        Some(Row::Focus(_)) => (
+            match &app.ui.focusfx.error {
+                Some(_) => "Grey isn't in place: see `luneo --json introspect | jq .focus` (error).",
+                None => "Grey and darker go through a copy of Hyprland's window shader that luneo keeps (~/.config/hypr/shaders).",
+            },
+            "←→ choose · space on/off · del: luneo's default",
         ),
         Some(Row::Fade | Row::Dim | Row::HyprAnim) => (
             "The panel itself appears at once; only the darkening behind it fades (by Hyprland, in step with the display).",

@@ -98,6 +98,8 @@ pub enum Role {
     BtPrompt(String),
     /// Hot corner of an output (B-098): 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right.
     Corner(String, u8),
+    /// Light flash over the window that got the focus (B-099).
+    Flash,
 }
 
 /// The shell role object of a surface.

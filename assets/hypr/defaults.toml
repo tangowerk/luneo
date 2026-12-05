@@ -1153,6 +1153,11 @@ animation = "none"
 # The darkening behind the panel (namespace luneo_dim): luneo paints it once, Hyprland fades it
 # in and out in step with the display (speed: Setup → Animations, layers / fadeLayers).
 [[hypr.layer_rule]]
+name = "luneo-flash"
+match = { namespace = "^luneo_flash$" }
+animation = "fade"
+
+[[hypr.layer_rule]]
 name = "luneo-dim"
 match = { namespace = "^luneo_dim$" }
 animation = "fade"

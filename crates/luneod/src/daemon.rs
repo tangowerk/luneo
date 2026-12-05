@@ -115,7 +115,8 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
         crate::power::config_changed(app);
     }
     app.core.config_text = text;
-    if hypr_changed && app.core.ipc.is_some() {
+    let focus_changed = old.focus.gray != app.core.config.focus.gray || old.focus.dark != app.core.config.focus.dark;
+    if (hypr_changed || focus_changed) && app.core.ipc.is_some() {
         crate::hyprconf::sync(app);
         crate::setup_keys::config_changed(app);
         crate::setup::lists_config_changed(app);
@@ -209,6 +210,7 @@ pub fn introspect(app: &App) -> Json {
         "wired": crate::wired::state(app),
         "drives": crate::drives::state(app),
         "corners": crate::corners::state(app),
+        "focus": crate::focusfx::state(app),
         "items": c.items.all(),
         "system": c.sysbus.as_ref().map(|s| &s.state),
         "load_triggers": c.psi.is_some(),
