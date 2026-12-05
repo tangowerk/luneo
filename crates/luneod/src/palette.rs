@@ -2156,6 +2156,16 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
             {
                 p.preview_from = None;
             }
+            // Focusing a window needs the keyboard back from the card first.
+            if matches!(c.name.as_str(), "window.focus" | "workspace.focus" | "window.restore") {
+                if let Err(e) = actions::run(app, c.clone(), true, false, false) {
+                    set_note(app, e.message, true);
+                    return false;
+                }
+                bump(app, &e.key);
+                crate::card::close_then(app, c);
+                return false;
+            }
             actions::run(app, c, false, true, true).map(|_| true).map_err(|e| e.message)
         }
     };

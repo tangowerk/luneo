@@ -281,6 +281,24 @@ fn start_ticks(app: &mut App) {
 }
 
 /// After closing: replays a bind's keys through the virtual keyboard.
+/// Closes the card, then runs `call` once Hyprland has the keyboard back: while the card holds
+/// the exclusive keyboard, Hyprland refuses to focus a window (clicks in the overview or on an
+/// agent did nothing). Failures come as a toast, the card is gone by then.
+pub fn close_then(app: &mut App, call: luneo_proto::Call) {
+    close(app);
+    let mut call = Some(call);
+    let _ = app.handle().insert_source(Timer::from_duration(BIND_DELAY), move |_, _, app: &mut App| {
+        let Some(call) = call.take() else { return TimeoutAction::Drop };
+        let name = call.name.clone();
+        if let Err(e) = crate::actions::run(app, call, false, true, true) {
+            eprintln!("luneod: {name}: {}", e.message);
+            let it = crate::items::needs("card.action", "window", "Couldn't switch there", e.message, crate::items::Urgency::Normal);
+            crate::status::set(app, "card.action", Some(it));
+        }
+        TimeoutAction::Drop
+    });
+}
+
 pub fn replay_bind(app: &mut App, combo: String) {
     let _ = app.handle().insert_source(Timer::from_duration(BIND_DELAY), move |_, _, app: &mut App| {
         // A bind luneo generated runs its dispatcher directly; others are replayed as keys.
