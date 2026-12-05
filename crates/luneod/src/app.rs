@@ -94,6 +94,8 @@ pub enum Role {
     Preview(String),
     /// "Keep this display setting?" dialog on an output (M12c).
     Keep(String),
+    /// Bluetooth pairing dialog on an output (M11c).
+    BtPrompt(String),
 }
 
 /// The shell role object of a surface.
@@ -975,6 +977,7 @@ impl App {
             Role::AgentPill(_) | Role::AgentRing => crate::capture::control::redraw(self, role),
             Role::Preview(_) => crate::capture::preview::redraw(self, role),
             Role::Keep(_) => crate::monitors::draw_keep(self, role),
+            Role::BtPrompt(_) => crate::bluetooth::draw_prompt(self, role),
             _ => ui::redraw(self, role),
         }
     }
