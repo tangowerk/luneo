@@ -3,8 +3,8 @@
 KC: inactive windows black and white, the window that gets the focus flashes briefly; all
 configurable in luneo.
 
-- `[focus]`: `gray` and `dark` (percent), `flash`, `flash_pct`, `flash_ms`. Default all off
-  (flash 20 %, 100 ms once on). Setup → Desktop → Focus.
+- `[focus]`: `gray` and `dark` (percent), `flash`, `flash_pct`, `flash_ms`. Default (KC's choice,
+  2026-12-05): grey 100 %, not darker, flash on at 20 % for 100 ms. Setup → Desktop → Focus.
 - Grey / darker: Hyprland has no per-window colour filter, but loads
   `~/.config/hypr/shaders/surface.frag` instead of its built-in window shader — only on
   `hyprctl reloadshaders` (a config reload doesn't). luneo patches the installed Hyprland's
