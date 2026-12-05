@@ -68,6 +68,8 @@ pub struct State {
     /// Opening → first frame committed (ms), for introspection.
     opened: Option<Instant>,
     pub first_frame_ms: Option<f64>,
+    /// Animation value the card was last painted at (the darkening ticks more often).
+    painted_v: Option<f32>,
 }
 
 /// Layout of the card inside its surface (logical px).
@@ -173,6 +175,7 @@ pub fn open(app: &mut App, output: Option<String>) {
     }
     app.ui.card.output = output.clone();
     app.ui.card.opened = Some(t0);
+    app.ui.card.painted_v = None;
     app.ui.sel = None;
     app.ui.menu_clear();
     crate::overview::opened(app);
@@ -232,6 +235,7 @@ pub fn closed(app: &mut App, last: Box<Palette>) {
         sp.keyboard = KeyboardInteractivity::None;
         app.place(Role::Card, sp);
         app.ui.card.fading = Some(last);
+        app.ui.card.painted_v = None;
         app.ui.card.phase = Phase::Leaving(app.anim_start());
         frame(app);
     }
@@ -353,11 +357,7 @@ fn paint_now(app: &mut App, v: f32) -> bool {
     let out = app.ui.card.output.clone();
     let (ow, oh) = out_size(app, out.as_deref());
     let g = geo(&t, ow, oh);
-    let dim = Rgba(DIM.0, DIM.1, DIM.2, (DIM.3 as f32 * v).round() as u8);
-    app.present(&Role::Catcher, |_, c, w, h| {
-        c.rect(0.0, 0.0, w.max(1.0), h.max(1.0), dim);
-        Hits::default()
-    });
+    paint_dim(app, v);
     let view = View::of(app);
     let drew = app.present(&Role::Card, |app, c, _, _| {
         let p = app.ui.pal.open.as_deref().or(app.ui.card.fading.as_deref());
@@ -374,20 +374,41 @@ fn paint_now(app: &mut App, v: f32) -> bool {
     drew
 }
 
+/// The darkening behind the card at `v` (0..1 of `[panel] dim_pct`); the catcher stays mapped
+/// at 0 % for clicks outside.
+fn paint_dim(app: &mut App, v: f32) {
+    let a = 255.0 * app.core.config.panel.dim_pct.min(90) as f32 / 100.0 * v;
+    let dim = Rgba(DIM.0, DIM.1, DIM.2, a.round() as u8);
+    app.present(&Role::Catcher, |_, c, w, h| {
+        c.rect(0.0, 0.0, w.max(1.0), h.max(1.0), dim);
+        Hits::default()
+    });
+}
+
+/// Animation tick: the darkening fades smoothly every 16 ms (one stretched pixel, cheap); the card
+/// follows the theme's motion (Ember in steps) and is only repainted when its value changes.
+const DIM_TICK: Duration = Duration::from_millis(16);
+
 /// One animation frame of the card, or its final frame.
 fn frame(app: &mut App) {
     let now = Instant::now();
     let t = app.theme;
     let phase = match app.ui.card.phase {
         Phase::Hidden => return,
-        Phase::Pending => Phase::Entering(now - osd::frame_interval(&t)),
+        Phase::Pending => Phase::Entering(now - DIM_TICK.min(osd::frame_interval(&t))),
         p => p,
     };
     let v = osd::progress(&t, phase, now);
+    let smooth = osd::progress(&Theme { motion: crate::theme::Motion { steps: None, ..t.motion }, ..t }, phase, now);
+    let card_due = app.ui.card.painted_v != Some(v) || osd::settled(&t, phase, now);
     app.ui.card.phase = phase;
-    if !paint_now(app, v) {
-        return;
+    if card_due {
+        if !paint_now(app, v) {
+            return;
+        }
+        app.ui.card.painted_v = Some(v);
     }
+    paint_dim(app, if osd::settled(&t, phase, now) { v } else { smooth });
     if osd::settled(&t, phase, now) {
         if let Some(tk) = app.ui.card.anim.take() {
             app.handle().remove(tk);
@@ -406,7 +427,7 @@ fn frame(app: &mut App) {
     } else if app.ui.card.anim.is_none() {
         app.ui.card.anim = app
             .handle()
-            .insert_source(Timer::from_duration(osd::frame_interval(&t)), |_, _, app: &mut App| {
+            .insert_source(Timer::from_duration(DIM_TICK.min(osd::frame_interval(&t)).max(Duration::from_millis(1))), |_, _, app: &mut App| {
                 app.ui.card.anim = None;
                 frame(app);
                 TimeoutAction::Drop
@@ -990,6 +1011,7 @@ pub fn snapshot(app: &mut App, scale: f32, query: &str) -> Result<Vec<(String, (
         ("setup-animations".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-animations-edit".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-desktop".into(), palette::Mode::Setup, String::new(), (ow, oh)),
+        ("setup-desktop-effects".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-desktop-end".into(), palette::Mode::Setup, String::new(), (ow, oh)),
     ];
     if !query.is_empty() {

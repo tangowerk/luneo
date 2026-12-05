@@ -360,6 +360,8 @@ pub struct PanelCfg {
     pub toast_ms: u32,
     /// Toasts shown at once.
     pub toast_max: u8,
+    /// How much the desktop darkens behind the open panel, percent (0 = not at all).
+    pub dim_pct: u8,
 }
 
 impl Default for PanelCfg {
@@ -370,6 +372,7 @@ impl Default for PanelCfg {
             psi_cpu_pct: 50,
             psi_memory_pct: 10,
             vpn_devices: Vec::new(),
+            dim_pct: 40,
             toast_ms: 4000,
             toast_max: 3,
         }
