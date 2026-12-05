@@ -49,6 +49,10 @@ pub struct Core {
     pub system: crate::system::State,
     pub apptheme: crate::apptheme::State,
     pub hyprconf: crate::hyprconf::State,
+    /// Workspace rules last sent by `wsmap` (None: send again).
+    pub wsmap_rules: Option<String>,
+    /// Lid and Quake console state (M12f).
+    pub desktop: crate::desktop::State,
 }
 
 /// Makes `cfg` the running config.
@@ -93,6 +97,9 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
         crate::apptheme::sync(app);
     }
     let hypr_changed = old.hypr != app.core.config.hypr;
+    if old.desktop.workspaces != app.core.config.desktop.workspaces && app.core.hypr.is_some() {
+        crate::wsmap::reconcile(app, false);
+    }
     app.core.config_text = text;
     if hypr_changed && app.core.ipc.is_some() {
         crate::hyprconf::sync(app);

@@ -1,0 +1,469 @@
+//! Setup → Desktop (M12f, SPEC 2026-12-05): luneo's desktop behaviour. Which monitor shows which
+//! workspace (a grid: one row per connected monitor, ten columns 1…0), the lid, the Quake
+//! console's size, the zoom step and re-centring popped windows. Everything lives in `[desktop]`
+//! and is written through `config.set` / `config.unset` (journalled).
+
+use serde_json::{Value as Json, json};
+use smithay_client_toolkit::seat::keyboard::Keysym;
+
+use crate::app::{App, KeyIn};
+use crate::config::DesktopCfg;
+use crate::panel::{Hit, Hits};
+use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, num_font, selection, ui, upper};
+use crate::theme::Theme;
+use crate::wsmap::COUNT;
+use luneo_render::Canvas;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Row {
+    /// Monitor index in `wsmap::monitors`.
+    Grid(usize),
+    LidDocked,
+    LidAlone,
+    QuakeHeight,
+    QuakeShape,
+    ZoomStep,
+    PopCenter,
+}
+
+const LID_DOCKED: [&str; 3] = ["display-off", "lock", "nothing"];
+const LID_ALONE: [&str; 3] = ["lock", "suspend", "nothing"];
+const SHAPES: [f64; 4] = [0.0, 2.0, 16.0 / 9.0, 4.0 / 3.0];
+const ZOOM_STEPS: [f64; 3] = [0.5, 1.0, 2.0];
+
+#[derive(Default)]
+pub struct Page {
+    sel: usize,
+    /// Grid column (workspace index 0…9).
+    col: usize,
+}
+
+impl Page {
+    pub fn reset_view(&mut self) {
+        self.sel = 0;
+        self.col = 0;
+    }
+}
+
+fn rows(app: &App) -> Vec<Row> {
+    let n = crate::wsmap::monitors(app).len();
+    let mut r: Vec<Row> = (0..n).map(Row::Grid).collect();
+    r.extend([Row::LidDocked, Row::LidAlone, Row::QuakeHeight, Row::QuakeShape, Row::ZoomStep, Row::PopCenter]);
+    r
+}
+
+fn cfg(app: &App) -> &DesktopCfg {
+    &app.core.config.desktop
+}
+
+fn changed(app: &App, r: Row) -> bool {
+    let (c, d) = (cfg(app), DesktopCfg::default());
+    match r {
+        Row::Grid(_) => !c.workspaces.is_empty(),
+        Row::LidDocked => c.lid_docked != d.lid_docked,
+        Row::LidAlone => c.lid_alone != d.lid_alone,
+        Row::QuakeHeight => (c.quake_height - d.quake_height).abs() > 1e-6,
+        Row::QuakeShape => (c.quake_aspect - d.quake_aspect).abs() > 1e-6,
+        Row::ZoomStep => (c.zoom_step - d.zoom_step).abs() > 1e-6,
+        Row::PopCenter => c.pop_center != d.pop_center,
+    }
+}
+
+/// Navigation counts: (settings changed, settings).
+pub fn counts(app: &App) -> (usize, usize) {
+    let r = rows(app);
+    let grid = r.iter().any(|x| matches!(x, Row::Grid(_)));
+    let others: Vec<Row> = r.into_iter().filter(|x| !matches!(x, Row::Grid(_))).collect();
+    let n = others.iter().filter(|x| changed(app, **x)).count() + usize::from(grid && !cfg(app).workspaces.is_empty());
+    (n, others.len() + usize::from(grid))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Changes
+
+fn set(app: &mut App, key: &str, value: Option<Json>) {
+    let call = match value {
+        Some(v) => luneo_proto::Call { name: "config.set".into(), params: json!({ "key": key, "value": v }) },
+        None => luneo_proto::Call { name: "config.unset".into(), params: json!({ "key": key }) },
+    };
+    if let Err(e) = crate::actions::run(app, call, false, false, true) {
+        note(app, &e.message, true);
+    }
+}
+
+/// A `[desktop]` field; the default value is unset instead of written.
+fn set_field(app: &mut App, field: &str, value: Json, default: Json) {
+    set(app, &format!("desktop.{field}"), (value != default).then_some(value));
+}
+
+/// The monitor key written to the configuration: `desc:<description>`, else the connector.
+fn monitor_key(m: &crate::hypr::Monitor) -> String {
+    if m.description.trim().is_empty() { m.name.clone() } else { format!("desc:{}", m.description.trim()) }
+}
+
+/// Gives workspace `ws` (1…10) to monitor `mi`: writes the full split for the connected monitors,
+/// keeping entries of monitors that aren't connected (without `ws`).
+fn assign(app: &mut App, mi: usize, ws: i64) {
+    let (mons, own, explicit) = crate::wsmap::current(app);
+    let Some(m) = mons.get(mi) else { return };
+    if own[ws as usize - 1] == Some(mi) {
+        note(app, &format!("{} already shows workspace {}", m.name, key_of(ws)), false);
+        return;
+    }
+    let mut list: Vec<(String, Vec<i64>)> = Vec::new();
+    for (i, mon) in mons.iter().enumerate() {
+        let ids = (0..COUNT).filter(|w| own[*w] == Some(i)).map(|w| w as i64 + 1).filter(|w| *w != ws).collect();
+        list.push((monitor_key(mon), ids));
+    }
+    if explicit {
+        for a in &cfg(app).workspaces {
+            let connected = mons.iter().any(|m| crate::monitors::rule_matches(&a.monitor, &m.name, &m.description));
+            if !connected {
+                list.push((a.monitor.clone(), a.workspaces.iter().copied().filter(|w| *w != ws).collect()));
+            }
+        }
+    }
+    if let Some(e) = list.get_mut(mi) {
+        e.1.push(ws);
+        e.1.sort_unstable();
+    }
+    let v: Vec<Json> = list.into_iter().map(|(m, w)| json!({ "monitor": m, "workspaces": w })).collect();
+    let name = m.name.clone();
+    set(app, "desktop.workspaces", Some(Json::Array(v)));
+    note(app, &format!("workspace {} → {name}", key_of(ws)), false);
+}
+
+fn key_of(ws: i64) -> String {
+    if ws == 10 { "0".into() } else { ws.to_string() }
+}
+
+fn cycle<T: PartialEq + Copy>(list: &[T], cur: T, d: i64) -> T {
+    let i = list.iter().position(|x| *x == cur).unwrap_or(0) as i64;
+    list[(i + d).rem_euclid(list.len() as i64) as usize]
+}
+
+fn closest(list: &[f64], v: f64) -> f64 {
+    *list.iter().min_by(|a, b| (*a - v).abs().total_cmp(&(*b - v).abs())).unwrap_or(&list[0])
+}
+
+fn change(app: &mut App, r: Row, d: i64) {
+    let (c, def) = (cfg(app).clone(), DesktopCfg::default());
+    match r {
+        Row::Grid(mi) => assign(app, mi, app.ui.setup.desktop.col as i64 + 1),
+        Row::LidDocked => set_field(app, "lid_docked", json!(cycle(&LID_DOCKED, c.lid_docked.as_str(), d)), json!(def.lid_docked)),
+        Row::LidAlone => set_field(app, "lid_alone", json!(cycle(&LID_ALONE, c.lid_alone.as_str(), d)), json!(def.lid_alone)),
+        Row::QuakeHeight => {
+            let v = ((c.quake_height + 0.05 * d as f64).clamp(0.3, 0.9) * 100.0).round() / 100.0;
+            set_field(app, "quake_height", json!(v), json!(def.quake_height));
+        }
+        Row::QuakeShape => {
+            let v = cycle(&SHAPES, closest(&SHAPES, c.quake_aspect), d);
+            set_field(app, "quake_aspect", json!(v), json!(def.quake_aspect));
+        }
+        Row::ZoomStep => {
+            let v = cycle(&ZOOM_STEPS, closest(&ZOOM_STEPS, c.zoom_step), d);
+            set_field(app, "zoom_step", json!(v), json!(def.zoom_step));
+        }
+        Row::PopCenter => set_field(app, "pop_center", json!(!c.pop_center), json!(def.pop_center)),
+    }
+}
+
+fn reset(app: &mut App, r: Row) {
+    if !changed(app, r) {
+        note(app, "already luneo's default", false);
+        return;
+    }
+    let key = match r {
+        Row::Grid(_) => "workspaces",
+        Row::LidDocked => "lid_docked",
+        Row::LidAlone => "lid_alone",
+        Row::QuakeHeight => "quake_height",
+        Row::QuakeShape => "quake_aspect",
+        Row::ZoomStep => "zoom_step",
+        Row::PopCenter => "pop_center",
+    };
+    set(app, &format!("desktop.{key}"), None);
+    note(app, if key == "workspaces" { "workspaces: split evenly again" } else { "back to luneo's default" }, false);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Input
+
+pub fn key(app: &mut App, k: &KeyIn) -> bool {
+    let list = rows(app);
+    let n = list.len();
+    let sel = app.ui.setup.desktop.sel.min(n.saturating_sub(1));
+    let Some(&r) = list.get(sel) else { return false };
+    let grid = matches!(r, Row::Grid(_));
+    let p = &mut app.ui.setup.desktop;
+    match k.sym {
+        Keysym::Down => p.sel = (sel + 1).min(n - 1),
+        Keysym::Up => p.sel = sel.saturating_sub(1),
+        Keysym::Right if grid => p.col = (p.col + 1).min(COUNT - 1),
+        Keysym::Right => change(app, r, 1),
+        Keysym::space | Keysym::Return | Keysym::KP_Enter => change(app, r, 1),
+        Keysym::Delete => reset(app, r),
+        _ => {
+            // Digits jump to a workspace column (0 = workspace 10).
+            let digit = k.text.as_deref().and_then(|t| t.chars().next()).and_then(|c| c.to_digit(10));
+            match digit {
+                Some(dg) if grid => p.col = if dg == 0 { COUNT - 1 } else { dg as usize - 1 },
+                _ => return false,
+            }
+        }
+    }
+    true
+}
+
+/// ← on the page: a step back on choosers and in the grid; false (to the navigation) at the
+/// grid's first column and on toggles.
+pub fn left(app: &mut App) -> bool {
+    let list = rows(app);
+    let Some(&r) = list.get(app.ui.setup.desktop.sel) else { return false };
+    match r {
+        Row::Grid(_) if app.ui.setup.desktop.col > 0 => {
+            app.ui.setup.desktop.col -= 1;
+            true
+        }
+        Row::Grid(_) | Row::PopCenter => false,
+        _ => {
+            change(app, r, -1);
+            true
+        }
+    }
+}
+
+/// Grid cell clicks: Hit::SetupField(row * 16 + column).
+const CELL: usize = 16;
+
+pub fn click(app: &mut App, hit: &Hit) {
+    match *hit {
+        Hit::SetupRow(r) => {
+            let again = app.ui.setup.desktop.sel == r;
+            app.ui.setup.desktop.sel = r;
+            let list = rows(app);
+            if again && let Some(&row) = list.get(r) && !matches!(row, Row::Grid(_)) {
+                change(app, row, 1);
+            }
+        }
+        Hit::SetupField(i) => {
+            let (r, col) = (i / CELL, i % CELL);
+            app.ui.setup.desktop.sel = r;
+            app.ui.setup.desktop.col = col.min(COUNT - 1);
+            if let Some(&Row::Grid(mi)) = rows(app).get(r) {
+                assign(app, mi, col as i64 + 1);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn scroll(app: &mut App, delta: i64) {
+    let n = rows(app).len();
+    let p = &mut app.ui.setup.desktop;
+    p.sel = (p.sel as i64 + delta).clamp(0, n.saturating_sub(1) as i64) as usize;
+}
+
+pub fn hint(app: &App) -> &'static str {
+    match rows(app).get(app.ui.setup.desktop.sel) {
+        Some(Row::Grid(_)) => "←→ workspace (or type 1…0) · space give it to this monitor · del split evenly · tab sections",
+        Some(Row::PopCenter) => "space on/off · del default · tab sections",
+        _ => "←→ change · del default · tab sections · esc back",
+    }
+}
+
+pub fn state(app: &App) -> Json {
+    let (mons, own, explicit) = crate::wsmap::current(app);
+    let split: Vec<Json> = mons
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let ids: Vec<i64> = (0..COUNT).filter(|w| own[*w] == Some(i)).map(|w| w as i64 + 1).collect();
+            json!({ "monitor": m.name, "workspaces": crate::wsmap::label(&ids) })
+        })
+        .collect();
+    let p = &app.ui.setup.desktop;
+    json!({
+        "selected": rows(app).get(p.sel).map(|r| format!("{r:?}")),
+        "column": p.col + 1,
+        "split": split,
+        "explicit": explicit,
+    })
+}
+
+pub fn snapshot_state(app: &mut App) {
+    app.ui.setup.desktop.sel = 0;
+    app.ui.setup.desktop.col = 2;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Paint
+
+fn toggle(c: &mut Canvas, t: &Theme, x: f32, cy: f32, on: bool) {
+    let (tw, th) = (34.0, 16.0);
+    c.border(x, cy - th / 2.0, tw, th, t.radius.min(8.0), 1.0, if on { t.accent } else { t.line_strong });
+    let kx = if on { x + tw - 13.0 } else { x + 3.0 };
+    c.rrect(kx, cy - 5.0, 10.0, 10.0, t.radius.min(5.0), if on { t.accent } else { t.muted });
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: f32, hits: &mut Hits) {
+    let p = &app.ui.setup.desktop;
+    let list = rows(app);
+    let sel = p.sel.min(list.len().saturating_sub(1));
+    let (mons, own, explicit) = crate::wsmap::current(app);
+    let c_ = cfg(app);
+    let lf = ui(t, t.fs_label, false);
+    let sf = ui(t, t.fs_small, false);
+    let bf = ui(t, t.fs_body, false);
+    let nf = num_font(t, t.fs_body);
+    let vx = lx + 36.0 + 300.0;
+    let row_h = ROW_H + 24.0;
+    let mut ry = y + 6.0;
+    for (i, r) in list.iter().enumerate() {
+        let head = match r {
+            Row::Grid(0) => Some(if explicit {
+                "Workspaces on monitors · your split"
+            } else {
+                "Workspaces on monitors · split evenly left to right (automatic)"
+            }),
+            Row::LidDocked => Some("Lid"),
+            Row::QuakeHeight => Some("Quake console (Super+^)"),
+            Row::ZoomStep => Some("Zoom · Super+Ctrl and the keys right of 0"),
+            Row::PopCenter => Some("Popped windows (Super+O)"),
+            _ => None,
+        };
+        if let Some(head) = head {
+            c.text(lx + 20.0, ry + SUB_H - 9.0, &upper(t, head), lf, t.faint);
+            ry += SUB_H;
+        }
+        if ry + row_h > y + h - DETAIL_H {
+            break;
+        }
+        let is_sel = i == sel;
+        let cy = ry + row_h / 2.0;
+        let (ly, dy) = (cy - 10.0, cy + 12.0);
+        if is_sel {
+            selection(c, t, lx, ry, lw, row_h);
+        }
+        hits.push(lx, ry, lw, row_h, Hit::SetupRow(i));
+        if changed(app, *r) && !matches!(r, Row::Grid(_)) {
+            c.rrect(lx + 20.0, ly - 3.0, 6.0, 6.0, 3.0, t.accent);
+        }
+        let label_f = ui(t, t.fs_body, is_sel);
+        let chooser = |c: &mut Canvas, s: &str| {
+            c.text(vx, ly, &format!("‹  {s}  ›"), ui(t, t.fs_body, is_sel), if is_sel { t.text } else { t.muted });
+        };
+        let what = |c: &mut Canvas, s: &str| {
+            c.text(lx + 36.0, dy, s, sf, t.faint);
+        };
+        let meaning = |c: &mut Canvas, s: &str| {
+            c.text(vx, dy, s, sf, t.faint);
+        };
+        match *r {
+            Row::Grid(mi) => {
+                let m = &mons[mi];
+                c.text(lx + 36.0, ly, &m.name, label_f, t.text);
+                let d = fit(c, &m.description, sf, 280.0);
+                what(c, &d);
+                let (cw, ch, gap) = (40.0, 30.0, 6.0);
+                for w in 0..COUNT {
+                    let x = vx + w as f32 * (cw + gap);
+                    let mine = own[w] == Some(mi);
+                    let cursor = is_sel && p.col == w;
+                    if mine {
+                        c.rrect(x, cy - ch / 2.0, cw, ch, t.radius.min(6.0), t.accent);
+                    } else {
+                        c.border(x, cy - ch / 2.0, cw, ch, t.radius.min(6.0), 1.0, t.line);
+                    }
+                    if cursor {
+                        c.border(x - 3.0, cy - ch / 2.0 - 3.0, cw + 6.0, ch + 6.0, t.radius.min(8.0), 2.0, t.text);
+                    }
+                    let s = key_of(w as i64 + 1);
+                    let tw = c.measure(&s, nf);
+                    c.text(x + (cw - tw) / 2.0, cy, &s, nf, if mine { t.on_accent } else { t.faint });
+                    hits.push(x, cy - ch / 2.0, cw, ch, Hit::SetupField(i * CELL + w));
+                }
+                let ids: Vec<i64> = (0..COUNT).filter(|w| own[*w] == Some(mi)).map(|w| w as i64 + 1).collect();
+                let s = if ids.is_empty() { "none".to_string() } else { crate::wsmap::label(&ids) };
+                let gx = vx + COUNT as f32 * (cw + gap) + 16.0;
+                c.text(gx, cy, &s, num_font(t, t.fs_small), t.muted);
+            }
+            Row::LidDocked => {
+                c.text(lx + 36.0, ly, "Closed, with an external monitor", label_f, t.text);
+                what(c, "e.g. at the desk");
+                chooser(c, match c_.lid_docked.as_str() {
+                    "lock" => "Lock",
+                    "nothing" => "Nothing",
+                    _ => "Laptop display off",
+                });
+                meaning(c, match c_.lid_docked.as_str() {
+                    "lock" => "the screen locks, the laptop display stays on",
+                    "nothing" => "nothing happens",
+                    _ => "its workspaces move to the external monitor; opening turns it on again",
+                });
+            }
+            Row::LidAlone => {
+                c.text(lx + 36.0, ly, "Closed, laptop alone", label_f, t.text);
+                what(c, "e.g. on the go");
+                chooser(c, match c_.lid_alone.as_str() {
+                    "suspend" => "Lock and sleep",
+                    "nothing" => "Nothing",
+                    _ => "Lock",
+                });
+                meaning(c, match c_.lid_alone.as_str() {
+                    "suspend" => "locks, then the laptop sleeps",
+                    "nothing" => "nothing happens (the system may still sleep)",
+                    _ => "the screen locks; whether the laptop sleeps is the system's setting",
+                });
+            }
+            Row::QuakeHeight => {
+                c.text(lx + 36.0, ly, "Height", label_f, t.text);
+                what(c, "how far the console drops down");
+                let (bx, bw) = (vx, 260.0);
+                let f = ((c_.quake_height - 0.3) / 0.6) as f32;
+                c.rect(bx, ly - 1.0, bw, 2.0, t.line_strong);
+                c.rect(bx, ly - 1.0, bw * f, 2.0, t.accent);
+                c.rrect(bx + bw * f - 6.0, ly - 6.0, 12.0, 12.0, 6.0, t.accent);
+                c.text(bx + bw + 16.0, ly, &format!("{:.0} %", c_.quake_height * 100.0), num_font(t, t.fs_small), t.muted);
+                meaning(c, "share of the screen height, from the top");
+            }
+            Row::QuakeShape => {
+                c.text(lx + 36.0, ly, "With one window", label_f, t.text);
+                what(c, "more windows: always full width");
+                let a = closest(&SHAPES, c_.quake_aspect);
+                chooser(c, if a == 0.0 { "Full width".into() } else if a == 2.0 { "Box 2:1".into() } else if (a - 16.0 / 9.0).abs() < 0.01 { "Box 16:9".to_string() } else { "Box 4:3".to_string() }.as_str());
+                meaning(c, if a == 0.0 { "the window spans the whole width" } else { "a centred box, as wide as this times its height" });
+            }
+            Row::ZoomStep => {
+                c.text(lx + 36.0, ly, "Step", label_f, t.text);
+                what(c, "how much one press zooms in or out");
+                chooser(c, &format!("×{}", c_.zoom_step).replace('.', ","));
+                meaning(c, "Super+Ctrl+´ zooms in, Super+Ctrl+ß out, Super+Ctrl+0 back to normal");
+            }
+            Row::PopCenter => {
+                c.text(lx + 36.0, ly, "Centre on another monitor", label_f, t.text);
+                what(c, "a floating popped window moved to another monitor lands in its middle");
+                toggle(c, t, vx, ly, c_.pop_center);
+            }
+        }
+        ry += row_h;
+    }
+    // Detail strip.
+    let dy = y + h - DETAIL_H;
+    c.rect(lx, dy, lw, t.border.max(1.0), t.line);
+    let (l1, l2) = match list.get(sel) {
+        Some(Row::Grid(_)) => (
+            "Super+1…0 opens a workspace on its monitor. Unplugged monitors lend theirs out until they return.",
+            if explicit { "Space gives the marked workspace to this monitor · del: split evenly again" } else { "Space gives the marked workspace to this monitor (saves the split for these monitors)" },
+        ),
+        Some(Row::LidDocked | Row::LidAlone) => ("What closing the laptop lid does.", "←→ choose · del: luneo's default"),
+        Some(Row::QuakeHeight | Row::QuakeShape) => ("The drop-down console on Super+^ (a special workspace).", "←→ change · del: luneo's default"),
+        Some(Row::ZoomStep) => ("Magnifies the screen around the pointer.", "←→ choose · del: luneo's default"),
+        _ => ("Popped windows float above the others (Super+O).", "space on/off · del: luneo's default"),
+    };
+    let l1 = fit(c, l1, bf, lw - 40.0);
+    c.text(lx + 20.0, dy + 24.0, &l1, bf, t.text);
+    let l2 = fit(c, l2, sf, lw - 40.0);
+    c.text(lx + 20.0, dy + 50.0, &l2, sf, t.faint);
+}

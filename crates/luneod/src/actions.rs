@@ -57,6 +57,27 @@ fn call(name: &str, params: Json) -> Call {
 
 pub const ACTIONS: &[Def] = &[
     Def {
+        name: "desktop.lid",
+        class: Class::ReadOnly,
+        summary: "The lid switch (Hyprland bind): closed runs [desktop] lid_docked / lid_alone, open turns the internal display on again",
+        schema: schema::<LidParams>,
+        run: desktop_lid,
+    },
+    Def {
+        name: "desktop.zoom",
+        class: Class::ReadOnly,
+        summary: "Zoom the screen around the pointer: step in, out ([desktop] zoom_step) or reset",
+        schema: schema::<ZoomParams>,
+        run: desktop_zoom,
+    },
+    Def {
+        name: "desktop.key",
+        class: Class::ReadOnly,
+        summary: "Universal copy/paste: send Ctrl+C/V/X/A to the focused window (Ctrl+Shift+C/V in terminals); what = copy, paste, cut or all",
+        schema: schema::<UniversalParams>,
+        run: desktop_key,
+    },
+    Def {
         name: "audio.volume",
         class: Class::Reversible,
         summary: "Set or change the volume (percent, 0..100) of the default output or input, another device (device), or an app playing sound (app)",
@@ -875,6 +896,45 @@ struct AskParams {
 #[serde(deny_unknown_fields)]
 struct TypeParams {
     keys: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct LidParams {
+    /// true: the lid was closed; false: opened.
+    closed: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ZoomParams {
+    /// in, out or reset.
+    step: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct UniversalParams {
+    /// copy, paste, cut or all.
+    what: String,
+}
+
+fn desktop_lid(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: LidParams = params(p)?;
+    let effect = if dry { format!("lid {}", if p.closed { "closed" } else { "opened" }) } else { crate::desktop::lid(app, p.closed).map_err(failed)? };
+    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
+}
+
+fn desktop_zoom(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: ZoomParams = params(p)?;
+    let effect = if dry { format!("zoom {}", p.step) } else { crate::desktop::zoom(app, &p.step).map_err(failed)? };
+    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
+}
+
+fn desktop_key(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: UniversalParams = params(p)?;
+    let effect = if dry { p.what.clone() } else { crate::desktop::universal(app, &p.what).map_err(failed)? };
+    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
 }
 
 #[derive(Deserialize, JsonSchema)]
