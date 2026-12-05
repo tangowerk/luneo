@@ -20,6 +20,7 @@ pub mod ctm;
 pub mod corners;
 pub mod drives;
 pub mod focusfx;
+pub mod music;
 pub mod wired;
 pub mod setup_lists;
 pub mod bluetooth;

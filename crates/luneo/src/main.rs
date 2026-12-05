@@ -288,7 +288,7 @@ fn main() -> ExitCode {
                 _ => "toggle",
             };
             let mut p = serde_json::Map::new();
-            const MODES: &[&str] = &["all", "themes", "backgrounds", "clipboard", "emoji", "menu", "keys", "setup", "settings", "bluetooth", "audio", "network"];
+            const MODES: &[&str] = &["all", "themes", "backgrounds", "clipboard", "emoji", "menu", "keys", "setup", "settings", "bluetooth", "audio", "network", "music"];
             if let Some(m) = rest.first().copied().filter(|m| MODES.contains(m)) {
                 p.insert("mode".into(), json!(m));
                 rest.remove(0);

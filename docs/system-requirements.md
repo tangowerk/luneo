@@ -10,6 +10,9 @@ that needs root, a system package or a system service adds its row here when it 
 | `power-profiles-daemon` | power profile per power source (B-052) | `org.freedesktop.UPower.PowerProfiles` on the system bus | present | `optdepends` |
 | `upower` | battery, power source | UPower on the system bus | present | `depends` |
 | NetworkManager | network mode, wired check | NM on the system bus | present | `optdepends` |
+| `yt-dlp` | music mode: YouTube search and streams (B-100) | `yt-dlp --version` | installed with pacman 2026-12-05 | `optdepends` |
+| `mpv` | music mode: playback (B-100) | `mpv --version` | present | `optdepends` |
+| `mpv-mpris` | music in the media row, media keys (B-100) | `/etc/mpv/scripts/mpris.so` | installed with pacman 2026-12-05 | `optdepends` |
 | BlueZ | Bluetooth mode | `org.bluez` on the system bus | present | `optdepends` |
 | `systemd-coredump` | crash toasts (B-051) | `/var/lib/systemd/coredump` readable | present (systemd) | — |
 | `fprintd` | fingerprint in lock screen and polkit dialog | `net.reactivated.Fprint` | missing since the reinstall | `optdepends` |

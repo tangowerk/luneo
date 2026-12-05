@@ -965,6 +965,7 @@ pub fn snapshot(app: &mut App, scale: f32, query: &str) -> Result<Vec<(String, (
         ("menu".into(), palette::Mode::Menu, String::new(), (ow, oh)),
         ("bluetooth".into(), palette::Mode::Bluetooth, String::new(), (ow, oh)),
         ("audio".into(), palette::Mode::Audio, String::new(), (ow, oh)),
+        ("music".into(), palette::Mode::Music, String::new(), (ow, oh)),
         ("network".into(), palette::Mode::Network, String::new(), (ow, oh)),
         ("keys".into(), palette::Mode::Keys, String::new(), (ow, oh)),
         ("setup".into(), palette::Mode::Setup, String::new(), (ow, oh)),

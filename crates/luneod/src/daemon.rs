@@ -211,6 +211,7 @@ pub fn introspect(app: &App) -> Json {
         "drives": crate::drives::state(app),
         "corners": crate::corners::state(app),
         "focus": crate::focusfx::state(app),
+        "music": crate::music::state(app),
         "items": c.items.all(),
         "system": c.sysbus.as_ref().map(|s| &s.state),
         "load_triggers": c.psi.is_some(),
