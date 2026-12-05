@@ -92,6 +92,7 @@ const CORNER_DELAYS: [u32; 5] = [0, 150, 300, 500, 1000];
 fn corner_label(a: &str) -> &'static str {
     match a {
         "panel" => "Panel",
+        "music" => "Music",
         "clipboard" => "Clipboard",
         "emoji" => "Emoji",
         "menu" => "System menu",

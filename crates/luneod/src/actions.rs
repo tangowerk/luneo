@@ -71,6 +71,27 @@ pub const ACTIONS: &[Def] = &[
         run: desktop_zoom,
     },
     Def {
+        name: "music.play",
+        class: Class::Reversible,
+        summary: "Play YouTube tracks (audio only, with mpv; the first one now, the others after it); undo stops",
+        schema: schema::<MusicPlayParams>,
+        run: music_play,
+    },
+    Def {
+        name: "music.search",
+        class: Class::ReadOnly,
+        summary: "Search YouTube for music in the background; the music mode of the panel lists the results (introspect .music)",
+        schema: schema::<MusicSearchParams>,
+        run: music_search,
+    },
+    Def {
+        name: "music.stop",
+        class: Class::Reversible,
+        summary: "Stop the music luneo plays",
+        schema: schema::<EmptyMusicParams>,
+        run: music_stop,
+    },
+    Def {
         name: "agents.claude_limits",
         class: Class::Reversible,
         summary: "Show Claude Code's subscription limits in the panel: on puts luneo's status line command into Claude Code's settings (the user's own one keeps showing), off gives it back",
@@ -924,6 +945,49 @@ struct TypeParams {
 struct LidParams {
     /// true: the lid was closed; false: opened.
     closed: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MusicPlayParams {
+    /// Tracks as the music mode lists them (id, title, channel, duration); the first plays now.
+    tracks: Vec<crate::music::Track>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct EmptyMusicParams {}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MusicSearchParams {
+    query: String,
+}
+
+fn music_search(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: MusicSearchParams = params(p)?;
+    if !dry {
+        crate::music::search_now(app, &p.query);
+        crate::palette::music_changed(app);
+    }
+    Ok(Outcome { effect: format!("searching YouTube for {}", p.query.trim()), inverse: None, key: None, state: Json::Null })
+}
+
+fn music_play(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: MusicPlayParams = params(p)?;
+    let first = p.tracks.first().map(|t| t.title.clone()).ok_or_else(|| Error::new(code::INVALID_PARAMS, "tracks: empty"))?;
+    let effect = if dry { format!("play {first}") } else { crate::music::play(app, p.tracks).map_err(failed)? };
+    Ok(Outcome { effect, inverse: Some(call("music.stop", json!({}))), key: Some("music".into()), state: Json::Null })
+}
+
+fn music_stop(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let _: EmptyMusicParams = params(p)?;
+    let playing = app.ui.music.player.is_some();
+    if !dry {
+        crate::music::stop(app);
+        crate::palette::music_changed(app);
+    }
+    Ok(Outcome { effect: if playing { "music stopped" } else { "no music playing" }.into(), inverse: None, key: Some("music".into()), state: Json::Null })
 }
 
 fn agents_claude_limits(_app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {

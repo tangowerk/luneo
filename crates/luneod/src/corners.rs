@@ -17,7 +17,7 @@ use crate::palette::{self, Mode};
 const SIZE: u32 = 2;
 pub const NAMES: [&str; 4] = ["top-left", "top-right", "bottom-left", "bottom-right"];
 /// Choices in Setup, in order ("panel" = the dashboard with the overview).
-pub const ACTIONS: [&str; 11] = ["off", "panel", "clipboard", "emoji", "menu", "network", "audio", "bluetooth", "setup", "keys", "themes"];
+pub const ACTIONS: [&str; 12] = ["off", "panel", "music", "clipboard", "emoji", "menu", "network", "audio", "bluetooth", "setup", "keys", "themes"];
 
 #[derive(Default)]
 pub struct State {

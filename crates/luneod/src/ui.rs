@@ -42,6 +42,8 @@ struct Toast {
 
 #[derive(Default)]
 pub struct Ui {
+    /// Music search and player (B-100).
+    pub music: crate::music::State,
     /// Focus effects (B-099).
     pub focusfx: crate::focusfx::State,
     /// Hot corners (B-098).

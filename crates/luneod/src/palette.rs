@@ -163,12 +163,14 @@ pub enum Mode {
     Audio,
     /// Wi-Fi, wired and VPN connections (M11c, crate::network).
     Network,
+    /// YouTube music search and player (B-100, crate::music).
+    Music,
 }
 
 impl Mode {
     /// Modes whose rows show live state: Enter keeps them open.
     fn live(self) -> bool {
-        matches!(self, Mode::Bluetooth | Mode::Audio | Mode::Network)
+        matches!(self, Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Music)
     }
 
     pub fn parse(s: &str) -> Option<Mode> {
@@ -184,6 +186,7 @@ impl Mode {
             "bluetooth" | "bt" => Some(Mode::Bluetooth),
             "audio" | "sound" | "volume" => Some(Mode::Audio),
             "network" | "net" | "wifi" | "wlan" => Some(Mode::Network),
+            "music" | "musik" | "youtube" | "yt" => Some(Mode::Music),
             _ => None,
         }
     }
@@ -638,6 +641,7 @@ fn short_desc(d: &str) -> String {
 /// Nerd Font glyph of a system menu entry.
 fn menu_glyph(key: &str) -> &'static str {
     match key.trim_start_matches("menu:").split(':').next().unwrap_or("") {
+        "music" => "\u{f075a}",
         "lock" => "\u{f023}",
         "suspend" => "\u{f186}",
         "hibernate" => "\u{f2dc}",
@@ -789,8 +793,13 @@ fn build_base(app: &mut App) -> Vec<Entry> {
         Mode::Bluetooth => return bt_entries(app),
         Mode::Audio => return audio_entries(app),
         Mode::Network => return net_entries(app, true),
+        Mode::Music => return music_entries(app),
     }
     let mut v = windows(app);
+    v.push(
+        Entry::new(Kind::System, "menu:music", "Music", "search YouTube and play", call("panel.show", json!({ "mode": "music" })))
+            .hay("music musik youtube player song lied"),
+    );
     v.extend(app_entries(&app.ui.pal, &app.images));
     v.extend(action_entries());
     v.extend(menu_entries(app).into_iter().map(|e| Entry { kind: Kind::System, ..e }));
@@ -1125,6 +1134,58 @@ fn net_entries(app: &App, mode: bool) -> Vec<Entry> {
         e.order = i as i64;
     }
     v
+}
+
+/// Music rows: what plays (Enter stops it), the search state, then the results (Enter plays from
+/// there on).
+fn music_entries(app: &App) -> Vec<Entry> {
+    let m = &app.ui.music;
+    let mut v = Vec::new();
+    if let Some((_, tracks)) = &m.player {
+        let now = tracks.first().map_or(String::new(), |t| t.title.clone());
+        let mut e = Entry::new(Kind::System, "music:stop", "Stop", format!("playing: {now}"), call("music.stop", json!({})));
+        e.glyph = Some("\u{f04db}");
+        e.tag = Some("playing");
+        e.group = "Playing".into();
+        v.push(e);
+    }
+    let q = app.ui.pal.open.as_ref().map_or(String::new(), |p| p.query.trim().to_string());
+    if let Some(s) = &m.searching {
+        let mut e = Entry::new(Kind::System, "music:searching", format!("Searching YouTube for \"{s}\" …"), "", Run::None);
+        e.glyph = Some("\u{f0349}");
+        e.tag = Some("");
+        e.group = "YouTube".into();
+        v.push(e);
+    } else if let Some(err) = &m.error {
+        let mut e = Entry::new(Kind::System, "music:error", "Search failed", err.clone(), Run::None);
+        e.warn = true;
+        e.tag = Some("");
+        e.group = "YouTube".into();
+        v.push(e);
+    } else if m.results.is_empty() || q.is_empty() && m.query.is_empty() {
+        let mut e = Entry::new(Kind::System, "music:hint", "Type to search YouTube", "Enter plays a result and the ones after it", Run::None);
+        e.glyph = Some("\u{f075a}");
+        e.tag = Some("");
+        e.group = "YouTube".into();
+        v.push(e);
+    }
+    for (i, t) in m.results.iter().enumerate() {
+        let rest: Vec<&crate::music::Track> = m.results[i..].iter().collect();
+        let mut e = Entry::new(Kind::System, format!("music:{}", t.id), t.title.clone(), t.detail(), call("music.play", json!({ "tracks": rest })));
+        e.glyph = Some("\u{f075a}");
+        e.tag = Some("youtube");
+        e.group = if m.query.is_empty() { "Results".into() } else { format!("Results for \"{}\"", m.query) };
+        v.push(e);
+    }
+    v
+}
+
+/// Search results arrived or the player started / stopped: refresh an open music mode.
+pub fn music_changed(app: &mut App) {
+    if app.ui.pal.open.as_ref().is_some_and(|p| p.mode == Mode::Music) {
+        mode_changed(app);
+        crate::card::refresh_soon(app);
+    }
 }
 
 /// Audio changed (PipeWire): refresh an open audio mode or the card's tile.
@@ -1535,6 +1596,10 @@ fn checked(app: &mut App, kind: Kind, key: &str, title: &str, call: Result<Call,
 fn search(app: &mut App) {
     let Some(p) = app.ui.pal.open.as_ref() else { return };
     let q = p.query.clone();
+    if p.mode == Mode::Music {
+        crate::music::query_changed(app, &q);
+    }
+    let Some(p) = app.ui.pal.open.as_ref() else { return };
     let picker = p.mode != Mode::All;
     let dynamic = if picker { Vec::new() } else { dynamic(app, &q) };
     let prefixed = !picker && matches!(q.trim_start().chars().next(), Some('=' | '>' | '?' | '<'));
@@ -1543,7 +1608,7 @@ fn search(app: &mut App) {
     let mut scored: Vec<(f32, usize)> = Vec::new();
     if prefixed {
         // Only the prefix entry.
-    } else if picker && q.trim().is_empty() {
+    } else if picker && (q.trim().is_empty() || p.mode == Mode::Music) {
         // Emoji: recently used first.
         let recent = |e: &Entry| if p.mode == Mode::Emoji { fr.map_or(0.0, |f| f.score(&e.key)) } else { 0.0 };
         scored = p.base.iter().enumerate().map(|(i, e)| (recent(e) * 1e6 - i as f32, i)).collect();
@@ -2037,7 +2102,14 @@ pub fn open_sub(app: &mut App, title: &str, items: Vec<(String, Call)>) {
 fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
     let run = if alt && e.kind == Kind::Shell { e.alt.clone().unwrap_or(e.run.clone()) } else { e.run.clone() };
     let result: Result<bool, String> = match run {
-        Run::None => Ok(false),
+        Run::None => {
+            // Music: Enter searches at once instead of waiting for the pause.
+            if let Some(q) = app.ui.pal.open.as_ref().filter(|p| p.mode == Mode::Music).map(|p| p.query.clone()) {
+                crate::music::search_now(app, &q);
+                music_changed(app);
+            }
+            Ok(false)
+        }
         Run::Background(pick) => {
             let theme = app.theme_id.clone();
             let res = crate::themes::save_pick(&theme, &pick).map(|_| true);
@@ -3148,7 +3220,7 @@ fn row(c: &mut Canvas, t: &Theme, e: &Entry, x: f32, y: f32, w: f32, selected: b
             Kind::Shell => Some("\u{f120}"),
             Kind::Web => Some("\u{f0ac}"),
             Kind::Ai | Kind::Sub => Some("\u{f06a9}"),
-            Kind::Menu | Kind::System => Some(menu_glyph(&e.key)),
+            Kind::Menu | Kind::System => Some(e.glyph.unwrap_or_else(|| menu_glyph(&e.key))),
             Kind::Device => Some(e.glyph.unwrap_or("\u{f00af}")),
             Kind::Net => Some(e.glyph.unwrap_or("\u{f05a9}")),
             Kind::Sound if e.icon.is_some() => None,
@@ -3206,6 +3278,7 @@ fn mode_label(m: Mode) -> &'static str {
         Mode::Bluetooth => "Bluetooth",
         Mode::Audio => "Audio",
         Mode::Network => "Network",
+        Mode::Music => "Music",
     }
 }
 
@@ -3235,6 +3308,7 @@ pub fn paint_input(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32, w: f3
         Mode::Bluetooth => "\u{f00af}",
         Mode::Audio => "\u{f04c3}",
         Mode::Network => "\u{f05a9}",
+        Mode::Music => "\u{f075a}",
         Mode::All => "\u{f002}",
     };
     let gf = Font { family: crate::theme::ICON_FONT, size: 18.0, weight: 400 };
@@ -3271,6 +3345,7 @@ pub fn paint_input(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32, w: f3
                 Mode::Bluetooth => "Devices: connect, pair, forget",
                 Mode::Audio => "Outputs, inputs, apps",
                 Mode::Network => "Wi-Fi, wired, VPN",
+                Mode::Music => "Search YouTube",
             };
             let hw = c.text(tx + 8.0, cy, hint, qf, t.faint);
             if p.mode == Mode::All {
@@ -3362,7 +3437,7 @@ pub fn paint_main(
         None => (&p.results, p.sel, p.scroll),
     };
     // Bluetooth groups its rows (paired / nearby): headings take about a row each.
-    let grouped = matches!(p.mode, Mode::Bluetooth | Mode::Audio | Mode::Network) && p.sub.is_none();
+    let grouped = matches!(p.mode, Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Music) && p.sub.is_none();
     let groups = if grouped { items.iter().map(|e| e.group.as_str()).filter(|g| !g.is_empty()).collect::<std::collections::BTreeSet<_>>().len() } else { 0 };
     let rows = ((((y + h - 6.0 - cy) / ROW_H).floor() as usize).saturating_sub(groups)).max(1);
     p.rows.set(rows);
@@ -3372,7 +3447,7 @@ pub fn paint_main(
         c.text(x + pad, cy + ROW_H / 2.0, "No matches", ui_font(t, t.fs_body, false), t.muted);
     }
     let lw = match p.mode {
-        Mode::All | Mode::Menu | Mode::Keys | Mode::Setup | Mode::Bluetooth | Mode::Audio | Mode::Network => w,
+        Mode::All | Mode::Menu | Mode::Keys | Mode::Setup | Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Music => w,
         Mode::Clipboard => (w * 0.46).max(CLIP_LIST_W),
         _ => (w * 0.36).max(PICK_LIST_W),
     };
@@ -3388,7 +3463,7 @@ pub fn paint_main(
         hits.push(x, cy, lw, ROW_H, Hit::Row(i));
         cy += ROW_H;
     }
-    if !matches!(p.mode, Mode::All | Mode::Menu | Mode::Keys | Mode::Bluetooth | Mode::Audio | Mode::Network) {
+    if !matches!(p.mode, Mode::All | Mode::Menu | Mode::Keys | Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Music) {
         if let Some((pv, sw)) = items.get(sel).and_then(|e| e.preview.as_ref()) {
             c.rect(x + lw, list_top, t.border, y + h - list_top - 8.0, t.line);
             paint_preview(c, t, pv, sw, x + lw + 8.0, list_top, w - lw - 16.0, y + h - list_top - 8.0);
@@ -3442,6 +3517,7 @@ pub fn footer(p: &Palette, ai: Option<&AiView>, area: Area) -> (String, Option<(
                     Mode::Bluetooth => format!("enter connect / disconnect / pair · tab actions · type to filter · {back}"),
                     Mode::Audio if p.sub.is_some() => "enter run · esc back".to_string(),
                     Mode::Audio => format!("←→ volume (shift: 1 %) · enter default / mute · tab actions · {back}"),
+                    Mode::Music => format!("type to search YouTube · enter plays from there on · media keys pause / skip · {back}"),
                     Mode::Network if p.sub.is_some() => "enter run · esc back".to_string(),
                     Mode::Network => format!("enter connect / disconnect · tab actions · type to filter · {back}"),
                     Mode::Themes | Mode::Backgrounds => format!("↑↓ preview · enter apply · type to filter · {back}"),
