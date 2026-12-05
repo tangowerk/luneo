@@ -103,6 +103,7 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
         crate::system::nightlight_sync(app);
     }
     crate::background::sync(app);
+    crate::corners::sync(app);
     if app.core.ipc.is_some() {
         crate::apptheme::sync(app);
     }
@@ -207,6 +208,7 @@ pub fn introspect(app: &App) -> Json {
         "crash": crate::crash::state(app),
         "wired": crate::wired::state(app),
         "drives": crate::drives::state(app),
+        "corners": crate::corners::state(app),
         "items": c.items.all(),
         "system": c.sysbus.as_ref().map(|s| &s.state),
         "load_triggers": c.psi.is_some(),

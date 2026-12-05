@@ -17,6 +17,7 @@ pub mod agents;
 pub mod power;
 pub mod crash;
 pub mod ctm;
+pub mod corners;
 pub mod drives;
 pub mod wired;
 pub mod setup_lists;

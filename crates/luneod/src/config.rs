@@ -38,6 +38,8 @@ pub struct Config {
     pub crash: CrashCfg,
     /// Removable drives (B-045).
     pub drives: DrivesCfg,
+    /// Hot corners (B-098).
+    pub corners: CornersCfg,
     /// Extra app templates (`[[template]]`): rendered with the theme palette on every theme change.
     pub template: Vec<TemplateCfg>,
     /// Hyprland config (M12a, docs/m12a-hypr.md): deviations from luneo's defaults, generated into
@@ -93,6 +95,42 @@ pub struct DrivesCfg {
     /// Mount a removable drive (USB stick, SD card) or a disk image you set up when it appears,
     /// with a toast to open it. Eject from the panel search or `luneo run drive.eject`.
     pub automount: bool,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct CornersCfg {
+    /// What each screen corner opens: "off", "panel" or a panel mode (clipboard, emoji, menu,
+    /// network, audio, bluetooth, setup, keys, themes, backgrounds). Only real screen corners
+    /// count: a corner on an edge shared with another monitor stays off (crossing over would fire it).
+    pub top_left: String,
+    pub top_right: String,
+    pub bottom_left: String,
+    pub bottom_right: String,
+    /// How long the pointer has to rest in the corner (0 = at once).
+    pub delay_ms: u32,
+    /// Corners also work over a fullscreen window (games, videos).
+    pub fullscreen: bool,
+}
+
+impl Default for CornersCfg {
+    fn default() -> Self {
+        CornersCfg {
+            top_left: "panel".into(),
+            top_right: "off".into(),
+            bottom_left: "off".into(),
+            bottom_right: "off".into(),
+            delay_ms: 0,
+            fullscreen: false,
+        }
+    }
+}
+
+impl CornersCfg {
+    /// The action of a corner (0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right).
+    pub fn get(&self, i: usize) -> &str {
+        [&self.top_left, &self.top_right, &self.bottom_left, &self.bottom_right][i.min(3)]
+    }
 }
 
 impl Default for DrivesCfg {

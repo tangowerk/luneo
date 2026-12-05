@@ -96,6 +96,8 @@ pub enum Role {
     Keep(String),
     /// Bluetooth pairing dialog on an output (M11c).
     BtPrompt(String),
+    /// Hot corner of an output (B-098): 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right.
+    Corner(String, u8),
 }
 
 /// The shell role object of a surface.
@@ -1450,11 +1452,13 @@ impl OutputHandler for App {
     }
     fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
         crate::background::sync(self);
+        crate::corners::sync(self);
         crate::system::outputs_changed(self);
     }
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
         crate::background::sync(self);
+        crate::corners::sync(self);
     }
 }
 
