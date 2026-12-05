@@ -89,5 +89,5 @@ user's `[[hypr.bind]]`.
   - Unit tests: German layout labels (ß ´ ^ 0), the unshifted key for Shift+1, ß by code, `ssharp` = `code:20`.
 - Measured: luneod Pss_Anon 8.5 MB after opening setup (the same with or without the Keys page); idle 0.03 wakeups/s.
 - Snapshots: `card-setup-keys-<theme>.pam`, `card-setup-keys-edit-<theme>.pam`.
-- Not tested (needs KC's hands): recording real combinations with Super on the physical keyboard (wtype and luneo's virtual keyboard set no Super modmask, and binds don't fire from them, B-082).
+- KC recorded a real Super combination on the physical keyboard (2026-12-05): ok.
 - Still open: B-072. The F1 lookup reads `hyprctl binds`, so binds on `code:N` keys still show no key there. The Keys page shows them.
