@@ -22,6 +22,18 @@ enum Row {
     LidAlone,
     ZoomStep,
     PopCenter,
+    /// `[agents]` toggle: 0 toast_waiting, 1 toast_done, 2 sound.
+    Agent(usize),
+}
+
+const AGENT_KEYS: [&str; 3] = ["toast_waiting", "toast_done", "sound"];
+
+fn agent_val(c: &crate::config::AgentsCfg, i: usize) -> bool {
+    match i {
+        0 => c.toast_waiting,
+        1 => c.toast_done,
+        _ => c.sound,
+    }
 }
 
 const LID_DOCKED: [&str; 3] = ["display-off", "lock", "nothing"];
@@ -45,7 +57,7 @@ impl Page {
 fn rows(app: &App) -> Vec<Row> {
     let n = crate::wsmap::monitors(app).len();
     let mut r: Vec<Row> = (0..n).map(Row::Grid).collect();
-    r.extend([Row::LidDocked, Row::LidAlone, Row::ZoomStep, Row::PopCenter]);
+    r.extend([Row::LidDocked, Row::LidAlone, Row::ZoomStep, Row::PopCenter, Row::Agent(0), Row::Agent(1), Row::Agent(2)]);
     r
 }
 
@@ -61,6 +73,7 @@ fn changed(app: &App, r: Row) -> bool {
         Row::LidAlone => c.lid_alone != d.lid_alone,
         Row::ZoomStep => (c.zoom_step - d.zoom_step).abs() > 1e-6,
         Row::PopCenter => c.pop_center != d.pop_center,
+        Row::Agent(i) => agent_val(&app.core.config.agents, i) != agent_val(&Default::default(), i),
     }
 }
 
@@ -152,6 +165,11 @@ fn change(app: &mut App, r: Row, d: i64) {
             set_field(app, "zoom_step", json!(v), json!(def.zoom_step));
         }
         Row::PopCenter => set_field(app, "pop_center", json!(!c.pop_center), json!(def.pop_center)),
+        Row::Agent(i) => {
+            let v = !agent_val(&app.core.config.agents, i);
+            let d = agent_val(&Default::default(), i);
+            set(app, &format!("agents.{}", AGENT_KEYS[i]), (v != d).then_some(json!(v)));
+        }
     }
 }
 
@@ -166,6 +184,11 @@ fn reset(app: &mut App, r: Row) {
         Row::LidAlone => "lid_alone",
         Row::ZoomStep => "zoom_step",
         Row::PopCenter => "pop_center",
+        Row::Agent(i) => {
+            set(app, &format!("agents.{}", AGENT_KEYS[i]), None);
+            note(app, "back to luneo's default", false);
+            return;
+        }
     };
     set(app, &format!("desktop.{key}"), None);
     note(app, if key == "workspaces" { "workspaces: split evenly again" } else { "back to luneo's default" }, false);
@@ -210,7 +233,7 @@ pub fn left(app: &mut App) -> bool {
             app.ui.setup.desktop.col -= 1;
             true
         }
-        Row::Grid(_) | Row::PopCenter => false,
+        Row::Grid(_) | Row::PopCenter | Row::Agent(_) => false,
         _ => {
             change(app, r, -1);
             true
@@ -252,7 +275,7 @@ pub fn scroll(app: &mut App, delta: i64) {
 pub fn hint(app: &App) -> &'static str {
     match rows(app).get(app.ui.setup.desktop.sel) {
         Some(Row::Grid(_)) => "←→ workspace (or type 1…0) · space give it to this monitor · del split evenly · tab sections",
-        Some(Row::PopCenter) => "space on/off · del default · tab sections",
+        Some(Row::PopCenter | Row::Agent(_)) => "space on/off · del default · tab sections",
         _ => "←→ change · del default · tab sections · esc back",
     }
 }
@@ -304,25 +327,38 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let nf = num_font(t, t.fs_body);
     let vx = lx + 36.0 + 300.0;
     let row_h = ROW_H + 24.0;
-    let mut ry = y + 6.0;
+    let head_of = |r: &Row| match r {
+        Row::Grid(0) => Some(if explicit {
+            "Workspaces on monitors · your split"
+        } else {
+            "Workspaces on monitors · split evenly left to right (automatic)"
+        }),
+        Row::LidDocked => Some("Lid"),
+        Row::ZoomStep => Some("Zoom · Super+Ctrl and the keys right of 0"),
+        Row::PopCenter => Some("Popped windows (Super+O)"),
+        Row::Agent(0) => Some("Agents · Claude Code sessions (panel, right column)"),
+        _ => None,
+    };
+    // Scroll so the selected row is in view.
+    let bottom = y + h - DETAIL_H;
+    let mut sel_end = y + 6.0;
+    for r in list.iter().take(sel + 1) {
+        sel_end += if head_of(r).is_some() { SUB_H } else { 0.0 } + row_h;
+    }
+    let mut ry = y + 6.0 - (sel_end - bottom).max(0.0);
     for (i, r) in list.iter().enumerate() {
-        let head = match r {
-            Row::Grid(0) => Some(if explicit {
-                "Workspaces on monitors · your split"
-            } else {
-                "Workspaces on monitors · split evenly left to right (automatic)"
-            }),
-            Row::LidDocked => Some("Lid"),
-            Row::ZoomStep => Some("Zoom · Super+Ctrl and the keys right of 0"),
-            Row::PopCenter => Some("Popped windows (Super+O)"),
-            _ => None,
-        };
-        if let Some(head) = head {
-            c.text(lx + 20.0, ry + SUB_H - 9.0, &upper(t, head), lf, t.faint);
+        if let Some(head) = head_of(r) {
+            if ry >= y {
+                c.text(lx + 20.0, ry + SUB_H - 9.0, &upper(t, head), lf, t.faint);
+            }
             ry += SUB_H;
         }
-        if ry + row_h > y + h - DETAIL_H {
+        if ry + row_h > bottom {
             break;
+        }
+        if ry < y {
+            ry += row_h;
+            continue;
         }
         let is_sel = i == sel;
         let cy = ry + row_h / 2.0;
@@ -412,6 +448,16 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 what(c, "a floating popped window moved to another monitor lands in its middle");
                 toggle(c, t, vx, ly, c_.pop_center);
             }
+            Row::Agent(i) => {
+                let (l, w) = [
+                    ("Tell me when a session needs me", "a toast when Claude Code waits for a permission or an answer"),
+                    ("Tell me when a session is done", "a toast when Claude Code has finished and waits for the next prompt"),
+                    ("With sound", "luneo's notification sound with these toasts (never during do not disturb)"),
+                ][i];
+                c.text(lx + 36.0, ly, l, label_f, t.text);
+                what(c, w);
+                toggle(c, t, vx, ly, agent_val(&app.core.config.agents, i));
+            }
         }
         ry += row_h;
     }
@@ -425,6 +471,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         ),
         Some(Row::LidDocked | Row::LidAlone) => ("What closing the laptop lid does.", "←→ choose · del: luneo's default"),
         Some(Row::ZoomStep) => ("Magnifies the screen around the pointer.", "←→ choose · del: luneo's default"),
+        Some(Row::Agent(_)) => (
+            "Claude Code sessions show in the panel; toasts only when their terminal isn't focused.",
+            "space on/off · del: luneo's default",
+        ),
         _ => ("Popped windows float above the others (Super+O).", "space on/off · del: luneo's default"),
     };
     let l1 = fit(c, l1, bf, lw - 40.0);

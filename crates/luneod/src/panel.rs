@@ -64,6 +64,8 @@ pub enum Hit {
     /// Overview: a window rectangle / a minimized window (address).
     OvWin(String),
     OvMin(String),
+    /// Agents block: a Claude Code session (pid).
+    Agent(i64),
     Item(String),
     Dismiss(String),
     ClearAll,
