@@ -92,6 +92,8 @@ pub enum Role {
     CamBubble(String),
     /// Preview window of an agent's test monitor (M9d): an xdg toplevel, not a layer surface.
     Preview(String),
+    /// "Keep this display setting?" dialog on an output (M12c).
+    Keep(String),
 }
 
 /// The shell role object of a surface.
@@ -972,6 +974,7 @@ impl App {
             }
             Role::AgentPill(_) | Role::AgentRing => crate::capture::control::redraw(self, role),
             Role::Preview(_) => crate::capture::preview::redraw(self, role),
+            Role::Keep(_) => crate::monitors::draw_keep(self, role),
             _ => ui::redraw(self, role),
         }
     }

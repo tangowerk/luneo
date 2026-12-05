@@ -54,6 +54,8 @@ enum Kind {
     Font,
     Vec2,
     Text,
+    /// Fixed values with their own labels; `true`: ←→ cycles through them.
+    Pick(Vec<(String, Json)>, bool),
 }
 
 #[derive(Clone, Debug)]
@@ -70,6 +72,8 @@ struct Opt {
     nav: &'static str,
     sub: String,
     label: String,
+    /// Monitor rule field (Monitors page, for the selected monitor); None: a Hyprland option.
+    mon: Option<&'static str>,
 }
 
 impl Opt {
@@ -87,6 +91,8 @@ enum Focus {
     #[default]
     Nav,
     List,
+    /// The monitor arrangement (Monitors page).
+    Arrange,
 }
 
 #[derive(Clone, Debug)]
@@ -130,7 +136,7 @@ const NAV: [Nav; 23] = [
     Nav { id: "render", label: "Render", sections: &["render", "opengl"] },
     Nav { id: "xwayland", label: "XWayland", sections: &["xwayland"] },
     Nav { id: "ecosystem", label: "Ecosystem", sections: &["ecosystem"] },
-    Nav { id: "monitors", label: "Monitors", sections: &[] },
+    Nav { id: "monitors", label: "Monitors", sections: &["monitors"] },
     Nav { id: "keys", label: "Keys", sections: &[] },
     Nav { id: "rules", label: "Rules", sections: &[] },
     Nav { id: "workspaces", label: "Workspaces", sections: &[] },
@@ -156,6 +162,13 @@ pub struct State {
     edit: Option<Edit>,
     /// Option waiting for the screen colour picker.
     pub picking: Option<String>,
+    /// Monitors page: the monitors and the selected one.
+    mons: Vec<crate::monitors::Mon>,
+    mon: usize,
+    /// Dragged monitor: (index, press x, y, pointer x, y) in card coordinates.
+    drag: Option<(usize, f32, f32, f32, f32)>,
+    /// Last painted arrangement: origin x, y, px per logical px, layout min x, y.
+    arr: Cell<(f32, f32, f32, i64, i64)>,
 }
 
 fn nav_of(section: &str) -> &'static str {
@@ -289,6 +302,7 @@ pub fn load(app: &mut App) {
             nav,
             sub: subs.join(" › "),
             label: humanize(key),
+            mon: None,
         });
     }
     // Stable order: navigation order, then Hyprland's own order within a section.
@@ -299,6 +313,320 @@ pub fn load(app: &mut App) {
     s.error = None;
     if NAV[s.nav].sections.is_empty() {
         s.nav = 0;
+    }
+    load_monitors(app);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Monitors page (M12c)
+
+const ARR_H: f32 = 200.0;
+const ROTATIONS: [&str; 8] = ["normal", "90°", "180°", "270°", "flipped", "flipped 90°", "flipped 180°", "flipped 270°"];
+const CMS: [&str; 9] = ["srgb", "auto", "wide", "edid", "dcip3", "dp3", "adobe", "hdr", "hdredid"];
+
+/// Re-reads the monitors and rebuilds the selected monitor's lines.
+fn load_monitors(app: &mut App) {
+    let mons = crate::monitors::list(app);
+    let s = &mut app.ui.setup;
+    if s.mon >= mons.len() || s.mons.is_empty() {
+        s.mon = mons.iter().position(|m| m.focused).unwrap_or(0);
+    }
+    s.mons = mons;
+    s.opts.retain(|o| o.mon.is_none());
+    let names: Vec<String> = s.mons.iter().filter_map(|m| m.name.clone()).collect();
+    if let Some(m) = s.mons.get(s.mon) {
+        let extra = mon_opts(m, &names);
+        s.opts.extend(extra);
+    }
+}
+
+fn cur_mon(app: &App) -> Option<&crate::monitors::Mon> {
+    app.ui.setup.mons.get(app.ui.setup.mon)
+}
+
+/// Monitors changed (hotplug, reload, a revert): refresh an open Monitors page.
+pub fn monitors_changed(app: &mut App) {
+    if app.ui.pal.open.as_ref().is_some_and(|p| p.mode == crate::palette::Mode::Setup) && !app.ui.setup.opts.is_empty() {
+        load_monitors(app);
+        crate::card::refresh(app);
+    }
+}
+
+fn mopt(m: &crate::monitors::Mon, field: &'static str, label: &str, sub: &str, desc: &str, kind: Kind, cur: Json, def: Json) -> Opt {
+    Opt {
+        name: format!("monitor {} · {field}", m.key),
+        desc: desc.into(),
+        def,
+        cur,
+        min: None,
+        max: None,
+        kind,
+        nav: "monitors",
+        sub: sub.into(),
+        label: label.into(),
+        mon: Some(field),
+    }
+}
+
+fn mon_opts(m: &crate::monitors::Mon, names: &[String]) -> Vec<Opt> {
+    let mut v = Vec::new();
+    let head = match &m.name {
+        Some(n) if m.internal => format!("{} · {n}", m.label),
+        Some(n) => format!("{} · {n} · matched by desc:", m.label),
+        None => format!("{} · not connected", m.label),
+    };
+    let rule_s = |f: &str| m.ruled(f).cloned();
+    if m.connected() {
+        let modes = crate::monitors::sorted_modes(m);
+        let mut items = vec![("preferred".to_string(), json!("preferred"))];
+        items.extend(modes.iter().map(|s| (s.replace('x', "×").replace('@', " @ ") + " Hz", json!(s))));
+        let cur = rule_s("mode").unwrap_or_else(|| json!(format!("{}x{}@{:.2}", m.w, m.h, m.hz)));
+        v.push(mopt(m, "mode", "Mode", &head, "Resolution and refresh rate; \"preferred\" lets the monitor choose. Changing it asks “Keep?” for 15 s.", Kind::Pick(items, false), cur, json!("preferred")));
+        let mut sc = vec![("auto".to_string(), json!("auto"))];
+        for s in crate::monitors::scales(m.w, m.h) {
+            let (lw, lh) = ((m.w as f64 / s).round() as i64, (m.h as f64 / s).round() as i64);
+            sc.push((format!("{}  ({lw}×{lh})", num_str(s, false)), json!(s)));
+        }
+        let cur = rule_s("scale").unwrap_or(json!(m.scale));
+        v.push(mopt(m, "scale", "Scale", &head, "Only scales that give a whole-pixel logical size. Asks “Keep?”.", Kind::Pick(sc, true), cur, json!("auto")));
+        let rot = ROTATIONS.iter().enumerate().map(|(i, r)| (r.to_string(), i as i64)).collect();
+        v.push(mopt(m, "transform", "Rotation", &head, "Rotation and flip of the picture. Asks “Keep?”.", Kind::Enum(rot), json!(m.transform), json!(0)));
+        let vrr = vec![("off".to_string(), 0), ("on".to_string(), 1), ("fullscreen only".to_string(), 2), ("fullscreen video/game".to_string(), 3)];
+        v.push(mopt(m, "vrr", "Variable refresh rate", &head, "Adaptive sync (FreeSync/G-Sync); applies at once.", Kind::Enum(vrr), rule_s("vrr").unwrap_or(json!(if m.vrr { 1 } else { 0 })), json!(0)));
+        let bd = vec![("8".to_string(), json!(8)), ("10".to_string(), json!(10))];
+        v.push(mopt(m, "bitdepth", "Bit depth", &head, "Colour depth per channel; 10 needs support by monitor and cable. Asks “Keep?”.", Kind::Pick(bd, true), json!(m.bitdepth), json!(8)));
+        let mut mir = vec![("none".to_string(), Json::Null)];
+        mir.extend(names.iter().filter(|n| Some(*n) != m.name.as_ref()).map(|n| (n.clone(), json!(n))));
+        let cur = if m.mirror.is_empty() { Json::Null } else { json!(m.mirror) };
+        v.push(mopt(m, "mirror", "Mirror", &head, "Show another monitor's picture instead of its own. Asks “Keep?”.", Kind::Pick(mir, true), cur, Json::Null));
+        v.push(mopt(m, "disabled", "Enabled", &head, "Turns the monitor off (the last one can't be). Asks “Keep?”.", Kind::Bool, json!(!m.disabled), json!(true)));
+        let sub = "Colour & HDR";
+        let cms = CMS.iter().map(|c| (c.to_string(), json!(c))).collect();
+        v.push(mopt(m, "cm", "Colour management", sub, "Colour preset of the output (srgb, wide gamut, EDID, HDR …).", Kind::Pick(cms, true), rule_s("cm").unwrap_or(json!(m.cm)), json!("srgb")));
+        v.push(mopt(m, "icc", "ICC profile", sub, "Path to an ICC profile for this monitor (empty: none).", Kind::Text, rule_s("icc").unwrap_or(json!("")), json!("")));
+        let mut f = |field: &'static str, label: &str, desc: &str, cur: f64, def: f64| {
+            let mut o = mopt(m, field, label, sub, desc, Kind::Float, rule_s(field).unwrap_or(json!(cur)), json!(def));
+            o.min = Some(0.0);
+            o.max = Some(2.0);
+            v.push(o);
+        };
+        f("sdrbrightness", "SDR brightness", "Brightness of SDR content in HDR mode.", m.sdr_brightness, 1.0);
+        f("sdrsaturation", "SDR saturation", "Saturation of SDR content in HDR mode.", m.sdr_saturation, 1.0);
+        if m.hdr {
+            for (field, label) in [("sdr_min_luminance", "SDR min luminance"), ("sdr_max_luminance", "SDR max luminance"), ("min_luminance", "Min luminance"), ("max_luminance", "Max luminance"), ("max_avg_luminance", "Max average luminance")] {
+                v.push(mopt(m, field, label, sub, "HDR luminance in nits (empty: from EDID).", Kind::Float, rule_s(field).unwrap_or(json!("")), json!("")));
+            }
+        }
+        let res = rule_s("reserved").map(|r| match r {
+            Json::Object(o) => json!(["top", "right", "bottom", "left"].iter().map(|k| o.get(*k).and_then(Json::as_i64).unwrap_or(0).to_string()).collect::<Vec<_>>().join(" ")),
+            Json::Number(n) => json!(format!("{n} {n} {n} {n}")),
+            _ => json!("0 0 0 0"),
+        });
+        v.push(mopt(m, "reserved", "Reserved area", "Reserved area", "Space at the edges windows don't use (top right bottom left), e.g. for a bar.", Kind::Gaps, res.unwrap_or(json!("0 0 0 0")), json!("0 0 0 0")));
+    } else {
+        let r = |f: &str| m.ruled(f).cloned().unwrap_or(json!(""));
+        v.push(mopt(m, "mode", "Mode", &head, "Mode used when it is connected (WxH@Hz or preferred).", Kind::Text, r("mode"), json!("preferred")));
+        v.push(mopt(m, "position", "Position", &head, "Position when connected (XxY, logical pixels).", Kind::Text, r("position"), json!("auto")));
+        v.push(mopt(m, "scale", "Scale", &head, "Scale when connected.", Kind::Text, r("scale"), json!("auto")));
+        v.push(mopt(m, "__rule", "Remembered settings", &head, "This monitor is not connected. Delete forgets its settings.", Kind::Text, json!("del forgets"), Json::Null));
+    }
+    v
+}
+
+/// Whether `o` is set in luneo.toml.
+fn changed(app: &App, o: &Opt) -> bool {
+    match o.mon {
+        Some("__rule") => cur_mon(app).is_some_and(|m| m.rule.is_some()),
+        Some(f) => cur_mon(app).is_some_and(|m| m.ruled(f).is_some()),
+        None => user_value(app, o).is_some(),
+    }
+}
+
+/// Writes a monitor field (None: remove it from the rule).
+fn set_mon(app: &mut App, field: &'static str, value: Option<Json>) {
+    let Some(m) = cur_mon(app).cloned() else { return };
+    let res = if field == "__rule" {
+        if value.is_some() {
+            return;
+        }
+        let call = luneo_proto::Call { name: "monitor.rules".into(), params: json!({ "rules": [{ "output": m.rule.as_ref().map_or(m.key.clone(), |r| r.0.clone()), "rule": null }] }) };
+        crate::actions::run(app, call, false, false, true).map(|_| ()).map_err(|e| e.message)
+    } else {
+        let value = match (field, value) {
+            ("disabled", Some(Json::Bool(on))) => (!on).then_some(json!(true)),
+            ("reserved", Some(Json::Number(n))) if n.as_i64() == Some(0) => None,
+            ("icc", Some(Json::String(s))) if s.is_empty() => None,
+            (_, Some(Json::String(s))) if s.is_empty() => None,
+            (_, v) => v,
+        };
+        crate::monitors::update(app, &m, field, value)
+    };
+    load_monitors(app);
+    match res {
+        Ok(()) => note(app, "", false),
+        Err(e) => note(app, &e, true),
+    }
+}
+
+/// Monitor indices in the arrangement and the rest (off, mirroring, not connected).
+fn placed(s: &State) -> Vec<usize> {
+    (0..s.mons.len()).filter(|&i| s.mons[i].placed()).collect()
+}
+
+fn logical_rect(m: &crate::monitors::Mon) -> crate::monitors::Rect {
+    let (w, h) = m.logical();
+    (m.x, m.y, w, h)
+}
+
+fn others(s: &State, sel: usize) -> Vec<crate::monitors::Rect> {
+    placed(s).into_iter().filter(|&i| i != sel).map(|i| logical_rect(&s.mons[i])).collect()
+}
+
+/// Arrow keys in the arrangement: dock to the next spot (Shift: slide along the edge).
+fn arrange_key(app: &mut App, k: &KeyIn) -> bool {
+    let s = &app.ui.setup;
+    let (dx, dy) = match k.sym {
+        Keysym::Left => (-1, 0),
+        Keysym::Right => (1, 0),
+        Keysym::Up => (0, -1),
+        Keysym::Down => (0, 1),
+        _ => return false,
+    };
+    let sel = s.mon;
+    let Some(m) = s.mons.get(sel).filter(|m| m.placed()) else { return true };
+    let others = others(s, sel);
+    if others.is_empty() {
+        return true;
+    }
+    let r = logical_rect(m);
+    let target = if k.shift {
+        crate::monitors::slide(r, &others, dx, dy, 40)
+    } else {
+        crate::monitors::step_dock(&crate::monitors::candidates(r.2, r.3, &others), (r.0, r.1), dx, dy)
+    };
+    if let Some((x, y)) = target {
+        let mons = s.mons.clone();
+        if let Err(e) = crate::monitors::move_to(app, &mons, sel, x, y) {
+            note(app, &e, true);
+        }
+        load_monitors(app);
+    }
+    true
+}
+
+/// Selects monitor `i` (its lines rebuild).
+fn select_mon(app: &mut App, i: usize) {
+    let s = &mut app.ui.setup;
+    if i < s.mons.len() && i != s.mon {
+        s.mon = i;
+        s.sel = 0;
+        s.scroll.set(0);
+        s.edit = None;
+        load_monitors(app);
+    }
+}
+
+pub fn dragging(app: &App) -> bool {
+    app.ui.setup.drag.is_some()
+}
+
+pub fn drag_motion(app: &mut App, x: f32, y: f32) {
+    if let Some(d) = app.ui.setup.drag.as_mut() {
+        d.3 = x;
+        d.4 = y;
+    }
+}
+
+/// Drop: dock at the nearest free spot to where the monitor was let go.
+pub fn drag_end(app: &mut App, x: f32, y: f32) {
+    let Some((i, px, py, _, _)) = app.ui.setup.drag.take() else { return };
+    if (x - px).abs() < 4.0 && (y - py).abs() < 4.0 {
+        return;
+    }
+    let s = &app.ui.setup;
+    let Some(m) = s.mons.get(i) else { return };
+    let (_, _, k, _, _) = s.arr.get();
+    let r = logical_rect(m);
+    let (nx, ny) = (r.0 + ((x - px) / k) as i64, r.1 + ((y - py) / k) as i64);
+    let others = others(s, i);
+    let Some((tx, ty)) = crate::monitors::nearest(&crate::monitors::candidates(r.2, r.3, &others), nx, ny) else { return };
+    let mons = s.mons.clone();
+    if let Err(e) = crate::monitors::move_to(app, &mons, i, tx, ty) {
+        note(app, &e, true);
+    }
+    load_monitors(app);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_arrangement(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f32, hits: &mut Hits) {
+    let s = &app.ui.setup;
+    let lf = ui(t, t.fs_label, false);
+    let sf = ui(t, t.fs_small, false);
+    let nf = num_font(t, t.fs_small);
+    c.rect(x, y + h - 1.0, w, t.border.max(1.0), t.line);
+    c.text(x + 20.0, y + 16.0, &upper(t, "Arrangement"), lf, if s.focus == Focus::Arrange { t.accent } else { t.faint });
+    let hint = "drag · arrows dock · shift+arrows slide · space next · enter settings";
+    let hw = c.measure(hint, sf);
+    c.text(x + w - 20.0 - hw, y + 16.0, hint, sf, t.faint);
+    let pl = placed(s);
+    let rest: Vec<usize> = (0..s.mons.len()).filter(|i| !pl.contains(i)).collect();
+    let area_h = h - 44.0 - if rest.is_empty() { 0.0 } else { 26.0 };
+    if !pl.is_empty() {
+        let rects: Vec<_> = pl.iter().map(|&i| (i, logical_rect(&s.mons[i]))).collect();
+        let minx = rects.iter().map(|r| r.1.0).min().unwrap_or(0);
+        let miny = rects.iter().map(|r| r.1.1).min().unwrap_or(0);
+        let maxx = rects.iter().map(|r| r.1.0 + r.1.2).max().unwrap_or(1);
+        let maxy = rects.iter().map(|r| r.1.1 + r.1.3).max().unwrap_or(1);
+        let k = ((w - 80.0) / (maxx - minx).max(1) as f32).min(area_h / (maxy - miny).max(1) as f32);
+        let ox = x + (w - (maxx - minx) as f32 * k) / 2.0;
+        let oy = y + 32.0;
+        s.arr.set((ox, oy, k, minx, miny));
+        let panel_out = app.ui.card.output.clone().or_else(|| app.core.hypr.as_ref().and_then(|h| h.model.focused_monitor.clone()));
+        let mut order: Vec<_> = rects.clone();
+        order.sort_by_key(|r| r.0 == s.mon);
+        for (i, r) in order {
+            let m = &s.mons[i];
+            let (mut rx, mut ry) = (ox + (r.0 - minx) as f32 * k, oy + (r.1 - miny) as f32 * k);
+            if let Some((di, px, py, cx, cy)) = s.drag
+                && di == i
+            {
+                rx += cx - px;
+                ry += cy - py;
+            }
+            let (rw, rh) = (r.2 as f32 * k, r.3 as f32 * k);
+            let on = i == s.mon;
+            c.rect(rx, ry, rw, rh, if on { Rgba(t.accent.0 / 6, t.accent.1 / 6, t.accent.2 / 6, 255) } else { t.surface_2 });
+            c.border(rx, ry, rw, rh, 0.0, if on { 2.0 } else { 1.0 }, if on && s.focus == Focus::Arrange { t.accent } else if on { t.muted } else { t.line_strong });
+            let tw = rw - 16.0;
+            let name = fit(c, &m.label, ui(t, t.fs_body, true), tw);
+            c.text(rx + 8.0, ry + 14.0, &name, ui(t, t.fs_body, true), t.text);
+            if rh > 44.0 {
+                let l1 = fit(c, &format!("{}×{} @ {:.2}", m.w, m.h, m.hz), nf, tw);
+                c.text(rx + 8.0, ry + 31.0, &l1, nf, t.muted);
+            }
+            if rh > 60.0 {
+                let l2 = fit(c, &format!("scale {} · {}", num_str(m.scale, false), m.name.as_deref().unwrap_or("")), nf, tw);
+                c.text(rx + 8.0, ry + 46.0, &l2, nf, t.muted);
+            }
+            if rh > 76.0 && m.name.is_some() && m.name == panel_out {
+                c.text(rx + 8.0, ry + rh - 10.0, "● panel", nf, t.active);
+            }
+            hits.push(rx, ry, rw, rh, Hit::SetupMon(i));
+        }
+    }
+    // Monitors outside the arrangement.
+    let mut cx = x + 20.0;
+    let cy = y + h - 18.0;
+    for i in rest {
+        let m = &s.mons[i];
+        let why = if !m.connected() { "not connected" } else if m.disabled { "off" } else { "mirroring" };
+        let txt = format!("{} · {why}", m.label);
+        let tw = c.measure(&txt, sf) + 16.0;
+        let on = i == s.mon;
+        c.border(cx, cy - 10.0, tw, 20.0, 0.0, 1.0, if on { t.accent } else { t.line });
+        c.text(cx + 8.0, cy, &txt, sf, if on { t.text } else { t.faint });
+        hits.push(cx, cy - 10.0, tw, 20.0, Hit::SetupMon(i));
+        cx += tw + 8.0;
     }
 }
 
@@ -399,8 +727,19 @@ fn num_str(v: f64, int: bool) -> String {
 }
 
 /// Short text for a value (descriptions format).
+fn same(a: &Json, b: &Json) -> bool {
+    match (a.as_f64(), b.as_f64()) {
+        (Some(x), Some(y)) => (x - y).abs() < 1e-3,
+        _ => a == b,
+    }
+}
+
 fn show(o: &Opt, v: &Json) -> String {
     match (&o.kind, v) {
+        (Kind::Pick(items, _), v) => items.iter().find(|(_, x)| same(x, v)).map_or_else(
+            || v.as_str().map_or(v.to_string(), str::to_string),
+            |(l, _)| l.split("  (").next().unwrap_or(l).to_string(),
+        ),
         (Kind::Bool, Json::Bool(b)) => if *b { "on" } else { "off" }.into(),
         (Kind::Enum(m), v) => {
             let i = v.as_i64().unwrap_or(0);
@@ -420,6 +759,9 @@ fn show(o: &Opt, v: &Json) -> String {
 /// Writes `value` (TOML-shaped JSON; None: back to luneo's default) for `o`.
 fn set(app: &mut App, idx: usize, value: Option<Json>) {
     let Some(o) = app.ui.setup.opts.get(idx).cloned() else { return };
+    if let Some(field) = o.mon {
+        return set_mon(app, field, value);
+    }
     let value = value.filter(|v| {
         let d = defaults_value(&o).map(|d| serde_json::to_value(d).unwrap_or(Json::Null));
         let same = match (&d, v) {
@@ -569,6 +911,12 @@ fn step(app: &mut App, idx: usize, dir: i64, big: bool) -> bool {
             let base = g.first().copied().unwrap_or(0);
             json!((base + dir * if big { 10 } else { 1 }).max(0))
         }
+        Kind::Pick(_, false) => return true,
+        Kind::Pick(items, true) => {
+            let i = items.iter().position(|(_, x)| same(x, &o.cur)).unwrap_or(0) as i64;
+            let j = (i + dir).rem_euclid(items.len() as i64) as usize;
+            items[j].1.clone()
+        }
         _ => return false,
     };
     set(app, idx, Some(v));
@@ -611,6 +959,11 @@ fn open_editor(app: &mut App, idx: usize) {
             })
         }
         Kind::Gaps => Edit::Text(gaps_now(&o).iter().map(i64::to_string).collect::<Vec<_>>().join(" ")),
+        Kind::Pick(items, _) => {
+            let sel = items.iter().position(|(_, x)| same(x, &o.cur)).unwrap_or(0);
+            Edit::Menu(items.clone(), sel)
+        }
+        _ if o.mon == Some("__rule") => return,
         _ => Edit::Text(match show(&o, &o.cur).as_str() {
             "empty" => String::new(),
             s => s.to_string(),
@@ -648,16 +1001,40 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
     }
     let list = rows(app);
     let searching = !query(app).is_empty();
+    let mon_page = NAV[app.ui.setup.nav].id == "monitors" && !searching;
     let s = &mut app.ui.setup;
     if searching {
         s.focus = Focus::List;
     }
+    if mon_page && s.focus == Focus::Arrange {
+        match k.sym {
+            Keysym::Tab | Keysym::Return | Keysym::KP_Enter => {
+                s.focus = Focus::List;
+                s.sel = 0;
+            }
+            Keysym::ISO_Left_Tab => s.focus = Focus::Nav,
+            Keysym::space => {
+                let n = s.mons.len().max(1);
+                let next = (s.mon + 1) % n;
+                select_mon(app, next);
+            }
+            _ => return arrange_key(app, k),
+        }
+        return true;
+    }
     match (s.focus, k.sym) {
         (_, Keysym::Tab | Keysym::ISO_Left_Tab) if !searching => {
-            s.focus = if s.focus == Focus::Nav { Focus::List } else { Focus::Nav };
+            let fwd = k.sym == Keysym::Tab;
+            s.focus = match (s.focus, fwd, mon_page) {
+                (Focus::Nav, true, true) | (Focus::List, false, true) => Focus::Arrange,
+                (Focus::Nav, _, _) => Focus::List,
+                _ => Focus::Nav,
+            };
             s.sel = 0;
             s.scroll.set(0);
         }
+        (Focus::Nav, Keysym::Right | Keysym::Return | Keysym::KP_Enter) if mon_page => s.focus = Focus::Arrange,
+        (Focus::List, Keysym::Up) if mon_page && s.sel == 0 => s.focus = Focus::Arrange,
         (Focus::Nav, Keysym::Down | Keysym::Up) => {
             let d: i64 = if k.sym == Keysym::Down { 1 } else { -1 };
             let mut i = s.nav as i64;
@@ -906,8 +1283,16 @@ fn pick(app: &mut App, idx: usize, ed: ColourEd) {
 // ---------------------------------------------------------------------------------------------
 // Mouse
 
-pub fn click(app: &mut App, hit: &Hit, x: f32) {
+pub fn click(app: &mut App, hit: &Hit, x: f32, y: f32) {
     match *hit {
+        Hit::SetupMon(i) => {
+            select_mon(app, i);
+            let s = &mut app.ui.setup;
+            s.focus = Focus::Arrange;
+            if s.mons.get(i).is_some_and(|m| m.placed()) {
+                s.drag = Some((i, x, y, x, y));
+            }
+        }
         Hit::SetupNav(i) if !NAV[i].sections.is_empty() => {
             let s = &mut app.ui.setup;
             s.nav = i;
@@ -1033,8 +1418,14 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     let lf = ui(t, t.fs_label, false);
     let bf = ui(t, t.fs_body, false);
     let mut ny = y + 10.0;
-    let counts = |id: &str| s.opts.iter().filter(|o| o.nav == id && user_value(app, o).is_some()).count();
-    let totals = |id: &str| s.opts.iter().filter(|o| o.nav == id).count();
+    let counts = |id: &str| {
+        if id == "monitors" {
+            s.mons.iter().filter(|m| m.rule.is_some()).count()
+        } else {
+            s.opts.iter().filter(|o| o.nav == id && user_value(app, o).is_some()).count()
+        }
+    };
+    let totals = |id: &str| if id == "monitors" { s.mons.len() } else { s.opts.iter().filter(|o| o.nav == id).count() };
     for (i, n) in NAV.iter().enumerate() {
         if n.id.is_empty() {
             continue;
@@ -1067,14 +1458,21 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         ny += NAV_ROW;
     }
 
-    // List.
+    // List (on the Monitors page under the arrangement).
     let lx = x + NAV_W + 1.0;
     let lw = w - NAV_W - 1.0;
-    let list_h = h - DETAIL_H;
     if let Some(e) = &s.error {
         c.text(lx + 20.0, y + 30.0, e, bf, t.warn);
         return;
     }
+    let full_h = h;
+    let y0 = y;
+    let mon_page = NAV[s.nav].id == "monitors" && !searching;
+    if mon_page {
+        paint_arrangement(c, t, app, lx, y, lw, ARR_H, hits);
+    }
+    let y = if mon_page { y + ARR_H } else { y };
+    let list_h = full_h - DETAIL_H - (y - y0);
     let list = rows(app);
     let sel = s.sel.min(list.len().saturating_sub(1));
     // Rows with their sub-headings, laid out first to scroll the selection into view.
@@ -1097,7 +1495,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     let height = |l: &(Option<String>, usize)| if l.0.is_some() { SUB_H } else { ROW_H };
     if lines.is_empty() {
         s.scroll.set(0);
-        let msg = if searching { "No setting matches" } else if s.opts.is_empty() { "Loading Hyprland's options failed" } else { "Nothing here yet" };
+        let msg = if searching { "No setting matches" } else if s.opts.is_empty() { "Loading Hyprland's options failed" } else if mon_page { "No monitor" } else { "Nothing here yet" };
         c.text(lx + 20.0, y + 30.0, msg, bf, t.muted);
         return;
     }
@@ -1148,7 +1546,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     c.rect(lx, dy, lw, t.border.max(1.0), t.line);
     if let Some(&idx) = list.get(sel) {
         let o = &s.opts[idx];
-        let user = user_value(app, o).is_some();
+        let user = changed(app, o);
         let right_w = 260.0;
         let df = ui(t, t.fs_body, false);
         let mf = num_font(t, t.fs_small);
@@ -1181,7 +1579,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
 
     // Editor popover under the selected row.
     if let (Some(edit), Some(ry), Some(&idx)) = (&s.edit, sel_y, list.get(sel)) {
-        paint_editor(c, t, &s.opts[idx], edit, lx, lw, ry + ROW_H + 4.0, y, y + list_h, hits);
+        paint_editor(c, t, &s.opts[idx], edit, lx, lw, ry + ROW_H + 4.0, y0, y + list_h, hits);
     }
 }
 
@@ -1189,7 +1587,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
 fn paint_row(c: &mut Canvas, t: &Theme, app: &App, o: &Opt, r: usize, x: f32, y: f32, w: f32, sel: bool, hits: &mut Hits) {
     let cy = y + ROW_H / 2.0;
     hits.push(x, y, w, ROW_H, Hit::SetupRow(r));
-    if user_value(app, o).is_some() {
+    if changed(app, o) {
         c.rrect(x + 20.0, cy - 3.0, 6.0, 6.0, 3.0, t.accent);
     }
     let bf = ui(t, t.fs_body, sel);
@@ -1261,7 +1659,7 @@ fn paint_row(c: &mut Canvas, t: &Theme, app: &App, o: &Opt, r: usize, x: f32, y:
             }
             right -= 8.0;
         }
-        Kind::Enum(_) | Kind::Choice(_) | Kind::Font => {
+        Kind::Enum(_) | Kind::Choice(_) | Kind::Font | Kind::Pick(..) => {
             let v = show(o, &o.cur);
             let v = if v == "empty" { "default".to_string() } else { v };
             let af = ui(t, t.fs_body, false);
@@ -1273,7 +1671,7 @@ fn paint_row(c: &mut Canvas, t: &Theme, app: &App, o: &Opt, r: usize, x: f32, y:
             let vw = c.measure(&v, nf);
             c.text(right - vw, cy, &v, nf, t.text);
             right -= vw;
-            if !matches!(o.kind, Kind::Font) {
+            if !matches!(o.kind, Kind::Font | Kind::Pick(_, false)) {
                 let lw = c.measure("‹ ", af);
                 c.text(right - lw, cy, "‹ ", af, t.faint);
                 right -= lw;
@@ -1418,6 +1816,21 @@ pub fn query_changed(app: &mut App) {
 
 /// Snapshot variants: `colour` (active border colour editor open), `menu` (layout list open).
 pub fn snapshot_state(app: &mut App, which: &str) {
+    if let Some(rest) = which.strip_prefix("monitors") {
+        let s = &mut app.ui.setup;
+        s.nav = NAV.iter().position(|n| n.id == "monitors").unwrap_or(0);
+        // The external monitor if there is one (more to see), else the first.
+        s.mon = s.mons.iter().position(|m| m.connected() && !m.internal).unwrap_or(0);
+        s.focus = Focus::List;
+        s.sel = 0;
+        load_monitors(app);
+        if rest == "-mode"
+            && let Some(&idx) = rows(app).first()
+        {
+            open_editor(app, idx);
+        }
+        return;
+    }
     let (nav, name) = match which {
         "colour" => ("general", "general:col.active_border"),
         "menu" => ("general", "general:layout"),

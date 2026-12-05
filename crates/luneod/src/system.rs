@@ -1,18 +1,16 @@
 //! System menu backends: power (logind), nightlight (a hyprsunset child), monitor scale and
-//! mirroring (Hyprland `hl.monitor` at runtime).
+//! mirroring.
 //!
-//! Scales picked in luneo live in `$XDG_STATE_HOME/luneo/display.json` and are applied again
-//! whenever Hyprland re-reads its config or a monitor appears (the config's own rule would win
-//! otherwise). Mirroring is runtime only.
+//! Scale and mirroring change the monitor's rule in luneo.toml (crate::monitors, M12c). Scales
+//! kept in `$XDG_STATE_HOME/luneo/display.json` before M12c move into luneo.toml once.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use crate::app::App;
-use crate::hypr::{self, Monitor};
+use crate::hypr::Monitor;
 use crate::spawn;
 
 /// Scales offered for a monitor.
@@ -23,10 +21,6 @@ pub struct State {
     /// Running hyprsunset child: pid, temperature, start number.
     nightlight: Option<(u32, u32, u64)>,
     nightlight_seq: u64,
-    /// Monitor rule before mirroring started (mode, position, scale), per mirroring output.
-    mirror_from: BTreeMap<String, (String, String, f64)>,
-    /// Last scale applied per monitor and when (a rounding Hyprland must not cause a loop).
-    applied: BTreeMap<String, (f64, Instant)>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -61,8 +55,7 @@ fn save(s: &Saved) -> Result<(), String> {
 pub fn state(app: &App) -> serde_json::Value {
     serde_json::json!({
         "nightlight": app.core.system.nightlight.map(|(pid, k, _)| serde_json::json!({ "pid": pid, "kelvin": k })),
-        "scales": load().scale,
-        "mirror_from": app.core.system.mirror_from.keys().collect::<Vec<_>>(),
+        "scales_to_move": load().scale,
     })
 }
 
@@ -138,14 +131,6 @@ pub fn clean_scale(scale: f64, w: i64, h: i64) -> f64 {
     k as f64 / 120.0
 }
 
-fn plain_name(name: &str) -> Result<(), String> {
-    if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) {
-        Ok(())
-    } else {
-        Err(format!("unsupported monitor name {name:?}"))
-    }
-}
-
 pub fn monitors(app: &App) -> Vec<Monitor> {
     app.core.hypr.as_ref().map(|h| h.model.monitors.clone()).unwrap_or_default()
 }
@@ -163,37 +148,6 @@ pub fn is_internal(name: &str) -> bool {
     ["eDP-", "LVDS-", "DSI-"].iter().any(|p| name.starts_with(p))
 }
 
-fn eval(app: &App, lua: &str) -> Result<(), String> {
-    let h = app.core.hypr.as_ref().filter(|h| h.connected).ok_or("Hyprland is not connected")?;
-    let r = h.request(&format!("eval {lua}"))?;
-    if r.trim() == "ok" { Ok(()) } else { Err(format!("hyprland: {}", r.trim())) }
-}
-
-fn mode_of(m: &Monitor) -> String {
-    format!("{}x{}@{:.3}", m.width, m.height, m.refresh)
-}
-
-fn set_rule(app: &App, name: &str, mode: &str, pos: &str, scale: f64, mirror: Option<&str>) -> Result<(), String> {
-    plain_name(name)?;
-    let mut lua = format!(
-        "hl.monitor({{ output = {}, mode = {}, position = {}, scale = {scale}",
-        hypr::lua_str(name),
-        hypr::lua_str(mode),
-        hypr::lua_str(pos)
-    );
-    if let Some(of) = mirror {
-        plain_name(of)?;
-        lua.push_str(&format!(", mirror = {}", hypr::lua_str(of)));
-    }
-    lua.push_str(" })");
-    eval(app, &lua)
-}
-
-/// The scale luneo keeps for a monitor (None: the Hyprland config decides).
-pub fn saved_scale(name: &str) -> Option<f64> {
-    load().scale.get(name).copied()
-}
-
 /// Sets and remembers a monitor's scale. Returns the scale before and the one applied.
 pub fn set_scale(app: &mut App, name: &str, scale: f64, dry: bool) -> Result<(f64, f64), String> {
     let m = monitor(app, name)?;
@@ -204,67 +158,56 @@ pub fn set_scale(app: &mut App, name: &str, scale: f64, dry: bool) -> Result<(f6
     if dry {
         return Ok((m.scale, new));
     }
-    set_rule(app, name, &mode_of(&m), &format!("{}x{}", m.x, m.y), new, None)?;
-    app.core.system.applied.insert(name.to_string(), (new, Instant::now()));
-    let mut s = load();
-    s.scale.insert(name.to_string(), new);
-    save(&s)?;
+    // One source since M12c: the monitor's rule in luneo.toml (journalled there, asks "Keep?").
+    let mon = crate::monitors::list(app).into_iter().find(|x| x.name.as_deref() == Some(name)).ok_or_else(|| format!("no monitor {name:?}"))?;
+    crate::monitors::update(app, &mon, "scale", Some(serde_json::json!(new)))?;
     Ok((m.scale, new))
 }
 
-/// Monitors re-read (config reload, hotplug): put luneo's scales back where the config's rule
-/// replaced them.
+/// Monitors re-read: scales kept by luneo before M12c (state file) move once into the monitor
+/// rules in luneo.toml; the state file then holds none.
 pub fn monitors_changed(app: &mut App) {
-    let saved = load().scale;
-    if saved.is_empty() {
+    let mut saved = load();
+    if saved.scale.is_empty() {
         return;
     }
-    for m in monitors(app) {
-        let Some(&want) = saved.get(&m.name) else { continue };
-        if (m.scale - want).abs() < 0.005 || is_mirroring(&m) {
-            continue;
-        }
-        // Applied moments ago and still different: Hyprland changed it, don't fight.
-        if app.core.system.applied.get(&m.name).is_some_and(|(s, at)| (*s - want).abs() < 0.005 && at.elapsed() < Duration::from_secs(2)) {
-            continue;
-        }
-        match set_rule(app, &m.name, &mode_of(&m), &format!("{}x{}", m.x, m.y), want, None) {
-            Ok(()) => {
-                app.core.system.applied.insert(m.name.clone(), (want, Instant::now()));
+    let mons = crate::monitors::list(app);
+    let mut moves = Vec::new();
+    for (name, scale) in std::mem::take(&mut saved.scale) {
+        match mons.iter().find(|m| m.name.as_deref() == Some(name.as_str())) {
+            Some(m) if m.ruled("scale").is_none() => moves.push((m.clone(), scale)),
+            Some(_) => {}
+            // Not connected now: keep it for later.
+            None => {
+                saved.scale.insert(name, scale);
             }
-            Err(e) => eprintln!("luneod: scale {}: {e}", m.name),
         }
+    }
+    for (m, scale) in moves {
+        if let Err(e) = crate::monitors::adopt(app, &m, "scale", serde_json::json!(scale)) {
+            eprintln!("luneod: scale {}: {e}", m.key);
+        }
+    }
+    if let Err(e) = save(&saved) {
+        eprintln!("luneod: {e}");
     }
 }
 
 /// Starts (`of`: Some) or ends mirroring on `name`.
 pub fn set_mirror(app: &mut App, name: &str, of: Option<&str>, dry: bool) -> Result<(), String> {
-    let m = monitor(app, name)?;
-    match of {
-        Some(of) => {
-            if of == name {
-                return Err("a monitor can't mirror itself".into());
-            }
-            monitor(app, of)?;
-            if dry {
-                return Ok(());
-            }
-            set_rule(app, name, "preferred", "auto", m.scale, Some(of))?;
-            if !is_mirroring(&m) {
-                app.core.system.mirror_from.insert(name.to_string(), (mode_of(&m), format!("{}x{}", m.x, m.y), m.scale));
-            }
+    monitor(app, name)?;
+    if let Some(of) = of {
+        if of == name {
+            return Err("a monitor can't mirror itself".into());
         }
-        None => {
-            if dry {
-                return Ok(());
-            }
-            let (mode, pos, scale) = app.core.system.mirror_from.remove(name).unwrap_or_else(|| {
-                ("preferred".into(), "auto".into(), saved_scale(name).unwrap_or(m.scale))
-            });
-            set_rule(app, name, &mode, &pos, scale, None)?;
-        }
+        monitor(app, of)?;
     }
-    Ok(())
+    if dry {
+        return Ok(());
+    }
+    // The rule keeps mode, position and scale; mirror is one more field (M12c).
+    let mon = crate::monitors::list(app).into_iter().find(|x| x.name.as_deref() == Some(name)).ok_or_else(|| format!("no monitor {name:?}"))?;
+    crate::monitors::update(app, &mon, "mirror", of.map(|o| serde_json::json!(o)))
 }
 
 #[cfg(test)]
@@ -278,11 +221,5 @@ mod tests {
         assert_eq!(clean_scale(2.0, 1920, 1200), 2.0);
         assert_eq!(clean_scale(1.5, 3440, 1440), 1.6);
         assert_eq!(clean_scale(1.0, 3440, 1440), 1.0);
-    }
-
-    #[test]
-    fn monitor_names_are_checked() {
-        assert!(plain_name("eDP-1").is_ok());
-        assert!(plain_name("x\" }) os.execute(\"").is_err());
     }
 }

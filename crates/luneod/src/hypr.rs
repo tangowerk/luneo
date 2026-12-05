@@ -384,6 +384,7 @@ fn requery(app: &mut App) {
     crate::ui::hypr_changed(app, true);
     crate::system::monitors_changed(app);
     crate::capture::testmon::monitors_changed(app);
+    crate::monitors::changed(app);
     let model = app.core.hypr.as_ref().map(|h| h.model.clone());
     ipc::broadcast(app, "hypr.changed", json!(model));
 }

@@ -58,6 +58,10 @@ pub struct Ui {
     reply: Option<(String, String)>,
     /// Minimized windows (M10).
     pub min: crate::minimize::State,
+    /// Open "Keep this display setting?" question (M12c).
+    pub keep: Option<crate::monitors::Keep>,
+    /// Outputs seen since start (None before the first monitor list): new ones get a hint.
+    pub seen_outputs: Option<std::collections::HashSet<String>>,
 }
 
 impl Ui {
@@ -89,7 +93,8 @@ pub fn redraw(app: &mut App, role: &Role) {
         | Role::AgentRing
         | Role::RecPill(_)
         | Role::CamBubble(_)
-        | Role::Preview(_) => {}
+        | Role::Preview(_)
+        | Role::Keep(_) => {}
     }
 }
 
@@ -409,7 +414,8 @@ pub fn feed_hit(app: &mut App, h: Hit) {
             run_menu(app);
         }
         Hit::Workspace(_) | Hit::Open | Hit::Row(_) | Hit::Preview | Hit::Quick(_) => {}
-        Hit::SetupNav(_) | Hit::SetupRow(_) | Hit::SetupBar(..) | Hit::SetupToggle(_) | Hit::SetupMenu(_) => {}
+        Hit::SetupNav(_) | Hit::SetupRow(_) | Hit::SetupBar(..) | Hit::SetupToggle(_) | Hit::SetupMenu(_) | Hit::SetupMon(_) => {}
+        Hit::KeepYes | Hit::KeepRevert => {}
     }
     card::refresh(app);
 }
@@ -568,7 +574,20 @@ pub fn input(app: &mut App, ev: Input) {
         }
         Input::Click(Role::Catcher, ..) => card::close(app),
         Input::Click(Role::Card, x, y) => card::click(app, x, y),
+        Input::Motion(Role::Card, x, y) if crate::setup::dragging(app) => {
+            crate::setup::drag_motion(app, x, y);
+            card::refresh(app);
+        }
+        Input::Release(_, x, y) if crate::setup::dragging(app) => {
+            crate::setup::drag_end(app, x, y);
+            card::refresh(app);
+        }
         Input::Scroll(Role::Card, dy) => card::scroll(app, dy),
+        Input::Key(ref k) if crate::monitors::keep_active(app) => {
+            crate::monitors::keep_key(app, k);
+        }
+        Input::Click(ref r @ Role::Keep(_), x, y) => crate::monitors::keep_click(app, &r.clone(), x, y),
+        Input::Enter(Role::Keep(_)) | Input::Leave(Role::Keep(_)) | Input::Motion(Role::Keep(_), ..) | Input::Release(Role::Keep(_), ..) | Input::Scroll(Role::Keep(_), _) => {}
         Input::Key(k) if card::is_open(app) => card::key(app, k),
         Input::Click(Role::Toast, x, y) => {
             let h = app.hits(&Role::Toast).and_then(|h| h.at(x, y)).cloned();

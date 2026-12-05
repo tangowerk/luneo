@@ -545,6 +545,63 @@ pub fn edit(text: &str, key: &str, value: Option<&Json>) -> Result<(String, Opti
     Ok((doc.to_string(), old))
 }
 
+/// Replaces the `[[hypr.monitor]]` rules for the given outputs (`output` = name or "desc:…");
+/// None removes a rule. Returns the new text and each output's previous rule. Other rules,
+/// comments and order stay; a new rule is appended.
+pub fn set_monitor_rules(text: &str, changes: &[(String, Option<Json>)]) -> Result<(String, Vec<Option<Json>>), String> {
+    let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
+    let hypr = doc.as_table_mut().entry("hypr").or_insert_with(|| {
+        let mut t = toml_edit::Table::new();
+        t.set_implicit(true);
+        Item::Table(t)
+    });
+    let hypr = hypr.as_table_like_mut().ok_or("hypr is not a table")?;
+    if hypr.get("monitor").is_none() {
+        hypr.insert("monitor", Item::ArrayOfTables(toml_edit::ArrayOfTables::new()));
+    }
+    let arr = hypr.get_mut("monitor").and_then(Item::as_array_of_tables_mut).ok_or("hypr.monitor is not an array of tables")?;
+    let mut olds = Vec::new();
+    for (output, rule) in changes {
+        let pos = arr.iter().position(|t| t.get("output").and_then(Item::as_str) == Some(output.as_str()));
+        olds.push(pos.and_then(|i| arr.get(i)).map(|t| {
+            Json::Object(t.iter().filter_map(|(k, v)| Some((k.to_string(), to_json(v.as_value()?)))).collect())
+        }));
+        let new = match rule {
+            Some(Json::Object(m)) => {
+                let mut t = toml_edit::Table::new();
+                // output first, then the rest in a fixed order.
+                t.insert("output", Item::Value(output.as_str().into()));
+                for (k, v) in m.iter().filter(|(k, _)| k.as_str() != "output") {
+                    t.insert(k, Item::Value(from_json(v)?));
+                }
+                Some(t)
+            }
+            Some(_) => return Err(format!("monitor rule for {output} must be a table")),
+            None => None,
+        };
+        match (pos, new) {
+            (Some(i), Some(t)) => {
+                let old = arr.get_mut(i).expect("position");
+                let decor = old.decor().clone();
+                *old = t;
+                *old.decor_mut() = decor;
+            }
+            (Some(i), None) => {
+                arr.remove(i);
+            }
+            (None, Some(t)) => arr.push(t),
+            (None, None) => {}
+        }
+    }
+    if arr.is_empty() {
+        hypr.remove("monitor");
+        if hypr.is_empty() {
+            doc.as_table_mut().remove("hypr");
+        }
+    }
+    Ok((doc.to_string(), olds))
+}
+
 /// Adds (`mute`) or removes a plain mute rule `[[notify.rule]] app = "<app>" mute = true`.
 /// Returns the new text (unchanged if there was nothing to do).
 pub fn set_mute_rule(text: &str, app: &str, mute: bool) -> Result<String, String> {
@@ -632,6 +689,21 @@ mod tests {
         assert_eq!(old, Some(Json::from("glass")));
         assert!(!new.contains("glass"));
         Config::parse(&new).unwrap();
+    }
+
+    #[test]
+    fn monitor_rules_replace_add_remove() {
+        let text = "[a]\nx = 1\n\n# mine\n[[hypr.monitor]]\noutput = \"eDP-1\"\nscale = 1.5\n";
+        let rule = serde_json::json!({ "scale": 2, "mode": "preferred" });
+        let (t, old) = set_monitor_rules(text, &[("eDP-1".into(), Some(rule))]).unwrap();
+        assert!(t.contains("# mine\n[[hypr.monitor]]\noutput = \"eDP-1\""), "{t}");
+        assert!(t.contains("scale = 2") && t.contains("mode = \"preferred\""), "{t}");
+        assert_eq!(old[0], Some(serde_json::json!({ "output": "eDP-1", "scale": 1.5 })));
+        let (t2, old2) = set_monitor_rules(&t, &[("DP-2".into(), Some(serde_json::json!({ "scale": 1 })))]).unwrap();
+        assert_eq!(old2[0], None);
+        assert!(t2.contains("output = \"DP-2\""));
+        let (t3, _) = set_monitor_rules(&t2, &[("DP-2".into(), None), ("eDP-1".into(), None)]).unwrap();
+        assert_eq!(t3, "[a]\nx = 1\n");
     }
 
     #[test]

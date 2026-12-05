@@ -386,6 +386,13 @@ pub const ACTIONS: &[Def] = &[
         run: display_scale,
     },
     Def {
+        name: "monitor.rules",
+        class: Class::Reversible,
+        summary: "Replace or remove monitor rules ([[hypr.monitor]] in luneo.toml; output = name or \"desc:…\", rule = HL.MonitorSpec fields, null removes); Hyprland reloads",
+        schema: schema::<MonitorRulesParams>,
+        run: monitor_rules,
+    },
+    Def {
         name: "display.mirror",
         class: Class::Reversible,
         summary: "Let a monitor mirror another one (of absent: stop mirroring)",
@@ -541,6 +548,21 @@ struct LevelParams {
     delta: Option<i32>,
     /// Relative change in configured steps (osd.brightness_step).
     step: Option<i32>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MonitorRulesParams {
+    rules: Vec<MonitorRuleParam>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MonitorRuleParam {
+    /// Output name (eDP-1) or `desc:<description>`.
+    output: String,
+    /// The whole rule (mode, position, scale, transform, vrr, bitdepth, mirror, disabled, …); null removes it.
+    rule: Option<Json>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -996,6 +1018,34 @@ fn config_change(app: &mut App, key: &str, value: Option<&Json>, dry: bool) -> R
         inverse,
         key: Some(format!("config:{key}")),
         state: json!({ "key": key, "value": value }),
+    })
+}
+
+fn monitor_rules(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: MonitorRulesParams = params(p)?;
+    if p.rules.is_empty() {
+        return Err(Error::new(code::INVALID_PARAMS, "rules is empty"));
+    }
+    let changes: Vec<(String, Option<Json>)> = p.rules.into_iter().map(|r| (r.output, r.rule)).collect();
+    let path = app.core.config_path.clone().unwrap_or_else(config::path);
+    let text = config::read(&path).map_err(failed)?;
+    let (new_text, olds) = config::set_monitor_rules(&text, &changes).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
+    let cfg = config::Config::parse(&new_text).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
+    let changed = new_text != text;
+    if !dry && changed {
+        config::write(&path, &new_text).map_err(failed)?;
+        daemon::apply_config(app, cfg, new_text);
+    }
+    let outputs: Vec<&str> = changes.iter().map(|(o, _)| o.as_str()).collect();
+    let inverse = changed.then(|| {
+        let rules: Vec<Json> = changes.iter().zip(&olds).map(|((o, _), old)| json!({ "output": o, "rule": old })).collect();
+        call("monitor.rules", json!({ "rules": rules }))
+    });
+    Ok(Outcome {
+        effect: format!("monitor rules: {}", outputs.join(", ")),
+        inverse,
+        key: Some(format!("monitor:{}", outputs.join(","))),
+        state: json!({ "outputs": outputs }),
     })
 }
 
@@ -1883,7 +1933,8 @@ fn display_scale(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let (old, new) = crate::system::set_scale(app, &p.output, p.scale, dry).map_err(failed)?;
     Ok(Outcome {
         effect: format!("scale {} {old} → {new}", p.output),
-        inverse: ((old - new).abs() > 0.001).then(|| call("display.scale", json!({ "output": p.output, "scale": old }))),
+        // Journalled as the monitor.rules change it made (one undo step, "Keep?" reverts it).
+        inverse: None,
         key: Some(format!("display.scale:{}", p.output)),
         state: json!({ "output": p.output, "scale": new }),
     })
@@ -1891,8 +1942,6 @@ fn display_scale(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 
 fn display_mirror(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: MirrorParams = params(p)?;
-    let before = crate::system::monitor(app, &p.output).map_err(failed)?;
-    let was = crate::system::is_mirroring(&before).then(|| before.mirror_of.clone());
     crate::system::set_mirror(app, &p.output, p.of.as_deref(), dry).map_err(failed)?;
     let effect = match &p.of {
         Some(of) => format!("{} mirrors {of}", p.output),
@@ -1900,7 +1949,8 @@ fn display_mirror(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     };
     Ok(Outcome {
         effect,
-        inverse: (was != p.of).then(|| call("display.mirror", json!({ "output": p.output, "of": was }))),
+        // Journalled as the monitor.rules change it made.
+        inverse: None,
         key: Some(format!("display.mirror:{}", p.output)),
         state: json!({ "output": p.output, "of": p.of }),
     })
