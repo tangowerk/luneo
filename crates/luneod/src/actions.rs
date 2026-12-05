@@ -71,6 +71,13 @@ pub const ACTIONS: &[Def] = &[
         run: desktop_zoom,
     },
     Def {
+        name: "agents.claude_limits",
+        class: Class::Reversible,
+        summary: "Show Claude Code's subscription limits in the panel: on puts luneo's status line command into Claude Code's settings (the user's own one keeps showing), off gives it back",
+        schema: schema::<NotifyDndParams>,
+        run: agents_claude_limits,
+    },
+    Def {
         name: "network.reset_adapter",
         class: Class::ReadOnly,
         summary: "Reset a hung USB network adapter (like replugging it; asks for the password); interface default: the wired one",
@@ -917,6 +924,15 @@ struct TypeParams {
 struct LidParams {
     /// true: the lid was closed; false: opened.
     closed: bool,
+}
+
+fn agents_claude_limits(_app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: NotifyDndParams = params(p)?;
+    let was = crate::agents::statusline_on();
+    let on = p.on.unwrap_or(!was);
+    let effect = crate::agents::set_statusline(on, dry).map_err(failed)?;
+    let inverse = (on != was).then(|| call("agents.claude_limits", json!({ "on": was })));
+    Ok(Outcome { effect, inverse, key: Some("agents.claude_limits".into()), state: json!({ "on": on }) })
 }
 
 #[derive(Deserialize, JsonSchema)]

@@ -62,11 +62,13 @@ usage: luneo [--json] <command>
   reload                 re-read luneo.toml now
   uninstall --restore [--dry-run] [--yes]
                          give the desktop back to Omarchy (undo luneo's switches; TTY-safe)
+  claude-statusline      Claude Code's status line command (keeps the subscription limits for the panel)
   ping
   raw <method> [json]    send any request";
 
 mod mcp;
 mod restore;
+mod statusline;
 
 struct Conn {
     stream: UnixStream,
@@ -123,6 +125,9 @@ fn main() -> ExitCode {
     }
     if args[0] == "mcp" {
         return mcp::serve();
+    }
+    if args[0] == "claude-statusline" {
+        return statusline::run();
     }
     if args[0] == "uninstall" {
         if args.get(1).map(String::as_str) != Some("--restore") {
@@ -283,7 +288,7 @@ fn main() -> ExitCode {
                 _ => "toggle",
             };
             let mut p = serde_json::Map::new();
-            const MODES: &[&str] = &["all", "themes", "backgrounds", "clipboard", "emoji", "menu", "keys", "setup", "settings", "bluetooth"];
+            const MODES: &[&str] = &["all", "themes", "backgrounds", "clipboard", "emoji", "menu", "keys", "setup", "settings", "bluetooth", "audio", "network"];
             if let Some(m) = rest.first().copied().filter(|m| MODES.contains(m)) {
                 p.insert("mode".into(), json!(m));
                 rest.remove(0);

@@ -43,7 +43,8 @@ const CARD_H: f32 = 736.0;
 /// Width of the side column (feed, quick settings).
 const SIDE_W: f32 = 400.0;
 const SEARCH_H: f32 = 56.0;
-const STATUS_H: f32 = 38.0;
+/// Tall enough for the gauges (B-096).
+const STATUS_H: f32 = 92.0;
 const FOOT_H: f32 = 34.0;
 const TILE_H: f32 = 52.0;
 
@@ -477,7 +478,7 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
     c.rect(g.x, g.y + SEARCH_H, g.w, t.border, t.line);
     let cy = g.y + SEARCH_H + STATUS_H / 2.0;
     let lx = g.x + gap + 8.0;
-    let cf = panel::num(t, t.fs_body + 2.0, false);
+    let cf = panel::num(t, t.fs_body + 9.0, false);
     let cw = c.text(lx, cy, &v.clock.0, cf, clock_col);
     c.text(lx + cw + 12.0, cy, &v.clock.1, date_f, t.muted);
     panel::paint_status(c, t, &sv, g.x + g.w - gap - 8.0, cy);

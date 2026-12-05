@@ -30,7 +30,8 @@ header.ctl .sep { width: 1px; height: 20px; background: #444; }
 .search .q { font-size: 17px; color: var(--faint); flex: 1; border-left: 2px solid var(--accent); padding-left: 6px; }
 .search .hints { color: var(--muted); font-size: 12px; display: flex; gap: 22px; }
 .status { flex: none; display: flex; align-items: center; gap: 14px; padding: 0 16px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; height: 38px; }
-.status.tall { height: 78px; }
+.status.tall { height: 104px; }
+.status.tall .clock { font-size: 22px; } .status.tall .date { font-size: 15px; }
 .status .clock { color: var(--accent); font-size: 15px; } .status .date { font-size: 14px; }
 .status .r { margin-left: auto; display: flex; gap: 18px; align-items: center; }
 .status .meter { display: inline-block; width: 46px; height: 5px; background: var(--surface-hi); vertical-align: middle; margin-left: 6px; }
@@ -119,14 +120,14 @@ function sysGauges(size, withSub = true) {
 }
 function aiGauges(size, withSub = true) {
   const d = loads[L], dim = !!d.stale;
-  return gauge("5 STD", d.h5, size, withSub ? `reset ${d.h5r}` : "", dim) + gauge("WOCHE", d.wk, size, withSub ? `reset ${d.wkr}` : "", dim);
+  return gauge("5 STD", d.h5, size, withSub ? `bis ${d.h5r}` : "", dim) + gauge("WOCHE", d.wk, size, withSub ? `bis ${d.wkr}` : "", dim);
 }
 const searchBar = `<div class="search"><span class="glyph"></span><span class="q">Search apps, windows, actions, settings …</span><span class="hints"><span>= calc</span><span>&gt; run</span><span>? web</span><span>&lt; AI</span><span>F1 keys</span></span></div>`;
 function status() {
   const d = loads[L];
   if (V === "B") {
     return `<div class="status tall"><span class="clock">16:25</span><span class="date">Sat 5 Dec</span>
-      <span class="r"><span class="gauges" style="gap:14px">${sysGauges(64, false)}<span class="gsep"></span>${aiGauges(64, false)}</span>
+      <span class="r"><span class="gauges" style="gap:22px">${sysGauges(84)}<span class="gsep"></span>${aiGauges(84)}</span>
       <span style="display:flex;flex-direction:column;gap:6px;align-items:flex-end"><span>0 Wired connection 1</span><span> 79%</span></span></span></div>`;
   }
   const m = (n, v) => `<span>${n}<span class="meter"><i style="width:${v}%;${v >= 85 ? "background:var(--warn)" : ""}"></i></span></span>`;
@@ -145,7 +146,7 @@ function left() {
 function right() {
   const d = loads[L];
   const sys = V === "A" ? `<div class="box"><div class="lbl">System<span class="x">${d.stale ? `KI ${d.stale}` : "KI-Abo · Claude Max"}</span></div>
-    <div class="gauges" style="margin-top:8px">${sysGauges(70)}<span class="gsep"></span>${aiGauges(70)}</div></div>` : "";
+    <div class="gauges" style="margin-top:8px">${sysGauges(64)}<span class="gsep"></span>${aiGauges(64)}</div></div>` : "";
   const agents = `<div class="box"><div class="lbl">Agents 3</div>
     <div class="agent"><span class="n">flash-1c</span><span class="s">working · 6 min</span></div><div class="sub">Claude Code · ~/projects/flash</div>
     <div class="agent"><span class="n">luneo-70</span><span class="s">working · 9 min</span></div><div class="sub">Claude Code · ~/projects/luneo</div></div>`;

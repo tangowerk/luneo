@@ -1,0 +1,79 @@
+//! `luneo claude-statusline`: Claude Code's status line command (B-096). Reads the session JSON
+//! from stdin, keeps the subscription limits (`rate_limits`) for luneod's gauges in a state file
+//! (written only when they change), then prints a status line: the output of the user's own
+//! status line command if luneo replaced one (it gets the same stdin), else model and folder.
+
+use std::io::{Read, Write};
+use std::process::{Command, ExitCode, Stdio};
+
+use luneo_proto::claude::{self, Limits};
+use serde_json::Value;
+
+fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+fn save(new: &Limits) {
+    let path = claude::limits_path();
+    let old: Option<Limits> = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok());
+    // Same values: only refresh the time stamp once a minute (luneod shows how old they are).
+    if let Some(o) = &old
+        && o.five_hour == new.five_hour
+        && o.seven_day == new.seven_day
+        && new.updated - o.updated < 60
+    {
+        return;
+    }
+    if let Some(d) = path.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, serde_json::to_string(new).unwrap_or_default()).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+/// The user's previous status line command, if luneo replaced one.
+fn chained() -> Option<String> {
+    let t = std::fs::read_to_string(claude::chain_path()).ok()?;
+    let v: Value = serde_json::from_str(&t).ok()?;
+    v.get("statusLine")?.get("command")?.as_str().map(str::to_string)
+}
+
+fn own_line(v: &Value) -> String {
+    let model = v.pointer("/model/display_name").and_then(Value::as_str).unwrap_or("");
+    let dir = v.pointer("/workspace/current_dir").or_else(|| v.get("cwd")).and_then(Value::as_str).unwrap_or("");
+    let home = std::env::var("HOME").unwrap_or_default();
+    let dir = match dir.strip_prefix(&home) {
+        Some(rest) if !home.is_empty() => format!("~{rest}"),
+        _ => dir.to_string(),
+    };
+    [model, dir.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ")
+}
+
+pub fn run() -> ExitCode {
+    let mut input = String::new();
+    let _ = std::io::stdin().read_to_string(&mut input);
+    let v: Value = serde_json::from_str(&input).unwrap_or(Value::Null);
+    if let Some(mut l) = Limits::from_status(&v) {
+        l.updated = now();
+        save(&l);
+    }
+    let line = match chained() {
+        Some(cmd) => {
+            let child = Command::new("sh").arg("-c").arg(&cmd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+            match child {
+                Ok(mut c) => {
+                    if let Some(mut si) = c.stdin.take() {
+                        let _ = si.write_all(input.as_bytes());
+                    }
+                    c.wait_with_output().map(|o| String::from_utf8_lossy(&o.stdout).trim_end().to_string()).unwrap_or_default()
+                }
+                Err(_) => own_line(&v),
+            }
+        }
+        None => own_line(&v),
+    };
+    println!("{line}");
+    ExitCode::SUCCESS
+}
