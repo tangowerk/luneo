@@ -57,6 +57,8 @@ pub enum Kind {
     Emoji,
     /// System menu entry (power, toggles, audio output, displays).
     Menu,
+    /// A Bluetooth device (M11c).
+    Device,
     /// The same entry in the full palette (tagged).
     System,
     /// A described key bind (Enter replays it); lookup rows without a bind (prefixes,
@@ -78,6 +80,7 @@ impl Kind {
             Kind::Ai => "ai",
             Kind::System => "system",
             Kind::Key => "keys",
+            Kind::Device => "bluetooth",
             Kind::Sub | Kind::Background | Kind::Theme | Kind::Clip | Kind::Emoji | Kind::Menu => "",
         }
     }
@@ -146,6 +149,8 @@ pub enum Mode {
     Keys,
     /// Setup: Hyprland's options (M12b, crate::setup).
     Setup,
+    /// Bluetooth devices (M11c, crate::bluetooth).
+    Bluetooth,
 }
 
 impl Mode {
@@ -159,6 +164,7 @@ impl Mode {
             "emoji" | "emojis" => Some(Mode::Emoji),
             "menu" | "system" => Some(Mode::Menu),
             "setup" | "settings" => Some(Mode::Setup),
+            "bluetooth" | "bt" => Some(Mode::Bluetooth),
             _ => None,
         }
     }
@@ -199,12 +205,17 @@ pub struct Entry {
     pub preview: Option<(Preview, Vec<luneo_render::Rgba>)>,
     /// Title characters (char indices) matching the query, highlighted.
     pub hl: Vec<u32>,
+    /// Row glyph and tag overriding the kind's (Bluetooth devices).
+    pub glyph: Option<&'static str>,
+    pub tag: Option<&'static str>,
+    /// Section heading in modes that group their rows (Bluetooth).
+    pub group: String,
 }
 
 impl Entry {
     fn new(kind: Kind, key: impl Into<String>, title: impl Into<String>, detail: impl Into<String>, run: Run) -> Entry {
         let (title, detail) = (title.into(), detail.into());
-        Entry { kind, key: key.into(), hay: format!("{title} {detail}"), title, detail, run, alt: None, warn: false, order: i64::MAX, icon: None, preview: None, hl: Vec::new() }
+        Entry { kind, key: key.into(), hay: format!("{title} {detail}"), title, detail, run, alt: None, warn: false, order: i64::MAX, icon: None, preview: None, hl: Vec::new(), glyph: None, tag: None, group: String::new() }
     }
 
     fn hay(mut self, h: impl Into<String>) -> Entry {
@@ -542,6 +553,9 @@ fn menu_entries(app: &App) -> Vec<Entry> {
         let cur = outs.iter().find(|o| o.default).map_or_else(|| "none".to_string(), |o| short_desc(&o.desc));
         add("audio", "Audio output".into(), cur, Run::Menu("audio".into()), "sound speaker headphones sink device");
     }
+    if let Some(b) = app.core.bluetooth.as_ref().filter(|b| b.adapter.is_some()) {
+        add("bluetooth", "Bluetooth".into(), b.summary(), call("panel.show", json!({ "mode": "bluetooth" })), "bt devices headphones pair connect");
+    }
     let mons = crate::system::monitors(app);
     if mons.len() > 1 {
         let cur: Vec<String> = mons.iter().filter(|m| crate::system::is_mirroring(m)).map(|m| format!("{} shows {}", m.name, m.mirror_of)).collect();
@@ -594,6 +608,8 @@ fn menu_glyph(key: &str) -> &'static str {
         "text" => "\u{f031}",
         "color" => "\u{f1fb}",
         "audio" => "\u{f028}",
+        "bluetooth" => "\u{f00af}",
+        "btsearch" => "\u{f0349}",
         "mirror" => "\u{f24d}",
         "scale" => "\u{f108}",
         _ => "\u{f013}",
@@ -724,6 +740,7 @@ fn build_base(app: &mut App) -> Vec<Entry> {
         Mode::Menu => return menu_entries(app),
         Mode::Keys => return key_entries(app, true),
         Mode::Setup => return Vec::new(),
+        Mode::Bluetooth => return bt_entries(app),
     }
     let mut v = windows(app);
     v.extend(app_entries(&app.ui.pal, &app.images));
@@ -732,6 +749,7 @@ fn build_base(app: &mut App) -> Vec<Entry> {
     v.extend(setting_entries(app));
     v.extend(undo_entry(app));
     v.extend(key_entries(app, false));
+    v.extend(bt_devices(app, false));
     v
 }
 
@@ -758,9 +776,115 @@ fn key_entries(app: &App, all: bool) -> Vec<Entry> {
     v
 }
 
+/// Bluetooth devices as entries: in the Bluetooth mode (`mode`) paired and nearby ones grouped,
+/// in the full palette only paired ones.
+fn bt_devices(app: &App, mode: bool) -> Vec<Entry> {
+    let Some(b) = app.core.bluetooth.as_ref().filter(|b| b.adapter.as_ref().is_some_and(|a| a.powered)) else { return Vec::new() };
+    let mut v = Vec::new();
+    let searching = b.discovering();
+    for d in &b.devices {
+        // Nearby: only devices that tell a name (the rest are mostly anonymous LE beacons).
+        if !d.paired && (!mode || d.rssi.is_none() || !d.named) {
+            continue;
+        }
+        let p = json!({ "device": d.address });
+        let (run, verb) = match (d.paired, d.connected) {
+            (true, true) => (call("bluetooth.disconnect", p), "disconnect"),
+            (true, false) => (call("bluetooth.connect", p), "connect"),
+            (false, _) => (call("bluetooth.pair", p), "pair"),
+        };
+        let detail = match b.busy.get(&d.address) {
+            Some(s) => format!("{s} …"),
+            None if d.connected => match d.battery {
+                Some(p) => format!("connected · {p} %"),
+                None => "connected".into(),
+            },
+            None if d.paired => "not connected".into(),
+            None => signal(d.rssi),
+        };
+        let title = if d.named { d.name.clone() } else { d.address.clone() };
+        let mut e = Entry::new(Kind::Device, format!("bt:{}", d.address), title.clone(), detail, run)
+            .hay(format!("{title} {} bluetooth {verb} {}", d.kind(), d.address));
+        e.glyph = Some(d.glyph());
+        if mode {
+            e.tag = Some(d.kind());
+            e.group = if d.paired {
+                "Paired".into()
+            } else if searching {
+                "Nearby · searching …".into()
+            } else {
+                "Nearby".into()
+            };
+        }
+        e.order = v.len() as i64;
+        v.push(e);
+    }
+    v
+}
+
+fn signal(rssi: Option<i16>) -> String {
+    let n = match rssi.unwrap_or(-100) {
+        r if r >= -60 => 4,
+        r if r >= -70 => 3,
+        r if r >= -80 => 2,
+        _ => 1,
+    };
+    let bars = ["▂", "▄", "▆", "█"];
+    (0..4).map(|i| if i < n { bars[i] } else { "·" }).collect()
+}
+
+/// The Bluetooth mode: the power row, devices, and "search again" when discovery ended.
+fn bt_entries(app: &App) -> Vec<Entry> {
+    let mut v = Vec::new();
+    let Some(b) = app.core.bluetooth.as_ref() else { return v };
+    let Some(a) = &b.adapter else {
+        let detail = if b.error.is_some() || app.core.bluetooth.as_ref().is_some_and(|b| b.devices.is_empty()) { "no adapter (is bluetoothd running?)" } else { "" };
+        v.push(Entry::new(Kind::Menu, "menu:bluetooth", "Bluetooth", detail, Run::None));
+        return v;
+    };
+    let detail = if a.powered { format!("on · {}", a.name) } else { "off".into() };
+    let mut e = Entry::new(Kind::Menu, "menu:bluetooth", "Bluetooth", detail, call("bluetooth.power", json!({ "on": !a.powered })))
+        .hay("bluetooth power on off");
+    e.order = 0;
+    v.push(e);
+    let devs = bt_devices(app, true);
+    let nearby = devs.iter().any(|e| e.group.starts_with("Nearby"));
+    v.extend(devs);
+    if a.powered && !b.discovering() {
+        let mut s = Entry::new(Kind::Menu, "menu:btsearch", "Search for devices", if nearby { "" } else { "none found nearby" }, call("bluetooth.discover", json!({ "on": true })))
+            .hay("search scan discover nearby new device");
+        s.group = "Nearby".into();
+        v.push(s);
+    }
+    for (i, e) in v.iter_mut().enumerate() {
+        e.order = i as i64;
+    }
+    v
+}
+
+/// Bluetooth state changed: refresh an open Bluetooth mode (keeping the selection) or the
+/// dashboard's tile.
+pub fn bluetooth_changed(app: &mut App) {
+    let Some(mode) = app.ui.pal.open.as_ref().map(|p| p.mode) else { return };
+    if mode == Mode::Bluetooth && app.ui.pal.open.as_ref().is_some_and(|p| p.sub.is_none()) {
+        let sel_key = app.ui.pal.open.as_ref().and_then(|p| selected(p).map(|e| e.key.clone()));
+        let base = build_base(app);
+        if let Some(p) = app.ui.pal.open.as_mut() {
+            p.base = base;
+        }
+        search(app);
+        if let (Some(k), Some(p)) = (sel_key, app.ui.pal.open.as_mut())
+            && let Some(i) = p.results.iter().position(|e| e.key == k)
+        {
+            p.sel = i;
+        }
+    }
+    crate::card::refresh_soon(app);
+}
+
 /// The quick settings of the card: the system menu's toggles and the audio output.
 pub fn quick_entries(app: &App) -> Vec<Entry> {
-    let order = ["menu:dnd", "menu:awake", "menu:nightlight", "menu:audio"];
+    let order = ["menu:dnd", "menu:awake", "menu:nightlight", "menu:audio", "menu:bluetooth"];
     let mut v: Vec<Entry> = menu_entries(app).into_iter().filter(|e| order.contains(&e.key.as_str())).collect();
     v.sort_by_key(|e| order.iter().position(|k| *k == e.key));
     for e in &mut v {
@@ -1178,6 +1302,24 @@ fn sub_actions(e: &Entry, app: &App) -> Vec<Entry> {
             }
         }
         (Kind::Menu | Kind::System, Run::Menu(id)) => v = menu_sub(app, id),
+        (Kind::Device, _) => {
+            let addr = e.key.trim_start_matches("bt:");
+            if let Ok(d) = crate::bluetooth::find(app, addr) {
+                let p = json!({ "device": d.address });
+                if d.paired {
+                    if d.connected {
+                        v.push(sub("Disconnect", call("bluetooth.disconnect", p.clone())));
+                    } else {
+                        v.push(sub("Connect", call("bluetooth.connect", p.clone())));
+                    }
+                    let t = if d.trusted { "Trusted: on (reconnects by itself)" } else { "Trusted: off" };
+                    v.push(sub(t, call("bluetooth.trust", json!({ "device": d.address, "on": !d.trusted }))));
+                    v.push(sub("Forget device", call("bluetooth.forget", p)));
+                } else {
+                    v.push(sub("Pair and connect", call("bluetooth.pair", p)));
+                }
+            }
+        }
         (Kind::Setting, _) => {
             v.push(sub("Set", e.run.clone()));
             let key = if e.key.starts_with("theme:") { "theme.name".to_string() } else { e.key.trim_start_matches("set:").to_string() };
@@ -1242,6 +1384,9 @@ pub fn open_mode(app: &mut App, output: Option<String>, mode: Mode) {
     if mode == Mode::Setup {
         crate::setup::enter(app);
     }
+    if mode == Mode::Bluetooth {
+        crate::bluetooth::discover(app, true, true);
+    }
     let base = build_base(app);
     if let Some(p) = app.ui.pal.open.as_mut() {
         p.base = base;
@@ -1276,6 +1421,9 @@ fn switch_mode(app: &mut App, mode: Mode, back: bool) {
     app.ui.sel = None;
     if mode == Mode::Setup {
         crate::setup::enter(app);
+    }
+    if mode == Mode::Bluetooth {
+        crate::bluetooth::discover(app, true, true);
     }
     let base = build_base(app);
     if let Some(p) = app.ui.pal.open.as_mut() {
@@ -2468,7 +2616,7 @@ fn row(c: &mut Canvas, t: &Theme, e: &Entry, x: f32, y: f32, w: f32, selected: b
         }
     }
     let mut right = x + w - pad;
-    let tag = e.kind.tag();
+    let tag = e.tag.unwrap_or_else(|| e.kind.tag());
     if !tag.is_empty() {
         let lf = ui_font(t, t.fs_label, false);
         let s = label(t, tag);
@@ -2495,6 +2643,7 @@ fn row(c: &mut Canvas, t: &Theme, e: &Entry, x: f32, y: f32, w: f32, selected: b
             Kind::Web => Some("\u{f0ac}"),
             Kind::Ai | Kind::Sub => Some("\u{f06a9}"),
             Kind::Menu | Kind::System => Some(menu_glyph(&e.key)),
+            Kind::Device => Some(e.glyph.unwrap_or("\u{f00af}")),
             Kind::Key => Some("\u{f030c}"),
         };
         match glyph {
@@ -2545,6 +2694,7 @@ fn mode_label(m: Mode) -> &'static str {
         Mode::Menu => "System",
         Mode::Keys => "Keys",
         Mode::Setup => "Setup",
+        Mode::Bluetooth => "Bluetooth",
     }
 }
 
@@ -2571,6 +2721,7 @@ pub fn paint_input(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32, w: f3
         Mode::Menu => "\u{f011}",
         Mode::Keys => "\u{f030c}",
         Mode::Setup => "\u{f013}",
+        Mode::Bluetooth => "\u{f00af}",
         Mode::All => "\u{f002}",
     };
     let gf = Font { family: crate::theme::ICON_FONT, size: 18.0, weight: 400 };
@@ -2604,6 +2755,7 @@ pub fn paint_input(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32, w: f3
                 Mode::Menu => "Power, toggles, audio, displays",
                 Mode::Keys => "Search key binds",
                 Mode::Setup => "Filter all settings",
+                Mode::Bluetooth => "Devices: connect, pair, forget",
             };
             let hw = c.text(tx + 8.0, cy, hint, qf, t.faint);
             if p.mode == Mode::All {
@@ -2744,7 +2896,10 @@ pub fn paint_main(
         Some(s) => (&s.items, s.sel, s.scroll),
         None => (&p.results, p.sel, p.scroll),
     };
-    let rows = (((y + h - 6.0 - cy) / ROW_H).floor().max(1.0)) as usize;
+    // Bluetooth groups its rows (paired / nearby): headings take about a row each.
+    let grouped = p.mode == Mode::Bluetooth && p.sub.is_none();
+    let groups = if grouped { items.iter().map(|e| e.group.as_str()).filter(|g| !g.is_empty()).collect::<std::collections::BTreeSet<_>>().len() } else { 0 };
+    let rows = ((((y + h - 6.0 - cy) / ROW_H).floor() as usize).saturating_sub(groups)).max(1);
     p.rows.set(rows);
     let mut scroll = scroll;
     follow(&sel, &mut scroll, rows);
@@ -2752,18 +2907,23 @@ pub fn paint_main(
         c.text(x + pad, cy + ROW_H / 2.0, "No matches", ui_font(t, t.fs_body, false), t.muted);
     }
     let lw = match p.mode {
-        Mode::All | Mode::Menu | Mode::Keys | Mode::Setup => w,
+        Mode::All | Mode::Menu | Mode::Keys | Mode::Setup | Mode::Bluetooth => w,
         Mode::Clipboard => (w * 0.46).max(CLIP_LIST_W),
         _ => (w * 0.36).max(PICK_LIST_W),
     };
     let list_top = cy;
     let show_sel = p.area == Area::Main;
+    let mut last_group: Option<&str> = None;
     for (i, e) in items.iter().enumerate().skip(scroll).take(rows) {
+        if grouped && !e.group.is_empty() && last_group != Some(e.group.as_str()) {
+            cy = main_section(c, t, x, cy - 4.0, &e.group) + 2.0;
+        }
+        last_group = Some(e.group.as_str());
         row(c, t, e, x, cy, lw, show_sel && i == sel);
         hits.push(x, cy, lw, ROW_H, Hit::Row(i));
         cy += ROW_H;
     }
-    if !matches!(p.mode, Mode::All | Mode::Menu | Mode::Keys) {
+    if !matches!(p.mode, Mode::All | Mode::Menu | Mode::Keys | Mode::Bluetooth) {
         if let Some((pv, sw)) = items.get(sel).and_then(|e| e.preview.as_ref()) {
             c.rect(x + lw, list_top, t.border, y + h - list_top - 8.0, t.line);
             paint_preview(c, t, pv, sw, x + lw + 8.0, list_top, w - lw - 16.0, y + h - list_top - 8.0);
@@ -2812,6 +2972,8 @@ pub fn footer(p: &Palette, ai: Option<&AiView>, area: Area) -> (String, Option<(
                     Mode::Menu => format!("enter run · type to filter · {back}"),
                     Mode::Keys => format!("enter runs the bind · type to filter · {back}"),
                     Mode::Setup => String::new(),
+                    Mode::Bluetooth if p.sub.is_some() => "enter run · esc back".to_string(),
+                    Mode::Bluetooth => format!("enter connect / disconnect / pair · tab actions · type to filter · {back}"),
                     Mode::Themes | Mode::Backgrounds => format!("↑↓ preview · enter apply · type to filter · {back}"),
                     Mode::All if p.sub.is_some() => "enter run · esc back".to_string(),
                     Mode::All if p.query.is_empty() => "↑↓←→ move · enter open · tab actions · type to search · F1 keys · esc close".to_string(),

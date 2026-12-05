@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>luneo M11c – Bluetooth</title>
+<style>
+/* Ember tokens (same as mockups/m12c) */
+body {
+  --font: "JetBrainsMono Nerd Font", monospace;
+  --surface: #000; --surface-2: #0e0e0e; --surface-hi: #1a1a1a; --line: #2a2a2a; --line-strong: #3a3a3a;
+  --text: #d8d2c6; --muted: #7d776c; --faint: #4a463f; --accent: #e68e0d; --on-accent: #000; --active: #00f0ff;
+  --warn: #d35f5f; --ok: #7fb069;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #20242a; color: #ddd; font: 13px "Adwaita Sans", sans-serif; }
+header.ctl { position: sticky; top: 0; z-index: 10; display: flex; gap: 10px; align-items: center; padding: 8px 16px; background: #111; border-bottom: 1px solid #333; flex-wrap: wrap; }
+header.ctl button { background: #222; color: #ccc; border: 1px solid #444; border-radius: 4px; padding: 4px 10px; font: inherit; cursor: pointer; }
+header.ctl button.on { background: #e68e0d; color: #000; border-color: #e68e0d; }
+header.ctl .hint { color: #777; margin-left: auto; }
+.note { padding: 8px 16px; color: #aaa; max-width: 1300px; line-height: 1.45; }
+.note b { color: #ddd; }
+.stage { padding: 8px 16px 40px; }
+.screen { position: relative; width: 1280px; height: 800px; overflow: hidden; border-radius: 4px;
+  background: #303640 url("../m1/wall.jpg") center / cover; font-family: var(--font); color: var(--text); font-size: 13px; }
+.dim { position: absolute; inset: 0; background: rgba(0,0,0,.4); }
+.card { position: absolute; left: 32px; top: 32px; width: 1216px; height: 736px; background: var(--surface);
+  border: 1px solid var(--line-strong); display: flex; flex-direction: column; }
+.search { height: 56px; flex: none; display: flex; align-items: center; gap: 12px; padding: 0 16px; border-bottom: 1px solid var(--line); }
+.search .glyph { color: var(--accent); font-size: 18px; width: 18px; }
+.search .chip { font-size: 12px; padding: 4px 10px; background: var(--accent); color: var(--on-accent); font-weight: 700; }
+.search .q { font-size: 17px; color: var(--faint); flex: 1; border-left: 2px solid var(--accent); padding-left: 6px; }
+.search .hints { color: var(--muted); font-size: 12px; display: flex; gap: 22px; }
+.status { height: 38px; flex: none; display: flex; align-items: center; gap: 14px; padding: 0 16px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+.status .clock { color: var(--accent); font-size: 15px; } .status .date { font-size: 14px; color: var(--muted); }
+.status .r { margin-left: auto; display: flex; gap: 18px; align-items: center; }
+.status .meter { display: inline-block; width: 46px; height: 5px; background: var(--surface-hi); vertical-align: middle; margin-left: 6px; }
+.status .meter i { display: block; height: 5px; width: 18%; background: var(--accent); }
+.body { flex: 1; display: flex; gap: 8px; padding: 8px; min-height: 0; }
+.left { flex: 1; border: 1px solid var(--line); position: relative; overflow: hidden; display: flex; flex-direction: column; }
+.right { width: 400px; flex: none; display: flex; flex-direction: column; gap: 8px; }
+.box { border: 1px solid var(--line); padding: 10px 12px; position: relative; }
+.lbl { color: var(--faint); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; display: flex; align-items: center; gap: 8px; }
+.lbl .x { margin-left: auto; text-transform: none; letter-spacing: 0; color: var(--muted); font-size: 12px; }
+.foot { height: 34px; flex: none; border-top: 1px solid var(--line); display: flex; align-items: center; padding: 0 16px; color: var(--muted); font-size: 12px; }
+.foot .r { margin-left: auto; color: var(--faint); }
+/* rows */
+.sec { padding: 12px 18px 4px; }
+.row { height: 40px; display: flex; align-items: center; padding: 0 18px; gap: 14px; flex: none; }
+.row.sel { background: var(--surface-hi); box-shadow: inset 2px 0 0 var(--accent); }
+.row .ic { width: 18px; text-align: center; color: var(--muted); font-size: 15px; }
+.row.sel .ic { color: var(--accent); }
+.row .t { flex: 1; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .t .s { color: var(--faint); font-size: 12px; margin-left: 10px; }
+.row .m { color: var(--muted); font-size: 12px; display: flex; gap: 10px; align-items: center; }
+.row .m .on { color: var(--active); }
+.row .k { width: 64px; text-align: right; color: var(--faint); font-size: 11px; letter-spacing: .05em; }
+.row.dim .t { color: var(--muted); }
+.bat { display: inline-flex; align-items: center; gap: 4px; }
+.bat b { display: inline-block; width: 20px; height: 9px; border: 1px solid var(--muted); position: relative; }
+.bat b i { position: absolute; left: 1px; top: 1px; bottom: 1px; background: var(--muted); }
+.bat.low { color: var(--warn); } .bat.low b { border-color: var(--warn); } .bat.low b i { background: var(--warn); }
+.sig { display: inline-flex; gap: 2px; align-items: flex-end; height: 11px; }
+.sig i { width: 3px; background: var(--faint); } .sig i.f { background: var(--muted); }
+.tog { width: 34px; height: 16px; border: 1px solid var(--line-strong); position: relative; display: inline-block; }
+.tog i { position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; background: var(--muted); }
+.tog.on { border-color: var(--accent); } .tog.on i { left: 20px; background: var(--accent); }
+.spin { color: var(--accent); }
+/* tiles */
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+.tile { border: 1px solid var(--line-strong); height: 56px; padding: 8px 10px; display: flex; gap: 10px; align-items: center; }
+.tile .ic { width: 20px; text-align: center; color: var(--muted); font-size: 16px; }
+.tile .a { font-weight: 700; } .tile .b { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 130px; }
+.tile.on { border-color: var(--accent); } .tile.on .ic { color: var(--accent); }
+.tile.sel { background: var(--surface-hi); }
+/* notifications (simplified) */
+.notif { display: flex; gap: 12px; margin-top: 10px; }
+.notif .av { width: 34px; height: 34px; background: var(--surface-hi); color: var(--accent); display: flex; align-items: center; justify-content: center; flex: none; }
+.notif .h { font-weight: 700; } .notif .b { color: var(--muted); margin-top: 2px; }
+/* actions popover */
+.pop { position: absolute; width: 300px; background: var(--surface-2); border: 1px solid var(--accent); z-index: 3; box-shadow: 0 10px 30px rgba(0,0,0,.6); padding: 5px 0; }
+.pop .o { height: 30px; display: flex; align-items: center; padding: 0 14px; color: var(--muted); gap: 10px; }
+.pop .o.on { background: var(--surface-hi); color: var(--text); }
+.pop .o .t { margin-left: auto; color: var(--faint); font-size: 11px; }
+.pop .o.danger { color: var(--warn); }
+/* dialog */
+.dlg { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 440px; background: var(--surface); border: 1px solid var(--accent);
+  box-shadow: 0 16px 50px rgba(0,0,0,.7); padding: 18px 20px; z-index: 6; }
+.dlg h3 { margin: 0 0 6px; font-size: 15px; }
+.dlg p { margin: 0 0 14px; color: var(--muted); line-height: 1.5; }
+.dlg .code { font-size: 34px; letter-spacing: .18em; text-align: center; color: var(--text); margin: 6px 0 16px; }
+.dlg .inp { border: 1px solid var(--line-strong); height: 34px; display: flex; align-items: center; padding: 0 10px; font-size: 16px; margin-bottom: 14px; }
+.dlg .inp i { width: 2px; height: 18px; background: var(--accent); display: inline-block; margin-left: 2px; }
+.dlg .bar { height: 4px; background: var(--surface-hi); margin-bottom: 14px; } .dlg .bar i { display: block; height: 4px; width: 72%; background: var(--accent); }
+.dlg .btns { display: flex; gap: 10px; justify-content: flex-end; }
+.dlg .btns span { border: 1px solid var(--line-strong); padding: 4px 12px; color: var(--muted); }
+.dlg .btns span.pri { border-color: var(--accent); color: var(--text); }
+/* toast */
+.toast { position: absolute; right: 18px; width: 380px; background: var(--surface); border: 1px solid var(--line-strong); padding: 12px 14px; z-index: 6; box-shadow: 0 10px 30px rgba(0,0,0,.6); display: flex; gap: 12px; }
+.toast .ic { width: 34px; height: 34px; background: var(--surface-hi); color: var(--accent); display: flex; align-items: center; justify-content: center; font-size: 17px; flex: none; }
+.toast .t { font-weight: 700; } .toast .b { color: var(--muted); margin-top: 3px; }
+.toast.warn { border-color: var(--warn); } .toast.warn .ic { color: var(--warn); }
+.empty { color: var(--muted); padding: 30px 18px; line-height: 1.6; }
+</style>
+</head>
+<body>
+<header class="ctl">
+  <button data-s="dash" class="on">1 Dashboard tile</button>
+  <button data-s="mode">2 Bluetooth mode (searching)</button>
+  <button data-s="actions">3 Tab actions</button>
+  <button data-s="confirm">4 Pairing: confirm code</button>
+  <button data-s="pin">5 Pairing: type PIN</button>
+  <button data-s="off">6 Bluetooth off</button>
+  <button data-s="toasts">7 Toasts</button>
+  <span class="hint">Device names are examples (no device is paired yet)</span>
+</header>
+<div class="note">
+  <b>M11c Bluetooth</b> (proposal 2026-12-05): a tile in Quick settings (space toggles, enter opens the mode), a Bluetooth panel mode
+  (paired devices on top, nearby devices below; searching only while the mode is open), a pairing dialog when a device asks for a code,
+  device names in the normal search ("kopf" + enter connects), toasts on connect/disconnect and low battery.
+  Actions for CLI/AI/MCP: power, connect, disconnect (undo); pair and forget ask on screen.
+</div>
+<div class="stage"><div class="screen" id="screen"></div></div>
+<script>
+const NF = { bt: "󰂯", btoff: "󰂲", head: "󰋋", mouse: "󰍽", kbd: "󰌌", phone: "󰝲", spk: "󰓃", pad: "󰊖", dev: "󰂯", dnd: "󰂛", cup: "󰅶", vol: "󰕾", search: "", warn: "󰀦" };
+const PAIRED = [
+  { ic: "head", n: "Sony WH-1000XM5", conn: true, bat: 80, kind: "AUDIO" },
+  { ic: "mouse", n: "Logitech MX Master 3S", conn: true, bat: 35, kind: "MOUSE" },
+  { ic: "kbd", n: "Keychron K3", conn: false, kind: "KEYBOARD" },
+  { ic: "phone", n: "Pixel 8", conn: false, kind: "PHONE" },
+];
+const NEAR = [
+  { ic: "spk", n: "JBL Flip 6", sig: 4, kind: "AUDIO" },
+  { ic: "pad", n: "Xbox Wireless Controller", sig: 3, kind: "GAMEPAD" },
+  { ic: "dev", n: "LE-Bose QC Earbuds", sig: 2, kind: "AUDIO" },
+  { ic: "dev", n: "4C:87:5D:1A:0E:93", sig: 1, kind: "", dim: true },
+];
+let state = "dash";
+
+const bat = (p) => `<span class="bat${p <= 20 ? " low" : ""}"><b><i style="width:${Math.round(p * .16)}px"></i></b>${p} %</span>`;
+const sig = (n) => `<span class="sig">${[4, 6, 8, 11].map((h, i) => `<i style="height:${h}px" class="${i < n ? "f" : ""}"></i>`).join("")}</span>`;
+
+function search(chip, q, hints) {
+  return `<div class="search"><span class="glyph">${chip ? NF.bt : NF.search}</span>${chip ? `<span class="chip">${chip}</span>` : ""}<span class="q">${q}</span>
+    ${hints ? `<span class="hints"><span>= calc</span><span>&gt; run</span><span>? web</span><span>&lt; AI</span><span>F1 keys</span></span>` : ""}</div>`;
+}
+function status() {
+  return `<div class="status"><span class="clock">08:51</span><span class="date">Sat 5 Dec</span><span class="r">
+    <span>CPU<span class="meter"><i></i></span></span><span>RAM<span class="meter"><i style="width:10%"></i></span></span><span>GPU<span class="meter"><i style="width:5%"></i></span></span>
+    <span>Wired connection 1</span><span>${NF.bt} 2</span><span>79%</span></span></div>`;
+}
+function right(btOn, sel) {
+  const bt = btOn
+    ? `<div class="tile on${sel ? " sel" : ""}"><span class="ic">${NF.bt}</span><div><div class="a">Bluetooth</div><div class="b">WH-1000XM5 · 80 % +1</div></div></div>`
+    : `<div class="tile${sel ? " sel" : ""}"><span class="ic">${NF.btoff}</span><div><div class="a">Bluetooth</div><div class="b">off</div></div></div>`;
+  return `<div class="right">
+    <div class="box" style="flex:1"><div class="lbl">Notifications 1<span class="x">Clear all</span></div>
+      <div class="notif"><div class="av">L</div><div><div class="h">Screenshot copied</div><div class="b">screenshot-2026-12-05_08-47-29.png</div></div></div></div>
+    <div class="box"><div class="lbl">Quick settings</div><div class="tiles">
+      <div class="tile"><span class="ic">${NF.dnd}</span><div><div class="a">Do not disturb</div><div class="b">off</div></div></div>
+      <div class="tile"><span class="ic">${NF.cup}</span><div><div class="a">Stay awake</div><div class="b">off</div></div></div>
+      <div class="tile"><span class="ic">${NF.vol}</span><div><div class="a">Audio</div><div class="b">WH-1000XM5</div></div></div>
+      ${bt}</div></div></div>`;
+}
+function dashLeft() {
+  const rec = [["", "Setup", "Super Ctrl S", "KEYS"], ["", "Terminal", "Super Return", "KEYS"], [NF.head, "Sony WH-1000XM5", "connected · 80 %", "BLUETOOTH"], [NF.dnd, "Do not disturb", "off", "SYSTEM"], [NF.vol, "Audio output", "WH-1000XM5", "SYSTEM"], ["", "kitty", "Terminal emulator", "APP"]];
+  return `<div class="left"><div class="sec"><div class="lbl">Workspaces</div></div><div style="padding:6px 18px 4px;display:flex;gap:10px;align-items:center;color:var(--muted)">DP-2 <span style="border:1px solid var(--line-strong);padding:4px 10px;color:var(--active)">2</span> eDP-1 <span style="border:1px solid var(--line-strong);padding:4px 10px">3</span></div>
+    <div class="sec"><div class="lbl">Recent</div></div>
+    ${rec.map(([ic, t, m, k], i) => `<div class="row${i == 2 ? " sel" : ""}"><span class="ic">${ic}</span><span class="t">${t}</span><span class="m">${m}</span><span class="k">${k}</span></div>`).join("")}</div>`;
+}
+function modeLeft(opts = {}) {
+  const off = opts.off;
+  let h = `<div class="left">`;
+  h += `<div class="row${opts.sel === -1 ? " sel" : ""}" style="margin-top:6px"><span class="ic">${off ? NF.btoff : NF.bt}</span><span class="t">Bluetooth<span class="s">${off ? "adapter off" : "archlinux · visible while searching"}</span></span><span class="m"><span class="tog${off ? "" : " on"}"><i></i></span></span><span class="k"></span></div>`;
+  if (off) {
+    h += `<div class="sec"><div class="lbl">Paired 4</div></div>`;
+    h += PAIRED.map(d => `<div class="row dim"><span class="ic">${NF[d.ic]}</span><span class="t">${d.n}</span><span class="m">—</span><span class="k">${d.kind}</span></div>`).join("");
+    h += `<div class="empty">Bluetooth is off. <span style="color:var(--text)">space</span> turns it on (also unblocks rfkill).</div>`;
+    return h + `</div>`;
+  }
+  h += `<div class="sec"><div class="lbl">Paired 4</div></div>`;
+  PAIRED.forEach((d, i) => {
+    const m = d.conn ? `<span class="on">connected</span>${d.bat != null ? bat(d.bat) : ""}` : `<span>not connected</span>`;
+    h += `<div class="row${opts.sel === i ? " sel" : ""}"><span class="ic">${NF[d.ic]}</span><span class="t">${d.n}</span><span class="m">${m}</span><span class="k">${d.kind}</span></div>`;
+  });
+  h += `<div class="sec"><div class="lbl">Nearby <span class="spin">◐</span><span style="text-transform:none;letter-spacing:0;color:var(--muted)">searching …</span></div></div>`;
+  NEAR.forEach((d, i) => {
+    h += `<div class="row${d.dim ? " dim" : ""}${opts.sel === 10 + i ? " sel" : ""}"><span class="ic">${NF[d.ic]}</span><span class="t">${d.n}</span><span class="m">${sig(d.sig)}${opts.sel === 10 + i ? `<span style="color:var(--text)">enter pairs</span>` : ""}</span><span class="k">${d.kind}</span></div>`;
+  });
+  return h + `</div>`;
+}
+
+function render() {
+  const s = document.getElementById("screen");
+  let card, extra = "";
+  const foot = (l, r = "") => `<div class="foot">${l}<span class="r">${r}</span></div>`;
+  if (state === "dash") {
+    card = search("", "Search apps, windows, actions, settings …", true) + status() + `<div class="body">${dashLeft()}${right(true, false)}</div>`
+      + foot("↑↓←→ move · enter open · tab actions · type to search · F1 keys · esc close");
+  } else if (state === "toasts") {
+    card = null;
+    extra = `<div class="toast" style="top:18px"><div class="ic">${NF.head}</div><div><div class="t">Sony WH-1000XM5 connected</div><div class="b">Battery 80 % · audio output switched</div></div></div>
+      <div class="toast" style="top:96px"><div class="ic">${NF.kbd}</div><div><div class="t">Keychron K3 disconnected</div><div class="b">Bluetooth</div></div></div>
+      <div class="toast warn" style="top:174px"><div class="ic">${NF.mouse}</div><div><div class="t">Logitech MX Master 3S: 10 %</div><div class="b">Battery low</div></div></div>`;
+  } else {
+    const off = state === "off";
+    const sel = { mode: 10, actions: 0, confirm: 10, pin: 12, off: -1 }[state];
+    card = search("Bluetooth", "Filter devices", false) + status() + `<div class="body">${modeLeft({ sel, off })}${right(!off, false)}</div>`;
+    if (state === "actions") {
+      extra = `<div class="pop" style="left:560px;top:${32 + 56 + 38 + 8 + 6 + 40 + 30 + 40 - 2}px">
+        <div class="o on">Disconnect<span class="t">enter</span></div><div class="o">Rename …</div><div class="o">Trusted<span class="t">on</span></div>
+        <div class="o">Use as audio output</div><div class="o danger">Forget device …<span class="t">asks</span></div></div>`;
+      card += foot("↑↓ choose · enter run · esc back");
+    } else if (state === "off") {
+      card += foot("space on/off · esc close");
+    } else {
+      card += foot("↑↓ move · enter connect / pair · tab actions · space on/off · del forget · esc close", "searching · 2 min left");
+    }
+    if (state === "confirm") {
+      extra = `<div class="dlg"><h3>Pair with JBL Flip 6?</h3><p>Check that the device shows the same code.</p><div class="code">482 913</div>
+        <div class="bar"><i></i></div><div class="btns"><span>Cancel · esc</span><span class="pri">Pair · enter</span></div></div>`;
+    } else if (state === "pin") {
+      extra = `<div class="dlg"><h3>Pair with LE-Bose QC Earbuds</h3><p>The device asks for a PIN. Type the one from its manual (often 0000).</p>
+        <div class="inp">0000<i></i></div><div class="bar"><i></i></div><div class="btns"><span>Cancel · esc</span><span class="pri">Pair · enter</span></div></div>`;
+    }
+  }
+  s.innerHTML = card ? `<div class="dim"></div><div class="card">${card}</div>${extra}` : extra;
+}
+document.querySelectorAll("header button").forEach(b => b.onclick = () => {
+  state = b.dataset.s;
+  document.querySelectorAll("header button").forEach(x => x.classList.toggle("on", x === b));
+  render();
+});
+render();
+</script>
+</body>
+</html>

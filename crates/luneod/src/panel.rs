@@ -93,6 +93,9 @@ pub enum Hit {
     SetupMon(usize),
     /// Keep dialog buttons (M12c).
     KeepYes,
+    /// Bluetooth pairing dialog buttons.
+    PairYes,
+    PairNo,
     KeepRevert,
 }
 

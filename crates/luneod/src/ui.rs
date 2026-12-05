@@ -60,6 +60,8 @@ pub struct Ui {
     pub min: crate::minimize::State,
     /// Open "Keep this display setting?" question (M12c).
     pub keep: Option<crate::monitors::Keep>,
+    /// Bluetooth pairing question (M11c).
+    pub bt_prompt: Option<crate::bluetooth::Prompt>,
     /// Outputs seen since start (None before the first monitor list): new ones get a hint.
     pub seen_outputs: Option<std::collections::HashSet<String>>,
 }
@@ -94,7 +96,8 @@ pub fn redraw(app: &mut App, role: &Role) {
         | Role::RecPill(_)
         | Role::CamBubble(_)
         | Role::Preview(_)
-        | Role::Keep(_) => {}
+        | Role::Keep(_)
+        | Role::BtPrompt(_) => {}
     }
 }
 
@@ -415,7 +418,7 @@ pub fn feed_hit(app: &mut App, h: Hit) {
         }
         Hit::Workspace(_) | Hit::Open | Hit::Row(_) | Hit::Preview | Hit::Quick(_) => {}
         Hit::SetupNav(_) | Hit::SetupRow(_) | Hit::SetupBar(..) | Hit::SetupToggle(_) | Hit::SetupMenu(_) | Hit::SetupMon(_) => {}
-        Hit::KeepYes | Hit::KeepRevert => {}
+        Hit::KeepYes | Hit::KeepRevert | Hit::PairYes | Hit::PairNo => {}
     }
     card::refresh(app);
 }
@@ -583,6 +586,11 @@ pub fn input(app: &mut App, ev: Input) {
             card::refresh(app);
         }
         Input::Scroll(Role::Card, dy) => card::scroll(app, dy),
+        Input::Key(ref k) if crate::bluetooth::prompt_active(app) => {
+            crate::bluetooth::prompt_key(app, k);
+        }
+        Input::Click(ref r @ Role::BtPrompt(_), x, y) => crate::bluetooth::prompt_click(app, &r.clone(), x, y),
+        Input::Enter(Role::BtPrompt(_)) | Input::Leave(Role::BtPrompt(_)) | Input::Motion(Role::BtPrompt(_), ..) | Input::Release(Role::BtPrompt(_), ..) | Input::Scroll(Role::BtPrompt(_), _) => {}
         Input::Key(ref k) if crate::monitors::keep_active(app) => {
             crate::monitors::keep_key(app, k);
         }

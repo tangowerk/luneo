@@ -614,7 +614,8 @@ fn hits_extend(into: &mut Hits, from: Hits) {
 
 /// A quick setting tile: glyph, title, state; "on" fills it with the accent.
 fn tile(c: &mut Canvas, t: &Theme, e: &palette::Entry, x: f32, y: f32, w: f32, sel: bool) {
-    let on = e.detail == "on";
+    // Bluetooth shows its connected device instead of "on".
+    let on = e.detail == "on" || (e.key == "menu:bluetooth" && e.detail != "off" && e.detail != "no adapter");
     let r = t.radius;
     let (bg, fg, sub) = if on { (t.accent, t.on_accent, t.on_accent) } else { (t.surface, t.text, t.muted) };
     c.rrect(x, y, w, TILE_H, r, bg);
@@ -926,6 +927,7 @@ pub fn snapshot(app: &mut App, scale: f32, query: &str) -> Result<Vec<(String, (
         ("clipboard".into(), palette::Mode::Clipboard, String::new(), (ow, oh)),
         ("emoji".into(), palette::Mode::Emoji, String::new(), (ow, oh)),
         ("menu".into(), palette::Mode::Menu, String::new(), (ow, oh)),
+        ("bluetooth".into(), palette::Mode::Bluetooth, String::new(), (ow, oh)),
         ("keys".into(), palette::Mode::Keys, String::new(), (ow, oh)),
         ("setup".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-colour".into(), palette::Mode::Setup, String::new(), (ow, oh)),

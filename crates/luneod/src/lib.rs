@@ -8,6 +8,7 @@ pub mod apps;
 pub mod apptheme;
 pub mod hyprconf;
 pub mod setup;
+pub mod bluetooth;
 pub mod monitors;
 pub mod audio;
 pub mod background;
