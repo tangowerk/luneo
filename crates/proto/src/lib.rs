@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 pub const MAX_LINE: usize = 64 * 1024;
 
 /// Methods besides the actions themselves.
+pub mod claude;
+
 pub mod method {
     /// `{"name","params"?,"dry_run"?,"confirm"?}` → [`super::RunResult`]
     pub const RUN: &str = "action.run";

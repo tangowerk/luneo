@@ -26,6 +26,12 @@ pub struct Load {
     pub cpu: Meter,
     pub ram: Meter,
     pub gpu: Option<Meter>,
+    /// Online CPUs.
+    pub cores: usize,
+    /// RAM in use and in total, GB.
+    pub ram_gb: (f32, f32),
+    /// Claude Code's subscription limits as `luneo claude-statusline` last saw them (B-096).
+    pub claude: Option<luneo_proto::claude::Limits>,
     prev_cpu: Option<(u64, u64)>,
     gpu_path: Option<Option<PathBuf>>,
 }
@@ -57,8 +63,13 @@ impl Load {
             };
             if let (Some(t), Some(a)) = (kb("MemTotal:"), kb("MemAvailable:")) {
                 self.ram.value = (1.0 - a / t).clamp(0.0, 1.0);
+                self.ram_gb = ((t - a) / 1048576.0, t / 1048576.0);
             }
         }
+        if self.cores == 0 {
+            self.cores = std::thread::available_parallelism().map_or(0, |n| n.get());
+        }
+        self.claude = std::fs::read_to_string(luneo_proto::claude::limits_path()).ok().and_then(|t| serde_json::from_str(&t).ok());
         let path = self.gpu_path.get_or_insert_with(find_gpu);
         self.gpu = path
             .as_ref()

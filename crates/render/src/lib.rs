@@ -604,6 +604,22 @@ impl Canvas<'_> {
         self.c.insts.push(Inst { rect, color, a: [5.0, hw, 0.0, 0.0], b: [ax, ay, bx, by] });
     }
 
+    /// Ring segment (gauge arc) around (cx, cy) of radius `r` and width `w`, with butt ends, from
+    /// angle `a0` to `a1` (radians, counter-clockwise from the +x axis, y pointing up as on paper;
+    /// `a1 - a0` at most pi). A gauge's upper half: `a0 = pi * (1 - fraction)`, `a1 = pi`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn arc(&mut self, cx: f32, cy: f32, r: f32, w: f32, a0: f32, a1: f32, c: Rgba) {
+        if w <= 0.0 || r <= 0.0 || c.3 == 0 || a1 <= a0 {
+            return;
+        }
+        let s = self.s;
+        let (px, py) = ((cx + self.dx) * s, (cy + self.dy) * s);
+        let (pr, hw) = (r * s, w * s / 2.0);
+        let m = pr + hw + 1.0;
+        let color = self.color(c);
+        self.c.insts.push(Inst { rect: [px - m, py - m, 2.0 * m, 2.0 * m], color, a: [7.0, a0, a1, 0.0], b: [px, py, pr, hw] });
+    }
+
     /// Filled triangle.
     pub fn triangle(&mut self, p: [(f32, f32); 3], c: Rgba) {
         if c.3 == 0 {

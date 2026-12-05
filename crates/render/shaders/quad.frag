@@ -159,6 +159,17 @@ void triangle() {
     o_color = v_color * clamp(0.5 - dist, 0.0, 1.0);
 }
 
+// Ring segment with butt ends: centre v_b.xy, radius v_b.z, half width v_b.w, from angle v_a.y
+// to v_a.z (radians, counter-clockwise from +x with y up; span at most pi).
+void arc() {
+    vec2 q = vec2(gl_FragCoord.x - v_b.x, v_b.y - gl_FragCoord.y);
+    float ring = abs(length(q) - v_b.z) - v_b.w;
+    vec2 n0 = vec2(sin(v_a.y), -cos(v_a.y)), n1 = vec2(-sin(v_a.z), cos(v_a.z));
+    float wedge = max(dot(q, n0), dot(q, n1));
+    float d = max(ring, wedge);
+    o_color = v_color * clamp(0.5 - d, 0.0, 1.0);
+}
+
 void main() {
     if (v_a.x < 0.5) shape();
     else if (v_a.x < 1.5) vector_glyph();
@@ -166,5 +177,6 @@ void main() {
     else if (v_a.x < 3.5) image();
     else if (v_a.x < 4.5) backdrop();
     else if (v_a.x < 5.5) segment();
-    else triangle();
+    else if (v_a.x < 6.5) triangle();
+    else arc();
 }

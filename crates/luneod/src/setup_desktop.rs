@@ -30,6 +30,8 @@ enum Row {
     Crash,
     /// `[drives] automount`.
     Automount,
+    /// Claude Code's status line feeds the subscription gauges (agents.claude_limits).
+    ClaudeLimits,
 }
 
 const PROFILES: [&str; 4] = ["", "power-saver", "balanced", "performance"];
@@ -78,7 +80,7 @@ impl Page {
 fn rows(app: &App) -> Vec<Row> {
     let n = crate::wsmap::monitors(app).len();
     let mut r: Vec<Row> = (0..n).map(Row::Grid).collect();
-    r.extend([Row::LidDocked, Row::LidAlone, Row::ZoomStep, Row::PopCenter, Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::Power(0), Row::Power(1), Row::Crash, Row::Automount]);
+    r.extend([Row::LidDocked, Row::LidAlone, Row::ZoomStep, Row::PopCenter, Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::ClaudeLimits, Row::Power(0), Row::Power(1), Row::Crash, Row::Automount]);
     r
 }
 
@@ -98,6 +100,7 @@ fn changed(app: &App, r: Row) -> bool {
         Row::Power(i) => power_val(&app.core.config.power, i) != power_val(&Default::default(), i),
         Row::Crash => app.core.config.crash.toasts != crate::config::CrashCfg::default().toasts,
         Row::Automount => app.core.config.drives.automount != crate::config::DrivesCfg::default().automount,
+        Row::ClaudeLimits => crate::agents::statusline_on(),
     }
 }
 
@@ -209,6 +212,16 @@ fn change(app: &mut App, r: Row, d: i64) {
             let v = !app.core.config.drives.automount;
             set(app, "drives.automount", (v != crate::config::DrivesCfg::default().automount).then_some(json!(v)));
         }
+        Row::ClaudeLimits => claude_limits(app, !crate::agents::statusline_on()),
+    }
+}
+
+/// Switches Claude Code's status line through the journaled action (undo works).
+fn claude_limits(app: &mut App, on: bool) {
+    let c = luneo_proto::Call { name: "agents.claude_limits".into(), params: json!({ "on": on }) };
+    match crate::actions::run(app, c, false, false, true) {
+        Ok(r) => note(app, &r.effect, false),
+        Err(e) => note(app, &e.message, true),
     }
 }
 
@@ -241,6 +254,10 @@ fn reset(app: &mut App, r: Row) {
         Row::Automount => {
             set(app, "drives.automount", None);
             note(app, "back to luneo's default", false);
+            return;
+        }
+        Row::ClaudeLimits => {
+            claude_limits(app, false);
             return;
         }
     };
@@ -287,7 +304,7 @@ pub fn left(app: &mut App) -> bool {
             app.ui.setup.desktop.col -= 1;
             true
         }
-        Row::Grid(_) | Row::PopCenter | Row::Agent(_) | Row::Crash | Row::Automount => false,
+        Row::Grid(_) | Row::PopCenter | Row::Agent(_) | Row::Crash | Row::Automount | Row::ClaudeLimits => false,
         _ => {
             change(app, r, -1);
             true
@@ -329,7 +346,7 @@ pub fn scroll(app: &mut App, delta: i64) {
 pub fn hint(app: &App) -> &'static str {
     match rows(app).get(app.ui.setup.desktop.sel) {
         Some(Row::Grid(_)) => "←→ workspace (or type 1…0) · space give it to this monitor · del split evenly · tab sections",
-        Some(Row::PopCenter | Row::Agent(_) | Row::Crash | Row::Automount) => "space on/off · del default · tab sections",
+        Some(Row::PopCenter | Row::Agent(_) | Row::Crash | Row::Automount | Row::ClaudeLimits) => "space on/off · del default · tab sections",
         _ => "←→ change · del default · tab sections · esc back",
     }
 }
@@ -516,6 +533,11 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 what(c, w);
                 toggle(c, t, vx, ly, agent_val(&app.core.config.agents, i));
             }
+            Row::ClaudeLimits => {
+                c.text(lx + 36.0, ly, "Show my Claude subscription limits", label_f, t.text);
+                what(c, "5-hour and weekly gauges in the panel's status line, from Claude Code's status line");
+                toggle(c, t, vx, ly, crate::agents::statusline_on());
+            }
             Row::Automount => {
                 c.text(lx + 36.0, ly, "Mount USB sticks and SD cards", label_f, t.text);
                 what(c, "when one is plugged in; a toast opens it, \"Eject …\" in the search removes it");
@@ -562,6 +584,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         Some(Row::Power(_)) => (
             "A profile you pick yourself stays until the power source changes again.",
             "←→ choose · del: luneo's default",
+        ),
+        Some(Row::ClaudeLimits) => (
+            "Puts luneo's command into Claude Code's settings (statusLine); your own status line keeps showing.",
+            "space on/off · del: off (Claude Code's settings as before)",
         ),
         Some(Row::Agent(_)) => (
             "Claude Code sessions show in the panel; toasts only when their terminal isn't focused.",

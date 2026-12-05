@@ -248,7 +248,78 @@ pub struct StatusView<'a> {
     pub sys: Option<&'a SysState>,
 }
 
-/// Meters, VPN, network and battery right-aligned at `right`, vertically centred on `cy`.
+pub struct Gauge {
+    pub name: &'static str,
+    /// 0..1
+    pub value: f32,
+    pub sub: Option<String>,
+    /// Greyed out: the value is old.
+    pub dim: bool,
+}
+
+const GAUGE_W: f32 = 84.0;
+const GAUGE_GAP: f32 = 26.0;
+/// Older than this, the subscription gauges are shown greyed with their time.
+const CLAUDE_STALE: i64 = 30 * 60;
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Local "Mon 09:00" (with_day) or "09:00" for a Unix time.
+fn local_hm(ts: i64, with_day: bool) -> String {
+    // SAFETY: localtime_r with valid pointers; tm is plain data.
+    let tm = unsafe {
+        let t = ts as libc::time_t;
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut tm);
+        tm
+    };
+    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    let hm = format!("{:02}:{:02}", tm.tm_hour, tm.tm_min);
+    if with_day { format!("{} {hm}", DAYS[tm.tm_wday.clamp(0, 6) as usize]) } else { hm }
+}
+
+/// The 5-hour and weekly gauges; a window past its reset is left out, old values are greyed.
+pub fn claude_gauges(l: &luneo_proto::claude::Limits) -> Vec<Gauge> {
+    let now = unix_now();
+    let stale = now - l.updated > CLAUDE_STALE;
+    let mut v = Vec::new();
+    for (name, w, day) in [("5H", l.five_hour, false), ("WEEK", l.seven_day, true)] {
+        let Some(w) = w.filter(|w| w.resets_at > now) else { continue };
+        let sub = if stale { format!("as of {}", local_hm(l.updated, false)) } else { format!("until {}", local_hm(w.resets_at, day)) };
+        v.push(Gauge { name, value: (w.used / 100.0).clamp(0.0, 1.0), sub: Some(sub), dim: stale });
+    }
+    v
+}
+
+/// A half-circle gauge in a GAUGE_W wide column at `x`, its arc's centre a little below `cy`.
+fn gauge(c: &mut Canvas, t: &Theme, g: &Gauge, x: f32, cy: f32) {
+    let (r, w) = (GAUGE_W / 2.0 - 6.0, 7.0);
+    let (ax, ay) = (x + GAUGE_W / 2.0, cy + 6.0);
+    let hot = g.value >= 0.85 && !g.dim;
+    let fill = if g.dim { t.faint } else if hot { t.warn } else { t.accent };
+    c.arc(ax, ay, r, w, 0.0, std::f32::consts::PI, t.surface_hi);
+    let f = g.value.clamp(0.01, 1.0);
+    c.arc(ax, ay, r, w, std::f32::consts::PI * (1.0 - f), std::f32::consts::PI, fill);
+    let pct = format!("{:.0}", g.value * 100.0);
+    let vf = num(t, t.fs_body + 4.0, false);
+    let sf = num(t, t.fs_small - 1.0, false);
+    let pw = c.measure(&pct, vf) + 2.0 + c.measure("%", sf);
+    let px = ax - pw / 2.0;
+    let pw0 = c.text(px, ay - 9.0, &pct, vf, if g.dim { t.muted } else { t.text });
+    c.text(px + pw0 + 2.0, ay - 7.0, "%", sf, t.muted);
+    let nf = num(t, t.fs_small, false);
+    let nw = c.measure(g.name, nf);
+    c.text(ax - nw / 2.0, ay + 12.0, g.name, nf, if hot { t.warn } else { t.muted });
+    if let Some(s) = &g.sub {
+        let s = fit(c, s, sf, GAUGE_W + GAUGE_GAP - 4.0);
+        let sw = c.measure(&s, sf);
+        c.text(ax - sw / 2.0, ay + 26.0, &s, sf, t.faint);
+    }
+}
+
+/// Gauges, VPN, network and battery right-aligned at `right`, vertically centred on `cy`.
 /// Returns the left edge of what was drawn.
 pub fn paint_status(c: &mut Canvas, t: &Theme, v: &StatusView, right: f32, cy: f32) -> f32 {
     let mut x = right;
@@ -293,24 +364,37 @@ pub fn paint_status(c: &mut Canvas, t: &Theme, v: &StatusView, right: f32, cy: f
         c.text(x, cy, I_VPN, icon(16.0), t.accent);
         x -= 14.0;
     }
-    let mut meters = vec![("CPU", v.load.cpu.value), ("RAM", v.load.ram.value)];
-    if let Some(g) = v.load.gpu {
-        meters.push(("GPU", g.value));
+    // Gauges (B-096): system load, then Claude Code's subscription limits when known.
+    let l = v.load;
+    let mut sys: Vec<Gauge> = vec![
+        Gauge { name: "CPU", value: l.cpu.value, sub: (l.cores > 0).then(|| format!("{} cores", l.cores)), dim: false },
+        Gauge { name: "RAM", value: l.ram.value, sub: (l.ram_gb.1 > 0.0).then(|| format!("{:.0} / {:.0} GB", l.ram_gb.0, l.ram_gb.1)), dim: false },
+    ];
+    if let Some(g) = l.gpu {
+        sys.push(Gauge { name: "GPU", value: g.value, sub: None, dim: false });
     }
-    for (name, value) in meters.into_iter().rev() {
-        let hot = value >= 0.85;
-        x -= 46.0;
-        let tr = t.radius_pill.min(3.0);
-        c.rrect(x, cy - 3.0, 46.0, 6.0, tr, t.surface_hi);
-        let fill = if hot { t.warn } else { t.accent };
-        if value > 0.0 {
-            c.rrect(x, cy - 3.0, (46.0 * value).max(3.0), 6.0, tr, fill);
+    let ai = l.claude.as_ref().map(claude_gauges).unwrap_or_default();
+    x -= 12.0;
+    for (i, g) in ai.iter().rev().enumerate() {
+        if i > 0 {
+            x -= GAUGE_GAP;
         }
-        let lf = num(t, t.fs_small, false);
-        x -= 6.0 + c.measure(name, lf);
-        c.text(x, cy, name, lf, if hot { t.warn } else { t.muted });
-        x -= 16.0;
+        x -= GAUGE_W;
+        gauge(c, t, g, x, cy);
     }
+    if !ai.is_empty() {
+        x -= GAUGE_GAP;
+        c.rect(x, cy - 30.0, t.border, 60.0, t.line);
+        x -= GAUGE_GAP;
+    }
+    for (i, g) in sys.iter().rev().enumerate() {
+        if i > 0 {
+            x -= GAUGE_GAP;
+        }
+        x -= GAUGE_W;
+        gauge(c, t, g, x, cy);
+    }
+    x -= 16.0;
     x
 }
 
