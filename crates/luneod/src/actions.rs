@@ -498,6 +498,13 @@ pub const ACTIONS: &[Def] = &[
         run: monitor_rules,
     },
     Def {
+        name: "hypr.entries",
+        class: Class::Reversible,
+        summary: "Set or remove the user's entries of a Hyprland list in luneo.toml: section window_rule / layer_rule (key = rule name), workspace_rule (key = workspace), exec (autostart, key = command); entry = the whole table (HL.*RuleSpec fields; enabled = false turns luneo's default off), null removes the user's entry (luneo's default applies again); Hyprland reloads",
+        schema: schema::<HyprEntriesParams>,
+        run: hypr_entries,
+    },
+    Def {
         name: "keys.bind",
         class: Class::Reversible,
         summary: "Set the user's key binds on key combinations ([[hypr.bind]] in luneo.toml; keys like \"SUPER + SHIFT + W\" or \"SUPER + code:20\"; each entry: desc plus one of luneo (luneo CLI command), exec (shell command) or dsp (+ args, a Hyprland dispatcher under hl.dsp), options repeating/locked/release; {unbind: true} switches luneo's default off; entries null goes back to luneo's defaults); Hyprland reloads",
@@ -694,6 +701,23 @@ struct LevelParams {
     delta: Option<i32>,
     /// Relative change in configured steps (osd.brightness_step).
     step: Option<i32>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct HyprEntriesParams {
+    /// window_rule, layer_rule, workspace_rule or exec.
+    section: String,
+    changes: Vec<HyprEntryChange>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct HyprEntryChange {
+    /// The rule's name, the workspace, or the autostart command.
+    key: String,
+    /// The whole entry; null removes the user's entry.
+    entry: Option<Json>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1338,6 +1362,58 @@ fn check_bind(keys: &str, e: &Json) -> Result<(), String> {
     Ok(())
 }
 
+/// Writes `new_text` and applies it; if Hyprland rejects the generated config, the old text
+/// goes back and the error is returned.
+fn write_hypr(app: &mut App, path: &std::path::Path, text: &str, new_text: String) -> Result<(), Error> {
+    let cfg = config::Config::parse(&new_text).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
+    config::write(path, &new_text).map_err(failed)?;
+    daemon::apply_config(app, cfg, new_text);
+    if let Some(e) = app.core.hyprconf.error.clone() {
+        config::write(path, text).map_err(failed)?;
+        if let Ok(old) = config::Config::parse(text) {
+            daemon::apply_config(app, old, text.to_string());
+        }
+        return Err(Error::new(code::INVALID_PARAMS, format!("Hyprland rejected it: {e}")));
+    }
+    Ok(())
+}
+
+fn hypr_entries(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: HyprEntriesParams = params(p)?;
+    let field = match p.section.as_str() {
+        "window_rule" | "layer_rule" => "name",
+        "workspace_rule" => "workspace",
+        "exec" => "cmd",
+        s => return Err(Error::new(code::INVALID_PARAMS, format!("unknown section {s:?} (window_rule, layer_rule, workspace_rule, exec)"))),
+    };
+    if p.changes.is_empty() {
+        return Err(Error::new(code::INVALID_PARAMS, "changes is empty"));
+    }
+    if p.changes.iter().any(|c| c.key.trim().is_empty()) {
+        return Err(Error::new(code::INVALID_PARAMS, format!("{field} is empty")));
+    }
+    let changes: Vec<(String, Option<Json>)> = p.changes.into_iter().map(|c| (c.key, c.entry)).collect();
+    let path = app.core.config_path.clone().unwrap_or_else(config::path);
+    let text = config::read(&path).map_err(failed)?;
+    let (new_text, olds) = config::set_keyed(&text, &p.section, field, &changes).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
+    config::Config::parse(&new_text).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
+    let changed = new_text != text;
+    if !dry && changed {
+        write_hypr(app, &path, &text, new_text)?;
+    }
+    let keys: Vec<&str> = changes.iter().map(|(k, _)| k.as_str()).collect();
+    let inverse = changed.then(|| {
+        let ch: Vec<Json> = changes.iter().zip(&olds).map(|((k, _), old)| json!({ "key": k, "entry": old })).collect();
+        call("hypr.entries", json!({ "section": p.section, "changes": ch }))
+    });
+    Ok(Outcome {
+        effect: format!("{}: {}", p.section.replace('_', " "), keys.join(", ")),
+        inverse,
+        key: Some(format!("hypr:{}:{}", p.section, keys.join(","))),
+        state: json!({ "section": p.section, "keys": keys }),
+    })
+}
+
 fn keys_bind(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: KeysBindParams = params(p)?;
     if p.binds.is_empty() {
@@ -1352,19 +1428,10 @@ fn keys_bind(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let path = app.core.config_path.clone().unwrap_or_else(config::path);
     let text = config::read(&path).map_err(failed)?;
     let (new_text, olds) = config::set_binds(&text, &changes).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
-    let cfg = config::Config::parse(&new_text).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
+    config::Config::parse(&new_text).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
     let changed = new_text != text;
     if !dry && changed {
-        config::write(&path, &new_text).map_err(failed)?;
-        daemon::apply_config(app, cfg, new_text);
-        // Hyprland rejected the generated config (unknown dispatcher …): put the old text back.
-        if let Some(e) = app.core.hyprconf.error.clone() {
-            config::write(&path, &text).map_err(failed)?;
-            if let Ok(old) = config::Config::parse(&text) {
-                daemon::apply_config(app, old, text);
-            }
-            return Err(Error::new(code::INVALID_PARAMS, format!("Hyprland rejected the bind: {e}")));
-        }
+        write_hypr(app, &path, &text, new_text)?;
     }
     let keys: Vec<&str> = changes.iter().map(|(k, _)| k.as_str()).collect();
     let inverse = changed.then(|| {

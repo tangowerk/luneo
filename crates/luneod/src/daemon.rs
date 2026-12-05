@@ -97,6 +97,7 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
     if hypr_changed && app.core.ipc.is_some() {
         crate::hyprconf::sync(app);
         crate::setup_keys::config_changed(app);
+        crate::setup::lists_config_changed(app);
     }
     app.core.config_error = None;
     let c = json!(app.core.config);
