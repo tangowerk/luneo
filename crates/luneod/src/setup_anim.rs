@@ -28,7 +28,7 @@ const R_WRAP: usize = 6;
 const ROWS: usize = 7;
 
 const LABELS: [&str; ROWS] =
-    ["Style", "Tempo", "Windows open and close", "Switching workspaces", "Fading in and out", "Border colour", "Workspace wraparound"];
+    ["Style", "Tempo", "Windows open and close", "Switching workspaces", "Fading in and out", "Border colour", "Slide between last and first"];
 /// Preview box clicks: Hit::SetupField(PREVIEW + row).
 const PREVIEW: usize = 200;
 
@@ -409,61 +409,114 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let bf = ui(t, t.fs_body, false);
     let vx = lx + 36.0 + 300.0;
     let right = lx + lw - 20.0;
-    let row_h = ROW_H + 8.0;
+    let row_h = ROW_H + 24.0;
+    let nf = num_font(t, t.fs_small);
     let mut ry = y + 6.0;
     for (row, label) in LABELS.iter().enumerate() {
-        if row == R_WINDOWS {
-            c.text(lx + 20.0, ry + SUB_H - 9.0, &upper(t, "Areas"), lf, t.faint);
+        let head = match row {
+            R_STYLE => Some("All animations · how everything on the desktop moves"),
+            R_WINDOWS => Some("What moves · turn single kinds of animation on or off"),
+            _ => None,
+        };
+        if let Some(head) = head {
+            c.text(lx + 20.0, ry + SUB_H - 9.0, &upper(t, head), lf, t.faint);
             ry += SUB_H;
         }
         let is_sel = row == sel;
         let cy = ry + row_h / 2.0;
+        // Label on the first line, what it does on the second.
+        let (ly, dy) = (cy - 10.0, cy + 12.0);
         if is_sel {
             selection(c, t, lx, ry, lw, row_h);
         }
         hits.push(lx, ry, lw, row_h, Hit::SetupRow(row));
         if changed(app, row) {
-            c.rrect(lx + 20.0, cy - 3.0, 6.0, 6.0, 3.0, t.accent);
+            c.rrect(lx + 20.0, ly - 3.0, 6.0, 6.0, 3.0, t.accent);
         }
         // Everything but the style and wraparound is greyed out while animations are off.
-        let dim = m.style == "off" && row != R_STYLE && row != R_WRAP;
-        c.text(lx + 36.0, cy, label, ui(t, t.fs_body, is_sel), if dim { t.muted } else { t.text });
+        let slides = matches!(m.workspaces.as_str(), "slide" | "slidevert");
+        let dim = (m.style == "off" && row != R_STYLE) || (row == R_WRAP && !slides);
+        c.text(lx + 36.0, ly, label, ui(t, t.fs_body, is_sel), if dim { t.muted } else { t.text });
+        let what = match row {
+            R_STYLE => "the character of every animation",
+            R_TEMPO => "speeds every animation up or down",
+            R_WINDOWS => "when a window appears or closes",
+            R_WORKSPACES => "when you switch to another workspace",
+            R_FADE => "windows, menus and the panel fade in and out",
+            R_BORDER => "the active window's border colour changes smoothly",
+            _ => "workspace switches from the last to the first keep sliding the same way",
+        };
+        let what = match () {
+            _ if !dim => what,
+            _ if m.style == "off" => "no effect while Style is Off",
+            _ => "only matters when workspaces slide",
+        };
+        c.text(lx + 36.0, dy, what, sf, t.faint);
         let val_col = if dim { t.muted } else if is_sel { t.text } else { t.muted };
         let chooser = |c: &mut Canvas, s: &str| {
-            c.text(vx, cy, &format!("‹  {s}  ›"), ui(t, t.fs_body, is_sel), val_col);
+            c.text(vx, ly, &format!("‹  {s}  ›"), ui(t, t.fs_body, is_sel), val_col);
         };
+        // A second line under the value: what the choice means, concretely.
+        let meaning = |c: &mut Canvas, s: &str| {
+            c.text(vx, dy, s, sf, t.faint);
+        };
+        let ms = |row: usize| format!("{:.2} s", duration(&m, row).as_secs_f64()).replace('.', ",");
         match row {
             R_STYLE => {
                 chooser(c, style_label(&m.style));
-                let all = MOTION_STYLES.map(style_label).join(" · ");
-                let w = c.measure(&all, sf);
-                c.text(right - w, cy, &all, sf, t.faint);
+                meaning(c, match m.style.as_str() {
+                    "off" => "no animations at all: everything happens at once",
+                    "calm" => "slower and softer than normal",
+                    "brisk" => "quicker and snappier than normal",
+                    "playful" => "a little slower, windows overshoot and settle",
+                    _ => "luneo's standard",
+                });
             }
             R_TEMPO => {
                 let (bx, bw) = (vx + 70.0, 260.0);
-                c.text(vx, cy, "slower", sf, t.faint);
-                c.rect(bx, cy - 1.0, bw, 2.0, t.line_strong);
+                c.text(vx, ly, "slower", sf, t.faint);
+                c.rect(bx, ly - 1.0, bw, 2.0, t.line_strong);
                 let f = ((m.tempo - 0.5) / 1.5) as f32;
                 let col = if dim { t.muted } else { t.accent };
-                c.rect(bx, cy - 1.0, bw * f, 2.0, col);
-                c.rrect(bx + bw * f - 6.0, cy - 6.0, 12.0, 12.0, 6.0, col);
-                c.text(bx + bw + 14.0, cy, "faster", sf, t.faint);
-                let nf = num_font(t, t.fs_small);
-                let s = format!("×{:.1}", m.tempo);
-                let w = c.measure(&s, nf);
-                c.text(right - w, cy, &s, nf, t.faint);
+                c.rect(bx, ly - 1.0, bw * f, 2.0, col);
+                c.rrect(bx + bw * f - 6.0, ly - 6.0, 12.0, 12.0, 6.0, col);
+                c.text(bx + bw + 14.0, ly, "faster", sf, t.faint);
+                let s = format!("×{:.1}", m.tempo).replace('.', ",");
+                c.text(bx + bw + 80.0, ly, &s, nf, t.muted);
+                if !dim {
+                    meaning(c, &format!("a window opens in {}, a workspace switch takes {}", ms(R_WINDOWS), ms(R_WORKSPACES)));
+                }
             }
             R_WINDOWS | R_WORKSPACES => {
-                chooser(c, if row == R_WINDOWS { windows_label(&m.windows) } else { workspaces_label(&m.workspaces) });
-                let (pw, ph) = (150.0, row_h - 8.0);
+                let win = row == R_WINDOWS;
+                chooser(c, if win { windows_label(&m.windows) } else { workspaces_label(&m.workspaces) });
+                let s = if win {
+                    match m.windows.as_str() {
+                        "slide" => "windows slide in from the side",
+                        "fade" => "windows only fade, they don't move",
+                        "off" => "windows appear and close at once",
+                        _ => "windows grow from slightly smaller",
+                    }
+                } else {
+                    match m.workspaces.as_str() {
+                        "slide" => "the new workspace pushes the old one sideways",
+                        "slidevert" => "the new workspace pushes the old one up or down",
+                        "fade" => "the old workspace fades into the new one",
+                        _ => "the new workspace appears at once",
+                    }
+                };
+                if !dim {
+                    meaning(c, s);
+                }
+                let (pw, ph) = (150.0, row_h - 10.0);
                 let px = right - pw;
-                preview(c, t, &m, row, progress(app, &m, row), px, ry + 4.0, pw, ph);
-                hits.push(px, ry + 4.0, pw, ph, Hit::SetupField(PREVIEW + row));
-                c.text(px - 24.0, cy, "▶", sf, if is_sel { t.accent } else { t.faint });
+                preview(c, t, &m, row, progress(app, &m, row), px, ry + 5.0, pw, ph);
+                hits.push(px, ry + 5.0, pw, ph, Hit::SetupField(PREVIEW + row));
+                c.text(px - 70.0, cy, "▶ play", sf, if is_sel { t.accent } else { t.faint });
             }
-            R_FADE => toggle(c, t, vx, cy, m.fade),
-            R_BORDER => toggle(c, t, vx, cy, m.border),
-            _ => toggle(c, t, vx, cy, wrap(app)),
+            R_FADE => toggle(c, t, vx, ly, m.fade),
+            R_BORDER => toggle(c, t, vx, ly, m.border),
+            _ => toggle(c, t, vx, ly, wrap(app)),
         }
         ry += row_h;
     }
@@ -471,13 +524,13 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let dy = y + h - DETAIL_H;
     c.rect(lx, dy, lw, t.border.max(1.0), t.line);
     let (l1, l2) = match sel {
-        R_STYLE => ("How animations feel: Calm is slower, Brisk quicker, Playful overshoots a little. Off turns them all off.", "One choice for the whole desktop."),
-        R_TEMPO => ("Makes every animation slower or faster, on top of the style.", "×1.0 is the style's own tempo."),
-        R_WINDOWS => ("How windows appear and disappear: pop in from slightly smaller, slide in, or only fade.", "Enter or a click on the box plays the preview."),
-        R_WORKSPACES => ("What a workspace switch looks like. Off switches at once (luneo's default).", "The Quake console keeps its own slide."),
-        R_FADE => ("Windows, menus and the panel fade in and out.", "Off: they appear at once."),
-        R_BORDER => ("The border colour of the active window changes gradually.", "Off: it changes at once."),
-        _ => ("Switching past the last workspace goes on with the first.", "Hyprland option animations:workspace_wraparound."),
+        R_STYLE => ("Style and Tempo apply to every animation; the rows below choose which kinds run.", "←→ choose a style · the window preview plays it"),
+        R_TEMPO => ("Tempo multiplies the style's speed: ×2 is twice as fast, ×0,5 half as fast.", "←→ in steps of 0,1 · Shift+←→ in steps of 0,5"),
+        R_WINDOWS => ("Opening and closing windows, e.g. a new terminal or a closed browser.", "←→ choose · Enter or a click on the box plays the preview"),
+        R_WORKSPACES => ("Switching workspaces with Super+1…9 or the panel. luneo's default is Off.", "The Quake console keeps its own slide."),
+        R_FADE => ("Fading of windows, menus, notifications and the panel.", "Space turns it on or off"),
+        R_BORDER => ("When focus moves, the border colour blends from the old window to the new one.", "Space turns it on or off"),
+        _ => ("On: going from the last workspace to the first slides onwards, as if they were neighbours. Off: it slides back.", "Hyprland option animations:workspace_wraparound · Space turns it on or off"),
     };
     let l1 = fit(c, l1, bf, lw - 40.0);
     c.text(lx + 20.0, dy + 24.0, &l1, bf, t.text);
