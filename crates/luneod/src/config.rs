@@ -32,6 +32,8 @@ pub struct Config {
     pub desktop: DesktopCfg,
     /// Coding agent sessions (M11d): Claude Code sessions in the panel and their toasts.
     pub agents: AgentsCfg,
+    /// Power profile on AC and on battery (B-052).
+    pub power: PowerCfg,
     /// Extra app templates (`[[template]]`): rendered with the theme palette on every theme change.
     pub template: Vec<TemplateCfg>,
     /// Hyprland config (M12a, docs/m12a-hypr.md): deviations from luneo's defaults, generated into
@@ -79,6 +81,22 @@ pub struct DesktopCfg {
     pub zoom_step: f64,
     /// Centre a popped (floating, tag pop) window when it moves to another monitor.
     pub pop_center: bool,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct PowerCfg {
+    /// power-profiles-daemon profile set when the laptop goes on AC (and at start on AC):
+    /// power-saver, balanced, performance; empty: leave it alone.
+    pub profile_ac: String,
+    /// Profile set when it goes on battery (and at start on battery); empty: leave it alone.
+    pub profile_battery: String,
+}
+
+impl Default for PowerCfg {
+    fn default() -> Self {
+        PowerCfg { profile_ac: "balanced".into(), profile_battery: "power-saver".into() }
+    }
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]

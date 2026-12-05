@@ -24,6 +24,23 @@ enum Row {
     PopCenter,
     /// `[agents]` toggle: 0 toast_waiting, 1 toast_done, 2 sound.
     Agent(usize),
+    /// `[power]` profile: 0 on AC, 1 on battery.
+    Power(usize),
+}
+
+const PROFILES: [&str; 4] = ["", "power-saver", "balanced", "performance"];
+
+fn power_val(c: &crate::config::PowerCfg, i: usize) -> &str {
+    if i == 0 { &c.profile_ac } else { &c.profile_battery }
+}
+
+fn profile_label(p: &str) -> &'static str {
+    match p {
+        "power-saver" => "Power saver",
+        "balanced" => "Balanced",
+        "performance" => "Performance",
+        _ => "Leave as is",
+    }
 }
 
 const AGENT_KEYS: [&str; 3] = ["toast_waiting", "toast_done", "sound"];
@@ -57,7 +74,7 @@ impl Page {
 fn rows(app: &App) -> Vec<Row> {
     let n = crate::wsmap::monitors(app).len();
     let mut r: Vec<Row> = (0..n).map(Row::Grid).collect();
-    r.extend([Row::LidDocked, Row::LidAlone, Row::ZoomStep, Row::PopCenter, Row::Agent(0), Row::Agent(1), Row::Agent(2)]);
+    r.extend([Row::LidDocked, Row::LidAlone, Row::ZoomStep, Row::PopCenter, Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::Power(0), Row::Power(1)]);
     r
 }
 
@@ -74,6 +91,7 @@ fn changed(app: &App, r: Row) -> bool {
         Row::ZoomStep => (c.zoom_step - d.zoom_step).abs() > 1e-6,
         Row::PopCenter => c.pop_center != d.pop_center,
         Row::Agent(i) => agent_val(&app.core.config.agents, i) != agent_val(&Default::default(), i),
+        Row::Power(i) => power_val(&app.core.config.power, i) != power_val(&Default::default(), i),
     }
 }
 
@@ -170,6 +188,13 @@ fn change(app: &mut App, r: Row, d: i64) {
             let d = agent_val(&Default::default(), i);
             set(app, &format!("agents.{}", AGENT_KEYS[i]), (v != d).then_some(json!(v)));
         }
+        Row::Power(i) => {
+            let cur = power_val(&app.core.config.power, i).to_string();
+            let v = cycle(&PROFILES, PROFILES.iter().copied().find(|p| *p == cur).unwrap_or(""), d);
+            let def = crate::config::PowerCfg::default();
+            let key = if i == 0 { "profile_ac" } else { "profile_battery" };
+            set(app, &format!("power.{key}"), (v != power_val(&def, i)).then_some(json!(v)));
+        }
     }
 }
 
@@ -186,6 +211,11 @@ fn reset(app: &mut App, r: Row) {
         Row::PopCenter => "pop_center",
         Row::Agent(i) => {
             set(app, &format!("agents.{}", AGENT_KEYS[i]), None);
+            note(app, "back to luneo's default", false);
+            return;
+        }
+        Row::Power(i) => {
+            set(app, if i == 0 { "power.profile_ac" } else { "power.profile_battery" }, None);
             note(app, "back to luneo's default", false);
             return;
         }
@@ -337,6 +367,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         Row::ZoomStep => Some("Zoom · Super+Ctrl and the keys right of 0"),
         Row::PopCenter => Some("Popped windows (Super+O)"),
         Row::Agent(0) => Some("Agents · Claude Code sessions (panel, right column)"),
+        Row::Power(0) => Some("Power profile · set when the power source changes"),
         _ => None,
     };
     // Scroll so the selected row is in view.
@@ -458,6 +489,18 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 what(c, w);
                 toggle(c, t, vx, ly, agent_val(&app.core.config.agents, i));
             }
+            Row::Power(i) => {
+                let v = power_val(&app.core.config.power, i);
+                c.text(lx + 36.0, ly, if i == 0 { "On AC" } else { "On battery" }, label_f, t.text);
+                what(c, if i == 0 { "when the charger is plugged in, and at start on AC" } else { "when the charger is unplugged, and at start on battery" });
+                chooser(c, profile_label(v));
+                meaning(c, match v {
+                    "power-saver" => "quieter and cooler, the battery lasts longer",
+                    "balanced" => "the usual middle",
+                    "performance" => "fastest, louder and warmer",
+                    _ => "luneo doesn't touch the profile",
+                });
+            }
         }
         ry += row_h;
     }
@@ -471,6 +514,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         ),
         Some(Row::LidDocked | Row::LidAlone) => ("What closing the laptop lid does.", "←→ choose · del: luneo's default"),
         Some(Row::ZoomStep) => ("Magnifies the screen around the pointer.", "←→ choose · del: luneo's default"),
+        Some(Row::Power(_)) => (
+            "A profile you pick yourself stays until the power source changes again.",
+            "←→ choose · del: luneo's default",
+        ),
         Some(Row::Agent(_)) => (
             "Claude Code sessions show in the panel; toasts only when their terminal isn't focused.",
             "space on/off · del: luneo's default",

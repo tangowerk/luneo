@@ -55,6 +55,8 @@ pub struct Core {
     pub desktop: crate::desktop::State,
     /// Claude Code sessions (M11d).
     pub agents: crate::agents::State,
+    /// Power profile per power source (B-052).
+    pub power: crate::power::State,
 }
 
 /// Makes `cfg` the running config.
@@ -101,6 +103,9 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
     let hypr_changed = old.hypr != app.core.config.hypr;
     if old.desktop.workspaces != app.core.config.desktop.workspaces && app.core.hypr.is_some() {
         crate::wsmap::reconcile(app, false);
+    }
+    if old.power != app.core.config.power {
+        crate::power::config_changed(app);
     }
     app.core.config_text = text;
     if hypr_changed && app.core.ipc.is_some() {
@@ -192,6 +197,7 @@ pub fn introspect(app: &App) -> Json {
         }],
         "ui": ui::state(app),
         "agents": crate::agents::state(app),
+        "power": crate::power::state(app),
         "items": c.items.all(),
         "system": c.sysbus.as_ref().map(|s| &s.state),
         "load_triggers": c.psi.is_some(),
@@ -262,6 +268,7 @@ pub fn run() -> Result<(), String> {
     audio::start(&mut app);
     backlight::start(&mut app);
     sysbus::start(&mut app);
+    crate::power::sync(&mut app);
     psi::start(&mut app);
     crate::notify::start(&mut app);
     crate::lock::start(&mut app);

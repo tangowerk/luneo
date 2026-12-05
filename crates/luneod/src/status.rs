@@ -155,6 +155,7 @@ fn hm(secs: i64) -> String {
 
 /// Battery, network or VPN changed (from `sysbus`).
 pub fn sys_changed(app: &mut App) {
+    crate::power::sync(app);
     let Some(sb) = &app.core.sysbus else { return };
     let st = sb.state.clone();
     let cfg = app.core.config.panel.clone();

@@ -107,7 +107,21 @@ impl AsFd for Fd {
     }
 }
 
+const PPD: &str = "org.freedesktop.UPower.PowerProfiles";
+const PPD_PATH: &str = "/org/freedesktop/UPower/PowerProfiles";
+
 impl Sysbus {
+    /// power-profiles-daemon's active profile (None: not running).
+    pub fn power_profile(&self) -> Option<String> {
+        self.get::<String>(PPD, PPD_PATH, PPD, "ActiveProfile")
+    }
+
+    /// Sets the active profile (power-saver, balanced, performance).
+    pub fn set_power_profile(&self, profile: &str) -> Result<(), String> {
+        use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
+        self.conn.with_proxy(PPD, PPD_PATH, TIMEOUT).set(PPD, "ActiveProfile", profile.to_string()).map_err(|e| e.to_string())
+    }
+
     fn get<T: for<'b> dbus::arg::Get<'b> + 'static>(&self, dest: &str, path: &str, iface: &str, prop: &str) -> Option<T> {
         self.conn.with_proxy(dest, path, TIMEOUT).get::<T>(iface, prop).ok()
     }
