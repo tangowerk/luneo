@@ -58,6 +58,8 @@ pub struct Ui {
     reply: Option<(String, String)>,
     /// Minimized windows (M10).
     pub min: crate::minimize::State,
+    /// Workspaces + windows overview (M11b).
+    pub ov: crate::overview::State,
     /// Open "Keep this display setting?" question (M12c).
     pub keep: Option<crate::monitors::Keep>,
     /// Bluetooth pairing question (M11c).
@@ -287,12 +289,14 @@ pub fn hypr_changed(app: &mut App, structural: bool) {
     let _ = structural;
     if card::is_open(app) {
         crate::minimize::refresh(app);
+        crate::overview::refresh(app);
         card::refresh(app);
     }
 }
 
 /// Minimized windows changed (minimize, restore, snapshot arrived).
 pub fn minimized_changed(app: &mut App) {
+    crate::overview::refresh(app);
     card::refresh(app);
 }
 
@@ -417,7 +421,7 @@ pub fn feed_hit(app: &mut App, h: Hit) {
             }
             run_menu(app);
         }
-        Hit::Workspace(_) | Hit::Open | Hit::Row(_) | Hit::Preview | Hit::Quick(_) => {}
+        Hit::Workspace(_) | Hit::OvWin(_) | Hit::OvMin(_) | Hit::Open | Hit::Row(_) | Hit::Preview | Hit::Quick(_) => {}
         Hit::SetupNav(_) | Hit::SetupRow(_) | Hit::SetupBar(..) | Hit::SetupToggle(_) | Hit::SetupMenu(_) | Hit::SetupMon(_) | Hit::SetupField(_) => {}
         Hit::KeepYes | Hit::KeepRevert | Hit::PairYes | Hit::PairNo => {}
     }
@@ -586,6 +590,16 @@ pub fn input(app: &mut App, ev: Input) {
             crate::setup::drag_end(app, x, y);
             card::refresh(app);
         }
+        Input::Motion(Role::Card, x, y) if crate::overview::dragging(app) => {
+            crate::overview::drag_motion(app, x, y);
+            card::refresh_soon(app);
+        }
+        Input::Release(_, x, y) if crate::overview::dragging(app) => {
+            crate::overview::drag_end(app, x, y);
+            if card::is_open(app) {
+                card::refresh(app);
+            }
+        }
         Input::Scroll(Role::Card, dy) => card::scroll(app, dy),
         Input::Key(ref k) if crate::bluetooth::prompt_active(app) => {
             crate::bluetooth::prompt_key(app, k);
@@ -680,6 +694,7 @@ pub fn state(app: &App) -> serde_json::Value {
         "panel": card::state(app),
         "search": palette::state(app),
         "minimized": crate::minimize::state(app),
+        "overview": crate::overview::state(app),
         "toasts": app.ui.toasts.iter().map(|t| &t.id).collect::<Vec<_>>(),
     })
 }

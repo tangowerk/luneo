@@ -61,6 +61,9 @@ fn item_icon(it: &Item) -> &'static str {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Hit {
     Workspace(i64),
+    /// Overview: a window rectangle / a minimized window (address).
+    OvWin(String),
+    OvMin(String),
     Item(String),
     Dismiss(String),
     ClearAll,
@@ -133,6 +136,9 @@ impl Hits {
     }
     pub fn truncate(&mut self, n: usize) {
         self.0.truncate(n);
+    }
+    pub fn regions(&self) -> &[([f32; 4], Hit)] {
+        &self.0
     }
     pub fn into_vec(self) -> Vec<([f32; 4], Hit)> {
         self.0
