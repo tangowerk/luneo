@@ -685,7 +685,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             Row::Fade => {
                 let v = fade_val(app);
                 c.text(lx + 36.0, ly, "Fade in and out", label_f, t.text);
-                what(c, "luneo's own, as things appear");
+                what(c, "toasts and the OSD; the panel always appears at once");
                 chooser(c, &match v {
                     None => "theme".to_string(),
                     Some(1) => "off".to_string(),
@@ -702,7 +702,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 c.text(lx + 36.0, ly, "Darken behind the panel", label_f, t.text);
                 what(c, "the desktop around the open panel");
                 chooser(c, &if v == 0 { "off".to_string() } else { format!("{v} %") });
-                meaning(c, if v == 0 { "the desktop stays as it is" } else { "fades in smoothly with the panel" });
+                meaning(c, if v == 0 { "the desktop stays as it is" } else { "Hyprland fades it in and out (speed: Setup → Animations)" });
             }
             Row::HyprAnim => {
                 c.text(lx + 36.0, ly, "Hyprland animation on top", label_f, t.text);
@@ -761,7 +761,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             "←→ choose · del: luneo's default",
         ),
         Some(Row::Fade | Row::Dim | Row::HyprAnim) => (
-            "Off for Hyprland keeps only luneo's fade: both together made the panel feel slow.",
+            "The panel itself appears at once; only the darkening behind it fades (by Hyprland, in step with the display).",
             "←→ choose · space on/off · del: luneo's default",
         ),
         Some(Row::ClaudeLimits) => (
