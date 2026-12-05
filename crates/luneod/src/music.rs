@@ -158,33 +158,63 @@ pub fn query_changed(app: &mut App, q: &str) {
 pub fn play(app: &mut App, tracks: Vec<Track>) -> Result<String, String> {
     let first = tracks.first().cloned().ok_or("nothing to play")?;
     stop(app);
-    let mut argv: Vec<String> = ["mpv", "--no-video", "--no-terminal", "--force-window=no", "--ytdl-format=bestaudio/best", "--title=luneo music"]
+    let mut argv: Vec<String> = ["mpv", "--no-video", "--no-terminal", "--force-window=no", "--ytdl-format=bestaudio/best", TITLE_ARG]
         .iter()
         .map(|s| s.to_string())
         .collect();
     argv.extend(tracks.iter().map(Track::url));
+    // The callback needs the pid it belongs to: a stopped player exits after the next one started
+    // and must not clear that one (it would then play on, untracked, next to the following one).
+    let me = std::rc::Rc::new(std::cell::Cell::new(0u32));
+    let mine = me.clone();
     let pid = crate::spawn::spawn(
         app,
         &argv,
-        Some(Box::new(|app: &mut App, _code| {
-            app.ui.music.player = None;
-            crate::palette::music_changed(app);
+        Some(Box::new(move |app: &mut App, _code| {
+            if app.ui.music.player.as_ref().is_some_and(|(p, _)| *p == mine.get()) {
+                app.ui.music.player = None;
+                crate::palette::music_changed(app);
+            }
         })),
     )
     .map_err(|e| if e.contains("No such file") { "mpv isn't installed".to_string() } else { e })?;
+    me.set(pid);
     app.ui.music.player = Some((pid, tracks));
     crate::palette::music_changed(app);
     Ok(format!("playing {}", first.title))
 }
 
-/// Stops the player (if any).
+/// Marks luneo's players in their command line (found again after a restart of luneod).
+const TITLE_ARG: &str = "--title=luneo music";
+
+/// mpv processes of this user started by luneo (also by an earlier luneod).
+fn strays() -> Vec<i32> {
+    let me = unsafe { libc::getuid() };
+    let Ok(dir) = std::fs::read_dir("/proc") else { return Vec::new() };
+    dir.flatten()
+        .filter_map(|d| d.file_name().to_str()?.parse::<i32>().ok())
+        .filter(|pid| {
+            use std::os::unix::fs::MetadataExt;
+            std::fs::metadata(format!("/proc/{pid}")).is_ok_and(|m| m.uid() == me)
+                && std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|c| {
+                    let args: Vec<&[u8]> = c.split(|b| *b == 0).collect();
+                    args.first().is_some_and(|a| a.ends_with(b"mpv")) && args.contains(&TITLE_ARG.as_bytes())
+                })
+        })
+        .collect()
+}
+
+/// Stops the player, and any other player luneo started that it lost track of.
 pub fn stop(app: &mut App) -> bool {
-    let Some((pid, _)) = app.ui.music.player.take() else { return false };
-    // SAFETY: plain kill(2) on the pid luneod started (reaped through its pidfd).
-    unsafe {
-        libc::kill(pid as libc::pid_t, libc::SIGTERM);
+    let had = app.ui.music.player.take().is_some();
+    let pids = strays();
+    for pid in &pids {
+        // SAFETY: plain kill(2) on this user's mpv started with luneo's title argument.
+        unsafe {
+            libc::kill(*pid, libc::SIGTERM);
+        }
     }
-    true
+    had || !pids.is_empty()
 }
 
 /// State for `introspect`.
