@@ -20,7 +20,7 @@ that needs root, a system package or a system service adds its row here when it 
 | `/usr/local/lib/luneo/browser-color` + `/etc/sudoers.d/luneo-browser-color` | Chrome theme colour (M8d) | `introspect .apptheme` | `sudo scripts/install-browser-helper.sh` | `/usr/lib/luneo/browser-color` + polkit action `org.luneo.browser-color` (allow_active yes; luneod uses pkexec when the action file exists) |
 | `/etc/pam.d/luneo` | lock screen and polkit dialog password check (M7a) | file present | `sudo install -m644 pam/luneo /etc/pam.d/luneo` | `/etc/pam.d/luneo` (backup) |
 | `systemd-run` (systemd) | each app in its own scope (B-049) | `command -v systemd-run` | present | — (systemd) |
-| `tesseract` + data | text recognition in captures | `tesseract --list-langs` | present | `optdepends` |
+| `tesseract` + data (`tesseract-data-eng`, plus the user's language, e.g. `-deu`) | text recognition in captures (`auto` reads the keyboard layout's language first, then English) | `tesseract --list-langs` | present | `optdepends` |
 | luneod as the only polkit agent | polkit dialog (M7b) | `introspect .polkit.error` | other agents disabled | conflict note / check for running agents |
 | hyprland-protocols (CTM XML) | nightlight (B-083) | — | vendored in the repo, build only | — |
 

@@ -460,7 +460,7 @@ fn wait_text(app: &mut App, client: u64, a: Args, t: Tgt, reply: Reply) {
         Err(e) => return reply(app, Err(format!("text: {e}"))),
     };
     let timeout = Duration::from_secs_f64(a.timeout.unwrap_or(30.0).clamp(0.5, MAX_SECS));
-    let langs = app.core.config.capture.ocr_languages.clone();
+    let langs = crate::capture::out::ocr_languages(app);
     let tw = TextWait { re, t, start: Instant::now(), timeout, client, langs };
     text_poll(app, tw, reply);
 }

@@ -237,7 +237,8 @@ impl Default for DesktopCfg {
 pub struct CaptureCfg {
     /// Screenshot folder (empty: XDG_PICTURES_DIR/Screenshots); `~/` allowed.
     pub dir: String,
-    /// Tesseract languages for text recognition, joined with `+`.
+    /// Tesseract languages for text recognition, joined with `+`, the main one first; `auto`:
+    /// the locale's language, then English (installed ones only).
     pub ocr_languages: String,
     /// Recording folder (empty: XDG_VIDEOS_DIR/Screencasts); `~/` allowed.
     pub video_dir: String,
@@ -256,7 +257,7 @@ impl Default for CaptureCfg {
     fn default() -> Self {
         CaptureCfg {
             dir: String::new(),
-            ocr_languages: "eng+deu".into(),
+            ocr_languages: "auto".into(),
             video_dir: String::new(),
             video_quality: "high".into(),
             video_fps: 60,

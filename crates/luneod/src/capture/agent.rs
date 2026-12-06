@@ -594,7 +594,7 @@ fn zoom(app: &mut App, a: Args, reply: Reply) {
 }
 
 fn ocr(app: &mut App, a: Args, reply: Reply) {
-    let langs = app.core.config.capture.ocr_languages.clone();
+    let langs = crate::capture::out::ocr_languages(app);
     let done = move |app: &mut App, r: Result<String, String>| {
         reply(app, r.map(|t| (if t.trim().is_empty() { "(no text found)".to_string() } else { t }, Vec::new())))
     };

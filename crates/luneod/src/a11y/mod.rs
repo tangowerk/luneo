@@ -410,7 +410,7 @@ pub fn with_ref(app: &mut App, mut args: Json, reply: Reply, then: impl FnOnce(&
 fn ocr_fallback(app: &mut App, addr: &str, reply: Reply) {
     let c = app.core.hypr.as_ref().and_then(|h| h.clients().ok()).and_then(|v| v.into_iter().find(|c| c.address == addr));
     let Some(c) = c else { return reply(app, Err(format!("no window {addr}"))) };
-    let langs = app.core.config.capture.ocr_languages.clone();
+    let langs = crate::capture::out::ocr_languages(app);
     let size = c.size;
     let head = format!(
         "{} {:?} ({}) has no accessibility tree (the app isn't on the accessibility bus); OCR text lines with boxes relative to the window (use them with `window` in the mouse tools):\n",

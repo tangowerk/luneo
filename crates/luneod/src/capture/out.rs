@@ -286,9 +286,63 @@ pub fn load_png(path: &Path) -> Result<Shot, String> {
 // ---------------------------------------------------------------------------------------------
 // OCR
 
+/// Shots up to this many pixels (regions, small windows) are read at twice their size.
+const OCR_UPSCALE_MAX: u64 = 1_000_000;
+
+/// PNG for tesseract and the factor it was enlarged by: small text (14 px) reads umlauts right
+/// at 2× (B-038); full screens stay as they are (OCR time grows with the area).
+fn ocr_input(shot: &Shot) -> Result<(Vec<u8>, u32), String> {
+    if shot.w as u64 * shot.h as u64 <= OCR_UPSCALE_MAX {
+        return Ok((png(&super::agent::resample(shot, shot.w * 2, shot.h * 2))?, 2));
+    }
+    Ok((png(shot)?, 1))
+}
+
+/// The languages tesseract reads: `[capture] ocr_languages`, or for `auto` (default) the user's
+/// language (keyboard layout unless English, else the locale, like the AI's) first, then English,
+/// as far as their data is installed. The main language first matters: `eng+deu` read "Prife"
+/// for "Prüfe" where `deu+eng` reads it right (B-038).
+pub fn ocr_languages(app: &App) -> String {
+    let cfg = app.core.config.capture.ocr_languages.trim();
+    if cfg != "auto" && !cfg.is_empty() {
+        return cfg.to_string();
+    }
+    use std::sync::OnceLock;
+    static INSTALLED: OnceLock<Vec<String>> = OnceLock::new();
+    let installed = INSTALLED.get_or_init(|| {
+        Command::new("tesseract")
+            .arg("--list-langs")
+            .stderr(Stdio::null())
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).lines().skip(1).map(|l| l.trim().to_string()).collect())
+            .unwrap_or_default()
+    });
+    auto_langs(&user_lang_code(app), installed)
+}
+
+/// `de_DE.UTF-8` → `deu+eng` (installed ones only; `eng` when nothing fits).
+fn auto_langs(locale: &str, installed: &[String]) -> String {
+    const MAP: [(&str, &str); 16] = [
+        ("de", "deu"), ("en", "eng"), ("fr", "fra"), ("es", "spa"), ("it", "ita"), ("pt", "por"), ("nl", "nld"), ("pl", "pol"),
+        ("sv", "swe"), ("da", "dan"), ("nb", "nor"), ("fi", "fin"), ("cs", "ces"), ("tr", "tur"), ("ru", "rus"), ("uk", "ukr"),
+    ];
+    let lang = locale.split(['_', '.', '@']).next().unwrap_or("").to_lowercase();
+    // `ai.language` may name the language ("German").
+    let names = [("german", "de"), ("english", "en"), ("french", "fr"), ("spanish", "es"), ("italian", "it"), ("portuguese", "pt"), ("dutch", "nl"), ("polish", "pl"), ("turkish", "tr")];
+    let lang = names.iter().find(|(n, _)| *n == lang).map_or(lang.as_str(), |(_, c)| c);
+    let mut v: Vec<&str> = Vec::new();
+    if let Some((_, t)) = MAP.iter().find(|(l, _)| *l == lang) {
+        v.push(t);
+    }
+    v.push("eng");
+    v.dedup();
+    let have: Vec<&str> = v.into_iter().filter(|l| installed.is_empty() || installed.iter().any(|i| i == l)).collect();
+    if have.is_empty() { "eng".into() } else { have.join("+") }
+}
+
 /// Runs tesseract on a shot (blocking; call from a thread).
 pub fn tesseract(shot: &Shot, langs: &str) -> Result<String, String> {
-    let data = png(shot)?;
+    let (data, _) = ocr_input(shot)?;
     let text = tesseract_run(&data, langs, None)?;
     // The default page segmentation finds nothing when a little text sits on a large empty
     // area (a prompt in a fresh terminal); sparse-text mode reads it.
@@ -306,10 +360,15 @@ pub struct OcrLine {
 
 /// Runs tesseract with TSV output: text lines with their boxes (blocking; call from a thread).
 pub fn tesseract_lines(shot: &Shot, langs: &str) -> Result<Vec<OcrLine>, String> {
-    let data = png(shot)?;
+    let (data, k) = ocr_input(shot)?;
     let mut lines = parse_tsv(&tesseract_raw(&data, langs, None, true)?);
     if lines.is_empty() {
         lines = parse_tsv(&tesseract_raw(&data, langs, Some("11"), true)?);
+    }
+    // Boxes back in shot pixels.
+    for l in &mut lines {
+        let (x, y, w, h) = l.rect;
+        l.rect = (x / k, y / k, w.div_ceil(k), h.div_ceil(k));
     }
     Ok(lines)
 }
@@ -352,6 +411,7 @@ fn tesseract_run(data: &[u8], langs: &str, psm: Option<&str>) -> Result<String, 
 fn tesseract_raw(data: &[u8], langs: &str, psm: Option<&str>, tsv: bool) -> Result<String, String> {
     let data = data.to_vec();
     let mut cmd = Command::new("tesseract");
+    let langs = if langs == "auto" || langs.is_empty() { "eng" } else { langs };
     cmd.args(["stdin", "stdout", "-l", langs]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     if let Some(p) = psm {
         cmd.args(["--psm", p]);
@@ -400,7 +460,7 @@ pub fn clean_ocr(s: &str) -> String {
 }
 
 fn ocr(app: &mut App, shot: Shot) {
-    let langs = app.core.config.capture.ocr_languages.clone();
+    let langs = crate::capture::out::ocr_languages(app);
     background(
         app,
         "luneo-ocr",
@@ -445,9 +505,14 @@ pub fn ask(app: &mut App, shot: Shot) {
 /// The user's language: `ai.language`, else (auto) the keyboard layout's language unless it is
 /// English (an English locale is common with a local keyboard), else the locale.
 fn user_language(app: &App) -> String {
+    language_name(&user_lang_code(app))
+}
+
+/// [`user_language`] as the code or value it comes from (`de`, `en_US.UTF-8`, a set name).
+fn user_lang_code(app: &App) -> String {
     let set = app.core.config.ai.language.trim();
     if !set.is_empty() && set != "auto" {
-        return language_name(set);
+        return set.to_string();
     }
     let layout = app
         .core
@@ -473,10 +538,10 @@ fn user_language(app: &App) -> String {
         })
     });
     if let Some(code) = from_layout {
-        return language_name(code);
+        return code.to_string();
     }
     let lang = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty() && v != "C"));
-    language_name(lang.as_deref().unwrap_or("en"))
+    lang.unwrap_or_else(|| "en".into())
 }
 
 /// "de_DE.UTF-8" / "de" → "German"; other values are taken as they are.
@@ -537,7 +602,7 @@ pub type Attached = Box<dyn FnOnce(&mut App, Result<(), String>)>;
 
 /// Like [`ask`]; `then` runs after the palette shows the attachment (MCP `capture_ask`).
 pub fn ask_then(app: &mut App, shot: Shot, then: Option<Attached>) {
-    let langs = app.core.config.capture.ocr_languages.clone();
+    let langs = crate::capture::out::ocr_languages(app);
     let vision = crate::ai::vision(app);
     background(
         app,
@@ -562,4 +627,20 @@ pub fn ask_then(app: &mut App, shot: Shot, then: Option<Attached>) {
             },
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_ocr_languages() {
+        let all = ["deu".to_string(), "eng".to_string(), "osd".to_string()];
+        assert_eq!(auto_langs("de_DE.UTF-8", &all), "deu+eng");
+        assert_eq!(auto_langs("en_US.UTF-8", &all), "eng");
+        assert_eq!(auto_langs("fr_FR.UTF-8", &all), "eng");
+        assert_eq!(auto_langs("C", &[]), "eng");
+        assert_eq!(auto_langs("German", &all), "deu+eng");
+        assert_eq!(auto_langs("de", &all), "deu+eng");
+    }
 }
