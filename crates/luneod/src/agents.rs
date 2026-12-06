@@ -679,12 +679,14 @@ fn ago(ms: u64) -> String {
     }
 }
 
-/// A compact session row (name + dir).
-const ROW: f32 = 44.0;
-/// A detailed session card (M14b): name, dir + branch, activity, two lines of the last message, context.
-const CARD: f32 = 162.0;
-const BTN_H: f32 = 24.0;
-const CARD_GAP: f32 = 8.0;
+/// A one-line session row (done sessions when space is short): name, project, state.
+const ROW: f32 = 34.0;
+/// A two-line session card (M14b, compact since 2026-12-06): name, project + branch and state;
+/// what it is doing (or its question) with the context fill or, on hover / keyboard focus and for
+/// questions, its buttons.
+const CARD: f32 = 56.0;
+const BTN_H: f32 = 20.0;
+const CARD_GAP: f32 = 6.0;
 /// Context window the bar is drawn against (Claude Code's default; 1M sessions just show more).
 const CONTEXT_MAX: u64 = 200_000;
 
@@ -773,18 +775,21 @@ pub fn paint(app: &App, c: &mut Canvas, t: &Theme, list: &[Session], sel: Option
     let nf = panel::ui(t, t.fs_body, true);
     let sf = panel::ui(t, t.fs_small, false);
     let mf = panel::num(t, t.fs_small, false);
+    // The pointer over the card (the hand / highlight follow it): its buttons show.
+    let ptr = app.pointer_at.as_ref().filter(|p| p.role == crate::app::Role::Card).map(|p| (p.x as f32, p.y as f32));
     let mut ry = y;
     for &(i, detailed) in rows {
         let s = &list[i];
         let rh = if detailed { CARD } else { ROW };
         let (bx, bw) = (x + t.pad * 0.5, w - t.pad);
+        let rad = (t.radius * 0.6).min(8.0);
         // The card first: its buttons, pushed later, win.
         hits.push(bx, ry, bw, rh, Hit::Agent(s.pid));
         if detailed {
-            c.rrect(bx, ry, bw, rh, (t.radius * 0.6).min(8.0), t.surface_2);
-            c.border(bx, ry, bw, rh, (t.radius * 0.6).min(8.0), 1.0, if sel == Some(i) { t.accent } else { t.line });
+            c.rrect(bx, ry, bw, rh, rad, t.surface_2);
+            c.border(bx, ry, bw, rh, rad, 1.0, if sel == Some(i) { t.accent } else { t.line });
         } else if sel == Some(i) {
-            c.rrect(bx, ry, bw, rh - 2.0, (t.radius * 0.6).min(8.0), t.surface_hi);
+            c.rrect(bx, ry, bw, rh - 2.0, rad, t.surface_hi);
             c.rect(bx, ry + 6.0, 3.0, rh - 14.0, t.accent);
         }
         let col = match s.phase {
@@ -794,98 +799,99 @@ pub fn paint(app: &App, c: &mut Canvas, t: &Theme, list: &[Session], sel: Option
             Phase::Other => t.muted,
         };
         let pad = if detailed { 12.0 } else { t.pad * 0.5 + 6.0 };
-        let (dx, cy) = (bx + pad, ry + if detailed { 20.0 } else { ROW / 2.0 - 8.0 });
+        let cy = ry + if detailed { 18.0 } else { ROW / 2.0 };
+        let dx = bx + pad;
         c.rrect(dx, cy - 2.0, 5.0, 5.0, 2.5, col);
         let tx = dx + 14.0;
         let right_x = bx + bw - pad;
+        // Line 1: name · project · branch, the state on the right.
         let right = format!("{} · {}", s.phase.label(), ago(s.since));
         let rw = c.measure(&right, mf);
         c.text(right_x - rw, cy, &right, mf, if s.phase == Phase::NeedsYou { t.warn } else { t.muted });
-        let name = panel::fit(c, &s.name, nf, right_x - rw - 10.0 - tx);
-        c.text(tx, cy, &name, nf, t.text);
+        let room = right_x - rw - 12.0 - tx;
+        let name = panel::fit(c, &s.name, nf, room * 0.55);
+        let nw = c.text(tx, cy, &name, nf, t.text);
         let d = &s.detail;
-        let mut sub = format!("Claude Code · {}", s.dir);
-        if detailed && !d.branch.is_empty() {
+        let mut sub = s.dir.clone();
+        if !d.branch.is_empty() {
             sub.push_str(&format!(" · {}", d.branch));
         }
-        let line = |c: &mut Canvas, y: f32, s: &str, col| {
-            let f = panel::fit(c, s, sf, right_x - tx);
-            c.text(tx, y, &f, sf, col);
-        };
-        line(c, cy + 18.0, &sub, t.faint);
-        if detailed {
-            let mut ly = cy + 38.0;
-            let ask = ask_of(app, s);
-            match (&d.activity, s.phase) {
-                _ if ask.is_some() => {
-                    let a = ask.expect("checked");
-                    let tf = panel::ui(t, t.fs_small, true);
-                    let tw = c.text(tx, ly, &format!("Allow {}", a.tool), tf, t.warn);
-                    let f = panel::fit(c, &a.target, sf, right_x - tx - tw - 8.0);
-                    c.text(tx + tw + 8.0, ly, &f, sf, t.text);
-                    if !a.exact.is_empty() {
-                        // The command itself replaces the last message: that is what gets decided.
-                        let cf = panel::num(t, t.fs_small, false);
-                        let flat = a.exact.split_whitespace().collect::<Vec<_>>().join(" ");
-                        let lines = crate::palette::wrap(c, &flat, cf, right_x - tx - 10.0);
-                        c.rect(tx, ly + 11.0, 2.0, 17.0 * lines.len().min(2) as f32 + 2.0, t.warn);
-                        for (k, l) in lines.iter().take(2).enumerate() {
-                            let l = if k == 1 && lines.len() > 2 { format!("{l} …") } else { l.clone() };
-                            c.text(tx + 10.0, ly + 20.0 + 17.0 * k as f32, &l, cf, t.text);
-                        }
-                    }
-                }
-                (Some((tool, target)), Phase::Working | Phase::NeedsYou) => {
-                    let tf = panel::ui(t, t.fs_small, true);
-                    let tw = c.text(tx, ly, tool, tf, if s.phase == Phase::NeedsYou { t.warn } else { t.accent });
-                    let f = panel::fit(c, target, sf, right_x - tx - tw - 8.0);
-                    c.text(tx + tw + 8.0, ly, &f, sf, t.text);
-                }
-                _ if s.phase == Phase::NeedsYou => line(c, ly, "waiting for your answer", t.warn),
-                _ if s.phase == Phase::Working => line(c, ly, "thinking …", t.muted),
-                _ => line(c, ly, if s.phase == Phase::Done { "finished its turn" } else { "" }, t.faint),
-            }
-            ly += 20.0;
-            let last = if ask.is_some_and(|a| !a.exact.is_empty()) { String::new() } else { d.last.split_whitespace().collect::<Vec<_>>().join(" ") };
-            let lines = crate::palette::wrap(c, &last, sf, right_x - tx);
-            for (k, l) in lines.iter().take(2).enumerate() {
-                let l = if k == 1 && lines.len() > 2 { format!("{l} …") } else { l.clone() };
-                line(c, ly, &l, t.muted);
-                ly += 17.0;
-            }
-            // Buttons, the focused one (keyboard) outlined.
-            let bf = panel::ui(t, t.fs_small, false);
-            let mut bx3 = tx;
-            let byy = ry + CARD - BTN_H - 10.0;
-            for (k, b) in buttons(app, s).into_iter().enumerate() {
-                let lw = c.measure(b.label(), bf) + 20.0;
-                let primary = b == Btn::Allow;
+        let sub = panel::fit(c, &sub, sf, room - nw - 10.0);
+        c.text(tx + nw + 10.0, cy, &sub, sf, t.faint);
+        if !detailed {
+            ry += rh;
+            continue;
+        }
+        // Line 2: what it does (or asks), then the context fill or the buttons.
+        let ly = cy + 21.0;
+        let ask = ask_of(app, s);
+        let over = ptr.is_some_and(|(px, py)| px >= bx && px < bx + bw && py >= ry && py < ry + rh);
+        let show_btns = over || sel == Some(i) || ask.is_some();
+        let bf = panel::ui(t, t.fs_small, false);
+        let btns = if show_btns { buttons(app, s) } else { Vec::new() };
+        let widths: Vec<f32> = btns.iter().map(|b| c.measure(b.label(), bf) + 16.0).collect();
+        let mut end = right_x;
+        if !btns.is_empty() {
+            end -= widths.iter().sum::<f32>() + 5.0 * (btns.len() as f32 - 1.0);
+            let mut bx3 = end;
+            let byy = ly - BTN_H / 2.0;
+            for (k, b) in btns.iter().enumerate() {
+                let lw = widths[k];
+                let primary = *b == Btn::Allow;
                 let focus = sel == Some(i) && app.ui.agent_btn == k;
                 c.rrect(bx3, byy, lw, BTN_H, t.radius.min(4.0), if focus { t.accent } else { t.surface });
                 c.border(bx3, byy, lw, BTN_H, t.radius.min(4.0), 1.0, if primary || focus { t.accent } else { t.line_strong });
-                let col = if focus { t.on_accent } else if primary { t.accent } else { t.text };
-                c.text(bx3 + 10.0, byy + BTN_H / 2.0, b.label(), bf, col);
-                hits.push(bx3, byy, lw, BTN_H, Hit::AgentBtn(s.pid, b));
-                bx3 += lw + 6.0;
+                let bc = if focus { t.on_accent } else if primary { t.accent } else { t.text };
+                c.text(bx3 + 8.0, ly, b.label(), bf, bc);
+                hits.push(bx3, byy, lw, BTN_H, Hit::AgentBtn(s.pid, *b));
+                bx3 += lw + 5.0;
             }
-            if d.context > 0 {
-                let by = byy + BTN_H / 2.0;
-                // The real window from the status line; unknown: 200k, or 1M once past it.
-                let max = match d.window {
-                    0 if d.context > CONTEXT_MAX => 1_000_000,
-                    0 => CONTEXT_MAX,
-                    w => w,
+            end -= 12.0;
+        } else if d.context > 0 {
+            // The real window from the status line; unknown: 200k, or 1M once past it.
+            let max = match d.window {
+                0 if d.context > CONTEXT_MAX => 1_000_000,
+                0 => CONTEXT_MAX,
+                w => w,
+            };
+            let f = (d.context as f32 / max as f32).min(1.0);
+            let lbl = format!("{}k", d.context / 1000);
+            let (bw2, lw) = (44.0, c.measure(&lbl, mf));
+            let bx2 = right_x - bw2;
+            c.text(bx2 - 6.0 - lw, ly, &lbl, mf, t.faint);
+            c.rect(bx2, ly - 2.0, bw2, 4.0, t.surface_hi);
+            c.rect(bx2, ly - 2.0, bw2 * f, 4.0, if f > 0.8 { t.warn } else { t.muted });
+            end = bx2 - 6.0 - lw - 12.0;
+        }
+        let avail = end - tx;
+        match (&d.activity, s.phase) {
+            _ if ask.is_some() => {
+                let a = ask.expect("checked");
+                let tf = panel::ui(t, t.fs_small, true);
+                let tw = c.text(tx, ly, &format!("Allow {}", a.tool), tf, t.warn);
+                // The command itself is what gets decided; else the target.
+                let what = if a.exact.is_empty() { a.target.clone() } else { a.exact.split_whitespace().collect::<Vec<_>>().join(" ") };
+                let f = panel::fit(c, &what, panel::num(t, t.fs_small, false), avail - tw - 8.0);
+                c.text(tx + tw + 8.0, ly, &f, panel::num(t, t.fs_small, false), t.text);
+            }
+            (Some((tool, target)), Phase::Working | Phase::NeedsYou) => {
+                let tf = panel::ui(t, t.fs_small, true);
+                let tw = c.text(tx, ly, tool, tf, if s.phase == Phase::NeedsYou { t.warn } else { t.accent });
+                let f = panel::fit(c, target, sf, avail - tw - 8.0);
+                c.text(tx + tw + 8.0, ly, &f, sf, t.text);
+            }
+            _ => {
+                let (txt, col) = match s.phase {
+                    Phase::NeedsYou => ("waiting for your answer", t.warn),
+                    Phase::Working => ("thinking …", t.muted),
+                    Phase::Done => ("finished its turn", t.faint),
+                    Phase::Other => ("", t.faint),
                 };
-                let f = (d.context as f32 / max as f32).min(1.0);
-                let lbl = format!("{}k / {}", d.context / 1000, if max >= 1_000_000 { format!("{}M", max / 1_000_000) } else { format!("{}k", max / 1000) });
-                let (bw2, lw) = (60.0, c.measure(&lbl, mf));
-                let bx2 = right_x - bw2;
-                c.text(bx2 - 8.0 - lw, by, &lbl, mf, t.faint);
-                c.rect(bx2, by - 2.0, bw2, 4.0, t.surface_hi);
-                c.rect(bx2, by - 2.0, bw2 * f, 4.0, if f > 0.8 { t.warn } else { t.muted });
+                let f = panel::fit(c, txt, sf, avail);
+                c.text(tx, ly, &f, sf, col);
             }
         }
-        ry += rh + if detailed { CARD_GAP } else { 0.0 };
+        ry += rh + CARD_GAP;
     }
 }
 
