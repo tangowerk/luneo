@@ -282,8 +282,11 @@ fn load(themes: &mut Themes, job: &Job, w: u32, h: u32) -> Result<Vec<u8>, Strin
             themes.find(name, w.max(h)).ok_or_else(|| format!("icon {name}: not found"))?
         }
     };
-    let data = read_limited(&path)?;
+    let mut data = read_limited(&path)?;
     let is_svg = path.extension().is_some_and(|e| e == "svg" || e == "svgz") || data.starts_with(b"<");
+    if is_svg && path.file_stem().is_some_and(|n| n.to_string_lossy().ends_with("-symbolic")) {
+        data = light_symbolic(&data);
+    }
     let pm = if is_svg { svg(&data, w, h, job.fit)? } else { fit_pixmap(&to_pixmap(&decode_premul(&data)?)?, w, h, job.fit) };
     Ok(pm.take())
 }
@@ -438,6 +441,17 @@ fn fit_pixmap(src: &Pixmap, w: u32, h: u32, fit: Fit) -> Pixmap {
     let paint = PixmapPaint { quality: if exact { FilterQuality::Nearest } else { FilterQuality::Bicubic }, ..Default::default() };
     out.draw_pixmap(0, 0, cur.as_ref(), &paint, Transform::from_row(s, 0.0, 0.0, s, dx, dy), None);
     out
+}
+
+/// Symbolic icons are drawn in Adwaita's dark foreground (meant to be recoloured by GTK): light
+/// grey instead, readable on luneo's dark surfaces.
+fn light_symbolic(data: &[u8]) -> Vec<u8> {
+    let Ok(text) = std::str::from_utf8(data) else { return data.to_vec() };
+    let mut t = text.to_string();
+    for dark in ["#2e3434", "#2e3436", "#222222", "#241f31", "#232323", "currentColor"] {
+        t = t.replace(dark, "#c8c8c8");
+    }
+    t.into_bytes()
 }
 
 fn svg(data: &[u8], w: u32, h: u32, fit: Fit) -> Result<Pixmap, String> {
@@ -618,10 +632,14 @@ impl Themes {
                 self.chain.push(t);
             }
         }
-        if !seen.iter().any(|s| s == "hicolor")
-            && let Some(t) = load_theme("hicolor", &bases)
-        {
-            self.chain.push(t);
+        // hicolor, then Adwaita as the last stage (GTK's own fallback; its legacy icons too).
+        for last in ["hicolor", "Adwaita", "AdwaitaLegacy"] {
+            if !seen.iter().any(|s| s == last)
+                && let Some(t) = load_theme(last, &bases)
+            {
+                seen.push(last.to_string());
+                self.chain.push(t);
+            }
         }
     }
 
@@ -631,10 +649,7 @@ impl Themes {
         if let Some(r) = self.memo.get(&(name.to_string(), px)) {
             return r.clone();
         }
-        let r = self.search(name, px).or_else(|| {
-            let lower = name.to_lowercase();
-            (lower != name).then(|| self.search(&lower, px)).flatten()
-        });
+        let r = fallbacks(name).iter().find_map(|n| self.search(n, px));
         self.memo.insert((name.to_string(), px), r.clone());
         r
     }
@@ -671,9 +686,61 @@ impl Themes {
     }
 }
 
+/// Names tried for icon `name`, like GTK: the name (and lower case), then shorter names
+/// (`camera-photo-x` → `camera-photo` → `camera`), then the symbolic or full variant.
+fn fallbacks(name: &str) -> Vec<String> {
+    let mut v = vec![name.to_string()];
+    let lower = name.to_lowercase();
+    if lower != name {
+        v.push(lower.clone());
+    }
+    let after_name = v.len();
+    let base = lower.strip_suffix("-symbolic").unwrap_or(&lower);
+    let mut cut = base;
+    while let Some(i) = cut.rfind('-') {
+        cut = &cut[..i];
+        if !cut.is_empty() {
+            v.push(cut.to_string());
+        }
+    }
+    if lower.ends_with("-symbolic") {
+        v.insert(after_name, base.to_string());
+    } else {
+        v.push(format!("{base}-symbolic"));
+    }
+    v.dedup();
+    v
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn symbolic_icons_turn_light() {
+        let out = light_symbolic(b"<svg><g fill=\"#2e3434\"><path fill=\"currentColor\"/></g></svg>");
+        assert_eq!(String::from_utf8(out).unwrap(), "<svg><g fill=\"#c8c8c8\"><path fill=\"#c8c8c8\"/></g></svg>");
+    }
+
+    #[test]
+    fn missing_icons_fall_back() {
+        if !std::path::Path::new("/usr/share/icons/Adwaita/index.theme").exists() {
+            return;
+        }
+        let mut t = Themes::default();
+        t.set("hicolor");
+        // Only Adwaita has it (as a symbolic icon), under a shorter name.
+        let p = t.find("camera-photo-burst", 48).expect("fallback");
+        assert!(p.to_string_lossy().contains("camera-photo"), "{}", p.display());
+    }
+
+    #[test]
+    fn icon_fallback_names() {
+        assert_eq!(fallbacks("camera-photo"), ["camera-photo", "camera", "camera-photo-symbolic"]);
+        assert_eq!(fallbacks("Foo-Bar"), ["Foo-Bar", "foo-bar", "foo", "foo-bar-symbolic"]);
+        assert_eq!(fallbacks("audio-volume-high-symbolic"), ["audio-volume-high-symbolic", "audio-volume-high", "audio-volume", "audio"]);
+        assert_eq!(fallbacks("kitty"), ["kitty", "kitty-symbolic"]);
+    }
 
     #[test]
     fn raw_hint_converts_and_premultiplies() {
