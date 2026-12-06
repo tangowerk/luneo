@@ -2860,7 +2860,14 @@ fn secret_key(app: &mut App, k: &KeyIn) -> bool {
                     // Not an action: the password stays out of the journal and the AI.
                     match crate::network::connect_new(app, &w, Some(key)) {
                         Ok(()) => set_note(app, format!("connecting to {} …", w.ssid), false),
-                        Err(e) => set_note(app, e, true),
+                        // Refused before it was sent (too short …): the prompt stays for another try.
+                        Err(e) => {
+                            if let Some(p) = app.ui.pal.open.as_mut() {
+                                p.secret = Some(Secret::Wifi(w.clone()));
+                            }
+                            set_note(app, e, true);
+                            return true;
+                        }
                     }
                 }
             }
