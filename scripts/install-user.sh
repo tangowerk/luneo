@@ -27,6 +27,9 @@ rm -rf "$share/backgrounds"
 for d in "$repo"/assets/themes/*/backgrounds; do
   install -Dm644 -t "$share/themes/$(basename "$(dirname "$d")")/backgrounds" "$d"/*
 done
+for f in "$repo"/assets/themes/*/theme.toml; do
+  install -Dm644 "$f" "$share/themes/$(basename "$(dirname "$f")")/theme.toml"
+done
 rm -rf "$share/omarchy"
 
 mkdir -p "$unitdir"

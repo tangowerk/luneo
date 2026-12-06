@@ -57,6 +57,8 @@ struct Job {
     src: Src,
     fit: Fit,
     theme: String,
+    /// Colour symbolic icons are drawn in.
+    symbolic: &'static str,
 }
 
 pub struct Done {
@@ -74,6 +76,8 @@ pub struct Images {
     worker: Option<mpsc::Sender<Job>>,
     /// Icon theme override from the config (empty: system setting).
     pub theme_override: String,
+    /// Colour of symbolic icons: light grey on dark themes, dark grey on light ones (B-022).
+    pub symbolic: &'static str,
     theme: Option<String>,
     dconf: Option<SystemTime>,
 }
@@ -175,7 +179,7 @@ impl Images {
             if self.theme.is_none() {
                 self.refresh_theme();
             }
-            let job = Job { key: k, src, fit, theme: self.theme.clone().unwrap_or_else(|| "hicolor".into()) };
+            let job = Job { key: k, src, fit, theme: self.theme.clone().unwrap_or_else(|| "hicolor".into()), symbolic: if self.symbolic.is_empty() { SYMBOLIC_LIGHT } else { self.symbolic } };
             match &self.worker {
                 Some(tx) if tx.send(job).is_ok() => {
                     self.pending.insert(k);
@@ -285,7 +289,7 @@ fn load(themes: &mut Themes, job: &Job, w: u32, h: u32) -> Result<Vec<u8>, Strin
     let mut data = read_limited(&path)?;
     let is_svg = path.extension().is_some_and(|e| e == "svg" || e == "svgz") || data.starts_with(b"<");
     if is_svg && path.file_stem().is_some_and(|n| n.to_string_lossy().ends_with("-symbolic")) {
-        data = light_symbolic(&data);
+        data = recolour_symbolic(&data, job.symbolic);
     }
     let pm = if is_svg {
         svg(&data, w, h, job.fit)?
@@ -505,13 +509,18 @@ fn fit_pixmap(src: Pixmap, w: u32, h: u32, fit: Fit) -> Pixmap {
     out
 }
 
-/// Symbolic icons are drawn in Adwaita's dark foreground (meant to be recoloured by GTK): light
-/// grey instead, readable on luneo's dark surfaces.
-fn light_symbolic(data: &[u8]) -> Vec<u8> {
+/// Symbolic icon colour on dark surfaces.
+pub const SYMBOLIC_LIGHT: &str = "#c8c8c8";
+/// Symbolic icon colour on light surfaces.
+pub const SYMBOLIC_DARK: &str = "#3a3b3f";
+
+/// Symbolic icons are drawn in Adwaita's dark foreground (meant to be recoloured by GTK): drawn
+/// in `colour` instead (light grey on luneo's dark surfaces, dark grey on light ones).
+fn recolour_symbolic(data: &[u8], colour: &str) -> Vec<u8> {
     let Ok(text) = std::str::from_utf8(data) else { return data.to_vec() };
     let mut t = text.to_string();
     for dark in ["#2e3434", "#2e3436", "#222222", "#241f31", "#232323", "currentColor"] {
-        t = t.replace(dark, "#c8c8c8");
+        t = t.replace(dark, colour);
     }
     t.into_bytes()
 }
@@ -780,7 +789,7 @@ mod tests {
 
     #[test]
     fn symbolic_icons_turn_light() {
-        let out = light_symbolic(b"<svg><g fill=\"#2e3434\"><path fill=\"currentColor\"/></g></svg>");
+        let out = recolour_symbolic(b"<svg><g fill=\"#2e3434\"><path fill=\"currentColor\"/></g></svg>", SYMBOLIC_LIGHT);
         assert_eq!(String::from_utf8(out).unwrap(), "<svg><g fill=\"#c8c8c8\"><path fill=\"#c8c8c8\"/></g></svg>");
     }
 

@@ -926,6 +926,11 @@ impl App {
         if !self.images.refresh_theme() {
             return;
         }
+        self.drop_icons();
+    }
+
+    /// Drops every loaded icon so it is loaded again (icon theme or symbolic colour changed).
+    fn drop_icons(&mut self) {
         self.images.theme_changed();
         if let Some(r) = self.renderer.as_mut() {
             for k in r.image_keys() {
@@ -1120,6 +1125,17 @@ impl App {
     /// Switches the theme; visible surfaces are resized and redrawn.
     pub fn set_theme(&mut self, theme: Theme) {
         self.theme = theme;
+        // Symbolic icons follow the surface's brightness (light themes, B-022).
+        let s = self.theme.surface;
+        let light = 0.2126 * s.0 as f32 + 0.7152 * s.1 as f32 + 0.0722 * s.2 as f32 > 128.0;
+        let sym = if light { crate::images::SYMBOLIC_DARK } else { crate::images::SYMBOLIC_LIGHT };
+        if self.images.symbolic != sym {
+            let first = self.images.symbolic.is_empty();
+            self.images.symbolic = sym;
+            if !first {
+                self.drop_icons();
+            }
+        }
         if self.has_surface(&Role::Osd) {
             let spec = self.osd_spec();
             let mapped = self.is_mapped(&Role::Osd);

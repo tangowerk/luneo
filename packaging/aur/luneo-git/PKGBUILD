@@ -72,6 +72,9 @@ package() {
   for d in assets/themes/*/backgrounds; do
     install -Dm644 -t "$share/themes/$(basename "$(dirname "$d")")/backgrounds" "$d"/*
   done
+  for f in assets/themes/*/theme.toml; do
+    install -Dm644 "$f" "$share/themes/$(basename "$(dirname "$f")")/theme.toml"
+  done
 
   # Lock screen PAM service, root helpers and their polkit actions (docs/system-requirements.md).
   install -Dm644 pam/luneo "$pkgdir/etc/pam.d/luneo"
