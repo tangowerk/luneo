@@ -15,8 +15,9 @@ that needs root, a system package or a system service adds its row here when it 
 | `mpv-mpris` | music in the media row, media keys (B-100) | `/etc/mpv/scripts/mpris.so` | installed with pacman 2026-12-05 | `optdepends` |
 | BlueZ | Bluetooth mode | `org.bluez` on the system bus | present | `optdepends` |
 | `systemd-coredump` | crash toasts (B-051) | `/var/lib/systemd/coredump` readable | present (systemd) | — |
-| `fprintd` | fingerprint in lock screen and polkit dialog | `net.reactivated.Fprint` | missing since the reinstall | `optdepends` |
+| `fprintd` | fingerprint in lock screen and polkit dialog; enrolling in Setup (B-025, runs `fprintd-list/-enroll/-delete`) | `net.reactivated.Fprint` | installed 2026-12-06 | `optdepends` |
 | `/usr/local/lib/luneo/net-reset` + polkit action `org.luneo.net-reset` | reset a hung USB network adapter | `introspect .wired.helper` | `sudo scripts/install-net-helper.sh` | `/usr/lib/luneo/net-reset` + `/usr/share/polkit-1/actions/` |
+| `/usr/local/lib/luneo/battery-threshold` + polkit action `org.luneo.battery-threshold` | battery charge limit in Setup (B-025) | `introspect .charge.helper` | `sudo scripts/install-battery-helper.sh` | `/usr/lib/luneo/battery-threshold` + `/usr/share/polkit-1/actions/` |
 | `/usr/local/lib/luneo/browser-color` + `/etc/sudoers.d/luneo-browser-color` | Chrome theme colour (M8d) | `introspect .apptheme` | `sudo scripts/install-browser-helper.sh` | `/usr/lib/luneo/browser-color` + polkit action `org.luneo.browser-color` (allow_active yes; luneod uses pkexec when the action file exists) |
 | `/etc/pam.d/luneo` | lock screen and polkit dialog password check (M7a) | file present | `sudo install -m644 pam/luneo /etc/pam.d/luneo` | `/etc/pam.d/luneo` (backup) |
 | `systemd-run` (systemd) | each app in its own scope (B-049) | `command -v systemd-run` | present | — (systemd) |

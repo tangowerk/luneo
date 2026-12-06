@@ -63,6 +63,10 @@ pub struct Core {
     pub wired: crate::wired::State,
     /// Removable drives (B-045).
     pub drives: crate::drives::State,
+    /// Battery charge limit (B-025).
+    pub charge: crate::charge::State,
+    /// Fingerprints (B-025).
+    pub fingerprint: crate::fingerprint::State,
 }
 
 /// Makes `cfg` the running config.
@@ -267,6 +271,8 @@ pub fn introspect(app: &App) -> Json {
         "power": crate::power::state(app),
         "crash": crate::crash::state(app),
         "wired": crate::wired::state(app),
+        "charge": crate::charge::state(app),
+        "fingerprint": crate::fingerprint::state(app),
         "drives": crate::drives::state(app),
         "corners": crate::corners::state(app),
         "focus": crate::focusfx::state(app),

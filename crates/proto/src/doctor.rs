@@ -148,6 +148,10 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
     // Root helpers.
     let net = crate::helper("net-reset").is_file() && crate::polkit_action("org.luneo.net-reset").is_some();
     push("net-reset", "Root helpers", "Network adapter reset", "unstick a hung USB network adapter", opt(net), if net { String::new() } else { "comes with the package (or sudo scripts/install-net-helper.sh)".into() }, None);
+    if std::fs::read_dir("/sys/class/power_supply").is_ok_and(|d| d.flatten().any(|e| e.path().join("charge_control_end_threshold").is_file())) {
+        let bat = crate::helper("battery-threshold").is_file() && crate::polkit_action("org.luneo.battery-threshold").is_some();
+        push("battery-threshold", "Root helpers", "Battery charge limit", "set where charging stops (Setup → Battery)", opt(bat), if bat { String::new() } else { "comes with the package (or sudo scripts/install-battery-helper.sh)".into() }, None);
+    }
     let chromium = ["google-chrome-stable", "chromium", "brave", "microsoft-edge-stable"].iter().any(|b| has(b));
     if chromium {
         let browser = crate::helper("browser-color").is_file() && (crate::polkit_action("org.luneo.browser-color").is_some() || Path::new("/etc/sudoers.d/luneo-browser-color").exists());

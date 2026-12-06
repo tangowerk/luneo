@@ -122,7 +122,7 @@ struct Nav {
     sections: &'static [&'static str],
 }
 
-const NAV: [Nav; 24] = [
+const NAV: [Nav; 25] = [
     Nav { id: "general", label: "General", sections: &["general"] },
     Nav { id: "decoration", label: "Decoration", sections: &["decoration"] },
     Nav { id: "input", label: "Input", sections: &["input", "input-capture"] },
@@ -145,6 +145,7 @@ const NAV: [Nav; 24] = [
     Nav { id: "env", label: "Environment", sections: &["env"] },
     Nav { id: "advanced", label: "Advanced", sections: &["debug", "experimental", "quirks"] },
     Nav { id: "desktop", label: "Desktop", sections: &["desktop"] },
+    Nav { id: "device", label: "Battery & fingerprint", sections: &["device"] },
     Nav { id: "system", label: "System", sections: &["system"] },
     Nav { id: "", label: "", sections: &[] },
 ];
@@ -180,10 +181,16 @@ pub struct State {
     pub desktop: crate::setup_desktop::Page,
     /// System page (B-095).
     pub system: crate::setup_system::Page,
+    /// Battery & fingerprint page (B-025).
+    pub device: crate::setup_device::Page,
 }
 
 fn desktop_page(app: &App) -> bool {
     NAV[app.ui.setup.nav].id == "desktop"
+}
+
+fn device_page(app: &App) -> bool {
+    NAV[app.ui.setup.nav].id == "device"
 }
 
 fn system_page(app: &App) -> bool {
@@ -697,6 +704,7 @@ pub fn enter(app: &mut App) {
     let id = NAV[app.ui.setup.nav].id;
     crate::setup_lists::load(app, id);
     crate::setup_system::load(app, id);
+    crate::setup_device::load(app, id);
     let s = &mut app.ui.setup;
     s.edit = None;
     s.focus = Focus::List;
@@ -1084,6 +1092,13 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
         }
         return true;
     }
+    if device_page(app) && app.ui.setup.focus != Focus::Nav {
+        if matches!(k.sym, Keysym::Tab | Keysym::ISO_Left_Tab) {
+            app.ui.setup.focus = Focus::Nav;
+            return true;
+        }
+        return crate::setup_device::key(app, k);
+    }
     if system_page(app) && app.ui.setup.focus != Focus::Nav {
         if matches!(k.sym, Keysym::Tab | Keysym::ISO_Left_Tab | Keysym::Left) {
             app.ui.setup.focus = Focus::Nav;
@@ -1172,6 +1187,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                     let id = NAV[i as usize].id;
                     crate::setup_lists::load(app, id);
                     crate::setup_system::load(app, id);
+                    crate::setup_device::load(app, id);
                     return true;
                 }
             }
@@ -1419,6 +1435,11 @@ pub fn click(app: &mut App, hit: &Hit, x: f32, y: f32) {
         crate::setup_desktop::click(app, hit);
         return;
     }
+    if device_page(app) && matches!(hit, Hit::SetupRow(_)) {
+        app.ui.setup.focus = Focus::List;
+        crate::setup_device::click(app, hit);
+        return;
+    }
     if system_page(app) && matches!(hit, Hit::SetupRow(_)) {
         app.ui.setup.focus = Focus::List;
         crate::setup_system::click(app, hit);
@@ -1465,6 +1486,7 @@ pub fn click(app: &mut App, hit: &Hit, x: f32, y: f32) {
                 p.cursor = 0;
             }
             crate::setup_system::load(app, NAV[i].id);
+            crate::setup_device::load(app, NAV[i].id);
         }
         Hit::SetupRow(r) => {
             let s = &mut app.ui.setup;
@@ -1521,6 +1543,9 @@ pub fn scroll(app: &mut App, rows_delta: i64) {
     }
     if system_page(app) {
         return crate::setup_system::scroll(app, rows_delta);
+    }
+    if device_page(app) {
+        return crate::setup_device::scroll(app, rows_delta);
     }
     let s = &mut app.ui.setup;
     if let Some(Edit::Menu(items, sel)) = s.edit.as_mut() {
@@ -1595,6 +1620,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     let anim_counts = crate::setup_anim::counts(app);
     let desktop_counts = crate::setup_desktop::counts(app);
     let system_counts = crate::setup_system::counts(app);
+    let device_counts = crate::setup_device::counts(app);
     let list_count = |id: &str| {
         if id == "animations" {
             return Some(anim_counts);
@@ -1604,6 +1630,9 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         }
         if id == "system" {
             return Some(system_counts);
+        }
+        if id == "device" {
+            return Some(device_counts);
         }
         list_counts.iter().find(|(i, _)| *i == id).map(|(_, c)| *c)
     };
@@ -1629,6 +1658,9 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         id if list_count(id).is_some() => list_count(id).map_or(0, |c| c.1),
         _ => s.opts.iter().filter(|o| o.nav == id).count(),
     };
+    // Rows shrink a little when the card is too low for every entry (two group headers of 26).
+    let entries = NAV.iter().filter(|n| !n.id.is_empty()).count() as f32;
+    let nav_row = ((h - 10.0 - 52.0 - 6.0) / entries).clamp(20.0, NAV_ROW);
     for (i, n) in NAV.iter().enumerate() {
         if n.id.is_empty() {
             continue;
@@ -1641,9 +1673,9 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         let soon = n.sections.is_empty();
         let on = i == s.nav && !searching;
         if on {
-            if s.focus == Focus::Nav { selection(c, t, x, ny, NAV_W, NAV_ROW) } else { c.rect(x, ny, NAV_W, NAV_ROW, t.surface_2) }
+            if s.focus == Focus::Nav { selection(c, t, x, ny, NAV_W, nav_row) } else { c.rect(x, ny, NAV_W, nav_row, t.surface_2) }
         }
-        let cy = ny + NAV_ROW / 2.0;
+        let cy = ny + nav_row / 2.0;
         let col = if soon { t.faint } else if on { t.text } else { t.muted };
         c.text(x + 18.0, cy, n.label, bf, col);
         let sf = num_font(t, t.fs_small);
@@ -1656,9 +1688,9 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
             let txt = if ch > 0 { format!("● {ch}") } else { totals(n.id).to_string() };
             let tw = c.measure(&txt, sf);
             c.text(right - tw, cy, &txt, sf, if ch > 0 { t.accent } else { t.faint });
-            hits.push(x, ny, NAV_W, NAV_ROW, Hit::SetupNav(i));
+            hits.push(x, ny, NAV_W, nav_row, Hit::SetupNav(i));
         }
-        ny += NAV_ROW;
+        ny += nav_row;
     }
 
     // List (on the Monitors page under the arrangement).
@@ -1686,6 +1718,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     }
     if system_page(app) {
         crate::setup_system::paint(c, t, app, lx, y, lw, h, hits);
+        return;
+    }
+    if device_page(app) {
+        crate::setup_device::paint(c, t, app, lx, y, lw, h, hits);
         return;
     }
     let full_h = h;
@@ -2047,6 +2083,15 @@ pub fn query_changed(app: &mut App) {
 
 /// Snapshot variants: `colour` (active border colour editor open), `menu` (layout list open).
 pub fn snapshot_state(app: &mut App, which: &str) {
+    if which == "device" {
+        let s = &mut app.ui.setup;
+        s.nav = NAV.iter().position(|n| n.id == "device").unwrap_or(0);
+        s.focus = Focus::List;
+        if !app.core.fingerprint.loaded {
+            crate::fingerprint::refresh(app);
+        }
+        return;
+    }
     if which == "system" {
         let s = &mut app.ui.setup;
         s.nav = NAV.iter().position(|n| n.id == "system").unwrap_or(0);
@@ -2137,6 +2182,9 @@ pub fn hint(app: &App) -> &'static str {
     if system_page(app) && app.ui.setup.focus != Focus::Nav {
         return crate::setup_system::hint(app);
     }
+    if device_page(app) && app.ui.setup.focus != Focus::Nav {
+        return crate::setup_device::hint(app);
+    }
     match &app.ui.setup.edit {
         Some(Edit::Text(_)) => "type · enter apply · esc cancel",
         Some(Edit::Menu(..)) => "↑↓ choose · enter apply · type a letter to jump · esc cancel",
@@ -2167,6 +2215,7 @@ pub fn state(app: &App) -> Json {
         "anim": crate::setup_anim::state(app),
         "desktop": crate::setup_desktop::state(app),
         "system": crate::setup_system::state(app),
+        "device": crate::setup_device::state(app),
     })
 }
 
