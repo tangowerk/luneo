@@ -298,9 +298,7 @@ pub fn start(app: &mut App, mode: Mode, target: Target, delay: u32) -> Result<()
     if app.cap.open() {
         cancel(app);
     }
-    if crate::palette::is_open(app) {
-        crate::palette::close(app);
-    }
+    // An open panel stays (screenshots of it); captures started from the panel close it there.
     match target {
         Target::Select => open_overlay(app, mode),
         Target::Monitor(name) => {

@@ -2249,6 +2249,10 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
                 crate::card::close_then(app, c);
                 return false;
             }
+            // A capture from the panel must not show the panel: close it first.
+            if matches!(c.name.as_str(), "capture.start" | "capture.edit") {
+                close(app);
+            }
             actions::run(app, c, false, true, true).map(|_| true).map_err(|e| e.message)
         }
     };
