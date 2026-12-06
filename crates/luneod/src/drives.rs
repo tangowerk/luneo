@@ -125,6 +125,9 @@ fn uid() -> u32 {
 }
 
 pub fn start(app: &mut App) {
+    if crate::guest() {
+        return;
+    }
     let conn = match dbus::channel::Channel::get_private(dbus::channel::BusType::System) {
         Ok(mut ch) => {
             ch.set_watch_enabled(true);

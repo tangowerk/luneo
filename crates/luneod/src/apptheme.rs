@@ -643,7 +643,8 @@ fn hook(app: &mut App, rel: &str, text: &str, vars: &BTreeMap<String, String>, p
 /// Renders every template for the config's theme; writes and reloads what changed.
 pub fn sync(app: &mut App) {
     let cfg = &app.core.config;
-    if !cfg.theme.apps {
+    // A guest would restyle the user's real apps (GTK settings, reload hooks).
+    if !cfg.theme.apps || crate::guest() {
         return;
     }
     let t0 = std::time::Instant::now();

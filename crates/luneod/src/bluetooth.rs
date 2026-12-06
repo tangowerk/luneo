@@ -408,6 +408,10 @@ fn bluez_appeared(app: &mut App) {
         b.devices.clear();
         return;
     }
+    if crate::guest() {
+        reread(app);
+        return;
+    }
     let reg = method("/org/bluez", AGENT_MGR, "RegisterAgent").map(|m| m.append2(Path::from(AGENT_PATH), "KeyboardDisplay"));
     match reg {
         Ok(m) => {

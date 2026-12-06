@@ -97,7 +97,7 @@ pub fn dialog_open(app: &App) -> bool {
 }
 
 pub fn start(app: &mut App) {
-    if !app.core.config.polkit.enabled || app.core.polkit.is_some() {
+    if crate::guest() || !app.core.config.polkit.enabled || app.core.polkit.is_some() {
         return;
     }
     let conn = match dbus::channel::Channel::get_private(dbus::channel::BusType::System) {

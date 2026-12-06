@@ -24,6 +24,9 @@ fn wanted(cfg: &crate::config::PowerCfg, on_ac: bool) -> Option<&str> {
 
 /// Called at start and whenever the system bus state changed.
 pub fn sync(app: &mut App) {
+    if crate::guest() {
+        return;
+    }
     let Some(sb) = &app.core.sysbus else { return };
     let Some(bat) = &sb.state.battery else { return };
     let on_ac = bat.plugged;

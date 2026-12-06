@@ -1,0 +1,146 @@
+#!/bin/sh
+# A guest luneo for UI tests that never touch the user's session: a nested Hyprland in a window on
+# an invisible headless monitor, with its own luneod (LUNEO_GUEST=1: no polkit/bluetooth agent, no
+# power profile, automount, sleep inhibitor, crash toasts or app theming), own config, state,
+# Claude dir and a private session bus. Its keyboard focus is its own: panel tests don't take the
+# user's keyboard.
+#
+#   scripts/guest.sh start [WxH]     set it up (default 1600x900)
+#   scripts/guest.sh run CMD…        run CMD against the guest (luneo, wtype, grim, hyprctl …)
+#   scripts/guest.sh shot FILE.png   screenshot of the guest's screen
+#   scripts/guest.sh restart         restart the guest luneod (after a build)
+#   scripts/guest.sh log             the guest luneod's journal
+#   scripts/guest.sh stop            tear everything down
+#
+# Uses target/release (build first). Guest files live in $XDG_RUNTIME_DIR/luneo-guest; put a test
+# config into its cfg/luneo.toml before `start` to change the defaults written here.
+set -eu
+
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+BIN=$REPO/target/release
+G=${XDG_RUNTIME_DIR:?}/luneo-guest
+OUT=LUNEO-TEST-guest
+# The user's Hyprland (the nested one gets its own signature).
+HOST_SIG=${LUNEO_GUEST_HOST_SIG:-${HYPRLAND_INSTANCE_SIGNATURE:-}}
+
+host() { HYPRLAND_INSTANCE_SIGNATURE=$HOST_SIG hyprctl "$@"; }
+
+guest_env() {
+    [ -f "$G/wd" ] || { echo "guest is not running (scripts/guest.sh start)" >&2; exit 1; }
+    export WAYLAND_DISPLAY="$(cat "$G/wd")" HYPRLAND_INSTANCE_SIGNATURE="$(cat "$G/sig")"
+    export PATH="$BIN:$PATH" DBUS_SESSION_BUS_ADDRESS="unix:path=$G/bus"
+}
+
+start_luneod() {
+    systemctl --user stop luneo-guest 2>/dev/null || true
+    systemctl --user reset-failed luneo-guest 2>/dev/null || true
+    systemd-run --user --quiet --unit=luneo-guest --collect -p Restart=no \
+        -E LUNEO_GUEST=1 -E WAYLAND_DISPLAY="$(cat "$G/wd")" -E HYPRLAND_INSTANCE_SIGNATURE="$(cat "$G/sig")" \
+        -E LUNEO_CONFIG="$G/cfg/luneo.toml" -E LUNEO_HYPR_DIR="$G/hypr" -E XDG_STATE_HOME="$G/state" \
+        -E CLAUDE_CONFIG_DIR="$G/claude" -E DBUS_SESSION_BUS_ADDRESS="unix:path=$G/bus" \
+        "$BIN/luneod"
+    # Ready once its socket is there.
+    i=0
+    while [ ! -S "${XDG_RUNTIME_DIR}/luneo-$(cat "$G/wd").sock" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+}
+
+stop_all() {
+    systemctl --user stop luneo-guest luneo-guest-bus 2>/dev/null || true
+    # The nested Hyprland first: windows on a removed monitor move to the user's screen.
+    if [ -f "$G/pid" ]; then
+        kill "$(cat "$G/pid")" 2>/dev/null || true
+        i=0
+        while kill -0 "$(cat "$G/pid")" 2>/dev/null && [ $i -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
+    fi
+    if host monitors all -j | grep -q "\"$OUT\""; then
+        host output remove "$OUT" >/dev/null
+    fi
+    rm -f "$G/wd" "$G/sig" "$G/pid"
+}
+
+case "${1:-}" in
+start)
+    [ -n "$HOST_SIG" ] || { echo "no HYPRLAND_INSTANCE_SIGNATURE" >&2; exit 1; }
+    [ -x "$BIN/luneod" ] || { echo "build first: cargo build --release --workspace" >&2; exit 1; }
+    stop_all
+    size=${2:-1600x900}
+    mkdir -p "$G/hypr" "$G/state" "$G/claude" "$G/cfg" "$G/nest"
+    [ -f "$G/cfg/luneo.toml" ] || printf '[theme]\napps = false\n\n[idle]\nenabled = false\n' > "$G/cfg/luneo.toml"
+    # The nested Hyprland reads the loader luneod writes into $G/hypr; seed it with the output size
+    # and the user's keyboard layout (Hyprland resolves binds through it).
+    layout=$(host devices -j | jq -r '[.keyboards[] | select(.main)][0].layout // "us"')
+    if [ ! -f "$G/hypr/hyprland.lua" ]; then
+        cat > "$G/hypr/hyprland.lua" <<EOF
+hl.monitor({ output = "", mode = "$size", position = "auto", scale = 1 })
+hl.config({ input = { kb_layout = "$layout" }, misc = { disable_hyprland_logo = true, disable_splash_rendering = true } })
+EOF
+    fi
+
+    # The invisible monitor: right of everything with a gap (the user's pointer must not wander
+    # onto it), sized to hold the nested window.
+    right=$(host monitors all -j | jq '[.[] | select(.name != "'$OUT'") | .x + (.width / .scale)] | max | floor')
+    w=${size%x*}; h=${size#*x}
+    host output create headless "$OUT" >/dev/null
+    host eval "hl.monitor({ output = \"$OUT\", mode = \"${w}x${h}@60\", position = \"$((right + 2000))x0\", scale = 1 })" >/dev/null
+    i=0
+    while ! host monitors -j | jq -e '.[] | select(.name == "'$OUT'")' >/dev/null && [ $i -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
+    ws=$(host monitors -j | jq -r '.[] | select(.name == "'$OUT'") | .activeWorkspace.id')
+
+    # Nested Hyprland (Wayland backend) on that workspace; it writes its pid for teardown.
+    cat > "$G/nest/run.sh" <<EOF
+#!/bin/sh
+unset HYPRLAND_INSTANCE_SIGNATURE
+echo \$\$ > "$G/pid"
+exec Hyprland -c "$G/hypr/hyprland.lua" > "$G/nest/hyprland.log" 2>&1
+EOF
+    chmod +x "$G/nest/run.sh"
+    before=$(ls "$XDG_RUNTIME_DIR" | grep -E '^wayland-[0-9]+$' | sort || true)
+    host dispatch "hl.dsp.exec_cmd(\"$G/nest/run.sh\", { workspace = \"$ws silent\" })" >/dev/null
+    i=0
+    wd=
+    while [ -z "$wd" ] && [ $i -lt 100 ]; do
+        sleep 0.1; i=$((i + 1))
+        wd=$(ls "$XDG_RUNTIME_DIR" | grep -E '^wayland-[0-9]+$' | sort | while read -r s; do echo "$before" | grep -qx "$s" || echo "$s"; done | head -1)
+    done
+    [ -n "$wd" ] || { echo "nested Hyprland did not start (see $G/nest/hyprland.log)" >&2; stop_all; exit 1; }
+    echo "$wd" > "$G/wd"
+    sleep 0.5
+    pid=$(cat "$G/pid")
+    sig=$(ls -t "$XDG_RUNTIME_DIR/hypr" | while read -r s; do
+        [ -S "$XDG_RUNTIME_DIR/hypr/$s/.socket.sock" ] && [ "$s" != "$HOST_SIG" ] && echo "$s"; done | head -1)
+    echo "$sig" > "$G/sig"
+
+    systemctl --user stop luneo-guest-bus 2>/dev/null || true
+    rm -f "$G/bus"
+    systemd-run --user --quiet --unit=luneo-guest-bus --collect dbus-daemon --session --nofork --address="unix:path=$G/bus"
+    i=0
+    while [ ! -S "$G/bus" ] && [ $i -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
+    start_luneod
+    # luneod migrated the seed into its loader + luneo.lua: load them.
+    HYPRLAND_INSTANCE_SIGNATURE=$sig hyprctl reload >/dev/null
+    echo "guest: $wd (Hyprland pid $pid, signature $sig) on $OUT; files in $G"
+    ;;
+run)
+    shift
+    guest_env
+    exec "$@"
+    ;;
+shot)
+    guest_env
+    grim "${2:?file}"
+    ;;
+restart)
+    guest_env
+    start_luneod
+    ;;
+log)
+    journalctl --user -u luneo-guest --no-pager -n "${2:-40}"
+    ;;
+stop)
+    stop_all
+    ;;
+*)
+    sed -n '2,16p' "$0"
+    exit 2
+    ;;
+esac

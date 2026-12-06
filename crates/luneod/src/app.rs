@@ -154,7 +154,8 @@ struct Surf {
     shell: Shell,
     viewport: Option<wp_viewport::WpViewport>,
     frac: Option<wp_fractional_scale_v1::WpFractionalScaleV1>,
-    sync: wp_linux_drm_syncobj_surface_v1::WpLinuxDrmSyncobjSurfaceV1,
+    /// None without drm-syncobj (nested compositors): implicit-sync fallback.
+    sync: Option<wp_linux_drm_syncobj_surface_v1::WpLinuxDrmSyncobjSurfaceV1>,
     /// Preferred scale ×120 once the compositor told us.
     scale120: Option<u32>,
     logical: (u32, u32),
@@ -163,7 +164,7 @@ struct Surf {
     /// Should be visible (drawn on configure).
     want: bool,
     pool: ImagePool,
-    buffers: HashMap<u64, (wl_buffer::WlBuffer, Timeline)>,
+    buffers: HashMap<u64, (wl_buffer::WlBuffer, Option<Timeline>)>,
     /// Click regions of the last frame (logical, surface-local).
     hits: Hits,
     free_timer: Option<RegistrationToken>,
@@ -175,7 +176,9 @@ impl Surf {
         for id in ids {
             if let Some((b, t)) = self.buffers.remove(&id) {
                 b.destroy();
-                t.destroy();
+                if let Some(t) = t {
+                    t.destroy();
+                }
             }
         }
     }
@@ -184,7 +187,9 @@ impl Surf {
 impl Drop for Surf {
     fn drop(&mut self) {
         // Extension objects first, then the layer surface (and its wl_surface) with the fields.
-        self.sync.destroy();
+        if let Some(s) = self.sync.take() {
+            s.destroy();
+        }
         if let Some(v) = self.viewport.take() {
             v.destroy();
         }
@@ -265,7 +270,9 @@ pub struct App {
     viewporter: Option<wp_viewporter::WpViewporter>,
     cursor_shape: Option<CursorShapeManager>,
     dmabuf: DmabufState,
-    syncobj: wp_linux_drm_syncobj_manager_v1::WpLinuxDrmSyncobjManagerV1,
+    /// None in nested compositors (Hyprland's Wayland backend): frames then wait for the GPU
+    /// before the commit and images come back by wl_buffer.release (test setups, slower).
+    syncobj: Option<wp_linux_drm_syncobj_manager_v1::WpLinuxDrmSyncobjManagerV1>,
     feedback: Option<DmabufFeedback>,
     renderer: Option<Renderer>,
     pointer: Option<(wl_pointer::WlPointer, Option<WpCursorShapeDeviceV1>)>,
@@ -341,9 +348,7 @@ pub fn connect(theme: Theme) -> Result<(App, EventLoop<'static, App>), String> {
         viewporter: globals.bind(&qh, 1..=1, GlobalData).ok(),
         cursor_shape: CursorShapeManager::bind(&globals, &qh).ok(),
         dmabuf: DmabufState::new(&globals, &qh),
-        syncobj: globals
-            .bind(&qh, 1..=1, GlobalData)
-            .map_err(|_| "compositor lacks wp_linux_drm_syncobj_manager_v1")?,
+        syncobj: globals.bind(&qh, 1..=1, GlobalData).inspect_err(|_| eprintln!("luneod: no drm-syncobj: implicit-sync fallback")).ok(),
         feedback: None,
         renderer: None,
         pointer: None,
@@ -700,7 +705,7 @@ impl App {
         }
         let frac = self.frac_mgr.as_ref().map(|m| m.get_fractional_scale(&surface, qh, GlobalData));
         let viewport = self.viewporter.as_ref().map(|v| v.get_viewport(&surface, qh, GlobalData));
-        let sync = self.syncobj.get_surface(&surface, qh, GlobalData);
+        let sync = self.syncobj.as_ref().map(|m| m.get_surface(&surface, qh, GlobalData));
         let shell = if matches!(role, Role::Preview(_)) {
             let Some(xdg) = self.xdg_shell.as_ref() else {
                 eprintln!("luneod: no xdg-shell for {role:?}");
@@ -796,7 +801,7 @@ impl App {
                 zwp_linux_buffer_params_v1::Flags::empty(),
                 &self.qh,
             );
-            let timeline = self.syncobj.import_timeline(new.timeline.as_fd(), &self.qh, GlobalData);
+            let timeline = self.syncobj.as_ref().map(|m| m.import_timeline(new.timeline.as_fd(), &self.qh, GlobalData));
             s.buffers.insert(frame.id, (buffer, timeline));
         }
         let (buffer, timeline) = &s.buffers[&frame.id];
@@ -805,8 +810,17 @@ impl App {
             Some(v) => v.set_destination(lw as i32, lh as i32),
             None => surface.set_buffer_scale(scale.ceil() as i32),
         }
-        s.sync.set_acquire_point(timeline, (frame.acquire >> 32) as u32, frame.acquire as u32);
-        s.sync.set_release_point(timeline, (frame.release >> 32) as u32, frame.release as u32);
+        match (&s.sync, timeline) {
+            (Some(sync), Some(timeline)) => {
+                sync.set_acquire_point(timeline, (frame.acquire >> 32) as u32, frame.acquire as u32);
+                sync.set_release_point(timeline, (frame.release >> 32) as u32, frame.release as u32);
+            }
+            _ => {
+                if let Some(r) = &self.renderer {
+                    r.wait_drawn(&s.pool, frame.id, frame.acquire, Duration::from_secs(1));
+                }
+            }
+        }
         surface.attach(Some(buffer), 0, 0);
         surface.damage_buffer(0, 0, w as i32, h as i32);
         surface.commit();
@@ -1461,8 +1475,19 @@ impl DmabufHandler for App {
     fn failed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1) {
         eprintln!("luneod: dmabuf import failed");
     }
-    // Image reuse is driven by the release timeline point, not wl_buffer.release.
-    fn released(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_buffer::WlBuffer) {}
+    // Image reuse is driven by the release timeline point; without drm-syncobj by this event.
+    fn released(&mut self, _: &Connection, _: &QueueHandle<Self>, buffer: &wl_buffer::WlBuffer) {
+        if self.syncobj.is_some() {
+            return;
+        }
+        let Some(r) = &self.renderer else { return };
+        for s in &self.surfs {
+            if let Some((&id, _)) = s.buffers.iter().find(|(_, (b, _))| b == buffer) {
+                r.buffer_released(&s.pool, id);
+                return;
+            }
+        }
+    }
 }
 
 impl CompositorHandler for App {

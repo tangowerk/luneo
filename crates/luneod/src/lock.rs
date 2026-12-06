@@ -468,7 +468,7 @@ fn release_sleep(app: &mut App) {
 }
 
 fn take_inhibitor(app: &mut App) {
-    let enabled = app.core.config.idle.enabled && app.core.config.idle.lock_before_sleep;
+    let enabled = app.core.config.idle.enabled && app.core.config.idle.lock_before_sleep && !crate::guest();
     let Some(g) = &mut app.core.lock.logind else { return };
     if !enabled || g.inhibitor.is_some() {
         return;

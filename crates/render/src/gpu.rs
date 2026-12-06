@@ -751,6 +751,27 @@ impl Gpu {
         unsafe { self.device.wait_semaphores(&info, timeout.as_nanos() as u64) }.is_ok()
     }
 
+    /// Blocks up to `timeout` until the target's timeline reaches `value` (implicit-sync
+    /// fallback: the frame is drawn before the commit).
+    pub fn wait_point(&self, t: &Target, value: u64, timeout: Duration) -> bool {
+        let sems = [t.sem];
+        let vals = [value];
+        let info = vk::SemaphoreWaitInfo::default().semaphores(&sems).values(&vals);
+        unsafe { self.device.wait_semaphores(&info, timeout.as_nanos() as u64) }.is_ok()
+    }
+
+    /// Signals the target's release point from the host (implicit-sync fallback: the
+    /// compositor released the wl_buffer).
+    pub fn host_release(&self, t: &Target) {
+        if self.is_free(t) {
+            return;
+        }
+        let info = vk::SemaphoreSignalInfo::default().semaphore(t.sem).value(t.release);
+        if let Err(e) = unsafe { self.device.signal_semaphore(&info) } {
+            eprintln!("luneo-render: host release: {e}");
+        }
+    }
+
     /// Records `record` between ownership/layout barriers and dynamic rendering into `t`,
     /// submits, and returns the (acquire, release) points for the compositor.
     pub fn render(&self, t: &mut Target, clear: [f32; 4], record: impl FnOnce(&ash::Device, vk::CommandBuffer)) -> (u64, u64) {

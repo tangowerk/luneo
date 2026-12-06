@@ -39,6 +39,14 @@ pub mod desktop;
 pub mod diag;
 pub mod emoji;
 pub mod fetch;
+
+/// A guest instance (`LUNEO_GUEST=1`): a test luneod next to the user's own one, e.g. on a nested
+/// Hyprland. It leaves system-wide roles to the user's luneod: no polkit or bluetooth agent, no
+/// power profile, no automount, no sleep inhibitor, no crash toasts, no app theming.
+pub fn guest() -> bool {
+    static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *G.get_or_init(|| std::env::var_os("LUNEO_GUEST").is_some_and(|v| !v.is_empty() && v != "0"))
+}
 pub mod frecency;
 pub mod hypr;
 pub mod idle;

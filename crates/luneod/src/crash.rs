@@ -72,7 +72,7 @@ fn uid() -> u32 {
 }
 
 pub fn start(app: &mut App) {
-    if !Path::new(DIR).is_dir() {
+    if crate::guest() || !Path::new(DIR).is_dir() {
         return;
     }
     let ino = match Inotify::init().and_then(|i| i.watches().add(DIR, WatchMask::CLOSE_WRITE | WatchMask::MOVED_TO | WatchMask::CREATE).map(|_| i)) {

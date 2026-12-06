@@ -150,7 +150,16 @@ struct File {
     session_id: String,
 }
 
+/// Claude Code's sessions directory (`$CLAUDE_CONFIG_DIR/sessions`, else `~/.claude/sessions`).
+/// A guest instance only watches its own CLAUDE_CONFIG_DIR: it must never jump to, answer or
+/// stop the user's real sessions.
 fn dir() -> Option<PathBuf> {
+    if let Some(d) = std::env::var_os("CLAUDE_CONFIG_DIR") {
+        return Some(PathBuf::from(d).join("sessions"));
+    }
+    if crate::guest() {
+        return None;
+    }
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".claude/sessions"))
 }
 

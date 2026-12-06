@@ -462,6 +462,19 @@ impl Renderer {
 
     /// Frees all images of `pool` (the surface no longer shows them); waits up to `wait` per
     /// image for the compositor to let go. Their ids appear in [`ImagePool::take_freed`].
+    /// Implicit-sync fallback (compositor without drm-syncobj): waits until frame `id` of
+    /// `pool` is drawn up to `acquire`.
+    pub fn wait_drawn(&self, pool: &ImagePool, id: u64, acquire: u64, timeout: Duration) -> bool {
+        pool.slots.iter().find(|s| s.id == id).is_none_or(|s| self.gpu.wait_point(&s.target, acquire, timeout))
+    }
+
+    /// Implicit-sync fallback: the compositor released image `id` (wl_buffer.release).
+    pub fn buffer_released(&self, pool: &ImagePool, id: u64) {
+        if let Some(s) = pool.slots.iter().find(|s| s.id == id) {
+            self.gpu.host_release(&s.target);
+        }
+    }
+
     pub fn release(&mut self, pool: &mut ImagePool, wait: Duration) {
         for s in &pool.slots {
             self.gpu.wait_free(&s.target, wait);
