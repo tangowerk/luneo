@@ -601,6 +601,7 @@ pub fn input(app: &mut App, ev: Input) {
             }
             schedule_toast_expiry(app);
         }
+        Input::Click(Role::Catcher, ..) if app.core.config.panel.shared => card::release(app),
         Input::Click(Role::Catcher, ..) => card::close(app),
         Input::Click(Role::Card, x, y) => card::click(app, x, y),
         Input::Motion(Role::Card, x, y) if crate::setup::dragging(app) => {
