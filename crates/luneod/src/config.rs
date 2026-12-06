@@ -87,6 +87,10 @@ pub struct DesktopCfg {
     pub lid_alone: String,
     /// Zoom step of Super+Ctrl+´ / ß.
     pub zoom_step: f64,
+    /// Start each app in its own systemd scope (`app-luneo-<app>-<id>.scope` under app.slice):
+    /// memory per app is visible and the OOM killer takes only that app. Without uwsm only; with
+    /// uwsm `uwsm app` does it already.
+    pub app_scopes: bool,
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
@@ -223,6 +227,7 @@ impl Default for DesktopCfg {
             lid_docked: "display-off".into(),
             lid_alone: "lock".into(),
             zoom_step: 1.0,
+            app_scopes: true,
         }
     }
 }

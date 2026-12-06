@@ -25,7 +25,36 @@ pub fn uwsm() -> bool {
     *HAS.get_or_init(|| has("uwsm"))
 }
 
-/// argv wrapped for the session: `uwsm app -- argv…`, or as is without uwsm.
+/// Unit name characters systemd accepts; everything else becomes `_`.
+fn unit_part(s: &str) -> String {
+    let s: String = s.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':') { c } else { '_' }).collect();
+    if s.is_empty() { "cmd".into() } else { s.chars().take(64).collect() }
+}
+
+/// The program a shell line starts: the word after the last `exec`, else the first word, as a
+/// basename (`cd /x && exec kitty --y` → kitty).
+pub fn program_of(line: &str) -> String {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let i = words.iter().rposition(|w| *w == "exec").map(|i| i + 1).unwrap_or(0);
+    let w = words.get(i).copied().unwrap_or("");
+    w.rsplit('/').next().unwrap_or(w).trim_matches(|c| c == '\'' || c == '"').to_string()
+}
+
+/// A shell line wrapped so the program runs in its own transient scope
+/// (`app-luneo-<id>-<random>.scope`, the XDG naming systemd uses for apps): `systemd-run --scope`
+/// moves the process and then execs it, so it stays the same process (exec rules by pid still
+/// match). Unchanged with uwsm (it scopes on its own) or without systemd-run.
+pub fn scoped(line: &str, id: Option<&str>, on: bool) -> String {
+    if !on || uwsm() || !has("systemd-run") {
+        return line.to_string();
+    }
+    let id = unit_part(&id.map(str::to_string).unwrap_or_else(|| program_of(line)));
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+    let unit = format!("app-luneo-{id}-{:08x}{:04x}", nonce, std::process::id() & 0xffff);
+    let quoted = format!("'{}'", line.replace('\'', "'\\''"));
+    format!("systemd-run --user --scope --quiet --collect --unit={unit} -- sh -c {quoted}")
+}
+
 /// Terminals tried when `xdg-terminal-exec` is missing, with the words that come before a command.
 const TERMINALS: &[(&str, &[&str])] = &[
     ("kitty", &[]),
@@ -74,6 +103,7 @@ pub fn terminal_cmd(line: &str) -> String {
     }
 }
 
+/// argv wrapped for the session: `uwsm app -- argv…`, or as is without uwsm.
 pub fn session_argv(argv: &[String]) -> Vec<String> {
     if uwsm() {
         let mut v = vec!["uwsm".into(), "app".into(), "--".into()];
@@ -142,4 +172,37 @@ pub fn watch(app: &mut App, mut child: Child, on_exit: Option<OnExit>) -> bool {
         return false;
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn program_of_lines() {
+        assert_eq!(program_of("kitty --single"), "kitty");
+        assert_eq!(program_of("cd '/x y' && exec /usr/bin/foot -e nvim"), "foot");
+        assert_eq!(program_of("xdg-open 'a b.pdf'"), "xdg-open");
+        assert_eq!(program_of(""), "");
+    }
+
+    #[test]
+    fn unit_names_are_clean() {
+        assert_eq!(unit_part("org.gnome.Nautilus"), "org.gnome.Nautilus");
+        assert_eq!(unit_part("my app/ä"), "my_app__");
+        assert_eq!(unit_part(""), "cmd");
+    }
+
+    #[test]
+    fn scoped_quotes_the_line() {
+        if uwsm() || !has("systemd-run") {
+            return;
+        }
+        let s = scoped("echo 'hi' && exec kitty", Some("kitty"), true);
+        assert!(s.starts_with("systemd-run --user --scope --quiet --collect --unit=app-luneo-kitty-"), "{s}");
+        assert!(s.ends_with(" -- sh -c 'echo '\\''hi'\\'' && exec kitty'"), "{s}");
+        assert_eq!(scoped("kitty", None, false), "kitty");
+        let out = std::process::Command::new("sh").arg("-c").arg(scoped("cat /proc/self/cgroup", Some("t"), true)).output().unwrap();
+        assert!(String::from_utf8_lossy(&out.stdout).contains("/app-luneo-t-"));
+    }
 }

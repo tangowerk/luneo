@@ -367,8 +367,15 @@ pub fn activate(app: &mut App, id: &str) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Starts a command: through Hyprland (session environment, own scope) or a shell.
+/// Starts a command: through Hyprland (session environment) or a shell, in its own scope
+/// (`[desktop] app_scopes`).
 pub fn exec(app: &App, cmd: &str) -> Result<(), String> {
+    exec_app(app, cmd, None)
+}
+
+/// [`exec`] with the app's id for the scope name (desktop file id).
+pub fn exec_app(app: &App, cmd: &str, id: Option<&str>) -> Result<(), String> {
+    let cmd = &crate::spawn::scoped(cmd, id, app.core.config.desktop.app_scopes);
     if let Some(h) = &app.core.hypr
         && h.connected
     {

@@ -2010,7 +2010,7 @@ fn app_launch(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
             };
             pid = Some(spawn::spawn(app, &spawn::session_argv(&[id]), None).map_err(failed)?);
         } else {
-            ui::exec(app, &crate::apps::exec_line(&exec)).map_err(failed)?;
+            ui::exec_app(app, &crate::apps::exec_line(&exec), Some(p.id.trim_end_matches(".desktop"))).map_err(failed)?;
         }
     }
     let what = p.action.as_ref().map_or(name.clone(), |a| format!("{name} ({a})"));
