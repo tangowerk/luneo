@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>luneo – more room for agents</title>
+<style>
+body {
+  --font: "JetBrainsMono Nerd Font", monospace;
+  --surface: #000; --surface-2: #0e0e0e; --surface-hi: #1a1a1a; --line: #2a2a2a; --line-strong: #3a3a3a;
+  --text: #d8d2c6; --muted: #7d776c; --faint: #4a463f; --accent: #e68e0d; --on-accent: #000; --ok: #7fb069; --warn: #d35f5f; --cyan: #00f0ff;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #20242a; color: #ddd; font: 13px "Adwaita Sans", sans-serif; }
+header.ctl { position: sticky; top: 0; z-index: 10; display: flex; gap: 8px; align-items: center; padding: 8px 16px; background: #111; border-bottom: 1px solid #333; flex-wrap: wrap; }
+header.ctl button { background: #222; color: #ccc; border: 1px solid #444; border-radius: 4px; padding: 4px 10px; font: inherit; cursor: pointer; }
+header.ctl button.on { background: #e68e0d; color: #000; border-color: #e68e0d; }
+header.ctl .sep { width: 1px; height: 22px; background: #444; margin: 0 6px; }
+header.ctl .lbl { color: #888; }
+.note { padding: 10px 16px 4px; color: #aaa; max-width: 1520px; line-height: 1.5; }
+.note b { color: #ddd; }
+.stage { padding: 8px 16px 40px; }
+.screen { position: relative; width: 1600px; height: 1000px; overflow: hidden; background: #303640 url("../m1/wall.jpg") center / cover;
+  font-family: var(--font); color: var(--text); font-size: 13px; }
+.dimbg { position: absolute; inset: 0; background: rgba(0,0,0,.35); }
+.card { position: absolute; left: 40px; top: 40px; width: 1520px; height: 920px; background: var(--surface); border: 1px solid var(--line-strong); display: flex; flex-direction: column; }
+.search { height: 64px; flex: none; display: flex; align-items: center; gap: 12px; padding: 0 18px; border-bottom: 1px solid var(--line); }
+.search .g { color: var(--accent); font-size: 20px; }
+.search .q { font-size: 19px; color: var(--faint); flex: 1; border-left: 2px solid var(--accent); padding-left: 8px; }
+.search .q.typed { color: var(--text); }
+.search .hints { color: var(--muted); font-size: 13px; display: flex; gap: 22px; }
+.status { height: 96px; flex: none; display: flex; align-items: center; gap: 14px; padding: 0 18px; border-bottom: 1px solid var(--line); }
+.status.slim { height: 52px; }
+.status .clock { color: var(--accent); font-size: 26px; } .status .date { font-size: 15px; color: var(--muted); }
+.status .r { margin-left: auto; display: flex; gap: 26px; align-items: center; color: var(--muted); }
+.gauge { text-align: center; font-size: 11px; color: var(--muted); }
+.gauge b { display: block; font-size: 17px; color: var(--text); font-weight: 400; }
+.gauge i { display: block; width: 70px; height: 5px; background: var(--surface-hi); margin: 3px auto; position: relative; }
+.gauge i::after { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: var(--p); background: var(--accent); }
+.qs { display: flex; gap: 6px; }
+.qs span { width: 30px; height: 30px; display: grid; place-items: center; border: 1px solid var(--line-strong); color: var(--muted); font-size: 14px; }
+.qs span.on { background: var(--accent); color: #000; border-color: var(--accent); }
+.body { flex: 1; display: flex; gap: 8px; padding: 8px; min-height: 0; position: relative; }
+.col { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.blk { border: 1px solid var(--line); background: var(--surface); padding: 12px; position: relative; min-height: 0; overflow: hidden; }
+.lbl { font-size: 11px; letter-spacing: .08em; color: var(--muted); text-transform: uppercase; margin-bottom: 10px; display: flex; gap: 8px; }
+.lbl .n { color: var(--faint); }
+.lbl .r { margin-left: auto; text-transform: none; letter-spacing: 0; color: var(--faint); }
+.foot { height: 40px; flex: none; border-top: 1px solid var(--line); display: flex; align-items: center; padding: 0 18px; color: var(--muted); font-size: 13px; }
+
+/* agent cards */
+.agents { display: grid; gap: 8px; }
+.ag { border: 1px solid var(--line); background: var(--surface-2); padding: 10px 12px; display: flex; flex-direction: column; gap: 5px; }
+.ag.sel { border-color: var(--accent); }
+.ag .h { display: flex; align-items: center; gap: 8px; }
+.ag .dot { width: 8px; height: 8px; border-radius: 4px; background: var(--accent); }
+.ag .dot.wait { background: var(--warn); } .ag .dot.done { background: var(--ok); }
+.ag .name { font-weight: 700; font-size: 14px; }
+.ag .ph { margin-left: auto; color: var(--muted); font-size: 12px; }
+.ag .ph.wait { color: var(--warn); }
+.ag .sub { color: var(--muted); font-size: 12px; }
+.ag .now { font-size: 12px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ag .now .t { color: var(--cyan); }
+.ag .msg { font-size: 12px; color: var(--muted); line-height: 1.45; max-height: 3em; overflow: hidden; }
+.ag .ask { font-size: 12px; color: var(--text); background: #1c0f0f; border-left: 2px solid var(--warn); padding: 5px 8px; }
+.ag .meta { display: flex; gap: 14px; font-size: 11px; color: var(--faint); align-items: center; }
+.ag .bar { width: 70px; height: 4px; background: var(--surface-hi); position: relative; }
+.ag .bar::after { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: var(--p); background: var(--muted); }
+.ag .btns { display: flex; gap: 6px; margin-top: 2px; }
+.ag .btns span { border: 1px solid var(--line-strong); padding: 2px 8px; font-size: 11px; color: var(--text); }
+.ag .btns span.p { border-color: var(--accent); color: var(--accent); }
+.ag.compact .msg, .ag.compact .btns { display: none; }
+
+/* lists */
+.row { display: flex; align-items: center; gap: 10px; padding: 7px 8px; font-size: 13px; }
+.row .d { margin-left: auto; color: var(--muted); font-size: 12px; }
+.row .tag { width: 60px; text-align: right; color: var(--faint); font-size: 10px; text-transform: uppercase; }
+.row.sel { background: var(--surface-hi); box-shadow: inset 2px 0 var(--accent); }
+.ico { width: 18px; text-align: center; color: var(--muted); }
+.ws { display: flex; gap: 8px; }
+.ws .m { flex: 1; }
+.ws .ml { font-size: 11px; color: var(--muted); margin-bottom: 6px; }
+.thumbs { display: flex; gap: 4px; }
+.thumb { flex: 1; height: var(--th, 110px); background: linear-gradient(#141414, #0b0b0b); border: 1px solid var(--line-strong); font-size: 10px; color: var(--muted); padding: 4px; }
+.thumb.empty { background: #050505; }
+.media { display: flex; gap: 10px; align-items: center; }
+.media .art { width: 40px; height: 40px; background: var(--surface-hi); display: grid; place-items: center; color: var(--muted); }
+.media b { display: block; font-size: 13px; } .media small { color: var(--muted); }
+.media .c { margin-left: auto; display: flex; gap: 12px; color: var(--muted); } .media .c .pl { color: var(--accent); }
+.note-it { display: flex; gap: 10px; font-size: 12px; } .note-it b { display: block; font-size: 13px; }
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.tile { border: 1px solid var(--line-strong); padding: 7px 10px; font-size: 12px; } .tile b { display: block; font-size: 13px; }
+.tile.on { background: var(--accent); color: #000; border-color: var(--accent); }
+/* dropdown */
+.drop { position: absolute; left: 8px; right: 8px; top: 8px; z-index: 5; background: var(--surface); border: 1px solid var(--line-strong); box-shadow: 0 16px 40px rgba(0,0,0,.7); padding: 6px; }
+.drop .grp { font-size: 10px; letter-spacing: .08em; color: var(--faint); text-transform: uppercase; padding: 8px 8px 2px; }
+.tabs { display: flex; gap: 2px; margin: -4px 0 10px; border-bottom: 1px solid var(--line); }
+.tabs span { padding: 6px 12px; color: var(--muted); font-size: 12px; }
+.tabs span.on { color: var(--text); box-shadow: inset 0 -2px var(--accent); }
+.tabs .k { margin-left: auto; color: var(--faint); font-size: 11px; padding: 6px 4px; }
+</style>
+</head>
+<body>
+<header class="ctl">
+  <span class="lbl">Variant</span>
+  <button data-v="a" class="on">A · search pops up</button>
+  <button data-v="b">B · agents column</button>
+  <button data-v="c">C · tabs on home</button>
+  <span class="sep"></span>
+  <span class="lbl">State</span>
+  <button data-t="0" class="on">nothing typed</button>
+  <button data-t="1">typing "chr"</button>
+</header>
+<div class="note" id="note"></div>
+<div class="stage"><div class="screen"><div class="dimbg"></div><div class="card" id="card"></div></div></div>
+<script>
+const AG = [
+  { n: "luneo-fd", p: "~/projects/luneo", br: "main", ph: "working", s: "now", now: ['Bash', 'cargo build --release --workspace'], msg: "Build is green. Next: installing and restarting luneod, then a screenshot of the capture bar on eDP-1.", ctx: 62, cost: "5 h: 21 %" },
+  { n: "badline-84", p: "~/projects/badline", br: "vic-timing", ph: "wait", s: "2 min", ask: "Allow Bash: rm -rf target/debug/incremental ?", msg: "", ctx: 38 },
+  { n: "flash-1c", p: "~/projects/flash", br: "main", ph: "working", s: "1 h", now: ['Edit', 'src/flasher/usb.rs'], msg: "Switching the bulk endpoint to async transfers; two tests still fail on timeout.", ctx: 81 },
+  { n: "kc-59", p: "~", br: "", ph: "done", s: "12 min", msg: "Done: the backup of ~/Pictures is on the NAS (14.2 GB, 3 412 files).", ctx: 12 },
+  { n: "vidlib-3", p: "~/projects/vidlib", br: "dl-queue", ph: "done", s: "40 min", msg: "Queue rewritten; downloads resume after a restart now.", ctx: 44 },
+];
+const PH = { working: "working", wait: "needs you", done: "done" };
+function card(a, i, compact) {
+  const dot = a.ph === "wait" ? "wait" : a.ph === "done" ? "done" : "";
+  let h = `<div class="ag ${i === 0 ? "sel" : ""} ${compact ? "compact" : ""}"><div class="h"><span class="dot ${dot}"></span><span class="name">${a.n}</span><span class="ph ${a.ph === "wait" ? "wait" : ""}">${PH[a.ph]} · ${a.s}</span></div>`;
+  h += `<div class="sub">Claude Code · ${a.p}${a.br ? "  " + a.br : ""}</div>`;
+  if (a.ask) h += `<div class="ask">${a.ask}</div>`;
+  else if (a.now) h += `<div class="now"><span class="t">${a.now[0]}</span> ${a.now[1]}</div>`;
+  if (a.msg) h += `<div class="msg">${a.msg}</div>`;
+  h += `<div class="meta"><span>context</span><span class="bar" style="--p:${a.ctx}%"></span><span>${a.ctx} %</span></div>`;
+  h += `<div class="btns">${a.ask ? '<span class="p">Allow</span><span>Deny</span>' : ""}<span>Jump ⏎</span><span>Reply</span><span>Diff</span>${a.ph === "working" ? "<span>Stop</span>" : ""}</div></div>`;
+  return h;
+}
+const search = typed => `<div class="search"><span class="g"></span><span class="q ${typed ? "typed" : ""}">${typed ? "chr" : "Search apps, windows, actions, settings …"}</span><span class="hints"><span>= calc</span><span>&gt; run</span><span>? web</span><span>&lt; AI</span><span>F1 keys</span></span></div>`;
+const gauges = `<div class="gauge"><b>14 %</b><i style="--p:14%"></i>CPU</div><div class="gauge"><b>22 %</b><i style="--p:22%"></i>RAM</div><div class="gauge"><b>15 %</b><i style="--p:15%"></i>GPU</div><div class="gauge"><b>21 %</b><i style="--p:21%"></i>WEEK</div>`;
+const status = (slim, qs) => `<div class="status ${slim ? "slim" : ""}"><span class="clock">04:39</span><span class="date">Sun 6 Dec</span><span class="r">${gauges}${qs ? `<span class="qs"><span title="DND"></span><span title="Awake"></span><span class="on" title="Nightlight"></span><span title="Audio"></span><span class="on" title="Network"></span><span class="on" title="Bluetooth"></span></span>` : ""}<span>Wired · 79 %</span></span></div>`;
+const media = `<div class="blk"><div class="media"><span class="art"></span><span><b>Every ROCKY Training M…</b><small>Official Rocky Balboa</small></span><span class="c"><span></span><span class="pl"></span><span></span></span></div></div>`;
+const notes = h => `<div class="blk" style="${h ? "height:" + h : ""}"><div class="lbl">Notifications <span class="n">2</span><span class="r">Clear all</span></div><div class="note-it"><span class="ico"></span><span><b>Claude Code</b>Claude is waiting for your input</span></div></div>`;
+const quick = `<div class="blk"><div class="lbl">Quick settings</div><div class="tiles"><div class="tile"><b>Do not disturb</b>off</div><div class="tile"><b>Stay awake</b>off</div><div class="tile on"><b>Nightlight</b>on</div><div class="tile"><b>Audio</b>20 % · USB-C</div><div class="tile on"><b>Network</b>Wired</div><div class="tile on"><b>Bluetooth</b>Xbox Controller</div></div></div>`;
+const ws = (th) => `<div class="ws" style="--th:${th}px"><div class="m"><div class="ml">DP-2 · 4 · 3 windows</div><div class="thumbs"><div class="thumb">Claude Code</div><div class="thumb">Claude Code</div><div class="thumb">Claude Code</div></div></div><div class="m" style="flex:.45"><div class="ml">eDP-1 · 3 · empty</div><div class="thumbs"><div class="thumb empty"></div></div></div></div>`;
+const recent = (n) => [["", "Setup", "Super Ctrl S", "keys"], ["", "badline", "C64 Emulator", "app"], ["", "Bluetooth", "Xbox Wireless Controller", "system"], ["", "Google Chrome", "Web Browser", "app"], ["", "Music", "search YouTube and play", "system"]].slice(0, n).map((r, i) => `<div class="row ${i === 0 ? "sel" : ""}"><span class="ico">${r[0]}</span>${r[1]}<span class="d">${r[2]}</span><span class="tag">${r[3]}</span></div>`).join("");
+const results = `<div class="drop"><div class="grp">Apps</div><div class="row sel"><span class="ico"></span>Google Chrome<span class="d">Web Browser</span><span class="tag">app</span></div><div class="grp">Windows</div><div class="row"><span class="ico"></span>Chrome · luneo – capture bar proposals<span class="d">workspace 6</span><span class="tag">window</span></div><div class="row"><span class="ico"></span>Chrome · GitHub tangowerk/luneo<span class="d">workspace 7</span><span class="tag">window</span></div><div class="grp">Actions</div><div class="row"><span class="ico"></span>Chrome: new incognito window<span class="d"></span><span class="tag">action</span></div><div class="row"><span class="ico"></span>Clear clipboard history<span class="d"></span><span class="tag">action</span></div></div>`;
+
+function A(t) {
+  let h = search(t) + status(false, false) + '<div class="body">';
+  h += `<div class="col" style="flex:1"><div class="blk" style="flex:1"><div class="lbl">Agents <span class="n">5 · 1 needs you</span><span class="r">↑↓←→ choose · ⏎ jump · a allow · r reply</span></div><div class="agents" style="grid-template-columns:1fr 1fr">${AG.slice(0, 4).map((a, i) => card(a, i)).join("")}</div></div>`;
+  h += `<div class="blk" style="flex:none"><div class="lbl">Workspaces</div>${ws(70)}</div></div>`;
+  h += `<div class="col" style="width:400px">${media}${notes("")}${quick}</div>`;
+  if (t) h += results;
+  return h + '</div><div class="foot">type to search · ↑↓ agents · tab workspaces · F1 keys · esc close</div>';
+}
+function B(t) {
+  let h = search(t) + status(true, true) + '<div class="body">';
+  h += `<div class="col" style="flex:1"><div class="blk" style="flex:none"><div class="lbl">Workspaces</div>${ws(120)}</div>`;
+  h += t ? `<div class="blk" style="flex:1"><div class="lbl">Results</div>${results.replace('class="drop"', 'style=""')}</div>` : `<div class="blk" style="flex:1"><div class="lbl">Recent</div>${recent(4)}</div>`;
+  h += `<div style="display:flex;gap:8px">${media.replace('class="blk"', 'class="blk" style="flex:1"')}${notes("").replace('class="blk" style=""', 'class="blk" style="flex:1"')}</div></div>`;
+  h += `<div class="col" style="width:620px"><div class="blk" style="flex:1"><div class="lbl">Agents <span class="n">5 · 1 needs you</span><span class="r">→ to enter</span></div><div class="agents">${AG.map((a, i) => card(a, i, i > 2)).join("")}</div></div></div>`;
+  return h + '</div><div class="foot">↑↓ move · → agents · tab actions · type to search · esc close</div>';
+}
+function C(t) {
+  let h = search(t) + status(false, false) + '<div class="body">';
+  let main;
+  if (t) main = `<div class="blk" style="flex:1"><div class="lbl">Results</div>${results.replace('class="drop"', 'style=""')}</div>`;
+  else main = `<div class="blk" style="flex:1"><div class="tabs"><span class="on">Agents · 5</span><span>Workspaces</span><span>Recent</span><span class="k">Tab switches · remembers the last one</span></div><div class="agents" style="grid-template-columns:1fr 1fr">${AG.slice(0, 4).map((a, i) => card(a, i)).join("")}</div></div>`;
+  h += `<div class="col" style="flex:1">${main}</div><div class="col" style="width:400px">${media}${notes("")}${quick}</div>`;
+  return h + '</div><div class="foot">tab: agents · workspaces · recent · type to search · esc close</div>';
+}
+const NOTES = {
+  a: "<b>A · search pops up (your idea).</b> The left gets two-thirds of the card for agents as cards (what it does right now, the question it waits on with Allow / Deny, its last message, context use, buttons). Workspaces shrink to a strip below; Recent moves into the results. Results open as a pop-up over the body as soon as you type, and close again with an empty search. Right column as today.",
+  b: "<b>B · agents column.</b> The right column becomes the agents' (wider, full height, the first three detailed, the rest compact). Quick settings become icon buttons in a slimmer status line; media and notifications move under the left side. Search results stay where they are. Least change in behaviour; the agents get about 620 × 700 px instead of 450 × 140.",
+  c: "<b>C · tabs on home.</b> The left area gets tabs: Agents (the default), Workspaces, Recent; Tab switches, the card remembers the last one. Typing replaces it with the results like today. Gives agents the most room, but workspaces are one key away instead of always visible.",
+};
+let v = "a", t = 0;
+function render() {
+  document.getElementById("card").innerHTML = { a: A, b: B, c: C }[v](t);
+  document.getElementById("note").innerHTML = NOTES[v] + "<br><b>The agent cards are only a sketch:</b> what goes into them (Allow / Deny, Reply, Diff, Stop, context use …) is the open question.";
+  document.querySelectorAll("[data-v]").forEach(b => b.classList.toggle("on", b.dataset.v === v));
+  document.querySelectorAll("[data-t]").forEach(b => b.classList.toggle("on", +b.dataset.t === t));
+}
+document.querySelectorAll("[data-v]").forEach(b => b.onclick = () => { v = b.dataset.v; render(); });
+document.querySelectorAll("[data-t]").forEach(b => b.onclick = () => { t = +b.dataset.t; render(); });
+{ const [hv, ht] = location.hash.slice(1).split("-"); if (hv) v = hv; if (ht) t = +ht; }
+render();
+</script>
+</body>
+</html>

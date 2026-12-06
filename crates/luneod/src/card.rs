@@ -40,8 +40,12 @@ const DIM: Rgba = Rgba(0, 0, 0, 102);
 /// scale 1.5, minus 32 px on each side). Larger outputs get the same card, smaller ones a clipped one.
 const CARD_W: f32 = 1216.0;
 const CARD_H: f32 = 736.0;
-/// Width of the side column (feed, quick settings).
-const SIDE_W: f32 = 400.0;
+/// Width of the side column (the agents, M14).
+const SIDE_W: f32 = 480.0;
+/// Height of the media + notifications row under the main area.
+const LOW_H: f32 = 150.0;
+/// Quick setting icon button in the status line.
+const QUICK_W: f32 = 34.0;
 const SEARCH_H: f32 = 56.0;
 /// Tall enough for the gauges (B-096).
 const STATUS_H: f32 = 92.0;
@@ -431,9 +435,6 @@ impl View {
     }
 }
 
-/// Height the notifications block keeps below the agents and media.
-const FEED_MIN: f32 = 96.0;
-
 /// A block: a framed area of the body.
 fn block(c: &mut Canvas, t: &Theme, x: f32, y: f32, w: f32, h: f32) {
     let r = t.radius;
@@ -494,84 +495,83 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
     let lx = g.x + gap + 8.0;
     let cf = panel::num(t, t.fs_body + 9.0, false);
     let cw = c.text(lx, cy, &v.clock.0, cf, clock_col);
-    c.text(lx + cw + 12.0, cy, &v.clock.1, date_f, t.muted);
-    panel::paint_status(c, t, &sv, g.x + g.w - gap - 8.0, cy);
+    let dw = c.text(lx + cw + 12.0, cy, &v.clock.1, date_f, t.muted);
+    let status_left = panel::paint_status(c, t, &sv, g.x + g.w - gap - 8.0, cy);
+    // Quick settings: icon buttons after the date (M14: the side column belongs to the agents).
+    let mut qx = lx + cw + 12.0 + dw + 28.0;
+    for (i, e) in v.quick.iter().enumerate() {
+        if qx + QUICK_W > status_left - 16.0 {
+            break;
+        }
+        let sel = p.area == Area::Left && p.left_sel == i;
+        quick_button(c, t, e, qx, cy - QUICK_W / 2.0, sel);
+        hits.push(qx, cy - QUICK_W / 2.0, QUICK_W, QUICK_W, Hit::Quick(i));
+        qx += QUICK_W + 6.0;
+    }
     c.rect(g.x, g.y + SEARCH_H + STATUS_H, g.w, t.border, t.line);
 
     // Body.
     let by = g.body_y() + gap;
     let bh = g.body_h() - 2.0 * gap;
     let keyboard_area = p.area;
-    // Main area.
-    block(c, t, mx, by, mw, bh);
+    // Left: the main area, under it media and notifications side by side.
+    let low_h = LOW_H.min(bh * 0.4);
+    let main_h = bh - low_h - gap;
+    block(c, t, mx, by, mw, main_h);
     let dash = palette::dashboard(app, p);
-    palette::paint_main(c, t, p, ai.as_ref(), dash.then_some(&app.ui.ov), mx, by, mw, bh, &mut hits);
-
-    // Quick settings: the bottom of the side column.
-    let qcols = 2usize;
-    let qrows = v.quick.len().div_ceil(qcols);
-    let q_h = 30.0 + qrows as f32 * (TILE_H + 8.0) + t.pad;
-    let (qx, qy, qw) = (rx, by + bh - q_h, rw);
-    if !v.quick.is_empty() {
-        block(c, t, qx, qy, qw, q_h);
-        let ty = section(c, t, qx, qy, "Quick settings", None);
-        let tw = (qw - 2.0 * t.pad - 8.0 * (qcols as f32 - 1.0)) / qcols as f32;
-        for (i, e) in v.quick.iter().enumerate() {
-            let tx = qx + t.pad + (i % qcols) as f32 * (tw + 8.0);
-            let ty = ty + (i / qcols) as f32 * (TILE_H + 8.0);
-            let sel = keyboard_area == Area::Left && p.left_sel == i;
-            tile(c, t, e, tx, ty, tw, sel);
-            hits.push(tx, ty, tw, TILE_H, Hit::Quick(i));
-        }
-    }
-
-    // Feed: agents, media, needs, notifications.
-    let mut fy = by;
-    let feed_end = if v.quick.is_empty() { by + bh } else { qy - gap };
-    let all_agents = &app.core.agents.list;
-    // The notifications keep at least FEED_MIN below the agents and media: with many sessions
-    // the agents block shows the first ones only (it overlapped the quick settings).
-    let media_h = if v.ru.media.is_some() { 40.0 + 2.0 * t.pad + gap } else { 0.0 };
-    let room = feed_end - by - media_h - FEED_MIN - gap;
-    let mut shown = all_agents.len();
-    while shown > 1 && crate::agents::block_h(t, shown) > room {
-        shown -= 1;
-    }
-    let agents = &all_agents[..shown];
-    if !agents.is_empty() {
-        let ah = crate::agents::block_h(t, agents.len());
-        block(c, t, rx, fy, rw, ah);
-        let waiting = all_agents.iter().filter(|s| s.phase == crate::agents::Phase::NeedsYou).count();
-        let cnt = match (waiting, all_agents.len() - shown) {
-            (0, 0) => shown.to_string(),
-            (0, more) => format!("{} · {more} more", all_agents.len()),
-            (w, _) => format!("{w} need you"),
-        };
-        let ty = section(c, t, rx, fy, "Agents", Some(&cnt));
-        let sel = if keyboard_area == Area::Right { app.ui.agent_sel } else { None };
-        crate::agents::paint(c, t, agents, sel, rx, ty, rw, &mut hits);
-        fy += ah + gap;
-    }
+    palette::paint_main(c, t, p, ai.as_ref(), dash.then_some(&app.ui.ov), mx, by, mw, main_h, &mut hits);
+    let ly = by + main_h + gap;
+    let mut fx = mx;
+    let mut fw = mw;
     if let Some(m) = &v.ru.media {
+        let mw2 = (mw * 0.42).round();
         let mark = c.mark();
         let mut mh = Hits::default();
-        let h = panel::media_row(c, t, m, rx, fy, rw, &mut mh);
-        c.under(mark, |c| block(c, t, rx, fy, rw, h));
+        panel::media_row(c, t, m, fx, ly, mw2, &mut mh);
+        c.under(mark, |c| block(c, t, fx, ly, mw2, low_h));
         hits_extend(&mut hits, mh);
-        fy += h + gap;
+        fx += mw2 + gap;
+        fw -= mw2 + gap;
     }
-    let fh = (feed_end - fy).max(0.0);
-    block(c, t, rx, fy, rw, fh);
+    block(c, t, fx, ly, fw, low_h);
     let items = app.core.items.sorted();
     let sel = if keyboard_area == Area::Right { v.sel } else { None };
     let mut fhits = Hits::default();
-    panel::paint_feed(c, t, &items, sel, rx, fy, rw, fh, &v.ru, &mut fhits);
+    panel::paint_feed(c, t, &items, sel, fx, ly, fw, low_h, &v.ru, &mut fhits);
     hits_extend(&mut hits, fhits);
+
+    // Right: the agents, full height.
+    block(c, t, rx, by, rw, bh);
+    let all_agents = &app.core.agents.list;
+    let mut shown = all_agents.len();
+    while shown > 0 && crate::agents::block_h(t, shown) > bh {
+        shown -= 1;
+    }
+    let waiting = all_agents.iter().filter(|s| s.phase == crate::agents::Phase::NeedsYou).count();
+    let cnt = match (waiting, all_agents.len() - shown) {
+        (0, 0) => all_agents.len().to_string(),
+        (0, more) => format!("{} · {more} more", all_agents.len()),
+        (w, _) => format!("{} · {w} need you", all_agents.len()),
+    };
+    let ty = section(c, t, rx, by, "Agents", Some(&cnt));
+    if all_agents.is_empty() {
+        let sf = panel::ui(t, t.fs_small, false);
+        c.text(rx + t.pad, ty + 14.0, "No Claude Code sessions running", sf, t.faint);
+    } else {
+        let sel = if keyboard_area == Area::Right { app.ui.agent_sel } else { None };
+        crate::agents::paint(c, t, &all_agents[..shown], sel, rx, ty, rw, &mut hits);
+    }
 
     // Footer: hints and the note.
     let fy = g.y + g.h - FOOT_H;
     c.rect(g.x, fy, g.w, t.border, t.line);
-    let (hint, note, count) = palette::footer(p, ai.as_ref(), keyboard_area);
+    let (mut hint, note, count) = palette::footer(p, ai.as_ref(), keyboard_area);
+    // The quick buttons have no labels: the selected one is named here.
+    if keyboard_area == Area::Left
+        && let Some(e) = v.quick.get(p.left_sel)
+    {
+        hint = format!("{} · {} · enter toggle · ←→ move · esc close", e.title, e.detail);
+    }
     let ff = panel::ui(t, t.fs_small, false);
     let cy = fy + FOOT_H / 2.0;
     let mut right = g.x + g.w - gap - 8.0;
@@ -616,6 +616,23 @@ fn hits_extend(into: &mut Hits, from: Hits) {
 }
 
 /// A quick setting tile: glyph, title, state; "on" fills it with the accent.
+/// A quick setting as an icon button (status line); its name shows in the footer when selected.
+fn quick_button(c: &mut Canvas, t: &Theme, e: &palette::Entry, x: f32, y: f32, sel: bool) {
+    let on = e.on;
+    let r = t.radius.min(6.0);
+    let (bg, fg, line) = if on { (t.accent, t.on_accent, t.accent) } else { (t.surface, t.muted, t.line_strong) };
+    c.rrect(x, y, QUICK_W, QUICK_W, r, bg);
+    c.border(x, y, QUICK_W, QUICK_W, r, t.border.max(1.0), line);
+    if sel {
+        c.border(x - 3.0, y - 3.0, QUICK_W + 6.0, QUICK_W + 6.0, r + 2.0, 2.0, t.accent);
+    }
+    let g = palette::entry_glyph(e);
+    let gf = panel::icon(16.0);
+    let gw = c.measure(g, gf);
+    c.text(x + (QUICK_W - gw) / 2.0, y + QUICK_W / 2.0, g, gf, fg);
+}
+
+#[allow(dead_code)]
 fn tile(c: &mut Canvas, t: &Theme, e: &palette::Entry, x: f32, y: f32, w: f32, sel: bool) {
     let on = e.on;
     let r = t.radius;
@@ -818,7 +835,8 @@ fn area_key(app: &mut App, area: Area, k: &KeyIn) -> bool {
     match area {
         Area::Ws => return crate::overview::key(app, k),
         Area::Left => {
-            let cols = 2;
+            // One row of icon buttons in the status line (M14).
+            let cols = nq.max(1);
             let i = app.ui.pal.open.as_ref().map_or(0, |p| p.left_sel).min(nq.saturating_sub(1));
             let put = |app: &mut App, j: usize| app.ui.pal.open.as_mut().expect("open").left_sel = j;
             match k.sym {
