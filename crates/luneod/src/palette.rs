@@ -1486,6 +1486,33 @@ pub fn clipboard_changed(app: &mut App) {
     draw(app);
 }
 
+/// `@name message`: a reply to a Claude Code session (M14c); `@` alone lists the sessions.
+fn agent_entries(app: &App, rest: &str) -> Vec<Entry> {
+    let (name, text) = match rest.split_once(char::is_whitespace) {
+        Some((n, t)) => (n, t.trim()),
+        None => (rest, ""),
+    };
+    let name = name.to_lowercase();
+    app.core
+        .agents
+        .list
+        .iter()
+        .filter(|s| s.name.to_lowercase().starts_with(&name))
+        .enumerate()
+        .map(|(i, s)| {
+            let key = format!("agent:{}", s.pid);
+            let mut e = if text.is_empty() {
+                Entry::new(Kind::Action, &key, format!("Reply to {}", s.name), format!("{} · type a message, enter sends", s.dir), Run::None)
+            } else {
+                let call = Call { name: "session.reply".into(), params: json!({ "pid": s.pid, "text": text }) };
+                Entry::new(Kind::Action, &key, format!("{} ← {text}", s.name), "enter sends it to the session's terminal", Run::Call(call))
+            };
+            e.order = i as i64;
+            e
+        })
+        .collect()
+}
+
 /// Entries computed from the query itself: prefixes and commands with arguments.
 fn dynamic(app: &mut App, q: &str) -> Vec<Entry> {
     let mut out = Vec::new();
@@ -1530,6 +1557,9 @@ fn dynamic(app: &mut App, q: &str) -> Vec<Entry> {
         };
         e.order = 0;
         return vec![e];
+    }
+    if let Some(rest) = qt.strip_prefix('@') {
+        return agent_entries(app, rest);
     }
     if let Some(s) = qt.strip_prefix('?') {
         let s = s.trim().to_string();
@@ -3476,7 +3506,7 @@ pub fn paint_input(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32, w: f3
             };
             let hw = c.text(tx + 8.0, cy, hint, qf, t.faint);
             if p.mode == Mode::All {
-                let pre = "= calc   > run   ? web   < AI   F1 keys";
+                let pre = "= calc   > run   ? web   < AI   @ agent   F1 keys";
                 let pw = c.measure(pre, hf);
                 if tx + 8.0 + hw + 24.0 + pw < x + w - 8.0 {
                     c.text(x + w - 8.0 - pw, cy, pre, hf, t.faint);

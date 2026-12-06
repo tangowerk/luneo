@@ -66,6 +66,7 @@ pub struct Session {
     pub window: Option<String>,
     /// Claude Code's transcript of this session.
     pub transcript: Option<PathBuf>,
+    pub session_id: String,
     /// What the transcript tells (M14b), read while the panel is open.
     pub detail: Detail,
 }
@@ -88,6 +89,44 @@ pub struct Detail {
 pub struct State {
     pub list: Vec<Session>,
     pub watching: bool,
+    /// Permission questions from the hook, waiting for an answer in the panel (M14c).
+    pub asks: Vec<Ask>,
+}
+
+/// A PermissionRequest from Claude Code's hook; its IPC request is answered later.
+#[derive(Clone, Debug)]
+pub struct Ask {
+    client: u64,
+    req: u64,
+    pub session_id: String,
+    pub tool: String,
+    pub target: String,
+    /// What exactly would run (Bash: the command), shown under the question.
+    pub exact: String,
+}
+
+/// Buttons on a detailed card.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Btn {
+    Jump,
+    Allow,
+    Deny,
+    Reply,
+    Diff,
+    Stop,
+}
+
+impl Btn {
+    pub fn label(self) -> &'static str {
+        match self {
+            Btn::Jump => "Jump",
+            Btn::Allow => "Allow",
+            Btn::Deny => "Deny",
+            Btn::Reply => "Reply",
+            Btn::Diff => "Diff",
+            Btn::Stop => "Stop",
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -226,6 +265,7 @@ pub fn scan(app: &mut App, notify: bool) {
         .into_iter()
         .map(|f| Session {
             transcript: transcript_of(&f.session_id),
+            session_id: f.session_id.clone(),
             detail: Detail::default(),
             pid: f.pid,
             name: if f.name.is_empty() { format!("claude {}", f.pid) } else { f.name },
@@ -249,8 +289,23 @@ pub fn scan(app: &mut App, notify: bool) {
         }
     }
     let gone: Vec<i64> = old.keys().filter(|p| !list.iter().any(|s| s.pid == **p)).copied().collect();
+    // A question answered in the terminal (the session left "needs you") or a session that ended.
+    let settled: Vec<String> = app
+        .core
+        .agents
+        .list
+        .iter()
+        .filter(|o| match list.iter().find(|s| s.pid == o.pid) {
+            None => true,
+            Some(s) => o.phase == Phase::NeedsYou && s.phase != Phase::NeedsYou,
+        })
+        .map(|o| o.session_id.clone())
+        .collect();
     app.core.agents.list = list.clone();
     let mut changed = !gone.is_empty();
+    for sid in settled {
+        changed |= settle(app, &sid, json!({ "behavior": null }));
+    }
     for pid in gone {
         changed |= app.core.items.remove(&item_id(pid)).is_some();
     }
@@ -423,6 +478,148 @@ fn first_lines(s: &str, max: usize) -> String {
     format!("{}…", s[..cut].trim_end())
 }
 
+/// The hook's question (IPC `agent.permission`); answered by [`answer`], or with no decision
+/// once the session moves on.
+pub fn permission(app: &mut App, client: u64, req: u64, p: Json) {
+    let sid = p["session_id"].as_str().unwrap_or("").to_string();
+    let tool = p["tool_name"].as_str().unwrap_or("tool").to_string();
+    let target = tool_target(&tool, &p["tool_input"]);
+    let input = &p["tool_input"];
+    let exact = match tool.as_str() {
+        "Bash" => input["command"].as_str().unwrap_or("").to_string(),
+        "Edit" | "Write" => input["file_path"].as_str().map(short).unwrap_or_default(),
+        "WebFetch" => input["url"].as_str().unwrap_or("").to_string(),
+        _ => String::new(),
+    };
+    let exact = if exact == target { String::new() } else { first_lines(&exact, 600) };
+    if sid.is_empty() {
+        crate::ipc::reply(app, client, req, Ok(json!({ "behavior": null })));
+        return;
+    }
+    // A newer question of the same session replaces an older one.
+    settle(app, &sid, json!({ "behavior": null }));
+    app.core.agents.asks.push(Ask { client, req, session_id: sid, tool: short_tool(&tool), target, exact });
+    scan(app, false);
+    if crate::card::is_open(app) {
+        crate::card::refresh(app);
+    }
+}
+
+/// Replies to the open question of session `sid`; true: there was one.
+fn settle(app: &mut App, sid: &str, r: Json) -> bool {
+    let Some(i) = app.core.agents.asks.iter().position(|a| a.session_id == sid) else { return false };
+    let a = app.core.agents.asks.remove(i);
+    crate::ipc::reply(app, a.client, a.req, Ok(r));
+    true
+}
+
+/// The hook process ended (Claude Code stopped waiting for it).
+pub fn client_gone(app: &mut App, client: u64) {
+    let n = app.core.agents.asks.len();
+    app.core.agents.asks.retain(|a| a.client != client);
+    if n != app.core.agents.asks.len() && crate::card::is_open(app) {
+        crate::card::refresh(app);
+    }
+}
+
+pub fn ask_of<'a>(app: &'a App, s: &Session) -> Option<&'a Ask> {
+    app.core.agents.asks.iter().find(|a| !s.session_id.is_empty() && a.session_id == s.session_id)
+}
+
+fn session(app: &App, pid: i64) -> Result<Session, String> {
+    app.core.agents.list.iter().find(|s| s.pid == pid).cloned().ok_or_else(|| format!("no Claude Code session {pid}"))
+}
+
+/// Allow or deny the session's open permission question.
+pub fn answer(app: &mut App, pid: i64, allow: bool, dry: bool) -> Result<String, String> {
+    let s = session(app, pid)?;
+    let a = ask_of(app, &s).cloned().ok_or_else(|| format!("{} has no open question", s.name))?;
+    let effect = format!("{} {}: {} {}", if allow { "allowed" } else { "denied" }, s.name, a.tool, a.target);
+    if dry {
+        return Ok(effect);
+    }
+    let r = if allow {
+        json!({ "behavior": "allow" })
+    } else {
+        json!({ "behavior": "deny", "message": "The user denied this in luneo's panel." })
+    };
+    settle(app, &s.session_id, r);
+    if crate::card::is_open(app) {
+        crate::card::refresh(app);
+    }
+    Ok(effect)
+}
+
+/// Types `text` + Enter into the session's terminal (without focusing it); an empty text only
+/// presses `keys`.
+pub fn send_input(app: &mut App, pid: i64, text: &str, keys: &[&str], dry: bool) -> Result<String, String> {
+    let s = session(app, pid)?;
+    let w = s.window.clone().ok_or_else(|| format!("no terminal window found for {}", s.name))?;
+    if dry {
+        return Ok(format!("send to {}", s.name));
+    }
+    let text = text.replace(['\r', '\n'], " ");
+    crate::capture::control::window_input(app, &w, text.trim(), keys)?;
+    Ok(format!("sent to {}", s.name))
+}
+
+/// Opens a terminal with `git diff` of the session's folder.
+pub fn diff(app: &mut App, pid: i64, dry: bool) -> Result<String, String> {
+    let s = session(app, pid)?;
+    let dir = match s.dir.strip_prefix('~') {
+        Some(rest) => format!("{}{rest}", std::env::var("HOME").unwrap_or_default()),
+        None => s.dir.clone(),
+    };
+    if dry {
+        return Ok(format!("diff of {}", s.dir));
+    }
+    let q = |x: &str| format!("'{}'", x.replace('\'', "'\\''"));
+    let cmd = format!("cd {} && git -c color.ui=always status --short && git -c core.pager='less -R' diff HEAD", q(&dir));
+    let inner = format!("{cmd}; exec \"${{SHELL:-sh}}\"");
+    let argv = crate::spawn::session_argv(&crate::spawn::terminal_argv(&["sh".into(), "-c".into(), inner]));
+    crate::spawn::spawn(app, &argv, None)?;
+    Ok(format!("diff of {}", s.dir))
+}
+
+/// The buttons of a detailed card.
+pub fn buttons(app: &App, s: &Session) -> Vec<Btn> {
+    if ask_of(app, s).is_some() {
+        return vec![Btn::Allow, Btn::Deny, Btn::Jump];
+    }
+    let mut b = vec![Btn::Jump, Btn::Reply, Btn::Diff];
+    if s.phase == Phase::Working {
+        b.push(Btn::Stop);
+    }
+    b
+}
+
+/// Runs a card button (from a click or Enter).
+pub fn press(app: &mut App, pid: i64, b: Btn) {
+    let r = match b {
+        Btn::Jump => {
+            jump(app, pid);
+            return;
+        }
+        Btn::Reply => {
+            if let Ok(s) = session(app, pid) {
+                crate::palette::set_query(app, &format!("@{} ", s.name));
+            }
+            return;
+        }
+        Btn::Allow => answer(app, pid, true, false),
+        Btn::Deny => answer(app, pid, false, false),
+        Btn::Diff => diff(app, pid, false).map(|e| {
+            crate::card::close(app);
+            e
+        }),
+        Btn::Stop => send_input(app, pid, "", &["Escape"], false),
+    };
+    match r {
+        Ok(e) => crate::palette::set_note(app, &e, false),
+        Err(e) => crate::palette::set_note(app, &e, true),
+    }
+}
+
 fn item_id(pid: i64) -> String {
     format!("agent:{pid}")
 }
@@ -484,7 +681,8 @@ fn ago(ms: u64) -> String {
 /// A compact session row (name + dir).
 const ROW: f32 = 44.0;
 /// A detailed session card (M14b): name, dir + branch, activity, two lines of the last message, context.
-const CARD: f32 = 134.0;
+const CARD: f32 = 162.0;
+const BTN_H: f32 = 24.0;
 const CARD_GAP: f32 = 8.0;
 /// Context window the bar is drawn against (Claude Code's default; 1M sessions just show more).
 const CONTEXT_MAX: u64 = 200_000;
@@ -504,7 +702,7 @@ pub fn fit(n: usize, h: f32) -> (usize, usize) {
 
 /// Paints the sessions into the column at (x, y, w) with height `h`; the title is drawn by the caller.
 #[allow(clippy::too_many_arguments)]
-pub fn paint(c: &mut Canvas, t: &Theme, list: &[Session], sel: Option<usize>, x: f32, y: f32, w: f32, h: f32, hits: &mut Hits) {
+pub fn paint(app: &App, c: &mut Canvas, t: &Theme, list: &[Session], sel: Option<usize>, x: f32, y: f32, w: f32, h: f32, hits: &mut Hits) {
     let (shown, big) = fit(list.len(), h);
     let nf = panel::ui(t, t.fs_body, true);
     let sf = panel::ui(t, t.fs_small, false);
@@ -514,6 +712,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, list: &[Session], sel: Option<usize>, x:
         let detailed = i < big;
         let rh = if detailed { CARD } else { ROW };
         let (bx, bw) = (x + t.pad * 0.5, w - t.pad);
+        // The card first: its buttons, pushed later, win.
+        hits.push(bx, ry, bw, rh, Hit::Agent(s.pid));
         if detailed {
             c.rrect(bx, ry, bw, rh, (t.radius * 0.6).min(8.0), t.surface_2);
             c.border(bx, ry, bw, rh, (t.radius * 0.6).min(8.0), 1.0, if sel == Some(i) { t.accent } else { t.line });
@@ -549,7 +749,26 @@ pub fn paint(c: &mut Canvas, t: &Theme, list: &[Session], sel: Option<usize>, x:
         line(c, cy + 18.0, &sub, t.faint);
         if detailed {
             let mut ly = cy + 38.0;
+            let ask = ask_of(app, s);
             match (&d.activity, s.phase) {
+                _ if ask.is_some() => {
+                    let a = ask.expect("checked");
+                    let tf = panel::ui(t, t.fs_small, true);
+                    let tw = c.text(tx, ly, &format!("Allow {}", a.tool), tf, t.warn);
+                    let f = panel::fit(c, &a.target, sf, right_x - tx - tw - 8.0);
+                    c.text(tx + tw + 8.0, ly, &f, sf, t.text);
+                    if !a.exact.is_empty() {
+                        // The command itself replaces the last message: that is what gets decided.
+                        let cf = panel::num(t, t.fs_small, false);
+                        let flat = a.exact.split_whitespace().collect::<Vec<_>>().join(" ");
+                        let lines = crate::palette::wrap(c, &flat, cf, right_x - tx - 10.0);
+                        c.rect(tx, ly + 11.0, 2.0, 17.0 * lines.len().min(2) as f32 + 2.0, t.warn);
+                        for (k, l) in lines.iter().take(2).enumerate() {
+                            let l = if k == 1 && lines.len() > 2 { format!("{l} …") } else { l.clone() };
+                            c.text(tx + 10.0, ly + 20.0 + 17.0 * k as f32, &l, cf, t.text);
+                        }
+                    }
+                }
                 (Some((tool, target)), Phase::Working | Phase::NeedsYou) => {
                     let tf = panel::ui(t, t.fs_small, true);
                     let tw = c.text(tx, ly, tool, tf, if s.phase == Phase::NeedsYou { t.warn } else { t.accent });
@@ -561,26 +780,41 @@ pub fn paint(c: &mut Canvas, t: &Theme, list: &[Session], sel: Option<usize>, x:
                 _ => line(c, ly, if s.phase == Phase::Done { "finished its turn" } else { "" }, t.faint),
             }
             ly += 20.0;
-            let last = d.last.split_whitespace().collect::<Vec<_>>().join(" ");
+            let last = if ask.is_some_and(|a| !a.exact.is_empty()) { String::new() } else { d.last.split_whitespace().collect::<Vec<_>>().join(" ") };
             let lines = crate::palette::wrap(c, &last, sf, right_x - tx);
             for (k, l) in lines.iter().take(2).enumerate() {
                 let l = if k == 1 && lines.len() > 2 { format!("{l} …") } else { l.clone() };
                 line(c, ly, &l, t.muted);
                 ly += 17.0;
             }
+            // Buttons, the focused one (keyboard) outlined.
+            let bf = panel::ui(t, t.fs_small, false);
+            let mut bx3 = tx;
+            let byy = ry + CARD - BTN_H - 10.0;
+            for (k, b) in buttons(app, s).into_iter().enumerate() {
+                let lw = c.measure(b.label(), bf) + 20.0;
+                let primary = b == Btn::Allow;
+                let focus = sel == Some(i) && app.ui.agent_btn == k;
+                c.rrect(bx3, byy, lw, BTN_H, t.radius.min(4.0), if focus { t.accent } else { t.surface });
+                c.border(bx3, byy, lw, BTN_H, t.radius.min(4.0), 1.0, if primary || focus { t.accent } else { t.line_strong });
+                let col = if focus { t.on_accent } else if primary { t.accent } else { t.text };
+                c.text(bx3 + 10.0, byy + BTN_H / 2.0, b.label(), bf, col);
+                hits.push(bx3, byy, lw, BTN_H, Hit::AgentBtn(s.pid, b));
+                bx3 += lw + 6.0;
+            }
             if d.context > 0 {
-                let by = ry + CARD - 16.0;
+                let by = byy + BTN_H / 2.0;
                 // Past 200k it is a 1M session.
                 let max = if d.context > CONTEXT_MAX { 1_000_000 } else { CONTEXT_MAX };
                 let f = (d.context as f32 / max as f32).min(1.0);
-                let lbl = format!("context {}k", d.context / 1000);
-                let lw = c.text(tx, by, &lbl, mf, t.faint);
-                let (bx2, bw2) = (tx + lw + 10.0, 90.0);
+                let lbl = format!("{}k", d.context / 1000);
+                let (bw2, lw) = (60.0, c.measure(&lbl, mf));
+                let bx2 = right_x - bw2;
+                c.text(bx2 - 8.0 - lw, by, &lbl, mf, t.faint);
                 c.rect(bx2, by - 2.0, bw2, 4.0, t.surface_hi);
                 c.rect(bx2, by - 2.0, bw2 * f, 4.0, if f > 0.8 { t.warn } else { t.muted });
             }
         }
-        hits.push(bx, ry, bw, rh, Hit::Agent(s.pid));
         ry += rh + if detailed { CARD_GAP } else { 0.0 };
     }
 }
@@ -589,6 +823,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, list: &[Session], sel: Option<usize>, x:
 pub fn state(app: &App) -> Json {
     json!({
         "watching": app.core.agents.watching,
+        "hook": permission_hook_on(),
+        "asks": app.core.agents.asks.iter().map(|a| json!({ "session": a.session_id, "tool": a.tool, "target": a.target })).collect::<Vec<_>>(),
         "sessions": app.core.agents.list.iter().map(|s| json!({
             "pid": s.pid, "name": s.name, "dir": s.dir, "phase": s.phase.label(), "since": s.since, "window": s.window,
             "activity": s.detail.activity, "last": s.detail.last, "context": s.detail.context, "branch": s.detail.branch,
@@ -703,6 +939,56 @@ pub fn set_statusline(on: bool, dry: bool) -> Result<String, String> {
         }
         let _ = std::fs::remove_file(&chain);
         let _ = std::fs::remove_file(luneo_proto::claude::limits_path());
+    }
+    write_json(&path, &v)?;
+    Ok(effect)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Claude Code's PermissionRequest hook (M14c): questions show in the panel; the terminal dialog
+// stays usable (whichever answers first wins).
+
+fn is_ours(h: &Json) -> bool {
+    h["hooks"].as_array().is_some_and(|hs| {
+        hs.iter().any(|x| x["command"].as_str().is_some_and(|c| c.ends_with(luneo_proto::claude::PERMISSION_SUFFIX)))
+    })
+}
+
+pub fn permission_hook_on() -> bool {
+    read_json(&claude_settings_path())
+        .ok()
+        .and_then(|v| v.pointer("/hooks/PermissionRequest").and_then(Json::as_array).cloned())
+        .is_some_and(|a| a.iter().any(is_ours))
+}
+
+/// Adds luneo's PermissionRequest hook to Claude Code's user settings, or takes it out again
+/// (other hooks stay untouched).
+pub fn set_permission_hook(on: bool, dry: bool) -> Result<String, String> {
+    if on == permission_hook_on() {
+        return Ok(format!("luneo's permission hook already {}", if on { "on" } else { "off" }));
+    }
+    let effect = if on { "Claude Code's permission questions now show in luneo's panel" } else { "luneo's permission hook removed" }.to_string();
+    if dry {
+        return Ok(effect);
+    }
+    let path = claude_settings_path();
+    let mut v = read_json(&path)?;
+    let obj = v.as_object_mut().ok_or_else(|| format!("{}: not a JSON object", path.display()))?;
+    let hooks = obj.entry("hooks").or_insert_with(|| json!({}));
+    let hooks = hooks.as_object_mut().ok_or("settings: hooks is not an object")?;
+    let list = hooks.entry("PermissionRequest").or_insert_with(|| json!([]));
+    let arr = list.as_array_mut().ok_or("settings: hooks.PermissionRequest is not a list")?;
+    arr.retain(|h| !is_ours(h));
+    if on {
+        let cmd = format!("{}{}", crate::hyprconf::luneo_bin(), luneo_proto::claude::PERMISSION_SUFFIX);
+        // An hour: the question waits in the panel as long as the terminal dialog does.
+        arr.push(json!({ "hooks": [{ "type": "command", "command": cmd, "timeout": 3600 }] }));
+    }
+    if arr.is_empty() {
+        hooks.remove("PermissionRequest");
+    }
+    if hooks.is_empty() {
+        obj.remove("hooks");
     }
     write_json(&path, &v)?;
     Ok(effect)

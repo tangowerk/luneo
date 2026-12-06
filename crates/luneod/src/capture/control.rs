@@ -1328,6 +1328,16 @@ fn user_keymap(app: &mut App) -> Result<&UserKeymap, String> {
     Ok(app.cap.ctl.user_km.as_ref().expect("set"))
 }
 
+/// Text and then key combos ("escape", "return") to a window without focusing it, for luneo's
+/// own use (agent cards, M14c); no agent grant involved.
+pub fn window_input(app: &mut App, addr: &str, text: &str, keys: &[&str]) -> Result<(), String> {
+    let mut seq: Vec<(Vec<usize>, xkb::Keysym)> = text.chars().map(|c| (Vec::new(), char_sym(c))).collect();
+    for k in keys {
+        seq.push(parse_combo(k)?);
+    }
+    to_window(app, addr, &seq)
+}
+
 fn to_window(app: &mut App, addr: &str, seq: &[(Vec<usize>, xkb::Keysym)]) -> Result<(), String> {
     let exists = app.core.hypr.as_ref().ok_or("no Hyprland connection")?.clients()?.iter().any(|c| c.address == addr);
     if !exists {

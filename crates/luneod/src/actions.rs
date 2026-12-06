@@ -99,6 +99,41 @@ pub const ACTIONS: &[Def] = &[
         run: agents_claude_limits,
     },
     Def {
+        name: "agents.permission_hook",
+        class: Class::Reversible,
+        summary: "Claude Code's permission questions in the panel: on adds luneo's PermissionRequest hook to Claude Code's settings (the terminal dialog stays usable), off removes it",
+        schema: schema::<NotifyDndParams>,
+        run: agents_permission_hook,
+    },
+    Def {
+        name: "session.answer",
+        class: Class::ReadOnly,
+        summary: "Answer a Claude Code session's open permission question (allow true/false); pid from introspect .agents",
+        schema: schema::<AgentAnswerParams>,
+        run: session_answer,
+    },
+    Def {
+        name: "session.reply",
+        class: Class::ReadOnly,
+        summary: "Type a message + Enter into a Claude Code session's terminal (without focusing it)",
+        schema: schema::<AgentReplyParams>,
+        run: session_reply,
+    },
+    Def {
+        name: "session.interrupt",
+        class: Class::ReadOnly,
+        summary: "Interrupt a Claude Code session (Esc in its terminal)",
+        schema: schema::<AgentPidParams>,
+        run: session_interrupt,
+    },
+    Def {
+        name: "session.diff",
+        class: Class::ReadOnly,
+        summary: "Open a terminal with git status and git diff of a Claude Code session's folder",
+        schema: schema::<AgentPidParams>,
+        run: session_diff,
+    },
+    Def {
         name: "network.reset_adapter",
         class: Class::ReadOnly,
         summary: "Reset a hung USB network adapter (like replugging it; asks for the password); interface default: the wired one",
@@ -999,6 +1034,64 @@ fn agents_claude_limits(_app: &mut App, p: Json, dry: bool) -> Result<Outcome, E
     let effect = crate::agents::set_statusline(on, dry).map_err(failed)?;
     let inverse = (on != was).then(|| call("agents.claude_limits", json!({ "on": was })));
     Ok(Outcome { effect, inverse, key: Some("agents.claude_limits".into()), state: json!({ "on": on }) })
+}
+
+fn agents_permission_hook(_app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: NotifyDndParams = params(p)?;
+    let was = crate::agents::permission_hook_on();
+    let on = p.on.unwrap_or(!was);
+    let effect = crate::agents::set_permission_hook(on, dry).map_err(failed)?;
+    let inverse = (on != was).then(|| call("agents.permission_hook", json!({ "on": was })));
+    Ok(Outcome { effect, inverse, key: Some("agents.permission_hook".into()), state: json!({ "on": on }) })
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AgentPidParams {
+    /// The session's process id (introspect .agents.sessions[].pid).
+    pid: i64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AgentAnswerParams {
+    pid: i64,
+    allow: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AgentReplyParams {
+    pid: i64,
+    /// One line; line breaks become spaces.
+    text: String,
+}
+
+fn session_answer(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: AgentAnswerParams = params(p)?;
+    let effect = crate::agents::answer(app, p.pid, p.allow, dry).map_err(failed)?;
+    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
+}
+
+fn session_reply(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: AgentReplyParams = params(p)?;
+    if p.text.trim().is_empty() {
+        return Err(Error::new(code::INVALID_PARAMS, "text is empty"));
+    }
+    let effect = crate::agents::send_input(app, p.pid, &p.text, &["Return"], dry).map_err(failed)?;
+    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
+}
+
+fn session_interrupt(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: AgentPidParams = params(p)?;
+    let effect = crate::agents::send_input(app, p.pid, "", &["Escape"], dry).map_err(failed)?;
+    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
+}
+
+fn session_diff(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: AgentPidParams = params(p)?;
+    let effect = crate::agents::diff(app, p.pid, dry).map_err(failed)?;
+    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
 }
 
 #[derive(Deserialize, JsonSchema)]

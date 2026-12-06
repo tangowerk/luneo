@@ -154,6 +154,7 @@ fn on_readable(app: &mut App, id: u64, s: &UnixStream, buf: &mut Vec<u8>) -> Pos
 fn drop_client(app: &mut App, id: u64, remove_reader: bool) {
     let Some(c) = app.core.ipc.as_mut().and_then(|i| i.clients.remove(&id)) else { return };
     crate::ai::mcp::client_gone(app, id);
+    crate::agents::client_gone(app, id);
     if let Some(t) = c.writer {
         app.handle().remove(t);
     }
@@ -279,6 +280,10 @@ fn handle_line(app: &mut App, client: u64, line: &str) -> Option<Response> {
         Err(e) => return Some(Response::err(0, Error::new(code::PARSE, e.to_string()))),
     };
     let id = req.id;
+    if req.method == method::AGENT_PERMISSION {
+        crate::agents::permission(app, client, id, req.params);
+        return None;
+    }
     if req.method == method::MCP_CALL {
         let r = crate::ai::mcp::call(app, client, id, req.params)?;
         return Some(match r {

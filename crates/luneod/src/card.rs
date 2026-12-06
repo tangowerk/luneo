@@ -558,7 +558,7 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
         c.text(rx + t.pad, ty + 14.0, "No Claude Code sessions running", sf, t.faint);
     } else {
         let sel = if keyboard_area == Area::Right { app.ui.agent_sel } else { None };
-        crate::agents::paint(c, t, all_agents, sel, rx, ty, rw, by + bh - ty - t.pad * 0.5, &mut hits);
+        crate::agents::paint(app, c, t, all_agents, sel, rx, ty, rw, by + bh - ty - t.pad * 0.5, &mut hits);
     }
 
     // Footer: hints and the note.
@@ -669,6 +669,7 @@ pub fn click(app: &mut App, x: f32, y: f32) {
         Some(Hit::OvWin(a)) => crate::overview::press(app, a, x, y),
         Some(Hit::OvMin(a)) => crate::overview::click_min(app, a),
         Some(Hit::Agent(pid)) => crate::agents::jump(app, pid),
+        Some(Hit::AgentBtn(pid, b)) => crate::agents::press(app, pid, b),
         Some(Hit::Quick(i)) => {
             if let Some(p) = app.ui.pal.open.as_mut() {
                 p.area = Area::Left;
@@ -780,31 +781,40 @@ pub fn first_feed(app: &mut App) {
         app.ui.sel = (!app.core.items.is_empty()).then_some(0);
     } else {
         app.ui.agent_sel = Some(0);
+        app.ui.agent_btn = 0;
         app.ui.sel = None;
     }
 }
 
-/// Keys on the agents block (top of the right column). True: handled.
+/// Keys on the agents column. Tab / Shift+Tab move between the card's buttons, Enter presses
+/// the focused one (Jump by default). True: handled.
 fn agent_key(app: &mut App, i: usize, k: &KeyIn) -> bool {
     let na = app.core.agents.list.len();
     let i = i.min(na.saturating_sub(1));
+    let btns = app.core.agents.list.get(i).map(|s| crate::agents::buttons(app, s)).unwrap_or_default();
+    let nb = btns.len().max(1);
+    let shift = k.shift;
     match k.sym {
-        Keysym::Up if i > 0 => app.ui.agent_sel = Some(i - 1),
-        Keysym::Up => {}
-        Keysym::Down if i + 1 < na => app.ui.agent_sel = Some(i + 1),
-        Keysym::Down => {
-            app.ui.agent_sel = None;
-            if app.core.items.is_empty() {
-                let nq = palette::quick_entries(app).len();
-                if nq > 0
-                    && let Some(p) = app.ui.pal.open.as_mut()
-                {
-                    p.area = Area::Left;
-                }
-            } else {
-                app.ui.sel = Some(0);
-            }
+        Keysym::Up if i > 0 => {
+            app.ui.agent_sel = Some(i - 1);
+            app.ui.agent_btn = 0;
         }
+        Keysym::Up => {}
+        Keysym::Down if i + 1 < na => {
+            app.ui.agent_sel = Some(i + 1);
+            app.ui.agent_btn = 0;
+        }
+        // Past the last session: the notifications (under the main area).
+        Keysym::Down if !app.core.items.is_empty() => {
+            app.ui.agent_sel = None;
+            app.ui.sel = Some(0);
+        }
+        Keysym::Down => {}
+        Keysym::Tab | Keysym::ISO_Left_Tab if shift || k.sym == Keysym::ISO_Left_Tab => {
+            app.ui.agent_btn = (app.ui.agent_btn + nb - 1) % nb;
+        }
+        Keysym::Tab | Keysym::Right => app.ui.agent_btn = (app.ui.agent_btn + 1) % nb,
+        Keysym::Left if app.ui.agent_btn > 0 => app.ui.agent_btn -= 1,
         Keysym::Left => {
             app.ui.agent_sel = None;
             if let Some(p) = app.ui.pal.open.as_mut() {
@@ -813,7 +823,8 @@ fn agent_key(app: &mut App, i: usize, k: &KeyIn) -> bool {
         }
         Keysym::Return | Keysym::KP_Enter => {
             if let Some(pid) = app.core.agents.list.get(i).map(|s| s.pid) {
-                crate::agents::jump(app, pid);
+                let b = btns.get(app.ui.agent_btn).copied().unwrap_or(crate::agents::Btn::Jump);
+                crate::agents::press(app, pid, b);
             }
         }
         Keysym::Escape => close(app),

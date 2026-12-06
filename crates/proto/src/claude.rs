@@ -57,6 +57,8 @@ pub fn chain_path() -> PathBuf {
 
 /// Marker in the command luneo puts into Claude Code's settings.
 pub const COMMAND_SUFFIX: &str = " claude-statusline";
+/// luneo's PermissionRequest hook command ends with this (M14c).
+pub const PERMISSION_SUFFIX: &str = " claude-permission";
 
 #[cfg(test)]
 mod tests {

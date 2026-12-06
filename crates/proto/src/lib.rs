@@ -38,6 +38,10 @@ pub mod method {
     /// `{"tool","args"?,"session"?,"agent"?}` → `{"text","is_error"}`; the reply may wait for
     /// the user's confirmation in the palette.
     pub const MCP_CALL: &str = "mcp.call";
+    /// Claude Code's PermissionRequest hook (`luneo claude-permission`, M14c): `{"session_id",
+    /// "tool_name","tool_input","cwd"}` → `{"behavior": "allow"|"deny"|null, "message"?}`; the
+    /// reply waits until the user answers in the panel (null: answered elsewhere or gone).
+    pub const AGENT_PERMISSION: &str = "agent.permission";
 }
 
 /// Error codes in replies.

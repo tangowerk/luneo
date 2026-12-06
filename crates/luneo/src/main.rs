@@ -66,6 +66,7 @@ usage: luneo [--json] <command>
   uninstall --restore [--dry-run] [--yes]
                          give the desktop back to Omarchy (undo luneo's switches; TTY-safe)
   claude-statusline      Claude Code's status line command (keeps the subscription limits for the panel)
+  claude-permission      Claude Code's PermissionRequest hook: the question waits in luneo's panel
   ping
   raw <method> [json]    send any request";
 
@@ -110,6 +111,29 @@ impl Conn {
     }
 }
 
+/// Claude Code's PermissionRequest hook (M14c): hands the question to luneod and waits for the
+/// panel's answer. No luneod, no answer or an answer in the terminal: no output, so Claude Code's
+/// own dialog decides. Never fails loudly (a hook error would show in every session).
+fn claude_permission() -> ExitCode {
+    use std::io::Read;
+    let mut input = String::new();
+    let _ = std::io::stdin().read_to_string(&mut input);
+    let Ok(v) = serde_json::from_str::<Json>(&input) else { return ExitCode::SUCCESS };
+    let params = json!({
+        "session_id": v["session_id"], "tool_name": v["tool_name"], "tool_input": v["tool_input"], "cwd": v["cwd"],
+    });
+    let Ok(mut c) = Conn::open() else { return ExitCode::SUCCESS };
+    let Ok(r) = c.call(method::AGENT_PERMISSION, params) else { return ExitCode::SUCCESS };
+    let Some(res) = r.result else { return ExitCode::SUCCESS };
+    let decision = match res["behavior"].as_str() {
+        Some("allow") => json!({ "behavior": "allow" }),
+        Some("deny") => json!({ "behavior": "deny", "message": res["message"].as_str().unwrap_or("Denied in luneo's panel.") }),
+        _ => return ExitCode::SUCCESS,
+    };
+    println!("{}", json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": decision } }));
+    ExitCode::SUCCESS
+}
+
 fn run_action(name: &str, params: Json, dry_run: bool, confirm: bool) -> (String, Json) {
     (method::RUN.into(), json!({ "name": name, "params": params, "dry_run": dry_run, "confirm": confirm }))
 }
@@ -132,6 +156,9 @@ fn main() -> ExitCode {
     }
     if args[0] == "claude-statusline" {
         return statusline::run();
+    }
+    if args[0] == "claude-permission" {
+        return claude_permission();
     }
     if args[0] == "uninstall" {
         if args.get(1).map(String::as_str) != Some("--restore") {

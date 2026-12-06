@@ -40,6 +40,8 @@ const CUTOVER_UNITS: [&str; 5] = [
     "omarchy-recover-internal-monitor.service",
 ];
 
+use luneo_proto::claude;
+
 struct Step {
     what: String,
     run: Box<dyn Fn() -> Result<(), String>>,
@@ -531,7 +533,56 @@ fn plan() -> (Vec<Step>, Vec<String>) {
             }),
         });
     }
+    if let Some(step) = claude_step() {
+        steps.push(step);
+    }
     (steps, notes)
+}
+
+/// Takes luneo's PermissionRequest hook and status line out of Claude Code's settings (M14c,
+/// B-096); the user's own status line comes back.
+fn claude_step() -> Option<Step> {
+    let path = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| home().join(".claude")).join("settings.json");
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).ok()?).ok()?;
+    let ours = |c: &serde_json::Value, suffix: &str| c.as_str().is_some_and(|c| c.ends_with(suffix));
+    let hook = v.pointer("/hooks/PermissionRequest").and_then(|a| a.as_array()).is_some_and(|a| {
+        a.iter().any(|h| h["hooks"].as_array().is_some_and(|hs| hs.iter().any(|x| ours(&x["command"], claude::PERMISSION_SUFFIX))))
+    });
+    let status = ours(&v["statusLine"]["command"], claude::COMMAND_SUFFIX);
+    if !hook && !status {
+        return None;
+    }
+    Some(Step {
+        what: format!("take luneo's {} out of Claude Code's settings", if hook && status { "hook and status line" } else if hook { "permission hook" } else { "status line" }),
+        run: Box::new(move || {
+            let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+            let o = v.as_object_mut().ok_or("settings.json is not an object")?;
+            if let Some(hooks) = o.get_mut("hooks").and_then(|h| h.as_object_mut()) {
+                if let Some(a) = hooks.get_mut("PermissionRequest").and_then(|a| a.as_array_mut()) {
+                    a.retain(|h| !h["hooks"].as_array().is_some_and(|hs| hs.iter().any(|x| ours(&x["command"], claude::PERMISSION_SUFFIX))));
+                    if a.is_empty() {
+                        hooks.remove("PermissionRequest");
+                    }
+                }
+                if hooks.is_empty() {
+                    o.remove("hooks");
+                }
+            }
+            if ours(&o.get("statusLine").cloned().unwrap_or_default()["command"], claude::COMMAND_SUFFIX) {
+                let prev: Option<serde_json::Value> = std::fs::read_to_string(claude::chain_path())
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                    .and_then(|c| c.get("statusLine").cloned());
+                match prev {
+                    Some(p) => o.insert("statusLine".into(), p),
+                    None => o.remove("statusLine"),
+                };
+            }
+            let tmp = path.with_extension("json.luneo-tmp");
+            std::fs::write(&tmp, serde_json::to_string_pretty(&v).unwrap_or_default() + "\n").map_err(|e| e.to_string())?;
+            std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+        }),
+    })
 }
 
 pub fn run(dry_run: bool, yes: bool) -> ExitCode {
