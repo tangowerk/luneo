@@ -10,6 +10,8 @@
 #   scripts/guest.sh shot FILE.png   screenshot of the guest's screen
 #   scripts/guest.sh restart         restart the guest luneod (after a build)
 #   scripts/guest.sh log             the guest luneod's journal
+#   scripts/guest.sh check           is the user's session as it was before `start`? (also run
+#                                    by `stop`; exit 1 and a list of what differs)
 #   scripts/guest.sh stop            tear everything down
 #
 # Uses target/release and the repo's assets/ (build first). Guest files live in $XDG_RUNTIME_DIR/luneo-guest; put a test
@@ -24,6 +26,42 @@ OUT=LUNEO-TEST-guest
 HOST_SIG=${LUNEO_GUEST_HOST_SIG:-${HYPRLAND_INSTANCE_SIGNATURE:-}}
 
 host() { HYPRLAND_INSTANCE_SIGNATURE=$HOST_SIG hyprctl "$@"; }
+
+# The user's luneod as the session sees it: unit pid, owner of the notification name, agents.
+host_state() {
+    pid=$(systemctl --user show -p MainPID --value luneod 2>/dev/null || echo 0)
+    notify=$(busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus \
+        GetConnectionUnixProcessID s org.freedesktop.Notifications 2>/dev/null | awk '{print $2}')
+    agents=$(WAYLAND_DISPLAY="$H_WD" "$BIN/luneo" --json introspect 2>/dev/null \
+        | jq -r '"bt=\(.bluetooth.agent // "-") polkit=\(.polkit.registered // "-")"' 2>/dev/null)
+    printf 'S_PID=%s\nS_NOTIFY=%s\nS_AGENTS="%s"\n' "$pid" "${notify:-none}" "$agents"
+}
+
+# Compares the user's session with the snapshot taken at `start`.
+check() {
+    [ -f "$G/host_env" ] && [ -f "$G/host_state" ] || { echo "no snapshot (start the guest first)" >&2; return 1; }
+    . "$G/host_env"
+    bad=0
+    say() { echo "session check: $*" >&2; bad=1; }
+    for v in WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE; do
+        now=$(systemctl --user show-environment | sed -n "s/^$v=//p")
+        want=$H_WD; [ "$v" = HYPRLAND_INSTANCE_SIGNATURE ] && want=$H_SIG
+        [ "$now" = "$want" ] || say "systemd $v is '$now', the session's is '$want'"
+    done
+    . "$G/host_state"
+    was_pid=$S_PID was_notify=$S_NOTIFY was_agents=$S_AGENTS
+    eval "$(host_state)"
+    systemctl --user is-active --quiet luneod || say "the user's luneod is not running"
+    [ "$S_PID" = "$was_pid" ] || say "the user's luneod restarted ($was_pid -> $S_PID)"
+    [ "$S_NOTIFY" = "$S_PID" ] || say "org.freedesktop.Notifications belongs to pid $S_NOTIFY, not luneod $S_PID"
+    [ "$S_AGENTS" = "$was_agents" ] || say "luneod's agents changed: $was_agents -> $S_AGENTS"
+    out_id=$(host monitors all -j | jq '[.[] | select(.name == "'$OUT'") | .id][0] // -1')
+    host clients -j | jq -e ".[] | select(.class == \"aquamarine\" and .monitor != $out_id)" >/dev/null \
+        && say "a nested compositor window is on the user's screen"
+    host monitors all -j | jq -e '.[] | select(.name == "'$OUT'")' >/dev/null && [ ! -f "$G/wd" ] && say "$OUT is still there"
+    [ $bad = 0 ] && echo "session check: ok"
+    return $bad
+}
 
 guest_env() {
     [ -f "$G/wd" ] || { echo "guest is not running (scripts/guest.sh start)" >&2; exit 1; }
@@ -77,6 +115,8 @@ start)
     size=${2:-1600x900}
     mkdir -p "$G"
     printf 'H_WD=%s\nH_SIG=%s\nH_DISPLAY=%s\n' "${WAYLAND_DISPLAY:?}" "$HOST_SIG" "${DISPLAY:-}" > "$G/host_env"
+    H_WD=$WAYLAND_DISPLAY
+    host_state > "$G/host_state"
     mkdir -p "$G/hypr" "$G/state" "$G/claude" "$G/cfg" "$G/nest" "$G/share/luneo"
     # luneo's data straight from the repo (not the installed copy), the user's own apps and icons.
     for d in sounds emoji templates themes; do ln -sfn "$REPO/assets/$d" "$G/share/luneo/$d"; done
@@ -150,11 +190,15 @@ restart)
     guest_env
     start_luneod
     ;;
+check)
+    check
+    ;;
 log)
     journalctl --user -u luneo-guest --no-pager -n "${2:-40}"
     ;;
 stop)
     stop_all
+    check
     ;;
 *)
     sed -n '2,16p' "$0"

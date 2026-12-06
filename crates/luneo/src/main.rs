@@ -52,15 +52,20 @@ usage: luneo [--json] <command>
 
   ask [--dry-run] [--new] <text …>         ask the AI (headless; --dry-run: calls are
                                             dry runs; --new: new conversation)
-  mcp [--profile full|core]                 MCP server on stdin/stdout (for agents, e.g.
+  mcp [--profile full|core] [--guest]       MCP server on stdin/stdout (for agents, e.g.
                                             claude mcp add -s user luneo -- luneo mcp);
-                                            core: the panel AI's smaller tool set
+                                            core: the panel AI's smaller tool set; --guest:
+                                            the guest desktop of scripts/guest.sh (tests)
 
   run <action> [key=value …] [--dry-run] [--yes]
   undo [--dry-run]       revert the newest journal entry
   journal [n]            newest journal entries
   actions                list actions with their params schema
   introspect             surfaces, state, config, actions as JSON
+  wait [--timeout S] COND  wait until introspect meets COND (default 5 s; exit 1 on timeout):
+                         PATH [OP VALUE] [&& …], e.g. 'ui.search.query == network',
+                         'ui.search.results.0.title ~= Daumen', 'ui.panel.open == false';
+                         OP: == != ~= (contains) > >= < <=; no OP: truthy
   subscribe [prefix …]   print events until interrupted
   reload                 re-read luneo.toml now
   doctor [--all] [--json]  system check: what luneo needs outside your home, what's missing
@@ -84,7 +89,10 @@ struct Conn {
 
 impl Conn {
     fn open() -> Result<Conn, String> {
-        let path = luneo_proto::socket_path()?;
+        Conn::open_at(luneo_proto::socket_path()?)
+    }
+
+    fn open_at(path: std::path::PathBuf) -> Result<Conn, String> {
         let stream = UnixStream::connect(&path).map_err(|e| format!("luneod not reachable at {}: {e}", path.display()))?;
         let reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
         Ok(Conn { stream, reader, next: 1 })
@@ -158,6 +166,64 @@ fn doctor(raw_json: bool, all: bool) -> ExitCode {
     if checks.iter().any(|c| c.level == Level::Missing) { ExitCode::FAILURE } else { ExitCode::SUCCESS }
 }
 
+/// `luneo wait`: polls introspect until the condition holds (tests: no sleeps).
+fn wait(args: &[String], raw_json: bool) -> ExitCode {
+    let mut timeout = 5.0f64;
+    let mut parts = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "--timeout" {
+            match it.next().and_then(|v| v.parse::<f64>().ok()) {
+                Some(t) => timeout = t.clamp(0.0, 600.0),
+                None => {
+                    eprintln!("luneo: --timeout SECONDS");
+                    return ExitCode::from(2);
+                }
+            }
+        } else {
+            parts.push(a.as_str());
+        }
+    }
+    let cond = match luneo_proto::cond::Cond::parse(&parts.join(" ")) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("luneo: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let mut conn = match Conn::open() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("luneo: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let start = std::time::Instant::now();
+    loop {
+        let state = match conn.call(method::INTROSPECT, Json::Null) {
+            Ok(Response { result: Some(r), .. }) => r,
+            Ok(_) => Json::Null,
+            Err(e) => {
+                eprintln!("luneo: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let (ok, value) = cond.eval(&state);
+        let ms = start.elapsed().as_millis();
+        if ok || start.elapsed().as_secs_f64() >= timeout {
+            if raw_json {
+                println!("{}", json!({ "ok": ok, "ms": ms, "value": value }));
+            } else if ok {
+                println!("ok after {ms} ms: {}", value);
+            } else {
+                eprintln!("timeout after {ms} ms: {} = {}", cond.paths().join(", "), value);
+            }
+            return if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+}
+
 /// Claude Code's PermissionRequest hook (M14c): hands the question to luneod and waits for the
 /// panel's answer. No luneod, no answer or an answer in the terminal: no output, so Claude Code's
 /// own dialog decides. Never fails loudly (a hook error would show in every session).
@@ -199,7 +265,7 @@ fn main() -> ExitCode {
     }
     if args[0] == "mcp" {
         let profile = args.iter().position(|a| a == "--profile").and_then(|i| args.get(i + 1)).cloned();
-        return mcp::serve(profile);
+        return mcp::serve(profile, args.iter().any(|a| a == "--guest"));
     }
     if args[0] == "claude-statusline" {
         return statusline::run();
@@ -217,6 +283,9 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
         return restore::run(dry_run, yes);
+    }
+    if args[0] == "wait" {
+        return wait(&args[1..], raw_json);
     }
     if args[0] == "ask" {
         return ask(&args[1..].join(" "), dry_run, new, raw_json);

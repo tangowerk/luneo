@@ -3920,7 +3920,14 @@ pub fn state(app: &App) -> Json {
             "results": p.results.iter().take(12).map(|e| json!({ "kind": e.kind.tag(), "title": e.title, "detail": e.detail })).collect::<Vec<_>>(),
             "count": p.results.len(),
             "selected": p.sel,
-            "sub": p.sub.as_ref().map(|s| s.items.iter().map(|e| e.title.clone()).collect::<Vec<_>>()),
+            "selected_title": p.results.get(p.sel).map(|e| &e.title),
+            // The Tab menu of a result: its heading, rows and the selected row.
+            "sub": p.sub.as_ref().map(|s| json!({
+                "title": s.title,
+                "items": s.items.iter().map(|e| &e.title).collect::<Vec<_>>(),
+                "selected": s.sel,
+                "selected_title": s.items.get(s.sel).map(|e| &e.title),
+            })),
             "note": p.note.as_ref().map(|n| &n.0),
             "preview": p.preview_from.is_some(),
             "apps": app.ui.pal.apps.apps.len(),

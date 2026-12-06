@@ -82,6 +82,8 @@ const RESOURCES: &[Resource] = &[
 ];
 
 struct Server {
+    /// Talks to the guest luneod of scripts/guest.sh instead of the session's.
+    guest: bool,
     conn: Option<Conn>,
     session: Option<u64>,
     agent: Option<String>,
@@ -93,7 +95,7 @@ impl Server {
     fn call(&mut self, m: &str, params: Json) -> Result<Json, String> {
         for attempt in 0..2 {
             if self.conn.is_none() {
-                self.conn = Some(Conn::open()?);
+                self.conn = Some(if self.guest { Conn::open_at(guest_socket()?)? } else { Conn::open()? });
             }
             match self.conn.as_mut().expect("set").call(m, params.clone()) {
                 Ok(r) if r.ok => return Ok(r.result.unwrap_or(Json::Null)),
@@ -146,8 +148,8 @@ impl Server {
                 Ok(json!({
                     "protocolVersion": params["protocolVersion"].as_str().unwrap_or(PROTOCOL),
                     "capabilities": { "tools": {}, "resources": {} },
-                    "serverInfo": { "name": "luneo", "version": env!("CARGO_PKG_VERSION") },
-                    "instructions": INSTRUCTIONS,
+                    "serverInfo": { "name": if self.guest { "luneo-guest" } else { "luneo" }, "version": env!("CARGO_PKG_VERSION") },
+                    "instructions": if self.guest { format!("{GUEST_NOTE}{INSTRUCTIONS}") } else { INSTRUCTIONS.to_string() },
                 }))
             }
             "ping" => Ok(json!({})),
@@ -194,9 +196,25 @@ impl Server {
     }
 }
 
-pub fn serve(profile: Option<String>) -> ExitCode {
+/// The guest luneod's socket (scripts/guest.sh writes the nested display's name), looked up on
+/// every connect: the guest may be restarted between calls.
+fn guest_socket() -> Result<std::path::PathBuf, String> {
+    let dir = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is not set")?);
+    let wd = std::fs::read_to_string(dir.join("luneo-guest/wd"))
+        .map_err(|_| "no guest desktop is running (start it with scripts/guest.sh start)".to_string())?;
+    let sock = dir.join(format!("luneo-{}.sock", wd.trim()));
+    if !sock.exists() {
+        return Err("the guest desktop has no luneod (scripts/guest.sh restart)".into());
+    }
+    Ok(sock)
+}
+
+/// Prepended to the instructions of `luneo mcp --guest`.
+const GUEST_NOTE: &str = "GUEST DESKTOP: these tools act on an isolated nested Hyprland with its own luneod (scripts/guest.sh), not on the user's screen. Its keyboard, pointer and focus are its own: input here never reaches the user, and access needs no grant. Actions that would reach the real system (audio, Bluetooth, network, drives, media, music, power and session, lock, brightness, the user's agent sessions) are refused. ";
+
+pub fn serve(profile: Option<String>, guest: bool) -> ExitCode {
     let session = std::env::var("LUNEO_SESSION").ok().and_then(|s| s.parse().ok());
-    let mut srv = Server { conn: None, session, agent: None, profile };
+    let mut srv = Server { guest, conn: None, session, agent: None, profile };
     let stdin = std::io::stdin();
     let mut out = std::io::stdout().lock();
     for line in stdin.lock().lines() {

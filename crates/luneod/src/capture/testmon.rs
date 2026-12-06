@@ -314,11 +314,19 @@ pub fn remove(app: &mut App, name: &str) -> Result<(), String> {
         .map(|m| m.active_workspace.id);
     let mut lua = String::new();
     let placed = &app.cap.launch.placed;
+    let mut own: Vec<u32> = Vec::new();
     for c in h.clients()?.iter().filter(|c| c.monitor == id) {
         let w = crate::hypr::lua_str(&format!("address:{}", c.address));
         // Started there by `exec`: closed. Anything else (moved there): back to the user.
         if placed.iter().any(|&p| super::launch::descends(c.pid as u32, p)) {
+            // A close is only a request (a nested compositor ignores it, an editor may ask about
+            // unsaved changes): park the window on a hidden special workspace first, so it never
+            // lands on the user's screen when the output goes, and end the process if it stays.
+            lua.push_str(&format!("hl.dispatch(hl.dsp.window.move({{ workspace = \"{PARK}\", follow = false, window = {w} }}))\n"));
             lua.push_str(&format!("hl.dispatch(hl.dsp.window.close({{ window = {w} }}))\n"));
+            if c.pid > 1 {
+                own.push(c.pid as u32);
+            }
         } else if let Some(ws) = user_ws {
             if !c.floating {
                 lua.push_str(&format!("hl.dispatch(hl.dsp.window.float({{ action = \"enable\", window = {w} }}))\n"));
@@ -328,6 +336,9 @@ pub fn remove(app: &mut App, name: &str) -> Result<(), String> {
     }
     if !lua.is_empty() {
         let _ = h.request(&format!("eval {lua}"));
+    }
+    if !own.is_empty() {
+        end_later(app, own);
     }
     let cursor = cursor_pos(app);
     let r = request(app, &format!("output remove {name}"))?;
@@ -433,6 +444,35 @@ pub fn has_window(app: &App, addr: &str) -> bool {
     let Some(h) = app.core.hypr.as_ref() else { return false };
     let ids: Vec<i64> = h.model.monitors.iter().filter(|m| is_test(&m.name)).map(|m| m.id).collect();
     h.clients().ok().is_some_and(|cs| cs.iter().any(|c| c.address == addr && ids.contains(&c.monitor)))
+}
+
+/// Hidden special workspace for programs an agent started on a test monitor that is going away.
+const PARK: &str = "special:luneo-test-park";
+
+/// Programs an agent started on a removed test monitor that ignored the close: SIGTERM after
+/// 1 s, SIGKILL after 3 s (only processes still alive with the same start time).
+fn end_later(app: &mut App, pids: Vec<u32>) {
+    let starts: Vec<(u32, Option<String>)> = pids.into_iter().map(|p| (p, proc_start(p))).collect();
+    for (delay, sig) in [(1000u64, libc::SIGTERM), (3000, libc::SIGKILL)] {
+        let starts = starts.clone();
+        let _ = app.handle().insert_source(calloop::timer::Timer::from_duration(Duration::from_millis(delay)), move |_, _, _: &mut App| {
+            for (p, st) in &starts {
+                if st.is_some() && proc_start(*p) == *st {
+                    eprintln!("luneod: test monitor program {p} ignored the close: signal {sig}");
+                    // SAFETY: plain kill(2) on a pid we checked is still the same process.
+                    unsafe { libc::kill(*p as i32, sig) };
+                }
+            }
+            calloop::timer::TimeoutAction::Drop
+        });
+    }
+}
+
+/// A process's start time (/proc stat field 22): tells a pid apart from a reused one.
+fn proc_start(pid: u32) -> Option<String> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rest = &stat[stat.rfind(')')? + 1..];
+    rest.split_whitespace().nth(19).map(str::to_string)
 }
 
 /// Leftover test monitors from an earlier run (crash): removed at start.

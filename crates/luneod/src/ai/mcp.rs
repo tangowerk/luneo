@@ -201,6 +201,13 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
         return text(format!("not done: {why}"), true);
     }
     let agent = p.agent.filter(|a| !a.trim().is_empty()).unwrap_or_else(|| "agent".into());
+    // A guest desktop (scripts/guest.sh) is isolated and nobody sees its screen: access is granted,
+    // and actions that would reach the real system are refused in granted_call.
+    if crate::guest() {
+        app.cap.agent.grant(client, agent);
+        crate::capture::control::sync(app);
+        return granted_call(app, client, req, &p.tool, args);
+    }
     // Tests without a person at the keyboard (debug builds only).
     #[cfg(debug_assertions)]
     if std::env::var_os("LUNEO_AGENT_AUTOGRANT").is_some() {
@@ -221,6 +228,27 @@ const GRANT_DETAIL: &str = "screen, mouse, keyboard, apps, settings and the clip
 
 /// Actions an external agent may call without the grant: they only read.
 const READS: &[&str] = &["notify.list", "music.search", "hypr.preview", "network.scan", "bluetooth.discover"];
+
+/// Actions a guest luneod refuses: they reach the user's real system (sound, radios, network,
+/// drives, players, power and session, logind lock, backlights, the user's agent sessions).
+fn guest_blocked(name: &str) -> bool {
+    const PREFIXES: [&str; 9] = ["audio.", "bluetooth.", "network.", "drive.", "media.", "music.", "system.", "session.", "agents."];
+    const NAMES: [&str; 4] = ["lock", "idle.stay_awake", "display.brightness", "display.kbd_backlight"];
+    PREFIXES.iter().any(|p| name.starts_with(p)) || NAMES.contains(&name)
+}
+
+#[cfg(test)]
+mod guest_tests {
+    #[test]
+    fn guest_policy() {
+        for n in ["audio.volume", "network.wifi", "system.suspend", "lock", "display.brightness", "agents.permission_hook", "music.play"] {
+            assert!(super::guest_blocked(n), "{n}");
+        }
+        for n in ["window.close", "panel.show", "config.set", "display.nightlight", "app.launch", "hypr.entries"] {
+            assert!(!super::guest_blocked(n), "{n}");
+        }
+    }
+}
 
 /// Actions that keep their confirmation under a grant and in the palette AI.
 pub const POWER: [&str; 3] = ["system.logout", "system.reboot", "system.shutdown"];
@@ -250,6 +278,9 @@ pub fn granted_call(app: &mut App, client: u64, req: u64, tool: &str, mut args: 
     let Some(info) = actions::list().into_iter().find(|a| offered(&a.name) && tool_name(&a.name) == tool) else {
         return text(format!("unknown tool {tool}"), true);
     };
+    if crate::guest() && guest_blocked(&info.name) {
+        return text(format!("not on a guest desktop: {} would change the real system, not the guest", info.name), true);
+    }
     if info.name == "app.launch" {
         resolve_app(app, &mut args);
     }
@@ -313,6 +344,9 @@ fn session_tool(
         agent_tool(app, client, req, tool, args);
         return None;
     };
+    if crate::guest() && guest_blocked(&info.name) {
+        return text(format!("not on a guest desktop: {} would change the real system, not the guest", info.name), true);
+    }
     if info.name == "app.launch" {
         resolve_app(app, &mut args);
     }
