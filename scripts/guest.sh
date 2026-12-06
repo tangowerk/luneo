@@ -16,6 +16,8 @@
 #
 # Uses target/release and the repo's assets/ (build first). Guest files live in $XDG_RUNTIME_DIR/luneo-guest; put a test
 # config into its cfg/luneo.toml before `start` to change the defaults written here.
+# GUEST_ENV="A=1 B=2" scripts/guest.sh start|restart passes extra variables to the guest luneod
+# (test hooks such as LUNEO_NET_HIDE_WIRED=1).
 set -eu
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
@@ -77,6 +79,7 @@ start_luneod() {
         -E LUNEO_CONFIG="$G/cfg/luneo.toml" -E LUNEO_HYPR_DIR="$G/hypr" -E XDG_STATE_HOME="$G/state" \
         -E CLAUDE_CONFIG_DIR="$G/claude" -E DBUS_SESSION_BUS_ADDRESS="unix:path=$G/bus" \
         -E XDG_DATA_HOME="$G/share" \
+        $(for kv in ${GUEST_ENV:-}; do printf -- '-E %s ' "$kv"; done) \
         "$BIN/luneod"
     # Ready once its socket is there.
     i=0

@@ -1129,6 +1129,9 @@ fn net_entries(app: &App, mode: bool) -> Vec<Entry> {
                 Some(st) => format!("connected · {}", wifi_bars(st)),
                 None => "connected".into(),
             },
+            (None, None) if s.kind == "ethernet" && n.radio.wired_iface.is_none() => {
+                "no adapter yet · a dock can take a minute".into()
+            }
             (None, None) => match (s.kind.as_str(), in_range) {
                 ("wifi", _) if radio_off => "Wi-Fi is off · Enter turns it on".into(),
                 ("wifi", Some(st)) => wifi_bars(st),

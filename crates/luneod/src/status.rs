@@ -220,7 +220,12 @@ pub fn sys_changed(app: &mut App) {
                     .and_then(|s| s.state.net.as_ref())
                     .is_some_and(|n| !n.unknown() && !n.connected());
                 if still {
-                    let mut it = items::needs("network", "network", "No network", "Not connected", Urgency::Normal);
+                    // The usual cause after plugging in a dock: its network adapter isn't there yet.
+                    let body = match app.core.network.as_ref() {
+                        Some(n) if crate::network::wired_missing(&n.radio, &n.saved) => "No wired adapter found yet: a dock can take a minute to report it",
+                        _ => "Not connected",
+                    };
+                    let mut it = items::needs("network", "network", "No network", body, Urgency::Normal);
                     it.target = Some(items::Target::Run("panel.show".into(), serde_json::json!({ "mode": "network" })));
                     it.action = Some("Connect".into());
                     set(app, "network", Some(it));

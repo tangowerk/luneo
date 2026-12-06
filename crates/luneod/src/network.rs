@@ -224,7 +224,7 @@ impl Network {
                 {
                     aps_of_wifi = list.filter_map(|p| p.as_str().map(str::to_string)).collect();
                 }
-            } else if ty == DEV_TYPE_ETHERNET && radio.wired_device.is_none() {
+            } else if ty == DEV_TYPE_ETHERNET && radio.wired_device.is_none() && !hide_wired() {
                 radio.wired_device = Some(path.to_string());
                 radio.wired_iface = prop_cast::<String>(d, "Interface").cloned();
                 radio.wired_state = prop_cast::<u32>(d, "State").copied().unwrap_or(0);
@@ -299,6 +299,9 @@ impl Network {
         }
         self.radio = radio;
         self.wifis = wifis;
+        if hide_wired() {
+            active.retain(|a| a.kind != "ethernet");
+        }
         self.active = active;
         self.saved = saved;
         self.error = None;
@@ -720,11 +723,30 @@ pub fn find(app: &App, q: &str) -> Result<Target, String> {
 }
 
 /// Activates a saved connection.
+/// Guest test hook (B-106): `LUNEO_NET_HIDE_WIRED=1` on a guest luneod ignores the wired
+/// adapter, as if a dock hadn't reported it yet. Never honoured outside a guest.
+fn hide_wired() -> bool {
+    crate::guest() && std::env::var_os("LUNEO_NET_HIDE_WIRED").is_some_and(|v| v == "1")
+}
+
+/// A saved wired connection exists but no wired adapter does: a dock or USB adapter that is
+/// unplugged, or still being reported (a dock's hub can take a minute after plugging in, B-106).
+pub fn wired_missing(radio: &Radio, saved: &[Saved]) -> bool {
+    radio.wired_iface.is_none() && saved.iter().any(|s| s.kind == "ethernet")
+}
+
+/// Why a wired connection can't come up without an adapter.
+pub const NO_ADAPTER: &str =
+    "no wired network adapter is connected: plug in the cable adapter or dock (a dock can take up to a minute to report its devices)";
+
 pub fn activate(app: &mut App, s: &Saved) -> Result<(), String> {
     let n = app.core.network.as_mut().ok_or("no NetworkManager")?;
     if s.kind == "ethernet" {
         // A replugged adapter is a new NetworkManager device: don't use a stale path.
         let _ = n.read();
+        if n.radio.wired_device.is_none() {
+            return Err(NO_ADAPTER.into());
+        }
     }
     let device = match s.kind.as_str() {
         "wifi" if !n.radio.device.is_empty() => n.radio.device.clone(),
@@ -831,4 +853,22 @@ pub fn state(app: &App) -> Json {
         "listening": n.matching,
         "error": n.error,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wired_adapter_missing() {
+        let saved = |kind: &str| Saved { id: "x".into(), uuid: "u".into(), kind: kind.into(), ssid: None, autoconnect: true, path: String::new() };
+        let mut radio = Radio::default();
+        // A saved cable connection without an adapter (dock still starting).
+        assert!(wired_missing(&radio, &[saved("ethernet")]));
+        // Only Wi-Fi saved: nothing is missing.
+        assert!(!wired_missing(&radio, &[saved("wifi")]));
+        // The adapter is there.
+        radio.wired_iface = Some("enp5s0".into());
+        assert!(!wired_missing(&radio, &[saved("ethernet")]));
+    }
 }
