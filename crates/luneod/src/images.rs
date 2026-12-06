@@ -275,7 +275,7 @@ fn run(rx: mpsc::Receiver<Job>, events: calloop::channel::Sender<Done>) {
 
 fn load(themes: &mut Themes, job: &Job, w: u32, h: u32) -> Result<Vec<u8>, String> {
     let path = match &job.src {
-        Src::Raw(r) => return Ok(fit_pixmap(&to_pixmap(r)?, w, h, job.fit).take()),
+        Src::Raw(r) => return Ok(fit_pixmap(to_pixmap(r)?, w, h, job.fit).take()),
         Src::File(p) => p.clone(),
         Src::Icon(name) => {
             themes.set(&job.theme);
@@ -287,7 +287,16 @@ fn load(themes: &mut Themes, job: &Job, w: u32, h: u32) -> Result<Vec<u8>, Strin
     if is_svg && path.file_stem().is_some_and(|n| n.to_string_lossy().ends_with("-symbolic")) {
         data = light_symbolic(&data);
     }
-    let pm = if is_svg { svg(&data, w, h, job.fit)? } else { fit_pixmap(&to_pixmap(&decode_premul(&data)?)?, w, h, job.fit) };
+    let pm = if is_svg {
+        svg(&data, w, h, job.fit)?
+    } else {
+        let pm = match decode_jpeg_rgb(&data, w, h, job.fit) {
+            Some(pm) => pm?,
+            None => into_pixmap(decode_premul(&data)?)?,
+        };
+        drop(data);
+        fit_pixmap(pm, w, h, job.fit)
+    };
     Ok(pm.take())
 }
 
@@ -366,6 +375,53 @@ fn decode(data: &[u8]) -> Result<Raw, String> {
     Err("unknown image format".into())
 }
 
+/// A JPEG decoded as RGB (3 bytes a pixel, opaque: no premultiplying) and, when it gets reduced
+/// by more than half anyway, halved straight into the RGBA pixmap: an 8K wallpaper peaks at
+/// about 140 MB instead of 330 (B-070). None: not a JPEG.
+fn decode_jpeg_rgb(data: &[u8], w: u32, h: u32, fit: Fit) -> Option<Result<Pixmap, String>> {
+    use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
+    if !data.starts_with(&[0xff, 0xd8]) {
+        return None;
+    }
+    Some((|| {
+        let opts = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB).set_max_width(MAX_SIDE as usize).set_max_height(MAX_SIDE as usize);
+        let mut d = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(data), opts);
+        let rgb = d.decode().map_err(|e| format!("jpeg: {e:?}"))?;
+        let (sw, sh) = d.dimensions().ok_or("jpeg: no size")?;
+        let (sw, sh) = (sw as u32, sh as u32);
+        check_side(sw, sh)?;
+        if rgb.len() < sw as usize * sh as usize * 3 {
+            return Err("jpeg: short pixel data".into());
+        }
+        let scale = match fit {
+            Fit::Contain => (w as f32 / sw as f32).min(h as f32 / sh as f32),
+            Fit::Cover => (w as f32 / sw as f32).max(h as f32 / sh as f32),
+        };
+        let half = scale < 0.5 && sw > 1 && sh > 1;
+        let (ow, oh) = if half { (sw / 2, sh / 2) } else { (sw, sh) };
+        let mut pm = Pixmap::new(ow, oh).ok_or("jpeg: bad size")?;
+        let out = pm.data_mut();
+        let row = sw as usize * 3;
+        for y in 0..oh as usize {
+            for x in 0..ow as usize {
+                let o = (y * ow as usize + x) * 4;
+                if half {
+                    let (a, b) = (2 * y * row + 6 * x, (2 * y + 1) * row + 6 * x);
+                    for c in 0..3 {
+                        let v = rgb[a + c] as u32 + rgb[a + 3 + c] as u32 + rgb[b + c] as u32 + rgb[b + 3 + c] as u32;
+                        out[o + c] = ((v + 2) / 4) as u8;
+                    }
+                } else {
+                    let i = y * row + 3 * x;
+                    out[o..o + 3].copy_from_slice(&rgb[i..i + 3]);
+                }
+                out[o + 3] = 255;
+            }
+        }
+        Ok(pm)
+    })())
+}
+
 fn check_side(w: u32, h: u32) -> Result<(), String> {
     if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {
         return Err(format!("image {w}x{h} outside 1..{MAX_SIDE}"));
@@ -379,6 +435,13 @@ fn to_pixmap(r: &Raw) -> Result<Pixmap, String> {
     check_side(r.w, r.h)?;
     let size = IntSize::from_wh(r.w, r.h).ok_or("bad size")?;
     Pixmap::from_vec(r.px.clone(), size).ok_or_else(|| "bad pixel data".into())
+}
+
+/// [`to_pixmap`] taking the pixels over (no copy: a decoded 8K image is 132 MB, B-070).
+fn into_pixmap(r: Raw) -> Result<Pixmap, String> {
+    check_side(r.w, r.h)?;
+    let size = IntSize::from_wh(r.w, r.h).ok_or("bad size")?;
+    Pixmap::from_vec(r.px, size).ok_or_else(|| "bad pixel data".into())
 }
 
 /// Premultiplies straight RGBA in place.
@@ -417,23 +480,22 @@ fn halve(src: &Pixmap) -> Pixmap {
     out
 }
 
-/// Scales `src` into a `w`×`h` pixmap per `fit` (box-halving first for big reductions).
-fn fit_pixmap(src: &Pixmap, w: u32, h: u32, fit: Fit) -> Pixmap {
+/// Scales `src` into a `w`×`h` pixmap per `fit` (box-halving first for big reductions; each
+/// step frees the bigger one, B-070).
+fn fit_pixmap(src: Pixmap, w: u32, h: u32, fit: Fit) -> Pixmap {
     let scale = |sw: f32, sh: f32| match fit {
         Fit::Contain => (w as f32 / sw).min(h as f32 / sh),
         Fit::Cover => (w as f32 / sw).max(h as f32 / sh),
     };
     let mut s;
-    let mut small: Option<Pixmap> = None;
+    let mut cur = src;
     loop {
-        let p = small.as_ref().unwrap_or(src);
-        s = scale(p.width() as f32, p.height() as f32);
-        if s >= 0.5 || p.width() <= 1 || p.height() <= 1 {
+        s = scale(cur.width() as f32, cur.height() as f32);
+        if s >= 0.5 || cur.width() <= 1 || cur.height() <= 1 {
             break;
         }
-        small = Some(halve(p));
+        cur = halve(&cur);
     }
-    let cur = small.as_ref().unwrap_or(src);
     let mut out = Pixmap::new(w, h).unwrap();
     let (cw, ch) = (cur.width() as f32 * s, cur.height() as f32 * s);
     let (dx, dy) = ((w as f32 - cw) / 2.0, (h as f32 - ch) / 2.0);
@@ -722,6 +784,32 @@ mod tests {
         assert_eq!(String::from_utf8(out).unwrap(), "<svg><g fill=\"#c8c8c8\"><path fill=\"#c8c8c8\"/></g></svg>");
     }
 
+    /// Peak memory of decoding a big wallpaper (B-070): `LUNEO_8K=file.jpg cargo test -p luneod
+    /// wallpaper_peak -- --nocapture`.
+    #[test]
+    fn wallpaper_peak() {
+        let Some(f) = std::env::var_os("LUNEO_8K") else { return };
+        let hwm = || std::fs::read_to_string("/proc/self/status").unwrap().lines().find(|l| l.starts_with("VmHWM")).unwrap().to_string();
+        eprintln!("before {}", hwm());
+        let data = std::fs::read(f).unwrap();
+        let pm = fit_pixmap(decode_jpeg_rgb(&data, 3440, 1440, Fit::Cover).unwrap().unwrap(), 3440, 1440, Fit::Cover);
+        eprintln!("after {} ({}x{})", hwm(), pm.width(), pm.height());
+    }
+
+    #[test]
+    fn jpeg_rgb_path_matches_rgba() {
+        // A 4x2 JPEG (two colours) halves to the same picture as the RGBA path.
+        let mut img = Vec::new();
+        let enc = jpeg_encoder::Encoder::new(&mut img, 100);
+        let px: Vec<u8> = (0..8).flat_map(|i| if i % 4 < 2 { [200u8, 40, 40] } else { [40, 40, 200] }).collect();
+        enc.encode(&px, 4, 2, jpeg_encoder::ColorType::Rgb).unwrap();
+        let a = fit_pixmap(decode_jpeg_rgb(&img, 1, 1, Fit::Cover).unwrap().unwrap(), 2, 1, Fit::Cover);
+        let b = fit_pixmap(into_pixmap(decode_premul(&img).unwrap()).unwrap(), 2, 1, Fit::Cover);
+        for (x, y) in a.data().iter().zip(b.data()) {
+            assert!((*x as i32 - *y as i32).abs() <= 3, "{:?} vs {:?}", a.data(), b.data());
+        }
+    }
+
     #[test]
     fn missing_icons_fall_back() {
         if !std::path::Path::new("/usr/share/icons/Adwaita/index.theme").exists() {
@@ -757,9 +845,9 @@ mod tests {
     fn fit_cover_crops_and_contain_pads() {
         let mut src = Pixmap::new(4, 2).unwrap();
         src.fill(resvg::tiny_skia::Color::WHITE);
-        let c = fit_pixmap(&src, 2, 2, Fit::Cover);
+        let c = fit_pixmap(src.clone(), 2, 2, Fit::Cover);
         assert!(c.data().chunks(4).all(|p| p[3] == 255));
-        let p = fit_pixmap(&src, 2, 2, Fit::Contain);
+        let p = fit_pixmap(src, 2, 2, Fit::Contain);
         assert_eq!(p.data()[3], 0, "top row is margin");
     }
 
