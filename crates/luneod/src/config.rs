@@ -203,11 +203,14 @@ pub struct AgentsCfg {
     pub toast_done: bool,
     /// Play luneo's notification sound with these toasts (not during do-not-disturb).
     pub sound: bool,
+    /// Show where an agent works: the pointer glides to its target with the agent's name beside
+    /// it, keyboard input frames the window it goes to.
+    pub show_pointer: bool,
 }
 
 impl Default for AgentsCfg {
     fn default() -> Self {
-        AgentsCfg { toast_waiting: true, toast_done: true, sound: true }
+        AgentsCfg { toast_waiting: true, toast_done: true, sound: true, show_pointer: true }
     }
 }
 

@@ -42,6 +42,9 @@ impl Track {
 
 type Found = (String, Result<Vec<Track>, String>);
 
+/// Someone waiting for the results of a query (an MCP search).
+pub type Waiter = Box<dyn FnOnce(&mut App, Result<Vec<Track>, String>)>;
+
 #[derive(Default)]
 pub struct State {
     /// The query the results belong to.
@@ -54,6 +57,40 @@ pub struct State {
     tx: Option<Sender<Found>>,
     /// The mpv process and what it plays (from the first track on).
     pub player: Option<(u32, Vec<Track>)>,
+    /// Callers waiting for a query's results.
+    waiters: Vec<(String, Waiter)>,
+}
+
+/// Searches `q` and hands the results to `f` once they are there (at once when they are).
+pub fn search_then(app: &mut App, q: &str, f: Waiter) {
+    let q = q.trim().to_string();
+    if q.is_empty() {
+        return f(app, Err("query is empty".into()));
+    }
+    let m = &app.ui.music;
+    if m.query == q && m.error.is_none() && m.searching.as_deref() != Some(q.as_str()) && !m.results.is_empty() {
+        let r = m.results.clone();
+        return f(app, Ok(r));
+    }
+    app.ui.music.waiters.push((q.clone(), f));
+    // A finished search with an error for the same query runs again.
+    if app.ui.music.query == q {
+        app.ui.music.query.clear();
+    }
+    search_now(app, &q);
+    if app.ui.music.searching.as_deref() != Some(q.as_str()) {
+        let waiting: Vec<Waiter> = take_waiters(app, &q);
+        for f in waiting {
+            f(app, Err("could not start the search".into()));
+        }
+    }
+}
+
+fn take_waiters(app: &mut App, q: &str) -> Vec<Waiter> {
+    let all = std::mem::take(&mut app.ui.music.waiters);
+    let (mine, rest): (Vec<_>, Vec<_>) = all.into_iter().partition(|(wq, _)| wq == q);
+    app.ui.music.waiters = rest;
+    mine.into_iter().map(|(_, f)| f).collect()
 }
 
 /// yt-dlp's flat search output → tracks.
@@ -118,6 +155,9 @@ pub fn search_now(app: &mut App, q: &str) {
 }
 
 fn found(app: &mut App, q: String, r: Result<Vec<Track>, String>) {
+    for f in take_waiters(app, &q) {
+        f(app, r.clone());
+    }
     let m = &mut app.ui.music;
     if m.searching.as_deref() == Some(q.as_str()) {
         m.searching = None;

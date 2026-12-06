@@ -65,6 +65,11 @@ const UNMAP_SETTLE: Duration = Duration::from_millis(90);
 /// Drag: motion steps and their interval (apps start a drag only after real time passes).
 const DRAG_STEPS: u32 = 12;
 const DRAG_STEP: Duration = Duration::from_millis(16);
+/// Visible pointer (`[agents] show_pointer`): glide step, the agent's name beside the pointer
+/// stays this long after its last pointer action, a window gets framed again for typing after.
+const GLIDE_STEP: Duration = Duration::from_millis(16);
+const TAG_HOLD: Duration = Duration::from_millis(1600);
+const KEY_FRAME_AGAIN: Duration = Duration::from_secs(3);
 /// Longest `wait`.
 const MAX_WAIT: f64 = 30.0;
 /// Longest text per call.
@@ -138,6 +143,14 @@ pub struct Control {
     expiry_timer: Option<RegistrationToken>,
     ring: Option<Ring>,
     drag: Option<Drag>,
+    /// The pointer glides to an agent's target (show_pointer).
+    gliding: bool,
+    /// The agent's name beside the pointer: text drawn, hide timer.
+    tag: Option<String>,
+    tag_drawn: Option<String>,
+    tag_timer: Option<RegistrationToken>,
+    /// Window last framed for keyboard input, and when.
+    key_frame: Option<(String, Instant)>,
     user_km: Option<UserKeymap>,
     /// Keys held down by `key_down` / `hold_ms`: keysym → keycode of our keymap (kept in every
     /// later keymap with the same code, so the release matches).
@@ -239,7 +252,7 @@ pub fn tools() -> Vec<Json> {
         }),
         json!({
             "name": KEY,
-            "description": "Press keys: one or more combos separated by spaces, e.g. \"ctrl+l\", \"Return\", \"ctrl+shift+t\", \"super+2\", \"Down Down Return\" (xkb key names; ctrl, shift, alt, super). Goes to the focused window, or with `window` (address) straight to that window without focusing it. hold_ms (≤ 30000, focused window only): hold all keys of `keys` down together that long, e.g. keys \"w\" hold_ms 2000 walks forward in a game.",
+            "description": "Press keys: one or more combos separated by spaces, e.g. \"ctrl+l\", \"Return\", \"ctrl+shift+t\", \"super+2\", \"Down Down Return\" (xkb key names; ctrl, shift, alt, super). Goes to the focused window, or with `window` (address) to that window: one on a visible workspace gets the focus first (the user sees it framed), one on the test monitor or a hidden workspace gets the keys without focus (some apps ignore those). hold_ms (≤ 30000, focused window only): hold all keys of `keys` down together that long, e.g. keys \"w\" hold_ms 2000 walks forward in a game.",
             "inputSchema": { "type": "object", "properties": with(shot.clone(), json!({
                 "keys": { "type": "string" },
                 "hold_ms": { "type": "number" },
@@ -249,7 +262,7 @@ pub fn tools() -> Vec<Json> {
         }),
         json!({
             "name": TYPE,
-            "description": "Type text (any characters, \\n = Enter) into the focused window, or with `window` (address) into that window without focusing it (there only characters of the user's keyboard layout).",
+            "description": "Type text (any characters, \\n = Enter) into the focused window, or with `window` (address) into that window: focused first when it is on a visible workspace; on the test monitor or a hidden workspace without focus (then only characters of the user's keyboard layout, and some apps ignore such keys).",
             "inputSchema": { "type": "object", "properties": with(shot.clone(), json!({
                 "text": { "type": "string" },
                 "window": { "type": "string" }
@@ -385,6 +398,28 @@ pub fn call(app: &mut App, tool: &str, args: Json, reply: Reply) {
     }
     app.cap.ctl.actions += 1;
     let reply = if matches!(tool, CLICK | MOVE | SCROLL | DRAG | MOUSE_DOWN | MOUSE_UP) { give_back(app, reply) } else { reply };
+    if let Some((from, to)) = glide_target(app, tool, &a) {
+        let tool = tool.to_string();
+        app.cap.ctl.gliding = true;
+        return glide_step(
+            app,
+            1,
+            glide_steps(from, to),
+            from,
+            to,
+            Box::new(move |app: &mut App| {
+                app.cap.ctl.gliding = false;
+                if app.cap.agent.grants.is_empty() {
+                    return reply(app, Err("not done: the user stopped the agents".into()));
+                }
+                run(app, &tool, a, reply)
+            }),
+        );
+    }
+    run(app, tool, a, reply)
+}
+
+fn run(app: &mut App, tool: &str, a: In, reply: Reply) {
     if tool == KEY && a.hold_ms.is_some() {
         return hold_keys(app, a, reply);
     }
@@ -779,6 +814,9 @@ fn ready(app: &mut App, pause: bool) -> Result<(), String> {
     if app.cap.ctl.drag.is_some() {
         return Err("not done: a drag is still running".into());
     }
+    if app.cap.ctl.gliding {
+        return Err("not done: the pointer is still moving to the last target".into());
+    }
     Ok(())
 }
 
@@ -884,6 +922,7 @@ fn move_to(app: &mut App, (gx, gy): (f64, f64)) -> Result<(ZwlrVirtualPointerV1,
     p.frame();
     p.motion_absolute(t, px, py, ew, eh);
     p.frame();
+    show_tag(app, (gx, gy));
     Ok((p, o.name.clone(), (gx - o.x, gy - o.y)))
 }
 
@@ -1287,11 +1326,17 @@ fn keys(app: &mut App, a: &In) -> Result<(String, After), String> {
             seq.push(parse_combo(c)?);
         }
     }
-    if let Some(w) = &a.window {
+    if let Some(w) = &a.window
+        && !focus_for_keys(app, w)?
+    {
         to_window(app, w, &seq)?;
         return Ok((format!("sent {spec} to window {w}"), After::Window(w.clone())));
     }
+    frame_for_keys(app, a.window.as_deref());
     send_keys(app, &seq)?;
+    if let Some(w) = &a.window {
+        return Ok((format!("focused window {w} and pressed {spec} there"), After::Window(w.clone())));
+    }
     Ok((format!("pressed {spec} in the focused window"), After::Focused))
 }
 
@@ -1305,10 +1350,13 @@ fn type_text(app: &mut App, a: &In) -> Result<(String, After), String> {
     }
     let seq: Vec<(Vec<usize>, xkb::Keysym)> = text.chars().filter(|&c| c != '\r').map(|c| (Vec::new(), char_sym(c))).collect();
     let n = text.chars().count();
-    if let Some(w) = &a.window {
+    if let Some(w) = &a.window
+        && !focus_for_keys(app, w)?
+    {
         to_window(app, w, &seq)?;
         return Ok((format!("typed {n} characters into window {w}"), After::Window(w.clone())));
     }
+    frame_for_keys(app, a.window.as_deref());
     // Keymaps hold ≤ ~240 keys: long texts with many different characters go in chunks.
     let mut chunk: Vec<(Vec<usize>, xkb::Keysym)> = Vec::new();
     let mut distinct = std::collections::HashSet::new();
@@ -1322,6 +1370,9 @@ fn type_text(app: &mut App, a: &In) -> Result<(String, After), String> {
         chunk.push(k);
     }
     send_keys(app, &chunk)?;
+    if let Some(w) = &a.window {
+        return Ok((format!("focused window {w} and typed {n} characters there"), After::Window(w.clone())));
+    }
     Ok((format!("typed {n} characters into the focused window"), After::Focused))
 }
 
@@ -1374,6 +1425,149 @@ pub fn window_input(app: &mut App, addr: &str, text: &str, keys: &[&str]) -> Res
         seq.push(parse_combo(k)?);
     }
     to_window(app, addr, &seq)
+}
+
+/// Keys for window `addr`: a window on a visible workspace of the user's screens gets the
+/// keyboard focus first and the keys go through the virtual keyboard like the user's own (many
+/// apps, e.g. kitty, ignore keys Hyprland sends to an unfocused window). Returns false when the
+/// keys must go by `to_window` instead (test monitor, hidden workspace: the user's focus stays).
+fn focus_for_keys(app: &mut App, addr: &str) -> Result<bool, String> {
+    if super::testmon::has_window(app, addr) {
+        return Ok(false);
+    }
+    let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
+    let c = h.clients()?.into_iter().find(|c| c.address == addr).ok_or_else(|| format!("no window {addr}"))?;
+    if !h.model.monitors.iter().any(|m| m.active_workspace.id == c.workspace.id) {
+        return Ok(false);
+    }
+    if h.model.active_window.as_ref().is_some_and(|w| w.address == addr) {
+        return Ok(true);
+    }
+    if crate::card::is_open(app) {
+        return Err("not done: luneo's panel is open and holds the keyboard; close it (panel_hide) before sending keys to a window".into());
+    }
+    h.dispatch(&format!("hl.dsp.focus({{ window = \"address:{addr}\" }})"))?;
+    Ok(true)
+}
+
+/// A short frame around the window keyboard input goes to (show_pointer), not again for the
+/// same window within [`KEY_FRAME_AGAIN`]; none while a luneo surface has the keyboard.
+fn frame_for_keys(app: &mut App, addr: Option<&str>) {
+    if !app.core.config.agents.show_pointer || crate::card::is_open(app) {
+        return;
+    }
+    let Some(h) = app.core.hypr.as_ref() else { return };
+    let Some(addr) = addr.map(str::to_string).or_else(|| h.model.active_window.as_ref().map(|w| w.address.clone())) else { return };
+    if app.cap.ctl.key_frame.as_ref().is_some_and(|(w, t)| *w == addr && t.elapsed() < KEY_FRAME_AGAIN) {
+        return;
+    }
+    let Some(c) = h.clients().ok().and_then(|cs| cs.into_iter().find(|c| c.address == addr)) else { return };
+    app.cap.ctl.key_frame = Some((addr, Instant::now()));
+    show_frame(app, (c.at.0 as f64, c.at.1 as f64, c.size.0 as f64, c.size.1 as f64));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Visible pointer (show_pointer)
+
+/// Where a pointer action glides from and to, when it should (setting on, both ends on the
+/// user's screens, far enough apart).
+fn glide_target(app: &App, tool: &str, a: &In) -> Option<((f64, f64), (f64, f64))> {
+    if !app.core.config.agents.show_pointer || !matches!(tool, CLICK | MOVE | SCROLL | DRAG | MOUSE_DOWN) {
+        return None;
+    }
+    let (x, y) = xy(a).ok()?;
+    let to = point(app, a, x, y).ok()?;
+    let (cx, cy) = cursor_pos(app)?;
+    let from = (cx as f64, cy as f64);
+    if super::testmon::contains(app, to.0, to.1) || super::testmon::contains(app, from.0, from.1) {
+        return None;
+    }
+    let d = ((to.0 - from.0).powi(2) + (to.1 - from.1).powi(2)).sqrt();
+    (d > 24.0).then_some((from, to))
+}
+
+/// 8–22 steps of 16 ms: short hops are quick, a long way takes about a third of a second.
+fn glide_steps(from: (f64, f64), to: (f64, f64)) -> u32 {
+    let d = ((to.0 - from.0).powi(2) + (to.1 - from.1).powi(2)).sqrt();
+    ((d / 60.0).round() as u32).clamp(8, 22)
+}
+
+fn glide_step(app: &mut App, i: u32, n: u32, from: (f64, f64), to: (f64, f64), then: Box<dyn FnOnce(&mut App)>) {
+    let f = i as f64 / n as f64;
+    let e = f * f * (3.0 - 2.0 * f);
+    let g = (from.0 + (to.0 - from.0) * e, from.1 + (to.1 - from.1) * e);
+    if i >= n || move_to(app, g).is_err() || app.cap.agent.grants.is_empty() {
+        return then(app);
+    }
+    let mut then = Some(then);
+    let t = later(app, GLIDE_STEP, move |app| {
+        if let Some(f) = then.take() {
+            glide_step(app, i + 1, n, from, to, f);
+        }
+    });
+    if t.is_none() {
+        app.cap.ctl.gliding = false;
+    }
+}
+
+/// The name of the agent in control, beside the pointer at `g` (global logical).
+fn show_tag(app: &mut App, (gx, gy): (f64, f64)) {
+    if !app.core.config.agents.show_pointer {
+        return;
+    }
+    let Some(o) = super::outputs(app).into_iter().find(|o| o.contains(gx, gy)) else { return };
+    if super::testmon::is_test(&o.name) {
+        return;
+    }
+    let mut names: Vec<&str> = app.cap.agent.grants.values().map(|g| g.agent.as_str()).collect();
+    names.sort();
+    names.dedup();
+    let name = if names.is_empty() { "agent".to_string() } else { names.join(", ") };
+    let t = app.theme;
+    let tw = app.measure(1.0, |_, c| c.measure(&name, pill_font(&t)));
+    let h = (t.fs_small * 1.9).round();
+    let w = (tw + h).ceil();
+    let x = (gx - o.x + 16.0).min(o.w - w as f64).max(0.0);
+    let y = (gy - o.y + 20.0).min(o.h - h as f64).max(0.0);
+    let spec = Spec {
+        layer: Layer::Overlay,
+        anchor: Anchor::TOP | Anchor::LEFT,
+        size: (w as u32, h as u32),
+        margin: [y.round() as i32, 0, 0, x.round() as i32],
+        keyboard: KeyboardInteractivity::None,
+        input: false,
+        namespace: "luneo-capture",
+        output: Some(o.name.clone()),
+        tiny: false,
+    };
+    if app.cap.ctl.tag.as_deref() != Some(name.as_str()) {
+        app.cap.ctl.tag_drawn = None;
+    }
+    app.cap.ctl.tag = Some(name);
+    app.place(Role::AgentTag, spec);
+    if app.is_mapped(&Role::AgentTag) && app.cap.ctl.tag_drawn != app.cap.ctl.tag {
+        draw_tag(app);
+    }
+    if let Some(t) = app.cap.ctl.tag_timer.take() {
+        app.handle().remove(t);
+    }
+    app.cap.ctl.tag_timer = later(app, TAG_HOLD, |app| {
+        app.cap.ctl.tag_timer = None;
+        app.cap.ctl.tag = None;
+        app.cap.ctl.tag_drawn = None;
+        app.unmap(&Role::AgentTag);
+    });
+}
+
+fn draw_tag(app: &mut App) {
+    let Some(name) = app.cap.ctl.tag.clone() else { return };
+    app.cap.ctl.tag_drawn = Some(name.clone());
+    let t = app.theme;
+    app.present(&Role::AgentTag, move |_, c, w, h| {
+        c.rrect(0.0, 0.0, w, h, h / 2.0, t.accent);
+        c.text(h / 2.0, h / 2.0, &name, pill_font(&t), t.on_accent);
+        Hits::default()
+    });
 }
 
 fn to_window(app: &mut App, addr: &str, seq: &[(Vec<usize>, xkb::Keysym)]) -> Result<(), String> {
@@ -1843,6 +2037,7 @@ pub fn redraw(app: &mut App, role: &Role) {
     match role {
         Role::AgentPill(_) => draw_pill(app, role),
         Role::AgentRing => draw_ring(app),
+        Role::AgentTag => draw_tag(app),
         _ => {}
     }
 }

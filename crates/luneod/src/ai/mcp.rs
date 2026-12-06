@@ -67,7 +67,7 @@ pub fn internal_tools() -> Vec<Json> {
         .collect();
     v.push(json!({
         "name": READ_STATE,
-        "description": "Read the current desktop state: windows (address, class, title, workspace, monitor, pid, position, size, floating/tiled, fullscreen), workspaces, monitors, audio, brightness, battery, network, settings, notification count, luneo's own UI (palette open + input, info panel, toasts on screen, recording) and the palette AI (provider, idle / working / waiting for a confirmation, last request and answer).",
+        "description": "Read the current desktop state: windows (address, class, title, workspace, monitor, pid, position, size, floating/tiled, fullscreen), workspaces, monitors, audio, brightness, battery, network, settings, notification count, luneo's own UI (palette open + input, info panel, toasts on screen, recording) and the palette AI (provider, idle / working / waiting for a confirmation, last request and answer). Looks: luneo may grey or darken inactive windows (settings focus.gray / focus.dark), so only the focused window shows its full colours in screenshots.",
         "inputSchema": { "type": "object", "properties": {
             "settings": { "type": "boolean", "description": "all of luneo's settings (default: only those changed from the defaults)" },
         } },
@@ -179,6 +179,34 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
     // Actions that only read (notify.list …) need no grant. Class ReadOnly alone isn't enough:
     // it also covers actions without undo that do change something (lock, suspend, eject …).
     if let Some(info) = &action
+        && info.name == "music.search"
+    {
+        if crate::guest() {
+            return text("not on a guest desktop: music.search reaches the real system", true);
+        }
+        let q = args["query"].as_str().unwrap_or("").to_string();
+        let asked = q.clone();
+        crate::music::search_then(
+            app,
+            &asked,
+            Box::new(move |app: &mut App, r| {
+                let v = match r {
+                    Ok(tracks) => json!({
+                        "text": format!(
+                            "{} results for {q:?} (play: media:play with tracks = some of these objects, the first plays now):\n{}",
+                            tracks.len(),
+                            serde_json::to_string(&tracks).unwrap_or_default()
+                        ),
+                        "is_error": false
+                    }),
+                    Err(e) => json!({ "text": format!("error: {e}"), "is_error": true }),
+                };
+                crate::ipc::reply(app, client, req, Ok(v));
+            }),
+        );
+        return None;
+    }
+    if let Some(info) = &action
         && info.class == Class::ReadOnly
         && READS.contains(&info.name.as_str())
     {
@@ -227,7 +255,7 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
 const GRANT_DETAIL: &str = "screen, mouse, keyboard, apps, settings and the clipboard for this connection, without further questions (ends with it or after 30 min unused; Super+Ctrl+Esc stops it) · enter allows · esc denies";
 
 /// Actions an external agent may call without the grant: they only read.
-const READS: &[&str] = &["notify.list", "music.search", "hypr.preview", "network.scan", "bluetooth.discover"];
+const READS: &[&str] = &["notify.list", "music.search", "hypr.preview", "network.scan", "bluetooth.discover", "keys.list"];
 
 /// Actions a guest luneod refuses: they reach the user's real system (sound, radios, network,
 /// drives, players, power and session, logind lock, backlights, the user's agent sessions).
@@ -284,6 +312,7 @@ pub fn granted_call(app: &mut App, client: u64, req: u64, tool: &str, mut args: 
     if info.name == "app.launch" {
         resolve_app(app, &mut args);
     }
+    let info_name = info.name.clone();
     let call = Call { name: info.name.clone(), params: args };
     if POWER.contains(&info.name.as_str()) {
         return external_confirm(app, client, req, call, agent);
@@ -306,6 +335,28 @@ pub fn granted_call(app: &mut App, client: u64, req: u64, tool: &str, mut args: 
         });
         crate::capture::launch::after_launch(app, before, &r.state, r.effect.clone(), reply);
         return None;
+    }
+    // A close is only a request: check after a moment whether the window went (apps may ask
+    // "really close?").
+    if info_name == "window.close"
+        && let Ok(r) = &r
+        && let Some(addr) = r.state["address"].as_str().map(String::from)
+    {
+        let effect = r.effect.clone();
+        let t = calloop::timer::Timer::from_duration(std::time::Duration::from_millis(700));
+        let ok = app.handle().insert_source(t, move |_, _, app: &mut App| {
+            let open = app.core.hypr.as_ref().and_then(|h| h.clients().ok()).is_some_and(|cs| cs.iter().any(|c| c.address == addr));
+            let v = if open {
+                json!({ "text": format!("{effect}: the window is still open after 0.7 s; the app may be asking for confirmation (look at the screen)"), "is_error": true })
+            } else {
+                json!({ "text": format!("{effect}: closed"), "is_error": false })
+            };
+            crate::ipc::reply(app, client, req, Ok(v));
+            calloop::timer::TimeoutAction::Drop
+        });
+        if ok.is_ok() {
+            return None;
+        }
     }
     match r {
         Ok(r) => text(r.effect, false),

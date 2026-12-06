@@ -1161,6 +1161,7 @@ pub fn confirm(app: &mut App) {
         }
         PendingKind::Grant { client, req, tool, args, agent } => {
             app.cap.agent.grant(client, agent);
+            app.cap.agent.just_granted.insert(client);
             crate::capture::control::sync(app);
             if let Some(r) = mcp::granted_call(app, client, req, &tool, args) {
                 ipc::reply(app, client, req, r);

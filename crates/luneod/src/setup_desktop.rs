@@ -21,7 +21,7 @@ enum Row {
     LidDocked,
     LidAlone,
     ZoomStep,
-    /// `[agents]` toggle: 0 toast_waiting, 1 toast_done, 2 sound.
+    /// `[agents]` toggle: 0 toast_waiting, 1 toast_done, 2 sound, 3 show_pointer.
     Agent(usize),
     /// `[power]` profile: 0 on AC, 1 on battery.
     Power(usize),
@@ -126,13 +126,14 @@ fn profile_label(p: &str) -> &'static str {
     }
 }
 
-const AGENT_KEYS: [&str; 3] = ["toast_waiting", "toast_done", "sound"];
+const AGENT_KEYS: [&str; 4] = ["toast_waiting", "toast_done", "sound", "show_pointer"];
 
 fn agent_val(c: &crate::config::AgentsCfg, i: usize) -> bool {
     match i {
         0 => c.toast_waiting,
         1 => c.toast_done,
-        _ => c.sound,
+        2 => c.sound,
+        _ => c.show_pointer,
     }
 }
 
@@ -157,7 +158,7 @@ impl Page {
 fn rows(app: &App) -> Vec<Row> {
     let n = crate::wsmap::monitors(app).len();
     let mut r: Vec<Row> = (0..n).map(Row::Grid).collect();
-    r.extend([Row::LidDocked, Row::LidAlone, Row::ZoomStep, Row::Corner(0), Row::Corner(1), Row::Corner(2), Row::Corner(3), Row::CornerDelay, Row::CornerFull, Row::PanelShared, Row::Fade, Row::Dim, Row::HyprAnim, Row::Blur, Row::Focus(0), Row::Focus(1), Row::Focus(2), Row::Focus(3), Row::Focus(4), Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::ClaudeLimits, Row::Power(0), Row::Power(1), Row::Crash, Row::Automount, Row::AppScopes]);
+    r.extend([Row::LidDocked, Row::LidAlone, Row::ZoomStep, Row::Corner(0), Row::Corner(1), Row::Corner(2), Row::Corner(3), Row::CornerDelay, Row::CornerFull, Row::PanelShared, Row::Fade, Row::Dim, Row::HyprAnim, Row::Blur, Row::Focus(0), Row::Focus(1), Row::Focus(2), Row::Focus(3), Row::Focus(4), Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::Agent(3), Row::ClaudeLimits, Row::Power(0), Row::Power(1), Row::Crash, Row::Automount, Row::AppScopes]);
     r
 }
 
@@ -721,6 +722,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                     ("Tell me when a session needs me", "a toast when Claude Code waits for a permission or an answer"),
                     ("Tell me when a session is done", "a toast when Claude Code has finished and waits for the next prompt"),
                     ("With sound", "luneo's notification sound with these toasts (never during do not disturb)"),
+                    ("Show where an agent works", "the pointer glides to its target with the agent's name; typing frames the window"),
                 ][i];
                 c.text(lx + 36.0, ly, l, label_f, t.text);
                 what(c, w);

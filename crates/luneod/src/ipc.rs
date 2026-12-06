@@ -298,7 +298,15 @@ fn handle_line(app: &mut App, client: u64, line: &str) -> Option<Response> {
 }
 
 /// Late reply to a request that [`handle_line`] deferred (client may be gone by now).
-pub fn reply(app: &mut App, client: u64, id: u64, r: Result<Json, Error>) {
+pub fn reply(app: &mut App, client: u64, id: u64, mut r: Result<Json, Error>) {
+    // The first answer after the grant question says so (agents otherwise can't tell whether
+    // the user was asked).
+    if app.cap.agent.just_granted.remove(&client)
+        && let Ok(v) = &mut r
+        && let Some(t) = v["text"].as_str()
+    {
+        v["text"] = Json::String(format!("(the user just allowed desktop control for this connection on screen)\n{t}"));
+    }
     let resp = match r {
         Ok(v) => Response::ok(id, v),
         Err(e) => Response::err(id, e),

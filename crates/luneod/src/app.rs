@@ -86,6 +86,8 @@ pub enum Role {
     AgentPill(String),
     /// Short ring at an agent's click.
     AgentRing,
+    /// The agent's name beside the pointer while it works (show_pointer).
+    AgentTag,
     /// Recording pill (time, pause, stop) on an output (M8g).
     RecPill(String),
     /// Webcam placeholder box of a paused recording (M8i).
@@ -1040,7 +1042,7 @@ impl App {
             Role::Capture(_) | Role::CapturePill | Role::RecPill(_) | Role::CamBubble(_) => {
                 crate::capture::redraw(self, role)
             }
-            Role::AgentPill(_) | Role::AgentRing => crate::capture::control::redraw(self, role),
+            Role::AgentPill(_) | Role::AgentRing | Role::AgentTag => crate::capture::control::redraw(self, role),
             Role::Preview(_) => crate::capture::preview::redraw(self, role),
             Role::Keep(_) => crate::monitors::draw_keep(self, role),
             Role::BtPrompt(_) => crate::bluetooth::draw_prompt(self, role),

@@ -80,9 +80,23 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "music.search",
         class: Class::ReadOnly,
-        summary: "Search YouTube for music in the background; the music mode of the panel lists the results (introspect .music)",
+        summary: "Search YouTube for music: returns the results (id, title, channel, duration in s) for music.play; the panel's music mode (panel mode \"music\") lists them too",
         schema: schema::<MusicSearchParams>,
         run: music_search,
+    },
+    Def {
+        name: "keys.list",
+        class: Class::ReadOnly,
+        summary: "The key binds (the same list as the panel's keys mode): group, what it does, keys, and the combo for keyboard:press; `query` filters by words",
+        schema: schema::<KeysListParams>,
+        run: keys_list,
+    },
+    Def {
+        name: "desktop.undo",
+        class: Class::ReadOnly,
+        summary: "Undo the newest undoable step, like the user's Super+Ctrl+Z (`luneo undo`); an agent may only undo its own steps: refused when the newest step is the user's or another agent's",
+        schema: schema::<Empty>,
+        run: desktop_undo,
     },
     Def {
         name: "music.stop",
@@ -946,9 +960,14 @@ struct PanelParams {
     output: Option<String>,
     /// What the main area shows: all (default: search + dashboard), themes (theme picker),
     /// backgrounds (background picker), clipboard (history), emoji, menu (system menu), keys
-    /// (key binds), setup, bluetooth, audio (outputs, inputs, apps with volume) or network
-    /// (Wi-Fi, wired, VPN).
+    /// (key binds), setup, bluetooth, audio (outputs, inputs, apps with volume), network
+    /// (Wi-Fi, wired, VPN) or music (YouTube search and player; the query searches).
     mode: Option<String>,
+    /// Setup page to open (mode setup, panel.show only; default general): general, decoration,
+    /// input, gestures, cursor, group, misc, binds, layouts, layers, render, xwayland,
+    /// ecosystem, monitors, keys, rules, workspaces, animations, autostart, env, advanced,
+    /// desktop, battery, fingerprint, system. A query filters all settings.
+    page: Option<String>,
     /// Text put into the search (panel.show only), e.g. `< make it darker` for the AI.
     query: Option<String>,
     /// Run the query right away like Enter (panel.show only; `< …` and `> …` only).
@@ -1006,6 +1025,44 @@ fn music_search(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         crate::palette::music_changed(app);
     }
     Ok(Outcome { effect: format!("searching YouTube for {}", p.query.trim()), inverse: None, key: None, state: Json::Null })
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct KeysListParams {
+    /// Words that must all appear in the group, description or keys (case-insensitive).
+    query: Option<String>,
+}
+
+fn keys_list(app: &mut App, p: Json, _dry: bool) -> Result<Outcome, Error> {
+    let p: KeysListParams = params(p)?;
+    crate::card::load_lookup(app);
+    let words: Vec<String> = p.query.unwrap_or_default().to_lowercase().split_whitespace().map(String::from).collect();
+    let mut rows = Vec::new();
+    for g in &app.ui.card.lookup {
+        for r in &g.rows {
+            let keys = r.keys.join(" ");
+            let hay = format!("{} {} {keys}", g.name, r.name).to_lowercase();
+            if words.iter().all(|w| hay.contains(w.as_str())) {
+                rows.push(json!({ "group": g.name, "does": r.name, "keys": keys, "combo": r.combo }));
+            }
+        }
+    }
+    Ok(Outcome { effect: format!("{} key binds", rows.len()), inverse: None, key: None, state: json!(rows) })
+}
+
+fn desktop_undo(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let _: Empty = params(p)?;
+    let me = app.core.journal.origin().map(String::from);
+    let last = app.core.journal.last().ok_or_else(|| Error::new(code::NOTHING_TO_UNDO, "nothing to undo"))?;
+    if let Some(me) = &me
+        && last.origin.as_deref() != Some(me.as_str())
+    {
+        let whose = last.origin.as_deref().map_or("the user's".to_string(), |o| format!("{o}'s"));
+        return Err(Error::new(code::INVALID_PARAMS, format!("not done: the newest step ({}) is {whose}, not yours", last.action.name)));
+    }
+    let r = undo(app, dry)?;
+    Ok(Outcome { effect: format!("undone: {}", r.effect), inverse: None, key: None, state: Json::Null })
 }
 
 fn music_play(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
@@ -1799,7 +1856,7 @@ fn window_close(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     if !dry {
         h.dispatch(&format!("hl.dsp.window.close({{ window = \"address:0x{hex}\" }})")).map_err(failed)?;
     }
-    Ok(Outcome { effect: format!("close window {label}"), inverse: None, key: None, state: Json::Null })
+    Ok(Outcome { effect: format!("close window {label}"), inverse: None, key: None, state: json!({ "address": format!("0x{hex}") }) })
 }
 
 fn app_run(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
@@ -2050,7 +2107,7 @@ fn app_launch(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 fn panel_mode(p: &PanelParams) -> Result<palette::Mode, Error> {
     match p.mode.as_deref() {
         None => Ok(palette::Mode::All),
-        Some(m) => palette::Mode::parse(m).ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("mode: expected all, themes, backgrounds, clipboard, emoji, menu, keys or setup, got {m:?}"))),
+        Some(m) => palette::Mode::parse(m).ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("mode: expected all, themes, backgrounds, clipboard, emoji, menu, keys, setup, bluetooth, audio, network or music, got {m:?}"))),
     }
 }
 
@@ -2087,7 +2144,19 @@ fn panel_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     if submit && mode != palette::Mode::All {
         return Err(Error::new(code::INVALID_PARAMS, "submit needs mode all"));
     }
+    if p.page.is_some() && mode != palette::Mode::Setup {
+        return Err(Error::new(code::INVALID_PARAMS, "page needs mode setup"));
+    }
+    let page = p.page.clone().unwrap_or_else(|| "general".into());
+    if mode == palette::Mode::Setup && !crate::setup::has_page(&page) {
+        return Err(Error::new(code::INVALID_PARAMS, format!("page {page:?}: no such setup page")));
+    }
     if !dry {
+        // An agent always lands on a known page (the user's last one may be a page where keys
+        // act, e.g. Delete removes a fingerprint).
+        if mode == palette::Mode::Setup {
+            crate::setup::preselect(app, &page);
+        }
         palette::open_mode(app, p.output, mode);
         if p.query.is_some() {
             palette::set_query(app, &query);

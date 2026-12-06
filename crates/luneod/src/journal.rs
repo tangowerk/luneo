@@ -185,6 +185,11 @@ impl Journal {
         self.origin = origin;
     }
 
+    /// Who the running call belongs to (None: the user).
+    pub fn origin(&self) -> Option<&str> {
+        self.origin.as_deref()
+    }
+
     /// Resumes an earlier group (a confirmed step of the same AI request).
     pub fn resume_group(&mut self, g: u64) {
         self.group = Some(g);

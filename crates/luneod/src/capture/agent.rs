@@ -72,6 +72,8 @@ pub struct Agent {
     pub revoked: HashSet<u64>,
     /// The current screen:capture call hides the pointer (`cursor: false`).
     no_cursor: bool,
+    /// Connections whose next reply tells that the user just granted control.
+    pub just_granted: HashSet<u64>,
 }
 
 impl Agent {
@@ -259,7 +261,7 @@ pub fn tools() -> Vec<Json> {
         }),
         json!({
             "name": OCR,
-            "description": "Read the text on screen (local OCR, English + German): of an image id (optionally a part x, y, w, h in its pixels), else of `window` (address) or of a monitor (`output`, default the focused one).",
+            "description": "Read the text on screen (local OCR, English + German): of an image id (optionally a part x, y, w, h in its pixels), else live of `window` (address; x, y, w, h: a part in logical pixels relative to it) or of a monitor (`output`, default the focused one; x, y, w, h: a part in global logical layout coordinates, the monitor holding it when no output is given).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -295,7 +297,7 @@ pub fn tools() -> Vec<Json> {
         }),
         json!({
             "name": ANNOTATE,
-            "description": "Draw annotations onto a picture (to show the user something): `image` (id; coordinates in the pixels of the image you were shown) or `file` (PNG/JPEG; coordinates in file pixels). objects: list of {\"type\": \"arrow\", \"from\": [x, y], \"to\": [x, y]} (head at `to`), {\"type\": \"rect\", \"rect\": [x, y, w, h]}, {\"type\": \"pen\", \"points\": [[x, y], …]}, {\"type\": \"text\", \"at\": [x, y] (top left), \"text\": \"…\"}, {\"type\": \"number\", \"at\": [x, y] (centre), \"n\": 1 (default: next)}, {\"type\": \"pixelate\", \"rect\": [x, y, w, h]} (unreadable blocks), {\"type\": \"highlight\", \"from\": [x, y], \"to\": [x, y]}; each with optional color (accent, red (default), yellow, green, blue, white, black or #rrggbb) and width (s, m (default), l or pixels). crop: [x, y, w, h] keeps only that part. Writes a PNG (`out`, an absolute .png path; default ~/Pictures/Screenshots/agent-annotated-….png) and returns it as a picture. open: true also opens it in the user's annotation editor with the objects still editable (Enter there saves over `out` and copies it).",
+            "description": "Draw annotations onto a picture (to show the user something): `image` (id; coordinates in the pixels of the image you were shown) or `file` (PNG/JPEG; coordinates in file pixels). objects: list of {\"type\": \"arrow\", \"from\": [x, y], \"to\": [x, y]} (head at `to`), {\"type\": \"rect\", \"rect\": [x, y, w, h]}, {\"type\": \"pen\", \"points\": [[x, y], …]}, {\"type\": \"text\", \"at\": [x, y] (top left), \"text\": \"…\"}, {\"type\": \"number\", \"at\": [x, y] (centre), \"n\": 1 (default: next)}, {\"type\": \"pixelate\", \"rect\": [x, y, w, h]} (unreadable blocks), {\"type\": \"highlight\", \"from\": [x, y], \"to\": [x, y]}; each with optional color (accent, red (default), yellow, green, blue, white, black or #rrggbb) and width (s, m (default), l or pixels). crop: [x, y, w, h] keeps only that part. Writes a PNG (`out`, an absolute .png path; default ~/Pictures/Screenshots/agent-annotated-….png) and returns it as a picture. open: true also opens it in the user's annotation editor with the objects still editable (Enter there saves over `out` and copies it; the editor is a window, so close luneo's panel first or it stays hidden behind it).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -619,23 +621,40 @@ fn ocr(app: &mut App, a: Args, reply: Reply) {
             done,
         );
     }
-    let src = match (&a.window, &a.output) {
-        (Some(w), _) => match window_source(app, w) {
-            Ok(s) => s,
-            Err(e) => return done(app, Err(e)),
-        },
-        (None, Some(o)) => Source::Output(o.clone()),
-        (None, None) => match super::focused_output(app) {
-            Some(n) => Source::Output(n),
-            None => return done(app, Err("no output".into())),
-        },
+    // A part of a live window or monitor: x, y, w, h relative to the window (logical), else in
+    // global logical layout coordinates (the monitor holding the part when no output is given).
+    let rect = a.rect();
+    let outs = super::outputs(app);
+    let (src, origin, logical_w) = match (&a.window, &a.output) {
+        (Some(w), _) => {
+            let c = app.core.hypr.as_ref().and_then(|h| h.clients().ok()).and_then(|cs| cs.into_iter().find(|c| &c.address == w));
+            match window_source(app, w) {
+                Ok(s) => (s, (0.0, 0.0), c.map_or(0.0, |c| c.size.0 as f64)),
+                Err(e) => return done(app, Err(e)),
+            }
+        }
+        (None, out) => {
+            let name = out.clone().or_else(|| rect.and_then(|(x, y, w, h)| outs.iter().find(|o| o.contains(x + w / 2.0, y + h / 2.0)).map(|o| o.name.clone()))).or_else(|| super::focused_output(app));
+            let Some(o) = name.and_then(|n| outs.iter().find(|o| o.name == n)) else { return done(app, Err("no output".into())) };
+            (Source::Output(o.name.clone()), (o.x, o.y), o.w)
+        }
     };
     wl::grab(
         app,
         src,
         false,
         Box::new(move |app: &mut App, r| match r {
-            Ok(s) => background(app, "luneo-ocr", move || tesseract(&s, &langs), done),
+            Ok(s) => {
+                let s = match rect {
+                    Some((x, y, w, h)) if logical_w > 0.0 => {
+                        let f = s.w as f64 / logical_w;
+                        let px = |v: f64| (v * f).round().max(0.0) as u32;
+                        super::crop_shot(&s, (px(x - origin.0), px(y - origin.1), px(w).max(1), px(h).max(1)))
+                    }
+                    _ => s,
+                };
+                background(app, "luneo-ocr", move || tesseract(&s, &langs), done)
+            }
             Err(e) => done(app, Err(e)),
         }),
     );
