@@ -446,7 +446,8 @@ fn key_down(app: &mut App, a: &In) -> Result<(String, After), String> {
     let (mods, syms) = hold_names(a.keys.as_deref().unwrap_or(""))?;
     let new: Vec<xkb::Keysym> = syms.into_iter().filter(|s| !app.cap.ctl.held_keys.iter().any(|(h, _)| *h == s.raw())).collect();
     let fixed = app.cap.ctl.held_keys.clone();
-    let (map, codes) = make_keymap_fixed(&fixed, &new)?;
+    let pref = user_codes(app);
+    let (map, codes) = make_keymap_fixed(&fixed, &new, &pref)?;
     let kb = keyboard(app, &map)?;
     let t = now_ms();
     for i in mods {
@@ -1115,8 +1116,15 @@ fn upper_name(s: xkb::Keysym) -> Option<String> {
 }
 
 /// Builds a keymap holding the modifiers and `syms`; returns it with keysym → evdev code.
-/// `fixed` keys (keysym, code; held down right now) keep their codes.
-fn make_keymap_fixed(fixed: &[(u32, u32)], syms: &[xkb::Keysym]) -> Result<(String, HashMap<u32, u32>), String> {
+/// `fixed` keys (keysym, code; held down right now) keep their codes. `pref` (keysym → evdev
+/// code of the user's own keymap, base level) places a key on the user's code where it is free:
+/// Hyprland resolves binds from the key code through ITS keymap, not ours (B-082), so only a
+/// key on the user's code triggers a bind.
+fn make_keymap_fixed(
+    fixed: &[(u32, u32)],
+    syms: &[xkb::Keysym],
+    pref: &HashMap<u32, u32>,
+) -> Result<(String, HashMap<u32, u32>), String> {
     let mut codes = HashMap::new();
     let mut keycodes = String::new();
     let mut symbols = String::new();
@@ -1135,29 +1143,50 @@ fn make_keymap_fixed(fixed: &[(u32, u32)], syms: &[xkb::Keysym]) -> Result<(Stri
     }
     let mut reserved: Vec<u32> = MODS.iter().map(|m| m.2).collect();
     reserved.extend(fixed.iter().map(|f| f.1));
+    // The user's codes first, so the free codes handed out below skip them.
+    let mut place: Vec<(xkb::Keysym, u32)> = Vec::new();
+    for s in syms {
+        if codes.contains_key(&s.raw()) || place.iter().any(|(p, _)| p.raw() == s.raw()) {
+            continue;
+        }
+        if let Some(&c) = pref.get(&s.raw())
+            && c > 0
+            && c + 8 <= 255
+            && !reserved.contains(&c)
+        {
+            reserved.push(c);
+            place.push((*s, c));
+        }
+    }
     let mut next = 1u32;
     for s in syms {
         if codes.contains_key(&s.raw()) {
             continue;
         }
-        while reserved.contains(&next) {
-            next += 1;
-        }
-        if next + 8 > 255 {
-            return Err("too many different characters in one call".into());
-        }
-        keycodes.push_str(&format!("<K{0}> = {0};\n", next + 8));
+        let code = match place.iter().find(|(p, _)| p.raw() == s.raw()) {
+            Some(&(_, c)) => c,
+            None => {
+                while reserved.contains(&next) {
+                    next += 1;
+                }
+                if next + 8 > 255 {
+                    return Err("too many different characters in one call".into());
+                }
+                next += 1;
+                next - 1
+            }
+        };
+        keycodes.push_str(&format!("<K{0}> = {0};\n", code + 8));
         let name = xkb::keysym_get_name(*s);
         if name.is_empty() {
             return Err(format!("no keysym for {:#x}", s.raw()));
         }
         // Lower-case letters get their capital on the shift level (a held shift, games).
         match upper_name(*s) {
-            Some(up) => symbols.push_str(&format!("key <K{}> {{ [ {name}, {up} ] }};\n", next + 8)),
-            None => symbols.push_str(&format!("key <K{}> {{ [ {name} ] }};\n", next + 8)),
+            Some(up) => symbols.push_str(&format!("key <K{}> {{ [ {name}, {up} ] }};\n", code + 8)),
+            None => symbols.push_str(&format!("key <K{}> {{ [ {name} ] }};\n", code + 8)),
         }
-        codes.insert(s.raw(), next);
-        next += 1;
+        codes.insert(s.raw(), code);
     }
     let map = format!(
         "xkb_keymap {{\nxkb_keycodes \"luneo\" {{ minimum = 8; maximum = 255;\n{keycodes}}};\nxkb_types \"luneo\" {{ include \"complete\" }};\nxkb_compat \"luneo\" {{ include \"complete\" }};\nxkb_symbols \"luneo\" {{\n{symbols}modifier_map Shift {{ <K50> }};\nmodifier_map Control {{ <K37> }};\nmodifier_map Mod1 {{ <K64> }};\nmodifier_map Mod4 {{ <K133> }};\n}};\n}};\n"
@@ -1185,7 +1214,7 @@ fn keyboard(app: &mut App, map: &str) -> Result<ZwpVirtualKeyboardV1, String> {
 /// Presses (`down`) or releases the modifiers with the virtual keyboard.
 fn mods_down(app: &mut App, mods: &[usize], down: bool) -> Result<(), String> {
     let fixed = app.cap.ctl.held_keys.clone();
-    let (map, _) = make_keymap_fixed(&fixed, &[])?;
+    let (map, _) = make_keymap_fixed(&fixed, &[], &HashMap::new())?;
     let kb = keyboard(app, &map)?;
     let t = now_ms();
     let base = held_mask(app);
@@ -1203,7 +1232,8 @@ fn mods_down(app: &mut App, mods: &[usize], down: bool) -> Result<(), String> {
 fn send_keys(app: &mut App, seq: &[(Vec<usize>, xkb::Keysym)]) -> Result<(), String> {
     let syms: Vec<xkb::Keysym> = seq.iter().map(|(_, s)| *s).collect();
     let fixed = app.cap.ctl.held_keys.clone();
-    let (map, codes) = make_keymap_fixed(&fixed, &syms)?;
+    let pref = user_codes(app);
+    let (map, codes) = make_keymap_fixed(&fixed, &syms, &pref)?;
     let kb = keyboard(app, &map)?;
     let base = held_mask(app);
     // A new keymap resets the compositor's modifier state: held modifiers again.
@@ -1297,6 +1327,14 @@ fn type_text(app: &mut App, a: &In) -> Result<(String, After), String> {
 
 // ---------------------------------------------------------------------------------------------
 // Keys to a window without focus (Hyprland send_shortcut)
+
+/// keysym → evdev code of the keys on the user's base level (for [`make_keymap_fixed`]).
+fn user_codes(app: &mut App) -> HashMap<u32, u32> {
+    match user_keymap(app) {
+        Ok(km) => km.syms.iter().filter(|(_, v)| v.1 == 0).map(|(&s, &(code, _))| (s, code - 8)).collect(),
+        Err(_) => HashMap::new(),
+    }
+}
 
 /// The user's main keyboard keymap (for keycodes and levels).
 fn user_keymap(app: &mut App) -> Result<&UserKeymap, String> {
@@ -1869,9 +1907,21 @@ mod tests {
         assert_eq!(upper_name(char_sym('ü')).as_deref(), Some("Udiaeresis"));
         assert_eq!(upper_name(char_sym('A')), None);
         assert_eq!(upper_name(char_sym('1')), None);
-        let (map, codes) = make_keymap_fixed(&[(0x77, 40)], &[char_sym('a')]).unwrap();
+        let (map, codes) = make_keymap_fixed(&[(0x77, 40)], &[char_sym('a')], &HashMap::new()).unwrap();
         assert_eq!(codes[&0x77], 40, "a held key keeps its code");
         assert!(map.contains("[ a, A ]"));
+    }
+
+    #[test]
+    fn keys_sit_on_the_users_codes() {
+        // B-082: Hyprland resolves binds from the code through the user's keymap.
+        let pref = HashMap::from([(char_sym(' ').raw(), 57), (char_sym('a').raw(), 1), (0xffe3, 29)]);
+        let syms = [char_sym(' '), char_sym('a'), char_sym('€'), char_sym('b')];
+        let (_, codes) = make_keymap_fixed(&[], &syms, &pref).unwrap();
+        assert_eq!(codes[&char_sym(' ').raw()], 57);
+        assert_eq!(codes[&char_sym('a').raw()], 1);
+        let (e, b) = (codes[&char_sym('€').raw()], codes[&char_sym('b').raw()]);
+        assert!(e != 1 && b != 1 && e != 57 && b != 57 && e != b, "free codes skip the user's codes");
     }
 
     #[test]
@@ -1899,7 +1949,7 @@ mod tests {
     #[test]
     fn keymap_compiles() {
         let syms: Vec<xkb::Keysym> = "Hällo €😀\n".chars().map(char_sym).collect();
-        let (map, codes) = make_keymap_fixed(&[], &syms).unwrap();
+        let (map, codes) = make_keymap_fixed(&[], &syms, &HashMap::new()).unwrap();
         let ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
         let km = xkb::Keymap::new_from_string(&ctx, map, xkb::KEYMAP_FORMAT_TEXT_V1, xkb::KEYMAP_COMPILE_NO_FLAGS)
             .expect("keymap compiles");
