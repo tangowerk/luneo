@@ -141,6 +141,13 @@ pub const ACTIONS: &[Def] = &[
         run: drive_eject,
     },
     Def {
+        name: "desktop.pop",
+        class: Class::Reversible,
+        summary: "Pop a window out of the tiling: it floats, centred, as the largest 16:9 box on its monitor; a floating window goes back into the tiling (address, default: the active window)",
+        schema: schema::<PopParams>,
+        run: desktop_pop,
+    },
+    Def {
         name: "desktop.key",
         class: Class::ReadOnly,
         summary: "Universal copy/paste: send Ctrl+C/V/X/A to the focused window (Ctrl+Shift+C/V in terminals); what = copy, paste, cut or all",
@@ -1134,6 +1141,25 @@ fn desktop_zoom(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: ZoomParams = params(p)?;
     let effect = if dry { format!("zoom {}", p.step) } else { crate::desktop::zoom(app, &p.step).map_err(failed)? };
     Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PopParams {
+    /// Window address (0x…); default: the active window.
+    #[serde(default)]
+    address: Option<String>,
+}
+
+fn desktop_pop(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: PopParams = params(p)?;
+    if dry {
+        return Ok(Outcome { effect: "pop the window out of the tiling (or back)".into(), inverse: None, key: None, state: Json::Null });
+    }
+    let (effect, addr) = crate::desktop::pop(app, p.address.as_deref()).map_err(failed)?;
+    // The same call toggles it back.
+    let inverse = Some(call("desktop.pop", json!({ "address": addr })));
+    Ok(Outcome { effect, inverse, key: Some(format!("desktop.pop {addr}")), state: Json::Null })
 }
 
 fn desktop_key(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {

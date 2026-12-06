@@ -125,10 +125,14 @@ start)
     for d in sounds emoji templates themes; do ln -sfn "$REPO/assets/$d" "$G/share/luneo/$d"; done
     home_share=${XDG_DATA_HOME:-$HOME/.local/share}
     for d in applications icons; do [ -d "$home_share/$d" ] && ln -sfn "$home_share/$d" "$G/share/$d"; done
-    [ -f "$G/cfg/luneo.toml" ] || printf '[theme]\napps = false\n\n[idle]\nenabled = false\n' > "$G/cfg/luneo.toml"
     # The nested Hyprland reads the loader luneod writes into $G/hypr; seed it with the output size
     # and the user's keyboard layout (Hyprland resolves binds through it).
     layout=$(host devices -j | jq -r '[.keyboards[] | select(.main)][0].layout // "us"')
+    # The guest's own config (rewritten on every start unless a test put its own there): the
+    # generated luneo.lua replaces the seed's monitor rule, so the size goes in here too.
+    if [ ! -f "$G/cfg/luneo.toml" ] || grep -q '^# guest.sh default' "$G/cfg/luneo.toml"; then
+        printf '# guest.sh default\n[theme]\napps = false\n\n[idle]\nenabled = false\n\n[hypr.input]\nkb_layout = "%s"\n\n[[hypr.monitor]]\noutput = "WAYLAND-1"\nmode = "%s"\nposition = "auto"\nscale = 1\n' "$layout" "$size" > "$G/cfg/luneo.toml"
+    fi
     if [ ! -f "$G/hypr/hyprland.lua" ]; then
         cat > "$G/hypr/hyprland.lua" <<EOF
 hl.monitor({ output = "", mode = "$size", position = "auto", scale = 1 })

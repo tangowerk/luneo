@@ -20,6 +20,8 @@ pub fn internal(name: &str) -> bool {
 pub struct State {
     /// The internal display this luneod turned off for a closed lid.
     pub lid_off: Option<String>,
+    /// Windows popped out of the tiling (desktop.pop), by address: refitted on another monitor.
+    pub popped: std::collections::HashSet<String>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -153,6 +155,122 @@ pub fn universal(app: &mut App, what: &str) -> Result<String, String> {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Pop (KC, 2026-12-06): the active window leaves the tiling and floats, centred, as the largest
+// 16:9 box that fits its monitor; again: back into the tiling. On another monitor it refits.
+
+#[derive(Deserialize)]
+struct PopWin {
+    address: String,
+    #[serde(default)]
+    floating: bool,
+    #[serde(default)]
+    monitor: i64,
+}
+
+#[derive(Deserialize)]
+struct MonGeo {
+    id: i64,
+    #[serde(default)]
+    x: i64,
+    #[serde(default)]
+    y: i64,
+    width: i64,
+    height: i64,
+    scale: f64,
+    #[serde(default)]
+    transform: i64,
+    /// Reserved edges (bars): left, top, right, bottom.
+    #[serde(default)]
+    reserved: Vec<i64>,
+}
+
+/// The largest 16:9 box centred in the area (x, y, w, h), rounded to whole pixels.
+fn fit_16_9(x: f64, y: f64, w: f64, h: f64) -> (i64, i64, i64, i64) {
+    let bw = w.min(h * 16.0 / 9.0);
+    let bh = bw * 9.0 / 16.0;
+    ((x + (w - bw) / 2.0).round() as i64, (y + (h - bh) / 2.0).round() as i64, bw.round() as i64, bh.round() as i64)
+}
+
+/// The pop box on monitor `m` (logical layout pixels, inside its reserved edges).
+fn pop_box(m: &MonGeo) -> (i64, i64, i64, i64) {
+    let s = if m.scale > 0.0 { m.scale } else { 1.0 };
+    let (mut w, mut h) = (m.width as f64 / s, m.height as f64 / s);
+    if m.transform % 2 == 1 {
+        std::mem::swap(&mut w, &mut h);
+    }
+    let r = |i: usize| m.reserved.get(i).copied().unwrap_or(0) as f64;
+    fit_16_9(m.x as f64 + r(0), m.y as f64 + r(1), w - r(0) - r(2), h - r(1) - r(3))
+}
+
+/// Floats window `addr` into the pop box of monitor `mon`.
+fn pop_place(app: &App, addr: &str, mon: i64, float: bool) -> Result<(i64, i64, i64, i64), String> {
+    let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
+    let mons = h.query::<Vec<MonGeo>>("monitors")?;
+    let m = mons.iter().find(|m| m.id == mon).ok_or("the window's monitor is gone")?;
+    let (x, y, w, hh) = pop_box(m);
+    let win = format!("window = \"address:{addr}\"");
+    let mut lua = String::new();
+    if float {
+        lua.push_str(&format!("hl.dispatch(hl.dsp.window.float({{ action = \"enable\", {win} }}))\n"));
+    }
+    lua.push_str(&format!("hl.dispatch(hl.dsp.window.resize({{ x = {w}, y = {hh}, {win} }}))\n"));
+    lua.push_str(&format!("hl.dispatch(hl.dsp.window.move({{ x = {x}, y = {y}, {win} }}))\n"));
+    let r = h.request(&format!("eval {lua}"))?;
+    if r.trim() != "ok" {
+        return Err(format!("hyprland: {}", r.trim()));
+    }
+    Ok((x, y, w, hh))
+}
+
+/// Pops the window (`address`, else the active one) out of the tiling, or puts a floating one
+/// back. Returns what was done and the window's address.
+pub fn pop(app: &mut App, address: Option<&str>) -> Result<(String, String), String> {
+    let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
+    let clients = h.query::<Vec<PopWin>>("clients")?;
+    let addr = match address.filter(|a| !a.is_empty()) {
+        Some(a) => a.to_string(),
+        None => h.query::<PopWin>("activewindow").map(|w| w.address).unwrap_or_default(),
+    };
+    let w = clients.iter().find(|w| w.address == addr).ok_or("no active window")?;
+    // Forget windows that are gone.
+    app.core.desktop.popped.retain(|a| clients.iter().any(|w| &w.address == a));
+    if w.floating {
+        let lua = format!("hl.dsp.window.float({{ action = \"disable\", window = \"address:{addr}\" }})");
+        h.dispatch(&lua)?;
+        app.core.desktop.popped.remove(&addr);
+        return Ok(("back in the tiling".into(), addr));
+    }
+    let (x, y, bw, bh) = pop_place(app, &addr, w.monitor, true)?;
+    app.core.desktop.popped.insert(addr.clone());
+    Ok((format!("popped out: {bw}x{bh} at {x},{y}"), addr))
+}
+
+/// `movewindowv2>>addr,wsid,wsname`: a popped window on another monitor gets that monitor's box.
+pub fn window_moved(app: &mut App, data: &str) {
+    let Some(a) = data.split(',').next() else { return };
+    let addr = if a.starts_with("0x") { a.to_string() } else { format!("0x{a}") };
+    if !app.core.desktop.popped.contains(&addr) {
+        return;
+    }
+    // Hyprland reports the move before the window's monitor field follows: look a moment later.
+    let _ = app.handle().insert_source(Timer::from_duration(Duration::from_millis(30)), move |_, _, app: &mut App| {
+        let w = app.core.hypr.as_ref().and_then(|h| h.query::<Vec<PopWin>>("clients").ok()).and_then(|c| c.into_iter().find(|w| w.address == addr));
+        match w {
+            Some(w) if w.floating => {
+                if let Err(e) = pop_place(app, &addr, w.monitor, false) {
+                    eprintln!("luneod: pop refit: {e}");
+                }
+            }
+            // Tiled again by other means, or closed.
+            _ => {
+                app.core.desktop.popped.remove(&addr);
+            }
+        }
+        TimeoutAction::Drop
+    });
+}
+
+// ---------------------------------------------------------------------------------------------
 // Monitor recovery (B-046)
 
 #[derive(Debug, PartialEq)]
@@ -241,6 +359,17 @@ pub fn reloaded(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pop_boxes() {
+        // DP-2: full height, centred.
+        assert_eq!(fit_16_9(0.0, 0.0, 3440.0, 1440.0), (440, 0, 2560, 1440));
+        // eDP-1 (1280x800 logical, below DP-2 at y 1440): full width.
+        assert_eq!(fit_16_9(0.0, 1440.0, 1280.0, 800.0), (0, 1480, 1280, 720));
+        // Scale and rotation: a 1920x1200 panel at scale 1.5 turned 90°.
+        let m = MonGeo { id: 0, x: 0, y: 0, width: 1920, height: 1200, scale: 1.5, transform: 1, reserved: vec![] };
+        assert_eq!(pop_box(&m), (0, 415, 800, 450));
+    }
 
     #[test]
     fn recovery() {

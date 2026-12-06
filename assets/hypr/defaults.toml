@@ -335,6 +335,11 @@ dsp = "layout"
 args = "togglesplit"
 
 [[hypr.bind]]
+keys = "SUPER + O"
+desc = "Pop window out (16:9, centred) or back"
+luneo = "run desktop.pop"
+
+[[hypr.bind]]
 keys = "SUPER + P"
 desc = "Pseudo window"
 dsp = "window.pseudo"
