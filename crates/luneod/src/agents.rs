@@ -688,29 +688,94 @@ const CARD_GAP: f32 = 8.0;
 /// Context window the bar is drawn against (Claude Code's default; 1M sessions just show more).
 const CONTEXT_MAX: u64 = 200_000;
 
-/// How many of `n` sessions fit into `h` and how many of those get a detailed card (the first ones).
-pub fn fit(n: usize, h: f32) -> (usize, usize) {
-    let mut shown = n;
-    while shown > 0 && shown as f32 * ROW > h {
-        shown -= 1;
+/// Which sessions get a detailed card: every one that is not done (the list is sorted: needs
+/// you, working, done), done ones too while all of them fit into `h` together.
+fn detailed(phases: &[Phase], h: f32) -> Vec<bool> {
+    let active = phases.iter().filter(|p| **p != Phase::Done).count();
+    let done = phases.len() - active;
+    let mut big_done = done;
+    while big_done > 0 && (active + big_done) as f32 * (CARD + CARD_GAP) + (done - big_done) as f32 * ROW > h {
+        big_done -= 1;
     }
-    let mut big = shown;
-    while big > 0 && big as f32 * (CARD + CARD_GAP) + (shown - big) as f32 * ROW > h {
-        big -= 1;
-    }
-    (shown, big)
+    let mut seen = 0;
+    phases
+        .iter()
+        .map(|p| {
+            if *p != Phase::Done {
+                return true;
+            }
+            seen += 1;
+            seen <= big_done
+        })
+        .collect()
 }
 
-/// Paints the sessions into the column at (x, y, w) with height `h`; the title is drawn by the caller.
+/// The sessions shown from `first` within `h`: (index, detailed).
+fn rows_from(big: &[bool], first: usize, h: f32) -> Vec<(usize, bool)> {
+    let mut out = Vec::new();
+    let mut y = 0.0;
+    for (i, &d) in big.iter().enumerate().skip(first) {
+        let rh = if d { CARD } else { ROW };
+        if y + rh > h {
+            break;
+        }
+        out.push((i, d));
+        y += rh + if d { CARD_GAP } else { 0.0 };
+    }
+    out
+}
+
+/// The first session shown and the rows of the column (height `h`): keeps the keyboard
+/// selection visible and leaves no empty space at the bottom while sessions are scrolled away.
+pub fn visible(app: &App, list: &[Session], sel: Option<usize>, h: f32) -> (usize, Vec<(usize, bool)>) {
+    let phases: Vec<Phase> = list.iter().map(|s| s.phase).collect();
+    let big = detailed(&phases, h);
+    let n = list.len();
+    let mut first = app.ui.agent_first.get().min(n.saturating_sub(1));
+    if let Some(s) = sel.filter(|s| *s < n) {
+        first = first.min(s);
+        while first < s && !rows_from(&big, first, h).iter().any(|(i, _)| *i == s) {
+            first += 1;
+        }
+    }
+    while first > 0 && rows_from(&big, first - 1, h).last().is_some_and(|(i, _)| *i + 1 == n) {
+        first -= 1;
+    }
+    app.ui.agent_first.set(first);
+    (first, rows_from(&big, first, h))
+}
+
+/// Mouse wheel over the column: `steps` sessions down (negative: up), never past the end.
+pub fn scroll(app: &mut App, steps: i64) {
+    let n = app.core.agents.list.len();
+    let h = app.ui.agent_rect.get()[3];
+    let phases: Vec<Phase> = app.core.agents.list.iter().map(|s| s.phase).collect();
+    let big = detailed(&phases, h);
+    let mut first = app.ui.agent_first.get() as i64;
+    for _ in 0..steps.abs() {
+        let next = first + steps.signum();
+        if next < 0 {
+            break;
+        }
+        // Down only while sessions remain below the shown ones.
+        if steps > 0 && rows_from(&big, first as usize, h).last().is_none_or(|(i, _)| *i + 1 >= n) {
+            break;
+        }
+        first = next;
+    }
+    app.ui.agent_first.set(first.max(0) as usize);
+}
+
+/// Paints the sessions `rows` (from `visible`) into the column at (x, y, w); the title is drawn
+/// by the caller.
 #[allow(clippy::too_many_arguments)]
-pub fn paint(app: &App, c: &mut Canvas, t: &Theme, list: &[Session], sel: Option<usize>, x: f32, y: f32, w: f32, h: f32, hits: &mut Hits) {
-    let (shown, big) = fit(list.len(), h);
+pub fn paint(app: &App, c: &mut Canvas, t: &Theme, list: &[Session], sel: Option<usize>, rows: &[(usize, bool)], x: f32, y: f32, w: f32, hits: &mut Hits) {
     let nf = panel::ui(t, t.fs_body, true);
     let sf = panel::ui(t, t.fs_small, false);
     let mf = panel::num(t, t.fs_small, false);
     let mut ry = y;
-    for (i, s) in list.iter().take(shown).enumerate() {
-        let detailed = i < big;
+    for &(i, detailed) in rows {
+        let s = &list[i];
         let rh = if detailed { CARD } else { ROW };
         let (bx, bw) = (x + t.pad * 0.5, w - t.pad);
         // The card first: its buttons, pushed later, win.
@@ -840,6 +905,25 @@ pub fn state(app: &App) -> Json {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn column_layout() {
+        use Phase::*;
+        // Two working, one done; room for two cards: the done one goes compact, nothing scrolls.
+        let ph = [Working, Working, Done];
+        let big = detailed(&ph, 2.0 * (CARD + CARD_GAP) + ROW);
+        assert_eq!(big, [true, true, false]);
+        assert_eq!(rows_from(&big, 0, 2.0 * (CARD + CARD_GAP) + ROW).len(), 3);
+        // Plenty of room: the done one gets its card too.
+        assert_eq!(detailed(&ph, 1000.0), [true, true, true]);
+        // Five active sessions in room for two: all stay detailed, the column scrolls.
+        let ph = [NeedsYou, Working, Working, Working, Done];
+        let h = 2.0 * (CARD + CARD_GAP);
+        let big = detailed(&ph, h);
+        assert_eq!(big, [true, true, true, true, false]);
+        assert_eq!(rows_from(&big, 0, h).iter().map(|r| r.0).collect::<Vec<_>>(), [0, 1]);
+        assert_eq!(rows_from(&big, 3, h).iter().map(|r| r.0).collect::<Vec<_>>(), [3, 4]);
+    }
 
     #[test]
     fn phases() {

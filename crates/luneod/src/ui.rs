@@ -70,6 +70,9 @@ pub struct Ui {
     pub agent_sel: Option<usize>,
     /// Focused button on the selected agent card (Tab cycles).
     pub agent_btn: usize,
+    /// First session shown in the agents column (it scrolls) and the column's last rectangle.
+    pub agent_first: std::cell::Cell<usize>,
+    pub agent_rect: std::cell::Cell<[f32; 4]>,
     /// Open "Keep this display setting?" question (M12c).
     pub keep: Option<crate::monitors::Keep>,
     /// Bluetooth pairing question (M11c).
@@ -446,7 +449,7 @@ pub fn feed_hit(app: &mut App, h: Hit) {
             }
             run_menu(app);
         }
-        Hit::Workspace(_) | Hit::OvWin(_) | Hit::OvMin(_) | Hit::Agent(_) | Hit::AgentBtn(..) | Hit::Open | Hit::Row(_) | Hit::AiLine(_) | Hit::CapBar(_) | Hit::Preview | Hit::Quick(_) => {}
+        Hit::Workspace(_) | Hit::OvWin(_) | Hit::OvMin(_) | Hit::Agent(_) | Hit::AgentBtn(..) | Hit::Open | Hit::Row(_) | Hit::AiLine(_) | Hit::CapBar(_) | Hit::Preview | Hit::Quick(_) | Hit::QuickMenu(_) => {}
         Hit::SetupNav(_) | Hit::SetupRow(_) | Hit::SetupBar(..) | Hit::SetupToggle(_) | Hit::SetupMenu(_) | Hit::SetupMon(_) | Hit::SetupField(_) => {}
         Hit::KeepYes | Hit::KeepRevert | Hit::PairYes | Hit::PairNo => {}
     }
@@ -628,6 +631,8 @@ pub fn input(app: &mut App, ev: Input) {
                 card::refresh(app);
             }
         }
+        Input::Motion(Role::Card, x, y) => card::hover(app, x, y),
+        Input::Leave(Role::Card) => card::hover(app, -1.0, -1.0),
         Input::Scroll(Role::Card, dy) => card::scroll(app, dy),
         Input::Key(ref k) if crate::bluetooth::prompt_active(app) => {
             crate::bluetooth::prompt_key(app, k);

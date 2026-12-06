@@ -91,8 +91,10 @@ pub enum Hit {
     Media(crate::media::Cmd),
     /// Agent pill: show the hidden test monitor previews.
     Preview,
-    /// Quick setting tile of the card (index into its tiles).
+    /// Quick setting tile of the card (index into its tiles); QuickMenu: the ▾ part of a split
+    /// button (opens the setting's view).
     Quick(usize),
+    QuickMenu(usize),
     /// Setup: navigation entry, option row, a number's bar (row, bar x, bar width), a toggle, an
     /// entry of the open choice list.
     SetupNav(usize),
@@ -150,6 +152,10 @@ impl Hits {
     }
     pub fn into_vec(self) -> Vec<([f32; 4], Hit)> {
         self.0
+    }
+    /// Last (topmost) region containing the point, with its rectangle.
+    pub fn at_rect(&self, x: f32, y: f32) -> Option<([f32; 4], &Hit)> {
+        self.0.iter().rev().find(|(r, _)| x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]).map(|(r, h)| (*r, h))
     }
     /// Last (topmost) region containing the point.
     pub fn at(&self, x: f32, y: f32) -> Option<&Hit> {

@@ -280,6 +280,9 @@ pub struct App {
     idle_notifier: Option<ext_idle_notifier_v1::ExtIdleNotifierV1>,
     seat: Option<wl_seat::WlSeat>,
     pub pointer_at: Option<PointerAt>,
+    /// Serial of the last pointer enter (cursor shape requests) and whether the hand is shown.
+    pointer_serial: u32,
+    cursor_hand: bool,
     pub(crate) mods: Modifiers,
     /// The luneo surface that has the keyboard (None: a window or nothing).
     pub kb_role: Option<Role>,
@@ -356,6 +359,8 @@ pub fn connect(theme: Theme) -> Result<(App, EventLoop<'static, App>), String> {
         idle_notifier: globals.bind(&qh, 1..=2, GlobalData).ok(),
         seat: None,
         pointer_at: None,
+        pointer_serial: 0,
+        cursor_hand: false,
         mods: Modifiers::default(),
         kb_role: None,
         keymap: None,
@@ -1579,6 +1584,20 @@ impl SeatHandler for App {
     fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
 }
 
+impl App {
+    /// The hand cursor over something clickable, the arrow elsewhere (luneo's own surfaces).
+    pub fn set_hand(&mut self, hand: bool) {
+        if self.cursor_hand == hand {
+            return;
+        }
+        self.cursor_hand = hand;
+        if let Some((_, Some(shape))) = &self.pointer {
+            let s = if hand { wp_cursor_shape_device_v1::Shape::Pointer } else { wp_cursor_shape_device_v1::Shape::Default };
+            shape.set_shape(self.pointer_serial, s);
+        }
+    }
+}
+
 impl PointerHandler for App {
     fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
         for e in events {
@@ -1601,6 +1620,8 @@ impl PointerHandler for App {
                         };
                         shape.set_shape(serial, s);
                     }
+                    self.pointer_serial = serial;
+                    self.cursor_hand = false;
                     self.pointer_at = Some(PointerAt { role: role.clone(), x, y });
                     ui::input(self, Input::Enter(role.clone()));
                     ui::input(self, Input::Motion(role, x as f32, y as f32));

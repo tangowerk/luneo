@@ -51,6 +51,10 @@ const SEARCH_H: f32 = 56.0;
 const STATUS_H: f32 = 92.0;
 const FOOT_H: f32 = 34.0;
 const TILE_H: f32 = 52.0;
+/// The ▾ part of a quick button that opens a view (audio, network, Bluetooth).
+const CHEV_W: f32 = 16.0;
+/// Nerd Font caret-down.
+const CHEVRON: &str = "\u{f0d7}";
 
 /// Card state that outlives one opening, plus the open card's surface state.
 #[derive(Default)]
@@ -73,6 +77,8 @@ pub struct State {
     catcher_dirty: bool,
     /// Opening → first frame committed (ms), for introspection.
     opened: Option<Instant>,
+    /// Clickable region under the pointer (hand cursor, highlight).
+    hover: Option<[f32; 4]>,
     pub first_frame_ms: Option<f64>,
 }
 
@@ -517,6 +523,7 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
         };
         let s = panel::fit(c, &s, ff, g.w - 4.0 * gap);
         c.text(g.x + gap + 8.0, fy + FOOT_H / 2.0, &s, ff, col);
+        hover_overlay(c, t, app, &hits);
         card_box(c, t, g, start, &mut hits);
         panel::leave(c);
         return hits;
@@ -541,9 +548,19 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
             break;
         }
         let sel = p.area == Area::Left && p.left_sel == i;
+        let menu = palette::quick_opens(e);
+        let w = QUICK_W + if menu { CHEV_W } else { 0.0 };
+        if qx + w > status_left - 16.0 {
+            break;
+        }
         quick_button(c, t, e, qx, cy - QUICK_W / 2.0, sel);
-        hits.push(qx, cy - QUICK_W / 2.0, QUICK_W, QUICK_W, Hit::Quick(i));
-        qx += QUICK_W + 6.0;
+        if menu && e.alt.is_some() {
+            hits.push(qx, cy - QUICK_W / 2.0, QUICK_W, QUICK_W, Hit::Quick(i));
+            hits.push(qx + QUICK_W, cy - QUICK_W / 2.0, CHEV_W, QUICK_W, Hit::QuickMenu(i));
+        } else {
+            hits.push(qx, cy - QUICK_W / 2.0, w, QUICK_W, Hit::Quick(i));
+        }
+        qx += w + 6.0;
     }
     c.rect(g.x, g.y + SEARCH_H + STATUS_H, g.w, t.border, t.line);
 
@@ -580,20 +597,26 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
     // Right: the agents, full height.
     block(c, t, rx, by, rw, bh);
     let all_agents = &app.core.agents.list;
-    let (shown, _) = crate::agents::fit(all_agents.len(), bh - 40.0);
+    // The column below the title (section: title line at by + pad + 6, content 12 px under it).
+    let (ty0, sel_a) = (by + t.pad + 18.0, if keyboard_area == Area::Right { app.ui.agent_sel } else { None });
+    let ah = by + bh - ty0 - t.pad * 0.5;
+    let (first, rows) = crate::agents::visible(app, all_agents, sel_a, ah);
+    let (above, below) = (first, all_agents.len() - first - rows.len());
     let waiting = all_agents.iter().filter(|s| s.phase == crate::agents::Phase::NeedsYou).count();
-    let cnt = match (waiting, all_agents.len() - shown) {
-        (0, 0) => all_agents.len().to_string(),
-        (0, more) => format!("{} · {more} more", all_agents.len()),
-        (w, _) => format!("{} · {w} need you", all_agents.len()),
+    let mut cnt = match waiting {
+        0 => all_agents.len().to_string(),
+        w => format!("{} · {w} need you", all_agents.len()),
     };
+    if above + below > 0 {
+        cnt.push_str(&format!(" · {}{}scroll", if above > 0 { format!("↑{above} ") } else { String::new() }, if below > 0 { format!("↓{below} ") } else { String::new() }));
+    }
     let ty = section(c, t, rx, by, "Agents", Some(&cnt));
     if all_agents.is_empty() {
         let sf = panel::ui(t, t.fs_small, false);
         c.text(rx + t.pad, ty + 14.0, "No Claude Code sessions running", sf, t.faint);
     } else {
-        let sel = if keyboard_area == Area::Right { app.ui.agent_sel } else { None };
-        crate::agents::paint(app, c, t, all_agents, sel, rx, ty, rw, by + bh - ty - t.pad * 0.5, &mut hits);
+        app.ui.agent_rect.set([rx, by, rw, bh]);
+        crate::agents::paint(app, c, t, all_agents, sel_a, &rows, rx, ty, rw, &mut hits);
     }
 
     // Footer: hints and the note.
@@ -604,7 +627,11 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
     if keyboard_area == Area::Left
         && let Some(e) = v.quick.get(p.left_sel)
     {
-        hint = format!("{} · {} · enter toggle · ←→ move · esc close", e.title, e.detail);
+        hint = match (palette::quick_opens(e), e.alt.is_some()) {
+            (true, true) => format!("{} · {} · enter toggle · tab open · ←→ move · esc close", e.title, e.detail),
+            (true, false) => format!("{} · {} · enter open · ←→ move · esc close", e.title, e.detail),
+            _ => format!("{} · {} · enter toggle · ←→ move · esc close", e.title, e.detail),
+        };
     }
     let ff = panel::ui(t, t.fs_small, false);
     let cy = fy + FOOT_H / 2.0;
@@ -625,9 +652,38 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
         }
     }
 
+    hover_overlay(c, t, app, &hits);
     card_box(c, t, g, start, &mut hits);
     panel::leave(c);
     hits
+}
+
+/// What reacts to a click: everything but the card's background and the AI's text lines.
+fn clickable(h: &Hit) -> bool {
+    !matches!(h, Hit::Open | Hit::AiLine(_))
+}
+
+/// A light veil over the clickable region under the pointer.
+fn hover_overlay(c: &mut Canvas, t: &Theme, app: &App, hits: &Hits) {
+    if app.ui.card.hover.is_none() {
+        return;
+    }
+    let Some(p) = app.pointer_at.as_ref().filter(|p| p.role == Role::Card) else { return };
+    let Some((r, _)) = hits.at_rect(p.x as f32, p.y as f32).filter(|(_, h)| clickable(h)) else { return };
+    c.rrect(r[0], r[1], r[2], r[3], (t.radius * 0.6).min(8.0), Rgba(t.text.0, t.text.1, t.text.2, 34));
+}
+
+/// The pointer moved over the card (x < 0: it left): the hand cursor and the highlight follow
+/// the clickable region under it; repaints only when that region changes.
+pub fn hover(app: &mut App, x: f32, y: f32) {
+    let r = app.hits(&Role::Card).and_then(|h| h.at_rect(x, y)).filter(|(_, h)| clickable(h)).map(|(r, _)| r);
+    app.set_hand(r.is_some());
+    if r != app.ui.card.hover {
+        app.ui.card.hover = r;
+        if is_open(app) {
+            refresh_soon(app);
+        }
+    }
 }
 
 /// The card box beneath everything painted since `start`.
@@ -651,14 +707,28 @@ fn hits_extend(into: &mut Hits, from: Hits) {
 
 /// A quick setting tile: glyph, title, state; "on" fills it with the accent.
 /// A quick setting as an icon button (status line); its name shows in the footer when selected.
+/// Settings with their own view get a ▾ part on the right: the icon toggles, ▾ opens the view.
 fn quick_button(c: &mut Canvas, t: &Theme, e: &palette::Entry, x: f32, y: f32, sel: bool) {
     let on = e.on;
     let r = t.radius.min(6.0);
+    let menu = palette::quick_opens(e);
+    let w = QUICK_W + if menu { CHEV_W } else { 0.0 };
     let (bg, fg, line) = if on { (t.accent, t.on_accent, t.accent) } else { (t.surface, t.muted, t.line_strong) };
-    c.rrect(x, y, QUICK_W, QUICK_W, r, bg);
-    c.border(x, y, QUICK_W, QUICK_W, r, t.border.max(1.0), line);
+    if menu {
+        c.rrect(x, y, w, QUICK_W, r, t.surface);
+        c.rrect(x, y, QUICK_W, QUICK_W, r, bg);
+        c.rect(x + QUICK_W - r, y, r, QUICK_W, bg);
+        c.border(x, y, w, QUICK_W, r, t.border.max(1.0), line);
+        c.rect(x + QUICK_W, y + 1.0, t.border.max(1.0), QUICK_W - 2.0, t.line_strong);
+        let cf = panel::icon(11.0);
+        let cw = c.measure(CHEVRON, cf);
+        c.text(x + QUICK_W + (CHEV_W - cw) / 2.0 + 0.5, y + QUICK_W / 2.0, CHEVRON, cf, t.muted);
+    } else {
+        c.rrect(x, y, w, QUICK_W, r, bg);
+        c.border(x, y, w, QUICK_W, r, t.border.max(1.0), line);
+    }
     if sel {
-        c.border(x - 3.0, y - 3.0, QUICK_W + 6.0, QUICK_W + 6.0, r + 2.0, 2.0, t.accent);
+        c.border(x - 3.0, y - 3.0, w + 6.0, QUICK_W + 6.0, r + 2.0, 2.0, t.accent);
     }
     let g = palette::entry_glyph(e);
     let gf = panel::icon(16.0);
@@ -706,6 +776,15 @@ pub fn click(app: &mut App, x: f32, y: f32) {
         Some(Hit::Agent(pid)) => crate::agents::jump(app, pid),
         Some(Hit::AgentBtn(pid, b)) => crate::agents::press(app, pid, b),
         Some(Hit::Quick(i)) => {
+            if let Some(p) = app.ui.pal.open.as_mut() {
+                p.area = Area::Left;
+                p.left_sel = i;
+            }
+            // A split button's icon toggles; the ▾ (QuickMenu) opens the view.
+            let toggle = palette::quick_entries(app).get(i).is_some_and(|e| e.alt.is_some());
+            run_quick(app, i, toggle);
+        }
+        Some(Hit::QuickMenu(i)) => {
             if let Some(p) = app.ui.pal.open.as_mut() {
                 p.area = Area::Left;
                 p.left_sel = i;
@@ -901,7 +980,12 @@ fn area_key(app: &mut App, area: Area, k: &KeyIn) -> bool {
                     app.ui.agent_sel = Some(app.core.agents.list.len() - 1);
                 }
                 Keysym::Up => {}
-                Keysym::Return | Keysym::KP_Enter => run_quick(app, i, false),
+                // Like a click on the icon: a split button toggles, Tab opens its view.
+                Keysym::Return | Keysym::KP_Enter => {
+                    let toggle = palette::quick_entries(app).get(i).is_some_and(|e| e.alt.is_some());
+                    run_quick(app, i, toggle);
+                }
+                Keysym::Tab if palette::quick_entries(app).get(i).is_some_and(palette::quick_opens) => run_quick(app, i, false),
                 Keysym::space => run_quick(app, i, true),
                 Keysym::Escape => close(app),
                 _ => return false,
@@ -960,6 +1044,26 @@ fn area_key(app: &mut App, area: Area, k: &KeyIn) -> bool {
 }
 
 pub fn scroll(app: &mut App, dy: f32) {
+    // Over the agents column: it scrolls by whole sessions.
+    let r = app.ui.agent_rect.get();
+    if let Some(p) = app.pointer_at.as_ref().filter(|p| p.role == Role::Card)
+        && (p.x as f32) >= r[0]
+        && (p.x as f32) < r[0] + r[2]
+        && (p.y as f32) >= r[1]
+        && (p.y as f32) < r[1] + r[3]
+    {
+        let Some(pal) = app.ui.pal.open.as_mut() else { return };
+        pal.wheel += dy;
+        let steps = (pal.wheel / 15.0).trunc() as i64;
+        if steps == 0 {
+            return;
+        }
+        pal.wheel -= steps as f32 * 15.0;
+        crate::agents::scroll(app, steps);
+        app.ui.agent_sel = None;
+        refresh(app);
+        return;
+    }
     if app.ui.pal.open.as_ref().is_some_and(|p| p.mode == palette::Mode::Setup) {
         // One row per wheel notch (dy in px, ~15 per notch).
         let rows = (dy / 15.0).round() as i64;

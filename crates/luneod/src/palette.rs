@@ -364,7 +364,7 @@ pub struct Palette {
     /// AI view at the last paint: (lines, visible lines, search hits).
     ai_lines: Cell<(usize, usize, usize)>,
     /// Wheel pixels not yet turned into lines/rows.
-    wheel: f32,
+    pub(crate) wheel: f32,
     /// Search in the AI view (Ctrl+F): text and current hit (wraps at the hit count).
     ai_find: Option<(String, usize)>,
     /// Picked lines of the AI view (anchor, head; indices into all its lines): Ctrl+C copies them.
@@ -1363,6 +1363,11 @@ pub fn quick_entries(app: &App) -> Vec<Entry> {
         }
     }
     v
+}
+
+/// Whether a quick setting opens a view of its own (drawn as a split button with ▾).
+pub fn quick_opens(e: &Entry) -> bool {
+    matches!(&e.run, Run::Menu(_)) || matches!(&e.run, Run::Call(c) if c.name == "panel.show")
 }
 
 /// Runs quick setting `i` (toggles stay in the card; audio, network and Bluetooth open their
