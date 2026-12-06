@@ -209,7 +209,8 @@ fn enroll_line(line: &str) -> Option<(&'static str, Option<bool>, bool)> {
         "enroll-swipe-too-short" => ("too short, again", None, false),
         "enroll-finger-not-centered" => ("not centred, again", None, false),
         "enroll-remove-and-retry" => ("lift the finger and try again", None, false),
-        "enroll-duplicate" => ("this finger is already enrolled", Some(false), false),
+        // Match-on-chip readers keep prints fprintd forgot (e.g. from before a reinstall).
+        "enroll-duplicate" => ("the reader already holds this finger (an old print?): sudo scripts/fprint-orphans.py", Some(false), false),
         "enroll-completed" => ("enrolled", Some(true), true),
         "enroll-data-full" => ("the reader is full", Some(false), false),
         "enroll-disconnected" => ("the reader went away", Some(false), false),
