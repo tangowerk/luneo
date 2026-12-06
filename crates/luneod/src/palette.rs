@@ -91,6 +91,24 @@ impl Kind {
         }
     }
 
+    /// Heading of the kind's group in the full palette's search results (B-079); empty: no
+    /// heading (calculator, shell, web, AI lines stay on top as they are).
+    fn group(self) -> &'static str {
+        match self {
+            Kind::App => "Apps",
+            Kind::Window => "Windows",
+            Kind::Key => "Keys",
+            Kind::Action => "Actions",
+            Kind::Setting => "Settings",
+            Kind::System | Kind::Menu => "System",
+            Kind::Device => "Bluetooth",
+            Kind::Sound => "Audio",
+            Kind::Net => "Network",
+            Kind::Undo => "Undo",
+            _ => "",
+        }
+    }
+
     /// Ranking bias for equal fuzzy scores.
     fn bias(self) -> f32 {
         match self {
@@ -1704,9 +1722,35 @@ fn search(app: &mut App) {
         }
         results.push(e);
     }
+    if fuzzy && !picker {
+        results = grouped(results);
+    }
     p.results = results;
     p.sel = 0;
     p.scroll = 0;
+}
+
+/// Search results of the full palette under group headings (Apps, Windows, Keys …): groups in the
+/// order of their best hit, ranking kept inside each; entries without a group stay first.
+fn grouped(results: Vec<Entry>) -> Vec<Entry> {
+    let mut order: Vec<&'static str> = Vec::new();
+    for e in &results {
+        let g = e.kind.group();
+        if !g.is_empty() && !order.contains(&g) {
+            order.push(g);
+        }
+    }
+    let (mut out, rest): (Vec<Entry>, Vec<Entry>) = results.into_iter().partition(|e| e.kind.group().is_empty());
+    for g in order {
+        for e in rest.iter().filter(|e| e.kind.group() == g) {
+            let mut e = e.clone();
+            e.group = g.to_string();
+            // The heading names the kind: no tag on the right.
+            e.tag = Some("");
+            out.push(e);
+        }
+    }
+    out
 }
 
 /// Bonus for `q` (lowercase words) found as whole words or word starts in `hay`.
@@ -3601,9 +3645,17 @@ pub fn paint_main(
         None => (&p.results, p.sel, p.scroll),
     };
     // Bluetooth groups its rows (paired / nearby): headings take about a row each.
-    let grouped = matches!(p.mode, Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Music) && p.sub.is_none();
-    let groups = if grouped { items.iter().map(|e| e.group.as_str()).filter(|g| !g.is_empty()).collect::<std::collections::BTreeSet<_>>().len() } else { 0 };
-    let rows = ((((y + h - 6.0 - cy) / ROW_H).floor() as usize).saturating_sub(groups)).max(1);
+    let grouped = p.sub.is_none()
+        && (matches!(p.mode, Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Music) || (p.mode == Mode::All && ws.is_none() && items.iter().any(|e| !e.group.is_empty())));
+    // Headings take about a row each: count those in the visible window.
+    let fit_rows = ((y + h - 6.0 - cy) / ROW_H).floor() as usize;
+    let groups = if grouped {
+        let end = (scroll + fit_rows).min(items.len());
+        (scroll..end).filter(|&i| !items[i].group.is_empty() && (i == scroll || items[i - 1].group != items[i].group)).count()
+    } else {
+        0
+    };
+    let rows = fit_rows.saturating_sub(groups).max(1);
     p.rows.set(rows);
     let mut scroll = scroll;
     follow(&sel, &mut scroll, rows);
