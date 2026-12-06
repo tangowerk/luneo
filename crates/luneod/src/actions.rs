@@ -2029,6 +2029,13 @@ fn panel_toggle(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: PanelParams = params(p)?;
     let mode = panel_mode(&p)?;
     let open = !palette::is_open(app) || app.ui.pal.open.as_ref().is_some_and(|x| x.mode != mode);
+    // Shared mode with a window holding the keyboard: the toggle focuses the panel instead.
+    if !open && crate::card::wants_keyboard(app) {
+        if !dry {
+            crate::card::take_keyboard(app);
+        }
+        return Ok(Outcome { effect: "panel focused".into(), inverse: None, key: None, state: json!({ "open": true }) });
+    }
     if !dry {
         if open { palette::open_mode(app, p.output, mode) } else { palette::close(app) }
     }

@@ -43,6 +43,8 @@ enum Row {
     Fade,
     /// `[panel] dim_pct`: darkening behind the open panel.
     Dim,
+    /// `[panel] shared`: other windows stay usable while the panel is open.
+    PanelShared,
     /// `[focus]`: 0 gray, 1 dark, 2 flash, 3 flash_pct, 4 flash_ms (B-099).
     Focus(usize),
 }
@@ -151,7 +153,7 @@ impl Page {
 fn rows(app: &App) -> Vec<Row> {
     let n = crate::wsmap::monitors(app).len();
     let mut r: Vec<Row> = (0..n).map(Row::Grid).collect();
-    r.extend([Row::LidDocked, Row::LidAlone, Row::ZoomStep, Row::Corner(0), Row::Corner(1), Row::Corner(2), Row::Corner(3), Row::CornerDelay, Row::CornerFull, Row::Fade, Row::Dim, Row::HyprAnim, Row::Focus(0), Row::Focus(1), Row::Focus(2), Row::Focus(3), Row::Focus(4), Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::ClaudeLimits, Row::Power(0), Row::Power(1), Row::Crash, Row::Automount]);
+    r.extend([Row::LidDocked, Row::LidAlone, Row::ZoomStep, Row::Corner(0), Row::Corner(1), Row::Corner(2), Row::Corner(3), Row::CornerDelay, Row::CornerFull, Row::PanelShared, Row::Fade, Row::Dim, Row::HyprAnim, Row::Focus(0), Row::Focus(1), Row::Focus(2), Row::Focus(3), Row::Focus(4), Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::ClaudeLimits, Row::Power(0), Row::Power(1), Row::Crash, Row::Automount]);
     r
 }
 
@@ -169,6 +171,7 @@ fn changed(app: &App, r: Row) -> bool {
         Row::Agent(i) => agent_val(&app.core.config.agents, i) != agent_val(&Default::default(), i),
         Row::Power(i) => power_val(&app.core.config.power, i) != power_val(&Default::default(), i),
         Row::Crash => app.core.config.crash.toasts != crate::config::CrashCfg::default().toasts,
+        Row::PanelShared => app.core.config.panel.shared != crate::config::PanelCfg::default().shared,
         Row::Automount => app.core.config.drives.automount != crate::config::DrivesCfg::default().automount,
         Row::ClaudeLimits => crate::agents::statusline_on(),
         Row::Corner(i) => app.core.config.corners.get(i) != crate::config::CornersCfg::default().get(i),
@@ -280,6 +283,10 @@ fn change(app: &mut App, r: Row, d: i64) {
             let key = if i == 0 { "profile_ac" } else { "profile_battery" };
             set(app, &format!("power.{key}"), (v != power_val(&def, i)).then_some(json!(v)));
         }
+        Row::PanelShared => {
+            let v = !app.core.config.panel.shared;
+            set(app, "panel.shared", (v != crate::config::PanelCfg::default().shared).then_some(json!(v)));
+        }
         Row::Crash => {
             let v = !app.core.config.crash.toasts;
             set(app, "crash.toasts", (v != crate::config::CrashCfg::default().toasts).then_some(json!(v)));
@@ -359,6 +366,11 @@ fn reset(app: &mut App, r: Row) {
         }
         Row::Power(i) => {
             set(app, if i == 0 { "power.profile_ac" } else { "power.profile_battery" }, None);
+            note(app, "back to luneo's default", false);
+            return;
+        }
+        Row::PanelShared => {
+            set(app, "panel.shared", None);
             note(app, "back to luneo's default", false);
             return;
         }
@@ -449,7 +461,7 @@ pub fn left(app: &mut App) -> bool {
             app.ui.setup.desktop.col -= 1;
             true
         }
-        Row::Grid(_) | Row::Agent(_) | Row::Crash | Row::Automount | Row::ClaudeLimits | Row::CornerFull | Row::HyprAnim | Row::Focus(2) => false,
+        Row::Grid(_) | Row::Agent(_) | Row::Crash | Row::PanelShared | Row::Automount | Row::ClaudeLimits | Row::CornerFull | Row::HyprAnim | Row::Focus(2) => false,
         _ => {
             change(app, r, -1);
             true
@@ -491,7 +503,7 @@ pub fn scroll(app: &mut App, delta: i64) {
 pub fn hint(app: &App) -> &'static str {
     match rows(app).get(app.ui.setup.desktop.sel) {
         Some(Row::Grid(_)) => "←→ workspace (or type 1…0) · space give it to this monitor · del split evenly · tab sections",
-        Some(Row::Agent(_) | Row::Crash | Row::Automount | Row::ClaudeLimits | Row::CornerFull | Row::HyprAnim | Row::Focus(2)) => "space on/off · del default · tab sections",
+        Some(Row::Agent(_) | Row::Crash | Row::PanelShared | Row::Automount | Row::ClaudeLimits | Row::CornerFull | Row::HyprAnim | Row::Focus(2)) => "space on/off · del default · tab sections",
         _ => "←→ change · del default · tab sections · esc back",
     }
 }
@@ -558,6 +570,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         Row::LidDocked => Some("Lid"),
         Row::ZoomStep => Some("Zoom · Super+Ctrl and the keys right of 0"),
         Row::Corner(0) => Some("Hot corners · push the pointer into a screen corner"),
+        Row::PanelShared => Some("Panel"),
         Row::Fade => Some("Effects · panel, toasts, OSD"),
         Row::Focus(0) => Some("Focus · the active window and the others"),
         Row::Agent(0) => Some("Agents · Claude Code sessions (panel, right column)"),
@@ -759,7 +772,16 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 c.text(lx + 36.0, ly, "Darken behind the panel", label_f, t.text);
                 what(c, "the desktop around the open panel");
                 chooser(c, &if v == 0 { "off".to_string() } else { format!("{v} %") });
-                meaning(c, if v == 0 { "the desktop stays as it is" } else { "Hyprland fades it in and out (speed: Setup → Animations)" });
+                meaning(
+                    c,
+                    if app.core.config.panel.shared {
+                        "not while other windows stay usable (Panel above)"
+                    } else if v == 0 {
+                        "the desktop stays as it is"
+                    } else {
+                        "Hyprland fades it in and out (speed: Setup → Animations)"
+                    },
+                );
             }
             Row::HyprAnim => {
                 c.text(lx + 36.0, ly, "Hyprland animation on top", label_f, t.text);
@@ -770,6 +792,11 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 c.text(lx + 36.0, ly, "Mount USB sticks and SD cards", label_f, t.text);
                 what(c, "when one is plugged in; a toast opens it, \"Eject …\" in the search removes it");
                 toggle(c, t, vx, ly, app.core.config.drives.automount);
+            }
+            Row::PanelShared => {
+                c.text(lx + 36.0, ly, "Keep other windows usable", label_f, t.text);
+                what(c, "a click beside the open panel focuses that window, the panel stays; its hotkey brings it back");
+                toggle(c, t, vx, ly, app.core.config.panel.shared);
             }
             Row::Crash => {
                 c.text(lx + 36.0, ly, "Tell me when a program crashes", label_f, t.text);
@@ -823,6 +850,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 None => "Grey and darker go through a copy of Hyprland's window shader that luneo keeps (~/.config/hypr/shaders).",
             },
             "←→ choose · space on/off · del: luneo's default",
+        ),
+        Some(Row::PanelShared) => (
+            "On: no darkening, the panel lets go of the keyboard when you click a window. Off: the panel holds the keyboard and a click beside it closes it.",
+            "space on/off · del: luneo's default (on)",
         ),
         Some(Row::Fade | Row::Dim | Row::HyprAnim) => (
             "The panel itself appears at once; only the darkening behind it fades (by Hyprland, in step with the display).",

@@ -274,6 +274,8 @@ pub struct App {
     seat: Option<wl_seat::WlSeat>,
     pub pointer_at: Option<PointerAt>,
     pub(crate) mods: Modifiers,
+    /// The luneo surface that has the keyboard (None: a window or nothing).
+    pub kb_role: Option<Role>,
     /// The seat's keymap as text (setup's key recording and key labels compile it on demand).
     pub keymap: Option<String>,
     pub theme: Theme,
@@ -350,6 +352,7 @@ pub fn connect(theme: Theme) -> Result<(App, EventLoop<'static, App>), String> {
         seat: None,
         pointer_at: None,
         mods: Modifiers::default(),
+        kb_role: None,
         keymap: None,
         theme,
         linger: osd::LINGER,
@@ -1398,8 +1401,13 @@ impl Dispatch2<ext_idle_notification_v1::ExtIdleNotificationV1, App> for IdleDat
 }
 
 impl KeyboardHandler for App {
-    fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32, _: &[u32], _: &[Keysym]) {}
-    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32) {
+    fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, s: &wl_surface::WlSurface, _: u32, _: &[u32], _: &[Keysym]) {
+        self.kb_role = self.role_of(s);
+    }
+    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, s: &wl_surface::WlSurface, _: u32) {
+        if self.role_of(s) == self.kb_role {
+            self.kb_role = None;
+        }
         ui::input(self, Input::KeyboardLeave);
     }
     fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {

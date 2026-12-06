@@ -382,6 +382,9 @@ pub struct PanelCfg {
     pub toast_max: u8,
     /// How much the desktop darkens behind the open panel, percent (0 = not at all).
     pub dim_pct: u8,
+    /// Other windows stay usable while the panel is open (clicking one focuses it, the panel
+    /// stays; no darkening). false: the panel holds the keyboard and a click outside closes it.
+    pub shared: bool,
 }
 
 impl Default for PanelCfg {
@@ -393,6 +396,7 @@ impl Default for PanelCfg {
             psi_memory_pct: 10,
             vpn_devices: Vec::new(),
             dim_pct: 40,
+            shared: true,
             toast_ms: 4000,
             toast_max: 3,
         }

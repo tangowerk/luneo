@@ -2059,7 +2059,14 @@ pub fn open_ai(app: &mut App) {
 }
 
 pub fn toggle(app: &mut App, output: Option<String>) {
-    if is_open(app) { close(app) } else { open(app, output) }
+    if crate::card::wants_keyboard(app) {
+        // Shared mode, a window has the keyboard: the hotkey brings the panel back into focus.
+        crate::card::take_keyboard(app);
+    } else if is_open(app) {
+        close(app)
+    } else {
+        open(app, output)
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
