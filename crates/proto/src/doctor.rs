@@ -1,0 +1,183 @@
+//! System check (B-095): what luneo needs outside the user's home (docs/system-requirements.md),
+//! shared by `luneo doctor` and Setup → System. Cheap checks only (files, PATH, one `busctl`
+//! call, /proc): it runs when the page opens.
+
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use serde::Serialize;
+
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    /// In place.
+    Ok,
+    /// Missing: a feature doesn't work.
+    Missing,
+    /// Something gets in the way (a second notification daemon …).
+    Warn,
+    /// Optional and absent: the feature just isn't offered.
+    Optional,
+}
+
+#[derive(Serialize, Debug, Clone)]
+pub struct Check {
+    pub id: &'static str,
+    pub group: &'static str,
+    pub label: &'static str,
+    /// What it is for.
+    pub what: &'static str,
+    pub level: Level,
+    /// The state seen, or how to fix it.
+    pub detail: String,
+    /// Arch package that provides it (offered for installation when missing or optional).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub package: Option<&'static str>,
+}
+
+fn has(bin: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(bin).is_file()))
+}
+
+/// Names on the system bus, running and activatable.
+fn system_names() -> Vec<String> {
+    let Ok(out) = Command::new("busctl").args(["--system", "--no-legend", "--no-pager", "list"]).stderr(Stdio::null()).output() else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.split_whitespace().next().map(str::to_string)).collect()
+}
+
+/// Process names (comm) of the user's processes.
+fn running() -> Vec<String> {
+    let uid = std::fs::metadata("/proc/self").map(|m| std::os::unix::fs::MetadataExt::uid(&m)).unwrap_or(u32::MAX);
+    let Ok(rd) = std::fs::read_dir("/proc") else { return Vec::new() };
+    rd.flatten()
+        .filter(|e| e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()))
+        .filter(|e| std::fs::metadata(e.path()).is_ok_and(|m| std::os::unix::fs::MetadataExt::uid(&m) == uid))
+        .filter_map(|e| std::fs::read_to_string(e.path().join("comm")).ok().map(|s| s.trim().to_string()))
+        .collect()
+}
+
+fn unit(args: &[&str]) -> String {
+    Command::new("systemctl").arg("--user").args(args).stderr(Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
+}
+
+/// Other programs that take a role luneod plays (only one may hold it).
+const RIVALS: &[(&str, &str)] = &[
+    ("mako", "notifications"),
+    ("dunst", "notifications"),
+    ("swaync", "notifications"),
+    ("fnott", "notifications"),
+    ("hypridle", "idle and lock"),
+    ("swayidle", "idle and lock"),
+    ("hyprpolkitagent", "polkit dialog"),
+    ("polkit-gnome-au", "polkit dialog"),
+    ("polkit-kde-auth", "polkit dialog"),
+    ("lxpolkit", "polkit dialog"),
+    ("mate-polkit", "polkit dialog"),
+];
+
+/// All checks. `daemon`: luneod's introspection when it runs (polkit registration).
+pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
+    let mut v = Vec::new();
+    let mut push = |id, group, label, what, level, detail: String, package| v.push(Check { id, group, label, what, level, detail, package });
+    let ok = |b: bool| if b { Level::Ok } else { Level::Missing };
+    let opt = |b: bool| if b { Level::Ok } else { Level::Optional };
+
+    // Core.
+    let hypr = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some();
+    push("hyprland", "Core", "Hyprland", "the compositor luneo runs on", ok(hypr || has("Hyprland")), if hypr { "running".into() } else if has("Hyprland") { "installed, not this session".into() } else { "not installed".into() }, Some("hyprland"));
+    let enabled = unit(&["is-enabled", "luneod.service"]);
+    let active = unit(&["is-active", "luneod.service"]);
+    let dev = unit(&["is-active", "luneod-dev.service"]) == "active";
+    push(
+        "luneod",
+        "Core",
+        "luneod service",
+        "starts luneo with the Hyprland session",
+        if enabled == "enabled" || dev { Level::Ok } else { Level::Missing },
+        if dev { "luneod-dev runs (development)".into() } else if enabled == "enabled" { format!("enabled, {active}") } else { "not enabled: systemctl --user enable --now luneod".into() },
+        None,
+    );
+    let icd = std::fs::read_dir("/usr/share/vulkan/icd.d").map(|d| d.flatten().any(|e| !e.file_name().to_string_lossy().contains("lvp"))).unwrap_or(false);
+    push("vulkan", "Core", "Vulkan driver", "luneo draws with the GPU", ok(icd), if icd { "found".into() } else { "no Vulkan driver (vulkan-radeon, vulkan-intel or nvidia-utils)".into() }, None);
+    let pam = Path::new("/etc/pam.d/luneo").is_file();
+    push("pam", "Core", "PAM service", "the lock screen and polkit dialog check your password", ok(pam), if pam { "/etc/pam.d/luneo".into() } else { "missing: sudo install -m644 pam/luneo /etc/pam.d/luneo (the package installs it)".into() }, None);
+    match daemon.and_then(|d| d.pointer("/polkit")) {
+        Some(p) if p["enabled"] != false => {
+            let reg = p["registered"] == true;
+            let err = p.get("error").and_then(|e| e.as_str()).unwrap_or("another agent may hold the session");
+            push("polkit-agent", "Core", "Polkit agent", "password dialogs for system changes", if reg { Level::Ok } else { Level::Warn }, if reg { "luneod is the agent".into() } else { format!("not registered: {err}") }, None);
+        }
+        _ => {}
+    }
+
+    // System services (system bus).
+    let names = system_names();
+    let bus = |n: &str| names.iter().any(|x| x == n);
+    push("upower", "System services", "UPower", "battery and power source", ok(bus("org.freedesktop.UPower")), String::new(), Some("upower"));
+    push("udisks2", "System services", "UDisks2", "mount USB sticks and SD cards", opt(bus("org.freedesktop.UDisks2")), String::new(), Some("udisks2"));
+    push("power-profiles", "System services", "Power profiles", "profile per power source", opt(bus("org.freedesktop.UPower.PowerProfiles") || bus("net.hadess.PowerProfiles")), String::new(), Some("power-profiles-daemon"));
+    push("networkmanager", "System services", "NetworkManager", "network mode, Wi-Fi, wired check", opt(bus("org.freedesktop.NetworkManager")), String::new(), Some("networkmanager"));
+    push("bluez", "System services", "BlueZ", "Bluetooth mode", opt(bus("org.bluez")), String::new(), Some("bluez"));
+    push("fprintd", "System services", "fprintd", "fingerprint in the lock screen and polkit dialog", opt(bus("net.reactivated.Fprint")), String::new(), Some("fprintd"));
+
+    // Programs.
+    push("systemd-run", "Programs", "systemd-run", "each app in its own scope", ok(has("systemd-run")), String::new(), None);
+    push("gsettings", "Programs", "gsettings", "GTK apps follow luneo's theme", opt(has("gsettings")), String::new(), Some("glib2"));
+    push("tesseract", "Programs", "Tesseract", "text recognition in captures", opt(has("tesseract")), String::new(), Some("tesseract"));
+    if has("tesseract") {
+        let langs = Command::new("tesseract").arg("--list-langs").stderr(Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+        let eng = langs.lines().any(|l| l.trim() == "eng");
+        push("tesseract-eng", "Programs", "Tesseract English", "OCR language data", opt(eng), String::new(), Some("tesseract-data-eng"));
+    }
+    push("mpv", "Programs", "mpv", "music mode playback", opt(has("mpv")), String::new(), Some("mpv"));
+    let mpris = Path::new("/etc/mpv/scripts/mpris.so").exists() || Path::new("/usr/lib/mpv-mpris/mpris.so").exists();
+    push("mpv-mpris", "Programs", "mpv-mpris", "music in the media row, media keys", opt(mpris), String::new(), Some("mpv-mpris"));
+    push("yt-dlp", "Programs", "yt-dlp", "music mode search", opt(has("yt-dlp")), String::new(), Some("yt-dlp"));
+    push("claude", "Programs", "Claude Code", "the panel AI and agents", opt(has("claude")), if has("claude") { String::new() } else { "see claude.ai/code".into() }, None);
+
+    // Root helpers.
+    let net = crate::helper("net-reset").is_file() && crate::polkit_action("org.luneo.net-reset").is_some();
+    push("net-reset", "Root helpers", "Network adapter reset", "unstick a hung USB network adapter", opt(net), if net { String::new() } else { "comes with the package (or sudo scripts/install-net-helper.sh)".into() }, None);
+    let chromium = ["google-chrome-stable", "chromium", "brave", "microsoft-edge-stable"].iter().any(|b| has(b));
+    if chromium {
+        let browser = crate::helper("browser-color").is_file() && (crate::polkit_action("org.luneo.browser-color").is_some() || Path::new("/etc/sudoers.d/luneo-browser-color").exists());
+        push("browser-color", "Root helpers", "Browser colour", "Chrome follows luneo's theme colour", opt(browser), if browser { String::new() } else { "comes with the package (or sudo scripts/install-browser-helper.sh)".into() }, None);
+    }
+
+    // Programs that take a role luneod plays.
+    let procs = running();
+    for (bin, role) in RIVALS {
+        if procs.iter().any(|p| p == bin) {
+            push("rival", "Conflicts", "Second daemon", "only one program can hold this role", Level::Warn, format!("{bin} runs and wants the {role}: remove it from your autostart"), None);
+        }
+    }
+    v
+}
+
+/// Missing or optional packages of `checks`, for one `pacman -S`.
+pub fn packages(checks: &[Check], with_optional: bool) -> Vec<&'static str> {
+    let mut v: Vec<&'static str> = checks
+        .iter()
+        .filter(|c| c.level == Level::Missing || (with_optional && c.level == Level::Optional))
+        .filter_map(|c| c.package)
+        .collect();
+    v.dedup();
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runs_and_lists_packages() {
+        let c = run(None);
+        assert!(c.iter().any(|c| c.id == "upower"));
+        let mut fake = c.clone();
+        fake.push(Check { id: "x", group: "g", label: "l", what: "w", level: Level::Optional, detail: String::new(), package: Some("pkg-x") });
+        assert!(packages(&fake, true).contains(&"pkg-x"));
+        assert!(!packages(&fake, false).contains(&"pkg-x"));
+    }
+}

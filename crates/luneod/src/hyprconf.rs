@@ -570,7 +570,7 @@ fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
 }
 
 /// "20261205-013012" (local time), the stamp of `*.luneo-bak-*` files.
-fn stamp() -> String {
+pub(crate) fn stamp() -> String {
     let now = unsafe { libc::time(std::ptr::null_mut()) };
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     unsafe { libc::localtime_r(&now, &mut tm) };

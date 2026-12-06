@@ -23,6 +23,7 @@ pub mod focusfx;
 pub mod music;
 pub mod wired;
 pub mod setup_lists;
+pub mod setup_system;
 pub mod bluetooth;
 pub mod network;
 pub mod monitors;

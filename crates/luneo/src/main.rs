@@ -63,6 +63,7 @@ usage: luneo [--json] <command>
   introspect             surfaces, state, config, actions as JSON
   subscribe [prefix …]   print events until interrupted
   reload                 re-read luneo.toml now
+  doctor [--all] [--json]  system check: what luneo needs outside your home, what's missing
   uninstall [--dry-run] [--yes]
                          undo what luneo changed outside its own files (Hyprland loader, theme
                          includes, GTK, Claude Code hook …); TTY-safe
@@ -110,6 +111,51 @@ impl Conn {
         }
         serde_json::from_str(&s).map_err(|e| e.to_string())
     }
+}
+
+/// `luneo doctor`: the system check (B-095), grouped; exit 1 when something required is missing.
+fn doctor(raw_json: bool, all: bool) -> ExitCode {
+    use luneo_proto::doctor::{self, Level};
+    let daemon = Conn::open().ok().and_then(|mut c| c.call(method::INTROSPECT, Json::Null).ok()).and_then(|r| r.result);
+    let checks = doctor::run(daemon.as_ref());
+    if raw_json {
+        println!("{}", serde_json::to_string_pretty(&checks).unwrap_or_default());
+    } else {
+        let mut group = "";
+        for c in &checks {
+            if !all && c.level == Level::Ok {
+                continue;
+            }
+            if c.group != group {
+                group = c.group;
+                println!("{group}");
+            }
+            let mark = match c.level {
+                Level::Ok => "ok  ",
+                Level::Missing => "MISS",
+                Level::Warn => "WARN",
+                Level::Optional => "opt ",
+            };
+            let detail = if c.detail.is_empty() { String::new() } else { format!(" ({})", c.detail) };
+            println!("  {mark} {}: {}{detail}", c.label, c.what);
+        }
+        if daemon.is_none() {
+            println!("luneod isn't reachable: checks that need it were skipped");
+        }
+        let need = doctor::packages(&checks, false);
+        let want = doctor::packages(&checks, true);
+        if !need.is_empty() {
+            println!("Install what's missing: sudo pacman -S --needed {}", need.join(" "));
+        }
+        if want.len() > need.len() {
+            println!("With the optional features: sudo pacman -S --needed {}", want.join(" "));
+        }
+        let shown = checks.iter().filter(|c| c.level != Level::Ok).count();
+        if shown == 0 {
+            println!("Everything luneo needs is in place ({} checks; --all lists them).", checks.len());
+        }
+    }
+    if checks.iter().any(|c| c.level == Level::Missing) { ExitCode::FAILURE } else { ExitCode::SUCCESS }
 }
 
 /// Claude Code's PermissionRequest hook (M14c): hands the question to luneod and waits for the
@@ -160,6 +206,9 @@ fn main() -> ExitCode {
     }
     if args[0] == "claude-permission" {
         return claude_permission();
+    }
+    if args[0] == "doctor" {
+        return doctor(raw_json, args.iter().any(|a| a == "--all"));
     }
     if args[0] == "uninstall" {
         // `--restore` was required before 2026-12-06; still accepted.

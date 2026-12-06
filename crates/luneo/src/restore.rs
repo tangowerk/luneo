@@ -18,6 +18,8 @@ use std::process::{Command, ExitCode, Stdio};
 const LOADER_MARKER: &str = "-- luneo: generated Hyprland config";
 /// Rendered app theme files (M8d); includes, imports and links pointing here are luneo's.
 const APPTHEME_DIR: &str = "/luneo/theme/";
+/// The comment Setup → System writes above an include line (setup_system.rs).
+const INCLUDE_COMMENT: &str = "# luneo's colours (luneo uninstall removes this line)";
 /// Marker of luneo's shader copy (focusfx::MARKER).
 const SHADER_MARKER: &str = "// luneo: generated, do not edit";
 /// GTK keys luneo sets on a theme switch (apptheme.rs); their values before the first one are
@@ -117,6 +119,9 @@ pub fn drop_theme_include(text: &str) -> Option<String> {
     }
     let mut out = String::with_capacity(text.len());
     for line in text.split_inclusive('\n') {
+        if line.trim() == INCLUDE_COMMENT {
+            continue;
+        }
         if !line.contains(APPTHEME_DIR) {
             out.push_str(line);
             continue;
@@ -403,6 +408,8 @@ mod tests {
         assert_eq!(drop_theme_include(foot).unwrap(), "[main]\nfont=x\n");
         let ala = "[general]\nimport = [\"~/a.toml\", \"~/.local/state/luneo/theme/alacritty.toml\"]\n";
         assert_eq!(drop_theme_include(ala).unwrap(), "[general]\nimport = [\"~/a.toml\"]\n");
+        let added = "font_size 11\n# luneo's colours (luneo uninstall removes this line)\ninclude /s/luneo/theme/kitty.conf\n";
+        assert_eq!(drop_theme_include(added).unwrap(), "font_size 11\n");
         let ghostty = "config-file = ~/.local/state/luneo/theme/ghostty.conf\n";
         assert_eq!(drop_theme_include(ghostty).unwrap(), "");
         assert!(drop_theme_include("include other.conf\n").is_none());

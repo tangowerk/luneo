@@ -15,6 +15,7 @@ pub const MAX_LINE: usize = 64 * 1024;
 
 /// Methods besides the actions themselves.
 pub mod claude;
+pub mod doctor;
 
 pub mod method {
     /// `{"name","params"?,"dry_run"?,"confirm"?}` → [`super::RunResult`]

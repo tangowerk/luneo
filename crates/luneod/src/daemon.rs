@@ -283,6 +283,7 @@ pub fn run() -> Result<(), String> {
     }
     crate::agents::start(&mut app);
     crate::crash::start(&mut app);
+    crate::setup_system::welcome(&mut app);
     crate::drives::start(&mut app);
     audio::start(&mut app);
     backlight::start(&mut app);

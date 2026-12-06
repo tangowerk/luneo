@@ -1063,6 +1063,7 @@ pub fn snapshot(app: &mut App, scale: f32, query: &str) -> Result<Vec<(String, (
         ("setup-animations-edit".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-desktop".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-desktop-effects".into(), palette::Mode::Setup, String::new(), (ow, oh)),
+        ("setup-system".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-desktop-end".into(), palette::Mode::Setup, String::new(), (ow, oh)),
     ];
     if !query.is_empty() {
