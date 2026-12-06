@@ -127,7 +127,7 @@ pub fn key_id(layout: Option<&Layout>, key: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -142,7 +142,7 @@ mod tests {
         assert_eq!(bind_key(None, 0, Keysym::ssharp), None);
     }
 
-    fn german() -> Layout {
+    pub(crate) fn german() -> Layout {
         let ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
         let km = xkb::Keymap::new_from_names(&ctx, "", "", "de", "", None, xkb::KEYMAP_COMPILE_NO_FLAGS).expect("de keymap");
         Layout::compile(&km.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1)).expect("compile")

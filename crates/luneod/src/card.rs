@@ -238,7 +238,10 @@ pub fn take_keyboard(app: &mut App) {
 pub fn load_lookup(app: &mut App) {
     let Some(h) = app.core.hypr.as_ref().filter(|h| h.connected) else { return };
     match h.request("j/binds") {
-        Ok(j) => app.ui.card.lookup = crate::lookup::from_binds(&j, &[]),
+        Ok(j) => {
+            let layout = app.keymap.as_deref().and_then(crate::keymap::Layout::compile);
+            app.ui.card.lookup = crate::lookup::from_binds(&j, &[], layout.as_ref());
+        }
         Err(e) => eprintln!("luneod: lookup: {e}"),
     }
 }

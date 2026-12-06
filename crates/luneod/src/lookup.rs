@@ -26,6 +26,9 @@ struct Bind {
     modmask: u32,
     #[serde(default)]
     key: String,
+    /// xkb key code of a `code:N` bind (its `key` is empty).
+    #[serde(default)]
+    keycode: u32,
     #[serde(default)]
     description: String,
     #[serde(default)]
@@ -122,9 +125,21 @@ fn numbered(desc: &str) -> Option<(&str, u32)> {
     Some((head, n.parse().ok()?))
 }
 
-/// Builds the groups from `j/binds` JSON (`focus`: descriptions of launch-or-focus binds).
-pub fn from_binds(json: &str, focus: &[String]) -> Vec<Group> {
-    let binds: Vec<Bind> = serde_json::from_str(json).unwrap_or_default();
+/// Builds the groups from `j/binds` JSON (`focus`: descriptions of launch-or-focus binds;
+/// `layout` labels `code:N` keys, B-072).
+pub fn from_binds(json: &str, focus: &[String], layout: Option<&crate::keymap::Layout>) -> Vec<Group> {
+    let mut binds: Vec<Bind> = serde_json::from_str(json).unwrap_or_default();
+    // `code:N` binds report an empty key and their key code: name the key by the layout's
+    // symbol (numbered ones like "Switch to workspace 3" are merged into one row below).
+    for b in &mut binds {
+        if b.key.is_empty()
+            && b.keycode > 0
+            && numbered(&b.description).is_none()
+            && let Some(sym) = layout.and_then(|l| l.sym(b.keycode))
+        {
+            b.key = xkbcommon::xkb::keysym_get_name(sym);
+        }
+    }
     let mut groups: Vec<Group> = GROUPS.iter().map(|g| Group { name: g, rows: Vec::new() }).collect();
     // Numbered binds whose key Hyprland lost (`code:N` keys report an empty key): one row per
     // description head and modifiers.
@@ -150,7 +165,7 @@ pub fn from_binds(json: &str, focus: &[String]) -> Vec<Group> {
         }
         seen.push(id);
         let mut keys: Vec<String> = MODS.iter().filter(|m| b.modmask & m.0 != 0).map(|m| m.1.to_string()).collect();
-        keys.push(key_chip(&b.key));
+        keys.push(if b.keycode > 0 { crate::keymap::key_label(layout, &format!("code:{}", b.keycode)) } else { key_chip(&b.key) });
         let runnable = !b.mouse && !b.key.starts_with("mouse") && !b.key.eq_ignore_ascii_case("super_l");
         let combo = runnable.then(|| {
             let mut c: Vec<&str> = MODS.iter().filter(|m| b.modmask & m.0 != 0).map(|m| m.2).collect();
@@ -234,6 +249,22 @@ pub fn count(groups: &[Group]) -> usize {
 mod tests {
     use super::*;
 
+    #[test]
+    fn code_binds_get_layout_names() {
+        let json = r#"[{"modmask":68,"key":"","keycode":20,"description":"Zoom out","has_description":true},
+            {"modmask":64,"key":"","keycode":10,"description":"Switch to workspace 1","has_description":true},
+            {"modmask":64,"key":"","keycode":11,"description":"Switch to workspace 2","has_description":true}]"#;
+        let l = crate::keymap::tests::german();
+        let g = from_binds(json, &[], Some(&l));
+        let rows: Vec<&Row> = g.iter().flat_map(|g| &g.rows).collect();
+        let zoom = rows.iter().find(|r| r.name == "Zoom out").expect("zoom row");
+        assert_eq!(zoom.keys, ["Super", "Ctrl", "ß"]);
+        assert_eq!(zoom.combo.as_deref(), Some("super+ctrl+ssharp"));
+        assert!(rows.iter().any(|r| r.name == "Switch to workspace 1–2"));
+        // Without a layout the bind stays out (no key name to show).
+        assert!(!from_binds(json, &[], None).iter().flat_map(|g| &g.rows).any(|r| r.name == "Zoom out"));
+    }
+
     const BINDS: &str = r#"[
       {"modmask":64,"key":"RETURN","description":"Terminal","has_description":true,"submap":"","mouse":false},
       {"modmask":64,"key":"","description":"Switch to workspace 1","has_description":true,"submap":"","mouse":false},
@@ -247,7 +278,7 @@ mod tests {
 
     #[test]
     fn groups_merges_and_combos() {
-        let g = from_binds(BINDS, &["Obsidian".into()]);
+        let g = from_binds(BINDS, &["Obsidian".into()], None);
         let apps = g.iter().find(|g| g.name == "Apps").unwrap();
         assert_eq!(apps.rows[0].keys, vec!["Super", "Return"]);
         assert_eq!(apps.rows[0].combo.as_deref(), Some("super+RETURN"));
