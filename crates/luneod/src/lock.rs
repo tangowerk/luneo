@@ -510,7 +510,15 @@ pub fn suspend(app: &mut App) -> Result<(), String> {
     let mgr = g.conn.with_proxy(LOGIND, LOGIND_PATH, CALL);
     let r = mgr.method_call::<(), _, _, _>(MANAGER, "Suspend", (false,)).map_err(|e| format!("suspend: {e}"));
     let _ = g.conn.process(Duration::ZERO);
+    pump_soon(app);
     r
+}
+
+/// Handles signals that arrived during a blocking call (PrepareForSleep comes right after a
+/// Suspend reply): libdbus has read them already, so epoll won't report them again, and the
+/// lock would only start after resume (seen 2026-12-06: logind's delay ran out unlocked).
+fn pump_soon(app: &mut App) {
+    let _ = app.handle().insert_idle(pump);
 }
 
 /// Calls a logind manager power method (`Suspend`, `Hibernate`, `Reboot`, `PowerOff`) with
@@ -520,6 +528,7 @@ pub fn power(app: &mut App, method: &str) -> Result<(), String> {
     let mgr = g.conn.with_proxy(LOGIND, LOGIND_PATH, CALL);
     let r = mgr.method_call::<(), _, _, _>(MANAGER, method, (true,)).map_err(|e| format!("{}: {e}", method.to_lowercase()));
     let _ = g.conn.process(Duration::ZERO);
+    pump_soon(app);
     r
 }
 
