@@ -18,7 +18,10 @@ use crate::app::App;
 use crate::items::{self, Target, Urgency};
 
 /// Root helper (scripts/install-net-helper.sh), run through pkexec.
-pub const HELPER: &str = "/usr/local/lib/luneo/net-reset";
+/// Root helper (`luneo_proto::helper`): /usr/lib/luneo (package) or /usr/local/lib/luneo (scripts/).
+pub fn helper() -> std::path::PathBuf {
+    luneo_proto::helper("net-reset")
+}
 /// Longer than one DHCP attempt of NetworkManager (45 s).
 const STUCK_AFTER: Duration = Duration::from_secs(50);
 const CHECK_EVERY: Duration = Duration::from_secs(15);
@@ -130,7 +133,7 @@ pub fn reset(app: &mut App, iface: Option<&str>, dry: bool) -> Result<String, St
     if !is_usb(&iface) {
         return Err(format!("{iface} is not a USB adapter: luneo can only reset those"));
     }
-    if !std::path::Path::new(HELPER).exists() {
+    if !helper().is_file() {
         return Err("the reset helper isn't installed: sudo scripts/install-net-helper.sh".into());
     }
     let effect = format!("reset network adapter {iface}");
@@ -142,7 +145,7 @@ pub fn reset(app: &mut App, iface: Option<&str>, dry: bool) -> Result<String, St
     }
     app.core.wired.resetting = true;
     crate::status::set(app, ITEM, None);
-    let argv = vec!["pkexec".to_string(), HELPER.to_string(), iface.clone()];
+    let argv = vec!["pkexec".to_string(), helper().to_string_lossy().into_owned(), iface.clone()];
     let r = crate::spawn::spawn(
         app,
         &argv,
@@ -178,7 +181,7 @@ pub fn state(app: &App) -> Json {
         "waiting_s": st.since.map(|(t, _)| t.elapsed().as_secs()),
         "toasted": st.toasted,
         "resetting": st.resetting,
-        "helper": std::path::Path::new(HELPER).exists(),
+        "helper": helper().is_file(),
         "usb": wired(app).is_some_and(|(i, _)| is_usb(&i)),
     })
 }

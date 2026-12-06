@@ -27,9 +27,7 @@ rm -rf "$share/backgrounds"
 for d in "$repo"/assets/themes/*/backgrounds; do
   install -Dm644 -t "$share/themes/$(basename "$(dirname "$d")")/backgrounds" "$d"/*
 done
-# Omarchy shell plugin that routes the shell's `lock` IPC target to `luneo lock` (copied into
-# ~/.config/omarchy/plugins only when switching; see docs/m7b-polkit.md).
-install -Dm644 -t "$share/omarchy/luneo.lock" "$repo"/contrib/omarchy/luneo.lock/*
+rm -rf "$share/omarchy"
 
 mkdir -p "$unitdir"
 sed -e "s|^ExecStart=.*|ExecStart=$bin/luneod|" \

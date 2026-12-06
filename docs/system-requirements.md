@@ -17,12 +17,16 @@ that needs root, a system package or a system service adds its row here when it 
 | `systemd-coredump` | crash toasts (B-051) | `/var/lib/systemd/coredump` readable | present (systemd) | — |
 | `fprintd` | fingerprint in lock screen and polkit dialog | `net.reactivated.Fprint` | missing since the reinstall | `optdepends` |
 | `/usr/local/lib/luneo/net-reset` + polkit action `org.luneo.net-reset` | reset a hung USB network adapter | `introspect .wired.helper` | `sudo scripts/install-net-helper.sh` | `/usr/lib/luneo/net-reset` + `/usr/share/polkit-1/actions/` |
-| `/usr/local/lib/luneo/browser-color` + `/etc/sudoers.d/luneo-browser-color` | Chrome theme colour (M8d) | `introspect .apptheme` | `sudo scripts/install-browser-helper.sh` | `/usr/lib/luneo/browser-color`; replace the sudoers rule by a polkit action (allow_active yes) |
+| `/usr/local/lib/luneo/browser-color` + `/etc/sudoers.d/luneo-browser-color` | Chrome theme colour (M8d) | `introspect .apptheme` | `sudo scripts/install-browser-helper.sh` | `/usr/lib/luneo/browser-color` + polkit action `org.luneo.browser-color` (allow_active yes; luneod uses pkexec when the action file exists) |
+| `/etc/pam.d/luneo` | lock screen and polkit dialog password check (M7a) | file present | `sudo install -m644 pam/luneo /etc/pam.d/luneo` | `/etc/pam.d/luneo` (backup) |
+| `systemd-run` (systemd) | each app in its own scope (B-049) | `command -v systemd-run` | present | — (systemd) |
+| `tesseract` + data | text recognition in captures | `tesseract --list-langs` | present | `optdepends` |
 | luneod as the only polkit agent | polkit dialog (M7b) | `introspect .polkit.error` | other agents disabled | conflict note / check for running agents |
 | hyprland-protocols (CTM XML) | nightlight (B-083) | — | vendored in the repo, build only | — |
 
-Not yet decided: helper paths. luneod looks in `/usr/local/lib/luneo` (dev install); the package
-will use `/usr/lib/luneo`. luneod should try both (package first) before the AUR release.
+Helper paths: luneod tries `/usr/lib/luneo` (package) before `/usr/local/lib/luneo` (scripts/)
+(`luneo_proto::helper`). The package: `packaging/aur/luneo-git/PKGBUILD` (B-047), local test build
+`scripts/test-pkgbuild.sh`.
 
 ## Changes to other programs' configs in the user's home
 

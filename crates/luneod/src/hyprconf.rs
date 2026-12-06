@@ -2,7 +2,7 @@
 //!
 //! luneo's shipped defaults (`assets/hypr/defaults.toml`, compiled in) merged with `[hypr]` of
 //! luneo.toml become `~/.config/hypr/luneo.lua`; `hyprland.lua` is a loader written by luneo. The
-//! first run backs the old `hyprland.lua` up (`*.luneo-bak-<stamp>`, `luneo uninstall --restore`
+//! first run backs the old `hyprland.lua` up (`*.luneo-bak-<stamp>`, `luneo uninstall`
 //! puts it back) and imports what belongs to this machine: the monitor layout and the keyboard
 //! layout as Hyprland runs them now.
 //!

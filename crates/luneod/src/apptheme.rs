@@ -28,7 +28,10 @@ use crate::theme::{Theme, ThemeName};
 /// Largest template read.
 const MAX_TEMPLATE: u64 = 256 * 1024;
 /// Root helper that writes the Chrome theme colour policy (installed by KC with sudo).
-pub const BROWSER_HELPER: &str = "/usr/local/lib/luneo/browser-color";
+/// Root helper for the browser colour (`luneo_proto::helper`).
+fn browser_helper() -> std::path::PathBuf {
+    luneo_proto::helper("browser-color")
+}
 
 pub type Palette = BTreeMap<String, String>;
 
@@ -498,6 +501,22 @@ fn gtk(app: &mut App, p: &Palette) {
     if applied().get("gtk") == Some(&want) {
         return;
     }
+    // The user's values before luneo's first theme, for `luneo uninstall` (restore.rs reads
+    // `gtk_orig`: color-scheme|gtk-theme|accent-color as gsettings prints them).
+    if !applied().contains_key("gtk_orig") {
+        let get = |k: &str| {
+            std::process::Command::new("gsettings")
+                .args(["get", "org.gnome.desktop.interface", k])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        };
+        let vals: Option<Vec<String>> = ["color-scheme", "gtk-theme", "accent-color"].iter().map(|k| get(k)).collect();
+        if let Some(v) = vals {
+            remember("gtk_orig", &v.join("|"));
+        }
+    }
     let set = |k: &str, v: &str| {
         ["gsettings", "set", "org.gnome.desktop.interface", k, v].iter().map(|s| s.to_string()).collect::<Vec<_>>()
     };
@@ -520,11 +539,15 @@ fn browser(app: &mut App, p: &Palette, ps: &[Proc]) {
     let Some(bg) = p.get("browser").or_else(|| p.get("background")) else { return };
     let color: String = bg.chars().skip(1).take(6).collect::<String>().to_lowercase();
     app.core.apptheme.browser = Some(color.clone());
-    if !Path::new(BROWSER_HELPER).is_file() || applied().get("browser") == Some(&color) {
+    if !browser_helper().is_file() || applied().get("browser") == Some(&color) {
         return;
     }
     let chrome_running = ps.iter().any(|p| p.comm == "chrome");
-    let argv: Vec<String> = ["sudo", "-n", BROWSER_HELPER, &color].iter().map(|s| s.to_string()).collect();
+    // The package allows it through polkit (allow_active yes, no dialog); the manual install
+    // through a sudoers rule.
+    let h = browser_helper().to_string_lossy().into_owned();
+    let pre: &[&str] = if luneo_proto::polkit_action("org.luneo.browser-color").is_some() { &["pkexec"] } else { &["sudo", "-n"] };
+    let argv: Vec<String> = pre.iter().copied().chain([h.as_str(), color.as_str()]).map(|s| s.to_string()).collect();
     let c2 = color.clone();
     let res = crate::spawn::spawn(
         app,
@@ -669,7 +692,7 @@ pub fn state(app: &App) -> Json {
         "ms": a.ms,
         "gtk": a.gtk,
         "browser": a.browser,
-        "browser_helper": Path::new(BROWSER_HELPER).is_file(),
+        "browser_helper": browser_helper().is_file(),
     })
 }
 

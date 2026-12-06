@@ -156,6 +156,20 @@ pub fn socket_path() -> Result<PathBuf, String> {
     Ok(PathBuf::from(dir).join(format!("luneo-{display}.sock")))
 }
 
+/// Where root helpers live: the package's dir first, then the manual install's (scripts/).
+pub const HELPER_DIRS: [&str; 2] = ["/usr/lib/luneo", "/usr/local/lib/luneo"];
+
+/// Path of root helper `name`: the first one installed, else where the package puts it.
+pub fn helper(name: &str) -> PathBuf {
+    HELPER_DIRS.iter().map(|d| PathBuf::from(d).join(name)).find(|p| p.is_file()).unwrap_or_else(|| PathBuf::from(HELPER_DIRS[0]).join(name))
+}
+
+/// The polkit action file of `id` (`/usr/share/polkit-1/actions/<id>.policy`), if installed.
+pub fn polkit_action(id: &str) -> Option<PathBuf> {
+    let p = PathBuf::from(format!("/usr/share/polkit-1/actions/{id}.policy"));
+    p.is_file().then_some(p)
+}
+
 // ---------------------------------------------------------------------------------------------
 // Shortcut argument parsing, shared by the CLI and the palette.
 

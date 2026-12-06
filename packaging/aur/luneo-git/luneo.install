@@ -1,0 +1,18 @@
+post_install() {
+  cat <<'MSG'
+luneo: start it in your Hyprland session with
+  systemctl --user enable --now luneod
+luneod writes ~/.config/hypr/hyprland.lua as a loader of its generated config (your file is kept
+as hyprland.lua.luneo-bak-*). It is the session's notification daemon, polkit agent, lock screen
+and idle manager: stop others (mako, hypridle, hyprpolkitagent …). `luneo doctor` lists what is
+missing; `luneo uninstall` undoes luneo's changes in your home.
+MSG
+}
+
+post_upgrade() {
+  echo 'luneo: restart it with  systemctl --user restart luneod'
+}
+
+pre_remove() {
+  echo 'luneo: run `luneo uninstall` as your user first (Hyprland config, theme includes, Claude Code hook).'
+}

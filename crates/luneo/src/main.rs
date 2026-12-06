@@ -63,8 +63,9 @@ usage: luneo [--json] <command>
   introspect             surfaces, state, config, actions as JSON
   subscribe [prefix …]   print events until interrupted
   reload                 re-read luneo.toml now
-  uninstall --restore [--dry-run] [--yes]
-                         give the desktop back to Omarchy (undo luneo's switches; TTY-safe)
+  uninstall [--dry-run] [--yes]
+                         undo what luneo changed outside its own files (Hyprland loader, theme
+                         includes, GTK, Claude Code hook …); TTY-safe
   claude-statusline      Claude Code's status line command (keeps the subscription limits for the panel)
   claude-permission      Claude Code's PermissionRequest hook: the question waits in luneo's panel
   ping
@@ -161,8 +162,9 @@ fn main() -> ExitCode {
         return claude_permission();
     }
     if args[0] == "uninstall" {
-        if args.get(1).map(String::as_str) != Some("--restore") {
-            eprintln!("usage: luneo uninstall --restore [--dry-run] [--yes]");
+        // `--restore` was required before 2026-12-06; still accepted.
+        if args[1..].iter().any(|a| a != "--restore") {
+            eprintln!("usage: luneo uninstall [--dry-run] [--yes]");
             return ExitCode::from(2);
         }
         return restore::run(dry_run, yes);

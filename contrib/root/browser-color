@@ -1,5 +1,6 @@
 #!/bin/bash
-# luneo: writes the browser theme colour policy (root helper, called as `sudo -n` by luneod).
+# luneo: writes the browser theme colour policy (root helper; luneod runs it with pkexec (package,
+# polkit action org.luneo.browser-color, no password for the active session) or `sudo -n` (manual).
 # Takes exactly six lowercase hex digits; writes only color.json into fixed Chromium-family
 # policy dirs that already exist. Installed by scripts/install-browser-helper.sh.
 set -euo pipefail
