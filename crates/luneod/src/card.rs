@@ -1189,7 +1189,8 @@ pub fn snapshot(app: &mut App, scale: f32, query: &str) -> Result<Vec<(String, (
         ("setup-desktop".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-desktop-effects".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-system".into(), palette::Mode::Setup, String::new(), (ow, oh)),
-        ("setup-device".into(), palette::Mode::Setup, String::new(), (ow, oh)),
+        ("setup-battery".into(), palette::Mode::Setup, String::new(), (ow, oh)),
+        ("setup-fingerprint".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-desktop-end".into(), palette::Mode::Setup, String::new(), (ow, oh)),
     ];
     if !query.is_empty() {

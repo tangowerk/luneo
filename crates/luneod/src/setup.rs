@@ -122,7 +122,7 @@ struct Nav {
     sections: &'static [&'static str],
 }
 
-const NAV: [Nav; 25] = [
+const NAV: [Nav; 26] = [
     Nav { id: "general", label: "General", sections: &["general"] },
     Nav { id: "decoration", label: "Decoration", sections: &["decoration"] },
     Nav { id: "input", label: "Input", sections: &["input", "input-capture"] },
@@ -145,7 +145,8 @@ const NAV: [Nav; 25] = [
     Nav { id: "env", label: "Environment", sections: &["env"] },
     Nav { id: "advanced", label: "Advanced", sections: &["debug", "experimental", "quirks"] },
     Nav { id: "desktop", label: "Desktop", sections: &["desktop"] },
-    Nav { id: "device", label: "Battery & fingerprint", sections: &["device"] },
+    Nav { id: "battery", label: "Battery", sections: &["battery"] },
+    Nav { id: "fingerprint", label: "Fingerprint", sections: &["fingerprint"] },
     Nav { id: "system", label: "System", sections: &["system"] },
     Nav { id: "", label: "", sections: &[] },
 ];
@@ -190,7 +191,12 @@ fn desktop_page(app: &App) -> bool {
 }
 
 fn device_page(app: &App) -> bool {
-    NAV[app.ui.setup.nav].id == "device"
+    matches!(NAV[app.ui.setup.nav].id, "battery" | "fingerprint")
+}
+
+/// Id of the open page.
+pub(crate) fn nav_id(app: &App) -> &'static str {
+    NAV[app.ui.setup.nav].id
 }
 
 fn system_page(app: &App) -> bool {
@@ -1435,7 +1441,7 @@ pub fn click(app: &mut App, hit: &Hit, x: f32, y: f32) {
         crate::setup_desktop::click(app, hit);
         return;
     }
-    if device_page(app) && matches!(hit, Hit::SetupRow(_)) {
+    if device_page(app) && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_)) {
         app.ui.setup.focus = Focus::List;
         crate::setup_device::click(app, hit);
         return;
@@ -1620,7 +1626,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     let anim_counts = crate::setup_anim::counts(app);
     let desktop_counts = crate::setup_desktop::counts(app);
     let system_counts = crate::setup_system::counts(app);
-    let device_counts = crate::setup_device::counts(app);
+    let battery_counts = crate::setup_device::counts(app, "battery");
+    let finger_counts = crate::setup_device::counts(app, "fingerprint");
     let list_count = |id: &str| {
         if id == "animations" {
             return Some(anim_counts);
@@ -1631,8 +1638,11 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         if id == "system" {
             return Some(system_counts);
         }
-        if id == "device" {
-            return Some(device_counts);
+        if id == "battery" {
+            return Some(battery_counts);
+        }
+        if id == "fingerprint" {
+            return Some(finger_counts);
         }
         list_counts.iter().find(|(i, _)| *i == id).map(|(_, c)| *c)
     };
@@ -2083,9 +2093,9 @@ pub fn query_changed(app: &mut App) {
 
 /// Snapshot variants: `colour` (active border colour editor open), `menu` (layout list open).
 pub fn snapshot_state(app: &mut App, which: &str) {
-    if which == "device" {
+    if which == "battery" || which == "fingerprint" {
         let s = &mut app.ui.setup;
-        s.nav = NAV.iter().position(|n| n.id == "device").unwrap_or(0);
+        s.nav = NAV.iter().position(|n| n.id == which).unwrap_or(0);
         s.focus = Focus::List;
         if !app.core.fingerprint.loaded {
             crate::fingerprint::refresh(app);
