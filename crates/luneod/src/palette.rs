@@ -2019,9 +2019,9 @@ pub fn open_ai(app: &mut App) {
     } else if app.ui.pal.open.as_ref().is_some_and(|p| p.mode != Mode::All) {
         switch_mode(app, Mode::All, false);
     }
+    set_query(app, "<");
+    search(app); // also when the query was "<" already (the attachment changes the entry)
     if let Some(p) = app.ui.pal.open.as_mut() {
-        p.query = "<".into();
-        p.cursor = 1;
         p.ai_sel = 0;
         p.area = Area::Main;
     }

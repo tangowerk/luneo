@@ -442,7 +442,6 @@ pub fn ask(app: &mut App, shot: Shot) {
     ask_then(app, shot, None);
 }
 
-/// The user's language for explanations and translations, from the locale (de_DE → German).
 /// The user's language: `ai.language`, else (auto) the keyboard layout's language unless it is
 /// English (an English locale is common with a local keyboard), else the locale.
 fn user_language(app: &App) -> String {
