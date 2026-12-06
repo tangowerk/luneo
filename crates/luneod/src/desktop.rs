@@ -33,7 +33,11 @@ pub fn lid(app: &mut App, closed: bool) -> Result<String, String> {
         // Back to the configured rule for that monitor (or Hyprland's preferred mode).
         let rule = monitor_rule(app, &name);
         let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
-        h.request(&format!("eval hl.monitor({})", crate::hyprconf::lua_inline(&rule)))?;
+        let r = h.request(&format!("eval hl.monitor({})", crate::hyprconf::lua_inline(&rule)))?;
+        if r.trim().starts_with("error") {
+            app.core.desktop.lid_off = Some(name.clone());
+            return Err(format!("lid opened: {name}: {}", r.trim()));
+        }
         return Ok(format!("lid opened: {name} on"));
     }
     let mons = &h.model.monitors;
@@ -74,7 +78,8 @@ fn monitor_rule(app: &App, name: &str) -> Table {
             t
         });
     rule.insert("output".into(), Value::String(name.to_string()));
-    rule.remove("disabled");
+    // Hyprland 0.57 keeps a disabled output off unless the rule says otherwise.
+    rule.insert("disabled".into(), Value::Boolean(false));
     rule
 }
 
@@ -215,10 +220,11 @@ pub fn layout_changed(app: &mut App) {
 
 fn enable(app: &mut App, name: &str) {
     let rule = monitor_rule(app, name);
-    if let Some(h) = &app.core.hypr
-        && let Err(e) = h.request(&format!("eval hl.monitor({})", crate::hyprconf::lua_inline(&rule)))
-    {
-        eprintln!("luneod: enable {name}: {e}");
+    let Some(h) = &app.core.hypr else { return };
+    match h.request(&format!("eval hl.monitor({})", crate::hyprconf::lua_inline(&rule))) {
+        Ok(r) if r.trim().starts_with("error") => eprintln!("luneod: enable {name}: {}", r.trim()),
+        Ok(_) => {}
+        Err(e) => eprintln!("luneod: enable {name}: {e}"),
     }
 }
 
