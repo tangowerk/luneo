@@ -623,6 +623,19 @@ fn hook(app: &mut App, rel: &str, text: &str, vars: &BTreeMap<String, String>, p
         "btop.theme" => counted("btop signalled", signal(ps, "btop", libc::SIGUSR2)),
         "kitty.conf" => counted("kitty signalled", signal(ps, "kitty", libc::SIGUSR1)),
         "ghostty.conf" => counted("ghostty signalled", signal(ps, "ghostty", libc::SIGUSR2)),
+        // Only a running tmux server, and only one that sources luneo's file.
+        "tmux.conf" if ps.iter().any(|p| p.comm == "tmux: server") => {
+            let path = out_dir().join(rel);
+            let ok = std::process::Command::new("tmux")
+                .args(["source-file", "-q"])
+                .arg(&path)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+            ok.then(|| "tmux re-sourced".to_string())
+        }
         _ => None,
     }
 }
@@ -826,13 +839,18 @@ mod tests {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/templates");
         let mut m = BTreeMap::new();
         walk(&dir, Path::new(""), 0, &mut m);
-        assert!(m.len() >= 9, "{m:?}");
+        assert!(m.len() >= 17, "{m:?}");
         for b in ThemeName::ALL {
             let ui = *crate::theme::theme(b);
             let vars = vars(b.as_str(), &palette_for(b, &ui, &[]));
             for (rel, src) in &m {
                 let out = render(&std::fs::read_to_string(src).unwrap(), &vars);
                 assert!(out.is_ok(), "{rel:?}: {out:?}");
+                let text = out.unwrap();
+                // The TOML ones must stay valid TOML.
+                if rel.extension().is_some_and(|e| e == "toml") {
+                    assert!(text.parse::<toml::Table>().is_ok(), "{rel:?} is no valid TOML");
+                }
             }
         }
     }

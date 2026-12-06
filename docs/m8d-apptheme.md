@@ -68,3 +68,19 @@ links/imports them back to Omarchy's files (GTK settings stay as they are). GTK 
   colours (old theme); new windows are fine.
 - Files of templates that were removed stay in the state dir (harmless).
 - Glass blur still off (decided for later).
+
+## More templates (B-024, 2026-12-06)
+
+Rendered like the core ones; each file says in its header how to wire it up (nothing in the
+user's own configs is changed for these):
+
+| Template | Wire-up | Live reload |
+|---|---|---|
+| `tmux.conf` | `source-file ~/.local/state/luneo/theme/tmux.conf` | running server re-sourced |
+| `zellij/luneo.kdl` | link into `~/.config/zellij/themes/`, `theme "luneo"` | next start |
+| `helix/luneo.toml` | link into `~/.config/helix/themes/`, `theme = "luneo"` | `:config-reload` |
+| `yazi/theme.toml` | link `~/.config/yazi/theme.toml` | next start |
+| `lazygit.yml` | `LG_CONFIG_FILE=…/config.yml,…/lazygit.yml` | next start |
+| `fzf.sh` | `source` it in the shell rc (`FZF_DEFAULT_OPTS`) | new shells |
+| `fish.theme` | link into `~/.config/fish/themes/luneo.theme`, `fish_config theme save luneo` | after save |
+| `wofi.css` | `wofi --style …` or link `~/.config/wofi/style.css` | next start |
