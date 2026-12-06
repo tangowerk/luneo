@@ -1191,11 +1191,13 @@ impl Mode {
     }
 }
 
-/// One item of the bar's second row.
+/// One item of the bar's option row.
 enum Opt {
     Label(String),
-    /// Text, selected, click.
-    Chip(String, bool, Option<BarHit>),
+    /// Segmented choice: (text, selected, click).
+    Seg(Vec<(String, bool, Option<BarHit>)>),
+    /// Switch: text, on, click.
+    Switch(&'static str, bool, BarHit),
     Key(&'static str),
 }
 
@@ -1204,163 +1206,175 @@ fn bar_opts(b: &BarState) -> Vec<Opt> {
     let mut v = Vec::new();
     if b.mode == Mode::Color {
         v.push(Label("Format".into()));
-        for (i, f) in ["HEX", "RGB", "HSL"].into_iter().enumerate() {
-            v.push(Chip(f.into(), b.fmt == i as u8, Some(BarHit::Format(i as u8))));
-        }
+        let segs = ["HEX", "RGB", "HSL"].into_iter().enumerate();
+        v.push(Seg(segs.map(|(i, f)| (f.to_string(), b.fmt == i as u8, Some(BarHit::Format(i as u8)))).collect()));
         v.push(Key("Tab"));
         v.push(Label("click copies".into()));
         return v;
     }
     v.push(Label("Target".into()));
-    v.push(Chip("Window".into(), b.target == 1, None));
-    v.push(Chip("Region".into(), b.target == 2, None));
-    v.push(Chip("Monitor".into(), false, Some(BarHit::Monitor)));
+    v.push(Seg(vec![
+        ("Window".into(), b.target == 1, None),
+        ("Region".into(), b.target == 2, None),
+        ("Monitor".into(), false, Some(BarHit::Monitor)),
+    ]));
     v.push(Key("⏎"));
     if has_delay(b.mode) {
         v.push(Label("Delay".into()));
-        for (d, l) in [(0, "off"), (3, "3 s"), (5, "5 s")] {
-            v.push(Chip(l.into(), b.delay == d, Some(BarHit::Delay(d))));
-        }
+        let ds = [(0, "off"), (3, "3 s"), (5, "5 s")].into_iter();
+        v.push(Seg(ds.map(|(d, l)| (l.to_string(), b.delay == d, Some(BarHit::Delay(d)))).collect()));
         v.push(Key("3 / 5"));
     }
     if b.mode == Mode::Rec {
-        let tog = |on: bool, l: &str| format!("{} {l}", if on { "●" } else { "○" });
-        v.push(Chip(tog(b.audio.desktop, "Desktop audio"), b.audio.desktop, Some(BarHit::Desktop)));
+        v.push(Switch("Desktop audio", b.audio.desktop, BarHit::Desktop));
         v.push(Key("D"));
-        v.push(Chip(tog(b.audio.mic, "Mic"), b.audio.mic, Some(BarHit::Mic)));
+        v.push(Switch("Mic", b.audio.mic, BarHit::Mic));
         v.push(Key("M"));
         if b.cam {
-            v.push(Chip(tog(b.audio.camera, "Camera"), b.audio.camera, Some(BarHit::Camera)));
+            v.push(Switch("Camera", b.audio.camera, BarHit::Camera));
             v.push(Key("W"));
         }
     }
     v
 }
 
-/// The mode bar (two rows: modes, then the mode's options), bottom centre. Returns its
-/// clickable spots.
+/// The mode bar, bottom centre: tiles for the modes in groups (picture · AI · video), below
+/// them the active mode's options. Returns its clickable spots.
 fn mode_bar(c: &mut Canvas, t: &crate::theme::Theme, w: f32, h: f32, b: &BarState) -> Hits {
     let mut hits = Hits::default();
     let f = Font { family: t.font_ui, size: t.fs_small, weight: 400 };
     let fb = Font { family: t.font_ui, size: t.fs_small, weight: t.weight_strong };
     let kf = Font { family: t.font_ui, size: (t.fs_small - 2.0).max(9.0), weight: 400 };
-    let icf = crate::panel::icon(t.fs_small + 2.0);
-    let r = t.radius.min(8.0);
-    let (pad, row1, row2, gsep) = (6.0, 34.0, 32.0, 13.0);
-    // Key box width.
+    let gf = Font { family: t.font_ui, size: (t.fs_small - 2.0).max(9.0), weight: 400 };
+    let icf = crate::panel::icon(20.0);
+    let r = t.radius.min(10.0);
+    let (padx, pady, tgap, ggap, glabel, opt_h) = (12.0, 10.0, 6.0, 14.0, 16.0, 22.0);
+    let n_tiles: usize = BAR_GROUPS.iter().map(|g| g.len()).sum();
+    let gaps = (n_tiles - BAR_GROUPS.len()) as f32 * tgap + (BAR_GROUPS.len() - 1) as f32 * ggap;
+    // Tiles shrink on narrow screens (92 px down to 64).
+    let tile_w = ((w - 32.0 - 2.0 * padx - gaps) / n_tiles as f32).clamp(64.0, 92.0);
+    let tile_h = 70.0;
+    let tiles_w = n_tiles as f32 * tile_w + gaps;
+    // Option row width.
     let kw = |c: &mut Canvas, k: &str| c.measure(k, kf) + 8.0;
-    // Row 1, with fallbacks for narrow screens: without icons, then the others by key only.
-    let mode_w = |c: &mut Canvas, m: Mode, icons: bool, short: bool| {
-        let label = if short && m != b.mode { 0.0 } else { c.measure(m.label(), if m == b.mode { fb } else { f }) + 7.0 };
-        let icon = if icons { c.measure(m.icon(), icf) + 7.0 } else { 0.0 };
-        22.0 + icon + label + kw(c, m.key())
-    };
-    let row1_w = |c: &mut Canvas, icons: bool, short: bool| {
-        let mut x = 0.0;
-        for (gi, g) in BAR_GROUPS.iter().enumerate() {
-            if gi > 0 {
-                x += gsep;
-            }
-            for m in g.iter() {
-                x += mode_w(c, *m, icons, short) + 4.0;
-            }
-        }
-        x - 4.0
-    };
     let opts = bar_opts(b);
-    let esc = "Esc cancels";
-    let mut row2_w = 0.0;
+    let mut opts_w = 0.0;
     for o in &opts {
-        row2_w += match o {
+        opts_w += match o {
             Opt::Label(s) => c.measure(s, f) + 6.0,
-            Opt::Chip(s, ..) => c.measure(s, f) + 18.0 + 5.0,
-            Opt::Key(k) => kw(c, k) + 12.0,
+            Opt::Seg(v) => v.iter().map(|(s, ..)| c.measure(s, f) + 18.0).sum::<f32>() + 8.0,
+            Opt::Switch(s, ..) => 26.0 + 6.0 + c.measure(s, f) + 6.0,
+            Opt::Key(k) => kw(c, k) + 18.0,
         };
     }
-    row2_w += 24.0 + c.measure(esc, f) + 16.0;
-    let room = w - 32.0;
-    let (icons, short) = if row1_w(c, true, false).max(row2_w) <= room {
-        (true, false)
-    } else if row1_w(c, false, false).max(row2_w) <= room {
-        (false, false)
-    } else {
-        (false, true)
-    };
-    let inner = row1_w(c, icons, short).max(row2_w);
-    let bw = inner + 2.0 * pad;
-    let bh = row1 + row2 + 2.0 * pad + 1.0;
-    let (x0, y0) = (((w - bw) / 2.0).max(4.0), h - bh - 36.0);
+    let esc_w = kw(c, "Esc") + 6.0 + c.measure("cancel", f);
+    opts_w += 18.0 + esc_w;
+    let inner = tiles_w.max(opts_w);
+    let bw = inner + 2.0 * padx;
+    let bh = pady + glabel + tile_h + 20.0 + opt_h + pady;
+    let (x0, y0) = (((w - bw) / 2.0).max(4.0), h - bh - 30.0);
     if let Some(sh) = t.shadow {
         c.shadow(x0, y0, bw, bh, r, sh.blur, sh.color);
     }
     c.rrect(x0, y0, bw, bh, r, t.surface);
     c.border(x0, y0, bw, bh, r, t.border.max(1.0), t.line);
-    // Clicks on the bar between its chips do nothing (they'd take the window beneath).
+    // Clicks on the bar between its controls do nothing (they'd take the window beneath).
     hits.push_under(x0, y0, bw, bh, Hit::Open);
-    let key_box = |c: &mut Canvas, x: f32, cy: f32, k: &str, col: Rgba, line: Rgba| {
+    let key_box = |c: &mut Canvas, x: f32, cy: f32, k: &str| {
         let w = c.measure(k, kf) + 8.0;
-        c.border(x, cy - 8.0, w, 16.0, r.min(4.0), 1.0, line);
-        c.text(x + 4.0, cy, k, kf, col);
+        c.border(x, cy - 8.0, w, 16.0, r.min(4.0), 1.0, t.line_strong);
+        c.text(x + 4.0, cy, k, kf, t.muted);
         w
     };
-    // Row 1: modes.
-    let mut x = x0 + pad;
-    let cy = y0 + pad + row1 / 2.0;
+    // Tiles.
+    let mut x = x0 + padx + (inner - tiles_w) / 2.0;
+    let ty = y0 + pady + glabel;
     for (gi, g) in BAR_GROUPS.iter().enumerate() {
         if gi > 0 {
-            c.rect(x + gsep / 2.0 - 4.5, cy - 10.0, 1.0, 20.0, t.line_strong);
-            x += gsep;
+            x += ggap - tgap;
         }
+        let name = ["Picture", "AI", "Video"][gi];
+        c.text(x + 4.0, ty - glabel / 2.0 - 1.0, &name.to_uppercase(), gf, t.faint);
         for m in g.iter() {
-            let mw = mode_w(c, *m, icons, short);
             let sel = *m == b.mode;
-            if sel {
-                c.rrect(x, cy - 13.0, mw, 26.0, r, t.accent);
-            }
-            let col = if sel { t.on_accent } else { t.text };
-            let mut tx = x + 11.0;
-            if icons {
-                tx += c.text(tx, cy, m.icon(), icf, if sel { t.on_accent } else { t.muted }) + 7.0;
-            }
-            if !(short && !sel) {
-                tx += c.text(tx, cy, m.label(), if sel { fb } else { f }, col) + 7.0;
-            }
-            let (kc, kl) = if sel { (t.on_accent, t.on_accent.with_alpha(0.4)) } else { (t.muted, t.line_strong) };
-            key_box(c, tx, cy, m.key(), kc, kl);
-            hits.push(x, cy - 13.0, mw, 26.0, Hit::CapBar(BarHit::Mode(*m)));
-            x += mw + 4.0;
+            let (bg, line) = if sel { (t.accent, t.accent) } else { (t.surface_2, t.line) };
+            c.rrect(x, ty, tile_w, tile_h, r, bg);
+            c.border(x, ty, tile_w, tile_h, r, 1.0, line);
+            let dim = if sel { t.on_accent.with_alpha(0.6) } else { t.muted };
+            let iw = c.measure(m.icon(), icf);
+            c.text(x + (tile_w - iw) / 2.0, ty + 25.0, m.icon(), icf, dim);
+            let lf = if sel { fb } else { f };
+            let label = fit_text(c, m.label(), lf, tile_w - 8.0);
+            let lw = c.measure(&label, lf);
+            c.text(x + (tile_w - lw) / 2.0, ty + 51.0, &label, lf, if sel { t.on_accent } else { t.text });
+            let kx = c.measure(m.key(), kf);
+            c.text(x + tile_w - 6.0 - kx, ty + 10.0, m.key(), kf, if sel { t.on_accent.with_alpha(0.6) } else { t.faint });
+            hits.push(x, ty, tile_w, tile_h, Hit::CapBar(BarHit::Mode(*m)));
+            x += tile_w + tgap;
         }
     }
-    // Divider, row 2: the mode's options.
-    let ly = y0 + pad + row1;
-    c.rect(x0 + pad, ly, bw - 2.0 * pad, 1.0, t.line);
-    let cy = ly + 1.0 + row2 / 2.0;
-    let mut x = x0 + pad + 6.0;
+    // Option row under a divider.
+    let ly = ty + tile_h + 10.0;
+    c.rect(x0 + padx, ly, bw - 2.0 * padx, 1.0, t.line);
+    let cy = ly + 10.0 + opt_h / 2.0;
+    let mut x = x0 + padx;
     for o in &opts {
         match o {
             Opt::Label(s) => {
                 x += c.text(x, cy, s, f, t.muted) + 6.0;
             }
-            Opt::Chip(s, on, hit) => {
-                let cw = c.measure(s, f) + 18.0;
-                let (line, col) = if *on { (t.accent, t.accent) } else { (t.line_strong, if hit.is_some() { t.text } else { t.muted }) };
-                c.border(x, cy - 11.0, cw, 22.0, r.min(6.0), 1.0, line);
-                c.text(x + 9.0, cy, s, f, col);
-                if let Some(hb) = hit {
-                    hits.push(x, cy - 11.0, cw, 22.0, Hit::CapBar(*hb));
+            Opt::Seg(v) => {
+                let sw: f32 = v.iter().map(|(s, ..)| c.measure(s, f) + 18.0).sum();
+                c.border(x, cy - opt_h / 2.0, sw, opt_h, r.min(8.0), 1.0, t.line_strong);
+                let mut sx = x;
+                for (k, (s, on, hit)) in v.iter().enumerate() {
+                    let segw = c.measure(s, f) + 18.0;
+                    if k > 0 {
+                        c.rect(sx, cy - opt_h / 2.0, 1.0, opt_h, t.line_strong);
+                    }
+                    if *on {
+                        c.rect(sx + 1.0, cy - opt_h / 2.0 + 1.0, segw - 2.0, opt_h - 2.0, t.surface_hi);
+                    }
+                    let col = if *on { t.accent } else if hit.is_some() { t.text } else { t.muted };
+                    c.text(sx + 9.0, cy, s, f, col);
+                    if let Some(hb) = hit {
+                        hits.push(sx, cy - opt_h / 2.0, segw, opt_h, Hit::CapBar(*hb));
+                    }
+                    sx += segw;
                 }
-                x += cw + 5.0;
+                x += sw + 8.0;
+            }
+            Opt::Switch(s, on, hb) => {
+                let (tw_, th) = (26.0, 14.0);
+                c.rrect(x, cy - th / 2.0, tw_, th, th / 2.0, if *on { t.accent } else { t.line_strong });
+                let kx = if *on { x + tw_ - 12.0 } else { x + 2.0 };
+                c.rrect(kx, cy - 5.0, 10.0, 10.0, 5.0, if *on { t.on_accent } else { t.muted });
+                let lw = c.text(x + tw_ + 6.0, cy, s, f, t.text);
+                hits.push(x - 2.0, cy - opt_h / 2.0, tw_ + 6.0 + lw + 4.0, opt_h, Hit::CapBar(*hb));
+                x += tw_ + 6.0 + lw + 6.0;
             }
             Opt::Key(k) => {
-                x += 2.0 + key_box(c, x + 2.0, cy, k, t.muted, t.line_strong) + 10.0;
+                x += key_box(c, x, cy, k) + 18.0;
             }
         }
     }
-    let ew = c.measure(esc, f);
-    let ex = x0 + bw - pad - 6.0 - ew;
-    c.text(ex, cy, esc, f, t.muted);
-    hits.push(ex - 4.0, cy - 11.0, ew + 8.0, 22.0, Hit::CapBar(BarHit::Cancel));
+    let ex = x0 + bw - padx - esc_w;
+    let kwid = key_box(c, ex, cy, "Esc");
+    c.text(ex + kwid + 6.0, cy, "cancel", f, t.muted);
+    hits.push(ex - 4.0, cy - opt_h / 2.0, esc_w + 8.0, opt_h, Hit::CapBar(BarHit::Cancel));
     hits
+}
+
+/// `s` cut with an ellipsis to fit `max_w`.
+fn fit_text(c: &mut Canvas, s: &str, f: Font, max_w: f32) -> String {
+    if c.measure(s, f) <= max_w {
+        return s.to_string();
+    }
+    let mut out: String = s.to_string();
+    while !out.is_empty() && c.measure(&format!("{out}…"), f) > max_w {
+        out.pop();
+    }
+    format!("{out}…")
 }
 
 fn draw_pill(app: &mut App) {
