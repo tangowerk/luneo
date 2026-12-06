@@ -31,6 +31,8 @@ optdepends=(
 provides=("$_pkgname")
 conflicts=("$_pkgname")
 backup=(etc/pam.d/luneo)
+# makepkg's LTO turns libspa's C shims into LTO objects rust-lld can't link.
+options=(!lto)
 install=luneo.install
 source=("git+$url.git")
 sha256sums=('SKIP')
