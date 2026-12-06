@@ -56,6 +56,16 @@ stop_all() {
     if host monitors all -j | grep -q "\"$OUT\""; then
         host output remove "$OUT" >/dev/null
     fi
+    # Anything in the nested session that exported its environment (a stray autostart) would leave
+    # the user's systemd/D-Bus pointing at the dead nested compositor: put the user's back.
+    if [ -f "$G/host_env" ]; then
+        . "$G/host_env"
+        if [ "$(systemctl --user show-environment | sed -n 's/^WAYLAND_DISPLAY=//p')" != "$H_WD" ]; then
+            echo "restoring the user's session environment" >&2
+            systemctl --user set-environment WAYLAND_DISPLAY="$H_WD" HYPRLAND_INSTANCE_SIGNATURE="$H_SIG" DISPLAY="$H_DISPLAY"
+            dbus-update-activation-environment --systemd WAYLAND_DISPLAY="$H_WD" HYPRLAND_INSTANCE_SIGNATURE="$H_SIG" DISPLAY="$H_DISPLAY"
+        fi
+    fi
     rm -f "$G/wd" "$G/sig" "$G/pid"
 }
 
@@ -65,6 +75,8 @@ start)
     [ -x "$BIN/luneod" ] || { echo "build first: cargo build --release --workspace" >&2; exit 1; }
     stop_all
     size=${2:-1600x900}
+    mkdir -p "$G"
+    printf 'H_WD=%s\nH_SIG=%s\nH_DISPLAY=%s\n' "${WAYLAND_DISPLAY:?}" "$HOST_SIG" "${DISPLAY:-}" > "$G/host_env"
     mkdir -p "$G/hypr" "$G/state" "$G/claude" "$G/cfg" "$G/nest" "$G/share/luneo"
     # luneo's data straight from the repo (not the installed copy), the user's own apps and icons.
     for d in sounds emoji templates themes; do ln -sfn "$REPO/assets/$d" "$G/share/luneo/$d"; done

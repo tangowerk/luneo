@@ -532,7 +532,10 @@ pub fn render(cfg: &Table, luneo: &str, theme: &Path) -> Result<String, String> 
         .iter()
         .filter_map(|e| e.get("cmd").and_then(Value::as_str).map(|c| format!("  hl.exec_cmd({})\n", lua_str(c))))
         .collect();
-    if !execs.is_empty() {
+    // A guest's nested Hyprland must not autostart: the user's programs would start twice, and
+    // dbus-update-activation-environment would point the user's systemd and D-Bus environment at
+    // the nested compositor (the user's luneod then failed to start, 2026-12-06).
+    if !execs.is_empty() && !crate::guest() {
         o.push_str(&format!("\nhl.on(\"hyprland.start\", function()\n{}end)\n", execs.concat()));
     }
     Ok(o)
