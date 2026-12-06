@@ -788,7 +788,7 @@ impl App {
         self.redraw_all();
     }
 
-    fn key(&mut self, e: KeyEvent) {
+    fn key(&mut self, e: &KeyEvent) {
         if self.pk.is_some() {
             self.pk_key(e);
             return;
@@ -1054,7 +1054,7 @@ impl App {
         self.redraw_all();
     }
 
-    fn pk_key(&mut self, e: KeyEvent) {
+    fn pk_key(&mut self, e: &KeyEvent) {
         let Some(pk) = &mut self.pk else { return };
         match e.keysym {
             Keysym::Escape => {
@@ -1226,8 +1226,12 @@ impl LayerShellHandler for App {
 impl KeyboardHandler for App {
     fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32, _: &[u32], _: &[Keysym]) {}
     fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32) {}
-    fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
-        self.key(e);
+    fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, mut e: KeyEvent) {
+        self.key(&e);
+        // The typed text is part of the password: overwrite it before its memory is freed.
+        if let Some(t) = e.utf8.take() {
+            pam::wipe_string(t);
+        }
     }
     // No key repeat: waking a blanked display can stall the compositor so long that a held key
     // would flood the field (Omarchy's lock has the same rule). Ctrl+Backspace / Esc clear.

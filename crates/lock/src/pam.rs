@@ -53,7 +53,12 @@ pub struct Secret(Vec<u8>);
 impl Secret {
     pub fn new() -> Secret {
         // Fixed capacity: pushing never reallocates (a reallocation would leave a copy behind).
-        Secret(Vec::with_capacity(MAX_LEN + 4))
+        let v: Vec<u8> = Vec::with_capacity(MAX_LEN + 4);
+        // Locked into RAM: the password never goes to swap (B-055). 1 KB, far below
+        // RLIMIT_MEMLOCK; a failure (limit 0) leaves it unlocked but still wiped.
+        // SAFETY: the range is our own allocation.
+        unsafe { libc::mlock(v.as_ptr() as *const c_void, v.capacity()) };
+        Secret(v)
     }
 
     pub fn push_str(&mut self, s: &str) {
@@ -101,7 +106,15 @@ impl Secret {
 impl Drop for Secret {
     fn drop(&mut self) {
         wipe(&mut self.0);
+        // SAFETY: the range locked in `new`.
+        unsafe { libc::munlock(self.0.as_ptr() as *const c_void, self.0.capacity()) };
     }
+}
+
+/// Overwrites a string's bytes (typed key text) before it is freed.
+pub fn wipe_string(s: String) {
+    let mut v = s.into_bytes();
+    wipe(&mut v);
 }
 
 /// Longest password accepted (bytes).
@@ -256,6 +269,27 @@ mod tests {
         assert!(s.is_empty());
         s.pop();
         assert!(s.is_empty());
+    }
+
+    #[test]
+    fn key_text_is_wiped() {
+        let mut v = String::from("abc").into_bytes();
+        wipe(&mut v);
+        assert_eq!(v, [0, 0, 0]);
+        wipe_string(String::from("geheim"));
+    }
+
+    #[test]
+    fn secret_is_locked_in_ram() {
+        let locked = || {
+            std::fs::read_to_string("/proc/self/status")
+                .ok()
+                .and_then(|t| t.lines().find(|l| l.starts_with("VmLck:")).and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok()))
+                .unwrap_or(0)
+        };
+        let s = Secret::new();
+        assert!(locked() > 0, "mlock failed (RLIMIT_MEMLOCK 0?)");
+        drop(s);
     }
 
     #[test]
