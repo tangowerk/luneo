@@ -5,7 +5,7 @@ luneo: start it in your Hyprland session with
 luneod writes ~/.config/hypr/hyprland.lua as a loader of its generated config (your file is kept
 as hyprland.lua.luneo-bak-*). It is the session's notification daemon, polkit agent, lock screen
 and idle manager: stop others (mako, hypridle, hyprpolkitagent …). `luneo doctor` lists what is
-missing; `luneo uninstall` undoes luneo's changes in your home.
+missing (also: register luneo's MCP tools in Claude Code); `luneo uninstall` undoes luneo's changes in your home.
 MSG
 }
 

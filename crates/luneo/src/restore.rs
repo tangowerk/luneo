@@ -294,6 +294,12 @@ fn plan() -> (Vec<Step>, Vec<String>) {
     if let Some(step) = claude_step() {
         steps.push(step);
     }
+    if let Some(cmd) = claude::mcp_command() {
+        steps.push(Step {
+            what: format!("remove the MCP server luneo ({cmd}) from Claude Code"),
+            run: Box::new(|| quiet(Command::new("claude").args(["mcp", "remove", "-s", "user", "luneo"]))),
+        });
+    }
     if hypr_reload {
         steps.push(Step { what: "reload Hyprland".into(), run: Box::new(|| hyprctl(&["reload"])) });
     }

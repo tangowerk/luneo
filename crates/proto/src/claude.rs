@@ -82,3 +82,12 @@ mod tests {
         assert!(Limits::from_status(&serde_json::json!({ "model": {} })).is_none());
     }
 }
+
+/// The command Claude Code runs for the user-scope MCP server `luneo` (`~/.claude.json`
+/// `mcpServers.luneo.command`), if registered.
+pub fn mcp_command() -> Option<String> {
+    let base = std::env::var_os("CLAUDE_CONFIG_DIR").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(std::path::PathBuf::from))?;
+    let text = std::fs::read_to_string(base.join(".claude.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    v.pointer("/mcpServers/luneo/command")?.as_str().map(str::to_string)
+}

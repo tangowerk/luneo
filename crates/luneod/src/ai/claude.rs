@@ -131,7 +131,7 @@ fn find_command(name: &str) -> PathBuf {
 }
 
 /// `luneo` next to the running luneod, else from PATH.
-fn luneo_bin() -> PathBuf {
+pub fn luneo_bin() -> PathBuf {
     std::env::current_exe()
         .ok()
         .and_then(|e| e.parent().map(|d| d.join("luneo")))

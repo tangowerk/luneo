@@ -37,6 +37,8 @@ enum Row {
     Ai,
     /// Terminal `TERMS[i]`: luneo's colours included in its config.
     Term(usize),
+    /// luneo's MCP server registered in the user's Claude Code (B-053).
+    Mcp,
     /// Install every missing and optional package at once.
     All,
     Check(usize),
@@ -88,6 +90,9 @@ fn rows(app: &App) -> Vec<Row> {
     let p = &app.ui.setup.system;
     let mut v = vec![Row::Theme, Row::Ai];
     v.extend((0..TERMS.len()).filter(|&i| crate::spawn::has(TERMS[i].0)).map(Row::Term));
+    if crate::spawn::has("claude") {
+        v.push(Row::Mcp);
+    }
     if can_install() && !doctor::packages(&p.checks, true).is_empty() {
         v.push(Row::All);
     }
@@ -183,6 +188,27 @@ fn press(app: &mut App, r: Row) {
                 Err(e) => note(app, &e.message, true),
             }
         }
+        Row::Mcp => {
+            let bin = crate::ai::claude::luneo_bin().to_string_lossy().into_owned();
+            if luneo_proto::claude::mcp_command().as_deref() == Some(bin.as_str()) {
+                note(app, "already registered", false);
+                return;
+            }
+            // `claude mcp` edits ~/.claude.json itself (remove first: add refuses an existing name).
+            let line = format!("claude mcp remove -s user luneo >/dev/null 2>&1; claude mcp add -s user luneo -- '{bin}' mcp");
+            let res = crate::spawn::spawn(
+                app,
+                &["sh".into(), "-c".into(), line],
+                Some(Box::new(|app: &mut App, code| {
+                    note(app, if code == Some(0) { "registered: new Claude Code sessions see luneo's tools" } else { "claude mcp add failed" }, code != Some(0));
+                    load(app, "system");
+                    crate::card::refresh(app);
+                })),
+            );
+            if let Err(e) = res {
+                note(app, &e, true);
+            }
+        }
         Row::Term(i) => {
             if term_included(i) {
                 note(app, "already included; luneo uninstall removes it", false);
@@ -248,6 +274,7 @@ pub fn hint(app: &App) -> &'static str {
         Some(Row::Theme) => "enter pick a theme · tab sections",
         Some(Row::Ai) => "enter set up · tab sections",
         Some(Row::Term(_)) => "enter include luneo's colours · tab sections",
+        Some(Row::Mcp) => "enter register luneo in Claude Code · tab sections",
         Some(Row::All) => "enter install (password dialog) · f5 check again · tab sections",
         Some(Row::Check(i)) if p.checks.get(*i).is_some_and(|c| c.package.is_some() && matches!(c.level, Level::Missing | Level::Optional)) => {
             "enter install this package · f5 check again · tab sections"
@@ -285,7 +312,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let head_of = |r: &Row, prev: Option<&Row>| -> Option<String> {
         match r {
             Row::Theme => Some("Getting started".into()),
-            Row::Ai | Row::Term(_) => None,
+            Row::Ai | Row::Term(_) | Row::Mcp => None,
             Row::All => Some("Packages".into()),
             Row::Check(i) => {
                 let g = p.checks[*i].group;
@@ -353,6 +380,21 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 c.text(lx + 36.0, dy, &w, sf, t.faint);
                 c.text(vx, ly, if on { "follows the theme" } else { "own colours" }, vf, vcol);
                 c.text(vx, dy, if on { "luneo uninstall removes the line" } else { "enter: add one include line" }, sf, t.faint);
+            }
+            Row::Mcp => {
+                let cur = luneo_proto::claude::mcp_command();
+                let bin = crate::ai::claude::luneo_bin().to_string_lossy().into_owned();
+                c.text(lx + 36.0, ly, "luneo in Claude Code", label_f, t.text);
+                let w = fit(c, "your own sessions can use luneo's tools (MCP)", sf, vx - lx - 50.0);
+                c.text(lx + 36.0, dy, &w, sf, t.faint);
+                let (v, d) = match &cur {
+                    Some(c) if *c == bin => ("registered", c.clone()),
+                    Some(c) => ("other luneo", format!("{c} · enter: use {bin}")),
+                    None => ("not registered", "enter: claude mcp add -s user luneo".into()),
+                };
+                c.text(vx, ly, v, vf, vcol);
+                let d = fit(c, &d, sf, lw - (vx - lx) - 20.0);
+                c.text(vx, dy, &d, sf, t.faint);
             }
             Row::All => {
                 let pkgs = doctor::packages(&p.checks, true);

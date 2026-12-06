@@ -136,6 +136,14 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
     push("mpv-mpris", "Programs", "mpv-mpris", "music in the media row, media keys", opt(mpris), String::new(), Some("mpv-mpris"));
     push("yt-dlp", "Programs", "yt-dlp", "music mode search", opt(has("yt-dlp")), String::new(), Some("yt-dlp"));
     push("claude", "Programs", "Claude Code", "the panel AI and agents", opt(has("claude")), if has("claude") { String::new() } else { "see claude.ai/code".into() }, None);
+    if has("claude") {
+        let (level, detail) = match crate::claude::mcp_command() {
+            Some(c) if Path::new(&c).is_file() => (Level::Ok, c),
+            Some(c) => (Level::Warn, format!("{c} is gone: register again (Setup → System)")),
+            None => (Level::Optional, "not registered: Setup → System, or claude mcp add -s user luneo -- luneo mcp".into()),
+        };
+        push("mcp", "Programs", "luneo in Claude Code", "your Claude Code sessions can use luneo's tools", level, detail, None);
+    }
 
     // Root helpers.
     let net = crate::helper("net-reset").is_file() && crate::polkit_action("org.luneo.net-reset").is_some();
