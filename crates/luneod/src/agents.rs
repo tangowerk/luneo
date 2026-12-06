@@ -80,6 +80,8 @@ pub struct Detail {
     pub last: String,
     /// Tokens of the last model call (input + cache), i.e. the context in use.
     pub context: u64,
+    /// The session's context window (from luneo's status line command; 0: unknown).
+    pub window: u64,
     pub branch: String,
     /// Transcript size and mtime when read.
     stamp: (u64, i64),
@@ -250,6 +252,10 @@ pub fn scan(app: &mut App, notify: bool) {
             if !f.kind.is_empty() && f.kind != "interactive" {
                 continue;
             }
+            // luneo's own Claude Code (the panel's AI and its warm spare) is no agent of the user.
+            if ppid(f.pid) == Some(std::process::id() as i64) {
+                continue;
+            }
             files.push(f);
         }
     }
@@ -349,7 +355,16 @@ const TAIL: u64 = 256 * 1024;
 /// True: something shown changed.
 pub fn refresh_details(app: &mut App) -> bool {
     let mut changed = false;
+    let windows: HashMap<String, u64> = std::fs::read_to_string(luneo_proto::claude::context_path())
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
     for s in &mut app.core.agents.list {
+        let w = windows.get(&s.session_id).copied().unwrap_or(0);
+        if w != s.detail.window {
+            s.detail.window = w;
+            changed = true;
+        }
         let Some(p) = &s.transcript else { continue };
         let Ok(m) = std::fs::metadata(p) else { continue };
         use std::os::unix::fs::MetadataExt;
@@ -359,6 +374,7 @@ pub fn refresh_details(app: &mut App) -> bool {
         }
         let mut d = read_detail(p).unwrap_or_default();
         d.stamp = stamp;
+        d.window = s.detail.window;
         changed |= d.activity != s.detail.activity || d.last != s.detail.last || d.context != s.detail.context || d.branch != s.detail.branch;
         s.detail = d;
     }
@@ -804,10 +820,14 @@ pub fn paint(app: &App, c: &mut Canvas, t: &Theme, list: &[Session], sel: Option
             }
             if d.context > 0 {
                 let by = byy + BTN_H / 2.0;
-                // Past 200k it is a 1M session.
-                let max = if d.context > CONTEXT_MAX { 1_000_000 } else { CONTEXT_MAX };
+                // The real window from the status line; unknown: 200k, or 1M once past it.
+                let max = match d.window {
+                    0 if d.context > CONTEXT_MAX => 1_000_000,
+                    0 => CONTEXT_MAX,
+                    w => w,
+                };
                 let f = (d.context as f32 / max as f32).min(1.0);
-                let lbl = format!("{}k", d.context / 1000);
+                let lbl = format!("{}k / {}", d.context / 1000, if max >= 1_000_000 { format!("{}M", max / 1_000_000) } else { format!("{}k", max / 1000) });
                 let (bw2, lw) = (60.0, c.measure(&lbl, mf));
                 let bx2 = right_x - bw2;
                 c.text(bx2 - 8.0 - lw, by, &lbl, mf, t.faint);

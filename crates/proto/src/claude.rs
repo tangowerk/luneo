@@ -50,6 +50,12 @@ pub fn limits_path() -> PathBuf {
     state_dir().join("claude-limits.json")
 }
 
+/// Context window size per Claude Code session (`{"<session id>": tokens}`), kept by the status
+/// line command for the agent cards (M14).
+pub fn context_path() -> PathBuf {
+    state_dir().join("claude-context.json")
+}
+
 /// The user's own status line command luneo replaced (run first, its output shown).
 pub fn chain_path() -> PathBuf {
     state_dir().join("claude-statusline.json")

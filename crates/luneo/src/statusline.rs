@@ -33,6 +33,33 @@ fn save(new: &Limits) {
     }
 }
 
+/// Remembers the session's context window size (written only when it is new or changed; the
+/// entries of ended sessions go after a week, judged by the file's other entries being kept small).
+fn save_context(v: &Value) {
+    let (Some(sid), Some(size)) = (v["session_id"].as_str(), v.pointer("/context_window/context_window_size").and_then(Value::as_u64)) else {
+        return;
+    };
+    let path = claude::context_path();
+    let mut m: serde_json::Map<String, Value> =
+        std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    if m.get(sid).and_then(Value::as_u64) == Some(size) {
+        return;
+    }
+    // Keep it small: the newest 64 sessions are plenty.
+    while m.len() >= 64 {
+        let Some(k) = m.keys().next().cloned() else { break };
+        m.remove(&k);
+    }
+    m.insert(sid.to_string(), Value::from(size));
+    if let Some(d) = path.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, Value::Object(m).to_string()).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
 /// The user's previous status line command, if luneo replaced one.
 fn chained() -> Option<String> {
     let t = std::fs::read_to_string(claude::chain_path()).ok()?;
@@ -59,6 +86,7 @@ pub fn run() -> ExitCode {
         l.updated = now();
         save(&l);
     }
+    save_context(&v);
     let line = match chained() {
         Some(cmd) => {
             let child = Command::new("sh").arg("-c").arg(&cmd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
