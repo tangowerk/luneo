@@ -624,6 +624,10 @@ pub fn notify(app: &mut App, mut req: Request) -> u32 {
         _ if req.transient && !critical => Some(if toast { app.core.config.panel.toast_ms as u64 } else { 0 }),
         _ => None,
     };
+    // Under the open panel a toast isn't shown (only its sound plays): an expiring notification
+    // then stays in the panel's list until it is read or dismissed, instead of vanishing unseen.
+    let unseen = toast && crate::card::is_open(app);
+    let ms = if unseen { None } else { ms };
     if let Some(ms) = ms {
         let t = app
             .handle()
