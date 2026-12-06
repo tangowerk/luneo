@@ -40,6 +40,8 @@ pub type Palette = BTreeMap<String, String>;
 pub struct State {
     pub theme: String,
     pub written: Vec<String>,
+    /// Rendered files removed because their template is gone.
+    pub removed: Vec<String>,
     pub hooks: Vec<String>,
     pub errors: Vec<String>,
     pub templates: usize,
@@ -306,6 +308,33 @@ fn walk(dir: &Path, rel: &Path, depth: usize, out: &mut BTreeMap<PathBuf, PathBu
             walk(&e.path(), &r, depth + 1, out);
         } else if ft.is_file() {
             out.entry(r).or_insert_with(|| e.path());
+        }
+    }
+}
+
+/// Removes rendered files whose template is gone (B-027), and the folders that end up empty.
+/// Only luneo's own output folder is touched.
+/// Nothing goes when no template is found at all (a broken install, not a removed template).
+fn prune(out: &Path, tpls: &BTreeMap<PathBuf, PathBuf>, keep: &[PathBuf], st: &mut State) {
+    if tpls.is_empty() {
+        return;
+    }
+    let mut have = BTreeMap::new();
+    walk(out, Path::new(""), 0, &mut have);
+    for (rel, path) in have {
+        if tpls.contains_key(&rel) || keep.contains(&path) {
+            continue;
+        }
+        match std::fs::remove_file(&path) {
+            Ok(()) => st.removed.push(rel.to_string_lossy().into_owned()),
+            Err(e) => st.errors.push(format!("{}: {e}", path.display())),
+        }
+        let mut dir = path.parent();
+        while let Some(d) = dir.filter(|d| d.starts_with(out) && *d != out) {
+            if std::fs::remove_dir(d).is_err() {
+                break;
+            }
+            dir = d.parent();
         }
     }
 }
@@ -629,6 +658,8 @@ pub fn sync(app: &mut App) {
             Err(e) => st.errors.push(e),
         }
     }
+    let keep: Vec<PathBuf> = user.iter().map(|t| expand(&t.dest)).collect();
+    prune(&out, &tpls, &keep, &mut st);
     let mut reloads = Vec::new();
     for t in &user {
         let src = if t.src.starts_with('/') || t.src.starts_with("~/") { expand(&t.src) } else { user_templates().join(&t.src) };
@@ -667,6 +698,9 @@ pub fn sync(app: &mut App) {
     browser(app, &pal, &ps);
     app.core.apptheme.ms = t0.elapsed().as_secs_f64() * 1000.0;
     let a = &app.core.apptheme;
+    if !a.removed.is_empty() {
+        eprintln!("luneod: app theme: removed {} (template gone)", a.removed.join(", "));
+    }
     if !a.written.is_empty() || !a.errors.is_empty() {
         eprintln!(
             "luneod: app theme {}: {} file(s) written in {:.1} ms; {}{}",
@@ -687,6 +721,7 @@ pub fn state(app: &App) -> Json {
         "theme": a.theme,
         "templates": a.templates,
         "written": a.written,
+        "removed": a.removed,
         "hooks": a.hooks,
         "errors": a.errors,
         "ms": a.ms,
@@ -699,6 +734,27 @@ pub fn state(app: &App) -> Json {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prune_removes_stale_output() {
+        let out = std::env::temp_dir().join(format!("luneo-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        for f in ["kitty.conf", "old.conf", "nvim/colors/x.lua", "keep.conf"] {
+            let p = out.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, "x").unwrap();
+        }
+        let tpls: BTreeMap<PathBuf, PathBuf> = [(PathBuf::from("kitty.conf"), PathBuf::from("/t/kitty.conf"))].into();
+        let mut st = State::default();
+        prune(&out, &tpls, &[out.join("keep.conf")], &mut st);
+        assert!(out.join("kitty.conf").is_file() && out.join("keep.conf").is_file());
+        assert!(!out.join("old.conf").exists() && !out.join("nvim").exists());
+        assert_eq!(st.removed.len(), 2);
+        // No templates at all: nothing goes.
+        prune(&out, &BTreeMap::new(), &[], &mut st);
+        assert!(out.join("kitty.conf").is_file());
+        let _ = std::fs::remove_dir_all(&out);
+    }
 
     fn v() -> BTreeMap<String, String> {
         vars("ember", &builtin(ThemeName::Ember))

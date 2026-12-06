@@ -77,6 +77,9 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
         app.refresh_icon_theme();
     }
     let old = std::mem::replace(&mut app.core.config, cfg);
+    if old.theme.name != app.core.config.theme.name {
+        watch_theme(app);
+    }
     let p = (&old.panel, &app.core.config.panel);
     if (p.0.psi_cpu_pct != p.1.psi_cpu_pct || p.0.psi_memory_pct != p.1.psi_memory_pct)
         && app.core.psi.is_some() {
@@ -165,17 +168,24 @@ fn watch_config(app: &mut App) -> Result<(), String> {
     ino.watches()
         .add(&dir, WatchMask::CLOSE_WRITE | WatchMask::MOVED_TO | WatchMask::DELETE | WatchMask::CREATE)
         .map_err(|e| format!("inotify {}: {e}", dir.display()))?;
+    THEME_WATCH.with(|t| t.borrow_mut().watches = Some(ino.watches()));
+    watch_theme(app);
     let mut buf = vec![0u8; 4096];
     app.handle()
         .insert_source(Generic::new(ino, Interest::READ, Mode::Level), move |_, ino, app: &mut App| {
             // SAFETY: reading events does not move or close the fd calloop watches.
             let ino = unsafe { ino.get_mut() };
-            let mut hit = false;
+            let (mut hit, mut theme) = (false, false);
+            let theme_wd = THEME_WATCH.with(|t| t.borrow().wd.clone());
             while let Ok(events) = ino.read_events(&mut buf) {
                 let mut any = false;
                 for e in events {
                     any = true;
-                    hit |= e.name.map(|n| n.to_os_string()) == name;
+                    if Some(&e.wd) == theme_wd.as_ref() {
+                        theme |= e.name.is_some_and(|n| n == "theme.toml");
+                    } else {
+                        hit |= e.name.map(|n| n.to_os_string()) == name;
+                    }
                 }
                 if !any {
                     break;
@@ -184,10 +194,53 @@ fn watch_config(app: &mut App) -> Result<(), String> {
             if hit {
                 let _ = reload_config(app);
             }
+            if theme && !hit {
+                theme_file_changed(app);
+            }
             Ok(PostAction::Continue)
         })
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// The folder of the active user theme, watched for theme.toml edits (B-026).
+#[derive(Default)]
+struct ThemeWatch {
+    watches: Option<inotify::Watches>,
+    wd: Option<inotify::WatchDescriptor>,
+    dir: Option<std::path::PathBuf>,
+}
+
+thread_local! {
+    static THEME_WATCH: std::cell::RefCell<ThemeWatch> = Default::default();
+}
+
+/// Points the theme watch at the active theme's folder under ~/.config/luneo/themes (if any).
+fn watch_theme(app: &App) {
+    let dir = crate::themes::roots().into_iter().next().map(|r| r.join(&app.core.config.theme.name)).filter(|d| d.is_dir());
+    THEME_WATCH.with(|t| {
+        let mut t = t.borrow_mut();
+        if t.dir == dir {
+            return;
+        }
+        let Some(mut w) = t.watches.clone() else { return };
+        if let Some(wd) = t.wd.take() {
+            let _ = w.remove(wd);
+        }
+        t.wd = dir.as_ref().and_then(|d| w.add(d, WatchMask::CLOSE_WRITE | WatchMask::MOVED_TO | WatchMask::CREATE).ok());
+        t.dir = dir;
+    });
+}
+
+/// The active theme's theme.toml changed: apply it again (UI, apps, background).
+fn theme_file_changed(app: &mut App) {
+    if let Err(e) = crate::themes::load(&app.core.config.theme.name).and_then(|d| d.build()) {
+        eprintln!("luneod: theme.toml not applied: {e}");
+        return;
+    }
+    eprintln!("luneod: theme {} changed, applying", app.core.config.theme.name);
+    let (cfg, text) = (app.core.config.clone(), app.core.config_text.clone());
+    apply_config(app, cfg, text);
 }
 
 pub fn introspect(app: &App) -> Json {
