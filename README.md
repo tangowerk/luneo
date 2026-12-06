@@ -27,6 +27,25 @@ the idle chain, the polkit agent and `luneo uninstall --restore` exist. Not read
 - `crates/proto`: IPC types (JSON lines over a Unix socket).
 - `spike/`, `mockups/`, `docs/`: measurement references, style mockups, analysis and results.
 
+## Install (Arch Linux)
+luneo is not in the AUR; the package recipe lives in this repository. Build and install it with
+`makepkg` (it pulls the current `main` from GitHub and installs to `/usr`):
+
+```sh
+git clone https://github.com/tangowerk/luneo.git
+cd luneo/packaging/aur/luneo-git
+makepkg -si                         # build dependencies come from the official repos
+systemctl --user enable --now luneod
+luneo doctor                        # what is still missing (optional packages, MCP for Claude Code)
+```
+
+Update later with `git pull` in the clone and `makepkg -si` again (the version is taken from the
+latest commit). The package ships the lock screen's PAM file, the root helpers with their polkit
+actions and luneo's data; optional features list their packages as optdepends. Before removing
+the package run `luneo uninstall` as your user (it undoes luneo's changes in your home), then
+`sudo pacman -R luneo-git`. AUR helpers can build the same directory (`paru -Bi .` or
+`yay -Bi .`).
+
 ## Build
 Needs Rust (2024 edition), `shaderc` (glslc), `clang` (pipewire-rs bindings), `opus`, and the
 PipeWire, libudev, libdbus and libxkbcommon development files (part of the regular Arch packages).
