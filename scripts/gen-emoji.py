@@ -7,8 +7,11 @@ Usage: scripts/gen-emoji.py <src-dir> [font]
   (cldr-annotations-full, cldr-annotations-derived-full).
   [font] (optional, needs fontTools): drops emoji versions the font doesn't cover completely.
 
-Output lines: emoji TAB name TAB group TAB keywords (space separated, en + de).
-Skin tone variants are left out (base emoji only), like most pickers.
+Output lines: emoji TAB name TAB group TAB keywords (space separated, en + de) TAB German name
+TAB skin tone variants (five, light to dark, space separated; empty without) TAB German keywords
+TAB English keywords (both to tell a German search from an English one). Readers that know only the first four columns keep
+working. Skin tone variants are no rows of their own: only uniform tones (all people the same
+tone) are kept, as the base emoji's variants.
 """
 import json
 import re
@@ -30,7 +33,9 @@ def ann(lang):
 
 
 en, de = ann("en"), ann("de")
+TONES = range(0x1F3FB, 0x1F400)
 rows = []
+variants = {}  # base key (no FE0F, no tones) -> {tone: emoji}
 group = ""
 line_re = re.compile(r"^([0-9A-F ]+?)\s*;\s*fully-qualified\s*#\s*(\S+)\s+E(\d+\.\d+)\s+(.*)$")
 for line in (src / "emoji-test.txt").read_text().splitlines():
@@ -41,8 +46,12 @@ for line in (src / "emoji-test.txt").read_text().splitlines():
     if not m or group == "Component":
         continue
     cps = [int(c, 16) for c in m.group(1).split()]
-    if any(0x1F3FB <= c <= 0x1F3FF for c in cps):
-        continue  # skin tone variant
+    tones = {c for c in cps if c in TONES}
+    if tones:
+        if len(tones) == 1:
+            base = tuple(c for c in cps if c not in TONES and c != 0xFE0F)
+            variants.setdefault(base, {})[tones.pop()] = (m.group(2), cps)
+        continue
     rows.append((m.group(2), m.group(4), group, float(m.group(3)), cps))
 
 if font:
@@ -58,6 +67,12 @@ if font:
         print(f"font lacks emoji from E{cut} on ({missing}); keeping < E{cut}", file=sys.stderr)
         rows = [r for r in rows if r[3] < cut]
 
+    def covered(cps):
+        return all(c in cmap for c in cps if c not in (0x200D, 0xFE0F, 0x20E3))
+else:
+    def covered(cps):
+        return True
+
 
 def strip(k):
     k = k.replace(" | ", " ")
@@ -67,6 +82,24 @@ def strip(k):
 lines = []
 for e, name, g, ver, cps in rows:
     key = e.replace("️", "")
+    base = tuple(c for c in cps if c != 0xFE0F)
+    v = variants.get(base, {})
+    tones = [v[t][0] for t in TONES if t in v and covered(v[t][1])]
+    tones = tones if len(tones) == 5 else []
+    de_words = []
+    a = de.get(e) or de.get(key) or {}
+    for w in a.get("tts", []) + a.get("default", []):
+        for part in w.split():
+            part = part.strip(",:").lower()
+            if part and part not in de_words:
+                de_words.append(part)
+    en_words = []
+    a = en.get(e) or en.get(key) or {}
+    for w in a.get("tts", []) + a.get("default", []) + [name]:
+        for part in w.split():
+            part = part.strip(",:").lower()
+            if part and part not in en_words:
+                en_words.append(part)
     words = []
     for m in (en, de):
         a = m.get(e) or m.get(key) or {}
@@ -80,7 +113,8 @@ for e, name, g, ver, cps in rows:
         if part and part not in words:
             words.append(part)
     title = (en.get(e) or en.get(key) or {}).get("tts", [name])[0]
-    lines.append(f"{e}\t{title}\t{g}\t{' '.join(words)}")
+    title_de = (de.get(e) or de.get(key) or {}).get("tts", [title])[0]
+    lines.append(f"{e}\t{title}\t{g}\t{' '.join(words)}\t{title_de}\t{' '.join(tones)}\t{' '.join(de_words)}\t{' '.join(en_words)}")
 
 out.parent.mkdir(parents=True, exist_ok=True)
 out.write_text("\n".join(lines) + "\n")

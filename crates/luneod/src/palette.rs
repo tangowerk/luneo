@@ -254,12 +254,22 @@ pub struct Entry {
     pub level: Option<(u8, bool)>,
     /// Quick settings tile drawn as switched on.
     pub on: bool,
+    /// Emoji mode: German name and skin tones (B-011).
+    emoji: Option<Box<EmojiExtra>>,
+}
+
+#[derive(Clone, Debug)]
+struct EmojiExtra {
+    name_de: String,
+    words_de: String,
+    words_en: String,
+    tones: Vec<String>,
 }
 
 impl Entry {
     fn new(kind: Kind, key: impl Into<String>, title: impl Into<String>, detail: impl Into<String>, run: Run) -> Entry {
         let (title, detail) = (title.into(), detail.into());
-        Entry { kind, key: key.into(), hay: format!("{title} {detail}"), title, detail, run, alt: None, warn: false, order: i64::MAX, icon: None, preview: None, hl: Vec::new(), glyph: None, tag: None, group: String::new(), level: None, on: false }
+        Entry { kind, key: key.into(), hay: format!("{title} {detail}"), title, detail, run, alt: None, warn: false, order: i64::MAX, icon: None, preview: None, hl: Vec::new(), glyph: None, tag: None, group: String::new(), level: None, on: false, emoji: None }
     }
 
     fn hay(mut self, h: impl Into<String>) -> Entry {
@@ -1493,6 +1503,7 @@ fn emoji_entries(app: &mut App) -> Vec<Entry> {
             let mut e = Entry::new(Kind::Emoji, format!("emoji:{}", em.emoji), em.name.clone(), "", Run::Emoji(em.emoji.clone()))
                 .hay(format!("{} {}", em.name, em.keywords));
             e.order = i as i64;
+            e.emoji = Some(Box::new(EmojiExtra { name_de: em.name_de, words_de: em.words_de, words_en: em.words_en, tones: em.tones }));
             e.preview = Some((Preview::Emoji(em.emoji, em.name, em.group), Vec::new()));
             e
         })
@@ -1710,7 +1721,12 @@ fn search(app: &mut App) {
                 let mut score = s.max(st * 3 / 2) as f32 + e.kind.bias() + 6.0 * f.min(40.0);
                 // A title that starts with the query ("term" → Terminal) beats a hit deep inside a long
                 // action summary.
-                if e.title.to_lowercase().starts_with(&ql) {
+                // A German search ranks by the German name (B-011).
+                let title = match &e.emoji {
+                    Some(x) if crate::emoji::german_query(q.trim(), &x.words_de, &x.words_en) => &x.name_de,
+                    _ => &e.title,
+                };
+                if title.to_lowercase().starts_with(&ql) {
                     score += 40.0;
                 }
                 if p.mode == Mode::Emoji {
@@ -1728,6 +1744,15 @@ fn search(app: &mut App) {
     let mut buf = Vec::new();
     for (_, i) in scored.into_iter().take(MAX_RESULTS) {
         let mut e = p.base[i].clone();
+        // A German search shows the German name (B-011).
+        if let Some(x) = &e.emoji
+            && crate::emoji::german_query(q.trim(), &x.words_de, &x.words_en)
+        {
+            e.title = x.name_de.clone();
+            if let Some((Preview::Emoji(_, name, _), _)) = &mut e.preview {
+                *name = x.name_de.clone();
+            }
+        }
         if fuzzy {
             let mut idx = Vec::new();
             pat.indices(Utf32Str::new(&e.title, &mut buf), &mut p.matcher, &mut idx);
@@ -1822,6 +1847,14 @@ fn sub_actions(e: &Entry, app: &App) -> Vec<Entry> {
             v.push(sub("Paste", e.run.clone()));
             if image {
                 v.push(sub("Edit", Run::Call(Call { name: "capture.edit".into(), params: json!({ "clipboard_id": id }) })));
+            }
+        }
+        (Kind::Emoji, Run::Emoji(base)) => {
+            if let Some(x) = e.emoji.as_ref().filter(|x| x.tones.len() == 5) {
+                v.push(sub(&format!("{base}  {}", e.title), e.run.clone()));
+                for (t, name) in x.tones.iter().zip(crate::emoji::TONE_NAMES) {
+                    v.push(sub(&format!("{t}  {name} skin tone"), Run::Emoji(t.clone())));
+                }
             }
         }
         (Kind::Menu | Kind::System, Run::Menu(id)) => v = menu_sub(app, id),

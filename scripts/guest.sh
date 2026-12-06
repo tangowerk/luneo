@@ -12,7 +12,7 @@
 #   scripts/guest.sh log             the guest luneod's journal
 #   scripts/guest.sh stop            tear everything down
 #
-# Uses target/release (build first). Guest files live in $XDG_RUNTIME_DIR/luneo-guest; put a test
+# Uses target/release and the repo's assets/ (build first). Guest files live in $XDG_RUNTIME_DIR/luneo-guest; put a test
 # config into its cfg/luneo.toml before `start` to change the defaults written here.
 set -eu
 
@@ -38,6 +38,7 @@ start_luneod() {
         -E LUNEO_GUEST=1 -E WAYLAND_DISPLAY="$(cat "$G/wd")" -E HYPRLAND_INSTANCE_SIGNATURE="$(cat "$G/sig")" \
         -E LUNEO_CONFIG="$G/cfg/luneo.toml" -E LUNEO_HYPR_DIR="$G/hypr" -E XDG_STATE_HOME="$G/state" \
         -E CLAUDE_CONFIG_DIR="$G/claude" -E DBUS_SESSION_BUS_ADDRESS="unix:path=$G/bus" \
+        -E XDG_DATA_HOME="$G/share" \
         "$BIN/luneod"
     # Ready once its socket is there.
     i=0
@@ -64,7 +65,11 @@ start)
     [ -x "$BIN/luneod" ] || { echo "build first: cargo build --release --workspace" >&2; exit 1; }
     stop_all
     size=${2:-1600x900}
-    mkdir -p "$G/hypr" "$G/state" "$G/claude" "$G/cfg" "$G/nest"
+    mkdir -p "$G/hypr" "$G/state" "$G/claude" "$G/cfg" "$G/nest" "$G/share/luneo"
+    # luneo's data straight from the repo (not the installed copy), the user's own apps and icons.
+    for d in sounds emoji templates themes; do ln -sfn "$REPO/assets/$d" "$G/share/luneo/$d"; done
+    home_share=${XDG_DATA_HOME:-$HOME/.local/share}
+    for d in applications icons; do [ -d "$home_share/$d" ] && ln -sfn "$home_share/$d" "$G/share/$d"; done
     [ -f "$G/cfg/luneo.toml" ] || printf '[theme]\napps = false\n\n[idle]\nenabled = false\n' > "$G/cfg/luneo.toml"
     # The nested Hyprland reads the loader luneod writes into $G/hypr; seed it with the output size
     # and the user's keyboard layout (Hyprland resolves binds through it).

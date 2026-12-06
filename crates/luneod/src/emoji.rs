@@ -7,6 +7,13 @@ pub struct Emoji {
     pub name: String,
     pub group: String,
     pub keywords: String,
+    /// German name (CLDR), shown when the search is German.
+    pub name_de: String,
+    /// Uniform skin tone variants, light to dark (five or none).
+    pub tones: Vec<String>,
+    /// German and English keywords on their own: which language a search is in.
+    pub words_de: String,
+    pub words_en: String,
 }
 
 pub fn load() -> Vec<Emoji> {
@@ -16,14 +23,58 @@ pub fn load() -> Vec<Emoji> {
         return Vec::new();
     };
     text.lines()
-        .filter_map(|l| {
-            let mut it = l.split('\t');
-            Some(Emoji {
-                emoji: it.next()?.to_string(),
-                name: it.next()?.to_string(),
-                group: it.next()?.to_string(),
-                keywords: it.next().unwrap_or("").to_string(),
-            })
-        })
+        .filter_map(parse)
         .collect()
+}
+
+/// One line of emoji.tsv (older files have only the first four columns).
+fn parse(l: &str) -> Option<Emoji> {
+    let mut it = l.split('\t');
+    let emoji = it.next()?.to_string();
+    let name = it.next()?.to_string();
+    let group = it.next()?.to_string();
+    let keywords = it.next().unwrap_or("").to_string();
+    let name_de = it.next().filter(|s| !s.is_empty()).unwrap_or(&name).to_string();
+    let tones = it.next().unwrap_or("").split(' ').filter(|s| !s.is_empty()).map(str::to_string).collect();
+    let words_de = it.next().unwrap_or("").to_string();
+    let words_en = it.next().unwrap_or("").to_string();
+    Some(Emoji { emoji, name, group, keywords, name_de, tones, words_de, words_en })
+}
+
+/// The search is German for this emoji: every query word starts one of its German keywords, and
+/// not every one starts an English keyword ("daumen" yes; "ok", "thumb" no).
+pub fn german_query(query: &str, words_de: &str, words_en: &str) -> bool {
+    let q: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    if q.is_empty() || words_de.is_empty() {
+        return false;
+    }
+    let starts = |words: &str, w: &str| words.split(' ').any(|k| k.starts_with(w));
+    q.iter().all(|w| starts(words_de, w)) && !q.iter().all(|w| starts(words_en, w))
+}
+
+/// Names of the skin tones, light to dark (the order of the variants).
+pub const TONE_NAMES: [&str; 5] = ["light", "medium-light", "medium", "medium-dark", "dark"];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn columns_and_language() {
+        let l = "👍\tthumbs up\tPeople & Body\tthumbs up daumen hoch ok\tDaumen hoch\t👍🏻 👍🏼 👍🏽 👍🏾 👍🏿\tdaumen hoch ok super\tthumbs up +1 good";
+        let e = parse(l).unwrap();
+        assert_eq!(e.name_de, "Daumen hoch");
+        assert_eq!(e.tones.len(), 5);
+        assert!(german_query("daum", &e.words_de, &e.words_en));
+        assert!(german_query("Daumen hoch", &e.words_de, &e.words_en));
+        assert!(!german_query("thumb", &e.words_de, &e.words_en));
+        assert!(!german_query("up", &e.words_de, &e.words_en));
+        // A word both languages share stays English.
+        assert!(!german_query("ok", &e.words_de, "ok"));
+        // Old four-column files.
+        let old = parse("😀\tgrinning face\tSmileys & Emotion\tgrin").unwrap();
+        assert_eq!(old.name_de, "grinning face");
+        assert!(old.tones.is_empty());
+        assert!(!german_query("grin", &old.words_de, &old.words_en));
+    }
 }
