@@ -33,11 +33,24 @@ fn save(new: &Limits) {
     }
 }
 
-/// Remembers the session's context window size (written only when it is new or changed; the
-/// entries of ended sessions go after a week, judged by the file's other entries being kept small).
+/// Remembers the session's context window (written only when it is new or changed; the file keeps
+/// the newest 64 sessions).
 fn save_context(v: &Value) {
-    let (Some(sid), Some(size)) = (v["session_id"].as_str(), v.pointer("/context_window/context_window_size").and_then(Value::as_u64)) else {
+    let (Some(sid), Some(model_size)) = (v["session_id"].as_str(), v.pointer("/context_window/context_window_size").and_then(Value::as_u64))
+    else {
         return;
+    };
+    // Claude Code compacts at its own window (400k for 1M models, set by the server), and
+    // used_percentage counts against that one: derive it (rounded to 50k) once there is enough
+    // to go by, else keep the model's size.
+    let used = v.pointer("/context_window/used_percentage").and_then(Value::as_f64).unwrap_or(0.0);
+    let cw = &v["context_window"]["current_usage"];
+    let tokens: u64 = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"].iter().filter_map(|k| cw[*k].as_u64()).sum();
+    let size = if used >= 10.0 && tokens > 0 {
+        let eff = tokens as f64 * 100.0 / used;
+        (((eff / 50_000.0).round() as u64) * 50_000).clamp(50_000, model_size)
+    } else {
+        model_size
     };
     let path = claude::context_path();
     let mut m: serde_json::Map<String, Value> =

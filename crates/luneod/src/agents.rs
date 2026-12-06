@@ -80,7 +80,7 @@ pub struct Detail {
     pub last: String,
     /// Tokens of the last model call (input + cache), i.e. the context in use.
     pub context: u64,
-    /// The session's context window (from luneo's status line command; 0: unknown).
+    /// The window Claude Code compacts at (from luneo's status line command; 0: unknown).
     pub window: u64,
     pub branch: String,
     /// Transcript size and mtime when read.
@@ -114,7 +114,6 @@ pub enum Btn {
     Allow,
     Deny,
     Reply,
-    Diff,
     Stop,
 }
 
@@ -125,7 +124,6 @@ impl Btn {
             Btn::Allow => "Allow",
             Btn::Deny => "Deny",
             Btn::Reply => "Reply",
-            Btn::Diff => "Diff",
             Btn::Stop => "Stop",
         }
     }
@@ -579,30 +577,12 @@ pub fn send_input(app: &mut App, pid: i64, text: &str, keys: &[&str], dry: bool)
     Ok(format!("sent to {}", s.name))
 }
 
-/// Opens a terminal with `git diff` of the session's folder.
-pub fn diff(app: &mut App, pid: i64, dry: bool) -> Result<String, String> {
-    let s = session(app, pid)?;
-    let dir = match s.dir.strip_prefix('~') {
-        Some(rest) => format!("{}{rest}", std::env::var("HOME").unwrap_or_default()),
-        None => s.dir.clone(),
-    };
-    if dry {
-        return Ok(format!("diff of {}", s.dir));
-    }
-    let q = |x: &str| format!("'{}'", x.replace('\'', "'\\''"));
-    let cmd = format!("cd {} && git -c color.ui=always status --short && git -c core.pager='less -R' diff HEAD", q(&dir));
-    let inner = format!("{cmd}; exec \"${{SHELL:-sh}}\"");
-    let argv = crate::spawn::session_argv(&crate::spawn::terminal_argv(&["sh".into(), "-c".into(), inner]));
-    crate::spawn::spawn(app, &argv, None)?;
-    Ok(format!("diff of {}", s.dir))
-}
-
 /// The buttons of a detailed card.
 pub fn buttons(app: &App, s: &Session) -> Vec<Btn> {
     if ask_of(app, s).is_some() {
         return vec![Btn::Allow, Btn::Deny, Btn::Jump];
     }
-    let mut b = vec![Btn::Jump, Btn::Reply, Btn::Diff];
+    let mut b = vec![Btn::Jump, Btn::Reply];
     if s.phase == Phase::Working {
         b.push(Btn::Stop);
     }
@@ -624,10 +604,6 @@ pub fn press(app: &mut App, pid: i64, b: Btn) {
         }
         Btn::Allow => answer(app, pid, true, false),
         Btn::Deny => answer(app, pid, false, false),
-        Btn::Diff => diff(app, pid, false).map(|e| {
-            crate::card::close(app);
-            e
-        }),
         Btn::Stop => send_input(app, pid, "", &["Escape"], false),
     };
     match r {

@@ -127,13 +127,6 @@ pub const ACTIONS: &[Def] = &[
         run: session_interrupt,
     },
     Def {
-        name: "session.diff",
-        class: Class::ReadOnly,
-        summary: "Open a terminal with git status and git diff of a Claude Code session's folder",
-        schema: schema::<AgentPidParams>,
-        run: session_diff,
-    },
-    Def {
         name: "network.reset_adapter",
         class: Class::ReadOnly,
         summary: "Reset a hung USB network adapter (like replugging it; asks for the password); interface default: the wired one",
@@ -1088,11 +1081,6 @@ fn session_interrupt(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error
     Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
 }
 
-fn session_diff(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: AgentPidParams = params(p)?;
-    let effect = crate::agents::diff(app, p.pid, dry).map_err(failed)?;
-    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
-}
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
