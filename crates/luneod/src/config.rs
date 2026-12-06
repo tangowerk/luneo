@@ -482,12 +482,22 @@ pub struct AiCfg {
     pub max_rounds: u8,
     /// Output token limit per model call.
     pub max_tokens: u32,
+    /// The user's language for translations and explanations of screen regions ("German", "de"
+    /// …); auto: the keyboard layout's language unless it is English, else the locale.
+    pub language: String,
     pub providers: BTreeMap<String, ProviderCfg>,
 }
 
 impl Default for AiCfg {
     fn default() -> Self {
-        AiCfg { provider: String::new(), mode: "auto".into(), max_rounds: 6, max_tokens: 2048, providers: BTreeMap::new() }
+        AiCfg {
+            provider: String::new(),
+            mode: "auto".into(),
+            max_rounds: 6,
+            max_tokens: 2048,
+            language: "auto".into(),
+            providers: BTreeMap::new(),
+        }
     }
 }
 

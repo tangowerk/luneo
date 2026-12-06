@@ -443,9 +443,46 @@ pub fn ask(app: &mut App, shot: Shot) {
 }
 
 /// The user's language for explanations and translations, from the locale (de_DE → German).
-fn user_language() -> String {
+/// The user's language: `ai.language`, else (auto) the keyboard layout's language unless it is
+/// English (an English locale is common with a local keyboard), else the locale.
+fn user_language(app: &App) -> String {
+    let set = app.core.config.ai.language.trim();
+    if !set.is_empty() && set != "auto" {
+        return language_name(set);
+    }
+    let layout = app
+        .core
+        .hypr
+        .as_ref()
+        .and_then(|h| h.request("j/getoption input:kb_layout").ok())
+        .and_then(|r| serde_json::from_str::<serde_json::Value>(&r).ok())
+        .and_then(|j| j["str"].as_str().map(|s| s.split(',').next().unwrap_or("").trim().to_lowercase()));
+    let from_layout = layout.as_deref().and_then(|l| {
+        Some(match l {
+            "de" | "at" | "ch" => "de",
+            "fr" | "be" => "fr",
+            "es" | "latam" => "es",
+            "it" => "it",
+            "nl" => "nl",
+            "pl" => "pl",
+            "pt" | "br" => "pt",
+            "tr" => "tr",
+            "ara" => "ar",
+            "jp" => "ja",
+            "cn" => "zh",
+            _ => return None,
+        })
+    });
+    if let Some(code) = from_layout {
+        return language_name(code);
+    }
     let lang = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty() && v != "C"));
-    let code = lang.as_deref().unwrap_or("en").split(['_', '.', '@']).next().unwrap_or("en").to_lowercase();
+    language_name(lang.as_deref().unwrap_or("en"))
+}
+
+/// "de_DE.UTF-8" / "de" → "German"; other values are taken as they are.
+fn language_name(v: &str) -> String {
+    let code = v.split(['_', '.', '@']).next().unwrap_or("en").to_lowercase();
     match code.as_str() {
         "de" => "German",
         "en" => "English",
@@ -459,14 +496,14 @@ fn user_language() -> String {
         "tr" => "Turkish",
         "ja" => "Japanese",
         "zh" => "Chinese",
-        _ => return code,
+        _ => return v.to_string(),
     }
     .to_string()
 }
 
 /// The fixed question of explain / translate.
-pub fn fixed_prompt(mode: Mode) -> String {
-    let lang = user_language();
+pub fn fixed_prompt(app: &App, mode: Mode) -> String {
+    let lang = user_language(app);
     match mode {
         Mode::Translate => {
             format!("Translate the text in this picture into {lang} (if it is {lang} already: into English). Only the translation, any length.")
@@ -487,7 +524,8 @@ fn ask_fixed(app: &mut App, shot: Shot, mode: Mode) {
             if let Err(e) = r {
                 return failed(app, &e);
             }
-            crate::palette::set_query(app, &format!("< {}", fixed_prompt(mode)));
+            let q = format!("< {}", fixed_prompt(app, mode));
+            crate::palette::set_query(app, &q);
             if let Err(e) = crate::palette::submit_ai(app) {
                 failed(app, &e);
             }

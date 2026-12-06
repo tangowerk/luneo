@@ -154,9 +154,13 @@ the test monitor with `workspace`) existed already.
 The capture overlay has two more variants of Ask AI: X explain, L translate (they share the Ask
 AI chip so the mode bar still fits the laptop screen; the hint names the other two). After the
 selection the picture is attached and a fixed question is sent at once: translate the text into
-the user's language (from LC_ALL / LC_MESSAGES / LANG; German → English if it is German already),
+the user's language (German → English if it is German already),
 or explain in that language what the picture shows. Also in the panel search ("Explain screen
 region", "Translate screen region") and `luneo capture explain|translate [select|monitor|window]`.
+
+The language: `[ai] language` ("German", "de" …), default `auto` = the keyboard layout's language
+unless it is English, else the locale. First built from the locale only: KC's system locale is
+en_US with a German keyboard, so translate answered "already English" (fixed 2026-12-06).
 
 ### AI view: picking lines, folded tool output (B-035)
 - Claude Code's own tools (Bash, Read …) now keep their result: a line "+ N lines of output"
