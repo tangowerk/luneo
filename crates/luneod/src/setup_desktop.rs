@@ -45,6 +45,8 @@ enum Row {
     Fade,
     /// `[panel] dim_pct`: darkening behind the open panel.
     Dim,
+    /// `[theme] blur`: Hyprland blurs what lies behind luneo's surfaces (auto: Glass only).
+    Blur,
     /// `[panel] shared`: other windows stay usable while the panel is open.
     PanelShared,
     /// `[focus]`: 0 gray, 1 dark, 2 flash, 3 flash_pct, 4 flash_ms (B-099).
@@ -155,7 +157,7 @@ impl Page {
 fn rows(app: &App) -> Vec<Row> {
     let n = crate::wsmap::monitors(app).len();
     let mut r: Vec<Row> = (0..n).map(Row::Grid).collect();
-    r.extend([Row::LidDocked, Row::LidAlone, Row::ZoomStep, Row::Corner(0), Row::Corner(1), Row::Corner(2), Row::Corner(3), Row::CornerDelay, Row::CornerFull, Row::PanelShared, Row::Fade, Row::Dim, Row::HyprAnim, Row::Focus(0), Row::Focus(1), Row::Focus(2), Row::Focus(3), Row::Focus(4), Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::ClaudeLimits, Row::Power(0), Row::Power(1), Row::Crash, Row::Automount, Row::AppScopes]);
+    r.extend([Row::LidDocked, Row::LidAlone, Row::ZoomStep, Row::Corner(0), Row::Corner(1), Row::Corner(2), Row::Corner(3), Row::CornerDelay, Row::CornerFull, Row::PanelShared, Row::Fade, Row::Dim, Row::HyprAnim, Row::Blur, Row::Focus(0), Row::Focus(1), Row::Focus(2), Row::Focus(3), Row::Focus(4), Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::ClaudeLimits, Row::Power(0), Row::Power(1), Row::Crash, Row::Automount, Row::AppScopes]);
     r
 }
 
@@ -181,6 +183,7 @@ fn changed(app: &App, r: Row) -> bool {
         Row::CornerDelay => app.core.config.corners.delay_ms != crate::config::CornersCfg::default().delay_ms,
         Row::CornerFull => app.core.config.corners.fullscreen != crate::config::CornersCfg::default().fullscreen,
         Row::HyprAnim => hypr_anim(app),
+        Row::Blur => app.core.config.theme.blur != crate::config::ThemeCfg::default().blur,
         Row::Fade => fade_val(app).is_some(),
         Row::Dim => app.core.config.panel.dim_pct != crate::config::PanelCfg::default().dim_pct,
         Row::Focus(i) => focus_val(&app.core.config.focus, i) != focus_val(&Default::default(), i),
@@ -255,6 +258,8 @@ fn key_of(ws: i64) -> String {
     if ws == 10 { "0".into() } else { ws.to_string() }
 }
 
+const BLURS: [&str; 3] = ["auto", "on", "off"];
+
 fn cycle<T: PartialEq + Copy>(list: &[T], cur: T, d: i64) -> T {
     let i = list.iter().position(|x| *x == cur).unwrap_or(0) as i64;
     list[(i + d).rem_euclid(list.len() as i64) as usize]
@@ -321,6 +326,11 @@ fn change(app: &mut App, r: Row, d: i64) {
             set(app, "corners.fullscreen", (v != crate::config::CornersCfg::default().fullscreen).then_some(json!(v)));
         }
         Row::HyprAnim => set_hypr_anim(app, !hypr_anim(app)),
+        Row::Blur => {
+            let cur = BLURS.iter().copied().find(|b| *b == app.core.config.theme.blur).unwrap_or("auto");
+            let v = cycle(&BLURS, cur, d);
+            set(app, "theme.blur", (v != crate::config::ThemeCfg::default().blur).then_some(json!(v)));
+        }
         Row::Fade => {
             let v = cycle(&FADES, FADES.iter().copied().find(|f| *f == fade_val(app)).unwrap_or(None), d);
             set(app, "theme.overrides.motion_ms", v.map(|n| json!(n)));
@@ -416,6 +426,11 @@ fn reset(app: &mut App, r: Row) {
         }
         Row::Dim => {
             set(app, "panel.dim_pct", None);
+            note(app, "back to luneo's default", false);
+            return;
+        }
+        Row::Blur => {
+            set(app, "theme.blur", None);
             note(app, "back to luneo's default", false);
             return;
         }
@@ -601,6 +616,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let mut ry = y + 6.0 - (sel_end - bottom).max(0.0);
     for (i, r) in list.iter().enumerate() {
         if let Some(head) = head_of(r) {
+            // A heading without room for its first row below stays out of the help strip.
+            if ry + SUB_H + row_h > bottom {
+                break;
+            }
             if ry >= y {
                 c.text(lx + 20.0, ry + SUB_H - 9.0, &upper(t, head), lf, t.faint);
             }
@@ -628,7 +647,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             c.text(vx, ly, &format!("‹  {s}  ›"), ui(t, t.fs_body, is_sel), if is_sel { t.text } else { t.muted });
         };
         let what = |c: &mut Canvas, s: &str| {
-            c.text(lx + 36.0, dy, s, sf, t.faint);
+            let s = fit(c, s, sf, vx - lx - 50.0);
+            c.text(lx + 36.0, dy, &s, sf, t.faint);
         };
         let meaning = |c: &mut Canvas, s: &str| {
             c.text(vx, dy, s, sf, t.faint);
@@ -796,6 +816,21 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                     },
                 );
             }
+            Row::Blur => {
+                let v = app.core.config.theme.blur.as_str();
+                c.text(lx + 36.0, ly, "Blur behind panel, toasts, OSD", label_f, t.text);
+                what(c, "what lies behind them, for translucent themes");
+                chooser(c, match v {
+                    "on" => "on",
+                    "off" => "off",
+                    _ => "auto",
+                });
+                meaning(c, match v {
+                    "on" => "for every theme",
+                    "off" => "never",
+                    _ => if crate::hyprconf::blur_on(app) { "on: the theme is translucent (Glass)" } else { "off: the theme is opaque" },
+                });
+            }
             Row::HyprAnim => {
                 c.text(lx + 36.0, ly, "Hyprland animation on top", label_f, t.text);
                 what(c, "Hyprland's layer animation (Setup → Animations) for luneo's surfaces too");
@@ -876,6 +911,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         Some(Row::PanelShared) => (
             "On: no darkening, the panel lets go of the keyboard when you click a window. Off: the panel holds the keyboard and a click beside it closes it.",
             "space on/off · del: luneo's default (on)",
+        ),
+        Some(Row::Blur) => (
+            "Windows themselves stay unblurred unless your Hyprland blur is on. Costs about 1 % GPU with a still picture behind, more with video.",
+            "←→ choose · del: luneo's default (auto)",
         ),
         Some(Row::Fade | Row::Dim | Row::HyprAnim) => (
             "The panel itself appears at once; only the darkening behind it fades (by Hyprland, in step with the display).",

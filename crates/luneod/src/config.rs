@@ -324,11 +324,14 @@ pub struct ThemeCfg {
     pub icon_theme: String,
     /// Theme apps too (templates into ~/.local/state/luneo/theme, GTK, browser colour).
     pub apps: bool,
+    /// Hyprland blurs what lies behind luneo's surfaces: auto (translucent themes, i.e. Glass),
+    /// on, off.
+    pub blur: String,
 }
 
 impl Default for ThemeCfg {
     fn default() -> Self {
-        ThemeCfg { name: "ember".into(), overrides: BTreeMap::new(), icon_theme: String::new(), apps: true }
+        ThemeCfg { name: "ember".into(), overrides: BTreeMap::new(), icon_theme: String::new(), apps: true, blur: "auto".into() }
     }
 }
 

@@ -693,6 +693,7 @@ fn sync_inner(app: &mut App) -> Result<(), String> {
     }
 
     crate::focusfx::hypr_overrides(app, &mut user);
+    blur_overrides(app, &mut user);
     let shader_changed = crate::focusfx::sync_shader(app);
     let cfg = merged(&user)?;
     let lua = render(&cfg, &luneo_bin(), &crate::apptheme::out_dir().join("hyprland.lua"))?;
@@ -740,6 +741,59 @@ fn sync_inner(app: &mut App) -> Result<(), String> {
         reload_shaders(app);
     }
     Ok(())
+}
+
+/// Whether luneo's surfaces get Hyprland's blur: `[theme] blur`, auto = translucent themes (Glass).
+pub fn blur_on(app: &App) -> bool {
+    match app.core.config.theme.blur.as_str() {
+        "on" => true,
+        "off" => false,
+        _ => crate::themes::load(&app.core.config.theme.name).is_ok_and(|d| d.base == luneo_render::theme::ThemeName::Glass),
+    }
+}
+
+/// Blur behind luneo's surfaces (B-023): Hyprland blurs layers only with its global blur on, so
+/// that goes on, plus a layer rule for luneo's translucent surfaces; when the user's own blur is
+/// off, a window rule keeps windows unblurred as before.
+fn blur_overrides(app: &App, user: &mut Table) {
+    if !blur_on(app) {
+        return;
+    }
+    let own = merged(user)
+        .ok()
+        .and_then(|c| c.get("decoration")?.get("blur")?.get("enabled")?.as_bool())
+        .unwrap_or(false);
+    let deco = user.entry("decoration").or_insert_with(|| Value::Table(Table::new()));
+    if let Some(d) = deco.as_table_mut() {
+        let blur = d.entry("blur").or_insert_with(|| Value::Table(Table::new()));
+        if let Some(b) = blur.as_table_mut() {
+            b.insert("enabled".into(), Value::Boolean(true));
+        }
+    }
+    let rule = |text: &str| text.parse::<Table>().map(Value::Table).ok();
+    let push = |user: &mut Table, key: &str, v: Option<Value>| {
+        let Some(v) = v else { return };
+        if let Some(a) = user.entry(key).or_insert_with(|| Value::Array(Vec::new())).as_array_mut() {
+            a.push(v);
+        }
+    };
+    push(
+        user,
+        "layer_rule",
+        rule(r#"name = "luneo-blur"
+match = { namespace = "^luneo-(panel|toast|osd|bluetooth|keep)$" }
+blur = true
+ignore_alpha = 0.05"#),
+    );
+    if !own {
+        push(
+            user,
+            "window_rule",
+            rule(r#"name = "luneo-no-window-blur"
+match = { class = ".*" }
+no_blur = true"#),
+        );
+    }
 }
 
 /// Hyprland reads `~/.config/hypr/shaders/*` only on `reloadshaders` (a config reload doesn't).
