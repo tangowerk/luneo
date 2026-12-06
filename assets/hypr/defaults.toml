@@ -1076,11 +1076,6 @@ match = { class = "(sublime_text|DesktopEditors|org.gnome.Nautilus)", title = "^
 tag = "+floating-window"
 
 [[hypr.window_rule]]
-name = "pop-rounding"
-match = { tag = "pop" }
-rounding = 8
-
-[[hypr.window_rule]]
 name = "noidle-inhibit"
 match = { tag = "noidle" }
 idle_inhibit = "always"
@@ -1187,7 +1182,7 @@ no_anim = true
 animation = "none"
 
 # --- Desktop behaviour (M12f, configured in [desktop] / Setup → Desktop) ---
-# Per-monitor workspaces and popped-window centring run in luneod.
+# Per-monitor workspaces run in luneod.
 [[hypr.bind]]
 keys = "switch:on:Lid Switch"
 desc = "Lid closed"

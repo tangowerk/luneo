@@ -43,9 +43,10 @@ luneo block).
 - Super+Ctrl+´ / ß / 0 (code:21 / 20 / 19): `cursor:zoom_factor` ± `zoom_step` (min 1, max 20),
   reset to 1. Runtime only (a reload resets it).
 
-## Popped windows
-- `movewindowv2`: a floating window tagged `pop` that lands on another monitor is centred there
-  (30 ms later) when `pop_center` is on.
+## Popped windows (removed 2026-12-06)
+Re-centring a window tagged `pop` on another monitor was built here, but nothing tags windows
+`pop` any more (KC dropped the pop bind on 2026-12-03): the setting, the event handler and the
+`pop-rounding` rule were removed.
 
 ## Quake console
 Removed on KC's request (2026-12-05): no binds, no `special:qconsole` rule, no settings. The
@@ -55,4 +56,4 @@ slide animations of special workspaces went with it (Super+S now follows the wor
 - Live on KC's desktop: workspace 2 (with windows) moved to eDP-1, DP-2 switched to 6; workspace 7
   opened on DP-2 while eDP-1 had focus; rules visible in `hyprctl workspacerules`; zoom in/reset.
 - Unit tests: even and configured splits (unplugged owner, unknown third monitor), labels.
-- Open for KC: closing the lid (docked and alone), Super+C/V in a browser and a terminal, Super+O window moved to the other monitor, unplug/replug the iiyama.
+- Open for KC: closing the lid (docked and alone), Super+C/V in a browser and a terminal (ok 2026-12-06), unplug/replug the iiyama.

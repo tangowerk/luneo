@@ -1,6 +1,6 @@
 //! Setup → Desktop (M12f, SPEC 2026-12-05): luneo's desktop behaviour. Which monitor shows which
 //! workspace (a grid: one row per connected monitor, ten columns 1…0), the lid, the zoom step
-//! and re-centring popped windows. Everything lives in `[desktop]`
+//! and more. Everything lives in `[desktop]`
 //! and is written through `config.set` / `config.unset` (journalled).
 
 use serde_json::{Value as Json, json};
@@ -21,7 +21,6 @@ enum Row {
     LidDocked,
     LidAlone,
     ZoomStep,
-    PopCenter,
     /// `[agents]` toggle: 0 toast_waiting, 1 toast_done, 2 sound.
     Agent(usize),
     /// `[power]` profile: 0 on AC, 1 on battery.
@@ -152,7 +151,7 @@ impl Page {
 fn rows(app: &App) -> Vec<Row> {
     let n = crate::wsmap::monitors(app).len();
     let mut r: Vec<Row> = (0..n).map(Row::Grid).collect();
-    r.extend([Row::LidDocked, Row::LidAlone, Row::ZoomStep, Row::PopCenter, Row::Corner(0), Row::Corner(1), Row::Corner(2), Row::Corner(3), Row::CornerDelay, Row::CornerFull, Row::Fade, Row::Dim, Row::HyprAnim, Row::Focus(0), Row::Focus(1), Row::Focus(2), Row::Focus(3), Row::Focus(4), Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::ClaudeLimits, Row::Power(0), Row::Power(1), Row::Crash, Row::Automount]);
+    r.extend([Row::LidDocked, Row::LidAlone, Row::ZoomStep, Row::Corner(0), Row::Corner(1), Row::Corner(2), Row::Corner(3), Row::CornerDelay, Row::CornerFull, Row::Fade, Row::Dim, Row::HyprAnim, Row::Focus(0), Row::Focus(1), Row::Focus(2), Row::Focus(3), Row::Focus(4), Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::ClaudeLimits, Row::Power(0), Row::Power(1), Row::Crash, Row::Automount]);
     r
 }
 
@@ -167,7 +166,6 @@ fn changed(app: &App, r: Row) -> bool {
         Row::LidDocked => c.lid_docked != d.lid_docked,
         Row::LidAlone => c.lid_alone != d.lid_alone,
         Row::ZoomStep => (c.zoom_step - d.zoom_step).abs() > 1e-6,
-        Row::PopCenter => c.pop_center != d.pop_center,
         Row::Agent(i) => agent_val(&app.core.config.agents, i) != agent_val(&Default::default(), i),
         Row::Power(i) => power_val(&app.core.config.power, i) != power_val(&Default::default(), i),
         Row::Crash => app.core.config.crash.toasts != crate::config::CrashCfg::default().toasts,
@@ -270,7 +268,6 @@ fn change(app: &mut App, r: Row, d: i64) {
             let v = cycle(&ZOOM_STEPS, closest(&ZOOM_STEPS, c.zoom_step), d);
             set_field(app, "zoom_step", json!(v), json!(def.zoom_step));
         }
-        Row::PopCenter => set_field(app, "pop_center", json!(!c.pop_center), json!(def.pop_center)),
         Row::Agent(i) => {
             let v = !agent_val(&app.core.config.agents, i);
             let d = agent_val(&Default::default(), i);
@@ -355,7 +352,6 @@ fn reset(app: &mut App, r: Row) {
         Row::LidDocked => "lid_docked",
         Row::LidAlone => "lid_alone",
         Row::ZoomStep => "zoom_step",
-        Row::PopCenter => "pop_center",
         Row::Agent(i) => {
             set(app, &format!("agents.{}", AGENT_KEYS[i]), None);
             note(app, "back to luneo's default", false);
@@ -453,7 +449,7 @@ pub fn left(app: &mut App) -> bool {
             app.ui.setup.desktop.col -= 1;
             true
         }
-        Row::Grid(_) | Row::PopCenter | Row::Agent(_) | Row::Crash | Row::Automount | Row::ClaudeLimits | Row::CornerFull | Row::HyprAnim | Row::Focus(2) => false,
+        Row::Grid(_) | Row::Agent(_) | Row::Crash | Row::Automount | Row::ClaudeLimits | Row::CornerFull | Row::HyprAnim | Row::Focus(2) => false,
         _ => {
             change(app, r, -1);
             true
@@ -495,7 +491,7 @@ pub fn scroll(app: &mut App, delta: i64) {
 pub fn hint(app: &App) -> &'static str {
     match rows(app).get(app.ui.setup.desktop.sel) {
         Some(Row::Grid(_)) => "←→ workspace (or type 1…0) · space give it to this monitor · del split evenly · tab sections",
-        Some(Row::PopCenter | Row::Agent(_) | Row::Crash | Row::Automount | Row::ClaudeLimits | Row::CornerFull | Row::HyprAnim | Row::Focus(2)) => "space on/off · del default · tab sections",
+        Some(Row::Agent(_) | Row::Crash | Row::Automount | Row::ClaudeLimits | Row::CornerFull | Row::HyprAnim | Row::Focus(2)) => "space on/off · del default · tab sections",
         _ => "←→ change · del default · tab sections · esc back",
     }
 }
@@ -561,7 +557,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         }),
         Row::LidDocked => Some("Lid"),
         Row::ZoomStep => Some("Zoom · Super+Ctrl and the keys right of 0"),
-        Row::PopCenter => Some("Popped windows (Super+O)"),
         Row::Corner(0) => Some("Hot corners · push the pointer into a screen corner"),
         Row::Fade => Some("Effects · panel, toasts, OSD"),
         Row::Focus(0) => Some("Focus · the active window and the others"),
@@ -674,11 +669,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 what(c, "how much one press zooms in or out");
                 chooser(c, &format!("×{}", c_.zoom_step).replace('.', ","));
                 meaning(c, "Super+Ctrl+´ zooms in, Super+Ctrl+ß out, Super+Ctrl+0 back to normal");
-            }
-            Row::PopCenter => {
-                c.text(lx + 36.0, ly, "Centre on another monitor", label_f, t.text);
-                what(c, "a floating popped window moved to another monitor lands in its middle");
-                toggle(c, t, vx, ly, c_.pop_center);
             }
             Row::Agent(i) => {
                 let (l, w) = [
@@ -846,7 +836,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             "Claude Code sessions show in the panel; toasts only when their terminal isn't focused.",
             "space on/off · del: luneo's default",
         ),
-        _ => ("Popped windows float above the others (Super+O).", "space on/off · del: luneo's default"),
+        _ => ("", "del: luneo's default"),
     };
     let l1 = fit(c, l1, bf, lw - 40.0);
     c.text(lx + 20.0, dy + 24.0, &l1, bf, t.text);

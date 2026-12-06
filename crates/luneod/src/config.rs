@@ -28,7 +28,7 @@ pub struct Config {
     pub clipboard: ClipboardCfg,
     pub display: DisplayCfg,
     pub capture: CaptureCfg,
-    /// Desktop behaviour (M12f): workspaces per monitor, lid, zoom, popped windows.
+    /// Desktop behaviour (M12f): workspaces per monitor, lid, zoom and more.
     pub desktop: DesktopCfg,
     /// Coding agent sessions (M11d): Claude Code sessions in the panel and their toasts.
     pub agents: AgentsCfg,
@@ -87,8 +87,6 @@ pub struct DesktopCfg {
     pub lid_alone: String,
     /// Zoom step of Super+Ctrl+´ / ß.
     pub zoom_step: f64,
-    /// Centre a popped (floating, tag pop) window when it moves to another monitor.
-    pub pop_center: bool,
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
@@ -225,7 +223,6 @@ impl Default for DesktopCfg {
             lid_docked: "display-off".into(),
             lid_alone: "lock".into(),
             zoom_step: 1.0,
-            pop_center: true,
         }
     }
 }

@@ -1,6 +1,6 @@
 //! Desktop behaviour from KC's old Hyprland Lua (M12f, SPEC 2026-12-05), configured in
-//! `[desktop]` (Setup → Desktop): the lid, zoom, universal copy/paste and re-centring popped
-//! windows. Workspaces per monitor live in `wsmap`.
+//! `[desktop]` (Setup → Desktop): the lid, zoom and universal copy/paste. Workspaces per monitor
+//! live in `wsmap`.
 
 use std::time::Duration;
 
@@ -145,46 +145,6 @@ pub fn universal(app: &mut App, what: &str) -> Result<String, String> {
         TimeoutAction::Drop
     });
     Ok(format!("{what}: {} {key}", mods.replace(' ', "+")))
-}
-
-// ---------------------------------------------------------------------------------------------
-// Popped windows
-
-#[derive(Deserialize)]
-struct Win {
-    address: String,
-    #[serde(default)]
-    tags: Vec<String>,
-    #[serde(default)]
-    floating: bool,
-    #[serde(default)]
-    monitor: i64,
-}
-
-/// `movewindowv2>>addr,wsid,wsname`: a popped window that lands on another monitor is centred
-/// there (Hyprland keeps its offset, which can put it off a smaller screen).
-pub fn window_moved(app: &mut App, data: &str) {
-    if !app.core.config.desktop.pop_center {
-        return;
-    }
-    let mut parts = data.splitn(3, ',');
-    let (Some(a), Some(_), Some(ws)) = (parts.next(), parts.next(), parts.next()) else { return };
-    let Some(h) = &app.core.hypr else { return };
-    let addr = if a.starts_with("0x") { a.to_string() } else { format!("0x{a}") };
-    let Some(target) = h.model.workspaces.iter().find(|w| w.name == ws).map(|w| w.monitor.clone()) else { return };
-    let Some(target_id) = h.model.monitors.iter().find(|m| m.name == target).map(|m| m.id) else { return };
-    let Ok(clients) = h.query::<Vec<Win>>("clients") else { return };
-    let Some(w) = clients.into_iter().find(|w| w.address == addr) else { return };
-    if !w.floating || !w.tags.iter().any(|t| t.trim_end_matches('*') == "pop") || w.monitor == target_id {
-        return;
-    }
-    let lua = format!("hl.dsp.window.center({{ window = \"address:{addr}\" }})");
-    let _ = app.handle().insert_source(Timer::from_duration(Duration::from_millis(30)), move |_, _, app: &mut App| {
-        if let Some(h) = &app.core.hypr {
-            let _ = h.dispatch(&lua);
-        }
-        TimeoutAction::Drop
-    });
 }
 
 // ---------------------------------------------------------------------------------------------
