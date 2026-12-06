@@ -69,8 +69,6 @@ pub struct State {
     fading: Option<Box<Palette>>,
     /// Key binds for the lookup (read at every opening: binds change with reloads).
     pub lookup: Vec<crate::lookup::Group>,
-    /// Shared mode: a window took the keyboard while the card stays open.
-    pub released: bool,
     /// The catcher was placed again and still needs its (transparent) frame.
     catcher_dirty: bool,
     /// Opening → first frame committed (ms), for introspection.
@@ -138,9 +136,9 @@ fn spec(app: &App, output: Option<String>) -> Spec {
         anchor: Anchor::empty(),
         size: surface_size(&app.theme, &g),
         margin: [0; 4],
-        // Shared mode: a click on a window hands it the keyboard (on-demand from then on); the
-        // hotkey or a click into the card takes it back (exclusive).
-        keyboard: if app.ui.card.released { KeyboardInteractivity::OnDemand } else { KeyboardInteractivity::Exclusive },
+        // Shared mode: on-demand, so a click on (or with follow_mouse the pointer over) a window
+        // hands it the keyboard; a fresh map takes it back (`take_keyboard`).
+        keyboard: if app.core.config.panel.shared { KeyboardInteractivity::OnDemand } else { KeyboardInteractivity::Exclusive },
         input: true,
         namespace: "luneo-panel",
         output,
@@ -200,14 +198,16 @@ pub fn open(app: &mut App, output: Option<String>) {
     if let Some(s) = &mut app.core.sysbus {
         s.refresh_wifi();
     }
-    app.ui.card.released = false;
     let s = spec(app, output.clone());
     app.place(Role::Card, s);
-    // Shared mode: the catcher is transparent; a click on it hands the keyboard to the window
-    // under it (`release`). Hyprland delivers no clicks beside a layer holding the keyboard.
-    app.place(Role::Catcher, catcher_spec(output.clone()));
-    // Its configure may come after the card's first frame: paint it whenever it is ready.
-    app.ui.card.catcher_dirty = true;
+    // Shared mode needs no catcher: clicks beside the on-demand card reach the windows.
+    if app.core.config.panel.shared {
+        app.unmap(&Role::Catcher);
+    } else {
+        app.place(Role::Catcher, catcher_spec(output.clone()));
+        // Its configure may come after the card's first frame: paint it whenever it is ready.
+        app.ui.card.catcher_dirty = true;
+    }
     if here {
         app.ui.card.phase = Phase::Entering(app.anim_start());
         frame(app);
@@ -219,54 +219,19 @@ pub fn open(app: &mut App, output: Option<String>) {
 
 /// The panel is open but a window has the keyboard (shared mode): the hotkey takes it back.
 pub fn wants_keyboard(app: &App) -> bool {
-    is_open(app) && app.ui.card.released && app.kb_role != Some(Role::Card)
+    is_open(app) && app.core.config.panel.shared && app.kb_role != Some(Role::Card)
 }
 
-/// Takes the keyboard back for the open card (exclusive again).
+/// Shared mode, a window has the keyboard: a fresh map of the on-demand card gets it back
+/// (Hyprland gives a newly mapped on-demand layer the keyboard; it has no dispatcher for it).
 pub fn take_keyboard(app: &mut App) {
-    if !app.ui.card.released {
+    if !app.core.config.panel.shared || app.kb_role == Some(Role::Card) {
         return;
     }
-    app.ui.card.released = false;
+    app.unmap(&Role::Card);
     let sp = spec(app, app.ui.card.output.clone());
     app.place(Role::Card, sp);
-    app.place(Role::Catcher, catcher_spec(app.ui.card.output.clone()));
-    app.ui.card.catcher_dirty = true;
-    refresh(app);
-}
-
-/// Shared mode, a click beside the card: the card stays but lets go of the keyboard, and the
-/// window under the pointer gets the focus (Hyprland refuses it until the card let go).
-pub fn release(app: &mut App) {
-    if app.ui.card.released {
-        return;
-    }
-    app.ui.card.released = true;
-    app.unmap(&Role::Catcher);
-    let sp = spec(app, app.ui.card.output.clone());
-    app.place(Role::Card, sp);
-    let Some((px, py)) = crate::capture::control::cursor_pos(app) else { return };
-    let Some(h) = app.core.hypr.as_ref() else { return };
-    let visible: Vec<i64> = h.model.monitors.iter().map(|m| m.active_workspace.id).collect();
-    let Ok(cs) = h.clients() else { return };
-    let mut hit: Vec<_> = cs
-        .into_iter()
-        .filter(|c| c.mapped && !c.hidden && visible.contains(&c.workspace.id))
-        .filter(|c| px >= c.at.0 && py >= c.at.1 && px < c.at.0 + c.size.0 && py < c.at.1 + c.size.1)
-        .collect();
-    // Floating windows lie above tiled ones; among them the most recently focused.
-    hit.sort_by_key(|c| (!c.floating, c.focus_history));
-    let Some(addr) = hit.first().map(|c| c.address.clone()) else { return };
-    let t = app.handle().insert_source(Timer::from_duration(Duration::from_millis(60)), move |_, _, app: &mut App| {
-        if let Some(h) = app.core.hypr.as_ref() {
-            let _ = h.dispatch(&format!("hl.dsp.focus({{ window = \"address:{addr}\" }})"));
-        }
-        TimeoutAction::Drop
-    });
-    if let Err(e) = t {
-        eprintln!("luneod: panel focus timer: {e}");
-    }
-    refresh(app);
+    app.ui.card.phase = Phase::Pending;
 }
 
 /// Reads the key binds for the lookup (before the entries are built).
@@ -281,7 +246,6 @@ pub fn load_lookup(app: &mut App) {
 /// The palette state was taken (closing): fade the card out with `last` painted, then unmap.
 pub fn closed(app: &mut App, last: Box<Palette>) {
     stop_ticks(app);
-    app.ui.card.released = false;
     crate::setup_keys::closed(app);
     crate::setup_anim::closed(app);
     crate::overview::closed(app);
@@ -291,7 +255,8 @@ pub fn closed(app: &mut App, last: Box<Palette>) {
     if let Some(tk) = app.ui.card.anim.take() {
         app.handle().remove(tk);
     }
-    if matches!(app.ui.card.phase, Phase::Pending | Phase::Hidden) || !app.is_mapped(&Role::Card) {
+    // Shared mode unmaps at once too: an on-demand card waiting for its fade would keep focus.
+    if matches!(app.ui.card.phase, Phase::Pending | Phase::Hidden) || !app.is_mapped(&Role::Card) || app.core.config.panel.shared {
         app.ui.card.phase = Phase::Hidden;
         app.unmap(&Role::Card);
         app.unmap(&Role::Catcher);
@@ -449,7 +414,7 @@ fn paint_now(app: &mut App, v: f32) -> bool {
 /// The darkening behind the card, painted once at full strength (`[panel] dim_pct`); Hyprland
 /// fades the layer in and out. At 0 % the catcher stays mapped, transparent, for clicks outside.
 fn paint_dim(app: &mut App) -> bool {
-    let pct = if app.core.config.panel.shared { 0 } else { app.core.config.panel.dim_pct.min(90) };
+    let pct = app.core.config.panel.dim_pct.min(90);
     let a = 255.0 * pct as f32 / 100.0;
     let dim = Rgba(DIM.0, DIM.1, DIM.2, a.round() as u8);
     app.present(&Role::Catcher, |_, c, w, h| {
@@ -727,8 +692,6 @@ fn tile(c: &mut Canvas, t: &Theme, e: &palette::Entry, x: f32, y: f32, w: f32, s
 
 /// A click on the card.
 pub fn click(app: &mut App, x: f32, y: f32) {
-    // Shared mode: a click into the card takes the keyboard back.
-    take_keyboard(app);
     match app.hits(&Role::Card).and_then(|h| h.at(x, y)).cloned() {
         Some(Hit::Row(i)) => palette::click_row(app, i),
         Some(Hit::AiLine(i)) => palette::click_ai_line(app, i),
