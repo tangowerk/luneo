@@ -640,7 +640,12 @@ fn active_state(app: &mut App, path: &str, state: u32, reason: u32) {
             let _ = n.send(m, Op::Other("delete-failed"));
         }
         let why = reason_text(reason);
-        toast(app, &format!("Couldn't connect to {}", f.name), if why.is_empty() { "the connection failed" } else { why });
+        let why = if why.is_empty() { "the connection failed" } else { why };
+        toast(app, &format!("Couldn't connect to {}", f.name), why);
+        // Toasts stay hidden under the open panel (only the sound plays): say it there too.
+        crate::palette::set_note(app, format!("Couldn't connect to {}: {why}", f.name), true);
+    } else {
+        crate::palette::set_note(app, format!("connected to {}", f.name), false);
     }
     update_matching(app);
     schedule_now(app);
