@@ -829,6 +829,17 @@ fn build_base(app: &mut App) -> Vec<Entry> {
         Entry::new(Kind::System, "menu:music", "Music", "search YouTube and play", call("panel.show", json!({ "mode": "music" })))
             .hay("music musik youtube player song lied"),
     );
+    // The panel's own views, findable by name (they were only reachable by tile or key).
+    for (mode, title, detail, hay) in [
+        ("network", "Network", "Wi-Fi, wired, VPN: join, connect, forget", "network net wifi wlan wi-fi vpn netzwerk"),
+        ("audio", "Audio", "outputs, inputs and the volume of each app", "audio sound volume mixer lautstärke ton"),
+        ("clipboard", "Clipboard", "history of copied text and images", "clipboard clip history zwischenablage"),
+        ("emoji", "Emoji", "pick and copy an emoji", "emoji emojis smiley"),
+        ("keys", "Key binds", "every shortcut, Enter runs it", "keys shortcuts binds tasten kürzel"),
+        ("backgrounds", "Backgrounds", "wallpapers of the current theme", "backgrounds background wallpaper hintergrund"),
+    ] {
+        v.push(Entry::new(Kind::System, format!("mode:{mode}"), title, detail, call("panel.show", json!({ "mode": mode }))).hay(hay));
+    }
     v.extend(app_entries(&app.ui.pal, &app.images));
     v.extend(action_entries());
     v.extend(menu_entries(app).into_iter().map(|e| Entry { kind: Kind::System, ..e }));
