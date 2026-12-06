@@ -29,7 +29,7 @@ const THEME_OWNED: [&str; 4] =
     ["general:col.active_border", "general:col.inactive_border", "group:col.border_active", "group:col.border_inactive"];
 /// String options with a fixed set of values.
 const CHOICES: [(&str, &[&str]); 8] = [
-    ("general:layout", &["dwindle", "master", "scrolling", "monocle"]),
+    ("general:layout", &["lua:luneo-grid", "dwindle", "master", "scrolling", "monocle"]),
     ("master:new_status", &["master", "slave", "inherit"]),
     ("master:new_on_active", &["before", "after", "none"]),
     ("master:orientation", &["left", "right", "top", "bottom", "center"]),

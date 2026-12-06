@@ -13,6 +13,8 @@ scale = "auto"
 
 # --- Options (hl.config) ---
 [hypr.general]
+# Every tiled window of a workspace the same size (assets/hypr/grid.lua).
+layout = "lua:luneo-grid"
 gaps_in = 0
 gaps_out = 0
 border_size = 0
