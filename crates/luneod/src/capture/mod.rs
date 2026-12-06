@@ -29,7 +29,7 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
 use crate::app::{App, Input, KeyIn, Role, Spec};
-use crate::panel::Hits;
+use crate::panel::{Hit, Hits};
 use wl::{Shot, Source};
 
 /// After the overlay is unmapped: time for the compositor to draw a frame without it.
@@ -160,6 +160,8 @@ struct Sel {
     audio: video::AudioChoice,
     /// A video device exists (W offered).
     has_cam: bool,
+    /// Delay chosen in the bar (0, 3 or 5 s) for screenshot, edit and text.
+    delay: u32,
     /// Webcam box held: grab offset and the frame it sits in (global logical).
     cam_grab: Option<((f64, f64), Rect)>,
     last_frame: Option<Instant>,
@@ -346,6 +348,7 @@ fn open_overlay(app: &mut App, mode: Mode) {
         freezing: 0,
         audio: video::audio_choice(),
         has_cam: video::has_camera(app),
+        delay: 0,
         cam_grab: None,
         last_frame: None,
         frame_timer: None,
@@ -646,6 +649,14 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
             motion(app, n, x, y);
         }
         Input::Click(Role::Capture(n), x, y) => {
+            match app.hits(&Role::Capture(n.clone())).and_then(|h| h.at(*x, *y)).cloned() {
+                Some(Hit::CapBar(b)) => {
+                    bar_click(app, b);
+                    return true;
+                }
+                Some(_) => return true,
+                None => {}
+            }
             let g = global(app, n, *x as f64, *y as f64);
             if let (Some(sel), Some(p)) = (&mut app.cap.sel, g)
                 && let Some(f) = cam_frame(sel)
@@ -778,10 +789,12 @@ fn release(app: &mut App, g: Option<(f64, f64)>) {
             redraw_all(app);
             return;
         }
-        take(app, mode, Area::Region(o.name, r), 0);
+        let d = delay_of(sel);
+        take(app, mode, Area::Region(o.name, r), d);
         return;
     }
     let Some(p) = sel.press.take() else { return };
+    let d = delay_of(sel);
     let area = match sel.wins.iter().find(|w| w.contains(p.0, p.1)) {
         Some(w) => Area::Window(w.clone()),
         None => match sel.outs.iter().find(|o| o.contains(p.0, p.1)) {
@@ -789,7 +802,64 @@ fn release(app: &mut App, g: Option<(f64, f64)>) {
             None => return,
         },
     };
-    take(app, mode, area, 0);
+    take(app, mode, area, d);
+}
+
+/// Modes with a delay choice in the bar.
+fn has_delay(mode: Mode) -> bool {
+    matches!(mode, Mode::Shot | Mode::Edit | Mode::Text)
+}
+
+fn delay_of(sel: &Sel) -> u32 {
+    if has_delay(sel.mode) { sel.delay } else { 0 }
+}
+
+/// A clickable spot of the mode bar (also reached by keys).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BarHit {
+    Mode(Mode),
+    /// Take the whole monitor (like Enter).
+    Monitor,
+    /// 0 / 3 / 5 s; choosing the current one again turns it off.
+    Delay(u32),
+    /// Colour format: hex, rgb(), hsl().
+    Format(u8),
+    Desktop,
+    Mic,
+    Camera,
+    Cancel,
+}
+
+fn bar_click(app: &mut App, b: BarHit) {
+    let Some(sel) = &mut app.cap.sel else { return };
+    match b {
+        BarHit::Mode(m) => return set_mode(app, m),
+        BarHit::Cancel => return cancel(app),
+        BarHit::Monitor => {
+            let (mode, d, here) = (sel.mode, delay_of(sel), pointer_output(sel));
+            let Some(o) = here.or_else(|| focused_output(app)) else { return };
+            return take(app, mode, Area::Output(o), d);
+        }
+        BarHit::Delay(d) => sel.delay = if sel.delay == d { 0 } else { d },
+        BarHit::Format(f) => sel.fmt = f % 3,
+        BarHit::Desktop | BarHit::Mic => {
+            if b == BarHit::Desktop {
+                sel.audio.desktop = !sel.audio.desktop;
+            } else {
+                sel.audio.mic = !sel.audio.mic;
+            }
+            video::save_audio_choice(sel.audio);
+        }
+        BarHit::Camera => {
+            if !sel.has_cam {
+                return;
+            }
+            sel.audio.camera = !sel.audio.camera;
+            video::save_audio_choice(sel.audio);
+            sync_preview(app);
+        }
+    }
+    redraw_all(app);
 }
 
 fn pointer_output(sel: &Sel) -> Option<String> {
@@ -805,14 +875,13 @@ fn key(app: &mut App, k: &KeyIn) {
         Keysym::Escape => cancel(app),
         Keysym::Return | Keysym::KP_Enter if mode != Mode::Color => {
             if let Some(o) = out {
-                take(app, mode, Area::Output(o), 0);
-            }
-        }
-        Keysym::_3 | Keysym::_5 | Keysym::KP_3 | Keysym::KP_5 if mode != Mode::Color => {
-            let d = if matches!(k.sym, Keysym::_3 | Keysym::KP_3) { 3 } else { 5 };
-            if let Some(o) = out {
+                let d = delay_of(sel);
                 take(app, mode, Area::Output(o), d);
             }
+        }
+        Keysym::_3 | Keysym::_5 | Keysym::KP_3 | Keysym::KP_5 if has_delay(mode) => {
+            let d = if matches!(k.sym, Keysym::_3 | Keysym::KP_3) { 3 } else { 5 };
+            bar_click(app, BarHit::Delay(d));
         }
         Keysym::s | Keysym::S => set_mode(app, Mode::Shot),
         Keysym::e | Keysym::E => set_mode(app, Mode::Edit),
@@ -822,25 +891,9 @@ fn key(app: &mut App, k: &KeyIn) {
         Keysym::l | Keysym::L => set_mode(app, Mode::Translate),
         Keysym::c | Keysym::C => set_mode(app, Mode::Color),
         Keysym::r | Keysym::R => set_mode(app, Mode::Rec),
-        Keysym::d | Keysym::D | Keysym::m | Keysym::M if mode == Mode::Rec => {
-            let Some(sel) = &mut app.cap.sel else { return };
-            if matches!(k.sym, Keysym::d | Keysym::D) {
-                sel.audio.desktop = !sel.audio.desktop;
-            } else {
-                sel.audio.mic = !sel.audio.mic;
-            }
-            video::save_audio_choice(sel.audio);
-            redraw_all(app);
-        }
-        Keysym::w | Keysym::W if mode == Mode::Rec => {
-            let Some(sel) = &mut app.cap.sel else { return };
-            if sel.has_cam {
-                sel.audio.camera = !sel.audio.camera;
-                video::save_audio_choice(sel.audio);
-                sync_preview(app);
-                redraw_all(app);
-            }
-        }
+        Keysym::d | Keysym::D if mode == Mode::Rec => bar_click(app, BarHit::Desktop),
+        Keysym::m | Keysym::M if mode == Mode::Rec => bar_click(app, BarHit::Mic),
+        Keysym::w | Keysym::W if mode == Mode::Rec => bar_click(app, BarHit::Camera),
         Keysym::Tab | Keysym::ISO_Left_Tab if mode == Mode::Color => {
             let Some(sel) = &mut app.cap.sel else { return };
             sel.fmt = (sel.fmt + if k.sym == Keysym::Tab { 1 } else { 2 }) % 3;
@@ -1031,6 +1084,14 @@ fn draw_overlay(app: &mut App, name: &str) {
     let has_mag = mode == Mode::Color && ptr_here && color.is_some();
     let audio = sel.audio;
     let has_cam = sel.has_cam;
+    let bar = BarState {
+        mode,
+        audio,
+        cam: has_cam,
+        fmt,
+        delay: sel.delay,
+        target: if dragging(sel).is_some() { 2 } else if hover_of(sel).is_some() { 1 } else { 0 },
+    };
     // Webcam box (output-local) when its frame is on this output.
     let cam = cam_frame(sel).filter(|f| o.contains(f.0 + f.2 / 2.0, f.1 + f.3 / 2.0)).map(|f| {
         let (x, y, w, h) = video::cam_box(f, audio.cam_rect);
@@ -1069,10 +1130,7 @@ fn draw_overlay(app: &mut App, name: &str) {
         if let Some((x, y, bw, bh)) = cam {
             video::draw_cam_box(c, &t, x, y, bw, bh, live);
         }
-        if bar_here {
-            mode_bar(c, &t, w, h, mode, audio, has_cam);
-        }
-        Hits::default()
+        if bar_here { mode_bar(c, &t, w, h, &bar) } else { Hits::default() }
     });
 }
 
@@ -1102,61 +1160,207 @@ fn magnifier(c: &mut Canvas, t: &crate::theme::Theme, px: f32, py: f32, w: f32, 
     c.text(x + 28.0, ly, &color_text(col, fmt), f, t.text);
 }
 
-#[allow(clippy::too_many_arguments)]
-fn mode_bar(c: &mut Canvas, t: &crate::theme::Theme, w: f32, h: f32, mode: Mode, audio: video::AudioChoice, cam: bool) {
+/// What the mode bar shows besides the mode.
+#[derive(Clone, Copy)]
+struct BarState {
+    mode: Mode,
+    audio: video::AudioChoice,
+    cam: bool,
+    fmt: u8,
+    delay: u32,
+    /// The pointer would take: 1 a window, 2 a region (dragging), 0 nothing yet.
+    target: u8,
+}
+
+/// Modes in the bar, in groups (picture · AI · video).
+const BAR_GROUPS: [&[Mode]; 3] =
+    [&[Mode::Shot, Mode::Edit, Mode::Text, Mode::Color], &[Mode::Ask, Mode::Explain, Mode::Translate], &[Mode::Rec]];
+
+impl Mode {
+    fn icon(self) -> &'static str {
+        match self {
+            Mode::Shot => "\u{f030}",
+            Mode::Edit => "\u{f040}",
+            Mode::Text => "\u{f031}",
+            Mode::Color => "\u{f1fb}",
+            Mode::Ask => "\u{f075}",
+            Mode::Explain => "\u{f059}",
+            Mode::Translate => "\u{f1ab}",
+            Mode::Rec => "\u{f03d}",
+        }
+    }
+}
+
+/// One item of the bar's second row.
+enum Opt {
+    Label(String),
+    /// Text, selected, click.
+    Chip(String, bool, Option<BarHit>),
+    Key(&'static str),
+}
+
+fn bar_opts(b: &BarState) -> Vec<Opt> {
+    use Opt::*;
+    let mut v = Vec::new();
+    if b.mode == Mode::Color {
+        v.push(Label("Format".into()));
+        for (i, f) in ["HEX", "RGB", "HSL"].into_iter().enumerate() {
+            v.push(Chip(f.into(), b.fmt == i as u8, Some(BarHit::Format(i as u8))));
+        }
+        v.push(Key("Tab"));
+        v.push(Label("click copies".into()));
+        return v;
+    }
+    v.push(Label("Target".into()));
+    v.push(Chip("Window".into(), b.target == 1, None));
+    v.push(Chip("Region".into(), b.target == 2, None));
+    v.push(Chip("Monitor".into(), false, Some(BarHit::Monitor)));
+    v.push(Key("⏎"));
+    if has_delay(b.mode) {
+        v.push(Label("Delay".into()));
+        for (d, l) in [(0, "off"), (3, "3 s"), (5, "5 s")] {
+            v.push(Chip(l.into(), b.delay == d, Some(BarHit::Delay(d))));
+        }
+        v.push(Key("3 / 5"));
+    }
+    if b.mode == Mode::Rec {
+        let tog = |on: bool, l: &str| format!("{} {l}", if on { "●" } else { "○" });
+        v.push(Chip(tog(b.audio.desktop, "Desktop audio"), b.audio.desktop, Some(BarHit::Desktop)));
+        v.push(Key("D"));
+        v.push(Chip(tog(b.audio.mic, "Mic"), b.audio.mic, Some(BarHit::Mic)));
+        v.push(Key("M"));
+        if b.cam {
+            v.push(Chip(tog(b.audio.camera, "Camera"), b.audio.camera, Some(BarHit::Camera)));
+            v.push(Key("W"));
+        }
+    }
+    v
+}
+
+/// The mode bar (two rows: modes, then the mode's options), bottom centre. Returns its
+/// clickable spots.
+fn mode_bar(c: &mut Canvas, t: &crate::theme::Theme, w: f32, h: f32, b: &BarState) -> Hits {
+    let mut hits = Hits::default();
     let f = Font { family: t.font_ui, size: t.fs_small, weight: 400 };
     let fb = Font { family: t.font_ui, size: t.fs_small, weight: t.weight_strong };
-    // Explain and translate share the Ask AI chip (the bar must fit a narrow laptop screen).
-    let ask = if matches!(mode, Mode::Explain | Mode::Translate) { mode } else { Mode::Ask };
-    let modes = [Mode::Shot, Mode::Edit, Mode::Text, ask, Mode::Color, Mode::Rec];
-    let onoff = |b: bool| if b { "on" } else { "off" };
-    let rec_hint;
-    let hint = match mode {
-        Mode::Color => "click copy · Tab format · Esc",
-        Mode::Rec => {
-            let cam = if cam { format!(" · W camera {}", onoff(audio.camera)) } else { String::new() };
-            rec_hint = format!(
-                "click window · drag region · ⏎ monitor · D desktop audio {} · M mic {}{cam} · Esc",
-                onoff(audio.desktop),
-                onoff(audio.mic)
-            );
-            rec_hint.as_str()
-        }
-        Mode::Ask => "click window · drag region · ⏎ monitor · X explain · L translate · Esc",
-        Mode::Explain => "click window · drag region · ⏎ monitor · A ask · L translate · Esc",
-        Mode::Translate => "click window · drag region · ⏎ monitor · A ask · X explain · Esc",
-        _ => "click window · drag region · ⏎ monitor · 3/5 delay · Esc",
+    let kf = Font { family: t.font_ui, size: (t.fs_small - 2.0).max(9.0), weight: 400 };
+    let icf = crate::panel::icon(t.fs_small + 2.0);
+    let r = t.radius.min(8.0);
+    let (pad, row1, row2, gsep) = (6.0, 34.0, 32.0, 13.0);
+    // Key box width.
+    let kw = |c: &mut Canvas, k: &str| c.measure(k, kf) + 8.0;
+    // Row 1, with fallbacks for narrow screens: without icons, then the others by key only.
+    let mode_w = |c: &mut Canvas, m: Mode, icons: bool, short: bool| {
+        let label = if short && m != b.mode { 0.0 } else { c.measure(m.label(), if m == b.mode { fb } else { f }) + 7.0 };
+        let icon = if icons { c.measure(m.icon(), icf) + 7.0 } else { 0.0 };
+        22.0 + icon + label + kw(c, m.key())
     };
-    let gap = 14.0;
-    let pad = 10.0;
-    let mut widths = Vec::new();
-    let mut total = 0.0;
-    for m in modes {
-        let tw = c.measure(&format!("{} {}", m.key(), m.label()), if m == mode { fb } else { f });
-        widths.push(tw);
-        total += tw + 2.0 * pad + 4.0;
-    }
-    let hw = c.measure(hint, f);
-    total += gap + hw + pad;
-    let bh = 32.0;
-    let (x0, y0) = ((w - total) / 2.0, h - bh - 40.0);
-    if let Some(sh) = t.shadow {
-        c.shadow(x0, y0, total, bh, t.radius_pill.min(bh / 2.0), sh.blur, sh.color);
-    }
-    c.rrect(x0, y0, total, bh, t.radius_pill.min(bh / 2.0), t.surface);
-    c.border(x0, y0, total, bh, t.radius_pill.min(bh / 2.0), t.border.max(1.0), t.line);
-    let mut x = x0 + 4.0;
-    for (m, tw) in modes.iter().zip(widths) {
-        let cw = tw + 2.0 * pad;
-        let sel = *m == mode;
-        if sel {
-            c.rrect(x, y0 + 4.0, cw, bh - 8.0, t.radius_pill.min((bh - 8.0) / 2.0), t.accent);
+    let row1_w = |c: &mut Canvas, icons: bool, short: bool| {
+        let mut x = 0.0;
+        for (gi, g) in BAR_GROUPS.iter().enumerate() {
+            if gi > 0 {
+                x += gsep;
+            }
+            for m in g.iter() {
+                x += mode_w(c, *m, icons, short) + 4.0;
+            }
         }
-        let col = if sel { t.on_accent } else { t.text };
-        c.text(x + pad, y0 + bh / 2.0, &format!("{} {}", m.key(), m.label()), if sel { fb } else { f }, col);
-        x += cw + 4.0;
+        x - 4.0
+    };
+    let opts = bar_opts(b);
+    let esc = "Esc cancels";
+    let mut row2_w = 0.0;
+    for o in &opts {
+        row2_w += match o {
+            Opt::Label(s) => c.measure(s, f) + 6.0,
+            Opt::Chip(s, ..) => c.measure(s, f) + 18.0 + 5.0,
+            Opt::Key(k) => kw(c, k) + 12.0,
+        };
     }
-    c.text(x + gap - 4.0, y0 + bh / 2.0, hint, f, t.muted);
+    row2_w += 24.0 + c.measure(esc, f) + 16.0;
+    let room = w - 32.0;
+    let (icons, short) = if row1_w(c, true, false).max(row2_w) <= room {
+        (true, false)
+    } else if row1_w(c, false, false).max(row2_w) <= room {
+        (false, false)
+    } else {
+        (false, true)
+    };
+    let inner = row1_w(c, icons, short).max(row2_w);
+    let bw = inner + 2.0 * pad;
+    let bh = row1 + row2 + 2.0 * pad + 1.0;
+    let (x0, y0) = (((w - bw) / 2.0).max(4.0), h - bh - 36.0);
+    if let Some(sh) = t.shadow {
+        c.shadow(x0, y0, bw, bh, r, sh.blur, sh.color);
+    }
+    c.rrect(x0, y0, bw, bh, r, t.surface);
+    c.border(x0, y0, bw, bh, r, t.border.max(1.0), t.line);
+    // Clicks on the bar between its chips do nothing (they'd take the window beneath).
+    hits.push_under(x0, y0, bw, bh, Hit::Open);
+    let key_box = |c: &mut Canvas, x: f32, cy: f32, k: &str, col: Rgba, line: Rgba| {
+        let w = c.measure(k, kf) + 8.0;
+        c.border(x, cy - 8.0, w, 16.0, r.min(4.0), 1.0, line);
+        c.text(x + 4.0, cy, k, kf, col);
+        w
+    };
+    // Row 1: modes.
+    let mut x = x0 + pad;
+    let cy = y0 + pad + row1 / 2.0;
+    for (gi, g) in BAR_GROUPS.iter().enumerate() {
+        if gi > 0 {
+            c.rect(x + gsep / 2.0 - 4.5, cy - 10.0, 1.0, 20.0, t.line_strong);
+            x += gsep;
+        }
+        for m in g.iter() {
+            let mw = mode_w(c, *m, icons, short);
+            let sel = *m == b.mode;
+            if sel {
+                c.rrect(x, cy - 13.0, mw, 26.0, r, t.accent);
+            }
+            let col = if sel { t.on_accent } else { t.text };
+            let mut tx = x + 11.0;
+            if icons {
+                tx += c.text(tx, cy, m.icon(), icf, if sel { t.on_accent } else { t.muted }) + 7.0;
+            }
+            if !(short && !sel) {
+                tx += c.text(tx, cy, m.label(), if sel { fb } else { f }, col) + 7.0;
+            }
+            let (kc, kl) = if sel { (t.on_accent, t.on_accent.with_alpha(0.4)) } else { (t.muted, t.line_strong) };
+            key_box(c, tx, cy, m.key(), kc, kl);
+            hits.push(x, cy - 13.0, mw, 26.0, Hit::CapBar(BarHit::Mode(*m)));
+            x += mw + 4.0;
+        }
+    }
+    // Divider, row 2: the mode's options.
+    let ly = y0 + pad + row1;
+    c.rect(x0 + pad, ly, bw - 2.0 * pad, 1.0, t.line);
+    let cy = ly + 1.0 + row2 / 2.0;
+    let mut x = x0 + pad + 6.0;
+    for o in &opts {
+        match o {
+            Opt::Label(s) => {
+                x += c.text(x, cy, s, f, t.muted) + 6.0;
+            }
+            Opt::Chip(s, on, hit) => {
+                let cw = c.measure(s, f) + 18.0;
+                let (line, col) = if *on { (t.accent, t.accent) } else { (t.line_strong, if hit.is_some() { t.text } else { t.muted }) };
+                c.border(x, cy - 11.0, cw, 22.0, r.min(6.0), 1.0, line);
+                c.text(x + 9.0, cy, s, f, col);
+                if let Some(hb) = hit {
+                    hits.push(x, cy - 11.0, cw, 22.0, Hit::CapBar(*hb));
+                }
+                x += cw + 5.0;
+            }
+            Opt::Key(k) => {
+                x += 2.0 + key_box(c, x + 2.0, cy, k, t.muted, t.line_strong) + 10.0;
+            }
+        }
+    }
+    let ew = c.measure(esc, f);
+    let ex = x0 + bw - pad - 6.0 - ew;
+    c.text(ex, cy, esc, f, t.muted);
+    hits.push(ex - 4.0, cy - 11.0, ew + 8.0, 22.0, Hit::CapBar(BarHit::Cancel));
+    hits
 }
 
 fn draw_pill(app: &mut App) {

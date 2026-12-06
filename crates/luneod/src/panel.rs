@@ -75,6 +75,8 @@ pub enum Hit {
     Row(usize),
     /// A line of the AI conversation (index into all its lines).
     AiLine(usize),
+    /// A spot of the capture overlay's mode bar.
+    CapBar(crate::capture::BarHit),
     /// Notification action button (item id, action key).
     Action(String, String),
     /// Reply button of a notification.
