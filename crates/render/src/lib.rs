@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::os::fd::OwnedFd;
 use std::time::Duration;
 
-use cosmic_text::{Attrs, Buffer, CacheKey, Family, FontSystem, Metrics, Shaping, Style, SwashCache, Weight, fontdb};
+use cosmic_text::{Attrs, Buffer, CacheKey, Family, FeatureTag, FontFeatures, FontSystem, Metrics, Shaping, Style, SwashCache, Weight, fontdb};
 use gpu::{Buf, Gpu, Grave, Push, Target, Tex};
 
 /// Largest logical font size drawn from the bitmap atlas (KC's blind A/B in M2b).
@@ -48,6 +48,15 @@ pub struct Font {
     pub family: &'static str,
     pub size: f32,
     pub weight: u16,
+}
+
+/// Attributes of `f`, with tabular figures: digits keep one width, so a ticking clock or a
+/// changing percentage doesn't shift the text around it (Adwaita Sans' digits are
+/// proportional, B-028; a no-op for monospace fonts).
+fn base_attrs(f: Font) -> Attrs<'static> {
+    let mut feats = FontFeatures::new();
+    feats.enable(FeatureTag::new(b"tnum"));
+    Attrs::new().family(Family::Name(f.family)).weight(Weight(f.weight)).font_features(feats)
 }
 
 /// Style of one span in [`Canvas::rich_at`].
@@ -661,7 +670,7 @@ impl Canvas<'_> {
         let fonts = &mut self.c.fonts;
         let mut buf = Buffer::new(fonts, Metrics::new(f.size * s, f.size * line_h * s));
         buf.set_size(wrap.map(|w| w * s), None);
-        let attrs = Attrs::new().family(Family::Name(f.family)).weight(Weight(f.weight));
+        let attrs = base_attrs(f);
         buf.set_text(text, &attrs, Shaping::Advanced, None);
         buf.shape_until_scroll(fonts, false);
         buf
@@ -703,7 +712,7 @@ impl Canvas<'_> {
         let s = self.s;
         let mut buf = Buffer::new(&mut self.c.fonts, Metrics::new(f.size * s, f.size * line_h * s));
         buf.set_size(wrap.map(|w| w * s), None);
-        let base = Attrs::new().family(Family::Name(f.family)).weight(Weight(f.weight));
+        let base = base_attrs(f);
         let attrs = spans.iter().enumerate().map(|(i, (t, st))| {
             let mut a = base.clone().metadata(i);
             if st.bold {
@@ -845,3 +854,27 @@ fn color_glyph(
 
 /// Image keys of colour glyphs: the two top bits set (callers' keys must not use that range).
 pub const COLOR_GLYPH_KEYS: u64 = 0b11 << 62;
+
+#[cfg(test)]
+mod tnum_tests {
+    use super::*;
+
+    fn width(fonts: &mut FontSystem, text: &str, attrs: &Attrs) -> f32 {
+        let mut buf = Buffer::new(fonts, Metrics::new(20.0, 26.0));
+        buf.set_text(text, attrs, Shaping::Advanced, None);
+        buf.shape_until_scroll(fonts, false);
+        buf.layout_runs().map(|r| r.line_w).fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn digits_are_tabular() {
+        let mut fonts = FontSystem::new();
+        let f = Font { family: "Adwaita Sans", size: 20.0, weight: 400 };
+        let plain = Attrs::new().family(Family::Name(f.family));
+        if (width(&mut fonts, "1111", &plain) - width(&mut fonts, "4444", &plain)).abs() < 0.5 {
+            return; // font missing or already tabular
+        }
+        let a = base_attrs(f);
+        assert!((width(&mut fonts, "1111", &a) - width(&mut fonts, "4444", &a)).abs() < 0.5);
+    }
+}
