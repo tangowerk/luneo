@@ -79,9 +79,7 @@ pub struct Media {
     stamps: u64,
     /// Player whose changes refresh the OSD until the instant.
     follow: Option<(String, Instant)>,
-    /// Cover downloads (http(s) art URLs, B-009): started on the first one.
-    fetch: Option<std::sync::mpsc::Sender<String>>,
-    /// URLs asked for (each once per run).
+    /// Cover URLs asked for (http(s), B-009; each once per run).
     asked: std::collections::HashSet<String>,
 }
 
@@ -125,7 +123,7 @@ pub fn start(app: &mut App) {
         }
     }
     let fd = conn.channel().watch().fd;
-    let mut m = Media { conn, inbox, players: Vec::new(), stamps: 0, follow: None, fetch: None, asked: Default::default() };
+    let mut m = Media { conn, inbox, players: Vec::new(), stamps: 0, follow: None, asked: Default::default() };
     let names: Vec<String> = m
         .conn
         .with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", CALL_TIMEOUT)
@@ -305,9 +303,7 @@ const COVER_MAX: u64 = 8 * 1024 * 1024;
 /// Covers kept in the cache (the oldest go).
 const COVER_KEEP: usize = 64;
 
-fn is_remote(url: &str) -> bool {
-    url.starts_with("https://") || url.starts_with("http://")
-}
+use crate::fetch::is_remote;
 
 fn cover_dir() -> std::path::PathBuf {
     let base = std::env::var_os("XDG_CACHE_HOME")
@@ -335,67 +331,21 @@ fn fetch_cover(app: &mut App, url: &str) {
     if !m.asked.insert(url.to_string()) {
         return;
     }
-    if m.fetch.is_none() {
-        let (done_tx, done_rx) = calloop::channel::channel::<()>();
-        let (tx, rx) = std::sync::mpsc::channel::<String>();
-        let res = app.handle().insert_source(done_rx, |ev, _, app: &mut App| {
-            if let calloop::channel::Event::Msg(()) = ev {
-                crate::ui::media_changed(app);
-            }
-        });
-        if let Err(e) = res {
-            eprintln!("luneod: cover source: {e}");
-            return;
-        }
-        let spawned = std::thread::Builder::new().name("luneo-covers".into()).spawn(move || {
-            while let Ok(url) = rx.recv() {
-                match download(&url) {
-                    Ok(()) => {
-                        let _ = done_tx.send(());
-                    }
-                    Err(e) => eprintln!("luneod: cover {url}: {e}"),
-                }
-            }
-        });
-        if let Err(e) = spawned {
-            eprintln!("luneod: cover thread: {e}");
-            return;
-        }
-        let Some(m) = app.core.media.as_mut() else { return };
-        m.fetch = Some(tx);
-    }
-    if let Some(tx) = app.core.media.as_ref().and_then(|m| m.fetch.as_ref()) {
-        let _ = tx.send(url.to_string());
-    }
+    let u = url.to_string();
+    crate::fetch::image(app, url, COVER_MAX, move |app, res| match res.and_then(|data| store_cover(&u, &data)) {
+        Ok(()) => crate::ui::media_changed(app),
+        Err(e) => eprintln!("luneod: cover {u}: {e}"),
+    });
 }
 
-/// Downloads `url` into the cover cache (worker thread).
-fn download(url: &str) -> Result<(), String> {
-    use std::io::Read;
-    use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(15)))
-        .user_agent(concat!("luneo/", env!("CARGO_PKG_VERSION")))
-        .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build())
-        .build()
-        .into();
-    let resp = agent.get(url).call().map_err(|e| e.to_string())?;
-    let ctype = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
-    if !ctype.is_empty() && !ctype.starts_with("image/") {
-        return Err(format!("not an image ({ctype})"));
-    }
-    let mut data = Vec::new();
-    resp.into_body().into_reader().take(COVER_MAX + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
-    if data.len() as u64 > COVER_MAX {
-        return Err("larger than 8 MB".into());
-    }
+/// Writes a downloaded cover into the cache; the oldest files beyond `COVER_KEEP` go.
+fn store_cover(url: &str, data: &[u8]) -> Result<(), String> {
     let dir = cover_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = cover_path(url);
     let tmp = path.with_extension("part");
-    std::fs::write(&tmp, &data).map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, data).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
-    // Keep the cache small: the oldest files go.
     if let Ok(rd) = std::fs::read_dir(&dir) {
         let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> =
             rd.flatten().filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect();

@@ -38,6 +38,7 @@ pub mod daemon;
 pub mod desktop;
 pub mod diag;
 pub mod emoji;
+pub mod fetch;
 pub mod frecency;
 pub mod hypr;
 pub mod idle;

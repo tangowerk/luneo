@@ -485,7 +485,12 @@ fn selection(app: &mut App, offer: Option<ExtDataControlOfferV1>) {
     if !app.core.config.clipboard.history {
         return;
     }
-    let Some((kind, mime)) = choose(&mimes) else { return };
+    let Some((kind, mime)) = choose(&mimes) else {
+        if mimes.iter().any(|m| m == "text/html") && !mimes.iter().any(|m| m == SENSITIVE) {
+            html_image(app, &offer);
+        }
+        return;
+    };
     let limit = if kind == Kind::Text { MAX_TEXT } else { MAX_IMAGE };
     let m = mime.clone();
     app.clip.read = read_offer(
@@ -500,6 +505,107 @@ fn selection(app: &mut App, offer: Option<ExtDataControlOfferV1>) {
             }
         }),
     );
+}
+
+/// Browsers copy some images only as `text/html` with an `<img>` (B-069): the image behind its
+/// `src` (a data: URL or http(s)) goes into the history.
+fn html_image(app: &mut App, offer: &ExtDataControlOfferV1) {
+    app.clip.read = read_offer(
+        app,
+        offer,
+        "text/html",
+        MAX_TEXT,
+        Box::new(|app, data| {
+            app.clip.read = None;
+            let Some(src) = data.and_then(|d| img_src(&String::from_utf8_lossy(&d))) else { return };
+            if let Some(bytes) = data_url(&src) {
+                image_bytes(app, bytes);
+            } else if crate::fetch::is_remote(&src) {
+                crate::fetch::image(app, &src, MAX_IMAGE as u64, |app, res| match res {
+                    Ok(b) => image_bytes(app, b),
+                    Err(e) => eprintln!("luneod: clipboard image: {e}"),
+                });
+            }
+        }),
+    );
+}
+
+/// Keeps image bytes as PNG or JPEG (sniffed); other formats are dropped.
+fn image_bytes(app: &mut App, data: Vec<u8>) {
+    let mime = if data.starts_with(b"\x89PNG") {
+        "image/png"
+    } else if data.starts_with(&[0xff, 0xd8]) {
+        "image/jpeg"
+    } else {
+        return;
+    };
+    captured(app, Kind::Image, mime, data);
+}
+
+/// The `src` of the first `<img>` in `html` (entities `&amp;` resolved).
+fn img_src(html: &str) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    let i = lower.find("<img")?;
+    let tag_end = lower[i..].find('>').map_or(lower.len(), |e| i + e);
+    let tag = &html[i..tag_end];
+    let tl = &lower[i..tag_end];
+    let mut from = 0;
+    while let Some(p) = tl[from..].find("src") {
+        let at = from + p;
+        from = at + 3;
+        // A whole attribute name (not data-src, srcset).
+        let before = tl[..at].chars().last().unwrap_or(' ');
+        let rest = tl[at + 3..].trim_start();
+        if !before.is_whitespace() || !rest.starts_with('=') {
+            continue;
+        }
+        let v = tag[at + 3..].trim_start()[1..].trim_start();
+        let (q, body) = match v.chars().next()? {
+            c @ ('"' | '\'') => (Some(c), &v[1..]),
+            _ => (None, v),
+        };
+        let end = match q {
+            Some(c) => body.find(c)?,
+            None => body.find(|c: char| c.is_whitespace() || c == '>').unwrap_or(body.len()),
+        };
+        return Some(body[..end].replace("&amp;", "&"));
+    }
+    None
+}
+
+/// Bytes of a base64 `data:image/…` URL.
+fn data_url(src: &str) -> Option<Vec<u8>> {
+    let rest = src.strip_prefix("data:image/")?;
+    let (meta, b64) = rest.split_once(',')?;
+    if !meta.ends_with(";base64") {
+        return None;
+    }
+    base64_decode(b64)
+}
+
+fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    let val = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        } as u32)
+    };
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0);
+    for c in s.bytes().filter(|c| !c.is_ascii_whitespace() && *c != b'=') {
+        acc = (acc << 6) | val(c)?;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
 }
 
 fn offer_mimes(offer: &ExtDataControlOfferV1) -> Vec<String> {
@@ -746,6 +852,21 @@ pub fn state(app: &App) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn html_img_src() {
+        assert_eq!(img_src(r#"<meta charset='utf-8'><img src="https://x/a.png?w=1&amp;h=2" alt="a">"#).unwrap(), "https://x/a.png?w=1&h=2");
+        assert_eq!(img_src("<IMG data-src='no' SRC='y.jpg'>").unwrap(), "y.jpg");
+        assert_eq!(img_src("<img srcset=\"a 1x\" src=b.png>").unwrap(), "b.png");
+        assert!(img_src("<p>no image</p>").is_none());
+    }
+
+    #[test]
+    fn data_urls() {
+        assert_eq!(data_url("data:image/png;base64,iVBORw0KGgo=").unwrap(), b"\x89PNG\r\n\x1a\n");
+        assert!(data_url("data:text/plain;base64,aGk=").is_none());
+        assert_eq!(base64_decode("aGVsbG8gd29ybGQ").unwrap(), b"hello world");
+    }
 
     fn clip() -> Clip {
         let dir = std::env::temp_dir().join(format!("luneo-clip-test-{}-{}", std::process::id(), now_ms()));
