@@ -85,6 +85,13 @@ pub const ACTIONS: &[Def] = &[
         run: music_search,
     },
     Def {
+        name: "desktop.agents",
+        class: Class::ReadOnly,
+        summary: "The coding-agent sessions (Claude Code) of the agents column: name, project dir, state (working, waiting for an answer, done), their terminal window address, what each is doing, its open question and last text; plus what agents did on this desktop lately (their clicks, keys and other tool calls, newest first) and the newest undoable changes with who made them",
+        schema: schema::<AgentsParams>,
+        run: desktop_agents,
+    },
+    Def {
         name: "keys.list",
         class: Class::ReadOnly,
         summary: "The key binds (the same list as the panel's keys mode): group, what it does, keys, and the combo for keyboard:press; `query` filters by words",
@@ -1034,6 +1041,20 @@ struct KeysListParams {
     query: Option<String>,
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AgentsParams {
+    /// How many recent agent actions and changes (default 15).
+    limit: Option<usize>,
+}
+
+fn desktop_agents(app: &mut App, p: Json, _dry: bool) -> Result<Outcome, Error> {
+    let p: AgentsParams = params(p)?;
+    let r = crate::agents::report(app, p.limit.unwrap_or(15).clamp(1, 60));
+    let n = r["sessions"].as_array().map_or(0, |a| a.len());
+    Ok(Outcome { effect: format!("{n} agent sessions"), inverse: None, key: None, state: r })
+}
+
 fn keys_list(app: &mut App, p: Json, _dry: bool) -> Result<Outcome, Error> {
     let p: KeysListParams = params(p)?;
     crate::card::load_lookup(app);
@@ -1179,6 +1200,12 @@ fn drive_eject(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 struct ZoomParams {
     /// in, out or reset.
     step: String,
+    /// Global logical point to centre the zoomed view on (moves the pointer; the view follows
+    /// the pointer). Default: around the pointer.
+    #[serde(default)]
+    x: Option<f64>,
+    #[serde(default)]
+    y: Option<f64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1196,7 +1223,8 @@ fn desktop_lid(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 
 fn desktop_zoom(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: ZoomParams = params(p)?;
-    let effect = if dry { format!("zoom {}", p.step) } else { crate::desktop::zoom(app, &p.step).map_err(failed)? };
+    let at = p.x.zip(p.y);
+    let effect = if dry { format!("zoom {}", p.step) } else { crate::desktop::zoom(app, &p.step, at).map_err(failed)? };
     Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
 }
 

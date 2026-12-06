@@ -105,12 +105,12 @@ impl Mode {
 /// An output as the overlay sees it (global logical layout).
 #[derive(Clone, Debug)]
 pub(crate) struct Out {
-    name: String,
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
-    scale: f64,
+    pub(crate) name: String,
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    pub(crate) w: f64,
+    pub(crate) h: f64,
+    pub(crate) scale: f64,
 }
 
 impl Out {

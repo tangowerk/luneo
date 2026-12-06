@@ -70,8 +70,8 @@ pub const GROUPS: &[Group] = &[
     },
     Group {
         name: "desktop",
-        intro: "Desktop behaviour: lid, zoom, universal copy/paste keys.",
-        ops: &[("lid", "desktop_lid"), ("zoom", "desktop_zoom"), ("key", "desktop_key"), ("keys", "keys_list"), ("undo", "desktop_undo")],
+        intro: "Desktop behaviour: lid, zoom, universal copy/paste keys, key binds, undo, the coding-agent sessions and what agents did.",
+        ops: &[("lid", "desktop_lid"), ("zoom", "desktop_zoom"), ("key", "desktop_key"), ("keys", "keys_list"), ("undo", "desktop_undo"), ("agents", "desktop_agents")],
     },
     Group {
         name: "system",

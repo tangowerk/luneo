@@ -41,6 +41,9 @@ pub struct Map {
     pub off: (f64, f64),
     /// Source pixels per logical pixel (0: not known yet, set from the grab).
     pub scale: f64,
+    /// A monitor seen through Hyprland's cursor zoom: (factor, logical x, y of the view's top
+    /// left corner on the monitor); NaN corners: a free camera, position unknown.
+    pub zoom: Option<(f64, f64, f64)>,
 }
 
 /// One image handed out: where its full-resolution pixels are and how they map.
@@ -401,7 +404,7 @@ fn capture(app: &mut App, a: Args, reply: Reply) {
                 return reply(app, Err("no such output".into()));
             };
             let what = format!("monitor {} at {},{} ({}x{} logical, scale {})", o.name, o.x, o.y, o.w, o.h, o.scale);
-            let map = Map { src: Src::Output(o.name.clone()), off: (0.0, 0.0), scale: o.scale };
+            let map = Map { src: Src::Output(o.name.clone()), off: (0.0, 0.0), scale: o.scale, zoom: None };
             grab_one(app, Source::Output(o.name), None, what, map, reply);
         }
         "all" => {
@@ -415,7 +418,7 @@ fn capture(app: &mut App, a: Args, reply: Reply) {
             for o in outs {
                 let what = format!("monitor {} at {},{} ({}x{} logical, scale {})", o.name, o.x, o.y, o.w, o.h, o.scale);
                 let acc = acc.clone();
-                let map = Map { src: Src::Output(o.name.clone()), off: (0.0, 0.0), scale: o.scale };
+                let map = Map { src: Src::Output(o.name.clone()), off: (0.0, 0.0), scale: o.scale, zoom: None };
                 grab_one(
                     app,
                     Source::Output(o.name),
@@ -462,7 +465,7 @@ fn capture(app: &mut App, a: Args, reply: Reply) {
                 if visible { "" } else { "; on a hidden workspace, the image may be stale" }
             );
             let lw = c.size.0 as f64;
-            let map = Map { src: Src::Window(c.address.clone()), off: (0.0, 0.0), scale: -lw };
+            let map = Map { src: Src::Window(c.address.clone()), off: (0.0, 0.0), scale: -lw, zoom: None };
             grab_one(app, Source::Window(c.stable_id), None, what, map, reply);
         }
         "region" => {
@@ -475,7 +478,7 @@ fn capture(app: &mut App, a: Args, reply: Reply) {
                 return reply(app, Err("region: empty".into()));
             }
             let what = format!("region {x},{y} {w}x{h} of monitor {} (scale {})", o.name, o.scale);
-            let map = Map { src: Src::Output(o.name.clone()), off: (r.0 as f64, r.1 as f64), scale: o.scale };
+            let map = Map { src: Src::Output(o.name.clone()), off: (r.0 as f64, r.1 as f64), scale: o.scale, zoom: None };
             grab_one(app, Source::Output(o.name), Some(r), what, map, reply);
         }
         t => reply(app, Err(format!("unknown target {t:?}"))),
@@ -524,7 +527,19 @@ fn grab_one(app: &mut App, src: Source, crop: Option<(u32, u32, u32, u32)>, what
     }
 }
 
-pub(super) fn hand_out(app: &mut App, s: Shot, what: String, map: Map, reply: Reply) {
+pub(super) fn hand_out(app: &mut App, s: Shot, what: String, mut map: Map, reply: Reply) {
+    let mut what = what;
+    if let Src::Output(n) = &map.src {
+        map.zoom = crate::desktop::zoom_view(app, n);
+        if let Some((z, x, y)) = map.zoom {
+            what += &if x.is_nan() {
+                format!("; zoomed ×{z} with a free camera: reset the zoom or zoom with desktop:zoom before clicking")
+            } else {
+                let (w, h) = super::outputs(app).iter().find(|o| &o.name == n).map_or((0.0, 0.0), |o| (o.w / z, o.h / z));
+                format!("; zoomed ×{z}: the image shows the logical area {x:.0},{y:.0} {w:.0}x{h:.0} of this monitor (mouse tools account for it; the view follows the pointer)")
+            };
+        }
+    }
     app.cap.agent.next += 1;
     let id = app.cap.agent.next;
     let path = dir().join(format!("{id}.png"));

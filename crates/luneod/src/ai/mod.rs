@@ -29,6 +29,7 @@ use worker::{Event, Job, Worker};
 /// Registry actions the model may call.
 const AI_ACTIONS: &[&str] = &[
     "audio.volume",
+    "desktop.agents",
     "audio.mute",
     "display.brightness",
     "config.set",

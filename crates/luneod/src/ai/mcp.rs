@@ -255,7 +255,7 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
 const GRANT_DETAIL: &str = "screen, mouse, keyboard, apps, settings and the clipboard for this connection, without further questions (ends with it or after 30 min unused; Super+Ctrl+Esc stops it) · enter allows · esc denies";
 
 /// Actions an external agent may call without the grant: they only read.
-const READS: &[&str] = &["notify.list", "music.search", "hypr.preview", "network.scan", "bluetooth.discover", "keys.list"];
+const READS: &[&str] = &["notify.list", "music.search", "hypr.preview", "network.scan", "bluetooth.discover", "keys.list", "desktop.agents"];
 
 /// Actions a guest luneod refuses: they reach the user's real system (sound, radios, network,
 /// drives, players, power and session, logind lock, backlights, the user's agent sessions).

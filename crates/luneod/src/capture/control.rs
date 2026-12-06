@@ -110,6 +110,8 @@ struct Ring {
 type DragDone = Box<dyn FnOnce(&mut App, Result<String, String>)>;
 
 struct Drag {
+    /// Modifiers held for the drag (released at its end).
+    mods: Vec<usize>,
     out: String,
     from: (f64, f64),
     to: (f64, f64),
@@ -167,6 +169,8 @@ pub struct Control {
     /// What an agent just did (pill text), on which output, since when.
     act: Option<(String, Option<String>, Instant)>,
     act_timer: Option<RegistrationToken>,
+    /// The agents' recent tool calls, oldest first: (unix ms, agent, what) for desktop:agents.
+    pub activity: std::collections::VecDeque<(u64, String, String)>,
     /// Text last drawn per pill (pills whose text didn't change aren't redrawn: an idle eDP-1
     /// commit costs DP-2 a frame).
     pill_drawn: HashMap<String, (String, bool, bool)>,
@@ -240,7 +244,8 @@ pub fn tools() -> Vec<Json> {
             "description": format!("Press at x, y, move to to_x, to_y (same coordinate space) and release. {COORDS}"),
             "inputSchema": { "type": "object", "properties": with(point_props(), json!({
                 "to_x": { "type": "number" }, "to_y": { "type": "number" },
-                "button": { "type": "string", "enum": ["left", "right", "middle"] }
+                "button": { "type": "string", "enum": ["left", "right", "middle"] },
+                "mods": { "type": "string", "description": "modifiers held during the drag, e.g. \"super\" (moves a window in Hyprland)" }
             })), "required": ["x", "y", "to_x", "to_y"] }
         }),
         json!({
@@ -265,7 +270,8 @@ pub fn tools() -> Vec<Json> {
             "description": "Type text (any characters, \\n = Enter) into the focused window, or with `window` (address) into that window: focused first when it is on a visible workspace; on the test monitor or a hidden workspace without focus (then only characters of the user's keyboard layout, and some apps ignore such keys).",
             "inputSchema": { "type": "object", "properties": with(shot.clone(), json!({
                 "text": { "type": "string" },
-                "window": { "type": "string" }
+                "window": { "type": "string" },
+                "submit": { "type": "boolean", "description": "press Return 150 ms after the text (sends a chat or prompt: apps that read fast typing as a paste turn a typed \\n into a line break)" }
             })), "required": ["text"] }
         }),
         json!({
@@ -331,6 +337,7 @@ struct In {
     screenshot: Option<bool>,
     output: Option<String>,
     hold_ms: Option<f64>,
+    submit: Option<bool>,
 }
 
 /// What to photograph after an action.
@@ -420,6 +427,19 @@ pub fn call(app: &mut App, tool: &str, args: Json, reply: Reply) {
 }
 
 fn run(app: &mut App, tool: &str, a: In, reply: Reply) {
+    // Text, then a real Return a moment later: apps that take fast typing as a paste (Claude
+    // Code) turn a typed newline into a line break instead of sending.
+    if tool == TYPE && a.submit == Some(true) {
+        let (text, after) = match type_text(app, &a) {
+            Ok(r) => r,
+            Err(e) => return reply(app, Err(e)),
+        };
+        later(app, Duration::from_millis(150), move |app| match send_keys(app, &[(Vec::new(), xkb::Keysym::Return)]) {
+            Ok(()) => finish(app, &a, format!("{text}, then pressed Return"), after, reply),
+            Err(e) => reply(app, Err(e)),
+        });
+        return;
+    }
     if tool == KEY && a.hold_ms.is_some() {
         return hold_keys(app, a, reply);
     }
@@ -879,6 +899,12 @@ fn point(app: &App, a: &In, x: f64, y: f64) -> Result<(f64, f64), String> {
         }
     };
     let scale = if img.map.scale > 0.0 { img.map.scale } else { 1.0 };
+    if let (Src::Output(_), Some((z, zx, zy))) = (&img.map.src, img.map.zoom) {
+        if zx.is_nan() {
+            return Err(format!("image {id} was taken zoomed with a free camera: reset the zoom (desktop:zoom step=reset) or zoom with desktop:zoom, then capture again"));
+        }
+        return Ok((origin.0 + zx + sx / scale / z, origin.1 + zy + sy / scale / z));
+    }
     Ok((origin.0 + sx / scale, origin.1 + sy / scale))
 }
 
@@ -1004,10 +1030,17 @@ fn drag(app: &mut App, a: In, reply: Reply) {
         let from = point(app, &a, x, y)?;
         let to = point(app, &a, to.0, to.1)?;
         let b = button(&a)?;
+        let mods = match a.mods.as_deref() {
+            Some(m) if !m.trim().is_empty() => parse_combo(&format!("{m}+x"))?.0,
+            _ => Vec::new(),
+        };
         let (p, out, local) = move_to(app, from)?;
+        if !mods.is_empty() {
+            mods_down(app, &mods, true)?;
+        }
         press(&p, now_ms(), b, true);
         show_ring(app, &out, local);
-        Ok(Drag { out, from, to, button: b, step: 0, timer: None, done: None })
+        Ok(Drag { mods, out, from, to, button: b, step: 0, timer: None, done: None })
     })();
     let mut d = match r {
         Ok(d) => d,
@@ -1065,6 +1098,9 @@ fn drag_end(app: &mut App, r: Result<String, String>) {
         && let Some(p) = app.cap.ctl.ptrs.values().next().cloned()
     {
         press(&p, now_ms(), d.button, false);
+    }
+    if !d.mods.is_empty() {
+        let _ = mods_down(app, &d.mods, false);
     }
     if let Some(done) = d.done.take() {
         done(app, r);
@@ -1159,6 +1195,19 @@ fn upper_name(s: xkb::Keysym) -> Option<String> {
 /// code of the user's own keymap, base level) places a key on the user's code where it is free:
 /// Hyprland resolves binds from the key code through ITS keymap, not ours (B-082), so only a
 /// key on the user's code triggers a bind.
+/// evdev codes of the character keys (digit row, letter rows with their punctuation, the key
+/// beside the left shift): handed out first for characters without a code of their own.
+const CHAR_CODES: [u32; 48] = [
+    2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 30, 31, 32, 33, 34, 35, 36, 37,
+    38, 39, 40, 41, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 86,
+];
+/// Codes apps may read as their named key (Escape, Backspace, Tab, Enter, modifiers, function,
+/// keypad and navigation keys): handed out last.
+const NAMED_CODES: [u32; 44] = [
+    1, 14, 15, 28, 29, 42, 54, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 87, 88, 96, 97, 98, 99, 100, 102,
+    103, 104, 105, 106, 107, 108, 109, 110, 111, 119, 125, 126, 127, 113,
+];
+
 fn make_keymap_fixed(
     fixed: &[(u32, u32)],
     syms: &[xkb::Keysym],
@@ -1197,7 +1246,10 @@ fn make_keymap_fixed(
             place.push((*s, c));
         }
     }
-    let mut next = 1u32;
+    // Free codes: the character keys of a keyboard first. Apps such as Chrome treat some codes
+    // by their physical meaning whatever the keymap says (code 1 is Escape: a character put
+    // there vanished), so Escape, Backspace, Tab, Enter, function and keypad keys come last.
+    let mut free = CHAR_CODES.iter().copied().chain((1..=247u32).filter(|c| !CHAR_CODES.contains(c) && !NAMED_CODES.contains(c))).chain(NAMED_CODES.iter().copied());
     for s in syms {
         if codes.contains_key(&s.raw()) {
             continue;
@@ -1205,14 +1257,9 @@ fn make_keymap_fixed(
         let code = match place.iter().find(|(p, _)| p.raw() == s.raw()) {
             Some(&(_, c)) => c,
             None => {
-                while reserved.contains(&next) {
-                    next += 1;
-                }
-                if next + 8 > 255 {
-                    return Err("too many different characters in one call".into());
-                }
-                next += 1;
-                next - 1
+                let c = free.by_ref().find(|c| !reserved.contains(c)).ok_or("too many different characters in one call")?;
+                reserved.push(c);
+                c
             }
         };
         keycodes.push_str(&format!("<K{0}> = {0};\n", code + 8));
@@ -1269,9 +1316,18 @@ fn mods_down(app: &mut App, mods: &[usize], down: bool) -> Result<(), String> {
 
 /// Sends `seq` (modifier indices + keysym per press) through the virtual keyboard.
 fn send_keys(app: &mut App, seq: &[(Vec<usize>, xkb::Keysym)]) -> Result<(), String> {
+    send_keys_as(app, seq, false)
+}
+
+/// `text`: typing, not shortcuts. Characters then take free character keys instead of the
+/// user's codes (those matter only for binds, B-082); keys like Return keep the user's code.
+fn send_keys_as(app: &mut App, seq: &[(Vec<usize>, xkb::Keysym)], text: bool) -> Result<(), String> {
     let syms: Vec<xkb::Keysym> = seq.iter().map(|(_, s)| *s).collect();
     let fixed = app.cap.ctl.held_keys.clone();
-    let pref = user_codes(app);
+    let mut pref = user_codes(app);
+    if text {
+        pref.retain(|&s, _| xkb::keysym_to_utf32(xkb::Keysym::new(s)) < 0x20);
+    }
     let (map, codes) = make_keymap_fixed(&fixed, &syms, &pref)?;
     let kb = keyboard(app, &map)?;
     let base = held_mask(app);
@@ -1357,19 +1413,20 @@ fn type_text(app: &mut App, a: &In) -> Result<(String, After), String> {
         return Ok((format!("typed {n} characters into window {w}"), After::Window(w.clone())));
     }
     frame_for_keys(app, a.window.as_deref());
-    // Keymaps hold ≤ ~240 keys: long texts with many different characters go in chunks.
+    // One keymap holds the character keys (48): texts with more different characters go in
+    // chunks.
     let mut chunk: Vec<(Vec<usize>, xkb::Keysym)> = Vec::new();
     let mut distinct = std::collections::HashSet::new();
     for k in seq {
-        if distinct.insert(k.1.raw()) && distinct.len() > 200 {
-            send_keys(app, &chunk)?;
+        if distinct.insert(k.1.raw()) && distinct.len() > 40 {
+            send_keys_as(app, &chunk, true)?;
             chunk.clear();
             distinct.clear();
             distinct.insert(k.1.raw());
         }
         chunk.push(k);
     }
-    send_keys(app, &chunk)?;
+    send_keys_as(app, &chunk, true)?;
     if let Some(w) = &a.window {
         return Ok((format!("focused window {w} and typed {n} characters there"), After::Window(w.clone())));
     }
@@ -1731,6 +1788,11 @@ pub fn acting(app: &mut App, client: u64, tool: &str, args: &Json) {
     let (what, out) = act_text(app, tool, args);
     // Nothing is drawn on test monitors: their actions show where the user looks.
     let out = out.filter(|o| !super::testmon::is_test(o)).or_else(|| super::focused_output(app));
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    app.cap.ctl.activity.push_back((now, who.clone(), what.clone()));
+    if app.cap.ctl.activity.len() > 60 {
+        app.cap.ctl.activity.pop_front();
+    }
     app.cap.ctl.act = Some((format!("{who} · {what}"), out, Instant::now()));
     if let Some(t) = app.cap.ctl.act_timer.take() {
         app.handle().remove(t);
@@ -2117,6 +2179,16 @@ mod tests {
         assert_eq!(codes[&char_sym('a').raw()], 1);
         let (e, b) = (codes[&char_sym('€').raw()], codes[&char_sym('b').raw()]);
         assert!(e != 1 && b != 1 && e != 57 && b != 57 && e != b, "free codes skip the user's codes");
+    }
+
+    #[test]
+    fn free_codes_are_character_keys() {
+        // Code 1 is Escape: Chrome dropped a character placed there.
+        let syms: Vec<xkb::Keysym> = "/:[".chars().map(char_sym).collect();
+        let (_, codes) = make_keymap_fixed(&[], &syms, &HashMap::new()).unwrap();
+        for s in &syms {
+            assert!(CHAR_CODES.contains(&codes[&s.raw()]), "{:?}", codes);
+        }
     }
 
     #[test]

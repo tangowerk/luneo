@@ -557,6 +557,9 @@ pub fn after_launch(app: &mut App, before: HashSet<String>, state: &Json, effect
         // Without StartupWMClass the class is usually the desktop id without `.desktop`.
         id.trim_end_matches(".desktop").to_string()
     });
+    let unit_id = crate::spawn::unit_part(id.trim_end_matches(".desktop"));
+    // Only luneo's own scopes tell whether the app still runs (not with uwsm or scopes off).
+    let scoped = app.core.config.desktop.app_scopes && !crate::spawn::uwsm() && crate::spawn::has("systemd-run");
     let want = Want { class: Some(class), title: None, pid, before: Some(before), either: true };
     wait_for(
         app,
@@ -566,14 +569,41 @@ pub fn after_launch(app: &mut App, before: HashSet<String>, state: &Json, effect
         Box::new(move |app: &mut App, c, waited| {
             let text = match c {
                 Some(c) => format!("{effect}\n{} (after {:.1} s)", describe(app, &c), waited.as_secs_f64()),
-                None => format!(
-                    "{effect}\nno new window within {WAIT_DEFAULT:.0} s{}",
-                    pid.map_or(String::new(), |p| format!(" (window:wait with pid {p} or the app's class waits longer)"))
-                ),
+                None => {
+                    let gone = match pid {
+                        Some(p) => !std::path::Path::new(&format!("/proc/{p}")).exists(),
+                        None => scoped && !app_scope_running(&unit_id),
+                    };
+                    if gone {
+                        format!(
+                            "{effect}\nno new window within {WAIT_DEFAULT:.0} s, and the app's process has already exited: it crashed or failed to start, or it handed the request to an instance that was already running (look for an existing window). debug:journal with the app's name may show its error."
+                        )
+                    } else {
+                        format!(
+                            "{effect}\nno new window within {WAIT_DEFAULT:.0} s, the app is still running{} (it may start slowly, open on another workspace or have no window)",
+                            pid.map_or(String::new(), |p| format!("; window:wait with pid {p} or the app's class waits longer"))
+                        )
+                    }
+                }
             };
             reply(app, Ok((text, Vec::new())))
         }),
     );
+}
+
+/// Whether an app scope luneo started for desktop id `unit_id` still runs
+/// (`app-luneo-<id>-….scope`, see `spawn::scoped`). Unknown (no systemctl) counts as running.
+fn app_scope_running(unit_id: &str) -> bool {
+    let out = Command::new("systemctl")
+        .args(["--user", "list-units", "--plain", "--no-legend", "--state=active,activating"])
+        .arg(format!("app-luneo-{unit_id}-*"))
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    match out {
+        Ok(o) if o.status.success() => !String::from_utf8_lossy(&o.stdout).trim().is_empty(),
+        _ => true,
+    }
 }
 
 #[cfg(test)]

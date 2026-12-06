@@ -94,7 +94,34 @@ struct FloatOpt {
     float: f64,
 }
 
-pub fn zoom(app: &mut App, step: &str) -> Result<String, String> {
+#[derive(Deserialize)]
+struct BoolOpt {
+    #[serde(default)]
+    int: i64,
+}
+
+/// How `output` is zoomed right now: (factor, logical top left of the view on it). Hyprland
+/// zooms the monitor under the pointer; with the camera attached (luneo's zoom sets that) the
+/// view's corner is pointer × (1 − 1/factor). A free camera gives NaN corners.
+pub fn zoom_view(app: &App, output: &str) -> Option<(f64, f64, f64)> {
+    let h = app.core.hypr.as_ref()?;
+    let z = h.query::<FloatOpt>("getoption cursor:zoom_factor").ok()?.float;
+    if z <= 1.001 {
+        return None;
+    }
+    let (cx, cy) = crate::capture::control::cursor_pos(app)?;
+    let o = crate::capture::outputs(app).into_iter().find(|o| o.name == output)?;
+    if !o.contains(cx as f64, cy as f64) {
+        return None;
+    }
+    if h.query::<BoolOpt>("getoption cursor:zoom_detached_camera").map_or(true, |b| b.int != 0) {
+        return Some((z, f64::NAN, f64::NAN));
+    }
+    let k = 1.0 - 1.0 / z;
+    Some((z, (cx as f64 - o.x) * k, (cy as f64 - o.y) * k))
+}
+
+pub fn zoom(app: &mut App, step: &str, at: Option<(f64, f64)>) -> Result<String, String> {
     let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
     let cur = h.query::<FloatOpt>("getoption cursor:zoom_factor").map(|o| o.float).unwrap_or(1.0).max(1.0);
     let s = app.core.config.desktop.zoom_step.clamp(0.1, 10.0);
@@ -105,9 +132,23 @@ pub fn zoom(app: &mut App, step: &str) -> Result<String, String> {
         _ => return Err(format!("step must be in, out or reset, not {step:?}")),
     };
     let v = (v.min(20.0) * 100.0).round() / 100.0;
-    let r = h.request(&format!("eval hl.config({{ cursor = {{ zoom_factor = {v} }} }})"))?;
+    // The camera stays on the pointer: the view is then predictable (agents click into it).
+    let r = h.request(&format!("eval hl.config({{ cursor = {{ zoom_factor = {v}, zoom_detached_camera = false }} }})"))?;
     if r.trim() != "ok" {
         return Err(r.trim().to_string());
+    }
+    if let Some((x, y)) = at
+        && v > 1.0
+    {
+        // Centre (x, y): the view's corner is c × (1 − 1/v), so the pointer goes to
+        // c = (p − size/2v) · v/(v − 1), clamped to the monitor.
+        let o = crate::capture::outputs(app).into_iter().find(|o| o.contains(x, y)).ok_or("x, y is on no monitor")?;
+        let f = v / (v - 1.0);
+        let cx = ((x - o.x - o.w / (2.0 * v)) * f).clamp(0.0, o.w - 1.0) + o.x;
+        let cy = ((y - o.y - o.h / (2.0 * v)) * f).clamp(0.0, o.h - 1.0) + o.y;
+        let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
+        h.request(&format!("eval hl.dispatch(hl.dsp.cursor.move({{ x = {}, y = {} }}))", cx.round(), cy.round()))?;
+        return Ok(format!("zoom {cur} → {v}, centred on {x:.0},{y:.0} (pointer at {:.0},{:.0})", cx, cy));
     }
     Ok(format!("zoom {cur} → {v}"))
 }

@@ -26,7 +26,7 @@ pub fn uwsm() -> bool {
 }
 
 /// Unit name characters systemd accepts; everything else becomes `_`.
-fn unit_part(s: &str) -> String {
+pub(crate) fn unit_part(s: &str) -> String {
     let s: String = s.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':') { c } else { '_' }).collect();
     if s.is_empty() { "cmd".into() } else { s.chars().take(64).collect() }
 }

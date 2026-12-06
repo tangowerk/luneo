@@ -895,6 +895,50 @@ pub fn paint(app: &App, c: &mut Canvas, t: &Theme, list: &[Session], sel: Option
     }
 }
 
+/// For desktop:agents (the palette AI and MCP): the coding-agent sessions with their window,
+/// and what agents did on this desktop lately (their tool calls, their undoable changes).
+pub fn report(app: &mut App, limit: usize) -> Json {
+    refresh_details(app);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    let secs = |t: u64| now.saturating_sub(t) / 1000;
+    let clients = app.core.hypr.as_ref().and_then(|h| h.clients().ok()).unwrap_or_default();
+    let sessions: Vec<Json> = app
+        .core
+        .agents
+        .list
+        .iter()
+        .map(|s| {
+            let win = s.window.as_ref().and_then(|w| clients.iter().find(|c| &c.address == w));
+            let ask = app.core.agents.asks.iter().find(|a| a.session_id == s.session_id);
+            json!({
+                "name": s.name, "dir": s.dir, "state": s.phase.label(), "state_since_s": secs(s.since),
+                "window": s.window, "workspace": win.map(|c| c.workspace.name.clone()),
+                "doing": s.detail.activity.as_ref().map(|(t, x)| format!("{t} {x}")),
+                "asks": ask.map(|a| format!("{} {}", a.tool, a.target)),
+                "last_text": s.detail.last, "branch": s.detail.branch,
+            })
+        })
+        .collect();
+    let acts: Vec<Json> = app
+        .cap
+        .ctl
+        .activity
+        .iter()
+        .rev()
+        .take(limit)
+        .map(|(t, who, what)| json!({ "ago_s": secs(*t), "agent": who, "did": what }))
+        .collect();
+    let steps: Vec<Json> = app
+        .core
+        .journal
+        .recent(limit)
+        .iter()
+        .rev()
+        .map(|e| json!({ "ago_s": secs(e.t), "by": e.origin.as_deref().unwrap_or("the user"), "action": e.action.name, "params": e.action.params }))
+        .collect();
+    json!({ "sessions": sessions, "agent_activity": acts, "changes": steps })
+}
+
 /// State for `introspect`.
 pub fn state(app: &App) -> Json {
     json!({
