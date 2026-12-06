@@ -449,7 +449,7 @@ pub fn feed_hit(app: &mut App, h: Hit) {
             }
             run_menu(app);
         }
-        Hit::Workspace(_) | Hit::OvWin(_) | Hit::OvMin(_) | Hit::Agent(_) | Hit::AgentBtn(..) | Hit::Open | Hit::Row(_) | Hit::AiLine(_) | Hit::CapBar(_) | Hit::Preview | Hit::Quick(_) | Hit::QuickMenu(_) => {}
+        Hit::Workspace(_) | Hit::OvWin(_) | Hit::OvMin(_) | Hit::Agent(_) | Hit::AgentBtn(..) | Hit::Open | Hit::Row(_) | Hit::AiLine(_) | Hit::CapBar(_) | Hit::Preview | Hit::Quick(_) | Hit::QuickMenu(_) | Hit::Level(..) => {}
         Hit::SetupNav(_) | Hit::SetupRow(_) | Hit::SetupBar(..) | Hit::SetupToggle(_) | Hit::SetupMenu(_) | Hit::SetupMon(_) | Hit::SetupField(_) => {}
         Hit::KeepYes | Hit::KeepRevert | Hit::PairYes | Hit::PairNo => {}
     }
@@ -631,6 +631,11 @@ pub fn input(app: &mut App, ev: Input) {
                 card::refresh(app);
             }
         }
+        Input::Motion(Role::Card, x, _) if crate::palette::level_dragging(app) => {
+            crate::palette::level_drag_motion(app, x);
+            card::refresh_soon(app);
+        }
+        Input::Release(..) if crate::palette::level_dragging(app) => crate::palette::level_drag_end(app),
         Input::Motion(Role::Card, x, y) => card::hover(app, x, y),
         Input::Leave(Role::Card) => card::hover(app, -1.0, -1.0),
         Input::Scroll(Role::Card, dy) => card::scroll(app, dy),

@@ -1639,8 +1639,14 @@ impl PointerHandler for App {
                 // BTN_LEFT
                 PointerEventKind::Press { button: 0x110, .. } => ui::input(self, Input::Click(role, x as f32, y as f32)),
                 PointerEventKind::Release { button: 0x110, .. } => ui::input(self, Input::Release(role, x as f32, y as f32)),
-                PointerEventKind::Axis { vertical, .. } if vertical.absolute != 0.0 => {
-                    ui::input(self, Input::Scroll(role, vertical.absolute as f32))
+                // Wheels in notches (15 px each, whatever Hyprland's scroll factor), touchpads in px.
+                PointerEventKind::Axis { vertical, .. } if vertical.value120 != 0 || vertical.discrete != 0 || vertical.absolute != 0.0 => {
+                    let dy = match (vertical.value120, vertical.discrete) {
+                        (v, _) if v != 0 => v as f32 / 120.0 * 15.0,
+                        (_, d) if d != 0 => d as f32 * 15.0,
+                        _ => vertical.absolute as f32,
+                    };
+                    ui::input(self, Input::Scroll(role, dy))
                 }
                 _ => {}
             }

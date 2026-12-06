@@ -784,6 +784,7 @@ pub fn click(app: &mut App, x: f32, y: f32) {
             let toggle = palette::quick_entries(app).get(i).is_some_and(|e| e.alt.is_some());
             run_quick(app, i, toggle);
         }
+        Some(Hit::Level(i, bx, bw)) => palette::level_press(app, i, x, bx, bw),
         Some(Hit::QuickMenu(i)) => {
             if let Some(p) = app.ui.pal.open.as_mut() {
                 p.area = Area::Left;
@@ -1062,6 +1063,23 @@ pub fn scroll(app: &mut App, dy: f32) {
         crate::agents::scroll(app, steps);
         app.ui.agent_sel = None;
         refresh(app);
+        return;
+    }
+    // Audio view: the wheel over a volume bar changes that volume, one step per notch (over the
+    // rest of the list it scrolls).
+    if app.ui.pal.open.as_ref().is_some_and(|p| p.mode == palette::Mode::Audio)
+        && let Some(p) = app.pointer_at.as_ref().filter(|p| p.role == Role::Card)
+        && let Some(Hit::Level(i, ..)) = app.hits(&Role::Card).and_then(|h| h.at(p.x as f32, p.y as f32)).cloned()
+        && palette::has_level(app, i)
+    {
+        let Some(pal) = app.ui.pal.open.as_mut() else { return };
+        pal.wheel += dy;
+        let steps = (pal.wheel / 15.0).trunc() as i32;
+        if steps != 0 {
+            pal.wheel -= steps as f32 * 15.0;
+            // Wheel down turns it down.
+            palette::level_step(app, i, -steps);
+        }
         return;
     }
     if app.ui.pal.open.as_ref().is_some_and(|p| p.mode == palette::Mode::Setup) {

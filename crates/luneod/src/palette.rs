@@ -365,6 +365,8 @@ pub struct Palette {
     ai_lines: Cell<(usize, usize, usize)>,
     /// Wheel pixels not yet turned into lines/rows.
     pub(crate) wheel: f32,
+    /// Audio view: a volume bar being dragged (row, bar x, bar width).
+    level_drag: Option<(usize, f32, f32)>,
     /// Search in the AI view (Ctrl+F): text and current hit (wraps at the hit count).
     ai_find: Option<(String, usize)>,
     /// Picked lines of the AI view (anchor, head; indices into all its lines): Ctrl+C copies them.
@@ -409,6 +411,7 @@ impl Palette {
             ai_scroll: Cell::new(0),
             ai_lines: Cell::new((0, 0, 0)),
             wheel: 0.0,
+            level_drag: None,
             ai_find: None,
             ai_pick: None,
             ai_unfold: std::collections::HashSet::new(),
@@ -1363,6 +1366,89 @@ pub fn quick_entries(app: &App) -> Vec<Entry> {
         }
     }
     v
+}
+
+/// Entry `i` of the shown list (sub-menu or results).
+fn entry_at(app: &App, i: usize) -> Option<Entry> {
+    let p = app.ui.pal.open.as_ref()?;
+    match &p.sub {
+        Some(s) => s.items.get(i).cloned(),
+        None => p.results.get(i).cloned(),
+    }
+}
+
+/// Whether row `i` of the audio view has a volume.
+pub fn has_level(app: &App, i: usize) -> bool {
+    entry_at(app, i).is_some_and(|e| e.level.is_some())
+}
+
+/// Runs audio.volume for row `i` (`value` or `delta` in params). True: it changed.
+fn set_level(app: &mut App, i: usize, set: impl FnOnce(&Entry, &mut serde_json::Value) -> bool) -> bool {
+    let Some(e) = entry_at(app, i) else { return false };
+    let Some(mut params) = sound_params(&e) else { return false };
+    if !set(&e, &mut params) {
+        return false;
+    }
+    let c = Call { name: "audio.volume".into(), params };
+    if let Err(err) = actions::run(app, c, false, false, true) {
+        set_note(app, err.message, true);
+    }
+    mode_changed(app);
+    true
+}
+
+/// Sets row `i`'s volume to the bar position `x` (bar at `bx`, `bw` wide).
+fn level_at(app: &mut App, i: usize, x: f32, bx: f32, bw: f32) -> bool {
+    let pct = (((x - bx) / bw.max(1.0)).clamp(0.0, 1.0) * 100.0).round() as u8;
+    set_level(app, i, |e, p| {
+        if e.level.is_some_and(|l| l.0 == pct) {
+            return false;
+        }
+        p["value"] = json!(pct);
+        true
+    })
+}
+
+/// A press on a volume bar: selects the row, sets the level there and starts a drag.
+pub fn level_press(app: &mut App, i: usize, x: f32, bx: f32, bw: f32) {
+    if let Some(p) = app.ui.pal.open.as_mut() {
+        p.area = Area::Main;
+        match &mut p.sub {
+            Some(s) => s.sel = i,
+            None => p.sel = i,
+        }
+        p.level_drag = Some((i, bx, bw));
+    }
+    level_at(app, i, x, bx, bw);
+    draw(app);
+}
+
+pub fn level_dragging(app: &App) -> bool {
+    app.ui.pal.open.as_ref().is_some_and(|p| p.level_drag.is_some())
+}
+
+/// Pointer moved while a bar is held (the caller repaints, coalesced).
+pub fn level_drag_motion(app: &mut App, x: f32) {
+    let Some((i, bx, bw)) = app.ui.pal.open.as_ref().and_then(|p| p.level_drag) else { return };
+    level_at(app, i, x, bx, bw);
+}
+
+pub fn level_drag_end(app: &mut App) {
+    if let Some(p) = app.ui.pal.open.as_mut() {
+        p.level_drag = None;
+    }
+    draw(app);
+}
+
+/// Mouse wheel over an audio row: `steps` volume steps up (negative: down).
+pub fn level_step(app: &mut App, i: usize, steps: i32) {
+    let step = app.core.config.osd.volume_step.max(1) as i32;
+    if set_level(app, i, |_, p| {
+        p["delta"] = json!(steps * step);
+        true
+    }) {
+        draw(app);
+    }
 }
 
 /// Whether a quick setting opens a view of its own (drawn as a split button with ▾).
@@ -3377,7 +3463,7 @@ fn paint_ai(c: &mut Canvas, t: &Theme, p: &Palette, v: &AiView, x: f32, y: f32, 
         };
         let mut e = Entry::new(Kind::Undo, "", title, detail, Run::None);
         e.warn = warn;
-        row(c, t, &e, x, ry, w, i == v.sel);
+        let _ = row(c, t, &e, x, ry, w, i == v.sel);
         hits.push(x, ry, w, ROW_H, Hit::Row(i));
         ry += ROW_H;
     }
@@ -3434,7 +3520,9 @@ fn label(t: &Theme, s: &str) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn row(c: &mut Canvas, t: &Theme, e: &Entry, x: f32, y: f32, w: f32, selected: bool) {
+/// Paints a list row; returns its volume bar (x, width) if it has one.
+fn row(c: &mut Canvas, t: &Theme, e: &Entry, x: f32, y: f32, w: f32, selected: bool) -> Option<(f32, f32)> {
+    let mut bar = None;
     let pad = t.pad + 6.0;
     let cy = y + ROW_H / 2.0;
     if selected {
@@ -3468,6 +3556,7 @@ fn row(c: &mut Canvas, t: &Theme, e: &Entry, x: f32, y: f32, w: f32, selected: b
             let fill = if muted { t.faint } else if selected { t.accent } else { t.muted };
             c.rrect(right - bw, cy - 2.0, (bw * pct.min(100) as f32 / 100.0).max(2.0), 4.0, r, fill);
         }
+        bar = Some((right - bw, bw));
         right -= bw + 18.0;
     }
     let tf = ui_font(t, t.fs_body, selected);
@@ -3530,6 +3619,7 @@ fn row(c: &mut Canvas, t: &Theme, e: &Entry, x: f32, y: f32, w: f32, selected: b
             c.text((right - dw).max(dx), cy, &d, df, if e.warn { t.warn } else { t.muted });
         }
     }
+    bar
 }
 
 /// Label of a mode in the search field.
@@ -3735,8 +3825,12 @@ pub fn paint_main(
             cy = main_section(c, t, x, cy - 4.0, &e.group) + 2.0;
         }
         last_group = Some(e.group.as_str());
-        row(c, t, e, x, cy, lw, show_sel && i == sel);
+        let bar = row(c, t, e, x, cy, lw, show_sel && i == sel);
         hits.push(x, cy, lw, ROW_H, Hit::Row(i));
+        // The bar's hit is a little wider than the bar: 0 % and 100 % are easy to reach.
+        if let Some((bx, bw)) = bar {
+            hits.push(bx - 8.0, cy, bw + 16.0, ROW_H, Hit::Level(i, bx, bw));
+        }
         cy += ROW_H;
     }
     if !matches!(p.mode, Mode::All | Mode::Menu | Mode::Keys | Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Music) {
