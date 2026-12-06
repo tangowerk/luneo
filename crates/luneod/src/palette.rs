@@ -1100,8 +1100,11 @@ fn net_entries(app: &App, mode: bool) -> Vec<Entry> {
         // Wi-Fi that is neither up nor in range: only in the mode, and only when searched.
         let p = json!({ "network": s.uuid });
         // A connection still coming up: Enter tries again instead of cutting it off.
+        let radio_off = s.kind == "wifi" && !n.radio.enabled && n.radio.iface.is_some();
         let run = match active {
             Some(a) if a.state == 2 => call("network.disconnect", p),
+            // Wi-Fi switched off: Enter switches it on (NetworkManager then joins by itself).
+            _ if radio_off => call("network.wifi", json!({ "on": true })),
             _ => call("network.connect", p),
         };
         let wired_wait = s.kind == "ethernet" && n.radio.wired_state == 70;
@@ -1114,6 +1117,7 @@ fn net_entries(app: &App, mode: bool) -> Vec<Entry> {
                 None => "connected".into(),
             },
             (None, None) => match (s.kind.as_str(), in_range) {
+                ("wifi", _) if radio_off => "Wi-Fi is off · Enter turns it on".into(),
                 ("wifi", Some(st)) => wifi_bars(st),
                 ("wifi", None) => "not in range".into(),
                 _ if !s.autoconnect => "manual".into(),

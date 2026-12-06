@@ -783,7 +783,7 @@ fn blur_overrides(app: &App, user: &mut Table) {
         rule(r#"name = "luneo-blur"
 match = { namespace = "^luneo-(panel|toast|osd|bluetooth|keep)$" }
 blur = true
-ignore_alpha = 0.05"#),
+ignore_alpha = 0.4"#),
     );
     if !own {
         push(
