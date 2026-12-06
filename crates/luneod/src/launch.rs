@@ -108,7 +108,8 @@ pub enum Done {
 
 /// Focuses (or restores, if minimized) the most recently focused mapped window whose class
 /// `matches`; `None` when there is none.
-pub fn focus_existing(app: &mut App, matches: impl Fn(&App, &str) -> bool, dry: bool) -> Result<Option<Done>, String> {
+/// `new_if_focused`: None when that window has the focus already (the caller starts another).
+pub fn focus_existing(app: &mut App, matches: impl Fn(&App, &str) -> bool, new_if_focused: bool, dry: bool) -> Result<Option<Done>, String> {
     let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
     let found = h
         .clients()?
@@ -116,6 +117,10 @@ pub fn focus_existing(app: &mut App, matches: impl Fn(&App, &str) -> bool, dry: 
         .filter(|c| c.mapped && matches(app, &c.class))
         .min_by_key(|c| if c.focus_history < 0 { i64::MAX } else { c.focus_history });
     let Some(c) = found else { return Ok(None) };
+    // Its window has the focus already: start another one instead.
+    if new_if_focused && c.focus_history == 0 && c.workspace.name != crate::minimize::WS {
+        return Ok(None);
+    }
     let label = format!("{} \"{}\"", c.class, c.title);
     if c.workspace.name == crate::minimize::WS {
         if !dry {
@@ -134,7 +139,7 @@ pub fn focus_existing(app: &mut App, matches: impl Fn(&App, &str) -> bool, dry: 
 pub fn run(app: &mut App, command: &str, focus: Option<&str>, here: bool, dry: bool) -> Result<Done, String> {
     if let Some(pat) = focus {
         let re = regex_lite::Regex::new(pat).map_err(|e| format!("focus pattern: {e}"))?;
-        if let Some(done) = focus_existing(app, |_, class| re.is_match(class), dry)? {
+        if let Some(done) = focus_existing(app, |_, class| re.is_match(class), false, dry)? {
             return Ok(done);
         }
     }

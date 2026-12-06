@@ -20,6 +20,8 @@ pub struct Entry {
     pub wm_class: String,
     /// Desktop actions: (id, name).
     pub actions: Vec<(String, String)>,
+    /// `Categories=` has TerminalEmulator: Enter opens a new window rather than focusing one.
+    pub terminal: bool,
 }
 
 #[derive(Default)]
@@ -149,6 +151,7 @@ pub fn parse(id: &str, text: &str, desktops: &[String]) -> Option<Entry> {
         exec: String::new(),
         icon: String::new(),
         wm_class: String::new(),
+        terminal: false,
         actions: Vec::new(),
     };
     let (mut kind, mut hidden, mut only, mut not) = (String::new(), false, None::<String>, None::<String>);
@@ -174,6 +177,7 @@ pub fn parse(id: &str, text: &str, desktops: &[String]) -> Option<Entry> {
                 "Exec" => e.exec = v.into(),
                 "Icon" => e.icon = v.into(),
                 "StartupWMClass" => e.wm_class = v.into(),
+                "Categories" => e.terminal = v.split(';').any(|c| c == "TerminalEmulator"),
                 "NoDisplay" | "Hidden" if v == "true" => hidden = true,
                 "OnlyShowIn" => only = Some(v.to_lowercase()),
                 "NotShowIn" => not = Some(v.to_lowercase()),

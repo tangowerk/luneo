@@ -1979,16 +1979,19 @@ fn app_launch(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let name = entry.name.clone();
     let exec = entry.exec.clone();
     let wm_class = entry.wm_class.clone();
+    let terminal = entry.terminal;
     let mut pid: Option<u32> = None;
     if let Some(a) = &p.action
         && !entry.actions.iter().any(|(id, _)| id == a)
     {
         return Err(Error::new(code::INVALID_PARAMS, format!("{} has no action {a:?}", p.id)));
     }
-    if p.focus.unwrap_or(false) && p.action.is_none() && p.workspace.is_none() {
+    // Launch-or-focus, except for terminals (a new one is what you want) and when the app's
+    // window is the focused one already (Enter would do nothing).
+    if p.focus.unwrap_or(false) && p.action.is_none() && p.workspace.is_none() && !terminal {
         let id = p.id.clone();
         let mine = |app: &App, class: &str| app.ui.pal.apps.for_class(class).is_some_and(|a| a.id == id);
-        if let Some(done) = crate::launch::focus_existing(app, mine, dry).map_err(failed)? {
+        if let Some(done) = crate::launch::focus_existing(app, mine, true, dry).map_err(failed)? {
             let effect = match done {
                 crate::launch::Done::Restored(w) => format!("restore {w}"),
                 crate::launch::Done::Focused(w) => format!("focus {w}"),
