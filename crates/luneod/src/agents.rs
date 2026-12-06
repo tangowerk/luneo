@@ -64,6 +64,24 @@ pub struct Session {
     pub since: u64,
     /// Terminal window (Hyprland address), if found.
     pub window: Option<String>,
+    /// Claude Code's transcript of this session.
+    pub transcript: Option<PathBuf>,
+    /// What the transcript tells (M14b), read while the panel is open.
+    pub detail: Detail,
+}
+
+/// From the end of a session's transcript.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Detail {
+    /// A tool call without its result yet: (tool, target), e.g. ("Bash", "cargo build").
+    pub activity: Option<(String, String)>,
+    /// The agent's last text, first lines.
+    pub last: String,
+    /// Tokens of the last model call (input + cache), i.e. the context in use.
+    pub context: u64,
+    pub branch: String,
+    /// Transcript size and mtime when read.
+    stamp: (u64, i64),
 }
 
 #[derive(Default)]
@@ -89,6 +107,8 @@ struct File {
     proc_start: String,
     #[serde(default)]
     kind: String,
+    #[serde(default, rename = "sessionId")]
+    session_id: String,
 }
 
 fn dir() -> Option<PathBuf> {
@@ -205,6 +225,8 @@ pub fn scan(app: &mut App, notify: bool) {
     let mut list: Vec<Session> = files
         .into_iter()
         .map(|f| Session {
+            transcript: transcript_of(&f.session_id),
+            detail: Detail::default(),
             pid: f.pid,
             name: if f.name.is_empty() { format!("claude {}", f.pid) } else { f.name },
             dir: short(&f.cwd),
@@ -221,6 +243,11 @@ pub fn scan(app: &mut App, notify: bool) {
     };
     list.sort_by(|a, b| rank(a.phase).cmp(&rank(b.phase)).then(b.since.cmp(&a.since)));
     let old: HashMap<i64, Phase> = app.core.agents.list.iter().map(|s| (s.pid, s.phase)).collect();
+    for s in &mut list {
+        if let Some(o) = app.core.agents.list.iter().find(|o| o.pid == s.pid) {
+            s.detail = o.detail.clone();
+        }
+    }
     let gone: Vec<i64> = old.keys().filter(|p| !list.iter().any(|s| s.pid == **p)).copied().collect();
     app.core.agents.list = list.clone();
     let mut changed = !gone.is_empty();
@@ -249,6 +276,151 @@ pub fn scan(app: &mut App, notify: bool) {
     if changed && crate::card::is_open(app) {
         crate::card::refresh(app);
     }
+}
+
+/// `~/.claude/projects/<dir>/<session id>.jsonl` (the directory name is Claude Code's mangled cwd).
+fn transcript_of(id: &str) -> Option<PathBuf> {
+    if id.is_empty() || id.contains('/') {
+        return None;
+    }
+    let root = PathBuf::from(std::env::var_os("HOME")?).join(".claude/projects");
+    std::fs::read_dir(root).ok()?.flatten().map(|e| e.path().join(format!("{id}.jsonl"))).find(|p| p.is_file())
+}
+
+/// Bytes read from the end of a transcript.
+const TAIL: u64 = 256 * 1024;
+
+/// Re-reads the transcripts that changed (the panel calls it every second while open).
+/// True: something shown changed.
+pub fn refresh_details(app: &mut App) -> bool {
+    let mut changed = false;
+    for s in &mut app.core.agents.list {
+        let Some(p) = &s.transcript else { continue };
+        let Ok(m) = std::fs::metadata(p) else { continue };
+        use std::os::unix::fs::MetadataExt;
+        let stamp = (m.len(), m.mtime_nsec() + m.mtime() * 1_000_000_000);
+        if stamp == s.detail.stamp {
+            continue;
+        }
+        let mut d = read_detail(p).unwrap_or_default();
+        d.stamp = stamp;
+        changed |= d.activity != s.detail.activity || d.last != s.detail.last || d.context != s.detail.context || d.branch != s.detail.branch;
+        s.detail = d;
+    }
+    changed
+}
+
+fn read_detail(p: &std::path::Path) -> Option<Detail> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(p).ok()?;
+    let len = f.metadata().ok()?.len();
+    let from = len.saturating_sub(TAIL);
+    f.seek(SeekFrom::Start(from)).ok()?;
+    let mut buf = Vec::with_capacity((len - from) as usize);
+    f.read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    let mut lines = text.lines();
+    if from > 0 {
+        lines.next(); // cut in the middle
+    }
+    Some(parse_detail(lines))
+}
+
+/// The detail from transcript lines (oldest first).
+fn parse_detail<'a>(lines: impl Iterator<Item = &'a str>) -> Detail {
+    let mut d = Detail::default();
+    // Open tool calls: id → (tool, target).
+    let mut open: Vec<(String, (String, String))> = Vec::new();
+    for line in lines {
+        if !line.contains("\"message\"") {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Json>(line) else { continue };
+        if let Some(b) = v["gitBranch"].as_str().filter(|b| !b.is_empty()) {
+            d.branch = b.to_string();
+        }
+        let blocks = v["message"]["content"].as_array().cloned().unwrap_or_default();
+        match v["type"].as_str() {
+            Some("assistant") => {
+                let u = &v["message"]["usage"];
+                let ctx = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]
+                    .iter()
+                    .filter_map(|k| u[*k].as_u64())
+                    .sum::<u64>();
+                if ctx > 0 {
+                    d.context = ctx;
+                }
+                for b in &blocks {
+                    match b["type"].as_str() {
+                        Some("text") => {
+                            let t = b["text"].as_str().unwrap_or("").trim();
+                            if !t.is_empty() {
+                                d.last = first_lines(t, 400);
+                            }
+                        }
+                        Some("tool_use") => {
+                            let id = b["id"].as_str().unwrap_or("").to_string();
+                            let name = b["name"].as_str().unwrap_or("tool").to_string();
+                            let target = tool_target(&name, &b["input"]);
+                            open.push((id, (short_tool(&name), target)));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Some("user") => {
+                for b in &blocks {
+                    if b["type"] == "tool_result"
+                        && let Some(id) = b["tool_use_id"].as_str()
+                    {
+                        open.retain(|(o, _)| o != id);
+                    }
+                }
+                // A new prompt from the user: older calls are over.
+                if blocks.iter().any(|b| b["type"] == "text") || v["message"]["content"].is_string() {
+                    open.clear();
+                }
+            }
+            _ => {}
+        }
+    }
+    d.activity = open.pop().map(|(_, a)| a);
+    d
+}
+
+/// `mcp__luneo__screen` → `luneo:screen`.
+fn short_tool(name: &str) -> String {
+    match name.strip_prefix("mcp__") {
+        Some(rest) => rest.replacen("__", ":", 1),
+        None => name.to_string(),
+    }
+}
+
+/// What a tool call works on, one line.
+fn tool_target(name: &str, input: &Json) -> String {
+    let home = |s: &str| short(s);
+    let s = match name {
+        "Bash" => input["description"].as_str().filter(|d| !d.is_empty()).or(input["command"].as_str()).unwrap_or("").to_string(),
+        "Read" | "Edit" | "Write" | "NotebookEdit" => home(input["file_path"].as_str().or(input["notebook_path"].as_str()).unwrap_or("")),
+        "Grep" | "Glob" => input["pattern"].as_str().unwrap_or("").to_string(),
+        "WebFetch" => input["url"].as_str().unwrap_or("").to_string(),
+        "WebSearch" => input["query"].as_str().unwrap_or("").to_string(),
+        "Agent" | "Task" => input["description"].as_str().unwrap_or("").to_string(),
+        _ => input.get("op").and_then(Json::as_str).unwrap_or("").to_string(),
+    };
+    first_lines(&s, 160).replace('\n', " ")
+}
+
+/// The first characters of `s` (on a char boundary), with an ellipsis when cut.
+fn first_lines(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let mut cut = max;
+    while !s.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    format!("{}…", s[..cut].trim_end())
 }
 
 fn item_id(pid: i64) -> String {
@@ -309,24 +481,45 @@ fn ago(ms: u64) -> String {
     }
 }
 
+/// A compact session row (name + dir).
 const ROW: f32 = 44.0;
+/// A detailed session card (M14b): name, dir + branch, activity, two lines of the last message, context.
+const CARD: f32 = 134.0;
+const CARD_GAP: f32 = 8.0;
+/// Context window the bar is drawn against (Claude Code's default; 1M sessions just show more).
+const CONTEXT_MAX: u64 = 200_000;
 
-/// Height of the agents block for `n` sessions (0: none).
-pub fn block_h(t: &Theme, n: usize) -> f32 {
-    if n == 0 { 0.0 } else { 30.0 + n as f32 * ROW + t.pad * 0.5 }
+/// How many of `n` sessions fit into `h` and how many of those get a detailed card (the first ones).
+pub fn fit(n: usize, h: f32) -> (usize, usize) {
+    let mut shown = n;
+    while shown > 0 && shown as f32 * ROW > h {
+        shown -= 1;
+    }
+    let mut big = shown;
+    while big > 0 && big as f32 * (CARD + CARD_GAP) + (shown - big) as f32 * ROW > h {
+        big -= 1;
+    }
+    (shown, big)
 }
 
-/// Paints the sessions into the block at (x, y, w); the title is drawn by the caller.
+/// Paints the sessions into the column at (x, y, w) with height `h`; the title is drawn by the caller.
 #[allow(clippy::too_many_arguments)]
-pub fn paint(c: &mut Canvas, t: &Theme, list: &[Session], sel: Option<usize>, x: f32, y: f32, w: f32, hits: &mut Hits) {
+pub fn paint(c: &mut Canvas, t: &Theme, list: &[Session], sel: Option<usize>, x: f32, y: f32, w: f32, h: f32, hits: &mut Hits) {
+    let (shown, big) = fit(list.len(), h);
     let nf = panel::ui(t, t.fs_body, true);
     let sf = panel::ui(t, t.fs_small, false);
     let mf = panel::num(t, t.fs_small, false);
-    for (i, s) in list.iter().enumerate() {
-        let ry = y + i as f32 * ROW;
-        if sel == Some(i) {
-            c.rrect(x + 4.0, ry, w - 8.0, ROW - 2.0, (t.radius * 0.6).min(8.0), t.surface_hi);
-            c.rect(x + 4.0, ry + 6.0, 3.0, ROW - 14.0, t.accent);
+    let mut ry = y;
+    for (i, s) in list.iter().take(shown).enumerate() {
+        let detailed = i < big;
+        let rh = if detailed { CARD } else { ROW };
+        let (bx, bw) = (x + t.pad * 0.5, w - t.pad);
+        if detailed {
+            c.rrect(bx, ry, bw, rh, (t.radius * 0.6).min(8.0), t.surface_2);
+            c.border(bx, ry, bw, rh, (t.radius * 0.6).min(8.0), 1.0, if sel == Some(i) { t.accent } else { t.line });
+        } else if sel == Some(i) {
+            c.rrect(bx, ry, bw, rh - 2.0, (t.radius * 0.6).min(8.0), t.surface_hi);
+            c.rect(bx, ry + 6.0, 3.0, rh - 14.0, t.accent);
         }
         let col = match s.phase {
             Phase::NeedsYou => t.warn,
@@ -334,17 +527,61 @@ pub fn paint(c: &mut Canvas, t: &Theme, list: &[Session], sel: Option<usize>, x:
             Phase::Done => Rgba(120, 190, 120, 255),
             Phase::Other => t.muted,
         };
-        let (dx, cy) = (x + t.pad + 6.0, ry + ROW / 2.0 - 1.0);
-        c.rrect(dx, cy - 9.0, 5.0, 5.0, 2.5, col);
+        let pad = if detailed { 12.0 } else { t.pad * 0.5 + 6.0 };
+        let (dx, cy) = (bx + pad, ry + if detailed { 20.0 } else { ROW / 2.0 - 8.0 });
+        c.rrect(dx, cy - 2.0, 5.0, 5.0, 2.5, col);
         let tx = dx + 14.0;
+        let right_x = bx + bw - pad;
         let right = format!("{} · {}", s.phase.label(), ago(s.since));
         let rw = c.measure(&right, mf);
-        c.text(x + w - t.pad - 6.0 - rw, cy - 7.0, &right, mf, if s.phase == Phase::NeedsYou { t.warn } else { t.muted });
-        let name = panel::fit(c, &s.name, nf, x + w - t.pad - 14.0 - rw - tx);
-        c.text(tx, cy - 7.0, &name, nf, t.text);
-        let d = panel::fit(c, &format!("Claude Code · {}", s.dir), sf, x + w - t.pad - 6.0 - tx);
-        c.text(tx, cy + 10.0, &d, sf, t.faint);
-        hits.push(x, ry, w, ROW, Hit::Agent(s.pid));
+        c.text(right_x - rw, cy, &right, mf, if s.phase == Phase::NeedsYou { t.warn } else { t.muted });
+        let name = panel::fit(c, &s.name, nf, right_x - rw - 10.0 - tx);
+        c.text(tx, cy, &name, nf, t.text);
+        let d = &s.detail;
+        let mut sub = format!("Claude Code · {}", s.dir);
+        if detailed && !d.branch.is_empty() {
+            sub.push_str(&format!(" · {}", d.branch));
+        }
+        let line = |c: &mut Canvas, y: f32, s: &str, col| {
+            let f = panel::fit(c, s, sf, right_x - tx);
+            c.text(tx, y, &f, sf, col);
+        };
+        line(c, cy + 18.0, &sub, t.faint);
+        if detailed {
+            let mut ly = cy + 38.0;
+            match (&d.activity, s.phase) {
+                (Some((tool, target)), Phase::Working | Phase::NeedsYou) => {
+                    let tf = panel::ui(t, t.fs_small, true);
+                    let tw = c.text(tx, ly, tool, tf, if s.phase == Phase::NeedsYou { t.warn } else { t.accent });
+                    let f = panel::fit(c, target, sf, right_x - tx - tw - 8.0);
+                    c.text(tx + tw + 8.0, ly, &f, sf, t.text);
+                }
+                _ if s.phase == Phase::NeedsYou => line(c, ly, "waiting for your answer", t.warn),
+                _ if s.phase == Phase::Working => line(c, ly, "thinking …", t.muted),
+                _ => line(c, ly, if s.phase == Phase::Done { "finished its turn" } else { "" }, t.faint),
+            }
+            ly += 20.0;
+            let last = d.last.split_whitespace().collect::<Vec<_>>().join(" ");
+            let lines = crate::palette::wrap(c, &last, sf, right_x - tx);
+            for (k, l) in lines.iter().take(2).enumerate() {
+                let l = if k == 1 && lines.len() > 2 { format!("{l} …") } else { l.clone() };
+                line(c, ly, &l, t.muted);
+                ly += 17.0;
+            }
+            if d.context > 0 {
+                let by = ry + CARD - 16.0;
+                // Past 200k it is a 1M session.
+                let max = if d.context > CONTEXT_MAX { 1_000_000 } else { CONTEXT_MAX };
+                let f = (d.context as f32 / max as f32).min(1.0);
+                let lbl = format!("context {}k", d.context / 1000);
+                let lw = c.text(tx, by, &lbl, mf, t.faint);
+                let (bx2, bw2) = (tx + lw + 10.0, 90.0);
+                c.rect(bx2, by - 2.0, bw2, 4.0, t.surface_hi);
+                c.rect(bx2, by - 2.0, bw2 * f, 4.0, if f > 0.8 { t.warn } else { t.muted });
+            }
+        }
+        hits.push(bx, ry, bw, rh, Hit::Agent(s.pid));
+        ry += rh + if detailed { CARD_GAP } else { 0.0 };
     }
 }
 
@@ -354,6 +591,7 @@ pub fn state(app: &App) -> Json {
         "watching": app.core.agents.watching,
         "sessions": app.core.agents.list.iter().map(|s| json!({
             "pid": s.pid, "name": s.name, "dir": s.dir, "phase": s.phase.label(), "since": s.since, "window": s.window,
+            "activity": s.detail.activity, "last": s.detail.last, "context": s.detail.context, "branch": s.detail.branch,
         })).collect::<Vec<_>>(),
     })
 }
@@ -369,6 +607,19 @@ mod tests {
         assert_eq!(Phase::of("waiting"), Phase::NeedsYou);
         assert_eq!(Phase::of("idle"), Phase::Done);
         assert_eq!(Phase::of("new"), Phase::Other);
+    }
+
+    #[test]
+    fn transcript_detail() {
+        let lines = [
+            r#"{"type":"assistant","gitBranch":"main","message":{"content":[{"type":"text","text":"Build is green."}],"usage":{"input_tokens":2,"cache_read_input_tokens":1000,"cache_creation_input_tokens":8}}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"Bash","input":{"command":"cargo test","description":"Run tests"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","content":"ok"}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"b","name":"mcp__luneo__screen","input":{"op":"capture"}}]}}"#,
+        ];
+        let d = parse_detail(lines.into_iter());
+        assert_eq!(d.activity, Some(("luneo:screen".into(), "capture".into())));
+        assert_eq!((d.last.as_str(), d.context, d.branch.as_str()), ("Build is green.", 1010, "main"));
     }
 
     #[test]

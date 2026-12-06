@@ -3058,7 +3058,7 @@ pub fn dashboard(app: &App, p: &Palette) -> bool {
 }
 
 /// Splits `text` into lines that fit `w` (words; long words are cut).
-fn wrap(c: &mut Canvas, text: &str, f: Font, w: f32) -> Vec<String> {
+pub(crate) fn wrap(c: &mut Canvas, text: &str, f: Font, w: f32) -> Vec<String> {
     let mut out = Vec::new();
     for para in text.split('\n') {
         let mut line = String::new();

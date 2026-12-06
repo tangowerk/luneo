@@ -189,6 +189,7 @@ pub fn open(app: &mut App, output: Option<String>) {
     ui::clear_toasts(app);
     app.ui.card.load.reset();
     app.ui.card.load.sample();
+    crate::agents::refresh_details(app);
     start_ticks(app);
     if let Some(s) = &mut app.core.sysbus {
         s.refresh_wifi();
@@ -270,6 +271,7 @@ fn start_ticks(app: &mut App) {
         .handle()
         .insert_source(Timer::from_duration(LOAD_TICK), |_, _, app: &mut App| {
             app.ui.card.load.sample();
+            crate::agents::refresh_details(app);
             refresh(app);
             TimeoutAction::ToDuration(LOAD_TICK)
         })
@@ -543,10 +545,7 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
     // Right: the agents, full height.
     block(c, t, rx, by, rw, bh);
     let all_agents = &app.core.agents.list;
-    let mut shown = all_agents.len();
-    while shown > 0 && crate::agents::block_h(t, shown) > bh {
-        shown -= 1;
-    }
+    let (shown, _) = crate::agents::fit(all_agents.len(), bh - 40.0);
     let waiting = all_agents.iter().filter(|s| s.phase == crate::agents::Phase::NeedsYou).count();
     let cnt = match (waiting, all_agents.len() - shown) {
         (0, 0) => all_agents.len().to_string(),
@@ -559,7 +558,7 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
         c.text(rx + t.pad, ty + 14.0, "No Claude Code sessions running", sf, t.faint);
     } else {
         let sel = if keyboard_area == Area::Right { app.ui.agent_sel } else { None };
-        crate::agents::paint(c, t, &all_agents[..shown], sel, rx, ty, rw, &mut hits);
+        crate::agents::paint(c, t, all_agents, sel, rx, ty, rw, by + bh - ty - t.pad * 0.5, &mut hits);
     }
 
     // Footer: hints and the note.
@@ -979,6 +978,7 @@ pub fn snapshot(app: &mut App, scale: f32, query: &str) -> Result<Vec<(String, (
     let (clock, _) = clock_now();
     app.ui.card.clock = clock;
     app.ui.card.load.sample();
+    crate::agents::refresh_details(app);
     load_lookup(app);
     // Window snapshots arrive asynchronously: they show from the second snapshot on.
     if app.ui.ov.snap_keys().next().is_none() {
