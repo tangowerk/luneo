@@ -57,6 +57,9 @@ pub struct Ui {
     toast_phase: Phase,
     toast_anim: Option<RegistrationToken>,
     toast_hover: bool,
+    /// A new toast stack waits up to [`TOAST_IMAGE_WAIT`] for its images (B-010).
+    toast_wait: Option<RegistrationToken>,
+    toast_waited: bool,
     pub pal: palette::State,
     pub card: card::State,
     /// Setup mode of the panel (M12b).
@@ -215,6 +218,28 @@ fn sync_toasts(app: &mut App) {
         app.output.clone()
     };
     let spec = toast_spec(app, output);
+    // A fresh stack (nothing on screen) waits briefly for icons and images, so the toast
+    // doesn't appear with a monogram that turns into the icon a frame later (B-010).
+    if matches!(app.ui.toast_phase, Phase::Hidden) && !app.ui.toast_waited && app.images.pending_count() > 0 {
+        if app.ui.toast_wait.is_none() {
+            app.ui.toast_wait = app
+                .handle()
+                .insert_source(Timer::from_duration(TOAST_IMAGE_WAIT), |_, _, app: &mut App| {
+                    app.ui.toast_wait = None;
+                    app.ui.toast_waited = true;
+                    sync_toasts(app);
+                    TimeoutAction::Drop
+                })
+                .ok();
+        }
+        if app.ui.toast_wait.is_some() {
+            return;
+        }
+    }
+    if let Some(t) = app.ui.toast_wait.take() {
+        app.handle().remove(t);
+    }
+    app.ui.toast_waited = false;
     let mapped_same = app.is_mapped(&Role::Toast) && app.surface_output(&Role::Toast) == spec.output.as_deref();
     app.place(Role::Toast, spec);
     match app.ui.toast_phase {
@@ -226,6 +251,20 @@ fn sync_toasts(app: &mut App) {
         _ => toast_frame(app),
     }
     schedule_toast_expiry(app);
+}
+
+/// Longest wait of a new toast for its images (decoding an icon takes a few ms).
+const TOAST_IMAGE_WAIT: Duration = Duration::from_millis(50);
+
+/// An image arrived: a toast waiting for its images shows once nothing is pending.
+pub fn toast_image_done(app: &mut App) {
+    if app.ui.toast_wait.is_some() && app.images.pending_count() == 0 {
+        if let Some(t) = app.ui.toast_wait.take() {
+            app.handle().remove(t);
+        }
+        app.ui.toast_waited = true;
+        sync_toasts(app);
+    }
 }
 
 fn toast_frame(app: &mut App) {

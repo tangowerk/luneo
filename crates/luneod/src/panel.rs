@@ -551,11 +551,14 @@ fn notice_row(c: &mut Canvas, t: &Theme, it: &Item, x: f32, y: f32, w: f32, hits
     match n {
         Some(n) if avatar.is_some() => {
             let a = avatar.unwrap();
-            if !c.image(x + pad, top, 34.0, 34.0, 17.0, a.key) {
-                c.rrect(x + pad, top, 34.0, 34.0, 17.0, t.surface_hi);
+            // Loading or unreadable (e.g. an icon name as image-path that no theme has): the
+            // app icon or monogram stands in, never an empty circle.
+            let shown = c.image(x + pad, top, 34.0, 34.0, 17.0, a.key);
+            if !shown {
+                app_icon(c, t, x + pad, top, 34.0, n.icon, &n.app);
             }
             // App icon as a small badge on the avatar.
-            if let Some(k) = n.icon {
+            if shown && let Some(k) = n.icon {
                 let (bx, by) = (x + pad + 20.0, top + 20.0);
                 let m = c.mark();
                 if c.image(bx, by, 16.0, 16.0, 0.0, k) {

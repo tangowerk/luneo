@@ -898,6 +898,7 @@ impl App {
             self.trim_later();
         }
         crate::background::image_done(self, key); // pins its textures before trimming
+        crate::ui::toast_image_done(self);
         if !ok {
             return;
         }
@@ -1301,7 +1302,11 @@ impl App {
             let mut c = r.canvas(scale);
             f(self, &mut c)
         };
+        let missing = r.take_missing();
         self.renderer = Some(r);
+        if !missing.is_empty() {
+            self.request_images(missing);
+        }
         out
     }
 
