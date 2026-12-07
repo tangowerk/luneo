@@ -195,7 +195,7 @@ pub fn query_changed(app: &mut App, q: &str) {
 }
 
 /// Plays `tracks` (the picked one first) with mpv, replacing what plays.
-pub fn play(app: &mut App, tracks: Vec<Track>) -> Result<String, String> {
+pub fn play(app: &mut App, tracks: Vec<Track>, volume: Option<u8>) -> Result<String, String> {
     let first = tracks.first().cloned().ok_or("nothing to play")?;
     stop(app);
     // In its own scope: a restart of luneod (update) doesn't stop the music. systemd-run --scope
@@ -203,6 +203,7 @@ pub fn play(app: &mut App, tracks: Vec<Track>) -> Result<String, String> {
     let unit = format!("luneo-music-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis()));
     let mut argv: Vec<String> = vec!["systemd-run".into(), "--user".into(), "--scope".into(), "--quiet".into(), "--collect".into(), format!("--unit={unit}")];
     argv.extend(["mpv", "--no-video", "--no-terminal", "--force-window=no", "--ytdl-format=bestaudio/best", TITLE_ARG].iter().map(|s| s.to_string()));
+    argv.extend(volume.map(|v| format!("--volume={v}")));
     argv.extend(tracks.iter().map(Track::url));
     // The callback needs the pid it belongs to: a stopped player exits after the next one started
     // and must not clear that one (it would then play on, untracked, next to the following one).
@@ -222,7 +223,10 @@ pub fn play(app: &mut App, tracks: Vec<Track>) -> Result<String, String> {
     me.set(pid);
     app.ui.music.player = Some((pid, tracks));
     crate::palette::music_changed(app);
-    Ok(format!("playing {}", first.title))
+    Ok(match volume {
+        Some(v) => format!("playing {} at {v} %", first.title),
+        None => format!("playing {}", first.title),
+    })
 }
 
 /// Marks luneo's players in their command line (found again after a restart of luneod).

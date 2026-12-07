@@ -253,6 +253,11 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
     ask_external(app, pending, agent.clone(), format!("{agent} wants to control the desktop"))
 }
 
+/// How long audio.volume / audio.mute with `app` wait for that app's sound to start (longer
+/// while luneo's music player starts: yt-dlp resolves the track first).
+const STREAM_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+const STREAM_WAIT_MUSIC: std::time::Duration = std::time::Duration::from_secs(15);
+
 /// Second line of the grant question.
 const GRANT_DETAIL: &str = "screen, mouse, keyboard, apps, settings and the clipboard for this connection, without further questions (ends with it or after 30 min unused; Super+Ctrl+Esc stops it) · enter allows · esc denies";
 
@@ -264,7 +269,9 @@ const READS: &[&str] = &["notify.list", "music.search", "hypr.preview", "network
 fn guest_blocked(name: &str) -> bool {
     const PREFIXES: [&str; 9] = ["audio.", "bluetooth.", "network.", "drive.", "media.", "music.", "system.", "session.", "agents."];
     const NAMES: [&str; 4] = ["lock", "idle.stay_awake", "display.brightness", "display.kbd_backlight"];
-    PREFIXES.iter().any(|p| name.starts_with(p)) || NAMES.contains(&name)
+    // Test hook: LUNEO_GUEST_ALLOW=audio.,music. lets a guest test those (silent streams only).
+    let allowed = std::env::var("LUNEO_GUEST_ALLOW").is_ok_and(|v| v.split(',').any(|p| !p.is_empty() && name.starts_with(p)));
+    !allowed && (PREFIXES.iter().any(|p| name.starts_with(p)) || NAMES.contains(&name))
 }
 
 #[cfg(test)]
@@ -320,6 +327,39 @@ pub fn granted_call(app: &mut App, client: u64, req: u64, tool: &str, mut args: 
         return external_confirm(app, client, req, call, agent);
     }
     crate::capture::control::acting(app, client, tool, &call.params);
+    // An app's volume right after starting it: its stream may not exist yet (mpv with yt-dlp
+    // takes seconds). Wait for it instead of failing.
+    if matches!(info.name.as_str(), "audio.volume" | "audio.mute")
+        && let Some(q) = call.params.get("app").and_then(|v| v.as_str()).map(str::to_string)
+        && app.core.audio.as_ref().is_some_and(|a| a.find_streams(&q).is_err())
+    {
+        let irreversible = info.class == Class::Irreversible;
+        let started = std::time::Instant::now();
+        let wait = if app.ui.music.player.is_some() { STREAM_WAIT_MUSIC } else { STREAM_WAIT };
+        let mut pending = Some((call, agent));
+        let t = calloop::timer::Timer::from_duration(std::time::Duration::from_millis(200));
+        let ok = app.handle().insert_source(t, move |_, _, app: &mut App| {
+            let found = app.core.audio.as_ref().is_some_and(|a| a.find_streams(&q).is_ok());
+            if !found && started.elapsed() < wait {
+                return calloop::timer::TimeoutAction::ToDuration(std::time::Duration::from_millis(200));
+            }
+            let Some((call, agent)) = pending.take() else { return calloop::timer::TimeoutAction::Drop };
+            app.core.journal.set_origin(Some(agent));
+            let r = actions::run(app, call, false, irreversible, true);
+            app.core.journal.set_origin(None);
+            let waited = if found { format!("waited {:.1} s for its sound, then ", started.elapsed().as_secs_f64()) } else { String::new() };
+            let v = match r {
+                Ok(r) => json!({ "text": format!("{waited}{}", r.effect), "is_error": false }),
+                Err(e) => json!({ "text": format!("error (after waiting {:.0} s): {}", wait.as_secs_f64(), e.message), "is_error": true }),
+            };
+            crate::ipc::reply(app, client, req, Ok(v));
+            calloop::timer::TimeoutAction::Drop
+        });
+        if ok.is_ok() {
+            return None;
+        }
+        return text("internal error: no timer for waiting on the app's sound", true);
+    }
     // Going to a window or workspace: the panel would stay on top of it, and Hyprland refuses
     // focus while the panel holds the keyboard. Close it first, focus a moment later.
     if matches!(info.name.as_str(), "window.focus" | "workspace.focus") && crate::card::is_open(app) {

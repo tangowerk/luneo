@@ -1020,6 +1020,9 @@ struct LidParams {
 struct MusicPlayParams {
     /// Tracks as the music mode lists them (id, title, channel, duration); the first plays now.
     tracks: Vec<crate::music::Track>,
+    /// Start at this volume (percent, 0..100: mpv's own level, from the first sound on, without
+    /// changing the app's level in the audio mixer); omitted: full.
+    volume: Option<u8>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1096,7 +1099,7 @@ fn desktop_undo(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 fn music_play(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: MusicPlayParams = params(p)?;
     let first = p.tracks.first().map(|t| t.title.clone()).ok_or_else(|| Error::new(code::INVALID_PARAMS, "tracks: empty"))?;
-    let effect = if dry { format!("play {first}") } else { crate::music::play(app, p.tracks).map_err(failed)? };
+    let effect = if dry { format!("play {first}") } else { crate::music::play(app, p.tracks, p.volume.map(|v| v.min(100))).map_err(failed)? };
     Ok(Outcome { effect, inverse: Some(call("music.stop", json!({}))), key: Some("music".into()), state: Json::Null })
 }
 
