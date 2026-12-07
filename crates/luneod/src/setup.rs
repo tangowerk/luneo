@@ -186,12 +186,18 @@ pub struct State {
     pub device: crate::setup_device::Page,
 }
 
+/// Pages without a filter of their own give way to the search over all settings while
+/// something is typed ("Filter all settings"); an empty field shows the page again.
+fn unfiltered_page(app: &App, ids: &[&str]) -> bool {
+    ids.contains(&NAV[app.ui.setup.nav].id) && query(app).is_empty()
+}
+
 fn desktop_page(app: &App) -> bool {
-    NAV[app.ui.setup.nav].id == "desktop"
+    unfiltered_page(app, &["desktop"])
 }
 
 fn device_page(app: &App) -> bool {
-    matches!(NAV[app.ui.setup.nav].id, "battery" | "fingerprint")
+    unfiltered_page(app, &["battery", "fingerprint"])
 }
 
 /// Id of the open page.
@@ -200,11 +206,11 @@ pub(crate) fn nav_id(app: &App) -> &'static str {
 }
 
 fn system_page(app: &App) -> bool {
-    NAV[app.ui.setup.nav].id == "system"
+    unfiltered_page(app, &["system"])
 }
 
 fn anim_page(app: &App) -> bool {
-    NAV[app.ui.setup.nav].id == "animations"
+    unfiltered_page(app, &["animations"])
 }
 
 fn keys_page(app: &App) -> bool {

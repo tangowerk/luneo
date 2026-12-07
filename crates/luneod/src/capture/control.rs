@@ -178,6 +178,8 @@ pub struct Control {
     actions: u64,
     refused_human: u64,
     human_seen: u64,
+    /// When the user's current burst of input began (for the pause message).
+    human_since: Option<Instant>,
 }
 
 /// The user's pointer position (global logical) and focus.
@@ -201,10 +203,11 @@ const COORDS: &str = "x, y are pixels of the newest screen_capture / screen_zoom
 fn point_props() -> Json {
     json!({
         "x": { "type": "number" }, "y": { "type": "number" },
-        "ref": { "type": "string", "description": "element ref from window_tree / window_find instead of x, y (its centre)" },
+        "ref": { "type": "string", "description": "element ref from window_tree / window_find, or a panel row from panel:rows, instead of x, y (its centre)" },
         "image": { "type": "integer", "description": "image id whose pixels x, y refer to (default: the newest)" },
         "window": { "type": "string", "description": "window address: x, y relative to it" },
         "global": { "type": "boolean" },
+        "wait_idle": { "type": "boolean", "description": "while the user is using mouse or keyboard, wait (up to 30 s) until agent input may go on instead of refusing" },
         "screenshot": { "type": "boolean", "description": "return a screenshot of the monitor ~0.4 s after the action" },
         "output": { "type": "string", "description": "monitor for the screenshot (default: where the action happened)" }
     })
@@ -221,6 +224,7 @@ fn with(mut base: Json, extra: Json) -> Json {
 
 pub fn tools() -> Vec<Json> {
     let shot = json!({
+        "wait_idle": { "type": "boolean", "description": "while the user is using mouse or keyboard, wait (up to 30 s) until agent input may go on instead of refusing" },
         "screenshot": { "type": "boolean", "description": "return a screenshot ~0.4 s after the action" },
         "output": { "type": "string", "description": "monitor for the screenshot (default: the one with the window that got the input)" }
     });
@@ -338,6 +342,7 @@ struct In {
     output: Option<String>,
     hold_ms: Option<f64>,
     submit: Option<bool>,
+    wait_idle: Option<bool>,
 }
 
 /// What to photograph after an action.
@@ -390,7 +395,8 @@ fn window_output(app: &App, addr: &str) -> Option<String> {
 
 /// Runs an input tool; `reply` gets the result (now or later).
 pub fn call(app: &mut App, tool: &str, args: Json, reply: Reply) {
-    let a: In = match serde_json::from_value(if args.is_null() { json!({}) } else { args }) {
+    let raw = if args.is_null() { json!({}) } else { args };
+    let a: In = match serde_json::from_value(raw.clone()) {
         Ok(a) => a,
         Err(e) => return reply(app, Err(e.to_string())),
     };
@@ -400,6 +406,19 @@ pub fn call(app: &mut App, tool: &str, args: Json, reply: Reply) {
     // Keys sent to a window on the virtual test monitor don't touch the user's focus: they go
     // on while the user works.
     let unseen = matches!(tool, KEY | TYPE) && a.window.as_deref().is_some_and(|w| super::testmon::has_window(app, w));
+    if a.wait_idle == Some(true) && !unseen && paused(app) && blocked(app, true).is_none() {
+        let tool = tool.to_string();
+        let start = Instant::now();
+        return when_idle(app, start + WAIT_IDLE_MAX, move |app| {
+            let mut raw = raw;
+            raw["wait_idle"] = json!(false);
+            let waited = start.elapsed().as_secs_f64();
+            let reply: Reply = Box::new(move |app: &mut App, r| {
+                reply(app, r.map(|(t, imgs)| (format!("(waited {waited:.1} s for the user's input to pause) {t}"), imgs)))
+            });
+            call(app, &tool, raw, reply)
+        });
+    }
     if let Err(e) = ready(app, !unseen) {
         return reply(app, Err(e));
     }
@@ -818,6 +837,36 @@ pub fn blocked(app: &App, input: bool) -> Option<&'static str> {
     None
 }
 
+/// The longest `wait_idle` waits for the user's input to pause.
+const WAIT_IDLE_MAX: Duration = Duration::from_secs(30);
+
+/// Runs `f` once agent input may go on again (or at `until`).
+fn when_idle(app: &mut App, until: Instant, f: impl FnOnce(&mut App) + 'static) {
+    if !paused(app) || Instant::now() >= until || app.cap.agent.grants.is_empty() {
+        return f(app);
+    }
+    later(app, Duration::from_millis(100), move |app| when_idle(app, until, f));
+}
+
+/// Why agent input is paused, with timing: input going on since when, or when it may resume.
+fn pause_text(app: &App) -> String {
+    let c = &app.cap.ctl;
+    let since = c.human_since.map_or(0.0, |t| t.elapsed().as_secs_f64());
+    if c.human {
+        format!(
+            "not done: the user is using the mouse or keyboard (input without a {IDLE_MS} ms pause for {since:.1} s; \
+the compositor doesn't say which device). Agent input goes on 3 s after their last input: retry then, or pass wait_idle: true. \
+Take a new screenshot first, the screen may have changed."
+        )
+    } else {
+        let left = c.pause_end.map_or(0.0, |t| t.saturating_duration_since(Instant::now()).as_secs_f64());
+        format!(
+            "not done: the user just used the mouse or keyboard; agent input goes on in {left:.1} s (or pass wait_idle: true). \
+Take a new screenshot first, the screen may have changed."
+        )
+    }
+}
+
 fn paused(app: &App) -> bool {
     let c = &app.cap.ctl;
     c.human || c.pause_end.is_some_and(|t| Instant::now() < t)
@@ -829,7 +878,7 @@ fn ready(app: &mut App, pause: bool) -> Result<(), String> {
     }
     if pause && paused(app) {
         app.cap.ctl.refused_human += 1;
-        return Err("not done: the user is using the mouse or keyboard; agent input is paused until 3 s after their last input. Take a new screenshot before trying again, the screen may have changed.".into());
+        return Err(pause_text(app));
     }
     if app.cap.ctl.drag.is_some() {
         return Err("not done: a drag is still running".into());
@@ -1687,6 +1736,9 @@ fn idle_event(app: &mut App, idled: bool) {
     if !idled {
         if c.last_inject.is_some_and(|t| t.elapsed() < OWN_ECHO) {
             return;
+        }
+        if !c.human {
+            c.human_since = Some(Instant::now());
         }
         c.human = true;
         c.human_seen += 1;

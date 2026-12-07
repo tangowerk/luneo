@@ -148,6 +148,7 @@ pub const GROUPS: &[Group] = &[
         intro: "luneo's own UI: the panel and its AI, OSD, panel items.",
         ops: &[
             ("show", "panel_show"),
+            ("rows", "panel_rows"),
             ("hide", "panel_hide"),
             ("toggle", "panel_toggle"),
             ("snapshot", "panel_snapshot"),

@@ -152,6 +152,11 @@ pub fn items_changed(app: &mut App, new: Option<&str>) {
     ipc::broadcast(app, "items", list);
 }
 
+/// Whether item `id` is on screen as a toast, and on which output.
+pub fn toast_on(app: &App, id: &str) -> Option<String> {
+    app.ui.toasts.iter().any(|t| t.id == id).then(|| app.surface_output(&Role::Toast).map(String::from).or(app.output.clone()).unwrap_or_default())
+}
+
 /// Removes all toasts (the card opened).
 pub fn clear_toasts(app: &mut App) {
     app.ui.toasts.clear();

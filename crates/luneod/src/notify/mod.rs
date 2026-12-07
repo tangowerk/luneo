@@ -782,6 +782,26 @@ fn focus_sender(app: &mut App, n: &Notif) -> Result<(), String> {
 }
 
 /// Is the focused window fullscreen?
+/// Why a notification of `app_name` got no toast (for notify:send's reply).
+pub fn quiet_reason(app: &App, app_name: &str, summary: &str, level: Level) -> &'static str {
+    let cfg = &app.core.config.notify;
+    let rule = rule_for(&cfg.rule, app_name, summary).cloned().unwrap_or_default();
+    let level = rule.urgency.as_deref().and_then(Level::parse).unwrap_or(level);
+    if rule.mute {
+        "a notification rule mutes this app"
+    } else if level == Level::Low {
+        "low urgency never toasts"
+    } else if level != Level::Critical && cfg.dnd {
+        "do not disturb is on"
+    } else if level != Level::Critical && cfg.fullscreen_quiet && fullscreen(app) {
+        "the focused window is fullscreen (quiet while fullscreen)"
+    } else if crate::card::is_open(app) {
+        "the panel is open (it shows there under notifications; close the panel first to get a toast)"
+    } else {
+        "unknown"
+    }
+}
+
 fn fullscreen(app: &App) -> bool {
     let Some(h) = app.core.hypr.as_ref().filter(|h| h.connected) else { return false };
     h.request("j/activewindow")

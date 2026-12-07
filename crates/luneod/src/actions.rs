@@ -295,6 +295,13 @@ pub const ACTIONS: &[Def] = &[
         run: panel_toggle,
     },
     Def {
+        name: "panel.rows",
+        class: Class::ReadOnly,
+        summary: "The open panel's clickable rows (list rows such as music results, settings or apps, and the agent sessions): ref, title, group, selected, global logical rect [x, y, w, h]. Mouse tools take ref (\"panel:row:…\", \"panel:agent:…\") instead of x, y and click the row where it is at that moment, even when the list moved since",
+        schema: schema::<Empty>,
+        run: panel_rows,
+    },
+    Def {
         name: "panel.show",
         class: Class::ReadOnly,
         summary: "Open the panel; mode: all (default), themes, backgrounds, clipboard, emoji, menu, keys or setup; query puts text into its search (\"< …\" asks the AI), submit: true runs such an AI request right away (then ai_wait waits for the answer) or a shell command \"> …\" (in a terminal, background: true without; needs the agent grant)",
@@ -2156,6 +2163,15 @@ fn panel_toggle(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     Ok(Outcome { effect: if open { "panel opened" } else { "panel closed" }.into(), inverse: None, key: None, state: json!({ "open": open }) })
 }
 
+fn panel_rows(app: &mut App, p: Json, _dry: bool) -> Result<Outcome, Error> {
+    let _: Empty = params(p)?;
+    if !crate::palette::is_open(app) {
+        return Err(Error::new(code::INVALID_PARAMS, "the panel is closed (panel:show opens it)"));
+    }
+    let rows = crate::card::rows(app);
+    Ok(Outcome { effect: format!("{} rows", rows.len()), inverse: None, key: None, state: json!(rows) })
+}
+
 fn panel_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: PanelParams = params(p)?;
     let mode = panel_mode(&p)?;
@@ -2185,8 +2201,10 @@ fn panel_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         if mode == palette::Mode::Setup {
             crate::setup::preselect(app, &page);
         }
+        crate::corners::explicit_open(app);
         palette::open_mode(app, p.output, mode);
-        if p.query.is_some() {
+        // Setup: text left in the field would hide the page asked for (typing searches).
+        if p.query.is_some() || mode == palette::Mode::Setup {
             palette::set_query(app, &query);
         }
         if submit && shell {
@@ -2583,12 +2601,14 @@ fn notify_send(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         Some("critical") => crate::notify::Level::Critical,
         Some(u) => return Err(Error::new(code::INVALID_PARAMS, format!("urgency {u:?}: expected low, normal or critical"))),
     };
-    let effect = format!("notification {:?}", p.summary);
+    let mut effect = format!("notification {:?}", p.summary);
+    let app_name = p.app.clone().unwrap_or_else(|| "luneo".into());
+    let summary = p.summary.clone();
     let nid = if dry {
         0
     } else {
         let req = crate::notify::Request {
-            app: p.app.unwrap_or_else(|| "luneo".into()),
+            app: app_name.clone(),
             summary: p.summary,
             body: crate::notify::markup::escape(&p.body),
             level,
@@ -2597,6 +2617,13 @@ fn notify_send(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         };
         crate::notify::notify(app, req)
     };
+    if !dry {
+        effect += &match crate::ui::toast_on(app, &crate::notify::item_id(nid)) {
+            Some(o) if o.is_empty() => ", shown as a toast".to_string(),
+            Some(o) => format!(", shown as a toast on {o}"),
+            None => format!(", no toast: {}", crate::notify::quiet_reason(app, &app_name, &summary, level)),
+        };
+    }
     Ok(Outcome { effect, inverse: None, key: None, state: json!({ "id": crate::notify::item_id(nid) }) })
 }
 

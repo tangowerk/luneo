@@ -257,7 +257,7 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
 const GRANT_DETAIL: &str = "screen, mouse, keyboard, apps, settings and the clipboard for this connection, without further questions (ends with it or after 30 min unused; Super+Ctrl+Esc stops it) · enter allows · esc denies";
 
 /// Actions an external agent may call without the grant: they only read.
-const READS: &[&str] = &["notify.list", "music.search", "hypr.preview", "network.scan", "bluetooth.discover", "keys.list", "desktop.agents"];
+const READS: &[&str] = &["notify.list", "music.search", "hypr.preview", "network.scan", "bluetooth.discover", "keys.list", "desktop.agents", "panel.rows"];
 
 /// Actions a guest luneod refuses: they reach the user's real system (sound, radios, network,
 /// drives, players, power and session, logind lock, backlights, the user's agent sessions).
@@ -320,6 +320,29 @@ pub fn granted_call(app: &mut App, client: u64, req: u64, tool: &str, mut args: 
         return external_confirm(app, client, req, call, agent);
     }
     crate::capture::control::acting(app, client, tool, &call.params);
+    // Going to a window or workspace: the panel would stay on top of it, and Hyprland refuses
+    // focus while the panel holds the keyboard. Close it first, focus a moment later.
+    if matches!(info.name.as_str(), "window.focus" | "workspace.focus") && crate::card::is_open(app) {
+        crate::card::close(app);
+        let t = calloop::timer::Timer::from_duration(std::time::Duration::from_millis(150));
+        let mut pending = Some((call, agent, info.class == Class::Irreversible));
+        let ok = app.handle().insert_source(t, move |_, _, app: &mut App| {
+            let Some((call, agent, irreversible)) = pending.take() else { return calloop::timer::TimeoutAction::Drop };
+            app.core.journal.set_origin(Some(agent));
+            let r = actions::run(app, call, false, irreversible, true);
+            app.core.journal.set_origin(None);
+            let v = match r {
+                Ok(r) => json!({ "text": format!("closed the panel, then {}", r.effect), "is_error": false }),
+                Err(e) => json!({ "text": format!("closed the panel; error: {}", e.message), "is_error": true }),
+            };
+            crate::ipc::reply(app, client, req, Ok(v));
+            calloop::timer::TimeoutAction::Drop
+        });
+        if ok.is_ok() {
+            return None;
+        }
+        return text("closed the panel; could not schedule the focus", true);
+    }
     let launching = info.name == "app.launch";
     let before = launching.then(|| crate::capture::launch::open_windows(app));
     app.core.journal.set_origin(Some(agent));

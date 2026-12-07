@@ -3250,6 +3250,16 @@ fn ai_picked(p: &Palette) -> Option<(String, usize)> {
     Some((picked.join("\n"), picked.len()))
 }
 
+/// Row `i` of the shown list as (key, title, group, selected), for panel refs (main list only:
+/// not in a sub menu or the AI view).
+pub fn row_info(app: &App, i: usize) -> Option<(String, String, String, bool)> {
+    let p = app.ui.pal.open.as_ref()?;
+    if p.sub.is_some() || ai_view(app) {
+        return None;
+    }
+    p.results.get(i).map(|e| (e.key.clone(), e.title.clone(), e.group.clone(), p.sel == i))
+}
+
 pub fn click_row(app: &mut App, i: usize) {
     let ai = ai_view(app);
     let Some(p) = app.ui.pal.open.as_mut() else { return };

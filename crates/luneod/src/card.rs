@@ -763,6 +763,44 @@ fn tile(c: &mut Canvas, t: &Theme, e: &palette::Entry, x: f32, y: f32, w: f32, s
 // ---------------------------------------------------------------------------------------------
 // Input
 
+/// The card's clickable rows as agents see them (panel:rows): list rows and agent sessions with
+/// a stable `ref` (mouse tools resolve it to the row's place at the moment of the click) and
+/// their global logical rectangle.
+pub fn rows(app: &App) -> Vec<Json> {
+    let (Some(hits), Some((gx, gy))) = (app.hits(&Role::Card), app.surface_global(&Role::Card)) else { return Vec::new() };
+    let mut out = Vec::new();
+    for (r, h) in hits.regions() {
+        let rect = json!([(gx + r[0] as f64).round(), (gy + r[1] as f64).round(), r[2].round(), r[3].round()]);
+        match h {
+            Hit::Row(i) => {
+                if let Some((key, title, group, sel)) = palette::row_info(app, *i) {
+                    out.push(json!({ "ref": format!("panel:row:{key}"), "title": title, "group": group, "selected": sel, "rect": rect }));
+                }
+            }
+            Hit::Agent(pid) => {
+                if let Some(s) = app.core.agents.list.iter().find(|s| s.pid == *pid) {
+                    out.push(json!({ "ref": format!("panel:agent:{}", s.name), "title": s.name, "group": "Agents", "dir": s.dir, "rect": rect }));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// A `panel:…` ref (from panel:rows) → the centre of that row now (global logical).
+pub fn ref_point(app: &App, r: &str) -> Result<(f64, f64), String> {
+    let row = rows(app).into_iter().find(|v| v["ref"] == r).ok_or_else(|| {
+        if palette::is_open(app) {
+            format!("{r} is not on screen now (scrolled away, filtered out or gone): read panel:rows again")
+        } else {
+            "the panel is closed".to_string()
+        }
+    })?;
+    let f = |i: usize| row["rect"][i].as_f64().unwrap_or(0.0);
+    Ok((f(0) + f(2) / 2.0, f(1) + f(3) / 2.0))
+}
+
 /// A click on the card.
 pub fn click(app: &mut App, x: f32, y: f32) {
     match app.hits(&Role::Card).and_then(|h| h.at(x, y)).cloned() {

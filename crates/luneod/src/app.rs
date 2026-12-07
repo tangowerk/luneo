@@ -536,6 +536,15 @@ impl App {
         self.idx(role).map(|i| &self.surfs[i].hits)
     }
 
+    /// Global logical origin of a surface (output position plus its place on the output).
+    pub fn surface_global(&self, role: &Role) -> Option<(f64, f64)> {
+        let s = &self.surfs[self.idx(role)?];
+        let (x, y) = self.surface_origin(s)?;
+        let name = s.spec.output.as_deref()?;
+        let o = crate::capture::outputs(self).into_iter().find(|o| o.name == name)?;
+        Some((o.x + x, o.y + y))
+    }
+
     /// Logical size of a surface.
     pub fn surface_size(&self, role: &Role) -> Option<(u32, u32)> {
         self.idx(role).map(|i| self.surfs[i].logical)

@@ -23,6 +23,15 @@ pub const ACTIONS: [&str; 12] = ["off", "panel", "music", "clipboard", "emoji", 
 pub struct State {
     /// A delayed corner waiting for the pointer to stay.
     pending: Option<(RegistrationToken, Role)>,
+    /// Until then corners don't fire: a panel mode was just asked for explicitly (an agent's
+    /// panel:show while its pointer rests in a corner must not be replaced by the corner's mode).
+    quiet_until: Option<std::time::Instant>,
+}
+
+/// An explicit request opened the panel: a waiting corner is dropped and none fires for a moment.
+pub fn explicit_open(app: &mut App) {
+    cancel(app);
+    app.ui.corners.quiet_until = Some(std::time::Instant::now() + Duration::from_millis(1500));
 }
 
 /// The panel mode a corner action opens (None: off or unknown).
@@ -142,6 +151,9 @@ fn fullscreen_on(app: &App, output: &str) -> bool {
 fn fire(app: &mut App, role: &Role) {
     let Role::Corner(output, i) = role else { return };
     let Some(mode) = mode(app.core.config.corners.get(*i as usize)) else { return };
+    if app.ui.corners.quiet_until.is_some_and(|t| std::time::Instant::now() < t) {
+        return;
+    }
     if !app.core.config.corners.fullscreen && fullscreen_on(app, output) {
         return;
     }
