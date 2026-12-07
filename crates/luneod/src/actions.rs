@@ -297,7 +297,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "panel.rows",
         class: Class::ReadOnly,
-        summary: "The open panel's clickable rows (list rows such as music results, settings or apps, and the agent sessions): ref, title, group, selected, global logical rect [x, y, w, h]. Mouse tools take ref (\"panel:row:…\", \"panel:agent:…\") instead of x, y and click the row where it is at that moment, even when the list moved since",
+        summary: "The open panel's clickable spots: list rows (music results, settings, apps: panel:row:…), agent cards and their buttons (panel:agent:<name>[:allow|deny|reply|jump|stop]), the search field (panel:search), the quick buttons in the header (panel:quick:<name>, its ▾ arrow panel:quick:<name>:open), volume bars (panel:level:<key>, @N for N %), workspace previews (panel:workspace:<id>), media buttons (panel:media:…), notifications and their buttons, setup pages (panel:setup:<page>): ref, title, group, global logical rect [x, y, w, h]. Mouse tools take ref instead of x, y and hit the spot where it is at that moment, even when the list moved since",
         schema: schema::<Empty>,
         run: panel_rows,
     },
@@ -370,6 +370,13 @@ pub const ACTIONS: &[Def] = &[
         summary: "Move a window to a workspace without following it",
         schema: schema::<WindowMoveParams>,
         run: window_move,
+    },
+    Def {
+        name: "window.swap",
+        class: Class::Reversible,
+        summary: "Swap two tiled windows' places (focus stays): `with` another window's address, or the neighbour in `direction` (left, right, up, down)",
+        schema: schema::<WindowSwapParams>,
+        run: window_swap,
     },
     Def {
         name: "window.set",
@@ -923,6 +930,17 @@ struct WindowMoveParams {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct WindowSwapParams {
+    /// Hyprland window address (0x…); default: the active window.
+    address: Option<String>,
+    /// The other window's address.
+    with: Option<String>,
+    /// left, right, up or down: the neighbour there.
+    direction: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct WindowSetParams {
     /// Hyprland window address (0x…); default: the active window.
     address: Option<String>,
@@ -1087,7 +1105,11 @@ fn keys_list(app: &mut App, p: Json, _dry: bool) -> Result<Outcome, Error> {
     for g in &app.ui.card.lookup {
         for r in &g.rows {
             let keys = r.keys.join(" ");
-            let hay = format!("{} {} {keys}", g.name, r.name).to_lowercase();
+            let mut hay = format!("{} {} {keys} {}", g.name, r.name, r.combo.as_deref().unwrap_or("")).to_lowercase();
+            // Mouse binds are named after the gesture (Super Drag L): find them as "mouse" too.
+            if ["drag", "click", "scroll", "wheel", "mouse"].iter().any(|w| hay.contains(w)) {
+                hay.push_str(" mouse pointer button drag click");
+            }
             if words.iter().all(|w| hay.contains(w.as_str())) {
                 rows.push(json!({ "group": g.name, "does": r.name, "keys": keys, "combo": r.combo }));
             }
@@ -1233,7 +1255,7 @@ fn drive_eject(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ZoomParams {
-    /// in, out or reset.
+    /// in, out, reset, or pan (keep the factor, move the view to x, y).
     step: String,
     /// Global logical point to centre the zoomed view on (moves the pointer; the view follows
     /// the pointer). Default: around the pointer.
@@ -1241,6 +1263,9 @@ struct ZoomParams {
     x: Option<f64>,
     #[serde(default)]
     y: Option<f64>,
+    /// How long the view glides to x, y (default 450 ms, at most 5000; 0 jumps).
+    #[serde(default)]
+    duration_ms: Option<f64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1259,7 +1284,7 @@ fn desktop_lid(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 fn desktop_zoom(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: ZoomParams = params(p)?;
     let at = p.x.zip(p.y);
-    let effect = if dry { format!("zoom {}", p.step) } else { crate::desktop::zoom(app, &p.step, at).map_err(failed)? };
+    let effect = if dry { format!("zoom {}", p.step) } else { crate::desktop::zoom(app, &p.step, at, p.duration_ms).map_err(failed)? };
     Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
 }
 
@@ -2021,6 +2046,59 @@ fn window_move(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         effect: format!("move {} \"{}\": workspace {from} → {target}", c.class, c.title),
         inverse: changed.then(|| call("window.move", json!({ "address": addr, "workspace": from }))),
         key: Some(format!("window.move:{addr}")),
+        state: Json::Null,
+    })
+}
+
+fn window_swap(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: WindowSwapParams = params(p)?;
+    let h = app.core.hypr.as_ref().ok_or_else(|| Error::new(code::UNAVAILABLE, "no Hyprland connection"))?;
+    let addr = match &p.address {
+        Some(a) => hex_addr(a)?,
+        None => h.model.active_window.as_ref().map(|w| w.address.clone()).ok_or_else(|| failed("no active window"))?,
+    };
+    let clients = h.clients().map_err(failed)?;
+    let c = clients.iter().find(|c| c.address == addr).ok_or_else(|| failed(format!("no window {addr}")))?.clone();
+    let target = match (&p.with, p.direction.as_deref()) {
+        (Some(w), None) => {
+            let w = hex_addr(w)?;
+            clients.iter().find(|x| x.address == w).ok_or_else(|| failed(format!("no window {w}")))?;
+            format!("target = \"address:{w}\"")
+        }
+        (None, Some(d)) => {
+            let d = match d {
+                "left" | "l" => "l",
+                "right" | "r" => "r",
+                "up" | "u" => "u",
+                "down" | "d" => "d",
+                _ => return Err(Error::new(code::INVALID_PARAMS, format!("direction {d:?}: left, right, up or down"))),
+            };
+            format!("direction = \"{d}\"")
+        }
+        _ => return Err(Error::new(code::INVALID_PARAMS, "give with or direction")),
+    };
+    if c.floating {
+        return Err(failed(format!("{} \"{}\" floats: only tiled windows swap places", c.class, c.title)));
+    }
+    if dry {
+        return Ok(Outcome { effect: format!("swap {} \"{}\"", c.class, c.title), inverse: None, key: None, state: Json::Null });
+    }
+    let r = h.request(&format!("eval hl.dispatch(hl.dsp.window.swap({{ {target}, window = \"address:{addr}\" }}))")).map_err(failed)?;
+    if r.trim() != "ok" {
+        // "info: =[C]:-1: No window to swap with in that direction": the last part says it.
+        let msg = r.trim().rsplit_once(": ").map_or(r.trim(), |(_, m)| m).to_string();
+        return Err(failed(format!("{} \"{}\": {msg}", c.class, c.title)));
+    }
+    // The partner now sits where the window was.
+    let after = h.clients().map_err(failed)?;
+    let partner = after.iter().find(|x| x.address != addr && x.workspace.id == c.workspace.id && x.at == c.at && !x.floating).cloned();
+    let Some(o) = partner else {
+        return Err(failed(format!("{} \"{}\" did not move (no tiled window there?)", c.class, c.title)));
+    };
+    Ok(Outcome {
+        effect: format!("swapped {} \"{}\" with {} \"{}\"", c.class, c.title, o.class, o.title),
+        inverse: Some(call("window.swap", json!({ "address": addr, "with": o.address }))),
+        key: None,
         state: Json::Null,
     })
 }

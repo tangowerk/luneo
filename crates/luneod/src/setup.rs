@@ -122,6 +122,11 @@ struct Nav {
     sections: &'static [&'static str],
 }
 
+/// Id and label of navigation entry `i` (panel:rows).
+pub fn nav_info(i: usize) -> Option<(&'static str, &'static str)> {
+    NAV.get(i).map(|n| (n.id, n.label))
+}
+
 const NAV: [Nav; 27] = [
     Nav { id: "general", label: "General", sections: &["general"] },
     Nav { id: "decoration", label: "Decoration", sections: &["decoration"] },

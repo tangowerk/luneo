@@ -138,6 +138,9 @@ struct Route {
     output: bool,
     /// false: the port reports nothing plugged in (unplugged HDMI/DP).
     available: bool,
+    /// The route's own mute: what is heard (and what wpctl shows); a node's Props can disagree
+    /// (a USB adapter's node said muted while it played).
+    mute: Option<bool>,
 }
 
 struct DeviceEntry {
@@ -233,6 +236,7 @@ fn parse_route(pod: &Pod) -> Option<Route> {
             .find_prop(Id(spa::SPA_PARAM_ROUTE_available))
             .and_then(|p| p.value().get_id().ok())
             .is_none_or(|a| a.0 != spa::SPA_PARAM_AVAILABILITY_no),
+        mute: obj.find_prop(Id(spa::SPA_PARAM_ROUTE_props)).and_then(|p| parse_props(p.value()).1),
     })
 }
 
@@ -373,7 +377,7 @@ impl Audio {
                                     }
                                 }
                                 // Our own value arrived: reads show PipeWire's again.
-                                let now = s.nodes.get(&id).map(|n| (n.volumes.as_deref().map(percent), n.mute));
+                                let now = s.nodes.get(&id).map(|n| (n.volumes.as_deref().map(percent), Some(Audio::muted(&s, n))));
                                 if let (Some((p, m)), Some((wp, wm, _))) = (now, s.node_pending.get(&id))
                                     && wp.is_none_or(|w| p == Some(w))
                                     && wm.is_none_or(|w| m == Some(w))
@@ -465,7 +469,7 @@ impl Audio {
             Target::Input => s.default_source.as_ref()?,
         };
         let n = s.nodes.values().find(|n| &n.name == name && n.class == Class::of(t))?;
-        Some(Level { node: n.name.clone(), percent: percent(n.volumes.as_deref()?), muted: n.mute.unwrap_or(false) })
+        Some(Level { node: n.name.clone(), percent: percent(n.volumes.as_deref()?), muted: Self::muted(&s, n) })
     }
 
     /// Level to compute the next step from: what we set last if PipeWire hasn't confirmed it yet.
@@ -554,10 +558,18 @@ impl Audio {
         Ok(())
     }
 
+    /// Whether a node is muted: its device's active route decides when it has one.
+    fn muted(s: &Shared, n: &NodeEntry) -> bool {
+        let route = n.device_id.zip(n.profile_device).filter(|_| n.class != Class::Stream).and_then(|(dev, pd)| {
+            s.devices.get(&dev)?.routes.iter().find(|r| r.device == pd && r.output == (n.class == Class::Sink))?.mute
+        });
+        route.or(n.mute).unwrap_or(false)
+    }
+
     /// (percent, muted) of node `n` (id `id`) as reads show it: a value we set and PipeWire
     /// has not echoed yet wins.
     fn shown(s: &Shared, id: u32, n: &NodeEntry) -> (Option<u8>, bool) {
-        let (mut p, mut m) = (n.volumes.as_deref().map(percent), n.mute.unwrap_or(false));
+        let (mut p, mut m) = (n.volumes.as_deref().map(percent), Self::muted(s, n));
         if let Some((wp, wm, at)) = s.node_pending.get(&id)
             && at.elapsed() < PENDING_MAX
         {

@@ -21,7 +21,7 @@ pub struct Group {
 }
 
 /// Tools that keep their own name (no op).
-pub const SINGLE: &[&str] = &["desktop_state", "test_monitor"];
+pub const SINGLE: &[&str] = &["desktop_state", "test_monitor", "sequence"];
 
 pub const GROUPS: &[Group] = &[
     Group {
@@ -53,6 +53,7 @@ pub const GROUPS: &[Group] = &[
         ops: &[
             ("focus", "window_focus"),
             ("move", "window_move"),
+            ("swap", "window_swap"),
             ("set", "window_set"),
             ("close", "window_close"),
             ("close_all", "window_close_all"),
@@ -458,7 +459,14 @@ fn grouped(g: &Group, ops: &[(&str, &Json)]) -> Json {
         let variants = &props[&k];
         let first = &variants[0].1;
         let merged = if variants.iter().all(|(_, v)| v == first) {
-            first.clone()
+            let mut m = first.clone();
+            // A parameter only some ops take says which (app:exec has no `command`).
+            if variants.len() < ops.len() {
+                let who: Vec<&str> = variants.iter().map(|(op, _)| *op).collect();
+                let d = m["description"].as_str().map(|d| format!("{}: {d}", who.join(", "))).unwrap_or_else(|| format!("{} only", who.join(", ")));
+                m["description"] = json!(d);
+            }
+            m
         } else {
             // Same parameter name, different meaning per op: one schema per distinct shape,
             // descriptions joined with the op that means it.

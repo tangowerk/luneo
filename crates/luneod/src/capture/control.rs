@@ -240,8 +240,11 @@ pub fn tools() -> Vec<Json> {
         }),
         json!({
             "name": MOVE,
-            "description": format!("Move the mouse pointer (hover). {COORDS}"),
-            "inputSchema": { "type": "object", "properties": point_props(), "required": ["x", "y"] }
+            "description": format!("Move the mouse pointer (hover). {COORDS} The pointer glides there (visible to the user); duration_ms sets how long (≤ 10000, e.g. 1500 for a slow, readable move), path passes through waypoints first."),
+            "inputSchema": { "type": "object", "properties": with(point_props(), json!({
+                "duration_ms": { "type": "number", "description": "glide duration (default: by distance, up to ~0.35 s)" },
+                "path": { "type": "array", "items": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }, "description": "waypoints [[x, y], …] (same coordinates as x, y) the pointer glides through before x, y" }
+            })), "required": ["x", "y"] }
         }),
         json!({
             "name": DRAG,
@@ -343,6 +346,8 @@ struct In {
     hold_ms: Option<f64>,
     submit: Option<bool>,
     wait_idle: Option<bool>,
+    duration_ms: Option<f64>,
+    path: Option<Vec<[f64; 2]>>,
 }
 
 /// What to photograph after an action.
@@ -424,15 +429,18 @@ pub fn call(app: &mut App, tool: &str, args: Json, reply: Reply) {
     }
     app.cap.ctl.actions += 1;
     let reply = if matches!(tool, CLICK | MOVE | SCROLL | DRAG | MOUSE_DOWN | MOUSE_UP) { give_back(app, reply) } else { reply };
-    if let Some((from, to)) = glide_target(app, tool, &a) {
+    let glide = match glide_target(app, tool, &a) {
+        Ok(g) => g,
+        Err(e) => return reply(app, Err(e)),
+    };
+    if let Some((pts, n)) = glide {
         let tool = tool.to_string();
         app.cap.ctl.gliding = true;
         return glide_step(
             app,
             1,
-            glide_steps(from, to),
-            from,
-            to,
+            n,
+            std::rc::Rc::new(pts),
             Box::new(move |app: &mut App| {
                 app.cap.ctl.gliding = false;
                 if app.cap.agent.grants.is_empty() {
@@ -901,6 +909,11 @@ pub fn guard_confirm(app: &App) -> bool {
     app.cap.ctl.last_inject.is_some_and(|t| t.elapsed() < CONFIRM_GUARD)
 }
 
+/// How long ago an agent last sent input (None: never).
+pub fn since_input(app: &App) -> Option<Duration> {
+    app.cap.ctl.last_inject.map(|t| t.elapsed())
+}
+
 fn mark(app: &mut App) {
     app.cap.ctl.last_inject = Some(Instant::now());
 }
@@ -1097,17 +1110,47 @@ fn drag(app: &mut App, a: In, reply: Reply) {
     };
     let (from, to) = (d.from, d.to);
     let shot_a = a.clone();
+    // A drag with Super moves the window under its start: say afterwards whether it did.
+    let moved = d.mods.contains(&3).then(|| window_at(app, from)).flatten();
     d.done = Some(Box::new(move |app: &mut App, r: Result<String, String>| match r {
         Ok(_) => {
             let out = super::outputs(app).into_iter().find(|o| o.contains(to.0, to.1)).map(|o| o.name);
             let after = out.map_or(After::Focused, After::Output);
             let text = format!("dragged from {:.0},{:.0} to {:.0},{:.0} (global logical)", from.0, from.1, to.0, to.1);
-            finish(app, &shot_a, text, after, reply)
+            let Some(w) = moved else { return finish(app, &shot_a, text, after, reply) };
+            // The layout places the dropped window a moment after the release.
+            later(app, Duration::from_millis(200), move |app| {
+                let now = app.core.hypr.as_ref().and_then(|h| h.clients().ok()).and_then(|cs| cs.into_iter().find(|c| c.address == w.address));
+                let note = match now {
+                    Some(c) if (c.at, c.size) != (w.at, w.size) => format!(
+                        "; window {} ({}) moved from {},{} {}x{} to {},{} {}x{}",
+                        w.address, w.class, w.at.0, w.at.1, w.size.0, w.size.1, c.at.0, c.at.1, c.size.0, c.size.1
+                    ),
+                    Some(_) => format!("; window {} ({}) did not move", w.address, w.class),
+                    None => format!("; window {} is gone", w.address),
+                };
+                finish(app, &shot_a, text + &note, after, reply)
+            });
         }
         Err(e) => reply(app, Err(e)),
     }));
     app.cap.ctl.drag = Some(d);
     drag_step(app);
+}
+
+/// The topmost window at a global logical point on a visible workspace.
+fn window_at(app: &App, (x, y): (f64, f64)) -> Option<crate::hypr::Client> {
+    let h = app.core.hypr.as_ref()?;
+    let shown: Vec<i64> = h.model.monitors.iter().map(|m| m.active_workspace.id).collect();
+    let (x, y) = (x as i64, y as i64);
+    // Stacking order, bottom first: the last match is on top.
+    h.clients().ok()?.into_iter().rev().find(|c| {
+        c.mapped
+            && !c.hidden
+            && (shown.contains(&c.workspace.id) || c.pinned)
+            && (c.at.0..c.at.0 + c.size.0).contains(&x)
+            && (c.at.1..c.at.1 + c.size.1).contains(&y)
+    })
 }
 
 fn drag_step(app: &mut App) {
@@ -1575,40 +1618,70 @@ fn frame_for_keys(app: &mut App, addr: Option<&str>) {
 // ---------------------------------------------------------------------------------------------
 // Visible pointer (show_pointer)
 
-/// Where a pointer action glides from and to, when it should (setting on, both ends on the
-/// user's screens, far enough apart).
-fn glide_target(app: &App, tool: &str, a: &In) -> Option<((f64, f64), (f64, f64))> {
-    if !app.core.config.agents.show_pointer || !matches!(tool, CLICK | MOVE | SCROLL | DRAG | MOUSE_DOWN) {
-        return None;
+/// Where a pointer action glides along (from the pointer through `path` to the target) and in
+/// how many steps: when the setting is on (or the agent set duration_ms / path), all points on
+/// the user's screens and the way long enough.
+fn glide_target(app: &App, tool: &str, a: &In) -> Result<Option<(Vec<(f64, f64)>, u32)>, String> {
+    let asked = a.duration_ms.is_some() || a.path.as_ref().is_some_and(|p| !p.is_empty());
+    if tool != MOVE && a.path.is_some() {
+        return Err("path only works with mouse:move".into());
     }
-    let (x, y) = xy(a).ok()?;
-    let to = point(app, a, x, y).ok()?;
-    let (cx, cy) = cursor_pos(app)?;
-    let from = (cx as f64, cy as f64);
-    if super::testmon::contains(app, to.0, to.1) || super::testmon::contains(app, from.0, from.1) {
-        return None;
+    if !matches!(tool, CLICK | MOVE | SCROLL | DRAG | MOUSE_DOWN) || !(app.core.config.agents.show_pointer || asked) {
+        return Ok(None);
     }
-    let d = ((to.0 - from.0).powi(2) + (to.1 - from.1).powi(2)).sqrt();
-    (d > 24.0).then_some((from, to))
+    let Ok((x, y)) = xy(a) else { return Ok(None) };
+    let to = point(app, a, x, y)?;
+    let Some((cx, cy)) = cursor_pos(app) else { return Ok(None) };
+    let mut pts = vec![(cx as f64, cy as f64)];
+    for [px, py] in a.path.iter().flatten() {
+        pts.push(point(app, a, *px, *py)?);
+    }
+    pts.push(to);
+    if pts.iter().any(|p| super::testmon::contains(app, p.0, p.1)) {
+        return Ok(None);
+    }
+    let len = path_len(&pts);
+    let n = match a.duration_ms {
+        Some(ms) => ((ms.clamp(0.0, GLIDE_MAX_MS) / GLIDE_STEP.as_millis() as f64).round() as u32).max(1),
+        // 8–22 steps of 16 ms: short hops are quick, a long way takes about a third of a second.
+        None => ((len / 60.0).round() as u32).clamp(8, 22),
+    };
+    Ok((len > 24.0 || asked).then_some((pts, n)))
 }
 
-/// 8–22 steps of 16 ms: short hops are quick, a long way takes about a third of a second.
-fn glide_steps(from: (f64, f64), to: (f64, f64)) -> u32 {
-    let d = ((to.0 - from.0).powi(2) + (to.1 - from.1).powi(2)).sqrt();
-    ((d / 60.0).round() as u32).clamp(8, 22)
+/// The longest glide an agent may ask for.
+const GLIDE_MAX_MS: f64 = 10_000.0;
+
+fn path_len(pts: &[(f64, f64)]) -> f64 {
+    pts.windows(2).map(|w| ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt()).sum()
 }
 
-fn glide_step(app: &mut App, i: u32, n: u32, from: (f64, f64), to: (f64, f64), then: Box<dyn FnOnce(&mut App)>) {
+/// The point at fraction `f` (0–1) of the way along a polyline.
+fn along(pts: &[(f64, f64)], f: f64) -> (f64, f64) {
+    let total = path_len(pts);
+    let mut left = total * f.clamp(0.0, 1.0);
+    for w in pts.windows(2) {
+        let d = ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt();
+        if left <= d && d > 0.0 {
+            let t = left / d;
+            return (w[0].0 + (w[1].0 - w[0].0) * t, w[0].1 + (w[1].1 - w[0].1) * t);
+        }
+        left -= d;
+    }
+    *pts.last().expect("a glide has points")
+}
+
+fn glide_step(app: &mut App, i: u32, n: u32, pts: std::rc::Rc<Vec<(f64, f64)>>, then: Box<dyn FnOnce(&mut App)>) {
     let f = i as f64 / n as f64;
     let e = f * f * (3.0 - 2.0 * f);
-    let g = (from.0 + (to.0 - from.0) * e, from.1 + (to.1 - from.1) * e);
+    let g = along(&pts, e);
     if i >= n || move_to(app, g).is_err() || app.cap.agent.grants.is_empty() {
         return then(app);
     }
     let mut then = Some(then);
     let t = later(app, GLIDE_STEP, move |app| {
         if let Some(f) = then.take() {
-            glide_step(app, i + 1, n, from, to, f);
+            glide_step(app, i + 1, n, pts, f);
         }
     });
     if t.is_none() {

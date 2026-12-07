@@ -510,6 +510,7 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
     // Setup: the search on top, the setup body, the footer (no status line).
     if p.mode == palette::Mode::Setup {
         palette::paint_input(c, t, p, g.x + gap, g.y, g.w - 2.0 * gap, SEARCH_H);
+        hits.push(g.x + gap, g.y, g.w - 2.0 * gap, SEARCH_H, Hit::Search);
         c.rect(g.x, g.y + SEARCH_H, g.w, t.border, t.line);
         let by = g.y + SEARCH_H + t.border;
         crate::setup::paint(c, t, app, g.x, by, g.w, g.y + g.h - FOOT_H - by, &mut hits);
@@ -534,6 +535,7 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
     let clock_col = if t.accent_figures { t.accent } else { t.text };
     let sv = StatusView { load: &v.load, sys: v.sys.as_ref() };
     palette::paint_input(c, t, p, g.x + gap, g.y, g.w - 2.0 * gap, SEARCH_H);
+    hits.push(g.x + gap, g.y, g.w - 2.0 * gap, SEARCH_H, Hit::Search);
     c.rect(g.x, g.y + SEARCH_H, g.w, t.border, t.line);
     let cy = g.y + SEARCH_H + STATUS_H / 2.0;
     let lx = g.x + gap + 8.0;
@@ -660,7 +662,7 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
 
 /// What reacts to a click: everything but the card's background and the AI's text lines.
 fn clickable(h: &Hit) -> bool {
-    !matches!(h, Hit::Open | Hit::AiLine(_))
+    !matches!(h, Hit::Open | Hit::Search | Hit::AiLine(_))
 }
 
 /// A light veil over the clickable region under the pointer.
@@ -769,36 +771,99 @@ fn tile(c: &mut Canvas, t: &Theme, e: &palette::Entry, x: f32, y: f32, w: f32, s
 pub fn rows(app: &App) -> Vec<Json> {
     let (Some(hits), Some((gx, gy))) = (app.hits(&Role::Card), app.surface_global(&Role::Card)) else { return Vec::new() };
     let mut out = Vec::new();
+    let quick = palette::quick_entries(app);
+    let quick_name = |i: usize| quick.get(i).map(|e| (e.key.trim_start_matches("menu:").to_string(), e.title.clone()));
+    let agent = |pid: i64| app.core.agents.list.iter().find(|s| s.pid == pid);
+    let clients = app.core.hypr.as_ref().and_then(|h| h.clients().ok()).unwrap_or_default();
+    let window = |a: &str| clients.iter().find(|c| c.address == a).map_or_else(|| format!("Window {a}"), |c| format!("{} \"{}\"", c.class, c.title));
     for (r, h) in hits.regions() {
         let rect = json!([(gx + r[0] as f64).round(), (gy + r[1] as f64).round(), r[2].round(), r[3].round()]);
+        let mut push = |rf: String, title: String, group: &str, extra: Json| {
+            let mut v = json!({ "ref": rf, "title": title, "group": group, "rect": rect });
+            if let (Some(m), Some(e)) = (v.as_object_mut(), extra.as_object()) {
+                m.extend(e.clone());
+            }
+            out.push(v);
+        };
         match h {
             Hit::Row(i) => {
                 if let Some((key, title, group, sel)) = palette::row_info(app, *i) {
-                    out.push(json!({ "ref": format!("panel:row:{key}"), "title": title, "group": group, "selected": sel, "rect": rect }));
+                    push(format!("panel:row:{key}"), title, &group, json!({ "selected": sel }));
                 }
             }
             Hit::Agent(pid) => {
-                if let Some(s) = app.core.agents.list.iter().find(|s| s.pid == *pid) {
-                    out.push(json!({ "ref": format!("panel:agent:{}", s.name), "title": s.name, "group": "Agents", "dir": s.dir, "rect": rect }));
+                if let Some(s) = agent(*pid) {
+                    push(format!("panel:agent:{}", s.name), s.name.clone(), "Agents", json!({ "dir": s.dir }));
                 }
             }
+            Hit::AgentBtn(pid, b) => {
+                if let Some(s) = agent(*pid) {
+                    let l = b.label();
+                    push(format!("panel:agent:{}:{}", s.name, l.to_lowercase()), format!("{l} ({})", s.name), "Agents", json!({}));
+                }
+            }
+            Hit::Search => push("panel:search".into(), "Search field".into(), "Search", json!({})),
+            Hit::Quick(i) => {
+                if let Some((k, title)) = quick_name(*i) {
+                    push(format!("panel:quick:{k}"), title, "Quick settings", json!({}));
+                }
+            }
+            Hit::QuickMenu(i) => {
+                if let Some((k, title)) = quick_name(*i) {
+                    push(format!("panel:quick:{k}:open"), format!("{title} (open its view)"), "Quick settings", json!({}));
+                }
+            }
+            Hit::Level(i, ..) => {
+                if let Some((key, title, group, _)) = palette::row_info(app, *i) {
+                    let note = "a click at the centre sets 50 %; ref panel:level:<key>@N clicks at N %";
+                    push(format!("panel:level:{key}"), format!("{title} volume"), &group, json!({ "note": note }));
+                }
+            }
+            Hit::Workspace(id) => push(format!("panel:workspace:{id}"), format!("Workspace {id}"), "Workspaces", json!({})),
+            Hit::OvWin(a) => push(format!("panel:window:{a}"), window(a), "Overview", json!({})),
+            Hit::Media(cmd) => {
+                let n = format!("{cmd:?}").to_lowercase();
+                push(format!("panel:media:{n}"), n, "Media", json!({}));
+            }
+            Hit::Item(id) => push(format!("panel:item:{id}"), format!("Notification {id}"), "Notifications", json!({})),
+            Hit::Dismiss(id) => push(format!("panel:dismiss:{id}"), format!("Dismiss {id}"), "Notifications", json!({})),
+            Hit::Reply(id) => push(format!("panel:reply:{id}"), format!("Reply to {id}"), "Notifications", json!({})),
+            Hit::Action(id, k) => push(format!("panel:action:{id}:{k}"), format!("Action {k}"), "Notifications", json!({})),
+            Hit::ClearAll => push("panel:clear_all".into(), "Clear all".into(), "Notifications", json!({})),
+            Hit::SetupNav(i) => {
+                if let Some((id, label)) = crate::setup::nav_info(*i) {
+                    push(format!("panel:setup:{id}"), label.into(), "Setup", json!({}));
+                }
+            }
+            Hit::SetupRow(i) => push(format!("panel:setup_row:{i}"), format!("Setup row {i}"), "Setup", json!({})),
             _ => {}
         }
     }
     out
 }
 
-/// A `panel:…` ref (from panel:rows) → the centre of that row now (global logical).
+/// A `panel:…` ref (from panel:rows) → the centre of that row now (global logical). A level ref
+/// with `@N` (panel:level:<key>@35) points at N % of its bar.
 pub fn ref_point(app: &App, r: &str) -> Result<(f64, f64), String> {
-    let row = rows(app).into_iter().find(|v| v["ref"] == r).ok_or_else(|| {
+    let (base, pct) = match r.rsplit_once('@') {
+        Some((b, n)) if r.starts_with("panel:level:") => {
+            (b, Some(n.trim_end_matches('%').parse::<f64>().map_err(|_| format!("{r}: @ takes a percentage"))?.clamp(0.0, 100.0)))
+        }
+        _ => (r, None),
+    };
+    let row = rows(app).into_iter().find(|v| v["ref"] == base).ok_or_else(|| {
         if palette::is_open(app) {
-            format!("{r} is not on screen now (scrolled away, filtered out or gone): read panel:rows again")
+            format!("{base} is not on screen now (scrolled away, filtered out or gone): read panel:rows again")
         } else {
             "the panel is closed".to_string()
         }
     })?;
     let f = |i: usize| row["rect"][i].as_f64().unwrap_or(0.0);
-    Ok((f(0) + f(2) / 2.0, f(1) + f(3) / 2.0))
+    let (x, y) = (f(0) + f(2) / 2.0, f(1) + f(3) / 2.0);
+    let Some(pct) = pct else { return Ok((x, y)) };
+    // The bar inside the level's region (the region adds 8 px on each side).
+    let (bx, bw) = (f(0) + 8.0, (f(2) - 16.0).max(1.0));
+    Ok((bx + bw * pct / 100.0, y))
 }
 
 /// A click on the card.
@@ -831,6 +896,14 @@ pub fn click(app: &mut App, x: f32, y: f32) {
             run_quick(app, i, false);
         }
         Some(Hit::Open) => {}
+        Some(Hit::Search) => {
+            if let Some(p) = app.ui.pal.open.as_mut()
+                && p.area != Area::Main
+            {
+                p.area = Area::Main;
+                refresh(app);
+            }
+        }
         Some(h @ (Hit::SetupNav(_) | Hit::SetupRow(_) | Hit::SetupBar(..) | Hit::SetupToggle(_) | Hit::SetupMenu(_) | Hit::SetupMon(_) | Hit::SetupField(_))) => {
             crate::setup::click(app, &h, x, y);
             refresh(app);

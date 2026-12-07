@@ -121,7 +121,7 @@ pub fn zoom_view(app: &App, output: &str) -> Option<(f64, f64, f64)> {
     Some((z, (cx as f64 - o.x) * k, (cy as f64 - o.y) * k))
 }
 
-pub fn zoom(app: &mut App, step: &str, at: Option<(f64, f64)>) -> Result<String, String> {
+pub fn zoom(app: &mut App, step: &str, at: Option<(f64, f64)>, duration_ms: Option<f64>) -> Result<String, String> {
     let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
     let cur = h.query::<FloatOpt>("getoption cursor:zoom_factor").map(|o| o.float).unwrap_or(1.0).max(1.0);
     let s = app.core.config.desktop.zoom_step.clamp(0.1, 10.0);
@@ -129,7 +129,9 @@ pub fn zoom(app: &mut App, step: &str, at: Option<(f64, f64)>) -> Result<String,
         "in" => cur + s,
         "out" => (cur - s).max(1.0),
         "reset" => 1.0,
-        _ => return Err(format!("step must be in, out or reset, not {step:?}")),
+        "pan" if cur > 1.0 && at.is_some() => cur,
+        "pan" => return Err("pan needs x, y and a zoomed view (zoom in first)".into()),
+        _ => return Err(format!("step must be in, out, reset or pan, not {step:?}")),
     };
     let v = (v.min(20.0) * 100.0).round() / 100.0;
     // The camera stays on the pointer: the view is then predictable (agents click into it).
@@ -146,11 +148,45 @@ pub fn zoom(app: &mut App, step: &str, at: Option<(f64, f64)>) -> Result<String,
         let f = v / (v - 1.0);
         let cx = ((x - o.x - o.w / (2.0 * v)) * f).clamp(0.0, o.w - 1.0) + o.x;
         let cy = ((y - o.y - o.h / (2.0 * v)) * f).clamp(0.0, o.h - 1.0) + o.y;
-        let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
-        h.request(&format!("eval hl.dispatch(hl.dsp.cursor.move({{ x = {}, y = {} }}))", cx.round(), cy.round()))?;
-        return Ok(format!("zoom {cur} → {v}, centred on {x:.0},{y:.0} (pointer at {:.0},{:.0})", cx, cy));
+        // The view follows the pointer: gliding it pans the view smoothly (reads better in a video).
+        let ms = duration_ms.unwrap_or(PAN_MS).clamp(0.0, 5000.0);
+        let from = crate::capture::control::cursor_pos(app).map(|(a, b)| (a as f64, b as f64));
+        match from {
+            Some(from) if ms >= 16.0 => {
+                let n = (ms / 16.0).round() as u32;
+                pan_step(app, 1, n, from, (cx.round(), cy.round()));
+            }
+            _ => {
+                let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
+                h.request(&format!("eval hl.dispatch(hl.dsp.cursor.move({{ x = {}, y = {} }}))", cx.round(), cy.round()))?;
+            }
+        }
+        let verb = if step == "pan" { format!("zoom {v}: view moves") } else { format!("zoom {cur} → {v},") };
+        return Ok(format!("{verb} centred on {x:.0},{y:.0} (pointer to {:.0},{:.0}, {ms:.0} ms)", cx, cy));
     }
     Ok(format!("zoom {cur} → {v}"))
+}
+
+/// Default time the zoomed view glides to a new centre.
+const PAN_MS: f64 = 450.0;
+
+/// One step of the pointer's glide that pans the zoomed view (16 ms apart, eased).
+fn pan_step(app: &mut App, i: u32, n: u32, from: (f64, f64), to: (f64, f64)) {
+    let f = i as f64 / n as f64;
+    let e = f * f * (3.0 - 2.0 * f);
+    let (x, y) = (from.0 + (to.0 - from.0) * e, from.1 + (to.1 - from.1) * e);
+    let Some(h) = app.core.hypr.as_ref() else { return };
+    if let Err(e) = h.request(&format!("eval hl.dispatch(hl.dsp.cursor.move({{ x = {}, y = {} }}))", x.round(), y.round())) {
+        eprintln!("luneod: zoom pan: {e}");
+        return;
+    }
+    if i >= n {
+        return;
+    }
+    let _ = app.handle().insert_source(Timer::from_duration(Duration::from_millis(16)), move |_, _, app: &mut App| {
+        pan_step(app, i + 1, n, from, to);
+        TimeoutAction::Drop
+    });
 }
 
 // ---------------------------------------------------------------------------------------------

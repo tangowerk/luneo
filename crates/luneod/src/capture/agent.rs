@@ -79,6 +79,9 @@ pub struct Agent {
     pub just_granted: HashSet<u64>,
     /// Contact sheets running or waiting to be collected.
     pub sheets: super::watch::Jobs,
+    /// Steps of running sequences waiting for their reply (request id → sequence).
+    pub hooks: HashMap<u64, crate::ai::seq::Hook>,
+    pub hook_seq: u64,
 }
 
 impl Agent {

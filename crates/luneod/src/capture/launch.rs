@@ -84,8 +84,10 @@ pub fn tools() -> Vec<Json> {
         }),
         json!({
             "name": WINDOW_WAIT,
-            "description": "Wait until a window matching all given criteria is open and return its address and geometry: class (exact, case-insensitive), title (regular expression), pid (the process or one of its children), new_only (ignore windows open at the time of the call). timeout in seconds (default 10, at most 60).",
+            "description": "Wait until a window matching all given criteria is open and return its address and geometry: class (exact, case-insensitive), title (regular expression), pid (the process or one of its children), new_only (ignore windows open at the time of the call). With gone: true wait until no such window is open any more (e.g. after window:close or a click on \"Don't Save\"); address names one window. timeout in seconds (default 10, at most 60).",
             "inputSchema": { "type": "object", "properties": {
+                "address": { "type": "string", "description": "with gone: the window that should close" },
+                "gone": { "type": "boolean" },
                 "class": { "type": "string" },
                 "title": { "type": "string" },
                 "pid": { "type": "integer" },
@@ -112,6 +114,8 @@ struct Args {
     title: Option<String>,
     pid: Option<u32>,
     new_only: Option<bool>,
+    address: Option<String>,
+    gone: Option<bool>,
 }
 
 /// Ends a window wait early (the process exited).
@@ -258,13 +262,20 @@ fn timeout(a: &Args) -> Duration {
 }
 
 fn window_wait(app: &mut App, a: Args, reply: Reply) {
-    if a.class.is_none() && a.title.is_none() && a.pid.is_none() {
-        return reply(app, Err("give class, title or pid".into()));
+    if a.class.is_none() && a.title.is_none() && a.pid.is_none() && a.address.is_none() {
+        return reply(app, Err("give class, title, pid or address".into()));
     }
     let title = match a.title.as_deref().map(regex_lite::Regex::new).transpose() {
         Ok(t) => t,
         Err(e) => return reply(app, Err(format!("title: {e}"))),
     };
+    if a.gone == Some(true) {
+        let want = Want { class: a.class.clone(), title, pid: a.pid, before: None, either: false };
+        return wait_gone(app, want, a.address.clone(), Instant::now(), timeout(&a), reply);
+    }
+    if a.address.is_some() {
+        return reply(app, Err("address only works with gone: true (an open window's address is already known)".into()));
+    }
     let before = a.new_only.unwrap_or(false).then(|| open_windows(app));
     let want = Want { class: a.class.clone(), title, pid: a.pid, before, either: false };
     let t = timeout(&a);
@@ -278,6 +289,32 @@ fn window_wait(app: &mut App, a: Args, reply: Reply) {
             None => reply(app, Err(format!("no matching window within {:.1} s", t.as_secs_f64()))),
         }),
     );
+}
+
+/// window:wait gone: polls until no window matches `want` (and `addr`, if given).
+fn wait_gone(app: &mut App, want: Want, addr: Option<String>, start: Instant, t: Duration, reply: Reply) {
+    let open: Vec<Client> = clients(app)
+        .into_iter()
+        .filter(|c| addr.as_deref().is_none_or(|a| c.address == a))
+        .filter(|c| (want.class.is_none() && want.title.is_none() && want.pid.is_none()) || want.matches(c))
+        .collect();
+    if open.is_empty() {
+        return reply(app, Ok((format!("no such window open (after {:.1} s)", start.elapsed().as_secs_f64()), Vec::new())));
+    }
+    if start.elapsed() >= t {
+        let names: Vec<String> = open.iter().map(|c| format!("{} {:?}", c.address, c.title)).collect();
+        return reply(app, Err(format!("still open after {:.1} s: {} (an app may be asking for confirmation: look at the screen)", t.as_secs_f64(), names.join(", "))));
+    }
+    let mut next = Some((want, addr, reply));
+    let r = app.handle().insert_source(calloop::timer::Timer::from_duration(POLL), move |_, _, app: &mut App| {
+        if let Some((want, addr, reply)) = next.take() {
+            wait_gone(app, want, addr, start, t, reply);
+        }
+        calloop::timer::TimeoutAction::Drop
+    });
+    if let Err(e) = r {
+        eprintln!("luneod: window wait timer: {e}");
+    }
 }
 
 fn log_dir() -> PathBuf {

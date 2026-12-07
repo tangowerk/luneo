@@ -1737,6 +1737,19 @@ fn dynamic(app: &mut App, q: &str) -> Vec<Entry> {
         return out;
     }
     let rest = &words[1..];
+    // `music <words>` / `play <words>`: the music mode, searching YouTube for them.
+    if matches!(words[0], "music" | "musik" | "play" | "yt" | "youtube") {
+        let q = rest.join(" ");
+        let mut e = Entry::new(
+            Kind::System,
+            "music:go",
+            format!("Search music: {q}"),
+            "enter opens the music mode with these results",
+            call("panel.show", json!({ "mode": "music", "query": q })),
+        );
+        e.order = 0;
+        out.push(e);
+    }
     // Shortcuts shared with the CLI.
     let shortcut = match words[0] {
         "volume" => Some(luneo_proto::level(Some("output"), rest[0])),

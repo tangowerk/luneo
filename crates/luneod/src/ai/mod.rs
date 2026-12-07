@@ -13,6 +13,7 @@ pub mod claude;
 pub mod llm;
 pub mod mcp;
 pub mod secret;
+pub mod seq;
 pub mod surface;
 pub mod worker;
 

@@ -86,6 +86,7 @@ pub fn internal_tools() -> Vec<Json> {
     v.extend(crate::capture::testmon::tools());
     v.extend(crate::a11y::tools());
     v.extend(crate::diag::tools());
+    v.push(super::seq::tool());
     v.push(json!({
         "name": READ_APPS,
         "description": "Search the installed applications by name, purpose or keyword; returns names, desktop ids and their extra actions.",
@@ -142,20 +143,7 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
             return text("not available to the palette's AI", true);
         }
         let secs = args["timeout"].as_f64().unwrap_or(AI_WAIT_DEFAULT).clamp(0.0, AI_WAIT_MAX);
-        let start = std::time::Instant::now();
-        super::wait_settled(
-            app,
-            Duration::from_secs_f64(secs),
-            Box::new(move |app: &mut App, timed_out| {
-                let head = if timed_out {
-                    format!("still working after {secs:.0} s\n")
-                } else {
-                    format!("settled after {:.1} s\n", start.elapsed().as_secs_f64())
-                };
-                let v = json!({ "text": head + &super::summary(app), "is_error": false });
-                crate::ipc::reply(app, client, req, Ok(v));
-            }),
-        );
+        ai_wait(app, client, req, secs, std::time::Instant::now());
         return None;
     }
     if p.tool == READ_APPS {
@@ -253,6 +241,39 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
     ask_external(app, pending, agent.clone(), format!("{agent} wants to control the desktop"))
 }
 
+/// An agent's typed request reaches the palette through the compositor a moment after its
+/// keyboard call returned: right after agent input, give the AI that long to start.
+const AI_START_GRACE: Duration = Duration::from_millis(1500);
+
+/// panel:ai_wait: replies once the palette's AI has settled (or after `secs`).
+fn ai_wait(app: &mut App, client: u64, req: u64, secs: f64, start: std::time::Instant) {
+    let typed = crate::capture::control::since_input(app).is_some_and(|d| d < AI_START_GRACE);
+    if super::settled(app) && typed && start.elapsed() < AI_START_GRACE {
+        let t = calloop::timer::Timer::from_duration(Duration::from_millis(50));
+        let ok = app.handle().insert_source(t, move |_, _, app: &mut App| {
+            ai_wait(app, client, req, secs, start);
+            calloop::timer::TimeoutAction::Drop
+        });
+        if ok.is_ok() {
+            return;
+        }
+    }
+    let left = (secs - start.elapsed().as_secs_f64()).max(0.0);
+    super::wait_settled(
+        app,
+        Duration::from_secs_f64(left),
+        Box::new(move |app: &mut App, timed_out| {
+            let head = if timed_out {
+                format!("still working after {secs:.0} s\n")
+            } else {
+                format!("settled after {:.1} s\n", start.elapsed().as_secs_f64())
+            };
+            let v = json!({ "text": head + &super::summary(app), "is_error": false });
+            crate::ipc::reply(app, client, req, Ok(v));
+        }),
+    );
+}
+
 /// How long audio.volume / audio.mute with `app` wait for that app's sound to start (longer
 /// while luneo's music player starts: yt-dlp resolves the track first).
 const STREAM_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
@@ -301,12 +322,17 @@ fn is_agent_tool(tool: &str) -> bool {
         || tool == testmon::TOOL
         || crate::a11y::is_tool(tool)
         || crate::diag::is_tool(tool)
+        || tool == super::seq::TOOL
 }
 
 /// A tool call of a connection with a grant (also right after the user granted it).
 pub fn granted_call(app: &mut App, client: u64, req: u64, tool: &str, mut args: Json) -> Option<Result<Json, Error>> {
     let agent = app.cap.agent.grants.get(&client).map(|g| g.agent.clone()).unwrap_or_else(|| "agent".into());
     crate::capture::testmon::adopt(app, client);
+    if tool == super::seq::TOOL {
+        super::seq::start(app, client, req, args);
+        return None;
+    }
     if is_agent_tool(tool) {
         crate::capture::control::acting(app, client, tool, &args);
         agent_tool(app, client, req, tool, args);
@@ -443,7 +469,7 @@ fn session_tool(
     let shell_submit = tool == PANEL_SHOW
         && args["submit"].as_bool() == Some(true)
         && args["query"].as_str().is_some_and(|q| q.trim_start().starts_with('>'));
-    if launch::is_tool(tool) || clip::is_tool(tool) || tool == testmon::TOOL || shell_submit {
+    if launch::is_tool(tool) || clip::is_tool(tool) || tool == testmon::TOOL || tool == super::seq::TOOL || shell_submit {
         return text("not available to the palette's AI", true);
     }
     if control::is_tool(tool) {

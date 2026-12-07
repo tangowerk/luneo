@@ -299,6 +299,10 @@ fn handle_line(app: &mut App, client: u64, line: &str) -> Option<Response> {
 
 /// Late reply to a request that [`handle_line`] deferred (client may be gone by now).
 pub fn reply(app: &mut App, client: u64, id: u64, mut r: Result<Json, Error>) {
+    // A step of a sequence (ai::seq): its result goes on to the next step.
+    if let Some(hook) = crate::ai::seq::take_hook(app, id) {
+        return hook(app, r);
+    }
     // The first answer after the grant question says so (agents otherwise can't tell whether
     // the user was asked).
     if app.cap.agent.just_granted.remove(&client)
