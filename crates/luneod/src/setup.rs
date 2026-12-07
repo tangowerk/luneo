@@ -122,7 +122,7 @@ struct Nav {
     sections: &'static [&'static str],
 }
 
-const NAV: [Nav; 26] = [
+const NAV: [Nav; 27] = [
     Nav { id: "general", label: "General", sections: &["general"] },
     Nav { id: "decoration", label: "Decoration", sections: &["decoration"] },
     Nav { id: "input", label: "Input", sections: &["input", "input-capture"] },
@@ -145,6 +145,7 @@ const NAV: [Nav; 26] = [
     Nav { id: "env", label: "Environment", sections: &["env"] },
     Nav { id: "advanced", label: "Advanced", sections: &["debug", "experimental", "quirks"] },
     Nav { id: "desktop", label: "Desktop", sections: &["desktop"] },
+    Nav { id: "idle", label: "Idle", sections: &["idle"] },
     Nav { id: "battery", label: "Battery", sections: &["battery"] },
     Nav { id: "fingerprint", label: "Fingerprint", sections: &["fingerprint"] },
     Nav { id: "system", label: "System", sections: &["system"] },
@@ -184,6 +185,8 @@ pub struct State {
     pub system: crate::setup_system::Page,
     /// Battery & fingerprint page (B-025).
     pub device: crate::setup_device::Page,
+    /// Idle page (B-059).
+    pub idle: crate::setup_idle::Page,
 }
 
 /// Pages without a filter of their own give way to the search over all settings while
@@ -194,6 +197,10 @@ fn unfiltered_page(app: &App, ids: &[&str]) -> bool {
 
 fn desktop_page(app: &App) -> bool {
     unfiltered_page(app, &["desktop"])
+}
+
+fn idle_page(app: &App) -> bool {
+    unfiltered_page(app, &["idle"])
 }
 
 fn device_page(app: &App) -> bool {
@@ -225,7 +232,7 @@ fn list_page(app: &App) -> Option<&'static str> {
 
 /// Keys or a list page: the page handles its own rows, search and form.
 fn custom_page(app: &App) -> bool {
-    keys_page(app) || list_page(app).is_some() || anim_page(app) || desktop_page(app) || system_page(app)
+    keys_page(app) || list_page(app).is_some() || anim_page(app) || desktop_page(app) || idle_page(app) || system_page(app)
 }
 
 impl State {
@@ -1109,6 +1116,17 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
         }
         return true;
     }
+    if idle_page(app) && app.ui.setup.focus != Focus::Nav {
+        let back = match k.sym {
+            Keysym::Tab | Keysym::ISO_Left_Tab => true,
+            Keysym::Left => !crate::setup_idle::left(app),
+            _ => return crate::setup_idle::key(app, k),
+        };
+        if back {
+            app.ui.setup.focus = Focus::Nav;
+        }
+        return true;
+    }
     if device_page(app) && app.ui.setup.focus != Focus::Nav {
         if matches!(k.sym, Keysym::Tab | Keysym::ISO_Left_Tab) {
             app.ui.setup.focus = Focus::Nav;
@@ -1197,6 +1215,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                     s.lists.reset_view();
                     s.anim.reset_view();
                     s.desktop.reset_view();
+                    s.idle.reset_view();
                     s.system.reset_view();
                     s.nav = i as usize;
                     s.sel = 0;
@@ -1452,6 +1471,11 @@ pub fn click(app: &mut App, hit: &Hit, x: f32, y: f32) {
         crate::setup_desktop::click(app, hit);
         return;
     }
+    if idle_page(app) && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_)) {
+        app.ui.setup.focus = Focus::List;
+        crate::setup_idle::click(app, hit);
+        return;
+    }
     if device_page(app) && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_)) {
         app.ui.setup.focus = Focus::List;
         crate::setup_device::click(app, hit);
@@ -1492,6 +1516,7 @@ pub fn click(app: &mut App, hit: &Hit, x: f32, y: f32) {
             s.lists.reset_view();
             s.anim.reset_view();
             s.desktop.reset_view();
+            s.idle.reset_view();
             s.system.reset_view();
             s.nav = i;
             s.sel = 0;
@@ -1557,6 +1582,9 @@ pub fn scroll(app: &mut App, rows_delta: i64) {
     }
     if desktop_page(app) {
         return crate::setup_desktop::scroll(app, rows_delta);
+    }
+    if idle_page(app) {
+        return crate::setup_idle::scroll(app, rows_delta);
     }
     if system_page(app) {
         return crate::setup_system::scroll(app, rows_delta);
@@ -1636,6 +1664,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         ["rules", "workspaces", "autostart", "env"].iter().map(|id| (*id, crate::setup_lists::counts(app, id))).collect();
     let anim_counts = crate::setup_anim::counts(app);
     let desktop_counts = crate::setup_desktop::counts(app);
+    let idle_counts = crate::setup_idle::counts(app);
     let system_counts = crate::setup_system::counts(app);
     let battery_counts = crate::setup_device::counts(app, "battery");
     let finger_counts = crate::setup_device::counts(app, "fingerprint");
@@ -1645,6 +1674,9 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         }
         if id == "desktop" {
             return Some(desktop_counts);
+        }
+        if id == "idle" {
+            return Some(idle_counts);
         }
         if id == "system" {
             return Some(system_counts);
@@ -1735,6 +1767,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     }
     if desktop_page(app) {
         crate::setup_desktop::paint(c, t, app, lx, y, lw, h, hits);
+        return;
+    }
+    if idle_page(app) {
+        crate::setup_idle::paint(c, t, app, lx, y, lw, h, hits);
         return;
     }
     if system_page(app) {
@@ -2120,6 +2156,13 @@ pub fn snapshot_state(app: &mut App, which: &str) {
         crate::setup_system::snapshot_state(app);
         return;
     }
+    if let Some(rest) = which.strip_prefix("idle") {
+        let s = &mut app.ui.setup;
+        s.nav = NAV.iter().position(|n| n.id == "idle").unwrap_or(0);
+        s.focus = Focus::List;
+        crate::setup_idle::snapshot_state(app, rest);
+        return;
+    }
     if let Some(rest) = which.strip_prefix("desktop") {
         let s = &mut app.ui.setup;
         s.nav = NAV.iter().position(|n| n.id == "desktop").unwrap_or(0);
@@ -2200,6 +2243,9 @@ pub fn hint(app: &App) -> &'static str {
     if desktop_page(app) && app.ui.setup.focus != Focus::Nav {
         return crate::setup_desktop::hint(app);
     }
+    if idle_page(app) && app.ui.setup.focus != Focus::Nav {
+        return crate::setup_idle::hint(app);
+    }
     if system_page(app) && app.ui.setup.focus != Focus::Nav {
         return crate::setup_system::hint(app);
     }
@@ -2235,6 +2281,7 @@ pub fn state(app: &App) -> Json {
         "lists": crate::setup_lists::state(app),
         "anim": crate::setup_anim::state(app),
         "desktop": crate::setup_desktop::state(app),
+        "idle": crate::setup_idle::state(app),
         "system": crate::setup_system::state(app),
         "device": crate::setup_device::state(app),
     })

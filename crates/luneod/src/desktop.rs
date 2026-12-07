@@ -54,7 +54,7 @@ pub fn lid(app: &mut App, closed: bool) -> Result<String, String> {
             Ok(format!("lid closed: {name} off"))
         }
         ("lock", _) => crate::lock::lock(app).map(|_| "lid closed: locked".into()),
-        ("suspend", _) => crate::lock::power(app, "Suspend").map(|_| "lid closed: suspend".into()),
+        ("suspend", _) => crate::lock::sleep(app).map(|_| "lid closed: suspend".into()),
         _ => Ok("lid closed: nothing to do".into()),
     }
 }
@@ -363,7 +363,7 @@ pub fn layout_changed(app: &mut App) {
             let what = app.core.config.desktop.lid_alone.clone();
             let r = match what.as_str() {
                 "lock" => crate::lock::lock(app).map(|_| ()),
-                "suspend" => crate::lock::power(app, "Suspend").map(|_| ()),
+                "suspend" => crate::lock::sleep(app),
                 _ => Ok(()),
             };
             if let Err(e) = r {

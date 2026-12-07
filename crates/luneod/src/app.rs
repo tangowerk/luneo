@@ -102,6 +102,8 @@ pub enum Role {
     Corner(String, u8),
     /// Light flash over the window that got the focus (B-099).
     Flash,
+    /// Screensaver of an output (B-059).
+    Saver(String),
 }
 
 /// The shell role object of a surface.
@@ -524,6 +526,19 @@ impl App {
     /// Output of a surface (None: none or compositor's choice).
     pub fn surface_output(&self, role: &Role) -> Option<&str> {
         self.idx(role).and_then(|i| self.surfs[i].spec.output.as_deref())
+    }
+
+    /// Asks for a frame event with the surface's next commit (animation pacing).
+    pub fn request_frame(&self, role: &Role) {
+        if let Some(i) = self.idx(role) {
+            self.surfs[i].shell.wl_surface().frame(&self.qh, FrameData(role.clone()));
+        }
+    }
+
+    /// Configured logical size of a surface (None before its configure).
+    pub fn surface_logical(&self, role: &Role) -> Option<(u32, u32)> {
+        let s = &self.surfs[self.idx(role)?];
+        (s.configured && s.logical.0 > 0 && s.logical.1 > 0).then_some(s.logical)
     }
 
     /// Current spec of a surface.
@@ -1422,6 +1437,24 @@ impl Dispatch2<wp_fractional_scale_v1::WpFractionalScaleV1, App> for GlobalData 
     ) {
         if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
             app.on_scale(frac, scale);
+        }
+    }
+}
+
+/// User data of a frame callback (`request_frame`): the surface it paces.
+pub struct FrameData(Role);
+
+impl Dispatch2<wayland_client::protocol::wl_callback::WlCallback, App> for FrameData {
+    fn event(
+        &self,
+        app: &mut App,
+        _: &wayland_client::protocol::wl_callback::WlCallback,
+        event: wayland_client::protocol::wl_callback::Event,
+        _: &Connection,
+        _: &QueueHandle<App>,
+    ) {
+        if let (wayland_client::protocol::wl_callback::Event::Done { .. }, Role::Saver(name)) = (event, &self.0) {
+            crate::saver::frame_done(app, name);
         }
     }
 }

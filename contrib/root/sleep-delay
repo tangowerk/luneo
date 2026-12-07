@@ -1,0 +1,18 @@
+#!/bin/bash
+# luneo: sets how long suspend-then-hibernate sleeps before it hibernates (root helper, run
+# through pkexec by luneod right before an idle or lid suspend when the value changed).
+# Usage: sleep-delay <seconds>  (60 … 604800). Writes /etc/systemd/sleep.conf.d/luneo.conf with
+# HibernateDelaySec; logind reads sleep.conf at every sleep, nothing to restart. Installed with the
+# polkit action org.luneo.sleep-delay (allowed without a password for the active session: it only
+# changes when the machine hibernates after suspend).
+set -euo pipefail
+export PATH=/usr/bin:/bin
+(( $# == 1 )) && [[ $1 =~ ^[0-9]{2,6}$ ]] || { echo "usage: sleep-delay <seconds>" >&2; exit 2; }
+s=$((10#$1))
+(( s >= 60 && s <= 604800 )) || { echo "seconds must be 60 … 604800" >&2; exit 2; }
+install -d -m755 /etc/systemd/sleep.conf.d
+f=/etc/systemd/sleep.conf.d/luneo.conf
+printf '# Written by luneo (Setup → Idle: hibernate after suspend)\n[Sleep]\nHibernateDelaySec=%s\n' "$s" > "$f.tmp"
+chmod 644 "$f.tmp"
+mv "$f.tmp" "$f"
+echo "HibernateDelaySec=$s"

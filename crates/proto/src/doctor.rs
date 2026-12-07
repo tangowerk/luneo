@@ -152,6 +152,10 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
         let bat = crate::helper("battery-threshold").is_file() && crate::polkit_action("org.luneo.battery-threshold").is_some();
         push("battery-threshold", "Root helpers", "Battery charge limit", "set where charging stops (Setup → Battery)", opt(bat), if bat { String::new() } else { "comes with the package (or sudo scripts/install-battery-helper.sh)".into() }, None);
     }
+    if std::fs::read_to_string("/sys/power/state").is_ok_and(|s| s.split_whitespace().any(|w| w == "disk")) {
+        let sd = crate::helper("sleep-delay").is_file() && crate::polkit_action("org.luneo.sleep-delay").is_some();
+        push("sleep-delay", "Root helpers", "Hibernate after suspend", "how long suspend lasts before it hibernates (Setup → Idle)", opt(sd), if sd { String::new() } else { "comes with the package (or sudo scripts/install-sleep-helper.sh)".into() }, None);
+    }
     let chromium = ["google-chrome-stable", "chromium", "brave", "microsoft-edge-stable"].iter().any(|b| has(b));
     if chromium {
         let browser = crate::helper("browser-color").is_file() && (crate::polkit_action("org.luneo.browser-color").is_some() || Path::new("/etc/sudoers.d/luneo-browser-color").exists());

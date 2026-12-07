@@ -13,6 +13,7 @@
 
 mod atlas;
 pub mod theme;
+pub mod saver;
 mod gpu;
 mod vector;
 

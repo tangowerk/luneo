@@ -1,13 +1,13 @@
-//! Idle chain (replaces hypridle): lock after `idle.lock_after_s`, suspend after
-//! `idle.suspend_after_s` without input, through ext-idle-notify-v1 (the compositor honours
-//! Wayland idle inhibitors, e.g. fullscreen video).
+//! Idle chain (replaces hypridle, B-059): screensaver, lock, displays off and suspend after
+//! `idle.ac` / `idle.battery` times without input, through ext-idle-notify-v1 (the compositor
+//! honours Wayland idle inhibitors, e.g. fullscreen video). A suspend becomes
+//! suspend-then-hibernate when `hibernate_after_s` is set (`lock::sleep`).
 //!
 //! Further inhibitors: `org.freedesktop.ScreenSaver.Inhibit` (served here on the session bus)
-//! and the "Stay awake" switch hold lock and suspend; logind `idle` block inhibitors (downloads,
+//! and the "Stay awake" switch hold the whole chain; logind `idle` block inhibitors (downloads,
 //! builds) hold only the suspend (checked when it fires, re-checked every [`RECHECK`] while
-//! still idle). While one of our own inhibitors
-//! is active the idle notifications are removed; they are created anew (timers from zero) when
-//! the last one goes.
+//! still idle). While one of our own inhibitors is active the idle notifications are removed;
+//! they are created anew (timers from zero) when the last one goes.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -34,21 +34,35 @@ const SS_IFACE: &str = "org.freedesktop.ScreenSaver";
 const SS_PATHS: [&str; 2] = ["/org/freedesktop/ScreenSaver", "/ScreenSaver"];
 const STAY_AWAKE_ITEM: &str = "stay-awake";
 
+/// The chain's steps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Which {
+    Saver,
     Lock,
+    ScreenOff,
     Suspend,
+}
+
+const ALL: [Which; 4] = [Which::Saver, Which::Lock, Which::ScreenOff, Which::Suspend];
+
+impl Which {
+    fn idx(self) -> usize {
+        self as usize
+    }
+    fn name(self) -> &'static str {
+        ["saver", "lock", "screen_off", "suspend"][self.idx()]
+    }
 }
 
 #[derive(Default)]
 pub struct Idle {
-    lock_n: Option<ExtIdleNotificationV1>,
-    suspend_n: Option<ExtIdleNotificationV1>,
+    notes: [Option<ExtIdleNotificationV1>; 4],
     /// Timeouts the notifications were made with (seconds; to notice config changes).
-    made_with: (u32, u32),
+    made_with: [u32; 4],
     /// Currently idle past each timeout.
-    idle_lock: bool,
-    idle_suspend: bool,
+    idle: [bool; 4],
+    /// The chain switched the displays off (on again at input).
+    screens_off: bool,
     pub stay_awake: bool,
     /// ScreenSaver cookies: cookie → (sender, app, reason).
     cookies: HashMap<u32, (String, String, String)>,
@@ -76,6 +90,12 @@ fn inhibited(app: &App) -> bool {
     i.stay_awake || !i.cookies.is_empty()
 }
 
+/// The times in force now (AC or battery), as [saver, lock, screen off, suspend].
+fn times(app: &App) -> [u32; 4] {
+    let t = app.core.config.idle.times(crate::power::on_battery(app));
+    [t.saver_after_s, t.lock_after_s, t.screen_off_after_s, t.suspend_after_s]
+}
+
 /// Starts the idle chain and the ScreenSaver service (if `idle.enabled`).
 pub fn start(app: &mut App) {
     if app.core.config.idle.enabled {
@@ -84,7 +104,8 @@ pub fn start(app: &mut App) {
     sync(app);
 }
 
-/// Config changed: re-create notifications with the new timeouts, start/stop the service.
+/// Config or power source changed: re-create notifications with the new timeouts, start/stop
+/// the service.
 pub fn config_changed(app: &mut App) {
     let on = app.core.config.idle.enabled;
     if on && app.core.idle.ss.is_none() {
@@ -99,27 +120,25 @@ pub fn config_changed(app: &mut App) {
 
 /// Makes the idle notifications match config and inhibitors.
 fn sync(app: &mut App) {
-    let cfg = &app.core.config.idle;
-    let want = cfg.enabled && !inhibited(app);
-    let times = (cfg.lock_after_s, cfg.suspend_after_s);
-    let i = &mut app.core.idle;
-    if !want || i.made_with != times {
-        for n in [i.lock_n.take(), i.suspend_n.take()].into_iter().flatten() {
+    let want = app.core.config.idle.enabled && !inhibited(app);
+    let times = times(app);
+    if !want || app.core.idle.made_with != times {
+        let i = &mut app.core.idle;
+        for n in i.notes.iter_mut().filter_map(Option::take) {
             n.destroy();
         }
-        i.idle_lock = false;
-        i.idle_suspend = false;
+        i.idle = [false; 4];
         cancel_recheck(app);
     }
     if !want {
         return;
     }
     app.core.idle.made_with = times;
-    if app.core.idle.lock_n.is_none() && times.0 > 0 {
-        app.core.idle.lock_n = app.idle_notification(times.0 as u64 * 1000, Which::Lock);
-    }
-    if app.core.idle.suspend_n.is_none() && times.1 > 0 {
-        app.core.idle.suspend_n = app.idle_notification(times.1 as u64 * 1000, Which::Suspend);
+    for w in ALL {
+        let s = times[w.idx()];
+        if app.core.idle.notes[w.idx()].is_none() && s > 0 {
+            app.core.idle.notes[w.idx()] = app.idle_notification(s as u64 * 1000, w);
+        }
     }
 }
 
@@ -135,13 +154,14 @@ pub fn event(app: &mut App, which: Which, idle: bool) {
     if std::env::var_os("LUNEO_IDLE_DEBUG").is_some() {
         eprintln!("luneod: idle {which:?} {}", if idle { "idled" } else { "resumed" });
     }
-    let i = &mut app.core.idle;
-    match which {
-        Which::Lock => i.idle_lock = idle,
-        Which::Suspend => i.idle_suspend = idle,
-    }
+    app.core.idle.idle[which.idx()] = idle;
     if !idle {
-        if !i.idle_lock && !i.idle_suspend {
+        match which {
+            Which::Saver => crate::saver::hide(app),
+            Which::ScreenOff => screens_on(app),
+            _ => {}
+        }
+        if !app.core.idle.idle[Which::Suspend.idx()] {
             cancel_recheck(app);
         }
         return;
@@ -153,22 +173,48 @@ fn fire(app: &mut App, which: Which) {
     if inhibited(app) {
         return;
     }
-    // logind idle inhibitors (downloads, builds) only hold the suspend: the lock still comes.
+    // logind idle inhibitors (downloads, builds) only hold the suspend: the rest still comes.
     if which == Which::Suspend && crate::lock::logind_idle_blocked(app) {
         schedule_recheck(app);
         return;
     }
     match which {
+        // While locked luneo-lock shows it itself (layer surfaces are hidden under the lock).
+        Which::Saver => crate::saver::show(app),
         Which::Lock => {
             if let Err(e) = crate::lock::lock(app) {
                 eprintln!("luneod: idle lock: {e}");
             }
         }
+        Which::ScreenOff => screens_off(app),
         Which::Suspend => {
-            if let Err(e) = crate::lock::suspend(app) {
+            if let Err(e) = crate::lock::sleep(app) {
                 eprintln!("luneod: idle suspend: {e}");
             }
         }
+    }
+}
+
+fn dpms(app: &App, on: bool) -> Result<(), String> {
+    let h = app.core.hypr.as_ref().ok_or("no Hyprland")?;
+    h.dispatch(&format!("hl.dsp.dpms({{ action = \"{}\" }})", if on { "on" } else { "off" }))
+}
+
+fn screens_off(app: &mut App) {
+    crate::saver::hide(app);
+    match dpms(app, false) {
+        Ok(()) => app.core.idle.screens_off = true,
+        Err(e) => eprintln!("luneod: displays off: {e}"),
+    }
+}
+
+fn screens_on(app: &mut App) {
+    // Hyprland wakes the displays on key/pointer input itself (misc:*_enables_dpms); this covers
+    // other activity (an inhibitor, a wakeup).
+    if std::mem::take(&mut app.core.idle.screens_off)
+        && let Err(e) = dpms(app, true)
+    {
+        eprintln!("luneod: displays on: {e}");
     }
 }
 
@@ -180,8 +226,7 @@ fn schedule_recheck(app: &mut App) {
         .handle()
         .insert_source(Timer::from_duration(RECHECK), |_, _, app: &mut App| {
             app.core.idle.recheck = None;
-            let i = &app.core.idle;
-            if i.idle_suspend {
+            if app.core.idle.idle[Which::Suspend.idx()] {
                 fire(app, Which::Suspend);
             }
             TimeoutAction::Drop
@@ -195,14 +240,18 @@ fn cancel_recheck(app: &mut App) {
     }
 }
 
-/// The lock state changed (nothing to do yet: timers keep running while locked, so the
-/// suspend timeout counts from the last input, as with hypridle).
-pub fn lock_changed(_app: &mut App) {}
+/// The lock state changed: the desktop screensaver goes (luneo-lock draws its own); timers keep
+/// running while locked, so later steps count from the last input, as with hypridle.
+pub fn lock_changed(app: &mut App) {
+    if app.core.lock.state != crate::lock::State::Unlocked {
+        crate::saver::hide(app);
+    }
+}
 
 /// After resume: fresh timers (the compositor's idle state may be stale).
 pub fn resumed_from_sleep(app: &mut App) {
-    let i = &mut app.core.idle;
-    i.made_with = (u32::MAX, u32::MAX);
+    app.core.idle.made_with = [u32::MAX; 4];
+    app.core.idle.screens_off = false;
     sync(app);
 }
 
@@ -242,14 +291,19 @@ fn luneo_bin() -> String {
 
 pub fn state(app: &App) -> Json {
     let i = &app.core.idle;
+    let t = times(app);
+    let hib = app.core.config.idle.times(crate::power::on_battery(app)).hibernate_after_s;
     json!({
         "enabled": app.core.config.idle.enabled,
-        "lock_after_s": app.core.config.idle.lock_after_s,
-        "suspend_after_s": app.core.config.idle.suspend_after_s,
-        "watching": { "lock": i.lock_n.is_some(), "suspend": i.suspend_n.is_some() },
-        "idle": { "lock": i.idle_lock, "suspend": i.idle_suspend },
+        "on_battery": crate::power::on_battery(app),
+        "times": ALL.iter().map(|w| (w.name(), t[w.idx()])).collect::<std::collections::BTreeMap<_, _>>(),
+        "watching": ALL.iter().filter(|w| i.notes[w.idx()].is_some()).map(|w| w.name()).collect::<Vec<_>>(),
+        "idle": ALL.iter().filter(|w| i.idle[w.idx()]).map(|w| w.name()).collect::<Vec<_>>(),
+        "screens_off": i.screens_off,
+        "hibernate": crate::lock::sleep_state(app, hib),
         "stay_awake": i.stay_awake,
-        "screensaver": i.ss.as_ref().map(|s| s.owner),
+        "screensaver_service": i.ss.as_ref().map(|s| s.owner),
+        "screensaver": crate::saver::state(app),
         "inhibitors": i.cookies.values().map(|(_, a, r)| format!("{a}: {r}")).collect::<Vec<_>>(),
         "logind_blockers": crate::lock::logind_idle_blockers(app),
     })

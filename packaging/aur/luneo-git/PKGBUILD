@@ -81,11 +81,14 @@ package() {
   install -Dm755 contrib/root/net-reset "$pkgdir/usr/lib/luneo/net-reset"
   install -Dm755 contrib/root/browser-color "$pkgdir/usr/lib/luneo/browser-color"
   install -Dm755 contrib/root/battery-threshold "$pkgdir/usr/lib/luneo/battery-threshold"
+  install -Dm755 contrib/root/sleep-delay "$pkgdir/usr/lib/luneo/sleep-delay"
   install -d "$pkgdir/usr/share/polkit-1/actions"
   sed 's|/usr/local/lib/luneo/|/usr/lib/luneo/|' contrib/root/org.luneo.net-reset.policy \
     > "$pkgdir/usr/share/polkit-1/actions/org.luneo.net-reset.policy"
   sed 's|/usr/local/lib/luneo/|/usr/lib/luneo/|' contrib/root/org.luneo.battery-threshold.policy \
     > "$pkgdir/usr/share/polkit-1/actions/org.luneo.battery-threshold.policy"
+  sed 's|/usr/local/lib/luneo/|/usr/lib/luneo/|' contrib/root/org.luneo.sleep-delay.policy \
+    > "$pkgdir/usr/share/polkit-1/actions/org.luneo.sleep-delay.policy"
   install -Dm644 contrib/root/org.luneo.browser-color.policy "$pkgdir/usr/share/polkit-1/actions/org.luneo.browser-color.policy"
 
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"

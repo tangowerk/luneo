@@ -110,6 +110,28 @@ pub(crate) fn lock_argv(app: &App, cpu: bool) -> Vec<String> {
     v
 }
 
+/// Screensaver on the lock screen (B-059): after the current saver time without input, at once
+/// when the idle chain locks while the desktop's screensaver is on.
+fn saver_args(app: &App) -> Vec<String> {
+    let idle = &app.core.config.idle;
+    let after = idle.times(crate::power::on_battery(app)).saver_after_s;
+    if !idle.enabled || after == 0 {
+        return Vec::new();
+    }
+    let c = &app.core.config.screensaver;
+    let fps = if crate::power::on_battery(app) { c.fps_battery } else { c.fps };
+    let mut v = vec![
+        "--saver".into(),
+        format!("{},{},{},{},{}", c.activity, c.chaos, c.density, fps, c.clock as u8),
+        "--saver-after".into(),
+        after.to_string(),
+    ];
+    if crate::saver::shown(app) {
+        v.push("--saver-now".into());
+    }
+    v
+}
+
 /// Locks the session (no-op while locked or locking).
 pub fn lock(app: &mut App) -> Result<(), String> {
     if app.core.lock.state != State::Unlocked {
@@ -122,7 +144,8 @@ fn spawn(app: &mut App) -> Result<(), String> {
     let l = &mut app.core.lock;
     l.crashes.retain(|t| t.elapsed() < CRASH_WINDOW);
     let cpu = l.crashes.len() >= 2;
-    let argv = lock_argv(app, cpu);
+    let mut argv = lock_argv(app, cpu);
+    argv.extend(saver_args(app));
     // Own scope: survives a luneod restart (the unit's cgroup would be killed with us).
     let mut cmd = if has_systemd_run() {
         let mut c = Command::new("systemd-run");
@@ -507,6 +530,70 @@ fn set_locked_hint(app: &mut App, locked: bool) {
         eprintln!("luneod: SetLockedHint: {e}");
     }
     let _ = g.conn.process(Duration::ZERO);
+}
+
+/// Where the hibernate delay lives (written by the `sleep-delay` helper).
+const SLEEP_CONF: &str = "/etc/systemd/sleep.conf.d/luneo.conf";
+
+fn sleep_conf_delay() -> Option<u32> {
+    let t = std::fs::read_to_string(SLEEP_CONF).ok()?;
+    t.lines().find_map(|l| l.trim().strip_prefix("HibernateDelaySec=")).and_then(|v| v.trim().parse().ok())
+}
+
+/// Idle and lid suspend (B-059): suspend-then-hibernate when the current power source has a
+/// `hibernate_after_s`, else a plain suspend. The delay goes to sleep.conf through the root helper
+/// first when it differs (polkit allows the active session without a password).
+pub fn sleep(app: &mut App) -> Result<(), String> {
+    let after = app.core.config.idle.times(crate::power::on_battery(app)).hibernate_after_s;
+    if after == 0 || can(app, "CanSuspendThenHibernate").as_deref() != Some("yes") {
+        return suspend(app);
+    }
+    if sleep_conf_delay() == Some(after) {
+        return logind_sleep(app, "SuspendThenHibernate");
+    }
+    let helper = luneo_proto::helper("sleep-delay");
+    if !helper.is_file() {
+        eprintln!("luneod: no sleep-delay helper; suspend-then-hibernate with systemd's own delay");
+        return logind_sleep(app, "SuspendThenHibernate");
+    }
+    let argv = vec!["pkexec".to_string(), helper.to_string_lossy().into_owned(), after.to_string()];
+    crate::spawn::spawn(
+        app,
+        &argv,
+        Some(Box::new(move |app: &mut App, code| {
+            if code != Some(0) {
+                eprintln!("luneod: sleep-delay {after}: exit {code:?}");
+            }
+            if let Err(e) = logind_sleep(app, "SuspendThenHibernate") {
+                eprintln!("luneod: suspend-then-hibernate: {e}");
+            }
+        })),
+    )
+    .map(|_| ())
+}
+
+/// The sleep-delay helper is installed (hibernate after suspend can use luneo's times).
+pub fn hibernate_ready() -> bool {
+    luneo_proto::helper("sleep-delay").is_file()
+}
+
+/// For introspect: the delay in force and whether hibernate after suspend can work.
+pub fn sleep_state(app: &App, after: u32) -> serde_json::Value {
+    serde_json::json!({
+        "after_s": after,
+        "written_s": sleep_conf_delay(),
+        "helper": luneo_proto::helper("sleep-delay").is_file(),
+        "can": can(app, "CanSuspendThenHibernate"),
+    })
+}
+
+fn logind_sleep(app: &mut App, method: &str) -> Result<(), String> {
+    let g = app.core.lock.logind.as_ref().ok_or("no logind connection")?;
+    let mgr = g.conn.with_proxy(LOGIND, LOGIND_PATH, CALL);
+    let r = mgr.method_call::<(), _, _, _>(MANAGER, method, (false,)).map_err(|e| format!("{method}: {e}"));
+    let _ = g.conn.process(Duration::ZERO);
+    pump_soon(app);
+    r
 }
 
 /// Asks logind to suspend.

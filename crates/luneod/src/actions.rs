@@ -463,6 +463,13 @@ pub const ACTIONS: &[Def] = &[
         run: stay_awake,
     },
     Def {
+        name: "screensaver.show",
+        class: Class::ReadOnly,
+        summary: "Show the screensaver now (the next input ends it)",
+        schema: schema::<Empty>,
+        run: screensaver_show,
+    },
+    Def {
         name: "media.control",
         class: Class::ReadOnly,
         summary: "Play/pause, next or previous track, or cycle repeat (off → list → track) on the media player that started playing last",
@@ -1101,6 +1108,17 @@ fn music_play(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let first = p.tracks.first().map(|t| t.title.clone()).ok_or_else(|| Error::new(code::INVALID_PARAMS, "tracks: empty"))?;
     let effect = if dry { format!("play {first}") } else { crate::music::play(app, p.tracks, p.volume.map(|v| v.min(100))).map_err(failed)? };
     Ok(Outcome { effect, inverse: Some(call("music.stop", json!({}))), key: Some("music".into()), state: Json::Null })
+}
+
+fn screensaver_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let _: Empty = params(p)?;
+    if app.core.lock.state != crate::lock::State::Unlocked {
+        return Err(Error::new(code::UNAVAILABLE, "the screen is locked"));
+    }
+    if !dry {
+        crate::saver::show(app);
+    }
+    Ok(Outcome { effect: "screensaver shown".into(), inverse: None, key: None, state: Json::Null })
 }
 
 fn music_stop(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {

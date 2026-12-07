@@ -209,10 +209,28 @@ if luneo-lock dies, the session stays locked and luneod starts a new one.
 The idle chain replaces hypridle (stop it, it holds `org.freedesktop.ScreenSaver`):
 ```toml
 [idle]
-lock_after_s = 1200        # 0 = never
-suspend_after_s = 36000    # 0 = never
 lock_before_sleep = true   # logind delay inhibitor: the lock is up before the system sleeps
+[idle.ac]                  # seconds without input, 0 = never (Setup → Idle)
+saver_after_s = 300
+lock_after_s = 600         # at or before the screensaver: it runs on the lock screen
+screen_off_after_s = 900
+suspend_after_s = 36000
+hibernate_after_s = 0      # > 0: suspend-then-hibernate, hibernates this long after suspend
+[idle.battery]
+saver_after_s = 120
+lock_after_s = 300
+screen_off_after_s = 420
+suspend_after_s = 900
+hibernate_after_s = 7200
+[screensaver]              # "Synapse"
+activity = 65              # 0..100
+chaos = 65
+density = 50
+fps = 30                   # 15 on battery (fps_battery)
+clock = true
 ```
+Hibernate after suspend writes `HibernateDelaySec` through a root helper
+(`sudo scripts/install-sleep-helper.sh`, comes with the package).
 Video in fullscreen (Wayland idle inhibitors), `org.freedesktop.ScreenSaver.Inhibit` and
 `luneo awake` hold lock and suspend; logind `idle` inhibitors (downloads, builds) hold only the
 suspend.

@@ -22,6 +22,11 @@ fn wanted(cfg: &crate::config::PowerCfg, on_ac: bool) -> Option<&str> {
     (!p.trim().is_empty()).then_some(p.trim())
 }
 
+/// On battery right now (a laptop off AC; never on a desktop or in a guest).
+pub fn on_battery(app: &App) -> bool {
+    !crate::guest() && app.core.sysbus.as_ref().and_then(|sb| sb.state.battery.as_ref()).is_some_and(|b| !b.plugged)
+}
+
 /// Called at start and whenever the system bus state changed.
 pub fn sync(app: &mut App) {
     if crate::guest() {
@@ -34,6 +39,8 @@ pub fn sync(app: &mut App) {
         return;
     }
     app.core.power.on_ac = Some(on_ac);
+    // The idle chain has its own times per power source.
+    let _ = app.handle().insert_idle(crate::idle::config_changed);
     let Some(want) = wanted(&app.core.config.power, on_ac).map(str::to_string) else { return };
     let r = match sb.power_profile() {
         None => Err("power-profiles-daemon is not running".to_string()),

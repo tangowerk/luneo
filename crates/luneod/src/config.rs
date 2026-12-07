@@ -24,6 +24,8 @@ pub struct Config {
     pub ai: AiCfg,
     pub notify: NotifyCfg,
     pub idle: IdleCfg,
+    /// Screensaver look (B-059).
+    pub screensaver: ScreensaverCfg,
     pub polkit: PolkitCfg,
     pub clipboard: ClipboardCfg,
     pub display: DisplayCfg,
@@ -302,17 +304,110 @@ pub struct IdleCfg {
     /// luneo runs the idle chain, locks before sleep and serves org.freedesktop.ScreenSaver
     /// (off: another idle daemon does; `luneo lock` works either way).
     pub enabled: bool,
-    /// Lock after this many seconds without input (0 = never).
-    pub lock_after_s: u32,
-    /// Suspend after this many seconds without input (0 = never).
-    pub suspend_after_s: u32,
+    /// Times on AC (B-059).
+    pub ac: IdleTimes,
+    /// Times on battery (missing fields: the battery defaults, not the AC ones).
+    #[serde(deserialize_with = "battery_times")]
+    pub battery: IdleTimes,
     /// Lock before every suspend / hibernate (also lid close).
     pub lock_before_sleep: bool,
+    /// Before B-059 one lock and one suspend time held for both power sources: still read (into
+    /// both), never written.
+    #[serde(skip_serializing)]
+    lock_after_s: Option<u32>,
+    #[serde(skip_serializing)]
+    suspend_after_s: Option<u32>,
 }
 
 impl Default for IdleCfg {
     fn default() -> Self {
-        IdleCfg { enabled: true, lock_after_s: 1200, suspend_after_s: 36000, lock_before_sleep: true }
+        IdleCfg {
+            enabled: true,
+            ac: IdleTimes::AC,
+            battery: IdleTimes::BATTERY,
+            lock_before_sleep: true,
+            lock_after_s: None,
+            suspend_after_s: None,
+        }
+    }
+}
+
+/// A partly written `[idle.battery]`: the rest from [`IdleTimes::BATTERY`].
+fn battery_times<'de, D: serde::Deserializer<'de>>(d: D) -> Result<IdleTimes, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Partial {
+        saver_after_s: Option<u32>,
+        lock_after_s: Option<u32>,
+        screen_off_after_s: Option<u32>,
+        suspend_after_s: Option<u32>,
+        hibernate_after_s: Option<u32>,
+    }
+    let p = Partial::deserialize(d)?;
+    let b = IdleTimes::BATTERY;
+    Ok(IdleTimes {
+        saver_after_s: p.saver_after_s.unwrap_or(b.saver_after_s),
+        lock_after_s: p.lock_after_s.unwrap_or(b.lock_after_s),
+        screen_off_after_s: p.screen_off_after_s.unwrap_or(b.screen_off_after_s),
+        suspend_after_s: p.suspend_after_s.unwrap_or(b.suspend_after_s),
+        hibernate_after_s: p.hibernate_after_s.unwrap_or(b.hibernate_after_s),
+    })
+}
+
+impl IdleCfg {
+    pub fn times(&self, on_battery: bool) -> &IdleTimes {
+        if on_battery { &self.battery } else { &self.ac }
+    }
+}
+
+/// The idle chain's steps, in seconds without input (0 = never).
+#[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct IdleTimes {
+    /// Screensaver.
+    pub saver_after_s: u32,
+    /// Lock screen (at or before the screensaver: the screensaver runs on the lock screen).
+    pub lock_after_s: u32,
+    /// Displays off.
+    pub screen_off_after_s: u32,
+    pub suspend_after_s: u32,
+    /// Hibernate this long after an idle or lid suspend (suspend-then-hibernate; 0 = plain suspend).
+    pub hibernate_after_s: u32,
+}
+
+impl IdleTimes {
+    pub const AC: IdleTimes =
+        IdleTimes { saver_after_s: 300, lock_after_s: 600, screen_off_after_s: 900, suspend_after_s: 36000, hibernate_after_s: 0 };
+    pub const BATTERY: IdleTimes =
+        IdleTimes { saver_after_s: 120, lock_after_s: 300, screen_off_after_s: 420, suspend_after_s: 900, hibernate_after_s: 7200 };
+}
+
+impl Default for IdleTimes {
+    fn default() -> Self {
+        IdleTimes::AC
+    }
+}
+
+/// The screensaver "Synapse" (B-059): sliders 0..100.
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ScreensaverCfg {
+    /// How much fires.
+    pub activity: u8,
+    /// Drift, sway, turnover, sparks.
+    pub chaos: u8,
+    /// Number of neurons.
+    pub density: u8,
+    /// Frames per second on AC and on battery.
+    pub fps: u8,
+    pub fps_battery: u8,
+    /// Time and date in the corner.
+    pub clock: bool,
+}
+
+impl Default for ScreensaverCfg {
+    fn default() -> Self {
+        ScreensaverCfg { activity: 65, chaos: 65, density: 50, fps: 30, fps_battery: 15, clock: true }
     }
 }
 
@@ -560,7 +655,16 @@ impl AiCfg {
 impl Config {
     /// Parses and validates (theme name, overrides, ranges).
     pub fn parse(text: &str) -> Result<Config, String> {
-        let cfg: Config = toml::from_str(text).map_err(|e| e.to_string().trim().to_string())?;
+        let mut cfg: Config = toml::from_str(text).map_err(|e| e.to_string().trim().to_string())?;
+        let i = &mut cfg.idle;
+        for t in [&mut i.ac, &mut i.battery] {
+            if let Some(v) = i.lock_after_s {
+                t.lock_after_s = v;
+            }
+            if let Some(v) = i.suspend_after_s {
+                t.suspend_after_s = v;
+            }
+        }
         cfg.theme()?;
         for (i, t) in cfg.template.iter().enumerate() {
             let abs = |p: &str| p.starts_with('/') || p.starts_with("~/");
@@ -623,9 +727,22 @@ impl Config {
         if cfg.background.fade_ms > 5000 {
             return Err("background.fade_ms: expected 0..5000".into());
         }
-        let i = &cfg.idle;
-        if (i.lock_after_s != 0 && i.lock_after_s < 30) || (i.suspend_after_s != 0 && i.suspend_after_s < 30) {
-            return Err("idle.lock_after_s / idle.suspend_after_s: expected 0 (never) or at least 30".into());
+        for (src, t) in [("ac", &cfg.idle.ac), ("battery", &cfg.idle.battery)] {
+            for (k, v) in [("saver_after_s", t.saver_after_s), ("lock_after_s", t.lock_after_s), ("screen_off_after_s", t.screen_off_after_s), ("suspend_after_s", t.suspend_after_s)] {
+                if v != 0 && v < 30 {
+                    return Err(format!("idle.{src}.{k}: expected 0 (never) or at least 30"));
+                }
+            }
+            if t.hibernate_after_s != 0 && t.hibernate_after_s < 60 {
+                return Err(format!("idle.{src}.hibernate_after_s: expected 0 (never) or at least 60"));
+            }
+        }
+        let sv = &cfg.screensaver;
+        if sv.activity > 100 || sv.chaos > 100 || sv.density > 100 {
+            return Err("screensaver.activity / chaos / density: expected 0..100".into());
+        }
+        if !(5..=60).contains(&sv.fps) || !(5..=60).contains(&sv.fps_battery) {
+            return Err("screensaver.fps / fps_battery: expected 5..60".into());
         }
         Ok(cfg)
     }
@@ -947,6 +1064,18 @@ fn to_json(v: &toml_edit::Value) -> Json {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_times_and_legacy_fields() {
+        let c = Config::parse("[idle]\nlock_after_s = 1200\nsuspend_after_s = 0\n").expect("legacy");
+        assert_eq!((c.idle.ac.lock_after_s, c.idle.battery.lock_after_s), (1200, 1200));
+        assert_eq!((c.idle.ac.suspend_after_s, c.idle.battery.suspend_after_s), (0, 0));
+        assert_eq!(c.idle.ac.saver_after_s, IdleTimes::AC.saver_after_s);
+        let c = Config::parse("[idle.battery]\nsaver_after_s = 60\n[screensaver]\nchaos = 90\n").expect("new");
+        assert_eq!((c.idle.battery.saver_after_s, c.idle.battery.lock_after_s), (60, IdleTimes::BATTERY.lock_after_s));
+        assert_eq!(c.screensaver.chaos, 90);
+        assert!(Config::parse("[idle.ac]\nlock_after_s = 10\n").is_err());
+    }
 
     #[test]
     fn edit_keeps_comments_and_reports_old_value() {

@@ -46,6 +46,8 @@ pub struct Ui {
     pub music: crate::music::State,
     /// Focus effects (B-099).
     pub focusfx: crate::focusfx::State,
+    /// Screensaver (B-059).
+    pub saver: crate::saver::State,
     /// Hot corners (B-098).
     pub corners: crate::corners::State,
     /// Selected feed row (index into the sorted items) while the card's selection is there.
@@ -105,6 +107,8 @@ pub fn redraw(app: &mut App, role: &Role) {
         Role::Toast => toast_frame(app),
         Role::Corner(..) => crate::corners::redraw(app, role),
         Role::Flash => crate::focusfx::redraw(app),
+        // A (re)configured saver paints at once; the timer keeps it going.
+        Role::Saver(n) => crate::saver::configured(app, &n.clone()),
         Role::Osd
         | Role::Background(_)
         | Role::Capture(_)
@@ -594,6 +598,9 @@ pub fn menu_key(app: &mut App, k: &KeyIn) -> bool {
 }
 
 pub fn input(app: &mut App, ev: Input) {
+    if crate::saver::input(app, &ev) {
+        return;
+    }
     if crate::capture::input(app, &ev) {
         return;
     }
@@ -719,6 +726,8 @@ pub fn snapshot(app: &mut App, dir: &std::path::Path, scale: f32, query: &str) -
         })?;
         save(format!("toast-{name}.pam"), px)?;
     }
+    let px = crate::saver::snapshot(app, 1280.0, 800.0, scale, 20.0)?;
+    save(format!("saver-{name}.pam"), px)?;
     if crate::media::view(app).is_some() {
         let st = crate::osd::OsdState { kind: crate::osd::OsdKind::Media, value: 0, muted: false };
         let (w, h, px) = app.snapshot_osd(st, scale)?;

@@ -14,7 +14,10 @@
 //!
 //! Options: `--theme NAME`, `--override KEY=VALUE` (theme tokens, repeatable), `--cpu` (force
 //! the CPU renderer), `--demo` (overlay layer surfaces instead of a session lock, for testing the
-//! UI and PAM without locking), `--snapshot DIR` (render GPU and CPU frames as PAM images).
+//! UI and PAM without locking), `--snapshot DIR` (render GPU and CPU frames as PAM images),
+//! `--saver ACTIVITY,CHAOS,DENSITY,FPS,CLOCK` with `--saver-after S` (screensaver after S seconds
+//! without input, B-059; GPU only) and `--saver-now` (show it at once: the idle chain locked while
+//! the desktop's screensaver was on).
 
 mod cpu;
 mod dialog;
@@ -30,7 +33,10 @@ use std::time::{Duration, Instant};
 
 use calloop::timer::{TimeoutAction, Timer};
 use calloop::{EventLoop, LoopHandle};
+use luneo_render::saver;
 use luneo_render::theme::{self, FONT_FILES, Theme, ThemeName, Token};
+use wayland_client::protocol::wl_callback;
+use wayland_protocols::ext::idle_notify::v1::client::{ext_idle_notification_v1, ext_idle_notifier_v1};
 use luneo_render::{DRM_FORMAT_ARGB8888, ImagePool, Renderer};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
@@ -85,6 +91,7 @@ fn marker_path() -> Option<std::path::PathBuf> {
 
 struct Opts {
     theme: Theme,
+    saver: Option<SaverOpts>,
     cpu: bool,
     demo: bool,
     polkit: bool,
@@ -122,7 +129,7 @@ struct Pk {
 fn parse_args() -> Result<Opts, String> {
     let mut theme_name = ThemeName::Ember;
     let mut overrides = Vec::new();
-    let mut o = Opts { theme: *theme::theme(theme_name), cpu: false, demo: false, polkit: false, snapshot: None };
+    let mut o = Opts { theme: *theme::theme(theme_name), saver: None, cpu: false, demo: false, polkit: false, snapshot: None };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -135,12 +142,29 @@ fn parse_args() -> Result<Opts, String> {
                 let (k, val) = v.split_once('=').ok_or("--override needs KEY=VALUE")?;
                 overrides.push((k.to_string(), Token::parse(val)));
             }
+            "--saver" => {
+                let v = args.next().ok_or("--saver needs ACTIVITY,CHAOS,DENSITY,FPS,CLOCK")?;
+                let n: Vec<u32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                let [a, c, d, fps, clock] = n[..] else { return Err(format!("bad --saver {v}")) };
+                let pct = |x: u32| x.min(100) as f32 / 100.0;
+                let s = o.saver.get_or_insert_with(SaverOpts::default);
+                s.params = saver::Params { activity: pct(a), chaos: pct(c), density: pct(d) };
+                s.fps = fps.clamp(5, 60);
+                s.clock = clock != 0;
+            }
+            "--saver-after" => {
+                let v = args.next().ok_or("--saver-after needs seconds")?;
+                o.saver.get_or_insert_with(SaverOpts::default).after_s = v.parse().map_err(|_| format!("bad --saver-after {v}"))?;
+            }
+            "--saver-now" => o.saver.get_or_insert_with(SaverOpts::default).now = true,
             "--cpu" => o.cpu = true,
             "--demo" => o.demo = true,
             "--polkit" => o.polkit = true,
             "--snapshot" => o.snapshot = Some(args.next().ok_or("--snapshot needs a directory")?.into()),
             "-h" | "--help" => {
-                println!("usage: luneo-lock [--theme ember|lunar|glass] [--override KEY=VALUE]… [--cpu] [--demo] [--polkit] [--snapshot DIR]");
+                println!(
+                    "usage: luneo-lock [--theme ember|lunar|glass] [--override KEY=VALUE]… [--saver A,C,D,FPS,CLOCK] [--saver-after S] [--saver-now] [--cpu] [--demo] [--polkit] [--snapshot DIR]"
+                );
                 std::process::exit(0);
             }
             _ => return Err(format!("unknown argument {a}")),
@@ -181,17 +205,25 @@ struct Surf {
     logical: (u32, u32),
     configured: bool,
     pool: ImagePool,
-    buffers: HashMap<u64, (wl_buffer::WlBuffer, Timeline)>,
+    /// Timeline None: implicit-sync fallback (`--demo` in a nested compositor).
+    buffers: HashMap<u64, (wl_buffer::WlBuffer, Option<Timeline>)>,
     /// CPU path: shm pool and the buffer on screen.
     shm_pool: Option<SlotPool>,
     shm_buf: Option<smithay_client_toolkit::shm::slot::Buffer>,
+    /// Screensaver network of this output and its pacing.
+    sim: Option<saver::Synapse>,
+    frame_pending: bool,
+    frame_seen: Instant,
+    last_paint: Option<Instant>,
 }
 
 impl Drop for Surf {
     fn drop(&mut self) {
         for (b, t) in self.buffers.values() {
             b.destroy();
-            t.destroy();
+            if let Some(t) = t {
+                t.destroy();
+            }
         }
         if let Some(s) = self.sync.take() {
             s.destroy();
@@ -247,6 +279,11 @@ struct App {
     check_gen: u64,
     shake_timer: Option<calloop::RegistrationToken>,
     pk: Option<Pk>,
+    idle_notifier: Option<ext_idle_notifier_v1::ExtIdleNotifierV1>,
+    idle_note: Option<ext_idle_notification_v1::ExtIdleNotificationV1>,
+    /// Screensaver on (GPU only).
+    saver_on: bool,
+    saver_timer: Option<calloop::RegistrationToken>,
     exit: Option<i32>,
 }
 
@@ -358,6 +395,10 @@ fn run(opts: Opts, user: String) -> Result<i32, String> {
         check_gen: 0,
         shake_timer: None,
         pk: None,
+        idle_notifier: globals.bind(&qh, 1..=1, GlobalData).ok(),
+        idle_note: None,
+        saver_on: false,
+        saver_timer: None,
         exit: None,
     };
 
@@ -424,6 +465,9 @@ fn run(opts: Opts, user: String) -> Result<i32, String> {
             app.on_locked();
         }
         app.schedule_clock();
+        if app.opts.saver.as_ref().is_some_and(|s| s.now) {
+            app.saver_show();
+        }
     }
 
     while app.exit.is_none() {
@@ -451,7 +495,8 @@ impl App {
     }
 
     fn init_gpu(&mut self, event_loop: &mut EventLoop<'static, App>) -> Result<Renderer, String> {
-        if self.syncobj.is_none() && self.opts.snapshot.is_none() {
+        // The real lock insists on explicit sync; the demo may fall back (nested compositors).
+        if self.syncobj.is_none() && self.opts.snapshot.is_none() && !self.opts.demo {
             return Err("no wp_linux_drm_syncobj_manager_v1".into());
         }
         self.dmabuf.get_default_feedback(&self.qh).map_err(|_| "no linux-dmabuf v4")?;
@@ -525,6 +570,10 @@ impl App {
             buffers: HashMap::new(),
             shm_pool: None,
             shm_buf: None,
+            sim: None,
+            frame_pending: false,
+            frame_seen: Instant::now(),
+            last_paint: None,
         });
     }
 
@@ -549,16 +598,46 @@ impl App {
         let (w, h) = ((lw as f64 * scale).round() as u32, (lh as f64 * scale).round() as u32);
         let theme = self.opts.theme;
         let model = self.model.clone();
+        let (time, date) = (model.time.clone(), model.date.clone());
         let pk_model = self.pk.as_ref().map(|p| p.model.clone());
         let paint = move |p: &mut dyn view::Paint, lw: f32, lh: f32| match &pk_model {
             Some(m) => dialog::paint(p, &theme, m, lw, lh),
             None => view::paint(p, &theme, &model, lw, lh),
         };
+        // Screensaver: step this output's network (a new one for a new size).
+        let sim = match (&self.opts.saver, self.saver_on) {
+            (Some(o), true) => {
+                let s = &mut self.surfs[i];
+                let (fw, fh) = (lw as f32, lh as f32);
+                if s.sim.as_ref().is_none_or(|x| x.size() != (fw, fh)) {
+                    s.sim = Some(saver::Synapse::new(fw, fh, o.params, seed()));
+                }
+                let dt = s.last_paint.map_or(33.0, |t| t.elapsed().as_secs_f32() * 1000.0);
+                s.last_paint = Some(Instant::now());
+                let mut sim = s.sim.take().expect("sim");
+                sim.step(dt);
+                Some((sim, o.clock))
+            }
+            _ => None,
+        };
         match self.draw.as_mut() {
             Some(Draw::Gpu(r)) => {
                 {
                     let mut c = r.canvas(scale as f32);
-                    paint(&mut c, w as f32 / scale as f32, h as f32 / scale as f32);
+                    let (fw, fh) = (w as f32 / scale as f32, h as f32 / scale as f32);
+                    match &sim {
+                        Some((sim, clock)) => {
+                            let col = saver::Colors::of(&theme);
+                            sim.draw(&mut c, &col);
+                            if *clock {
+                                saver::clock(&mut c, fw, fh, &time, &date, &col);
+                            }
+                        }
+                        None => paint(&mut c, fw, fh),
+                    }
+                }
+                if let Some((sim, _)) = sim {
+                    self.surfs[i].sim = Some(sim);
                 }
                 let s = &mut self.surfs[i];
                 let frame = r.render(&mut s.pool, w, h);
@@ -566,11 +645,11 @@ impl App {
                 for id in s.pool.take_freed() {
                     if let Some((b, t)) = s.buffers.remove(&id) {
                         b.destroy();
-                        t.destroy();
+                        if let Some(t) = t {
+                            t.destroy();
+                        }
                     }
                 }
-                let Some(syncobj) = &self.syncobj else { return };
-                let Some(sync) = &s.sync else { return };
                 if let Some(new) = frame.new {
                     let Ok(params) = self.dmabuf.create_params(&self.qh) else { return };
                     for (plane, (fd, offset, stride)) in new.planes.iter().enumerate() {
@@ -583,7 +662,7 @@ impl App {
                         zwp_linux_buffer_params_v1::Flags::empty(),
                         &self.qh,
                     );
-                    let timeline = syncobj.import_timeline(new.timeline.as_fd(), &self.qh, GlobalData);
+                    let timeline = self.syncobj.as_ref().map(|m| m.import_timeline(new.timeline.as_fd(), &self.qh, GlobalData));
                     s.buffers.insert(frame.id, (buffer, timeline));
                 }
                 let (buffer, timeline) = &s.buffers[&frame.id];
@@ -592,8 +671,20 @@ impl App {
                     Some(v) => v.set_destination(lw as i32, lh as i32),
                     None => surface.set_buffer_scale(scale.ceil() as i32),
                 }
-                sync.set_acquire_point(timeline, (frame.acquire >> 32) as u32, frame.acquire as u32);
-                sync.set_release_point(timeline, (frame.release >> 32) as u32, frame.release as u32);
+                if self.saver_on {
+                    surface.frame(&self.qh, FrameData(surface.clone()));
+                    s.frame_pending = true;
+                }
+                match (&s.sync, timeline) {
+                    (Some(sync), Some(timeline)) => {
+                        sync.set_acquire_point(timeline, (frame.acquire >> 32) as u32, frame.acquire as u32);
+                        sync.set_release_point(timeline, (frame.release >> 32) as u32, frame.release as u32);
+                    }
+                    // Implicit sync: the frame must be drawn before the commit.
+                    _ => {
+                        r.wait_drawn(&s.pool, frame.id, frame.acquire, Duration::from_secs(1));
+                    }
+                }
                 surface.attach(Some(buffer), 0, 0);
                 surface.damage_buffer(0, 0, w as i32, h as i32);
                 surface.commit();
@@ -630,6 +721,70 @@ impl App {
             }
             None => {}
         }
+    }
+
+    /// Screensaver on (idle on the lock screen, or `--saver-now`); GPU renderer only.
+    fn saver_show(&mut self) {
+        if self.saver_on || self.opts.saver.is_none() || self.pk.is_some() || !matches!(self.draw, Some(Draw::Gpu(_))) {
+            return;
+        }
+        self.saver_on = true;
+        for s in &mut self.surfs {
+            s.frame_pending = false;
+            s.last_paint = None;
+        }
+        self.saver_timer_start();
+    }
+
+    /// Back to the lock view (input); the networks go (fresh ones next time).
+    fn saver_hide(&mut self) {
+        if !self.saver_on {
+            return;
+        }
+        self.saver_on = false;
+        if let Some(t) = self.saver_timer.take() {
+            self.handle.remove(t);
+        }
+        for s in &mut self.surfs {
+            s.sim = None;
+        }
+        // Fresh time for the clock.
+        let (time, date, _) = view::now();
+        self.model.time = time;
+        self.model.date = date;
+        self.redraw_all();
+    }
+
+    /// Paces the screensaver: an output paints when the compositor took its previous frame; with
+    /// all outputs off (no frame events for a second) the timer stops until the next frame event.
+    fn saver_timer_start(&mut self) {
+        if self.saver_timer.is_some() {
+            return;
+        }
+        let fps = self.opts.saver.as_ref().map_or(30, |s| s.fps);
+        let every = Duration::from_micros(1_000_000 / fps as u64);
+        self.saver_timer = self
+            .handle
+            .insert_source(Timer::from_duration(Duration::ZERO), move |_, _, app: &mut App| {
+                if !app.saver_on {
+                    app.saver_timer = None;
+                    return TimeoutAction::Drop;
+                }
+                let mut alive = false;
+                for i in 0..app.surfs.len() {
+                    if !app.surfs[i].frame_pending {
+                        app.present(i);
+                    }
+                    let s = &app.surfs[i];
+                    alive |= !s.frame_pending || s.frame_seen.elapsed() < Duration::from_secs(1);
+                }
+                if !alive {
+                    app.saver_timer = None;
+                    return TimeoutAction::Drop;
+                }
+                TimeoutAction::ToDuration(every)
+            })
+            .ok();
     }
 
     /// The compositor confirmed the lock (or demo mode started).
@@ -793,6 +948,8 @@ impl App {
             self.pk_key(e);
             return;
         }
+        // A key ends the screensaver; typed characters already count for the password.
+        self.saver_hide();
         let before = (self.model.dots, self.model.error.is_some());
         match e.keysym {
             Keysym::Return | Keysym::KP_Enter => {
@@ -1149,6 +1306,63 @@ impl App {
     }
 }
 
+/// Screensaver on the lock screen (from luneod's `[screensaver]` and idle times).
+struct SaverOpts {
+    params: saver::Params,
+    fps: u32,
+    clock: bool,
+    /// Seconds without input before it shows (0: only with `--saver-now`).
+    after_s: u32,
+    now: bool,
+}
+
+impl Default for SaverOpts {
+    fn default() -> Self {
+        SaverOpts { params: saver::Params::default(), fps: 30, clock: true, after_s: 0, now: false }
+    }
+}
+
+fn seed() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64)
+}
+
+/// User data of the screensaver's idle notification.
+struct SaverIdle;
+
+impl Dispatch2<ext_idle_notification_v1::ExtIdleNotificationV1, App> for SaverIdle {
+    fn event(
+        &self,
+        app: &mut App,
+        _: &ext_idle_notification_v1::ExtIdleNotificationV1,
+        event: ext_idle_notification_v1::Event,
+        _: &Connection,
+        _: &QueueHandle<App>,
+    ) {
+        match event {
+            ext_idle_notification_v1::Event::Idled => app.saver_show(),
+            ext_idle_notification_v1::Event::Resumed => app.saver_hide(),
+            _ => {}
+        }
+    }
+}
+
+/// User data of a frame callback: the surface it paces.
+struct FrameData(wl_surface::WlSurface);
+
+impl Dispatch2<wl_callback::WlCallback, App> for FrameData {
+    fn event(&self, app: &mut App, _: &wl_callback::WlCallback, event: wl_callback::Event, _: &Connection, _: &QueueHandle<App>) {
+        if let wl_callback::Event::Done { .. } = event
+            && let Some(i) = app.surf_of(&self.0)
+        {
+            app.surfs[i].frame_pending = false;
+            app.surfs[i].frame_seen = Instant::now();
+            if app.saver_on {
+                app.saver_timer_start();
+            }
+        }
+    }
+}
+
 /// User data for the extra protocol objects.
 struct GlobalData;
 
@@ -1161,6 +1375,7 @@ macro_rules! ignore_events {
 }
 
 ignore_events!(
+    ext_idle_notifier_v1::ExtIdleNotifierV1,
     wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
     wp_viewporter::WpViewporter,
     wp_viewport::WpViewport,
@@ -1260,7 +1475,19 @@ impl DmabufHandler for App {
     fn failed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1) {
         eprintln!("luneo-lock: dmabuf import failed");
     }
-    fn released(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_buffer::WlBuffer) {}
+    // Without drm-syncobj (demo in a nested compositor) image reuse follows this event.
+    fn released(&mut self, _: &Connection, _: &QueueHandle<Self>, buffer: &wl_buffer::WlBuffer) {
+        if self.syncobj.is_some() {
+            return;
+        }
+        let Some(Draw::Gpu(r)) = &self.draw else { return };
+        for s in &self.surfs {
+            if let Some((&id, _)) = s.buffers.iter().find(|(_, (b, _))| b == buffer) {
+                r.buffer_released(&s.pool, id);
+                return;
+            }
+        }
+    }
 }
 
 impl ShmHandler for App {
@@ -1327,6 +1554,13 @@ impl SeatHandler for App {
                 Ok(k) => self.keyboard = Some(k),
                 Err(e) => eprintln!("luneo-lock: keyboard: {e}"),
             }
+        }
+        if self.idle_note.is_none()
+            && self.pk.is_none()
+            && let (Some(n), Some(s)) = (&self.idle_notifier, &self.opts.saver)
+            && s.after_s > 0
+        {
+            self.idle_note = Some(n.get_idle_notification(s.after_s * 1000, &seat, qh, SaverIdle));
         }
     }
     fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, cap: Capability) {
