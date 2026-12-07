@@ -89,6 +89,12 @@ fn marker_path() -> Option<std::path::PathBuf> {
     std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::PathBuf::from(d).join("luneo-lock.locked"))
 }
 
+/// Fingerprint misses of the current lock (`$XDG_RUNTIME_DIR/luneo-lock.fpmiss`): a locker that
+/// crashed and was restarted by luneod must not grant fresh attempts (B-058). Removed on unlock.
+fn misses_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::PathBuf::from(d).join("luneo-lock.fpmiss"))
+}
+
 struct Opts {
     theme: Theme,
     saver: Option<SaverOpts>,
@@ -797,6 +803,11 @@ impl App {
             && let Some(p) = marker_path()
         {
             let _ = std::fs::write(p, std::process::id().to_string());
+            let earlier = misses_path().and_then(|p| std::fs::read_to_string(p).ok());
+            if let Some(n) = earlier.and_then(|t| t.trim().parse::<u32>().ok()) {
+                self.fprint_misses = n.min(fprint::MAX_NO_MATCH);
+                eprintln!("luneo-lock: continuing a lock with {n} fingerprint misses");
+            }
         }
         say("locked");
         if self.unlock_pending {
@@ -827,6 +838,11 @@ impl App {
             fprint::Event::Ready => self.model.finger = Finger::Ready,
             fprint::Event::NoMatch(n) => {
                 self.fprint_misses = n;
+                if self.lock.is_some()
+                    && let Some(p) = misses_path()
+                {
+                    let _ = std::fs::write(p, n.to_string());
+                }
                 self.model.finger = Finger::Note(format!("Not recognised ({n} of {})", fprint::MAX_NO_MATCH))
             }
             fprint::Event::Retry(why) => self.model.finger = Finger::Note(format!("Scan again: {why}")),
@@ -839,6 +855,13 @@ impl App {
                     why.as_str(),
                     "too many attempts" | "no enrolled fingers" | "no fingerprint reader" | "fprintd not installed"
                 );
+                if why == "too many attempts"
+                    && self.lock.is_some()
+                    && let Some(p) = misses_path()
+                {
+                    self.fprint_misses = fprint::MAX_NO_MATCH;
+                    let _ = std::fs::write(p, fprint::MAX_NO_MATCH.to_string());
+                }
                 self.model.finger = if why == "too many attempts" {
                     Finger::Note("Fingerprint off: too many attempts. Use your password".into())
                 } else {
@@ -880,6 +903,7 @@ impl App {
             && let Some(p) = marker_path()
         {
             let _ = std::fs::remove_file(p);
+            let _ = misses_path().map(std::fs::remove_file);
         }
         say("unlocked");
         self.exit = Some(0);
