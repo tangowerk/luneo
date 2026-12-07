@@ -77,6 +77,8 @@ pub struct Agent {
     no_cursor: bool,
     /// Connections whose next reply tells that the user just granted control.
     pub just_granted: HashSet<u64>,
+    /// Contact sheets running or waiting to be collected.
+    pub sheets: super::watch::Jobs,
 }
 
 impl Agent {
@@ -101,6 +103,7 @@ impl Agent {
     pub fn client_gone(&mut self, client: u64) {
         self.grants.remove(&client);
         self.revoked.remove(&client);
+        self.sheets.client_gone(client);
     }
 
     /// Drops grants unused for [`GRANT_IDLE`]; returns the time until the next one expires.

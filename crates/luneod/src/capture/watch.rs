@@ -58,9 +58,11 @@ pub fn tools() -> Vec<Json> {
         }),
         json!({
             "name": SHEET,
-            "description": "Watch the screen for a while: `frames` screenshots (2–16, default 9) spread over `seconds` (default 10, at most 120) of a monitor, window or region (same targets as screen_wait), returned as one grid image with the time of each frame (long edge ≤ 1568 px). For seeing motion, animations, progress; not for clicking (use screen_capture for coordinates).",
+            "description": "Watch the screen for a while: `frames` screenshots (2–16, default 9) spread over `seconds` (default 10, at most 120) of a monitor, window or region (same targets as screen_wait), returned as one grid image with the time of each frame (long edge ≤ 1568 px). For seeing motion, animations, progress; not for clicking (use screen_capture for coordinates). `delay` (seconds, at most 30) waits before the first frame. To watch your own actions (a pointer glide, a click, typing), pass background: true: the call returns at once with a sheet number while the frames are taken; act, then call again with `sheet` (that number) to get the picture (it waits until the last frame).",
             "inputSchema": { "type": "object", "properties": with(json!({
-                "frames": { "type": "integer" }, "seconds": { "type": "number" }
+                "frames": { "type": "integer" }, "seconds": { "type": "number" },
+                "delay": { "type": "number" }, "background": { "type": "boolean" },
+                "sheet": { "type": "integer", "description": "collect a sheet started with background: true" }
             })) }
         }),
         json!({
@@ -107,6 +109,9 @@ struct Args {
     until: Option<String>,
     text: Option<String>,
     quiet_ms: Option<f64>,
+    delay: Option<f64>,
+    background: Option<bool>,
+    sheet: Option<u64>,
 }
 
 /// A resolved target: how to grab it, how to describe it, where its pixels are.
@@ -195,6 +200,11 @@ pub fn call(app: &mut App, client: u64, tool: &str, args: Json, reply: Reply) {
             None | Some("start") => {}
             Some(x) => return reply(app, Err(format!("action {x:?}: start, pause, resume or stop"))),
         }
+    }
+    if tool == SHEET
+        && let Some(id) = a.sheet
+    {
+        return collect(app, client, id, reply);
     }
     if let Some(why) = super::control::blocked(app, false) {
         return reply(app, Err(format!("not shown: {why}")));
@@ -520,8 +530,84 @@ fn sheet(app: &mut App, client: u64, a: Args, t: Tgt, reply: Reply) {
     let n = a.frames.unwrap_or(9).clamp(2, 16) as usize;
     let span = a.seconds.unwrap_or(10.0).clamp(0.5, MAX_SECS);
     let step = Duration::from_secs_f64(span / (n - 1) as f64);
-    let acc = Sheet { frames: Vec::new(), n, step, start: Instant::now(), t, tile: 0, client };
-    take_frame(app, acc, reply);
+    let delay = Duration::from_secs_f64(a.delay.unwrap_or(0.0).clamp(0.0, 30.0));
+    let reply = if a.background == Some(true) {
+        let jobs = &mut app.cap.agent.sheets;
+        jobs.next += 1;
+        let id = jobs.next;
+        jobs.jobs.insert(id, Job { client, state: JobState::Running(None) });
+        reply(
+            app,
+            Ok((
+                format!(
+                    "contact sheet {id} started: {n} frames over {span:.1} s{}; act now, then screen:contact_sheet sheet={id} returns the picture",
+                    if delay.is_zero() { String::new() } else { format!(" after {:.1} s", delay.as_secs_f64()) }
+                ),
+                vec![],
+            )),
+        );
+        Box::new(move |app: &mut App, r| finished(app, id, r)) as Reply
+    } else {
+        reply
+    };
+    // Seconds on the frames count from the call (the delay included).
+    let start = Instant::now();
+    let go = move |app: &mut App| take_frame(app, Sheet { frames: Vec::new(), n, step, start, delay, t, tile: 0, client }, reply);
+    if delay.is_zero() { go(app) } else { later(app, delay, go) }
+}
+
+/// Contact sheets taken in the background (`background: true`), by number.
+#[derive(Default)]
+pub struct Jobs {
+    next: u64,
+    jobs: std::collections::HashMap<u64, Job>,
+}
+
+impl Jobs {
+    pub fn client_gone(&mut self, client: u64) {
+        self.jobs.retain(|_, j| j.client != client);
+    }
+}
+
+struct Job {
+    client: u64,
+    state: JobState,
+}
+
+type Outcome = Result<(String, Vec<String>), String>;
+
+enum JobState {
+    /// Frames still coming; a collect call waiting for them.
+    Running(Option<Reply>),
+    Done(Outcome),
+}
+
+/// A background sheet is complete: hand it to a waiting collect call or keep it.
+fn finished(app: &mut App, id: u64, r: Outcome) {
+    let Some(job) = app.cap.agent.sheets.jobs.get_mut(&id) else { return };
+    match std::mem::replace(&mut job.state, JobState::Done(Ok((String::new(), vec![])))) {
+        JobState::Running(Some(waiter)) => {
+            app.cap.agent.sheets.jobs.remove(&id);
+            waiter(app, r);
+        }
+        _ => job.state = JobState::Done(r),
+    }
+}
+
+/// `sheet: id`: the finished picture, or wait for it.
+fn collect(app: &mut App, client: u64, id: u64, reply: Reply) {
+    let jobs = &mut app.cap.agent.sheets.jobs;
+    let Some(job) = jobs.get_mut(&id).filter(|j| j.client == client) else {
+        return reply(app, Err(format!("no contact sheet {id} (start one with background: true; each is returned once)")));
+    };
+    match &mut job.state {
+        JobState::Running(w @ None) => *w = Some(reply),
+        JobState::Running(Some(_)) => reply(app, Err(format!("contact sheet {id} is already being waited for"))),
+        JobState::Done(_) => {
+            let Some(Job { state: JobState::Done(r), .. }) = jobs.remove(&id) else { unreachable!() };
+            reply(app, r);
+        }
+    }
 }
 
 struct Sheet {
@@ -529,6 +615,8 @@ struct Sheet {
     n: usize,
     step: Duration,
     start: Instant,
+    /// Before the first frame.
+    delay: Duration,
     t: Tgt,
     /// Long edge of one tile (from the first frame).
     tile: u32,
@@ -559,7 +647,7 @@ fn take_frame(app: &mut App, mut s: Sheet, reply: Reply) {
         if s.frames.len() >= s.n {
             return finish_sheet(app, s, reply);
         }
-        let next = s.step * s.frames.len() as u32;
+        let next = s.delay + s.step * s.frames.len() as u32;
         let wait = next.saturating_sub(s.start.elapsed());
         later(app, wait, move |app| take_frame(app, s, reply));
     });

@@ -42,7 +42,7 @@ Audio: a PipeWire thread with two F32 48 kHz stereo streams (desktop = default s
 | tool | what |
 |---|---|
 | `screen_wait` | window / region / monitor; returns an image once the changed-pixel share exceeds `threshold` (0.005) or at `timeout` (≤ 120 s) |
-| `screen_contact_sheet` | 2–16 frames over ≤ 120 s, grid with timestamps, JPEG long edge 1568 |
+| `screen_contact_sheet` | 2–16 frames over ≤ 120 s (optional `delay` ≤ 30 s), grid with timestamps, JPEG long edge 1568; `background: true` returns a sheet number at once and `sheet: N` collects it, so an agent can watch its own actions |
 | `screen_record` | `start` (max_seconds ≤ 300, no audio) / `stop`; returns the path (`luneo-agent-…`) |
 
 Same grant as see + control; the kill switch aborts waits/sheets and stops the agent's recording.

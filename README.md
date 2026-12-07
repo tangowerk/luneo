@@ -306,7 +306,8 @@ hidden workspaces – or a region), `screen:zoom` (a part of an earlier image at
 and `screen:ocr`. Images go out as JPEG with the long edge ≤ 1568 px; the full-resolution copy
 stays in `$XDG_RUNTIME_DIR/luneo-agent/` (last 8). Over time: `screen:wait` (returns when a
 window/region/monitor changes, ≤ 120 s), `screen:contact_sheet` (up to 4x4 timestamped frames
-over ≤ 120 s in one image) and `screen:record` (start/stop a recording file, ≤ 5 min, prefix
+over ≤ 120 s in one image; with `background: true` it keeps taking them while the agent acts and
+`sheet: N` collects the picture) and `screen:record` (start/stop a recording file, ≤ 5 min, prefix
 `luneo-agent-`, stopped by the kill switch; never with the webcam). `screen:annotate` draws arrows,
 boxes, text, numbered markers, pixelation, highlights and a crop onto a screenshot (image id) or
 file without a window and returns the result; `open: true` opens it in the editor with the
