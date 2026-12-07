@@ -259,6 +259,10 @@ fn spawn(
         .args(["--include-partial-messages", "--model", &p.model])
         .args(["--setting-sources", "", "--strict-mcp-config", "--mcp-config", &mcp.to_string()])
         .args(["--system-prompt", &(system_prompt() + if dry_run { DRY_RUN } else { "" })])
+        // Claude Code records the first prompt of a conversation and reuses it on --resume: a
+        // conversation started as a dry run would keep saying "would" after a real follow-up
+        // (and the other way round), and a luneo update would never reach it (B-042).
+        .args(["--system-prompt-snapshot", "off"])
         .args(["--permission-mode", "default", "--permission-prompt-tool", "stdio"])
         // Only the built-in tools the panel needs: every other one costs context on each request.
         .args(["--tools", BUILTIN_TOOLS])
