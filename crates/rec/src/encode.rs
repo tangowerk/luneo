@@ -1,8 +1,10 @@
-//! H.264 encoding with Vulkan Video (VK_KHR_video_encode_h264).
+//! H.264 and H.265 encoding with Vulkan Video (VK_KHR_video_encode_h264 / _h265).
 //!
-//! High profile, IDR + P frames only (one reference, two DPB slots in one array image),
-//! POC type 2, constant QP (rate control disabled) when the driver offers it. SPS/PPS come back
-//! from the driver (`vkGetEncodedVideoSessionParametersKHR`) as Annex B and feed the MP4 `avcC`.
+//! IDR + P frames only (one reference, two DPB slots in one array image), constant QP (rate
+//! control disabled) when the driver offers it. H.264: High profile, POC type 2. H.265: Main
+//! profile, each P frame carries its own short-term RPS (the previous picture). Parameter sets
+//! come back from the driver (`vkGetEncodedVideoSessionParametersKHR`) as Annex B and feed the
+//! MP4 `avcC` / `hvcC`.
 
 use ash::vk;
 use ash::vk::native::*;
@@ -11,6 +13,44 @@ use crate::gpu::{Gpu, NV12, Nv12, vkerr};
 
 /// Bitstream buffer per frame (a 3440x1440 IDR at QP 14 stays well below).
 const BITSTREAM: u64 = 16 << 20;
+
+/// Video codec of a recording.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Codec {
+    H264,
+    H265,
+}
+
+impl Codec {
+    pub fn parse(s: &str) -> Option<Codec> {
+        match s {
+            "h264" | "avc" => Some(Codec::H264),
+            "h265" | "hevc" => Some(Codec::H265),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Codec::H264 => "h264",
+            Codec::H265 => "h265",
+        }
+    }
+
+    pub fn op(self) -> vk::VideoCodecOperationFlagsKHR {
+        match self {
+            Codec::H264 => vk::VideoCodecOperationFlagsKHR::ENCODE_H264,
+            Codec::H265 => vk::VideoCodecOperationFlagsKHR::ENCODE_H265,
+        }
+    }
+}
+
+/// Parameter sets for the MP4 sample entry (NAL units without start codes).
+#[derive(Clone, Debug)]
+pub enum Headers {
+    Avc { sps: Vec<u8>, pps: Vec<u8> },
+    Hevc { vps: Vec<u8>, sps: Vec<u8>, pps: Vec<u8> },
+}
 
 pub struct Encoded {
     /// NAL units without start codes.
@@ -36,14 +76,15 @@ pub struct Encoder {
     cmd: vk::CommandBuffer,
     pub timeline: vk::Semaphore,
     pub value: u64,
-    /// SPS and PPS NAL units (no start codes).
-    pub sps: Vec<u8>,
-    pub pps: Vec<u8>,
+    pub codec: Codec,
+    pub headers: Headers,
     qp: i32,
     rc_disabled: bool,
     rc_mode: vk::VideoEncodeRateControlModeFlagsKHR,
     started: bool,
     frame_num: u32,
+    /// H.265 picture order count since the last IDR.
+    poc: i32,
     idr_id: u16,
     slot: u32,
     has_ref: bool,
@@ -52,40 +93,72 @@ pub struct Encoder {
     pub caps_text: String,
 }
 
-fn profile_chain<'a>(
-    h264: &'a mut vk::VideoEncodeH264ProfileInfoKHR<'a>,
-    usage: &'a mut vk::VideoEncodeUsageInfoKHR<'a>,
-) -> vk::VideoProfileInfoKHR<'a> {
-    vk::VideoProfileInfoKHR::default()
-        .video_codec_operation(vk::VideoCodecOperationFlagsKHR::ENCODE_H264)
-        .chroma_subsampling(vk::VideoChromaSubsamplingFlagsKHR::TYPE_420)
-        .luma_bit_depth(vk::VideoComponentBitDepthFlagsKHR::TYPE_8)
-        .chroma_bit_depth(vk::VideoComponentBitDepthFlagsKHR::TYPE_8)
-        .push_next(h264)
-        .push_next(usage)
+/// The codec-specific parts of a video profile; [`Prof::info`] chains them.
+struct Prof<'a> {
+    codec: Codec,
+    h264: vk::VideoEncodeH264ProfileInfoKHR<'a>,
+    h265: vk::VideoEncodeH265ProfileInfoKHR<'a>,
+    usage: vk::VideoEncodeUsageInfoKHR<'a>,
+}
+
+impl<'a> Prof<'a> {
+    fn new(codec: Codec) -> Prof<'a> {
+        Prof {
+            codec,
+            h264: vk::VideoEncodeH264ProfileInfoKHR::default().std_profile_idc(StdVideoH264ProfileIdc_STD_VIDEO_H264_PROFILE_IDC_HIGH),
+            h265: vk::VideoEncodeH265ProfileInfoKHR::default().std_profile_idc(StdVideoH265ProfileIdc_STD_VIDEO_H265_PROFILE_IDC_MAIN),
+            usage: vk::VideoEncodeUsageInfoKHR::default()
+                .video_usage_hints(vk::VideoEncodeUsageFlagsKHR::RECORDING)
+                .video_content_hints(vk::VideoEncodeContentFlagsKHR::DESKTOP)
+                .tuning_mode(vk::VideoEncodeTuningModeKHR::HIGH_QUALITY),
+        }
+    }
+
+    fn info(&'a mut self) -> vk::VideoProfileInfoKHR<'a> {
+        let p = vk::VideoProfileInfoKHR::default()
+            .video_codec_operation(self.codec.op())
+            .chroma_subsampling(vk::VideoChromaSubsamplingFlagsKHR::TYPE_420)
+            .luma_bit_depth(vk::VideoComponentBitDepthFlagsKHR::TYPE_8)
+            .chroma_bit_depth(vk::VideoComponentBitDepthFlagsKHR::TYPE_8);
+        match self.codec {
+            Codec::H264 => p.push_next(&mut self.h264).push_next(&mut self.usage),
+            Codec::H265 => p.push_next(&mut self.h265).push_next(&mut self.usage),
+        }
+    }
+}
+
+/// Codec capabilities the parameter sets depend on.
+struct CodecCaps {
+    min_qp: i32,
+    max_qp: i32,
+    level: u32,
+    syntax: u32,
+    /// H.265: CTB and transform block sizes offered.
+    ctb: vk::VideoEncodeH265CtbSizeFlagsKHR,
+    tb: vk::VideoEncodeH265TransformBlockSizeFlagsKHR,
 }
 
 impl Encoder {
     /// Sets up a session for `w`×`h` (even) frames at constant `qp` and returns it with the
     /// NV12 input target.
-    pub fn new(gpu: &Gpu, w: u32, h: u32, qp: i32) -> Result<(Encoder, Nv12), String> {
+    pub fn new(gpu: &Gpu, codec: Codec, w: u32, h: u32, qp: i32) -> Result<(Encoder, Nv12), String> {
         let (aw, ah) = (w.next_multiple_of(16), h.next_multiple_of(16));
-        let mut h264p = vk::VideoEncodeH264ProfileInfoKHR::default().std_profile_idc(StdVideoH264ProfileIdc_STD_VIDEO_H264_PROFILE_IDC_HIGH);
-        let mut usage = vk::VideoEncodeUsageInfoKHR::default()
-            .video_usage_hints(vk::VideoEncodeUsageFlagsKHR::RECORDING)
-            .video_content_hints(vk::VideoEncodeContentFlagsKHR::DESKTOP)
-            .tuning_mode(vk::VideoEncodeTuningModeKHR::HIGH_QUALITY);
-        let profile = profile_chain(&mut h264p, &mut usage);
-        let profiles = [profile];
+        let mut prof = Prof::new(codec);
+        let profiles = [prof.info()];
         let d = &gpu.device;
         unsafe {
             // Capabilities.
             let mut h264caps = vk::VideoEncodeH264CapabilitiesKHR::default();
+            let mut h265caps = vk::VideoEncodeH265CapabilitiesKHR::default();
             let mut enccaps = vk::VideoEncodeCapabilitiesKHR::default();
-            let mut caps = vk::VideoCapabilitiesKHR::default().push_next(&mut enccaps).push_next(&mut h264caps);
+            let mut caps = vk::VideoCapabilitiesKHR::default().push_next(&mut enccaps);
+            caps = match codec {
+                Codec::H264 => caps.push_next(&mut h264caps),
+                Codec::H265 => caps.push_next(&mut h265caps),
+            };
             (gpu.vq_inst.fp().get_physical_device_video_capabilities_khr)(gpu.pdev, &profiles[0], &mut caps)
                 .result()
-                .map_err(|e| format!("video capabilities: {e}"))?;
+                .map_err(|e| format!("video capabilities ({}): {e}", codec.name()))?;
             let (min_ext, max_ext, gran, max_dpb, max_refs, std_header) = (
                 caps.min_coded_extent,
                 caps.max_coded_extent,
@@ -94,8 +167,32 @@ impl Encoder {
                 caps.max_active_reference_pictures,
                 caps.std_header_version,
             );
+            let cc = match codec {
+                Codec::H264 => CodecCaps {
+                    min_qp: h264caps.min_qp,
+                    max_qp: h264caps.max_qp,
+                    level: h264caps.max_level_idc as u32,
+                    syntax: h264caps.std_syntax_flags.as_raw(),
+                    ctb: Default::default(),
+                    tb: Default::default(),
+                },
+                Codec::H265 => CodecCaps {
+                    min_qp: h265caps.min_qp,
+                    max_qp: h265caps.max_qp,
+                    level: h265caps.max_level_idc as u32,
+                    syntax: h265caps.std_syntax_flags.as_raw(),
+                    ctb: h265caps.ctb_sizes,
+                    tb: h265caps.transform_block_sizes,
+                },
+            };
+            let (level, syntax) = (cc.level, cc.syntax);
+            let cflags = match codec {
+                Codec::H264 => h264caps.flags.as_raw(),
+                Codec::H265 => h265caps.flags.as_raw(),
+            };
             let caps_text = format!(
-                "min {}x{} max {}x{} gran {}x{} dpb {} refs {} rc {:#x} quality levels {} level max {} qp {}..{} syntax {:#x} flags {:#x}",
+                "{} min {}x{} max {}x{} gran {}x{} dpb {} refs {} rc {:#x} quality levels {} level max {} qp {}..{} syntax {:#x} flags {:#x}{}",
+                codec.name(),
                 min_ext.width,
                 min_ext.height,
                 max_ext.width,
@@ -106,11 +203,16 @@ impl Encoder {
                 max_refs,
                 enccaps.rate_control_modes.as_raw(),
                 enccaps.max_quality_levels,
-                h264caps.max_level_idc,
-                h264caps.min_qp,
-                h264caps.max_qp,
-                h264caps.std_syntax_flags.as_raw(),
-                h264caps.flags.as_raw(),
+                level,
+                cc.min_qp,
+                cc.max_qp,
+                syntax,
+                cflags,
+                if codec == Codec::H265 {
+                    format!(" ctb {:#x} tb {:#x}", h265caps.ctb_sizes.as_raw(), h265caps.transform_block_sizes.as_raw())
+                } else {
+                    String::new()
+                },
             );
             if aw > max_ext.width || ah > max_ext.height {
                 return Err(format!(
@@ -121,7 +223,7 @@ impl Encoder {
             if max_dpb < 2 || max_refs < 1 {
                 return Err("encoder offers too few reference pictures".into());
             }
-            let qp = qp.clamp(h264caps.min_qp, h264caps.max_qp);
+            let qp = qp.clamp(cc.min_qp, cc.max_qp);
             let rc_disabled = enccaps.rate_control_modes.contains(vk::VideoEncodeRateControlModeFlagsKHR::DISABLED);
             let rc_mode = if rc_disabled {
                 vk::VideoEncodeRateControlModeFlagsKHR::DISABLED
@@ -182,84 +284,47 @@ impl Encoder {
                 .result()
                 .map_err(vkerr)?;
 
-            // Parameters: SPS + PPS.
-            let mut vui_flags: StdVideoH264SpsVuiFlags = std::mem::zeroed();
-            vui_flags.set_video_signal_type_present_flag(1);
-            vui_flags.set_color_description_present_flag(1);
-            vui_flags.set_video_full_range_flag(0);
-            let mut vui: StdVideoH264SequenceParameterSetVui = std::mem::zeroed();
-            vui.flags = vui_flags;
-            vui.video_format = 5; // unspecified
-            vui.colour_primaries = 1; // BT.709
-            vui.transfer_characteristics = 1;
-            vui.matrix_coefficients = 1;
-            let mut sps_flags: StdVideoH264SpsFlags = std::mem::zeroed();
-            sps_flags.set_frame_mbs_only_flag(1);
-            sps_flags.set_direct_8x8_inference_flag(1);
-            sps_flags.set_vui_parameters_present_flag(1);
-            let crop = aw != w || ah != h;
-            sps_flags.set_frame_cropping_flag(crop as u32);
-            let mut sps: StdVideoH264SequenceParameterSet = std::mem::zeroed();
-            sps.flags = sps_flags;
-            sps.profile_idc = StdVideoH264ProfileIdc_STD_VIDEO_H264_PROFILE_IDC_HIGH;
-            sps.level_idc = h264caps.max_level_idc.min(StdVideoH264LevelIdc_STD_VIDEO_H264_LEVEL_IDC_5_2);
-            sps.chroma_format_idc = StdVideoH264ChromaFormatIdc_STD_VIDEO_H264_CHROMA_FORMAT_IDC_420;
-            sps.log2_max_frame_num_minus4 = 12;
-            sps.pic_order_cnt_type = StdVideoH264PocType_STD_VIDEO_H264_POC_TYPE_2;
-            sps.max_num_ref_frames = 1;
-            sps.pic_width_in_mbs_minus1 = aw / 16 - 1;
-            sps.pic_height_in_map_units_minus1 = ah / 16 - 1;
-            sps.frame_crop_right_offset = (aw - w) / 2;
-            sps.frame_crop_bottom_offset = (ah - h) / 2;
-            sps.pSequenceParameterSetVui = &vui;
-            let mut pps_flags: StdVideoH264PpsFlags = std::mem::zeroed();
-            pps_flags.set_transform_8x8_mode_flag(
-                h264caps.std_syntax_flags.contains(vk::VideoEncodeH264StdFlagsKHR::TRANSFORM_8X8_MODE_FLAG_SET) as u32,
-            );
-            pps_flags.set_entropy_coding_mode_flag(
-                h264caps.std_syntax_flags.contains(vk::VideoEncodeH264StdFlagsKHR::ENTROPY_CODING_MODE_FLAG_SET) as u32,
-            );
-            pps_flags.set_deblocking_filter_control_present_flag(1);
-            let mut pps: StdVideoH264PictureParameterSet = std::mem::zeroed();
-            pps.flags = pps_flags;
-            let spss = [sps];
-            let ppss = [pps];
-            let add = vk::VideoEncodeH264SessionParametersAddInfoKHR::default().std_sp_ss(&spss).std_pp_ss(&ppss);
-            let mut h264params = vk::VideoEncodeH264SessionParametersCreateInfoKHR::default()
-                .max_std_sps_count(1)
-                .max_std_pps_count(1)
-                .parameters_add_info(&add);
-            let mut quality = vk::VideoEncodeQualityLevelInfoKHR::default().quality_level(0);
-            let pinfo = vk::VideoSessionParametersCreateInfoKHR::default()
-                .video_session(session)
-                .push_next(&mut h264params)
-                .push_next(&mut quality);
-            let mut params = vk::VideoSessionParametersKHR::null();
-            (gpu.vq.fp().create_video_session_parameters_khr)(d.handle(), &pinfo, std::ptr::null(), &mut params)
-                .result()
-                .map_err(|e| format!("session parameters: {e}"))?;
-            let mut get_h264 = vk::VideoEncodeH264SessionParametersGetInfoKHR::default().write_std_sps(true).write_std_pps(true);
-            let get = vk::VideoEncodeSessionParametersGetInfoKHR::default().video_session_parameters(params).push_next(&mut get_h264);
-            let mut fb_h264 = vk::VideoEncodeH264SessionParametersFeedbackInfoKHR::default();
-            let mut fb = vk::VideoEncodeSessionParametersFeedbackInfoKHR::default().push_next(&mut fb_h264);
-            let f = gpu.venc.fp().get_encoded_video_session_parameters_khr;
-            let mut size = 0usize;
-            f(d.handle(), &get, &mut fb, &mut size, std::ptr::null_mut()).result().map_err(vkerr)?;
-            let mut hdr = vec![0u8; size];
-            f(d.handle(), &get, &mut fb, &mut size, hdr.as_mut_ptr() as *mut _).result().map_err(vkerr)?;
-            hdr.truncate(size);
-            let mut sps_nal = Vec::new();
-            let mut pps_nal = Vec::new();
-            for nal in split_annexb(&hdr) {
-                match nal.first().map(|b| b & 0x1f) {
-                    Some(7) => sps_nal = nal.to_vec(),
-                    Some(8) => pps_nal = nal.to_vec(),
-                    _ => {}
-                }
-            }
-            if sps_nal.is_empty() || pps_nal.is_empty() {
-                return Err("driver returned no SPS/PPS".into());
-            }
+            // Parameters: (VPS +) SPS + PPS, read back as Annex B.
+            let params = match codec {
+                Codec::H264 => h264_params(gpu, session, &cc, w, h, aw, ah)?,
+                Codec::H265 => h265_params(gpu, session, &cc, w, h, aw, ah)?,
+            };
+            let get_hdr = || -> Result<Vec<u8>, String> {
+                let mut get_h264 = vk::VideoEncodeH264SessionParametersGetInfoKHR::default().write_std_sps(true).write_std_pps(true);
+                let mut get_h265 =
+                    vk::VideoEncodeH265SessionParametersGetInfoKHR::default().write_std_vps(true).write_std_sps(true).write_std_pps(true);
+                let mut get = vk::VideoEncodeSessionParametersGetInfoKHR::default().video_session_parameters(params);
+                get = match codec {
+                    Codec::H264 => get.push_next(&mut get_h264),
+                    Codec::H265 => get.push_next(&mut get_h265),
+                };
+                let mut fb_h264 = vk::VideoEncodeH264SessionParametersFeedbackInfoKHR::default();
+                let mut fb_h265 = vk::VideoEncodeH265SessionParametersFeedbackInfoKHR::default();
+                let mut fb = vk::VideoEncodeSessionParametersFeedbackInfoKHR::default();
+                fb = match codec {
+                    Codec::H264 => fb.push_next(&mut fb_h264),
+                    Codec::H265 => fb.push_next(&mut fb_h265),
+                };
+                let f = gpu.venc.fp().get_encoded_video_session_parameters_khr;
+                let mut size = 0usize;
+                f(d.handle(), &get, &mut fb, &mut size, std::ptr::null_mut()).result().map_err(vkerr)?;
+                let mut hdr = vec![0u8; size];
+                f(d.handle(), &get, &mut fb, &mut size, hdr.as_mut_ptr() as *mut _).result().map_err(vkerr)?;
+                hdr.truncate(size);
+                Ok(hdr)
+            };
+            let hdr = get_hdr()?;
+            let find = |t: u8| split_annexb(&hdr).find(|n| nal_type(codec, n) == Some(t)).map(<[u8]>::to_vec);
+            let headers = match codec {
+                Codec::H264 => match (find(7), find(8)) {
+                    (Some(sps), Some(pps)) => Headers::Avc { sps, pps },
+                    _ => return Err("driver returned no SPS/PPS".into()),
+                },
+                Codec::H265 => match (find(32), find(33), find(34)) {
+                    (Some(vps), Some(sps), Some(pps)) => Headers::Hevc { vps, sps, pps },
+                    _ => return Err("driver returned no VPS/SPS/PPS".into()),
+                },
+            };
 
             // DPB: one image, two layers.
             let mut plist = vk::VideoProfileListInfoKHR::default().profiles(&profiles);
@@ -322,12 +387,8 @@ impl Encoder {
             let bits_ptr = d.map_memory(bits_mem, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty()).map_err(vkerr)? as *const u8;
 
             // Feedback query.
-            let mut h264p2 = vk::VideoEncodeH264ProfileInfoKHR::default().std_profile_idc(StdVideoH264ProfileIdc_STD_VIDEO_H264_PROFILE_IDC_HIGH);
-            let mut usage2 = vk::VideoEncodeUsageInfoKHR::default()
-                .video_usage_hints(vk::VideoEncodeUsageFlagsKHR::RECORDING)
-                .video_content_hints(vk::VideoEncodeContentFlagsKHR::DESKTOP)
-                .tuning_mode(vk::VideoEncodeTuningModeKHR::HIGH_QUALITY);
-            let mut qprofile = profile_chain(&mut h264p2, &mut usage2);
+            let mut qprof = Prof::new(codec);
+            let mut qprofile = qprof.info();
             let mut qfb = vk::QueryPoolVideoEncodeFeedbackCreateInfoKHR::default().encode_feedback_flags(
                 vk::VideoEncodeFeedbackFlagsKHR::BITSTREAM_BUFFER_OFFSET | vk::VideoEncodeFeedbackFlagsKHR::BITSTREAM_BYTES_WRITTEN,
             );
@@ -368,13 +429,14 @@ impl Encoder {
                 cmd,
                 timeline,
                 value: 0,
-                sps: sps_nal,
-                pps: pps_nal,
+                codec,
+                headers,
                 qp,
                 rc_disabled,
                 rc_mode,
                 started: false,
                 frame_num: 0,
+                poc: 0,
                 idr_id: 0,
                 slot: 0,
                 has_ref: false,
@@ -423,13 +485,15 @@ impl Encoder {
             };
             let res_cur = res(cur);
             let res_prev = res(prev);
+            let frame_num = if idr { 0 } else { self.frame_num };
+            let poc = if idr { 0 } else { self.poc };
+            // H.264 reference info.
             let mut ref_info: StdVideoEncodeH264ReferenceInfo = std::mem::zeroed();
             ref_info.primary_pic_type = if idr {
                 StdVideoH264PictureType_STD_VIDEO_H264_PICTURE_TYPE_IDR
             } else {
                 StdVideoH264PictureType_STD_VIDEO_H264_PICTURE_TYPE_P
             };
-            let frame_num = if idr { 0 } else { self.frame_num };
             ref_info.FrameNum = frame_num;
             ref_info.PicOrderCnt = (frame_num * 2) as i32;
             let mut prev_info: StdVideoEncodeH264ReferenceInfo = std::mem::zeroed();
@@ -437,11 +501,38 @@ impl Encoder {
             prev_info.primary_pic_type = StdVideoH264PictureType_STD_VIDEO_H264_PICTURE_TYPE_P;
             prev_info.FrameNum = prev_num;
             prev_info.PicOrderCnt = (prev_num * 2) as i32;
+            // H.265 reference info.
+            let pic_type5 = if idr {
+                StdVideoH265PictureType_STD_VIDEO_H265_PICTURE_TYPE_IDR
+            } else {
+                StdVideoH265PictureType_STD_VIDEO_H265_PICTURE_TYPE_P
+            };
+            let mut ref5: StdVideoEncodeH265ReferenceInfo = std::mem::zeroed();
+            ref5.pic_type = pic_type5;
+            ref5.PicOrderCntVal = poc;
+            let mut prev5: StdVideoEncodeH265ReferenceInfo = std::mem::zeroed();
+            prev5.pic_type = if poc == 1 {
+                StdVideoH265PictureType_STD_VIDEO_H265_PICTURE_TYPE_IDR
+            } else {
+                StdVideoH265PictureType_STD_VIDEO_H265_PICTURE_TYPE_P
+            };
+            prev5.PicOrderCntVal = poc - 1;
             let mut dpb_cur = vk::VideoEncodeH264DpbSlotInfoKHR::default().std_reference_info(&ref_info);
             let mut dpb_prev = vk::VideoEncodeH264DpbSlotInfoKHR::default().std_reference_info(&prev_info);
-            let setup = vk::VideoReferenceSlotInfoKHR::default().slot_index(cur as i32).picture_resource(&res_cur).push_next(&mut dpb_cur);
-            let reference =
-                vk::VideoReferenceSlotInfoKHR::default().slot_index(prev as i32).picture_resource(&res_prev).push_next(&mut dpb_prev);
+            let mut dpb_cur5 = vk::VideoEncodeH265DpbSlotInfoKHR::default().std_reference_info(&ref5);
+            let mut dpb_prev5 = vk::VideoEncodeH265DpbSlotInfoKHR::default().std_reference_info(&prev5);
+            let mut setup = vk::VideoReferenceSlotInfoKHR::default().slot_index(cur as i32).picture_resource(&res_cur);
+            let mut reference = vk::VideoReferenceSlotInfoKHR::default().slot_index(prev as i32).picture_resource(&res_prev);
+            match self.codec {
+                Codec::H264 => {
+                    setup = setup.push_next(&mut dpb_cur);
+                    reference = reference.push_next(&mut dpb_prev);
+                }
+                Codec::H265 => {
+                    setup = setup.push_next(&mut dpb_cur5);
+                    reference = reference.push_next(&mut dpb_prev5);
+                }
+            }
 
             // Begin: the setup slot is not active yet (-1), the reference is.
             let begin_setup = vk::VideoReferenceSlotInfoKHR::default().slot_index(-1).picture_resource(&res_cur);
@@ -471,6 +562,7 @@ impl Encoder {
                 (gpu.vq.fp().cmd_control_video_coding_khr)(cmd, &ctl);
             }
 
+            // H.264 picture.
             let mut lists: StdVideoEncodeH264ReferenceListsInfo = std::mem::zeroed();
             lists.RefPicList0 = [0xffu8; 32];
             lists.RefPicList1 = [0xffu8; 32];
@@ -493,10 +585,46 @@ impl Encoder {
             } else {
                 StdVideoH264SliceType_STD_VIDEO_H264_SLICE_TYPE_P
             };
-            let slices = [vk::VideoEncodeH264NaluSliceInfoKHR::default()
-                .constant_qp(if self.rc_disabled { self.qp } else { 0 })
-                .std_slice_header(&sh)];
+            let qp = if self.rc_disabled { self.qp } else { 0 };
+            let slices = [vk::VideoEncodeH264NaluSliceInfoKHR::default().constant_qp(qp).std_slice_header(&sh)];
             let mut h264pic = vk::VideoEncodeH264PictureInfoKHR::default().nalu_slice_entries(&slices).std_picture_info(&pic);
+            // H.265 picture: the previous picture as the only reference, in the slice's own RPS.
+            let mut lists5: StdVideoEncodeH265ReferenceListsInfo = std::mem::zeroed();
+            lists5.RefPicList0 = [0xffu8; 15];
+            lists5.RefPicList1 = [0xffu8; 15];
+            if !idr {
+                lists5.RefPicList0[0] = prev as u8;
+            }
+            let mut rps: StdVideoH265ShortTermRefPicSet = std::mem::zeroed();
+            if !idr {
+                rps.num_negative_pics = 1;
+                rps.delta_poc_s0_minus1[0] = 0;
+                rps.used_by_curr_pic_s0_flag = 1;
+            }
+            let mut pflags5: StdVideoEncodeH265PictureInfoFlags = std::mem::zeroed();
+            pflags5.set_is_reference(1);
+            pflags5.set_IrapPicFlag(idr as u32);
+            pflags5.set_pic_output_flag(1);
+            let mut pic5: StdVideoEncodeH265PictureInfo = std::mem::zeroed();
+            pic5.flags = pflags5;
+            pic5.pic_type = pic_type5;
+            pic5.PicOrderCntVal = poc;
+            pic5.pRefLists = &lists5;
+            pic5.pShortTermRefPicSet = &rps;
+            let mut sh5flags: StdVideoEncodeH265SliceSegmentHeaderFlags = std::mem::zeroed();
+            sh5flags.set_first_slice_segment_in_pic_flag(1);
+            sh5flags.set_slice_loop_filter_across_slices_enabled_flag(1);
+            let mut sh5: StdVideoEncodeH265SliceSegmentHeader = std::mem::zeroed();
+            sh5.flags = sh5flags;
+            sh5.slice_type = if idr {
+                StdVideoH265SliceType_STD_VIDEO_H265_SLICE_TYPE_I
+            } else {
+                StdVideoH265SliceType_STD_VIDEO_H265_SLICE_TYPE_P
+            };
+            sh5.MaxNumMergeCand = 5;
+            let slices5 = [vk::VideoEncodeH265NaluSliceSegmentInfoKHR::default().constant_qp(qp).std_slice_segment_header(&sh5)];
+            let mut h265pic =
+                vk::VideoEncodeH265PictureInfoKHR::default().nalu_slice_segment_entries(&slices5).std_picture_info(&pic5);
             let src = vk::VideoPictureResourceInfoKHR::default().coded_extent(ext).image_view_binding(input.view);
             let refs = [reference];
             let mut info = vk::VideoEncodeInfoKHR::default()
@@ -504,8 +632,11 @@ impl Encoder {
                 .dst_buffer_offset(0)
                 .dst_buffer_range(BITSTREAM)
                 .src_picture_resource(src)
-                .setup_reference_slot(&setup)
-                .push_next(&mut h264pic);
+                .setup_reference_slot(&setup);
+            info = match self.codec {
+                Codec::H264 => info.push_next(&mut h264pic),
+                Codec::H265 => info.push_next(&mut h265pic),
+            };
             if !idr {
                 info = info.reference_slots(&refs);
             }
@@ -534,6 +665,7 @@ impl Encoder {
             self.has_ref = true;
             self.slot = prev;
             self.frame_num = (frame_num + 1) & 0xffff;
+            self.poc = poc + 1;
             if idr {
                 self.idr_id = self.idr_id.wrapping_add(1);
             }
@@ -630,4 +762,192 @@ pub fn split_annexb(data: &[u8]) -> impl Iterator<Item = &[u8]> {
         out.push(&data[s..e]);
     }
     out.into_iter()
+}
+
+/// NAL unit type of `nal` (first header byte(s)).
+pub fn nal_type(codec: Codec, nal: &[u8]) -> Option<u8> {
+    let b = *nal.first()?;
+    Some(match codec {
+        Codec::H264 => b & 0x1f,
+        Codec::H265 => (b >> 1) & 0x3f,
+    })
+}
+
+fn create_params(
+    gpu: &Gpu,
+    session: vk::VideoSessionKHR,
+    codec_info: &mut dyn vk::ExtendsVideoSessionParametersCreateInfoKHR,
+) -> Result<vk::VideoSessionParametersKHR, String> {
+    let mut quality = vk::VideoEncodeQualityLevelInfoKHR::default().quality_level(0);
+    let pinfo = vk::VideoSessionParametersCreateInfoKHR::default().video_session(session).push_next(codec_info).push_next(&mut quality);
+    let mut params = vk::VideoSessionParametersKHR::null();
+    // SAFETY: valid create info; the handle is owned by the encoder.
+    unsafe {
+        (gpu.vq.fp().create_video_session_parameters_khr)(gpu.device.handle(), &pinfo, std::ptr::null(), &mut params)
+            .result()
+            .map_err(|e| format!("session parameters: {e}"))?;
+    }
+    Ok(params)
+}
+
+/// H.264 SPS + PPS: High profile, POC type 2, BT.709 limited range.
+fn h264_params(
+    gpu: &Gpu,
+    session: vk::VideoSessionKHR,
+    cc: &CodecCaps,
+    w: u32,
+    h: u32,
+    aw: u32,
+    ah: u32,
+) -> Result<vk::VideoSessionParametersKHR, String> {
+    // SAFETY: plain-data std structs, zero is a valid start for each.
+    unsafe {
+        let mut vui_flags: StdVideoH264SpsVuiFlags = std::mem::zeroed();
+        vui_flags.set_video_signal_type_present_flag(1);
+        vui_flags.set_color_description_present_flag(1);
+        vui_flags.set_video_full_range_flag(0);
+        let mut vui: StdVideoH264SequenceParameterSetVui = std::mem::zeroed();
+        vui.flags = vui_flags;
+        vui.video_format = 5; // unspecified
+        vui.colour_primaries = 1; // BT.709
+        vui.transfer_characteristics = 1;
+        vui.matrix_coefficients = 1;
+        let mut sps_flags: StdVideoH264SpsFlags = std::mem::zeroed();
+        sps_flags.set_frame_mbs_only_flag(1);
+        sps_flags.set_direct_8x8_inference_flag(1);
+        sps_flags.set_vui_parameters_present_flag(1);
+        let crop = aw != w || ah != h;
+        sps_flags.set_frame_cropping_flag(crop as u32);
+        let mut sps: StdVideoH264SequenceParameterSet = std::mem::zeroed();
+        sps.flags = sps_flags;
+        sps.profile_idc = StdVideoH264ProfileIdc_STD_VIDEO_H264_PROFILE_IDC_HIGH;
+        sps.level_idc = cc.level.min(StdVideoH264LevelIdc_STD_VIDEO_H264_LEVEL_IDC_5_2);
+        sps.chroma_format_idc = StdVideoH264ChromaFormatIdc_STD_VIDEO_H264_CHROMA_FORMAT_IDC_420;
+        sps.log2_max_frame_num_minus4 = 12;
+        sps.pic_order_cnt_type = StdVideoH264PocType_STD_VIDEO_H264_POC_TYPE_2;
+        sps.max_num_ref_frames = 1;
+        sps.pic_width_in_mbs_minus1 = aw / 16 - 1;
+        sps.pic_height_in_map_units_minus1 = ah / 16 - 1;
+        sps.frame_crop_right_offset = (aw - w) / 2;
+        sps.frame_crop_bottom_offset = (ah - h) / 2;
+        sps.pSequenceParameterSetVui = &vui;
+        let syntax = vk::VideoEncodeH264StdFlagsKHR::from_raw(cc.syntax);
+        let mut pps_flags: StdVideoH264PpsFlags = std::mem::zeroed();
+        pps_flags.set_transform_8x8_mode_flag(syntax.contains(vk::VideoEncodeH264StdFlagsKHR::TRANSFORM_8X8_MODE_FLAG_SET) as u32);
+        pps_flags
+            .set_entropy_coding_mode_flag(syntax.contains(vk::VideoEncodeH264StdFlagsKHR::ENTROPY_CODING_MODE_FLAG_SET) as u32);
+        pps_flags.set_deblocking_filter_control_present_flag(1);
+        let mut pps: StdVideoH264PictureParameterSet = std::mem::zeroed();
+        pps.flags = pps_flags;
+        let spss = [sps];
+        let ppss = [pps];
+        let add = vk::VideoEncodeH264SessionParametersAddInfoKHR::default().std_sp_ss(&spss).std_pp_ss(&ppss);
+        let mut info =
+            vk::VideoEncodeH264SessionParametersCreateInfoKHR::default().max_std_sps_count(1).max_std_pps_count(1).parameters_add_info(&add);
+        create_params(gpu, session, &mut info)
+    }
+}
+
+/// H.265 VPS + SPS + PPS: Main profile, largest CTB offered, no SAO / temporal MVP (one
+/// reference, P only), BT.709 limited range.
+fn h265_params(
+    gpu: &Gpu,
+    session: vk::VideoSessionKHR,
+    cc: &CodecCaps,
+    w: u32,
+    h: u32,
+    aw: u32,
+    ah: u32,
+) -> Result<vk::VideoSessionParametersKHR, String> {
+    use vk::VideoEncodeH265CtbSizeFlagsKHR as Ctb;
+    use vk::VideoEncodeH265TransformBlockSizeFlagsKHR as Tb;
+    let log2_ctb = if cc.ctb.contains(Ctb::TYPE_64) {
+        6
+    } else if cc.ctb.contains(Ctb::TYPE_32) {
+        5
+    } else if cc.ctb.contains(Ctb::TYPE_16) {
+        4
+    } else {
+        return Err("H.265 encoder offers no CTB size".into());
+    };
+    let log2_tb_max = if cc.tb.contains(Tb::TYPE_32) {
+        5
+    } else if cc.tb.contains(Tb::TYPE_16) {
+        4
+    } else {
+        3
+    };
+    let log2_tb_min = if cc.tb.contains(Tb::TYPE_4) { 2 } else { 3 };
+    // SAFETY: plain-data std structs, zero is a valid start for each.
+    unsafe {
+        let mut ptl_flags: StdVideoH265ProfileTierLevelFlags = std::mem::zeroed();
+        ptl_flags.set_general_progressive_source_flag(1);
+        ptl_flags.set_general_frame_only_constraint_flag(1);
+        let mut ptl: StdVideoH265ProfileTierLevel = std::mem::zeroed();
+        ptl.flags = ptl_flags;
+        ptl.general_profile_idc = StdVideoH265ProfileIdc_STD_VIDEO_H265_PROFILE_IDC_MAIN;
+        ptl.general_level_idc = cc.level.min(StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_6_2);
+        let mut dpbm: StdVideoH265DecPicBufMgr = std::mem::zeroed();
+        dpbm.max_dec_pic_buffering_minus1[0] = 1;
+        let mut vps_flags: StdVideoH265VpsFlags = std::mem::zeroed();
+        vps_flags.set_vps_temporal_id_nesting_flag(1);
+        vps_flags.set_vps_sub_layer_ordering_info_present_flag(1);
+        let mut vps: StdVideoH265VideoParameterSet = std::mem::zeroed();
+        vps.flags = vps_flags;
+        vps.pDecPicBufMgr = &dpbm;
+        vps.pProfileTierLevel = &ptl;
+
+        let mut vui_flags: StdVideoH265SpsVuiFlags = std::mem::zeroed();
+        vui_flags.set_video_signal_type_present_flag(1);
+        vui_flags.set_colour_description_present_flag(1);
+        let mut vui: StdVideoH265SequenceParameterSetVui = std::mem::zeroed();
+        vui.flags = vui_flags;
+        vui.video_format = 5;
+        vui.colour_primaries = 1;
+        vui.transfer_characteristics = 1;
+        vui.matrix_coeffs = 1;
+        let syntax = vk::VideoEncodeH265StdFlagsKHR::from_raw(cc.syntax);
+        let mut sps_flags: StdVideoH265SpsFlags = std::mem::zeroed();
+        sps_flags.set_sps_temporal_id_nesting_flag(1);
+        sps_flags.set_sps_sub_layer_ordering_info_present_flag(1);
+        sps_flags.set_amp_enabled_flag(1);
+        sps_flags.set_strong_intra_smoothing_enabled_flag(1);
+        sps_flags.set_vui_parameters_present_flag(1);
+        let crop = aw != w || ah != h;
+        sps_flags.set_conformance_window_flag(crop as u32);
+        let mut sps: StdVideoH265SequenceParameterSet = std::mem::zeroed();
+        sps.flags = sps_flags;
+        sps.chroma_format_idc = StdVideoH265ChromaFormatIdc_STD_VIDEO_H265_CHROMA_FORMAT_IDC_420;
+        sps.pic_width_in_luma_samples = aw;
+        sps.pic_height_in_luma_samples = ah;
+        sps.log2_max_pic_order_cnt_lsb_minus4 = 12;
+        sps.log2_min_luma_coding_block_size_minus3 = 0;
+        sps.log2_diff_max_min_luma_coding_block_size = log2_ctb - 3;
+        sps.log2_min_luma_transform_block_size_minus2 = log2_tb_min - 2;
+        sps.log2_diff_max_min_luma_transform_block_size = log2_tb_max - log2_tb_min;
+        sps.max_transform_hierarchy_depth_inter = 3;
+        sps.max_transform_hierarchy_depth_intra = 3;
+        // Conformance window in chroma units (4:2:0).
+        sps.conf_win_right_offset = (aw - w) / 2;
+        sps.conf_win_bottom_offset = (ah - h) / 2;
+        sps.pProfileTierLevel = &ptl;
+        sps.pDecPicBufMgr = &dpbm;
+        sps.pSequenceParameterSetVui = &vui;
+        let mut pps_flags: StdVideoH265PpsFlags = std::mem::zeroed();
+        pps_flags.set_transform_skip_enabled_flag(syntax.contains(vk::VideoEncodeH265StdFlagsKHR::TRANSFORM_SKIP_ENABLED_FLAG_SET) as u32);
+        pps_flags.set_pps_loop_filter_across_slices_enabled_flag(1);
+        pps_flags.set_deblocking_filter_control_present_flag(1);
+        let mut pps: StdVideoH265PictureParameterSet = std::mem::zeroed();
+        pps.flags = pps_flags;
+        let vpss = [vps];
+        let spss = [sps];
+        let ppss = [pps];
+        let add = vk::VideoEncodeH265SessionParametersAddInfoKHR::default().std_vp_ss(&vpss).std_sp_ss(&spss).std_pp_ss(&ppss);
+        let mut info = vk::VideoEncodeH265SessionParametersCreateInfoKHR::default()
+            .max_std_vps_count(1)
+            .max_std_sps_count(1)
+            .max_std_pps_count(1)
+            .parameters_add_info(&add);
+        create_params(gpu, session, &mut info)
+    }
 }

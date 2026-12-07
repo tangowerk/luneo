@@ -35,7 +35,7 @@ use wayland_protocols::wp::linux_dmabuf::zv1::client::{
 
 use crate::audio::{self, Audio, Clock};
 use crate::cam::{self, Cam};
-use crate::encode::Encoder;
+use crate::encode::{Codec, Encoder};
 use crate::gpu::{self, CaptureImage, Gpu, Nv12};
 use crate::mp4::{self, Mp4, Sample};
 
@@ -51,6 +51,11 @@ pub struct Opts {
     pub path: std::path::PathBuf,
     pub fps: u32,
     pub qp: i32,
+    /// Video codec (H.265 falls back to H.264 where the GPU can't encode it).
+    pub codec: crate::encode::Codec,
+    /// Constant frame rate: every slot gets a frame (a still screen repeats the last one) and
+    /// timestamps sit on the 1/fps grid.
+    pub cfr: bool,
     pub cursor: bool,
     pub desktop: bool,
     pub mic: bool,
@@ -293,14 +298,40 @@ impl Rec {
     pub fn setup(&mut self) -> Result<(), String> {
         let c = self.constraints.clone().ok_or("no capture constraints")?;
         let (sw, sh) = c.size.ok_or("capture without a buffer size")?;
-        let gpu = Gpu::new(c.device)?;
+        let mut codec = self.opts.codec;
+        let gpu = match Gpu::new(c.device, codec) {
+            Ok(g) => g,
+            Err(e) if codec != Codec::H264 => {
+                self.event(serde_json::json!({"event": "warning", "message": format!("{e}; recording H.264")}));
+                codec = Codec::H264;
+                Gpu::new(c.device, codec)?
+            }
+            Err(e) => return Err(e),
+        };
         // Video size: the crop, or the source; even numbers for 4:2:0.
         let (w, h) = match &self.opts.source {
             Source::Output { crop: Some(r), .. } => (r[2], r[3]),
             _ => (sw, sh),
         };
         let (w, h) = ((w & !1).max(2), (h & !1).max(2));
-        let (enc, nv12) = Encoder::new(&gpu, w, h, self.opts.qp)?;
+        let (enc, nv12) = match Encoder::new(&gpu, codec, w, h, self.opts.qp) {
+            Ok(r) => r,
+            Err(e) if codec != Codec::H264 => {
+                // The device has the extension but can't do this size or profile: start over
+                // with H.264 on a fresh device.
+                self.event(serde_json::json!({"event": "warning", "message": format!("{} encoder: {e}; recording H.264", codec.name())}));
+                drop(gpu);
+                codec = Codec::H264;
+                let g = Gpu::new(c.device, codec)?;
+                let r = Encoder::new(&g, codec, w, h, self.opts.qp)?;
+                return self.setup_with(g, r, c, w, h);
+            }
+            Err(e) => return Err(e),
+        };
+        self.setup_with(gpu, (enc, nv12), c, w, h)
+    }
+
+    fn setup_with(&mut self, gpu: Gpu, (enc, nv12): (Encoder, crate::gpu::Nv12), c: Constraints, w: u32, h: u32) -> Result<(), String> {
         self.w = w;
         self.h = h;
         let mut gpu = gpu;
@@ -334,7 +365,7 @@ impl Rec {
             }
         }
         let enc = self.enc.as_ref().expect("set");
-        let mp4 = Mp4::create(file, w, h, &enc.sps, &enc.pps, self.audio.as_ref().map(|a| (2, a.pre_skip())))
+        let mp4 = Mp4::create(file, w, h, &enc.headers, self.audio.as_ref().map(|a| (2, a.pre_skip())))
             .map_err(|e| format!("{}: {e}", self.opts.path.display()))?;
         self.mp4 = Some(mp4);
         Ok(())
@@ -579,7 +610,9 @@ impl Rec {
         if self.clock.is_paused() {
             return;
         }
-        if !self.pending.damaged && self.stats.frames > 0 {
+        // VFR skips frames without damage; CFR encodes every slot (the same picture again is a
+        // nearly empty P frame).
+        if !self.pending.damaged && self.stats.frames > 0 && !self.opts.cfr {
             self.stats.skipped_undamaged += 1;
             return;
         }
@@ -593,9 +626,19 @@ impl Rec {
         // The previous frame must be out before the input image is reused.
         self.collect(true)?;
         // Frame times must grow (a webcam frame right after a screen frame).
-        let rec = match &self.held {
-            Some((prev, ..)) if rec <= *prev => *prev + 1_000_000,
-            _ => rec,
+        let rec = if self.opts.cfr {
+            // On the 1/fps grid; a missed slot makes the previous frame last two.
+            let slot = 1_000_000_000 / self.opts.fps.max(1) as u64;
+            let q = (rec + slot / 2) / slot * slot;
+            match &self.held {
+                Some((prev, ..)) if q <= *prev => *prev + slot,
+                _ => q,
+            }
+        } else {
+            match &self.held {
+                Some((prev, ..)) if rec <= *prev => *prev + 1_000_000,
+                _ => rec,
+            }
         };
         let cam_draw = self.cam_draw();
         if cam_draw.is_some()
@@ -645,11 +688,11 @@ impl Rec {
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         self.stats.encode_ms_max = self.stats.encode_ms_max.max(ms);
         self.stats.encode_ms_sum += ms;
-        let data = mp4::avc_sample(&e.nals);
+        let data = mp4::sample(enc.codec, &e.nals);
         if let Some((prev, d, sync)) = self.held.take() {
             let gap = rec.saturating_sub(prev);
             self.stats.max_gap_ms = self.stats.max_gap_ms.max(gap as f64 / 1e6);
-            self.video.push(Sample { data: d, duration: ns_to_ticks(gap).max(1), sync });
+            self.video.push(Sample { data: d, duration: span_ticks(prev, rec), sync });
         }
         // An IDR starts a new fragment: write what came before it.
         let flush = e.idr && !self.video.is_empty();
@@ -713,7 +756,8 @@ impl Rec {
             a.stop();
         }
         if let Some((prev, d, sync)) = self.held.take() {
-            self.video.push(Sample { data: d, duration: ns_to_ticks(end.saturating_sub(prev)).max(1), sync });
+            let last = if self.opts.cfr { prev + 1_000_000_000 / self.opts.fps.max(1) as u64 } else { end.max(prev) };
+            self.video.push(Sample { data: d, duration: span_ticks(prev, last), sync });
         }
         self.flush(end);
         let reason = self.stopped.clone().unwrap_or_else(|| "stopped".into());
@@ -756,8 +800,16 @@ impl Rec {
     }
 }
 
-fn ns_to_ticks(ns: u64) -> u32 {
-    (ns as u128 * mp4::VIDEO_TS as u128 / 1_000_000_000) as u32
+/// Rounded 90 kHz ticks of a recording time.
+fn ticks(ns: u64) -> u64 {
+    ((ns as u128 * mp4::VIDEO_TS as u128 + 500_000_000) / 1_000_000_000) as u64
+}
+
+/// Duration of a frame from `from` to `to` (ns) in ticks. Taken from the absolute times, so the
+/// durations add up to the recording time exactly (truncating each one lost ~0.5 tick per frame,
+/// 0.2 s against the audio after 10 min at 60 fps).
+fn span_ticks(from: u64, to: u64) -> u32 {
+    (ticks(to).saturating_sub(ticks(from)) as u32).max(1)
 }
 
 // -------------------------------------------------------------------------------------------

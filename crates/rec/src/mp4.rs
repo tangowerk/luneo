@@ -2,11 +2,14 @@
 //! `moof` + `mdat` per fragment. Everything flushed stays playable after a crash; a clean
 //! finish patches the total duration into `mehd` and the track headers.
 //!
-//! Track 1: H.264 (`avc1`/`avcC`, timescale 90 kHz, variable frame durations).
+//! Track 1: H.264 (`avc1`/`avcC`) or H.265 (`hvc1`/`hvcC`), timescale 90 kHz, variable frame
+//! durations; parameter sets only in the sample entry.
 //! Track 2 (optional): Opus (`Opus`/`dOps`, timescale 48 kHz, 20 ms packets).
 
 use std::fs::File;
 use std::io::{Seek, SeekFrom, Write};
+
+use crate::encode::{Codec, Headers, nal_type};
 
 pub const VIDEO_TS: u32 = 90_000;
 pub const AUDIO_TS: u32 = 48_000;
@@ -94,9 +97,9 @@ impl B {
 const MATRIX: [u32; 9] = [0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x4000_0000];
 
 impl Mp4 {
-    /// Writes the header. `sps`/`pps` are NAL units without start codes; `audio` = (channels,
+    /// Writes the header. `headers` are the codec's parameter sets; `audio` = (channels,
     /// pre-skip samples) for an Opus track.
-    pub fn create(mut file: File, w: u32, h: u32, sps: &[u8], pps: &[u8], audio: Option<(u16, u16)>) -> std::io::Result<Mp4> {
+    pub fn create(mut file: File, w: u32, h: u32, headers: &Headers, audio: Option<(u16, u16)>) -> std::io::Result<Mp4> {
         let mut out = Vec::new();
         let mut ftyp = B::new(b"ftyp");
         ftyp.bytes(b"isom").u32(0x200).bytes(b"isom").bytes(b"iso6").bytes(b"iso2").bytes(b"avc1").bytes(b"mp41");
@@ -117,7 +120,7 @@ impl Mp4 {
         patches.push(((moov_at + at + mvhd_dur) as u64, Patch::Movie));
 
         // Video track.
-        let (trak, tk, md) = video_trak(w, h, sps, pps);
+        let (trak, tk, md) = video_trak(w, h, headers);
         let at = moov.child_trak(trak);
         patches.push(((moov_at + at + tk) as u64, Patch::Video));
         patches.push(((moov_at + at + md) as u64, Patch::VideoMedia));
@@ -292,7 +295,7 @@ fn empty_tables(stbl: &mut B, entry: B) {
 }
 
 /// Returns the trak bytes and the offsets of the tkhd and mdhd duration fields in it.
-fn video_trak(w: u32, h: u32, sps: &[u8], pps: &[u8]) -> (Vec<u8>, usize, usize) {
+fn video_trak(w: u32, h: u32, headers: &Headers) -> (Vec<u8>, usize, usize) {
     let mut trak = B::new(b"trak");
     let tk_at = trak.child(tkhd(1, false, w, h));
     let mut mdia = B::new(b"mdia");
@@ -304,19 +307,29 @@ fn video_trak(w: u32, h: u32, sps: &[u8], pps: &[u8]) -> (Vec<u8>, usize, usize)
     minf.child(vmhd);
     minf.child(dinf());
     let mut stbl = B::new(b"stbl");
-    let mut avc1 = B::new(b"avc1");
-    avc1.zeros(6).u16(1).zeros(16).u16(w as u16).u16(h as u16).u32(0x480000).u32(0x480000).u32(0).u16(1).zeros(32).u16(0x18).u16(0xffff);
-    let mut avcc = B::new(b"avcC");
-    avcc.u8(1).u8(sps[1]).u8(sps[2]).u8(sps[3]).u8(0xff).u8(0xe1).u16(sps.len() as u16).bytes(sps).u8(1).u16(pps.len() as u16).bytes(pps);
-    // High profile: chroma format, bit depths, no SPS extensions.
-    if matches!(sps[1], 100 | 110 | 122 | 144) {
-        avcc.u8(0xfc | 1).u8(0xf8).u8(0xf8).u8(0);
+    let mut entry = B::new(match headers {
+        Headers::Avc { .. } => b"avc1",
+        Headers::Hevc { .. } => b"hvc1",
+    });
+    entry.zeros(6).u16(1).zeros(16).u16(w as u16).u16(h as u16).u32(0x480000).u32(0x480000).u32(0).u16(1).zeros(32).u16(0x18).u16(0xffff);
+    match headers {
+        Headers::Avc { sps, pps } => {
+            let mut avcc = B::new(b"avcC");
+            avcc.u8(1).u8(sps[1]).u8(sps[2]).u8(sps[3]).u8(0xff).u8(0xe1).u16(sps.len() as u16).bytes(sps).u8(1).u16(pps.len() as u16).bytes(pps);
+            // High profile: chroma format, bit depths, no SPS extensions.
+            if matches!(sps[1], 100 | 110 | 122 | 144) {
+                avcc.u8(0xfc | 1).u8(0xf8).u8(0xf8).u8(0);
+            }
+            entry.child(avcc);
+        }
+        Headers::Hevc { vps, sps, pps } => {
+            entry.child(hvcc(vps, sps, pps));
+        }
     }
-    avc1.child(avcc);
     let mut colr = B::new(b"colr");
     colr.bytes(b"nclx").u16(1).u16(1).u16(1).u8(0);
-    avc1.child(colr);
-    empty_tables(&mut stbl, avc1);
+    entry.child(colr);
+    empty_tables(&mut stbl, entry);
     minf.child(stbl);
     mdia.child(minf);
     let mdia_at = trak.child(mdia);
@@ -347,16 +360,80 @@ fn audio_trak(channels: u16, pre_skip: u16) -> (Vec<u8>, usize, usize) {
     (trak.done(), tk_at + TKHD_DUR, mdia_at + md_at + MDHD_DUR)
 }
 
+/// `hvcC` (ISO/IEC 14496-15 8.3.3): the general profile/tier/level bytes are copied from the
+/// SPS; 4:2:0, 8 bit, 4-byte NAL lengths, one temporal layer.
+fn hvcc(vps: &[u8], sps: &[u8], pps: &[u8]) -> B {
+    let rbsp = unescape(sps);
+    // 2 bytes NAL header, 1 byte vps id / max sub layers / nesting, then 12 bytes of
+    // general_profile_tier_level: space+tier+idc, 32 compat flags, 48 constraint bits, level.
+    let mut ptl = [0u8; 12];
+    if rbsp.len() >= 15 {
+        ptl.copy_from_slice(&rbsp[3..15]);
+    }
+    let mut c = B::new(b"hvcC");
+    c.u8(1).bytes(&ptl[..11]).u8(ptl[11]);
+    c.u16(0xf000).u8(0xfc).u8(0xfc | 1).u8(0xf8).u8(0xf8).u16(0);
+    // constantFrameRate 0, numTemporalLayers 1, temporalIdNested 1, lengthSizeMinusOne 3
+    c.u8((1 << 3) | (1 << 2) | 3);
+    c.u8(3);
+    for (t, n) in [(32u8, vps), (33, sps), (34, pps)] {
+        c.u8(0x80 | t).u16(1).u16(n.len() as u16).bytes(n);
+    }
+    c
+}
+
+/// Removes emulation prevention bytes (00 00 03 → 00 00).
+fn unescape(nal: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(nal.len());
+    let mut zeros = 0;
+    for &b in nal {
+        if zeros >= 2 && b == 3 {
+            zeros = 0;
+            continue;
+        }
+        zeros = if b == 0 { zeros + 1 } else { 0 };
+        out.push(b);
+    }
+    out
+}
+
 /// Converts NAL units to one MP4 sample (4-byte big-endian lengths).
-pub fn avc_sample(nals: &[Vec<u8>]) -> Vec<u8> {
+pub fn sample(codec: Codec, nals: &[Vec<u8>]) -> Vec<u8> {
     let mut v = Vec::with_capacity(nals.iter().map(|n| n.len() + 4).sum());
     for n in nals {
-        // Parameter sets live in avcC; AUD/SEI the driver may add are harmless but skipped.
-        if matches!(n.first().map(|b| b & 0x1f), Some(7 | 8 | 9)) {
+        // Parameter sets live in the sample entry; access unit delimiters the driver may add
+        // are harmless but skipped.
+        let skip = match (codec, nal_type(codec, n)) {
+            (Codec::H264, Some(7 | 8 | 9)) => true,
+            (Codec::H265, Some(32..=35)) => true,
+            _ => false,
+        };
+        if skip {
             continue;
         }
         v.extend_from_slice(&(n.len() as u32).to_be_bytes());
         v.extend_from_slice(n);
     }
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unescapes_emulation_prevention() {
+        assert_eq!(unescape(&[0, 0, 3, 1, 0, 0, 3, 0, 5]), vec![0, 0, 1, 0, 0, 0, 5]);
+    }
+
+    #[test]
+    fn hvcc_copies_profile() {
+        // NAL header 0x42 0x01, vps/sub layers byte, PTL: Main (0x01), compat 0x60000000,
+        // progressive + frame only (0x90 …), level 150 (5.0).
+        let sps = [0x42, 0x01, 0x01, 0x01, 0x60, 0, 0, 0, 0x90, 0, 0, 0, 0, 0, 150, 0xa0];
+        let b = hvcc(&[0x40, 0x01], &sps, &[0x44, 0x01]).done();
+        assert_eq!(&b[4..8], b"hvcC");
+        assert_eq!(b[8], 1);
+        assert_eq!(&b[9..21], &sps[3..15]);
+    }
 }

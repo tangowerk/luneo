@@ -57,3 +57,30 @@ Same grant as see + control; the kill switch aborts waits/sheets and stops the a
 | luneod | 0.03 wakeups/s idle after a recording, 22.5 MB PSS (19.4 before) |
 | `kill -9` mid-recording | plays in mpv, ffmpeg and Chrome (with audio) |
 | playback | mpv, Chrome OK; Firefox not installed; Nautilus preview lacks gst-plugins-good/base here |
+
+## H.265 and constant frame rate (B-063, 2026-12-07)
+
+- `[capture] video_codec = "h264" | "h265"` (luneo-rec `--codec`). H.265: Main profile, largest
+  CTB the encoder offers, IDR + P with the previous picture as the only reference (each P slice
+  carries its own short-term RPS), parameter sets in `hvcC` (`hvc1` sample entry). If the GPU or
+  the size can't do H.265, luneo-rec warns and records H.264.
+- `[capture] video_cfr = true` (luneo-rec `--cfr on`): every 1/fps slot is encoded, also without
+  damage, and timestamps sit on the slot grid (a missed slot makes the previous frame last two).
+  ffprobe then reports r_frame_rate = avg_frame_rate = fps.
+- Frame durations now come from absolute times (rounded ticks of start and end): truncating
+  each duration lost ~0.5 tick per frame, ~0.2 s against the audio after 10 min at 60 fps.
+- AV1: radv offers VK_KHR_video_encode_av1, but ash 0.38 (Vulkan 1.3.281) has no AV1 encode
+  structures; needs an ash update first.
+
+Measured on radv (Arch mesa 26.3, 780M), constant QP 22 (high):
+
+| content | H.264 | H.265 |
+|---|---|---|
+| test pattern (moving box), 240 frames | 259 KB | 166 KB |
+| 60 lossless terminal frames (PNG sequence), size / PSNR | 3.92 MB / 28.18 dB | 3.94 MB / 28.15 dB |
+| live mpv testsrc2 60 fps, 6 s, recorded at the same time | 2.36 MB | 2.53 MB |
+| live terminal scrolling fast, 5 s, same time | 0.40 MB | 3.46 MB |
+
+On this GPU H.265 brings no gain at equal QP and is much worse on fast scrolling text (its
+motion search misses the small vertical shifts the H.264 encoder finds): the default stays
+H.264. H.265 encodes take ~12–15 ms per 1600x900 frame (H.264 ~8–13 ms).

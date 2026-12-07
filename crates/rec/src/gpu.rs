@@ -125,8 +125,13 @@ struct Push {
 
 impl Gpu {
     /// Opens the device `main_device` (dev_t from the capture session) or, without one, the
-    /// first device with an H.264 encode queue.
-    pub fn new(main_device: Option<u64>) -> Result<Gpu, String> {
+    /// first device with an encode queue for `codec`.
+    pub fn new(main_device: Option<u64>, codec: crate::encode::Codec) -> Result<Gpu, String> {
+        use crate::encode::Codec;
+        let (codec_ext, codec_label) = match codec {
+            Codec::H264 => (khr::video_encode_h264::NAME, "H.264"),
+            Codec::H265 => (khr::video_encode_h265::NAME, "H.265"),
+        };
         unsafe {
             // Safe: called before any other thread exists (see luneo-render: lavapipe maps LLVM).
             if std::env::var_os("VK_LOADER_DRIVERS_SELECT").is_none()
@@ -143,7 +148,7 @@ impl Gpu {
             for pdev in instance.enumerate_physical_devices().map_err(vkerr)? {
                 let exts = instance.enumerate_device_extension_properties(pdev).map_err(vkerr)?;
                 let has = |n: &std::ffi::CStr| exts.iter().any(|x| x.extension_name_as_c_str() == Ok(n));
-                if !has(khr::video_encode_h264::NAME) || !has(ext::physical_device_drm::NAME) {
+                if !has(codec_ext) || !has(ext::physical_device_drm::NAME) {
                     continue;
                 }
                 if let Some(dev) = main_device {
@@ -160,7 +165,7 @@ impl Gpu {
                 pick = Some(pdev);
                 break;
             }
-            let pdev = pick.ok_or("no Vulkan device with H.264 video encode (VK_KHR_video_encode_h264)")?;
+            let pdev = pick.ok_or_else(|| format!("no Vulkan device with {codec_label} video encode ({})", codec_ext.to_string_lossy()))?;
 
             // Queue families: graphics for the conversion, one with H.264 encode.
             let n = instance.get_physical_device_queue_family_properties2_len(pdev);
@@ -176,9 +181,9 @@ impl Gpu {
             let enc_qfam = (0..n)
                 .find(|&i| {
                     flags[i].contains(vk::QueueFlags::VIDEO_ENCODE_KHR)
-                        && vprops[i].video_codec_operations.contains(vk::VideoCodecOperationFlagsKHR::ENCODE_H264)
+                        && vprops[i].video_codec_operations.contains(codec.op())
                 })
-                .ok_or("no queue family with H.264 encode")? as u32;
+                .ok_or_else(|| format!("no queue family with {codec_label} encode"))? as u32;
 
             let prio = [1.0];
             let qinfo = [
@@ -193,7 +198,7 @@ impl Gpu {
                 ext::queue_family_foreign::NAME.as_ptr(),
                 khr::video_queue::NAME.as_ptr(),
                 khr::video_encode_queue::NAME.as_ptr(),
-                khr::video_encode_h264::NAME.as_ptr(),
+                codec_ext.as_ptr(),
             ];
             let mut f13 = vk::PhysicalDeviceVulkan13Features::default().synchronization2(true);
             let mut f12 = vk::PhysicalDeviceVulkan12Features::default().timeline_semaphore(true);

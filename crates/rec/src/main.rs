@@ -26,14 +26,17 @@ use wayland_client::{Connection, globals::registry_queue_init};
 const USAGE: &str = "usage: luneo-rec (--output NAME [--crop X,Y,W,H] | --window ID) --out FILE \
 [--fps N] [--quality low|medium|high|near-lossless] [--cursor on|off] [--desktop on|off] \
 [--mic on|off] [--max-seconds N] [--camera DEV|auto] [--camera-on on|off] [--camera-rect FX,FY,FW] \
-[--camera-border RRGGBB]
+[--camera-border RRGGBB] [--codec h264|h265] [--cfr on|off]
        luneo-rec --preview [--camera DEV|auto]
-       luneo-rec --test FILE";
+       luneo-rec --test FILE [h264|h265]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let r = match args.first().map(String::as_str) {
-        Some("--test") => test_pattern(args.get(1).map(String::as_str).unwrap_or("/tmp/luneo-rec-test.mp4")),
+        Some("--test") => test_pattern(
+            args.get(1).map(String::as_str).unwrap_or("/tmp/luneo-rec-test.mp4"),
+            args.get(2).and_then(|c| encode::Codec::parse(c)).unwrap_or(encode::Codec::H264),
+        ),
         Some("--preview") => preview(&args[1..]),
         Some("--help" | "-h") | None => {
             println!("{USAGE}");
@@ -72,6 +75,8 @@ fn parse(args: &[String]) -> Result<rec::Opts, String> {
         path: Default::default(),
         fps: 60,
         qp: 22,
+        codec: encode::Codec::H264,
+        cfr: false,
         cursor: true,
         desktop: true,
         mic: false,
@@ -107,6 +112,11 @@ fn parse(args: &[String]) -> Result<rec::Opts, String> {
                     q => return Err(format!("unknown quality {q}")),
                 }
             }
+            "--codec" => {
+                let c = need(v)?;
+                opts.codec = encode::Codec::parse(&c).ok_or_else(|| format!("unknown codec {c} (h264, h265)"))?;
+            }
+            "--cfr" => opts.cfr = on_off(v, "--cfr")?,
             "--cursor" => opts.cursor = on_off(v, "--cursor")?,
             "--desktop" => opts.desktop = on_off(v, "--desktop")?,
             "--mic" => opts.mic = on_off(v, "--mic")?,
@@ -309,15 +319,15 @@ impl OwnedStdin for std::io::Stdin {
 }
 
 /// 4 s of a moving box at 60 fps plus a 440 Hz tone.
-fn test_pattern(path: &str) -> Result<(), String> {
+fn test_pattern(path: &str, codec: encode::Codec) -> Result<(), String> {
     let (w, h) = (1278u32, 718u32);
-    let mut gpu = gpu::Gpu::new(None)?;
-    let (mut enc, nv12) = encode::Encoder::new(&gpu, w, h, 22)?;
+    let mut gpu = gpu::Gpu::new(None, codec)?;
+    let (mut enc, nv12) = encode::Encoder::new(&gpu, codec, w, h, 22)?;
     eprintln!("caps: {}", enc.caps_text);
     let mut cap = gpu.capture_image(w, h, &[], &nv12)?;
     let mut opus = opus::Encoder::new(2, 128_000)?;
     let file = File::create(path).map_err(|e| e.to_string())?;
-    let mut mp4 = mp4::Mp4::create(file, w, h, &enc.sps, &enc.pps, Some((2, opus.pre_skip))).map_err(|e| e.to_string())?;
+    let mut mp4 = mp4::Mp4::create(file, w, h, &enc.headers, Some((2, opus.pre_skip))).map_err(|e| e.to_string())?;
     let mut px = vec![0u8; (w * h * 4) as usize];
     let mut video = Vec::new();
     let mut audio = Vec::new();
@@ -342,7 +352,7 @@ fn test_pattern(path: &str) -> Result<(), String> {
             mp4.fragment(&video, &a).map_err(|e| e.to_string())?;
             video.clear();
         }
-        video.push(mp4::Sample { data: mp4::avc_sample(&e.nals), duration: mp4::VIDEO_TS / 60, sync: e.idr });
+        video.push(mp4::Sample { data: mp4::sample(codec, &e.nals), duration: mp4::VIDEO_TS / 60, sync: e.idr });
         // 1/60 s of audio = 800 samples; emit 20 ms packets as they fill.
         if i % 3 == 2 {
             for _ in 0..(if i % 6 == 5 { 3 } else { 2 }) {

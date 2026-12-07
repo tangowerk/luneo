@@ -253,6 +253,11 @@ pub struct CaptureCfg {
     pub video_fps: u32,
     /// Record the mouse pointer.
     pub video_cursor: bool,
+    /// Video codec: `h264` or `h265` (falls back to H.264 where the GPU can't encode H.265).
+    pub video_codec: String,
+    /// Constant frame rate: every 1/fps slot gets a frame, also while the screen stands still
+    /// (for video editors that dislike variable frame rates; bigger files, more GPU work).
+    pub video_cfr: bool,
     /// Webcam for recordings: `auto` (an external camera, else the built-in one), `off`, a
     /// device path (`/dev/video4`) or part of its name.
     pub webcam: String,
@@ -267,6 +272,8 @@ impl Default for CaptureCfg {
             video_quality: "high".into(),
             video_fps: 60,
             video_cursor: true,
+            video_codec: "h264".into(),
+            video_cfr: false,
             webcam: "auto".into(),
         }
     }
