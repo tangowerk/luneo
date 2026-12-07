@@ -170,12 +170,15 @@ pub struct Control {
     spot: Option<Spot>,
     /// What an agent just did (pill text), on which output, since when.
     act: Option<(String, Option<String>, Instant)>,
+    /// The last command per monitor for its pill: (public tool name, what it does). Kept until
+    /// the next one there (other monitors' pills don't change: no needless commits).
+    last_cmd: HashMap<String, (String, String)>,
     act_timer: Option<RegistrationToken>,
     /// The agents' recent tool calls, oldest first: (unix ms, agent, what) for desktop:agents.
     pub activity: std::collections::VecDeque<(u64, String, String)>,
     /// Text last drawn per pill (pills whose text didn't change aren't redrawn: an idle eDP-1
     /// commit costs DP-2 a frame).
-    pill_drawn: HashMap<String, (String, bool, bool)>,
+    pill_drawn: HashMap<String, (Pill, bool, bool)>,
     /// Counters for introspection.
     actions: u64,
     refused_human: u64,
@@ -1935,6 +1938,10 @@ pub fn acting(app: &mut App, client: u64, tool: &str, args: &Json) {
         app.cap.ctl.activity.pop_front();
     }
     app.cap.ctl.inject_by = Some(who.clone());
+    if let Some(o) = &out {
+        let cmd = crate::ai::surface::public_name(tool).unwrap_or_else(|| tool.replace('_', " "));
+        app.cap.ctl.last_cmd.insert(o.clone(), (cmd, what.clone()));
+    }
     app.cap.ctl.act = Some((format!("{who} · {what}"), out, Instant::now()));
     if let Some(t) = app.cap.ctl.act_timer.take() {
         app.handle().remove(t);
@@ -1967,7 +1974,8 @@ fn act_text(app: &App, tool: &str, args: &Json) -> (String, Option<String>) {
         MOVE => "moves the pointer".into(),
         KEY | KEY_DOWN => format!("{} {}", in_win("presses"), arg("keys")),
         KEY_UP => format!("releases {}", arg("keys")),
-        TYPE => in_win("types"),
+        // The count, not the text: an agent may type a password.
+        TYPE => in_win(&format!("types {} characters", args["text"].as_str().map_or(0, |t| t.chars().count()))),
         WAIT => "waits".into(),
         super::launch::EXEC => {
             let cmd = arg("cmd");
@@ -1991,7 +1999,7 @@ fn act_text(app: &App, tool: &str, args: &Json) -> (String, Option<String>) {
         },
         "window_close" => format!("closes {}", win.as_ref().map_or("a window", |w| w.0.as_str())),
         t if t.starts_with("window_") => format!("arranges {}", win.as_ref().map_or("a window", |w| w.0.as_str())),
-        t => t.replace('_', " "),
+        _ => brief_args(args),
     };
     let out = win
         .and_then(|w| w.1)
@@ -2000,18 +2008,60 @@ fn act_text(app: &App, tool: &str, args: &Json) -> (String, Option<String>) {
     (what, out)
 }
 
-/// The pill text on `out`: the current action there, else who has control.
-fn pill_text(app: &App, out: &str) -> String {
+/// A call's parameters in a few words for the pill (`mode=setup query=screensaver`): strings
+/// and numbers only, `op` left out (it is in the command name).
+fn brief_args(args: &Json) -> String {
+    let Some(o) = args.as_object() else { return String::new() };
+    let mut parts = Vec::new();
+    // Secrets never reach the screen (network:connect password …).
+    const HIDDEN: [&str; 6] = ["password", "passphrase", "psk", "secret", "token", "pin"];
+    for (k, v) in o.iter().filter(|(k, _)| k.as_str() != "op" && !HIDDEN.iter().any(|h| k.to_lowercase().contains(h))) {
+        let v = match v {
+            Json::String(s) => {
+                let s: String = s.chars().take(24).collect();
+                if s.contains(' ') { format!("\"{s}\"") } else { s }
+            }
+            Json::Number(n) => n.to_string(),
+            Json::Bool(b) => b.to_string(),
+            _ => continue,
+        };
+        parts.push(format!("{k}={v}"));
+        if parts.len() == 3 {
+            break;
+        }
+    }
+    parts.join(" ")
+}
+
+/// What a pill on one monitor shows: who has control and the last command there.
+#[derive(Clone, Debug, PartialEq)]
+struct Pill {
+    who: String,
+    paused: bool,
+    /// Public tool name (`mouse:click`) and what it does (`clicks in kitty`); None: no call yet.
+    cmd: Option<(String, String)>,
+    /// The command is running or just ran (first seconds): drawn in the accent colour.
+    fresh: bool,
+}
+
+fn pill_view(app: &App, out: &str) -> Pill {
     let mut names: Vec<&str> = app.cap.agent.grants.values().map(|g| g.agent.as_str()).collect();
     names.sort();
     names.dedup();
-    let who = names.join(", ");
-    if paused(app) {
-        return format!("{who} · paused while you work");
+    let fresh = app.cap.ctl.act.as_ref().is_some_and(|(_, o, _)| o.as_deref() == Some(out));
+    Pill { who: names.join(", "), paused: paused(app), cmd: app.cap.ctl.last_cmd.get(out).cloned(), fresh }
+}
+
+impl Pill {
+    fn status(&self) -> &'static str {
+        if self.paused { "paused while you work" } else { "has control" }
     }
-    match &app.cap.ctl.act {
-        Some((t, o, _)) if o.as_deref() == Some(out) => t.clone(),
-        _ => format!("{who} · has control · click to stop"),
+
+    fn second(&self) -> (String, String) {
+        match &self.cmd {
+            Some((c, w)) => (c.clone(), w.clone()),
+            None => (String::new(), "click to stop · Super+Ctrl+Esc".into()),
+        }
     }
 }
 
@@ -2019,16 +2069,31 @@ fn pill_font(t: &crate::theme::Theme) -> Font {
     Font { family: t.font_ui, size: t.fs_small, weight: 400 }
 }
 
+fn pill_name_font(t: &crate::theme::Theme) -> Font {
+    Font { family: t.font_ui, size: t.fs_body, weight: t.weight_strong }
+}
+
+fn pill_cmd_font(t: &crate::theme::Theme) -> Font {
+    Font { family: t.font_num, size: t.fs_small, weight: 600 }
+}
+
 /// Label of the pill's button that brings hidden test monitor previews back.
 const PREVIEW_CHIP: &str = "show test monitor";
+/// Pill width bounds (logical): the command line is cut to fit.
+const PILL_MIN_W: f32 = 300.0;
+const PILL_MAX_W: f32 = 560.0;
 
-/// Pill size (logical) for a text, with or without the preview button; returns (w, h, chip w).
-fn pill_size(app: &mut App, text: &str, chip: bool) -> (u32, u32, f32) {
+/// Pill size (logical), with or without the preview button; returns (w, h, chip w).
+fn pill_size(app: &mut App, p: &Pill, chip: bool) -> (u32, u32, f32) {
     let t = app.theme;
-    let tw = app.measure(1.0, |_, c| c.measure(text, pill_font(&t)));
-    let h = (t.fs_small * 2.4).round() as u32;
-    let cw = if chip { app.measure(1.0, |_, c| c.measure(PREVIEW_CHIP, pill_font(&t))) + h as f32 } else { 0.0 };
-    ((tw + h as f32 * 1.6 + cw).ceil() as u32, h, cw)
+    let (cmd, what) = p.second();
+    let l1 = app.measure(1.0, |_, c| c.measure(&p.who, pill_name_font(&t)) + 10.0 + c.measure(p.status(), pill_font(&t)));
+    let l2 = app.measure(1.0, |_, c| if cmd.is_empty() { 0.0 } else { c.measure(&cmd, pill_cmd_font(&t)) + 10.0 } + c.measure(&what, pill_font(&t)));
+    let h = (t.fs_body * 1.5 + t.fs_small * 1.5 + 18.0).round();
+    let cw = if chip { app.measure(1.0, |_, c| c.measure(PREVIEW_CHIP, pill_font(&t))) + 28.0 } else { 0.0 };
+    // Dot column on the left, padding on the right.
+    let text_w = l1.max(l2).clamp(PILL_MIN_W - 64.0, PILL_MAX_W - 64.0);
+    ((text_w + 64.0 + cw).ceil() as u32, h as u32, cw)
 }
 
 /// A preview was hidden or shown again: the pills offer or drop their button.
@@ -2055,8 +2120,8 @@ fn refresh_pill(app: &mut App) {
     let active = !paused(app);
     let chip = super::preview::any_hidden(app);
     for out in outs {
-        let text = pill_text(app, &out);
-        let (w, h, _) = pill_size(app, &text, chip);
+        let view = pill_view(app, &out);
+        let (w, h, _) = pill_size(app, &view, chip);
         let spec = Spec {
             layer: Layer::Overlay,
             anchor: Anchor::TOP,
@@ -2071,7 +2136,7 @@ fn refresh_pill(app: &mut App) {
         let role = Role::AgentPill(out.clone());
         let was = app.is_mapped(&role);
         app.place(role.clone(), spec);
-        let key = (text, active, chip);
+        let key = (view, active, chip);
         if app.is_mapped(&role) && (!was || app.cap.ctl.pill_drawn.get(&out) != Some(&key)) {
             draw_pill(app, &role);
         }
@@ -2085,6 +2150,7 @@ fn hide_pills(app: &mut App) {
         }
     }
     app.cap.ctl.pill_drawn.clear();
+    app.cap.ctl.last_cmd.clear();
     app.cap.ctl.act = None;
     if let Some(t) = app.cap.ctl.act_timer.take() {
         app.handle().remove(t);
@@ -2093,24 +2159,42 @@ fn hide_pills(app: &mut App) {
 
 fn draw_pill(app: &mut App, role: &Role) {
     let Role::AgentPill(out) = role else { return };
-    let text = pill_text(app, out);
+    let view = pill_view(app, out);
     let active = !paused(app);
     let chip = super::preview::any_hidden(app);
-    app.cap.ctl.pill_drawn.insert(out.clone(), (text.clone(), active, chip));
-    let (_, _, cw) = pill_size(app, &text, chip);
+    app.cap.ctl.pill_drawn.insert(out.clone(), (view.clone(), active, chip));
+    let (_, _, cw) = pill_size(app, &view, chip);
     let t = app.theme;
     app.present(role, move |_, c, w, h| {
-        let r = t.radius_pill.min(h / 2.0);
+        let r = t.radius.max(10.0).min(h / 2.0);
         c.rrect(0.0, 0.0, w, h, r, t.surface);
         c.border(0.0, 0.0, w, h, r, t.border.max(1.0), if active { t.accent } else { t.line_strong });
-        let d = 8.0;
-        c.rrect(h * 0.45, (h - d) / 2.0, d, d, d / 2.0, if active { t.accent } else { t.muted });
-        c.text(h * 0.45 + d + 8.0, h / 2.0, &text, pill_font(&t), if active { t.text } else { t.muted });
+        let dot_col = if active { t.accent } else { t.muted };
+        // Status dot with a soft halo, centred on the first line.
+        let (y1, y2) = (h * 0.36, h * 0.70);
+        let dx = 22.0;
+        let halo = 16.0;
+        c.rrect(dx - halo / 2.0, y1 - halo / 2.0, halo, halo, halo / 2.0, dot_col.with_alpha(0.25));
+        c.rrect(dx - 4.0, y1 - 4.0, 8.0, 8.0, 4.0, dot_col);
+        let tx = 42.0;
+        let right = w - 22.0 - if chip { cw + 6.0 } else { 0.0 };
+        let who = crate::panel::fit(c, &view.who, pill_name_font(&t), (right - tx) * 0.6);
+        let nw = c.text(tx, y1, &who, pill_name_font(&t), if active { t.text } else { t.muted });
+        c.text(tx + nw + 10.0, y1, view.status(), pill_font(&t), if active { t.muted } else { t.faint });
+        let (cmd, what) = view.second();
+        let mut x2 = tx;
+        if !cmd.is_empty() {
+            let col = if view.fresh && active { t.accent } else { t.muted };
+            x2 += c.text(x2, y2, &cmd, pill_cmd_font(&t), col) + 10.0;
+        }
+        let rest = crate::panel::fit(c, &what, pill_font(&t), right - x2);
+        c.text(x2, y2, &rest, pill_font(&t), if view.cmd.is_some() && view.fresh && active { t.text } else { t.faint });
         let mut hits = Hits::default();
         if chip {
-            let (cx, inset) = (w - cw - h * 0.2, h * 0.16);
-            c.rrect(cx, inset, cw, h - inset * 2.0, (h - inset * 2.0) / 2.0, t.surface_hi);
-            c.text(cx + h * 0.5, h / 2.0, PREVIEW_CHIP, pill_font(&t), t.text);
+            let ch = 26.0;
+            let (cx, cy) = (w - cw - 14.0, (h - ch) / 2.0);
+            c.rrect(cx, cy, cw, ch, ch / 2.0, t.surface_hi);
+            c.text(cx + 14.0, h / 2.0, PREVIEW_CHIP, pill_font(&t), t.text);
             hits.push(cx, 0.0, cw, h, crate::panel::Hit::Preview);
         }
         hits
@@ -2299,6 +2383,13 @@ ignore_events!(ZwlrVirtualPointerManagerV1, ZwlrVirtualPointerV1);
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn pill_args() {
+        use serde_json::json;
+        assert_eq!(super::brief_args(&json!({ "op": "show", "mode": "setup", "query": "screen saver" })), "mode=setup query=\"screen saver\"");
+        assert_eq!(super::brief_args(&json!({ "ssid": "home", "password": "x" })), "ssid=home");
+    }
 
     #[test]
     fn letters_get_their_capital_on_the_shift_level() {
