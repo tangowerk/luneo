@@ -338,6 +338,11 @@ pub fn start(
         if cfg.video_codec == "h265" || cfg.video_codec == "hevc" { "h265".into() } else { "h264".into() },
         "--cfr".into(),
         onoff(cfg.video_cfr),
+        "--encoder".into(),
+        match cfg.video_encoder.as_str() {
+            e @ ("vulkan" | "vaapi" | "x264") => e.into(),
+            _ => "auto".into(),
+        },
         "--desktop".into(),
         onoff(audio.desktop),
         "--mic".into(),

@@ -7,6 +7,7 @@
 mod audio;
 mod cam;
 mod encode;
+mod ffenc;
 mod gpu;
 mod mp4;
 mod opus;
@@ -26,9 +27,9 @@ use wayland_client::{Connection, globals::registry_queue_init};
 const USAGE: &str = "usage: luneo-rec (--output NAME [--crop X,Y,W,H] | --window ID) --out FILE \
 [--fps N] [--quality low|medium|high|near-lossless] [--cursor on|off] [--desktop on|off] \
 [--mic on|off] [--max-seconds N] [--camera DEV|auto] [--camera-on on|off] [--camera-rect FX,FY,FW] \
-[--camera-border RRGGBB] [--codec h264|h265] [--cfr on|off]
+[--camera-border RRGGBB] [--codec h264|h265] [--cfr on|off] [--encoder auto|vulkan|vaapi|x264]
        luneo-rec --preview [--camera DEV|auto]
-       luneo-rec --test FILE [h264|h265]";
+       luneo-rec --test FILE [h264|h265] [vulkan|vaapi|x264]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -36,6 +37,7 @@ fn main() {
         Some("--test") => test_pattern(
             args.get(1).map(String::as_str).unwrap_or("/tmp/luneo-rec-test.mp4"),
             args.get(2).and_then(|c| encode::Codec::parse(c)).unwrap_or(encode::Codec::H264),
+            args.get(3).and_then(|b| encode::Backend::parse(b)).unwrap_or(encode::Backend::Auto),
         ),
         Some("--preview") => preview(&args[1..]),
         Some("--help" | "-h") | None => {
@@ -77,6 +79,7 @@ fn parse(args: &[String]) -> Result<rec::Opts, String> {
         qp: 22,
         codec: encode::Codec::H264,
         cfr: false,
+        backend: encode::Backend::Auto,
         cursor: true,
         desktop: true,
         mic: false,
@@ -117,6 +120,10 @@ fn parse(args: &[String]) -> Result<rec::Opts, String> {
                 opts.codec = encode::Codec::parse(&c).ok_or_else(|| format!("unknown codec {c} (h264, h265)"))?;
             }
             "--cfr" => opts.cfr = on_off(v, "--cfr")?,
+            "--encoder" => {
+                let b = need(v)?;
+                opts.backend = encode::Backend::parse(&b).ok_or_else(|| format!("unknown encoder {b} (auto, vulkan, vaapi, x264)"))?;
+            }
             "--cursor" => opts.cursor = on_off(v, "--cursor")?,
             "--desktop" => opts.desktop = on_off(v, "--desktop")?,
             "--mic" => opts.mic = on_off(v, "--mic")?,
@@ -318,18 +325,37 @@ impl OwnedStdin for std::io::Stdin {
     }
 }
 
-/// 4 s of a moving box at 60 fps plus a 440 Hz tone.
-fn test_pattern(path: &str, codec: encode::Codec) -> Result<(), String> {
+/// 4 s of a moving box at 60 fps plus a 440 Hz tone, through `backend` (auto: Vulkan Video).
+fn test_pattern(path: &str, codec: encode::Codec, backend: encode::Backend) -> Result<(), String> {
+    use encode::{AnyEnc, Backend};
     let (w, h) = (1278u32, 718u32);
-    let mut gpu = gpu::Gpu::new(None, codec)?;
-    let (mut enc, nv12) = encode::Encoder::new(&gpu, codec, w, h, 22)?;
-    eprintln!("caps: {}", enc.caps_text);
+    let (aw, ah) = (w.next_multiple_of(16), h.next_multiple_of(16));
+    let kind = match backend {
+        Backend::Vaapi => Some(ffenc::Kind::Vaapi),
+        Backend::X264 => Some(ffenc::Kind::X264),
+        Backend::Auto | Backend::Vulkan => None,
+    };
+    let (mut gpu, mut enc, nv12) = match kind {
+        None => {
+            let gpu = gpu::Gpu::new(None, Some(codec))?;
+            let (enc, nv12) = encode::Encoder::new(&gpu, codec, w, h, 22)?;
+            eprintln!("caps: {}", enc.caps_text);
+            (gpu, AnyEnc::Vk(enc), nv12)
+        }
+        Some(kind) => {
+            let node = ffenc::render_node(None);
+            ffenc::available(kind, codec, &node)?;
+            let gpu = gpu::Gpu::new(None, None)?;
+            let nv12 = gpu.nv12_host(aw, ah)?;
+            let enc = ffenc::FfEnc::new(&gpu, kind, codec, &node, w, h, aw, ah, 22, 60)?;
+            (gpu, AnyEnc::Ff(enc), nv12)
+        }
+    };
+    let codec = enc.codec();
     let mut cap = gpu.capture_image(w, h, &[], &nv12)?;
     let mut opus = opus::Encoder::new(2, 128_000)?;
-    let file = File::create(path).map_err(|e| e.to_string())?;
-    let mut mp4 = mp4::Mp4::create(file, w, h, &enc.headers, Some((2, opus.pre_skip))).map_err(|e| e.to_string())?;
     let mut px = vec![0u8; (w * h * 4) as usize];
-    let mut video = Vec::new();
+    let mut frames: Vec<encode::Encoded> = Vec::new();
     let mut audio = Vec::new();
     let mut phase = 0f32;
     let t0 = std::time::Instant::now();
@@ -343,16 +369,13 @@ fn test_pattern(path: &str, codec: encode::Codec) -> Result<(), String> {
             }
         }
         gpu.upload(&mut cap, &px)?;
-        let v = enc.value + 1;
-        gpu.convert(&mut cap, [0.0, 0.0, w as f32, h as f32], [0.0, 0.0, w as f32, h as f32], None, &nv12, None, enc.timeline, v)?;
-        enc.value = v;
-        let e = enc.encode(&gpu, &nv12, i % 120 == 0)?;
-        if e.idr && !video.is_empty() {
-            let a: Vec<mp4::Sample> = std::mem::take(&mut audio);
-            mp4.fragment(&video, &a).map_err(|e| e.to_string())?;
-            video.clear();
+        let v = enc.value() + 1;
+        gpu.convert(&mut cap, [0.0, 0.0, w as f32, h as f32], [0.0, 0.0, w as f32, h as f32], None, &nv12, None, enc.timeline(), v)?;
+        enc.set_value(v);
+        enc.submit(&gpu, &nv12, i % 120 == 0)?;
+        while let Some(e) = enc.collect(&gpu, matches!(enc, AnyEnc::Vk(_)))? {
+            frames.push(e);
         }
-        video.push(mp4::Sample { data: mp4::sample(codec, &e.nals), duration: mp4::VIDEO_TS / 60, sync: e.idr });
         // 1/60 s of audio = 800 samples; emit 20 ms packets as they fill.
         if i % 3 == 2 {
             for _ in 0..(if i % 6 == 5 { 3 } else { 2 }) {
@@ -367,9 +390,23 @@ fn test_pattern(path: &str, codec: encode::Codec) -> Result<(), String> {
             }
         }
     }
+    enc.close();
+    while let Some(e) = enc.collect(&gpu, true)? {
+        frames.push(e);
+    }
+    let headers = enc.headers().cloned().ok_or("encoder returned no parameter sets")?;
+    let file = File::create(path).map_err(|e| e.to_string())?;
+    let mut mp4 = mp4::Mp4::create(file, w, h, &headers, Some((2, opus.pre_skip))).map_err(|e| e.to_string())?;
+    let mut video = Vec::new();
+    for e in &frames {
+        if e.idr && !video.is_empty() {
+            mp4.fragment(&std::mem::take(&mut video), &[]).map_err(|e| e.to_string())?;
+        }
+        video.push(mp4::Sample { data: mp4::sample(codec, &e.nals), duration: mp4::VIDEO_TS / 60, sync: e.idr });
+    }
     mp4.fragment(&video, &audio).map_err(|e| e.to_string())?;
     mp4.finish().map_err(|e| e.to_string())?;
-    eprintln!("encoded 240 frames in {:?}", t0.elapsed());
+    eprintln!("encoded {} frames in {:?}", frames.len(), t0.elapsed());
     gpu.destroy_capture(cap);
     enc.destroy(&gpu);
     gpu.destroy_nv12(nv12);

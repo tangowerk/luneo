@@ -710,12 +710,6 @@ impl Encoder {
         }
     }
 
-    /// Submit + collect in one (blocking).
-    pub fn encode(&mut self, gpu: &Gpu, input: &Nv12, idr: bool) -> Result<Encoded, String> {
-        self.submit(gpu, input, idr)?;
-        self.collect(gpu, true)?.ok_or_else(|| "nothing encoded".into())
-    }
-
     pub fn destroy(self, gpu: &Gpu) {
         let d = &gpu.device;
         unsafe {
@@ -949,5 +943,110 @@ fn h265_params(
             .max_std_pps_count(1)
             .parameters_add_info(&add);
         create_params(gpu, session, &mut info)
+    }
+}
+
+/// Which encoder a recording uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backend {
+    /// Vulkan Video, else ffmpeg VA-API, else ffmpeg libx264.
+    Auto,
+    Vulkan,
+    Vaapi,
+    X264,
+}
+
+impl Backend {
+    pub fn parse(s: &str) -> Option<Backend> {
+        match s {
+            "auto" => Some(Backend::Auto),
+            "vulkan" => Some(Backend::Vulkan),
+            "vaapi" => Some(Backend::Vaapi),
+            "x264" | "software" => Some(Backend::X264),
+            _ => None,
+        }
+    }
+}
+
+/// A Vulkan Video encoder or the ffmpeg fallback, behind one interface: the conversion signals
+/// `timeline` = `value`, `submit` takes the frame, `collect` returns frames in order.
+pub enum AnyEnc {
+    Vk(Encoder),
+    Ff(crate::ffenc::FfEnc),
+}
+
+impl AnyEnc {
+    pub fn codec(&self) -> Codec {
+        match self {
+            AnyEnc::Vk(e) => e.codec,
+            AnyEnc::Ff(e) => e.codec,
+        }
+    }
+
+    /// Parameter sets; the ffmpeg encoder has them after its first frame.
+    pub fn headers(&self) -> Option<&Headers> {
+        match self {
+            AnyEnc::Vk(e) => Some(&e.headers),
+            AnyEnc::Ff(e) => e.headers.as_ref(),
+        }
+    }
+
+    pub fn timeline(&self) -> vk::Semaphore {
+        match self {
+            AnyEnc::Vk(e) => e.timeline,
+            AnyEnc::Ff(e) => e.timeline,
+        }
+    }
+
+    pub fn value(&self) -> u64 {
+        match self {
+            AnyEnc::Vk(e) => e.value,
+            AnyEnc::Ff(e) => e.value,
+        }
+    }
+
+    pub fn set_value(&mut self, v: u64) {
+        match self {
+            AnyEnc::Vk(e) => e.value = v,
+            AnyEnc::Ff(e) => e.value = v,
+        }
+    }
+
+    /// Short description for logs ("vulkan h264", "ffmpeg vaapi h264").
+    pub fn label(&self) -> String {
+        match self {
+            AnyEnc::Vk(e) => format!("vulkan {}", e.codec.name()),
+            AnyEnc::Ff(e) => format!("ffmpeg {} {}", e.kind.name(), e.codec.name()),
+        }
+    }
+
+    pub fn submit(&mut self, gpu: &Gpu, input: &Nv12, idr: bool) -> Result<(), String> {
+        match self {
+            AnyEnc::Vk(e) => e.submit(gpu, input, idr),
+            AnyEnc::Ff(e) => e.submit(gpu, input, idr),
+        }
+    }
+
+    /// The next finished frame. Vulkan: the one in flight (waits with `block`, which frees the
+    /// input image). ffmpeg: whatever is out; waits only after [`AnyEnc::close`].
+    pub fn collect(&mut self, gpu: &Gpu, block: bool) -> Result<Option<Encoded>, String> {
+        match self {
+            AnyEnc::Vk(e) => e.collect(gpu, block),
+            AnyEnc::Ff(e) => e.collect(block),
+        }
+    }
+
+    /// No more frames will come.
+    pub fn close(&mut self) {
+        if let AnyEnc::Ff(e) = self {
+            e.close();
+        }
+    }
+
+    pub fn destroy(self, gpu: &Gpu) {
+        match self {
+            AnyEnc::Vk(e) => e.destroy(gpu),
+            AnyEnc::Ff(e) => e.destroy(gpu),
+        }
     }
 }

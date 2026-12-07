@@ -84,3 +84,29 @@ Measured on radv (Arch mesa 26.3, 780M), constant QP 22 (high):
 On this GPU H.265 brings no gain at equal QP and is much worse on fast scrolling text (its
 motion search misses the small vertical shifts the H.264 encoder finds): the default stays
 H.264. H.265 encodes take ~12–15 ms per 1600x900 frame (H.264 ~8–13 ms).
+
+## Fallback without Vulkan Video (B-054, 2026-12-07)
+
+`[capture] video_encoder = "auto"` (luneo-rec `--encoder auto|vulkan|vaapi|x264`). auto tries
+Vulkan Video with the configured codec, then with H.264, then ffmpeg with VA-API (render node of
+the capture device), then ffmpeg with libx264 (H.264 only); each fallback is a `warning` event
+with the reasons, and `started` names the encoder (`"encoder": "ffmpeg vaapi h264"`).
+
+The fallback keeps the Vulkan conversion (any Vulkan GPU, no video extensions enabled) but
+writes NV12 into a host-cached buffer instead of the encoder image. luneo-rec waits for the
+conversion, hands the frame to ffmpeg (raw NV12 on stdin, bounded queue of 3: a slow encoder
+holds the capture back) and splits ffmpeg's Annex B output at the access unit delimiters (no
+B-frames, so units come back in input order). The MP4 header is written with the first IDR,
+when the parameter sets are known. GOP 2 s, CQP with the same QP as Vulkan Video, BT.709 limited
+range in the SPS.
+
+Measured on the guest output (1600x900, 5 s of mpv testsrc2 at 60 fps):
+
+| encoder | fps | file | submit → bitstream |
+|---|---|---|---|
+| vulkan h264 | 59.5 | 2.06 MB | 14.7 ms |
+| ffmpeg vaapi h264 | 57.8 | 1.91 MB | 48 ms |
+| ffmpeg x264 (veryfast, zerolatency) | 58.5 | 2.01 MB | 34 ms |
+
+The ffmpeg probe (a one-frame trial) and start delay the first frame by ~0.3 s. `luneo-rec
+--test FILE [h264|h265] [vulkan|vaapi|x264]` encodes the test pattern through any of them.

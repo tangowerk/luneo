@@ -22,6 +22,7 @@ optdepends=(
   'tesseract: text recognition in captures'
   'tesseract-data-eng: English OCR data'
   'tesseract-data-deu: German OCR data'
+  'ffmpeg: screen recording on GPUs without Vulkan Video (VA-API or libx264)'
   'mpv: music mode playback'
   'mpv-mpris: music in the media row and media keys'
   'yt-dlp: music mode search'

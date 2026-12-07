@@ -258,6 +258,9 @@ pub struct CaptureCfg {
     /// Constant frame rate: every 1/fps slot gets a frame, also while the screen stands still
     /// (for video editors that dislike variable frame rates; bigger files, more GPU work).
     pub video_cfr: bool,
+    /// Video encoder: `auto` (Vulkan Video, else ffmpeg with VA-API, else ffmpeg libx264),
+    /// `vulkan`, `vaapi` or `x264`.
+    pub video_encoder: String,
     /// Webcam for recordings: `auto` (an external camera, else the built-in one), `off`, a
     /// device path (`/dev/video4`) or part of its name.
     pub webcam: String,
@@ -274,6 +277,7 @@ impl Default for CaptureCfg {
             video_cursor: true,
             video_codec: "h264".into(),
             video_cfr: false,
+            video_encoder: "auto".into(),
             webcam: "auto".into(),
         }
     }

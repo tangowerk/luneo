@@ -131,6 +131,7 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
         let eng = langs.lines().any(|l| l.trim() == "eng");
         push("tesseract-eng", "Programs", "Tesseract English", "OCR language data", opt(eng), String::new(), Some("tesseract-data-eng"));
     }
+    push("ffmpeg", "Programs", "ffmpeg", "recordings on GPUs without Vulkan Video", opt(has("ffmpeg")), String::new(), Some("ffmpeg"));
     push("mpv", "Programs", "mpv", "music mode playback", opt(has("mpv")), String::new(), Some("mpv"));
     let mpris = Path::new("/etc/mpv/scripts/mpris.so").exists() || Path::new("/usr/lib/mpv-mpris/mpris.so").exists();
     push("mpv-mpris", "Programs", "mpv-mpris", "music in the media row, media keys", opt(mpris), String::new(), Some("mpv-mpris"));

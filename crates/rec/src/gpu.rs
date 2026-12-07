@@ -97,10 +97,13 @@ pub struct CaptureImage {
     used: bool,
 }
 
-/// What the conversion writes into: NV12 storage buffer → encoder input image.
+/// What the conversion writes into: NV12 storage buffer → encoder input image. Without an
+/// image (readback for an outside encoder) the buffer is host-visible and mapped at `host`.
 pub struct Nv12 {
     pub w: u32,
     pub h: u32,
+    host: *const u8,
+    host_coherent: bool,
     buf: vk::Buffer,
     buf_mem: vk::DeviceMemory,
     pub image: vk::Image,
@@ -125,12 +128,14 @@ struct Push {
 
 impl Gpu {
     /// Opens the device `main_device` (dev_t from the capture session) or, without one, the
-    /// first device with an encode queue for `codec`.
-    pub fn new(main_device: Option<u64>, codec: crate::encode::Codec) -> Result<Gpu, String> {
+    /// first device with an encode queue for `codec`. `codec` None: no Vulkan Video at all, the
+    /// conversion only (frames are read back for an encoder outside Vulkan).
+    pub fn new(main_device: Option<u64>, codec: Option<crate::encode::Codec>) -> Result<Gpu, String> {
         use crate::encode::Codec;
         let (codec_ext, codec_label) = match codec {
-            Codec::H264 => (khr::video_encode_h264::NAME, "H.264"),
-            Codec::H265 => (khr::video_encode_h265::NAME, "H.265"),
+            Some(Codec::H264) => (Some(khr::video_encode_h264::NAME), "H.264"),
+            Some(Codec::H265) => (Some(khr::video_encode_h265::NAME), "H.265"),
+            None => (None, "the conversion"),
         };
         unsafe {
             // Safe: called before any other thread exists (see luneo-render: lavapipe maps LLVM).
@@ -148,7 +153,7 @@ impl Gpu {
             for pdev in instance.enumerate_physical_devices().map_err(vkerr)? {
                 let exts = instance.enumerate_device_extension_properties(pdev).map_err(vkerr)?;
                 let has = |n: &std::ffi::CStr| exts.iter().any(|x| x.extension_name_as_c_str() == Ok(n));
-                if !has(codec_ext) || !has(ext::physical_device_drm::NAME) {
+                if codec_ext.is_some_and(|e| !has(e)) || !has(ext::physical_device_drm::NAME) {
                     continue;
                 }
                 if let Some(dev) = main_device {
@@ -165,7 +170,10 @@ impl Gpu {
                 pick = Some(pdev);
                 break;
             }
-            let pdev = pick.ok_or_else(|| format!("no Vulkan device with {codec_label} video encode ({})", codec_ext.to_string_lossy()))?;
+            let pdev = pick.ok_or_else(|| match codec_ext {
+                Some(e) => format!("no Vulkan device with {codec_label} video encode ({})", e.to_string_lossy()),
+                None => "no Vulkan device for the capture".into(),
+            })?;
 
             // Queue families: graphics for the conversion, one with H.264 encode.
             let n = instance.get_physical_device_queue_family_properties2_len(pdev);
@@ -178,32 +186,36 @@ impl Gpu {
             let flags: Vec<vk::QueueFlags> = props.iter().map(|p| p.queue_family_properties.queue_flags).collect();
             drop(props);
             let qfam = flags.iter().position(|f| f.contains(vk::QueueFlags::GRAPHICS)).ok_or("no graphics queue")? as u32;
-            let enc_qfam = (0..n)
-                .find(|&i| {
-                    flags[i].contains(vk::QueueFlags::VIDEO_ENCODE_KHR)
-                        && vprops[i].video_codec_operations.contains(codec.op())
-                })
-                .ok_or_else(|| format!("no queue family with {codec_label} encode"))? as u32;
+            let enc_qfam = match codec {
+                Some(codec) => (0..n)
+                    .find(|&i| {
+                        flags[i].contains(vk::QueueFlags::VIDEO_ENCODE_KHR)
+                            && vprops[i].video_codec_operations.contains(codec.op())
+                    })
+                    .ok_or_else(|| format!("no queue family with {codec_label} encode"))? as u32,
+                None => qfam,
+            };
 
             let prio = [1.0];
-            let qinfo = [
+            let qinfo_all = [
                 vk::DeviceQueueCreateInfo::default().queue_family_index(qfam).queue_priorities(&prio),
                 vk::DeviceQueueCreateInfo::default().queue_family_index(enc_qfam).queue_priorities(&prio),
             ];
-            let ext_names = [
+            let qinfo = if enc_qfam == qfam { &qinfo_all[..1] } else { &qinfo_all[..] };
+            let mut ext_names = vec![
                 khr::external_memory_fd::NAME.as_ptr(),
                 ext::external_memory_dma_buf::NAME.as_ptr(),
                 ext::image_drm_format_modifier::NAME.as_ptr(),
                 khr::external_semaphore_fd::NAME.as_ptr(),
                 ext::queue_family_foreign::NAME.as_ptr(),
-                khr::video_queue::NAME.as_ptr(),
-                khr::video_encode_queue::NAME.as_ptr(),
-                codec_ext.as_ptr(),
             ];
+            if let Some(e) = codec_ext {
+                ext_names.extend([khr::video_queue::NAME.as_ptr(), khr::video_encode_queue::NAME.as_ptr(), e.as_ptr()]);
+            }
             let mut f13 = vk::PhysicalDeviceVulkan13Features::default().synchronization2(true);
             let mut f12 = vk::PhysicalDeviceVulkan12Features::default().timeline_semaphore(true);
             let dinfo = vk::DeviceCreateInfo::default()
-                .queue_create_infos(&qinfo)
+                .queue_create_infos(qinfo)
                 .enabled_extension_names(&ext_names)
                 .push_next(&mut f13)
                 .push_next(&mut f12);
@@ -219,7 +231,7 @@ impl Gpu {
                 )
             };
             let pool = mk_pool(qfam).map_err(vkerr)?;
-            let enc_pool = mk_pool(enc_qfam).map_err(vkerr)?;
+            let enc_pool = if enc_qfam == qfam && codec.is_none() { pool } else { mk_pool(enc_qfam).map_err(vkerr)? };
 
             let mut gpu = Gpu {
                 mem_fd: khr::external_memory_fd::Device::new(&instance, &device),
@@ -678,7 +690,64 @@ impl Gpu {
                 )
                 .map_err(vkerr)?[0];
             let fence_sem = d.create_semaphore(&vk::SemaphoreCreateInfo::default(), None).map_err(vkerr)?;
-            Ok(Nv12 { w, h, buf, buf_mem, image, view, image_mem, cmd, fence_sem })
+            Ok(Nv12 { w, h, host: std::ptr::null(), host_coherent: true, buf, buf_mem, image, view, image_mem, cmd, fence_sem })
+        }
+    }
+
+    /// The NV12 conversion target without an encoder image: a host-visible buffer the CPU
+    /// reads after the conversion ([`Gpu::read_nv12`]).
+    pub fn nv12_host(&self, w: u32, h: u32) -> Result<Nv12, String> {
+        unsafe {
+            let d = &self.device;
+            let size = (w * h * 3 / 2) as u64;
+            let buf = d
+                .create_buffer(&vk::BufferCreateInfo::default().size(size).usage(vk::BufferUsageFlags::STORAGE_BUFFER), None)
+                .map_err(vkerr)?;
+            let req = d.get_buffer_memory_requirements(buf);
+            // Cached: the CPU reads every byte (uncached device memory reads crawl).
+            let t = self
+                .memory_type(req.memory_type_bits, vk::MemoryPropertyFlags::HOST_VISIBLE, vk::MemoryPropertyFlags::HOST_CACHED)
+                .ok_or("no host-visible memory for the readback")?;
+            let host_coherent = self.mem_props.memory_types[t as usize].property_flags.contains(vk::MemoryPropertyFlags::HOST_COHERENT);
+            let buf_mem = d
+                .allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(req.size).memory_type_index(t), None)
+                .map_err(vkerr)?;
+            d.bind_buffer_memory(buf, buf_mem, 0).map_err(vkerr)?;
+            let host = d.map_memory(buf_mem, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty()).map_err(vkerr)? as *const u8;
+            let cmd = d
+                .allocate_command_buffers(
+                    &vk::CommandBufferAllocateInfo::default().command_pool(self.pool).command_buffer_count(1),
+                )
+                .map_err(vkerr)?[0];
+            let fence_sem = d.create_semaphore(&vk::SemaphoreCreateInfo::default(), None).map_err(vkerr)?;
+            Ok(Nv12 {
+                w,
+                h,
+                host,
+                host_coherent,
+                buf,
+                buf_mem,
+                image: vk::Image::null(),
+                view: vk::ImageView::null(),
+                image_mem: vk::DeviceMemory::null(),
+                cmd,
+                fence_sem,
+            })
+        }
+    }
+
+    /// The converted frame of a host NV12 target (Y plane, then interleaved UV); call after the
+    /// conversion's timeline value was reached.
+    pub fn read_nv12<'a>(&self, n: &'a Nv12) -> Result<&'a [u8], String> {
+        if n.host.is_null() {
+            return Err("NV12 target is not host-visible".into());
+        }
+        unsafe {
+            if !n.host_coherent {
+                let r = [vk::MappedMemoryRange::default().memory(n.buf_mem).offset(0).size(vk::WHOLE_SIZE)];
+                self.device.invalidate_mapped_memory_ranges(&r).map_err(vkerr)?;
+            }
+            Ok(std::slice::from_raw_parts(n.host, (n.w * n.h * 3 / 2) as usize))
         }
     }
 
@@ -748,6 +817,34 @@ impl Gpu {
             let bytes = std::slice::from_raw_parts(&push as *const Push as *const u8, std::mem::size_of::<Push>());
             d.cmd_push_constants(cmd, self.layout, vk::ShaderStageFlags::COMPUTE, 0, bytes);
             d.cmd_dispatch(cmd, (n.w / 4).div_ceil(8), (n.h / 2).div_ceil(8), 1);
+            if n.image == vk::Image::null() {
+                // Readback: the buffer goes to the host; the capture back to the compositor.
+                let bb = [vk::BufferMemoryBarrier2::default()
+                    .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+                    .src_access_mask(vk::AccessFlags2::SHADER_STORAGE_WRITE)
+                    .dst_stage_mask(vk::PipelineStageFlags2::HOST)
+                    .dst_access_mask(vk::AccessFlags2::HOST_READ)
+                    .buffer(n.buf)
+                    .size(vk::WHOLE_SIZE)];
+                let mut deps = vec![];
+                if c.dmabuf.is_some() {
+                    deps.push(
+                        vk::ImageMemoryBarrier2::default()
+                            .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+                            .src_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
+                            .dst_stage_mask(vk::PipelineStageFlags2::NONE)
+                            .old_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                            .new_layout(vk::ImageLayout::GENERAL)
+                            .src_queue_family_index(self.qfam)
+                            .dst_queue_family_index(vk::QUEUE_FAMILY_FOREIGN_EXT)
+                            .image(c.image)
+                            .subresource_range(color_range()),
+                    );
+                }
+                d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().buffer_memory_barriers(&bb).image_memory_barriers(&deps));
+                d.end_command_buffer(cmd).map_err(vkerr)?;
+                return self.submit_convert(c, n, cmd, fence, timeline, value);
+            }
             // Buffer → NV12 planes.
             let bb = [vk::BufferMemoryBarrier2::default()
                 .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
@@ -809,7 +906,22 @@ impl Gpu {
             deps.push(ib[0]);
             d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().image_memory_barriers(&deps));
             d.end_command_buffer(cmd).map_err(vkerr)?;
+            self.submit_convert(c, n, cmd, fence, timeline, value)
+        }
+    }
 
+    /// Submits a recorded conversion: waits for the capture's fence, signals `timeline`.
+    fn submit_convert(
+        &mut self,
+        c: &mut CaptureImage,
+        n: &Nv12,
+        cmd: vk::CommandBuffer,
+        fence: Option<OwnedFd>,
+        timeline: vk::Semaphore,
+        value: u64,
+    ) -> Result<(), String> {
+        unsafe {
+            let d = &self.device;
             let mut waits = Vec::new();
             if let Some(f) = fence {
                 self.sem_fd
@@ -852,6 +964,9 @@ impl Gpu {
             d.destroy_image_view(n.view, None);
             d.destroy_image(n.image, None);
             d.free_memory(n.image_mem, None);
+            if !n.host.is_null() {
+                d.unmap_memory(n.buf_mem);
+            }
             d.destroy_buffer(n.buf, None);
             d.free_memory(n.buf_mem, None);
         }
@@ -981,7 +1096,9 @@ impl Drop for Gpu {
             d.destroy_descriptor_set_layout(self.set_layout, None);
             d.destroy_sampler(self.sampler, None);
             d.destroy_command_pool(self.pool, None);
-            d.destroy_command_pool(self.enc_pool, None);
+            if self.enc_pool != self.pool {
+                d.destroy_command_pool(self.enc_pool, None);
+            }
             d.destroy_device(None);
             self.instance.destroy_instance(None);
         }

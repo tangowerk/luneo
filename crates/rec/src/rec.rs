@@ -35,7 +35,8 @@ use wayland_protocols::wp::linux_dmabuf::zv1::client::{
 
 use crate::audio::{self, Audio, Clock};
 use crate::cam::{self, Cam};
-use crate::encode::{Codec, Encoder};
+use crate::encode::{AnyEnc, Backend, Codec, Encoder};
+use crate::ffenc::{self, FfEnc};
 use crate::gpu::{self, CaptureImage, Gpu, Nv12};
 use crate::mp4::{self, Mp4, Sample};
 
@@ -56,6 +57,8 @@ pub struct Opts {
     /// Constant frame rate: every slot gets a frame (a still screen repeats the last one) and
     /// timestamps sit on the 1/fps grid.
     pub cfr: bool,
+    /// Encoder choice (auto: Vulkan Video, else ffmpeg with VA-API, else libx264).
+    pub backend: Backend,
     pub cursor: bool,
     pub desktop: bool,
     pub mic: bool,
@@ -115,7 +118,9 @@ pub struct Rec {
     /// New constraints arrived while recording (window resized).
     reconfigure: bool,
     pub gpu: Option<Gpu>,
-    enc: Option<Encoder>,
+    enc: Option<AnyEnc>,
+    /// The file until the encoder's parameter sets are known (ffmpeg: after the first frame).
+    file: Option<std::fs::File>,
     nv12: Option<Nv12>,
     caps: Vec<Cap>,
     next_cap: usize,
@@ -132,7 +137,8 @@ pub struct Rec {
     /// Encoded frame waiting for its duration: (rec ns, data, idr).
     held: Option<(u64, Vec<u8>, bool)>,
     /// Submitted frame: its rec time and submit instant.
-    in_flight: Option<(u64, std::time::Instant)>,
+    /// Submitted frames not collected yet (recording time, submit time), oldest first.
+    in_flight: std::collections::VecDeque<(u64, std::time::Instant)>,
     last_idr: u64,
     last_flush: u64,
     /// Next frame slot (rec ns) and when to ask for it (monotonic ns).
@@ -185,6 +191,7 @@ impl Rec {
             reconfigure: false,
             gpu: None,
             enc: None,
+            file: None,
             nv12: None,
             caps: Vec::new(),
             next_cap: 0,
@@ -198,7 +205,7 @@ impl Rec {
             video: Vec::new(),
             audio_samples: Vec::new(),
             held: None,
-            in_flight: None,
+            in_flight: Default::default(),
             last_idr: 0,
             last_flush: 0,
             slot: 0,
@@ -298,40 +305,80 @@ impl Rec {
     pub fn setup(&mut self) -> Result<(), String> {
         let c = self.constraints.clone().ok_or("no capture constraints")?;
         let (sw, sh) = c.size.ok_or("capture without a buffer size")?;
-        let mut codec = self.opts.codec;
-        let gpu = match Gpu::new(c.device, codec) {
-            Ok(g) => g,
-            Err(e) if codec != Codec::H264 => {
-                self.event(serde_json::json!({"event": "warning", "message": format!("{e}; recording H.264")}));
-                codec = Codec::H264;
-                Gpu::new(c.device, codec)?
-            }
-            Err(e) => return Err(e),
-        };
         // Video size: the crop, or the source; even numbers for 4:2:0.
         let (w, h) = match &self.opts.source {
             Source::Output { crop: Some(r), .. } => (r[2], r[3]),
             _ => (sw, sh),
         };
         let (w, h) = ((w & !1).max(2), (h & !1).max(2));
-        let (enc, nv12) = match Encoder::new(&gpu, codec, w, h, self.opts.qp) {
-            Ok(r) => r,
-            Err(e) if codec != Codec::H264 => {
-                // The device has the extension but can't do this size or profile: start over
-                // with H.264 on a fresh device.
-                self.event(serde_json::json!({"event": "warning", "message": format!("{} encoder: {e}; recording H.264", codec.name())}));
-                drop(gpu);
-                codec = Codec::H264;
-                let g = Gpu::new(c.device, codec)?;
-                let r = Encoder::new(&g, codec, w, h, self.opts.qp)?;
-                return self.setup_with(g, r, c, w, h);
-            }
-            Err(e) => return Err(e),
-        };
-        self.setup_with(gpu, (enc, nv12), c, w, h)
+        let (gpu, enc, nv12) = self.open_encoder(c.device, w, h)?;
+        self.setup_with(gpu, enc, nv12, c, w, h)
     }
 
-    fn setup_with(&mut self, gpu: Gpu, (enc, nv12): (Encoder, crate::gpu::Nv12), c: Constraints, w: u32, h: u32) -> Result<(), String> {
+    /// The first encoder that works, in the order the backend allows: Vulkan Video with the
+    /// codec asked for, with H.264, then ffmpeg (VA-API, libx264). A fallback is reported as a
+    /// warning with the reason.
+    fn open_encoder(&mut self, device: Option<u64>, w: u32, h: u32) -> Result<(Gpu, AnyEnc, crate::gpu::Nv12), String> {
+        let want = self.opts.codec;
+        let qp = self.opts.qp;
+        let mut tried: Vec<String> = Vec::new();
+        let b = self.opts.backend;
+        if matches!(b, Backend::Auto | Backend::Vulkan) {
+            let mut codecs = vec![want];
+            if want != Codec::H264 {
+                codecs.push(Codec::H264);
+            }
+            for codec in codecs {
+                let r = Gpu::new(device, Some(codec)).and_then(|g| Encoder::new(&g, codec, w, h, qp).map(|(e, n)| (g, e, n)));
+                match r {
+                    Ok((g, e, n)) => {
+                        if !tried.is_empty() {
+                            self.warn(format!("{}; recording {}", tried.join("; "), codec.name()));
+                        }
+                        return Ok((g, AnyEnc::Vk(e), n));
+                    }
+                    Err(e) => tried.push(format!("vulkan {}: {e}", codec.name())),
+                }
+            }
+        }
+        let kinds: &[ffenc::Kind] = match b {
+            Backend::Auto => &[ffenc::Kind::Vaapi, ffenc::Kind::X264],
+            Backend::Vaapi => &[ffenc::Kind::Vaapi],
+            Backend::X264 => &[ffenc::Kind::X264],
+            Backend::Vulkan => &[],
+        };
+        let node = ffenc::render_node(device);
+        let (aw, ah) = (w.next_multiple_of(16), h.next_multiple_of(16));
+        for &kind in kinds {
+            let codec = if kind == ffenc::Kind::X264 { Codec::H264 } else { want };
+            let r = ffenc::available(kind, codec, &node).and_then(|_| {
+                let g = Gpu::new(device, None)?;
+                let n = g.nv12_host(aw, ah)?;
+                let e = FfEnc::new(&g, kind, codec, &node, w, h, aw, ah, qp, self.opts.fps)?;
+                Ok((g, e, n))
+            });
+            match r {
+                Ok((g, e, n)) => {
+                    let msg = if tried.is_empty() {
+                        format!("recording with ffmpeg {}", kind.name())
+                    } else {
+                        format!("{}; recording with ffmpeg {}", tried.join("; "), kind.name())
+                    };
+                    self.warn(msg);
+                    return Ok((g, AnyEnc::Ff(e), n));
+                }
+                Err(e) => tried.push(e),
+            }
+        }
+        Err(format!("no video encoder: {}", tried.join("; ")))
+    }
+
+    fn warn(&mut self, message: String) {
+        eprintln!("luneo-rec: {message}");
+        self.event(serde_json::json!({"event": "warning", "message": message}));
+    }
+
+    fn setup_with(&mut self, gpu: Gpu, enc: AnyEnc, nv12: crate::gpu::Nv12, c: Constraints, w: u32, h: u32) -> Result<(), String> {
         self.w = w;
         self.h = h;
         let mut gpu = gpu;
@@ -364,9 +411,20 @@ impl Rec {
                 Err(e) => self.event(serde_json::json!({"event": "warning", "message": format!("no audio: {e}")})),
             }
         }
-        let enc = self.enc.as_ref().expect("set");
-        let mp4 = Mp4::create(file, w, h, &enc.headers, self.audio.as_ref().map(|a| (2, a.pre_skip())))
+        self.file = Some(file);
+        self.open_mp4()
+    }
+
+    /// Writes the file header once the encoder's parameter sets are known.
+    fn open_mp4(&mut self) -> Result<(), String> {
+        if self.mp4.is_some() {
+            return Ok(());
+        }
+        let Some(headers) = self.enc.as_ref().and_then(|e| e.headers()).cloned() else { return Ok(()) };
+        let Some(file) = self.file.take() else { return Ok(()) };
+        let mp4 = Mp4::create(file, self.w, self.h, &headers, self.audio.as_ref().map(|a| (2, a.pre_skip())))
             .map_err(|e| format!("{}: {e}", self.opts.path.display()))?;
+        self.stats.bytes = mp4.bytes;
         self.mp4 = Some(mp4);
         Ok(())
     }
@@ -487,6 +545,7 @@ impl Rec {
         self.want_at = Some(now);
         self.event(serde_json::json!({
             "event": "started", "path": self.opts.path, "w": self.w, "h": self.h,
+            "encoder": self.enc.as_ref().map(AnyEnc::label),
             "audio": self.audio.is_some(),
             "camera": self.cam_dev.as_ref().map(|d| d.card.clone()),
         }));
@@ -666,39 +725,42 @@ impl Rec {
             }
         };
         let fence = cap.img.dmabuf.as_ref().and_then(gpu::export_sync_file);
-        let v = enc.value + 1;
-        gpu.convert(&mut cap.img, src, dst, cam_draw, nv12, fence, enc.timeline, v)?;
-        enc.value = v;
+        let v = enc.value() + 1;
+        gpu.convert(&mut cap.img, src, dst, cam_draw, nv12, fence, enc.timeline(), v)?;
+        enc.set_value(v);
         let idr = self.stats.frames == 0 || rec.saturating_sub(self.last_idr) >= GOP_NS;
         enc.submit(gpu, nv12, idr)?;
         if idr {
             self.last_idr = rec;
         }
         self.stats.frames += 1;
-        self.in_flight = Some((rec, std::time::Instant::now()));
+        self.in_flight.push_back((rec, std::time::Instant::now()));
         Ok(())
     }
 
-    /// Takes the submitted frame's bitstream if it is ready (waits with `block`).
+    /// Takes the finished frames' bitstreams (waits with `block`, see [`AnyEnc::collect`]).
     fn collect(&mut self, block: bool) -> Result<(), String> {
-        let Some((rec, t)) = self.in_flight else { return Ok(()) };
-        let (Some(gpu), Some(enc)) = (self.gpu.as_ref(), self.enc.as_mut()) else { return Ok(()) };
-        let Some(e) = enc.collect(gpu, block)? else { return Ok(()) };
-        self.in_flight = None;
-        let ms = t.elapsed().as_secs_f64() * 1000.0;
-        self.stats.encode_ms_max = self.stats.encode_ms_max.max(ms);
-        self.stats.encode_ms_sum += ms;
-        let data = mp4::sample(enc.codec, &e.nals);
-        if let Some((prev, d, sync)) = self.held.take() {
-            let gap = rec.saturating_sub(prev);
-            self.stats.max_gap_ms = self.stats.max_gap_ms.max(gap as f64 / 1e6);
-            self.video.push(Sample { data: d, duration: span_ticks(prev, rec), sync });
-        }
-        // An IDR starts a new fragment: write what came before it.
-        let flush = e.idr && !self.video.is_empty();
-        self.held = Some((rec, data, e.idr));
-        if flush {
-            self.flush(rec);
+        while !self.in_flight.is_empty() {
+            let (Some(gpu), Some(enc)) = (self.gpu.as_ref(), self.enc.as_mut()) else { return Ok(()) };
+            let Some(e) = enc.collect(gpu, block)? else { return Ok(()) };
+            let codec = enc.codec();
+            let Some((rec, t)) = self.in_flight.pop_front() else { return Ok(()) };
+            self.open_mp4()?;
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            self.stats.encode_ms_max = self.stats.encode_ms_max.max(ms);
+            self.stats.encode_ms_sum += ms;
+            let data = mp4::sample(codec, &e.nals);
+            if let Some((prev, d, sync)) = self.held.take() {
+                let gap = rec.saturating_sub(prev);
+                self.stats.max_gap_ms = self.stats.max_gap_ms.max(gap as f64 / 1e6);
+                self.video.push(Sample { data: d, duration: span_ticks(prev, rec), sync });
+            }
+            // An IDR starts a new fragment: write what came before it.
+            let flush = e.idr && !self.video.is_empty();
+            self.held = Some((rec, data, e.idr));
+            if flush {
+                self.flush(rec);
+            }
         }
         Ok(())
     }
@@ -745,6 +807,9 @@ impl Rec {
         let end = self.clock.rec_ns(now).unwrap_or(0);
         if let Some((frame, _)) = self.frame.take() {
             frame.destroy();
+        }
+        if let Some(e) = self.enc.as_mut() {
+            e.close();
         }
         if let Err(e) = self.collect(true) {
             self.event(serde_json::json!({"event": "error", "message": e}));

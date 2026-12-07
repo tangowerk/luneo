@@ -11,6 +11,7 @@ that needs root, a system package or a system service adds its row here when it 
 | `upower` | battery, power source | UPower on the system bus | present | `depends` |
 | NetworkManager | network mode, wired check | NM on the system bus | present | `optdepends` |
 | `yt-dlp` | music mode: YouTube search and streams (B-100) | `yt-dlp --version` | installed with pacman 2026-12-05 | `optdepends` |
+| `ffmpeg` (+ the GPU's VA-API driver, e.g. mesa for AMD, `intel-media-driver`) | screen recording where the GPU has no Vulkan Video encode (B-054): luneo-rec feeds ffmpeg NV12 frames (VA-API, else libx264) | `ffmpeg -encoders \| grep h264_vaapi` | present | `optdepends` |
 | `mpv` | music mode: playback (B-100) | `mpv --version` | present | `optdepends` |
 | `mpv-mpris` | music in the media row, media keys (B-100) | `/etc/mpv/scripts/mpris.so` | installed with pacman 2026-12-05 | `optdepends` |
 | BlueZ | Bluetooth mode | `org.bluez` on the system bus | present | `optdepends` |
