@@ -52,7 +52,16 @@ pub struct Monitor {
     pub mirror_of: String,
     #[serde(rename(deserialize = "activeWorkspace"))]
     pub active_workspace: WsRef,
+    /// The special workspace shown over this monitor (name empty: none).
+    #[serde(rename(deserialize = "specialWorkspace"), default)]
+    pub special_workspace: SpecialRef,
     pub focused: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+pub struct SpecialRef {
+    #[serde(default)]
+    pub name: String,
 }
 
 
@@ -110,6 +119,9 @@ pub struct Client {
     pub size: (i64, i64),
     #[serde(default)]
     pub floating: bool,
+    /// Pinned floating windows are drawn above the others on every workspace.
+    #[serde(default)]
+    pub pinned: bool,
     #[serde(default)]
     pub hidden: bool,
     #[serde(default)]

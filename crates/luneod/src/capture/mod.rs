@@ -247,14 +247,30 @@ pub(crate) fn user_outputs(app: &App) -> Vec<Out> {
     v
 }
 
-/// Windows on the visible workspaces, topmost first (floating above tiled, then by focus).
+/// Windows on the visible workspaces, topmost first (B-074). Hyprland lists its windows in
+/// stacking order, bottom first (a raise moves a window to the end, also without focus); an
+/// open special workspace lies above the normal one, and within a workspace fullscreen, pinned
+/// and floating windows above tiled ones.
 pub fn windows(app: &App) -> Vec<Win> {
     let Some(h) = app.core.hypr.as_ref() else { return Vec::new() };
     let visible: Vec<i64> = h.model.monitors.iter().map(|m| m.active_workspace.id).collect();
-    let mut cl = h.clients().unwrap_or_default();
-    cl.retain(|c| c.mapped && !c.hidden && visible.contains(&c.workspace.id) && c.size.0 > 0 && c.size.1 > 0);
-    cl.sort_by_key(|c| (c.fullscreen == 0, !c.floating, c.focus_history));
+    let special: Vec<&str> =
+        h.model.monitors.iter().map(|m| m.special_workspace.name.as_str()).filter(|n| !n.is_empty()).collect();
+    let cl = h.clients().unwrap_or_default();
+    let mut cl: Vec<(usize, crate::hypr::Client)> = cl
+        .into_iter()
+        .enumerate()
+        .filter(|(_, c)| {
+            let on_special = special.contains(&c.workspace.name.as_str());
+            c.mapped && !c.hidden && (on_special || visible.contains(&c.workspace.id)) && c.size.0 > 0 && c.size.1 > 0
+        })
+        .collect();
+    cl.sort_by_key(|(i, c)| {
+        let on_special = special.contains(&c.workspace.name.as_str());
+        (!on_special, c.fullscreen == 0, !c.pinned, !c.floating, std::cmp::Reverse(*i))
+    });
     cl.into_iter()
+        .map(|(_, c)| c)
         .map(|c| Win {
             stable: c.stable_id,
             address: c.address,
@@ -1399,6 +1415,8 @@ pub fn state(app: &App) -> serde_json::Value {
             "mode": s.mode.label(),
             "outputs": s.outs.iter().map(|o| &o.name).collect::<Vec<_>>(),
             "windows": s.wins.len(),
+            // Topmost first: the order a click picks in.
+            "window_titles": s.wins.iter().map(|w| &w.title).collect::<Vec<_>>(),
             "frozen": s.frozen.len(),
         })),
         "countdown": app.cap.pill.as_ref().map(|p| p.left),
