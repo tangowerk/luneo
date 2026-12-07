@@ -3269,6 +3269,15 @@ pub fn click_row(app: &mut App, i: usize) {
         p.query = "<".into();
         p.cursor = 1;
     } else {
+        // Pickers: a click on another row only selects it (the preview follows, like ↑↓);
+        // a click on the selected row or Enter applies it.
+        let picker = matches!(p.mode, Mode::Themes | Mode::Backgrounds) && p.sub.is_none();
+        if picker && p.sel != i {
+            p.sel = i;
+            sync_preview(app);
+            draw(app);
+            return;
+        }
         match &mut p.sub {
             Some(s) => s.sel = i,
             None => p.sel = i,
@@ -3930,7 +3939,7 @@ pub fn footer(p: &Palette, ai: Option<&AiView>, area: Area) -> (String, Option<(
                     Mode::Music => format!("type to search YouTube · enter plays from there on · media keys pause / skip · {back}"),
                     Mode::Network if p.sub.is_some() => "enter run · esc back".to_string(),
                     Mode::Network => format!("enter connect / disconnect · tab actions · type to filter · {back}"),
-                    Mode::Themes | Mode::Backgrounds => format!("↑↓ preview · enter apply · type to filter · {back}"),
+                    Mode::Themes | Mode::Backgrounds => format!("↑↓/click preview · enter/click again apply · type to filter · {back}"),
                     Mode::All if p.sub.is_some() => "enter run · esc back".to_string(),
                     Mode::All if p.query.is_empty() => "↑↓←→ move · enter open · tab actions · type to search · F1 keys · esc close".to_string(),
                     Mode::All => "enter run · tab actions · ←→ cursor · esc clear".to_string(),

@@ -332,6 +332,11 @@ fn adopt(app: &mut App) {
 // logind
 
 pub fn start(app: &mut App) {
+    // A guest shares the user's runtime dir and logind session: it must neither adopt the user's
+    // lock screen (which sealed all agent input in the guest) nor follow or set their lock state.
+    if crate::guest() {
+        return;
+    }
     adopt(app);
     let conn = match dbus::channel::Channel::get_private(dbus::channel::BusType::System) {
         Ok(mut ch) => {
