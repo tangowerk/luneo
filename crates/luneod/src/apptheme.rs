@@ -52,9 +52,9 @@ pub struct State {
 
 const EMBER: &[(&str, &str)] = &[
     ("mode", "dark"),
-    ("background", "#121212"),
-    ("dark_background", "#0d0d0d"),
-    ("darker_background", "#090909"),
+    ("background", "#000000"),
+    ("dark_background", "#000000"),
+    ("darker_background", "#000000"),
     ("lighter_background", "#1e1e1e"),
     ("foreground", "#bebebe"),
     ("dark_foreground", "#555555"),
@@ -65,7 +65,7 @@ const EMBER: &[(&str, &str)] = &[
     ("selection_foreground", "#bebebe"),
     ("cursor", "#bebebe"),
     ("border_inactive", "#595959aa"),
-    ("color0", "#121212"),
+    ("color0", "#000000"),
     ("color1", "#d35f5f"),
     ("color2", "#ffc107"),
     ("color3", "#b91c1c"),
@@ -777,8 +777,8 @@ mod tests {
     #[test]
     fn placeholders() {
         let v = v();
-        assert_eq!(render("a {{ background }} b", &v).unwrap(), "a #121212 b");
-        assert_eq!(render("{{background_strip}}", &v).unwrap(), "121212");
+        assert_eq!(render("a {{ background }} b", &v).unwrap(), "a #000000 b");
+        assert_eq!(render("{{background_strip}}", &v).unwrap(), "000000");
         assert_eq!(render("{{ red_rgb }}", &v).unwrap(), "211, 95, 95");
         assert_eq!(render("{{ bright_blue }} {{ purple }} {{ theme }}", &v).unwrap(), "#f59e0b #d35f5f ember");
         assert_eq!(render("{{ border_inactive_strip }}", &v).unwrap(), "595959aa");
@@ -830,8 +830,8 @@ mod tests {
     #[test]
     fn osc_sequence() {
         let s = osc(&v());
-        assert!(s.starts_with("\x1b]4;0;#121212\x1b\\"));
-        assert!(s.contains("\x1b]11;#121212\x1b\\"));
+        assert!(s.starts_with("\x1b]4;0;#000000\x1b\\"));
+        assert!(s.contains("\x1b]11;#000000\x1b\\"));
         assert_eq!(s.matches("\x1b]").count(), 21);
     }
 
