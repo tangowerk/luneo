@@ -171,13 +171,8 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
     if action.is_none() && !agent_tool_ {
         return text(format!("unknown tool {}", p.tool), true);
     }
-    // The palette's own claude-code request: submitting it was the user's permission.
-    if let Some(sid) = p.session {
-        let live = app.core.ai.session.as_ref().is_some_and(|s| s.id == sid);
-        return session_tool(app, client, req, &p.tool, args, action, live);
-    }
-    // Actions that only read (notify.list …) need no grant. Class ReadOnly alone isn't enough:
-    // it also covers actions without undo that do change something (lock, suspend, eject …).
+    // A search answers with its tracks once yt-dlp is done (for the palette's own session too:
+    // the plain action only starts the search and returns nothing to play).
     if let Some(info) = &action
         && info.name == "music.search"
     {
@@ -206,6 +201,13 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
         );
         return None;
     }
+    // The palette's own claude-code request: submitting it was the user's permission.
+    if let Some(sid) = p.session {
+        let live = app.core.ai.session.as_ref().is_some_and(|s| s.id == sid);
+        return session_tool(app, client, req, &p.tool, args, action, live);
+    }
+    // Actions that only read (notify.list …) need no grant. Class ReadOnly alone isn't enough:
+    // it also covers actions without undo that do change something (lock, suspend, eject …).
     if let Some(info) = &action
         && info.class == Class::ReadOnly
         && READS.contains(&info.name.as_str())

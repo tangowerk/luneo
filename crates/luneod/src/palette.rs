@@ -1197,20 +1197,30 @@ fn net_entries(app: &App, mode: bool) -> Vec<Entry> {
 }
 
 /// Music rows: what plays (Enter stops it), the search state, then the results (Enter plays from
-/// there on).
+/// there on). The rows above the results never come and go (a result under the pointer stays
+/// under it, B-demo #8): the player row is always there, and a search running over shown
+/// results is told in their group title.
 fn music_entries(app: &App) -> Vec<Entry> {
     let m = &app.ui.music;
     let mut v = Vec::new();
-    if let Some((_, tracks)) = &m.player {
-        let now = tracks.first().map_or(String::new(), |t| t.title.clone());
-        let mut e = Entry::new(Kind::System, "music:stop", "Stop", format!("playing: {now}"), call("music.stop", json!({})));
-        e.glyph = Some("\u{f04db}");
-        e.tag = Some("playing");
-        e.group = "Playing".into();
-        v.push(e);
-    }
+    let mut e = match &m.player {
+        Some((_, tracks)) => {
+            let now = tracks.first().map_or(String::new(), |t| t.title.clone());
+            let mut e = Entry::new(Kind::System, "music:stop", "Stop", format!("playing: {now}"), call("music.stop", json!({})));
+            e.tag = Some("playing");
+            e
+        }
+        None => {
+            let mut e = Entry::new(Kind::System, "music:idle", "Nothing playing", "a result plays from there on", Run::None);
+            e.tag = Some("");
+            e
+        }
+    };
+    e.glyph = Some("\u{f04db}");
+    e.group = "Playing".into();
+    v.push(e);
     let q = app.ui.pal.open.as_ref().map_or(String::new(), |p| p.query.trim().to_string());
-    if let Some(s) = &m.searching {
+    if let Some(s) = m.searching.as_ref().filter(|_| m.results.is_empty()) {
         let mut e = Entry::new(Kind::System, "music:searching", format!("Searching YouTube for \"{s}\" …"), "", Run::None);
         e.glyph = Some("\u{f0349}");
         e.tag = Some("");
@@ -1234,7 +1244,11 @@ fn music_entries(app: &App) -> Vec<Entry> {
         let mut e = Entry::new(Kind::System, format!("music:{}", t.id), t.title.clone(), t.detail(), call("music.play", json!({ "tracks": rest })));
         e.glyph = Some("\u{f075a}");
         e.tag = Some("youtube");
-        e.group = if m.query.is_empty() { "Results".into() } else { format!("Results for \"{}\"", m.query) };
+        e.group = match &m.searching {
+            Some(s) => format!("Searching YouTube for \"{s}\" …"),
+            None if m.query.is_empty() => "Results".into(),
+            None => format!("Results for \"{}\"", m.query),
+        };
         v.push(e);
     }
     v
@@ -1283,6 +1297,7 @@ fn mode_changed(app: &mut App) {
         && let Some(i) = p.results.iter().position(|e| e.key == k)
     {
         p.sel = i;
+        skip_idle(p);
     }
 }
 
@@ -1862,6 +1877,17 @@ fn search(app: &mut App) {
     p.results = results;
     p.sel = 0;
     p.scroll = 0;
+    skip_idle(p);
+}
+
+/// Music mode: the "Nothing playing" row is never the selection while results follow it (Enter
+/// after typing plays the first result).
+fn skip_idle(p: &mut Palette) {
+    if p.results.get(p.sel).is_some_and(|e| e.key == "music:idle")
+        && let Some(i) = p.results.iter().position(|e| e.tag == Some("youtube"))
+    {
+        p.sel = i;
+    }
 }
 
 /// Search results of the full palette under group headings (Apps, Windows, Keys …): groups in the
