@@ -104,8 +104,12 @@ fn encoder_args(kind: Kind, codec: Codec, qp: i32, gop: u32) -> Vec<String> {
     }
     a.extend(["-bf".into(), "0".into(), "-g".into(), gop.to_string()]);
     // The conversion writes BT.709 limited range; say so in the SPS as the MP4 `colr` does.
-    for (k, v) in [("-color_primaries", "bt709"), ("-color_trc", "bt709"), ("-colorspace", "bt709"), ("-color_range", "tv")] {
-        a.extend([k.into(), v.into()]);
+    // As frame properties before any upload: output options would make ffmpeg insert a
+    // scaler after hwupload, which VA-API frames can't pass.
+    const PARAMS: &str = "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv";
+    match a.iter().position(|x| x == "-vf") {
+        Some(i) => a[i + 1] = format!("{PARAMS},{}", a[i + 1]),
+        None => a.splice(0..0, ["-vf".to_string(), PARAMS.to_string()]).for_each(drop),
     }
     a
 }
