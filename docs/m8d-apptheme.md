@@ -84,3 +84,4 @@ user's own configs is changed for these):
 | `fzf.sh` | `source` it in the shell rc (`FZF_DEFAULT_OPTS`) | new shells |
 | `fish.theme` | link into `~/.config/fish/themes/luneo.theme`, `fish_config theme save luneo` | after save |
 | `wofi.css` | `wofi --style …` or link `~/.config/wofi/style.css` | next start |
+| `gtk/gtk-3.0.css`, `gtk/gtk-4.0.css` | luneod adds an `@import` at the top of `~/.config/gtk-{3,4}.0/gtk.css` itself (backup, `luneo uninstall` removes it); window/view/headerbar/sidebar backgrounds = `background`, cards/popovers = `lighter_background` | next app start |

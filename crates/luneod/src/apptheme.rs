@@ -564,6 +564,48 @@ fn gtk(app: &mut App, p: &Palette) {
     remember("gtk", &want);
 }
 
+/// Comment above the import line luneod adds to the user's gtk.css (`luneo uninstall` drops both).
+pub const GTK_CSS_COMMENT: &str = "/* luneo's colours (luneo uninstall removes this line) */";
+
+/// Makes `~/.config/gtk-{3,4}.0/gtk.css` import luneo's rendered `gtk/gtk-*.css` (window
+/// backgrounds from the palette), once: the file is created when missing, an existing one is
+/// backed up and keeps its content below the import (CSS wants `@import` first).
+fn gtk_css(app: &mut App) {
+    for v in ["3.0", "4.0"] {
+        let rendered = out_dir().join(format!("gtk/gtk-{v}.css"));
+        if !rendered.is_file() {
+            continue;
+        }
+        let path = config_home().join(format!("gtk-{v}/gtk.css"));
+        let line = format!("@import url(\"file://{}\");", rendered.display());
+        let cur = std::fs::read_to_string(&path).unwrap_or_default();
+        if cur.lines().any(|l| l.trim() == line) {
+            continue;
+        }
+        match add_gtk_import(&path, &cur, &line) {
+            Ok(()) => app.core.apptheme.hooks.push(format!("gtk-{v}/gtk.css: import added")),
+            Err(e) => app.core.apptheme.errors.push(format!("{}: {e}", path.display())),
+        }
+    }
+}
+
+fn add_gtk_import(path: &Path, cur: &str, line: &str) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    if path.exists() {
+        let bak = format!("{}.luneo-bak-{}", path.display(), crate::hyprconf::stamp());
+        std::fs::copy(path, &bak).map_err(|e| format!("{bak}: {e}"))?;
+    }
+    // An older import of luneo's file (other path) is replaced, not kept twice.
+    let rest: String = cur
+        .split_inclusive('\n')
+        .filter(|l| l.trim() != GTK_CSS_COMMENT && !(l.trim_start().starts_with("@import") && l.contains("/luneo/theme/")))
+        .collect();
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    std::fs::write(&real, format!("{GTK_CSS_COMMENT}\n{line}\n{rest}")).map_err(|e| format!("{}: {e}", real.display()))
+}
+
 fn browser(app: &mut App, p: &Palette, ps: &[Proc]) {
     let Some(bg) = p.get("browser").or_else(|| p.get("background")) else { return };
     let color: String = bg.chars().skip(1).take(6).collect::<String>().to_lowercase();
@@ -708,6 +750,7 @@ pub fn sync(app: &mut App) {
         }
     }
     gtk(app, &pal);
+    gtk_css(app);
     let ps = if ps.is_empty() { procs() } else { ps };
     browser(app, &pal, &ps);
     app.core.apptheme.ms = t0.elapsed().as_secs_f64() * 1000.0;

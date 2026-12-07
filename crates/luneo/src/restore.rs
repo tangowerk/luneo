@@ -20,6 +20,8 @@ const LOADER_MARKER: &str = "-- luneo: generated Hyprland config";
 const APPTHEME_DIR: &str = "/luneo/theme/";
 /// The comment Setup → System writes above an include line (setup_system.rs).
 const INCLUDE_COMMENT: &str = "# luneo's colours (luneo uninstall removes this line)";
+/// The same above the `@import` in gtk-{3,4}.0/gtk.css (luneod's `apptheme::GTK_CSS_COMMENT`).
+const CSS_INCLUDE_COMMENT: &str = "/* luneo's colours (luneo uninstall removes this line) */";
 /// Marker of luneo's shader copy (focusfx::MARKER).
 const SHADER_MARKER: &str = "// luneo: generated, do not edit";
 /// GTK keys luneo sets on a theme switch (apptheme.rs); their values before the first one are
@@ -119,7 +121,7 @@ pub fn drop_theme_include(text: &str) -> Option<String> {
     }
     let mut out = String::with_capacity(text.len());
     for line in text.split_inclusive('\n') {
-        if line.trim() == INCLUDE_COMMENT {
+        if line.trim() == INCLUDE_COMMENT || line.trim() == CSS_INCLUDE_COMMENT {
             continue;
         }
         if !line.contains(APPTHEME_DIR) {
@@ -137,7 +139,7 @@ pub fn drop_theme_include(text: &str) -> Option<String> {
             out.push_str(&line[b..]);
             continue;
         }
-        let whole = ["include", "config-file", "import", "source", "\"", "'"].iter().any(|k| t.starts_with(k));
+        let whole = ["include", "config-file", "import", "@import", "source", "\"", "'"].iter().any(|k| t.starts_with(k));
         if !whole {
             out.push_str(line);
         }
@@ -215,7 +217,7 @@ fn plan() -> (Vec<Step>, Vec<String>) {
     }
 
     // App theming (M8d, B-088): include lines and imports of luneo's rendered files.
-    for name in ["kitty/kitty.conf", "foot/foot.ini", "alacritty/alacritty.toml", "ghostty/config"] {
+    for name in ["kitty/kitty.conf", "foot/foot.ini", "alacritty/alacritty.toml", "ghostty/config", "gtk-3.0/gtk.css", "gtk-4.0/gtk.css"] {
         let file = cfg.join(name);
         let Ok(cur) = std::fs::read_to_string(&file) else { continue };
         let Some(text) = drop_theme_include(&cur) else { continue };
@@ -418,6 +420,8 @@ mod tests {
         assert_eq!(drop_theme_include(added).unwrap(), "font_size 11\n");
         let ghostty = "config-file = ~/.local/state/luneo/theme/ghostty.conf\n";
         assert_eq!(drop_theme_include(ghostty).unwrap(), "");
+        let css = "/* luneo's colours (luneo uninstall removes this line) */\n@import url(\"file:///s/luneo/theme/gtk/gtk-4.0.css\");\nwindow { }\n";
+        assert_eq!(drop_theme_include(css).unwrap(), "window { }\n");
         assert!(drop_theme_include("include other.conf\n").is_none());
         // A line that only mentions the path in a comment-like value stays.
         assert_eq!(drop_theme_include("# see /x/luneo/theme/kitty.conf\n").unwrap(), "# see /x/luneo/theme/kitty.conf\n");
