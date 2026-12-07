@@ -378,19 +378,24 @@ pub fn with_ref(app: &mut App, mut args: Json, reply: Reply, then: impl FnOnce(&
         if args.get("x").is_some() || args.get("y").is_some() || args.get("image").is_some() {
             return reply(app, Err("give either ref or x, y".into()));
         }
-        return match crate::card::ref_point(app, &rs) {
-            Ok((x, y)) => {
-                if let Some(o) = args.as_object_mut() {
-                    o.remove("ref");
-                    o.remove("window");
-                    o.insert("x".into(), json!(x));
-                    o.insert("y".into(), json!(y));
-                    o.insert("global".into(), json!(true));
+        let r2 = rs.clone();
+        return crate::card::settled(
+            app,
+            move |app| crate::card::ref_point(app, &r2),
+            move |app, r| match r {
+                Ok((x, y)) => {
+                    if let Some(o) = args.as_object_mut() {
+                        o.remove("ref");
+                        o.remove("window");
+                        o.insert("x".into(), json!(x));
+                        o.insert("y".into(), json!(y));
+                        o.insert("global".into(), json!(true));
+                    }
+                    then(app, args, reply)
                 }
-                then(app, args, reply)
-            }
-            Err(e) => reply(app, Err(e)),
-        };
+                Err(e) => reply(app, Err(e)),
+            },
+        );
     }
     let r = match parse_ref(&rs) {
         Ok(r) => r,

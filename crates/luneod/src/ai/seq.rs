@@ -3,6 +3,7 @@
 //! Every step goes through the normal MCP call path (grant, guest policy, journal origin); its
 //! deferred reply is caught by a hook on the request id instead of going to the client.
 
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use calloop::timer::{TimeoutAction, Timer};
@@ -24,18 +25,24 @@ pub type Hook = Box<dyn FnOnce(&mut App, Result<Json, Error>)>;
 pub fn tool() -> Json {
     json!({
         "name": TOOL,
-        "description": "Run several tool calls one after another inside luneo, with pauses, without a model round trip between them (smooth demos and flows: move, click, type, zoom, wait). steps: [{\"do\": \"group:op\" (e.g. \"mouse:move\", \"keyboard:type\", \"desktop:zoom\", \"panel:show\") plus that op's parameters, \"pause_ms\": wait after it}]; a step with only pause_ms just waits. Stops at the first failing step. Returns every step's result and the images of the last step that returned some (pass screenshot: true on the last step to see the end state). At most 60 steps, pause_ms ≤ 15000.",
+        "description": "Run several tool calls one after another inside luneo, with pauses, without a model round trip between them (smooth demos and flows: move, click, type, zoom, wait). steps: [{\"do\": \"group:op\" (e.g. \"mouse:move\", \"keyboard:type\", \"desktop:zoom\", \"panel:show\") plus that op's parameters, \"pause_ms\": wait after it}]; a step with only pause_ms just waits. Any step may take screenshot: true (a picture of the monitor ~0.4 s after it, `output` to pick one) whether or not its op has that field. Input steps wait for the user's input pause (wait_idle) unless the sequence or the step says wait_idle: false. Stops at the first failing step. Returns every step's whole result (each capped at 80 lines, the last step complete) and the images of the last step that returned some. At most 60 steps, pause_ms ≤ 15000.",
         "inputSchema": { "type": "object", "properties": {
             "steps": { "type": "array", "items": { "type": "object", "properties": {
                 "do": { "type": "string", "description": "group:op, e.g. mouse:click" },
-                "pause_ms": { "type": "number" }
-            } } }
+                "pause_ms": { "type": "number" },
+                "screenshot": { "type": "boolean", "description": "a screenshot after this step, for any op" }
+            } } },
+            "wait_idle": { "type": "boolean", "description": "default true: input steps wait (≤ 30 s each) while the user is using mouse or keyboard instead of failing" }
         }, "required": ["steps"] }
     })
 }
 
 struct Run {
     client: u64,
+    /// Input steps wait for the user's input pause unless they say otherwise.
+    wait_idle: bool,
+    /// Parameter names of every internal tool (generic step fields go only where they fit).
+    params: HashMap<String, HashSet<String>>,
     req: u64,
     agent: Option<String>,
     steps: Vec<Json>,
@@ -65,12 +72,21 @@ pub fn start(app: &mut App, client: u64, req: u64, args: Json) {
             Some(Some(_)) | None => {}
             Some(None) => return finish_with(app, client, req, &format!("step {}: do must be a string", i + 1), true),
         }
-        if o.get("do").is_none() && o.keys().any(|k| k != "pause_ms") {
+        if o.get("do").is_none() && o.keys().any(|k| k != "pause_ms" && k != "screenshot") {
             return finish_with(app, client, req, &format!("step {}: parameters without \"do\"", i + 1), true);
         }
     }
     let agent = app.cap.agent.grants.get(&client).map(|g| g.agent.clone());
-    let run = Run { client, req, agent, steps, next: 0, lines: Vec::new(), images: json!([]), start: std::time::Instant::now() };
+    let wait_idle = args.get("wait_idle").and_then(Json::as_bool).unwrap_or(true);
+    let params = super::mcp::internal_tools()
+        .into_iter()
+        .filter_map(|t| {
+            let name = t["name"].as_str()?.to_string();
+            let keys = t["inputSchema"]["properties"].as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default();
+            Some((name, keys))
+        })
+        .collect();
+    let run = Run { client, wait_idle, params, req, agent, steps, next: 0, lines: Vec::new(), images: json!([]), start: std::time::Instant::now() };
     step(app, run);
 }
 
@@ -123,27 +139,77 @@ fn step(app: &mut App, mut run: Run) {
     if args.as_object().is_some_and(|o| o.is_empty()) {
         args = json!({});
     }
+    // Generic step fields: passed on where the op has them, handled here where it doesn't.
+    let internal = super::surface::resolve(&tool, args.clone(), super::surface::Profile::Full).map(|(t, _)| t).ok();
+    let has = |k: &str| internal.as_ref().and_then(|t| run.params.get(t)).is_some_and(|p| p.contains(k));
+    let mut shot = None;
+    if let Some(o) = args.as_object_mut() {
+        if !has("screenshot") && o.remove("screenshot").and_then(|v| v.as_bool()) == Some(true) {
+            let out = if has("output") { None } else { o.remove("output").and_then(|v| v.as_str().map(String::from)) };
+            shot = Some(out);
+        }
+        if has("wait_idle") {
+            o.entry("wait_idle").or_insert(json!(run.wait_idle));
+        } else {
+            o.remove("wait_idle");
+        }
+    }
     let id = HOOK_BASE + app.cap.agent.hook_seq;
     app.cap.agent.hook_seq += 1;
     let params = json!({ "tool": tool, "args": args, "agent": run.agent, "profile": "full" });
     let client = run.client;
-    let slot = std::rc::Rc::new(std::cell::RefCell::new(Some((run, what.clone(), pause))));
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(Some((run, what.clone(), pause, shot))));
     let s2 = slot.clone();
     app.cap.agent.hooks.insert(
         id,
         Box::new(move |app: &mut App, r| {
-            if let Some((run, what, pause)) = s2.borrow_mut().take() {
-                stepped(app, run, &what, pause, r);
+            if let Some((run, what, pause, shot)) = s2.borrow_mut().take() {
+                then_shot(app, run, what, pause, shot, r);
             }
         }),
     );
     if let Some(r) = super::mcp::call(app, client, id, params) {
         app.cap.agent.hooks.remove(&id);
-        if let Some((run, what, pause)) = slot.borrow_mut().take() {
-            stepped(app, run, &what, pause, r);
+        if let Some((run, what, pause, shot)) = slot.borrow_mut().take() {
+            then_shot(app, run, what, pause, shot, r);
         }
     }
 }
+
+/// Wait before the screenshot a step asked for (like the input tools' own `screenshot`).
+const SETTLE_SHOT: Duration = Duration::from_millis(400);
+
+/// A step's screenshot, for ops that have no `screenshot` field of their own.
+fn then_shot(app: &mut App, run: Run, what: String, pause: f64, shot: Option<Option<String>>, r: Result<Json, Error>) {
+    let failed = !matches!(&r, Ok(v) if v["is_error"].as_bool() != Some(true));
+    let Some(out) = shot.filter(|_| !failed) else { return stepped(app, run, &what, pause, r) };
+    let Ok(mut v) = r else { unreachable!("checked above") };
+    crate::capture::control::later(app, SETTLE_SHOT, move |app| {
+        let args = match out {
+            Some(o) => json!({ "target": "monitor", "output": o }),
+            None => json!({ "target": "monitor" }),
+        };
+        crate::capture::agent::call(
+            app,
+            crate::capture::agent::CAPTURE,
+            args,
+            Box::new(move |app: &mut App, s| {
+                let t = v["text"].as_str().unwrap_or("").to_string();
+                match s {
+                    Ok((st, imgs)) => {
+                        v["text"] = json!(format!("{t}\n{st}"));
+                        v["images"] = json!(imgs);
+                    }
+                    Err(e) => v["text"] = json!(format!("{t}\n(screenshot failed: {e})")),
+                }
+                stepped(app, run, &what, pause, Ok(v));
+            }),
+        );
+    });
+}
+
+/// The longest result a step that isn't the last one keeps in the sequence's reply.
+const STEP_LINES: usize = 80;
 
 fn stepped(app: &mut App, mut run: Run, what: &str, pause: f64, r: Result<Json, Error>) {
     let i = run.next;
@@ -155,12 +221,22 @@ fn stepped(app: &mut App, mut run: Run, what: &str, pause: f64, r: Result<Json, 
     if imgs.as_array().is_some_and(|a| !a.is_empty()) {
         run.images = imgs;
     }
-    run.lines.push(format!("{}. {what}: {}", i + 1, text.lines().next().unwrap_or("")));
+    // The whole result (an agent reads rows, window addresses … from it), indented; long ones
+    // capped except for the last step.
+    let last = run.next == run.steps.len() || is_error;
+    let all: Vec<&str> = text.lines().collect();
+    let keep = if last { all.len() } else { all.len().min(STEP_LINES) };
+    let mut line = format!("{}. {what}: {}", i + 1, all.first().copied().unwrap_or(""));
+    for l in all.iter().take(keep).skip(1) {
+        line.push_str("\n   ");
+        line.push_str(l);
+    }
+    if keep < all.len() {
+        line.push_str(&format!("\n   … {} more lines (call it on its own for all)", all.len() - keep));
+    }
+    run.lines.push(line);
     if is_error {
-        // The whole text of the failing step: it may explain (pause, confirmation …).
-        let rest: Vec<&str> = text.lines().skip(1).collect();
-        let why = if rest.is_empty() { format!("step {} failed", i + 1) } else { format!("step {} failed: {}", i + 1, rest.join(" ")) };
-        return done(app, run, Some(why));
+        return done(app, run, Some(format!("step {} failed", i + 1)));
     }
     after(app, run, pause);
 }

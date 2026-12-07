@@ -297,7 +297,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "panel.rows",
         class: Class::ReadOnly,
-        summary: "The open panel's clickable spots: list rows (music results, settings, apps: panel:row:…), agent cards and their buttons (panel:agent:<name>[:allow|deny|reply|jump|stop]), the search field (panel:search), the quick buttons in the header (panel:quick:<name>, its ▾ arrow panel:quick:<name>:open), volume bars (panel:level:<key>, @N for N %), workspace previews (panel:workspace:<id>), media buttons (panel:media:…), notifications and their buttons, setup pages (panel:setup:<page>): ref, title, group, global logical rect [x, y, w, h]. Mouse tools take ref instead of x, y and hit the spot where it is at that moment, even when the list moved since",
+        summary: "The open panel's clickable spots: list rows (music results, settings, apps: panel:row:…), agent cards and their buttons (panel:agent:<name>[:allow|deny|reply|jump|stop]; a card shows its buttons only while the pointer is over it: move there first, a ref is resolved when the step runs), the search field (panel:search), the quick buttons in the header (panel:quick:<name>, its ▾ arrow panel:quick:<name>:open), volume bars (panel:level:<key>, @N for N %), workspace previews (panel:workspace:<id>), media buttons (panel:media:…), notifications and their buttons, setup pages (panel:setup:<page>): ref, title, group, global logical rect [x, y, w, h]. Mouse tools take ref instead of x, y and hit the spot where it is at that moment, even when the list moved since; a ref fails while the panel is closed (Escape in a mode such as audio closes the whole panel). Right after a click this waits up to 1.2 s for a panel that closes and reopens in another mode",
         schema: schema::<Empty>,
         run: panel_rows,
     },
@@ -1359,6 +1359,8 @@ struct ItemParams {
     /// Needs items: may the user dismiss it (notices always can).
     #[serde(default)]
     dismissable: bool,
+    /// How long its toast stays on screen in ms (500–60000; default the user's panel.toast_ms).
+    toast_ms: Option<u32>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -2522,8 +2524,21 @@ fn item_add(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         added: None,
         notif: None,
     };
-    let effect = format!("item {:?}", item.title);
+    let mut effect = format!("item {:?}", item.title);
     let id = if dry { item.id.clone() } else { status::add_item(app, item) };
+    if !dry {
+        if let Some(ms) = p.toast_ms {
+            crate::ui::retime_toast(app, &id, ms.clamp(500, 60_000));
+        }
+        match crate::ui::toast_on(app, &id) {
+            Some(o) => {
+                let ms = p.toast_ms.map_or(app.core.config.panel.toast_ms, |m| m.clamp(500, 60_000));
+                effect.push_str(&format!(" (toast on {o} for {:.1} s)", ms as f64 / 1000.0));
+            }
+            None if crate::card::is_open(app) => effect.push_str(" (no toast: the panel is open, the item is in its list)"),
+            None => effect.push_str(" (no toast: an unchanged item or a quieter replacement)"),
+        }
+    }
     Ok(Outcome { effect, inverse: None, key: None, state: json!({ "id": id }) })
 }
 

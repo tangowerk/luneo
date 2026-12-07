@@ -137,6 +137,8 @@ pub struct Control {
     kb_map: String,
     idle: Option<ExtIdleNotificationV1>,
     last_inject: Option<Instant>,
+    /// The agent whose tool call ran last (journal origin of what its input does in luneo).
+    inject_by: Option<String>,
     /// The user is giving input (resumed, not idle again yet).
     human: bool,
     /// Agent input waits until then.
@@ -766,7 +768,7 @@ fn finish(app: &mut App, a: &In, text: String, after: After, reply: Reply) {
 }
 
 /// Runs `f` once after `d`.
-fn later(app: &mut App, d: Duration, f: impl FnOnce(&mut App) + 'static) -> Option<RegistrationToken> {
+pub fn later(app: &mut App, d: Duration, f: impl FnOnce(&mut App) + 'static) -> Option<RegistrationToken> {
     let mut f = Some(f);
     let t = app.handle().insert_source(Timer::from_duration(d), move |_, _, app: &mut App| {
         if let Some(f) = f.take() {
@@ -907,6 +909,20 @@ pub fn ready_for_element(app: &mut App, addr: &str) -> Result<(), String> {
 /// A luneo confirmation must not take Enter or a click that may come from an agent.
 pub fn guard_confirm(app: &App) -> bool {
     app.cap.ctl.last_inject.is_some_and(|t| t.elapsed() < CONFIRM_GUARD)
+}
+
+/// How soon after an agent's input a click or key on luneo's own surfaces counts as the agent's.
+const OWN_INPUT: Duration = Duration::from_millis(400);
+
+/// The agent a click or key on luneo's own surfaces most likely came from: its input was just
+/// sent and the user isn't giving input (the compositor doesn't name the device). What that
+/// input changes is then journalled as the agent's, so desktop:undo lets it take it back.
+pub fn input_origin(app: &App) -> Option<String> {
+    let c = &app.cap.ctl;
+    if c.human || c.last_inject.is_none_or(|t| t.elapsed() > OWN_INPUT) {
+        return None;
+    }
+    c.inject_by.clone()
 }
 
 /// How long ago an agent last sent input (None: never).
@@ -1918,6 +1934,7 @@ pub fn acting(app: &mut App, client: u64, tool: &str, args: &Json) {
     if app.cap.ctl.activity.len() > 60 {
         app.cap.ctl.activity.pop_front();
     }
+    app.cap.ctl.inject_by = Some(who.clone());
     app.cap.ctl.act = Some((format!("{who} · {what}"), out, Instant::now()));
     if let Some(t) = app.cap.ctl.act_timer.take() {
         app.handle().remove(t);

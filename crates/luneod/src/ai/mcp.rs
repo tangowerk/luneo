@@ -143,7 +143,8 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
             return text("not available to the palette's AI", true);
         }
         let secs = args["timeout"].as_f64().unwrap_or(AI_WAIT_DEFAULT).clamp(0.0, AI_WAIT_MAX);
-        ai_wait(app, client, req, secs, std::time::Instant::now());
+        let turns0 = palette_turns(app);
+        ai_wait(app, client, req, secs, std::time::Instant::now(), turns0);
         return None;
     }
     if p.tool == READ_APPS {
@@ -200,6 +201,21 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
         && info.class == Class::ReadOnly
         && READS.contains(&info.name.as_str())
     {
+        // Right after an agent's click the panel may be reopening or repainting: wait for it.
+        if info.name == "panel.rows" {
+            let get = |app: &App| {
+                if crate::card::rows(app).is_empty() { Err(String::new()) } else { Ok(()) }
+            };
+            crate::card::settled(app, get, move |app, _| {
+                let r = actions::run(app, Call { name: "panel.rows".into(), params: args }, false, false, true);
+                let v = match r {
+                    Ok(r) => json!({ "text": format!("{}\n{}", r.effect, r.state), "is_error": false }),
+                    Err(e) => json!({ "text": format!("error: {}", e.message), "is_error": true }),
+                };
+                crate::ipc::reply(app, client, req, Ok(v));
+            });
+            return None;
+        }
         let r = actions::run(app, Call { name: info.name.clone(), params: args }, false, false, true);
         return match r {
             Ok(r) if !r.state.is_null() => text(format!("{}\n{}", r.effect, r.state), false),
@@ -246,12 +262,18 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
 const AI_START_GRACE: Duration = Duration::from_millis(1500);
 
 /// panel:ai_wait: replies once the palette's AI has settled (or after `secs`).
-fn ai_wait(app: &mut App, client: u64, req: u64, secs: f64, start: std::time::Instant) {
+/// Requests of the palette's own conversation so far, and whether one is running.
+fn palette_turns(app: &App) -> ((u64, usize), bool) {
+    let s = app.core.ai.session.as_ref().filter(|s| s.agent.is_none());
+    s.map_or(((0, 0), false), |s| ((s.id, s.turns.len()), s.busy.is_some()))
+}
+
+fn ai_wait(app: &mut App, client: u64, req: u64, secs: f64, start: std::time::Instant, turns0: ((u64, usize), bool)) {
     let typed = crate::capture::control::since_input(app).is_some_and(|d| d < AI_START_GRACE);
     if super::settled(app) && typed && start.elapsed() < AI_START_GRACE {
         let t = calloop::timer::Timer::from_duration(Duration::from_millis(50));
         let ok = app.handle().insert_source(t, move |_, _, app: &mut App| {
-            ai_wait(app, client, req, secs, start);
+            ai_wait(app, client, req, secs, start, turns0);
             calloop::timer::TimeoutAction::Drop
         });
         if ok.is_ok() {
@@ -263,8 +285,12 @@ fn ai_wait(app: &mut App, client: u64, req: u64, secs: f64, start: std::time::In
         app,
         Duration::from_secs_f64(left),
         Box::new(move |app: &mut App, timed_out| {
+            let ran = turns0.1 || palette_turns(app).0 != turns0.0;
             let head = if timed_out {
                 format!("still working after {secs:.0} s\n")
+            } else if !ran {
+                // Nothing was asked: the panel was closed, or the text went somewhere else.
+                "no AI request ran while waiting (nothing reached the palette's AI; anything below is older)\n".to_string()
             } else {
                 format!("settled after {:.1} s\n", start.elapsed().as_secs_f64())
             };

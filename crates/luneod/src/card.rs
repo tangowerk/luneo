@@ -769,6 +769,11 @@ fn tile(c: &mut Canvas, t: &Theme, e: &palette::Entry, x: f32, y: f32, w: f32, s
 /// a stable `ref` (mouse tools resolve it to the row's place at the moment of the click) and
 /// their global logical rectangle.
 pub fn rows(app: &App) -> Vec<Json> {
+    // The hits of a closed (or not yet repainted) card are stale: a click there would land in
+    // whatever window is underneath now.
+    if !palette::is_open(app) || !app.surface_shown(&Role::Card) {
+        return Vec::new();
+    }
     let (Some(hits), Some((gx, gy))) = (app.hits(&Role::Card), app.surface_global(&Role::Card)) else { return Vec::new() };
     let mut out = Vec::new();
     let quick = palette::quick_entries(app);
@@ -844,6 +849,37 @@ pub fn rows(app: &App) -> Vec<Json> {
 
 /// A `panel:…` ref (from panel:rows) → the centre of that row now (global logical). A level ref
 /// with `@N` (panel:level:<key>@35) points at N % of its bar.
+/// How long after an agent's input panel refs and panel:rows give the card to settle: a click
+/// that closes the panel and opens it again in another mode (Theme picker), or a mode switch
+/// whose rows appear with the next paint.
+const SETTLE_AFTER_INPUT: Duration = Duration::from_millis(1200);
+
+/// Runs `f` with the result of `get` once it succeeds, or with its error when the card isn't
+/// expected to change: no agent input was that recent and no panel is on its way to the screen
+/// (polls every 50 ms, at most [`SETTLE_AFTER_INPUT`]).
+pub fn settled<T: 'static>(
+    app: &mut App,
+    get: impl Fn(&App) -> Result<T, String> + 'static,
+    f: impl FnOnce(&mut App, Result<T, String>) + 'static,
+) {
+    settle_poll(app, Instant::now() + SETTLE_AFTER_INPUT, get, f);
+}
+
+fn settle_poll<T: 'static>(
+    app: &mut App,
+    until: Instant,
+    get: impl Fn(&App) -> Result<T, String> + 'static,
+    f: impl FnOnce(&mut App, Result<T, String>) + 'static,
+) {
+    let r = get(app);
+    let recent = crate::capture::control::since_input(app).is_some_and(|d| d < SETTLE_AFTER_INPUT);
+    let opening = palette::is_open(app) && !app.surface_shown(&Role::Card);
+    if r.is_ok() || !(recent || opening) || Instant::now() >= until {
+        return f(app, r);
+    }
+    crate::capture::control::later(app, Duration::from_millis(50), move |app| settle_poll(app, until, get, f));
+}
+
 pub fn ref_point(app: &App, r: &str) -> Result<(f64, f64), String> {
     let (base, pct) = match r.rsplit_once('@') {
         Some((b, n)) if r.starts_with("panel:level:") => {

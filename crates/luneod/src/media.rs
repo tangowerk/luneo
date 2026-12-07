@@ -292,7 +292,19 @@ pub fn view(app: &App) -> Option<View> {
         Some(f) => Some(app.images.file_fit(std::path::Path::new(&percent_decode(f)), crate::images::Fit::Cover)),
         None => Some(cover_path(&p.art)).filter(|c| is_remote(&p.art) && c.is_file()).map(|c| app.images.file_fit(&c, crate::images::Fit::Cover)),
     };
-    Some(View { title: p.title.clone(), artist: p.artist.clone(), player: p.short().to_string(), playing: p.playing(), cover, repeat: p.loop_status.clone() })
+    // luneo's mpv names a YouTube track by its URL (watch?v=…) until yt-dlp has resolved it:
+    // the search result already knows the title.
+    let (mut title, mut artist) = (p.title.clone(), p.artist.clone());
+    if (title.is_empty() || title.contains("watch?v=") || title.starts_with("http"))
+        && let Some((_, tracks)) = &app.ui.music.player
+        && let Some(t) = tracks.iter().find(|t| !t.id.is_empty() && (title.contains(&t.id) || p.title.is_empty() && tracks.len() == 1))
+    {
+        title = t.title.clone();
+        if artist.is_empty() {
+            artist = t.channel.clone();
+        }
+    }
+    Some(View { title, artist, player: p.short().to_string(), playing: p.playing(), cover, repeat: p.loop_status.clone() })
 }
 
 // ---------------------------------------------------------------------------------------------

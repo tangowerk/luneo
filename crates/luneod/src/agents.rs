@@ -93,6 +93,47 @@ pub struct State {
     pub watching: bool,
     /// Permission questions from the hook, waiting for an answer in the panel (M14c).
     pub asks: Vec<Ask>,
+    /// Messages luneo typed into sessions (reply), newest last: desktop:agents tells whether
+    /// they reached the transcript.
+    pub sent: Vec<Sent>,
+}
+
+/// A message typed into a session's terminal.
+#[derive(Clone, Debug)]
+pub struct Sent {
+    pub pid: i64,
+    pub text: String,
+    /// Unix milliseconds.
+    pub at: u64,
+    /// The session's state when it was sent (working: Claude Code queues it until its turn ends).
+    pub phase: Phase,
+}
+
+/// How many sent messages are kept.
+const SENT_KEEP: usize = 20;
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Whether `text` shows up in the tail of a transcript (as a user message, queued or taken).
+fn in_transcript(p: &std::path::Path, text: &str) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(p) else { return false };
+    let len = f.metadata().map_or(0, |m| m.len());
+    let from = len.saturating_sub(TAIL * 4);
+    if f.seek(SeekFrom::Start(from)).is_err() {
+        return false;
+    }
+    let mut buf = Vec::new();
+    if f.read_to_end(&mut buf).is_err() {
+        return false;
+    }
+    // The transcript is JSON: compare with the text as a JSON string body (quotes escaped).
+    let needle: String = text.chars().take(60).collect();
+    let needle = serde_json::to_string(&needle).unwrap_or_default();
+    let needle = needle.trim_matches('"');
+    String::from_utf8_lossy(&buf).contains(needle)
 }
 
 /// A PermissionRequest from Claude Code's hook; its IPC request is answered later.
@@ -583,7 +624,21 @@ pub fn send_input(app: &mut App, pid: i64, text: &str, keys: &[&str], dry: bool)
     }
     let text = text.replace(['\r', '\n'], " ");
     crate::capture::control::window_input(app, &w, text.trim(), keys)?;
-    Ok(format!("sent to {}", s.name))
+    if text.trim().is_empty() {
+        return Ok(format!("sent to {}", s.name));
+    }
+    let sent = &mut app.core.agents.sent;
+    sent.push(Sent { pid, text: text.trim().to_string(), at: now_ms(), phase: s.phase });
+    if sent.len() > SENT_KEEP {
+        sent.remove(0);
+    }
+    Ok(match s.phase {
+        Phase::Working => format!(
+            "typed into {}'s terminal; it is working, so Claude Code queues the message until its turn ends (desktop:agents shows when it arrives)",
+            s.name
+        ),
+        _ => format!("sent to {} (desktop:agents shows when it reached the session)", s.name),
+    })
 }
 
 /// The buttons of a detailed card.
@@ -910,12 +965,29 @@ pub fn report(app: &mut App, limit: usize) -> Json {
         .map(|s| {
             let win = s.window.as_ref().and_then(|w| clients.iter().find(|c| &c.address == w));
             let ask = app.core.agents.asks.iter().find(|a| a.session_id == s.session_id);
+            let sent: Vec<Json> = app
+                .core
+                .agents
+                .sent
+                .iter()
+                .filter(|m| m.pid == s.pid)
+                .map(|m| {
+                    let arrived = s.transcript.as_deref().is_some_and(|p| in_transcript(p, &m.text));
+                    let status = match (arrived, m.phase) {
+                        (true, _) => "in the session's transcript",
+                        (false, Phase::Working) => "typed while it was working: queued in Claude Code, not in the transcript yet",
+                        (false, _) => "typed, not in the transcript yet",
+                    };
+                    json!({ "text": m.text, "ago_s": secs(m.at), "status": status })
+                })
+                .collect();
             json!({
                 "name": s.name, "dir": s.dir, "state": s.phase.label(), "state_since_s": secs(s.since),
                 "window": s.window, "workspace": win.map(|c| c.workspace.name.clone()),
                 "doing": s.detail.activity.as_ref().map(|(t, x)| format!("{t} {x}")),
                 "asks": ask.map(|a| format!("{} {}", a.tool, a.target)),
                 "last_text": s.detail.last, "branch": s.detail.branch,
+                "sent_by_luneo": sent,
             })
         })
         .collect();

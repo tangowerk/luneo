@@ -546,6 +546,22 @@ impl App {
         self.idx(role).map(|i| &self.surfs[i].spec)
     }
 
+    /// Runs input handling with the journal origin of the agent whose input it most likely is.
+    fn as_input_origin(&mut self, f: impl FnOnce(&mut App)) {
+        let who = if self.core.journal.origin().is_none() { crate::capture::control::input_origin(self) } else { None };
+        if who.is_none() {
+            return f(self);
+        }
+        self.core.journal.set_origin(who);
+        f(self);
+        self.core.journal.set_origin(None);
+    }
+
+    /// Is a surface on screen (mapped with a frame and still wanted)?
+    pub fn surface_shown(&self, role: &Role) -> bool {
+        self.idx(role).is_some_and(|i| self.surfs[i].mapped && self.surfs[i].want)
+    }
+
     /// Hit regions of the last frame of a surface.
     pub fn hits(&self, role: &Role) -> Option<&Hits> {
         self.idx(role).map(|i| &self.surfs[i].hits)
@@ -1496,7 +1512,7 @@ impl KeyboardHandler for App {
     }
     fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
         let k = self.key_in(e);
-        ui::input(self, Input::Key(k));
+        self.as_input_origin(|app| ui::input(app, Input::Key(k)));
     }
     fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
         let k = self.key_in(e);
@@ -1683,11 +1699,16 @@ impl PointerHandler for App {
                 }
                 PointerEventKind::Motion { .. } => {
                     self.pointer_at = Some(PointerAt { role: role.clone(), x, y });
-                    ui::input(self, Input::Motion(role, x as f32, y as f32));
+                    // A held volume bar follows the motion: the agent's drag changes it.
+                    self.as_input_origin(|app| ui::input(app, Input::Motion(role, x as f32, y as f32)));
                 }
                 // BTN_LEFT
-                PointerEventKind::Press { button: 0x110, .. } => ui::input(self, Input::Click(role, x as f32, y as f32)),
-                PointerEventKind::Release { button: 0x110, .. } => ui::input(self, Input::Release(role, x as f32, y as f32)),
+                PointerEventKind::Press { button: 0x110, .. } => {
+                    self.as_input_origin(|app| ui::input(app, Input::Click(role, x as f32, y as f32)))
+                }
+                PointerEventKind::Release { button: 0x110, .. } => {
+                    self.as_input_origin(|app| ui::input(app, Input::Release(role, x as f32, y as f32)))
+                }
                 // Wheels in notches (15 px each, whatever Hyprland's scroll factor), touchpads in px.
                 PointerEventKind::Axis { vertical, .. } if vertical.value120 != 0 || vertical.discrete != 0 || vertical.absolute != 0.0 => {
                     let dy = match (vertical.value120, vertical.discrete) {

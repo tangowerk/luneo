@@ -159,6 +159,16 @@ pub fn items_changed(app: &mut App, new: Option<&str>) {
     ipc::broadcast(app, "items", list);
 }
 
+/// Gives item `id`'s toast (if shown and not urgent) its own duration from now.
+pub fn retime_toast(app: &mut App, id: &str, ms: u32) {
+    let Some(t) = app.ui.toasts.iter_mut().find(|t| t.id == id) else { return };
+    if t.until.is_none() {
+        return;
+    }
+    t.until = Some(Instant::now() + Duration::from_millis(ms as u64));
+    schedule_toast_expiry(app);
+}
+
 /// Whether item `id` is on screen as a toast, and on which output.
 pub fn toast_on(app: &App, id: &str) -> Option<String> {
     app.ui.toasts.iter().any(|t| t.id == id).then(|| app.surface_output(&Role::Toast).map(String::from).or(app.output.clone()).unwrap_or_default())
