@@ -30,12 +30,38 @@ pub struct Track {
 }
 
 impl Track {
+    /// A channel hit of the search (YouTube channel ids: `UC` + 22 characters).
+    pub fn is_channel(&self) -> bool {
+        self.id.len() == 24 && self.id.starts_with("UC")
+    }
+
+    /// A playlist hit (ids `PL…`, `OL…`).
+    fn is_playlist(&self) -> bool {
+        self.id.len() > 20 && (self.id.starts_with("PL") || self.id.starts_with("OL"))
+    }
+
+    /// What mpv plays: a video, a playlist, or a channel's newest videos (a channel id isn't a
+    /// video: mpv skipped it and played the next result instead, Take 7).
     pub fn url(&self) -> String {
-        format!("https://www.youtube.com/watch?v={}", self.id)
+        if self.is_channel() {
+            format!("https://www.youtube.com/channel/{}/videos", self.id)
+        } else if self.is_playlist() {
+            format!("https://www.youtube.com/playlist?list={}", self.id)
+        } else {
+            format!("https://www.youtube.com/watch?v={}", self.id)
+        }
     }
 
     pub fn detail(&self) -> String {
-        let d = if self.duration > 0 { format!("{}:{:02}", self.duration / 60, self.duration % 60) } else { "live".into() };
+        let d = if self.is_channel() {
+            "channel · newest videos".into()
+        } else if self.is_playlist() {
+            "playlist".into()
+        } else if self.duration > 0 {
+            format!("{}:{:02}", self.duration / 60, self.duration % 60)
+        } else {
+            "live".into()
+        };
         if self.channel.is_empty() { d } else { format!("{} · {d}", self.channel) }
     }
 }
@@ -202,7 +228,7 @@ pub fn play(app: &mut App, tracks: Vec<Track>, volume: Option<u8>) -> Result<Str
     // execs mpv in its own process, so the pid stays mpv's.
     let unit = format!("luneo-music-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis()));
     let mut argv: Vec<String> = vec!["systemd-run".into(), "--user".into(), "--scope".into(), "--quiet".into(), "--collect".into(), format!("--unit={unit}")];
-    argv.extend(["mpv", "--no-video", "--no-terminal", "--force-window=no", "--ytdl-format=bestaudio/best", TITLE_ARG].iter().map(|s| s.to_string()));
+    argv.extend(["mpv", "--no-video", "--no-terminal", "--force-window=no", "--ytdl-format=bestaudio/best", PLAYLIST_END, TITLE_ARG].iter().map(|s| s.to_string()));
     argv.extend(volume.map(|v| format!("--volume={v}")));
     argv.extend(tracks.iter().map(Track::url));
     // The callback needs the pid it belongs to: a stopped player exits after the next one started
@@ -228,6 +254,9 @@ pub fn play(app: &mut App, tracks: Vec<Track>, volume: Option<u8>) -> Result<Str
         None => format!("playing {}", first.title),
     })
 }
+
+/// A channel or playlist plays its first 25 videos (yt-dlp would resolve a whole channel first).
+const PLAYLIST_END: &str = "--ytdl-raw-options-append=playlist-end=25";
 
 /// Marks luneo's players in their command line (found again after a restart of luneod).
 const TITLE_ARG: &str = "--title=luneo music";
@@ -286,5 +315,8 @@ mod tests {
         assert_eq!(v[0].detail(), "Band · 3:35");
         assert_eq!(v[1].detail(), "Station · live");
         assert_eq!(v[0].url(), "https://www.youtube.com/watch?v=abc");
+        let ch = Track { id: "UCpiM1VjFQ5Ke7lW6LICmYzA".into(), title: "Moebius FM".into(), channel: String::new(), duration: 0 };
+        assert_eq!(ch.url(), "https://www.youtube.com/channel/UCpiM1VjFQ5Ke7lW6LICmYzA/videos");
+        assert_eq!(ch.detail(), "channel · newest videos");
     }
 }

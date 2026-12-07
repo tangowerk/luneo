@@ -746,6 +746,60 @@ fn query(app: &App) -> String {
     app.ui.pal.open.as_ref().map(|p| p.query.trim().to_lowercase()).unwrap_or_default()
 }
 
+/// Search words of luneo's own pages (their settings aren't Hyprland options, so the filter over
+/// all settings can't find them): the navigation marks a matching page, Enter opens it.
+const PAGE_WORDS: [(&str, &str); 8] = [
+    ("monitors", "monitor display screen resolution mode scale rotate mirror refresh hdr vrr"),
+    ("keys", "keys binds bindings shortcuts hotkeys keyboard"),
+    ("rules", "window rules layer float opacity"),
+    ("workspaces", "workspace workspaces"),
+    ("desktop", "desktop workspaces lid hot corners copy paste universal split"),
+    ("idle", "idle screensaver saver screen lock sleep suspend hibernate displays off dpms timeout bildschirmschoner"),
+    ("battery", "battery charge limit threshold power"),
+    ("fingerprint", "fingerprint fprint finger enroll"),
+];
+
+/// NAV indices of pages whose label or search words hold every word of `q` (empty `q`: none).
+fn page_hits(q: &str) -> Vec<usize> {
+    let words: Vec<&str> = q.split_whitespace().collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    (0..NAV.len())
+        .filter(|&i| !NAV[i].sections.is_empty() && NAV[i].id != "advanced")
+        .filter(|&i| {
+            let extra = PAGE_WORDS.iter().find(|(id, _)| *id == NAV[i].id).map_or("", |(_, w)| w);
+            let hay = format!("{} {} {extra}", NAV[i].label, NAV[i].id).to_lowercase();
+            words.iter().all(|w| hay.split_whitespace().any(|h| h.starts_with(w)))
+        })
+        .collect()
+}
+
+/// Opens page `i` (navigation click, Enter on a page found by the filter): the filter clears.
+fn open_page(app: &mut App, i: usize) {
+    crate::setup_keys::closed(app);
+    let s = &mut app.ui.setup;
+    if NAV[i].id == "keys" {
+        s.keys_reset();
+    }
+    s.lists.reset_view();
+    s.anim.reset_view();
+    s.desktop.reset_view();
+    s.idle.reset_view();
+    s.system.reset_view();
+    s.nav = i;
+    s.sel = 0;
+    s.scroll.set(0);
+    s.focus = Focus::List;
+    s.edit = None;
+    if let Some(p) = app.ui.pal.open.as_mut() {
+        p.query.clear();
+        p.cursor = 0;
+    }
+    crate::setup_system::load(app, NAV[i].id);
+    crate::setup_device::load(app, NAV[i].id);
+}
+
 /// Indices of the shown options.
 fn rows(app: &App) -> Vec<usize> {
     let s = &app.ui.setup;
@@ -1259,6 +1313,8 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
         (Focus::List, Keysym::Return | Keysym::KP_Enter) => {
             if let Some(&idx) = list.get(s.sel) {
                 open_editor(app, idx);
+            } else if searching && let Some(&i) = page_hits(&query(app)).first() {
+                open_page(app, i);
             }
         }
         (Focus::List, Keysym::Delete) => {
@@ -1512,29 +1568,7 @@ pub fn click(app: &mut App, hit: &Hit, x: f32, y: f32) {
                 s.drag = Some((i, x, y, x, y));
             }
         }
-        Hit::SetupNav(i) if !NAV[i].sections.is_empty() => {
-            crate::setup_keys::closed(app);
-            let s = &mut app.ui.setup;
-            if NAV[i].id == "keys" {
-                s.keys_reset();
-            }
-            s.lists.reset_view();
-            s.anim.reset_view();
-            s.desktop.reset_view();
-            s.idle.reset_view();
-            s.system.reset_view();
-            s.nav = i;
-            s.sel = 0;
-            s.scroll.set(0);
-            s.focus = Focus::List;
-            s.edit = None;
-            if let Some(p) = app.ui.pal.open.as_mut() {
-                p.query.clear();
-                p.cursor = 0;
-            }
-            crate::setup_system::load(app, NAV[i].id);
-            crate::setup_device::load(app, NAV[i].id);
-        }
+        Hit::SetupNav(i) if !NAV[i].sections.is_empty() => open_page(app, i),
         Hit::SetupRow(r) => {
             let s = &mut app.ui.setup;
             let again = s.sel == r && s.focus == Focus::List;
@@ -1664,6 +1698,7 @@ fn gradient(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, stops: &[[u8; 4]]) {
 pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f32, hits: &mut Hits) {
     let s = &app.ui.setup;
     let searching = !query(app).is_empty() && !custom_page(app);
+    let found_pages = if searching { page_hits(&query(app)) } else { Vec::new() };
     let (keys_changed, keys_total) = crate::setup_keys::counts(app);
     let list_counts: Vec<(&str, (usize, usize))> =
         ["rules", "workspaces", "autostart", "env"].iter().map(|id| (*id, crate::setup_lists::counts(app, id))).collect();
@@ -1734,7 +1769,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
             if s.focus == Focus::Nav { selection(c, t, x, ny, NAV_W, nav_row) } else { c.rect(x, ny, NAV_W, nav_row, t.surface_2) }
         }
         let cy = ny + nav_row / 2.0;
-        let col = if soon { t.faint } else if on { t.text } else { t.muted };
+        let found = searching && found_pages.contains(&i);
+        let col = if soon { t.faint } else if on { t.text } else if found { t.accent } else { t.muted };
         c.text(x + 18.0, cy, n.label, bf, col);
         let sf = num_font(t, t.fs_small);
         let right = x + NAV_W - 16.0;
@@ -1816,6 +1852,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     let height = |l: &(Option<String>, usize)| if l.0.is_some() { SUB_H } else { ROW_H };
     if lines.is_empty() {
         s.scroll.set(0);
+        if searching && let Some(&i) = page_hits(&query(app)).first() {
+            c.text(lx + 20.0, y + 30.0, &format!("No Hyprland option matches · Enter opens {}", NAV[i].label), bf, t.muted);
+            return;
+        }
         let msg = if searching { "No setting matches" } else if s.opts.is_empty() { "Loading Hyprland's options failed" } else if mon_page { "No monitor" } else { "Nothing here yet" };
         c.text(lx + 20.0, y + 30.0, msg, bf, t.muted);
         return;
@@ -2282,6 +2322,8 @@ pub fn state(app: &App) -> Json {
         "selected": sel,
         "editing": s.edit.as_ref().map(|e| match e { Edit::Text(b) => format!("text {b}"), Edit::Menu(_, i) => format!("menu {i}"), Edit::Colour(c) => format!("colour field {}", c.field) }),
         "error": s.error,
+        // Pages the filter's words point to (luneo's own pages aren't options: Enter opens the first).
+        "pages": page_hits(&query(app)).iter().map(|&i| NAV[i].id).collect::<Vec<_>>(),
         "keys": crate::setup_keys::state(app),
         "lists": crate::setup_lists::state(app),
         "anim": crate::setup_anim::state(app),
@@ -2295,6 +2337,16 @@ pub fn state(app: &App) -> Json {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_words() {
+        let ids = |q: &str| page_hits(q).iter().map(|&i| NAV[i].id).collect::<Vec<_>>();
+        assert_eq!(ids("screensaver"), ["idle"]);
+        assert_eq!(ids("Fingerpr"), [] as [&str; 0], "query() lowercases; page_hits gets lowercase");
+        assert_eq!(ids("fingerpr"), ["fingerprint"]);
+        assert!(ids("lid").contains(&"desktop"));
+        assert!(ids("").is_empty());
+    }
 
     #[test]
     fn colours_round_trip() {

@@ -121,7 +121,7 @@ pub fn zoom_view(app: &App, output: &str) -> Option<(f64, f64, f64)> {
     Some((z, (cx as f64 - o.x) * k, (cy as f64 - o.y) * k))
 }
 
-pub fn zoom(app: &mut App, step: &str, at: Option<(f64, f64)>, duration_ms: Option<f64>) -> Result<String, String> {
+pub fn zoom(app: &mut App, step: &str, at: Option<(f64, f64)>, duration_ms: Option<f64>, centre: bool) -> Result<String, String> {
     let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
     let cur = h.query::<FloatOpt>("getoption cursor:zoom_factor").map(|o| o.float).unwrap_or(1.0).max(1.0);
     let s = app.core.config.desktop.zoom_step.clamp(0.1, 10.0);
@@ -145,9 +145,13 @@ pub fn zoom(app: &mut App, step: &str, at: Option<(f64, f64)>, duration_ms: Opti
         // Centre (x, y): the view's corner is c × (1 − 1/v), so the pointer goes to
         // c = (p − size/2v) · v/(v − 1), clamped to the monitor.
         let o = crate::capture::outputs(app).into_iter().find(|o| o.contains(x, y)).ok_or("x, y is on no monitor")?;
+        // Not centred: the pointer stays on (x, y), which the view always contains.
         let f = v / (v - 1.0);
-        let cx = ((x - o.x - o.w / (2.0 * v)) * f).clamp(0.0, o.w - 1.0) + o.x;
-        let cy = ((y - o.y - o.h / (2.0 * v)) * f).clamp(0.0, o.h - 1.0) + o.y;
+        let (cx, cy) = if centre {
+            (((x - o.x - o.w / (2.0 * v)) * f).clamp(0.0, o.w - 1.0) + o.x, ((y - o.y - o.h / (2.0 * v)) * f).clamp(0.0, o.h - 1.0) + o.y)
+        } else {
+            (x.clamp(o.x, o.x + o.w - 1.0), y.clamp(o.y, o.y + o.h - 1.0))
+        };
         // The view follows the pointer: gliding it pans the view smoothly (reads better in a video).
         let ms = duration_ms.unwrap_or(PAN_MS).clamp(0.0, 5000.0);
         let from = crate::capture::control::cursor_pos(app).map(|(a, b)| (a as f64, b as f64));
@@ -162,7 +166,13 @@ pub fn zoom(app: &mut App, step: &str, at: Option<(f64, f64)>, duration_ms: Opti
             }
         }
         let verb = if step == "pan" { format!("zoom {v}: view moves") } else { format!("zoom {cur} → {v},") };
-        return Ok(format!("{verb} centred on {x:.0},{y:.0} (pointer to {:.0},{:.0}, {ms:.0} ms)", cx, cy));
+        if !centre {
+            return Ok(format!("{verb} pointer on {x:.0},{y:.0}, the view around it ({ms:.0} ms)"));
+        }
+        // Far from the target the pointer distracts (a video): say why and what helps.
+        let far = (cx - x).abs() > o.w / (4.0 * v) || (cy - y).abs() > o.h / (4.0 * v);
+        let why = if far { "; the camera follows the pointer, so it sits far from the centre – centre: false keeps it on x, y" } else { "" };
+        return Ok(format!("{verb} centred on {x:.0},{y:.0} (pointer to {:.0},{:.0}, {ms:.0} ms{why})", cx, cy));
     }
     Ok(format!("zoom {cur} → {v}"))
 }

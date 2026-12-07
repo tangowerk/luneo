@@ -1165,10 +1165,12 @@ pub fn confirm(app: &mut App) {
             app.cap.agent.grant(client, agent);
             app.cap.agent.just_granted.insert(client);
             crate::capture::control::sync(app);
+            // The question goes first (its panel closes when nothing else waits): the granted
+            // call may open the panel itself (panel:show), which closing afterwards undid (Take 7).
+            next_pending(app);
             if let Some(r) = mcp::granted_call(app, client, req, &tool, args) {
                 ipc::reply(app, client, req, r);
             }
-            next_pending(app);
         }
     }
 }

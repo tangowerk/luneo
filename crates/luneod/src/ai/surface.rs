@@ -76,9 +76,10 @@ pub const GROUPS: &[Group] = &[
     },
     Group {
         name: "system",
-        intro: "Session and power: lock, suspend, hibernate, log out, reboot, shut down, stay awake, eject drives.",
+        intro: "Session and power: lock, screensaver, suspend, hibernate, log out, reboot, shut down, stay awake, eject drives.",
         ops: &[
             ("lock", "lock"),
+            ("screensaver", "screensaver_show"),
             ("suspend", "system_suspend"),
             ("hibernate", "system_hibernate"),
             ("logout", "system_logout"),

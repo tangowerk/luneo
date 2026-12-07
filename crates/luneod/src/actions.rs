@@ -80,7 +80,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "music.search",
         class: Class::ReadOnly,
-        summary: "Search YouTube for music: returns the results (id, title, channel, duration in s) for music.play; the panel's music mode (panel mode \"music\") lists them too",
+        summary: "Search YouTube for music: returns the results (id, title, channel, duration in s) for music.play; the panel's music mode (panel mode \"music\") lists them too. A hit with duration 0 is a channel (id UC…, detail \"channel\": music.play plays its 25 newest videos) or a live stream (runs until stopped)",
         schema: schema::<MusicSearchParams>,
         run: music_search,
     },
@@ -472,8 +472,8 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "screensaver.show",
         class: Class::ReadOnly,
-        summary: "Show the screensaver now (the next input ends it)",
-        schema: schema::<Empty>,
+        summary: "Show the screensaver now; the next input ends it, or `seconds` (default: until input)",
+        schema: schema::<SaverParams>,
         run: screensaver_show,
     },
     Def {
@@ -1012,7 +1012,9 @@ struct PanelParams {
     /// Setup page to open (mode setup, panel.show only; default general): general, decoration,
     /// input, gestures, cursor, group, misc, binds, layouts, layers, render, xwayland,
     /// ecosystem, monitors, keys, rules, workspaces, animations, autostart, env, advanced,
-    /// desktop, battery, fingerprint, system. A query filters all settings.
+    /// desktop, idle (screensaver, lock, displays off, suspend), battery, fingerprint, system. A
+    /// query filters Hyprland's options; luneo's own pages it names (screensaver → idle) are
+    /// marked in the navigation and listed in introspect `setup.pages`, Enter opens the first.
     page: Option<String>,
     /// Text put into the search (panel.show only), e.g. `< make it darker` for the AI.
     query: Option<String>,
@@ -1139,15 +1141,30 @@ fn music_play(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     Ok(Outcome { effect, inverse: Some(call("music.stop", json!({}))), key: Some("music".into()), state: Json::Null })
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SaverParams {
+    /// Hide it again after this many seconds (1..=600); absent: until the next input.
+    seconds: Option<u32>,
+}
+
 fn screensaver_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let _: Empty = params(p)?;
+    let p: SaverParams = params(p)?;
     if app.core.lock.state != crate::lock::State::Unlocked {
         return Err(Error::new(code::UNAVAILABLE, "the screen is locked"));
     }
+    let secs = p.seconds.map(|s| s.clamp(1, 600));
     if !dry {
         crate::saver::show(app);
+        if let Some(s) = secs {
+            crate::saver::hide_after(app, std::time::Duration::from_secs(s as u64));
+        }
     }
-    Ok(Outcome { effect: "screensaver shown".into(), inverse: None, key: None, state: Json::Null })
+    let effect = match secs {
+        Some(s) => format!("screensaver shown for {s} s (any input ends it sooner)"),
+        None => "screensaver shown until the next input".into(),
+    };
+    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
 }
 
 fn music_stop(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
@@ -1266,6 +1283,12 @@ struct ZoomParams {
     /// How long the view glides to x, y (default 450 ms, at most 5000; 0 jumps).
     #[serde(default)]
     duration_ms: Option<f64>,
+    /// true (default): x, y in the middle of the view. The camera follows the pointer, which
+    /// sits at the same relative spot of the view as of the monitor: near an edge it ends at
+    /// that edge, far from x, y. false: the pointer goes onto x, y and the view shows that point
+    /// where the camera puts it (x, y stays visible, not centred) – better in a video.
+    #[serde(default)]
+    centre: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1284,7 +1307,7 @@ fn desktop_lid(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 fn desktop_zoom(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: ZoomParams = params(p)?;
     let at = p.x.zip(p.y);
-    let effect = if dry { format!("zoom {}", p.step) } else { crate::desktop::zoom(app, &p.step, at, p.duration_ms).map_err(failed)? };
+    let effect = if dry { format!("zoom {}", p.step) } else { crate::desktop::zoom(app, &p.step, at, p.duration_ms, p.centre.unwrap_or(true)).map_err(failed)? };
     Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
 }
 

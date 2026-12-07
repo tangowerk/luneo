@@ -861,8 +861,17 @@ pub fn paint(app: &App, c: &mut Canvas, t: &Theme, list: &[Session], sel: Option
         let right_x = bx + bw - pad;
         // Line 1: name · project · branch, the state on the right.
         let right = format!("{} · {}", s.phase.label(), ago(s.since));
-        let rw = c.measure(&right, mf);
+        let mut rw = c.measure(&right, mf);
         c.text(right_x - rw, cy, &right, mf, if s.phase == Phase::NeedsYou { t.warn } else { t.muted });
+        // Messages typed while it works wait in Claude Code's queue, invisible in its terminal
+        // until the turn ends (Take 7): the card says so.
+        let q = queued(app, s);
+        if q > 0 {
+            let lbl = if q == 1 { "1 message queued · ".to_string() } else { format!("{q} messages queued · ") };
+            let qw = c.measure(&lbl, mf);
+            c.text(right_x - rw - qw, cy, &lbl, mf, t.accent);
+            rw += qw;
+        }
         let room = right_x - rw - 12.0 - tx;
         let name = panel::fit(c, &s.name, nf, room * 0.55);
         let nw = c.text(tx, cy, &name, nf, t.text);
@@ -950,6 +959,16 @@ pub fn paint(app: &App, c: &mut Canvas, t: &Theme, list: &[Session], sel: Option
     }
 }
 
+/// Messages luneo typed into session `s` while it was working, in the same turn (its state
+/// hasn't changed since) and at most 10 minutes ago: Claude Code still holds them.
+pub fn queued(app: &App, s: &Session) -> usize {
+    if s.phase != Phase::Working {
+        return 0;
+    }
+    let now = now_ms();
+    app.core.agents.sent.iter().filter(|m| m.pid == s.pid && m.phase == Phase::Working && m.at >= s.since && now.saturating_sub(m.at) < 600_000).count()
+}
+
 /// For desktop:agents (the palette AI and MCP): the coding-agent sessions with their window,
 /// and what agents did on this desktop lately (their tool calls, their undoable changes).
 pub fn report(app: &mut App, limit: usize) -> Json {
@@ -988,6 +1007,7 @@ pub fn report(app: &mut App, limit: usize) -> Json {
                 "asks": ask.map(|a| format!("{} {}", a.tool, a.target)),
                 "last_text": s.detail.last, "branch": s.detail.branch,
                 "sent_by_luneo": sent,
+                "queued_shown_on_card": queued(app, s),
             })
         })
         .collect();
@@ -1006,9 +1026,24 @@ pub fn report(app: &mut App, limit: usize) -> Json {
         .recent(limit)
         .iter()
         .rev()
-        .map(|e| json!({ "ago_s": secs(e.t), "by": e.origin.as_deref().unwrap_or("the user"), "action": e.action.name, "params": e.action.params }))
+        .map(|e| json!({ "ago_s": secs(e.t), "by": e.origin.as_deref().unwrap_or("the user"), "action": e.action.name, "params": brief(&e.action.params) }))
         .collect();
     json!({ "sessions": sessions, "agent_activity": acts, "changes": steps })
+}
+
+/// Journal params as a reader needs them: a long list (music.play's 15 tracks) becomes its count
+/// and first entry, long strings are cut.
+fn brief(v: &Json) -> Json {
+    match v {
+        Json::Array(a) if a.len() > 3 => {
+            let first = a.first().map(|f| brief(f).get("title").cloned().unwrap_or_else(|| brief(f))).unwrap_or(Json::Null);
+            json!({ "count": a.len(), "first": first })
+        }
+        Json::Array(a) => Json::Array(a.iter().map(brief).collect()),
+        Json::Object(o) => Json::Object(o.iter().map(|(k, x)| (k.clone(), brief(x))).collect()),
+        Json::String(t) if t.chars().count() > 120 => Json::String(format!("{}…", t.chars().take(117).collect::<String>())),
+        _ => v.clone(),
+    }
 }
 
 /// State for `introspect`.
@@ -1027,6 +1062,14 @@ pub fn state(app: &App) -> Json {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn brief_params() {
+        let tracks: Vec<Json> = (0..15).map(|i| json!({ "id": format!("v{i}"), "title": format!("T{i}") })).collect();
+        assert_eq!(brief(&json!({ "tracks": tracks, "volume": 40 })), json!({ "tracks": { "count": 15, "first": "T0" }, "volume": 40 }));
+        assert_eq!(brief(&json!([1, 2])), json!([1, 2]));
+        assert_eq!(brief(&json!("x".repeat(200))).as_str().unwrap().chars().count(), 118);
+    }
 
     #[test]
     fn column_layout() {

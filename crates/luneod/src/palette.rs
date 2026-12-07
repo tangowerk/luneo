@@ -569,6 +569,7 @@ fn requires_params(schema: &Json) -> bool {
 /// Actions the system menu lists with their state (not repeated as plain action entries).
 const MENU_ACTIONS: &[&str] = &[
     "lock",
+    "screensaver.show",
     "system.suspend",
     "system.hibernate",
     "system.logout",
@@ -607,6 +608,7 @@ fn menu_entries(app: &App) -> Vec<Entry> {
         v.push(e);
     };
     add("lock", "Lock".into(), String::new(), call("lock", json!({})), "screen");
+    add("saver", "Screensaver".into(), String::new(), call("screensaver.show", json!({})), "screen saver idle clock particles bildschirmschoner");
     add("suspend", "Suspend".into(), String::new(), call("system.suspend", json!({})), "sleep standby");
     if crate::lock::can(app, "CanHibernate").is_some_and(|c| c != "na" && c != "no") {
         add("hibernate", "Hibernate".into(), String::new(), call("system.hibernate", json!({})), "disk");
@@ -685,6 +687,7 @@ fn menu_glyph(key: &str) -> &'static str {
     match key.trim_start_matches("menu:").split(':').next().unwrap_or("") {
         "music" => "\u{f075a}",
         "lock" => "\u{f023}",
+        "saver" => "\u{f017}",
         "suspend" => "\u{f186}",
         "hibernate" => "\u{f2dc}",
         "logout" => "\u{f08b}",
@@ -1860,8 +1863,13 @@ fn search(app: &mut App) {
                     Some(x) if crate::emoji::german_query(q.trim(), &x.words_de, &x.words_en) => &x.name_de,
                     _ => &e.title,
                 };
-                if title.to_lowercase().starts_with(&ql) {
+                let tl = title.to_lowercase();
+                if tl.starts_with(&ql) {
                     score += 40.0;
+                }
+                // The whole title ("screensaver" → Screensaver) beats its settings (screensaver.fps).
+                if tl == ql {
+                    score += 60.0;
                 }
                 if p.mode == Mode::Emoji {
                     // Keywords are words: a whole word beats a word start beats a fuzzy hit.

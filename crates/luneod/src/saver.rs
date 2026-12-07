@@ -87,6 +87,17 @@ pub fn show(app: &mut App) {
     start_timer(app);
 }
 
+/// Hides the screensaver shown at this moment after `d` (not a later one).
+pub fn hide_after(app: &mut App, d: Duration) {
+    let Some(at) = app.ui.saver.shown else { return };
+    let _ = app.handle().insert_source(Timer::from_duration(d), move |_, _, app: &mut App| {
+        if app.ui.saver.shown == Some(at) {
+            hide(app);
+        }
+        TimeoutAction::Drop
+    });
+}
+
 /// Hides it (input, unlock, config off).
 pub fn hide(app: &mut App) {
     if app.ui.saver.shown.take().is_none() {
