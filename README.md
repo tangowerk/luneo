@@ -7,7 +7,7 @@ layer well below 50 MB PSS), no wakeups while idle, one consistent style, every 
 **Status: experimental.** The renderer, the OSD, the daemon skeleton (IPC, actions with undo,
 config, Hyprland/PipeWire/brightness sources) the panel on Super+Space (search over apps, windows, actions, settings, calculator, shell,
 web search and key binds, around it clock, status, quick settings, media and notifications;
-toasts; battery/network/VPN via UPower and NetworkManager, high load via kernel PSI) and AI
+toasts; battery/network/VPN via UPower and NetworkManager (Tailscale on/off from the network mode), high load via kernel PSI) and AI
 input (`<` in the search: natural language → actions, one undo per request; OpenAI-compatible
 and Anthropic endpoints or the local Claude Code CLI), an MCP server for agents and a
 notification server (freedesktop spec 1.2: actions, markup, progress, inline reply, sounds, do

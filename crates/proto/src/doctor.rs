@@ -156,6 +156,17 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
         let sd = crate::helper("sleep-delay").is_file() && crate::polkit_action("org.luneo.sleep-delay").is_some();
         push("sleep-delay", "Root helpers", "Hibernate after suspend", "how long suspend lasts before it hibernates (Setup → Idle)", opt(sd), if sd { String::new() } else { "comes with the package (or sudo scripts/install-sleep-helper.sh)".into() }, None);
     }
+    if has("tailscale") {
+        let sock = Path::new("/run/tailscale/tailscaled.sock");
+        let up = sock.exists();
+        push("tailscaled", "Services", "Tailscale daemon", "Tailscale on/off from the panel (network mode)", opt(up), if up { String::new() } else { "sudo systemctl enable --now tailscaled".into() }, None);
+        if up {
+            let me = std::env::var("USER").unwrap_or_default();
+            let op = tailscale_operator(sock);
+            let ok = !me.is_empty() && op.as_deref() == Some(me.as_str());
+            push("tailscale-operator", "Services", "Tailscale operator", "luneo may start and stop Tailscale without sudo", opt(ok), if ok { String::new() } else { "sudo tailscale set --operator=$USER".into() }, None);
+        }
+    }
     let chromium = ["google-chrome-stable", "chromium", "brave", "microsoft-edge-stable"].iter().any(|b| has(b));
     if chromium {
         let browser = crate::helper("browser-color").is_file() && (crate::polkit_action("org.luneo.browser-color").is_some() || Path::new("/etc/sudoers.d/luneo-browser-color").exists());
@@ -170,6 +181,19 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
         }
     }
     v
+}
+
+/// The operator user from tailscaled's prefs (local API on its socket), if it answers.
+fn tailscale_operator(sock: &Path) -> Option<String> {
+    use std::io::{Read, Write};
+    let mut s = std::os::unix::net::UnixStream::connect(sock).ok()?;
+    s.set_read_timeout(Some(std::time::Duration::from_secs(2))).ok();
+    s.write_all(b"GET /localapi/v0/prefs HTTP/1.0\r\nHost: local-tailscaled.sock\r\nSec-Tailscale: localapi\r\n\r\n").ok()?;
+    let mut out = String::new();
+    s.read_to_string(&mut out).ok()?;
+    let body = out.split_once("\r\n\r\n")?.1;
+    let v: serde_json::Value = serde_json::from_str(body).ok()?;
+    v.get("OperatorUser")?.as_str().filter(|u| !u.is_empty()).map(str::to_string)
 }
 
 /// Missing or optional packages of `checks`, for one `pacman -S`.

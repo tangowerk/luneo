@@ -45,6 +45,8 @@ pub struct Core {
     pub polkit: Option<crate::polkit::Polkit>,
     pub bluetooth: Option<crate::bluetooth::Bluetooth>,
     pub network: Option<crate::network::Network>,
+    /// Tailscale on/off (local API).
+    pub tailscale: crate::tailscale::State,
     pub media: Option<crate::media::Media>,
     pub system: crate::system::State,
     pub apptheme: crate::apptheme::State,
@@ -296,6 +298,7 @@ pub fn introspect(app: &App) -> Json {
         "polkit": crate::polkit::state(app),
         "bluetooth": crate::bluetooth::state(app),
         "network": crate::network::state(app),
+        "tailscale": crate::tailscale::state(app),
         "media": crate::media::state(app),
         "display": crate::system::state(app),
         "apptheme": crate::apptheme::state(app),

@@ -589,6 +589,13 @@ pub const ACTIONS: &[Def] = &[
         run: net_wifi,
     },
     Def {
+        name: "network.tailscale",
+        class: Class::Reversible,
+        summary: "Tailscale on/off (absent: toggle); a node that needs a sign-in opens the login page",
+        schema: schema::<NotifyDndParams>,
+        run: net_tailscale,
+    },
+    Def {
         name: "network.connect",
         class: Class::Reversible,
         summary: "Connect a saved network connection (Wi-Fi, wired, VPN) or an open Wi-Fi in range; networks with a new password are joined in the panel (panel_show mode network), never through this action",
@@ -2895,6 +2902,24 @@ fn net_wifi(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         effect.push_str(" (the hardware switch keeps it off)");
     }
     Ok(net_outcome(effect, (on != was).then(|| call("network.wifi", json!({ "on": was }))), "network.wifi".into(), json!({ "on": on })))
+}
+
+fn net_tailscale(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: NotifyDndParams = params(p)?;
+    if !crate::tailscale::present() {
+        return Err(Error::new(code::UNAVAILABLE, "Tailscale isn't installed"));
+    }
+    let was = app.core.tailscale.info.as_ref().is_some_and(|i| i.running());
+    let on = p.on.unwrap_or(!was);
+    let effect = if dry {
+        format!("Tailscale {}", if on { "on" } else { "off" })
+    } else if on == was {
+        format!("Tailscale is already {}", if on { "on" } else { "off" })
+    } else {
+        crate::tailscale::set(app, on).map_err(failed)?
+    };
+    let inverse = (on != was).then(|| call("network.tailscale", json!({ "on": was })));
+    Ok(net_outcome(effect, inverse, "network.tailscale".into(), json!({ "on": on })))
 }
 
 fn net_connect(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {

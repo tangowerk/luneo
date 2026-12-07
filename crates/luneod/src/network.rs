@@ -468,6 +468,7 @@ pub fn mode(app: &mut App, open: bool) {
     if !open {
         return;
     }
+    crate::tailscale::refresh(app);
     let _ = refresh(app);
     scan(app);
     let t = app

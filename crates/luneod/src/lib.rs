@@ -22,6 +22,7 @@ pub mod corners;
 pub mod drives;
 pub mod focusfx;
 pub mod saver;
+pub mod tailscale;
 pub mod music;
 pub mod wired;
 pub mod setup_lists;

@@ -1157,6 +1157,18 @@ fn net_entries(app: &App, mode: bool) -> Vec<Entry> {
         }
         v.push(e);
     }
+    // Tailscale (installed): Enter starts or stops it, or opens the sign-in page.
+    if crate::tailscale::present() {
+        let (detail, running) = crate::tailscale::detail(app);
+        let mut e = Entry::new(Kind::Net, "net:tailscale", "Tailscale", detail, call("network.tailscale", json!({ "on": !running })))
+            .hay("tailscale vpn tailnet start stop on off connect disconnect");
+        e.glyph = Some(glyph("vpn", None));
+        e.tag = Some("vpn");
+        if mode {
+            e.group = if running { "Connected".into() } else { "Saved".into() };
+        }
+        v.push(e);
+    }
     // Reset for a USB Ethernet adapter (dock, dongle): in the mode, and searchable.
     if let Some(iface) = n.radio.wired_iface.as_deref().filter(|i| crate::wired::is_usb(i)) {
         let mut e = Entry::new(
