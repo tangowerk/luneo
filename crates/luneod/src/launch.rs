@@ -25,7 +25,7 @@ pub fn children() -> HashMap<i64, Vec<i64>> {
     map
 }
 
-fn comm(pid: i64) -> String {
+pub(crate) fn comm(pid: i64) -> String {
     std::fs::read_to_string(format!("/proc/{pid}/comm")).map(|s| s.trim().to_string()).unwrap_or_default()
 }
 
@@ -37,7 +37,7 @@ fn helper(pid: i64) -> bool {
 
 /// The newest process along the chain below `pid` (skipping terminal helpers): the shell, or
 /// what runs in it.
-fn leaf(kids: &HashMap<i64, Vec<i64>>, pid: i64) -> Vec<i64> {
+pub(crate) fn leaf(kids: &HashMap<i64, Vec<i64>>, pid: i64) -> Vec<i64> {
     let mut chain = vec![pid];
     let mut cur = pid;
     for _ in 0..16 {
@@ -48,7 +48,7 @@ fn leaf(kids: &HashMap<i64, Vec<i64>>, pid: i64) -> Vec<i64> {
     chain
 }
 
-fn cwd(pid: i64) -> Option<PathBuf> {
+pub(crate) fn cwd(pid: i64) -> Option<PathBuf> {
     std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
 }
 

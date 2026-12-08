@@ -358,6 +358,13 @@ pub const ACTIONS: &[Def] = &[
         run: item_clear,
     },
     Def {
+        name: "window.info",
+        class: Class::ReadOnly,
+        summary: "Open or close the window card under the window pill (details and window actions) on a monitor (default: the focused one)",
+        schema: schema::<WindowInfoParams>,
+        run: window_info,
+    },
+    Def {
         name: "window.focus",
         class: Class::Reversible,
         summary: "Focus a window (switches to its workspace)",
@@ -1454,6 +1461,13 @@ struct BtTrustParams {
     device: String,
     /// true/false; absent toggles.
     on: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WindowInfoParams {
+    /// Monitor (connector name); default: the focused one.
+    output: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -2707,6 +2721,12 @@ fn notify_reply(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         crate::notify::reply(app, &id, &p.text).map_err(failed)?;
     }
     Ok(Outcome { effect, inverse: None, key: None, state: json!({ "id": id }) })
+}
+
+fn window_info(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: WindowInfoParams = params(p)?;
+    let effect = if dry { "would open or close the window card".to_string() } else { crate::winpill::toggle_card(app, p.output).map_err(failed)? };
+    Ok(Outcome { effect, inverse: None, key: None, state: crate::winpill::state(app) })
 }
 
 fn notify_summarize(app: &mut App, _p: Json, dry: bool) -> Result<Outcome, Error> {

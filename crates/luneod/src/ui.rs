@@ -50,6 +50,8 @@ pub struct Ui {
     pub saver: crate::saver::State,
     /// Hot corners (B-098).
     pub corners: crate::corners::State,
+    /// Window pills (B-114).
+    pub winpill: crate::winpill::State,
     /// "While you were away" digest (B-060).
     pub digest: crate::notify::digest::State,
     /// Quiet notifications shown one by one instead of folded into one line (B-060).
@@ -173,7 +175,9 @@ pub fn redraw(app: &mut App, role: &Role) {
         | Role::CamBubble(_)
         | Role::Preview(_)
         | Role::Keep(_)
-        | Role::BtPrompt(_) => {}
+        | Role::BtPrompt(_)
+        | Role::WinPill(_)
+        | Role::WinCard(_) => {}
     }
 }
 
@@ -446,6 +450,7 @@ pub fn status_changed(app: &mut App) {
 
 /// Hyprland model changed (`structural`: monitors/workspaces re-queried).
 pub fn hypr_changed(app: &mut App, structural: bool) {
+    crate::winpill::changed(app);
     if structural {
         crate::corners::sync(app);
     }
@@ -743,6 +748,9 @@ pub fn input(app: &mut App, ev: Input) {
         return;
     }
     if crate::capture::input(app, &ev) {
+        return;
+    }
+    if crate::winpill::input(app, &ev) {
         return;
     }
     match ev {

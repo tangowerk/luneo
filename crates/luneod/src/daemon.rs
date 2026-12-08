@@ -83,6 +83,7 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
         app.refresh_icon_theme();
     }
     let old = std::mem::replace(&mut app.core.config, cfg);
+    crate::winpill::config_changed(app);
     if old.theme.name != app.core.config.theme.name {
         watch_theme(app);
     }
@@ -316,6 +317,7 @@ pub fn introspect(app: &App) -> Json {
         "actions": actions::list(),
     });
     v["digest"] = crate::notify::digest::state(app);
+    v["winpill"] = crate::winpill::state(app);
     v
 }
 

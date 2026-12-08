@@ -100,6 +100,9 @@ pub struct DesktopCfg {
     /// memory per app is visible and the OOM killer takes only that app. Without uwsm only; with
     /// uwsm `uwsm app` does it already.
     pub app_scopes: bool,
+    /// Window pill top right of each monitor: what the focused window there is and does
+    /// (title bar replacement, B-114). Click or Super+I opens its card with the window actions.
+    pub window_pill: bool,
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
@@ -242,6 +245,7 @@ impl Default for DesktopCfg {
             lid_alone: "lock".into(),
             zoom_step: 1.0,
             app_scopes: true,
+            window_pill: true,
         }
     }
 }
