@@ -39,6 +39,11 @@ pub fn is_tool(name: &str) -> bool {
     matches!(name, TREE | FIND | ACT)
 }
 
+/// Tools that only read an app's content.
+pub fn reads(name: &str) -> bool {
+    matches!(name, TREE | FIND)
+}
+
 type Done = Box<dyn FnOnce(&mut App, Result<Out, String>)>;
 
 #[derive(Default)]

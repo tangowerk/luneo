@@ -6,8 +6,8 @@
 //! they were. The grouped schema is generated from the ops' own schemas: shared parameters are
 //! merged, the op list with each op's parameters goes into the description.
 //!
-//! Profiles: `full` (default, external agents) and `core` (the panel's own AI: no input, test or
-//! panel-driving tools).
+//! Profiles: `full` (default, external agents) and `core` (the panel's own AI: clicks, keys and
+//! accessibility since B-040, but no held input, test or panel-driving tools).
 
 use std::collections::BTreeMap;
 
@@ -223,7 +223,7 @@ pub const GROUPS: &[Group] = &[
 pub enum Profile {
     /// Everything (external agents).
     Full,
-    /// The panel's own AI: reading and desktop actions, no input/test/panel tools.
+    /// The panel's own AI: reading, desktop actions, clicks and keys; no test/panel tools.
     Core,
 }
 
@@ -245,7 +245,12 @@ impl Profile {
                 "window" => op != "wait",
                 "app" => op != "exec",
                 "config" => matches!(op, "set" | "unset" | "preview"),
-                "screen" => matches!(op, "capture" | "zoom" | "ocr"),
+                "screen" => matches!(op, "capture" | "zoom" | "ocr" | "wait"),
+                // B-040: the panel's AI may click and type too (it steps the panel aside); holding
+                // buttons or keys stays with external agents.
+                "mouse" => matches!(op, "click" | "move" | "drag" | "scroll"),
+                "keyboard" => matches!(op, "press" | "type" | "wait"),
+                "ui" => true,
                 "debug" => matches!(op, "process" | "health" | "coredumps"),
                 _ => false,
             },
@@ -591,7 +596,9 @@ mod tests {
                 assert_eq!(args, json!({ "x": 1 }));
             }
         }
-        assert!(resolve("mouse", json!({ "op": "click" }), Profile::Core).is_err());
+        assert!(resolve("mouse", json!({ "op": "click" }), Profile::Core).is_ok());
+        assert!(resolve("mouse", json!({ "op": "down" }), Profile::Core).is_err());
+        assert!(resolve("test_monitor", json!({}), Profile::Core).is_err());
         assert!(resolve("audio", json!({}), Profile::Full).is_err());
     }
 

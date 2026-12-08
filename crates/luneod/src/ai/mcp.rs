@@ -498,15 +498,14 @@ fn session_tool(
     if launch::is_tool(tool) || clip::is_tool(tool) || tool == testmon::TOOL || tool == super::seq::TOOL || shell_submit {
         return text("not available to the palette's AI", true);
     }
-    if control::is_tool(tool) {
-        // The palette holds the keyboard while its AI runs: input would land in the palette.
-        return text("not available to the palette's AI: mouse and keyboard tools need an external agent", true);
-    }
     if tool == watch::ASK {
         return text("not available to the palette's AI: it would replace its own conversation", true);
     }
     if !live {
         return text("the palette's request has ended", true);
+    }
+    if control::is_tool(tool) || crate::a11y::is_tool(tool) {
+        return session_input(app, client, req, tool, args);
     }
     let Some(info) = action else {
         agent_tool(app, client, req, tool, args);
@@ -524,6 +523,45 @@ fn session_tool(
         return text("the palette's request has ended", true);
     }
     session_call(app, client, req, call)
+}
+
+/// Mouse, keyboard and accessibility for the panel's own AI (B-040). Submitting the request
+/// was the permission; for the rest of the turn the request's connection acts like a granted
+/// agent named [`super::INPUT_NAME`] (pointer chip, pause while the user gives input, kill
+/// switch), and the panel steps aside so the input reaches the windows.
+fn session_input(app: &mut App, client: u64, req: u64, tool: &str, mut args: Json) -> Option<Result<Json, Error>> {
+    let Some(s) = app.core.ai.session.as_ref() else { return text("the palette's request has ended", true) };
+    if s.busy.is_none() || s.claude.is_none() {
+        return text("the palette's request has ended", true);
+    }
+    let reads = matches!(tool, crate::capture::control::WAIT) || crate::a11y::reads(tool);
+    if s.dry_run && !reads {
+        let name = super::surface::public_name(tool).unwrap_or_else(|| tool.to_string());
+        return text(format!("dry run: {name} was not sent"), false);
+    }
+    if s.headless && !reads {
+        return text("not available without the panel: mouse and keyboard need the user's screen", true);
+    }
+    if app.cap.agent.revoked.contains(&client) {
+        return text("not done: the user stopped the AI's control of mouse and keyboard", true);
+    }
+    if !app.cap.agent.granted(client) {
+        app.cap.agent.grant(client, super::INPUT_NAME.into());
+        crate::capture::control::sync(app);
+    }
+    if let Some(s) = app.core.ai.session.as_mut() {
+        s.input_client = Some(client);
+    }
+    if !reads {
+        crate::card::step_aside(app);
+    }
+    // The user just pressed Enter in the panel: wait for their input to pause instead of failing.
+    if crate::capture::control::is_tool(tool) && args.get("wait_idle").is_none_or(Json::is_null) {
+        args["wait_idle"] = json!(true);
+    }
+    crate::capture::control::acting(app, client, tool, &args);
+    agent_tool(app, client, req, tool, args);
+    None
 }
 
 /// A call from the palette's own claude-code request.
@@ -620,6 +658,7 @@ fn ask_external(app: &mut App, pending: Pending, agent: String, ask: String) -> 
         headless: false,
         claude: None,
         agent: Some(agent),
+        input_client: None,
     });
     crate::palette::open_ai(app);
     let timer = app.handle().insert_source(Timer::from_duration(CONFIRM_TIMEOUT), move |_, _, app: &mut App| {

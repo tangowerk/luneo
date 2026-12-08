@@ -88,6 +88,8 @@ pub const CLICK: &str = "mouse_click";
 pub const MOVE: &str = "mouse_move";
 pub const DRAG: &str = "mouse_drag";
 pub const SCROLL: &str = "mouse_scroll";
+/// Most wheel clicks one scroll call sends per axis.
+const MAX_CLICKS: u32 = 100;
 pub const KEY: &str = "key_press";
 pub const TYPE: &str = "type_text";
 pub const WAIT: &str = "wait";
@@ -1114,15 +1116,17 @@ fn scroll(app: &mut App, a: &In) -> Result<(String, After), String> {
     let (x, y) = xy(a)?;
     let g = point(app, a, x, y)?;
     let (p, out, _) = move_to(app, g)?;
+    // One frame per wheel click, like a real wheel (B-073): GTK3 takes a frame with several
+    // clicks as one (dy 3 scrolled as far as dy 1); Chrome, GTK4 and terminals count either way.
     let t = now_ms();
-    p.axis_source(wl_pointer::AxisSource::Wheel);
     for (axis, v) in [(wl_pointer::Axis::VerticalScroll, a.dy.unwrap_or(0.0)), (wl_pointer::Axis::HorizontalScroll, a.dx.unwrap_or(0.0))] {
         let n = v.round() as i32;
-        if n != 0 {
-            p.axis_discrete(t, axis, 15.0 * n as f64, n);
+        for _ in 0..n.unsigned_abs().min(MAX_CLICKS) {
+            p.axis_source(wl_pointer::AxisSource::Wheel);
+            p.axis_discrete(t, axis, 15.0 * n.signum() as f64, n.signum());
+            p.frame();
         }
     }
-    p.frame();
     mark(app);
     Ok((format!("scrolled dy {} dx {} at {:.0},{:.0}", a.dy.unwrap_or(0.0), a.dx.unwrap_or(0.0), g.0, g.1), After::Output(out)))
 }

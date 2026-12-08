@@ -105,6 +105,11 @@ down are confirmed by the user before they run. A request with several parts nee
 \"start\" an app means app:launch. Windows are addressed by their address from the desktop state. For relative changes \
 (\"louder\", \"darker\") use delta or step.\n\
 \n\
+Inside apps (a button, a field, a page in the browser) no action fits: then use ui:find / ui:act (accessibility, \
+reliable where the app supports it) or mouse and keyboard like a person (look with screen:capture first; coordinates \
+are pixels of the newest screenshot). While you click or type, the palette steps aside so the input reaches the \
+windows; it comes back with your answer. The user's own input pauses yours. Keep it short and only do what was asked.\n\
+\n\
 For anything the {SERVER} tools can't do you may use your other tools (shell, files, web). Their changes can't be \
 undone by the user, so keep them minimal and never destructive without being asked. hyprctl controls the window \
 manager.\n\

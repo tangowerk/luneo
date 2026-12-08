@@ -171,6 +171,9 @@ pub struct Session {
     pub claude: Option<String>,
     /// Opened for an external MCP agent's confirmation (its name); ends with the last one.
     pub agent: Option<String>,
+    /// MCP connection of this request's Claude Code that got input control (B-040): its grant
+    /// ends with the turn.
+    pub input_client: Option<u64>,
 }
 
 impl Session {
@@ -192,6 +195,32 @@ pub fn provider_label(app: &App) -> Result<String, String> {
 
 // ---------------------------------------------------------------------------------------------
 // Tools
+
+/// Image tools of the own tool loop when the provider sees images (B-041): the same screen tools
+/// external agents get over MCP; their JPEGs go back to the model inside the tool result.
+const IMAGE_TOOLS: &[&str] = &["screen_capture", "screen_zoom"];
+
+/// System prompt addition when the model sees images.
+const VISION_NOTE: &str = "When the question is about what is on the screen (an error message, a page, a picture) and the \
+desktop state doesn't answer it, look with screen_capture (target window with the window's address, or the \
+focused monitor) and screen_zoom for small text. Don't take screenshots for plain desktop actions.";
+
+/// The tool list for the active provider.
+fn tools_for(app: &App) -> Vec<Tool> {
+    tools_with(vision(app))
+}
+
+fn tools_with(vision: bool) -> Vec<Tool> {
+    let mut v = tools();
+    if vision {
+        for t in crate::capture::agent::tools() {
+            let Some(name) = t["name"].as_str().filter(|n| IMAGE_TOOLS.contains(n)) else { continue };
+            let description = t["description"].as_str().unwrap_or("").to_string();
+            v.push(Tool { name: name.into(), description, schema: portable(&t["inputSchema"]) });
+        }
+    }
+    v
+}
 
 fn tool_name(action: &str) -> String {
     action.replace('.', "_")
@@ -773,6 +802,7 @@ pub fn ask(app: &mut App, text: &str, dry_run: bool, headless: bool, new: bool) 
             headless,
             claude: None,
             agent: None,
+            input_client: None,
         });
     }
     let snap = snapshot(app);
@@ -850,8 +880,12 @@ fn round(app: &mut App) {
             effort: p.effort.clone(),
             temperature: p.temperature,
             max_tokens: cfg.max_tokens,
-            system: system_prompt(),
-            tools: tools(),
+            system: if vision(app) {
+                format!("{}\n\n{VISION_NOTE}", system_prompt())
+            } else {
+                system_prompt()
+            },
+            tools: tools_for(app),
             messages: s.messages.clone(),
         };
         let provider = s.provider.clone();
@@ -889,6 +923,7 @@ fn on_event(app: &mut App, e: Event) {
             changed(app);
         }
         Event::Done { seq, result } => {
+            let vision = vision(app);
             let Some(s) = app.core.ai.session.as_mut().filter(|s| s.busy == Some(seq)) else { return };
             s.busy = None;
             if let Some(t) = s.turn() {
@@ -905,7 +940,7 @@ fn on_event(app: &mut App, e: Event) {
                     let mut turn = turn;
                     if turn.calls.is_empty()
                         && turn.raw.is_none()
-                        && let Some(c) = text_call(&turn.text, &tools())
+                        && let Some(c) = text_call(&turn.text, &tools_with(vision))
                     {
                         // Some local models write the call as text: treat it as the call.
                         if let Some(t) = s.turn() {
@@ -1035,6 +1070,10 @@ fn run_calls(app: &mut App, mut p: Calls) {
                 }
                 ("told the user".into(), false)
             }
+            Ok(args) if IMAGE_TOOLS.contains(&c.name.as_str()) => {
+                p.more = true;
+                return image_call(app, p, c.name.clone(), args.clone());
+            }
             Ok(args) if c.name == READ_APPS => {
                 p.more = true;
                 (find_apps(app, args["query"].as_str().unwrap_or("")), false)
@@ -1046,6 +1085,7 @@ fn run_calls(app: &mut App, mut p: Calls) {
                         id: c.id.clone(),
                         content: format!("unknown tool {}", c.name),
                         error: true,
+                        images: Vec::new(),
                     });
                     p.next += 1;
                     continue;
@@ -1063,6 +1103,7 @@ fn run_calls(app: &mut App, mut p: Calls) {
                             id: c.id.clone(),
                             content: "not done: irreversible actions need a confirmation in the palette".into(),
                             error: true,
+                            images: Vec::new(),
                         });
                         push_step(app, format!("skipped {name}: needs confirmation"), false);
                         p.next += 1;
@@ -1082,10 +1123,54 @@ fn run_calls(app: &mut App, mut p: Calls) {
         if error {
             p.more = true;
         }
-        p.results.push(ToolResult { id: c.id.clone(), content, error });
+        p.results.push(ToolResult { id: c.id.clone(), content, error, images: Vec::new() });
         p.next += 1;
     }
     after_calls(app, p);
+}
+
+/// Runs a screen tool of the own tool loop (B-041): the card steps aside first so the picture
+/// shows the desktop, then the loop goes on with the image in the tool result.
+fn image_call(app: &mut App, p: Calls, tool: String, args: Json) {
+    let Some(s) = app.core.ai.session.as_ref() else { return };
+    let (sid, turns) = (s.id, s.turns.len());
+    let was_aside = app.ui.card.aside;
+    crate::card::step_aside(app);
+    // Unmapping takes effect with Hyprland's next frame: give it two before grabbing.
+    let delay = if app.ui.card.aside && !was_aside { 50 } else { 0 };
+    let run = move |app: &mut App| {
+        let label = tool.clone();
+        let reply = Box::new(move |app: &mut App, r: Result<(String, Vec<String>), String>| {
+            // The conversation may have ended or moved on while the grab ran.
+            if !app.core.ai.session.as_ref().is_some_and(|s| s.id == sid && s.turns.len() == turns) {
+                return;
+            }
+            let mut p = p;
+            let id = p.calls[p.next].id.clone();
+            let (content, error, images) = match r {
+                Ok((t, imgs)) => (t, false, imgs),
+                Err(e) => (format!("error: {e}"), true, Vec::new()),
+            };
+            push_step(app, if error { content.clone() } else { format!("looked at the screen ({label})") }, !error);
+            p.results.push(ToolResult { id, content, error, images });
+            p.next += 1;
+            run_calls(app, p);
+        });
+        crate::capture::agent::call(app, &tool, args, reply);
+    };
+    if delay == 0 {
+        return run(app);
+    }
+    let mut run = Some(run);
+    let _ = app.handle().insert_source(
+        calloop::timer::Timer::from_duration(std::time::Duration::from_millis(delay)),
+        move |_, _, app: &mut App| {
+            if let Some(f) = run.take() {
+                f(app);
+            }
+            calloop::timer::TimeoutAction::Drop
+        },
+    );
 }
 
 /// Runs one action inside the request's journal group; records the step.
@@ -1127,6 +1212,7 @@ fn after_calls(app: &mut App, p: Calls) {
 
 /// Ends the current turn.
 fn finish(app: &mut App, error: Option<String>) {
+    input_done(app);
     let Some(s) = app.core.ai.session.as_mut() else { return };
     s.busy = None;
     let id = s.id;
@@ -1141,6 +1227,21 @@ fn finish(app: &mut App, error: Option<String>) {
         "first_ms": ms(t.first), "ms": ms(t.took) });
     ipc::broadcast(app, "ai.done", done);
     changed(app);
+}
+
+/// The name the panel's AI acts under (pointer chip, activity, journal origin).
+pub const INPUT_NAME: &str = "luneo AI";
+
+/// The panel's AI used mouse, keyboard or accessibility (B-040): its grant ends with the turn
+/// and the panel, which stepped aside for it, comes back with the answer.
+fn input_done(app: &mut App) {
+    // The card also stepped aside for screenshots of the own tool loop (B-041).
+    crate::card::come_back(app);
+    let Some(client) = app.core.ai.session.as_mut().and_then(|s| s.input_client.take()) else { return };
+    if app.cap.agent.grants.get(&client).is_some_and(|g| g.agent == INPUT_NAME) {
+        app.cap.agent.grants.remove(&client);
+        crate::capture::control::sync(app);
+    }
 }
 
 /// Enter on the pending confirmation: run / allow it.
@@ -1158,7 +1259,7 @@ pub fn confirm(app: &mut App) {
             let call = Call { name: name.into(), params: tc.args.clone().unwrap_or(json!({})) };
             let (content, error) = exec(app, call, false, true, group);
             c.more |= error;
-            c.results.push(ToolResult { id: tc.id, content, error });
+            c.results.push(ToolResult { id: tc.id, content, error, images: Vec::new() });
             c.next += 1;
             next_pending(app);
             run_calls(app, c);
@@ -1191,7 +1292,7 @@ pub fn decline_one(app: &mut App, why: &str) {
     match p.kind {
         PendingKind::Calls(mut c) => {
             for tc in &c.calls[c.next..] {
-                c.results.push(ToolResult { id: tc.id.clone(), content: format!("not done: {why}"), error: true });
+                c.results.push(ToolResult { id: tc.id.clone(), content: format!("not done: {why}"), error: true, images: Vec::new() });
             }
             push_step(app, format!("not done: {effect}"), false);
             if let Some(s) = app.core.ai.session.as_mut() {
@@ -1252,6 +1353,7 @@ pub fn attach_image(app: &mut App, png: Vec<u8>, ocr: Option<String>, size: (u32
 
 /// Drops the conversation (palette closed).
 pub fn end(app: &mut App) {
+    input_done(app);
     app.core.ai.attachment = None;
     cancel(app);
     decline_pending(app, "the palette was closed");

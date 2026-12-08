@@ -73,6 +73,9 @@ pub struct State {
     pub lookup: Vec<crate::lookup::Group>,
     /// The catcher was placed again and still needs its (transparent) frame.
     catcher_dirty: bool,
+    /// The panel's AI is using mouse or keyboard (B-040): the card is unmapped, the palette
+    /// state and the conversation stay; the hotkey or the end of the turn bring it back.
+    pub aside: bool,
     /// Opening → first frame committed (ms), for introspection.
     opened: Option<Instant>,
     /// Clickable region under the pointer (hand cursor, highlight).
@@ -180,6 +183,7 @@ pub fn open(app: &mut App, output: Option<String>) {
         app.handle().remove(tk);
     }
     app.ui.card.fading = None;
+    app.ui.card.aside = false;
     let here = app.is_mapped(&Role::Card) && app.ui.card.output == output;
     if !here {
         app.unmap(&Role::Card);
@@ -221,14 +225,18 @@ pub fn open(app: &mut App, output: Option<String>) {
     ipc::broadcast(app, "panel", json!({ "open": true, "output": output }));
 }
 
-/// The panel is open but a window has the keyboard (shared mode): the hotkey takes it back.
+/// The panel is open but a window has the keyboard (shared mode), or the card stepped aside
+/// for the AI: the hotkey takes it back.
 pub fn wants_keyboard(app: &App) -> bool {
-    is_open(app) && app.core.config.panel.shared && app.kb_role != Some(Role::Card)
+    is_open(app) && (app.ui.card.aside || (app.core.config.panel.shared && app.kb_role != Some(Role::Card)))
 }
 
 /// Shared mode, a window has the keyboard: a fresh map of the on-demand card gets it back
 /// (Hyprland gives a newly mapped on-demand layer the keyboard; it has no dispatcher for it).
 pub fn take_keyboard(app: &mut App) {
+    if app.ui.card.aside {
+        return come_back(app);
+    }
     if !app.core.config.panel.shared || app.kb_role == Some(Role::Card) {
         return;
     }
@@ -236,6 +244,34 @@ pub fn take_keyboard(app: &mut App) {
     let sp = spec(app, app.ui.card.output.clone());
     app.place(Role::Card, sp);
     app.ui.card.phase = Phase::Pending;
+}
+
+/// The panel's AI is about to click or type (B-040): the card gets out of the way (it holds the
+/// keyboard and covers the middle of the screen) but stays open with its conversation.
+pub fn step_aside(app: &mut App) {
+    if !is_open(app) || app.ui.card.aside {
+        return;
+    }
+    app.ui.card.aside = true;
+    app.unmap(&Role::Card);
+    app.unmap(&Role::Catcher);
+    app.ui.card.phase = Phase::Pending;
+    ipc::broadcast(app, "panel", json!({ "open": true, "aside": true }));
+}
+
+/// The card comes back after [`step_aside`] (the AI's turn ended, or the hotkey).
+pub fn come_back(app: &mut App) {
+    if !std::mem::take(&mut app.ui.card.aside) || !is_open(app) {
+        return;
+    }
+    let out = app.ui.card.output.clone();
+    app.place(Role::Card, spec(app, out.clone()));
+    if !app.core.config.panel.shared {
+        app.place(Role::Catcher, catcher_spec(out.clone()));
+        app.ui.card.catcher_dirty = true;
+    }
+    app.ui.card.phase = Phase::Pending;
+    ipc::broadcast(app, "panel", json!({ "open": true, "output": out }));
 }
 
 /// Reads the key binds for the lookup (before the entries are built).
@@ -252,6 +288,7 @@ pub fn load_lookup(app: &mut App) {
 
 /// The palette state was taken (closing): fade the card out with `last` painted, then unmap.
 pub fn closed(app: &mut App, last: Box<Palette>) {
+    app.ui.card.aside = false;
     stop_ticks(app);
     crate::setup_keys::closed(app);
     crate::setup_anim::closed(app);

@@ -39,6 +39,8 @@ pub struct ToolResult {
     pub id: String,
     pub content: String,
     pub error: bool,
+    /// Screenshots the tool returned (base64 JPEG, B-041).
+    pub images: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -108,6 +110,13 @@ pub fn build(r: &Req) -> (String, Vec<(String, String)>, Json) {
                     Msg::Results(rs) => {
                         for x in rs {
                             messages.push(json!({ "role": "tool", "tool_call_id": x.id, "content": x.content }));
+                        }
+                        // Tool messages carry text only: the screenshots follow as a user message.
+                        let imgs: Vec<&String> = rs.iter().flat_map(|x| &x.images).collect();
+                        if !imgs.is_empty() {
+                            let mut parts = vec![json!({ "type": "text", "text": "The screenshots returned by the tool calls above:" })];
+                            parts.extend(imgs.iter().map(|d| json!({ "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{d}") } })));
+                            messages.push(json!({ "role": "user", "content": parts }));
                         }
                     }
                 }
@@ -181,7 +190,21 @@ pub fn build(r: &Req) -> (String, Vec<(String, String)>, Json) {
                     }
                     Msg::Results(rs) => push(
                         "user",
-                        rs.iter().map(|x| json!({ "type": "tool_result", "tool_use_id": x.id, "content": x.content, "is_error": x.error })).collect(),
+                        rs.iter()
+                            .map(|x| {
+                                // A tool result may hold image blocks next to its text (B-041).
+                                let content = if x.images.is_empty() {
+                                    json!(x.content)
+                                } else {
+                                    let mut c = vec![json!({ "type": "text", "text": x.content })];
+                                    c.extend(x.images.iter().map(|d| {
+                                        json!({ "type": "image", "source": { "type": "base64", "media_type": "image/jpeg", "data": d } })
+                                    }));
+                                    json!(c)
+                                };
+                                json!({ "type": "tool_result", "tool_use_id": x.id, "content": content, "is_error": x.error })
+                            })
+                            .collect(),
                     ),
                 }
             }
@@ -432,7 +455,7 @@ mod tests {
                     calls: vec![ToolCall { id: "c1".into(), name: "audio_volume".into(), args: Ok(json!({ "delta": -10 })) }],
                     raw: None,
                 },
-                Msg::Results(vec![ToolResult { id: "c1".into(), content: "volume 50 → 40".into(), error: false }]),
+                Msg::Results(vec![ToolResult { id: "c1".into(), content: "volume 50 → 40".into(), error: false, images: Vec::new() }]),
                 Msg::User("danke".into()),
             ],
         }
@@ -449,6 +472,35 @@ mod tests {
         assert_eq!(m[3]["role"], "tool");
         assert_eq!(m[4]["content"], "danke");
         assert_eq!(b["tools"][0]["function"]["name"], "audio_volume");
+    }
+
+    fn with_image(api: Api) -> Json {
+        let mut r = req(api);
+        r.messages[2] = Msg::Results(vec![ToolResult {
+            id: "c1".into(),
+            content: "monitor DP-2".into(),
+            error: false,
+            images: vec!["AAAA".into()],
+        }]);
+        build(&r).2
+    }
+
+    #[test]
+    fn tool_result_images() {
+        // Anthropic: image blocks inside the tool_result.
+        let b = with_image(Api::Anthropic);
+        let c = &b["messages"][2]["content"][0]["content"];
+        assert_eq!(c[0], json!({ "type": "text", "text": "monitor DP-2" }));
+        assert_eq!(c[1]["type"], "image");
+        assert_eq!(c[1]["source"], json!({ "type": "base64", "media_type": "image/jpeg", "data": "AAAA" }));
+        // OpenAI: the tool message stays text, the picture follows as a user message.
+        let b = with_image(Api::OpenAi);
+        let m = b["messages"].as_array().unwrap();
+        assert_eq!(m[3]["role"], "tool");
+        assert_eq!(m[3]["content"], "monitor DP-2");
+        assert_eq!(m[4]["role"], "user");
+        assert_eq!(m[4]["content"][1]["image_url"]["url"], "data:image/jpeg;base64,AAAA");
+        assert_eq!(m[5]["content"], "danke");
     }
 
     #[test]
