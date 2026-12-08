@@ -1,0 +1,91 @@
+# Maintainer: tangowerk <254331885+tangowerk@users.noreply.github.com>
+pkgname=luneo
+_pkgname=luneo
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Desktop layer for Hyprland: panel, notifications, lock screen, capture, agents (daemon + CLI)'
+arch=(x86_64)
+url='https://github.com/tangowerk/luneo'
+license=(GPL-3.0-only)
+# Linked: dbus … opus, libgcc, glibc. Loaded or run at runtime (namcap can't see them):
+# vulkan-icd-loader + a driver, hyprland, upower, polkit (pkexec, agent), glib2 (gsettings), bash.
+depends=(
+  dbus libpipewire libxkbcommon openssl pam systemd-libs opus libgcc glibc
+  vulkan-icd-loader vulkan-driver hyprland upower polkit glib2 bash
+)
+makedepends=(git cargo shaderc clang pkgconf)
+optdepends=(
+  'udisks2: mount USB sticks and SD cards'
+  'power-profiles-daemon: power profile per power source'
+  'networkmanager: network mode, wired check'
+  'bluez: Bluetooth mode'
+  'tesseract: text recognition in captures'
+  'tesseract-data-eng: English OCR data'
+  'tesseract-data-deu: German OCR data'
+  'ffmpeg: screen recording on GPUs without Vulkan Video (VA-API or libx264)'
+  'mpv: music mode playback'
+  'mpv-mpris: music in the media row and media keys'
+  'yt-dlp: music mode search'
+  'fprintd: fingerprint in the lock screen and polkit dialog'
+  'hyprsunset: nightlight when Hyprland'"'"'s colour control is taken'
+  'claude-code: the panel AI and agent awareness through Claude Code'
+)
+conflicts=(luneo-git)
+backup=(etc/pam.d/luneo)
+# makepkg's LTO turns libspa's C shims into LTO objects rust-lld can't link.
+options=(!lto)
+install=luneo.install
+# The tagged release (git, so the recipe needs no checksum of a tarball made after the tag).
+source=("$_pkgname::git+$url.git#tag=v$pkgver")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "$_pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$_pkgname"
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  cargo build --frozen --release --workspace
+}
+
+package() {
+  cd "$_pkgname"
+  local b
+  for b in luneod luneo luneo-lock luneo-rec luneo-edit; do
+    install -Dm755 "target/release/$b" "$pkgdir/usr/bin/$b"
+  done
+  install -Dm644 contrib/systemd/luneod.service "$pkgdir/usr/lib/systemd/user/luneod.service"
+
+  # Data (found through $XDG_DATA_DIRS): sounds, emoji, app theme templates, theme backgrounds.
+  local share="$pkgdir/usr/share/luneo"
+  install -Dm644 -t "$share/sounds" assets/sounds/*.oga
+  install -Dm644 -t "$share/emoji" assets/emoji/*
+  (cd assets/templates && find . -type f -exec install -Dm644 {} "$share/templates/{}" \;)
+  local d
+  for d in assets/themes/*/backgrounds; do
+    install -Dm644 -t "$share/themes/$(basename "$(dirname "$d")")/backgrounds" "$d"/*
+  done
+  for f in assets/themes/*/theme.toml; do
+    install -Dm644 "$f" "$share/themes/$(basename "$(dirname "$f")")/theme.toml"
+  done
+
+  # Lock screen PAM service, root helpers and their polkit actions (docs/system-requirements.md).
+  install -Dm644 pam/luneo "$pkgdir/etc/pam.d/luneo"
+  install -Dm755 contrib/root/net-reset "$pkgdir/usr/lib/luneo/net-reset"
+  install -Dm755 contrib/root/browser-color "$pkgdir/usr/lib/luneo/browser-color"
+  install -Dm755 contrib/root/battery-threshold "$pkgdir/usr/lib/luneo/battery-threshold"
+  install -Dm755 contrib/root/sleep-delay "$pkgdir/usr/lib/luneo/sleep-delay"
+  install -d "$pkgdir/usr/share/polkit-1/actions"
+  sed 's|/usr/local/lib/luneo/|/usr/lib/luneo/|' contrib/root/org.luneo.net-reset.policy \
+    > "$pkgdir/usr/share/polkit-1/actions/org.luneo.net-reset.policy"
+  sed 's|/usr/local/lib/luneo/|/usr/lib/luneo/|' contrib/root/org.luneo.battery-threshold.policy \
+    > "$pkgdir/usr/share/polkit-1/actions/org.luneo.battery-threshold.policy"
+  sed 's|/usr/local/lib/luneo/|/usr/lib/luneo/|' contrib/root/org.luneo.sleep-delay.policy \
+    > "$pkgdir/usr/share/polkit-1/actions/org.luneo.sleep-delay.policy"
+  install -Dm644 contrib/root/org.luneo.browser-color.policy "$pkgdir/usr/share/polkit-1/actions/org.luneo.browser-color.policy"
+
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

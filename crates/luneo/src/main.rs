@@ -8,7 +8,7 @@ use luneo_proto::{Request, Response, kv, level, method, value};
 use serde_json::{Value as Json, json};
 
 const USAGE: &str = "\
-usage: luneo [--json] <command>
+usage: luneo [--json] <command>   (luneo --version)
 
   volume [+|-|+N|-N|N|mute|unmute|toggle]   default output (+/- use osd.volume_step)
   mic [+|-|+N|-N|N|mute|unmute|toggle]      default input (no argument: toggle mute)
@@ -261,6 +261,10 @@ fn main() -> ExitCode {
     let (raw_json, dry_run, yes, new) = (flag("--json"), flag("--dry-run"), flag("--yes"), flag("--new"));
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
         println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    if matches!(args[0].as_str(), "-V" | "--version" | "version") {
+        println!("luneo {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
     if args[0] == "mcp" {
