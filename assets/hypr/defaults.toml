@@ -386,186 +386,187 @@ desc = "Focus on below window"
 dsp = "focus"
 args = { direction = "d" }
 
-# Workspaces 1-10 on the number row (plain fallbacks; per-monitor workspaces come with M12f).
+# Workspaces 1-10 on the number row: the focused monitor's own in [desktop] workspace_mode = "monitor",
+# the shared workspaces 1-10 in "shared" (assets/hypr/workspaces.lua).
 [[hypr.bind]]
 keys = "SUPER + code:10"
 desc = "Switch to workspace 1"
-dsp = "focus"
-args = { workspace = 1 }
+dsp = "luneo_workspace"
+args = { slot = 1 }
 
 [[hypr.bind]]
 keys = "SUPER + SHIFT + code:10"
 desc = "Move window to workspace 1"
-dsp = "window.move"
-args = { workspace = 1 }
+dsp = "luneo_workspace"
+args = { slot = 1, move = true }
 
 [[hypr.bind]]
 keys = "SUPER + SHIFT + ALT + code:10"
 desc = "Move window silently to workspace 1"
-dsp = "window.move"
-args = { workspace = 1, follow = false }
+dsp = "luneo_workspace"
+args = { slot = 1, move = true, follow = false }
 
 [[hypr.bind]]
 keys = "SUPER + code:11"
 desc = "Switch to workspace 2"
-dsp = "focus"
-args = { workspace = 2 }
+dsp = "luneo_workspace"
+args = { slot = 2 }
 
 [[hypr.bind]]
 keys = "SUPER + SHIFT + code:11"
 desc = "Move window to workspace 2"
-dsp = "window.move"
-args = { workspace = 2 }
+dsp = "luneo_workspace"
+args = { slot = 2, move = true }
 
 [[hypr.bind]]
 keys = "SUPER + SHIFT + ALT + code:11"
 desc = "Move window silently to workspace 2"
-dsp = "window.move"
-args = { workspace = 2, follow = false }
+dsp = "luneo_workspace"
+args = { slot = 2, move = true, follow = false }
 
 [[hypr.bind]]
 keys = "SUPER + code:12"
 desc = "Switch to workspace 3"
-dsp = "focus"
-args = { workspace = 3 }
+dsp = "luneo_workspace"
+args = { slot = 3 }
 
 [[hypr.bind]]
 keys = "SUPER + SHIFT + code:12"
 desc = "Move window to workspace 3"
-dsp = "window.move"
-args = { workspace = 3 }
+dsp = "luneo_workspace"
+args = { slot = 3, move = true }
 
 [[hypr.bind]]
 keys = "SUPER + SHIFT + ALT + code:12"
 desc = "Move window silently to workspace 3"
-dsp = "window.move"
-args = { workspace = 3, follow = false }
+dsp = "luneo_workspace"
+args = { slot = 3, move = true, follow = false }
 
 [[hypr.bind]]
 keys = "SUPER + code:13"
 desc = "Switch to workspace 4"
-dsp = "focus"
-args = { workspace = 4 }
+dsp = "luneo_workspace"
+args = { slot = 4 }
 
 [[hypr.bind]]
 keys = "SUPER + SHIFT + code:13"
 desc = "Move window to workspace 4"
-dsp = "window.move"
-args = { workspace = 4 }
+dsp = "luneo_workspace"
+args = { slot = 4, move = true }
 
 [[hypr.bind]]
 keys = "SUPER + SHIFT + ALT + code:13"
 desc = "Move window silently to workspace 4"
-dsp = "window.move"
-args = { workspace = 4, follow = false }
+dsp = "luneo_workspace"
+args = { slot = 4, move = true, follow = false }
 
 [[hypr.bind]]
 keys = "SUPER + code:14"
 desc = "Switch to workspace 5"
-dsp = "focus"
-args = { workspace = 5 }
+dsp = "luneo_workspace"
+args = { slot = 5 }
 
 [[hypr.bind]]
 keys = "SUPER + SHIFT + code:14"
 desc = "Move window to workspace 5"
-dsp = "window.move"
-args = { workspace = 5 }
+dsp = "luneo_workspace"
+args = { slot = 5, move = true }
 
 [[hypr.bind]]
 keys = "SUPER + SHIFT + ALT + code:14"
 desc = "Move window silently to workspace 5"
-dsp = "window.move"
-args = { workspace = 5, follow = false }
+dsp = "luneo_workspace"
+args = { slot = 5, move = true, follow = false }
 
 [[hypr.bind]]
 keys = "SUPER + code:15"
 desc = "Switch to workspace 6"
-dsp = "focus"
-args = { workspace = 6 }
+dsp = "luneo_workspace"
+args = { slot = 6 }
 
 [[hypr.bind]]
 keys = "SUPER + SHIFT + code:15"
 desc = "Move window to workspace 6"
-dsp = "window.move"
-args = { workspace = 6 }
+dsp = "luneo_workspace"
+args = { slot = 6, move = true }
 
 [[hypr.bind]]
 keys = "SUPER + SHIFT + ALT + code:15"
 desc = "Move window silently to workspace 6"
-dsp = "window.move"
-args = { workspace = 6, follow = false }
+dsp = "luneo_workspace"
+args = { slot = 6, move = true, follow = false }
 
 [[hypr.bind]]
 keys = "SUPER + code:16"
 desc = "Switch to workspace 7"
-dsp = "focus"
-args = { workspace = 7 }
+dsp = "luneo_workspace"
+args = { slot = 7 }
 
 [[hypr.bind]]
 keys = "SUPER + SHIFT + code:16"
 desc = "Move window to workspace 7"
-dsp = "window.move"
-args = { workspace = 7 }
+dsp = "luneo_workspace"
+args = { slot = 7, move = true }
 
 [[hypr.bind]]
 keys = "SUPER + SHIFT + ALT + code:16"
 desc = "Move window silently to workspace 7"
-dsp = "window.move"
-args = { workspace = 7, follow = false }
+dsp = "luneo_workspace"
+args = { slot = 7, move = true, follow = false }
 
 [[hypr.bind]]
 keys = "SUPER + code:17"
 desc = "Switch to workspace 8"
-dsp = "focus"
-args = { workspace = 8 }
+dsp = "luneo_workspace"
+args = { slot = 8 }
 
 [[hypr.bind]]
 keys = "SUPER + SHIFT + code:17"
 desc = "Move window to workspace 8"
-dsp = "window.move"
-args = { workspace = 8 }
+dsp = "luneo_workspace"
+args = { slot = 8, move = true }
 
 [[hypr.bind]]
 keys = "SUPER + SHIFT + ALT + code:17"
 desc = "Move window silently to workspace 8"
-dsp = "window.move"
-args = { workspace = 8, follow = false }
+dsp = "luneo_workspace"
+args = { slot = 8, move = true, follow = false }
 
 [[hypr.bind]]
 keys = "SUPER + code:18"
 desc = "Switch to workspace 9"
-dsp = "focus"
-args = { workspace = 9 }
+dsp = "luneo_workspace"
+args = { slot = 9 }
 
 [[hypr.bind]]
 keys = "SUPER + SHIFT + code:18"
 desc = "Move window to workspace 9"
-dsp = "window.move"
-args = { workspace = 9 }
+dsp = "luneo_workspace"
+args = { slot = 9, move = true }
 
 [[hypr.bind]]
 keys = "SUPER + SHIFT + ALT + code:18"
 desc = "Move window silently to workspace 9"
-dsp = "window.move"
-args = { workspace = 9, follow = false }
+dsp = "luneo_workspace"
+args = { slot = 9, move = true, follow = false }
 
 [[hypr.bind]]
 keys = "SUPER + code:19"
 desc = "Switch to workspace 10"
-dsp = "focus"
-args = { workspace = 10 }
+dsp = "luneo_workspace"
+args = { slot = 10 }
 
 [[hypr.bind]]
 keys = "SUPER + SHIFT + code:19"
 desc = "Move window to workspace 10"
-dsp = "window.move"
-args = { workspace = 10 }
+dsp = "luneo_workspace"
+args = { slot = 10, move = true }
 
 [[hypr.bind]]
 keys = "SUPER + SHIFT + ALT + code:19"
 desc = "Move window silently to workspace 10"
-dsp = "window.move"
-args = { workspace = 10, follow = false }
+dsp = "luneo_workspace"
+args = { slot = 10, move = true, follow = false }
 
 [[hypr.bind]]
 keys = "SUPER + S"

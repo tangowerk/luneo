@@ -450,6 +450,9 @@ fn bind_lua(b: &Table, luneo: &str) -> Result<String, String> {
 /// The equal grid layout `lua:luneo-grid` (assets/hypr/grid.lua).
 const GRID_LUA: &str = include_str!("../../../assets/hypr/grid.lua");
 
+/// Super+1…0 per monitor: the dispatcher `hl.dsp.luneo_workspace` (assets/hypr/workspaces.lua).
+const WS_LUA: &str = include_str!("../../../assets/hypr/workspaces.lua");
+
 /// The generated luneo.lua for `cfg` (merged defaults + user).
 pub fn render(cfg: &Table, luneo: &str, theme: &Path) -> Result<String, String> {
     let mut o = String::new();
@@ -459,6 +462,8 @@ pub fn render(cfg: &Table, luneo: &str, theme: &Path) -> Result<String, String> 
     // luneo's layouts, registered before general.layout names them (an unknown name falls back
     // to dwindle).
     o.push_str(GRID_LUA);
+    o.push('\n');
+    o.push_str(WS_LUA);
     o.push('\n');
     let opts = nest(&without(cfg, &RESERVED));
     if !opts.is_empty() {

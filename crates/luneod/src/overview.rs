@@ -55,6 +55,8 @@ impl Win {
 #[derive(Clone, Debug)]
 pub struct Ws {
     pub id: i64,
+    /// Its key: "3", "0" for the tenth (per-monitor mode: the slot on its monitor).
+    pub key: String,
     /// Name when it differs from the number.
     pub label: String,
     /// Visible on its monitor.
@@ -291,7 +293,7 @@ pub fn refresh(app: &mut App) {
                 // Tiled first, floating on top; within each top to bottom, left to right.
                 wins.sort_by(|a, b| (a.floating, a.rect[1], a.rect[0]).partial_cmp(&(b.floating, b.rect[1], b.rect[0])).unwrap_or(std::cmp::Ordering::Equal));
                 let active = id == mo.active_workspace.id;
-                Ws { id, label: if name == id.to_string() { String::new() } else { name }, active, focused: active && focused_mon, wins }
+                Ws { id, key: crate::wsmap::key(app, id), label: if name == id.to_string() { String::new() } else { name }, active, focused: active && focused_mon, wins }
             })
             .collect();
         if !ws.is_empty() {
@@ -441,7 +443,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, ov: &Ov, sel: Option<&Target>, drag: Opt
         let ws = &ov.groups[gi].ws[wi];
         {
             // Header: number (name), window count.
-            let id = if ws.id == 10 { "0".to_string() } else { ws.id.to_string() };
+            let id = ws.key.clone();
             let idf = panel::num(t, t.fs_body, ws.active);
             let col_id = if ws.focused { t.active } else if ws.active { t.text } else { t.muted };
             let mut hx = bx + 2.0;
@@ -600,6 +602,14 @@ fn activate(app: &mut App, t: &Target) {
     crate::card::close_then(app, Call { name: name.into(), params });
 }
 
+/// The monitor a window is on (minimized: the focused one), for the keys 1…0 in per-monitor mode.
+fn win_monitor(app: &App, addr: &str) -> String {
+    let on = app.ui.ov.ov.groups.iter().find(|g| g.ws.iter().any(|w| w.wins.iter().any(|x| x.address == addr)));
+    on.map(|g| g.monitor.clone())
+        .or_else(|| app.core.hypr.as_ref().and_then(|h| h.model.focused_monitor.clone()))
+        .unwrap_or_default()
+}
+
 /// Moves a window to workspace `id` (stays in the panel).
 fn move_to(app: &mut App, addr: &str, id: i64) {
     let same = app.ui.ov.ov.win(addr).is_some_and(|w| w.ws == id.to_string());
@@ -607,7 +617,8 @@ fn move_to(app: &mut App, addr: &str, id: i64) {
         return;
     }
     let r = run(app, "window.move", json!({ "address": addr, "workspace": id.to_string() }));
-    note(app, r.map(|_| format!("moved to workspace {}", if id == 10 { 0 } else { id })));
+    let k = crate::wsmap::key(app, id);
+    note(app, r.map(|_| format!("moved to workspace {k}")));
     refresh(app);
 }
 
@@ -632,12 +643,14 @@ fn menu(app: &mut App, addr: &str, minimized: bool) {
         if let Some(v) = g.ws.iter().find(|x| x.active)
             && v.id.to_string() != w.ws
         {
-            items.push((format!("Move to {} (workspace {})", g.monitor, v.id), call("window.move", json!({ "address": addr, "workspace": v.id.to_string() }))));
+            items.push((format!("Move to {} (workspace {})", g.monitor, v.key), call("window.move", json!({ "address": addr, "workspace": v.id.to_string() }))));
         }
     }
-    for id in 1..=10 {
+    let mon = win_monitor(app, addr);
+    for slot in 1..=10 {
+        let id = crate::wsmap::slot_id(app, &mon, slot);
         if id.to_string() != w.ws {
-            let k = if id == 10 { 0 } else { id };
+            let k = crate::wsmap::key(app, id);
             items.push((format!("Move to workspace {k}"), call("window.move", json!({ "address": addr, "workspace": id.to_string() }))));
         }
     }
@@ -662,8 +675,8 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
     let digit = k.text.as_deref().and_then(|s| s.chars().next()).and_then(|ch| ch.to_digit(10)).filter(|_| !k.ctrl && !k.alt);
     if let Some(d) = digit {
         if let Target::Win(a) | Target::Min(a) = &cur {
-            let id = if d == 0 { 10 } else { d as i64 };
             let a = a.clone();
+            let id = crate::wsmap::slot_id(app, &win_monitor(app, &a), if d == 0 { 10 } else { d as i64 });
             move_to(app, &a, id);
         }
         return true;
@@ -810,7 +823,7 @@ mod tests {
             focused: false,
             ws: id.to_string(),
         };
-        Ws { id, label: String::new(), active: false, focused: false, wins: vec![w; n] }
+        Ws { id, key: id.to_string(), label: String::new(), active: false, focused: false, wins: vec![w; n] }
     }
 
     #[test]

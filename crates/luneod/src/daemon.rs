@@ -117,8 +117,17 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
         crate::apptheme::sync(app);
     }
     let hypr_changed = old.hypr != app.core.config.hypr;
-    if old.desktop.workspaces != app.core.config.desktop.workspaces && app.core.hypr.is_some() {
-        crate::wsmap::reconcile(app, false);
+    let (od, nd) = (&old.desktop, &app.core.config.desktop);
+    if (od.workspaces != nd.workspaces || od.workspace_mode != nd.workspace_mode || od.monitor_workspaces != nd.monitor_workspaces)
+        && app.core.hypr.is_some()
+    {
+        // A mode switch resends every rule (the other mode's runtime rules stay until a reload).
+        let mode = od.workspace_mode != nd.workspace_mode;
+        if mode && let Some(h) = &app.core.hypr {
+            let _ = h.request("reload");
+        } else {
+            crate::wsmap::reconcile(app, false);
+        }
     }
     if old.power != app.core.config.power {
         crate::power::config_changed(app);

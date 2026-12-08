@@ -384,6 +384,14 @@ fn snapshot_with(app: &App, detail: bool, all_settings: bool) -> String {
         let ws: Vec<String> =
             m.workspaces.iter().map(|w| format!("{} on {} ({} windows)", w.name, w.monitor, w.windows)).collect();
         s.push_str(&format!("Workspaces: {}\n", ws.join("; ")));
+        let bases = crate::wsmap::bases(app);
+        if !bases.is_empty() {
+            let b: Vec<String> = bases.iter().map(|(n, b)| format!("{n} {}–{}", b + 1, b + 10)).collect();
+            s.push_str(&format!(
+                "Workspaces are per monitor ({}): the user calls id base+N \"workspace N\" of that monitor (N 10 = key 0).\n",
+                b.join(", ")
+            ));
+        }
         match &m.active_window {
             Some(w) => s.push_str(&format!("Focused window: {} \"{}\" ({})\n", w.class, w.title, w.address)),
             None => s.push_str("Focused window: none\n"),

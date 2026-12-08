@@ -824,7 +824,7 @@ pub fn rows(app: &App) -> Vec<Json> {
                     push(format!("panel:level:{key}"), format!("{title} volume"), &group, json!({ "note": note }));
                 }
             }
-            Hit::Workspace(id) => push(format!("panel:workspace:{id}"), format!("Workspace {id}"), "Workspaces", json!({})),
+            Hit::Workspace(id) => push(format!("panel:workspace:{id}"), format!("Workspace {}", crate::wsmap::key(app, *id)), "Workspaces", json!({ "id": id })),
             Hit::OvWin(a) => push(format!("panel:window:{a}"), window(a), "Overview", json!({})),
             Hit::Media(cmd) => {
                 let n = format!("{cmd:?}").to_lowercase();

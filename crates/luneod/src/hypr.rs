@@ -147,6 +147,9 @@ pub struct Hypr {
     /// Monitors changed or the config reloaded since the last requery (wsmap reconciles); the
     /// first requery after connecting counts as one.
     layout: Option<bool>,
+    /// A workspace moved to another monitor (or was renamed): per-monitor workspaces re-check
+    /// which block it belongs to.
+    ws_moved: bool,
 }
 
 impl Hypr {
@@ -218,6 +221,7 @@ pub fn start(app: &mut App) {
         pending_window: None,
         connected: false,
         layout: Some(false),
+        ws_moved: false,
     });
     connect(app);
 }
@@ -385,12 +389,32 @@ fn handle_event(app: &mut App, ev: &str, data: &str) {
             let d = data.to_string();
             crate::desktop::window_moved(app, &d);
         }
-        "openwindow" | "closewindow" | "createworkspacev2" | "destroyworkspacev2" | "moveworkspacev2" | "renameworkspace" | "fullscreen" => h.dirty = true,
+        "moveworkspacev2" => {
+            h.dirty = true;
+            h.ws_moved = true;
+        }
+        "openwindow" | "closewindow" | "createworkspacev2" | "destroyworkspacev2" | "renameworkspace" | "fullscreen" => h.dirty = true,
         // v1 duplicates of v2 events and everything else: ignored. Layer events
         // (openlayer/closelayer) come in bursts from other shells and change nothing in the
         // model yet; they matter once surfaces need reserved zones.
         _ => {}
     }
+}
+
+/// Re-reads the model shortly: after changes Hyprland sends no event for (workspace.change_id).
+pub fn requery_later(app: &mut App) {
+    let Some(h) = &mut app.core.hypr else { return };
+    if h.requery_scheduled {
+        return;
+    }
+    h.requery_scheduled = true;
+    let _ = app.handle().insert_source(Timer::from_duration(REQUERY_DELAY), |_, _, app: &mut App| {
+        if let Some(h) = &mut app.core.hypr {
+            h.requery_scheduled = false;
+        }
+        requery(app);
+        TimeoutAction::Drop
+    });
 }
 
 /// Re-reads monitors, workspaces and the active window (startup and structural events).
@@ -424,10 +448,15 @@ fn requery(app: &mut App) {
         // A wl_output counts once Hyprland lists it (App::user_output_names).
         crate::background::sync(app);
         crate::desktop::layout_changed(app);
+        if let Some(h) = app.core.hypr.as_mut() {
+            h.ws_moved = false;
+        }
         crate::wsmap::reconcile(app, reloaded);
         if reloaded {
             crate::desktop::reloaded(app);
         }
+    } else if app.core.hypr.as_mut().is_some_and(|h| std::mem::take(&mut h.ws_moved)) {
+        crate::wsmap::moved(app);
     }
     let model = app.core.hypr.as_ref().map(|h| h.model.clone());
     ipc::broadcast(app, "hypr.changed", json!(model));

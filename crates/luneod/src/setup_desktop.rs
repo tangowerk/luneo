@@ -16,7 +16,11 @@ use luneo_render::Canvas;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Row {
-    /// Monitor index in `wsmap::monitors`.
+    /// `[desktop] workspace_mode`: per monitor or shared.
+    WsMode,
+    /// `[desktop] monitor_workspaces`: own workspaces per monitor (per-monitor mode).
+    WsSlots,
+    /// Shared mode: monitor index in `wsmap::monitors`.
     Grid(usize),
     LidDocked,
     LidAlone,
@@ -156,8 +160,12 @@ impl Page {
 }
 
 fn rows(app: &App) -> Vec<Row> {
-    let n = crate::wsmap::monitors(app).len();
-    let mut r: Vec<Row> = (0..n).map(Row::Grid).collect();
+    let mut r = vec![Row::WsMode];
+    if crate::wsmap::per_monitor(app) {
+        r.push(Row::WsSlots);
+    } else {
+        r.extend((0..crate::wsmap::monitors(app).len()).map(Row::Grid));
+    }
     r.extend([Row::LidDocked, Row::LidAlone, Row::ZoomStep, Row::Corner(0), Row::Corner(1), Row::Corner(2), Row::Corner(3), Row::CornerDelay, Row::CornerFull, Row::PanelShared, Row::Fade, Row::Dim, Row::HyprAnim, Row::Blur, Row::Focus(0), Row::Focus(1), Row::Focus(2), Row::Focus(3), Row::Focus(4), Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::Agent(3), Row::ClaudeLimits, Row::Power(0), Row::Power(1), Row::Crash, Row::Automount, Row::AppScopes]);
     r
 }
@@ -169,6 +177,8 @@ fn cfg(app: &App) -> &DesktopCfg {
 fn changed(app: &App, r: Row) -> bool {
     let (c, d) = (cfg(app), DesktopCfg::default());
     match r {
+        Row::WsMode => c.workspace_mode != d.workspace_mode,
+        Row::WsSlots => c.monitor_workspaces != d.monitor_workspaces,
         Row::Grid(_) => !c.workspaces.is_empty(),
         Row::LidDocked => c.lid_docked != d.lid_docked,
         Row::LidAlone => c.lid_alone != d.lid_alone,
@@ -273,6 +283,14 @@ fn closest(list: &[f64], v: f64) -> f64 {
 fn change(app: &mut App, r: Row, d: i64) {
     let (c, def) = (cfg(app).clone(), DesktopCfg::default());
     match r {
+        Row::WsMode => {
+            let v = if crate::wsmap::per_monitor(app) { "shared" } else { "monitor" };
+            set_field(app, "workspace_mode", json!(v), json!(def.workspace_mode));
+        }
+        Row::WsSlots => {
+            let v = (c.monitor_workspaces as i64 + d).clamp(1, COUNT as i64);
+            set_field(app, "monitor_workspaces", json!(v), json!(def.monitor_workspaces));
+        }
         Row::Grid(mi) => assign(app, mi, app.ui.setup.desktop.col as i64 + 1),
         Row::LidDocked => set_field(app, "lid_docked", json!(cycle(&LID_DOCKED, c.lid_docked.as_str(), d)), json!(def.lid_docked)),
         Row::LidAlone => set_field(app, "lid_alone", json!(cycle(&LID_ALONE, c.lid_alone.as_str(), d)), json!(def.lid_alone)),
@@ -373,6 +391,8 @@ fn reset(app: &mut App, r: Row) {
         return;
     }
     let key = match r {
+        Row::WsMode => "workspace_mode",
+        Row::WsSlots => "monitor_workspaces",
         Row::Grid(_) => "workspaces",
         Row::LidDocked => "lid_docked",
         Row::LidAlone => "lid_alone",
@@ -547,7 +567,11 @@ pub fn state(app: &App) -> Json {
         })
         .collect();
     let p = &app.ui.setup.desktop;
+    let bases: Vec<Json> = crate::wsmap::bases(app).into_iter().map(|(m, b)| json!({ "monitor": m, "ids": format!("{}–{}", b + 1, b + 10) })).collect();
     json!({
+        "mode": cfg(app).workspace_mode,
+        "monitor_workspaces": cfg(app).monitor_workspaces,
+        "blocks": bases,
         "selected": rows(app).get(p.sel).map(|r| format!("{r:?}")),
         "column": p.col + 1,
         "split": split,
@@ -590,10 +614,11 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let vx = lx + 36.0 + 300.0;
     let row_h = ROW_H + 24.0;
     let head_of = |r: &Row| match r {
+        Row::WsMode => Some("Workspaces · Super+1…0"),
         Row::Grid(0) => Some(if explicit {
-            "Workspaces on monitors · your split"
+            "Which monitor shows which · your split"
         } else {
-            "Workspaces on monitors · split evenly left to right (automatic)"
+            "Which monitor shows which · split evenly left to right (automatic)"
         }),
         Row::LidDocked => Some("Lid"),
         Row::ZoomStep => Some("Zoom · Super+Ctrl and the keys right of 0"),
@@ -655,6 +680,21 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             c.text(vx, dy, s, sf, t.faint);
         };
         match *r {
+            Row::WsMode => {
+                let per = crate::wsmap::per_monitor(app);
+                c.text(lx + 36.0, ly, "Workspaces", label_f, t.text);
+                what(c, "with more than one monitor");
+                chooser(c, if per { "Each monitor its own" } else { "Shared across monitors" });
+                meaning(c, if per { "Super+N: the focused monitor's own" } else { "ten workspaces split across them" });
+            }
+            Row::WsSlots => {
+                let n = c_.monitor_workspaces.clamp(1, COUNT as u8);
+                c.text(lx + 36.0, ly, "Own workspaces per monitor", label_f, t.text);
+                what(c, "the keys after them: an unplugged monitor's");
+                chooser(c, &if n == 1 { "1".to_string() } else { format!("1–{}", if n == 10 { "0".into() } else { n.to_string() }) });
+                let k = |n: u8| if n == 10 { "0".to_string() } else { n.to_string() };
+                meaning(c, &format!("Super+1…{} on every monitor", k(n)));
+            }
             Row::Grid(mi) => {
                 let m = &mons[mi];
                 c.text(lx + 36.0, ly, &m.name, label_f, t.text);

@@ -5,6 +5,9 @@ configuration, not hardcoded. All settings live in `[desktop]` (Setup → Deskto
 luneo block).
 
 ## Workspaces per monitor (`wsmap.rs`)
+Since 2026-12-08 this split is the `shared` mode; the default is real per-monitor workspaces
+(docs/workspaces-per-monitor.md).
+
 - Ten global workspaces 1–10 (the 0 key is 10), each owned by one monitor.
 - `[[desktop.workspaces]] monitor = "desc:…" workspaces = [1, …]` is used when every connected monitor
   has an entry. Otherwise (or with no entries) the split is even, by arrangement left to right

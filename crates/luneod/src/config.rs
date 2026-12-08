@@ -80,8 +80,15 @@ impl Default for DisplayCfg {
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct DesktopCfg {
-    /// Which monitor shows which of the workspaces 1–10 (`[[desktop.workspaces]]`). Empty, or when
-    /// a connected monitor has no entry: split evenly left to right.
+    /// `monitor`: every monitor has its own workspaces, Super+1…0 go to the focused monitor's
+    /// (Hyprland ids in blocks of ten per monitor). `shared`: ten workspaces split across the
+    /// monitors (`workspaces`).
+    pub workspace_mode: String,
+    /// Per-monitor mode: how many workspaces a monitor calls its own (1–10); workspaces of an
+    /// unplugged monitor are appended after them.
+    pub monitor_workspaces: u8,
+    /// Shared mode: which monitor shows which of the workspaces 1–10 (`[[desktop.workspaces]]`).
+    /// Empty, or when a connected monitor has no entry: split evenly left to right.
     pub workspaces: Vec<WsAssign>,
     /// Lid closed with an external monitor: display-off, lock or nothing.
     pub lid_docked: String,
@@ -228,6 +235,8 @@ pub struct WsAssign {
 impl Default for DesktopCfg {
     fn default() -> Self {
         DesktopCfg {
+            workspace_mode: "monitor".into(),
+            monitor_workspaces: 10,
             workspaces: Vec::new(),
             lid_docked: "display-off".into(),
             lid_alone: "lock".into(),
