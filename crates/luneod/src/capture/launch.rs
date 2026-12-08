@@ -648,10 +648,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn own_process_descends_from_itself_and_init() {
+    fn own_process_descends_from_itself_and_its_parent() {
+        // The parent, not init: processes started by `docker exec` (GitHub Actions) have no
+        // ancestor pid 1 inside the container.
         let me = std::process::id();
+        let parent = std::os::unix::process::parent_id();
         assert!(descends(me, me));
-        assert!(descends(me, 1));
-        assert!(!descends(1, me));
+        assert!(descends(me, parent));
+        assert!(!descends(parent, me));
     }
 }
