@@ -147,6 +147,14 @@ pub fn items_changed(app: &mut App, new: Option<&str>) {
         && let Some(it) = app.core.items.get(id)
     {
         let urgent = it.urgency == Urgency::Urgent;
+        // Do not disturb holds every toast but urgent ones; notifications decide that in
+        // notify::show, items (agents, system notices) here.
+        if !urgent && it.notif.is_none() && app.core.config.notify.dnd {
+            card::items_changed(app);
+            sync_toasts(app);
+            ipc::broadcast(app, "items", json!(app.core.items.all()));
+            return;
+        }
         let ms = app.core.config.panel.toast_ms as u64;
         app.ui.toasts.retain(|t| t.id != id);
         let until = (!urgent).then(|| Instant::now() + Duration::from_millis(ms));
@@ -203,6 +211,14 @@ fn toast_spec(app: &mut App, output: Option<String>) -> Spec {
     }
 }
 
+/// Whether a toast stack placed by `spec` (top right of its output) would be in a recording.
+fn recorded(app: &App, spec: &Spec) -> bool {
+    let Some(out) = spec.output.clone().or(app.output.clone()) else { return false };
+    let Some(o) = crate::capture::user_outputs(app).into_iter().find(|o| o.name == out) else { return false };
+    let (w, h) = (spec.size.0 as f64, spec.size.1 as f64);
+    crate::capture::video::records(app, &out, (o.w - w, spec.margin[0] as f64, w, h))
+}
+
 fn sync_toasts(app: &mut App) {
     if let Some(t) = app.ui.toast_timer.take() {
         app.handle().remove(t);
@@ -227,7 +243,27 @@ fn sync_toasts(app: &mut App) {
     } else {
         app.output.clone()
     };
-    let spec = toast_spec(app, output);
+    let mut spec = toast_spec(app, output);
+    // Never into a running recording: another monitor takes the stack, or it waits in the
+    // panel when every monitor is recorded.
+    if recorded(app, &spec) {
+        let others: Vec<String> = app.user_output_names();
+        let mut moved = false;
+        for o in others {
+            let alt = toast_spec(app, Some(o));
+            if !recorded(app, &alt) {
+                spec = alt;
+                moved = true;
+                break;
+            }
+        }
+        if !moved {
+            app.ui.toasts.clear();
+            app.ui.toast_phase = Phase::Hidden;
+            app.unmap(&Role::Toast);
+            return;
+        }
+    }
     // A fresh stack (nothing on screen) waits briefly for icons and images, so the toast
     // doesn't appear with a monogram that turns into the icon a frame later (B-010).
     if matches!(app.ui.toast_phase, Phase::Hidden) && !app.ui.toast_waited && app.images.pending_count() > 0 {

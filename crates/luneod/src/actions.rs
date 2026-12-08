@@ -248,7 +248,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "app.run",
         class: Class::Reversible,
-        summary: "Run a command (nothing to undo): focus = launch-or-focus by window class regex (restores a minimized match), here = start in the focused terminal's directory",
+        summary: "Run a command (nothing to undo): focus = launch-or-focus by window class regex (restores a minimized match), here = start in the focused terminal's directory; returns at once (to wait for a command to end and get its exit code and output, agents use app:exec with wait_exit)",
         schema: schema::<RunParams>,
         run: app_run,
     },

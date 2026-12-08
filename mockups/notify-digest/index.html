@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>luneo – notification triage and digest (B-060)</title>
+<style>
+
+body {
+  --font: "JetBrainsMono Nerd Font", monospace;
+  --surface: #000; --surface-2: #0e0e0e; --surface-hi: #1a1a1a; --line: #2a2a2a; --line-strong: #3a3a3a;
+  --text: #d8d2c6; --muted: #7d776c; --faint: #4a463f; --accent: #e68e0d; --on-accent: #000; --ok: #7fb069; --warn: #d35f5f;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #20242a; color: #ddd; font: 13px "Adwaita Sans", sans-serif; }
+header.ctl { position: sticky; top: 0; z-index: 10; display: flex; gap: 8px; align-items: center; padding: 8px 16px; background: #111; border-bottom: 1px solid #333; flex-wrap: wrap; }
+header.ctl button { background: #222; color: #ccc; border: 1px solid #444; border-radius: 4px; padding: 4px 10px; font: inherit; cursor: pointer; }
+header.ctl button.on { background: #e68e0d; color: #000; border-color: #e68e0d; }
+header.ctl .sep { width: 1px; height: 22px; background: #444; margin: 0 6px; }
+header.ctl .lbl { color: #888; }
+.stage { padding: 16px; display: flex; flex-direction: column; gap: 28px; }
+.v h2 { font: 600 15px "Adwaita Sans", sans-serif; color: #eee; margin: 0 0 4px; }
+.v p { margin: 0 0 10px; color: #aaa; max-width: 1216px; line-height: 1.5; }
+.v p b { color: #ddd; }
+.card { width: 1216px; background: var(--surface); border: 1px solid var(--line-strong); font-family: var(--font); color: var(--text); }
+.search { height: 56px; display: flex; align-items: center; gap: 12px; padding: 0 16px; border-bottom: 1px solid var(--line); }
+.search .g { color: var(--accent); font-size: 20px; }
+.search .q { font-size: 18px; color: var(--faint); flex: 1; border-left: 2px solid var(--accent); padding-left: 8px; }
+.search .hints { color: var(--muted); font-size: 12px; display: flex; gap: 20px; }
+.status { height: 92px; display: flex; align-items: center; gap: 18px; padding: 0 16px; border-bottom: 1px solid var(--line); }
+.peek { height: 46px; display: flex; align-items: center; padding: 0 16px; color: var(--faint); font-size: 12px; }
+
+
+.clk { white-space: nowrap; flex: none; display: flex; flex-direction: column; justify-content: center; line-height: 1; }
+.clk .t { color: var(--accent); font-size: 40px; letter-spacing: -1px; }
+.clk .d { color: var(--text); font-size: 15px; margin-top: 7px; }
+.clk .d span { color: var(--muted); }
+.body { display: grid; grid-template-columns: 712px 1fr; gap: 8px; padding: 8px; height: 640px; }
+.col { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.box { border: 1px solid var(--line-strong); padding: 10px 12px; min-height: 0; overflow: hidden; }
+.box h3 { margin: 0 0 8px; font: 400 12px var(--font); letter-spacing: 1px; color: var(--muted); display: flex; gap: 10px; align-items: center; }
+.box h3 .n { color: var(--faint); }
+.box h3 .r { margin-left: auto; letter-spacing: 0; color: var(--text); font-size: 13px; }
+.box h3 .btn { letter-spacing: 0; font-size: 12px; color: var(--accent); border: 1px solid var(--line-strong); border-radius: 5px; padding: 2px 8px; }
+.ph { color: var(--faint); font-size: 12px; border: 1px dashed var(--line); padding: 10px; }
+.nt { display: grid; grid-template-columns: 34px 1fr auto; gap: 2px 12px; padding: 7px 0; align-items: start; }
+.nt .av { width: 34px; height: 34px; border-radius: 6px; background: var(--surface-hi); color: var(--accent); display: grid; place-items: center; font-size: 15px; grid-row: span 2; }
+.nt .t { font-weight: 700; font-size: 14px; }
+.nt .b { color: var(--text); font-size: 13px; grid-column: 2; }
+.nt .m { color: var(--muted); font-size: 11px; letter-spacing: 1px; text-align: right; }
+.nt.sel { background: var(--surface-hi); box-shadow: inset 3px 0 var(--accent); margin: 0 -12px; padding: 7px 12px; }
+.line { display: flex; gap: 10px; align-items: baseline; padding: 4px 0; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.line .a { color: var(--muted); width: 90px; flex: none; font-size: 11px; letter-spacing: 1px; text-transform: uppercase; }
+.line .x { overflow: hidden; text-overflow: ellipsis; }
+.line .ag { margin-left: auto; color: var(--faint); font-size: 11px; }
+.fold { color: var(--muted); font-size: 13px; padding: 6px 0 2px; }
+.fold b { font-weight: 400; color: var(--text); }
+.tag { font-size: 10px; letter-spacing: 1px; padding: 1px 5px; border-radius: 3px; border: 1px solid var(--line-strong); color: var(--muted); }
+.tag.imp { color: var(--accent); border-color: #5a3a08; }
+.dig { border-left: 2px solid var(--accent); padding: 6px 0 6px 12px; margin: 2px 0 10px; font-size: 14px; line-height: 1.55; color: var(--text); }
+.dig .k { color: var(--accent); font-size: 11px; letter-spacing: 1px; display: block; margin-bottom: 2px; }
+.dig .s { color: var(--muted); }
+.dig .ft { color: var(--faint); font-size: 11px; display: block; margin-top: 4px; }
+.sub { font-size: 11px; letter-spacing: 1px; color: var(--faint); margin: 8px 0 2px; }
+.foot { height: 40px; border-top: 1px solid var(--line); display: flex; align-items: center; padding: 0 16px; color: var(--muted); font-size: 12px; }
+.toast { width: 420px; background: var(--surface); border: 1px solid var(--line-strong); font-family: var(--font); color: var(--text); padding: 12px 14px; display: grid; grid-template-columns: 34px 1fr; gap: 2px 12px; }
+.toast .av { width: 34px; height: 34px; border-radius: 6px; background: var(--accent); color: #000; display: grid; place-items: center; grid-row: span 2; }
+.toast .t { font-weight: 700; }
+.toast .b { color: var(--muted); font-size: 13px; }
+.pair { display: flex; gap: 24px; align-items: flex-start; }
+</style>
+</head>
+<body>
+<header class="ctl">
+  <span class="lbl">B-060 · Notification triage and digest · sample: 11 notifications, 3 need you</span>
+</header>
+<div class="stage">
+<section class="v"><h2>A · Summary on request</h2><p>Nothing changes until you ask. <b>Summarize</b> in the notification header (click, or Tab menu, or the search action “Summarize notifications”) asks the panel AI once: a short digest on top, the notifications it found important below, the rest folded by app. Esc returns to the plain list. Costs one AI call only when you want it.</p><div class="card">
+  <div class="search"><span class="g"></span><span class="q">Search apps, windows, actions, settings …</span></div>
+  <div class="status"><div class="clk"><div class="t">12:41</div><div class="d">Tuesday <span>8 December</span></div></div><div class="ph" style="flex:1">switches · chips · gauges (unchanged)</div></div>
+  <div class="body">
+    <div class="col"><div class="box" style="flex:1"><h3>WORKSPACES</h3><div class="ph">overview (unchanged)</div><h3 style="margin-top:14px">RECENT</h3><div class="ph">recent (unchanged)</div></div>
+      <div class="box" style="flex:0 0 360px"><h3>NOTIFICATIONS <span class="n">11</span><span class="r"><span class="btn"> Summarize</span>&nbsp;&nbsp;Clear all</span></h3><div class="dig"><span class="k">SUMMARY · 11 NOTIFICATIONS</span>3 need you: Anna wants the <b>offer today</b>, <b>CI failed</b> on luneo main, <b>stand-up in 10 min</b>. <span class="s">The rest can wait: music, newsletters, updates, Discord chatter, a finished build.</span><span class="ft">claude · 1.4 s · esc back to the list</span></div><div class="nt sel"><div class="av">A</div><div class="t">Anna</div><div class="m">SIGNAL · 12 MIN</div><div class="b">Kannst du heute noch das Angebot schicken?</div></div><div class="nt"><div class="av"></div><div class="t">CI failed on main</div><div class="m">CHROME · 4 MIN</div><div class="b">tangowerk/luneo · test · 1 failing test</div></div><div class="fold">+ 9 more · <b>Spotify 4</b> · Mail 3 · System · Discord · Build · Calendar</div></div>
+    </div>
+    <div class="col"><div class="box" style="flex:1"><h3>AGENTS <span class="n">2</span></h3><div class="ph">agent cards (unchanged)</div></div></div>
+  </div>
+  <div class="foot">↑↓←→ move · enter open · tab actions · type to search · esc close</div>
+</div></section><section class="v"><h2>B · Always sorted</h2><p>Each notification is sorted when it arrives: <b>Need you</b> (people writing to you, failures, events soon), <b>Later</b>, <b>Quiet</b>. Rules first (urgency, app, your per-app rules), the fast AI only for the unclear ones (sender + title, no images). Quiet ones show no toast and fold into one line. The top line names the important ones without an extra call. Box grows to make room.</p><div class="card">
+  <div class="search"><span class="g"></span><span class="q">Search apps, windows, actions, settings …</span></div>
+  <div class="status"><div class="clk"><div class="t">12:41</div><div class="d">Tuesday <span>8 December</span></div></div><div class="ph" style="flex:1">switches · chips · gauges (unchanged)</div></div>
+  <div class="body">
+    <div class="col"><div class="box" style="flex:0 0 150px"><h3>WORKSPACES</h3><div class="ph">overview (smaller while notifications wait)</div></div>
+      <div class="box" style="flex:1"><h3>NOTIFICATIONS <span class="n">11</span><span class="r">Clear all</span></h3><div class="dig"><span class="k">3 NEED YOU</span>Anna wants the offer today · CI failed on luneo main · stand-up in 10 min</div><div class="nt sel"><div class="av">A</div><div class="t">Anna</div><div class="m">SIGNAL · 12 MIN</div><div class="b">Kannst du heute noch das Angebot schicken?</div></div><div class="nt"><div class="av"></div><div class="t">CI failed on main</div><div class="m">CHROME · 4 MIN</div><div class="b">tangowerk/luneo · test · 1 failing test</div></div><div class="nt"><div class="av"></div><div class="t">Stand-up in 10 minutes</div><div class="m">CALENDAR · NOW</div><div class="b">Room 2 · video call</div></div><div class="sub">LATER</div><div class="line"><span class="a">Discord</span><span class="x">#general · 12 new messages</span><span class="ag">20 MIN</span></div><div class="line"><span class="a">Build</span><span class="x">Release build finished</span><span class="ag">34 MIN</span></div><div class="sub">QUIET · NO TOAST</div><div class="fold"><b>Spotify 4</b> · Mail 3 · System 1</div></div>
+    </div>
+    <div class="col"><div class="box" style="flex:1"><h3>AGENTS <span class="n">2</span></h3><div class="ph">agent cards (unchanged)</div></div></div>
+  </div>
+  <div class="foot">↑↓←→ move · enter open · tab actions · type to search · esc close</div>
+</div></section><section class="v"><h2>C · While you were away</h2><p>Normal list as today while you are at the desk. When you come back (unlock, or input after idle) and at least 5 notifications arrived, the AI writes one digest; a toast says so, and the panel shows it on top until you dismiss it or read the items. One AI call per absence.</p><div class="pair"><div class="card">
+  <div class="search"><span class="g"></span><span class="q">Search apps, windows, actions, settings …</span></div>
+  <div class="status"><div class="clk"><div class="t">12:41</div><div class="d">Tuesday <span>8 December</span></div></div><div class="ph" style="flex:1">switches · chips · gauges (unchanged)</div></div>
+  <div class="body">
+    <div class="col"><div class="box" style="flex:0 0 150px"><h3>WORKSPACES</h3><div class="ph">overview</div></div>
+      <div class="box" style="flex:1"><h3>WHILE YOU WERE AWAY <span class="n">42 MIN · 11</span><span class="r">Dismiss digest&nbsp;&nbsp;Clear all</span></h3><div class="dig"><span class="k">DIGEST</span>Anna (Signal) asks for the offer <b>today</b>. <b>CI failed</b> on luneo main 4 min ago (1 failing test). <b>Stand-up</b> starts in 10 minutes. <span class="s">Also: 4 songs played, 2 newsletters and a receipt, 42 updates, 12 Discord messages in #general, release build finished.</span><span class="ft">claude · written when you came back</span></div><div class="nt sel"><div class="av">A</div><div class="t">Anna</div><div class="m">SIGNAL · 12 MIN</div><div class="b">Kannst du heute noch das Angebot schicken?</div></div><div class="nt"><div class="av"></div><div class="t">CI failed on main</div><div class="m">CHROME · 4 MIN</div><div class="b">tangowerk/luneo · test · 1 failing test</div></div><div class="nt"><div class="av"></div><div class="t">Stand-up in 10 minutes</div><div class="m">CALENDAR · NOW</div><div class="b">Room 2 · video call</div></div><div class="fold">+ 8 more · Spotify 4 · Mail 3 · System · Discord</div></div>
+    </div>
+    <div class="col"><div class="box" style="flex:1"><h3>AGENTS <span class="n">2</span></h3><div class="ph">agent cards (unchanged)</div></div></div>
+  </div>
+  <div class="foot">↑↓←→ move · enter open · tab actions · type to search · esc close</div>
+</div><div class="toast"><div class="av"></div><div class="t">11 notifications while you were away</div><div class="b">3 need you · Super+Space for the digest</div></div></div></section><p class="legend">A, B and C combine: B's sorting without AI calls for most notifications, plus C's digest after an absence, plus A's button at any time. Sample data is invented.</p>
+</div>
+</body>
+</html>

@@ -76,12 +76,14 @@ pub fn tools() -> Vec<Json> {
         }),
         json!({
             "name": RECORD,
-            "description": "Record the screen into an MP4 file (H.264, ~60 fps when the screen changes). action \"start\" (default): what to record like screen_wait (`output` is the monitor to record, `window`, or a region), `file` = absolute path of the .mp4 to write (default: ~/Videos/Screencasts/luneo-agent-….mp4), `max_seconds` of recorded time (at most 300, default 300; paused time doesn't count), `audio` (desktop sound, default false). action \"pause\" / \"resume\" leave out the time in between (e.g. while you think), \"stop\" ends this connection's recording and returns the file path. The user sees a recording pill and can stop it any time.",
+            "description": "Record the screen into an MP4 file (H.264, ~60 fps when the screen changes). action \"start\" (default): what to record like screen_wait (`output` is the monitor to record, `window`, or a region), `file` = absolute path of the .mp4 to write (default: ~/Videos/Screencasts/luneo-agent-….mp4), `max_seconds` of recorded time (at most 300, default 300; paused time doesn't count), `audio` (desktop sound, default false). `cursor` false leaves the mouse pointer out of this recording. action \"pause\" / \"resume\" leave out the time in between (e.g. while you think), \"mark\" sets a cut mark at the current recorded time (`label`; listed at stop and written next to the video as <name>.marks.json), \"stop\" ends this connection's recording and returns the file path. The user sees a recording pill and can stop it any time.",
             "inputSchema": { "type": "object", "properties": with(json!({
-                "action": { "type": "string", "enum": ["start", "pause", "resume", "stop"] },
+                "action": { "type": "string", "enum": ["start", "pause", "resume", "mark", "stop"] },
                 "file": { "type": "string", "description": "absolute path of the .mp4 to write (start only)" },
                 "max_seconds": { "type": "number" },
-                "audio": { "type": "boolean" }
+                "audio": { "type": "boolean" },
+                "cursor": { "type": "boolean", "description": "draw the mouse pointer (start only; default: the user's setting)" },
+                "label": { "type": "string", "description": "the cut mark's name (mark only)" }
             })) }
         }),
     ]
@@ -104,6 +106,8 @@ struct Args {
     max_seconds: Option<f64>,
     audio: Option<bool>,
     file: Option<String>,
+    cursor: Option<bool>,
+    label: Option<String>,
     prompt: Option<String>,
     wait: Option<bool>,
     until: Option<String>,
@@ -196,6 +200,7 @@ pub fn call(app: &mut App, client: u64, tool: &str, args: Json, reply: Reply) {
     if tool == RECORD {
         match a.action.as_deref() {
             Some("stop") => return record_stop(app, client, reply),
+            Some("mark") => return record_mark(app, client, a.label, reply),
             Some(act @ ("pause" | "resume")) => return record_pause(app, client, act == "pause", reply),
             None | Some("start") => {}
             Some(x) => return reply(app, Err(format!("action {x:?}: start, pause, resume or stop"))),
@@ -834,7 +839,7 @@ fn record_start(app: &mut App, client: u64, a: Args, t: Tgt, reply: Reply) {
     let audio = super::video::AudioChoice { desktop: a.audio.unwrap_or(false), mic: false, ..Default::default() };
     let what = t.what.clone();
     let file = a.file.as_deref().map(|f| std::path::PathBuf::from(super::expand_home(f)));
-    match super::video::start(app, t.area, audio, Some(client), Some(max.ceil() as u64), file) {
+    match super::video::start(app, t.area, audio, Some(client), Some(max.ceil() as u64), file, a.cursor) {
         Ok(path) => {
             let r = app.cap.video.rec.as_mut().expect("just started");
             r.started_waiters.push(Box::new(move |app: &mut App, res: Result<Json, String>| match res {
@@ -871,6 +876,17 @@ fn record_pause(app: &mut App, client: u64, pause: bool, reply: Reply) {
     }
 }
 
+fn record_mark(app: &mut App, client: u64, label: Option<String>, reply: Reply) {
+    let ours = app.cap.video.rec.as_ref().is_some_and(|r| r.agent == Some(client));
+    if !super::video::running(app) || !ours {
+        return reply(app, Err("no recording of this connection is running".into()));
+    }
+    match super::video::mark(app, label) {
+        Ok((t, l)) => reply(app, Ok((format!("mark \"{l}\" at {t:.1} s of recorded time"), Vec::new()))),
+        Err(e) => reply(app, Err(e)),
+    }
+}
+
 fn record_stop(app: &mut App, client: u64, reply: Reply) {
     let ours = app.cap.video.rec.as_ref().is_some_and(|r| r.agent == Some(client));
     if !super::video::running(app) || !ours {
@@ -882,11 +898,12 @@ fn record_stop(app: &mut App, client: u64, reply: Reply) {
             app,
             Ok((
                 format!(
-                    "saved {} ({:.1} s, {:.1} MB, {} fps average)",
+                    "saved {} ({:.1} s, {:.1} MB, {} fps average){}",
                     v["path"].as_str().unwrap_or("?"),
                     v["duration"].as_f64().unwrap_or(0.0),
                     v["bytes"].as_f64().unwrap_or(0.0) / 1e6,
-                    v["fps"]
+                    v["fps"],
+                    marks_text(&v["marks"])
                 ),
                 Vec::new(),
             )),
@@ -894,6 +911,13 @@ fn record_stop(app: &mut App, client: u64, reply: Reply) {
         Err(e) => reply(app, Err(e)),
     }));
     super::video::stop(app);
+}
+
+/// The cut marks of a stopped recording, for the reply.
+fn marks_text(m: &Json) -> String {
+    let Some(list) = m["list"].as_array().filter(|l| !l.is_empty()) else { return String::new() };
+    let lines: Vec<String> = list.iter().map(|x| format!("  {:>7.1} s  {}", x["t"].as_f64().unwrap_or(0.0), x["label"].as_str().unwrap_or(""))).collect();
+    format!("\ncut marks (also in {}):\n{}", m["file"].as_str().unwrap_or("?"), lines.join("\n"))
 }
 
 #[cfg(test)]

@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>luneo – the title bar, rethought</title>
+<style>
+body {
+  --font: "JetBrainsMono Nerd Font", monospace; --ui: "Adwaita Sans", sans-serif;
+  --surface: #000; --surface-hi: #1a1a1a; --line: #2a2a2a; --line-strong: #3a3a3a;
+  --text: #d8d2c6; --muted: #7d776c; --faint: #4a463f; --accent: #e68e0d; --ok: #7fb069; --warn: #d35f5f; --wait: #e6c20d;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #20242a; color: #ddd; font: 13px var(--ui); }
+header.ctl { position: sticky; top: 0; z-index: 20; display: flex; gap: 8px; align-items: center; padding: 8px 16px; background: #111; border-bottom: 1px solid #333; flex-wrap: wrap; }
+header.ctl button { background: #222; color: #ccc; border: 1px solid #444; border-radius: 4px; padding: 4px 10px; font: inherit; cursor: pointer; }
+header.ctl button.on { background: #e68e0d; color: #000; border-color: #e68e0d; }
+header.ctl .lbl { color: #888; margin-right: 4px; }
+header.ctl .sep { width: 1px; height: 22px; background: #444; margin: 0 6px; }
+.stage { zoom: .92; padding: 16px; display: flex; flex-direction: column; gap: 28px; }
+.v h2 { font: 600 15px var(--ui); color: #eee; margin: 0 0 4px; }
+.v p { margin: 0 0 10px; color: #aaa; max-width: 1280px; line-height: 1.5; }
+.v p b { color: #ddd; }
+
+.screen { position: relative; width: 1280px; height: 560px; background: #111 url(../m1/wall.jpg) center/cover; overflow: hidden; font-family: var(--font); }
+.win { position: absolute; background: rgba(10,10,10,.96); border: 2px solid #333; border-radius: 8px; overflow: hidden; color: var(--text); font-size: 12px; padding: 12px 14px; line-height: 1.5; }
+.win.focus { border-color: var(--accent); }
+.win .dim { color: var(--muted); }
+.win .acc { color: var(--accent); }
+.win.web { background: #f3f1ec; color: #333; font-family: var(--ui); padding: 0; }
+.win.web .bar { height: 30px; background: #e3e0d8; display: flex; align-items: center; padding: 0 10px; font-size: 12px; color: #666; }
+.win.web .pg { padding: 16px 20px; font-size: 14px; }
+.win.web .pg h4 { margin: 0 0 8px; font-size: 18px; }
+.win.web.focus { border-color: var(--accent); }
+
+/* the pill */
+.pill { position: absolute; z-index: 5; display: flex; align-items: center; gap: 10px; background: var(--surface); border: 1px solid var(--line-strong); border-radius: 12px; padding: 7px 12px 7px 10px; color: var(--text); white-space: nowrap; box-shadow: 0 4px 18px rgba(0,0,0,.45); }
+.pill .ic { width: 28px; height: 28px; border-radius: 7px; background: var(--surface-hi); display: grid; place-items: center; color: var(--accent); font-size: 16px; flex: none; }
+.pill .tx { display: flex; flex-direction: column; line-height: 1.25; min-width: 0; }
+.pill .l1 { font: 700 13px var(--font); display: flex; gap: 8px; align-items: baseline; }
+.pill .l1 .k { font-weight: 400; color: var(--muted); font-size: 12px; }
+.pill .l2 { font: 12px var(--font); color: var(--muted); overflow: hidden; text-overflow: ellipsis; max-width: 380px; }
+.pill .l2 .acc { color: var(--accent); }
+.pill .st { font: 11px var(--font); display: flex; align-items: center; gap: 5px; margin-left: 4px; }
+.dot { width: 8px; height: 8px; border-radius: 4px; display: inline-block; }
+.dot.busy { background: var(--accent); box-shadow: 0 0 0 4px rgba(230,142,13,.22); }
+.dot.wait { background: var(--wait); box-shadow: 0 0 0 4px rgba(230,194,13,.22); }
+.dot.idle { background: var(--muted); }
+.ctx { width: 44px; height: 4px; background: var(--surface-hi); position: relative; border-radius: 2px; }
+.ctx::after { content: ""; position: absolute; inset: 0 auto 0 0; width: var(--p); background: var(--muted); border-radius: 2px; }
+.pill.small { padding: 5px 10px 5px 6px; gap: 8px; border-radius: 10px; }
+.pill.small .ic { width: 22px; height: 22px; font-size: 13px; border-radius: 6px; }
+.pill.small .l1 { font-size: 12px; }
+.pill.ghost { opacity: .0; }
+
+/* expanded card */
+.card { position: absolute; z-index: 6; width: 420px; background: var(--surface); border: 1px solid var(--line-strong); border-radius: 12px; color: var(--text); font-family: var(--font); box-shadow: 0 8px 30px rgba(0,0,0,.55); overflow: hidden; }
+.card .hd { display: flex; gap: 10px; align-items: center; padding: 12px 14px 10px; }
+.card .hd .ic { width: 34px; height: 34px; border-radius: 8px; background: var(--surface-hi); display: grid; place-items: center; color: var(--accent); font-size: 18px; }
+.card .hd b { font-size: 14px; display: block; }
+.card .hd span { font-size: 12px; color: var(--muted); }
+.card .rows { padding: 2px 14px 10px; font-size: 12px; display: grid; grid-template-columns: 92px 1fr; gap: 4px 10px; }
+.card .rows .k { color: var(--faint); letter-spacing: 1px; font-size: 10px; text-transform: uppercase; padding-top: 2px; }
+.card .rows .v2 { color: var(--text); }
+.card .rows .v2 .dim { color: var(--muted); }
+.card .acts { display: flex; border-top: 1px solid var(--line); }
+.card .acts div { flex: 1; text-align: center; padding: 9px 0; font-size: 12px; color: var(--muted); border-right: 1px solid var(--line); }
+.card .acts div:last-child { border-right: 0; }
+.card .acts div.sel { color: var(--accent); background: var(--surface-hi); }
+.card .acts div.x { color: var(--warn); }
+.card .acts div kbd { display: block; font: 10px var(--font); color: var(--faint); margin-top: 1px; }
+
+.tbl { width: 1280px; border-collapse: collapse; font: 12px var(--font); color: var(--text); background: #000; }
+.tbl th, .tbl td { text-align: left; padding: 7px 10px; border-bottom: 1px solid #222; vertical-align: top; }
+.tbl th { color: var(--muted); font-weight: 400; letter-spacing: 1px; font-size: 11px; }
+.tbl td.k { color: var(--accent); white-space: nowrap; }
+.tbl td .dim { color: var(--muted); }
+.note { color: #999; font-size: 12px; max-width: 1280px; line-height: 1.5; }
+.agentpill { position: absolute; z-index: 4; left: 50%; transform: translateX(-50%); top: 12px; background: #000; border: 1px solid var(--accent); border-radius: 12px; padding: 6px 14px; font: 12px var(--font); color: var(--muted); }
+.agentpill b { color: var(--text); }
+</style>
+</head>
+<body>
+<header class="ctl">
+  <span class="lbl">Focused window:</span>
+  <button data-w="claude" class="on">Claude Code (busy)</button>
+  <button data-w="wait">Claude Code (waiting)</button>
+  <button data-w="chrome">Chrome</button>
+  <button data-w="nvim">nvim</button>
+  <button data-w="mpv">mpv</button>
+  <span class="sep"></span>
+  <span class="lbl">Window states:</span>
+  <button data-s="float">floating</button>
+  <button data-s="full">fullscreen</button>
+  <button data-s="pin">pinned</button>
+</header>
+<div class="stage" id="stage"></div>
+<script>
+const W = {
+  claude: { ic: "", name: "Claude Code", key: "luneo", l2: '<span class="acc">Edit</span> crates/luneod/src/card.rs', st: '<span class="dot busy"></span>working 2m', ctx: 46,
+    rows: [["project", "~/projects/luneo <span class='dim'>· main · 3 changed</span>"], ["doing", "Edit crates/luneod/src/card.rs"], ["last said", "The status line now draws the date under the clock …"], ["context", "92k / 200k <span class='dim'>(46 %)</span>"], ["window", "kitty · workspace 2 · DP-2 · 1712×1386"]] },
+  wait: { ic: "", name: "Claude Code", key: "luneo", l2: '<span class="acc">asks</span> Bash: cargo test --release', st: '<span class="dot wait"></span>waiting for you', ctx: 51,
+    rows: [["project", "~/projects/luneo <span class='dim'>· main</span>"], ["asks", "Bash: cargo test --release -p luneod"], ["answer", "<span class='acc'>a</span> allow · <span class='acc'>d</span> deny · <span class='acc'>r</span> reply"], ["context", "102k / 200k <span class='dim'>(51 %)</span>"], ["window", "kitty · workspace 2 · DP-2"]] },
+  chrome: { ic: "", name: "github.com", key: "Chrome", l2: 'tangowerk/luneo · Actions · CI #12', st: '', ctx: null,
+    rows: [["page", "Actions · tangowerk/luneo"], ["site", "github.com <span class='dim'>· secure</span>"], ["tabs", "7 in this window <span class='dim'>· 2 playing sound: none</span>"], ["window", "Chrome · workspace 1 · DP-2 · 1712×1386"]] },
+  nvim: { ic: "", name: "card.rs", key: "nvim", l2: 'luneo/crates/luneod/src <span class="acc">● modified</span>', st: '', ctx: null,
+    rows: [["file", "crates/luneod/src/card.rs <span class='acc'>modified</span>"], ["project", "~/projects/luneo <span class='dim'>· main</span>"], ["window", "kitty · workspace 3 · DP-2"]] },
+  mpv: { ic: "", name: "Night Drive", key: "mpv", l2: 'Kavinsky · 2:14 / 4:51', st: '', ctx: null,
+    rows: [["playing", "Night Drive <span class='dim'>· Kavinsky</span>"], ["position", "2:14 / 4:51"], ["window", "mpv · workspace 4 · eDP-1"]] },
+};
+let cur = "claude", states = new Set();
+function stateTags() {
+  const t = []; if (states.has("float")) t.push("floating"); if (states.has("full")) t.push("fullscreen"); if (states.has("pin")) t.push("pinned");
+  return t.length ? ' <span class="k">· ' + t.join(" · ") + '</span>' : '';
+}
+function pill(w, x, y, cls = "", two = true) {
+  const ctx = w.ctx ? `<span class="ctx" style="--p:${w.ctx}%" title="context"></span>` : '';
+  return `<div class="pill ${cls}" style="right:${x}px;top:${y}px"><div class="ic">${w.ic}</div><div class="tx"><div class="l1">${w.name}<span class="k">${w.key}</span>${stateTags()}</div>${two ? `<div class="l2">${w.l2}</div>` : ''}</div>${w.st ? `<span class="st">${w.st}</span>` : ''}${ctx}</div>`;
+}
+function card(w, x, y) {
+  return `<div class="card" style="right:${x}px;top:${y}px"><div class="hd"><div class="ic">${w.ic}</div><div><b>${w.name}</b><span>${w.key}${w.st ? ' · ' + w.st.replace(/<[^>]+>/g, '') : ''}</span></div></div><div class="rows">${w.rows.map(r => `<div class="k">${r[0]}</div><div class="v2">${r[1]}</div>`).join('')}</div><div class="acts"><div class="sel">float<kbd>f</kbd></div><div>full<kbd>m</kbd></div><div>pin<kbd>p</kbd></div><div>hide<kbd>h</kbd></div><div>move<kbd>1…5</kbd></div><div class="x">close<kbd>q</kbd></div></div></div>`;
+}
+function windows(focusRight = true, full = false) {
+  if (full) return `<div class="win focus" style="left:0;top:0;width:1280px;height:560px;border-radius:0">${body(cur)}</div>`;
+  const right = `<div class="win ${focusRight ? 'focus' : ''}" style="left:646px;top:12px;width:622px;height:536px">${body(cur)}</div>`;
+  const left = `<div class="win web" style="left:12px;top:12px;width:622px;height:536px"><div class="bar">github.com/tangowerk/luneo/actions</div><div class="pg"><h4>CI</h4>Process ancestry test works under docker exec · <b>success</b> · 13m 38s</div></div>`;
+  return left + right;
+}
+function body(k) {
+  if (k === "chrome") return `<div class="dim">(Chrome window)</div>`;
+  if (k === "nvim") return `<span class="dim">1</span> use crate::panel::Hit;<br><span class="dim">2</span> <span class="acc">pub fn</span> paint_status(…)`;
+  if (k === "mpv") return `<div class="dim">(video)</div>`;
+  return `<span class="acc">●</span> Edit(crates/luneod/src/card.rs)<br><span class="dim">  ⎿ Updated with 12 additions</span><br><br><span class="acc">✻</span> Working… <span class="dim">(2m · esc to interrupt)</span>`;
+}
+function render() {
+  const w = W[cur], full = states.has("full");
+  const s = document.getElementById("stage");
+  s.innerHTML = `
+  <section class="v"><h2>A · Corner pill (recommended)</h2>
+  <p>One pill per monitor, top right, about the <b>focused window on that monitor</b>. Line 1: what it is (window identity, not the raw title) and the app; line 2: what is happening in it. Agents get a state dot and context bar. Updates only when the <b>derived</b> text changes (Claude Code's spinner title changes 10×/s; the pill doesn't). Hidden on fullscreen unless Super is held. <b>Click</b> or Super+I opens the card below.</p>
+  <div class="screen">${windows(true, full)}${full ? '' : pill(w, 16, 16)}<div class="agentpill" style="display:none"></div></div></section>
+
+  <section class="v"><h2>A · expanded: the title bar's buttons, but as a card</h2>
+  <p>Details plus the window actions a title bar used to carry (float, fullscreen, pin, minimize, move, close), keyboard-driven like the panel. Esc closes. For a waiting agent the card answers it (allow / deny / reply) like the agent cards in the panel.</p>
+  <div class="screen">${windows(true, false)}${pill(w, 16, 16)}${card(w, 16, 74)}</div></section>
+
+  <section class="v"><h2>B · Window tag</h2>
+  <p>The pill sits on the focused window's own top-right corner, like a tab clipped to it, and moves with it. More "title bar", but it covers a strip of content and must follow every move/resize (Hyprland sends no resize event, so luneo would poll geometry while windows change).</p>
+  <div class="screen">${windows(true, false)}${pill(w, 22, 4, "small", false)}</div></section>
+
+  <section class="v"><h2>C · Only when it matters</h2>
+  <p>Hidden normally. Shows for 2 s after focus changes to another window, while Super is held, and permanently for an agent that waits for you. Zero cost and zero clutter otherwise; less glanceable.</p>
+  <div class="screen">${windows(true, false)}${pill(w, 16, 16, "", true).replace('class="pill ', 'class="pill ' + (cur === 'wait' ? '' : '') + ' ')}<div style="position:absolute;right:16px;bottom:14px;font:11px var(--font);color:#bbb;background:#000a;padding:4px 8px;border-radius:6px">visible: 2 s after focus · Super held · agent waiting</div></div></section>
+
+  <section class="v"><h2>What the pill shows per window</h2>
+  <table class="tbl"><tr><th>WINDOW</th><th>LINE 1</th><th>LINE 2</th><th>EXTRA</th></tr>
+  <tr><td class="k">Claude Code</td><td>Claude Code · project</td><td>current tool + target, or the question when waiting, else its last sentence</td><td>state dot, time in state, context bar, branch in the card</td></tr>
+  <tr><td class="k">Terminal (shell)</td><td>project dir (~/…)</td><td>running command (cargo build …) or idle shell</td><td>git branch</td></tr>
+  <tr><td class="k">Browser</td><td>site (github.com)</td><td>page title</td><td>sound playing</td></tr>
+  <tr><td class="k">Editor (nvim, code)</td><td>file name</td><td>project + path, modified</td><td></td></tr>
+  <tr><td class="k">Media (mpv, Spotify)</td><td>title</td><td>artist · position (MPRIS, ticks only while visible)</td><td></td></tr>
+  <tr><td class="k">Any other</td><td>window title (cleaned: " - App" suffix removed)</td><td>app name</td><td>floating / fullscreen / pinned / xwayland</td></tr>
+  </table>
+  <p class="note">Privacy: never shows absolute paths outside ~ and never a typed password field's content. Idle cost: no timer except the mpv position (only while that window is focused); eDP-1's pill is only committed when its own focused window changes (PSR).</p></section>`;
+}
+document.querySelectorAll("button[data-w]").forEach(b => b.onclick = () => { cur = b.dataset.w; document.querySelectorAll("button[data-w]").forEach(x => x.classList.toggle("on", x === b)); render(); });
+document.querySelectorAll("button[data-s]").forEach(b => b.onclick = () => { const k = b.dataset.s; states.has(k) ? states.delete(k) : states.add(k); b.classList.toggle("on", states.has(k)); render(); });
+render();
+</script>
+</body>
+</html>

@@ -269,7 +269,7 @@ pub fn tools() -> Vec<Json> {
         }),
         json!({
             "name": KEY,
-            "description": "Press keys: one or more combos separated by spaces, e.g. \"ctrl+l\", \"Return\", \"ctrl+shift+t\", \"super+2\", \"Down Down Return\" (xkb key names; ctrl, shift, alt, super). Goes to the focused window, or with `window` (address) to that window: one on a visible workspace gets the focus first (the user sees it framed), one on the test monitor or a hidden workspace gets the keys without focus (some apps ignore those). hold_ms (≤ 30000, focused window only): hold all keys of `keys` down together that long, e.g. keys \"w\" hold_ms 2000 walks forward in a game.",
+            "description": "Press keys: one or more combos separated by spaces, e.g. \"ctrl+l\", \"Return\", \"ctrl+shift+t\", \"super+2\", \"Down Down Return\" (xkb key names; ctrl, shift, alt, super). Goes to the focused window, or with `window` (address) to that window: one on a visible workspace or the test monitor gets the focus first (the user sees it framed; a test-monitor window gives the focus back afterwards), one on a hidden workspace gets the keys without focus (some apps ignore those). hold_ms (≤ 30000): hold all keys of `keys` down together that long, e.g. keys \"w\" hold_ms 2000 walks forward in a game.",
             "inputSchema": { "type": "object", "properties": with(shot.clone(), json!({
                 "keys": { "type": "string" },
                 "hold_ms": { "type": "number" },
@@ -279,7 +279,7 @@ pub fn tools() -> Vec<Json> {
         }),
         json!({
             "name": TYPE,
-            "description": "Type text (any characters, \\n = Enter) into the focused window, or with `window` (address) into that window: focused first when it is on a visible workspace; on the test monitor or a hidden workspace without focus (then only characters of the user's keyboard layout, and some apps ignore such keys).",
+            "description": "Type text (any characters, \\n = Enter) into the focused window, or with `window` (address) into that window: focused first when it is on a visible workspace or the test monitor (the test monitor gives the focus back afterwards); on a hidden workspace without focus (then only characters of the user's keyboard layout, and some apps ignore such keys).",
             "inputSchema": { "type": "object", "properties": with(shot.clone(), json!({
                 "text": { "type": "string" },
                 "window": { "type": "string" },
@@ -288,9 +288,10 @@ pub fn tools() -> Vec<Json> {
         }),
         json!({
             "name": KEY_DOWN,
-            "description": "Press and hold keys (e.g. \"w\", \"shift\", \"ctrl a\": each name is held) in the focused window until key_up, e.g. for games. Held keys are released by key_up, when the user takes over the keyboard or mouse, when access ends, and after 30 s without any input call.",
+            "description": "Press and hold keys (e.g. \"w\", \"shift\", \"ctrl a\": each name is held) in the focused window, or with `window` in that window (visible or on the test monitor), until key_up, e.g. for games. Held keys are released by key_up, when the user takes over the keyboard or mouse, when access ends, and after 30 s without any input call.",
             "inputSchema": { "type": "object", "properties": with(shot.clone(), json!({
-                "keys": { "type": "string" }
+                "keys": { "type": "string" },
+                "window": { "type": "string" }
             })), "required": ["keys"] }
         }),
         json!({
@@ -433,7 +434,14 @@ pub fn call(app: &mut App, tool: &str, args: Json, reply: Reply) {
         return reply(app, Err(e));
     }
     app.cap.ctl.actions += 1;
-    let reply = if matches!(tool, CLICK | MOVE | SCROLL | DRAG | MOUSE_DOWN | MOUSE_UP) { give_back(app, reply) } else { reply };
+    // Keys for a test-monitor window go through its focus (below, focus_for_keys): the user's
+    // focus and pointer come back afterwards, like after a pointer action there.
+    let test_keys = match tool {
+        KEY | TYPE | KEY_DOWN => a.window.as_deref().is_some_and(|w| super::testmon::has_window(app, w)),
+        KEY_UP => app.cap.ctl.spot.is_some(),
+        _ => false,
+    };
+    let reply = if test_keys || matches!(tool, CLICK | MOVE | SCROLL | DRAG | MOUSE_DOWN | MOUSE_UP) { give_back(app, reply) } else { reply };
     let glide = match glide_target(app, tool, &a) {
         Ok(g) => g,
         Err(e) => return reply(app, Err(e)),
@@ -531,6 +539,12 @@ fn hold_names(spec: &str) -> Result<(Vec<usize>, Vec<xkb::Keysym>), String> {
 
 fn key_down(app: &mut App, a: &In) -> Result<(String, After), String> {
     let (mods, syms) = hold_names(a.keys.as_deref().unwrap_or(""))?;
+    // Held keys go to the focused window: one on a hidden workspace can't take them.
+    if let Some(w) = &a.window
+        && !focus_for_keys(app, w)?
+    {
+        return Err(format!("window {w} is on a hidden workspace: held keys need a visible window (or one on the test monitor)"));
+    }
     let new: Vec<xkb::Keysym> = syms.into_iter().filter(|s| !app.cap.ctl.held_keys.iter().any(|(h, _)| *h == s.raw())).collect();
     let fixed = app.cap.ctl.held_keys.clone();
     let pref = user_codes(app);
@@ -550,7 +564,8 @@ fn key_down(app: &mut App, a: &In) -> Result<(String, After), String> {
         app.cap.ctl.held_keys.push((s.raw(), code));
     }
     mark(app);
-    Ok((format!("pressed and holding; {}", held_text(app)), After::Focused))
+    let after = a.window.clone().map_or(After::Focused, After::Window);
+    Ok((format!("pressed and holding; {}", held_text(app)), after))
 }
 
 fn key_up(app: &mut App, a: &In) -> Result<(String, After), String> {
@@ -667,21 +682,21 @@ fn give_back(app: &mut App, reply: Reply) -> Reply {
     if !super::testmon::any(app) {
         return reply;
     }
+    // The user's place: pointer off the test monitor, or at least a focused window of theirs
+    // (the pointer may have been left there by an earlier action).
+    let active = app.core.hypr.as_ref().and_then(|h| h.model.active_window.as_ref().map(|w| w.address.clone()));
+    let users_window = active.as_deref().is_some_and(|w| !super::testmon::has_window(app, w));
     if app.cap.ctl.spot.is_none()
         && let Some(cursor) = cursor_pos(app)
-        && !super::testmon::contains(app, cursor.0 as f64, cursor.1 as f64)
+        && (!super::testmon::contains(app, cursor.0 as f64, cursor.1 as f64) || users_window)
     {
         let h = app.core.hypr.as_ref();
-        app.cap.ctl.spot = Some(Spot {
-            cursor,
-            window: h.and_then(|h| h.model.active_window.as_ref().map(|w| w.address.clone())),
-            monitor: h.and_then(|h| h.model.focused_monitor.clone()),
-        });
+        app.cap.ctl.spot = Some(Spot { cursor, window: active, monitor: h.and_then(|h| h.model.focused_monitor.clone()) });
     }
     Box::new(move |app: &mut App, r| {
-        if !app.cap.ctl.held_buttons.is_empty() || app.cap.ctl.drag.is_some() {
-            // A button held on the test monitor: the pointer stays until mouse_up (or the
-            // release when the user moves).
+        if !app.cap.ctl.held_buttons.is_empty() || !app.cap.ctl.held_keys.is_empty() || app.cap.ctl.drag.is_some() {
+            // A button or key held on the test monitor: pointer and focus stay until it is
+            // released (or the release when the user moves).
             return reply(app, r);
         }
         // The virtual pointer's events go out with the next flush: put things back after them.
@@ -697,7 +712,17 @@ fn restore_spot(app: &mut App) {
     let Some(s) = app.cap.ctl.spot.take() else { return };
     let Some(h) = app.core.hypr.as_ref() else { return };
     let here = cursor_pos(app);
-    if here.is_some_and(|(x, y)| !super::testmon::contains(app, x as f64, y as f64)) && !h.model.focused_monitor.as_deref().is_some_and(super::testmon::is_test) {
+    // Ask Hyprland which monitor has the focus now: its event may not have reached the model
+    // yet (keys sent to a test-monitor window focused it moments ago).
+    let focus_on_test = h
+        .request("j/activewindow")
+        .ok()
+        .and_then(|r| serde_json::from_str::<Json>(&r).ok())
+        .and_then(|v| v["monitor"].as_i64())
+        .and_then(|id| h.model.monitors.iter().find(|m| m.id == id))
+        .is_some_and(|m| super::testmon::is_test(&m.name))
+        || h.model.focused_monitor.as_deref().is_some_and(super::testmon::is_test);
+    if here.is_some_and(|(x, y)| !super::testmon::contains(app, x as f64, y as f64)) && !focus_on_test {
         return;
     }
     let mut lua = String::new();
@@ -732,9 +757,6 @@ fn arm_hold_timer(app: &mut App) {
 
 /// `key_press` with `hold_ms`: everything down together, released after the time.
 fn hold_keys(app: &mut App, a: In, reply: Reply) {
-    if a.window.is_some() {
-        return reply(app, Err("hold_ms works on the focused window only (leave out `window`)".into()));
-    }
     let ms = a.hold_ms.unwrap_or(0.0).clamp(1.0, MAX_HOLD_MS);
     let before_keys = app.cap.ctl.held_keys.clone();
     let before_mods = app.cap.ctl.held_mods.clone();
@@ -757,7 +779,8 @@ fn hold_keys(app: &mut App, a: In, reply: Reply) {
         } else {
             format!("pressed {spec}; released early (the user took over or access ended)")
         };
-        finish(app, &a, text, After::Focused, reply);
+        let after = a.window.clone().map_or(After::Focused, After::Window);
+        finish(app, &a, text, after, reply);
     });
 }
 
@@ -1597,13 +1620,22 @@ pub fn window_input(app: &mut App, addr: &str, text: &str, keys: &[&str]) -> Res
 
 /// Keys for window `addr`: a window on a visible workspace of the user's screens gets the
 /// keyboard focus first and the keys go through the virtual keyboard like the user's own (many
-/// apps, e.g. kitty, ignore keys Hyprland sends to an unfocused window). Returns false when the
-/// keys must go by `to_window` instead (test monitor, hidden workspace: the user's focus stays).
+/// apps, e.g. kitty, ignore keys Hyprland sends to an unfocused window); so does a test-monitor
+/// window, for the moment of the input. Returns false when the keys must go by `to_window`
+/// instead (hidden workspace: focusing would switch the user's workspace).
 fn focus_for_keys(app: &mut App, addr: &str) -> Result<bool, String> {
-    if super::testmon::has_window(app, addr) {
-        return Ok(false);
-    }
     let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
+    // A test-monitor window gets the focus for the moment of the input: send_shortcut lost
+    // typed characters and can't hold keys. The caller's reply gives the focus back.
+    if super::testmon::has_window(app, addr) {
+        if crate::card::is_open(app) {
+            return Err("not done: luneo's panel is open and holds the keyboard; close it (panel_hide) first".into());
+        }
+        if !h.model.active_window.as_ref().is_some_and(|w| w.address == addr) {
+            h.dispatch(&format!("hl.dsp.focus({{ window = \"address:{addr}\" }})"))?;
+        }
+        return Ok(true);
+    }
     let c = h.clients()?.into_iter().find(|c| c.address == addr).ok_or_else(|| format!("no window {addr}"))?;
     if !h.model.monitors.iter().any(|m| m.active_workspace.id == c.workspace.id) {
         return Ok(false);
@@ -1982,6 +2014,11 @@ fn act_text(app: &App, tool: &str, args: &Json) -> (String, Option<String>) {
             format!("starts {}", std::path::Path::new(&cmd).file_name().and_then(|f| f.to_str()).unwrap_or("a program"))
         }
         "app_launch" => format!("starts {}", arg("id")),
+        "app_run" => {
+            let cmd = args["command"].as_str().unwrap_or("");
+            let prog = cmd.split_whitespace().find(|w| !w.contains('=')).unwrap_or("a program");
+            format!("starts {}", screen_text(prog))
+        }
         super::clip::READ => "reads the clipboard".into(),
         super::clip::SET => "sets the clipboard".into(),
         super::watch::RECORD => "records the screen".into(),
@@ -2008,6 +2045,25 @@ fn act_text(app: &App, tool: &str, args: &Json) -> (String, Option<String>) {
     (what, out)
 }
 
+/// Text for the screen (pill, recordings): no absolute paths. Every path-like word becomes its
+/// file name (`/home/user/x/run.sh --fast` → `run.sh --fast`).
+pub(crate) fn screen_text(s: &str) -> String {
+    s.split(' ')
+        .map(|w| {
+            // A path starts at a '/' or '~' that doesn't continue a word (`a/b` stays).
+            let start = w.char_indices().find(|&(i, c)| (c == '/' || c == '~') && !w[..i].chars().next_back().is_some_and(|p| p.is_alphanumeric() || p == '.' || p == '_' || p == '-'));
+            let (pre, rest) = w.split_at(start.map_or(w.len(), |(i, _)| i));
+            if rest.starts_with('/') || rest.starts_with("~/") {
+                let name = rest.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+                format!("{pre}{}", if name.is_empty() || name == "~" { "~" } else { name })
+            } else {
+                w.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// A call's parameters in a few words for the pill (`mode=setup query=screensaver`): strings
 /// and numbers only, `op` left out (it is in the command name).
 fn brief_args(args: &Json) -> String {
@@ -2018,7 +2074,7 @@ fn brief_args(args: &Json) -> String {
     for (k, v) in o.iter().filter(|(k, _)| k.as_str() != "op" && !HIDDEN.iter().any(|h| k.to_lowercase().contains(h))) {
         let v = match v {
             Json::String(s) => {
-                let s: String = s.chars().take(24).collect();
+                let s: String = screen_text(s).chars().take(24).collect();
                 if s.contains(' ') { format!("\"{s}\"") } else { s }
             }
             Json::Number(n) => n.to_string(),
@@ -2101,6 +2157,13 @@ pub fn previews_changed(app: &mut App) {
     refresh_pill(app);
 }
 
+/// A recording started or ended: the pills move out of (or back into) the recorded area.
+pub(crate) fn recording_changed(app: &mut App) {
+    refresh_pill(app);
+    // Toasts on screen leave the recorded monitor as well.
+    app.items_changed(None);
+}
+
 /// Pills on every monitor (the user may be looking at any of them). A pill is only redrawn
 /// when its text changes.
 fn refresh_pill(app: &mut App) {
@@ -2108,7 +2171,24 @@ fn refresh_pill(app: &mut App) {
         return;
     }
     let t = app.theme;
-    let outs = app.user_output_names();
+    let mut outs = app.user_output_names();
+    // Keep out of a running recording (the pill and its absolute command lines ended up in every
+    // take); where every monitor is recorded the pill stays: the user must see who has control.
+    let chip0 = super::preview::any_hidden(app);
+    let geo = super::user_outputs(app);
+    let free: Vec<String> = outs
+        .iter()
+        .filter(|o| {
+            let view = pill_view(app, o);
+            let (w, h, _) = pill_size(app, &view, chip0);
+            let ow = geo.iter().find(|g| &g.name == *o).map_or(0.0, |g| g.w);
+            !super::video::records(app, o, ((ow - w as f64) / 2.0, (t.pad * 1.5) as f64, w as f64, h as f64))
+        })
+        .cloned()
+        .collect();
+    if !free.is_empty() {
+        outs = free;
+    }
     for r in app.roles() {
         if let Role::AgentPill(o) = &r
             && !outs.contains(o)
@@ -2460,5 +2540,19 @@ mod tests {
         // Modifier keys sit on their usual codes with their modifiers.
         assert_eq!(codes[&0xffe1], 42);
         assert_eq!(codes[&0xffe3], 29);
+    }
+}
+
+#[cfg(test)]
+mod screen_text_tests {
+    use super::screen_text;
+
+    #[test]
+    fn paths_become_names() {
+        assert_eq!(screen_text("/home/user/projects/demo/run.sh --fast"), "run.sh --fast");
+        assert_eq!(screen_text("sh -c '/home/user/x/y.sh'"), "sh -c 'y.sh'");
+        assert_eq!(screen_text("cat ~/notes.txt"), "cat notes.txt");
+        assert_eq!(screen_text("dir=/home/user/"), "dir=user");
+        assert_eq!(screen_text("plain words a/b"), "plain words a/b");
     }
 }

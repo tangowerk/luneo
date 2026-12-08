@@ -147,3 +147,27 @@ Accepted by KC on screen (2026-12-04, release build): real grant prompt, preview
 pill button → reopened, pill click stops. KC found the resized preview capped and blurry: frames were first shrunk
 to 1280 px and box-filtered again with overlapping boxes → kept at full size and resampled once (fills any window
 size, sharper).
+
+## Recording feedback (2026-12-08)
+From a demo-recording project (agents recording luneo with `screen:record`):
+- luneo's overlays keep out of a running recording: the agent pill skips a monitor whose pill
+  spot is recorded (it stays where every monitor is recorded: the user must see who has
+  control), toasts move to another monitor or wait in the panel (`video::records`).
+- The pill shows no absolute paths (`control::screen_text`: path words become file names;
+  `app:run` reads "starts <program>").
+- An agent's `app:exec` without workspace while another agent records the focused monitor opens
+  on another monitor's workspace (or an empty one) and says so (`video::away_workspace`).
+- Do not disturb holds item toasts too (agents "is done"/"needs you", system notices); urgent
+  ones still show.
+- Keys, typing and held keys for a test-monitor window go through its focus (send_shortcut lost
+  characters, couldn't hold); the user's focus and pointer come back after the call, after
+  key_up for held keys (`give_back`, `focus_for_keys`). `key_down`/`hold_ms` take `window`.
+- Test-monitor windows get `no_dim` (runtime rule on `m[LUNEO-TEST-n]`): the focus effect greyed
+  them, they never have the focus.
+- `screen:record`: `action: "mark"` (`label`) sets cut marks (listed at stop, written to
+  `<name>.marks.json`), `cursor: false` per recording.
+- `app:exec` `wait_exit: true` waits for the end (≤ 600 s) and returns exit code + output tail.
+- `sequence` steps take `"as": "name"` (first window address of the result) and use `$name` in
+  later string parameters.
+- Open: the test monitor's frame rate (reported 35–60 Hz on the real session, steady 60 in the
+  guest): measure on KC's session.

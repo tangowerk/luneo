@@ -25,6 +25,8 @@ pub const WINDOW_WAIT: &str = "window_wait";
 /// Default and longest wait for a window.
 const WAIT_DEFAULT: f64 = 10.0;
 const WAIT_MAX: f64 = 60.0;
+/// wait_exit waits longer (a build, a test run).
+const WAIT_EXIT_MAX: f64 = 600.0;
 const POLL: Duration = Duration::from_millis(100);
 /// Exit codes kept for `exec` replies.
 const KEEP_EXITS: usize = 64;
@@ -79,6 +81,7 @@ pub fn tools() -> Vec<Json> {
                 "cwd": { "type": "string" },
                 "workspace": { "type": "string", "description": "open its windows on this workspace without switching to it (e.g. the test monitor's workspace from test_monitor)" },
                 "wait_window": { "type": "boolean", "description": "default true" },
+                "wait_exit": { "type": "boolean", "description": "wait until the program ends (instead of its window) and return its exit code and the end of its output; timeout default 60, at most 600" },
                 "timeout": { "type": "number" }
             }, "required": ["cmd"] }
         }),
@@ -109,6 +112,7 @@ struct Args {
     cwd: Option<String>,
     workspace: Option<Json>,
     wait_window: Option<bool>,
+    wait_exit: Option<bool>,
     timeout: Option<f64>,
     class: Option<String>,
     title: Option<String>,
@@ -245,13 +249,26 @@ fn poll(
     }
 }
 
-pub fn call(app: &mut App, tool: &str, args: Json, reply: Reply) {
-    let a: Args = match serde_json::from_value(if args.is_null() { json!({}) } else { args }) {
+pub fn call(app: &mut App, client: u64, tool: &str, args: Json, reply: Reply) {
+    let mut a: Args = match serde_json::from_value(if args.is_null() { json!({}) } else { args }) {
         Ok(a) => a,
         Err(e) => return reply(app, Err(e.to_string())),
     };
     match tool {
-        EXEC => exec(app, a, reply),
+        EXEC => {
+            // Another agent records the focused monitor: open there would put this window on
+            // its stage. Start it elsewhere, silently, and say so.
+            if a.workspace.is_none()
+                && let Some(ws) = super::video::away_workspace(app, client)
+            {
+                a.workspace = Some(Json::String(ws.clone()));
+                let reply: Reply = Box::new(move |app, r| {
+                    reply(app, r.map(|(t, i)| (format!("{t}\n(opened on workspace {ws}: another agent is recording the focused monitor)"), i)))
+                });
+                return exec(app, a, reply);
+            }
+            exec(app, a, reply)
+        }
         WINDOW_WAIT => window_wait(app, a, reply),
         _ => reply(app, Err(format!("unknown tool {tool}"))),
     }
@@ -372,6 +389,9 @@ fn exec(app: &mut App, a: Args, reply: Reply) {
         Ok(f) => f,
         Err(e) => return reply(app, Err(e.to_string())),
     };
+    if a.wait_exit == Some(true) && a.workspace.is_some() {
+        return reply(app, Err("wait_exit works without workspace (Hyprland starts programs placed on a workspace, luneo can't see their end)".into()));
+    }
     if let Some(ws) = &a.workspace {
         let ws = match ws {
             Json::String(s) => s.trim().to_string(),
@@ -423,6 +443,10 @@ fn exec(app: &mut App, a: Args, reply: Reply) {
     );
     remember_log(app, pid, &log);
     let head = format!("started {cmd} (pid {pid}); output in {}", log.display());
+    if a.wait_exit == Some(true) {
+        let t = Duration::from_secs_f64(a.timeout.unwrap_or(60.0).clamp(0.0, WAIT_EXIT_MAX));
+        return wait_exit(app, pid, head, log, Instant::now(), t, reply);
+    }
     if !a.wait_window.unwrap_or(true) {
         return reply(app, Ok((head, Vec::new())));
     }
@@ -445,6 +469,20 @@ fn exec(app: &mut App, a: Args, reply: Reply) {
             reply(app, Ok((text, Vec::new())))
         }),
     );
+}
+
+/// Polls until `exec`'s process `pid` ended (wait_exit), then replies with code and output.
+fn wait_exit(app: &mut App, pid: u32, head: String, log: PathBuf, start: Instant, t: Duration, reply: Reply) {
+    if let Some(code) = app.cap.launch.exited.get(&pid).copied() {
+        let code = code.map_or("a signal".to_string(), |c| format!("code {c}"));
+        let text = format!("{head}\nexited with {code} after {:.1} s. Last output:\n{}", start.elapsed().as_secs_f64(), tail(&log, 40));
+        return reply(app, Ok((text, Vec::new())));
+    }
+    if start.elapsed() >= t {
+        let text = format!("{head}\nstill running after {:.0} s (pid {pid}; debug:output shows its log)", t.as_secs_f64());
+        return reply(app, Ok((text, Vec::new())));
+    }
+    super::control::later(app, POLL, move |app| wait_exit(app, pid, head, log, start, t, reply));
 }
 
 /// Shell single quotes.

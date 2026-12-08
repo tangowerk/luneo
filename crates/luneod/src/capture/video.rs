@@ -166,6 +166,8 @@ pub struct Recording {
     pub started_waiters: Vec<Waiter>,
     pub stopped_waiters: Vec<Waiter>,
     finished: bool,
+    /// Cut marks an agent set: (recorded seconds, label).
+    pub marks: Vec<(f64, String)>,
 }
 
 impl Recording {
@@ -279,6 +281,7 @@ pub fn start(
     agent: Option<u64>,
     max_secs: Option<u64>,
     file: Option<PathBuf>,
+    cursor: Option<bool>,
 ) -> Result<PathBuf, String> {
     if running(app) {
         return Err("a recording is already running".into());
@@ -333,7 +336,7 @@ pub fn start(
         "--quality".into(),
         cfg.video_quality.clone(),
         "--cursor".into(),
-        onoff(cfg.video_cursor),
+        onoff(cursor.unwrap_or(cfg.video_cursor)),
         "--codec".into(),
         if cfg.video_codec == "h265" || cfg.video_codec == "hevc" { "h265".into() } else { "h264".into() },
         "--cfr".into(),
@@ -440,6 +443,7 @@ pub fn start(
         started_waiters: Vec::new(),
         stopped_waiters: Vec::new(),
         finished: false,
+        marks: Vec::new(),
     });
     grab_preview(app, area);
     Ok(path)
@@ -541,6 +545,7 @@ fn event(app: &mut App, v: Json) {
             let waiters = std::mem::take(&mut r.started_waiters);
             let path = r.path.clone();
             show_pill(app);
+            super::control::recording_changed(app);
             crate::ipc::broadcast(app, "capture", json!({ "recording": "started", "path": path }));
             for w in waiters {
                 w(app, Ok(v.clone()));
@@ -647,8 +652,10 @@ fn finished(app: &mut App, r: Result<Json, String>) {
     let started = std::mem::take(&mut rec.started_waiters);
     let stopped = std::mem::take(&mut rec.stopped_waiters);
     let agent = rec.agent;
+    let marks = std::mem::take(&mut rec.marks);
     hide_pill(app);
     hide_bubble(app);
+    super::control::recording_changed(app);
     for w in started {
         w(app, r.clone().and_then(|_| Err("the recording ended before it started".to_string())));
     }
@@ -660,6 +667,7 @@ fn finished(app: &mut App, r: Result<Json, String>) {
             "fps": v["fps"],
             "bytes": v["stats"]["bytes"],
             "reason": v["reason"],
+            "marks": write_marks(&path, &marks),
         })),
         Ok(v) => Err(v["reason"].as_str().unwrap_or("recording failed").to_string()),
         Err(e) if exists => Ok(json!({ "path": path, "crashed": e })),
@@ -683,6 +691,31 @@ fn finished(app: &mut App, r: Result<Json, String>) {
     for w in stopped {
         w(app, result.clone());
     }
+}
+
+/// Cut marks next to the video (`x.mp4` → `x.marks.json`, seconds of the file); returns them.
+fn write_marks(path: &Path, marks: &[(f64, String)]) -> Json {
+    if marks.is_empty() {
+        return json!([]);
+    }
+    let list: Vec<Json> = marks.iter().map(|(t, l)| json!({ "t": (t * 10.0).round() / 10.0, "label": l })).collect();
+    let side = path.with_extension("marks.json");
+    if let Err(e) = std::fs::write(&side, serde_json::to_string_pretty(&list).unwrap_or_default()) {
+        eprintln!("luneod: {}: {e}", side.display());
+    }
+    json!({ "file": side, "list": list })
+}
+
+/// Sets a cut mark at the current recorded time (`label` or "mark N"); returns (time, label).
+pub fn mark(app: &mut App, label: Option<String>) -> Result<(f64, String), String> {
+    let r = app.cap.video.rec.as_mut().filter(|r| !r.finished).ok_or("no recording is running")?;
+    if r.state == State::Starting {
+        return Err("the recording is still starting".into());
+    }
+    let t = r.elapsed().as_secs_f64();
+    let label = label.map(|l| l.trim().chars().take(80).collect::<String>()).filter(|l| !l.is_empty()).unwrap_or_else(|| format!("mark {}", r.marks.len() + 1));
+    r.marks.push((t, label.clone()));
+    Ok((t, label))
 }
 
 fn toast(app: &mut App, summary: &str, body: &str, image: Option<ImageHint>, actions: Vec<(String, String)>) -> u32 {
@@ -769,6 +802,32 @@ fn area_frame(outs: &[Out], area: &Area) -> Option<(String, (f64, f64, f64, f64)
             Some((o.name.clone(), (w.x - o.x, w.y - o.y, w.w, w.h)))
         }
     }
+}
+
+/// Where an agent's new program should open instead of the focused workspace, because another
+/// agent records that monitor (its windows would land on the stage). The active workspace of
+/// another user monitor, else an empty one (not shown anywhere). None: no recording in the way.
+pub(crate) fn away_workspace(app: &App, client: u64) -> Option<String> {
+    let rec = app.cap.video.rec.as_ref().filter(|r| !r.finished && r.agent.is_some_and(|a| a != client))?;
+    let h = app.core.hypr.as_ref()?;
+    let focused = h.model.focused_monitor.clone()?;
+    let (recorded, _) = area_frame(&super::user_outputs(app), &rec.area)?;
+    if recorded != focused {
+        return None;
+    }
+    let users = app.user_output_names();
+    if let Some(m) = h.model.monitors.iter().find(|m| m.name != recorded && users.contains(&m.name)) {
+        return Some(m.active_workspace.id.to_string());
+    }
+    (1..100).map(|i: i64| i).find(|i| !h.model.workspaces.iter().any(|w| w.id == *i)).map(|i| i.to_string())
+}
+
+/// Whether a rect (logical, relative to output `out`) lies in what the running recording
+/// captures: luneo's own overlays (the agent pill) keep out of it.
+pub(crate) fn records(app: &App, out: &str, r: (f64, f64, f64, f64)) -> bool {
+    let Some(rec) = app.cap.video.rec.as_ref().filter(|r| !r.finished && r.state != State::Starting) else { return false };
+    let Some((name, a)) = area_frame(&super::user_outputs(app), &rec.area) else { return false };
+    name == out && r.0 < a.0 + a.2 && r.0 + r.2 > a.0 && r.1 < a.1 + a.3 && r.1 + r.3 > a.1
 }
 
 /// Where the pill goes: an output, top/bottom and whether that output is another one than the

@@ -25,12 +25,13 @@ pub type Hook = Box<dyn FnOnce(&mut App, Result<Json, Error>)>;
 pub fn tool() -> Json {
     json!({
         "name": TOOL,
-        "description": "Run several tool calls one after another inside luneo, with pauses, without a model round trip between them (smooth demos and flows: move, click, type, zoom, wait). steps: [{\"do\": \"group:op\" (e.g. \"mouse:move\", \"keyboard:type\", \"desktop:zoom\", \"panel:show\") plus that op's parameters, \"pause_ms\": wait after it}]; a step with only pause_ms just waits. Any step may take screenshot: true (a picture of the monitor ~0.4 s after it, `output` to pick one) whether or not its op has that field. Input steps wait for the user's input pause (wait_idle) unless the sequence or the step says wait_idle: false. Stops at the first failing step. Returns every step's whole result (each capped at 80 lines, the last step complete) and the images of the last step that returned some. At most 60 steps, pause_ms ≤ 15000.",
+        "description": "Run several tool calls one after another inside luneo, with pauses, without a model round trip between them (smooth demos and flows: move, click, type, zoom, wait). steps: [{\"do\": \"group:op\" (e.g. \"mouse:move\", \"keyboard:type\", \"desktop:zoom\", \"panel:show\") plus that op's parameters, \"pause_ms\": wait after it}]; a step with only pause_ms just waits. Any step may take screenshot: true (a picture of the monitor ~0.4 s after it, `output` to pick one) whether or not its op has that field. Input steps wait for the user's input pause (wait_idle) unless the sequence or the step says wait_idle: false. A step with \"as\": \"name\" keeps the first window address its result names (app:exec, window:wait, window:find …); later steps use it as \"$name\" in any string parameter (e.g. \"window\": \"$term\"). Stops at the first failing step. Returns every step's whole result (each capped at 80 lines, the last step complete) and the images of the last step that returned some. At most 60 steps, pause_ms ≤ 15000.",
         "inputSchema": { "type": "object", "properties": {
             "steps": { "type": "array", "items": { "type": "object", "properties": {
                 "do": { "type": "string", "description": "group:op, e.g. mouse:click" },
                 "pause_ms": { "type": "number" },
-                "screenshot": { "type": "boolean", "description": "a screenshot after this step, for any op" }
+                "screenshot": { "type": "boolean", "description": "a screenshot after this step, for any op" },
+                "as": { "type": "string", "description": "keep the first window address of this step's result as $<as> for later steps" }
             } } },
             "wait_idle": { "type": "boolean", "description": "default true: input steps wait (≤ 30 s each) while the user is using mouse or keyboard instead of failing" }
         }, "required": ["steps"] }
@@ -50,6 +51,8 @@ struct Run {
     lines: Vec<String>,
     images: Json,
     start: std::time::Instant,
+    /// Window addresses kept by steps with `as`: name → address.
+    vars: HashMap<String, String>,
 }
 
 /// Starts a sequence (the connection has the grant).
@@ -72,6 +75,9 @@ pub fn start(app: &mut App, client: u64, req: u64, args: Json) {
             Some(Some(_)) | None => {}
             Some(None) => return finish_with(app, client, req, &format!("step {}: do must be a string", i + 1), true),
         }
+        if o.get("as").is_some_and(|a| !a.as_str().is_some_and(|a| a.starts_with(|c: char| c.is_alphabetic() || c == '_') && a.chars().all(|c| c.is_alphanumeric() || c == '_'))) {
+            return finish_with(app, client, req, &format!("step {}: as must be a name (a letter, then letters, digits, _)", i + 1), true);
+        }
         if o.get("do").is_none() && o.keys().any(|k| k != "pause_ms" && k != "screenshot") {
             return finish_with(app, client, req, &format!("step {}: parameters without \"do\"", i + 1), true);
         }
@@ -86,7 +92,7 @@ pub fn start(app: &mut App, client: u64, req: u64, args: Json) {
             Some((name, keys))
         })
         .collect();
-    let run = Run { client, wait_idle, params, req, agent, steps, next: 0, lines: Vec::new(), images: json!([]), start: std::time::Instant::now() };
+    let run = Run { client, wait_idle, params, req, agent, steps, next: 0, lines: Vec::new(), images: json!([]), start: std::time::Instant::now(), vars: HashMap::new() };
     step(app, run);
 }
 
@@ -123,6 +129,11 @@ fn step(app: &mut App, mut run: Run) {
     let pause = s.get("pause_ms").and_then(Json::as_f64).unwrap_or(0.0).clamp(0.0, MAX_PAUSE_MS);
     let obj = s.as_object_mut().expect("checked in start");
     obj.remove("pause_ms");
+    let keep_as = obj.remove("as").and_then(|a| a.as_str().map(String::from));
+    if let Err(e) = substitute(obj, &run.vars) {
+        run.next += 1;
+        return done(app, run, Some(format!("step {}: {e}", i + 1)));
+    }
     let Some(what) = obj.remove("do").and_then(|d| d.as_str().map(String::from)) else {
         run.lines.push(format!("{}. paused {pause:.0} ms", i + 1));
         run.next += 1;
@@ -158,6 +169,10 @@ fn step(app: &mut App, mut run: Run) {
     app.cap.agent.hook_seq += 1;
     let params = json!({ "tool": tool, "args": args, "agent": run.agent, "profile": "full" });
     let client = run.client;
+    let what = match keep_as {
+        Some(name) => format!("{what} as ${name}"),
+        None => what,
+    };
     let slot = std::rc::Rc::new(std::cell::RefCell::new(Some((run, what.clone(), pause, shot))));
     let s2 = slot.clone();
     app.cap.agent.hooks.insert(
@@ -174,6 +189,49 @@ fn step(app: &mut App, mut run: Run) {
             then_shot(app, run, what, pause, shot, r);
         }
     }
+}
+
+/// Replaces `$name` in every string of a step's parameters by the kept window address.
+fn substitute(o: &mut serde_json::Map<String, Json>, vars: &HashMap<String, String>) -> Result<(), String> {
+    fn walk(v: &mut Json, vars: &HashMap<String, String>) -> Result<(), String> {
+        match v {
+            Json::String(s) if s.contains('$') => {
+                let mut out = String::new();
+                let mut rest = s.as_str();
+                while let Some(i) = rest.find('$') {
+                    out.push_str(&rest[..i]);
+                    let after = &rest[i + 1..];
+                    // A name starts with a letter: "$5" stays text.
+                    let n = if after.starts_with(|c: char| c.is_alphabetic() || c == '_') {
+                        after.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(after.len())
+                    } else {
+                        0
+                    };
+                    let name = &after[..n];
+                    if name.is_empty() {
+                        out.push('$');
+                    } else {
+                        out.push_str(vars.get(name).ok_or_else(|| format!("${name} is not set (a step with \"as\": \"{name}\" before)"))?);
+                    }
+                    rest = &after[n..];
+                }
+                out.push_str(rest);
+                *s = out;
+            }
+            Json::Array(a) => a.iter_mut().try_for_each(|x| walk(x, vars))?,
+            Json::Object(m) => m.values_mut().try_for_each(|x| walk(x, vars))?,
+            _ => {}
+        }
+        Ok(())
+    }
+    o.values_mut().try_for_each(|v| walk(v, vars))
+}
+
+/// The first window address (0x…) in a step's result.
+fn first_address(text: &str) -> Option<String> {
+    let i = text.find("0x")?;
+    let hex: String = text[i + 2..].chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+    (hex.len() >= 6).then(|| format!("0x{hex}"))
 }
 
 /// Wait before the screenshot a step asked for (like the input tools' own `screenshot`).
@@ -221,12 +279,27 @@ fn stepped(app: &mut App, mut run: Run, what: &str, pause: f64, r: Result<Json, 
     if imgs.as_array().is_some_and(|a| !a.is_empty()) {
         run.images = imgs;
     }
+    let mut kept = String::new();
+    if let Some((_, name)) = what.rsplit_once(" as $")
+        && !is_error
+    {
+        match first_address(&text) {
+            Some(a) => {
+                kept = format!(" (${name} = {a})");
+                run.vars.insert(name.to_string(), a);
+            }
+            None => {
+                run.lines.push(format!("{}. {what}: {}", i + 1, text.lines().next().unwrap_or("")));
+                return done(app, run, Some(format!("step {}: as ${name}: its result names no window address", i + 1)));
+            }
+        }
+    }
     // The whole result (an agent reads rows, window addresses … from it), indented; long ones
     // capped except for the last step.
     let last = run.next == run.steps.len() || is_error;
     let all: Vec<&str> = text.lines().collect();
     let keep = if last { all.len() } else { all.len().min(STEP_LINES) };
-    let mut line = format!("{}. {what}: {}", i + 1, all.first().copied().unwrap_or(""));
+    let mut line = format!("{}. {what}{kept}: {}", i + 1, all.first().copied().unwrap_or(""));
     for l in all.iter().take(keep).skip(1) {
         line.push_str("\n   ");
         line.push_str(l);
@@ -264,4 +337,22 @@ pub fn take_hook(app: &mut App, id: u64) -> Option<Hook> {
         return None;
     }
     app.cap.agent.hooks.remove(&id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn variables() {
+        let vars = HashMap::from([("term".to_string(), "0x55aa11".to_string())]);
+        let mut o = json!({ "window": "$term", "keys": "ctrl+c", "text": "cost $5 in $term" }).as_object().unwrap().clone();
+        substitute(&mut o, &vars).unwrap();
+        assert_eq!(o["window"], "0x55aa11");
+        assert_eq!(o["text"], "cost $5 in 0x55aa11");
+        let mut bad = json!({ "window": "$nope" }).as_object().unwrap().clone();
+        assert!(substitute(&mut bad, &vars).is_err());
+        assert_eq!(first_address("window 0x5628543f7880 mpv on workspace 11").as_deref(), Some("0x5628543f7880"));
+        assert_eq!(first_address("no window"), None);
+    }
 }

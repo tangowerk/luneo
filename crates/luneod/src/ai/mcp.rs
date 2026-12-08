@@ -565,7 +565,7 @@ pub fn agent_tool(app: &mut App, client: u64, req: u64, tool: &str, args: Json) 
     } else if crate::a11y::is_tool(tool) {
         crate::a11y::call(app, client, tool, args, reply);
     } else if crate::capture::launch::is_tool(tool) {
-        crate::capture::launch::call(app, tool, args, reply);
+        crate::capture::launch::call(app, client, tool, args, reply);
     } else if crate::capture::clip::is_tool(tool) {
         crate::capture::clip::call(app, tool, args, reply);
     } else if tool == crate::capture::testmon::TOOL {

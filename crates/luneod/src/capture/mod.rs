@@ -567,7 +567,7 @@ fn tick_pill(app: &mut App) {
 fn grab_area(app: &mut App, mode: Mode, area: Area) {
     if mode == Mode::Rec {
         let audio = app.cap.rec_audio;
-        if let Err(e) = video::start(app, area, audio, None, None, None) {
+        if let Err(e) = video::start(app, area, audio, None, None, None, None) {
             out::failed(app, &e);
         }
         return;

@@ -208,9 +208,14 @@ fn apply(app: &mut App, name: &str) -> Result<(), String> {
     let Some(m) = app.cap.testmon.mons.iter_mut().find(|m| m.name == name) else { return Ok(()) };
     let (w, h, scale, x) = m.want;
     m.applied = Some(Instant::now());
+    // Windows there never have the user's focus: without no_dim the focus effect (B-099) greys
+    // them in every screenshot and recording.
     let lua = format!(
-        "hl.monitor({{ output = {}, mode = \"{w}x{h}@60\", position = \"{x}x0\", scale = {scale} }})",
-        crate::hypr::lua_str(name)
+        "hl.monitor({{ output = {0}, mode = \"{w}x{h}@60\", position = \"{x}x0\", scale = {scale} }})\n\
+         hl.window_rule({{ name = {1}, match = {{ workspace = {2} }}, no_dim = true }})",
+        crate::hypr::lua_str(name),
+        crate::hypr::lua_str(&format!("luneo-nodim-{name}")),
+        crate::hypr::lua_str(&format!("m[{name}]")),
     );
     request(app, &format!("eval {lua}"))
         .and_then(|r| if r.trim() == "ok" { Ok(()) } else { Err(r) })
