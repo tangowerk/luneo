@@ -288,7 +288,8 @@ fn change(app: &mut App, r: Row, d: i64) {
             set_field(app, "workspace_mode", json!(v), json!(def.workspace_mode));
         }
         Row::WsSlots => {
-            let v = (c.monitor_workspaces as i64 + d).clamp(1, COUNT as i64);
+            // Round like the other choosers (a click or Enter only steps up).
+            let v = (c.monitor_workspaces.clamp(1, COUNT as u8) as i64 - 1 + d).rem_euclid(COUNT as i64) + 1;
             set_field(app, "monitor_workspaces", json!(v), json!(def.monitor_workspaces));
         }
         Row::Grid(mi) => assign(app, mi, app.ui.setup.desktop.col as i64 + 1),
