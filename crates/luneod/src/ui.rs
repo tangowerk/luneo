@@ -675,6 +675,7 @@ pub fn input(app: &mut App, ev: Input) {
         }
         Input::Click(Role::Catcher, ..) => card::close(app),
         Input::Click(Role::Card, x, y) => card::click(app, x, y),
+        Input::RightClick(Role::Card, x, y) => card::right_click(app, x, y),
         Input::Motion(Role::Card, x, y) if crate::setup::dragging(app) => {
             crate::setup::drag_motion(app, x, y);
             card::refresh_soon(app);

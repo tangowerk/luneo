@@ -335,7 +335,28 @@ fn gauge(c: &mut Canvas, t: &Theme, g: &Gauge, x: f32, cy: f32) {
     }
 }
 
-/// Gauges, VPN, network and battery right-aligned at `right`, vertically centred on `cy`.
+/// The network chip of the card's status line: the real connection (Ethernet, the Wi-Fi network
+/// with its strength, offline), whether that is bad, and whether a VPN is up.
+pub fn net_chip(sys: Option<&SysState>, wifi_off: bool) -> (&'static str, String, bool, bool) {
+    let vpn = sys.is_some_and(|s| s.vpns.iter().any(|v| v.up));
+    let Some(n) = sys.and_then(|s| s.net.as_ref()) else { return (I_LAN_OFF, "unknown".into(), false, vpn) };
+    match (n.connected(), n.kind) {
+        (true, NetKind::Wifi) => {
+            let i = n.strength.map_or(4, |s| ((s as usize + 12) / 25).clamp(1, 4));
+            (I_WIFI[i], if n.name.is_empty() { "Wi-Fi".into() } else { n.name.clone() }, false, vpn)
+        }
+        (true, NetKind::Wired) => (I_ETHERNET, "Ethernet".into(), false, vpn),
+        (true, _) => (I_ETHERNET, if n.name.is_empty() { "Connected".into() } else { n.name.clone() }, false, vpn),
+        (false, _) if n.unknown() => (I_LAN_OFF, "…".into(), false, false),
+        (false, _) if wifi_off => (I_WIFI_OFF, "Offline · Wi-Fi off".into(), true, false),
+        (false, _) => (I_LAN_OFF, "Offline".into(), true, false),
+    }
+}
+
+pub const VPN_GLYPH: &str = I_VPN;
+
+/// Gauges, then the battery right-aligned at `right`, vertically centred on `cy` (network and VPN
+/// are a chip among the quick settings).
 /// Returns the left edge of what was drawn.
 pub fn paint_status(c: &mut Canvas, t: &Theme, v: &StatusView, right: f32, cy: f32) -> f32 {
     let mut x = right;
@@ -348,36 +369,6 @@ pub fn paint_status(c: &mut Canvas, t: &Theme, v: &StatusView, right: f32, cy: f
         c.text(x, cy, &s, bf, col);
         x -= 22.0;
         c.text(x, cy, &battery_icon(b.percent, b.charging), icon(16.0), col);
-        x -= 14.0;
-    }
-    if let Some(n) = v.sys.and_then(|s| s.net.as_ref()) {
-        let (ic, col) = match (n.connected(), n.kind) {
-            (true, NetKind::Wifi) => {
-                let i = n.strength.map_or(4, |s| ((s as usize + 12) / 25).clamp(1, 4));
-                (I_WIFI[i], t.muted)
-            }
-            (true, _) => (I_ETHERNET, t.muted),
-            (false, NetKind::Wifi) => (I_WIFI_OFF, t.warn),
-            (false, _) => (I_LAN_OFF, if n.unknown() { t.faint } else { t.warn }),
-        };
-        let name = Some(n.name.as_str()).filter(|s| !s.is_empty() && n.connected());
-        if let Some(name) = name {
-            let nf = ui(t, t.fs_small, false);
-            let s = fit(c, name, nf, 140.0);
-            x -= c.measure(&s, nf);
-            c.text(x, cy, &s, nf, t.muted);
-            x -= 6.0;
-        }
-        x -= 18.0;
-        c.text(x, cy, ic, icon(16.0), col);
-        x -= 14.0;
-    }
-    if v.sys.is_some_and(|s| s.vpns.iter().any(|v| v.up)) {
-        let nf = ui(t, t.fs_small, false);
-        x -= c.measure("VPN", nf);
-        c.text(x, cy, "VPN", nf, t.muted);
-        x -= 22.0;
-        c.text(x, cy, I_VPN, icon(16.0), t.accent);
         x -= 14.0;
     }
     // Gauges (B-096): system load, then Claude Code's subscription limits when known.

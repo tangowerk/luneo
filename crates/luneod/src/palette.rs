@@ -3938,7 +3938,7 @@ pub fn footer(p: &Palette, ai: Option<&AiView>, area: Area) -> (String, Option<(
     };
     let hint = match area {
         Area::Ws => "arrows move · enter switch · tab menu · del close · 0–9 move to workspace · drag onto a workspace".to_string(),
-        Area::Left => "enter toggle · arrows move · type to search · esc close".to_string(),
+        Area::Left => "enter switch / open · space quick action (mute, Wi-Fi, Bluetooth) · arrows move · esc close".to_string(),
         Area::Right => "enter open · tab actions · del dismiss · ← back · type to search".to_string(),
         Area::Main => match ai {
             Some(v) => {

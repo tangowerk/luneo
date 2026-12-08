@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>luneo – status line rethought</title>
+<style>
+body {
+  --font: "JetBrainsMono Nerd Font", monospace;
+  --surface: #000; --surface-2: #0e0e0e; --surface-hi: #1a1a1a; --line: #2a2a2a; --line-strong: #3a3a3a;
+  --text: #d8d2c6; --muted: #7d776c; --faint: #4a463f; --accent: #e68e0d; --on-accent: #000; --ok: #7fb069; --warn: #d35f5f;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #20242a; color: #ddd; font: 13px "Adwaita Sans", sans-serif; }
+header.ctl { position: sticky; top: 0; z-index: 10; display: flex; gap: 8px; align-items: center; padding: 8px 16px; background: #111; border-bottom: 1px solid #333; flex-wrap: wrap; }
+header.ctl button { background: #222; color: #ccc; border: 1px solid #444; border-radius: 4px; padding: 4px 10px; font: inherit; cursor: pointer; }
+header.ctl button.on { background: #e68e0d; color: #000; border-color: #e68e0d; }
+header.ctl .sep { width: 1px; height: 22px; background: #444; margin: 0 6px; }
+header.ctl .lbl { color: #888; }
+.stage { padding: 16px; display: flex; flex-direction: column; gap: 28px; }
+.v h2 { font: 600 15px "Adwaita Sans", sans-serif; color: #eee; margin: 0 0 4px; }
+.v p { margin: 0 0 10px; color: #aaa; max-width: 1216px; line-height: 1.5; }
+.v p b { color: #ddd; }
+.card { width: 1216px; background: var(--surface); border: 1px solid var(--line-strong); font-family: var(--font); color: var(--text); }
+.search { height: 56px; display: flex; align-items: center; gap: 12px; padding: 0 16px; border-bottom: 1px solid var(--line); }
+.search .g { color: var(--accent); font-size: 20px; }
+.search .q { font-size: 18px; color: var(--faint); flex: 1; border-left: 2px solid var(--accent); padding-left: 8px; }
+.search .hints { color: var(--muted); font-size: 12px; display: flex; gap: 20px; }
+.status { height: 92px; display: flex; align-items: center; gap: 18px; padding: 0 16px; border-bottom: 1px solid var(--line); }
+.peek { height: 46px; display: flex; align-items: center; padding: 0 16px; color: var(--faint); font-size: 12px; }
+
+/* clock */
+.clk { white-space: nowrap; flex: none; display: flex; flex-direction: column; justify-content: center; line-height: 1; }
+.clk .t { color: var(--accent); font-size: 40px; letter-spacing: -1px; }
+.clk .d { color: var(--text); font-size: 15px; margin-top: 7px; }
+.clk .d span { color: var(--muted); }
+.clk.row { flex-direction: row; align-items: baseline; gap: 14px; }
+.clk.row .d { margin: 0; font-size: 17px; }
+
+/* gauges */
+.gs { display: flex; gap: 18px; align-items: center; }
+.ga { width: 74px; text-align: center; position: relative; }
+.ga svg { display: block; margin: 0 auto; }
+.ga .p { position: absolute; left: 0; right: 0; top: 16px; font-size: 18px; }
+.ga .p small { font-size: 10px; color: var(--muted); }
+.ga .n { font-size: 11px; color: var(--muted); margin-top: 1px; }
+.ga .s { font-size: 10px; color: var(--faint); white-space: nowrap; }
+.vsep { width: 1px; align-self: stretch; margin: 18px 0; background: var(--line); }
+/* compact bars */
+.bars { flex: none; display: grid; grid-template-columns: auto 70px auto; gap: 4px 8px; align-items: center; font-size: 11px; color: var(--muted); }
+.bars i { height: 5px; background: var(--surface-hi); position: relative; }
+.bars i::after { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: var(--p); background: var(--accent); }
+.bars b { font-weight: 400; color: var(--text); text-align: right; min-width: 34px; }
+
+/* controls */
+.grp { display: flex; gap: 6px; align-items: center; }
+.tg { width: 36px; height: 36px; display: grid; place-items: center; border: 1px solid var(--line-strong); border-radius: 6px; color: var(--muted); font-size: 17px; }
+.tg.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.tg.sel { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* status chips: icon + short value, open their view on click */
+.ch { height: 36px; display: flex; align-items: center; gap: 7px; padding: 0 11px 0 9px; border: 1px solid var(--line-strong); border-radius: 6px; color: var(--text); font-size: 13px; white-space: nowrap; }
+.ch .i { font-size: 17px; color: var(--accent); }
+.ch .v { color: var(--muted); }
+.ch.off .i { color: var(--faint); }
+.ch.off { color: var(--muted); }
+.ch.bad .i, .ch.bad { color: var(--warn); border-color: #5a2a2a; }
+.ch .badge { font-size: 13px; color: var(--accent); margin-left: -2px; }
+.ch.sel { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* plain status (no border) */
+.st { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; white-space: nowrap; }
+.st .i { font-size: 17px; color: var(--muted); }
+.st.acc .i { color: var(--accent); }
+.st.bad, .st.bad .i { color: var(--warn); }
+.room { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; border: 1px dashed var(--line-strong); color: var(--faint); font-size: 11px; padding: 6px 10px; border-radius: 6px; align-self: center; white-space: nowrap; }
+.sp { flex: 1; }
+.tip { font-size: 11px; color: var(--muted); }
+.legend { font-size: 12px; color: #999; margin-top: 8px; }
+</style>
+</head>
+<body>
+<header class="ctl">
+  <span class="lbl">Connection</span>
+  <button data-k="net" data-v="wired" class="on">Wired</button>
+  <button data-k="net" data-v="wifi">Wi-Fi</button>
+  <button data-k="net" data-v="off">Offline</button>
+  <span class="sep"></span>
+  <span class="lbl">State</span>
+  <button data-t="vpn" class="on">VPN</button>
+  <button data-t="dnd">Do not disturb</button>
+  <button data-t="awake">Stay awake</button>
+  <button data-t="night" class="on">Nightlight</button>
+  <button data-t="mute">Muted</button>
+  <button data-t="bt">Headphones</button>
+  <button data-t="plug">Plugged in</button>
+  <button data-t="five" class="on">5h limit known</button>
+</header>
+<div class="stage" id="stage"></div>
+
+<script>
+const S = { net: "wired", vpn: true, dnd: false, awake: false, night: true, mute: false, bt: false, plug: false, five: true };
+const G = { bell: "\u{f009a}", bellOff: "\u{f009b}", coffee: "\u{f0176}", bulb: "\u{f0335}", vol: "\u{f057e}", volOff: "\u{f075f}",
+  wifi: "\u{f0928}", wifiOff: "\u{f05aa}", eth: "\u{f0200}", lanOff: "\u{f0319}", vpn: "\u{f0483}", bt: "\u{f00af}", btOn: "\u{f00b1}",
+  bat: "\u{f0080}", batChg: "\u{f0084}", search: "\u{f0349}", hp: "\u{f02cb}", mic: "\u{f036c}", disk: "\u{f02ca}", temp: "\u{f050f}",
+  cal: "\u{f00ed}", down: "\u{f0045}", up: "\u{f005d}" };
+
+const gauge = (p, n, s) => {
+  const r = 30, len = Math.PI * r, f = Math.max(0.01, p / 100);
+  const col = p >= 85 ? "var(--warn)" : "var(--accent)";
+  return `<div class="ga"><svg width="74" height="40" viewBox="0 0 74 40">
+    <path d="M7 37 A30 30 0 0 1 67 37" fill="none" stroke="var(--surface-hi)" stroke-width="7"/>
+    <path d="M7 37 A30 30 0 0 1 67 37" fill="none" stroke="${col}" stroke-width="7" stroke-dasharray="${len * f} ${len}"/></svg>
+    <div class="p">${p}<small>%</small></div><div class="n">${n}</div>${s ? `<div class="s">${s}</div>` : ""}</div>`;
+};
+const gaugesFull = () => `<div class="gs">${gauge(1, "CPU", "16 cores")}${gauge(30, "RAM", "9 / 30 GB")}${gauge(3, "GPU", "")}</div>
+  <div class="vsep"></div><div class="gs">${S.five ? gauge(12, "5H", "until 14:00") : ""}${gauge(43, "WEEK", "until Fri 10:00")}</div>`;
+const bars = () => `<div class="bars">
+  <span>CPU</span><i style="--p:1%"></i><b>1 %</b>
+  <span>RAM</span><i style="--p:30%"></i><b>30 %</b>
+  <span>GPU</span><i style="--p:3%"></i><b>3 %</b></div>
+  <div class="bars">${S.five ? `<span>5H</span><i style="--p:12%"></i><b>12 %</b>` : ""}
+  <span>WEEK</span><i style="--p:43%"></i><b>43 %</b>
+  <span></span><span class="tip" style="grid-column: span 2">resets Fri 10:00</span></div>`;
+
+const toggles = (sel) => `<div class="grp">
+  <span class="tg ${S.dnd ? "on" : ""} ${sel === 0 ? "sel" : ""}" title="Do not disturb">${S.dnd ? G.bellOff : G.bell}</span>
+  <span class="tg ${S.awake ? "on" : ""}" title="Stay awake">${G.coffee}</span>
+  <span class="tg ${S.night ? "on" : ""}" title="Nightlight">${G.bulb}</span></div>`;
+
+const net = () => {
+  if (S.net === "off") return { i: G.lanOff, t: "Offline", cls: "bad" };
+  if (S.net === "wifi") return { i: G.wifi, t: "FRITZ!Box 7590", cls: "" };
+  return { i: G.eth, t: "Ethernet", cls: "" };
+};
+const audio = () => S.mute ? { i: G.volOff, t: "muted", cls: "off" } : { i: G.vol, t: "40 %", cls: "" };
+const bt = () => S.bt ? { i: G.btOn, t: "WH-1000XM4", cls: "" } : { i: G.bt, t: "off", cls: "off" };
+const batt = () => ({ i: S.plug ? G.batChg : G.bat, t: S.plug ? "78 % · charging" : "78 %", cls: "" });
+
+// A: chips – toggles filled, things with a view as icon + value
+const chip = (x, extra = "", sel = false) => `<span class="ch ${x.cls} ${sel ? "sel" : ""}"><span class="i">${x.i}</span>${extra}<span>${x.t}</span></span>`;
+const vpnBadge = () => S.vpn && S.net !== "off" ? `<span class="badge" title="VPN">${G.vpn}</span>` : "";
+
+function A() {
+  const n = net();
+  return `<div class="status">
+    <div class="clk"><span class="t">11:17</span><span class="d">Tuesday <span>8 December</span></span></div>
+    <div class="vsep"></div>
+    ${toggles()}
+    <div class="grp">${chip(audio())}${chip(n, vpnBadge(), true)}${chip(bt())}</div>
+    <span class="sp"></span>
+    ${gaugesFull()}
+    <div class="vsep"></div>
+    <span class="st ${S.plug ? "acc" : ""}"><span class="i">${batt().i}</span>78%</span>
+  </div>`;
+}
+
+// B: like A, compact bars instead of half circles – frees ~260 px for more info
+function B() {
+  const n = net();
+  return `<div class="status">
+    <div class="clk"><span class="t">11:17</span><span class="d">Tuesday <span>8 December</span></span></div>
+    <div class="vsep"></div>
+    ${toggles()}
+    <div class="grp">${chip(audio())}${chip(n, vpnBadge())}${chip(bt())}${chip(batt())}</div>
+    <span class="sp"></span>
+    <span class="room">free: next event · net ↓↑ · disk · temperature …</span>
+    <span class="sp"></span>
+    ${bars()}
+  </div>`;
+}
+
+// C: icons only, one row; the value shows under the selected/hovered icon
+function C() {
+  const n = net();
+  const ic = (x, label, on, sel) => `<span style="display:flex;flex-direction:column;align-items:center;gap:4px">
+    <span class="tg ${on ? "on" : ""} ${sel ? "sel" : ""}" style="${!on && x.cls === "bad" ? "color:var(--warn);border-color:#5a2a2a" : ""}">${x.i}</span>
+    <span class="tip" style="${sel ? "color:var(--text)" : "visibility:hidden"}">${label}</span></span>`;
+  return `<div class="status" style="gap:14px">
+    <div class="clk row"><span class="t">11:17</span><span class="d">Tue <span>8 Dec</span></span></div>
+    <div class="vsep"></div>
+    <div class="grp" style="align-items:flex-start;margin-top:16px">
+      ${ic({ i: S.dnd ? G.bellOff : G.bell }, "", S.dnd)}${ic({ i: G.coffee }, "", S.awake)}${ic({ i: G.bulb }, "", S.night)}
+      <span style="width:10px"></span>
+      ${ic(audio(), audio().t, false)}${ic(n, n.t + (S.vpn ? " · VPN" : ""), false, true)}${ic(bt(), bt().t, false)}
+    </div>
+    <span class="sp"></span>
+    ${gaugesFull()}
+    <div class="vsep"></div>
+    <span class="st"><span class="i">${batt().i}</span>78%</span>
+  </div>`;
+}
+
+const variants = [
+  ["A · Chips", `Clock 40 px with the full date under it. <b>Two kinds of buttons, no dropdown arrows:</b> filled squares are on/off switches (Do not disturb, Stay awake, Nightlight: click switches, highlight = on). Bordered chips are things with a view (Audio, Network, Bluetooth): icon + short value, click opens the view, right-click/Tab the quick actions (mute, Wi-Fi off, Bluetooth off). <b>Network shows the real connection</b> (Ethernet icon + "Ethernet", Wi-Fi network name, red when offline), VPN as a small shield on it. "Wired connection 1" and the separate VPN/network text on the right are gone; Bluetooth now fits. Battery stays at the far right.`, A],
+  ["B · Chips + compact meters", `As A, but CPU/RAM/GPU and the Claude limits as thin bars instead of half circles. That frees roughly 250 px in the middle for more information: <b>which ones would you like?</b> (ideas: next calendar event, network up/down, free disk, temperature, …). Battery joins the chips.`, B],
+  ["C · Icons only", `Most compact: all controls as equal squares, the value appears only under the selected/hovered icon (Network shown selected). Calm, but you see "Ethernet"/"40 %" only on hover or with the keyboard.`, C],
+];
+
+function render() {
+  document.getElementById("stage").innerHTML = variants.map(([h, p, f]) => `<section class="v"><h2>${h}</h2><p>${p}</p>
+    <div class="card"><div class="search"><span class="g">${G.search}</span><span class="q">Search apps, windows, actions, settings …</span>
+    <span class="hints"><span>= calc</span><span>&gt; run</span><span>? web</span><span>&lt; AI</span><span>@ agent</span><span>F1 keys</span></span></div>
+    ${f()}<div class="peek">workspaces · agents …</div></div></section>`).join("");
+}
+document.querySelectorAll("header button").forEach(b => b.onclick = () => {
+  if (b.dataset.k) { S[b.dataset.k] = b.dataset.v; document.querySelectorAll(`[data-k=${b.dataset.k}]`).forEach(x => x.classList.toggle("on", x === b)); }
+  else { S[b.dataset.t] = !S[b.dataset.t]; b.classList.toggle("on", S[b.dataset.t]); }
+  render();
+});
+render();
+</script>
+</body>
+</html>

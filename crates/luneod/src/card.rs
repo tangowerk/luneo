@@ -51,10 +51,8 @@ const SEARCH_H: f32 = 56.0;
 const STATUS_H: f32 = 92.0;
 const FOOT_H: f32 = 34.0;
 const TILE_H: f32 = 52.0;
-/// The ▾ part of a quick button that opens a view (audio, network, Bluetooth).
-const CHEV_W: f32 = 16.0;
-/// Nerd Font caret-down.
-const CHEVRON: &str = "\u{f0d7}";
+/// The clock in the status line (the date goes under it).
+const CLOCK_FS: f32 = 40.0;
 
 /// Card state that outlives one opening, plus the open card's surface state.
 #[derive(Default)]
@@ -296,9 +294,9 @@ fn stop_ticks(app: &mut App) {
 
 fn clock_now() -> ((String, String), u32) {
     let (s, sec) = status::clock();
-    // "Fri 4 Dec  14:32"
-    let (date, time) = s.rsplit_once("  ").map_or((String::new(), s.clone()), |(d, t)| (d.to_string(), t.to_string()));
-    ((time, date), sec)
+    // "Fri 4 Dec  14:32"; the card shows the full date ("Friday 4 December").
+    let time = s.rsplit_once("  ").map_or(s.clone(), |(_, t)| t.to_string());
+    ((time, crate::saver::clock_text().1), sec)
 }
 
 fn start_ticks(app: &mut App) {
@@ -539,29 +537,46 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
     c.rect(g.x, g.y + SEARCH_H, g.w, t.border, t.line);
     let cy = g.y + SEARCH_H + STATUS_H / 2.0;
     let lx = g.x + gap + 8.0;
-    let cf = panel::num(t, t.fs_body + 9.0, false);
-    let cw = c.text(lx, cy, &v.clock.0, cf, clock_col);
-    let dw = c.text(lx + cw + 12.0, cy, &v.clock.1, date_f, t.muted);
+    // The clock large, the full date under it (KC 2026-12-08, mockups/status-line variant A).
+    let cf = panel::num(t, CLOCK_FS, false);
+    let cw = c.text(lx, cy - 9.0, &v.clock.0, cf, clock_col);
+    let (day, rest) = v.clock.1.split_once(' ').unwrap_or((v.clock.1.as_str(), ""));
+    let dw0 = c.text(lx, cy + 22.0, day, date_f, t.text);
+    let dw = dw0 + c.text(lx + dw0 + 8.0, cy + 22.0, rest, date_f, t.muted) + 8.0;
     let status_left = panel::paint_status(c, t, &sv, g.x + g.w - gap - 8.0, cy);
-    // Quick settings: icon buttons after the date (M14: the side column belongs to the agents).
-    let mut qx = lx + cw + 12.0 + dw + 28.0;
+    let sep_x = lx + cw.max(dw) + 20.0;
+    c.rect(sep_x, cy - 30.0, t.border.max(1.0), 60.0, t.line);
+    // Quick settings (M14: the side column belongs to the agents): on/off switches as filled
+    // squares, then chips with a view (audio, network, Bluetooth): icon + short value, a click
+    // opens the view, a right click or Space their quick action (mute, Wi-Fi, power).
+    let mut qx = sep_x + 20.0;
+    let mut chips = false;
     for (i, e) in v.quick.iter().enumerate() {
-        if qx + QUICK_W > status_left - 16.0 {
-            break;
-        }
         let sel = p.area == Area::Left && p.left_sel == i;
-        let menu = palette::quick_opens(e);
-        let w = QUICK_W + if menu { CHEV_W } else { 0.0 };
-        if qx + w > status_left - 16.0 {
-            break;
+        let chip = palette::quick_opens(e).then(|| quick_chip(app, e)).flatten();
+        if chip.is_some() && !chips {
+            chips = true;
+            qx += 8.0;
         }
-        quick_button(c, t, e, qx, cy - QUICK_W / 2.0, sel);
-        if menu && e.alt.is_some() {
-            hits.push(qx, cy - QUICK_W / 2.0, QUICK_W, QUICK_W, Hit::Quick(i));
-            hits.push(qx + QUICK_W, cy - QUICK_W / 2.0, CHEV_W, QUICK_W, Hit::QuickMenu(i));
-        } else {
-            hits.push(qx, cy - QUICK_W / 2.0, w, QUICK_W, Hit::Quick(i));
-        }
+        let y0 = cy - QUICK_W / 2.0;
+        let w = match &chip {
+            Some(ch) => {
+                let w = chip_width(c, t, ch);
+                if qx + w > status_left - 16.0 {
+                    break;
+                }
+                paint_chip(c, t, ch, qx, y0, w, sel);
+                w
+            }
+            None => {
+                if qx + QUICK_W > status_left - 16.0 {
+                    break;
+                }
+                quick_button(c, t, e, qx, y0, sel);
+                QUICK_W
+            }
+        };
+        hits.push(qx, y0, w, QUICK_W, Hit::Quick(i));
         qx += w + 6.0;
     }
     c.rect(g.x, g.y + SEARCH_H + STATUS_H, g.w, t.border, t.line);
@@ -713,29 +728,89 @@ fn hits_extend(into: &mut Hits, from: Hits) {
 fn quick_button(c: &mut Canvas, t: &Theme, e: &palette::Entry, x: f32, y: f32, sel: bool) {
     let on = e.on;
     let r = t.radius.min(6.0);
-    let menu = palette::quick_opens(e);
-    let w = QUICK_W + if menu { CHEV_W } else { 0.0 };
     let (bg, fg, line) = if on { (t.accent, t.on_accent, t.accent) } else { (t.surface, t.muted, t.line_strong) };
-    if menu {
-        c.rrect(x, y, w, QUICK_W, r, t.surface);
-        c.rrect(x, y, QUICK_W, QUICK_W, r, bg);
-        c.rect(x + QUICK_W - r, y, r, QUICK_W, bg);
-        c.border(x, y, w, QUICK_W, r, t.border.max(1.0), line);
-        c.rect(x + QUICK_W, y + 1.0, t.border.max(1.0), QUICK_W - 2.0, t.line_strong);
-        let cf = panel::icon(11.0);
-        let cw = c.measure(CHEVRON, cf);
-        c.text(x + QUICK_W + (CHEV_W - cw) / 2.0 + 0.5, y + QUICK_W / 2.0, CHEVRON, cf, t.muted);
-    } else {
-        c.rrect(x, y, w, QUICK_W, r, bg);
-        c.border(x, y, w, QUICK_W, r, t.border.max(1.0), line);
-    }
+    c.rrect(x, y, QUICK_W, QUICK_W, r, bg);
+    c.border(x, y, QUICK_W, QUICK_W, r, t.border.max(1.0), line);
     if sel {
-        c.border(x - 3.0, y - 3.0, w + 6.0, QUICK_W + 6.0, r + 2.0, 2.0, t.accent);
+        c.border(x - 3.0, y - 3.0, QUICK_W + 6.0, QUICK_W + 6.0, r + 2.0, 2.0, t.accent);
     }
     let g = palette::entry_glyph(e);
     let gf = panel::icon(16.0);
     let gw = c.measure(g, gf);
     c.text(x + (QUICK_W - gw) / 2.0, y + QUICK_W / 2.0, g, gf, fg);
+}
+
+/// A chip of the status line: what it shows.
+struct Chip {
+    glyph: &'static str,
+    text: String,
+    /// Switched off (muted, Bluetooth off): icon and text recede.
+    off: bool,
+    /// Something wrong (offline): warning colour.
+    bad: bool,
+    /// A small shield after the icon (VPN up).
+    badge: bool,
+}
+
+/// The chip of a quick entry that opens a view.
+fn quick_chip(app: &App, e: &palette::Entry) -> Option<Chip> {
+    match e.key.as_str() {
+        "menu:audio" => {
+            let l = app.core.audio.as_ref().and_then(|a| a.level(crate::audio::Target::Output))?;
+            Some(if l.muted {
+                Chip { glyph: "\u{f0581}", text: "muted".into(), off: true, bad: false, badge: false }
+            } else {
+                Chip { glyph: "\u{f057e}", text: format!("{} %", l.percent), off: false, bad: false, badge: false }
+            })
+        }
+        "menu:network" => {
+            let wifi_off = app.core.network.as_ref().is_some_and(|n| n.radio.iface.is_some() && !n.radio.enabled);
+            let (glyph, text, bad, vpn) = panel::net_chip(app.core.sysbus.as_ref().map(|s| &s.state), wifi_off);
+            Some(Chip { glyph, text, off: false, bad, badge: vpn })
+        }
+        "menu:bluetooth" => {
+            let b = app.core.bluetooth.as_ref()?;
+            let powered = b.adapter.as_ref().is_some_and(|a| a.powered);
+            let dev = b.devices.iter().find(|d| d.connected).map(|d| d.name.clone());
+            Some(match (powered, dev) {
+                (true, Some(d)) => Chip { glyph: "\u{f00b1}", text: d, off: false, bad: false, badge: false },
+                (true, None) => Chip { glyph: "\u{f00af}", text: "on".into(), off: false, bad: false, badge: false },
+                (false, _) => Chip { glyph: "\u{f00b2}", text: "off".into(), off: true, bad: false, badge: false },
+            })
+        }
+        _ => None,
+    }
+}
+
+const CHIP_TEXT_MAX: f32 = 130.0;
+
+fn chip_width(c: &mut Canvas, t: &Theme, ch: &Chip) -> f32 {
+    let tf = panel::ui(t, t.fs_small, false);
+    let text = panel::fit(c, &ch.text, tf, CHIP_TEXT_MAX);
+    let badge = if ch.badge { c.measure(panel::VPN_GLYPH, panel::icon(14.0)) + 3.0 } else { 0.0 };
+    9.0 + c.measure(ch.glyph, panel::icon(16.0)) + badge + 7.0 + c.measure(&text, tf) + 11.0
+}
+
+fn paint_chip(c: &mut Canvas, t: &Theme, ch: &Chip, x: f32, y: f32, w: f32, sel: bool) {
+    let r = t.radius.min(6.0);
+    let line = if ch.bad { t.warn } else { t.line_strong };
+    c.rrect(x, y, w, QUICK_W, r, t.surface);
+    c.border(x, y, w, QUICK_W, r, t.border.max(1.0), line);
+    if sel {
+        c.border(x - 3.0, y - 3.0, w + 6.0, QUICK_W + 6.0, r + 2.0, 2.0, t.accent);
+    }
+    let cy = y + QUICK_W / 2.0;
+    let (gcol, tcol) = if ch.bad { (t.warn, t.warn) } else if ch.off { (t.faint, t.muted) } else { (t.accent, t.text) };
+    let mut tx = x + 9.0;
+    tx += c.text(tx, cy, ch.glyph, panel::icon(16.0), gcol);
+    if ch.badge {
+        tx += 3.0;
+        tx += c.text(tx, cy, panel::VPN_GLYPH, panel::icon(14.0), t.accent);
+    }
+    tx += 7.0;
+    let tf = panel::ui(t, t.fs_small, false);
+    let text = panel::fit(c, &ch.text, tf, CHIP_TEXT_MAX);
+    c.text(tx, cy, &text, tf, tcol);
 }
 
 #[allow(dead_code)]
@@ -810,6 +885,11 @@ pub fn rows(app: &App) -> Vec<Json> {
             Hit::Search => push("panel:search".into(), "Search field".into(), "Search", json!({})),
             Hit::Quick(i) => {
                 if let Some((k, title)) = quick_name(*i) {
+                    let opens = palette::quick_entries(app).get(*i).is_some_and(palette::quick_opens);
+                    if opens {
+                        // A chip opens its view; `:open` stays as an alias of older clients.
+                        push(format!("panel:quick:{k}:open"), format!("{title} (open its view)"), "Quick settings", json!({}));
+                    }
                     push(format!("panel:quick:{k}"), title, "Quick settings", json!({}));
                 }
             }
@@ -902,6 +982,17 @@ pub fn ref_point(app: &App, r: &str) -> Result<(f64, f64), String> {
     Ok((bx + bw * pct / 100.0, y))
 }
 
+/// A right click on the card: a status chip's quick action (mute, Wi-Fi, Bluetooth power).
+pub fn right_click(app: &mut App, x: f32, y: f32) {
+    if let Some(Hit::Quick(i)) = app.hits(&Role::Card).and_then(|h| h.at(x, y)).cloned() {
+        if let Some(p) = app.ui.pal.open.as_mut() {
+            p.area = Area::Left;
+            p.left_sel = i;
+        }
+        run_quick(app, i, true);
+    }
+}
+
 /// A click on the card.
 pub fn click(app: &mut App, x: f32, y: f32) {
     match app.hits(&Role::Card).and_then(|h| h.at(x, y)).cloned() {
@@ -919,9 +1010,8 @@ pub fn click(app: &mut App, x: f32, y: f32) {
                 p.area = Area::Left;
                 p.left_sel = i;
             }
-            // A split button's icon toggles; the ▾ (QuickMenu) opens the view.
-            let toggle = palette::quick_entries(app).get(i).is_some_and(|e| e.alt.is_some());
-            run_quick(app, i, toggle);
+            // A switch switches, a chip opens its view (its quick action: right click or Space).
+            run_quick(app, i, false);
         }
         Some(Hit::Level(i, bx, bw)) => palette::level_press(app, i, x, bx, bw),
         Some(Hit::QuickMenu(i)) => {
@@ -1128,11 +1218,8 @@ fn area_key(app: &mut App, area: Area, k: &KeyIn) -> bool {
                     app.ui.agent_sel = Some(app.core.agents.list.len() - 1);
                 }
                 Keysym::Up => {}
-                // Like a click on the icon: a split button toggles, Tab opens its view.
-                Keysym::Return | Keysym::KP_Enter => {
-                    let toggle = palette::quick_entries(app).get(i).is_some_and(|e| e.alt.is_some());
-                    run_quick(app, i, toggle);
-                }
+                // Like a click: a switch switches, a chip opens its view; Space its quick action.
+                Keysym::Return | Keysym::KP_Enter => run_quick(app, i, false),
                 Keysym::Tab if palette::quick_entries(app).get(i).is_some_and(palette::quick_opens) => run_quick(app, i, false),
                 Keysym::space => run_quick(app, i, true),
                 Keysym::Escape => close(app),

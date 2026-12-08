@@ -232,6 +232,8 @@ pub enum Input {
     Motion(Role, f32, f32),
     /// Left button pressed at a surface-local point.
     Click(Role, f32, f32),
+    /// Right button pressed at a surface-local point.
+    RightClick(Role, f32, f32),
     /// Left button released (surface-local).
     Release(Role, f32, f32),
     /// Vertical scroll in surface pixels (positive: down).
@@ -1705,6 +1707,10 @@ impl PointerHandler for App {
                 // BTN_LEFT
                 PointerEventKind::Press { button: 0x110, .. } => {
                     self.as_input_origin(|app| ui::input(app, Input::Click(role, x as f32, y as f32)))
+                }
+                // BTN_RIGHT
+                PointerEventKind::Press { button: 0x111, .. } => {
+                    self.as_input_origin(|app| ui::input(app, Input::RightClick(role, x as f32, y as f32)))
                 }
                 PointerEventKind::Release { button: 0x110, .. } => {
                     self.as_input_origin(|app| ui::input(app, Input::Release(role, x as f32, y as f32)))
