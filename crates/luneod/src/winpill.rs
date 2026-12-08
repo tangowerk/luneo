@@ -605,8 +605,10 @@ fn derive(app: &mut App, c: &Client, monitors: &[crate::hypr::Monitor]) -> Info 
     if let Some(s) = agent_of(app, &c.address).cloned() {
         use crate::agents::Phase;
         info.glyph = Some(G_AGENT);
-        info.name = "Claude Code".into();
-        info.key = base(&s.dir);
+        // The project names the pill (KC): the glyph already says it is Claude Code.
+        let project = base(&s.dir);
+        info.name = if project.is_empty() { "Claude Code".into() } else { project };
+        info.key = "Claude Code".into();
         let d = &s.detail;
         let ask = crate::agents::ask_of(app, &s).map(|a| (a.tool.clone(), a.target.clone()));
         match s.phase {
