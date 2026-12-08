@@ -26,11 +26,18 @@ use crate::hypr::Client;
 use crate::panel::{self, Hits, icon};
 
 /// Inset from the window's top right corner.
+/// Distance of the pill from the window's top and right edge (equal, so its corner runs
+/// parallel to the window's rounded corner).
 const INSET: f64 = 8.0;
-const ICON: f32 = 20.0;
-const PILL_H: f32 = 30.0;
-const MAX_W: f32 = 380.0;
+const ICON: f32 = 26.0;
+const PILL_H: f32 = 38.0;
+const MAX_W: f32 = 480.0;
 const CARD_W: f32 = 430.0;
+/// Pill text size (KC wanted the pill bigger: 12 → 14 px, still from the bitmap atlas).
+const PILL_FS: f32 = 14.0;
+/// Status dot and context bar.
+const DOT: f32 = 10.0;
+const BAR_W: f32 = 40.0;
 /// Windows smaller than this get no pill.
 const MIN_WIN: (i64, i64) = (200, 90);
 /// The focused window's pill stays this long after it got the focus.
@@ -171,6 +178,8 @@ pub struct State {
     last_error: Option<String>,
     /// Looks so far: (all, full ones) (introspect: what the pills cost).
     count: (u64, u64),
+    /// Hyprland's window corner radius (`decoration:rounding`), read once per config.
+    rounding: Option<f32>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -235,10 +244,30 @@ fn schedule(app: &mut App, after: Duration) {
 
 /// Theme or config changed: repaint every pill (or hide them when switched off).
 pub fn config_changed(app: &mut App) {
+    app.ui.winpill.rounding = None;
     for p in app.ui.winpill.pills.values_mut() {
         p.info = Info::default();
     }
     changed(app);
+}
+
+/// The pill's corner radius: concentric with the window's corner it sits in (KC), i.e. the
+/// window's rounding minus the inset, at least 3 px and at most half the pill's height.
+fn corner_radius(app: &mut App) -> f32 {
+    #[derive(serde::Deserialize)]
+    struct IntOpt {
+        #[serde(default)]
+        int: i64,
+    }
+    let rounding = match app.ui.winpill.rounding {
+        Some(r) => r,
+        None => {
+            let r = app.core.hypr.as_ref().and_then(|h| h.query::<IntOpt>("getoption decoration:rounding").ok()).map_or(0.0, |o| o.int as f32);
+            app.ui.winpill.rounding = Some(r);
+            r
+        }
+    };
+    (rounding - INSET as f32).clamp(3.0, PILL_H / 2.0)
 }
 
 /// An app icon arrived: repaint the pills that waited for theirs.
@@ -722,20 +751,20 @@ fn measure(app: &mut App, out: &str, info: &Info) -> (f32, f32) {
 
 /// Natural width and height: one line.
 fn layout(c: &mut luneo_render::Canvas, t: &crate::theme::Theme, i: &Info) -> (f32, f32) {
-    let f1 = panel::num(t, t.fs_small, true);
-    let fk = panel::num(t, t.fs_small, false);
-    let mut w = 6.0 + ICON + 8.0 + c.measure(&i.name, f1);
+    let f1 = panel::num(t, PILL_FS, true);
+    let fk = panel::num(t, PILL_FS, false);
+    let mut w = 7.0 + ICON + 10.0 + c.measure(&i.name, f1);
     let rest = rest_text(i);
     if !rest.is_empty() {
-        w += 8.0 + c.measure(&rest, fk);
+        w += 10.0 + c.measure(&rest, fk);
     }
     if i.dot.is_some() {
-        w += 8.0 + 8.0;
+        w += 10.0 + DOT;
     }
     if i.ctx.is_some() {
-        w += 8.0 + 30.0;
+        w += 10.0 + BAR_W;
     }
-    ((w + 10.0).ceil(), PILL_H)
+    ((w + 14.0).ceil(), PILL_H)
 }
 
 /// The muted part after the name: line 2 if there is one, else the app (and tags).
@@ -758,14 +787,15 @@ fn draw_pill(app: &mut App, role: &Role) {
     let key = info.glyph.is_none().then(|| app.images.icon(&info.icon_name));
     let open = app.ui.winpill.card.as_ref().is_some_and(|k| &k.address == addr);
     let mut missing = false;
+    let radius = corner_radius(app);
     app.present(role, |_, c, w, h| {
-        let r = (h / 2.0).min(t.radius_pill.max(8.0));
+        let r = radius.min(h / 2.0);
         c.rrect(0.0, 0.0, w, h, r, t.surface.with_alpha(0.92));
         c.border(0.0, 0.0, w, h, r, t.border.max(1.0), if open || mark { t.accent } else { t.line_strong });
-        let (ix, iy) = (6.0, (h - ICON) / 2.0);
+        let (ix, iy) = (7.0, (h - ICON) / 2.0);
         match info.glyph {
             Some(g) => {
-                let f = icon(14.0);
+                let f = icon(18.0);
                 let gw = c.measure(g, f);
                 c.text(ix + (ICON - gw) / 2.0, h / 2.0, g, f, t.accent);
             }
@@ -778,13 +808,13 @@ fn draw_pill(app: &mut App, role: &Role) {
                 }
             }
         }
-        let mut right = w - 10.0;
+        let mut right = w - 14.0;
         if let Some(p) = info.ctx {
-            let bw = 30.0;
+            let bw = BAR_W;
             right -= bw;
-            c.rrect(right, h / 2.0 - 2.0, bw, 4.0, 2.0, t.surface_hi);
-            c.rrect(right, h / 2.0 - 2.0, (bw * p).max(2.0), 4.0, 2.0, if p > 0.8 { t.warn } else { t.muted });
-            right -= 8.0;
+            c.rrect(right, h / 2.0 - 2.5, bw, 5.0, 2.5, t.surface_hi);
+            c.rrect(right, h / 2.0 - 2.5, (bw * p).max(2.5), 5.0, 2.5, if p > 0.8 { t.warn } else { t.muted });
+            right -= 10.0;
         }
         if let Some(d) = info.dot {
             let col = match d {
@@ -792,17 +822,17 @@ fn draw_pill(app: &mut App, role: &Role) {
                 Dot::Wait => WAIT,
                 Dot::Idle => t.muted,
             };
-            right -= 8.0;
-            c.rrect(right, h / 2.0 - 4.0, 8.0, 8.0, 4.0, col);
-            right -= 8.0;
+            right -= DOT;
+            c.rrect(right, h / 2.0 - DOT / 2.0, DOT, DOT, DOT / 2.0, col);
+            right -= 10.0;
         }
-        let tx = ix + ICON + 8.0;
+        let tx = ix + ICON + 10.0;
         let tw = (right - tx).max(10.0);
-        let f1 = panel::num(&t, t.fs_small, true);
-        let fk = panel::num(&t, t.fs_small, false);
+        let f1 = panel::num(&t, PILL_FS, true);
+        let fk = panel::num(&t, PILL_FS, false);
         let name = panel::fit(c, &info.name, f1, tw);
         let nw = c.text(tx, h / 2.0, &name, f1, t.text);
-        let mut x = tx + nw + 8.0;
+        let mut x = tx + nw + 10.0;
         if x < tx + tw - 16.0 {
             if info.line2.is_empty() {
                 let rest = panel::fit(c, &rest_text(&info), fk, tx + tw - x);
@@ -1229,6 +1259,7 @@ pub fn state(app: &App) -> Json {
     json!({
         "enabled": app.core.config.desktop.window_pill,
         "border": app.core.config.focus.border,
+        "rounding": s.rounding,
         "pills": pills,
         "focus": s.focus.as_ref().map(|(a, t)| json!({ "address": a, "ms": t.elapsed().as_millis() as u64 })),
         "fast": s.fast_until.is_some_and(|t| t > Instant::now()),

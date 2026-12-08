@@ -3,7 +3,10 @@
 The title bar, rethought (mockup `mockups/window-pill`, KC chose variant A).
 
 - Revised the same day (KC): every visible window carries its own pill, permanently, in its top
-  right corner (one line, layer `top`, namespace `luneo-pill`, 8 px inset). The focused window
+  right corner (one line, 38 px high with 14 px text since KC asked for a bigger pill, layer
+  `top`, namespace `luneo-pill`, 8 px inset on both sides). Its corner radius is Hyprland's
+  `decoration:rounding` minus the inset, so its corner runs parallel to the window's (KC);
+  `rounding_power` isn't followed (luneo draws circular corners). The focused window
   shows its pill only for 3 s after it got the focus; instead it has a quiet accent frame:
   Hyprland's border (`[focus] border`, default on: `border_size = 2`, active border accent
   gradient dd→40 at 45°, inactive transparent; the user's own `[hypr.general]` values win).
