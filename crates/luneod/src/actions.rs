@@ -360,7 +360,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "window.info",
         class: Class::ReadOnly,
-        summary: "Open or close the window card under the window pill (details and window actions) on a monitor (default: the focused one)",
+        summary: "Open or close a window's card under its pill (details and window actions; default: the focused window)",
         schema: schema::<WindowInfoParams>,
         run: window_info,
     },
@@ -1466,8 +1466,8 @@ struct BtTrustParams {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct WindowInfoParams {
-    /// Monitor (connector name); default: the focused one.
-    output: Option<String>,
+    /// Window address (0x…); default: the focused window.
+    address: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -2725,7 +2725,7 @@ fn notify_reply(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 
 fn window_info(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: WindowInfoParams = params(p)?;
-    let effect = if dry { "would open or close the window card".to_string() } else { crate::winpill::toggle_card(app, p.output).map_err(failed)? };
+    let effect = if dry { "would open or close the window card".to_string() } else { crate::winpill::toggle_card(app, p.address).map_err(failed)? };
     Ok(Outcome { effect, inverse: None, key: None, state: crate::winpill::state(app) })
 }
 

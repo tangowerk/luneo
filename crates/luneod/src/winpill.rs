@@ -1,12 +1,16 @@
-//! Window pill (B-114): the title bar, rethought. One pill per monitor, top right, about the
-//! focused window on that monitor: line 1 what it is (not the raw title) and the app, line 2
-//! what happens in it. Claude Code terminals show the session's project, tool or question, a
-//! state dot and the context in use. A click or Super+I opens the card under it: details and
-//! the window actions a title bar used to carry (float, fullscreen, pin, hide, move, close).
+//! Window pills (B-114): the title bar, rethought. Every visible window carries a small pill in
+//! its top right corner: what it is (not the raw title), the app and what happens in it. Claude
+//! Code terminals show the session's project, tool or question, a state dot and the context in
+//! use. The focused window shows its pill only for a few seconds after it got the focus; it is
+//! marked by a quiet accent frame instead (Hyprland's border, `[focus] border`). A click on a
+//! pill or Super+I (focused window) opens the card under it: details and the window actions a
+//! title bar used to carry (float, fullscreen, pin, hide, move, close).
 //!
-//! Cost: nothing ticks. The pill is recomputed on Hyprland events (title changes of the active
-//! window at most once a second) and repainted only when its derived content changed, so a
-//! spinner in a title doesn't reach the screen (eDP-1 commits make DP-2 drop frames).
+//! Hyprland sends no event for moves and resizes: with a floating window visible the pills look
+//! at the window list twice a second (tiled only: every 5 s) and follow at 30 Hz for a second
+//! after something moved. Content is recomputed on Hyprland
+//! events (title changes at most once a second) and repainted only when it changed; a moved pill
+//! only gets a new margin.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -21,15 +25,27 @@ use crate::app::{App, Input, KeyIn, Role, Spec};
 use crate::hypr::Client;
 use crate::panel::{self, Hits, icon};
 
-/// Distance from the output's top right corner.
-const EDGE: f32 = 12.0;
-const ICON: f32 = 28.0;
-const MAX_W: f32 = 460.0;
+/// Inset from the window's top right corner.
+const INSET: f64 = 8.0;
+const ICON: f32 = 20.0;
+const PILL_H: f32 = 30.0;
+const MAX_W: f32 = 380.0;
 const CARD_W: f32 = 430.0;
-/// Title changes of the active window (spinners) are looked at this often at most.
+/// Windows smaller than this get no pill.
+const MIN_WIN: (i64, i64) = (200, 90);
+/// The focused window's pill stays this long after it got the focus.
+const FOCUS_SHOW: Duration = Duration::from_secs(3);
+/// Title changes (spinners) are looked at this often at most.
 const TITLE_EVERY: Duration = Duration::from_millis(1000);
 /// Structural changes (focus, workspace, windows) are looked at after this.
 const SOON: Duration = Duration::from_millis(40);
+/// Geometry poll: calm, and while something moves.
+const POLL: Duration = Duration::from_millis(500);
+/// Only tiled windows visible: they move on events (open, close, layout); a slow look catches a
+/// mouse resize, which sends none.
+const POLL_TILED: Duration = Duration::from_secs(5);
+const POLL_FAST: Duration = Duration::from_millis(33);
+const FAST_FOR: Duration = Duration::from_millis(1000);
 /// A terminal's processes are read again after this when its title didn't change.
 const TERM_STALE: Duration = Duration::from_secs(5);
 
@@ -124,19 +140,37 @@ struct Card {
     hits: Vec<([f32; 4], Act)>,
 }
 
+/// One window's pill.
+struct Pill {
+    info: Info,
+    output: String,
+    /// What the info was derived from: (title, floating, pinned, workspace).
+    from: (String, bool, bool, i64),
+    size: (f32, f32),
+    /// Margins from the output's top right: (top, right).
+    margin: (i32, i32),
+    /// Painted with the focus mark.
+    focused: bool,
+}
+
 #[derive(Default)]
 pub struct State {
-    /// Painted info per output.
-    shown: HashMap<String, Info>,
-    /// Pill sizes per output (logical), for clicks and the card's place.
-    sizes: HashMap<String, (f32, f32)>,
-    /// Outputs whose last paint missed its app icon (image loading).
+    pills: HashMap<String, Pill>,
+    /// Windows whose last paint missed their app icon (image loading).
     icon_missing: Vec<String>,
     card: Option<Card>,
     timer: Option<(RegistrationToken, Instant)>,
+    /// Next look is a full one (events), not only geometry.
+    full: bool,
+    /// Follow at 30 Hz until then.
+    fast_until: Option<Instant>,
+    /// The focused window and when it got the focus.
+    focus: Option<(String, Instant)>,
     /// Terminal reads per window: (title then, when, info parts).
     terms: HashMap<String, (String, Instant, Term)>,
     last_error: Option<String>,
+    /// Looks so far: (all, full ones) (introspect: what the pills cost).
+    count: (u64, u64),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -160,12 +194,24 @@ fn enabled(app: &App) -> bool {
 
 /// Focus, workspace or windows changed: look again shortly.
 pub fn changed(app: &mut App) {
+    app.ui.winpill.full = true;
     schedule(app, SOON);
 }
 
-/// The active window's title changed (Claude Code's spinner: many times a second).
-pub fn title_changed(app: &mut App) {
+/// A window's title changed (Claude Code's spinner: many times a second). Only windows that
+/// show a pill now matter: the others cost nothing.
+pub fn title_changed(app: &mut App, addr: &str) {
+    if !app.ui.winpill.pills.contains_key(addr) {
+        return;
+    }
+    app.ui.winpill.full = true;
     schedule(app, TITLE_EVERY);
+}
+
+/// The focus moved to `addr`: its pill shows for a moment.
+pub fn focused(app: &mut App, addr: &str) {
+    app.ui.winpill.focus = Some((addr.to_string(), Instant::now()));
+    changed(app);
 }
 
 fn schedule(app: &mut App, after: Duration) {
@@ -189,27 +235,80 @@ fn schedule(app: &mut App, after: Duration) {
 
 /// Theme or config changed: repaint every pill (or hide them when switched off).
 pub fn config_changed(app: &mut App) {
-    app.ui.winpill.shown.clear();
+    for p in app.ui.winpill.pills.values_mut() {
+        p.info = Info::default();
+    }
     changed(app);
 }
 
 /// An app icon arrived: repaint the pills that waited for theirs.
 pub fn image_done(app: &mut App) {
-    for out in std::mem::take(&mut app.ui.winpill.icon_missing) {
-        let role = Role::WinPill(out);
+    for addr in std::mem::take(&mut app.ui.winpill.icon_missing) {
+        let role = Role::WinPill(addr);
         if app.is_mapped(&role) {
             draw_pill(app, &role);
         }
     }
 }
 
+/// The Hyprland settings of the focus frame (`[focus] border`), merged over the user's `[hypr]`
+/// table: a thin accent border on the focused window, none on the others.
+pub fn hypr_overrides(app: &App, user: &mut toml::Table) {
+    if !app.core.config.focus.border {
+        return;
+    }
+    let a = app.theme.accent;
+    let hex = |alpha: u8| format!("rgba({:02x}{:02x}{:02x}{alpha:02x})", a.0, a.1, a.2);
+    let general = user.entry("general").or_insert_with(|| toml::Value::Table(toml::Table::new()));
+    let Some(g) = general.as_table_mut() else { return };
+    g.entry("border_size").or_insert(toml::Value::Integer(2));
+    if !g.contains_key("col.active_border") {
+        let mut grad = toml::Table::new();
+        grad.insert("colors".into(), toml::Value::Array(vec![toml::Value::String(hex(0xdd)), toml::Value::String(hex(0x40))]));
+        grad.insert("angle".into(), toml::Value::Integer(45));
+        g.insert("col.active_border".into(), toml::Value::Table(grad));
+    }
+    g.entry("col.inactive_border").or_insert(toml::Value::String("rgba(00000000)".into()));
+}
+
 // ---------------------------------------------------------------------------------------------
 // Model
 
-/// Recomputes every output's pill; places, repaints or hides what changed.
-pub fn sync(app: &mut App) {
+/// The windows that get a pill, with their output: on a visible workspace, large enough, not
+/// under a fullscreen window. Clients come in stacking order (bottom first).
+fn visible(app: &App, clients: &[Client]) -> Vec<(usize, String)> {
+    let Some(h) = app.core.hypr.as_ref() else { return Vec::new() };
     let outs = app.user_output_names();
-    if !enabled(app) || crate::lock::is_locked(app) {
+    let mut v = Vec::new();
+    for m in h.model.monitors.iter().filter(|m| outs.contains(&m.name)) {
+        let special = (!m.special_workspace.name.is_empty()).then_some(m.special_workspace.name.as_str());
+        let on = |c: &Client| {
+            c.mapped
+                && !c.hidden
+                && c.monitor == m.id
+                && match special {
+                    Some(s) => c.workspace.name == s,
+                    None => c.workspace.id == m.active_workspace.id || c.pinned,
+                }
+        };
+        if clients.iter().any(|c| on(c) && c.fullscreen != 0) {
+            continue;
+        }
+        for (i, c) in clients.iter().enumerate() {
+            if on(c) && c.size.0 >= MIN_WIN.0 && c.size.1 >= MIN_WIN.1 {
+                v.push((i, m.name.clone()));
+            }
+        }
+    }
+    v
+}
+
+/// Re-reads the windows: places, moves, repaints or hides pills; plans the next look.
+pub fn sync(app: &mut App) {
+    let full = std::mem::take(&mut app.ui.winpill.full);
+    app.ui.winpill.count.0 += 1;
+    app.ui.winpill.count.1 += u64::from(full);
+    if !enabled(app) || crate::lock::is_locked(app) || screens_off(app) {
         hide_all(app);
         return;
     }
@@ -222,62 +321,80 @@ pub fn sync(app: &mut App) {
         None => return,
     };
     let monitors = app.core.hypr.as_ref().map(|h| h.model.monitors.clone()).unwrap_or_default();
-    // Agent details (transcripts) only when a Claude Code window is shown somewhere.
-    let mut want: Vec<(String, Option<Client>)> = Vec::new();
-    for out in &outs {
-        let Some(m) = monitors.iter().find(|m| &m.name == out) else {
-            want.push((out.clone(), None));
-            continue;
-        };
-        let ws = if m.special_workspace.name.is_empty() { None } else { Some(m.special_workspace.name.as_str()) };
-        let c = clients
-            .iter()
-            .filter(|c| c.mapped && !c.hidden && c.monitor == m.id)
-            .filter(|c| match ws {
-                Some(s) => c.workspace.name == s,
-                None => c.workspace.id == m.active_workspace.id,
-            })
-            .min_by_key(|c| c.focus_history)
-            .cloned();
-        want.push((out.clone(), c));
-    }
-    let agent_shown = want.iter().any(|(_, c)| c.as_ref().is_some_and(|c| agent_of(app, &c.address).is_some()));
-    if agent_shown {
+    let outs = crate::capture::user_outputs(app);
+    let shown = visible(app, &clients);
+    let active = app.core.hypr.as_ref().and_then(|h| h.model.active_window.as_ref().map(|w| w.address.clone()));
+    let card_addr = app.ui.winpill.card.as_ref().map(|k| k.address.clone());
+    // The focused window's pill only right after it got the focus.
+    let focus_left = match &app.ui.winpill.focus {
+        Some((a, at)) if Some(a) == active.as_ref() => FOCUS_SHOW.checked_sub(at.elapsed()),
+        _ => None,
+    };
+    if full && shown.iter().any(|(i, _)| agent_of(app, &clients[*i].address).is_some()) {
         crate::agents::refresh_details(app);
     }
-    for (out, c) in want {
-        let role = Role::WinPill(out.clone());
-        // Fullscreen hides the pill, except while its card is open (Super+I over a fullscreen
-        // window: the card is the way back).
-        let carded = app.ui.winpill.card.as_ref().is_some_and(|k| k.output == out);
-        let Some(c) = c.filter(|c| c.fullscreen == 0 || carded) else {
-            app.ui.winpill.shown.remove(&out);
-            app.unmap(&role);
-            close_card_on(app, &out);
+    let mut keep: Vec<String> = Vec::new();
+    let mut moved = false;
+    for (i, out) in &shown {
+        let c = &clients[*i];
+        let is_focus = active.as_deref() == Some(c.address.as_str());
+        let carded = card_addr.as_deref() == Some(c.address.as_str());
+        if is_focus && focus_left.is_none() && !carded {
             continue;
+        }
+        let Some(o) = outs.iter().find(|o| &o.name == out) else { continue };
+        let from = (c.title.clone(), c.floating, c.pinned, c.workspace.id);
+        let old = app.ui.winpill.pills.get(&c.address);
+        let stale = full || old.is_none_or(|p| p.from != from || p.output != *out || p.info == Info::default());
+        let info = if stale { derive(app, c, &monitors) } else { old.map(|p| p.info.clone()).unwrap_or_default() };
+        let prev = app.ui.winpill.pills.get(&c.address).map(|p| (p.info == info, p.size, p.focused, p.margin));
+        let size = match prev {
+            Some((true, size, ..)) => size,
+            _ => measure(app, out, &info),
         };
-        let info = derive(app, &c, &monitors);
-        // The card belongs to one window: another one focused there closes it.
-        if app.ui.winpill.card.as_ref().is_some_and(|k| k.output == out && !k.address.is_empty() && k.address != info.address) {
-            close_card(app);
-        }
-        let same = app.ui.winpill.shown.get(&out) == Some(&info);
-        if same && app.is_mapped(&role) {
+        let size = (size.0.min((c.size.0 as f64 - 2.0 * INSET) as f32).max(60.0), size.1);
+        // Global rect of the pill: the window's top right corner.
+        let right = (c.at.0 + c.size.0) as f64 - INSET;
+        let top = c.at.1 as f64 + INSET;
+        let rect = (right - size.0 as f64, top, size.0 as f64, size.1 as f64);
+        // Covered by a window above it (floating, pinned): no pill.
+        // Drawing order: pinned above floating above tiled, list order within each.
+        let z = |j: usize, w: &Client| (u8::from(w.pinned) * 2 + u8::from(w.floating), j);
+        let zc = z(*i, c);
+        let covered = clients.iter().enumerate().filter(|(j, u)| *j != *i && z(*j, u) > zc).map(|(_, u)| u).any(|u| {
+            u.mapped
+                && !u.hidden
+                && u.monitor == c.monitor
+                && (u.workspace.id == c.workspace.id || u.pinned)
+                && (u.at.0 as f64) < rect.0 + rect.2
+                && ((u.at.0 + u.size.0) as f64) > rect.0
+                && (u.at.1 as f64) < rect.1 + rect.3
+                && ((u.at.1 + u.size.1) as f64) > rect.1
+        });
+        if covered {
             continue;
         }
-        let size = measure(app, &out, &info);
-        if crate::capture::video::records(app, &out, (0.0, 0.0, 1e5, (EDGE + size.1) as f64)) && records_corner(app, &out, size) {
-            app.ui.winpill.shown.remove(&out);
-            app.unmap(&role);
+        let local = (rect.0 - o.x, rect.1 - o.y, rect.2, rect.3);
+        if crate::capture::video::records(app, out, local) {
             continue;
         }
-        app.ui.winpill.shown.insert(out.clone(), info);
-        app.ui.winpill.sizes.insert(out.clone(), size);
+        let margin = ((rect.1 - o.y).round() as i32, (o.x + o.w - right).round() as i32);
+        let mark = is_focus && !carded;
+        let role = Role::WinPill(c.address.clone());
+        let repaint = prev.is_none_or(|(same, sz, f, _)| !same || sz != size || f != mark) || !app.is_mapped(&role);
+        if prev.is_some_and(|(.., m)| m != margin) {
+            moved = true;
+        }
+        app.ui.winpill.pills.insert(
+            c.address.clone(),
+            Pill { info, output: out.clone(), from, size, margin, focused: mark },
+        );
+        keep.push(c.address.clone());
         let spec = Spec {
             layer: Layer::Top,
             anchor: Anchor::TOP | Anchor::RIGHT,
             size: (size.0.ceil() as u32, size.1.ceil() as u32),
-            margin: [EDGE as i32, EDGE as i32, 0, 0],
+            margin: [margin.0, margin.1, 0, 0],
             keyboard: KeyboardInteractivity::None,
             input: true,
             namespace: "luneo-pill",
@@ -285,30 +402,55 @@ pub fn sync(app: &mut App) {
             tiny: false,
         };
         app.place(role.clone(), spec);
-        if app.is_mapped(&role) {
+        if repaint && app.is_mapped(&role) {
             draw_pill(app, &role);
         }
-        if app.ui.winpill.card.as_ref().is_some_and(|k| k.output == out) {
+    }
+    let gone: Vec<String> = app.ui.winpill.pills.keys().filter(|a| !keep.contains(a)).cloned().collect();
+    for a in gone {
+        app.ui.winpill.pills.remove(&a);
+        app.unmap(&Role::WinPill(a));
+    }
+    app.ui.winpill.terms.retain(|a, _| keep.contains(a));
+    if let Some(k) = app.ui.winpill.card.as_ref() {
+        if !keep.contains(&k.address) {
+            close_card(app);
+        } else if moved || full {
             place_card(app);
         }
     }
-    // Outputs that went away.
-    let gone: Vec<String> = app.ui.winpill.shown.keys().filter(|o| !outs.contains(o)).cloned().collect();
-    for o in gone {
-        app.ui.winpill.shown.remove(&o);
-        app.unmap(&Role::WinPill(o));
+    // The next look.
+    if moved {
+        app.ui.winpill.fast_until = Some(Instant::now() + FAST_FOR);
+    }
+    let fast = app.ui.winpill.fast_until.is_some_and(|t| t > Instant::now());
+    let floating = shown.iter().any(|(i, _)| clients[*i].floating);
+    let mut next = if fast {
+        POLL_FAST
+    } else if floating {
+        POLL
+    } else {
+        POLL_TILED
+    };
+    if let Some(left) = focus_left {
+        // Hide the focused window's pill on time (a full look: its pill goes).
+        if left < next {
+            next = left + Duration::from_millis(10);
+            app.ui.winpill.full = true;
+        }
+    }
+    if !shown.is_empty() || app.ui.winpill.card.is_some() {
+        schedule(app, next);
     }
 }
 
-/// The pill's own corner is in the running recording.
-fn records_corner(app: &App, out: &str, size: (f32, f32)) -> bool {
-    let Some(o) = crate::capture::user_outputs(app).into_iter().find(|o| o.name == out) else { return false };
-    let x = o.w - (EDGE + size.0) as f64;
-    crate::capture::video::records(app, out, (x, EDGE as f64, size.0 as f64, size.1 as f64))
+/// The screens are off (DPMS): nothing to show, nothing to poll.
+fn screens_off(app: &App) -> bool {
+    app.core.idle.screens_off
 }
 
 fn hide_all(app: &mut App) {
-    app.ui.winpill.shown.clear();
+    app.ui.winpill.pills.clear();
     for role in app.roles() {
         if matches!(role, Role::WinPill(_)) {
             app.unmap(&role);
@@ -565,10 +707,6 @@ fn derive(app: &mut App, c: &Client, monitors: &[crate::hypr::Monitor]) -> Info 
 // ---------------------------------------------------------------------------------------------
 // Painting
 
-fn two_lines(i: &Info) -> bool {
-    !i.line2.is_empty()
-}
-
 /// Pill size for `info` on `out` (logical).
 fn measure(app: &mut App, out: &str, info: &Info) -> (f32, f32) {
     let t = app.theme;
@@ -580,118 +718,108 @@ fn measure(app: &mut App, out: &str, info: &Info) -> (f32, f32) {
     })
 }
 
-/// Natural width and height.
+/// Natural width and height: one line.
 fn layout(c: &mut luneo_render::Canvas, t: &crate::theme::Theme, i: &Info) -> (f32, f32) {
-    let f1 = panel::num(t, t.fs_body, true);
+    let f1 = panel::num(t, t.fs_small, true);
     let fk = panel::num(t, t.fs_small, false);
-    let mut l1 = c.measure(&i.name, f1);
-    if !i.key.is_empty() {
-        l1 += 8.0 + c.measure(&i.key, fk);
+    let mut w = 6.0 + ICON + 8.0 + c.measure(&i.name, f1);
+    let rest = rest_text(i);
+    if !rest.is_empty() {
+        w += 8.0 + c.measure(&rest, fk);
     }
-    if !i.tags.is_empty() {
-        l1 += c.measure(&format!(" · {}", i.tags.join(" · ")), fk);
-    }
-    let l2: f32 = i.line2.iter().map(|(s, _)| c.measure(s, fk)).sum();
-    let mut w = 10.0 + ICON + 10.0 + l1.max(l2) + 12.0;
-    if !i.state.is_empty() {
-        // Dot (14) and the gaps around it (10 + 10), as draw_pill spends them.
-        w += 14.0 + 20.0 + c.measure(&i.state, panel::num(t, t.fs_label, false));
+    if i.dot.is_some() {
+        w += 8.0 + 8.0;
     }
     if i.ctx.is_some() {
-        w += 54.0;
+        w += 8.0 + 30.0;
     }
-    (w.ceil(), if two_lines(i) { 46.0 } else { 38.0 })
+    ((w + 10.0).ceil(), PILL_H)
+}
+
+/// The muted part after the name: line 2 if there is one, else the app (and tags).
+fn rest_text(i: &Info) -> String {
+    let mut s: String = i.line2.iter().map(|(t, _)| t.as_str()).collect();
+    if s.is_empty() {
+        s = i.key.clone();
+    }
+    if !i.tags.is_empty() {
+        s.push_str(&format!(" · {}", i.tags.join(" · ")));
+    }
+    s
 }
 
 fn draw_pill(app: &mut App, role: &Role) {
-    let Role::WinPill(out) = role else { return };
-    let Some(info) = app.ui.winpill.shown.get(out).cloned() else { return };
+    let Role::WinPill(addr) = role else { return };
+    let Some(p) = app.ui.winpill.pills.get(addr) else { return };
+    let (info, mark) = (p.info.clone(), p.focused);
     let t = app.theme;
     let key = info.glyph.is_none().then(|| app.images.icon(&info.icon_name));
-    let open = app.ui.winpill.card.as_ref().is_some_and(|k| &k.output == out);
+    let open = app.ui.winpill.card.as_ref().is_some_and(|k| &k.address == addr);
     let mut missing = false;
     app.present(role, |_, c, w, h| {
-        let r = (t.radius_pill).min(12.0).min(h / 2.0);
-        c.rrect(0.0, 0.0, w, h, r, t.surface);
-        c.border(0.0, 0.0, w, h, r, t.border.max(1.0), if open { t.accent } else { t.line_strong });
-        let (ix, iy) = (10.0, (h - ICON) / 2.0);
+        let r = (h / 2.0).min(t.radius_pill.max(8.0));
+        c.rrect(0.0, 0.0, w, h, r, t.surface.with_alpha(0.92));
+        c.border(0.0, 0.0, w, h, r, t.border.max(1.0), if open || mark { t.accent } else { t.line_strong });
+        let (ix, iy) = (6.0, (h - ICON) / 2.0);
         match info.glyph {
             Some(g) => {
-                c.rrect(ix, iy, ICON, ICON, 7.0, t.surface_hi);
-                let f = icon(16.0);
+                let f = icon(14.0);
                 let gw = c.measure(g, f);
-                c.text(ix + (ICON - gw) / 2.0, iy + ICON / 2.0, g, f, t.accent);
+                c.text(ix + (ICON - gw) / 2.0, h / 2.0, g, f, t.accent);
             }
             None => {
                 if let Some(k) = key
-                    && !c.image(ix + 2.0, iy + 2.0, ICON - 4.0, ICON - 4.0, 0.0, k)
+                    && !c.image(ix, iy, ICON, ICON, 0.0, k)
                 {
                     missing = true;
                     panel::monogram(c, &t, ix, iy, ICON, &info.name);
                 }
             }
         }
-        // Right side first: context bar, state.
-        let mut right = w - 12.0;
+        let mut right = w - 10.0;
         if let Some(p) = info.ctx {
-            let bw = 44.0;
+            let bw = 30.0;
             right -= bw;
             c.rrect(right, h / 2.0 - 2.0, bw, 4.0, 2.0, t.surface_hi);
             c.rrect(right, h / 2.0 - 2.0, (bw * p).max(2.0), 4.0, 2.0, if p > 0.8 { t.warn } else { t.muted });
-            right -= 10.0;
+            right -= 8.0;
         }
-        if !info.state.is_empty() {
-            let f = panel::num(&t, t.fs_label, false);
-            let sw = c.measure(&info.state, f);
-            right -= sw;
-            c.text(right, h / 2.0, &info.state, f, t.muted);
-            if let Some(d) = info.dot {
-                let col = match d {
-                    Dot::Busy => t.accent,
-                    Dot::Wait => WAIT,
-                    Dot::Idle => t.muted,
-                };
-                right -= 14.0;
-                if d != Dot::Idle {
-                    c.rrect(right - 3.0, h / 2.0 - 7.0, 14.0, 14.0, 7.0, col.with_alpha(0.22));
-                }
-                c.rrect(right + 1.0, h / 2.0 - 3.0, 8.0, 8.0, 4.0, col);
-            }
-            right -= 10.0;
+        if let Some(d) = info.dot {
+            let col = match d {
+                Dot::Busy => t.accent,
+                Dot::Wait => WAIT,
+                Dot::Idle => t.muted,
+            };
+            right -= 8.0;
+            c.rrect(right, h / 2.0 - 4.0, 8.0, 8.0, 4.0, col);
+            right -= 8.0;
         }
-        let tx = ix + ICON + 10.0;
-        let tw = (right - tx).max(20.0);
-        let f1 = panel::num(&t, t.fs_body, true);
+        let tx = ix + ICON + 8.0;
+        let tw = (right - tx).max(10.0);
+        let f1 = panel::num(&t, t.fs_small, true);
         let fk = panel::num(&t, t.fs_small, false);
-        let y1 = if two_lines(&info) { h / 2.0 - 8.0 } else { h / 2.0 };
         let name = panel::fit(c, &info.name, f1, tw);
-        let nw = c.text(tx, y1, &name, f1, t.text);
-        let mut kx = tx + nw + 8.0;
-        let mut rest = info.key.clone();
-        if !info.tags.is_empty() {
-            rest.push_str(&format!(" · {}", info.tags.join(" · ")));
-        }
-        if !rest.is_empty() && kx < tx + tw - 20.0 {
-            let k = panel::fit(c, &rest, fk, tx + tw - kx);
-            kx += c.text(kx, y1 + 1.0, &k, fk, t.muted);
-        }
-        let _ = kx;
-        if two_lines(&info) {
-            let y2 = h / 2.0 + 9.0;
-            let mut x = tx;
-            for (s, acc) in &info.line2 {
-                if x >= tx + tw {
-                    break;
+        let nw = c.text(tx, h / 2.0, &name, f1, t.text);
+        let mut x = tx + nw + 8.0;
+        if x < tx + tw - 16.0 {
+            if info.line2.is_empty() {
+                let rest = panel::fit(c, &rest_text(&info), fk, tx + tw - x);
+                c.text(x, h / 2.0, &rest, fk, t.muted);
+            } else {
+                for (s, acc) in &info.line2 {
+                    if x >= tx + tw - 8.0 {
+                        break;
+                    }
+                    let part = panel::fit(c, s, fk, tx + tw - x);
+                    x += c.text(x, h / 2.0, &part, fk, if *acc { t.accent } else { t.muted });
                 }
-                let part = panel::fit(c, s, fk, tx + tw - x);
-                x += c.text(x, y2, &part, fk, if *acc { t.accent } else { t.muted });
             }
         }
         Hits::default()
     });
     let list = &mut app.ui.winpill.icon_missing;
-    if missing && !list.contains(out) {
-        list.push(out.clone());
+    if missing && !list.contains(addr) {
+        list.push(addr.clone());
     }
 }
 
@@ -714,40 +842,45 @@ pub fn card_open(app: &App) -> bool {
     app.ui.winpill.card.is_some()
 }
 
-/// Opens (or closes) the card of the pill on `output` (None: the focused monitor's).
-pub fn toggle_card(app: &mut App, output: Option<String>) -> Result<String, String> {
+/// The card's window info.
+fn card_info(app: &App) -> Option<Info> {
+    let k = app.ui.winpill.card.as_ref()?;
+    app.ui.winpill.pills.get(&k.address).map(|p| p.info.clone())
+}
+
+/// Opens (or closes) the card of window `address` (None: the focused window).
+pub fn toggle_card(app: &mut App, address: Option<String>) -> Result<String, String> {
     if !app.core.config.desktop.window_pill {
-        return Err("the window pill is off ([desktop] window_pill)".into());
+        return Err("window pills are off ([desktop] window_pill)".into());
     }
-    if app.ui.winpill.card.take().is_some() {
+    if let Some(k) = app.ui.winpill.card.as_ref()
+        && address.as_ref().is_none_or(|a| *a == k.address)
+    {
         close_card(app);
         return Ok("window card closed".into());
     }
-    let out = output
-        .or_else(|| app.core.hypr.as_ref().and_then(|h| h.model.focused_monitor.clone()))
-        .ok_or("no focused monitor")?;
+    close_card(app);
+    let addr = address
+        .or_else(|| app.core.hypr.as_ref().and_then(|h| h.model.active_window.as_ref().map(|w| w.address.clone())))
+        .ok_or("no focused window")?;
     if crate::card::is_open(app) {
         crate::card::close(app);
     }
     app.ui.winpill.card =
-        Some(Card { output: out.clone(), address: String::new(), sel: 0, opened: Instant::now(), moving: false, hits: Vec::new() });
+        Some(Card { output: String::new(), address: addr.clone(), sel: 0, opened: Instant::now(), moving: false, hits: Vec::new() });
+    app.ui.winpill.full = true;
     sync(app);
-    let Some(info) = app.ui.winpill.shown.get(&out).cloned() else {
+    let Some(p) = app.ui.winpill.pills.get(&addr) else {
         app.ui.winpill.card = None;
-        return Err("no window on that monitor".into());
+        return Err("that window has no pill (too small, covered or fullscreen on another monitor)".into());
     };
+    let (out, name) = (p.output.clone(), p.info.name.clone());
     if let Some(k) = app.ui.winpill.card.as_mut() {
-        k.address = info.address.clone();
+        k.output = out;
     }
     place_card(app);
-    draw_pill(app, &Role::WinPill(out));
-    Ok(format!("window card of {} open", info.name))
-}
-
-fn close_card_on(app: &mut App, out: &str) {
-    if app.ui.winpill.card.as_ref().is_some_and(|k| k.output == out) {
-        close_card(app);
-    }
+    draw_pill(app, &Role::WinPill(addr));
+    Ok(format!("window card of {name} open"))
 }
 
 pub fn close_card(app: &mut App) {
@@ -758,10 +891,13 @@ pub fn close_card(app: &mut App) {
         }
     }
     if let Some(k) = k {
-        let role = Role::WinPill(k.output);
+        // The focused window's pill goes again once its time is over.
+        app.ui.winpill.full = true;
+        let role = Role::WinPill(k.address);
         if app.is_mapped(&role) {
             draw_pill(app, &role);
         }
+        schedule(app, SOON);
     }
 }
 
@@ -779,19 +915,19 @@ fn card_layout(c: &mut luneo_render::Canvas, t: &crate::theme::Theme, i: &Info, 
 fn place_card(app: &mut App) {
     let Some(k) = app.ui.winpill.card.as_ref() else { return };
     let out = k.output.clone();
-    let Some(info) = app.ui.winpill.shown.get(&out).cloned() else {
+    let Some(p) = app.ui.winpill.pills.get(&k.address) else {
         close_card(app);
         return;
     };
+    let (info, pm, ph) = (p.info.clone(), p.margin, p.size.1);
     let t = app.theme;
     let scale = app.output_scale(Some(&out));
     let h = app.measure(scale, |_, c| card_layout(c, &t, &info, CARD_W));
-    let ph = app.ui.winpill.sizes.get(&out).map_or(46.0, |s| s.1);
     let spec = Spec {
         layer: Layer::Overlay,
         anchor: Anchor::TOP | Anchor::RIGHT,
         size: (CARD_W as u32, h.ceil() as u32),
-        margin: [(EDGE + ph + 8.0) as i32, EDGE as i32, 0, 0],
+        margin: [pm.0 + ph as i32 + 6, pm.1, 0, 0],
         keyboard: KeyboardInteractivity::OnDemand,
         input: true,
         namespace: "luneo-pill",
@@ -806,8 +942,8 @@ fn place_card(app: &mut App) {
 }
 
 fn draw_card(app: &mut App, role: &Role) {
-    let Role::WinCard(out) = role else { return };
-    let Some(info) = app.ui.winpill.shown.get(out).cloned() else { return };
+    let Role::WinCard(_) = role else { return };
+    let Some(info) = card_info(app) else { return };
     let Some(k) = app.ui.winpill.card.as_ref() else { return };
     let (sel, moving) = (k.sel, k.moving);
     let t = app.theme;
@@ -930,7 +1066,7 @@ fn run(app: &mut App, name: &str, params: Json) -> Result<String, String> {
 fn act(app: &mut App, a: Act) {
     let Some(k) = app.ui.winpill.card.as_ref() else { return };
     let (out, addr) = (k.output.clone(), k.address.clone());
-    let Some(info) = app.ui.winpill.shown.get(&out).cloned() else { return };
+    let Some(info) = card_info(app) else { return };
     let r = match a {
         Act::Float => run(app, "window.set", json!({ "address": addr, "floating": !info.floating })),
         Act::Full => run(app, "window.set", json!({ "address": addr, "fullscreen": if info.fullscreen { "off" } else { "fullscreen" } })),
@@ -975,7 +1111,7 @@ fn move_to(app: &mut App, slot: i64) {
     let (out, addr) = (k.output.clone(), k.address.clone());
     let id = crate::wsmap::slot_id(app, &out, slot);
     // Hyprland keeps a pinned window on every workspace and refuses to move it.
-    if let Some(info) = app.ui.winpill.shown.get(&out).cloned().filter(|i| i.pinned)
+    if let Some(info) = card_info(app).filter(|i| i.pinned)
         && let Err(e) = pin(app, &addr, &info)
     {
         eprintln!("luneod: window card: {e}");
@@ -989,7 +1125,7 @@ fn move_to(app: &mut App, slot: i64) {
 
 fn key(app: &mut App, k: &KeyIn) {
     let Some(card) = app.ui.winpill.card.as_ref() else { return };
-    let Some(info) = app.ui.winpill.shown.get(&card.output).cloned() else { return };
+    let Some(info) = card_info(app) else { return };
     let list = acts(&info);
     let (sel, moving) = (card.sel, card.moving);
     let digit = k.text.as_deref().and_then(|s| s.chars().next()).and_then(|c| c.to_digit(10)).map(|d| if d == 0 { 10 } else { d as i64 });
@@ -1033,9 +1169,9 @@ fn set_sel(app: &mut App, i: usize) {
 /// Pointer and keys for the pills and the card. True: handled.
 pub fn input(app: &mut App, ev: &Input) -> bool {
     match ev {
-        Input::Click(Role::WinPill(o), ..) => {
-            let o = o.clone();
-            if let Err(e) = toggle_card(app, Some(o)) {
+        Input::Click(Role::WinPill(a), ..) => {
+            let a = a.clone();
+            if let Err(e) = toggle_card(app, Some(a)) {
                 eprintln!("luneod: {e}");
             }
             true
@@ -1079,17 +1215,23 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
 pub fn state(app: &App) -> Json {
     let s = &app.ui.winpill;
     let pills: Json = s
-        .shown
+        .pills
         .iter()
-        .map(|(o, i)| {
+        .map(|(a, p)| {
+            let i = &p.info;
             let line2: String = i.line2.iter().map(|(t, _)| t.as_str()).collect();
-            (o.clone(), json!({ "address": i.address, "name": i.name, "key": i.key, "line2": line2, "state": i.state, "ctx": i.ctx, "tags": i.tags }))
+            (a.clone(), json!({ "output": p.output, "name": i.name, "key": i.key, "line2": line2, "state": i.state, "ctx": i.ctx, "tags": i.tags, "margin": [p.margin.0, p.margin.1], "size": [p.size.0, p.size.1], "focused": p.focused }))
         })
         .collect::<serde_json::Map<_, _>>()
         .into();
     json!({
         "enabled": app.core.config.desktop.window_pill,
+        "border": app.core.config.focus.border,
         "pills": pills,
+        "focus": s.focus.as_ref().map(|(a, t)| json!({ "address": a, "ms": t.elapsed().as_millis() as u64 })),
+        "fast": s.fast_until.is_some_and(|t| t > Instant::now()),
+        "looks": s.count.0,
+        "full_looks": s.count.1,
         "card": s.card.as_ref().map(|k| json!({ "output": k.output, "address": k.address, "sel": k.sel, "moving": k.moving })),
         "error": s.last_error,
     })

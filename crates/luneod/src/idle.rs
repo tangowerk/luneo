@@ -62,7 +62,7 @@ pub struct Idle {
     /// Currently idle past each timeout.
     idle: [bool; 4],
     /// The chain switched the displays off (on again at input).
-    screens_off: bool,
+    pub screens_off: bool,
     pub stay_awake: bool,
     /// ScreenSaver cookies: cookie → (sender, app, reason).
     cookies: HashMap<u32, (String, String, String)>,

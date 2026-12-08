@@ -358,7 +358,10 @@ fn handle_event(app: &mut App, ev: &str, data: &str) {
             let moved = h.model.active_window.as_ref().map(|a| &a.address) != w.as_ref().map(|a| &a.address);
             h.model.active_window = w.clone();
             ipc::broadcast(app, "hypr.window", json!(w));
-            crate::winpill::changed(app);
+            match &w {
+                Some(w) if moved => crate::winpill::focused(app, &w.address),
+                _ => crate::winpill::changed(app),
+            }
             if moved && let Some(w) = &w {
                 crate::focusfx::focused(app, &w.address);
             }
@@ -372,8 +375,9 @@ fn handle_event(app: &mut App, ev: &str, data: &str) {
                 w.title = title.to_string();
                 let w = w.clone();
                 ipc::broadcast(app, "hypr.window", json!(w));
-                crate::winpill::title_changed(app);
             }
+            // Any window's title: background pills show it too.
+            crate::winpill::title_changed(app, &addr(a));
         }
         "changefloatingmode" | "pin" => crate::winpill::changed(app),
         "urgent" => {

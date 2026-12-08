@@ -708,6 +708,7 @@ fn sync_inner(app: &mut App) -> Result<(), String> {
     }
 
     crate::focusfx::hypr_overrides(app, &mut user);
+    crate::winpill::hypr_overrides(app, &mut user);
     blur_overrides(app, &mut user);
     let shader_changed = crate::focusfx::sync_shader(app);
     let cfg = merged(&user)?;
