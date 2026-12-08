@@ -12,6 +12,7 @@
 pub mod claude;
 pub mod llm;
 pub mod mcp;
+pub mod oneshot;
 pub mod secret;
 pub mod seq;
 pub mod surface;

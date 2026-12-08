@@ -10,6 +10,8 @@
 //! name is released.
 
 pub mod markup;
+pub mod digest;
+pub mod triage;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -119,6 +121,8 @@ pub struct Notif {
     pub transient: bool,
     /// Toasts and sound suppressed by a rule.
     pub muted: bool,
+    /// Needs you / later / quiet (B-060).
+    pub triage: triage::Triage,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub desktop_entry: Option<String>,
     /// Body with markup (empty: plain `item.body`).
@@ -132,6 +136,31 @@ pub struct Notif {
     /// Content image (`image-data` / `image-path`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image: Option<NImage>,
+}
+
+#[cfg(test)]
+impl Notif {
+    pub fn test(app: &str, triage: triage::Triage) -> Notif {
+        Notif {
+            nid: 1,
+            app: app.into(),
+            level: Level::Normal,
+            actions: Vec::new(),
+            default_action: false,
+            category: None,
+            value: None,
+            reply: None,
+            resident: false,
+            transient: false,
+            muted: false,
+            triage,
+            desktop_entry: None,
+            spans: Vec::new(),
+            pid: None,
+            icon: None,
+            image: None,
+        }
+    }
 }
 
 /// A notification's content image: drawn as avatar (small or square sources) or as preview
@@ -574,6 +603,15 @@ pub fn notify(app: &mut App, mut req: Request) -> u32 {
         resident: req.resident,
         transient: req.transient,
         muted: rule.mute,
+        triage: rule.triage.as_deref().and_then(triage::Triage::parse).unwrap_or_else(|| {
+            if !cfg.triage {
+                triage::Triage::Later
+            } else if rule.mute {
+                triage::Triage::Quiet
+            } else {
+                triage::classify(&req.app, &req.summary, req.category.as_deref(), level, req.transient)
+            }
+        }),
         desktop_entry: req.desktop_entry.clone(),
         spans: if styled { spans } else { Vec::new() },
         pid: req.pid,
@@ -615,7 +653,10 @@ pub fn notify(app: &mut App, mut req: Request) -> u32 {
     trim(app, cfg.max as usize);
 
     let critical = level == Level::Critical;
-    let quiet = rule.mute || level == Level::Low || (!critical && (cfg.dnd || (cfg.fullscreen_quiet && fullscreen(app))));
+    let sorted_quiet = cfg.triage
+        && !critical
+        && app.core.items.get(&id).and_then(|i| i.notif.as_ref()).is_some_and(|n| n.triage == triage::Triage::Quiet);
+    let quiet = rule.mute || level == Level::Low || sorted_quiet || (!critical && (cfg.dnd || (cfg.fullscreen_quiet && fullscreen(app))));
     let toast = news && !quiet;
 
     // Expiry: the app's timeout (0 / -1: stays until dismissed); transient ones leave with the toast.
@@ -791,6 +832,12 @@ pub fn quiet_reason(app: &App, app_name: &str, summary: &str, level: Level) -> &
         "a notification rule mutes this app"
     } else if level == Level::Low {
         "low urgency never toasts"
+    } else if cfg.triage
+        && level != Level::Critical
+        && rule.triage.as_deref().and_then(triage::Triage::parse).unwrap_or_else(|| triage::classify(app_name, summary, None, level, false))
+            == triage::Triage::Quiet
+    {
+        "it is sorted as quiet (media, transfers …): panel only; a [[notify.rule]] with triage = \"later\" changes that"
     } else if level != Level::Critical && cfg.dnd {
         "do not disturb is on"
     } else if level != Level::Critical && cfg.fullscreen_quiet && fullscreen(app) {

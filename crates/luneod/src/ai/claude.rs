@@ -118,7 +118,7 @@ Settings for config:set (dotted keys):\n{}",
 }
 
 /// `name` from PATH or ~/.local/bin (a systemd user service may have a short PATH).
-fn find_command(name: &str) -> PathBuf {
+pub(crate) fn find_command(name: &str) -> PathBuf {
     if name.contains('/') {
         return PathBuf::from(name);
     }

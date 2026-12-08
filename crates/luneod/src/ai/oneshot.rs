@@ -1,0 +1,93 @@
+//! A single question to the active provider without tools, conversation or panel (notification
+//! digests, B-060). Runs on its own thread; the answer comes back to the loop.
+
+use std::os::unix::process::CommandExt;
+use std::process::{Command, Stdio};
+
+use calloop::channel::{Event, channel};
+
+use super::llm::{Api, Msg, Req};
+use crate::app::App;
+
+/// Asks `prompt` with `system`; `done` runs on the loop with the answer.
+pub fn ask(app: &mut App, system: String, prompt: String, done: impl FnOnce(&mut App, Result<String, String>) + 'static) -> Result<(), String> {
+    let (name, p) = app.core.config.ai.active().map(|(n, p)| (n.to_string(), p.clone())).ok_or("no AI provider configured")?;
+    let max_tokens = app.core.config.ai.max_tokens.min(1024);
+    let job: Box<dyn FnOnce() -> Result<String, String> + Send> = if p.kind == "claude-code" {
+        Box::new(move || claude_code(&p, &system, &prompt))
+    } else {
+        let api = Api::parse(&p.kind).ok_or("unknown provider type")?;
+        let req = Req {
+            api,
+            url: p.url.clone(),
+            model: p.model.clone(),
+            key: None,
+            effort: None,
+            temperature: p.temperature,
+            max_tokens,
+            system,
+            tools: Vec::new(),
+            messages: vec![Msg::User(prompt)],
+        };
+        let want_key = p.key;
+        Box::new(move || super::worker::complete(&name, want_key, req))
+    };
+    let (tx, rx) = channel::<Result<String, String>>();
+    let mut done = Some(done);
+    app.handle()
+        .insert_source(rx, move |ev, _, app: &mut App| {
+            if let Event::Msg(r) = ev
+                && let Some(f) = done.take()
+            {
+                f(app, r);
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    std::thread::Builder::new()
+        .name("luneo-oneshot".into())
+        .spawn(move || {
+            let _ = tx.send(job());
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Claude Code (`claude -p`, the user's own login): no tools, no settings, no MCP.
+fn claude_code(p: &crate::config::ProviderCfg, system: &str, prompt: &str) -> Result<String, String> {
+    let mut cmd = Command::new(super::claude::find_command(p.command.as_deref().unwrap_or("claude")));
+    cmd.args(["-p", "--output-format", "text", "--model", &p.model])
+        .args(["--setting-sources", "", "--strict-mcp-config", "--tools", ""])
+        .args(["--system-prompt", system])
+        .args(["--disable-slash-commands", "--no-session-persistence"])
+        .arg(prompt);
+    if let Some(e) = &p.effort {
+        cmd.args(["--effort", e]);
+    }
+    if let Some(h) = std::env::var_os("HOME") {
+        cmd.current_dir(h);
+    }
+    cmd.env_remove("CLAUDECODE").env_remove("CLAUDE_CODE_ENTRYPOINT");
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // SAFETY: only async-signal-safe calls between fork and exec; the thread inherited luneod's
+    // blocked signal mask, which the child must not keep.
+    unsafe {
+        cmd.pre_exec(|| {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            libc::pthread_sigmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
+            Ok(())
+        });
+    }
+    let out = cmd.output().map_err(|e| format!("can't start Claude Code: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !out.status.success() || text.is_empty() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("Claude Code: {}", err.lines().last().unwrap_or("no answer")));
+    }
+    Ok(text)
+}
+
+/// The plain text of a model answer (`llm` may leave Markdown emphasis in).
+pub fn plain(s: &str) -> String {
+    s.replace("**", "").trim().to_string()
+}

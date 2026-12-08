@@ -283,6 +283,7 @@ pub fn closed(app: &mut App, last: Box<Palette>) {
 
 /// Closes the card (and everything the palette previewed).
 pub fn close(app: &mut App) {
+    app.ui.quiet_open = false;
     palette::close(app);
 }
 
@@ -605,7 +606,7 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
         fw -= mw2 + gap;
     }
     block(c, t, fx, ly, fw, low_h);
-    let items = app.core.items.sorted();
+    let items = ui::feed(app);
     let sel = if keyboard_area == Area::Right { v.sel } else { None };
     let mut fhits = Hits::default();
     panel::paint_feed(c, t, &items, sel, fx, ly, fw, low_h, &v.ru, &mut fhits);
@@ -915,6 +916,8 @@ pub fn rows(app: &App) -> Vec<Json> {
             Hit::Reply(id) => push(format!("panel:reply:{id}"), format!("Reply to {id}"), "Notifications", json!({})),
             Hit::Action(id, k) => push(format!("panel:action:{id}:{k}"), format!("Action {k}"), "Notifications", json!({})),
             Hit::ClearAll => push("panel:clear_all".into(), "Clear all".into(), "Notifications", json!({})),
+            Hit::QuietFold => push("panel:quiet".into(), "Quiet notifications (fold)".into(), "Notifications", json!({})),
+            Hit::Summarize => push("panel:summarize".into(), "Summarize".into(), "Notifications", json!({})),
             Hit::SetupNav(i) => {
                 if let Some((id, label)) = crate::setup::nav_info(*i) {
                     push(format!("panel:setup:{id}"), label.into(), "Setup", json!({}));
@@ -1130,7 +1133,7 @@ fn dash_key(app: &mut App, k: &KeyIn) -> bool {
 pub fn first_feed(app: &mut App) {
     if app.core.agents.list.is_empty() {
         app.ui.agent_sel = None;
-        app.ui.sel = (!app.core.items.is_empty()).then_some(0);
+        app.ui.sel = (ui::feed_len(app) > 0).then_some(0);
     } else {
         app.ui.agent_sel = Some(0);
         app.ui.agent_btn = 0;
@@ -1157,7 +1160,7 @@ fn agent_key(app: &mut App, i: usize, k: &KeyIn) -> bool {
             app.ui.agent_btn = 0;
         }
         // Past the last session: the notifications (under the main area).
-        Keysym::Down if !app.core.items.is_empty() => {
+        Keysym::Down if ui::feed_len(app) > 0 => {
             app.ui.agent_sel = None;
             app.ui.sel = Some(0);
         }
@@ -1188,7 +1191,7 @@ fn agent_key(app: &mut App, i: usize, k: &KeyIn) -> bool {
 /// Keys while the selection is outside the main list. True: handled.
 fn area_key(app: &mut App, area: Area, k: &KeyIn) -> bool {
     let nq = palette::quick_entries(app).len();
-    let n = app.core.items.len();
+    let n = ui::feed_len(app);
     let set = |app: &mut App, a: Area| {
         if let Some(p) = app.ui.pal.open.as_mut() {
             p.area = a;
@@ -1230,11 +1233,10 @@ fn area_key(app: &mut App, area: Area, k: &KeyIn) -> bool {
             if let Some(i) = app.ui.agent_sel {
                 return agent_key(app, i, k);
             }
-            let sel_notif = app
-                .ui
-                .sel
-                .and_then(|i| app.core.items.sorted().get(i).filter(|it| it.notif.is_some()).map(|it| it.id.clone()));
-            let sel_id = app.ui.sel.and_then(|i| app.core.items.sorted().get(i).map(|it| it.id.clone()));
+            let sel_notif =
+                app.ui.sel.and_then(|i| ui::feed(app).get(i).filter(|it| it.notif.is_some()).map(|it| it.id.clone()));
+            let sel_id = app.ui.sel.and_then(|i| ui::feed(app).get(i).map(|it| it.id.clone()));
+            let fold = ui::fold_selected(app);
             match k.sym {
                 Keysym::Left => {
                     set(app, Area::Main);
@@ -1252,6 +1254,7 @@ fn area_key(app: &mut App, area: Area, k: &KeyIn) -> bool {
                 Keysym::Down => {}
                 Keysym::Up if app.ui.sel.is_some_and(|s| s > 0) => app.ui.sel = app.ui.sel.map(|s| s - 1),
                 Keysym::Up => {}
+                Keysym::Return | Keysym::KP_Enter | Keysym::Right if fold => ui::toggle_quiet(app),
                 Keysym::Tab | Keysym::Right => {
                     if let Some(id) = &sel_notif {
                         ui::open_menu(app, id);
@@ -1265,7 +1268,7 @@ fn area_key(app: &mut App, area: Area, k: &KeyIn) -> bool {
                 Keysym::Delete | Keysym::BackSpace => {
                     if let Some(id) = sel_id {
                         ui::dismiss(app, &id);
-                        let n = app.core.items.len();
+                        let n = ui::feed_len(app);
                         app.ui.sel = app.ui.sel.filter(|_| n > 0).map(|s| s.min(n - 1));
                     }
                 }
@@ -1333,7 +1336,7 @@ pub fn scroll(app: &mut App, dy: f32) {
 
 /// Items changed while the card is open: keep the feed selection valid.
 pub fn items_changed(app: &mut App) {
-    let n = app.core.items.len();
+    let n = ui::feed_len(app);
     if let Some(s) = app.ui.sel {
         app.ui.sel = (n > 0).then(|| s.min(n - 1));
     }

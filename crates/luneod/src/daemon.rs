@@ -263,7 +263,7 @@ fn theme_file_changed(app: &mut App) {
 
 pub fn introspect(app: &App) -> Json {
     let c = &app.core;
-    json!({
+    let mut v = json!({
         "version": env!("CARGO_PKG_VERSION"),
         "pid": std::process::id(),
         "config": {
@@ -314,7 +314,9 @@ pub fn introspect(app: &App) -> Json {
         "hyprconf": crate::hyprconf::state(app),
         "setup": crate::setup::state(app),
         "actions": actions::list(),
-    })
+    });
+    v["digest"] = crate::notify::digest::state(app);
+    v
 }
 
 /// luneod main: everything on one calloop loop.

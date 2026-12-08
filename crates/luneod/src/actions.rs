@@ -442,6 +442,13 @@ pub const ACTIONS: &[Def] = &[
         run: notify_dnd,
     },
     Def {
+        name: "notify.summarize",
+        class: Class::ReadOnly,
+        summary: "Sum up the panel's notifications in one row on top (counts by importance, then a short AI summary)",
+        schema: schema::<Empty>,
+        run: notify_summarize,
+    },
+    Def {
         name: "notify.mute",
         class: Class::Reversible,
         summary: "Mute (panel only, no toast or sound) or unmute an app's notifications via a rule",
@@ -2700,6 +2707,15 @@ fn notify_reply(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         crate::notify::reply(app, &id, &p.text).map_err(failed)?;
     }
     Ok(Outcome { effect, inverse: None, key: None, state: json!({ "id": id }) })
+}
+
+fn notify_summarize(app: &mut App, _p: Json, dry: bool) -> Result<Outcome, Error> {
+    if !dry {
+        crate::notify::digest::summarize(app).map_err(failed)?;
+    }
+    let ai = app.core.config.ai.active().is_some();
+    let effect = if ai { "summary row added; the AI summary follows in a few seconds" } else { "summary row added (no AI provider: counts only)" };
+    Ok(Outcome { effect: effect.into(), inverse: None, key: None, state: json!({ "id": crate::notify::digest::ID }) })
 }
 
 fn notify_dnd(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {

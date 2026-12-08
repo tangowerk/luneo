@@ -86,11 +86,20 @@ pub enum Added {
 }
 
 impl Items {
-    /// Needs first (urgent first), then notices newest first.
+    /// Needs first (urgent first), then notices by triage (needs you, later, quiet; B-060),
+    /// newest first within each.
     pub fn sorted(&self) -> Vec<&Item> {
         let mut v: Vec<&Item> = self.list.iter().collect();
         v.sort_by_key(|i| {
-            (i.kind != Kind::Needs, i.kind == Kind::Needs && i.urgency != Urgency::Urgent, std::cmp::Reverse(i.created), std::cmp::Reverse(i.id.clone()))
+            let class = if i.kind == Kind::Needs { crate::notify::triage::Triage::Need } else { crate::notify::triage::of(i) };
+            (
+                i.kind != Kind::Needs,
+                i.kind == Kind::Needs && i.urgency != Urgency::Urgent,
+                i.id != crate::notify::digest::ID,
+                class,
+                std::cmp::Reverse(i.created),
+                std::cmp::Reverse(i.id.clone()),
+            )
         });
         v
     }
@@ -156,6 +165,14 @@ impl Items {
             self.rev += 1;
         }
         removed
+    }
+
+    /// New body text for an item (digest summary arriving later); keeps its place and state.
+    pub fn update_body(&mut self, id: &str, body: String) {
+        if let Some(i) = self.list.iter_mut().find(|i| i.id == id) {
+            i.body = body;
+            self.rev += 1;
+        }
     }
 
     pub fn set_unread(&mut self, id: &str) {

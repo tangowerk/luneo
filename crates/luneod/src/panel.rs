@@ -71,6 +71,10 @@ pub enum Hit {
     Item(String),
     Dismiss(String),
     ClearAll,
+    /// "N quiet" line: folds / unfolds the quiet notifications (B-060).
+    QuietFold,
+    /// Notifications header: AI summary of the feed (B-060).
+    Summarize,
     /// Inside the card where nothing reacts (a click there doesn't close it).
     Open,
     /// The card's search field (a click puts the keyboard back into it).
@@ -129,6 +133,12 @@ pub struct RowUi {
     pub media: Option<crate::media::View>,
     /// Leave preview images out (a row that doesn't fit with its image).
     pub no_preview: bool,
+    /// Quiet notifications left out of the feed: (count, first apps) for the fold line.
+    pub quiet: Option<(usize, String)>,
+    /// Quiet ones unfolded: the line before them folds them again.
+    pub quiet_open: bool,
+    /// The AI can summarize (a provider is configured).
+    pub can_summarize: bool,
 }
 
 #[derive(Default, Clone, Debug)]
@@ -757,7 +767,8 @@ pub fn paint_feed(
     let mut cy = y;
     let needs: Vec<(usize, &&Item)> = items.iter().enumerate().filter(|(_, i)| i.kind == Kind::Needs).collect();
     let notices: Vec<(usize, &&Item)> = items.iter().enumerate().filter(|(_, i)| i.kind == Kind::Notice).collect();
-    let limit = y + max_h - 24.0;
+    // Room kept for "+N more" and the fold line of the quiet ones.
+    let limit = y + max_h - 24.0 - if ru.quiet.is_some() { 30.0 } else { 0.0 };
     let mut hidden = 0;
     let head = |c: &mut Canvas, cy: f32, title: &str, n: usize| {
         let tw = c.text(x + pad, cy, &label(t, title), lf, t.muted);
@@ -785,20 +796,42 @@ pub fn paint_feed(
         c.rect(x, cy, w, t.border, t.line);
     }
     cy += pad + 6.0;
-    head(c, cy, "Notifications", notices.len());
-    if !notices.is_empty() {
+    let folded = ru.quiet.as_ref().map_or(0, |q| q.0);
+    head(c, cy, "Notifications", notices.len() + folded);
+    if !notices.is_empty() || folded > 0 {
         let sf = ui(t, t.fs_small, false);
         let caw = c.measure("Clear all", sf);
         c.text(x + w - pad - caw, cy, "Clear all", sf, t.muted);
         hits.push(x + w - pad - caw - 6.0, cy - 10.0, caw + 12.0, 20.0, Hit::ClearAll);
+        if ru.can_summarize && notices.len() + folded >= 2 {
+            let sw = c.measure("Summarize", sf);
+            let sx = x + w - pad - caw - 16.0 - sw;
+            c.text(sx, cy, "Summarize", sf, t.accent);
+            hits.push(sx - 6.0, cy - 10.0, sw + 12.0, 20.0, Hit::Summarize);
+        }
     }
     cy += 8.0;
-    if notices.is_empty() {
+    if notices.is_empty() && folded == 0 {
         cy += 16.0;
         c.text(x + pad, cy, "All clear", ui(t, t.fs_body, false), t.faint);
         cy += 16.0;
     }
+    let first_quiet = notices.iter().position(|(_, it)| crate::notify::triage::of(it) == crate::notify::triage::Triage::Quiet);
     for (n, (i, it)) in notices.iter().enumerate() {
+        if ru.quiet_open && first_quiet == Some(n) && cy + 28.0 <= limit {
+            // The unfolded quiet ones: a line that folds them again.
+            cy += 4.0;
+            c.rect(x + pad, cy, w - 2.0 * pad, t.border, t.line);
+            let q = notices.len() - n;
+            cy += 14.0;
+            let lw = c.text(x + pad, cy, &label(t, "Quiet"), lf, t.faint);
+            c.text(x + pad + lw + 8.0, cy, &q.to_string(), cf, t.faint);
+            let sf = ui(t, t.fs_small, false);
+            let fw2 = c.measure("Fold", sf);
+            c.text(x + w - pad - fw2, cy, "Fold", sf, t.muted);
+            hits.push(x, cy - 10.0, w, 20.0, Hit::QuietFold);
+            cy += 8.0;
+        }
         if cy + 60.0 > limit {
             hidden += 1;
             continue;
@@ -835,6 +868,27 @@ pub fn paint_feed(
         cy += 4.0;
         c.text(x + pad, cy + 8.0, &format!("+{hidden} more"), ui(t, t.fs_small, false), t.muted);
         cy += 20.0;
+    }
+    // Folded quiet notifications: one line (selectable as the row after the last item).
+    if let Some((q, apps)) = &ru.quiet {
+        let h = 30.0;
+        let m = c.mark();
+        if notices.len() + hidden > 0 {
+            c.rect(x + pad, cy, w - 2.0 * pad, t.border, t.line);
+        }
+        let mid = cy + h / 2.0;
+        let f = ui(t, t.fs_small, false);
+        let text = if apps.is_empty() { format!("{q} quiet") } else { format!("{q} quiet · {apps}") };
+        let tl = fit(c, &text, f, w - 2.0 * pad - 20.0);
+        c.text(x + pad, mid, &tl, f, t.muted);
+        let g = "\u{f0140}";
+        let gw = c.measure(g, icon(14.0));
+        c.text(x + w - pad - gw, mid, g, icon(14.0), t.faint);
+        if sel == Some(items.len()) {
+            selection(c, t, m, x, cy, w, h);
+        }
+        hits.push(x, cy, w, h, Hit::QuietFold);
+        cy += h;
     }
     cy + 6.0 - y
 }

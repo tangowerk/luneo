@@ -276,6 +276,7 @@ fn set_state(app: &mut App, s: State) {
     eprintln!("luneod: screen {}", match s { State::Locked => "locked", State::Unlocked => "unlocked", State::Locking => "locking" });
     match s {
         State::Locked => {
+            crate::notify::digest::away(app);
             if app.core.items.remove("lock-failed").is_some() {
                 app.items_changed(None);
             }
@@ -283,6 +284,7 @@ fn set_state(app: &mut App, s: State) {
         }
         State::Unlocked => {
             app.core.lock.since = None;
+            crate::notify::digest::back(app);
             release_sleep(app);
             // Hold the next sleep again until the lock is up.
             take_inhibitor(app);
@@ -292,6 +294,11 @@ fn set_state(app: &mut App, s: State) {
     set_locked_hint(app, s == State::Locked);
     crate::idle::lock_changed(app);
     broadcast(app);
+}
+
+/// The session is locked (or the lock is coming up).
+pub fn is_locked(app: &App) -> bool {
+    app.core.lock.state != State::Unlocked
 }
 
 fn broadcast(app: &mut App) {

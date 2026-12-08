@@ -549,6 +549,12 @@ pub struct NotifyCfg {
     pub max: u32,
     /// Per-app rules, first match wins: `[[notify.rule]] app = "Spotify" mute = true`.
     pub rule: Vec<RuleCfg>,
+    /// Sort notifications into needs you / later / quiet; quiet ones show no toast and fold
+    /// into one line in the panel (B-060).
+    pub triage: bool,
+    /// After an absence (lock, idle) with at least this many new notifications the AI writes a
+    /// digest (0: never).
+    pub digest_after: u32,
 }
 
 impl Default for NotifyCfg {
@@ -562,6 +568,8 @@ impl Default for NotifyCfg {
             sound_critical_file: String::new(),
             max: 100,
             rule: Vec::new(),
+            triage: true,
+            digest_after: 5,
         }
     }
 }
@@ -583,6 +591,9 @@ pub struct RuleCfg {
     /// false: never play a sound.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sound: Option<bool>,
+    /// Sort as "need", "later" or "quiet" instead of luneo's guess (B-060).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub triage: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]

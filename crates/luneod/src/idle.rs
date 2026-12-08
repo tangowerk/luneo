@@ -161,6 +161,9 @@ pub fn event(app: &mut App, which: Which, idle: bool) {
             Which::ScreenOff => screens_on(app),
             _ => {}
         }
+        if matches!(which, Which::Saver | Which::ScreenOff) {
+            crate::notify::digest::back(app);
+        }
         if !app.core.idle.idle[Which::Suspend.idx()] {
             cancel_recheck(app);
         }
@@ -177,6 +180,9 @@ fn fire(app: &mut App, which: Which) {
     if which == Which::Suspend && crate::lock::logind_idle_blocked(app) {
         schedule_recheck(app);
         return;
+    }
+    if matches!(which, Which::Saver | Which::ScreenOff) {
+        crate::notify::digest::away(app);
     }
     match which {
         // While locked luneo-lock shows it itself (layer surfaces are hidden under the lock).

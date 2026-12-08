@@ -172,3 +172,34 @@ fn host(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
     rest.split('/').next().unwrap_or(rest)
 }
+
+/// One blocking model call without tools and without streaming to the loop (digests, B-060):
+/// run it on its own thread. Looks the key up itself.
+pub fn complete(provider: &str, want_key: bool, mut req: Req) -> Result<String, String> {
+    if want_key && req.key.is_none() {
+        req.key = secret::lookup(provider)?;
+    }
+    let (url, headers, body) = llm::build(&req);
+    let mut r = agent().post(&url);
+    for (k, v) in &headers {
+        r = r.header(k, v);
+    }
+    let resp = r.send(body.to_string()).map_err(|e| format!("{}: {e}", host(&url)))?;
+    let status = resp.status().as_u16();
+    let mut reader = BufReader::new(resp.into_body().into_reader());
+    if !(200..300).contains(&status) {
+        let mut text = String::new();
+        let _ = reader.by_ref().take(64 * 1024).read_to_string(&mut text);
+        return Err(llm::error_message(status, &text));
+    }
+    let mut stream = llm::Stream::new(req.api);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line).map_err(|e| format!("reading the reply: {e}"))? == 0 {
+            break;
+        }
+        let _ = stream.line(line.trim_end());
+    }
+    Ok(stream.finish()?.text)
+}

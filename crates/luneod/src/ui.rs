@@ -50,6 +50,10 @@ pub struct Ui {
     pub saver: crate::saver::State,
     /// Hot corners (B-098).
     pub corners: crate::corners::State,
+    /// "While you were away" digest (B-060).
+    pub digest: crate::notify::digest::State,
+    /// Quiet notifications shown one by one instead of folded into one line (B-060).
+    pub quiet_open: bool,
     /// Selected feed row (index into the sorted items) while the card's selection is there.
     pub sel: Option<usize>,
     toasts: Vec<Toast>,
@@ -95,12 +99,58 @@ impl Ui {
 }
 
 pub fn row_ui(app: &App) -> RowUi {
+    let (_, quiet) = feed_split(app);
+    let quiet = (!quiet.is_empty() && !app.ui.quiet_open).then(|| {
+        let mut apps: Vec<&str> = Vec::new();
+        for i in &quiet {
+            let a = i.notif.as_ref().map_or(i.source.as_str(), |n| n.app.as_str());
+            if !a.is_empty() && !apps.contains(&a) {
+                apps.push(a);
+            }
+        }
+        let more = if apps.len() > 3 { ", …" } else { "" };
+        (quiet.len(), format!("{}{more}", apps.iter().take(3).copied().collect::<Vec<_>>().join(", ")))
+    });
     RowUi {
         menu: app.ui.menu.as_ref().map(|m| (m.id.clone(), m.entries.iter().map(|e| e.0.clone()).collect(), m.sel)),
         reply: app.ui.reply.clone(),
         media: crate::media::view(app),
         no_preview: false,
+        quiet,
+        quiet_open: app.ui.quiet_open,
+        can_summarize: app.core.config.ai.active().is_some(),
     }
+}
+
+/// The feed's items (sorted) and the quiet notifications folded out of it (B-060).
+fn feed_split(app: &App) -> (Vec<&crate::items::Item>, Vec<&crate::items::Item>) {
+    let all = app.core.items.sorted();
+    if app.ui.quiet_open || !app.core.config.notify.triage {
+        return (all, Vec::new());
+    }
+    all.into_iter().partition(|i| i.notif.as_ref().is_none_or(|n| n.triage != crate::notify::triage::Triage::Quiet))
+}
+
+/// The feed's rows as shown: quiet notifications left out while folded.
+pub fn feed(app: &App) -> Vec<&crate::items::Item> {
+    feed_split(app).0
+}
+
+/// Selectable feed rows: the items plus the fold line of the quiet ones.
+pub fn feed_len(app: &App) -> usize {
+    let (v, q) = feed_split(app);
+    v.len() + usize::from(!q.is_empty())
+}
+
+/// The selected feed row is the fold line.
+pub fn fold_selected(app: &App) -> bool {
+    let (v, q) = feed_split(app);
+    !q.is_empty() && app.ui.sel == Some(v.len())
+}
+
+pub fn toggle_quiet(app: &mut App) {
+    app.ui.quiet_open = !app.ui.quiet_open;
+    card::items_changed(app);
 }
 
 /// Repaint after configure / scale change.
@@ -514,7 +564,7 @@ pub fn dismiss(app: &mut App, id: &str) {
 pub fn feed_hit(app: &mut App, h: Hit) {
     match h {
         Hit::Item(id) => {
-            app.ui.sel = app.core.items.sorted().iter().position(|i| i.id == id);
+            app.ui.sel = feed(app).iter().position(|i| i.id == id);
             activate_and_close(app, &id);
         }
         Hit::Dismiss(id) => dismiss(app, &id),
@@ -526,6 +576,12 @@ pub fn feed_hit(app: &mut App, h: Hit) {
         Hit::ClearAll => {
             if app.core.items.clear() > 0 {
                 items_changed(app, None);
+            }
+        }
+        Hit::QuietFold => toggle_quiet(app),
+        Hit::Summarize => {
+            if let Err(e) = crate::notify::digest::summarize(app) {
+                eprintln!("luneod: {e}");
             }
         }
         Hit::Action(id, key) => {
@@ -577,7 +633,7 @@ fn start_reply(app: &mut App, id: &str) {
     if let Some(p) = app.ui.pal.open.as_mut() {
         p.area = palette::Area::Right;
     }
-    app.ui.sel = app.core.items.sorted().iter().position(|i| i.id == id);
+    app.ui.sel = feed(app).iter().position(|i| i.id == id);
     app.ui.menu = None;
     app.ui.reply = Some((id.to_string(), String::new()));
     card::refresh(app);
