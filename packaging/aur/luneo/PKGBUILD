@@ -1,7 +1,7 @@
 # Maintainer: tangowerk <254331885+tangowerk@users.noreply.github.com>
 pkgname=luneo
 _pkgname=luneo
-pkgver=0.1.1
+pkgver=0.1.2
 pkgrel=1
 pkgdesc='Desktop layer for Hyprland: panel, notifications, lock screen, capture, agents (daemon + CLI)'
 arch=(x86_64)
