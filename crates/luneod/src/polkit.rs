@@ -559,6 +559,8 @@ mod tests {
         let mut mine = PropMap::new();
         mine.insert("uid".into(), Variant(Box::new(unsafe { libc::getuid() })));
         let ids: Identities = vec![("unix-user".into(), root), ("unix-user".into(), mine)];
-        assert_eq!(users_of(&ids), vec![me, "root".to_string()]);
+        // As root (CI container) both identities are the same user and come out once.
+        let want = if me == "root" { vec![me] } else { vec![me, "root".to_string()] };
+        assert_eq!(users_of(&ids), want);
     }
 }

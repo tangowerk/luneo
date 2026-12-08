@@ -202,6 +202,11 @@ mod tests {
         assert!(s.starts_with("systemd-run --user --scope --quiet --collect --unit=app-luneo-kitty-"), "{s}");
         assert!(s.ends_with(" -- sh -c 'echo '\\''hi'\\'' && exec kitty'"), "{s}");
         assert_eq!(scoped("kitty", None, false), "kitty");
+        // The live run needs a systemd user manager (none in a CI container).
+        let user_bus = std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|d| std::path::Path::new(&d).join("systemd/private").exists());
+        if !user_bus {
+            return;
+        }
         let out = std::process::Command::new("sh").arg("-c").arg(scoped("cat /proc/self/cgroup", Some("t"), true)).output().unwrap();
         assert!(String::from_utf8_lossy(&out.stdout).contains("/app-luneo-t-"));
     }
