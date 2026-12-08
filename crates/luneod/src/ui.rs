@@ -627,9 +627,14 @@ fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
+/// Notification `id` takes an inline reply.
+pub fn can_reply(app: &App, id: &str) -> bool {
+    app.core.items.get(id).and_then(|i| i.notif.as_ref()).is_some_and(|n| n.reply.is_some())
+}
+
 /// Opens the inline reply field of notification `id` (keyboard mode, row selected).
-fn start_reply(app: &mut App, id: &str) {
-    if app.core.items.get(id).and_then(|i| i.notif.as_ref()).is_none_or(|n| n.reply.is_none()) {
+pub fn start_reply(app: &mut App, id: &str) {
+    if !can_reply(app, id) {
         return;
     }
     if !card::is_open(app) {

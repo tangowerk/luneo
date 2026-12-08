@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>luneo B-029 – text at scale 1.0</title>
+<style>
+  body { background:#111; color:#ccc; font:14px/1.5 "Adwaita Sans", sans-serif; margin:24px; }
+  h1 { font-size:18px; color:#e68e0d; margin:0 0 4px; }
+  p { margin:4px 0 16px; max-width:900px; }
+  img.px { image-rendering:pixelated; display:block; border:1px solid #333; }
+  .tabs button, #reveal-btn { background:#222; color:#ddd; border:1px solid #444; padding:6px 12px; font:inherit; cursor:pointer; }
+  .tabs button.on { border-color:#e68e0d; color:#e68e0d; }
+  #reveal { color:#4cc; margin-left:12px; }
+</style></head><body>
+<h1>Text at scale 1.0 (DP-2) — A or B?</h1>
+<p>The panel rendered offscreen at scale 1.0, once with each text renderer; everything else is
+identical. Text up to 14 px (rows, labels, hints) differs, the clock (40 px) is the same in both.
+Shown at exactly one image pixel per screen pixel: open this page on DP-2 (scale 1.0).
+<b>Space</b> or a click flips between A and B in place; <b>Z</b> toggles 2× zoom.</p>
+<p class="tabs"><button id="t-query" class="on">Search results</button> <button id="t-dash">Dashboard</button>
+ &nbsp; showing <b id="which">A</b></p>
+<img class="px" id="img">
+<p style="margin-top:16px"><button id="reveal-btn">Reveal which is which</button><span id="reveal"></span></p>
+<script>
+  let view = 'query', cur = 'a', zoom = 1;
+  const img = document.getElementById('img');
+  const show = () => {
+    img.src = cur + '-' + view + '.png';
+    document.getElementById('which').textContent = cur.toUpperCase();
+    for (const v of ['query', 'dash']) document.getElementById('t-' + v).classList.toggle('on', v === view);
+  };
+  // One image pixel per device pixel, whatever the output scale or browser zoom.
+  img.onload = () => { img.style.width = (img.naturalWidth * zoom / (window.devicePixelRatio || 1)) + 'px'; };
+  const flip = () => { cur = cur === 'a' ? 'b' : 'a'; show(); };
+  img.onclick = flip;
+  document.onkeydown = e => {
+    if (e.code === 'Space') { e.preventDefault(); flip(); }
+    if (e.code === 'KeyZ') { zoom = zoom === 1 ? 2 : 1; img.onload(); }
+  };
+  for (const v of ['query', 'dash']) document.getElementById('t-' + v).onclick = () => { view = v; show(); };
+  document.getElementById('reveal-btn').onclick = () => {
+    document.getElementById('reveal').textContent = 'A = GPU vector text, B = bitmap atlas (today\'s default)';
+  };
+  show();
+</script>
+</body></html>

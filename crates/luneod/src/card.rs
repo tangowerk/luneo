@@ -641,6 +641,12 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
     let fy = g.y + g.h - FOOT_H;
     c.rect(g.x, fy, g.w, t.border, t.line);
     let (mut hint, note, count) = palette::footer(p, ai.as_ref(), keyboard_area);
+    if keyboard_area == Area::Right
+        && app.ui.agent_sel.is_none()
+        && app.ui.sel.and_then(|i| ui::feed(app).get(i).map(|it| ui::can_reply(app, &it.id))).unwrap_or(false)
+    {
+        hint = hint.replacen("enter open", "enter open · shift+enter reply", 1);
+    }
     // The quick buttons have no labels: the selected one is named here.
     if keyboard_area == Area::Left
         && let Some(e) = v.quick.get(p.left_sel)
@@ -1258,6 +1264,13 @@ fn area_key(app: &mut App, area: Area, k: &KeyIn) -> bool {
                 Keysym::Tab | Keysym::Right => {
                     if let Some(id) = &sel_notif {
                         ui::open_menu(app, id);
+                    }
+                }
+                // Shift+Enter: reply inline, when the notification takes replies (B-080; plain
+                // letters go to the search, so no `r`).
+                Keysym::Return | Keysym::KP_Enter if k.shift && sel_notif.as_deref().is_some_and(|id| ui::can_reply(app, id)) => {
+                    if let Some(id) = &sel_notif {
+                        ui::start_reply(app, id);
                     }
                 }
                 Keysym::Return | Keysym::KP_Enter => {

@@ -27,6 +27,12 @@ use gpu::{Buf, Gpu, Grave, Push, Target, Tex};
 /// Largest logical font size drawn from the bitmap atlas (KC's blind A/B in M2b).
 pub const ATLAS_MAX_PX: f32 = 14.0;
 
+/// [`ATLAS_MAX_PX`], or `LUNEO_ATLAS_MAX_PX` for text comparisons (0: all vector, 99: all bitmap).
+fn atlas_max_px() -> f32 {
+    static V: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("LUNEO_ATLAS_MAX_PX").ok().and_then(|v| v.parse().ok()).unwrap_or(ATLAS_MAX_PX))
+}
+
 /// DRM fourcc of the images (`AR24`).
 pub const DRM_FORMAT_ARGB8888: u32 = u32::from_le_bytes(*b"AR24");
 
@@ -776,7 +782,7 @@ impl Canvas<'_> {
     fn draw_buffer(&mut self, buf: &Buffer, x: f32, top: f32, f: Font, colors: &[[f32; 4]]) -> (f32, f32) {
         let s = self.s;
         let (ox, oy) = (((x + self.dx) * s).round(), ((top + self.dy) * s).round());
-        let bitmap = f.size <= ATLAS_MAX_PX;
+        let bitmap = f.size <= atlas_max_px();
         let Content { fonts, swash, vector, atlas, insts, color_fonts, color_glyphs, next_color, free_slots, uploads, images, canvases, .. } =
             &mut *self.c;
         let (mut wmax, mut hmax) = (0.0f32, 0.0f32);

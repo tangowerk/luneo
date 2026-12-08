@@ -1661,7 +1661,11 @@ fn agent_entries(app: &App, rest: &str) -> Vec<Entry> {
         None => (rest, ""),
     };
     let name = name.to_lowercase();
-    app.core
+    if app.core.agents.list.is_empty() {
+        return vec![Entry::new(Kind::Action, "agent:none", "No Claude Code session running", "@name message replies to a session", Run::None)];
+    }
+    let out: Vec<Entry> = app
+        .core
         .agents
         .list
         .iter()
@@ -1678,7 +1682,11 @@ fn agent_entries(app: &App, rest: &str) -> Vec<Entry> {
             e.order = i as i64;
             e
         })
-        .collect()
+        .collect();
+    if out.is_empty() {
+        return vec![Entry::new(Kind::Action, "agent:none", format!("No session named {name}…"), "@ alone lists the sessions", Run::None)];
+    }
+    out
 }
 
 /// Entries computed from the query itself: prefixes and commands with arguments.
@@ -1824,7 +1832,7 @@ fn search(app: &mut App) {
     let Some(p) = app.ui.pal.open.as_ref() else { return };
     let picker = p.mode != Mode::All;
     let dynamic = if picker { Vec::new() } else { dynamic(app, &q) };
-    let prefixed = !picker && matches!(q.trim_start().chars().next(), Some('=' | '>' | '?' | '<'));
+    let prefixed = !picker && matches!(q.trim_start().chars().next(), Some('=' | '>' | '?' | '<' | '@'));
     let fr = app.ui.pal.frecency.as_ref();
     let Some(p) = app.ui.pal.open.as_mut() else { return };
     let mut scored: Vec<(f32, usize)> = Vec::new();
@@ -2668,6 +2676,16 @@ fn edit_at(app: &mut App, f: impl FnOnce(&mut String, &mut usize)) {
 
 /// Inserts `text` at the cursor.
 fn insert(app: &mut App, text: &str) {
+    // In the AI conversation an empty follow-up that starts with `@` addresses a Claude Code
+    // session instead (the `<` would send it to the AI, friction #31): the query becomes `@…`.
+    if text.starts_with('@')
+        && ai_view(app)
+        && let Some(p) = app.ui.pal.open.as_mut()
+        && p.query.trim() == "<"
+    {
+        p.query.clear();
+        p.cursor = 0;
+    }
     edit_at(app, |q, c| {
         q.insert_str(*c, text);
         *c += text.len();
