@@ -1,18 +1,35 @@
 # luneo
 
-A desktop layer for Arch Linux + Hyprland: OSD, a panel (search + dashboard), notifications,
-lock, window management and AI actions in one small Rust daemon. Goals: low memory (the whole
-layer well below 50 MB PSS), no wakeups while idle, one consistent style, every change undoable.
+A desktop layer for Arch Linux + Hyprland in one small Rust daemon: a panel with search and
+dashboard, notifications, lock screen, capture and recording, settings for Hyprland, and AI
+agents that can see and drive the desktop. Goals: low memory (the whole layer well below 50 MB
+PSS), no wakeups while idle, one consistent style, every change undoable.
 
-**Status: experimental.** The renderer, the OSD, the daemon skeleton (IPC, actions with undo,
-config, Hyprland/PipeWire/brightness sources) the panel on Super+Space (search over apps, windows, actions, settings, calculator, shell,
-web search and key binds, around it clock, status, quick settings, media and notifications;
-toasts; battery/network/VPN via UPower and NetworkManager (Tailscale on/off from the network mode), high load via kernel PSI) and AI
-input (`<` in the search: natural language → actions, one undo per request; OpenAI-compatible
-and Anthropic endpoints or the local Claude Code CLI), an MCP server for agents and a
-notification server (freedesktop spec 1.2: actions, markup, progress, inline reply, sounds, do
-not disturb, per-app rules) with app icons and notification images, and the lock screen with
-the idle chain, the polkit agent and `luneo uninstall --restore` exist. Not ready for daily use.
+![The panel (Super+Space): search, clock, switches, status chips, gauges, workspaces, notifications and agents](docs/screenshots/panel.png)
+
+## What it does
+- **Panel** on Super+Space: search over apps, windows, actions, settings, key binds, emoji,
+  clipboard history; calculator, shell and web search; workspace overview with window
+  previews; quick settings for audio, network (incl. Tailscale) and Bluetooth; media; music
+  from YouTube.
+- **Notifications**: a freedesktop notification server (actions, inline reply, images,
+  sounds, do not disturb, per-app rules) with toasts.
+- **Lock and idle**: lock screen with fingerprint, polkit agent, idle chain, screensaver.
+- **Capture**: screenshots, OCR, annotation editor, screen recording (Vulkan Video, VA-API or
+  x264) with webcam picture.
+- **Setup**: every Hyprland option, monitors, key binds, rules, animations, workspaces per
+  monitor, hot corners, focus effects, themes and backgrounds; luneo generates the Hyprland
+  config from `luneo.toml`.
+- **Agents**: Claude Code sessions in the panel (state, questions with Allow/Deny, reply,
+  diff), an MCP server with desktop tools for agents, and AI input in the search (`<`).
+- **Undo**: every change luneo makes can be taken back with Super+Ctrl+Z (`luneo undo`).
+
+| Themes | Setup |
+|---|---|
+| ![Theme picker](docs/screenshots/themes.png) | ![Setup → Desktop](docs/screenshots/setup.png) |
+
+**Status: early (0.1).** It runs daily on one laptop with an external monitor; other
+hardware is untested. Expect rough edges and say what breaks in an issue.
 
 ## Layout
 - `crates/render`: Vulkan renderer (SDF shapes, glyph atlas for small text, GPU vector text),
@@ -28,23 +45,34 @@ the idle chain, the polkit agent and `luneo uninstall --restore` exist. Not read
 - `spike/`, `mockups/`, `docs/`: measurement references, style mockups, analysis and results.
 
 ## Install (Arch Linux)
-luneo is not in the AUR; the package recipe lives in this repository. Build and install it with
-`makepkg` (it pulls the current `main` from GitHub and installs to `/usr`):
+luneo is not in the AUR; the package recipes live in this repository.
+
+**Release package**: download `luneo-<version>-1-x86_64.pkg.tar.zst` from the
+[latest release](https://github.com/tangowerk/luneo/releases/latest) (built by GitHub Actions,
+checksums in `sha256sums.txt`) and install it:
 
 ```sh
-git clone https://github.com/tangowerk/luneo.git
-cd luneo/packaging/aur/luneo-git
-makepkg -si                         # build dependencies come from the official repos
+sudo pacman -U luneo-0.1.0-1-x86_64.pkg.tar.zst
 systemctl --user enable --now luneod
 luneo doctor                        # what is still missing (optional packages, MCP for Claude Code)
 ```
 
-Update later with `git pull` in the clone and `makepkg -si` again (the version is taken from the
-latest commit). The package ships the lock screen's PAM file, the root helpers with their polkit
-actions and luneo's data; optional features list their packages as optdepends. Before removing
-the package run `luneo uninstall` as your user (it undoes luneo's changes in your home), then
-`sudo pacman -R luneo-git`. AUR helpers can build the same directory (`paru -Bi .` or
-`yay -Bi .`).
+**From source**: `packaging/aur/luneo` builds the latest release tag, `packaging/aur/luneo-git`
+the current `main`:
+
+```sh
+git clone https://github.com/tangowerk/luneo.git
+cd luneo/packaging/aur/luneo        # or luneo-git
+makepkg -si                         # build dependencies come from the official repos
+systemctl --user enable --now luneod
+```
+
+Update a `-git` build with `git pull` in the clone and `makepkg -si` again. The package ships
+the lock screen's PAM file, the root helpers with their polkit actions and luneo's data;
+optional features list their packages as optdepends. Before removing the package run
+`luneo uninstall` as your user (it undoes luneo's changes in your home), then
+`sudo pacman -R luneo` (or `luneo-git`). AUR helpers can build the same directories
+(`paru -Bi .` or `yay -Bi .`).
 
 ## Build
 Needs Rust (2024 edition), `shaderc` (glslc), `clang` (pipewire-rs bindings), `opus`, and the

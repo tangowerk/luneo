@@ -101,6 +101,12 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
     );
     let icd = std::fs::read_dir("/usr/share/vulkan/icd.d").map(|d| d.flatten().any(|e| !e.file_name().to_string_lossy().contains("lvp"))).unwrap_or(false);
     push("vulkan", "Core", "Vulkan driver", "luneo draws with the GPU", ok(icd), if icd { "found".into() } else { "no Vulkan driver (vulkan-radeon, vulkan-intel or nvidia-utils)".into() }, None);
+    // Fonts the themes name (cosmic-text finds them through fontconfig's directories).
+    let font = |prefix: &str| font_file(prefix);
+    let adw = font("AdwaitaSans-");
+    push("font-adwaita", "Core", "Adwaita Sans", "text of the panel, toasts and lock screen", ok(adw), if adw { "found".into() } else { "missing: other fonts stand in, text looks off".into() }, Some("adwaita-fonts"));
+    let jb = font("JetBrainsMonoNerdFont");
+    push("font-jetbrains", "Core", "JetBrainsMono Nerd Font", "icons and the monospace theme", ok(jb), if jb { "found".into() } else { "missing: icons show as boxes".into() }, Some("ttf-jetbrains-mono-nerd"));
     let pam = Path::new("/etc/pam.d/luneo").is_file();
     push("pam", "Core", "PAM service", "the lock screen and polkit dialog check your password", ok(pam), if pam { "/etc/pam.d/luneo".into() } else { "missing: sudo install -m644 pam/luneo /etc/pam.d/luneo (the package installs it)".into() }, None);
     match daemon.and_then(|d| d.pointer("/polkit")) {
@@ -221,4 +227,18 @@ mod tests {
         assert!(packages(&fake, true).contains(&"pkg-x"));
         assert!(!packages(&fake, false).contains(&"pkg-x"));
     }
+}
+
+/// A font file whose name starts with `prefix` in the system or user font directories.
+fn font_file(prefix: &str) -> bool {
+    fn walk(dir: &Path, prefix: &str, depth: u8) -> bool {
+        let Ok(rd) = std::fs::read_dir(dir) else { return false };
+        rd.flatten().any(|e| {
+            let p = e.path();
+            if p.is_dir() { depth > 0 && walk(&p, prefix, depth - 1) } else { e.file_name().to_string_lossy().starts_with(prefix) }
+        })
+    }
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+    let data = std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from).unwrap_or_else(|| home.join(".local/share"));
+    [Path::new("/usr/share/fonts").to_path_buf(), data.join("fonts"), home.join(".fonts")].iter().any(|d| walk(d, prefix, 3))
 }

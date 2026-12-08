@@ -24,6 +24,7 @@ that needs root, a system package or a system service adds its row here when it 
 | `tailscaled` running and `tailscale set --operator=$USER` | optional: Tailscale on/off from the panel (network mode, `network.tailscale`): luneo writes `WantRunning` through tailscaled's local API, which needs root or the operator user | `luneo doctor` (tailscaled, tailscale-operator), `introspect .tailscale` | `sudo systemctl enable --now tailscaled; sudo tailscale set --operator=$USER` | not shipped (Tailscale is the user's choice); doctor says what is missing |
 | swap ≥ RAM + `resume=` on the kernel command line | hibernate (B-059) | logind `CanHibernate` = yes | present (32 GB swap partition) | note in the README; luneo only offers hibernate when logind says yes |
 | `/usr/local/lib/luneo/browser-color` + `/etc/sudoers.d/luneo-browser-color` | Chrome theme colour (M8d) | `introspect .apptheme` | `sudo scripts/install-browser-helper.sh` | `/usr/lib/luneo/browser-color` + polkit action `org.luneo.browser-color` (allow_active yes; luneod uses pkexec when the action file exists) |
+| `adwaita-fonts`, `ttf-jetbrains-mono-nerd` | text (Adwaita Sans) and icons/monospace theme (JetBrainsMono Nerd Font) | `luneo doctor` (font-adwaita, font-jetbrains) | present | `depends` |
 | `/etc/pam.d/luneo` | lock screen and polkit dialog password check (M7a) | file present | `sudo install -m644 pam/luneo /etc/pam.d/luneo` | `/etc/pam.d/luneo` (backup) |
 | `systemd-run` (systemd) | each app in its own scope (B-049) | `command -v systemd-run` | present | — (systemd) |
 | `tesseract` + data (`tesseract-data-eng`, plus the user's language, e.g. `-deu`) | text recognition in captures (`auto` reads the keyboard layout's language first, then English) | `tesseract --list-langs` | present | `optdepends` |
@@ -31,7 +32,7 @@ that needs root, a system package or a system service adds its row here when it 
 | hyprland-protocols (CTM XML) | nightlight (B-083) | — | vendored in the repo, build only | — |
 
 Helper paths: luneod tries `/usr/lib/luneo` (package) before `/usr/local/lib/luneo` (scripts/)
-(`luneo_proto::helper`). The package: `packaging/aur/luneo-git/PKGBUILD` (B-047), local test build
+(`luneo_proto::helper`). The packages: `packaging/aur/luneo/PKGBUILD` (release tag) and `packaging/aur/luneo-git/PKGBUILD` (B-047), local test build
 `scripts/test-pkgbuild.sh`.
 
 ## Changes to other programs' configs in the user's home

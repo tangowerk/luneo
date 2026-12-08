@@ -198,6 +198,24 @@ impl AsFd for Fd {
 
 type Objects = HashMap<Path<'static>, HashMap<String, PropMap>>;
 
+/// Guest hook for screenshots (README): `LUNEO_GUEST_ANON=1` on a guest luneod shows the real
+/// devices under generic names, without addresses. Never honoured outside a guest.
+fn anonymous() -> bool {
+    crate::guest() && std::env::var_os("LUNEO_GUEST_ANON").is_some_and(|v| v == "1")
+}
+
+fn anon_name(icon: Option<&str>) -> String {
+    match icon.unwrap_or("") {
+        i if i.contains("headset") || i.contains("headphone") => "Headphones",
+        i if i.contains("keyboard") => "Keyboard",
+        i if i.contains("mouse") => "Mouse",
+        i if i.contains("phone") => "Phone",
+        i if i.contains("audio") => "Speaker",
+        _ => "Device",
+    }
+    .into()
+}
+
 impl Bluetooth {
     fn read(&self) -> Result<(Option<Adapter>, Vec<Device>), String> {
         let p = self.conn.with_proxy(BLUEZ, "/", TIMEOUT);
@@ -224,10 +242,14 @@ impl Bluetooth {
                 if prop_cast::<Path>(d, "Adapter").map(|p| p.to_string()).as_deref() != Some(a.path.as_str()) {
                     return None;
                 }
-                let address = prop_cast::<String>(d, "Address").cloned().unwrap_or_default();
+                let mut address = prop_cast::<String>(d, "Address").cloned().unwrap_or_default();
+                let mut name = prop_cast::<String>(d, "Alias").cloned().unwrap_or_else(|| address.clone());
+                if anonymous() {
+                    (name, address) = (anon_name(prop_cast::<String>(d, "Icon").map(String::as_str)), "00:00:00:00:00:00".into());
+                }
                 Some(Device {
                     path: path.to_string(),
-                    name: prop_cast::<String>(d, "Alias").cloned().unwrap_or_else(|| address.clone()),
+                    name,
                     named: prop_cast::<String>(d, "Name").is_some(),
                     icon: prop_cast::<String>(d, "Icon").cloned().unwrap_or_default(),
                     paired: prop_cast::<bool>(d, "Paired").copied().unwrap_or(false) || prop_cast::<bool>(d, "Bonded").copied().unwrap_or(false),

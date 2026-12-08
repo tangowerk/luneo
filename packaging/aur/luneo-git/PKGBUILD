@@ -8,10 +8,12 @@ arch=(x86_64)
 url='https://github.com/tangowerk/luneo'
 license=(GPL-3.0-only)
 # Linked: dbus … opus, libgcc, glibc. Loaded or run at runtime (namcap can't see them):
-# vulkan-icd-loader + a driver, hyprland, upower, polkit (pkexec, agent), glib2 (gsettings), bash.
+# vulkan-icd-loader + a driver, hyprland, upower, polkit (pkexec, agent), glib2 (gsettings), bash,
+# the fonts the themes name.
 depends=(
   dbus libpipewire libxkbcommon openssl pam systemd-libs opus libgcc glibc
   vulkan-icd-loader vulkan-driver hyprland upower polkit glib2 bash
+  adwaita-fonts ttf-jetbrains-mono-nerd
 )
 makedepends=(git cargo shaderc clang pkgconf)
 optdepends=(

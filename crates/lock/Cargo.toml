@@ -4,6 +4,7 @@ description = "luneo's lock screen: ext-session-lock client with PAM password an
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
 luneo-render = { path = "../render" }
