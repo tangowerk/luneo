@@ -1467,6 +1467,7 @@ fn send_keys_as(app: &mut App, seq: &[(Vec<usize>, xkb::Keysym)], text: bool) ->
         pref.retain(|&s, _| xkb::keysym_to_utf32(xkb::Keysym::new(s)) < 0x20);
     }
     let (map, codes) = make_keymap_fixed(&fixed, &syms, &pref)?;
+    let new_map = app.cap.ctl.kb_map != map;
     let kb = keyboard(app, &map)?;
     let base = held_mask(app);
     // A new keymap resets the compositor's modifier state: held modifiers again.
@@ -1474,6 +1475,15 @@ fn send_keys_as(app: &mut App, seq: &[(Vec<usize>, xkb::Keysym)], text: bool) ->
         kb.modifiers(base, 0, 0, 0);
     }
     let mut t = now_ms();
+    // While any key is held (the user's push-to-talk key, or the agent's), Hyprland reads the
+    // first key after a keymap change with the old keymap: it got lost ("eute" for "Heute",
+    // dictated parts without their joining space). A Shift tap first is Shift in any keymap.
+    if new_map && !app.cap.ctl.held_mods.contains(&0) {
+        kb.key(t, MODS[0].2, 1);
+        kb.key(t, MODS[0].2, 0);
+        kb.modifiers(base, 0, 0, 0);
+        t += 1;
+    }
     for (mods, sym) in seq {
         let code = codes[&sym.raw()];
         let mut mask = 0;

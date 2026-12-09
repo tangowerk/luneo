@@ -60,9 +60,11 @@ max_s = 120            # longest recording
 Why Menu (KC, 2026-12-09: one key instead of a combo): a single key leaves no modifier held, so
 typing can go on during push-to-talk; Linux desktops barely use it (some apps open a context menu,
 also reachable by right click or Shift+F10). The Fn key never reaches the computer. Guest check:
-held Menu types each part while held. Open: with luneo's own virtual keyboard holding Menu the
-first typed character was lost once ("eute"); the real key is held on the physical keyboard (watch
-in KC's test).
+held Menu types each part while held. While any key is held, Hyprland read the first key after
+a new keymap of luneo's virtual keyboard with the old one: the first character of each typed part
+was lost ("eute", and on KC's real keyboard every joining space: "Test.mit"). The virtual keyboard
+now taps Shift after a keymap change (Shift in any keymap); guest: three runs of typing around a
+held key and a held-Menu dictation complete.
 
 The bind lives in the generated Hyprland config (`assets/hypr/defaults.toml`); change it in
 Setup → Keys. A different held key needs its keysym in the command (`dictate start <keysym>`).
