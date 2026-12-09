@@ -7,7 +7,9 @@ does the recognition. Decisions: SPEC 2026-12-09.
 
 | Trigger | What happens |
 |---|---|
-| Hold **Super+<** (the key left of Y/Z on ISO keyboards) | Push-to-talk: records while `<` is held. Let go of Super and keep only `<` held: the text is typed while you speak. With Super still held it waits and appears on release. |
+| Hold **Menu** (the key between right Alt and right Ctrl on full keyboards) | Push-to-talk: records while held; no modifier is down, so the text is typed while you speak. |
+| Tap **Menu** | Records until a pause (`silence_ms`); another press stops it. |
+| Hold **Super+<** (laptops without a Menu key; the key left of Y/Z on ISO keyboards) | Push-to-talk: records while `<` is held. Let go of Super and keep only `<` held: the text is typed while you speak. With Super still held it waits and appears on release. |
 | Tap **Super+<** (shorter than `tap_ms`) | Records until a pause (`silence_ms` after speech was heard); another press stops it. |
 | `luneo dictate [start [KEYSYM]\|toggle\|stop\|cancel\|last\|undo]` | The same from a shell or another bind; `start less` watches the `<` key like the bind. |
 
@@ -54,6 +56,13 @@ max_s = 120            # longest recording
 [dictation.replace]    # whole words, any case (FastFlowLM ignores Whisper's prompt)
 "Bild" = "Build"
 ```
+
+Why Menu (KC, 2026-12-09: one key instead of a combo): a single key leaves no modifier held, so
+typing can go on during push-to-talk; Linux desktops barely use it (some apps open a context menu,
+also reachable by right click or Shift+F10). The Fn key never reaches the computer. Guest check:
+held Menu types each part while held. Open: with luneo's own virtual keyboard holding Menu the
+first typed character was lost once ("eute"); the real key is held on the physical keyboard (watch
+in KC's test).
 
 The bind lives in the generated Hyprland config (`assets/hypr/defaults.toml`); change it in
 Setup → Keys. A different held key needs its keysym in the command (`dictate start <keysym>`).

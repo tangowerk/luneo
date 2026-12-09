@@ -212,12 +212,18 @@ desc = "Mute microphone"
 luneo = "mic toggle"
 locked = true
 
-# Dictation (B-061): hold to talk; a tap dictates until a pause, another press stops. The key is
-# the one left of Y/Z on ISO keyboards (< on a German layout); `less` is its keysym, watched
-# while held.
+# Dictation (B-061): hold to talk; a tap dictates until a pause, another press stops. The main key
+# is Menu (between right Alt and Ctrl on full keyboards, code 135): a single key, so no modifier
+# is held and the text is typed while you speak. Laptops without it: Super + the key left of Y/Z
+# (< on a German layout). The keysym in the command is the key watched while held.
+[[hypr.bind]]
+keys = "code:135"
+desc = "Dictate (hold to talk, tap: until a pause)"
+luneo = "dictate start Menu"
+
 [[hypr.bind]]
 keys = "SUPER + code:94"
-desc = "Dictate (hold to talk, tap: until a pause)"
+desc = "Dictate (laptop keyboards without a Menu key)"
 luneo = "dictate start less"
 
 [[hypr.bind]]
