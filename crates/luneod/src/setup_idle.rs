@@ -345,7 +345,7 @@ pub fn snapshot_state(app: &mut App, which: &str) {
 // ---------------------------------------------------------------------------------------------
 // Paint
 
-fn toggle(c: &mut Canvas, t: &Theme, x: f32, cy: f32, on: bool) {
+pub(crate) fn toggle(c: &mut Canvas, t: &Theme, x: f32, cy: f32, on: bool) {
     let (tw, th) = (34.0, 16.0);
     c.border(x, cy - th / 2.0, tw, th, t.radius.min(8.0), 1.0, if on { t.accent } else { t.line_strong });
     let kx = if on { x + tw - 13.0 } else { x + 3.0 };

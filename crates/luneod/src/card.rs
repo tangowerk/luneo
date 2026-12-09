@@ -545,8 +545,8 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
 
     // Setup: the search on top, the setup body, the footer (no status line).
     if p.mode == palette::Mode::Setup {
-        palette::paint_input(c, t, p, g.x + gap, g.y, g.w - 2.0 * gap, SEARCH_H);
-        hits.push(g.x + gap, g.y, g.w - 2.0 * gap, SEARCH_H, Hit::Search);
+        palette::paint_input(c, t, p, g.x + gap, g.y, g.w - 2.0 * gap, SEARCH_H, crate::dictate::mic(app));
+        search_hits(app, g, gap, &mut hits);
         c.rect(g.x, g.y + SEARCH_H, g.w, t.border, t.line);
         let by = g.y + SEARCH_H + t.border;
         crate::setup::paint(c, t, app, g.x, by, g.w, g.y + g.h - FOOT_H - by, &mut hits);
@@ -570,8 +570,8 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
     let date_f = panel::ui(t, t.fs_body, false);
     let clock_col = if t.accent_figures { t.accent } else { t.text };
     let sv = StatusView { load: &v.load, sys: v.sys.as_ref() };
-    palette::paint_input(c, t, p, g.x + gap, g.y, g.w - 2.0 * gap, SEARCH_H);
-    hits.push(g.x + gap, g.y, g.w - 2.0 * gap, SEARCH_H, Hit::Search);
+    palette::paint_input(c, t, p, g.x + gap, g.y, g.w - 2.0 * gap, SEARCH_H, crate::dictate::mic(app));
+    search_hits(app, g, gap, &mut hits);
     c.rect(g.x, g.y + SEARCH_H, g.w, t.border, t.line);
     let cy = g.y + SEARCH_H + STATUS_H / 2.0;
     let lx = g.x + gap + 8.0;
@@ -717,6 +717,14 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
     card_box(c, t, g, start, &mut hits);
     panel::leave(c);
     hits
+}
+
+/// The search field and, with dictation on, its microphone at the right end.
+fn search_hits(app: &App, g: &Geo, gap: f32, hits: &mut Hits) {
+    hits.push(g.x + gap, g.y, g.w - 2.0 * gap, SEARCH_H, Hit::Search);
+    if crate::dictate::mic(app).is_some() {
+        hits.push(g.x + g.w - gap - palette::MIC_W, g.y + 4.0, palette::MIC_W, SEARCH_H - 8.0, Hit::Mic);
+    }
 }
 
 /// What reacts to a click: everything but the card's background and the AI's text lines.
@@ -927,6 +935,12 @@ pub fn rows(app: &App) -> Vec<Json> {
                 }
             }
             Hit::Search => push("panel:search".into(), "Search field".into(), "Search", json!({})),
+            Hit::Mic => push(
+                "panel:mic".into(),
+                "Dictate into the search field".into(),
+                "Search",
+                json!({ "recording": crate::dictate::mic(app) == Some(true) }),
+            ),
             Hit::Quick(i) => {
                 if let Some((k, title)) = quick_name(*i) {
                     let opens = palette::quick_entries(app).get(*i).is_some_and(palette::quick_opens);
@@ -1068,6 +1082,10 @@ pub fn click(app: &mut App, x: f32, y: f32) {
             run_quick(app, i, false);
         }
         Some(Hit::Open) => {}
+        Some(Hit::Mic) => {
+            crate::dictate::mic_toggle(app);
+            refresh(app);
+        }
         Some(Hit::Search) => {
             if let Some(p) = app.ui.pal.open.as_mut()
                 && p.area != Area::Main
@@ -1477,6 +1495,8 @@ pub fn snapshot(app: &mut App, scale: f32, query: &str) -> Result<Vec<(String, (
         ("setup-desktop-effects".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-idle".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-idle-saver".into(), palette::Mode::Setup, String::new(), (ow, oh)),
+        ("setup-dictation".into(), palette::Mode::Setup, String::new(), (ow, oh)),
+        ("setup-dictation-replace".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-system".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-battery".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-fingerprint".into(), palette::Mode::Setup, String::new(), (ow, oh)),

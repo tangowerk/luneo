@@ -79,6 +79,8 @@ pub enum Hit {
     Open,
     /// The card's search field (a click puts the keyboard back into it).
     Search,
+    /// The microphone at the end of the search field: dictation into the field on/off.
+    Mic,
     /// Row of the card's main list (index into the shown list).
     Row(usize),
     /// A line of the AI conversation (index into all its lines).

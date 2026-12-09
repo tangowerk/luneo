@@ -3771,8 +3771,24 @@ fn chip(c: &mut Canvas, t: &Theme, x: f32, cy: f32, s: &str) -> f32 {
     lw + 32.0
 }
 
-/// The search field in the box (x, y, w, h): glyph, mode chip, query with its cursor, hints.
-pub fn paint_input(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32, w: f32, h: f32) {
+/// Width of the microphone at the right end of the search field.
+pub const MIC_W: f32 = 40.0;
+
+/// The search field in the box (x, y, w, h): glyph, mode chip, query with its cursor, hints, and
+/// with `mic` (dictation on) the microphone at the right end (`Some(true)`: recording into it).
+#[allow(clippy::too_many_arguments)]
+pub fn paint_input(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32, w: f32, h: f32, mic: Option<bool>) {
+    if let Some(rec) = mic {
+        let (mx, cy) = (x + w - MIC_W, y + h / 2.0);
+        let gf = Font { family: crate::theme::ICON_FONT, size: 18.0, weight: 400 };
+        let gw = c.measure("\u{f036c}", gf);
+        if rec {
+            let d = 30.0;
+            c.rrect(mx + (MIC_W - d) / 2.0, cy - d / 2.0, d, d, d / 2.0, t.accent);
+        }
+        c.text(mx + (MIC_W - gw) / 2.0, cy, "\u{f036c}", gf, if rec { t.on_accent } else { t.muted });
+    }
+    let w = if mic.is_some() { w - MIC_W } else { w };
     let qf = ui_font(t, t.fs_large, false);
     let cy = y + h / 2.0;
     let mut tx = x + 8.0;

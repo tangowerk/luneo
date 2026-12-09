@@ -11,6 +11,7 @@ does the recognition. Decisions: SPEC 2026-12-09.
 | Tap **Menu** | Records until a pause (`silence_ms`); another press stops it. |
 | Hold **Super+<** (laptops without a Menu key; the key left of Y/Z on ISO keyboards) | Push-to-talk: records while `<` is held. Let go of Super and keep only `<` held: the text is typed while you speak. With Super still held it waits and appears on release. |
 | Tap **Super+<** (shorter than `tap_ms`) | Records until a pause (`silence_ms` after speech was heard); another press stops it. |
+| The **microphone** at the right end of the panel's search field | Dictates into the field until a pause (also after `<` for the AI); a second click stops. Filled in the accent colour while it records. Hidden with dictation off. MCP ref `panel:mic`. |
 | `luneo dictate [start [KEYSYM]\|toggle\|stop\|cancel\|last\|undo]` | The same from a shell or another bind; `start less` watches the `<` key like the bind. |
 
 Where the text goes, decided when recording starts:
@@ -34,6 +35,17 @@ The OSD shows "Recording" with a level bar (accent icon); with `preview` (defaul
 words recognised so far instead, newest at the right (the part being spoken is recognised again
 about every second and its words may still change), then "Transcribing…" or the text with "…". Problems show in
 the OSD and in `luneo --json introspect | jq .dictation` (`error`, `timing`).
+
+## Setup → Dictation
+
+Setup's luneo block has a Dictation page (`setup_dictate.rs`, after Idle): dictation on/off, the
+speech service's state (local endpoints are checked, last timing), language (automatic = luneo's
+language, or a fixed one), live words, the pause that sends a part, the pause that ends a tapped
+dictation, speech above room noise, longest recording, warm-up, and the replacements (Delete
+removes one; typing `word = replacement` + Enter on the last row adds one). Everything goes
+through `config.set` / `config.unset` (journalled, `luneo undo`); endpoint and model stay in
+luneo.toml. Snapshots: `card-setup-dictation{,-replace}-<theme>.pam`; introspect
+`.setup.dictation`. Search words: dictation, speech, voice, microphone, whisper, Diktat, Sprache.
 
 ## Config
 

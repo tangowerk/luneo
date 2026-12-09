@@ -283,6 +283,13 @@ pub fn state_json(app: &App) -> Json {
     })
 }
 
+impl State {
+    /// Timings of the last part: audio ms, server ms.
+    pub fn timing(&self) -> Option<(u64, u64)> {
+        self.timing
+    }
+}
+
 /// Action state: nothing (the text never goes back to the caller; `luneo introspect` shows it).
 pub fn state_json_empty() -> Json {
     Json::Null
@@ -290,6 +297,28 @@ pub fn state_json_empty() -> Json {
 
 pub fn is_recording(app: &App) -> bool {
     app.core.dictate.rec.is_some()
+}
+
+/// The panel's microphone: None with dictation off, else whether it records into the panel.
+pub fn mic(app: &App) -> Option<bool> {
+    app.core.config.dictation.enabled.then(|| app.core.dictate.rec.as_ref().is_some_and(|r| r.dest == Dest::Panel))
+}
+
+/// The panel's microphone was clicked: stop a running dictation, else dictate into the panel
+/// until a pause.
+pub fn mic_toggle(app: &mut App) {
+    if is_recording(app) {
+        stop(app);
+    } else if let Err(e) = start(app, None) {
+        crate::setup::note(app, &e, true);
+    }
+}
+
+/// The microphone in an open panel follows the recording.
+fn refresh_card(app: &mut App) {
+    if crate::card::is_open(app) {
+        crate::card::refresh(app);
+    }
 }
 
 /// Starts recording. `hold`: keysym of the held key (push-to-talk). Pressing again while a
@@ -353,12 +382,14 @@ pub fn start(app: &mut App, hold: Option<String>) -> Result<String, String> {
     });
     show(app, "Recording", Some(0));
     schedule_tick(app);
+    refresh_card(app);
     Ok(format!("recording ({})", if mode == Mode::Hold { "hold" } else { "until a pause" }))
 }
 
 /// Stops recording and sends the clip for recognition (if it holds speech).
 pub fn stop(app: &mut App) -> String {
     let Some(mut rec) = app.core.dictate.rec.take() else { return "not recording".into() };
+    refresh_card(app);
     if let Some(t) = rec.tick.take() {
         app.handle().remove(t);
     }
@@ -450,6 +481,7 @@ fn feed_test_file(rec: &mut Rec, upto: Option<Duration>) -> Result<(), String> {
 /// Drops the recording without recognition.
 pub fn cancel(app: &mut App) -> String {
     let Some(mut rec) = app.core.dictate.rec.take() else { return "not recording".into() };
+    refresh_card(app);
     if let Some(t) = rec.tick.take() {
         app.handle().remove(t);
     }
@@ -1066,7 +1098,7 @@ fn fail(app: &mut App, msg: &str) {
 }
 
 /// The language sent to the server: `[dictation] language`, else luneo's language as a code.
-fn language(app: &App) -> String {
+pub(crate) fn language(app: &App) -> String {
     let set = app.core.config.dictation.language.trim();
     if !set.is_empty() {
         return set.to_lowercase();
@@ -1097,7 +1129,7 @@ fn lang_code(v: &str) -> String {
 }
 
 /// For a local endpoint: is anything listening? (Remote ones are not checked.)
-fn reachable(endpoint: &str) -> Result<(), String> {
+pub(crate) fn reachable(endpoint: &str) -> Result<(), String> {
     let rest = if let Some(r) = endpoint.strip_prefix("http://") {
         r
     } else if endpoint.starts_with("https://") {
