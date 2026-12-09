@@ -201,6 +201,13 @@ pub struct DictationCfg {
     pub tap_ms: u32,
     /// Pause (ms) that ends a tapped dictation once speech was heard.
     pub silence_ms: u32,
+    /// Pause (ms) inside the speech that sends the part so far for recognition: its text is
+    /// typed while you go on speaking (held key: once the keys are released). 0: the whole
+    /// recording at the end.
+    pub segment_ms: u32,
+    /// Show the words recognised so far in the dictation OSD while you speak (the current part
+    /// is recognised again about every second while recording).
+    pub preview: bool,
     /// Level (dBFS) above which audio counts as speech.
     pub speech_dbfs: f32,
     /// Recordings with less speech than this (ms) are dropped (Whisper invents text on silence).
@@ -220,7 +227,9 @@ impl Default for DictationCfg {
             warm: true,
             language: String::new(),
             tap_ms: 300,
-            silence_ms: 1000,
+            silence_ms: 1500,
+            segment_ms: 600,
+            preview: true,
             speech_dbfs: -45.0,
             min_speech_ms: 250,
             max_s: 120,

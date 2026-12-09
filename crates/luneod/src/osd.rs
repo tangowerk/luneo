@@ -68,6 +68,8 @@ pub struct OsdState {
 const BOX_W: f32 = 300.0;
 /// Media OSD: wider, with a cover.
 const MEDIA_W: f32 = 380.0;
+/// Dictation: wide enough for the live text (its newest words).
+const DICTATE_W: f32 = 520.0;
 const COVER: f32 = 44.0;
 const PAD_X: f32 = 16.0;
 const PAD_Y: f32 = 12.0;
@@ -91,10 +93,18 @@ pub struct Geometry {
     pub box_h: f32,
 }
 
+fn box_w(kind: OsdKind) -> f32 {
+    match kind {
+        OsdKind::Media => MEDIA_W,
+        OsdKind::Dictate => DICTATE_W,
+        _ => BOX_W,
+    }
+}
+
 pub fn geometry(t: &Theme, kind: OsdKind) -> Geometry {
     let media = kind == OsdKind::Media;
     let box_h = if media { (PAD_Y * 2.0 + COVER).round() } else { (PAD_Y * 2.0 + t.fs_body * 1.3).round() };
-    let box_w = if media { MEDIA_W } else { BOX_W };
+    let box_w = box_w(kind);
     let (side, top, below) = match t.shadow {
         Some(s) => (s.blur, (s.blur - s.dy).max(0.0), s.blur + s.dy),
         None => (0.0, 0.0, 0.0),
@@ -166,7 +176,8 @@ fn paint_dictate(c: &mut Canvas, t: &Theme, st: &OsdState, text: &str, x: f32, c
     let tx = x + PAD_X + ICON + GAP;
     let bar_w = if recording { 64.0 } else { 0.0 };
     let end = x + w - PAD_X - if recording { bar_w + GAP } else { 0.0 };
-    let s = fit(c, text, f, end - tx);
+    // Live text grows at the end: keep its newest words.
+    let s = fit_tail(c, text, f, end - tx);
     c.text(tx, cy, &s, f, t.text);
     if recording {
         let th = 6.0;
@@ -185,7 +196,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, st: &OsdState, vis: f32, surface_h: f32,
     c.set_alpha(vis);
     c.set_offset(0.0, (1.0 - vis) * t.motion.enter_y);
     let below = g.h as f32 - g.box_y - g.box_h;
-    let bw = if st.kind == OsdKind::Media { MEDIA_W } else { BOX_W };
+    let bw = box_w(st.kind);
     let (x, y, w, h) = (g.box_x, g.box_y, bw, surface_h - g.box_y - below);
     let r = t.radius_pill.min(h / 2.0);
     if let Some(s) = t.shadow {
@@ -295,6 +306,24 @@ fn paint_media(c: &mut Canvas, t: &Theme, st: &OsdState, v: Option<&crate::media
 }
 
 /// `s` cut with an ellipsis to fit `max_w`.
+/// Like `fit`, but cuts at the start: "…newest words".
+fn fit_tail(c: &mut Canvas, s: &str, f: Font, max_w: f32) -> String {
+    if max_w <= 0.0 {
+        return String::new();
+    }
+    if c.measure(s, f) <= max_w {
+        return s.to_string();
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let (mut lo, mut hi) = (0usize, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let cand: String = "…".to_string() + &chars[chars.len() - mid..].iter().collect::<String>();
+        if c.measure(&cand, f) <= max_w { lo = mid } else { hi = mid - 1 }
+    }
+    "…".to_string() + chars[chars.len() - lo..].iter().collect::<String>().trim_start()
+}
+
 pub fn fit(c: &mut Canvas, s: &str, f: Font, max_w: f32) -> String {
     if max_w <= 0.0 {
         return String::new();

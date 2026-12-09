@@ -7,7 +7,7 @@ does the recognition. Decisions: SPEC 2026-12-09.
 
 | Trigger | What happens |
 |---|---|
-| Hold **Super+<** (the key left of Y/Z on ISO keyboards) | Push-to-talk: records while held, transcribes on release. Releasing Super first is fine. |
+| Hold **Super+<** (the key left of Y/Z on ISO keyboards) | Push-to-talk: records while held. Parts are recognised while you speak; their text is typed when you let go. Releasing Super first is fine. |
 | Tap **Super+<** (shorter than `tap_ms`) | Records until a pause (`silence_ms` after speech was heard); another press stops it. |
 | `luneo dictate [start [KEYSYM]\|toggle\|stop\|cancel\|last\|undo]` | The same from a shell or another bind; `start less` watches the `<` key like the bind. |
 
@@ -19,12 +19,18 @@ Where the text goes, decided when recording starts:
    Enter.
 3. Otherwise: typed into the focused window through luneo's virtual keyboard (any Unicode: ä, ß, é).
 
-luneo types only after every modifier is released (otherwise the characters would trigger Super
-binds). A second dictation into the same place within two minutes is joined with a space.
-`dictate last` types the last text again where the focus is; `dictate undo` removes it with
-Backspace if its window still has the focus.
+While you speak, every pause of `segment_ms` (600 ms) inside the speech sends the part so far for
+recognition: in tap mode its text is typed at once (about a second after the pause) while you go on
+speaking; parts are joined with spaces. luneo types only while no modifier is held (otherwise the
+characters would trigger Super binds): with the key held, the parts wait and all appear on release
+(the panel's input gets them at once). Whisper sees each part alone, so a pause mid-sentence may
+start the next part with a capital or end the previous one with a full stop. A second dictation into the same place within two minutes is joined with a space.
+`dictate last` types the last dictation (all its parts) again where the focus is; `dictate undo`
+removes it with Backspace if its window still has the focus.
 
-The OSD shows "Recording" with a level bar (accent icon), then "Transcribing…". Problems show in
+The OSD shows "Recording" with a level bar (accent icon); with `preview` (default on) it shows the
+words recognised so far instead, newest at the right (the part being spoken is recognised again
+about every second and its words may still change), then "Transcribing…" or the text with "…". Problems show in
 the OSD and in `luneo --json introspect | jq .dictation` (`error`, `timing`).
 
 ## Config
@@ -37,7 +43,9 @@ model = "whisper-v3:turbo"
 warm = true            # send the server a silent clip once it is up (first dictation quick)
 language = ""          # two-letter code; empty: luneo's language (ai.language, keyboard layout, locale)
 tap_ms = 300           # shorter press = dictate until a pause
-silence_ms = 1000      # pause that ends a tapped dictation
+silence_ms = 1500      # pause that ends a tapped dictation
+segment_ms = 600       # pause inside the speech that sends the part so far (0: all at the end)
+preview = true         # live words in the OSD while speaking
 speech_dbfs = -45.0    # level that counts as speech
 min_speech_ms = 250    # less speech than this: dropped, nothing is sent
 max_s = 120            # longest recording
@@ -79,15 +87,29 @@ answer `{"text": …}`.
 - Before sending: clips with less than `min_speech_ms` above `speech_dbfs` are dropped (Whisper
   invents text on silence). After: known silence phrases ("Untertitel im Auftrag des ZDF", "Thanks
   for watching" …) and repetition loops are dropped, then `[dictation.replace]`.
-- One worker thread (ureq) for requests, started on the first dictation.
+- Parts: once `segment_ms` of quiet follows at least `min_speech_ms` of speech, the part (from the
+  previous cut, with 200 ms of the pause in front) goes to the server; the recording goes on.
+- Preview: every 900 ms while speaking, and at once when a pause begins (150 ms quiet), the current
+  part is recognised again; never while a part waits for its text, one at a time. The preview sent
+  at the start of a pause covers the part's speech: when the part is cut that preview stands in
+  for it (its text, or its answer when it returns), so the part costs no second request (the NPU
+  runs one recognition at a time; a separate request waited for the preview: 2.2 s instead of 0.8).
+- Texts are typed in order from one queue (`flush`); while a modifier is held it waits as long as
+  the recording runs, afterwards at most 3 s.
+- Two worker threads (ureq): parts and previews, started on first use.
 
 ## Tests
 
 - `cargo test -p luneod dictate` (filters, WAV, multipart, speech counting, language codes).
 - Guest, without a microphone: `GUEST_ENV="LUNEO_DICTATE_FILE=/path/speech.wav" scripts/guest.sh start`
-  feeds the WAV (16 kHz mono 16-bit) at stop instead of recording; point `[dictation] endpoint` of
+  feeds the WAV (16 kHz mono 16-bit) in real time while recording (silence after its end); point `[dictation] endpoint` of
   the guest config at a mock server (answers `{"text": …}`, log the form fields), open a kitty probe
   (`stty -icanon -echo; cat > file`) and run `scripts/guest.sh run luneo dictate start` / `stop`.
   Checked 2026-12-09: typed text with umlauts and ß, joining space, panel input + undo, silence
   dropped without a request, server down → OSD error, tap → until-pause mode.
+  Parts/preview (2026-12-09, real flm, espeak-ng speech with two 0.9 s pauses, 11.8 s): tap mode
+  types part 1 at 5.2 s while part 2 is spoken, each part 0.7–0.9 s after its cut; held
+  Super+< (guest MCP `keyboard press super+less hold_ms 14000`; wtype's held keys are invisible
+  to `hl.is_key_down`) keeps all three parts waiting and types them on release; preview off:
+  ~1 s per part. A panel left open in the guest takes the text (dest panel): close it first.
 - Real microphone and the NPU: needs the user (voice, re-login for memlock).
