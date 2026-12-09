@@ -93,6 +93,48 @@ struct Buf {
     /// Quietest level per finished block, newest last; the block being filled.
     blocks: VecDeque<f32>,
     block: (f32, usize),
+    /// High-pass for the level only (the audio sent stays as recorded).
+    hp: HighPass,
+}
+
+/// 4th-order high-pass at `HP_HZ` (two RBJ Butterworth biquads). Laptop microphones hum and carry a
+/// DC offset: on KC's X13 the room noise was -20 dBFS below 150 Hz but -40 to -45 dBFS in the
+/// speech band, so an unfiltered level hid quiet speech in the hum.
+#[derive(Default)]
+struct HighPass {
+    /// Per stage: last two inputs and outputs.
+    st: [([f32; 2], [f32; 2]); 2],
+}
+
+const HP_HZ: f32 = 200.0;
+
+impl HighPass {
+    fn coeffs() -> ([f32; 3], [f32; 2]) {
+        let w = 2.0 * std::f32::consts::PI * HP_HZ / RATE as f32;
+        let alpha = w.sin() / (2.0 * std::f32::consts::FRAC_1_SQRT_2);
+        let c = w.cos();
+        let a0 = 1.0 + alpha;
+        let b = [(1.0 + c) / 2.0 / a0, -(1.0 + c) / a0, (1.0 + c) / 2.0 / a0];
+        (b, [-2.0 * c / a0, (1.0 - alpha) / a0])
+    }
+
+    /// Level (dBFS) of the filtered chunk.
+    fn level(&mut self, chunk: &[i16]) -> f32 {
+        let (b, a) = Self::coeffs();
+        let mut sum = 0.0f64;
+        for &s in chunk {
+            let mut v = s as f32 / 32768.0;
+            for (x, y) in self.st.iter_mut() {
+                let o = b[0] * v + b[1] * x[0] + b[2] * x[1] - a[0] * y[0] - a[1] * y[1];
+                *x = [v, x[0]];
+                *y = [o, y[0]];
+                v = o;
+            }
+            sum += (v as f64) * (v as f64);
+        }
+        let rms = (sum / chunk.len().max(1) as f64).sqrt();
+        if rms <= 1e-6 { -120.0 } else { (20.0 * rms.log10()) as f32 }
+    }
 }
 
 impl Buf {
@@ -100,7 +142,7 @@ impl Buf {
         if chunk.is_empty() {
             return;
         }
-        let db = dbfs(chunk);
+        let db = self.hp.level(chunk);
         self.level_db = db;
         self.pcm.extend_from_slice(chunk);
         if self.block.1 == 0 || db < self.block.0 {
@@ -1068,6 +1110,7 @@ fn reachable(endpoint: &str) -> Result<(), String> {
         .map_err(|e| format!("{host}:{port}: {e}"))
 }
 
+#[cfg(test)]
 fn dbfs(pcm: &[i16]) -> f32 {
     let sum: f64 = pcm.iter().map(|&s| (s as f64) * (s as f64)).sum();
     let rms = (sum / pcm.len().max(1) as f64).sqrt() / 32768.0;
@@ -1267,6 +1310,22 @@ mod tests {
         b.push_all(&loud);
         assert_eq!(b.voiced, 8000);
         assert_eq!(b.last_voice, 24000);
+    }
+
+    #[test]
+    fn high_pass_drops_hum() {
+        let tone = |hz: f32| -> Vec<i16> {
+            (0..16000).map(|i| (8000.0 * (2.0 * std::f32::consts::PI * hz * i as f32 / 16000.0).sin()) as i16).collect()
+        };
+        let mut hp = HighPass::default();
+        let hum = hp.level(&tone(100.0));
+        let mut hp = HighPass::default();
+        let voice = hp.level(&tone(1000.0));
+        let mut hp = HighPass::default();
+        let dc = hp.level(&[1000i16; 16000][8000..]);
+        assert!(hum < voice - 20.0, "hum {hum} voice {voice}");
+        assert!((voice - dbfs(&tone(1000.0))).abs() < 0.5);
+        assert!(dc < -60.0, "dc {dc}");
     }
 
     /// A hot microphone: room noise at -28 dBFS is no speech, talking 17 dB above it is, and a

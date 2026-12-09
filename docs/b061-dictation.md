@@ -93,6 +93,10 @@ answer `{"text": …}`.
   X13: its digital microphone rests at about -28 dBFS, so every chunk was "speech", no pause was
   ever found and a 17 s dictation went as one part. The journal logs per recording: recorded and
   speech ms, the floor, the parts.
+  The level is measured after a 4th-order high-pass at 200 Hz (the audio sent stays as recorded):
+  the X13's room noise was -20 dBFS below 150 Hz plus a DC offset of about -30 dBFS, but only -40
+  to -45 dBFS between 300 and 3000 Hz. Unfiltered, the floor read -30 dBFS and KC's speech often
+  stayed under floor + 10 dB: several spoken dictations counted 0 ms of speech and were dropped.
 - Typing while Super is held is not possible: luneo's virtual keyboard would trigger Super binds
   (Hyprland merges modifiers of all keyboards), and Hyprland's send_shortcut (bypasses binds)
   reaches kitty as nothing while Super is down (checked in the guest). Hence "let go of Super,
