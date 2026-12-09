@@ -37,7 +37,17 @@ sed -e "s|^ExecStart=.*|ExecStart=$bin/luneod|" \
     -e "/^ExecStart=/a Environment=LUNEO=$bin/luneo" \
     "$repo/contrib/systemd/luneod.service" > "$unitdir/luneod.service"
 
+# Speech to text for dictation (B-061): only where FastFlowLM is installed; enabled once the NPU
+# can lock memory (luneo doctor says what is missing).
+if command -v flm >/dev/null; then
+  sed -e "s|^ExecStart=/usr/bin/flm|ExecStart=$(command -v flm)|" \
+      "$repo/contrib/systemd/luneo-stt.service" > "$unitdir/luneo-stt.service"
+fi
+
 systemctl --user daemon-reload
+if [ -f "$unitdir/luneo-stt.service" ] && [ "$(ulimit -l)" = unlimited ]; then
+  systemctl --user enable --now luneo-stt.service
+fi
 systemctl --user stop luneod-dev.service 2>/dev/null || true
 systemctl --user enable luneod.service
 systemctl --user restart luneod.service

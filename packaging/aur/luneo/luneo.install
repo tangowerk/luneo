@@ -6,6 +6,9 @@ luneod writes ~/.config/hypr/hyprland.lua as a loader of its generated config (y
 as hyprland.lua.luneo-bak-*). It is the session's notification daemon, polkit agent, lock screen
 and idle manager: stop others (mako, hypridle, hyprpolkitagent …). `luneo doctor` lists what is
 missing (also: register luneo's MCP tools in Claude Code); `luneo uninstall` undoes luneo's changes in your home.
+Dictation (Super+<) needs a speech service: with fastflowlm on an NPU,
+  flm pull whisper-v3:turbo && systemctl --user enable --now luneo-stt
+(`luneo doctor` checks the locked-memory limit the NPU needs).
 MSG
 }
 

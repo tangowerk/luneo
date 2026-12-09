@@ -69,6 +69,8 @@ pub struct Core {
     pub charge: crate::charge::State,
     /// Fingerprints (B-025).
     pub fingerprint: crate::fingerprint::State,
+    /// Dictation (B-061).
+    pub dictate: crate::dictate::State,
 }
 
 /// Makes `cfg` the running config.
@@ -318,6 +320,7 @@ pub fn introspect(app: &App) -> Json {
     });
     v["digest"] = crate::notify::digest::state(app);
     v["winpill"] = crate::winpill::state(app);
+    v["dictation"] = crate::dictate::state_json(app);
     v
 }
 

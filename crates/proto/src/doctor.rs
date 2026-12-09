@@ -152,6 +152,31 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
         push("mcp", "Programs", "luneo in Claude Code", "your Claude Code sessions can use luneo's tools", level, detail, None);
     }
 
+    // Dictation (B-061): the speech-to-text service on the NPU.
+    let npu = Path::new("/dev/accel/accel0").exists();
+    if npu || has("flm") {
+        push("fastflowlm", "Dictation", "FastFlowLM", "speech to text on the NPU for dictation", opt(has("flm")), if has("flm") { String::new() } else { "pacman -S fastflowlm, then flm pull whisper-v3:turbo".into() }, Some("fastflowlm"));
+    }
+    if has("flm") {
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+        let model = std::fs::read_dir(home.join(".config/flm/models"))
+            .is_ok_and(|d| d.flatten().any(|e| e.file_name().to_string_lossy().to_lowercase().contains("whisper")));
+        push("stt-model", "Dictation", "Whisper model", "the speech model FastFlowLM runs", ok(model), if model { String::new() } else { "flm pull whisper-v3:turbo".into() }, None);
+        let active = unit(&["is-active", "luneo-stt.service"]) == "active";
+        let memlock = std::fs::read_to_string("/proc/self/limits")
+            .ok()
+            .and_then(|l| l.lines().find(|l| l.starts_with("Max locked memory")).map(|l| l.split_whitespace().nth(4).unwrap_or("").to_string()))
+            .unwrap_or_default();
+        let detail = if active {
+            String::new()
+        } else if memlock != "unlimited" {
+            "needs unlimited locked memory: memlock lines in /etc/security/limits.d and DefaultLimitMEMLOCK=infinity in /etc/systemd/system.conf.d, then log in again; afterwards systemctl --user enable --now luneo-stt".into()
+        } else {
+            "systemctl --user enable --now luneo-stt".into()
+        };
+        push("luneo-stt", "Dictation", "Speech service", "luneo-stt.service answers dictation requests", ok(active), detail, None);
+    }
+
     // Root helpers.
     let net = crate::helper("net-reset").is_file() && crate::polkit_action("org.luneo.net-reset").is_some();
     push("net-reset", "Root helpers", "Network adapter reset", "unstick a hung USB network adapter", opt(net), if net { String::new() } else { "comes with the package (or sudo scripts/install-net-helper.sh)".into() }, None);

@@ -44,6 +44,7 @@ pub mod config;
 pub mod daemon;
 pub mod desktop;
 pub mod diag;
+pub mod dictate;
 pub mod emoji;
 pub mod fetch;
 

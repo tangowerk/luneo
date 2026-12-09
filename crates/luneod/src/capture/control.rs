@@ -1551,6 +1551,27 @@ fn type_text(app: &mut App, a: &In) -> Result<(String, After), String> {
         return Ok((format!("typed {n} characters into window {w}"), After::Window(w.clone())));
     }
     frame_for_keys(app, a.window.as_deref());
+    type_seq(app, seq)?;
+    if let Some(w) = &a.window {
+        return Ok((format!("focused window {w} and typed {n} characters there"), After::Window(w.clone())));
+    }
+    Ok((format!("typed {n} characters into the focused window"), After::Focused))
+}
+
+/// Types `text` into the focused window through the virtual keyboard (dictation): no agent
+/// checks, no frame.
+pub fn type_focused(app: &mut App, text: &str) -> Result<(), String> {
+    let seq: Vec<(Vec<usize>, xkb::Keysym)> = text.chars().filter(|&c| c != '\r').map(|c| (Vec::new(), char_sym(c))).collect();
+    type_seq(app, seq)
+}
+
+/// Presses `key` (a key name such as "BackSpace") `n` times in the focused window.
+pub fn press_focused(app: &mut App, key: &str, n: usize) -> Result<(), String> {
+    let k = parse_combo(key)?;
+    type_seq(app, vec![k; n])
+}
+
+fn type_seq(app: &mut App, seq: Vec<(Vec<usize>, xkb::Keysym)>) -> Result<(), String> {
     // One keymap holds the character keys (48): texts with more different characters go in
     // chunks.
     let mut chunk: Vec<(Vec<usize>, xkb::Keysym)> = Vec::new();
@@ -1564,11 +1585,7 @@ fn type_text(app: &mut App, a: &In) -> Result<(String, After), String> {
         }
         chunk.push(k);
     }
-    send_keys_as(app, &chunk, true)?;
-    if let Some(w) = &a.window {
-        return Ok((format!("focused window {w} and typed {n} characters there"), After::Window(w.clone())));
-    }
-    Ok((format!("typed {n} characters into the focused window"), After::Focused))
+    send_keys_as(app, &chunk, true)
 }
 
 // ---------------------------------------------------------------------------------------------

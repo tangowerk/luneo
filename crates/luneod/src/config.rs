@@ -44,6 +44,8 @@ pub struct Config {
     pub corners: CornersCfg,
     /// Focus effects (B-099).
     pub focus: FocusCfg,
+    /// Dictation (B-061): speech to text through a local transcription server.
+    pub dictation: DictationCfg,
     /// Extra app templates (`[[template]]`): rendered with the theme palette on every theme change.
     pub template: Vec<TemplateCfg>,
     /// Hyprland config (M12a, docs/m12a-hypr.md): deviations from luneo's defaults, generated into
@@ -175,6 +177,50 @@ impl CornersCfg {
 impl Default for DrivesCfg {
     fn default() -> Self {
         DrivesCfg { automount: true }
+    }
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct DictationCfg {
+    /// Dictation on (the binds and the panel's microphone stay, but do nothing when off).
+    pub enabled: bool,
+    /// OpenAI-compatible transcription endpoint (`/v1/audio/transcriptions`). Default: FastFlowLM
+    /// on the NPU (`luneo-stt.service`); a whisper.cpp server or a remote one work the same way.
+    pub endpoint: String,
+    /// Model name sent with each request.
+    pub model: String,
+    /// Spoken language as a two-letter code (de, en, …); empty: luneo's language (ai.language,
+    /// else the keyboard layout, else the locale).
+    pub language: String,
+    /// A press shorter than this (ms) is a tap: dictation then runs until a pause.
+    pub tap_ms: u32,
+    /// Pause (ms) that ends a tapped dictation once speech was heard.
+    pub silence_ms: u32,
+    /// Level (dBFS) above which audio counts as speech.
+    pub speech_dbfs: f32,
+    /// Recordings with less speech than this (ms) are dropped (Whisper invents text on silence).
+    pub min_speech_ms: u32,
+    /// Longest recording in seconds.
+    pub max_s: u32,
+    /// Words to fix after recognition, e.g. `Bild = "Build"` (whole words, any case).
+    pub replace: BTreeMap<String, String>,
+}
+
+impl Default for DictationCfg {
+    fn default() -> Self {
+        DictationCfg {
+            enabled: true,
+            endpoint: "http://127.0.0.1:52625/v1/audio/transcriptions".into(),
+            model: "whisper-v3:turbo".into(),
+            language: String::new(),
+            tap_ms: 300,
+            silence_ms: 1000,
+            speech_dbfs: -45.0,
+            min_speech_ms: 250,
+            max_s: 120,
+            replace: BTreeMap::new(),
+        }
     }
 }
 

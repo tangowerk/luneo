@@ -29,6 +29,9 @@ that needs root, a system package or a system service adds its row here when it 
 | `systemd-run` (systemd) | each app in its own scope (B-049) | `command -v systemd-run` | present | — (systemd) |
 | `tesseract` + data (`tesseract-data-eng`, plus the user's language, e.g. `-deu`) | text recognition in captures (`auto` reads the keyboard layout's language first, then English) | `tesseract --list-langs` | present | `optdepends` |
 | luneod as the only polkit agent | polkit dialog (M7b) | `introspect .polkit.error` | other agents disabled | conflict note / check for running agents |
+| `fastflowlm` + `flm pull whisper-v3:turbo` + user unit `luneo-stt.service` | dictation (B-061): speech to text on the NPU, OpenAI-compatible endpoint 127.0.0.1:52625 (any other endpoint in `[dictation] endpoint` works too, e.g. a whisper.cpp server) | `luneo doctor` (fastflowlm, stt-model, luneo-stt) | installed 2026-12-09; service waits for the re-login | `optdepends`; unit shipped in /usr/lib/systemd/user, enabled by the user |
+| unlimited locked memory: `* soft/hard memlock unlimited` in `/etc/security/limits.d/`, `DefaultLimitMEMLOCK=infinity` in `/etc/systemd/system.conf.d/` (effective after a new login) | the NPU (amdxdna/XRT) maps its buffers locked; with the default 8 MB `flm serve` fails ("could not raise memlock limit") | `luneo doctor` (luneo-stt detail), `ulimit -l` | files installed 2026-12-09 | not shipped (system policy): doctor names both files |
+| NPU stack: kernel driver `amdxdna`, `xrt` + `xrt-plugin-amdxdna` of matching versions | FastFlowLM on AMD Ryzen AI NPUs | `flm validate` | xrt held at 2.21.75 (`IgnorePkg = xrt`) until Arch rebuilds the plugin for xrt ≥ 2.25 | dependencies of `fastflowlm` |
 | hyprland-protocols (CTM XML) | nightlight (B-083) | — | vendored in the repo, build only | — |
 
 Helper paths: luneod tries `/usr/lib/luneo` (package) before `/usr/local/lib/luneo` (scripts/)

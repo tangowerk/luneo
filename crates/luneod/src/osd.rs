@@ -18,6 +18,8 @@ pub enum OsdKind {
     Media,
     /// Audio output switched: its name (`App::osd_text`), no bar.
     Output,
+    /// Dictation: state text (`App::osd_text`), a level bar while recording (`muted`: no bar).
+    Dictate,
 }
 
 impl OsdKind {
@@ -50,6 +52,7 @@ impl OsdKind {
             OsdKind::Media if muted => "\u{f03e4}",
             OsdKind::Media => "\u{f040a}",
             OsdKind::Output => "\u{f04c3}",
+            OsdKind::Dictate => "\u{f036c}",
         }
     }
 }
@@ -154,6 +157,29 @@ pub fn frame_interval(t: &Theme) -> Duration {
 
 /// Paints the OSD into a surface of `surface_h` logical px (physical height / scale, so the
 /// box ends on a whole pixel even at fractional scales).
+/// Dictation: icon (accent while recording), state text, level bar on the right while recording.
+fn paint_dictate(c: &mut Canvas, t: &Theme, st: &OsdState, text: &str, x: f32, cy: f32, w: f32) {
+    let recording = !st.muted;
+    let fg = if recording { t.accent } else { t.text };
+    c.text(x + PAD_X, cy, st.kind.icon(st.value, st.muted), Font { family: ICON_FONT, size: ICON, weight: 400 }, fg);
+    let f = Font { family: t.font_ui, size: t.fs_body, weight: 400 };
+    let tx = x + PAD_X + ICON + GAP;
+    let bar_w = if recording { 64.0 } else { 0.0 };
+    let end = x + w - PAD_X - if recording { bar_w + GAP } else { 0.0 };
+    let s = fit(c, text, f, end - tx);
+    c.text(tx, cy, &s, f, t.text);
+    if recording {
+        let th = 6.0;
+        let bx = x + w - PAD_X - bar_w;
+        let ty = (cy - th / 2.0).round();
+        c.rrect(bx, ty, bar_w, th, th / 2.0, t.line_strong);
+        let fw = bar_w * st.value.min(100) as f32 / 100.0;
+        if fw > 0.5 {
+            c.rrect(bx, ty, fw.max(th), th, th / 2.0, t.accent);
+        }
+    }
+}
+
 pub fn paint(c: &mut Canvas, t: &Theme, st: &OsdState, vis: f32, surface_h: f32, media: Option<&crate::media::View>, text: &str) {
     let g = geometry(t, st.kind);
     c.set_alpha(vis);
@@ -171,6 +197,12 @@ pub fn paint(c: &mut Canvas, t: &Theme, st: &OsdState, vis: f32, surface_h: f32,
     let cy = y + h / 2.0;
     if st.kind == OsdKind::Media {
         paint_media(c, t, st, media, x, y, w, h);
+        c.set_alpha(1.0);
+        c.set_offset(0.0, 0.0);
+        return;
+    }
+    if st.kind == OsdKind::Dictate {
+        paint_dictate(c, t, st, text, x, cy, w);
         c.set_alpha(1.0);
         c.set_offset(0.0, 0.0);
         return;

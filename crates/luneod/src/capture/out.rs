@@ -509,7 +509,7 @@ fn user_language(app: &App) -> String {
 }
 
 /// [`user_language`] as the code or value it comes from (`de`, `en_US.UTF-8`, a set name).
-fn user_lang_code(app: &App) -> String {
+pub(crate) fn user_lang_code(app: &App) -> String {
     let set = app.core.config.ai.language.trim();
     if !set.is_empty() && set != "auto" {
         return set.to_string();

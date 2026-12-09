@@ -212,6 +212,14 @@ desc = "Mute microphone"
 luneo = "mic toggle"
 locked = true
 
+# Dictation (B-061): hold to talk; a tap dictates until a pause, another press stops. The key is
+# the one left of Y/Z on ISO keyboards (< on a German layout); `less` is its keysym, watched
+# while held.
+[[hypr.bind]]
+keys = "SUPER + code:94"
+desc = "Dictate (hold to talk, tap: until a pause)"
+luneo = "dictate start less"
+
 [[hypr.bind]]
 keys = "XF86MonBrightnessUp"
 desc = "Brightness up"

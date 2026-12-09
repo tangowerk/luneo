@@ -419,6 +419,15 @@ fn main() -> ExitCode {
                 act(Ok(("capture.edit", json!({ "file": abs }))))
             }
         },
+        "dictate" => match a(1) {
+            None | Some("toggle") => act(Ok(("dictate.start", json!({})))),
+            Some("start") => act(Ok(("dictate.start", if a(2).is_some() { json!({ "hold": a(2) }) } else { json!({}) }))),
+            Some("stop") => act(Ok(("dictate.stop", json!({})))),
+            Some("cancel") => act(Ok(("dictate.cancel", json!({})))),
+            Some("last") => act(Ok(("dictate.last", json!({})))),
+            Some("undo") => act(Ok(("dictate.undo", json!({})))),
+            Some(v) => Err(format!("dictate [start [HELD-KEYSYM]|toggle|stop|cancel|last|undo], got {v:?}")),
+        },
         "record" => match a(1) {
             None | Some("toggle") => act(Ok(("capture.start", json!({ "mode": "record" })))),
             Some("stop") => act(Ok(("capture.stop", json!({})))),

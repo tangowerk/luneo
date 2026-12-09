@@ -2674,6 +2674,28 @@ fn edit_at(app: &mut App, f: impl FnOnce(&mut String, &mut usize)) {
     }
 }
 
+/// Inserts dictated text at the cursor of the open panel's input.
+pub fn insert_text(app: &mut App, text: &str) {
+    insert(app, text);
+    draw(app);
+}
+
+/// Removes `n` characters before the cursor (dictation undo).
+pub fn delete_before_cursor(app: &mut App, n: usize) {
+    edit_at(app, |q, c| {
+        let mut i = (*c).min(q.len());
+        for _ in 0..n {
+            if i == 0 {
+                break;
+            }
+            i = prev_char(q, i);
+        }
+        q.replace_range(i..(*c).min(q.len()), "");
+        *c = i;
+    });
+    draw(app);
+}
+
 /// Inserts `text` at the cursor.
 fn insert(app: &mut App, text: &str) {
     // In the AI conversation an empty follow-up that starts with `@` addresses a Claude Code

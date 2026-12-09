@@ -257,6 +257,11 @@ fn default_name(value: Option<&str>) -> Option<String> {
 }
 
 impl Audio {
+    /// PipeWire core on luneod's loop (dictation opens its capture stream there).
+    pub fn core(&self) -> &pw::core::CoreRc {
+        &self._core
+    }
+
     fn connect() -> Result<Audio, String> {
         let mainloop = pw::main_loop::MainLoopRc::new(None).map_err(|e| format!("pipewire: {e}"))?;
         let context = pw::context::ContextRc::new(&mainloop, None).map_err(|e| format!("pipewire: {e}"))?;

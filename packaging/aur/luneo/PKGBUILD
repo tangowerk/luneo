@@ -31,6 +31,7 @@ optdepends=(
   'fprintd: fingerprint in the lock screen and polkit dialog'
   'hyprsunset: nightlight when Hyprland'"'"'s colour control is taken'
   'claude-code: the panel AI and agent awareness through Claude Code'
+  'fastflowlm: dictation, speech to text on the NPU (luneo-stt.service)'
 )
 conflicts=(luneo-git)
 backup=(etc/pam.d/luneo)
@@ -60,6 +61,7 @@ package() {
     install -Dm755 "target/release/$b" "$pkgdir/usr/bin/$b"
   done
   install -Dm644 contrib/systemd/luneod.service "$pkgdir/usr/lib/systemd/user/luneod.service"
+  install -Dm644 contrib/systemd/luneo-stt.service "$pkgdir/usr/lib/systemd/user/luneo-stt.service"
 
   # Data (found through $XDG_DATA_DIRS): sounds, emoji, app theme templates, theme backgrounds.
   local share="$pkgdir/usr/share/luneo"

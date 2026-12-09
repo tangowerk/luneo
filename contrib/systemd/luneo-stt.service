@@ -1,0 +1,20 @@
+[Unit]
+Description=luneo speech to text (FastFlowLM whisper on the NPU) for dictation
+Documentation=https://github.com/tangowerk/luneo/blob/main/docs/b061-dictation.md
+PartOf=graphical-session.target
+After=graphical-session.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/flm serve -a whisper-v3:turbo --port 52625 --quiet
+# The NPU maps its buffers locked; the user manager's hard limit must be unlimited too
+# (docs/system-requirements.md).
+LimitMEMLOCK=infinity
+Restart=on-failure
+RestartSec=10
+Slice=background.slice
+
+[Install]
+WantedBy=graphical-session.target

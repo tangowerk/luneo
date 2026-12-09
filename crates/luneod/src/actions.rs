@@ -106,6 +106,41 @@ pub const ACTIONS: &[Def] = &[
         run: desktop_undo,
     },
     Def {
+        name: "dictate.start",
+        class: Class::Reversible,
+        summary: "Start dictation (speech to text): with hold = a keysym it stops when that key is released (push-to-talk), else at the next pause; again while running stops it",
+        schema: schema::<DictateStartParams>,
+        run: dictate_start,
+    },
+    Def {
+        name: "dictate.stop",
+        class: Class::Reversible,
+        summary: "Stop dictation and type the recognised text (panel input, the focused Claude Code session, or the focused window)",
+        schema: schema::<Empty>,
+        run: dictate_stop,
+    },
+    Def {
+        name: "dictate.cancel",
+        class: Class::Reversible,
+        summary: "Stop dictation without recognising it",
+        schema: schema::<Empty>,
+        run: dictate_cancel,
+    },
+    Def {
+        name: "dictate.last",
+        class: Class::Reversible,
+        summary: "Type the last dictated text again where the focus is",
+        schema: schema::<Empty>,
+        run: dictate_last,
+    },
+    Def {
+        name: "dictate.undo",
+        class: Class::Reversible,
+        summary: "Remove the last dictated text (Backspace), if its window still has the focus",
+        schema: schema::<Empty>,
+        run: dictate_undo,
+    },
+    Def {
         name: "music.stop",
         class: Class::Reversible,
         summary: "Stop the music luneo plays",
@@ -1076,6 +1111,58 @@ struct MusicPlayParams {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct EmptyMusicParams {}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct DictateStartParams {
+    /// Keysym of the held key (e.g. "less"): recording stops when it is released.
+    #[serde(default)]
+    hold: Option<String>,
+}
+
+fn dictate_outcome(effect: String) -> Outcome {
+    Outcome { effect, inverse: None, key: Some("dictate".into()), state: crate::dictate::state_json_empty() }
+}
+
+fn dictate_start(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: DictateStartParams = params(p)?;
+    if dry {
+        return Ok(dictate_outcome("would start dictation".into()));
+    }
+    crate::dictate::start(app, p.hold).map(dictate_outcome).map_err(failed)
+}
+
+fn dictate_stop(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let _: Empty = params(p)?;
+    if dry {
+        return Ok(dictate_outcome("would stop dictation".into()));
+    }
+    Ok(dictate_outcome(crate::dictate::stop(app)))
+}
+
+fn dictate_cancel(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let _: Empty = params(p)?;
+    if dry {
+        return Ok(dictate_outcome("would cancel dictation".into()));
+    }
+    Ok(dictate_outcome(crate::dictate::cancel(app)))
+}
+
+fn dictate_last(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let _: Empty = params(p)?;
+    if dry {
+        return Ok(dictate_outcome("would type the last dictation again".into()));
+    }
+    crate::dictate::paste_last(app).map(dictate_outcome).map_err(failed)
+}
+
+fn dictate_undo(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let _: Empty = params(p)?;
+    if dry {
+        return Ok(dictate_outcome("would remove the last dictation".into()));
+    }
+    crate::dictate::undo_last(app).map(dictate_outcome).map_err(failed)
+}
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
