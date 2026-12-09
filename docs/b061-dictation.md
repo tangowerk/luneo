@@ -124,7 +124,12 @@ answer `{"text": …}`.
 - One worker thread (ureq) sends parts and previews in order, one request at a time, started on
   first use: FastFlowLM handles overlapping requests badly (with a separate preview thread a part
   arriving during a preview made both take 9–10 s instead of ~1 s each; seen in KC's test
-  2026-12-09). Single requests still vary (1–4 s for 3 s of audio): watch.
+  2026-12-09). After that KC's runs took 0.76–1.0 s for 1.3–4.1 s of audio.
+- Speed (2026-12-10, test speech, 3 runs each): ~0.75 s fixed per request (Whisper's 30 s window)
+  plus ~0.06 s per second of audio (1.5 s → 0.8–1.0, 6 s → 1.1, 11.8 s → 1.5). `flm --pmode turbo`
+  gains only 1–3 % (not used). A part appears ~1–1.2 s after a pause. KC kept `segment_ms` = 600
+  (400 would be 0.2 s quicker with more mid-sentence cuts). Re-measure with flm 1.0.15 (Arch still
+  ships 1.0.14).
 - The journal logs each delivery ("N characters to DEST while recording") and waits for the
   modifier keys ("text waits until the modifier keys are released", "released after N ms").
 
