@@ -110,7 +110,12 @@ answer `{"text": …}`.
   runs one recognition at a time; a separate request waited for the preview: 2.2 s instead of 0.8).
 - Texts are typed in order from one queue (`flush`); while a modifier is held it waits as long as
   the recording runs, afterwards at most 3 s.
-- Two worker threads (ureq): parts and previews, started on first use.
+- One worker thread (ureq) sends parts and previews in order, one request at a time, started on
+  first use: FastFlowLM handles overlapping requests badly (with a separate preview thread a part
+  arriving during a preview made both take 9–10 s instead of ~1 s each; seen in KC's test
+  2026-12-09). Single requests still vary (1–4 s for 3 s of audio): watch.
+- The journal logs each delivery ("N characters to DEST while recording") and waits for the
+  modifier keys ("text waits until the modifier keys are released", "released after N ms").
 
 ## Tests
 

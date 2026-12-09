@@ -213,7 +213,6 @@ pub struct State {
     /// Timings of the last transcription: audio ms, server ms.
     timing: Option<(u64, u64)>,
     worker: Option<mpsc::Sender<Job>>,
-    preview_worker: Option<mpsc::Sender<Job>>,
     /// Recordings started so far (the newest one's id).
     seq: u64,
     /// Texts recognised for the newest recording (OSD).
@@ -229,6 +228,8 @@ pub struct State {
     /// Texts waiting to be typed: (place, text, recording; None: typed again).
     out: VecDeque<(Dest, String, Option<u64>)>,
     flushing: bool,
+    /// Since when typing waits for the modifiers (logged once per wait).
+    mods_wait: Option<Instant>,
     /// When typing goes ahead even with a modifier held (set once recording ended).
     flush_deadline: Option<Instant>,
     /// Whether the newest recording produced any text.
@@ -835,12 +836,10 @@ pub fn warm(app: &mut App) {
     }
 }
 
-/// Parts and previews go to their own worker threads: a waiting preview never holds up a part
-/// (the server runs one recognition at a time anyway).
+/// One worker thread sends parts and previews in order, one request at a time: FastFlowLM
+/// handles overlapping requests badly (two at once took 9–10 s instead of ~1 s each).
 fn send(app: &mut App, job: Job) -> Result<(), String> {
-    let preview = job.kind == Kind::Preview;
-    let slot = if preview { &app.core.dictate.preview_worker } else { &app.core.dictate.worker };
-    if slot.is_none() {
+    if app.core.dictate.worker.is_none() {
         let (done_tx, done_rx) = calloop::channel::channel::<Done>();
         let (tx, rx) = mpsc::channel::<Job>();
         app.handle()
@@ -851,7 +850,7 @@ fn send(app: &mut App, job: Job) -> Result<(), String> {
             })
             .map_err(|e| format!("dictation source: {e}"))?;
         std::thread::Builder::new()
-            .name(if preview { "luneo-dictate-preview" } else { "luneo-dictate" }.into())
+            .name("luneo-dictate".into())
             .spawn(move || {
                 let agent: ureq::Agent = ureq::Agent::config_builder()
                     .timeout_global(Some(Duration::from_secs(60)))
@@ -867,12 +866,9 @@ fn send(app: &mut App, job: Job) -> Result<(), String> {
                 }
             })
             .map_err(|e| format!("dictation thread: {e}"))?;
-        let s = &mut app.core.dictate;
-        if preview { s.preview_worker = Some(tx) } else { s.worker = Some(tx) }
+        app.core.dictate.worker = Some(tx);
     }
-    let s = &app.core.dictate;
-    let w = if preview { &s.preview_worker } else { &s.worker };
-    w.as_ref().ok_or("no worker")?.send(job).map_err(|_| "dictation worker gone".to_string())
+    app.core.dictate.worker.as_ref().ok_or("no worker")?.send(job).map_err(|_| "dictation worker gone".to_string())
 }
 
 fn transcribe(agent: &ureq::Agent, j: &Job) -> Result<String, String> {
@@ -973,11 +969,18 @@ fn flush_step(app: &mut App) {
                 Instant::now() < until
             };
             if wait {
+                if app.core.dictate.mods_wait.is_none() {
+                    app.core.dictate.mods_wait = Some(Instant::now());
+                    eprintln!("luneod: dictation: text waits until the modifier keys are released");
+                }
                 crate::capture::control::later(app, Duration::from_millis(40), flush_step);
                 return;
             }
         }
         app.core.dictate.flush_deadline = None;
+        if let Some(t) = app.core.dictate.mods_wait.take() {
+            eprintln!("luneod: dictation: modifiers released after {} ms", t.elapsed().as_millis());
+        }
         let Some((dest, text, rec)) = app.core.dictate.out.pop_front() else { break };
         deliver(app, dest, text, rec);
     }
@@ -1003,6 +1006,12 @@ fn deliver(app: &mut App, dest: Dest, text: String, rec: Option<u64>) {
             _ => *l = Some(Last { rec, text: text.clone(), typed: typed.clone(), dest: dest.clone(), at: Instant::now() }),
         }
     }
+    eprintln!(
+        "luneod: dictation: {} characters to {}{}",
+        typed.chars().count(),
+        dest.label(),
+        if is_recording(app) { " while recording" } else { "" }
+    );
     if dest == Dest::Panel && crate::card::is_open(app) {
         crate::palette::insert_text(app, &typed);
         return;
