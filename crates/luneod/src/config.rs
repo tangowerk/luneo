@@ -190,6 +190,10 @@ pub struct DictationCfg {
     pub endpoint: String,
     /// Model name sent with each request.
     pub model: String,
+    /// Send the server a short silent clip once it is up (at luneod's start and when these
+    /// settings change): its first recognition prepares the NPU (~1 s), so the first real
+    /// dictation is quick. FastFlowLM then holds ~2.4 GB instead of ~1 GB from the login on.
+    pub warm: bool,
     /// Spoken language as a two-letter code (de, en, …); empty: luneo's language (ai.language,
     /// else the keyboard layout, else the locale).
     pub language: String,
@@ -213,6 +217,7 @@ impl Default for DictationCfg {
             enabled: true,
             endpoint: "http://127.0.0.1:52625/v1/audio/transcriptions".into(),
             model: "whisper-v3:turbo".into(),
+            warm: true,
             language: String::new(),
             tap_ms: 300,
             silence_ms: 1000,

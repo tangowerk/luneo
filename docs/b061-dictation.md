@@ -34,6 +34,7 @@ the OSD and in `luneo --json introspect | jq .dictation` (`error`, `timing`).
 enabled = true
 endpoint = "http://127.0.0.1:52625/v1/audio/transcriptions"   # OpenAI-compatible
 model = "whisper-v3:turbo"
+warm = true            # send the server a silent clip once it is up (first dictation quick)
 language = ""          # two-letter code; empty: luneo's language (ai.language, keyboard layout, locale)
 tap_ms = 300           # shorter press = dictate until a pause
 silence_ms = 1000      # pause that ends a tapped dictation
@@ -51,7 +52,15 @@ Setup → Keys. A different held key needs its keysym in the command (`dictate s
 ## Recognition server
 
 Default: FastFlowLM on an AMD Ryzen AI NPU, `luneo-stt.service` (user unit, always running:
-`flm serve -a whisper-v3:turbo --port 52625`, ~1 GB reserved). Setup and checks:
+`flm serve -a whisper-v3:turbo --port 52625`, ~1 GB reserved).
+
+Measured on KC's X13 (2026-12-09, Ryzen AI NPU, flm 1.0.14): server up ~1 s after start; idle
+0 context switches and 0 CPU over 30 s; PSS 1.0 GB fresh, 2.4 GB after the first recognition
+(Shmem, NPU buffers). Recognition: the first after a start ~1.5–1.9 s, then 0.7–1.2 s for
+0.5–15 s of audio (language set; without one auto-detection adds ~0.3 s). `warm` (default on)
+sends 0.5 s of silence when luneod starts or the dictation settings change, once the server
+answers (waits up to 2 min), so the 2.4 GB are held from the login on. A restart of luneo-stt
+alone leaves it cold until the next dictation (or a luneod restart). Setup and checks:
 docs/system-requirements.md and `luneo doctor` (group Dictation). The NPU needs unlimited locked
 memory, effective after a new login.
 

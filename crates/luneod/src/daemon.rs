@@ -86,6 +86,12 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
     }
     let old = std::mem::replace(&mut app.core.config, cfg);
     crate::winpill::config_changed(app);
+    {
+        let (a, b) = (&old.dictation, &app.core.config.dictation);
+        if (a.enabled, a.warm, &a.endpoint, &a.model) != (b.enabled, b.warm, &b.endpoint, &b.model) {
+            crate::dictate::warm(app);
+        }
+    }
     if old.theme.name != app.core.config.theme.name {
         watch_theme(app);
     }
@@ -380,6 +386,7 @@ pub fn run() -> Result<(), String> {
     crate::wired::check(&mut app);
     crate::media::start(&mut app);
     crate::system::start(&mut app);
+    crate::dictate::warm(&mut app);
     crate::capture::agent::clean();
     crate::ai::claude::ensure_spare(&mut app);
     crate::capture::testmon::clean(&mut app);

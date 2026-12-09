@@ -33,6 +33,8 @@ const TICK: Duration = Duration::from_millis(66);
 const MODS_WAIT_MAX: Duration = Duration::from_secs(3);
 /// A second dictation into the same place within this time gets a space in front.
 const JOIN_WITHIN: Duration = Duration::from_secs(120);
+/// How long the warm-up waits for a local server to come up (it starts with the session).
+const WARM_WAIT: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Mode {
@@ -438,6 +440,46 @@ fn when_mods_released(app: &mut App, f: impl FnOnce(&mut App) + 'static) {
 
 // ---------------------------------------------------------------------------------------------
 // Recognition
+
+/// `[dictation] warm`: once the server answers, send it half a second of silence in the
+/// background (its first recognition is ~1 s slower). The answer is thrown away.
+pub fn warm(app: &mut App) {
+    let cfg = &app.core.config.dictation;
+    if !cfg.enabled || !cfg.warm {
+        return;
+    }
+    let job = Job {
+        wav: wav(&vec![0i16; RATE as usize / 2]),
+        endpoint: cfg.endpoint.clone(),
+        model: cfg.model.clone(),
+        language: language(app),
+        dest: Dest::Panel,
+        audio_ms: 500,
+    };
+    let spawned = std::thread::Builder::new().name("luneo-dictate-warm".into()).spawn(move || {
+        let until = Instant::now() + WARM_WAIT;
+        while let Err(e) = reachable(&job.endpoint) {
+            if Instant::now() >= until {
+                eprintln!("luneod: dictation: no warm-up, server not reachable ({e})");
+                return;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(60)))
+            .user_agent(concat!("luneo/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .into();
+        let t = Instant::now();
+        match transcribe(&agent, &job) {
+            Ok(_) => eprintln!("luneod: dictation: server warmed up in {} ms", t.elapsed().as_millis()),
+            Err(e) => eprintln!("luneod: dictation: warm-up failed: {e}"),
+        }
+    });
+    if let Err(e) = spawned {
+        eprintln!("luneod: dictation warm-up thread: {e}");
+    }
+}
 
 fn send(app: &mut App, job: Job) -> Result<(), String> {
     if app.core.dictate.worker.is_none() {
