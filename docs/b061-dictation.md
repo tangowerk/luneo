@@ -7,7 +7,7 @@ does the recognition. Decisions: SPEC 2026-12-09.
 
 | Trigger | What happens |
 |---|---|
-| Hold **Super+<** (the key left of Y/Z on ISO keyboards) | Push-to-talk: records while held. Parts are recognised while you speak; their text is typed when you let go. Releasing Super first is fine. |
+| Hold **Super+<** (the key left of Y/Z on ISO keyboards) | Push-to-talk: records while `<` is held. Let go of Super and keep only `<` held: the text is typed while you speak. With Super still held it waits and appears on release. |
 | Tap **Super+<** (shorter than `tap_ms`) | Records until a pause (`silence_ms` after speech was heard); another press stops it. |
 | `luneo dictate [start [KEYSYM]\|toggle\|stop\|cancel\|last\|undo]` | The same from a shell or another bind; `start less` watches the `<` key like the bind. |
 
@@ -46,7 +46,8 @@ tap_ms = 300           # shorter press = dictate until a pause
 silence_ms = 1500      # pause that ends a tapped dictation
 segment_ms = 600       # pause inside the speech that sends the part so far (0: all at the end)
 preview = true         # live words in the OSD while speaking
-speech_dbfs = -45.0    # level that counts as speech
+speech_dbfs = -45.0    # below this never speech
+speech_margin_db = 10  # speech: this much above the noise floor (quietest 100 ms of the last 2.5 s)
 min_speech_ms = 250    # less speech than this: dropped, nothing is sent
 max_s = 120            # longest recording
 
@@ -87,6 +88,15 @@ answer `{"text": …}`.
 - Before sending: clips with less than `min_speech_ms` above `speech_dbfs` are dropped (Whisper
   invents text on silence). After: known silence phrases ("Untertitel im Auftrag des ZDF", "Thanks
   for watching" …) and repetition loops are dropped, then `[dictation.replace]`.
+- Speech detection: a chunk is speech when it is `speech_margin_db` above the noise floor (the
+  quietest 100 ms block of the last 2.5 s) and above `speech_dbfs`. A fixed level failed on KC's
+  X13: its digital microphone rests at about -28 dBFS, so every chunk was "speech", no pause was
+  ever found and a 17 s dictation went as one part. The journal logs per recording: recorded and
+  speech ms, the floor, the parts.
+- Typing while Super is held is not possible: luneo's virtual keyboard would trigger Super binds
+  (Hyprland merges modifiers of all keyboards), and Hyprland's send_shortcut (bypasses binds)
+  reaches kitty as nothing while Super is down (checked in the guest). Hence "let go of Super,
+  keep `<`".
 - Parts: once `segment_ms` of quiet follows at least `min_speech_ms` of speech, the part (from the
   previous cut, with 200 ms of the pause in front) goes to the server; the recording goes on.
 - Preview: every 900 ms while speaking, and at once when a pause begins (150 ms quiet), the current
@@ -111,5 +121,7 @@ answer `{"text": …}`.
   types part 1 at 5.2 s while part 2 is spoken, each part 0.7–0.9 s after its cut; held
   Super+< (guest MCP `keyboard press super+less hold_ms 14000`; wtype's held keys are invisible
   to `hl.is_key_down`) keeps all three parts waiting and types them on release; preview off:
-  ~1 s per part. A panel left open in the guest takes the text (dest panel): close it first.
+  ~1 s per part. Same speech over pink noise at -28 dBFS (KC's mic): three parts (the fixed
+  threshold found none). `keyboard down "super less"`, `up "super"`, 13 s later `up "less"`: each
+  sentence typed while `<` is still held. A panel left open in the guest takes the text (dest panel): close it first.
 - Real microphone and the NPU: needs the user (voice, re-login for memlock).

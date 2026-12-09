@@ -208,8 +208,11 @@ pub struct DictationCfg {
     /// Show the words recognised so far in the dictation OSD while you speak (the current part
     /// is recognised again about every second while recording).
     pub preview: bool,
-    /// Level (dBFS) above which audio counts as speech.
+    /// Level (dBFS) below which audio never counts as speech.
     pub speech_dbfs: f32,
+    /// Speech is this many dB above the microphone's noise floor (estimated while recording:
+    /// a fixed level fails on a noisy or hot microphone, where nothing would be a pause).
+    pub speech_margin_db: f32,
     /// Recordings with less speech than this (ms) are dropped (Whisper invents text on silence).
     pub min_speech_ms: u32,
     /// Longest recording in seconds.
@@ -231,6 +234,7 @@ impl Default for DictationCfg {
             segment_ms: 600,
             preview: true,
             speech_dbfs: -45.0,
+            speech_margin_db: 10.0,
             min_speech_ms: 250,
             max_s: 120,
             replace: BTreeMap::new(),

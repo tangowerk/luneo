@@ -42,6 +42,9 @@ const PREVIEW_EVERY: Duration = Duration::from_millis(900);
 const PART_LEAD_MS: usize = 200;
 /// A preview sent this long into a pause covers the part's speech: it can stand in for the part.
 const CLOSE_MS: usize = 150;
+/// Noise floor: 100 ms blocks, the quietest of the last 2.5 s.
+const FLOOR_BLOCK: usize = RATE as usize / 10;
+const FLOOR_WINDOW: usize = 25;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Mode {
@@ -81,7 +84,15 @@ struct Buf {
     voiced: usize,
     /// Sample index where speech was last heard.
     last_voice: usize,
+    /// Absolute minimum for speech (`speech_dbfs`) and the margin above the noise floor.
     threshold_db: f32,
+    margin_db: f32,
+    /// Noise floor: the quietest 100 ms block of the last `FLOOR_WINDOW` blocks (speech has gaps
+    /// between words, so the window always holds some room noise).
+    floor_db: Option<f32>,
+    /// Quietest level per finished block, newest last; the block being filled.
+    blocks: VecDeque<f32>,
+    block: (f32, usize),
 }
 
 impl Buf {
@@ -92,7 +103,20 @@ impl Buf {
         let db = dbfs(chunk);
         self.level_db = db;
         self.pcm.extend_from_slice(chunk);
-        if db >= self.threshold_db {
+        if self.block.1 == 0 || db < self.block.0 {
+            self.block.0 = db;
+        }
+        self.block.1 += chunk.len();
+        if self.block.1 >= FLOOR_BLOCK {
+            self.blocks.push_back(self.block.0);
+            if self.blocks.len() > FLOOR_WINDOW {
+                self.blocks.pop_front();
+            }
+            self.block = (0.0, 0);
+        }
+        let floor = self.blocks.iter().copied().chain((self.block.1 > 0).then_some(self.block.0)).fold(f32::MAX, f32::min);
+        self.floor_db = Some(floor);
+        if db >= self.threshold_db.max(floor + self.margin_db) {
             self.voiced += chunk.len();
             self.last_voice = self.pcm.len();
         }
@@ -245,7 +269,12 @@ pub fn start(app: &mut App, hold: Option<String>) -> Result<String, String> {
         return Err(msg);
     }
     let dest = dest_now(app);
-    let buf = Rc::new(RefCell::new(Buf { threshold_db: cfg.speech_dbfs, level_db: -120.0, ..Buf::default() }));
+    let buf = Rc::new(RefCell::new(Buf {
+        threshold_db: cfg.speech_dbfs,
+        margin_db: cfg.speech_margin_db,
+        level_db: -120.0,
+        ..Buf::default()
+    }));
     let (stream, listener) = match std::env::var("LUNEO_DICTATE_FILE") {
         // Test hook: the WAV file stands in for the microphone (fed at stop).
         Ok(_) => (None, None),
@@ -302,6 +331,13 @@ pub fn stop(app: &mut App) -> String {
     }
     let cfg = app.core.config.dictation.clone();
     let b = rec.buf.borrow();
+    eprintln!(
+        "luneod: dictation: {} ms recorded, {} ms speech, noise floor {:.0} dBFS, {} parts before the end",
+        b.pcm.len() as u64 * 1000 / RATE as u64,
+        b.voiced as u64 * 1000 / RATE as u64,
+        b.floor_db.unwrap_or(-120.0),
+        rec.parts
+    );
     let audio_ms = b.pcm.len() as u64 * 1000 / RATE as u64;
     let part_ms = (b.pcm.len() - rec.part_start) as u64 * 1000 / RATE as u64;
     let speech_ms = (b.voiced - rec.part_voiced) as u64 * 1000 / RATE as u64;
@@ -1224,13 +1260,44 @@ mod tests {
 
     #[test]
     fn speech_counting() {
-        let mut b = Buf { threshold_db: -45.0, ..Buf::default() };
+        let mut b = Buf { threshold_db: -45.0, margin_db: 10.0, ..Buf::default() };
         b.push_all(&vec![0i16; 16000]);
         assert_eq!(b.voiced, 0);
         let loud: Vec<i16> = (0..8000).map(|i| if i % 2 == 0 { 3000 } else { -3000 }).collect();
         b.push_all(&loud);
         assert_eq!(b.voiced, 8000);
         assert_eq!(b.last_voice, 24000);
+    }
+
+    /// A hot microphone: room noise at -28 dBFS is no speech, talking 17 dB above it is, and a
+    /// pause in between is found again.
+    #[test]
+    fn speech_above_noise_floor() {
+        let sq = |amp: i16, n: usize| -> Vec<i16> { (0..n).map(|i| if i % 2 == 0 { amp } else { -amp }).collect() };
+        let noise = sq(1300, 16000); // ≈ -28 dBFS
+        let talk = sq(9000, 16000); // ≈ -11 dBFS
+        let mut b = Buf { threshold_db: -45.0, margin_db: 10.0, ..Buf::default() };
+        b.push_all(&noise);
+        assert_eq!(b.voiced, 0);
+        b.push_all(&talk);
+        assert_eq!(b.voiced, 16000);
+        b.push_all(&noise);
+        assert_eq!(b.last_voice, 32000, "noise after speech is a pause");
+        // 20 s of talking with a short gap between words: the floor stays at the room's level.
+        let voiced = b.voiced;
+        for _ in 0..40 {
+            b.push_all(&talk[..7000]);
+            b.push_all(&noise[..1000]);
+        }
+        assert_eq!(b.voiced - voiced, 40 * 7000);
+        // After digital silence the floor is back at the room's level within 2.5 s.
+        b.push_all(&vec![0i16; 16000]);
+        b.push_all(&noise.repeat(3));
+        let (v, l) = (b.voiced, b.last_voice);
+        b.push_all(&noise);
+        assert_eq!((b.voiced, b.last_voice), (v, l), "room noise is no speech again");
+        b.push_all(&talk);
+        assert_eq!(b.voiced - v, 16000);
     }
 
     #[test]
