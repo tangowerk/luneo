@@ -68,7 +68,7 @@ check() {
 guest_env() {
     [ -f "$G/wd" ] || { echo "guest is not running (scripts/guest.sh start)" >&2; exit 1; }
     export WAYLAND_DISPLAY="$(cat "$G/wd")" HYPRLAND_INSTANCE_SIGNATURE="$(cat "$G/sig")"
-    export PATH="$BIN:$PATH" DBUS_SESSION_BUS_ADDRESS="unix:path=$G/bus"
+    export PATH="$BIN:$PATH" DBUS_SESSION_BUS_ADDRESS="unix:path=$G/bus" XDG_STATE_HOME="$G/state"
 }
 
 start_luneod() {

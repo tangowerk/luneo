@@ -77,6 +77,8 @@ pub mod card;
 pub mod polkit;
 pub mod panel;
 pub mod psi;
+pub mod state;
+pub mod companion;
 
 pub mod spawn;
 pub mod status;

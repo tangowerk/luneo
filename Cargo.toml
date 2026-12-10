@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/render", "crates/proto", "crates/luneod", "crates/luneo", "crates/lock", "crates/rec", "crates/edit"]
+members = ["crates/render", "crates/proto", "crates/luneod", "crates/luneo", "crates/lock", "crates/rec", "crates/edit", "crates/bridge"]
 exclude = ["spike"]
 
 [workspace.package]

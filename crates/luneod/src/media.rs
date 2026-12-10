@@ -470,6 +470,39 @@ fn show_osd(app: &mut App) {
     app.show_osd(OsdState { kind: OsdKind::Media, value: 0, muted: !v.playing });
 }
 
+/// Cover id for clients (`state/1`): FNV-1a of the art URL (the cache file's name too).
+fn art_id(url: &str) -> String {
+    cover_path(url).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// Local file of a cover URL, if there is one by now (file:// or downloaded into the cache).
+fn art_file(url: &str) -> Option<std::path::PathBuf> {
+    match url.strip_prefix("file://").filter(|f| f.starts_with('/')) {
+        Some(f) => Some(std::path::PathBuf::from(percent_decode(f))).filter(|p| p.is_file()),
+        None => Some(cover_path(url)).filter(|c| is_remote(url) && c.is_file()),
+    }
+}
+
+/// The active player for `state/1`: `art_id` only once the cover can be served.
+pub fn brief(app: &App) -> Json {
+    let Some(p) = app.core.media.as_ref().and_then(active) else { return Json::Null };
+    let v = view(app);
+    let art = (!p.art.is_empty() && art_file(&p.art).is_some()).then(|| art_id(&p.art));
+    json!({
+        "player": p.short(),
+        "status": p.status.to_lowercase(),
+        "title": v.as_ref().map_or(p.title.clone(), |v| v.title.clone()),
+        "artist": v.as_ref().map_or(p.artist.clone(), |v| v.artist.clone()),
+        "art_id": art,
+    })
+}
+
+/// Cover file of `id` among the players' covers.
+pub fn art_by_id(app: &App, id: &str) -> Option<std::path::PathBuf> {
+    let m = app.core.media.as_ref()?;
+    m.players.iter().filter(|p| !p.art.is_empty() && art_id(&p.art) == id).find_map(|p| art_file(&p.art))
+}
+
 pub fn state(app: &App) -> Json {
     let Some(m) = &app.core.media else { return Json::Null };
     json!({

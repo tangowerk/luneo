@@ -13,6 +13,7 @@ that needs root, a system package or a system service adds its row here when it 
 | `yt-dlp` | music mode: YouTube search and streams (B-100) | `yt-dlp --version` | installed with pacman 2026-12-05 | `optdepends` |
 | `ffmpeg` (+ the GPU's VA-API driver, e.g. mesa for AMD, `intel-media-driver`) | screen recording where the GPU has no Vulkan Video encode (B-054): luneo-rec feeds ffmpeg NV12 frames (VA-API, else libx264) | `ffmpeg -encoders \| grep h264_vaapi` | present | `optdepends` |
 | `mpv` | music mode: playback (B-100) | `mpv --version` | present | `optdepends` |
+| Firewall rule for the companion port (only with an active firewall) | companion devices (B-115): `luneo-bridge` listens on `[companion] port` (default 4717/tcp) while `[companion] enabled`; nothing is needed without a firewall | `ss -ltn \| grep 4717` (listening) and from the tablet; `systemctl is-active nftables firewalld ufw` | no firewall active (checked 2026-12-10) | none (a note in the install message); `openssl` is already a `depends` |
 | `mpv-mpris` | music in the media row, media keys (B-100) | `/etc/mpv/scripts/mpris.so` | installed with pacman 2026-12-05 | `optdepends` |
 | BlueZ | Bluetooth mode | `org.bluez` on the system bus | present | `optdepends` |
 | `systemd-coredump` | crash toasts (B-051) | `/var/lib/systemd/coredump` readable | present (systemd) | — |

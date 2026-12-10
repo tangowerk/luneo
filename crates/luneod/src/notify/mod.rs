@@ -932,6 +932,11 @@ pub fn play_file(app: &mut App, path: &Path) {
 }
 
 /// State for introspection.
+/// Notifications currently shown (None: luneod isn't the notification daemon).
+pub fn live_count(app: &App) -> Option<usize> {
+    app.core.notify.as_ref().map(|n| n.live.len())
+}
+
 pub fn state(app: &App) -> serde_json::Value {
     match &app.core.notify {
         Some(n) => json!({ "owner": n.owner, "live": n.live.len(), "dnd": app.core.config.notify.dnd }),

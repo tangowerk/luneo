@@ -57,7 +57,7 @@ build() {
 package() {
   cd "$_pkgname"
   local b
-  for b in luneod luneo luneo-lock luneo-rec luneo-edit; do
+  for b in luneod luneo luneo-lock luneo-rec luneo-edit luneo-bridge; do
     install -Dm755 "target/release/$b" "$pkgdir/usr/bin/$b"
   done
   install -Dm644 contrib/systemd/luneod.service "$pkgdir/usr/lib/systemd/user/luneod.service"

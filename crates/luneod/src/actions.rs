@@ -824,6 +824,21 @@ pub fn undo(app: &mut App, dry_run: bool) -> Result<RunResult, Error> {
     Ok(r)
 }
 
+/// Undo for one origin (a companion device, B-115): only when the newest step is its own, so
+/// it never reverts something done at the desk.
+pub fn undo_of(app: &mut App, origin: &str, dry_run: bool) -> Result<RunResult, Error> {
+    let last = app.core.journal.last().ok_or_else(|| Error::new(code::NOTHING_TO_UNDO, "nothing to undo"))?;
+    if last.origin.as_deref() != Some(origin) {
+        let whose = last.origin.as_deref().map_or("the user's".to_string(), |o| format!("{o}'s"));
+        return Err(Error::new(code::NOTHING_TO_UNDO, format!("nothing of {origin} to undo: the newest step ({}) is {whose}", last.action.name)));
+    }
+    let prev = app.core.journal.origin().map(String::from);
+    app.core.journal.set_origin(Some(origin.to_string()));
+    let r = undo(app, dry_run);
+    app.core.journal.set_origin(prev);
+    r
+}
+
 // ---------------------------------------------------------------------------------------------
 // Params
 

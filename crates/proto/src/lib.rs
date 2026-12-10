@@ -19,11 +19,13 @@ pub mod cond;
 pub mod doctor;
 
 pub mod method {
-    /// `{"name","params"?,"dry_run"?,"confirm"?}` → [`super::RunResult`]
+    /// `{"name","params"?,"dry_run"?,"confirm"?,"origin"?}` → [`super::RunResult`]; `origin`
+    /// names who caused it in the journal (e.g. `companion:tablet`)
     pub const RUN: &str = "action.run";
     /// → list of [`super::ActionInfo`]
     pub const ACTIONS: &str = "action.list";
-    /// `{"dry_run"?}` → [`super::RunResult`] of the inverse that was run
+    /// `{"dry_run"?, "origin"?}` → [`super::RunResult`] of the inverse that was run; with
+    /// `origin` only when the newest step is that origin's
     pub const UNDO: &str = "undo";
     /// `{"limit"?}` → recent journal entries, newest last
     pub const JOURNAL: &str = "journal";
@@ -44,6 +46,25 @@ pub mod method {
     /// "tool_name","tool_input","cwd"}` → `{"behavior": "allow"|"deny"|null, "message"?}`; the
     /// reply waits until the user answers in the panel (null: answered elsewhere or gone).
     pub const AGENT_PERMISSION: &str = "agent.permission";
+    /// → curated desktop state, schema [`super::STATE_SCHEMA`] (B-115); events `state.<area>`
+    /// carry one area after a change.
+    pub const STATE: &str = "state";
+    /// `{"art_id"}` → `{"art_id","mime","width","height","data"}`: a media cover (≤ 512 px,
+    /// JPEG as base64) from `state.media.art_id`.
+    pub const MEDIA_ART: &str = "media.art";
+    /// `{"device","name","addr"?}`: this connection carries a paired companion device
+    /// (`luneo-bridge`); its actions are journaled as `companion:<device>`, and it shows in
+    /// introspect until the connection ends.
+    pub const COMPANION_ATTACH: &str = "companion.attach";
+}
+
+/// Schema of [`method::STATE`] and its events.
+pub const STATE_SCHEMA: &str = "state/1";
+/// Protocol between a companion app and `luneo-bridge` (`companion.hello`).
+pub const COMPANION_PROTOCOL: &str = "companion/1";
+/// Journal origin of a companion device's actions.
+pub fn companion_origin(device: &str) -> String {
+    format!("companion:{device}")
 }
 
 /// Error codes in replies.
@@ -58,6 +79,12 @@ pub mod code {
     /// The action ran into an error of the system it drives.
     pub const FAILED: &str = "failed";
     pub const UNAVAILABLE: &str = "unavailable";
+    /// Not allowed for this client (set by `luneo-bridge` for actions outside a device's scopes).
+    pub const FORBIDDEN: &str = "forbidden";
+    /// No valid `companion.hello` yet, unknown token or wrong pairing code (`luneo-bridge`).
+    pub const UNAUTHORIZED: &str = "unauthorized";
+    /// Pairing code expired, used, or locked after too many wrong tries (`luneo-bridge`).
+    pub const EXPIRED: &str = "expired";
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
