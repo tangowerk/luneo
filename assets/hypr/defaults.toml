@@ -218,7 +218,7 @@ locked = true
 # (< on a German layout). The keysym in the command is the key watched while held.
 [[hypr.bind]]
 keys = "code:135"
-desc = "Dictate (hold to talk, tap: until a pause)"
+desc = "Dictate (hold while you speak)"
 luneo = "dictate start Menu"
 
 [[hypr.bind]]

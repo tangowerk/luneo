@@ -2717,6 +2717,42 @@ pub fn dictate_into(app: &mut App, text: &str) {
     insert_text(app, &t);
 }
 
+/// Sends what a dictation wrote into the search field, like Enter: an AI request (`< …`), or
+/// an `@session` reply when it names exactly one session. Searches stay (Enter would run their
+/// first result). Returns what was sent.
+pub fn dictation_send(app: &mut App) -> Option<&'static str> {
+    let p = app.ui.pal.open.as_ref()?;
+    if p.mode != Mode::All || p.secret.is_some() || p.sub.is_some() {
+        return None;
+    }
+    let q = p.query.trim_start();
+    if q.starts_with('<') {
+        return match submit_ai(app) {
+            Ok(()) => Some("AI request"),
+            Err(e) => {
+                eprintln!("luneod: dictation: not sent: {e}");
+                None
+            }
+        };
+    }
+    if q.starts_with('@') {
+        let replies: Vec<usize> = p
+            .results
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| matches!(&e.run, Run::Call(c) if c.name == "session.reply"))
+            .map(|(i, _)| i)
+            .collect();
+        let [i] = replies[..] else { return None };
+        if let Some(p) = app.ui.pal.open.as_mut() {
+            p.sel = i;
+        }
+        key(app, KeyIn { sym: Keysym::Return, text: None, ctrl: false, shift: false, alt: false, logo: false, code: 0 });
+        return Some("session reply");
+    }
+    None
+}
+
 /// A dictated search term: without the sentence's closing punctuation.
 fn dictation_search_term(t: &str) -> String {
     t.trim_end().trim_end_matches(['.', '!', '?', ',', ';', '…']).to_string()

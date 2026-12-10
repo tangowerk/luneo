@@ -228,6 +228,8 @@ pub struct State {
     /// Texts waiting to be typed: (place, text, recording; None: typed again).
     out: VecDeque<(Dest, String, Option<u64>)>,
     flushing: bool,
+    /// Recording whose text went into the open panel (sent at its end, [dictation] send).
+    panel_rec: Option<u64>,
     /// Since when typing waits for the modifiers (logged once per wait).
     mods_wait: Option<Instant>,
     /// When typing goes ahead even with a modifier held (set once recording ended).
@@ -434,6 +436,7 @@ pub fn stop(app: &mut App) -> String {
         } else {
             show_text(app);
         }
+        send_when_done(app);
         return format!("{} parts, the rest held no speech", rec.parts);
     }
     let part = Part {
@@ -635,8 +638,15 @@ fn tick(app: &mut App) {
         && !key_down(app, &key)
     {
         if elapsed < Duration::from_millis(cfg.tap_ms as u64) {
-            if let Some(r) = app.core.dictate.rec.as_mut() {
-                r.mode = Mode::UntilSilence;
+            if cfg.tap {
+                if let Some(r) = app.core.dictate.rec.as_mut() {
+                    r.mode = Mode::UntilSilence;
+                }
+            } else {
+                // Push-to-talk: a short press records nothing.
+                cancel(app);
+                show(app, "Hold the key while you speak", None);
+                return;
             }
         } else {
             stop(app);
@@ -981,6 +991,7 @@ fn part_done(app: &mut App, dest: Dest, rec: u64, last: bool, audio_ms: u64, ser
             if !is_recording(app) && app.core.dictate.busy == 0 {
                 app.hide_osd();
             }
+            send_when_done(app);
         }
     }
 }
@@ -1023,6 +1034,24 @@ fn flush_step(app: &mut App) {
         deliver(app, dest, text, rec);
     }
     app.core.dictate.flushing = false;
+    send_when_done(app);
+}
+
+/// Once a dictation into the panel is complete (recording ended, every part recognised and
+/// delivered), sends what it wrote ([dictation] send).
+fn send_when_done(app: &mut App) {
+    let s = &app.core.dictate;
+    if s.rec.is_some() || s.busy > 0 || !s.out.is_empty() || s.promote.is_some() {
+        return;
+    }
+    let Some(rec) = app.core.dictate.panel_rec.take() else { return };
+    if rec != app.core.dictate.seq || !app.core.config.dictation.send || !crate::card::is_open(app) {
+        return;
+    }
+    let what = if crate::ui::reply_send_soon(app) { Some("notification reply in 2 s") } else { crate::palette::dictation_send(app) };
+    if let Some(w) = what {
+        eprintln!("luneod: dictation: sending the {w}");
+    }
 }
 
 /// Puts `text` where the dictation started (now: no modifier is held, or it was waited for).
@@ -1052,6 +1081,7 @@ fn deliver(app: &mut App, dest: Dest, text: String, rec: Option<u64>) {
     );
     if dest == Dest::Panel && crate::card::is_open(app) {
         crate::palette::dictate_into(app, &typed);
+        app.core.dictate.panel_rec = rec;
         return;
     }
     let r = match &dest {

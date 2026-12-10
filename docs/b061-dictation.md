@@ -8,10 +8,10 @@ does the recognition. Decisions: SPEC 2026-12-09.
 | Trigger | What happens |
 |---|---|
 | Hold **Menu** (the key between right Alt and right Ctrl on full keyboards) | Push-to-talk: records while held; no modifier is down, so the text is typed while you speak. |
-| Tap **Menu** | Records until a pause (`silence_ms`); another press stops it. |
+| Tap **Menu** (shorter than `tap_ms`) | Nothing is recorded ("Hold the key while you speak"): the keys are push-to-talk only since 2026-12-10 (KC: tapped dictations ended on wrong pauses). `tap = true` brings back "until a pause". |
 | Hold **Super+<** (laptops without a Menu key; the key left of Y/Z on ISO keyboards) | Push-to-talk: records while `<` is held. Let go of Super and keep only `<` held: the text is typed while you speak. With Super still held it waits and appears on release. |
-| Tap **Super+<** (shorter than `tap_ms`) | Records until a pause (`silence_ms` after speech was heard); another press stops it. |
-| The **microphone** at the right end of the panel's search field | Dictates until a pause; a second click stops. Filled in the accent colour while it records. Hidden with dictation off and in password fields (Wi-Fi, API key; a key press is refused there too). MCP ref `panel:mic`. Where the text goes (`palette::dictate_into`, also for the keys while the panel is open): an open notification reply gets it appended; an empty search field on the start page becomes an AI request (`< ` in front); a search (a mode such as Music, Emoji, Setup's filter, or a plain search term) gets it without the closing full stop; an AI request or `@session` reply being written gets it as spoken. Nothing is sent by itself: Enter stays with the user. |
+| Tap **Super+<** | Like Menu: nothing, unless `tap = true`. |
+| The **microphone** at the right end of the panel's search field | Dictates until a pause; a second click stops. Filled in the accent colour while it records. Hidden with dictation off and in password fields (Wi-Fi, API key; a key press is refused there too). MCP ref `panel:mic`. Where the text goes (`palette::dictate_into`, also for the keys while the panel is open): an open notification reply gets it appended; an empty search field on the start page becomes an AI request (`< ` in front); a search (a mode such as Music, Emoji, Setup's filter, or a plain search term) gets it without the closing full stop; an AI request or `@session` reply being written gets it as spoken. When the whole dictation is in (`send`, default on): an AI request is sent at once, an `@session` reply too when the name matches exactly one session, a notification reply after a 2 s countdown shown in its field (any key stops it, closing the panel too); searches are never sent (Enter would run their first result). |
 | `luneo dictate [start [KEYSYM]\|toggle\|stop\|cancel\|last\|undo]` | The same from a shell or another bind; `start less` watches the `<` key like the bind. |
 
 Where the text goes, decided when recording starts:
@@ -40,8 +40,9 @@ the OSD and in `luneo --json introspect | jq .dictation` (`error`, `timing`).
 
 Setup's luneo block has a Dictation page (`setup_dictate.rs`, after Idle): dictation on/off, the
 speech service's state (local endpoints are checked, last timing), language (automatic = luneo's
-language, or a fixed one), live words, the pause that sends a part, the pause that ends a tapped
-dictation, speech above room noise, longest recording, warm-up, and the replacements (Delete
+language, or a fixed one), live words, the pause that sends a part, speech above room noise,
+longest recording, sending in the panel, tapping the key, the pause that ends a microphone
+dictation, warm-up, and the replacements (Delete
 removes one; typing `word = replacement` + Enter on the last row adds one). Everything goes
 through `config.set` / `config.unset` (journalled, `luneo undo`); endpoint and model stay in
 luneo.toml. Snapshots: `card-setup-dictation{,-replace}-<theme>.pam`; introspect
@@ -56,8 +57,10 @@ endpoint = "http://127.0.0.1:52625/v1/audio/transcriptions"   # OpenAI-compatibl
 model = "whisper-v3:turbo"
 warm = true            # send the server a silent clip once it is up (first dictation quick)
 language = ""          # two-letter code; empty: luneo's language (ai.language, keyboard layout, locale)
-tap_ms = 300           # shorter press = dictate until a pause
-silence_ms = 1500      # pause that ends a tapped dictation
+tap = false            # keys are push-to-talk only; true: a tap dictates until a pause
+tap_ms = 300           # shorter press = a tap
+send = true            # in the panel: send AI requests / @session replies, notification replies after 2 s
+silence_ms = 1500      # pause that ends a dictation from the panel's microphone (or a tap)
 segment_ms = 600       # pause inside the speech that sends the part so far (0: all at the end)
 preview = true         # live words in the OSD while speaking
 speech_dbfs = -45.0    # below this never speech

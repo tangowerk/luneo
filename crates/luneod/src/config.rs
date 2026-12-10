@@ -197,9 +197,17 @@ pub struct DictationCfg {
     /// Spoken language as a two-letter code (de, en, …); empty: luneo's language (ai.language,
     /// else the keyboard layout, else the locale).
     pub language: String,
-    /// A press shorter than this (ms) is a tap: dictation then runs until a pause.
+    /// Dictation keys are push-to-talk: recording runs only while the key is held. With `tap`
+    /// a press shorter than `tap_ms` instead dictates until a pause.
+    pub tap: bool,
+    /// A press shorter than this (ms) is a tap (too short to dictate without `tap`).
     pub tap_ms: u32,
-    /// Pause (ms) that ends a tapped dictation once speech was heard.
+    /// After a dictation into the open panel, send what it wrote like Enter: an AI request or
+    /// an `@session` reply at once, a notification reply after a 2 s countdown (any key stops
+    /// it). Searches are never sent (Enter would run their first result).
+    pub send: bool,
+    /// Pause (ms) that ends a dictation from the panel's microphone (or a tap) once speech was
+    /// heard.
     pub silence_ms: u32,
     /// Pause (ms) inside the speech that sends the part so far for recognition: its text is
     /// typed while you go on speaking (held key: once the keys are released). 0: the whole
@@ -229,7 +237,9 @@ impl Default for DictationCfg {
             model: "whisper-v3:turbo".into(),
             warm: true,
             language: String::new(),
+            tap: false,
             tap_ms: 300,
+            send: true,
             silence_ms: 1500,
             segment_ms: 600,
             preview: true,

@@ -73,6 +73,8 @@ pub struct Ui {
     menu: Option<Menu>,
     /// Inline reply being typed: (item id, text).
     reply: Option<(String, String)>,
+    /// Countdown before a dictated reply is sent: (seconds left, timer).
+    reply_send: Option<(u8, RegistrationToken)>,
     /// Minimized windows (M10).
     pub min: crate::minimize::State,
     /// Workspaces + windows overview (M11b).
@@ -116,6 +118,7 @@ pub fn row_ui(app: &App) -> RowUi {
     RowUi {
         menu: app.ui.menu.as_ref().map(|m| (m.id.clone(), m.entries.iter().map(|e| e.0.clone()).collect(), m.sel)),
         reply: app.ui.reply.clone(),
+        reply_send: app.ui.reply_send.as_ref().map(|r| r.0),
         media: crate::media::view(app),
         no_preview: false,
         quiet,
@@ -701,9 +704,63 @@ pub fn dictate_reply(app: &mut App, text: &str) -> bool {
     true
 }
 
-/// Keys while a reply is typed. True: handled.
+/// Seconds a dictated notification reply waits before it is sent.
+const REPLY_SEND_S: u8 = 2;
+
+/// Starts the countdown that sends an open notification reply holding text (after a dictation).
+/// False: no such reply is open.
+pub fn reply_send_soon(app: &mut App) -> bool {
+    if !app.ui.reply.as_ref().is_some_and(|r| !r.1.trim().is_empty()) {
+        return false;
+    }
+    stop_reply_send(app);
+    let t = Timer::from_duration(Duration::from_secs(1));
+    let Ok(tok) = app.handle().insert_source(t, |_, _, app| {
+        let left = app.ui.reply_send.as_ref().map_or(0, |r| r.0.saturating_sub(1));
+        if left > 0 {
+            if let Some(r) = app.ui.reply_send.as_mut() {
+                r.0 = left;
+            }
+            card::refresh(app);
+            return TimeoutAction::ToDuration(Duration::from_secs(1));
+        }
+        app.ui.reply_send = None;
+        // Only while the panel still shows it (closing the panel stops the countdown).
+        if !card::is_open(app) {
+            return TimeoutAction::Drop;
+        }
+        if let Some((id, text)) = app.ui.reply.take().filter(|r| !r.1.trim().is_empty()) {
+            if let Err(e) = crate::notify::reply(app, &id, &text) {
+                eprintln!("luneod: reply: {e}");
+            }
+        }
+        card::refresh(app);
+        TimeoutAction::Drop
+    }) else {
+        return false;
+    };
+    app.ui.reply_send = Some((REPLY_SEND_S, tok));
+    card::refresh(app);
+    true
+}
+
+/// Stops a running reply countdown (the reply stays open).
+fn stop_reply_send(app: &mut App) {
+    if let Some((_, tok)) = app.ui.reply_send.take() {
+        app.handle().remove(tok);
+    }
+}
+
+/// Keys while a reply is typed. True: handled. Any key stops a countdown first.
 pub fn reply_key(app: &mut App, k: &KeyIn) -> bool {
     let Some((id, text)) = app.ui.reply.clone() else { return false };
+    if app.ui.reply_send.is_some() {
+        stop_reply_send(app);
+        if k.sym != Keysym::Escape {
+            card::refresh(app);
+            return true;
+        }
+    }
     match k.sym {
         Keysym::Escape => app.ui.reply = None,
         Keysym::Return | Keysym::KP_Enter if !text.trim().is_empty() => {

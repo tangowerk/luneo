@@ -131,6 +131,8 @@ pub struct RowUi {
     pub menu: Option<(String, Vec<String>, usize)>,
     /// Inline reply being typed: (item id, text).
     pub reply: Option<(String, String)>,
+    /// Seconds until a dictated reply is sent (any key stops it).
+    pub reply_send: Option<u8>,
     /// Active media player (media row on top).
     pub media: Option<crate::media::View>,
     /// Leave preview images out (a row that doesn't fit with its image).
@@ -625,9 +627,18 @@ fn notice_row(c: &mut Canvas, t: &Theme, it: &Item, x: f32, y: f32, w: f32, hits
         c.border(tx, cy - fh / 2.0, tw, fh, r, t.border, t.accent);
         let f = ui(t, t.fs_body, false);
         let shown = if text.is_empty() { n.reply.clone().unwrap_or_default() } else { text.clone() };
+        // A dictated reply counts down before it is sent.
+        let mut room = tw - 24.0;
+        if let Some(sec) = ru.reply_send {
+            let sf = ui(t, t.fs_small, false);
+            let note = format!("sends in {sec} s · any key stops");
+            let nw = c.measure(&note, sf);
+            c.text(tx + tw - 10.0 - nw, cy, &note, sf, t.accent);
+            room -= nw + 16.0;
+        }
         // Keep the end of long input visible.
         let mut vis: String = shown.clone();
-        while vis.chars().count() > 1 && c.measure(&vis, f) > tw - 24.0 {
+        while vis.chars().count() > 1 && c.measure(&vis, f) > room {
             vis = vis.chars().skip(1).collect();
         }
         let vw = c.text(tx + 10.0, cy, &vis, f, if text.is_empty() { t.faint } else { t.text });

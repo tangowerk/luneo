@@ -22,6 +22,8 @@ enum Row {
     Language,
     Preview,
     Segment,
+    Send,
+    Tap,
     Silence,
     Margin,
     MaxLen,
@@ -58,7 +60,7 @@ fn cfg(app: &App) -> &DictationCfg {
 }
 
 fn rows(app: &App) -> Vec<Row> {
-    let mut r = vec![Row::Enabled, Row::Service, Row::Language, Row::Preview, Row::Segment, Row::Silence, Row::Margin, Row::MaxLen, Row::Warm];
+    let mut r = vec![Row::Enabled, Row::Service, Row::Language, Row::Preview, Row::Segment, Row::Margin, Row::MaxLen, Row::Send, Row::Tap, Row::Silence, Row::Warm];
     r.extend(cfg(app).replace.keys().map(|k| Row::Replace(k.clone())));
     r.push(Row::AddReplace);
     r
@@ -70,6 +72,8 @@ fn changed(app: &App, r: &Row) -> bool {
         Row::Enabled => c.enabled != d.enabled,
         Row::Language => c.language != d.language,
         Row::Preview => c.preview != d.preview,
+        Row::Send => c.send != d.send,
+        Row::Tap => c.tap != d.tap,
         Row::Segment => c.segment_ms != d.segment_ms,
         Row::Silence => c.silence_ms != d.silence_ms,
         Row::Margin => c.speech_margin_db != d.speech_margin_db,
@@ -91,6 +95,8 @@ fn key_of(r: &Row) -> Option<&'static str> {
         Row::Enabled => "dictation.enabled",
         Row::Language => "dictation.language",
         Row::Preview => "dictation.preview",
+        Row::Send => "dictation.send",
+        Row::Tap => "dictation.tap",
         Row::Segment => "dictation.segment_ms",
         Row::Silence => "dictation.silence_ms",
         Row::Margin => "dictation.speech_margin_db",
@@ -126,6 +132,8 @@ fn next(app: &App, r: &Row, d: i64) -> Option<Json> {
     match r {
         Row::Enabled => pick(json!(!c.enabled), json!(df.enabled)),
         Row::Preview => pick(json!(!c.preview), json!(df.preview)),
+        Row::Send => pick(json!(!c.send), json!(df.send)),
+        Row::Tap => pick(json!(!c.tap), json!(df.tap)),
         Row::Warm => pick(json!(!c.warm), json!(df.warm)),
         Row::Language => {
             let i = LANGS.iter().position(|l| *l == c.language.trim().to_lowercase()).unwrap_or(0) as i64;
@@ -192,7 +200,7 @@ fn parse_replace(s: &str) -> Option<(String, String)> {
 }
 
 fn is_toggle(r: &Row) -> bool {
-    matches!(r, Row::Enabled | Row::Preview | Row::Warm)
+    matches!(r, Row::Enabled | Row::Preview | Row::Send | Row::Tap | Row::Warm)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -386,8 +394,9 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let vx = lx + 36.0 + 300.0;
     let row_h = ROW_H + 24.0;
     let head_of = |r: &Row| match r {
-        Row::Enabled => Some("Dictation · hold or tap Menu (Super+< on laptops)"),
+        Row::Enabled => Some("Dictation · hold Menu while you speak (Super+< on laptops)"),
         Row::Preview => Some("While you speak"),
+        Row::Send => Some("When you stop"),
         Row::Warm => Some("Speech service"),
         Row::AddReplace if dc.replace.is_empty() => Some("Replacements"),
         Row::Replace(k) if dc.replace.keys().next() == Some(k) => Some("Replacements"),
@@ -487,11 +496,23 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 chooser(c, &if dc.segment_ms == 0 { "never".into() } else { ms(dc.segment_ms) });
                 meaning(c, if dc.segment_ms == 0 { "all text at the end" } else { "shorter: sooner, more cuts mid-sentence" });
             }
+            Row::Send => {
+                label(c, "Send in the panel");
+                what(c, "like Enter, after the dictation");
+                toggle(c, dc.send);
+                meaning(c, if dc.send { "AI and @session at once, replies after 2 s" } else { "you press Enter yourself" });
+            }
+            Row::Tap => {
+                label(c, "Tap the key");
+                what(c, "a short press instead of holding");
+                toggle(c, dc.tap);
+                meaning(c, if dc.tap { "dictates until a pause" } else { "does nothing: hold to talk" });
+            }
             Row::Silence => {
-                label(c, "Tapped dictation ends after");
+                label(c, "Microphone dictation ends after");
                 what(c, "a pause once you have spoken");
                 chooser(c, &ms(dc.silence_ms));
-                meaning(c, "a second press ends it at once");
+                meaning(c, "the panel's microphone (and a tap); a click ends it at once");
             }
             Row::Margin => {
                 label(c, "Speech above room noise");
@@ -544,7 +565,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     c.rect(lx, dy, lw, t.border.max(1.0), t.line);
     let (l1, l2): (&str, &str) = match list.get(sel) {
         Some(Row::Enabled) => (
-            "Hold Menu to talk (text appears while you speak), tap it to dictate until a pause. The keys are in Setup → Keys.",
+            "Hold Menu while you speak: the text appears as you go, releasing ends it. The keys are in Setup → Keys.",
             "space on/off · del: luneo's default",
         ),
         Some(Row::Service) => (
@@ -555,6 +576,14 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         Some(Row::Segment) => (
             "A pause inside your speech sends what you said so far; its text is typed while you go on speaking.",
             "←→ choose · del: luneo's default",
+        ),
+        Some(Row::Send) => (
+            "In the panel: an AI request or @session reply is sent at once, a notification reply after 2 s (any key stops it). Searches never.",
+            "space on/off · del: luneo's default",
+        ),
+        Some(Row::Tap) => (
+            "Off: the key is push-to-talk only, a short press records nothing. On: a short press dictates until a pause.",
+            "space on/off · del: luneo's default",
         ),
         Some(Row::Margin) => (
             "Speech counts when it is this much louder than the quietest moment of the last 2.5 s (the room's noise).",
