@@ -58,8 +58,13 @@ Build:
   exec rule places the windows of that process tree there without switching. Hyprland's child isn't luneod's: a
   small script (`exec-N-<cmd>.sh`) writes its pid (`.pid`) and the exit code (`.exit`), handles cwd, env and the
   log; window wait matches the pid tree.
-- Keys and text with `window` on a test-monitor window are not paused while the user types (they don't touch the
-  user's focus); everything else keeps the 3 s human pause.
+- Input on the test monitor is not paused by the user's work (2026-12-10, `control::on_test`): keys and text with a
+  `window` there, pointer actions aimed there (coordinates mapped to global first) and releases of what is held
+  there. They borrow the one pointer and the focus for a few ms, so they wait for a gap in the user's input
+  (`when_quiet`: 200 ms without input, up to 30 s) instead of the 3 s pause; in the guest a click ran ~80 ms after
+  the last of keys typed every 0.4 s. Input on the user's screens keeps the 3 s human pause. The pill then says
+  "works on its test monitor" (accent, never "paused while you work"; introspect `.capture.control.on_test_monitor`,
+  set by the agents' last action with a place).
 - Pointer tools: before the action luneod notes the user's pointer position, focused window and monitor; 40 ms
   after it (the virtual pointer's events go out with the next flush) it focuses the window again and moves the
   pointer back. While a button is held there, the pointer stays until `mouse_up` or the auto-release.

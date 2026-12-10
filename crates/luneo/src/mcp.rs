@@ -25,7 +25,7 @@ pixels of the newest screenshot unless stated otherwise; pass screenshot: true t
 drives app content through accessibility, app:exec starts programs and window:wait returns their windows. \
 test_monitor creates a virtual monitor the user doesn't see: app:exec with its workspace starts programs there. \
 sequence runs several calls with pauses inside luneo (no model round trip between them: smooth flows and demos). \
-While the user is using mouse or keyboard, input is refused for a few seconds: look again before retrying.";
+While the user is using mouse or keyboard, input on their screens is refused for a few seconds: look again before retrying. Input on your test monitor isn't paused by the user's work.";
 
 /// MCP resources (read-only views a client can attach as context).
 struct Resource {

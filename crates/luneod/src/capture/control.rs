@@ -187,6 +187,9 @@ pub struct Control {
     human_seen: u64,
     /// When the user's current burst of input began (for the pause message).
     human_since: Option<Instant>,
+    /// The agents' last action with a place was on the virtual test monitor: the pill says so
+    /// instead of "paused while you work" (input there isn't paused).
+    on_test: bool,
 }
 
 /// The user's pointer position (global logical) and focus.
@@ -416,10 +419,23 @@ pub fn call(app: &mut App, tool: &str, args: Json, reply: Reply) {
     if tool == WAIT {
         return wait(app, a, reply);
     }
-    // Keys sent to a window on the virtual test monitor don't touch the user's focus: they go
-    // on while the user works.
-    let unseen = matches!(tool, KEY | TYPE) && a.window.as_deref().is_some_and(|w| super::testmon::has_window(app, w));
-    if a.wait_idle == Some(true) && !unseen && paused(app) && blocked(app, true).is_none() {
+    // Input on the virtual test monitor goes on while the user works: it isn't paused, it only
+    // waits for a short gap in their input (it borrows the one pointer and the focus for a few
+    // ms, which the user's next key or move would otherwise land in).
+    let unseen = on_test(app, tool, &a);
+    if unseen {
+        if app.cap.ctl.human && blocked(app, true).is_none() {
+            let tool = tool.to_string();
+            return when_quiet(app, Instant::now() + WAIT_IDLE_MAX, move |app| {
+                if app.cap.agent.grants.is_empty() {
+                    return reply(app, Err("not done: the user stopped the agents".into()));
+                }
+                go(app, &tool, a, true, reply)
+            });
+        }
+        return go(app, tool, a, true, reply);
+    }
+    if a.wait_idle == Some(true) && paused(app) && blocked(app, true).is_none() {
         let tool = tool.to_string();
         let start = Instant::now();
         return when_idle(app, start + WAIT_IDLE_MAX, move |app| {
@@ -432,6 +448,24 @@ pub fn call(app: &mut App, tool: &str, args: Json, reply: Reply) {
             call(app, &tool, raw, reply)
         });
     }
+    go(app, tool, a, false, reply)
+}
+
+/// Whether a call's input lands on the virtual test monitor: keys for a window there, pointer
+/// actions aimed there, and releases of what is held there.
+fn on_test(app: &App, tool: &str, a: &In) -> bool {
+    match tool {
+        KEY | TYPE | KEY_DOWN => a.window.as_deref().is_some_and(|w| super::testmon::has_window(app, w)),
+        KEY_UP | MOUSE_UP => app.cap.ctl.spot.is_some(),
+        CLICK | MOVE | SCROLL | DRAG | MOUSE_DOWN => {
+            xy(a).ok().and_then(|(x, y)| point(app, a, x, y).ok()).is_some_and(|(x, y)| super::testmon::contains(app, x, y))
+        }
+        _ => false,
+    }
+}
+
+/// Runs an input tool once it may run (`unseen`: on the test monitor, not paused by the user).
+fn go(app: &mut App, tool: &str, a: In, unseen: bool, reply: Reply) {
     if let Err(e) = ready(app, !unseen) {
         return reply(app, Err(e));
     }
@@ -884,6 +918,14 @@ fn when_idle(app: &mut App, until: Instant, f: impl FnOnce(&mut App) + 'static) 
         return f(app);
     }
     later(app, Duration::from_millis(100), move |app| when_idle(app, until, f));
+}
+
+/// Runs `f` at the next gap in the user's input ([`IDLE_MS`] without input) or at `until`.
+fn when_quiet(app: &mut App, until: Instant, f: impl FnOnce(&mut App) + 'static) {
+    if !app.cap.ctl.human || Instant::now() >= until || app.cap.agent.grants.is_empty() {
+        return f(app);
+    }
+    later(app, Duration::from_millis(20), move |app| when_quiet(app, until, f));
 }
 
 /// Why agent input is paused, with timing: input going on since when, or when it may resume.
@@ -1958,6 +2000,7 @@ fn teardown(app: &mut App) {
         n.destroy();
     }
     c.human = false;
+    c.on_test = false;
     c.pause_end = None;
     if let Some(t) = c.pause_timer.take() {
         app.handle().remove(t);
@@ -1993,8 +2036,18 @@ const ACT_SHOW: Duration = Duration::from_secs(2);
 pub fn acting(app: &mut App, client: u64, tool: &str, args: &Json) {
     let who = app.cap.agent.grants.get(&client).map(|g| g.agent.clone()).unwrap_or_else(|| "agent".into());
     let (what, out) = act_text(app, tool, args);
+    if tool == super::testmon::TOOL {
+        app.cap.ctl.on_test = true;
+    } else if let Some(o) = &out {
+        app.cap.ctl.on_test = super::testmon::is_test(o);
+    }
     // Nothing is drawn on test monitors: their actions show where the user looks.
-    let out = out.filter(|o| !super::testmon::is_test(o)).or_else(|| super::focused_output(app));
+    // The focus may sit on the test monitor for the moment of the action: then the first of the
+    // user's monitors.
+    let out = out
+        .filter(|o| !super::testmon::is_test(o))
+        .or_else(|| super::focused_output(app).filter(|o| !super::testmon::is_test(o)))
+        .or_else(|| app.user_output_names().into_iter().next());
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
     app.cap.ctl.activity.push_back((now, who.clone(), what.clone()));
     if app.cap.ctl.activity.len() > 60 {
@@ -2072,6 +2125,11 @@ fn act_text(app: &App, tool: &str, args: &Json) -> (String, Option<String>) {
     let out = win
         .and_then(|w| w.1)
         .or_else(|| args["output"].as_str().map(str::to_string))
+        .or_else(|| {
+            // Global coordinates: the monitor under them.
+            let (x, y) = (args["x"].as_f64()?, args["y"].as_f64()?);
+            (is_tool(tool) && args["global"] == true).then(|| super::outputs(app).into_iter().find(|o| o.contains(x, y)).map(|o| o.name)).flatten()
+        })
         .or_else(|| (is_tool(tool) && args["global"] != true).then(|| after_output(app, &After::Seen)).flatten());
     (what, out)
 }
@@ -2125,6 +2183,8 @@ fn brief_args(args: &Json) -> String {
 struct Pill {
     who: String,
     paused: bool,
+    /// The agents work on their test monitor (the user's input doesn't pause them there).
+    test: bool,
     /// Public tool name (`mouse:click`) and what it does (`clicks in kitty`); None: no call yet.
     cmd: Option<(String, String)>,
     /// The command is running or just ran (first seconds): drawn in the accent colour.
@@ -2136,12 +2196,19 @@ fn pill_view(app: &App, out: &str) -> Pill {
     names.sort();
     names.dedup();
     let fresh = app.cap.ctl.act.as_ref().is_some_and(|(_, o, _)| o.as_deref() == Some(out));
-    Pill { who: names.join(", "), paused: paused(app), cmd: app.cap.ctl.last_cmd.get(out).cloned(), fresh }
+    let test = app.cap.ctl.on_test;
+    Pill { who: names.join(", "), paused: paused(app) && !test, test, cmd: app.cap.ctl.last_cmd.get(out).cloned(), fresh }
 }
 
 impl Pill {
     fn status(&self) -> &'static str {
-        if self.paused { "paused while you work" } else { "has control" }
+        if self.test {
+            "works on its test monitor"
+        } else if self.paused {
+            "paused while you work"
+        } else {
+            "has control"
+        }
     }
 
     fn second(&self) -> (String, String) {
@@ -2228,10 +2295,10 @@ fn refresh_pill(app: &mut App) {
             app.cap.ctl.pill_drawn.remove(o);
         }
     }
-    let active = !paused(app);
     let chip = super::preview::any_hidden(app);
     for out in outs {
         let view = pill_view(app, &out);
+        let active = !view.paused;
         let (w, h, _) = pill_size(app, &view, chip);
         let spec = Spec {
             layer: Layer::Overlay,
@@ -2271,7 +2338,7 @@ fn hide_pills(app: &mut App) {
 fn draw_pill(app: &mut App, role: &Role) {
     let Role::AgentPill(out) = role else { return };
     let view = pill_view(app, out);
-    let active = !paused(app);
+    let active = !view.paused;
     let chip = super::preview::any_hidden(app);
     app.cap.ctl.pill_drawn.insert(out.clone(), (view.clone(), active, chip));
     let (_, _, cw) = pill_size(app, &view, chip);
@@ -2450,6 +2517,7 @@ pub fn state(app: &App) -> Json {
         "watching_input": c.idle.is_some(),
         "user_active": c.human,
         "paused": paused(app),
+        "on_test_monitor": c.on_test,
         "pills": app.roles().iter().filter(|r| app.is_mapped(r)).filter_map(|r| match r { Role::AgentPill(o) => Some(o.clone()), _ => None }).collect::<Vec<_>>(),
         "drag": c.drag.is_some(),
         "held": held_text(app),
