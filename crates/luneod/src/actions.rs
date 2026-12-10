@@ -108,7 +108,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "dictate.start",
         class: Class::Reversible,
-        summary: "Start dictation (speech to text): with hold = a keysym it stops when that key is released (push-to-talk), else at the next pause; again while running stops it",
+        summary: "Start dictation (speech to text): with hold = a keysym it stops when that key is released (push-to-talk), else at the next pause; again while running stops it; ai = true sends the text to luneo's AI as a command instead of typing it",
         schema: schema::<DictateStartParams>,
         run: dictate_start,
     },
@@ -1133,6 +1133,9 @@ struct DictateStartParams {
     /// Keysym of the held key (e.g. "less"): recording stops when it is released.
     #[serde(default)]
     hold: Option<String>,
+    /// The text becomes an AI request instead of being typed (the panel stays closed).
+    #[serde(default)]
+    ai: bool,
 }
 
 fn dictate_outcome(effect: String) -> Outcome {
@@ -1144,7 +1147,7 @@ fn dictate_start(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     if dry {
         return Ok(dictate_outcome("would start dictation".into()));
     }
-    crate::dictate::start(app, p.hold).map(dictate_outcome).map_err(failed)
+    crate::dictate::start(app, p.hold, p.ai).map(dictate_outcome).map_err(failed)
 }
 
 fn dictate_stop(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {

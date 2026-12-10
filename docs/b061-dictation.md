@@ -12,7 +12,8 @@ does the recognition. Decisions: SPEC 2026-12-09.
 | Hold **Super+<** (laptops without a Menu key; the key left of Y/Z on ISO keyboards) | Push-to-talk: records while `<` is held. Let go of Super and keep only `<` held: the text is typed while you speak. With Super still held it waits and appears on release. |
 | Tap **Super+<** | Like Menu: nothing, unless `tap = true`. |
 | The **microphone** at the right end of the panel's search field | Dictates until a pause; a second click stops. Filled in the accent colour while it records. Hidden with dictation off and in password fields (Wi-Fi, API key; a key press is refused there too). MCP ref `panel:mic`. Where the text goes (`palette::dictate_into`, also for the keys while the panel is open): an open notification reply gets it appended; an empty search field on the start page becomes an AI request (`< ` in front); a search (a mode such as Music, Emoji, Setup's filter, or a plain search term) gets it without the closing full stop; an AI request or `@session` reply being written gets it as spoken. When the whole dictation is in (`send`, default on): an AI request is sent at once, an `@session` reply too when the name matches exactly one session, a notification reply after a 2 s countdown shown in its field (any key stops it, closing the panel too); searches are never sent (Enter would run their first result). |
-| `luneo dictate [start [KEYSYM]\|toggle\|stop\|cancel\|last\|undo]` | The same from a shell or another bind; `start less` watches the `<` key like the bind. |
+| Hold **Ctrl+Menu** or **Super+Ctrl+<** | A spoken **AI command** (2026-12-10, KC): "verschiebe das aktuelle Fenster auf Workspace zwei". Records while Menu / `<` is held (Ctrl and Super may be let go); nothing is typed. When every part is recognised, the text goes to luneo's AI as a new conversation (`ai::ask`, like `< …` in the panel) and the panel stays closed. The OSD shows "Speak your command", the words, then each step as it runs ("move kitty: workspace 1 → 2"), then the answer for 4 s (no answer: the last step). The panel opens on the AI view only when the panel was open already, the AI asks for a confirmation (log out, restart, shut down) or the answer is longer than one OSD line (90 characters); `<` in the panel shows the conversation later. |
+| `luneo dictate [start [KEYSYM]\|ai [KEYSYM]\|toggle\|stop\|cancel\|last\|undo]` | The same from a shell or another bind; `start less` watches the `<` key like the bind; `ai` records an AI command (without KEYSYM until a pause). Action `dictate.start` with `ai = true`. |
 
 Where the text goes, decided when recording starts:
 
@@ -164,4 +165,9 @@ answer `{"text": …}`.
   ~1 s per part. Same speech over pink noise at -28 dBFS (KC's mic): three parts (the fixed
   threshold found none). `keyboard down "super less"`, `up "super"`, 13 s later `up "less"`: each
   sentence typed while `<` is still held. A panel left open in the guest takes the text (dest panel): close it first.
+- AI command (2026-12-10, guest, real flm, espeak-ng speech, mock Anthropic provider answering
+  with a `window_move` tool call): `luneo dictate ai` and a held Ctrl+Menu through guest MCP
+  `keyboard down "ctrl Menu"`, `up "ctrl"`, 5.5 s later `up "Menu"` (recording 6.2 s, ended on the
+  release): the probe window moved from workspace 1 to 2, panel closed, OSD steps as above.
+  Not checked: an answer long enough to open the panel.
 - Real microphone and the NPU: needs the user (voice, re-login for memlock).

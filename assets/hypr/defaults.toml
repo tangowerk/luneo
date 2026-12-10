@@ -226,6 +226,18 @@ keys = "SUPER + code:94"
 desc = "Dictate (laptop keyboards without a Menu key)"
 luneo = "dictate start less"
 
+# Ctrl + the dictation key: a spoken command for luneo's AI ("move this window to workspace 2"),
+# also with the panel closed; progress and short answers show in the OSD.
+[[hypr.bind]]
+keys = "CTRL + code:135"
+desc = "AI command by voice (hold while you speak)"
+luneo = "dictate ai Menu"
+
+[[hypr.bind]]
+keys = "SUPER + CTRL + code:94"
+desc = "AI command by voice (laptop keyboards without a Menu key)"
+luneo = "dictate ai less"
+
 [[hypr.bind]]
 keys = "XF86MonBrightnessUp"
 desc = "Brightness up"

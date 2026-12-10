@@ -9,6 +9,9 @@
 //! `[dictation.replace]` fixes words. The text goes to the panel's input when the panel was
 //! open, to a Claude Code session when its terminal had the focus (without Enter), else into
 //! the focused window through the virtual keyboard, once no modifier is held any more.
+//! With Ctrl (`dictate.start ai`) the text is a spoken command for luneo's AI instead: it is
+//! collected until the recording is complete and sent as a new conversation, the panel stays
+//! closed and the OSD shows the steps and the answer.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -62,6 +65,8 @@ enum Dest {
     Window(String),
     /// No window had the focus.
     Focused,
+    /// A spoken AI command (Ctrl + the dictation key): the text goes to luneo's AI, not typed.
+    Ai,
 }
 
 impl Dest {
@@ -71,6 +76,7 @@ impl Dest {
             Dest::Session(pid, _) => format!("session {pid}"),
             Dest::Window(a) => format!("window {a}"),
             Dest::Focused => "focused window".into(),
+            Dest::Ai => "AI command".into(),
         }
     }
 }
@@ -236,6 +242,8 @@ pub struct State {
     flush_deadline: Option<Instant>,
     /// Whether the newest recording produced any text.
     got_text: bool,
+    /// An AI command being collected: (recording, text so far).
+    ai: Option<(u64, String)>,
 }
 
 struct Job {
@@ -314,7 +322,7 @@ pub fn mic(app: &App) -> Option<bool> {
 pub fn mic_toggle(app: &mut App) {
     if is_recording(app) {
         stop(app);
-    } else if let Err(e) = start(app, None) {
+    } else if let Err(e) = start(app, None, false) {
         crate::setup::note(app, &e, true);
     }
 }
@@ -326,9 +334,10 @@ fn refresh_card(app: &mut App) {
     }
 }
 
-/// Starts recording. `hold`: keysym of the held key (push-to-talk). Pressing again while a
+/// Starts recording. `hold`: keysym of the held key (push-to-talk). `ai`: the text becomes an AI
+/// request (the panel stays closed; progress and answer in the OSD). Pressing again while a
 /// tapped dictation runs stops it.
-pub fn start(app: &mut App, hold: Option<String>) -> Result<String, String> {
+pub fn start(app: &mut App, hold: Option<String>, ai: bool) -> Result<String, String> {
     let cfg = app.core.config.dictation.clone();
     if !cfg.enabled {
         return Err("dictation is off ([dictation] enabled)".into());
@@ -345,7 +354,7 @@ pub fn start(app: &mut App, hold: Option<String>) -> Result<String, String> {
         fail(app, &msg);
         return Err(msg);
     }
-    let dest = dest_now(app);
+    let dest = if ai { Dest::Ai } else { dest_now(app) };
     if dest == Dest::Panel && crate::palette::secret_open(app) {
         return Err("no dictation into a password field".into());
     }
@@ -370,6 +379,7 @@ pub fn start(app: &mut App, hold: Option<String>) -> Result<String, String> {
     s.text.clear();
     s.preview = None;
     s.got_text = false;
+    s.ai = None;
     let id = s.seq;
     s.rec = Some(Rec {
         _stream: stream,
@@ -388,7 +398,7 @@ pub fn start(app: &mut App, hold: Option<String>) -> Result<String, String> {
         fed: 0,
         shown_text: String::new(),
     });
-    show(app, "Recording", Some(0));
+    show(app, if ai { "Speak your command" } else { "Recording" }, Some(0));
     schedule_tick(app);
     refresh_card(app);
     Ok(format!("recording ({})", if mode == Mode::Hold { "hold" } else { "until a pause" }))
@@ -662,7 +672,17 @@ fn tick(app: &mut App) {
     preview(app, &cfg);
     // Level bar: -60 dBFS … -10 dBFS.
     let v = (((level + 60.0) / 50.0).clamp(0.0, 1.0) * 100.0) as u8;
-    let label = live_text(app).unwrap_or_else(|| if mode == Mode::Hold { "Recording" } else { "Recording (auto)" }.into());
+    let ai = app.core.dictate.rec.as_ref().is_some_and(|r| r.dest == Dest::Ai);
+    let label = live_text(app).unwrap_or_else(|| {
+        if ai {
+            "Speak your command"
+        } else if mode == Mode::Hold {
+            "Recording"
+        } else {
+            "Recording (auto)"
+        }
+        .into()
+    });
     let redraw = app.core.dictate.rec.as_ref().is_some_and(|r| r.shown.abs_diff(v) >= 4 || r.shown_text != label);
     if redraw && let Some(r) = app.core.dictate.rec.as_mut() {
         r.shown = v;
@@ -1009,7 +1029,7 @@ fn flush(app: &mut App) {
 
 fn flush_step(app: &mut App) {
     while let Some((dest, _, _)) = app.core.dictate.out.front() {
-        let keys = !(*dest == Dest::Panel && crate::card::is_open(app));
+        let keys = !(*dest == Dest::Panel && crate::card::is_open(app)) && *dest != Dest::Ai;
         if keys && mods_held(app) {
             let wait = if is_recording(app) {
                 true
@@ -1044,6 +1064,11 @@ fn send_when_done(app: &mut App) {
     if s.rec.is_some() || s.busy > 0 || !s.out.is_empty() || s.promote.is_some() {
         return;
     }
+    if let Some((rec, text)) = app.core.dictate.ai.take()
+        && rec == app.core.dictate.seq
+    {
+        run_ai(app, text);
+    }
     let Some(rec) = app.core.dictate.panel_rec.take() else { return };
     if rec != app.core.dictate.seq || !app.core.config.dictation.send || !crate::card::is_open(app) {
         return;
@@ -1057,6 +1082,18 @@ fn send_when_done(app: &mut App) {
 /// Puts `text` where the dictation started (now: no modifier is held, or it was waited for).
 /// `rec`: the recording it came from (remembered for paste again / undo); None: typed again.
 fn deliver(app: &mut App, dest: Dest, text: String, rec: Option<u64>) {
+    if dest == Dest::Ai {
+        // Collected until the recording is complete (`send_when_done` runs it).
+        let rec = rec.unwrap_or(0);
+        match &mut app.core.dictate.ai {
+            Some((r, t)) if *r == rec => {
+                t.push(' ');
+                t.push_str(&text);
+            }
+            a => *a = Some((rec, text)),
+        }
+        return;
+    }
     let join = app.core.dictate.last.as_ref().is_some_and(|l| {
         l.dest == dest && l.at.elapsed() < JOIN_WITHIN && !l.typed.ends_with(char::is_whitespace)
     });
@@ -1095,6 +1132,94 @@ fn deliver(app: &mut App, dest: Dest, text: String, rec: Option<u64>) {
     };
     if let Err(e) = r {
         fail(app, &format!("Could not type the dictation: {e}"));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Spoken AI commands
+
+/// Answers up to this many characters (one line) stay in the OSD; longer ones open the panel.
+const AI_OSD_MAX: usize = 90;
+/// How long an answer stays in the OSD.
+const AI_ANSWER_FOR: Duration = Duration::from_secs(4);
+/// Progress refresh while the AI works (the OSD lingers 1.5 s).
+const AI_POLL: Duration = Duration::from_millis(400);
+
+/// Sends a spoken command to luneo's AI as a new conversation. The panel stays closed unless it
+/// was open already, or the AI needs a confirmation or answers at length.
+fn run_ai(app: &mut App, text: String) {
+    eprintln!("luneod: dictation: AI command ({} characters)", text.chars().count());
+    let id = match crate::ai::ask(app, &text, false, false, true) {
+        Ok(id) => id,
+        Err(e) => {
+            fail(app, &format!("AI: {e}"));
+            return;
+        }
+    };
+    if crate::palette::is_open(app) {
+        crate::palette::open_ai(app);
+        app.hide_osd();
+        return;
+    }
+    show(app, &format!("{text} …"), None);
+    let turn = app.core.ai.session.as_ref().map_or(0, |s| s.turns.len());
+    ai_watch(app, id, turn, text);
+}
+
+fn ai_watch(app: &mut App, id: u64, turn: usize, ask: String) {
+    // Another dictation or the panel took over: stop showing this one.
+    if is_recording(app) || crate::palette::is_open(app) {
+        return;
+    }
+    let Some(s) = app.core.ai.session.as_ref().filter(|s| s.id == id && s.turns.len() == turn) else {
+        app.hide_osd();
+        return;
+    };
+    let Some(t) = s.turns.last() else { return };
+    if s.pending.is_some() {
+        // A confirmation (log out, restart, shut down) is asked in the panel.
+        crate::palette::open_ai(app);
+        app.hide_osd();
+        return;
+    }
+    if !t.done {
+        let label = t.steps.last().map_or_else(|| format!("{ask} …"), |st| format!("{} …", st.effect));
+        show(app, &label, None);
+        crate::capture::control::later(app, AI_POLL, move |app| ai_watch(app, id, turn, ask));
+        return;
+    }
+    if let Some(e) = t.error.clone() {
+        fail(app, &format!("AI: {e}"));
+        return;
+    }
+    let answer = t.answer.trim();
+    let answer = if !answer.is_empty() {
+        answer.to_string()
+    } else {
+        t.steps.last().map_or_else(|| "Done".to_string(), |st| st.effect.clone())
+    };
+    let failed = t.steps.iter().any(|st| !st.ok);
+    eprintln!("luneod: dictation: AI command done ({} steps{})", t.steps.len(), if failed { ", some failed" } else { "" });
+    if answer.chars().count() > AI_OSD_MAX || answer.contains('\n') {
+        crate::palette::open_ai(app);
+        app.hide_osd();
+        return;
+    }
+    show_for(app, answer, Instant::now() + AI_ANSWER_FOR);
+}
+
+/// Keeps `text` in the OSD until `until`, unless something else takes the OSD.
+fn show_for(app: &mut App, text: String, until: Instant) {
+    if is_recording(app) || crate::palette::is_open(app) {
+        return;
+    }
+    if app.osd_state.is_some_and(|o| o.kind != OsdKind::Dictate) {
+        return;
+    }
+    show(app, &text, None);
+    if let Some(left) = until.checked_duration_since(Instant::now()).filter(|d| *d > crate::osd::LINGER) {
+        let next = (left - crate::osd::LINGER).min(Duration::from_secs(1));
+        crate::capture::control::later(app, next, move |app| show_for(app, text, until));
     }
 }
 
