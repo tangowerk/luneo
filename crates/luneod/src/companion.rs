@@ -63,12 +63,14 @@ pub fn attach(app: &mut App, client: u64, p: &Json) -> Result<Json, Error> {
     };
     eprintln!("luneod: companion {} connected{}", d.device, d.addr.as_deref().map(|a| format!(" from {a}")).unwrap_or_default());
     app.core.companion.devices.insert(client, d);
+    crate::setup_companion::devices_changed(app);
     Ok(json!({ "origin": luneo_proto::companion_origin(device) }))
 }
 
 pub fn client_gone(app: &mut App, client: u64) {
     if let Some(d) = app.core.companion.devices.remove(&client) {
         eprintln!("luneod: companion {} disconnected", d.device);
+        crate::setup_companion::devices_changed(app);
     }
 }
 
@@ -158,6 +160,21 @@ fn restart_later(app: &mut App) {
         sync(app);
         TimeoutAction::Drop
     });
+}
+
+impl State {
+    pub fn running(&self) -> bool {
+        self.bridge.is_some()
+    }
+
+    pub fn last_exit(&self) -> Option<&str> {
+        self.last_exit.as_deref()
+    }
+}
+
+/// Connected devices: (device id, peer address).
+pub fn connected(app: &App) -> Vec<(String, Option<String>)> {
+    app.core.companion.devices.values().map(|d| (d.device.clone(), d.addr.clone())).collect()
 }
 
 pub fn state(app: &App) -> Json {

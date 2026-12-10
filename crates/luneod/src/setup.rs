@@ -127,7 +127,7 @@ pub fn nav_info(i: usize) -> Option<(&'static str, &'static str)> {
     NAV.get(i).map(|n| (n.id, n.label))
 }
 
-const NAV: [Nav; 28] = [
+const NAV: [Nav; 29] = [
     Nav { id: "general", label: "General", sections: &["general"] },
     Nav { id: "decoration", label: "Decoration", sections: &["decoration"] },
     Nav { id: "input", label: "Input", sections: &["input", "input-capture"] },
@@ -154,6 +154,7 @@ const NAV: [Nav; 28] = [
     Nav { id: "dictation", label: "Dictation", sections: &["dictation"] },
     Nav { id: "battery", label: "Battery", sections: &["battery"] },
     Nav { id: "fingerprint", label: "Fingerprint", sections: &["fingerprint"] },
+    Nav { id: "companion", label: "Companion", sections: &["companion"] },
     Nav { id: "system", label: "System", sections: &["system"] },
     Nav { id: "", label: "", sections: &[] },
 ];
@@ -191,6 +192,7 @@ pub struct State {
     pub system: crate::setup_system::Page,
     /// Battery & fingerprint page (B-025).
     pub device: crate::setup_device::Page,
+    pub companion: crate::setup_companion::Page,
     /// Idle page (B-059).
     pub idle: crate::setup_idle::Page,
     /// Dictation page (B-061).
@@ -216,7 +218,7 @@ fn dictate_page(app: &App) -> bool {
 }
 
 fn device_page(app: &App) -> bool {
-    unfiltered_page(app, &["battery", "fingerprint"])
+    unfiltered_page(app, &["battery", "fingerprint", "companion"])
 }
 
 /// Id of the open page.
@@ -755,7 +757,7 @@ fn query(app: &App) -> String {
 
 /// Search words of luneo's own pages (their settings aren't Hyprland options, so the filter over
 /// all settings can't find them): the navigation marks a matching page, Enter opens it.
-const PAGE_WORDS: [(&str, &str); 9] = [
+const PAGE_WORDS: [(&str, &str); 10] = [
     ("monitors", "monitor display screen resolution mode scale rotate mirror refresh hdr vrr"),
     ("keys", "keys binds bindings shortcuts hotkeys keyboard"),
     ("rules", "window rules layer float opacity"),
@@ -765,6 +767,7 @@ const PAGE_WORDS: [(&str, &str); 9] = [
     ("dictation", "dictation dictate speech voice microphone mic whisper speak diktat sprache"),
     ("battery", "battery charge limit threshold power"),
     ("fingerprint", "fingerprint fprint finger enroll"),
+    ("companion", "companion tablet phone device pair pairing qr remote bridge"),
 ];
 
 /// NAV indices of pages whose label or search words hold every word of `q` (empty `q`: none).
@@ -1738,6 +1741,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     let system_counts = crate::setup_system::counts(app);
     let battery_counts = crate::setup_device::counts(app, "battery");
     let finger_counts = crate::setup_device::counts(app, "fingerprint");
+    let companion_counts = crate::setup_companion::counts(app);
     let list_count = |id: &str| {
         if id == "animations" {
             return Some(anim_counts);
@@ -1759,6 +1763,9 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         }
         if id == "fingerprint" {
             return Some(finger_counts);
+        }
+        if id == "companion" {
+            return Some(companion_counts);
         }
         list_counts.iter().find(|(i, _)| *i == id).map(|(_, c)| *c)
     };
@@ -2222,7 +2229,7 @@ pub fn query_changed(app: &mut App) {
 
 /// Snapshot variants: `colour` (active border colour editor open), `menu` (layout list open).
 pub fn snapshot_state(app: &mut App, which: &str) {
-    if which == "battery" || which == "fingerprint" {
+    if which == "battery" || which == "fingerprint" || which == "companion" {
         let s = &mut app.ui.setup;
         s.nav = NAV.iter().position(|n| n.id == which).unwrap_or(0);
         s.focus = Focus::List;

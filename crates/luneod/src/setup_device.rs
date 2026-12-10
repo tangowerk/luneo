@@ -77,6 +77,10 @@ fn rows(app: &App) -> Vec<Row> {
 
 /// A page opened: start fresh, read the fingers.
 pub fn load(app: &mut App, nav: &str) {
+    if nav == "companion" {
+        crate::setup_companion::load(app);
+        return;
+    }
     if nav != "battery" && nav != "fingerprint" {
         return;
     }
@@ -191,6 +195,9 @@ fn press(app: &mut App, r: Row) {
 }
 
 pub fn key(app: &mut App, k: &KeyIn) -> bool {
+    if nav_id(app) == "companion" {
+        return crate::setup_companion::key(app, k);
+    }
     let list = rows(app);
     let n = list.len();
     let sel = app.ui.setup.device.sel.min(n.saturating_sub(1));
@@ -223,6 +230,9 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
 }
 
 pub fn click(app: &mut App, hit: &Hit) {
+    if nav_id(app) == "companion" {
+        return crate::setup_companion::click(app, hit);
+    }
     let list = rows(app);
     match *hit {
         // A row click only selects.
@@ -242,6 +252,9 @@ pub fn click(app: &mut App, hit: &Hit) {
 }
 
 pub fn scroll(app: &mut App, delta: i64) {
+    if nav_id(app) == "companion" {
+        return crate::setup_companion::scroll(app, delta);
+    }
     let n = rows(app).len();
     let p = &mut app.ui.setup.device;
     p.sel = (p.sel as i64 + delta).clamp(0, n.saturating_sub(1) as i64) as usize;
@@ -253,6 +266,9 @@ pub fn counts(app: &App, nav: &str) -> (usize, usize) {
 }
 
 pub fn hint(app: &App) -> &'static str {
+    if nav_id(app) == "companion" {
+        return crate::setup_companion::hint(app);
+    }
     let p = &app.ui.setup.device;
     match rows(app).get(p.sel) {
         _ if enrolling(app) && nav_id(app) == "fingerprint" => "touch the reader until it says enrolled · esc stop",
@@ -271,6 +287,7 @@ pub fn state(app: &App) -> Json {
         "pick": picked(app),
         "charge": charge::state(app),
         "fingerprint": fingerprint::state(app),
+        "companion": crate::setup_companion::state(app),
     })
 }
 
@@ -288,6 +305,9 @@ fn button(c: &mut Canvas, t: &Theme, right: f32, cy: f32, label: &str, primary: 
 
 #[allow(clippy::too_many_arguments)]
 pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: f32, hits: &mut Hits) {
+    if nav_id(app) == "companion" {
+        return crate::setup_companion::paint(c, t, app, lx, y, lw, h, hits);
+    }
     let nav = nav_id(app);
     let p = &app.ui.setup.device;
     let list = rows(app);

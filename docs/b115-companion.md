@@ -49,6 +49,24 @@ notify_bodies = false      # notification texts to devices (app name and title a
   `cert.pem`/`key.pem` (0600, self-signed P-256, 10 years). No keyring: the bridge must start
   without an unlocked keyring. CLI and bridge change the files under `flock` on `.lock`.
 
+## Setup → Companion
+
+The panel's Setup has a Companion page (`setup_companion.rs`, after Fingerprint): companion
+devices on/off (`config.set companion.enabled`, undoable; off closes an open code), "Pair a
+device" with ‹ full control | read only ›, and the paired devices (● connected from an address,
+or last seen; Remove / Delete revokes and ends the connection at once). Pair runs
+`luneo-bridge pair --print [--read-only]` and draws the QR code in the panel (dark modules on
+white with a quiet zone, runs of a row as one rect), with the code, addresses, rights and a
+countdown. While the code is open a 1 s timer checks `devices.json` for the new device, redraws
+the countdown and closes the code (`luneo-bridge pair --close`) when it expires, on Esc / Close,
+or as soon as the page isn't shown any more (other page, other mode, panel closed). Device
+connects and disconnects redraw the page at once. Introspect `.setup.device.companion`
+(`pairing.qr` holds the QR text), snapshot `card-setup-companion-<theme>.pam`.
+
+mDNS (`_luneo-companion._tcp`) was dropped (2026-12-10): the app takes the addresses from the
+QR code and has no discovery; a later reconnect after an address change would be the reason to
+add it, on both sides.
+
 ## Scopes
 
 | Scope | Allowed |
@@ -112,8 +130,12 @@ read-only scope, revoke closes in 9 ms, port closed with `enabled = false`.
 The app's own `tools/mock-bridge/selftest.py` toggles the real default microphone (`audio.mute
 {target: "input"}`); in the guest that is KC's real PipeWire, so it was not run there.
 
+Setup page (guest, 2026-12-10): QR drawn in the panel decodes to the pairing data (`zbarimg`
+on a guest screenshot), a Python client pinned the fingerprint, paired and said hello; the device
+showed as connected at once; Delete removed a connected device (its connection closed); read only
+gave scopes `[read]`; Esc and closing the panel removed `pairing.json`; turning it off closed the
+port, `luneo undo` started the bridge again.
+
 ## Open
 
-- A Setup page "Companion" (QR, devices, revoke) in the panel; pairing is CLI only so far.
-- mDNS `_luneo-companion._tcp` (not needed while the QR carries the addresses).
 - Pairing with the real tablet needs KC.

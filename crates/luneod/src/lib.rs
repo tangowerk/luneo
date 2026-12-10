@@ -29,6 +29,7 @@ pub mod music;
 pub mod wired;
 pub mod setup_lists;
 pub mod setup_system;
+pub mod setup_companion;
 pub mod setup_device;
 pub mod charge;
 pub mod fingerprint;

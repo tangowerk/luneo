@@ -865,6 +865,7 @@ dependencies = [
  "nucleo-matcher",
  "pipewire",
  "png",
+ "qrcode",
  "regex-lite",
  "resvg",
  "schemars",

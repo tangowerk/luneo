@@ -24,6 +24,7 @@ usage: luneo companion <command>   (luneo-bridge <command>)
   pair [--read-only] [--print]  show a QR code to pair a device (valid 5 minutes); --read-only:
                                 the device only sees, it can't change anything; --print: print the
                                 pairing data as JSON and return at once
+  pair --close                  close an open pairing code at once
   list [--json]                 paired devices and which are connected
   revoke <device>               remove a device; its connection ends at once
   serve --socket PATH --port N --listen LIST [--notify-bodies]
@@ -205,6 +206,11 @@ fn hosts(nets: &[policy::Net]) -> Vec<String> {
 }
 
 fn pair(args: &[String]) -> Result<(), String> {
+    if args.iter().any(|a| a == "--close") {
+        let lock = store::lock()?;
+        store::close_pairing(&lock);
+        return Ok(());
+    }
     let c = daemon_companion()?;
     if c["enabled"] != true {
         return Err("companion devices are off: set enabled = true under [companion] in luneo.toml".into());

@@ -75,6 +75,7 @@ pub struct Core {
     pub state: crate::state::Sync,
     /// Companion bridge and its devices (B-115).
     pub companion: crate::companion::State,
+    pub companion_ui: crate::setup_companion::State,
 }
 
 /// Makes `cfg` the running config.
