@@ -874,5 +874,4 @@ fn poll(app: &mut App) {
     if changed {
         crate::palette::audio_changed(app);
     }
-    crate::state::touch(app);
 }

@@ -46,8 +46,6 @@ pub struct Config {
     pub focus: FocusCfg,
     /// Dictation (B-061): speech to text through a local transcription server.
     pub dictation: DictationCfg,
-    /// Companion devices (B-115): a paired tablet sees the desktop's state through `luneo-bridge`.
-    pub companion: CompanionCfg,
     /// Extra app templates (`[[template]]`): rendered with the theme palette on every theme change.
     pub template: Vec<TemplateCfg>,
     /// Hyprland config (M12a, docs/m12a-hypr.md): deviations from luneo's defaults, generated into
@@ -179,26 +177,6 @@ impl CornersCfg {
 impl Default for DrivesCfg {
     fn default() -> Self {
         DrivesCfg { automount: true }
-    }
-}
-
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
-#[serde(default, deny_unknown_fields)]
-pub struct CompanionCfg {
-    /// Run `luneo-bridge` (off: nothing listens on the network).
-    pub enabled: bool,
-    /// TCP port of the bridge (WebSocket over TLS).
-    pub port: u16,
-    /// Who may connect, by source address: `tailscale` (100.64.0.0/10, fd7a:115c:a1e0::/48),
-    /// `lan` (private ranges, link-local), `local` (loopback) or a CIDR like `192.0.2.0/24`.
-    pub listen: Vec<String>,
-    /// Send notification texts to devices (app name and title always go).
-    pub notify_bodies: bool,
-}
-
-impl Default for CompanionCfg {
-    fn default() -> Self {
-        CompanionCfg { enabled: false, port: 4717, listen: vec!["tailscale".into(), "lan".into()], notify_bodies: false }
     }
 }
 

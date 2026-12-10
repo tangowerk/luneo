@@ -155,10 +155,6 @@ fn drop_client(app: &mut App, id: u64, remove_reader: bool) {
     let Some(c) = app.core.ipc.as_mut().and_then(|i| i.clients.remove(&id)) else { return };
     crate::ai::mcp::client_gone(app, id);
     crate::agents::client_gone(app, id);
-    crate::companion::client_gone(app, id);
-    if c.subscribed.is_some() {
-        crate::state::subs_changed(app);
-    }
     if let Some(t) = c.writer {
         app.handle().remove(t);
     }
@@ -220,21 +216,8 @@ fn flush(app: &mut App, id: u64) {
     }
 }
 
-/// Whether some client's subscription takes events named `event` (a prefix like `state.`
-/// asks whether any `state.…` event is taken).
-pub fn wants(app: &App, event: &str) -> bool {
-    let Some(ipc) = &app.core.ipc else { return false };
-    ipc.clients.values().any(|c| {
-        c.subscribed.as_ref().is_some_and(|f| f.is_empty() || f.iter().any(|p| event.starts_with(p.as_str()) || p.starts_with(event)))
-    })
-}
-
 /// Sends an event to every subscribed client whose filter matches.
 pub fn broadcast(app: &mut App, event: &str, data: Json) {
-    // The curated state follows these (state/1).
-    if matches!(event, "items" | "notify" | "lock" | "capture") {
-        crate::state::touch(app);
-    }
     let Some(ipc) = &app.core.ipc else { return };
     let ids: Vec<u64> = ipc
         .clients
@@ -263,17 +246,12 @@ struct RunParams {
     dry_run: bool,
     #[serde(default)]
     confirm: bool,
-    /// Who causes it (journal origin), e.g. `companion:tablet`.
-    #[serde(default)]
-    origin: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
-struct UndoParams {
+struct DryRun {
     dry_run: bool,
-    /// Undo only when the newest step is this origin's.
-    origin: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -304,10 +282,6 @@ fn handle_line(app: &mut App, client: u64, line: &str) -> Option<Response> {
     let id = req.id;
     if req.method == method::AGENT_PERMISSION {
         crate::agents::permission(app, client, id, req.params);
-        return None;
-    }
-    if req.method == method::MEDIA_ART {
-        crate::state::art(app, client, id, req.params);
         return None;
     }
     if req.method == method::MCP_CALL {
@@ -350,29 +324,13 @@ fn handle(app: &mut App, client: u64, req: Request) -> Result<Json, Error> {
         method::RUN => {
             let r: RunParams =
                 serde_json::from_value(req.params).map_err(|e| Error::new(code::INVALID_PARAMS, e.to_string()))?;
-            // A companion device's connection always acts as that device.
-            let origin = crate::companion::origin_of(app, client).or(r.origin);
-            let prev = app.core.journal.origin().map(String::from);
-            if origin.is_some() {
-                app.core.journal.set_origin(origin);
-            }
-            let res = actions::run(app, Call { name: r.name, params: r.params }, r.dry_run, r.confirm, true).map(to_json);
-            app.core.journal.set_origin(prev);
-            res
+            actions::run(app, Call { name: r.name, params: r.params }, r.dry_run, r.confirm, true).map(to_json)
         }
         method::ACTIONS => Ok(json!(actions::list())),
         method::UNDO => {
-            let d: UndoParams = p(req.params)?;
-            match crate::companion::origin_of(app, client).or(d.origin) {
-                Some(o) => actions::undo_of(app, &o, d.dry_run).map(to_json),
-                None => actions::undo(app, d.dry_run).map(to_json),
-            }
+            let d: DryRun = p(req.params)?;
+            actions::undo(app, d.dry_run).map(to_json)
         }
-        method::STATE => {
-            crate::state::fresh_load(app);
-            Ok(crate::state::snapshot(app))
-        }
-        method::COMPANION_ATTACH => crate::companion::attach(app, client, &req.params),
         method::JOURNAL => {
             let l: Limit = p(req.params)?;
             Ok(json!(app.core.journal.recent(l.limit.unwrap_or(20))))
@@ -383,7 +341,6 @@ fn handle(app: &mut App, client: u64, req: Request) -> Result<Json, Error> {
             if let Some(c) = app.core.ipc.as_mut().and_then(|i| i.clients.get_mut(&client)) {
                 c.subscribed = Some(s.events.clone());
             }
-            crate::state::subs_changed(app);
             Ok(json!({ "subscribed": s.events }))
         }
         method::MCP_TOOLS => crate::ai::mcp::tools(&req.params).map(|t| json!(t)),

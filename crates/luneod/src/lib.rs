@@ -29,7 +29,6 @@ pub mod music;
 pub mod wired;
 pub mod setup_lists;
 pub mod setup_system;
-pub mod setup_companion;
 pub mod setup_device;
 pub mod charge;
 pub mod fingerprint;
@@ -78,8 +77,6 @@ pub mod card;
 pub mod polkit;
 pub mod panel;
 pub mod psi;
-pub mod state;
-pub mod companion;
 
 pub mod spawn;
 pub mod status;

@@ -349,7 +349,7 @@ pub fn probe(path: &Path) -> Option<(u32, u32)> {
 }
 
 /// Decodes PNG or JPEG into straight RGBA.
-pub(crate) fn decode(data: &[u8]) -> Result<Raw, String> {
+fn decode(data: &[u8]) -> Result<Raw, String> {
     if data.starts_with(b"\x89PNG") {
         let mut dec = png::Decoder::new(std::io::Cursor::new(data));
         dec.set_transformations(png::Transformations::normalize_to_color8());

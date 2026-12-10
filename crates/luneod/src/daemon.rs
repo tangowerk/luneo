@@ -71,11 +71,6 @@ pub struct Core {
     pub fingerprint: crate::fingerprint::State,
     /// Dictation (B-061).
     pub dictate: crate::dictate::State,
-    /// Curated state and its events (B-115).
-    pub state: crate::state::Sync,
-    /// Companion bridge and its devices (B-115).
-    pub companion: crate::companion::State,
-    pub companion_ui: crate::setup_companion::State,
 }
 
 /// Makes `cfg` the running config.
@@ -110,10 +105,6 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
     }
     if old.notify.dnd != app.core.config.notify.dnd && app.core.ipc.is_some() {
         app.items_changed(None);
-        crate::state::touch(app);
-    }
-    if old.companion != app.core.config.companion && app.core.ipc.is_some() {
-        crate::companion::sync(app);
     }
     if old.polkit != app.core.config.polkit && app.core.ipc.is_some() {
         if app.core.config.polkit.enabled { crate::polkit::start(app) } else { crate::polkit::stop(app) }
@@ -336,8 +327,6 @@ pub fn introspect(app: &App) -> Json {
     v["digest"] = crate::notify::digest::state(app);
     v["winpill"] = crate::winpill::state(app);
     v["dictation"] = crate::dictate::state_json(app);
-    v["companion"] = crate::companion::state(app);
-    v["state_events"] = crate::state::introspect(app);
     v
 }
 
@@ -397,7 +386,6 @@ pub fn run() -> Result<(), String> {
     crate::wired::check(&mut app);
     crate::media::start(&mut app);
     crate::system::start(&mut app);
-    crate::companion::sync(&mut app);
     crate::dictate::warm(&mut app);
     crate::capture::agent::clean();
     crate::ai::claude::ensure_spare(&mut app);

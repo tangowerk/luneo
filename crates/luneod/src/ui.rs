@@ -445,12 +445,10 @@ fn remove_toast(app: &mut App, id: &str) {
 /// The active media player or its track changed: the card's media row follows.
 pub fn media_changed(app: &mut App) {
     card::refresh(app);
-    crate::state::touch(app);
 }
 
 pub fn status_changed(app: &mut App) {
     card::refresh(app);
-    crate::state::touch(app);
 }
 
 /// Hyprland model changed (`structural`: monitors/workspaces re-queried).

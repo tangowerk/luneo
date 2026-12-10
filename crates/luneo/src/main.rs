@@ -74,7 +74,6 @@ usage: luneo [--json] <command>   (luneo --version)
                          includes, GTK, Claude Code hook …); TTY-safe
   claude-statusline      Claude Code's status line command (keeps the subscription limits for the panel)
   claude-permission      Claude Code's PermissionRequest hook: the question waits in luneo's panel
-  companion pair|list|revoke  pair a tablet (QR code), list or remove paired devices (B-115)
   ping
   raw <method> [json]    send any request";
 
@@ -120,19 +119,6 @@ impl Conn {
         }
         serde_json::from_str(&s).map_err(|e| e.to_string())
     }
-}
-
-/// `luneo companion …`: runs luneo-bridge (next to this binary, else from PATH).
-fn companion(args: Vec<String>) -> ExitCode {
-    use std::os::unix::process::CommandExt;
-    let bin = std::env::current_exe()
-        .ok()
-        .and_then(|e| e.parent().map(|d| d.join("luneo-bridge")))
-        .filter(|p| p.exists())
-        .unwrap_or_else(|| "luneo-bridge".into());
-    let e = std::process::Command::new(&bin).args(args).exec();
-    eprintln!("luneo companion: {}: {e}", bin.display());
-    ExitCode::FAILURE
 }
 
 /// `luneo doctor`: the system check (B-095), grouped; exit 1 when something required is missing.
@@ -266,10 +252,6 @@ fn run_action(name: &str, params: Json, dry_run: bool, confirm: bool) -> (String
 }
 
 fn main() -> ExitCode {
-    // Companion devices (B-115): the bridge binary does the work.
-    if std::env::args().nth(1).as_deref() == Some("companion") {
-        return companion(std::env::args().skip(2).collect());
-    }
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let mut flag = |f: &str| {
         let had = args.iter().any(|a| a == f);
