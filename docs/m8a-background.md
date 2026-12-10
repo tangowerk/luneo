@@ -39,6 +39,11 @@
 Generated on the Spark with Z-Image Turbo (Apache-2.0 model) at 2048×880, purple/blue hues
 shifted to orange, Lanczos-upscaled and centre-cropped to 3440×1440 (label `luneo/ember-wall/v1..4`
 on the Spark; KC picked v1 "city" as default and asked to ship all four).
+2026-12-10: eight more (cyberpunk / Blade Runner / AI: alley, core, eye, hologram, neural, pyramid,
+rain, replicant), same model at 2048×864 with the palette in the prompt (matte black, charcoal,
+burnt orange #e68e0d, amber, cream; no blue/purple), remaining hues 150–340° pulled to 36° with
+reduced saturation, Lanczos to 3440 wide and centre-cropped to 1440 (labels
+`luneo/ember-wall/cyber-*`). KC picked these 8 of 15.
 
 ## Numbers
 luneod 25.9 MB PSS right after start with the background on both monitors (29 MB textures in
