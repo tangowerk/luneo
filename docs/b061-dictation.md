@@ -11,7 +11,7 @@ does the recognition. Decisions: SPEC 2026-12-09.
 | Tap **Menu** | Records until a pause (`silence_ms`); another press stops it. |
 | Hold **Super+<** (laptops without a Menu key; the key left of Y/Z on ISO keyboards) | Push-to-talk: records while `<` is held. Let go of Super and keep only `<` held: the text is typed while you speak. With Super still held it waits and appears on release. |
 | Tap **Super+<** (shorter than `tap_ms`) | Records until a pause (`silence_ms` after speech was heard); another press stops it. |
-| The **microphone** at the right end of the panel's search field | Dictates into the field until a pause (also after `<` for the AI); a second click stops. Filled in the accent colour while it records. Hidden with dictation off. MCP ref `panel:mic`. |
+| The **microphone** at the right end of the panel's search field | Dictates until a pause; a second click stops. Filled in the accent colour while it records. Hidden with dictation off and in password fields (Wi-Fi, API key; a key press is refused there too). MCP ref `panel:mic`. Where the text goes (`palette::dictate_into`, also for the keys while the panel is open): an open notification reply gets it appended; an empty search field on the start page becomes an AI request (`< ` in front); a search (a mode such as Music, Emoji, Setup's filter, or a plain search term) gets it without the closing full stop; an AI request or `@session` reply being written gets it as spoken. Nothing is sent by itself: Enter stays with the user. |
 | `luneo dictate [start [KEYSYM]\|toggle\|stop\|cancel\|last\|undo]` | The same from a shell or another bind; `start less` watches the `<` key like the bind. |
 
 Where the text goes, decided when recording starts:

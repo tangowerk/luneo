@@ -301,6 +301,9 @@ pub fn is_recording(app: &App) -> bool {
 
 /// The panel's microphone: None with dictation off, else whether it records into the panel.
 pub fn mic(app: &App) -> Option<bool> {
+    if crate::palette::secret_open(app) {
+        return None;
+    }
     app.core.config.dictation.enabled.then(|| app.core.dictate.rec.as_ref().is_some_and(|r| r.dest == Dest::Panel))
 }
 
@@ -341,6 +344,9 @@ pub fn start(app: &mut App, hold: Option<String>) -> Result<String, String> {
         return Err(msg);
     }
     let dest = dest_now(app);
+    if dest == Dest::Panel && crate::palette::secret_open(app) {
+        return Err("no dictation into a password field".into());
+    }
     let buf = Rc::new(RefCell::new(Buf {
         threshold_db: cfg.speech_dbfs,
         margin_db: cfg.speech_margin_db,
@@ -1045,7 +1051,7 @@ fn deliver(app: &mut App, dest: Dest, text: String, rec: Option<u64>) {
         if is_recording(app) { " while recording" } else { "" }
     );
     if dest == Dest::Panel && crate::card::is_open(app) {
-        crate::palette::insert_text(app, &typed);
+        crate::palette::dictate_into(app, &typed);
         return;
     }
     let r = match &dest {

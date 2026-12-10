@@ -2680,6 +2680,48 @@ pub fn insert_text(app: &mut App, text: &str) {
     draw(app);
 }
 
+/// Whether the panel asks for a password (dictation stays out of it).
+pub fn secret_open(app: &App) -> bool {
+    app.ui.pal.open.as_ref().is_some_and(|p| p.secret.is_some())
+}
+
+/// Dictated text into the open panel, by where the panel is:
+/// - a notification's inline reply is open: appended to the reply;
+/// - an empty search field on the start page: an AI request (`< ` in front);
+/// - a search (a mode such as Music or Emoji, or a plain search term): at the cursor without
+///   the closing full stop Whisper adds;
+/// - otherwise (an AI request or an `@session` reply being written): at the cursor as spoken.
+pub fn dictate_into(app: &mut App, text: &str) {
+    if crate::ui::dictate_reply(app, text) {
+        return;
+    }
+    let Some(p) = app.ui.pal.open.as_ref() else { return };
+    if p.secret.is_some() {
+        return;
+    }
+    let q = p.query.trim();
+    let ai_start = p.mode == Mode::All && q.is_empty() && p.sub.is_none();
+    let search = !ai_start && (p.mode != Mode::All || !(q.starts_with('<') || q.starts_with('@')));
+    // A space in front only after a word (not at the start, not after a space).
+    let after_word = p.query[..p.cursor.min(p.query.len())].chars().next_back().is_some_and(|c| !c.is_whitespace());
+    let mut t = text.trim_start().to_string();
+    if after_word && !ai_start {
+        t.insert(0, ' ');
+    }
+    if search {
+        t = dictation_search_term(&t);
+    }
+    if ai_start {
+        t = format!("< {t}");
+    }
+    insert_text(app, &t);
+}
+
+/// A dictated search term: without the sentence's closing punctuation.
+fn dictation_search_term(t: &str) -> String {
+    t.trim_end().trim_end_matches(['.', '!', '?', ',', ';', '…']).to_string()
+}
+
 /// Removes `n` characters before the cursor (dictation undo).
 pub fn delete_before_cursor(app: &mut App, n: usize) {
     edit_at(app, |q, c| {
@@ -4250,6 +4292,13 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn dictated_search_terms() {
+        assert_eq!(dictation_search_term("Pink Floyd Time."), "Pink Floyd Time");
+        assert_eq!(dictation_search_term(" Firefox? "), " Firefox");
+        assert_eq!(dictation_search_term("Rock'n'Roll"), "Rock'n'Roll");
+    }
 
     #[test]
     fn sink_names_are_shortened() {

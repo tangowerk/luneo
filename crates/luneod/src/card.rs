@@ -937,7 +937,7 @@ pub fn rows(app: &App) -> Vec<Json> {
             Hit::Search => push("panel:search".into(), "Search field".into(), "Search", json!({})),
             Hit::Mic => push(
                 "panel:mic".into(),
-                "Dictate into the search field".into(),
+                "Dictate: empty field = AI request, a mode = search, an open reply = the reply".into(),
                 "Search",
                 json!({ "recording": crate::dictate::mic(app) == Some(true) }),
             ),

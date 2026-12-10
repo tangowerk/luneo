@@ -692,6 +692,15 @@ fn run_menu(app: &mut App) {
     }
 }
 
+/// Dictated text into an open inline reply (appended). False: no reply is open.
+pub fn dictate_reply(app: &mut App, text: &str) -> bool {
+    let Some((id, t)) = app.ui.reply.clone() else { return false };
+    let sep = if t.is_empty() || t.ends_with(char::is_whitespace) { "" } else { " " };
+    app.ui.reply = Some((id, format!("{t}{sep}{}", text.trim())));
+    card::refresh(app);
+    true
+}
+
 /// Keys while a reply is typed. True: handled.
 pub fn reply_key(app: &mut App, k: &KeyIn) -> bool {
     let Some((id, text)) = app.ui.reply.clone() else { return false };
