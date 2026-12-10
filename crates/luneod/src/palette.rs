@@ -1218,7 +1218,14 @@ fn net_entries(app: &App, mode: bool) -> Vec<Entry> {
 fn music_entries(app: &App) -> Vec<Entry> {
     let m = &app.ui.music;
     let mut v = Vec::new();
+    let starting = crate::music::starting(app);
     let mut e = match &m.player {
+        _ if starting.is_some() => {
+            let now = starting.unwrap_or_default();
+            let mut e = Entry::new(Kind::System, "music:stop", "Stop", format!("starting: {now} …"), call("music.stop", json!({})));
+            e.tag = Some("starting");
+            e
+        }
         Some((_, tracks)) => {
             let now = tracks.first().map_or(String::new(), |t| t.title.clone());
             let mut e = Entry::new(Kind::System, "music:stop", "Stop", format!("playing: {now}"), call("music.stop", json!({})));
@@ -2637,6 +2644,12 @@ fn move_sel(app: &mut App, d: i64) {
     follow(sel, scroll, rows);
     p.confirm = None;
     p.note = None;
+    // Music: resolve the selected track's stream while it is looked at (Enter then plays at once).
+    if p.mode == Mode::Music
+        && let Some(id) = selected(p).and_then(|e| e.key.strip_prefix("music:")).map(str::to_string)
+    {
+        crate::music::prefetch_id(app, &id);
+    }
 }
 
 /// Keeps `sel` inside the `rows` shown from `scroll`.

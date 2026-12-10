@@ -3,9 +3,17 @@
 //! ones after it with mpv, audio only. mpv-mpris makes the player show in the panel's media row
 //! and react to the media keys. Needs `yt-dlp` and `mpv` (+ `mpv-mpris`), see
 //! docs/system-requirements.md.
+//!
+//! YouTube serves a stream address only some seconds after it was requested: yt-dlp's
+//! `available_at` says ~6.5 s (mpv's ytdl hook sleeps until then), a request before gets HTTP
+//! 403, and in practice the address often works right after yt-dlp returns, at the latest ~4.5 s
+//! after the request (measured 2026-12-10). luneo therefore resolves the first results and the
+//! selected one while the list is shown ([`prefetch`]) and tries the address every 250 ms until
+//! it is served: Enter then plays at once, or as soon as YouTube serves it.
 
+use std::collections::{HashMap, HashSet};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use calloop::RegistrationToken;
 use calloop::channel::{Channel, Event, Sender};
@@ -17,6 +25,18 @@ use crate::app::App;
 
 const RESULTS: usize = 15;
 const DEBOUNCE: Duration = Duration::from_millis(500);
+/// Results resolved ahead as soon as they are shown.
+const PREFETCH_TOP: usize = 3;
+/// yt-dlp runs resolving ahead at most at once.
+const PREFETCH_MAX: usize = 4;
+/// A resolved address is used this long (YouTube's expire after about 6 h).
+const STREAM_FRESH: Duration = Duration::from_secs(30 * 60);
+/// Longest wait for a resolution that runs while Enter was pressed; then mpv resolves itself.
+/// Long on purpose: YouTube's wait differs per video and request (8–31 s measured), and mpv
+/// starting over would wait again. A failed resolution hands over to mpv at once.
+const RESOLVE_WAIT: Duration = Duration::from_secs(45);
+/// Interval of the tries whether YouTube serves an address yet.
+const TRY_EVERY: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug, Serialize, serde::Deserialize, schemars::JsonSchema, PartialEq)]
 pub struct Track {
@@ -68,6 +88,25 @@ impl Track {
 
 type Found = (String, Result<Vec<Track>, String>);
 
+/// A track's audio stream resolved ahead.
+#[derive(Clone, Debug)]
+struct Stream {
+    url: String,
+    user_agent: String,
+    /// Unix seconds before which YouTube refuses the address (0: none).
+    available_at: u64,
+    at: Instant,
+}
+
+type Resolved = (String, Result<Stream, String>);
+
+/// A play that waits for its first track's stream (resolving, or not yet available).
+struct Pending {
+    tracks: Vec<Track>,
+    volume: Option<u8>,
+    timer: Option<RegistrationToken>,
+}
+
 /// Someone waiting for the results of a query (an MCP search).
 pub type Waiter = Box<dyn FnOnce(&mut App, Result<Vec<Track>, String>)>;
 
@@ -81,6 +120,13 @@ pub struct State {
     pub error: Option<String>,
     timer: Option<RegistrationToken>,
     tx: Option<Sender<Found>>,
+    /// Streams resolved ahead, by track id.
+    streams: HashMap<String, Stream>,
+    /// Track ids being resolved.
+    resolving: HashSet<String>,
+    rtx: Option<Sender<Resolved>>,
+    /// A play waiting for its stream ("Starting …" in the panel).
+    pending: Option<Pending>,
     /// The mpv process and what it plays (from the first track on).
     pub player: Option<(u32, Vec<Track>)>,
     /// Callers waiting for a query's results.
@@ -191,8 +237,12 @@ fn found(app: &mut App, q: String, r: Result<Vec<Track>, String>) {
     match r {
         Ok(v) => {
             m.query = q;
+            let top: Vec<Track> = v.iter().take(PREFETCH_TOP).cloned().collect();
             m.results = v;
             m.error = None;
+            for t in &top {
+                prefetch(app, t);
+            }
         }
         Err(e) => {
             m.query = q;
@@ -201,6 +251,116 @@ fn found(app: &mut App, q: String, r: Result<Vec<Track>, String>) {
         }
     }
     crate::palette::music_changed(app);
+}
+
+/// Resolves `t`'s audio stream ahead (a selected or top result), unless it is resolved, being
+/// resolved, or a channel / playlist (mpv resolves those itself).
+pub fn prefetch(app: &mut App, t: &Track) {
+    let m = &app.ui.music;
+    if t.is_channel()
+        || t.is_playlist()
+        || m.resolving.contains(&t.id)
+        || m.resolving.len() >= PREFETCH_MAX
+        || m.streams.get(&t.id).is_some_and(|s| s.at.elapsed() < STREAM_FRESH)
+    {
+        return;
+    }
+    let Some(tx) = resolve_sender(app) else { return };
+    app.ui.music.resolving.insert(t.id.clone());
+    let (id, url) = (t.id.clone(), t.url());
+    std::thread::spawn(move || {
+        let r = resolve_blocking(&url);
+        let _ = tx.send((id, r));
+    });
+}
+
+/// Like Enter would play `id`'s track: prefetch the track with this id from the results.
+pub fn prefetch_id(app: &mut App, id: &str) {
+    if let Some(t) = app.ui.music.results.iter().find(|t| t.id == id).cloned() {
+        prefetch(app, &t);
+    }
+}
+
+fn resolve_sender(app: &mut App) -> Option<Sender<Resolved>> {
+    if let Some(tx) = &app.ui.music.rtx {
+        return Some(tx.clone());
+    }
+    let (tx, rx): (Sender<Resolved>, Channel<Resolved>) = calloop::channel::channel();
+    app.handle()
+        .insert_source(rx, |ev, _, app: &mut App| {
+            if let Event::Msg((id, r)) = ev {
+                resolved(app, id, r);
+            }
+        })
+        .ok()?;
+    app.ui.music.rtx = Some(tx.clone());
+    Some(tx)
+}
+
+fn resolve_blocking(url: &str) -> Result<Stream, String> {
+    let out = Command::new("yt-dlp")
+        .args(["--ignore-config", "--no-warnings", "--no-playlist", "-f", "bestaudio/best", "-J"])
+        .arg(url)
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("yt-dlp: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("yt-dlp failed").trim().to_string());
+    }
+    let mut s = parse_stream(&String::from_utf8_lossy(&out.stdout))?;
+    if s.available_at > 0 {
+        wait_served(&mut s);
+    }
+    Ok(s)
+}
+
+/// Waits until YouTube serves the address (a one-byte range request succeeds), trying right
+/// away (often served well before `available_at`) until 1 s after it. Served: `available_at` = 0.
+fn wait_served(s: &mut Stream) {
+    // A short timeout: a stalled try must not hold the start up (one hung ~20 s).
+    let agent = crate::fetch::agent_with(Duration::from_secs(2));
+    let started = Instant::now();
+    while unix_now() <= s.available_at + 1 {
+        let mut req = agent.get(&s.url).header("Range", "bytes=0-0");
+        if !s.user_agent.is_empty() {
+            req = req.header("User-Agent", &s.user_agent);
+        }
+        if req.call().is_ok() {
+            s.available_at = 0;
+            s.at = Instant::now();
+            eprintln!("luneod: music: stream served after {} ms of tries", started.elapsed().as_millis());
+            return;
+        }
+        std::thread::sleep(TRY_EVERY);
+    }
+}
+
+/// yt-dlp's `-J` output for one format → the stream.
+fn parse_stream(json: &str) -> Result<Stream, String> {
+    let v: Json = serde_json::from_str(json).map_err(|e| format!("yt-dlp output: {e}"))?;
+    let url = v.get("url").and_then(Json::as_str).filter(|u| u.starts_with("https://")).ok_or("yt-dlp output: no stream url")?;
+    let user_agent = v.pointer("/http_headers/User-Agent").and_then(Json::as_str).unwrap_or("").to_string();
+    let available_at = v.get("available_at").and_then(Json::as_u64).unwrap_or(0);
+    Ok(Stream { url: url.to_string(), user_agent, available_at, at: Instant::now() })
+}
+
+fn resolved(app: &mut App, id: String, r: Result<Stream, String>) {
+    app.ui.music.resolving.remove(&id);
+    match r {
+        Ok(s) => {
+            app.ui.music.streams.insert(id.clone(), s);
+        }
+        Err(e) => eprintln!("luneod: music: resolving {id} ahead failed: {e}"),
+    }
+    if app.ui.music.pending.as_ref().is_some_and(|p| p.tracks.first().is_some_and(|t| t.id == id)) {
+        start_pending(app);
+    }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 /// The query of the music mode changed: search once typing pauses.
@@ -220,17 +380,100 @@ pub fn query_changed(app: &mut App, q: &str) {
     app.ui.music.timer = tk.ok();
 }
 
-/// Plays `tracks` (the picked one first) with mpv, replacing what plays.
+/// Plays `tracks` (the picked one first) with mpv, replacing what plays. A first track resolved
+/// ahead plays its stream at once (or as soon as YouTube hands it out); one still resolving is
+/// waited for up to [`RESOLVE_WAIT`].
 pub fn play(app: &mut App, tracks: Vec<Track>, volume: Option<u8>) -> Result<String, String> {
     let first = tracks.first().cloned().ok_or("nothing to play")?;
     stop(app);
+    // Not resolved ahead (a click, the AI): resolve it now, the early tries still save time.
+    prefetch(app, &first);
+    let resolving = app.ui.music.resolving.contains(&first.id);
+    let ready = app.ui.music.streams.get(&first.id).filter(|s| s.at.elapsed() < STREAM_FRESH).map(|s| s.available_at);
+    let wait = match ready {
+        Some(at) => Some(Duration::from_secs(at.saturating_sub(unix_now()))),
+        None if resolving => Some(RESOLVE_WAIT),
+        None => None,
+    };
+    if let Some(wait) = wait.filter(|w| !w.is_zero()) {
+        // Waits for the stream: resolved() or the timer starts the player.
+        let tk = app.handle().insert_source(Timer::from_duration(wait), |_, _, app: &mut App| {
+            if let Some(p) = app.ui.music.pending.as_mut() {
+                p.timer = None;
+            }
+            start_pending(app);
+            TimeoutAction::Drop
+        });
+        app.ui.music.pending = Some(Pending { tracks, volume, timer: tk.ok() });
+        crate::palette::music_changed(app);
+        eprintln!("luneod: music: {} starts in up to {} ms (stream {})", first.id, wait.as_millis(), if ready.is_some() { "resolved" } else { "resolving" });
+        return Ok(format!("starting {}", first.title));
+    }
+    spawn_player(app, tracks, volume)
+}
+
+/// Starts a waiting play: its stream is there and available, or the wait ran out.
+fn start_pending(app: &mut App) {
+    let Some(first) = app.ui.music.pending.as_ref().and_then(|p| p.tracks.first().cloned()) else { return };
+    let wait = app.ui.music.streams.get(&first.id).map(|s| s.available_at.saturating_sub(unix_now()));
+    let still_resolving = app.ui.music.resolving.contains(&first.id) && app.ui.music.pending.as_ref().is_some_and(|p| p.timer.is_some());
+    // Resolved but not yet available, with the timer gone: wait the rest.
+    if let Some(w) = wait.filter(|w| *w > 0) {
+        if let Some(t) = app.ui.music.pending.as_mut().and_then(|p| p.timer.take()) {
+            app.handle().remove(t);
+        }
+        let tk = app.handle().insert_source(Timer::from_duration(Duration::from_secs(w)), |_, _, app: &mut App| {
+            if let Some(p) = app.ui.music.pending.as_mut() {
+                p.timer = None;
+            }
+            start_pending(app);
+            TimeoutAction::Drop
+        });
+        if let Some(p) = app.ui.music.pending.as_mut() {
+            p.timer = tk.ok();
+        }
+        return;
+    }
+    if wait.is_none() && still_resolving {
+        // Still resolving and the wait isn't over.
+        return;
+    }
+    let Some(p) = app.ui.music.pending.take() else { return };
+    if let Some(t) = p.timer {
+        app.handle().remove(t);
+    }
+    if let Err(e) = spawn_player(app, p.tracks, p.volume) {
+        eprintln!("luneod: music: {e}");
+        crate::palette::music_changed(app);
+    }
+}
+
+/// Starts mpv for `tracks` now.
+fn spawn_player(app: &mut App, tracks: Vec<Track>, volume: Option<u8>) -> Result<String, String> {
+    let first = tracks.first().cloned().ok_or("nothing to play")?;
     // In its own scope: a restart of luneod (update) doesn't stop the music. systemd-run --scope
     // execs mpv in its own process, so the pid stays mpv's.
     let unit = format!("luneo-music-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis()));
     let mut argv: Vec<String> = vec!["systemd-run".into(), "--user".into(), "--scope".into(), "--quiet".into(), "--collect".into(), format!("--unit={unit}")];
     argv.extend(["mpv", "--no-video", "--no-terminal", "--force-window=no", "--ytdl-format=bestaudio/best", PLAYLIST_END, TITLE_ARG].iter().map(|s| s.to_string()));
     argv.extend(volume.map(|v| format!("--volume={v}")));
-    argv.extend(tracks.iter().map(Track::url));
+    // The first track's stream resolved ahead plays directly; its options only for that entry.
+    let stream = app.ui.music.streams.get(&first.id).filter(|s| s.at.elapsed() < STREAM_FRESH && s.available_at <= unix_now()).cloned();
+    eprintln!("luneod: music: playing {} ({})", first.id, if stream.is_some() { "stream resolved ahead" } else { "mpv resolves" });
+    for (i, t) in tracks.iter().enumerate() {
+        match stream.as_ref().filter(|_| i == 0) {
+            Some(s) => {
+                argv.push("--{".into());
+                argv.push(format!("--force-media-title={}", t.title));
+                if !s.user_agent.is_empty() {
+                    argv.push(format!("--user-agent={}", s.user_agent));
+                }
+                argv.push(s.url.clone());
+                argv.push("--}".into());
+            }
+            None => argv.push(t.url()),
+        }
+    }
     // The callback needs the pid it belongs to: a stopped player exits after the next one started
     // and must not clear that one (it would then play on, untracked, next to the following one).
     let me = std::rc::Rc::new(std::cell::Cell::new(0u32));
@@ -280,7 +523,13 @@ fn strays() -> Vec<i32> {
 
 /// Stops the player, and any other player luneo started that it lost track of.
 pub fn stop(app: &mut App) -> bool {
-    let had = app.ui.music.player.take().is_some();
+    let mut had = app.ui.music.player.take().is_some();
+    if let Some(p) = app.ui.music.pending.take() {
+        if let Some(t) = p.timer {
+            app.handle().remove(t);
+        }
+        had = true;
+    }
     let pids = strays();
     for pid in &pids {
         // SAFETY: plain kill(2) on this user's mpv started with luneo's title argument.
@@ -289,6 +538,11 @@ pub fn stop(app: &mut App) -> bool {
         }
     }
     had || !pids.is_empty()
+}
+
+/// Title of a play waiting for its stream.
+pub fn starting(app: &App) -> Option<String> {
+    app.ui.music.pending.as_ref().and_then(|p| p.tracks.first()).map(|t| t.title.clone())
 }
 
 /// State for `introspect`.
@@ -300,6 +554,9 @@ pub fn state(app: &App) -> Json {
         "searching": m.searching,
         "error": m.error,
         "playing": m.player.as_ref().map(|(pid, t)| json!({ "pid": pid, "first": t.first().map(|t| &t.title), "queued": t.len() })),
+        "starting": m.pending.as_ref().and_then(|p| p.tracks.first()).map(|t| &t.title),
+        "resolved": m.streams.iter().filter(|(_, s)| s.at.elapsed() < STREAM_FRESH).map(|(id, s)| json!({ "id": id, "available_in_s": s.available_at.saturating_sub(unix_now()) })).collect::<Vec<_>>(),
+        "resolving": m.resolving.iter().collect::<Vec<_>>(),
     })
 }
 
@@ -318,5 +575,15 @@ mod tests {
         let ch = Track { id: "UCpiM1VjFQ5Ke7lW6LICmYzA".into(), title: "Moebius FM".into(), channel: String::new(), duration: 0 };
         assert_eq!(ch.url(), "https://www.youtube.com/channel/UCpiM1VjFQ5Ke7lW6LICmYzA/videos");
         assert_eq!(ch.detail(), "channel · newest videos");
+    }
+
+    #[test]
+    fn parses_stream() {
+        let j = r#"{"id":"abc","url":"https://rr1.googlevideo.com/videoplayback?x=1","available_at":1796864967,"http_headers":{"User-Agent":"Mozilla/5.0 X"}}"#;
+        let s = parse_stream(j).unwrap();
+        assert_eq!(s.available_at, 1796864967);
+        assert_eq!(s.user_agent, "Mozilla/5.0 X");
+        assert!(parse_stream(r#"{"id":"abc"}"#).is_err());
+        assert_eq!(parse_stream(r#"{"url":"https://a/b"}"#).unwrap().available_at, 0);
     }
 }

@@ -80,9 +80,14 @@ fn start(app: &mut App) -> Result<(), String> {
 }
 
 fn agent() -> ureq::Agent {
+    agent_with(Duration::from_secs(15))
+}
+
+/// An HTTPS agent whose requests give up after `timeout`.
+pub(crate) fn agent_with(timeout: Duration) -> ureq::Agent {
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
     ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(15)))
+        .timeout_global(Some(timeout))
         .user_agent(concat!("luneo/", env!("CARGO_PKG_VERSION")))
         .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build())
         .build()
