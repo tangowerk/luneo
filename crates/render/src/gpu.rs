@@ -759,13 +759,22 @@ impl Gpu {
 
     /// Blocks up to `timeout` for the release point.
     pub fn wait_free(&self, t: &Target, timeout: Duration) -> bool {
+        self.try_wait_free(t, timeout).unwrap_or(false)
+    }
+
+    /// [`Gpu::wait_free`] that tells a timeout (`Ok(false)`) from a GPU error (device lost).
+    pub fn try_wait_free(&self, t: &Target, timeout: Duration) -> Result<bool, vk::Result> {
         if self.is_free(t) {
-            return true;
+            return Ok(true);
         }
         let sems = [t.sem];
         let vals = [t.release];
         let info = vk::SemaphoreWaitInfo::default().semaphores(&sems).values(&vals);
-        unsafe { self.device.wait_semaphores(&info, timeout.as_nanos() as u64) }.is_ok()
+        match unsafe { self.device.wait_semaphores(&info, timeout.as_nanos() as u64) } {
+            Ok(()) => Ok(true),
+            Err(vk::Result::TIMEOUT) => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     /// Blocks up to `timeout` until the target's timeline reaches `value` (implicit-sync
@@ -790,14 +799,20 @@ impl Gpu {
     }
 
     /// Records `record` between ownership/layout barriers and dynamic rendering into `t`,
-    /// submits, and returns the (acquire, release) points for the compositor.
-    pub fn render(&self, t: &mut Target, clear: [f32; 4], record: impl FnOnce(&ash::Device, vk::CommandBuffer)) -> (u64, u64) {
+    /// submits, and returns the (acquire, release) points for the compositor. `t` must be free
+    /// ([`Gpu::is_free`]): its command buffer and timeline are reused. On an error nothing was
+    /// submitted and `t` keeps its old release point.
+    pub fn render(
+        &self,
+        t: &mut Target,
+        clear: [f32; 4],
+        record: impl FnOnce(&ash::Device, vk::CommandBuffer),
+    ) -> Result<(u64, u64), vk::Result> {
         unsafe {
             let d = &self.device;
             let cmd = t.cmd;
-            d.reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty()).unwrap();
-            d.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))
-                .unwrap();
+            d.reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty())?;
+            d.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))?;
             // Contents are discarded, so no ownership acquire from the foreign queue is needed:
             // a plain UNDEFINED transition.
             let acquire = [vk::ImageMemoryBarrier2::default()
@@ -839,7 +854,7 @@ impl Gpu {
                 .image(t.image)
                 .subresource_range(color_range())];
             d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().image_memory_barriers(&release));
-            d.end_command_buffer(cmd).unwrap();
+            d.end_command_buffer(cmd)?;
 
             let acquire_point = t.release + 1;
             let release_point = t.release + 2;
@@ -851,13 +866,15 @@ impl Gpu {
                     .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
                 vk::SemaphoreSubmitInfo::default()
                     .semaphore(self.frames)
-                    .value(self.next_submit())
+                    .value(self.submitted.get() + 1)
                     .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
             ];
             let submit = [vk::SubmitInfo2::default().command_buffer_infos(&cmds).signal_semaphore_infos(&signal)];
-            d.queue_submit2(self.queue, &submit, vk::Fence::null()).unwrap();
+            d.queue_submit2(self.queue, &submit, vk::Fence::null())?;
+            // Count the submit only once it happened: graves wait for this value.
+            self.next_submit();
             t.release = release_point;
-            (acquire_point, release_point)
+            Ok((acquire_point, release_point))
         }
     }
 

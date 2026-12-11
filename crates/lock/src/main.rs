@@ -37,7 +37,7 @@ use luneo_render::saver;
 use luneo_render::theme::{self, FONT_FILES, Theme, ThemeName, Token};
 use wayland_client::protocol::wl_callback;
 use wayland_protocols::ext::idle_notify::v1::client::{ext_idle_notification_v1, ext_idle_notifier_v1};
-use luneo_render::{DRM_FORMAT_ARGB8888, ImagePool, Renderer};
+use luneo_render::{DRM_FORMAT_ARGB8888, ImagePool, RenderError, Renderer};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
     delegate_dispatch2, delegate_registry,
@@ -646,7 +646,19 @@ impl App {
                     self.surfs[i].sim = Some(sim);
                 }
                 let s = &mut self.surfs[i];
-                let frame = r.render(&mut s.pool, w, h);
+                let frame = match r.try_render(&mut s.pool, w, h) {
+                    Ok(f) => f,
+                    Err(RenderError::Lost) => {
+                        self.gpu_lost();
+                        return;
+                    }
+                    Err(e) => {
+                        // Nothing submitted: the next frame, release or redraw tries again.
+                        eprintln!("luneo-lock: frame skipped ({e})");
+                        s.frame_pending = false;
+                        return;
+                    }
+                };
                 let _ = r.take_missing();
                 for id in s.pool.take_freed() {
                     if let Some((b, t)) = s.buffers.remove(&id) {
@@ -727,6 +739,33 @@ impl App {
             }
             None => {}
         }
+    }
+
+    /// The Vulkan device is gone: keep the lock drawn, on the CPU from now on (no screensaver).
+    fn gpu_lost(&mut self) {
+        eprintln!("luneo-lock: GPU device lost; drawing on the CPU");
+        if let Some(t) = self.saver_timer.take() {
+            self.handle.remove(t);
+        }
+        self.saver_on = false;
+        for s in &mut self.surfs {
+            for (_, (b, t)) in s.buffers.drain() {
+                b.destroy();
+                if let Some(t) = t {
+                    t.destroy();
+                }
+            }
+            // shm buffers carry no timeline points.
+            if let Some(sync) = s.sync.take() {
+                sync.destroy();
+            }
+            // The images belong to the lost device: leave them to the process exit.
+            std::mem::forget(std::mem::take(&mut s.pool));
+            s.sim = None;
+            s.frame_pending = false;
+        }
+        self.draw = Some(Draw::Cpu(Box::new(cpu::Cpu::new(FONT_FILES))));
+        self.redraw_all();
     }
 
     /// Screensaver on (idle on the lock screen, or `--saver-now`); GPU renderer only.

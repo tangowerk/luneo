@@ -152,6 +152,39 @@ pub struct Frame {
     pub release: u64,
 }
 
+/// Most images [`Renderer::try_render`] keeps per surface size: two in practice, more only
+/// while the compositor holds on to them.
+pub const MAX_IMAGES: usize = 4;
+
+/// Why [`Renderer::try_render`] produced no frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RenderError {
+    /// Every image is still held by the compositor: skip this frame and draw again later.
+    Busy,
+    /// The Vulkan device is lost: drop the renderer (and its pools) and create a new one.
+    Lost,
+    /// Any other GPU error (out of memory, …); nothing was submitted.
+    Failed(String),
+}
+
+impl std::fmt::Display for RenderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RenderError::Busy => f.write_str("all images busy"),
+            RenderError::Lost => f.write_str("device lost"),
+            RenderError::Failed(e) => f.write_str(e),
+        }
+    }
+}
+
+impl std::error::Error for RenderError {}
+
+impl From<ash::vk::Result> for RenderError {
+    fn from(r: ash::vk::Result) -> RenderError {
+        if r == ash::vk::Result::ERROR_DEVICE_LOST { RenderError::Lost } else { RenderError::Failed(r.to_string()) }
+    }
+}
+
 /// An image to import once as wl_buffer (linux-dmabuf) plus timeline (drm-syncobj).
 pub struct NewImage {
     pub w: u32,
@@ -376,18 +409,41 @@ impl Renderer {
     }
 
     /// Renders the canvas content into an image of `pool` (`w`×`h` physical pixels).
-    /// GPU work is submitted, not waited for.
+    /// GPU work is submitted, not waited for. Panics on GPU errors and grows the pool when every
+    /// image is still held by the compositor; prefer [`Renderer::try_render`].
     pub fn render(&mut self, pool: &mut ImagePool, w: u32, h: u32) -> Frame {
+        self.render_in(pool, w, h, usize::MAX).unwrap_or_else(|e| panic!("luneo-render: {e}"))
+    }
+
+    /// Like [`Renderer::render`], but returns GPU errors instead of panicking and never reuses an
+    /// image the compositor may still read: when all images of this size stay busy past a short
+    /// wait and the pool holds [`MAX_IMAGES`] of them, the frame is skipped with
+    /// [`RenderError::Busy`] (nothing was submitted; draw again on the next release or frame
+    /// callback). [`RenderError::Lost`] means the device is gone: recreate the renderer.
+    pub fn try_render(&mut self, pool: &mut ImagePool, w: u32, h: u32) -> Result<Frame, RenderError> {
+        self.render_in(pool, w, h, MAX_IMAGES)
+    }
+
+    fn render_in(&mut self, pool: &mut ImagePool, w: u32, h: u32, max: usize) -> Result<Frame, RenderError> {
         self.flush_uploads();
         Self::upload(&self.gpu, &mut self.glyph_buf, &mut self.glyphs_uploaded, &self.c.vector.data);
         Self::upload(&self.gpu, &mut self.atlas_buf, &mut self.atlas_uploaded, &self.c.atlas.data);
         let gpu = &self.gpu;
+        let fits = |s: &Slot| (s.target.w, s.target.h) == (w, h);
 
-        // Retire images with a stale size once the compositor let go of them.
+        // Retire images with a stale size once the compositor let go of them, and extra images
+        // of this size (grown while all were busy) once another free one remains.
+        let mut free_fit = pool.slots.iter().filter(|s| fits(s) && gpu.is_free(&s.target)).count();
+        let mut n_fit = pool.slots.iter().filter(|s| fits(s)).count();
         let mut i = 0;
         while i < pool.slots.len() {
             let s = &pool.slots[i];
-            if (s.target.w, s.target.h) != (w, h) && gpu.is_free(&s.target) {
+            let extra = fits(s) && n_fit > 2 && free_fit > 1;
+            if (!fits(s) || extra) && gpu.is_free(&s.target) {
+                if extra {
+                    n_fit -= 1;
+                    free_fit -= 1;
+                }
                 let s = pool.slots.swap_remove(i);
                 pool.freed.push(s.id);
                 gpu.destroy_target(s.target);
@@ -396,17 +452,21 @@ impl Renderer {
             }
         }
         // Reuse a released image of the right size, else create one (double buffering in practice).
-        let fits = |s: &Slot| (s.target.w, s.target.h) == (w, h);
-        let (idx, new) = match pool.slots.iter().position(|s| fits(s) && gpu.is_free(&s.target)) {
-            Some(i) => (i, None),
-            None if pool.slots.iter().filter(|s| fits(s)).count() >= 2 => {
-                // Both busy: wait for the older one instead of growing.
-                let i = pool.slots.iter().position(fits).unwrap();
-                gpu.wait_free(&pool.slots[i].target, Duration::from_millis(100));
-                (i, None)
+        let mut idx = pool.slots.iter().position(|s| fits(s) && gpu.is_free(&s.target));
+        if idx.is_none() && n_fit >= 2 {
+            // All busy: wait for the oldest one (lowest id) before growing.
+            let oldest = (0..pool.slots.len()).filter(|&i| fits(&pool.slots[i])).min_by_key(|&i| pool.slots[i].id);
+            let i = oldest.unwrap();
+            if gpu.try_wait_free(&pool.slots[i].target, Duration::from_millis(100))? {
+                idx = Some(i);
+            } else if n_fit >= max {
+                return Err(RenderError::Busy);
             }
+        }
+        let (idx, new) = match idx {
+            Some(i) => (i, None),
             None => {
-                let (target, planes, timeline) = gpu.create_target(w, h).expect("render target");
+                let (target, planes, timeline) = gpu.create_target(w, h).map_err(RenderError::Failed)?;
                 let new = NewImage { w, h, modifier: target.modifier, planes, timeline };
                 self.next_id += 1;
                 pool.slots.push(Slot { id: self.next_id, target });
@@ -414,7 +474,19 @@ impl Renderer {
             }
         };
 
-        let slot = &mut pool.slots[idx];
+        let r = self.draw_into(&mut pool.slots[idx], w, h);
+        if r.is_err() && new.is_some() {
+            // Never handed out: the caller wouldn't know its buffer on the next frame.
+            let s = pool.slots.swap_remove(idx);
+            self.gpu.destroy_target(s.target);
+        }
+        let (acquire, release) = r?;
+        Ok(Frame { id: pool.slots[idx].id, new, acquire, release })
+    }
+
+    /// Fills the instance buffer of the free image `slot` and submits its frame.
+    fn draw_into(&self, slot: &mut Slot, w: u32, h: u32) -> Result<(u64, u64), RenderError> {
+        let gpu = &self.gpu;
         let insts = &self.c.insts;
         let n = insts.len();
         if n > 0 {
@@ -423,7 +495,8 @@ impl Renderer {
                 if let Some(old) = slot.target.insts.take() {
                     gpu.destroy_buf(old); // the image is free: no frame uses it
                 }
-                slot.target.insts = Some(gpu.create_buf(need.next_power_of_two().max(4096)).expect("instance buffer"));
+                let size = need.next_power_of_two().max(4096);
+                slot.target.insts = Some(gpu.create_buf(size).map_err(RenderError::Failed)?);
             }
             gpu.write_buf(slot.target.insts.as_ref().unwrap(), 0, insts);
         }
@@ -434,12 +507,12 @@ impl Renderer {
             glyphs: self.glyph_buf.as_ref().map_or(0, |b| b.addr),
             atlas: self.atlas_buf.as_ref().map_or(0, |b| b.addr),
         };
-        let (acquire, release) = gpu.render(&mut slot.target, [0.0; 4], |_, cmd| {
+        let points = gpu.render(&mut slot.target, [0.0; 4], |_, cmd| {
             if n > 0 {
                 gpu.draw(cmd, w, h, &push, &segs);
             }
-        });
-        Frame { id: slot.id, new, acquire, release }
+        })?;
+        Ok(points)
     }
 
     /// Renders the canvas content offscreen and returns it as premultiplied RGBA8

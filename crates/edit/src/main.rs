@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use calloop::timer::{TimeoutAction, Timer};
 use calloop::{EventLoop, LoopHandle};
 use luneo_render::theme::{self, FONT_FILES, ICON_FONT, Theme, ThemeName, Token};
-use luneo_render::{DRM_FORMAT_ARGB8888, Font, ImagePool, Renderer, Rgba};
+use luneo_render::{DRM_FORMAT_ARGB8888, Font, ImagePool, RenderError, Renderer, Rgba};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
     delegate_dispatch2, delegate_registry,
@@ -301,6 +301,8 @@ struct App {
     cursor_mgr: Option<CursorShapeManager>,
     feedback: Option<DmabufFeedback>,
     renderer: Option<Renderer>,
+    /// Compositor device and modifiers, to make a new renderer after a lost device.
+    gpu_target: (u64, Vec<u64>),
     keyboard: Option<wl_keyboard::WlKeyboard>,
     pointer: Option<(wl_pointer::WlPointer, Option<WpCursorShapeDeviceV1>)>,
     pointer_serial: u32,
@@ -379,6 +381,7 @@ fn run(o: Opts) -> Result<(), String> {
         cursor_mgr: CursorShapeManager::bind(&globals, &qh).ok(),
         feedback: None,
         renderer: None,
+        gpu_target: (0, Vec::new()),
         keyboard: None,
         pointer: None,
         pointer_serial: 0,
@@ -470,7 +473,31 @@ impl App {
             .collect();
         mods.sort_unstable();
         mods.dedup();
-        Renderer::new(dev, &mods, FONT_FILES)
+        let r = Renderer::new(dev, &mods, FONT_FILES);
+        self.gpu_target = (dev, mods);
+        r
+    }
+
+    /// The Vulkan device is gone: drop its images and start over on a new one (the document
+    /// lives on the CPU, so nothing is lost).
+    fn gpu_lost(&mut self) {
+        eprintln!("luneo-edit: GPU device lost; restarting the renderer");
+        for (_, (b, t)) in self.buffers.drain() {
+            b.destroy();
+            t.destroy();
+        }
+        // The images belong to the lost device: leave them to the process exit.
+        std::mem::forget(std::mem::take(&mut self.pool));
+        self.renderer = None;
+        let (dev, mods) = &self.gpu_target;
+        match Renderer::new(*dev, mods, FONT_FILES) {
+            Ok(r) => {
+                self.renderer = Some(r);
+                // From the loop, not from inside `present`.
+                self.handle.insert_idle(|app| app.redraw());
+            }
+            Err(e) => eprintln!("luneo-edit: no renderer ({e}); the window stays as it is, saving still works"),
+        }
     }
 
     fn scale(&self) -> f32 {
@@ -728,7 +755,15 @@ impl App {
         let (w, h) = ((lw as f32 * s).round() as u32, (lh as f32 * s).round() as u32);
         self.paint();
         let r = self.renderer.as_mut().expect("renderer");
-        let frame = r.render(&mut self.pool, w, h);
+        let frame = match r.try_render(&mut self.pool, w, h) {
+            Ok(f) => f,
+            Err(RenderError::Lost) => return self.gpu_lost(),
+            Err(e) => {
+                // Nothing submitted; `dirty` stays set and the next event draws again.
+                eprintln!("luneo-edit: frame skipped ({e})");
+                return;
+            }
+        };
         let _ = r.take_missing();
         for id in self.pool.take_freed() {
             if let Some((b, t)) = self.buffers.remove(&id) {
