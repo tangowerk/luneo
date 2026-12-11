@@ -636,6 +636,9 @@ pub struct PanelCfg {
     /// Other windows stay usable while the panel is open (clicking one focuses it, the panel
     /// stays; no darkening). false: the panel holds the keyboard and a click outside closes it.
     pub shared: bool,
+    /// The dashboard's workspaces show window pictures; false: one line per workspace with the
+    /// windows' icons and titles (KC 2026-12-11), no window grabs.
+    pub window_previews: bool,
 }
 
 impl Default for PanelCfg {
@@ -648,6 +651,7 @@ impl Default for PanelCfg {
             vpn_devices: Vec::new(),
             dim_pct: 40,
             shared: true,
+            window_previews: false,
             toast_ms: 4000,
             toast_max: 3,
         }

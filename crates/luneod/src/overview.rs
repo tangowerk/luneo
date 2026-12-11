@@ -151,6 +151,10 @@ pub fn opened(app: &mut App) {
         app.gc_raw_images();
     }
     refresh(app);
+    // The list view shows icons only: no window grabs (cheaper, nothing to wait for).
+    if !app.core.config.panel.window_previews {
+        return;
+    }
     let Some(h) = app.core.hypr.as_ref().filter(|h| h.connected) else { return };
     let Ok(clients) = h.clients() else { return };
     // Windows on the focused monitor's visible workspace first: they are what the user looks at.
@@ -544,6 +548,183 @@ pub fn paint(c: &mut Canvas, t: &Theme, ov: &Ov, sel: Option<&Target>, drag: Opt
     cy - y
 }
 
+// ---------------------------------------------------------------------------------------------
+// List view (default since 2026-12-11): one line per workspace, its windows as icon + title chips
+
+const LIST_ROW: f32 = 32.0;
+const CHIP_H: f32 = 26.0;
+const CHIP_MAX: f32 = 240.0;
+const KEY_W: f32 = 26.0;
+
+/// A Claude Code session's terminal (its identity names it).
+fn is_agent(w: &Win) -> bool {
+    w.ident.as_deref().is_some_and(|i| i.starts_with("Claude Code"))
+}
+
+/// Height the list view needs for `ov` (monitor labels, one row per workspace, minimized).
+pub fn list_height(ov: &Ov) -> f32 {
+    if ov.is_empty() {
+        return 0.0;
+    }
+    let rows: usize = ov.groups.iter().map(|g| g.ws.len()).sum();
+    ov.groups.len() as f32 * MON + rows as f32 * LIST_ROW + if ov.min.is_empty() { 0.0 } else { MON + LIST_ROW }
+}
+
+/// A chip's caption: a directory shortened to its last part ("Claude Code · ~/projects/luneo"
+/// → "Claude Code · luneo"), so what tells two terminals apart survives the width.
+fn short_caption(cap: &str) -> String {
+    let (head, path) = match cap.rsplit_once(" · ") {
+        Some((h, p)) => (Some(h), p),
+        None => (None, cap),
+    };
+    let last = if path.starts_with('/') || path.starts_with("~/") {
+        path.trim_end_matches('/').rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or(path)
+    } else {
+        path
+    };
+    match head {
+        Some(h) => format!("{h} · {last}"),
+        None => last.to_string(),
+    }
+}
+
+/// Width of a window chip: icon, optional agent dot, the caption fitted to `max`.
+fn chip_w(c: &mut Canvas, t: &Theme, w: &Win, max: f32) -> (f32, String) {
+    let f = panel::ui(t, t.fs_small, false);
+    let lead = 8.0 + 16.0 + 6.0 + if is_agent(w) { 12.0 } else { 0.0 };
+    let cap = panel::fit(c, &short_caption(w.caption()), f, (max - lead - 9.0).max(24.0));
+    (lead + c.measure(&cap, f) + 9.0, cap)
+}
+
+fn chip(c: &mut Canvas, t: &Theme, w: &Win, cap: &str, x: f32, y: f32, cw: f32, sel: bool) {
+    let r = (t.radius * 0.5).clamp(2.0, 6.0);
+    c.rrect(x, y, cw, CHIP_H, r, t.surface);
+    c.border(x, y, cw, CHIP_H, r, t.border.max(1.0), if w.focused { t.line_strong } else { t.line });
+    if sel {
+        c.border(x - 3.0, y - 3.0, cw + 6.0, CHIP_H + 6.0, r + 2.0, 2.0, t.accent);
+    }
+    let mid = y + CHIP_H / 2.0;
+    let mut tx = x + 8.0;
+    if is_agent(w) {
+        c.rrect(tx, mid - 3.5, 7.0, 7.0, 3.5, t.accent);
+        tx += 12.0;
+    }
+    panel::app_icon(c, t, tx, mid - 8.0, 16.0, w.icon, &w.class);
+    tx += 22.0;
+    c.text(tx, mid, cap, panel::ui(t, t.fs_small, false), if w.focused { t.text } else { t.muted });
+}
+
+/// Paints the list view into (x, y, w) using at most `max_h`; returns the height used. Hits
+/// match the picture view (workspace rows, window chips, minimized), so keys, clicks and drags
+/// work the same.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_list(c: &mut Canvas, t: &Theme, ov: &Ov, sel: Option<&Target>, drag: Option<&Drag>, x: f32, y: f32, w: f32, max_h: f32, hits: &mut Hits) -> f32 {
+    if ov.is_empty() {
+        return 0.0;
+    }
+    let mf = panel::ui(t, t.fs_label, false);
+    let nf = panel::num(t, t.fs_body, false);
+    let ef = panel::ui(t, t.fs_small, false);
+    let dragged = drag.filter(|d| (d.3 - d.1).abs() >= 4.0 || (d.4 - d.2).abs() >= 4.0).map(|d| d.0.as_str());
+    let bottom = y + max_h;
+    let mut cy = y;
+    let mut ghost: Option<(String, f32)> = None;
+    let mut cut = 0;
+    for g in &ov.groups {
+        if cy + MON + LIST_ROW > bottom {
+            cut += g.ws.len();
+            continue;
+        }
+        let l = panel::label(t, &g.monitor);
+        c.text(x, cy + MON / 2.0, &l, mf, t.faint);
+        cy += MON;
+        for ws in &g.ws {
+            if cy + LIST_ROW > bottom {
+                cut += 1;
+                continue;
+            }
+            let mid = cy + LIST_ROW / 2.0;
+            let over = dragged.is_some() && drag.is_some_and(|d| d.4 >= cy && d.4 < cy + LIST_ROW && d.3 >= x && d.3 < x + w);
+            if over {
+                c.rrect(x - 4.0, cy + 1.0, w + 8.0, LIST_ROW - 2.0, 4.0, t.accent.with_alpha(0.12));
+            }
+            hits.push(x - 4.0, cy, w + 8.0, LIST_ROW, Hit::Workspace(ws.id));
+            let col = if ws.focused { t.active } else if ws.active { t.text } else { t.muted };
+            let kw = c.text(x + 2.0, mid, &ws.key, nf, col);
+            if ws.active && t.ws_underline {
+                c.rect(x + 1.0, mid + 10.0, kw + 2.0, 2.0, if ws.focused { t.active } else { t.line_strong });
+            }
+            if sel == Some(&Target::Ws(ws.id)) {
+                c.border(x - 3.0, cy + 2.0, KEY_W - 2.0, LIST_ROW - 4.0, 4.0, 2.0, t.accent);
+            }
+            let mut cx = x + KEY_W + 4.0;
+            if !ws.label.is_empty() {
+                let l = panel::fit(c, &ws.label, ef, 120.0);
+                cx += c.text(cx, mid, &l, ef, t.text) + 10.0;
+            }
+            if ws.wins.is_empty() {
+                c.text(cx, mid, "empty", ef, t.faint);
+            }
+            // Chips share the row: each gets at most CHIP_MAX, less when many windows are there.
+            let n = ws.wins.len().max(1) as f32;
+            let room = x + w - cx;
+            let max = ((room - (n - 1.0) * 6.0) / n).clamp(70.0, CHIP_MAX);
+            for (i, win) in ws.wins.iter().enumerate() {
+                let (cw, cap) = chip_w(c, t, win, max);
+                let more = ws.wins.len() - i - 1;
+                // Keep room for "+N" while more windows follow.
+                if cx + cw > x + w - if more > 0 { 34.0 } else { 0.0 } {
+                    let left = ws.wins.len() - i;
+                    c.text(cx + 2.0, mid, &format!("+{left}"), ef, t.muted);
+                    break;
+                }
+                let cyy = mid - CHIP_H / 2.0;
+                let faded = dragged == Some(win.address.as_str());
+                if faded {
+                    ghost = Some((cap.clone(), cw));
+                    c.set_alpha(c.alpha() * 0.4);
+                }
+                chip(c, t, win, &cap, cx, cyy, cw, sel == Some(&Target::Win(win.address.clone())));
+                if faded {
+                    c.set_alpha(c.alpha() / 0.4);
+                }
+                hits.push(cx, cyy, cw, CHIP_H, Hit::OvWin(win.address.clone()));
+                cx += cw + 6.0;
+            }
+            cy += LIST_ROW;
+        }
+    }
+    if !ov.min.is_empty() && cy + MON + LIST_ROW <= bottom {
+        c.text(x, cy + MON / 2.0, &panel::label(t, "Minimized"), mf, t.faint);
+        cy += MON;
+        let mid = cy + LIST_ROW / 2.0;
+        let mut cx = x;
+        for win in &ov.min {
+            let (cw, cap) = chip_w(c, t, win, CHIP_MAX);
+            if cx + cw > x + w {
+                break;
+            }
+            chip(c, t, win, &cap, cx, mid - CHIP_H / 2.0, cw, sel == Some(&Target::Min(win.address.clone())));
+            hits.push(cx, mid - CHIP_H / 2.0, cw, CHIP_H, Hit::OvMin(win.address.clone()));
+            cx += cw + 6.0;
+        }
+        cy += LIST_ROW;
+    }
+    if cut > 0 {
+        c.text(x + w - 120.0, y + MON / 2.0, &format!("+{cut} more workspaces"), ef, t.faint);
+    }
+    // The dragged window follows the pointer as its chip.
+    if let (Some(d), Some(a), Some((cap, cw))) = (drag, dragged, ghost)
+        && let Some(win) = ov.win(a)
+    {
+        let (gx, gy) = (d.3 - cw / 2.0, d.4 - CHIP_H / 2.0);
+        c.shadow(gx, gy + 4.0, cw, CHIP_H, 4.0, 12.0, Rgba(0, 0, 0, 150));
+        chip(c, t, win, &cap, gx, gy, cw, false);
+        c.border(gx, gy, cw, CHIP_H, 4.0, 2.0, t.accent);
+    }
+    cy - y
+}
+
 /// One window rectangle: snapshot (or icon), a title bar with icon and caption.
 #[allow(clippy::too_many_arguments)]
 fn window(c: &mut Canvas, t: &Theme, win: &Win, x: f32, y: f32, w: f32, h: f32, sel: bool) {
@@ -692,7 +873,14 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                 app.ui.ov.sel = Some(n);
             } else {
                 match k.sym {
-                    Keysym::Down => {
+                    // Below the workspaces: the notifications (else back to the search).
+                    Keysym::Down if crate::ui::feed_len(app) > 0 => {
+                        set_area(app, Area::Right);
+                        app.ui.ov.sel = None;
+                        app.ui.agent_sel = None;
+                        app.ui.sel = Some(0);
+                    }
+                    Keysym::Down | Keysym::Up => {
                         set_area(app, Area::Main);
                         app.ui.ov.sel = None;
                     }
@@ -837,6 +1025,15 @@ mod tests {
             ws: id.to_string(),
         };
         Ws { id, key: id.to_string(), label: String::new(), active: false, focused: false, wins: vec![w; n] }
+    }
+
+    #[test]
+    fn chip_captions_keep_the_last_directory() {
+        assert_eq!(short_caption("Claude Code · ~/projects/luneo"), "Claude Code · luneo");
+        assert_eq!(short_caption("~/projects/vidlib"), "vidlib");
+        assert_eq!(short_caption("~"), "~");
+        assert_eq!(short_caption("GTA 6 auf dem PC? Die wilden Port-Projekte"), "GTA 6 auf dem PC? Die wilden Port-Projekte");
+        assert_eq!(short_caption("/"), "/");
     }
 
     #[test]

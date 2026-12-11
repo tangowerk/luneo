@@ -37,22 +37,25 @@ const BIND_DELAY: Duration = Duration::from_millis(120);
 /// Desktop dimming behind the card.
 const DIM: Rgba = Rgba(0, 0, 0, 102);
 /// Card size on every output (logical px): what fits KC's internal display (eDP-1, 1280×800 logical at
-/// scale 1.5, minus 32 px on each side). Larger outputs get the same card, smaller ones a clipped one.
-const CARD_W: f32 = 1216.0;
-const CARD_H: f32 = 736.0;
+/// scale 1.5, minus 8 px on each side; KC 2026-12-11: use the notebook screen). Larger outputs get
+/// the same card, smaller ones a clipped one.
+const CARD_W: f32 = 1264.0;
+const CARD_H: f32 = 784.0;
+/// Space kept free around the card on each side of a small output.
+const CARD_MARGIN: f32 = 8.0;
 /// Width of the side column (the agents, M14).
 const SIDE_W: f32 = 480.0;
-/// Height of the media + notifications row under the main area.
+/// Height of the notifications under the result list (the dashboard gives them the rest).
 const LOW_H: f32 = 150.0;
 /// Quick setting icon button in the status line.
 const QUICK_W: f32 = 34.0;
 const SEARCH_H: f32 = 56.0;
-/// Tall enough for the gauges (B-096).
-const STATUS_H: f32 = 92.0;
+/// Clock, switches, chips and ring gauges in one line (KC 2026-12-11: was 92 px with half-circle gauges).
+const STATUS_H: f32 = 64.0;
 const FOOT_H: f32 = 34.0;
 const TILE_H: f32 = 52.0;
-/// The clock in the status line (the date goes under it).
-const CLOCK_FS: f32 = 40.0;
+/// The clock in the status line (the date goes beside it, two lines).
+const CLOCK_FS: f32 = 32.0;
 
 /// Card state that outlives one opening, plus the open card's surface state.
 #[derive(Default)]
@@ -90,6 +93,8 @@ pub struct Geo {
     pub y: f32,
     pub w: f32,
     pub h: f32,
+    /// Room under the card (shadow, enter motion), clipped like x / y to what the output has.
+    pub below: f32,
 }
 
 impl Geo {
@@ -114,21 +119,26 @@ impl Geo {
 
 /// Card size on an output of logical size `ow`×`oh`: the fixed card, clipped to outputs smaller than it.
 fn card_size(ow: f32, oh: f32) -> (f32, f32) {
-    let w = CARD_W.min(ow - 64.0).max(320.0);
-    let h = CARD_H.min(oh - 64.0).max(240.0);
+    let w = CARD_W.min(ow - 2.0 * CARD_MARGIN).max(320.0);
+    let h = CARD_H.min(oh - 2.0 * CARD_MARGIN).max(240.0);
     (w.round(), h.round())
 }
 
 pub fn geo(t: &Theme, ow: f32, oh: f32) -> Geo {
     let (w, h) = card_size(ow, oh);
-    let (side, top, _) = panel::shadow_room(t);
-    Geo { x: side, y: top, w, h }
+    // The shadow room shrinks where the output has no space for it: a surface larger than the
+    // output would be clipped (or moved) by the compositor.
+    let (side, top, below) = panel::shadow_room(t);
+    let below = below.max(t.motion.enter_y);
+    let side = side.min(((ow - w) / 2.0).max(0.0));
+    let free_v = (oh - h).max(0.0);
+    let (top, below) = if top + below > free_v { (top.min(free_v / 2.0), below.min(free_v / 2.0)) } else { (top, below) };
+    Geo { x: side, y: top, w, h, below }
 }
 
 /// Surface size for `g`: the card plus shadow room.
-fn surface_size(t: &Theme, g: &Geo) -> (u32, u32) {
-    let (side, top, below) = panel::shadow_room(t);
-    ((g.w + 2.0 * side).ceil() as u32, (top + g.h + below.max(t.motion.enter_y)).ceil() as u32)
+fn surface_size(g: &Geo) -> (u32, u32) {
+    ((g.w + 2.0 * g.x).ceil() as u32, (g.y + g.h + g.below).ceil() as u32)
 }
 
 fn out_size(app: &App, output: Option<&str>) -> (f32, f32) {
@@ -141,7 +151,7 @@ fn spec(app: &App, output: Option<String>) -> Spec {
     Spec {
         layer: Layer::Overlay,
         anchor: Anchor::empty(),
-        size: surface_size(&app.theme, &g),
+        size: surface_size(&g),
         margin: [0; 4],
         // Shared mode: on-demand, so a click on (or with follow_mouse the pointer over) a window
         // hands it the keyboard; a fresh map takes it back (`take_keyboard`).
@@ -193,6 +203,7 @@ pub fn open(app: &mut App, output: Option<String>) {
     app.ui.card.opened = Some(t0);
     app.ui.sel = None;
     app.ui.menu_clear();
+    app.ui.feed_scroll.set(0);
     crate::overview::opened(app);
     // Catches sessions whose process died without removing its file.
     crate::agents::scan(app, false);
@@ -540,6 +551,7 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
     let mut hits = Hits::default();
     // Set again below only where the agents column shows; a stale one caught the wheel in other modes.
     app.ui.agent_rect.set([0.0; 4]);
+    app.ui.feed_rect.set([0.0; 4]);
     panel::enter(c, t, vis);
     let start = c.mark();
     let gap = Geo::gap(t);
@@ -597,19 +609,22 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
     c.rect(g.x, g.y + SEARCH_H, g.w, t.border, t.line);
     let cy = g.y + SEARCH_H + STATUS_H / 2.0;
     let lx = g.x + gap + 8.0;
-    // The clock large, the full date under it (KC 2026-12-08, mockups/status-line variant A).
+    // The clock, the date beside it in two lines (KC 2026-12-11, mockups/panel-notebook).
     let cf = panel::num(t, CLOCK_FS, false);
-    let cw = c.text(lx, cy - 9.0, &v.clock.0, cf, clock_col);
+    let cw = c.text(lx, cy, &v.clock.0, cf, clock_col);
     let (day, rest) = v.clock.1.split_once(' ').unwrap_or((v.clock.1.as_str(), ""));
-    let dw0 = c.text(lx, cy + 22.0, day, date_f, t.text);
-    let dw = dw0 + c.text(lx + dw0 + 8.0, cy + 22.0, rest, date_f, t.muted) + 8.0;
+    let df = panel::ui(t, t.fs_small, false);
+    let _ = date_f;
+    let dx = lx + cw + 12.0;
+    let dw = c.text(dx, cy - 8.0, day, df, t.text).max(c.text(dx, cy + 9.0, rest, df, t.muted));
     let status_left = panel::paint_status(c, t, &sv, g.x + g.w - gap - 8.0, cy);
-    let sep_x = lx + cw.max(dw) + 20.0;
-    c.rect(sep_x, cy - 30.0, t.border.max(1.0), 60.0, t.line);
-    // Quick settings (M14: the side column belongs to the agents): on/off switches as filled
+    let sep_x = dx + dw + 18.0;
+    c.rect(sep_x, cy - QUICK_W / 2.0, t.border.max(1.0), QUICK_W, t.line);
+    // Quick settings (M14: the side column belongs to the agents): on/off switches as outlined
     // squares, then chips with a view (audio, network, Bluetooth): icon + short value, a click
-    // opens the view, a right click or Space their quick action (mute, Wi-Fi, power).
-    let mut qx = sep_x + 20.0;
+    // opens the view, a right click or Space their quick action (mute, Wi-Fi, power). The
+    // battery is a chip of the same shape at their end (no view).
+    let mut qx = sep_x + 18.0;
     let mut chips = false;
     for (i, e) in v.quick.iter().enumerate() {
         let sel = p.area == Area::Left && p.left_sel == i;
@@ -639,44 +654,75 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
         hits.push(qx, y0, w, QUICK_W, Hit::Quick(i));
         qx += w + 6.0;
     }
+    if let Some(b) = v.sys.as_ref().and_then(|s| s.battery.as_ref()) {
+        let low = !b.plugged && b.percent <= 15;
+        let ch = Chip { glyph: panel::battery_icon(b.percent, b.charging), text: format!("{} %", b.percent), off: false, bad: low, badge: false };
+        let w = chip_width(c, t, &ch);
+        if qx + w <= status_left - 16.0 {
+            paint_chip(c, t, &ch, qx, cy - QUICK_W / 2.0, w, false);
+        }
+    }
     c.rect(g.x, g.y + SEARCH_H + STATUS_H, g.w, t.border, t.line);
 
     // Body.
     let by = g.body_y() + gap;
     let bh = g.body_h() - 2.0 * gap;
     let keyboard_area = p.area;
-    // Left: the main area, under it media and notifications side by side.
-    let low_h = LOW_H.min(bh * 0.4);
-    let main_h = bh - low_h - gap;
-    block(c, t, mx, by, mw, main_h);
+    // Left: on the dashboard the workspaces (what they need, at most about half) and the
+    // notifications under them; otherwise the main list with the notifications under it.
+    // Right: the agents, the media player as one line under them (KC 2026-12-11).
     let dash = palette::dashboard(app, p);
-    palette::paint_main(c, t, p, ai.as_ref(), dash.then_some(&app.ui.ov), mx, by, mw, main_h, &mut hits);
-    let ly = by + main_h + gap;
-    let mut fx = mx;
-    let mut fw = mw;
-    if let Some(m) = &v.ru.media {
-        let mw2 = (mw * 0.42).round();
+    let feed_y = if dash {
+        let st = &app.ui.ov;
+        let wsel = if keyboard_area == Area::Ws { st.sel.as_ref() } else { None };
+        let pad = t.pad + 6.0;
         let mark = c.mark();
-        let mut mh = Hits::default();
-        panel::media_row(c, t, m, fx, ly, mw2, &mut mh);
-        c.under(mark, |c| block(c, t, fx, ly, mw2, low_h));
-        hits_extend(&mut hits, mh);
-        fx += mw2 + gap;
-        fw -= mw2 + gap;
-    }
-    block(c, t, fx, ly, fw, low_h);
+        let ty = palette::main_section(c, t, mx, by, "Workspaces");
+        let max_h = (bh * 0.55 - (ty - by)).max(60.0);
+        let (wx, ww) = (mx + pad, mw - 2.0 * pad);
+        let used = if app.core.config.panel.window_previews {
+            crate::overview::paint(c, t, &st.ov, wsel, st.drag.as_ref(), wx, ty + 4.0, ww, max_h, &mut hits)
+        } else {
+            crate::overview::paint_list(c, t, &st.ov, wsel, st.drag.as_ref(), wx, ty + 4.0, ww, max_h, &mut hits)
+        };
+        let wh = (ty - by) + 4.0 + used + t.pad;
+        c.under(mark, |c| block(c, t, mx, by, mw, wh));
+        by + wh + gap
+    } else {
+        let main_h = bh - LOW_H.min(bh * 0.4) - gap;
+        block(c, t, mx, by, mw, main_h);
+        palette::paint_main(c, t, p, ai.as_ref(), None, mx, by, mw, main_h, &mut hits);
+        by + main_h + gap
+    };
+    let feed_h = by + bh - feed_y;
+    block(c, t, mx, feed_y, mw, feed_h);
     let items = ui::feed(app);
     let sel = if keyboard_area == Area::Right { v.sel } else { None };
     let mut fhits = Hits::default();
-    panel::paint_feed(c, t, &items, sel, fx, ly, fw, low_h, &v.ru, &mut fhits);
+    panel::paint_feed(c, t, &items, sel, mx, feed_y, mw, feed_h, &v.ru, &app.ui.feed_scroll, &mut fhits);
     hits_extend(&mut hits, fhits);
+    app.ui.feed_rect.set([mx, feed_y, mw, feed_h]);
 
-    // Right: the agents, full height.
-    block(c, t, rx, by, rw, bh);
+    // Right: the agents, the media line at the bottom.
+    let mut ah_total = bh;
+    if let Some(m) = &v.ru.media {
+        let mark = c.mark();
+        let mut mh = Hits::default();
+        // Painted once to learn its height, then placed at the bottom of the column.
+        let h = panel::media_row(c, t, m, rx, by, rw, &mut Hits::default());
+        c.discard(mark);
+        let my = by + bh - h;
+        let mark = c.mark();
+        panel::media_row(c, t, m, rx, my, rw, &mut mh);
+        c.under(mark, |c| block(c, t, rx, my, rw, h));
+        hits_extend(&mut hits, mh);
+        ah_total = bh - h - gap;
+    }
+    block(c, t, rx, by, rw, ah_total);
     let all_agents = &app.core.agents.list;
     // The column below the title (section: title line at by + pad + 6, content 12 px under it).
     let (ty0, sel_a) = (by + t.pad + 18.0, if keyboard_area == Area::Right { app.ui.agent_sel } else { None });
-    let ah = by + bh - ty0 - t.pad * 0.5;
+    let ah = by + ah_total - ty0 - t.pad * 0.5;
     let (first, rows) = crate::agents::visible(app, all_agents, sel_a, ah);
     let (above, below) = (first, all_agents.len() - first - rows.len());
     let waiting = all_agents.iter().filter(|s| s.phase == crate::agents::Phase::NeedsYou).count();
@@ -692,14 +738,18 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
         let sf = panel::ui(t, t.fs_small, false);
         c.text(rx + t.pad, ty + 14.0, "No Claude Code sessions running", sf, t.faint);
     } else {
-        app.ui.agent_rect.set([rx, by, rw, bh]);
+        app.ui.agent_rect.set([rx, by, rw, ah_total]);
         crate::agents::paint(app, c, t, all_agents, sel_a, &rows, rx, ty, rw, &mut hits);
     }
 
     // Footer: hints and the note.
     let fy = g.y + g.h - FOOT_H;
     c.rect(g.x, fy, g.w, t.border, t.line);
-    let (mut hint, note, count) = palette::footer(p, ai.as_ref(), keyboard_area);
+    let (mut hint, note, mut count) = palette::footer(p, ai.as_ref(), keyboard_area);
+    // The dashboard lists nothing under the search: no "1–8 of 47".
+    if dash {
+        count.clear();
+    }
     if keyboard_area == Area::Ws && app.ui.ov.armed.is_some() {
         hint = "del again closes the window · any other key keeps it".into();
     }
@@ -799,13 +849,13 @@ fn hits_extend(into: &mut Hits, from: Hits) {
     }
 }
 
-/// A quick setting tile: glyph, title, state; "on" fills it with the accent.
 /// A quick setting as an icon button (status line); its name shows in the footer when selected.
-/// Settings with their own view get a ▾ part on the right: the icon toggles, ▾ opens the view.
+/// Same shape as the chips beside it: "on" shows as an accent icon and edge (KC 2026-12-11: the
+/// filled squares looked restless).
 fn quick_button(c: &mut Canvas, t: &Theme, e: &palette::Entry, x: f32, y: f32, sel: bool) {
     let on = e.on;
     let r = t.radius.min(6.0);
-    let (bg, fg, line) = if on { (t.accent, t.on_accent, t.accent) } else { (t.surface, t.muted, t.line_strong) };
+    let (bg, fg, line) = if on { (t.surface, t.accent, t.accent) } else { (t.surface, t.muted, t.line_strong) };
     c.rrect(x, y, QUICK_W, QUICK_W, r, bg);
     c.border(x, y, QUICK_W, QUICK_W, r, t.border.max(1.0), line);
     if sel {
@@ -819,7 +869,7 @@ fn quick_button(c: &mut Canvas, t: &Theme, e: &palette::Entry, x: f32, y: f32, s
 
 /// A chip of the status line: what it shows.
 struct Chip {
-    glyph: &'static str,
+    glyph: String,
     text: String,
     /// Switched off (muted, Bluetooth off): icon and text recede.
     off: bool,
@@ -835,24 +885,24 @@ fn quick_chip(app: &App, e: &palette::Entry) -> Option<Chip> {
         "menu:audio" => {
             let l = app.core.audio.as_ref().and_then(|a| a.level(crate::audio::Target::Output))?;
             Some(if l.muted {
-                Chip { glyph: "\u{f0581}", text: "muted".into(), off: true, bad: false, badge: false }
+                Chip { glyph: "\u{f0581}".into(), text: "muted".into(), off: true, bad: false, badge: false }
             } else {
-                Chip { glyph: "\u{f057e}", text: format!("{} %", l.percent), off: false, bad: false, badge: false }
+                Chip { glyph: "\u{f057e}".into(), text: format!("{} %", l.percent), off: false, bad: false, badge: false }
             })
         }
         "menu:network" => {
             let wifi_off = app.core.network.as_ref().is_some_and(|n| n.radio.iface.is_some() && !n.radio.enabled);
             let (glyph, text, bad, vpn) = panel::net_chip(app.core.sysbus.as_ref().map(|s| &s.state), wifi_off);
-            Some(Chip { glyph, text, off: false, bad, badge: vpn })
+            Some(Chip { glyph: glyph.into(), text, off: false, bad, badge: vpn })
         }
         "menu:bluetooth" => {
             let b = app.core.bluetooth.as_ref()?;
             let powered = b.adapter.as_ref().is_some_and(|a| a.powered);
             let dev = b.devices.iter().find(|d| d.connected).map(|d| d.name.clone());
             Some(match (powered, dev) {
-                (true, Some(d)) => Chip { glyph: "\u{f00b1}", text: d, off: false, bad: false, badge: false },
-                (true, None) => Chip { glyph: "\u{f00af}", text: "on".into(), off: false, bad: false, badge: false },
-                (false, _) => Chip { glyph: "\u{f00b2}", text: "off".into(), off: true, bad: false, badge: false },
+                (true, Some(d)) => Chip { glyph: "\u{f00b1}".into(), text: d, off: false, bad: false, badge: false },
+                (true, None) => Chip { glyph: "\u{f00af}".into(), text: "on".into(), off: false, bad: false, badge: false },
+                (false, _) => Chip { glyph: "\u{f00b2}".into(), text: "off".into(), off: true, bad: false, badge: false },
             })
         }
         _ => None,
@@ -865,7 +915,7 @@ fn chip_width(c: &mut Canvas, t: &Theme, ch: &Chip) -> f32 {
     let tf = panel::ui(t, t.fs_small, false);
     let text = panel::fit(c, &ch.text, tf, CHIP_TEXT_MAX);
     let badge = if ch.badge { c.measure(panel::VPN_GLYPH, panel::icon(14.0)) + 3.0 } else { 0.0 };
-    9.0 + c.measure(ch.glyph, panel::icon(16.0)) + badge + 7.0 + c.measure(&text, tf) + 11.0
+    9.0 + c.measure(&ch.glyph, panel::icon(16.0)) + badge + 7.0 + c.measure(&text, tf) + 11.0
 }
 
 fn paint_chip(c: &mut Canvas, t: &Theme, ch: &Chip, x: f32, y: f32, w: f32, sel: bool) {
@@ -879,7 +929,7 @@ fn paint_chip(c: &mut Canvas, t: &Theme, ch: &Chip, x: f32, y: f32, w: f32, sel:
     let cy = y + QUICK_W / 2.0;
     let (gcol, tcol) = if ch.bad { (t.warn, t.warn) } else if ch.off { (t.faint, t.muted) } else { (t.accent, t.text) };
     let mut tx = x + 9.0;
-    tx += c.text(tx, cy, ch.glyph, panel::icon(16.0), gcol);
+    tx += c.text(tx, cy, &ch.glyph, panel::icon(16.0), gcol);
     if ch.badge {
         tx += 3.0;
         tx += c.text(tx, cy, panel::VPN_GLYPH, panel::icon(14.0), t.accent);
@@ -1227,13 +1277,16 @@ pub fn key(app: &mut App, k: KeyIn) {
     palette::key(app, k);
 }
 
-/// Keys of the main list on the dashboard that leave it. True: handled.
+/// Keys in the search field on the dashboard (nothing is listed under the empty search since
+/// 2026-12-11): ↑↓ go to the workspaces, → to the agents and notifications; Enter and Tab do
+/// nothing (they would act on an invisible row). True: handled.
 fn dash_key(app: &mut App, k: &KeyIn) -> bool {
-    let at_top = app.ui.pal.open.as_ref().is_some_and(|p| p.sel() == 0);
     let first = crate::overview::first_target(app);
     let area = match k.sym {
         Keysym::Right => Area::Right,
-        Keysym::Up if at_top && first.is_some() => Area::Ws,
+        Keysym::Up | Keysym::Down if first.is_some() => Area::Ws,
+        Keysym::Down => Area::Right,
+        Keysym::Up | Keysym::Return | Keysym::KP_Enter | Keysym::Tab => return true,
         _ => return false,
     };
     if let Some(p) = app.ui.pal.open.as_mut() {
@@ -1361,6 +1414,16 @@ fn area_key(app: &mut App, area: Area, k: &KeyIn) -> bool {
                     set(app, Area::Main);
                     app.ui.sel = None;
                 }
+                // On the dashboard the workspaces are above the notifications.
+                Keysym::Up
+                    if app.ui.sel.is_none_or(|s| s == 0)
+                        && app.ui.pal.open.as_deref().is_some_and(|p| palette::dashboard(app, p))
+                        && crate::overview::first_target(app).is_some() =>
+                {
+                    app.ui.sel = None;
+                    set(app, Area::Ws);
+                    app.ui.ov.sel = crate::overview::first_target(app);
+                }
                 Keysym::Up if app.ui.sel.is_none_or(|s| s == 0) && !app.core.agents.list.is_empty() => {
                     app.ui.sel = None;
                     app.ui.agent_sel = Some(app.core.agents.list.len() - 1);
@@ -1408,6 +1471,28 @@ fn area_key(app: &mut App, area: Area, k: &KeyIn) -> bool {
 }
 
 pub fn scroll(app: &mut App, dy: f32) {
+    // Over the notifications: one notification per notch (the paint keeps it in range).
+    let r = app.ui.feed_rect.get();
+    if let Some(p) = app.pointer_at.as_ref().filter(|p| p.role == Role::Card)
+        && (p.x as f32) >= r[0]
+        && (p.x as f32) < r[0] + r[2]
+        && (p.y as f32) >= r[1]
+        && (p.y as f32) < r[1] + r[3]
+    {
+        let Some(pal) = app.ui.pal.open.as_mut() else { return };
+        pal.wheel += dy;
+        let steps = (pal.wheel / 15.0).trunc() as i64;
+        if steps == 0 {
+            return;
+        }
+        pal.wheel -= steps as f32 * 15.0;
+        let cur = app.ui.feed_scroll.get() as i64;
+        app.ui.feed_scroll.set((cur + steps).max(0) as usize);
+        // A kept selection would pull the list back to it.
+        app.ui.sel = None;
+        refresh(app);
+        return;
+    }
     // Over the agents column: it scrolls by whole sessions.
     let r = app.ui.agent_rect.get();
     if let Some(p) = app.pointer_at.as_ref().filter(|p| p.role == Role::Card)
@@ -1590,7 +1675,7 @@ pub fn snapshot(app: &mut App, scale: f32, query: &str) -> Result<Vec<(String, (
             crate::chats::enter(app);
         }
         let g = geo(&t, w, h);
-        let (sw, sh) = surface_size(&t, &g);
+        let (sw, sh) = surface_size(&g);
         let view = View::of(app);
         let px = app.snapshot_with(sw as f32, sh as f32, scale, |app, c| {
             if let Some(p) = app.ui.pal.open.as_deref() {

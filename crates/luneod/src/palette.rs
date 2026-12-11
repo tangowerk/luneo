@@ -4111,8 +4111,9 @@ pub fn paint_input_caret(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32,
                 Mode::Chats => "Search chats",
             };
             let hw = c.text(tx + 8.0, cy, hint, qf, t.faint);
+            // The prefixes (= > ? < @) are listed under F1; each one names itself once typed.
             if p.mode == Mode::All {
-                let pre = "= calc   > run   ? web   < AI   @ agent   F1 keys";
+                let pre = "F1 keys";
                 let pw = c.measure(pre, hf);
                 if tx + 8.0 + hw + 24.0 + pw < x + w - 8.0 {
                     c.text(x + w - 8.0 - pw, cy, pre, hf, t.faint);
@@ -4145,7 +4146,12 @@ pub fn paint_input_caret(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32,
                 let sw = c.measure(&shown, qf);
                 c.rrect(tx - 3.0, cy - t.fs_large * 0.75, sw + 6.0, t.fs_large * 1.5, 3.0, t.accent.with_alpha(0.28));
             }
-            c.text(tx, cy, &shown, qf, t.text);
+            let sw = c.text(tx, cy, &shown, qf, t.text);
+            if p.mode == Mode::All
+                && let Some(what) = prefix_hint(q)
+            {
+                c.text(tx + sw + 14.0, cy, what, hf, t.faint);
+            }
             let bw = c.measure(&before, qf);
             if caret {
                 c.rect(tx + bw + 1.0, cy - caret_h / 2.0, 2.0, caret_h, t.accent);
@@ -4154,10 +4160,21 @@ pub fn paint_input_caret(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32,
     }
 }
 
+/// What a lone prefix in the search does (shown after it until more is typed).
+fn prefix_hint(q: &str) -> Option<&'static str> {
+    Some(match q.trim() {
+        "=" => "calculate, e.g. = 2^10 / 3",
+        ">" => "run a command in a terminal",
+        "?" => "search the web",
+        "@" => "ask an agent session",
+        _ => return None,
+    })
+}
+
 /// The workspace chips of the dashboard from (x, y) in width `w`. Returns the height used.
 #[allow(clippy::too_many_arguments)]
 /// Section label inside the main area; returns the y below it.
-fn main_section(c: &mut Canvas, t: &Theme, x: f32, y: f32, title: &str) -> f32 {
+pub(crate) fn main_section(c: &mut Canvas, t: &Theme, x: f32, y: f32, title: &str) -> f32 {
     let lf = ui_font(t, t.fs_label, false);
     let cy = y + t.pad + 6.0;
     c.text(x + t.pad + 6.0, cy, &label(t, title), lf, t.muted);

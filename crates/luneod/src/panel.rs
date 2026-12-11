@@ -34,7 +34,7 @@ const I_CLOSE: &str = "\u{f0156}";
 const BODY_MAX: usize = 320;
 
 /// Battery icon for a percentage (md-battery_10 … md-battery).
-fn battery_icon(p: u8, charging: bool) -> String {
+pub(crate) fn battery_icon(p: u8, charging: bool) -> String {
     if charging {
         return I_BAT_CHARGING.into();
     }
@@ -306,8 +306,9 @@ pub struct Gauge {
     pub dim: bool,
 }
 
-const GAUGE_W: f32 = 84.0;
-const GAUGE_GAP: f32 = 26.0;
+/// Radius of a status line gauge ring.
+const GAUGE_R: f32 = 14.0;
+const GAUGE_GAP: f32 = 16.0;
 /// Older than this, the subscription gauges are shown greyed with their time.
 const CLAUDE_STALE: i64 = 30 * 60;
 
@@ -342,30 +343,43 @@ pub fn claude_gauges(l: &luneo_proto::claude::Limits) -> Vec<Gauge> {
     v
 }
 
-/// A half-circle gauge in a GAUGE_W wide column at `x`, its arc's centre a little below `cy`.
-fn gauge(c: &mut Canvas, t: &Theme, g: &Gauge, x: f32, cy: f32) {
-    let (r, w) = (GAUGE_W / 2.0 - 6.0, 7.0);
-    let (ax, ay) = (x + GAUGE_W / 2.0, cy + 6.0);
+/// A ring of radius `r` (stroke `w`) from angle `a0` to `a1` (radians, 0 = right, counter-
+/// clockwise); the renderer's arcs span at most half a turn, so longer ones go in pieces.
+fn ring(c: &mut Canvas, cx: f32, cy: f32, r: f32, w: f32, a0: f32, a1: f32, col: luneo_render::Rgba) {
+    let mut a = a0;
+    while a < a1 - 0.001 {
+        let b = (a + std::f32::consts::PI).min(a1);
+        c.arc(cx, cy, r, w, a, b, col);
+        a = b;
+    }
+}
+
+/// A small ring gauge at `x` centred on `cy`, the value and the name beside it (KC 2026-12-11:
+/// the half circles were taller than the rest of the line). Returns its width.
+fn gauge(c: &mut Canvas, t: &Theme, g: &Gauge, x: f32, cy: f32, paint: bool) -> f32 {
+    use std::f32::consts::{FRAC_PI_2, TAU};
+    let (r, w) = (GAUGE_R, 4.0);
     let hot = g.value >= 0.85 && !g.dim;
     let fill = if g.dim { t.faint } else if hot { t.warn } else { t.accent };
-    c.arc(ax, ay, r, w, 0.0, std::f32::consts::PI, t.surface_hi);
-    let f = g.value.clamp(0.01, 1.0);
-    c.arc(ax, ay, r, w, std::f32::consts::PI * (1.0 - f), std::f32::consts::PI, fill);
-    let pct = format!("{:.0}", g.value * 100.0);
-    let vf = num(t, t.fs_body + 4.0, false);
-    let sf = num(t, t.fs_small - 1.0, false);
-    let pw = c.measure(&pct, vf) + 2.0 + c.measure("%", sf);
-    let px = ax - pw / 2.0;
-    let pw0 = c.text(px, ay - 9.0, &pct, vf, if g.dim { t.muted } else { t.text });
-    c.text(px + pw0 + 2.0, ay - 7.0, "%", sf, t.muted);
-    let nf = num(t, t.fs_small, false);
-    let nw = c.measure(g.name, nf);
-    c.text(ax - nw / 2.0, ay + 12.0, g.name, nf, if hot { t.warn } else { t.muted });
-    if let Some(s) = &g.sub {
-        let s = fit(c, s, sf, GAUGE_W + GAUGE_GAP - 4.0);
-        let sw = c.measure(&s, sf);
-        c.text(ax - sw / 2.0, ay + 26.0, &s, sf, t.faint);
+    let pct = format!("{:.0} %", g.value * 100.0);
+    let vf = num(t, t.fs_body, false);
+    let nf = num(t, t.fs_small - 1.0, false);
+    let name = match &g.sub {
+        Some(s) => format!("{} · {}", g.name, s.trim_start_matches("until ")),
+        None => g.name.to_string(),
+    };
+    let tw = c.measure(&pct, vf).max(c.measure(&name, nf));
+    if paint {
+        let (ax, ay) = (x + r + w / 2.0, cy);
+        ring(c, ax, ay, r, w, 0.0, TAU, t.surface_hi);
+        let f = g.value.clamp(0.01, 1.0);
+        // From the top, clockwise.
+        ring(c, ax, ay, r, w, FRAC_PI_2 - TAU * f, FRAC_PI_2, fill);
+        let tx = x + 2.0 * r + w + 7.0;
+        c.text(tx, cy - 7.0, &pct, vf, if hot { t.warn } else if g.dim { t.muted } else { t.text });
+        c.text(tx, cy + 9.0, &name, nf, if hot { t.warn } else { t.muted });
     }
+    2.0 * r + w + 7.0 + tw
 }
 
 /// The network chip of the card's status line: the real connection (Ethernet, the Wi-Fi network
@@ -388,54 +402,40 @@ pub fn net_chip(sys: Option<&SysState>, wifi_off: bool) -> (&'static str, String
 
 pub const VPN_GLYPH: &str = I_VPN;
 
-/// Gauges, then the battery right-aligned at `right`, vertically centred on `cy` (network and VPN
-/// are a chip among the quick settings).
-/// Returns the left edge of what was drawn.
+/// Gauges right-aligned at `right`, vertically centred on `cy` (network, VPN and the battery are
+/// chips among the quick settings). Returns the left edge of what was drawn.
 pub fn paint_status(c: &mut Canvas, t: &Theme, v: &StatusView, right: f32, cy: f32) -> f32 {
     let mut x = right;
-    if let Some(b) = v.sys.and_then(|s| s.battery.as_ref()) {
-        let s = format!("{}%", b.percent);
-        let bf = num(t, t.fs_body, false);
-        x -= c.measure(&s, bf);
-        let low = !b.plugged && b.percent <= 15;
-        let col = if low { t.warn } else { t.muted };
-        c.text(x, cy, &s, bf, col);
-        x -= 22.0;
-        c.text(x, cy, &battery_icon(b.percent, b.charging), icon(16.0), col);
-        x -= 14.0;
-    }
     // Gauges (B-096): system load, then Claude Code's subscription limits when known.
     let l = v.load;
     let mut sys: Vec<Gauge> = vec![
-        Gauge { name: "CPU", value: l.cpu.value, sub: (l.cores > 0).then(|| format!("{} cores", l.cores)), dim: false },
-        Gauge { name: "RAM", value: l.ram.value, sub: (l.ram_gb.1 > 0.0).then(|| format!("{:.0} / {:.0} GB", l.ram_gb.0, l.ram_gb.1)), dim: false },
+        Gauge { name: "CPU", value: l.cpu.value, sub: None, dim: false },
+        Gauge { name: "RAM", value: l.ram.value, sub: (l.ram_gb.1 > 0.0).then(|| format!("{:.0}/{:.0} GB", l.ram_gb.0, l.ram_gb.1)), dim: false },
     ];
     if let Some(g) = l.gpu {
         sys.push(Gauge { name: "GPU", value: g.value, sub: None, dim: false });
     }
     let ai = l.claude.as_ref().map(claude_gauges).unwrap_or_default();
-    x -= 12.0;
     for (i, g) in ai.iter().rev().enumerate() {
         if i > 0 {
             x -= GAUGE_GAP;
         }
-        x -= GAUGE_W;
-        gauge(c, t, g, x, cy);
+        x -= gauge(c, t, g, 0.0, cy, false);
+        gauge(c, t, g, x, cy, true);
     }
     if !ai.is_empty() {
         x -= GAUGE_GAP;
-        c.rect(x, cy - 30.0, t.border, 60.0, t.line);
+        c.rect(x, cy - 16.0, t.border, 32.0, t.line);
         x -= GAUGE_GAP;
     }
     for (i, g) in sys.iter().rev().enumerate() {
         if i > 0 {
             x -= GAUGE_GAP;
         }
-        x -= GAUGE_W;
-        gauge(c, t, g, x, cy);
+        x -= gauge(c, t, g, 0.0, cy, false);
+        gauge(c, t, g, x, cy, true);
     }
-    x -= 16.0;
-    x
+    x - 16.0
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -779,8 +779,9 @@ pub fn media_row(c: &mut Canvas, t: &Theme, v: &crate::media::View, x: f32, y: f
 }
 
 /// The card's feed at (x, y) in width `w`: needs, then notifications with "Clear all", without
-/// a box. `items` sorted (needs first); `sel` indexes into them. Rows that don't fit `max_h`
-/// count as "+N more". Returns the height used.
+/// a box. `items` sorted (needs first); `sel` indexes into them. The notifications start at
+/// `scroll` (moved so that the selected one shows; the wheel moves it too); rows that don't fit
+/// `max_h` count as "+N more". Returns the height used.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_feed(
     c: &mut Canvas,
@@ -792,6 +793,7 @@ pub fn paint_feed(
     w: f32,
     max_h: f32,
     ru: &RowUi,
+    scroll: &std::cell::Cell<usize>,
     hits: &mut Hits,
 ) -> f32 {
     let pad = t.pad;
@@ -831,6 +833,15 @@ pub fn paint_feed(
     cy += pad + 6.0;
     let folded = ru.quiet.as_ref().map_or(0, |q| q.0);
     head(c, cy, "Notifications", notices.len() + folded);
+    // The selected notification's place among them: the window starts at or before it.
+    let sel_n = sel.and_then(|s| notices.iter().position(|(i, _)| *i == s));
+    let mut first = scroll.get().min(notices.len().saturating_sub(1));
+    if let Some(n) = sel_n
+        && n < first
+    {
+        first = n;
+    }
+    let head_y = cy;
     if !notices.is_empty() || folded > 0 {
         let sf = ui(t, t.fs_small, false);
         let caw = c.measure("Clear all", sf);
@@ -850,52 +861,79 @@ pub fn paint_feed(
         cy += 16.0;
     }
     let first_quiet = notices.iter().position(|(_, it)| crate::notify::triage::of(it) == crate::notify::triage::Triage::Quiet);
-    for (n, (i, it)) in notices.iter().enumerate() {
-        if ru.quiet_open && first_quiet == Some(n) && cy + 28.0 <= limit {
-            // The unfolded quiet ones: a line that folds them again.
-            cy += 4.0;
-            c.rect(x + pad, cy, w - 2.0 * pad, t.border, t.line);
-            let q = notices.len() - n;
-            cy += 14.0;
-            let lw = c.text(x + pad, cy, &label(t, "Quiet"), lf, t.faint);
-            c.text(x + pad + lw + 8.0, cy, &q.to_string(), cf, t.faint);
-            let sf = ui(t, t.fs_small, false);
-            let fw2 = c.measure("Fold", sf);
-            c.text(x + w - pad - fw2, cy, "Fold", sf, t.muted);
-            hits.push(x, cy - 10.0, w, 20.0, Hit::QuietFold);
-            cy += 8.0;
-        }
-        if cy + 60.0 > limit {
-            hidden += 1;
-            continue;
-        }
-        let (m, nh) = (c.mark(), hits.len());
-        if n > 0 {
-            c.rect(x + pad, cy, w - 2.0 * pad, t.border, t.line);
-        }
-        // The last row may use the room kept for "+N more".
-        let room = if n + 1 == notices.len() { limit + 24.0 } else { limit };
-        let mut h = notice_row(c, t, it, x, cy, w, hits, ru);
-        if cy + h > room && !ru.no_preview {
-            // Too tall with its preview image: try once without it.
-            c.discard(m);
-            hits.truncate(nh);
-            if n > 0 {
+    let list_y = cy;
+    let list_mark = c.mark();
+    let list_hits = hits.len();
+    // Paint from `first`; while the selected one doesn't fit, start one later and paint again.
+    let mut tries = 0;
+    // Needs rows that didn't fit stay counted.
+    let needs_hidden = hidden;
+    loop {
+        cy = list_y;
+        hidden = needs_hidden;
+        let mut shown_sel = sel_n.is_none();
+        for (n, (i, it)) in notices.iter().enumerate().skip(first) {
+            if ru.quiet_open && first_quiet == Some(n) && cy + 28.0 <= limit {
+                // The unfolded quiet ones: a line that folds them again.
+                cy += 4.0;
+                c.rect(x + pad, cy, w - 2.0 * pad, t.border, t.line);
+                let q = notices.len() - n;
+                cy += 14.0;
+                let lw = c.text(x + pad, cy, &label(t, "Quiet"), lf, t.faint);
+                c.text(x + pad + lw + 8.0, cy, &q.to_string(), cf, t.faint);
+                let sf = ui(t, t.fs_small, false);
+                let fw2 = c.measure("Fold", sf);
+                c.text(x + w - pad - fw2, cy, "Fold", sf, t.muted);
+                hits.push(x, cy - 10.0, w, 20.0, Hit::QuietFold);
+                cy += 8.0;
+            }
+            if cy + 60.0 > limit {
+                hidden += 1;
+                continue;
+            }
+            let (m, nh) = (c.mark(), hits.len());
+            if n > first {
                 c.rect(x + pad, cy, w - 2.0 * pad, t.border, t.line);
             }
-            let lean = RowUi { no_preview: true, ..ru.clone() };
-            h = notice_row(c, t, it, x, cy, w, hits, &lean);
+            // The last row may use the room kept for "+N more".
+            let room = if n + 1 == notices.len() { limit + 24.0 } else { limit };
+            let mut h = notice_row(c, t, it, x, cy, w, hits, ru);
+            if cy + h > room && !ru.no_preview {
+                // Too tall with its preview image: try once without it.
+                c.discard(m);
+                hits.truncate(nh);
+                if n > first {
+                    c.rect(x + pad, cy, w - 2.0 * pad, t.border, t.line);
+                }
+                let lean = RowUi { no_preview: true, ..ru.clone() };
+                h = notice_row(c, t, it, x, cy, w, hits, &lean);
+            }
+            if cy + h > room {
+                c.discard(m);
+                hits.truncate(nh);
+                hidden += 1;
+                continue;
+            }
+            if sel == Some(*i) {
+                selection(c, t, m, x, cy, w, h);
+                shown_sel = true;
+            }
+            cy += h;
         }
-        if cy + h > room {
-            c.discard(m);
-            hits.truncate(nh);
-            hidden += 1;
-            continue;
+        if shown_sel || tries > notices.len() || first + 1 >= notices.len() {
+            break;
         }
-        if sel == Some(*i) {
-            selection(c, t, m, x, cy, w, h);
-        }
-        cy += h;
+        tries += 1;
+        first += 1;
+        c.discard(list_mark);
+        hits.truncate(list_hits);
+    }
+    scroll.set(first);
+    if first > 0 {
+        let s = format!("↑ {first} more");
+        let f = ui(t, t.fs_small, false);
+        let nw = c.measure(&label(t, "Notifications"), lf) + 8.0 + c.measure(&(notices.len() + folded).to_string(), cf) + 14.0;
+        c.text(x + pad + nw, head_y, &s, f, t.faint);
     }
     if hidden > 0 {
         cy += 4.0;

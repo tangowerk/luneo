@@ -9,9 +9,9 @@ PSS), no wakeups while idle, one consistent style, every change undoable.
 
 ## What it does
 - **Panel** on Super+Space: search over apps, windows, actions, settings, key binds, emoji,
-  clipboard history; calculator, shell and web search; workspace overview with window
-  previews; quick settings for audio, network (incl. Tailscale) and Bluetooth; media; music
-  from YouTube.
+  clipboard history; calculator, shell and web search; every workspace with its windows
+  (icon and title, or window pictures); scrolling notifications; quick settings for audio,
+  network (incl. Tailscale) and Bluetooth; media; music from YouTube.
 - **Notifications**: a freedesktop notification server (actions, inline reply, images,
   sounds, do not disturb, per-app rules) with toasts.
 - **Lock and idle**: lock screen with fingerprint, polkit agent, idle chain, screensaver.
