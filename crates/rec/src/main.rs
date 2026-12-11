@@ -209,48 +209,23 @@ fn record(opts: rec::Opts) -> Result<(), String> {
     let src = Generic::new(unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) }, Interest::READ, Mode::Level);
     let mut lines = std::io::BufReader::new(File::from(stdin.as_fd_owned()));
     let _ = handle.insert_source(src, move |_, _, rec: &mut rec::Rec| {
-        let mut line = String::new();
-        match lines.read_line(&mut line) {
-            Ok(0) | Err(_) => {
-                // luneod went away: finish the file.
-                if rec.stopped.is_none() {
-                    rec.stopped = Some("controller gone".into());
+        // One wakeup may bring several lines: handle every complete line the reader holds (the fd
+        // doesn't wake us for data already moved into its buffer). Only the first read touches the
+        // fd, which is readable then.
+        let mut first = true;
+        while first || lines.buffer().contains(&b'\n') {
+            first = false;
+            let mut line = String::new();
+            match lines.read_line(&mut line) {
+                Ok(0) | Err(_) => {
+                    // luneod went away: finish the file.
+                    if rec.stopped.is_none() {
+                        rec.stopped = Some("controller gone".into());
+                    }
+                    return Ok(PostAction::Remove);
                 }
-                return Ok(PostAction::Remove);
+                Ok(_) => command(rec, line.trim()),
             }
-            Ok(_) => {}
-        }
-        match line.trim() {
-            "pause" => rec.pause(),
-            "resume" => rec.resume(),
-            "toggle" => {
-                if rec.clock.is_paused() {
-                    rec.resume()
-                } else {
-                    rec.pause()
-                }
-            }
-            "camera on" => rec.set_camera(true),
-            "camera off" => rec.set_camera(false),
-            "camera" | "camera toggle" => {
-                let on = !rec.cam_on;
-                rec.set_camera(on)
-            }
-            l if l.starts_with("camera rect ") => {
-                let n: Vec<f32> = l[12..].split(',').filter_map(|x| x.trim().parse().ok()).collect();
-                if n.len() == 3 && n.iter().all(|v| (0.0..=1.0).contains(v)) {
-                    rec.opts.camera_rect = [n[0], n[1], n[2]];
-                } else {
-                    rec.event(serde_json::json!({"event": "warning", "message": "camera rect takes FX,FY,FW"}));
-                }
-            }
-            "stop" => {
-                if rec.stopped.is_none() {
-                    rec.stopped = Some("stopped".into());
-                }
-            }
-            "" => {}
-            other => rec.event(serde_json::json!({"event": "warning", "message": format!("unknown command {other}")})),
         }
         Ok(PostAction::Continue)
     });
@@ -271,6 +246,42 @@ fn record(opts: rec::Opts) -> Result<(), String> {
     }
     let _ = std::fs::remove_file(cam::preview_path());
     Ok(())
+}
+
+/// One stdin command line (trimmed).
+fn command(rec: &mut rec::Rec, line: &str) {
+    match line {
+        "pause" => rec.pause(),
+        "resume" => rec.resume(),
+        "toggle" => {
+            if rec.clock.is_paused() {
+                rec.resume()
+            } else {
+                rec.pause()
+            }
+        }
+        "camera on" => rec.set_camera(true),
+        "camera off" => rec.set_camera(false),
+        "camera" | "camera toggle" => {
+            let on = !rec.cam_on;
+            rec.set_camera(on)
+        }
+        l if l.starts_with("camera rect ") => {
+            let n: Vec<f32> = l[12..].split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            if n.len() == 3 && n.iter().all(|v| (0.0..=1.0).contains(v)) {
+                rec.opts.camera_rect = [n[0], n[1], n[2]];
+            } else {
+                rec.event(serde_json::json!({"event": "warning", "message": "camera rect takes FX,FY,FW"}));
+            }
+        }
+        "stop" => {
+            if rec.stopped.is_none() {
+                rec.stopped = Some("stopped".into());
+            }
+        }
+        "" => {}
+        other => rec.event(serde_json::json!({"event": "warning", "message": format!("unknown command {other}")})),
+    }
 }
 
 /// `--preview`: only the webcam, for luneod's overlay while the user places the box. Writes
