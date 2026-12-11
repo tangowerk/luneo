@@ -168,6 +168,18 @@ fn history(sh: &Shared, hs: &wa::HistorySync) {
             }
         }
         if on_demand {
+            // Counts only: what the phone sent for the chat, how much was new, and how old (days).
+            let ts: Vec<i64> = c.messages.iter().filter_map(|hm| hm.message.as_option()?.message_timestamp.map(|t| t as i64)).collect();
+            let age = |t: Option<&i64>| t.map_or(-1, |t| (now_s() - t) / 86400);
+            let anchor = sh.store.lock().unwrap().oldest(&chat).map(|a| (now_s() - a.2) / 86400);
+            eprintln!(
+                "luneo-wa: older messages: phone sent {} ({} new), ages {}..{} days, oldest stored {:?} days",
+                c.messages.len(),
+                msgs - before,
+                age(ts.iter().max()),
+                age(ts.iter().min()),
+                anchor
+            );
             sh.emit(json!({ "ev": "older", "chat": chat, "count": msgs - before }));
         } else if let Some(n) = c.unread_count {
             sh.store.lock().unwrap().set_unread(&chat, n);
