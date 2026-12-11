@@ -832,31 +832,9 @@ impl App {
             paint(self, &mut c, w as f32 / scale as f32, h as f32 / scale as f32)
         };
         let s = &mut self.surfs[i];
-        let frame = r.try_render(&mut s.pool, w, h);
+        let frame = r.render(&mut s.pool, w, h);
         let missing = r.take_missing();
         self.renderer = Some(r);
-        let frame = match frame {
-            Ok(f) => f,
-            // Every image is still held by the compositor: draw this surface again a moment later.
-            Err(luneo_render::RenderError::Busy) => {
-                let role = self.surfs[i].role.clone();
-                let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(16)), move |_, _, app: &mut App| {
-                    app.redraw(&role);
-                    TimeoutAction::Drop
-                });
-                return false;
-            }
-            Err(luneo_render::RenderError::Failed(e)) => {
-                eprintln!("luneod: frame skipped: {e}");
-                return false;
-            }
-            // Recreating the device would mean rebuilding every surface's buffers: a clean exit lets
-            // systemd start a fresh luneod (as the panic did, without a core dump).
-            Err(luneo_render::RenderError::Lost) => {
-                eprintln!("luneod: Vulkan device lost, restarting");
-                std::process::exit(70);
-            }
-        };
         if !missing.is_empty() {
             self.request_images(missing);
         }
