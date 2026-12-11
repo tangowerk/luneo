@@ -1,0 +1,695 @@
+//! luneo-wa: luneo's WhatsApp link (B-116). A linked device over WhatsApp's unofficial multi-device protocol
+//! (whatsapp-rust); luneod starts it once the user linked the account in Setup and drives it over JSON lines:
+//! commands on stdin, events on stdout, diagnostics on stderr (never message text, names or numbers).
+//!
+//! Usage: luneo-wa [--dir DIR]   (default $XDG_STATE_HOME/luneo/whatsapp)
+//! Environment: LUNEO_WA_SELF_ONLY=1 refuses to send anywhere but the account's own chat (tests).
+
+mod body;
+mod store;
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Value, json};
+use tokio::io::AsyncBufReadExt;
+use tokio::sync::mpsc;
+use wacore::proto_helpers::{MessageBuilderExt, MessageExt};
+use wacore::store::DevicePropsOverride;
+use wacore::types::events::Event;
+use wacore::types::presence::ReceiptType;
+use waproto::protobuf::Message as _;
+use waproto::whatsapp as wa;
+use waproto::whatsapp::device_props::PlatformType;
+use whatsapp_rust::prelude::*;
+
+use body::Effect;
+use store::Store;
+
+type Out = mpsc::UnboundedSender<String>;
+
+struct Shared {
+    dir: PathBuf,
+    store: Mutex<Store>,
+    /// The account's own JIDs (phone number and LID), for the own chat and "mine".
+    own: Mutex<Vec<String>>,
+    self_only: bool,
+    out: Out,
+    /// History chunks seen since start (for the Setup page while it loads).
+    hist: Mutex<(u32, u32, u32)>,
+}
+
+impl Shared {
+    fn emit(&self, v: Value) {
+        let _ = self.out.send(v.to_string());
+    }
+
+    fn own(&self) -> Vec<String> {
+        self.own.lock().unwrap().clone()
+    }
+
+    fn emit_chat(&self, id: &str) {
+        let own = self.own();
+        if let Some(c) = self.store.lock().unwrap().chat(id, &own) {
+            self.emit(json!({ "ev": "chat", "chat": c }));
+        }
+    }
+
+    fn status(&self, state: &str) {
+        let (chats, msgs, since) = self.store.lock().unwrap().counts();
+        let (chunks, hc, hm) = *self.hist.lock().unwrap();
+        self.emit(json!({ "ev": "status", "state": state, "chats": chats, "messages": msgs, "since": since,
+            "history": { "chunks": chunks, "chats": hc, "messages": hm } }));
+    }
+}
+
+fn jid_str(j: &Jid) -> String {
+    j.to_non_ad_string()
+}
+
+fn now_s() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// WebMessageInfo.Status → own message status (0 pending, 1 sent, 2 delivered, 3 read, 4 played).
+fn wmi_status(s: Option<i32>) -> u8 {
+    match s.unwrap_or(0) {
+        2 => 1,
+        3 => 2,
+        4 => 3,
+        5 => 4,
+        _ => 0,
+    }
+}
+
+/// Applies one message (history or live) to the store; returns the chat that changed.
+#[allow(clippy::too_many_arguments)]
+fn apply(sh: &Shared, chat: &str, id: &str, ts: i64, mine: bool, sender: &str, m: &wa::Message, status: u8, live: bool) -> Option<String> {
+    let st = sh.store.lock().unwrap();
+    match body::effect(m) {
+        Effect::Show(b) => {
+            let raw = b.media.then(|| m.get_base_message().encode_to_vec());
+            st.put(chat, id, ts, mine, if mine { "" } else { sender }, &b, raw.as_deref(), status, live && !mine).then(|| chat.to_string())
+        }
+        Effect::Revoke(t) => st.revoke(chat, &t).then(|| chat.to_string()),
+        Effect::Edit(t, text) => st.edit(chat, &t, &text).then(|| chat.to_string()),
+        Effect::React(t, e) => st.react(chat, &t, &e).then(|| chat.to_string()),
+        Effect::Skip => None,
+    }
+}
+
+fn skip_chat(id: &str) -> bool {
+    id.ends_with("@broadcast") || id.ends_with("@newsletter") || id.is_empty()
+}
+
+fn history(sh: &Shared, hs: &wa::HistorySync) {
+    let mut msgs = 0u32;
+    {
+        let st = sh.store.lock().unwrap();
+        for p in &hs.pushnames {
+            if let (Some(id), Some(n)) = (&p.id, &p.pushname) {
+                st.set_name(id, n, 1);
+            }
+        }
+        for m in &hs.phone_number_to_lid_mappings {
+            if let (Some(pn), Some(lid)) = (&m.pn_jid, &m.lid_jid) {
+                st.alias(pn, lid);
+            }
+        }
+    }
+    for c in &hs.conversations {
+        if skip_chat(&c.id) {
+            continue;
+        }
+        let chat = {
+            let st = sh.store.lock().unwrap();
+            for other in [&c.lid_jid, &c.pn_jid].into_iter().flatten() {
+                st.alias(&c.id, other);
+            }
+            let chat = st.canon(&c.id);
+            let group = chat.ends_with("@g.us");
+            st.chat_meta(&chat, c.name.as_deref().or(c.display_name.as_deref()), group);
+            let muted = c.mute_end_time.map(|t| if t == u64::MAX { -1 } else { (t / 1000) as i64 });
+            st.set_flags(&chat, muted, c.pinned.map(|p| p > 0), c.archived);
+            chat
+        };
+        for hm in &c.messages {
+            let Some(w) = hm.message.as_option() else { continue };
+            let Some(k) = w.key.as_option() else { continue };
+            let Some(m) = w.message.as_option() else { continue };
+            let mine = k.from_me.unwrap_or(false);
+            let sender = k.participant.clone().or(w.participant.clone()).unwrap_or_else(|| c.id.clone());
+            if let Some(pn) = &w.push_name
+                && !mine
+            {
+                sh.store.lock().unwrap().set_name(&sender, pn, 1);
+            }
+            let ts = w.message_timestamp.unwrap_or(0) as i64;
+            let id = k.id.clone().unwrap_or_default();
+            if id.is_empty() {
+                continue;
+            }
+            if apply(sh, &chat, &id, ts, mine, &sender, m, wmi_status(w.status.map(|s| waproto::protobuf::Enumeration::to_i32(&s))), false).is_some() {
+                msgs += 1;
+            }
+        }
+        if let Some(n) = c.unread_count {
+            sh.store.lock().unwrap().set_unread(&chat, n);
+        }
+    }
+    let mut h = sh.hist.lock().unwrap();
+    h.0 += 1;
+    h.1 += hs.conversations.len() as u32;
+    h.2 += msgs;
+    let (chunks, hc, hm) = *h;
+    drop(h);
+    sh.emit(json!({ "ev": "history", "chunks": chunks, "chats": hc, "messages": hm, "progress": hs.progress }));
+    sh.emit(json!({ "ev": "chats_changed" }));
+}
+
+fn on_event(sh: &Shared, ev: &Event, client: &Arc<Client>) {
+    match ev {
+        Event::PairingQrCode(q) => sh.emit(json!({ "ev": "qr", "code": q.code, "valid_s": q.timeout.as_secs() })),
+        Event::PairingQrCodesExhausted(_) => sh.status("qr_expired"),
+        Event::PairSuccess(_) => sh.status("paired"),
+        Event::PairError(_) => sh.status("pair_failed"),
+        Event::Connected(_) => {
+            let own: Vec<String> = [client.pn(), client.lid()].into_iter().flatten().map(|j| jid_str(&j)).collect();
+            if own.len() == 2 {
+                sh.store.lock().unwrap().alias(&own[0], &own[1]);
+            }
+            *sh.own.lock().unwrap() = own;
+            sh.status("connected");
+        }
+        Event::Disconnected(_) => sh.status("disconnected"),
+        Event::LoggedOut(_) => {
+            sh.status("logged_out");
+            eprintln!("luneo-wa: logged out by WhatsApp");
+        }
+        Event::ClientOutdated(_) => sh.status("outdated"),
+        Event::HistorySync(h) => {
+            if let Some(hs) = h.get() {
+                history(sh, hs);
+            }
+        }
+        Event::Messages(batch) => {
+            for m in batch.messages.iter() {
+                let src = &m.info.source;
+                let chat_raw = jid_str(&src.chat);
+                if skip_chat(&chat_raw) {
+                    continue;
+                }
+                let sender = jid_str(&src.sender);
+                let chat = {
+                    let st = sh.store.lock().unwrap();
+                    if let Some(alt) = &src.sender_alt {
+                        st.alias(&sender, &jid_str(alt));
+                    }
+                    if !src.is_from_me && !m.info.push_name.is_empty() {
+                        st.set_name(&sender, &m.info.push_name, 1);
+                    }
+                    let chat = st.canon(&chat_raw);
+                    st.chat_meta(&chat, None, src.is_group);
+                    chat
+                };
+                let id = m.info.id.to_string();
+                let ts = m.info.timestamp.as_secs();
+                if let Some(c) = apply(sh, &chat, &id, ts, src.is_from_me, &sender, &m.message, if src.is_from_me { 1 } else { 0 }, true) {
+                    let msg = sh.store.lock().unwrap().message(&c, &id);
+                    if let Some(msg) = msg {
+                        sh.emit(json!({ "ev": "msg", "msg": msg }));
+                    } else {
+                        // An edit/revoke/reaction: the target changed.
+                        sh.emit(json!({ "ev": "changed", "chat": c }));
+                    }
+                    sh.emit_chat(&c);
+                }
+            }
+        }
+        Event::Receipt(r) => {
+            let chat = sh.store.lock().unwrap().canon(&jid_str(&r.source.chat));
+            let ids: Vec<String> = r.message_ids.iter().map(|i| i.to_string()).collect();
+            match r.r#type {
+                // Read on another of the user's devices.
+                ReceiptType::ReadSelf | ReceiptType::PlayedSelf => {
+                    sh.store.lock().unwrap().set_unread(&chat, 0);
+                    sh.emit_chat(&chat);
+                }
+                ReceiptType::Delivered | ReceiptType::Read | ReceiptType::Played => {
+                    let s = match r.r#type {
+                        ReceiptType::Delivered => 2,
+                        ReceiptType::Read => 3,
+                        _ => 4,
+                    };
+                    if sh.store.lock().unwrap().status(&chat, &ids, s) {
+                        sh.emit(json!({ "ev": "receipt", "chat": chat, "ids": ids, "status": s }));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Event::MuteUpdate(u) => {
+            let id = sh.store.lock().unwrap().canon(&jid_str(&u.jid));
+            let a = &u.action;
+            let until = if a.muted.unwrap_or(false) { a.mute_end_timestamp.map_or(-1, |t| if t <= 0 { -1 } else { t / 1000 }) } else { 0 };
+            sh.store.lock().unwrap().set_flags(&id, Some(until), None, None);
+            sh.emit_chat(&id);
+        }
+        Event::PinUpdate(u) => {
+            let id = sh.store.lock().unwrap().canon(&jid_str(&u.jid));
+            sh.store.lock().unwrap().set_flags(&id, None, u.action.pinned, None);
+            sh.emit_chat(&id);
+        }
+        Event::ArchiveUpdate(u) => {
+            let id = sh.store.lock().unwrap().canon(&jid_str(&u.jid));
+            sh.store.lock().unwrap().set_flags(&id, None, None, u.action.archived);
+            sh.emit_chat(&id);
+        }
+        Event::MarkChatAsReadUpdate(u) => {
+            let id = sh.store.lock().unwrap().canon(&jid_str(&u.jid));
+            if u.action.read.unwrap_or(false) {
+                sh.store.lock().unwrap().set_unread(&id, 0);
+                sh.emit_chat(&id);
+            }
+        }
+        Event::ContactUpdate(u) => {
+            let jid = jid_str(&u.jid);
+            let st = sh.store.lock().unwrap();
+            let a = &u.action;
+            if let Some(n) = a.full_name.as_deref().or(a.first_name.as_deref()) {
+                st.set_name(&jid, n, 2);
+            }
+            for other in [&a.lid_jid, &a.pn_jid].into_iter().flatten() {
+                st.alias(&jid, other);
+            }
+        }
+        _ => {}
+    }
+}
+
+struct Link {
+    handle: BotHandle,
+    client: Arc<Client>,
+}
+
+async fn start(sh: &Arc<Shared>) -> Result<Link, String> {
+    let db = sh.dir.join("session.db");
+    let backend = SqliteStore::open(db.to_str().ok_or("path")?).await.map_err(|e| format!("session store: {e}"))?;
+    let props = DevicePropsOverride::new().with_os("luneo").with_platform_type(PlatformType::Chrome);
+    let s = sh.clone();
+    let bot = Bot::builder()
+        .with_backend(backend)
+        .with_device_props(props)
+        .on_event(move |ev, client| {
+            let s = s.clone();
+            async move { on_event(&s, &ev, &client) }
+        })
+        .build()
+        .await
+        .map_err(|e| format!("client: {e}"))?;
+    let client = bot.client();
+    // Automatic presence shows the account online on every connect and silences the phone's notifications.
+    client.set_presence_policy(whatsapp_rust::PresencePolicy::Manual);
+    let handle = bot.spawn();
+    Ok(Link { handle, client })
+}
+
+fn ext_for(kind: &str, mime: &str) -> &'static str {
+    match (kind, mime) {
+        (_, m) if m.contains("png") => "png",
+        (_, m) if m.contains("webp") => "webp",
+        (_, m) if m.contains("ogg") => "ogg",
+        (_, m) if m.contains("mp4") => "mp4",
+        (_, m) if m.contains("mpeg") => "mp3",
+        (_, m) if m.contains("pdf") => "pdf",
+        ("image", _) => "jpg",
+        _ => "bin",
+    }
+}
+
+/// A file name for a message id that can't escape the directory.
+fn safe(id: &str) -> String {
+    id.chars().filter(|c| c.is_ascii_alphanumeric()).take(64).collect()
+}
+
+async fn media(sh: &Arc<Shared>, client: &Arc<Client>, chat: &str, id: &str) -> Result<(PathBuf, String), String> {
+    let (raw, _) = sh.store.lock().unwrap().raw(chat, id);
+    let raw = raw.ok_or("no media")?;
+    let m = wa::Message::decode_from_slice(&raw).map_err(|_| "stored message unreadable")?;
+    let limits = whatsapp_rust::download::DownloadLimits::new(128 << 20, 128 << 20);
+    let (kind, mime, bytes) = if let Some(i) = m.image_message.as_option().or(m.instant_image_message.as_option()) {
+        ("image", i.mimetype.clone().unwrap_or_default(), client.download(i, limits).await)
+    } else if let Some(v) = m.video_message.as_option().or(m.ptv_message.as_option()).or(m.instant_video_message.as_option()) {
+        ("video", v.mimetype.clone().unwrap_or_default(), client.download(v, limits).await)
+    } else if let Some(a) = m.audio_message.as_option() {
+        ("audio", a.mimetype.clone().unwrap_or_default(), client.download(a, limits).await)
+    } else if let Some(d) = m.document_message.as_option() {
+        ("document", d.mimetype.clone().unwrap_or_default(), client.download(d, limits).await)
+    } else if let Some(s) = m.sticker_message.as_option() {
+        ("image", s.mimetype.clone().unwrap_or_default(), client.download(s, limits).await)
+    } else {
+        return Err("not a media message".into());
+    };
+    let bytes = bytes.map_err(|e| format!("download: {}", format!("{e}").chars().take(160).collect::<String>()))?;
+    let dir = sh.dir.join("media");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(format!("{}.{}", safe(id), ext_for(kind, &mime)));
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    Ok((path, mime))
+}
+
+fn thumb(sh: &Shared, chat: &str, id: &str) -> Option<PathBuf> {
+    let (_, t) = sh.store.lock().unwrap().raw(chat, id);
+    let t = t?;
+    let dir = sh.dir.join("thumbs");
+    std::fs::create_dir_all(&dir).ok()?;
+    let ext = if t.starts_with(b"\x89PNG") { "png" } else { "jpg" };
+    let path = dir.join(format!("{}.{ext}", safe(id)));
+    if !path.exists() {
+        std::fs::write(&path, &t).ok()?;
+    }
+    Some(path)
+}
+
+fn wipe(dir: &Path) {
+    for name in ["session.db", "session.db-wal", "session.db-shm", "chats.db", "chats.db-wal", "chats.db-shm"] {
+        let _ = std::fs::remove_file(dir.join(name));
+    }
+    for sub in ["media", "thumbs"] {
+        let _ = std::fs::remove_dir_all(dir.join(sub));
+    }
+}
+
+async fn command(sh: &Arc<Shared>, link: &mut Option<Link>, v: Value) -> bool {
+    let cmd = v["cmd"].as_str().unwrap_or("");
+    let req = v.get("req").cloned().unwrap_or(Value::Null);
+    let chat = v["chat"].as_str().unwrap_or("").to_string();
+    let reply = |ok: bool, extra: Value| {
+        let mut r = json!({ "ev": "reply", "req": req, "cmd": cmd, "ok": ok });
+        if let (Some(o), Value::Object(e)) = (r.as_object_mut(), extra) {
+            o.extend(e);
+        }
+        sh.emit(r);
+    };
+    match cmd {
+        "link" => {
+            if link.is_none() {
+                match start(sh).await {
+                    Ok(l) => {
+                        *link = Some(l);
+                        reply(true, json!({}));
+                    }
+                    Err(e) => reply(false, json!({ "error": e })),
+                }
+            } else {
+                reply(true, json!({ "already": true }));
+            }
+        }
+        "unlink" => {
+            if let Some(l) = link.take() {
+                let _ = l.client.logout().await;
+                let _ = l.handle.shutdown().await;
+            }
+            // The store must be closed before its files go: reopen it on an empty file.
+            wipe(&sh.dir);
+            if let Ok(s) = Store::open(&sh.dir.join("chats.db")) {
+                *sh.store.lock().unwrap() = s;
+            }
+            *sh.hist.lock().unwrap() = (0, 0, 0);
+            reply(true, json!({}));
+            sh.status("unlinked");
+        }
+        "status" => {
+            let state = match link {
+                None => "unlinked",
+                Some(l) if l.client.pn().is_some() => {
+                    if l.client.is_logged_in() { "connected" } else { "disconnected" }
+                }
+                Some(_) => "linking",
+            };
+            sh.status(state);
+        }
+        "chats" => {
+            let own = sh.own();
+            let chats = sh.store.lock().unwrap().chats(v["limit"].as_u64().unwrap_or(300) as u32, &own);
+            reply(true, json!({ "chats": chats }));
+        }
+        "open" => {
+            let limit = v["limit"].as_u64().unwrap_or(60) as u32;
+            let before = v["before"].as_i64().unwrap_or(0);
+            let msgs = sh.store.lock().unwrap().messages(&chat, limit, before);
+            reply(true, json!({ "chat": chat, "before": before, "messages": msgs }));
+        }
+        "send" => {
+            let text = v["text"].as_str().unwrap_or("").trim().to_string();
+            let Some(l) = link.as_ref() else { return reply(false, json!({ "error": "not linked" })) == () };
+            if text.is_empty() {
+                reply(false, json!({ "error": "empty" }));
+            } else if sh.self_only && !sh.own().contains(&chat) {
+                reply(false, json!({ "error": "LUNEO_WA_SELF_ONLY: only the own chat" }));
+            } else {
+                match chat.parse::<Jid>() {
+                    Err(_) => reply(false, json!({ "error": "bad chat id" })),
+                    Ok(to) => match l.client.send(whatsapp_rust::SendRequest::new(&to, wa::Message::text(text.clone()))).await {
+                        Ok(r) => {
+                            let id = r.message_id.to_string();
+                            let b = body::Body { kind: "text", text, ..Default::default() };
+                            sh.store.lock().unwrap().put(&chat, &id, now_s(), true, "", &b, None, 1, false);
+                            reply(true, json!({ "id": id }));
+                            if let Some(msg) = sh.store.lock().unwrap().message(&chat, &id) {
+                                sh.emit(json!({ "ev": "msg", "msg": msg }));
+                            }
+                            sh.emit_chat(&chat);
+                        }
+                        Err(e) => reply(false, json!({ "error": format!("{e}").chars().take(160).collect::<String>() })),
+                    },
+                }
+            }
+        }
+        "read" => {
+            let Some(l) = link.as_ref() else { return reply(false, json!({ "error": "not linked" })) == () };
+            let pending = sh.store.lock().unwrap().unread_incoming(&chat, 50);
+            let group = chat.ends_with("@g.us");
+            let mut ok = true;
+            if let Ok(cj) = chat.parse::<Jid>() {
+                if group {
+                    // Group receipts go per sender.
+                    let mut by: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+                    for (id, s) in pending {
+                        by.entry(s).or_default().push(id);
+                    }
+                    for (s, ids) in by {
+                        let sj = s.parse::<Jid>().ok();
+                        let refs: Vec<&str> = ids.iter().map(|s| s.as_str()).collect();
+                        ok &= l.client.mark_as_read(&cj, sj.as_ref(), &refs).await.is_ok();
+                    }
+                } else if !pending.is_empty() {
+                    let refs: Vec<&str> = pending.iter().map(|(i, _)| i.as_str()).collect();
+                    ok &= l.client.mark_as_read(&cj, None, &refs).await.is_ok();
+                }
+            }
+            sh.store.lock().unwrap().set_unread(&chat, 0);
+            reply(ok, json!({}));
+            sh.emit_chat(&chat);
+        }
+        "media" => {
+            let Some(l) = link.as_ref() else { return reply(false, json!({ "error": "not linked" })) == () };
+            let id = v["id"].as_str().unwrap_or("");
+            match media(sh, &l.client, &chat, id).await {
+                Ok((p, mime)) => reply(true, json!({ "path": p, "mime": mime, "id": id, "chat": chat })),
+                Err(e) => reply(false, json!({ "error": e, "id": id, "chat": chat })),
+            }
+        }
+        "thumb" => {
+            let id = v["id"].as_str().unwrap_or("");
+            match thumb(sh, &chat, id) {
+                Some(p) => reply(true, json!({ "path": p, "id": id, "chat": chat })),
+                None => reply(false, json!({ "error": "no thumbnail", "id": id, "chat": chat })),
+            }
+        }
+        "quit" => {
+            if let Some(l) = link.take() {
+                let _ = l.handle.shutdown().await;
+            }
+            return false;
+        }
+        _ => reply(false, json!({ "error": "unknown command" })),
+    }
+    true
+}
+
+fn default_dir() -> PathBuf {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/state"));
+    base.join("luneo/whatsapp")
+}
+
+fn main() {
+    let mut dir = default_dir();
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--dir" => dir = args.next().map(PathBuf::from).unwrap_or(dir),
+            "--version" => {
+                println!("luneo-wa {}", env!("CARGO_PKG_VERSION"));
+                return;
+            }
+            _ => {
+                eprintln!("usage: luneo-wa [--dir DIR]");
+                std::process::exit(2);
+            }
+        }
+    }
+    // Keys and messages: only the user may read them.
+    unsafe { libc::umask(0o077) };
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        eprintln!("luneo-wa: {}: {e}", dir.display());
+        std::process::exit(1);
+    }
+    let store = match Store::open(&dir.join("chats.db")) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("luneo-wa: chats.db: {e}");
+            std::process::exit(1);
+        }
+    };
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio");
+    rt.block_on(async move {
+        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+        let sh = Arc::new(Shared {
+            self_only: std::env::var_os("LUNEO_WA_SELF_ONLY").is_some_and(|v| v != "0"),
+            dir: dir.clone(),
+            store: Mutex::new(store),
+            own: Mutex::new(Vec::new()),
+            out: tx,
+            hist: Mutex::new((0, 0, 0)),
+        });
+        // One writer, so lines never interleave.
+        tokio::spawn(async move {
+            use std::io::Write;
+            while let Some(line) = rx.recv().await {
+                let mut o = std::io::stdout().lock();
+                if writeln!(o, "{line}").and_then(|_| o.flush()).is_err() {
+                    std::process::exit(0);
+                }
+            }
+        });
+        let mut link = None;
+        // A stored session connects at once; without one nothing touches the network until `link`.
+        if dir.join("session.db").exists() {
+            match start(&sh).await {
+                Ok(l) => link = Some(l),
+                Err(e) => eprintln!("luneo-wa: {e}"),
+            }
+            sh.status("connecting");
+        } else {
+            sh.status("unlinked");
+        }
+        let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signal");
+        loop {
+            tokio::select! {
+                l = lines.next_line() => match l {
+                    Ok(Some(l)) if l.trim().is_empty() => {}
+                    Ok(Some(l)) => match serde_json::from_str::<Value>(&l) {
+                        Ok(v) => if !command(&sh, &mut link, v).await { break },
+                        Err(_) => sh.emit(json!({ "ev": "reply", "ok": false, "error": "not JSON" })),
+                    },
+                    // luneod went away.
+                    _ => break,
+                },
+                _ = term.recv() => break,
+            }
+        }
+        if let Some(l) = link.take() {
+            let _ = l.handle.shutdown().await;
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shared() -> (Arc<Shared>, mpsc::UnboundedReceiver<String>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let sh = Shared {
+            dir: PathBuf::from("/nonexistent"),
+            store: Mutex::new(Store::open(Path::new(":memory:")).unwrap()),
+            own: Mutex::new(Vec::new()),
+            self_only: true,
+            out: tx,
+            hist: Mutex::new((0, 0, 0)),
+        };
+        (Arc::new(sh), rx)
+    }
+
+    fn wmi(chat: &str, id: &str, ts: u64, mine: bool, m: wa::Message) -> wa::HistorySyncMsg {
+        let mut k = wa::MessageKey::default();
+        k.remote_jid = Some(chat.into());
+        k.from_me = Some(mine);
+        k.id = Some(id.into());
+        let mut w = wa::WebMessageInfo::default();
+        w.key = waproto::protobuf::MessageField::some(k);
+        w.message = waproto::protobuf::MessageField::some(m);
+        w.message_timestamp = Some(ts);
+        let mut h = wa::HistorySyncMsg::default();
+        h.message = waproto::protobuf::MessageField::some(w);
+        h
+    }
+
+    #[test]
+    fn history_import() {
+        let (sh, mut rx) = shared();
+        let chat = "4900000000010@s.whatsapp.net";
+        let mut c = wa::Conversation::default();
+        c.id = chat.into();
+        c.unread_count = Some(1);
+        c.pinned = Some(1);
+        c.messages = vec![
+            wmi(chat, "a", 100, false, wa::Message::text("hello")),
+            wmi(chat, "b", 101, true, wa::Message::text("hi back")),
+            wmi(chat, "c", 102, false, wa::Message::text("question?")),
+        ];
+        let mut p = wa::Pushname::default();
+        p.id = Some(chat.into());
+        p.pushname = Some("Sample".into());
+        let mut hs = wa::HistorySync::default();
+        hs.conversations = vec![c];
+        hs.pushnames = vec![p];
+        history(&sh, &hs);
+        let chats = sh.store.lock().unwrap().chats(10, &[]);
+        assert_eq!(chats.len(), 1);
+        let ch = &chats[0];
+        assert_eq!((ch.name.as_str(), ch.unread, ch.pinned, ch.preview.as_str()), ("Sample", 1, true, "question?"));
+        assert_eq!(sh.store.lock().unwrap().messages(chat, 10, 0).len(), 3);
+        let ev: Vec<String> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert!(ev.iter().any(|e| e.contains("\"history\"") && e.contains("\"messages\":3")), "{ev:?}");
+    }
+
+    #[test]
+    fn effects_apply_to_stored_messages() {
+        let (sh, _rx) = shared();
+        let chat = "4900000000011@s.whatsapp.net";
+        apply(&sh, chat, "x", 5, false, chat, &wa::Message::text("orig"), 0, true);
+        let mut r = wa::message::ReactionMessage::default();
+        let mut k = wa::MessageKey::default();
+        k.id = Some("x".into());
+        r.key = waproto::protobuf::MessageField::some(k);
+        r.text = Some("❤️".into());
+        let mut m = wa::Message::default();
+        m.reaction_message = waproto::protobuf::MessageField::some(r);
+        assert!(apply(&sh, chat, "y", 6, false, chat, &m, 0, true).is_some());
+        let x = sh.store.lock().unwrap().message(chat, "x").unwrap();
+        assert_eq!(x.reaction, "❤️");
+        assert!(sh.store.lock().unwrap().message(chat, "y").is_none(), "a reaction is no message");
+        assert_eq!(sh.store.lock().unwrap().chat(chat, &[]).unwrap().unread, 1);
+    }
+
+    #[test]
+    fn file_names_stay_inside() {
+        assert_eq!(safe("../../etc/passwd"), "etcpasswd");
+        assert_eq!(safe("3EB0ABC123"), "3EB0ABC123");
+    }
+}

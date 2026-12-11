@@ -1,0 +1,463 @@
+//! luneo's own copy of the chats and messages (whatsapp-rust keeps only the session).
+//! One SQLite file next to the session store, 0600 like everything in the directory.
+
+use std::path::Path;
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
+
+use crate::body::{Body, preview};
+
+pub struct Store {
+    db: Connection,
+}
+
+/// A chat for the list.
+#[derive(Serialize, Debug, Clone)]
+pub struct Chat {
+    pub id: String,
+    pub name: String,
+    pub group: bool,
+    /// The account's own chat ("Message yourself").
+    #[serde(rename = "self")]
+    pub own: bool,
+    pub last_ts: i64,
+    pub preview: String,
+    pub preview_mine: bool,
+    pub unread: u32,
+    pub muted: bool,
+    pub pinned: bool,
+    pub archived: bool,
+}
+
+/// A message for the chat view.
+#[derive(Serialize, Debug, Clone)]
+pub struct Msg {
+    pub chat: String,
+    pub id: String,
+    pub ts: i64,
+    pub mine: bool,
+    /// Sender's name in groups (empty for one's own and in 1:1 chats).
+    pub sender: String,
+    pub kind: String,
+    pub text: String,
+    pub secs: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<(u32, u32)>,
+    pub media: bool,
+    pub thumb: bool,
+    /// Own messages: 0 pending, 1 sent, 2 delivered, 3 read, 4 played.
+    pub status: u8,
+    pub reaction: String,
+    pub edited: bool,
+    pub deleted: bool,
+}
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', is_group INT NOT NULL DEFAULT 0,
+  last_ts INT NOT NULL DEFAULT 0, unread INT NOT NULL DEFAULT 0, muted_until INT NOT NULL DEFAULT 0,
+  pinned INT NOT NULL DEFAULT 0, archived INT NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS msgs (chat TEXT NOT NULL, id TEXT NOT NULL, ts INT NOT NULL, from_me INT NOT NULL, sender TEXT NOT NULL,
+  kind TEXT NOT NULL, text TEXT NOT NULL, secs INT NOT NULL DEFAULT 0, w INT, h INT, media INT NOT NULL DEFAULT 0,
+  thumb BLOB, raw BLOB, status INT NOT NULL DEFAULT 0, reaction TEXT NOT NULL DEFAULT '', edited INT NOT NULL DEFAULT 0,
+  deleted INT NOT NULL DEFAULT 0, PRIMARY KEY (chat, id));
+CREATE INDEX IF NOT EXISTS msgs_ts ON msgs (chat, ts);
+CREATE TABLE IF NOT EXISTS names (jid TEXT PRIMARY KEY, name TEXT NOT NULL, prio INT NOT NULL);
+CREATE TABLE IF NOT EXISTS alias (jid TEXT PRIMARY KEY, canon TEXT NOT NULL);
+";
+
+/// The user part of a JID as a phone number when it is one ("491701234567@s.whatsapp.net" → "+49 170 1234567").
+fn number(jid: &str) -> String {
+    let user = jid.split(['@', ':']).next().unwrap_or("");
+    if jid.ends_with("@s.whatsapp.net") && user.chars().all(|c| c.is_ascii_digit()) {
+        format!("+{user}")
+    } else {
+        String::new()
+    }
+}
+
+impl Store {
+    pub fn open(path: &Path) -> rusqlite::Result<Store> {
+        let db = Connection::open(path)?;
+        db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
+        db.execute_batch(SCHEMA)?;
+        Ok(Store { db })
+    }
+
+    /// The chat id a JID is kept under (a LID and a phone-number JID of one person are one chat).
+    pub fn canon(&self, jid: &str) -> String {
+        self.db
+            .query_row("SELECT canon FROM alias WHERE jid = ?1", [jid], |r| r.get(0))
+            .optional()
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| jid.to_string())
+    }
+
+    /// Records that `a` and `b` are the same person; the one that already has a chat stays the id.
+    pub fn alias(&self, a: &str, b: &str) {
+        if a.is_empty() || b.is_empty() || a == b {
+            return;
+        }
+        let (a, b) = (self.canon(a), self.canon(b));
+        if a == b {
+            return;
+        }
+        let has = |j: &str| self.db.query_row("SELECT 1 FROM chats WHERE id = ?1", [j], |_| Ok(())).optional().ok().flatten().is_some();
+        // The one with a chat stays; with both (or neither) the phone-number JID does.
+        let b_wins = match (has(&a), has(&b)) {
+            (false, true) => true,
+            (true, false) => false,
+            _ => b.ends_with("@s.whatsapp.net") && !a.ends_with("@s.whatsapp.net"),
+        };
+        let (keep, other) = if b_wins { (b, a) } else { (a, b) };
+        let _ = self.db.execute("INSERT OR REPLACE INTO alias (jid, canon) VALUES (?1, ?2)", params![other, keep]);
+        // A chat that already exists under the other id moves over.
+        if has(&other) {
+            let _ = self.db.execute("UPDATE OR IGNORE msgs SET chat = ?1 WHERE chat = ?2", params![keep, other]);
+            let _ = self.db.execute(
+                "UPDATE chats SET last_ts = max(last_ts, (SELECT last_ts FROM chats WHERE id = ?2)),
+                   unread = unread + (SELECT unread FROM chats WHERE id = ?2) WHERE id = ?1",
+                params![keep, other],
+            );
+            let _ = self.db.execute("DELETE FROM chats WHERE id = ?1", [&other]);
+            let _ = self.db.execute("DELETE FROM msgs WHERE chat = ?1", [&other]);
+        }
+    }
+
+    /// A name for a JID; a higher `prio` (2 address book, 1 push name) wins.
+    pub fn set_name(&self, jid: &str, name: &str, prio: u8) {
+        if jid.is_empty() || name.trim().is_empty() {
+            return;
+        }
+        let _ = self.db.execute(
+            "INSERT INTO names (jid, name, prio) VALUES (?1, ?2, ?3)
+             ON CONFLICT (jid) DO UPDATE SET name = excluded.name, prio = excluded.prio WHERE excluded.prio >= names.prio",
+            params![jid, name.trim(), prio],
+        );
+    }
+
+    fn name_of(&self, jid: &str) -> String {
+        let canon = self.canon(jid);
+        for j in [jid, canon.as_str()] {
+            if let Ok(Some(n)) = self.db.query_row("SELECT name FROM names WHERE jid = ?1", [j], |r| r.get::<_, String>(0)).optional() {
+                return n;
+            }
+        }
+        // Any alias of it with a name.
+        let n: Option<String> = self
+            .db
+            .query_row(
+                "SELECT n.name FROM alias a JOIN names n ON n.jid = a.jid WHERE a.canon = ?1 ORDER BY n.prio DESC LIMIT 1",
+                [&canon],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        n.unwrap_or_else(|| number(jid))
+    }
+
+    /// Creates the chat if needed and updates what is given.
+    pub fn chat_meta(&self, id: &str, name: Option<&str>, group: bool) {
+        let _ = self.db.execute("INSERT OR IGNORE INTO chats (id, is_group) VALUES (?1, ?2)", params![id, group]);
+        if let Some(n) = name.filter(|n| !n.trim().is_empty()) {
+            let _ = self.db.execute("UPDATE chats SET name = ?2 WHERE id = ?1", params![id, n.trim()]);
+        }
+    }
+
+    pub fn set_unread(&self, id: &str, n: u32) {
+        let _ = self.db.execute("UPDATE chats SET unread = ?2 WHERE id = ?1", params![id, n]);
+    }
+
+    pub fn set_flags(&self, id: &str, muted_until: Option<i64>, pinned: Option<bool>, archived: Option<bool>) {
+        let _ = self.db.execute("INSERT OR IGNORE INTO chats (id) VALUES (?1)", [id]);
+        if let Some(m) = muted_until {
+            let _ = self.db.execute("UPDATE chats SET muted_until = ?2 WHERE id = ?1", params![id, m]);
+        }
+        if let Some(p) = pinned {
+            let _ = self.db.execute("UPDATE chats SET pinned = ?2 WHERE id = ?1", params![id, p]);
+        }
+        if let Some(a) = archived {
+            let _ = self.db.execute("UPDATE chats SET archived = ?2 WHERE id = ?1", params![id, a]);
+        }
+    }
+
+    /// Stores a message; false if it was already there. `unread` counts it as unread in its chat.
+    #[allow(clippy::too_many_arguments)]
+    pub fn put(&self, chat: &str, id: &str, ts: i64, mine: bool, sender: &str, b: &Body, raw: Option<&[u8]>, status: u8, unread: bool) -> bool {
+        let (w, h) = b.size.map_or((None, None), |(w, h)| (Some(w), Some(h)));
+        let n = self
+            .db
+            .execute(
+                "INSERT OR IGNORE INTO msgs (chat, id, ts, from_me, sender, kind, text, secs, w, h, media, thumb, raw, status)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                params![chat, id, ts, mine, sender, b.kind, b.text, b.secs, w, h, b.media, b.thumb, raw, status],
+            )
+            .unwrap_or(0);
+        if n == 0 {
+            return false;
+        }
+        let _ = self.db.execute("INSERT OR IGNORE INTO chats (id) VALUES (?1)", [chat]);
+        let _ = self.db.execute("UPDATE chats SET last_ts = max(last_ts, ?2) WHERE id = ?1", params![chat, ts]);
+        if mine {
+            // Writing from any device means the chat was read there.
+            self.set_unread(chat, 0);
+        } else if unread {
+            let _ = self.db.execute("UPDATE chats SET unread = unread + 1 WHERE id = ?1", [chat]);
+        }
+        true
+    }
+
+    /// Applies an edit/revoke/reaction; returns the changed message's chat.
+    pub fn revoke(&self, chat: &str, id: &str) -> bool {
+        self.db.execute("UPDATE msgs SET deleted = 1, text = '', thumb = NULL, raw = NULL WHERE chat = ?1 AND id = ?2", params![chat, id]).unwrap_or(0) > 0
+    }
+
+    pub fn edit(&self, chat: &str, id: &str, text: &str) -> bool {
+        self.db.execute("UPDATE msgs SET text = ?3, edited = 1 WHERE chat = ?1 AND id = ?2", params![chat, id, text]).unwrap_or(0) > 0
+    }
+
+    pub fn react(&self, chat: &str, id: &str, emoji: &str) -> bool {
+        self.db.execute("UPDATE msgs SET reaction = ?3 WHERE chat = ?1 AND id = ?2", params![chat, id, emoji]).unwrap_or(0) > 0
+    }
+
+    /// Raises the status of own messages (never lowers it).
+    pub fn status(&self, chat: &str, ids: &[String], status: u8) -> bool {
+        let mut any = false;
+        for id in ids {
+            any |= self
+                .db
+                .execute("UPDATE msgs SET status = ?3 WHERE chat = ?1 AND id = ?2 AND status < ?3", params![chat, id, status])
+                .unwrap_or(0)
+                > 0;
+        }
+        any
+    }
+
+    fn chat_row(&self, r: &rusqlite::Row, own: &[String]) -> rusqlite::Result<Chat> {
+        let id: String = r.get(0)?;
+        let name: String = r.get(1)?;
+        let muted_until: i64 = r.get(5)?;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        Ok(Chat {
+            name: if name.is_empty() { self.name_of(&id) } else { name },
+            group: r.get(2)?,
+            own: own.contains(&id),
+            last_ts: r.get(3)?,
+            unread: r.get(4)?,
+            // -1 = muted forever.
+            muted: muted_until == -1 || muted_until > now,
+            pinned: r.get(6)?,
+            archived: r.get(7)?,
+            preview: String::new(),
+            preview_mine: false,
+            id,
+        })
+    }
+
+    fn with_preview(&self, mut c: Chat) -> Chat {
+        let last: Option<(String, String, u32, bool, bool, String)> = self
+            .db
+            .query_row(
+                "SELECT kind, text, secs, from_me, deleted, sender FROM msgs WHERE chat = ?1 ORDER BY ts DESC LIMIT 1",
+                [&c.id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        if let Some((kind, text, secs, mine, deleted, sender)) = last {
+            let p = if deleted { "🚫 deleted".to_string() } else { preview(&kind, &text, secs) };
+            c.preview = if c.group && !mine && !sender.is_empty() {
+                let who = self.name_of(&sender);
+                let first = who.split_whitespace().next().unwrap_or("").to_string();
+                if first.is_empty() { p } else { format!("{first}: {p}") }
+            } else {
+                p
+            };
+            c.preview_mine = mine;
+        }
+        c
+    }
+
+    /// Chats with messages, pinned first, then newest; `own` are the account's own JIDs.
+    pub fn chats(&self, limit: u32, own: &[String]) -> Vec<Chat> {
+        let Ok(mut st) = self.db.prepare(
+            "SELECT id, name, is_group, last_ts, unread, muted_until, pinned, archived FROM chats
+             WHERE id NOT LIKE '%@broadcast' AND id NOT LIKE '%@newsletter' AND last_ts > 0
+             ORDER BY pinned DESC, last_ts DESC LIMIT ?1",
+        ) else {
+            return Vec::new();
+        };
+        let rows: Vec<Chat> = st.query_map([limit], |r| self.chat_row(r, own)).map(|it| it.flatten().collect()).unwrap_or_default();
+        rows.into_iter().map(|c| self.with_preview(c)).collect()
+    }
+
+    pub fn chat(&self, id: &str, own: &[String]) -> Option<Chat> {
+        let c = self
+            .db
+            .query_row(
+                "SELECT id, name, is_group, last_ts, unread, muted_until, pinned, archived FROM chats WHERE id = ?1",
+                [id],
+                |r| self.chat_row(r, own),
+            )
+            .optional()
+            .ok()
+            .flatten()?;
+        Some(self.with_preview(c))
+    }
+
+    fn msg_row(&self, r: &rusqlite::Row) -> rusqlite::Result<Msg> {
+        let w: Option<u32> = r.get(8)?;
+        let h: Option<u32> = r.get(9)?;
+        let sender: String = r.get(4)?;
+        let mine: bool = r.get(3)?;
+        Ok(Msg {
+            chat: r.get(0)?,
+            id: r.get(1)?,
+            ts: r.get(2)?,
+            mine,
+            sender: if mine || sender.is_empty() { String::new() } else { self.name_of(&sender) },
+            kind: r.get(5)?,
+            text: r.get(6)?,
+            secs: r.get(7)?,
+            size: w.zip(h),
+            media: r.get(10)?,
+            thumb: r.get::<_, Option<Vec<u8>>>(11)?.is_some(),
+            status: r.get(12)?,
+            reaction: r.get(13)?,
+            edited: r.get(14)?,
+            deleted: r.get(15)?,
+        })
+    }
+
+    const MSG_COLS: &str = "chat, id, ts, from_me, sender, kind, text, secs, w, h, media, thumb, status, reaction, edited, deleted";
+
+    /// The newest `limit` messages before `before` (all when 0), oldest first.
+    pub fn messages(&self, chat: &str, limit: u32, before: i64) -> Vec<Msg> {
+        let before = if before <= 0 { i64::MAX } else { before };
+        let sql = format!("SELECT {} FROM msgs WHERE chat = ?1 AND ts < ?2 ORDER BY ts DESC LIMIT ?3", Self::MSG_COLS);
+        let Ok(mut st) = self.db.prepare(&sql) else { return Vec::new() };
+        let mut v: Vec<Msg> = st.query_map(params![chat, before, limit], |r| self.msg_row(r)).map(|it| it.flatten().collect()).unwrap_or_default();
+        // Groups: names of senders resolved in msg_row; the 1:1 sender is the chat itself.
+        v.reverse();
+        v
+    }
+
+    pub fn message(&self, chat: &str, id: &str) -> Option<Msg> {
+        let sql = format!("SELECT {} FROM msgs WHERE chat = ?1 AND id = ?2", Self::MSG_COLS);
+        self.db.query_row(&sql, params![chat, id], |r| self.msg_row(r)).optional().ok().flatten()
+    }
+
+    /// The stored protobuf of a media message and its inline thumbnail.
+    pub fn raw(&self, chat: &str, id: &str) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+        self.db
+            .query_row("SELECT raw, thumb FROM msgs WHERE chat = ?1 AND id = ?2", params![chat, id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap_or((None, None))
+    }
+
+    /// Incoming messages of a chat newer than the last own one, for read receipts: (id, sender).
+    pub fn unread_incoming(&self, chat: &str, limit: u32) -> Vec<(String, String)> {
+        let Ok(mut st) = self.db.prepare(
+            "SELECT id, sender FROM msgs WHERE chat = ?1 AND from_me = 0
+               AND ts >= coalesce((SELECT max(ts) FROM msgs WHERE chat = ?1 AND from_me = 1), 0)
+             ORDER BY ts DESC LIMIT ?2",
+        ) else {
+            return Vec::new();
+        };
+        st.query_map(params![chat, limit], |r| Ok((r.get(0)?, r.get(1)?))).map(|it| it.flatten().collect()).unwrap_or_default()
+    }
+
+    /// Counts for status lines.
+    pub fn counts(&self) -> (u32, u32, i64) {
+        self.db
+            .query_row("SELECT (SELECT count(*) FROM chats WHERE last_ts > 0), (SELECT count(*) FROM msgs), (SELECT coalesce(min(ts), 0) FROM msgs)", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap_or((0, 0, 0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::body::Body;
+
+    fn text(t: &str) -> Body {
+        Body { kind: "text", text: t.into(), ..Default::default() }
+    }
+
+    fn mem() -> Store {
+        Store::open(Path::new(":memory:")).unwrap()
+    }
+
+    #[test]
+    fn put_counts_unread_and_own_message_reads() {
+        let s = mem();
+        let c = "4900000000001@s.whatsapp.net";
+        assert!(s.put(c, "a", 10, false, c, &text("hi"), None, 0, true));
+        assert!(!s.put(c, "a", 10, false, c, &text("hi"), None, 0, true), "duplicate ignored");
+        assert!(s.put(c, "b", 11, false, c, &text("there"), None, 0, true));
+        assert_eq!(s.chat(c, &[]).unwrap().unread, 2);
+        assert!(s.put(c, "c", 12, true, "", &text("answer"), None, 1, false));
+        let ch = s.chat(c, &[]).unwrap();
+        assert_eq!((ch.unread, ch.preview.as_str(), ch.preview_mine), (0, "answer", true));
+        assert_eq!(ch.name, "+4900000000001", "no name known: the number");
+    }
+
+    #[test]
+    fn alias_merges_lid_chat_into_phone_chat() {
+        let s = mem();
+        let pn = "4900000000002@s.whatsapp.net";
+        let lid = "123456789@lid";
+        s.put(pn, "a", 10, false, pn, &text("old"), None, 0, false);
+        s.put(lid, "b", 20, false, lid, &text("new"), None, 0, true);
+        s.alias(lid, pn);
+        assert_eq!(s.canon(lid), pn);
+        let msgs = s.messages(pn, 10, 0);
+        assert_eq!(msgs.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(s.chats(10, &[]).len(), 1);
+        s.set_name(lid, "Test Person", 1);
+        assert_eq!(s.chat(pn, &[]).unwrap().name, "Test Person", "name of an alias");
+    }
+
+    #[test]
+    fn names_prefer_address_book() {
+        let s = mem();
+        let j = "4900000000003@s.whatsapp.net";
+        s.set_name(j, "Address Book", 2);
+        s.set_name(j, "push", 1);
+        assert_eq!(s.name_of(j), "Address Book");
+    }
+
+    #[test]
+    fn edits_revokes_reactions_and_status() {
+        let s = mem();
+        let c = "120363000000000000@g.us";
+        s.chat_meta(c, Some("Group"), true);
+        s.put(c, "a", 10, false, "4900000000004@s.whatsapp.net", &text("first"), None, 0, false);
+        s.put(c, "m", 11, true, "", &text("mine"), None, 1, false);
+        assert!(s.edit(c, "a", "first!"));
+        assert!(s.react(c, "a", "👍"));
+        assert!(s.status(c, &["m".into()], 3));
+        assert!(!s.status(c, &["m".into()], 2), "status never goes down");
+        let a = s.message(c, "a").unwrap();
+        assert_eq!((a.text.as_str(), a.edited, a.reaction.as_str()), ("first!", true, "👍"));
+        assert!(s.revoke(c, "a"));
+        assert!(s.message(c, "a").unwrap().deleted);
+        assert_eq!(s.message(c, "m").unwrap().status, 3);
+        let ch = s.chat(c, &[]).unwrap();
+        assert_eq!((ch.name.as_str(), ch.group), ("Group", true));
+    }
+
+    #[test]
+    fn unread_incoming_after_last_own() {
+        let s = mem();
+        let c = "4900000000005@s.whatsapp.net";
+        s.put(c, "1", 1, false, c, &text("x"), None, 0, true);
+        s.put(c, "2", 2, true, "", &text("y"), None, 1, false);
+        s.put(c, "3", 3, false, c, &text("z"), None, 0, true);
+        assert_eq!(s.unread_incoming(c, 10).into_iter().map(|(i, _)| i).collect::<Vec<_>>(), ["3"]);
+    }
+}
