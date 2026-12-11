@@ -481,6 +481,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                         let chat = app.ui.chats.sel.clone();
                         if let Err(e) = crate::whatsapp::send_reply(app, &chat, &text) {
                             eprintln!("luneod: whatsapp: {e}");
+                            app.ui.chats.suggest_error = Some(format!("not sent: {e}"));
                             *draft(app) = text;
                         }
                         reset_scroll(app);
@@ -643,13 +644,13 @@ pub fn draft_for(app: &mut App, chat_id: &str, msgs: &[crate::whatsapp::Msg]) ->
 pub fn suggest(app: &mut App) {
     if !suggest_on(app) {
         app.ui.chats.suggest_error =
-            Some(if app.core.config.ai.active().is_none() { "no AI provider configured".into() } else { "suggestions are off (Setup → WhatsApp)".into() });
+            Some(if app.core.config.ai.active().is_none() { "suggestion: no AI provider configured".into() } else { "suggestion: off (Setup → WhatsApp)".into() });
         return;
     }
     let Some(chat) = shown(app).into_iter().find(|c| c.id == app.ui.chats.sel) else { return };
     let history = transcript(app, &chat);
     if history.is_empty() {
-        app.ui.chats.suggest_error = Some("no messages to answer yet".into());
+        app.ui.chats.suggest_error = Some("suggestion: no messages to answer yet".into());
         return;
     }
     let draft = app.ui.chats.drafts.get(&chat.id).cloned().unwrap_or_default();
@@ -679,7 +680,7 @@ pub fn suggest(app: &mut App) {
             Ok(text) => {
                 let text = crate::ai::oneshot::plain(&text).trim_matches('"').trim().to_string();
                 if text.is_empty() {
-                    app.ui.chats.suggest_error = Some("the AI gave no text".into());
+                    app.ui.chats.suggest_error = Some("suggestion: the AI gave no text".into());
                 } else {
                     if app.ui.chats.sel == chat {
                         app.ui.chats.cur = None;
@@ -691,14 +692,14 @@ pub fn suggest(app: &mut App) {
             }
             Err(e) => {
                 eprintln!("luneod: whatsapp suggestion: {e}");
-                app.ui.chats.suggest_error = Some(e);
+                app.ui.chats.suggest_error = Some(format!("suggestion: {e}"));
             }
         }
         crate::card::refresh(app);
     });
     if let Err(e) = r {
         app.ui.chats.asking = 0;
-        app.ui.chats.suggest_error = Some(e);
+        app.ui.chats.suggest_error = Some(format!("suggestion: {e}"));
     }
 }
 
@@ -808,6 +809,7 @@ fn send_attachments(app: &mut App) {
     for (k, f) in files.iter().enumerate() {
         if let Err(e) = crate::whatsapp::send_file(app, &chat, f, &caption) {
             eprintln!("luneod: whatsapp: {e}");
+            app.ui.chats.suggest_error = Some(format!("not sent: {e}"));
             // Nothing went out: everything back.
             if k == 0 {
                 app.ui.chats.attach.insert(chat.clone(), files.clone());
@@ -1499,7 +1501,8 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
     let iw = iw - if chip_w > 0.0 { chip_w + 8.0 } else { 0.0 };
     // The 🎤 chip right of the input: record a voice message / send it.
     let voice = crate::voicenote::recording_for(app, &chat.id);
-    let mic_w = if voice { c.measure("send ➤", sug_f) + 20.0 } else { INPUT_H };
+    // Labelled: the search field's microphone (dictation) looks the same and means something else.
+    let mic_w = c.measure(if voice { "send ➤" } else { "🎤 voice" }, sug_f) + 20.0;
     let iw = iw - mic_w - 8.0;
     let df = ui(t, t.fs_body, false);
     let draft = app.ui.chats.drafts.get(&chat.id).cloned().unwrap_or_default();
@@ -1520,8 +1523,7 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
         if voice {
             c.text(mx + 10.0, my + INPUT_H / 2.0, "send ➤", sug_f, t.on_accent);
         } else {
-            let gw = c.measure("🎤", sug_f);
-            c.text(mx + (mic_w - gw) / 2.0, my + INPUT_H / 2.0, "🎤", sug_f, t.text);
+            c.text(mx + 10.0, my + INPUT_H / 2.0, "🎤 voice", sug_f, t.text);
         }
         hits.push(mx, my, mic_w, INPUT_H, Hit::ChatVoice);
     }
@@ -1572,7 +1574,7 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
         let s = fit(c, &format!("voice message: {e}"), sf, iw);
         c.text(ix + 4.0, note_y, &s, sf, t.warn);
     } else if let Some(e) = app.ui.chats.suggest_error.as_ref().filter(|_| focus) {
-        let s = fit(c, &format!("suggestion: {e}"), sf, iw);
+        let s = fit(c, e, sf, iw);
         c.text(ix + 4.0, note_y, &s, sf, t.warn);
     } else if showing_suggestion(app) {
         let mark = if app.core.config.whatsapp.mark_ai { ", unchanged with 🤖" } else { "" };

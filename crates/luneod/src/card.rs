@@ -700,6 +700,9 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
     let fy = g.y + g.h - FOOT_H;
     c.rect(g.x, fy, g.w, t.border, t.line);
     let (mut hint, note, count) = palette::footer(p, ai.as_ref(), keyboard_area);
+    if keyboard_area == Area::Ws && app.ui.ov.armed.is_some() {
+        hint = "del again closes the window · any other key keeps it".into();
+    }
     if keyboard_area == Area::Right
         && app.ui.agent_sel.is_none()
         && app.ui.sel.and_then(|i| ui::feed(app).get(i).map(|it| ui::can_reply(app, &it.id))).unwrap_or(false)

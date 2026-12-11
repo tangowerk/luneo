@@ -4219,6 +4219,8 @@ pub fn footer(p: &Palette, ai: Option<&AiView>, area: Area) -> (String, Option<(
             None => {
                 let back = if p.back { "esc back" } else { "esc close" };
                 match p.mode {
+                    // While filtering, Delete edits the filter text: only an empty filter deletes entries.
+                    Mode::Clipboard if !p.query.is_empty() => format!("enter paste · shift+enter copy · {back}"),
                     Mode::Clipboard => format!("enter paste · shift+enter copy · del delete · type to filter · {back}"),
                     Mode::Emoji => format!("enter insert · shift+enter copy · type to filter · {back}"),
                     Mode::Menu if p.sub.is_some() => "enter choose · esc back".to_string(),

@@ -120,6 +120,8 @@ pub struct State {
     queue: Vec<(String, String)>,
     grabbing: bool,
     open: bool,
+    /// Delete pressed once on this window: the next Delete closes it (unsaved work).
+    pub armed: Option<String>,
 }
 
 impl State {
@@ -660,6 +662,9 @@ fn menu(app: &mut App, addr: &str, minimized: bool) {
 
 /// Keys while the selection is in the overview. True: handled.
 pub fn key(app: &mut App, k: &KeyIn) -> bool {
+    if k.sym != Keysym::Delete && app.ui.ov.armed.take().is_some() {
+        crate::card::refresh(app);
+    }
     let cur = app.ui.ov.sel.clone().or_else(|| first_target(app));
     let set_area = |app: &mut App, a: Area| {
         if let Some(p) = app.ui.pal.open.as_mut() {
@@ -708,7 +713,15 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
         },
         Keysym::Delete => {
             if let Target::Win(a) | Target::Min(a) = &cur {
-                close_window(app, &a.clone());
+                let a = a.clone();
+                if app.ui.ov.armed.as_deref() == Some(a.as_str()) {
+                    app.ui.ov.armed = None;
+                    close_window(app, &a);
+                } else {
+                    app.ui.ov.armed = Some(a);
+                    crate::card::refresh(app);
+                }
+                return true;
             }
         }
         Keysym::Escape => crate::card::close(app),

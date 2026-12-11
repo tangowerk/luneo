@@ -131,7 +131,8 @@ impl Act {
             Act::Hide => "h",
             Act::Move => "1…9",
             Act::Close => "q",
-            Act::Allow => "a",
+            // Shift: a stray "a" must not approve an agent's command.
+            Act::Allow => "⇧a",
             Act::Deny => "d",
         }
     }
@@ -1170,7 +1171,11 @@ fn key(app: &mut App, k: &KeyIn) {
         return;
     }
     let ch = k.text.as_deref().map(|s| s.to_lowercase()).unwrap_or_default();
-    let by_key = list.iter().copied().find(|a| a.key() == ch);
+    let by_key = if k.text.as_deref() == Some("A") {
+        list.iter().copied().find(|a| *a == Act::Allow)
+    } else {
+        list.iter().copied().find(|a| *a != Act::Allow && a.key() == ch)
+    };
     match k.sym {
         Keysym::Escape if moving => {
             if let Some(c) = app.ui.winpill.card.as_mut() {
