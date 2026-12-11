@@ -136,6 +136,8 @@ pub struct Rec {
     audio_samples: Vec<Sample>,
     /// Encoded frame waiting for its duration: (rec ns, data, idr).
     held: Option<(u64, Vec<u8>, bool)>,
+    /// An encoded video frame arrived (else `finish` removes the empty file).
+    got_video: bool,
     /// Submitted frame: its rec time and submit instant.
     /// Submitted frames not collected yet (recording time, submit time), oldest first.
     in_flight: std::collections::VecDeque<(u64, std::time::Instant)>,
@@ -205,6 +207,7 @@ impl Rec {
             video: Vec::new(),
             audio_samples: Vec::new(),
             held: None,
+            got_video: false,
             in_flight: Default::default(),
             last_idr: 0,
             last_flush: 0,
@@ -757,7 +760,11 @@ impl Rec {
             }
             // An IDR starts a new fragment: write what came before it.
             let flush = e.idr && !self.video.is_empty();
-            self.held = Some((rec, data, e.idr));
+            // The first frame starts the track at 0, like the audio, which is anchored at recording
+            // time 0: shown from the start, it keeps every later frame at its real time.
+            let start = if self.got_video { rec } else { 0 };
+            self.got_video = true;
+            self.held = Some((start, data, e.idr));
             if flush {
                 self.flush(rec);
             }
@@ -827,6 +834,16 @@ impl Rec {
         self.flush(end);
         let reason = self.stopped.clone().unwrap_or_else(|| "stopped".into());
         let mut ok = true;
+        if !self.got_video {
+            // Not a single frame: don't leave an empty or header-only file behind.
+            ok = false;
+            // Only a file this run created (create_new), never one that was there before.
+            let ours = self.file.take().is_some() | self.mp4.take().is_some();
+            if ours {
+                let _ = std::fs::remove_file(&self.opts.path);
+            }
+            self.event(serde_json::json!({"event": "error", "message": "no frames recorded"}));
+        }
         if let Some(mp4) = self.mp4.take() {
             self.stats.bytes = mp4.bytes;
             if let Err(e) = mp4.finish() {
