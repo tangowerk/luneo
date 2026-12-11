@@ -201,6 +201,11 @@ pub struct WhatsappCfg {
     pub control: bool,
     /// The word that starts a command in the own chat.
     pub control_word: String,
+    /// A new message in a one-to-one chat gets an AI reply draft in its toast ("🤖 Send"): the chat's
+    /// recent messages go to the chats provider when it arrives; nothing is sent without the user's click.
+    pub drafts: bool,
+    /// Messages the AI wrote and the user sent unchanged start with 🤖.
+    pub mark_ai: bool,
 }
 
 impl Default for WhatsappCfg {
@@ -213,6 +218,8 @@ impl Default for WhatsappCfg {
             transcribe: true,
             control: false,
             control_word: "luneo".into(),
+            drafts: false,
+            mark_ai: true,
         }
     }
 }

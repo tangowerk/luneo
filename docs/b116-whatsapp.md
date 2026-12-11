@@ -208,3 +208,36 @@ the same chat, prefixed `luneo:` (so its answers never trigger again). chatctl.r
 - Encryption at rest: whatsapp-rust's SqliteStore has no key hook; files are 0600 in a 0700 dir.
 - On-demand history for chats older than the initial sync.
 - Group sender names come from push names/address book; LID-only senders may show a number.
+
+## Reply drafts with confirmation (M17b, B-117)
+
+KC's decisions (2026-12-11):
+- The AI may draft a reply on its own, but a message only goes out after the user's click.
+- What the AI wrote is marked only with 🤖.
+- The model is chosen once for all chats: `[ai] chats`, Setup → AI.
+
+How it works:
+- **Settings:** `[whatsapp] drafts` (default off) and `mark_ai` (default on), both in Setup → WhatsApp.
+- **Draft in the toast:** a new message in a one-to-one chat (not groups, not the own chat) asks
+  the chats provider for a reply.
+  - It uses the same prompt as Tab in the panel and the last 30 messages of that chat, fetched
+    from luneo-wa with `open`. The open chat in the panel is not touched.
+  - At most one request per chat at a time, and at most one per 20 s.
+  - A voice message waits for its transcript.
+- **Confirmation:** the draft replaces the toast with the same tag. The body shows
+  "🤖 <draft>", with the actions "🤖 Send", "Mark read" and Reply. "🤖 Send" is the confirmation.
+- **The chat's input:** it gets the draft too, unless the user started a message there. It is
+  labelled "✦ suggestion by <provider>".
+- **When the draft is dropped:** a newer message from the contact, or the user's own answer from
+  anywhere, makes it stale.
+- **The 🤖 mark:** `whatsapp::send_reply` prefixes "🤖 " when the text is an AI draft or panel
+  suggestion sent unchanged. Edited text goes out as the user's own.
+- **Introspect:** `.whatsapp.drafts {on, waiting, asking}`. The journal logs "reply draft ready
+  (N chars)", never the text.
+- **Demo:** the demo "phone" takes `in<TAB>chat<TAB>text` lines in `phone-in`, which arrive from
+  the contact.
+
+Guest-tested with a mock OpenAI-compatible provider:
+- toast with draft, then "🤖 Send" sends "🤖 …";
+- draft in the input, edited, goes out without 🤖;
+- sent unchanged from the panel, it goes out with 🤖.

@@ -44,7 +44,7 @@ pub struct Ui {
     pub asking: u64,
     asking_chat: String,
     seq: u64,
-    suggested: Option<String>,
+    pub(crate) suggested: Option<String>,
     pub suggest_error: Option<String>,
     /// The input's cursor (byte offset in the draft); None: at the end.
     cur: Option<usize>,
@@ -323,7 +323,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                     app.ui.chats.cur = None;
                     if !text.trim().is_empty() {
                         let chat = app.ui.chats.sel.clone();
-                        if let Err(e) = crate::whatsapp::send_text(app, &chat, &text) {
+                        if let Err(e) = crate::whatsapp::send_reply(app, &chat, &text) {
                             eprintln!("luneod: whatsapp: {e}");
                             *draft(app) = text;
                         }
@@ -397,7 +397,8 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
 /// The input holds the last suggestion unchanged.
 fn showing_suggestion(app: &App) -> bool {
     let c = &app.ui.chats;
-    c.suggested.as_ref().is_some_and(|s| c.drafts.get(&c.sel) == Some(s))
+    let d = c.drafts.get(&c.sel);
+    c.suggested.as_ref().is_some_and(|s| d == Some(s)) || d.is_some_and(|d| app.core.whatsapp.ai_drafts.get(&c.sel) == Some(d))
 }
 
 fn suggest_on(app: &App) -> bool {
@@ -407,9 +408,13 @@ fn suggest_on(app: &App) -> bool {
 /// The chat as text for the model: oldest first, "me" for the user, names in groups.
 fn transcript(app: &App, chat: &Chat) -> String {
     let Some(open) = app.core.whatsapp.open.as_ref().filter(|o| o.chat == chat.id) else { return String::new() };
+    transcript_of(chat, &open.msgs)
+}
+
+fn transcript_of(chat: &Chat, msgs: &[crate::whatsapp::Msg]) -> String {
     let mut out = String::new();
-    let start = open.msgs.len().saturating_sub(40);
-    for m in &open.msgs[start..] {
+    let start = msgs.len().saturating_sub(40);
+    for m in &msgs[start..] {
         let who = if m.mine {
             "me".to_string()
         } else if chat.group && !m.sender.is_empty() {
@@ -431,6 +436,42 @@ fn transcript(app: &App, chat: &Chat) -> String {
     out
 }
 
+const DRAFT_SYSTEM: &str = "You write the user's next WhatsApp message in an ongoing chat. Match the chat's language, \
+    tone and length (usually short and casual), answer what is open, never invent facts, dates or promises the user \
+    didn't make (ask back instead). Write only the message text: no quotes, no preamble, no Markdown, no signature.";
+
+fn draft_prompt(chat: &Chat, history: &str) -> (String, String) {
+    let now = local_time(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64))
+        .map_or(String::new(), |t| format!("{:04}-{:02}-{:02} {:02}:{:02}", t.year + 1900, t.mon + 1, t.mday, t.hour, t.min));
+    let prompt = format!(
+        "Chat: {} ({})\nNow: {now}\n\nMessages, oldest first (\"me\" is the user):\n{history}\n",
+        chat.name,
+        if chat.group { "group" } else { "one to one" }
+    );
+    (DRAFT_SYSTEM.to_string(), prompt)
+}
+
+/// A reply draft for a toast (M17b): `msgs` are the chat's recent messages. False when nothing was asked.
+pub fn draft_for(app: &mut App, chat_id: &str, msgs: &[crate::whatsapp::Msg]) -> bool {
+    let Some(chat) = app.core.whatsapp.chats.iter().find(|c| c.id == chat_id).cloned() else { return false };
+    if msgs.last().is_none_or(|m| m.mine) {
+        return false;
+    }
+    let history = transcript_of(&chat, msgs);
+    let (system, mut prompt) = draft_prompt(&chat, &history);
+    prompt.push_str("Write the user's next message.\n");
+    let id = chat_id.to_string();
+    let r = crate::ai::oneshot::ask(app, "chats", system, prompt, move |app, r| {
+        let r = r.map(|t| crate::ai::oneshot::plain(&t).trim_matches('"').trim().to_string());
+        crate::whatsapp::drafted(app, &id, r);
+    });
+    if let Err(e) = r {
+        eprintln!("luneod: whatsapp draft: {e}");
+        return false;
+    }
+    true
+}
+
 /// Asks the AI provider for a reply to the open chat; the answer goes into the input (nothing is sent).
 pub fn suggest(app: &mut App) {
     if !suggest_on(app) {
@@ -446,20 +487,9 @@ pub fn suggest(app: &mut App) {
     }
     let draft = app.ui.chats.drafts.get(&chat.id).cloned().unwrap_or_default();
     // A draft the user wrote is what they want to say; the last suggestion unchanged means "another one".
-    let previous = app.ui.chats.suggested.clone().filter(|s| *s == draft);
+    let previous = app.ui.chats.suggested.clone().filter(|s| *s == draft).or_else(|| app.core.whatsapp.ai_drafts.get(&chat.id).filter(|s| **s == draft).cloned());
     let intent = if previous.is_none() && !draft.trim().is_empty() { Some(draft.clone()) } else { None };
-    let now = local_time(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64))
-        .map_or(String::new(), |t| format!("{:04}-{:02}-{:02} {:02}:{:02}", t.year + 1900, t.mon + 1, t.mday, t.hour, t.min));
-    let system = "You write the user's next WhatsApp message in an ongoing chat. Match the chat's language, tone and \
-                  length (usually short and casual), answer what is open, never invent facts, dates or promises the \
-                  user didn't make (ask back instead). Write only the message text: no quotes, no preamble, no \
-                  Markdown, no signature."
-        .to_string();
-    let mut prompt = format!(
-        "Chat: {} ({})\nNow: {now}\n\nMessages, oldest first (\"me\" is the user):\n{history}\n",
-        chat.name,
-        if chat.group { "group" } else { "one to one" }
-    );
+    let (system, mut prompt) = draft_prompt(&chat, &history);
     if let Some(i) = &intent {
         prompt.push_str(&format!("The user started this message; turn it into the message they want to send, keep its meaning:\n{i}\n"));
     } else if let Some(p) = &previous {
@@ -1248,7 +1278,8 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
         let s = fit(c, &format!("suggestion: {e}"), sf, iw);
         c.text(ix + 4.0, note_y, &s, sf, t.warn);
     } else if showing_suggestion(app) {
-        let s = fit(c, &format!("✦ suggestion by {provider} · nothing is sent until you press enter"), sf, iw);
+        let mark = if app.core.config.whatsapp.mark_ai { ", unchanged with 🤖" } else { "" };
+        let s = fit(c, &format!("✦ suggestion by {provider} · only enter sends it{mark}"), sf, iw);
         c.text(ix + 4.0, note_y, &s, sf, t.accent);
     }
     c.rrect(ix, iy, iw, box_h, r, t.surface_2);

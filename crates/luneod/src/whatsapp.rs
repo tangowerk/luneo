@@ -110,6 +110,8 @@ enum Pend {
     Preview(String),
     /// Media for the panel's viewer.
     View(String),
+    /// Recent messages of a chat for an AI reply draft.
+    Draft(String),
     Unlink,
     Other,
 }
@@ -146,6 +148,12 @@ pub struct State {
     pub fetching: std::collections::HashSet<String>,
     /// Toasts by notification id → chat.
     toasts: HashMap<u32, String>,
+    /// Per chat: the message its toast shows (to show it again with a draft).
+    toast_msg: HashMap<String, Msg>,
+    /// AI reply drafts per chat, waiting for the user's click (M17b).
+    pub ai_drafts: HashMap<String, String>,
+    drafting: std::collections::HashSet<String>,
+    drafted_at: HashMap<String, Instant>,
     crashes: Vec<Instant>,
     next: u64,
     pending: HashMap<u64, Pend>,
@@ -429,7 +437,11 @@ fn event(app: &mut App, v: Json) {
                     o.msgs.push(m.clone());
                 }
             }
-            if !m.mine {
+            if m.mine {
+                // Answered (here or on the phone): a waiting draft is stale.
+                app.core.whatsapp.ai_drafts.remove(&m.chat);
+                app.core.whatsapp.toast_msg.remove(&m.chat);
+            } else {
                 if viewing {
                     // Read where the user is looking: receipts follow the setting.
                     read(app, &m.chat, true);
@@ -452,6 +464,11 @@ fn event(app: &mut App, v: Json) {
         // A stored message changed (its transcript): replace it, no toast.
         "msg_changed" => {
             let Ok(m) = serde_json::from_value::<Msg>(v["msg"].clone()) else { return };
+            // A voice message's transcript arrived: its toast can get a draft now.
+            if !m.mine && m.kind == "voice" && !m.transcript.is_empty() && app.core.whatsapp.toast_msg.get(&m.chat).is_some_and(|t| t.id == m.id) {
+                app.core.whatsapp.toast_msg.insert(m.chat.clone(), m.clone());
+                want_draft(app, &m.chat);
+            }
             if let Some(o) = app.core.whatsapp.open.as_mut().filter(|o| o.chat == m.chat)
                 && let Some(old) = o.msgs.iter_mut().find(|x| x.id == m.id)
             {
@@ -536,6 +553,15 @@ fn reply(app: &mut App, v: Json) {
             }
         }
         // Logged out and wiped: luneo-wa has nothing left to do.
+        Pend::Draft(chat) if ok => {
+            let msgs: Vec<Msg> = serde_json::from_value(v["messages"].clone()).unwrap_or_default();
+            if !crate::chats::draft_for(app, &chat, &msgs) {
+                app.core.whatsapp.drafting.remove(&chat);
+            }
+        }
+        Pend::Draft(chat) => {
+            app.core.whatsapp.drafting.remove(&chat);
+        }
         Pend::Unlink if ok => {
             let call = luneo_proto::Call { name: "config.set".into(), params: json!({ "key": "whatsapp.enabled", "value": false }) };
             if let Err(e) = crate::actions::run(app, call, false, false, true) {
@@ -925,30 +951,129 @@ fn toast(app: &mut App, m: &Msg) {
     if c.muted || c.archived {
         return;
     }
+    // A new message makes an older draft stale.
+    app.core.whatsapp.ai_drafts.remove(&c.id);
+    app.core.whatsapp.toast_msg.insert(c.id.clone(), m.clone());
+    show_toast(app, &c, m, None);
+    // A voice message waits for its transcript (msg_changed).
+    let waits = m.kind == "voice" && m.transcript.is_empty() && app.core.config.whatsapp.transcribe;
+    if !c.group && !c.own && !waits {
+        want_draft(app, &c.id);
+    }
+}
+
+fn show_toast(app: &mut App, c: &Chat, m: &Msg, draft: Option<&str>) {
     let summary = if c.group && !m.sender.is_empty() { format!("{} · {}", m.sender, c.name) } else { c.name.clone() };
+    let mut body = crate::notify::markup::escape(&preview(m));
+    let mut actions = vec![("default".into(), "Open".into())];
+    if let Some(d) = draft {
+        body.push_str(&format!("\n🤖 {}", crate::notify::markup::escape(d)));
+        actions.push(("send_ai".into(), "🤖 Send".into()));
+    }
+    actions.push(("read".into(), "Mark read".into()));
+    let old = app.core.whatsapp.toasts.iter().find(|(_, ch)| **ch == c.id).map(|(n, _)| *n).unwrap_or(0);
     let nid = crate::notify::notify(
         app,
         crate::notify::Request {
             app: "WhatsApp".into(),
             summary,
-            body: crate::notify::markup::escape(&preview(m)),
-            actions: vec![("default".into(), "Open".into()), ("read".into(), "Mark read".into())],
+            body,
+            actions,
             reply: Some("Reply".into()),
             tag: Some(format!("whatsapp:{}", c.id)),
+            replaces: old,
             icon: "chat".into(),
             category: Some("im.received".into()),
             ..Default::default()
         },
     );
     app.core.whatsapp.toasts.retain(|_, ch| *ch != c.id);
-    app.core.whatsapp.toasts.insert(nid, c.id);
+    app.core.whatsapp.toasts.insert(nid, c.id.clone());
+}
+
+/// Asks for an AI reply draft of a one-to-one chat with a fresh toast (M17b, `[whatsapp] drafts`):
+/// one request per chat at a time, at most one per 20 s.
+fn want_draft(app: &mut App, chat: &str) {
+    let w = &app.core.whatsapp;
+    if !app.core.config.whatsapp.drafts || !app.core.config.whatsapp.suggest || app.core.config.ai.for_fn("chats").is_none() {
+        return;
+    }
+    if w.drafting.contains(chat) || w.drafted_at.get(chat).is_some_and(|t| t.elapsed() < Duration::from_secs(20)) {
+        return;
+    }
+    if send(app, json!({ "cmd": "open", "chat": chat, "limit": 30 }), Pend::Draft(chat.to_string())).is_some() {
+        app.core.whatsapp.drafting.insert(chat.to_string());
+        app.core.whatsapp.drafted_at.insert(chat.to_string(), Instant::now());
+    }
+}
+
+/// The AI's draft for `chat` (or why there is none): its toast shows it with "🤖 Send"; the chat's
+/// input gets it too when the user hasn't started a message there.
+pub fn drafted(app: &mut App, chat: &str, r: Result<String, String>) {
+    app.core.whatsapp.drafting.remove(chat);
+    let text = match r {
+        Ok(t) if !t.trim().is_empty() => t,
+        Ok(_) => return,
+        Err(e) => {
+            eprintln!("luneod: whatsapp draft: {e}");
+            return;
+        }
+    };
+    // Answered or read meanwhile: the toast is gone, so is the reason for a draft.
+    let Some(m) = app.core.whatsapp.toast_msg.get(chat).cloned() else { return };
+    let Some(c) = app.core.whatsapp.chats.iter().find(|c| c.id == chat).cloned() else { return };
+    if c.preview_mine {
+        return;
+    }
+    app.core.whatsapp.ai_drafts.insert(chat.to_string(), text.clone());
+    if app.ui.chats.drafts.get(chat).is_none_or(|d| d.trim().is_empty()) {
+        app.ui.chats.drafts.insert(chat.to_string(), text.clone());
+    }
+    eprintln!("luneod: whatsapp: reply draft ready ({} chars)", text.chars().count());
+    show_toast(app, &c, &m, Some(&text));
+    changed(app);
+}
+
+/// Whether `text` is an AI draft for `chat` the user sends unchanged.
+pub fn is_ai_text(app: &App, chat: &str, text: &str) -> bool {
+    let t = text.trim();
+    app.core.whatsapp.ai_drafts.get(chat).is_some_and(|d| d.trim() == t) || app.ui.chats.suggested.as_deref().is_some_and(|s| s.trim() == t)
+}
+
+/// Sends a message; one the AI wrote (unchanged) starts with 🤖 when `[whatsapp] mark_ai` is on.
+pub fn send_reply(app: &mut App, chat: &str, text: &str) -> Result<(), String> {
+    let ai = is_ai_text(app, chat, text);
+    app.core.whatsapp.ai_drafts.remove(chat);
+    app.core.whatsapp.toast_msg.remove(chat);
+    if ai && app.core.config.whatsapp.mark_ai && !text.trim_start().starts_with('🤖') {
+        send_text(app, chat, &format!("🤖 {}", text.trim()))
+    } else {
+        send_text(app, chat, text)
+    }
 }
 
 /// A toast action of ours (`notify::invoke`): true when it was a WhatsApp toast.
 pub fn action(app: &mut App, nid: u32, key: &str) -> bool {
     let Some(chat) = app.core.whatsapp.toasts.remove(&nid) else { return false };
     match key {
-        "read" => mark_read(app, &chat),
+        "send_ai" => {
+            // The user's click is the confirmation; without a draft (stale) it only opens the chat.
+            match app.core.whatsapp.ai_drafts.get(&chat).cloned() {
+                Some(d) => {
+                    if let Err(e) = send_reply(app, &chat, &d) {
+                        eprintln!("luneod: whatsapp: {e}");
+                    } else if app.ui.chats.drafts.get(&chat).is_some_and(|x| x.trim() == d.trim()) {
+                        app.ui.chats.drafts.remove(&chat);
+                    }
+                    mark_read(app, &chat);
+                }
+                None => crate::palette::open_chat(app, &chat),
+            }
+        }
+        "read" => {
+            app.core.whatsapp.toast_msg.remove(&chat);
+            mark_read(app, &chat)
+        }
         _ => {
             crate::palette::open_chat(app, &chat);
         }
@@ -959,7 +1084,7 @@ pub fn action(app: &mut App, nid: u32, key: &str) -> bool {
 /// An inline reply to one of our toasts (`notify::reply`): true when it was ours.
 pub fn toast_reply(app: &mut App, nid: u32, text: &str) -> bool {
     let Some(chat) = app.core.whatsapp.toasts.remove(&nid) else { return false };
-    if let Err(e) = send_text(app, &chat, text) {
+    if let Err(e) = send_reply(app, &chat, text) {
         eprintln!("luneod: whatsapp reply: {e}");
     }
     mark_read(app, &chat);
@@ -985,6 +1110,7 @@ pub fn state(app: &App) -> Json {
         "viewer": crate::chatview::state(app),
         "dnd": crate::dnd::state(app),
         "control": crate::chatctl::state(app),
+        "drafts": { "on": app.core.config.whatsapp.drafts, "waiting": app.core.whatsapp.ai_drafts.len(), "asking": app.core.whatsapp.drafting.len() },
         "attachments": app.ui.chats.attach.values().map(Vec::len).sum::<usize>(),
         "picked": crate::chats::picked_count(app),
         "error": w.error,

@@ -79,7 +79,8 @@ pub fn seed(sh: &Shared) {
 
 /// The "phone": lines written to `phone-in` in the store directory arrive as messages the account
 /// wrote on its phone, in the own chat (`text`) or another one (`chat<TAB>text`). Tests of the
-/// control from the phone (M17c) use it; the file is read and removed every 300 ms.
+/// control from the phone (M17c) use it; `in<TAB>chat<TAB>text` arrives from the contact instead.
+/// The file is read and removed every 300 ms.
 pub fn phone(sh: &Arc<Shared>) {
     let s = sh.clone();
     let path = sh.dir.join("phone-in");
@@ -89,9 +90,14 @@ pub fn phone(sh: &Arc<Shared>) {
             let Ok(text) = std::fs::read_to_string(&path) else { continue };
             let _ = std::fs::remove_file(&path);
             for line in text.lines().filter(|l| !l.trim().is_empty()) {
+                // `in<TAB>chat<TAB>text`: the contact wrote it (tests of reply drafts, M17b).
+                let (mine, line) = match line.strip_prefix("in\t") {
+                    Some(rest) => (false, rest),
+                    None => (true, line),
+                };
                 let (chat, body) = line.split_once('\t').unwrap_or((OWN, line));
                 let id = format!("phone{}", crate::now_s() * 1000 + rand_ms());
-                s.store.lock().unwrap().put(chat, &id, crate::now_s(), true, "", &text_body(body), None, 1, false);
+                s.store.lock().unwrap().put(chat, &id, crate::now_s(), mine, "", &text_body(body), None, 1, !mine);
                 if let Some(m) = s.store.lock().unwrap().message(chat, &id) {
                     s.emit(json!({ "ev": "msg", "msg": m }));
                 }
