@@ -62,7 +62,8 @@ usage: luneo [--json] <command>   (luneo --version)
   journal [n]            newest journal entries
   actions                list actions with their params schema
   introspect             surfaces, state, config, actions as JSON
-  wait [--timeout S] COND  wait until introspect meets COND (default 5 s; exit 1 on timeout):
+  wait [--timeout S] COND  wait until introspect meets COND (default 5 s; exit 1 on timeout,
+                         3 when luneod isn't reachable or the connection fails):
                          PATH [OP VALUE] [&& …], e.g. 'ui.search.query == network',
                          'ui.search.results.0.title ~= Daumen', 'ui.panel.open == false';
                          OP: == != ~= (contains) > >= < <=; no OP: truthy
@@ -99,11 +100,23 @@ impl Conn {
     }
 
     fn call(&mut self, method: &str, params: Json) -> Result<Response, String> {
+        self.send(method, params)?;
+        self.response()
+    }
+
+    /// Writes a request. An error here means luneod never got it (safe to retry on a new connection).
+    fn send(&mut self, method: &str, params: Json) -> Result<u64, String> {
         let id = self.next;
         self.next += 1;
         let mut line = serde_json::to_vec(&Request { id, method: method.into(), params }).map_err(|e| e.to_string())?;
         line.push(b'\n');
         self.stream.write_all(&line).map_err(|e| e.to_string())?;
+        Ok(id)
+    }
+
+    /// The reply to the request sent last (events in between are skipped). An error here may come after
+    /// luneod ran the request.
+    fn response(&mut self) -> Result<Response, String> {
         loop {
             let v = self.read()?;
             if v.get("event").is_none() {
@@ -191,24 +204,31 @@ fn wait(args: &[String], raw_json: bool) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // Exit 3: no luneod, or the connection broke (1 stays "the condition didn't hold in time").
+    const NO_DAEMON: u8 = 3;
     let mut conn = match Conn::open() {
         Ok(c) => c,
         Err(e) => {
             eprintln!("luneo: {e}");
-            return ExitCode::FAILURE;
+            return ExitCode::from(NO_DAEMON);
         }
     };
     let start = std::time::Instant::now();
+    let limit = std::time::Duration::from_secs_f64(timeout);
     loop {
-        let state = match conn.call(method::INTROSPECT, Json::Null) {
-            Ok(Response { result: Some(r), .. }) => r,
-            Ok(_) => Json::Null,
+        // A luneod that stops answering ends the wait at its timeout, not never.
+        let left = limit.saturating_sub(start.elapsed()).max(std::time::Duration::from_millis(100));
+        let _ = conn.stream.set_read_timeout(Some(left));
+        let (state, late) = match conn.call(method::INTROSPECT, Json::Null) {
+            Ok(Response { result: Some(r), .. }) => (r, false),
+            Ok(_) => (Json::Null, false),
+            Err(_) if start.elapsed() >= limit => (Json::Null, true),
             Err(e) => {
                 eprintln!("luneo: {e}");
-                return ExitCode::FAILURE;
+                return ExitCode::from(NO_DAEMON);
             }
         };
-        let (ok, value) = cond.eval(&state);
+        let (ok, value) = if late { (false, Json::Null) } else { cond.eval(&state) };
         let ms = start.elapsed().as_millis();
         if ok || start.elapsed().as_secs_f64() >= timeout {
             if raw_json {

@@ -92,17 +92,18 @@ struct Server {
 }
 
 impl Server {
-    /// Calls luneod; reconnects once if it was restarted.
+    /// Calls luneod. A connection luneod closed (a restart) is replaced once, but only while the request
+    /// can't have reached it (connect or write failed): once written, an error is the answer, so a
+    /// changing call never runs twice. The next call reconnects.
     fn call(&mut self, m: &str, params: Json) -> Result<Json, String> {
         for attempt in 0..2 {
-            if self.conn.is_none() {
-                self.conn = Some(if self.guest { Conn::open_at(guest_socket()?)? } else { Conn::open()? });
-            }
-            match self.conn.as_mut().expect("set").call(m, params.clone()) {
-                Ok(r) if r.ok => return Ok(r.result.unwrap_or(Json::Null)),
-                Ok(r) => {
-                    return Err(r.error.map_or_else(|| "luneod failed".into(), |e| e.message));
-                }
+            let conn = match self.conn.take() {
+                Some(c) => c,
+                None => if self.guest { Conn::open_at(guest_socket()?)? } else { Conn::open()? },
+            };
+            let conn = self.conn.insert(conn);
+            match conn.send(m, params.clone()) {
+                Ok(_) => break,
                 Err(e) => {
                     self.conn = None;
                     if attempt == 1 {
@@ -111,7 +112,14 @@ impl Server {
                 }
             }
         }
-        unreachable!()
+        match self.conn.as_mut().expect("sent").response() {
+            Ok(r) if r.ok => Ok(r.result.unwrap_or(Json::Null)),
+            Ok(r) => Err(r.error.map_or_else(|| "luneod failed".into(), |e| e.message)),
+            Err(e) => {
+                self.conn = None;
+                Err(e)
+            }
+        }
     }
 
     /// A resource's text: a read-only tool's reply, or a file luneod names.
@@ -213,13 +221,29 @@ fn guest_socket() -> Result<std::path::PathBuf, String> {
 /// Prepended to the instructions of `luneo mcp --guest`.
 const GUEST_NOTE: &str = "GUEST DESKTOP: these tools act on an isolated nested Hyprland with its own luneod (scripts/guest.sh), not on the user's screen. Its keyboard, pointer and focus are its own: input here never reaches the user, and access needs no grant. Actions that would reach the real system (audio, Bluetooth, network, drives, media, music, power and session, lock, brightness, the user's agent sessions) are refused. ";
 
+/// How long requests the client sent before closing stdin may still run.
+const GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
 pub fn serve(profile: Option<String>, guest: bool) -> ExitCode {
     let session = std::env::var("LUNEO_SESSION").ok().and_then(|s| s.parse().ok());
     let mut srv = Server { guest, conn: None, session, agent: None, profile };
-    let stdin = std::io::stdin();
+    // stdin on its own thread: the end of the client is noticed while a call waits in luneod (a grant or a
+    // confirmation question). After a short grace the process exits; that closes the luneod connection, and
+    // luneod ends the grant and drops the questions this client left.
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            if tx.send(line).is_err() {
+                return;
+            }
+        }
+        drop(tx);
+        std::thread::sleep(GRACE);
+        std::process::exit(0);
+    });
     let mut out = std::io::stdout().lock();
-    for line in stdin.lock().lines() {
-        let Ok(line) = line else { break };
+    for line in rx {
         if line.trim().is_empty() {
             continue;
         }
@@ -229,9 +253,9 @@ pub fn serve(profile: Option<String>, guest: bool) -> ExitCode {
             }
             Ok(v) => {
                 let id = v.get("id").cloned();
-                let m = v["method"].as_str().unwrap_or("");
-                // Notifications (initialized, cancelled …) and stray responses get no reply.
-                id.map(|id| match srv.handle(m, &v["params"]) {
+                // Notifications (initialized, cancelled …: no id) and the client's responses to us (no method)
+                // get no reply.
+                v["method"].as_str().zip(id).map(|(m, id)| match srv.handle(m, &v["params"]) {
                     Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
                     Err((code, message)) => {
                         json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
