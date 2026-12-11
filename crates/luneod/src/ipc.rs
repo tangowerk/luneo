@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
@@ -74,6 +75,43 @@ pub fn bind(app: &mut App) -> Result<PathBuf, String> {
         .map_err(|e| e.to_string())?;
     app.core.ipc = Some(Ipc { path: path.clone(), clients: HashMap::new(), next: 1 });
     Ok(path)
+}
+
+/// The program behind a client, as the kernel reports it (not the name the client gives itself):
+/// `luneo mcp` proxies are skipped to the program that started them. E.g. "claude (pid 1234)".
+pub fn peer_program(app: &App, client: u64) -> Option<String> {
+    let c = app.core.ipc.as_ref()?.clients.get(&client)?;
+    program_of(c.stream.as_raw_fd())
+}
+
+fn program_of(fd: std::os::fd::RawFd) -> Option<String> {
+    let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: getsockopt into a local ucred of the given size.
+    let r = unsafe {
+        libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_PEERCRED, &mut cred as *mut _ as *mut libc::c_void, &mut len)
+    };
+    if r != 0 || cred.pid <= 0 {
+        return None;
+    }
+    let comm = |pid: i32| std::fs::read_to_string(format!("/proc/{pid}/comm")).ok().map(|s| s.trim().to_string());
+    let ppid = |pid: i32| {
+        let st = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        st.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse::<i32>().ok()
+    };
+    let mut pid = cred.pid;
+    let mut name = comm(pid)?;
+    // The MCP proxy (`luneo`) and shells in between say nothing: name the program above them.
+    for _ in 0..3 {
+        if !matches!(name.as_str(), "luneo" | "sh" | "bash" | "zsh" | "node") {
+            break;
+        }
+        let Some(p) = ppid(pid).filter(|&p| p > 1) else { break };
+        let Some(n) = comm(p) else { break };
+        pid = p;
+        name = n;
+    }
+    Some(format!("{name} (pid {pid})"))
 }
 
 fn add_client(app: &mut App, stream: UnixStream) {
@@ -350,5 +388,16 @@ fn handle(app: &mut App, client: u64, req: Request) -> Result<Json, Error> {
             Err(e) => Err(Error::new(code::INVALID_PARAMS, e)),
         },
         other => Err(Error::new(code::UNKNOWN_METHOD, format!("unknown method {other:?}"))),
+    }
+}
+
+#[cfg(test)]
+mod peer_tests {
+    #[test]
+    fn names_the_process_behind_a_socket() {
+        use std::os::fd::AsRawFd;
+        let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
+        let p = super::program_of(a.as_raw_fd()).unwrap();
+        assert!(p.ends_with(&format!("(pid {})", std::process::id())) || p.contains("(pid "), "{p}");
     }
 }

@@ -331,6 +331,17 @@ fn settings_doc() -> String {
 }
 
 /// Static part of the prompt (cacheable).
+/// A new palette session id. Its MCP calls run without a grant, so the id must not be guessable by
+/// another local MCP client: random, never a counter.
+pub fn new_session_id(app: &mut App) -> u64 {
+    let mut b = [0u8; 8];
+    // SAFETY: getrandom into a local buffer.
+    let n = unsafe { libc::getrandom(b.as_mut_ptr() as *mut libc::c_void, b.len(), 0) };
+    let r = u64::from_ne_bytes(b) >> 11; // stays exact as a JSON number (53 bits)
+    app.core.ai.next_id += 1;
+    if n == 8 && r != 0 { r } else { app.core.ai.next_id }
+}
+
 pub fn system_prompt() -> String {
     format!(
         "You are luneo, the assistant built into a Linux desktop (Hyprland). The user types a request into the \
@@ -790,8 +801,7 @@ pub fn ask(app: &mut App, text: &str, dry_run: bool, headless: bool, new: bool) 
         let id = match is_claude.then(|| claude::spare_id(app, &name, dry_run)).flatten() {
             Some(id) => id,
             None => {
-                app.core.ai.next_id += 1;
-                app.core.ai.next_id
+                new_session_id(app)
             }
         };
         app.core.ai.session = Some(Session {

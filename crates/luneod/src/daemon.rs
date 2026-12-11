@@ -400,6 +400,7 @@ pub fn run() -> Result<(), String> {
     crate::dictate::warm(&mut app);
     crate::whatsapp::start(&mut app);
     crate::capture::agent::clean();
+    private_cache();
     crate::ai::claude::ensure_spare(&mut app);
     crate::capture::testmon::clean(&mut app);
     status::sys_changed(&mut app);
@@ -417,4 +418,15 @@ pub fn run() -> Result<(), String> {
     }
     eprintln!("luneod: exiting");
     Ok(())
+}
+
+/// luneo's cache (voice recordings, chat media, covers) is the user's alone: 0700.
+fn private_cache() {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"));
+    let dir = base.join("luneo");
+    let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir);
+    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
 }

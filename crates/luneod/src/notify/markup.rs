@@ -146,7 +146,14 @@ pub fn parse(body: &str) -> (Vec<Span>, String) {
             ("i" | "em", true) => dec(&mut i),
             ("u", false) => u += 1,
             ("u", true) => dec(&mut u),
-            ("a", false) => link = attr(inner, "href").filter(|h| !h.is_empty()),
+            // Only web and mail links: a sender must not make a click open a local file or program
+            // (file://, custom schemes handled by some app).
+            ("a", false) => {
+                link = attr(inner, "href").filter(|h| {
+                    let l = h.trim_start().to_ascii_lowercase();
+                    l.starts_with("https://") || l.starts_with("http://") || l.starts_with("mailto:")
+                })
+            }
             ("a", true) => link = None,
             ("br", _) => push("\n", b, i, u, &link),
             ("img", false) => {

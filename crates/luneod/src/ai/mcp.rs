@@ -250,9 +250,11 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
         crate::capture::control::sync(app);
         return granted_call(app, client, req, &p.tool, args);
     }
+    // The name is the client's own claim; the program behind the connection is the kernel's.
+    let who = crate::ipc::peer_program(app, client).map_or(String::new(), |p| format!("{p} · "));
     let pending = Pending {
         effect: format!("let {agent} control the desktop"),
-        detail: GRANT_DETAIL.into(),
+        detail: format!("{who}{GRANT_DETAIL}"),
         kind: PendingKind::Grant { client, req, tool: p.tool.clone(), args, agent: agent.clone() },
     };
     ask_external(app, pending, agent.clone(), format!("{agent} wants to control the desktop"))
@@ -690,8 +692,7 @@ fn ask_external(app: &mut App, pending: Pending, agent: String, ask: String) -> 
         }
         _ => {}
     }
-    app.core.ai.next_id += 1;
-    let id = app.core.ai.next_id;
+    let id = super::new_session_id(app);
     app.core.ai.session = Some(Session {
         id,
         provider: agent.clone(),

@@ -191,8 +191,7 @@ pub fn ensure_spare(app: &mut App) {
     if failures >= 3 {
         return;
     }
-    app.core.ai.next_id += 1;
-    let id = app.core.ai.next_id;
+    let id = super::new_session_id(app);
     match spawn(app, id, false, None, &p) {
         Ok(run) => app.core.ai.spare = Some(Spare { run, key, failures }),
         Err(e) => eprintln!("luneod: claude: warm process: {e}"),
