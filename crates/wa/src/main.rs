@@ -171,6 +171,21 @@ fn history(sh: &Shared, hs: &wa::HistorySync) {
             // Counts only: what the phone sent for the chat, how much was new, and how old (days).
             let ts: Vec<i64> = c.messages.iter().filter_map(|hm| hm.message.as_option()?.message_timestamp.map(|t| t as i64)).collect();
             let age = |t: Option<&i64>| t.map_or(-1, |t| (now_s() - t) / 86400);
+            // Why messages drop out: no body (system lines like "X added Y"), or nothing to show.
+            let mut why = std::collections::BTreeMap::<String, u32>::new();
+            for hm in &c.messages {
+                let Some(w) = hm.message.as_option() else { continue };
+                let k = match w.message.as_option() {
+                    None => format!("stub {:?}", w.message_stub_type),
+                    Some(m) => match body::effect(m) {
+                        Effect::Show(b) => format!("show {}", b.kind),
+                        Effect::Skip => "skip".into(),
+                        _ => "change".into(),
+                    },
+                };
+                *why.entry(k).or_default() += 1;
+            }
+            eprintln!("luneo-wa: older messages by kind: {why:?}");
             let anchor = sh.store.lock().unwrap().oldest(&chat).map(|a| (now_s() - a.2) / 86400);
             eprintln!(
                 "luneo-wa: older messages: phone sent {} ({} new), ages {}..{} days, oldest stored {:?} days",
