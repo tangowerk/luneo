@@ -58,7 +58,9 @@ impl Shared {
     fn status(&self, state: &str) {
         let (chats, msgs, since) = self.store.lock().unwrap().counts();
         let (chunks, hc, hm) = *self.hist.lock().unwrap();
-        self.emit(json!({ "ev": "status", "state": state, "chats": chats, "messages": msgs, "since": since,
+        // The own chat ("Message yourself") exists before it has any message.
+        let own_chat = self.own().first().cloned().unwrap_or_default();
+        self.emit(json!({ "ev": "status", "state": state, "own_chat": own_chat, "chats": chats, "messages": msgs, "since": since,
             "history": { "chunks": chunks, "chats": hc, "messages": hm } }));
     }
 }
