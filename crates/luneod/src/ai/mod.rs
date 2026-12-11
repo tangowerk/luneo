@@ -227,15 +227,20 @@ fn tool_name(action: &str) -> String {
 }
 
 /// Inlines `$ref`s to `$defs`, drops `format` and `true` schemas (portable across providers).
+/// A recursive type stops after a few levels as an open object (a recursive schema once
+/// overflowed the stack at start).
 fn portable(schema: &Json) -> Json {
-    fn walk(v: &Json, defs: &Json) -> Json {
+    fn walk(v: &Json, defs: &Json, depth: u32) -> Json {
+        if depth > 24 {
+            return json!({ "type": "object" });
+        }
         match v {
             Json::Bool(true) => json!({}),
             Json::Object(m) => {
                 if let Some(r) = m.get("$ref").and_then(Json::as_str)
                     && let Some(name) = r.strip_prefix("#/$defs/")
                 {
-                    let mut inner = walk(&defs[name], defs);
+                    let mut inner = walk(&defs[name], defs, depth + 4);
                     if let (Some(d), Some(o)) = (m.get("description"), inner.as_object_mut()) {
                         o.insert("description".into(), d.clone());
                     }
@@ -246,16 +251,16 @@ fn portable(schema: &Json) -> Json {
                     if k == "$defs" || k == "format" || k == "$schema" {
                         continue;
                     }
-                    out.insert(k.clone(), walk(x, defs));
+                    out.insert(k.clone(), walk(x, defs, depth + 1));
                 }
                 Json::Object(out)
             }
-            Json::Array(a) => Json::Array(a.iter().map(|x| walk(x, defs)).collect()),
+            Json::Array(a) => Json::Array(a.iter().map(|x| walk(x, defs, depth + 1)).collect()),
             other => other.clone(),
         }
     }
     let defs = schema.get("$defs").cloned().unwrap_or(Json::Null);
-    let mut s = walk(schema, &defs);
+    let mut s = walk(schema, &defs, 0);
     if s.get("type").is_none() {
         s["type"] = json!("object");
     }
@@ -1425,6 +1430,13 @@ pub fn state(app: &App) -> Json {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recursive_schemas_stop() {
+        let s = json!({ "$ref": "#/$defs/T", "$defs": { "T": { "type": "object", "properties": { "next": { "$ref": "#/$defs/T" } } } } });
+        let p = portable(&s);
+        assert_eq!(p["properties"]["next"]["type"], "object");
+    }
 
     #[test]
     fn tool_schemas_are_portable() {

@@ -42,6 +42,7 @@ pub enum Target {
     Run(String, serde_json::Value),
     /// Fold out details below the body (the item stays): the button then reads `label` and
     /// runs `then` (crash toasts: plain words first, the technical part on demand).
+    #[schemars(skip)]
     Expand { details: String, label: String, then: Box<Target> },
 }
 
