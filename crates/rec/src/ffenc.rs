@@ -125,16 +125,31 @@ impl FfEnc {
         if kind == Kind::Vaapi {
             cmd.args(["-vaapi_device", node]);
         }
+        // Frames come as they are captured (VFR: none while the screen stands still). Raw video
+        // carries no times, so ffmpeg stamps each frame with the wall clock when it reads it,
+        // which keeps the forced keyframes below on media time rather than on frame counts.
+        cmd.args(["-use_wallclock_as_timestamps", "1"]);
         cmd.args(["-f", "rawvideo", "-pix_fmt", "nv12", "-s", &format!("{aw}x{ah}"), "-framerate", &fps.to_string()]);
         cmd.args(["-i", "pipe:0"]);
         let mut args = encoder_args(kind, codec, qp, fps.max(1) * 2);
+        // Frames read in one burst share a stamp (1/fps steps): keep them strictly increasing.
+        let mut pre = "setpts=if(isnan(PREV_OUTPTS)\\,PTS\\,max(PTS\\,PREV_OUTPTS+1))".to_string();
         if aw != w || ah != h {
-            // Crop the alignment padding first (both filters run before any upload).
-            let crop = format!("crop={w}:{h}:0:0");
-            match args.iter().position(|a| a == "-vf") {
-                Some(i) => args[i + 1] = format!("{crop},{}", args[i + 1]),
-                None => args.splice(0..0, ["-vf".to_string(), crop]).for_each(drop),
-            }
+            // Crop the alignment padding first (the filters run before any upload).
+            pre = format!("{pre},crop={w}:{h}:0:0");
+        }
+        match args.iter().position(|a| a == "-vf") {
+            Some(i) => args[i + 1] = format!("{pre},{}", args[i + 1]),
+            None => args.splice(0..0, ["-vf".to_string(), pre]).for_each(drop),
+        }
+        // Exactly one output frame per input frame (no CFR duplicates: `collect` counts them),
+        // and a keyframe at least every 2 s of media time even when frames are minutes apart
+        // (`-g` counts frames only). A keyframe starts the next MP4 fragment.
+        args.extend(["-fps_mode".into(), "passthrough".into()]);
+        let keys = "expr:if(isnan(prev_forced_t),gte(t,2),gte(t-prev_forced_t,2))";
+        args.extend(["-force_key_frames".into(), keys.into()]);
+        if kind == Kind::X264 {
+            args.extend(["-forced-idr".into(), "1".into()]);
         }
         cmd.args(&args);
         cmd.args(["-f", if codec == Codec::H265 { "hevc" } else { "h264" }, "pipe:1"]);
