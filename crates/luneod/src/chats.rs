@@ -76,7 +76,13 @@ pub fn shown(app: &App) -> Vec<Chat> {
         .whatsapp
         .chats
         .iter()
-        .filter(|c| if q.is_empty() { !c.archived } else { c.name.to_lowercase().contains(&q) || c.preview.to_lowercase().contains(&q) })
+        .filter(|c| {
+            if q.is_empty() {
+                !c.archived
+            } else {
+                display_name(c).to_lowercase().contains(&q) || c.name.to_lowercase().contains(&q) || c.preview.to_lowercase().contains(&q)
+            }
+        })
         .cloned()
         .collect()
 }

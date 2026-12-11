@@ -196,11 +196,24 @@ pub struct WhatsappCfg {
     pub suggest: bool,
     /// Voice messages are transcribed by the dictation service ([dictation] endpoint) when they arrive or show.
     pub transcribe: bool,
+    /// Commands from the phone: a message in the own chat ("Message yourself") starting with
+    /// `control_word` (e.g. `luneo status`) runs one of a fixed list; luneo answers there.
+    pub control: bool,
+    /// The word that starts a command in the own chat.
+    pub control_word: String,
 }
 
 impl Default for WhatsappCfg {
     fn default() -> Self {
-        WhatsappCfg { enabled: false, notify: true, read_receipts: true, suggest: true, transcribe: true }
+        WhatsappCfg {
+            enabled: false,
+            notify: true,
+            read_receipts: true,
+            suggest: true,
+            transcribe: true,
+            control: false,
+            control_word: "luneo".into(),
+        }
     }
 }
 

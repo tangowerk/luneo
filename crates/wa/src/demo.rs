@@ -77,6 +77,30 @@ pub fn seed(sh: &Shared) {
     }
 }
 
+/// The "phone": lines written to `phone-in` in the store directory arrive as messages the account
+/// wrote on its phone, in the own chat (`text`) or another one (`chat<TAB>text`). Tests of the
+/// control from the phone (M17c) use it; the file is read and removed every 300 ms.
+pub fn phone(sh: &Arc<Shared>) {
+    let s = sh.clone();
+    let path = sh.dir.join("phone-in");
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            let _ = std::fs::remove_file(&path);
+            for line in text.lines().filter(|l| !l.trim().is_empty()) {
+                let (chat, body) = line.split_once('\t').unwrap_or((OWN, line));
+                let id = format!("phone{}", crate::now_s() * 1000 + rand_ms());
+                s.store.lock().unwrap().put(chat, &id, crate::now_s(), true, "", &text_body(body), None, 1, false);
+                if let Some(m) = s.store.lock().unwrap().message(chat, &id) {
+                    s.emit(json!({ "ev": "msg", "msg": m }));
+                }
+                s.emit_chat(chat);
+            }
+        }
+    });
+}
+
 /// Handles a command in demo mode; None: not a demo-specific command.
 pub fn command(sh: &Arc<Shared>, cmd: &str, v: &Value) -> Option<Value> {
     let chat = v["chat"].as_str().unwrap_or("").to_string();

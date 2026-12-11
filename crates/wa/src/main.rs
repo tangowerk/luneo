@@ -774,6 +774,9 @@ fn main() {
         });
         let mut link = None;
         // A stored session connects at once; without one nothing touches the network until `link`.
+        if demo > 0 {
+            demo::phone(&sh);
+        }
         if demo == 1 {
             demo::seed(&sh);
             sh.status("connected");

@@ -73,6 +73,8 @@ pub struct Core {
     pub dictate: crate::dictate::State,
     /// WhatsApp (B-116).
     pub whatsapp: crate::whatsapp::State,
+    /// Control from the phone through the own chat (M17c).
+    pub chatctl: crate::chatctl::Ctl,
 }
 
 /// Makes `cfg` the running config.

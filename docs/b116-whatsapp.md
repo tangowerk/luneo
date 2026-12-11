@@ -154,6 +154,33 @@ own chat only, SIGTERM stops.
 - Not yet: dropping on the chat list (pick the chat first), dragging out videos/documents not
   downloaded yet, sending voice messages.
 
+## Control from the phone (M17c, B-118, 2026-12-11)
+
+Setup → WhatsApp → "Control from your phone" (`[whatsapp] control`, default off;
+`control_word`, default `luneo`). A message the account writes into its own chat
+("Message yourself") whose first word is the control word runs a command; luneo answers in
+the same chat, prefixed `luneo:` (so its answers never trigger again). chatctl.rs.
+
+- Only the own chat, only messages written by the account (`mine`), only text, only messages
+  younger than 2 minutes (history and resyncs never run), each message id once.
+- At most 6 commands a minute; beyond that one "too many commands" answer, then silence.
+- Commands: `help`, `status` (lock state, battery, volume, what plays, unread chats, DND),
+  `lock`, `volume 30|+10|-10` (no number: the level), `mute`, `unmute`, `play`/`pause`,
+  `next`, `previous`, `dnd on|off`, `notify <text>` (a toast "From your phone"),
+  `screenshot` (the focused monitor as an image into the own chat; refused while locked),
+  `ask <question>` (the configured AI provider answers in the chat). Some German words work
+  too (hilfe, sperren, lautstärke, weiter, zurück, zeig, frag, bildschirm).
+- Refused on purpose: shutdown, reboot, logout, suspend, hibernate, sending to others, unlink
+  (irreversible or reaching other people stay at the desk). Actions run through
+  `actions::run` with journal, so `luneo undo` reverts a volume change.
+- Introspect `.whatsapp.control {on, word, log[{at, cmd, outcome}]}` (last 20; the journal
+  logs the command word and outcome, never the message text).
+- Guest test: the demo luneo-wa reads `phone-in` in its store dir
+  (`$XDG_RUNTIME_DIR/luneo-guest/state/luneo/whatsapp/phone-in`) every 300 ms; each line
+  arrives as a message the account wrote on its phone (own chat, or `chat<TAB>text`). Don't test
+  volume/mute/media there: the guest's audio is the host's PipeWire and internal actions are not
+  guest-blocked.
+
 ## Encryption at rest (deferred, 2026-12-11)
 - Checked: the disk has no LUKS and the system runs no Secret Service (gnome-keyring is not installed
   since the 2026-12-04 reinstall). A key file next to the store would protect nothing.

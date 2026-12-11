@@ -21,6 +21,7 @@ enum Row {
     Receipts,
     Suggest,
     Transcribe,
+    Control,
     Unlink,
 }
 
@@ -44,18 +45,18 @@ fn linked(app: &App) -> bool {
 }
 
 fn rows(app: &App) -> Vec<Row> {
-    if linked(app) { vec![Row::Status, Row::Notify, Row::Receipts, Row::Suggest, Row::Transcribe, Row::Unlink] } else { vec![Row::Status, Row::Link] }
+    if linked(app) { vec![Row::Status, Row::Notify, Row::Receipts, Row::Suggest, Row::Transcribe, Row::Control, Row::Unlink] } else { vec![Row::Status, Row::Link] }
 }
 
 /// Navigation counts: (settings changed, settings).
 pub fn counts(app: &App) -> (usize, usize) {
     let (c, d) = (&app.core.config.whatsapp, crate::config::WhatsappCfg::default());
     let changed =
-        [c.enabled != d.enabled, c.notify != d.notify, c.read_receipts != d.read_receipts, c.suggest != d.suggest, c.transcribe != d.transcribe]
+        [c.enabled != d.enabled, c.notify != d.notify, c.read_receipts != d.read_receipts, c.suggest != d.suggest, c.transcribe != d.transcribe, c.control != d.control]
             .iter()
             .filter(|x| **x)
             .count();
-    (changed, 5)
+    (changed, 6)
 }
 
 fn set(app: &mut App, key: &str, value: Json) {
@@ -84,6 +85,10 @@ fn act(app: &mut App, r: Row) {
         Row::Transcribe => {
             let v = !app.core.config.whatsapp.transcribe;
             set(app, "whatsapp.transcribe", json!(v));
+        }
+        Row::Control => {
+            let v = !app.core.config.whatsapp.control;
+            set(app, "whatsapp.control", json!(v));
         }
         Row::Link if !armed => app.ui.setup.whatsapp.armed = Some(r),
         Row::Link => {
@@ -132,7 +137,7 @@ pub fn click(app: &mut App, hit: &Hit) {
         }
         // A toggle switches on the first click; Link and Unlink ask on the first and act on the second.
         if let Some(row) = rows(app).get(r).copied()
-            && (again || matches!(row, Row::Notify | Row::Receipts | Row::Suggest | Row::Transcribe | Row::Link | Row::Unlink))
+            && (again || matches!(row, Row::Notify | Row::Receipts | Row::Suggest | Row::Transcribe | Row::Control | Row::Link | Row::Unlink))
         {
             act(app, row);
         }
@@ -152,7 +157,7 @@ pub fn hint(app: &App) -> &'static str {
         (Some(Row::Link), None) => "enter link · tab sections",
         (Some(Row::Unlink), Some(_)) => "enter: unlink and delete · esc cancel",
         (Some(Row::Unlink), None) => "enter unlink · tab sections",
-        (Some(Row::Notify | Row::Receipts | Row::Suggest | Row::Transcribe), _) => "space on/off · tab sections",
+        (Some(Row::Notify | Row::Receipts | Row::Suggest | Row::Transcribe | Row::Control), _) => "space on/off · tab sections",
         _ => "tab sections · esc back",
     }
 }
@@ -339,6 +344,21 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                     "by the dictation server set in [dictation]"
                 };
                 meaning(c, m);
+            }
+            Row::Control => {
+                label(c, "Control from your phone");
+                let word = &wc.control_word;
+                what(c, &format!("write \"{word} status\" in your own chat"));
+                toggle(c, wc.control);
+                let last = app.core.chatctl.log.back().map(|(_, w, o)| (w.clone(), o.split(':').next().unwrap_or("").to_string()));
+                let m = if !wc.control {
+                    "messages in your own chat are only shown".to_string()
+                } else if let Some((w, o)) = last {
+                    format!("last: {word} {w} ({o})")
+                } else {
+                    format!("\"{word} help\" lists the commands; nothing irreversible")
+                };
+                meaning(c, &m);
             }
             Row::Unlink => {
                 label(c, "Unlink");

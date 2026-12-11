@@ -442,6 +442,7 @@ fn event(app: &mut App, v: Json) {
             if m.kind == "image" && m.media && !m.deleted && viewing {
                 want_preview(app, &m.chat, &m.id);
             }
+            crate::chatctl::message(app, &m);
             changed(app);
         }
         // A stored message changed (its transcript): replace it, no toast.
@@ -959,6 +960,7 @@ pub fn state(app: &App) -> Json {
         "previews": { "loading": w.previews.len(), "failed": w.preview_failed.len() },
         "viewer": crate::chatview::state(app),
         "dnd": crate::dnd::state(app),
+        "control": crate::chatctl::state(app),
         "attachments": app.ui.chats.attach.values().map(Vec::len).sum::<usize>(),
         "picked": crate::chats::picked_count(app),
         "error": w.error,
