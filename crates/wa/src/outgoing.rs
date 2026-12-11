@@ -2,8 +2,10 @@
 //! (images as JPEG), with the small inline thumbnail and the size/length recipients see first.
 //! Uses ffmpeg/ffprobe (luneo's media viewer needs them anyway); without them images still go
 //! out as JPEG when they are JPEG already, everything else as a document.
+use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// Largest file sent (read into memory for encryption).
 pub const MAX_BYTES: u64 = 100 << 20;
@@ -58,32 +60,52 @@ pub fn mime_of(ext: &str) -> &'static str {
     }
 }
 
+/// Longest a single ffmpeg/ffprobe run may take (a broken or huge file must not hold the send).
+const CHILD_LIMIT: Duration = Duration::from_secs(120);
+
+/// Runs a child to its end: (succeeded, stdout). Killed after `limit` (then None).
+fn output(mut cmd: Command, limit: Duration) -> Option<(bool, Vec<u8>)> {
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut out = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        let _ = out.read_to_end(&mut v);
+        v
+    });
+    let end = Instant::now() + limit;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(50)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                eprintln!("luneo-wa: {:?} took longer than {} s, stopped", cmd.get_program(), limit.as_secs());
+                break None;
+            }
+        }
+    };
+    let data = reader.join().ok()?;
+    Some((status?.success(), data))
+}
+
 /// ffmpeg reading `input`, writing one encoded output to stdout.
 fn ffmpeg(input: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    let out = Command::new("ffmpeg")
-        .args(["-v", "error", "-nostdin", "-i"])
-        .arg(input)
-        .args(args)
-        .arg("-")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    (out.status.success() && !out.stdout.is_empty()).then_some(out.stdout)
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-v", "error", "-nostdin", "-i"]).arg(input).args(args).arg("-");
+    output(cmd, CHILD_LIMIT).filter(|(ok, d)| *ok && !d.is_empty()).map(|(_, d)| d)
 }
 
 /// Width, height and seconds of the first video stream (or of the file, for audio).
 fn probe(path: &Path) -> (Option<(u32, u32)>, f64) {
-    let Ok(out) = Command::new("ffprobe")
-        .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height:format=duration", "-of", "default=nw=1"])
-        .arg(path)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-    else {
+    let mut cmd = Command::new("ffprobe");
+    cmd.args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height:format=duration", "-of", "default=nw=1"])
+        .arg(path);
+    // ffprobe's exit status is ignored: the fields it printed still count.
+    let Some((_, out)) = output(cmd, CHILD_LIMIT) else {
         return (None, 0.0);
     };
-    let s = String::from_utf8_lossy(&out.stdout);
+    let s = String::from_utf8_lossy(&out);
     let get = |k: &str| s.lines().find_map(|l| l.strip_prefix(k)).map(str::trim);
     let size = get("width=").zip(get("height=")).and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
     (size, get("duration=").and_then(|d| d.parse().ok()).unwrap_or(0.0))
@@ -131,7 +153,10 @@ pub fn prepare(path: &Path) -> Result<Prepared, String> {
             }
         };
         let size = jpeg_size(&data);
-        let tmp = std::env::temp_dir().join(format!("luneo-wa-out-{}.jpg", std::process::id()));
+        // Unique per send: files of several chats may be prepared at once.
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = std::env::temp_dir().join(format!("luneo-wa-out-{}-{n}.jpg", std::process::id()));
         let thumb = std::fs::write(&tmp, &data).ok().and_then(|_| ffmpeg(&tmp, THUMB));
         let _ = std::fs::remove_file(&tmp);
         return Ok(Prepared { kind: "image", mime: "image/jpeg".into(), data, thumb, size, secs: 0, name, waveform: None });
@@ -246,6 +271,18 @@ mod tests {
         let wf = r.waveform.unwrap();
         assert_eq!(wf.len(), 64);
         assert!(wf.iter().all(|&v| v > 80));
+    }
+
+    #[test]
+    fn slow_children_are_stopped() {
+        let mut cmd = Command::new("sleep");
+        cmd.arg("30");
+        let t = Instant::now();
+        assert!(output(cmd, Duration::from_millis(200)).is_none());
+        assert!(t.elapsed() < Duration::from_secs(5));
+        let mut cmd = Command::new("echo");
+        cmd.arg("hi");
+        assert_eq!(output(cmd, CHILD_LIMIT), Some((true, b"hi\n".to_vec())));
     }
 
     #[test]

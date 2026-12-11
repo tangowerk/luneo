@@ -123,6 +123,12 @@ pub fn command(sh: &Arc<Shared>, cmd: &str, v: &Value) -> Option<Value> {
             json!({ "ok": true })
         }
         "unlink" => {
+            // Like a real unlink: nothing of the demo account stays.
+            if let Ok(st) = crate::store::Store::open(std::path::Path::new(":memory:")) {
+                *sh.store.lock().unwrap() = st;
+            }
+            sh.own.lock().unwrap().clear();
+            *sh.hist.lock().unwrap() = (0, 0, 0);
             sh.status("unlinked");
             json!({ "ok": true })
         }
@@ -132,6 +138,7 @@ pub fn command(sh: &Arc<Shared>, cmd: &str, v: &Value) -> Option<Value> {
                 return Some(json!({ "ok": false, "error": "empty" }));
             }
             let id = format!("demo{}", crate::now_s() * 1000 + rand_ms());
+            let reply_id = id.clone();
             sh.store.lock().unwrap().put(&chat, &id, crate::now_s(), true, "", &text_body(&text), None, 1, false);
             if let Some(m) = sh.store.lock().unwrap().message(&chat, &id) {
                 sh.emit(json!({ "ev": "msg", "msg": m }));
@@ -153,7 +160,7 @@ pub fn command(sh: &Arc<Shared>, cmd: &str, v: &Value) -> Option<Value> {
                     s.emit_chat(&chat);
                 });
             }
-            json!({ "ok": true, "id": "demo" })
+            json!({ "ok": true, "id": reply_id })
         }
         "send_file" => {
             let path = std::path::PathBuf::from(v["path"].as_str().unwrap_or(""));
@@ -221,8 +228,12 @@ pub fn command(sh: &Arc<Shared>, cmd: &str, v: &Value) -> Option<Value> {
                         vec!["-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "6", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac"],
                     )
                 };
+                // Into a temporary file first: luneod must never see a half-written one.
+                let tmp = crate::tmp_beside(&path).with_extension(path.extension().and_then(|e| e.to_str()).unwrap_or("bin"));
                 let ok = path.exists()
-                    || std::process::Command::new("ffmpeg").args(["-nostdin", "-loglevel", "error", "-y"]).args(&args).arg(&path).status().is_ok_and(|s| s.success());
+                    || (std::process::Command::new("ffmpeg").args(["-nostdin", "-loglevel", "error", "-y"]).args(&args).arg(&tmp).status().is_ok_and(|s| s.success())
+                        && std::fs::rename(&tmp, &path).is_ok());
+                let _ = std::fs::remove_file(&tmp);
                 return Some(if ok {
                     json!({ "ok": true, "path": path, "mime": if kind == "image" { "image/png" } else { "video/mp4" }, "id": id, "chat": chat })
                 } else {
@@ -231,13 +242,16 @@ pub fn command(sh: &Arc<Shared>, cmd: &str, v: &Value) -> Option<Value> {
             }
             let voice = kind == "voice";
             let path = sh.dir.join(format!("demo-{}.wav", id.replace(|c: char| !c.is_ascii_alphanumeric(), "")));
+            let tmp = crate::tmp_beside(&path);
             let spoken = voice
                 && std::process::Command::new("espeak-ng")
                     .args(["-v", "de", "-w"])
-                    .arg(&path)
+                    .arg(&tmp)
                     .arg("Ich bin gleich da, bring bitte Brot mit.")
                     .status()
-                    .is_ok_and(|s| s.success());
+                    .is_ok_and(|s| s.success())
+                && std::fs::rename(&tmp, &path).is_ok();
+            let _ = std::fs::remove_file(&tmp);
             if spoken {
                 json!({ "ok": true, "path": path, "mime": "audio/wav", "id": id, "chat": chat })
             } else {

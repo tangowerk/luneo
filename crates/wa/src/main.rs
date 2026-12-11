@@ -90,15 +90,14 @@ fn wmi_status(s: Option<i32>) -> u8 {
 
 /// Applies one message (history or live) to the store; returns the chat that changed.
 #[allow(clippy::too_many_arguments)]
-fn apply(sh: &Shared, chat: &str, id: &str, ts: i64, mine: bool, sender: &str, m: &wa::Message, status: u8, live: bool) -> Option<String> {
-    let st = sh.store.lock().unwrap();
+fn apply(st: &Store, chat: &str, id: &str, ts: i64, mine: bool, sender: &str, m: &wa::Message, status: u8, live: bool) -> Option<String> {
     match body::effect(m) {
         Effect::Show(b) => {
             let raw = b.media.then(|| m.get_base_message().encode_to_vec());
             st.put(chat, id, ts, mine, if mine { "" } else { sender }, &b, raw.as_deref(), status, live && !mine).then(|| chat.to_string())
         }
         Effect::Revoke(t) => st.revoke(chat, &t).then(|| chat.to_string()),
-        Effect::Edit(t, text) => st.edit(chat, &t, &text).then(|| chat.to_string()),
+        Effect::Edit(t, text) => st.edit(chat, &t, &text, mine, sender).then(|| chat.to_string()),
         Effect::React(t, e) => st.react(chat, &t, &e).then(|| chat.to_string()),
         Effect::Skip => None,
     }
@@ -109,44 +108,60 @@ fn skip_chat(id: &str) -> bool {
 }
 
 fn history(sh: &Shared, hs: &wa::HistorySync) {
+    // One transaction for the whole chunk (thousands of rows otherwise sync one by one).
+    let (msgs, older) = {
+        let st = sh.store.lock().unwrap();
+        st.batch(|st| history_into(st, hs))
+    };
+    for (chat, n) in older {
+        sh.emit(json!({ "ev": "older", "chat": chat, "count": n }));
+    }
+    let mut h = sh.hist.lock().unwrap();
+    h.0 += 1;
+    h.1 += hs.conversations.len() as u32;
+    h.2 += msgs;
+    let (chunks, hc, hm) = *h;
+    drop(h);
+    // Counts only (no names, numbers or text).
+    eprintln!("luneo-wa: history chunk {:?}: {} chats, {} messages", hs.sync_type, hs.conversations.len(), msgs);
+    sh.emit(json!({ "ev": "history", "chunks": chunks, "chats": hc, "messages": hm, "progress": hs.progress }));
+    sh.emit(json!({ "ev": "chats_changed" }));
+}
+
+/// Stores a history chunk; returns the new messages and, for answers to `history`, (chat, new) per chat.
+fn history_into(st: &Store, hs: &wa::HistorySync) -> (u32, Vec<(String, u32)>) {
     let mut msgs = 0u32;
+    let mut older = Vec::new();
     // An answer to `history` (older messages of one chat): leaves unread counts and flags alone.
     let on_demand = hs.sync_type == wa::history_sync::HistorySyncType::ON_DEMAND;
-    {
-        let st = sh.store.lock().unwrap();
-        for p in &hs.pushnames {
-            if let (Some(id), Some(n)) = (&p.id, &p.pushname) {
-                st.set_name(id, n, 1);
-            }
+    for p in &hs.pushnames {
+        if let (Some(id), Some(n)) = (&p.id, &p.pushname) {
+            st.set_name(id, n, 1);
         }
-        for m in &hs.phone_number_to_lid_mappings {
-            if let (Some(pn), Some(lid)) = (&m.pn_jid, &m.lid_jid) {
-                st.alias(pn, lid);
-            }
+    }
+    for m in &hs.phone_number_to_lid_mappings {
+        if let (Some(pn), Some(lid)) = (&m.pn_jid, &m.lid_jid) {
+            st.alias(pn, lid);
         }
     }
     for c in &hs.conversations {
         if skip_chat(&c.id) {
             continue;
         }
-        let chat = {
-            let st = sh.store.lock().unwrap();
-            for other in [&c.lid_jid, &c.pn_jid].into_iter().flatten() {
-                st.alias(&c.id, other);
-            }
-            let chat = st.canon(&c.id);
-            let group = chat.ends_with("@g.us");
-            st.chat_meta(&chat, c.name.as_deref().or(c.display_name.as_deref()), group);
-            let muted = c.mute_end_time.map(|t| if t == u64::MAX { -1 } else { (t / 1000) as i64 });
-            if !on_demand {
-                st.set_flags(&chat, muted, c.pinned.map(|p| p > 0), c.archived);
-            }
-            // Older chats come without messages: their timestamp still orders the list.
-            if let Some(ts) = c.last_msg_timestamp.or(c.conversation_timestamp).filter(|t| *t > 0) {
-                st.touch(&chat, ts as i64);
-            }
-            chat
-        };
+        for other in [&c.lid_jid, &c.pn_jid].into_iter().flatten() {
+            st.alias(&c.id, other);
+        }
+        let chat = st.canon(&c.id);
+        let group = chat.ends_with("@g.us");
+        st.chat_meta(&chat, c.name.as_deref().or(c.display_name.as_deref()), group);
+        let muted = c.mute_end_time.map(|t| if t == u64::MAX { -1 } else { (t / 1000) as i64 });
+        if !on_demand {
+            st.set_flags(&chat, muted, c.pinned.map(|p| p > 0), c.archived);
+        }
+        // Older chats come without messages: their timestamp still orders the list.
+        if let Some(ts) = c.last_msg_timestamp.or(c.conversation_timestamp).filter(|t| *t > 0) {
+            st.touch(&chat, ts as i64);
+        }
         let before = msgs;
         for hm in &c.messages {
             let Some(w) = hm.message.as_option() else { continue };
@@ -157,14 +172,14 @@ fn history(sh: &Shared, hs: &wa::HistorySync) {
             if let Some(pn) = &w.push_name
                 && !mine
             {
-                sh.store.lock().unwrap().set_name(&sender, pn, 1);
+                st.set_name(&sender, pn, 1);
             }
             let ts = w.message_timestamp.unwrap_or(0) as i64;
             let id = k.id.clone().unwrap_or_default();
             if id.is_empty() {
                 continue;
             }
-            if apply(sh, &chat, &id, ts, mine, &sender, m, wmi_status(w.status.map(|s| waproto::protobuf::Enumeration::to_i32(&s))), false).is_some() {
+            if apply(st, &chat, &id, ts, mine, &sender, m, wmi_status(w.status.map(|s| waproto::protobuf::Enumeration::to_i32(&s))), false).is_some() {
                 msgs += 1;
             }
         }
@@ -187,7 +202,7 @@ fn history(sh: &Shared, hs: &wa::HistorySync) {
                 *why.entry(k).or_default() += 1;
             }
             eprintln!("luneo-wa: older messages by kind: {why:?}");
-            let anchor = sh.store.lock().unwrap().oldest(&chat).map(|a| (now_s() - a.2) / 86400);
+            let anchor = st.oldest(&chat).map(|a| (now_s() - a.2) / 86400);
             eprintln!(
                 "luneo-wa: older messages: phone sent {} ({} new), ages {}..{} days, oldest stored {:?} days",
                 c.messages.len(),
@@ -196,21 +211,12 @@ fn history(sh: &Shared, hs: &wa::HistorySync) {
                 age(ts.iter().min()),
                 anchor
             );
-            sh.emit(json!({ "ev": "older", "chat": chat, "count": msgs - before }));
+            older.push((chat, msgs - before));
         } else if let Some(n) = c.unread_count {
-            sh.store.lock().unwrap().set_unread(&chat, n);
+            st.set_unread(&chat, n);
         }
     }
-    let mut h = sh.hist.lock().unwrap();
-    h.0 += 1;
-    h.1 += hs.conversations.len() as u32;
-    h.2 += msgs;
-    let (chunks, hc, hm) = *h;
-    drop(h);
-    // Counts only (no names, numbers or text).
-    eprintln!("luneo-wa: history chunk {:?}: {} chats, {} messages", hs.sync_type, hs.conversations.len(), msgs);
-    sh.emit(json!({ "ev": "history", "chunks": chunks, "chats": hc, "messages": hm, "progress": hs.progress }));
-    sh.emit(json!({ "ev": "chats_changed" }));
+    (msgs, older)
 }
 
 fn on_event(sh: &Shared, ev: &Event, client: &Arc<Client>) {
@@ -260,7 +266,9 @@ fn on_event(sh: &Shared, ev: &Event, client: &Arc<Client>) {
                 };
                 let id = m.info.id.to_string();
                 let ts = m.info.timestamp.as_secs();
-                if let Some(c) = apply(sh, &chat, &id, ts, src.is_from_me, &sender, &m.message, if src.is_from_me { 1 } else { 0 }, true) {
+                let status = if src.is_from_me { 1 } else { 0 };
+                let changed = apply(&sh.store.lock().unwrap(), &chat, &id, ts, src.is_from_me, &sender, &m.message, status, true);
+                if let Some(c) = changed {
                     let msg = sh.store.lock().unwrap().message(&c, &id);
                     if let Some(msg) = msg {
                         sh.emit(json!({ "ev": "msg", "msg": msg }));
@@ -383,6 +391,22 @@ fn ext_for(kind: &str, mime: &str) -> &'static str {
     }
 }
 
+/// A temporary name next to `path` (same directory, so a rename replaces it atomically).
+pub(crate) fn tmp_beside(path: &Path) -> PathBuf {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    path.with_file_name(format!(".{name}.{}-{n}.tmp", std::process::id()))
+}
+
+/// Writes a file luneod may read at any moment: into a temporary file, then renamed over the name.
+pub(crate) fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let tmp = tmp_beside(path);
+    std::fs::write(&tmp, data).and_then(|_| std::fs::rename(&tmp, path)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
 /// A file name for a message id that can't escape the directory.
 fn safe(id: &str) -> String {
     id.chars().filter(|c| c.is_ascii_alphanumeric()).take(64).collect()
@@ -410,7 +434,9 @@ async fn media(sh: &Arc<Shared>, client: &Arc<Client>, chat: &str, id: &str) -> 
     let dir = sh.dir.join("media");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join(format!("{}.{}", safe(id), ext_for(kind, &mime)));
-    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    // Up to 128 MB: written off the runtime's threads.
+    let p = path.clone();
+    tokio::task::spawn_blocking(move || write_atomic(&p, &bytes)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
     Ok((path, mime))
 }
 
@@ -423,7 +449,7 @@ fn stored_sent(sh: &Shared, chat: &str, id: &str, p: &outgoing::Prepared, captio
     let dir = sh.dir.join("media");
     std::fs::create_dir_all(&dir).ok()?;
     let path = dir.join(format!("{}.{}", safe(id), ext_for(p.kind, &p.mime)));
-    std::fs::write(&path, &p.data).ok()?;
+    write_atomic(&path, &p.data).ok()?;
     Some(path)
 }
 
@@ -496,7 +522,7 @@ fn thumb(sh: &Shared, chat: &str, id: &str) -> Option<PathBuf> {
     let ext = if t.starts_with(b"\x89PNG") { "png" } else { "jpg" };
     let path = dir.join(format!("{}.{ext}", safe(id)));
     if !path.exists() {
-        std::fs::write(&path, &t).ok()?;
+        write_atomic(&path, &t).ok()?;
     }
     Some(path)
 }
@@ -510,17 +536,216 @@ fn wipe(dir: &Path) {
     }
 }
 
+fn reply(sh: &Shared, req: &Value, cmd: &str, ok: bool, extra: Value) {
+    let mut r = json!({ "ev": "reply", "req": req, "cmd": cmd, "ok": ok });
+    if let (Some(o), Value::Object(e)) = (r.as_object_mut(), extra) {
+        o.extend(e);
+    }
+    sh.emit(r);
+}
+
+/// Where a command runs. Network and file work (`Chat`, `Free`) runs beside the stdin loop, so a
+/// download or upload never holds up `chats`/`open`; replies carry `req`. Sends of one chat queue
+/// up in order (`Chat`).
+enum Lane {
+    Now,
+    Chat,
+    Free,
+}
+
+fn lane(cmd: &str) -> Lane {
+    match cmd {
+        "send" | "send_file" => Lane::Chat,
+        "media" | "history" | "read" => Lane::Free,
+        _ => Lane::Now,
+    }
+}
+
+type Job = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+
+/// Runs the `Chat`/`Free` commands; `busy` has one clone per queued or running job (quit waits for them).
+#[derive(Default)]
+struct Runner {
+    lanes: std::collections::HashMap<String, mpsc::UnboundedSender<Job>>,
+    busy: Arc<()>,
+}
+
+impl Runner {
+    fn run(&mut self, sh: &Arc<Shared>, link: &Option<Link>, lane: Lane, v: Value) {
+        let client = link.as_ref().map(|l| l.client.clone());
+        let busy = self.busy.clone();
+        let chat = v["chat"].as_str().unwrap_or("").to_string();
+        let job: Job = Box::pin(slow(sh.clone(), client, v, busy));
+        match lane {
+            Lane::Chat => {
+                let tx = self.lanes.entry(chat).or_insert_with(|| {
+                    let (tx, mut rx) = mpsc::unbounded_channel::<Job>();
+                    tokio::spawn(async move {
+                        while let Some(j) = rx.recv().await {
+                            j.await;
+                        }
+                    });
+                    tx
+                });
+                let _ = tx.send(job);
+            }
+            _ => {
+                tokio::spawn(job);
+            }
+        }
+    }
+
+    /// Waits (at most `limit`) until the queued and running jobs are done.
+    async fn drain(&self, limit: std::time::Duration) {
+        let end = tokio::time::Instant::now() + limit;
+        while Arc::strong_count(&self.busy) > 1 && tokio::time::Instant::now() < end {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+}
+
+/// The commands that wait for the network or for files (see `Lane`).
+async fn slow(sh: Arc<Shared>, client: Option<Arc<Client>>, v: Value, _busy: Arc<()>) {
+    let sh = &sh;
+    let cmd = v["cmd"].as_str().unwrap_or("").to_string();
+    let req = v.get("req").cloned().unwrap_or(Value::Null);
+    let chat = v["chat"].as_str().unwrap_or("").to_string();
+    let reply = |ok: bool, extra: Value| reply(sh, &req, &cmd, ok, extra);
+    if sh.demo {
+        // The demo runs ffmpeg/espeak-ng: off the runtime's threads.
+        let (s, c) = (sh.clone(), cmd.clone());
+        let r = tokio::task::spawn_blocking(move || demo::command(&s, &c, &v)).await.ok().flatten();
+        let mut r = r.unwrap_or_else(|| json!({ "ok": false, "error": "demo: failed" }));
+        let ok = r["ok"].as_bool().unwrap_or(false);
+        if let Some(o) = r.as_object_mut() {
+            o.remove("ok");
+        }
+        return reply(ok, r);
+    }
+    let Some(client) = client else {
+        let mut e = json!({ "error": "not linked" });
+        if cmd == "media" {
+            e["id"] = v["id"].clone();
+            e["chat"] = json!(chat);
+        }
+        return reply(false, e);
+    };
+    match cmd.as_str() {
+        // Older messages than the stored ones: the phone answers later with a history chunk (`older` event).
+        "history" => {
+            let anchor = sh.store.lock().unwrap().oldest(&chat);
+            match (anchor, chat.parse::<Jid>()) {
+                (Some((id, mine, ts)), Ok(jid)) => match client.fetch_message_history(&jid, &id, mine, ts * 1000, 50).await {
+                    Ok(_) => {
+                        eprintln!("luneo-wa: asked the phone for older messages");
+                        reply(true, json!({ "chat": chat }))
+                    }
+                    Err(e) => reply(false, json!({ "error": format!("{e}").chars().take(160).collect::<String>() })),
+                },
+                (None, _) => reply(false, json!({ "error": "no stored message to start from" })),
+                (_, Err(_)) => reply(false, json!({ "error": "bad chat id" })),
+            }
+        }
+        "send" => {
+            let text = v["text"].as_str().unwrap_or("").trim().to_string();
+            if text.is_empty() {
+                reply(false, json!({ "error": "empty" }));
+            } else if sh.self_only && !sh.own().contains(&chat) {
+                reply(false, json!({ "error": "LUNEO_WA_SELF_ONLY: only the own chat" }));
+            } else {
+                match chat.parse::<Jid>() {
+                    Err(_) => reply(false, json!({ "error": "bad chat id" })),
+                    Ok(to) => match client.send(whatsapp_rust::SendRequest::new(&to, wa::Message::text(text.clone()))).await {
+                        Ok(r) => {
+                            let id = r.message_id.to_string();
+                            let b = body::Body { kind: "text", text, ..Default::default() };
+                            sh.store.lock().unwrap().put(&chat, &id, now_s(), true, "", &b, None, 1, false);
+                            reply(true, json!({ "id": id }));
+                            if let Some(msg) = sh.store.lock().unwrap().message(&chat, &id) {
+                                sh.emit(json!({ "ev": "msg", "msg": msg }));
+                            }
+                            sh.emit_chat(&chat);
+                        }
+                        Err(e) => reply(false, json!({ "error": format!("{e}").chars().take(160).collect::<String>() })),
+                    },
+                }
+            }
+        }
+        // A file from disk: image, video, audio or document, with an optional caption; `voice`: a
+        // recording sent as a voice note.
+        "send_file" => {
+            let path = PathBuf::from(v["path"].as_str().unwrap_or(""));
+            let voice = v["voice"].as_bool() == Some(true);
+            let caption = v["caption"].as_str().unwrap_or("").trim().to_string();
+            if sh.self_only && !sh.own().contains(&chat) {
+                reply(false, json!({ "error": "LUNEO_WA_SELF_ONLY: only the own chat" }));
+            } else {
+                let prep = tokio::task::spawn_blocking(move || if voice { outgoing::prepare_voice(&path) } else { outgoing::prepare(&path) }).await.map_err(|e| e.to_string()).and_then(|r| r);
+                match (prep, chat.parse::<Jid>()) {
+                    (Err(e), _) => reply(false, json!({ "error": e })),
+                    (_, Err(_)) => reply(false, json!({ "error": "bad chat id" })),
+                    (Ok(p), Ok(to)) => match send_file(&client, &to, &p, &caption).await {
+                        Ok((id, msg)) => {
+                            let raw = msg.encode_to_vec();
+                            let cached = stored_sent(sh, &chat, &id, &p, &caption, Some(&raw));
+                            eprintln!("luneo-wa: sent a file ({}, {} kB)", p.kind, p.data.len() / 1024);
+                            reply(true, json!({ "id": id, "path": cached, "kind": p.kind }));
+                            if let Some(m) = sh.store.lock().unwrap().message(&chat, &id) {
+                                sh.emit(json!({ "ev": "msg", "msg": m }));
+                            }
+                            sh.emit_chat(&chat);
+                        }
+                        Err(e) => reply(false, json!({ "error": e })),
+                    },
+                }
+            }
+        }
+        "read" => {
+            // Only the messages still counted unread get a receipt; `receipts: false` marks them read here only.
+            let n = sh.store.lock().unwrap().chat(&chat, &sh.own()).map_or(0, |c| c.unread).min(50);
+            let pending = if n > 0 { sh.store.lock().unwrap().unread_incoming(&chat, n) } else { Vec::new() };
+            let group = chat.ends_with("@g.us");
+            let mut ok = true;
+            if v["receipts"].as_bool() != Some(false)
+                && let Ok(cj) = chat.parse::<Jid>()
+            {
+                if group {
+                    // Group receipts go per sender.
+                    let mut by: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+                    for (id, s) in pending {
+                        by.entry(s).or_default().push(id);
+                    }
+                    for (s, ids) in by {
+                        let sj = s.parse::<Jid>().ok();
+                        let refs: Vec<&str> = ids.iter().map(|s| s.as_str()).collect();
+                        ok &= client.mark_as_read(&cj, sj.as_ref(), &refs).await.is_ok();
+                    }
+                } else if !pending.is_empty() {
+                    let refs: Vec<&str> = pending.iter().map(|(i, _)| i.as_str()).collect();
+                    ok &= client.mark_as_read(&cj, None, &refs).await.is_ok();
+                }
+            }
+            sh.store.lock().unwrap().set_unread(&chat, 0);
+            reply(ok, json!({}));
+            sh.emit_chat(&chat);
+        }
+        "media" => {
+            let id = v["id"].as_str().unwrap_or("");
+            match media(sh, &client, &chat, id).await {
+                Ok((p, mime)) => reply(true, json!({ "path": p, "mime": mime, "id": id, "chat": chat })),
+                Err(e) => reply(false, json!({ "error": e, "id": id, "chat": chat })),
+            }
+        }
+        _ => reply(false, json!({ "error": "unknown command" })),
+    }
+}
+
+/// The quick commands, answered in order on the stdin loop. False: quit.
 async fn command(sh: &Arc<Shared>, link: &mut Option<Link>, v: Value) -> bool {
     let cmd = v["cmd"].as_str().unwrap_or("");
     let req = v.get("req").cloned().unwrap_or(Value::Null);
     let chat = v["chat"].as_str().unwrap_or("").to_string();
-    let reply = |ok: bool, extra: Value| {
-        let mut r = json!({ "ev": "reply", "req": req, "cmd": cmd, "ok": ok });
-        if let (Some(o), Value::Object(e)) = (r.as_object_mut(), extra) {
-            o.extend(e);
-        }
-        sh.emit(r);
-    };
+    let reply = |ok: bool, extra: Value| reply(sh, &req, cmd, ok, extra);
     if sh.demo
         && let Some(mut r) = demo::command(sh, cmd, &v)
     {
@@ -574,124 +799,13 @@ async fn command(sh: &Arc<Shared>, link: &mut Option<Link>, v: Value) -> bool {
             let chats = sh.store.lock().unwrap().chats(v["limit"].as_u64().unwrap_or(300) as u32, &own);
             reply(true, json!({ "chats": chats }));
         }
+        // `before`/`before_id`: the oldest message shown (its ts and id); the page ends right before it.
         "open" => {
             let limit = v["limit"].as_u64().unwrap_or(60) as u32;
             let before = v["before"].as_i64().unwrap_or(0);
-            let msgs = sh.store.lock().unwrap().messages(&chat, limit, before);
-            reply(true, json!({ "chat": chat, "before": before, "messages": msgs }));
-        }
-        // Older messages than the stored ones: the phone answers later with a history chunk (`older` event).
-        "history" => {
-            let Some(l) = link.as_ref() else { return reply(false, json!({ "error": "not linked" })) == () };
-            let anchor = sh.store.lock().unwrap().oldest(&chat);
-            match (anchor, chat.parse::<Jid>()) {
-                (Some((id, mine, ts)), Ok(jid)) => match l.client.fetch_message_history(&jid, &id, mine, ts * 1000, 50).await {
-                    Ok(_) => {
-                        eprintln!("luneo-wa: asked the phone for older messages");
-                        reply(true, json!({ "chat": chat }))
-                    }
-                    Err(e) => reply(false, json!({ "error": format!("{e}").chars().take(160).collect::<String>() })),
-                },
-                (None, _) => reply(false, json!({ "error": "no stored message to start from" })),
-                (_, Err(_)) => reply(false, json!({ "error": "bad chat id" })),
-            }
-        }
-        "send" => {
-            let text = v["text"].as_str().unwrap_or("").trim().to_string();
-            let Some(l) = link.as_ref() else { return reply(false, json!({ "error": "not linked" })) == () };
-            if text.is_empty() {
-                reply(false, json!({ "error": "empty" }));
-            } else if sh.self_only && !sh.own().contains(&chat) {
-                reply(false, json!({ "error": "LUNEO_WA_SELF_ONLY: only the own chat" }));
-            } else {
-                match chat.parse::<Jid>() {
-                    Err(_) => reply(false, json!({ "error": "bad chat id" })),
-                    Ok(to) => match l.client.send(whatsapp_rust::SendRequest::new(&to, wa::Message::text(text.clone()))).await {
-                        Ok(r) => {
-                            let id = r.message_id.to_string();
-                            let b = body::Body { kind: "text", text, ..Default::default() };
-                            sh.store.lock().unwrap().put(&chat, &id, now_s(), true, "", &b, None, 1, false);
-                            reply(true, json!({ "id": id }));
-                            if let Some(msg) = sh.store.lock().unwrap().message(&chat, &id) {
-                                sh.emit(json!({ "ev": "msg", "msg": msg }));
-                            }
-                            sh.emit_chat(&chat);
-                        }
-                        Err(e) => reply(false, json!({ "error": format!("{e}").chars().take(160).collect::<String>() })),
-                    },
-                }
-            }
-        }
-        // A file from disk: image, video, audio or document, with an optional caption; `voice`: a
-        // recording sent as a voice note.
-        "send_file" => {
-            let path = PathBuf::from(v["path"].as_str().unwrap_or(""));
-            let voice = v["voice"].as_bool() == Some(true);
-            let caption = v["caption"].as_str().unwrap_or("").trim().to_string();
-            let Some(l) = link.as_ref() else { return reply(false, json!({ "error": "not linked" })) == () };
-            if sh.self_only && !sh.own().contains(&chat) {
-                reply(false, json!({ "error": "LUNEO_WA_SELF_ONLY: only the own chat" }));
-            } else {
-                let prep = tokio::task::spawn_blocking(move || if voice { outgoing::prepare_voice(&path) } else { outgoing::prepare(&path) })
-                    .await
-                    .map_err(|e| e.to_string())
-                    .and_then(|r| r);
-                match (prep, chat.parse::<Jid>()) {
-                    (Err(e), _) => reply(false, json!({ "error": e })),
-                    (_, Err(_)) => reply(false, json!({ "error": "bad chat id" })),
-                    (Ok(p), Ok(to)) => match send_file(&l.client, &to, &p, &caption).await {
-                        Ok((id, msg)) => {
-                            let raw = msg.encode_to_vec();
-                            let cached = stored_sent(sh, &chat, &id, &p, &caption, Some(&raw));
-                            eprintln!("luneo-wa: sent a file ({}, {} kB)", p.kind, p.data.len() / 1024);
-                            reply(true, json!({ "id": id, "path": cached, "kind": p.kind }));
-                            if let Some(m) = sh.store.lock().unwrap().message(&chat, &id) {
-                                sh.emit(json!({ "ev": "msg", "msg": m }));
-                            }
-                            sh.emit_chat(&chat);
-                        }
-                        Err(e) => reply(false, json!({ "error": e })),
-                    },
-                }
-            }
-        }
-        "read" => {
-            let Some(l) = link.as_ref() else { return reply(false, json!({ "error": "not linked" })) == () };
-            // Only the messages still counted unread get a receipt; `receipts: false` marks them read here only.
-            let n = sh.store.lock().unwrap().chat(&chat, &sh.own()).map_or(0, |c| c.unread).min(50);
-            let pending = if n > 0 { sh.store.lock().unwrap().unread_incoming(&chat, n) } else { Vec::new() };
-            let group = chat.ends_with("@g.us");
-            let mut ok = true;
-            if v["receipts"].as_bool() != Some(false)
-                && let Ok(cj) = chat.parse::<Jid>()
-            {
-                if group {
-                    // Group receipts go per sender.
-                    let mut by: std::collections::BTreeMap<String, Vec<String>> = Default::default();
-                    for (id, s) in pending {
-                        by.entry(s).or_default().push(id);
-                    }
-                    for (s, ids) in by {
-                        let sj = s.parse::<Jid>().ok();
-                        let refs: Vec<&str> = ids.iter().map(|s| s.as_str()).collect();
-                        ok &= l.client.mark_as_read(&cj, sj.as_ref(), &refs).await.is_ok();
-                    }
-                } else if !pending.is_empty() {
-                    let refs: Vec<&str> = pending.iter().map(|(i, _)| i.as_str()).collect();
-                    ok &= l.client.mark_as_read(&cj, None, &refs).await.is_ok();
-                }
-            }
-            sh.store.lock().unwrap().set_unread(&chat, 0);
-            reply(ok, json!({}));
-            sh.emit_chat(&chat);
-        }
-        "media" => {
-            let Some(l) = link.as_ref() else { return reply(false, json!({ "error": "not linked" })) == () };
-            let id = v["id"].as_str().unwrap_or("");
-            match media(sh, &l.client, &chat, id).await {
-                Ok((p, mime)) => reply(true, json!({ "path": p, "mime": mime, "id": id, "chat": chat })),
-                Err(e) => reply(false, json!({ "error": e, "id": id, "chat": chat })),
-            }
+            let before_id = v["before_id"].as_str().filter(|s| !s.is_empty());
+            let msgs = sh.store.lock().unwrap().messages(&chat, limit, before, before_id);
+            reply(true, json!({ "chat": chat, "before": before, "before_id": before_id, "messages": msgs }));
         }
         // luneod transcribed a voice message: kept with it, the chat view gets the message again.
         "transcript" => {
@@ -710,12 +824,7 @@ async fn command(sh: &Arc<Shared>, link: &mut Option<Link>, v: Value) -> bool {
                 None => reply(false, json!({ "error": "no thumbnail", "id": id, "chat": chat })),
             }
         }
-        "quit" => {
-            if let Some(l) = link.take() {
-                let _ = l.handle.shutdown().await;
-            }
-            return false;
-        }
+        "quit" => return false,
         _ => reply(false, json!({ "error": "unknown command" })),
     }
     true
@@ -805,12 +914,16 @@ fn main() {
         }
         let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signal");
+        let mut runner = Runner::default();
         loop {
             tokio::select! {
                 l = lines.next_line() => match l {
                     Ok(Some(l)) if l.trim().is_empty() => {}
                     Ok(Some(l)) => match serde_json::from_str::<Value>(&l) {
-                        Ok(v) => if !command(&sh, &mut link, v).await { break },
+                        Ok(v) => match lane(v["cmd"].as_str().unwrap_or("")) {
+                            Lane::Now => if !command(&sh, &mut link, v).await { break },
+                            l => runner.run(&sh, &link, l, v),
+                        },
                         Err(_) => sh.emit(json!({ "ev": "reply", "ok": false, "error": "not JSON" })),
                     },
                     // luneod went away.
@@ -819,6 +932,8 @@ fn main() {
                 _ = term.recv() => break,
             }
         }
+        // Sends already accepted still go out (bounded: a stuck upload doesn't keep the process).
+        runner.drain(std::time::Duration::from_secs(15)).await;
         if let Some(l) = link.take() {
             let _ = l.handle.shutdown().await;
         }
@@ -881,7 +996,7 @@ mod tests {
         assert_eq!(chats.len(), 1);
         let ch = &chats[0];
         assert_eq!((ch.name.as_str(), ch.unread, ch.pinned, ch.preview.as_str()), ("Sample", 1, true, "question?"));
-        assert_eq!(sh.store.lock().unwrap().messages(chat, 10, 0).len(), 3);
+        assert_eq!(sh.store.lock().unwrap().messages(chat, 10, 0, None).len(), 3);
         let ev: Vec<String> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
         assert!(ev.iter().any(|e| e.contains("\"history\"") && e.contains("\"messages\":3")), "{ev:?}");
     }
@@ -890,7 +1005,7 @@ mod tests {
     fn effects_apply_to_stored_messages() {
         let (sh, _rx) = shared();
         let chat = "4900000000011@s.whatsapp.net";
-        apply(&sh, chat, "x", 5, false, chat, &wa::Message::text("orig"), 0, true);
+        apply(&sh.store.lock().unwrap(), chat, "x", 5, false, chat, &wa::Message::text("orig"), 0, true);
         let mut r = wa::message::ReactionMessage::default();
         let mut k = wa::MessageKey::default();
         k.id = Some("x".into());
@@ -898,7 +1013,7 @@ mod tests {
         r.text = Some("❤️".into());
         let mut m = wa::Message::default();
         m.reaction_message = waproto::protobuf::MessageField::some(r);
-        assert!(apply(&sh, chat, "y", 6, false, chat, &m, 0, true).is_some());
+        assert!(apply(&sh.store.lock().unwrap(), chat, "y", 6, false, chat, &m, 0, true).is_some());
         let x = sh.store.lock().unwrap().message(chat, "x").unwrap();
         assert_eq!(x.reaction, "❤️");
         assert!(sh.store.lock().unwrap().message(chat, "y").is_none(), "a reaction is no message");
