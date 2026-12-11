@@ -48,6 +48,13 @@ pub struct Ui {
     pub suggest_error: Option<String>,
     /// The input's cursor (byte offset in the draft); None: at the end.
     cur: Option<usize>,
+    /// The other end of a text selection in the input (byte offset); None or equal to the cursor: none.
+    anchor: Option<usize>,
+    /// The pointer is selecting text in the input (button held after a press into it).
+    selecting: bool,
+    /// The last press into the input (time, byte offset, presses in a row): double click picks a word,
+    /// triple click everything.
+    last_press: Option<(std::time::Instant, usize, u8)>,
     /// The input's lines as wrapped at the last paint (byte ranges), for Up/Down/Home/End.
     lines: std::cell::RefCell<Vec<(usize, usize)>>,
     /// The input's visible lines as last painted: (text x, line centre y, byte range), for clicks.
@@ -113,6 +120,7 @@ fn select(app: &mut App, id: Option<String>) {
     if app.ui.chats.sel != id {
         reset_scroll(app);
         app.ui.chats.cur = None;
+        app.ui.chats.anchor = None;
     }
     app.ui.chats.sel = id.clone();
     crate::whatsapp::open(app, &id, false);
@@ -157,11 +165,84 @@ fn cur(app: &App) -> usize {
     i
 }
 
-/// Inserts at the cursor and moves it behind the text.
+/// The selected byte range of the open chat's draft (on char boundaries), if any.
+fn selection(app: &App) -> Option<(usize, usize)> {
+    let c = &app.ui.chats;
+    let d = c.drafts.get(&c.sel).map_or("", |d| d.as_str());
+    let mut a = c.anchor?.min(d.len());
+    while !d.is_char_boundary(a) {
+        a -= 1;
+    }
+    let i = cur(app);
+    (a != i).then(|| (a.min(i), a.max(i)))
+}
+
+/// Moves the cursor; with `extend` the selection grows from where it was, else it goes away.
+fn move_to(app: &mut App, n: usize, extend: bool) {
+    if extend {
+        if app.ui.chats.anchor.is_none() {
+            app.ui.chats.anchor = Some(cur(app));
+        }
+    } else {
+        app.ui.chats.anchor = None;
+    }
+    app.ui.chats.cur = Some(n);
+}
+
+/// Removes the selected text (the cursor stays where it was); its text, if there was one.
+fn delete_selection(app: &mut App) -> Option<String> {
+    let (lo, hi) = selection(app)?;
+    let cut = draft(app).drain(lo..hi).collect();
+    app.ui.chats.cur = Some(lo);
+    app.ui.chats.anchor = None;
+    Some(cut)
+}
+
+/// Inserts at the cursor (in place of a selection) and moves it behind the text.
 fn insert(app: &mut App, text: &str) {
+    delete_selection(app);
+    app.ui.chats.anchor = None;
     let i = cur(app);
     draft(app).insert_str(i, text);
     app.ui.chats.cur = Some(i + text.len());
+}
+
+/// Ctrl+C / Ctrl+X on a selection in the input: copied (and cut). False: nothing selected.
+fn copy_selection(app: &mut App, cut: bool) -> bool {
+    let Some((lo, hi)) = selection(app) else { return false };
+    let text = app.ui.chats.drafts.get(&app.ui.chats.sel).map_or(String::new(), |d| d[lo..hi].to_string());
+    if let Err(e) = crate::clipboard::copy_text(app, &text) {
+        eprintln!("luneod: copy: {e}");
+        return true;
+    }
+    if cut {
+        delete_selection(app);
+    }
+    true
+}
+
+/// Clipboard contents into the open chat: text at the cursor, files and images as attachments.
+fn paste(app: &mut App) {
+    let chat = app.ui.chats.sel.clone();
+    crate::clipboard::read_paste(app, move |app, p| {
+        match p {
+            crate::clipboard::Paste::Text(t) if app.ui.chats.sel == chat => insert(app, &t),
+            crate::clipboard::Paste::Text(t) => app.ui.chats.drafts.entry(chat).or_default().push_str(&t),
+            crate::clipboard::Paste::Files(f) => attach_to(app, &chat, f),
+            crate::clipboard::Paste::Image(mime, data) => match pasted_image(&mime, &data) {
+                Ok(path) => attach_to(app, &chat, vec![path]),
+                Err(e) => eprintln!("luneod: pasting an image: {e}"),
+            },
+        }
+        crate::card::refresh(app);
+    });
+}
+
+/// The word (run of non-space characters) around byte `i`.
+fn word_at(d: &str, i: usize) -> (usize, usize) {
+    let lo = d[..i].char_indices().rev().take_while(|(_, ch)| !ch.is_whitespace()).last().map_or(i, |(j, _)| j);
+    let hi = i + d[i..].find(char::is_whitespace).unwrap_or(d.len() - i);
+    (lo, hi)
 }
 
 fn prev_char(d: &str, i: usize) -> usize {
@@ -221,20 +302,20 @@ fn wrap_spans(c: &mut Canvas, text: &str, f: luneo_render::Font, w: f32) -> Vec<
 }
 
 /// Up/Down inside a wrapped draft: same column (in characters) on the line above/below.
-fn move_line(app: &mut App, down: bool) {
+fn move_line(app: &mut App, down: bool, extend: bool) {
     let i = cur(app);
     let lines = app.ui.chats.lines.borrow().clone();
     let d = app.ui.chats.drafts.get(&app.ui.chats.sel).cloned().unwrap_or_default();
     let l = line_of(&lines, i);
     let target = if down { l + 1 } else { l.wrapping_sub(1) };
     let Some(&(s, e)) = lines.get(target) else {
-        app.ui.chats.cur = Some(if down { d.len() } else { 0 });
+        move_to(app, if down { d.len() } else { 0 }, extend);
         return;
     };
     let col = d.get(lines[l].0..i).map_or(0, |t| t.chars().count());
     let seg = d.get(s..e).unwrap_or("");
     let off = seg.char_indices().nth(col).map_or(seg.len(), |(j, _)| j);
-    app.ui.chats.cur = Some(s + off);
+    move_to(app, s + off, extend);
 }
 
 /// Keys of the Chats mode. False: not handled (the search field takes it).
@@ -278,13 +359,50 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
             }
             match k.sym {
                 Keysym::Escape if app.ui.chats.asking != 0 => app.ui.chats.asking = 0,
+                Keysym::Escape if selection(app).is_some() => app.ui.chats.anchor = None,
                 Keysym::Escape if app.ui.chats.pick.is_some() => app.ui.chats.pick = None,
-                // Shift+↑↓ pick messages (from the newest on screen), Ctrl+C copies them.
+                // Shift+↑↓ in a draft select text; with an empty input they pick messages (from the newest on
+                // screen), Ctrl+C copies them.
+                Keysym::Up | Keysym::Down if k.shift && !draft(app).is_empty() => {
+                    let down = k.sym == Keysym::Down;
+                    if app.ui.chats.lines.borrow().len() > 1 {
+                        move_line(app, down, true);
+                    } else {
+                        let n = if down { draft(app).len() } else { 0 };
+                        move_to(app, n, true);
+                    }
+                }
                 Keysym::Up | Keysym::Down if k.shift => pick_step(app, k.sym == Keysym::Down),
-                Keysym::c | Keysym::C if k.ctrl => copy(app),
+                Keysym::a | Keysym::A if k.ctrl => {
+                    let len = draft(app).len();
+                    app.ui.chats.anchor = Some(0);
+                    app.ui.chats.cur = Some(len);
+                }
+                Keysym::c | Keysym::C if k.ctrl => {
+                    if !copy_selection(app, false) {
+                        copy(app);
+                    }
+                }
+                Keysym::Insert if k.ctrl => {
+                    if !copy_selection(app, false) {
+                        copy(app);
+                    }
+                }
+                Keysym::x | Keysym::X if k.ctrl => {
+                    copy_selection(app, true);
+                }
+                Keysym::Delete if k.shift && !k.ctrl => {
+                    copy_selection(app, true);
+                }
+                Keysym::Insert if k.shift => paste(app),
                 Keysym::Escape => app.ui.chats.focus = Focus::List,
                 Keysym::Tab => suggest(app),
                 Keysym::Left if draft(app).is_empty() => app.ui.chats.focus = Focus::List,
+                // Without Shift an arrow ends a selection at its side.
+                Keysym::Left | Keysym::Right if !k.shift && selection(app).is_some() => {
+                    let (lo, hi) = selection(app).unwrap_or_default();
+                    move_to(app, if k.sym == Keysym::Left { lo } else { hi }, false);
+                }
                 Keysym::Left | Keysym::Right => {
                     let (i, d) = (cur(app), draft(app).clone());
                     let n = match (k.sym == Keysym::Left, k.ctrl) {
@@ -293,7 +411,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                         (false, false) => next_char(&d, i),
                         (false, true) => word_right(&d, i),
                     };
-                    app.ui.chats.cur = Some(n);
+                    move_to(app, n, k.shift);
                 }
                 Keysym::Home | Keysym::End => {
                     let (i, len) = (cur(app), draft(app).len());
@@ -303,7 +421,10 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                         (false, true) => len,
                         (home, false) => lines.get(line_of(&lines, i)).map_or(if home { 0 } else { len }, |l| if home { l.0 } else { l.1.min(len) }),
                     };
-                    app.ui.chats.cur = Some(n);
+                    move_to(app, n, k.shift);
+                }
+                Keysym::Delete | Keysym::BackSpace if selection(app).is_some() => {
+                    delete_selection(app);
                 }
                 Keysym::Delete => {
                     let (i, ctrl) = (cur(app), k.ctrl);
@@ -314,7 +435,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                 }
                 // Within a draft of several lines Up/Down move the cursor; otherwise they scroll.
                 Keysym::Up | Keysym::Down if !draft(app).is_empty() && app.ui.chats.lines.borrow().len() > 1 => {
-                    move_line(app, k.sym == Keysym::Down)
+                    move_line(app, k.sym == Keysym::Down, false)
                 }
                 Keysym::Return | Keysym::KP_Enter if k.shift => insert(app, "\n"),
                 Keysym::Return | Keysym::KP_Enter if app.ui.chats.attach.get(&app.ui.chats.sel).is_some_and(|a| !a.is_empty()) => {
@@ -323,6 +444,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                 Keysym::Return | Keysym::KP_Enter => {
                     let text = std::mem::take(draft(app));
                     app.ui.chats.cur = None;
+                    app.ui.chats.anchor = None;
                     if !text.trim().is_empty() {
                         let chat = app.ui.chats.sel.clone();
                         if let Err(e) = crate::whatsapp::send_reply(app, &chat, &text) {
@@ -367,22 +489,8 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                         crate::chatview::open(app, &chat, &id);
                     }
                 }
-                // Ctrl+V: text into the draft; files and images become attachments.
-                Keysym::v | Keysym::V if k.ctrl => {
-                    let chat = app.ui.chats.sel.clone();
-                    crate::clipboard::read_paste(app, move |app, p| {
-                        match p {
-                            crate::clipboard::Paste::Text(t) if app.ui.chats.sel == chat => insert(app, &t),
-                            crate::clipboard::Paste::Text(t) => app.ui.chats.drafts.entry(chat).or_default().push_str(&t),
-                            crate::clipboard::Paste::Files(f) => attach_to(app, &chat, f),
-                            crate::clipboard::Paste::Image(mime, data) => match pasted_image(&mime, &data) {
-                                Ok(path) => attach_to(app, &chat, vec![path]),
-                                Err(e) => eprintln!("luneod: pasting an image: {e}"),
-                            },
-                        }
-                        crate::card::refresh(app);
-                    });
-                }
+                // Ctrl+V: text into the draft (in place of a selection); files and images become attachments.
+                Keysym::v | Keysym::V if k.ctrl => paste(app),
                 _ => {
                     let typed: String = k.text.as_deref().unwrap_or("").chars().filter(|c| !c.is_control()).collect();
                     if typed.is_empty() || k.ctrl || k.alt {
@@ -518,6 +626,7 @@ pub fn suggest(app: &mut App) {
                 } else {
                     if app.ui.chats.sel == chat {
                         app.ui.chats.cur = None;
+                        app.ui.chats.anchor = None;
                     }
                     app.ui.chats.drafts.insert(chat, text.clone());
                     app.ui.chats.suggested = Some(text);
@@ -638,6 +747,7 @@ fn send_attachments(app: &mut App) {
     let files = app.ui.chats.attach.remove(&chat).unwrap_or_default();
     let mut caption = std::mem::take(draft(app)).trim().to_string();
     app.ui.chats.cur = None;
+    app.ui.chats.anchor = None;
     for (k, f) in files.iter().enumerate() {
         if let Err(e) = crate::whatsapp::send_file(app, &chat, f, &caption) {
             eprintln!("luneod: whatsapp: {e}");
@@ -769,7 +879,8 @@ pub fn press(app: &mut App, h: &Hit, x: f32, y: f32) {
     }
 }
 
-/// A click into the input: it takes the keys, the cursor goes where the click was.
+/// A press into the input: it takes the keys, the cursor goes where the press was. Holding the button and
+/// moving selects; Shift extends the selection, a double press picks a word, a triple press everything.
 fn click_input(app: &mut App, x: f32, y: f32) {
     let id = app.ui.chats.sel.clone();
     let opened = app.core.whatsapp.open.as_ref().is_some_and(|o| o.chat == id);
@@ -779,13 +890,47 @@ fn click_input(app: &mut App, x: f32, y: f32) {
         crate::whatsapp::open(app, &id, true);
         return;
     }
+    let Some(at) = input_offset(app, x, y) else {
+        app.ui.chats.anchor = None;
+        return;
+    };
+    let now = std::time::Instant::now();
+    let n = match app.ui.chats.last_press {
+        Some((t, i, n)) if i == at && now.duration_since(t) < std::time::Duration::from_millis(400) => n % 3 + 1,
+        _ => 1,
+    };
+    app.ui.chats.last_press = Some((now, at, n));
+    let d = draft(app).clone();
+    match n {
+        2 => {
+            let (lo, hi) = word_at(&d, at);
+            app.ui.chats.anchor = Some(lo);
+            app.ui.chats.cur = Some(hi);
+        }
+        3 => {
+            app.ui.chats.anchor = Some(0);
+            app.ui.chats.cur = Some(d.len());
+        }
+        _ => {
+            let shift = app.mods.shift;
+            move_to(app, at, shift);
+            app.ui.chats.selecting = true;
+        }
+    }
+}
+
+/// The byte offset in the draft nearest to (x, y) on the input's lines as last painted.
+fn input_offset(app: &mut App, x: f32, y: f32) -> Option<usize> {
     let rows = app.ui.chats.input_rows.borrow().clone();
     let d = draft(app).clone();
+    if d.is_empty() {
+        return None;
+    }
     // The nearest line, then the nearest character boundary on it.
-    let Some(&(x0, _, s, e)) = rows.iter().min_by(|a, b| (a.1 - y).abs().total_cmp(&(b.1 - y).abs())) else { return };
+    let &(x0, _, s, e) = rows.iter().min_by(|a, b| (a.1 - y).abs().total_cmp(&(b.1 - y).abs()))?;
     let (s, e) = (s.min(d.len()), e.min(d.len()));
     let f = ui(&app.theme, app.theme.fs_body, false);
-    let best = app.measure(1.0, |_, c| {
+    Some(app.measure(1.0, |_, c| {
         let mut best = (f32::MAX, e);
         let mut at = s;
         loop {
@@ -799,8 +944,7 @@ fn click_input(app: &mut App, x: f32, y: f32) {
             at = next_char(&d, at);
         }
         best.1
-    });
-    app.ui.chats.cur = Some(best);
+    }))
 }
 
 fn pick_click(app: &mut App, id: &str) {
@@ -821,6 +965,7 @@ pub fn input_state(app: &App) -> serde_json::Value {
         "focus": format!("{:?}", c.focus),
         "chars": d.chars().count(),
         "cursor": d[..cur(app)].chars().count(),
+        "selected": selection(app).map_or(0, |(lo, hi)| d[lo..hi].chars().count()),
     })
 }
 
@@ -829,7 +974,7 @@ pub fn picked_count(app: &App) -> usize {
 }
 
 pub fn pressing(app: &App) -> bool {
-    app.ui.chats.press.is_some() || app.ui.chats.drag_wait.is_some()
+    app.ui.chats.press.is_some() || app.ui.chats.drag_wait.is_some() || app.ui.chats.selecting
 }
 
 /// A media file arrived: a drag waiting for it starts now.
@@ -849,6 +994,16 @@ fn start_drag(app: &mut App, id: &str) {
 
 /// Moved far enough with a media message held: it is dragged out as a file.
 pub fn press_motion(app: &mut App, x: f32, y: f32) {
+    if app.ui.chats.selecting {
+        // Selecting text in the input: the cursor follows the pointer, the press point stays the anchor.
+        if let Some(at) = input_offset(app, x, y)
+            && Some(at) != app.ui.chats.cur
+        {
+            move_to(app, at, true);
+            crate::card::refresh_soon(app);
+        }
+        return;
+    }
     let Some((px, py, id)) = app.ui.chats.press.clone() else { return };
     if (x - px).hypot(y - py) < 8.0 {
         return;
@@ -863,6 +1018,7 @@ pub fn press_motion(app: &mut App, x: f32, y: f32) {
 
 /// Released without a drag: the media message opens.
 pub fn press_release(app: &mut App, _: f32, _: f32) {
+    app.ui.chats.selecting = false;
     // Let go before the file came: no drag, no viewer.
     app.ui.chats.drag_wait = None;
     if let Some((_, _, id)) = app.ui.chats.press.take() {
@@ -1333,6 +1489,7 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
     c.rrect(ix, iy, iw, box_h, r, t.surface_2);
     c.border(ix, iy, iw, box_h, r, t.border, if focus { t.accent } else { t.line_strong });
     let cy = iy + INPUT_H / 2.0;
+    app.ui.chats.input_rows.borrow_mut().clear();
     if draft.is_empty() {
         let ph = if focus { "Write a message · hold the dictation key to speak" } else { "→ or enter to write" };
         c.text(ix + 12.0, cy, ph, df, t.faint);
@@ -1341,10 +1498,24 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
         }
     } else {
         let mut rows = app.ui.chats.input_rows.borrow_mut();
-        rows.clear();
+        let sel = selection(app).filter(|_| app.ui.chats.sel == chat.id);
         for (k, &(s, e)) in spans.iter().enumerate().skip(first).take(nvis) {
             let ly = iy + 10.0 + (k - first) as f32 * ilh + ilh / 2.0;
             rows.push((ix + 12.0, ly, s, e));
+            // The selected part of this line, behind the text (a line break inside it shows as a small block).
+            if let Some((lo, hi)) = sel
+                && lo <= e
+                && hi > s
+            {
+                let (a, b) = (lo.max(s), hi.min(e));
+                let x0 = ix + 12.0 + c.measure(&draft[s..a], df);
+                let mut x1 = ix + 12.0 + c.measure(&draft[s..b], df);
+                if hi > e && draft[e..].starts_with('\n') {
+                    x1 += 5.0;
+                }
+                let acc = t.accent;
+                c.rect(x0, ly - ilh / 2.0, (x1 - x0).max(0.0), ilh, Rgba(acc.0, acc.1, acc.2, 90));
+            }
             c.text(ix + 12.0, ly, &draft[s..e], df, t.text);
             if focus && k == cl {
                 let cx = ix + 12.0 + c.measure(&draft[s..ci.max(s).min(e)], df);
@@ -1550,6 +1721,15 @@ mod tests {
         assert_eq!(prev_char(d, 11), 9);
         assert_eq!(next_char(d, 9), 11);
         assert_eq!(next_char(d, d.len()), d.len());
+    }
+
+    #[test]
+    fn words_for_double_click() {
+        let d = "Hallo schöne Welt";
+        assert_eq!(word_at(d, 8), (6, 13));
+        assert_eq!(word_at(d, 6), (6, 13));
+        assert_eq!(word_at(d, 0), (0, 5));
+        assert_eq!(word_at(d, d.len()), (14, d.len()));
     }
 
     #[test]

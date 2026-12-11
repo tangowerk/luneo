@@ -4403,6 +4403,7 @@ pub fn type_keys(app: &mut App, keys: &str) -> Result<(), String> {
                 "w" => Keysym::w,
                 "v" => Keysym::v,
                 "a" => Keysym::a,
+                "x" => Keysym::x,
                 "c" => Keysym::c,
                 "del" => Keysym::Delete,
                 "left" => Keysym::Left,

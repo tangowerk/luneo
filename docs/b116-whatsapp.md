@@ -136,6 +136,12 @@ own chat only, SIGTERM stops.
   copies: one message as its text, one downloaded image as the image itself (other media as
   the file, `text/uri-list`), several as `Name: text` lines. Without a pick Ctrl+C copies the
   draft. Esc drops the pick.
+- **Selecting text in the input:** Shift+←→ (Ctrl: by word), Shift+Home/End, Shift+↑↓ (only with
+  a draft; an empty input keeps Shift+↑↓ for picking messages), Ctrl+A; with the mouse: drag,
+  Shift+click extends, double click picks a word, triple click everything. Ctrl+C / Ctrl+Insert
+  copy the selection, Ctrl+X / Shift+Delete cut it, Ctrl+V / Shift+Insert, typing, BackSpace and
+  Delete replace it; ← → without Shift end it at its side, Esc drops it. Introspect
+  `.whatsapp.input.selected` counts the selected characters.
 - **Paste:** Ctrl+V takes, in this order, files copied in a file manager (`text/uri-list`), an
   image (written to `~/.cache/luneo/pasted/`), or text. Files and images become attachments:
   chips above the input (× or BackSpace at the start of the input remove them). Enter sends
