@@ -645,7 +645,8 @@ fn notice_row(c: &mut Canvas, t: &Theme, it: &Item, x: f32, y: f32, w: f32, hits
         c.rrect(tx, cy - fh / 2.0, tw, fh, r, t.surface_2);
         c.border(tx, cy - fh / 2.0, tw, fh, r, t.border, t.accent);
         let f = ui(t, t.fs_body, false);
-        let shown = if text.is_empty() { n.reply.clone().unwrap_or_default() } else { text.clone() };
+        // One line: line breaks (Shift+Enter) show as ↵.
+        let shown = if text.is_empty() { n.reply.clone().unwrap_or_default() } else { text.replace('\n', " ↵ ") };
         // A dictated reply counts down before it is sent.
         let mut room = tw - 24.0;
         if let Some(sec) = ru.reply_send {
