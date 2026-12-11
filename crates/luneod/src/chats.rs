@@ -785,6 +785,8 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
     // Older messages from the phone (scrolled to the top).
     let note = match open.phone {
         crate::whatsapp::Phone::Asking => Some(("asking your phone for older messages …", t.accent)),
+        // More is loaded than fits: the next one up didn't fit the space left.
+        _ if !oldest_drawn && by > top + 24.0 => Some(("↑ older · pgup or scroll", t.muted)),
         crate::whatsapp::Phone::Silent if by > top + 24.0 => Some(("no older messages from your phone", t.faint)),
         _ => None,
     };
