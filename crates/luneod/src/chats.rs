@@ -58,8 +58,12 @@ pub struct Ui {
     pick: Option<(String, String)>,
     /// A press on a media message: opens it on release, drags it out when moved.
     press: Option<(f32, f32, String)>,
-    /// A drag with files or text is over the chat.
+    /// A drag with files or text is over the open chat, or over a row of the list.
     drop_over: bool,
+    drop_row: Option<usize>,
+    /// A media message dragged before its file was there: the drag starts when it arrives
+    /// (the button still held).
+    drag_wait: Option<String>,
 }
 
 const LIST_W: f32 = 470.0;
@@ -529,21 +533,40 @@ fn reset_scroll(app: &mut App) {
 // ---------------------------------------------------------------------------------------------
 // Attachments, copying, drag and drop
 
-/// An open chat takes dropped files and text.
-pub fn takes_drop(app: &App) -> bool {
-    crate::whatsapp::viewing_chats(app) && !app.ui.chats.sel.is_empty() && app.ui.chats.viewer.is_none()
+/// The chat a drop at (x, y) on the card goes to (a row of the list or the open chat; None:
+/// nothing takes it there), and its highlight. `at` None clears the highlight.
+/// Returns (target, highlight changed).
+pub fn drop_target(app: &mut App, at: Option<(f32, f32)>) -> (Option<String>, bool) {
+    let (mut over, mut row, mut target) = (false, None, None);
+    if let Some((x, y)) = at
+        && crate::whatsapp::viewing_chats(app)
+        && app.ui.chats.viewer.is_none()
+    {
+        match app.hits(&crate::app::Role::Card).and_then(|h| h.at(x, y)).cloned() {
+            Some(Hit::ChatRow(i)) => {
+                target = shown(app).get(i).map(|c| c.id.clone());
+                row = target.as_ref().map(|_| i);
+            }
+            _ if x >= app.ui.chats.list_right.get() && !app.ui.chats.sel.is_empty() => {
+                target = Some(app.ui.chats.sel.clone());
+                over = true;
+            }
+            _ => {}
+        }
+    }
+    let c = &mut app.ui.chats;
+    let changed = c.drop_over != over || c.drop_row != row;
+    c.drop_over = over;
+    c.drop_row = row;
+    (target, changed)
 }
 
-/// The drop highlight; true when it changed.
-pub fn drop_hover(app: &mut App, on: bool) -> bool {
-    std::mem::replace(&mut app.ui.chats.drop_over, on) != on
-}
-
-/// Files dropped on the open chat.
-pub fn attach(app: &mut App, files: Vec<std::path::PathBuf>) {
-    let chat = app.ui.chats.sel.clone();
-    attach_to(app, &chat, files);
-    app.ui.chats.focus = Focus::Chat;
+/// Files dropped on a chat: it opens, they are attached.
+pub fn attach(app: &mut App, chat: &str, files: Vec<std::path::PathBuf>) {
+    if app.ui.chats.sel != chat || app.ui.chats.focus != Focus::Chat {
+        focus_chat(app, chat);
+    }
+    attach_to(app, chat, files);
 }
 
 fn attach_to(app: &mut App, chat: &str, files: Vec<std::path::PathBuf>) {
@@ -555,9 +578,11 @@ fn attach_to(app: &mut App, chat: &str, files: Vec<std::path::PathBuf>) {
     }
 }
 
-/// Text dropped on the open chat goes into the draft at the cursor.
-pub fn drop_text(app: &mut App, text: &str) {
-    app.ui.chats.focus = Focus::Chat;
+/// Text dropped on a chat goes into its draft at the cursor.
+pub fn drop_text(app: &mut App, chat: &str, text: &str) {
+    if app.ui.chats.sel != chat || app.ui.chats.focus != Focus::Chat {
+        focus_chat(app, chat);
+    }
     insert(app, text.trim_end_matches(['\r', '\n']));
 }
 
@@ -640,7 +665,7 @@ fn copy_text_of(m: &Msg) -> String {
 
 /// A downloaded file of a media message, if luneo has one.
 fn media_file(app: &App, m: &Msg) -> Option<std::path::PathBuf> {
-    app.core.whatsapp.full.get(&m.id).filter(|p| p.is_file()).cloned()
+    crate::whatsapp::local_file(app, &m.id)
 }
 
 fn image_mime(p: &std::path::Path) -> Option<&'static str> {
@@ -698,7 +723,14 @@ fn copy(app: &mut App) {
 pub fn press(app: &mut App, h: &Hit, x: f32, y: f32) {
     match h {
         // Shift/Ctrl on a media message picks it; a plain press waits for release or a drag.
-        Hit::ChatMedia(id) if !app.mods.shift && !app.mods.ctrl => app.ui.chats.press = Some((x, y, id.clone())),
+        Hit::ChatMedia(id) if !app.mods.shift && !app.mods.ctrl => {
+            app.ui.chats.press = Some((x, y, id.clone()));
+            // Fetched now, the file is there for a drag (or the viewer opening on release).
+            if crate::whatsapp::local_file(app, id).is_none() {
+                let chat = app.ui.chats.sel.clone();
+                crate::whatsapp::fetch_media(app, &chat, id);
+            }
+        }
         Hit::ChatMedia(id) => pick_click(app, id),
         _ => click(app, h),
     }
@@ -719,7 +751,22 @@ pub fn picked_count(app: &App) -> usize {
 }
 
 pub fn pressing(app: &App) -> bool {
-    app.ui.chats.press.is_some()
+    app.ui.chats.press.is_some() || app.ui.chats.drag_wait.is_some()
+}
+
+/// A media file arrived: a drag waiting for it starts now.
+pub fn fetched(app: &mut App, id: &str) {
+    if app.ui.chats.drag_wait.as_deref() == Some(id) {
+        app.ui.chats.drag_wait = None;
+        start_drag(app, id);
+    }
+}
+
+fn start_drag(app: &mut App, id: &str) {
+    let Some(f) = crate::whatsapp::local_file(app, id) else { return };
+    let mime = image_mime(&f).map(str::to_string);
+    let serial = app.press_serial;
+    crate::dnd::drag_out(app, serial, vec![f], mime);
 }
 
 /// Moved far enough with a media message held: it is dragged out as a file.
@@ -729,15 +776,17 @@ pub fn press_motion(app: &mut App, x: f32, y: f32) {
         return;
     }
     app.ui.chats.press = None;
-    let m = app.core.whatsapp.open.as_ref().and_then(|o| o.msgs.iter().find(|m| m.id == id).cloned());
-    let Some(f) = m.and_then(|m| media_file(app, &m)) else { return };
-    let mime = image_mime(&f).map(str::to_string);
-    let serial = app.press_serial;
-    crate::dnd::drag_out(app, serial, vec![f], mime);
+    if crate::whatsapp::local_file(app, &id).is_some() {
+        start_drag(app, &id);
+    } else if app.core.whatsapp.fetching.contains(&id) {
+        app.ui.chats.drag_wait = Some(id);
+    }
 }
 
 /// Released without a drag: the media message opens.
 pub fn press_release(app: &mut App, _: f32, _: f32) {
+    // Let go before the file came: no drag, no viewer.
+    app.ui.chats.drag_wait = None;
     if let Some((_, _, id)) = app.ui.chats.press.take() {
         let chat = app.ui.chats.sel.clone();
         crate::chatview::open(app, &chat, &id);
@@ -1033,6 +1082,9 @@ fn paint_list(c: &mut Canvas, t: &Theme, app: &App, list: &[Chat], sel: usize, x
         };
         let pre = fit(c, &pre, pf, room - (px - tx));
         c.text(px, ry + 41.0, &pre, pf, t.muted);
+        if app.ui.chats.drop_row == Some(k) {
+            c.border(x + 3.0, ry + 2.0, w - 6.0, ROW_H - 4.0, 8.0, 2.0, t.accent);
+        }
         hits.push(x, ry, w, ROW_H, Hit::ChatRow(k));
     }
     if list.is_empty() {

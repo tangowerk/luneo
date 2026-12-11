@@ -27,12 +27,21 @@ const MAX_DROP: usize = 1 << 20;
 pub struct Dnd {
     pub mgr: Option<WlDataDeviceManager>,
     device: Option<WlDataDevice>,
-    /// The drag over one of our surfaces: its offer, the enter serial, the type we take.
-    over: Option<(WlDataOffer, u32, Option<String>)>,
+    /// The drag over one of our surfaces: its offer, the enter serial, the type it has that we
+    /// take, the surface, and the chat a drop would go to right now.
+    over: Option<Over>,
     /// Our own drag out, kept until the compositor is done with it.
     source: Option<WlDataSource>,
     /// A drop being read.
     read: Option<(calloop::RegistrationToken, calloop::RegistrationToken)>,
+}
+
+struct Over {
+    offer: WlDataOffer,
+    serial: u32,
+    mime: Option<String>,
+    role: Option<Role>,
+    target: Option<String>,
 }
 
 #[derive(Default)]
@@ -63,9 +72,23 @@ pub fn seat_ready(app: &mut App) {
     app.dnd.device = Some(dev);
 }
 
-/// A drop is wanted where the pointer is: an open chat takes files and text.
-fn wanted(app: &App, role: Option<&Role>) -> bool {
-    role == Some(&Role::Card) && crate::chats::takes_drop(app)
+/// Where a drop at (x, y) would go now; accepts or refuses the offer to match.
+fn track(app: &mut App, x: f32, y: f32) {
+    let Some(o) = app.dnd.over.as_ref() else { return };
+    let on_card = o.role == Some(Role::Card) && o.mime.is_some();
+    let (target, changed) = crate::chats::drop_target(app, on_card.then_some((x, y)));
+    let Some(o) = app.dnd.over.as_mut() else { return };
+    // Accepted per position: the source shows whether a drop would land.
+    let take = target.is_some();
+    if o.offer.version() >= 3 {
+        let a = if take { DndAction::Copy } else { DndAction::empty() };
+        o.offer.set_actions(a, a);
+    }
+    o.offer.accept(o.serial, if take { o.mime.clone() } else { None });
+    o.target = target;
+    if changed {
+        crate::card::refresh(app);
+    }
 }
 
 fn mimes(o: &WlDataOffer) -> Vec<String> {
@@ -81,28 +104,28 @@ fn pick(mimes: &[String]) -> Option<String> {
     TEXT.iter().find(|m| has(m)).map(|m| m.to_string())
 }
 
-fn hover(app: &mut App, on: bool) {
-    if crate::chats::drop_hover(app, on) {
+fn unhighlight(app: &mut App) {
+    if crate::chats::drop_target(app, None).1 {
         crate::card::refresh(app);
     }
 }
 
 fn leave(app: &mut App) {
-    if let Some((o, ..)) = app.dnd.over.take() {
+    if let Some(o) = app.dnd.over.take() {
         // Destroyed after a drop once its data is read.
         if app.dnd.read.is_none() {
-            o.destroy();
+            o.offer.destroy();
         }
     }
-    hover(app, false);
+    unhighlight(app);
 }
 
 fn dropped(app: &mut App) {
-    let Some((offer, _, Some(mime))) = app.dnd.over.take() else {
+    let Some(Over { offer, mime: Some(mime), target: Some(chat), .. }) = app.dnd.over.take() else {
         leave(app);
         return;
     };
-    hover(app, false);
+    unhighlight(app);
     if let Some((a, b)) = app.dnd.read.take() {
         app.handle().remove(a);
         app.handle().remove(b);
@@ -124,10 +147,10 @@ fn dropped(app: &mut App) {
             if m2 == URI_LIST {
                 let files = crate::clipboard::uri_files(&text);
                 if !files.is_empty() {
-                    crate::chats::attach(app, files);
+                    crate::chats::attach(app, &chat, files);
                 }
             } else {
-                crate::chats::drop_text(app, &text);
+                crate::chats::drop_text(app, &chat, &text);
             }
             crate::card::refresh(app);
         }),
@@ -158,7 +181,7 @@ pub fn drag_out(app: &mut App, serial: u32, files: Vec<PathBuf>, image: Option<S
 pub fn state(app: &App) -> serde_json::Value {
     serde_json::json!({
         "device": app.dnd.device.is_some(),
-        "over": app.dnd.over.as_ref().map(|(_, _, m)| m.clone()),
+        "over": app.dnd.over.as_ref().map(|o| serde_json::json!({ "mime": o.mime, "target": o.target.is_some() })),
         "dragging_out": app.dnd.source.is_some(),
     })
 }
@@ -170,25 +193,21 @@ impl Dispatch2<WlDataDeviceManager, App> for crate::app::GlobalData {
 impl Dispatch2<WlDataDevice, App> for DeviceData {
     fn event(&self, app: &mut App, _: &WlDataDevice, event: wl_data_device::Event, _: &Connection, _: &QueueHandle<App>) {
         match event {
-            wl_data_device::Event::Enter { serial, surface, id, .. } => {
+            wl_data_device::Event::Enter { serial, surface, x, y, id } => {
                 leave(app);
                 let Some(offer) = id else { return };
                 let role = app.role_of(&surface);
-                let mime = if wanted(app, role.as_ref()) { pick(&mimes(&offer)) } else { None };
-                if offer.version() >= 3 {
-                    let a = if mime.is_some() { DndAction::Copy } else { DndAction::empty() };
-                    offer.set_actions(a, a);
-                }
-                offer.accept(serial, mime.clone());
-                hover(app, mime.is_some());
-                app.dnd.over = Some((offer, serial, mime));
+                let mime = pick(&mimes(&offer));
+                app.dnd.over = Some(Over { offer, serial, mime, role, target: None });
+                track(app, x as f32, y as f32);
             }
+            wl_data_device::Event::Motion { x, y, .. } => track(app, x as f32, y as f32),
             wl_data_device::Event::Leave => leave(app),
             wl_data_device::Event::Drop => dropped(app),
             wl_data_device::Event::Selection { id } => {
                 // The clipboard is read through ext-data-control.
                 if let Some(o) = id
-                    && app.dnd.over.as_ref().is_none_or(|(x, ..)| *x != o)
+                    && app.dnd.over.as_ref().is_none_or(|x| x.offer != o)
                 {
                     o.destroy();
                 }

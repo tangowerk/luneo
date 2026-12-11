@@ -140,6 +140,10 @@ pub struct State {
     pub thumbs: HashMap<String, PathBuf>,
     /// Downloaded images by message id: shown instead of the (tiny, blurry) thumbnail.
     pub full: HashMap<String, PathBuf>,
+    /// Every media file luneo has locally (viewed, dragged, sent), by message id: drags and copies use it.
+    pub files: HashMap<String, PathBuf>,
+    /// Downloads running for those (viewer or a drag).
+    pub fetching: std::collections::HashSet<String>,
     /// Toasts by notification id → chat.
     toasts: HashMap<u32, String>,
     crashes: Vec<Instant>,
@@ -541,10 +545,11 @@ fn reply(app: &mut App, v: Json) {
         Pend::SendFile => {
             app.core.whatsapp.sending.retain(|(r, _, _)| *r != req);
             if ok {
-                if let (Some(id), Some(p)) = (v["id"].as_str(), v["path"].as_str())
-                    && v["kind"].as_str() == Some("image")
-                {
-                    app.core.whatsapp.full.insert(id.to_string(), PathBuf::from(p));
+                if let (Some(id), Some(p)) = (v["id"].as_str(), v["path"].as_str()) {
+                    app.core.whatsapp.files.insert(id.to_string(), PathBuf::from(p));
+                    if v["kind"].as_str() == Some("image") {
+                        app.core.whatsapp.full.insert(id.to_string(), PathBuf::from(p));
+                    }
                 }
             } else {
                 let e = v["error"].as_str().unwrap_or("failed").to_string();
@@ -627,7 +632,12 @@ fn reply(app: &mut App, v: Json) {
             }
         },
         Pend::View(id) => {
+            app.core.whatsapp.fetching.remove(&id);
             let r = v["path"].as_str().filter(|_| ok).map(PathBuf::from).ok_or_else(|| v["error"].as_str().unwrap_or("download failed").to_string());
+            if let Ok(p) = &r {
+                app.core.whatsapp.files.insert(id.clone(), p.clone());
+                crate::chats::fetched(app, &id);
+            }
             crate::chatview::loaded(app, &id, r);
         }
         Pend::Media(id) => {
@@ -851,12 +861,26 @@ fn want_transcripts(app: &mut App) {
     }
 }
 
-/// Opens a media message with the default app (downloads it first).
-/// Downloads a media message for the panel's viewer (`chatview::loaded` gets the file).
+/// Downloads a media message for the panel's viewer or a drag (`chatview::loaded` gets the
+/// file); a file luneo has already is used at once, a running download is waited for.
 pub fn fetch_media(app: &mut App, chat: &str, id: &str) {
+    if let Some(p) = local_file(app, id) {
+        return crate::chatview::loaded(app, id, Ok(p));
+    }
+    if app.core.whatsapp.fetching.contains(id) {
+        return;
+    }
     if send(app, json!({ "cmd": "media", "chat": chat, "id": id }), Pend::View(id.to_string())).is_none() {
         crate::chatview::loaded(app, id, Err("WhatsApp isn't running".into()));
+    } else {
+        app.core.whatsapp.fetching.insert(id.to_string());
     }
+}
+
+/// The media file of a message, if luneo has it on disk.
+pub fn local_file(app: &App, id: &str) -> Option<PathBuf> {
+    let w = &app.core.whatsapp;
+    w.files.get(id).or(w.full.get(id)).filter(|p| p.is_file()).cloned()
 }
 
 pub fn open_media(app: &mut App, chat: &str, id: &str) {

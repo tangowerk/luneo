@@ -151,8 +151,13 @@ own chat only, SIGTERM stops.
   document with its name. Limit 100 MB (encrypted in memory). The sent file is cached under
   `media/` and the message's proto is stored, so it shows at once and downloads again later.
 - Introspect: `.whatsapp.dnd {device, over, dragging_out}`, `.attachments`, `.picked`.
-- Not yet: dropping on the chat list (pick the chat first), dragging out videos/documents not
-  downloaded yet, sending voice messages.
+- Drops also land on a row of the chat list: that chat opens with the files attached (the row
+  is outlined while the drag is over it; the offer is accepted per position).
+- A press on a media message starts its download (also used by the viewer on release, no
+  second download); a drag that starts before the file is there begins when it arrives, as long
+  as the button is held. Files luneo has (viewed, sent, dragged) are kept per message id
+  (`whatsapp::local_file`) for copies and drags.
+- Not yet: sending voice messages.
 
 ## Control from the phone (M17c, B-118, 2026-12-11)
 
