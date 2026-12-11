@@ -1,0 +1,701 @@
+//! WhatsApp (B-116, SPEC 2026-12-11, docs/b116-whatsapp.md): luneod drives `luneo-wa`, a linked device on the
+//! user's account, over JSON lines. It runs only while `[whatsapp] enabled` (set by Setup → WhatsApp after the
+//! risk note); a guest luneod runs it with `--demo` (invented chats, no network). Chat contents stay in memory
+//! here and are never logged.
+
+use std::collections::HashMap;
+use std::io::Write;
+use std::os::fd::{AsFd, AsRawFd};
+use std::path::PathBuf;
+use std::process::{ChildStdin, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use calloop::generic::Generic;
+use calloop::timer::{TimeoutAction, Timer};
+use calloop::{Interest, Mode as CMode, PostAction, RegistrationToken};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value as Json, json};
+
+use crate::app::App;
+
+/// A chat as luneo-wa lists it.
+#[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
+#[serde(default)]
+pub struct Chat {
+    pub id: String,
+    pub name: String,
+    pub group: bool,
+    #[serde(rename = "self")]
+    pub own: bool,
+    pub last_ts: i64,
+    pub preview: String,
+    pub preview_mine: bool,
+    pub unread: u32,
+    pub muted: bool,
+    pub pinned: bool,
+    pub archived: bool,
+}
+
+/// A message of the open chat.
+#[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
+#[serde(default)]
+pub struct Msg {
+    pub chat: String,
+    pub id: String,
+    pub ts: i64,
+    pub mine: bool,
+    pub sender: String,
+    pub kind: String,
+    pub text: String,
+    pub secs: u32,
+    pub size: Option<(u32, u32)>,
+    pub media: bool,
+    pub thumb: bool,
+    /// Own messages: 0 pending, 1 sent, 2 delivered, 3 read, 4 played.
+    pub status: u8,
+    pub reaction: String,
+    pub edited: bool,
+    pub deleted: bool,
+}
+
+/// The chat shown in the Chats mode.
+#[derive(Debug, Clone, Default)]
+pub struct Open {
+    pub chat: String,
+    pub msgs: Vec<Msg>,
+    pub loading: bool,
+    /// All older messages are loaded.
+    pub complete: bool,
+}
+
+/// A pairing code on screen.
+#[derive(Debug, Clone)]
+pub struct Qr {
+    pub code: String,
+    pub until: Instant,
+}
+
+enum Pend {
+    Chats,
+    Open(String, bool),
+    Send(String),
+    Thumb(String),
+    Media(String),
+    Unlink,
+    Other,
+}
+
+struct Helper {
+    pid: u32,
+    stdin: Option<ChildStdin>,
+    buf: Vec<u8>,
+    token: Option<RegistrationToken>,
+}
+
+#[derive(Default)]
+pub struct State {
+    helper: Option<Helper>,
+    /// unlinked, linking, paired, connecting, connected, disconnected, logged_out, pair_failed, qr_expired,
+    /// outdated; "off" while not enabled; "failed" when luneo-wa keeps crashing.
+    pub status: String,
+    pub own_chat: String,
+    pub chats: Vec<Chat>,
+    pub open: Option<Open>,
+    pub qr: Option<Qr>,
+    /// History loaded since linking: chunks, chats, messages.
+    pub history: (u32, u32, u32),
+    /// Stored chats/messages and the oldest message's time.
+    pub stored: (u32, u32, i64),
+    pub error: Option<String>,
+    /// Thumbnail files by message id.
+    pub thumbs: HashMap<String, PathBuf>,
+    /// Toasts by notification id → chat.
+    toasts: HashMap<u32, String>,
+    crashes: Vec<Instant>,
+    next: u64,
+    pending: HashMap<u64, Pend>,
+    /// Text of sends that are still on their way, per chat (shown greyed).
+    pub sending: Vec<(u64, String, String)>,
+}
+
+const CRASH_WINDOW: Duration = Duration::from_secs(60);
+const CRASH_LIMIT: usize = 4;
+
+fn binary() -> PathBuf {
+    if let Some(p) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("luneo-wa")))
+        && p.exists()
+    {
+        return p;
+    }
+    PathBuf::from("luneo-wa")
+}
+
+pub fn running(app: &App) -> bool {
+    app.core.whatsapp.helper.is_some()
+}
+
+/// Linked and connected.
+pub fn connected(app: &App) -> bool {
+    app.core.whatsapp.status == "connected"
+}
+
+/// Starts luneo-wa when WhatsApp is on (luneod start).
+pub fn start(app: &mut App) {
+    sync(app);
+}
+
+/// Follows `[whatsapp] enabled`: starts or stops luneo-wa.
+pub fn sync(app: &mut App) {
+    let on = app.core.config.whatsapp.enabled;
+    if on && !running(app) {
+        if let Err(e) = spawn(app) {
+            eprintln!("luneod: {e}");
+            app.core.whatsapp.error = Some(e);
+        }
+    } else if !on && running(app) {
+        stop(app);
+        let w = &mut app.core.whatsapp;
+        w.status = "off".into();
+        w.chats.clear();
+        w.open = None;
+        w.qr = None;
+    } else if !on {
+        app.core.whatsapp.status = "off".into();
+    }
+    changed(app);
+}
+
+fn spawn(app: &mut App) -> Result<(), String> {
+    let mut cmd = Command::new(binary());
+    if crate::guest() {
+        // A guest shares HOME with the user: never open the real account there.
+        // LUNEO_WA_DEMO_UNLINKED: the demo starts unlinked, to test the Setup page's linking.
+        cmd.arg(if std::env::var_os("LUNEO_WA_DEMO_UNLINKED").is_some() { "--demo-unlinked" } else { "--demo" });
+    }
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+    // Children must not inherit our blocked signal mask (calloop Signals blocks SIGTERM …).
+    // SAFETY: only async-signal-safe calls between fork and exec.
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        cmd.pre_exec(|| {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            libc::pthread_sigmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("luneo-wa: {e}"))?;
+    let pid = child.id();
+    let stdin = child.stdin.take();
+    let stdout = child.stdout.take().ok_or("luneo-wa: no stdout")?;
+    // SAFETY: fcntl on an fd we own.
+    unsafe {
+        let fd = stdout.as_raw_fd();
+        let fl = libc::fcntl(fd, libc::F_GETFL);
+        libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK);
+    }
+    let token = app
+        .handle()
+        .insert_source(Generic::new(stdout, Interest::READ, CMode::Level), move |_, out, app: &mut App| {
+            let mut chunk = [0u8; 16384];
+            loop {
+                // SAFETY: read into a local buffer from the fd we own.
+                let n = unsafe { libc::read(out.as_fd().as_raw_fd(), chunk.as_mut_ptr() as *mut _, chunk.len()) };
+                if n > 0 {
+                    if let Some(h) = app.core.whatsapp.helper.as_mut().filter(|h| h.pid == pid) {
+                        h.buf.extend_from_slice(&chunk[..n as usize]);
+                    }
+                    continue;
+                }
+                lines(app);
+                return Ok(if n == 0 { PostAction::Remove } else { PostAction::Continue });
+            }
+        })
+        .map_err(|e| format!("luneo-wa output: {e}"))?;
+    let _ = crate::spawn::watch(app, child, Some(Box::new(move |app: &mut App, code| exited(app, pid, code))));
+    let w = &mut app.core.whatsapp;
+    w.helper = Some(Helper { pid, stdin, buf: Vec::new(), token: Some(token) });
+    w.status = "starting".into();
+    w.error = None;
+    Ok(())
+}
+
+fn stop(app: &mut App) {
+    let Some(h) = app.core.whatsapp.helper.take() else { return };
+    // Closing stdin ends luneo-wa cleanly; SIGTERM in case it hangs.
+    drop(h.stdin);
+    // SAFETY: plain kill of our own child.
+    unsafe { libc::kill(h.pid as libc::pid_t, libc::SIGTERM) };
+    if let Some(t) = h.token {
+        app.handle().remove(t);
+    }
+}
+
+fn exited(app: &mut App, pid: u32, code: Option<i32>) {
+    if app.core.whatsapp.helper.as_ref().is_none_or(|h| h.pid != pid) {
+        return;
+    }
+    lines(app);
+    if let Some(t) = app.core.whatsapp.helper.take().and_then(|h| h.token) {
+        app.handle().remove(t);
+    }
+    let w = &mut app.core.whatsapp;
+    w.pending.clear();
+    w.sending.clear();
+    if !app.core.config.whatsapp.enabled {
+        return;
+    }
+    eprintln!("luneod: luneo-wa ended ({})", code.map_or("signal".into(), |c| format!("exit {c}")));
+    w.crashes.retain(|t| t.elapsed() < CRASH_WINDOW);
+    w.crashes.push(Instant::now());
+    if w.crashes.len() >= CRASH_LIMIT {
+        w.status = "failed".into();
+        w.error = Some("luneo-wa keeps ending; see `journalctl --user -u luneod`".into());
+        changed(app);
+        return;
+    }
+    let delay = Duration::from_secs(2 * w.crashes.len() as u64);
+    let _ = app.handle().insert_source(Timer::from_duration(delay), |_, _, app: &mut App| {
+        sync(app);
+        TimeoutAction::Drop
+    });
+}
+
+/// Sends a command; returns its request id.
+fn send(app: &mut App, mut cmd: Json, pend: Pend) -> Option<u64> {
+    let w = &mut app.core.whatsapp;
+    let h = w.helper.as_mut()?;
+    w.next += 1;
+    let req = w.next;
+    cmd["req"] = json!(req);
+    let s = h.stdin.as_mut()?;
+    s.write_all(format!("{cmd}\n").as_bytes()).and_then(|_| s.flush()).ok()?;
+    w.pending.insert(req, pend);
+    Some(req)
+}
+
+fn lines(app: &mut App) {
+    loop {
+        let Some(h) = app.core.whatsapp.helper.as_mut() else { return };
+        let Some(i) = h.buf.iter().position(|&b| b == b'\n') else { return };
+        let line: Vec<u8> = h.buf.drain(..=i).collect();
+        let Ok(v) = serde_json::from_slice::<Json>(&line) else { continue };
+        event(app, v);
+    }
+}
+
+/// Something visible changed: the panel and Setup follow.
+fn changed(app: &mut App) {
+    if crate::card::is_open(app) {
+        crate::card::refresh_soon(app);
+    }
+}
+
+fn upsert(app: &mut App, c: Chat) {
+    let chats = &mut app.core.whatsapp.chats;
+    if let Some(old) = chats.iter_mut().find(|o| o.id == c.id) {
+        *old = c;
+    } else {
+        chats.push(c);
+    }
+    sort(chats);
+}
+
+fn sort(chats: &mut [Chat]) {
+    chats.sort_by(|a, b| b.pinned.cmp(&a.pinned).then(b.last_ts.cmp(&a.last_ts)));
+}
+
+fn event(app: &mut App, v: Json) {
+    match v["ev"].as_str().unwrap_or("") {
+        "status" => {
+            let state = v["state"].as_str().unwrap_or("").to_string();
+            let w = &mut app.core.whatsapp;
+            if let Some(o) = v["own_chat"].as_str().filter(|s| !s.is_empty()) {
+                w.own_chat = o.to_string();
+            }
+            w.stored = (v["chats"].as_u64().unwrap_or(0) as u32, v["messages"].as_u64().unwrap_or(0) as u32, v["since"].as_i64().unwrap_or(0));
+            let h = &v["history"];
+            w.history = (h["chunks"].as_u64().unwrap_or(0) as u32, h["chats"].as_u64().unwrap_or(0) as u32, h["messages"].as_u64().unwrap_or(0) as u32);
+            let was = std::mem::replace(&mut w.status, state.clone());
+            if matches!(state.as_str(), "connected" | "paired") {
+                w.qr = None;
+            }
+            if state == "unlinked" {
+                w.chats.clear();
+                w.open = None;
+            }
+            if state == "connected" && was != "connected" {
+                load_chats(app);
+            }
+            if state == "logged_out" {
+                crate::notify::notify(
+                    app,
+                    crate::notify::Request {
+                        app: "WhatsApp".into(),
+                        summary: "WhatsApp was unlinked".into(),
+                        body: "The phone removed luneo from its linked devices. Link it again in Setup → WhatsApp.".into(),
+                        icon: "dialog-information".into(),
+                        ..Default::default()
+                    },
+                );
+            }
+            changed(app);
+        }
+        "qr" => {
+            let code = v["code"].as_str().unwrap_or("").to_string();
+            let secs = v["valid_s"].as_u64().unwrap_or(20);
+            app.core.whatsapp.qr = Some(Qr { code, until: Instant::now() + Duration::from_secs(secs) });
+            app.core.whatsapp.status = "linking".into();
+            changed(app);
+        }
+        "history" => {
+            let w = &mut app.core.whatsapp;
+            w.history = (v["chunks"].as_u64().unwrap_or(0) as u32, v["chats"].as_u64().unwrap_or(0) as u32, v["messages"].as_u64().unwrap_or(0) as u32);
+            changed(app);
+        }
+        "chats_changed" => load_chats(app),
+        "chat" => {
+            if let Ok(c) = serde_json::from_value::<Chat>(v["chat"].clone()) {
+                upsert(app, c);
+                changed(app);
+            }
+        }
+        "msg" => {
+            let Ok(m) = serde_json::from_value::<Msg>(v["msg"].clone()) else { return };
+            let viewing = app.core.whatsapp.open.as_ref().is_some_and(|o| o.chat == m.chat)
+                && viewing_chats(app)
+                && app.ui.chats.focus == crate::chats::Focus::Chat;
+            if let Some(o) = app.core.whatsapp.open.as_mut().filter(|o| o.chat == m.chat) {
+                if let Some(old) = o.msgs.iter_mut().find(|x| x.id == m.id) {
+                    *old = m.clone();
+                } else {
+                    o.msgs.push(m.clone());
+                }
+            }
+            if !m.mine {
+                if viewing {
+                    // Read where the user is looking: receipts follow the setting.
+                    read(app, &m.chat, true);
+                } else {
+                    toast(app, &m);
+                }
+            }
+            if m.thumb {
+                want_thumb(app, &m.chat, &m.id);
+            }
+            changed(app);
+        }
+        "changed" | "receipt" => {
+            // An edit/revoke/reaction or receipts in a chat: reload it if it is open.
+            let chat = v["chat"].as_str().unwrap_or("").to_string();
+            if app.core.whatsapp.open.as_ref().is_some_and(|o| o.chat == chat) {
+                if let (Some(ids), Some(s)) = (v["ids"].as_array(), v["status"].as_u64()) {
+                    if let Some(o) = app.core.whatsapp.open.as_mut() {
+                        for m in o.msgs.iter_mut().filter(|m| ids.iter().any(|i| i.as_str() == Some(&m.id))) {
+                            m.status = m.status.max(s as u8);
+                        }
+                    }
+                } else {
+                    reload_open(app);
+                }
+                changed(app);
+            }
+        }
+        "reply" => reply(app, v),
+        _ => {}
+    }
+}
+
+fn reply(app: &mut App, v: Json) {
+    let Some(req) = v["req"].as_u64() else { return };
+    let Some(p) = app.core.whatsapp.pending.remove(&req) else { return };
+    let ok = v["ok"].as_bool().unwrap_or(false);
+    match p {
+        Pend::Chats if ok => {
+            let mut chats: Vec<Chat> = serde_json::from_value(v["chats"].clone()).unwrap_or_default();
+            sort(&mut chats);
+            app.core.whatsapp.chats = chats;
+            crate::palette::whatsapp_changed(app);
+        }
+        Pend::Open(chat, older) if ok => {
+            let msgs: Vec<Msg> = serde_json::from_value(v["messages"].clone()).unwrap_or_default();
+            let thumbs: Vec<(String, String)> = msgs.iter().filter(|m| m.thumb).map(|m| (m.chat.clone(), m.id.clone())).collect();
+            if let Some(o) = app.core.whatsapp.open.as_mut().filter(|o| o.chat == chat) {
+                o.loading = false;
+                o.complete = msgs.is_empty() || (older && msgs.len() < OLDER as usize);
+                if older {
+                    let mut v = msgs;
+                    v.append(&mut o.msgs);
+                    o.msgs = v;
+                } else {
+                    o.msgs = msgs;
+                }
+            }
+            for (c, id) in thumbs {
+                want_thumb(app, &c, &id);
+            }
+            changed(app);
+        }
+        // Logged out and wiped: luneo-wa has nothing left to do.
+        Pend::Unlink if ok => {
+            let call = luneo_proto::Call { name: "config.set".into(), params: json!({ "key": "whatsapp.enabled", "value": false }) };
+            if let Err(e) = crate::actions::run(app, call, false, false, true) {
+                eprintln!("luneod: whatsapp: {}", e.message);
+            }
+        }
+        Pend::Send(chat) => {
+            app.core.whatsapp.sending.retain(|(r, _, _)| *r != req);
+            if !ok {
+                let e = v["error"].as_str().unwrap_or("failed").to_string();
+                app.core.whatsapp.error = Some(format!("send: {e}"));
+                eprintln!("luneod: whatsapp send failed: {e}");
+                crate::notify::notify(
+                    app,
+                    crate::notify::Request {
+                        app: "WhatsApp".into(),
+                        summary: "Message not sent".into(),
+                        body: crate::notify::markup::escape(&e),
+                        icon: "dialog-warning".into(),
+                        ..Default::default()
+                    },
+                );
+            }
+            let _ = chat;
+            changed(app);
+        }
+        Pend::Thumb(id) if ok => {
+            if let Some(p) = v["path"].as_str() {
+                app.core.whatsapp.thumbs.insert(id, PathBuf::from(p));
+                changed(app);
+            }
+        }
+        Pend::Media(id) => {
+            if let Some(p) = v["path"].as_str().filter(|_| ok) {
+                let _ = crate::spawn::spawn(app, &["xdg-open".to_string(), p.to_string()], None);
+            } else {
+                eprintln!("luneod: whatsapp media {id}: {}", v["error"].as_str().unwrap_or("failed"));
+            }
+        }
+        _ => {
+            if !ok && let Some(e) = v["error"].as_str() {
+                app.core.whatsapp.error = Some(e.to_string());
+                changed(app);
+            }
+        }
+    }
+}
+
+fn want_thumb(app: &mut App, chat: &str, id: &str) {
+    if app.core.whatsapp.thumbs.contains_key(id) {
+        return;
+    }
+    send(app, json!({ "cmd": "thumb", "chat": chat, "id": id }), Pend::Thumb(id.to_string()));
+}
+
+fn load_chats(app: &mut App) {
+    send(app, json!({ "cmd": "chats", "limit": 400 }), Pend::Chats);
+}
+
+const FIRST: u32 = 80;
+const OLDER: u32 = 80;
+
+fn reload_open(app: &mut App) {
+    let Some(chat) = app.core.whatsapp.open.as_ref().map(|o| o.chat.clone()) else { return };
+    let n = app.core.whatsapp.open.as_ref().map_or(FIRST, |o| (o.msgs.len() as u32).max(FIRST));
+    send(app, json!({ "cmd": "open", "chat": chat, "limit": n }), Pend::Open(chat, false));
+}
+
+/// The Chats mode is on screen.
+pub fn viewing_chats(app: &App) -> bool {
+    crate::card::is_open(app) && app.ui.pal.open.as_ref().is_some_and(|p| p.mode == crate::palette::Mode::Chats)
+}
+
+/// Shows a chat (Chats mode): loads its newest messages. Read receipts go with `read`.
+pub fn open(app: &mut App, chat: &str, read: bool) {
+    let same = app.core.whatsapp.open.as_ref().is_some_and(|o| o.chat == chat);
+    if !same {
+        app.core.whatsapp.open = Some(Open { chat: chat.to_string(), loading: true, ..Default::default() });
+        send(app, json!({ "cmd": "open", "chat": chat, "limit": FIRST }), Pend::Open(chat.to_string(), false));
+    }
+    if read {
+        mark_read(app, chat);
+    }
+    changed(app);
+}
+
+/// Loads older messages of the open chat.
+pub fn older(app: &mut App) {
+    let Some(o) = app.core.whatsapp.open.as_mut() else { return };
+    if o.loading || o.complete {
+        return;
+    }
+    let Some(first) = o.msgs.first().map(|m| m.ts) else { return };
+    o.loading = true;
+    let chat = o.chat.clone();
+    send(app, json!({ "cmd": "open", "chat": chat, "limit": OLDER, "before": first }), Pend::Open(chat, true));
+}
+
+/// Marks a chat read (sends receipts unless the user turned them off).
+pub fn mark_read(app: &mut App, chat: &str) {
+    read(app, chat, false);
+}
+
+/// `fresh`: a message just arrived in the chat the user looks at (the list doesn't count it yet).
+fn read(app: &mut App, chat: &str, fresh: bool) {
+    let unread = app.core.whatsapp.chats.iter().find(|c| c.id == chat).is_some_and(|c| c.unread > 0);
+    if !unread && !fresh {
+        return;
+    }
+    if let Some(c) = app.core.whatsapp.chats.iter_mut().find(|c| c.id == chat) {
+        c.unread = 0;
+    }
+    let receipts = app.core.config.whatsapp.read_receipts;
+    send(app, json!({ "cmd": "read", "chat": chat, "receipts": receipts }), Pend::Other);
+    // Its toasts are answered.
+    let nids: Vec<u32> = app.core.whatsapp.toasts.iter().filter(|(_, c)| c.as_str() == chat).map(|(n, _)| *n).collect();
+    for n in nids {
+        app.core.whatsapp.toasts.remove(&n);
+        crate::notify::close(app, n, crate::notify::DISMISSED);
+    }
+}
+
+/// Sends a text to a chat.
+pub fn send_text(app: &mut App, chat: &str, text: &str) -> Result<(), String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("empty message".into());
+    }
+    if !running(app) {
+        return Err("WhatsApp is off".into());
+    }
+    let req = send(app, json!({ "cmd": "send", "chat": chat, "text": text }), Pend::Send(chat.to_string())).ok_or("luneo-wa does not answer")?;
+    app.core.whatsapp.sending.push((req, chat.to_string(), text.to_string()));
+    changed(app);
+    Ok(())
+}
+
+/// Starts linking: luneo-wa shows pairing codes.
+pub fn link(app: &mut App) -> Result<(), String> {
+    if !running(app) {
+        return Err("WhatsApp is off".into());
+    }
+    send(app, json!({ "cmd": "link" }), Pend::Other).ok_or("luneo-wa does not answer")?;
+    app.core.whatsapp.status = "linking".into();
+    changed(app);
+    Ok(())
+}
+
+/// Logs the device out and deletes everything luneo-wa stored.
+pub fn unlink(app: &mut App) -> Result<(), String> {
+    if !running(app) {
+        return Err("WhatsApp is off".into());
+    }
+    send(app, json!({ "cmd": "unlink" }), Pend::Unlink).ok_or("luneo-wa does not answer")?;
+    let w = &mut app.core.whatsapp;
+    w.chats.clear();
+    w.open = None;
+    w.thumbs.clear();
+    changed(app);
+    Ok(())
+}
+
+/// Opens a media message with the default app (downloads it first).
+pub fn open_media(app: &mut App, chat: &str, id: &str) {
+    send(app, json!({ "cmd": "media", "chat": chat, "id": id }), Pend::Media(id.to_string()));
+}
+
+pub fn chat_name(app: &App, chat: &str) -> String {
+    app.core.whatsapp.chats.iter().find(|c| c.id == chat).map(|c| c.name.clone()).unwrap_or_default()
+}
+
+/// Total unread messages (muted chats not counted).
+pub fn unread(app: &App) -> u32 {
+    app.core.whatsapp.chats.iter().filter(|c| !c.muted && !c.archived).map(|c| c.unread).sum()
+}
+
+/// One-line preview of a message.
+pub fn preview(m: &Msg) -> String {
+    let dur = format!("{}:{:02}", m.secs / 60, m.secs % 60);
+    let t = m.text.lines().next().unwrap_or("");
+    match m.kind.as_str() {
+        _ if m.deleted => "🚫 deleted".into(),
+        "image" if t.is_empty() => "📷 Photo".into(),
+        "image" => format!("📷 {t}"),
+        "video" => format!("🎥 {}", if t.is_empty() { dur } else { t.into() }),
+        "voice" => format!("🎤 {dur}"),
+        "audio" => format!("🎵 {dur}"),
+        "document" => format!("📄 {t}"),
+        "sticker" => "Sticker".into(),
+        "location" => format!("📍 {t}"),
+        "contact" => format!("👤 {t}"),
+        "poll" => format!("📊 {t}"),
+        _ => t.into(),
+    }
+}
+
+fn toast(app: &mut App, m: &Msg) {
+    if !app.core.config.whatsapp.notify {
+        return;
+    }
+    let Some(c) = app.core.whatsapp.chats.iter().find(|c| c.id == m.chat).cloned() else { return };
+    if c.muted || c.archived {
+        return;
+    }
+    let summary = if c.group && !m.sender.is_empty() { format!("{} · {}", m.sender, c.name) } else { c.name.clone() };
+    let nid = crate::notify::notify(
+        app,
+        crate::notify::Request {
+            app: "WhatsApp".into(),
+            summary,
+            body: crate::notify::markup::escape(&preview(m)),
+            actions: vec![("default".into(), "Open".into()), ("read".into(), "Mark read".into())],
+            reply: Some("Reply".into()),
+            tag: Some(format!("whatsapp:{}", c.id)),
+            icon: "chat".into(),
+            category: Some("im.received".into()),
+            ..Default::default()
+        },
+    );
+    app.core.whatsapp.toasts.retain(|_, ch| *ch != c.id);
+    app.core.whatsapp.toasts.insert(nid, c.id);
+}
+
+/// A toast action of ours (`notify::invoke`): true when it was a WhatsApp toast.
+pub fn action(app: &mut App, nid: u32, key: &str) -> bool {
+    let Some(chat) = app.core.whatsapp.toasts.remove(&nid) else { return false };
+    match key {
+        "read" => mark_read(app, &chat),
+        _ => {
+            crate::palette::open_chat(app, &chat);
+        }
+    }
+    true
+}
+
+/// An inline reply to one of our toasts (`notify::reply`): true when it was ours.
+pub fn toast_reply(app: &mut App, nid: u32, text: &str) -> bool {
+    let Some(chat) = app.core.whatsapp.toasts.remove(&nid) else { return false };
+    if let Err(e) = send_text(app, &chat, text) {
+        eprintln!("luneod: whatsapp reply: {e}");
+    }
+    mark_read(app, &chat);
+    true
+}
+
+/// For introspect: no names or texts, counts only.
+pub fn state(app: &App) -> Json {
+    let w = &app.core.whatsapp;
+    json!({
+        "enabled": app.core.config.whatsapp.enabled,
+        "status": w.status,
+        "running": w.helper.as_ref().map(|h| h.pid),
+        "chats": w.chats.len(),
+        "unread": unread(app),
+        "qr": w.qr.as_ref().map(|q| q.until.saturating_duration_since(Instant::now()).as_secs()),
+        "open": w.open.as_ref().map(|o| json!({ "messages": o.msgs.len(), "loading": o.loading, "complete": o.complete })),
+        "history": { "chunks": w.history.0, "chats": w.history.1, "messages": w.history.2 },
+        "stored": { "chats": w.stored.0, "messages": w.stored.1 },
+        "sending": w.sending.len(),
+        "error": w.error,
+    })
+}

@@ -148,6 +148,13 @@ pub const ACTIONS: &[Def] = &[
         run: music_stop,
     },
     Def {
+        name: "whatsapp.status",
+        class: Class::ReadOnly,
+        summary: "WhatsApp link state and counts only (chats, unread, messages stored): never names or message text. Linking is done by the user in Setup → WhatsApp; the panel's chats mode (panel.show mode=chats) shows the chats",
+        schema: schema::<EmptyMusicParams>,
+        run: whatsapp_status,
+    },
+    Def {
         name: "agents.claude_limits",
         class: Class::Reversible,
         summary: "Show Claude Code's subscription limits in the panel: on puts luneo's status line command into Claude Code's settings (the user's own one keeps showing), off gives it back",
@@ -1402,6 +1409,17 @@ struct UniversalParams {
     what: String,
 }
 
+fn whatsapp_status(app: &mut App, p: Json, _dry: bool) -> Result<Outcome, Error> {
+    let _: EmptyMusicParams = params(p)?;
+    let w = &app.core.whatsapp;
+    let effect = if !app.core.config.whatsapp.enabled {
+        "WhatsApp is off (not linked)".to_string()
+    } else {
+        format!("WhatsApp {}: {} chats, {} unread", w.status, w.chats.len(), crate::whatsapp::unread(app))
+    };
+    Ok(Outcome { effect, inverse: None, key: None, state: crate::whatsapp::state(app) })
+}
+
 fn desktop_lid(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: LidParams = params(p)?;
     let effect = if dry { format!("lid {}", if p.closed { "closed" } else { "opened" }) } else { crate::desktop::lid(app, p.closed).map_err(failed)? };
@@ -2384,7 +2402,7 @@ fn app_launch(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 fn panel_mode(p: &PanelParams) -> Result<palette::Mode, Error> {
     match p.mode.as_deref() {
         None => Ok(palette::Mode::All),
-        Some(m) => palette::Mode::parse(m).ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("mode: expected all, themes, backgrounds, clipboard, emoji, menu, keys, setup, bluetooth, audio, network or music, got {m:?}"))),
+        Some(m) => palette::Mode::parse(m).ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("mode: expected all, themes, backgrounds, clipboard, emoji, menu, keys, setup, bluetooth, audio, network, music or chats, got {m:?}"))),
     }
 }
 

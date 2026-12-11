@@ -83,6 +83,10 @@ pub enum Hit {
     Mic,
     /// Row of the card's main list (index into the shown list).
     Row(usize),
+    /// Chats mode (B-116): a chat in the list, the message input, a media message (id).
+    ChatRow(usize),
+    ChatInput,
+    ChatMedia(String),
     /// A line of the AI conversation (index into all its lines).
     AiLine(usize),
     /// A spot of the capture overlay's mode bar.

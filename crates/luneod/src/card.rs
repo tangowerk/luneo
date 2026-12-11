@@ -566,6 +566,24 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
         return hits;
     }
 
+    // Chats (B-116): the search filters the chat list; list and chat fill the body.
+    if p.mode == palette::Mode::Chats {
+        palette::paint_input(c, t, p, g.x + gap, g.y, g.w - 2.0 * gap, SEARCH_H, crate::dictate::mic(app));
+        search_hits(app, g, gap, &mut hits);
+        c.rect(g.x, g.y + SEARCH_H, g.w, t.border, t.line);
+        let by = g.y + SEARCH_H + t.border;
+        crate::chats::paint(c, t, app, g.x, by, g.w, g.y + g.h - FOOT_H - by, &mut hits);
+        let fy = g.y + g.h - FOOT_H;
+        c.rect(g.x, fy, g.w, t.border, t.line);
+        let ff = panel::ui(t, t.fs_small, false);
+        let s = panel::fit(c, &crate::chats::hint(app), ff, g.w - 4.0 * gap);
+        c.text(g.x + gap + 8.0, fy + FOOT_H / 2.0, &s, ff, t.muted);
+        hover_overlay(c, t, app, &hits);
+        card_box(c, t, g, start, &mut hits);
+        panel::leave(c);
+        return hits;
+    }
+
     // Top: the search, then a status line (clock + date, meters/network/battery).
     let date_f = panel::ui(t, t.fs_body, false);
     let clock_col = if t.accent_figures { t.accent } else { t.text };
@@ -1098,6 +1116,10 @@ pub fn click(app: &mut App, x: f32, y: f32) {
             crate::setup::click(app, &h, x, y);
             refresh(app);
         }
+        Some(h @ (Hit::ChatRow(_) | Hit::ChatInput | Hit::ChatMedia(_))) => {
+            crate::chats::click(app, &h);
+            refresh(app);
+        }
         Some(h) => ui::feed_hit(app, h),
         // Shadow room around the card: outside.
         None => close(app),
@@ -1127,6 +1149,19 @@ pub fn key(app: &mut App, k: KeyIn) {
         return;
     }
     let Some(p) = app.ui.pal.open.as_ref() else { return };
+    if p.mode == palette::Mode::Chats {
+        if crate::chats::key(app, &k) {
+            refresh(app);
+        } else {
+            let before = palette::query_of(app);
+            palette::key(app, k);
+            if palette::query_of(app) != before {
+                crate::chats::query_changed(app);
+                refresh(app);
+            }
+        }
+        return;
+    }
     if p.mode == palette::Mode::Setup {
         if crate::setup::key(app, &k) {
             refresh(app);
@@ -1387,6 +1422,13 @@ pub fn scroll(app: &mut App, dy: f32) {
         }
         return;
     }
+    if app.ui.pal.open.as_ref().is_some_and(|p| p.mode == palette::Mode::Chats) {
+        let px = app.pointer_at.as_ref().filter(|p| p.role == Role::Card).map_or(0.0, |p| p.x as f32);
+        let right = app.ui.chats.list_right.get();
+        crate::chats::scroll(app, px, dy, right);
+        refresh(app);
+        return;
+    }
     if app.ui.pal.open.as_ref().is_some_and(|p| p.mode == palette::Mode::Setup) {
         // One row per wheel notch (dy in px, ~15 per notch).
         let rows = (dy / 15.0).round() as i64;
@@ -1497,6 +1539,9 @@ pub fn snapshot(app: &mut App, scale: f32, query: &str) -> Result<Vec<(String, (
         ("setup-idle-saver".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-dictation".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-dictation-replace".into(), palette::Mode::Setup, String::new(), (ow, oh)),
+        ("setup-whatsapp".into(), palette::Mode::Setup, String::new(), (ow, oh)),
+        ("setup-whatsapp-armed".into(), palette::Mode::Setup, String::new(), (ow, oh)),
+        ("chats".into(), palette::Mode::Chats, String::new(), (ow, oh)),
         ("setup-system".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-battery".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-fingerprint".into(), palette::Mode::Setup, String::new(), (ow, oh)),
@@ -1513,6 +1558,10 @@ pub fn snapshot(app: &mut App, scale: f32, query: &str) -> Result<Vec<(String, (
         crate::setup::query_changed(app);
         if let Some(v) = tag.strip_prefix("setup-") {
             crate::setup::snapshot_state(app, v);
+        }
+        if mode == palette::Mode::Chats {
+            // Messages arrive from luneo-wa: the second snapshot shows them.
+            crate::chats::enter(app);
         }
         let g = geo(&t, w, h);
         let (sw, sh) = surface_size(&t, &g);

@@ -24,3 +24,47 @@ own chat only, SIGTERM stops.
   connect: contacts see it online and the phone stops notifying. luneo must use `Manual`
   (set before the first connect) and only send `available` while the user reads a chat.
 - Don't retry a failed link in quick succession: WhatsApp rate-limits linking.
+
+# M17a – chats in the panel (2026-12-11)
+
+## Pieces
+- `crates/wa` → `luneo-wa`: the only process that talks to WhatsApp (whatsapp-rust 0.8, Chrome
+  device row, `PresencePolicy::Manual`). JSON lines: commands on stdin (`link`, `unlink`,
+  `status`, `chats`, `open {chat,limit,before}`, `send`, `read {chat,receipts}`, `media`, `thumb`,
+  `quit`), events on stdout (`status`, `qr`, `history`, `chats_changed`, `chat`, `msg`,
+  `changed`, `receipt`, `reply`). Store in `$XDG_STATE_HOME/luneo/whatsapp` (dir 0700, umask
+  077): `session.db` (keys, whatsapp-rust's SQLite store) and `chats.db` (chats, messages, names,
+  LID↔phone aliases). Without `session.db` it never touches the network until `link`.
+  `LUNEO_WA_SELF_ONLY=1` refuses sends outside the own chat (`scripts/wa-selftest.py`).
+- `--demo` / `--demo-unlinked`: invented chats in memory, no network; `link` shows a fake code
+  and "pairs" after 8 s; sends are echoed and answered after 2 s. A guest luneod always runs the
+  demo (`LUNEO_WA_DEMO_UNLINKED=1` in GUEST_ENV for the unlinked start).
+- luneod `whatsapp.rs`: runs luneo-wa while `[whatsapp] enabled` (default off), restarts it with
+  backoff (4 crashes in 60 s → `failed`), keeps the chat list, the open chat and toasts.
+  Introspect `.whatsapp` (counts only).
+- Setup → WhatsApp (`setup_whatsapp.rs`): unlinked it explains the risk (unofficial client,
+  own account only, data stays local) and asks twice; then the QR code (qrcode crate, painted as
+  rects) until the phone pairs. Linked: notifications, read receipts, unlink (asks twice: logs the
+  device out, deletes the store, turns `enabled` off).
+- Panel mode `chats` (`chats.rs`, mockup variant A): list left, chat right. ↑↓ browse (no read
+  receipts), → / Enter / click into the chat (marks it read), typing goes to the input, Enter
+  sends, Shift+Enter new line, PgUp older (loads more), ←/Esc back. Typing in the list filters
+  (archived chats only when searched). Dictation goes into the input while the chat has focus.
+- Toasts: one per message (tag `whatsapp:<chat>`, muted/archived chats quiet, not while that chat
+  is open), Reply sends to the chat, "Mark read", body click opens the chat. Opening or reading a
+  chat closes its toasts.
+- Action `whatsapp.status` (MCP `panel:whatsapp`): state and counts only. Agents get no access to
+  chat contents in M17a; that is a decision for M17b (smart answers) with its own consent.
+
+## Tests
+- Guest: `GUEST_ENV="LUNEO_WA_DEMO_UNLINKED=1" scripts/guest.sh start`, then `luneo panel show
+  setup`, `panel.type 'keys="whatsapp<enter><down><enter><enter>"'`, `luneo wait 'whatsapp.qr > 0'`,
+  `luneo wait 'whatsapp.status == connected'`. Chats: `luneo panel show chats`,
+  `panel.type 'keys="<down><enter>text<enter>"'`. Toast reply: `luneo --yes run notify.reply id=nN
+  'text="…"'`. Snapshots `card-chats-*`, `card-setup-whatsapp{,-armed}-*`.
+- Real account: only `scripts/wa-selftest.py` (own chat, counts only), run by KC.
+
+## Open
+- Encryption at rest: whatsapp-rust's SqliteStore has no key hook; files are 0600 in a 0700 dir.
+- On-demand history for chats older than the initial sync.
+- Group sender names come from push names/address book; LID-only senders may show a number.

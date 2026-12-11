@@ -753,8 +753,8 @@ pub fn invoke(app: &mut App, id: &str, key: &str) -> Result<(), String> {
     if !known {
         return Err(format!("notification {id} has no action {key:?}"));
     }
-    // luneo's own screenshot toasts.
-    if crate::capture::out::action(app, n.nid, key) {
+    // luneo's own screenshot and WhatsApp toasts.
+    if crate::capture::out::action(app, n.nid, key) || crate::whatsapp::action(app, n.nid, key) {
         if !n.resident {
             close(app, n.nid, DISMISSED);
         }
@@ -780,7 +780,9 @@ pub fn reply(app: &mut App, id: &str, text: &str) -> Result<(), String> {
     if n.reply.is_none() {
         return Err(format!("notification {id} takes no reply"));
     }
-    signal(app, "NotificationReplied", n.nid, text);
+    if !crate::whatsapp::toast_reply(app, n.nid, text) {
+        signal(app, "NotificationReplied", n.nid, text);
+    }
     if !n.resident {
         close(app, n.nid, DISMISSED);
     }

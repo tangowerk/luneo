@@ -41,6 +41,8 @@ hardware is untested. Expect rough edges and say what breaks in an issue.
 - `crates/rec`: `luneo-rec`, the screen recorder (Vulkan Video H.264, Opus, fragmented MP4,
   webcam picture via V4L2).
 - `crates/edit`: `luneo-edit`, the screenshot annotation editor (GPU window, CPU export).
+- `crates/wa`: `luneo-wa`, the WhatsApp helper (linked device, opt-in in Setup → WhatsApp; chats
+  stay in `~/.local/state/luneo/whatsapp`).
 - `crates/proto`: IPC types (JSON lines over a Unix socket).
 - `spike/`, `mockups/`, `docs/`: measurement references, style mockups, analysis and results.
 

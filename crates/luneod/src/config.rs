@@ -46,6 +46,8 @@ pub struct Config {
     pub focus: FocusCfg,
     /// Dictation (B-061): speech to text through a local transcription server.
     pub dictation: DictationCfg,
+    /// WhatsApp (B-116): chats in the panel through a linked device.
+    pub whatsapp: WhatsappCfg,
     /// Extra app templates (`[[template]]`): rendered with the theme palette on every theme change.
     pub template: Vec<TemplateCfg>,
     /// Hyprland config (M12a, docs/m12a-hypr.md): deviations from luneo's defaults, generated into
@@ -177,6 +179,24 @@ impl CornersCfg {
 impl Default for DrivesCfg {
     fn default() -> Self {
         DrivesCfg { automount: true }
+    }
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct WhatsappCfg {
+    /// Run the linked device (luneo-wa). WhatsApp's terms forbid third-party clients: Setup → WhatsApp
+    /// turns this on only after the user accepted that risk. Off: nothing connects, no port opens.
+    pub enabled: bool,
+    /// Toasts for new messages (muted and archived chats stay silent, like on the phone).
+    pub notify: bool,
+    /// Send read receipts when a chat is opened in the panel (off: the sender never sees "read").
+    pub read_receipts: bool,
+}
+
+impl Default for WhatsappCfg {
+    fn default() -> Self {
+        WhatsappCfg { enabled: false, notify: true, read_receipts: true }
     }
 }
 

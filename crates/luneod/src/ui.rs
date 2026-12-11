@@ -44,6 +44,8 @@ struct Toast {
 pub struct Ui {
     /// Music search and player (B-100).
     pub music: crate::music::State,
+    /// Chats mode (B-116).
+    pub chats: crate::chats::Ui,
     /// Focus effects (B-099).
     pub focusfx: crate::focusfx::State,
     /// Screensaver (B-059).
@@ -610,6 +612,7 @@ pub fn feed_hit(app: &mut App, h: Hit) {
         }
         Hit::Workspace(_) | Hit::OvWin(_) | Hit::OvMin(_) | Hit::Agent(_) | Hit::AgentBtn(..) | Hit::Open | Hit::Search | Hit::Mic | Hit::Row(_) | Hit::AiLine(_) | Hit::CapBar(_) | Hit::Preview | Hit::Quick(_) | Hit::QuickMenu(_) | Hit::Level(..) => {}
         Hit::SetupNav(_) | Hit::SetupRow(_) | Hit::SetupBar(..) | Hit::SetupToggle(_) | Hit::SetupMenu(_) | Hit::SetupMon(_) | Hit::SetupField(_) => {}
+        Hit::ChatRow(_) | Hit::ChatInput | Hit::ChatMedia(_) => crate::chats::click(app, &h),
         Hit::KeepYes | Hit::KeepRevert | Hit::PairYes | Hit::PairNo => {}
     }
     card::refresh(app);

@@ -71,6 +71,8 @@ pub struct Core {
     pub fingerprint: crate::fingerprint::State,
     /// Dictation (B-061).
     pub dictate: crate::dictate::State,
+    /// WhatsApp (B-116).
+    pub whatsapp: crate::whatsapp::State,
 }
 
 /// Makes `cfg` the running config.
@@ -86,6 +88,9 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
     }
     let old = std::mem::replace(&mut app.core.config, cfg);
     crate::winpill::config_changed(app);
+    if old.whatsapp.enabled != app.core.config.whatsapp.enabled {
+        crate::whatsapp::sync(app);
+    }
     {
         let (a, b) = (&old.dictation, &app.core.config.dictation);
         if (a.enabled, a.warm, &a.endpoint, &a.model) != (b.enabled, b.warm, &b.endpoint, &b.model) {
@@ -327,6 +332,7 @@ pub fn introspect(app: &App) -> Json {
     v["digest"] = crate::notify::digest::state(app);
     v["winpill"] = crate::winpill::state(app);
     v["dictation"] = crate::dictate::state_json(app);
+    v["whatsapp"] = crate::whatsapp::state(app);
     v
 }
 
@@ -387,6 +393,7 @@ pub fn run() -> Result<(), String> {
     crate::media::start(&mut app);
     crate::system::start(&mut app);
     crate::dictate::warm(&mut app);
+    crate::whatsapp::start(&mut app);
     crate::capture::agent::clean();
     crate::ai::claude::ensure_spare(&mut app);
     crate::capture::testmon::clean(&mut app);

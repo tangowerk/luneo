@@ -183,6 +183,8 @@ pub enum Mode {
     Network,
     /// YouTube music search and player (B-100, crate::music).
     Music,
+    /// WhatsApp chats (B-116, crate::chats): list left, the chat right.
+    Chats,
 }
 
 impl Mode {
@@ -205,6 +207,7 @@ impl Mode {
             "audio" | "sound" | "volume" => Some(Mode::Audio),
             "network" | "net" | "wifi" | "wlan" => Some(Mode::Network),
             "music" | "musik" | "youtube" | "yt" => Some(Mode::Music),
+            "chats" | "chat" | "whatsapp" | "wa" => Some(Mode::Chats),
             _ => None,
         }
     }
@@ -839,6 +842,8 @@ fn build_base(app: &mut App) -> Vec<Entry> {
         Mode::Audio => return audio_entries(app),
         Mode::Network => return net_entries(app, true),
         Mode::Music => return music_entries(app),
+        // Painted by crate::chats.
+        Mode::Chats => return Vec::new(),
     }
     let mut v = windows(app);
     v.push(
@@ -848,6 +853,7 @@ fn build_base(app: &mut App) -> Vec<Entry> {
     // The panel's own views, findable by name (they were only reachable by tile or key).
     for (mode, title, detail, hay) in [
         ("network", "Network", "Wi-Fi, wired, VPN: join, connect, forget", "network net wifi wlan wi-fi vpn netzwerk"),
+        ("chats", "Chats", "WhatsApp: your chats, read and answer", "chats chat whatsapp messages nachrichten"),
         ("audio", "Audio", "outputs, inputs and the volume of each app", "audio sound volume mixer lautstärke ton"),
         ("clipboard", "Clipboard", "history of copied text and images", "clipboard clip history zwischenablage"),
         ("emoji", "Emoji", "pick and copy an emoji", "emoji emojis smiley"),
@@ -1277,6 +1283,21 @@ fn music_entries(app: &App) -> Vec<Entry> {
 }
 
 /// Search results arrived or the player started / stopped: refresh an open music mode.
+/// WhatsApp's chat list changed: the Chats mode keeps its selection.
+pub fn whatsapp_changed(app: &mut App) {
+    if app.ui.pal.open.as_ref().is_some_and(|p| p.mode == Mode::Chats) {
+        crate::chats::list_changed(app);
+        crate::card::refresh_soon(app);
+    }
+}
+
+/// Opens the Chats mode on a chat, focused (a toast's Open).
+pub fn open_chat(app: &mut App, chat: &str) {
+    open_mode(app, None, Mode::Chats);
+    crate::chats::focus_chat(app, chat);
+    crate::card::refresh(app);
+}
+
 pub fn music_changed(app: &mut App) {
     if app.ui.pal.open.as_ref().is_some_and(|p| p.mode == Mode::Music) {
         mode_changed(app);
@@ -2158,6 +2179,9 @@ pub fn open_mode(app: &mut App, output: Option<String>, mode: Mode) {
     if mode == Mode::Setup {
         crate::setup::enter(app);
     }
+    if mode == Mode::Chats {
+        crate::chats::enter(app);
+    }
     if mode == Mode::Bluetooth {
         crate::bluetooth::discover(app, true, true);
     }
@@ -2196,6 +2220,9 @@ fn switch_mode(app: &mut App, mode: Mode, back: bool) {
     app.ui.sel = None;
     if mode == Mode::Setup {
         crate::setup::enter(app);
+    }
+    if mode == Mode::Chats {
+        crate::chats::enter(app);
     }
     if mode == Mode::Bluetooth {
         crate::bluetooth::discover(app, true, true);
@@ -2705,7 +2732,7 @@ pub fn secret_open(app: &App) -> bool {
 ///   the closing full stop Whisper adds;
 /// - otherwise (an AI request or an `@session` reply being written): at the cursor as spoken.
 pub fn dictate_into(app: &mut App, text: &str) {
-    if crate::ui::dictate_reply(app, text) {
+    if crate::ui::dictate_reply(app, text) || crate::chats::dictate(app, text) {
         return;
     }
     let Some(p) = app.ui.pal.open.as_ref() else { return };
@@ -3841,6 +3868,7 @@ fn mode_label(m: Mode) -> &'static str {
         Mode::Themes => "Themes",
         Mode::Backgrounds => "Backgrounds",
         Mode::Clipboard => "Clipboard",
+        Mode::Chats => "Chats",
         Mode::Emoji => "Emoji",
         Mode::Menu => "System",
         Mode::Keys => "Keys",
@@ -3895,6 +3923,7 @@ pub fn paint_input(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32, w: f3
         Mode::Audio => "\u{f04c3}",
         Mode::Network => "\u{f05a9}",
         Mode::Music => "\u{f075a}",
+        Mode::Chats => "\u{f05a3}",
         Mode::All => "\u{f002}",
     };
     let gf = Font { family: crate::theme::ICON_FONT, size: 18.0, weight: 400 };
@@ -3932,6 +3961,7 @@ pub fn paint_input(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32, w: f3
                 Mode::Audio => "Outputs, inputs, apps",
                 Mode::Network => "Wi-Fi, wired, VPN",
                 Mode::Music => "Search YouTube",
+                Mode::Chats => "Search chats",
             };
             let hw = c.text(tx + 8.0, cy, hint, qf, t.faint);
             if p.mode == Mode::All {
@@ -4111,7 +4141,7 @@ pub fn footer(p: &Palette, ai: Option<&AiView>, area: Area) -> (String, Option<(
                     Mode::Menu if p.sub.is_some() => "enter choose · esc back".to_string(),
                     Mode::Menu => format!("enter run · type to filter · {back}"),
                     Mode::Keys => format!("enter runs the bind · type to filter · {back}"),
-                    Mode::Setup => String::new(),
+                    Mode::Setup | Mode::Chats => String::new(),
                     Mode::Bluetooth if p.sub.is_some() => "enter run · esc back".to_string(),
                     Mode::Bluetooth => format!("enter connect / disconnect / pair · tab actions · type to filter · {back}"),
                     Mode::Audio if p.sub.is_some() => "enter run · esc back".to_string(),

@@ -1,0 +1,143 @@
+//! `--demo`: invented chats and no network, for UI tests (a guest luneod runs luneo-wa this way, so it never
+//! opens the user's real account). Sends are stored and other chats answer after two seconds.
+
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+
+use crate::Shared;
+use crate::body::Body;
+
+pub const OWN: &str = "4900000000000@s.whatsapp.net";
+
+fn text(t: &str) -> Body {
+    Body { kind: "text", text: t.into(), ..Default::default() }
+}
+
+/// Fills the in-memory store with invented chats.
+pub fn seed(sh: &Shared) {
+    *sh.own.lock().unwrap() = vec![OWN.to_string()];
+    let now = crate::now_s();
+    let st = sh.store.lock().unwrap();
+    let people = [
+        ("4900000000001@s.whatsapp.net", "Lena"),
+        ("4900000000002@s.whatsapp.net", "Jonas"),
+        ("4900000000003@s.whatsapp.net", "Werkstatt Becker"),
+        ("4900000000004@s.whatsapp.net", "Sami"),
+        ("4900000000005@s.whatsapp.net", "Hausverwaltung"),
+        ("4900000000006@s.whatsapp.net", "Mia"),
+        ("4900000000007@s.whatsapp.net", "Papa"),
+        ("4900000000008@s.whatsapp.net", "Mara"),
+    ];
+    for (j, n) in people {
+        st.set_name(j, n, 2);
+    }
+    let lena = people[0].0;
+    st.put(lena, "l1", now - 86400 - 3600, false, lena, &text("Hey! Wie war die Woche?"), None, 0, false);
+    st.put(lena, "l2", now - 86400 - 3000, true, "", &text("Lang 😅 aber gut. Bei dir?"), None, 3, false);
+    st.put(lena, "l3", now - 900, false, lena, &Body { kind: "image", text: "Schau mal, der hat jetzt auch samstags auf".into(), media: true, size: Some((800, 600)), ..Default::default() }, None, 0, true);
+    st.put(lena, "l4", now - 600, false, lena, &Body { kind: "voice", secs: 8, media: true, ..Default::default() }, None, 0, true);
+    st.put(lena, "l5", now - 560, false, lena, &text("Kommst du morgen mit zum Markt? So gegen zehn?"), None, 0, true);
+
+    let fam = "120363000000000001@g.us";
+    st.chat_meta(fam, Some("Familie"), true);
+    st.put(fam, "f1", now - 7200, false, people[6].0, &text("Seid ihr Sonntag da?"), None, 0, true);
+    st.put(fam, "f2", now - 3700, false, people[6].0, &Body { kind: "image", text: "Fotos vom Wochenende".into(), media: true, ..Default::default() }, None, 0, true);
+    st.react(fam, "f2", "❤️");
+
+    let jonas = people[1].0;
+    st.put(jonas, "j1", now - 5400, false, jonas, &text("Donnerstag 19 Uhr passt dir?"), None, 0, false);
+    st.put(jonas, "j2", now - 5300, true, "", &text("Passt, bis Donnerstag"), None, 3, false);
+
+    let run = "120363000000000002@g.us";
+    st.chat_meta(run, Some("Laufgruppe Nord"), true);
+    st.set_flags(run, Some(-1), None, None);
+    for (i, (who, t)) in [(people[7].0, "Sonntag 9 Uhr am Park?"), (people[3].0, "Bin dabei"), (people[7].0, "Super, bis dann")].iter().enumerate() {
+        st.put(run, &format!("r{i}"), now - 9000 + i as i64 * 60, false, who, &text(t), None, 0, true);
+    }
+
+    let shop = people[2].0;
+    st.put(shop, "w1", now - 86400 * 2, false, shop, &Body { kind: "voice", secs: 24, media: true, ..Default::default() }, None, 0, false);
+    st.put(shop, "w2", now - 86400 * 2 + 30, false, shop, &text("Ihr Wagen ist fertig, Sie können ihn ab 8 Uhr abholen."), None, 0, false);
+
+    st.put(OWN, "s1", now - 86400 * 2, true, "", &text("Liste: Batterien, Kaffee, Kabel USB-C"), None, 1, false);
+    st.set_flags(OWN, None, Some(true), None);
+
+    let sami = people[3].0;
+    st.put(sami, "m1", now - 86400 * 3, false, sami, &text("Haha ja genau 😄"), None, 0, false);
+    let hv = people[4].0;
+    st.put(hv, "h1", now - 86400 * 4, false, hv, &text("Ablesung Heizung am 15.12. zwischen 8 und 12 Uhr"), None, 0, false);
+    let mia = people[5].0;
+    st.put(mia, "i1", now - 86400 * 5, true, "", &text("Danke dir!"), None, 3, false);
+    // Lots of history in one chat, to scroll.
+    for i in 0..120 {
+        let mine = i % 3 == 0;
+        st.put(mia, &format!("old{i}"), now - 86400 * 40 + i * 3600, mine, if mine { "" } else { mia }, &text(&format!("Ältere Nachricht Nummer {i}")), None, 3, false);
+    }
+}
+
+/// Handles a command in demo mode; None: not a demo-specific command.
+pub fn command(sh: &Arc<Shared>, cmd: &str, v: &Value) -> Option<Value> {
+    let chat = v["chat"].as_str().unwrap_or("").to_string();
+    Some(match cmd {
+        "link" => {
+            let s = sh.clone();
+            tokio::spawn(async move {
+                s.emit(json!({ "ev": "qr", "code": "2@luneo-demo-pairing-code,not-a-real-one", "valid_s": 60 }));
+                tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+                seed(&s);
+                s.status("connected");
+                s.emit(json!({ "ev": "chats_changed" }));
+            });
+            json!({ "ok": true })
+        }
+        "unlink" => {
+            sh.status("unlinked");
+            json!({ "ok": true })
+        }
+        "send" => {
+            let text = v["text"].as_str().unwrap_or("").trim().to_string();
+            if text.is_empty() {
+                return Some(json!({ "ok": false, "error": "empty" }));
+            }
+            let id = format!("demo{}", crate::now_s() * 1000 + rand_ms());
+            sh.store.lock().unwrap().put(&chat, &id, crate::now_s(), true, "", &text_body(&text), None, 1, false);
+            if let Some(m) = sh.store.lock().unwrap().message(&chat, &id) {
+                sh.emit(json!({ "ev": "msg", "msg": m }));
+            }
+            sh.emit_chat(&chat);
+            if chat != OWN {
+                let s = sh.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    let rid = format!("demo{}", crate::now_s() * 1000 + rand_ms());
+                    let st = s.store.lock().unwrap();
+                    st.status(&chat, &[id], 3);
+                    st.put(&chat, &rid, crate::now_s(), false, &chat, &text_body(&format!("(demo) Antwort auf: {text}")), None, 0, true);
+                    let m = st.message(&chat, &rid);
+                    drop(st);
+                    if let Some(m) = m {
+                        s.emit(json!({ "ev": "msg", "msg": m }));
+                    }
+                    s.emit_chat(&chat);
+                });
+            }
+            json!({ "ok": true, "id": "demo" })
+        }
+        "read" => {
+            sh.store.lock().unwrap().set_unread(&chat, 0);
+            sh.emit_chat(&chat);
+            json!({ "ok": true })
+        }
+        "media" => json!({ "ok": false, "error": "demo: no media" }),
+        _ => return None,
+    })
+}
+
+fn text_body(t: &str) -> Body {
+    text(t)
+}
+
+fn rand_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_millis() as i64)
+}

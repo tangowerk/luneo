@@ -161,6 +161,7 @@ pub const GROUPS: &[Group] = &[
             ("item_add", "item_add"),
             ("item_remove", "item_remove"),
             ("item_clear", "item_clear"),
+            ("whatsapp", "whatsapp_status"),
         ],
     },
     Group {

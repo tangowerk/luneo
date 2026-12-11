@@ -7,6 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+qrcode = { version = "0.14", default-features = false }
 luneo-render = { path = "../render" }
 luneo-proto = { path = "../proto" }
 smithay-client-toolkit.workspace = true

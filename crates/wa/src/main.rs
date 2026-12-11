@@ -6,6 +6,7 @@
 //! Environment: LUNEO_WA_SELF_ONLY=1 refuses to send anywhere but the account's own chat (tests).
 
 mod body;
+mod demo;
 mod store;
 
 use std::path::{Path, PathBuf};
@@ -34,6 +35,8 @@ struct Shared {
     /// The account's own JIDs (phone number and LID), for the own chat and "mine".
     own: Mutex<Vec<String>>,
     self_only: bool,
+    /// `--demo`: invented chats, no network (crate::demo).
+    demo: bool,
     out: Out,
     /// History chunks seen since start (for the Setup page while it loads).
     hist: Mutex<(u32, u32, u32)>,
@@ -393,6 +396,16 @@ async fn command(sh: &Arc<Shared>, link: &mut Option<Link>, v: Value) -> bool {
         }
         sh.emit(r);
     };
+    if sh.demo
+        && let Some(mut r) = demo::command(sh, cmd, &v)
+    {
+        let ok = r["ok"].as_bool().unwrap_or(false);
+        if let Some(o) = r.as_object_mut() {
+            o.remove("ok");
+        }
+        reply(ok, r);
+        return true;
+    }
     match cmd {
         "link" => {
             if link.is_none() {
@@ -470,10 +483,14 @@ async fn command(sh: &Arc<Shared>, link: &mut Option<Link>, v: Value) -> bool {
         }
         "read" => {
             let Some(l) = link.as_ref() else { return reply(false, json!({ "error": "not linked" })) == () };
-            let pending = sh.store.lock().unwrap().unread_incoming(&chat, 50);
+            // Only the messages still counted unread get a receipt; `receipts: false` marks them read here only.
+            let n = sh.store.lock().unwrap().chat(&chat, &sh.own()).map_or(0, |c| c.unread).min(50);
+            let pending = if n > 0 { sh.store.lock().unwrap().unread_incoming(&chat, n) } else { Vec::new() };
             let group = chat.ends_with("@g.us");
             let mut ok = true;
-            if let Ok(cj) = chat.parse::<Jid>() {
+            if v["receipts"].as_bool() != Some(false)
+                && let Ok(cj) = chat.parse::<Jid>()
+            {
                 if group {
                     // Group receipts go per sender.
                     let mut by: std::collections::BTreeMap<String, Vec<String>> = Default::default();
@@ -529,16 +546,20 @@ fn default_dir() -> PathBuf {
 
 fn main() {
     let mut dir = default_dir();
+    // 0: real, 1: demo linked, 2: demo that starts unlinked (link shows a fake code).
+    let mut demo = 0;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--dir" => dir = args.next().map(PathBuf::from).unwrap_or(dir),
+            "--demo" => demo = 1,
+            "--demo-unlinked" => demo = 2,
             "--version" => {
                 println!("luneo-wa {}", env!("CARGO_PKG_VERSION"));
                 return;
             }
             _ => {
-                eprintln!("usage: luneo-wa [--dir DIR]");
+                eprintln!("usage: luneo-wa [--dir DIR] [--demo | --demo-unlinked]");
                 std::process::exit(2);
             }
         }
@@ -549,7 +570,8 @@ fn main() {
         eprintln!("luneo-wa: {}: {e}", dir.display());
         std::process::exit(1);
     }
-    let store = match Store::open(&dir.join("chats.db")) {
+    let db = if demo > 0 { PathBuf::from(":memory:") } else { dir.join("chats.db") };
+    let store = match Store::open(&db) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("luneo-wa: chats.db: {e}");
@@ -564,6 +586,7 @@ fn main() {
             dir: dir.clone(),
             store: Mutex::new(store),
             own: Mutex::new(Vec::new()),
+            demo: demo > 0,
             out: tx,
             hist: Mutex::new((0, 0, 0)),
         });
@@ -579,7 +602,12 @@ fn main() {
         });
         let mut link = None;
         // A stored session connects at once; without one nothing touches the network until `link`.
-        if dir.join("session.db").exists() {
+        if demo == 1 {
+            demo::seed(&sh);
+            sh.status("connected");
+        } else if demo == 2 {
+            sh.status("unlinked");
+        } else if dir.join("session.db").exists() {
             match start(&sh).await {
                 Ok(l) => link = Some(l),
                 Err(e) => eprintln!("luneo-wa: {e}"),
@@ -621,6 +649,7 @@ mod tests {
             store: Mutex::new(Store::open(Path::new(":memory:")).unwrap()),
             own: Mutex::new(Vec::new()),
             self_only: true,
+            demo: false,
             out: tx,
             hist: Mutex::new((0, 0, 0)),
         };

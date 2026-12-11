@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds luneo and installs it for the current user (no root):
-#   ~/.local/bin/{luneod,luneo,luneo-lock,luneo-rec,luneo-edit}, ~/.local/share/luneo/{sounds/,emoji/,themes/,templates/},
+#   ~/.local/bin/{luneod,luneo,luneo-lock,luneo-rec,luneo-edit,luneo-wa}, ~/.local/share/luneo/{sounds/,emoji/,themes/,templates/},
 #   ~/.config/systemd/user/luneod.service (enabled). luneod generates the Hyprland config, binds included
 #   (~/.config/hypr/luneo.lua from luneo.toml, M12a; the first start backs up hyprland.lua).
 # Usage: scripts/install-user.sh [--no-build]
@@ -17,6 +17,7 @@ install -Dm755 "$repo/target/release/luneo" "$bin/luneo"
 install -Dm755 "$repo/target/release/luneo-lock" "$bin/luneo-lock"
 install -Dm755 "$repo/target/release/luneo-rec" "$bin/luneo-rec"
 install -Dm755 "$repo/target/release/luneo-edit" "$bin/luneo-edit"
+install -Dm755 "$repo/target/release/luneo-wa" "$bin/luneo-wa"
 rm -f "$share/binds.sh"
 install -Dm644 -t "$share/sounds" "$repo"/assets/sounds/*.oga
 install -Dm644 -t "$share/emoji" "$repo"/assets/emoji/*

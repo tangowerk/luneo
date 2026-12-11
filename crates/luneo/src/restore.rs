@@ -169,7 +169,7 @@ fn root_notes(notes: &mut Vec<String>) {
     if Path::new("/etc/pam.d/luneo").exists() {
         notes.push("the lock screen's PAM file stays: `sudo rm /etc/pam.d/luneo`".into());
     }
-    notes.push("binaries in ~/.local/bin (luneod, luneo, luneo-lock, luneo-rec, luneo-edit) and ~/.local/share/luneo stay".into());
+    notes.push("binaries in ~/.local/bin (luneod, luneo, luneo-lock, luneo-rec, luneo-edit, luneo-wa) and ~/.local/share/luneo stay".into());
 }
 
 fn plan() -> (Vec<Step>, Vec<String>) {
