@@ -19,6 +19,7 @@ enum Row {
     Link,
     Notify,
     Receipts,
+    Suggest,
     Unlink,
 }
 
@@ -42,14 +43,15 @@ fn linked(app: &App) -> bool {
 }
 
 fn rows(app: &App) -> Vec<Row> {
-    if linked(app) { vec![Row::Status, Row::Notify, Row::Receipts, Row::Unlink] } else { vec![Row::Status, Row::Link] }
+    if linked(app) { vec![Row::Status, Row::Notify, Row::Receipts, Row::Suggest, Row::Unlink] } else { vec![Row::Status, Row::Link] }
 }
 
 /// Navigation counts: (settings changed, settings).
 pub fn counts(app: &App) -> (usize, usize) {
     let (c, d) = (&app.core.config.whatsapp, crate::config::WhatsappCfg::default());
-    let changed = [c.enabled != d.enabled, c.notify != d.notify, c.read_receipts != d.read_receipts].iter().filter(|x| **x).count();
-    (changed, 3)
+    let changed =
+        [c.enabled != d.enabled, c.notify != d.notify, c.read_receipts != d.read_receipts, c.suggest != d.suggest].iter().filter(|x| **x).count();
+    (changed, 4)
 }
 
 fn set(app: &mut App, key: &str, value: Json) {
@@ -70,6 +72,10 @@ fn act(app: &mut App, r: Row) {
         Row::Receipts => {
             let v = !app.core.config.whatsapp.read_receipts;
             set(app, "whatsapp.read_receipts", json!(v));
+        }
+        Row::Suggest => {
+            let v = !app.core.config.whatsapp.suggest;
+            set(app, "whatsapp.suggest", json!(v));
         }
         Row::Link if !armed => app.ui.setup.whatsapp.armed = Some(r),
         Row::Link => {
@@ -118,7 +124,7 @@ pub fn click(app: &mut App, hit: &Hit) {
         }
         // A toggle switches on the first click; Link and Unlink ask on the first and act on the second.
         if let Some(row) = rows(app).get(r).copied()
-            && (again || matches!(row, Row::Notify | Row::Receipts | Row::Link | Row::Unlink))
+            && (again || matches!(row, Row::Notify | Row::Receipts | Row::Suggest | Row::Link | Row::Unlink))
         {
             act(app, row);
         }
@@ -138,7 +144,7 @@ pub fn hint(app: &App) -> &'static str {
         (Some(Row::Link), None) => "enter link · tab sections",
         (Some(Row::Unlink), Some(_)) => "enter: unlink and delete · esc cancel",
         (Some(Row::Unlink), None) => "enter unlink · tab sections",
-        (Some(Row::Notify | Row::Receipts), _) => "space on/off · tab sections",
+        (Some(Row::Notify | Row::Receipts | Row::Suggest), _) => "space on/off · tab sections",
         _ => "tab sections · esc back",
     }
 }
@@ -296,6 +302,20 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 what(c, "when you open a chat in the panel");
                 toggle(c, wc.read_receipts);
                 meaning(c, if wc.read_receipts { "senders see blue ticks" } else { "messages stay unread on the phone too" });
+            }
+            Row::Suggest => {
+                label(c, "Reply suggestions");
+                what(c, "tab in a chat: the AI drafts your answer");
+                toggle(c, wc.suggest);
+                let provider = app.core.config.ai.active().map(|(n, _)| n.to_string());
+                meaning(
+                    c,
+                    &match (wc.suggest, provider) {
+                        (_, None) => "needs an AI provider ([ai] in luneo.toml)".to_string(),
+                        (true, Some(p)) => format!("the chat's last 40 messages go to {p}; you send"),
+                        (false, Some(_)) => "no chat text leaves this computer".to_string(),
+                    },
+                );
             }
             Row::Unlink => {
                 label(c, "Unlink");

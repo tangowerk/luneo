@@ -192,11 +192,13 @@ pub struct WhatsappCfg {
     pub notify: bool,
     /// Send read receipts when a chat is opened in the panel (off: the sender never sees "read").
     pub read_receipts: bool,
+    /// Tab in a chat asks the AI provider for a reply suggestion (the chat's recent messages go to it).
+    pub suggest: bool,
 }
 
 impl Default for WhatsappCfg {
     fn default() -> Self {
-        WhatsappCfg { enabled: false, notify: true, read_receipts: true }
+        WhatsappCfg { enabled: false, notify: true, read_receipts: true, suggest: true }
     }
 }
 

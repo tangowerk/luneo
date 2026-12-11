@@ -1116,7 +1116,7 @@ pub fn click(app: &mut App, x: f32, y: f32) {
             crate::setup::click(app, &h, x, y);
             refresh(app);
         }
-        Some(h @ (Hit::ChatRow(_) | Hit::ChatInput | Hit::ChatMedia(_))) => {
+        Some(h @ (Hit::ChatRow(_) | Hit::ChatInput | Hit::ChatSuggest | Hit::ChatMedia(_))) => {
             crate::chats::click(app, &h);
             refresh(app);
         }

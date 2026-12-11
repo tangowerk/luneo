@@ -56,6 +56,20 @@ own chat only, SIGTERM stops.
 - Action `whatsapp.status` (MCP `panel:whatsapp`): state and counts only. Agents get no access to
   chat contents in M17a; that is a decision for M17b (smart answers) with its own consent.
 
+## Reply suggestion (KC 2026-12-11)
+- In a chat, Tab or the "✦ suggest" chip asks the configured AI provider (`crate::ai::oneshot`, no tools)
+  for the user's next message: the chat's last 40 messages (oldest first, "me" for the user, media as
+  their preview line), the chat name, one-to-one or group, the current time. The answer goes into the
+  input, marked "suggestion by <provider> · nothing is sent until you press enter"; Enter sends it like
+  any text.
+- A draft the user typed is the intent ("turn it into the message they want to send"); Tab on an
+  unchanged suggestion asks for a different one. Typing, Enter, Backspace or ← while it is written
+  drop the pending suggestion (the user's input wins); Esc stops it.
+- `[whatsapp] suggest` (default on, Setup → WhatsApp "Reply suggestions": names the provider the text
+  goes to). Without a provider the chip is hidden.
+- Guest test: a mock Anthropic Messages server (SSE) as `[ai.providers.mock]` (`type = "anthropic"`,
+  `key = false`) in the guest's cfg/luneo.toml; the mock logs the request, so the prompt can be checked.
+
 ## Tests
 - Guest: `GUEST_ENV="LUNEO_WA_DEMO_UNLINKED=1" scripts/guest.sh start`, then `luneo panel show
   setup`, `panel.type 'keys="whatsapp<enter><down><enter><enter>"'`, `luneo wait 'whatsapp.qr > 0'`,

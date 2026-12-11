@@ -86,6 +86,7 @@ pub enum Hit {
     /// Chats mode (B-116): a chat in the list, the message input, a media message (id).
     ChatRow(usize),
     ChatInput,
+    ChatSuggest,
     ChatMedia(String),
     /// A line of the AI conversation (index into all its lines).
     AiLine(usize),

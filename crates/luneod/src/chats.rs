@@ -30,6 +30,13 @@ pub struct Ui {
     top: usize,
     /// Right edge of the list on the card surface (last paint), for the wheel.
     pub list_right: std::cell::Cell<f32>,
+    /// Reply suggestion: the request running (its number; 0 none), for which chat, the last suggestion
+    /// put into the input (Tab again asks for a different one) and the last error.
+    pub asking: u64,
+    asking_chat: String,
+    seq: u64,
+    suggested: Option<String>,
+    pub suggest_error: Option<String>,
 }
 
 const LIST_W: f32 = 470.0;
@@ -127,8 +134,16 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
             _ => false,
         },
         Focus::Chat => {
+            // Typing, sending or leaving while a suggestion is written: the user's input wins.
+            let edits = k.text.as_deref().is_some_and(|t| !t.is_empty())
+                || matches!(k.sym, Keysym::Return | Keysym::KP_Enter | Keysym::BackSpace | Keysym::Left);
+            if app.ui.chats.asking != 0 && k.sym != Keysym::Tab && edits {
+                app.ui.chats.asking = 0;
+            }
             match k.sym {
+                Keysym::Escape if app.ui.chats.asking != 0 => app.ui.chats.asking = 0,
                 Keysym::Escape => app.ui.chats.focus = Focus::List,
+                Keysym::Tab => suggest(app),
                 Keysym::Left if draft(app).is_empty() => app.ui.chats.focus = Focus::List,
                 Keysym::Return | Keysym::KP_Enter if k.shift => draft(app).push('\n'),
                 Keysym::Return | Keysym::KP_Enter => {
@@ -174,6 +189,107 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
             }
             true
         }
+    }
+}
+
+/// The input holds the last suggestion unchanged.
+fn showing_suggestion(app: &App) -> bool {
+    let c = &app.ui.chats;
+    c.suggested.as_ref().is_some_and(|s| c.drafts.get(&c.sel) == Some(s))
+}
+
+fn suggest_on(app: &App) -> bool {
+    app.core.config.whatsapp.suggest && app.core.config.ai.active().is_some()
+}
+
+/// The chat as text for the model: oldest first, "me" for the user, names in groups.
+fn transcript(app: &App, chat: &Chat) -> String {
+    let Some(open) = app.core.whatsapp.open.as_ref().filter(|o| o.chat == chat.id) else { return String::new() };
+    let mut out = String::new();
+    let start = open.msgs.len().saturating_sub(40);
+    for m in &open.msgs[start..] {
+        let who = if m.mine {
+            "me".to_string()
+        } else if chat.group && !m.sender.is_empty() {
+            m.sender.clone()
+        } else {
+            chat.name.clone()
+        };
+        let body = if m.kind == "text" && !m.deleted { m.text.clone() } else { crate::whatsapp::preview(m) };
+        let body: String = body.chars().take(600).collect::<String>().replace('\n', " / ");
+        let when = local_time(m.ts).map_or(String::new(), |t| format!("{:04}-{:02}-{:02} {:02}:{:02}", t.year + 1900, t.mon + 1, t.mday, t.hour, t.min));
+        out.push_str(&format!("[{when}] {who}: {body}\n"));
+    }
+    out
+}
+
+/// Asks the AI provider for a reply to the open chat; the answer goes into the input (nothing is sent).
+pub fn suggest(app: &mut App) {
+    if !suggest_on(app) {
+        app.ui.chats.suggest_error =
+            Some(if app.core.config.ai.active().is_none() { "no AI provider configured".into() } else { "suggestions are off (Setup → WhatsApp)".into() });
+        return;
+    }
+    let Some(chat) = shown(app).into_iter().find(|c| c.id == app.ui.chats.sel) else { return };
+    let history = transcript(app, &chat);
+    if history.is_empty() {
+        app.ui.chats.suggest_error = Some("no messages to answer yet".into());
+        return;
+    }
+    let draft = app.ui.chats.drafts.get(&chat.id).cloned().unwrap_or_default();
+    // A draft the user wrote is what they want to say; the last suggestion unchanged means "another one".
+    let previous = app.ui.chats.suggested.clone().filter(|s| *s == draft);
+    let intent = if previous.is_none() && !draft.trim().is_empty() { Some(draft.clone()) } else { None };
+    let now = local_time(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64))
+        .map_or(String::new(), |t| format!("{:04}-{:02}-{:02} {:02}:{:02}", t.year + 1900, t.mon + 1, t.mday, t.hour, t.min));
+    let system = "You write the user's next WhatsApp message in an ongoing chat. Match the chat's language, tone and \
+                  length (usually short and casual), answer what is open, never invent facts, dates or promises the \
+                  user didn't make (ask back instead). Write only the message text: no quotes, no preamble, no \
+                  Markdown, no signature."
+        .to_string();
+    let mut prompt = format!(
+        "Chat: {} ({})\nNow: {now}\n\nMessages, oldest first (\"me\" is the user):\n{history}\n",
+        chat.name,
+        if chat.group { "group" } else { "one to one" }
+    );
+    if let Some(i) = &intent {
+        prompt.push_str(&format!("The user started this message; turn it into the message they want to send, keep its meaning:\n{i}\n"));
+    } else if let Some(p) = &previous {
+        prompt.push_str(&format!("Suggest a different message than this one:\n{p}\n"));
+    } else {
+        prompt.push_str("Write the user's next message.\n");
+    }
+    app.ui.chats.seq += 1;
+    let seq = app.ui.chats.seq;
+    app.ui.chats.asking = seq;
+    app.ui.chats.asking_chat = chat.id.clone();
+    app.ui.chats.suggest_error = None;
+    let r = crate::ai::oneshot::ask(app, system, prompt, move |app, r| {
+        if app.ui.chats.asking != seq {
+            return;
+        }
+        app.ui.chats.asking = 0;
+        let chat = std::mem::take(&mut app.ui.chats.asking_chat);
+        match r {
+            Ok(text) => {
+                let text = crate::ai::oneshot::plain(&text).trim_matches('"').trim().to_string();
+                if text.is_empty() {
+                    app.ui.chats.suggest_error = Some("the AI gave no text".into());
+                } else {
+                    app.ui.chats.drafts.insert(chat, text.clone());
+                    app.ui.chats.suggested = Some(text);
+                }
+            }
+            Err(e) => {
+                eprintln!("luneod: whatsapp suggestion: {e}");
+                app.ui.chats.suggest_error = Some(e);
+            }
+        }
+        crate::card::refresh(app);
+    });
+    if let Err(e) = r {
+        app.ui.chats.asking = 0;
+        app.ui.chats.suggest_error = Some(e);
     }
 }
 
@@ -229,6 +345,10 @@ pub fn click(app: &mut App, h: &Hit) {
             let id = app.ui.chats.sel.clone();
             crate::whatsapp::open(app, &id, true);
         }
+        Hit::ChatSuggest => {
+            app.ui.chats.focus = Focus::Chat;
+            suggest(app);
+        }
         Hit::ChatMedia(id) => {
             let chat = app.ui.chats.sel.clone();
             crate::whatsapp::open_media(app, &chat, id);
@@ -248,6 +368,9 @@ pub fn hint(app: &App) -> String {
     }
     match app.ui.chats.focus {
         Focus::List => "↑↓ chats · → or enter into the chat · type to search · esc close".into(),
+        Focus::Chat if app.ui.chats.asking != 0 => "writing a suggestion … · esc stops".into(),
+        Focus::Chat if showing_suggestion(app) => "suggestion: edit freely · enter sends · tab another one · esc back".into(),
+        Focus::Chat if suggest_on(app) => "enter send · tab suggest a reply · shift+enter new line · pgup older · esc back".into(),
         Focus::Chat => "enter send · shift+enter new line · pgup older · ← or esc back to the list".into(),
     }
 }
@@ -498,6 +621,37 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
     let ix = x + 14.0;
     let iw = w - 28.0;
     let r = (t.radius * 0.7).min(8.0);
+    // The suggest chip at the input's right end.
+    let sug_f = ui(t, t.fs_small, true);
+    let asking = app.ui.chats.asking != 0 && app.ui.chats.asking_chat == chat.id;
+    let chip = if !suggest_on(app) {
+        None
+    } else if asking {
+        Some("✦ writing …".to_string())
+    } else if showing_suggestion(app) {
+        Some("✦ another · tab".to_string())
+    } else {
+        Some("✦ suggest · tab".to_string())
+    };
+    let chip_w = chip.as_ref().map_or(0.0, |s| c.measure(s, sug_f) + 20.0);
+    let iw = iw - if chip_w > 0.0 { chip_w + 8.0 } else { 0.0 };
+    if let Some(s) = &chip {
+        let cx0 = ix + iw + 8.0;
+        c.rrect(cx0, iy, chip_w, INPUT_H, r, if asking { t.surface_hi } else { t.surface_2 });
+        c.border(cx0, iy, chip_w, INPUT_H, r, t.border, t.line_strong);
+        c.text(cx0 + 10.0, iy + INPUT_H / 2.0, s, sug_f, t.accent);
+        hits.push(cx0, iy, chip_w, INPUT_H, Hit::ChatSuggest);
+    }
+    // Above the input: the suggestion's origin or an error.
+    let note_y = iy - 12.0;
+    let provider = app.core.config.ai.active().map_or(String::new(), |(n, _)| n.to_string());
+    if let Some(e) = app.ui.chats.suggest_error.as_ref().filter(|_| focus) {
+        let s = fit(c, &format!("suggestion: {e}"), sf, iw);
+        c.text(ix + 4.0, note_y, &s, sf, t.warn);
+    } else if showing_suggestion(app) {
+        let s = fit(c, &format!("✦ suggestion by {provider} · nothing is sent until you press enter"), sf, iw);
+        c.text(ix + 4.0, note_y, &s, sf, t.accent);
+    }
     c.rrect(ix, iy, iw, INPUT_H, r, t.surface_2);
     c.border(ix, iy, iw, INPUT_H, r, t.border, if focus { t.accent } else { t.line_strong });
     let df = ui(t, t.fs_body, false);
@@ -525,7 +679,7 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
 
     // Messages, newest at the bottom, laid out upwards.
     let top = y + hh + 8.0;
-    let mut by = iy - 10.0;
+    let mut by = iy - 26.0;
     let Some(open) = app.core.whatsapp.open.as_ref().filter(|o| o.chat == chat.id) else { return };
     let mf = ui(t, t.fs_body, false);
     let lh = (t.fs_body * 1.45).round();
