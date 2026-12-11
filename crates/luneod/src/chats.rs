@@ -24,14 +24,19 @@ pub struct Ui {
     pub focus: Focus,
     /// Message being written, per chat.
     pub drafts: std::collections::HashMap<String, String>,
-    /// Messages scrolled up from the newest.
-    pub scroll: usize,
+    /// Messages scrolled up from the newest (logical px), and where an animation heads.
+    pub scroll: f32,
+    target: f32,
+    animating: bool,
     /// First visible row of the list.
     top: usize,
     /// Right edge of the list on the card surface (last paint), for the wheel.
     pub list_right: std::cell::Cell<f32>,
-    /// The furthest the messages may scroll up: the oldest one is on screen at this scroll (last paint).
-    max_scroll: std::cell::Cell<usize>,
+    /// The furthest the messages may scroll up (px; infinite until the oldest one was laid out), the
+    /// height of the message area and the messages on screen (index range), from the last paint.
+    max_scroll: std::cell::Cell<f32>,
+    view_h: std::cell::Cell<f32>,
+    visible: std::cell::Cell<(usize, usize)>,
     /// Wheel movement not yet worth a row (fine-grained wheels send small steps).
     wheel: f32,
     /// Reply suggestion: the request running (its number; 0 none), for which chat, the last suggestion
@@ -47,6 +52,14 @@ pub struct Ui {
     lines: std::cell::RefCell<Vec<(usize, usize)>>,
     /// The media viewer over the chats (images, videos, voice).
     pub viewer: Option<crate::chatview::Viewer>,
+    /// Files to send with the next Enter, per chat.
+    pub attach: std::collections::HashMap<String, Vec<std::path::PathBuf>>,
+    /// Messages picked for copying: (anchor, head) ids, the range between them.
+    pick: Option<(String, String)>,
+    /// A press on a media message: opens it on release, drags it out when moved.
+    press: Option<(f32, f32, String)>,
+    /// A drag with files or text is over the chat.
+    drop_over: bool,
 }
 
 const LIST_W: f32 = 470.0;
@@ -76,8 +89,7 @@ fn sel_index(app: &App, list: &[Chat]) -> usize {
 pub fn enter(app: &mut App) {
     crate::chatview::close(app);
     app.ui.chats.focus = Focus::List;
-    app.ui.chats.scroll = 0;
-    app.ui.chats.max_scroll.set(usize::MAX);
+    reset_scroll(app);
     select(app, None);
 }
 
@@ -87,8 +99,7 @@ fn select(app: &mut App, id: Option<String>) {
     let id = id.or_else(|| list.iter().find(|c| c.id == app.ui.chats.sel).map(|c| c.id.clone())).or_else(|| list.first().map(|c| c.id.clone()));
     let Some(id) = id else { return };
     if app.ui.chats.sel != id {
-        app.ui.chats.scroll = 0;
-        app.ui.chats.max_scroll.set(usize::MAX);
+        reset_scroll(app);
         app.ui.chats.cur = None;
     }
     app.ui.chats.sel = id.clone();
@@ -255,6 +266,10 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
             }
             match k.sym {
                 Keysym::Escape if app.ui.chats.asking != 0 => app.ui.chats.asking = 0,
+                Keysym::Escape if app.ui.chats.pick.is_some() => app.ui.chats.pick = None,
+                // Shift+↑↓ pick messages (from the newest on screen), Ctrl+C copies them.
+                Keysym::Up | Keysym::Down if k.shift => pick_step(app, k.sym == Keysym::Down),
+                Keysym::c | Keysym::C if k.ctrl => copy(app),
                 Keysym::Escape => app.ui.chats.focus = Focus::List,
                 Keysym::Tab => suggest(app),
                 Keysym::Left if draft(app).is_empty() => app.ui.chats.focus = Focus::List,
@@ -290,6 +305,9 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                     move_line(app, k.sym == Keysym::Down)
                 }
                 Keysym::Return | Keysym::KP_Enter if k.shift => insert(app, "\n"),
+                Keysym::Return | Keysym::KP_Enter if app.ui.chats.attach.get(&app.ui.chats.sel).is_some_and(|a| !a.is_empty()) => {
+                    send_attachments(app)
+                }
                 Keysym::Return | Keysym::KP_Enter => {
                     let text = std::mem::take(draft(app));
                     app.ui.chats.cur = None;
@@ -299,8 +317,14 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                             eprintln!("luneod: whatsapp: {e}");
                             *draft(app) = text;
                         }
-                        app.ui.chats.scroll = 0;
-                        app.ui.chats.max_scroll.set(usize::MAX);
+                        reset_scroll(app);
+                    }
+                }
+                // At the start of the input BackSpace takes the last attachment back.
+                Keysym::BackSpace if cur(app) == 0 && app.ui.chats.attach.get(&app.ui.chats.sel).is_some_and(|a| !a.is_empty()) => {
+                    let sel = app.ui.chats.sel.clone();
+                    if let Some(a) = app.ui.chats.attach.get_mut(&sel) {
+                        a.pop();
                     }
                 }
                 Keysym::BackSpace => {
@@ -311,29 +335,38 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                     d.replace_range(start..i, "");
                     app.ui.chats.cur = Some(start);
                 }
-                Keysym::Page_Up | Keysym::Up if draft(app).is_empty() || k.sym == Keysym::Page_Up => scroll_msgs(app, if k.sym == Keysym::Up { 1 } else { 6 }),
+                Keysym::Page_Up | Keysym::Up if draft(app).is_empty() || k.sym == Keysym::Page_Up => {
+                    let page = app.ui.chats.view_h.get() * 0.85;
+                    scroll_msgs(app, if k.sym == Keysym::Up { LINE_STEP } else { page })
+                },
                 Keysym::Page_Down | Keysym::Down if draft(app).is_empty() || k.sym == Keysym::Page_Down => {
-                    scroll_msgs(app, if k.sym == Keysym::Down { -1 } else { -6 })
+                    let page = app.ui.chats.view_h.get() * 0.85;
+                    scroll_msgs(app, if k.sym == Keysym::Down { -LINE_STEP } else { -page })
                 }
                 // Ctrl+O: the newest media message on screen opens in the viewer.
                 Keysym::o | Keysym::O if k.ctrl => {
                     let chat = app.ui.chats.sel.clone();
-                    let skip = app.ui.chats.scroll;
+                    let (lo, hi) = app.ui.chats.visible.get();
                     let id = app.core.whatsapp.open.as_ref().filter(|o| o.chat == chat).and_then(|o| {
-                        let end = o.msgs.len().saturating_sub(skip);
-                        o.msgs[..end].iter().rev().find(|m| m.media && !m.deleted).map(|m| m.id.clone())
+                        let hi = hi.min(o.msgs.len());
+                        o.msgs[lo.min(hi)..hi].iter().rev().find(|m| m.media && !m.deleted).map(|m| m.id.clone())
                     });
                     if let Some(id) = id {
                         crate::chatview::open(app, &chat, &id);
                     }
                 }
+                // Ctrl+V: text into the draft; files and images become attachments.
                 Keysym::v | Keysym::V if k.ctrl => {
                     let chat = app.ui.chats.sel.clone();
-                    crate::clipboard::read_text(app, move |app, p| {
-                        if app.ui.chats.sel == chat {
-                            insert(app, &p);
-                        } else {
-                            app.ui.chats.drafts.entry(chat).or_default().push_str(&p);
+                    crate::clipboard::read_paste(app, move |app, p| {
+                        match p {
+                            crate::clipboard::Paste::Text(t) if app.ui.chats.sel == chat => insert(app, &t),
+                            crate::clipboard::Paste::Text(t) => app.ui.chats.drafts.entry(chat).or_default().push_str(&t),
+                            crate::clipboard::Paste::Files(f) => attach_to(app, &chat, f),
+                            crate::clipboard::Paste::Image(mime, data) => match pasted_image(&mime, &data) {
+                                Ok(path) => attach_to(app, &chat, vec![path]),
+                                Err(e) => eprintln!("luneod: pasting an image: {e}"),
+                            },
                         }
                         crate::card::refresh(app);
                     });
@@ -475,31 +508,291 @@ pub fn dictate(app: &mut App, text: &str) -> bool {
     true
 }
 
-fn scroll_msgs(app: &mut App, by: i64) {
-    let n = app.core.whatsapp.open.as_ref().map_or(0, |o| o.msgs.len());
-    let max = n.saturating_sub(1).min(app.ui.chats.max_scroll.get());
-    let s = (app.ui.chats.scroll as i64 + by).clamp(0, max.max(app.ui.chats.scroll) as i64) as usize;
-    app.ui.chats.scroll = s;
+/// px per arrow key; per wheel notch (a notch is 15 in `dy`).
+const LINE_STEP: f32 = 48.0;
+const WHEEL_PX: f32 = 4.0;
+
+fn reset_scroll(app: &mut App) {
+    let c = &mut app.ui.chats;
+    c.pick = None;
+    c.scroll = 0.0;
+    c.target = 0.0;
+    c.max_scroll.set(f32::INFINITY);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Attachments, copying, drag and drop
+
+/// An open chat takes dropped files and text.
+pub fn takes_drop(app: &App) -> bool {
+    crate::whatsapp::viewing_chats(app) && !app.ui.chats.sel.is_empty() && app.ui.chats.viewer.is_none()
+}
+
+/// The drop highlight; true when it changed.
+pub fn drop_hover(app: &mut App, on: bool) -> bool {
+    std::mem::replace(&mut app.ui.chats.drop_over, on) != on
+}
+
+/// Files dropped on the open chat.
+pub fn attach(app: &mut App, files: Vec<std::path::PathBuf>) {
+    let chat = app.ui.chats.sel.clone();
+    attach_to(app, &chat, files);
+    app.ui.chats.focus = Focus::Chat;
+}
+
+fn attach_to(app: &mut App, chat: &str, files: Vec<std::path::PathBuf>) {
+    let list = app.ui.chats.attach.entry(chat.to_string()).or_default();
+    for f in files {
+        if f.is_file() && !list.contains(&f) {
+            list.push(f);
+        }
+    }
+}
+
+/// Text dropped on the open chat goes into the draft at the cursor.
+pub fn drop_text(app: &mut App, text: &str) {
+    app.ui.chats.focus = Focus::Chat;
+    insert(app, text.trim_end_matches(['\r', '\n']));
+}
+
+/// A pasted image as a file to send (kept in the cache until the next start).
+fn pasted_image(mime: &str, data: &[u8]) -> Result<std::path::PathBuf, String> {
+    let dir = std::env::var_os("XDG_CACHE_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"))
+        .join("luneo/pasted");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let ext = mime.strip_prefix("image/").unwrap_or("png").replace("jpeg", "jpg");
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let path = dir.join(format!("pasted-{ms}.{ext}"));
+    std::fs::write(&path, data).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+/// Sends the chat's attachments, the draft as the first one's caption.
+fn send_attachments(app: &mut App) {
+    let chat = app.ui.chats.sel.clone();
+    let files = app.ui.chats.attach.remove(&chat).unwrap_or_default();
+    let mut caption = std::mem::take(draft(app)).trim().to_string();
+    app.ui.chats.cur = None;
+    for (k, f) in files.iter().enumerate() {
+        if let Err(e) = crate::whatsapp::send_file(app, &chat, f, &caption) {
+            eprintln!("luneod: whatsapp: {e}");
+            // Nothing went out: everything back.
+            if k == 0 {
+                app.ui.chats.attach.insert(chat.clone(), files.clone());
+                *draft(app) = caption;
+                return;
+            }
+        }
+        caption.clear();
+    }
+    reset_scroll(app);
+}
+
+/// Index range of the picked messages in the open chat.
+fn picked(app: &App) -> Option<(usize, usize)> {
+    let (a, b) = app.ui.chats.pick.as_ref()?;
+    let o = app.core.whatsapp.open.as_ref().filter(|o| o.chat == app.ui.chats.sel)?;
+    let ia = o.msgs.iter().position(|m| m.id == *a)?;
+    let ib = o.msgs.iter().position(|m| m.id == *b)?;
+    Some((ia.min(ib), ia.max(ib)))
+}
+
+/// Shift+↑↓: the head of the pick moves one message (starts at the newest on screen).
+fn pick_step(app: &mut App, down: bool) {
+    let Some(o) = app.core.whatsapp.open.as_ref().filter(|o| o.chat == app.ui.chats.sel) else { return };
+    if o.msgs.is_empty() {
+        return;
+    }
+    let id_at = |i: usize| o.msgs[i.min(o.msgs.len() - 1)].id.clone();
+    let pick = match &app.ui.chats.pick {
+        None => {
+            let (_, hi) = app.ui.chats.visible.get();
+            let i = hi.clamp(1, o.msgs.len()) - 1;
+            Some((id_at(i), id_at(i)))
+        }
+        Some((a, h)) => {
+            let ih = o.msgs.iter().position(|m| m.id == *h).unwrap_or(o.msgs.len() - 1);
+            let n = if down { (ih + 1).min(o.msgs.len() - 1) } else { ih.saturating_sub(1) };
+            Some((a.clone(), id_at(n)))
+        }
+    };
+    app.ui.chats.pick = pick;
+}
+
+/// A message as copied text.
+fn copy_text_of(m: &Msg) -> String {
+    if !m.text.is_empty() && !m.deleted {
+        m.text.clone()
+    } else if !m.transcript.is_empty() {
+        m.transcript.clone()
+    } else {
+        crate::whatsapp::preview(m)
+    }
+}
+
+/// A downloaded file of a media message, if luneo has one.
+fn media_file(app: &App, m: &Msg) -> Option<std::path::PathBuf> {
+    app.core.whatsapp.full.get(&m.id).filter(|p| p.is_file()).cloned()
+}
+
+fn image_mime(p: &std::path::Path) -> Option<&'static str> {
+    match p.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "png" => Some("image/png"),
+        "webp" => Some("image/webp"),
+        _ => None,
+    }
+}
+
+/// Ctrl+C: the picked messages (one image: the image itself), else the draft.
+fn copy(app: &mut App) {
+    let Some((lo, hi)) = picked(app) else {
+        let d = app.ui.chats.drafts.get(&app.ui.chats.sel).cloned().unwrap_or_default();
+        if !d.is_empty()
+            && let Err(e) = crate::clipboard::copy_text(app, &d)
+        {
+            eprintln!("luneod: copy: {e}");
+        }
+        return;
+    };
+    let Some(o) = app.core.whatsapp.open.as_ref() else { return };
+    let msgs: Vec<Msg> = o.msgs[lo..=hi].to_vec();
+    let r = if let [m] = msgs.as_slice()
+        && let Some(f) = media_file(app, m)
+    {
+        match image_mime(&f) {
+            Some(mime) => crate::clipboard::copy_file(app, mime, &f),
+            None => crate::clipboard::copy_files(app, &[f]),
+        }
+    } else if let [m] = msgs.as_slice() {
+        crate::clipboard::copy_text(app, &copy_text_of(m))
+    } else {
+        let chat = app.core.whatsapp.chats.iter().find(|c| c.id == app.ui.chats.sel).cloned();
+        let name_of = |m: &Msg| {
+            if m.mine {
+                "Me".to_string()
+            } else if !m.sender.is_empty() && chat.as_ref().is_some_and(|c| c.group) {
+                m.sender.clone()
+            } else {
+                chat.as_ref().map_or(String::new(), display_name)
+            }
+        };
+        let text: Vec<String> = msgs.iter().map(|m| format!("{}: {}", name_of(m), copy_text_of(m))).collect();
+        crate::clipboard::copy_text(app, &text.join("\n"))
+    };
+    match r {
+        Ok(()) => app.ui.chats.pick = None,
+        Err(e) => eprintln!("luneod: copy: {e}"),
+    }
+}
+
+/// A press on the chat's surface (card hits).
+pub fn press(app: &mut App, h: &Hit, x: f32, y: f32) {
+    match h {
+        // Shift/Ctrl on a media message picks it; a plain press waits for release or a drag.
+        Hit::ChatMedia(id) if !app.mods.shift && !app.mods.ctrl => app.ui.chats.press = Some((x, y, id.clone())),
+        Hit::ChatMedia(id) => pick_click(app, id),
+        _ => click(app, h),
+    }
+}
+
+fn pick_click(app: &mut App, id: &str) {
+    app.ui.chats.focus = Focus::Chat;
+    let c = &mut app.ui.chats;
+    c.pick = match c.pick.take() {
+        Some((a, _)) if app.mods.shift => Some((a, id.to_string())),
+        Some((a, b)) if a == id && b == id => None,
+        _ => Some((id.to_string(), id.to_string())),
+    };
+}
+
+pub fn picked_count(app: &App) -> usize {
+    picked(app).map_or(0, |(lo, hi)| hi - lo + 1)
+}
+
+pub fn pressing(app: &App) -> bool {
+    app.ui.chats.press.is_some()
+}
+
+/// Moved far enough with a media message held: it is dragged out as a file.
+pub fn press_motion(app: &mut App, x: f32, y: f32) {
+    let Some((px, py, id)) = app.ui.chats.press.clone() else { return };
+    if (x - px).hypot(y - py) < 8.0 {
+        return;
+    }
+    app.ui.chats.press = None;
+    let m = app.core.whatsapp.open.as_ref().and_then(|o| o.msgs.iter().find(|m| m.id == id).cloned());
+    let Some(f) = m.and_then(|m| media_file(app, &m)) else { return };
+    let mime = image_mime(&f).map(str::to_string);
+    let serial = app.press_serial;
+    crate::dnd::drag_out(app, serial, vec![f], mime);
+}
+
+/// Released without a drag: the media message opens.
+pub fn press_release(app: &mut App, _: f32, _: f32) {
+    if let Some((_, _, id)) = app.ui.chats.press.take() {
+        let chat = app.ui.chats.sel.clone();
+        crate::chatview::open(app, &chat, &id);
+        crate::card::refresh(app);
+    }
+}
+
+/// Moves the messages by `px` (positive: towards older ones), smoothly.
+fn scroll_msgs(app: &mut App, px: f32) {
+    let c = &mut app.ui.chats;
+    let max = c.max_scroll.get();
+    c.target = (c.target + px).clamp(0.0, max.max(0.0));
     // Near the top of what is loaded: fetch older ones.
-    if s + 12 >= n {
+    if max.is_finite() && c.target >= max - c.view_h.get() {
         crate::whatsapp::older(app);
+    }
+    animate(app);
+}
+
+/// Eases `scroll` towards `target`, one step per frame.
+fn animate(app: &mut App) {
+    if app.ui.chats.animating {
+        return;
+    }
+    app.ui.chats.animating = true;
+    let r = app.handle().insert_source(calloop::timer::Timer::immediate(), |_, _, app: &mut App| {
+        let c = &mut app.ui.chats;
+        // The content may have become shorter than the target (last paint).
+        c.target = c.target.min(c.max_scroll.get().max(0.0));
+        let d = c.target - c.scroll;
+        if d.abs() < 0.75 {
+            c.scroll = c.target;
+            c.animating = false;
+            crate::card::refresh(app);
+            return calloop::timer::TimeoutAction::Drop;
+        }
+        c.scroll += d * 0.35;
+        crate::card::refresh(app);
+        calloop::timer::TimeoutAction::ToDuration(std::time::Duration::from_millis(16))
+    });
+    if r.is_err() {
+        app.ui.chats.animating = false;
+        app.ui.chats.scroll = app.ui.chats.target;
     }
 }
 
 /// Wheel: over the list it scrolls the list, over the chat the messages.
 pub fn scroll(app: &mut App, x: f32, dy: f32, list_right: f32) {
+    if x >= list_right {
+        // Messages: in pixels, also the small steps of fine wheels and touchpads.
+        scroll_msgs(app, -dy * WHEEL_PX);
+        return;
+    }
     app.ui.chats.wheel += dy;
     let rows = (app.ui.chats.wheel / 15.0).trunc() as i64;
     if rows == 0 {
         return;
     }
     app.ui.chats.wheel -= rows as f32 * 15.0;
-    if x < list_right {
-        let n = shown(app).len();
-        app.ui.chats.top = (app.ui.chats.top as i64 + rows).clamp(0, n.saturating_sub(1) as i64) as usize;
-    } else {
-        scroll_msgs(app, -rows);
-    }
+    let n = shown(app).len();
+    app.ui.chats.top = (app.ui.chats.top as i64 + rows).clamp(0, n.saturating_sub(1) as i64) as usize;
 }
 
 pub fn click(app: &mut App, h: &Hit) {
@@ -523,6 +816,15 @@ pub fn click(app: &mut App, h: &Hit) {
             let chat = app.ui.chats.sel.clone();
             crate::chatview::open(app, &chat, id);
         }
+        Hit::ChatMsg(id) => pick_click(app, id),
+        Hit::ChatAttach(i) => {
+            let sel = app.ui.chats.sel.clone();
+            if let Some(a) = app.ui.chats.attach.get_mut(&sel)
+                && *i < a.len()
+            {
+                a.remove(*i);
+            }
+        }
         _ => {}
     }
 }
@@ -542,6 +844,10 @@ pub fn hint(app: &App) -> String {
     match app.ui.chats.focus {
         Focus::List => "↑↓ chats · → or enter into the chat · type to search · esc close".into(),
         Focus::Chat if app.ui.chats.asking != 0 => "writing a suggestion … · esc stops".into(),
+        Focus::Chat if app.ui.chats.pick.is_some() => "ctrl+c copy · shift+↑↓ or shift+click more · esc done".into(),
+        Focus::Chat if app.ui.chats.attach.get(&app.ui.chats.sel).is_some_and(|a| !a.is_empty()) => {
+            "enter sends the files (the text as caption) · backspace takes the last one back · esc back".into()
+        }
         Focus::Chat if showing_suggestion(app) => "suggestion: edit freely · enter sends · tab another one · esc back".into(),
         Focus::Chat if suggest_on(app) => "enter send · tab suggest a reply · ctrl+o media · pgup older · esc back".into(),
         Focus::Chat => "enter send · shift+enter new line · ctrl+o media · pgup older · esc back".into(),
@@ -770,6 +1076,15 @@ fn wrap(c: &mut Canvas, text: &str, f: luneo_render::Font, w: f32) -> Vec<String
     out
 }
 
+/// A hit inside the scrolled message area only (not over the header or the input).
+#[allow(clippy::too_many_arguments)]
+fn push_clipped(hits: &mut Hits, top: f32, bot: f32, x: f32, y: f32, w: f32, h: f32, hit: Hit) {
+    let (y0, y1) = (y.max(top), (y + h).min(bot));
+    if y1 > y0 {
+        hits.push(x, y0, w, y1 - y0, hit);
+    }
+}
+
 fn tick(m: &Msg) -> &'static str {
     match m.status {
         0 => "🕓",
@@ -836,8 +1151,40 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
         c.text(cx0 + 10.0, cy0 + INPUT_H / 2.0, s, sug_f, t.accent);
         hits.push(cx0, cy0, chip_w, INPUT_H, Hit::ChatSuggest);
     }
+    // Attachments above the input: a chip per file (× removes it).
+    let files = app.ui.chats.attach.get(&chat.id).cloned().unwrap_or_default();
+    let above = if files.is_empty() { iy } else { iy - 44.0 };
+    if !files.is_empty() {
+        let (mut ax, ay, ah) = (ix, iy - 40.0, 32.0);
+        for (k, f) in files.iter().enumerate() {
+            let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let name = fit(c, &name, sf, 180.0);
+            let img = image_mime(f).map(|_| app.images.file(f));
+            let tw = c.measure(&name, sf);
+            let cw = 10.0 + if img.is_some() { ah - 8.0 + 8.0 } else { c.measure("📎", sf) + 6.0 } + tw + 26.0;
+            if ax + cw > ix + iw + chip_w {
+                let more = format!("+{}", files.len() - k);
+                c.text(ax + 4.0, ay + ah / 2.0, &more, sf, t.muted);
+                break;
+            }
+            c.rrect(ax, ay, cw, ah, ah / 2.0, t.surface_hi);
+            c.border(ax, ay, cw, ah, ah / 2.0, t.border, t.line_strong);
+            let mut tx = ax + 10.0;
+            if let Some(key) = img {
+                c.image(tx - 4.0, ay + 4.0, ah - 8.0, ah - 8.0, 4.0, key);
+                tx += ah - 8.0 + 4.0;
+            } else {
+                c.text(tx, ay + ah / 2.0, "📎", sf, t.muted);
+                tx += c.measure("📎", sf) + 6.0;
+            }
+            c.text(tx, ay + ah / 2.0, &name, sf, t.text);
+            c.text(ax + cw - 18.0, ay + ah / 2.0, "×", sf, t.muted);
+            hits.push(ax + cw - 24.0, ay, 24.0, ah, Hit::ChatAttach(k));
+            ax += cw + 6.0;
+        }
+    }
     // Above the input: the suggestion's origin or an error.
-    let note_y = iy - 12.0;
+    let note_y = above - 12.0;
     let provider = app.core.config.ai.active().map_or(String::new(), |(n, _)| n.to_string());
     if let Some(e) = app.ui.chats.suggest_error.as_ref().filter(|_| focus) {
         let s = fit(c, &format!("suggestion: {e}"), sf, iw);
@@ -875,8 +1222,11 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
     hits.push(ix, iy, iw, box_h, Hit::ChatInput);
 
     // Messages, newest at the bottom, laid out upwards.
+    let iy = above;
     let top = y + hh + 8.0;
-    let mut by = iy - 26.0;
+    // The message area, clipped: half-scrolled messages end at the header and the input.
+    let (clip_top, clip_bot) = (y + hh + t.border, iy - 22.0);
+    let mut by = iy - 26.0 + app.ui.chats.scroll;
     let Some(open) = app.core.whatsapp.open.as_ref().filter(|o| o.chat == chat.id) else { return };
     let mf = ui(t, t.fs_body, false);
     let lh = (t.fs_body * 1.45).round();
@@ -886,10 +1236,16 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
     for (_, ch, text) in app.core.whatsapp.sending.iter().filter(|(_, ch, _)| *ch == chat.id) {
         list.push(Msg { chat: ch.clone(), text: text.clone(), kind: "text".into(), mine: true, status: 0, ..Default::default() });
     }
-    let skip = app.ui.chats.scroll.min(list.len().saturating_sub(1));
-    let end = list.len() - skip;
+    let end = list.len();
     let mut day_of_prev: Option<i32> = None;
     let mut oldest_drawn = end == 0;
+    let mut oldest_top = top;
+    let pick = picked(app).filter(|_| open.chat == app.ui.chats.sel);
+    // Messages wholly below the area (scrolled away).
+    let mut skip = 0usize;
+    let (mut vis_lo, mut vis_hi) = (end, 0usize);
+    app.ui.chats.view_h.set(clip_bot - clip_top);
+    c.clip(x, clip_top, w, clip_bot - clip_top);
     for k in (0..end).rev() {
         let m = &list[k];
         let body = crate::whatsapp::preview(m);
@@ -918,12 +1274,21 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
         let bh = 12.0 + who_h + img_h + lines.len() as f32 * lh + 14.0;
         let bx = if m.mine { x + w - 16.0 - bw } else { x + 16.0 };
         let y0 = by - bh;
-        if y0 < top {
+        if by < clip_top {
             break;
         }
         if k == 0 {
             oldest_drawn = true;
+            oldest_top = y0;
         }
+        if y0 > clip_bot {
+            skip += 1;
+            day_of_prev = local_time(m.ts).map(|t| t.yday + t.year * 400);
+            by = y0 - 10.0;
+            continue;
+        }
+        vis_lo = vis_lo.min(k);
+        vis_hi = vis_hi.max(k + 1);
         // A day line between days.
         let day = local_time(m.ts).map(|t| t.yday + t.year * 400);
         if let (Some(d), Some(prev)) = (day, day_of_prev)
@@ -936,8 +1301,17 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
         }
         day_of_prev = day;
         let (fill, edge) = if m.mine { (Rgba(0x0d, 0x1a, 0x10, 255), Rgba(0x1d, 0x3a, 0x24, 255)) } else { (t.surface_hi, t.line) };
+        let is_picked = pick.is_some_and(|(lo, hi)| (lo..=hi).contains(&k));
+        if is_picked {
+            // The row behind a picked message, as in text selections.
+            let a = t.accent;
+            c.rrect(x + 6.0, y0 - 4.0, w - 12.0, bh + 8.0, 6.0, Rgba(a.0, a.1, a.2, 40));
+        }
         c.rrect(bx, y0, bw, bh, r, fill);
-        c.border(bx, y0, bw, bh, r, t.border, edge);
+        c.border(bx, y0, bw, bh, r, t.border, if is_picked { t.accent } else { edge });
+        if k < open.msgs.len() {
+            push_clipped(hits, clip_top, clip_bot, bx, y0, bw, bh, Hit::ChatMsg(m.id.clone()));
+        }
         let mut ty = y0 + 12.0;
         if let Some(n) = &who {
             let nm = fit(c, n, sf, bw - 24.0);
@@ -952,11 +1326,11 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
                 c.image(bx + 12.0, ty, iw2, img_h - 8.0, 4.0, s);
             }
             if m.media {
-                hits.push(bx + 12.0, ty, iw2, img_h - 8.0, Hit::ChatMedia(m.id.clone()));
+                push_clipped(hits, clip_top, clip_bot, bx + 12.0, ty, iw2, img_h - 8.0, Hit::ChatMedia(m.id.clone()));
             }
             ty += img_h;
         } else if m.media && !m.deleted {
-            hits.push(bx, y0, bw, bh, Hit::ChatMedia(m.id.clone()));
+            push_clipped(hits, clip_top, clip_bot, bx, y0, bw, bh, Hit::ChatMedia(m.id.clone()));
         }
         let col = if m.deleted || m.status == 0 && m.mine && m.ts == 0 { t.muted } else { t.text };
         for l in &lines {
@@ -972,13 +1346,26 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
         }
         by = y0 - 10.0;
     }
+    c.unclip();
+    app.ui.chats.visible.set((vis_lo.min(vis_hi), vis_hi));
+    if app.ui.chats.drop_over {
+        let (ox, oy, ow, oh) = (x + 14.0, clip_top + 10.0, w - 28.0, clip_bot - clip_top - 20.0);
+        let a = t.accent;
+        c.rrect(ox, oy, ow, oh, 12.0, Rgba(t.surface.0, t.surface.1, t.surface.2, 225));
+        c.border(ox, oy, ow, oh, 12.0, 2.0, a);
+        let big = ui(t, t.fs_body + 2.0, true);
+        let s1 = format!("Drop to send to {}", display_name(chat));
+        let s2 = "files are attached · enter sends them";
+        let (w1, w2) = (c.measure(&s1, big), c.measure(s2, sf));
+        c.text(ox + (ow - w1) / 2.0, oy + oh / 2.0 - 10.0, &s1, big, t.text);
+        c.text(ox + (ow - w2) / 2.0, oy + oh / 2.0 + 16.0, s2, sf, t.muted);
+    }
     // Scrolling further up would only move the oldest message down.
-    app.ui.chats.max_scroll.set(if oldest_drawn { skip } else { usize::MAX });
+    let sc = app.ui.chats.scroll;
+    app.ui.chats.max_scroll.set(if oldest_drawn { (sc + (top - oldest_top)).max(0.0) } else { f32::INFINITY });
     // Older messages from the phone (scrolled to the top).
     let note = match open.phone {
         crate::whatsapp::Phone::Asking => Some(("asking your phone for older messages …", t.accent)),
-        // More is loaded than fits: the next one up didn't fit the space left.
-        _ if !oldest_drawn && by > top + 24.0 => Some(("↑ older · pgup or scroll", t.muted)),
         crate::whatsapp::Phone::Silent if by > top + 24.0 => Some(("no older messages from your phone", t.faint)),
         _ => None,
     };

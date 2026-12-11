@@ -7,6 +7,7 @@
 
 mod body;
 mod demo;
+mod outgoing;
 mod store;
 
 use std::path::{Path, PathBuf};
@@ -413,6 +414,73 @@ async fn media(sh: &Arc<Shared>, client: &Arc<Client>, chat: &str, id: &str) -> 
     Ok((path, mime))
 }
 
+/// A sent file: stored like a received message (its proto kept for later downloads), the
+/// bytes cached under media/ so luneod shows it at once. Returns the cached file.
+fn stored_sent(sh: &Shared, chat: &str, id: &str, p: &outgoing::Prepared, caption: &str, raw: Option<&[u8]>) -> Option<PathBuf> {
+    let text = if caption.is_empty() && p.kind == "document" { p.name.clone() } else { caption.to_string() };
+    let b = body::Body { kind: p.kind, text, secs: p.secs, thumb: p.thumb.clone(), size: p.size, media: true };
+    sh.store.lock().unwrap().put(chat, id, now_s(), true, "", &b, raw, 1, false);
+    let dir = sh.dir.join("media");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(format!("{}.{}", safe(id), ext_for(p.kind, &p.mime)));
+    std::fs::write(&path, &p.data).ok()?;
+    Some(path)
+}
+
+/// Uploads a prepared file and sends it.
+async fn send_file(client: &Arc<Client>, to: &Jid, p: &outgoing::Prepared, caption: &str) -> Result<(String, wa::Message), String> {
+    use whatsapp_rust::media as m;
+    let ty = match p.kind {
+        "image" => wacore::download::MediaType::Image,
+        "video" => wacore::download::MediaType::Video,
+        "audio" => wacore::download::MediaType::Audio,
+        _ => wacore::download::MediaType::Document,
+    };
+    let err = |e: &dyn std::fmt::Display| format!("{e}").chars().take(160).collect::<String>();
+    let up = client.upload(p.data.clone(), ty, whatsapp_rust::upload::UploadOptions::new()).await.map_err(|e| err(&e))?;
+    let cap = (!caption.is_empty()).then(|| caption.to_string());
+    let mut msg = match p.kind {
+        "image" => {
+            let mut o = m::ImageOptions::default().with_mimetype(p.mime.clone());
+            if let Some(t) = &p.thumb {
+                o = o.with_jpeg_thumbnail(t.clone());
+            }
+            if let Some(c) = &cap {
+                o = o.with_caption(c.clone());
+            }
+            m::image_message(up, o)
+        }
+        "video" => {
+            let mut o = m::VideoOptions::default().with_mimetype(p.mime.clone()).with_duration_seconds(p.secs);
+            if let Some(t) = &p.thumb {
+                o = o.with_jpeg_thumbnail(t.clone());
+            }
+            if let Some(c) = &cap {
+                o = o.with_caption(c.clone());
+            }
+            m::video_message(up, o)
+        }
+        "audio" => m::audio_message(up, m::AudioOptions::default().with_mimetype(p.mime.clone()).with_duration_seconds(p.secs)),
+        _ => {
+            let mut o = m::DocumentOptions::default().with_mimetype(p.mime.clone()).with_file_name(p.name.clone()).with_title(p.name.clone());
+            if let Some(c) = &cap {
+                o = o.with_caption(c.clone());
+            }
+            m::document_message(up, o)
+        }
+    };
+    if let (Some((w, h)), Some(i)) = (p.size, msg.image_message.as_option_mut()) {
+        i.width = Some(w);
+        i.height = Some(h);
+    }
+    if let (Some((w, h)), Some(v)) = (p.size, msg.video_message.as_option_mut()) {
+        v.width = Some(w);
+        v.height = Some(h);
+    }
+    let r = client.send(whatsapp_rust::SendRequest::new(to, msg.clone())).await.map_err(|e| err(&e))?;
+    Ok((r.message_id.to_string(), msg))
+}
+
 fn thumb(sh: &Shared, chat: &str, id: &str) -> Option<PathBuf> {
     let (_, t) = sh.store.lock().unwrap().raw(chat, id);
     let t = t?;
@@ -543,6 +611,34 @@ async fn command(sh: &Arc<Shared>, link: &mut Option<Link>, v: Value) -> bool {
                             sh.emit_chat(&chat);
                         }
                         Err(e) => reply(false, json!({ "error": format!("{e}").chars().take(160).collect::<String>() })),
+                    },
+                }
+            }
+        }
+        // A file from disk: image, video, audio or document, with an optional caption.
+        "send_file" => {
+            let path = PathBuf::from(v["path"].as_str().unwrap_or(""));
+            let caption = v["caption"].as_str().unwrap_or("").trim().to_string();
+            let Some(l) = link.as_ref() else { return reply(false, json!({ "error": "not linked" })) == () };
+            if sh.self_only && !sh.own().contains(&chat) {
+                reply(false, json!({ "error": "LUNEO_WA_SELF_ONLY: only the own chat" }));
+            } else {
+                let prep = tokio::task::spawn_blocking(move || outgoing::prepare(&path)).await.map_err(|e| e.to_string()).and_then(|r| r);
+                match (prep, chat.parse::<Jid>()) {
+                    (Err(e), _) => reply(false, json!({ "error": e })),
+                    (_, Err(_)) => reply(false, json!({ "error": "bad chat id" })),
+                    (Ok(p), Ok(to)) => match send_file(&l.client, &to, &p, &caption).await {
+                        Ok((id, msg)) => {
+                            let raw = msg.encode_to_vec();
+                            let cached = stored_sent(sh, &chat, &id, &p, &caption, Some(&raw));
+                            eprintln!("luneo-wa: sent a file ({}, {} kB)", p.kind, p.data.len() / 1024);
+                            reply(true, json!({ "id": id, "path": cached, "kind": p.kind }));
+                            if let Some(m) = sh.store.lock().unwrap().message(&chat, &id) {
+                                sh.emit(json!({ "ev": "msg", "msg": m }));
+                            }
+                            sh.emit_chat(&chat);
+                        }
+                        Err(e) => reply(false, json!({ "error": e })),
                     },
                 }
             }

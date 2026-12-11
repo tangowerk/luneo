@@ -1123,8 +1123,8 @@ pub fn click(app: &mut App, x: f32, y: f32) {
             let h = h.clone();
             crate::chatview::click(app, &h);
         }
-        Some(h @ (Hit::ChatRow(_) | Hit::ChatInput | Hit::ChatSuggest | Hit::ChatMedia(_))) => {
-            crate::chats::click(app, &h);
+        Some(h @ (Hit::ChatRow(_) | Hit::ChatInput | Hit::ChatSuggest | Hit::ChatMedia(_) | Hit::ChatMsg(_) | Hit::ChatAttach(_))) => {
+            crate::chats::press(app, &h, x, y);
             refresh(app);
         }
         Some(h) => ui::feed_hit(app, h),

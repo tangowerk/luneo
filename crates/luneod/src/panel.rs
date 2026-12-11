@@ -88,6 +88,10 @@ pub enum Hit {
     ChatInput,
     ChatSuggest,
     ChatMedia(String),
+    /// A message bubble (picked for copying).
+    ChatMsg(String),
+    /// An attachment chip above the input: remove it.
+    ChatAttach(usize),
     /// The chats' media viewer: backdrop (closes), arrows, play/pause, the progress track.
     ViewerClose,
     ViewerPrev,

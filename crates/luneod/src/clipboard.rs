@@ -405,11 +405,17 @@ fn cancel_read(app: &mut App) {
     }
 }
 
-type Done = Box<dyn FnOnce(&mut App, Option<Vec<u8>>)>;
+pub type Done = Box<dyn FnOnce(&mut App, Option<Vec<u8>>)>;
 
 /// Reads `mime` of `offer` without blocking the loop; `done` gets the bytes (None: failed,
 /// too large or timed out). Returns the fd source and its timeout timer.
 fn read_offer(app: &mut App, offer: &ExtDataControlOfferV1, mime: &str, limit: usize, done: Done) -> Option<(RegistrationToken, RegistrationToken)> {
+    read_pipe(app, |fd| offer.receive(mime.to_string(), fd), limit, done)
+}
+
+/// Reads what `receive` asks a peer to write into a fresh pipe (its write end), without
+/// blocking the loop; `done` as in [`read_offer`]. Drag-and-drop uses it for wl_data_offer.
+pub fn read_pipe(app: &mut App, receive: impl FnOnce(BorrowedFd), limit: usize, done: Done) -> Option<(RegistrationToken, RegistrationToken)> {
     let mut fds = [0 as RawFd; 2];
     // SAFETY: plain pipe2 into a local array.
     if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
@@ -417,7 +423,7 @@ fn read_offer(app: &mut App, offer: &ExtDataControlOfferV1, mime: &str, limit: u
     }
     // SAFETY: both fds were just created and are owned here.
     let (mut rd, wr) = unsafe { (File::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
-    offer.receive(mime.to_string(), wr.as_fd());
+    receive(wr.as_fd());
     drop(wr); // the request holds its own copy
     let raw = rd.as_raw_fd();
     let done = Rc::new(RefCell::new(Some(done)));
@@ -636,6 +642,101 @@ pub fn read_text(app: &mut App, done: impl FnOnce(&mut App, String) + 'static) {
     );
 }
 
+/// What a paste into a chat brings: files (copied in a file manager), an image, or text.
+pub enum Paste {
+    Files(Vec<PathBuf>),
+    Image(String, Vec<u8>),
+    Text(String),
+}
+
+/// Local files of a `text/uri-list` (comments and other schemes skipped).
+pub fn uri_files(list: &str) -> Vec<PathBuf> {
+    list.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| l.strip_prefix("file://"))
+        // file://host/path: only the local host (empty or localhost).
+        .filter_map(|l| if l.starts_with('/') { Some(l) } else { l.strip_prefix("localhost") })
+        .map(|l| PathBuf::from(percent_decode(l)))
+        .collect()
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let Ok(v) = u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("zz"), 16)
+        {
+            out.push(v);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// `text/uri-list` for local files.
+pub fn uri_list(paths: &[PathBuf]) -> String {
+    let mut out = String::new();
+    for p in paths {
+        out.push_str("file://");
+        for &c in p.to_string_lossy().as_bytes() {
+            if c.is_ascii_alphanumeric() || b"/-_.~".contains(&c) {
+                out.push(c as char);
+            } else {
+                out.push_str(&format!("%{c:02X}"));
+            }
+        }
+        out.push_str("\r\n");
+    }
+    out
+}
+
+/// Reads the clipboard for a paste into a chat: files first, then an image, then text.
+pub fn read_paste(app: &mut App, done: impl FnOnce(&mut App, Paste) + 'static) {
+    let Some(offer) = app.clip.selection.clone() else { return };
+    let mimes = offer_mimes(&offer);
+    let has = |m: &str| mimes.iter().any(|x| x == m);
+    let (mime, limit) = if has("text/uri-list") {
+        ("text/uri-list".to_string(), MAX_TEXT)
+    } else if let Some(m) = IMAGE_MIMES.iter().chain(["image/webp", "image/gif"].iter()).find(|m| has(m)) {
+        (m.to_string(), MAX_IMAGE)
+    } else if let Some(m) = TEXT_MIMES.iter().find(|m| has(m)) {
+        (m.to_string(), MAX_TEXT)
+    } else {
+        return;
+    };
+    if let Some((s, t)) = app.clip.paste_read.take() {
+        app.handle().remove(s);
+        app.handle().remove(t);
+    }
+    let m2 = mime.clone();
+    app.clip.paste_read = read_offer(
+        app,
+        &offer,
+        &mime,
+        limit,
+        Box::new(move |app, data| {
+            app.clip.paste_read = None;
+            let Some(d) = data else { return };
+            let p = if m2 == "text/uri-list" {
+                let files = uri_files(&String::from_utf8_lossy(&d));
+                if files.is_empty() { Paste::Text(String::from_utf8_lossy(&d).into_owned()) } else { Paste::Files(files) }
+            } else if m2.starts_with("image/") {
+                Paste::Image(m2, d)
+            } else {
+                Paste::Text(String::from_utf8_lossy(&d).into_owned())
+            };
+            done(app, p);
+        }),
+    );
+}
+
 /// The current clipboard text for an agent (MCP `clipboard_read`): never sensitive offers
 /// (password managers); images and other types are only described.
 pub fn read_for_agent(app: &mut App, done: Box<dyn FnOnce(&mut App, Result<String, String>)>) {
@@ -684,6 +785,12 @@ pub fn copy_file(app: &mut App, mime: &str, path: &std::path::Path) -> Result<()
 /// Puts bytes on the clipboard as `mime` (kept in the history like any copy).
 pub fn copy_bytes(app: &mut App, mime: &str, data: Vec<u8>) -> Result<(), String> {
     set(app, &[mime], || Payload::Bytes(data.clone()), false)
+}
+
+/// Puts local files on the clipboard (file managers paste them).
+pub fn copy_files(app: &mut App, paths: &[PathBuf]) -> Result<(), String> {
+    let bytes = uri_list(paths).into_bytes();
+    set(app, &["text/uri-list"], || Payload::Bytes(bytes.clone()), false)
 }
 
 /// Puts plain text on the clipboard (kept in the history like any copy).
@@ -910,5 +1017,19 @@ mod tests {
         d.extend_from_slice(&480u32.to_be_bytes());
         d.extend_from_slice(&[0; 8]);
         assert_eq!(image_size(&d), Some((640, 480)));
+    }
+}
+
+#[cfg(test)]
+mod uri_tests {
+    use super::*;
+
+    #[test]
+    fn uri_lists() {
+        let l = "# comment\r\nfile:///home/user/Bild%20eins.png\r\nfile://localhost/tmp/x.pdf\r\nhttps://example.org/a\r\nfile://otherhost/y\r\n";
+        assert_eq!(uri_files(l), vec![PathBuf::from("/home/user/Bild eins.png"), PathBuf::from("/tmp/x.pdf")]);
+        let back = uri_list(&[PathBuf::from("/home/user/Bild eins.png")]);
+        assert_eq!(back, "file:///home/user/Bild%20eins.png\r\n");
+        assert_eq!(uri_files(&back), vec![PathBuf::from("/home/user/Bild eins.png")]);
     }
 }

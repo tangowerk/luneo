@@ -125,6 +125,21 @@ pub fn command(sh: &Arc<Shared>, cmd: &str, v: &Value) -> Option<Value> {
             }
             json!({ "ok": true, "id": "demo" })
         }
+        "send_file" => {
+            let path = std::path::PathBuf::from(v["path"].as_str().unwrap_or(""));
+            let caption = v["caption"].as_str().unwrap_or("").trim().to_string();
+            let p = match crate::outgoing::prepare(&path) {
+                Ok(p) => p,
+                Err(e) => return Some(json!({ "ok": false, "error": e })),
+            };
+            let id = format!("demo{}", crate::now_s() * 1000 + rand_ms());
+            let cached = crate::stored_sent(sh, &chat, &id, &p, &caption, None);
+            if let Some(m) = sh.store.lock().unwrap().message(&chat, &id) {
+                sh.emit(json!({ "ev": "msg", "msg": m }));
+            }
+            sh.emit_chat(&chat);
+            json!({ "ok": true, "id": id, "path": cached, "kind": p.kind })
+        }
         // The "phone" answers once per chat with 30 older messages, after that with none.
         "history" => {
             let Some((first, _, ts)) = sh.store.lock().unwrap().oldest(&chat) else {
@@ -158,6 +173,14 @@ pub fn command(sh: &Arc<Shared>, cmd: &str, v: &Value) -> Option<Value> {
         "media" => {
             let id = v["id"].as_str().unwrap_or("");
             let kind = sh.store.lock().unwrap().message(&chat, id).map(|m| m.kind).unwrap_or_default();
+            // Sent from this computer: the cached file.
+            let mine = std::fs::read_dir(sh.dir.join("media")).ok().and_then(|d| {
+                d.flatten().map(|e| e.path()).find(|p| p.file_stem().and_then(|s| s.to_str()) == Some(&id.replace(|c: char| !c.is_ascii_alphanumeric(), "")))
+            });
+            if let Some(p) = mine {
+                let mime = crate::outgoing::mime_of(p.extension().and_then(|e| e.to_str()).unwrap_or(""));
+                return Some(json!({ "ok": true, "path": p, "mime": mime, "id": id, "chat": chat }));
+            }
             if kind == "image" || kind == "video" {
                 let name = id.replace(|c: char| !c.is_ascii_alphanumeric(), "");
                 let (path, args): (_, Vec<&str>) = if kind == "image" {
@@ -200,5 +223,8 @@ fn text_body(t: &str) -> Body {
 }
 
 fn rand_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_millis() as i64)
+    // Unique within a run even for several ids in one millisecond.
+    static N: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_millis() as i64) * 1000 + n % 1000
 }

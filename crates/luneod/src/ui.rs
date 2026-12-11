@@ -612,7 +612,7 @@ pub fn feed_hit(app: &mut App, h: Hit) {
         }
         Hit::Workspace(_) | Hit::OvWin(_) | Hit::OvMin(_) | Hit::Agent(_) | Hit::AgentBtn(..) | Hit::Open | Hit::Search | Hit::Mic | Hit::Row(_) | Hit::AiLine(_) | Hit::CapBar(_) | Hit::Preview | Hit::Quick(_) | Hit::QuickMenu(_) | Hit::Level(..) => {}
         Hit::SetupNav(_) | Hit::SetupRow(_) | Hit::SetupBar(..) | Hit::SetupToggle(_) | Hit::SetupMenu(_) | Hit::SetupMon(_) | Hit::SetupField(_) => {}
-        Hit::ChatRow(_) | Hit::ChatInput | Hit::ChatSuggest | Hit::ChatMedia(_) => crate::chats::click(app, &h),
+        Hit::ChatRow(_) | Hit::ChatInput | Hit::ChatSuggest | Hit::ChatMedia(_) | Hit::ChatMsg(_) | Hit::ChatAttach(_) => crate::chats::click(app, &h),
         Hit::ViewerClose | Hit::ViewerPrev | Hit::ViewerNext | Hit::ViewerPlay | Hit::ViewerSeek => crate::chatview::click(app, &h),
         Hit::KeepYes | Hit::KeepRevert | Hit::PairYes | Hit::PairNo => {}
     }
@@ -874,6 +874,8 @@ pub fn input(app: &mut App, ev: Input) {
             card::refresh_soon(app);
         }
         Input::Release(..) if crate::palette::level_dragging(app) => crate::palette::level_drag_end(app),
+        Input::Motion(Role::Card, x, y) if crate::chats::pressing(app) => crate::chats::press_motion(app, x, y),
+        Input::Release(_, x, y) if crate::chats::pressing(app) => crate::chats::press_release(app, x, y),
         Input::Motion(Role::Card, x, y) => card::hover(app, x, y),
         Input::Leave(Role::Card) => card::hover(app, -1.0, -1.0),
         Input::Scroll(Role::Card, dy) => card::scroll(app, dy),

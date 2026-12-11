@@ -125,6 +125,35 @@ own chat only, SIGTERM stops.
 - The view stops scrolling once the oldest message is on screen (`max_scroll` from the last paint).
 - Demo: the "phone" answers once per chat with 30 invented messages, then with none.
 
+## Scrolling, copy and paste, drag and drop (2026-12-11)
+
+- **Scrolling** is in pixels: the wheel (also fine wheels and touchpads) moves the messages
+  4 px per wheel unit, arrows 48 px, PgUp/PgDn 85 % of the area; the view eases towards the
+  target in 16 ms steps (one paint per step). The message area is clipped
+  (`Canvas::clip`, a Vulkan scissor per instance range), so half-scrolled messages end at the
+  header and the input; their hit rects are clipped the same way.
+- **Copy:** a click on a message picks it, Shift+click or Shift+↑↓ extend the pick, Ctrl+C
+  copies: one message as its text, one downloaded image as the image itself (other media as
+  the file, `text/uri-list`), several as `Name: text` lines. Without a pick Ctrl+C copies the
+  draft. Esc drops the pick.
+- **Paste:** Ctrl+V takes, in this order, files copied in a file manager (`text/uri-list`), an
+  image (written to `~/.cache/luneo/pasted/`), or text. Files and images become attachments:
+  chips above the input (× or BackSpace at the start of the input remove them). Enter sends
+  each file, the draft as the first one's caption.
+- **Drag and drop:** luneod binds the seat's `wl_data_device` (dnd.rs; the clipboard stays on
+  ext-data-control). Files dropped on an open chat become attachments, dropped text goes into
+  the draft; the chat shows "Drop to send to …" while a drag is over it. A media message whose
+  file luneo has (downloaded images) can be dragged out: `text/uri-list` plus the image type.
+  A plain click on media still opens the viewer (on release, not on press).
+- **Sending files** (luneo-wa `send_file {chat, path, caption}`, outgoing.rs): images go out as
+  JPEG (others converted with ffmpeg, transparency onto white) with a ~100 px thumbnail and
+  their size; MP4 as video (thumbnail, length); audio files as audio; everything else as a
+  document with its name. Limit 100 MB (encrypted in memory). The sent file is cached under
+  `media/` and the message's proto is stored, so it shows at once and downloads again later.
+- Introspect: `.whatsapp.dnd {device, over, dragging_out}`, `.attachments`, `.picked`.
+- Not yet: dropping on the chat list (pick the chat first), dragging out videos/documents not
+  downloaded yet, sending voice messages.
+
 ## Encryption at rest (deferred, 2026-12-11)
 - Checked: the disk has no LUKS and the system runs no Secret Service (gnome-keyring is not installed
   since the 2026-12-04 reinstall). A key file next to the store would protect nothing.

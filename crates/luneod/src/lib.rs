@@ -77,6 +77,7 @@ pub mod palette;
 pub mod card;
 pub mod chats;
 pub mod chatview;
+pub mod dnd;
 pub mod polkit;
 pub mod panel;
 pub mod psi;

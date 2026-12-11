@@ -548,8 +548,9 @@ impl Gpu {
         }
     }
 
-    /// Records the instanced draw of `count` instances (inside `render`).
-    pub fn draw(&self, cmd: vk::CommandBuffer, w: u32, h: u32, push: &Push, count: u32) {
+    /// Records the instanced draws (inside `render`): one per range of instances, each with its
+    /// clip as scissor (first, count, physical x/y/w/h; None: the whole target).
+    pub fn draw(&self, cmd: vk::CommandBuffer, w: u32, h: u32, push: &Push, segs: &[(u32, u32, Option<[i32; 4]>)]) {
         unsafe {
             let d = &self.device;
             d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.pipeline);
@@ -559,10 +560,26 @@ impl Gpu {
                 0,
                 &[vk::Viewport { x: 0.0, y: 0.0, width: w as f32, height: h as f32, min_depth: 0.0, max_depth: 1.0 }],
             );
-            d.cmd_set_scissor(cmd, 0, &[vk::Rect2D { offset: vk::Offset2D::default(), extent: vk::Extent2D { width: w, height: h } }]);
             let bytes = std::slice::from_raw_parts(push as *const Push as *const u8, std::mem::size_of::<Push>());
             d.cmd_push_constants(cmd, self.layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, bytes);
-            d.cmd_draw(cmd, 6, count, 0, 0);
+            for &(first, count, clip) in segs {
+                let r = match clip {
+                    None => vk::Rect2D { offset: vk::Offset2D::default(), extent: vk::Extent2D { width: w, height: h } },
+                    Some([x, y, cw, ch]) => {
+                        let (x0, y0) = (x.clamp(0, w as i32), y.clamp(0, h as i32));
+                        let (x1, y1) = ((x + cw).clamp(0, w as i32), (y + ch).clamp(0, h as i32));
+                        vk::Rect2D {
+                            offset: vk::Offset2D { x: x0, y: y0 },
+                            extent: vk::Extent2D { width: (x1 - x0) as u32, height: (y1 - y0) as u32 },
+                        }
+                    }
+                };
+                if r.extent.width == 0 || r.extent.height == 0 {
+                    continue;
+                }
+                d.cmd_set_scissor(cmd, 0, &[r]);
+                d.cmd_draw(cmd, 6, count, 0, first);
+            }
         }
     }
 

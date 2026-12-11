@@ -103,6 +103,8 @@ struct Content {
     vector: vector::GlyphCache,
     atlas: atlas::Atlas,
     insts: Vec<Inst>,
+    /// Clip changes: from instance `.0` on, draw only inside `.1` (physical x, y, w, h; None: all).
+    clips: Vec<(u32, Option<[i32; 4]>)>,
     images: HashMap<ImageKey, ImgEntry>,
     missing: Vec<ImageKey>,
     canvases: u64,
@@ -202,6 +204,7 @@ impl Renderer {
                 vector: vector::GlyphCache::default(),
                 atlas: atlas::Atlas::default(),
                 insts: Vec::new(),
+                clips: Vec::new(),
                 images: HashMap::new(),
                 missing: Vec::new(),
                 canvases: 0,
@@ -224,8 +227,27 @@ impl Renderer {
     /// Starts a new frame at `scale` (physical pixels per logical pixel).
     pub fn canvas(&mut self, scale: f32) -> Canvas<'_> {
         self.c.insts.clear();
+        self.c.clips.clear();
         self.c.canvases += 1;
         Canvas { c: &mut self.c, s: scale, alpha: 1.0, dx: 0.0, dy: 0.0 }
+    }
+
+    /// Instance ranges with their clip: (first, count, clip).
+    fn segments(&self) -> Vec<(u32, u32, Option<[i32; 4]>)> {
+        let n = self.c.insts.len() as u32;
+        let mut out = Vec::new();
+        let (mut start, mut clip) = (0u32, None);
+        for &(at, c) in &self.c.clips {
+            if at > start {
+                out.push((start, at - start, clip));
+            }
+            start = at.max(start);
+            clip = c;
+        }
+        if n > start {
+            out.push((start, n - start, clip));
+        }
+        out
     }
 
     pub fn stats(&self) -> Stats {
@@ -418,6 +440,7 @@ impl Renderer {
             }
             gpu.write_buf(slot.target.insts.as_ref().unwrap(), 0, insts);
         }
+        let segs = self.segments();
         let push = Push {
             size: [w as f32, h as f32],
             insts: slot.target.insts.as_ref().map_or(0, |b| b.addr),
@@ -426,7 +449,7 @@ impl Renderer {
         };
         let (acquire, release) = gpu.render(&mut slot.target, [0.0; 4], |_, cmd| {
             if n > 0 {
-                gpu.draw(cmd, w, h, &push, n as u32);
+                gpu.draw(cmd, w, h, &push, &segs);
             }
         });
         Frame { id: slot.id, new, acquire, release }
@@ -446,6 +469,7 @@ impl Renderer {
                 Ok::<_, String>(b)
             })
             .transpose()?;
+        let segs = self.segments();
         let push = Push {
             size: [w as f32, h as f32],
             insts: insts.as_ref().map_or(0, |b| b.addr),
@@ -455,7 +479,7 @@ impl Renderer {
         let gpu = &self.gpu;
         let mut px = gpu.snapshot(w, h, |cmd| {
             if n > 0 {
-                gpu.draw(cmd, w, h, &push, n as u32);
+                gpu.draw(cmd, w, h, &push, &segs);
             }
         })?;
         if let Some(b) = insts {
@@ -523,6 +547,18 @@ pub struct Canvas<'a> {
 impl Canvas<'_> {
     pub fn scale(&self) -> f32 {
         self.s
+    }
+
+    /// Draws what follows only inside the box (logical), until `unclip` (no nesting).
+    pub fn clip(&mut self, x: f32, y: f32, w: f32, h: f32) {
+        let s = self.s;
+        let (x0, y0) = (((x + self.dx) * s).floor() as i32, ((y + self.dy) * s).floor() as i32);
+        let (x1, y1) = (((x + w + self.dx) * s).ceil() as i32, ((y + h + self.dy) * s).ceil() as i32);
+        self.c.clips.push((self.c.insts.len() as u32, Some([x0, y0, (x1 - x0).max(0), (y1 - y0).max(0)])));
+    }
+
+    pub fn unclip(&mut self) {
+        self.c.clips.push((self.c.insts.len() as u32, None));
     }
 
     /// Global opacity multiplier for everything drawn afterwards.

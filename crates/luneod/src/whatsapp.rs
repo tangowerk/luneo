@@ -98,6 +98,8 @@ enum Pend {
     Chats,
     Open(String, bool),
     Send(String),
+    /// A file sent.
+    SendFile,
     Thumb(String),
     Media(String),
     /// A voice message downloaded for its transcript: (chat, id).
@@ -535,6 +537,21 @@ fn reply(app: &mut App, v: Json) {
                 eprintln!("luneod: whatsapp: {}", e.message);
             }
         }
+        Pend::SendFile => {
+            app.core.whatsapp.sending.retain(|(r, _, _)| *r != req);
+            if ok {
+                if let (Some(id), Some(p)) = (v["id"].as_str(), v["path"].as_str())
+                    && v["kind"].as_str() == Some("image")
+                {
+                    app.core.whatsapp.full.insert(id.to_string(), PathBuf::from(p));
+                }
+            } else {
+                let e = v["error"].as_str().unwrap_or("failed").to_string();
+                app.core.whatsapp.error = Some(format!("send: {e}"));
+                eprintln!("luneod: whatsapp sending a file failed: {e}");
+            }
+            changed(app);
+        }
         Pend::Send(chat) => {
             app.core.whatsapp.sending.retain(|(r, _, _)| *r != req);
             if !ok {
@@ -757,6 +774,20 @@ fn read(app: &mut App, chat: &str, fresh: bool) {
 }
 
 /// Sends a text to a chat.
+/// Sends a file (image, video, audio or document) with an optional caption.
+pub fn send_file(app: &mut App, chat: &str, path: &std::path::Path, caption: &str) -> Result<(), String> {
+    if !running(app) {
+        return Err("WhatsApp is off".into());
+    }
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let req = send(app, json!({ "cmd": "send_file", "chat": chat, "path": path, "caption": caption }), Pend::SendFile)
+        .ok_or("luneo-wa does not answer")?;
+    let shown = if caption.is_empty() { format!("📎 {name}") } else { format!("📎 {name}\n{caption}") };
+    app.core.whatsapp.sending.push((req, chat.to_string(), shown));
+    changed(app);
+    Ok(())
+}
+
 pub fn send_text(app: &mut App, chat: &str, text: &str) -> Result<(), String> {
     let text = text.trim();
     if text.is_empty() {
@@ -927,6 +958,9 @@ pub fn state(app: &App) -> Json {
         "transcribing": w.transcribing.len(),
         "previews": { "loading": w.previews.len(), "failed": w.preview_failed.len() },
         "viewer": crate::chatview::state(app),
+        "dnd": crate::dnd::state(app),
+        "attachments": app.ui.chats.attach.values().map(Vec::len).sum::<usize>(),
+        "picked": crate::chats::picked_count(app),
         "error": w.error,
     })
 }
