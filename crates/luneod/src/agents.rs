@@ -85,6 +85,10 @@ pub struct Detail {
     pub branch: String,
     /// Transcript size and mtime when read.
     stamp: (u64, i64),
+    /// Incremental reading: bytes parsed so far, an unfinished last line, open tool calls.
+    pos: u64,
+    partial: Vec<u8>,
+    open: Vec<(String, (String, String))>,
 }
 
 #[derive(Default)]
@@ -423,7 +427,11 @@ pub fn refresh_details(app: &mut App) -> bool {
         if stamp == s.detail.stamp {
             continue;
         }
-        let mut d = read_detail(p).unwrap_or_default();
+        // Grown: only the new bytes are parsed, on top of what was read (transcripts reach 100+ MB).
+        let mut d = if stamp.0 >= s.detail.pos && s.detail.pos > 0 { s.detail.clone() } else { Detail::default() };
+        if read_detail(p, &mut d).is_none() {
+            continue;
+        }
         d.stamp = stamp;
         d.window = s.detail.window;
         changed |= d.activity != s.detail.activity || d.last != s.detail.last || d.context != s.detail.context || d.branch != s.detail.branch;
@@ -432,27 +440,44 @@ pub fn refresh_details(app: &mut App) -> bool {
     changed
 }
 
-fn read_detail(p: &std::path::Path) -> Option<Detail> {
+/// Reads the transcript from `d.pos` on (the last TAIL bytes on a fresh start) into `d`.
+fn read_detail(p: &std::path::Path, d: &mut Detail) -> Option<()> {
     use std::io::{Read, Seek, SeekFrom};
     let mut f = std::fs::File::open(p).ok()?;
     let len = f.metadata().ok()?.len();
-    let from = len.saturating_sub(TAIL);
+    let fresh = d.pos == 0 || len < d.pos;
+    let from = if fresh { len.saturating_sub(TAIL) } else { d.pos };
     f.seek(SeekFrom::Start(from)).ok()?;
-    let mut buf = Vec::with_capacity((len - from) as usize);
-    f.read_to_end(&mut buf).ok()?;
+    let mut buf = std::mem::take(&mut d.partial);
+    if fresh {
+        buf.clear();
+    }
+    f.take(len - from).read_to_end(&mut buf).ok()?;
+    // Only whole lines; the rest waits for the next read.
+    let end = buf.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+    d.partial = buf.split_off(end);
+    d.pos = len;
     let text = String::from_utf8_lossy(&buf);
     let mut lines = text.lines();
-    if from > 0 {
+    if fresh && from > 0 {
         lines.next(); // cut in the middle
     }
-    Some(parse_detail(lines))
+    parse_into(d, lines);
+    Some(())
 }
 
 /// The detail from transcript lines (oldest first).
+#[cfg(test)]
 fn parse_detail<'a>(lines: impl Iterator<Item = &'a str>) -> Detail {
     let mut d = Detail::default();
+    parse_into(&mut d, lines);
+    d
+}
+
+/// Adds transcript lines (oldest first) to `d`.
+fn parse_into<'a>(d: &mut Detail, lines: impl Iterator<Item = &'a str>) {
     // Open tool calls: id → (tool, target).
-    let mut open: Vec<(String, (String, String))> = Vec::new();
+    let mut open = std::mem::take(&mut d.open);
     for line in lines {
         if !line.contains("\"message\"") {
             continue;
@@ -506,8 +531,12 @@ fn parse_detail<'a>(lines: impl Iterator<Item = &'a str>) -> Detail {
             _ => {}
         }
     }
-    d.activity = open.pop().map(|(_, a)| a);
-    d
+    // Calls whose result never came (a crash) mustn't pile up over a long session.
+    if open.len() > 64 {
+        open.drain(..open.len() - 64);
+    }
+    d.activity = open.last().map(|(_, a)| a.clone());
+    d.open = open;
 }
 
 /// `mcp__luneo__screen` → `luneo:screen`.
@@ -1137,6 +1166,28 @@ mod tests {
         assert_eq!(Phase::of("waiting"), Phase::NeedsYou);
         assert_eq!(Phase::of("idle"), Phase::Done);
         assert_eq!(Phase::of("new"), Phase::Other);
+    }
+
+    #[test]
+    fn transcript_reads_on_where_it_stopped() {
+        use std::io::Write;
+        let p = std::env::temp_dir().join(format!("luneo-transcript-{}.jsonl", std::process::id()));
+        let call = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cargo build"}}]}}"#;
+        let done = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1"}]}}"#;
+        std::fs::write(&p, format!("{call}\n")).unwrap();
+        let mut d = super::Detail::default();
+        super::read_detail(&p, &mut d).unwrap();
+        assert_eq!(d.activity.as_ref().map(|a| a.0.as_str()), Some("Bash"));
+        // Half a line: not parsed yet.
+        let mut f = std::fs::OpenOptions::new().append(true).open(&p).unwrap();
+        f.write_all(&done.as_bytes()[..20]).unwrap();
+        super::read_detail(&p, &mut d).unwrap();
+        assert!(d.activity.is_some());
+        f.write_all(&done.as_bytes()[20..]).unwrap();
+        f.write_all(b"\n").unwrap();
+        super::read_detail(&p, &mut d).unwrap();
+        assert_eq!(d.activity, None);
+        let _ = std::fs::remove_file(&p);
     }
 
     #[test]

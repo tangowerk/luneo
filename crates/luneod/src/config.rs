@@ -755,6 +755,9 @@ pub struct AiCfg {
     pub chats: String,
     /// Provider for questions sent from the phone (`luneo ask …`, M17c); empty: `provider`.
     pub phone: String,
+    /// Keep a started Claude Code waiting for the next question (claude-code provider): answers
+    /// start sooner, at ~70 MB and some wakeups a second while it waits.
+    pub warm: bool,
 }
 
 impl Default for AiCfg {
@@ -769,6 +772,7 @@ impl Default for AiCfg {
             digest: String::new(),
             chats: String::new(),
             phone: String::new(),
+            warm: true,
         }
     }
 }

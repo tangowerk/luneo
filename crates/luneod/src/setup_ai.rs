@@ -44,6 +44,8 @@ enum Row {
     Provider(String),
     Add,
     Use(usize),
+    /// Keep Claude Code started for the next panel question (`ai.warm`).
+    Warm,
 }
 
 #[derive(Default)]
@@ -103,6 +105,7 @@ fn rows(app: &App) -> Vec<Row> {
     let mut r: Vec<Row> = app.core.config.ai.providers.keys().map(|k| Row::Provider(k.clone())).collect();
     r.push(Row::Add);
     r.extend((0..FUNCS.len()).map(Row::Use));
+    r.push(Row::Warm);
     r
 }
 
@@ -390,6 +393,10 @@ fn act(app: &mut App, r: &Row, k: Keysym) {
         (Row::Use(f), Keysym::Left | Keysym::Right | Keysym::Return | Keysym::KP_Enter | Keysym::space) => {
             step_func(app, *f, if k == Keysym::Left { -1 } else { 1 })
         }
+        (Row::Warm, Keysym::Left | Keysym::Right | Keysym::Return | Keysym::KP_Enter | Keysym::space) => {
+            let on = !app.core.config.ai.warm;
+            set(app, "ai.warm", json!(on));
+        }
         _ => {}
     }
 }
@@ -457,6 +464,7 @@ pub fn hint(app: &App) -> &'static str {
         Some(Row::Provider(_)) => "enter test · ← → model · m type a model · space default · k API key · del remove",
         Some(Row::Add) => "← → choose · enter add · tab sections",
         Some(Row::Use(_)) => "← → provider · tab sections",
+        Some(Row::Warm) => "enter switches · tab sections",
         None => "tab sections · esc back",
     }
 }
@@ -635,6 +643,18 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                     Some((_, p)) if p.kind == "claude-code" => "Claude Code on this computer, your subscription",
                     Some(_) if local => "stays on this computer",
                     Some(_) => "the text goes to this provider",
+                };
+                meaning(c, m, t.faint);
+            }
+            Row::Warm => {
+                c.text(lx + 36.0, ly, "Keep Claude Code ready", label_f, t.text);
+                what(c, "panel questions with the Claude Code provider");
+                let on = app.core.config.ai.warm;
+                chooser(c, hits, if on { "on" } else { "off" }, t.text);
+                let m = if on {
+                    "answers start sooner · one waiting process (~70 MB)"
+                } else {
+                    "starts when you ask · nothing runs in between"
                 };
                 meaning(c, m, t.faint);
             }

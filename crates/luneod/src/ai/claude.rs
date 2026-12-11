@@ -170,7 +170,13 @@ pub fn spare_id(app: &App, provider: &str, dry_run: bool) -> Option<u64> {
 
 /// Starts a spare process when the active provider is claude-code and none (or a stale one) runs.
 pub fn ensure_spare(app: &mut App) {
-    let active = app.core.config.ai.active().filter(|(_, p)| p.kind == KIND).map(|(n, p)| (n.to_string(), p.clone()));
+    let active = app
+        .core
+        .config
+        .ai
+        .active()
+        .filter(|(_, p)| p.kind == KIND && app.core.config.ai.warm)
+        .map(|(n, p)| (n.to_string(), p.clone()));
     let Some((name, p)) = active else {
         drop_spare(app);
         return;
