@@ -34,7 +34,6 @@ pub struct Ui {
     max_scroll: std::cell::Cell<usize>,
     /// Wheel movement not yet worth a row (fine-grained wheels send small steps).
     wheel: f32,
-    wheel_log: u32,
     /// Reply suggestion: the request running (its number; 0 none), for which chat, the last suggestion
     /// put into the input (Tab again asks for a different one) and the last error.
     pub asking: u64,
@@ -489,11 +488,6 @@ fn scroll_msgs(app: &mut App, by: i64) {
 
 /// Wheel: over the list it scrolls the list, over the chat the messages.
 pub fn scroll(app: &mut App, x: f32, dy: f32, list_right: f32) {
-    // Wheel diagnosis (B-116): where the pointer is and how big the steps are.
-    if std::env::var_os("LUNEO_DEBUG").is_some() || app.ui.chats.wheel_log < 40 {
-        app.ui.chats.wheel_log += 1;
-        eprintln!("luneod: chats wheel x {x:.0} (list until {list_right:.0}) dy {dy:.2} acc {:.2} scroll {}", app.ui.chats.wheel, app.ui.chats.scroll);
-    }
     app.ui.chats.wheel += dy;
     let rows = (app.ui.chats.wheel / 15.0).trunc() as i64;
     if rows == 0 {
