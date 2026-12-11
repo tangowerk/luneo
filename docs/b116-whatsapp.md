@@ -70,6 +70,23 @@ own chat only, SIGTERM stops.
 - Guest test: a mock Anthropic Messages server (SSE) as `[ai.providers.mock]` (`type = "anthropic"`,
   `key = false`) in the guest's cfg/luneo.toml; the mock logs the request, so the prompt can be checked.
 
+## Sending voice messages (2026-12-11)
+- In an open chat Ctrl+R or the 🎤 chip right of the input records from the microphone
+  (`voicenote.rs`, its own PipeWire capture stream `luneo-voice-message`, 16 kHz mono in memory,
+  shared code with dictation: `dictate::capture`). The input shows a blinking dot, the time, a
+  level bar; the chip turns into "send ➤". Enter, Ctrl+R or the chip send it, Esc drops it.
+- Never sent without the user's key or click: leaving the chat (Esc out, another chat, panel
+  closed) drops the recording. Under 0.7 s it is dropped as a slip ("too short, not sent").
+  At 15 minutes recording stops and the clip waits for Enter / Esc. Dictation refuses to start
+  while a voice message records, and the other way round.
+- The clip goes as WAV to `~/.cache/luneo/voice/` (clips older than a day are removed on the next
+  recording); luneo-wa `send_file` with `voice: true` encodes it with ffmpeg (Opus in Ogg, mono
+  48 kHz, 32 kb/s, `-application voip`), computes the 64-value waveform and sends an
+  AudioMessage with `ptt` (the recipient sees a voice note with its waveform).
+- Introspect `.whatsapp.voice` (`recording`, `ms`, `level`, `full`, last `error`). Guest test:
+  `GUEST_ENV="LUNEO_DICTATE_FILE=<16 kHz mono wav>"` stands in for the microphone (the clip is
+  the file up to the recording's length); the demo phone stores and even transcribes it.
+
 ## Voice messages as text
 - `[whatsapp] transcribe` (default on, Setup row "Voice messages as text"): a voice message that
   arrives, or shows in the open chat (newest 8), is downloaded by luneo-wa (`media`), converted by
@@ -163,7 +180,6 @@ own chat only, SIGTERM stops.
   second download); a drag that starts before the file is there begins when it arrives, as long
   as the button is held. Files luneo has (viewed, sent, dragged) are kept per message id
   (`whatsapp::local_file`) for copies and drags.
-- Not yet: sending voice messages.
 
 ## Control from the phone (M17c, B-118, 2026-12-11)
 

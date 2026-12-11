@@ -30,7 +30,7 @@ use serde_json::{Value as Json, json};
 use crate::app::App;
 use crate::osd::{OsdKind, OsdState};
 
-const RATE: u32 = 16_000;
+pub(crate) const RATE: u32 = 16_000;
 /// OSD level and key/silence checks while recording.
 const TICK: Duration = Duration::from_millis(66);
 /// Waiting for the user to let go of the modifiers before typing.
@@ -351,6 +351,9 @@ pub fn start(app: &mut App, hold: Option<String>, ai: bool) -> Result<String, St
     if !cfg.enabled {
         return Err("dictation is off ([dictation] enabled)".into());
     }
+    if app.core.voicenote.rec.is_some() {
+        return Err("a voice message is being recorded".into());
+    }
     if let Some(r) = &app.core.dictate.rec {
         if r.mode == Mode::UntilSilence {
             stop(app);
@@ -377,7 +380,8 @@ pub fn start(app: &mut App, hold: Option<String>, ai: bool) -> Result<String, St
         // Test hook: the WAV file stands in for the microphone (fed at stop).
         Ok(_) => (None, None),
         Err(_) => {
-            let (s, l) = open_stream(app, buf.clone())?;
+            let b = buf.clone();
+            let (s, l) = capture(app, "luneo-dictation", "luneo dictation", move |pcm| b.borrow_mut().push(pcm))?;
             (Some(s), Some(l))
         }
     };
@@ -553,16 +557,23 @@ pub fn undo_last(app: &mut App) -> Result<String, String> {
 // ---------------------------------------------------------------------------------------------
 // Recording
 
-fn open_stream(app: &mut App, buf: Rc<RefCell<Buf>>) -> Result<(pw::stream::StreamRc, pw::stream::StreamListener<()>), String> {
+/// A microphone stream on luneod's PipeWire connection (16 kHz mono S16), each chunk handed to `on_pcm`;
+/// it records until dropped. Dictation and voice notes use it.
+pub(crate) fn capture(
+    app: &mut App,
+    node: &str,
+    name: &str,
+    mut on_pcm: impl FnMut(&[i16]) + 'static,
+) -> Result<(pw::stream::StreamRc, pw::stream::StreamListener<()>), String> {
     let audio = app.core.audio.as_ref().ok_or("no PipeWire connection")?;
     let e = |e: pw::Error| format!("pipewire: {e}");
     let props = properties! {
         *pw::keys::MEDIA_TYPE => "Audio",
         *pw::keys::MEDIA_CATEGORY => "Capture",
-        *pw::keys::NODE_NAME => "luneo-dictation",
-        *pw::keys::APP_NAME => "luneo dictation",
+        *pw::keys::NODE_NAME => node,
+        *pw::keys::APP_NAME => name,
     };
-    let stream = pw::stream::StreamRc::new(audio.core().clone(), "luneo dictation", props).map_err(e)?;
+    let stream = pw::stream::StreamRc::new(audio.core().clone(), name, props).map_err(e)?;
     let listener = stream
         .add_local_listener_with_user_data(())
         .process(move |stream, _| {
@@ -573,7 +584,7 @@ fn open_stream(app: &mut App, buf: Rc<RefCell<Buf>>) -> Result<(pw::stream::Stre
             let Some(bytes) = d.data() else { return };
             let bytes = &bytes[..size.min(bytes.len())];
             let pcm: Vec<i16> = bytes.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
-            buf.borrow_mut().push(&pcm);
+            on_pcm(&pcm);
         })
         .register()
         .map_err(e)?;
@@ -1407,7 +1418,7 @@ fn dbfs(pcm: &[i16]) -> f32 {
     if rms <= 0.0 { -120.0 } else { (20.0 * rms.log10()) as f32 }
 }
 
-fn wav(pcm: &[i16]) -> Vec<u8> {
+pub(crate) fn wav(pcm: &[i16]) -> Vec<u8> {
     let data = (pcm.len() * 2) as u32;
     let mut w = Vec::with_capacity(44 + data as usize);
     w.extend_from_slice(b"RIFF");
@@ -1429,7 +1440,7 @@ fn wav(pcm: &[i16]) -> Vec<u8> {
 }
 
 /// Samples of a 16 kHz mono 16-bit WAV (the test hook's file).
-fn wav_samples(b: &[u8]) -> Result<Vec<i16>, String> {
+pub(crate) fn wav_samples(b: &[u8]) -> Result<Vec<i16>, String> {
     if b.len() < 12 || &b[..4] != b"RIFF" || &b[8..12] != b"WAVE" {
         return Err("not a WAV file".into());
     }

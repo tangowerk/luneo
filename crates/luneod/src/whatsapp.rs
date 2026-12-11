@@ -825,6 +825,19 @@ pub fn send_file(app: &mut App, chat: &str, path: &std::path::Path, caption: &st
     Ok(())
 }
 
+/// Sends a recorded clip as a voice note (luneo-wa encodes it).
+pub fn send_voice(app: &mut App, chat: &str, path: &std::path::Path, len: std::time::Duration) -> Result<(), String> {
+    if !running(app) {
+        return Err("WhatsApp is off".into());
+    }
+    let req = send(app, json!({ "cmd": "send_file", "chat": chat, "path": path, "voice": true }), Pend::SendFile)
+        .ok_or("luneo-wa does not answer")?;
+    let s = len.as_secs();
+    app.core.whatsapp.sending.push((req, chat.to_string(), format!("🎤 {}:{:02}", s / 60, s % 60)));
+    changed(app);
+    Ok(())
+}
+
 pub fn send_text(app: &mut App, chat: &str, text: &str) -> Result<(), String> {
     let text = text.trim();
     if text.is_empty() {
@@ -1114,6 +1127,7 @@ pub fn state(app: &App) -> Json {
         "attachments": app.ui.chats.attach.values().map(Vec::len).sum::<usize>(),
         "picked": crate::chats::picked_count(app),
         "input": crate::chats::input_state(app),
+        "voice": crate::voicenote::state_json(app),
         "error": w.error,
     })
 }

@@ -71,6 +71,8 @@ pub struct Core {
     pub fingerprint: crate::fingerprint::State,
     /// Dictation (B-061).
     pub dictate: crate::dictate::State,
+    /// A voice message being recorded in a chat.
+    pub voicenote: crate::voicenote::State,
     /// WhatsApp (B-116).
     pub whatsapp: crate::whatsapp::State,
     /// Control from the phone through the own chat (M17c).

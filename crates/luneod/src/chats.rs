@@ -347,7 +347,18 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
             }
             _ => false,
         },
+        Focus::Chat if crate::voicenote::recording_for(app, &app.ui.chats.sel) => {
+            // Recording a voice message: Enter or Ctrl+R send it, Esc drops it, other keys wait.
+            match k.sym {
+                Keysym::Escape => crate::voicenote::cancel(app),
+                Keysym::Return | Keysym::KP_Enter => voice_toggle(app),
+                Keysym::r | Keysym::R if k.ctrl => voice_toggle(app),
+                _ => {}
+            }
+            true
+        }
         Focus::Chat => {
+            app.core.voicenote.error = None;
             // Typing, sending or leaving while a suggestion is written: the user's input wins.
             let edits = k.text.as_deref().is_some_and(|t| !t.is_empty())
                 || matches!(
@@ -397,6 +408,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                 Keysym::Insert if k.shift => paste(app),
                 Keysym::Escape => app.ui.chats.focus = Focus::List,
                 Keysym::Tab => suggest(app),
+                Keysym::r | Keysym::R if k.ctrl => voice_toggle(app),
                 Keysym::Left if draft(app).is_empty() => app.ui.chats.focus = Focus::List,
                 // Without Shift an arrow ends a selection at its side.
                 Keysym::Left | Keysym::Right if !k.shift && selection(app).is_some() => {
@@ -501,6 +513,31 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
             }
             true
         }
+    }
+}
+
+/// The keys go into `chat`'s input (a voice message for it keeps recording only then).
+pub fn writing_in(app: &App, chat: &str) -> bool {
+    app.ui.chats.focus == Focus::Chat && app.ui.chats.sel == chat
+}
+
+/// Ctrl+R / the 🎤 chip: starts a voice message for the open chat, or sends the one being recorded.
+fn voice_toggle(app: &mut App) {
+    let chat = app.ui.chats.sel.clone();
+    let r = if crate::voicenote::recording_for(app, &chat) {
+        let r = crate::voicenote::send(app);
+        if r.is_ok() {
+            reset_scroll(app);
+        }
+        r
+    } else {
+        app.ui.chats.focus = Focus::Chat;
+        app.ui.chats.asking = 0;
+        crate::voicenote::start(app, &chat)
+    };
+    if let Err(e) = r {
+        eprintln!("luneod: voice message: {e}");
+        app.core.voicenote.error = Some(e);
     }
 }
 
@@ -1101,6 +1138,10 @@ pub fn click(app: &mut App, h: &Hit) {
             app.ui.chats.focus = Focus::Chat;
             suggest(app);
         }
+        Hit::ChatVoice => {
+            app.ui.chats.pick = None;
+            voice_toggle(app);
+        }
         Hit::ChatMedia(id) => {
             let chat = app.ui.chats.sel.clone();
             crate::chatview::open(app, &chat, id);
@@ -1132,14 +1173,18 @@ pub fn hint(app: &App) -> String {
     }
     match app.ui.chats.focus {
         Focus::List => "↑↓ chats · → or enter into the chat · type to search · esc close".into(),
+        Focus::Chat if crate::voicenote::progress(app).is_some_and(|p| p.2) => "15 minutes reached · enter sends the voice message · esc drops it".into(),
+        Focus::Chat if crate::voicenote::recording_for(app, &app.ui.chats.sel) => {
+            "recording a voice message · enter or ctrl+r sends it · esc drops it".into()
+        }
         Focus::Chat if app.ui.chats.asking != 0 => "writing a suggestion … · esc stops".into(),
         Focus::Chat if app.ui.chats.pick.is_some() => "ctrl+c copy · shift+↑↓ or shift+click more · esc done".into(),
         Focus::Chat if app.ui.chats.attach.get(&app.ui.chats.sel).is_some_and(|a| !a.is_empty()) => {
             "enter sends the files (the text as caption) · backspace takes the last one back · esc back".into()
         }
         Focus::Chat if showing_suggestion(app) => "suggestion: edit freely · enter sends · tab another one · esc back".into(),
-        Focus::Chat if suggest_on(app) => "enter send · tab suggest a reply · ctrl+o media · pgup older · esc back".into(),
-        Focus::Chat => "enter send · shift+enter new line · ctrl+o media · pgup older · esc back".into(),
+        Focus::Chat if suggest_on(app) => "enter send · tab suggest a reply · ctrl+r voice · ctrl+o media · pgup older · esc back".into(),
+        Focus::Chat => "enter send · shift+enter new line · ctrl+r voice · ctrl+o media · pgup older · esc back".into(),
     }
 }
 
@@ -1424,6 +1469,10 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
     };
     let chip_w = chip.as_ref().map_or(0.0, |s| c.measure(s, sug_f) + 20.0);
     let iw = iw - if chip_w > 0.0 { chip_w + 8.0 } else { 0.0 };
+    // The 🎤 chip right of the input: record a voice message / send it.
+    let voice = crate::voicenote::recording_for(app, &chat.id);
+    let mic_w = if voice { c.measure("send ➤", sug_f) + 20.0 } else { INPUT_H };
+    let iw = iw - mic_w - 8.0;
     let df = ui(t, t.fs_body, false);
     let draft = app.ui.chats.drafts.get(&chat.id).cloned().unwrap_or_default();
     let spans = if draft.is_empty() { vec![(0, 0)] } else { wrap_spans(c, &draft, df, iw - 26.0) };
@@ -1435,8 +1484,21 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
     let box_h = INPUT_H.max(nvis as f32 * ilh + 20.0);
     let iy = y + h - box_h - 12.0;
     *app.ui.chats.lines.borrow_mut() = spans.clone();
+    {
+        let mx = ix + iw + 8.0;
+        let my = iy + box_h - INPUT_H;
+        c.rrect(mx, my, mic_w, INPUT_H, r, if voice { t.accent } else { t.surface_2 });
+        c.border(mx, my, mic_w, INPUT_H, r, t.border, if voice { t.accent } else { t.line_strong });
+        if voice {
+            c.text(mx + 10.0, my + INPUT_H / 2.0, "send ➤", sug_f, t.on_accent);
+        } else {
+            let gw = c.measure("🎤", sug_f);
+            c.text(mx + (mic_w - gw) / 2.0, my + INPUT_H / 2.0, "🎤", sug_f, t.text);
+        }
+        hits.push(mx, my, mic_w, INPUT_H, Hit::ChatVoice);
+    }
     if let Some(s) = &chip {
-        let cx0 = ix + iw + 8.0;
+        let cx0 = ix + iw + 8.0 + mic_w + 8.0;
         let cy0 = iy + box_h - INPUT_H;
         c.rrect(cx0, cy0, chip_w, INPUT_H, r, if asking { t.surface_hi } else { t.surface_2 });
         c.border(cx0, cy0, chip_w, INPUT_H, r, t.border, t.line_strong);
@@ -1478,7 +1540,10 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
     // Above the input: the suggestion's origin or an error.
     let note_y = above - 12.0;
     let provider = app.core.config.ai.for_fn("chats").map_or(String::new(), |(n, _)| n.to_string());
-    if let Some(e) = app.ui.chats.suggest_error.as_ref().filter(|_| focus) {
+    if let Some(e) = app.core.voicenote.error.as_ref().filter(|_| focus) {
+        let s = fit(c, &format!("voice message: {e}"), sf, iw);
+        c.text(ix + 4.0, note_y, &s, sf, t.warn);
+    } else if let Some(e) = app.ui.chats.suggest_error.as_ref().filter(|_| focus) {
         let s = fit(c, &format!("suggestion: {e}"), sf, iw);
         c.text(ix + 4.0, note_y, &s, sf, t.warn);
     } else if showing_suggestion(app) {
@@ -1490,7 +1555,22 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
     c.border(ix, iy, iw, box_h, r, t.border, if focus { t.accent } else { t.line_strong });
     let cy = iy + INPUT_H / 2.0;
     app.ui.chats.input_rows.borrow_mut().clear();
-    if draft.is_empty() {
+    if let Some((len, level, full)) = crate::voicenote::progress(app).filter(|_| voice) {
+        // Recording: a red dot, the time, the level, what the keys do.
+        let s = len.as_secs();
+        let dot = if full || len.as_millis() % 1000 < 600 { t.warn } else { t.surface_2 };
+        c.rrect(ix + 14.0, cy - 5.0, 10.0, 10.0, 5.0, dot);
+        let time = format!("{}:{:02}", s / 60, s % 60);
+        c.text(ix + 32.0, cy, &time, df, t.text);
+        let bx = ix + 32.0 + c.measure("00:00", df) + 14.0;
+        let bars = 24usize;
+        for b in 0..bars {
+            let on = (b as f32 + 0.5) / bars as f32 <= level;
+            c.rect(bx + b as f32 * 5.0, cy - 6.0, 3.0, 12.0, if on { t.accent } else { t.line_strong });
+        }
+        let tip = if full { "15 min reached · enter sends · esc drops" } else { "enter sends · esc drops" };
+        c.text(bx + bars as f32 * 5.0 + 14.0, cy, tip, sf, t.faint);
+    } else if draft.is_empty() {
         let ph = if focus { "Write a message · hold the dictation key to speak" } else { "→ or enter to write" };
         c.text(ix + 12.0, cy, ph, df, t.faint);
         if focus {

@@ -86,6 +86,8 @@ pub enum Hit {
     /// Chats mode (B-116): a chat in the list, the message input, a media message (id).
     ChatRow(usize),
     ChatInput,
+    /// The 🎤 chip: record a voice message, or send the one being recorded.
+    ChatVoice,
     ChatSuggest,
     ChatMedia(String),
     /// A message bubble (picked for copying).

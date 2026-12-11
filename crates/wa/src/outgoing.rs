@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 pub const MAX_BYTES: u64 = 100 << 20;
 
 pub struct Prepared {
-    /// image, video, audio, document
+    /// image, video, audio, voice (a voice note: Opus in Ogg, played with a waveform), document
     pub kind: &'static str,
     pub mime: String,
     pub data: Vec<u8>,
@@ -18,6 +18,8 @@ pub struct Prepared {
     pub secs: u32,
     /// The file name (documents show it).
     pub name: String,
+    /// Voice notes: 64 loudness values 0–100 for the waveform the recipient sees.
+    pub waveform: Option<Vec<u8>>,
 }
 
 fn ext(path: &Path) -> String {
@@ -117,7 +119,7 @@ pub fn prepare(path: &Path) -> Result<Prepared, String> {
     let mime = mime_of(&e);
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let read = || std::fs::read(path).map_err(|_| "file not readable".to_string());
-    let doc = |data: Vec<u8>| Prepared { kind: "document", mime: mime.into(), data, thumb: None, size: None, secs: 0, name: name.clone() };
+    let doc = |data: Vec<u8>| Prepared { kind: "document", mime: mime.into(), data, thumb: None, size: None, secs: 0, name: name.clone(), waveform: None };
     if mime.starts_with("image/") && e != "gif" {
         // WhatsApp shows images as JPEG; others are converted (alpha onto white).
         let data = if mime == "image/jpeg" {
@@ -132,22 +134,59 @@ pub fn prepare(path: &Path) -> Result<Prepared, String> {
         let tmp = std::env::temp_dir().join(format!("luneo-wa-out-{}.jpg", std::process::id()));
         let thumb = std::fs::write(&tmp, &data).ok().and_then(|_| ffmpeg(&tmp, THUMB));
         let _ = std::fs::remove_file(&tmp);
-        return Ok(Prepared { kind: "image", mime: "image/jpeg".into(), data, thumb, size, secs: 0, name });
+        return Ok(Prepared { kind: "image", mime: "image/jpeg".into(), data, thumb, size, secs: 0, name, waveform: None });
     }
     if mime.starts_with("video/") || e == "gif" {
         let (size, secs) = probe(path);
         // WhatsApp plays MP4 (H.264/AAC); other containers go out as documents.
         if mime == "video/mp4" && size.is_some() {
-            return Ok(Prepared { kind: "video", mime: mime.into(), data: read()?, thumb: ffmpeg(path, THUMB), size, secs: secs.round() as u32, name });
+            return Ok(Prepared { kind: "video", mime: mime.into(), data: read()?, thumb: ffmpeg(path, THUMB), size, secs: secs.round() as u32, name, waveform: None });
         }
         return Ok(doc(read()?));
     }
     if mime.starts_with("audio/") {
         let (_, secs) = probe(path);
         let m = if e == "opus" || e == "ogg" || e == "oga" { "audio/ogg; codecs=opus" } else { mime };
-        return Ok(Prepared { kind: "audio", mime: m.into(), data: read()?, thumb: None, size: None, secs: secs.round() as u32, name });
+        return Ok(Prepared { kind: "audio", mime: m.into(), data: read()?, thumb: None, size: None, secs: secs.round() as u32, name, waveform: None });
     }
     Ok(doc(read()?))
+}
+
+/// A recording as a voice note: Opus in Ogg (mono 48 kHz, voice tuned, as WhatsApp's own), its
+/// length and waveform. Needs ffmpeg.
+pub fn prepare_voice(path: &Path) -> Result<Prepared, String> {
+    let meta = std::fs::metadata(path).map_err(|_| "file not readable".to_string())?;
+    if meta.len() > MAX_BYTES {
+        return Err(format!("larger than {} MB", MAX_BYTES >> 20));
+    }
+    let data = ffmpeg(path, &["-vn", "-ac", "1", "-ar", "48000", "-c:a", "libopus", "-b:a", "32k", "-application", "voip", "-f", "ogg"])
+        .ok_or("ffmpeg could not encode the recording")?;
+    // Samples at 8 kHz for the length and the waveform.
+    let pcm: Vec<i16> = ffmpeg(path, &["-vn", "-ac", "1", "-ar", "8000", "-f", "s16le"])
+        .unwrap_or_default()
+        .chunks_exact(2)
+        .map(|c| i16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    let secs = (pcm.len() as f64 / 8000.0).round().max(1.0) as u32;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok(Prepared { kind: "voice", mime: "audio/ogg; codecs=opus".into(), data, thumb: None, size: None, secs, name, waveform: Some(waveform(&pcm)) })
+}
+
+/// 64 loudness values 0–100 (RMS per slice, scaled to the loudest slice).
+pub fn waveform(pcm: &[i16]) -> Vec<u8> {
+    const N: usize = 64;
+    if pcm.is_empty() {
+        return vec![0; N];
+    }
+    let rms: Vec<f64> = (0..N)
+        .map(|k| {
+            let (a, b) = (k * pcm.len() / N, ((k + 1) * pcm.len() / N).max(k * pcm.len() / N + 1).min(pcm.len()));
+            let s = &pcm[a.min(b - 1)..b];
+            (s.iter().map(|&v| (v as f64).powi(2)).sum::<f64>() / s.len() as f64).sqrt()
+        })
+        .collect();
+    let max = rms.iter().cloned().fold(0.0, f64::max);
+    rms.iter().map(|r| if max > 0.0 { (r / max * 100.0).round() as u8 } else { 0 }).collect()
 }
 
 #[cfg(test)]
@@ -159,6 +198,54 @@ mod tests {
         assert_eq!(mime_of("pdf"), "application/pdf");
         assert_eq!(mime_of("JPG".to_ascii_lowercase().as_str()), "image/jpeg");
         assert_eq!(mime_of("xyz"), "application/octet-stream");
+    }
+
+    #[test]
+    fn waveform_scales_to_the_loudest_slice() {
+        let mut pcm = vec![0i16; 6400];
+        for v in &mut pcm[3200..3300] {
+            *v = 8000;
+        }
+        let w = waveform(&pcm);
+        assert_eq!(w.len(), 64);
+        assert_eq!(w[32], 100);
+        assert_eq!(w[0], 0);
+        assert_eq!(waveform(&[]), vec![0; 64]);
+        assert_eq!(waveform(&[5, 5, 5]).len(), 64);
+    }
+
+    #[test]
+    fn voice_note_is_opus_in_ogg() {
+        if Command::new("ffmpeg").arg("-version").stdout(Stdio::null()).status().is_err() {
+            return;
+        }
+        // 2 s of a 440 Hz tone, 16 kHz mono WAV (as luneod records).
+        let pcm: Vec<i16> = (0..32_000).map(|i| ((i as f32 * 440.0 * std::f32::consts::TAU / 16_000.0).sin() * 8000.0) as i16).collect();
+        let mut w = Vec::new();
+        let data = (pcm.len() * 2) as u32;
+        w.extend_from_slice(b"RIFF");
+        w.extend_from_slice(&(36 + data).to_le_bytes());
+        w.extend_from_slice(b"WAVEfmt ");
+        for v in [16u32.to_le_bytes(), [1, 0, 1, 0], 16_000u32.to_le_bytes(), 32_000u32.to_le_bytes(), [2, 0, 16, 0]] {
+            w.extend_from_slice(&v);
+        }
+        w.extend_from_slice(b"data");
+        w.extend_from_slice(&data.to_le_bytes());
+        for s in &pcm {
+            w.extend_from_slice(&s.to_le_bytes());
+        }
+        let p = std::env::temp_dir().join(format!("luneo-wa-voice-{}.wav", std::process::id()));
+        std::fs::write(&p, &w).unwrap();
+        let r = prepare_voice(&p).unwrap();
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(r.kind, "voice");
+        assert_eq!(r.mime, "audio/ogg; codecs=opus");
+        assert_eq!(&r.data[..4], b"OggS");
+        assert!(r.data.windows(8).any(|x| x == b"OpusHead"));
+        assert_eq!(r.secs, 2);
+        let wf = r.waveform.unwrap();
+        assert_eq!(wf.len(), 64);
+        assert!(wf.iter().all(|&v| v > 80));
     }
 
     #[test]

@@ -433,7 +433,7 @@ async fn send_file(client: &Arc<Client>, to: &Jid, p: &outgoing::Prepared, capti
     let ty = match p.kind {
         "image" => wacore::download::MediaType::Image,
         "video" => wacore::download::MediaType::Video,
-        "audio" => wacore::download::MediaType::Audio,
+        "audio" | "voice" => wacore::download::MediaType::Audio,
         _ => wacore::download::MediaType::Document,
     };
     let err = |e: &dyn std::fmt::Display| format!("{e}").chars().take(160).collect::<String>();
@@ -461,6 +461,13 @@ async fn send_file(client: &Arc<Client>, to: &Jid, p: &outgoing::Prepared, capti
             m::video_message(up, o)
         }
         "audio" => m::audio_message(up, m::AudioOptions::default().with_mimetype(p.mime.clone()).with_duration_seconds(p.secs)),
+        "voice" => {
+            let mut o = m::AudioOptions::default().with_mimetype(p.mime.clone()).with_duration_seconds(p.secs).with_ptt(true);
+            if let Some(w) = &p.waveform {
+                o = o.with_waveform(w.clone());
+            }
+            m::audio_message(up, o)
+        }
         _ => {
             let mut o = m::DocumentOptions::default().with_mimetype(p.mime.clone()).with_file_name(p.name.clone()).with_title(p.name.clone());
             if let Some(c) = &cap {
@@ -615,15 +622,20 @@ async fn command(sh: &Arc<Shared>, link: &mut Option<Link>, v: Value) -> bool {
                 }
             }
         }
-        // A file from disk: image, video, audio or document, with an optional caption.
+        // A file from disk: image, video, audio or document, with an optional caption; `voice`: a
+        // recording sent as a voice note.
         "send_file" => {
             let path = PathBuf::from(v["path"].as_str().unwrap_or(""));
+            let voice = v["voice"].as_bool() == Some(true);
             let caption = v["caption"].as_str().unwrap_or("").trim().to_string();
             let Some(l) = link.as_ref() else { return reply(false, json!({ "error": "not linked" })) == () };
             if sh.self_only && !sh.own().contains(&chat) {
                 reply(false, json!({ "error": "LUNEO_WA_SELF_ONLY: only the own chat" }));
             } else {
-                let prep = tokio::task::spawn_blocking(move || outgoing::prepare(&path)).await.map_err(|e| e.to_string()).and_then(|r| r);
+                let prep = tokio::task::spawn_blocking(move || if voice { outgoing::prepare_voice(&path) } else { outgoing::prepare(&path) })
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r);
                 match (prep, chat.parse::<Jid>()) {
                     (Err(e), _) => reply(false, json!({ "error": e })),
                     (_, Err(_)) => reply(false, json!({ "error": "bad chat id" })),

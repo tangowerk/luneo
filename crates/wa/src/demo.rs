@@ -158,7 +158,7 @@ pub fn command(sh: &Arc<Shared>, cmd: &str, v: &Value) -> Option<Value> {
         "send_file" => {
             let path = std::path::PathBuf::from(v["path"].as_str().unwrap_or(""));
             let caption = v["caption"].as_str().unwrap_or("").trim().to_string();
-            let p = match crate::outgoing::prepare(&path) {
+            let p = match if v["voice"].as_bool() == Some(true) { crate::outgoing::prepare_voice(&path) } else { crate::outgoing::prepare(&path) } {
                 Ok(p) => p,
                 Err(e) => return Some(json!({ "ok": false, "error": e })),
             };
