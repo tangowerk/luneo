@@ -32,6 +32,8 @@ pub struct Ui {
     pub list_right: std::cell::Cell<f32>,
     /// The furthest the messages may scroll up: the oldest one is on screen at this scroll (last paint).
     max_scroll: std::cell::Cell<usize>,
+    /// Wheel movement not yet worth a row (fine-grained wheels send small steps).
+    wheel: f32,
     /// Reply suggestion: the request running (its number; 0 none), for which chat, the last suggestion
     /// put into the input (Tab again asks for a different one) and the last error.
     pub asking: u64,
@@ -332,10 +334,12 @@ fn scroll_msgs(app: &mut App, by: i64) {
 
 /// Wheel: over the list it scrolls the list, over the chat the messages.
 pub fn scroll(app: &mut App, x: f32, dy: f32, list_right: f32) {
-    let rows = (dy / 15.0).round() as i64;
+    app.ui.chats.wheel += dy;
+    let rows = (app.ui.chats.wheel / 15.0).trunc() as i64;
     if rows == 0 {
         return;
     }
+    app.ui.chats.wheel -= rows as f32 * 15.0;
     if x < list_right {
         let n = shown(app).len();
         app.ui.chats.top = (app.ui.chats.top as i64 + rows).clamp(0, n.saturating_sub(1) as i64) as usize;
