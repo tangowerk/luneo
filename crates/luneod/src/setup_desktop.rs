@@ -1,7 +1,7 @@
-//! Setup → Desktop (M12f, SPEC 2026-12-05): luneo's desktop behaviour. Which monitor shows which
-//! workspace (a grid: one row per connected monitor, ten columns 1…0), the lid, the zoom step
-//! and more. Everything lives in `[desktop]`
-//! and is written through `config.set` / `config.unset` (journalled).
+//! luneo's own behaviour settings (M12f, SPEC 2026-12-05), split by topic since 2026-12-11 into
+//! the pages in [`PAGES`]: Desktop (which monitor shows which workspace, hot corners, panel,
+//! zoom), Effects, Power & lid, Agents, Programs & drives. Written through `config.set` /
+//! `config.unset` (journalled).
 
 use serde_json::{Value as Json, json};
 use smithay_client_toolkit::seat::keyboard::Keysym;
