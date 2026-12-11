@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>luneo – WhatsApp chats (B-116)</title>
+<style>
+body {
+  --font: "JetBrainsMono Nerd Font", monospace;
+  --surface: #000; --surface-2: #0e0e0e; --surface-hi: #1a1a1a; --line: #2a2a2a; --line-strong: #3a3a3a;
+  --text: #d8d2c6; --muted: #7d776c; --faint: #4a463f; --accent: #e68e0d; --ok: #7fb069; --warn: #d35f5f; --cyan: #00f0ff; --wa: #25d366;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #20242a; color: #ddd; font: 13px "Adwaita Sans", sans-serif; }
+header.ctl { position: sticky; top: 0; z-index: 10; display: flex; gap: 8px; align-items: center; padding: 8px 16px; background: #111; border-bottom: 1px solid #333; flex-wrap: wrap; }
+header.ctl button { background: #222; color: #ccc; border: 1px solid #444; border-radius: 4px; padding: 4px 10px; font: inherit; cursor: pointer; }
+header.ctl button.on { background: #e68e0d; color: #000; border-color: #e68e0d; }
+header.ctl .sep { width: 1px; height: 22px; background: #444; margin: 0 6px; }
+header.ctl .lbl { color: #888; }
+.note { padding: 10px 16px 4px; color: #aaa; max-width: 1520px; line-height: 1.5; }
+.note b { color: #ddd; }
+.stage { padding: 8px 16px 40px; }
+.screen { position: relative; width: 1600px; height: 1000px; overflow: hidden; background: #303640 url("../m1/wall.jpg") center / cover; font-family: var(--font); color: var(--text); font-size: 13px; }
+.dimbg { position: absolute; inset: 0; background: rgba(0,0,0,.35); }
+.card { position: absolute; left: 40px; top: 40px; width: 1520px; height: 920px; background: var(--surface); border: 1px solid var(--line-strong); display: flex; flex-direction: column; }
+.search { height: 64px; flex: none; display: flex; align-items: center; gap: 12px; padding: 0 18px; border-bottom: 1px solid var(--line); }
+.search .g { color: var(--wa); font-size: 20px; }
+.search .mode { color: var(--wa); font-size: 15px; border: 1px solid var(--wa); padding: 2px 8px; }
+.search .q { font-size: 19px; color: var(--faint); flex: 1; border-left: 2px solid var(--accent); padding-left: 8px; }
+.search .hints { color: var(--muted); font-size: 13px; display: flex; gap: 22px; }
+.body { flex: 1; display: flex; gap: 8px; padding: 8px; min-height: 0; }
+.blk { border: 1px solid var(--line); background: var(--surface); padding: 12px; position: relative; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+.lbl { font-size: 11px; letter-spacing: .08em; color: var(--muted); text-transform: uppercase; margin-bottom: 10px; display: flex; gap: 8px; }
+.lbl .n { color: var(--faint); } .lbl .r { margin-left: auto; text-transform: none; letter-spacing: 0; color: var(--faint); }
+.foot { height: 40px; flex: none; border-top: 1px solid var(--line); display: flex; align-items: center; padding: 0 18px; color: var(--muted); font-size: 13px; gap: 18px; }
+.foot b { color: var(--text); font-weight: 400; }
+/* chat list */
+.chat { display: flex; gap: 10px; padding: 8px; align-items: center; border-bottom: 1px solid #111; }
+.chat.sel { background: var(--surface-hi); box-shadow: inset 2px 0 var(--accent); }
+.av { width: 38px; height: 38px; flex: none; border-radius: 19px; display: grid; place-items: center; font-size: 14px; color: #000; font-weight: 700; }
+.chat .m { flex: 1; min-width: 0; }
+.chat .t { display: flex; gap: 8px; } .chat .t b { font-weight: 400; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat .t .tm { margin-left: auto; color: var(--faint); font-size: 11px; flex: none; }
+.chat .p { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; gap: 6px; }
+.chat .p .u { margin-left: auto; background: var(--wa); color: #000; border-radius: 9px; padding: 0 6px; font-size: 11px; flex: none; }
+.chat .p .auto { color: var(--cyan); flex: none; }
+.chat .p .mute { color: var(--faint); flex: none; }
+.grp { font-size: 10px; letter-spacing: .08em; color: var(--faint); text-transform: uppercase; padding: 10px 8px 4px; }
+/* conversation */
+.conv { flex: 1; overflow: hidden; display: flex; flex-direction: column; gap: 6px; justify-content: flex-end; padding: 4px 6px; }
+.day { align-self: center; color: var(--faint); font-size: 11px; margin: 6px 0; }
+.msg { width: fit-content; max-width: 64%; padding: 7px 10px; background: var(--surface-hi); border: 1px solid var(--line); line-height: 1.45; position: relative; }
+.msg.me { align-self: flex-end; background: #0d1a10; border-color: #1d3a24; }
+.msg .tm { color: var(--faint); font-size: 10px; margin-left: 10px; float: right; margin-top: 4px; }
+.msg .who { color: var(--accent); font-size: 11px; display: block; }
+.msg .voice { color: var(--muted); font-size: 11px; display: block; margin-bottom: 3px; }
+.msg .img { width: 260px; height: 150px; background: linear-gradient(135deg, #2b3440, #151a20); display: grid; place-items: center; color: var(--muted); margin-bottom: 4px; }
+.msg.sel { box-shadow: 0 0 0 1px var(--accent); }
+.input { flex: none; border-top: 1px solid var(--line); padding: 10px 6px 2px; display: flex; flex-direction: column; gap: 6px; }
+.draft { border: 1px dashed var(--cyan); padding: 7px 10px; color: var(--text); display: flex; gap: 10px; align-items: flex-start; }
+.draft .k { color: var(--cyan); font-size: 11px; flex: none; }
+.draft .acts { margin-left: auto; display: flex; gap: 6px; flex: none; }
+.draft .acts span, .btn { border: 1px solid var(--line-strong); padding: 2px 8px; font-size: 11px; color: var(--text); white-space: nowrap; }
+.btn.p, .draft .acts span.p { border-color: var(--accent); color: var(--accent); }
+.field { display: flex; gap: 10px; align-items: center; }
+.field .f { flex: 1; border: 1px solid var(--line-strong); padding: 8px 10px; color: var(--faint); }
+.field .f.typed { color: var(--text); }
+.field .mic { color: var(--muted); font-size: 16px; }
+.hdr { display: flex; gap: 10px; align-items: center; padding: 0 4px 10px; border-bottom: 1px solid var(--line); }
+.hdr b { font-weight: 400; font-size: 15px; } .hdr small { color: var(--muted); display: block; font-size: 11px; }
+.hdr .r { margin-left: auto; display: flex; gap: 6px; align-items: center; }
+.sw { display: inline-flex; gap: 0; border: 1px solid var(--line-strong); font-size: 11px; }
+.sw span { padding: 2px 8px; color: var(--muted); } .sw span.on { background: var(--accent); color: #000; }
+/* cards variant */
+.cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; overflow: hidden; }
+.cc { border: 1px solid var(--line); background: var(--surface-2); padding: 10px; display: flex; flex-direction: column; gap: 6px; }
+.cc.sel { border-color: var(--accent); }
+.cc .h { display: flex; gap: 8px; align-items: center; } .cc .h .tm { margin-left: auto; color: var(--faint); font-size: 11px; }
+.cc .l { color: var(--muted); font-size: 12px; line-height: 1.4; }
+.cc .l i { color: var(--text); font-style: normal; }
+/* setup */
+.nav { width: 230px; flex: none; }
+.nav .it { padding: 6px 10px; color: var(--muted); } .nav .it.on { color: var(--text); background: var(--surface-hi); box-shadow: inset 2px 0 var(--accent); }
+.set { flex: 1; gap: 12px; }
+.set h2 { margin: 0 0 4px; font-weight: 400; font-size: 18px; }
+.warnbox { border-left: 2px solid var(--warn); background: #1c0f0f; padding: 10px 14px; line-height: 1.55; color: var(--text); max-width: 860px; }
+.warnbox b { color: var(--warn); font-weight: 400; }
+.srow { display: flex; gap: 16px; align-items: center; padding: 8px 0; border-bottom: 1px solid #111; max-width: 860px; }
+.srow .k { width: 260px; color: var(--text); } .srow .v { color: var(--muted); }
+.srow .v b { color: var(--text); font-weight: 400; }
+.qr { width: 220px; height: 220px; background: #fff; display: grid; place-items: center; color: #000; font-size: 12px;
+  background-image: linear-gradient(90deg, #000 50%, transparent 0), linear-gradient(#000 50%, transparent 0); background-size: 22px 22px; background-blend-mode: difference; }
+.okdot { color: var(--wa); }
+/* toast */
+.toast { position: absolute; right: 24px; top: 24px; width: 420px; background: var(--surface); border: 1px solid var(--line-strong); padding: 12px; display: flex; flex-direction: column; gap: 8px; box-shadow: 0 16px 40px rgba(0,0,0,.6); }
+.toast .h { display: flex; gap: 10px; align-items: center; } .toast .h small { color: var(--muted); display: block; font-size: 11px; }
+.toast .tx { line-height: 1.45; }
+</style>
+</head>
+<body>
+<header class="ctl">
+  <span class="lbl">Chats</span>
+  <button data-v="a" class="on">A · list + chat</button>
+  <button data-v="b">B · one at a time</button>
+  <button data-v="c">C · cards</button>
+  <span class="sep"></span>
+  <span class="lbl">State</span>
+  <button data-s="read" class="on">reading</button>
+  <button data-s="draft">AI draft</button>
+  <span class="sep"></span>
+  <span class="lbl">Other screens</span>
+  <button data-x="setup0">Setup · not linked</button>
+  <button data-x="setup1">Setup · linked</button>
+  <button data-x="toast">Toast</button>
+</header>
+<div class="note" id="note"></div>
+<div class="stage"><div class="screen"><div class="dimbg"></div><div class="card" id="card"></div><div id="over"></div></div></div>
+<script>
+// Invented sample data only.
+const C = [
+  { n: "Lena", c: "#e6a15c", t: "21:14", p: "Kommst du morgen mit zum Markt?", u: 2 },
+  { n: "Familie", c: "#7fb069", t: "20:52", p: "Papa: Fotos vom Wochenende 📷", u: 5, g: 1 },
+  { n: "Jonas", c: "#6fa8dc", t: "19:30", p: "✓✓ Passt, bis Donnerstag", auto: 1 },
+  { n: "Laufgruppe Nord", c: "#c27ba0", t: "18:05", p: "Mara: Sonntag 9 Uhr am Park?", u: 12, g: 1, mute: 1 },
+  { n: "Werkstatt Becker", c: "#a4c2f4", t: "gestern", p: "🎤 0:24 · Ihr Wagen ist fertig, Sie können …" },
+  { n: "Nachricht an mich", c: "#25d366", t: "gestern", p: "Liste: Batterien, Kaffee, Kabel USB-C", self: 1 },
+  { n: "Sami", c: "#ffd966", t: "Mo", p: "Haha ja genau 😄" },
+  { n: "Hausverwaltung", c: "#b6d7a8", t: "Mo", p: "Ablesung Heizung am 15.12. zwischen 8–12 Uhr" },
+  { n: "Mia", c: "#ea9999", t: "So", p: "✓✓ Danke dir!" },
+];
+const av = (c, s = 38) => `<span class="av" style="background:${c.c};width:${s}px;height:${s}px;border-radius:${s / 2}px">${c.n[0]}</span>`;
+const list = (sel = 0, filter = false) => C.map((c, i) => `<div class="chat ${i === sel ? "sel" : ""}">${av(c)}<div class="m"><div class="t"><b>${c.n}</b><span class="tm">${c.t}</span></div><div class="p">${c.auto ? '<span class="auto">AI</span>' : ""}${c.mute ? '<span class="mute"></span>' : ""}<span style="overflow:hidden;text-overflow:ellipsis">${c.p}</span>${c.u ? `<span class="u">${c.u}</span>` : ""}</div></div></div>`).join("");
+const conv = `<div class="conv">
+  <div class="day">Heute</div>
+  <div class="msg">Hey! Wie war die Woche?<span class="tm">20:58</span></div>
+  <div class="msg me">Lang 😅 aber gut. Bei dir?<span class="tm">21:02 ✓✓</span></div>
+  <div class="msg"><span class="img">Foto · Gemüsestand</span>Schau mal, der hat jetzt auch samstags auf<span class="tm">21:10</span></div>
+  <div class="msg"><span class="voice">🎤 0:08 · transkribiert</span>Kommst du morgen mit zum Markt? So gegen zehn?<span class="tm">21:14</span></div>
+</div>`;
+const input = (draft) => `<div class="input">${draft ? `<div class="draft"><span class="k">AI draft</span><span>Ja, gern! Zehn passt, ich hol dich ab?</span><span class="acts"><span class="p">⏎ send</span><span>tab edit</span><span>ctrl+r other</span><span>esc drop</span></span></div>` : ""}
+  <div class="field"><span class="f ${draft ? "" : ""}">Write a message · hold Menu to dictate</span><span class="mic"></span></div></div>`;
+const chatHdr = (mode) => `<div class="hdr">${av(C[0], 34)}<div><b>Lena</b><small>last seen 21:15 · you appear offline</small></div><span class="r"><span style="color:var(--faint);font-size:11px">answers</span><span class="sw"><span ${mode === 0 ? 'class="on"' : ""}>off</span><span ${mode === 1 ? 'class="on"' : ""}>draft</span><span ${mode === 2 ? 'class="on"' : ""}>auto when away</span></span></span></div>`;
+const search = (q) => `<div class="search"><span class="g"></span><span class="mode">Chats</span><span class="q">${q || "Search chats and messages …"}</span><span class="hints"><span>9 chats · 19 unread</span></span></div>`;
+
+function A(s) {
+  let h = search() + '<div class="body">';
+  h += `<div class="blk" style="width:470px;padding:6px"><div class="lbl" style="padding:6px 6px 0">Chats <span class="n">19 unread</span><span class="r">pinned first, then newest</span></div>${list(0)}</div>`;
+  h += `<div class="blk" style="flex:1">${chatHdr(1)}${conv}${input(s === "draft")}</div>`;
+  return h + '</div><div class="foot"><span><b>↑↓</b> chats</span><span><b>→</b> into the chat</span><span><b>⏎</b> write</span><span><b>Menu</b> dictate</span><span><b>ctrl+d</b> AI draft</span><span><b>esc</b> back</span></div>';
+}
+function B(s) {
+  const inChat = s === "draft" || s === "read2";
+  let h = search(inChat ? "Lena" : "") + '<div class="body">';
+  if (!inChat && s === "read") {
+    h += `<div class="blk" style="flex:1;padding:6px"><div class="grp">Unread</div>${list(0).split('</div></div></div>').slice(0, 4).join('</div></div></div>')}</div></div></div><div class="grp">Earlier</div>${C.slice(4).map((c, i) => `<div class="chat">${av(c)}<div class="m"><div class="t"><b>${c.n}</b><span class="tm">${c.t}</span></div><div class="p">${c.p}</div></div></div>`).join("")}</div>`;
+    return h + '</div><div class="foot"><span><b>↑↓</b> chats</span><span><b>⏎</b> open</span><span><b>tab</b> reply in place</span><span>type to search</span><span><b>esc</b> close</span></div>';
+  }
+  h += `<div class="blk" style="flex:1">${chatHdr(1)}${conv}${input(s === "draft")}</div>`;
+  return h + '</div><div class="foot"><span><b>esc</b> back to the list</span><span><b>⏎</b> send</span><span><b>Menu</b> dictate</span><span><b>ctrl+d</b> AI draft</span></div>';
+}
+function Cv(s) {
+  let h = search() + '<div class="body"><div class="blk" style="flex:1"><div class="lbl">Unread <span class="n">4 chats · 19 messages</span><span class="r">⏎ open · tab quick reply</span></div><div class="cards">';
+  const last = { 0: ["Hey! Wie war die Woche?", "<i>Kommst du morgen mit zum Markt? So gegen zehn?</i>"], 1: ["Mama: Seid ihr Sonntag da?", "<i>Papa: Fotos vom Wochenende 📷</i> (4 Fotos)"], 3: ["Tim: Ich bin dabei", "<i>Mara: Sonntag 9 Uhr am Park?</i> +10"], 4: ["🎤 0:24 transkribiert:", "<i>Ihr Wagen ist fertig, Sie können ihn ab 8 abholen.</i>"] };
+  [0, 1, 3, 4].forEach((i, k) => {
+    const c = C[i];
+    h += `<div class="cc ${k === 0 ? "sel" : ""}"><div class="h">${av(c, 30)}<span>${c.n}</span><span class="tm">${c.t}</span></div><div class="l">${last[i].join("<br>")}</div>`;
+    if (k === 0 && s === "draft") h += `<div class="draft"><span class="k">AI</span><span>Ja, gern! Zehn passt, ich hol dich ab?</span></div><div style="display:flex;gap:6px"><span class="btn p">⏎ send</span><span class="btn">tab edit</span><span class="btn">open chat</span></div>`;
+    else h += `<div style="display:flex;gap:6px"><span class="btn">Reply</span><span class="btn">AI draft</span><span class="btn">Mark read</span></div>`;
+    h += "</div>";
+  });
+  h += `</div><div class="lbl" style="margin-top:14px">Earlier</div>${C.slice(5).map(c => `<div class="chat">${av(c, 28)}<div class="m"><div class="t"><b>${c.n}</b><span class="tm">${c.t}</span></div></div></div>`).join("")}</div></div>`;
+  return h + '<div class="foot"><span><b>↑↓←→</b> choose</span><span><b>⏎</b> open chat</span><span><b>tab</b> quick reply</span><span><b>ctrl+d</b> AI draft</span></div>';
+}
+const navs = ["General", "Monitors", "Keys", "Desktop", "Dictation", "WhatsApp", "Battery", "System"];
+function setup(linked) {
+  let h = `<div class="search"><span class="g" style="color:var(--accent)"></span><span class="mode" style="color:var(--accent);border-color:var(--accent)">Setup</span><span class="q">Search settings …</span></div><div class="body">`;
+  h += `<div class="blk nav">${navs.map(n => `<div class="it ${n === "WhatsApp" ? "on" : ""}">${n}</div>`).join("")}</div><div class="blk set"><h2>WhatsApp</h2>`;
+  if (!linked) {
+    h += `<div class="warnbox"><b>Unofficial connection.</b> luneo links to your account like WhatsApp Web, through a protocol WhatsApp does not support. WhatsApp's terms forbid third-party apps: your number can be restricted or banned, more likely with automatic answers. Messages and keys stay on this computer, encrypted; nothing goes anywhere else unless you turn on AI answers for a chat.</div>`;
+    h += `<div style="display:flex;gap:28px;align-items:flex-start;margin-top:6px"><div class="qr"></div><div style="line-height:1.8"><div>1 · On your phone: WhatsApp → Settings → Linked devices</div><div>2 · Link a device, scan this code</div><div style="color:var(--muted)">The code changes every minute · history loads after linking</div><div style="margin-top:10px;display:flex;gap:8px"><span class="btn p">⏎ I accept the risk, show the code</span><span class="btn">esc cancel</span></div></div></div>`;
+  } else {
+    h += `<div class="srow"><span class="k">Account</span><span class="v"><span class="okdot">●</span> <b>linked</b> · connected · shown on the phone as “Google Chrome (luneo)”</span></div>`;
+    h += `<div class="srow"><span class="k">History</span><span class="v"><b>42 chats</b> · 712 messages · since 3 Sep · <span class="btn">load older</span></span></div>`;
+    h += `<div class="srow"><span class="k">Notifications</span><span class="v"><span class="sw"><span>off</span><span class="on">on</span></span> · muted chats stay silent like on the phone</span></div>`;
+    h += `<div class="srow"><span class="k">Online status</span><span class="v"><span class="sw"><span class="on">never</span><span>while a chat is open</span></span> · “never” keeps your phone ringing</span></div>`;
+    h += `<div class="srow"><span class="k">Read receipts</span><span class="v"><span class="sw"><span>never</span><span class="on">when I open a chat</span></span></span></div>`;
+    h += `<div class="srow"><span class="k">AI answers</span><span class="v"><span class="sw"><span>off</span><span class="on">drafts</span></span> · per chat in the chat header · provider: <b>claude-code</b>, local for: <b>Familie</b></span></div>`;
+    h += `<div class="srow"><span class="k">Voice messages</span><span class="v"><span class="sw"><span>off</span><span class="on">transcribe</span></span> · with the dictation model on this computer</span></div>`;
+    h += `<div class="srow"><span class="k">Storage</span><span class="v"><b>1.9 MB</b> in ~/.local/state/luneo/whatsapp (encrypted)</span></div>`;
+    h += `<div class="srow"><span class="k"></span><span class="v"><span class="btn" style="border-color:var(--warn);color:var(--warn)">Unlink and delete everything</span></span></div>`;
+  }
+  return h + '</div></div><div class="foot"><span><b>↑↓</b> rows</span><span><b>←→</b> change</span><span><b>esc</b> back</span></div>';
+}
+const toast = `<div class="toast"><div class="h">${av(C[0], 34)}<div><span>Lena</span><small>WhatsApp · now</small></div></div><div class="tx">Kommst du morgen mit zum Markt? So gegen zehn?</div><div class="draft"><span class="k">AI</span><span>Ja, gern! Zehn passt, ich hol dich ab?</span></div><div style="display:flex;gap:6px"><span class="btn p">Send draft</span><span class="btn">Reply</span><span class="btn">Open</span><span class="btn">Mark read</span></div></div>`;
+
+const NOTES = {
+  a: "<b>A · list + chat.</b> Chat list on the left, the open chat on the right with history, images and transcribed voice messages. ↑↓ moves through chats and the right side follows at once (no read receipt until you write or press →). The answer mode per chat sits in the chat header.",
+  b: "<b>B · one at a time.</b> Like the other panel modes: first only the list (unread on top, Tab answers right in the row), Enter opens the chat over the full width, Esc goes back. More room for a chat, one step more to switch. Press “AI draft” to see the open chat.",
+  c: "<b>C · cards.</b> Unread chats as cards with their last messages and quick buttons (reply, AI draft, mark read); answering many short messages without opening any chat. Enter opens the full chat (like A or B).",
+};
+const XNOTES = {
+  setup0: "<b>Setup · not linked.</b> The risk note comes first; only “I accept the risk” shows the code. Nothing runs and no port opens before that.",
+  setup1: "<b>Setup · linked.</b> Defaults chosen to stay inconspicuous: never online, read receipts only when you open a chat, AI drafts but nothing sent by itself. Unlink logs the device out on WhatsApp's side and deletes keys and history here.",
+  toast: "<b>Toast.</b> New message with the AI draft already prepared (only for chats with drafts on); Send draft, Reply (inline field), Open, Mark read. Muted chats don't show toasts.",
+};
+let v = "a", s = "read", x = "";
+function render() {
+  const card = document.getElementById("card"), over = document.getElementById("over");
+  over.innerHTML = "";
+  if (x === "setup0" || x === "setup1") { card.style.display = ""; card.innerHTML = setup(x === "setup1"); }
+  else if (x === "toast") { card.style.display = "none"; over.innerHTML = toast; }
+  else { card.style.display = ""; card.innerHTML = { a: A, b: B, c: Cv }[v](s); }
+  document.getElementById("note").innerHTML = (x ? XNOTES[x] : NOTES[v]) + "<br><span style='color:#777'>All names and messages are invented.</span>";
+  document.querySelectorAll("[data-v]").forEach(b => b.classList.toggle("on", !x && b.dataset.v === v));
+  document.querySelectorAll("[data-s]").forEach(b => b.classList.toggle("on", !x && b.dataset.s === s));
+  document.querySelectorAll("[data-x]").forEach(b => b.classList.toggle("on", b.dataset.x === x));
+}
+document.querySelectorAll("[data-v]").forEach(b => b.onclick = () => { v = b.dataset.v; x = ""; render(); });
+document.querySelectorAll("[data-s]").forEach(b => b.onclick = () => { s = b.dataset.s; x = ""; render(); });
+document.querySelectorAll("[data-x]").forEach(b => b.onclick = () => { x = b.dataset.x; render(); });
+render();
+</script>
+</body>
+</html>
