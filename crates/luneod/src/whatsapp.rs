@@ -136,6 +136,8 @@ pub struct State {
     pub error: Option<String>,
     /// Thumbnail files by message id.
     pub thumbs: HashMap<String, PathBuf>,
+    /// Downloaded images by message id: shown instead of the (tiny, blurry) thumbnail.
+    pub full: HashMap<String, PathBuf>,
     /// Toasts by notification id → chat.
     toasts: HashMap<u32, String>,
     crashes: Vec<Instant>,
@@ -435,7 +437,7 @@ fn event(app: &mut App, v: Json) {
             if m.kind == "voice" && !m.deleted {
                 transcribe(app, &m.chat, &m.id);
             }
-            if m.kind == "image" && m.media && !m.thumb && !m.deleted && viewing {
+            if m.kind == "image" && m.media && !m.deleted && viewing {
                 want_preview(app, &m.chat, &m.id);
             }
             changed(app);
@@ -557,7 +559,7 @@ fn reply(app: &mut App, v: Json) {
             app.core.whatsapp.previews.remove(&id);
             match v["path"].as_str().filter(|_| ok) {
                 Some(p) => {
-                    app.core.whatsapp.thumbs.insert(id, PathBuf::from(p));
+                    app.core.whatsapp.full.insert(id, PathBuf::from(p));
                 }
                 None => {
                     eprintln!("luneod: whatsapp image preview: {}", v["error"].as_str().unwrap_or("failed"));
@@ -633,10 +635,10 @@ fn want_thumb(app: &mut App, chat: &str, id: &str) {
     send(app, json!({ "cmd": "thumb", "chat": chat, "id": id }), Pend::Thumb(id.to_string()));
 }
 
-/// Downloads an image that came without a thumbnail, to show it (scaled) in the chat.
+/// Downloads an image to show it sharp (scaled) in the chat; until then the thumbnail shows.
 fn want_preview(app: &mut App, chat: &str, id: &str) {
     let w = &app.core.whatsapp;
-    if w.thumbs.contains_key(id) || w.previews.contains(id) || w.preview_failed.contains(id) || w.previews.len() >= 6 {
+    if w.full.contains_key(id) || w.previews.contains(id) || w.preview_failed.contains(id) || w.previews.len() >= 6 {
         return;
     }
     app.core.whatsapp.previews.insert(id.to_string());
@@ -653,7 +655,7 @@ fn want_previews(app: &mut App) {
         .msgs
         .iter()
         .rev()
-        .filter(|m| m.kind == "image" && m.media && !m.thumb && !m.deleted)
+        .filter(|m| m.kind == "image" && m.media && !m.deleted)
         .take(12)
         .map(|m| m.id.clone())
         .collect();

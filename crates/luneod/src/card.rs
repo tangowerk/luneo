@@ -538,6 +538,8 @@ fn section(c: &mut Canvas, t: &Theme, x: f32, y: f32, title: &str, count: Option
 #[allow(clippy::too_many_arguments)]
 fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, vis: f32) -> Hits {
     let mut hits = Hits::default();
+    // Set again below only where the agents column shows; a stale one caught the wheel in other modes.
+    app.ui.agent_rect.set([0.0; 4]);
     panel::enter(c, t, vis);
     let start = c.mark();
     let gap = Geo::gap(t);

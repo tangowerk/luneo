@@ -458,7 +458,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         center(c, &format!("can't show it: {e}"), t.warn);
     } else if v.path.is_none() {
         // Meanwhile the thumbnail, if there is one.
-        let shown = app.core.whatsapp.thumbs.get(&v.id).is_some_and(|p| {
+        let w2 = &app.core.whatsapp;
+        let shown = w2.full.get(&v.id).or(w2.thumbs.get(&v.id)).is_some_and(|p| {
             let k = app.images.file_fit(p, crate::images::Fit::Contain);
             c.image(mx, my, mw, mh, 0.0, k)
         });

@@ -914,7 +914,10 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
         let tw = lines.iter().map(|l| c.measure(l, mf)).fold(0.0f32, f32::max);
         let meta = format!("{}{}{}", if m.edited { "edited " } else { "" }, if m.ts > 0 { clock(m.ts) } else { String::new() }, if m.mine { format!(" {}", tick(m)) } else { String::new() });
         let metaw = c.measure(&meta, sf);
-        let thumb = app.core.whatsapp.thumbs.get(&m.id).map(|p| app.images.file(p));
+        // The downloaded image is sharp; the thumbnail shows until it is decoded.
+        let full = app.core.whatsapp.full.get(&m.id).map(|p| app.images.file(p));
+        let small = app.core.whatsapp.thumbs.get(&m.id).map(|p| app.images.file(p));
+        let thumb = full.or(small);
         let img_h = if thumb.is_some() { 150.0 } else { 0.0 };
         let who_h = if who.is_some() { lh } else { 0.0 };
         let bw = (tw.max(metaw + 10.0).max(if thumb.is_some() { 240.0 } else { 0.0 }) + 24.0).min(bubble_max);
@@ -949,7 +952,11 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
         }
         if let Some(key) = thumb {
             let iw2 = bw - 24.0;
-            c.image(bx + 12.0, ty, iw2, img_h - 8.0, 4.0, key);
+            if !c.image(bx + 12.0, ty, iw2, img_h - 8.0, 4.0, key)
+                && let Some(s) = small.filter(|s| *s != key)
+            {
+                c.image(bx + 12.0, ty, iw2, img_h - 8.0, 4.0, s);
+            }
             if m.media {
                 hits.push(bx + 12.0, ty, iw2, img_h - 8.0, Hit::ChatMedia(m.id.clone()));
             }
