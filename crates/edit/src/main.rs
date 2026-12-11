@@ -1145,10 +1145,13 @@ impl App {
                 }
             }
             Drag::Crop { .. } => {
-                let c = self.crop_draft.take();
-                self.hist.push(&self.doc);
                 let k = self.view.k;
-                self.doc.crop = c.filter(|r| r[2] * k >= 8.0 && r[3] * k >= 8.0);
+                let crop = self.crop_draft.take().filter(|r| r[2] * k >= 8.0 && r[3] * k >= 8.0);
+                // A click without a drag changes nothing: no undo step.
+                if crop != self.doc.crop {
+                    self.hist.push(&self.doc);
+                    self.doc.crop = crop;
+                }
             }
             _ => {}
         }
