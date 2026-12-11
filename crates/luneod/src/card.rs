@@ -1156,6 +1156,12 @@ pub fn key(app: &mut App, k: KeyIn) {
         return;
     }
     let Some(p) = app.ui.pal.open.as_ref() else { return };
+    // A hidden input (an API key from Setup → AI) takes the keys before any mode.
+    if palette::secret_open(app) {
+        palette::key(app, k);
+        refresh(app);
+        return;
+    }
     if p.mode == palette::Mode::Chats {
         if crate::chats::key(app, &k) {
             refresh(app);

@@ -742,6 +742,12 @@ pub struct AiCfg {
     /// …); auto: the keyboard layout's language unless it is English, else the locale.
     pub language: String,
     pub providers: BTreeMap<String, ProviderCfg>,
+    /// Provider for notification digests (B-060); empty: `provider`.
+    pub digest: String,
+    /// Provider for reply suggestions in chats; empty: `provider`.
+    pub chats: String,
+    /// Provider for questions sent from the phone (`luneo ask …`, M17c); empty: `provider`.
+    pub phone: String,
 }
 
 impl Default for AiCfg {
@@ -753,6 +759,9 @@ impl Default for AiCfg {
             max_tokens: 2048,
             language: "auto".into(),
             providers: BTreeMap::new(),
+            digest: String::new(),
+            chats: String::new(),
+            phone: String::new(),
         }
     }
 }
@@ -797,6 +806,23 @@ impl AiCfg {
             return self.providers.iter().next().map(|(k, v)| (k.as_str(), v));
         }
         self.providers.get_key_value(&self.provider).map(|(k, v)| (k.as_str(), v))
+    }
+
+    /// The provider for one function (digest, chats, phone; anything else: the panel's). A
+    /// choice naming a removed provider falls back to the default.
+    pub fn for_fn(&self, func: &str) -> Option<(&str, &ProviderCfg)> {
+        let name = match func {
+            "digest" => &self.digest,
+            "chats" => &self.chats,
+            "phone" => &self.phone,
+            _ => "",
+        };
+        if !name.is_empty()
+            && let Some((k, v)) = self.providers.get_key_value(name)
+        {
+            return Some((k.as_str(), v));
+        }
+        self.active()
     }
 }
 
@@ -859,9 +885,7 @@ impl Config {
             if p.kind != "claude-code" && !p.url.starts_with("http://") && !p.url.starts_with("https://") {
                 return Err(format!("ai.providers.{name}.url: expected an http(s) URL"));
             }
-            if p.model.is_empty() {
-                return Err(format!("ai.providers.{name}.model: must not be empty"));
-            }
+            // An empty model is "not chosen yet" (Setup → AI adds providers before their list is known).
         }
         let n = &cfg.notify;
         if !(10..=1000).contains(&n.max) {

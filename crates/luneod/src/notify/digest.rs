@@ -116,7 +116,7 @@ fn make(app: &mut App, title: &str, ids: Vec<String>, toast: bool) {
                   important first: what needs the user's action, then what happened. Use the language most of \
                   the notifications are written in. No preamble, no Markdown, no lists."
         .to_string();
-    let r = crate::ai::oneshot::ask(app, system, prompt, move |app, r| {
+    let r = crate::ai::oneshot::ask(app, "digest", system, prompt, move |app, r| {
         if app.ui.digest.asking != seq {
             return;
         }

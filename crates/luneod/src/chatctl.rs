@@ -247,7 +247,7 @@ fn ask(app: &mut App, chat: &str, cmd: &str, question: &str) {
         .to_string();
     let c2 = chat.to_string();
     let cmd2 = cmd.to_string();
-    let r = crate::ai::oneshot::ask(app, system, question.to_string(), move |app, r| match r {
+    let r = crate::ai::oneshot::ask(app, "phone", system, question.to_string(), move |app, r| match r {
         Ok(t) => {
             let t = crate::ai::oneshot::plain(&t).trim().to_string();
             log(app, &cmd2, "ok");

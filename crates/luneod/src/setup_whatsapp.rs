@@ -320,7 +320,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 label(c, "Reply suggestions");
                 what(c, "tab in a chat: the AI drafts your answer");
                 toggle(c, wc.suggest);
-                let provider = app.core.config.ai.active().map(|(n, _)| n.to_string());
+                let provider = app.core.config.ai.for_fn("chats").map(|(n, _)| n.to_string());
                 meaning(
                     c,
                     &match (wc.suggest, provider) {

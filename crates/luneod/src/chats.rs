@@ -472,7 +472,7 @@ pub fn suggest(app: &mut App) {
     app.ui.chats.asking = seq;
     app.ui.chats.asking_chat = chat.id.clone();
     app.ui.chats.suggest_error = None;
-    let r = crate::ai::oneshot::ask(app, system, prompt, move |app, r| {
+    let r = crate::ai::oneshot::ask(app, "chats", system, prompt, move |app, r| {
         if app.ui.chats.asking != seq {
             return;
         }
@@ -1243,7 +1243,7 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
     }
     // Above the input: the suggestion's origin or an error.
     let note_y = above - 12.0;
-    let provider = app.core.config.ai.active().map_or(String::new(), |(n, _)| n.to_string());
+    let provider = app.core.config.ai.for_fn("chats").map_or(String::new(), |(n, _)| n.to_string());
     if let Some(e) = app.ui.chats.suggest_error.as_ref().filter(|_| focus) {
         let s = fit(c, &format!("suggestion: {e}"), sf, iw);
         c.text(ix + 4.0, note_y, &s, sf, t.warn);

@@ -2745,6 +2745,18 @@ pub fn insert_text(app: &mut App, text: &str) {
     draw(app);
 }
 
+/// Opens the panel's hidden input for `provider`'s API key (Setup → AI); Enter stores it in the keyring.
+pub fn ask_secret_key(app: &mut App, provider: &str) {
+    if let Some(p) = app.ui.pal.open.as_mut() {
+        p.query.clear();
+        p.cursor = 0;
+        p.sub = None;
+        p.secret = Some(Secret::ApiKey(provider.to_string()));
+        p.note = Some((format!("Type or paste the API key for {provider}, Enter stores it in the keyring"), false));
+    }
+    draw(app);
+}
+
 /// Whether the panel asks for a password (dictation stays out of it).
 pub fn secret_open(app: &App) -> bool {
     app.ui.pal.open.as_ref().is_some_and(|p| p.secret.is_some())

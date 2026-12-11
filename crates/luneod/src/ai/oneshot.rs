@@ -9,9 +9,31 @@ use calloop::channel::{Event, channel};
 use super::llm::{Api, Msg, Req};
 use crate::app::App;
 
-/// Asks `prompt` with `system`; `done` runs on the loop with the answer.
-pub fn ask(app: &mut App, system: String, prompt: String, done: impl FnOnce(&mut App, Result<String, String>) + 'static) -> Result<(), String> {
-    let (name, p) = app.core.config.ai.active().map(|(n, p)| (n.to_string(), p.clone())).ok_or("no AI provider configured")?;
+/// Asks `prompt` with `system` through the provider chosen for `func` (digest, chats, phone;
+/// see `AiCfg::for_fn`); `done` runs on the loop with the answer.
+pub fn ask(
+    app: &mut App,
+    func: &str,
+    system: String,
+    prompt: String,
+    done: impl FnOnce(&mut App, Result<String, String>) + 'static,
+) -> Result<(), String> {
+    let (name, p) = app.core.config.ai.for_fn(func).map(|(n, p)| (n.to_string(), p.clone())).ok_or("no AI provider configured")?;
+    ask_with(app, name, p, system, prompt, done)
+}
+
+/// Asks one named provider (Setup → AI's test).
+pub fn ask_with(
+    app: &mut App,
+    name: String,
+    p: crate::config::ProviderCfg,
+    system: String,
+    prompt: String,
+    done: impl FnOnce(&mut App, Result<String, String>) + 'static,
+) -> Result<(), String> {
+    if p.model.is_empty() {
+        return Err(format!("no model chosen for {name}: Setup → AI"));
+    }
     let max_tokens = app.core.config.ai.max_tokens.min(1024);
     let job: Box<dyn FnOnce() -> Result<String, String> + Send> = if p.kind == "claude-code" {
         Box::new(move || claude_code(&p, &system, &prompt))

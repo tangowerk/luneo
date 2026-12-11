@@ -766,6 +766,9 @@ pub fn ask(app: &mut App, text: &str, dry_run: bool, headless: bool, new: bool) 
     if !is_claude {
         Api::parse(&p.kind).ok_or("unknown provider type")?;
     }
+    if p.model.is_empty() {
+        return Err(format!("no model chosen for {name}: Setup → AI"));
+    }
     if is_busy(app) {
         cancel(app);
     }

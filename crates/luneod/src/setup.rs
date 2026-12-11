@@ -127,7 +127,7 @@ pub fn nav_info(i: usize) -> Option<(&'static str, &'static str)> {
     NAV.get(i).map(|n| (n.id, n.label))
 }
 
-const NAV: [Nav; 29] = [
+const NAV: [Nav; 30] = [
     Nav { id: "general", label: "General", sections: &["general"] },
     Nav { id: "decoration", label: "Decoration", sections: &["decoration"] },
     Nav { id: "input", label: "Input", sections: &["input", "input-capture"] },
@@ -152,6 +152,7 @@ const NAV: [Nav; 29] = [
     Nav { id: "desktop", label: "Desktop", sections: &["desktop"] },
     Nav { id: "idle", label: "Idle", sections: &["idle"] },
     Nav { id: "dictation", label: "Dictation", sections: &["dictation"] },
+    Nav { id: "ai", label: "AI", sections: &["ai"] },
     Nav { id: "whatsapp", label: "WhatsApp", sections: &["whatsapp"] },
     Nav { id: "battery", label: "Battery", sections: &["battery"] },
     Nav { id: "fingerprint", label: "Fingerprint", sections: &["fingerprint"] },
@@ -198,6 +199,7 @@ pub struct State {
     pub dictate: crate::setup_dictate::Page,
     /// WhatsApp page (B-116).
     pub whatsapp: crate::setup_whatsapp::Page,
+    pub ai: crate::setup_ai::Page,
 }
 
 /// Pages without a filter of their own give way to the search over all settings while
@@ -220,6 +222,10 @@ fn dictate_page(app: &App) -> bool {
 
 fn whatsapp_page(app: &App) -> bool {
     unfiltered_page(app, &["whatsapp"])
+}
+
+fn ai_page(app: &App) -> bool {
+    unfiltered_page(app, &["ai"])
 }
 
 fn device_page(app: &App) -> bool {
@@ -251,7 +257,7 @@ fn list_page(app: &App) -> Option<&'static str> {
 
 /// Keys or a list page: the page handles its own rows, search and form.
 fn custom_page(app: &App) -> bool {
-    keys_page(app) || list_page(app).is_some() || anim_page(app) || desktop_page(app) || idle_page(app) || dictate_page(app) || whatsapp_page(app) || system_page(app)
+    keys_page(app) || list_page(app).is_some() || anim_page(app) || desktop_page(app) || idle_page(app) || dictate_page(app) || whatsapp_page(app) || ai_page(app) || system_page(app)
 }
 
 impl State {
@@ -757,12 +763,16 @@ pub fn enter(app: &mut App) {
 // Rows and values
 
 fn query(app: &App) -> String {
+    // While a key is typed the field holds it, not a filter.
+    if crate::palette::secret_open(app) {
+        return String::new();
+    }
     app.ui.pal.open.as_ref().map(|p| p.query.trim().to_lowercase()).unwrap_or_default()
 }
 
 /// Search words of luneo's own pages (their settings aren't Hyprland options, so the filter over
 /// all settings can't find them): the navigation marks a matching page, Enter opens it.
-const PAGE_WORDS: [(&str, &str); 10] = [
+const PAGE_WORDS: [(&str, &str); 11] = [
     ("monitors", "monitor display screen resolution mode scale rotate mirror refresh hdr vrr"),
     ("keys", "keys binds bindings shortcuts hotkeys keyboard"),
     ("rules", "window rules layer float opacity"),
@@ -770,6 +780,7 @@ const PAGE_WORDS: [(&str, &str); 10] = [
     ("desktop", "desktop workspaces lid hot corners copy paste universal split"),
     ("idle", "idle screensaver saver screen lock sleep suspend hibernate displays off dpms timeout bildschirmschoner"),
     ("dictation", "dictation dictate speech voice microphone mic whisper speak diktat sprache"),
+    ("ai", "ai model models provider providers llm ollama llama anthropic openai gemini mistral openrouter claude key api ki modell"),
     ("whatsapp", "whatsapp chats messages link qr messenger nachrichten"),
     ("battery", "battery charge limit threshold power"),
     ("fingerprint", "fingerprint fprint finger enroll"),
@@ -804,6 +815,7 @@ fn open_page(app: &mut App, i: usize) {
     s.idle.reset_view();
     s.dictate.reset_view();
     s.whatsapp.reset_view();
+    s.ai.reset_view();
     s.system.reset_view();
     s.nav = i;
     s.sel = 0;
@@ -1225,6 +1237,16 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
         }
         return true;
     }
+    if ai_page(app) && app.ui.setup.focus != Focus::Nav {
+        let back = match k.sym {
+            Keysym::Tab | Keysym::ISO_Left_Tab => true,
+            _ => return crate::setup_ai::key(app, k),
+        };
+        if back {
+            app.ui.setup.focus = Focus::Nav;
+        }
+        return true;
+    }
     if device_page(app) && app.ui.setup.focus != Focus::Nav {
         if matches!(k.sym, Keysym::Tab | Keysym::ISO_Left_Tab) {
             app.ui.setup.focus = Focus::Nav;
@@ -1316,6 +1338,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                     s.idle.reset_view();
                     s.dictate.reset_view();
                     s.whatsapp.reset_view();
+                    s.ai.reset_view();
                     s.system.reset_view();
                     s.nav = i as usize;
                     s.sel = 0;
@@ -1588,6 +1611,11 @@ pub fn click(app: &mut App, hit: &Hit, x: f32, y: f32) {
         crate::setup_whatsapp::click(app, hit);
         return;
     }
+    if ai_page(app) && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_)) {
+        app.ui.setup.focus = Focus::List;
+        crate::setup_ai::click(app, hit);
+        return;
+    }
     if device_page(app) && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_)) {
         app.ui.setup.focus = Focus::List;
         crate::setup_device::click(app, hit);
@@ -1682,6 +1710,9 @@ pub fn scroll(app: &mut App, rows_delta: i64) {
     if whatsapp_page(app) {
         return crate::setup_whatsapp::scroll(app, rows_delta);
     }
+    if ai_page(app) {
+        return crate::setup_ai::scroll(app, rows_delta);
+    }
     if system_page(app) {
         return crate::setup_system::scroll(app, rows_delta);
     }
@@ -1764,6 +1795,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     let idle_counts = crate::setup_idle::counts(app);
     let dictate_counts = crate::setup_dictate::counts(app);
     let whatsapp_counts = crate::setup_whatsapp::counts(app);
+    let ai_counts = crate::setup_ai::counts(app);
     let system_counts = crate::setup_system::counts(app);
     let battery_counts = crate::setup_device::counts(app, "battery");
     let finger_counts = crate::setup_device::counts(app, "fingerprint");
@@ -1782,6 +1814,9 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         }
         if id == "whatsapp" {
             return Some(whatsapp_counts);
+        }
+        if id == "ai" {
+            return Some(ai_counts);
         }
         if id == "system" {
             return Some(system_counts);
@@ -1885,6 +1920,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     }
     if whatsapp_page(app) {
         crate::setup_whatsapp::paint(c, t, app, lx, y, lw, h, hits);
+        return;
+    }
+    if ai_page(app) {
+        crate::setup_ai::paint(c, t, app, lx, y, lw, h, hits);
         return;
     }
     if system_page(app) {
@@ -2274,6 +2313,13 @@ pub fn snapshot_state(app: &mut App, which: &str) {
         crate::setup_system::snapshot_state(app);
         return;
     }
+    if which == "ai" {
+        let s = &mut app.ui.setup;
+        s.nav = NAV.iter().position(|n| n.id == "ai").unwrap_or(0);
+        s.focus = Focus::List;
+        crate::setup_ai::snapshot_state(app);
+        return;
+    }
     if let Some(rest) = which.strip_prefix("whatsapp") {
         let s = &mut app.ui.setup;
         s.nav = NAV.iter().position(|n| n.id == "whatsapp").unwrap_or(0);
@@ -2384,6 +2430,9 @@ pub fn hint(app: &App) -> &'static str {
     if whatsapp_page(app) && app.ui.setup.focus != Focus::Nav {
         return crate::setup_whatsapp::hint(app);
     }
+    if ai_page(app) && app.ui.setup.focus != Focus::Nav {
+        return crate::setup_ai::hint(app);
+    }
     if system_page(app) && app.ui.setup.focus != Focus::Nav {
         return crate::setup_system::hint(app);
     }
@@ -2424,6 +2473,7 @@ pub fn state(app: &App) -> Json {
         "idle": crate::setup_idle::state(app),
         "dictation": crate::setup_dictate::state(app),
         "whatsapp": crate::setup_whatsapp::state(app),
+        "ai": crate::setup_ai::state(app),
         "system": crate::setup_system::state(app),
         "device": crate::setup_device::state(app),
     })
