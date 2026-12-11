@@ -86,6 +86,14 @@ own chat only, SIGTERM stops.
   only, not by message text); Enter runs `whatsapp.open` (opens the Chats mode on that chat and marks
   it read). `whatsapp.open` is not in any MCP group: agents can't open chats.
 
+## History sync settings (2026-12-11)
+- After KC's first link the store held only ~20 messages per active chat, no image thumbnails, and the
+  phone never answered on-demand requests. The browser row of DeviceProps leaves the runtime fields of
+  `HistorySyncConfig` unset; luneo-wa now sets `on_demand_ready`, `complete_on_demand_ready`,
+  `recent_sync_days_limit = 90`, `thumbnail_sync_days_limit = 90`. DeviceProps travel with the pairing:
+  takes effect only after unlinking and linking again. luneo-wa logs history chunks (type and counts
+  only) and on-demand requests to luneod's journal.
+
 ## Images without a thumbnail
 - Images from the history sync carry no `jpegThumbnail` (checked on KC's store: none of 23 had field 16,
   none a `thumbnailDirectPath`). luneod downloads such images of the open chat (newest 12, at most 6 at

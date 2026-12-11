@@ -179,6 +179,8 @@ fn history(sh: &Shared, hs: &wa::HistorySync) {
     h.2 += msgs;
     let (chunks, hc, hm) = *h;
     drop(h);
+    // Counts only (no names, numbers or text).
+    eprintln!("luneo-wa: history chunk {:?}: {} chats, {} messages", hs.sync_type, hs.conversations.len(), msgs);
     sh.emit(json!({ "ev": "history", "chunks": chunks, "chats": hc, "messages": hm, "progress": hs.progress }));
     sh.emit(json!({ "ev": "chats_changed" }));
 }
@@ -311,7 +313,17 @@ struct Link {
 async fn start(sh: &Arc<Shared>) -> Result<Link, String> {
     let db = sh.dir.join("session.db");
     let backend = SqliteStore::open(db.to_str().ok_or("path")?).await.map_err(|e| format!("session store: {e}"))?;
-    let props = DevicePropsOverride::new().with_os("luneo").with_platform_type(PlatformType::Chrome);
+    // The browser row, plus what WA Web fills in at runtime: without these the phone sent only a little
+    // recent history, no image thumbnails, and ignored requests for older messages. Sent when linking.
+    let mut hist = wacore::store::device::default_history_sync_config();
+    hist.on_demand_ready = Some(true);
+    hist.complete_on_demand_ready = Some(true);
+    hist.recent_sync_days_limit = Some(90);
+    hist.thumbnail_sync_days_limit = Some(90);
+    let props = DevicePropsOverride::new()
+        .with_os("luneo")
+        .with_platform_type(PlatformType::Chrome)
+        .with_history_sync_config(hist);
     let s = sh.clone();
     let bot = Bot::builder()
         .with_backend(backend)
@@ -472,7 +484,10 @@ async fn command(sh: &Arc<Shared>, link: &mut Option<Link>, v: Value) -> bool {
             let anchor = sh.store.lock().unwrap().oldest(&chat);
             match (anchor, chat.parse::<Jid>()) {
                 (Some((id, mine, ts)), Ok(jid)) => match l.client.fetch_message_history(&jid, &id, mine, ts * 1000, 50).await {
-                    Ok(_) => reply(true, json!({ "chat": chat })),
+                    Ok(_) => {
+                        eprintln!("luneo-wa: asked the phone for older messages");
+                        reply(true, json!({ "chat": chat }))
+                    }
                     Err(e) => reply(false, json!({ "error": format!("{e}").chars().take(160).collect::<String>() })),
                 },
                 (None, _) => reply(false, json!({ "error": "no stored message to start from" })),
