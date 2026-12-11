@@ -128,6 +128,7 @@ pub fn send(app: &mut App) -> Result<(), String> {
     if len < MIN || pcm.is_empty() {
         return Err("too short, not sent".into());
     }
+    level(&mut pcm);
     let path = cache_dir().map_err(|e| format!("voice message: {e}"))?.join(format!(
         "voice-{}.wav",
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis())
@@ -135,6 +136,35 @@ pub fn send(app: &mut App) -> Result<(), String> {
     std::fs::write(&path, crate::dictate::wav(&pcm)).map_err(|e| format!("voice message: {e}"))?;
     eprintln!("luneod: voice message recorded ({} ms)", len.as_millis());
     crate::whatsapp::send_voice(app, &r.chat, &path, len)
+}
+
+/// Makes speech loud enough to hear on a phone: drops the click the microphone stream starts with,
+/// raises the clip until its speech peaks (99.5th percentile, so single clicks don't count) reach
+/// about -3 dBFS, at most +20 dB, and rounds off what would clip. Laptop microphones left speech
+/// around -29 dB RMS (2026-12-11).
+fn level(pcm: &mut Vec<i16>) {
+    let skip = (RATE as usize * 120 / 1000).min(pcm.len());
+    pcm.drain(..skip);
+    if pcm.is_empty() {
+        return;
+    }
+    let mut mags: Vec<u16> = pcm.iter().map(|&x| x.unsigned_abs()).collect();
+    let k = (mags.len() * 995 / 1000).min(mags.len() - 1);
+    let peak = *mags.select_nth_unstable(k).1 as f32;
+    if peak < 1.0 {
+        return;
+    }
+    let gain = (0.7 * 32767.0 / peak).clamp(1.0, 10.0);
+    if gain <= 1.01 {
+        return;
+    }
+    let knee = 0.8f32;
+    for x in pcm.iter_mut() {
+        let y = *x as f32 / 32768.0 * gain;
+        let a = y.abs();
+        let a = if a <= knee { a } else { knee + (1.0 - knee) * ((a - knee) / (1.0 - knee)).tanh() };
+        *x = (a.copysign(y) * 32767.0).round() as i16;
+    }
 }
 
 /// `~/.cache/luneo/voice`, emptied of clips older than a day (luneo-wa reads a clip right after it is written).
@@ -196,6 +226,22 @@ fn tick(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quiet_speech_is_raised_and_the_start_click_dropped() {
+        let n = super::RATE as usize * 2;
+        let mut pcm: Vec<i16> = (0..n).map(|i| ((i as f32 * 0.05).sin() * 3000.0) as i16).collect();
+        pcm[10] = 30000; // the stream's start click
+        super::level(&mut pcm);
+        assert_eq!(pcm.len(), n - super::RATE as usize * 120 / 1000);
+        let peak = pcm.iter().map(|x| x.unsigned_abs()).max().unwrap();
+        assert!(peak > 20000 && peak < 32767, "{peak}");
+        // Already loud: unchanged.
+        let mut loud: Vec<i16> = (0..n).map(|i| ((i as f32 * 0.05).sin() * 28000.0) as i16).collect();
+        let before = loud[5000];
+        super::level(&mut loud);
+        assert_eq!(loud[5000 - super::RATE as usize * 120 / 1000], before);
+    }
 
     #[test]
     fn level_scale() {
