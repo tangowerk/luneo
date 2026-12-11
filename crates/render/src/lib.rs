@@ -409,17 +409,16 @@ impl Renderer {
     }
 
     /// Renders the canvas content into an image of `pool` (`w`×`h` physical pixels).
-    /// GPU work is submitted, not waited for. Panics on GPU errors and grows the pool when every
-    /// image is still held by the compositor; prefer [`Renderer::try_render`].
+    /// GPU work is submitted, not waited for. Panics on GPU errors; prefer [`Renderer::try_render`].
     pub fn render(&mut self, pool: &mut ImagePool, w: u32, h: u32) -> Frame {
-        self.render_in(pool, w, h, usize::MAX).unwrap_or_else(|e| panic!("luneo-render: {e}"))
+        self.render_in(pool, w, h, MAX_IMAGES).unwrap_or_else(|e| panic!("luneo-render: {e}"))
     }
 
-    /// Like [`Renderer::render`], but returns GPU errors instead of panicking and never reuses an
-    /// image the compositor may still read: when all images of this size stay busy past a short
-    /// wait and the pool holds [`MAX_IMAGES`] of them, the frame is skipped with
-    /// [`RenderError::Busy`] (nothing was submitted; draw again on the next release or frame
-    /// callback). [`RenderError::Lost`] means the device is gone: recreate the renderer.
+    /// Like [`Renderer::render`], but returns GPU errors instead of panicking. When every image of
+    /// this size is still held by the compositor it waits up to 100 ms for the oldest, then adds one
+    /// up to [`MAX_IMAGES`]; at that limit it draws into the oldest anyway (a compositor that never
+    /// reports releases must not stop the surface). [`RenderError::Lost`] means the device is gone:
+    /// recreate the renderer.
     pub fn try_render(&mut self, pool: &mut ImagePool, w: u32, h: u32) -> Result<Frame, RenderError> {
         self.render_in(pool, w, h, MAX_IMAGES)
     }
@@ -457,10 +456,11 @@ impl Renderer {
             // All busy: wait for the oldest one (lowest id) before growing.
             let oldest = (0..pool.slots.len()).filter(|&i| fits(&pool.slots[i])).min_by_key(|&i| pool.slots[i].id);
             let i = oldest.unwrap();
-            if gpu.try_wait_free(&pool.slots[i].target, Duration::from_millis(100))? {
+            // At the limit the oldest image is drawn into anyway, as before the limit existed: a
+            // compositor that never reports releases (implicit sync in a nested Hyprland) must not
+            // stop the surface for good. Below it, a new image is cheaper than tearing.
+            if gpu.try_wait_free(&pool.slots[i].target, Duration::from_millis(100))? || n_fit >= max {
                 idx = Some(i);
-            } else if n_fit >= max {
-                return Err(RenderError::Busy);
             }
         }
         let (idx, new) = match idx {
