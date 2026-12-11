@@ -360,7 +360,10 @@ fn handle_event(app: &mut App, ev: &str, data: &str) {
             ipc::broadcast(app, "hypr.window", json!(w));
             match &w {
                 Some(w) if moved => crate::winpill::focused(app, &w.address),
-                _ => crate::winpill::changed(app),
+                // Hyprland repeats activewindowv2 on every title change of the focused window (a
+                // terminal's spinner: several a second): only a pill showing it needs the new title.
+                Some(w) => crate::winpill::title_changed(app, &w.address),
+                None => crate::winpill::changed(app),
             }
             if moved && let Some(w) = &w {
                 crate::focusfx::focused(app, &w.address);

@@ -274,28 +274,48 @@ fn line_of(lines: &[(usize, usize)], i: usize) -> usize {
 
 /// Byte ranges of `text` wrapped to `w` (at spaces, else anywhere); line breaks end a line.
 fn wrap_spans(c: &mut Canvas, text: &str, f: luneo_render::Font, w: f32) -> Vec<(usize, usize)> {
+    wrap_by(text, w, |t| c.measure(t, f))
+}
+
+fn wrap_by(text: &str, w: f32, mut measure: impl FnMut(&str) -> f32) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut base = 0;
     for para in text.split('\n') {
-        let idx: Vec<(usize, char)> = para.char_indices().collect();
-        let (mut start, mut space, mut k) = (0usize, None::<usize>, 0usize);
-        while k < idx.len() {
-            let (i, ch) = idx[k];
-            let end = i + ch.len_utf8();
-            if i > start && c.measure(&para[start..end], f) > w {
-                let brk = space.filter(|s| *s > start).unwrap_or(i);
-                out.push((base + start, base + brk));
-                start = brk;
-                space = None;
-                k = idx.iter().position(|(j, _)| *j >= brk).unwrap_or(idx.len());
-                continue;
+        // Char boundaries of the paragraph (and its end).
+        let idx: Vec<usize> = para.char_indices().map(|(i, _)| i).chain(std::iter::once(para.len())).collect();
+        let mut k0 = 0; // index into idx where the line starts
+        while k0 + 1 < idx.len() {
+            let start = idx[k0];
+            let last = idx.len() - 1;
+            // Galloping, then binary search: the most characters (at least one) that still fit. Only
+            // pieces about a line long are measured, so long drafts stay linear.
+            let (mut lo, mut step) = (k0 + 1, 16);
+            let mut hi = loop {
+                let probe = (lo + step).min(last);
+                if measure(&para[start..idx[probe]]) > w {
+                    break probe - 1;
+                }
+                if probe == last {
+                    break last;
+                }
+                lo = probe;
+                step *= 2;
+            };
+            if hi == last && measure(&para[start..]) <= w {
+                break;
             }
-            if ch == ' ' {
-                space = Some(end);
+            hi = hi.max(lo);
+            while lo < hi {
+                let mid = (lo + hi).div_ceil(2);
+                if measure(&para[start..idx[mid]]) <= w { lo = mid } else { hi = mid - 1 }
             }
-            k += 1;
+            let fit = idx[lo];
+            // Break after the last space inside the line, if any; else mid-word.
+            let brk = para[start..fit].rfind(' ').map(|j| start + j + 1).filter(|&b| b > start).unwrap_or(fit);
+            out.push((base + start, base + brk));
+            k0 = idx.partition_point(|&j| j < brk);
         }
-        out.push((base + start, base + para.len()));
+        out.push((base + idx[k0.min(idx.len() - 1)], base + para.len()));
         base += para.len() + 1;
     }
     out
@@ -1809,6 +1829,18 @@ mod tests {
         assert_eq!(prev_char(d, 11), 9);
         assert_eq!(next_char(d, 9), 11);
         assert_eq!(next_char(d, d.len()), d.len());
+    }
+
+    #[test]
+    fn wrapping_splits_at_spaces_and_long_words() {
+        let m = |t: &str| t.chars().count() as f32;
+        assert_eq!(super::wrap_by("aaa bbb ccc", 7.0, m), vec![(0, 4), (4, 11)]);
+        assert_eq!(super::wrap_by("abcdefghij", 4.0, m), vec![(0, 4), (4, 8), (8, 10)]);
+        assert_eq!(super::wrap_by("ab\ncd", 9.0, m), vec![(0, 2), (3, 5)]);
+        let long = "wort ".repeat(200);
+        let spans = super::wrap_by(&long, 23.0, m);
+        assert_eq!(spans.len(), 50);
+        assert!(spans.iter().all(|&(s, e)| e - s <= 23));
     }
 
     #[test]
