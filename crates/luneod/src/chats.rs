@@ -415,7 +415,13 @@ fn paint_list(c: &mut Canvas, t: &Theme, app: &App, list: &[Chat], sel: usize, x
         if chat.muted {
             px += c.text(px, ry + 41.0, "🔕 ", pf, t.faint);
         }
-        let pre = if chat.preview_mine { format!("you: {}", chat.preview) } else { chat.preview.clone() };
+        let pre = if chat.preview.is_empty() && chat.last_ts == 0 {
+            "no messages on this computer yet".to_string()
+        } else if chat.preview_mine {
+            format!("you: {}", chat.preview)
+        } else {
+            chat.preview.clone()
+        };
         let pre = fit(c, &pre, pf, room - (px - tx));
         c.text(px, ry + 41.0, &pre, pf, t.muted);
         hits.push(x, ry, w, ROW_H, Hit::ChatRow(k));
@@ -595,7 +601,15 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
         }
         by = y0 - 10.0;
     }
-    if open.loading && open.msgs.is_empty() {
+    if !open.loading && open.msgs.is_empty() && !app.core.whatsapp.sending.iter().any(|(_, ch, _)| *ch == chat.id) {
+        for (k, line) in ["No messages of this chat on this computer yet.", "WhatsApp sends only recent history when a device is linked; new messages appear here."]
+            .iter()
+            .enumerate()
+        {
+            let lw2 = c.measure(line, sf);
+            c.text(x + (w - lw2) / 2.0, top + (h - hh - INPUT_H) / 2.0 + k as f32 * 22.0, line, sf, t.muted);
+        }
+    } else if open.loading && open.msgs.is_empty() {
         let s = "loading …";
         let sw = c.measure(s, sf);
         c.text(x + (w - sw) / 2.0, top + 30.0, s, sf, t.muted);

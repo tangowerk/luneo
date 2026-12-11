@@ -136,6 +136,10 @@ fn history(sh: &Shared, hs: &wa::HistorySync) {
             st.chat_meta(&chat, c.name.as_deref().or(c.display_name.as_deref()), group);
             let muted = c.mute_end_time.map(|t| if t == u64::MAX { -1 } else { (t / 1000) as i64 });
             st.set_flags(&chat, muted, c.pinned.map(|p| p > 0), c.archived);
+            // Older chats come without messages: their timestamp still orders the list.
+            if let Some(ts) = c.last_msg_timestamp.or(c.conversation_timestamp).filter(|t| *t > 0) {
+                st.touch(&chat, ts as i64);
+            }
             chat
         };
         for hm in &c.messages {

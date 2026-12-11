@@ -166,6 +166,11 @@ impl Store {
         }
     }
 
+    /// The chat's last activity as WhatsApp reports it (history without messages for older chats).
+    pub fn touch(&self, id: &str, ts: i64) {
+        let _ = self.db.execute("UPDATE chats SET last_ts = max(last_ts, ?2) WHERE id = ?1", params![id, ts]);
+    }
+
     pub fn set_unread(&self, id: &str, n: u32) {
         let _ = self.db.execute("UPDATE chats SET unread = ?2 WHERE id = ?1", params![id, n]);
     }
@@ -285,7 +290,7 @@ impl Store {
     pub fn chats(&self, limit: u32, own: &[String]) -> Vec<Chat> {
         let Ok(mut st) = self.db.prepare(
             "SELECT id, name, is_group, last_ts, unread, muted_until, pinned, archived FROM chats
-             WHERE id NOT LIKE '%@broadcast' AND id NOT LIKE '%@newsletter' AND last_ts > 0
+             WHERE id NOT LIKE '%@broadcast' AND id NOT LIKE '%@newsletter'
              ORDER BY pinned DESC, last_ts DESC LIMIT ?1",
         ) else {
             return Vec::new();
@@ -372,7 +377,7 @@ impl Store {
     /// Counts for status lines.
     pub fn counts(&self) -> (u32, u32, i64) {
         self.db
-            .query_row("SELECT (SELECT count(*) FROM chats WHERE last_ts > 0), (SELECT count(*) FROM msgs), (SELECT coalesce(min(ts), 0) FROM msgs)", [], |r| {
+            .query_row("SELECT (SELECT count(*) FROM chats WHERE id NOT LIKE '%@broadcast' AND id NOT LIKE '%@newsletter'), (SELECT count(*) FROM msgs), (SELECT coalesce(min(ts), 0) FROM msgs)", [], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })
             .unwrap_or((0, 0, 0))
