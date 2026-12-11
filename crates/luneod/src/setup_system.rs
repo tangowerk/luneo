@@ -447,20 +447,43 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
 /// First start of a fresh install (no luneo.toml, never welcomed): a toast that opens this page.
 pub fn welcome(app: &mut App) {
     let marker = crate::apptheme::out_dir().with_file_name("welcomed");
-    if marker.exists() || crate::config::path().exists() || std::env::var_os("LUNEO_CONFIG").is_some() {
+    // A guest shows it when asked to (LUNEO_GUEST_WELCOME=1, for testing).
+    let test = crate::guest() && std::env::var_os("LUNEO_GUEST_WELCOME").is_some();
+    if !test && (marker.exists() || crate::config::path().exists() || std::env::var_os("LUNEO_CONFIG").is_some()) {
         return;
     }
     if let Some(d) = marker.parent() {
         let _ = std::fs::create_dir_all(d);
     }
     let _ = std::fs::write(&marker, "");
-    crate::setup::preselect(app, "system");
+    // The system check runs at the first start too (KC 2026-12-11), off the loop: it asks
+    // systemctl, pacman and D-Bus. The toast names what's missing.
+    let daemon = json!({ "polkit": crate::polkit::state(app) });
+    crate::setup_ai::background(app, move || doctor::run(Some(&daemon)), |app, checks| {
+        let missing = checks.iter().filter(|c| c.level == Level::Missing).count();
+        app.ui.setup.system.checks = checks;
+        welcome_toast(app, missing);
+    });
+}
+
+/// The first-start toast: the keys to know and what the system check found.
+fn welcome_toast(app: &mut App, missing: usize) {
+    crate::setup::preselect(app, if missing > 0 { "system" } else { "general" });
+    let mut body = "Super+Space opens the panel; F1 there lists the keys of each view. Setup has themes, the AI and \
+                    every setting."
+        .to_string();
+    if missing > 0 {
+        body.push_str(&format!(
+            " The system check found {missing} missing piece{} (Setup → System installs them).",
+            if missing == 1 { "" } else { "s" }
+        ));
+    }
     let item = crate::items::Item {
         id: "luneo:welcome".into(),
         kind: crate::items::Kind::Notice,
         source: "luneo".into(),
         title: "Welcome to luneo".into(),
-        body: "Pick a theme, set up the panel AI and see what's missing on this system.".into(),
+        body,
         urgency: crate::items::Urgency::Normal,
         target: Some(crate::items::Target::Run("panel.show".into(), json!({ "mode": "setup" }))),
         action: Some("Set up".into()),

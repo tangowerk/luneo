@@ -147,7 +147,7 @@ fn func_value<'a>(app: &'a App, key: &str) -> &'a str {
 }
 
 /// Runs `job` on a thread; `done` gets its result on the loop.
-fn background<T: Send + 'static>(app: &mut App, job: impl FnOnce() -> T + Send + 'static, done: impl FnOnce(&mut App, T) + 'static) {
+pub(crate) fn background<T: Send + 'static>(app: &mut App, job: impl FnOnce() -> T + Send + 'static, done: impl FnOnce(&mut App, T) + 'static) {
     let (tx, rx) = calloop::channel::channel::<T>();
     let mut done = Some(done);
     let ok = app.handle().insert_source(rx, move |ev, _, app: &mut App| {
