@@ -104,6 +104,8 @@ enum Pend {
     Voice(String, String),
     /// Older messages asked from the phone.
     History(String),
+    /// An image downloaded to show in place of the missing thumbnail.
+    Preview(String),
     Unlink,
     Other,
 }
@@ -142,6 +144,10 @@ pub struct State {
     /// Voice messages being transcribed, and those that failed (not tried again this session).
     pub transcribing: std::collections::HashSet<String>,
     transcribe_failed: std::collections::HashSet<String>,
+    /// Images without WhatsApp's inline thumbnail (history sync leaves it out): downloads in flight, and
+    /// those that failed (not tried again this session).
+    previews: std::collections::HashSet<String>,
+    preview_failed: std::collections::HashSet<String>,
 }
 
 const CRASH_WINDOW: Duration = Duration::from_secs(60);
@@ -427,6 +433,9 @@ fn event(app: &mut App, v: Json) {
             if m.kind == "voice" && !m.deleted {
                 transcribe(app, &m.chat, &m.id);
             }
+            if m.kind == "image" && m.media && !m.thumb && !m.deleted && viewing {
+                want_preview(app, &m.chat, &m.id);
+            }
             changed(app);
         }
         // A stored message changed (its transcript): replace it, no toast.
@@ -499,6 +508,7 @@ fn reply(app: &mut App, v: Json) {
                 want_thumb(app, &c, &id);
             }
             want_transcripts(app);
+            want_previews(app);
             if ask_phone {
                 ask_older(app, &chat);
             }
@@ -539,6 +549,21 @@ fn reply(app: &mut App, v: Json) {
                 );
             }
             let _ = chat;
+            changed(app);
+        }
+        Pend::Preview(id) => {
+            app.core.whatsapp.previews.remove(&id);
+            match v["path"].as_str().filter(|_| ok) {
+                Some(p) => {
+                    app.core.whatsapp.thumbs.insert(id, PathBuf::from(p));
+                }
+                None => {
+                    eprintln!("luneod: whatsapp image preview: {}", v["error"].as_str().unwrap_or("failed"));
+                    app.core.whatsapp.preview_failed.insert(id);
+                }
+            }
+            // The next ones of the open chat (at most 6 at a time).
+            want_previews(app);
             changed(app);
         }
         Pend::Thumb(id) if ok => {
@@ -600,6 +625,35 @@ fn want_thumb(app: &mut App, chat: &str, id: &str) {
         return;
     }
     send(app, json!({ "cmd": "thumb", "chat": chat, "id": id }), Pend::Thumb(id.to_string()));
+}
+
+/// Downloads an image that came without a thumbnail, to show it (scaled) in the chat.
+fn want_preview(app: &mut App, chat: &str, id: &str) {
+    let w = &app.core.whatsapp;
+    if w.thumbs.contains_key(id) || w.previews.contains(id) || w.preview_failed.contains(id) || w.previews.len() >= 6 {
+        return;
+    }
+    app.core.whatsapp.previews.insert(id.to_string());
+    if send(app, json!({ "cmd": "media", "chat": chat, "id": id }), Pend::Preview(id.to_string())).is_none() {
+        app.core.whatsapp.previews.remove(id);
+    }
+}
+
+/// The open chat's newest images without a thumbnail.
+fn want_previews(app: &mut App) {
+    let Some(o) = app.core.whatsapp.open.as_ref() else { return };
+    let chat = o.chat.clone();
+    let ids: Vec<String> = o
+        .msgs
+        .iter()
+        .rev()
+        .filter(|m| m.kind == "image" && m.media && !m.thumb && !m.deleted)
+        .take(12)
+        .map(|m| m.id.clone())
+        .collect();
+    for id in ids {
+        want_preview(app, &chat, &id);
+    }
 }
 
 fn load_chats(app: &mut App) {
@@ -856,6 +910,7 @@ pub fn state(app: &App) -> Json {
         "stored": { "chats": w.stored.0, "messages": w.stored.1 },
         "sending": w.sending.len(),
         "transcribing": w.transcribing.len(),
+        "previews": { "loading": w.previews.len(), "failed": w.preview_failed.len() },
         "error": w.error,
     })
 }

@@ -86,6 +86,12 @@ own chat only, SIGTERM stops.
   only, not by message text); Enter runs `whatsapp.open` (opens the Chats mode on that chat and marks
   it read). `whatsapp.open` is not in any MCP group: agents can't open chats.
 
+## Images without a thumbnail
+- Images from the history sync carry no `jpegThumbnail` (checked on KC's store: none of 23 had field 16,
+  none a `thumbnailDirectPath`). luneod downloads such images of the open chat (newest 12, at most 6 at
+  once, through luneo-wa's `media`) and shows the file scaled in the bubble; failures aren't retried in
+  the session. Live images with a thumbnail keep using it. introspect `.whatsapp.previews`.
+
 ## Older messages from the phone
 - Scrolling to the top of a chat reads older messages from the store first; when it has none left,
   luneod asks the phone once per scroll to the top (`history {chat}` → whatsapp-rust
