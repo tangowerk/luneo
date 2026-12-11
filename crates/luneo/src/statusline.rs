@@ -13,6 +13,18 @@ fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
+/// Replaces `path` atomically. Every Claude Code session runs this command: each writes its own
+/// temporary file (pid in the name), so two sessions never write into one.
+fn replace(path: &std::path::Path, text: &str) {
+    if let Some(d) = path.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
 fn save(new: &Limits) {
     let path = claude::limits_path();
     let old: Option<Limits> = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok());
@@ -24,17 +36,11 @@ fn save(new: &Limits) {
     {
         return;
     }
-    if let Some(d) = path.parent() {
-        let _ = std::fs::create_dir_all(d);
-    }
-    let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, serde_json::to_string(new).unwrap_or_default()).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
-    }
+    replace(&path, &serde_json::to_string(new).unwrap_or_default());
 }
 
 /// Remembers the session's context window (written only when it is new or changed; the file keeps
-/// the newest 64 sessions).
+/// the 64 sessions updated most recently).
 fn save_context(v: &Value) {
     let (Some(sid), Some(model_size)) = (v["session_id"].as_str(), v.pointer("/context_window/context_window_size").and_then(Value::as_u64))
     else {
@@ -55,22 +61,24 @@ fn save_context(v: &Value) {
     let path = claude::context_path();
     let mut m: serde_json::Map<String, Value> =
         std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    if m.get(sid).and_then(Value::as_u64) == Some(size) {
-        return;
+    if remember(&mut m, sid, size) {
+        replace(&path, &Value::Object(m).to_string());
     }
-    // Keep it small: the newest 64 sessions are plenty.
+}
+
+/// Sets a session's size in the map (oldest update first); false when it was already so. An update moves the
+/// session to the end, so the 64 kept are the ones updated most recently.
+fn remember(m: &mut serde_json::Map<String, Value>, sid: &str, size: u64) -> bool {
+    if m.get(sid).and_then(Value::as_u64) == Some(size) {
+        return false;
+    }
+    m.shift_remove(sid);
     while m.len() >= 64 {
         let Some(k) = m.keys().next().cloned() else { break };
-        m.remove(&k);
+        m.shift_remove(&k);
     }
     m.insert(sid.to_string(), Value::from(size));
-    if let Some(d) = path.parent() {
-        let _ = std::fs::create_dir_all(d);
-    }
-    let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, Value::Object(m).to_string()).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
-    }
+    true
 }
 
 /// The user's previous status line command, if luneo replaced one.
@@ -117,4 +125,23 @@ pub fn run() -> ExitCode {
     };
     println!("{line}");
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn context_map_keeps_the_recently_updated() {
+        let mut m = serde_json::Map::new();
+        for i in 0..64 {
+            assert!(remember(&mut m, &format!("s{i}"), 1));
+        }
+        assert!(!remember(&mut m, "s0", 1), "unchanged: no write");
+        assert!(remember(&mut m, "s0", 2), "s0 updated: now the newest");
+        assert!(remember(&mut m, "new", 1));
+        assert_eq!(m.len(), 64);
+        assert!(m.contains_key("s0") && !m.contains_key("s1"), "the least recently updated went");
+        assert_eq!(m.keys().last().map(String::as_str), Some("new"));
+    }
 }
