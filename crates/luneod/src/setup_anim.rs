@@ -29,6 +29,32 @@ const ROWS: usize = 7;
 
 const LABELS: [&str; ROWS] =
     ["Style", "Tempo", "Windows open and close", "Switching workspaces", "Fading in and out", "Border colour", "Slide between last and first"];
+/// What a row does (its second line while it isn't greyed out).
+fn what_of(row: usize) -> &'static str {
+    match row {
+        R_STYLE => "the character of every animation",
+        R_TEMPO => "speeds every animation up or down",
+        R_WINDOWS => "when a window appears or closes",
+        R_WORKSPACES => "when you switch to another workspace",
+        R_FADE => "windows, menus and the panel fade in and out",
+        R_BORDER => "the active window's border colour changes smoothly",
+        _ => "workspace switches from the last to the first keep sliding the same way",
+    }
+}
+
+/// Setup search (KC 2026-12-11): each row's label and short description as painted, with its
+/// index in `LABELS`.
+pub fn search(_: &App) -> Vec<crate::setup::SearchRow> {
+    LABELS.iter().enumerate().map(|(row, l)| crate::setup::SearchRow { row, label: l.to_string(), what: what_of(row).into() }).collect()
+}
+
+/// Selects row `i` (a search hit on this page was opened).
+pub fn select(app: &mut App, i: usize) {
+    let p = &mut app.ui.setup.anim;
+    p.reset_view();
+    p.sel = i.min(ROWS - 1);
+}
+
 /// Preview box clicks: Hit::SetupField(PREVIEW + row).
 const PREVIEW: usize = 200;
 
@@ -437,17 +463,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         let slides = matches!(m.workspaces.as_str(), "slide" | "slidevert");
         let dim = (m.style == "off" && row != R_STYLE) || (row == R_WRAP && !slides);
         c.text(lx + 36.0, ly, label, ui(t, t.fs_body, is_sel), if dim { t.muted } else { t.text });
-        let what = match row {
-            R_STYLE => "the character of every animation",
-            R_TEMPO => "speeds every animation up or down",
-            R_WINDOWS => "when a window appears or closes",
-            R_WORKSPACES => "when you switch to another workspace",
-            R_FADE => "windows, menus and the panel fade in and out",
-            R_BORDER => "the active window's border colour changes smoothly",
-            _ => "workspace switches from the last to the first keep sliding the same way",
-        };
         let what = match () {
-            _ if !dim => what,
+            _ if !dim => what_of(row),
             _ if m.style == "off" => "no effect while Style is Off",
             _ => "only matters when workspaces slide",
         };

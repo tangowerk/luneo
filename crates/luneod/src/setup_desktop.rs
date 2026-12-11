@@ -159,15 +159,32 @@ impl Page {
     }
 }
 
+/// The Setup pages this module draws (KC 2026-12-11: the old Desktop page split by topic).
+pub const PAGES: [&str; 5] = ["desktop", "effects", "power", "agents", "session"];
+
+/// Rows of the open page.
 fn rows(app: &App) -> Vec<Row> {
-    let mut r = vec![Row::WsMode];
-    if crate::wsmap::per_monitor(app) {
-        r.push(Row::WsSlots);
-    } else {
-        r.extend((0..crate::wsmap::monitors(app).len()).map(Row::Grid));
+    rows_of(app, crate::setup::nav_id(app))
+}
+
+fn rows_of(app: &App, page: &str) -> Vec<Row> {
+    match page {
+        "desktop" => {
+            let mut r = vec![Row::WsMode];
+            if crate::wsmap::per_monitor(app) {
+                r.push(Row::WsSlots);
+            } else {
+                r.extend((0..crate::wsmap::monitors(app).len()).map(Row::Grid));
+            }
+            r.extend([Row::Corner(0), Row::Corner(1), Row::Corner(2), Row::Corner(3), Row::CornerDelay, Row::CornerFull, Row::PanelShared, Row::ZoomStep]);
+            r
+        }
+        "effects" => vec![Row::Fade, Row::Dim, Row::HyprAnim, Row::Blur, Row::Focus(0), Row::Focus(1), Row::Focus(2), Row::Focus(3), Row::Focus(4)],
+        "power" => vec![Row::LidDocked, Row::LidAlone, Row::Power(0), Row::Power(1)],
+        "agents" => vec![Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::Agent(3), Row::ClaudeLimits],
+        "session" => vec![Row::Crash, Row::Automount, Row::AppScopes],
+        _ => Vec::new(),
     }
-    r.extend([Row::LidDocked, Row::LidAlone, Row::ZoomStep, Row::Corner(0), Row::Corner(1), Row::Corner(2), Row::Corner(3), Row::CornerDelay, Row::CornerFull, Row::PanelShared, Row::Fade, Row::Dim, Row::HyprAnim, Row::Blur, Row::Focus(0), Row::Focus(1), Row::Focus(2), Row::Focus(3), Row::Focus(4), Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::Agent(3), Row::ClaudeLimits, Row::Power(0), Row::Power(1), Row::Crash, Row::Automount, Row::AppScopes]);
-    r
 }
 
 fn cfg(app: &App) -> &DesktopCfg {
@@ -202,8 +219,71 @@ fn changed(app: &App, r: Row) -> bool {
 }
 
 /// Navigation counts: (settings changed, settings).
-pub fn counts(app: &App) -> (usize, usize) {
-    let r = rows(app);
+/// Label and short description of a row, as painted (search over all settings).
+fn texts(app: &App, r: Row) -> (String, &'static str) {
+    let s = |l: &str, w: &'static str| (l.to_string(), w);
+    match r {
+        Row::WsMode => s("Workspaces", "with more than one monitor"),
+        Row::WsSlots => s("Own workspaces per monitor", "the keys after them: an unplugged monitor's"),
+        Row::Grid(mi) => (crate::wsmap::monitors(app).get(mi).map(|m| m.name.clone()).unwrap_or_default(), "which workspaces it shows"),
+        Row::LidDocked => s("Lid closed, with an external monitor", "e.g. at the desk"),
+        Row::LidAlone => s("Lid closed, laptop alone", "e.g. on the go"),
+        Row::ZoomStep => s("Zoom step", "how much one press zooms in or out"),
+        Row::Agent(i) => s(AGENT_TEXTS[i].0, AGENT_TEXTS[i].1),
+        Row::ClaudeLimits => s("Show my Claude subscription limits", "5-hour and weekly gauges in the panel's status line"),
+        Row::Corner(i) => (format!("Hot corner {}", ["top left", "top right", "bottom left", "bottom right"][i]), "what this corner opens"),
+        Row::CornerDelay => s("Hot corners: wait before opening", "how long the pointer rests in the corner"),
+        Row::CornerFull => s("Hot corners also over fullscreen windows", "games and videos in fullscreen"),
+        Row::Fade => s("Fade in and out", "toasts and the OSD"),
+        Row::Focus(i) => s(FOCUS_TEXTS[i].0, FOCUS_TEXTS[i].1),
+        Row::Dim => s("Darken behind the panel", "the desktop around the open panel"),
+        Row::Blur => s("Blur behind panel, toasts, OSD", "what lies behind them, for translucent themes"),
+        Row::HyprAnim => s("Hyprland animation on top", "Hyprland's layer animation for luneo's surfaces too"),
+        Row::Automount => s("Mount USB sticks and SD cards", "when one is plugged in"),
+        Row::AppScopes => s("Each app in its own scope", "memory per app is visible; when memory runs out, only that app is stopped"),
+        Row::PanelShared => s("Keep other windows usable", "a click beside the open panel focuses that window"),
+        Row::Crash => s("Tell me when a program crashes", "a toast with the program's name"),
+        Row::Power(i) => s(if i == 0 { "Power profile on AC" } else { "Power profile on battery" }, "set when the power source changes"),
+    }
+}
+
+const AGENT_TEXTS: [(&str, &str); 4] = [
+    ("Tell me when a session needs me", "a toast when Claude Code waits for a permission or an answer"),
+    ("Tell me when a session is done", "a toast when Claude Code has finished and waits for the next prompt"),
+    ("With sound", "luneo's notification sound with these toasts (never during do not disturb)"),
+    ("Show where an agent works", "the pointer glides to its target with the agent's name; typing frames the window"),
+];
+
+const FOCUS_TEXTS: [(&str, &str); 5] = [
+    ("Inactive windows grey", "windows without the focus lose colour"),
+    ("Inactive windows darker", "how much darker they get"),
+    ("Flash on focus", "the window that gets the focus lights up briefly"),
+    ("Flash brightness", "how bright the flash is"),
+    ("Flash length", "how long it stays before it fades"),
+];
+
+/// Setup search: the rows of `page`.
+pub fn search(app: &App, page: &str) -> Vec<crate::setup::SearchRow> {
+    rows_of(app, page)
+        .into_iter()
+        .enumerate()
+        .map(|(row, r)| {
+            let (label, what) = texts(app, r);
+            crate::setup::SearchRow { row, label, what: what.to_string() }
+        })
+        .collect()
+}
+
+/// Selects row `i` (a search hit on this page was opened).
+pub fn select(app: &mut App, i: usize) {
+    let n = rows(app).len();
+    let p = &mut app.ui.setup.desktop;
+    p.reset_view();
+    p.sel = i.min(n.saturating_sub(1));
+}
+
+pub fn counts(app: &App, page: &str) -> (usize, usize) {
+    let r = rows_of(app, page);
     let grid = r.iter().any(|x| matches!(x, Row::Grid(_)));
     let others: Vec<Row> = r.into_iter().filter(|x| !matches!(x, Row::Grid(_))).collect();
     let n = others.iter().filter(|x| changed(app, **x)).count() + usize::from(grid && !cfg(app).workspaces.is_empty());
@@ -586,6 +666,7 @@ pub fn snapshot_state(app: &mut App, which: &str) {
     app.ui.setup.desktop.sel = match which {
         "-end" => list.len() - 1,
         "-effects" => list.iter().position(|r| *r == Row::Focus(4)).unwrap_or(0),
+        "-power" | "-agents" => 1,
         _ => 0,
     };
     app.ui.setup.desktop.col = 2;
@@ -625,8 +706,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         Row::ZoomStep => Some("Zoom · Super+Ctrl and the keys right of 0"),
         Row::Corner(0) => Some("Hot corners · push the pointer into a screen corner"),
         Row::PanelShared => Some("Panel"),
-        Row::Fade => Some("Effects · panel, toasts, OSD"),
-        Row::Focus(0) => Some("Focus · the active window and the others"),
+        Row::Fade => Some("luneo's surfaces · panel, toasts, OSD"),
+        Row::Focus(0) => Some("Window focus · the active window and the others"),
         Row::Agent(0) => Some("Agents · Claude Code sessions (panel, right column)"),
         Row::Power(0) => Some("Power profile · set when the power source changes"),
         Row::Crash => Some("Crashes"),
@@ -759,12 +840,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 meaning(c, "Super+Ctrl+´ zooms in, Super+Ctrl+ß out, Super+Ctrl+0 back to normal");
             }
             Row::Agent(i) => {
-                let (l, w) = [
-                    ("Tell me when a session needs me", "a toast when Claude Code waits for a permission or an answer"),
-                    ("Tell me when a session is done", "a toast when Claude Code has finished and waits for the next prompt"),
-                    ("With sound", "luneo's notification sound with these toasts (never during do not disturb)"),
-                    ("Show where an agent works", "the pointer glides to its target with the agent's name; typing frames the window"),
-                ][i];
+                let (l, w) = AGENT_TEXTS[i];
                 c.text(lx + 36.0, ly, l, label_f, t.text);
                 what(c, w);
                 toggle(c, t, vx, ly, agent_val(&app.core.config.agents, i));
@@ -815,13 +891,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             Row::Focus(i) => {
                 let f = &app.core.config.focus;
                 let v = focus_val(f, i);
-                let (l, w) = [
-                    ("Inactive windows grey", "windows without the focus lose colour"),
-                    ("Inactive windows darker", "how much darker they get"),
-                    ("Flash on focus", "the window that gets the focus lights up briefly"),
-                    ("Flash brightness", "how bright the flash is"),
-                    ("Flash length", "how long it stays before it fades"),
-                ][i];
+                let (l, w) = FOCUS_TEXTS[i];
                 c.text(lx + 36.0, ly, l, label_f, t.text);
                 what(c, w);
                 if i == 2 {

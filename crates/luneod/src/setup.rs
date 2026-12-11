@@ -20,6 +20,8 @@ use crate::theme::Theme;
 
 const NAV_W: f32 = 232.0;
 const NAV_ROW: f32 = 25.0;
+/// Height of a topic heading in the navigation.
+const TOPIC_H: f32 = 22.0;
 pub(crate) const ROW_H: f32 = 30.0;
 pub(crate) const SUB_H: f32 = 26.0;
 pub(crate) const DETAIL_H: f32 = 72.0;
@@ -56,6 +58,8 @@ enum Kind {
     Text,
     /// Fixed values with their own labels; `true`: ←→ cycles through them.
     Pick(Vec<(String, Json)>, bool),
+    /// A search hit on one of luneo's own pages: its row there (Enter opens the page on it).
+    Link(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -118,8 +122,10 @@ struct ColourEd {
 struct Nav {
     id: &'static str,
     label: &'static str,
-    /// Hyprland sections shown here; empty: still to come.
-    sections: &'static [&'static str],
+    /// Topic heading above the first page of a topic (KC 2026-12-11: sorted by topics).
+    topic: &'static str,
+    /// Hyprland options of the page come from [`CURATED`]; the other pages draw themselves.
+    hypr: bool,
 }
 
 /// Id and label of navigation entry `i` (panel:rows).
@@ -127,40 +133,118 @@ pub fn nav_info(i: usize) -> Option<(&'static str, &'static str)> {
     NAV.get(i).map(|n| (n.id, n.label))
 }
 
-const NAV: [Nav; 30] = [
-    Nav { id: "general", label: "General", sections: &["general"] },
-    Nav { id: "decoration", label: "Decoration", sections: &["decoration"] },
-    Nav { id: "input", label: "Input", sections: &["input", "input-capture"] },
-    Nav { id: "gestures", label: "Gestures", sections: &["gestures"] },
-    Nav { id: "cursor", label: "Cursor", sections: &["cursor"] },
-    Nav { id: "group", label: "Groups", sections: &["group"] },
-    Nav { id: "misc", label: "Misc", sections: &["misc"] },
-    Nav { id: "binds", label: "Bind behaviour", sections: &["binds"] },
-    Nav { id: "layouts", label: "Layouts", sections: &["layout", "dwindle", "master", "scrolling"] },
-    Nav { id: "layers", label: "Layers", sections: &["layers"] },
-    Nav { id: "render", label: "Render", sections: &["render", "opengl"] },
-    Nav { id: "xwayland", label: "XWayland", sections: &["xwayland"] },
-    Nav { id: "ecosystem", label: "Ecosystem", sections: &["ecosystem"] },
-    Nav { id: "monitors", label: "Monitors", sections: &["monitors"] },
-    Nav { id: "keys", label: "Keys", sections: &["keys"] },
-    Nav { id: "rules", label: "Rules", sections: &["rules"] },
-    Nav { id: "workspaces", label: "Workspaces", sections: &["workspaces"] },
-    Nav { id: "animations", label: "Animations", sections: &["animations"] },
-    Nav { id: "autostart", label: "Autostart", sections: &["autostart"] },
-    Nav { id: "env", label: "Environment", sections: &["env"] },
-    Nav { id: "advanced", label: "Advanced", sections: &["debug", "experimental", "quirks"] },
-    Nav { id: "desktop", label: "Desktop", sections: &["desktop"] },
-    Nav { id: "idle", label: "Idle", sections: &["idle"] },
-    Nav { id: "dictation", label: "Dictation", sections: &["dictation"] },
-    Nav { id: "ai", label: "AI", sections: &["ai"] },
-    Nav { id: "whatsapp", label: "WhatsApp", sections: &["whatsapp"] },
-    Nav { id: "battery", label: "Battery", sections: &["battery"] },
-    Nav { id: "fingerprint", label: "Fingerprint", sections: &["fingerprint"] },
-    Nav { id: "system", label: "System", sections: &["system"] },
-    Nav { id: "", label: "", sections: &[] },
+const fn nav(id: &'static str, label: &'static str, topic: &'static str, hypr: bool) -> Nav {
+    Nav { id, label, topic, hypr }
+}
+
+const NAV: [Nav; 25] = [
+    nav("windows", "Windows", "Look", true),
+    nav("effects", "Effects", "", false),
+    nav("animations", "Animations", "", false),
+    nav("cursor", "Pointer", "", true),
+    nav("layouts", "Layout", "Windows", true),
+    nav("focus", "Focus", "", true),
+    nav("rules", "Rules", "", false),
+    nav("desktop", "Desktop", "Desktop", false),
+    nav("workspaces", "Workspace rules", "", false),
+    nav("monitors", "Monitors", "", false),
+    nav("input", "Keyboard & mouse", "Input", true),
+    nav("gestures", "Gestures", "", true),
+    nav("keys", "Keys", "", false),
+    nav("idle", "Idle", "Power", false),
+    nav("power", "Power & lid", "", false),
+    nav("battery", "Battery", "", false),
+    nav("ai", "AI", "Assistants", false),
+    nav("agents", "Agents", "", false),
+    nav("dictation", "Dictation", "", false),
+    nav("whatsapp", "WhatsApp", "", false),
+    nav("session", "Programs & drives", "System", false),
+    nav("autostart", "Autostart", "", false),
+    nav("env", "Environment", "", false),
+    nav("fingerprint", "Fingerprint", "", false),
+    nav("system", "System check", "", false),
 ];
-/// NAV entries in the Hyprland block (the rest of the list is the luneo block).
-const HYPR_NAV: usize = 21;
+
+/// The Hyprland options worth a place in Setup, in page order, with their sub-heading (KC
+/// 2026-12-11: only sensible ones, inside the topics; the rest stays in luneo.toml).
+const CURATED: &[(&str, &str, &str)] = &[
+    ("general:gaps_in", "windows", "Gaps and borders"),
+    ("general:gaps_out", "windows", "Gaps and borders"),
+    ("general:border_size", "windows", "Gaps and borders"),
+    ("general:col.active_border", "windows", "Gaps and borders"),
+    ("general:col.inactive_border", "windows", "Gaps and borders"),
+    ("decoration:rounding", "windows", "Gaps and borders"),
+    ("decoration:active_opacity", "windows", "Transparency"),
+    ("decoration:inactive_opacity", "windows", "Transparency"),
+    ("decoration:fullscreen_opacity", "windows", "Transparency"),
+    ("decoration:shadow:enabled", "windows", "Shadow"),
+    ("decoration:shadow:range", "windows", "Shadow"),
+    ("decoration:shadow:color", "windows", "Shadow"),
+    ("decoration:blur:enabled", "windows", "Blur"),
+    ("decoration:blur:size", "windows", "Blur"),
+    ("decoration:blur:passes", "windows", "Blur"),
+    ("decoration:dim_inactive", "windows", "Dimming"),
+    ("decoration:dim_strength", "windows", "Dimming"),
+    ("decoration:dim_special", "windows", "Dimming"),
+    ("xwayland:force_zero_scaling", "windows", "X11 apps"),
+    ("cursor:inactive_timeout", "cursor", ""),
+    ("cursor:hide_on_key_press", "cursor", ""),
+    ("cursor:no_warps", "cursor", ""),
+    ("cursor:warp_on_change_workspace", "cursor", ""),
+    ("cursor:no_hardware_cursors", "cursor", "Troubleshooting"),
+    ("general:layout", "layouts", ""),
+    ("layout:single_window_aspect_ratio", "layouts", ""),
+    ("master:orientation", "layouts", "Master"),
+    ("master:mfact", "layouts", "Master"),
+    ("master:new_status", "layouts", "Master"),
+    ("dwindle:preserve_split", "layouts", "Dwindle"),
+    ("dwindle:force_split", "layouts", "Dwindle"),
+    ("scrolling:column_width", "layouts", "Scrolling"),
+    ("scrolling:direction", "layouts", "Scrolling"),
+    ("input:follow_mouse", "focus", ""),
+    ("input:mouse_refocus", "focus", ""),
+    ("input:focus_on_close", "focus", ""),
+    ("misc:focus_on_activate", "focus", ""),
+    ("misc:mouse_move_focuses_monitor", "focus", ""),
+    ("binds:workspace_back_and_forth", "focus", "Workspaces"),
+    ("binds:allow_workspace_cycles", "focus", "Workspaces"),
+    ("misc:initial_workspace_tracking", "focus", "Workspaces"),
+    ("general:resize_on_border", "focus", "Moving and resizing"),
+    ("general:snap:enabled", "focus", "Moving and resizing"),
+    ("misc:enable_swallow", "focus", "Other"),
+    ("misc:middle_click_paste", "focus", "Other"),
+    ("input:kb_layout", "input", "Keyboard"),
+    ("input:kb_variant", "input", "Keyboard"),
+    ("input:kb_options", "input", "Keyboard"),
+    ("input:repeat_rate", "input", "Keyboard"),
+    ("input:repeat_delay", "input", "Keyboard"),
+    ("input:numlock_by_default", "input", "Keyboard"),
+    ("input:sensitivity", "input", "Mouse"),
+    ("input:accel_profile", "input", "Mouse"),
+    ("input:natural_scroll", "input", "Mouse"),
+    ("input:scroll_factor", "input", "Mouse"),
+    ("input:left_handed", "input", "Mouse"),
+    ("input:touchpad:natural_scroll", "input", "Touchpad"),
+    ("input:touchpad:tap-to-click", "input", "Touchpad"),
+    ("input:touchpad:disable_while_typing", "input", "Touchpad"),
+    ("input:touchpad:scroll_factor", "input", "Touchpad"),
+    ("input:touchpad:clickfinger_behavior", "input", "Touchpad"),
+    ("input:touchpad:drag_lock", "input", "Touchpad"),
+    ("gestures:workspace_swipe_distance", "gestures", ""),
+    ("gestures:workspace_swipe_invert", "gestures", ""),
+    ("gestures:workspace_swipe_create_new", "gestures", ""),
+    ("gestures:workspace_swipe_forever", "gestures", ""),
+    ("gestures:workspace_swipe_cancel_ratio", "gestures", ""),
+    ("gestures:workspace_swipe_touch", "gestures", ""),
+];
+
+/// A row of one of luneo's own pages for the search over all settings: its index in the page's
+/// rows, label and short description as painted.
+pub struct SearchRow {
+    pub row: usize,
+    pub label: String,
+    pub what: String,
+}
 
 #[derive(Default)]
 pub struct State {
@@ -209,7 +293,7 @@ fn unfiltered_page(app: &App, ids: &[&str]) -> bool {
 }
 
 fn desktop_page(app: &App) -> bool {
-    unfiltered_page(app, &["desktop"])
+    unfiltered_page(app, &crate::setup_desktop::PAGES)
 }
 
 fn idle_page(app: &App) -> bool {
@@ -267,10 +351,6 @@ impl State {
     fn keys_reset(&mut self) {
         self.keys.reset_view();
     }
-}
-
-fn nav_of(section: &str) -> &'static str {
-    NAV.iter().find(|n| n.sections.contains(&section)).map_or("misc", |n| n.id)
 }
 
 fn humanize(key: &str) -> String {
@@ -379,16 +459,9 @@ pub fn load(app: &mut App) {
     let mut opts = Vec::new();
     for d in descs.as_array().into_iter().flatten() {
         let Some(name) = d["name"].as_str() else { continue };
-        let parts: Vec<&str> = name.split(':').collect();
-        let section = parts[0];
-        let nav = nav_of(section);
-        let group = NAV.iter().find(|n| n.id == nav).is_some_and(|n| n.sections.len() > 1 && n.id != "advanced");
-        let mut subs: Vec<String> = Vec::new();
-        if group || nav == "advanced" {
-            subs.push(humanize(section));
-        }
-        subs.extend(parts[1..parts.len() - 1].iter().map(|s| humanize(s)));
-        let key = parts[parts.len() - 1];
+        // Only the curated options (the rest is set in luneo.toml).
+        let Some(&(_, nav, sub)) = CURATED.iter().find(|(n, _, _)| *n == name) else { continue };
+        let key = name.rsplit(':').next().unwrap_or(name);
         opts.push(Opt {
             name: name.to_string(),
             desc: d["description"].as_str().unwrap_or_default().to_string(),
@@ -398,18 +471,17 @@ pub fn load(app: &mut App) {
             max: d["max"].as_f64(),
             kind: kind_of(name, d, types.get(&name.replace(':', "."))),
             nav,
-            sub: subs.join(" › "),
+            sub: sub.to_string(),
             label: humanize(key),
             mon: None,
         });
     }
-    // Stable order: navigation order, then Hyprland's own order within a section.
-    let pos = |o: &Opt| NAV.iter().position(|n| n.id == o.nav).unwrap_or(99);
-    opts.sort_by_key(|o| (pos(o), o.sub.is_empty().then_some(0).unwrap_or(1)));
+    // The curated order.
+    opts.sort_by_key(|o| CURATED.iter().position(|(n, _, _)| *n == o.name).unwrap_or(usize::MAX));
     let s = &mut app.ui.setup;
     s.opts = opts;
     s.error = None;
-    if NAV[s.nav].sections.is_empty() {
+    if s.nav >= NAV.len() {
         s.nav = 0;
     }
     load_monitors(app);
@@ -793,13 +865,61 @@ fn page_hits(q: &str) -> Vec<usize> {
         return Vec::new();
     }
     (0..NAV.len())
-        .filter(|&i| !NAV[i].sections.is_empty() && NAV[i].id != "advanced")
+        .filter(|&i| !NAV[i].hypr)
         .filter(|&i| {
             let extra = PAGE_WORDS.iter().find(|(id, _)| *id == NAV[i].id).map_or("", |(_, w)| w);
             let hay = format!("{} {} {extra}", NAV[i].label, NAV[i].id).to_lowercase();
             words.iter().all(|w| hay.split_whitespace().any(|h| h.starts_with(w)))
         })
         .collect()
+}
+
+/// The rows of luneo's own pages as search entries.
+fn link_opts(app: &App) -> Vec<Opt> {
+    let mut v = Vec::new();
+    for n in NAV.iter().filter(|n| !n.hypr) {
+        let rows = match n.id {
+            id if crate::setup_desktop::PAGES.contains(&id) => crate::setup_desktop::search(app, id),
+            "idle" => crate::setup_idle::search(app),
+            "dictation" => crate::setup_dictate::search(app),
+            "whatsapp" => crate::setup_whatsapp::search(app),
+            "ai" => crate::setup_ai::search(app),
+            "battery" | "fingerprint" => crate::setup_device::search(app, n.id),
+            "animations" => crate::setup_anim::search(app),
+            _ => continue,
+        };
+        v.extend(rows.into_iter().filter(|r| !r.label.is_empty()).map(|r| Opt {
+            name: String::new(),
+            desc: r.what,
+            def: Json::Null,
+            cur: Json::Null,
+            min: None,
+            max: None,
+            kind: Kind::Link(r.row),
+            nav: n.id,
+            sub: String::new(),
+            label: r.label,
+            mon: None,
+        }));
+    }
+    v
+}
+
+/// Opens the page of a search hit on one of luneo's own pages, on its row.
+fn open_link(app: &mut App, nav: &str, row: usize) {
+    let Some(i) = NAV.iter().position(|n| n.id == nav) else { return };
+    open_page(app, i);
+    app.ui.setup.opts.retain(|o| !matches!(o.kind, Kind::Link(_)));
+    match nav {
+        id if crate::setup_desktop::PAGES.contains(&id) => crate::setup_desktop::select(app, row),
+        "idle" => crate::setup_idle::select(app, row),
+        "dictation" => crate::setup_dictate::select(app, row),
+        "whatsapp" => crate::setup_whatsapp::select(app, row),
+        "ai" => crate::setup_ai::select(app, row),
+        "battery" | "fingerprint" => crate::setup_device::select(app, row),
+        "animations" => crate::setup_anim::select(app, row),
+        _ => {}
+    }
 }
 
 /// Opens page `i` (navigation click, Enter on a page found by the filter): the filter clears.
@@ -839,9 +959,6 @@ fn rows(app: &App) -> Vec<usize> {
         return (0..s.opts.len())
             .filter(|&i| {
                 let o = &s.opts[i];
-                if o.nav == "advanced" {
-                    return false;
-                }
                 let hay = format!("{} {} {} {}", o.label, o.name, o.desc, o.sub).to_lowercase();
                 words.iter().all(|w| hay.contains(w))
             })
@@ -946,6 +1063,9 @@ fn show(o: &Opt, v: &Json) -> String {
 /// Writes `value` (TOML-shaped JSON; None: back to luneo's default) for `o`.
 fn set(app: &mut App, idx: usize, value: Option<Json>) {
     let Some(o) = app.ui.setup.opts.get(idx).cloned() else { return };
+    if matches!(o.kind, Kind::Link(_)) {
+        return;
+    }
     if let Some(field) = o.mon {
         return set_mon(app, field, value);
     }
@@ -1058,6 +1178,7 @@ fn gaps_now(o: &Opt) -> Vec<i64> {
 fn step(app: &mut App, idx: usize, dir: i64, big: bool) -> bool {
     let Some(o) = app.ui.setup.opts.get(idx).cloned() else { return false };
     let v = match &o.kind {
+        Kind::Link(_) => return false,
         Kind::Bool => json!(dir > 0),
         Kind::Int | Kind::Float => {
             let cur = o.cur.as_f64().unwrap_or(0.0);
@@ -1114,6 +1235,10 @@ fn step(app: &mut App, idx: usize, dir: i64, big: bool) -> bool {
 fn open_editor(app: &mut App, idx: usize) {
     let Some(o) = app.ui.setup.opts.get(idx).cloned() else { return };
     let edit = match &o.kind {
+        Kind::Link(row) => {
+            open_link(app, o.nav, *row);
+            return;
+        }
         Kind::Bool => {
             set(app, idx, Some(json!(!o.cur.as_bool().unwrap_or(false))));
             return;
@@ -1322,33 +1447,27 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
         (Focus::List, Keysym::Up) if mon_page && s.sel == 0 => s.focus = Focus::Arrange,
         (Focus::Nav, Keysym::Down | Keysym::Up) => {
             let d: i64 = if k.sym == Keysym::Down { 1 } else { -1 };
-            let mut i = s.nav as i64;
-            loop {
-                i += d;
-                if i < 0 || i as usize >= NAV.len() {
-                    break;
+            let i = s.nav as i64 + d;
+            if i >= 0 && (i as usize) < NAV.len() {
+                if NAV[i as usize].id == "keys" {
+                    s.keys_reset();
                 }
-                if !NAV[i as usize].sections.is_empty() {
-                    if NAV[i as usize].id == "keys" {
-                        s.keys_reset();
-                    }
-                    s.lists.reset_view();
-                    s.anim.reset_view();
-                    s.desktop.reset_view();
-                    s.idle.reset_view();
-                    s.dictate.reset_view();
-                    s.whatsapp.reset_view();
-                    s.ai.reset_view();
-                    s.system.reset_view();
-                    s.nav = i as usize;
-                    s.sel = 0;
-                    s.scroll.set(0);
-                    let id = NAV[i as usize].id;
-                    crate::setup_lists::load(app, id);
-                    crate::setup_system::load(app, id);
-                    crate::setup_device::load(app, id);
-                    return true;
-                }
+                s.lists.reset_view();
+                s.anim.reset_view();
+                s.desktop.reset_view();
+                s.idle.reset_view();
+                s.dictate.reset_view();
+                s.whatsapp.reset_view();
+                s.ai.reset_view();
+                s.system.reset_view();
+                s.nav = i as usize;
+                s.sel = 0;
+                s.scroll.set(0);
+                let id = NAV[i as usize].id;
+                crate::setup_lists::load(app, id);
+                crate::setup_system::load(app, id);
+                crate::setup_device::load(app, id);
+                return true;
             }
         }
         (Focus::Nav, Keysym::Right | Keysym::Return | Keysym::KP_Enter) => {
@@ -1647,7 +1766,7 @@ pub fn click(app: &mut App, hit: &Hit, x: f32, y: f32) {
                 s.drag = Some((i, x, y, x, y));
             }
         }
-        Hit::SetupNav(i) if !NAV[i].sections.is_empty() => open_page(app, i),
+        Hit::SetupNav(i) if i < NAV.len() => open_page(app, i),
         Hit::SetupRow(r) => {
             let s = &mut app.ui.setup;
             let again = s.sel == r && s.focus == Focus::List;
@@ -1791,7 +1910,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     let list_counts: Vec<(&str, (usize, usize))> =
         ["rules", "workspaces", "autostart", "env"].iter().map(|id| (*id, crate::setup_lists::counts(app, id))).collect();
     let anim_counts = crate::setup_anim::counts(app);
-    let desktop_counts = crate::setup_desktop::counts(app);
     let idle_counts = crate::setup_idle::counts(app);
     let dictate_counts = crate::setup_dictate::counts(app);
     let whatsapp_counts = crate::setup_whatsapp::counts(app);
@@ -1803,8 +1921,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         if id == "animations" {
             return Some(anim_counts);
         }
-        if id == "desktop" {
-            return Some(desktop_counts);
+        if crate::setup_desktop::PAGES.contains(&id) {
+            return Some(crate::setup_desktop::counts(app, id));
         }
         if id == "idle" {
             return Some(idle_counts);
@@ -1851,19 +1969,16 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         id if list_count(id).is_some() => list_count(id).map_or(0, |c| c.1),
         _ => s.opts.iter().filter(|o| o.nav == id).count(),
     };
-    // Rows shrink a little when the card is too low for every entry (two group headers of 26).
-    let entries = NAV.iter().filter(|n| !n.id.is_empty()).count() as f32;
-    let nav_row = ((h - 10.0 - 52.0 - 6.0) / entries).clamp(20.0, NAV_ROW);
+    // Rows shrink a little when the card is too low for every entry (topic headings of TOPIC_H).
+    let topics = NAV.iter().filter(|n| !n.topic.is_empty()).count() as f32;
+    let entries = NAV.len() as f32;
+    let nav_row = ((h - 10.0 - topics * TOPIC_H - 6.0) / entries).clamp(18.0, NAV_ROW);
     for (i, n) in NAV.iter().enumerate() {
-        if n.id.is_empty() {
-            continue;
+        if !n.topic.is_empty() {
+            c.text(x + 18.0, ny + TOPIC_H / 2.0 + 2.0, &upper(t, n.topic), lf, t.faint);
+            ny += TOPIC_H;
         }
-        if i == 0 || i == HYPR_NAV {
-            ny += 4.0;
-            c.text(x + 18.0, ny + 8.0, &upper(t, if i == 0 { "Hyprland" } else { "luneo" }), lf, t.faint);
-            ny += 22.0;
-        }
-        let soon = n.sections.is_empty();
+        let soon = false;
         let on = i == s.nav && !searching;
         if on {
             if s.focus == Focus::Nav { selection(c, t, x, ny, NAV_W, nav_row) } else { c.rect(x, ny, NAV_W, nav_row, t.surface_2) }
@@ -2032,6 +2147,11 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         if o.theme_owned() {
             meta.push_str(" · set by the theme, a theme switch sets it again");
         }
+        if let Kind::Link(_) = o.kind {
+            let label = NAV.iter().find(|n| n.id == o.nav).map_or("", |n| n.label);
+            c.text(lx + 20.0, dy + 50.0, &format!("enter opens {label} on this setting"), mf, t.faint);
+            return;
+        }
         let meta = fit(c, &meta, mf, lw - 40.0 - right_w);
         c.text(lx + 20.0, dy + 50.0, &meta, mf, t.faint);
         let def = defaults_value(o)
@@ -2068,6 +2188,12 @@ fn paint_row(c: &mut Canvas, t: &Theme, app: &App, o: &Opt, r: usize, x: f32, y:
     let mut right = x + w - 20.0;
     // Value / editor preview.
     match &o.kind {
+        Kind::Link(_) => {
+            let sf = ui(t, t.fs_small, false);
+            let lw = c.measure("open ›", sf);
+            c.text(right - lw, cy, "open ›", sf, if sel { t.accent } else { t.muted });
+            right -= lw + 12.0;
+        }
         Kind::Bool => {
             let on = o.cur.as_bool().unwrap_or(false);
             let (tw, th) = (34.0, 16.0);
@@ -2289,7 +2415,11 @@ pub fn lists_config_changed(app: &mut App) {
 pub fn query_changed(app: &mut App) {
     crate::setup_keys::query_changed(app);
     crate::setup_lists::query_changed(app);
+    // The search covers luneo's own pages row by row (KC 2026-12-11); rows() filters them.
+    let links = if query(app).is_empty() { Vec::new() } else { link_opts(app) };
     let s = &mut app.ui.setup;
+    s.opts.retain(|o| !matches!(o.kind, Kind::Link(_)));
+    s.opts.extend(links);
     s.sel = 0;
     s.scroll.set(0);
     s.edit = None;
@@ -2343,7 +2473,13 @@ pub fn snapshot_state(app: &mut App, which: &str) {
     }
     if let Some(rest) = which.strip_prefix("desktop") {
         let s = &mut app.ui.setup;
-        s.nav = NAV.iter().position(|n| n.id == "desktop").unwrap_or(0);
+        // desktop-<page> shows one of the pages split from Desktop; -end the last row of the last.
+        let page = match rest.strip_prefix('-') {
+            Some("end") => "session",
+            Some(p) if crate::setup_desktop::PAGES.contains(&p) => p,
+            _ => "desktop",
+        };
+        s.nav = NAV.iter().position(|n| n.id == page).unwrap_or(0);
         s.focus = Focus::List;
         crate::setup_desktop::snapshot_state(app, rest);
         return;
@@ -2388,8 +2524,8 @@ pub fn snapshot_state(app: &mut App, which: &str) {
         return;
     }
     let (nav, name) = match which {
-        "colour" => ("general", "general:col.active_border"),
-        "menu" => ("general", "general:layout"),
+        "colour" => ("windows", "general:col.active_border"),
+        "menu" => ("layouts", "general:layout"),
         _ => return,
     };
     let s = &mut app.ui.setup;

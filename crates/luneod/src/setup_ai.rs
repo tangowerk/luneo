@@ -109,6 +109,36 @@ fn rows(app: &App) -> Vec<Row> {
     r
 }
 
+/// A row's label and short description, as `paint` draws them (a provider's key state left out).
+fn texts(app: &App, r: &Row) -> (String, String) {
+    match r {
+        Row::Provider(name) => {
+            let what = app.core.config.ai.providers.get(name).map(kind_label).unwrap_or_default();
+            (name.clone(), what.to_string())
+        }
+        Row::Add => ("Add a provider".into(), "local models or a cloud API".into()),
+        Row::Use(f) => (FUNCS[*f].1.into(), FUNCS[*f].2.into()),
+        Row::Warm => ("Keep Claude Code ready".into(), "panel questions with the Claude Code provider".into()),
+    }
+}
+
+/// Setup search (KC 2026-12-11): each row's label and short description as painted, with its
+/// index in `rows`.
+pub fn search(app: &App) -> Vec<crate::setup::SearchRow> {
+    rows(app).iter().enumerate().map(|(row, r)| {
+        let (label, what) = texts(app, r);
+        crate::setup::SearchRow { row, label, what }
+    }).collect()
+}
+
+/// Selects row `i` (a search hit on this page was opened).
+pub fn select(app: &mut App, i: usize) {
+    let n = rows(app).len();
+    let p = &mut app.ui.setup.ai;
+    p.reset_view();
+    p.sel = i.min(n.saturating_sub(1));
+}
+
 /// Navigation counts: (functions set to a provider of their own, functions).
 pub fn counts(app: &App) -> (usize, usize) {
     let a = &app.core.config.ai;

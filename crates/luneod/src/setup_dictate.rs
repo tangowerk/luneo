@@ -66,6 +66,43 @@ fn rows(app: &App) -> Vec<Row> {
     r
 }
 
+/// A row's label and short description, as `paint` draws them.
+fn texts(r: &Row) -> (String, &'static str) {
+    let (l, w) = match r {
+        Row::Enabled => ("Dictation", "speech to text where you are typing"),
+        Row::Service => ("Speech service", "luneo-stt, on the NPU"),
+        Row::Language => ("Language", "what you speak"),
+        Row::Preview => ("Live words", "the words so far, in the display"),
+        Row::Segment => ("Text after a pause of", "typed while you go on speaking"),
+        Row::Send => ("Send in the panel", "like Enter, after the dictation"),
+        Row::Tap => ("Tap the key", "a short press instead of holding"),
+        Row::Silence => ("Microphone dictation ends after", "a pause once you have spoken"),
+        Row::Margin => ("Speech above room noise", "lower: quiet speech counts too"),
+        Row::MaxLen => ("Longest recording", "a dictation stops by itself after this"),
+        Row::Warm => ("Warm up at login", "first dictation ~1 s quicker"),
+        Row::Replace(from) => return (from.clone(), "as recognised"),
+        Row::AddReplace => ("Add a replacement", "a word recognised wrong"),
+    };
+    (l.into(), w)
+}
+
+/// Setup search (KC 2026-12-11): each row's label and short description as painted, with its
+/// index in `rows`.
+pub fn search(app: &App) -> Vec<crate::setup::SearchRow> {
+    rows(app).iter().enumerate().map(|(row, r)| {
+        let (label, what) = texts(r);
+        crate::setup::SearchRow { row, label, what: what.into() }
+    }).collect()
+}
+
+/// Selects row `i` (a search hit on this page was opened).
+pub fn select(app: &mut App, i: usize) {
+    let n = rows(app).len();
+    let p = &mut app.ui.setup.dictate;
+    p.reset_view();
+    p.sel = i.min(n.saturating_sub(1));
+}
+
 fn changed(app: &App, r: &Row) -> bool {
     let (c, d) = (cfg(app), DictationCfg::default());
     match r {

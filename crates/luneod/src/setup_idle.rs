@@ -94,6 +94,53 @@ fn rows(_: &App) -> Vec<Row> {
     r
 }
 
+/// A row's label and short description, as `paint` draws them.
+fn texts(r: Row) -> (&'static str, &'static str) {
+    match r {
+        Row::Enabled => ("Act when I'm away", "the steps below, after their times"),
+        Row::Time(_, k) => (
+            ["Screensaver after", "Lock after", "Displays off after", "Suspend after", "Hibernate after"][k],
+            if k == 4 { "time in suspend before it goes to disk" } else { "without keyboard or mouse input" },
+        ),
+        Row::LockBeforeSleep => ("Lock before sleep", "menu, lid and system suspend too"),
+        Row::ShowNow => ("Show now", "with these settings"),
+        Row::Slider(k) => [
+            ("Activity", "how often neurons fire"),
+            ("Chaos", "drift, weather and new connections"),
+            ("Density", "how many neurons"),
+        ][k],
+        Row::Clock => ("Clock", "time and date in a corner"),
+        Row::Fps(b) => (if b { "Frame rate on battery" } else { "Frame rate on AC" }, "smoother costs more power"),
+    }
+}
+
+/// Setup search (KC 2026-12-11): each row's label and short description as painted, with its
+/// index in `rows`.
+pub fn search(app: &App) -> Vec<crate::setup::SearchRow> {
+    rows(app)
+        .into_iter()
+        .enumerate()
+        .map(|(row, r)| {
+            let (label, what) = texts(r);
+            // The AC/battery split is only in the page's headings: name it in the hit.
+            let label = match r {
+                Row::Time(b, _) => format!("{label} ({})", if b { "on battery" } else { "on AC" }),
+                Row::Slider(_) | Row::Clock => format!("Screensaver: {}", label.to_lowercase()),
+                _ => label.to_string(),
+            };
+            crate::setup::SearchRow { row, label, what: what.into() }
+        })
+        .collect()
+}
+
+/// Selects row `i` (a search hit on this page was opened).
+pub fn select(app: &mut App, i: usize) {
+    let n = rows(app).len();
+    let p = &mut app.ui.setup.idle;
+    p.reset_view();
+    p.sel = i.min(n.saturating_sub(1));
+}
+
 fn times(app: &App, battery: bool) -> &IdleTimes {
     if battery { &app.core.config.idle.battery } else { &app.core.config.idle.ac }
 }

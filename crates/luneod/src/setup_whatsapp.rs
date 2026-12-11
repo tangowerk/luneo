@@ -50,6 +50,46 @@ fn rows(app: &App) -> Vec<Row> {
     if linked(app) { vec![Row::Status, Row::Notify, Row::Receipts, Row::Suggest, Row::Drafts, Row::MarkAi, Row::Transcribe, Row::Control, Row::Unlink] } else { vec![Row::Status, Row::Link] }
 }
 
+/// A row's label and short description, as `paint` draws them.
+fn texts(app: &App, r: Row) -> (String, String) {
+    let (l, w) = match r {
+        Row::Status => ("Account", "your own WhatsApp account"),
+        Row::Link => {
+            let qr = app.core.whatsapp.qr.as_ref().is_some_and(|q| q.until > std::time::Instant::now());
+            (if qr { "Scan the code" } else { "Link this desktop" }, "as a linked device, like WhatsApp Web")
+        }
+        Row::Notify => ("Notifications", "a toast per new message, with Reply"),
+        Row::Receipts => ("Read receipts", "when you open a chat in the panel"),
+        Row::Suggest => ("Reply suggestions", "tab in a chat: the AI drafts your answer"),
+        Row::Drafts => ("Drafts in notifications", "a new message gets a reply draft: 🤖 Send"),
+        Row::MarkAi => ("Mark AI replies", "messages the AI wrote and you sent unchanged"),
+        Row::Transcribe => ("Voice messages as text", "transcribed when they arrive or show"),
+        Row::Control => {
+            let word = &app.core.config.whatsapp.control_word;
+            return ("Control from your phone".into(), format!("write \"{word} status\" in your own chat"));
+        }
+        Row::Unlink => ("Unlink", "log this desktop out of your account"),
+    };
+    (l.into(), w.into())
+}
+
+/// Setup search (KC 2026-12-11): each row's label and short description as painted, with its
+/// index in `rows`.
+pub fn search(app: &App) -> Vec<crate::setup::SearchRow> {
+    rows(app).into_iter().enumerate().map(|(row, r)| {
+        let (label, what) = texts(app, r);
+        crate::setup::SearchRow { row, label, what }
+    }).collect()
+}
+
+/// Selects row `i` (a search hit on this page was opened).
+pub fn select(app: &mut App, i: usize) {
+    let n = rows(app).len();
+    let p = &mut app.ui.setup.whatsapp;
+    p.reset_view();
+    p.sel = i.min(n.saturating_sub(1));
+}
+
 /// Navigation counts: (settings changed, settings).
 pub fn counts(app: &App) -> (usize, usize) {
     let (c, d) = (&app.core.config.whatsapp, crate::config::WhatsappCfg::default());

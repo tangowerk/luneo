@@ -75,6 +75,41 @@ fn rows(app: &App) -> Vec<Row> {
     rows_of(app, nav_id(app))
 }
 
+/// A row's label and short description, as `paint` draws them.
+fn texts(app: &App, r: Row) -> (String, String) {
+    let fp = &app.core.fingerprint;
+    let (l, w): (String, String) = match r {
+        Row::NoBattery => ("Charge limit".into(), "this battery has no charge thresholds".into()),
+        Row::Stop => ("Stop charging at".into(), "keeps the battery healthy when mostly plugged in".into()),
+        Row::Start => ("Start charging below".into(), "after unplugging, it only charges again under this".into()),
+        Row::Finger(fi) => {
+            let f = fp.fingers.get(fi).map(|f| fingerprint::label(f)).unwrap_or_default();
+            (f, "unlocks the screen and answers password dialogs".into())
+        }
+        Row::Enroll => ("Add a finger".into(), fp.device.clone().unwrap_or_default()),
+        Row::NoReader => {
+            let d = if !fp.loaded { "looking for the reader …".to_string() } else { fp.error.clone().unwrap_or_else(|| "no fingerprint reader".into()) };
+            ("Fingerprint".into(), d)
+        }
+    };
+    (l, w)
+}
+
+/// Setup search (KC 2026-12-11): each row's label and short description as painted, with its
+/// index in `rows_of(app, nav)`.
+pub fn search(app: &App, nav: &str) -> Vec<crate::setup::SearchRow> {
+    rows_of(app, nav).into_iter().enumerate().map(|(row, r)| {
+        let (label, what) = texts(app, r);
+        crate::setup::SearchRow { row, label, what }
+    }).collect()
+}
+
+/// Selects row `i` (a search hit on this page was opened). Not clamped here: the page may not
+/// be the current one yet, and every reader clamps `sel`.
+pub fn select(app: &mut App, i: usize) {
+    app.ui.setup.device.sel = i;
+}
+
 /// A page opened: start fresh, read the fingers.
 pub fn load(app: &mut App, nav: &str) {
     if nav != "battery" && nav != "fingerprint" {

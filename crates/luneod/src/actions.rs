@@ -1083,12 +1083,11 @@ struct PanelParams {
     /// (key binds), setup, bluetooth, audio (outputs, inputs, apps with volume), network
     /// (Wi-Fi, wired, VPN) or music (YouTube search and player; the query searches).
     mode: Option<String>,
-    /// Setup page to open (mode setup, panel.show only; default general): general, decoration,
-    /// input, gestures, cursor, group, misc, binds, layouts, layers, render, xwayland,
-    /// ecosystem, monitors, keys, rules, workspaces, animations, autostart, env, advanced,
-    /// desktop, idle (screensaver, lock, displays off, suspend), battery, fingerprint, system. A
-    /// query filters Hyprland's options; luneo's own pages it names (screensaver → idle) are
-    /// marked in the navigation and listed in introspect `setup.pages`, Enter opens the first.
+    /// Setup page to open (mode setup, panel.show only; default windows), by topic: Look windows,
+    /// effects, animations, cursor; Windows layouts, focus, rules; Desktop desktop, workspaces,
+    /// monitors; Input input, gestures, keys; Power idle, power, battery; Assistants ai, agents,
+    /// dictation, whatsapp; System session, autostart, env, fingerprint, system. A query searches
+    /// every setting (the rows of luneo's own pages too: Enter opens the page on that row).
     page: Option<String>,
     /// Text put into the search (panel.show only), e.g. `< make it darker` for the AI.
     query: Option<String>,
@@ -2487,7 +2486,7 @@ fn panel_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     if p.page.is_some() && mode != palette::Mode::Setup {
         return Err(Error::new(code::INVALID_PARAMS, "page needs mode setup"));
     }
-    let page = p.page.clone().unwrap_or_else(|| "general".into());
+    let page = p.page.clone().unwrap_or_else(|| "windows".into());
     if mode == palette::Mode::Setup && !crate::setup::has_page(&page) {
         return Err(Error::new(code::INVALID_PARAMS, format!("page {page:?}: no such setup page")));
     }
