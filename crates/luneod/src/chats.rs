@@ -34,6 +34,7 @@ pub struct Ui {
     max_scroll: std::cell::Cell<usize>,
     /// Wheel movement not yet worth a row (fine-grained wheels send small steps).
     wheel: f32,
+    wheel_log: u32,
     /// Reply suggestion: the request running (its number; 0 none), for which chat, the last suggestion
     /// put into the input (Tab again asks for a different one) and the last error.
     pub asking: u64,
@@ -41,12 +42,18 @@ pub struct Ui {
     seq: u64,
     suggested: Option<String>,
     pub suggest_error: Option<String>,
+    /// The input's cursor (byte offset in the draft); None: at the end.
+    cur: Option<usize>,
+    /// The input's lines as wrapped at the last paint (byte ranges), for Up/Down/Home/End.
+    lines: std::cell::RefCell<Vec<(usize, usize)>>,
 }
 
 const LIST_W: f32 = 470.0;
 const ROW_H: f32 = 58.0;
 const AVATAR: f32 = 38.0;
 const INPUT_H: f32 = 40.0;
+/// Lines the input grows to before it scrolls.
+const INPUT_LINES: usize = 6;
 
 /// Chats shown for the current query (archived ones only when searched).
 pub fn shown(app: &App) -> Vec<Chat> {
@@ -80,6 +87,7 @@ fn select(app: &mut App, id: Option<String>) {
     if app.ui.chats.sel != id {
         app.ui.chats.scroll = 0;
         app.ui.chats.max_scroll.set(usize::MAX);
+        app.ui.chats.cur = None;
     }
     app.ui.chats.sel = id.clone();
     crate::whatsapp::open(app, &id, false);
@@ -113,6 +121,97 @@ fn draft(app: &mut App) -> &mut String {
     app.ui.chats.drafts.entry(id).or_default()
 }
 
+/// The cursor in the open chat's draft (on a char boundary).
+fn cur(app: &App) -> usize {
+    let c = &app.ui.chats;
+    let d = c.drafts.get(&c.sel).map_or("", |d| d.as_str());
+    let mut i = c.cur.unwrap_or(d.len()).min(d.len());
+    while !d.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+/// Inserts at the cursor and moves it behind the text.
+fn insert(app: &mut App, text: &str) {
+    let i = cur(app);
+    draft(app).insert_str(i, text);
+    app.ui.chats.cur = Some(i + text.len());
+}
+
+fn prev_char(d: &str, i: usize) -> usize {
+    d[..i].char_indices().next_back().map_or(0, |(j, _)| j)
+}
+
+fn next_char(d: &str, i: usize) -> usize {
+    d[i..].chars().next().map_or(i, |ch| i + ch.len_utf8())
+}
+
+/// Start of the word before `i` (Ctrl+Left, Ctrl+BackSpace).
+fn word_left(d: &str, i: usize) -> usize {
+    let t = d[..i].trim_end();
+    t.rfind(char::is_whitespace).map_or(0, |p| p + t[p..].chars().next().map_or(1, char::len_utf8))
+}
+
+/// End of the word after `i` (Ctrl+Right, Ctrl+Delete).
+fn word_right(d: &str, i: usize) -> usize {
+    let rest = &d[i..];
+    let skip = rest.len() - rest.trim_start().len();
+    let after = &rest[skip..];
+    i + skip + after.find(char::is_whitespace).unwrap_or(after.len())
+}
+
+/// The wrapped line holding byte `i`.
+fn line_of(lines: &[(usize, usize)], i: usize) -> usize {
+    lines.iter().rposition(|(s, _)| *s <= i).unwrap_or(0)
+}
+
+/// Byte ranges of `text` wrapped to `w` (at spaces, else anywhere); line breaks end a line.
+fn wrap_spans(c: &mut Canvas, text: &str, f: luneo_render::Font, w: f32) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut base = 0;
+    for para in text.split('\n') {
+        let idx: Vec<(usize, char)> = para.char_indices().collect();
+        let (mut start, mut space, mut k) = (0usize, None::<usize>, 0usize);
+        while k < idx.len() {
+            let (i, ch) = idx[k];
+            let end = i + ch.len_utf8();
+            if i > start && c.measure(&para[start..end], f) > w {
+                let brk = space.filter(|s| *s > start).unwrap_or(i);
+                out.push((base + start, base + brk));
+                start = brk;
+                space = None;
+                k = idx.iter().position(|(j, _)| *j >= brk).unwrap_or(idx.len());
+                continue;
+            }
+            if ch == ' ' {
+                space = Some(end);
+            }
+            k += 1;
+        }
+        out.push((base + start, base + para.len()));
+        base += para.len() + 1;
+    }
+    out
+}
+
+/// Up/Down inside a wrapped draft: same column (in characters) on the line above/below.
+fn move_line(app: &mut App, down: bool) {
+    let i = cur(app);
+    let lines = app.ui.chats.lines.borrow().clone();
+    let d = app.ui.chats.drafts.get(&app.ui.chats.sel).cloned().unwrap_or_default();
+    let l = line_of(&lines, i);
+    let target = if down { l + 1 } else { l.wrapping_sub(1) };
+    let Some(&(s, e)) = lines.get(target) else {
+        app.ui.chats.cur = Some(if down { d.len() } else { 0 });
+        return;
+    };
+    let col = d.get(lines[l].0..i).map_or(0, |t| t.chars().count());
+    let seg = d.get(s..e).unwrap_or("");
+    let off = seg.char_indices().nth(col).map_or(seg.len(), |(j, _)| j);
+    app.ui.chats.cur = Some(s + off);
+}
+
 /// Keys of the Chats mode. False: not handled (the search field takes it).
 pub fn key(app: &mut App, k: &KeyIn) -> bool {
     let list = shown(app);
@@ -142,7 +241,10 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
         Focus::Chat => {
             // Typing, sending or leaving while a suggestion is written: the user's input wins.
             let edits = k.text.as_deref().is_some_and(|t| !t.is_empty())
-                || matches!(k.sym, Keysym::Return | Keysym::KP_Enter | Keysym::BackSpace | Keysym::Left);
+                || matches!(
+                    k.sym,
+                    Keysym::Return | Keysym::KP_Enter | Keysym::BackSpace | Keysym::Delete | Keysym::Left | Keysym::Right | Keysym::Home | Keysym::End
+                );
             if app.ui.chats.asking != 0 && k.sym != Keysym::Tab && edits {
                 app.ui.chats.asking = 0;
             }
@@ -151,9 +253,41 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                 Keysym::Escape => app.ui.chats.focus = Focus::List,
                 Keysym::Tab => suggest(app),
                 Keysym::Left if draft(app).is_empty() => app.ui.chats.focus = Focus::List,
-                Keysym::Return | Keysym::KP_Enter if k.shift => draft(app).push('\n'),
+                Keysym::Left | Keysym::Right => {
+                    let (i, d) = (cur(app), draft(app).clone());
+                    let n = match (k.sym == Keysym::Left, k.ctrl) {
+                        (true, false) => prev_char(&d, i),
+                        (true, true) => word_left(&d, i),
+                        (false, false) => next_char(&d, i),
+                        (false, true) => word_right(&d, i),
+                    };
+                    app.ui.chats.cur = Some(n);
+                }
+                Keysym::Home | Keysym::End => {
+                    let (i, len) = (cur(app), draft(app).len());
+                    let lines = app.ui.chats.lines.borrow().clone();
+                    let n = match (k.sym == Keysym::Home, k.ctrl) {
+                        (true, true) => 0,
+                        (false, true) => len,
+                        (home, false) => lines.get(line_of(&lines, i)).map_or(if home { 0 } else { len }, |l| if home { l.0 } else { l.1.min(len) }),
+                    };
+                    app.ui.chats.cur = Some(n);
+                }
+                Keysym::Delete => {
+                    let (i, ctrl) = (cur(app), k.ctrl);
+                    let d = draft(app);
+                    let end = if ctrl { word_right(d, i) } else { next_char(d, i) };
+                    d.replace_range(i..end, "");
+                    app.ui.chats.cur = Some(i);
+                }
+                // Within a draft of several lines Up/Down move the cursor; otherwise they scroll.
+                Keysym::Up | Keysym::Down if !draft(app).is_empty() && app.ui.chats.lines.borrow().len() > 1 => {
+                    move_line(app, k.sym == Keysym::Down)
+                }
+                Keysym::Return | Keysym::KP_Enter if k.shift => insert(app, "\n"),
                 Keysym::Return | Keysym::KP_Enter => {
                     let text = std::mem::take(draft(app));
+                    app.ui.chats.cur = None;
                     if !text.trim().is_empty() {
                         let chat = app.ui.chats.sel.clone();
                         if let Err(e) = crate::whatsapp::send_text(app, &chat, &text) {
@@ -165,15 +299,12 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                     }
                 }
                 Keysym::BackSpace => {
-                    let ctrl = k.ctrl;
+                    let (i, ctrl) = (cur(app), k.ctrl);
                     let d = draft(app);
-                    if ctrl {
-                        // Ctrl+BackSpace: the last word.
-                        let keep = d.trim_end().rfind(char::is_whitespace).map_or(0, |p| p + 1);
-                        d.truncate(keep);
-                    } else {
-                        d.pop();
-                    }
+                    // Ctrl+BackSpace: the word before the cursor.
+                    let start = if ctrl { word_left(d, i) } else { prev_char(d, i) };
+                    d.replace_range(start..i, "");
+                    app.ui.chats.cur = Some(start);
                 }
                 Keysym::Page_Up | Keysym::Up if draft(app).is_empty() || k.sym == Keysym::Page_Up => scroll_msgs(app, if k.sym == Keysym::Up { 1 } else { 6 }),
                 Keysym::Page_Down | Keysym::Down if draft(app).is_empty() || k.sym == Keysym::Page_Down => {
@@ -182,7 +313,11 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                 Keysym::v | Keysym::V if k.ctrl => {
                     let chat = app.ui.chats.sel.clone();
                     crate::clipboard::read_text(app, move |app, p| {
-                        app.ui.chats.drafts.entry(chat).or_default().push_str(&p);
+                        if app.ui.chats.sel == chat {
+                            insert(app, &p);
+                        } else {
+                            app.ui.chats.drafts.entry(chat).or_default().push_str(&p);
+                        }
                         crate::card::refresh(app);
                     });
                 }
@@ -191,7 +326,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                     if typed.is_empty() || k.ctrl || k.alt {
                         return true;
                     }
-                    draft(app).push_str(&typed);
+                    insert(app, &typed);
                 }
             }
             true
@@ -289,6 +424,9 @@ pub fn suggest(app: &mut App) {
                 if text.is_empty() {
                     app.ui.chats.suggest_error = Some("the AI gave no text".into());
                 } else {
+                    if app.ui.chats.sel == chat {
+                        app.ui.chats.cur = None;
+                    }
                     app.ui.chats.drafts.insert(chat, text.clone());
                     app.ui.chats.suggested = Some(text);
                 }
@@ -312,11 +450,10 @@ pub fn dictate(app: &mut App, text: &str) -> bool {
         return false;
     }
     let text = text.trim_start();
-    let d = draft(app);
-    if !d.is_empty() && !d.ends_with(char::is_whitespace) {
-        d.push(' ');
-    }
-    d.push_str(text);
+    let i = cur(app);
+    let before = draft(app)[..i].to_string();
+    let text = if !before.is_empty() && !before.ends_with(char::is_whitespace) { format!(" {text}") } else { text.to_string() };
+    insert(app, &text);
     crate::card::refresh(app);
     true
 }
@@ -334,6 +471,11 @@ fn scroll_msgs(app: &mut App, by: i64) {
 
 /// Wheel: over the list it scrolls the list, over the chat the messages.
 pub fn scroll(app: &mut App, x: f32, dy: f32, list_right: f32) {
+    // Wheel diagnosis (B-116): where the pointer is and how big the steps are.
+    if std::env::var_os("LUNEO_DEBUG").is_some() || app.ui.chats.wheel_log < 40 {
+        app.ui.chats.wheel_log += 1;
+        eprintln!("luneod: chats wheel x {x:.0} (list until {list_right:.0}) dy {dy:.2} acc {:.2} scroll {}", app.ui.chats.wheel, app.ui.chats.scroll);
+    }
     app.ui.chats.wheel += dy;
     let rows = (app.ui.chats.wheel / 15.0).trunc() as i64;
     if rows == 0 {
@@ -631,9 +773,8 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
     c.text(x + 62.0, y + 39.0, &sub, sf, t.muted);
     c.rect(x, y + hh, w, t.border, t.line);
 
-    // Input at the bottom.
+    // Input at the bottom: grows with the draft up to INPUT_LINES lines, then scrolls with the cursor.
     let focus = app.ui.chats.focus == Focus::Chat;
-    let iy = y + h - INPUT_H - 12.0;
     let ix = x + 14.0;
     let iw = w - 28.0;
     let r = (t.radius * 0.7).min(8.0);
@@ -651,12 +792,24 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
     };
     let chip_w = chip.as_ref().map_or(0.0, |s| c.measure(s, sug_f) + 20.0);
     let iw = iw - if chip_w > 0.0 { chip_w + 8.0 } else { 0.0 };
+    let df = ui(t, t.fs_body, false);
+    let draft = app.ui.chats.drafts.get(&chat.id).cloned().unwrap_or_default();
+    let spans = if draft.is_empty() { vec![(0, 0)] } else { wrap_spans(c, &draft, df, iw - 26.0) };
+    let ci = if app.ui.chats.sel == chat.id { cur(app) } else { draft.len() };
+    let cl = line_of(&spans, ci);
+    let ilh = (t.fs_body * 1.45).round();
+    let nvis = spans.len().min(INPUT_LINES);
+    let first = (cl + 1).saturating_sub(nvis).min(spans.len() - nvis);
+    let box_h = INPUT_H.max(nvis as f32 * ilh + 20.0);
+    let iy = y + h - box_h - 12.0;
+    *app.ui.chats.lines.borrow_mut() = spans.clone();
     if let Some(s) = &chip {
         let cx0 = ix + iw + 8.0;
-        c.rrect(cx0, iy, chip_w, INPUT_H, r, if asking { t.surface_hi } else { t.surface_2 });
-        c.border(cx0, iy, chip_w, INPUT_H, r, t.border, t.line_strong);
-        c.text(cx0 + 10.0, iy + INPUT_H / 2.0, s, sug_f, t.accent);
-        hits.push(cx0, iy, chip_w, INPUT_H, Hit::ChatSuggest);
+        let cy0 = iy + box_h - INPUT_H;
+        c.rrect(cx0, cy0, chip_w, INPUT_H, r, if asking { t.surface_hi } else { t.surface_2 });
+        c.border(cx0, cy0, chip_w, INPUT_H, r, t.border, t.line_strong);
+        c.text(cx0 + 10.0, cy0 + INPUT_H / 2.0, s, sug_f, t.accent);
+        hits.push(cx0, cy0, chip_w, INPUT_H, Hit::ChatSuggest);
     }
     // Above the input: the suggestion's origin or an error.
     let note_y = iy - 12.0;
@@ -668,10 +821,8 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
         let s = fit(c, &format!("✦ suggestion by {provider} · nothing is sent until you press enter"), sf, iw);
         c.text(ix + 4.0, note_y, &s, sf, t.accent);
     }
-    c.rrect(ix, iy, iw, INPUT_H, r, t.surface_2);
-    c.border(ix, iy, iw, INPUT_H, r, t.border, if focus { t.accent } else { t.line_strong });
-    let df = ui(t, t.fs_body, false);
-    let draft = app.ui.chats.drafts.get(&chat.id).cloned().unwrap_or_default();
+    c.rrect(ix, iy, iw, box_h, r, t.surface_2);
+    c.border(ix, iy, iw, box_h, r, t.border, if focus { t.accent } else { t.line_strong });
     let cy = iy + INPUT_H / 2.0;
     if draft.is_empty() {
         let ph = if focus { "Write a message · hold the dictation key to speak" } else { "→ or enter to write" };
@@ -680,18 +831,23 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
             c.rect(ix + 12.0, cy - 8.0, 1.5, 16.0, t.accent);
         }
     } else {
-        // The end of a long draft stays visible; line breaks show as ⏎.
-        let one = draft.replace('\n', " ⏎ ");
-        let mut vis = one.clone();
-        while vis.chars().count() > 1 && c.measure(&vis, df) > iw - 30.0 {
-            vis = vis.chars().skip(1).collect();
+        for (k, &(s, e)) in spans.iter().enumerate().skip(first).take(nvis) {
+            let ly = iy + 10.0 + (k - first) as f32 * ilh + ilh / 2.0;
+            c.text(ix + 12.0, ly, &draft[s..e], df, t.text);
+            if focus && k == cl {
+                let cx = ix + 12.0 + c.measure(&draft[s..ci.max(s).min(e)], df);
+                c.rect(cx + 1.0, ly - 8.0, 1.5, 16.0, t.accent);
+            }
         }
-        let vw = c.text(ix + 12.0, cy, &vis, df, t.text);
-        if focus {
-            c.rect(ix + 12.0 + vw + 1.0, cy - 8.0, 1.5, 16.0, t.accent);
+        // More above or below the visible lines.
+        if first > 0 {
+            c.text(ix + iw - 16.0, iy + 12.0, "↑", sf, t.faint);
+        }
+        if first + nvis < spans.len() {
+            c.text(ix + iw - 16.0, iy + box_h - 12.0, "↓", sf, t.faint);
         }
     }
-    hits.push(ix, iy, iw, INPUT_H, Hit::ChatInput);
+    hits.push(ix, iy, iw, box_h, Hit::ChatInput);
 
     // Messages, newest at the bottom, laid out upwards.
     let top = y + hh + 8.0;
@@ -816,5 +972,33 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
         let s = format!("↓ {skip} newer");
         let sw = c.measure(&s, sf);
         c.text(x + (w - sw) / 2.0, iy - 6.0, &s, sf, t.accent);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cursor_words() {
+        let d = "Hallo schöne Welt";
+        // "ö" is two bytes: "Welt" starts at 14.
+        assert_eq!(word_left(d, d.len()), 14);
+        assert_eq!(word_left(d, 14), 6);
+        assert_eq!(word_left(d, 3), 0);
+        assert_eq!(word_right(d, 0), 5);
+        assert_eq!(word_right(d, 5), 13);
+        assert_eq!(prev_char(d, 11), 9);
+        assert_eq!(next_char(d, 9), 11);
+        assert_eq!(next_char(d, d.len()), d.len());
+    }
+
+    #[test]
+    fn lines() {
+        let l = [(0, 6), (6, 12), (13, 20)];
+        assert_eq!(line_of(&l, 0), 0);
+        assert_eq!(line_of(&l, 6), 1);
+        assert_eq!(line_of(&l, 12), 1);
+        assert_eq!(line_of(&l, 20), 2);
     }
 }
