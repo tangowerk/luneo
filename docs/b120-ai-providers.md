@@ -11,6 +11,7 @@ Setup → AI (`crates/luneod/src/setup_ai.rs`) manages `[ai.providers]` without 
 - **Keys on a provider row:**
   - Enter runs a short test through `oneshot::ask_with` and shows the answer and its time.
   - Space or `d` makes it the default (`ai.provider`).
+  - `m` types a model name by hand (when the provider gives no list, e.g. no keyring for its key).
   - `k` opens the panel's hidden input for the API key, which goes into the Secret Service
     (`service=luneo provider=<name>`).
   - Delete twice removes the provider. Functions that named it fall back to the default, and the

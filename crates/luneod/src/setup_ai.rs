@@ -74,13 +74,23 @@ impl Page {
 
 /// Keyring errors in a few words (the D-Bus texts are long).
 fn short(e: &str) -> String {
-    if e.contains("org.freedesktop.secrets") || e.contains("ServiceUnknown") {
+    if e.contains("not activatable") {
+        "no keyring installed (Secret Service)".into()
+    } else if e.contains("org.freedesktop.secrets") || e.contains("ServiceUnknown") {
         "no keyring (Secret Service) running".into()
     } else if e.contains("Locked") || e.contains("locked") {
         "the keyring is locked".into()
     } else {
         e.to_string()
     }
+}
+
+/// A model name typed in the panel (`m`): set as is, the provider's list can't check it.
+pub fn typed_model(app: &mut App, provider: &str, model: String) {
+    if set(app, &format!("ai.providers.{provider}.model"), json!(model)) {
+        app.ui.setup.ai.tests.remove(provider);
+    }
+    crate::card::refresh(app);
 }
 
 fn providers(app: &App) -> Vec<(String, ProviderCfg)> {
@@ -345,6 +355,10 @@ fn act(app: &mut App, r: &Row, k: Keysym) {
     match (r, k) {
         (Row::Provider(n), Keysym::Return | Keysym::KP_Enter) => test(app, n),
         (Row::Provider(n), Keysym::Left | Keysym::Right) => step_model(app, n, if k == Keysym::Right { 1 } else { -1 }),
+        (Row::Provider(n), Keysym::m) => {
+            let cur = app.core.config.ai.providers.get(n).map(|p| p.model.clone()).unwrap_or_default();
+            crate::palette::ask_model(app, n, &cur);
+        }
         (Row::Provider(n), Keysym::space | Keysym::d) => {
             set(app, "ai.provider", json!(n));
         }
@@ -393,7 +407,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
             }
         }
         Keysym::Escape if app.ui.setup.ai.armed.is_some() => app.ui.setup.ai.armed = None,
-        Keysym::Return | Keysym::KP_Enter | Keysym::space | Keysym::Left | Keysym::Right | Keysym::Delete | Keysym::d | Keysym::k => {
+        Keysym::Return | Keysym::KP_Enter | Keysym::space | Keysym::Left | Keysym::Right | Keysym::Delete | Keysym::d | Keysym::k | Keysym::m => {
             act(app, &list[sel], k.sym)
         }
         _ => return false,
@@ -438,7 +452,7 @@ pub fn scroll(app: &mut App, delta: i64) {
 pub fn hint(app: &App) -> &'static str {
     match rows(app).get(app.ui.setup.ai.sel) {
         Some(Row::Provider(n)) if app.ui.setup.ai.armed.as_deref() == Some(n) => "delete again: remove it · esc cancel",
-        Some(Row::Provider(_)) => "enter test · ← → model · space default · k API key · del remove · tab sections",
+        Some(Row::Provider(_)) => "enter test · ← → model · m type a model · space default · k API key · del remove",
         Some(Row::Add) => "← → choose · enter add · tab sections",
         Some(Row::Use(_)) => "← → provider · tab sections",
         None => "tab sections · esc back",
@@ -576,7 +590,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                         Err(e) => (e.clone(), t.warn),
                     }
                 } else if let Some(Err(e)) = p.models.get(name) {
-                    (format!("models: {e}"), t.warn)
+                    (format!("no model list: {e} · m types a name"), t.warn)
                 } else if let Some(Ok(l)) = p.models.get(name) {
                     (format!("{} models · enter tests it", l.len()), t.faint)
                 } else {

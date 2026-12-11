@@ -292,6 +292,8 @@ enum Secret {
     ApiKey(String),
     /// Password of a Wi-Fi network in range.
     Wifi(crate::network::Wifi),
+    /// A model name typed by hand (Setup → AI, when the provider gives no list). Shown in clear.
+    Model(String),
 }
 
 impl Secret {
@@ -299,6 +301,7 @@ impl Secret {
         match self {
             Secret::ApiKey(p) => format!("API key for {p}: "),
             Secret::Wifi(w) => format!("Password for {}: ", w.ssid),
+            Secret::Model(p) => format!("Model for {p}: "),
         }
     }
 }
@@ -2757,6 +2760,18 @@ pub fn ask_secret_key(app: &mut App, provider: &str) {
     draw(app);
 }
 
+/// Opens the panel's input for a model name of `provider`, prefilled with `current`.
+pub fn ask_model(app: &mut App, provider: &str, current: &str) {
+    if let Some(p) = app.ui.pal.open.as_mut() {
+        p.query = current.to_string();
+        p.cursor = p.query.len();
+        p.sub = None;
+        p.secret = Some(Secret::Model(provider.to_string()));
+        p.note = Some((format!("Type the model name for {provider}, Enter sets it"), false));
+    }
+    draw(app);
+}
+
 /// Whether the panel asks for a password (dictation stays out of it).
 pub fn secret_open(app: &App) -> bool {
     app.ui.pal.open.as_ref().is_some_and(|p| p.secret.is_some())
@@ -3234,6 +3249,13 @@ fn secret_key(app: &mut App, k: &KeyIn) -> bool {
                         if let Err(e) = crate::ai::store_key(app, &provider, key) {
                             set_note(app, e, true);
                         }
+                    }
+                }
+                Secret::Model(provider) => {
+                    p.note = None;
+                    let m = key.trim().to_string();
+                    if !m.is_empty() {
+                        crate::setup_ai::typed_model(app, &provider, m);
                     }
                 }
                 Secret::Wifi(w) => {
@@ -3975,7 +3997,11 @@ pub fn paint_input(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32, w: f3
         _ if p.secret.is_some() => {
             let label = p.secret.as_ref().map(Secret::label).unwrap_or_default();
             let lw = c.text(tx, cy, &label, qf, t.muted);
-            let dots: String = "•".repeat(p.query.chars().count().min(40));
+            let dots: String = if matches!(p.secret, Some(Secret::Model(_))) {
+                p.query.clone()
+            } else {
+                "•".repeat(p.query.chars().count().min(40))
+            };
             let dw = c.text(tx + lw, cy, &dots, qf, t.text);
             c.rect(tx + lw + dw + 2.0, cy - caret_h / 2.0, 2.0, caret_h, t.accent);
         }
@@ -4330,6 +4356,7 @@ pub fn state(app: &App) -> Json {
             "secret_input": p.secret.as_ref().map(|s| match s {
                 Secret::ApiKey(p) => format!("api key {p}"),
                 Secret::Wifi(w) => format!("wifi password {}", w.ssid),
+                Secret::Model(p) => format!("model {p}"),
             }),
             "ai_view": ai_view(app),
             "ai_rows": ai_rows(app).iter().map(|r| format!("{r:?}")).collect::<Vec<_>>(),
