@@ -69,6 +69,8 @@ impl Page {
         self.sel = 0;
         self.armed = None;
         self.keys_checked = false;
+        // A failed list may work now (a key was stored, a server started): ask again on the next visit.
+        self.models.retain(|_, r| r.is_ok());
     }
 }
 
