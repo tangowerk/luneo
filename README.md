@@ -17,12 +17,17 @@ PSS), no wakeups while idle, one consistent style, every change undoable.
 - **Lock and idle**: lock screen with fingerprint, polkit agent, idle chain, screensaver.
 - **Capture**: screenshots, OCR, annotation editor, screen recording (Vulkan Video, VA-API or
   x264) with webcam picture.
-- **Setup**: every Hyprland option, monitors, key binds, rules, animations, workspaces per
-  monitor, hot corners, focus effects, themes and backgrounds; luneo generates the Hyprland
-  config from `luneo.toml`.
+- **Setup**: sorted by topic (look, windows, desktop, input, power, assistants, system) with
+  the Hyprland options worth changing, monitors, key binds, rules, animations, workspaces per
+  monitor, hot corners, focus effects, idle chain, AI providers; typing searches every
+  setting. luneo generates the Hyprland config from `luneo.toml` (the other Hyprland options
+  are set there).
+- **Chats**: WhatsApp as a linked device (opt-in): read, reply, voice messages, media, AI
+  reply suggestions.
 - **Agents**: Claude Code sessions in the panel (state, questions with Allow/Deny, reply,
   diff), an MCP server with desktop tools for agents, and AI input in the search (`<`).
 - **Undo**: every change luneo makes can be taken back with Super+Ctrl+Z (`luneo undo`).
+- **Crash toasts** in plain words, the technical report one click further.
 
 | Themes | Setup |
 |---|---|
@@ -76,6 +81,16 @@ optional features list their packages as optdepends. Before removing the package
 `sudo pacman -R luneo` (or `luneo-git`). AUR helpers can build the same directories
 (`paru -Bi .` or `yay -Bi .`).
 
+## First steps
+- **Super+Space** opens the panel. Type to search; Enter runs, Ctrl+Enter runs the
+  alternative (a `>` command in the background, copy instead of paste), Tab shows actions.
+- **F1** in the panel lists the keys of the view you are in, then every bind.
+- **Setup** (type "setup" in the panel) has the AI provider and every setting; Del on a value
+  goes back to luneo's default. Themes and backgrounds have pickers of their own ("theme").
+- At the first login luneo runs its system check and says in a toast what is missing;
+  `luneo doctor` shows it any time, Setup → System check installs it.
+- Shift+Enter always means a new line (chat, AI follow-ups).
+
 ## Build
 Needs Rust (2024 edition), `shaderc` (glslc), `clang` (pipewire-rs bindings), `opus`, and the
 PipeWire, libudev, libdbus and libxkbcommon development files (part of the regular Arch packages).
@@ -102,7 +117,7 @@ luneo panel [toggle|show|hide] [MODE] [QUERY…]  luneo item "Title" body=… ki
 luneo panel themes|backgrounds                  pickers with preview
 luneo panel clipboard|emoji                     clipboard history, emoji picker
 luneo panel menu                                system menu (power, toggles, audio, displays)
-luneo panel keys                                key bind lookup (also F1 in the panel)
+luneo panel keys                                key bind lookup (F1 in the panel: the view's keys first)
 luneo ask [--dry-run] [--new] "mach leiser"
 luneo media play-pause|next|prev                media player that started playing last
 luneo capture [screenshot|edit|text|ask|color] [select|monitor|window] [SECONDS] [OUTPUT]
@@ -120,8 +135,9 @@ luneo kbd [cycle|+|-|N]                         keyboard backlight (leds *kbd_ba
 luneo output next|<sink>                        next audio output (OSD)
 ```
 
-The panel's search also finds every described Hyprland bind (F1 or `luneo panel keys` lists
-them all, with the search prefixes and the capture overlay keys): Enter runs a bind (replayed
+The panel's search also finds every described Hyprland bind (`luneo panel keys` lists them
+all, with the search prefixes and the capture overlay keys; F1 puts the current view's keys
+on top): Enter runs a bind (replayed
 through the virtual keyboard). Minimized windows are found as windows and restored on Enter.
 
 Config: `~/.config/luneo/luneo.toml` (reloaded on save; settings and `luneo set` keep comments).
