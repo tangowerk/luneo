@@ -244,7 +244,12 @@ pub struct State {
     got_text: bool,
     /// An AI command being collected: (recording, text so far).
     ai: Option<(u64, String)>,
+    /// Audio files to transcribe (voice messages, B-116): callback per job number.
+    files: std::collections::HashMap<u64, FileDone>,
+    file_seq: u64,
 }
+
+type FileDone = Box<dyn FnOnce(&mut App, Result<String, String>)>;
 
 struct Job {
     wav: Vec<u8>,
@@ -257,6 +262,8 @@ struct Job {
     rec: u64,
     /// Start sample of the part (previews are matched against the current part).
     part_start: usize,
+    /// An audio file the worker converts first (Kind::File).
+    src: Option<std::path::PathBuf>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -264,6 +271,8 @@ enum Kind {
     /// A part to type; `last`: the recording has ended with it.
     Part { last: bool },
     Preview,
+    /// A whole audio file (a voice message); `rec` is the key of its callback.
+    File,
 }
 
 struct Done {
@@ -479,6 +488,7 @@ fn job(app: &App, wav: Vec<u8>, rec: &Rec, audio_ms: u64, kind: Kind) -> Job {
         kind,
         rec: rec.id,
         part_start: rec.part_start,
+        src: None,
     }
 }
 
@@ -774,6 +784,7 @@ fn submit_part(app: &mut App, p: Part) -> Result<(), String> {
         kind: Kind::Part { last: p.last },
         rec: p.rec,
         part_start: p.start,
+        src: None,
     };
     send(app, job).inspect_err(|_| app.core.dictate.busy -= 1)
 }
@@ -878,6 +889,7 @@ pub fn warm(app: &mut App) {
         kind: Kind::Preview,
         rec: 0,
         part_start: 0,
+        src: None,
     };
     let spawned = std::thread::Builder::new().name("luneo-dictate-warm".into()).spawn(move || {
         let until = Instant::now() + WARM_WAIT;
@@ -927,7 +939,11 @@ fn send(app: &mut App, job: Job) -> Result<(), String> {
                     .into();
                 while let Ok(job) = rx.recv() {
                     let t = Instant::now();
-                    let res = transcribe(&agent, &job);
+                    let res = match job.src.as_deref().map(to_wav) {
+                        Some(Err(e)) => Err(e),
+                        Some(Ok(wav)) => transcribe(&agent, &Job { wav, ..job.clone_meta() }),
+                        None => transcribe(&agent, &job),
+                    };
                     if done_tx.send(Done { job, server_ms: t.elapsed().as_millis() as u64, res }).is_err() {
                         break;
                     }
@@ -937,6 +953,71 @@ fn send(app: &mut App, job: Job) -> Result<(), String> {
         app.core.dictate.worker = Some(tx);
     }
     app.core.dictate.worker.as_ref().ok_or("no worker")?.send(job).map_err(|_| "dictation worker gone".to_string())
+}
+
+impl Job {
+    /// The job without its audio (a converted file gets new samples).
+    fn clone_meta(&self) -> Job {
+        Job {
+            wav: Vec::new(),
+            endpoint: self.endpoint.clone(),
+            model: self.model.clone(),
+            language: self.language.clone(),
+            dest: self.dest.clone(),
+            audio_ms: self.audio_ms,
+            kind: self.kind,
+            rec: self.rec,
+            part_start: self.part_start,
+            src: None,
+        }
+    }
+}
+
+/// Converts an audio file (a voice message: Ogg/Opus) to 16 kHz mono WAV with ffmpeg.
+fn to_wav(src: &std::path::Path) -> Result<Vec<u8>, String> {
+    use std::os::unix::process::CommandExt;
+    let mut cmd = std::process::Command::new("ffmpeg");
+    cmd.args(["-nostdin", "-v", "error", "-i"]).arg(src).args(["-ac", "1", "-ar", "16000", "-f", "wav", "-"]);
+    cmd.stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    // SAFETY: only async-signal-safe calls between fork and exec (the thread inherited luneod's mask).
+    unsafe {
+        cmd.pre_exec(|| {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            libc::pthread_sigmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
+            Ok(())
+        });
+    }
+    let out = cmd.output().map_err(|e| format!("ffmpeg: {e}"))?;
+    if !out.status.success() || out.stdout.len() < 64 {
+        return Err("ffmpeg could not read the audio".into());
+    }
+    Ok(out.stdout)
+}
+
+/// Transcribes an audio file through the dictation service, in the same queue as dictation (one request
+/// at a time). The language is detected by the server.
+pub fn transcribe_file(app: &mut App, path: std::path::PathBuf, done: impl FnOnce(&mut App, Result<String, String>) + 'static) -> Result<(), String> {
+    let c = &app.core.config.dictation;
+    let s = &mut app.core.dictate;
+    s.file_seq += 1;
+    let key = s.file_seq;
+    let job = Job {
+        wav: Vec::new(),
+        endpoint: c.endpoint.clone(),
+        model: c.model.clone(),
+        language: String::new(),
+        dest: Dest::Focused,
+        audio_ms: 0,
+        kind: Kind::File,
+        rec: key,
+        part_start: 0,
+        src: Some(path),
+    };
+    s.files.insert(key, Box::new(done));
+    send(app, job).inspect_err(|_| {
+        app.core.dictate.files.remove(&key);
+    })
 }
 
 fn transcribe(agent: &ureq::Agent, j: &Job) -> Result<String, String> {
@@ -955,6 +1036,13 @@ fn transcribe(agent: &ureq::Agent, j: &Job) -> Result<String, String> {
 
 fn done(app: &mut App, d: Done) {
     let Done { job, server_ms, res } = d;
+    if job.kind == Kind::File {
+        if let Some(f) = app.core.dictate.files.remove(&job.rec) {
+            let res = res.map(|t| clean(&t, &app.core.config.dictation.replace).unwrap_or_default());
+            f(app, res);
+        }
+        return;
+    }
     if job.kind == Kind::Preview {
         let s = &mut app.core.dictate;
         s.preview_busy = false;

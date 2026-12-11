@@ -215,7 +215,13 @@ fn transcript(app: &App, chat: &Chat) -> String {
         } else {
             chat.name.clone()
         };
-        let body = if m.kind == "text" && !m.deleted { m.text.clone() } else { crate::whatsapp::preview(m) };
+        let body = if m.kind == "text" && !m.deleted {
+            m.text.clone()
+        } else if m.kind == "voice" && !m.transcript.is_empty() {
+            format!("(voice message) {}", m.transcript)
+        } else {
+            crate::whatsapp::preview(m)
+        };
         let body: String = body.chars().take(600).collect::<String>().replace('\n', " / ");
         let when = local_time(m.ts).map_or(String::new(), |t| format!("{:04}-{:02}-{:02} {:02}:{:02}", t.year + 1900, t.mon + 1, t.mday, t.hour, t.min));
         out.push_str(&format!("[{when}] {who}: {body}\n"));
@@ -695,7 +701,16 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
     for k in (0..end).rev() {
         let m = &list[k];
         let body = crate::whatsapp::preview(m);
-        let text = if m.kind == "text" && !m.deleted { m.text.clone() } else { body };
+        let dur = format!("{}:{:02}", m.secs / 60, m.secs % 60);
+        let text = if m.kind == "text" && !m.deleted {
+            m.text.clone()
+        } else if m.kind == "voice" && !m.deleted && !m.transcript.is_empty() {
+            format!("🎤 {dur}\n{}", m.transcript)
+        } else if m.kind == "voice" && !m.deleted && app.core.whatsapp.transcribing.contains(&m.id) {
+            format!("🎤 {dur} · transcribing …")
+        } else {
+            body
+        };
         let who = if chat.group && !m.mine && !m.sender.is_empty() { Some(m.sender.clone()) } else { None };
         let lines = wrap(c, &text, mf, bubble_max - 24.0);
         let tw = lines.iter().map(|l| c.measure(l, mf)).fold(0.0f32, f32::max);

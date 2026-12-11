@@ -523,6 +523,16 @@ async fn command(sh: &Arc<Shared>, link: &mut Option<Link>, v: Value) -> bool {
                 Err(e) => reply(false, json!({ "error": e, "id": id, "chat": chat })),
             }
         }
+        // luneod transcribed a voice message: kept with it, the chat view gets the message again.
+        "transcript" => {
+            let id = v["id"].as_str().unwrap_or("");
+            let text = v["text"].as_str().unwrap_or("").trim();
+            let ok = sh.store.lock().unwrap().set_transcript(&chat, id, text);
+            reply(ok, json!({}));
+            if let Some(m) = sh.store.lock().unwrap().message(&chat, id) {
+                sh.emit(json!({ "ev": "msg_changed", "msg": m }));
+            }
+        }
         "thumb" => {
             let id = v["id"].as_str().unwrap_or("");
             match thumb(sh, &chat, id) {

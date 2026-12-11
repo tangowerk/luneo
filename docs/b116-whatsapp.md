@@ -70,6 +70,22 @@ own chat only, SIGTERM stops.
 - Guest test: a mock Anthropic Messages server (SSE) as `[ai.providers.mock]` (`type = "anthropic"`,
   `key = false`) in the guest's cfg/luneo.toml; the mock logs the request, so the prompt can be checked.
 
+## Voice messages as text
+- `[whatsapp] transcribe` (default on, Setup row "Voice messages as text"): a voice message that
+  arrives, or shows in the open chat (newest 8), is downloaded by luneo-wa (`media`), converted by
+  ffmpeg to 16 kHz mono WAV and sent through the dictation queue (`dictate::transcribe_file`, one
+  request at a time with dictation; language detected by the server). The text goes back to
+  luneo-wa (`transcript {chat,id,text}`, column `msgs.transcript`, event `msg_changed`), the
+  downloaded file is deleted. Failures are not retried in the same session.
+- The bubble shows "🎤 0:08" and the text below; the list preview and the reply suggestion use it.
+- Demo: luneo-wa `--demo` speaks a sentence with espeak-ng for voice messages, so the whole path
+  runs in the guest against the real dictation service.
+
+## Chats in the search
+- Every named chat is an entry in the full search (group "Chats", key `chat:<id>`, searched by name
+  only, not by message text); Enter runs `whatsapp.open` (opens the Chats mode on that chat and marks
+  it read). `whatsapp.open` is not in any MCP group: agents can't open chats.
+
 ## Tests
 - Guest: `GUEST_ENV="LUNEO_WA_DEMO_UNLINKED=1" scripts/guest.sh start`, then `luneo panel show
   setup`, `panel.type 'keys="whatsapp<enter><down><enter><enter>"'`, `luneo wait 'whatsapp.qr > 0'`,

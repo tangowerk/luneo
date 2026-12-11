@@ -51,6 +51,9 @@ pub struct Msg {
     pub reaction: String,
     pub edited: bool,
     pub deleted: bool,
+    /// A voice message's text (transcribed by luneod; empty until then).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub transcript: String,
 }
 
 const SCHEMA: &str = "
@@ -81,6 +84,11 @@ impl Store {
         let db = Connection::open(path)?;
         db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
         db.execute_batch(SCHEMA)?;
+        // Added after the first stores existed (B-116 voice messages).
+        let has_transcript = db.prepare("SELECT transcript FROM msgs LIMIT 0").is_ok();
+        if !has_transcript {
+            db.execute_batch("ALTER TABLE msgs ADD COLUMN transcript TEXT NOT NULL DEFAULT ''")?;
+        }
         Ok(Store { db })
     }
 
@@ -215,6 +223,10 @@ impl Store {
     }
 
     /// Applies an edit/revoke/reaction; returns the changed message's chat.
+    pub fn set_transcript(&self, chat: &str, id: &str, text: &str) -> bool {
+        self.db.execute("UPDATE msgs SET transcript = ?3 WHERE chat = ?1 AND id = ?2", params![chat, id, text]).is_ok_and(|n| n > 0)
+    }
+
     pub fn revoke(&self, chat: &str, id: &str) -> bool {
         self.db.execute("UPDATE msgs SET deleted = 1, text = '', thumb = NULL, raw = NULL WHERE chat = ?1 AND id = ?2", params![chat, id]).unwrap_or(0) > 0
     }
@@ -334,10 +346,12 @@ impl Store {
             reaction: r.get(13)?,
             edited: r.get(14)?,
             deleted: r.get(15)?,
+            transcript: r.get(16)?,
         })
     }
 
-    const MSG_COLS: &str = "chat, id, ts, from_me, sender, kind, text, secs, w, h, media, thumb, status, reaction, edited, deleted";
+    const MSG_COLS: &str =
+        "chat, id, ts, from_me, sender, kind, text, secs, w, h, media, thumb, status, reaction, edited, deleted, transcript";
 
     /// The newest `limit` messages before `before` (all when 0), oldest first.
     pub fn messages(&self, chat: &str, limit: u32, before: i64) -> Vec<Msg> {

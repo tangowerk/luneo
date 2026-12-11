@@ -155,6 +155,13 @@ pub const ACTIONS: &[Def] = &[
         run: whatsapp_status,
     },
     Def {
+        name: "whatsapp.open",
+        class: Class::ReadOnly,
+        summary: "Open a WhatsApp chat (id) in the panel's chats mode; it counts as read there",
+        schema: schema::<ChatOpenParams>,
+        run: whatsapp_open,
+    },
+    Def {
         name: "agents.claude_limits",
         class: Class::Reversible,
         summary: "Show Claude Code's subscription limits in the panel: on puts luneo's status line command into Claude Code's settings (the user's own one keeps showing), off gives it back",
@@ -1407,6 +1414,24 @@ struct ZoomParams {
 struct UniversalParams {
     /// copy, paste, cut or all.
     what: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ChatOpenParams {
+    /// Chat id as the chat list has it.
+    chat: String,
+}
+
+fn whatsapp_open(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: ChatOpenParams = params(p)?;
+    if !app.core.whatsapp.chats.iter().any(|c| c.id == p.chat) {
+        return Err(failed("no such chat".to_string()));
+    }
+    if !dry {
+        crate::palette::open_chat(app, &p.chat);
+    }
+    Ok(Outcome { effect: "chat opened".into(), inverse: None, key: None, state: Json::Null })
 }
 
 fn whatsapp_status(app: &mut App, p: Json, _dry: bool) -> Result<Outcome, Error> {

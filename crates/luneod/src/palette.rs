@@ -68,6 +68,8 @@ pub enum Kind {
     /// A described key bind (Enter replays it); lookup rows without a bind (prefixes,
     /// overlay keys) only inform.
     Key,
+    /// A chat (B-116): Enter opens it in the Chats mode.
+    Chat,
 }
 
 impl Kind {
@@ -84,6 +86,7 @@ impl Kind {
             Kind::Ai => "ai",
             Kind::System => "system",
             Kind::Key => "keys",
+            Kind::Chat => "chat",
             Kind::Device => "bluetooth",
             Kind::Sound => "audio",
             Kind::Net => "network",
@@ -105,6 +108,7 @@ impl Kind {
             Kind::Sound => "Audio",
             Kind::Net => "Network",
             Kind::Undo => "Undo",
+            Kind::Chat => "Chats",
             _ => "",
         }
     }
@@ -862,6 +866,7 @@ fn build_base(app: &mut App) -> Vec<Entry> {
     ] {
         v.push(Entry::new(Kind::System, format!("mode:{mode}"), title, detail, call("panel.show", json!({ "mode": mode }))).hay(hay));
     }
+    v.extend(chat_entries(app));
     v.extend(app_entries(&app.ui.pal, &app.images));
     v.extend(action_entries());
     v.extend(menu_entries(app).into_iter().map(|e| Entry { kind: Kind::System, ..e }));
@@ -1283,6 +1288,26 @@ fn music_entries(app: &App) -> Vec<Entry> {
 }
 
 /// Search results arrived or the player started / stopped: refresh an open music mode.
+/// Chats by name (B-116); Enter opens the chat. Message texts are not searched.
+fn chat_entries(app: &App) -> Vec<Entry> {
+    let w = &app.core.whatsapp;
+    w.chats
+        .iter()
+        .filter(|c| !c.name.is_empty())
+        .take(400)
+        .map(|c| {
+            let name = if c.own { "You · notes to yourself".to_string() } else { c.name.clone() };
+            let detail = match (c.unread, c.group) {
+                (0, false) => "WhatsApp chat".to_string(),
+                (0, true) => "WhatsApp group".to_string(),
+                (n, _) => format!("WhatsApp · {n} unread"),
+            };
+            Entry::new(Kind::Chat, format!("chat:{}", c.id), name.clone(), detail, call("whatsapp.open", json!({ "chat": c.id })))
+                .hay(format!("{name} whatsapp chat"))
+        })
+        .collect()
+}
+
 /// WhatsApp's chat list changed: the Chats mode keeps its selection.
 pub fn whatsapp_changed(app: &mut App) {
     if app.ui.pal.open.as_ref().is_some_and(|p| p.mode == Mode::Chats) {
@@ -3822,6 +3847,7 @@ fn row(c: &mut Canvas, t: &Theme, e: &Entry, x: f32, y: f32, w: f32, selected: b
             Kind::Sound if e.icon.is_some() => None,
             Kind::Sound => Some(e.glyph.unwrap_or("\u{f04c3}")),
             Kind::Key => Some("\u{f030c}"),
+            Kind::Chat => Some("\u{f05a3}"),
         };
         match glyph {
             Some(g) => {

@@ -194,11 +194,13 @@ pub struct WhatsappCfg {
     pub read_receipts: bool,
     /// Tab in a chat asks the AI provider for a reply suggestion (the chat's recent messages go to it).
     pub suggest: bool,
+    /// Voice messages are transcribed by the dictation service ([dictation] endpoint) when they arrive or show.
+    pub transcribe: bool,
 }
 
 impl Default for WhatsappCfg {
     fn default() -> Self {
-        WhatsappCfg { enabled: false, notify: true, read_receipts: true, suggest: true }
+        WhatsappCfg { enabled: false, notify: true, read_receipts: true, suggest: true, transcribe: true }
     }
 }
 

@@ -129,7 +129,24 @@ pub fn command(sh: &Arc<Shared>, cmd: &str, v: &Value) -> Option<Value> {
             sh.emit_chat(&chat);
             json!({ "ok": true })
         }
-        "media" => json!({ "ok": false, "error": "demo: no media" }),
+        // Voice messages: spoken by espeak-ng when it is installed (to test transcription).
+        "media" => {
+            let id = v["id"].as_str().unwrap_or("");
+            let voice = sh.store.lock().unwrap().message(&chat, id).is_some_and(|m| m.kind == "voice");
+            let path = sh.dir.join(format!("demo-{}.wav", id.replace(|c: char| !c.is_ascii_alphanumeric(), "")));
+            let spoken = voice
+                && std::process::Command::new("espeak-ng")
+                    .args(["-v", "de", "-w"])
+                    .arg(&path)
+                    .arg("Ich bin gleich da, bring bitte Brot mit.")
+                    .status()
+                    .is_ok_and(|s| s.success());
+            if spoken {
+                json!({ "ok": true, "path": path, "mime": "audio/wav", "id": id, "chat": chat })
+            } else {
+                json!({ "ok": false, "error": "demo: no media", "id": id, "chat": chat })
+            }
+        }
         _ => return None,
     })
 }

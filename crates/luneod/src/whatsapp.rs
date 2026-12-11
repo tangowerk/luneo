@@ -56,6 +56,8 @@ pub struct Msg {
     pub reaction: String,
     pub edited: bool,
     pub deleted: bool,
+    /// A voice message's text, once transcribed.
+    pub transcript: String,
 }
 
 /// The chat shown in the Chats mode.
@@ -81,6 +83,8 @@ enum Pend {
     Send(String),
     Thumb(String),
     Media(String),
+    /// A voice message downloaded for its transcript: (chat, id).
+    Voice(String, String),
     Unlink,
     Other,
 }
@@ -116,6 +120,9 @@ pub struct State {
     pending: HashMap<u64, Pend>,
     /// Text of sends that are still on their way, per chat (shown greyed).
     pub sending: Vec<(u64, String, String)>,
+    /// Voice messages being transcribed, and those that failed (not tried again this session).
+    pub transcribing: std::collections::HashSet<String>,
+    transcribe_failed: std::collections::HashSet<String>,
 }
 
 const CRASH_WINDOW: Duration = Duration::from_secs(60);
@@ -383,6 +390,19 @@ fn event(app: &mut App, v: Json) {
             if m.thumb {
                 want_thumb(app, &m.chat, &m.id);
             }
+            if m.kind == "voice" && !m.deleted {
+                transcribe(app, &m.chat, &m.id);
+            }
+            changed(app);
+        }
+        // A stored message changed (its transcript): replace it, no toast.
+        "msg_changed" => {
+            let Ok(m) = serde_json::from_value::<Msg>(v["msg"].clone()) else { return };
+            if let Some(o) = app.core.whatsapp.open.as_mut().filter(|o| o.chat == m.chat)
+                && let Some(old) = o.msgs.iter_mut().find(|x| x.id == m.id)
+            {
+                *old = m;
+            }
             changed(app);
         }
         "changed" | "receipt" => {
@@ -434,6 +454,7 @@ fn reply(app: &mut App, v: Json) {
             for (c, id) in thumbs {
                 want_thumb(app, &c, &id);
             }
+            want_transcripts(app);
             changed(app);
         }
         // Logged out and wiped: luneo-wa has nothing left to do.
@@ -469,6 +490,38 @@ fn reply(app: &mut App, v: Json) {
                 changed(app);
             }
         }
+        Pend::Voice(chat, id) => match v["path"].as_str().filter(|_| ok) {
+            Some(p) => {
+                let path = PathBuf::from(p);
+                let file = path.clone();
+                let r = crate::dictate::transcribe_file(app, path, move |app, r| {
+                    // Only needed for the transcript: the download goes again.
+                    let _ = std::fs::remove_file(&file);
+                    app.core.whatsapp.transcribing.remove(&id);
+                    match r {
+                        Ok(t) if !t.trim().is_empty() => {
+                            send(app, json!({ "cmd": "transcript", "chat": chat, "id": id, "text": t.trim() }), Pend::Other);
+                        }
+                        Ok(_) => {
+                            app.core.whatsapp.transcribe_failed.insert(id);
+                        }
+                        Err(e) => {
+                            eprintln!("luneod: whatsapp voice transcript: {e}");
+                            app.core.whatsapp.transcribe_failed.insert(id);
+                        }
+                    }
+                    changed(app);
+                });
+                if let Err(e) = r {
+                    eprintln!("luneod: whatsapp voice transcript: {e}");
+                }
+            }
+            None => {
+                app.core.whatsapp.transcribing.remove(&id);
+                app.core.whatsapp.transcribe_failed.insert(id);
+                changed(app);
+            }
+        },
         Pend::Media(id) => {
             if let Some(p) = v["path"].as_str().filter(|_| ok) {
                 let _ = crate::spawn::spawn(app, &["xdg-open".to_string(), p.to_string()], None);
@@ -599,6 +652,29 @@ pub fn unlink(app: &mut App) -> Result<(), String> {
     Ok(())
 }
 
+/// Transcribes a voice message (downloads it, then the dictation service) unless it is done or failed.
+fn transcribe(app: &mut App, chat: &str, id: &str) {
+    let w = &app.core.whatsapp;
+    if !app.core.config.whatsapp.transcribe || w.transcribing.contains(id) || w.transcribe_failed.contains(id) || w.transcribing.len() >= 8 {
+        return;
+    }
+    app.core.whatsapp.transcribing.insert(id.to_string());
+    if send(app, json!({ "cmd": "media", "chat": chat, "id": id }), Pend::Voice(chat.to_string(), id.to_string())).is_none() {
+        app.core.whatsapp.transcribing.remove(id);
+    }
+}
+
+/// The open chat's newest voice messages without a transcript.
+fn want_transcripts(app: &mut App) {
+    let Some(o) = app.core.whatsapp.open.as_ref() else { return };
+    let chat = o.chat.clone();
+    let ids: Vec<String> =
+        o.msgs.iter().rev().filter(|m| m.kind == "voice" && !m.deleted && m.transcript.is_empty()).take(8).map(|m| m.id.clone()).collect();
+    for id in ids {
+        transcribe(app, &chat, &id);
+    }
+}
+
 /// Opens a media message with the default app (downloads it first).
 pub fn open_media(app: &mut App, chat: &str, id: &str) {
     send(app, json!({ "cmd": "media", "chat": chat, "id": id }), Pend::Media(id.to_string()));
@@ -622,6 +698,7 @@ pub fn preview(m: &Msg) -> String {
         "image" if t.is_empty() => "📷 Photo".into(),
         "image" => format!("📷 {t}"),
         "video" => format!("🎥 {}", if t.is_empty() { dur } else { t.into() }),
+        "voice" if !m.transcript.is_empty() => format!("🎤 {}", m.transcript.lines().next().unwrap_or("")),
         "voice" => format!("🎤 {dur}"),
         "audio" => format!("🎵 {dur}"),
         "document" => format!("📄 {t}"),
@@ -696,6 +773,7 @@ pub fn state(app: &App) -> Json {
         "history": { "chunks": w.history.0, "chats": w.history.1, "messages": w.history.2 },
         "stored": { "chats": w.stored.0, "messages": w.stored.1 },
         "sending": w.sending.len(),
+        "transcribing": w.transcribing.len(),
         "error": w.error,
     })
 }
