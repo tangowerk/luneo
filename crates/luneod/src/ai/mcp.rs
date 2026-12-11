@@ -135,7 +135,8 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
     if p.tool == READ_STATE {
         return text(super::desktop_state(app, args["settings"].as_bool() == Some(true)), false);
     }
-    if p.tool == READ_NOTES {
+    // Notification texts are private (codes, messages): the palette's own AI and granted agents only.
+    if p.tool == READ_NOTES && (p.session.is_some() || app.cap.agent.granted(client)) {
         return text(super::notifications(app), false);
     }
     if p.tool == AI_WAIT {
@@ -157,7 +158,7 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
     }
     let action = actions::list().into_iter().find(|a| offered(&a.name) && tool_name(&a.name) == p.tool);
     let agent_tool_ = is_agent_tool(&p.tool);
-    if action.is_none() && !agent_tool_ {
+    if action.is_none() && !agent_tool_ && p.tool != READ_NOTES {
         return text(format!("unknown tool {}", p.tool), true);
     }
     // A search answers with its tracks once yt-dlp is done (for the palette's own session too:
@@ -306,10 +307,11 @@ const STREAM_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 const STREAM_WAIT_MUSIC: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Second line of the grant question.
-const GRANT_DETAIL: &str = "screen, mouse, keyboard, apps, settings and the clipboard for this connection, without further questions (ends with it or after 30 min unused; Super+Ctrl+Esc stops it) · enter allows · esc denies";
+const GRANT_DETAIL: &str = "screen, mouse, keyboard, apps and commands, notifications, messages, settings and the clipboard for this connection, without further questions (new autostart, binds or AI/WhatsApp settings still ask) (ends with it or after 30 min unused; Super+Ctrl+Esc stops it) · enter allows · esc denies";
 
 /// Actions an external agent may call without the grant: they only read.
-const READS: &[&str] = &["notify.list", "music.search", "hypr.preview", "network.scan", "bluetooth.discover", "keys.list", "desktop.agents", "panel.rows"];
+/// (notify.list is not among them: notification texts are private, the grant covers them.)
+const READS: &[&str] = &["music.search", "hypr.preview", "network.scan", "bluetooth.discover", "keys.list", "desktop.agents", "panel.rows"];
 
 /// Actions a guest luneod refuses: they reach the user's real system (sound, radios, network,
 /// drives, players, power and session, logind lock, backlights, the user's agent sessions).
@@ -337,6 +339,39 @@ mod guest_tests {
 /// Actions that keep their confirmation under a grant and in the palette AI.
 pub const POWER: [&str; 3] = ["system.logout", "system.reboot", "system.shutdown"];
 
+/// Config keys that decide what runs, where data goes or who may control luneo: changing them is a way
+/// to keep code running or to send keys elsewhere, so agents and the panel's AI ask first.
+const SENSITIVE_KEYS: &[&str] =
+    &["hypr.exec", "hypr.env", "hypr.bind", "hypr.autostart", "ai", "whatsapp", "dictation", "agents", "template", "notify.rule"];
+
+/// A change that installs something that runs later (commands, binds, autostart, env) or redirects data
+/// (AI provider commands and URLs, speech endpoint, phone control).
+pub fn sensitive(call: &Call) -> bool {
+    match call.name.as_str() {
+        "keys.bind" | "hypr.entries" => true,
+        // Approving another Claude Code session's permission question (it may run anything), or typing
+        // into that session: the user confirms.
+        "session.answer" => call.params.get("allow").and_then(|a| a.as_bool()) != Some(false),
+        "session.reply" => true,
+        "config.set" | "config.unset" => {
+            let key = call.params.get("key").and_then(|k| k.as_str()).unwrap_or("");
+            SENSITIVE_KEYS.iter().any(|p| key == *p || key.starts_with(&format!("{p}.")))
+        }
+        _ => false,
+    }
+}
+
+/// The panel's AI reads text it didn't write (window titles, notifications, OCR, web pages): what it
+/// does on its own stays reversible. Anything that can't be undone, runs a command or changes what
+/// runs later asks first.
+pub fn ai_must_ask(call: &Call) -> bool {
+    POWER.contains(&call.name.as_str())
+        || call.name == "app.run"
+        || sensitive(call)
+        // Closing one window is the palette's everyday request and only touches that window: no question.
+        || (call.name != "window.close" && actions::find(&call.name).is_some_and(|d| d.class == Class::Irreversible))
+}
+
 /// Tools that aren't actions (screen, input, launch, clipboard, test monitor).
 fn is_agent_tool(tool: &str) -> bool {
     use crate::capture::{agent, clip, control, launch, testmon, watch};
@@ -354,6 +389,13 @@ fn is_agent_tool(tool: &str) -> bool {
 /// A tool call of a connection with a grant (also right after the user granted it).
 pub fn granted_call(app: &mut App, client: u64, req: u64, tool: &str, mut args: Json) -> Option<Result<Json, Error>> {
     let agent = app.cap.agent.grants.get(&client).map(|g| g.agent.clone()).unwrap_or_else(|| "agent".into());
+    // A grant doesn't reach behind the lock screen or a password dialog.
+    if let Some(why) = crate::capture::control::sealed(app) {
+        return text(format!("not done: {why}"), true);
+    }
+    if tool == READ_NOTES {
+        return text(super::notifications(app), false);
+    }
     crate::capture::testmon::adopt(app, client);
     if tool == super::seq::TOOL {
         super::seq::start(app, client, req, args);
@@ -375,7 +417,8 @@ pub fn granted_call(app: &mut App, client: u64, req: u64, tool: &str, mut args: 
     }
     let info_name = info.name.clone();
     let call = Call { name: info.name.clone(), params: args };
-    if POWER.contains(&info.name.as_str()) {
+    // The grant covers the desktop, not installing what runs later or redirecting keys: those ask.
+    if POWER.contains(&info.name.as_str()) || sensitive(&call) {
         return external_confirm(app, client, req, call, agent);
     }
     crate::capture::control::acting(app, client, tool, &call.params);
@@ -492,6 +535,10 @@ fn session_tool(
     live: bool,
 ) -> Option<Result<Json, Error>> {
     use crate::capture::{clip, control, launch, testmon, watch};
+    // Locked screen or a password dialog: no actions at all, also for the palette's own AI.
+    if let Some(why) = control::sealed(app) {
+        return text(format!("not done: {why}"), true);
+    }
     let shell_submit = tool == PANEL_SHOW
         && args["submit"].as_bool() == Some(true)
         && args["query"].as_str().is_some_and(|q| q.trim_start().starts_with('>'));
@@ -569,8 +616,9 @@ fn session_call(app: &mut App, client: u64, req: u64, call: Call) -> Option<Resu
     let s = app.core.ai.session.as_ref().expect("checked");
     let (dry, headless) = (s.dry_run, s.headless);
     let group = turn_group(app);
-    // Submitting the request was the permission; only logout, reboot and shutdown still ask.
-    if POWER.contains(&call.name.as_str()) && !dry {
+    // Submitting the request was the permission for reversible changes; commands, messages and other
+    // irreversible or persistent changes ask (the request may carry injected text from a window or a message).
+    if ai_must_ask(&call) && !dry {
         let name = call.name.clone();
         if headless {
             push_step(app, format!("skipped {name}: needs confirmation"), false);
@@ -707,5 +755,33 @@ pub fn client_gone(app: &mut App, client: u64) {
     if s.pending.as_ref().is_some_and(mine) {
         s.pending = None;
         super::next_pending(app);
+    }
+}
+
+#[cfg(test)]
+mod confirm_tests {
+    use super::{Call, ai_must_ask, sensitive};
+    use serde_json::json;
+
+    fn c(name: &str, params: serde_json::Value) -> Call {
+        Call { name: name.into(), params }
+    }
+
+    #[test]
+    fn what_asks_first() {
+        assert!(sensitive(&c("config.set", json!({ "key": "hypr.autostart", "value": [] }))));
+        assert!(sensitive(&c("config.set", json!({ "key": "ai.providers.x.url", "value": "http://x" }))));
+        assert!(sensitive(&c("keys.bind", json!({}))));
+        assert!(sensitive(&c("session.answer", json!({ "pid": 1, "allow": true }))));
+        assert!(!sensitive(&c("session.answer", json!({ "pid": 1, "allow": false }))));
+        assert!(!sensitive(&c("config.set", json!({ "key": "panel.shared", "value": true }))));
+        assert!(!sensitive(&c("config.set", json!({ "key": "aim", "value": 1 }))));
+        assert!(ai_must_ask(&c("app.run", json!({ "command": "true" }))));
+        assert!(ai_must_ask(&c("system.reboot", json!({}))));
+        assert!(!ai_must_ask(&c("window.close", json!({}))));
+        assert!(ai_must_ask(&c("window.close_all", json!({}))));
+        assert!(ai_must_ask(&c("notify.reply", json!({}))));
+        assert!(!ai_must_ask(&c("audio.volume", json!({ "value": 30 }))));
+        assert!(!ai_must_ask(&c("window.focus", json!({}))));
     }
 }

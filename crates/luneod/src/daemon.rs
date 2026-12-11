@@ -202,7 +202,8 @@ fn watch_config(app: &mut App) -> Result<(), String> {
     let name = path.file_name().map(|n| n.to_os_string());
     let ino = Inotify::init().map_err(|e| format!("inotify: {e}"))?;
     ino.watches()
-        .add(&dir, WatchMask::CLOSE_WRITE | WatchMask::MOVED_TO | WatchMask::DELETE | WatchMask::CREATE)
+        // No CREATE: a file created by an editor is still empty then; CLOSE_WRITE / MOVED_TO follow with the content.
+        .add(&dir, WatchMask::CLOSE_WRITE | WatchMask::MOVED_TO | WatchMask::DELETE)
         .map_err(|e| format!("inotify {}: {e}", dir.display()))?;
     THEME_WATCH.with(|t| t.borrow_mut().watches = Some(ino.watches()));
     watch_theme(app);

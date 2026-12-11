@@ -252,7 +252,15 @@ pub fn update(app: &mut App, m: &Mon, field: &str, value: Option<Json>) -> Resul
         return Ok(());
     }
     let call = Call { name: "monitor.rules".into(), params: json!({ "rules": [{ "output": out, "rule": rule }] }) };
+    // A risky change gets its own journal entry, and nothing merges into it later: a revert drops exactly it.
+    let risky = RISKY.contains(&field);
+    if risky {
+        app.core.journal.break_coalesce();
+    }
     let r = crate::actions::run(app, call, false, false, true).map_err(|e| e.message)?;
+    if risky {
+        app.core.journal.break_coalesce();
+    }
     if let Some(e) = app.core.hyprconf.error.clone() {
         return Err(e);
     }

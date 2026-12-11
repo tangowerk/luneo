@@ -1007,7 +1007,8 @@ pub fn edit(text: &str, key: &str, value: Option<&Json>) -> Result<(String, Opti
         }
     }
     let table = item.as_table_like_mut().expect("checked");
-    let old = table.get(last).and_then(|i| i.as_value()).map(to_json);
+    // Tables too (`[ai.providers.x]`): their undo must bring the whole table back.
+    let old = table.get(last).and_then(item_json);
     match value {
         Some(v) => {
             let mut new = from_json(v)?;
@@ -1062,7 +1063,7 @@ pub fn set_keyed(text: &str, list: &str, field: &str, changes: &[(String, Option
     for (key, entry) in changes {
         let pos = arr.iter().position(|t| t.get(field).and_then(Item::as_str) == Some(key.as_str()));
         olds.push(pos.and_then(|i| arr.get(i)).map(|t| {
-            Json::Object(t.iter().filter_map(|(k, v)| Some((k.to_string(), to_json(v.as_value()?)))).collect())
+            Json::Object(t.iter().filter_map(|(k, v)| Some((k.to_string(), item_json(v)?))).collect())
         }));
         let new = match entry {
             Some(Json::Object(m)) => {
@@ -1228,6 +1229,18 @@ fn from_json(v: &Json) -> Result<toml_edit::Value, String> {
     })
 }
 
+/// Any item as JSON: values, tables (also `[a.b]` sections and their subtables) and arrays of tables.
+fn item_json(i: &Item) -> Option<Json> {
+    match i {
+        Item::None => None,
+        Item::Value(v) => Some(to_json(v)),
+        Item::Table(t) => Some(Json::Object(t.iter().filter_map(|(k, v)| Some((k.to_string(), item_json(v)?))).collect())),
+        Item::ArrayOfTables(a) => Some(Json::Array(
+            a.iter().map(|t| Json::Object(t.iter().filter_map(|(k, v)| Some((k.to_string(), item_json(v)?))).collect())).collect(),
+        )),
+    }
+}
+
 fn to_json(v: &toml_edit::Value) -> Json {
     match v {
         toml_edit::Value::Boolean(b) => Json::Bool(*b.value()),
@@ -1269,6 +1282,27 @@ mod tests {
         assert_eq!(old, Some(Json::from("glass")));
         assert!(!new.contains("glass"));
         Config::parse(&new).unwrap();
+    }
+
+    #[test]
+    fn unset_of_a_table_reports_it_whole() {
+        let text = "[ai.providers.spark]\nurl = \"http://x\"\nmodel = \"m\"\n[ai.providers.spark.extra]\nk = 1\n";
+        let (new, old) = edit(text, "ai.providers.spark", None).unwrap();
+        assert!(!new.contains("spark"), "{new}");
+        let old = old.expect("the table");
+        assert_eq!(old["url"], "http://x");
+        assert_eq!(old["extra"]["k"], 1);
+        // Undo puts it back (inline is fine: same values).
+        let (back, _) = edit(&new, "ai.providers.spark", Some(&old)).unwrap();
+        let c: toml::Value = toml::from_str(&back).unwrap();
+        assert_eq!(c["ai"]["providers"]["spark"]["extra"]["k"].as_integer(), Some(1));
+    }
+
+    #[test]
+    fn keyed_entry_keeps_its_subtables() {
+        let text = "[[hypr.window_rule]]\nname = \"x\"\nfloat = true\n[hypr.window_rule.match]\nclass = \"foo\"\n";
+        let (_, olds) = set_keyed(text, "window_rule", "name", &[("x".into(), None)]).unwrap();
+        assert_eq!(olds[0].as_ref().unwrap()["match"]["class"], "foo");
     }
 
     #[test]

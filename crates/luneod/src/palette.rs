@@ -2795,7 +2795,7 @@ pub fn dictate_into(app: &mut App, text: &str) {
     let ai_start = p.mode == Mode::All && q.is_empty() && p.sub.is_none();
     let search = !ai_start && (p.mode != Mode::All || !(q.starts_with('<') || q.starts_with('@')));
     // A space in front only after a word (not at the start, not after a space).
-    let after_word = p.query[..p.cursor.min(p.query.len())].chars().next_back().is_some_and(|c| !c.is_whitespace());
+    let after_word = p.query.get(..p.cursor.min(p.query.len())).unwrap_or("").chars().next_back().is_some_and(|c| !c.is_whitespace());
     let mut t = text.trim_start().to_string();
     if after_word && !ai_start {
         t.insert(0, ' ');
@@ -2969,6 +2969,9 @@ fn pasted(app: &mut App, t: String) {
         p.query.push_str(t.trim_end_matches(['\r', '\n']));
     } else if p.secret.is_some() {
         p.query.push_str(t.trim());
+    }
+    if p.secret.is_some() {
+        p.cursor = p.query.len();
     } else {
         let line = t.lines().next().unwrap_or("").to_string();
         insert(app, &line);
@@ -3286,6 +3289,10 @@ fn secret_key(app: &mut App, k: &KeyIn) -> bool {
                 p.query.push_str(text);
             }
         }
+    }
+    // A secret is only appended to and cut from the end: the cursor stays there.
+    if let Some(p) = app.ui.pal.open.as_mut() {
+        p.cursor = p.query.len();
     }
     true
 }
@@ -4346,7 +4353,7 @@ pub fn state(app: &App) -> Json {
         Some(p) => json!({
             "open": true,
             "query": p.query,
-            "cursor": p.query[..p.cursor.min(p.query.len())].chars().count(),
+            "cursor": p.query.get(..p.cursor.min(p.query.len())).map_or(0, |q| q.chars().count()),
             "area": format!("{:?}", p.area).to_lowercase(),
             "mode": format!("{:?}", p.mode).to_lowercase(),
             "selected_all": p.all,

@@ -105,6 +105,13 @@ pub fn cancel(app: &mut App) {
 
 /// Ends the recording and sends it to its chat.
 pub fn send(app: &mut App) -> Result<(), String> {
+    if app.core.voicenote.rec.is_none() {
+        return Err("not recording".into());
+    }
+    // Checked before the clip is taken: it stays, and Enter can send it once WhatsApp is back.
+    if !crate::whatsapp::running(app) {
+        return Err("WhatsApp is off; enter tries again, esc drops the recording".into());
+    }
     let Some(mut r) = app.core.voicenote.rec.take() else { return Err("not recording".into()) };
     if let Some(t) = r.tick.take() {
         app.handle().remove(t);

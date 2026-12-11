@@ -826,7 +826,18 @@ pub fn undo(app: &mut App, dry_run: bool) -> Result<RunResult, Error> {
     let mut effects = Vec::new();
     let mut last = None;
     for e in entries {
-        let r = run(app, e.inverse, dry_run, true, false)?;
+        let r = match run(app, e.inverse, dry_run, true, false) {
+            Ok(r) => r,
+            // The step can't be undone (its device or window is gone): it leaves the history, or every
+            // later undo would stop at it and the older steps could never be reached.
+            Err(mut err) => {
+                if !dry_run {
+                    app.core.journal.pop();
+                    err.message = format!("{} (that step can't be undone and was dropped; undo again for the one before)", err.message);
+                }
+                return Err(err);
+            }
+        };
         if !dry_run {
             app.core.journal.pop();
         }

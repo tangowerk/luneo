@@ -294,7 +294,8 @@ fn lua_str(s: &str) -> String {
             '\n' => o.push_str("\\n"),
             '\r' => o.push_str("\\r"),
             '\t' => o.push_str("\\t"),
-            c if (c as u32) < 0x20 => o.push_str(&format!("\\{}", c as u32)),
+            // Three digits: Lua reads up to three, so "\1" followed by "2" would become "\12".
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\{:03}", c as u32)),
             c => o.push(c),
         }
     }

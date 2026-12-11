@@ -355,7 +355,9 @@ pub fn scan(app: &mut App, notify: bool) {
         })
         .map(|o| o.session_id.clone())
         .collect();
+    let h = held(app);
     app.core.agents.list = list.clone();
+    restore(app, h);
     let mut changed = !gone.is_empty();
     for sid in settled {
         changed |= settle(app, &sid, json!({ "behavior": null }));
@@ -563,7 +565,9 @@ pub fn permission(app: &mut App, client: u64, req: u64, p: Json) {
     }
     // A newer question of the same session replaces an older one.
     settle(app, &sid, json!({ "behavior": null }));
+    let h = held(app);
     app.core.agents.asks.push(Ask { client, req, session_id: sid, tool: short_tool(&tool), target, exact });
+    restore(app, h);
     scan(app, false);
     if crate::card::is_open(app) {
         crate::card::refresh(app);
@@ -573,7 +577,9 @@ pub fn permission(app: &mut App, client: u64, req: u64, p: Json) {
 /// Replies to the open question of session `sid`; true: there was one.
 fn settle(app: &mut App, sid: &str, r: Json) -> bool {
     let Some(i) = app.core.agents.asks.iter().position(|a| a.session_id == sid) else { return false };
+    let h = held(app);
     let a = app.core.agents.asks.remove(i);
+    restore(app, h);
     crate::ipc::reply(app, a.client, a.req, Ok(r));
     true
 }
@@ -581,7 +587,9 @@ fn settle(app: &mut App, sid: &str, r: Json) -> bool {
 /// The hook process ended (Claude Code stopped waiting for it).
 pub fn client_gone(app: &mut App, client: u64) {
     let n = app.core.agents.asks.len();
+    let h = held(app);
     app.core.agents.asks.retain(|a| a.client != client);
+    restore(app, h);
     crate::winpill::changed(app);
     if n != app.core.agents.asks.len() && crate::card::is_open(app) {
         crate::card::refresh(app);
@@ -655,6 +663,33 @@ pub fn buttons(app: &App, s: &Session) -> Vec<Btn> {
     b
 }
 
+/// The keyboard selection in the agents column as (session pid, focused button): the list re-sorts and
+/// a card's buttons change with a question, so Enter must keep meaning the same button of the same session.
+fn held(app: &App) -> Option<(i64, Option<Btn>)> {
+    let s = app.core.agents.list.get(app.ui.agent_sel?)?;
+    Some((s.pid, buttons(app, s).get(app.ui.agent_btn).copied()))
+}
+
+/// Puts the selection back on the session and button `held` saw. A button that went away (a question
+/// came or went) falls back to Jump: a new question never gets the focus on Allow by itself.
+fn restore(app: &mut App, h: Option<(i64, Option<Btn>)>) {
+    let Some((pid, kind)) = h else { return };
+    match app.core.agents.list.iter().position(|s| s.pid == pid) {
+        Some(i) => {
+            let b = buttons(app, &app.core.agents.list[i]);
+            app.ui.agent_sel = Some(i);
+            app.ui.agent_btn = kind
+                .and_then(|k| b.iter().position(|x| *x == k))
+                .or_else(|| b.iter().position(|x| *x == Btn::Jump))
+                .unwrap_or(0);
+        }
+        None => {
+            app.ui.agent_sel = None;
+            app.ui.agent_btn = 0;
+        }
+    }
+}
+
 /// Runs a card button (from a click or Enter).
 pub fn press(app: &mut App, pid: i64, b: Btn) {
     let r = match b {
@@ -668,6 +703,9 @@ pub fn press(app: &mut App, pid: i64, b: Btn) {
             }
             return;
         }
+        // A click or Enter right after an agent's input is the agent's, not the user's: an agent never
+        // approves another session's question by pressing the button.
+        Btn::Allow if crate::capture::control::guard_confirm(app) => Err("not allowed right after an agent's input".into()),
         Btn::Allow => answer(app, pid, true, false),
         Btn::Deny => answer(app, pid, false, false),
         Btn::Stop => send_input(app, pid, "", &["Escape"], false),

@@ -721,9 +721,9 @@ pub fn drop_target(app: &mut App, at: Option<(f32, f32)>) -> (Option<String>, bo
         && app.ui.chats.viewer.is_none()
     {
         match app.hits(&crate::app::Role::Card).and_then(|h| h.at(x, y)).cloned() {
-            Some(Hit::ChatRow(i)) => {
-                target = shown(app).get(i).map(|c| c.id.clone());
-                row = target.as_ref().map(|_| i);
+            Some(Hit::ChatRow(_, id)) => {
+                row = shown(app).iter().position(|c| c.id == id);
+                target = row.map(|_| id);
             }
             _ if x >= app.ui.chats.list_right.get() && !app.ui.chats.sel.is_empty() => {
                 target = Some(app.ui.chats.sel.clone());
@@ -965,7 +965,16 @@ fn input_offset(app: &mut App, x: f32, y: f32) -> Option<usize> {
     }
     // The nearest line, then the nearest character boundary on it.
     let &(x0, _, s, e) = rows.iter().min_by(|a, b| (a.1 - y).abs().total_cmp(&(b.1 - y).abs()))?;
-    let (s, e) = (s.min(d.len()), e.min(d.len()));
+    // The rows are from the last paint: the draft may have changed since (paste, suggestion), so snap them.
+    let snap = |mut i: usize| {
+        i = i.min(d.len());
+        while !d.is_char_boundary(i) {
+            i -= 1;
+        }
+        i
+    };
+    let (s, e) = (snap(s), snap(e));
+    let e = e.max(s);
     let f = ui(&app.theme, app.theme.fs_body, false);
     Some(app.measure(1.0, |_, c| {
         let mut best = (f32::MAX, e);
@@ -1123,10 +1132,9 @@ pub fn scroll(app: &mut App, x: f32, dy: f32, list_right: f32) {
 
 pub fn click(app: &mut App, h: &Hit) {
     match h {
-        Hit::ChatRow(i) => {
-            if let Some(c) = shown(app).get(*i) {
-                let id = c.id.clone();
-                focus_chat(app, &id);
+        Hit::ChatRow(_, id) => {
+            if shown(app).iter().any(|c| &c.id == id) {
+                focus_chat(app, &id.clone());
             }
         }
         Hit::ChatInput => {
@@ -1364,7 +1372,7 @@ fn paint_list(c: &mut Canvas, t: &Theme, app: &App, list: &[Chat], sel: usize, x
         if app.ui.chats.drop_row == Some(k) {
             c.border(x + 3.0, ry + 2.0, w - 6.0, ROW_H - 4.0, 8.0, 2.0, t.accent);
         }
-        hits.push(x, ry, w, ROW_H, Hit::ChatRow(k));
+        hits.push(x, ry, w, ROW_H, Hit::ChatRow(k, chat.id.clone()));
     }
     if list.is_empty() {
         let s = if crate::palette::query_of(app).trim().is_empty() { "No chats yet" } else { "No chat matches" };

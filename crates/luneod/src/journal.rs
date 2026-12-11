@@ -166,6 +166,12 @@ impl Journal {
         self.append(line);
     }
 
+    /// The next record starts its own entry (no merging into the previous one): for changes that may be
+    /// reverted alone (a monitor change waiting for "keep?").
+    pub fn break_coalesce(&mut self) {
+        self.last_recorded = None;
+    }
+
     /// From now on new entries belong to one undo group (until [`Journal::end_group`]).
     /// Returns the group id.
     pub fn begin_group(&mut self) -> u64 {

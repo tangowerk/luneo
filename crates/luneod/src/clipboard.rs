@@ -527,7 +527,7 @@ fn html_image(app: &mut App, offer: &ExtDataControlOfferV1) {
             if let Some(bytes) = data_url(&src) {
                 image_bytes(app, bytes);
             } else if crate::fetch::is_remote(&src) {
-                crate::fetch::image(app, &src, MAX_IMAGE as u64, |app, res| match res {
+                crate::fetch::image_public(app, &src, MAX_IMAGE as u64, |app, res| match res {
                     Ok(b) => image_bytes(app, b),
                     Err(e) => eprintln!("luneod: clipboard image: {e}"),
                 });

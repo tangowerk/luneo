@@ -1032,7 +1032,10 @@ fn draw_card(app: &mut App, role: &Role) {
                     }
                 };
                 let pw = c.text(vx, ly, &piece, fs, t.text);
-                text = text[piece.len().min(text.len())..].trim_start().to_string();
+                // What is left: none when it all fitted; else after the piece without the "…" `fit` added
+                // (that is not part of the text, and counting it could cut inside a character).
+                let rest = if fits == text { "" } else { text.get(piece.trim_end_matches('…').len()..).unwrap_or("") };
+                text = rest.trim_start().to_string();
                 if text.is_empty() && !dim.is_empty() && pw + 10.0 < vw {
                     let d = panel::fit(c, dim, fs, vw - pw);
                     c.text(vx + pw, ly, &d, fs, t.muted);
@@ -1112,6 +1115,7 @@ fn act(app: &mut App, a: Act) {
             redraw(app, &Role::WinCard(out));
             return;
         }
+        Act::Allow if crate::capture::control::guard_confirm(app) => Err("not allowed right after an agent's input".into()),
         Act::Allow | Act::Deny => match info.asks {
             Some(pid) => crate::agents::answer(app, pid, a == Act::Allow, false),
             None => Ok(String::new()),

@@ -70,6 +70,8 @@ pub struct Open {
     pub complete: bool,
     /// Asking the phone for messages older than the stored ones.
     pub phone: Phone,
+    /// The request for an older page in flight: a reload answering meanwhile must not end `loading`.
+    older_req: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -121,6 +123,9 @@ struct Helper {
     stdin: Option<ChildStdin>,
     buf: Vec<u8>,
     token: Option<RegistrationToken>,
+    /// Commands not written yet (the pipe was full) and the source waiting until it takes more.
+    out: Vec<u8>,
+    out_token: Option<RegistrationToken>,
 }
 
 #[derive(Default)]
@@ -238,6 +243,15 @@ fn spawn(app: &mut App) -> Result<(), String> {
     let pid = child.id();
     let stdin = child.stdin.take();
     let stdout = child.stdout.take().ok_or("luneo-wa: no stdout")?;
+    // Writes never block the event loop: a stalled luneo-wa only makes the queue grow (`flush_out`).
+    if let Some(s) = &stdin {
+        // SAFETY: fcntl on an fd we own.
+        unsafe {
+            let fd = s.as_raw_fd();
+            let fl = libc::fcntl(fd, libc::F_GETFL);
+            libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK);
+        }
+    }
     // SAFETY: fcntl on an fd we own.
     unsafe {
         let fd = stdout.as_raw_fd();
@@ -264,14 +278,35 @@ fn spawn(app: &mut App) -> Result<(), String> {
         .map_err(|e| format!("luneo-wa output: {e}"))?;
     let _ = crate::spawn::watch(app, child, Some(Box::new(move |app: &mut App, code| exited(app, pid, code))));
     let w = &mut app.core.whatsapp;
-    w.helper = Some(Helper { pid, stdin, buf: Vec::new(), token: Some(token) });
+    w.helper = Some(Helper { pid, stdin, buf: Vec::new(), token: Some(token), out: Vec::new(), out_token: None });
     w.status = "starting".into();
     w.error = None;
     Ok(())
 }
 
+/// luneo-wa ended or was stopped: nothing it was asked for will answer any more. Without this, the
+/// capped in-flight sets stay full and no preview, transcript or media download starts again.
+fn drop_in_flight(app: &mut App) {
+    let w = &mut app.core.whatsapp;
+    w.pending.clear();
+    w.sending.clear();
+    w.previews.clear();
+    w.transcribing.clear();
+    if let Some(o) = w.open.as_mut() {
+        o.older_req = None;
+        o.loading = false;
+    }
+    for id in std::mem::take(&mut w.fetching) {
+        crate::chatview::loaded(app, &id, Err("WhatsApp stopped".into()));
+    }
+}
+
 fn stop(app: &mut App) {
     let Some(h) = app.core.whatsapp.helper.take() else { return };
+    drop_in_flight(app);
+    if let Some(t) = h.out_token {
+        app.handle().remove(t);
+    }
     // Closing stdin ends luneo-wa cleanly; SIGTERM in case it hangs.
     drop(h.stdin);
     // SAFETY: plain kill of our own child.
@@ -286,12 +321,13 @@ fn exited(app: &mut App, pid: u32, code: Option<i32>) {
         return;
     }
     lines(app);
-    if let Some(t) = app.core.whatsapp.helper.take().and_then(|h| h.token) {
-        app.handle().remove(t);
+    if let Some(h) = app.core.whatsapp.helper.take() {
+        for t in [h.token, h.out_token].into_iter().flatten() {
+            app.handle().remove(t);
+        }
     }
+    drop_in_flight(app);
     let w = &mut app.core.whatsapp;
-    w.pending.clear();
-    w.sending.clear();
     if !app.core.config.whatsapp.enabled {
         return;
     }
@@ -318,10 +354,55 @@ fn send(app: &mut App, mut cmd: Json, pend: Pend) -> Option<u64> {
     w.next += 1;
     let req = w.next;
     cmd["req"] = json!(req);
-    let s = h.stdin.as_mut()?;
-    s.write_all(format!("{cmd}\n").as_bytes()).and_then(|_| s.flush()).ok()?;
+    h.stdin.as_ref()?;
+    h.out.extend_from_slice(format!("{cmd}\n").as_bytes());
     w.pending.insert(req, pend);
+    flush_out(app);
     Some(req)
+}
+
+/// Writes queued commands to luneo-wa as far as its pipe takes them; the rest waits for the pipe to
+/// become writable (a blocking write would stop the whole desktop while luneo-wa is stuck).
+fn flush_out(app: &mut App) {
+    let Some(h) = app.core.whatsapp.helper.as_mut() else { return };
+    let Some(s) = h.stdin.as_mut() else {
+        h.out.clear();
+        return;
+    };
+    while !h.out.is_empty() {
+        match s.write(&h.out) {
+            Ok(0) => break,
+            Ok(n) => {
+                h.out.drain(..n);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(e) => {
+                // luneo-wa is gone: its exit handler clears what waited for answers.
+                eprintln!("luneod: writing to luneo-wa: {e}");
+                h.out.clear();
+                return;
+            }
+        }
+    }
+    if h.out.is_empty() || h.out_token.is_some() {
+        return;
+    }
+    let Ok(fd) = s.as_fd().try_clone_to_owned() else { return };
+    let pid = h.pid;
+    let t = app
+        .handle()
+        .insert_source(Generic::new(fd, Interest::WRITE, CMode::Level), move |_, _, app: &mut App| {
+            if let Some(h) = app.core.whatsapp.helper.as_mut().filter(|h| h.pid == pid) {
+                h.out_token = None;
+                flush_out(app);
+            }
+            Ok(PostAction::Remove)
+        })
+        .ok();
+    if let Some(h) = app.core.whatsapp.helper.as_mut() {
+        h.out_token = t;
+    }
 }
 
 fn lines(app: &mut App) {
@@ -513,7 +594,12 @@ fn reply(app: &mut App, v: Json) {
             let thumbs: Vec<(String, String)> = msgs.iter().filter(|m| m.thumb).map(|m| (m.chat.clone(), m.id.clone())).collect();
             let mut ask_phone = false;
             if let Some(o) = app.core.whatsapp.open.as_mut().filter(|o| o.chat == chat) {
-                o.loading = false;
+                if older {
+                    o.older_req = None;
+                }
+                if o.older_req.is_none() {
+                    o.loading = false;
+                }
                 o.complete = msgs.is_empty() || (older && msgs.len() < OLDER as usize);
                 // The store has no older ones: the phone may (once per scroll to the top).
                 if o.complete && older && !o.msgs.is_empty() {
@@ -525,11 +611,22 @@ fn reply(app: &mut App, v: Json) {
                     o.complete = o.phone == Phone::Silent;
                 }
                 if older {
-                    let mut v = msgs;
+                    // Older ones in front; a message both have (same second at the edge) only once.
+                    let have: std::collections::HashSet<&str> = o.msgs.iter().map(|m| m.id.as_str()).collect();
+                    let mut v: Vec<Msg> = msgs.into_iter().filter(|m| !have.contains(m.id.as_str())).collect();
                     v.append(&mut o.msgs);
                     o.msgs = v;
                 } else {
-                    o.msgs = msgs;
+                    // A reload answers with the newest ones: older ones loaded meanwhile stay in front.
+                    let new: std::collections::HashSet<&str> = msgs.iter().map(|m| m.id.as_str()).collect();
+                    let edge = msgs.first().map(|m| m.ts);
+                    let mut v: Vec<Msg> = match edge {
+                        Some(ts) => o.msgs.iter().filter(|m| m.ts <= ts && !new.contains(m.id.as_str())).cloned().collect(),
+                        None => Vec::new(),
+                    };
+                    drop(new);
+                    v.extend(msgs);
+                    o.msgs = v;
                 }
             }
             for (c, id) in thumbs {
@@ -755,10 +852,17 @@ pub fn older(app: &mut App) {
     if o.loading || o.complete {
         return;
     }
-    let Some(first) = o.msgs.first().map(|m| m.ts) else { return };
+    let Some((first, first_id)) = o.msgs.first().map(|m| (m.ts, m.id.clone())) else { return };
     o.loading = true;
     let chat = o.chat.clone();
-    send(app, json!({ "cmd": "open", "chat": chat, "limit": OLDER, "before": first }), Pend::Open(chat, true));
+    // before_id: messages of the same second as the oldest one shown aren't skipped.
+    let cmd = json!({ "cmd": "open", "chat": chat, "limit": OLDER, "before": first, "before_id": first_id });
+    let req = send(app, cmd, Pend::Open(chat, true));
+    if let Some(o) = app.core.whatsapp.open.as_mut() {
+        o.older_req = req;
+        // Nothing sent (luneo-wa gone): don't stay "loading" for ever.
+        o.loading = req.is_some();
+    }
 }
 
 fn ask_older(app: &mut App, chat: &str) {
@@ -1114,7 +1218,7 @@ pub fn state(app: &App) -> Json {
         "chats": w.chats.len(),
         "unread": unread(app),
         "qr": w.qr.as_ref().map(|q| q.until.saturating_duration_since(Instant::now()).as_secs()),
-        "open": w.open.as_ref().map(|o| json!({ "messages": o.msgs.len(), "loading": o.loading, "complete": o.complete, "phone": format!("{:?}", o.phone) })),
+        "open": w.open.as_ref().map(|o| json!({ "messages": o.msgs.len(), "distinct": o.msgs.iter().map(|m| m.id.as_str()).collect::<std::collections::HashSet<_>>().len(), "loading": o.loading, "complete": o.complete, "phone": format!("{:?}", o.phone) })),
         "history": { "chunks": w.history.0, "chats": w.history.1, "messages": w.history.2 },
         "stored": { "chats": w.stored.0, "messages": w.stored.1 },
         "sending": w.sending.len(),

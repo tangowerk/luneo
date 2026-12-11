@@ -48,7 +48,8 @@ pub struct Viewer {
     rect: Cell<[f32; 4]>,
     scale: Cell<f32>,
     bar: Cell<[f32; 4]>,
-    ticking: bool,
+    /// The progress repaint timer (removed on close, so a quickly reopened viewer doesn't get two).
+    tick: Option<calloop::RegistrationToken>,
 }
 
 struct Play {
@@ -145,6 +146,7 @@ fn probe(v: &mut Viewer, p: &std::path::Path) {
 
 /// Starts playback once a paint placed the media box (the frames are made at its size).
 fn start_when_placed(app: &mut App, from: f64, tries: u32) {
+    let Some(id) = app.ui.chats.viewer.as_ref().map(|v| v.id.clone()) else { return };
     let placed = app.ui.chats.viewer.as_ref().is_some_and(|v| v.rect.get()[2] > 0.0);
     if placed || tries > 20 {
         start(app, from);
@@ -152,7 +154,10 @@ fn start_when_placed(app: &mut App, from: f64, tries: u32) {
     }
     crate::card::refresh(app);
     let _ = app.handle().insert_source(Timer::from_duration(Duration::from_millis(30)), move |_, _, app: &mut App| {
-        start_when_placed(app, from, tries + 1);
+        // Only for the viewer it was meant for (closed and another one opened: that one starts itself).
+        if app.ui.chats.viewer.as_ref().is_some_and(|v| v.id == id) {
+            start_when_placed(app, from, tries + 1);
+        }
         TimeoutAction::Drop
     });
 }
@@ -278,24 +283,31 @@ fn ended(app: &mut App, pid: u32) {
 /// Repaints the progress a few times a second while something plays; stops the sound when the
 /// chats aren't on screen any more.
 fn tick(app: &mut App) {
-    let Some(v) = app.ui.chats.viewer.as_mut() else { return };
-    if v.ticking {
+    if app.ui.chats.viewer.as_ref().is_none_or(|v| v.tick.is_some()) {
         return;
     }
-    v.ticking = true;
-    let _ = app.handle().insert_source(Timer::from_duration(Duration::from_millis(250)), |_, _, app: &mut App| {
-        if !crate::whatsapp::viewing_chats(app) {
-            close(app);
-            return TimeoutAction::Drop;
-        }
-        let Some(v) = app.ui.chats.viewer.as_mut() else { return TimeoutAction::Drop };
-        if v.play.is_none() || v.paused {
-            v.ticking = false;
-            return TimeoutAction::Drop;
-        }
-        crate::card::refresh_soon(app);
-        TimeoutAction::ToDuration(Duration::from_millis(250))
-    });
+    let t = app
+        .handle()
+        .insert_source(Timer::from_duration(Duration::from_millis(250)), |_, _, app: &mut App| {
+            if !crate::whatsapp::viewing_chats(app) {
+                if let Some(v) = app.ui.chats.viewer.as_mut() {
+                    v.tick = None;
+                }
+                close(app);
+                return TimeoutAction::Drop;
+            }
+            let Some(v) = app.ui.chats.viewer.as_mut() else { return TimeoutAction::Drop };
+            if v.play.is_none() || v.paused {
+                v.tick = None;
+                return TimeoutAction::Drop;
+            }
+            crate::card::refresh_soon(app);
+            TimeoutAction::ToDuration(Duration::from_millis(250))
+        })
+        .ok();
+    if let Some(v) = app.ui.chats.viewer.as_mut() {
+        v.tick = t;
+    }
 }
 
 fn stop_play(app: &mut App) {
@@ -313,6 +325,9 @@ fn stop_play(app: &mut App) {
 /// Closes the viewer (stops playback, frees the frame).
 pub fn close(app: &mut App) {
     stop_play(app);
+    if let Some(t) = app.ui.chats.viewer.as_mut().and_then(|v| v.tick.take()) {
+        app.handle().remove(t);
+    }
     if let Some((w, h)) = app.ui.chats.viewer.take().and_then(|v| v.frame) {
         app.drop_image((FRAME_KEY, w, h));
     }

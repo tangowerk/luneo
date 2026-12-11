@@ -84,7 +84,9 @@ pub enum Hit {
     /// Row of the card's main list (index into the shown list).
     Row(usize),
     /// Chats mode (B-116): a chat in the list, the message input, a media message (id).
-    ChatRow(usize),
+    /// A row of the chat list: its index at paint time and the chat's id (the list re-sorts with every
+    /// message, so clicks and drops go by the id).
+    ChatRow(usize, String),
     ChatInput,
     /// The 🎤 chip: record a voice message, or send the one being recorded.
     ChatVoice,

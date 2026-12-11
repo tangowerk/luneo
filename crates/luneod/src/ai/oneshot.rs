@@ -80,8 +80,7 @@ fn claude_code(p: &crate::config::ProviderCfg, system: &str, prompt: &str) -> Re
     cmd.args(["-p", "--output-format", "text", "--model", &p.model])
         .args(["--setting-sources", "", "--strict-mcp-config", "--tools", ""])
         .args(["--system-prompt", system])
-        .args(["--disable-slash-commands", "--no-session-persistence"])
-        .arg(prompt);
+        .args(["--disable-slash-commands", "--no-session-persistence"]);
     if let Some(e) = &p.effort {
         cmd.args(["--effort", e]);
     }
@@ -89,7 +88,9 @@ fn claude_code(p: &crate::config::ProviderCfg, system: &str, prompt: &str) -> Re
         cmd.current_dir(h);
     }
     cmd.env_remove("CLAUDECODE").env_remove("CLAUDE_CODE_ENTRYPOINT");
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // The prompt goes in on stdin: it carries text from others (messages, notifications), which as an
+    // argument could start with `-` and be read as an option.
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // SAFETY: only async-signal-safe calls between fork and exec; the thread inherited luneod's
     // blocked signal mask, which the child must not keep.
     unsafe {
@@ -100,7 +101,16 @@ fn claude_code(p: &crate::config::ProviderCfg, system: &str, prompt: &str) -> Re
             Ok(())
         });
     }
-    let out = cmd.output().map_err(|e| format!("can't start Claude Code: {e}"))?;
+    let mut child = cmd.spawn().map_err(|e| format!("can't start Claude Code: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        use std::io::Write;
+        let prompt = prompt.to_string();
+        // Its own thread: a long prompt must not block while the child's output pipes fill.
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(prompt.as_bytes());
+        });
+    }
+    let out = child.wait_with_output().map_err(|e| format!("Claude Code: {e}"))?;
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if !out.status.success() || text.is_empty() {
         let err = String::from_utf8_lossy(&out.stderr);
