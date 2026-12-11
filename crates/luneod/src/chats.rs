@@ -57,6 +57,9 @@ pub struct Ui {
     last_press: Option<(std::time::Instant, usize, u8)>,
     /// The input's lines as wrapped at the last paint (byte ranges), for Up/Down/Home/End.
     lines: std::cell::RefCell<Vec<(usize, usize)>>,
+    /// Wrapped bubbles by (text hash, width, font size): scrolling repaints every frame, and wrapping
+    /// a long chat each time took ~45 ms.
+    wrapped: std::cell::RefCell<std::collections::HashMap<(u64, u32, u32), (Vec<String>, f32)>>,
     /// The input's visible lines as last painted: (text x, line centre y, byte range), for clicks.
     input_rows: std::cell::RefCell<Vec<(f32, f32, usize, usize)>>,
     /// The media viewer over the chats (images, videos, voice).
@@ -1412,6 +1415,26 @@ pub fn when_long(ts: i64) -> String {
     format!("{} {}", day_label(ts), clock(ts))
 }
 
+/// `wrap` plus the widest line, remembered per text and width.
+fn wrap_cached(app: &App, c: &mut Canvas, text: &str, f: luneo_render::Font, w: f32) -> (Vec<String>, f32) {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    (f.family, f.weight).hash(&mut h);
+    let key = (h.finish(), w.to_bits(), f.size.to_bits());
+    if let Some(v) = app.ui.chats.wrapped.borrow().get(&key) {
+        return v.clone();
+    }
+    let lines = wrap(c, text, f, w);
+    let tw = lines.iter().map(|l| c.measure(l, f)).fold(0.0f32, f32::max);
+    let mut m = app.ui.chats.wrapped.borrow_mut();
+    if m.len() > 4000 {
+        m.clear();
+    }
+    m.insert(key, (lines.clone(), tw));
+    (lines, tw)
+}
+
 fn wrap(c: &mut Canvas, text: &str, f: luneo_render::Font, w: f32) -> Vec<String> {
     let mut out = Vec::new();
     for para in text.split('\n') {
@@ -1681,8 +1704,7 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
             body
         };
         let who = if chat.group && !m.mine && !m.sender.is_empty() { Some(m.sender.clone()) } else { None };
-        let lines = wrap(c, &text, mf, bubble_max - 24.0);
-        let tw = lines.iter().map(|l| c.measure(l, mf)).fold(0.0f32, f32::max);
+        let (lines, tw) = wrap_cached(app, c, &text, mf, bubble_max - 24.0);
         let meta = format!("{}{}{}", if m.edited { "edited " } else { "" }, if m.ts > 0 { clock(m.ts) } else { String::new() }, if m.mine { format!(" {}", tick(m)) } else { String::new() });
         let metaw = c.measure(&meta, sf);
         // The downloaded image is sharp; the thumbnail shows until it is decoded.
