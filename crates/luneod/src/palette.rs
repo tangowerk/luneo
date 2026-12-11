@@ -4362,6 +4362,8 @@ pub fn type_keys(app: &mut App, keys: &str) -> Result<(), String> {
                     Keysym::new(Keysym::F1.raw() + f[1..].parse::<u32>().unwrap_or(1) - 1)
                 }
                 "e" => Keysym::e,
+                "o" => Keysym::o,
+                "space" => Keysym::space,
                 "ins" => Keysym::Insert,
                 "lt" => {
                     crate::card::key(app, KeyIn { sym: Keysym::less, text: Some("<".into()), ctrl: false, shift: false, alt: false, logo: false, code: 0 });

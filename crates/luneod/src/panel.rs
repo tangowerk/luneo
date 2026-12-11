@@ -88,6 +88,12 @@ pub enum Hit {
     ChatInput,
     ChatSuggest,
     ChatMedia(String),
+    /// The chats' media viewer: backdrop (closes), arrows, play/pause, the progress track.
+    ViewerClose,
+    ViewerPrev,
+    ViewerNext,
+    ViewerPlay,
+    ViewerSeek,
     /// A line of the AI conversation (index into all its lines).
     AiLine(usize),
     /// A spot of the capture overlay's mode bar.

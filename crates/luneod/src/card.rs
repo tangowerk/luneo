@@ -293,6 +293,7 @@ pub fn closed(app: &mut App, last: Box<Palette>) {
     crate::setup_keys::closed(app);
     crate::setup_anim::closed(app);
     crate::overview::closed(app);
+    crate::chatview::close(app);
     app.ui.menu_clear();
     app.ui.sel = None;
     app.core.items.mark_read();
@@ -1115,6 +1116,10 @@ pub fn click(app: &mut App, x: f32, y: f32) {
         Some(h @ (Hit::SetupNav(_) | Hit::SetupRow(_) | Hit::SetupBar(..) | Hit::SetupToggle(_) | Hit::SetupMenu(_) | Hit::SetupMon(_) | Hit::SetupField(_))) => {
             crate::setup::click(app, &h, x, y);
             refresh(app);
+        }
+        Some(h @ (Hit::ViewerClose | Hit::ViewerPrev | Hit::ViewerNext | Hit::ViewerPlay | Hit::ViewerSeek)) => {
+            let h = h.clone();
+            crate::chatview::click(app, &h);
         }
         Some(h @ (Hit::ChatRow(_) | Hit::ChatInput | Hit::ChatSuggest | Hit::ChatMedia(_))) => {
             crate::chats::click(app, &h);

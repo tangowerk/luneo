@@ -37,6 +37,7 @@ pub fn seed(sh: &Shared) {
     st.put(lena, "l2", now - 86400 - 3000, true, "", &text("Lang 😅 aber gut. Bei dir?"), None, 3, false);
     st.put(lena, "l3", now - 900, false, lena, &Body { kind: "image", text: "Schau mal, der hat jetzt auch samstags auf".into(), media: true, size: Some((800, 600)), ..Default::default() }, None, 0, true);
     st.put(lena, "l4", now - 600, false, lena, &Body { kind: "voice", secs: 8, media: true, ..Default::default() }, None, 0, true);
+    st.put(lena, "l5", now - 500, false, lena, &Body { kind: "video", secs: 6, media: true, size: Some((640, 360)), ..Default::default() }, None, 0, true);
     st.put(lena, "l5", now - 560, false, lena, &text("Kommst du morgen mit zum Markt? So gegen zehn?"), None, 0, true);
 
     let fam = "120363000000000001@g.us";
@@ -152,10 +153,30 @@ pub fn command(sh: &Arc<Shared>, cmd: &str, v: &Value) -> Option<Value> {
             sh.emit_chat(&chat);
             json!({ "ok": true })
         }
-        // Voice messages: spoken by espeak-ng when it is installed (to test transcription).
+        // Voice messages: spoken by espeak-ng when it is installed (to test transcription); images and
+        // videos: ffmpeg test patterns (the video silent).
         "media" => {
             let id = v["id"].as_str().unwrap_or("");
-            let voice = sh.store.lock().unwrap().message(&chat, id).is_some_and(|m| m.kind == "voice");
+            let kind = sh.store.lock().unwrap().message(&chat, id).map(|m| m.kind).unwrap_or_default();
+            if kind == "image" || kind == "video" {
+                let name = id.replace(|c: char| !c.is_ascii_alphanumeric(), "");
+                let (path, args): (_, Vec<&str>) = if kind == "image" {
+                    (sh.dir.join(format!("demo-{name}.png")), vec!["-f", "lavfi", "-i", "testsrc2=size=1600x1200", "-frames:v", "1"])
+                } else {
+                    (
+                        sh.dir.join(format!("demo-{name}.mp4")),
+                        vec!["-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "6", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac"],
+                    )
+                };
+                let ok = path.exists()
+                    || std::process::Command::new("ffmpeg").args(["-nostdin", "-loglevel", "error", "-y"]).args(&args).arg(&path).status().is_ok_and(|s| s.success());
+                return Some(if ok {
+                    json!({ "ok": true, "path": path, "mime": if kind == "image" { "image/png" } else { "video/mp4" }, "id": id, "chat": chat })
+                } else {
+                    json!({ "ok": false, "error": "demo: ffmpeg failed", "id": id, "chat": chat })
+                });
+            }
+            let voice = kind == "voice";
             let path = sh.dir.join(format!("demo-{}.wav", id.replace(|c: char| !c.is_ascii_alphanumeric(), "")));
             let spoken = voice
                 && std::process::Command::new("espeak-ng")

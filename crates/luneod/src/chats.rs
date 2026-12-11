@@ -46,6 +46,8 @@ pub struct Ui {
     cur: Option<usize>,
     /// The input's lines as wrapped at the last paint (byte ranges), for Up/Down/Home/End.
     lines: std::cell::RefCell<Vec<(usize, usize)>>,
+    /// The media viewer over the chats (images, videos, voice).
+    pub viewer: Option<crate::chatview::Viewer>,
 }
 
 const LIST_W: f32 = 470.0;
@@ -73,6 +75,7 @@ fn sel_index(app: &App, list: &[Chat]) -> usize {
 
 /// The mode opened: select the first chat (or keep the last one) and show it.
 pub fn enter(app: &mut App) {
+    crate::chatview::close(app);
     app.ui.chats.focus = Focus::List;
     app.ui.chats.scroll = 0;
     app.ui.chats.max_scroll.set(usize::MAX);
@@ -214,6 +217,9 @@ fn move_line(app: &mut App, down: bool) {
 
 /// Keys of the Chats mode. False: not handled (the search field takes it).
 pub fn key(app: &mut App, k: &KeyIn) -> bool {
+    if crate::chatview::is_open(app) {
+        return crate::chatview::key(app, k);
+    }
     let list = shown(app);
     let i = sel_index(app, &list);
     match app.ui.chats.focus {
@@ -309,6 +315,18 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                 Keysym::Page_Up | Keysym::Up if draft(app).is_empty() || k.sym == Keysym::Page_Up => scroll_msgs(app, if k.sym == Keysym::Up { 1 } else { 6 }),
                 Keysym::Page_Down | Keysym::Down if draft(app).is_empty() || k.sym == Keysym::Page_Down => {
                     scroll_msgs(app, if k.sym == Keysym::Down { -1 } else { -6 })
+                }
+                // Ctrl+O: the newest media message on screen opens in the viewer.
+                Keysym::o | Keysym::O if k.ctrl => {
+                    let chat = app.ui.chats.sel.clone();
+                    let skip = app.ui.chats.scroll;
+                    let id = app.core.whatsapp.open.as_ref().filter(|o| o.chat == chat).and_then(|o| {
+                        let end = o.msgs.len().saturating_sub(skip);
+                        o.msgs[..end].iter().rev().find(|m| m.media && !m.deleted).map(|m| m.id.clone())
+                    });
+                    if let Some(id) = id {
+                        crate::chatview::open(app, &chat, &id);
+                    }
                 }
                 Keysym::v | Keysym::V if k.ctrl => {
                     let chat = app.ui.chats.sel.clone();
@@ -509,7 +527,7 @@ pub fn click(app: &mut App, h: &Hit) {
         }
         Hit::ChatMedia(id) => {
             let chat = app.ui.chats.sel.clone();
-            crate::whatsapp::open_media(app, &chat, id);
+            crate::chatview::open(app, &chat, id);
         }
         _ => {}
     }
@@ -517,6 +535,9 @@ pub fn click(app: &mut App, h: &Hit) {
 
 /// Footer hint.
 pub fn hint(app: &App) -> String {
+    if let Some(h) = crate::chatview::hint(app) {
+        return h;
+    }
     match app.core.whatsapp.status.as_str() {
         "connected" => {}
         "off" | "" => return "WhatsApp is off · link it in Setup → WhatsApp".into(),
@@ -528,8 +549,8 @@ pub fn hint(app: &App) -> String {
         Focus::List => "↑↓ chats · → or enter into the chat · type to search · esc close".into(),
         Focus::Chat if app.ui.chats.asking != 0 => "writing a suggestion … · esc stops".into(),
         Focus::Chat if showing_suggestion(app) => "suggestion: edit freely · enter sends · tab another one · esc back".into(),
-        Focus::Chat if suggest_on(app) => "enter send · tab suggest a reply · shift+enter new line · pgup older · esc back".into(),
-        Focus::Chat => "enter send · shift+enter new line · pgup older · ← or esc back to the list".into(),
+        Focus::Chat if suggest_on(app) => "enter send · tab suggest a reply · ctrl+o media · pgup older · esc back".into(),
+        Focus::Chat => "enter send · shift+enter new line · ctrl+o media · pgup older · esc back".into(),
     }
 }
 
@@ -643,6 +664,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     if let Some(chat) = list.get(sel) {
         paint_chat(c, t, app, chat, x + lw + t.border, y, w - lw - t.border, h, hits);
     }
+    crate::chatview::paint(c, t, app, x, y, w, h, hits);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -714,6 +736,15 @@ fn paint_list(c: &mut Canvas, t: &Theme, app: &App, list: &[Chat], sel: usize, x
 }
 
 /// Lines of a bubble: wraps `text` into `w`.
+pub fn wrap_text(c: &mut Canvas, text: &str, f: luneo_render::Font, w: f32) -> Vec<String> {
+    wrap(c, text, f, w)
+}
+
+/// "today 11:58", "Mon 09:12", a date further back.
+pub fn when_long(ts: i64) -> String {
+    format!("{} {}", day_label(ts), clock(ts))
+}
+
 fn wrap(c: &mut Canvas, text: &str, f: luneo_render::Font, w: f32) -> Vec<String> {
     let mut out = Vec::new();
     for para in text.split('\n') {

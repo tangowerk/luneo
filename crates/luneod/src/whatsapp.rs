@@ -106,6 +106,8 @@ enum Pend {
     History(String),
     /// An image downloaded to show in place of the missing thumbnail.
     Preview(String),
+    /// Media for the panel's viewer.
+    View(String),
     Unlink,
     Other,
 }
@@ -604,6 +606,10 @@ fn reply(app: &mut App, v: Json) {
                 changed(app);
             }
         },
+        Pend::View(id) => {
+            let r = v["path"].as_str().filter(|_| ok).map(PathBuf::from).ok_or_else(|| v["error"].as_str().unwrap_or("download failed").to_string());
+            crate::chatview::loaded(app, &id, r);
+        }
         Pend::Media(id) => {
             if let Some(p) = v["path"].as_str().filter(|_| ok) {
                 let _ = crate::spawn::spawn(app, &["xdg-open".to_string(), p.to_string()], None);
@@ -812,6 +818,13 @@ fn want_transcripts(app: &mut App) {
 }
 
 /// Opens a media message with the default app (downloads it first).
+/// Downloads a media message for the panel's viewer (`chatview::loaded` gets the file).
+pub fn fetch_media(app: &mut App, chat: &str, id: &str) {
+    if send(app, json!({ "cmd": "media", "chat": chat, "id": id }), Pend::View(id.to_string())).is_none() {
+        crate::chatview::loaded(app, id, Err("WhatsApp isn't running".into()));
+    }
+}
+
 pub fn open_media(app: &mut App, chat: &str, id: &str) {
     send(app, json!({ "cmd": "media", "chat": chat, "id": id }), Pend::Media(id.to_string()));
 }
@@ -911,6 +924,7 @@ pub fn state(app: &App) -> Json {
         "sending": w.sending.len(),
         "transcribing": w.transcribing.len(),
         "previews": { "loading": w.previews.len(), "failed": w.preview_failed.len() },
+        "viewer": crate::chatview::state(app),
         "error": w.error,
     })
 }

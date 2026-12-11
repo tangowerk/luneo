@@ -1,0 +1,524 @@
+//! The chats' media viewer (B-116): images, stickers, videos, voice messages and audio shown big in
+//! the panel instead of an outside app. Videos and audio play through ffmpeg: frames at exactly the
+//! drawn size come over a pipe (raw RGBA), the sound goes to PipeWire's pulse server.
+
+use std::cell::Cell;
+use std::os::fd::{AsFd, AsRawFd};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use calloop::generic::Generic;
+use calloop::timer::{TimeoutAction, Timer};
+use calloop::{Interest, Mode as CMode, PostAction, RegistrationToken};
+use smithay_client_toolkit::seat::keyboard::Keysym;
+
+use crate::app::{App, KeyIn};
+use crate::panel::{Hit, Hits, fit, ui};
+use crate::theme::Theme;
+use crate::whatsapp::Msg;
+use luneo_render::{Canvas, Rgba};
+
+/// Renderer key of the playing video's frame (top bits clear: not a raw or glyph key).
+const FRAME_KEY: u64 = 0x3c57_4156_4945_5700;
+/// Kinds the viewer shows; documents still open outside.
+const KINDS: [&str; 5] = ["image", "sticker", "video", "voice", "audio"];
+const SEEK: f64 = 10.0;
+
+#[derive(Default)]
+pub struct Viewer {
+    pub chat: String,
+    pub id: String,
+    pub kind: String,
+    pub path: Option<PathBuf>,
+    pub error: Option<String>,
+    play: Option<Play>,
+    pub paused: bool,
+    pub ended: bool,
+    /// Seconds played before `since` (the last start or resume).
+    pos: f64,
+    since: Option<Instant>,
+    pub dur: f64,
+    /// Source size (ffprobe), for fitting the frames.
+    src: Option<(u32, u32)>,
+    has_audio: bool,
+    /// The uploaded frame's physical size and its logical size on screen.
+    frame: Option<(u32, u32)>,
+    /// Media box (logical, card surface) and scale at the last paint; the progress bar.
+    rect: Cell<[f32; 4]>,
+    scale: Cell<f32>,
+    bar: Cell<[f32; 4]>,
+    ticking: bool,
+}
+
+struct Play {
+    pid: u32,
+    token: Option<RegistrationToken>,
+    buf: Vec<u8>,
+    size: (u32, u32),
+}
+
+impl std::fmt::Debug for Viewer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Viewer").field("kind", &self.kind).field("playing", &self.play.as_ref().map(|p| p.pid)).finish()
+    }
+}
+
+/// Footer hint while the viewer is open.
+pub fn hint(app: &App) -> Option<String> {
+    let v = app.ui.chats.viewer.as_ref()?;
+    Some(if matches!(v.kind.as_str(), "video" | "voice" | "audio") {
+        "space play/pause · shift+←/→ 10 s back/ahead · ←/→ previous/next · esc close".into()
+    } else {
+        "←/→ previous/next · esc close".into()
+    })
+}
+
+/// For introspect (no names or paths).
+pub fn state(app: &App) -> serde_json::Value {
+    let Some(v) = app.ui.chats.viewer.as_ref() else { return serde_json::Value::Null };
+    serde_json::json!({
+        "kind": v.kind, "loaded": v.path.is_some(), "error": v.error, "playing": v.play.is_some() && !v.paused,
+        "paused": v.paused, "ended": v.ended, "frame": v.frame, "pos": position(v), "dur": v.dur,
+    })
+}
+
+pub fn is_open(app: &App) -> bool {
+    app.ui.chats.viewer.is_some()
+}
+
+fn showable(m: &Msg) -> bool {
+    KINDS.contains(&m.kind.as_str()) && m.media && !m.deleted
+}
+
+/// Opens message `id` of the open chat in the viewer (documents open outside).
+pub fn open(app: &mut App, chat: &str, id: &str) {
+    let Some(m) = app.core.whatsapp.open.as_ref().and_then(|o| o.msgs.iter().find(|m| m.id == id)).cloned() else { return };
+    if !showable(&m) {
+        crate::whatsapp::open_media(app, chat, id);
+        return;
+    }
+    close(app);
+    app.ui.chats.viewer = Some(Viewer { chat: chat.to_string(), id: id.to_string(), kind: m.kind.clone(), dur: m.secs as f64, ..Default::default() });
+    crate::whatsapp::fetch_media(app, chat, id);
+    crate::card::refresh(app);
+}
+
+/// The download for the viewer arrived (or failed).
+pub fn loaded(app: &mut App, id: &str, r: Result<PathBuf, String>) {
+    let Some(v) = app.ui.chats.viewer.as_mut().filter(|v| v.id == id) else { return };
+    match r {
+        Ok(p) => {
+            if matches!(v.kind.as_str(), "video" | "voice" | "audio") {
+                probe(v, &p);
+            }
+            v.path = Some(p);
+            if matches!(v.kind.as_str(), "video" | "voice" | "audio") {
+                start_when_placed(app, 0.0, 0);
+            }
+        }
+        Err(e) => v.error = Some(e),
+    }
+    crate::card::refresh(app);
+}
+
+/// Duration, picture size and whether there is sound (ffprobe; a local file, a few ms).
+fn probe(v: &mut Viewer, p: &std::path::Path) {
+    let out = Command::new("ffprobe")
+        .args(["-v", "error", "-show_entries", "stream=codec_type,width,height:format=duration", "-of", "json"])
+        .arg(p)
+        .stdin(Stdio::null())
+        .output();
+    let Ok(out) = out else { return };
+    let Ok(j) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else { return };
+    if let Some(d) = j["format"]["duration"].as_str().and_then(|s| s.parse::<f64>().ok()) {
+        v.dur = d;
+    }
+    for s in j["streams"].as_array().into_iter().flatten() {
+        match s["codec_type"].as_str() {
+            Some("video") => v.src = s["width"].as_u64().zip(s["height"].as_u64()).map(|(w, h)| (w as u32, h as u32)),
+            Some("audio") => v.has_audio = true,
+            _ => {}
+        }
+    }
+}
+
+/// Starts playback once a paint placed the media box (the frames are made at its size).
+fn start_when_placed(app: &mut App, from: f64, tries: u32) {
+    let placed = app.ui.chats.viewer.as_ref().is_some_and(|v| v.rect.get()[2] > 0.0);
+    if placed || tries > 20 {
+        start(app, from);
+        return;
+    }
+    crate::card::refresh(app);
+    let _ = app.handle().insert_source(Timer::from_duration(Duration::from_millis(30)), move |_, _, app: &mut App| {
+        start_when_placed(app, from, tries + 1);
+        TimeoutAction::Drop
+    });
+}
+
+/// The frame size for the box: the source's aspect, whole physical pixels, even.
+fn frame_size(v: &Viewer) -> (u32, u32) {
+    let [_, _, bw, bh] = v.rect.get();
+    let s = v.scale.get().max(1.0);
+    let (sw, sh) = v.src.unwrap_or((16, 9));
+    let k = (bw / sw as f32).min(bh / sh as f32);
+    let (w, h) = ((sw as f32 * k * s) as u32 & !1, (sh as f32 * k * s) as u32 & !1);
+    (w.max(2), h.max(2))
+}
+
+fn start(app: &mut App, from: f64) {
+    stop_play(app);
+    let Some(v) = app.ui.chats.viewer.as_mut() else { return };
+    let Some(path) = v.path.clone() else { return };
+    let video = v.kind == "video" && v.src.is_some();
+    let size = frame_size(v);
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-ss", &format!("{from:.2}"), "-re", "-i"]).arg(&path);
+    if video {
+        cmd.args(["-map", "0:v:0", "-vf", &format!("scale={}:{},format=rgba", size.0, size.1), "-f", "rawvideo", "pipe:1"]);
+    }
+    if v.has_audio {
+        cmd.args(["-map", "0:a:0", "-f", "pulse", "WhatsApp"]);
+    }
+    if !video && !v.has_audio {
+        v.error = Some("nothing to play".into());
+        return;
+    }
+    cmd.stdin(Stdio::null()).stdout(if video { Stdio::piped() } else { Stdio::null() }).stderr(Stdio::inherit());
+    // SAFETY: only async-signal-safe calls between fork and exec (calloop's blocked mask isn't inherited).
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        cmd.pre_exec(|| {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            libc::pthread_sigmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
+            Ok(())
+        });
+    }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            v.error = Some(format!("ffmpeg: {e}"));
+            return;
+        }
+    };
+    let pid = child.id();
+    let mut token = None;
+    if let Some(out) = child.stdout.take() {
+        // SAFETY: fcntl on an fd we own.
+        unsafe {
+            let fd = out.as_raw_fd();
+            let fl = libc::fcntl(fd, libc::F_GETFL);
+            libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK);
+        }
+        token = app
+            .handle()
+            .insert_source(Generic::new(out, Interest::READ, CMode::Level), move |_, out, app: &mut App| {
+                let mut chunk = vec![0u8; 1 << 18];
+                loop {
+                    // SAFETY: read into a local buffer from the fd we own.
+                    let n = unsafe { libc::read(out.as_fd().as_raw_fd(), chunk.as_mut_ptr() as *mut _, chunk.len()) };
+                    if n > 0 {
+                        if let Some(p) = app.ui.chats.viewer.as_mut().and_then(|v| v.play.as_mut()).filter(|p| p.pid == pid) {
+                            p.buf.extend_from_slice(&chunk[..n as usize]);
+                        }
+                        continue;
+                    }
+                    frames(app, pid);
+                    return Ok(if n == 0 { PostAction::Remove } else { PostAction::Continue });
+                }
+            })
+            .ok();
+    }
+    crate::spawn::watch(app, child, Some(Box::new(move |app: &mut App, _| ended(app, pid))));
+    let Some(v) = app.ui.chats.viewer.as_mut() else { return };
+    v.play = Some(Play { pid, token, buf: Vec::new(), size });
+    v.pos = from;
+    v.since = Some(Instant::now());
+    v.paused = false;
+    v.ended = false;
+    tick(app);
+}
+
+/// Complete frames in the buffer: the newest is shown, older ones are skipped.
+fn frames(app: &mut App, pid: u32) {
+    let Some(p) = app.ui.chats.viewer.as_mut().and_then(|v| v.play.as_mut()).filter(|p| p.pid == pid) else { return };
+    let n = (p.size.0 * p.size.1 * 4) as usize;
+    if p.buf.len() < n {
+        return;
+    }
+    let whole = p.buf.len() / n * n;
+    let px = p.buf[whole - n..whole].to_vec();
+    p.buf.drain(..whole);
+    let size = p.size;
+    let v = app.ui.chats.viewer.as_mut().expect("viewer");
+    let old = v.frame.replace(size);
+    if let Some((w, h)) = old.filter(|o| *o != size) {
+        app.drop_image((FRAME_KEY, w, h));
+    }
+    app.put_image((FRAME_KEY, size.0, size.1), px);
+    app.pin_image((FRAME_KEY, size.0, size.1));
+    crate::card::refresh_soon(app);
+}
+
+fn ended(app: &mut App, pid: u32) {
+    let Some(v) = app.ui.chats.viewer.as_mut().filter(|v| v.play.as_ref().is_some_and(|p| p.pid == pid)) else { return };
+    if let Some(t) = v.play.take().and_then(|p| p.token) {
+        app.handle().remove(t);
+    }
+    let v = app.ui.chats.viewer.as_mut().expect("viewer");
+    v.ended = true;
+    v.paused = false;
+    v.since = None;
+    v.pos = v.dur;
+    crate::card::refresh(app);
+}
+
+/// Repaints the progress a few times a second while something plays; stops the sound when the
+/// chats aren't on screen any more.
+fn tick(app: &mut App) {
+    let Some(v) = app.ui.chats.viewer.as_mut() else { return };
+    if v.ticking {
+        return;
+    }
+    v.ticking = true;
+    let _ = app.handle().insert_source(Timer::from_duration(Duration::from_millis(250)), |_, _, app: &mut App| {
+        if !crate::whatsapp::viewing_chats(app) {
+            close(app);
+            return TimeoutAction::Drop;
+        }
+        let Some(v) = app.ui.chats.viewer.as_mut() else { return TimeoutAction::Drop };
+        if v.play.is_none() || v.paused {
+            v.ticking = false;
+            return TimeoutAction::Drop;
+        }
+        crate::card::refresh_soon(app);
+        TimeoutAction::ToDuration(Duration::from_millis(250))
+    });
+}
+
+fn stop_play(app: &mut App) {
+    let Some(p) = app.ui.chats.viewer.as_mut().and_then(|v| v.play.take()) else { return };
+    // SAFETY: signals to our own child.
+    unsafe {
+        libc::kill(p.pid as libc::pid_t, libc::SIGCONT);
+        libc::kill(p.pid as libc::pid_t, libc::SIGTERM);
+    }
+    if let Some(t) = p.token {
+        app.handle().remove(t);
+    }
+}
+
+/// Closes the viewer (stops playback, frees the frame).
+pub fn close(app: &mut App) {
+    stop_play(app);
+    if let Some((w, h)) = app.ui.chats.viewer.take().and_then(|v| v.frame) {
+        app.drop_image((FRAME_KEY, w, h));
+    }
+}
+
+/// Seconds played.
+fn position(v: &Viewer) -> f64 {
+    let p = v.pos + v.since.filter(|_| !v.paused).map_or(0.0, |s| s.elapsed().as_secs_f64());
+    if v.dur > 0.0 { p.min(v.dur) } else { p }
+}
+
+fn toggle(app: &mut App) {
+    let Some(v) = app.ui.chats.viewer.as_mut() else { return };
+    if v.ended || (v.play.is_none() && v.path.is_some()) {
+        let from = if v.ended { 0.0 } else { v.pos };
+        start(app, from);
+        return;
+    }
+    let Some(pid) = v.play.as_ref().map(|p| p.pid) else { return };
+    if v.paused {
+        // SAFETY: signal to our own child.
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGCONT) };
+        v.paused = false;
+        v.since = Some(Instant::now());
+        tick(app);
+    } else {
+        v.pos = position(v);
+        v.paused = true;
+        // SAFETY: signal to our own child.
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGSTOP) };
+    }
+}
+
+fn seek(app: &mut App, to: f64) {
+    let Some(v) = app.ui.chats.viewer.as_ref() else { return };
+    if v.path.is_none() || !matches!(v.kind.as_str(), "video" | "voice" | "audio") {
+        return;
+    }
+    let to = to.clamp(0.0, (v.dur - 0.5).max(0.0));
+    start(app, to);
+}
+
+/// The previous/next media message of the chat.
+fn step(app: &mut App, dir: i64) {
+    let Some(v) = app.ui.chats.viewer.as_ref() else { return };
+    let (chat, id) = (v.chat.clone(), v.id.clone());
+    let Some(o) = app.core.whatsapp.open.as_ref().filter(|o| o.chat == chat) else { return };
+    let media: Vec<&Msg> = o.msgs.iter().filter(|m| showable(m)).collect();
+    let Some(i) = media.iter().position(|m| m.id == id) else { return };
+    let j = i as i64 + dir;
+    if j < 0 || j >= media.len() as i64 {
+        return;
+    }
+    let next = media[j as usize].id.clone();
+    open(app, &chat, &next);
+}
+
+/// Keys while the viewer is open (all of them stay here).
+pub fn key(app: &mut App, k: &KeyIn) -> bool {
+    match k.sym {
+        Keysym::Escape => close(app),
+        Keysym::Left | Keysym::Right if k.shift => {
+            let d = if k.sym == Keysym::Left { -SEEK } else { SEEK };
+            if let Some(p) = app.ui.chats.viewer.as_ref().map(position) {
+                seek(app, p + d);
+            }
+        }
+        Keysym::Left => step(app, -1),
+        Keysym::Right => step(app, 1),
+        Keysym::space | Keysym::Return | Keysym::KP_Enter => toggle(app),
+        _ => {}
+    }
+    crate::card::refresh(app);
+    true
+}
+
+pub fn click(app: &mut App, h: &Hit) {
+    match h {
+        Hit::ViewerClose => close(app),
+        Hit::ViewerPrev => step(app, -1),
+        Hit::ViewerNext => step(app, 1),
+        Hit::ViewerPlay => toggle(app),
+        Hit::ViewerSeek => {
+            let x = app.pointer_at.as_ref().map_or(0.0, |p| p.x as f32);
+            if let Some(v) = app.ui.chats.viewer.as_ref() {
+                let [bx, _, bw, _] = v.bar.get();
+                let f = ((x - bx) / bw.max(1.0)).clamp(0.0, 1.0) as f64;
+                let to = f * v.dur;
+                seek(app, to);
+            }
+        }
+        _ => {}
+    }
+    crate::card::refresh(app);
+}
+
+fn clock(s: f64) -> String {
+    let s = s.max(0.0) as u64;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+/// Paints the viewer over the whole chats area.
+pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f32, hits: &mut Hits) {
+    let Some(v) = app.ui.chats.viewer.as_ref() else { return };
+    c.rect(x, y, w, h, Rgba(6, 6, 8, 255));
+    // A click on the backdrop closes; everything under it is covered.
+    hits.push(x, y, w, h, Hit::ViewerClose);
+    let sf = ui(t, t.fs_small, false);
+    let bf = ui(t, t.fs_body, false);
+    let m = app.core.whatsapp.open.as_ref().and_then(|o| o.msgs.iter().find(|m| m.id == v.id));
+    // Top line: who and when; keys on the right.
+    if let Some(m) = m {
+        let who = if m.mine { "You".to_string() } else { crate::whatsapp::chat_name(app, &m.sender).chars().take(40).collect() };
+        let who = if who.is_empty() { crate::whatsapp::chat_name(app, &v.chat) } else { who };
+        let when = crate::chats::when_long(m.ts);
+        let head = fit(c, &format!("{who} · {when}"), bf, w * 0.5);
+        c.text(x + 18.0, y + 20.0, &head, bf, t.text);
+    }
+    let playable = matches!(v.kind.as_str(), "video" | "voice" | "audio");
+
+    let bar_h = if playable { 52.0 } else { 0.0 };
+    let (mx, my, mw, mh) = (x + 56.0, y + 44.0, w - 112.0, h - 44.0 - bar_h - 16.0);
+    v.rect.set([mx, my, mw, mh]);
+    v.scale.set(c.scale());
+    // Prev/next arrows at the sides (only where there is one).
+    let media: Vec<&Msg> =
+        app.core.whatsapp.open.as_ref().map(|o| o.msgs.iter().filter(|m| showable(m)).collect()).unwrap_or_default();
+    let i = media.iter().position(|m| m.id == v.id);
+    let af = ui(t, 28.0, false);
+    if i.is_some_and(|i| i > 0) {
+        c.text(x + 18.0, my + mh / 2.0, "‹", af, t.text);
+        hits.push(x, my, 54.0, mh, Hit::ViewerPrev);
+    }
+    if i.is_some_and(|i| i + 1 < media.len()) {
+        c.text(x + w - 34.0, my + mh / 2.0, "›", af, t.text);
+        hits.push(x + w - 54.0, my, 54.0, mh, Hit::ViewerNext);
+    }
+    let center = |c: &mut Canvas, s: &str, col: Rgba| {
+        let sw = c.measure(s, bf);
+        c.text(mx + (mw - sw) / 2.0, my + mh / 2.0, s, bf, col);
+    };
+    if let Some(e) = &v.error {
+        center(c, &format!("can't show it: {e}"), t.warn);
+    } else if v.path.is_none() {
+        // Meanwhile the thumbnail, if there is one.
+        let shown = app.core.whatsapp.thumbs.get(&v.id).is_some_and(|p| {
+            let k = app.images.file_fit(p, crate::images::Fit::Contain);
+            c.image(mx, my, mw, mh, 0.0, k)
+        });
+        if !shown {
+            center(c, "loading …", t.muted);
+        }
+    } else if let Some(p) = v.path.as_ref().filter(|_| matches!(v.kind.as_str(), "image" | "sticker")) {
+        let k = app.images.file_fit(p, crate::images::Fit::Contain);
+        if !c.image(mx, my, mw, mh, 0.0, k) {
+            center(c, "loading …", t.muted);
+        }
+    } else if v.kind == "video" {
+        let drawn = v.frame.is_some_and(|(pw, ph)| {
+            let s = c.scale();
+            let (fw, fh) = (pw as f32 / s, ph as f32 / s);
+            c.image(mx + (mw - fw) / 2.0, my + (mh - fh) / 2.0, fw, fh, 0.0, FRAME_KEY)
+        });
+        if !drawn {
+            let thumb = app.core.whatsapp.thumbs.get(&v.id).is_some_and(|p| {
+                let k = app.images.file_fit(p, crate::images::Fit::Contain);
+                c.image(mx, my, mw, mh, 0.0, k)
+            });
+            if !thumb {
+                center(c, "starting …", t.muted);
+            }
+        }
+    } else {
+        // Voice and audio: a big glyph, a voice message's text below.
+        let gf = ui(t, 64.0, false);
+        let g = if v.kind == "voice" { "🎤" } else { "🎵" };
+        let gw = c.measure(g, gf);
+        c.text(mx + (mw - gw) / 2.0, my + mh * 0.35, g, gf, t.text);
+        if let Some(tr) = m.map(|m| m.transcript.as_str()).filter(|s| !s.is_empty()) {
+            let lines = crate::chats::wrap_text(c, tr, bf, (mw * 0.7).min(720.0));
+            let lh = (t.fs_body * 1.5).round();
+            let mut ly = my + mh * 0.35 + 70.0;
+            for l in lines.iter().take(((mh * 0.6) / lh) as usize) {
+                let lw = c.measure(l, bf);
+                c.text(mx + (mw - lw) / 2.0, ly, l, bf, t.text);
+                ly += lh;
+            }
+        }
+    }
+    if playable {
+        // Play/pause, time, the progress track.
+        let by = y + h - bar_h;
+        let pf = ui(t, 20.0, false);
+        let g = if v.play.is_some() && !v.paused { "⏸" } else { "▶" };
+        c.text(x + 24.0, by + bar_h / 2.0 - 4.0, g, pf, t.text);
+        hits.push(x + 12.0, by, 44.0, bar_h - 8.0, Hit::ViewerPlay);
+        let pos = position(v);
+        let tm = format!("{} / {}", clock(pos), clock(v.dur));
+        let tw = c.measure(&tm, sf);
+        c.text(x + w - 20.0 - tw, by + bar_h / 2.0 - 4.0, &tm, sf, t.muted);
+        let (tx, tw2) = (x + 64.0, w - 64.0 - 36.0 - tw);
+        let ty = by + bar_h / 2.0 - 6.0;
+        c.rrect(tx, ty, tw2, 4.0, 2.0, t.surface_hi);
+        let f = if v.dur > 0.0 { (pos / v.dur) as f32 } else { 0.0 };
+        c.rrect(tx, ty, tw2 * f.clamp(0.0, 1.0), 4.0, 2.0, t.accent);
+        v.bar.set([tx, ty, tw2, 4.0]);
+        hits.push(tx, ty - 10.0, tw2, 24.0, Hit::ViewerSeek);
+    }
+}

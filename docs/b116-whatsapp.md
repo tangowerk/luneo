@@ -86,6 +86,21 @@ own chat only, SIGTERM stops.
   only, not by message text); Enter runs `whatsapp.open` (opens the Chats mode on that chat and marks
   it read). `whatsapp.open` is not in any MCP group: agents can't open chats.
 
+## Media viewer (2026-12-11)
+- KC: no outside viewers. Clicking a media bubble (or Ctrl+O: the newest media on screen) opens
+  `chatview.rs` over the whole chats area: images and stickers fitted (images loader, `Fit::Contain`),
+  videos and audio played by ffmpeg (`-re`, frames as raw RGBA at exactly the drawn physical size on
+  a pipe → `put_image` under one key; sound via `-f pulse`; ffprobe first for size, duration, audio).
+  Space pauses (SIGSTOP/SIGCONT), Shift+←/→ and clicks on the track seek (restart with `-ss`), ←/→
+  step through the chat's media, Esc/backdrop closes. Documents still open outside. Closing the panel
+  or leaving the mode stops playback. introspect `.whatsapp.viewer`.
+- Demo: luneo-wa `--demo` makes an ffmpeg test pattern for images and a silent 6 s test video. Guest
+  sound goes to the user's real PipeWire (the espeak voice message is audible).
+
+## Chat input
+- A real cursor (arrows, Ctrl+arrows, Home/End, Delete, BackSpace, insert/paste/dictation at the
+  cursor); the input wraps and grows to six lines, Up/Down move between them.
+
 ## History sync settings (2026-12-11)
 - After KC's first link the store held only ~20 messages per active chat, no image thumbnails, and the
   phone never answered on-demand requests. The browser row of DeviceProps leaves the runtime fields of
