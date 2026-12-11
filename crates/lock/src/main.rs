@@ -1623,7 +1623,7 @@ impl SeatHandler for App {
             && let (Some(n), Some(s)) = (&self.idle_notifier, &self.opts.saver)
             && s.after_s > 0
         {
-            self.idle_note = Some(n.get_idle_notification(s.after_s * 1000, &seat, qh, SaverIdle));
+            self.idle_note = Some(n.get_idle_notification(s.after_s.saturating_mul(1000), &seat, qh, SaverIdle));
         }
     }
     fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, cap: Capability) {
