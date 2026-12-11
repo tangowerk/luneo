@@ -86,6 +86,26 @@ own chat only, SIGTERM stops.
   only, not by message text); Enter runs `whatsapp.open` (opens the Chats mode on that chat and marks
   it read). `whatsapp.open` is not in any MCP group: agents can't open chats.
 
+## Older messages from the phone
+- Scrolling to the top of a chat reads older messages from the store first; when it has none left,
+  luneod asks the phone once per scroll to the top (`history {chat}` → whatsapp-rust
+  `fetch_message_history`, anchor = the oldest stored message, 50 messages). The phone answers with an
+  ON_DEMAND history chunk; luneo-wa stores it without touching unread counts or flags and emits
+  `older {chat,count}`; luneod reloads. No answer within 30 s or count 0: "no older messages from your
+  phone" (the phone must be online). Chats without any stored message have no anchor and can't ask.
+- The view stops scrolling once the oldest message is on screen (`max_scroll` from the last paint).
+- Demo: the "phone" answers once per chat with 30 invented messages, then with none.
+
+## Encryption at rest (deferred, 2026-12-11)
+- Checked: the disk has no LUKS and the system runs no Secret Service (gnome-keyring is not installed
+  since the 2026-12-04 reinstall). A key file next to the store would protect nothing.
+- Works technically: `libsqlite3-sys` feature `bundled-sqlcipher` (unifies with whatsapp-rust's store),
+  `SqliteDatabaseConfig.connection_init` keys the session store's connections (`PRAGMA key` first),
+  `sqlcipher_export` converts a plain store in place (prototype tested, then removed).
+- KC deferred it. Decided for later: without an unlocked keyring WhatsApp keeps running unencrypted and
+  Setup warns visibly; once a keyring exists the store is converted automatically. Needs gnome-keyring
+  plus `pam_gnome_keyring` in greetd's PAM (system-requirements), also useful for B-120's API keys.
+
 ## Tests
 - Guest: `GUEST_ENV="LUNEO_WA_DEMO_UNLINKED=1" scripts/guest.sh start`, then `luneo panel show
   setup`, `panel.type 'keys="whatsapp<enter><down><enter><enter>"'`, `luneo wait 'whatsapp.qr > 0'`,

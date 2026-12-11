@@ -68,7 +68,24 @@ pub struct Open {
     pub loading: bool,
     /// All older messages are loaded.
     pub complete: bool,
+    /// Asking the phone for messages older than the stored ones.
+    pub phone: Phone,
 }
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum Phone {
+    #[default]
+    Idle,
+    /// Asked; the answer (a history chunk) may take a while or never come (phone offline).
+    Asking,
+    /// Answered with messages: they are being read from the store (don't ask again for this load).
+    Got,
+    /// Didn't answer, or had nothing older.
+    Silent,
+}
+
+/// How long to wait for the phone's answer.
+const PHONE_WAIT: Duration = Duration::from_secs(30);
 
 /// A pairing code on screen.
 #[derive(Debug, Clone)]
@@ -85,6 +102,8 @@ enum Pend {
     Media(String),
     /// A voice message downloaded for its transcript: (chat, id).
     Voice(String, String),
+    /// Older messages asked from the phone.
+    History(String),
     Unlink,
     Other,
 }
@@ -360,6 +379,21 @@ fn event(app: &mut App, v: Json) {
             w.history = (v["chunks"].as_u64().unwrap_or(0) as u32, v["chats"].as_u64().unwrap_or(0) as u32, v["messages"].as_u64().unwrap_or(0) as u32);
             changed(app);
         }
+        // The phone answered `history`: read the new older messages from the store.
+        "older" => {
+            let chat = v["chat"].as_str().unwrap_or("");
+            let n = v["count"].as_u64().unwrap_or(0);
+            let Some(o) = app.core.whatsapp.open.as_mut().filter(|o| o.chat == chat && o.phone == Phone::Asking) else { return };
+            if n == 0 {
+                o.phone = Phone::Silent;
+                o.complete = true;
+                changed(app);
+            } else {
+                o.phone = Phone::Got;
+                o.complete = false;
+                older(app);
+            }
+        }
         "chats_changed" => load_chats(app),
         "chat" => {
             if let Ok(c) = serde_json::from_value::<Chat>(v["chat"].clone()) {
@@ -440,9 +474,19 @@ fn reply(app: &mut App, v: Json) {
         Pend::Open(chat, older) if ok => {
             let msgs: Vec<Msg> = serde_json::from_value(v["messages"].clone()).unwrap_or_default();
             let thumbs: Vec<(String, String)> = msgs.iter().filter(|m| m.thumb).map(|m| (m.chat.clone(), m.id.clone())).collect();
+            let mut ask_phone = false;
             if let Some(o) = app.core.whatsapp.open.as_mut().filter(|o| o.chat == chat) {
                 o.loading = false;
                 o.complete = msgs.is_empty() || (older && msgs.len() < OLDER as usize);
+                // The store has no older ones: the phone may (once per scroll to the top).
+                if o.complete && older && !o.msgs.is_empty() {
+                    match o.phone {
+                        Phone::Idle => ask_phone = true,
+                        Phone::Got => o.phone = Phone::Idle,
+                        Phone::Asking | Phone::Silent => {}
+                    }
+                    o.complete = o.phone == Phone::Silent;
+                }
                 if older {
                     let mut v = msgs;
                     v.append(&mut o.msgs);
@@ -455,7 +499,20 @@ fn reply(app: &mut App, v: Json) {
                 want_thumb(app, &c, &id);
             }
             want_transcripts(app);
+            if ask_phone {
+                ask_older(app, &chat);
+            }
             changed(app);
+        }
+        Pend::History(chat) => {
+            if !ok {
+                eprintln!("luneod: whatsapp older messages: {}", v["error"].as_str().unwrap_or("failed"));
+                if let Some(o) = app.core.whatsapp.open.as_mut().filter(|o| o.chat == chat) {
+                    o.phone = Phone::Silent;
+                    o.complete = true;
+                }
+                changed(app);
+            }
         }
         // Logged out and wiped: luneo-wa has nothing left to do.
         Pend::Unlink if ok => {
@@ -586,6 +643,31 @@ pub fn older(app: &mut App) {
     o.loading = true;
     let chat = o.chat.clone();
     send(app, json!({ "cmd": "open", "chat": chat, "limit": OLDER, "before": first }), Pend::Open(chat, true));
+}
+
+fn ask_older(app: &mut App, chat: &str) {
+    if !connected(app) {
+        if let Some(o) = app.core.whatsapp.open.as_mut() {
+            o.phone = Phone::Silent;
+        }
+        return;
+    }
+    if send(app, json!({ "cmd": "history", "chat": chat }), Pend::History(chat.to_string())).is_none() {
+        return;
+    }
+    if let Some(o) = app.core.whatsapp.open.as_mut() {
+        o.phone = Phone::Asking;
+        o.complete = false;
+    }
+    let chat = chat.to_string();
+    let _ = app.handle().insert_source(Timer::from_duration(PHONE_WAIT), move |_, _, app: &mut App| {
+        if let Some(o) = app.core.whatsapp.open.as_mut().filter(|o| o.chat == chat && o.phone == Phone::Asking) {
+            o.phone = Phone::Silent;
+            o.complete = true;
+            changed(app);
+        }
+        TimeoutAction::Drop
+    });
 }
 
 /// Marks a chat read (sends receipts unless the user turned them off).
@@ -769,7 +851,7 @@ pub fn state(app: &App) -> Json {
         "chats": w.chats.len(),
         "unread": unread(app),
         "qr": w.qr.as_ref().map(|q| q.until.saturating_duration_since(Instant::now()).as_secs()),
-        "open": w.open.as_ref().map(|o| json!({ "messages": o.msgs.len(), "loading": o.loading, "complete": o.complete })),
+        "open": w.open.as_ref().map(|o| json!({ "messages": o.msgs.len(), "loading": o.loading, "complete": o.complete, "phone": format!("{:?}", o.phone) })),
         "history": { "chunks": w.history.0, "chats": w.history.1, "messages": w.history.2 },
         "stored": { "chats": w.stored.0, "messages": w.stored.1 },
         "sending": w.sending.len(),

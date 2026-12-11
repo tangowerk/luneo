@@ -30,6 +30,8 @@ pub struct Ui {
     top: usize,
     /// Right edge of the list on the card surface (last paint), for the wheel.
     pub list_right: std::cell::Cell<f32>,
+    /// The furthest the messages may scroll up: the oldest one is on screen at this scroll (last paint).
+    max_scroll: std::cell::Cell<usize>,
     /// Reply suggestion: the request running (its number; 0 none), for which chat, the last suggestion
     /// put into the input (Tab again asks for a different one) and the last error.
     pub asking: u64,
@@ -64,6 +66,7 @@ fn sel_index(app: &App, list: &[Chat]) -> usize {
 pub fn enter(app: &mut App) {
     app.ui.chats.focus = Focus::List;
     app.ui.chats.scroll = 0;
+    app.ui.chats.max_scroll.set(usize::MAX);
     select(app, None);
 }
 
@@ -74,6 +77,7 @@ fn select(app: &mut App, id: Option<String>) {
     let Some(id) = id else { return };
     if app.ui.chats.sel != id {
         app.ui.chats.scroll = 0;
+        app.ui.chats.max_scroll.set(usize::MAX);
     }
     app.ui.chats.sel = id.clone();
     crate::whatsapp::open(app, &id, false);
@@ -155,6 +159,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                             *draft(app) = text;
                         }
                         app.ui.chats.scroll = 0;
+                        app.ui.chats.max_scroll.set(usize::MAX);
                     }
                 }
                 Keysym::BackSpace => {
@@ -316,7 +321,8 @@ pub fn dictate(app: &mut App, text: &str) -> bool {
 
 fn scroll_msgs(app: &mut App, by: i64) {
     let n = app.core.whatsapp.open.as_ref().map_or(0, |o| o.msgs.len());
-    let s = (app.ui.chats.scroll as i64 + by).clamp(0, n.saturating_sub(1) as i64) as usize;
+    let max = n.saturating_sub(1).min(app.ui.chats.max_scroll.get());
+    let s = (app.ui.chats.scroll as i64 + by).clamp(0, max.max(app.ui.chats.scroll) as i64) as usize;
     app.ui.chats.scroll = s;
     // Near the top of what is loaded: fetch older ones.
     if s + 12 >= n {
@@ -698,6 +704,7 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
     let skip = app.ui.chats.scroll.min(list.len().saturating_sub(1));
     let end = list.len() - skip;
     let mut day_of_prev: Option<i32> = None;
+    let mut oldest_drawn = end == 0;
     for k in (0..end).rev() {
         let m = &list[k];
         let body = crate::whatsapp::preview(m);
@@ -725,6 +732,9 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
         let y0 = by - bh;
         if y0 < top {
             break;
+        }
+        if k == 0 {
+            oldest_drawn = true;
         }
         // A day line between days.
         let day = local_time(m.ts).map(|t| t.yday + t.year * 400);
@@ -769,6 +779,20 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
             c.text(rx + 5.0, y0 + bh + 3.0, &m.reaction, sf, t.text);
         }
         by = y0 - 10.0;
+    }
+    // Scrolling further up would only move the oldest message down.
+    app.ui.chats.max_scroll.set(if oldest_drawn { skip } else { usize::MAX });
+    // Older messages from the phone (scrolled to the top).
+    let note = match open.phone {
+        crate::whatsapp::Phone::Asking => Some(("asking your phone for older messages …", t.accent)),
+        crate::whatsapp::Phone::Silent if by > top + 24.0 => Some(("no older messages from your phone", t.faint)),
+        _ => None,
+    };
+    if let Some((s, col)) = note.filter(|_| !open.msgs.is_empty()) {
+        let sw = c.measure(s, sf);
+        let ny = (by - 6.0).max(top + 16.0);
+        c.rrect(x + (w - sw) / 2.0 - 10.0, ny - 11.0, sw + 20.0, 22.0, 11.0, t.surface_2);
+        c.text(x + (w - sw) / 2.0, ny, s, sf, col);
     }
     if !open.loading && open.msgs.is_empty() && !app.core.whatsapp.sending.iter().any(|(_, ch, _)| *ch == chat.id) {
         for (k, line) in ["No messages of this chat on this computer yet.", "WhatsApp sends only recent history when a device is linked; new messages appear here."]

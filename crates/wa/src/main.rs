@@ -109,6 +109,8 @@ fn skip_chat(id: &str) -> bool {
 
 fn history(sh: &Shared, hs: &wa::HistorySync) {
     let mut msgs = 0u32;
+    // An answer to `history` (older messages of one chat): leaves unread counts and flags alone.
+    let on_demand = hs.sync_type == wa::history_sync::HistorySyncType::ON_DEMAND;
     {
         let st = sh.store.lock().unwrap();
         for p in &hs.pushnames {
@@ -135,13 +137,16 @@ fn history(sh: &Shared, hs: &wa::HistorySync) {
             let group = chat.ends_with("@g.us");
             st.chat_meta(&chat, c.name.as_deref().or(c.display_name.as_deref()), group);
             let muted = c.mute_end_time.map(|t| if t == u64::MAX { -1 } else { (t / 1000) as i64 });
-            st.set_flags(&chat, muted, c.pinned.map(|p| p > 0), c.archived);
+            if !on_demand {
+                st.set_flags(&chat, muted, c.pinned.map(|p| p > 0), c.archived);
+            }
             // Older chats come without messages: their timestamp still orders the list.
             if let Some(ts) = c.last_msg_timestamp.or(c.conversation_timestamp).filter(|t| *t > 0) {
                 st.touch(&chat, ts as i64);
             }
             chat
         };
+        let before = msgs;
         for hm in &c.messages {
             let Some(w) = hm.message.as_option() else { continue };
             let Some(k) = w.key.as_option() else { continue };
@@ -162,7 +167,9 @@ fn history(sh: &Shared, hs: &wa::HistorySync) {
                 msgs += 1;
             }
         }
-        if let Some(n) = c.unread_count {
+        if on_demand {
+            sh.emit(json!({ "ev": "older", "chat": chat, "count": msgs - before }));
+        } else if let Some(n) = c.unread_count {
             sh.store.lock().unwrap().set_unread(&chat, n);
         }
     }
@@ -458,6 +465,19 @@ async fn command(sh: &Arc<Shared>, link: &mut Option<Link>, v: Value) -> bool {
             let before = v["before"].as_i64().unwrap_or(0);
             let msgs = sh.store.lock().unwrap().messages(&chat, limit, before);
             reply(true, json!({ "chat": chat, "before": before, "messages": msgs }));
+        }
+        // Older messages than the stored ones: the phone answers later with a history chunk (`older` event).
+        "history" => {
+            let Some(l) = link.as_ref() else { return reply(false, json!({ "error": "not linked" })) == () };
+            let anchor = sh.store.lock().unwrap().oldest(&chat);
+            match (anchor, chat.parse::<Jid>()) {
+                (Some((id, mine, ts)), Ok(jid)) => match l.client.fetch_message_history(&jid, &id, mine, ts * 1000, 50).await {
+                    Ok(_) => reply(true, json!({ "chat": chat })),
+                    Err(e) => reply(false, json!({ "error": format!("{e}").chars().take(160).collect::<String>() })),
+                },
+                (None, _) => reply(false, json!({ "error": "no stored message to start from" })),
+                (_, Err(_)) => reply(false, json!({ "error": "bad chat id" })),
+            }
         }
         "send" => {
             let text = v["text"].as_str().unwrap_or("").trim().to_string();

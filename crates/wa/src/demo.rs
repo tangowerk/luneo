@@ -124,6 +124,29 @@ pub fn command(sh: &Arc<Shared>, cmd: &str, v: &Value) -> Option<Value> {
             }
             json!({ "ok": true, "id": "demo" })
         }
+        // The "phone" answers once per chat with 30 older messages, after that with none.
+        "history" => {
+            let Some((first, _, ts)) = sh.store.lock().unwrap().oldest(&chat) else {
+                return Some(json!({ "ok": false, "error": "no stored message to start from" }));
+            };
+            let s = sh.clone();
+            let c = chat.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                let mut n = 0;
+                if !first.starts_with("phone") {
+                    let st = s.store.lock().unwrap();
+                    for i in 0..30 {
+                        let mine = i % 4 == 0;
+                        let body = text(&format!("Vom Handy nachgeladen, Nummer {i}"));
+                        st.put(&c, &format!("phone{i}"), ts - (30 - i) * 600, mine, if mine { "" } else { &c }, &body, None, 3, false);
+                        n += 1;
+                    }
+                }
+                s.emit(json!({ "ev": "older", "chat": c, "count": n }));
+            });
+            json!({ "ok": true, "chat": chat })
+        }
         "read" => {
             sh.store.lock().unwrap().set_unread(&chat, 0);
             sh.emit_chat(&chat);

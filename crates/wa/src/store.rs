@@ -376,6 +376,15 @@ impl Store {
             .unwrap_or((None, None))
     }
 
+    /// The chat's oldest stored message: (id, from_me, ts), the anchor for asking the phone for older ones.
+    pub fn oldest(&self, chat: &str) -> Option<(String, bool, i64)> {
+        self.db
+            .query_row("SELECT id, from_me, ts FROM msgs WHERE chat = ?1 ORDER BY ts ASC LIMIT 1", params![chat], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .ok()
+    }
+
     /// Incoming messages of a chat newer than the last own one, for read receipts: (id, sender).
     pub fn unread_incoming(&self, chat: &str, limit: u32) -> Vec<(String, String)> {
         let Ok(mut st) = self.db.prepare(
