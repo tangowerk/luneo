@@ -28,7 +28,7 @@
 
 ## Palette modes
 - `Mode::Clipboard` (Super+Ctrl+V): list 330 px + preview (text up to the box, images fitted
-  whole). Enter paste, Shift+Enter copy, Del delete. The list refreshes when a copy arrives.
+  whole). Enter paste, Ctrl+C or Ctrl+Enter copy, Del delete. The list refreshes when a copy arrives.
 - `Mode::Emoji` (Super+Ctrl+E): `assets/emoji/emoji.tsv` (1923 emoji, no skin-tone variants,
   English + German CLDR keywords, 223 KB) read from the data dirs when the mode opens and freed
   on close. Ranking adds a bonus for whole keywords and word starts (`herz` → hearts, not

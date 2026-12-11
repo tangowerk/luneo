@@ -209,7 +209,7 @@ text, or PNG/JPEG when there is no text, up to 200 entries and 50 MB of images i
 `~/.local/state/luneo/clipboard/`. Copies marked sensitive (`x-kde-passwordManagerHint`, as
 password managers do) are skipped. `luneo panel clipboard` (Super+Ctrl+V) lists it with a
 preview: Enter pastes (clipboard and primary selection, then Shift+Insert through a virtual
-keyboard, so terminals paste it too), Shift+Enter only copies, Del deletes an entry.
+keyboard, so terminals paste it too), Ctrl+C only copies, Del deletes an entry.
 `[clipboard] history = false` turns it off; `luneo run clipboard.clear --yes` empties it.
 Emoji: `luneo panel emoji` (Super+Ctrl+E) searches English and German CLDR keywords
 (`assets/emoji`, built by `scripts/gen-emoji.py`; Unicode License v3) and inserts the emoji the

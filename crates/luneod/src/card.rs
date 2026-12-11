@@ -707,7 +707,7 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
         && app.ui.agent_sel.is_none()
         && app.ui.sel.and_then(|i| ui::feed(app).get(i).map(|it| ui::can_reply(app, &it.id))).unwrap_or(false)
     {
-        hint = hint.replacen("enter open", "enter open · shift+enter reply", 1);
+        hint = hint.replacen("enter open", "enter open · ctrl+enter reply", 1);
     }
     // The quick buttons have no labels: the selected one is named here.
     if keyboard_area == Area::Left
@@ -1166,6 +1166,12 @@ pub fn key(app: &mut App, k: KeyIn) {
         refresh(app);
         return;
     }
+    // F1 anywhere in the panel: the keys of this view (not while Setup records a key combination).
+    if k.sym == Keysym::F1 && !k.ctrl && !k.alt && !k.shift && p.mode != palette::Mode::Keys && !crate::setup_keys::recording(app) {
+        palette::show_keys(app);
+        refresh(app);
+        return;
+    }
     if p.mode == palette::Mode::Chats {
         if crate::chats::key(app, &k) {
             refresh(app);
@@ -1373,9 +1379,9 @@ fn area_key(app: &mut App, area: Area, k: &KeyIn) -> bool {
                         ui::open_menu(app, id);
                     }
                 }
-                // Shift+Enter: reply inline, when the notification takes replies (B-080; plain
-                // letters go to the search, so no `r`).
-                Keysym::Return | Keysym::KP_Enter if k.shift && sel_notif.as_deref().is_some_and(|id| ui::can_reply(app, id)) => {
+                // Ctrl+Enter: reply inline, when the notification takes replies (B-080; plain
+                // letters go to the search, so no `r`; Shift+Enter only means a new line).
+                Keysym::Return | Keysym::KP_Enter if k.ctrl && sel_notif.as_deref().is_some_and(|id| ui::can_reply(app, id)) => {
                     if let Some(id) = &sel_notif {
                         ui::start_reply(app, id);
                     }

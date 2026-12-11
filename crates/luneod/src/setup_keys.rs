@@ -508,6 +508,11 @@ fn save(app: &mut App, f: &Form) -> Result<(), String> {
     run(app, changes)
 }
 
+/// A key combination is being recorded (F1 and Esc then belong to it).
+pub fn recording(app: &App) -> bool {
+    app.ui.setup.keys.form.as_ref().is_some_and(|f| f.recording)
+}
+
 fn record(app: &mut App, on: bool) {
     if let Some(f) = app.ui.setup.keys.form.as_mut() {
         if f.recording == on {

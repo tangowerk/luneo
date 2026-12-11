@@ -395,9 +395,10 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                 Keysym::Escape if app.ui.chats.asking != 0 => app.ui.chats.asking = 0,
                 Keysym::Escape if selection(app).is_some() => app.ui.chats.anchor = None,
                 Keysym::Escape if app.ui.chats.pick.is_some() => app.ui.chats.pick = None,
-                // Shift+↑↓ in a draft select text; with an empty input they pick messages (from the newest on
-                // screen), Ctrl+C copies them.
-                Keysym::Up | Keysym::Down if k.shift && !draft(app).is_empty() => {
+                // Alt+↑↓ pick messages (from the newest on screen), Ctrl+C copies them; Shift+↑↓ always select
+                // text, like in any editor (KC 2026-12-11).
+                Keysym::Up | Keysym::Down if k.alt => pick_step(app, k.sym == Keysym::Down),
+                Keysym::Up | Keysym::Down if k.shift => {
                     let down = k.sym == Keysym::Down;
                     if app.ui.chats.lines.borrow().len() > 1 {
                         move_line(app, down, true);
@@ -406,7 +407,6 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                         move_to(app, n, true);
                     }
                 }
-                Keysym::Up | Keysym::Down if k.shift => pick_step(app, k.sym == Keysym::Down),
                 Keysym::a | Keysym::A if k.ctrl => {
                     let len = draft(app).len();
                     app.ui.chats.anchor = Some(0);
@@ -1211,7 +1211,7 @@ pub fn hint(app: &App) -> String {
             "recording a voice message · enter or ctrl+r sends it · esc drops it".into()
         }
         Focus::Chat if app.ui.chats.asking != 0 => "writing a suggestion … · esc stops".into(),
-        Focus::Chat if app.ui.chats.pick.is_some() => "ctrl+c copy · shift+↑↓ or shift+click more · esc done".into(),
+        Focus::Chat if app.ui.chats.pick.is_some() => "ctrl+c copy · alt+↑↓ or shift+click more · esc done".into(),
         Focus::Chat if app.ui.chats.attach.get(&app.ui.chats.sel).is_some_and(|a| !a.is_empty()) => {
             "enter sends the files (the text as caption) · backspace takes the last one back · esc back".into()
         }

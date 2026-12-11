@@ -1094,7 +1094,7 @@ struct PanelParams {
     query: Option<String>,
     /// Run the query right away like Enter (panel.show only; `< …` and `> …` only).
     submit: Option<bool>,
-    /// With a `>` query: run it in the background (Shift+Enter) instead of a terminal.
+    /// With a `>` query: run it in the background (Ctrl+Enter) instead of a terminal.
     background: Option<bool>,
 }
 

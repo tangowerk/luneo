@@ -200,7 +200,7 @@ pub fn from_binds(json: &str, focus: &[String], layout: Option<&crate::keymap::L
         name: "Palette prefixes",
         rows: fixed(&[
             ("Calculator", &["="]),
-            ("Run command (Shift+Enter: background)", &[">"]),
+            ("Run command (Ctrl+Enter: background)", &[">"]),
             ("Ask AI", &["<"]),
             ("Help", &["?"]),
             ("Sub-actions of an entry", &["Tab"]),

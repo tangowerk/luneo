@@ -1,6 +1,6 @@
 //! Search and modes of the panel card (M11a; the former command palette): one search-first
 //! list over apps, windows, key binds, actions and settings, plus the prefixes `=`
-//! (calculator), `>` (shell command: Enter in a terminal, Shift+Enter in the background with
+//! (calculator), `>` (shell command: Enter in a terminal, Ctrl+Enter in the background with
 //! failures as a notice), `?` (web search) and `<` (ask the AI: the main area becomes the
 //! conversation, see [`crate::ai`]).
 //!
@@ -148,9 +148,9 @@ pub enum Run {
     WifiPassword(String),
     /// Picks a background for the shown theme.
     Background(crate::themes::Pick),
-    /// Pastes a clipboard history entry (Shift+Enter: copies it only).
+    /// Pastes a clipboard history entry (Ctrl+Enter or Ctrl+C: copies it only).
     Clip(u64),
-    /// Inserts an emoji (Shift+Enter: copies it only).
+    /// Inserts an emoji (Ctrl+Enter or Ctrl+C: copies it only).
     Emoji(String),
     /// Opens a system menu list (`audio`, `mirror`, `scale:<monitor>`) as the sub-menu.
     Menu(String),
@@ -240,7 +240,7 @@ pub struct Entry {
     pub detail: String,
     hay: String,
     pub run: Run,
-    /// Shift+Enter alternative (shell: in a terminal).
+    /// Ctrl+Enter alternative (shell: in a terminal).
     pub alt: Option<Run>,
     /// Detail in the warn colour (invalid input).
     pub warn: bool,
@@ -346,6 +346,8 @@ pub struct Palette {
     pub rows: Cell<usize>,
     /// The mode was entered from inside the card (F1, a menu entry): Esc returns to the search.
     back: bool,
+    /// Keys mode opened with F1 from this view: its keys come first, Esc goes back to it.
+    help_from: Option<(Mode, crate::viewkeys::ViewKeys)>,
     base: Vec<Entry>,
     results: Vec<Entry>,
     sel: usize,
@@ -403,6 +405,7 @@ impl Palette {
             left_sel: 0,
             rows: Cell::new(ROWS),
             back: false,
+            help_from: None,
             base: Vec::new(),
             results: Vec::new(),
             sel: 0,
@@ -843,7 +846,27 @@ fn build_base(app: &mut App) -> Vec<Entry> {
         Mode::Clipboard => return clip_entries(app),
         Mode::Emoji => return emoji_entries(app),
         Mode::Menu => return menu_entries(app),
-        Mode::Keys => return key_entries(app, true),
+        Mode::Keys => {
+            let mut v = Vec::new();
+            if let Some((_, (name, keys))) = app.ui.pal.open.as_ref().and_then(|p| p.help_from) {
+                for (i, (k, what)) in keys.iter().enumerate() {
+                    let mut e = Entry::new(Kind::Key, format!("view:{i}"), what.to_string(), k.to_string(), Run::None)
+                        .hay(format!("{what} {k}"));
+                    e.order = i as i64;
+                    e.group = format!("In {name}");
+                    v.push(e);
+                }
+            }
+            let n = v.len() as i64;
+            v.extend(key_entries(app, true).into_iter().map(|mut e| {
+                e.order += n;
+                if n > 0 {
+                    e.group = "Everywhere".into();
+                }
+                e
+            }));
+            return v;
+        }
         Mode::Setup => return Vec::new(),
         Mode::Bluetooth => return bt_entries(app),
         Mode::Audio => return audio_entries(app),
@@ -1767,9 +1790,9 @@ fn dynamic(app: &mut App, q: &str) -> Vec<Entry> {
     if let Some(cmd) = qt.strip_prefix('>') {
         let cmd = cmd.trim().to_string();
         if cmd.is_empty() {
-            return vec![Entry::new(Kind::Shell, "shell", "Run a shell command", "enter: terminal · shift+enter: background", Run::None)];
+            return vec![Entry::new(Kind::Shell, "shell", "Run a shell command", "enter: terminal · ctrl+enter: background", Run::None)];
         }
-        let mut e = Entry::new(Kind::Shell, "shell", cmd.clone(), "enter: terminal · shift+enter: background", Run::Terminal(cmd.clone()));
+        let mut e = Entry::new(Kind::Shell, "shell", cmd.clone(), "enter: terminal · ctrl+enter: background", Run::Terminal(cmd.clone()));
         e.alt = Some(Run::Shell(cmd));
         return vec![e];
     }
@@ -2227,6 +2250,27 @@ pub fn open_mode(app: &mut App, output: Option<String>, mode: Mode) {
 }
 
 /// Switches the open card to `mode` in place (`back`: Esc returns to the full search).
+/// F1: the Keys list, led by the keys of the view it was pressed in; Esc returns there.
+pub fn show_keys(app: &mut App) {
+    let Some(p) = app.ui.pal.open.as_ref() else { return };
+    if p.mode == Mode::Keys {
+        return;
+    }
+    let (mode, area) = (p.mode, p.area);
+    let from = crate::viewkeys::current(app, mode, area, ai_view(app)).map(|v| (mode, v));
+    switch_mode(app, Mode::Keys, true);
+    if let Some(p) = app.ui.pal.open.as_mut() {
+        p.help_from = from;
+    }
+    // The entries were built before help_from was set.
+    let base = build_base(app);
+    if let Some(p) = app.ui.pal.open.as_mut() {
+        p.base = base;
+    }
+    search(app);
+    draw(app);
+}
+
 fn switch_mode(app: &mut App, mode: Mode, back: bool) {
     restore_previews(app);
     let was_clip = app.ui.pal.open.as_ref().is_some_and(|p| p.mode == Mode::Clipboard);
@@ -2235,6 +2279,7 @@ fn switch_mode(app: &mut App, mode: Mode, back: bool) {
     }
     if let Some(p) = app.ui.pal.open.as_mut() {
         p.mode = mode;
+        p.help_from = None;
         p.back = back && mode != Mode::All;
         p.query.clear();
         p.cursor = 0;
@@ -2339,7 +2384,7 @@ pub fn submit_ai(app: &mut App) -> Result<(), String> {
     Ok(())
 }
 
-/// Runs the query's shell command (`> …`) like Enter (terminal) or Shift+Enter (`background`)
+/// Runs the query's shell command (`> …`) like Enter (terminal) or Ctrl+Enter (`background`)
 /// would; the card closes like after the key.
 pub fn submit_shell(app: &mut App, background: bool) -> Result<(), String> {
     let p = app.ui.pal.open.as_ref().ok_or("the panel is not open")?;
@@ -3322,6 +3367,15 @@ pub fn key(app: &mut App, k: KeyIn) {
                 p.sub = None;
             } else if !p.query.is_empty() {
                 edit(app, String::clear);
+            } else if let Some((from, (name, _))) = p.help_from.filter(|_| p.mode == Mode::Keys) {
+                // F1's list goes back to the view it was opened from.
+                let chat = app.ui.chats.sel.clone();
+                switch_mode(app, from, from != Mode::All);
+                if from == Mode::Chats && name == "Chat" && !chat.is_empty() {
+                    app.ui.chats.focus = crate::chats::Focus::Chat;
+                    crate::whatsapp::open(app, &chat, true);
+                }
+                return;
             } else if p.back || p.mode == Mode::Setup {
                 switch_mode(app, Mode::All, false);
                 return;
@@ -3331,7 +3385,7 @@ pub fn key(app: &mut App, k: KeyIn) {
             }
         }
         Keysym::F1 if p.mode != Mode::Keys => {
-            switch_mode(app, Mode::Keys, true);
+            show_keys(app);
             return;
         }
         Keysym::Down => move_sel(app, 1),
@@ -3385,7 +3439,9 @@ pub fn key(app: &mut App, k: KeyIn) {
             };
             let live = p.mode.live();
             let mode_before = p.mode;
-            if run(app, &e, k.shift) {
+            // Ctrl+Enter: the entry's alternative (copy instead of paste, run in the background …);
+            // Shift+Enter means only "new line" in luneo (KC 2026-12-11).
+            if run(app, &e, k.ctrl) {
                 // The entry switched the mode (Music, Setup …): stay in it.
                 if app.ui.pal.open.as_ref().is_some_and(|p| p.mode != mode_before) {
                     draw(app);
@@ -3416,6 +3472,16 @@ pub fn key(app: &mut App, k: KeyIn) {
             q.replace_range(b..*c, "");
             *c = b;
         }),
+        // Ctrl+C on a clipboard or emoji entry copies it (as Ctrl+Enter does).
+        Keysym::c | Keysym::C if k.ctrl && matches!(p.mode, Mode::Clipboard | Mode::Emoji) && !in_sub => {
+            if let Some(e) = selected(p).cloned() {
+                if run(app, &e, true) {
+                    close(app);
+                } else {
+                    draw(app);
+                }
+            }
+        }
         Keysym::Delete if p.mode == Mode::Clipboard && !in_sub && p.query.is_empty() => {
             if let Some(Run::Clip(id)) = selected(p).map(|e| e.run.clone()) {
                 let sel = p.sel;
@@ -4137,7 +4203,9 @@ pub fn paint_main(
     };
     // Bluetooth groups its rows (paired / nearby): headings take about a row each.
     let grouped = p.sub.is_none()
-        && (matches!(p.mode, Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Music) || (p.mode == Mode::All && ws.is_none() && items.iter().any(|e| !e.group.is_empty())));
+        && (matches!(p.mode, Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Music)
+            || (p.mode == Mode::Keys && p.help_from.is_some())
+            || (p.mode == Mode::All && ws.is_none() && items.iter().any(|e| !e.group.is_empty())));
     // Headings take about a row each: count those in the visible window.
     let fit_rows = ((y + h - 6.0 - cy) / ROW_H).floor() as usize;
     let groups = if grouped {
@@ -4220,9 +4288,9 @@ pub fn footer(p: &Palette, ai: Option<&AiView>, area: Area) -> (String, Option<(
                 let back = if p.back { "esc back" } else { "esc close" };
                 match p.mode {
                     // While filtering, Delete edits the filter text: only an empty filter deletes entries.
-                    Mode::Clipboard if !p.query.is_empty() => format!("enter paste · shift+enter copy · {back}"),
-                    Mode::Clipboard => format!("enter paste · shift+enter copy · del delete · type to filter · {back}"),
-                    Mode::Emoji => format!("enter insert · shift+enter copy · type to filter · {back}"),
+                    Mode::Clipboard if !p.query.is_empty() => format!("enter paste · ctrl+c copy · {back}"),
+                    Mode::Clipboard => format!("enter paste · ctrl+c copy · del delete · type to filter · {back}"),
+                    Mode::Emoji => format!("enter insert · ctrl+c copy · type to filter · {back}"),
                     Mode::Menu if p.sub.is_some() => "enter choose · esc back".to_string(),
                     Mode::Menu => format!("enter run · type to filter · {back}"),
                     Mode::Keys => format!("enter runs the bind · type to filter · {back}"),

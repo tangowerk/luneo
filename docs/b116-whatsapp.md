@@ -149,12 +149,12 @@ own chat only, SIGTERM stops.
   target in 16 ms steps (one paint per step). The message area is clipped
   (`Canvas::clip`, a Vulkan scissor per instance range), so half-scrolled messages end at the
   header and the input; their hit rects are clipped the same way.
-- **Copy:** a click on a message picks it, Shift+click or Shift+↑↓ extend the pick, Ctrl+C
+- **Copy:** a click on a message picks it, Shift+click or Alt+↑↓ extend the pick (Alt+↑↓ also starts one), Ctrl+C
   copies: one message as its text, one downloaded image as the image itself (other media as
   the file, `text/uri-list`), several as `Name: text` lines. Without a pick Ctrl+C copies the
   draft. Esc drops the pick.
-- **Selecting text in the input:** Shift+←→ (Ctrl: by word), Shift+Home/End, Shift+↑↓ (only with
-  a draft; an empty input keeps Shift+↑↓ for picking messages), Ctrl+A; with the mouse: drag,
+- **Selecting text in the input:** Shift+←→ (Ctrl: by word), Shift+Home/End, Shift+↑↓,
+  Ctrl+A (messages are picked with Alt+↑↓, KC 2026-12-11); with the mouse: drag,
   Shift+click extends, double click picks a word, triple click everything. Ctrl+C / Ctrl+Insert
   copy the selection, Ctrl+X / Shift+Delete cut it, Ctrl+V / Shift+Insert, typing, BackSpace and
   Delete replace it; ← → without Shift end it at its side, Esc drops it. Introspect
