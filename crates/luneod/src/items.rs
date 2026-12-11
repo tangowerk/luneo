@@ -40,6 +40,9 @@ pub enum Target {
     Open(String),
     /// Run a luneo action: name and params.
     Run(String, serde_json::Value),
+    /// Fold out details below the body (the item stays): the button then reads `label` and
+    /// runs `then` (crash toasts: plain words first, the technical part on demand).
+    Expand { details: String, label: String, then: Box<Target> },
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -167,6 +170,18 @@ impl Items {
         removed
     }
 
+    /// Folds out an item's details ([`Target::Expand`]). Returns whether it had any.
+    pub fn expand(&mut self, id: &str) -> bool {
+        let Some(i) = self.list.iter_mut().find(|i| i.id == id) else { return false };
+        let Some(Target::Expand { details, label, then }) = i.target.take() else { return false };
+        i.body = if i.body.is_empty() { details } else { format!("{}\n{details}", i.body) };
+        i.action = Some(label);
+        i.target = Some(*then);
+        i.read = true;
+        self.rev += 1;
+        true
+    }
+
     /// New body text for an item (digest summary arriving later); keeps its place and state.
     pub fn update_body(&mut self, id: &str, body: String) {
         if let Some(i) = self.list.iter_mut().find(|i| i.id == id) {
@@ -253,6 +268,22 @@ mod tests {
         it.add(needs("c", "s", "c", "", Urgency::Urgent));
         let ids: Vec<&str> = it.sorted().iter().map(|i| i.id.as_str()).collect();
         assert_eq!(ids, ["c", "b", "a"]);
+    }
+
+    #[test]
+    fn expand_folds_out_details_once() {
+        let mut it = Items::default();
+        let mut n = notice("a");
+        n.body = "plain".into();
+        n.action = Some("Details".into());
+        n.target = Some(Target::Expand { details: "tech".into(), label: "Full report".into(), then: Box::new(Target::Command("x".into())) });
+        it.add(n);
+        assert!(it.expand("a"));
+        let a = it.get("a").unwrap();
+        assert_eq!((a.body.as_str(), a.action.as_deref()), ("plain\ntech", Some("Full report")));
+        assert!(matches!(&a.target, Some(Target::Command(c)) if c == "x"));
+        assert!(!it.expand("a"));
+        assert!(!it.expand("missing"));
     }
 
     #[test]

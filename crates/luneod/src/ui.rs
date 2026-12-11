@@ -521,6 +521,7 @@ pub fn activate(app: &mut App, id: &str) -> Result<bool, String> {
             actions::run(app, luneo_proto::Call { name, params }, false, false, true).map_err(|e| e.message)?;
         }
         Target::Open(path) => exec(app, &format!("xdg-open '{}'", path.replace('\'', "'\\''")))?,
+        Target::Expand { .. } => return Ok(false),
     }
     Ok(true)
 }
@@ -550,6 +551,15 @@ pub fn exec_app(app: &App, cmd: &str, id: Option<&str>) -> Result<(), String> {
 }
 
 pub fn activate_and_close(app: &mut App, id: &str) {
+    // Details fold out in place: the card and the toast stay.
+    if app.core.items.expand(id) {
+        let shown = app.ui.toasts.iter().any(|t| t.id == id);
+        items_changed(app, None);
+        if shown {
+            retime_toast(app, id, app.core.config.panel.toast_ms.max(15_000));
+        }
+        return;
+    }
     match activate(app, id) {
         Ok(true) => {
             if app.core.items.get(id).is_some_and(|i| i.kind == Kind::Notice && i.notif.is_none()) {

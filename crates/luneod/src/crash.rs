@@ -1,8 +1,9 @@
 //! Crash notifications (B-051, replaces Omarchy's crash watch): systemd-coredump stores a core
 //! per crash as `/var/lib/systemd/coredump/core.<comm>.<uid>.<boot id>.<pid>.<usec>.<ext>`. luneod
 //! watches that directory (inotify, no idle cost), takes the user's own crashes from the file
-//! names, waits [`BATCH`] for a burst to end and shows one toast: "<program> crashed", or
-//! "N programs crashed". Rust test threads (`tests::x`) and cargo build artefacts
+//! names, waits [`BATCH`] for a burst to end and shows one toast in plain words ("<program> closed
+//! unexpectedly"; "Details" folds out the process and the coredumpctl command, then opens the
+//! full report). Rust test threads (`tests::x`) and cargo build artefacts
 //! (`name-<hash>`) are left out, and a program toasts at most once per [`QUIET`].
 
 use std::collections::HashMap;
@@ -72,7 +73,8 @@ fn uid() -> u32 {
 }
 
 pub fn start(app: &mut App) {
-    if crate::guest() || !Path::new(DIR).is_dir() {
+    // A guest watches only when asked to (LUNEO_GUEST_CRASH=1, for testing the toast).
+    if (crate::guest() && std::env::var_os("LUNEO_GUEST_CRASH").is_none()) || !Path::new(DIR).is_dir() {
         return;
     }
     let ino = match Inotify::init().and_then(|i| i.watches().add(DIR, WatchMask::CLOSE_WRITE | WatchMask::MOVED_TO | WatchMask::CREATE).map(|_| i)) {
@@ -144,14 +146,26 @@ fn flush(app: &mut App) {
         st.last.insert(c.clone(), now);
     }
     st.shown += 1;
-    let (title, body, target) = match progs.as_slice() {
-        [(c, pid)] => (format!("{c} crashed"), format!("A core dump was saved · coredumpctl info {pid}"), Some(Target::Command(format!("coredumpctl info {pid}")))),
+    // Plain words first (KC 2026-12-11); the technical part folds out with "Details".
+    let name = |c: &str| app.ui.pal.apps.for_class(c).map(|a| a.name.clone()).unwrap_or_else(|| c.to_string());
+    let (title, body, details, then) = match progs.as_slice() {
+        [(c, pid)] => (
+            format!("{} closed unexpectedly", name(c)),
+            "It crashed; whatever was unsaved in it is lost. Starting it again usually works.".to_string(),
+            format!("{c} (process {pid}) left a core dump · coredumpctl info {pid}"),
+            Target::Command(format!("coredumpctl info {pid}")),
+        ),
         many => (
-            format!("{} programs crashed", many.len()),
-            many.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>().join(", "),
-            Some(Target::Command("coredumpctl list --since=-10min".into())),
+            format!("{} programs closed unexpectedly", many.len()),
+            many.iter().map(|(c, _)| name(c)).collect::<Vec<_>>().join(", "),
+            format!(
+                "Core dumps of {} · coredumpctl list --since=-10min",
+                many.iter().map(|(c, pid)| format!("{c} ({pid})")).collect::<Vec<_>>().join(", ")
+            ),
+            Target::Command("coredumpctl list --since=-10min".into()),
         ),
     };
+    let target = Some(Target::Expand { details, label: "Full report".into(), then: Box::new(then) });
     let item = Item {
         id: format!("crash:{}", progs[0].1),
         kind: Kind::Notice,
