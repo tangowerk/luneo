@@ -3957,6 +3957,12 @@ pub const MIC_W: f32 = 40.0;
 /// with `mic` (dictation on) the microphone at the right end (`Some(true)`: recording into it).
 #[allow(clippy::too_many_arguments)]
 pub fn paint_input(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32, w: f32, h: f32, mic: Option<bool>) {
+    paint_input_caret(c, t, p, x, y, w, h, mic, true)
+}
+
+/// `caret`: the field takes typed text (false while another input of the card has it, e.g. a chat's).
+#[allow(clippy::too_many_arguments)]
+pub fn paint_input_caret(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32, w: f32, h: f32, mic: Option<bool>, caret: bool) {
     if let Some(rec) = mic {
         let (mx, cy) = (x + w - MIC_W, y + h / 2.0);
         let gf = Font { family: crate::theme::ICON_FONT, size: 18.0, weight: 400 };
@@ -4003,7 +4009,9 @@ pub fn paint_input(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32, w: f3
                 "•".repeat(p.query.chars().count().min(40))
             };
             let dw = c.text(tx + lw, cy, &dots, qf, t.text);
-            c.rect(tx + lw + dw + 2.0, cy - caret_h / 2.0, 2.0, caret_h, t.accent);
+            if caret {
+                c.rect(tx + lw + dw + 2.0, cy - caret_h / 2.0, 2.0, caret_h, t.accent);
+            }
         }
         Some(s) => {
             let crumb = fit(c, &s.title, qf, w - (tx - x) - 40.0);
@@ -4011,7 +4019,9 @@ pub fn paint_input(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32, w: f3
             c.text(tx + cw + 8.0, cy, "›", qf, t.accent);
         }
         None if p.query.is_empty() => {
-            c.rect(tx, cy - caret_h / 2.0, 2.0, caret_h, t.accent);
+            if caret {
+                c.rect(tx, cy - caret_h / 2.0, 2.0, caret_h, t.accent);
+            }
             let hint = match p.mode {
                 Mode::All => "Search apps, windows, actions, settings …",
                 Mode::Themes => "Pick a theme",
@@ -4064,7 +4074,9 @@ pub fn paint_input(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32, w: f3
             }
             c.text(tx, cy, &shown, qf, t.text);
             let bw = c.measure(&before, qf);
-            c.rect(tx + bw + 1.0, cy - caret_h / 2.0, 2.0, caret_h, t.accent);
+            if caret {
+                c.rect(tx + bw + 1.0, cy - caret_h / 2.0, 2.0, caret_h, t.accent);
+            }
         }
     }
 }

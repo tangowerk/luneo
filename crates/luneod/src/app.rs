@@ -1346,6 +1346,15 @@ impl App {
         }
     }
 
+    /// Whether the compositor sent something luneod hasn't read yet.
+    fn wayland_unread(&self) -> bool {
+        use std::os::fd::AsRawFd;
+        let fd = self.conn.backend().poll_fd().as_raw_fd();
+        let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+        // SAFETY: one valid pollfd, zero timeout.
+        unsafe { libc::poll(&mut p, 1, 0) > 0 && p.revents & libc::POLLIN != 0 }
+    }
+
     pub fn metrics_json(&self) -> String {
         let m = &self.metrics;
         let avg = m.paint_us_total.checked_div(m.paints).unwrap_or(0);
@@ -1642,6 +1651,12 @@ impl SeatHandler for App {
             // Key repeat is the client's job on Wayland: sctk runs a timer on our loop while a
             // key is held (rate and delay from the compositor).
             let repeat = Box::new(|app: &mut App, _: &wl_keyboard::WlKeyboard, e: KeyEvent| {
+                // After a slow frame the repeat timer can fire before the key's release, which
+                // still waits unread on the socket: that gave stray letters while typing. Skip the
+                // tick then (a key really held repeats on the next one).
+                if app.wayland_unread() {
+                    return;
+                }
                 let k = app.key_in(e);
                 ui::input(app, Input::Key(k));
             });

@@ -571,7 +571,8 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
 
     // Chats (B-116): the search filters the chat list; list and chat fill the body.
     if p.mode == palette::Mode::Chats {
-        palette::paint_input(c, t, p, g.x + gap, g.y, g.w - 2.0 * gap, SEARCH_H, crate::dictate::mic(app));
+        let caret = app.ui.chats.focus != crate::chats::Focus::Chat;
+        palette::paint_input_caret(c, t, p, g.x + gap, g.y, g.w - 2.0 * gap, SEARCH_H, crate::dictate::mic(app), caret);
         search_hits(app, g, gap, &mut hits);
         c.rect(g.x, g.y + SEARCH_H, g.w, t.border, t.line);
         let by = g.y + SEARCH_H + t.border;
@@ -1529,6 +1530,7 @@ pub fn snapshot(app: &mut App, scale: f32, query: &str) -> Result<Vec<(String, (
         ("bluetooth".into(), palette::Mode::Bluetooth, String::new(), (ow, oh)),
         ("audio".into(), palette::Mode::Audio, String::new(), (ow, oh)),
         ("music".into(), palette::Mode::Music, String::new(), (ow, oh)),
+        ("chats".into(), palette::Mode::Chats, String::new(), (ow, oh)),
         ("network".into(), palette::Mode::Network, String::new(), (ow, oh)),
         ("keys".into(), palette::Mode::Keys, String::new(), (ow, oh)),
         ("setup".into(), palette::Mode::Setup, String::new(), (ow, oh)),

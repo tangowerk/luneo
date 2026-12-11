@@ -50,6 +50,8 @@ pub struct Ui {
     cur: Option<usize>,
     /// The input's lines as wrapped at the last paint (byte ranges), for Up/Down/Home/End.
     lines: std::cell::RefCell<Vec<(usize, usize)>>,
+    /// The input's visible lines as last painted: (text x, line centre y, byte range), for clicks.
+    input_rows: std::cell::RefCell<Vec<(f32, f32, usize, usize)>>,
     /// The media viewer over the chats (images, videos, voice).
     pub viewer: Option<crate::chatview::Viewer>,
     /// Files to send with the next Enter, per chat.
@@ -762,8 +764,43 @@ pub fn press(app: &mut App, h: &Hit, x: f32, y: f32) {
             }
         }
         Hit::ChatMedia(id) => pick_click(app, id),
+        Hit::ChatInput => click_input(app, x, y),
         _ => click(app, h),
     }
+}
+
+/// A click into the input: it takes the keys, the cursor goes where the click was.
+fn click_input(app: &mut App, x: f32, y: f32) {
+    let id = app.ui.chats.sel.clone();
+    let opened = app.core.whatsapp.open.as_ref().is_some_and(|o| o.chat == id);
+    app.ui.chats.focus = Focus::Chat;
+    app.ui.chats.pick = None;
+    if !opened {
+        crate::whatsapp::open(app, &id, true);
+        return;
+    }
+    let rows = app.ui.chats.input_rows.borrow().clone();
+    let d = draft(app).clone();
+    // The nearest line, then the nearest character boundary on it.
+    let Some(&(x0, _, s, e)) = rows.iter().min_by(|a, b| (a.1 - y).abs().total_cmp(&(b.1 - y).abs())) else { return };
+    let (s, e) = (s.min(d.len()), e.min(d.len()));
+    let f = ui(&app.theme, app.theme.fs_body, false);
+    let best = app.measure(1.0, |_, c| {
+        let mut best = (f32::MAX, e);
+        let mut at = s;
+        loop {
+            let dx = (x0 + c.measure(&d[s..at], f) - x).abs();
+            if dx < best.0 {
+                best = (dx, at);
+            }
+            if at >= e {
+                break;
+            }
+            at = next_char(&d, at);
+        }
+        best.1
+    });
+    app.ui.chats.cur = Some(best);
 }
 
 fn pick_click(app: &mut App, id: &str) {
@@ -774,6 +811,17 @@ fn pick_click(app: &mut App, id: &str) {
         Some((a, b)) if a == id && b == id => None,
         _ => Some((id.to_string(), id.to_string())),
     };
+}
+
+/// For introspect: the open chat's input as counts (never its text).
+pub fn input_state(app: &App) -> serde_json::Value {
+    let c = &app.ui.chats;
+    let d = c.drafts.get(&c.sel).map_or("", |d| d.as_str());
+    serde_json::json!({
+        "focus": format!("{:?}", c.focus),
+        "chars": d.chars().count(),
+        "cursor": d[..cur(app)].chars().count(),
+    })
 }
 
 pub fn picked_count(app: &App) -> usize {
@@ -1292,8 +1340,11 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
             c.rect(ix + 12.0, cy - 8.0, 1.5, 16.0, t.accent);
         }
     } else {
+        let mut rows = app.ui.chats.input_rows.borrow_mut();
+        rows.clear();
         for (k, &(s, e)) in spans.iter().enumerate().skip(first).take(nvis) {
             let ly = iy + 10.0 + (k - first) as f32 * ilh + ilh / 2.0;
+            rows.push((ix + 12.0, ly, s, e));
             c.text(ix + 12.0, ly, &draft[s..e], df, t.text);
             if focus && k == cl {
                 let cx = ix + 12.0 + c.measure(&draft[s..ci.max(s).min(e)], df);

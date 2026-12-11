@@ -234,20 +234,7 @@ impl Renderer {
 
     /// Instance ranges with their clip: (first, count, clip).
     fn segments(&self) -> Vec<(u32, u32, Option<[i32; 4]>)> {
-        let n = self.c.insts.len() as u32;
-        let mut out = Vec::new();
-        let (mut start, mut clip) = (0u32, None);
-        for &(at, c) in &self.c.clips {
-            if at > start {
-                out.push((start, at - start, clip));
-            }
-            start = at.max(start);
-            clip = c;
-        }
-        if n > start {
-            out.push((start, n - start, clip));
-        }
-        out
+        segments(&self.c.clips, self.c.insts.len() as u32)
     }
 
     pub fn stats(&self) -> Stats {
@@ -579,16 +566,27 @@ impl Canvas<'_> {
     /// Throws away everything drawn since `mark` (content that turned out not to fit).
     pub fn discard(&mut self, mark: usize) {
         self.c.insts.truncate(mark);
+        // Clip changes after the mark go with the instances (the last one still counts for what follows).
+        let m = mark as u32;
+        if let Some(k) = self.c.clips.iter().position(|(at, _)| *at > m) {
+            let last = self.c.clips.last().map(|c| c.1);
+            self.c.clips.truncate(k);
+            if let Some(state) = last {
+                self.c.clips.push((m, state));
+            }
+        }
     }
 
     /// Draws with `f` beneath everything drawn since `mark` (backgrounds whose size is known
     /// only after the content was laid out).
     pub fn under(&mut self, mark: usize, f: impl FnOnce(&mut Self)) {
         let before = self.c.insts.len();
+        let clips_before = self.c.clips.len();
         f(self);
         let added = self.c.insts.len() - before;
         if mark < before {
             self.c.insts[mark..].rotate_right(added);
+            shift_clips(&mut self.c.clips, clips_before, mark as u32, before as u32, added as u32);
         }
     }
 
@@ -910,6 +908,70 @@ fn color_glyph(
 
 /// Image keys of colour glyphs: the two top bits set (callers' keys must not use that range).
 pub const COLOR_GLYPH_KEYS: u64 = 0b11 << 62;
+
+type Clips = Vec<(u32, Option<[i32; 4]>)>;
+
+/// Instance ranges with their clip: (first, count, scissor).
+fn segments(clips: &Clips, n: u32) -> Vec<(u32, u32, Option<[i32; 4]>)> {
+    let mut out = Vec::new();
+    let (mut start, mut clip) = (0u32, None);
+    for &(at, c) in clips {
+        if at > start {
+            out.push((start, at - start, clip));
+        }
+        start = at.max(start);
+        clip = c;
+    }
+    if n > start {
+        out.push((start, n - start, clip));
+    }
+    out
+}
+
+/// `Canvas::under` moved `added` instances (drawn after the `clips_before`-th clip change, at
+/// `before`..) to `mark`: clip changes follow their instances.
+fn shift_clips(clips: &mut Clips, clips_before: usize, mark: u32, before: u32, added: u32) {
+    for (k, (at, _)) in clips.iter_mut().enumerate() {
+        if k >= clips_before {
+            *at = *at - before + mark;
+        } else if *at > mark || (*at == mark && added > 0) {
+            *at += added;
+        }
+    }
+    let mut moved: Vec<_> = clips.drain(clips_before..).collect();
+    if !moved.is_empty() {
+        // After the inserted run, the clip that was in force at `mark` again.
+        let at_mark = clips.iter().rev().find(|(at, _)| *at <= mark).and_then(|c| c.1);
+        moved.push((mark + added, at_mark));
+    }
+    let pos = clips.iter().position(|(at, _)| *at > mark).unwrap_or(clips.len());
+    clips.splice(pos..pos, moved);
+}
+
+#[cfg(test)]
+mod clip_tests {
+    use super::*;
+
+    #[test]
+    fn under_keeps_clips_on_their_instances() {
+        // 10 instances: 0..4 free, 4..7 clipped to R, 7..10 free; then 3 inserted under all at 0.
+        let r = Some([1, 2, 3, 4]);
+        let mut clips: Clips = vec![(4, r), (7, None)];
+        shift_clips(&mut clips, 2, 0, 10, 3);
+        let segs = segments(&clips, 13);
+        assert_eq!(segs, vec![(0, 7, None), (7, 3, r), (10, 3, None)]);
+    }
+
+    #[test]
+    fn clips_inside_under_move_with_it() {
+        // 5 instances, then 2 drawn inside `under` clipped to R, inserted at 1.
+        let r = Some([0, 0, 9, 9]);
+        let mut clips: Clips = vec![(5, r)];
+        shift_clips(&mut clips, 0, 1, 5, 2);
+        let segs = segments(&clips, 7);
+        assert_eq!(segs, vec![(0, 1, None), (1, 2, r), (3, 4, None)]);
+    }
+}
 
 #[cfg(test)]
 mod tnum_tests {
