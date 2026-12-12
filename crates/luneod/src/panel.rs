@@ -184,6 +184,17 @@ impl Hits {
     pub fn truncate(&mut self, n: usize) {
         self.0.truncate(n);
     }
+    /// Cuts the regions from index `start` on to `r` (x, y, w, h); those outside it go.
+    pub fn clip_from(&mut self, start: usize, r: [f32; 4]) {
+        let tail: Vec<_> = self.0.drain(start.min(self.0.len())..).collect();
+        for (q, h) in tail {
+            let (x0, y0) = (q[0].max(r[0]), q[1].max(r[1]));
+            let (x1, y1) = ((q[0] + q[2]).min(r[0] + r[2]), (q[1] + q[3]).min(r[1] + r[3]));
+            if x1 > x0 && y1 > y0 {
+                self.0.push(([x0, y0, x1 - x0, y1 - y0], h));
+            }
+        }
+    }
     pub fn regions(&self) -> &[([f32; 4], Hit)] {
         &self.0
     }
@@ -778,10 +789,23 @@ pub fn media_row(c: &mut Canvas, t: &Theme, v: &crate::media::View, x: f32, y: f
     h
 }
 
+/// Scroll state of the card's notifications (logical px), written back by each paint.
+#[derive(Default)]
+pub struct FeedScroll {
+    /// Shown offset, and where a smooth scroll heads.
+    pub scroll: std::cell::Cell<f32>,
+    pub target: std::cell::Cell<f32>,
+    pub animating: std::cell::Cell<bool>,
+    /// Largest offset and view height of the last paint.
+    pub max: std::cell::Cell<f32>,
+    pub view: std::cell::Cell<f32>,
+    /// (item index, top in the content, height) of each notification row of the last paint.
+    pub rows: std::cell::RefCell<Vec<(usize, f32, f32)>>,
+}
+
 /// The card's feed at (x, y) in width `w`: needs, then notifications with "Clear all", without
-/// a box. `items` sorted (needs first); `sel` indexes into them. The notifications start at
-/// `scroll` (moved so that the selected one shows; the wheel moves it too); rows that don't fit
-/// `max_h` count as "+N more". Returns the height used.
+/// a box. `items` sorted (needs first); `sel` indexes into them. The notifications scroll inside
+/// the rest of `max_h` (`scroll`). Returns the height used.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_feed(
     c: &mut Canvas,
@@ -793,7 +817,7 @@ pub fn paint_feed(
     w: f32,
     max_h: f32,
     ru: &RowUi,
-    scroll: &std::cell::Cell<usize>,
+    scroll: &FeedScroll,
     hits: &mut Hits,
 ) -> f32 {
     let pad = t.pad;
@@ -833,15 +857,6 @@ pub fn paint_feed(
     cy += pad + 6.0;
     let folded = ru.quiet.as_ref().map_or(0, |q| q.0);
     head(c, cy, "Notifications", notices.len() + folded);
-    // The selected notification's place among them: the window starts at or before it.
-    let sel_n = sel.and_then(|s| notices.iter().position(|(i, _)| *i == s));
-    let mut first = scroll.get().min(notices.len().saturating_sub(1));
-    if let Some(n) = sel_n
-        && n < first
-    {
-        first = n;
-    }
-    let head_y = cy;
     if !notices.is_empty() || folded > 0 {
         let sf = ui(t, t.fs_small, false);
         let caw = c.measure("Clear all", sf);
@@ -861,85 +876,60 @@ pub fn paint_feed(
         cy += 16.0;
     }
     let first_quiet = notices.iter().position(|(_, it)| crate::notify::triage::of(it) == crate::notify::triage::Triage::Quiet);
+    // The notifications scroll by pixels inside a clipped view (the needs above and the fold
+    // line of the quiet ones below stay put); a thin bar on the right shows where the view is.
+    let fold_h = if ru.quiet.is_some() { 30.0 } else { 0.0 };
     let list_y = cy;
-    let list_mark = c.mark();
-    let list_hits = hits.len();
-    // Paint from `first`; while the selected one doesn't fit, start one later and paint again.
-    let mut tries = 0;
-    // Needs rows that didn't fit stay counted.
-    let needs_hidden = hidden;
-    loop {
-        cy = list_y;
-        hidden = needs_hidden;
-        let mut shown_sel = sel_n.is_none();
-        for (n, (i, it)) in notices.iter().enumerate().skip(first) {
-            if ru.quiet_open && first_quiet == Some(n) && cy + 28.0 <= limit {
-                // The unfolded quiet ones: a line that folds them again.
-                cy += 4.0;
-                c.rect(x + pad, cy, w - 2.0 * pad, t.border, t.line);
-                let q = notices.len() - n;
-                cy += 14.0;
-                let lw = c.text(x + pad, cy, &label(t, "Quiet"), lf, t.faint);
-                c.text(x + pad + lw + 8.0, cy, &q.to_string(), cf, t.faint);
-                let sf = ui(t, t.fs_small, false);
-                let fw2 = c.measure("Fold", sf);
-                c.text(x + w - pad - fw2, cy, "Fold", sf, t.muted);
-                hits.push(x, cy - 10.0, w, 20.0, Hit::QuietFold);
-                cy += 8.0;
-            }
-            if cy + 60.0 > limit {
-                hidden += 1;
-                continue;
-            }
-            let (m, nh) = (c.mark(), hits.len());
-            if n > first {
-                c.rect(x + pad, cy, w - 2.0 * pad, t.border, t.line);
-            }
-            // The last row may use the room kept for "+N more".
-            let room = if n + 1 == notices.len() { limit + 24.0 } else { limit };
-            let mut h = notice_row(c, t, it, x, cy, w, hits, ru);
-            if cy + h > room && !ru.no_preview {
-                // Too tall with its preview image: try once without it.
-                c.discard(m);
-                hits.truncate(nh);
-                if n > first {
-                    c.rect(x + pad, cy, w - 2.0 * pad, t.border, t.line);
-                }
-                let lean = RowUi { no_preview: true, ..ru.clone() };
-                h = notice_row(c, t, it, x, cy, w, hits, &lean);
-            }
-            if cy + h > room {
-                c.discard(m);
-                hits.truncate(nh);
-                hidden += 1;
-                continue;
-            }
-            if sel == Some(*i) {
-                selection(c, t, m, x, cy, w, h);
-                shown_sel = true;
-            }
-            cy += h;
+    let view_h = (y + max_h - 4.0 - fold_h - list_y).max(0.0);
+    let off = scroll.scroll.get().clamp(0.0, scroll.max.get().max(0.0));
+    let hits_start = hits.len();
+    let mut rows = Vec::new();
+    c.clip(x, list_y, w, view_h);
+    cy = list_y - off;
+    for (n, (i, it)) in notices.iter().enumerate() {
+        if ru.quiet_open && first_quiet == Some(n) {
+            // The unfolded quiet ones: a line that folds them again.
+            cy += 4.0;
+            c.rect(x + pad, cy, w - 2.0 * pad, t.border, t.line);
+            let q = notices.len() - n;
+            cy += 14.0;
+            let lw = c.text(x + pad, cy, &label(t, "Quiet"), lf, t.faint);
+            c.text(x + pad + lw + 8.0, cy, &q.to_string(), cf, t.faint);
+            let sf = ui(t, t.fs_small, false);
+            let fw2 = c.measure("Fold", sf);
+            c.text(x + w - pad - fw2, cy, "Fold", sf, t.muted);
+            hits.push(x, cy - 10.0, w, 20.0, Hit::QuietFold);
+            cy += 8.0;
         }
-        if shown_sel || tries > notices.len() || first + 1 >= notices.len() {
-            break;
+        let m = c.mark();
+        if n > 0 {
+            c.rect(x + pad, cy, w - 2.0 * pad, t.border, t.line);
         }
-        tries += 1;
-        first += 1;
-        c.discard(list_mark);
-        hits.truncate(list_hits);
+        let h = notice_row(c, t, it, x, cy, w - 8.0, hits, ru);
+        if sel == Some(*i) {
+            selection(c, t, m, x, cy, w - 8.0, h);
+        }
+        rows.push((*i, cy - list_y + off, h));
+        cy += h;
     }
-    scroll.set(first);
-    if first > 0 {
-        let s = format!("↑ {first} more");
-        let f = ui(t, t.fs_small, false);
-        let nw = c.measure(&label(t, "Notifications"), lf) + 8.0 + c.measure(&(notices.len() + folded).to_string(), cf) + 14.0;
-        c.text(x + pad + nw, head_y, &s, f, t.faint);
+    c.unclip();
+    let content_h = cy - (list_y - off);
+    let max = (content_h - view_h).max(0.0);
+    scroll.max.set(max);
+    scroll.view.set(view_h);
+    if off > max {
+        scroll.scroll.set(max);
+        scroll.target.set(scroll.target.get().min(max));
     }
-    if hidden > 0 {
-        cy += 4.0;
-        c.text(x + pad, cy + 8.0, &format!("+{hidden} more"), ui(t, t.fs_small, false), t.muted);
-        cy += 20.0;
+    *scroll.rows.borrow_mut() = rows;
+    hits.clip_from(hits_start, [x, list_y, w, view_h]);
+    if max > 0.5 && view_h > 20.0 {
+        let th = (view_h * view_h / content_h).max(24.0);
+        let ty = list_y + (view_h - th) * (off.min(max) / max);
+        c.rrect(x + w - 6.0, list_y, 3.0, view_h, 1.5, t.line);
+        c.rrect(x + w - 6.0, ty, 3.0, th, 1.5, t.muted);
     }
+    cy = list_y + view_h;
     // Folded quiet notifications: one line (selectable as the row after the last item).
     if let Some((q, apps)) = &ru.quiet {
         let h = 30.0;

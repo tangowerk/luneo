@@ -90,7 +90,7 @@ pub struct Ui {
     pub agent_rect: std::cell::Cell<[f32; 4]>,
     /// The notifications' place in the card (wheel) and their first shown row.
     pub feed_rect: std::cell::Cell<[f32; 4]>,
-    pub feed_scroll: std::cell::Cell<usize>,
+    pub feed: crate::panel::FeedScroll,
     /// Open "Keep this display setting?" question (M12c).
     pub keep: Option<crate::monitors::Keep>,
     /// Bluetooth pairing question (M11c).

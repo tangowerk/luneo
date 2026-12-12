@@ -556,9 +556,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, ov: &Ov, sel: Option<&Target>, drag: Opt
 const LIST_ROW: f32 = 32.0;
 const CHIP_H: f32 = 26.0;
 const CHIP_MAX: f32 = 240.0;
-const KEY_W: f32 = 26.0;
-/// The "new workspace" line under a monitor's workspaces (a click opens it, a drop moves there).
-const NEW_ROW: f32 = 28.0;
 
 /// The key shown for workspace `id` without the app at hand (per monitor: the slot in its block).
 fn ws_key(id: i64) -> String {
@@ -569,16 +566,6 @@ fn ws_key(id: i64) -> String {
 /// A Claude Code session's terminal (its identity names it).
 fn is_agent(w: &Win) -> bool {
     w.ident.as_deref().is_some_and(|i| i.starts_with("Claude Code"))
-}
-
-/// Height the list view needs for `ov` (monitor labels, one row per workspace, minimized).
-pub fn list_height(ov: &Ov) -> f32 {
-    if ov.is_empty() {
-        return 0.0;
-    }
-    let rows: usize = ov.groups.iter().map(|g| g.ws.len()).sum();
-    let new: usize = ov.groups.iter().filter(|g| g.free.is_some()).count();
-    ov.groups.len() as f32 * MON + rows as f32 * LIST_ROW + new as f32 * NEW_ROW + if ov.min.is_empty() { 0.0 } else { MON + LIST_ROW }
 }
 
 /// A chip's caption: a directory shortened to its last part ("Claude Code · ~/projects/luneo"
@@ -625,9 +612,20 @@ fn chip(c: &mut Canvas, t: &Theme, w: &Win, cap: &str, x: f32, y: f32, cw: f32, 
     c.text(tx, mid, cap, panel::ui(t, t.fs_small, false), if w.focused { t.text } else { t.muted });
 }
 
-/// Paints the list view into (x, y, w) using at most `max_h`; returns the height used. Hits
-/// match the picture view (workspace rows, window chips, minimized), so keys, clicks and drags
-/// work the same.
+/// Column widths of the list view.
+const COL_MIN: f32 = 84.0;
+const COL_MAX: f32 = 230.0;
+const COL_GAP: f32 = 8.0;
+/// Header line of a column (its key, name or "empty").
+const COL_HD: f32 = 24.0;
+/// Window chips shown per column before "+N".
+const COL_ROWS: usize = 6;
+
+/// Paints the list view into (x, y, w) using at most `max_h`; returns the height used. Each
+/// monitor gets a line of workspace columns (KC 2026-12-12), its windows as chips under the
+/// workspace's key, and a "new" column (a click opens it, a drop moves the window there). Hits
+/// match the picture view (workspaces, window chips, minimized), so keys, clicks and drags work
+/// the same.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_list(c: &mut Canvas, t: &Theme, ov: &Ov, sel: Option<&Target>, drag: Option<&Drag>, x: f32, y: f32, w: f32, max_h: f32, hits: &mut Hits) -> f32 {
     if ov.is_empty() {
@@ -637,88 +635,89 @@ pub fn paint_list(c: &mut Canvas, t: &Theme, ov: &Ov, sel: Option<&Target>, drag
     let nf = panel::num(t, t.fs_body, false);
     let ef = panel::ui(t, t.fs_small, false);
     let dragged = drag.filter(|d| (d.3 - d.1).abs() >= 4.0 || (d.4 - d.2).abs() >= 4.0).map(|d| d.0.as_str());
+    let over = |cx: f32, cy: f32, cw: f32, ch: f32| dragged.is_some() && drag.is_some_and(|d| d.3 >= cx && d.3 < cx + cw && d.4 >= cy && d.4 < cy + ch);
+    let r = (t.radius * 0.5).clamp(2.0, 6.0);
     let bottom = y + max_h;
     let mut cy = y;
     let mut ghost: Option<(String, f32)> = None;
-    let mut cut = 0;
     for g in &ov.groups {
-        if cy + MON + LIST_ROW > bottom {
-            cut += g.ws.len();
-            continue;
+        let cols = g.ws.len() + usize::from(g.free.is_some());
+        let per_line = (((w + COL_GAP) / (COL_MIN + COL_GAP)).floor() as usize).clamp(1, cols.max(1));
+        let col_w = ((w - (per_line as f32 - 1.0) * COL_GAP) / per_line as f32).min(COL_MAX).floor();
+        // Rows of chips: the fullest workspace (at least one line, at most COL_ROWS + "+N").
+        let most = g.ws.iter().map(|ws| ws.wins.len()).max().unwrap_or(0).clamp(1, COL_ROWS + 1);
+        let col_h = COL_HD + most as f32 * (CHIP_H + 4.0) + 4.0;
+        let lines = cols.div_ceil(per_line);
+        if cy + MON + col_h > bottom {
+            break;
         }
-        let l = panel::label(t, &g.monitor);
-        c.text(x, cy + MON / 2.0, &l, mf, t.faint);
+        c.text(x, cy + MON / 2.0, &panel::label(t, &g.monitor), mf, t.faint);
         cy += MON;
-        for ws in &g.ws {
-            if cy + LIST_ROW > bottom {
-                cut += 1;
+        for k in 0..cols {
+            let (line, pos) = (k / per_line, k % per_line);
+            let (bx, by) = (x + pos as f32 * (col_w + COL_GAP), cy + line as f32 * (col_h + COL_GAP));
+            if by + col_h > bottom {
+                break;
+            }
+            let Some(ws) = g.ws.get(k) else {
+                // The "new workspace" column.
+                let Some(id) = g.free else { continue };
+                let hot = over(bx, by, col_w, col_h);
+                let col = if hot { t.accent } else { t.faint };
+                if hot {
+                    c.rrect(bx, by, col_w, col_h, r, t.accent.with_alpha(0.12));
+                }
+                c.border(bx, by, col_w, col_h, r, t.border.max(1.0), if hot { t.accent } else { t.line });
+                let s = if dragged.is_some() { format!("+ {}", ws_key(id)) } else { "+ new".to_string() };
+                let sw = c.measure(&s, ef);
+                c.text(bx + (col_w - sw) / 2.0, by + col_h / 2.0, &s, ef, col);
+                hits.push(bx, by, col_w, col_h, Hit::Workspace(id));
                 continue;
+            };
+            let hot = over(bx, by, col_w, col_h);
+            if hot {
+                c.rrect(bx, by, col_w, col_h, r, t.accent.with_alpha(0.12));
             }
-            let mid = cy + LIST_ROW / 2.0;
-            let over = dragged.is_some() && drag.is_some_and(|d| d.4 >= cy && d.4 < cy + LIST_ROW && d.3 >= x && d.3 < x + w);
-            if over {
-                c.rrect(x - 4.0, cy + 1.0, w + 8.0, LIST_ROW - 2.0, 4.0, t.accent.with_alpha(0.12));
-            }
-            hits.push(x - 4.0, cy, w + 8.0, LIST_ROW, Hit::Workspace(ws.id));
-            let col = if ws.focused { t.active } else if ws.active { t.text } else { t.muted };
-            let kw = c.text(x + 2.0, mid, &ws.key, nf, col);
+            let edge = if hot { t.accent } else if ws.active { t.line_strong } else { t.line };
+            c.border(bx, by, col_w, col_h, r, t.border.max(1.0), edge);
+            hits.push(bx, by, col_w, col_h, Hit::Workspace(ws.id));
+            // Header: the key (cyan on the focused monitor's visible one), its name or "empty".
+            let hy = by + COL_HD / 2.0 + 1.0;
+            let kc = if ws.focused { t.active } else if ws.active { t.text } else { t.muted };
+            let kw = c.text(bx + 8.0, hy, &ws.key, nf, kc);
             if ws.active && t.ws_underline {
-                c.rect(x + 1.0, mid + 10.0, kw + 2.0, 2.0, if ws.focused { t.active } else { t.line_strong });
+                c.rect(bx + 7.0, hy + 9.0, kw + 2.0, 2.0, if ws.focused { t.active } else { t.line_strong });
+            }
+            let note = if !ws.label.is_empty() { ws.label.clone() } else if ws.wins.is_empty() { "empty".into() } else { String::new() };
+            if !note.is_empty() {
+                let l = panel::fit(c, &note, ef, col_w - kw - 24.0);
+                c.text(bx + 8.0 + kw + 8.0, hy, &l, ef, t.faint);
             }
             if sel == Some(&Target::Ws(ws.id)) {
-                c.border(x - 3.0, cy + 2.0, KEY_W - 2.0, LIST_ROW - 4.0, 4.0, 2.0, t.accent);
+                c.border(bx - 3.0, by - 3.0, col_w + 6.0, col_h + 6.0, r + 2.0, 2.0, t.accent);
             }
-            let mut cx = x + KEY_W + 4.0;
-            if !ws.label.is_empty() {
-                let l = panel::fit(c, &ws.label, ef, 120.0);
-                cx += c.text(cx, mid, &l, ef, t.text) + 10.0;
-            }
-            if ws.wins.is_empty() {
-                c.text(cx, mid, "empty", ef, t.faint);
-            }
-            // Chips share the row: each gets at most CHIP_MAX, less when many windows are there.
-            let n = ws.wins.len().max(1) as f32;
-            let room = x + w - cx;
-            let max = ((room - (n - 1.0) * 6.0) / n).clamp(70.0, CHIP_MAX);
+            let chip_w_max = col_w - 8.0;
+            let mut wy = by + COL_HD;
             for (i, win) in ws.wins.iter().enumerate() {
-                let (cw, cap) = chip_w(c, t, win, max);
-                let more = ws.wins.len() - i - 1;
-                // Keep room for "+N" while more windows follow.
-                if cx + cw > x + w - if more > 0 { 34.0 } else { 0.0 } {
-                    let left = ws.wins.len() - i;
-                    c.text(cx + 2.0, mid, &format!("+{left}"), ef, t.muted);
+                if i == COL_ROWS && ws.wins.len() > COL_ROWS + 1 {
+                    c.text(bx + 8.0, wy + CHIP_H / 2.0, &format!("+{} more", ws.wins.len() - COL_ROWS), ef, t.muted);
                     break;
                 }
-                let cyy = mid - CHIP_H / 2.0;
+                let (_, cap) = chip_w(c, t, win, chip_w_max);
                 let faded = dragged == Some(win.address.as_str());
                 if faded {
-                    ghost = Some((cap.clone(), cw));
+                    ghost = Some((cap.clone(), chip_w_max));
                     c.set_alpha(c.alpha() * 0.4);
                 }
-                chip(c, t, win, &cap, cx, cyy, cw, sel == Some(&Target::Win(win.address.clone())));
+                chip(c, t, win, &cap, bx + 4.0, wy, chip_w_max, sel == Some(&Target::Win(win.address.clone())));
                 if faded {
                     c.set_alpha(c.alpha() / 0.4);
                 }
-                hits.push(cx, cyy, cw, CHIP_H, Hit::OvWin(win.address.clone()));
-                cx += cw + 6.0;
+                hits.push(bx + 4.0, wy, chip_w_max, CHIP_H, Hit::OvWin(win.address.clone()));
+                wy += CHIP_H + 4.0;
             }
-            cy += LIST_ROW;
         }
-        if let Some(id) = g.free
-            && cy + NEW_ROW <= bottom
-        {
-            let mid = cy + NEW_ROW / 2.0;
-            let over = dragged.is_some() && drag.is_some_and(|d| d.4 >= cy && d.4 < cy + NEW_ROW && d.3 >= x && d.3 < x + w);
-            let col = if over { t.accent } else { t.faint };
-            if over {
-                c.rrect(x - 4.0, cy + 1.0, w + 8.0, NEW_ROW - 2.0, 4.0, t.accent.with_alpha(0.12));
-            }
-            c.text(x + 2.0, mid, "+", nf, col);
-            let s = if dragged.is_some() { format!("drop here: new workspace {}", ws_key(id)) } else { "new workspace".to_string() };
-            c.text(x + KEY_W + 4.0, mid, &s, ef, col);
-            hits.push(x - 4.0, cy, w + 8.0, NEW_ROW, Hit::Workspace(id));
-            cy += NEW_ROW;
-        }
+        cy += lines as f32 * (col_h + COL_GAP) - COL_GAP + 8.0;
     }
     if !ov.min.is_empty() && cy + MON + LIST_ROW <= bottom {
         c.text(x, cy + MON / 2.0, &panel::label(t, "Minimized"), mf, t.faint);
@@ -735,9 +734,6 @@ pub fn paint_list(c: &mut Canvas, t: &Theme, ov: &Ov, sel: Option<&Target>, drag
             cx += cw + 6.0;
         }
         cy += LIST_ROW;
-    }
-    if cut > 0 {
-        c.text(x + w - 120.0, y + MON / 2.0, &format!("+{cut} more workspaces"), ef, t.faint);
     }
     // The dragged window follows the pointer as its chip.
     if let (Some(d), Some(a), Some((cap, cw))) = (drag, dragged, ghost)

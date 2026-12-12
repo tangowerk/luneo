@@ -43,8 +43,6 @@ const CARD_W: f32 = 1264.0;
 const CARD_H: f32 = 784.0;
 /// Space kept free around the card on each side of a small output.
 const CARD_MARGIN: f32 = 8.0;
-/// Width of the side column (the agents, M14).
-const SIDE_W: f32 = 480.0;
 /// Height of the notifications under the result list (the dashboard gives them the rest).
 const LOW_H: f32 = 150.0;
 /// Quick setting icon button in the status line.
@@ -111,9 +109,10 @@ impl Geo {
     /// (x, w) of the main area and the side column.
     fn columns(&self, t: &Theme) -> ((f32, f32), (f32, f32)) {
         let g = Geo::gap(t);
-        let rx = self.x + self.w - g - SIDE_W;
+        // Half and half (KC 2026-12-12): the agents on the right, workspaces and notifications left.
+        let half = ((self.w - 3.0 * g) / 2.0).floor();
         let mx = self.x + g;
-        ((mx, rx - g - mx), (rx, SIDE_W))
+        ((mx, half), (self.x + self.w - g - half, half))
     }
 }
 
@@ -203,7 +202,8 @@ pub fn open(app: &mut App, output: Option<String>) {
     app.ui.card.opened = Some(t0);
     app.ui.sel = None;
     app.ui.menu_clear();
-    app.ui.feed_scroll.set(0);
+    app.ui.feed.scroll.set(0.0);
+    app.ui.feed.target.set(0.0);
     crate::overview::opened(app);
     // Catches sessions whose process died without removing its file.
     crate::agents::scan(app, false);
@@ -699,7 +699,7 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
     let items = ui::feed(app);
     let sel = if keyboard_area == Area::Right { v.sel } else { None };
     let mut fhits = Hits::default();
-    panel::paint_feed(c, t, &items, sel, mx, feed_y, mw, feed_h, &v.ru, &app.ui.feed_scroll, &mut fhits);
+    panel::paint_feed(c, t, &items, sel, mx, feed_y, mw, feed_h, &v.ru, &app.ui.feed, &mut fhits);
     hits_extend(&mut hits, fhits);
     app.ui.feed_rect.set([mx, feed_y, mw, feed_h]);
 
@@ -1250,6 +1250,7 @@ pub fn key(app: &mut App, k: KeyIn) {
     }
     let area = p.area;
     if area == Area::Ws && !palette::sub_open(app) && crate::overview::key(app, &k) {
+        feed_follow(app);
         refresh(app);
         return;
     }
@@ -1259,6 +1260,7 @@ pub fn key(app: &mut App, k: KeyIn) {
         // Space toggles a quick settings tile.
         && !(area == Area::Left && k.sym == Keysym::space);
     if area != Area::Main && !typed && area_key(app, area, &k) {
+        feed_follow(app);
         refresh(app);
         return;
     }
@@ -1298,6 +1300,46 @@ fn dash_key(app: &mut App, k: &KeyIn) -> bool {
         app.ui.ov.sel = first;
     }
     true
+}
+
+/// Logical px per wheel unit over the notifications (as in the chat view).
+const FEED_WHEEL_PX: f32 = 4.0;
+
+/// Eases the notifications' offset towards its target, one step per frame.
+fn feed_animate(app: &mut App) {
+    if app.ui.feed.animating.get() {
+        return;
+    }
+    app.ui.feed.animating.set(true);
+    let r = app.handle().insert_source(calloop::timer::Timer::immediate(), |_, _, app: &mut App| {
+        let f = &app.ui.feed;
+        let target = f.target.get().min(f.max.get().max(0.0));
+        let d = target - f.scroll.get();
+        if d.abs() < 0.75 || !palette::is_open(app) {
+            f.scroll.set(target);
+            f.animating.set(false);
+            refresh(app);
+            return calloop::timer::TimeoutAction::Drop;
+        }
+        f.scroll.set(f.scroll.get() + d * 0.35);
+        refresh(app);
+        calloop::timer::TimeoutAction::ToDuration(std::time::Duration::from_millis(16))
+    });
+    if r.is_err() {
+        app.ui.feed.animating.set(false);
+        app.ui.feed.scroll.set(app.ui.feed.target.get());
+    }
+}
+
+/// Scrolls the notifications (smoothly) so that the selected one is in view.
+fn feed_follow(app: &mut App) {
+    let Some(sel) = app.ui.sel else { return };
+    let f = &app.ui.feed;
+    let Some(&(_, top, h)) = f.rows.borrow().iter().find(|r| r.0 == sel) else { return };
+    let (view, cur) = (f.view.get(), f.target.get());
+    let t = if top < cur { top } else if top + h > cur + view { top + h - view } else { return };
+    f.target.set(t.clamp(0.0, f.max.get().max(0.0)));
+    feed_animate(app);
 }
 
 /// Selects the first feed row (none: stays on the empty feed).
@@ -1479,18 +1521,10 @@ pub fn scroll(app: &mut App, dy: f32) {
         && (p.y as f32) >= r[1]
         && (p.y as f32) < r[1] + r[3]
     {
-        let Some(pal) = app.ui.pal.open.as_mut() else { return };
-        pal.wheel += dy;
-        let steps = (pal.wheel / 15.0).trunc() as i64;
-        if steps == 0 {
-            return;
-        }
-        pal.wheel -= steps as f32 * 15.0;
-        let cur = app.ui.feed_scroll.get() as i64;
-        app.ui.feed_scroll.set((cur + steps).max(0) as usize);
-        // A kept selection would pull the list back to it.
-        app.ui.sel = None;
-        refresh(app);
+        // In pixels, also the small steps of fine wheels and touchpads; eased towards the target.
+        let f = &app.ui.feed;
+        f.target.set((f.target.get() + dy * FEED_WHEEL_PX).clamp(0.0, f.max.get().max(0.0)));
+        feed_animate(app);
         return;
     }
     // Over the agents column: it scrolls by whole sessions.
