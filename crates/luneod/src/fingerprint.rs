@@ -69,7 +69,7 @@ fn user() -> String {
 
 /// Runs `argv` with stdout and stderr in one line-buffered pipe (glib tools buffer a pipe fully); `on_line` sees each line, `on_exit` the exit
 /// code and all output once the pipe closes.
-fn run(app: &mut App, argv: &[&str], on_line: Option<fn(&mut App, &str)>, on_exit: Box<dyn FnOnce(&mut App, Option<i32>, String)>) -> Result<u32, String> {
+pub(crate) fn run(app: &mut App, argv: &[&str], on_line: Option<fn(&mut App, &str)>, on_exit: Box<dyn FnOnce(&mut App, Option<i32>, String)>) -> Result<u32, String> {
     let mut cmd = Command::new("sh");
     cmd.arg("-c").arg("exec stdbuf -oL \"$@\" 2>&1").arg("sh").args(argv).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     // Children must not inherit our blocked signal mask.

@@ -31,6 +31,7 @@ pub mod islemap;
 pub mod files;
 pub mod setup_apps;
 pub mod setup_keyboard;
+pub mod setup_time;
 pub mod state;
 pub mod tailscale;
 pub mod music;
