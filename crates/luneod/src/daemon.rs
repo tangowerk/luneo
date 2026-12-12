@@ -48,6 +48,8 @@ pub struct Core {
     /// Tailscale on/off (local API).
     pub tailscale: crate::tailscale::State,
     pub media: Option<crate::media::Media>,
+    /// Visualizer in the panel's player line.
+    pub viz: crate::viz::State,
     pub system: crate::system::State,
     pub apptheme: crate::apptheme::State,
     pub hyprconf: crate::hyprconf::State,
@@ -146,6 +148,9 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
         } else {
             crate::wsmap::reconcile(app, false);
         }
+    }
+    if old.panel.visualizer != app.core.config.panel.visualizer {
+        crate::viz::sync(app);
     }
     if old.power != app.core.config.power {
         crate::power::config_changed(app);
@@ -336,6 +341,7 @@ pub fn introspect(app: &App) -> Json {
     });
     v["digest"] = crate::notify::digest::state(app);
     v["winpill"] = crate::winpill::state(app);
+    v["viz"] = crate::viz::state(app);
     v["dictation"] = crate::dictate::state_json(app);
     v["whatsapp"] = crate::whatsapp::state(app);
     v

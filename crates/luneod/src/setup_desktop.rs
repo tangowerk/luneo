@@ -54,6 +54,8 @@ enum Row {
     /// `[panel] shared`: other windows stay usable while the panel is open.
     PanelShared,
     PanelPreviews,
+    /// `[panel] visualizer`: spectrum in the player line.
+    PanelViz,
     /// `[focus]`: 0 gray, 1 dark, 2 flash, 3 flash_pct, 4 flash_ms (B-099).
     Focus(usize),
 }
@@ -177,7 +179,7 @@ fn rows_of(app: &App, page: &str) -> Vec<Row> {
             } else {
                 r.extend((0..crate::wsmap::monitors(app).len()).map(Row::Grid));
             }
-            r.extend([Row::Corner(0), Row::Corner(1), Row::Corner(2), Row::Corner(3), Row::CornerDelay, Row::CornerFull, Row::PanelShared, Row::PanelPreviews, Row::ZoomStep]);
+            r.extend([Row::Corner(0), Row::Corner(1), Row::Corner(2), Row::Corner(3), Row::CornerDelay, Row::CornerFull, Row::PanelShared, Row::PanelPreviews, Row::PanelViz, Row::ZoomStep]);
             r
         }
         "effects" => vec![Row::Fade, Row::Dim, Row::HyprAnim, Row::Blur, Row::Focus(0), Row::Focus(1), Row::Focus(2), Row::Focus(3), Row::Focus(4)],
@@ -206,6 +208,7 @@ fn changed(app: &App, r: Row) -> bool {
         Row::Crash => app.core.config.crash.toasts != crate::config::CrashCfg::default().toasts,
         Row::PanelShared => app.core.config.panel.shared != crate::config::PanelCfg::default().shared,
         Row::PanelPreviews => app.core.config.panel.window_previews != crate::config::PanelCfg::default().window_previews,
+        Row::PanelViz => app.core.config.panel.visualizer != crate::config::PanelCfg::default().visualizer,
         Row::Automount => app.core.config.drives.automount != crate::config::DrivesCfg::default().automount,
         Row::AppScopes => app.core.config.desktop.app_scopes != crate::config::DesktopCfg::default().app_scopes,
         Row::ClaudeLimits => crate::agents::statusline_on(),
@@ -245,6 +248,7 @@ fn texts(app: &App, r: Row) -> (String, &'static str) {
         Row::AppScopes => s("Each app in its own scope", "memory per app is visible; when memory runs out, only that app is stopped"),
         Row::PanelShared => s("Keep other windows usable", "a click beside the open panel focuses that window"),
         Row::PanelPreviews => s("Window pictures in the workspaces", "the panel shows each window as a small picture instead of icon and title"),
+        Row::PanelViz => s("Music visualizer in the player", "a ring around the cover and a spectrum under the player line while music plays"),
         Row::Crash => s("Tell me when a program crashes", "a toast with the program's name"),
         Row::Power(i) => s(if i == 0 { "Power profile on AC" } else { "Power profile on battery" }, "set when the power source changes"),
     }
@@ -402,6 +406,10 @@ fn change(app: &mut App, r: Row, d: i64) {
             let v = !app.core.config.panel.window_previews;
             set(app, "panel.window_previews", (v != crate::config::PanelCfg::default().window_previews).then_some(json!(v)));
         }
+        Row::PanelViz => {
+            let v = !app.core.config.panel.visualizer;
+            set(app, "panel.visualizer", (v != crate::config::PanelCfg::default().visualizer).then_some(json!(v)));
+        }
         Row::Crash => {
             let v = !app.core.config.crash.toasts;
             set(app, "crash.toasts", (v != crate::config::CrashCfg::default().toasts).then_some(json!(v)));
@@ -505,6 +513,11 @@ fn reset(app: &mut App, r: Row) {
             note(app, "back to luneo's default", false);
             return;
         }
+        Row::PanelViz => {
+            set(app, "panel.visualizer", None);
+            note(app, "back to luneo's default", false);
+            return;
+        }
         Row::Crash => {
             set(app, "crash.toasts", None);
             note(app, "back to luneo's default", false);
@@ -602,7 +615,7 @@ pub fn left(app: &mut App) -> bool {
             app.ui.setup.desktop.col -= 1;
             true
         }
-        Row::Grid(_) | Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull | Row::HyprAnim | Row::Focus(2) => false,
+        Row::Grid(_) | Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::PanelViz | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull | Row::HyprAnim | Row::Focus(2) => false,
         _ => {
             change(app, r, -1);
             true
@@ -644,7 +657,7 @@ pub fn scroll(app: &mut App, delta: i64) {
 pub fn hint(app: &App) -> &'static str {
     match rows(app).get(app.ui.setup.desktop.sel) {
         Some(Row::Grid(_)) => "←→ workspace (or type 1…0) · space give it to this monitor · del split evenly · tab sections",
-        Some(Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull | Row::HyprAnim | Row::Focus(2)) => "space on/off · del default · tab sections",
+        Some(Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::PanelViz | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull | Row::HyprAnim | Row::Focus(2)) => "space on/off · del default · tab sections",
         _ => "←→ change · del default · tab sections · esc back",
     }
 }
@@ -981,6 +994,11 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 what(c, "off: one line per workspace with each window's icon and title (fits more, no screen grabs)");
                 toggle(c, t, vx, ly, app.core.config.panel.window_previews);
             }
+            Row::PanelViz => {
+                c.text(lx + 36.0, ly, "Music visualizer in the player", label_f, t.text);
+                what(c, "a ring around the cover and a spectrum under the player line, only while the panel is open");
+                toggle(c, t, vx, ly, app.core.config.panel.visualizer);
+            }
             Row::Crash => {
                 c.text(lx + 36.0, ly, "Tell me when a program crashes", label_f, t.text);
                 what(c, "a toast with the program's name; test binaries and build artefacts stay quiet");
@@ -1041,6 +1059,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         Some(Row::PanelPreviews) => (
             "On: the dashboard shows each window as a small picture (taken when the panel opens). Off: icon and title per window, all workspaces in a few lines.",
             "space on/off · del: luneo's default (off)",
+        ),
+        Some(Row::PanelViz) => (
+            "On: while music plays and the panel is open, the player line listens to the player and shows a ring around the cover and a spectrum below. Nothing runs while the panel is closed or the music paused.",
+            "space on/off · del: luneo's default (on)",
         ),
         Some(Row::PanelShared) => (
             "On: no darkening, the panel lets go of the keyboard when you click a window. Off: the panel holds the keyboard and a click beside it closes it.",

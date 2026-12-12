@@ -737,22 +737,53 @@ pub(crate) fn selection(c: &mut Canvas, t: &Theme, mark: usize, x: f32, y: f32, 
     }
 }
 
-/// Media row: cover, title and artist, previous / play-pause / next. Returns its height.
-pub fn media_row(c: &mut Canvas, t: &Theme, v: &crate::media::View, x: f32, y: f32, w: f32, hits: &mut Hits) -> f32 {
+/// Ring of the visualizer around the cover: spokes from `RING_GAP` outside the cover, up to
+/// `RING_LEN` long.
+const RING_GAP: f32 = 3.0;
+const RING_LEN: f32 = 11.0;
+const STRIP_H: f32 = 14.0;
+
+/// Media row: cover, title and artist, previous / play-pause / next. With `viz` (the visualizer
+/// on; its band levels, empty while silent) the cover is round with a ring of spokes and a
+/// spectrum strip runs under the line. Returns its height.
+pub fn media_row(
+    c: &mut Canvas,
+    t: &Theme,
+    v: &crate::media::View,
+    x: f32,
+    y: f32,
+    w: f32,
+    viz: Option<&[f32]>,
+    hits: &mut Hits,
+) -> f32 {
     use crate::media::Cmd;
     let pad = t.pad;
-    let s = 40.0;
-    let h = s + 2.0 * pad;
-    let (cx, cy) = (x + pad, y + pad);
-    let r = (t.radius * 0.5).min(8.0);
+    let (s, line_h, cx, cy, r) = match viz {
+        // Round cover; the ring needs room on every side.
+        Some(_) => {
+            let s = 36.0;
+            let room = RING_GAP + RING_LEN;
+            let line_h = s + 2.0 * room + pad;
+            (s, line_h, x + pad * 0.5 + room, y + pad * 0.5 + room, s / 2.0)
+        }
+        None => (40.0, 40.0 + 2.0 * pad, x + pad, y + pad, (t.radius * 0.5).min(8.0)),
+    };
+    let h = match viz {
+        Some(_) => line_h + STRIP_H + pad * 0.75,
+        None => line_h,
+    };
     c.rrect(cx, cy, s, s, r, t.surface_2);
     if !v.cover.is_some_and(|k| c.image(cx, cy, s, s, r, k)) {
         let g = "\u{f075a}";
         let gw = c.measure(g, icon(18.0));
         c.text(cx + (s - gw) / 2.0, cy + s / 2.0, g, icon(18.0), t.muted);
     }
+    if let Some(bands) = viz {
+        viz_ring(c, t, bands, cx + s / 2.0, cy + s / 2.0, s / 2.0 + RING_GAP);
+        viz_strip(c, t, bands, x + pad, y + line_h, w - 2.0 * pad, STRIP_H);
+    }
     // Buttons from the right: next, play/pause, previous.
-    let mid = y + h / 2.0;
+    let mid = y + line_h / 2.0;
     let bs = 30.0;
     let mut bx = x + w - pad - bs;
     for (glyph, cmd) in [("\u{f04ad}", Cmd::Next), (if v.playing { "\u{f03e4}" } else { "\u{f040a}" }, Cmd::PlayPause), ("\u{f04ae}", Cmd::Previous)] {
@@ -776,7 +807,7 @@ pub fn media_row(c: &mut Canvas, t: &Theme, v: &crate::media::View, x: f32, y: f
         hits.push(bx, mid - bs / 2.0, bs, bs, Hit::Media(Cmd::Repeat));
         bx -= bs + 2.0;
     }
-    let tx = cx + s + 12.0;
+    let tx = cx + s + if viz.is_some() { RING_GAP + RING_LEN + 8.0 } else { 12.0 };
     let tw = bx + bs - 6.0 - tx;
     let tf = ui(t, t.fs_body, true);
     let af = ui(t, t.fs_small, false);
@@ -787,6 +818,41 @@ pub fn media_row(c: &mut Canvas, t: &Theme, v: &crate::media::View, x: f32, y: f
     let sl = fit(c, &sub, af, tw);
     c.text(tx, mid + t.fs_small * 0.78, &sl, af, t.muted);
     h
+}
+
+/// Accent with the alpha of a level: faint at rest, full when loud.
+fn viz_col(t: &Theme, v: f32) -> luneo_render::Rgba {
+    let a = t.accent;
+    luneo_render::Rgba(a.0, a.1, a.2, ((0.35 + 0.65 * v.clamp(0.0, 1.0)) * a.3 as f32) as u8)
+}
+
+/// Spokes around (cx, cy) from radius `r0`, mirrored left and right with the bass on top.
+fn viz_ring(c: &mut Canvas, t: &Theme, bands: &[f32], cx: f32, cy: f32, r0: f32) {
+    const SPOKES: usize = 48;
+    let half = SPOKES / 2;
+    for i in 0..SPOKES {
+        let a = i as f32 / SPOKES as f32 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+        let si = if i < half { i } else { SPOKES - 1 - i };
+        let v = bands.get(si * crate::viz::BANDS / half).copied().unwrap_or(0.0);
+        let len = 1.5 + v * RING_LEN;
+        let (dx, dy) = (a.cos(), a.sin());
+        c.line(cx + dx * r0, cy + dy * r0, cx + dx * (r0 + len), cy + dy * (r0 + len), 2.0, viz_col(t, v));
+    }
+}
+
+/// Bars of every band across (x, y, w, h), standing on the bottom edge.
+fn viz_strip(c: &mut Canvas, t: &Theme, bands: &[f32], x: f32, y: f32, w: f32, h: f32) {
+    let n = crate::viz::BANDS;
+    let gap = 2.0;
+    let bw = (w - gap * (n - 1) as f32) / n as f32;
+    if bw <= 0.5 {
+        return;
+    }
+    for i in 0..n {
+        let v = bands.get(i).copied().unwrap_or(0.0);
+        let bh = (v * h).max(2.0);
+        c.rrect(x + i as f32 * (bw + gap), y + h - bh, bw, bh, (bw / 2.0).min(2.0), viz_col(t, v));
+    }
 }
 
 /// Scroll state of the card's notifications (logical px), written back by each paint.

@@ -122,6 +122,8 @@ struct NodeEntry {
     class: Class,
     /// `object.serial` (what `target.object` names).
     serial: Option<String>,
+    /// `client.id`: the PipeWire client that made the node (its process id is in `Shared::clients`).
+    client: Option<u32>,
     /// Streams: `application.name`, `media.name`, `application.icon-name`.
     app: String,
     media: String,
@@ -160,6 +162,8 @@ struct Shared {
     targets: HashMap<u32, String>,
     /// Links: output node id → input node id (which sink a stream plays on).
     links: HashMap<u32, (u32, u32)>,
+    /// Client id → process id (`application.process.id`, else `pipewire.sec.pid`).
+    clients: HashMap<u32, u32>,
     /// Bumped on every change the audio mode shows.
     seq: u64,
     /// Values set on a node (by id) that PipeWire has not echoed yet: (percent, mute, when).
@@ -273,7 +277,10 @@ impl Audio {
         let core_listener = core
             .add_listener_local()
             .error(move |id, _seq, res, msg| {
-                if id == pw::core::PW_ID_CORE {
+                // ENOENT ("unknown resource"): a call on an object the daemon already removed,
+                // e.g. a capture stream whose target went away (WirePlumber destroys it); the
+                // connection itself is fine.
+                if id == pw::core::PW_ID_CORE && res != -2 {
                     eprintln!("luneod: pipewire core error {res}: {msg}");
                     if let Some(s) = sh.upgrade() {
                         s.borrow_mut().dead = true;
@@ -326,6 +333,11 @@ impl Audio {
                             })
                             .register();
                         shared.borrow_mut().metadata = Some((md, l));
+                    }
+                    ObjectType::Client => {
+                        if let Some(pid) = get("application.process.id").or(get("pipewire.sec.pid")).and_then(|v| v.parse().ok()) {
+                            shared.borrow_mut().clients.insert(g.id, pid);
+                        }
                     }
                     ObjectType::Link => {
                         let num = |k: &str| get(k).and_then(|v| v.parse::<u32>().ok());
@@ -399,6 +411,7 @@ impl Audio {
                             desc: get("node.description").or(get("node.nick")).unwrap_or_default().to_string(),
                             class,
                             serial: get("object.serial").map(str::to_string),
+                            client: get("client.id").and_then(|v| v.parse().ok()),
                             app: get("application.name").or(get("node.name")).unwrap_or_default().to_string(),
                             media: get("media.name").unwrap_or_default().to_string(),
                             icon: get("application.icon-name").unwrap_or_default().to_string(),
@@ -441,6 +454,7 @@ impl Audio {
                     s.nodes.remove(&id);
                     s.devices.remove(&id);
                     s.links.remove(&id);
+                    s.clients.remove(&id);
                     s.targets.remove(&id);
                     s.seq += 1;
                 }
@@ -614,6 +628,54 @@ impl Audio {
         self.set_raw(id, percent_new, mute)?;
         self.iterate();
         Ok(())
+    }
+
+    /// Where the visualizer listens: the `object.serial` of a stream made by process `pid` (or a
+    /// child of it: Chrome plays through its audio service); without a pid one of an app named
+    /// like `name`; failing that the default sink's monitor. The bool says "capture a sink" (`stream.capture.sink`).
+    pub fn viz_target(&self, pid: Option<u32>, name: &str) -> Option<(String, bool)> {
+        let s = self.shared.borrow();
+        let linked = |id: u32| s.links.values().any(|(o, _)| *o == id);
+        let streams = || s.nodes.iter().filter(|(_, n)| n.class == Class::Stream && n.serial.is_some());
+        let descends = |child: u32, root: u32| {
+            let mut p = child;
+            for _ in 0..8 {
+                if p == root {
+                    return true;
+                }
+                let Ok(st) = std::fs::read_to_string(format!("/proc/{p}/stat")) else { return false };
+                // Field 4 (ppid) after the parenthesised comm, which may hold spaces.
+                let Some(pp) = st.rsplit_once(')').and_then(|(_, r)| r.split_whitespace().nth(1)).and_then(|v| v.parse().ok()) else {
+                    return false;
+                };
+                if pp <= 1 {
+                    return false;
+                }
+                p = pp;
+            }
+            false
+        };
+        let pick = |want: &dyn Fn(&NodeEntry) -> bool| {
+            let mut v: Vec<(&u32, &NodeEntry)> = streams().filter(|(_, n)| want(n)).collect();
+            v.sort_by_key(|(id, _)| (!linked(**id), **id));
+            v.first().and_then(|(_, n)| n.serial.clone())
+        };
+        if let Some(pid) = pid
+            && let Some(serial) = pick(&|n| n.client.and_then(|c| s.clients.get(&c)).is_some_and(|&p| descends(p, pid)))
+        {
+            return Some((serial, false));
+        }
+        let nl = name.to_lowercase();
+        if pid.is_none()
+            && !nl.is_empty()
+            && let Some(serial) = pick(&|n| {
+                let a = n.app.to_lowercase();
+                !a.is_empty() && (a.contains(&nl) || nl.contains(&a))
+            })
+        {
+            return Some((serial, false));
+        }
+        s.default_sink.clone().map(|n| (n, true))
     }
 
     /// Apps playing sound, by app name.

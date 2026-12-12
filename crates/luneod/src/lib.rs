@@ -28,6 +28,7 @@ pub mod focusfx;
 pub mod saver;
 pub mod tailscale;
 pub mod music;
+pub mod viz;
 pub mod wired;
 pub mod setup_lists;
 pub mod setup_system;

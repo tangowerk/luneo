@@ -36,6 +36,8 @@ pub struct Player {
     pub name: String,
     /// Unique name of its owner (signals come from it).
     owner: String,
+    /// Process id of the bus name's owner (finds its PipeWire stream for the visualizer).
+    pub pid: Option<u32>,
     pub status: String,
     pub title: String,
     pub artist: String,
@@ -164,10 +166,16 @@ fn add_player(m: &mut Media, name: &str) {
         .map(|(o,): (String,)| o)
         .ok();
     let Some(owner) = owner else { return };
+    let pid: Option<u32> = m
+        .conn
+        .with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", CALL_TIMEOUT)
+        .method_call("org.freedesktop.DBus", "GetConnectionUnixProcessID", (owner.as_str(),))
+        .map(|(p,): (u32,)| p)
+        .ok();
     let props: Option<PropMap> =
         m.conn.with_proxy(name, PATH, CALL_TIMEOUT).method_call(PROPS, "GetAll", (PLAYER,)).map(|(p,): (PropMap,)| p).ok();
     m.players.retain(|p| p.name != name);
-    let mut p = Player { name: name.to_string(), owner, ..Default::default() };
+    let mut p = Player { name: name.to_string(), owner, pid, ..Default::default() };
     if let Some(props) = props {
         apply(&mut p, &props);
     }
@@ -283,6 +291,11 @@ fn active(m: &Media) -> Option<&Player> {
 
 fn view_of(m: &Media) -> Option<(String, String, String, bool)> {
     active(m).map(|p| (p.title.clone(), p.artist.clone(), p.art.clone(), p.playing()))
+}
+
+/// Process id and short name of the active player while it plays (the visualizer listens to it).
+pub fn playing_pid(app: &App) -> Option<(Option<u32>, String)> {
+    active(app.core.media.as_ref()?).filter(|p| p.playing()).map(|p| (p.pid, p.short().to_string()))
 }
 
 /// The active player for display (None: no player).

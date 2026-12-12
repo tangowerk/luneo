@@ -639,6 +639,8 @@ pub struct PanelCfg {
     /// The dashboard's workspaces show window pictures; false: one line per workspace with the
     /// windows' icons and titles (KC 2026-12-11), no window grabs.
     pub window_previews: bool,
+    /// The player line shows a spectrum while music plays (only while the panel is open).
+    pub visualizer: bool,
 }
 
 impl Default for PanelCfg {
@@ -652,6 +654,7 @@ impl Default for PanelCfg {
             dim_pct: 40,
             shared: true,
             window_previews: false,
+            visualizer: true,
             toast_ms: 4000,
             toast_max: 3,
         }

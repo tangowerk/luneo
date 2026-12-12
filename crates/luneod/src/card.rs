@@ -233,6 +233,7 @@ pub fn open(app: &mut App, output: Option<String>) {
     } else {
         app.ui.card.phase = Phase::Pending;
     }
+    crate::viz::sync(app);
     ipc::broadcast(app, "panel", json!({ "open": true, "output": output }));
 }
 
@@ -301,6 +302,7 @@ pub fn load_lookup(app: &mut App) {
 pub fn closed(app: &mut App, last: Box<Palette>) {
     app.ui.card.aside = false;
     stop_ticks(app);
+    crate::viz::sync(app);
     crate::setup_keys::closed(app);
     crate::setup_anim::closed(app);
     crate::overview::closed(app);
@@ -709,11 +711,12 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
         let mark = c.mark();
         let mut mh = Hits::default();
         // Painted once to learn its height, then placed at the bottom of the column.
-        let h = panel::media_row(c, t, m, rx, by, rw, &mut Hits::default());
+        let viz = crate::viz::enabled(app).then_some(app.core.viz.bands.as_slice());
+        let h = panel::media_row(c, t, m, rx, by, rw, viz, &mut Hits::default());
         c.discard(mark);
         let my = by + bh - h;
         let mark = c.mark();
-        panel::media_row(c, t, m, rx, my, rw, &mut mh);
+        panel::media_row(c, t, m, rx, my, rw, viz, &mut mh);
         c.under(mark, |c| block(c, t, rx, my, rw, h));
         hits_extend(&mut hits, mh);
         ah_total = bh - h - gap;
