@@ -45,6 +45,8 @@ const S_MAP_MAX: f32 = 0.5;
 pub struct State {
     m: Option<Map>,
     last: Json,
+    /// The last flights' measurements (perf check, newest last).
+    history: VecDeque<Json>,
     /// Small picture per window address, taken when it gave up the focus (still on screen): the
     /// strip then parks it outside the monitor, where Hyprland draws it no more and answers no
     /// grab.
@@ -189,6 +191,8 @@ struct Map {
     shown: bool,
     /// A frame callback is outstanding.
     cb: bool,
+    /// The overlay's opaque region is set.
+    opaque: bool,
     /// First frame on screen (fade-in).
     born: Option<Instant>,
     frames: u32,
@@ -197,6 +201,13 @@ struct Map {
     t_start: Instant,
     grab_ms: u128,
     gaps: Vec<u32>,
+    /// CPU time of each paint (µs), build and canvas-scene time, first frame (perf check).
+    paint_us: Vec<u32>,
+    /// Flight progress (%) at each gap.
+    gap_at: Vec<u8>,
+    build_ms: u128,
+    scene_ms: u128,
+    first_ms: u128,
     last_frame: Option<Instant>,
 }
 
@@ -490,6 +501,7 @@ fn build(app: &App, interactive: bool) -> Result<Map, String> {
         pointer: (-1.0, -1.0),
         shown: false,
         cb: false,
+        opaque: false,
         born: None,
         frames: 0,
         waiting: false,
@@ -497,6 +509,11 @@ fn build(app: &App, interactive: bool) -> Result<Map, String> {
         t_start: Instant::now(),
         grab_ms: 0,
         gaps: Vec::new(),
+        paint_us: Vec::new(),
+        gap_at: Vec::new(),
+        build_ms: 0,
+        scene_ms: 0,
+        first_ms: 0,
         last_frame: None,
     };
     m.view = m.home_view(home);
@@ -847,8 +864,11 @@ fn local(app: &mut App, pick: Pick) -> Result<String, String> {
         kick(app);
         return Ok(format!("flying to {addr}"));
     }
+    let t0 = Instant::now();
     crate::islands::send_size(app, false);
     let mut m = build(app, false)?;
+    m.t_start = t0;
+    m.build_ms = t0.elapsed().as_millis();
     let active = app.core.hypr.as_ref().and_then(|h| h.model.active_window.as_ref().map(|w| w.address.clone()));
     let from = m.pics.iter().position(|p| Some(&p.addr) == active.as_ref() && p.isle == m.home);
     let k = match (&pick, from) {
@@ -885,6 +905,7 @@ fn local(app: &mut App, pick: Pick) -> Result<String, String> {
         let ws = m.isles[m.home].id;
         m.scene = Some(crate::islecanvas::scene(app, &clients, ws, &|c| Some((ox + (c.at.0 - mon.x) as f32, oy + (c.at.1 - mon.y) as f32))));
     }
+    m.scene_ms = t0.elapsed().as_millis() - m.build_ms;
     // Only the focused window fresh before the first frame; the others come from the cache
     // (pictured when they lost the focus), uncached ones on screen behind it.
     m.queue.push_back((f, true));
@@ -1134,8 +1155,15 @@ fn paint(app: &mut App) {
         && let Some(lua) = m.switch.take()
     {
         dispatch_bg(app, lua);
-        // The canvas under the overlay follows the windows' new places before the fade.
-        crate::islecanvas::changed_in(app, Duration::from_millis(60));
+        // The canvas under the overlay follows the windows' new places before the fade: drawn
+        // from the flight's scene, shifted like the layout shifts the windows (no queries).
+        if let Some(m) = app.ui.isles.m.as_ref()
+            && let (Some(sc), Some(a)) = (m.scene.clone(), m.anim.as_ref())
+        {
+            let (dx, dy) = (a.to.cx - m.mw / 2.0, a.to.cy - m.mh / 2.0);
+            let out = m.out.clone();
+            crate::islecanvas::paint_shifted(app, &out, &sc, dx, dy);
+        }
         let Some(m) = app.ui.isles.m.as_mut() else { return };
         if m.requery {
             m.requery = false;
@@ -1149,6 +1177,7 @@ fn paint(app: &mut App) {
     let Some(m) = app.ui.isles.m.as_mut() else { return };
     if let Some(l) = m.last_frame {
         m.gaps.push(now.duration_since(l).as_millis() as u32);
+        m.gap_at.push((t * 100.0) as u8);
         if std::env::var_os("LUNEO_ISLES_DEBUG").is_some() {
             eprintln!("isles: +{} ms gap {} switch_pending={} t={t:.2}", m.t_start.elapsed().as_millis(), now.duration_since(l).as_millis(), m.switch.is_some());
         }
@@ -1157,6 +1186,14 @@ fn paint(app: &mut App) {
     let animating = m.anim.is_some() && !end;
     m.dirty = false;
     let Some(r) = role(app) else { return };
+    // Fully covering: Hyprland may skip the windows, canvas and wallpaper under the overlay.
+    let opaque = alpha >= 1.0;
+    if let Some(m) = app.ui.isles.m.as_mut()
+        && m.opaque != opaque
+    {
+        m.opaque = opaque;
+        app.set_opaque(&r, opaque);
+    }
     // The callback must be asked for before the commit it belongs to, and only one at a time
     // (several outstanding ones would each paint and fill the image pool).
     if !m_cb(app) {
@@ -1166,6 +1203,7 @@ fn paint(app: &mut App) {
         }
     }
     let missing = std::cell::Cell::new(false);
+    let tp = Instant::now();
     let drew = app.present(&r, |app, c, w, h| {
         missing.set(draw(app, c, w, h, alpha));
         Default::default()
@@ -1173,6 +1211,10 @@ fn paint(app: &mut App) {
     let Some(m) = app.ui.isles.m.as_mut() else { return };
     if drew {
         m.frames += 1;
+        m.paint_us.push(tp.elapsed().as_micros() as u32);
+        if m.frames == 1 {
+            m.first_ms = m.t_start.elapsed().as_millis();
+        }
     }
     // Pictures still uploading: paint again with the next frame.
     if missing.get() {
@@ -1344,19 +1386,37 @@ fn agent_badge(c: &mut Canvas, t: &crate::theme::Theme, phase: crate::agents::Ph
 
 fn finish(app: &mut App) {
     let Some(m) = app.ui.isles.m.take() else { return };
+    // What the canvas skipped during the flight.
+    crate::islecanvas::changed(app);
     app.destroy(&Role::Isles(m.out.clone()));
     let mut gaps = m.gaps.clone();
     gaps.sort_unstable();
     let p = |q: f32| gaps.get(((gaps.len() as f32 - 1.0) * q).round() as usize).copied().unwrap_or(0);
+    let mut pu = m.paint_us.clone();
+    pu.sort_unstable();
+    let pp = |q: f32| pu.get(((pu.len() as f32 - 1.0) * q).round() as usize).copied().unwrap_or(0) as f32 / 1000.0;
     app.ui.isles.last = json!({
         "map": m.interactive,
         "to": m.target.as_ref().map(|t| m.isles[t.0].id),
         "windows": m.pics.len(),
         "pictures": m.pics.iter().filter(|p| p.key.is_some()).count(),
         "grab_ms": m.grab_ms,
+        "build_ms": m.build_ms,
+        "scene_ms": m.scene_ms,
+        "first_ms": m.first_ms,
+        "paint_ms": { "p50": pp(0.5), "p90": pp(0.9), "max": pp(1.0) },
+        "local": m.local.is_some(),
+        "out": m.out,
+        // Gaps over 1.5 frames and where in the flight (%) they fell.
+        "slow": m.gaps.iter().zip(&m.gap_at).filter(|(g, _)| **g as f32 > 1.5 * p(0.5) as f32).map(|(g, a)| json!([g, a])).collect::<Vec<_>>(),
         "frames": m.frames,
         "gap_ms": { "p50": p(0.5), "p90": p(0.9), "max": p(1.0) },
     });
+    let last = app.ui.isles.last.clone();
+    app.ui.isles.history.push_back(last);
+    while app.ui.isles.history.len() > 20 {
+        app.ui.isles.history.pop_front();
+    }
     app.gc_raw_images();
 }
 
@@ -1672,6 +1732,7 @@ pub fn state(app: &App) -> Json {
         "frames": m.map(|m| m.frames),
         "last": app.ui.isles.last,
         "cached": app.ui.isles.cache.len(),
+        "history": app.ui.isles.history,
         "caching": app.ui.isles.caching.len(),
     })
 }

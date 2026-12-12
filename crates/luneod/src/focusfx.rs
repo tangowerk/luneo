@@ -144,7 +144,8 @@ pub fn hypr_overrides(app: &App, user: &mut toml::Table) {
 /// The focus moved to window `addr`.
 pub fn focused(app: &mut App, addr: &str) {
     let f = app.core.config.focus.clone();
-    if !f.flash || f.flash_pct == 0 {
+    // An island flight hands over to the focused window by itself (B-131).
+    if !f.flash || f.flash_pct == 0 || crate::islemap::running(app) {
         return;
     }
     let Some(h) = &app.core.hypr else { return };

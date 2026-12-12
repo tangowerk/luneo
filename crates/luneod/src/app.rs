@@ -533,6 +533,21 @@ impl App {
         }
     }
 
+    /// Marks the whole surface opaque (or not): the compositor may then skip what lies under it.
+    /// Takes effect with the surface's next commit.
+    pub fn set_opaque(&self, role: &Role, opaque: bool) {
+        let Some(i) = self.idx(role) else { return };
+        let surface = self.surfs[i].shell.wl_surface();
+        if !opaque {
+            surface.set_opaque_region(None);
+            return;
+        }
+        if let Ok(region) = Region::new(&self.compositor) {
+            region.add(0, 0, i32::MAX / 2, i32::MAX / 2);
+            surface.set_opaque_region(Some(region.wl_region()));
+        }
+    }
+
     pub fn is_mapped(&self, role: &Role) -> bool {
         self.idx(role).is_some_and(|i| self.surfs[i].mapped)
     }

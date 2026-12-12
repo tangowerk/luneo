@@ -51,6 +51,10 @@ pub struct State {
     t0: Option<Instant>,
     /// Horizon chips shown: text, colour kind and what a click does.
     chips: HashMap<Role, Chip>,
+    /// Perf check: paint_all runs, their total time (µs), canvas commits.
+    runs: u64,
+    run_us: u64,
+    commits: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -193,12 +197,24 @@ pub fn focused_key(app: &App) -> Option<String> {
     Some(isle_key(&clients, mon.active_workspace.id))
 }
 
+/// A terminal's identity (its folder, or "Claude Code · folder"), cached a few seconds: walking
+/// /proc for every repaint cost ~10 ms.
+fn ident(pid: i64) -> Option<String> {
+    use std::sync::Mutex;
+    static CACHE: Mutex<Option<(Instant, HashMap<i64, Option<String>>, HashMap<i64, Vec<i64>>)>> = Mutex::new(None);
+    let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if g.as_ref().is_none_or(|(t, ..)| t.elapsed() > Duration::from_secs(3)) {
+        *g = Some((Instant::now(), HashMap::new(), crate::launch::children()));
+    }
+    let (_, ids, kids) = g.as_mut()?;
+    ids.entry(pid).or_insert_with(|| crate::launch::identity(kids, pid)).clone()
+}
+
 fn isle_name(clients: &[crate::hypr::Client], ws: i64) -> String {
-    let kids = crate::launch::children();
     let idents: Vec<String> = clients
         .iter()
         .filter(|c| c.workspace.id == ws && c.pid > 0 && crate::launch::is_terminal(&c.class))
-        .filter_map(|c| crate::launch::identity(&kids, c.pid))
+        .filter_map(|c| ident(c.pid))
         .collect();
     crate::islands::name(idents.iter().map(String::as_str)).unwrap_or_default()
 }
@@ -346,7 +362,7 @@ fn ago(ms: u64) -> String {
 }
 
 /// Window facts for the signs.
-fn win_of(app: &App, c: &crate::hypr::Client, kids: &HashMap<i64, Vec<i64>>, x: f32, y: f32) -> Win {
+fn win_of(app: &App, c: &crate::hypr::Client, x: f32, y: f32) -> Win {
     let order = u64::from_str_radix(c.stable_id.trim_start_matches("0x"), 16).unwrap_or(0);
     let agent = app.core.agents.list.iter().find(|s| s.window.as_deref() == Some(c.address.as_str()));
     let (title, detail, phase, since) = match agent {
@@ -360,7 +376,7 @@ fn win_of(app: &App, c: &crate::hypr::Client, kids: &HashMap<i64, Vec<i64>>, x: 
         }
         None => {
             let app_name = app.ui.pal.apps.for_class(&c.class).map(|a| a.name.clone()).unwrap_or_else(|| c.class.clone());
-            let ident = (c.pid > 0 && crate::launch::is_terminal(&c.class)).then(|| crate::launch::identity(kids, c.pid)).flatten();
+            let ident = (c.pid > 0 && crate::launch::is_terminal(&c.class)).then(|| ident(c.pid)).flatten();
             match ident {
                 Some(i) => (i, c.title.clone(), None, String::new()),
                 None => (app_name, c.title.clone(), None, String::new()),
@@ -397,11 +413,10 @@ fn board_spot(wins: &[Win]) -> Option<(f32, f32)> {
 
 /// The scene of workspace `ws` with its windows' positions mapped by `pos` (screen or world).
 pub fn scene(app: &mut App, clients: &[crate::hypr::Client], ws: i64, pos: &dyn Fn(&crate::hypr::Client) -> Option<(f32, f32)>) -> Scene {
-    let kids = crate::launch::children();
     let wins: Vec<Win> = clients
         .iter()
         .filter(|c| c.workspace.id == ws && c.mapped && !c.hidden && c.fullscreen == 0)
-        .filter_map(|c| pos(c).map(|(x, y)| win_of(app, c, &kids, x, y)))
+        .filter_map(|c| pos(c).map(|(x, y)| win_of(app, c, x, y)))
         .collect();
     let name = isle_name(clients, ws);
     let key = if name.is_empty() { format!("#{ws}") } else { name.clone() };
@@ -589,6 +604,17 @@ pub fn focus_changed(app: &mut App) {
 
 /// Paints (or removes) the canvas of every output.
 pub fn paint_all(app: &mut App) {
+    let t0 = Instant::now();
+    paint_all_inner(app);
+    app.ui.canvas.runs += 1;
+    app.ui.canvas.run_us += t0.elapsed().as_micros() as u64;
+}
+
+fn paint_all_inner(app: &mut App) {
+    // A flight runs: its overlay covers the canvas; finish() asks again.
+    if crate::islemap::running(app) && on(app) {
+        return;
+    }
     let outs: Vec<crate::hypr::Monitor> = app.core.hypr.as_ref().map(|h| h.model.monitors.clone()).unwrap_or_default();
     if !on(app) {
         for o in &outs {
@@ -641,6 +667,7 @@ pub fn paint_all(app: &mut App) {
             continue;
         }
         app.ui.canvas.sigs.insert(o.name.clone(), sig);
+        app.ui.canvas.commits += 1;
         let t = app.theme;
         app.present(&role, |_, c, _, _| {
             draw(c, &t, &sc, &|x, y| (x, y), 1.0, breathe);
@@ -829,6 +856,29 @@ fn stop_timers(app: &mut App) {
     }
 }
 
+/// Paints `out`'s canvas from a scene in world coordinates shifted by (dx, dy): the flight's
+/// scene at its landing place, without asking Hyprland or /proc anything (B-131 perf).
+pub fn paint_shifted(app: &mut App, out: &str, sc: &Scene, dx: f32, dy: f32) {
+    let role = Role::Canvas(out.to_string());
+    if app.surface_logical(&role).is_none() {
+        return;
+    }
+    let mut moved = sc.clone();
+    for w in &mut moved.wins {
+        w.x -= dx;
+        w.y -= dy;
+    }
+    moved.board = moved.board.map(|(x, y)| (x - dx, y - dy));
+    let breathe = if moved.waiting() { breathe_now(app) } else { 0.0 };
+    app.ui.canvas.sigs.insert(out.to_string(), moved.hash((breathe * 20.0) as u32));
+    app.ui.canvas.commits += 1;
+    let t = app.theme;
+    app.present(&role, |_, c, _, _| {
+        draw(c, &t, &moved, &|x, y| (x, y), 1.0, breathe);
+        Default::default()
+    });
+}
+
 /// The layer got its size: paint it.
 pub fn configured(app: &mut App, out: &str) {
     app.ui.canvas.sigs.remove(out);
@@ -839,6 +889,9 @@ pub fn state(app: &App) -> Json {
     json!({
         "outputs": app.ui.canvas.sigs.keys().collect::<Vec<_>>(),
         "breathing": app.ui.canvas.breathe.is_some(),
+        "runs": app.ui.canvas.runs,
+        "run_ms": app.ui.canvas.run_us / 1000,
+        "commits": app.ui.canvas.commits,
         "details": app.ui.canvas.details.is_some(),
         "git": app.ui.canvas.git.iter().map(|(k, (_, g))| (k.clone(), json!(g.as_ref().map(git_text)))).collect::<serde_json::Map<_, _>>(),
         "notes": app.ui.canvas.notes.as_ref().map(|n| n.iter().map(|(k, v)| (k.clone(), json!({ "notes": v.notes.len(), "list": v.list.as_ref().map(|l| l.items.len()) }))).collect::<serde_json::Map<_, _>>()),
