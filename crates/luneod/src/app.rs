@@ -112,6 +112,8 @@ pub enum Role {
     Isles(String),
     /// Island canvas of an output: signs, notes, paths under the windows (B-131).
     Canvas(String),
+    /// Horizon chip of an output (B-131): 0 previous island, 1 next island, 2… an agent out of view.
+    Horizon(String, u8),
 }
 
 /// The shell role object of a surface.

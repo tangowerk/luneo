@@ -178,6 +178,7 @@ pub fn redraw(app: &mut App, role: &Role) {
         Role::Saver(n) => crate::saver::configured(app, &n.clone()),
         Role::Isles(_) => crate::islemap::configured(app),
         Role::Canvas(n) => crate::islecanvas::configured(app, &n.clone()),
+        Role::Horizon(..) => crate::islecanvas::chip_configured(app, &role.clone()),
         Role::Osd
         | Role::Background(_)
         | Role::Capture(_)
@@ -850,6 +851,9 @@ pub fn input(app: &mut App, ev: Input) {
         return;
     }
     if crate::islemap::input(app, &ev) {
+        return;
+    }
+    if crate::islecanvas::input(app, &ev) {
         return;
     }
     if crate::capture::input(app, &ev) {

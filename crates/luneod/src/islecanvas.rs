@@ -26,7 +26,7 @@ use serde_json::{Value as Json, json};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
 use crate::agents::Phase;
-use crate::app::{App, Role, Spec};
+use crate::app::{App, Input, Role, Spec};
 
 /// Room the layout leaves under each window for its sign (isle.lua SIGN) and its cell pitch.
 const PITCH_X: f32 = 1.2;
@@ -49,6 +49,17 @@ pub struct State {
     git: HashMap<String, (Instant, Option<Git>)>,
     git_busy: HashSet<String>,
     t0: Option<Instant>,
+    /// Horizon chips shown: text, colour kind and what a click does.
+    chips: HashMap<Role, Chip>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Chip {
+    text: String,
+    /// Bold part (island or session name).
+    name: String,
+    wait: bool,
+    go: String,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
@@ -584,6 +595,10 @@ pub fn paint_all(app: &mut App) {
             app.destroy(&Role::Canvas(o.name.clone()));
         }
         app.ui.canvas.sigs.clear();
+        let chips: Vec<Role> = app.ui.canvas.chips.drain().map(|(r, _)| r).collect();
+        for r in chips {
+            app.destroy(&r);
+        }
         stop_timers(app);
         return;
     }
@@ -632,6 +647,7 @@ pub fn paint_all(app: &mut App) {
             Default::default()
         });
     }
+    chips(app, &outs, &clients);
     // The breathing of a waiting agent, ~12 frames a second.
     if waiting && app.ui.canvas.breathe.is_none() {
         app.ui.canvas.breathe = app
@@ -658,6 +674,153 @@ pub fn paint_all(app: &mut App) {
     } else if !working && let Some(t) = app.ui.canvas.details.take() {
         app.handle().remove(t);
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Horizon chips
+
+const CHIP_H: u32 = 40;
+
+/// The neighbouring islands at the left and right edge, and agents waiting out of view.
+fn chips(app: &mut App, outs: &[crate::hypr::Monitor], clients: &[crate::hypr::Client]) {
+    let mut want: Vec<(Role, Chip, Anchor, [i32; 4])> = Vec::new();
+    let waiting: Vec<&crate::agents::Session> = app.core.agents.list.iter().filter(|s| s.phase == Phase::NeedsYou && s.window.is_some()).collect();
+    for o in outs.iter().filter(|o| o.mirror_of.is_empty() || o.mirror_of == "none") {
+        let cur = o.active_workspace.id;
+        let mut ids: Vec<i64> = app
+            .core
+            .hypr
+            .as_ref()
+            .map(|h| h.model.workspaces.iter().filter(|w| w.monitor == o.name && w.id > 0 && w.windows > 0).map(|w| w.id).collect())
+            .unwrap_or_default();
+        if !ids.contains(&cur) {
+            ids.push(cur);
+        }
+        ids.sort();
+        let Some(i) = ids.iter().position(|w| *w == cur) else { continue };
+        if ids.len() > 1 {
+            for (slot, j, go) in [(0u8, (i + ids.len() - 1) % ids.len(), "prev"), (1u8, (i + 1) % ids.len(), "next")] {
+                if slot == 1 && ids.len() == 2 && j == (i + ids.len() - 1) % ids.len() {
+                    continue;
+                }
+                let ws = ids[j];
+                let name = isle_name(clients, ws);
+                let name = if name.is_empty() { format!("island {ws}") } else { name };
+                let n = clients.iter().filter(|c| c.workspace.id == ws && c.mapped).count();
+                let waits = clients
+                    .iter()
+                    .filter(|c| c.workspace.id == ws)
+                    .filter(|c| waiting.iter().any(|s| s.window.as_deref() == Some(c.address.as_str())))
+                    .count();
+                let mut text = format!(" · {n}");
+                if waits > 0 {
+                    text.push_str(&format!(" · {waits} waits"));
+                }
+                let anchor = if slot == 0 { Anchor::LEFT } else { Anchor::RIGHT };
+                let margin = if slot == 0 { [0, 0, 0, 18] } else { [0, 18, 0, 0] };
+                want.push((Role::Horizon(o.name.clone(), slot), Chip { text, name, wait: waits > 0, go: go.into() }, anchor, margin));
+            }
+        }
+        // Agents on this island but out of view.
+        let (mw, mh) = (o.width as f32 / o.scale.max(0.1) as f32, o.height as f32 / o.scale.max(0.1) as f32);
+        let mut slot = 2u8;
+        for s in &waiting {
+            let Some(c) = clients.iter().find(|c| Some(c.address.as_str()) == s.window.as_deref() && c.workspace.id == cur) else { continue };
+            let (x, y) = ((c.at.0 - o.x) as f32, (c.at.1 - o.y) as f32);
+            let (w, h) = (c.size.0 as f32, c.size.1 as f32);
+            if x + w > 40.0 && x < mw - 40.0 && y + h > 40.0 && y < mh - 40.0 {
+                continue;
+            }
+            let (cx, cy) = (x + w / 2.0 - mw / 2.0, y + h / 2.0 - mh / 2.0);
+            let ang = cy.atan2(cx).to_degrees();
+            let arrow = ["→", "↘", "↓", "↙", "←", "↖", "↑", "↗"][(((ang / 45.0).round() as i32 % 8) + 8) as usize % 8];
+            let est = (s.name.chars().count() as f32 * 10.0 + 120.0) as i32;
+            let px = (mw / 2.0 + cx).clamp(24.0, mw - est as f32 - 24.0) as i32;
+            let py = (mh / 2.0 + cy).clamp(24.0, mh - CHIP_H as f32 - 24.0) as i32;
+            want.push((
+                Role::Horizon(o.name.clone(), slot),
+                Chip { text: format!(" waits {arrow}"), name: s.name.clone(), wait: true, go: c.address.clone() },
+                Anchor::TOP | Anchor::LEFT,
+                [py, 0, 0, px],
+            ));
+            slot += 1;
+            if slot > 4 {
+                break;
+            }
+        }
+    }
+    let keep: Vec<Role> = want.iter().map(|w| w.0.clone()).collect();
+    let gone: Vec<Role> = app.ui.canvas.chips.keys().filter(|r| !keep.contains(r)).cloned().collect();
+    for r in gone {
+        app.ui.canvas.chips.remove(&r);
+        app.destroy(&r);
+    }
+    for (role, chip, anchor, margin) in want {
+        let Role::Horizon(out, _) = &role else { continue };
+        let w = ((chip.name.chars().count() + chip.text.chars().count()) as f32 * 9.6 + 40.0) as u32;
+        let spec = Spec {
+            layer: Layer::Top,
+            anchor,
+            size: (w, CHIP_H),
+            margin,
+            keyboard: KeyboardInteractivity::None,
+            input: true,
+            namespace: "luneo-horizon",
+            output: Some(out.clone()),
+            tiny: false,
+        };
+        let same = app.ui.canvas.chips.get(&role) == Some(&chip);
+        app.ui.canvas.chips.insert(role.clone(), chip);
+        app.place(role.clone(), spec);
+        if !same && app.surface_logical(&role).is_some() {
+            draw_chip(app, &role);
+        }
+    }
+}
+
+fn draw_chip(app: &mut App, role: &Role) {
+    let Some(chip) = app.ui.canvas.chips.get(role).cloned() else { return };
+    let t = app.theme;
+    app.present(role, |_, c, w, h| {
+        let col = if chip.wait { t.accent } else { t.line };
+        c.rrect(0.5, 0.5, w - 1.0, h - 1.0, 12.0, Rgba(12, 13, 17, 215));
+        c.border(0.5, 0.5, w - 1.0, h - 1.0, 12.0, 1.0, col);
+        let fb = font(&t, 16.0, true);
+        let fr = font(&t, 16.0, false);
+        let (arrow_l, text) = if chip.go == "prev" { ("← ", chip.text.clone()) } else { ("", chip.text.clone()) };
+        let tail = if chip.go == "next" { " →" } else { "" };
+        let full = c.text(-10000.0, 0.0, &format!("{arrow_l}{}{text}{tail}", chip.name), fb, t.text);
+        let mut x = ((w - full) / 2.0).max(10.0);
+        let fg = if chip.wait { t.accent } else { t.muted };
+        if !arrow_l.is_empty() {
+            x += c.text(x, h / 2.0, arrow_l, fr, fg);
+        }
+        x += c.text(x, h / 2.0, &chip.name, fb, if chip.wait { t.accent } else { t.text });
+        x += c.text(x, h / 2.0, &text, fr, fg);
+        if !tail.is_empty() {
+            c.text(x, h / 2.0, tail, fr, fg);
+        }
+        Default::default()
+    });
+}
+
+pub fn chip_configured(app: &mut App, role: &Role) {
+    draw_chip(app, role);
+}
+
+/// A click on a horizon chip flies there.
+pub fn input(app: &mut App, ev: &Input) -> bool {
+    let Input::Click(role @ Role::Horizon(..), ..) = ev else { return false };
+    let Some(chip) = app.ui.canvas.chips.get(role).cloned() else { return true };
+    let to = match chip.go.as_str() {
+        "prev" => crate::islemap::Go::Step(-1),
+        "next" => crate::islemap::Go::Step(1),
+        a => crate::islemap::Go::Window(a.to_string()),
+    };
+    if let Err(e) = crate::islemap::go(app, to) {
+        eprintln!("luneod: horizon: {e}");
+    }
+    true
 }
 
 fn stop_timers(app: &mut App) {
