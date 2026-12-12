@@ -69,6 +69,8 @@ pub struct Ws {
 #[derive(Clone, Debug)]
 pub struct Group {
     pub monitor: String,
+    /// The next workspace this monitor can open (drop target "new workspace").
+    pub free: Option<i64>,
     /// Logical width / height.
     pub aspect: f32,
     pub ws: Vec<Ws>,
@@ -303,7 +305,7 @@ pub fn refresh(app: &mut App) {
             })
             .collect();
         if !ws.is_empty() {
-            groups.push(Group { monitor: mo.name.clone(), aspect, ws });
+            groups.push(Group { monitor: mo.name.clone(), free: crate::wsmap::free_id(app, &mo.name), aspect, ws });
         }
     }
     let mut min: Vec<Win> = Vec::new();
@@ -555,6 +557,14 @@ const LIST_ROW: f32 = 32.0;
 const CHIP_H: f32 = 26.0;
 const CHIP_MAX: f32 = 240.0;
 const KEY_W: f32 = 26.0;
+/// The "new workspace" line under a monitor's workspaces (a click opens it, a drop moves there).
+const NEW_ROW: f32 = 28.0;
+
+/// The key shown for workspace `id` without the app at hand (per monitor: the slot in its block).
+fn ws_key(id: i64) -> String {
+    let n = (id - 1).rem_euclid(crate::wsmap::STRIDE) + 1;
+    if n == 10 { "0".into() } else { n.to_string() }
+}
 
 /// A Claude Code session's terminal (its identity names it).
 fn is_agent(w: &Win) -> bool {
@@ -567,7 +577,8 @@ pub fn list_height(ov: &Ov) -> f32 {
         return 0.0;
     }
     let rows: usize = ov.groups.iter().map(|g| g.ws.len()).sum();
-    ov.groups.len() as f32 * MON + rows as f32 * LIST_ROW + if ov.min.is_empty() { 0.0 } else { MON + LIST_ROW }
+    let new: usize = ov.groups.iter().filter(|g| g.free.is_some()).count();
+    ov.groups.len() as f32 * MON + rows as f32 * LIST_ROW + new as f32 * NEW_ROW + if ov.min.is_empty() { 0.0 } else { MON + LIST_ROW }
 }
 
 /// A chip's caption: a directory shortened to its last part ("Claude Code · ~/projects/luneo"
@@ -692,6 +703,21 @@ pub fn paint_list(c: &mut Canvas, t: &Theme, ov: &Ov, sel: Option<&Target>, drag
                 cx += cw + 6.0;
             }
             cy += LIST_ROW;
+        }
+        if let Some(id) = g.free
+            && cy + NEW_ROW <= bottom
+        {
+            let mid = cy + NEW_ROW / 2.0;
+            let over = dragged.is_some() && drag.is_some_and(|d| d.4 >= cy && d.4 < cy + NEW_ROW && d.3 >= x && d.3 < x + w);
+            let col = if over { t.accent } else { t.faint };
+            if over {
+                c.rrect(x - 4.0, cy + 1.0, w + 8.0, NEW_ROW - 2.0, 4.0, t.accent.with_alpha(0.12));
+            }
+            c.text(x + 2.0, mid, "+", nf, col);
+            let s = if dragged.is_some() { format!("drop here: new workspace {}", ws_key(id)) } else { "new workspace".to_string() };
+            c.text(x + KEY_W + 4.0, mid, &s, ef, col);
+            hits.push(x - 4.0, cy, w + 8.0, NEW_ROW, Hit::Workspace(id));
+            cy += NEW_ROW;
         }
     }
     if !ov.min.is_empty() && cy + MON + LIST_ROW <= bottom {
@@ -1039,7 +1065,7 @@ mod tests {
     #[test]
     fn side_by_side_when_it_fits() {
         let ov = Ov {
-            groups: vec![Group { monitor: "DP-2".into(), aspect: 2.39, ws: vec![ws(6, 3)] }, Group { monitor: "eDP-1".into(), aspect: 1.6, ws: vec![ws(1, 2)] }],
+            groups: vec![Group { monitor: "DP-2".into(), free: None, aspect: 2.39, ws: vec![ws(6, 3)] }, Group { monitor: "eDP-1".into(), free: None, aspect: 1.6, ws: vec![ws(1, 2)] }],
             min: Vec::new(),
         };
         let p = place(&ov, 0.0, 0.0, 970.0, 500.0);
@@ -1049,7 +1075,7 @@ mod tests {
         let last = p.boxes.last().unwrap();
         assert!(last.2 + last.4 <= 970.0);
         // Many workspaces: stacked, everything inside the height.
-        let many = Ov { groups: vec![Group { monitor: "DP-2".into(), aspect: 2.39, ws: (6..=10).map(|i| ws(i, 1)).collect() }, Group { monitor: "eDP-1".into(), aspect: 1.6, ws: (1..=5).map(|i| ws(i, 1)).collect() }], min: Vec::new() };
+        let many = Ov { groups: vec![Group { monitor: "DP-2".into(), free: None, aspect: 2.39, ws: (6..=10).map(|i| ws(i, 1)).collect() }, Group { monitor: "eDP-1".into(), free: None, aspect: 1.6, ws: (1..=5).map(|i| ws(i, 1)).collect() }], min: Vec::new() };
         let p = place(&many, 0.0, 0.0, 970.0, 500.0);
         assert!(p.labels[1].1 > p.labels[0].1, "stacked");
         assert!(p.end <= 500.0 + 1.0, "{}", p.end);

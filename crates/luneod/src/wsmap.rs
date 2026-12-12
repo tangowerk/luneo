@@ -125,6 +125,20 @@ pub fn key(app: &App, id: i64) -> String {
     if n == 10 { "0".into() } else { n.to_string() }
 }
 
+/// The first workspace of `monitor` (connector) that doesn't exist yet: the next slot of its
+/// block (per monitor, up to `monitor_workspaces`), else the next of the ids 1–10 it owns.
+pub fn free_id(app: &App, monitor: &str) -> Option<i64> {
+    let h = app.core.hypr.as_ref()?;
+    let exists = |id: i64| h.model.workspaces.iter().any(|w| w.id == id);
+    if per_monitor(app) {
+        let n = i64::from(app.core.config.desktop.monitor_workspaces.clamp(1, 10));
+        return (1..=n).map(|s| slot_id(app, monitor, s)).find(|&id| !exists(id));
+    }
+    let (mons, own, _) = current(app);
+    let mi = mons.iter().position(|m| m.name == monitor)?;
+    (0..COUNT).filter(|&i| own[i] == Some(mi)).map(|i| i as i64 + 1).find(|&id| !exists(id))
+}
+
 /// The workspace id of slot `slot` (1–10) on `monitor` (connector).
 pub fn slot_id(app: &App, monitor: &str, slot: i64) -> i64 {
     if !per_monitor(app) {
