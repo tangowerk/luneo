@@ -821,7 +821,7 @@ impl App {
     pub fn present_with(
         &mut self,
         role: &Role,
-        kept: Option<&luneo_render::Kept>,
+        kept: Option<(&luneo_render::Kept, &[&luneo_render::Kept])>,
         paint: impl FnOnce(&App, &mut Canvas, f32, f32) -> Hits,
     ) -> bool {
         let Some(i) = self.idx(role) else { return false };
@@ -842,7 +842,7 @@ impl App {
         let mut r = self.renderer.take().expect("renderer");
         let hits = {
             let c = match kept {
-                Some(k) => r.canvas_from(k, scale as f32),
+                Some((k, tails)) => r.canvas_from(k, tails, scale as f32),
                 None => Some(r.canvas(scale as f32)),
             };
             let Some(mut c) = c else {
@@ -1546,8 +1546,12 @@ impl Dispatch2<wayland_client::protocol::wl_callback::WlCallback, App> for Frame
         _: &Connection,
         _: &QueueHandle<App>,
     ) {
-        if let (wayland_client::protocol::wl_callback::Event::Done { .. }, Role::Saver(name)) = (event, &self.0) {
-            crate::saver::frame_done(app, name);
+        if let wayland_client::protocol::wl_callback::Event::Done { .. } = event {
+            match &self.0 {
+                Role::Saver(name) => crate::saver::frame_done(app, name),
+                Role::Card => crate::viz::frame_done(app),
+                _ => {}
+            }
         }
     }
 }

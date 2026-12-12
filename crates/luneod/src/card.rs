@@ -55,8 +55,9 @@ const TILE_H: f32 = 52.0;
 /// The clock in the status line (the date goes beside it, two lines).
 const CLOCK_FS: f32 = 32.0;
 
-/// A frame kept for visualizer ticks: content, hits, surface size.
-type VizKept = (luneo_render::Kept, Hits, Option<(u32, u32)>);
+/// A frame kept for visualizer frames: everything under the scene, the player line's text and
+/// buttons drawn over it, hits, surface size.
+type VizKept = (luneo_render::Kept, luneo_render::Kept, Hits, Option<(u32, u32)>);
 
 /// Card state that outlives one opening, plus the open card's surface state.
 #[derive(Default)]
@@ -71,8 +72,8 @@ pub struct State {
     soon: bool,
     /// Visualizer of the player line in the last paint (set while painting).
     viz_geo: std::cell::Cell<Option<panel::VizGeo>>,
-    /// The last full frame without the visualizer, its hits and logical size: visualizer ticks
-    /// draw only the visualizer over it (layout and text of the whole card cost ~1 ms a frame).
+    /// The last full frame without the visualizer: visualizer frames draw only the scene over it
+    /// and put the line's text back on top (layout and text of the whole card cost ~1 ms).
     viz_kept: Option<VizKept>,
     /// "14:32" and "Fri 4 Dec".
     clock: (String, String),
@@ -451,19 +452,20 @@ pub fn refresh_viz(app: &mut App) -> bool {
     if !matches!(app.ui.card.phase, Phase::Shown) || !is_open(app) {
         return false;
     }
-    let (Some((kept, hits, size)), Some(geo)) = (app.ui.card.viz_kept.take(), app.ui.card.viz_geo.get()) else {
+    let (Some((kept, line, hits, size)), Some(geo)) = (app.ui.card.viz_kept.take(), app.ui.card.viz_geo.get()) else {
         return refresh(app);
     };
     if app.surface_logical(&Role::Card) != size {
         return refresh(app);
     }
     let t = app.theme;
-    let drew = app.present_with(&Role::Card, Some(&kept), |app, c, _, _| {
-        panel::viz_paint(c, &t, &geo, &crate::viz::view(app));
+    let drew = app.present_with(&Role::Card, Some((&kept, &[&line])), |app, c, _, _| {
+        panel::viz_scene(c, &t, &geo, &crate::viz::view(app));
+        c.append(&line);
         hits.clone()
     });
     if drew {
-        app.ui.card.viz_kept = Some((kept, hits, size));
+        app.ui.card.viz_kept = Some((kept, line, hits, size));
         true
     } else {
         refresh(app)
@@ -492,21 +494,26 @@ fn paint_now(app: &mut App, v: f32) -> bool {
     app.ui.card.viz_geo.set(None);
     let drew = app.present(&Role::Card, |app, c, _, _| {
         let p = app.ui.pal.open.as_deref().or(app.ui.card.fading.as_deref());
-        let hits = match p {
+        let mut hits = match p {
             Some(p) => paint(c, &t, &g, p, &view, app, v),
             None => Hits::default(),
         };
-        // The visualizer goes last, unclipped, so the frame under it can be kept.
-        if let Some(geo) = app.ui.card.viz_geo.get() {
+        // The player line with the visualizer goes last, unclipped: the scene, then its text and
+        // buttons; everything before the scene is kept, the text too (redrawn over each frame).
+        if let (Some(geo), Some(m)) = (app.ui.card.viz_geo.get(), view.ru.media.as_ref()) {
             c.unclip();
             let mark = c.mark();
-            panel::viz_paint(c, &t, &geo, &crate::viz::view(app));
-            kept = Some((c.keep(mark), hits.clone()));
+            panel::viz_scene(c, &t, &geo, &crate::viz::view(app));
+            let line = c.mark();
+            let mut mh = Hits::default();
+            panel::viz_line(c, &t, m, &geo, &mut mh);
+            hits_extend(&mut hits, mh);
+            kept = Some((c.keep(mark), c.keep_tail(line), hits.clone()));
         }
         hits
     });
     let size = app.surface_logical(&Role::Card);
-    app.ui.card.viz_kept = if drew { kept.map(|(k, h)| (k, h, size)) } else { None };
+    app.ui.card.viz_kept = if drew { kept.map(|(k, l, h)| (k, l, h, size)) } else { None };
     if drew
         && let Some(t0) = app.ui.card.opened.take()
     {
@@ -755,19 +762,24 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
     if let Some(m) = &v.ru.media {
         let mark = c.mark();
         let mut mh = Hits::default();
-        // Painted once to learn its height, then placed at the bottom of the column.
-        let viz = crate::viz::enabled(app);
-        let h = panel::media_row(c, t, m, rx, by, rw, viz, &mut Hits::default());
-        c.discard(mark);
-        let my = by + bh - h;
-        let mark = c.mark();
-        panel::media_row(c, t, m, rx, my, rw, viz, &mut mh);
-        if viz {
-            app.ui.card.viz_geo.set(Some(panel::viz_geo(t, rx, my, rw)));
+        if crate::viz::enabled(app) {
+            // The visualizer's scene and the line on it are drawn last (paint_now).
+            let h = panel::VIZ_H;
+            let my = by + bh - h;
+            block(c, t, rx, my, rw, h);
+            app.ui.card.viz_geo.set(Some(panel::viz_geo(t, m, rx, my, rw, h)));
+            ah_total = bh - h - gap;
+        } else {
+            // Painted once to learn its height, then placed at the bottom of the column.
+            let h = panel::media_row(c, t, m, rx, by, rw, &mut Hits::default());
+            c.discard(mark);
+            let my = by + bh - h;
+            let mark = c.mark();
+            panel::media_row(c, t, m, rx, my, rw, &mut mh);
+            c.under(mark, |c| block(c, t, rx, my, rw, h));
+            hits_extend(&mut hits, mh);
+            ah_total = bh - h - gap;
         }
-        c.under(mark, |c| block(c, t, rx, my, rw, h));
-        hits_extend(&mut hits, mh);
-        ah_total = bh - h - gap;
     }
     block(c, t, rx, by, rw, ah_total);
     let all_agents = &app.core.agents.list;

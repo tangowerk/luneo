@@ -309,7 +309,9 @@ pub fn view(app: &App) -> Option<View> {
     let p = active(app.core.media.as_ref()?)?;
     let cover = match p.art.strip_prefix("file://").filter(|f| f.starts_with('/')) {
         Some(f) => Some(app.images.file_fit(std::path::Path::new(&percent_decode(f)), crate::images::Fit::Cover)),
-        None => Some(cover_path(&p.art)).filter(|c| is_remote(&p.art) && c.is_file()).map(|c| app.images.file_fit(&c, crate::images::Fit::Cover)),
+        None => Some(cover_path(&p.art))
+            .filter(|c| (is_remote(&p.art) || is_data(&p.art)) && c.is_file())
+            .map(|c| app.images.file_fit(&c, crate::images::Fit::Cover)),
     };
     // luneo's mpv names a YouTube track by its URL (watch?v=…) until yt-dlp has resolved it:
     // the search result already knows the title.
@@ -353,8 +355,24 @@ fn cover_path(url: &str) -> std::path::PathBuf {
     cover_dir().join(format!("{h:016x}"))
 }
 
-/// Starts the download of a remote cover that isn't cached (once per URL and run).
+/// A cover inside the URL (mpv-mpris sends embedded covers of local files this way).
+fn is_data(url: &str) -> bool {
+    url.starts_with("data:image/") && url.contains(";base64,")
+}
+
+/// Starts the download of a remote cover that isn't cached (once per URL and run); an embedded
+/// one (`data:`) is decoded into the cache at once.
 fn fetch_cover(app: &mut App, url: &str) {
+    if is_data(url) {
+        if !cover_path(url).is_file()
+            && let Some(data) = url.split_once(";base64,").and_then(|(_, b)| crate::clipboard::base64_decode(b))
+            && data.len() as u64 <= COVER_MAX
+            && let Err(e) = store_cover(url, &data)
+        {
+            eprintln!("luneod: embedded cover: {e}");
+        }
+        return;
+    }
     if !is_remote(url) || cover_path(url).is_file() {
         return;
     }

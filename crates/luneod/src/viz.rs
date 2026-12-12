@@ -1,96 +1,90 @@
-//! Music visualizer in the panel's player line (KC 2026-12-12, mockups/visualizer2 "A+C"): the
-//! ring around the cover pulses on the beat, the strip under the line is the song's landscape
-//! (loudness per half second, newest on the right).
+//! Music visualizer in the panel's player line (KC 2026-12-12, mockups/visualizer3 "1 + 4"): an
+//! outrun scene drawn by the GPU (dusk sky, striped sun with the cover in it, a neon grid floor
+//! running toward the viewer), spectrum mountains on the horizon, and the cover flickering like a
+//! worn tape on the beat.
 //!
-//! Built to need few frames: a frame only when something changes (a beat and its fade at 80 and
-//! 160 ms, a new half-second bar), about 4–8 a second. No timer: the analysis runs in the capture
-//! stream's callback and frames are triggered from the audio source's dispatch, which wakes
-//! luneod anyway. No FFT: a low-pass filter finds the bass onsets, the RMS gives the loudness.
+//! Smooth and still cheap: frames follow the compositor's frame callbacks (at most ~60 a second,
+//! a whole fraction of the monitor's rate: 50 on 100 Hz), and each frame draws only the scene over
+//! the card's kept frame (no layout, no text shaping; the shader does the pixels).
 //!
 //! Costs nothing while hidden: the PipeWire capture stream exists only while the panel is open
-//! and the active player plays; closing the panel or pausing drops it. It listens to the player's
-//! own stream (found through the player's process id), falling back to the default sink's monitor.
-//! The stream is passive (keeps no device awake) and never falls back to a microphone. The
-//! landscape only knows the time the panel was open (gaps show as thin marks); a new track
-//! starts it afresh.
+//! and the active player plays; closing the panel stops everything, pausing lets the scene come
+//! to rest and stop. It listens to the player's own stream (found through the player's process
+//! id), falling back to the default sink's monitor. The stream is passive (keeps no device awake)
+//! and never falls back to a microphone.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use calloop::RegistrationToken;
+use calloop::timer::{TimeoutAction, Timer};
 use pipewire as pw;
 use pw::properties::properties;
 use pw::spa;
 
-use crate::app::App;
+use crate::app::{App, Role};
 
 const RATE: u32 = 48000;
-/// Bars of the landscape and the time each stands for.
-pub const SLOTS: usize = 90;
-const SLOT_MS: u64 = 500;
-/// Flash of a beat: full, half (from 80 ms), off (from 160 ms).
-pub const FLASH: [f32; 3] = [1.0, 0.45, 0.0];
-const FLASH_STEP: Duration = Duration::from_millis(80);
+const FFT: usize = 1024;
+/// Spectrum bands for the mountains (log-spaced, 40 Hz … 12 kHz).
+pub const BANDS: usize = 24;
 /// How often to check whether the player moved to another stream.
 const RETARGET: Duration = Duration::from_secs(1);
-/// Loudness shown: this many dB below the recent loudest half second up to it.
-const RANGE_DB: f32 = 15.0;
-/// How fast the scale's top sinks after loud parts (dB per half second): slow, so a quiet
-/// break stays low next to the drop before it.
-const REF_FALL_DB: f32 = 0.1;
+/// A frame callback that never comes (surface hidden, image pool busy): try again after this.
+const WATCHDOG: Duration = Duration::from_millis(250);
 
 #[derive(Default)]
 pub struct State {
     cap: Option<Cap>,
-    /// Track the landscape belongs to.
-    track: String,
-    /// (slot, level 0..1), oldest first, at most the last SLOTS slots.
-    hist: VecDeque<(u64, f32)>,
-    /// Slot being measured (0: none yet).
-    slot: u64,
-    /// Loudest half second of the last moments (dB): the scale follows the music's level.
+    /// Shown spectrum (0..1), loudness and grid position.
+    spec: Vec<f32>,
+    level: f32,
+    phase: f32,
+    /// Spectrum scale top (dB), loudness scale top (dB).
     ref_db: f32,
-    /// Level of the last half second (the ring's rest length).
-    energy: f32,
-    /// Last beat.
+    ref_rms: f32,
     beat: Option<Instant>,
-    /// Flash step of the last frame (FLASH index).
-    shown: usize,
+    /// The animation runs (frames follow frame callbacks); a frame was sent and its callback is due.
+    running: bool,
+    waiting: bool,
+    last: Option<Instant>,
+    next: Option<RegistrationToken>,
+    watchdog: Option<RegistrationToken>,
     checked: Option<Instant>,
     beats: u64,
+    frames: u64,
 }
 
 /// What the player line draws.
 pub struct View<'a> {
-    pub hist: &'a VecDeque<(u64, f32)>,
-    /// The slot being measured: the landscape ends with the one before it.
-    pub slot: u64,
-    pub energy: f32,
-    pub flash: f32,
+    pub spec: &'a [f32],
+    pub level: f32,
+    /// Grid position 0..1, kick envelope 0..1, tape flicker 0..1.
+    pub phase: f32,
+    pub kick: f32,
+    pub vhs: f32,
 }
 
-/// Bass onset detection and loudness, fed by the stream callback.
+/// Bass onsets, loudness and the newest samples, fed by the stream callback.
 #[derive(Default)]
 struct Ana {
     lp1: f32,
     lp2: f32,
-    /// Slow average of the bass energy per buffer, its mean deviation, and the previous buffer's.
     avg: f32,
     dev: f32,
     prev: f32,
-    /// Buffers seen (no beats until the averages settled, ~0.5 s).
     seen: u32,
     last_beat: Option<Instant>,
-    /// A beat since the app last looked.
     beat: bool,
     sumsq: f64,
     n: u64,
+    ring: VecDeque<f32>,
     calls: u64,
 }
 
 impl Ana {
-    /// One buffer of mono samples at `now`.
     fn feed(&mut self, x: &[f32], now: Instant) {
         if x.is_empty() {
             return;
@@ -110,10 +104,9 @@ impl Ana {
         let all = all / x.len() as f32;
         let rising = e > self.prev * 1.1;
         let spaced = self.last_beat.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(280));
-        // An onset: well above the recent average and its usual spread (steady bass or noise
-        // wobbles too), rising, a real part of the sound (hiss has hardly any bass), not silence
-        // (~-50 dBFS), not too soon after the last.
         self.seen = self.seen.saturating_add(1);
+        // An onset: well above the recent average and its usual spread, rising, a real part of
+        // the sound (hiss has hardly any bass), not silence, not too soon after the last.
         if self.seen > 24 && e > self.avg * 2.0 && e > self.avg + 3.0 * self.dev && e > 0.1 * all && e > 1e-5 && rising && spaced {
             self.last_beat = Some(now);
             self.beat = true;
@@ -121,9 +114,11 @@ impl Ana {
         self.dev += 0.08 * ((e - self.avg).abs() - self.dev);
         self.avg += 0.08 * (e - self.avg);
         self.prev = e;
+        self.ring.extend(x.iter().copied());
+        let extra = self.ring.len().saturating_sub(FFT);
+        self.ring.drain(..extra);
     }
 
-    /// RMS since the last call, in dBFS (None: no samples).
     fn take_rms_db(&mut self) -> Option<f32> {
         let n = std::mem::take(&mut self.n);
         let s = std::mem::take(&mut self.sumsq);
@@ -134,8 +129,6 @@ impl Ana {
 struct Cap {
     target: (String, bool),
     ana: Rc<RefCell<Ana>>,
-    /// The stream ended (its target went away: WirePlumber destroys a stream that must not
-    /// reconnect): drop it and look for the player's stream again.
     gone: Rc<std::cell::Cell<bool>>,
     stream: pw::stream::StreamRc,
     listener: Option<pw::stream::StreamListener<()>>,
@@ -149,41 +142,32 @@ impl Drop for Cap {
     }
 }
 
-/// Whether the player line shows the visualizer (layout: round cover with ring, strip below).
+/// Whether the player line shows the visualizer.
 pub fn enabled(app: &App) -> bool {
     app.core.config.panel.visualizer && app.core.audio.is_some()
 }
 
-fn slot_now() -> u64 {
-    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-    ms / SLOT_MS
-}
-
 pub fn view(app: &App) -> View<'_> {
     let v = &app.core.viz;
-    let flash = if v.cap.is_some() { FLASH[v.shown] } else { 0.0 };
-    View { hist: &v.hist, slot: if v.slot == 0 { slot_now() } else { v.slot }, energy: if v.cap.is_some() { v.energy } else { 0.0 }, flash }
+    let since = v.beat.map_or(f32::MAX, |t| t.elapsed().as_secs_f32());
+    View { spec: &v.spec, level: v.level, phase: v.phase, kick: (-since / 0.1).exp(), vhs: (1.0 - since / 0.25).max(0.0) }
 }
 
-/// Panel opened or closed, playback, track or config changed: start or drop the capture.
+/// Panel opened or closed, playback or config changed: start or drop capture and animation.
 pub fn sync(app: &mut App) {
     let open = crate::card::is_open(app);
-    let track = crate::media::track_key(app).unwrap_or_default();
-    if track != app.core.viz.track {
-        let v = &mut app.core.viz;
-        v.track = track;
-        v.hist.clear();
-        v.ref_db = -30.0;
-    }
     let want = open && enabled(app) && crate::media::playing_pid(app).is_some();
-    if want {
-        if app.core.viz.cap.is_none() {
-            connect(app);
-        }
-    } else if app.core.viz.cap.take().is_some() && open {
-        // Paused: the ring rests (the landscape stays).
-        app.core.viz.slot = 0;
-        crate::card::refresh_viz(app);
+    if want && app.core.viz.cap.is_none() {
+        connect(app);
+    }
+    if !want {
+        app.core.viz.cap = None;
+    }
+    if open && enabled(app) {
+        // Playing: run; paused: run until the scene has come to rest.
+        start(app);
+    } else {
+        stop(app);
     }
 }
 
@@ -196,12 +180,8 @@ fn connect(app: &mut App) {
     let Some(t) = target(app) else { return };
     match open_stream(app, &t) {
         Ok(cap) => {
-            let v = &mut app.core.viz;
-            v.cap = Some(cap);
-            v.slot = 0;
-            v.shown = 2;
-            v.beat = None;
-            v.checked = Some(Instant::now());
+            app.core.viz.cap = Some(cap);
+            app.core.viz.checked = Some(Instant::now());
         }
         Err(e) => eprintln!("luneod: visualizer: {e}"),
     }
@@ -291,66 +271,216 @@ fn open_stream(app: &mut App, target: &(String, bool)) -> Result<Cap, String> {
     Ok(Cap { target: target.clone(), ana, gone, stream, listener: Some(listener) })
 }
 
-/// After PipeWire dispatched (stream buffers, registry changes): new bar, beat, flash step or
-/// another stream to follow. Paints only when the picture changed.
+/// After PipeWire dispatched: follow the player to another stream when it moved or went away.
 pub fn after_audio(app: &mut App) {
     let Some(cap) = &app.core.viz.cap else { return };
     let now = Instant::now();
-    // PipeWire reconnected (the old stream belonged to the old connection) or switched off; a
-    // stream whose target went away, or a player that moved to another stream (about once a
-    // second), gets a new one.
     let gone = cap.gone.get() || !enabled(app);
-    if gone || app.core.viz.checked.is_none_or(|t| now.duration_since(t) >= RETARGET) {
-        app.core.viz.checked = Some(now);
-        let cur = cap.target.clone();
-        let want = enabled(app).then(|| target(app)).flatten();
-        if gone || want.as_ref().is_some_and(|w| *w != cur) {
-            app.core.viz.cap = None;
-            if want.is_some() {
-                connect(app);
-            }
-            crate::card::refresh_viz(app);
-            return;
+    if !gone && app.core.viz.checked.is_some_and(|t| now.duration_since(t) < RETARGET) {
+        return;
+    }
+    app.core.viz.checked = Some(now);
+    let cur = cap.target.clone();
+    let want = enabled(app).then(|| target(app)).flatten();
+    if gone || want.as_ref().is_some_and(|w| *w != cur) {
+        app.core.viz.cap = None;
+        if want.is_some() {
+            connect(app);
         }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Animation
+
+fn start(app: &mut App) {
+    if app.core.viz.running {
+        return;
     }
     let v = &mut app.core.viz;
-    let Some(cap) = &v.cap else { return };
-    let mut dirty = false;
-    let (beat, rms) = {
-        let mut a = cap.ana.borrow_mut();
-        let slot = slot_now();
-        let rms = if slot != v.slot {
-            let db = a.take_rms_db();
-            let first = v.slot == 0;
-            let done = std::mem::replace(&mut v.slot, slot);
-            (!first).then_some(db.map(|d| (done, d))).flatten()
-        } else {
-            None
-        };
-        (std::mem::take(&mut a.beat), rms)
-    };
-    if let Some((slot, db)) = rms {
-        v.ref_db = db.max(v.ref_db - REF_FALL_DB).max(-40.0);
-        let level = ((db - (v.ref_db - RANGE_DB)) / RANGE_DB).clamp(0.04, 1.0);
-        v.hist.push_back((slot, level));
-        while v.hist.front().is_some_and(|(s, _)| *s + SLOTS as u64 <= slot) {
-            v.hist.pop_front();
-        }
-        v.energy = level;
-        dirty = true;
+    v.running = true;
+    v.last = None;
+    if v.spec.len() != BANDS {
+        v.spec = vec![0.0; BANDS];
+        v.ref_db = -30.0;
+        v.ref_rms = -20.0;
     }
+    frame(app);
+}
+
+fn stop(app: &mut App) {
+    let v = &mut app.core.viz;
+    v.running = false;
+    v.waiting = false;
+    for t in [v.next.take(), v.watchdog.take()].into_iter().flatten() {
+        app.handle().remove(t);
+    }
+}
+
+/// Advances the scene to now and draws it; the frame callback of this commit paces the next.
+fn frame(app: &mut App) {
+    if let Some(t) = app.core.viz.next.take() {
+        app.handle().remove(t);
+    }
+    if !app.core.viz.running {
+        return;
+    }
+    if !crate::card::is_open(app) {
+        stop(app);
+        return;
+    }
+    let settled = advance(app);
+    app.request_frame(&Role::Card);
+    app.core.viz.waiting = true;
+    app.core.viz.frames += 1;
+    crate::card::refresh_viz(app);
+    if settled {
+        // Paused and at rest: this frame shows the still scene; nothing moves any more.
+        stop(app);
+        return;
+    }
+    if let Some(t) = app.core.viz.watchdog.take() {
+        app.handle().remove(t);
+    }
+    app.core.viz.watchdog = app
+        .handle()
+        .insert_source(Timer::from_duration(WATCHDOG), |_, _, app: &mut App| {
+            app.core.viz.watchdog = None;
+            if app.core.viz.running && app.core.viz.waiting {
+                frame(app);
+            }
+            TimeoutAction::Drop
+        })
+        .ok();
+}
+
+/// The compositor showed the card's last frame: draw the next one so that frames land on a
+/// whole fraction of the monitor's refresh, at most ~60 a second.
+pub fn frame_done(app: &mut App) {
+    let v = &mut app.core.viz;
+    if !v.running || !v.waiting {
+        return;
+    }
+    v.waiting = false;
+    let hz = app
+        .ui
+        .card
+        .output
+        .as_deref()
+        .and_then(|o| app.core.hypr.as_ref()?.model.monitors.iter().find(|m| m.name == o).map(|m| m.refresh))
+        .filter(|r| *r > 1.0)
+        .unwrap_or(60.0);
+    let skip = (hz / 61.0).ceil().max(1.0);
+    let period = 1.0 / hz;
+    // Committed now, a frame shows at the next refresh: wait out the refreshes to skip, with a
+    // little margin before the target one.
+    let wait = (period * (skip - 1.0) - 0.002).max(0.0);
+    if wait <= 0.0 {
+        frame(app);
+        return;
+    }
+    app.core.viz.next = app
+        .handle()
+        .insert_source(Timer::from_duration(Duration::from_secs_f64(wait)), |_, _, app: &mut App| {
+            app.core.viz.next = None;
+            frame(app);
+            TimeoutAction::Drop
+        })
+        .ok();
+}
+
+/// Moves spectrum, loudness and grid on to now. Returns true when nothing plays and the scene
+/// has come to rest.
+fn advance(app: &mut App) -> bool {
+    let now = Instant::now();
+    let v = &mut app.core.viz;
+    let dt = v.last.map_or(1.0 / 60.0, |t| now.duration_since(t).as_secs_f32()).min(0.1);
+    v.last = Some(now);
+    let (goal, rms, beat) = match &v.cap {
+        Some(c) => {
+            let mut a = c.ana.borrow_mut();
+            let goal = (a.ring.len() == FFT).then(|| spectrum(a.ring.iter().copied().collect(), &mut v.ref_db));
+            (goal, a.take_rms_db(), std::mem::take(&mut a.beat))
+        }
+        None => (None, None, false),
+    };
     if beat {
         v.beat = Some(now);
         v.beats += 1;
     }
-    let step = v.beat.map_or(2, |t| ((now.duration_since(t).as_millis() / FLASH_STEP.as_millis()) as usize).min(2));
-    if step != v.shown || beat {
-        v.shown = step;
-        dirty = true;
+    for (i, b) in v.spec.iter_mut().enumerate() {
+        let g = goal.as_ref().map_or(0.0, |g| g[i]);
+        let rate = if g > *b { 25.0 } else { 7.0 };
+        *b += (g - *b) * (dt * rate).min(1.0);
     }
-    if dirty {
-        crate::card::refresh_viz(app);
+    let lvl = match rms {
+        Some(db) => {
+            v.ref_rms = db.max(v.ref_rms - dt * 0.5).max(-40.0);
+            ((db - (v.ref_rms - 18.0)) / 18.0).clamp(0.0, 1.0)
+        }
+        None => 0.0,
+    };
+    v.level += (lvl - v.level) * (dt * 10.0).min(1.0);
+    let kick = v.beat.map_or(0.0, |t| (-now.duration_since(t).as_secs_f32() / 0.1).exp());
+    // The floor runs at a steady pace with a push on every kick; paused it slows to a crawl.
+    let speed = if v.cap.is_some() { 0.55 + kick * 1.4 } else { 0.15 * v.level.max(v.spec.iter().copied().fold(0.0, f32::max)) };
+    v.phase = (v.phase + dt * speed).fract();
+    v.cap.is_none() && kick < 0.01 && v.level < 0.01 && v.spec.iter().all(|b| *b < 0.01)
+}
+
+/// Band levels 0..1 of the last FFT samples: Hann window, magnitudes in dB tilted +3 dB per
+/// octave (music has less energy up high), scaled against the recent loudest band.
+fn spectrum(mut x: Vec<f32>, ref_db: &mut f32) -> Vec<f32> {
+    let n = x.len();
+    for (i, s) in x.iter_mut().enumerate() {
+        *s *= 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / (n - 1) as f32).cos();
     }
+    let mags = fft_mag(&x);
+    let bin_hz = RATE as f32 / n as f32;
+    let full = n as f32 / 4.0;
+    let (lo, hi) = (40f32, 12000f32);
+    let mut dbs = [0f32; BANDS];
+    let mut loudest = f32::MIN;
+    for (k, d) in dbs.iter_mut().enumerate() {
+        let f0 = lo * (hi / lo).powf(k as f32 / BANDS as f32);
+        let f1 = lo * (hi / lo).powf((k + 1) as f32 / BANDS as f32);
+        let b0 = (f0 / bin_hz).floor() as usize;
+        let b1 = ((f1 / bin_hz).ceil() as usize).max(b0 + 1);
+        let m = mags[b0.min(mags.len() - 1)..b1.min(mags.len())].iter().copied().fold(0.0, f32::max);
+        let fc = (f0 * f1).sqrt();
+        *d = 20.0 * (m / full).max(1e-7).log10() + 3.0 * (fc / 1000.0).log2();
+        loudest = loudest.max(*d);
+    }
+    *ref_db = loudest.max(*ref_db - 0.05).max(-40.0);
+    const RANGE: f32 = 45.0;
+    dbs.iter().map(|d| ((d - (*ref_db - RANGE)) / RANGE).clamp(0.0, 1.0)).collect()
+}
+
+/// Magnitudes of the first n/2 bins (iterative radix-2, n a power of two).
+fn fft_mag(x: &[f32]) -> Vec<f32> {
+    let n = x.len();
+    let bits = n.trailing_zeros();
+    let mut re: Vec<f32> = (0..n).map(|i| x[i.reverse_bits() >> (usize::BITS - bits)]).collect();
+    let mut im = vec![0f32; n];
+    let mut len = 2;
+    while len <= n {
+        let ang = -2.0 * std::f32::consts::PI / len as f32;
+        let (wr, wi) = (ang.cos(), ang.sin());
+        for start in (0..n).step_by(len) {
+            let (mut cr, mut ci) = (1f32, 0f32);
+            for k in 0..len / 2 {
+                let (a, b) = (start + k, start + k + len / 2);
+                let (tr, ti) = (re[b] * cr - im[b] * ci, re[b] * ci + im[b] * cr);
+                re[b] = re[a] - tr;
+                im[b] = im[a] - ti;
+                re[a] += tr;
+                im[a] += ti;
+                (cr, ci) = (cr * wr - ci * wi, cr * wi + ci * wr);
+            }
+        }
+        len *= 2;
+    }
+    (0..n / 2).map(|i| (re[i] * re[i] + im[i] * im[i]).sqrt()).collect()
 }
 
 pub fn state(app: &App) -> serde_json::Value {
@@ -358,10 +488,10 @@ pub fn state(app: &App) -> serde_json::Value {
     serde_json::json!({
         "enabled": enabled(app),
         "listening": v.cap.as_ref().map(|c| serde_json::json!({ "target": c.target.0, "sink_monitor": c.target.1, "buffers": c.ana.borrow().calls })),
+        "running": v.running,
+        "frames": v.frames,
         "beats": v.beats,
-        "slots": v.hist.len(),
-        "energy": v.energy,
-        "flash": v.shown,
+        "level": v.level,
     })
 }
 
@@ -415,6 +545,16 @@ mod tests {
             beats += std::mem::take(&mut a.beat) as u32;
         }
         assert!(beats <= 2, "{beats} beats in steady noise");
-        assert!(a.take_rms_db().is_some_and(|d| (-22.0..-18.0).contains(&d)));
+    }
+
+    #[test]
+    fn sine_lands_in_its_band() {
+        let x: Vec<f32> = (0..FFT).map(|i| 0.5 * (2.0 * std::f32::consts::PI * 1000.0 * i as f32 / RATE as f32).sin()).collect();
+        let mut r = -30.0;
+        let b = spectrum(x, &mut r);
+        let k = b.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map(|(k, _)| k).unwrap();
+        let f0 = 40.0 * (12000f32 / 40.0).powf(k as f32 / BANDS as f32);
+        let f1 = 40.0 * (12000f32 / 40.0).powf((k + 1) as f32 / BANDS as f32);
+        assert!(f0 <= 1050.0 && f1 >= 950.0, "band {k}: {f0}..{f1}");
     }
 }

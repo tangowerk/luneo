@@ -248,7 +248,7 @@ fn texts(app: &App, r: Row) -> (String, &'static str) {
         Row::AppScopes => s("Each app in its own scope", "memory per app is visible; when memory runs out, only that app is stopped"),
         Row::PanelShared => s("Keep other windows usable", "a click beside the open panel focuses that window"),
         Row::PanelPreviews => s("Window pictures in the workspaces", "the panel shows each window as a small picture instead of icon and title"),
-        Row::PanelViz => s("Music visualizer in the player", "the ring around the cover pulses on the beat, the line below shows the song's course"),
+        Row::PanelViz => s("Music visualizer in the player", "a synthwave horizon: the sun breathes with the bass, mountains follow the sound, the floor runs on"),
         Row::Crash => s("Tell me when a program crashes", "a toast with the program's name"),
         Row::Power(i) => s(if i == 0 { "Power profile on AC" } else { "Power profile on battery" }, "set when the power source changes"),
     }
@@ -1061,7 +1061,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             "space on/off · del: luneo's default (off)",
         ),
         Some(Row::PanelViz) => (
-            "On: while music plays and the panel is open, the player line listens to the player: the ring around the cover pulses on the beat, the line below shows the loudness of the last 45 seconds. Nothing runs while the panel is closed or the music paused.",
+            "On: while music plays and the panel is open, the player line becomes a synthwave horizon that listens to the player: the sun's stripes breathe with the bass, mountains follow the spectrum, the neon floor runs toward you with a push on every kick, the cover flickers like a worn tape. Nothing runs while the panel is closed; paused, the scene comes to rest and stops.",
             "space on/off · del: luneo's default (on)",
         ),
         Some(Row::PanelShared) => (

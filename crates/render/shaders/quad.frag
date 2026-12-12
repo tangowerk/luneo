@@ -102,7 +102,21 @@ void vector_glyph() {
 
 void image() {
     vec2 uv = (gl_FragCoord.xy - v_b.xy) / v_b.zw;
-    vec4 c = texture(tex[nonuniformEXT(int(v_a.z))], uv);
+    vec4 c;
+    float vhs = v_a.w;
+    if (vhs > 0.0) {
+        // A worn tape on the beat: red and blue drift apart, one line tears sideways, scanlines.
+        float d = vhs * 0.07;
+        float band = fract(vhs * 3.7);
+        if (abs(uv.y - band) < 0.03) uv.x += d * 1.5;
+        int s = int(v_a.z);
+        vec4 m = texture(tex[nonuniformEXT(s)], uv);
+        c = vec4(texture(tex[nonuniformEXT(s)], uv - vec2(d, 0.0)).r, m.g, texture(tex[nonuniformEXT(s)], uv + vec2(d, d * 0.3)).b, m.a);
+        float px = max(v_b.w / 36.0, 1.0);
+        c.rgb *= mod(gl_FragCoord.y, 2.0 * px) < px ? 1.0 : 0.82 - 0.15 * min(vhs, 1.0);
+    } else {
+        c = texture(tex[nonuniformEXT(int(v_a.z))], uv);
+    }
     float cov = v_a.y > 0.0 ? clamp(0.5 - rbox(v_b, v_a.y), 0.0, 1.0) : 1.0;
     o_color = c * (v_color.a * cov);
 }
@@ -170,6 +184,58 @@ void arc() {
     o_color = v_color * clamp(0.5 - d, 0.0, 1.0);
 }
 
+// Outrun scene of the music visualizer: dusk sky, a striped sun, a neon grid floor running
+// toward the viewer and a glowing horizon, inside the rounded box (v_rect, radius v_color.a).
+// v_a = (8, grid phase 0..1, kick 0..1, level 0..1); v_b = sun centre x, y, radius, horizon y.
+void outrun() {
+    vec4 box = v_rect;
+    float cov = clamp(0.5 - rbox(box, v_color.a), 0.0, 1.0);
+    if (cov <= 0.0) { o_color = vec4(0.0); return; }
+    vec3 A = v_color.rgb;
+    vec3 B = vec3(0.84, 0.14, 0.43);
+    vec3 C = mix(A, vec3(1.0, 0.86, 0.55), 0.55);
+    float phase = v_a.y, kick = v_a.z, level = v_a.w;
+    vec2 p = gl_FragCoord.xy;
+    vec2 sc = v_b.xy;
+    float sr = v_b.z, hy = v_b.w;
+    float px = sr / 27.0; // one logical pixel
+    vec3 col;
+    if (p.y < hy) {
+        float u = clamp((p.y - box.y) / max(hy - box.y, 1.0), 0.0, 1.0);
+        col = mix(vec3(0.027, 0.016, 0.04), vec3(0.14, 0.035, 0.12), u);
+        float d = length(p - sc) - sr;
+        col += B * exp(-max(d, 0.0) / (sr * 0.45)) * (0.22 + 0.25 * kick);
+        float su = clamp((p.y - (sc.y - sr)) / (2.0 * sr), 0.0, 1.0);
+        vec3 sun = su < 0.5 ? mix(C, A, su * 2.0) : mix(A, B, su * 2.0 - 1.0);
+        // Six gaps in the lower half, every 5 px, thicker further down and on a kick, drifting down.
+        float rel = (p.y - sc.y - 2.0 * px) / (5.0 * px) - phase * 2.0;
+        float k = floor(rel);
+        float th = (0.8 + (k + phase * 2.0) * 0.45 + kick * 1.4) / 5.0;
+        float inside = clamp(0.5 - d, 0.0, 1.0) * (rel > 0.0 && fract(rel) < th ? 0.0 : 1.0);
+        col = mix(col, sun, inside);
+    } else {
+        float H = max(box.y + box.w - hy, 1.0);
+        float dy = max(p.y - hy, 0.5);
+        col = mix(vec3(0.078, 0.02, 0.1), vec3(0.02, 0.008, 0.03), dy / H);
+        float z = 0.9 * H / dy;
+        float gz = z + phase;
+        float lz = fract(gz);
+        float fz = fwidth(gz);
+        // Nine lines in view: the far ones would only blur into a band.
+        float hline = (1.0 - smoothstep(0.0, fz * 1.2, min(lz, 1.0 - lz))) * (1.0 - smoothstep(3.5, 7.0, z));
+        float vx = box.x + box.z * 0.56;
+        float gx = (p.x - vx) * z / (46.0 * px * 1.5);
+        float lx = fract(gx);
+        float fx = fwidth(gx);
+        float vline = 1.0 - smoothstep(0.0, fx * 1.2, min(lx, 1.0 - lx));
+        float fade = clamp(dy / H * 1.6, 0.0, 1.0);
+        vec3 grid = mix(A, B, 0.2);
+        col += grid * (hline * (0.15 + 0.7 * fade) + vline * 0.45 * (0.15 + 0.85 * fade)) * (0.85 + 0.3 * level);
+    }
+    col += B * exp(-abs(p.y - hy) / (2.2 * px)) * (0.55 + 0.3 * kick);
+    o_color = vec4(col, 1.0) * cov;
+}
+
 void main() {
     if (v_a.x < 0.5) shape();
     else if (v_a.x < 1.5) vector_glyph();
@@ -178,5 +244,6 @@ void main() {
     else if (v_a.x < 4.5) backdrop();
     else if (v_a.x < 5.5) segment();
     else if (v_a.x < 6.5) triangle();
-    else arc();
+    else if (v_a.x < 7.5) arc();
+    else outrun();
 }

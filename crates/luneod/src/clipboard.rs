@@ -589,7 +589,7 @@ fn data_url(src: &str) -> Option<Vec<u8>> {
     base64_decode(b64)
 }
 
-fn base64_decode(s: &str) -> Option<Vec<u8>> {
+pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
     let val = |c: u8| -> Option<u32> {
         Some(match c {
             b'A'..=b'Z' => c - b'A',

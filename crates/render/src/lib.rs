@@ -268,15 +268,19 @@ impl Renderer {
     /// Starts a frame with `kept`'s content already drawn, for additions on top (no layout or
     /// text shaping again). None when the scale differs or an image it drew is gone (trimmed):
     /// paint the whole frame instead.
-    pub fn canvas_from(&mut self, kept: &Kept, scale: f32) -> Option<Canvas<'_>> {
-        if kept.scale != scale || kept.images.iter().any(|(k, slot)| self.c.images.get(k).is_none_or(|e| e.slot != *slot)) {
+    /// `tails` are checked the same way (drawn later with [`Canvas::append`]).
+    pub fn canvas_from(&mut self, kept: &Kept, tails: &[&Kept], scale: f32) -> Option<Canvas<'_>> {
+        let all = || std::iter::once(kept).chain(tails.iter().copied());
+        if all().any(|k| k.scale != scale || k.images.iter().any(|(key, slot)| self.c.images.get(key).is_none_or(|e| e.slot != *slot))) {
             return None;
         }
         self.c.canvases += 1;
         let now = self.c.canvases;
-        for (k, _) in &kept.images {
-            if let Some(e) = self.c.images.get_mut(k) {
-                e.used = now;
+        for k in all() {
+            for (key, _) in &k.images {
+                if let Some(e) = self.c.images.get_mut(key) {
+                    e.used = now;
+                }
             }
         }
         self.c.insts.clear();
@@ -668,16 +672,31 @@ impl Canvas<'_> {
         self.c.insts.len()
     }
 
+    /// Keeps what was drawn from `from` to the end, without clips, to be put on top of another
+    /// frame again ([`Canvas::append`]; check it with [`Renderer::canvas_from`]).
+    pub fn keep_tail(&self, from: usize) -> Kept {
+        let insts = self.c.insts[from.min(self.c.insts.len())..].to_vec();
+        Kept { images: self.images_of(&insts), insts, clips: Vec::new(), scale: self.s }
+    }
+
+    /// Draws a kept tail ([`Canvas::keep_tail`]) again.
+    pub fn append(&mut self, k: &Kept) {
+        self.c.insts.extend_from_slice(&k.insts);
+    }
+
+    fn images_of(&self, insts: &[Inst]) -> Vec<(ImageKey, u32)> {
+        let mut slots: Vec<u32> = insts.iter().filter(|i| i.a[0] == 3.0).map(|i| i.a[2] as u32).collect();
+        slots.sort_unstable();
+        slots.dedup();
+        self.c.images.iter().filter(|(_, e)| slots.binary_search(&e.slot).is_ok()).map(|(k, e)| (*k, e.slot)).collect()
+    }
+
     /// Keeps what was drawn before `mark` (see [`Kept`]). Clip changes after the mark are left
     /// out: call [`Canvas::unclip`] before taking the mark so additions draw unclipped.
     pub fn keep(&self, mark: usize) -> Kept {
         let insts = self.c.insts[..mark.min(self.c.insts.len())].to_vec();
         let clips = self.c.clips.iter().filter(|(at, _)| *at as usize <= mark).copied().collect();
-        let mut slots: Vec<u32> = insts.iter().filter(|i| i.a[0] == 3.0).map(|i| i.a[2] as u32).collect();
-        slots.sort_unstable();
-        slots.dedup();
-        let images = self.c.images.iter().filter(|(_, e)| slots.binary_search(&e.slot).is_ok()).map(|(k, e)| (*k, e.slot)).collect();
-        Kept { insts, clips, images, scale: self.s }
+        Kept { images: self.images_of(&insts), insts, clips, scale: self.s }
     }
 
     /// Throws away everything drawn since `mark` (content that turned out not to fit).
@@ -738,6 +757,13 @@ impl Canvas<'_> {
     /// Draws image `key` into the box (placed on whole physical pixels), corners rounded by
     /// `r`. Returns false (and notes it as missing) when the image isn't there yet.
     pub fn image(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, key: u64) -> bool {
+        self.image_fx(x, y, w, h, r, key, 0.0)
+    }
+
+    /// As [`Canvas::image`] with a worn-tape look of strength `vhs` (0: none; colour channels
+    /// drift apart, scanlines, one torn line whose place follows the value).
+    #[allow(clippy::too_many_arguments)]
+    pub fn image_fx(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, key: u64, vhs: f32) -> bool {
         let (pw, ph) = self.image_px(w, h);
         let k = (key, pw, ph);
         let now = self.c.canvases;
@@ -751,7 +777,7 @@ impl Canvas<'_> {
         let s = self.s;
         let b = [((x + self.dx) * s).round(), ((y + self.dy) * s).round(), pw as f32, ph as f32];
         let a = self.alpha;
-        self.c.insts.push(Inst { rect: b, color: [a, a, a, a], a: [3.0, r * s, e.slot as f32, 0.0], b });
+        self.c.insts.push(Inst { rect: b, color: [a, a, a, a], a: [3.0, r * s, e.slot as f32, vhs.max(0.0)], b });
         true
     }
 
@@ -767,6 +793,19 @@ impl Canvas<'_> {
 
     pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, c: Rgba) {
         self.shape(x, y, w, h, 0.0, 0.0, 0.0, c);
+    }
+
+    /// The music visualizer's outrun scene over the rounded box: dusk sky, a striped sun at
+    /// `sun` (x, y, radius), a neon grid floor below `horizon` running toward the viewer
+    /// (`phase` 0..1 per grid line), glowing horizon. `kick` and `level` (0..1) make it pulse.
+    #[allow(clippy::too_many_arguments)]
+    pub fn outrun(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, accent: Rgba, phase: f32, kick: f32, level: f32, sun: (f32, f32, f32), horizon: f32) {
+        let s = self.s;
+        let (dx, dy) = (self.dx, self.dy);
+        let rect = [(x + dx) * s, (y + dy) * s, w * s, h * s];
+        let color = [accent.0 as f32 / 255.0, accent.1 as f32 / 255.0, accent.2 as f32 / 255.0, r * s];
+        let b = [(sun.0 + dx) * s, (sun.1 + dy) * s, sun.2 * s, (horizon + dy) * s];
+        self.c.insts.push(Inst { rect, color, a: [8.0, phase, kick, level], b });
     }
 
     /// Line from (x0, y0) to (x1, y1) of width `w` with round caps.

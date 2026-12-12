@@ -739,67 +739,107 @@ pub(crate) fn selection(c: &mut Canvas, t: &Theme, mark: usize, x: f32, y: f32, 
 
 /// Ring of the visualizer around the cover: spokes from `RING_GAP` outside the cover, up to
 /// `RING_LEN` long.
-const RING_GAP: f32 = 3.0;
-const RING_LEN: f32 = 11.0;
-const STRIP_H: f32 = 14.0;
+/// Height of the player line with the visualizer (the outrun scene needs room for sky and floor).
+pub const VIZ_H: f32 = 112.0;
+/// Sun and cover radius of the scene (logical px).
+const SUN_R: f32 = 27.0;
+const COVER_R: f32 = 17.0;
+/// The scene's magenta (the shader mixes the theme accent toward it).
+const NEON: luneo_render::Rgba = luneo_render::Rgba(214, 36, 110, 255);
 
-/// Where the visualizer of a media row at (x, y, w) draws: ring centre and inner radius, strip box.
+/// Where the visualizer of a player line draws (KC 2026-12-12, mockups/visualizer3 "1 + 4").
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VizGeo {
-    ring: (f32, f32, f32),
-    strip: [f32; 4],
+    /// The scene box (inside the block's border) and its corner radius.
+    pub box_: [f32; 4],
+    pub radius: f32,
+    /// Sun centre (the cover sits in it) and horizon.
+    pub sun: (f32, f32),
+    pub horizon: f32,
+    /// Cover image (None: a music glyph).
+    pub cover: Option<u64>,
 }
 
-pub fn viz_geo(t: &Theme, x: f32, y: f32, w: f32) -> VizGeo {
-    let (pad, s, room) = (t.pad, 36.0, RING_GAP + RING_LEN);
-    let line_h = s + 2.0 * room + pad;
-    let (cx, cy) = (x + pad * 0.5 + room, y + pad * 0.5 + room);
-    VizGeo { ring: (cx + s / 2.0, cy + s / 2.0, s / 2.0 + RING_GAP), strip: [x + pad, y + line_h, w - 2.0 * pad, STRIP_H] }
+/// The visualizer's place in a player line block at (x, y, w, h).
+pub fn viz_geo(t: &Theme, v: &crate::media::View, x: f32, y: f32, w: f32, h: f32) -> VizGeo {
+    let b = t.border.max(1.0);
+    let horizon = y + h * 0.6;
+    VizGeo { box_: [x + b, y + b, w - 2.0 * b, h - 2.0 * b], radius: (t.radius - b).max(0.0), sun: (x + 46.0, horizon - 20.0), horizon, cover: v.cover }
 }
 
-/// The visualizer of a media row (drawn last, over the row: the card keeps everything under it
-/// and redraws only this when the visualizer changes).
-pub fn viz_paint(c: &mut Canvas, t: &Theme, g: &VizGeo, v: &crate::viz::View) {
-    viz_ring(c, t, v, g.ring.0, g.ring.1, g.ring.2);
-    viz_strip(c, t, v, g.strip[0], g.strip[1], g.strip[2], g.strip[3]);
-}
-
-/// Media row: cover, title and artist, previous / play-pause / next. With `viz` (the visualizer
-/// on) the cover is round with room for a ring of spokes and a spectrum strip under the line,
-/// which [`viz_paint`] draws. Returns its height.
-pub fn media_row(
-    c: &mut Canvas,
-    t: &Theme,
-    v: &crate::media::View,
-    x: f32,
-    y: f32,
-    w: f32,
-    viz: bool,
-    hits: &mut Hits,
-) -> f32 {
-    use crate::media::Cmd;
-    let pad = t.pad;
-    let (s, line_h, cx, cy, r) = match viz {
-        // Round cover; the ring needs room on every side.
-        true => {
-            let s = 36.0;
-            let room = RING_GAP + RING_LEN;
-            let line_h = s + 2.0 * room + pad;
-            (s, line_h, x + pad * 0.5 + room, y + pad * 0.5 + room, s / 2.0)
-        }
-        false => (40.0, 40.0 + 2.0 * pad, x + pad, y + pad, (t.radius * 0.5).min(8.0)),
-    };
-    let h = if viz { line_h + STRIP_H + pad * 0.75 } else { line_h };
-    c.rrect(cx, cy, s, s, r, t.surface_2);
-    if !v.cover.is_some_and(|k| c.image(cx, cy, s, s, r, k)) {
-        let g = "\u{f075a}";
-        let gw = c.measure(g, icon(18.0));
-        c.text(cx + (s - gw) / 2.0, cy + s / 2.0, g, icon(18.0), t.muted);
+/// The moving part, under the line's text: outrun scene, spectrum mountains on the horizon and
+/// the cover with its tape flicker on the beat.
+pub fn viz_scene(c: &mut Canvas, t: &Theme, g: &VizGeo, v: &crate::viz::View) {
+    let [x, y, w, h] = g.box_;
+    let sr = SUN_R + v.level * 2.0;
+    c.outrun(x, y, w, h, g.radius, t.accent, v.phase, v.kick, v.level, (g.sun.0, g.sun.1, sr), g.horizon);
+    // Mountains: the spectrum mirrored around the vanishing point, low in the middle.
+    const M: usize = 48;
+    let vx = x + w * 0.56;
+    let hy = g.horizon;
+    let n = v.spec.len().max(1);
+    let pts: Vec<(f32, f32)> = (0..=M)
+        .map(|i| {
+            let px = x + i as f32 / M as f32 * w;
+            let d = ((px - vx).abs() / (w * 0.5)).min(1.0);
+            let band = ((d * n as f32 * 0.9) as usize).min(n - 1);
+            let shape = 0.55 + 0.45 * (i as f32 * 1.7).sin().powi(2);
+            // Low in front of the sun, so it stays a sun.
+            let near = ((px - g.sun.0).abs() / (SUN_R + 14.0)).clamp(0.0, 1.0);
+            let sun = 0.3 + 0.7 * near * near;
+            (px, hy - (3.0 + v.spec.get(band).copied().unwrap_or(0.0) * 30.0 * shape * sun))
+        })
+        .collect();
+    // Opaque and a little overlapping: anti-aliased edges of neighbours would leave seams.
+    let rock = luneo_render::Rgba(24, 8, 32, 255);
+    for p in pts.windows(2) {
+        let ((x0, y0), (x1, y1)) = (p[0], p[1]);
+        let (a, b) = (x0 - 0.5, x1 + 0.5);
+        c.triangle([(a, hy + 1.0), (a, y0), (b, y1)], rock);
+        c.triangle([(a, hy + 1.0), (b, y1), (b, hy + 1.0)], rock);
     }
-    // Buttons from the right: next, play/pause, previous.
-    let mid = y + line_h / 2.0;
+    let glow = luneo_render::Rgba(NEON.0, NEON.1, NEON.2, 60);
+    for p in pts.windows(2) {
+        c.line(p[0].0, p[0].1, p[1].0, p[1].1, 4.0, glow);
+    }
+    for p in pts.windows(2) {
+        c.line(p[0].0, p[0].1, p[1].0, p[1].1, 1.4, NEON);
+    }
+    // The cover in the sun.
+    let (cx, cy, r) = (g.sun.0, g.sun.1, COVER_R);
+    c.rrect(cx - r - 1.5, cy - r - 1.5, 2.0 * r + 3.0, 2.0 * r + 3.0, r + 1.5, luneo_render::Rgba(0, 0, 0, 110));
+    let vhs = if v.vhs > 0.01 { v.vhs } else { 0.0 };
+    if !g.cover.is_some_and(|k| c.image_fx(cx - r, cy - r, 2.0 * r, 2.0 * r, r, k, vhs)) {
+        c.rrect(cx - r, cy - r, 2.0 * r, 2.0 * r, r, t.surface_2);
+        let gl = "\u{f075a}";
+        let gw = c.measure(gl, icon(16.0));
+        c.text(cx - gw / 2.0, cy, gl, icon(16.0), t.muted);
+    }
+}
+
+/// Title, artist and buttons over the scene (kept between visualizer frames).
+pub fn viz_line(c: &mut Canvas, t: &Theme, v: &crate::media::View, g: &VizGeo, hits: &mut Hits) {
+    let [x, y, w, _] = g.box_;
+    let mid = y + 40.0;
+    let bx = media_buttons(c, t, v, x, w, mid, hits);
+    let tx = g.sun.0 + SUN_R + 16.0;
+    let tw = bx - 6.0 - tx;
+    // A soft shade keeps the text readable over the mountains.
+    let tf = ui(t, t.fs_body, true);
+    let af = ui(t, t.fs_small, false);
+    let title = if v.title.is_empty() { &v.player } else { &v.title };
+    let sub = if v.artist.is_empty() { &v.player } else { &v.artist };
+    let ww = c.measure(title, tf).max(c.measure(sub, af)).min(tw);
+    c.shadow(tx - 8.0, mid - 20.0, ww + 16.0, 40.0, 12.0, 10.0, luneo_render::Rgba(4, 1, 8, 215));
+    media_titles(c, t, v, tx, tw, mid);
+}
+
+/// Previous / play-pause / next (and repeat) from the right edge of (x, w), centred on `mid`.
+/// Returns the left edge of the leftmost button.
+fn media_buttons(c: &mut Canvas, t: &Theme, v: &crate::media::View, x: f32, w: f32, mid: f32, hits: &mut Hits) -> f32 {
+    use crate::media::Cmd;
     let bs = 30.0;
-    let mut bx = x + w - pad - bs;
+    let mut bx = x + w - t.pad - bs;
     for (glyph, cmd) in [("\u{f04ad}", Cmd::Next), (if v.playing { "\u{f03e4}" } else { "\u{f040a}" }, Cmd::PlayPause), ("\u{f04ae}", Cmd::Previous)] {
         let f = icon(if cmd == Cmd::PlayPause { 20.0 } else { 16.0 });
         let gw = c.measure(glyph, f);
@@ -821,8 +861,11 @@ pub fn media_row(
         hits.push(bx, mid - bs / 2.0, bs, bs, Hit::Media(Cmd::Repeat));
         bx -= bs + 2.0;
     }
-    let tx = cx + s + if viz { RING_GAP + RING_LEN + 8.0 } else { 12.0 };
-    let tw = bx + bs - 6.0 - tx;
+    bx + bs
+}
+
+/// Title and artist (else the player's name) at `tx` in width `tw`, centred on `mid`.
+fn media_titles(c: &mut Canvas, t: &Theme, v: &crate::media::View, tx: f32, tw: f32, mid: f32) {
     let tf = ui(t, t.fs_body, true);
     let af = ui(t, t.fs_small, false);
     let title = if v.title.is_empty() { v.player.clone() } else { v.title.clone() };
@@ -831,51 +874,24 @@ pub fn media_row(
     c.text(tx, mid - t.fs_body * 0.62, &tl, tf, t.text);
     let sl = fit(c, &sub, af, tw);
     c.text(tx, mid + t.fs_small * 0.78, &sl, af, t.muted);
+}
+
+/// Media row: cover, title and artist, previous / play-pause / next. Returns its height.
+pub fn media_row(c: &mut Canvas, t: &Theme, v: &crate::media::View, x: f32, y: f32, w: f32, hits: &mut Hits) -> f32 {
+    let pad = t.pad;
+    let (s, cx, cy, r) = (40.0, x + pad, y + pad, (t.radius * 0.5).min(8.0));
+    let h = s + 2.0 * pad;
+    c.rrect(cx, cy, s, s, r, t.surface_2);
+    if !v.cover.is_some_and(|k| c.image(cx, cy, s, s, r, k)) {
+        let g = "\u{f075a}";
+        let gw = c.measure(g, icon(18.0));
+        c.text(cx + (s - gw) / 2.0, cy + s / 2.0, g, icon(18.0), t.muted);
+    }
+    let mid = y + h / 2.0;
+    let bx = media_buttons(c, t, v, x, w, mid, hits);
+    let tx = cx + s + 12.0;
+    media_titles(c, t, v, tx, bx - 6.0 - tx, mid);
     h
-}
-
-/// Accent with the alpha of a level: faint at rest, full when loud.
-fn viz_col(t: &Theme, v: f32) -> luneo_render::Rgba {
-    let a = t.accent;
-    luneo_render::Rgba(a.0, a.1, a.2, ((0.35 + 0.65 * v.clamp(0.0, 1.0)) * a.3 as f32) as u8)
-}
-
-/// Spokes around (cx, cy) from radius `r0`: their rest length is the current loudness, a beat
-/// flashes them out (every other spoke a little less, so the flash has a texture).
-fn viz_ring(c: &mut Canvas, t: &Theme, view: &crate::viz::View, cx: f32, cy: f32, r0: f32) {
-    const SPOKES: usize = 48;
-    for i in 0..SPOKES {
-        let a = i as f32 / SPOKES as f32 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
-        let v = (view.energy * 0.55 + view.flash * 0.45 * if i % 2 == 1 { 0.8 } else { 1.0 }).min(1.0);
-        let len = 1.5 + v * RING_LEN;
-        let (dx, dy) = (a.cos(), a.sin());
-        c.line(cx + dx * r0, cy + dy * r0, cx + dx * (r0 + len), cy + dy * (r0 + len), 2.0, viz_col(t, v));
-    }
-}
-
-/// The song's landscape across (x, y, w, h): one bar per half second, centred like a waveform,
-/// the newest on the right in full accent; time the panel was closed shows as thin marks.
-fn viz_strip(c: &mut Canvas, t: &Theme, view: &crate::viz::View, x: f32, y: f32, w: f32, h: f32) {
-    let n = crate::viz::SLOTS;
-    let gap = 2.0;
-    let bw = (w - gap * (n - 1) as f32) / n as f32;
-    if bw <= 0.5 {
-        return;
-    }
-    let a = t.accent;
-    let first = view.slot.saturating_sub(n as u64);
-    for k in 0..n {
-        let slot = first + k as u64;
-        let bx = x + k as f32 * (bw + gap);
-        match view.hist.iter().rev().find(|(s, _)| *s == slot) {
-            Some(&(_, v)) => {
-                let bh = (v * h).max(2.0);
-                let col = if k == n - 1 { a } else { luneo_render::Rgba(a.0, a.1, a.2, ((0.25 + 0.55 * v) * a.3 as f32) as u8) };
-                c.rrect(bx, y + (h - bh) / 2.0, bw, bh, (bw / 2.0).min(2.0), col);
-            }
-            None => c.rrect(bx, y + h / 2.0 - 1.0, bw, 2.0, 1.0, luneo_render::Rgba(a.0, a.1, a.2, (0.12 * a.3 as f32) as u8)),
-        }
-    }
 }
 
 /// Scroll state of the card's notifications (logical px), written back by each paint.
