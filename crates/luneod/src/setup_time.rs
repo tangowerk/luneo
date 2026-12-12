@@ -117,13 +117,18 @@ unsafe extern "C" {
 }
 
 /// After a zone change: glibc keeps the zone it read first (localtime_r never re-reads
-/// /etc/localtime), so point TZ at the file under a different spelling and re-read it.
+/// /etc/localtime) and reloads only when TZ names a different file; ":/etc/localtime" counts as
+/// the same name as the default. So point TZ at the zone file the link resolves to now.
 fn reload_zone() {
-    let next = if std::env::var("TZ").as_deref() == Ok(":/etc/localtime") { "/etc/localtime" } else { ":/etc/localtime" };
+    let Ok(path) = std::fs::canonicalize("/etc/localtime") else { return };
+    set_tz(&format!(":{}", path.display()));
+}
+
+fn set_tz(tz: &str) {
     // SAFETY: setenv while other threads may read the environment is a known hazard; this runs
     // only right after the user changed the zone here, on the loop thread.
     unsafe {
-        std::env::set_var("TZ", next);
+        std::env::set_var("TZ", tz);
         tzset();
     }
 }
@@ -538,5 +543,19 @@ mod tests {
         assert_eq!(matches(&z, "berl")[0], "Europe/Berlin");
         assert_eq!(matches(&z, "new york"), vec!["America/New_York".to_string()]);
         assert_eq!(matches(&z, "europe").len(), 2);
+    }
+
+    #[test]
+    fn zone_reload_follows_tz() {
+        let off = || unsafe {
+            let t = libc::time(std::ptr::null_mut());
+            let mut tm: libc::tm = std::mem::zeroed();
+            libc::localtime_r(&t, &mut tm);
+            tm.tm_gmtoff
+        };
+        set_tz(":/usr/share/zoneinfo/Asia/Tokyo");
+        assert_eq!(off(), 9 * 3600);
+        set_tz(":/usr/share/zoneinfo/Etc/UTC");
+        assert_eq!(off(), 0);
     }
 }
