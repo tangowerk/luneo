@@ -2014,11 +2014,47 @@ fn search(app: &mut App) {
     }
     if fuzzy && !picker {
         results = grouped(results);
+        files_up(&mut results, &q, app.ui.files.hits.first().map_or(0, |h| h.score));
     }
     p.results = results;
     p.sel = 0;
     p.scroll = 0;
     skip_idle(p);
+}
+
+/// Files come last unless they fit well: a query that looks like a file name (a dot or a slash)
+/// puts them before every group, a whole or leading name match before the first group whose best
+/// hit doesn't hold all the query's words, so they are not buried under weak hits spread over long
+/// action summaries.
+fn files_up(results: &mut Vec<Entry>, q: &str, best: i32) {
+    let looks_like_path = q.contains('.') || q.contains('/');
+    if !looks_like_path && best < 60 {
+        return;
+    }
+    let files: Vec<Entry> = results.iter().filter(|e| e.kind == Kind::File).cloned().collect();
+    if files.is_empty() {
+        return;
+    }
+    results.retain(|e| e.kind != Kind::File);
+    let words: Vec<String> = q.to_lowercase().split_whitespace().map(str::to_string).collect();
+    let strong = |e: &Entry| {
+        let hay = e.hay.to_lowercase();
+        words.iter().all(|w| hay.contains(w.as_str()))
+    };
+    // Before the first group that leads with a weak (spread out) hit; a path-like query before all.
+    let mut at = results.len();
+    let mut last = None;
+    for (i, e) in results.iter().enumerate() {
+        if e.group.is_empty() || last.as_ref() == Some(&e.group) {
+            continue;
+        }
+        last = Some(e.group.clone());
+        if looks_like_path || !strong(e) {
+            at = i;
+            break;
+        }
+    }
+    results.splice(at..at, files);
 }
 
 /// Char indices of `word` in `title` (case ignored), for highlighting.

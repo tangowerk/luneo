@@ -36,6 +36,8 @@ pub struct Hit {
     /// Its folder, home as ~.
     pub dir: String,
     pub is_dir: bool,
+    /// How well the name matches (100 whole name, 60 starts with it, …).
+    pub score: i32,
 }
 
 #[derive(Default)]
@@ -178,7 +180,8 @@ pub fn walk(roots: &[PathBuf], q: &str, hidden: bool, seq: &AtomicU64, g: u64) -
                             score += 15;
                         }
                         let dir = short(path.parent().unwrap_or(Path::new("/")));
-                        found.push((score, Hit { path, name, dir, is_dir }));
+                        let name_s = name_score(&lower, &last).unwrap_or(0);
+                        found.push((score, Hit { path, name, dir, is_dir, score: name_s }));
                     }
                 }
                 if is_dir && !ft.is_symlink() {
@@ -207,9 +210,68 @@ pub fn open(app: &App, path: &str, folder: bool) -> Result<String, String> {
         return Err(format!("{path} doesn't exist (any more)"));
     }
     let target = if folder && !p.is_dir() { p.parent().unwrap_or(p) } else { p };
-    let q = target.to_string_lossy().replace('\'', "'\\''");
-    crate::ui::exec(app, &format!("xdg-open '{q}'"))?;
+    let q = quote(&target.to_string_lossy());
+    // A terminal app as the default (vim.desktop for text): xdg-open would start it without a
+    // terminal and it ends at once, so it gets one here.
+    let cmd = match terminal_default(target) {
+        Some(exec) => crate::spawn::terminal_cmd(&format!("xdg-terminal-exec {}", fill(&exec, &q))),
+        None => format!("xdg-open {q}"),
+    };
+    crate::ui::exec(app, &cmd)?;
     Ok(format!("opened {}", short(target)))
+}
+
+fn quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// The desktop entry's Exec with the file in place of its field codes.
+fn fill(exec: &str, q: &str) -> String {
+    let mut placed = false;
+    let mut out: Vec<String> = Vec::new();
+    for w in exec.split_whitespace() {
+        match w {
+            "%f" | "%F" | "%u" | "%U" => {
+                out.push(q.to_string());
+                placed = true;
+            }
+            w if w.len() == 2 && w.starts_with('%') => {}
+            w => out.push(w.to_string()),
+        }
+    }
+    if !placed {
+        out.push(q.to_string());
+    }
+    out.join(" ")
+}
+
+/// Exec of the default app for the file's type when that app runs in a terminal.
+fn terminal_default(path: &Path) -> Option<String> {
+    let run = |args: &[&std::ffi::OsStr]| {
+        let o = std::process::Command::new("xdg-mime").args(args).output().ok()?;
+        let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+        (o.status.success() && !s.is_empty()).then_some(s)
+    };
+    let mime = run(&["query".as_ref(), "filetype".as_ref(), path.as_os_str()])?;
+    let id = run(&["query".as_ref(), "default".as_ref(), mime.as_ref()])?;
+    let id = id.split(';').next()?.to_string();
+    let file = crate::notify::data_dirs().into_iter().map(|d| d.join("applications").join(&id)).find(|f| f.is_file())?;
+    let text = std::fs::read_to_string(file).ok()?;
+    let mut in_entry = false;
+    let (mut term, mut exec) = (false, None);
+    for line in text.lines() {
+        let l = line.trim();
+        if l.starts_with('[') {
+            in_entry = l == "[Desktop Entry]";
+        } else if in_entry {
+            if let Some(v) = l.strip_prefix("Terminal=") {
+                term = v.trim() == "true";
+            } else if let Some(v) = l.strip_prefix("Exec=") {
+                exec = Some(v.trim().to_string());
+            }
+        }
+    }
+    if term { exec } else { None }
 }
 
 pub fn state(app: &App) -> Json {
