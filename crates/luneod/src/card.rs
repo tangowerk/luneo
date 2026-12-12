@@ -360,6 +360,11 @@ fn clock_now() -> ((String, String), u32) {
     ((time, crate::saver::clock_text().1), sec)
 }
 
+/// The time zone changed (Setup → Date & time): show the new time now, not at the next minute.
+pub fn clock_changed(app: &mut App) {
+    app.ui.card.clock = clock_now().0;
+}
+
 fn start_ticks(app: &mut App) {
     stop_ticks(app);
     let (clock, sec) = clock_now();

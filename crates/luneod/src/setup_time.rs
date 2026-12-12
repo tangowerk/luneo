@@ -157,6 +157,7 @@ fn run(app: &mut App, args: &[&str], what: &str, zone_change: bool) {
             if code == Some(0) {
                 if zone_change {
                     reload_zone();
+                    crate::card::clock_changed(app);
                 }
                 note(app, &format!("{what_done}: done"), false);
             } else {
