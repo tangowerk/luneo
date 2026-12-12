@@ -137,7 +137,7 @@ const fn nav(id: &'static str, label: &'static str, topic: &'static str, hypr: b
     Nav { id, label, topic, hypr }
 }
 
-const NAV: [Nav; 25] = [
+const NAV: [Nav; 26] = [
     nav("windows", "Windows", "Look", true),
     nav("effects", "Effects", "", false),
     nav("animations", "Animations", "", false),
@@ -158,7 +158,8 @@ const NAV: [Nav; 25] = [
     nav("agents", "Agents", "", false),
     nav("dictation", "Dictation", "", false),
     nav("whatsapp", "WhatsApp", "", false),
-    nav("session", "Programs & drives", "System", false),
+    nav("apps", "Default apps", "System", false),
+    nav("session", "Programs & drives", "", false),
     nav("autostart", "Autostart", "", false),
     nav("env", "Environment", "", false),
     nav("fingerprint", "Fingerprint", "", false),
@@ -277,6 +278,8 @@ pub struct State {
     pub system: crate::setup_system::Page,
     /// Battery & fingerprint page (B-025).
     pub device: crate::setup_device::Page,
+    /// Default apps page (B-121).
+    pub apps: crate::setup_apps::Page,
     /// Idle page (B-059).
     pub idle: crate::setup_idle::Page,
     /// Dictation page (B-061).
@@ -310,6 +313,10 @@ fn whatsapp_page(app: &App) -> bool {
 
 fn ai_page(app: &App) -> bool {
     unfiltered_page(app, &["ai"])
+}
+
+fn apps_page(app: &App) -> bool {
+    unfiltered_page(app, &["apps"])
 }
 
 fn device_page(app: &App) -> bool {
@@ -826,6 +833,7 @@ pub fn enter(app: &mut App) {
     crate::setup_lists::load(app, id);
     crate::setup_system::load(app, id);
     crate::setup_device::load(app, id);
+    crate::setup_apps::load(app, id);
     let s = &mut app.ui.setup;
     s.edit = None;
     s.focus = Focus::List;
@@ -885,6 +893,7 @@ fn link_opts(app: &App) -> Vec<Opt> {
             "whatsapp" => crate::setup_whatsapp::search(app),
             "ai" => crate::setup_ai::search(app),
             "battery" | "fingerprint" => crate::setup_device::search(app, n.id),
+            "apps" => crate::setup_apps::search(app),
             "animations" => crate::setup_anim::search(app),
             _ => continue,
         };
@@ -917,6 +926,7 @@ fn open_link(app: &mut App, nav: &str, row: usize) {
         "whatsapp" => crate::setup_whatsapp::select(app, row),
         "ai" => crate::setup_ai::select(app, row),
         "battery" | "fingerprint" => crate::setup_device::select(app, row),
+        "apps" => crate::setup_apps::select(app, row),
         "animations" => crate::setup_anim::select(app, row),
         _ => {}
     }
@@ -948,6 +958,7 @@ fn open_page(app: &mut App, i: usize) {
     }
     crate::setup_system::load(app, NAV[i].id);
     crate::setup_device::load(app, NAV[i].id);
+    crate::setup_apps::load(app, NAV[i].id);
 }
 
 /// Indices of the shown options.
@@ -1379,6 +1390,13 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
         }
         return crate::setup_device::key(app, k);
     }
+    if apps_page(app) && app.ui.setup.focus != Focus::Nav {
+        if matches!(k.sym, Keysym::Tab | Keysym::ISO_Left_Tab) {
+            app.ui.setup.focus = Focus::Nav;
+            return true;
+        }
+        return crate::setup_apps::key(app, k);
+    }
     if system_page(app) && app.ui.setup.focus != Focus::Nav {
         if matches!(k.sym, Keysym::Tab | Keysym::ISO_Left_Tab | Keysym::Left) {
             app.ui.setup.focus = Focus::Nav;
@@ -1467,6 +1485,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                 crate::setup_lists::load(app, id);
                 crate::setup_system::load(app, id);
                 crate::setup_device::load(app, id);
+                crate::setup_apps::load(app, id);
                 return true;
             }
         }
@@ -1740,6 +1759,11 @@ pub fn click(app: &mut App, hit: &Hit, x: f32, y: f32) {
         crate::setup_device::click(app, hit);
         return;
     }
+    if apps_page(app) && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_)) {
+        app.ui.setup.focus = Focus::List;
+        crate::setup_apps::click(app, hit);
+        return;
+    }
     if system_page(app) && matches!(hit, Hit::SetupRow(_)) {
         app.ui.setup.focus = Focus::List;
         crate::setup_system::click(app, hit);
@@ -1838,6 +1862,9 @@ pub fn scroll(app: &mut App, rows_delta: i64) {
     if device_page(app) {
         return crate::setup_device::scroll(app, rows_delta);
     }
+    if apps_page(app) {
+        return crate::setup_apps::scroll(app, rows_delta);
+    }
     let s = &mut app.ui.setup;
     if let Some(Edit::Menu(items, sel)) = s.edit.as_mut() {
         *sel = (*sel as i64 + rows_delta).clamp(0, items.len() as i64 - 1) as usize;
@@ -1917,6 +1944,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     let system_counts = crate::setup_system::counts(app);
     let battery_counts = crate::setup_device::counts(app, "battery");
     let finger_counts = crate::setup_device::counts(app, "fingerprint");
+    let apps_counts = crate::setup_apps::counts(app);
     let list_count = |id: &str| {
         if id == "animations" {
             return Some(anim_counts);
@@ -1938,6 +1966,9 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         }
         if id == "system" {
             return Some(system_counts);
+        }
+        if id == "apps" {
+            return Some(apps_counts);
         }
         if id == "battery" {
             return Some(battery_counts);
@@ -2047,6 +2078,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     }
     if device_page(app) {
         crate::setup_device::paint(c, t, app, lx, y, lw, h, hits);
+        return;
+    }
+    if apps_page(app) {
+        crate::setup_apps::paint(c, t, app, lx, y, lw, h, hits);
         return;
     }
     let full_h = h;
@@ -2575,6 +2610,9 @@ pub fn hint(app: &App) -> &'static str {
     if device_page(app) && app.ui.setup.focus != Focus::Nav {
         return crate::setup_device::hint(app);
     }
+    if apps_page(app) && app.ui.setup.focus != Focus::Nav {
+        return crate::setup_apps::hint(app);
+    }
     match &app.ui.setup.edit {
         Some(Edit::Text(_)) => "type · enter apply · esc cancel",
         Some(Edit::Menu(..)) => "↑↓ choose · enter apply · type a letter to jump · esc cancel",
@@ -2612,6 +2650,7 @@ pub fn state(app: &App) -> Json {
         "ai": crate::setup_ai::state(app),
         "system": crate::setup_system::state(app),
         "device": crate::setup_device::state(app),
+        "apps": crate::setup_apps::state(app),
     })
 }
 

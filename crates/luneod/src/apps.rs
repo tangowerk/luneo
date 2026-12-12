@@ -22,6 +22,10 @@ pub struct Entry {
     pub actions: Vec<(String, String)>,
     /// `Categories=` has TerminalEmulator: Enter opens a new window rather than focusing one.
     pub terminal: bool,
+    /// `MimeType=`: the file types it opens (B-121).
+    pub mimes: Vec<String>,
+    /// `Terminal=true`: runs inside a terminal.
+    pub term_app: bool,
 }
 
 #[derive(Default)]
@@ -153,6 +157,8 @@ pub fn parse(id: &str, text: &str, desktops: &[String]) -> Option<Entry> {
         wm_class: String::new(),
         terminal: false,
         actions: Vec::new(),
+        mimes: Vec::new(),
+        term_app: false,
     };
     let (mut kind, mut hidden, mut only, mut not) = (String::new(), false, None::<String>, None::<String>);
     let mut action_ids: Vec<String> = Vec::new();
@@ -177,6 +183,8 @@ pub fn parse(id: &str, text: &str, desktops: &[String]) -> Option<Entry> {
                 "Exec" => e.exec = v.into(),
                 "Icon" => e.icon = v.into(),
                 "StartupWMClass" => e.wm_class = v.into(),
+                "MimeType" => e.mimes = v.split(';').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect(),
+                "Terminal" => e.term_app = v == "true",
                 "Categories" => e.terminal = v.split(';').any(|c| c == "TerminalEmulator"),
                 "NoDisplay" | "Hidden" if v == "true" => hidden = true,
                 "OnlyShowIn" => only = Some(v.to_lowercase()),

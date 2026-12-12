@@ -106,6 +106,9 @@ pub struct DesktopCfg {
     /// memory per app is visible and the OOM killer takes only that app. Without uwsm only; with
     /// uwsm `uwsm app` does it already.
     pub app_scopes: bool,
+    /// Terminal luneo opens for shells and terminal apps (binary name, e.g. `kitty`); empty: the
+    /// first one installed (B-121, Setup → Default apps).
+    pub terminal: String,
     /// Window pill top right of each monitor: what the focused window there is and does
     /// (title bar replacement, B-114). Click or Super+I opens its card with the window actions.
     pub window_pill: bool,
@@ -389,6 +392,7 @@ impl Default for DesktopCfg {
             lid_alone: "lock".into(),
             zoom_step: 1.0,
             app_scopes: true,
+            terminal: String::new(),
             window_pill: true,
             islands: false,
             island_flights: true,

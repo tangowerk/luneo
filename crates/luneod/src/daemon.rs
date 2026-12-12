@@ -92,6 +92,7 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
         app.images.theme_override = cfg.theme.icon_theme.clone();
         app.refresh_icon_theme();
     }
+    crate::spawn::set_terminal(&cfg.desktop.terminal);
     let old = std::mem::replace(&mut app.core.config, cfg);
     crate::winpill::config_changed(app);
     if old.whatsapp.enabled != app.core.config.whatsapp.enabled {

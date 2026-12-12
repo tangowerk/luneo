@@ -274,6 +274,13 @@ pub const ACTIONS: &[Def] = &[
         run: config_unset,
     },
     Def {
+        name: "apps.default",
+        class: Class::Reversible,
+        summary: "Set the default app for a kind of file or link (category: browser, mail, files, text, images, video, music, pdf, archives; app: desktop id) or for single types (set: {mime: desktop id or null}); written to ~/.config/mimeapps.list",
+        schema: schema::<AppsDefaultParams>,
+        run: apps_default,
+    },
+    Def {
         name: "file.open",
         class: Class::Reversible,
         summary: "Open a file with its default app, or the folder it is in (folder: true); nothing to undo",
@@ -2118,6 +2125,40 @@ fn unquote(v: Json) -> Json {
 fn config_unset(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: ConfigKeyParams = params(p)?;
     config_change(app, &p.key, None, dry)
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AppsDefaultParams {
+    #[serde(default)]
+    category: Option<String>,
+    #[serde(default)]
+    app: Option<String>,
+    #[serde(default)]
+    set: Option<std::collections::BTreeMap<String, Option<String>>>,
+}
+
+fn apps_default(_app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: AppsDefaultParams = params(p)?;
+    let bad = |m: String| Error::new(code::INVALID_PARAMS, m);
+    let (set, key, what) = match (p.category, p.app, p.set) {
+        (Some(c), Some(a), None) => {
+            let cat = crate::setup_apps::cat(&c).ok_or_else(|| bad(format!("unknown category {c:?}")))?;
+            let a = if a.ends_with(".desktop") { a } else { format!("{a}.desktop") };
+            (cat.mimes.iter().map(|m| (m.to_string(), Some(a.clone()))).collect(), format!("apps.default:{c}"), format!("{} → {a}", cat.label))
+        }
+        (None, None, Some(s)) if !s.is_empty() => {
+            let what = format!("{} type{}", s.len(), if s.len() == 1 { "" } else { "s" });
+            (s, "apps.default:set".to_string(), what)
+        }
+        _ => return Err(bad("give category and app, or set".into())),
+    };
+    if dry {
+        return Ok(Outcome { effect: format!("would set {what}"), inverse: None, key: None, state: Json::Null });
+    }
+    let old = crate::setup_apps::write(&set).map_err(|e| Error::new(code::UNAVAILABLE, e))?;
+    let inverse = Call { name: "apps.default".into(), params: json!({ "set": old }) };
+    Ok(Outcome { effect: format!("default app: {what}"), inverse: Some(inverse), key: Some(key), state: Json::Null })
 }
 
 #[derive(Deserialize, JsonSchema)]

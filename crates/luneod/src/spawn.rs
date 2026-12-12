@@ -70,10 +70,40 @@ const TERMINALS: &[(&str, &[&str])] = &[
 /// The terminal to use: `xdg-terminal-exec` if installed, else the first installed of `TERMINALS`
 /// (name, words before a command).
 fn terminal() -> Option<(&'static str, &'static [&'static str])> {
+    let chosen = CHOSEN.read().map(|c| c.clone()).unwrap_or_default();
+    if !chosen.is_empty() && has(&chosen) {
+        let pre = TERMINALS.iter().find(|(t, _)| *t == chosen).map_or(&["-e"][..], |(_, p)| *p);
+        // Leaked once per choice: terminal() hands out 'static names.
+        static NAMES: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+        let mut names = NAMES.lock().ok()?;
+        let name = match names.iter().find(|n| **n == chosen) {
+            Some(n) => *n,
+            None => {
+                let n: &'static str = Box::leak(chosen.into_boxed_str());
+                names.push(n);
+                n
+            }
+        };
+        return Some((name, pre));
+    }
     if has("xdg-terminal-exec") {
         return Some(("xdg-terminal-exec", &[]));
     }
     TERMINALS.iter().copied().find(|(t, _)| has(t))
+}
+
+/// `[desktop] terminal` (B-121); empty: automatic.
+static CHOSEN: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
+
+pub fn set_terminal(name: &str) {
+    if let Ok(mut c) = CHOSEN.write() {
+        *c = name.to_string();
+    }
+}
+
+/// The terminal luneo would start now.
+pub fn terminal_name() -> Option<String> {
+    terminal().map(|(t, _)| t.to_string())
 }
 
 /// argv for running `cmd` (empty: a plain shell) in a terminal.

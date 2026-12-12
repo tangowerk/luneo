@@ -29,6 +29,7 @@ pub mod saver;
 pub mod islands;
 pub mod islemap;
 pub mod files;
+pub mod setup_apps;
 pub mod tailscale;
 pub mod music;
 pub mod viz;
