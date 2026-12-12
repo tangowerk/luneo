@@ -819,19 +819,26 @@ pub fn viz_scene(c: &mut Canvas, t: &Theme, g: &VizGeo, v: &crate::viz::View) {
 
 /// Title, artist and buttons over the scene (kept between visualizer frames).
 pub fn viz_line(c: &mut Canvas, t: &Theme, v: &crate::media::View, g: &VizGeo, hits: &mut Hits) {
+    // One line high in the sky (KC 2026-12-12: the info must leave the mountains free): title,
+    // then the artist, buttons at the right; a dark offset copy keeps it readable over the glow.
     let [x, y, w, _] = g.box_;
-    let mid = y + 40.0;
+    let mid = y + 16.0;
     let bx = media_buttons(c, t, v, x, w, mid, hits);
-    let tx = g.sun.0 + SUN_R + 16.0;
-    let tw = bx - 6.0 - tx;
-    // A soft shade keeps the text readable over the mountains.
+    let tx = g.sun.0 + SUN_R + 14.0;
+    let tw = bx - 8.0 - tx;
     let tf = ui(t, t.fs_body, true);
     let af = ui(t, t.fs_small, false);
-    let title = if v.title.is_empty() { &v.player } else { &v.title };
-    let sub = if v.artist.is_empty() { &v.player } else { &v.artist };
-    let ww = c.measure(title, tf).max(c.measure(sub, af)).min(tw);
-    c.shadow(tx - 8.0, mid - 20.0, ww + 16.0, 40.0, 12.0, 10.0, luneo_render::Rgba(4, 1, 8, 215));
-    media_titles(c, t, v, tx, tw, mid);
+    let title = if v.title.is_empty() { v.player.clone() } else { v.title.clone() };
+    let sub = if v.artist.is_empty() || v.title.is_empty() { String::new() } else { format!("  {}", v.artist) };
+    let shade = luneo_render::Rgba(0, 0, 0, 170);
+    let tl = fit(c, &title, tf, tw);
+    c.text(tx + 1.0, mid + 1.0, &tl, tf, shade);
+    let used = c.text(tx, mid, &tl, tf, t.text);
+    if !sub.is_empty() && tw - used > 40.0 {
+        let sl = fit(c, &sub, af, tw - used);
+        c.text(tx + used + 1.0, mid + 1.0, &sl, af, shade);
+        c.text(tx + used, mid, &sl, af, t.muted);
+    }
 }
 
 /// Previous / play-pause / next (and repeat) from the right edge of (x, w), centred on `mid`.
