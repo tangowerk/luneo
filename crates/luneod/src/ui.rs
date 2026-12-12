@@ -50,6 +50,7 @@ pub struct Ui {
     pub focusfx: crate::focusfx::State,
     /// Screensaver (B-059).
     pub saver: crate::saver::State,
+    pub isles: crate::islemap::State,
     /// Hot corners (B-098).
     pub corners: crate::corners::State,
     /// Window pills (B-114).
@@ -172,6 +173,7 @@ pub fn redraw(app: &mut App, role: &Role) {
         Role::Flash => crate::focusfx::redraw(app),
         // A (re)configured saver paints at once; the timer keeps it going.
         Role::Saver(n) => crate::saver::configured(app, &n.clone()),
+        Role::Isles(_) => crate::islemap::configured(app),
         Role::Osd
         | Role::Background(_)
         | Role::Capture(_)
@@ -493,6 +495,7 @@ pub fn closed(app: &mut App, role: &Role) {
             app.ui.toast_phase = Phase::Hidden;
         }
         Role::Preview(n) => crate::capture::preview::closed(app, n),
+        Role::Isles(_) => crate::islemap::closed(app),
         _ => {}
     }
 }
@@ -836,6 +839,9 @@ pub fn menu_key(app: &mut App, k: &KeyIn) -> bool {
 
 pub fn input(app: &mut App, ev: Input) {
     if crate::saver::input(app, &ev) {
+        return;
+    }
+    if crate::islemap::input(app, &ev) {
         return;
     }
     if crate::capture::input(app, &ev) {

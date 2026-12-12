@@ -27,6 +27,7 @@ pub mod drives;
 pub mod focusfx;
 pub mod saver;
 pub mod islands;
+pub mod islemap;
 pub mod tailscale;
 pub mod music;
 pub mod viz;

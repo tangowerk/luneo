@@ -290,6 +290,15 @@ fn paint_src(app: &App, c: &mut Canvas, src: &Source, w: f32, h: f32) -> bool {
     }
 }
 
+/// The shown background at output size into another surface of that size (the island map's
+/// sea). False when there is none yet.
+pub fn paint_backdrop(app: &App, c: &mut Canvas, w: f32, h: f32) -> bool {
+    match &app.bg.cur {
+        Some(src) if !app.bg.loading => paint_src(app, c, src, w, h),
+        _ => false,
+    }
+}
+
 /// Paints one output's background (configure, scale change, fade frame).
 pub fn redraw(app: &mut App, role: &Role) {
     let bg = &app.bg;

@@ -1013,7 +1013,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             }
             Row::Islands => {
                 c.text(lx + 36.0, ly, "Islands instead of workspaces", label_f, t.text);
-                what(c, "each workspace a strip, the focused window in the middle; super+←/→ walk it, super+↑/↓ change islands");
+                what(c, "each workspace a strip, the focused window in the middle; super+←/→ walk it, super+↑/↓ fly between islands, super+^ the map");
                 toggle(c, t, vx, ly, app.core.config.desktop.islands);
             }
             Row::Crash => {
@@ -1078,7 +1078,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             "space on/off · del: luneo's default (off)",
         ),
         Some(Row::Islands) => (
-            "On: every workspace becomes an island named after its project (the folder under ~/projects its terminals work in). Its windows stand side by side at full height, the focused one 16:9 in the middle, the neighbours peek in. Super+←/→ walk the strip, Super+Shift+←/→ move a window in it, Super+↑/↓ go to the previous or next island, Super+1…9 pick an island. A terminal opened in another project's folder goes to that project's island (or a new one).",
+            "On: every workspace becomes an island named after its project (the folder under ~/projects its terminals work in). Its windows stand side by side at full height, the focused one 16:9 in the middle, the neighbours peek in. Super+←/→ walk the strip, Super+Shift+←/→ move a window in it, Super+↑/↓ fly to the previous or next island, Super+1…9 to that island ([desktop] island_flights = false switches without flying). Super+^ opens the map: wheel or touchpad zooms, drag pans, ←/→ pick, Enter or a click lands, Esc goes back. A terminal opened in another project's folder goes to that project's island (or a new one).",
             "space on/off · del: luneo's default (off)",
         ),
         Some(Row::PanelViz) => (

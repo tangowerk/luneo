@@ -274,6 +274,20 @@ pub const ACTIONS: &[Def] = &[
         run: config_unset,
     },
     Def {
+        name: "island.map",
+        class: Class::ReadOnly,
+        summary: "Islands: open the map of the focused monitor's islands (zoom, pick, fly there), or go back when it is open",
+        schema: schema::<Empty>,
+        run: island_map,
+    },
+    Def {
+        name: "island.go",
+        class: Class::Reversible,
+        summary: "Islands: fly to the next / previous island of the focused monitor or to the one with key N (to = next|prev|N)",
+        schema: schema::<IslandGoParams>,
+        run: island_go,
+    },
+    Def {
         name: "workspace.focus",
         class: Class::Reversible,
         summary: "Switch to a workspace by id",
@@ -2097,6 +2111,37 @@ fn unquote(v: Json) -> Json {
 fn config_unset(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: ConfigKeyParams = params(p)?;
     config_change(app, &p.key, None, dry)
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct IslandGoParams {
+    /// next, prev or an island key (1…9, 0).
+    #[schemars(with = "String")]
+    to: Json,
+}
+
+fn island_map(app: &mut App, _: Json, dry: bool) -> Result<Outcome, Error> {
+    let effect = if dry { "would open the island map".into() } else { crate::islemap::toggle_map(app).map_err(|e| Error::new(code::UNAVAILABLE, e))? };
+    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
+}
+
+fn island_go(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: IslandGoParams = params(p)?;
+    let to = match p.to.as_str().map(str::to_string).unwrap_or_else(|| p.to.to_string()).as_str() {
+        "next" => crate::islemap::Go::Step(1),
+        "prev" => crate::islemap::Go::Step(-1),
+        k if k.len() <= 2 && k.chars().all(|c| c.is_ascii_digit()) => crate::islemap::Go::Slot(k.to_string()),
+        _ => return Err(Error::new(code::INVALID_PARAMS, "to: next, prev or an island key")),
+    };
+    let cur = app.core.hypr.as_ref().and_then(|h| h.active_workspace());
+    let effect = if dry { "would fly".into() } else { crate::islemap::go(app, to).map_err(|e| Error::new(code::UNAVAILABLE, e))? };
+    Ok(Outcome {
+        effect,
+        inverse: cur.map(|c| call("workspace.focus", json!({ "id": c }))),
+        key: Some("workspace.focus".into()),
+        state: Json::Null,
+    })
 }
 
 fn workspace_focus(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {

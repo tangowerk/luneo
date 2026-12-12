@@ -170,6 +170,27 @@ impl Hypr {
         if r.trim() == "ok" { Ok(()) } else { Err(format!("hyprland: {}", r.trim())) }
     }
 
+    /// Runs a dispatcher on a thread: the reply can take tens of ms (a workspace switch), which
+    /// would stall an animation frame.
+    pub fn dispatch_bg(&self, lua: String) {
+        let path = self.dir.join(".socket.sock");
+        std::thread::spawn(move || {
+            let run = || -> std::io::Result<String> {
+                let mut s = UnixStream::connect(&path)?;
+                s.set_read_timeout(Some(QUERY_TIMEOUT)).ok();
+                s.write_all(format!("dispatch {lua}").as_bytes())?;
+                let mut out = String::new();
+                s.read_to_string(&mut out)?;
+                Ok(out)
+            };
+            match run() {
+                Ok(r) if r.trim() == "ok" => {}
+                Ok(r) => eprintln!("luneod: hyprland: {}", r.trim()),
+                Err(e) => eprintln!("luneod: hyprland socket: {e}"),
+            }
+        });
+    }
+
     pub(crate) fn query<T: for<'de> Deserialize<'de>>(&self, what: &str) -> Result<T, String> {
         let r = self.request(&format!("j/{what}"))?;
         serde_json::from_str(&r).map_err(|e| format!("hyprland j/{what}: {e}"))

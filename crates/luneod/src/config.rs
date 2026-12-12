@@ -110,6 +110,8 @@ pub struct DesktopCfg {
     /// Islands instead of workspaces (B-128): each workspace a strip of its windows (focused one
     /// 16:9 in the middle), named after its project; Super+←/→ walk it, Super+↑/↓ change islands.
     pub islands: bool,
+    /// Islands: Super+↑/↓ and Super+1…9 fly over the map instead of switching (B-129).
+    pub island_flights: bool,
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
@@ -370,6 +372,7 @@ impl Default for DesktopCfg {
             app_scopes: true,
             window_pill: true,
             islands: false,
+            island_flights: true,
         }
     }
 }

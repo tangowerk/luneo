@@ -46,6 +46,11 @@ pub fn name<'a>(idents: impl Iterator<Item = &'a str>) -> Option<String> {
     count.into_iter().find(|(_, n)| *n == best).map(|(p, _)| p)
 }
 
+enum Bind {
+    Dsp(&'static str, Table),
+    Luneo(String),
+}
+
 /// Layout and keys for islands in the generated Hyprland config (user binds on the same keys win).
 pub fn hypr_overrides(app: &App, user: &mut Table) {
     if !on(app) {
@@ -69,23 +74,42 @@ pub fn hypr_overrides(app: &App, user: &mut Table) {
         a.insert("workspace".into(), Value::String(w.into()));
         a
     };
-    let ours: [(&str, &str, &str, Table); 6] = [
-        ("SUPER + LEFT", "Island: window to the left", "luneo_strip", strip("step", -1)),
-        ("SUPER + RIGHT", "Island: window to the right", "luneo_strip", strip("step", 1)),
-        ("SUPER + SHIFT + LEFT", "Island: move window left", "luneo_strip", strip("move", -1)),
-        ("SUPER + SHIFT + RIGHT", "Island: move window right", "luneo_strip", strip("move", 1)),
-        ("SUPER + UP", "Previous island", "focus", ws("m-1")),
-        ("SUPER + DOWN", "Next island", "focus", ws("m+1")),
+    // Flights go through luneod (its overlay); without them Hyprland switches directly.
+    let fly = app.core.config.desktop.island_flights;
+    let mut ours: Vec<(String, String, Bind)> = vec![
+        ("SUPER + LEFT".into(), "Island: window to the left".into(), Bind::Dsp("luneo_strip", strip("step", -1))),
+        ("SUPER + RIGHT".into(), "Island: window to the right".into(), Bind::Dsp("luneo_strip", strip("step", 1))),
+        ("SUPER + SHIFT + LEFT".into(), "Island: move window left".into(), Bind::Dsp("luneo_strip", strip("move", -1))),
+        ("SUPER + SHIFT + RIGHT".into(), "Island: move window right".into(), Bind::Dsp("luneo_strip", strip("move", 1))),
+        ("SUPER + code:49".into(), "Island map".into(), Bind::Luneo("run island.map".into())),
     ];
-    for (keys, desc, dsp, args) in ours {
-        if taken.contains(&crate::hyprconf::norm_keys(keys)) {
+    if fly {
+        ours.push(("SUPER + UP".into(), "Previous island".into(), Bind::Luneo("run island.go to=prev".into())));
+        ours.push(("SUPER + DOWN".into(), "Next island".into(), Bind::Luneo("run island.go to=next".into())));
+        for n in 1..=10 {
+            let key = if n == 10 { "0".to_string() } else { n.to_string() };
+            ours.push((format!("SUPER + code:{}", n + 9), format!("Island {key}"), Bind::Luneo(format!("run island.go to={key}"))));
+        }
+    } else {
+        ours.push(("SUPER + UP".into(), "Previous island".into(), Bind::Dsp("focus", ws("m-1"))));
+        ours.push(("SUPER + DOWN".into(), "Next island".into(), Bind::Dsp("focus", ws("m+1"))));
+    }
+    for (keys, desc, what) in ours {
+        if taken.contains(&crate::hyprconf::norm_keys(&keys)) {
             continue;
         }
         let mut b = Table::new();
-        b.insert("keys".into(), Value::String(keys.into()));
-        b.insert("desc".into(), Value::String(desc.into()));
-        b.insert("dsp".into(), Value::String(dsp.into()));
-        b.insert("args".into(), Value::Table(args));
+        b.insert("keys".into(), Value::String(keys));
+        b.insert("desc".into(), Value::String(desc));
+        match what {
+            Bind::Dsp(d, args) => {
+                b.insert("dsp".into(), Value::String(d.into()));
+                b.insert("args".into(), Value::Table(args));
+            }
+            Bind::Luneo(cmd) => {
+                b.insert("luneo".into(), Value::String(cmd));
+            }
+        }
         list.push(Value::Table(b));
     }
 }

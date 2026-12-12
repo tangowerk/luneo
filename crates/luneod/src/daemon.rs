@@ -157,6 +157,7 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
     }
     app.core.config_text = text;
     let focus_changed = old.desktop.islands != app.core.config.desktop.islands
+        || old.desktop.island_flights != app.core.config.desktop.island_flights
         || old.focus.gray != app.core.config.focus.gray
         || old.focus.dark != app.core.config.focus.dark
         || old.theme.name != app.core.config.theme.name
@@ -342,6 +343,7 @@ pub fn introspect(app: &App) -> Json {
     });
     v["digest"] = crate::notify::digest::state(app);
     v["winpill"] = crate::winpill::state(app);
+    v["isles"] = crate::islemap::state(app);
     v["viz"] = crate::viz::state(app);
     v["dictation"] = crate::dictate::state_json(app);
     v["whatsapp"] = crate::whatsapp::state(app);

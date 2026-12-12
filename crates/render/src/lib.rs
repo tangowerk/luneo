@@ -859,6 +859,26 @@ impl Canvas<'_> {
         });
     }
 
+    /// Draws image `key`, held at `px` physical pixels, scaled into any box (the GPU filters):
+    /// for motion (zooming window pictures). Notes it as missing at `px` when it isn't there.
+    #[allow(clippy::too_many_arguments)]
+    pub fn image_scaled(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, key: u64, px: (u32, u32)) -> bool {
+        let k = (key, px.0, px.1);
+        let now = self.c.canvases;
+        let Some(e) = self.c.images.get_mut(&k) else {
+            if !self.c.missing.contains(&k) {
+                self.c.missing.push(k);
+            }
+            return false;
+        };
+        e.used = now;
+        let s = self.s;
+        let b = [(x + self.dx) * s, (y + self.dy) * s, w * s, h * s];
+        let a = self.alpha;
+        self.c.insts.push(Inst { rect: b, color: [a, a, a, a], a: [3.0, r * s, e.slot as f32, 0.0], b });
+        true
+    }
+
     pub fn rrect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c: Rgba) {
         self.shape(x, y, w, h, r, 0.0, 0.0, c);
     }
