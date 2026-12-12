@@ -4,7 +4,7 @@
 //! Costs nothing while hidden: the PipeWire capture stream exists only while the panel is open
 //! and the active player plays; closing the panel or pausing drops it. It listens to the player's
 //! own stream (found through the player's process id), falling back to the default sink's monitor.
-//! The stream is passive (keeps no device awake) and never falls back to a microphone.
+//! Paints at 20 fps. The stream is passive (keeps no device awake) and never falls back to a microphone.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -23,10 +23,14 @@ use crate::app::App;
 pub const BANDS: usize = 64;
 const FFT: usize = 1024;
 const RATE: u32 = 48000;
-/// Paint interval: 30 fps (faster frames only wait in the image pool).
-const TICK: Duration = Duration::from_millis(33);
+/// Paint interval: 20 fps (KC 2026-12-12: was 30; faster frames only wait in the image pool).
+const TICK: Duration = Duration::from_millis(50);
+/// Per tick: share of the way a rising bar goes up, and what a falling bar keeps (the mockup's
+/// 0.6 / 0.88 at 30 fps, converted to 20 fps so the motion keeps its speed).
+const RISE: f32 = 0.747;
+const FALL: f32 = 0.825;
 /// Ticks between checks whether the player's stream changed (about 1 s).
-const RETARGET: u32 = 30;
+const RETARGET: u32 = 20;
 
 #[derive(Default)]
 pub struct State {
@@ -240,7 +244,7 @@ fn tick(app: &mut App) -> TimeoutAction {
         let was = *b;
         let g = goal.as_ref().map_or(0.0, |g| g[i]);
         // Fast rise, slow fall (as in the mockup).
-        *b = if g > *b { *b + (g - *b) * 0.6 } else { *b * 0.88 };
+        *b = if g > *b { *b + (g - *b) * RISE } else { *b * FALL };
         if *b < 0.004 {
             *b = 0.0;
         }
