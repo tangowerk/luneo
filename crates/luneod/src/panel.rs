@@ -767,16 +767,19 @@ pub fn viz_geo(t: &Theme, v: &crate::media::View, x: f32, y: f32, w: f32, h: f32
     VizGeo { box_: [x + b, y + b, w - 2.0 * b, h - 2.0 * b], radius: (t.radius - b).max(0.0), sun: (x + 46.0, horizon - 20.0), horizon, cover: v.cover }
 }
 
-/// The moving part, under the line's text: outrun scene, spectrum mountains on the horizon and
+/// The moving part, under the line's text: outrun scene, the spectrum as a line over the floor and
 /// the cover with its tape flicker on the beat.
 pub fn viz_scene(c: &mut Canvas, t: &Theme, g: &VizGeo, v: &crate::viz::View) {
     let [x, y, w, h] = g.box_;
     let sr = SUN_R + v.level * 2.0;
     c.outrun(x, y, w, h, g.radius, t.accent, v.phase, v.kick, v.level, (g.sun.0, g.sun.1, sr), g.horizon);
-    // Mountains: the spectrum mirrored around the vanishing point, low in the middle.
+    // The spectrum as a neon line across the floor (KC 2026-12-12: not on the horizon),
+    // mirrored around the vanishing point, rising from a base line near the bottom.
     const M: usize = 48;
     let vx = x + w * 0.56;
     let hy = g.horizon;
+    let base = y + h - 6.0;
+    let room = (base - hy - 6.0).max(4.0);
     let n = v.spec.len().max(1);
     let pts: Vec<(f32, f32)> = (0..=M)
         .map(|i| {
@@ -784,20 +787,9 @@ pub fn viz_scene(c: &mut Canvas, t: &Theme, g: &VizGeo, v: &crate::viz::View) {
             let d = ((px - vx).abs() / (w * 0.5)).min(1.0);
             let band = ((d * n as f32 * 0.9) as usize).min(n - 1);
             let shape = 0.55 + 0.45 * (i as f32 * 1.7).sin().powi(2);
-            // Low in front of the sun, so it stays a sun.
-            let near = ((px - g.sun.0).abs() / (SUN_R + 14.0)).clamp(0.0, 1.0);
-            let sun = 0.3 + 0.7 * near * near;
-            (px, hy - (3.0 + v.spec.get(band).copied().unwrap_or(0.0) * 30.0 * shape * sun))
+            (px, base - (1.0 + v.spec.get(band).copied().unwrap_or(0.0) * (room - 1.0) * shape))
         })
         .collect();
-    // Opaque and a little overlapping: anti-aliased edges of neighbours would leave seams.
-    let rock = luneo_render::Rgba(24, 8, 32, 255);
-    for p in pts.windows(2) {
-        let ((x0, y0), (x1, y1)) = (p[0], p[1]);
-        let (a, b) = (x0 - 0.5, x1 + 0.5);
-        c.triangle([(a, hy + 1.0), (a, y0), (b, y1)], rock);
-        c.triangle([(a, hy + 1.0), (b, y1), (b, hy + 1.0)], rock);
-    }
     let glow = luneo_render::Rgba(NEON.0, NEON.1, NEON.2, 60);
     for p in pts.windows(2) {
         c.line(p[0].0, p[0].1, p[1].0, p[1].1, 4.0, glow);
