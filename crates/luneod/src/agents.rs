@@ -277,6 +277,11 @@ fn window_of(pid: i64, windows: &HashMap<i64, String>) -> Option<String> {
     None
 }
 
+/// The project of a working directory: its last folder (`~/projects/gw-case` → `gw-case`).
+fn project(dir: &str) -> &str {
+    dir.trim_end_matches('/').rsplit('/').next().filter(|p| !p.is_empty()).unwrap_or(dir)
+}
+
 fn short(d: &str) -> String {
     match std::env::var("HOME") {
         Ok(h) if !h.is_empty() && d.starts_with(&h) => format!("~{}", &d[h.len()..]),
@@ -896,7 +901,6 @@ pub fn scroll(app: &mut App, steps: i64) {
 /// by the caller.
 #[allow(clippy::too_many_arguments)]
 pub fn paint(app: &App, c: &mut Canvas, t: &Theme, list: &[Session], sel: Option<usize>, rows: &[(usize, bool)], x: f32, y: f32, w: f32, hits: &mut Hits) {
-    let nf = panel::ui(t, t.fs_body, true);
     let sf = panel::ui(t, t.fs_small, false);
     let mf = panel::num(t, t.fs_small, false);
     // The pointer over the card (the hand / highlight follow it): its buttons show.
@@ -941,16 +945,19 @@ pub fn paint(app: &App, c: &mut Canvas, t: &Theme, list: &[Session], sel: Option
             c.text(right_x - rw - qw, cy, &lbl, mf, t.accent);
             rw += qw;
         }
+        // The project folder first and loudest (KC 2026-12-12: the most important thing here),
+        // then the session's title and the branch.
         let room = right_x - rw - 12.0 - tx;
-        let name = panel::fit(c, &s.name, nf, room * 0.55);
-        let nw = c.text(tx, cy, &name, nf, t.text);
+        let pf = panel::ui(t, t.fs_body + 2.0, true);
+        let proj = panel::fit(c, project(&s.dir), pf, room * 0.5);
+        let pw = c.text(tx, cy, &proj, pf, t.accent);
         let d = &s.detail;
-        let mut sub = s.dir.clone();
+        let mut sub = s.name.clone();
         if !d.branch.is_empty() {
             sub.push_str(&format!(" · {}", d.branch));
         }
-        let sub = panel::fit(c, &sub, sf, room - nw - 10.0);
-        c.text(tx + nw + 10.0, cy, &sub, sf, t.faint);
+        let sub = panel::fit(c, &sub, sf, room - pw - 10.0);
+        c.text(tx + pw + 10.0, cy, &sub, sf, t.muted);
         if !detailed {
             ry += rh;
             continue;
