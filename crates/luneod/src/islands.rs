@@ -120,21 +120,26 @@ pub fn hypr_overrides(app: &App, user: &mut Table) {
 pub fn cell(app: &App) -> (f32, f32) {
     let Some(h) = app.core.hypr.as_ref() else { return (9.0, 18.0) };
     let clients = h.clients().unwrap_or_default();
+    // The terminal's own cell size in pixels (kitty, foot … fill ws_xpixel): never derived from
+    // the window, whose size the island layout itself sets (that fed back: every Super+arrow grew
+    // the windows by their borders and the terminals reflowed).
     for s in &app.core.agents.list {
         let Some(c) = s.window.as_deref().and_then(|a| clients.iter().find(|c| c.address == a)) else { continue };
-        let Some((cols, rows)) = pty_size(s.pid) else { continue };
-        if cols >= 20 && rows >= 5 {
-            let (cw, ch) = (c.size.0 as f32 / cols as f32, c.size.1 as f32 / rows as f32);
-            if (5.0..30.0).contains(&cw) && (10.0..60.0).contains(&ch) {
-                return (cw, ch);
-            }
+        let Some((cols, rows, xp, yp)) = pty_size(s.pid) else { continue };
+        if cols < 20 || rows < 5 || xp == 0 || yp == 0 {
+            continue;
+        }
+        let scale = h.model.monitors.iter().find(|m| m.id == c.monitor).map_or(1.0, |m| m.scale.max(0.5) as f32);
+        let (cw, ch) = (xp as f32 / cols as f32 / scale, yp as f32 / rows as f32 / scale);
+        if (4.0..30.0).contains(&cw) && (8.0..60.0).contains(&ch) {
+            return (cw, ch);
         }
     }
     (9.0, 18.0)
 }
 
 /// Columns and rows of the terminal a process reads from.
-fn pty_size(pid: i64) -> Option<(u16, u16)> {
+fn pty_size(pid: i64) -> Option<(u16, u16, u16, u16)> {
     use std::os::unix::fs::OpenOptionsExt;
     use std::os::fd::AsRawFd;
     let tty = std::fs::read_link(format!("/proc/{pid}/fd/0")).ok()?;
@@ -145,10 +150,11 @@ fn pty_size(pid: i64) -> Option<(u16, u16)> {
     // SAFETY: TIOCGWINSZ fills a winsize we own.
     let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
     let r = unsafe { libc::ioctl(f.as_raw_fd(), libc::TIOCGWINSZ, &mut ws) };
-    (r == 0 && ws.ws_col > 0).then_some((ws.ws_col, ws.ws_row))
+    (r == 0 && ws.ws_col > 0).then_some((ws.ws_col, ws.ws_row, ws.ws_xpixel, ws.ws_ypixel))
 }
 
-static SENT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+/// The size last sent (w, h).
+static SENT: std::sync::Mutex<(i64, i64)> = std::sync::Mutex::new((0, 0));
 
 /// Tells the island layout its window size (logical px, borders and gaps included); `force`
 /// after a config reload.
@@ -161,14 +167,16 @@ pub fn send_size(app: &App, force: bool) {
     let (w, h) = ((cols.clamp(40, 400) as f32 * cw).round() as i64 + 24, (rows.clamp(10, 200) as f32 * ch).round() as i64 + 24);
     let lua = format!("LUNEO_ISLE = LUNEO_ISLE or {{}}; LUNEO_ISLE.size = {{ w = {w}, h = {h} }}");
     let mut sent = SENT.lock().unwrap_or_else(|e| e.into_inner());
-    if !force && *sent == lua {
+    // A few pixels are measuring noise (another agent's terminal, rounding): keep the windows.
+    if !force && (sent.0 - w).abs() <= 4 && (sent.1 - h).abs() <= 4 {
         return;
     }
     let Some(hy) = app.core.hypr.as_ref() else { return };
     match hy.request(&format!("eval {lua}")) {
         Ok(r) if r.trim() == "ok" => {
-            *sent = lua;
-            let _ = hy.request("eval if hl.get_config(\"general.layout\") == \"lua:luneo-isle\" then hl.dispatch(hl.dsp.layout(\"center\")) end");
+            *sent = (w, h);
+            eprintln!("luneod: island size {w}x{h}");
+            let _ = hy.request("eval if hl.get_config(\"general.layout\") == \"lua:luneo-isle\" then pcall(hl.dispatch, hl.dsp.layout(\"center\")) end");
         }
         Ok(r) | Err(r) => eprintln!("luneod: island size: {}", r.trim()),
     }
