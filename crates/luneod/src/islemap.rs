@@ -11,7 +11,7 @@
 //! synchronous socket stalled frames in the spike). The last frame shows the target at 1:1 with
 //! fresh full-size pictures, then the overlay fades into the real windows.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use calloop::timer::{TimeoutAction, Timer};
@@ -45,13 +45,23 @@ const S_MAP_MAX: f32 = 0.5;
 pub struct State {
     m: Option<Map>,
     last: Json,
+    /// Small picture per window address, taken when it gave up the focus (still on screen): the
+    /// strip then parks it outside the monitor, where Hyprland draws it no more and answers no
+    /// grab.
+    cache: HashMap<String, (u64, (u32, u32))>,
+    caching: Vec<(String, String)>,
 }
 
 impl State {
     pub fn keys(&self) -> Vec<u64> {
-        self.m.as_ref().map(|m| m.pics.iter().filter_map(|p| p.key.map(|k| k.0)).collect()).unwrap_or_default()
+        let mut k: Vec<u64> = self.m.as_ref().map(|m| m.pics.iter().filter_map(|p| p.key.map(|k| k.0)).collect()).unwrap_or_default();
+        k.extend(self.cache.values().map(|v| v.0));
+        k
     }
 }
+
+/// Longest side of a cached picture.
+const CACHE_PX: u32 = 480;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct View {
@@ -100,8 +110,17 @@ struct Pic {
     h: f32,
     key: Option<(u64, (u32, u32))>,
     full: bool,
+    /// Grabbed in this session.
+    live: bool,
     icon: u64,
     title: String,
+}
+
+impl Pic {
+    /// Has a picture from this map session (not just the cache).
+    fn stale_ok(&self) -> bool {
+        self.live
+    }
 }
 
 struct Map {
@@ -128,6 +147,8 @@ struct Map {
     switch: Option<String>,
     /// Query window positions of the target isle again (a focused window re-centres its strip).
     requery: bool,
+    /// Wheel zoom under way: target scale and the screen point that stays put.
+    zoom: Option<(f32, f32, f32)>,
     hover: Option<usize>,
     press: Option<(f32, f32, View, bool)>,
     pointer: (f32, f32),
@@ -293,8 +314,9 @@ fn build(app: &App, interactive: bool) -> Result<Map, String> {
                 y: ry,
                 w: c.size.0 as f32,
                 h: c.size.1 as f32,
-                key: None,
+                key: app.ui.isles.cache.get(&c.address).copied(),
                 full: false,
+                live: false,
                 icon: app.images.icon(icon_name.as_deref().unwrap_or(&c.class.to_lowercase())),
                 title: c.title.clone(),
             });
@@ -322,6 +344,7 @@ fn build(app: &App, interactive: bool) -> Result<Map, String> {
         target: None,
         switch: None,
         requery: false,
+        zoom: None,
         hover: None,
         press: None,
         pointer: (-1.0, -1.0),
@@ -346,11 +369,13 @@ fn queue_isle(m: &mut Map, i: usize, need: bool) {
     let (ox, mw) = (m.isles[i].ox, m.mw);
     let mut full = Vec::new();
     let mut small = Vec::new();
+    let visible = i == m.home;
     for (k, p) in m.pics.iter().enumerate().filter(|(_, p)| p.isle == i) {
         let on = p.x + p.w > ox && p.x < ox + mw;
         if on && !p.full {
             full.push(k);
-        } else if !on && p.key.is_none() {
+        } else if !on && !visible && !p.live {
+            // Parked outside the shown monitor, Hyprland doesn't draw it: the cache has to do.
             small.push(k);
         }
     }
@@ -374,10 +399,109 @@ fn queue_rest(m: &mut Map, from: usize) {
     order.sort_by_key(|i| (*i as i64 - from as i64).abs());
     for i in order {
         for k in 0..m.pics.len() {
-            if m.pics[k].isle == i && m.pics[k].key.is_none() && !m.queue.iter().any(|(q, _)| *q == k) {
+            if m.pics[k].isle == i && !m.pics[k].full && !m.pics[k].stale_ok() && !m.queue.iter().any(|(q, _)| *q == k) {
                 m.queue.push_back((k, false));
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Picture cache
+
+/// The focus moved from `addr`: picture both windows once the strip has settled (a window
+/// changing size refuses the grab), the old one while it still peeks in at the edge.
+pub fn focus_left(app: &mut App, addr: String) {
+    if !crate::islands::on(app) {
+        return;
+    }
+    let new = app.core.hypr.as_ref().and_then(|h| h.model.active_window.as_ref().map(|w| w.address.clone()));
+    for (a, ms) in [(Some(addr), 450), (new, 650)] {
+        let Some(a) = a else { continue };
+        let _ = app.handle().insert_source(Timer::from_duration(Duration::from_millis(ms)), move |_, _, app: &mut App| {
+            cache_window(app, a.clone());
+            TimeoutAction::Drop
+        });
+    }
+}
+
+fn cache_window(app: &mut App, addr: String) {
+    if app.ui.isles.m.is_some() || app.ui.isles.caching.iter().any(|(a, _)| *a == addr) {
+        return;
+    }
+    let Some(h) = app.core.hypr.as_ref().filter(|h| h.connected) else { return };
+    let Ok(clients) = h.clients() else { return };
+    let Some(c) = clients.iter().find(|c| c.address == addr && c.mapped && !c.hidden && !c.stable_id.is_empty()) else { return };
+    // Only while Hyprland draws it: on its monitor's shown workspace and on the monitor.
+    let shown = h.model.monitors.iter().any(|m| {
+        let s = if m.scale > 0.0 { m.scale } else { 1.0 };
+        let w = (m.width as f64 / s) as i64;
+        m.active_workspace.id == c.workspace.id && c.at.0 + c.size.0 > m.x && c.at.0 < m.x + w
+    });
+    if !shown {
+        return;
+    }
+    app.ui.isles.caching.push((addr, c.stable_id.clone()));
+    if app.ui.isles.caching.len() == 1 {
+        cache_next(app);
+    }
+}
+
+fn cache_next(app: &mut App) {
+    let Some((addr, stable)) = app.ui.isles.caching.first().cloned() else { return };
+    let done = std::rc::Rc::new(std::cell::Cell::new(false));
+    let d2 = done.clone();
+    let a2 = addr.clone();
+    // A window that answers no grab must not hold up the others.
+    let _ = app.handle().insert_source(Timer::from_duration(GRAB_TIMEOUT), move |_, _, app: &mut App| {
+        if !d2.get() {
+            d2.set(true);
+            if std::env::var_os("LUNEO_ISLES_DEBUG").is_some() {
+                eprintln!("isles: cache grab timed out");
+            }
+            app.ui.isles.caching.retain(|(a, _)| *a != a2);
+            cache_next(app);
+        }
+        TimeoutAction::Drop
+    });
+    wl::grab(
+        app,
+        Source::Window(stable),
+        false,
+        Box::new(move |app: &mut App, r| {
+            if done.get() {
+                return;
+            }
+            done.set(true);
+            if std::env::var_os("LUNEO_ISLES_DEBUG").is_some() {
+                eprintln!("isles: cache grab {:?}", r.as_ref().map(|s| (s.w, s.h)));
+            }
+            if let Ok(shot) = r {
+                put_cache(app, &addr, &shot);
+            }
+            app.ui.isles.caching.retain(|(a, _)| *a != addr);
+            cache_next(app);
+        }),
+    );
+}
+
+fn put_cache(app: &mut App, addr: &str, shot: &wl::Shot) {
+    if shot.w == 0 || shot.h == 0 {
+        return;
+    }
+    let long = shot.w.max(shot.h);
+    let f = (CACHE_PX as f32 / long as f32).min(1.0);
+    let small = crate::capture::agent::resample(shot, ((shot.w as f32 * f) as u32).max(1), ((shot.h as f32 * f) as u32).max(1));
+    let px = (small.w, small.h);
+    let key = app.images.raw(crate::images::Raw { w: small.w, h: small.h, px: small.px });
+    if app.ui.isles.cache.insert(addr.to_string(), (key, px)).is_some() && app.ui.isles.m.is_none() {
+        app.gc_raw_images();
+    }
+}
+
+pub fn window_closed(app: &mut App, addr: &str) {
+    if app.ui.isles.cache.remove(addr).is_some() && app.ui.isles.m.is_none() {
+        app.gc_raw_images();
     }
 }
 
@@ -482,6 +606,7 @@ fn land(app: &mut App, i: usize, addr: Option<String>) {
     m.sel = i;
     m.target = Some((i, addr.clone()));
     m.press = None;
+    m.zoom = None;
     let id = m.isles[i].id;
     let lua = match &addr {
         Some(a) => {
@@ -552,6 +677,8 @@ fn next_grab(app: &mut App) {
                 && shot.w > 0
                 && shot.h > 0
             {
+                let addr = m.pics[i].addr.clone();
+                put_cache(app, &addr, &shot);
                 let long = shot.w.max(shot.h);
                 let shot = if !full && long > SMALL {
                     let f = SMALL as f32 / long as f32;
@@ -564,6 +691,7 @@ fn next_grab(app: &mut App) {
                 let Some(m) = app.ui.isles.m.as_mut() else { return };
                 m.pics[i].key = Some((key, px));
                 m.pics[i].full = full;
+                m.pics[i].live = true;
                 m.dirty = true;
             }
             let Some(m) = app.ui.isles.m.as_mut() else { return };
@@ -610,7 +738,7 @@ pub fn frame_done(app: &mut App) {
     let Some(m) = app.ui.isles.m.as_mut() else { return };
     m.waiting = false;
     m.cb = false;
-    if m.anim.is_some() || m.dirty || m.frames < 3 {
+    if m.anim.is_some() || m.zoom.is_some() || m.dirty || m.frames < 3 {
         paint(app);
     }
 }
@@ -667,6 +795,14 @@ fn paint(app: &mut App) {
     {
         a.t0 = Some(now);
     }
+    let dt = m.last_frame.map_or(0.016, |l| now.duration_since(l).as_secs_f32().min(0.05));
+    if m.anim.is_none() && zoom_step(m, dt) {
+        m.zoom = None;
+        let i = m.isle_at(m.mw / 2.0, m.mh / 2.0).unwrap_or(m.sel);
+        land(app, i, None);
+        return;
+    }
+    let Some(m) = app.ui.isles.m.as_mut() else { return };
     let mut t = 1.0;
     let mut end = false;
     if let Some(a) = &m.anim {
@@ -796,7 +932,17 @@ fn draw(app: &App, c: &mut Canvas, w: f32, h: f32, alpha: f32) -> bool {
             continue;
         }
         let r = 8.0 * v.s;
-        let drawn = p.key.is_some_and(|(key, px)| c.image_scaled(sx, sy, sw, sh, r, key, px));
+        let drawn = p.key.is_some_and(|(key, px)| {
+            // A cached picture from when the window had another width: fit it, don't stretch.
+            let (ia, ba) = (px.0 as f32 / px.1.max(1) as f32, sw / sh.max(1.0));
+            if !p.live && (ia / ba - 1.0).abs() > 0.03 {
+                c.rrect(sx, sy, sw, sh, r, Rgba(16, 17, 22, 255));
+                let (fw, fh) = if ia > ba { (sw, sw / ia) } else { (sh * ia, sh) };
+                c.image_scaled(sx + (sw - fw) / 2.0, sy + (sh - fh) / 2.0, fw, fh, r, key, px)
+            } else {
+                c.image_scaled(sx, sy, sw, sh, r, key, px)
+            }
+        });
         missing |= p.key.is_some() && !drawn;
         if !drawn {
             c.rrect(sx, sy, sw, sh, r, Rgba(28, 30, 38, 255));
@@ -938,6 +1084,7 @@ fn motion(app: &mut App, x: f32, y: f32) {
         if moved || (x - px).abs() + (y - py).abs() > 6.0 {
             m.press = Some((px, py, v, true));
             m.anim = None;
+            m.zoom = None;
             m.view.cx = v.cx - (x - px) / v.s;
             m.view.cy = v.cy - (y - py) / v.s;
             m.clamp();
@@ -990,19 +1137,31 @@ fn zoom_by(app: &mut App, f: f32, at: Option<(f32, f32)>) {
         m.anim = None;
     }
     let (sx, sy) = at.filter(|p| p.0 >= 0.0).unwrap_or((m.mw / 2.0, m.mh / 2.0));
+    let base = m.zoom.map_or(m.view.s, |z| z.0);
+    m.zoom = Some(((base * f).clamp(S_MIN, 1.0), sx, sy));
+    m.dirty = true;
+    kick(app);
+}
+
+/// One step of a wheel zoom toward its target (frame-rate independent), around its point.
+/// Returns true when it reached the target all the way in (land there).
+fn zoom_step(m: &mut Map, dt: f32) -> bool {
+    let Some((target, sx, sy)) = m.zoom else { return false };
     let (wx, wy) = m.to_world(sx, sy);
-    let s = (m.view.s * f).clamp(S_MIN, 1.0);
+    let k = 1.0 - (-dt / 0.07).exp();
+    let ls = lerp(m.view.s.ln(), target.ln(), k);
+    let mut s = ls.exp();
+    let close = (ls - target.ln()).abs() < 0.004;
+    if close {
+        s = target;
+        m.zoom = None;
+    }
     m.view.s = s;
     m.view.cx = wx - (sx - m.mw / 2.0) / s;
     m.view.cy = wy - (sy - m.mh / 2.0) / s;
     m.clamp();
     m.dirty = true;
-    if s >= 0.92 && f > 1.0 {
-        let i = m.isle_at(m.mw / 2.0, m.mh / 2.0).unwrap_or(m.sel);
-        land(app, i, None);
-        return;
-    }
-    kick(app);
+    s >= 0.92 && target >= 0.92
 }
 
 pub fn state(app: &App) -> Json {
@@ -1018,6 +1177,8 @@ pub fn state(app: &App) -> Json {
         "queue": m.map(|m| m.queue.len()),
         "frames": m.map(|m| m.frames),
         "last": app.ui.isles.last,
+        "cached": app.ui.isles.cache.len(),
+        "caching": app.ui.isles.caching.len(),
     })
 }
 

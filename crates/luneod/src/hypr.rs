@@ -377,7 +377,11 @@ fn handle_event(app: &mut App, ev: &str, data: &str) {
                 return;
             }
             let moved = h.model.active_window.as_ref().map(|a| &a.address) != w.as_ref().map(|a| &a.address);
+            let old = h.model.active_window.as_ref().map(|a| a.address.clone());
             h.model.active_window = w.clone();
+            if moved && let Some(old) = old {
+                crate::islemap::focus_left(app, old);
+            }
             ipc::broadcast(app, "hypr.window", json!(w));
             match &w {
                 Some(w) if moved => crate::winpill::focused(app, &w.address),
@@ -429,7 +433,11 @@ fn handle_event(app: &mut App, ev: &str, data: &str) {
             let d = data.to_string();
             crate::islands::window_opened(app, &d);
         }
-        "closewindow" | "createworkspacev2" | "destroyworkspacev2" | "renameworkspace" | "fullscreen" => h.dirty = true,
+        "closewindow" => {
+            h.dirty = true;
+            crate::islemap::window_closed(app, &addr(data));
+        }
+        "createworkspacev2" | "destroyworkspacev2" | "renameworkspace" | "fullscreen" => h.dirty = true,
         // v1 duplicates of v2 events and everything else: ignored. Layer events
         // (openlayer/closelayer) come in bursts from other shells and change nothing in the
         // model yet; they matter once surfaces need reserved zones.
