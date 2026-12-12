@@ -344,6 +344,7 @@ pub fn introspect(app: &App) -> Json {
     v["digest"] = crate::notify::digest::state(app);
     v["winpill"] = crate::winpill::state(app);
     v["isles"] = crate::islemap::state(app);
+    v["files"] = crate::files::state(app);
     v["viz"] = crate::viz::state(app);
     v["dictation"] = crate::dictate::state_json(app);
     v["whatsapp"] = crate::whatsapp::state(app);

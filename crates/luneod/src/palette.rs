@@ -34,6 +34,8 @@ const ICON: f32 = 24.0;
 const ROWS: usize = 8;
 /// Entries kept after ranking.
 const MAX_RESULTS: usize = 60;
+/// File hits shown in the full search (B-126).
+const FILE_ROWS: usize = 6;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -70,6 +72,8 @@ pub enum Kind {
     Key,
     /// A chat (B-116): Enter opens it in the Chats mode.
     Chat,
+    /// A file or folder (B-126): Enter opens it, Ctrl+Enter its folder.
+    File,
 }
 
 impl Kind {
@@ -87,6 +91,7 @@ impl Kind {
             Kind::System => "system",
             Kind::Key => "keys",
             Kind::Chat => "chat",
+            Kind::File => "file",
             Kind::Device => "bluetooth",
             Kind::Sound => "audio",
             Kind::Net => "network",
@@ -109,6 +114,7 @@ impl Kind {
             Kind::Net => "Network",
             Kind::Undo => "Undo",
             Kind::Chat => "Chats",
+            Kind::File => "Files",
             _ => "",
         }
     }
@@ -1905,9 +1911,11 @@ fn checked(app: &mut App, kind: Kind, key: &str, title: &str, call: Result<Call,
 fn search(app: &mut App) {
     let Some(p) = app.ui.pal.open.as_ref() else { return };
     let q = p.query.clone();
+    let all = p.mode == Mode::All;
     if p.mode == Mode::Music {
         crate::music::query_changed(app, &q);
     }
+    crate::files::query_changed(app, if all { &q } else { "" });
     let Some(p) = app.ui.pal.open.as_ref() else { return };
     let picker = p.mode != Mode::All;
     let dynamic = if picker { Vec::new() } else { dynamic(app, &q) };
@@ -1991,6 +1999,19 @@ fn search(app: &mut App) {
         }
         results.push(e);
     }
+    // Files found for this query (B-126), after everything else.
+    if fuzzy && !picker && !app.ui.files.hits.is_empty() {
+        for h in app.ui.files.hits.iter().take(FILE_ROWS) {
+            let path = h.path.to_string_lossy().into_owned();
+            let mut e = Entry::new(Kind::File, format!("file:{path}"), h.name.clone(), h.dir.clone(), call("file.open", json!({ "path": path })));
+            e.alt = Some(call("file.open", json!({ "path": path, "folder": true })));
+            if h.is_dir {
+                e.glyph = Some("\u{f024b}");
+            }
+            e.hl = word_hl(&h.name, q.split_whitespace().last().unwrap_or_default());
+            results.push(e);
+        }
+    }
     if fuzzy && !picker {
         results = grouped(results);
     }
@@ -1998,6 +2019,30 @@ fn search(app: &mut App) {
     p.sel = 0;
     p.scroll = 0;
     skip_idle(p);
+}
+
+/// Char indices of `word` in `title` (case ignored), for highlighting.
+fn word_hl(title: &str, word: &str) -> Vec<u32> {
+    let t: Vec<char> = title.chars().flat_map(char::to_lowercase).collect();
+    let w: Vec<char> = word.chars().flat_map(char::to_lowercase).collect();
+    if w.is_empty() || t.len() != title.chars().count() {
+        return Vec::new();
+    }
+    t.windows(w.len()).position(|x| x == w.as_slice()).map(|at| (at as u32..(at + w.len()) as u32).collect()).unwrap_or_default()
+}
+
+/// Files found for the current query arrived: show them, keeping the selected row.
+pub fn files_ready(app: &mut App) {
+    let Some(p) = app.ui.pal.open.as_ref().filter(|p| p.mode == Mode::All) else { return };
+    let (key, sel) = (p.results.get(p.sel).map(|e| e.key.clone()), p.sel);
+    search(app);
+    if let Some(p) = app.ui.pal.open.as_mut()
+        && sel > 0
+        && let Some(i) = key.and_then(|k| p.results.iter().position(|e| e.key == k))
+    {
+        p.sel = i;
+    }
+    draw(app);
 }
 
 /// Music mode: the "Nothing playing" row is never the selection while results follow it (Enter
@@ -2066,6 +2111,12 @@ fn sub_actions(e: &Entry, app: &App) -> Vec<Entry> {
                     v.push(sub(name, Run::Call(launch(&id, Some(aid), false, false))));
                 }
             }
+        }
+        (Kind::File, Run::Call(c)) => {
+            let path = c.params["path"].as_str().unwrap_or_default().to_string();
+            v.push(sub("Open", e.run.clone()));
+            v.push(sub("Show in its folder", call("file.open", json!({ "path": path, "folder": true }))));
+            v.push(sub("Copy the path", Run::Copy(path)));
         }
         (Kind::Window, Run::Call(c)) => {
             let addr = c.params["address"].clone();
@@ -3955,6 +4006,7 @@ fn row(c: &mut Canvas, t: &Theme, e: &Entry, x: f32, y: f32, w: f32, selected: b
             Kind::Sound => Some(e.glyph.unwrap_or("\u{f04c3}")),
             Kind::Key => Some("\u{f030c}"),
             Kind::Chat => Some("\u{f05a3}"),
+            Kind::File => Some("\u{f0214}"),
         };
         match glyph {
             Some(g) => {

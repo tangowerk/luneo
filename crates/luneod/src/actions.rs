@@ -274,6 +274,13 @@ pub const ACTIONS: &[Def] = &[
         run: config_unset,
     },
     Def {
+        name: "file.open",
+        class: Class::Reversible,
+        summary: "Open a file with its default app, or the folder it is in (folder: true); nothing to undo",
+        schema: schema::<FileOpenParams>,
+        run: file_open,
+    },
+    Def {
         name: "island.map",
         class: Class::ReadOnly,
         summary: "Islands: open the map of the focused monitor's islands (zoom, pick, fly there), or go back when it is open",
@@ -2111,6 +2118,22 @@ fn unquote(v: Json) -> Json {
 fn config_unset(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: ConfigKeyParams = params(p)?;
     config_change(app, &p.key, None, dry)
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct FileOpenParams {
+    /// Absolute path.
+    path: String,
+    /// Open the folder it is in instead.
+    #[serde(default)]
+    folder: bool,
+}
+
+fn file_open(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: FileOpenParams = params(p)?;
+    let effect = if dry { format!("would open {}", p.path) } else { crate::files::open(app, &p.path, p.folder).map_err(|e| Error::new(code::UNAVAILABLE, e))? };
+    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
 }
 
 #[derive(Deserialize, JsonSchema)]

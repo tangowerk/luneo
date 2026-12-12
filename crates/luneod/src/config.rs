@@ -38,6 +38,8 @@ pub struct Config {
     pub power: PowerCfg,
     /// Crash notifications (B-051).
     pub crash: CrashCfg,
+    /// File search in the panel (B-126).
+    pub files: FilesCfg,
     /// Removable drives (B-045).
     pub drives: DrivesCfg,
     /// Hot corners (B-098).
@@ -312,6 +314,23 @@ pub struct CrashCfg {
 impl Default for CrashCfg {
     fn default() -> Self {
         CrashCfg { toasts: true }
+    }
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct FilesCfg {
+    /// The full search also finds files and folders by name (from three characters on).
+    pub enabled: bool,
+    /// Folders searched (~ for home).
+    pub roots: Vec<String>,
+    /// Also inside hidden folders (names starting with a dot).
+    pub hidden: bool,
+}
+
+impl Default for FilesCfg {
+    fn default() -> Self {
+        FilesCfg { enabled: true, roots: vec!["~".into()], hidden: false }
     }
 }
 

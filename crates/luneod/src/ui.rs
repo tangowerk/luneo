@@ -51,6 +51,7 @@ pub struct Ui {
     /// Screensaver (B-059).
     pub saver: crate::saver::State,
     pub isles: crate::islemap::State,
+    pub files: crate::files::State,
     /// Hot corners (B-098).
     pub corners: crate::corners::State,
     /// Window pills (B-114).
