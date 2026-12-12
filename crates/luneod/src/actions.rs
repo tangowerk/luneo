@@ -274,6 +274,13 @@ pub const ACTIONS: &[Def] = &[
         run: config_unset,
     },
     Def {
+        name: "keyboard.layout",
+        class: Class::Reversible,
+        summary: "Set the keyboard layouts in one step: layout (xkb codes, comma separated, e.g. \"de,us\"), variant (per layout, comma separated), options (xkb options incl. the grp: switch key); null or empty goes back to the default",
+        schema: schema::<KeyboardLayoutParams>,
+        run: keyboard_layout,
+    },
+    Def {
         name: "apps.default",
         class: Class::Reversible,
         summary: "Set the default app for a kind of file or link (category: browser, mail, files, text, images, video, music, pdf, archives; app: desktop id) or for single types (set: {mime: desktop id or null}); written to ~/.config/mimeapps.list",
@@ -2140,6 +2147,44 @@ fn unquote(v: Json) -> Json {
 fn config_unset(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: ConfigKeyParams = params(p)?;
     config_change(app, &p.key, None, dry)
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct KeyboardLayoutParams {
+    layout: Option<String>,
+    #[serde(default)]
+    variant: Option<String>,
+    #[serde(default)]
+    options: Option<String>,
+}
+
+fn keyboard_layout(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: KeyboardLayoutParams = params(p)?;
+    let path = app.core.config_path.clone().unwrap_or_else(config::path);
+    let text = config::read(&path).map_err(failed)?;
+    let mut new_text = text.clone();
+    let mut old = serde_json::Map::new();
+    for (field, v) in [("layout", &p.layout), ("variant", &p.variant), ("options", &p.options)] {
+        let key = format!("hypr.input.kb_{field}");
+        let v = v.as_ref().filter(|s| !s.trim().is_empty()).map(|s| json!(s.trim()));
+        let (t, o) = config::edit(&new_text, &key, v.as_ref()).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
+        new_text = t;
+        old.insert(field.to_string(), o.unwrap_or(Json::Null));
+    }
+    let cfg = config::Config::parse(&new_text).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
+    let changed = new_text != text;
+    if !dry && changed {
+        config::write(&path, &new_text).map_err(failed)?;
+        daemon::apply_config(app, cfg, new_text);
+    }
+    let shown = |s: &Option<String>| s.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "default".into());
+    Ok(Outcome {
+        effect: format!("keyboard: {} {} {}", shown(&p.layout), shown(&p.variant), shown(&p.options)),
+        inverse: changed.then(|| call("keyboard.layout", Json::Object(old))),
+        key: Some("keyboard.layout".into()),
+        state: Json::Null,
+    })
 }
 
 #[derive(Deserialize, JsonSchema)]
