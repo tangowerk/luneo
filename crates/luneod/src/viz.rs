@@ -235,7 +235,9 @@ fn tick(app: &mut App) -> TimeoutAction {
         None => None,
     };
     let mut any = false;
+    let mut moved = 0f32;
     for (i, b) in v.bands.iter_mut().enumerate() {
+        let was = *b;
         let g = goal.as_ref().map_or(0.0, |g| g[i]);
         // Fast rise, slow fall (as in the mockup).
         *b = if g > *b { *b + (g - *b) * 0.6 } else { *b * 0.88 };
@@ -243,9 +245,13 @@ fn tick(app: &mut App) -> TimeoutAction {
             *b = 0.0;
         }
         any |= *b > 0.0;
+        moved = moved.max((*b - was).abs());
     }
     let idle = v.cap.is_none() && !any;
-    crate::card::refresh(app);
+    // Below a pixel of change (quiet passages) the frame stays as it is.
+    if moved >= 0.02 || idle {
+        crate::card::refresh_viz(app);
+    }
     if idle {
         app.core.viz.timer = None;
         return TimeoutAction::Drop;

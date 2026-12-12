@@ -213,6 +213,8 @@ pub struct Metrics {
     pub paints: u64,
     pub paint_us_total: u64,
     pub paint_us_max: u64,
+    /// Of paint_us_total: building the canvas (layout, text), before the GPU work.
+    pub build_us_total: u64,
     pub first_frame_ms: Option<f64>,
     pub last_show_ms: Option<f64>,
     pub shows: u64,
@@ -811,6 +813,17 @@ impl App {
 
     /// Paints and commits one frame of `role` (if configured). Returns whether it drew.
     pub fn present(&mut self, role: &Role, paint: impl FnOnce(&App, &mut Canvas, f32, f32) -> Hits) -> bool {
+        self.present_with(role, None, paint)
+    }
+
+    /// As [`App::present`], starting from `kept` content (drawn again without layout); false
+    /// without drawing when it no longer fits (scale changed, an image trimmed).
+    pub fn present_with(
+        &mut self,
+        role: &Role,
+        kept: Option<&luneo_render::Kept>,
+        paint: impl FnOnce(&App, &mut Canvas, f32, f32) -> Hits,
+    ) -> bool {
         let Some(i) = self.idx(role) else { return false };
         let s = &self.surfs[i];
         if !s.configured || s.logical.0 == 0 || s.logical.1 == 0 {
@@ -828,9 +841,17 @@ impl App {
         let t0 = Instant::now();
         let mut r = self.renderer.take().expect("renderer");
         let hits = {
-            let mut c = r.canvas(scale as f32);
+            let c = match kept {
+                Some(k) => r.canvas_from(k, scale as f32),
+                None => Some(r.canvas(scale as f32)),
+            };
+            let Some(mut c) = c else {
+                self.renderer = Some(r);
+                return false;
+            };
             paint(self, &mut c, w as f32 / scale as f32, h as f32 / scale as f32)
         };
+        let built = t0.elapsed().as_micros() as u64;
         let s = &mut self.surfs[i];
         let frame = r.try_render(&mut s.pool, w, h);
         let missing = r.take_missing();
@@ -867,6 +888,7 @@ impl App {
         s.hits = hits;
         self.metrics.paints += 1;
         self.metrics.paint_us_total += us;
+        self.metrics.build_us_total += built;
         self.metrics.paint_us_max = self.metrics.paint_us_max.max(us);
 
         if let Some(new) = frame.new {
@@ -1383,13 +1405,14 @@ impl App {
         let opt = |v: Option<f64>| v.map_or("null".into(), |v| format!("{v:.2}"));
         let st = self.renderer.as_ref().map(|r| r.stats());
         format!(
-            "{{\"variant\":\"luneod\",\"theme\":\"{:?}\",\"visible\":{},\"surfaces\":{},\"mapped\":{},\"commits\":{},\"paints\":{},\"paint_avg_us\":{avg},\"paint_max_us\":{},\"first_frame_ms\":{},\"last_show_ms\":{},\"shows\":{},\"frees\":{},\"atlas_glyphs\":{},\"atlas_bytes\":{},\"vector_bytes\":{},\"gpu_text_bytes\":{},\"images\":{},\"image_bytes\":{},\"images_failed\":{}}}",
+            "{{\"variant\":\"luneod\",\"theme\":\"{:?}\",\"visible\":{},\"surfaces\":{},\"mapped\":{},\"commits\":{},\"paints\":{},\"paint_avg_us\":{avg},\"build_avg_us\":{},\"paint_max_us\":{},\"first_frame_ms\":{},\"last_show_ms\":{},\"shows\":{},\"frees\":{},\"atlas_glyphs\":{},\"atlas_bytes\":{},\"vector_bytes\":{},\"gpu_text_bytes\":{},\"images\":{},\"image_bytes\":{},\"images_failed\":{}}}",
             self.theme.name,
             self.osd_visible(),
             self.surfs.len(),
             self.surfs.iter().filter(|s| s.mapped).count(),
             m.commits,
             m.paints,
+            m.build_us_total.checked_div(m.paints).unwrap_or(0),
             m.paint_us_max,
             opt(m.first_frame_ms),
             opt(m.last_show_ms),

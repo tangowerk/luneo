@@ -743,9 +743,30 @@ const RING_GAP: f32 = 3.0;
 const RING_LEN: f32 = 11.0;
 const STRIP_H: f32 = 14.0;
 
+/// Where the visualizer of a media row at (x, y, w) draws: ring centre and inner radius, strip box.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VizGeo {
+    ring: (f32, f32, f32),
+    strip: [f32; 4],
+}
+
+pub fn viz_geo(t: &Theme, x: f32, y: f32, w: f32) -> VizGeo {
+    let (pad, s, room) = (t.pad, 36.0, RING_GAP + RING_LEN);
+    let line_h = s + 2.0 * room + pad;
+    let (cx, cy) = (x + pad * 0.5 + room, y + pad * 0.5 + room);
+    VizGeo { ring: (cx + s / 2.0, cy + s / 2.0, s / 2.0 + RING_GAP), strip: [x + pad, y + line_h, w - 2.0 * pad, STRIP_H] }
+}
+
+/// The visualizer of a media row (drawn last, over the row: the card keeps everything under it
+/// and redraws only this on visualizer ticks).
+pub fn viz_paint(c: &mut Canvas, t: &Theme, g: &VizGeo, bands: &[f32]) {
+    viz_ring(c, t, bands, g.ring.0, g.ring.1, g.ring.2);
+    viz_strip(c, t, bands, g.strip[0], g.strip[1], g.strip[2], g.strip[3]);
+}
+
 /// Media row: cover, title and artist, previous / play-pause / next. With `viz` (the visualizer
-/// on; its band levels, empty while silent) the cover is round with a ring of spokes and a
-/// spectrum strip runs under the line. Returns its height.
+/// on) the cover is round with room for a ring of spokes and a spectrum strip under the line,
+/// which [`viz_paint`] draws. Returns its height.
 pub fn media_row(
     c: &mut Canvas,
     t: &Theme,
@@ -777,10 +798,6 @@ pub fn media_row(
         let g = "\u{f075a}";
         let gw = c.measure(g, icon(18.0));
         c.text(cx + (s - gw) / 2.0, cy + s / 2.0, g, icon(18.0), t.muted);
-    }
-    if let Some(bands) = viz {
-        viz_ring(c, t, bands, cx + s / 2.0, cy + s / 2.0, s / 2.0 + RING_GAP);
-        viz_strip(c, t, bands, x + pad, y + line_h, w - 2.0 * pad, STRIP_H);
     }
     // Buttons from the right: next, play/pause, previous.
     let mid = y + line_h / 2.0;

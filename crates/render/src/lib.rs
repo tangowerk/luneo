@@ -265,6 +265,27 @@ impl Renderer {
         Canvas { c: &mut self.c, s: scale, alpha: 1.0, dx: 0.0, dy: 0.0 }
     }
 
+    /// Starts a frame with `kept`'s content already drawn, for additions on top (no layout or
+    /// text shaping again). None when the scale differs or an image it drew is gone (trimmed):
+    /// paint the whole frame instead.
+    pub fn canvas_from(&mut self, kept: &Kept, scale: f32) -> Option<Canvas<'_>> {
+        if kept.scale != scale || kept.images.iter().any(|(k, slot)| self.c.images.get(k).is_none_or(|e| e.slot != *slot)) {
+            return None;
+        }
+        self.c.canvases += 1;
+        let now = self.c.canvases;
+        for (k, _) in &kept.images {
+            if let Some(e) = self.c.images.get_mut(k) {
+                e.used = now;
+            }
+        }
+        self.c.insts.clear();
+        self.c.insts.extend_from_slice(&kept.insts);
+        self.c.clips.clear();
+        self.c.clips.extend_from_slice(&kept.clips);
+        Some(Canvas { c: &mut self.c, s: scale, alpha: 1.0, dx: 0.0, dy: 0.0 })
+    }
+
     /// Instance ranges with their clip: (first, count, clip).
     fn segments(&self) -> Vec<(u32, u32, Option<[i32; 4]>)> {
         segments(&self.c.clips, self.c.insts.len() as u32)
@@ -596,6 +617,17 @@ impl Drop for Renderer {
 }
 
 /// Collects one frame: logical coordinates in, physical pixels out.
+/// A canvas's content up to a mark, kept to be drawn again with something new on top
+/// ([`Renderer::canvas_from`]): for small animations on a large, otherwise unchanged surface.
+#[derive(Clone)]
+pub struct Kept {
+    insts: Vec<Inst>,
+    clips: Vec<(u32, Option<[i32; 4]>)>,
+    /// Images drawn, with the texture slot the instances point at.
+    images: Vec<(ImageKey, u32)>,
+    scale: f32,
+}
+
 pub struct Canvas<'a> {
     c: &'a mut Content,
     s: f32,
@@ -634,6 +666,18 @@ impl Canvas<'_> {
     /// Position in the draw order, for [`Canvas::under`].
     pub fn mark(&self) -> usize {
         self.c.insts.len()
+    }
+
+    /// Keeps what was drawn before `mark` (see [`Kept`]). Clip changes after the mark are left
+    /// out: call [`Canvas::unclip`] before taking the mark so additions draw unclipped.
+    pub fn keep(&self, mark: usize) -> Kept {
+        let insts = self.c.insts[..mark.min(self.c.insts.len())].to_vec();
+        let clips = self.c.clips.iter().filter(|(at, _)| *at as usize <= mark).copied().collect();
+        let mut slots: Vec<u32> = insts.iter().filter(|i| i.a[0] == 3.0).map(|i| i.a[2] as u32).collect();
+        slots.sort_unstable();
+        slots.dedup();
+        let images = self.c.images.iter().filter(|(_, e)| slots.binary_search(&e.slot).is_ok()).map(|(k, e)| (*k, e.slot)).collect();
+        Kept { insts, clips, images, scale: self.s }
     }
 
     /// Throws away everything drawn since `mark` (content that turned out not to fit).

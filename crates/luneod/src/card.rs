@@ -55,6 +55,9 @@ const TILE_H: f32 = 52.0;
 /// The clock in the status line (the date goes beside it, two lines).
 const CLOCK_FS: f32 = 32.0;
 
+/// A frame kept for visualizer ticks: content, hits, surface size.
+type VizKept = (luneo_render::Kept, Hits, Option<(u32, u32)>);
+
 /// Card state that outlives one opening, plus the open card's surface state.
 #[derive(Default)]
 pub struct State {
@@ -66,6 +69,11 @@ pub struct State {
     clock_timer: Option<RegistrationToken>,
     /// A coalesced repaint is scheduled (refresh_soon).
     soon: bool,
+    /// Visualizer of the player line in the last paint (set while painting).
+    viz_geo: std::cell::Cell<Option<panel::VizGeo>>,
+    /// The last full frame without the visualizer, its hits and logical size: visualizer ticks
+    /// draw only the visualizer over it (layout and text of the whole card cost ~1 ms a frame).
+    viz_kept: Option<VizKept>,
     /// "14:32" and "Fri 4 Dec".
     clock: (String, String),
     /// The card's content while it fades out (the palette state is gone by then).
@@ -437,6 +445,31 @@ pub fn refresh_soon(app: &mut App) {
     });
 }
 
+/// Visualizer tick: draws only the visualizer over the kept frame; a full paint when there is
+/// none (or it no longer fits).
+pub fn refresh_viz(app: &mut App) -> bool {
+    if !matches!(app.ui.card.phase, Phase::Shown) || !is_open(app) {
+        return false;
+    }
+    let (Some((kept, hits, size)), Some(geo)) = (app.ui.card.viz_kept.take(), app.ui.card.viz_geo.get()) else {
+        return refresh(app);
+    };
+    if app.surface_logical(&Role::Card) != size {
+        return refresh(app);
+    }
+    let t = app.theme;
+    let drew = app.present_with(&Role::Card, Some(&kept), |app, c, _, _| {
+        panel::viz_paint(c, &t, &geo, &app.core.viz.bands);
+        hits.clone()
+    });
+    if drew {
+        app.ui.card.viz_kept = Some((kept, hits, size));
+        true
+    } else {
+        refresh(app)
+    }
+}
+
 /// Content changed: a settled card repaints now, an animating one on its next frame.
 /// Returns whether it drew.
 pub fn refresh(app: &mut App) -> bool {
@@ -455,13 +488,25 @@ fn paint_now(app: &mut App, v: f32) -> bool {
         }
     }
     let view = View::of(app);
+    let mut kept = None;
+    app.ui.card.viz_geo.set(None);
     let drew = app.present(&Role::Card, |app, c, _, _| {
         let p = app.ui.pal.open.as_deref().or(app.ui.card.fading.as_deref());
-        match p {
+        let hits = match p {
             Some(p) => paint(c, &t, &g, p, &view, app, v),
             None => Hits::default(),
+        };
+        // The visualizer goes last, unclipped, so the frame under it can be kept.
+        if let Some(geo) = app.ui.card.viz_geo.get() {
+            c.unclip();
+            let mark = c.mark();
+            panel::viz_paint(c, &t, &geo, &app.core.viz.bands);
+            kept = Some((c.keep(mark), hits.clone()));
         }
+        hits
     });
+    let size = app.surface_logical(&Role::Card);
+    app.ui.card.viz_kept = if drew { kept.map(|(k, h)| (k, h, size)) } else { None };
     if drew
         && let Some(t0) = app.ui.card.opened.take()
     {
@@ -717,6 +762,9 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
         let my = by + bh - h;
         let mark = c.mark();
         panel::media_row(c, t, m, rx, my, rw, viz, &mut mh);
+        if viz.is_some() {
+            app.ui.card.viz_geo.set(Some(panel::viz_geo(t, rx, my, rw)));
+        }
         c.under(mark, |c| block(c, t, rx, my, rw, h));
         hits_extend(&mut hits, mh);
         ah_total = bh - h - gap;
