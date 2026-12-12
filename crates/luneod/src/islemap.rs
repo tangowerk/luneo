@@ -161,6 +161,9 @@ struct Map {
     mpos: (f32, f32),
     /// Sky camera minus the view centre: the sky at view v is sky_base + v.
     sky_base: (f32, f32),
+    /// The canvas of the isle a flight lands on (another isle), painted under the overlay at
+    /// the switch: the canvas pauses during flights and would show the old isle for a frame.
+    land_scene: Option<crate::islecanvas::Scene>,
     mw: f32,
     mh: f32,
     isles: Vec<Isle>,
@@ -256,7 +259,8 @@ impl Anim {
     /// farther, back in at the target.
     fn local(from: View, to: View, speed: f32) -> Anim {
         let dist = ((to.cx - from.cx).powi(2) + (to.cy - from.cy).powi(2)).sqrt();
-        let z = (0.1 + dist / 7000.0).min(0.42);
+        // Half as deep as first built (KC 2026-12-13: the up-and-down was too strong).
+        let z = (0.05 + dist / 14000.0).min(0.21);
         let dur = (0.3 + dist * 0.00012).min(0.62) * speed;
         Anim { from, to, t0: None, dur, dip: Some((from.s.min(to.s) * (1.0 - z)).ln()), out: false }
     }
@@ -488,6 +492,7 @@ fn build(app: &App, interactive: bool) -> Result<Map, String> {
         out: mon.name.clone(),
         mpos: (mon.x as f32, mon.y as f32),
         sky_base: (0.0, 0.0),
+        land_scene: None,
         mw,
         mh,
         isles,
@@ -963,6 +968,20 @@ fn land(app: &mut App, i: usize, addr: Option<String>) {
     m.switch = (!same).then_some(lua);
     queue_isle(m, i, false);
     m.dirty = true;
+    let other = (i != m.home).then(|| (m.out.clone(), id));
+    if let Some((out, ws)) = other {
+        let found = app.core.hypr.as_ref().and_then(|h| {
+            let mon = h.model.monitors.iter().find(|o| o.name == out)?;
+            Some((h.clients().ok()?, mon.x as f32, mon.y as f32))
+        });
+        if let Some((clients, mx, my)) = found {
+            let sc = crate::islecanvas::scene(app, &clients, ws, &|c| Some((c.at.0 as f32 - mx, c.at.1 as f32 - my)));
+            if let Some(m) = app.ui.isles.m.as_mut() {
+                m.land_scene = Some(sc);
+            }
+        }
+    }
+    let Some(m) = app.ui.isles.m.as_mut() else { return };
     if !m.grabbing {
         next_grab(app);
     }
@@ -1175,7 +1194,16 @@ fn paint(app: &mut App) {
         dispatch_bg(app, lua);
         // The canvas under the overlay follows the windows' new places before the fade: drawn
         // from the flight's scene, shifted like the layout shifts the windows (no queries).
-        if let Some(m) = app.ui.isles.m.as_ref()
+        if let Some(m) = app.ui.isles.m.as_mut()
+            && let Some(sc) = m.land_scene.take()
+            && let Some(a) = m.anim.as_ref()
+        {
+            // Another isle: its own canvas, where its windows stand.
+            let out = m.out.clone();
+            app.ui.isles.sky = (m.sky_base.0 + a.to.cx, m.sky_base.1 + a.to.cy);
+            crate::islecanvas::paint_shifted(app, &out, &sc, 0.0, 0.0);
+        } else if let Some(m) = app.ui.isles.m.as_ref()
+            && m.local.is_some()
             && let (Some(sc), Some(a)) = (m.scene.clone(), m.anim.as_ref())
         {
             let (dx, dy) = (a.to.cx - m.mw / 2.0, a.to.cy - m.mh / 2.0);
