@@ -795,7 +795,13 @@ pub fn jump(app: &mut App, pid: i64) {
         return;
     };
     // Focusing needs the keyboard back from the card first (Hyprland refuses it before).
-    crate::card::close_then(app, Call { name: "window.focus".into(), params: json!({ "address": w }) });
+    // With islands the flight takes it there (B-129).
+    let call = if crate::islands::on(app) {
+        Call { name: "island.go".into(), params: json!({ "to": w }) }
+    } else {
+        Call { name: "window.focus".into(), params: json!({ "address": w }) }
+    };
+    crate::card::close_then(app, call);
 }
 
 fn ago(ms: u64) -> String {

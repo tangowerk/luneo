@@ -517,7 +517,11 @@ pub fn activate(app: &mut App, id: &str) -> Result<bool, String> {
             if hex.is_empty() || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
                 return Err(format!("invalid window address {addr:?}"));
             }
-            h.dispatch(&format!("hl.dsp.focus({{ window = \"address:0x{hex}\" }})"))?;
+            if crate::islands::on(app) {
+                crate::islemap::go(app, crate::islemap::Go::Window(format!("0x{hex}")))?;
+            } else {
+                h.dispatch(&format!("hl.dsp.focus({{ window = \"address:0x{hex}\" }})"))?;
+            }
         }
         Target::Workspace(ws) => {
             let c = luneo_proto::Call { name: "workspace.focus".into(), params: json!({ "id": ws }) };

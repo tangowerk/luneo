@@ -112,6 +112,8 @@ struct Pic {
     full: bool,
     /// Grabbed in this session.
     live: bool,
+    /// A coding agent works in this terminal: its state and session name.
+    agent: Option<(crate::agents::Phase, String)>,
     icon: u64,
     title: String,
 }
@@ -170,6 +172,8 @@ struct Map {
 pub enum Go {
     Step(i32),
     Slot(String),
+    /// A window (an agent's terminal): fly to its island, then focus it.
+    Window(String),
 }
 
 fn ease(t: f32) -> f32 {
@@ -317,6 +321,7 @@ fn build(app: &App, interactive: bool) -> Result<Map, String> {
                 key: app.ui.isles.cache.get(&c.address).copied(),
                 full: false,
                 live: false,
+                agent: app.core.agents.list.iter().find(|s| s.window.as_deref() == Some(c.address.as_str())).map(|s| (s.phase, s.name.clone())),
                 icon: app.images.icon(icon_name.as_deref().unwrap_or(&c.class.to_lowercase())),
                 title: c.title.clone(),
             });
@@ -521,6 +526,7 @@ pub fn toggle_map(app: &mut App) -> Result<String, String> {
     if crate::card::is_open(app) {
         crate::card::close(app);
     }
+    crate::agents::scan(app, false);
     let mut m = build(app, true)?;
     let home = m.home;
     queue_isle(&mut m, home, true);
@@ -538,22 +544,35 @@ pub fn go(app: &mut App, to: Go) -> Result<String, String> {
     // A flight under way changes its target; the open map picks.
     if let Some(m) = app.ui.isles.m.as_mut() {
         let cur = m.target.as_ref().map(|t| t.0).unwrap_or(m.sel);
-        let i = match &to {
-            Go::Step(d) => Some((cur as i64 + *d as i64).rem_euclid(m.isles.len() as i64) as usize),
-            Go::Slot(k) => m.isles.iter().position(|i| &i.key == k),
+        let (i, addr) = match &to {
+            Go::Step(d) => (Some((cur as i64 + *d as i64).rem_euclid(m.isles.len() as i64) as usize), None),
+            Go::Slot(k) => (m.isles.iter().position(|i| &i.key == k), None),
+            Go::Window(a) => (m.pics.iter().find(|p| &p.addr == a).map(|p| p.isle), Some(a.clone())),
         };
         let Some(i) = i else { return Ok("no such island".into()) };
-        land(app, i, None);
+        land(app, i, addr);
         return Ok("retargeted".into());
     }
     let flights = app.core.config.desktop.island_flights;
+    if matches!(to, Go::Window(_)) {
+        crate::agents::scan(app, false);
+    }
     let mut m = build(app, false)?;
     let n = m.isles.len() as i64;
     let target = match &to {
         Go::Step(d) if n > 1 => Some((m.home as i64 + *d as i64).rem_euclid(n) as usize),
         Go::Step(_) => None,
         Go::Slot(k) => m.isles.iter().position(|i| &i.key == k),
+        Go::Window(a) => m.pics.iter().find(|p| &p.addr == a).map(|p| p.isle),
     };
+    let window = if let Go::Window(a) = &to { Some(a.clone()) } else { None };
+    // A window on this island or on another monitor: just focus it (the strip glides there).
+    if window.is_some() && target.is_none_or(|t| t == m.home) {
+        let a = window.unwrap_or_default();
+        let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
+        h.dispatch(&format!("hl.dsp.focus({{ window = \"address:{a}\" }})"))?;
+        return Ok(format!("focused {a}"));
+    }
     let Some(t) = target else {
         // An empty slot: a new island there (no flight).
         if let Go::Slot(k) = to
@@ -569,9 +588,13 @@ pub fn go(app: &mut App, to: Go) -> Result<String, String> {
         return Ok("already there".into());
     }
     let id = m.isles[t].id;
+    let switch = match &window {
+        Some(a) => format!("hl.dsp.focus({{ window = \"address:{a}\" }})"),
+        None => format!("hl.dsp.focus({{ workspace = \"{id}\" }})"),
+    };
     if !flights {
         let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
-        h.dispatch(&format!("hl.dsp.focus({{ workspace = \"{id}\" }})"))?;
+        h.dispatch(&switch)?;
         return Ok(format!("island {id}"));
     }
     let home = m.home;
@@ -586,8 +609,9 @@ pub fn go(app: &mut App, to: Go) -> Result<String, String> {
     m.anim = Some(Anim::new(m.view, to_view, FLY, m.mw, false));
     m.after = After::Close;
     m.sel = t;
-    m.target = Some((t, None));
-    m.switch = Some(format!("hl.dsp.focus({{ workspace = \"{id}\" }})"));
+    m.requery = window.is_some();
+    m.target = Some((t, window));
+    m.switch = Some(switch);
     app.ui.isles.m = Some(m);
     next_grab(app);
     Ok(format!("flying to island {id}"))
@@ -921,7 +945,15 @@ fn draw(app: &App, c: &mut Canvas, w: f32, h: f32, alpha: f32) -> bool {
             let name = if isle.name.is_empty() { "island".to_string() } else { isle.name.clone() };
             let room = (x1 - x0 - kw - 16.0).max(40.0);
             let fitted = crate::panel::fit(c, &name, fname, room);
-            c.text(x0 + 4.0 + kw + 12.0, ly, &fitted, fname, if isle.name.is_empty() { t.muted } else { t.accent });
+            let nw = c.text(x0 + 4.0 + kw + 12.0, ly, &fitted, fname, if isle.name.is_empty() { t.muted } else { t.accent });
+            // Agents waiting on this island.
+            let waiting = m.pics.iter().filter(|p| p.isle == n && matches!(p.agent, Some((crate::agents::Phase::NeedsYou, _)))).count();
+            if waiting > 0 {
+                let ax = x0 + 4.0 + kw + 12.0 + nw + 18.0;
+                c.rrect(ax, ly - 5.0, 10.0, 10.0, 5.0, t.warn);
+                let txt = if waiting == 1 { "1 agent needs you".to_string() } else { format!("{waiting} agents need you") };
+                c.text(ax + 18.0, ly, &txt, crate::panel::ui(t, 18.0, true), t.warn);
+            }
         }
     }
     c.set_alpha(alpha);
@@ -957,12 +989,43 @@ fn draw(app: &App, c: &mut Canvas, w: f32, h: f32, alpha: f32) -> bool {
                 }
             }
         }
+        if let Some((phase, name)) = &p.agent {
+            agent_badge(c, t, *phase, name, sx, sy, sw, sh, r);
+        }
         if m.interactive && m.hover == Some(k) && m.after == After::Stay {
             c.border(sx - 2.0, sy - 2.0, sw + 4.0, sh + 4.0, r + 2.0, 2.0, t.accent);
         }
     }
     c.set_alpha(1.0);
     missing
+}
+
+/// An agent's state on its terminal's picture: a chip with a dot and the session name at the top
+/// left (screen size, whatever the zoom); a waiting agent also rings the picture.
+#[allow(clippy::too_many_arguments)]
+fn agent_badge(c: &mut Canvas, t: &crate::theme::Theme, phase: crate::agents::Phase, name: &str, sx: f32, sy: f32, sw: f32, sh: f32, r: f32) {
+    use crate::agents::Phase;
+    let col = match phase {
+        Phase::NeedsYou => t.warn,
+        Phase::Working => t.accent,
+        Phase::Done => Rgba(120, 190, 120, 255),
+        Phase::Other => t.muted,
+    };
+    if phase == Phase::NeedsYou {
+        c.border(sx - 3.0, sy - 3.0, sw + 6.0, sh + 6.0, r + 3.0, 3.0, col);
+    }
+    if sw < 60.0 || sh < 30.0 {
+        c.rrect(sx + 6.0, sy + 6.0, 10.0, 10.0, 5.0, col);
+        return;
+    }
+    let f = crate::panel::ui(t, 15.0, true);
+    let label = format!("{name} · {}", phase.label());
+    let label = crate::panel::fit(c, &label, f, sw - 46.0);
+    let tw = c.text(-10000.0, 0.0, &label, f, t.text);
+    let (bx, by, bh) = (sx + 8.0, sy + 8.0, 26.0);
+    c.rrect(bx, by, tw + 34.0, bh, bh / 2.0, Rgba(10, 11, 15, 225));
+    c.rrect(bx + 10.0, by + bh / 2.0 - 5.0, 10.0, 10.0, 5.0, col);
+    c.text(bx + 26.0, by + bh / 2.0, &label, f, t.text);
 }
 
 fn finish(app: &mut App) {
