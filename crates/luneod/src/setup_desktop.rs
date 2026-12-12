@@ -248,7 +248,7 @@ fn texts(app: &App, r: Row) -> (String, &'static str) {
         Row::AppScopes => s("Each app in its own scope", "memory per app is visible; when memory runs out, only that app is stopped"),
         Row::PanelShared => s("Keep other windows usable", "a click beside the open panel focuses that window"),
         Row::PanelPreviews => s("Window pictures in the workspaces", "the panel shows each window as a small picture instead of icon and title"),
-        Row::PanelViz => s("Music visualizer in the player", "a ring around the cover and a spectrum under the player line while music plays"),
+        Row::PanelViz => s("Music visualizer in the player", "the ring around the cover pulses on the beat, the line below shows the song's course"),
         Row::Crash => s("Tell me when a program crashes", "a toast with the program's name"),
         Row::Power(i) => s(if i == 0 { "Power profile on AC" } else { "Power profile on battery" }, "set when the power source changes"),
     }
@@ -996,7 +996,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             }
             Row::PanelViz => {
                 c.text(lx + 36.0, ly, "Music visualizer in the player", label_f, t.text);
-                what(c, "a ring around the cover and a spectrum under the player line, only while the panel is open");
+                what(c, "the ring pulses on the beat, the line below shows the song's course; only while the panel is open");
                 toggle(c, t, vx, ly, app.core.config.panel.visualizer);
             }
             Row::Crash => {
@@ -1061,7 +1061,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             "space on/off · del: luneo's default (off)",
         ),
         Some(Row::PanelViz) => (
-            "On: while music plays and the panel is open, the player line listens to the player and shows a ring around the cover and a spectrum below. Nothing runs while the panel is closed or the music paused.",
+            "On: while music plays and the panel is open, the player line listens to the player: the ring around the cover pulses on the beat, the line below shows the loudness of the last 45 seconds. Nothing runs while the panel is closed or the music paused.",
             "space on/off · del: luneo's default (on)",
         ),
         Some(Row::PanelShared) => (

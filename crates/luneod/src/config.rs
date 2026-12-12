@@ -639,7 +639,8 @@ pub struct PanelCfg {
     /// The dashboard's workspaces show window pictures; false: one line per workspace with the
     /// windows' icons and titles (KC 2026-12-11), no window grabs.
     pub window_previews: bool,
-    /// The player line shows a spectrum while music plays (only while the panel is open).
+    /// The player line pulses on the beat and shows the song's course while music plays (only
+    /// while the panel is open).
     pub visualizer: bool,
 }
 

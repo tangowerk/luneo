@@ -459,7 +459,7 @@ pub fn refresh_viz(app: &mut App) -> bool {
     }
     let t = app.theme;
     let drew = app.present_with(&Role::Card, Some(&kept), |app, c, _, _| {
-        panel::viz_paint(c, &t, &geo, &app.core.viz.bands);
+        panel::viz_paint(c, &t, &geo, &crate::viz::view(app));
         hits.clone()
     });
     if drew {
@@ -500,7 +500,7 @@ fn paint_now(app: &mut App, v: f32) -> bool {
         if let Some(geo) = app.ui.card.viz_geo.get() {
             c.unclip();
             let mark = c.mark();
-            panel::viz_paint(c, &t, &geo, &app.core.viz.bands);
+            panel::viz_paint(c, &t, &geo, &crate::viz::view(app));
             kept = Some((c.keep(mark), hits.clone()));
         }
         hits
@@ -756,13 +756,13 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
         let mark = c.mark();
         let mut mh = Hits::default();
         // Painted once to learn its height, then placed at the bottom of the column.
-        let viz = crate::viz::enabled(app).then_some(app.core.viz.bands.as_slice());
+        let viz = crate::viz::enabled(app);
         let h = panel::media_row(c, t, m, rx, by, rw, viz, &mut Hits::default());
         c.discard(mark);
         let my = by + bh - h;
         let mark = c.mark();
         panel::media_row(c, t, m, rx, my, rw, viz, &mut mh);
-        if viz.is_some() {
+        if viz {
             app.ui.card.viz_geo.set(Some(panel::viz_geo(t, rx, my, rw)));
         }
         c.under(mark, |c| block(c, t, rx, my, rw, h));

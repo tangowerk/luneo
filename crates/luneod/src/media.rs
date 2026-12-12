@@ -298,6 +298,12 @@ pub fn playing_pid(app: &App) -> Option<(Option<u32>, String)> {
     active(app.core.media.as_ref()?).filter(|p| p.playing()).map(|p| (p.pid, p.short().to_string()))
 }
 
+/// Which track the active player is on (player, title, artist): the visualizer's landscape
+/// starts afresh when it changes.
+pub fn track_key(app: &App) -> Option<String> {
+    active(app.core.media.as_ref()?).map(|p| format!("{}\u{1f}{}\u{1f}{}", p.name, p.title, p.artist))
+}
+
 /// The active player for display (None: no player).
 pub fn view(app: &App) -> Option<View> {
     let p = active(app.core.media.as_ref()?)?;

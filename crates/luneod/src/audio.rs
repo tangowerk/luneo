@@ -881,6 +881,7 @@ pub fn start(app: &mut App) {
             let Some(a) = &app.core.audio else { return Ok(PostAction::Remove) };
             a.iterate();
             poll(app);
+            crate::viz::after_audio(app);
             Ok(PostAction::Continue)
         })
         .ok();
