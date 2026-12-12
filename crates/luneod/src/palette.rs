@@ -898,6 +898,16 @@ fn build_base(app: &mut App) -> Vec<Entry> {
     ] {
         v.push(Entry::new(Kind::System, format!("mode:{mode}"), title, detail, call("panel.show", json!({ "mode": mode }))).hay(hay));
     }
+    // Every Setup page by its name ("Keyboard layout", "Default apps"): a name typed in the
+    // search must reach the page, not an action with a similar summary.
+    let mut i = 0;
+    while let Some((id, label)) = crate::setup::nav_info(i) {
+        i += 1;
+        v.push(
+            Entry::new(Kind::System, format!("setup:{id}"), label, "Setup page", call("panel.show", json!({ "mode": "setup", "page": id })))
+                .hay(format!("{label} setup settings einstellungen")),
+        );
+    }
     v.extend(chat_entries(app));
     v.extend(app_entries(&app.ui.pal, &app.images));
     v.extend(action_entries());
