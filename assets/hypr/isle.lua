@@ -223,7 +223,7 @@ hl.dsp.luneo_isle = function(a)
     else
       me.c, me.r = me.c + d[1], me.r + d[2]
     end
-    hl.dispatch(hl.dsp.layout("center"))
+    pcall(hl.dispatch, hl.dsp.layout("center"))
   end
 end
 
@@ -232,7 +232,8 @@ if not S.hooked then
   hl.on("window.active", function()
     local w = hl.get_active_window()
     if w and not w.floating and hl.get_config("general.layout") == "lua:luneo-isle" then
-      hl.dispatch(hl.dsp.layout("center"))
+      -- pcall: during a reload the layout may not be ours yet ("Unknown dwindle layoutmsg").
+      pcall(hl.dispatch, hl.dsp.layout("center"))
     end
   end)
 end

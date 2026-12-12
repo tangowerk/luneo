@@ -44,6 +44,9 @@ const S_MAP_MAX: f32 = 0.5;
 #[derive(Default)]
 pub struct State {
     m: Option<Map>,
+    /// The sky's camera (B-131): moved by every flight as far as the windows moved, so the stars
+    /// behind the islands go on where the flight left them.
+    sky: (f32, f32),
     last: Json,
     /// The last flights' measurements (perf check, newest last).
     history: VecDeque<Json>,
@@ -154,6 +157,10 @@ impl Pic {
 
 struct Map {
     out: String,
+    /// The monitor's layout position.
+    mpos: (f32, f32),
+    /// Sky camera minus the view centre: the sky at view v is sky_base + v.
+    sky_base: (f32, f32),
     mw: f32,
     mh: f32,
     isles: Vec<Isle>,
@@ -323,6 +330,11 @@ impl Map {
     }
 }
 
+/// The sky camera (B-131): where flights left it.
+pub fn sky(app: &App) -> (f32, f32) {
+    app.ui.isles.sky
+}
+
 pub fn running(app: &App) -> bool {
     app.ui.isles.m.is_some()
 }
@@ -474,6 +486,8 @@ fn build(app: &App, interactive: bool) -> Result<Map, String> {
     let home = ids.iter().position(|i| *i == mon.active_workspace.id).unwrap_or(0);
     let mut m = Map {
         out: mon.name.clone(),
+        mpos: (mon.x as f32, mon.y as f32),
+        sky_base: (0.0, 0.0),
         mw,
         mh,
         isles,
@@ -517,6 +531,7 @@ fn build(app: &App, interactive: bool) -> Result<Map, String> {
         last_frame: None,
     };
     m.view = m.home_view(home);
+    m.sky_base = (app.ui.isles.sky.0 - m.view.cx, app.ui.isles.sky.1 - m.view.cy);
     Ok(m)
 }
 
@@ -827,7 +842,7 @@ fn toward(m: &Map, from: usize, d: char) -> Option<usize> {
 fn local_switch(addr: &str) -> String {
     format!(
         "function() local an = hl.get_config(\"animations.enabled\"); hl.config({{ animations = {{ enabled = false }} }}); \
-         hl.dispatch(hl.dsp.focus({{ window = \"address:{addr}\" }})); hl.dispatch(hl.dsp.layout(\"center\")); \
+         hl.dispatch(hl.dsp.focus({{ window = \"address:{addr}\" }})); pcall(hl.dispatch, hl.dsp.layout(\"center\")); \
          hl.config({{ animations = {{ enabled = an }} }}) end"
     )
 }
@@ -1138,6 +1153,9 @@ fn paint(app: &mut App) {
         m.view = a.at(t);
         end = t >= 1.0 && a.t0.is_some();
     }
+    let sky_now = (m.sky_base.0 + m.view.cx, m.sky_base.1 + m.view.cy);
+    app.ui.isles.sky = sky_now;
+    let Some(m) = app.ui.isles.m.as_mut() else { return };
     let started = m.anim.as_ref().is_none_or(|a| a.t0.is_some());
     if started && m.born.is_none() {
         m.born = Some(now);
@@ -1162,6 +1180,8 @@ fn paint(app: &mut App) {
         {
             let (dx, dy) = (a.to.cx - m.mw / 2.0, a.to.cy - m.mh / 2.0);
             let out = m.out.clone();
+            // The sky where the flight lands.
+            app.ui.isles.sky = (m.sky_base.0 + a.to.cx, m.sky_base.1 + a.to.cy);
             crate::islecanvas::paint_shifted(app, &out, &sc, dx, dy);
         }
         let Some(m) = app.ui.isles.m.as_mut() else { return };
@@ -1240,12 +1260,38 @@ fn draw(app: &App, c: &mut Canvas, w: f32, h: f32, alpha: f32) -> bool {
     let t = &app.theme;
     let v = m.view;
     c.set_alpha(alpha);
-    // The wallpaper stays where it is (the sea under the islands), darker the farther out.
-    if !crate::background::paint_backdrop(app, c, w, h) {
-        c.rect(0.0, 0.0, w, h, Rgba(11, 12, 16, 255));
-    }
     let far = ((1.0 - v.s) / 0.6).clamp(0.0, 1.0);
-    c.rect(0.0, 0.0, w, h, Rgba(4, 5, 8, (far * 150.0) as u8));
+    if crate::islecanvas::sky_on(app) {
+        // Space: the stars move by their depth, the nebula takes the colours of the isles near
+        // the view's centre.
+        let at = (m.sky_base.0 + v.cx + m.mpos.0, m.sky_base.1 + v.cy + m.mpos.1);
+        let mut near: Vec<(f32, usize)> = m
+            .isles
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (((s.ox + m.mw / 2.0 - v.cx).powi(2) + (s.oy + m.mh / 2.0 - v.cy).powi(2)).sqrt(), i))
+            .collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let key = |i: usize| m.scene.as_ref().filter(|_| i == m.home).map(|s| s.key.clone()).unwrap_or_else(|| m.isles[i].place_key());
+        let hues = match near.as_slice() {
+            [] => crate::islecanvas::hues(""),
+            [(_, i)] => crate::islecanvas::hues(&key(*i)),
+            [(d0, i), (d1, j), ..] => {
+                let (a, b) = (crate::islecanvas::hues(&key(*i)), crate::islecanvas::hues(&key(*j)));
+                // Halfway between two isles the colours are half and half.
+                let t = (d0 / (d0 + d1).max(1.0)).clamp(0.0, 0.5);
+                (crate::islecanvas::mix(a.0, b.0, t), crate::islecanvas::mix(a.1, b.1, t))
+            }
+        };
+        let sky = crate::islecanvas::Sky { at, zoom: v.s, hues };
+        sky.paint(c, w, h);
+    } else {
+        // The wallpaper stays where it is (the sea under the islands), darker the farther out.
+        if !crate::background::paint_backdrop(app, c, w, h) {
+            c.rect(0.0, 0.0, w, h, Rgba(11, 12, 16, 255));
+        }
+        c.rect(0.0, 0.0, w, h, Rgba(4, 5, 8, (far * 150.0) as u8));
+    }
     let map = |x: f32, y: f32| ((x - v.cx) * v.s + w / 2.0, (y - v.cy) * v.s + h / 2.0);
     let label = ((0.8 - v.s) / 0.3).clamp(0.0, 1.0);
     if let Some(sc) = &m.scene {

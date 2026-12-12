@@ -236,6 +236,65 @@ void outrun() {
     o_color = vec4(col, 1.0) * cov;
 }
 
+// Space behind the islands (B-131): three star layers at different depths and a nebula cloud far
+// behind, all moving with the camera by their depth (parallax). A layer at depth d moves d times
+// as far as the windows and zooms by 1 - (1 - zoom) * d * 2.2.
+float h21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+float snoise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(h21(i), h21(i + vec2(1, 0)), f.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), f.x), f.y);
+}
+float fbm(vec2 p) {
+    float v = 0.0, a = 0.5;
+    for (int k = 0; k < 4; k++) { v += a * snoise(p); p = p * 2.03 + vec2(1.7, 9.2); a *= 0.5; }
+    return v;
+}
+void space() {
+    float s = v_color.a;
+    vec2 lp = (gl_FragCoord.xy - (v_rect.xy + v_rect.zw * 0.5)) / s;
+    vec2 cam = v_a.yz;
+    float z = v_a.w;
+    vec3 col = mix(vec3(0.012, 0.016, 0.034), vec3(0.02, 0.018, 0.04), clamp(lp.y / 1400.0 + 0.5, 0.0, 1.0));
+    // Nebula: two noise fields, one for the density, one mixing the island's two hues.
+    float dn = 0.06, ln = 1.0 - (1.0 - z) * dn * 3.0;
+    vec2 q = (lp / ln + cam * dn) / 900.0;
+    float n = fbm(q);
+    float m = fbm(q * 1.6 + vec2(5.2, 1.3));
+    // Wide soft veil plus brighter knots; the hues mix by a second field.
+    vec3 hue = mix(v_color.rgb, v_b.rgb, smoothstep(0.3, 0.7, m));
+    // fbm stays near 0.5: stretch it.
+    float veil = smoothstep(0.36, 0.62, n);
+    float knot = smoothstep(0.52, 0.68, n) * smoothstep(0.35, 0.7, m);
+    col += hue * (veil * 0.3 + knot * 0.38) * v_b.w;
+    // Stars: per layer a grid of cells, at most one star per cell.
+    for (int k = 0; k < 3; k++) {
+        float d = k == 0 ? 0.03 : (k == 1 ? 0.1 : 0.26);
+        float cell = k == 0 ? 74.0 : (k == 1 ? 112.0 : 196.0);
+        float rmin = k == 0 ? 0.5 : (k == 1 ? 0.8 : 1.2), rmax = k == 0 ? 1.1 : (k == 1 ? 1.7 : 2.6);
+        float ls = 1.0 - (1.0 - z) * d * 2.2;
+        vec2 sp = lp / ls + cam * d + vec2(float(k) * 1913.0, float(k) * 777.0);
+        vec2 id = floor(sp / cell);
+        vec2 f = sp - id * cell;
+        float pr = h21(id + float(k) * 17.31);
+        if (pr > 0.86) continue;
+        vec2 at = (0.15 + 0.7 * vec2(h21(id * 1.37 + 3.1), h21(id * 0.71 + 8.4))) * cell;
+        float r = mix(rmin, rmax, h21(id + 5.7)) * (0.85 + 0.15 * ls) * s;
+        float dist = length(f - at) * ls * s;
+        float a = mix(k == 0 ? 0.18 : (k == 1 ? 0.3 : 0.5), 1.0, h21(id + 2.9));
+        float t = h21(id + 11.3);
+        vec3 tint = t < 0.08 ? vec3(0.67, 0.78, 1.0) : (t < 0.13 ? vec3(1.0, 0.84, 0.67) : vec3(1.0));
+        float core = clamp(r + 0.5 - dist, 0.0, 1.0);
+        float halo = r > 1.8 * s ? exp(-dist / (r * 1.6)) * 0.18 : 0.0;
+        col += tint * a * (core + halo);
+    }
+    o_color = vec4(col, 1.0);
+}
+
 void main() {
     if (v_a.x < 0.5) shape();
     else if (v_a.x < 1.5) vector_glyph();
@@ -245,5 +304,6 @@ void main() {
     else if (v_a.x < 5.5) segment();
     else if (v_a.x < 6.5) triangle();
     else if (v_a.x < 7.5) arc();
-    else outrun();
+    else if (v_a.x < 8.5) outrun();
+    else space();
 }

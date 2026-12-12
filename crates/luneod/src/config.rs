@@ -120,6 +120,9 @@ pub struct DesktopCfg {
     pub island_flights: bool,
     /// Islands: size of a window in terminal characters (columns, rows), B-131.
     pub island_size: [u32; 2],
+    /// Islands: space behind them (B-131): stars in three depths that move with every flight
+    /// (parallax) and a nebula in each island's own colours. Off: the wallpaper.
+    pub island_sky: bool,
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
@@ -400,6 +403,7 @@ impl Default for DesktopCfg {
             islands: false,
             island_flights: true,
             island_size: [120, 60],
+            island_sky: true,
         }
     }
 }

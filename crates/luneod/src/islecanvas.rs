@@ -122,6 +122,8 @@ pub struct Win {
 #[derive(Clone, Debug, Default)]
 pub struct Scene {
     pub name: String,
+    /// The island's key (its project, else `#<workspace>`): picks its sky colours.
+    pub key: String,
     pub git: String,
     pub wins: Vec<Win>,
     pub notes: Vec<Note>,
@@ -423,7 +425,8 @@ pub fn scene(app: &mut App, clients: &[crate::hypr::Client], ws: i64, pos: &dyn 
     let git = git_of(app, &name);
     let n = notes_of(app, &key);
     let board = if n.notes.is_empty() && n.list.is_none() { None } else { board_spot(&wins) };
-    Scene { name, git, wins, notes: n.notes, list: n.list, board }
+    let key = if name.is_empty() { format!("#{ws}") } else { name.clone() };
+    Scene { name, key, git, wins, notes: n.notes, list: n.list, board }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -662,14 +665,19 @@ fn paint_all_inner(app: &mut App) {
             continue;
         }
         let breathe = if sc.waiting() { breathe_now(app) } else { 0.0 };
-        let sig = sc.hash((breathe * 20.0) as u32);
+        let sky = sky_of(app, (ox, oy), &sc.key);
+        let sig = sc.hash((breathe * 20.0) as u32) ^ sky_hash(&sky);
         if app.ui.canvas.sigs.get(&o.name) == Some(&sig) {
             continue;
         }
         app.ui.canvas.sigs.insert(o.name.clone(), sig);
         app.ui.canvas.commits += 1;
         let t = app.theme;
-        app.present(&role, |_, c, _, _| {
+        app.set_opaque(&role, sky.is_some());
+        app.present(&role, |_, c, w, h| {
+            if let Some(k) = &sky {
+                k.paint(c, w, h);
+            }
             draw(c, &t, &sc, &|x, y| (x, y), 1.0, breathe);
             Default::default()
         });
@@ -870,13 +878,79 @@ pub fn paint_shifted(app: &mut App, out: &str, sc: &Scene, dx: f32, dy: f32) {
     }
     moved.board = moved.board.map(|(x, y)| (x - dx, y - dy));
     let breathe = if moved.waiting() { breathe_now(app) } else { 0.0 };
-    app.ui.canvas.sigs.insert(out.to_string(), moved.hash((breathe * 20.0) as u32));
+    let opos = app.core.hypr.as_ref().and_then(|h| h.model.monitors.iter().find(|m| m.name == out).map(|m| (m.x as f32, m.y as f32)));
+    let sky = opos.and_then(|p| sky_of(app, p, &moved.key));
+    app.ui.canvas.sigs.insert(out.to_string(), moved.hash((breathe * 20.0) as u32) ^ sky_hash(&sky));
     app.ui.canvas.commits += 1;
     let t = app.theme;
-    app.present(&role, |_, c, _, _| {
+    app.set_opaque(&role, sky.is_some());
+    app.present(&role, |_, c, w, h| {
+        if let Some(k) = &sky {
+            k.paint(c, w, h);
+        }
         draw(c, &t, &moved, &|x, y| (x, y), 1.0, breathe);
         Default::default()
     });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sky (B-131): space behind the islands. One sky over all monitors: its point at a monitor's top
+// left is the camera (`islemap::sky`, moved by every flight) plus the monitor's layout position.
+
+/// Two hues per island, picked by its key.
+const HUES: [(Rgba, Rgba); 8] = [
+    (Rgba(230, 142, 13, 255), Rgba(122, 47, 208, 255)),
+    (Rgba(24, 182, 160, 255), Rgba(42, 91, 216, 255)),
+    (Rgba(208, 48, 122, 255), Rgba(58, 47, 160, 255)),
+    (Rgba(32, 168, 216, 255), Rgba(138, 58, 208, 255)),
+    (Rgba(216, 160, 32, 255), Rgba(26, 138, 144, 255)),
+    (Rgba(224, 90, 106, 255), Rgba(48, 80, 192, 255)),
+    (Rgba(60, 184, 120, 255), Rgba(42, 96, 176, 255)),
+    (Rgba(216, 74, 48, 255), Rgba(106, 48, 176, 255)),
+];
+
+pub fn hues(key: &str) -> (Rgba, Rgba) {
+    // FNV-1a: stable across runs (DefaultHasher is not promised to be).
+    let h = key.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+    HUES[(h % HUES.len() as u64) as usize]
+}
+
+/// Mixes two colours, `t` 0..1 towards `b`.
+pub fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Rgba(l(a.0, b.0), l(a.1, b.1), l(a.2, b.2), 255)
+}
+
+/// What the sky shows over one surface.
+#[derive(Clone, Copy, Debug)]
+pub struct Sky {
+    /// Sky point at the surface's top left (logical px).
+    pub at: (f32, f32),
+    pub zoom: f32,
+    pub hues: (Rgba, Rgba),
+}
+
+impl Sky {
+    pub fn paint(&self, c: &mut Canvas, w: f32, h: f32) {
+        let cam = (self.at.0 + w / 2.0, self.at.1 + h / 2.0);
+        c.space(0.0, 0.0, w, h, cam, self.zoom, self.hues.0, self.hues.1, 1.0);
+    }
+}
+
+pub fn sky_on(app: &App) -> bool {
+    app.core.config.desktop.island_sky && on(app)
+}
+
+/// The resting sky over a monitor at layout position `pos` showing island `key`.
+fn sky_of(app: &App, pos: (f32, f32), key: &str) -> Option<Sky> {
+    let cam = crate::islemap::sky(app);
+    sky_on(app).then(|| Sky { at: (cam.0 + pos.0, cam.1 + pos.1), zoom: 1.0, hues: hues(key) })
+}
+
+fn sky_hash(s: &Option<Sky>) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.map(|s| (s.at.0 as i32, s.at.1 as i32, (s.zoom * 1000.0) as i32, s.hues.0.0, s.hues.0.1, s.hues.0.2)).hash(&mut h);
+    h.finish()
 }
 
 /// The layer got its size: paint it.
