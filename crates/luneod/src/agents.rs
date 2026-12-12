@@ -400,6 +400,7 @@ pub fn scan(app: &mut App, notify: bool) {
     }
     crate::winpill::changed(app);
     crate::state::touch(app);
+    crate::islecanvas::changed(app);
 }
 
 /// `~/.claude/projects/<dir>/<session id>.jsonl` (the directory name is Claude Code's mangled cwd).
@@ -619,6 +620,7 @@ fn settle(app: &mut App, sid: &str, r: Json) -> bool {
     restore(app, h);
     crate::ipc::reply(app, a.client, a.req, Ok(r));
     crate::state::touch(app);
+    crate::islecanvas::changed(app);
     true
 }
 
@@ -630,6 +632,7 @@ pub fn client_gone(app: &mut App, client: u64) {
     restore(app, h);
     crate::winpill::changed(app);
     crate::state::touch(app);
+    crate::islecanvas::changed(app);
     if n != app.core.agents.asks.len() && crate::card::is_open(app) {
         crate::card::refresh(app);
     }

@@ -110,6 +110,8 @@ pub enum Role {
     WinCard(String),
     /// Island map / flight overlay of an output (B-129).
     Isles(String),
+    /// Island canvas of an output: signs, notes, paths under the windows (B-131).
+    Canvas(String),
 }
 
 /// The shell role object of a surface.

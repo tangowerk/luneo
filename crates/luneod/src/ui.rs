@@ -51,6 +51,8 @@ pub struct Ui {
     /// Screensaver (B-059).
     pub saver: crate::saver::State,
     pub isles: crate::islemap::State,
+    /// Island canvas: signs, notes, paths, agent glow (B-131).
+    pub canvas: crate::islecanvas::State,
     pub files: crate::files::State,
     /// Hot corners (B-098).
     pub corners: crate::corners::State,
@@ -175,6 +177,7 @@ pub fn redraw(app: &mut App, role: &Role) {
         // A (re)configured saver paints at once; the timer keeps it going.
         Role::Saver(n) => crate::saver::configured(app, &n.clone()),
         Role::Isles(_) => crate::islemap::configured(app),
+        Role::Canvas(n) => crate::islecanvas::configured(app, &n.clone()),
         Role::Osd
         | Role::Background(_)
         | Role::Capture(_)

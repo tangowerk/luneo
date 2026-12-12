@@ -65,6 +65,11 @@ pub const GROUPS: &[Group] = &[
         ],
     },
     Group {
+        name: "island",
+        intro: "Islands (with [desktop] islands): fly between islands and their windows, open the map, pin notes and a list to an island's canvas.",
+        ops: &[("go", "island_go"), ("map", "island_map"), ("note", "island_note"), ("unnote", "island_unnote"), ("list", "island_list")],
+    },
+    Group {
         name: "app",
         intro: "Applications and programs.",
         ops: &[("find", "find_apps"), ("launch", "app_launch"), ("run", "app_run"), ("exec", "exec")],

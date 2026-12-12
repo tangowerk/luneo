@@ -309,6 +309,27 @@ pub const ACTIONS: &[Def] = &[
         run: island_go,
     },
     Def {
+        name: "island.note",
+        class: Class::Reversible,
+        summary: "Islands: pin a note to an island's canvas (default the focused island; island = its project name or #<workspace>), shown beside its windows",
+        schema: schema::<IslandNoteParams>,
+        run: island_note,
+    },
+    Def {
+        name: "island.unnote",
+        class: Class::Reversible,
+        summary: "Islands: remove a note from an island's canvas by its id (desktop_state canvas / island.note's reply)",
+        schema: schema::<IslandUnnoteParams>,
+        run: island_unnote,
+    },
+    Def {
+        name: "island.list",
+        class: Class::Reversible,
+        summary: "Islands: show a short list on an island's canvas (e.g. the project's open backlog items); no items removes it",
+        schema: schema::<IslandListParams>,
+        run: island_list,
+    },
+    Def {
         name: "workspace.focus",
         class: Class::Reversible,
         summary: "Switch to a workspace by id",
@@ -2247,6 +2268,83 @@ struct IslandGoParams {
     /// next, prev or an island key (1…9, 0).
     #[schemars(with = "String")]
     to: Json,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct IslandNoteParams {
+    /// The note's text (up to 400 characters).
+    text: String,
+    /// Island: its project name or #<workspace>; default the focused one.
+    island: Option<String>,
+    /// Who wrote it (shown under the note).
+    by: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct IslandUnnoteParams {
+    id: u64,
+    island: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct IslandListParams {
+    /// Heading, e.g. "Backlog · luneo".
+    #[serde(default)]
+    title: String,
+    /// Up to 12 short lines; none removes the list.
+    #[serde(default)]
+    items: Vec<String>,
+    island: Option<String>,
+    by: Option<String>,
+}
+
+fn island_note(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: IslandNoteParams = params(p)?;
+    if dry {
+        return Ok(Outcome { effect: "would pin the note".into(), inverse: None, key: None, state: Json::Null });
+    }
+    let by = p.by.unwrap_or_default();
+    let (key, id) = crate::islecanvas::add_note(app, p.island, &p.text, &by).map_err(|e| Error::new(code::UNAVAILABLE, e))?;
+    Ok(Outcome {
+        effect: format!("note {id} on {key}"),
+        inverse: Some(call("island.unnote", json!({ "id": id, "island": key }))),
+        key: None,
+        state: json!({ "id": id, "island": key }),
+    })
+}
+
+fn island_unnote(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: IslandUnnoteParams = params(p)?;
+    if dry {
+        return Ok(Outcome { effect: format!("would remove note {}", p.id), inverse: None, key: None, state: Json::Null });
+    }
+    let (key, n) = crate::islecanvas::remove_note(app, p.island, p.id).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
+    // The undo puts the very note back (same id).
+    let inverse = call("island.note", json!({ "text": n.text, "island": key, "by": n.by }));
+    Ok(Outcome { effect: format!("removed note {} from {key}", p.id), inverse: Some(inverse), key: None, state: Json::Null })
+}
+
+fn island_list(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: IslandListParams = params(p)?;
+    if dry {
+        return Ok(Outcome { effect: format!("would show {} items", p.items.len()), inverse: None, key: None, state: Json::Null });
+    }
+    let by = p.by.unwrap_or_default();
+    let n = p.items.len();
+    let (key, old) = crate::islecanvas::set_list(app, p.island, &p.title, p.items, &by).map_err(|e| Error::new(code::UNAVAILABLE, e))?;
+    let inverse = match old {
+        Some(l) => json!({ "title": l.title, "items": l.items, "island": key, "by": l.by }),
+        None => json!({ "items": [], "island": key }),
+    };
+    Ok(Outcome {
+        effect: if n == 0 { format!("list removed from {key}") } else { format!("list of {n} on {key}") },
+        inverse: Some(call("island.list", inverse)),
+        key: Some(format!("island.list:{key}")),
+        state: Json::Null,
+    })
 }
 
 fn island_map(app: &mut App, _: Json, dry: bool) -> Result<Outcome, Error> {

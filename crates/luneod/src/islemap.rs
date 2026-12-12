@@ -170,6 +170,8 @@ struct Map {
     /// view centre lies relative to the focused window's centre (the target ends up there).
     local: Option<usize>,
     local_off: (f32, f32),
+    /// The island canvas of the home isle in world coordinates (local flights, B-131).
+    scene: Option<crate::islecanvas::Scene>,
     /// Isle the user came from (Esc goes back) and the one landed on.
     home: usize,
     sel: usize,
@@ -475,6 +477,7 @@ fn build(app: &App, interactive: bool) -> Result<Map, String> {
         interactive,
         local: None,
         local_off: (0.0, 0.0),
+        scene: None,
         home,
         sel: home,
         target: None,
@@ -873,6 +876,15 @@ fn local(app: &mut App, pick: Pick) -> Result<String, String> {
     m.after = After::Close;
     m.local = Some(k);
     m.switch = Some(local_switch(&addr));
+    // The canvas flies along.
+    if let Some(h) = app.core.hypr.as_ref()
+        && let Some(mon) = h.model.monitors.iter().find(|mo| mo.name == m.out).cloned()
+        && let Ok(clients) = h.clients()
+    {
+        let (ox, oy) = (m.isles[m.home].ox, m.isles[m.home].oy);
+        let ws = m.isles[m.home].id;
+        m.scene = Some(crate::islecanvas::scene(app, &clients, ws, &|c| Some((ox + (c.at.0 - mon.x) as f32, oy + (c.at.1 - mon.y) as f32))));
+    }
     // Only the focused window fresh before the first frame; the others come from the cache
     // (pictured when they lost the focus), uncached ones on screen behind it.
     m.queue.push_back((f, true));
@@ -1122,6 +1134,8 @@ fn paint(app: &mut App) {
         && let Some(lua) = m.switch.take()
     {
         dispatch_bg(app, lua);
+        // The canvas under the overlay follows the windows' new places before the fade.
+        crate::islecanvas::changed_in(app, Duration::from_millis(60));
         let Some(m) = app.ui.isles.m.as_mut() else { return };
         if m.requery {
             m.requery = false;
@@ -1192,6 +1206,9 @@ fn draw(app: &App, c: &mut Canvas, w: f32, h: f32, alpha: f32) -> bool {
     c.rect(0.0, 0.0, w, h, Rgba(4, 5, 8, (far * 150.0) as u8));
     let map = |x: f32, y: f32| ((x - v.cx) * v.s + w / 2.0, (y - v.cy) * v.s + h / 2.0);
     let label = ((0.8 - v.s) / 0.3).clamp(0.0, 1.0);
+    if let Some(sc) = &m.scene {
+        crate::islecanvas::draw(c, t, sc, &map, v.s, 0.5);
+    }
     for (n, isle) in m.isles.iter().enumerate().filter(|_| m.local.is_none()) {
         let pad = 18.0 / v.s.max(0.2);
         let (x0, y0) = map(isle.ox + isle.lo - pad, isle.oy - pad);

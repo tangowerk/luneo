@@ -382,6 +382,9 @@ fn handle_event(app: &mut App, ev: &str, data: &str) {
             if moved && let Some(old) = old {
                 crate::islemap::focus_left(app, old);
             }
+            if moved {
+                crate::islecanvas::focus_changed(app);
+            }
             ipc::broadcast(app, "hypr.window", json!(w));
             match &w {
                 Some(w) if moved => crate::winpill::focused(app, &w.address),
@@ -484,6 +487,7 @@ fn requery(app: &mut App) {
     }
     set_osd_output(app);
     crate::ui::hypr_changed(app, true);
+    crate::islecanvas::changed(app);
     crate::system::monitors_changed(app);
     crate::capture::testmon::monitors_changed(app);
     crate::monitors::changed(app);
