@@ -1,6 +1,6 @@
 //! Music visualizer in the panel's player line (KC 2026-12-12, mockups/visualizer3 "1 + 4"): an
 //! outrun scene drawn by the GPU (dusk sky, striped sun with the cover in it, a neon grid floor
-//! running toward the viewer), the spectrum as a neon line over the floor, and the cover flickering like a
+//! running toward the viewer), spectrum mountains on the horizon, and the cover flickering like a
 //! worn tape on the beat.
 //!
 //! Smooth and still cheap: frames follow the compositor's frame callbacks (at most ~60 a second,
