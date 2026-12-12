@@ -56,6 +56,7 @@ enum Row {
     PanelPreviews,
     /// `[panel] visualizer`: spectrum in the player line.
     PanelViz,
+    Islands,
     /// `[focus]`: 0 gray, 1 dark, 2 flash, 3 flash_pct, 4 flash_ms (B-099).
     Focus(usize),
 }
@@ -173,7 +174,7 @@ fn rows(app: &App) -> Vec<Row> {
 fn rows_of(app: &App, page: &str) -> Vec<Row> {
     match page {
         "desktop" => {
-            let mut r = vec![Row::WsMode];
+            let mut r = vec![Row::Islands, Row::WsMode];
             if crate::wsmap::per_monitor(app) {
                 r.push(Row::WsSlots);
             } else {
@@ -209,6 +210,7 @@ fn changed(app: &App, r: Row) -> bool {
         Row::PanelShared => app.core.config.panel.shared != crate::config::PanelCfg::default().shared,
         Row::PanelPreviews => app.core.config.panel.window_previews != crate::config::PanelCfg::default().window_previews,
         Row::PanelViz => app.core.config.panel.visualizer != crate::config::PanelCfg::default().visualizer,
+        Row::Islands => app.core.config.desktop.islands != crate::config::DesktopCfg::default().islands,
         Row::Automount => app.core.config.drives.automount != crate::config::DrivesCfg::default().automount,
         Row::AppScopes => app.core.config.desktop.app_scopes != crate::config::DesktopCfg::default().app_scopes,
         Row::ClaudeLimits => crate::agents::statusline_on(),
@@ -248,6 +250,7 @@ fn texts(app: &App, r: Row) -> (String, &'static str) {
         Row::AppScopes => s("Each app in its own scope", "memory per app is visible; when memory runs out, only that app is stopped"),
         Row::PanelShared => s("Keep other windows usable", "a click beside the open panel focuses that window"),
         Row::PanelPreviews => s("Window pictures in the workspaces", "the panel shows each window as a small picture instead of icon and title"),
+        Row::Islands => s("Islands instead of workspaces", "each workspace a strip of its windows, the focused one in the middle; named after its project"),
         Row::PanelViz => s("Music visualizer in the player", "a synthwave horizon: the sun breathes with the bass, mountains follow the sound, the floor runs on"),
         Row::Crash => s("Tell me when a program crashes", "a toast with the program's name"),
         Row::Power(i) => s(if i == 0 { "Power profile on AC" } else { "Power profile on battery" }, "set when the power source changes"),
@@ -410,6 +413,10 @@ fn change(app: &mut App, r: Row, d: i64) {
             let v = !app.core.config.panel.visualizer;
             set(app, "panel.visualizer", (v != crate::config::PanelCfg::default().visualizer).then_some(json!(v)));
         }
+        Row::Islands => {
+            let v = !app.core.config.desktop.islands;
+            set(app, "desktop.islands", (v != crate::config::DesktopCfg::default().islands).then_some(json!(v)));
+        }
         Row::Crash => {
             let v = !app.core.config.crash.toasts;
             set(app, "crash.toasts", (v != crate::config::CrashCfg::default().toasts).then_some(json!(v)));
@@ -518,6 +525,11 @@ fn reset(app: &mut App, r: Row) {
             note(app, "back to luneo's default", false);
             return;
         }
+        Row::Islands => {
+            set(app, "desktop.islands", None);
+            note(app, "back to luneo's default", false);
+            return;
+        }
         Row::Crash => {
             set(app, "crash.toasts", None);
             note(app, "back to luneo's default", false);
@@ -615,7 +627,7 @@ pub fn left(app: &mut App) -> bool {
             app.ui.setup.desktop.col -= 1;
             true
         }
-        Row::Grid(_) | Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::PanelViz | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull | Row::HyprAnim | Row::Focus(2) => false,
+        Row::Grid(_) | Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::PanelViz | Row::Islands | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull | Row::HyprAnim | Row::Focus(2) => false,
         _ => {
             change(app, r, -1);
             true
@@ -657,7 +669,7 @@ pub fn scroll(app: &mut App, delta: i64) {
 pub fn hint(app: &App) -> &'static str {
     match rows(app).get(app.ui.setup.desktop.sel) {
         Some(Row::Grid(_)) => "←→ workspace (or type 1…0) · space give it to this monitor · del split evenly · tab sections",
-        Some(Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::PanelViz | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull | Row::HyprAnim | Row::Focus(2)) => "space on/off · del default · tab sections",
+        Some(Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::PanelViz | Row::Islands | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull | Row::HyprAnim | Row::Focus(2)) => "space on/off · del default · tab sections",
         _ => "←→ change · del default · tab sections · esc back",
     }
 }
@@ -996,8 +1008,13 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             }
             Row::PanelViz => {
                 c.text(lx + 36.0, ly, "Music visualizer in the player", label_f, t.text);
-                what(c, "the ring pulses on the beat, the line below shows the song's course; only while the panel is open");
+                what(c, "a synthwave horizon that moves with the music; only while the panel is open");
                 toggle(c, t, vx, ly, app.core.config.panel.visualizer);
+            }
+            Row::Islands => {
+                c.text(lx + 36.0, ly, "Islands instead of workspaces", label_f, t.text);
+                what(c, "each workspace a strip, the focused window in the middle; super+←/→ walk it, super+↑/↓ change islands");
+                toggle(c, t, vx, ly, app.core.config.desktop.islands);
             }
             Row::Crash => {
                 c.text(lx + 36.0, ly, "Tell me when a program crashes", label_f, t.text);
@@ -1058,6 +1075,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         ),
         Some(Row::PanelPreviews) => (
             "On: the dashboard shows each window as a small picture (taken when the panel opens). Off: icon and title per window, all workspaces in a few lines.",
+            "space on/off · del: luneo's default (off)",
+        ),
+        Some(Row::Islands) => (
+            "On: every workspace becomes an island named after its project (the folder under ~/projects its terminals work in). Its windows stand side by side at full height, the focused one 16:9 in the middle, the neighbours peek in. Super+←/→ walk the strip, Super+Shift+←/→ move a window in it, Super+↑/↓ go to the previous or next island, Super+1…9 pick an island. A terminal opened in another project's folder goes to that project's island (or a new one).",
             "space on/off · del: luneo's default (off)",
         ),
         Some(Row::PanelViz) => (

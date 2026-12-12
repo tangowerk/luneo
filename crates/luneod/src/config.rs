@@ -107,6 +107,9 @@ pub struct DesktopCfg {
     /// Window pill top right of each monitor: what the focused window there is and does
     /// (title bar replacement, B-114). Click or Super+I opens its card with the window actions.
     pub window_pill: bool,
+    /// Islands instead of workspaces (B-128): each workspace a strip of its windows (focused one
+    /// 16:9 in the middle), named after its project; Super+←/→ walk it, Super+↑/↓ change islands.
+    pub islands: bool,
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
@@ -366,6 +369,7 @@ impl Default for DesktopCfg {
             zoom_step: 1.0,
             app_scopes: true,
             window_pill: true,
+            islands: false,
         }
     }
 }

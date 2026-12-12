@@ -403,7 +403,12 @@ fn handle_event(app: &mut App, ev: &str, data: &str) {
             h.dirty = true;
             h.ws_moved = true;
         }
-        "openwindow" | "closewindow" | "createworkspacev2" | "destroyworkspacev2" | "renameworkspace" | "fullscreen" => h.dirty = true,
+        "openwindow" => {
+            h.dirty = true;
+            let d = data.to_string();
+            crate::islands::window_opened(app, &d);
+        }
+        "closewindow" | "createworkspacev2" | "destroyworkspacev2" | "renameworkspace" | "fullscreen" => h.dirty = true,
         // v1 duplicates of v2 events and everything else: ignored. Layer events
         // (openlayer/closelayer) come in bursts from other shells and change nothing in the
         // model yet; they matter once surfaces need reserved zones.

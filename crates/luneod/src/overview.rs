@@ -59,6 +59,8 @@ pub struct Ws {
     pub key: String,
     /// Name when it differs from the number.
     pub label: String,
+    /// The label is an island's project (B-128).
+    pub island: bool,
     /// Visible on its monitor.
     pub active: bool,
     /// Visible on the focused monitor.
@@ -301,7 +303,13 @@ pub fn refresh(app: &mut App) {
                 // Tiled first, floating on top; within each top to bottom, left to right.
                 wins.sort_by(|a, b| (a.floating, a.rect[1], a.rect[0]).partial_cmp(&(b.floating, b.rect[1], b.rect[0])).unwrap_or(std::cmp::Ordering::Equal));
                 let active = id == mo.active_workspace.id;
-                Ws { id, key: crate::wsmap::key(app, id), label: if name == id.to_string() { String::new() } else { name }, active, focused: active && focused_mon, wins }
+                let mut label = if name == id.to_string() { String::new() } else { name };
+                let mut island = false;
+                if label.is_empty() && crate::islands::on(app) {
+                    label = crate::islands::name(wins.iter().filter_map(|w| w.ident.as_deref())).unwrap_or_default();
+                    island = !label.is_empty();
+                }
+                Ws { id, key: crate::wsmap::key(app, id), label, island, active, focused: active && focused_mon, wins }
             })
             .collect();
         if !ws.is_empty() {
@@ -690,8 +698,10 @@ pub fn paint_list(c: &mut Canvas, t: &Theme, ov: &Ov, sel: Option<&Target>, drag
             }
             let note = if !ws.label.is_empty() { ws.label.clone() } else if ws.wins.is_empty() { "empty".into() } else { String::new() };
             if !note.is_empty() {
-                let l = panel::fit(c, &note, ef, col_w - kw - 24.0);
-                c.text(bx + 8.0 + kw + 8.0, hy, &l, ef, t.faint);
+                // An island's project stands out like the agents' (B-128); a plain name stays quiet.
+                let (f, col) = if ws.island { (panel::ui(t, t.fs_body, true), t.accent) } else { (ef, t.faint) };
+                let l = panel::fit(c, &note, f, col_w - kw - 24.0);
+                c.text(bx + 8.0 + kw + 8.0, hy, &l, f, col);
             }
             if sel == Some(&Target::Ws(ws.id)) {
                 c.border(bx - 3.0, by - 3.0, col_w + 6.0, col_h + 6.0, r + 2.0, 2.0, t.accent);
@@ -1046,7 +1056,7 @@ mod tests {
             focused: false,
             ws: id.to_string(),
         };
-        Ws { id, key: id.to_string(), label: String::new(), active: false, focused: false, wins: vec![w; n] }
+        Ws { id, key: id.to_string(), label: String::new(), island: false, active: false, focused: false, wins: vec![w; n] }
     }
 
     #[test]

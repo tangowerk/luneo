@@ -451,6 +451,9 @@ fn bind_lua(b: &Table, luneo: &str) -> Result<String, String> {
 /// The equal grid layout `lua:luneo-grid` (assets/hypr/grid.lua).
 const GRID_LUA: &str = include_str!("../../../assets/hypr/grid.lua");
 
+/// The islands strip layout `lua:luneo-strip` (assets/hypr/strip.lua, B-128).
+const STRIP_LUA: &str = include_str!("../../../assets/hypr/strip.lua");
+
 /// Super+1…0 per monitor: the dispatcher `hl.dsp.luneo_workspace` (assets/hypr/workspaces.lua).
 const WS_LUA: &str = include_str!("../../../assets/hypr/workspaces.lua");
 
@@ -463,6 +466,8 @@ pub fn render(cfg: &Table, luneo: &str, theme: &Path) -> Result<String, String> 
     // luneo's layouts, registered before general.layout names them (an unknown name falls back
     // to dwindle).
     o.push_str(GRID_LUA);
+    o.push('\n');
+    o.push_str(STRIP_LUA);
     o.push('\n');
     o.push_str(WS_LUA);
     o.push('\n');
@@ -710,6 +715,7 @@ fn sync_inner(app: &mut App) -> Result<(), String> {
 
     crate::focusfx::hypr_overrides(app, &mut user);
     crate::winpill::hypr_overrides(app, &mut user);
+    crate::islands::hypr_overrides(app, &mut user);
     blur_overrides(app, &mut user);
     let shader_changed = crate::focusfx::sync_shader(app);
     let cfg = merged(&user)?;
