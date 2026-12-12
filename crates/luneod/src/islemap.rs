@@ -136,6 +136,7 @@ struct Pic {
     live: bool,
     /// The project of a terminal (names a new island it is dropped on).
     project: Option<String>,
+    floating: bool,
     /// A coding agent works in this terminal: its state and session name.
     agent: Option<(crate::agents::Phase, String)>,
     icon: u64,
@@ -165,6 +166,10 @@ struct Map {
     after: After,
     /// The map (keyboard + pointer) rather than a flight.
     interactive: bool,
+    /// A flight between windows of the home isle (B-131): the picture flown to, and where the
+    /// view centre lies relative to the focused window's centre (the target ends up there).
+    local: Option<usize>,
+    local_off: (f32, f32),
     /// Isle the user came from (Esc goes back) and the one landed on.
     home: usize,
     sel: usize,
@@ -199,6 +204,8 @@ pub enum Go {
     Slot(String),
     /// A window (an agent's terminal): fly to its island, then focus it.
     Window(String),
+    /// The nearest window of this island in a direction (l r u d), B-131.
+    Dir(char),
 }
 
 fn ease(t: f32) -> f32 {
@@ -223,6 +230,15 @@ impl Anim {
         let unseen = (to.cx - from.cx).abs() > w / (2.0 * from.s) || (to.cy - from.cy).abs() > h / (2.0 * from.s);
         let dip = (unseen && fit.ln() < (l0 + l1) / 2.0 - 0.05).then_some(fit.ln());
         Anim { from, to, t0: None, dur, dip, out }
+    }
+
+    /// A flight between two windows of one island (B-131): always out a little, deeper the
+    /// farther, back in at the target.
+    fn local(from: View, to: View, speed: f32) -> Anim {
+        let dist = ((to.cx - from.cx).powi(2) + (to.cy - from.cy).powi(2)).sqrt();
+        let z = (0.1 + dist / 7000.0).min(0.42);
+        let dur = (0.3 + dist * 0.00012).min(0.62) * speed;
+        Anim { from, to, t0: None, dur, dip: Some((from.s.min(to.s) * (1.0 - z)).ln()), out: false }
     }
 
     fn at(&self, t: f32) -> View {
@@ -435,6 +451,7 @@ fn build(app: &App, interactive: bool) -> Result<Map, String> {
                 full: false,
                 live: false,
                 project,
+                floating: c.floating,
                 agent: app.core.agents.list.iter().find(|s| s.window.as_deref() == Some(c.address.as_str())).map(|s| (s.phase, s.name.clone())),
                 icon: app.images.icon(icon_name.as_deref().unwrap_or(&c.class.to_lowercase())),
                 title: c.title.clone(),
@@ -456,6 +473,8 @@ fn build(app: &App, interactive: bool) -> Result<Map, String> {
         anim: None,
         after: After::Stay,
         interactive,
+        local: None,
+        local_off: (0.0, 0.0),
         home,
         sel: home,
         target: None,
@@ -655,6 +674,15 @@ pub fn toggle_map(app: &mut App) -> Result<String, String> {
 
 /// Super+↑/↓, Super+1…9 with islands on: fly to that island.
 pub fn go(app: &mut App, to: Go) -> Result<String, String> {
+    if let Go::Dir(d) = to {
+        return local(app, Pick::Dir(d));
+    }
+    if let Go::Window(a) = &to
+        && app.ui.isles.m.as_ref().is_none_or(|m| m.local.is_some())
+        && same_isle(app, a)
+    {
+        return local(app, Pick::Addr(a.clone()));
+    }
     // A flight under way changes its target; the open map picks.
     if let Some(m) = app.ui.isles.m.as_mut() {
         let cur = m.target.as_ref().map(|t| t.0).unwrap_or(m.sel);
@@ -662,6 +690,7 @@ pub fn go(app: &mut App, to: Go) -> Result<String, String> {
             Go::Step(d) => (Some((cur as i64 + *d as i64).rem_euclid(m.isles.len() as i64) as usize), None),
             Go::Slot(k) => (m.isles.iter().position(|i| &i.key == k), None),
             Go::Window(a) => (m.pics.iter().find(|p| &p.addr == a).map(|p| p.isle), Some(a.clone())),
+            Go::Dir(_) => return Ok("busy".into()),
         };
         let Some(i) = i else { return Ok("no such island".into()) };
         land(app, i, addr);
@@ -679,6 +708,7 @@ pub fn go(app: &mut App, to: Go) -> Result<String, String> {
         Go::Step(_) => None,
         Go::Slot(k) => m.isles.iter().position(|i| &i.key == k),
         Go::Window(a) => m.pics.iter().find(|p| &p.addr == a).map(|p| p.isle),
+        Go::Dir(_) => None,
     };
     let window = if let Go::Window(a) = &to { Some(a.clone()) } else { None };
     // A window on this island or on another monitor: just focus it (the strip glides there).
@@ -730,6 +760,132 @@ pub fn go(app: &mut App, to: Go) -> Result<String, String> {
     app.ui.isles.m = Some(m);
     next_grab(app);
     Ok(format!("flying to island {id}"))
+}
+
+enum Pick {
+    Dir(char),
+    Addr(String),
+}
+
+/// The window `a` is on the focused monitor's active workspace.
+fn same_isle(app: &App, a: &str) -> bool {
+    let Some(h) = app.core.hypr.as_ref() else { return false };
+    let Some(mon) = h.model.monitors.iter().find(|m| m.focused) else { return false };
+    h.clients().unwrap_or_default().iter().any(|c| c.address == a && c.workspace.id == mon.active_workspace.id)
+}
+
+/// The tiled picture of the home isle nearest to picture `from` in direction `d`.
+fn toward(m: &Map, from: usize, d: char) -> Option<usize> {
+    let (dx, dy) = match d {
+        'l' => (-1.0, 0.0),
+        'r' => (1.0, 0.0),
+        'u' => (0.0, -1.0),
+        _ => (0.0, 1.0),
+    };
+    let f = &m.pics[from];
+    let (fx, fy) = (f.x + f.w / 2.0, f.y + f.h / 2.0);
+    let mut best: Option<(usize, f32)> = None;
+    for (k, p) in m.pics.iter().enumerate() {
+        if k == from || p.isle != f.isle || p.floating {
+            continue;
+        }
+        let (vx, vy) = (p.x + p.w / 2.0 - fx, p.y + p.h / 2.0 - fy);
+        let along = vx * dx + vy * dy;
+        if along <= 1.0 {
+            continue;
+        }
+        let s = along + (vx * dy - vy * dx).abs() * 2.0;
+        if best.is_none_or(|b| s < b.1) {
+            best = Some((k, s));
+        }
+    }
+    best.map(|b| b.0)
+}
+
+/// Focuses a window of the island under the opaque overlay without Hyprland's animation: the
+/// layout re-centres at once, so the overlay fades into windows that are already in place.
+fn local_switch(addr: &str) -> String {
+    format!(
+        "function() local an = hl.get_config(\"animations.enabled\"); hl.config({{ animations = {{ enabled = false }} }}); \
+         hl.dispatch(hl.dsp.focus({{ window = \"address:{addr}\" }})); hl.dispatch(hl.dsp.layout(\"center\")); \
+         hl.config({{ animations = {{ enabled = an }} }}) end"
+    )
+}
+
+/// Flies to another window of the focused island (B-131).
+fn local(app: &mut App, pick: Pick) -> Result<String, String> {
+    if !app.core.config.desktop.island_flights {
+        let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
+        let lua = match &pick {
+            Pick::Dir(d) => format!("hl.dsp.luneo_isle({{ dir = \"{d}\" }})"),
+            Pick::Addr(a) => format!("hl.dsp.focus({{ window = \"address:{a}\" }})"),
+        };
+        h.dispatch(&lua)?;
+        return Ok("moved".into());
+    }
+    // A flight under way: on from its target.
+    if let Some(m) = app.ui.isles.m.as_mut() {
+        let Some(from) = m.local else { return Ok("busy".into()) };
+        let k = match &pick {
+            Pick::Dir(d) => toward(m, from, *d),
+            Pick::Addr(a) => m.pics.iter().position(|p| &p.addr == a),
+        };
+        let Some(k) = k else { return Ok("no window there".into()) };
+        let p = &m.pics[k];
+        let to = View { cx: p.x + p.w / 2.0 + m.local_off.0, cy: p.y + p.h / 2.0 + m.local_off.1, s: 1.0 };
+        let addr = p.addr.clone();
+        m.anim = Some(Anim::local(m.view, to, 1.0));
+        if m.shown {
+            m.anim.as_mut().unwrap().t0 = Some(Instant::now());
+        }
+        m.local = Some(k);
+        m.switch = Some(local_switch(&addr));
+        m.dirty = true;
+        kick(app);
+        return Ok(format!("flying to {addr}"));
+    }
+    crate::islands::send_size(app, false);
+    let mut m = build(app, false)?;
+    let active = app.core.hypr.as_ref().and_then(|h| h.model.active_window.as_ref().map(|w| w.address.clone()));
+    let from = m.pics.iter().position(|p| Some(&p.addr) == active.as_ref() && p.isle == m.home);
+    let k = match (&pick, from) {
+        (Pick::Dir(d), Some(f)) => toward(&m, f, *d),
+        (Pick::Dir(_), None) => None,
+        (Pick::Addr(a), _) => m.pics.iter().position(|p| &p.addr == a),
+    };
+    let Some(k) = k else { return Ok("no window there".into()) };
+    if Some(k) == from {
+        return Ok("already there".into());
+    }
+    let p = &m.pics[k];
+    let addr = p.addr.clone();
+    // No flight to a floating window or from outside the island: just focus.
+    let Some(f) = from.filter(|_| !p.floating) else {
+        let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
+        h.dispatch(&format!("hl.dsp.focus({{ window = \"address:{addr}\" }})"))?;
+        return Ok(format!("focused {addr}"));
+    };
+    // The target takes the place the focused window has now.
+    let fp = &m.pics[f];
+    m.local_off = (m.view.cx - (fp.x + fp.w / 2.0), m.view.cy - (fp.y + fp.h / 2.0));
+    let to = View { cx: p.x + p.w / 2.0 + m.local_off.0, cy: p.y + p.h / 2.0 + m.local_off.1, s: 1.0 };
+    m.anim = Some(Anim::local(m.view, to, 1.0));
+    m.after = After::Close;
+    m.local = Some(k);
+    m.switch = Some(local_switch(&addr));
+    // Only the focused window fresh before the first frame; the others come from the cache
+    // (pictured when they lost the focus), uncached ones on screen behind it.
+    m.queue.push_back((f, true));
+    m.need = 1;
+    for (i, p) in m.pics.iter().enumerate() {
+        let on = p.x + p.w > m.isles[p.isle].ox && p.x < m.isles[p.isle].ox + m.mw && p.y + p.h > 0.0 && p.y < m.mh;
+        if i != f && p.isle == m.home && p.key.is_none() && on {
+            m.queue.push_back((i, false));
+        }
+    }
+    app.ui.isles.m = Some(m);
+    next_grab(app);
+    Ok(format!("flying to {addr}"))
 }
 
 /// Lands on isle `i` (a window of it when `addr`): flies there and hands over.
@@ -1036,7 +1192,7 @@ fn draw(app: &App, c: &mut Canvas, w: f32, h: f32, alpha: f32) -> bool {
     c.rect(0.0, 0.0, w, h, Rgba(4, 5, 8, (far * 150.0) as u8));
     let map = |x: f32, y: f32| ((x - v.cx) * v.s + w / 2.0, (y - v.cy) * v.s + h / 2.0);
     let label = ((0.8 - v.s) / 0.3).clamp(0.0, 1.0);
-    for (n, isle) in m.isles.iter().enumerate() {
+    for (n, isle) in m.isles.iter().enumerate().filter(|_| m.local.is_none()) {
         let pad = 18.0 / v.s.max(0.2);
         let (x0, y0) = map(isle.ox + isle.lo - pad, isle.oy - pad);
         let (x1, y1) = map(isle.ox + isle.hi + pad, isle.oy + m.mh + pad);

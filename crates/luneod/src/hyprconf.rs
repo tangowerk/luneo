@@ -451,8 +451,8 @@ fn bind_lua(b: &Table, luneo: &str) -> Result<String, String> {
 /// The equal grid layout `lua:luneo-grid` (assets/hypr/grid.lua).
 const GRID_LUA: &str = include_str!("../../../assets/hypr/grid.lua");
 
-/// The islands strip layout `lua:luneo-strip` (assets/hypr/strip.lua, B-128).
-const STRIP_LUA: &str = include_str!("../../../assets/hypr/strip.lua");
+/// The island layout `lua:luneo-isle` (assets/hypr/isle.lua, B-131).
+const ISLE_LUA: &str = include_str!("../../../assets/hypr/isle.lua");
 
 /// Super+1…0 per monitor: the dispatcher `hl.dsp.luneo_workspace` (assets/hypr/workspaces.lua).
 const WS_LUA: &str = include_str!("../../../assets/hypr/workspaces.lua");
@@ -467,7 +467,7 @@ pub fn render(cfg: &Table, luneo: &str, theme: &Path) -> Result<String, String> 
     // to dwindle).
     o.push_str(GRID_LUA);
     o.push('\n');
-    o.push_str(STRIP_LUA);
+    o.push_str(ISLE_LUA);
     o.push('\n');
     o.push_str(WS_LUA);
     o.push('\n');

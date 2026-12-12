@@ -304,7 +304,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "island.go",
         class: Class::Reversible,
-        summary: "Islands: fly to the next / previous island of the focused monitor, to the one with key N, or to a window (to = next|prev|N|0x…: its island, then the window)",
+        summary: "Islands: fly to the next / previous island of the focused monitor, to the one with key N, to the nearest window of this island in a direction, or to a window (to = next|prev|left|right|up|down|N|0x…: its island, then the window)",
         schema: schema::<IslandGoParams>,
         run: island_go,
     },
@@ -2259,9 +2259,10 @@ fn island_go(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let to = match p.to.as_str().map(str::to_string).unwrap_or_else(|| p.to.to_string()).as_str() {
         "next" => crate::islemap::Go::Step(1),
         "prev" => crate::islemap::Go::Step(-1),
+        d @ ("l" | "r" | "u" | "d" | "left" | "right" | "up" | "down") => crate::islemap::Go::Dir(d.chars().next().unwrap_or('r')),
         k if k.len() <= 2 && k.chars().all(|c| c.is_ascii_digit()) => crate::islemap::Go::Slot(k.to_string()),
         k if k.starts_with("0x") && k.len() > 2 && k[2..].chars().all(|c| c.is_ascii_hexdigit()) => crate::islemap::Go::Window(k.to_string()),
-        _ => return Err(Error::new(code::INVALID_PARAMS, "to: next, prev, an island key or a window address (0x…)")),
+        _ => return Err(Error::new(code::INVALID_PARAMS, "to: next, prev, left|right|up|down (a window of this island), an island key or a window address (0x…)")),
     };
     let cur = app.core.hypr.as_ref().and_then(|h| h.active_workspace());
     let effect = if dry { "would fly".into() } else { crate::islemap::go(app, to).map_err(|e| Error::new(code::UNAVAILABLE, e))? };

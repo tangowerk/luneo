@@ -1,8 +1,9 @@
-//! Islands (B-128, KC 2026-12-12, mockups/canvas, docs/b127-islands-spike.md): with
-//! `[desktop] islands` every workspace is an island, its tiled windows a strip
-//! (`lua:luneo-strip`, assets/hypr/strip.lua): the focused window 16:9 in the middle, the
-//! neighbours peeking in. Super+←/→ walk the strip, Super+Shift+←/→ move a window in it,
-//! Super+↑/↓ go to the previous / next island of the monitor (Super+1…9 stay the island numbers).
+//! Islands (B-128, B-131, KC 2026-12-12, mockups/islands2): with `[desktop] islands` every
+//! workspace is an island. Its tiled windows lie loosely on it (`lua:luneo-isle`,
+//! assets/hypr/isle.lua), all of one size: a terminal of `island_size` characters. The focused
+//! window stands in the middle; Super+arrows fly to the nearest window in that direction,
+//! Super+Shift+arrows move the focused window there, Super+Tab / Super+Shift+Tab go to the next /
+//! previous island of the monitor (Super+1…9 stay the island numbers).
 //!
 //! An island is named after its project: the folder under ~/projects its terminals (and Claude
 //! Code sessions) work in. A new window whose project has an island elsewhere on its monitor goes
@@ -58,15 +59,15 @@ pub fn hypr_overrides(app: &App, user: &mut Table) {
     }
     let general = user.entry("general").or_insert_with(|| Value::Table(Table::new()));
     if let Some(g) = general.as_table_mut() {
-        g.insert("layout".into(), Value::String("lua:luneo-strip".into()));
+        g.insert("layout".into(), Value::String("lua:luneo-isle".into()));
     }
     let binds = user.entry("bind").or_insert_with(|| Value::Array(Vec::new()));
     let Some(list) = binds.as_array_mut() else { return };
     let taken: Vec<String> =
         list.iter().filter_map(|b| b.get("keys").and_then(Value::as_str)).map(crate::hyprconf::norm_keys).collect();
-    let strip = |k: &str, v: i64| {
+    let isle = |k: &str, v: &str| {
         let mut a = Table::new();
-        a.insert(k.into(), Value::Integer(v));
+        a.insert(k.into(), Value::String(v.into()));
         a
     };
     let ws = |w: &str| {
@@ -74,25 +75,25 @@ pub fn hypr_overrides(app: &App, user: &mut Table) {
         a.insert("workspace".into(), Value::String(w.into()));
         a
     };
-    // Flights go through luneod (its overlay); without them Hyprland switches directly.
+    // Flights go through luneod (its overlay); without them Hyprland moves directly.
     let fly = app.core.config.desktop.island_flights;
-    let mut ours: Vec<(String, String, Bind)> = vec![
-        ("SUPER + LEFT".into(), "Island: window to the left".into(), Bind::Dsp("luneo_strip", strip("step", -1))),
-        ("SUPER + RIGHT".into(), "Island: window to the right".into(), Bind::Dsp("luneo_strip", strip("step", 1))),
-        ("SUPER + SHIFT + LEFT".into(), "Island: move window left".into(), Bind::Dsp("luneo_strip", strip("move", -1))),
-        ("SUPER + SHIFT + RIGHT".into(), "Island: move window right".into(), Bind::Dsp("luneo_strip", strip("move", 1))),
-        ("SUPER + code:49".into(), "Island map".into(), Bind::Luneo("run island.map".into())),
-    ];
+    let mut ours: Vec<(String, String, Bind)> = Vec::new();
+    for (key, d, name) in [("LEFT", "l", "left"), ("RIGHT", "r", "right"), ("UP", "u", "up"), ("DOWN", "d", "down")] {
+        let walk = if fly { Bind::Luneo(format!("run island.go to={d}")) } else { Bind::Dsp("luneo_isle", isle("dir", d)) };
+        ours.push((format!("SUPER + {key}"), format!("Island: window {name}"), walk));
+        ours.push((format!("SUPER + SHIFT + {key}"), format!("Island: move window {name}"), Bind::Dsp("luneo_isle", isle("swap", d))));
+    }
+    ours.push(("SUPER + code:49".into(), "Island map".into(), Bind::Luneo("run island.map".into())));
     if fly {
-        ours.push(("SUPER + UP".into(), "Previous island".into(), Bind::Luneo("run island.go to=prev".into())));
-        ours.push(("SUPER + DOWN".into(), "Next island".into(), Bind::Luneo("run island.go to=next".into())));
+        ours.push(("SUPER + TAB".into(), "Next island".into(), Bind::Luneo("run island.go to=next".into())));
+        ours.push(("SUPER + SHIFT + TAB".into(), "Previous island".into(), Bind::Luneo("run island.go to=prev".into())));
         for n in 1..=10 {
             let key = if n == 10 { "0".to_string() } else { n.to_string() };
             ours.push((format!("SUPER + code:{}", n + 9), format!("Island {key}"), Bind::Luneo(format!("run island.go to={key}"))));
         }
     } else {
-        ours.push(("SUPER + UP".into(), "Previous island".into(), Bind::Dsp("focus", ws("m-1"))));
-        ours.push(("SUPER + DOWN".into(), "Next island".into(), Bind::Dsp("focus", ws("m+1"))));
+        ours.push(("SUPER + TAB".into(), "Next island".into(), Bind::Dsp("focus", ws("m+1"))));
+        ours.push(("SUPER + SHIFT + TAB".into(), "Previous island".into(), Bind::Dsp("focus", ws("m-1"))));
     }
     for (keys, desc, what) in ours {
         if taken.contains(&crate::hyprconf::norm_keys(&keys)) {
@@ -111,6 +112,65 @@ pub fn hypr_overrides(app: &App, user: &mut Table) {
             }
         }
         list.push(Value::Table(b));
+    }
+}
+
+/// Size of a terminal character cell (logical px), measured on a coding agent's terminal (its
+/// pty size against its window size); 9 × 18 (an 11 pt monospace font) until one is found.
+pub fn cell(app: &App) -> (f32, f32) {
+    let Some(h) = app.core.hypr.as_ref() else { return (9.0, 18.0) };
+    let clients = h.clients().unwrap_or_default();
+    for s in &app.core.agents.list {
+        let Some(c) = s.window.as_deref().and_then(|a| clients.iter().find(|c| c.address == a)) else { continue };
+        let Some((cols, rows)) = pty_size(s.pid) else { continue };
+        if cols >= 20 && rows >= 5 {
+            let (cw, ch) = (c.size.0 as f32 / cols as f32, c.size.1 as f32 / rows as f32);
+            if (5.0..30.0).contains(&cw) && (10.0..60.0).contains(&ch) {
+                return (cw, ch);
+            }
+        }
+    }
+    (9.0, 18.0)
+}
+
+/// Columns and rows of the terminal a process reads from.
+fn pty_size(pid: i64) -> Option<(u16, u16)> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::fd::AsRawFd;
+    let tty = std::fs::read_link(format!("/proc/{pid}/fd/0")).ok()?;
+    if !tty.to_string_lossy().starts_with("/dev/pts/") {
+        return None;
+    }
+    let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK).open(&tty).ok()?;
+    // SAFETY: TIOCGWINSZ fills a winsize we own.
+    let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
+    let r = unsafe { libc::ioctl(f.as_raw_fd(), libc::TIOCGWINSZ, &mut ws) };
+    (r == 0 && ws.ws_col > 0).then_some((ws.ws_col, ws.ws_row))
+}
+
+static SENT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Tells the island layout its window size (logical px, borders and gaps included); `force`
+/// after a config reload.
+pub fn send_size(app: &App, force: bool) {
+    if !on(app) {
+        return;
+    }
+    let (cw, ch) = cell(app);
+    let [cols, rows] = app.core.config.desktop.island_size;
+    let (w, h) = ((cols.clamp(40, 400) as f32 * cw).round() as i64 + 24, (rows.clamp(10, 200) as f32 * ch).round() as i64 + 24);
+    let lua = format!("LUNEO_ISLE = LUNEO_ISLE or {{}}; LUNEO_ISLE.size = {{ w = {w}, h = {h} }}");
+    let mut sent = SENT.lock().unwrap_or_else(|e| e.into_inner());
+    if !force && *sent == lua {
+        return;
+    }
+    let Some(hy) = app.core.hypr.as_ref() else { return };
+    match hy.request(&format!("eval {lua}")) {
+        Ok(r) if r.trim() == "ok" => {
+            *sent = lua;
+            let _ = hy.dispatch("hl.dsp.layout(\"center\")");
+        }
+        Ok(r) | Err(r) => eprintln!("luneod: island size: {}", r.trim()),
     }
 }
 

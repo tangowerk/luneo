@@ -112,11 +112,14 @@ pub struct DesktopCfg {
     /// Window pill top right of each monitor: what the focused window there is and does
     /// (title bar replacement, B-114). Click or Super+I opens its card with the window actions.
     pub window_pill: bool,
-    /// Islands instead of workspaces (B-128): each workspace a strip of its windows (focused one
-    /// 16:9 in the middle), named after its project; Super+←/→ walk it, Super+↑/↓ change islands.
+    /// Islands instead of workspaces (B-128, B-131): each workspace an island, its windows lying
+    /// loosely on it, all of one size, the focused one in the middle; named after its project.
+    /// Super+arrows walk it, Super+Tab / Super+Shift+Tab change islands.
     pub islands: bool,
-    /// Islands: Super+↑/↓ and Super+1…9 fly over the map instead of switching (B-129).
+    /// Islands: every change of window or island is a flight (B-129, B-131).
     pub island_flights: bool,
+    /// Islands: size of a window in terminal characters (columns, rows), B-131.
+    pub island_size: [u32; 2],
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
@@ -396,6 +399,7 @@ impl Default for DesktopCfg {
             window_pill: true,
             islands: false,
             island_flights: true,
+            island_size: [120, 60],
         }
     }
 }

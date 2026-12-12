@@ -496,6 +496,7 @@ fn requery(app: &mut App) {
             h.ws_moved = false;
         }
         crate::wsmap::reconcile(app, reloaded);
+        crate::islands::send_size(app, reloaded);
         if reloaded {
             crate::desktop::reloaded(app);
         }
