@@ -251,11 +251,14 @@ float snoise(vec2 p) {
 }
 float fbm(vec2 p) {
     float v = 0.0, a = 0.5;
-    for (int k = 0; k < 4; k++) { v += a * snoise(p); p = p * 2.03 + vec2(1.7, 9.2); a *= 0.5; }
+    // Each octave turned against the last: value noise shows its grid (square clouds) otherwise.
+    mat2 r = mat2(0.8, -0.6, 0.6, 0.8);
+    for (int k = 0; k < 4; k++) { v += a * snoise(p); p = r * p * 2.03 + vec2(1.7, 9.2); a *= 0.5; }
     return v;
 }
 void space() {
     float s = v_color.a;
+    float al = floor(v_b.w) / 1000.0, nebula = fract(v_b.w);
     vec2 lp = (gl_FragCoord.xy - (v_rect.xy + v_rect.zw * 0.5)) / s;
     vec2 cam = v_a.yz;
     float z = v_a.w;
@@ -270,7 +273,7 @@ void space() {
     // fbm stays near 0.5: stretch it.
     float veil = smoothstep(0.36, 0.62, n);
     float knot = smoothstep(0.52, 0.68, n) * smoothstep(0.35, 0.7, m);
-    col += hue * (veil * 0.3 + knot * 0.38) * v_b.w;
+    col += hue * (veil * 0.3 + knot * 0.38) * nebula;
     // Stars: per layer a grid of cells, at most one star per cell.
     for (int k = 0; k < 3; k++) {
         float d = k == 0 ? 0.03 : (k == 1 ? 0.1 : 0.26);
@@ -292,7 +295,7 @@ void space() {
         float halo = r > 1.8 * s ? exp(-dist / (r * 1.6)) * 0.18 : 0.0;
         col += tint * a * (core + halo);
     }
-    o_color = vec4(col, 1.0);
+    o_color = vec4(col, 1.0) * al;
 }
 
 void main() {

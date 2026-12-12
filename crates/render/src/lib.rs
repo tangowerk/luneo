@@ -819,11 +819,13 @@ impl Canvas<'_> {
         let (ca, cb) = (c(a), c(b));
         // Far from the origin f32 loses the stars' sub-pixel places: wrap the camera.
         let wrap = |v: f32| v.rem_euclid(262_144.0);
+        // b.w carries the canvas alpha (thousandths, integer part) and the nebula (fraction).
+        let al = (self.alpha.clamp(0.0, 1.0) * 1000.0).round();
         self.c.insts.push(Inst {
             rect,
             color: [ca[0], ca[1], ca[2], s],
             a: [9.0, wrap(cam.0), wrap(cam.1), zoom],
-            b: [cb[0], cb[1], cb[2], nebula],
+            b: [cb[0], cb[1], cb[2], al + nebula.clamp(0.0, 0.999)],
         });
     }
 

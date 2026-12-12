@@ -15,7 +15,8 @@
 //   outrun: rect = box, colour = (accent rgb, corner radius px), a = (8, grid phase, kick, level),
 //           b = sun x, y, radius, horizon y
 //   space:  rect = box, colour = (nebula hue A rgb, px per logical px), a = (9, camera x, y in
-//           logical sky px, zoom), b = (nebula hue B rgb, nebula strength); opaque
+//           logical sky px, zoom), b = (nebula hue B rgb, alpha * 1000 (integer) + nebula
+//           strength (fraction))
 // All in physical pixels, colour premultiplied.
 struct Inst { vec4 rect; vec4 color; vec4 a; vec4 b; };
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Insts { Inst i[]; };

@@ -797,6 +797,8 @@ pub fn go(app: &mut App, to: Go) -> Result<String, String> {
     m.requery = window.is_some();
     m.target = Some((t, window));
     m.switch = Some(switch);
+    let out = m.out.clone();
+    m.land_scene = land_scene(app, &out, id);
     app.ui.isles.m = Some(m);
     next_grab(app);
     Ok(format!("flying to island {id}"))
@@ -942,6 +944,16 @@ fn local(app: &mut App, pick: Pick) -> Result<String, String> {
 }
 
 /// Lands on isle `i` (a window of it when `addr`): flies there and hands over.
+/// The canvas scene of workspace `ws` on output `out`, where its windows stand (B-131): painted
+/// under the overlay when a flight switches there.
+fn land_scene(app: &mut App, out: &str, ws: i64) -> Option<crate::islecanvas::Scene> {
+    let (clients, mx, my) = app.core.hypr.as_ref().and_then(|h| {
+        let mon = h.model.monitors.iter().find(|o| o.name == out)?;
+        Some((h.clients().ok()?, mon.x as f32, mon.y as f32))
+    })?;
+    Some(crate::islecanvas::scene(app, &clients, ws, &|c| Some((c.at.0 as f32 - mx, c.at.1 as f32 - my))))
+}
+
 fn land(app: &mut App, i: usize, addr: Option<String>) {
     let Some(m) = app.ui.isles.m.as_mut() else { return };
     let to = m.home_view(i);
@@ -970,15 +982,9 @@ fn land(app: &mut App, i: usize, addr: Option<String>) {
     m.dirty = true;
     let other = (i != m.home).then(|| (m.out.clone(), id));
     if let Some((out, ws)) = other {
-        let found = app.core.hypr.as_ref().and_then(|h| {
-            let mon = h.model.monitors.iter().find(|o| o.name == out)?;
-            Some((h.clients().ok()?, mon.x as f32, mon.y as f32))
-        });
-        if let Some((clients, mx, my)) = found {
-            let sc = crate::islecanvas::scene(app, &clients, ws, &|c| Some((c.at.0 as f32 - mx, c.at.1 as f32 - my)));
-            if let Some(m) = app.ui.isles.m.as_mut() {
-                m.land_scene = Some(sc);
-            }
+        let sc = land_scene(app, &out, ws);
+        if let Some(m) = app.ui.isles.m.as_mut() {
+            m.land_scene = sc;
         }
     }
     let Some(m) = app.ui.isles.m.as_mut() else { return };
@@ -1293,23 +1299,27 @@ fn draw(app: &App, c: &mut Canvas, w: f32, h: f32, alpha: f32) -> bool {
         // Space: the stars move by their depth, the nebula takes the colours of the isles near
         // the view's centre.
         let at = (m.sky_base.0 + v.cx + m.mpos.0, m.sky_base.1 + v.cy + m.mpos.1);
-        let mut near: Vec<(f32, usize)> = m
-            .isles
-            .iter()
-            .enumerate()
-            .map(|(i, s)| (((s.ox + m.mw / 2.0 - v.cx).powi(2) + (s.oy + m.mh / 2.0 - v.cy).powi(2)).sqrt(), i))
-            .collect();
-        near.sort_by(|a, b| a.0.total_cmp(&b.0));
         let key = |i: usize| m.scene.as_ref().filter(|_| i == m.home).map(|s| s.key.clone()).unwrap_or_else(|| m.isles[i].place_key());
-        let hues = match near.as_slice() {
-            [] => crate::islecanvas::hues(""),
-            [(_, i)] => crate::islecanvas::hues(&key(*i)),
-            [(d0, i), (d1, j), ..] => {
-                let (a, b) = (crate::islecanvas::hues(&key(*i)), crate::islecanvas::hues(&key(*j)));
-                // Halfway between two isles the colours are half and half.
-                let t = (d0 / (d0 + d1).max(1.0)).clamp(0.0, 0.5);
-                (crate::islecanvas::mix(a.0, b.0, t), crate::islecanvas::mix(a.1, b.1, t))
+        // Every isle's colours weighted by its distance from the view's centre: smooth wherever
+        // the flight goes (only the two nearest jumped when the second nearest changed).
+        let (mut acc, mut sum) = ([0.0f32; 6], 0.0f32);
+        let d0 = m.isles.iter().map(|s| ((s.ox + m.mw / 2.0 - v.cx).powi(2) + (s.oy + m.mh / 2.0 - v.cy).powi(2)).sqrt()).fold(f32::MAX, f32::min);
+        for (i, s) in m.isles.iter().enumerate() {
+            let d = ((s.ox + m.mw / 2.0 - v.cx).powi(2) + (s.oy + m.mh / 2.0 - v.cy).powi(2)).sqrt();
+            // Gaussian: at rest the other isles (a monitor width or more away) add nothing, so the
+            // overlay ends in exactly the canvas's colours.
+            let w = (-((d - d0) / (m.mw * 0.3)).powi(2)).exp();
+            let (a, b) = crate::islecanvas::hues(&key(i));
+            for (k, c) in [a.0, a.1, a.2, b.0, b.1, b.2].into_iter().enumerate() {
+                acc[k] += w * c as f32;
             }
+            sum += w;
+        }
+        let ch = |k: usize| (acc[k] / sum.max(1e-6)).round().clamp(0.0, 255.0) as u8;
+        let hues = if m.isles.is_empty() {
+            crate::islecanvas::hues("")
+        } else {
+            (Rgba(ch(0), ch(1), ch(2), 255), Rgba(ch(3), ch(4), ch(5), 255))
         };
         let sky = crate::islecanvas::Sky { at, zoom: v.s, hues };
         sky.paint(c, w, h);
