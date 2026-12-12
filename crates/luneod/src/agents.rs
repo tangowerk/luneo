@@ -150,6 +150,8 @@ pub struct Ask {
     pub target: String,
     /// What exactly would run (Bash: the command), shown under the question.
     pub exact: String,
+    /// When it was asked (ms since the epoch).
+    pub since: u64,
 }
 
 /// Buttons on a detailed card.
@@ -397,6 +399,7 @@ pub fn scan(app: &mut App, notify: bool) {
         crate::card::refresh(app);
     }
     crate::winpill::changed(app);
+    crate::state::touch(app);
 }
 
 /// `~/.claude/projects/<dir>/<session id>.jsonl` (the directory name is Claude Code's mangled cwd).
@@ -600,7 +603,7 @@ pub fn permission(app: &mut App, client: u64, req: u64, p: Json) {
     // A newer question of the same session replaces an older one.
     settle(app, &sid, json!({ "behavior": null }));
     let h = held(app);
-    app.core.agents.asks.push(Ask { client, req, session_id: sid, tool: short_tool(&tool), target, exact });
+    app.core.agents.asks.push(Ask { client, req, session_id: sid, tool: short_tool(&tool), target, exact, since: crate::journal::now_ms() });
     restore(app, h);
     scan(app, false);
     if crate::card::is_open(app) {
@@ -615,6 +618,7 @@ fn settle(app: &mut App, sid: &str, r: Json) -> bool {
     let a = app.core.agents.asks.remove(i);
     restore(app, h);
     crate::ipc::reply(app, a.client, a.req, Ok(r));
+    crate::state::touch(app);
     true
 }
 
@@ -625,6 +629,7 @@ pub fn client_gone(app: &mut App, client: u64) {
     app.core.agents.asks.retain(|a| a.client != client);
     restore(app, h);
     crate::winpill::changed(app);
+    crate::state::touch(app);
     if n != app.core.agents.asks.len() && crate::card::is_open(app) {
         crate::card::refresh(app);
     }

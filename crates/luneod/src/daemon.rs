@@ -73,6 +73,8 @@ pub struct Core {
     pub fingerprint: crate::fingerprint::State,
     /// Dictation (B-061).
     pub dictate: crate::dictate::State,
+    /// Curated state and its events (state/1, luneodeck H001).
+    pub state: crate::state::Sync,
     /// A voice message being recorded in a chat.
     pub voicenote: crate::voicenote::State,
     /// WhatsApp (B-116).
@@ -117,6 +119,7 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
     }
     if old.notify.dnd != app.core.config.notify.dnd && app.core.ipc.is_some() {
         app.items_changed(None);
+        crate::state::touch(app);
     }
     if old.polkit != app.core.config.polkit && app.core.ipc.is_some() {
         if app.core.config.polkit.enabled { crate::polkit::start(app) } else { crate::polkit::stop(app) }
@@ -346,6 +349,7 @@ pub fn introspect(app: &App) -> Json {
     v["winpill"] = crate::winpill::state(app);
     v["isles"] = crate::islemap::state(app);
     v["files"] = crate::files::state(app);
+    v["state_events"] = crate::state::introspect(app);
     v["viz"] = crate::viz::state(app);
     v["dictation"] = crate::dictate::state_json(app);
     v["whatsapp"] = crate::whatsapp::state(app);

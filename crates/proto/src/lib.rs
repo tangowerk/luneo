@@ -25,6 +25,9 @@ pub mod method {
     pub const ACTIONS: &str = "action.list";
     /// `{"dry_run"?}` → [`super::RunResult`] of the inverse that was run
     pub const UNDO: &str = "undo";
+    /// → curated state (schema `state/1`: agents, notify, capture, dictation); events
+    /// `state.<area>` carry an area again after it changed (subscribe to `state.`)
+    pub const STATE: &str = "state";
     /// `{"limit"?}` → recent journal entries, newest last
     pub const JOURNAL: &str = "journal";
     /// → surfaces, state, config path, actions

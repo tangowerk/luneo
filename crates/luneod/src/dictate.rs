@@ -281,6 +281,12 @@ struct Done {
     res: Result<String, String>,
 }
 
+/// How long the running recording has gone (None: not recording), and recognitions in flight.
+pub fn recording(app: &App) -> (Option<std::time::Duration>, u32) {
+    let s = &app.core.dictate;
+    (s.rec.as_ref().map(|r| r.started.elapsed()), s.busy)
+}
+
 pub fn state_json(app: &App) -> Json {
     let s = &app.core.dictate;
     json!({
@@ -414,12 +420,14 @@ pub fn start(app: &mut App, hold: Option<String>, ai: bool) -> Result<String, St
     show(app, if ai { "Speak your command" } else { "Recording" }, Some(0));
     schedule_tick(app);
     refresh_card(app);
+    crate::state::touch(app);
     Ok(format!("recording ({})", if mode == Mode::Hold { "hold" } else { "until a pause" }))
 }
 
 /// Stops recording and sends the clip for recognition (if it holds speech).
 pub fn stop(app: &mut App) -> String {
     let Some(mut rec) = app.core.dictate.rec.take() else { return "not recording".into() };
+    crate::state::touch(app);
     refresh_card(app);
     if let Some(t) = rec.tick.take() {
         app.handle().remove(t);
@@ -514,6 +522,7 @@ fn feed_test_file(rec: &mut Rec, upto: Option<Duration>) -> Result<(), String> {
 /// Drops the recording without recognition.
 pub fn cancel(app: &mut App) -> String {
     let Some(mut rec) = app.core.dictate.rec.take() else { return "not recording".into() };
+    crate::state::touch(app);
     refresh_card(app);
     if let Some(t) = rec.tick.take() {
         app.handle().remove(t);
