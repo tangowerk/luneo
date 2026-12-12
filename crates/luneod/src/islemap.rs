@@ -50,6 +50,9 @@ pub struct State {
     /// grab.
     cache: HashMap<String, (u64, (u32, u32))>,
     caching: Vec<(String, String)>,
+    /// Places of isles moved on the map, by project (or `#<workspace>`), in monitor sizes (B-130).
+    places: HashMap<String, [f32; 2]>,
+    places_loaded: bool,
 }
 
 impl State {
@@ -82,6 +85,17 @@ struct Anim {
     out: bool,
 }
 
+/// What a press on the map holds.
+#[derive(Clone, Copy, Debug)]
+enum Grab {
+    /// The sea: drags pan.
+    Sea,
+    /// An isle and where its box was: drags move it (B-130).
+    Isle(usize, f32, f32),
+    /// A window picture and the press point inside it (world): drags carry it to another isle.
+    Win(usize, f32, f32),
+}
+
 /// What the map does when its animation ends.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum After {
@@ -93,10 +107,18 @@ struct Isle {
     id: i64,
     key: String,
     name: String,
-    /// World x of its monitor box; its windows reach from ox+lo to ox+hi.
+    /// World position of its monitor box; its windows reach from ox+lo to ox+hi.
     ox: f32,
+    oy: f32,
     lo: f32,
     hi: f32,
+}
+
+impl Isle {
+    /// Where its place is saved: its project, else its workspace.
+    fn place_key(&self) -> String {
+        if self.name.is_empty() { format!("#{}", self.id) } else { self.name.clone() }
+    }
 }
 
 struct Pic {
@@ -112,6 +134,8 @@ struct Pic {
     full: bool,
     /// Grabbed in this session.
     live: bool,
+    /// The project of a terminal (names a new island it is dropped on).
+    project: Option<String>,
     /// A coding agent works in this terminal: its state and session name.
     agent: Option<(crate::agents::Phase, String)>,
     icon: u64,
@@ -149,6 +173,7 @@ struct Map {
     switch: Option<String>,
     /// Query window positions of the target isle again (a focused window re-centres its strip).
     requery: bool,
+    grab: Option<Grab>,
     /// Wheel zoom under way: target scale and the screen point that stays put.
     zoom: Option<(f32, f32, f32)>,
     hover: Option<usize>,
@@ -189,11 +214,13 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
 }
 
 impl Anim {
-    fn new(from: View, to: View, dur: f32, w: f32, out: bool) -> Anim {
-        // Out far enough that both ends fit when the target isn't in sight.
+    fn new(from: View, to: View, dur: f32, (w, h): (f32, f32), out: bool) -> Anim {
+        // Out far enough that both ends fit when the target isn't in sight (the larger of the two
+        // distances, measured in monitor widths).
         let (l0, l1) = (from.s.ln(), to.s.ln());
-        let fit = (w * 0.92 / ((to.cx - from.cx).abs() + w / from.s.max(to.s))).min(1.0);
-        let unseen = (to.cx - from.cx).abs() > w / (2.0 * from.s);
+        let d = (to.cx - from.cx).abs().max((to.cy - from.cy).abs() * w / h.max(1.0));
+        let fit = (w * 0.92 / (d + w / from.s.max(to.s))).min(1.0);
+        let unseen = (to.cx - from.cx).abs() > w / (2.0 * from.s) || (to.cy - from.cy).abs() > h / (2.0 * from.s);
         let dip = (unseen && fit.ln() < (l0 + l1) / 2.0 - 0.05).then_some(fit.ln());
         Anim { from, to, t0: None, dur, dip, out }
     }
@@ -218,24 +245,29 @@ impl Anim {
 
 impl Map {
     fn home_view(&self, i: usize) -> View {
-        View { cx: self.isles[i].ox + self.mw / 2.0, cy: self.mh / 2.0, s: 1.0 }
+        View { cx: self.isles[i].ox + self.mw / 2.0, cy: self.isles[i].oy + self.mh / 2.0, s: 1.0 }
+    }
+
+    /// The world box all isles lie in.
+    fn bounds(&self) -> (f32, f32, f32, f32) {
+        let mut b = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for i in &self.isles {
+            b = (b.0.min(i.ox + i.lo), b.1.min(i.oy), b.2.max(i.ox + i.hi), b.3.max(i.oy + self.mh));
+        }
+        if self.isles.is_empty() { (0.0, 0.0, self.mw, self.mh) } else { b }
     }
 
     /// The whole map in view (or as much as fits around the selected isle).
     fn overview(&self) -> View {
-        let (a, b) = (self.isles.first(), self.isles.last());
-        let (lo, hi) = match (a, b) {
-            (Some(a), Some(b)) => (a.ox + a.lo, b.ox + b.hi),
-            _ => (0.0, self.mw),
-        };
+        let (x0, y0, x1, y1) = self.bounds();
         let pad = self.mw * 0.05;
-        let s = (self.mw * 0.9 / (hi - lo + 2.0 * pad)).min(self.mh * 0.62 / self.mh).min(S_MAP_MAX);
-        let cy = self.mh * 0.47;
+        let s = (self.mw * 0.9 / (x1 - x0 + 2.0 * pad)).min(self.mh * 0.62 / (y1 - y0 + 2.0 * pad).max(self.mh)).min(S_MAP_MAX);
         if s >= 0.12 {
-            return View { cx: (lo + hi) / 2.0, cy, s };
+            // A little lower than the middle: the labels stand above the isles.
+            return View { cx: (x0 + x1) / 2.0, cy: (y0 + y1) / 2.0 - 20.0 / s, s };
         }
         let i = &self.isles[self.sel];
-        View { cx: i.ox + (i.lo + i.hi) / 2.0, cy, s: 0.12 }
+        View { cx: i.ox + (i.lo + i.hi) / 2.0, cy: i.oy + self.mh / 2.0, s: 0.12 }
     }
 
     fn to_world(&self, sx: f32, sy: f32) -> (f32, f32) {
@@ -250,17 +282,15 @@ impl Map {
     fn isle_at(&self, sx: f32, sy: f32) -> Option<usize> {
         let (x, y) = self.to_world(sx, sy);
         let pad = self.mw * GAP / 2.0;
-        (y > -self.mh * 0.4 && y < self.mh * 1.2).then(|| self.isles.iter().position(|i| x >= i.ox + i.lo - pad && x < i.ox + i.hi + pad)).flatten()
+        let lab = 60.0 / self.view.s;
+        self.isles.iter().position(|i| x >= i.ox + i.lo - pad && x < i.ox + i.hi + pad && y >= i.oy - pad - lab && y < i.oy + self.mh + pad)
     }
 
     fn clamp(&mut self) {
-        let (lo, hi) = match (self.isles.first(), self.isles.last()) {
-            (Some(a), Some(b)) => (a.ox + a.lo, b.ox + b.hi),
-            _ => (0.0, self.mw),
-        };
+        let (x0, y0, x1, y1) = self.bounds();
         self.view.s = self.view.s.clamp(S_MIN, 1.0);
-        self.view.cx = self.view.cx.clamp(lo, hi);
-        self.view.cy = self.view.cy.clamp(-self.mh * 0.5, self.mh * 1.5);
+        self.view.cx = self.view.cx.clamp(x0, x1);
+        self.view.cy = self.view.cy.clamp(y0 - self.mh * 0.5, y1 + self.mh * 0.5);
     }
 }
 
@@ -270,6 +300,79 @@ pub fn running(app: &App) -> bool {
 
 fn role(app: &App) -> Option<Role> {
     app.ui.isles.m.as_ref().map(|m| Role::Isles(m.out.clone()))
+}
+
+/// Isles with a saved place go there (in monitor widths / heights); the others line up in a row to
+/// the right of everything placed.
+fn place(isles: &mut [Isle], places: &HashMap<String, [f32; 2]>, mw: f32, mh: f32) {
+    let mut right: Option<f32> = None;
+    // Two isles of one project: only the first takes the saved place.
+    let mut used: Vec<String> = Vec::new();
+    let mut placed = vec![false; isles.len()];
+    for (n, i) in isles.iter_mut().enumerate() {
+        let k = i.place_key();
+        if used.contains(&k) {
+            continue;
+        }
+        if let Some(p) = places.get(&k) {
+            used.push(k);
+            placed[n] = true;
+            i.ox = p[0] * mw;
+            i.oy = p[1] * mh;
+            right = Some(right.map_or(i.ox + i.hi, |r: f32| r.max(i.ox + i.hi)));
+        }
+    }
+    let mut x = right.map_or(0.0, |r| r + mw * GAP);
+    for (n, i) in isles.iter_mut().enumerate() {
+        if !placed[n] {
+            i.ox = x - i.lo;
+            i.oy = 0.0;
+            x = i.ox + i.hi + mw * GAP;
+        }
+    }
+}
+
+fn places_path() -> std::path::PathBuf {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/state")))
+        .unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
+    base.join("luneo/island-places.json")
+}
+
+fn load_places(app: &mut App) {
+    if app.ui.isles.places_loaded {
+        return;
+    }
+    app.ui.isles.places_loaded = true;
+    if let Ok(t) = std::fs::read_to_string(places_path()) {
+        app.ui.isles.places = serde_json::from_str(&t).unwrap_or_default();
+    }
+}
+
+fn save_places(app: &App) {
+    let p = places_path();
+    if let Some(d) = p.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    if let Ok(t) = serde_json::to_string_pretty(&app.ui.isles.places) {
+        let _ = std::fs::write(&p, t);
+    }
+}
+
+/// Every isle of the map keeps its place now (one was moved by hand).
+fn freeze_places(app: &mut App) {
+    let Some(m) = app.ui.isles.m.as_ref() else { return };
+    // Empty isles go away with their workspace: no place for them.
+    let ps: Vec<(String, [f32; 2])> = m
+        .isles
+        .iter()
+        .enumerate()
+        .filter(|(n, _)| m.pics.iter().any(|p| p.isle == *n))
+        .map(|(_, i)| (i.place_key(), [i.ox / m.mw, i.oy / m.mh]))
+        .collect();
+    app.ui.isles.places.extend(ps);
+    save_places(app);
 }
 
 /// Builds the map of the focused monitor (no surface yet).
@@ -291,43 +394,52 @@ fn build(app: &App, interactive: bool) -> Result<Map, String> {
     }
     ids.sort();
     let kids = crate::launch::children();
+    let rel = |c: &crate::hypr::Client| ((c.at.0 - mon.x) as f32, (c.at.1 - mon.y) as f32);
+    // First the isles with their extent and name, then their places, then the pictures.
     let mut isles = Vec::new();
-    let mut pics = Vec::new();
-    let mut x = 0.0;
-    for (n, id) in ids.iter().enumerate() {
+    let mut members: Vec<Vec<&crate::hypr::Client>> = Vec::new();
+    for id in &ids {
         let wins: Vec<&crate::hypr::Client> =
             clients.iter().filter(|c| c.mapped && !c.hidden && c.workspace.id == *id && !c.stable_id.is_empty()).collect();
-        let rel = |c: &crate::hypr::Client| ((c.at.0 - mon.x) as f32, (c.at.1 - mon.y) as f32);
         let lo = wins.iter().map(|c| rel(c).0).fold(0f32, f32::min);
         let hi = wins.iter().map(|c| rel(c).0 + c.size.0 as f32).fold(mw, f32::max);
-        let ox = x - lo;
         let idents: Vec<String> =
             wins.iter().filter(|c| c.pid > 0 && crate::launch::is_terminal(&c.class)).filter_map(|c| crate::launch::identity(&kids, c.pid)).collect();
         let name = crate::islands::name(idents.iter().map(String::as_str)).unwrap_or_default();
+        isles.push(Isle { id: *id, key: crate::wsmap::key(app, *id), name, ox: 0.0, oy: 0.0, lo, hi });
+        members.push(wins);
+    }
+    place(&mut isles, &app.ui.isles.places, mw, mh);
+    let mut pics = Vec::new();
+    for (n, wins) in members.into_iter().enumerate() {
+        let (ox, oy) = (isles[n].ox, isles[n].oy);
         // Tiled first, floating on top (stacking order within each).
         let mut ordered = wins.clone();
         ordered.sort_by_key(|c| c.floating);
         for c in ordered {
             let (rx, ry) = rel(c);
             let icon_name = app.ui.pal.apps.for_class(&c.class).map(|a| a.icon.clone()).filter(|i| !i.is_empty());
+            let project = (c.pid > 0 && crate::launch::is_terminal(&c.class))
+                .then(|| crate::launch::identity(&kids, c.pid))
+                .flatten()
+                .and_then(|i| crate::islands::project(&i));
             pics.push(Pic {
                 addr: c.address.clone(),
                 stable: c.stable_id.clone(),
                 isle: n,
                 x: ox + rx,
-                y: ry,
+                y: oy + ry,
                 w: c.size.0 as f32,
                 h: c.size.1 as f32,
                 key: app.ui.isles.cache.get(&c.address).copied(),
                 full: false,
                 live: false,
+                project,
                 agent: app.core.agents.list.iter().find(|s| s.window.as_deref() == Some(c.address.as_str())).map(|s| (s.phase, s.name.clone())),
                 icon: app.images.icon(icon_name.as_deref().unwrap_or(&c.class.to_lowercase())),
                 title: c.title.clone(),
             });
         }
-        isles.push(Isle { id: *id, key: crate::wsmap::key(app, *id), name, ox, lo, hi });
-        x = ox + hi + mw * GAP;
     }
     let home = ids.iter().position(|i| *i == mon.active_workspace.id).unwrap_or(0);
     let mut m = Map {
@@ -350,6 +462,7 @@ fn build(app: &App, interactive: bool) -> Result<Map, String> {
         switch: None,
         requery: false,
         zoom: None,
+        grab: None,
         hover: None,
         press: None,
         pointer: (-1.0, -1.0),
@@ -527,12 +640,13 @@ pub fn toggle_map(app: &mut App) -> Result<String, String> {
         crate::card::close(app);
     }
     crate::agents::scan(app, false);
+    load_places(app);
     let mut m = build(app, true)?;
     let home = m.home;
     queue_isle(&mut m, home, true);
     queue_rest(&mut m, home);
     let to = m.overview();
-    m.anim = Some(Anim::new(m.view, to, OPEN, m.mw, true));
+    m.anim = Some(Anim::new(m.view, to, OPEN, (m.mw, m.mh), true));
     let n = m.isles.len();
     app.ui.isles.m = Some(m);
     next_grab(app);
@@ -557,6 +671,7 @@ pub fn go(app: &mut App, to: Go) -> Result<String, String> {
     if matches!(to, Go::Window(_)) {
         crate::agents::scan(app, false);
     }
+    load_places(app);
     let mut m = build(app, false)?;
     let n = m.isles.len() as i64;
     let target = match &to {
@@ -606,7 +721,7 @@ pub fn go(app: &mut App, to: Go) -> Result<String, String> {
         queue_isle(&mut m, i, false);
     }
     let to_view = m.home_view(t);
-    m.anim = Some(Anim::new(m.view, to_view, FLY, m.mw, false));
+    m.anim = Some(Anim::new(m.view, to_view, FLY, (m.mw, m.mh), false));
     m.after = After::Close;
     m.sel = t;
     m.requery = window.is_some();
@@ -622,7 +737,7 @@ fn land(app: &mut App, i: usize, addr: Option<String>) {
     let Some(m) = app.ui.isles.m.as_mut() else { return };
     let to = m.home_view(i);
     let dur = if m.interactive { LAND } else { FLY };
-    m.anim = Some(Anim::new(m.view, to, dur, m.mw, false));
+    m.anim = Some(Anim::new(m.view, to, dur, (m.mw, m.mh), false));
     if m.shown {
         m.anim.as_mut().unwrap().t0 = Some(Instant::now());
     }
@@ -923,15 +1038,15 @@ fn draw(app: &App, c: &mut Canvas, w: f32, h: f32, alpha: f32) -> bool {
     let label = ((0.8 - v.s) / 0.3).clamp(0.0, 1.0);
     for (n, isle) in m.isles.iter().enumerate() {
         let pad = 18.0 / v.s.max(0.2);
-        let (x0, y0) = map(isle.ox + isle.lo - pad, -pad);
-        let (x1, y1) = map(isle.ox + isle.hi + pad, m.mh + pad);
-        if x1 < 0.0 || x0 > w {
+        let (x0, y0) = map(isle.ox + isle.lo - pad, isle.oy - pad);
+        let (x1, y1) = map(isle.ox + isle.hi + pad, isle.oy + m.mh + pad);
+        if x1 < 0.0 || x0 > w || y1 < -60.0 || y0 > h + 40.0 {
             continue;
         }
         c.set_alpha(alpha * far);
         c.rrect(x0, y0, x1 - x0, y1 - y0, 22.0 * v.s.max(0.3), Rgba(255, 255, 255, 16));
         // What the monitor shows of the strip.
-        let (mx0, my0) = map(isle.ox, 0.0);
+        let (mx0, my0) = map(isle.ox, isle.oy);
         c.border(mx0, my0, m.mw * v.s, m.mh * v.s, 10.0 * v.s, 1.5, Rgba(255, 255, 255, 38));
         if m.interactive && n == m.sel && m.after == After::Stay {
             c.border(x0 - 3.0, y0 - 3.0, x1 - x0 + 6.0, y1 - y0 + 6.0, 24.0 * v.s.max(0.3) + 3.0, 3.0, t.accent);
@@ -957,7 +1072,14 @@ fn draw(app: &App, c: &mut Canvas, w: f32, h: f32, alpha: f32) -> bool {
         }
     }
     c.set_alpha(alpha);
+    let dragging = match (m.grab, m.press) {
+        (Some(Grab::Win(k, gx, gy)), Some((.., true))) => Some((k, gx, gy)),
+        _ => None,
+    };
     for (k, p) in m.pics.iter().enumerate() {
+        if dragging.is_some_and(|d| d.0 == k) {
+            continue;
+        }
         let (sx, sy) = map(p.x, p.y);
         let (sw, sh) = (p.w * v.s, p.h * v.s);
         if sx + sw < 0.0 || sx > w || sy + sh < 0.0 || sy > h {
@@ -995,6 +1117,25 @@ fn draw(app: &App, c: &mut Canvas, w: f32, h: f32, alpha: f32) -> bool {
         if m.interactive && m.hover == Some(k) && m.after == After::Stay {
             c.border(sx - 2.0, sy - 2.0, sw + 4.0, sh + 4.0, r + 2.0, 2.0, t.accent);
         }
+    }
+    // A window being carried: under the pointer; over the sea the new isle it would start.
+    if let Some((k, gx, gy)) = dragging {
+        let p = &m.pics[k];
+        let (px, py) = m.pointer;
+        let (sw, sh) = (p.w * v.s, p.h * v.s);
+        let (sx, sy) = (px - gx * v.s, py - gy * v.s);
+        if m.isle_at(px, py).is_none() {
+            let (nw, nh) = (m.mw * v.s, m.mh * v.s);
+            c.border(sx - (nw - sw) / 2.0, sy - (nh - sh) / 2.0, nw, nh, 22.0 * v.s.max(0.3), 2.0, t.accent);
+            c.text(sx - (nw - sw) / 2.0 + 4.0, sy - (nh - sh) / 2.0 - 22.0, "new island", crate::panel::ui(t, 20.0, true), t.accent);
+        }
+        c.set_alpha(alpha * 0.85);
+        c.shadow(sx, sy, sw, sh, 8.0, 18.0, Rgba(0, 0, 0, 160));
+        let drawn = p.key.is_some_and(|(key, px)| c.image_scaled(sx, sy, sw, sh, 8.0 * v.s, key, px));
+        if !drawn {
+            c.rrect(sx, sy, sw, sh, 8.0 * v.s, Rgba(28, 30, 38, 255));
+        }
+        c.border(sx, sy, sw, sh, 8.0 * v.s, 2.0, t.accent);
     }
     c.set_alpha(1.0);
     missing
@@ -1068,8 +1209,15 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
         Input::Click(r, x, y) if ours(r) => {
             if m.after == After::Stay {
                 let v = m.view;
+                let (wx, wy) = m.to_world(*x, *y);
+                let grab = match (m.pic_at(*x, *y), m.isle_at(*x, *y)) {
+                    (Some(k), _) => Grab::Win(k, wx - m.pics[k].x, wy - m.pics[k].y),
+                    (None, Some(i)) => Grab::Isle(i, m.isles[i].ox, m.isles[i].oy),
+                    (None, None) => Grab::Sea,
+                };
                 if let Some(m) = app.ui.isles.m.as_mut() {
                     m.press = Some((*x, *y, v, false));
+                    m.grab = Some(grab);
                 }
             }
         }
@@ -1109,6 +1257,13 @@ fn key(app: &mut App, k: &KeyIn) {
         Keysym::Right | Keysym::Down | Keysym::l | Keysym::j | Keysym::Tab => step(m, 1),
         Keysym::Home => step(m, -(n as i64)),
         Keysym::End => step(m, n as i64),
+        Keysym::Delete | Keysym::BackSpace => {
+            // Forget where the selected isle was put: it lines up again from the next map on.
+            let k = m.isles[m.sel].place_key();
+            if app.ui.isles.places.remove(&k).is_some() {
+                save_places(app);
+            }
+        }
         Keysym::plus | Keysym::KP_Add => zoom_by(app, 1.25, None),
         Keysym::minus | Keysym::KP_Subtract => zoom_by(app, 0.8, None),
         _ => {
@@ -1126,15 +1281,20 @@ fn key(app: &mut App, k: &KeyIn) {
 fn follow_sel(m: &mut Map) {
     let isle = &m.isles[m.sel];
     let (lo, hi) = (isle.ox + isle.lo, isle.ox + isle.hi);
-    let half = m.mw / 2.0 / m.view.s;
+    let (top, bot) = (isle.oy, isle.oy + m.mh);
+    let (half, halfy) = (m.mw / 2.0 / m.view.s, m.mh / 2.0 / m.view.s);
     let (vl, vr) = (m.view.cx - half, m.view.cx + half);
-    if lo >= vl && hi <= vr {
+    let (vt, vb) = (m.view.cy - halfy, m.view.cy + halfy);
+    if lo >= vl && hi <= vr && top >= vt && bot <= vb {
         m.dirty = true;
         return;
     }
     let mut to = m.view;
-    to.cx = if hi - lo > 2.0 * half { lo + half } else if lo < vl { lo + half - m.mw * 0.04 / m.view.s } else { hi - half + m.mw * 0.04 / m.view.s };
-    let mut a = Anim::new(m.view, to, PAN, m.mw, true);
+    to.cx = if hi - lo > 2.0 * half { lo + half } else if lo < vl { lo + half - m.mw * 0.04 / m.view.s } else if hi > vr { hi - half + m.mw * 0.04 / m.view.s } else { m.view.cx };
+    if top < vt || bot > vb {
+        to.cy = (top + bot) / 2.0;
+    }
+    let mut a = Anim::new(m.view, to, PAN, (m.mw, m.mh), true);
     a.dip = None;
     a.t0 = Some(Instant::now());
     m.anim = Some(a);
@@ -1148,9 +1308,29 @@ fn motion(app: &mut App, x: f32, y: f32) {
             m.press = Some((px, py, v, true));
             m.anim = None;
             m.zoom = None;
-            m.view.cx = v.cx - (x - px) / v.s;
-            m.view.cy = v.cy - (y - py) / v.s;
-            m.clamp();
+            match m.grab.unwrap_or(Grab::Sea) {
+                Grab::Sea => {
+                    m.view.cx = v.cx - (x - px) / v.s;
+                    m.view.cy = v.cy - (y - py) / v.s;
+                    m.clamp();
+                }
+                Grab::Isle(i, ox0, oy0) => {
+                    let (nx, ny) = (ox0 + (x - px) / v.s, oy0 + (y - py) / v.s);
+                    let (dx, dy) = (nx - m.isles[i].ox, ny - m.isles[i].oy);
+                    m.isles[i].ox = nx;
+                    m.isles[i].oy = ny;
+                    for p in m.pics.iter_mut().filter(|p| p.isle == i) {
+                        p.x += dx;
+                        p.y += dy;
+                    }
+                    m.sel = i;
+                }
+                Grab::Win(..) => {
+                    if let Some(i) = m.isle_at(x, y) {
+                        m.sel = i;
+                    }
+                }
+            }
             m.dirty = true;
         }
     } else {
@@ -1173,7 +1353,14 @@ fn motion(app: &mut App, x: f32, y: f32) {
 fn release(app: &mut App, x: f32, y: f32) {
     let Some(m) = app.ui.isles.m.as_mut() else { return };
     let Some((_, _, _, moved)) = m.press.take() else { return };
+    let grab = m.grab.take();
     if moved {
+        match grab {
+            Some(Grab::Isle(..)) => freeze_places(app),
+            Some(Grab::Win(k, gx, gy)) => drop_window(app, k, x, y, gx, gy),
+            _ => {}
+        }
+        kick(app);
         return;
     }
     if let Some(k) = m.pic_at(x, y) {
@@ -1181,6 +1368,77 @@ fn release(app: &mut App, x: f32, y: f32) {
         land(app, i, Some(a));
     } else if let Some(i) = m.isle_at(x, y) {
         land(app, i, None);
+    }
+}
+
+/// A window picture let go at (x, y): onto another isle it moves there (at the end of its strip),
+/// onto the sea it starts a new isle in that place. Hyprland lays it out; the map shows it roughly.
+fn drop_window(app: &mut App, k: usize, x: f32, y: f32, gx: f32, gy: f32) {
+    let Some(m) = app.ui.isles.m.as_ref() else { return };
+    let from = m.pics[k].isle;
+    let (wx, wy) = m.to_world(x, y);
+    let target = m.isle_at(x, y);
+    if target == Some(from) {
+        return;
+    }
+    let out = m.out.clone();
+    let id = match target {
+        Some(t) => m.isles[t].id,
+        None => match crate::wsmap::free_id(app, &out) {
+            Some(id) => id,
+            None => return,
+        },
+    };
+    let addr = m.pics[k].addr.clone();
+    let project = m.pics[k].project.clone();
+    if let Some(h) = app.core.hypr.as_ref()
+        && let Err(e) = h.dispatch(&format!("hl.dsp.window.move({{ workspace = \"{id}\", follow = false, window = \"address:{addr}\" }})"))
+    {
+        eprintln!("luneod: islands: {e}");
+        return;
+    }
+    let key = crate::wsmap::key(app, id);
+    let Some(m) = app.ui.isles.m.as_mut() else { return };
+    let t = match target {
+        Some(t) => t,
+        None => {
+            // A new isle where it was dropped, its monitor box around the window.
+            let (mw, mh) = (m.mw, m.mh);
+            m.isles.push(Isle {
+                id,
+                key,
+                name: project.unwrap_or_default(),
+                ox: wx - gx - (mw - m.pics[k].w) / 2.0,
+                oy: wy - gy - (mh - m.pics[k].h) / 2.0,
+                lo: 0.0,
+                hi: mw,
+            });
+            m.isles.len() - 1
+        }
+    };
+    let (tox, toy, thi) = (m.isles[t].ox, m.isles[t].oy, m.isles[t].hi);
+    let last = m.pics.iter().filter(|p| p.isle == t).map(|p| p.x + p.w).fold(f32::MIN, f32::max);
+    let p = &mut m.pics[k];
+    p.isle = t;
+    if target.is_some() {
+        p.x = if last > f32::MIN { last } else { tox + (m.mw - p.w) / 2.0 };
+        p.y = toy;
+        let end = p.x + p.w - tox;
+        if end > thi {
+            m.isles[t].hi = end;
+        }
+    } else {
+        p.x = m.isles[t].ox + (m.mw - p.w) / 2.0;
+        p.y = m.isles[t].oy;
+    }
+    if !m.pics.iter().any(|p| p.isle == from) {
+        m.isles[from].name.clear();
+    }
+    m.sel = t;
+    m.dirty = true;
+    if target.is_none() {
+        // The new isle keeps the place it was given.
+        freeze_places(app);
     }
 }
 
@@ -1250,10 +1508,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn saved_places_and_the_rest_in_a_row() {
+        let isle = |id: i64, name: &str| Isle { id, key: id.to_string(), name: name.into(), ox: 0.0, oy: 0.0, lo: 0.0, hi: 100.0 };
+        let mut v = vec![isle(1, "a"), isle(2, "b"), isle(3, "a"), isle(4, "")];
+        let places: HashMap<String, [f32; 2]> = [("b".to_string(), [2.0, 1.5])].into();
+        place(&mut v, &places, 100.0, 50.0);
+        assert_eq!((v[1].ox, v[1].oy), (200.0, 75.0), "b at its place");
+        // The others line up right of it, one gap apart, on the first row.
+        assert_eq!((v[0].ox, v[0].oy), (300.0 + 16.0, 0.0));
+        assert!(v[2].ox > v[0].ox && v[3].ox > v[2].ox);
+        // A second isle of a placed project doesn't take the same place.
+        let places: HashMap<String, [f32; 2]> = [("a".to_string(), [0.0, 0.0])].into();
+        let mut v = vec![isle(1, "a"), isle(3, "a")];
+        place(&mut v, &places, 100.0, 50.0);
+        assert!(v[1].ox >= 100.0);
+    }
+
+    #[test]
     fn flight_goes_out_and_lands_exactly() {
         let a = View { cx: 1720.0, cy: 720.0, s: 1.0 };
         let b = View { cx: 1720.0 + 3 as f32 * 4000.0, cy: 720.0, s: 1.0 };
-        let an = Anim::new(a, b, FLY, 3440.0, false);
+        let an = Anim::new(a, b, FLY, (3440.0, 1440.0), false);
         assert!(an.dip.is_some(), "far target: out first");
         assert_eq!(an.at(0.0), a);
         let end = an.at(1.0);
@@ -1261,7 +1536,7 @@ mod tests {
         let mid = an.at(0.5);
         assert!(mid.s < 0.4, "both ends fit in the middle: {}", mid.s);
         // A short pan inside the map stays at its scale.
-        let p = Anim::new(View { s: 0.2, ..a }, View { cx: a.cx + 500.0, s: 0.2, ..a }, PAN, 3440.0, true);
+        let p = Anim::new(View { s: 0.2, ..a }, View { cx: a.cx + 500.0, s: 0.2, ..a }, PAN, (3440.0, 1440.0), true);
         assert!(p.dip.is_none());
     }
 }
