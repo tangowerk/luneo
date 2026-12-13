@@ -475,8 +475,8 @@ pub fn draw(c: &mut Canvas, t: &crate::theme::Theme, sc: &Scene, map: &dyn Fn(f3
             // clearly seen): drawn twice, a soft wide one and a brighter close one.
             let (sx, sy) = map(w.x - 4.0, w.y - 4.0);
             let (ww, wh) = ((w.w + 8.0) * s, (w.h + 8.0) * s);
-            c.shadow(sx, sy, ww, wh, 14.0 * s, 48.0 * s, col);
-            c.shadow(sx, sy, ww, wh, 14.0 * s, 16.0 * s, Rgba(col.0, col.1, col.2, (col.3 as f32 * 0.7) as u8));
+            c.shadow(sx, sy, ww, wh, 14.0 * s, 84.0 * s, col);
+            c.shadow(sx, sy, ww, wh, 14.0 * s, 30.0 * s, Rgba(col.0, col.1, col.2, (col.3 as f32 * 0.5) as u8));
         }
     }
     // Beside each window, on its right, its column. The island's oldest window carries the
@@ -617,9 +617,14 @@ fn git_lines(c: &mut Canvas, git: &str, f: luneo_render::Font, w: f32) -> Vec<St
 // ---------------------------------------------------------------------------------------------
 // The layer
 
+/// Repaint step of a waiting agent's breathing glow (only while one is in view).
+const BREATHE_STEP: Duration = Duration::from_millis(125);
+
 fn breathe_now(app: &App) -> f32 {
     let t = app.ui.canvas.t0.map_or(0.0, |t0| t0.elapsed().as_secs_f32());
-    0.5 - 0.5 * (t * std::f32::consts::TAU / 1.1).cos()
+    // A slow breath (2.4 s), painted 8 times a second (BREATHE_STEP): smooth enough for a soft
+    // glow, a third cheaper than 12 (KC 2026-12-13: pulse only where it costs little).
+    0.5 - 0.5 * (t * std::f32::consts::TAU / 2.4).cos()
 }
 
 /// Something on an island changed: repaint soon (coalesced).
@@ -728,13 +733,13 @@ fn paint_all_inner(app: &mut App) {
         take_clicks(app, &role);
     }
     chips(app, &outs, &clients);
-    // The breathing of a waiting agent, ~12 frames a second.
+    // The breathing of a waiting agent, 8 frames a second.
     if waiting && app.ui.canvas.breathe.is_none() {
         app.ui.canvas.breathe = app
             .handle()
-            .insert_source(Timer::from_duration(Duration::from_millis(80)), |_, _, app: &mut App| {
+            .insert_source(Timer::from_duration(BREATHE_STEP), |_, _, app: &mut App| {
                 paint_all(app);
-                if app.ui.canvas.breathe.is_some() { TimeoutAction::ToDuration(Duration::from_millis(80)) } else { TimeoutAction::Drop }
+                if app.ui.canvas.breathe.is_some() { TimeoutAction::ToDuration(BREATHE_STEP) } else { TimeoutAction::Drop }
             })
             .ok();
     } else if !waiting && let Some(t) = app.ui.canvas.breathe.take() {
