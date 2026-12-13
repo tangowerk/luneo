@@ -122,3 +122,6 @@ wtype; `WM_ENV=LUNEO_WM_VKBD_ANY=1 scripts/wm-guest.sh start`).
 - VM (os-tester): `scripts/vm-wm.sh bundle` on the host, copy the bundle in, `sh vm-wm.sh install
   BUNDLE`, then `tty direct|session`, `go` (tty3 with autologin), `unplug`/`replug` (sysfs
   connector status). The script refuses everything but `bundle` outside a VM.
+- The os-tester VM has one head (`virtio-vga-gl` without `max_outputs`): DRM there covers one
+  output, unplug/replug of it, VT switching and the session; two outputs are covered by the
+  split test bed (same `screens.rs` code) and the hardware check list.
