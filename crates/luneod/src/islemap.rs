@@ -1337,7 +1337,13 @@ fn draw(app: &App, c: &mut Canvas, w: f32, h: f32, alpha: f32) -> bool {
                 ((isle.ox + m.mw / 2.0 - v.cx) * v.s + w / 2.0, (isle.oy + m.mh / 2.0 - v.cy) * v.s + h / 2.0)
             };
             let scale = if m.local.is_some() { 1.0 } else { v.s };
-            sky.nebula(c, w, h, at, scale, crate::islecanvas::hues(&key(i)));
+            // At rest the canvas shows only the island's own cloud: a neighbour's fades out as
+            // the view comes home (its centre a screen width away), and in as the map zooms out,
+            // so the colours don't jump when the overlay hands over (KC 2026-12-13).
+            let d = ((at.0 - w / 2.0).powi(2) + (at.1 - h / 2.0).powi(2)).sqrt() / w;
+            let near = 1.0 - ((d - 0.25) / 0.6).clamp(0.0, 1.0);
+            let strength = near.max(far);
+            sky.nebula(c, w, h, at, scale, crate::islecanvas::hues(&key(i)), strength);
         }
     } else {
         // The wallpaper stays where it is (the sea under the islands), darker the farther out.

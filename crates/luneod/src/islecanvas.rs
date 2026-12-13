@@ -943,7 +943,10 @@ impl Sky {
     /// An island's nebula around (cx, cy) on the surface, `scale` its size (1 at rest): its
     /// texture is the one sky's, only its cloud moves with the island.
     #[allow(clippy::too_many_arguments)]
-    pub fn nebula(&self, c: &mut Canvas, w: f32, h: f32, (cx, cy): (f32, f32), scale: f32, hues: (Rgba, Rgba)) {
+    pub fn nebula(&self, c: &mut Canvas, w: f32, h: f32, (cx, cy): (f32, f32), scale: f32, hues: (Rgba, Rgba), strength: f32) {
+        if strength <= 0.001 {
+            return;
+        }
         let (hw, hh) = (w * 0.95 * scale, h * 1.4 * scale);
         if cx + hw < 0.0 || cx - hw > w || cy + hh < 0.0 || cy - hh > h {
             return;
@@ -951,13 +954,13 @@ impl Sky {
         let ln = 1.0 - (1.0 - self.zoom) * NEB_D * 3.0;
         let k = 1.0 / (ln * NEB_D);
         let cam = (self.at.0 + w / 2.0 + (cx - w / 2.0) * k, self.at.1 + h / 2.0 + (cy - h / 2.0) * k);
-        c.nebula(cx - hw, cy - hh, 2.0 * hw, 2.0 * hh, cam, self.zoom, hues.0, hues.1, 1.0);
+        c.nebula(cx - hw, cy - hh, 2.0 * hw, 2.0 * hh, cam, self.zoom, hues.0, hues.1, strength.min(1.0));
     }
 
     /// At rest: the stars and the island's nebula.
     pub fn paint(&self, c: &mut Canvas, w: f32, h: f32) {
         self.stars(c, w, h);
-        self.nebula(c, w, h, (w / 2.0, h / 2.0), 1.0, self.hues);
+        self.nebula(c, w, h, (w / 2.0, h / 2.0), 1.0, self.hues, 1.0);
     }
 }
 
