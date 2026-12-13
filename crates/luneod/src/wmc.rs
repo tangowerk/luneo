@@ -133,6 +133,8 @@ enum Cmd {
     /// The focused window floating (luneo_wm_v1 set_floating state: 0 off, 1 on, 2 toggle).
     Float(u32),
     Fullscreen(u32),
+    /// A pointer binding luneo-wm runs itself (nothing to run here).
+    Mouse,
 }
 
 /// A mouse bind (`mouse = true`) that moves or resizes the window under the pointer.
@@ -235,8 +237,11 @@ fn sync_binds(app: &mut App) {
             let action = b.get("dsp").and_then(toml::Value::as_str).and_then(mouse_action);
             if let (true, Some(action), Some((mods, button))) = (v2, action, parse_button(keys)) {
                 let id = i as u32 + 1;
+                if app.core.wm.binds.get(&id).is_some_and(|c| !matches!(c, Cmd::Mouse)) {
+                    wm.unbind(id);
+                }
                 wm.bind_button(id, mods, button, action.into());
-                next.insert(id, Cmd::Go(String::new()));
+                next.insert(id, Cmd::Mouse);
             }
             continue;
         }
@@ -253,6 +258,11 @@ fn sync_binds(app: &mut App) {
         let Some((mods, sym, code)) = parse_keys(keys) else { continue };
         // A later bind on the same keys wins (as in Hyprland's config order).
         let id = i as u32 + 1;
+        // Key and pointer bindings share ids: an older luneo-wm keeps the other
+        // kind's entry under the same id.
+        if matches!(app.core.wm.binds.get(&id), Some(Cmd::Mouse)) {
+            wm.unbind(id);
+        }
         wm.bind(id, mods, sym, code);
         next.insert(id, cmd);
     }
@@ -279,7 +289,7 @@ fn run_bind(app: &mut App, id: u32) {
                 wm.close_window(st.focus.0);
             }
         }
-        Cmd::Go(t) if t.is_empty() => {}
+        Cmd::Mouse => {}
         Cmd::Go(t) => wm.go(t),
         Cmd::Float(state) if wm.version() >= 2 => wm.set_floating(0, state),
         Cmd::Fullscreen(state) if wm.version() >= 2 => wm.set_fullscreen(0, state),
