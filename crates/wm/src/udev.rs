@@ -614,6 +614,15 @@ fn render_output(wm: &mut Wm, output: &Output) {
         h.dirty = true;
         return;
     }
+    if wm.lock.locked && !crate::lock::may_try(wm, Some(output)) {
+        // A failed locked frame waits out its backoff (lock::retry renders it then).
+        if let Some(h) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()).and_then(|g| g.heads.iter_mut().find(|h| &h.output == output)) {
+            h.dirty = true;
+        }
+        return;
+    }
+    let Some(gpu) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()) else { return };
+    let Some(h) = gpu.heads.iter_mut().find(|h| &h.output == output) else { return };
     if h.off {
         // Switched off: shows nothing (a lock counts as shown there).
         h.dirty = true;
@@ -698,10 +707,10 @@ fn render_output(wm: &mut Wm, output: &Output) {
     });
 }
 
-/// Every output renders again at the next redraw.
-pub fn mark_all_dirty(wm: &mut Wm) {
+/// One output ("" = all) renders again at the next redraw.
+pub fn mark_dirty(wm: &mut Wm, name: &str) {
     if let Some(gpu) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()) {
-        for h in &mut gpu.heads {
+        for h in gpu.heads.iter_mut().filter(|h| name.is_empty() || h.output.name() == name) {
             h.dirty = true;
         }
     }

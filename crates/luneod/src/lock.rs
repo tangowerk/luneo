@@ -33,8 +33,24 @@ const LOGIND_PATH: &str = "/org/freedesktop/login1";
 const MANAGER: &str = "org.freedesktop.login1.Manager";
 const SESSION: &str = "org.freedesktop.login1.Session";
 const CALL: Duration = Duration::from_secs(2);
-/// Longest wait for the lock before letting the system sleep anyway.
+/// Environment variables that make the dynamic loader, the Vulkan loader or iconv load other
+/// code (luneo-wm's privileged::INJECTING_VARS is the same list).
+pub const INJECTING_VARS: [&str; 8] = [
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "LD_AUDIT",
+    "VK_LAYER_PATH",
+    "VK_INSTANCE_LAYERS",
+    "VK_ICD_FILENAMES",
+    "VK_DRIVER_FILES",
+    "GCONV_PATH",
+];
+
+/// First check of the lock before sleep.
 const SLEEP_WAIT: Duration = Duration::from_secs(3);
+/// Longest wait while a locker is still being (re)started: just under logind's default
+/// InhibitDelayMaxSec (5 s), after which logind sleeps anyway.
+const SLEEP_MAX: Duration = Duration::from_millis(4500);
 /// Crashes within this window make the next instance draw on the CPU.
 const CRASH_WINDOW: Duration = Duration::from_secs(30);
 /// Crashes within the window after which we stop restarting (and say so).
@@ -182,10 +198,12 @@ fn spawn(app: &mut App) -> Result<(), String> {
         c
     };
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::inherit());
-    // luneo-wm refuses a locker the loader could inject code into (privileged::injects_code).
-    for k in ["LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT"] {
+    // No variables that load other code into the locker (luneo-wm refuses a locker that has
+    // them, privileged::injects_code), and no implicit Vulkan layers (loader ≥ 1.3.234).
+    for k in crate::lock::INJECTING_VARS {
         cmd.env_remove(k);
     }
+    cmd.env("VK_LOADER_LAYERS_DISABLE", "~implicit~");
     // SAFETY: only async-signal-safe calls between fork and exec.
     unsafe {
         use std::os::unix::process::CommandExt;
@@ -537,16 +555,42 @@ fn before_sleep(app: &mut App) {
         return;
     }
     // Locked (stdout) releases the inhibitor; this is the safety net.
+    let start = Instant::now();
     let t = app
         .handle()
-        .insert_source(Timer::from_duration(SLEEP_WAIT), |_, _, app: &mut App| {
-            app.core.lock.sleep_pending = None;
-            eprintln!("luneod: lock not confirmed within {SLEEP_WAIT:?}; letting the system sleep");
-            release_sleep(app);
-            TimeoutAction::Drop
+        .insert_source(Timer::from_duration(SLEEP_WAIT), move |_, _, app: &mut App| {
+            match sleep_step(app.core.lock.state, start.elapsed()) {
+                SleepStep::Wait(d) => TimeoutAction::ToDuration(d),
+                SleepStep::Release => {
+                    app.core.lock.sleep_pending = None;
+                    let msg = format!(
+                        "the lock screen was not confirmed within {:.1} s before sleep; the system sleeps unlocked",
+                        start.elapsed().as_secs_f32()
+                    );
+                    eprintln!("luneod: {msg}");
+                    lock_failed(app, &msg);
+                    release_sleep(app);
+                    TimeoutAction::Drop
+                }
+            }
         })
         .ok();
     app.core.lock.sleep_pending = t;
+}
+
+enum SleepStep {
+    Wait(Duration),
+    Release,
+}
+
+/// The before-sleep safety timer: a locker still starting (also a restarted one after a
+/// refusal) gets until SLEEP_MAX; otherwise sleep goes on (and the user is told).
+fn sleep_step(state: State, waited: Duration) -> SleepStep {
+    if state == State::Locking && waited < SLEEP_MAX {
+        SleepStep::Wait((SLEEP_MAX - waited).min(Duration::from_millis(250)))
+    } else {
+        SleepStep::Release
+    }
 }
 
 /// Lets a pending sleep go on (drops the delay inhibitor).
@@ -745,6 +789,15 @@ mod tests {
         assert_eq!(guest, "luneo-lock-guest-wayland-luneo-wm-a.locked");
         assert_ne!(guest, "luneo-lock.locked");
         assert_eq!(marker_name(Some("")), None);
+    }
+
+    #[test]
+    fn sleep_waits_for_a_starting_locker_then_gives_up() {
+        let s = |st, ms| sleep_step(st, Duration::from_millis(ms));
+        assert!(matches!(s(State::Locking, 3000), SleepStep::Wait(_)));
+        assert!(matches!(s(State::Locking, 4400), SleepStep::Wait(d) if d <= Duration::from_millis(100)));
+        assert!(matches!(s(State::Locking, 4500), SleepStep::Release));
+        assert!(matches!(s(State::Unlocked, 3000), SleepStep::Release));
     }
 
     #[test]

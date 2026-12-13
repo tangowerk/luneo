@@ -14,6 +14,12 @@
 //! binary run by hand, sandboxed clients). The pid comes from SO_PEERCRED at connect time; a
 //! client that hands its socket to another process after its own pid was reused by luneod is
 //! not covered (wayland-server exposes no pidfd).
+//!
+//! The session lock's real control is the pid gate: luneod announces the pid of the luneo-lock
+//! it started (luneo_wm_v1 `expect_locker`) and only that process may lock. The binary, parent
+//! and environment checks (no LD_*/VK_*/GCONV_PATH that load other code; an unreadable
+//! environment is refused) are defence in depth against a same-user process that execs the
+//! real binary with injected code.
 
 use smithay::reexports::wayland_server::{Client, DisplayHandle};
 
@@ -68,19 +74,37 @@ pub fn is_luneo_lock(dh: &DisplayHandle, client: &Client) -> bool {
     let stat = std::fs::read_to_string(format!("/proc/{}/stat", cred.pid)).unwrap_or_default();
     let Some(pp) = parent_pid(&stat).filter(|pp| exe_is_luneod(*pp) && started_as_luneod(*pp)) else { return false };
     let (Some(exe), Some(luneod)) = (exe_path(cred.pid), exe_path(pp)) else { return false };
-    let own = std::fs::read(format!("/proc/{}/environ", cred.pid)).unwrap_or_default();
+    let Ok(own) = std::fs::read(format!("/proc/{}/environ", cred.pid)) else {
+        eprintln!("luneo-wm: lock refused: the locker's environment is unreadable");
+        return false;
+    };
     if injects_code(&own) {
-        eprintln!("luneo-wm: lock refused: the locker runs with LD_PRELOAD/LD_LIBRARY_PATH/LD_AUDIT");
+        eprintln!("luneo-wm: lock refused: the locker's environment loads other code (LD_*/VK_*/GCONV_PATH)");
         return false;
     }
     let environ = std::fs::read(format!("/proc/{pp}/environ")).unwrap_or_default();
     lock_exe_ok(&exe, &luneod, guest_lock_bin(&environ).as_deref())
 }
 
-/// An environment (NUL-separated) that makes the dynamic loader load other code.
+/// Variables that make the dynamic loader, the Vulkan loader or iconv load other code (luneod
+/// strips the same list, lock::INJECTING_VARS, when it starts luneo-lock).
+const INJECTING_VARS: [&str; 8] = [
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "LD_AUDIT",
+    "VK_LAYER_PATH",
+    "VK_INSTANCE_LAYERS",
+    "VK_ICD_FILENAMES",
+    "VK_DRIVER_FILES",
+    "GCONV_PATH",
+];
+
+/// An environment (NUL-separated) that sets one of INJECTING_VARS (non-empty).
 fn injects_code(environ: &[u8]) -> bool {
     environ.split(|b| *b == 0).any(|v| {
-        ["LD_PRELOAD=", "LD_LIBRARY_PATH=", "LD_AUDIT="].iter().any(|k| v.starts_with(k.as_bytes()) && v.len() > k.len())
+        INJECTING_VARS.iter().any(|k| {
+            v.strip_prefix(k.as_bytes()).and_then(|r| r.strip_prefix(b"=")).is_some_and(|val| !val.is_empty())
+        })
     })
 }
 
@@ -206,6 +230,11 @@ mod tests {
         assert!(injects_code(b"HOME=/home/user\0LD_PRELOAD=/tmp/x.so\0"));
         assert!(injects_code(b"LD_LIBRARY_PATH=/tmp\0"));
         assert!(injects_code(b"LD_AUDIT=/tmp/a.so"));
+        assert!(injects_code(b"VK_LAYER_PATH=/tmp/layers\0"));
+        assert!(injects_code(b"VK_ICD_FILENAMES=/tmp/icd.json\0"));
+        assert!(injects_code(b"GCONV_PATH=/tmp\0"));
+        assert!(!injects_code(b"VK_LOADER_LAYERS_DISABLE=~implicit~\0"));
+        assert!(!injects_code(b"LD_PRELOAD_X=1\0"));
         assert!(!injects_code(b"HOME=/home/user\0LD_PRELOAD=\0PATH=/usr/bin\0"));
         assert!(!injects_code(b"MY_LD_PRELOAD=x\0"));
     }

@@ -179,6 +179,10 @@ pub fn render(wm: &mut Wm) {
         return;
     }
     let Some(output) = wm.output.clone() else { return };
+    if wm.lock.locked && !crate::lock::may_try(wm, None) {
+        // A failed locked frame waits out its backoff (lock::retry renders it then).
+        return;
+    }
     if debug() {
         eprintln!("luneo-wm: render +{} ms", wm.start.elapsed().as_millis());
     }

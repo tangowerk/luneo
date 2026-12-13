@@ -54,10 +54,10 @@ pub struct Lock {
     black: std::collections::HashMap<String, Id>,
     /// Outputs whose last queued frame was a locked one (by name; "" = the nested window).
     shown: Vec<String>,
-    /// A retry of failed locked frames is scheduled.
-    retry: bool,
-    /// Its current delay (0: no failure streak).
-    backoff_ms: u64,
+    /// Failed locked frames, per output ("" = nested window): retry delay and next try.
+    backoff: Backoff,
+    /// Outputs with a retry timer pending.
+    retrying: Vec<String>,
     /// The pid of the locker luneod started (luneo_wm_v1 expect_locker): the only process
     /// whose lock request is granted.
     pub expected: Option<i32>,
@@ -88,8 +88,8 @@ impl Lock {
             from_holder: false,
             black: Default::default(),
             shown: Vec::new(),
-            retry: false,
-            backoff_ms: 0,
+            backoff: Backoff::default(),
+            retrying: Vec::new(),
             expected: None,
             test_input: test_input_env(),
         }
@@ -288,13 +288,42 @@ pub fn rendered(wm: &mut Wm, output: Option<&Output>) {
 pub fn frame(wm: &mut Wm, output: Option<&Output>, f: Frame) {
     let key = output.map_or(String::new(), |o| o.name());
     let seen = shown_after(&mut wm.lock.shown, &key, f);
-    if f == Frame::Queued {
-        wm.lock.backoff_ms = 0;
+    match f {
+        Frame::Queued => wm.lock.backoff.ok(&key),
+        Frame::Failed => retry(wm, key),
+        Frame::Unchanged => {}
     }
     if seen {
         rendered(wm, output);
-    } else if f == Frame::Failed {
-        retry(wm);
+    }
+}
+
+/// Whether an output may try a locked frame now (not waiting out a failure's backoff).
+pub fn may_try(wm: &Wm, output: Option<&Output>) -> bool {
+    let key = output.map_or(String::new(), |o| o.name());
+    wm.lock.backoff.due(&key, std::time::Instant::now())
+}
+
+/// Retry delays of failing outputs, each on its own: a healthy output doesn't reset another's.
+#[derive(Default)]
+pub struct Backoff(std::collections::HashMap<String, (u64, std::time::Instant)>);
+
+impl Backoff {
+    /// A failure at `now`: the delay until the next try (16 ms, doubling up to 1 s); true if
+    /// this starts a streak.
+    fn fail(&mut self, key: &str, now: std::time::Instant) -> (u64, bool) {
+        let prev = self.0.get(key).map_or(0, |e| e.0);
+        let ms = next_backoff(prev);
+        self.0.insert(key.to_string(), (ms, now + std::time::Duration::from_millis(ms)));
+        (ms, prev == 0)
+    }
+
+    fn ok(&mut self, key: &str) {
+        self.0.remove(key);
+    }
+
+    fn due(&self, key: &str, now: std::time::Instant) -> bool {
+        self.0.get(key).is_none_or(|e| now >= e.1)
     }
 }
 
@@ -321,23 +350,22 @@ pub fn forget_frames(wm: &mut Wm) {
     wm.lock.shown.clear();
 }
 
-/// Renders again after a failed locked frame while some output lacks one (before and after
-/// `locked`, e.g. after a VT return): 16 ms, doubling up to 1 s while it keeps failing (logged
-/// once per streak).
-fn retry(wm: &mut Wm) {
-    if wm.lock.retry || !needs_locked_frame(wm) {
+/// Renders an output again after its locked frame failed, once its backoff is over (logged
+/// once per streak); while waiting, other redraws skip it (`may_try`).
+fn retry(wm: &mut Wm, key: String) {
+    let (ms, first) = wm.lock.backoff.fail(&key, std::time::Instant::now());
+    if first {
+        eprintln!("luneo-wm: a locked frame failed on {key:?}; retrying until it shows");
+    }
+    if !wm.lock.locked || wm.lock.retrying.contains(&key) {
         return;
     }
-    if wm.lock.backoff_ms == 0 {
-        eprintln!("luneo-wm: a locked frame failed; retrying until it shows (locked waits)");
-    }
-    wm.lock.backoff_ms = next_backoff(wm.lock.backoff_ms);
-    wm.lock.retry = true;
-    let wait = std::time::Duration::from_millis(wm.lock.backoff_ms);
-    let _ = wm.handle.insert_source(smithay::reexports::calloop::timer::Timer::from_duration(wait), |_, _, wm| {
-        wm.lock.retry = false;
-        if needs_locked_frame(wm) {
-            crate::udev::mark_all_dirty(wm);
+    wm.lock.retrying.push(key.clone());
+    let wait = std::time::Duration::from_millis(ms);
+    let _ = wm.handle.insert_source(smithay::reexports::calloop::timer::Timer::from_duration(wait), move |_, _, wm| {
+        wm.lock.retrying.retain(|k| *k != key);
+        if wm.lock.locked && !wm.lock.shown.contains(&key) {
+            crate::udev::mark_dirty(wm, &key);
             wm.schedule_redraw();
         }
         smithay::reexports::calloop::timer::TimeoutAction::Drop
@@ -347,11 +375,6 @@ fn retry(wm: &mut Wm) {
 /// The lock request comes from the process luneod announced as its locker.
 fn locker_expected(expected: Option<i32>, pid: Option<i32>) -> bool {
     expected.is_some() && expected == pid
-}
-
-/// Locked, and an output (or the nested window) has no queued locked frame.
-fn needs_locked_frame(wm: &Wm) -> bool {
-    wm.lock.locked && !unseen_after_takeover(&wm.lock.shown, &screen_names(wm)).is_empty()
 }
 
 /// The retry delay after `ms` (0: first failure).
@@ -521,6 +544,28 @@ mod tests {
         assert!(!locker_expected(None, Some(42)));
         assert!(!locker_expected(Some(42), None));
         assert!(!locker_expected(None, None));
+    }
+
+    #[test]
+    fn a_healthy_output_does_not_reset_a_failing_ones_backoff() {
+        let mut b = Backoff::default();
+        let t = std::time::Instant::now();
+        let mut delays = Vec::new();
+        for _ in 0..9 {
+            let (ms, _) = b.fail("eDP-1", t);
+            delays.push(ms);
+            b.ok("DP-1"); // the other output keeps queuing frames
+        }
+        assert_eq!(*delays.last().unwrap(), 1000);
+        assert!(!b.due("eDP-1", t));
+        assert!(b.due("eDP-1", t + std::time::Duration::from_millis(1000)));
+        assert!(b.due("DP-1", t));
+        // The first failure starts a streak (one log line), later ones don't.
+        let mut c = Backoff::default();
+        assert!(c.fail("x", t).1);
+        assert!(!c.fail("x", t).1);
+        c.ok("x");
+        assert!(c.fail("x", t).1);
     }
 
     #[test]
