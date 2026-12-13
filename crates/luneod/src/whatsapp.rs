@@ -143,6 +143,8 @@ pub struct State {
     /// Stored chats/messages and the oldest message's time.
     pub stored: (u32, u32, i64),
     pub error: Option<String>,
+    /// The store's encryption as luneo-wa reports it (`store` in its status: encrypted, keyring, locked …).
+    pub store: Json,
     /// Thumbnail files by message id.
     pub thumbs: HashMap<String, PathBuf>,
     /// Downloaded images by message id: shown instead of the (tiny, blurry) thumbnail.
@@ -175,6 +177,8 @@ pub struct State {
 
 const CRASH_WINDOW: Duration = Duration::from_secs(60);
 const CRASH_LIMIT: usize = 4;
+/// luneo-wa's exit code for "start me again" (crates/wa: the locked store's key became available).
+const EXIT_RESTART: i32 = 75;
 
 fn binary() -> PathBuf {
     if let Some(p) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("luneo-wa")))
@@ -331,6 +335,12 @@ fn exited(app: &mut App, pid: u32, code: Option<i32>) {
     if !app.core.config.whatsapp.enabled {
         return;
     }
+    // The keyring was unlocked while the store waited for its key: start again at once, no crash.
+    if code == Some(EXIT_RESTART) {
+        eprintln!("luneod: luneo-wa restarts (store key available)");
+        sync(app);
+        return;
+    }
     eprintln!("luneod: luneo-wa ended ({})", code.map_or("signal".into(), |c| format!("exit {c}")));
     w.crashes.retain(|t| t.elapsed() < CRASH_WINDOW);
     w.crashes.push(Instant::now());
@@ -445,6 +455,9 @@ fn event(app: &mut App, v: Json) {
                 w.own_chat = o.to_string();
             }
             w.stored = (v["chats"].as_u64().unwrap_or(0) as u32, v["messages"].as_u64().unwrap_or(0) as u32, v["since"].as_i64().unwrap_or(0));
+            if v["store"].is_object() {
+                w.store = v["store"].clone();
+            }
             let h = &v["history"];
             w.history = (h["chunks"].as_u64().unwrap_or(0) as u32, h["chats"].as_u64().unwrap_or(0) as u32, h["messages"].as_u64().unwrap_or(0) as u32);
             let was = std::mem::replace(&mut w.status, state.clone());
@@ -1220,6 +1233,7 @@ pub fn state(app: &App) -> Json {
         "qr": w.qr.as_ref().map(|q| q.until.saturating_duration_since(Instant::now()).as_secs()),
         "open": w.open.as_ref().map(|o| json!({ "messages": o.msgs.len(), "distinct": o.msgs.iter().map(|m| m.id.as_str()).collect::<std::collections::HashSet<_>>().len(), "loading": o.loading, "complete": o.complete, "phone": format!("{:?}", o.phone) })),
         "history": { "chunks": w.history.0, "chats": w.history.1, "messages": w.history.2 },
+        "store": w.store,
         "stored": { "chats": w.stored.0, "messages": w.stored.1 },
         "sending": w.sending.len(),
         "transcribing": w.transcribing.len(),

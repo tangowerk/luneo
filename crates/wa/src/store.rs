@@ -82,7 +82,15 @@ fn number(jid: &str) -> String {
 
 impl Store {
     pub fn open(path: &Path) -> rusqlite::Result<Store> {
+        Store::open_keyed(path, None)
+    }
+
+    /// Opens the store; `key`: SQLCipher key (hex) of an encrypted store (crate::crypt).
+    pub fn open_keyed(path: &Path, key: Option<&str>) -> rusqlite::Result<Store> {
         let db = Connection::open(path)?;
+        if let Some(k) = key {
+            db.execute_batch(&crate::crypt::key_sql(k))?;
+        }
         db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
         db.execute_batch(SCHEMA)?;
         // Added after the first stores existed (B-116 voice messages).

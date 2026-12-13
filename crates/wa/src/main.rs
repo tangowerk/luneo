@@ -6,6 +6,7 @@
 //! Environment: LUNEO_WA_SELF_ONLY=1 refuses to send anywhere but the account's own chat (tests).
 
 mod body;
+mod crypt;
 mod demo;
 mod outgoing;
 mod store;
@@ -41,6 +42,22 @@ struct Shared {
     out: Out,
     /// History chunks seen since start (for the Setup page while it loads).
     hist: Mutex<(u32, u32, u32)>,
+    /// How the stores were opened (encryption at rest, crate::crypt).
+    crypt: Mutex<Crypt>,
+}
+
+/// The stores' encryption, as `status` reports it.
+#[derive(Default)]
+struct Crypt {
+    /// The Secret Service may be asked (never for the demo outside a guest).
+    use_keyring: bool,
+    /// ready, locked, absent, error, off (not asked).
+    keyring: String,
+    prep: crypt::Prep,
+    /// `chats.db` is open on disk (false: in memory, the demo or after unlink).
+    on_disk: bool,
+    /// The demo keeps its chats in files (`LUNEO_WA_DEMO_STORE`, tests of the encryption).
+    demo_store: bool,
 }
 
 impl Shared {
@@ -64,8 +81,13 @@ impl Shared {
         let (chunks, hc, hm) = *self.hist.lock().unwrap();
         // The own chat ("Message yourself") exists before it has any message.
         let own_chat = self.own().first().cloned().unwrap_or_default();
+        let store = {
+            let c = self.crypt.lock().unwrap();
+            json!({ "encrypted": c.on_disk && c.prep.encrypted(), "on_disk": c.on_disk, "keyring": c.keyring, "locked": c.prep.locked,
+                "converted": c.prep.converted, "error": c.prep.error })
+        };
         self.emit(json!({ "ev": "status", "state": state, "own_chat": own_chat, "chats": chats, "messages": msgs, "since": since,
-            "history": { "chunks": chunks, "chats": hc, "messages": hm } }));
+            "history": { "chunks": chunks, "chats": hc, "messages": hm }, "store": store }));
     }
 }
 
@@ -347,8 +369,7 @@ struct Link {
 }
 
 async fn start(sh: &Arc<Shared>) -> Result<Link, String> {
-    let db = sh.dir.join("session.db");
-    let backend = SqliteStore::open(db.to_str().ok_or("path")?).await.map_err(|e| format!("session store: {e}"))?;
+    let backend = session_store(sh).await?;
     // The browser row, plus what WA Web fills in at runtime: without these the phone sent only a little
     // recent history, no image thumbnails, and ignored requests for older messages. Sent when linking.
     let mut hist = wacore::store::device::default_history_sync_config();
@@ -514,6 +535,56 @@ async fn send_file(client: &Arc<Client>, to: &Jid, p: &outgoing::Prepared, capti
     Ok((r.message_id.to_string(), msg))
 }
 
+/// whatsapp-rust's store, keyed when the session store is encrypted (`PRAGMA key` first on every connection).
+async fn session_store(sh: &Shared) -> Result<SqliteStore, String> {
+    let db = sh.dir.join("session.db");
+    let key = sh.crypt.lock().unwrap().prep.key("session.db").map(crypt::key_sql);
+    let mut cfg = whatsapp_rust_sqlite_storage::SqliteDatabaseConfig::default();
+    if let Some(sql) = key {
+        cfg = cfg.with_connection_init(move |c| {
+            use diesel::connection::SimpleConnection;
+            c.batch_execute(&sql)?;
+            c.batch_execute("SELECT count(*) FROM sqlite_master;")?;
+            Ok(())
+        });
+    }
+    let db = whatsapp_rust_sqlite_storage::SqliteDatabase::open(db.to_str().ok_or("path")?, cfg).await.map_err(|e| format!("session store: {e}"))?;
+    Ok(db.store(1))
+}
+
+/// Asks the keyring (when allowed), prepares the stores (converting plain ones) and opens `chats.db` from disk.
+/// An encrypted store without its key stays closed: chats in memory, `locked` in the status.
+async fn open_stores(sh: &Arc<Shared>) {
+    let use_keyring = sh.crypt.lock().unwrap().use_keyring;
+    let dir = sh.dir.clone();
+    let (kr, prep) = tokio::task::spawn_blocking(move || {
+        let kr = if use_keyring { crypt::keyring() } else { crypt::Keyring::Absent };
+        if let crypt::Keyring::Error(e) = &kr {
+            eprintln!("luneo-wa: keyring: {e}");
+        }
+        let prep = crypt::prepare(&dir, kr.key());
+        (kr, prep)
+    })
+    .await
+    .unwrap_or((crypt::Keyring::Error("keyring check failed".into()), crypt::Prep::default()));
+    let word = if use_keyring { kr.word() } else { "off" };
+    eprintln!("luneo-wa: keyring {word}, store {}", if prep.locked { "locked" } else if prep.encrypted() { "encrypted" } else { "plain" });
+    let mut on_disk = false;
+    if !prep.locked {
+        match Store::open_keyed(&sh.dir.join("chats.db"), prep.key("chats.db")) {
+            Ok(s) => {
+                *sh.store.lock().unwrap() = s;
+                on_disk = true;
+            }
+            Err(e) => eprintln!("luneo-wa: chats.db: {e}"),
+        }
+    }
+    let mut c = sh.crypt.lock().unwrap();
+    c.keyring = word.into();
+    c.prep = prep;
+    c.on_disk = on_disk;
+}
+
 fn thumb(sh: &Shared, chat: &str, id: &str) -> Option<PathBuf> {
     let (_, t) = sh.store.lock().unwrap().raw(chat, id);
     let t = t?;
@@ -525,6 +596,25 @@ fn thumb(sh: &Shared, chat: &str, id: &str) -> Option<PathBuf> {
         write_atomic(&path, &t).ok()?;
     }
     Some(path)
+}
+
+/// Unlink: the stores' files and their key go; chats stay in memory until the next link.
+async fn unlink_store(sh: &Arc<Shared>) {
+    if let Ok(s) = Store::open(Path::new(":memory:")) {
+        *sh.store.lock().unwrap() = s;
+    }
+    wipe(&sh.dir);
+    let use_keyring = sh.crypt.lock().unwrap().use_keyring;
+    if use_keyring {
+        match tokio::task::spawn_blocking(crypt::delete_key).await {
+            Ok(Ok(n)) => eprintln!("luneo-wa: store key deleted ({n})"),
+            Ok(Err(e)) => eprintln!("luneo-wa: store key: {e}"),
+            Err(_) => {}
+        }
+    }
+    let mut c = sh.crypt.lock().unwrap();
+    c.on_disk = false;
+    c.prep = crypt::Prep::default();
 }
 
 fn wipe(dir: &Path) {
@@ -746,6 +836,15 @@ async fn command(sh: &Arc<Shared>, link: &mut Option<Link>, v: Value) -> bool {
     let req = v.get("req").cloned().unwrap_or(Value::Null);
     let chat = v["chat"].as_str().unwrap_or("").to_string();
     let reply = |ok: bool, extra: Value| reply(sh, &req, cmd, ok, extra);
+    // The demo with files (tests of the encryption): unlink removes them and the key, link makes new ones.
+    if sh.demo && sh.crypt.lock().unwrap().demo_store {
+        if cmd == "unlink" {
+            unlink_store(sh).await;
+        } else if cmd == "link" && !sh.crypt.lock().unwrap().on_disk {
+            open_stores(sh).await;
+            demo_session(sh).await;
+        }
+    }
     if sh.demo
         && let Some(mut r) = demo::command(sh, cmd, &v)
     {
@@ -758,7 +857,13 @@ async fn command(sh: &Arc<Shared>, link: &mut Option<Link>, v: Value) -> bool {
     }
     match cmd {
         "link" => {
-            if link.is_none() {
+            // After an unlink the stores are closed: a new link starts new ones (with a new key).
+            if link.is_none() && !sh.crypt.lock().unwrap().on_disk {
+                open_stores(sh).await;
+            }
+            if sh.crypt.lock().unwrap().prep.locked {
+                reply(false, json!({ "error": "the store is locked: unlock the keyring" }));
+            } else if link.is_none() {
                 match start(sh).await {
                     Ok(l) => {
                         *link = Some(l);
@@ -775,11 +880,8 @@ async fn command(sh: &Arc<Shared>, link: &mut Option<Link>, v: Value) -> bool {
                 let _ = l.client.logout().await;
                 let _ = l.handle.shutdown().await;
             }
-            // The store must be closed before its files go: reopen it on an empty file.
-            wipe(&sh.dir);
-            if let Ok(s) = Store::open(&sh.dir.join("chats.db")) {
-                *sh.store.lock().unwrap() = s;
-            }
+            // The store must be closed before its files go; a new link opens it again (`link`).
+            unlink_store(sh).await;
             *sh.hist.lock().unwrap() = (0, 0, 0);
             reply(true, json!({}));
             sh.status("unlinked");
@@ -830,6 +932,37 @@ async fn command(sh: &Arc<Shared>, link: &mut Option<Link>, v: Value) -> bool {
     true
 }
 
+/// The demo with files: whatsapp-rust's session store is created like a real one (schema only, no
+/// network), so the encryption covers both stores in tests.
+async fn demo_session(sh: &Arc<Shared>) {
+    if sh.crypt.lock().unwrap().prep.locked {
+        return;
+    }
+    if let Err(e) = session_store(sh).await {
+        eprintln!("luneo-wa: demo: {e}");
+    }
+}
+
+/// Exit code that asks luneod to start luneo-wa again at once (not counted as a crash).
+const EXIT_RESTART: i32 = 75;
+
+/// A locked store: asks the keyring every 30 s; once the key is there luneo-wa ends with EXIT_RESTART and
+/// luneod starts it again, which opens the store.
+fn wait_for_key(sh: &Arc<Shared>) {
+    if !sh.crypt.lock().unwrap().use_keyring {
+        return;
+    }
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            if let Ok(crypt::Keyring::Ready(_)) = tokio::task::spawn_blocking(crypt::keyring).await {
+                eprintln!("luneo-wa: keyring unlocked, starting again");
+                std::process::exit(EXIT_RESTART);
+            }
+        }
+    });
+}
+
 fn default_dir() -> PathBuf {
     let base = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
@@ -863,14 +996,14 @@ fn main() {
         eprintln!("luneo-wa: {}: {e}", dir.display());
         std::process::exit(1);
     }
-    let db = if demo > 0 { PathBuf::from(":memory:") } else { dir.join("chats.db") };
-    let store = match Store::open(&db) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("luneo-wa: chats.db: {e}");
-            std::process::exit(1);
-        }
-    };
+    // The real store is opened (and converted) once the runtime runs: open_stores.
+    let store = Store::open(Path::new(":memory:")).expect("in-memory store");
+    // `LUNEO_WA_DEMO_STORE=1`: the demo keeps its chats in files and keys them like the real store. It may ask
+    // a keyring only inside a guest, whose session bus is its own: never the user's keyring.
+    let demo_store = demo > 0 && std::env::var_os("LUNEO_WA_DEMO_STORE").is_some_and(|v| v != "0");
+    let in_guest = std::env::var_os("LUNEO_GUEST").is_some_and(|v| !v.is_empty() && v != "0")
+        && std::env::var("DBUS_SESSION_BUS_ADDRESS").is_ok_and(|a| a.contains("luneo-guest"));
+    let use_keyring = demo == 0 || (demo_store && in_guest);
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio");
     rt.block_on(async move {
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
@@ -882,6 +1015,7 @@ fn main() {
             demo: demo > 0,
             out: tx,
             hist: Mutex::new((0, 0, 0)),
+            crypt: Mutex::new(Crypt { use_keyring, demo_store, ..Default::default() }),
         });
         // One writer, so lines never interleave.
         tokio::spawn(async move {
@@ -898,7 +1032,23 @@ fn main() {
         if demo > 0 {
             demo::phone(&sh);
         }
-        if demo == 1 {
+        if demo == 0 || (demo == 1 && demo_store) {
+            open_stores(&sh).await;
+            let c = sh.crypt.lock().unwrap();
+            if demo == 0 && !c.on_disk && !c.prep.locked {
+                eprintln!("luneo-wa: chats.db can't be opened");
+                std::process::exit(1);
+            }
+        }
+        let locked = sh.crypt.lock().unwrap().prep.locked;
+        if locked {
+            // Encrypted, but the keyring is locked or gone: nothing opens until it has the key again.
+            sh.status("store_locked");
+            wait_for_key(&sh);
+        } else if demo == 1 {
+            if demo_store {
+                demo_session(&sh).await;
+            }
             demo::seed(&sh);
             sh.status("connected");
         } else if demo == 2 {
@@ -954,6 +1104,7 @@ mod tests {
             demo: false,
             out: tx,
             hist: Mutex::new((0, 0, 0)),
+            crypt: Mutex::new(Crypt::default()),
         };
         (Arc::new(sh), rx)
     }

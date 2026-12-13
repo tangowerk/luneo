@@ -16,6 +16,8 @@ use luneo_render::{Canvas, Rgba};
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Row {
     Status,
+    /// Whether the stored chats are encrypted (B-116 encryption at rest); a warning when not.
+    Storage,
     Link,
     Notify,
     Receipts,
@@ -47,13 +49,14 @@ fn linked(app: &App) -> bool {
 }
 
 fn rows(app: &App) -> Vec<Row> {
-    if linked(app) { vec![Row::Status, Row::Notify, Row::Receipts, Row::Suggest, Row::Drafts, Row::MarkAi, Row::Transcribe, Row::Control, Row::Unlink] } else { vec![Row::Status, Row::Link] }
+    if linked(app) { vec![Row::Status, Row::Storage, Row::Notify, Row::Receipts, Row::Suggest, Row::Drafts, Row::MarkAi, Row::Transcribe, Row::Control, Row::Unlink] } else { vec![Row::Status, Row::Link] }
 }
 
 /// A row's label and short description, as `paint` draws them.
 fn texts(app: &App, r: Row) -> (String, String) {
     let (l, w) = match r {
         Row::Status => ("Account", "your own WhatsApp account"),
+        Row::Storage => ("Stored chats", "luneo's copy on this computer"),
         Row::Link => {
             let qr = app.core.whatsapp.qr.as_ref().is_some_and(|q| q.until > std::time::Instant::now());
             (if qr { "Scan the code" } else { "Link this desktop" }, "as a linked device, like WhatsApp Web")
@@ -111,7 +114,7 @@ fn set(app: &mut App, key: &str, value: Json) {
 fn act(app: &mut App, r: Row) {
     let armed = app.ui.setup.whatsapp.armed == Some(r);
     match r {
-        Row::Status => {}
+        Row::Status | Row::Storage => {}
         Row::Notify => {
             let v = !app.core.config.whatsapp.notify;
             set(app, "whatsapp.notify", json!(v));
@@ -217,6 +220,7 @@ pub fn state(app: &App) -> Json {
         "selected": rows(app).get(app.ui.setup.whatsapp.sel).map(|r| format!("{r:?}")),
         "armed": app.ui.setup.whatsapp.armed.map(|r| format!("{r:?}")),
         "linked": linked(app),
+        "storage": storage_text(app).0,
     })
 }
 
@@ -252,10 +256,37 @@ fn status_text(app: &App) -> (String, bool) {
         "connecting" => "connecting …".into(),
         "disconnected" => "offline · reconnecting".into(),
         "failed" => return ("luneo-wa keeps ending (journal)".into(), true),
+        "store_locked" => return ("waiting for your keyring".into(), true),
         "pair_failed" | "qr_expired" => return ("linking failed · try again".into(), true),
         s => s.to_string(),
     };
     (s, false)
+}
+
+/// The Storage row: (value, meaning, warning). Not encrypted is a visible warning (KC 2026-12-11).
+pub fn storage_text(app: &App) -> (String, String, bool) {
+    let st = &app.core.whatsapp.store;
+    let s = |k: &str| st[k].as_str().unwrap_or("").to_string();
+    if !st.is_object() {
+        return ("…".into(), String::new(), false);
+    }
+    if st["locked"] == true {
+        return ("locked".into(), "encrypted, and the keyring is locked or lost its key: unlock it".into(), true);
+    }
+    if st["on_disk"] != true {
+        return ("in memory".into(), "nothing stored on this computer".into(), false);
+    }
+    if st["encrypted"] == true {
+        return ("encrypted".into(), "the key is in your keyring (Secret Service)".into(), false);
+    }
+    let why = match s("keyring").as_str() {
+        "locked" => "your keyring is locked: encrypted at the next start once it is unlocked".to_string(),
+        "absent" => "no keyring (Secret Service) found: luneo doctor shows what is missing".to_string(),
+        "error" => format!("keyring: {}", s("error")),
+        _ if !s("error").is_empty() => s("error"),
+        _ => "readable by anyone with access to your files".to_string(),
+    };
+    ("not encrypted".into(), why, true)
 }
 
 /// The QR code of `code`, `size` px wide, dark modules on white with a quiet zone.
@@ -339,6 +370,13 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 if linked(app) {
                     meaning(c, "you always appear offline; your phone keeps ringing");
                 }
+            }
+            Row::Storage => {
+                label(c, "Stored chats");
+                what(c, "luneo's copy on this computer");
+                let (v, m, warn) = storage_text(app);
+                value(c, &v, if warn { t.warn } else if is_sel { t.text } else { t.muted });
+                meaning(c, &m);
             }
             Row::Link => {
                 label(c, if qr.is_some() { "Scan the code" } else { "Link this desktop" });
