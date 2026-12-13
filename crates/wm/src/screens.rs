@@ -465,6 +465,9 @@ pub fn send_frames(wm: &mut Wm, output: &Output) {
         }
         window.send_frame(output, now, throttle, |_, _| seen.then(|| output.clone()));
     }
+    if fs.is_none() {
+        crate::worldsurf::send_frames(wm, output, now, view, all);
+    }
     let map = layer_map_for_output(output);
     for layer in map.layers() {
         layer.send_frame(output, now, throttle, |_, _| Some(output.clone()));

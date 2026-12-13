@@ -657,6 +657,8 @@ pub fn elements(
         out.extend(crate::backend::map_elements(wm, renderer).into_iter().map(DrmElement::from));
     } else if active && wm.fullscreen_shown().is_some() {
         out.extend(crate::backend::fullscreen_elements(wm, renderer, fs_bg).into_iter().map(DrmElement::from));
+    } else if !wm.world.is_empty() {
+        out.extend(crate::backend::world_elements(wm, renderer, output).into_iter().map(DrmElement::from));
     } else if let Ok(v) = space_render_elements(renderer, [&wm.space], output, 1.0) {
         out.extend(v.into_iter().map(DrmElement::from));
     }

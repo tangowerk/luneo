@@ -206,7 +206,7 @@ pub fn render(wm: &mut Wm) {
         } else if fullscreen {
             fullscreen_elements(wm, renderer, bg)
         } else {
-            world_elements(wm, renderer)
+            world_elements(wm, renderer, &output)
         })
     } else {
         None
@@ -360,13 +360,13 @@ fn layer_elements(output: &Output, renderer: &mut GlesRenderer, os: f64) -> (Vec
 
 /// The desktop with world surfaces (W3), front to back: top layers, world surfaces above the
 /// windows, the windows, those below, the sky, bottom layers. Windows and world surfaces share
-/// the output's integer place in the world, so they move together pixel-exact.
-fn world_elements(wm: &mut Wm, renderer: &mut GlesRenderer) -> Vec<MapElement> {
-    let Some(output) = wm.output.clone() else { return Vec::new() };
+/// the output's integer place in the world, so they move together pixel-exact. Every output at
+/// rest (udev, the split test bed) draws this way while world surfaces exist.
+pub fn world_elements(wm: &mut Wm, renderer: &mut GlesRenderer, output: &Output) -> Vec<MapElement> {
     let os = output.current_scale().fractional_scale();
-    let Some(out_geo) = wm.space.output_geometry(&output) else { return Vec::new() };
-    let (top, bottom) = layer_elements(&output, renderer, os);
-    let (above, below, sky) = crate::worldsurf::elements(wm, renderer, &output, crate::worldsurf::Proj::Rest(out_geo.loc));
+    let Some(out_geo) = wm.space.output_geometry(output) else { return Vec::new() };
+    let (top, bottom) = layer_elements(output, renderer, os);
+    let (above, below, sky) = crate::worldsurf::elements(wm, renderer, output, crate::worldsurf::Proj::Rest(out_geo.loc));
     let mut out = top;
     out.extend(above);
     for window in wm.space.elements().rev() {
