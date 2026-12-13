@@ -133,11 +133,15 @@ pub fn key(wm: &mut Wm, code: u32, state: KeyState, time: u32) {
             wm.suppressed.push(code);
             return FilterResult::Intercept(Action::Vt((raw - keysyms::KEY_XF86Switch_VT_1 + 1) as i32));
         }
-        if locked {
-            // Everything else goes to the lock surface: no binding, no map.
-            return FilterResult::Forward;
-        }
-        let action = if map_open { Some(Action::Map(raw)) } else { lookup(&binds, m, base, raw, code) };
+        let action = if locked {
+            // Only volume, brightness and media keys reach their bindings (like Hyprland's bindl);
+            // everything else goes to the lock surface.
+            lookup_locked(&binds, m, base, raw, code)
+        } else if map_open {
+            Some(Action::Map(raw))
+        } else {
+            lookup(&binds, m, base, raw, code)
+        };
         match action {
             Some(a) => {
                 wm.suppressed.push(code);
@@ -151,26 +155,48 @@ pub fn key(wm: &mut Wm, code: u32, state: KeyState, time: u32) {
 
 /// The binding for a key: luneo-wm's own keys first, then the clients' bindings.
 fn lookup(binds: &[(usize, Bind)], m: u32, base: u32, raw: u32, code: u32) -> Option<Action> {
-    builtin(m, base, code).or_else(|| {
-        binds
-            .iter()
-            .find(|(_, b)| {
-                b.mods == m
-                    && if b.keysym == 0 {
-                        b.keycode == code
-                    } else {
-                        xkb_lower(b.keysym) == xkb_lower(base) || xkb_lower(b.keysym) == xkb_lower(raw)
-                    }
-            })
-            .map(|(c, b)| Action::Bind(*c, b.id))
-    })
+    builtin(m, base, code).or_else(|| client_bind(binds, m, base, raw, code))
+}
+
+fn client_bind(binds: &[(usize, Bind)], m: u32, base: u32, raw: u32, code: u32) -> Option<Action> {
+    binds
+        .iter()
+        .find(|(_, b)| {
+            b.mods == m
+                && if b.keysym == 0 {
+                    b.keycode == code
+                } else {
+                    xkb_lower(b.keysym) == xkb_lower(base) || xkb_lower(b.keysym) == xkb_lower(raw)
+                }
+        })
+        .map(|(c, b)| Action::Bind(*c, b.id))
+}
+
+/// Keys whose bindings work while the session is locked: volume, mute, brightness, media.
+const PASS_LOCK: [u32; 10] = [
+    keysyms::KEY_XF86AudioRaiseVolume,
+    keysyms::KEY_XF86AudioLowerVolume,
+    keysyms::KEY_XF86AudioMute,
+    keysyms::KEY_XF86AudioMicMute,
+    keysyms::KEY_XF86MonBrightnessUp,
+    keysyms::KEY_XF86MonBrightnessDown,
+    keysyms::KEY_XF86AudioPlay,
+    keysyms::KEY_XF86AudioPause,
+    keysyms::KEY_XF86AudioNext,
+    keysyms::KEY_XF86AudioPrev,
+];
+
+/// The binding for a key while locked: only a client binding of a PASS_LOCK key, never
+/// luneo-wm's own keys (the pressed key's keysym decides, also for a binding by keycode).
+fn lookup_locked(binds: &[(usize, Bind)], m: u32, base: u32, raw: u32, code: u32) -> Option<Action> {
+    if !PASS_LOCK.contains(&raw) && !PASS_LOCK.contains(&base) {
+        return None;
+    }
+    client_bind(binds, m, base, raw, code)
 }
 
 /// A key combination from luneo_wm_v1.test_key: what a real press would do, nothing reaches a window.
 pub fn test_key(wm: &mut Wm, mods: u32, keysym: u32, keycode: u32) {
-    if wm.lock.locked {
-        return;
-    }
     let binds: Vec<(usize, Bind)> =
         wm.proto.clients.iter().enumerate().flat_map(|(i, c)| c.binds.iter().map(move |b| (i, *b))).collect();
     // A keycode alone: its keysym on the current keymap (the map and built-in keys go by keysym).
@@ -184,7 +210,13 @@ pub fn test_key(wm: &mut Wm, mods: u32, keysym: u32, keycode: u32) {
     } else {
         keysym
     };
-    let action = if wm.map.is_some() { Some(Action::Map(sym)) } else { lookup(&binds, mods, sym, sym, keycode) };
+    let action = if wm.lock.locked {
+        lookup_locked(&binds, mods, sym, sym, keycode)
+    } else if wm.map.is_some() {
+        Some(Action::Map(sym))
+    } else {
+        lookup(&binds, mods, sym, sym, keycode)
+    };
     run(wm, action);
 }
 
@@ -375,6 +407,7 @@ fn button_bind(wm: &Wm, button: u32) -> Option<crate::grab::Kind> {
     wm.proto.clients.iter().flat_map(|c| c.buttons.iter()).find(|b| b.mods == m && b.button == button).map(|b| b.kind)
 }
 
+#[derive(Debug, PartialEq)]
 enum Action {
     None,
     Grid,
@@ -427,5 +460,39 @@ fn click_focus(wm: &mut Wm, pos: Point<f64, Logical>, serial: smithay::utils::Se
         if interactivity != KeyboardInteractivity::None {
             wm.focus_layer(&surface, serial);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bind(id: u32, mods: u32, keysym: u32, keycode: u32) -> (usize, Bind) {
+        (0, Bind { id, mods, keysym, keycode })
+    }
+
+    #[test]
+    fn only_volume_brightness_and_media_binds_pass_a_lock() {
+        let binds = [
+            bind(1, 0, keysyms::KEY_XF86AudioRaiseVolume, 0),
+            bind(2, 0, keysyms::KEY_XF86MonBrightnessDown, 0),
+            bind(3, 0, keysyms::KEY_XF86AudioPlay, 0),
+            bind(4, MOD_SUPER, keysyms::KEY_space, 0),
+            bind(5, 0, keysyms::KEY_Print, 0),
+            bind(6, 0, 0, 113), // by keycode (KEY_MUTE + 8)
+        ];
+        let locked = |m, sym, code| lookup_locked(&binds, m, sym, sym, code);
+        assert_eq!(locked(0, keysyms::KEY_XF86AudioRaiseVolume, 0), Some(Action::Bind(0, 1)));
+        assert_eq!(locked(0, keysyms::KEY_XF86MonBrightnessDown, 0), Some(Action::Bind(0, 2)));
+        assert_eq!(locked(0, keysyms::KEY_XF86AudioPlay, 0), Some(Action::Bind(0, 3)));
+        assert_eq!(locked(0, keysyms::KEY_XF86AudioMute, 113), Some(Action::Bind(0, 6)));
+        // Other client binds, and luneo-wm's own keys, stay off.
+        assert_eq!(locked(MOD_SUPER, keysyms::KEY_space, 0), None);
+        assert_eq!(locked(0, keysyms::KEY_Print, 0), None);
+        assert_eq!(locked(0, keysyms::KEY_a, 113), None);
+        assert_eq!(locked(MOD_CTRL | MOD_ALT, keysyms::KEY_Return, 36), None);
+        assert!(lookup(&binds, MOD_CTRL | MOD_ALT, keysyms::KEY_Return, keysyms::KEY_Return, 36).is_some());
+        // An allowed key without a binding does nothing.
+        assert_eq!(locked(0, keysyms::KEY_XF86AudioNext, 0), None);
     }
 }

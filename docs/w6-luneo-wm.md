@@ -34,8 +34,9 @@ needs almost nothing new: it already spoke these protocols to Hyprland.
   without a lock surface yet are black), keyboard and pointer grabs end, a drag and the map
   close, the keyboard goes to the lock surface. `locked` is sent after every output has
   rendered a locked frame (outputs that are off count as rendered).
-- While locked: only the lock surfaces get input; luneo-wm's own binds are off (VT switch
-  stays; media keys too are off); popups are dismissed; the map does not open.
+- While locked: only the lock surfaces get input; luneo-wm's own binds are off; of the clients'
+  binds only volume, mute, brightness and media keys (play/pause/next/prev) work, like Hyprland's
+  `bindl`; VT switch stays; popups are dismissed; the map does not open.
 - **Fail-safe**: when the locker dies without unlocking (crash, kill -9), the session stays
   locked and black (`the locker is gone; the session stays locked`). A new locker that asks to
   lock gets `locked` at once and takes over (`allow_session_lock_restore` semantics). luneod
