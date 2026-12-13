@@ -198,6 +198,14 @@ pub fn window_opened(app: &mut App, data: &str) {
 fn route(app: &mut App, addr: &str) {
     let Some(clients) = app.core.hypr.as_ref().filter(|h| h.connected).and_then(|h| h.clients().ok()) else { return };
     let Some(c) = clients.iter().find(|c| c.address == addr) else { return };
+    // Test windows on a test monitor (LUNEO-TEST-*: guests, the MCP test monitor) stay there,
+    // even when their program lies in a project (luneo-wm from target/ went to the luneo island).
+    let test_mon = app.core.hypr.as_ref().is_some_and(|h| {
+        h.model.monitors.iter().any(|m| m.id == c.monitor && m.name.starts_with("LUNEO-TEST"))
+    });
+    if test_mon {
+        return;
+    }
     // Where it came from (a line to that window, crate::islelinks).
     let from = crate::islelinks::opened(app, &clients, addr);
     if c.pid <= 0 || c.workspace.id <= 0 {
