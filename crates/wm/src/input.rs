@@ -172,27 +172,11 @@ fn client_bind(binds: &[(usize, Bind)], m: u32, base: u32, raw: u32, code: u32) 
         .map(|(c, b)| Action::Bind(*c, b.id))
 }
 
-/// Keys whose bindings work while the session is locked: volume, mute, brightness, media.
-const PASS_LOCK: [u32; 10] = [
-    keysyms::KEY_XF86AudioRaiseVolume,
-    keysyms::KEY_XF86AudioLowerVolume,
-    keysyms::KEY_XF86AudioMute,
-    keysyms::KEY_XF86AudioMicMute,
-    keysyms::KEY_XF86MonBrightnessUp,
-    keysyms::KEY_XF86MonBrightnessDown,
-    keysyms::KEY_XF86AudioPlay,
-    keysyms::KEY_XF86AudioPause,
-    keysyms::KEY_XF86AudioNext,
-    keysyms::KEY_XF86AudioPrev,
-];
-
-/// The binding for a key while locked: only a client binding of a PASS_LOCK key, never
-/// luneo-wm's own keys (the pressed key's keysym decides, also for a binding by keycode).
+/// The binding for a key while locked: only bindings luneod marked `locked` (set_bind_flags;
+/// luneod is the one source of what passes a lock), never luneo-wm's own keys.
 fn lookup_locked(binds: &[(usize, Bind)], m: u32, base: u32, raw: u32, code: u32) -> Option<Action> {
-    if !PASS_LOCK.contains(&raw) && !PASS_LOCK.contains(&base) {
-        return None;
-    }
-    client_bind(binds, m, base, raw, code)
+    let locked: Vec<(usize, Bind)> = binds.iter().filter(|(_, b)| b.locked).copied().collect();
+    client_bind(&locked, m, base, raw, code)
 }
 
 /// A key combination from luneo_wm_v1.test_key: what a real press would do, nothing reaches a window.
@@ -467,32 +451,27 @@ fn click_focus(wm: &mut Wm, pos: Point<f64, Logical>, serial: smithay::utils::Se
 mod tests {
     use super::*;
 
-    fn bind(id: u32, mods: u32, keysym: u32, keycode: u32) -> (usize, Bind) {
-        (0, Bind { id, mods, keysym, keycode })
+    fn bind(id: u32, mods: u32, keysym: u32, keycode: u32, locked: bool) -> (usize, Bind) {
+        (0, Bind { id, mods, keysym, keycode, locked })
     }
 
     #[test]
-    fn only_volume_brightness_and_media_binds_pass_a_lock() {
+    fn only_binds_marked_locked_pass_a_lock() {
         let binds = [
-            bind(1, 0, keysyms::KEY_XF86AudioRaiseVolume, 0),
-            bind(2, 0, keysyms::KEY_XF86MonBrightnessDown, 0),
-            bind(3, 0, keysyms::KEY_XF86AudioPlay, 0),
-            bind(4, MOD_SUPER, keysyms::KEY_space, 0),
-            bind(5, 0, keysyms::KEY_Print, 0),
-            bind(6, 0, 0, 113), // by keycode (KEY_MUTE + 8)
+            bind(1, 0, keysyms::KEY_XF86AudioRaiseVolume, 0, true),
+            bind(2, MOD_SUPER | MOD_CTRL, keysyms::KEY_Escape, 0, true), // the agent kill switch
+            bind(3, 0, keysyms::KEY_XF86AudioPlay, 0, false),
+            bind(4, MOD_SUPER, keysyms::KEY_space, 0, false),
+            bind(5, 0, 0, 121, true), // by keycode
         ];
         let locked = |m, sym, code| lookup_locked(&binds, m, sym, sym, code);
         assert_eq!(locked(0, keysyms::KEY_XF86AudioRaiseVolume, 0), Some(Action::Bind(0, 1)));
-        assert_eq!(locked(0, keysyms::KEY_XF86MonBrightnessDown, 0), Some(Action::Bind(0, 2)));
-        assert_eq!(locked(0, keysyms::KEY_XF86AudioPlay, 0), Some(Action::Bind(0, 3)));
-        assert_eq!(locked(0, keysyms::KEY_XF86AudioMute, 113), Some(Action::Bind(0, 6)));
-        // Other client binds, and luneo-wm's own keys, stay off.
+        assert_eq!(locked(MOD_SUPER | MOD_CTRL, keysyms::KEY_Escape, 0), Some(Action::Bind(0, 2)));
+        assert_eq!(locked(0, keysyms::KEY_XF86AudioMute, 121), Some(Action::Bind(0, 5)));
+        // Unmarked binds (even media keys) and luneo-wm's own keys stay off.
+        assert_eq!(locked(0, keysyms::KEY_XF86AudioPlay, 0), None);
         assert_eq!(locked(MOD_SUPER, keysyms::KEY_space, 0), None);
-        assert_eq!(locked(0, keysyms::KEY_Print, 0), None);
-        assert_eq!(locked(0, keysyms::KEY_a, 113), None);
         assert_eq!(locked(MOD_CTRL | MOD_ALT, keysyms::KEY_Return, 36), None);
         assert!(lookup(&binds, MOD_CTRL | MOD_ALT, keysyms::KEY_Return, keysyms::KEY_Return, 36).is_some());
-        // An allowed key without a binding does nothing.
-        assert_eq!(locked(0, keysyms::KEY_XF86AudioNext, 0), None);
     }
 }

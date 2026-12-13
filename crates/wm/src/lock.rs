@@ -58,6 +58,9 @@ pub struct Lock {
     retry: bool,
     /// Its current delay (0: no failure streak).
     backoff_ms: u64,
+    /// The pid of the locker luneod started (luneo_wm_v1 expect_locker): the only process
+    /// whose lock request is granted.
+    pub expected: Option<i32>,
     /// `LUNEO_WM_TEST_LOCK_INPUT=1` (wm guest only): virtual input reaches the lock screen.
     test_input: bool,
 }
@@ -87,6 +90,7 @@ impl Lock {
             shown: Vec::new(),
             retry: false,
             backoff_ms: 0,
+            expected: None,
             test_input: test_input_env(),
         }
     }
@@ -111,6 +115,11 @@ impl SessionLockHandler for Wm {
     }
 
     fn lock(&mut self, confirmation: SessionLocker) {
+        let pid = confirmation.ext_session_lock().client().and_then(|c| c.get_credentials(&self.dh).ok()).map(|c| c.pid);
+        if !crate::privileged::lock_any() && !locker_expected(self.lock.expected, pid) {
+            eprintln!("luneo-wm: lock refused: pid {pid:?} is not the locker luneod started ({:?})", self.lock.expected);
+            return; // dropping the locker sends `finished`
+        }
         if self.lock.locked && holder_alive(&self.lock) {
             eprintln!("luneo-wm: lock refused: another locker holds the session");
             return; // dropping the locker sends `finished`
@@ -165,6 +174,8 @@ impl SessionLockHandler for Wm {
         eprintln!("luneo-wm: session unlocked");
         self.lock.locked = false;
         self.lock.shown.clear();
+        // The next lock needs a newly announced locker.
+        self.lock.expected = None;
         self.lock.holder = None;
         self.lock.pending = None;
         self.lock.surfaces.clear();
@@ -332,6 +343,11 @@ fn retry(wm: &mut Wm) {
     });
 }
 
+/// The lock request comes from the process luneod announced as its locker.
+fn locker_expected(expected: Option<i32>, pid: Option<i32>) -> bool {
+    expected.is_some() && expected == pid
+}
+
 /// The retry delay after `ms` (0: first failure).
 fn next_backoff(ms: u64) -> u64 {
     if ms == 0 { 16 } else { (ms * 2).min(1000) }
@@ -490,6 +506,15 @@ mod tests {
         assert_eq!(unseen_after_takeover(&["DP-1".into()], &screens), vec!["eDP-1".to_string()]);
         assert_eq!(unseen_after_takeover(&[], &screens), screens);
         assert!(unseen_after_takeover(&["".into()], &screens).is_empty());
+    }
+
+    #[test]
+    fn only_the_announced_locker_may_lock() {
+        assert!(locker_expected(Some(42), Some(42)));
+        assert!(!locker_expected(Some(42), Some(43)));
+        assert!(!locker_expected(None, Some(42)));
+        assert!(!locker_expected(Some(42), None));
+        assert!(!locker_expected(None, None));
     }
 
     #[test]

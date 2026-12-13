@@ -30,7 +30,12 @@ pub struct Bind {
     pub mods: u32,
     pub keysym: u32,
     pub keycode: u32,
+    /// Runs while the session is locked (set_bind_flags, luneod's binds only).
+    pub locked: bool,
 }
+
+/// set_bind_flags: the binding works while locked.
+pub const BIND_LOCKED: u32 = 1;
 
 pub const MOD_SHIFT: u32 = 1;
 pub const MOD_CTRL: u32 = 4;
@@ -48,6 +53,9 @@ pub struct ButtonBind {
 
 pub struct Bound {
     pub res: LuneoWmV1,
+    /// The client is luneod (privileged::virtual_keyboard's check): only its bind flags and
+    /// expected locker count.
+    pub luneod: bool,
     pub binds: Vec<Bind>,
     pub buttons: Vec<ButtonBind>,
 }
@@ -180,7 +188,8 @@ fn flush(wm: &mut Wm) {
 }
 
 impl GlobalDispatch<LuneoWmV1, ()> for Wm {
-    fn bind(wm: &mut Wm, _dh: &DisplayHandle, _client: &Client, resource: New<LuneoWmV1>, _: &(), init: &mut DataInit<'_, Wm>) {
+    fn bind(wm: &mut Wm, dh: &DisplayHandle, client: &Client, resource: New<LuneoWmV1>, _: &(), init: &mut DataInit<'_, Wm>) {
+        let luneod = crate::privileged::virtual_keyboard(dh)(client);
         let res = init.init(resource, ());
         send_islands(wm, &res);
         for w in wm.wins.iter().filter(|w| w.placed) {
@@ -191,7 +200,7 @@ impl GlobalDispatch<LuneoWmV1, ()> for Wm {
         send_camera(wm, &res);
         res.map_state(wm.map.is_some() as u32);
         res.done();
-        wm.proto.clients.push(Bound { res, binds: Vec::new(), buttons: Vec::new() });
+        wm.proto.clients.push(Bound { res, luneod, binds: Vec::new(), buttons: Vec::new() });
     }
 }
 
@@ -233,8 +242,9 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                 if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {
                     // One id space for key and pointer bindings: an id changing kind leaves the other.
                     c.buttons.retain(|b| b.id != id);
+                    let locked = c.binds.iter().any(|b| b.id == id && b.locked);
                     c.binds.retain(|b| b.id != id);
-                    c.binds.push(Bind { id, mods, keysym, keycode });
+                    c.binds.push(Bind { id, mods, keysym, keycode, locked });
                 }
             }
             R::NameIsland { island, name } => {
@@ -271,8 +281,19 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                     c.buttons.push(ButtonBind { id, mods, button, kind });
                 }
             }
-            // W6 (luneo_wm_v1 v4): handled in the lock commits.
-            R::SetBindFlags { .. } | R::ExpectLocker { .. } => {}
+            R::SetBindFlags { id, flags } => {
+                if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {
+                    let luneod = c.luneod;
+                    if let Some(b) = c.binds.iter_mut().find(|b| b.id == id) {
+                        b.locked = luneod && flags & BIND_LOCKED != 0;
+                    }
+                }
+            }
+            R::ExpectLocker { pid } => {
+                if wm.proto.clients.iter().any(|c| c.res == *resource && c.luneod) {
+                    wm.lock.expected = (pid > 0).then_some(pid);
+                }
+            }
             R::TestKey { mods, keysym, keycode } => crate::input::test_key(wm, mods, keysym, keycode),
             R::Unbind { id } => {
                 if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {

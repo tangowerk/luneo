@@ -102,9 +102,14 @@ fn lock_exe_ok(exe: &std::path::Path, luneod: &std::path::Path, guest_bin: Optio
 /// The filter for the session lock global: luneo-lock only (`LUNEO_WM_LOCK_ANY=1`: every
 /// client, for tests with other lockers).
 pub fn session_lock(dh: &DisplayHandle) -> impl Fn(&Client) -> bool + Send + Sync + 'static {
-    let any = std::env::var_os("LUNEO_WM_LOCK_ANY").is_some_and(|v| v != "0");
+    let any = lock_any();
     let dh = dh.clone();
     move |c| any || is_luneo_lock(&dh, c)
+}
+
+/// `LUNEO_WM_LOCK_ANY=1`: any client may lock (tests with other lockers; no expect_locker).
+pub fn lock_any() -> bool {
+    std::env::var_os("LUNEO_WM_LOCK_ANY").is_some_and(|v| v != "0")
 }
 
 /// Global data of a global only luneod may see (`can_view`).

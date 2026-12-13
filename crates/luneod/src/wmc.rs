@@ -98,6 +98,10 @@ pub fn start(app: &mut App) {
             eprintln!("luneod: on luneo-wm");
             send_size(app);
             sync_binds(app);
+            // A locker started before luneo_wm_v1 was bound (lock adopted at start).
+            if let Some(pid) = crate::lock::locker_pid(app).filter(|_| crate::lock::is_locked(app)) {
+                expect_locker(app, pid);
+            }
         }
         Err(e) => eprintln!("luneod: luneo_wm_v1: {e}"),
     }
@@ -272,8 +276,13 @@ fn sync_binds(app: &mut App) {
         }
         wm.bind(id, mods, sym, code);
         next.insert(id, cmd);
-        if runs_while_locked(b) {
+        let locked = runs_while_locked(b);
+        if locked {
             lock_ok.insert(id);
+        }
+        // luneo-wm passes exactly these through a lock (v4; older ones pass none).
+        if wm.version() >= 4 {
+            wm.set_bind_flags(id, locked as u32);
         }
     }
     for id in app.core.wm.binds.keys() {
@@ -283,6 +292,14 @@ fn sync_binds(app: &mut App) {
     }
     app.core.wm.binds = next;
     app.core.wm.lock_ok = lock_ok;
+}
+
+/// Tells luneo-wm which process is the locker luneod started (0: none): only that one may lock.
+pub fn expect_locker(app: &App, pid: u32) {
+    if let Some(wm) = app.core.wm.wm.as_ref().filter(|w| w.version() >= 4) {
+        // Goes out with the loop's flush, before luneo-lock has connected and bound its globals.
+        wm.expect_locker(pid as i32);
+    }
 }
 
 /// A bind that works while the session is locked: marked `locked = true` (luneo-wm passes only
@@ -488,7 +505,7 @@ mod tests {
         let binds: Vec<toml::Table> =
             cfg.get("bind").and_then(|v| v.as_array()).unwrap().iter().filter_map(|v| v.as_table().cloned()).collect();
         let keys = |k: &str| binds.iter().find(|b| b.get("keys").and_then(toml::Value::as_str) == Some(k)).unwrap();
-        for k in ["XF86AudioRaiseVolume", "XF86AudioMute", "XF86MonBrightnessUp"] {
+        for k in ["XF86AudioRaiseVolume", "XF86AudioMute", "XF86MonBrightnessUp", "SUPER + CTRL + ESCAPE"] {
             assert!(runs_while_locked(keys(k)), "{k}");
         }
         let unmarked = binds.iter().filter(|b| !runs_while_locked(b)).count();

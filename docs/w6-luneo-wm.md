@@ -26,20 +26,29 @@ needs almost nothing new: it already spoke these protocols to Hyprland.
 
 ## Lock (`crates/wm/src/lock.rs`, ext-session-lock-v1)
 
-- Only luneo-lock started by luneod may lock (the binary is named `luneo-lock` and its parent is
-  luneod; `privileged.rs`). `LUNEO_WM_LOCK_ANY=1` opens it for any client (tests).
-  luneo-lock goes non-dumpable only after binding its globals: luneo-wm reads
-  `/proc/<pid>/exe` of the client, which a non-dumpable process hides.
+- Only the luneo-lock process luneod started may lock: luneod announces its pid
+  (`luneo_wm_v1.expect_locker`, v4; also after a luneod restart that adopts a lock), and
+  luneo-wm checks at the lock request that the client is that pid, its parent is luneod and its
+  binary is `luneo-lock` beside luneod's (in a test guest: luneod's `LUNEO_LOCK_BIN`). Anything
+  else is refused with one log line. The expectation ends at unlock. `LUNEO_WM_LOCK_ANY=1` opens
+  it for any client (tests). luneo-lock goes non-dumpable only after binding its globals:
+  luneo-wm reads `/proc/<pid>/exe` of the client, which a non-dumpable process hides.
 - Lock: at once nothing but the lock surfaces and black is drawn on every output (outputs
   without a lock surface yet are black), keyboard and pointer grabs end, a drag and the map
-  close, the keyboard goes to the lock surface. `locked` is sent after every output has
-  rendered a locked frame (outputs that are off count as rendered).
-- While locked: only the lock surfaces get input; luneo-wm's own binds are off; of the clients'
-  binds only volume, mute, brightness and media keys (play/pause/next/prev) work, like Hyprland's
-  `bindl`; VT switch stays; popups are dismissed; the map does not open.
+  close, the keyboard goes to the lock surface, the cursor is reset to the default (only the
+  lock client may set a cursor image while locked). `locked` is sent once every output has
+  queued a locked frame (outputs that are off count); a failed frame is retried (16 ms doubling
+  to 1 s). On a VT return while locked the CRTCs go dark before the next locked frame.
+- While locked: only the lock surfaces get input; luneo-wm's own binds are off (VT switch
+  stays); of luneod's bindings only those it marked `locked` (`set_bind_flags`, from
+  `locked = true` in luneo.toml, like Hyprland's `bindl`: volume, brightness, media, keyboard
+  light, eject, the agent kill switch) run; popups are dismissed; the map does not open.
+  Virtual keyboard and pointer input is dropped (no agent typing into the password field);
+  debug builds in a test guest can let it through (`LUNEO_GUEST=1 LUNEO_WM_TEST_LOCK_INPUT=1`).
 - **Fail-safe**: when the locker dies without unlocking (crash, kill -9), the session stays
   locked and black (`the locker is gone; the session stays locked`). A new locker that asks to
-  lock gets `locked` at once and takes over (`allow_session_lock_restore` semantics). luneod
+  lock takes over (`allow_session_lock_restore` semantics) and gets `locked` once every output
+  shows a locked frame (normally at once). luneod
   restarts luneo-lock when it dies. Only the current locker can unlock (`unlock_and_destroy`
   from another lock object, or before `locked`, is a protocol error), and a second lock while a
   locker lives is refused (`finished`).

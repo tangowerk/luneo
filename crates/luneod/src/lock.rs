@@ -44,12 +44,19 @@ const CRASH_LIMIT: usize = 5;
 /// adopt: its luneo-lock names its marker after the guest's display (`luneo-lock-guest-…`),
 /// which the user's luneod never reads, and the guest never reads the user's.
 fn marker_path() -> Option<std::path::PathBuf> {
-    let name = marker_name(crate::guest())?;
+    let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_default();
+    let name = marker_name(crate::guest().then_some(display.as_str()))?;
     std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::PathBuf::from(d).join(name))
 }
 
-fn marker_name(guest: bool) -> Option<&'static str> {
-    (!guest).then_some("luneo-lock.locked")
+/// The marker luneo-lock writes while locked (crates/lock `runtime_name`): a guest's carries its
+/// display, so a guest luneod and the user's never adopt each other's lock.
+fn marker_name(guest_display: Option<&str>) -> Option<String> {
+    match guest_display {
+        None => Some("luneo-lock.locked".into()),
+        Some("") => None,
+        Some(d) => Some(format!("luneo-lock-guest-{d}.locked")),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -187,6 +194,8 @@ fn spawn(app: &mut App) -> Result<(), String> {
     }
     let mut child = cmd.spawn().map_err(|e| format!("luneo-lock: {e}"))?;
     let pid = child.id();
+    // Before luneo-lock asks to lock: luneo-wm grants the lock to this pid only.
+    crate::wmc::expect_locker(app, pid);
     let stdout = child.stdout.take().ok_or("luneo-lock: no stdout")?;
     let l = &mut app.core.lock;
     l.pid = Some(pid);
@@ -315,6 +324,11 @@ fn set_state(app: &mut App, s: State) {
 }
 
 /// The session is locked (or the lock is coming up).
+/// The running luneo-lock luneod started.
+pub fn locker_pid(app: &App) -> Option<u32> {
+    app.core.lock.pid
+}
+
 pub fn is_locked(app: &App) -> bool {
     app.core.lock.state != State::Unlocked
 }
@@ -702,8 +716,11 @@ mod tests {
 
     #[test]
     fn guest_never_adopts_and_user_never_reads_guest_markers() {
-        assert_eq!(marker_name(false), Some("luneo-lock.locked"));
-        assert_eq!(marker_name(true), None);
+        assert_eq!(marker_name(None).as_deref(), Some("luneo-lock.locked"));
+        let guest = marker_name(Some("wayland-luneo-wm-a")).unwrap();
+        assert_eq!(guest, "luneo-lock-guest-wayland-luneo-wm-a.locked");
+        assert_ne!(guest, "luneo-lock.locked");
+        assert_eq!(marker_name(Some("")), None);
     }
 
     #[test]
