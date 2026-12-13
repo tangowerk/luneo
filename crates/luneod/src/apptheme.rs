@@ -606,11 +606,18 @@ fn add_gtk_import(path: &Path, cur: &str, line: &str) -> Result<(), String> {
     std::fs::write(&real, format!("{GTK_CSS_COMMENT}\n{line}\n{rest}")).map_err(|e| format!("{}: {e}", real.display()))
 }
 
+/// Browser theming runs a root helper, so only when asked: `[theme] browser = true`, or unset
+/// and an earlier luneo already applied a colour (the user installed the helper for it then).
+fn browser_enabled(cfg: Option<bool>, applied: &BTreeMap<String, String>) -> bool {
+    cfg.unwrap_or_else(|| applied.contains_key("browser"))
+}
+
 fn browser(app: &mut App, p: &Palette, ps: &[Proc]) {
     let Some(bg) = p.get("browser").or_else(|| p.get("background")) else { return };
     let color: String = bg.chars().skip(1).take(6).collect::<String>().to_lowercase();
     app.core.apptheme.browser = Some(color.clone());
-    if !browser_helper().is_file() || applied().get("browser") == Some(&color) {
+    let done = applied();
+    if !browser_enabled(app.core.config.theme.browser, &done) || !browser_helper().is_file() || done.get("browser") == Some(&color) {
         return;
     }
     let chrome_running = ps.iter().any(|p| p.comm == "chrome");
@@ -785,12 +792,23 @@ pub fn state(app: &App) -> Json {
         "gtk": a.gtk,
         "browser": a.browser,
         "browser_helper": browser_helper().is_file(),
+        "browser_enabled": browser_enabled(app.core.config.theme.browser, &applied()),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browser_colour_only_when_asked() {
+        let none = BTreeMap::new();
+        let done: BTreeMap<String, String> = [("browser".to_string(), "000000".to_string())].into();
+        assert!(!browser_enabled(None, &none), "a first start never runs the root helper");
+        assert!(browser_enabled(None, &done));
+        assert!(browser_enabled(Some(true), &none));
+        assert!(!browser_enabled(Some(false), &done));
+    }
 
     #[test]
     fn prune_removes_stale_output() {
