@@ -4,7 +4,7 @@
 
 // Images are the one exception: a bindless array of sampled textures (set 0, binding 0).
 // kind (a.x): 0 shape, 1 vector glyph, 2 atlas glyph, 3 image, 4 backdrop, 5 segment, 6 triangle,
-//   7 arc, 8 outrun scene, 9 space.
+//   7 arc, 8 outrun scene, 9 space, 10 nebula patch.
 //   shape:  rect = quad (box grown by blur), a = (0, radius, border, blur), b = box x, y, w, h
 //   vector: rect = quad, a = (1, header, px per font unit, -), b = baseline origin x, y
 //   atlas:  rect = whole-pixel glyph box, a = (2, byte offset, row width, -)
@@ -17,6 +17,8 @@
 //   space:  rect = box, colour = (nebula hue A rgb, px per logical px), a = (9, camera x, y in
 //           logical sky px, zoom), b = (nebula hue B rgb, alpha * 1000 (integer) + nebula
 //           strength (fraction))
+//   nebula: like space (a.yz the sky point at the box centre), nebula only, fading out to the
+//           box's edge, added (alpha 0)
 // All in physical pixels, colour premultiplied.
 struct Inst { vec4 rect; vec4 color; vec4 a; vec4 b; };
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Insts { Inst i[]; };

@@ -255,6 +255,16 @@ impl Anim {
         Anim { from, to, t0: None, dur, dip, out }
     }
 
+    /// Half as far out (on the log scale) as needed to see both ends: a hop between islands then
+    /// travels sideways through space instead of only zooming out and in (KC 2026-12-13).
+    fn shallow(mut self) -> Anim {
+        if let Some(d) = self.dip {
+            let mid = (self.from.s.ln() + self.to.s.ln()) / 2.0;
+            self.dip = Some(mid + (d - mid) * 0.5);
+        }
+        self
+    }
+
     /// A flight between two windows of one island (B-131): always out a little, deeper the
     /// farther, back in at the target.
     fn local(from: View, to: View, speed: f32) -> Anim {
@@ -791,7 +801,7 @@ pub fn go(app: &mut App, to: Go) -> Result<String, String> {
         queue_isle(&mut m, i, false);
     }
     let to_view = m.home_view(t);
-    m.anim = Some(Anim::new(m.view, to_view, FLY, (m.mw, m.mh), false));
+    m.anim = Some(Anim::new(m.view, to_view, FLY, (m.mw, m.mh), false).shallow());
     m.after = After::Close;
     m.sel = t;
     m.requery = window.is_some();
@@ -958,7 +968,8 @@ fn land(app: &mut App, i: usize, addr: Option<String>) {
     let Some(m) = app.ui.isles.m.as_mut() else { return };
     let to = m.home_view(i);
     let dur = if m.interactive { LAND } else { FLY };
-    m.anim = Some(Anim::new(m.view, to, dur, (m.mw, m.mh), false));
+    let a = Anim::new(m.view, to, dur, (m.mw, m.mh), false);
+    m.anim = Some(if m.interactive { a } else { a.shallow() });
     if m.shown {
         m.anim.as_mut().unwrap().t0 = Some(Instant::now());
     }
@@ -1300,29 +1311,23 @@ fn draw(app: &App, c: &mut Canvas, w: f32, h: f32, alpha: f32) -> bool {
         // the view's centre.
         let at = (m.sky_base.0 + v.cx + m.mpos.0, m.sky_base.1 + v.cy + m.mpos.1);
         let key = |i: usize| m.scene.as_ref().filter(|_| i == m.home).map(|s| s.key.clone()).unwrap_or_else(|| m.isles[i].place_key());
-        // Every isle's colours weighted by its distance from the view's centre: smooth wherever
-        // the flight goes (only the two nearest jumped when the second nearest changed).
-        let (mut acc, mut sum) = ([0.0f32; 6], 0.0f32);
-        let d0 = m.isles.iter().map(|s| ((s.ox + m.mw / 2.0 - v.cx).powi(2) + (s.oy + m.mh / 2.0 - v.cy).powi(2)).sqrt()).fold(f32::MAX, f32::min);
-        for (i, s) in m.isles.iter().enumerate() {
-            let d = ((s.ox + m.mw / 2.0 - v.cx).powi(2) + (s.oy + m.mh / 2.0 - v.cy).powi(2)).sqrt();
-            // Gaussian: at rest the other isles (a monitor width or more away) add nothing, so the
-            // overlay ends in exactly the canvas's colours.
-            let w = (-((d - d0) / (m.mw * 0.3)).powi(2)).exp();
-            let (a, b) = crate::islecanvas::hues(&key(i));
-            for (k, c) in [a.0, a.1, a.2, b.0, b.1, b.2].into_iter().enumerate() {
-                acc[k] += w * c as f32;
-            }
-            sum += w;
+        let sky = crate::islecanvas::Sky { at, zoom: v.s, hues: crate::islecanvas::hues("") };
+        sky.stars(c, w, h);
+        // Each isle's nebula hangs on it: hops show the old one leave and the new one come, the
+        // map shows every isle in its colours. In a flight inside the isle it stays put, as the
+        // canvas at rest draws it.
+        for (i, isle) in m.isles.iter().enumerate() {
+            let at = if m.local.is_some() {
+                if i != m.home {
+                    continue;
+                }
+                (w / 2.0, h / 2.0)
+            } else {
+                ((isle.ox + m.mw / 2.0 - v.cx) * v.s + w / 2.0, (isle.oy + m.mh / 2.0 - v.cy) * v.s + h / 2.0)
+            };
+            let scale = if m.local.is_some() { 1.0 } else { v.s };
+            sky.nebula(c, w, h, at, scale, crate::islecanvas::hues(&key(i)));
         }
-        let ch = |k: usize| (acc[k] / sum.max(1e-6)).round().clamp(0.0, 255.0) as u8;
-        let hues = if m.isles.is_empty() {
-            crate::islecanvas::hues("")
-        } else {
-            (Rgba(ch(0), ch(1), ch(2), 255), Rgba(ch(3), ch(4), ch(5), 255))
-        };
-        let sky = crate::islecanvas::Sky { at, zoom: v.s, hues };
-        sky.paint(c, w, h);
     } else {
         // The wallpaper stays where it is (the sea under the islands), darker the farther out.
         if !crate::background::paint_backdrop(app, c, w, h) {

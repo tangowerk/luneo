@@ -256,6 +256,20 @@ float fbm(vec2 p) {
     for (int k = 0; k < 4; k++) { v += a * snoise(p); p = r * p * 2.03 + vec2(1.7, 9.2); a *= 0.5; }
     return v;
 }
+// The nebula's colour at sky point q (units of 900 logical px), added onto the sky.
+vec3 nebula_col(vec2 q, vec3 A, vec3 B, float strength) {
+    float n = fbm(q);
+    float m = fbm(q * 1.6 + vec2(5.2, 1.3));
+    // Wide soft veil plus brighter knots; the hues mix by a second field. fbm stays near 0.5:
+    // stretch it.
+    vec3 hue = mix(A, B, smoothstep(0.3, 0.7, m));
+    float veil = smoothstep(0.36, 0.62, n);
+    float knot = smoothstep(0.52, 0.68, n) * smoothstep(0.35, 0.7, m);
+    return hue * (veil * 0.3 + knot * 0.38) * strength;
+}
+
+const float NEB_D = 0.06;
+
 void space() {
     float s = v_color.a;
     float al = floor(v_b.w) / 1000.0, nebula = fract(v_b.w);
@@ -263,20 +277,13 @@ void space() {
     vec2 cam = v_a.yz;
     float z = v_a.w;
     vec3 col = mix(vec3(0.012, 0.016, 0.034), vec3(0.02, 0.018, 0.04), clamp(lp.y / 1400.0 + 0.5, 0.0, 1.0));
-    // Nebula: two noise fields, one for the density, one mixing the island's two hues.
-    float dn = 0.06, ln = 1.0 - (1.0 - z) * dn * 3.0;
-    vec2 q = (lp / ln + cam * dn) / 900.0;
-    float n = fbm(q);
-    float m = fbm(q * 1.6 + vec2(5.2, 1.3));
-    // Wide soft veil plus brighter knots; the hues mix by a second field.
-    vec3 hue = mix(v_color.rgb, v_b.rgb, smoothstep(0.3, 0.7, m));
-    // fbm stays near 0.5: stretch it.
-    float veil = smoothstep(0.36, 0.62, n);
-    float knot = smoothstep(0.52, 0.68, n) * smoothstep(0.35, 0.7, m);
-    col += hue * (veil * 0.3 + knot * 0.38) * nebula;
+    if (nebula > 0.0) {
+        float ln = 1.0 - (1.0 - z) * NEB_D * 3.0;
+        col += nebula_col((lp / ln + cam * NEB_D) / 900.0, v_color.rgb, v_b.rgb, nebula);
+    }
     // Stars: per layer a grid of cells, at most one star per cell.
     for (int k = 0; k < 3; k++) {
-        float d = k == 0 ? 0.03 : (k == 1 ? 0.1 : 0.26);
+        float d = k == 0 ? 0.06 : (k == 1 ? 0.18 : 0.45);
         float cell = k == 0 ? 74.0 : (k == 1 ? 112.0 : 196.0);
         float rmin = k == 0 ? 0.5 : (k == 1 ? 0.8 : 1.2), rmax = k == 0 ? 1.1 : (k == 1 ? 1.7 : 2.6);
         float ls = 1.0 - (1.0 - z) * d * 2.2;
@@ -298,6 +305,21 @@ void space() {
     o_color = vec4(col, 1.0) * al;
 }
 
+// One island's nebula (kind 10): the nebula over the box, fading out towards its edge
+// (ellipse), added onto what lies below (alpha 0). The box moves with its island.
+void nebula_patch() {
+    float s = v_color.a;
+    float al = floor(v_b.w) / 1000.0, strength = fract(v_b.w);
+    vec2 hb = v_rect.zw * 0.5;
+    vec2 rel = gl_FragCoord.xy - (v_rect.xy + hb);
+    float env = 1.0 - smoothstep(0.25, 1.0, length(rel / max(hb, vec2(1.0))));
+    if (env <= 0.0) { o_color = vec4(0.0); return; }
+    float z = v_a.w;
+    float ln = 1.0 - (1.0 - z) * NEB_D * 3.0;
+    vec3 add = nebula_col((rel / s / ln + v_a.yz * NEB_D) / 900.0, v_color.rgb, v_b.rgb, strength);
+    o_color = vec4(add * env * al, 0.0);
+}
+
 void main() {
     if (v_a.x < 0.5) shape();
     else if (v_a.x < 1.5) vector_glyph();
@@ -308,5 +330,6 @@ void main() {
     else if (v_a.x < 6.5) triangle();
     else if (v_a.x < 7.5) arc();
     else if (v_a.x < 8.5) outrun();
-    else space();
+    else if (v_a.x < 9.5) space();
+    else nebula_patch();
 }

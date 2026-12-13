@@ -829,6 +829,24 @@ impl Canvas<'_> {
         });
     }
 
+    /// One island's nebula over the box (B-131): fades out towards the box's edge and adds onto
+    /// what lies below. `cam` is the sky point at the box's centre (logical px).
+    #[allow(clippy::too_many_arguments)]
+    pub fn nebula(&mut self, x: f32, y: f32, w: f32, h: f32, cam: (f32, f32), zoom: f32, a: Rgba, b: Rgba, strength: f32) {
+        let s = self.s;
+        let rect = [(x + self.dx) * s, (y + self.dy) * s, w * s, h * s];
+        let c = |c: Rgba| [c.0 as f32 / 255.0, c.1 as f32 / 255.0, c.2 as f32 / 255.0];
+        let (ca, cb) = (c(a), c(b));
+        let wrap = |v: f32| v.rem_euclid(262_144.0);
+        let al = (self.alpha.clamp(0.0, 1.0) * 1000.0).round();
+        self.c.insts.push(Inst {
+            rect,
+            color: [ca[0], ca[1], ca[2], s],
+            a: [10.0, wrap(cam.0), wrap(cam.1), zoom],
+            b: [cb[0], cb[1], cb[2], al + strength.clamp(0.0, 0.999)],
+        });
+    }
+
     /// Line from (x0, y0) to (x1, y1) of width `w` with round caps.
     #[allow(clippy::too_many_arguments)]
     pub fn line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, w: f32, c: Rgba) {
