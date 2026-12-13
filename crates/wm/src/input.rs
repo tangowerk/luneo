@@ -26,6 +26,9 @@ type Under = (WlSurface, Point<f64, Logical>);
 impl Wm {
     /// The surface at `pos`: overlay and top layers, then windows, then bottom and background.
     pub fn surface_under(&self, pos: Point<f64, Logical>) -> Option<Under> {
+        if self.lock.locked {
+            return crate::lock::surface_under(self, pos);
+        }
         let output = self.output.as_ref()?;
         let out_loc = self.space.output_geometry(output)?.loc;
         let map = layer_map_for_output(output);
@@ -59,6 +62,16 @@ impl Wm {
 }
 
 pub fn handle<B: InputBackend>(wm: &mut Wm, event: InputEvent<B>) {
+    if matches!(
+        event,
+        InputEvent::Keyboard { .. }
+            | InputEvent::PointerMotion { .. }
+            | InputEvent::PointerMotionAbsolute { .. }
+            | InputEvent::PointerButton { .. }
+            | InputEvent::PointerAxis { .. }
+    ) {
+        crate::idle::activity(wm);
+    }
     match event {
         InputEvent::Keyboard { event } => {
             key(wm, event.key_code().raw(), event.state(), Event::time_msec(&event));
@@ -102,6 +115,7 @@ pub fn key(wm: &mut Wm, code: u32, state: KeyState, time: u32) {
     let binds: Vec<(usize, Bind)> =
         wm.proto.clients.iter().enumerate().flat_map(|(i, c)| c.binds.iter().map(move |b| (i, *b))).collect();
     let map_open = wm.map.is_some();
+    let locked = wm.lock.locked;
     let action = keyboard.input::<Action, _>(wm, code.into(), state, serial, time, |wm, mods, sym| {
         if state == KeyState::Released {
             if let Some(i) = wm.suppressed.iter().position(|k| *k == code) {
@@ -120,6 +134,10 @@ pub fn key(wm: &mut Wm, code: u32, state: KeyState, time: u32) {
         if (keysyms::KEY_XF86Switch_VT_1..=keysyms::KEY_XF86Switch_VT_12).contains(&raw) {
             wm.suppressed.push(code);
             return FilterResult::Intercept(Action::Vt((raw - keysyms::KEY_XF86Switch_VT_1 + 1) as i32));
+        }
+        if locked {
+            // Everything else goes to the lock surface: no binding, no map.
+            return FilterResult::Forward;
         }
         let action = if map_open { Some(Action::Map(raw)) } else { lookup(&binds, m, base, raw, code) };
         match action {
@@ -152,6 +170,9 @@ fn lookup(binds: &[(usize, Bind)], m: u32, base: u32, raw: u32, code: u32) -> Op
 
 /// A key combination from luneo_wm_v1.test_key: what a real press would do, nothing reaches a window.
 pub fn test_key(wm: &mut Wm, mods: u32, keysym: u32, keycode: u32) {
+    if wm.lock.locked {
+        return;
+    }
     let binds: Vec<(usize, Bind)> =
         wm.proto.clients.iter().enumerate().flat_map(|(i, c)| c.binds.iter().map(move |b| (i, *b))).collect();
     // A keycode alone: its keysym on the current keymap (the map and built-in keys go by keysym).
@@ -265,6 +286,15 @@ pub fn pointer_to(wm: &mut Wm, screen: Point<f64, Logical>, time: u32) {
     let geo = wm.space.output_geometry(&output).unwrap_or_default();
     let screen = Point::from((screen.x.clamp(0.0, geo.size.w as f64 - 1.0), screen.y.clamp(0.0, geo.size.h as f64 - 1.0)));
     wm.pointer_screen = screen;
+    if wm.lock.locked {
+        let pos = screen + geo.loc.to_f64();
+        let under = wm.surface_under(pos);
+        let pointer = wm.seat.get_pointer().expect("seat pointer");
+        let serial = SERIAL_COUNTER.next_serial();
+        pointer.motion(wm, under, &MotionEvent { location: pos, serial, time });
+        pointer.frame(wm);
+        return;
+    }
     if wm.map.is_some() {
         crate::map::pointer(wm, screen);
         return;
@@ -290,6 +320,13 @@ pub fn pointer_to(wm: &mut Wm, screen: Point<f64, Logical>, time: u32) {
 }
 
 pub fn pointer_button(wm: &mut Wm, button: u32, state: ButtonState, time: u32) {
+    if wm.lock.locked {
+        let pointer = wm.seat.get_pointer().expect("seat pointer");
+        let serial = SERIAL_COUNTER.next_serial();
+        pointer.button(wm, &ButtonEvent { button, state, serial, time });
+        pointer.frame(wm);
+        return;
+    }
     if wm.map.is_some() {
         crate::map::button(wm, button, state);
         return;
@@ -319,7 +356,7 @@ pub fn pointer_button(wm: &mut Wm, button: u32, state: ButtonState, time: u32) {
 }
 
 pub fn pointer_axis(wm: &mut Wm, frame: AxisFrame) {
-    if wm.map.is_some() {
+    if wm.map.is_some() && !wm.lock.locked {
         crate::map::axis(wm, &frame);
         return;
     }

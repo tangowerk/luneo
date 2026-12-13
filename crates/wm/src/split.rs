@@ -105,7 +105,12 @@ pub fn elements(wm: &mut Wm, renderer: &mut GlesRenderer) -> Vec<SplitElement> {
         let at = smithay::utils::Point::<f64, smithay::utils::Logical>::from((lefts[i] as f64, 0.0))
             .to_physical(scale)
             .to_i32_round();
-        for e in crate::udev::elements(wm, renderer, o, active, bg, false) {
+        let elems: Vec<crate::udev::DrmElement> = if wm.lock.locked {
+            crate::lock::elements(wm, renderer, o).into_iter().map(crate::udev::DrmElement::from).collect()
+        } else {
+            crate::udev::elements(wm, renderer, o, active, bg, false)
+        };
+        for e in elems {
             if let Some(c) = CropRenderElement::from_element(e, scale, crop) {
                 out.push(SplitElement::from(RelocateRenderElement::from_element(c, at, Relocate::Relative)));
             }

@@ -1,0 +1,321 @@
+//! ext-session-lock-v1 (W6): luneo-lock locks the session.
+//!
+//! - Only luneo-lock started by luneod may see the global (privileged.rs).
+//! - While locked every output shows its lock surface, or black where there is none (yet);
+//!   nothing else is drawn, no binding runs (only VT switching), keyboard and pointer go to lock
+//!   surfaces only.
+//! - Fail-safe: when the locker dies without `unlock_and_destroy` (crash, kill -9), the session
+//!   stays locked (black) and a new locker may take over (Hyprland's
+//!   `allow_session_lock_restore`; luneod restarts luneo-lock). A second locker while a live one
+//!   holds the lock is refused (`finished`).
+//! - Only the lock object that holds the lock can unlock: Smithay's own handler calls `unlock`
+//!   for any lock object (after posting an error for an unconfirmed one), so requests go
+//!   through `Dispatch` here first.
+//! - `locked` goes out once every output has rendered a locked frame (or right away when there
+//!   is nothing to render: no output, a paused session).
+
+use smithay::backend::renderer::element::Kind;
+use smithay::backend::renderer::element::solid::SolidColorRenderElement;
+use smithay::backend::renderer::element::surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree};
+use smithay::backend::renderer::element::Id;
+use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::backend::renderer::utils::CommitCounter;
+use smithay::output::Output;
+use smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::{
+    self, ExtSessionLockV1,
+};
+use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::reexports::wayland_server::{Client, DataInit, Dispatch, DisplayHandle, Resource};
+use smithay::reexports::wayland_server::backend::ClientId;
+use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER};
+use smithay::wayland::session_lock::{
+    LockSurface, SessionLockHandler, SessionLockManagerState, SessionLockState, SessionLocker,
+};
+
+use crate::backend::MapElement;
+use crate::state::Wm;
+
+pub struct Lock {
+    state: SessionLockManagerState,
+    /// The session is locked (also after the locker died).
+    pub locked: bool,
+    /// The lock object that holds the lock (dead after a crash of its client).
+    holder: Option<ExtSessionLockV1>,
+    /// A lock waiting for every output to render a locked frame before `locked` goes out.
+    pending: Option<SessionLocker>,
+    /// Outputs that have not rendered a locked frame yet (by name).
+    unseen: Vec<String>,
+    /// Lock surfaces of the holder, with their output.
+    surfaces: Vec<(Output, LockSurface)>,
+    /// The request being dispatched comes from the holder (new_surface checks it).
+    from_holder: bool,
+    /// Black behind/instead of lock surfaces, one id per output name (damage tracking).
+    black: std::collections::HashMap<String, Id>,
+}
+
+impl Lock {
+    pub fn new(dh: &DisplayHandle) -> Lock {
+        Lock {
+            state: SessionLockManagerState::new::<Wm, _>(dh, crate::privileged::session_lock(dh)),
+            locked: false,
+            holder: None,
+            pending: None,
+            unseen: Vec::new(),
+            surfaces: Vec::new(),
+            from_holder: false,
+            black: Default::default(),
+        }
+    }
+
+    /// The lock surface of an output.
+    pub fn surface_for(&self, output: &Output) -> Option<&WlSurface> {
+        self.surfaces.iter().find(|(o, s)| o == output && s.alive()).map(|(_, s)| s.wl_surface())
+    }
+
+    pub fn is_lock_surface(&self, surface: &WlSurface) -> bool {
+        self.surfaces.iter().any(|(_, s)| s.wl_surface() == surface)
+    }
+}
+
+fn holder_alive(lock: &Lock) -> bool {
+    lock.holder.as_ref().is_some_and(|h| h.is_alive())
+}
+
+impl SessionLockHandler for Wm {
+    fn lock_state(&mut self) -> &mut SessionLockManagerState {
+        &mut self.lock.state
+    }
+
+    fn lock(&mut self, confirmation: SessionLocker) {
+        if self.lock.locked && holder_alive(&self.lock) {
+            eprintln!("luneo-wm: lock refused: another locker holds the session");
+            return; // dropping the locker sends `finished`
+        }
+        let restore = self.lock.locked;
+        eprintln!("luneo-wm: session {}", if restore { "lock taken over by a new locker" } else { "locking" });
+        self.lock.holder = Some(confirmation.ext_session_lock().clone());
+        self.lock.surfaces.clear();
+        if restore {
+            // Nothing but black is on screen already.
+            confirmation.lock();
+            focus(self);
+            self.schedule_redraw();
+            return;
+        }
+        self.lock.locked = true;
+        self.lock.pending = Some(confirmation);
+        self.lock.unseen = self.screens.iter().map(|s| s.output.name()).collect();
+        // Grabs (menus, drags) and the map end: input belongs to the lock now.
+        let serial = SERIAL_COUNTER.next_serial();
+        if let Some(k) = self.seat.get_keyboard() {
+            k.unset_grab(self);
+        }
+        if let Some(p) = self.seat.get_pointer() {
+            p.unset_grab(self, serial, 0);
+        }
+        if self.drag.is_some() {
+            crate::grab::end(self);
+        }
+        if self.map.is_some() {
+            crate::map::request(self, 0);
+        }
+        focus(self);
+        refresh_pointer(self);
+        self.schedule_redraw();
+        if !crate::backend::can_render(self) {
+            confirm(self);
+        }
+    }
+
+    fn unlock(&mut self) {
+        // Only reached through `Dispatch` below for the holder.
+        eprintln!("luneo-wm: session unlocked");
+        self.lock.locked = false;
+        self.lock.holder = None;
+        self.lock.pending = None;
+        self.lock.surfaces.clear();
+        let back = self.active_window();
+        self.focus_window(back, SERIAL_COUNTER.next_serial());
+        self.layer_focus();
+        refresh_pointer(self);
+        self.schedule_redraw();
+    }
+
+    fn new_surface(&mut self, surface: LockSurface, output: WlOutput) {
+        let Some(output) = Output::from_resource(&output) else { return };
+        if !self.lock.from_holder {
+            // A refused locker: the surface stays unconfigured and is never shown.
+            return;
+        }
+        let (w, h) = crate::screens::size_of(&output);
+        surface.with_pending_state(|s| s.size = Some((w.max(1) as u32, h.max(1) as u32).into()));
+        self.lock.surfaces.retain(|(o, s)| o != &output && s.alive());
+        self.lock.surfaces.push((output, surface));
+        focus(self);
+    }
+}
+
+impl Dispatch<ExtSessionLockV1, SessionLockState> for Wm {
+    fn request(
+        wm: &mut Wm,
+        client: &Client,
+        resource: &ExtSessionLockV1,
+        request: ext_session_lock_v1::Request,
+        data: &SessionLockState,
+        dh: &DisplayHandle,
+        init: &mut DataInit<'_, Wm>,
+    ) {
+        let holder = wm.lock.holder.as_ref() == Some(resource);
+        if let ext_session_lock_v1::Request::UnlockAndDestroy = request {
+            if !holder || wm.lock.pending.is_some() {
+                // Smithay would unlock for any lock object: only the one holding a confirmed lock may.
+                resource.post_error(ext_session_lock_v1::Error::InvalidUnlock, "this lock does not hold the session");
+                return;
+            }
+        }
+        wm.lock.from_holder = holder;
+        <SessionLockManagerState as Dispatch<ExtSessionLockV1, SessionLockState, Wm>>::request(
+            wm, client, resource, request, data, dh, init,
+        );
+        wm.lock.from_holder = false;
+    }
+
+    fn destroyed(wm: &mut Wm, client: ClientId, resource: &ExtSessionLockV1, data: &SessionLockState) {
+        if wm.lock.locked && wm.lock.holder.as_ref() == Some(resource) {
+            // The locker went without unlocking: the session stays locked (black) until a new
+            // locker takes over.
+            eprintln!("luneo-wm: the locker is gone; the session stays locked");
+            wm.lock.surfaces.clear();
+            // A lock not yet confirmed counts as held: the next locker restores it.
+            wm.lock.pending = None;
+            wm.schedule_redraw();
+        }
+        <SessionLockManagerState as Dispatch<ExtSessionLockV1, SessionLockState, Wm>>::destroyed(
+            wm, client, resource, data,
+        );
+    }
+}
+
+smithay::reexports::wayland_server::delegate_global_dispatch!(Wm: [
+    smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_session_lock_manager_v1::ExtSessionLockManagerV1: smithay::wayland::session_lock::SessionLockManagerGlobalData
+] => SessionLockManagerState);
+smithay::reexports::wayland_server::delegate_dispatch!(Wm: [
+    smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_session_lock_manager_v1::ExtSessionLockManagerV1: ()
+] => SessionLockManagerState);
+smithay::reexports::wayland_server::delegate_dispatch!(Wm: [
+    smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_session_lock_surface_v1::ExtSessionLockSurfaceV1: smithay::wayland::session_lock::ExtLockSurfaceUserData
+] => SessionLockManagerState);
+
+/// The pointer's focus follows what is under it now (lock surfaces while locked, windows after).
+fn refresh_pointer(wm: &mut Wm) {
+    let time = wm.start.elapsed().as_millis() as u32;
+    crate::input::pointer_to(wm, wm.pointer_screen, time);
+}
+
+/// A lock surface committed (its first buffer): keyboard and pointer go to it.
+pub fn committed(wm: &mut Wm) {
+    focus(wm);
+    let pointer = wm.seat.get_pointer().expect("seat pointer");
+    if pointer.current_focus().is_none_or(|f| !wm.lock.is_lock_surface(&f)) {
+        refresh_pointer(wm);
+    }
+}
+
+/// An output showed a locked frame; once every output did, the locker hears `locked`.
+pub fn rendered(wm: &mut Wm, output: Option<&Output>) {
+    if wm.lock.pending.is_none() {
+        return;
+    }
+    match output {
+        Some(o) => wm.lock.unseen.retain(|n| *n != o.name()),
+        None => wm.lock.unseen.clear(),
+    }
+    // Outputs that went away meanwhile don't count.
+    let names: Vec<String> = wm.screens.iter().map(|s| s.output.name()).collect();
+    wm.lock.unseen.retain(|n| names.contains(n));
+    if wm.lock.unseen.is_empty() {
+        confirm(wm);
+    }
+}
+
+/// Every output rendered a locked frame: the locker hears `locked`.
+pub fn confirm(wm: &mut Wm) {
+    if let Some(l) = wm.lock.pending.take() {
+        eprintln!("luneo-wm: session locked");
+        l.lock();
+    }
+}
+
+/// The keyboard goes to the lock surface of the active output (else any).
+pub fn focus(wm: &mut Wm) {
+    let surface = wm
+        .output
+        .as_ref()
+        .and_then(|o| wm.lock.surface_for(o))
+        .or_else(|| wm.lock.surfaces.iter().find(|(_, s)| s.alive()).map(|(_, s)| s.wl_surface()))
+        .cloned();
+    let keyboard = wm.seat.get_keyboard().expect("seat keyboard");
+    if keyboard.current_focus() != surface {
+        keyboard.set_focus(wm, surface, SERIAL_COUNTER.next_serial());
+    }
+}
+
+/// What the pointer is over while locked: the lock surface of the output at `pos` (global).
+pub fn surface_under(wm: &Wm, pos: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
+    let output = wm.output.as_ref()?;
+    let loc = wm.space.output_geometry(output)?.loc.to_f64();
+    let s = wm.lock.surface_for(output)?;
+    smithay::desktop::utils::under_from_surface_tree(s, pos - loc, (0, 0), smithay::desktop::WindowSurfaceType::ALL)
+        .map(|(s, p)| (s, p.to_f64() + loc))
+}
+
+/// An output's picture while locked: its lock surface, black behind it (and everywhere when
+/// there is none).
+pub fn elements(wm: &mut Wm, renderer: &mut GlesRenderer, output: &Output) -> Vec<MapElement> {
+    let scale = output.current_scale().fractional_scale();
+    let mut out: Vec<MapElement> = Vec::new();
+    if let Some(s) = wm.lock.surface_for(output).cloned() {
+        out.extend(
+            render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
+                renderer,
+                &s,
+                (0, 0),
+                scale,
+                1.0,
+                Kind::Unspecified,
+            )
+            .into_iter()
+            .map(MapElement::from),
+        );
+    }
+    let (w, h) = crate::screens::size_of(output);
+    let size = smithay::utils::Size::<f64, Logical>::from((w as f64, h as f64)).to_physical(scale).to_i32_ceil();
+    let id = wm.lock.black.entry(output.name()).or_insert_with(Id::new).clone();
+    out.push(MapElement::from(SolidColorRenderElement::new(
+        id,
+        Rectangle::new((0, 0).into(), size),
+        CommitCounter::default(),
+        [0.0, 0.0, 0.0, 1.0],
+        Kind::Unspecified,
+    )));
+    out
+}
+
+/// Frame callbacks for an output's lock surface (after its frame reached the screen).
+pub fn send_frames(wm: &Wm, output: &Output) {
+    let Some(s) = wm.lock.surface_for(output) else { return };
+    let now = wm.start.elapsed();
+    smithay::desktop::utils::send_frames_surface_tree(s, output, now, None, |_, _| Some(output.clone()));
+}
+
+/// An output's size changed (mode, scale): its lock surface gets the new size.
+pub fn output_changed(wm: &Wm, output: &Output) {
+    let (w, h) = crate::screens::size_of(output);
+    for (o, s) in &wm.lock.surfaces {
+        if o == output {
+            s.with_pending_state(|st| st.size = Some((w.max(1) as u32, h.max(1) as u32).into()));
+            s.send_configure();
+        }
+    }
+}
