@@ -134,10 +134,11 @@ fn run(socket_name: Option<String>, execs: Vec<String>, drm: bool, session: bool
     }
 
     // The socket name on stdout, for scripts that start luneo-wm and talk to it.
-    println!("WAYLAND_DISPLAY={socket}");
+    // DISPLAY first: scripts wait for the WAYLAND_DISPLAY line.
     if let Some(d) = &x_display {
         println!("DISPLAY={d}");
     }
+    println!("WAYLAND_DISPLAY={socket}");
     let _ = std::io::stdout().flush();
     if session {
         session::export();

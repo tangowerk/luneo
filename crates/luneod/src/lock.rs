@@ -40,9 +40,16 @@ const CRASH_WINDOW: Duration = Duration::from_secs(30);
 /// Crashes within the window after which we stop restarting (and say so).
 const CRASH_LIMIT: usize = 5;
 
-/// luneo-lock's marker of a real lock (see luneo-lock's `marker_path`).
+/// luneo-lock's marker of a real lock (see luneo-lock's `marker_path`). A guest has none to
+/// adopt: its luneo-lock names its marker after the guest's display (`luneo-lock-guest-…`),
+/// which the user's luneod never reads, and the guest never reads the user's.
 fn marker_path() -> Option<std::path::PathBuf> {
-    std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::PathBuf::from(d).join("luneo-lock.locked"))
+    let name = marker_name(crate::guest())?;
+    std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::PathBuf::from(d).join(name))
+}
+
+fn marker_name(guest: bool) -> Option<&'static str> {
+    (!guest).then_some("luneo-lock.locked")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -91,12 +98,20 @@ impl AsFd for Fd {
 
 /// Path of the luneo-lock binary: next to luneod, else from PATH.
 pub(crate) fn lock_bin() -> String {
+    if let Some(b) = guest_lock_bin(crate::guest(), std::env::var("LUNEO_LOCK_BIN").ok()) {
+        return b;
+    }
     std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.join("luneo-lock")))
         .filter(|p| p.is_file())
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|| "luneo-lock".into())
+}
+
+/// `LUNEO_LOCK_BIN` (a debug luneo-lock for the guest's lock tests, W6): only in a guest.
+fn guest_lock_bin(guest: bool, var: Option<String>) -> Option<String> {
+    var.filter(|b| guest && !b.is_empty())
 }
 
 pub(crate) fn lock_argv(app: &App, cpu: bool) -> Vec<String> {
@@ -679,4 +694,23 @@ pub fn logind_idle_blockers(app: &App) -> Vec<String> {
             .collect()
     })
     .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guest_never_adopts_and_user_never_reads_guest_markers() {
+        assert_eq!(marker_name(false), Some("luneo-lock.locked"));
+        assert_eq!(marker_name(true), None);
+    }
+
+    #[test]
+    fn lock_bin_override_only_in_a_guest() {
+        assert_eq!(guest_lock_bin(false, Some("/tmp/x/luneo-lock".into())), None);
+        assert_eq!(guest_lock_bin(true, Some("/tmp/x/luneo-lock".into())).as_deref(), Some("/tmp/x/luneo-lock"));
+        assert_eq!(guest_lock_bin(true, Some(String::new())), None);
+        assert_eq!(guest_lock_bin(true, None), None);
+    }
 }

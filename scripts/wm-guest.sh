@@ -40,6 +40,8 @@ guest_env() {
     export WAYLAND_DISPLAY=$SOCK LUNEO_WM=1 PATH="$BIN:$PATH"
     export DBUS_SESSION_BUS_ADDRESS="unix:path=$G/bus" XDG_STATE_HOME="$G/state" LUNEO_CONFIG="$G/cfg/luneo.toml"
     unset HYPRLAND_INSTANCE_SIGNATURE DISPLAY
+    # luneo-wm's X display (W6, xwayland-satellite on demand), when it has one.
+    if [ -s "$G/xdisplay" ]; then export DISPLAY="$(cat "$G/xdisplay")"; fi
 }
 
 start_wm() {
@@ -56,6 +58,10 @@ start_wm() {
     i=0
     while [ ! -S "$XDG_RUNTIME_DIR/$SOCK" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
     [ -S "$XDG_RUNTIME_DIR/$SOCK" ] || { echo "luneo-wm did not start (see $G/wm.log)" >&2; exit 1; }
+    # Its X display (printed once the backend is up; none without xwayland-satellite).
+    i=0
+    while ! grep -q '^WAYLAND_DISPLAY=' "$G/wm.log" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    sed -n 's/^DISPLAY=//p' "$G/wm.log" | head -1 > "$G/xdisplay"
     # Its window must sit on the invisible monitor, never on the user's: end it at once if not.
     i=0
     while ! host clients -j | jq -e '.[] | select(.class == "'$APP_ID'")' >/dev/null && [ $i -lt 30 ]; do
@@ -86,7 +92,7 @@ start_luneod() {
         -E LUNEO_GUEST=1 -E LUNEO_WM=1 -E WAYLAND_DISPLAY=$SOCK -E HYPRLAND_INSTANCE_SIGNATURE= \
         -E LUNEO_CONFIG="$G/cfg/luneo.toml" -E XDG_STATE_HOME="$G/state" \
         -E CLAUDE_CONFIG_DIR="$G/claude" -E DBUS_SESSION_BUS_ADDRESS="unix:path=$G/bus" \
-        -E XDG_DATA_HOME="$G/share" \
+        -E XDG_DATA_HOME="$G/share" -E DISPLAY="$(cat "$G/xdisplay" 2>/dev/null)" \
         $(for kv in ${GUEST_ENV:-}; do printf -- '-E %s ' "$kv"; done) \
         "$BIN/luneod"
     i=0

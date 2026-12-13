@@ -63,6 +63,10 @@ pub fn request(wm: &mut Wm, state: u32) {
     if open == wm.map.is_some() {
         return;
     }
+    if open && wm.lock.locked {
+        // Nothing opens behind the lock (it would be waiting after the unlock).
+        return;
+    }
     if open {
         // A window carried with the pointer lands where it is (the map takes the release).
         crate::grab::end(wm);

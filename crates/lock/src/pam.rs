@@ -223,8 +223,36 @@ pub fn user_name() -> Option<String> {
     }
 }
 
+/// Whether luneo-lock runs inside a luneo test guest (`LUNEO_GUEST`, set by the guest scripts).
+pub fn guest() -> bool {
+    std::env::var_os("LUNEO_GUEST").is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+/// The guest's test password instead of PAM (W6: lock tests in the wm guest never touch the
+/// user's account). Only in debug builds and only in a guest: a release luneo-lock does not even
+/// contain the variable's name (checked by `scripts/check-lock-release.sh`).
+#[cfg(debug_assertions)]
+pub fn fake_password() -> Option<String> {
+    if !guest() {
+        return None;
+    }
+    std::env::var("LUNEO_LOCK_FAKE_PASSWORD").ok().filter(|p| !p.is_empty())
+}
+
+#[cfg(not(debug_assertions))]
+pub fn fake_password() -> Option<String> {
+    None
+}
+
 /// Runs one authentication (blocking: PAM may sleep after a failure).
 pub fn authenticate(user: &str, password: &Secret) -> Outcome {
+    if let Some(fake) = fake_password() {
+        let ok = password.0 == fake.as_bytes();
+        if !ok {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+        return Outcome { ok, messages: Vec::new() };
+    }
     let (Ok(service), Ok(user)) = (CString::new(SERVICE), CString::new(user)) else {
         return Outcome { ok: false, messages: vec!["invalid user name".into()] };
     };

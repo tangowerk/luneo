@@ -86,13 +86,27 @@ const PAM_WATCHDOG: Duration = Duration::from_secs(30);
 /// Present while a real lock is up (`$XDG_RUNTIME_DIR/luneo-lock.locked`, our pid inside):
 /// luneod restarted meanwhile tells a crash (file left) from an unlock (file removed).
 fn marker_path() -> Option<std::path::PathBuf> {
-    std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::PathBuf::from(d).join("luneo-lock.locked"))
+    runtime_path("locked")
+}
+
+/// `$XDG_RUNTIME_DIR/<runtime_name>`: in a test guest (which shares the user's runtime dir) the
+/// files carry the guest's display, so the user's luneod never adopts a guest's lock.
+fn runtime_path(ext: &str) -> Option<std::path::PathBuf> {
+    let guest = pam::guest().then(|| std::env::var("WAYLAND_DISPLAY").unwrap_or_default());
+    std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::PathBuf::from(d).join(runtime_name(ext, guest.as_deref())))
+}
+
+fn runtime_name(ext: &str, guest: Option<&str>) -> String {
+    match guest {
+        None => format!("luneo-lock.{ext}"),
+        Some(display) => format!("luneo-lock-guest-{display}.{ext}"),
+    }
 }
 
 /// Fingerprint misses of the current lock (`$XDG_RUNTIME_DIR/luneo-lock.fpmiss`): a locker that
 /// crashed and was restarted by luneod must not grant fresh attempts (B-058). Removed on unlock.
 fn misses_path() -> Option<std::path::PathBuf> {
-    std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::PathBuf::from(d).join("luneo-lock.fpmiss"))
+    runtime_path("fpmiss")
 }
 
 struct Opts {
@@ -303,12 +317,18 @@ fn main() {
     };
     // No core dumps and no ptrace by other processes of this user: the password is in memory.
     // Demo mode (no lock) stays dumpable so it can be measured (/proc/<pid>/smaps_rollup).
-    if !opts.demo {
+    // The lock screen goes non-dumpable in `run`, once its globals are bound (luneo-wm checks
+    // /proc/<pid>/exe then, which a non-dumpable process hides); the polkit dialog at once.
+    if !opts.demo && opts.polkit {
         // SAFETY: plain prctl.
         unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) };
     }
 
-    if !opts.polkit && opts.snapshot.is_none() && !std::path::Path::new(pam::SERVICE_FILE).exists() {
+    let fake = pam::fake_password().is_some();
+    if fake && !opts.polkit {
+        eprintln!("luneo-lock: test guest: the password is checked against LUNEO_LOCK_FAKE_PASSWORD, not PAM");
+    }
+    if !fake && !opts.polkit && opts.snapshot.is_none() && !std::path::Path::new(pam::SERVICE_FILE).exists() {
         eprintln!(
             "luneo-lock: {} is missing; install it with `sudo install -m644 pam/luneo /etc/pam.d/luneo` (refusing to lock without it)",
             pam::SERVICE_FILE
@@ -436,6 +456,13 @@ fn run(opts: Opts, user: String) -> Result<i32, String> {
         app.pk = Some(Pk { req, user: 0, session: None, seq: 0, tx, model, quick_fails: 0, asked: false });
     }
 
+    if !app.opts.demo && !app.opts.polkit {
+        // The binds are through (luneo-wm's privileged-client check reads /proc/<pid>/exe):
+        // non-dumpable from here on, before any password is typed.
+        let _ = conn.roundtrip();
+        // SAFETY: plain prctl.
+        unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) };
+    }
     if !app.opts.demo && !app.opts.polkit && app.opts.snapshot.is_none() {
         // Lock first: the compositor blanks the outputs at once; drawing follows.
         let lock = app.lock_state.lock(&qh).map_err(|_| "compositor lacks ext-session-lock-v1")?;
@@ -888,6 +915,10 @@ impl App {
     }
 
     fn start_fprint(&mut self) {
+        if pam::guest() {
+            // A test guest never claims the user's fingerprint reader.
+            return;
+        }
         let (tx, rx) = calloop::channel::channel::<fprint::Event>();
         let ok = self
             .handle
@@ -1695,3 +1726,21 @@ impl ProvidesRegistryState for App {
 
 delegate_registry!(App);
 delegate_dispatch2!(App);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guest_files_never_share_the_users_names() {
+        assert_eq!(runtime_name("locked", None), "luneo-lock.locked");
+        assert_eq!(runtime_name("fpmiss", None), "luneo-lock.fpmiss");
+        for ext in ["locked", "fpmiss"] {
+            for d in ["wayland-1", "wayland-9", ""] {
+                let g = runtime_name(ext, Some(d));
+                assert_ne!(g, runtime_name(ext, None));
+                assert!(g.starts_with("luneo-lock-guest-"), "{g}");
+            }
+        }
+    }
+}
