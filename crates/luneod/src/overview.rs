@@ -159,12 +159,20 @@ pub fn opened(app: &mut App) {
     if !app.core.config.panel.window_previews {
         return;
     }
-    let Some(h) = app.core.hypr.as_ref().filter(|h| h.connected) else { return };
-    let Ok(clients) = h.clients() else { return };
+    // luneo-wm: every window (luneo-wm renders hidden ones too, from their surfaces).
+    let on_wm = crate::wmc::on(app);
+    let clients = if on_wm {
+        crate::capture::wmlayout::wm_clients(app)
+    } else {
+        let Some(h) = app.core.hypr.as_ref().filter(|h| h.connected) else { return };
+        let Ok(clients) = h.clients() else { return };
+        clients
+    };
     // Windows on the focused monitor's visible workspace first: they are what the user looks at.
     let mut order: Vec<(i64, String, String)> = clients
         .into_iter()
-        .filter(|c| c.mapped && !c.hidden && !c.stable_id.is_empty() && (c.workspace.id > 0 || c.workspace.name == crate::minimize::WS))
+        .filter(|c| on_wm || (c.mapped && !c.hidden))
+        .filter(|c| !c.stable_id.is_empty() && (on_wm || c.workspace.id > 0 || c.workspace.name == crate::minimize::WS))
         .map(|c| (c.focus_history.max(0), c.address, c.stable_id))
         .collect();
     order.sort();
