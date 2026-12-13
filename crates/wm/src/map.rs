@@ -127,7 +127,7 @@ fn window_at(wm: &Wm, p: Point<f64, Logical>) -> Option<u32> {
 }
 
 /// The island a world point belongs to: inside its bounds, half a window around them.
-fn island_at(wm: &Wm, p: Point<f64, Logical>) -> Option<u32> {
+pub fn island_at(wm: &Wm, p: Point<f64, Logical>) -> Option<u32> {
     let (w, h) = wm.isles.dims;
     wm.isles.islands.iter().find_map(|i| {
         let b = i.bounds(wm.isles.dims)?;

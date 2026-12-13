@@ -37,9 +37,19 @@ pub const MOD_CTRL: u32 = 4;
 pub const MOD_ALT: u32 = 8;
 pub const MOD_SUPER: u32 = 64;
 
+/// A pointer binding: luneo-wm moves or resizes the window under the pointer while it is held.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ButtonBind {
+    pub id: u32,
+    pub mods: u32,
+    pub button: u32,
+    pub kind: crate::grab::Kind,
+}
+
 pub struct Bound {
     pub res: LuneoWmV1,
     pub binds: Vec<Bind>,
+    pub buttons: Vec<ButtonBind>,
 }
 
 pub struct Proto {
@@ -97,6 +107,9 @@ pub fn map_state(wm: &mut Wm, open: bool) {
 fn send_islands(wm: &Wm, res: &LuneoWmV1) {
     for (i, isl) in wm.isles.islands.iter().enumerate() {
         res.island(isl.id, isl.name.clone(), i as u32 + 1);
+        if res.version() >= 2 {
+            res.island_layout(isl.id, if isl.grid { "grid" } else { "islands" }.into());
+        }
     }
 }
 
@@ -104,6 +117,9 @@ fn send_window(wm: &Wm, res: &LuneoWmV1, id: u32) {
     let Some(w) = wm.win(id).filter(|w| w.placed) else { return };
     let island = wm.isles.island_of(id).map_or(0, |i| i.id);
     res.window(id, w.app_id.clone(), w.title.clone(), w.pid, island);
+    if res.version() >= 2 {
+        res.window_state(id, w.floating as u32, w.fullscreen as u32);
+    }
 }
 
 fn send_place(wm: &Wm, res: &LuneoWmV1, id: u32) {
@@ -172,7 +188,7 @@ impl GlobalDispatch<LuneoWmV1, ()> for Wm {
         send_camera(wm, &res);
         res.map_state(wm.map.is_some() as u32);
         res.done();
-        wm.proto.clients.push(Bound { res, binds: Vec::new() });
+        wm.proto.clients.push(Bound { res, binds: Vec::new(), buttons: Vec::new() });
     }
 }
 
@@ -224,13 +240,35 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                     }
                 }
             }
-            // W4 (luneo_wm_v1 v2): handled in the following commits.
-            R::SetFloating { .. } | R::SetFullscreen { .. } | R::SetLayout { .. } | R::BindButton { .. } => {}
-            R::TestMods { .. } => {}
+            R::SetFloating { window, state } => {
+                let id = if window == 0 { wm.focused.unwrap_or(0) } else { window };
+                wm.set_floating(id, state);
+            }
+            R::SetFullscreen { window, state } => {
+                let id = if window == 0 { wm.focused.unwrap_or(0) } else { window };
+                wm.set_fullscreen(id, state);
+            }
+            R::SetLayout { island, layout } => {
+                let id = if island == 0 { wm.island_now.unwrap_or(0) } else { island };
+                wm.set_layout(id, &layout);
+            }
+            R::TestMods { mods } => wm.test_mods = mods,
+            R::BindButton { id, mods, button, action } => {
+                let kind = match action.as_str() {
+                    "move" => crate::grab::Kind::Move,
+                    "resize" => crate::grab::Kind::Resize,
+                    _ => return,
+                };
+                if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {
+                    c.buttons.retain(|b| b.id != id);
+                    c.buttons.push(ButtonBind { id, mods, button, kind });
+                }
+            }
             R::TestKey { mods, keysym, keycode } => crate::input::test_key(wm, mods, keysym, keycode),
             R::Unbind { id } => {
                 if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {
                     c.binds.retain(|b| b.id != id);
+                    c.buttons.retain(|b| b.id != id);
                 }
             }
         }

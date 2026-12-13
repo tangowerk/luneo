@@ -2,6 +2,7 @@
 //! compositor, one output, windows side by side; luneod runs inside it as a client.
 
 mod backend;
+mod grab;
 mod camera;
 mod input;
 mod isles;

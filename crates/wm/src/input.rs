@@ -35,6 +35,15 @@ impl Wm {
             l.surface_under(pos - out_loc.to_f64() - geo.loc.to_f64(), WindowSurfaceType::ALL)
                 .map(|(s, loc)| (s, (loc + geo.loc + out_loc).to_f64()))
         };
+        // A fullscreen window on screen covers everything but overlay layers.
+        if let Some(w) = self.fullscreen_shown() {
+            let loc = self.space.element_location(&w.window)? - w.window.geometry().loc;
+            return in_layer(Layer::Overlay).or_else(|| {
+                w.window
+                    .surface_under(pos - loc.to_f64(), WindowSurfaceType::ALL)
+                    .map(|(s, l)| (s, (l + loc).to_f64()))
+            });
+        }
         in_layer(Layer::Overlay).or_else(|| in_layer(Layer::Top)).or_else(|| {
             self.space
                 .element_under(pos)
@@ -160,6 +169,11 @@ fn run(wm: &mut Wm, action: Option<Action>) {
         Some(Action::Go(t)) => wm.go(t),
         Some(Action::GoN(n)) => wm.go(&n.to_string()),
         Some(Action::Swap(d)) => wm.swap(d),
+        Some(Action::Grid) => {
+            if let Some(i) = wm.island_now {
+                wm.set_layout(i, "toggle");
+            }
+        }
         Some(Action::MapToggle) => crate::map::request(wm, 2),
         Some(Action::Map(sym)) => crate::map::key(wm, sym),
         Some(Action::Bind(c, id)) => crate::proto::bind_pressed(wm, c, id),
@@ -202,6 +216,10 @@ fn builtin(m: u32, sym: u32, code: u32) -> Option<Action> {
     if m == MOD_SUPER | MOD_SHIFT && (sym == keysyms::KEY_Tab || sym == keysyms::KEY_ISO_Left_Tab) {
         return Some(Action::Go("prev"));
     }
+    // Grid (tiles the view) or cells for the camera's island.
+    if m == MOD_SUPER && (sym == keysyms::KEY_g || sym == keysyms::KEY_G) {
+        return Some(Action::Grid);
+    }
     if m == MOD_SUPER && code == KEY_GRAVE_XKB {
         return Some(Action::MapToggle);
     }
@@ -222,6 +240,18 @@ pub fn pointer_to(wm: &mut Wm, screen: Point<f64, Logical>, time: u32) {
         return;
     }
     let pos = screen + geo.loc.to_f64();
+    if wm.drag.is_some() && !crate::grab::client_drag(wm) {
+        // The pointer itself moves on; the window follows it (clients see nothing).
+        let pointer = wm.seat.get_pointer().expect("seat pointer");
+        let serial = SERIAL_COUNTER.next_serial();
+        pointer.motion(wm, None, &MotionEvent { location: pos, serial, time });
+        pointer.frame(wm);
+        crate::grab::motion(wm, pos);
+        return;
+    }
+    if wm.drag.is_some() {
+        crate::grab::motion(wm, pos);
+    }
     let under = wm.surface_under(pos);
     let pointer = wm.seat.get_pointer().expect("seat pointer");
     let serial = SERIAL_COUNTER.next_serial();
@@ -236,7 +266,22 @@ pub fn pointer_button(wm: &mut Wm, button: u32, state: ButtonState, time: u32) {
     }
     let pointer = wm.seat.get_pointer().expect("seat pointer");
     let serial = SERIAL_COUNTER.next_serial();
+    if wm.drag.is_some() && state == ButtonState::Released {
+        let client = crate::grab::client_drag(wm);
+        crate::grab::end(wm);
+        if !client {
+            return;
+        }
+    } else if wm.drag.is_some() {
+        return;
+    }
     if state == ButtonState::Pressed && !pointer.is_grabbed() {
+        // A pointer binding (Super+left moves, Super+right resizes) takes the press.
+        if let Some(kind) = button_bind(wm, button) {
+            if crate::grab::start_binding(wm, kind) {
+                return;
+            }
+        }
         click_focus(wm, pointer.current_location(), serial);
     }
     pointer.button(wm, &ButtonEvent { button, state, serial, time });
@@ -253,8 +298,21 @@ pub fn pointer_axis(wm: &mut Wm, frame: AxisFrame) {
     pointer.frame(wm);
 }
 
+/// The pointer binding for a button with the modifiers held now.
+fn button_bind(wm: &Wm, button: u32) -> Option<crate::grab::Kind> {
+    let keyboard = wm.seat.get_keyboard()?;
+    let mods = keyboard.modifier_state();
+    let m = (mods.shift as u32 * MOD_SHIFT)
+        | (mods.ctrl as u32 * MOD_CTRL)
+        | (mods.alt as u32 * MOD_ALT)
+        | (mods.logo as u32 * MOD_SUPER)
+        | wm.test_mods;
+    wm.proto.clients.iter().flat_map(|c| c.buttons.iter()).find(|b| b.mods == m && b.button == button).map(|b| b.kind)
+}
+
 enum Action {
     None,
+    Grid,
     Terminal,
     Quit,
     Go(&'static str),
@@ -284,6 +342,10 @@ fn click_focus(wm: &mut Wm, pos: Point<f64, Logical>, serial: smithay::utils::Se
             }
             return;
         }
+    }
+    if wm.fullscreen_shown().is_some() {
+        // Nothing but the fullscreen window (and overlays, above) is on screen.
+        return;
     }
     if let Some((window, _)) = wm.space.element_under(pos).map(|(w, l)| (w.clone(), l)) {
         if wm.exclusive_layer() {

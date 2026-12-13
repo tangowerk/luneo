@@ -33,9 +33,14 @@ const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
   swap l|r|u|d          move the focused window one place
   map 0|1|2             close / open / toggle the map
   size W H              island window size (0 0: default)
+  float ID 0|1|2        window back on its island / floating / toggle (ID 0: focused)
+  fullscreen ID 0|1|2   fullscreen off / on / toggle (ID 0: focused)
+  layout ISLAND islands|grid|toggle   an island's layout (ISLAND 0: the camera's)
+  bind-button ID MODS BUTTON move|resize   a pointer binding (MODS as XKB bits, 64 Super)
+  mods MODS             hold modifiers for pointer bindings (tests; 0 lets go)
   pointer X Y           move the pointer (output px)
   click X Y [right|middle]  a click (default: left)
-  drag X1 Y1 X2 Y2 [MS] press, move in steps, release
+  drag X1 Y1 X2 Y2 [MS] [right] [super]  press, move in steps, release (super: Super held)
   scroll X Y DY         scroll at a point (DY > 0: down)
   key 'SUPER + W'       act as if the keys were pressed (luneo-wm's keys, bindings);
                         the key: an XKB keysym name or code:N (XKB keycode)
@@ -339,6 +344,11 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         "swap" => wm.swap(a(1).ok_or("missing direction")?.clone()),
         "map" => wm.map(num(a(1))?),
         "size" => wm.set_window_size(num(a(1))?, num(a(2))?),
+        "float" => wm.set_floating(num(a(1))?, num(a(2))?),
+        "fullscreen" => wm.set_fullscreen(num(a(1))?, num(a(2))?),
+        "layout" => wm.set_layout(num(a(1))?, a(2).ok_or("missing layout")?.clone()),
+        "bind-button" => wm.bind_button(num(a(1))?, num(a(2))?, num(a(3))?, a(4).ok_or("missing action")?.clone()),
+        "mods" => wm.test_mods(num(a(1))?),
         "key" => {
             let (mods, sym, code) = parse_keys(a(1).ok_or("missing keys")?).ok_or("bad keys")?;
             wm.test_key(mods, sym, code);
@@ -372,9 +382,15 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
                 }
                 "drag" => {
                     let (x1, y1, x2, y2): (f64, f64, f64, f64) = (num(a(1))?, num(a(2))?, num(a(3))?, num(a(4))?);
-                    let ms: u64 = a(5).map_or(Ok(300), |_| num(a(5)))?;
+                    let rest: Vec<&str> = args[5..].iter().map(String::as_str).collect();
+                    let ms: u64 = rest.iter().find_map(|r| r.parse().ok()).unwrap_or(300);
+                    let btn = if rest.contains(&"right") { BTN_LEFT + 1 } else { BTN_LEFT };
+                    if rest.contains(&"super") {
+                        wm.test_mods(64);
+                    }
                     to(x1, y1);
-                    p.button(now_ms(t0), BTN_LEFT, wl_pointer::ButtonState::Pressed);
+                    flush(&mut queue, &mut st)?;
+                    p.button(now_ms(t0), btn, wl_pointer::ButtonState::Pressed);
                     p.frame();
                     flush(&mut queue, &mut st)?;
                     let steps = (ms / 16).max(2);
@@ -384,8 +400,12 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
                         flush(&mut queue, &mut st)?;
                         std::thread::sleep(Duration::from_millis(16));
                     }
-                    p.button(now_ms(t0), BTN_LEFT, wl_pointer::ButtonState::Released);
+                    p.button(now_ms(t0), btn, wl_pointer::ButtonState::Released);
                     p.frame();
+                    if rest.contains(&"super") {
+                        flush(&mut queue, &mut st)?;
+                        wm.test_mods(0);
+                    }
                 }
                 _ => {
                     to(num(a(1))?, num(a(2))?);

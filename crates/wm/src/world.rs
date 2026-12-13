@@ -17,8 +17,19 @@ pub struct Win {
     pub placed: bool,
     /// Dialogs and fixed-size windows float above the islands, over the window they belong to.
     pub floating: bool,
-    /// Top-left of a floating window in the world.
+    /// Top-left of a dialog floating over its parent in the world (windows floated by the user
+    /// float above their island instead: `Isles::float_at`).
     pub float_at: Point<i32, Logical>,
+    /// Size luneo-wm gives a floating window (None: the client's own, dialogs).
+    pub float_size: Option<(i32, i32)>,
+    /// Covers the output where the camera shows it (W4).
+    pub fullscreen: bool,
+    /// Asked for fullscreen before its first commit.
+    pub want_fullscreen: bool,
+    /// Where the camera looks at a fullscreen floating window (an island window uses its cell's).
+    pub fs_at: Option<(f64, f64)>,
+    /// Size at the last commit (a change is sent as its place).
+    pub size: (i32, i32),
     pub app_id: String,
     pub title: String,
     pub pid: i32,
@@ -70,48 +81,62 @@ impl Wm {
         }
         let dims = self.dims();
         let sea = self.sea();
+        let z = self.zone();
+        let view = (z.size.w, z.size.h);
         // An island whose name has a place from an earlier session goes there.
         for isl in &mut self.isles.islands {
             if isl.place.is_none() {
                 isl.place = self.places.get(&isl.name).copied();
             }
         }
-        self.isles.layout(dims, sea);
+        self.isles.layout(dims, view, sea);
         for w in &self.wins {
-            if !w.placed {
+            if !w.placed || self.held == Some(w.id) {
                 continue;
             }
             let Some(toplevel) = w.window.toplevel() else { continue };
-            let loc = if w.floating {
-                w.float_at
+            let (loc, size, tiled) = if w.fullscreen {
+                let Some(r) = self.fullscreen_rect(w.id) else { continue };
+                (r.loc, Some((r.size.w, r.size.h)), false)
+            } else if w.floating {
+                (self.float_loc(w), w.float_size, false)
             } else {
                 let Some(r) = self.isles.rect(w.id) else { continue };
-                toplevel.with_pending_state(|s| {
-                    s.size = Some((dims.0, dims.1).into());
-                    for st in [
-                        xdg_toplevel::State::TiledLeft,
-                        xdg_toplevel::State::TiledRight,
-                        xdg_toplevel::State::TiledTop,
-                        xdg_toplevel::State::TiledBottom,
-                    ] {
-                        s.states.set(st);
-                    }
-                });
-                if toplevel.is_initial_configure_sent() {
-                    toplevel.send_pending_configure();
-                }
-                Point::from((r.x as i32, r.y as i32))
+                (Point::from((r.x as i32, r.y as i32)), Some((r.w as i32, r.h as i32)), true)
             };
+            let fullscreen = w.fullscreen;
+            toplevel.with_pending_state(|s| {
+                if let Some((w, h)) = size {
+                    s.size = Some((w, h).into());
+                }
+                for st in [
+                    xdg_toplevel::State::TiledLeft,
+                    xdg_toplevel::State::TiledRight,
+                    xdg_toplevel::State::TiledTop,
+                    xdg_toplevel::State::TiledBottom,
+                ] {
+                    if tiled {
+                        s.states.set(st);
+                    } else {
+                        s.states.unset(st);
+                    }
+                }
+                if fullscreen {
+                    s.states.set(xdg_toplevel::State::Fullscreen);
+                } else {
+                    s.states.unset(xdg_toplevel::State::Fullscreen);
+                }
+            });
+            if toplevel.is_initial_configure_sent() {
+                toplevel.send_pending_configure();
+            }
             if self.space.element_location(&w.window) != Some(loc) {
                 self.space.map_element(w.window.clone(), loc, false);
                 self.places_dirty.insert(w.id);
             }
         }
-        // Floating windows stay above the islands.
-        let floats: Vec<Window> = self.wins.iter().filter(|w| w.floating && w.placed).map(|w| w.window.clone()).collect();
-        for f in floats {
-            self.space.raise_element(&f, false);
-        }
+        // Floating windows stay above the islands (a focused fullscreen window above them).
+        self.restack();
         if !self.camera.flying() {
             if let Some(v) = self.focus_view() {
                 // Layout changes (a window opened or closed) move the camera smoothly.
@@ -128,11 +153,224 @@ impl Wm {
         if zoom < 1.0 {
             return None;
         }
-        let id = self.focused.filter(|id| self.win(*id).is_some_and(|w| !w.floating)).or_else(|| {
+        // A floating window has the focus: the camera stays where it is.
+        if let Some(w) = self.focused.and_then(|id| self.win(id)) {
+            if w.floating && !w.fullscreen {
+                return None;
+            }
+        }
+        let id = self.focused.filter(|id| self.win(*id).is_some_and(|w| !w.floating || w.fullscreen)).or_else(|| {
             self.island_now.and_then(|i| self.isles.island(i)).and_then(|i| i.front())
         })?;
-        let (x, y) = self.isles.focus_point(id)?;
+        let (x, y) = self.view_point(id)?;
         Some(View { x, y, zoom: 1.0 })
+    }
+
+    /// The view on a floating window that lies out of sight (its middle off the output).
+    fn float_view(&self, id: u32) -> Option<View> {
+        if (self.camera.target().zoom - 1.0).abs() > 1e-6 {
+            return None;
+        }
+        let w = self.win(id).filter(|w| w.floating && !w.fullscreen)?;
+        let g = self.space.element_geometry(&w.window)?;
+        let (cx, cy) = (g.loc.x as f64 + g.size.w as f64 / 2.0, g.loc.y as f64 + g.size.h as f64 / 2.0);
+        let t = self.camera.target();
+        let z = self.zone();
+        let seen = (cx - t.x).abs() < z.size.w as f64 / 2.0 && (cy - t.y).abs() < z.size.h as f64 / 2.0;
+        (!seen).then_some(View { x: cx, y: cy, zoom: 1.0 })
+    }
+
+    /// The world point the camera centres on for this window.
+    fn view_point(&self, id: u32) -> Option<(f64, f64)> {
+        let w = self.win(id)?;
+        match (w.fullscreen, w.fs_at) {
+            (true, Some(p)) => Some(p),
+            _ if w.floating && !w.fullscreen => None,
+            _ => self.isles.focus_point(id),
+        }
+    }
+
+    /// Where a fullscreen window lies: exactly the output's rectangle when the camera looks at its
+    /// view point (the same arithmetic as `apply_camera`).
+    pub fn fullscreen_rect(&self, id: u32) -> Option<Rectangle<i32, Logical>> {
+        let (x, y) = self.view_point(id)?;
+        let output = self.output.as_ref()?;
+        let size = self.space.output_geometry(output)?.size;
+        let z = self.zone();
+        let loc = Point::from((
+            (x - z.loc.x as f64 - z.size.w as f64 / 2.0).round() as i32,
+            (y - z.loc.y as f64 - z.size.h as f64 / 2.0).round() as i32,
+        ));
+        Some(Rectangle::new(loc, size))
+    }
+
+    /// Top-left of a floating window: above its island, or (dialogs) where it was put.
+    pub fn float_loc(&self, w: &Win) -> Point<i32, Logical> {
+        self.isles.float_at(w.id).map_or(w.float_at, |(x, y)| Point::from((x.round() as i32, y.round() as i32)))
+    }
+
+    /// The fullscreen window the output shows right now (camera at rest on it, the focused window,
+    /// no map): drawn alone over everything but overlay layers. A single opaque surface here is
+    /// what direct scanout (W5) can put on the primary plane.
+    pub fn fullscreen_shown(&self) -> Option<&Win> {
+        if self.map.is_some() || self.camera.flying() || (self.camera.view.zoom - 1.0).abs() > 1e-6 {
+            return None;
+        }
+        let w = self.focused.and_then(|id| self.win(id)).filter(|w| w.fullscreen && w.placed)?;
+        let out = self.space.output_geometry(self.output.as_ref()?)?;
+        let at = self.space.element_location(&w.window)?;
+        // The window's geometry origin is where luneo-wm put it.
+        (at == out.loc).then_some(w)
+    }
+
+    /// Stacking: floating windows above island windows, a focused fullscreen window above all,
+    /// an unfocused fullscreen window below the others (it would cover its neighbours).
+    pub fn restack(&mut self) {
+        let focused = self.focused;
+        let low: Vec<Window> =
+            self.wins.iter().filter(|w| w.fullscreen && Some(w.id) != focused).map(|w| w.window.clone()).collect();
+        if !low.is_empty() {
+            let others: Vec<Window> = self.space.elements().filter(|e| !low.contains(e)).cloned().collect();
+            for e in others {
+                self.space.raise_element(&e, false);
+            }
+        }
+        let active_fs = focused.and_then(|id| self.win(id)).filter(|w| w.fullscreen).map(|w| w.window.clone());
+        let floats: Vec<Window> = self
+            .wins
+            .iter()
+            .filter(|w| w.floating && w.placed && !w.fullscreen && Some(w.id) != focused)
+            .map(|w| w.window.clone())
+            .collect();
+        for f in floats {
+            self.space.raise_element(&f, false);
+        }
+        let focused_float =
+            focused.and_then(|id| self.win(id)).filter(|w| w.floating && !w.fullscreen).map(|w| w.window.clone());
+        if let Some(f) = focused_float {
+            self.space.raise_element(&f, false);
+        }
+        if let Some(f) = active_fs {
+            self.space.raise_element(&f, false);
+        }
+    }
+
+    /// Floats a window above its island (1), puts it back on its cell (0) or toggles (2).
+    pub fn set_floating(&mut self, id: u32, state: u32) {
+        let Some(w) = self.win(id).filter(|w| w.placed) else { return };
+        let on = match state {
+            0 => false,
+            1 => true,
+            _ => !w.floating,
+        };
+        if w.floating == on {
+            return;
+        }
+        if w.fullscreen {
+            self.set_fullscreen(id, 0);
+        }
+        let Some(w) = self.win(id) else { return };
+        let geo = self.space.element_geometry(&w.window);
+        if on {
+            // It stays where it is, at its size.
+            let Some(g) = geo else { return };
+            self.isles.float(id, (g.loc.x as f64, g.loc.y as f64));
+            if let Some(w) = self.wins.iter_mut().find(|w| w.id == id) {
+                w.floating = true;
+                w.float_size = Some((g.size.w, g.size.h));
+            }
+        } else {
+            if self.isles.island_of(id).and_then(|i| i.float(id)).is_some() {
+                self.isles.unfloat(id);
+            } else {
+                // A dialog: onto the island of the window it belongs to (or the camera's).
+                let island = self
+                    .island_now
+                    .filter(|i| self.isles.island(*i).is_some())
+                    .unwrap_or_else(|| {
+                        self.islands_dirty = true;
+                        self.isles.create("")
+                    });
+                self.isles.add(island, id);
+            }
+            if let Some(w) = self.wins.iter_mut().find(|w| w.id == id) {
+                w.floating = false;
+                w.float_size = None;
+            }
+            if self.focused == Some(id) {
+                self.isles.set_last(id);
+                self.island_now = self.isles.island_of(id).map(|i| i.id).or(self.island_now);
+                self.focus_dirty = true;
+            }
+        }
+        self.windows_dirty.insert(id);
+        self.relayout();
+    }
+
+    /// An island's layout: "islands", "grid" or "toggle". The camera stays on the island (on the
+    /// focused window's view point).
+    pub fn set_layout(&mut self, island: u32, layout: &str) {
+        let Some(isl) = self.isles.island(island) else { return };
+        let grid = match layout {
+            "grid" => true,
+            "islands" => false,
+            "toggle" => !isl.grid,
+            _ => return,
+        };
+        if !self.isles.set_grid(island, grid) {
+            return;
+        }
+        self.islands_dirty = true;
+        self.relayout();
+        if let Some(v) = self.focus_view() {
+            self.fly(v, camera::HOP);
+        }
+    }
+
+    /// Fullscreen on (1), off (0) or toggled (2): the window covers the output where the camera
+    /// shows it; the camera doesn't move for it.
+    pub fn set_fullscreen(&mut self, id: u32, state: u32) {
+        let Some(w) = self.win(id) else { return };
+        if !w.placed {
+            // Before its first commit: applied when it is placed.
+            let on = match state {
+                0 => false,
+                1 => true,
+                _ => !w.want_fullscreen,
+            };
+            if let Some(w) = self.wins.iter_mut().find(|w| w.id == id) {
+                w.want_fullscreen = on;
+            }
+            return;
+        }
+        let on = match state {
+            0 => false,
+            1 => true,
+            _ => !w.fullscreen,
+        };
+        if w.fullscreen == on {
+            return;
+        }
+        // A floating window goes fullscreen where the camera looks now (at its middle on the map).
+        let fs_at = if on && w.floating {
+            let t = self.camera.target();
+            if (t.zoom - 1.0).abs() < 1e-6 {
+                Some((t.x, t.y))
+            } else {
+                self.space.element_geometry(&w.window).map(|g| {
+                    (g.loc.x as f64 + g.size.w as f64 / 2.0, g.loc.y as f64 + g.size.h as f64 / 2.0)
+                })
+            }
+        } else {
+            None
+        };
+        if let Some(w) = self.wins.iter_mut().find(|w| w.id == id) {
+            w.fullscreen = on;
+            w.fs_at = fs_at;
+        }
+        self.windows_dirty.insert(id);
+        self.relayout();
+        self.schedule_redraw();
     }
 
     /// Starts a flight (or a hop) to `to`.
@@ -218,6 +456,16 @@ impl Wm {
                 self.island_now = island;
             }
             if let Some(v) = self.focus_view() {
+                self.fly(v, dur);
+            }
+        } else {
+            let island = self.isles.island_of(id).map(|i| i.id);
+            let dur = if island.is_some() && island != self.island_now { camera::FLY } else { camera::HOP };
+            if island.is_some() {
+                self.island_now = island;
+            }
+            // A floating window out of sight: the camera goes to its middle (else it stays).
+            if let Some(v) = self.float_view(id) {
                 self.fly(v, dur);
             }
         }
@@ -371,6 +619,10 @@ impl Wm {
             self.island_now = island;
         }
         self.windows_dirty.insert(id);
+        let want_fs = self.win(id).is_some_and(|w| w.want_fullscreen);
+        if want_fs {
+            self.set_fullscreen(id, 1);
+        }
         self.relayout();
     }
 }

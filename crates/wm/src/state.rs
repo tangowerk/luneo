@@ -116,6 +116,12 @@ pub struct Wm {
     pub camera_dirty: bool,
     /// Keys whose press went to a binding: their release must not reach a window either.
     pub suppressed: Vec<u32>,
+    /// A window moved or resized with the pointer (W4, grab.rs).
+    pub drag: Option<crate::grab::WinDrag>,
+    /// The window a drag holds: relayout leaves it where the pointer puts it.
+    pub held: Option<u32>,
+    /// Modifiers held for pointer bindings by a test (luneo_wm_v1.test_mods).
+    pub test_mods: u32,
 
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
@@ -182,6 +188,9 @@ impl Wm {
             focus_dirty: false,
             camera_dirty: false,
             suppressed: Vec::new(),
+            drag: None,
+            held: None,
+            test_mods: 0,
             compositor_state: CompositorState::new::<Wm>(&dh),
             xdg_shell_state: XdgShellState::new::<Wm>(&dh),
             xdg_decoration_state: XdgDecorationState::new::<Wm>(&dh),
@@ -255,13 +264,8 @@ impl Wm {
         let keyboard = self.seat.get_keyboard().expect("seat keyboard");
         keyboard.set_focus(self, surface, serial);
         self.window_focused(id);
-        // Floating windows stay above the island windows.
-        let floats: Vec<Window> = self.wins.iter().filter(|w| w.floating && w.placed).map(|w| w.window.clone()).collect();
-        for f in floats {
-            if Some(f.clone()) != self.active_window() {
-                self.space.raise_element(&f, false);
-            }
-        }
+        // Floating windows stay above the island windows, a fullscreen one above all when focused.
+        self.restack();
         self.schedule_redraw();
     }
 
@@ -297,6 +301,7 @@ impl CompositorHandler for Wm {
             }
         }
         self.toplevel_commit(surface);
+        crate::grab::commit(self, surface);
         self.layer_commit(surface);
         self.popups.commit(surface);
         if let Some(popup) = self.popups.find_popup(surface) {
@@ -329,6 +334,14 @@ impl Wm {
         }
         if initial_sent == Some(false) {
             toplevel.send_configure();
+        }
+        // A new size (after a resize, floating, fullscreen): luneod hears the window's place again.
+        let size = window.geometry().size;
+        if let Some(w) = self.wins.iter_mut().find(|w| w.window == window && w.placed && w.size != (size.w, size.h)) {
+            w.size = (size.w, size.h);
+            let id = w.id;
+            self.places_dirty.insert(id);
+            crate::proto::changed(self);
         }
     }
 
@@ -446,6 +459,11 @@ impl XdgShellHandler for Wm {
             placed: false,
             floating: false,
             float_at: Point::default(),
+            float_size: None,
+            fullscreen: false,
+            want_fullscreen: false,
+            fs_at: None,
+            size: (0, 0),
             app_id: String::new(),
             title: String::new(),
             pid,
@@ -456,6 +474,10 @@ impl XdgShellHandler for Wm {
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         let Some(pos) = self.wins.iter().position(|w| w.window.toplevel() == Some(&surface)) else { return };
         let w = self.wins.remove(pos);
+        if self.held == Some(w.id) || self.drag.as_ref().is_some_and(|d| d.win == w.id) {
+            self.drag = None;
+            self.held = None;
+        }
         self.space.unmap_elem(&w.window);
         let island = self.isles.island_of(w.id).map(|i| i.id);
         if let Some(gone) = self.isles.remove(w.id) {
@@ -528,18 +550,49 @@ impl XdgShellHandler for Wm {
         }
     }
 
-    // Island windows have their size: maximize and fullscreen (W4) answer with the current state,
-    // and never before the window's first commit (the initial configure comes then).
+    // Island windows have their size: maximize answers with the current state, and never before
+    // the window's first commit (the initial configure comes then).
     fn maximize_request(&mut self, surface: ToplevelSurface) {
         if surface.is_initial_configure_sent() {
             surface.send_configure();
         }
     }
 
+    /// Fullscreen on the one output there is (W5 picks the output asked for).
     fn fullscreen_request(&mut self, surface: ToplevelSurface, _output: Option<wl_output::WlOutput>) {
-        if surface.is_initial_configure_sent() {
+        let Some(id) = self.wins.iter().find(|w| w.window.toplevel() == Some(&surface)).map(|w| w.id) else { return };
+        let was = self.win(id).is_some_and(|w| w.fullscreen);
+        self.set_fullscreen(id, 1);
+        // Already fullscreen (or not placed yet with the configure sent): answer with the state.
+        if was && surface.is_initial_configure_sent() {
             surface.send_configure();
         }
+    }
+
+    fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
+        let Some(id) = self.wins.iter().find(|w| w.window.toplevel() == Some(&surface)).map(|w| w.id) else { return };
+        let was = self.win(id).is_some_and(|w| w.fullscreen || w.want_fullscreen);
+        self.set_fullscreen(id, 0);
+        if !was && surface.is_initial_configure_sent() {
+            surface.send_configure();
+        }
+    }
+
+    /// A client-side drag (title bar): floating windows move with the pointer.
+    fn move_request(&mut self, surface: ToplevelSurface, _seat: wl_seat::WlSeat, _serial: Serial) {
+        let Some(id) = self.wins.iter().find(|w| w.window.toplevel() == Some(&surface)).map(|w| w.id) else { return };
+        crate::grab::start(self, id, crate::grab::Kind::Move, None);
+    }
+
+    fn resize_request(
+        &mut self,
+        surface: ToplevelSurface,
+        _seat: wl_seat::WlSeat,
+        _serial: Serial,
+        edges: smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge,
+    ) {
+        let Some(id) = self.wins.iter().find(|w| w.window.toplevel() == Some(&surface)).map(|w| w.id) else { return };
+        crate::grab::start(self, id, crate::grab::Kind::Resize, Some(crate::grab::edges_of(edges)));
     }
 }
 

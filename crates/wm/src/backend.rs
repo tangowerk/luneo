@@ -39,6 +39,8 @@ pub struct Backend {
     /// Frame callbacks wait for this timer (they go out at most once per refresh).
     frames_timer: bool,
     last_frames: Option<std::time::Instant>,
+    /// Render id of the black behind a fullscreen window (kept for damage tracking).
+    fs_bg: Id,
 }
 
 impl Backend {
@@ -88,7 +90,7 @@ pub fn init(wm: &mut Wm, event_loop: &mut EventLoop<'static, Wm>) -> Result<(), 
         }
     }
 
-    wm.backend = Some(Backend { damage: OutputDamageTracker::from_output(&output), gfx, frames_timer: false, last_frames: None });
+    wm.backend = Some(Backend { damage: OutputDamageTracker::from_output(&output), gfx, frames_timer: false, last_frames: None, fs_bg: Id::new() });
 
     event_loop
         .handle()
@@ -154,11 +156,14 @@ pub fn render(wm: &mut Wm) {
         wm.frame_start = None;
     }
     let zoomed = (wm.camera.view.zoom - 1.0).abs() > 1e-6;
-    let map_elems = if zoomed {
+    let map_elems = if zoomed || wm.fullscreen_shown().is_some() {
         let Some(b) = wm.backend.as_mut() else { return };
         let renderer: *mut GlesRenderer = b.gfx.renderer();
-        // SAFETY: the renderer lives in wm.backend, which map_elements doesn't touch.
-        Some(map_elements(wm, unsafe { &mut *renderer }))
+        let bg = b.fs_bg.clone();
+        // SAFETY: the renderer lives in wm.backend, which map_elements and fullscreen_elements
+        // don't touch.
+        let renderer = unsafe { &mut *renderer };
+        Some(if zoomed { map_elements(wm, renderer) } else { fullscreen_elements(wm, renderer, bg) })
     } else {
         None
     };
@@ -245,6 +250,43 @@ fn card_id(map: &Option<crate::map::MapState>, island: u32) -> Id {
     map.as_ref().and_then(|m| m.card_ids.lock().unwrap().entry(island).or_insert_with(Id::new).clone().into()).unwrap_or_else(Id::new)
 }
 
+/// A fullscreen window on screen, front to back: overlay layers, the window (its popups), black
+/// behind it. Nothing else is drawn: W5's direct scanout hooks in here (one opaque surface of
+/// output size and no overlay surface: put its buffer on the primary plane instead of composing).
+fn fullscreen_elements(wm: &mut Wm, renderer: &mut GlesRenderer, bg: Id) -> Vec<MapElement> {
+    let Some(output) = wm.output.clone() else { return Vec::new() };
+    let os = output.current_scale().fractional_scale();
+    let mut out: Vec<MapElement> = Vec::new();
+    {
+        let layers = layer_map_for_output(&output);
+        for layer in layers.layers_on(Layer::Overlay).rev() {
+            let Some(geo) = layers.layer_geometry(layer) else { continue };
+            let loc = geo.loc.to_physical_precise_round(os);
+            out.extend(
+                layer
+                    .render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(renderer, loc, UScale::from(os), 1.0)
+                    .into_iter()
+                    .map(MapElement::from),
+            );
+        }
+    }
+    let Some(out_geo) = wm.space.output_geometry(&output) else { return out };
+    let Some(w) = wm.fullscreen_shown() else { return out };
+    let window = w.window.clone();
+    let loc = wm.space.element_location(&window).unwrap_or_default() - window.geometry().loc - out_geo.loc;
+    let at = loc.to_physical_precise_round(os);
+    out.extend(
+        window
+            .render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(renderer, at, UScale::from(os), 1.0)
+            .into_iter()
+            .map(MapElement::from),
+    );
+    let size = out_geo.size.to_physical_precise_round(os);
+    let rect = Rectangle::new((0, 0).into(), size);
+    out.push(MapElement::from(SolidColorRenderElement::new(bg, rect, CommitCounter::default(), [0.0, 0.0, 0.0, 1.0], Kind::Unspecified)));
+    out
+}
+
 /// What the map shows, front to back: top layers, a window being carried, the windows small and
 /// live, a card under each island, bottom layers.
 fn map_elements(wm: &mut Wm, renderer: &mut GlesRenderer) -> Vec<MapElement> {
@@ -318,8 +360,13 @@ fn send_frames(wm: &mut Wm) {
     // Windows out of view (other islands) draw about once a second; in the map all are in view.
     let view = wm.space.output_geometry(&output).unwrap_or_default();
     let all = wm.map.is_some() || wm.camera.view.zoom < 1.0;
+    // Under a fullscreen window nothing else is seen.
+    let fs = wm.fullscreen_shown().map(|w| w.window.clone());
     for window in wm.space.elements() {
-        let seen = all || wm.space.element_bbox(window).is_some_and(|b| b.overlaps(view));
+        let seen = match &fs {
+            Some(f) => f == window,
+            None => all || wm.space.element_bbox(window).is_some_and(|b| b.overlaps(view)),
+        };
         window.send_frame(&output, now, throttle, |_, _| seen.then(|| output.clone()));
     }
     let map = layer_map_for_output(&output);

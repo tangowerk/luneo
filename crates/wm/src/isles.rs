@@ -6,10 +6,49 @@
 //! reads as a loose cluster. Each window has a column for luneo's facts on its right (INFO). A
 //! new window takes the free cell nearest to the window that had the focus. Islands lie side by
 //! side in the world, a stretch of sea between them.
+//!
+//! W4: an island can be a grid instead (its windows tile one screen, as luneo's equal grid on
+//! Hyprland, assets/hypr/grid.lua), and a window can float above its island (it keeps its own
+//! place relative to the island and goes back to the cell it left).
 
 /// luneo's column right of each window and the gap before it (luneod's island canvas).
 pub const INFO: i32 = 340;
 pub const GAP: i32 = 24;
+/// Gap around and between grid tiles.
+pub const GRID_GAP: f64 = 12.0;
+/// Preferred tile width / height and the cost of an empty tile (as grid.lua).
+const GRID_TARGET: f64 = 1.3;
+const GRID_EMPTY: f64 = 0.25;
+
+/// Columns and rows of the grid for n windows in w × h: the shape whose tiles come closest to
+/// GRID_TARGET, with a penalty per empty tile; no empty last row.
+pub fn grid_shape(n: usize, w: f64, h: f64) -> (usize, usize) {
+    let (mut best, mut bc, mut br) = (f64::INFINITY, 1, n.max(1));
+    for cols in 1..=n.max(1) {
+        let rows = n.div_ceil(cols).max(1);
+        if (rows - 1) * cols < n.max(1) {
+            let r = (w / cols as f64) / (h / rows as f64);
+            let cost = (r / GRID_TARGET).ln().abs() + GRID_EMPTY * (rows * cols - n) as f64;
+            if cost < best - 1e-9 {
+                (best, bc, br) = (cost, cols, rows);
+            }
+        }
+    }
+    (bc, br)
+}
+
+/// Tile i (from 0) of n in `area`, gaps taken off: a last row that isn't full is stretched.
+pub fn grid_tile(i: usize, n: usize, area: Rect) -> Rect {
+    let (cols, rows) = grid_shape(n, area.w, area.h);
+    let h = area.h / rows as f64;
+    let last = n - (rows - 1) * cols;
+    let (row, col) = (i / cols, i % cols);
+    let per = if row == rows - 1 { last } else { cols };
+    let w = area.w / per as f64;
+    let g = GRID_GAP;
+    Rect { x: (area.x + col as f64 * w + g / 2.0).round(), y: (area.y + row as f64 * h + g / 2.0).round(), w: (w - g).round(), h: (h - g).round() }
+}
+
 /// Free space between cells.
 const SPACE_X: f64 = 110.0;
 const SPACE_Y: f64 = 70.0;
@@ -42,6 +81,16 @@ pub struct Cell {
     pub rank: u64,
 }
 
+/// A window floating above an island: where it lies relative to the island's origin, and the
+/// cell it came from.
+#[derive(Debug, Clone)]
+pub struct Float {
+    pub win: u32,
+    pub at: (f64, f64),
+    pub home: Option<(i32, i32)>,
+    pub rank: u64,
+}
+
 #[derive(Debug, Clone)]
 pub struct Island {
     pub id: u32,
@@ -53,6 +102,12 @@ pub struct Island {
     pub origin: (f64, f64),
     /// Where the user put the island on the map (its middle); None: in the row.
     pub place: Option<(f64, f64)>,
+    /// Grid layout: the windows tile one view (the work area) instead of lying on cells.
+    pub grid: bool,
+    /// Size of the work area at the last layout (a grid fills it).
+    pub view: (i32, i32),
+    /// Windows floating above the island.
+    pub floats: Vec<Float>,
 }
 
 #[derive(Debug, Default)]
@@ -62,6 +117,8 @@ pub struct Isles {
     seq: u64,
     /// Window size (logical px) the last layout used.
     pub dims: (i32, i32),
+    /// Work area size (a grid island fills it).
+    pub view: (i32, i32),
 }
 
 pub const DIRS: [(&str, (i32, i32)); 4] = [("l", (-1, 0)), ("r", (1, 0)), ("u", (0, -1)), ("d", (0, 1))];
@@ -130,8 +187,31 @@ impl Island {
         self.cells.iter().find(|c| c.win == win)
     }
 
+    /// Grid order: windows by arrival (rank).
+    fn grid_index(&self, win: u32) -> Option<usize> {
+        let mut order: Vec<(u64, u32)> = self.cells.iter().map(|c| (c.rank, c.win)).collect();
+        order.sort();
+        order.iter().position(|(_, w)| *w == win)
+    }
+
+    /// The area a grid island tiles, relative to its origin (the view, gaps around it).
+    fn grid_area(&self) -> Rect {
+        let (w, h) = (self.view.0 as f64, self.view.1 as f64);
+        let g = GRID_GAP / 2.0;
+        Rect { x: -w / 2.0 + g, y: -h / 2.0 + g, w: w - 2.0 * g, h: h - 2.0 * g }
+    }
+
+    pub fn float(&self, win: u32) -> Option<&Float> {
+        self.floats.iter().find(|f| f.win == win)
+    }
+
     /// The window's rectangle in the world.
     pub fn rect(&self, win: u32, dims: (i32, i32)) -> Option<Rect> {
+        if self.grid {
+            let i = self.grid_index(win)?;
+            let t = grid_tile(i, self.cells.len(), self.grid_area());
+            return Some(Rect { x: t.x + self.origin.0, y: t.y + self.origin.1, ..t });
+        }
         let cell = self.cell(win)?;
         let (x, y) = self.center_of(cell, dims);
         let (w, h) = (dims.0 as f64, dims.1 as f64);
@@ -141,6 +221,11 @@ impl Island {
 
     /// Where the camera looks when this window has the focus: the middle of the window and its column.
     pub fn focus_point(&self, win: u32, dims: (i32, i32)) -> Option<(f64, f64)> {
+        if self.grid {
+            // The whole grid is in view whichever window has the focus.
+            self.cell(win)?;
+            return Some(self.origin);
+        }
         let r = self.rect(win, dims)?;
         Some((r.x + (r.w + (GAP + INFO) as f64) / 2.0, r.y + r.h / 2.0))
     }
@@ -155,14 +240,24 @@ impl Island {
     fn local_bounds(&self, dims: (i32, i32)) -> Option<Rect> {
         let (w, h) = (dims.0 as f64, dims.1 as f64);
         let group = w + (GAP + INFO) as f64;
+        if self.grid && !self.cells.is_empty() {
+            let (vw, vh) = (self.view.0 as f64, self.view.1 as f64);
+            return Some(Rect { x: -vw / 2.0, y: -vh / 2.0, w: vw, h: vh });
+        }
+        // A floating window's old cell still counts: floating a window doesn't shift the island.
+        let homes = self.floats.iter().filter_map(|f| f.home.map(|(c, r)| (f.win, c, r)));
         self.cells
             .iter()
-            .map(|cell| {
-                let (x, y) = world(cell.c, cell.r, dims);
-                let (jx, jy) = jitter(cell.win, dims);
+            .map(|c| (c.win, c.c, c.r))
+            .chain(homes)
+            .map(|(win, c, r)| {
+                let (x, y) = world(c, r, dims);
+                let (jx, jy) = jitter(win, dims);
                 Rect { x: x + jx - group / 2.0, y: y + jy - h / 2.0, w: group, h }
             })
             .reduce(|a, b| a.union(&b))
+            // Only floating windows from nowhere: the island keeps the room of one cell.
+            .or_else(|| (!self.floats.is_empty()).then_some(Rect { x: -group / 2.0, y: -h / 2.0, w: group, h }))
     }
 
     /// The island's extent in the world.
@@ -175,6 +270,7 @@ impl Island {
         self.last
             .filter(|w| self.cell(*w).is_some())
             .or_else(|| self.cells.iter().min_by_key(|c| c.rank).map(|c| c.win))
+            .or_else(|| self.floats.first().map(|f| f.win))
     }
 }
 
@@ -191,9 +287,9 @@ impl Isles {
         self.islands.iter().position(|i| i.id == id)
     }
 
-    /// The island a window lies on.
+    /// The island a window lies on (on a cell or floating above it).
     pub fn island_of(&self, win: u32) -> Option<&Island> {
-        self.islands.iter().find(|i| i.cell(win).is_some())
+        self.islands.iter().find(|i| i.cell(win).is_some() || i.float(win).is_some())
     }
 
     /// A new island at the east end of the world. An empty name becomes `#<id>`.
@@ -201,7 +297,17 @@ impl Isles {
         self.next_id += 1;
         let id = self.next_id;
         let name = if name.is_empty() { format!("#{id}") } else { name.to_string() };
-        self.islands.push(Island { id, name, cells: Vec::new(), last: None, origin: (0.0, 0.0), place: None });
+        self.islands.push(Island {
+            id,
+            name,
+            cells: Vec::new(),
+            last: None,
+            origin: (0.0, 0.0),
+            place: None,
+            grid: false,
+            view: self.view,
+            floats: Vec::new(),
+        });
         id
     }
 
@@ -231,13 +337,14 @@ impl Isles {
 
     /// Takes a window off its island. Returns the island's id when that left it empty (it is gone).
     pub fn remove(&mut self, win: u32) -> Option<u32> {
-        let i = self.islands.iter().position(|i| i.cell(win).is_some())?;
+        let i = self.islands.iter().position(|i| i.cell(win).is_some() || i.float(win).is_some())?;
         let isl = &mut self.islands[i];
         isl.cells.retain(|c| c.win != win);
+        isl.floats.retain(|f| f.win != win);
         if isl.last == Some(win) {
             isl.last = None;
         }
-        if isl.cells.is_empty() {
+        if isl.cells.is_empty() && isl.floats.is_empty() {
             return Some(self.islands.remove(i).id);
         }
         None
@@ -251,8 +358,12 @@ impl Isles {
 
     /// Lays the islands out: those the user placed where they were put, the others side by side
     /// in a row, `sea` apart, their middles on y = 0, around the placed ones.
-    pub fn layout(&mut self, dims: (i32, i32), sea: f64) {
+    pub fn layout(&mut self, dims: (i32, i32), view: (i32, i32), sea: f64) {
         self.dims = dims;
+        self.view = view;
+        for isl in &mut self.islands {
+            isl.view = view;
+        }
         let mut taken: Vec<Rect> = Vec::new();
         for isl in &mut self.islands {
             let (Some(p), Some(b)) = (isl.place, isl.local_bounds(dims)) else { continue };
@@ -332,6 +443,15 @@ impl Isles {
         let other = self.toward(win, d);
         let Some(isl) = self.islands.iter_mut().find(|i| i.cell(win).is_some()) else { return };
         let me = isl.cells.iter().position(|c| c.win == win).expect("cell");
+        if isl.grid {
+            // A grid's order is its ranks: the two windows trade them.
+            if let Some(o) = other.and_then(|o| isl.cells.iter().position(|c| c.win == o)) {
+                let r = isl.cells[o].rank;
+                isl.cells[o].rank = isl.cells[me].rank;
+                isl.cells[me].rank = r;
+            }
+            return;
+        }
         match other.and_then(|o| isl.cells.iter().position(|c| c.win == o)) {
             Some(o) => {
                 let (c, r) = (isl.cells[o].c, isl.cells[o].r);
@@ -355,6 +475,22 @@ impl Isles {
     pub fn drop_at(&mut self, win: u32, island: u32, (x, y): (f64, f64)) {
         let dims = self.dims;
         let same = self.island_of(win).map(|i| i.id) == Some(island);
+        if same && self.island(island).is_some_and(|i| i.grid) {
+            // On a grid: trade places with the window whose tile holds the point.
+            let isl = self.island(island).expect("island");
+            let hit = isl.cells.iter().map(|c| c.win).find(|w| {
+                *w != win
+                    && isl.rect(*w, dims).is_some_and(|r| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)
+            });
+            let isl = self.island_mut(island).expect("island");
+            if let (Some(o), Some(me)) = (hit, isl.cells.iter().position(|c| c.win == win)) {
+                let o = isl.cells.iter().position(|c| c.win == o).expect("cell");
+                let r = isl.cells[o].rank;
+                isl.cells[o].rank = isl.cells[me].rank;
+                isl.cells[me].rank = r;
+            }
+            return;
+        }
         if !same {
             self.remove(win);
         }
@@ -397,6 +533,58 @@ impl Isles {
         }
     }
 
+    /// Takes a window off its cell to float at world point `at` (its top-left) above the same
+    /// island; it remembers the cell for later.
+    pub fn float(&mut self, win: u32, at: (f64, f64)) {
+        let Some(isl) = self.islands.iter_mut().find(|i| i.cell(win).is_some()) else { return };
+        let me = isl.cells.iter().position(|c| c.win == win).expect("cell");
+        let cell = isl.cells.remove(me);
+        let at = (at.0 - isl.origin.0, at.1 - isl.origin.1);
+        isl.floats.push(Float { win, at, home: Some((cell.c, cell.r)), rank: cell.rank });
+    }
+
+    /// A floating window back onto a cell: the one it left when that is free, else the nearest
+    /// free one.
+    pub fn unfloat(&mut self, win: u32) {
+        let dims = self.dims;
+        let Some(isl) = self.islands.iter_mut().find(|i| i.float(win).is_some()) else { return };
+        let f = isl.floats.remove(isl.floats.iter().position(|f| f.win == win).expect("float"));
+        let used = isl.used();
+        let (c, r) = match f.home {
+            Some(h) if !used.contains(&h) => h,
+            Some(h) => free_near(&used, h, dims),
+            None => match isl.last.and_then(|l| isl.cell(l)).map(|c| (c.c, c.r)).or_else(|| used.first().copied()) {
+                Some(n) => free_near(&used, n, dims),
+                None => (0, 0),
+            },
+        };
+        isl.cells.push(Cell { win, c, r, rank: f.rank });
+    }
+
+    /// Where a floating window's top-left lies in the world.
+    pub fn float_at(&self, win: u32) -> Option<(f64, f64)> {
+        let isl = self.island_of(win)?;
+        let f = isl.float(win)?;
+        Some((isl.origin.0 + f.at.0, isl.origin.1 + f.at.1))
+    }
+
+    /// Moves a floating window's top-left to a world point.
+    pub fn move_float(&mut self, win: u32, at: (f64, f64)) {
+        let Some(isl) = self.islands.iter_mut().find(|i| i.float(win).is_some()) else { return };
+        let o = isl.origin;
+        if let Some(f) = isl.floats.iter_mut().find(|f| f.win == win) {
+            f.at = (at.0 - o.0, at.1 - o.1);
+        }
+    }
+
+    /// Switches an island between cells and grid. Returns whether it changed.
+    pub fn set_grid(&mut self, island: u32, grid: bool) -> bool {
+        let Some(isl) = self.island_mut(island) else { return false };
+        let changed = isl.grid != grid;
+        isl.grid = grid;
+        changed
+    }
+
     /// The world's extent.
     pub fn bounds(&self) -> Option<Rect> {
         self.islands.iter().filter_map(|i| i.bounds(self.dims)).reduce(|a, b| a.union(&b))
@@ -408,6 +596,7 @@ mod tests {
     use super::*;
 
     const DIMS: (i32, i32) = (1000, 800);
+    const VIEW: (i32, i32) = (1600, 900);
 
     fn isles(n: u32) -> Isles {
         let mut s = Isles { dims: DIMS, ..Default::default() };
@@ -416,7 +605,7 @@ mod tests {
             s.add(a, w);
             s.set_last(w);
         }
-        s.layout(DIMS, 800.0);
+        s.layout(DIMS, VIEW, 800.0);
         s
     }
 
@@ -456,7 +645,7 @@ mod tests {
         let b = s.create("b");
         s.add(b, 10);
         s.add(b, 11);
-        s.layout(DIMS, 800.0);
+        s.layout(DIMS, VIEW, 800.0);
         let (ba, bb) = (s.islands[0].bounds(DIMS).unwrap(), s.islands[1].bounds(DIMS).unwrap());
         assert!((bb.x - (ba.x + ba.w) - 800.0).abs() < 1.5, "{ba:?} {bb:?}");
         assert!((ba.center().1).abs() < 1.0 && (bb.center().1).abs() < 1.0);
@@ -495,7 +684,7 @@ mod tests {
         let mut s = isles(2);
         let b = s.create("b");
         s.add(b, 7);
-        s.layout(DIMS, 800.0);
+        s.layout(DIMS, VIEW, 800.0);
         // Drop window 2 right of b's window 7.
         let r7 = s.rect(7).unwrap();
         let px = (DIMS.0 + GAP + INFO) as f64 + SPACE_X;
@@ -514,7 +703,7 @@ mod tests {
         let a = s.islands[0].id;
         // a placed right where b would go: b moves on past it.
         s.place(a, (3000.0, 0.0));
-        s.layout(DIMS, 800.0);
+        s.layout(DIMS, VIEW, 800.0);
         let (ba, bb) = (s.island(a).unwrap().bounds(DIMS).unwrap(), s.island(b).unwrap().bounds(DIMS).unwrap());
         assert!((ba.center().0 - 3000.0).abs() < 1.0 && ba.center().1.abs() < 1.0, "{ba:?}");
         let apart = bb.x + bb.w + 800.0 <= ba.x + 0.5 || ba.x + ba.w + 800.0 <= bb.x + 0.5;
@@ -527,5 +716,100 @@ mod tests {
         assert_eq!(s.islands[0].front(), Some(3));
         s.remove(3);
         assert_eq!(s.islands[0].front(), Some(1));
+    }
+
+    #[test]
+    fn grid_shapes_as_grid_lua() {
+        // Wide screen: 2 side by side, 3 in a row, 4 as 2×2.
+        assert_eq!(grid_shape(1, 1600.0, 900.0), (1, 1));
+        assert_eq!(grid_shape(2, 1600.0, 900.0), (2, 1));
+        assert_eq!(grid_shape(4, 1600.0, 900.0), (2, 2));
+        // 5: two rows, the last one stretched.
+        let a = Rect { x: 0.0, y: 0.0, w: 1600.0, h: 900.0 };
+        let (cols, rows) = grid_shape(5, a.w, a.h);
+        assert_eq!(rows, 2);
+        let last = grid_tile(4, 5, a);
+        let first = grid_tile(0, 5, a);
+        assert!(last.w >= first.w, "{first:?} {last:?}");
+        assert_eq!(cols * rows >= 5, true);
+    }
+
+    #[test]
+    fn grid_tiles_fill_the_view_without_overlap() {
+        let mut s = isles(5);
+        let a = s.islands[0].id;
+        assert!(s.set_grid(a, true));
+        s.layout(DIMS, VIEW, 800.0);
+        let isl = &s.islands[0];
+        let rects: Vec<Rect> = (1..=5).map(|w| s.rect(w).unwrap()).collect();
+        for (i, r) in rects.iter().enumerate() {
+            // Inside the view around the island's origin.
+            assert!(r.x >= isl.origin.0 - 800.0 && r.x + r.w <= isl.origin.0 + 800.0, "{r:?}");
+            assert!(r.y >= isl.origin.1 - 450.0 && r.y + r.h <= isl.origin.1 + 450.0, "{r:?}");
+            for o in &rects[i + 1..] {
+                let apart = r.x + r.w <= o.x || o.x + o.w <= r.x || r.y + r.h <= o.y || o.y + o.h <= r.y;
+                assert!(apart, "{r:?} {o:?}");
+            }
+        }
+        // Every window's focus point is the grid's middle: the camera shows all of it.
+        assert_eq!(s.focus_point(1), s.focus_point(4));
+        // Back to cells: the windows' cells are where they were.
+        let before = isles(5);
+        s.set_grid(a, false);
+        s.layout(DIMS, VIEW, 800.0);
+        for w in 1..=5 {
+            assert_eq!(s.islands[0].cell(w).map(|c| (c.c, c.r)), before.islands[0].cell(w).map(|c| (c.c, c.r)));
+        }
+    }
+
+    #[test]
+    fn grid_swap_trades_order() {
+        let mut s = isles(2);
+        let a = s.islands[0].id;
+        s.set_grid(a, true);
+        s.layout(DIMS, VIEW, 800.0);
+        let (r1, r2) = (s.rect(1).unwrap(), s.rect(2).unwrap());
+        assert!(r1.x < r2.x);
+        s.swap(1, (1, 0));
+        assert_eq!(s.rect(1).unwrap(), r2);
+        assert_eq!(s.rect(2).unwrap(), r1);
+    }
+
+    #[test]
+    fn float_and_back_to_its_cell() {
+        let mut s = isles(3);
+        let cell = s.islands[0].cell(2).unwrap().clone();
+        let r = s.rect(2).unwrap();
+        s.float(2, (r.x + 40.0, r.y + 30.0));
+        assert!(s.islands[0].cell(2).is_none());
+        assert_eq!(s.island_of(2).map(|i| i.id), Some(s.islands[0].id));
+        assert_eq!(s.float_at(2), Some((r.x + 40.0, r.y + 30.0)));
+        // The float moves with its island.
+        let a = s.islands[0].id;
+        s.place(a, (5000.0, 0.0));
+        s.layout(DIMS, VIEW, 800.0);
+        let at = s.float_at(2).unwrap();
+        assert!(at.0 > 2000.0, "{at:?}");
+        s.unfloat(2);
+        let back = s.islands[0].cell(2).unwrap();
+        assert_eq!((back.c, back.r, back.rank), (cell.c, cell.r, cell.rank));
+    }
+
+    #[test]
+    fn float_alone_keeps_the_island() {
+        let mut s = isles(1);
+        s.float(1, (0.0, 0.0));
+        assert_eq!(s.islands.len(), 1);
+        assert_eq!(s.islands[0].front(), Some(1));
+        // Its cell taken meanwhile: back on the nearest free one.
+        let a = s.islands[0].id;
+        s.add(a, 2);
+        let taken = (s.islands[0].cell(2).unwrap().c, s.islands[0].cell(2).unwrap().r);
+        s.islands[0].floats[0].home = Some(taken);
+        s.unfloat(1);
+        let c1 = s.islands[0].cell(1).unwrap();
+        assert_ne!((c1.c, c1.r), taken);
+        assert_eq!(s.remove(2), None);
+        assert_eq!(s.remove(1), Some(a));
     }
 }
