@@ -318,7 +318,9 @@ dest = "~/.config/waybar/colors.css"
 reload = "pkill -SIGUSR2 waybar"
 ```
 `[theme] apps = false` turns all of it off. The browser colour (Chrome-family managed policy)
-needs a root helper once: `sudo scripts/install-browser-helper.sh` (`--remove` undoes it).
+runs a root helper, so it is off until you turn it on: `luneo set theme.browser true` (the
+package ships the helper; from source `sudo scripts/install-browser-helper.sh`, `--remove` undoes
+it).
 
 Capture: `luneo capture` (Print) opens a live selection overlay on every monitor: click a window,
 drag a region, Enter takes the monitor under the pointer, 3 or 5 the same after a countdown, Esc
@@ -419,8 +421,8 @@ AT-SPI client runs in its own thread, started on the first call.
 Uninstall: `luneo uninstall` (also from a TTY; `--dry-run` shows the plan, `--yes` skips the
 question) stops and disables luneod and puts your previous Hyprland config back. Users coming
 from Omarchy (an Arch + Hyprland setup) also get its notification, polkit and lock plugins, idle
-timers and hypridle back. Binaries, luneo.toml and backups stay; `scripts/install-user.sh`
-brings luneod back.
+timers and hypridle back. Binaries, luneo.toml and backups stay; `systemctl --user enable --now
+luneod` brings luneod back (from a source checkout also `scripts/install-user.sh`).
 
 ## License
 GPL-3.0-only, see `LICENSE`.

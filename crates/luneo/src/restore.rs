@@ -379,7 +379,7 @@ pub fn run(dry_run: bool, yes: bool) -> ExitCode {
     }
     println!("luneo.toml, luneo's state, the backups and the generated ~/.config/hypr/luneo.lua (no longer loaded) stay.");
     if dry_run {
-        println!("(dry run: nothing changed)");
+        println!("(dry run: nothing changed; afterwards: {})", back_line(source_checkout(std::env::current_exe().ok().as_deref()).as_deref()).trim_start_matches("Done. "));
         return ExitCode::SUCCESS;
     }
     if !yes {
@@ -410,13 +410,35 @@ pub fn run(dry_run: bool, yes: bool) -> ExitCode {
         println!("{failed} step(s) failed; fix them by hand (see above).");
         return ExitCode::FAILURE;
     }
-    println!("Done. `systemctl --user enable --now luneod` (or scripts/install-user.sh) brings luneo back.");
+    println!("{}", back_line(source_checkout(std::env::current_exe().ok().as_deref()).as_deref()));
     ExitCode::SUCCESS
+}
+
+/// The source checkout this `luneo` was built in (`<repo>/target/<profile>/luneo`), if any.
+fn source_checkout(exe: Option<&Path>) -> Option<std::path::PathBuf> {
+    exe?.ancestors().skip(1).find(|d| d.join("scripts/install-user.sh").is_file()).map(Path::to_path_buf)
+}
+
+/// The last line of an uninstall (B-132 N6): the install script exists only in a source tree.
+fn back_line(repo: Option<&Path>) -> String {
+    match repo {
+        Some(r) => format!("Done. `systemctl --user enable --now luneod` (or {}) brings luneo back.", r.join("scripts/install-user.sh").display()),
+        None => "Done. `systemctl --user enable --now luneod` brings luneo back.".into(),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn back_line_names_the_script_only_in_a_checkout() {
+        assert_eq!(back_line(None), "Done. `systemctl --user enable --now luneod` brings luneo back.");
+        assert!(back_line(Some(Path::new("/home/user/luneo"))).contains("/home/user/luneo/scripts/install-user.sh"));
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        assert!(source_checkout(Some(&repo.join("target/release/luneo"))).is_some());
+        assert!(source_checkout(Some(Path::new("/usr/bin/luneo"))).is_none());
+    }
 
     #[test]
     fn theme_includes() {
