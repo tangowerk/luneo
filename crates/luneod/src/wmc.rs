@@ -44,6 +44,8 @@ pub struct Island {
     pub id: u32,
     pub name: String,
     pub index: u32,
+    /// islands or grid (luneo_wm_v1 v2).
+    pub layout: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -54,6 +56,8 @@ pub struct Window {
     pub pid: i32,
     pub island: u32,
     pub place: (i32, i32, i32, i32),
+    pub floating: bool,
+    pub fullscreen: bool,
 }
 
 #[derive(Default)]
@@ -313,10 +317,11 @@ pub fn state(app: &App) -> Json {
     let st = &app.core.wm;
     json!({
         "connected": st.wm.is_some(),
-        "islands": st.islands.iter().map(|i| json!({"id": i.id, "name": i.name, "index": i.index})).collect::<Vec<_>>(),
+        "islands": st.islands.iter().map(|i| json!({"id": i.id, "name": i.name, "index": i.index, "layout": i.layout})).collect::<Vec<_>>(),
         "windows": st.windows.iter().map(|w| json!({
             "id": w.id, "app_id": w.app_id, "title": w.title, "pid": w.pid, "island": w.island,
             "at": [w.place.0, w.place.1], "size": [w.place.2, w.place.3],
+            "floating": w.floating, "fullscreen": w.fullscreen,
         })).collect::<Vec<_>>(),
         "focus": {"window": st.focus.0, "island": st.focus.1},
         "map": st.map,
@@ -333,7 +338,7 @@ impl Dispatch2<Wm, App> for GlobalData {
                     i.name = name;
                     i.index = index;
                 }
-                None => st.islands.push(Island { id, name, index }),
+                None => st.islands.push(Island { id, name, index, layout: String::new() }),
             },
             ev::Event::IslandRemoved { id } => st.islands.retain(|i| i.id != id),
             ev::Event::Window { id, app_id, title, pid, island } => {
@@ -345,7 +350,7 @@ impl Dispatch2<Wm, App> for GlobalData {
                         w.pid = pid;
                         w.island = island;
                     }
-                    None => st.windows.push(Window { id, app_id, title, pid, island, place: (0, 0, 0, 0) }),
+                    None => st.windows.push(Window { id, app_id, title, pid, island, ..Default::default() }),
                 }
                 if new {
                     window_new(app, id);
@@ -354,6 +359,17 @@ impl Dispatch2<Wm, App> for GlobalData {
             ev::Event::WindowPlace { id, x, y, width, height } => {
                 if let Some(w) = st.windows.iter_mut().find(|w| w.id == id) {
                     w.place = (x, y, width, height);
+                }
+            }
+            ev::Event::WindowState { id, floating, fullscreen } => {
+                if let Some(w) = st.windows.iter_mut().find(|w| w.id == id) {
+                    w.floating = floating != 0;
+                    w.fullscreen = fullscreen != 0;
+                }
+            }
+            ev::Event::IslandLayout { id, layout } => {
+                if let Some(i) = st.islands.iter_mut().find(|i| i.id == id) {
+                    i.layout = layout;
                 }
             }
             ev::Event::WindowClosed { id } => st.windows.retain(|w| w.id != id),

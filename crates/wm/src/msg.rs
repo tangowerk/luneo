@@ -47,6 +47,7 @@ struct Island {
     id: u32,
     name: String,
     index: u32,
+    layout: String,
 }
 
 #[derive(Default, Clone)]
@@ -57,6 +58,8 @@ struct Window {
     pid: i32,
     island: u32,
     place: (i32, i32, i32, i32),
+    floating: bool,
+    fullscreen: bool,
 }
 
 #[derive(Default)]
@@ -97,14 +100,16 @@ impl State {
         let islands: Vec<String> = self
             .islands
             .iter()
-            .map(|i| format!("{{\"id\":{},\"name\":{},\"index\":{}}}", i.id, esc(&i.name), i.index))
+            .map(|i| {
+                format!("{{\"id\":{},\"name\":{},\"index\":{},\"layout\":{}}}", i.id, esc(&i.name), i.index, esc(&i.layout))
+            })
             .collect();
         let windows: Vec<String> = self
             .windows
             .iter()
             .map(|w| {
                 format!(
-                    "{{\"id\":{},\"app_id\":{},\"title\":{},\"pid\":{},\"island\":{},\"x\":{},\"y\":{},\"w\":{},\"h\":{}}}",
+                    "{{\"id\":{},\"app_id\":{},\"title\":{},\"pid\":{},\"island\":{},\"x\":{},\"y\":{},\"w\":{},\"h\":{},\"floating\":{},\"fullscreen\":{}}}",
                     w.id,
                     esc(&w.app_id),
                     esc(&w.title),
@@ -113,7 +118,9 @@ impl State {
                     w.place.0,
                     w.place.1,
                     w.place.2,
-                    w.place.3
+                    w.place.3,
+                    w.floating,
+                    w.fullscreen
                 )
             })
             .collect();
@@ -145,7 +152,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
     ) {
         if let wl_registry::Event::Global { name, interface, version } = event {
             match interface.as_str() {
-                "luneo_wm_v1" => st.wm = Some(registry.bind(name, version.min(1), qh, ())),
+                "luneo_wm_v1" => st.wm = Some(registry.bind(name, version.min(2), qh, ())),
                 "zwlr_virtual_pointer_manager_v1" => st.vptr_mgr = Some(registry.bind(name, version.min(2), qh, ())),
                 "wl_seat" if st.seat.is_none() => st.seat = Some(registry.bind(name, 1, qh, ())),
                 _ => {}
@@ -173,6 +180,14 @@ impl Dispatch<LuneoWmV1, ()> for State {
             E::WindowPlace { id, x, y, width, height } => {
                 format!("{{\"event\":\"window_place\",\"id\":{id},\"x\":{x},\"y\":{y},\"w\":{width},\"h\":{height}}}")
             }
+            E::WindowState { id, floating, fullscreen } => format!(
+                "{{\"event\":\"window_state\",\"id\":{id},\"floating\":{},\"fullscreen\":{}}}",
+                *floating != 0,
+                *fullscreen != 0
+            ),
+            E::IslandLayout { id, layout } => {
+                format!("{{\"event\":\"island_layout\",\"id\":{id},\"layout\":{}}}", esc(layout))
+            }
             E::WindowClosed { id } => format!("{{\"event\":\"window_closed\",\"id\":{id}}}"),
             E::Focus { window, island } => format!("{{\"event\":\"focus\",\"window\":{window},\"island\":{island}}}"),
             E::Camera { output, x, y, width, height } => format!(
@@ -192,7 +207,7 @@ impl Dispatch<LuneoWmV1, ()> for State {
                     i.name = name;
                     i.index = index;
                 }
-                None => st.islands.push(Island { id, name, index }),
+                None => st.islands.push(Island { id, name, index, ..Default::default() }),
             },
             E::IslandRemoved { id } => st.islands.retain(|i| i.id != id),
             E::Window { id, app_id, title, pid, island } => {
@@ -211,6 +226,17 @@ impl Dispatch<LuneoWmV1, ()> for State {
             E::WindowPlace { id, x, y, width, height } => {
                 if let Some(w) = st.windows.iter_mut().find(|w| w.id == id) {
                     w.place = (x, y, width, height);
+                }
+            }
+            E::WindowState { id, floating, fullscreen } => {
+                if let Some(w) = st.windows.iter_mut().find(|w| w.id == id) {
+                    w.floating = floating != 0;
+                    w.fullscreen = fullscreen != 0;
+                }
+            }
+            E::IslandLayout { id, layout } => {
+                if let Some(i) = st.islands.iter_mut().find(|i| i.id == id) {
+                    i.layout = layout;
                 }
             }
             E::WindowClosed { id } => st.windows.retain(|w| w.id != id),

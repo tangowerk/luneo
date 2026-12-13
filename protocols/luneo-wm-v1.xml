@@ -15,7 +15,7 @@
     Windows and islands are named by ids luneo-wm assigns (never 0, never reused while it runs).
   </description>
 
-  <interface name="luneo_wm_v1" version="1">
+  <interface name="luneo_wm_v1" version="2">
     <request name="destroy" type="destructor"/>
 
     <request name="focus_window">
@@ -96,6 +96,44 @@
       <arg name="id" type="uint"/>
     </request>
 
+    <request name="set_floating" since="2">
+      <description summary="take a window off its island to float, or put it back (W4)">
+        state: 0 back on its island, 1 floating, 2 toggle. window 0: the focused one. A floating
+        window keeps its place in the world and its own size; back on its island it takes the
+        cell it left (or the nearest free one).
+      </description>
+      <arg name="window" type="uint"/>
+      <arg name="state" type="uint"/>
+    </request>
+
+    <request name="set_fullscreen" since="2">
+      <description summary="a window covers the output where the camera shows it (W4)">
+        state: 0 off, 1 on, 2 toggle. window 0: the focused one.
+      </description>
+      <arg name="window" type="uint"/>
+      <arg name="state" type="uint"/>
+    </request>
+
+    <request name="set_layout" since="2">
+      <description summary="an island's layout: islands (cells) or grid (tiles the view)">
+        layout: islands, grid or toggle. island 0: the island the camera is on.
+      </description>
+      <arg name="island" type="uint"/>
+      <arg name="layout" type="string"/>
+    </request>
+
+    <request name="bind_button" since="2">
+      <description summary="a pointer binding luneo-wm runs itself while the button is held">
+        mods as in bind; button: a linux input button code (BTN_LEFT 0x110). action: move (drag
+        the window under the pointer) or resize (the nearest corner follows the pointer). unbind
+        with the same id removes it.
+      </description>
+      <arg name="id" type="uint"/>
+      <arg name="mods" type="uint"/>
+      <arg name="button" type="uint"/>
+      <arg name="action" type="string"/>
+    </request>
+
     <event name="island">
       <description summary="an island appeared, was renamed or moved in the world order"/>
       <arg name="id" type="uint"/>
@@ -159,6 +197,19 @@
 
     <event name="bind_pressed">
       <arg name="id" type="uint"/>
+    </event>
+
+    <event name="window_state" since="2">
+      <description summary="a window's state: floating, fullscreen (sent after its window event)"/>
+      <arg name="id" type="uint"/>
+      <arg name="floating" type="uint"/>
+      <arg name="fullscreen" type="uint"/>
+    </event>
+
+    <event name="island_layout" since="2">
+      <description summary="an island's layout (islands or grid), sent after its island event"/>
+      <arg name="id" type="uint"/>
+      <arg name="layout" type="string"/>
     </event>
 
     <event name="done">
