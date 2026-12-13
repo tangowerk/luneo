@@ -282,7 +282,7 @@ pub fn storage_text(app: &App) -> (String, String, bool) {
     let why = match s("keyring").as_str() {
         "locked" => "your keyring is locked: encrypted at the next start once it is unlocked".to_string(),
         "absent" => "no keyring (Secret Service) found: luneo doctor shows what is missing".to_string(),
-        "error" => format!("keyring: {}", s("error")),
+        "error" => s("error"),
         _ if !s("error").is_empty() => s("error"),
         _ => "readable by anyone with access to your files".to_string(),
     };

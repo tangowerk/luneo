@@ -350,7 +350,8 @@ impl Store {
             let p = if deleted { "🚫 deleted".to_string() } else { preview(&kind, &text, secs) };
             c.preview = if c.group && !mine && !sender.is_empty() {
                 let who = self.name_of(&sender);
-                let first = who.split_whitespace().next().unwrap_or("").to_string();
+                // First names only; a neutral label ("Member Y6") stays whole, or unknown members look alike.
+                let first = if who.starts_with(MEMBER) { who.clone() } else { who.split_whitespace().next().unwrap_or("").to_string() };
                 if first.is_empty() { p } else { format!("{first}: {p}") }
             } else {
                 p

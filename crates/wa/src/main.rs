@@ -621,7 +621,10 @@ async fn open_stores(sh: &Arc<Shared>) {
         if let crypt::Keyring::Error(e) = &kr {
             eprintln!("luneo-wa: keyring: {e}");
         }
-        let prep = crypt::prepare(&dir, kr.key());
+        let mut prep = crypt::prepare(&dir, kr.key());
+        if let crypt::Keyring::Error(e) = &kr {
+            prep.error.get_or_insert_with(|| format!("keyring: {e}"));
+        }
         (kr, prep)
     })
     .await
@@ -682,6 +685,13 @@ fn wipe(dir: &Path) {
     }
     for sub in ["media", "thumbs"] {
         let _ = std::fs::remove_dir_all(dir.join(sub));
+    }
+    // Leftovers of a conversion and the demo's media files.
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let n = e.file_name().to_string_lossy().to_string();
+        if n.contains(".enc-tmp") || n.starts_with("demo-") || n.starts_with("session.db") || n.starts_with("chats.db") {
+            let _ = std::fs::remove_file(e.path());
+        }
     }
 }
 
