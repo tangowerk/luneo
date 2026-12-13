@@ -12,7 +12,7 @@ position = "1080x1440"
 scale = 1.5
 
 [[output]]
-name = "desc:iiyama Corporation PL3493WQ 000000000000"
+name = "desc:Example Corp PL0000 000000000000"
 mode = "3440x1440@120"
 position = "0x0"
 scale = 1
@@ -35,7 +35,7 @@ dim_strength = 1
 [[window_rule]]
 name = "wow"
 match = { app_id = "^steam_app_battlenet$", title = "World of Warcraft" }
-output = "desc:iiyama Corporation PL3493WQ 000000000000"
+output = "desc:Example Corp PL0000 000000000000"
 fullscreen = true
 
 [[window_rule]]
@@ -144,13 +144,13 @@ fn patterns_match_the_whole_string() {
 #[test]
 fn monitors_by_connector_or_description() {
     let c = parse(FULL).unwrap();
-    let iiyama = ("iiyama Corporation", "PL3493WQ", "000000000000");
-    assert!(output_matches("desc:iiyama Corporation PL3493WQ 000000000000", "DP-2", iiyama.0, iiyama.1, iiyama.2));
-    assert!(output_matches("desc:iiyama Corporation PL3493WQ", "DP-2", iiyama.0, iiyama.1, iiyama.2), "prefix");
-    assert!(!output_matches("desc:Dell", "DP-2", iiyama.0, iiyama.1, iiyama.2));
-    assert!(!output_matches("desc:", "DP-2", iiyama.0, iiyama.1, iiyama.2));
+    let wide = ("Example Corp", "PL0000", "000000000000");
+    assert!(output_matches("desc:Example Corp PL0000 000000000000", "DP-2", wide.0, wide.1, wide.2));
+    assert!(output_matches("desc:Example Corp PL0000", "DP-2", wide.0, wide.1, wide.2), "prefix");
+    assert!(!output_matches("desc:Dell", "DP-2", wide.0, wide.1, wide.2));
+    assert!(!output_matches("desc:", "DP-2", wide.0, wide.1, wide.2));
     assert!(output_matches("DP-2", "DP-2", "", "", ""));
-    assert_eq!(c.output_for("DP-2", iiyama.0, iiyama.1, iiyama.2).map(|o| o.scale), Some(Some(1.0)));
+    assert_eq!(c.output_for("DP-2", wide.0, wide.1, wide.2).map(|o| o.scale), Some(Some(1.0)));
     assert_eq!(c.output_for("eDP-1", "BOE", "0x0BCA", "").map(|o| o.name.as_str()), Some("eDP-1"));
     assert!(c.output_for("DP-3", "Dell", "U2720Q", "").is_none());
     assert_eq!(description("BOE", " 0x0BCA ", ""), "BOE 0x0BCA");
