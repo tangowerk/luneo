@@ -108,6 +108,8 @@ fn bad_values() {
         ("[[output]]\nname = \"\"\n", "name is empty"),
         ("[[output]]\nname = \"DP-1\"\n[[output]]\nname = \"DP-1\"\n", "second entry"),
         ("[look]\ndim_strength = 2\n", "dim_strength"),
+        ("[look]\ngap = 201\n", "gap 201"),
+        ("[look]\ngap_out = 5000\n", "gap_out 5000"),
         ("[[window_rule]]\nname = \"x\"\nmatch = { app_id = \"(\" }\n", "regex"),
         ("[[window_rule]]\nname = \"x\"\nmatch = {}\n", "app_id or title"),
         ("[[window_rule]]\nname = \"x\"\n", "match"),

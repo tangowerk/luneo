@@ -414,6 +414,9 @@ pub fn default_path() -> PathBuf {
     base.join("luneo").join("luneo.toml")
 }
 
+/// The largest `gap` / `gap_out` (px): more leaves no room for the windows.
+pub const MAX_GAP: u32 = 200;
+
 impl WmConfig {
     pub fn validate(&self) -> Result<(), Error> {
         let err = |s: String| Err(Error(format!("luneo.toml: {s}")));
@@ -427,6 +430,11 @@ impl WmConfig {
             }
             if let Some(s) = o.scale.filter(|s| !(s.is_finite() && (0.25..=10.0).contains(s))) {
                 return err(format!("{at}: scale {s} is outside 0.25 … 10"));
+            }
+        }
+        for (key, v) in [("gap", self.look.gap), ("gap_out", self.look.gap_out)] {
+            if v > MAX_GAP {
+                return err(format!("[look]: {key} {v} is above {MAX_GAP}"));
             }
         }
         if !(0.0..=1.0).contains(&self.look.dim_strength) {
