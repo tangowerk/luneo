@@ -119,6 +119,8 @@ struct Ask {
     handle: String,
     what: AskFor,
     choices: Vec<Choice>,
+    /// When the question appeared: a pick right after it (a stray Enter) doesn't count.
+    shown: std::time::Instant,
 }
 
 #[derive(Default)]
@@ -130,10 +132,22 @@ pub struct Portal {
     ask: Option<Ask>,
     /// PickColor / region requests waiting for the overlay, and Start replies waiting for nodes.
     waiting: HashMap<String, Message>,
+    /// Requests granted but not answered yet (region being drawn, stream starting): handle →
+    /// session ("" for a screenshot). Request.Close ends them.
+    pending: HashMap<String, String>,
+    /// The unique bus name of xdg-desktop-portal (the owner of org.freedesktop.portal.Desktop):
+    /// the only caller accepted on the impl interfaces.
+    frontend: Option<String>,
     next: u64,
     /// Requests answered (introspection).
     answered: u64,
+    /// Calls refused (not from the frontend, or input while luneo asks something).
+    refused: u64,
 }
+
+const FRONTEND: &str = "org.freedesktop.portal.Desktop";
+/// A pick this soon after the question appeared is ignored (an Enter meant for something else).
+const GRACE: Duration = Duration::from_millis(300);
 
 /// Whether a request waits for the user's choice (agents may not act meanwhile).
 pub fn choosing(app: &App) -> bool {
@@ -174,6 +188,12 @@ pub fn start(app: &mut App) {
             return;
         }
     }
+    // The frontend's name: who may call, and when it goes, everything it asked for ends.
+    let rule = MatchRule::new_signal("org.freedesktop.DBus", "NameOwnerChanged").with_sender("org.freedesktop.DBus");
+    if let Err(e) = conn.add_match_no_cb(&rule.match_str()) {
+        eprintln!("luneod: portal: NameOwnerChanged: {e}");
+    }
+    app.cap.portal.frontend = name_owner(&conn, FRONTEND);
     let fd = conn.channel().watch().fd;
     let res = app.handle().insert_source(Generic::new(Fd(fd), Interest::READ, Mode::Level), |_, _, app: &mut App| {
         let Some(c) = &app.cap.portal.conn else { return Ok(PostAction::Remove) };
@@ -206,6 +226,50 @@ fn pump(app: &mut App) {
             handle(app, m);
         }
     }
+}
+
+fn name_owner(conn: &LocalConnection, name: &str) -> Option<String> {
+    let p = conn.with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", Duration::from_secs(1));
+    p.method_call::<(String,), _, _, _>("org.freedesktop.DBus", "GetNameOwner", (name,)).ok().map(|(o,)| o)
+}
+
+/// Whether `m` comes from the portal frontend (asked again when the cached owner doesn't match:
+/// the frontend may have started after luneod).
+fn from_frontend(app: &mut App, m: &Message) -> bool {
+    let Some(sender) = m.sender().map(|s| s.to_string()) else { return false };
+    if app.cap.portal.frontend.as_deref() == Some(sender.as_str()) {
+        return true;
+    }
+    let owner = app.cap.portal.conn.as_ref().and_then(|c| name_owner(c, FRONTEND));
+    app.cap.portal.frontend = owner;
+    app.cap.portal.frontend.as_deref() == Some(sender.as_str())
+}
+
+/// The frontend went away (or was replaced): nothing it asked for may go on.
+fn frontend_gone(app: &mut App) {
+    let sessions: Vec<String> = app.cap.portal.sessions.keys().cloned().collect();
+    for s in sessions {
+        close_session(app, &s, false);
+    }
+    app.cap.portal.pending.clear();
+    app.cap.portal.waiting.clear();
+    if app.cap.portal.ask.take().is_some() {
+        crate::palette::close(app);
+    }
+}
+
+fn signal(app: &mut App, m: &Message) {
+    if m.member().as_deref() != Some("NameOwnerChanged") || m.interface().as_deref() != Some("org.freedesktop.DBus") {
+        return;
+    }
+    let Ok((name, old, new)) = m.read3::<String, String, String>() else { return };
+    if name != FRONTEND {
+        return;
+    }
+    if !old.is_empty() && app.cap.portal.frontend.as_deref() == Some(old.as_str()) {
+        frontend_gone(app);
+    }
+    app.cap.portal.frontend = (!new.is_empty()).then_some(new);
 }
 
 fn send(app: &App, m: Message) {
@@ -251,12 +315,24 @@ fn props(iface: &str) -> PropMap {
 }
 
 fn handle(app: &mut App, m: Message) {
+    if m.msg_type() == MessageType::Signal {
+        return signal(app, &m);
+    }
     if m.msg_type() != MessageType::MethodCall {
         return;
     }
     let member = m.member().map(|s| s.to_string()).unwrap_or_default();
     let iface = m.interface().map(|s| s.to_string()).unwrap_or_default();
     let path = m.path().map(|s| s.to_string()).unwrap_or_default();
+    // Only xdg-desktop-portal may use the backend: anyone else could skip its permission checks
+    // (permission_store_checked) or drive another app's session.
+    if iface.starts_with("org.freedesktop.impl.portal.") && !from_frontend(app, &m) {
+        app.cap.portal.refused += 1;
+        if !m.get_no_reply() {
+            send(app, error(&m, "org.freedesktop.DBus.Error.AccessDenied", "only xdg-desktop-portal may call this"));
+        }
+        return;
+    }
     let r: Result<Option<Message>, String> = match (iface.as_str(), member.as_str()) {
         ("org.freedesktop.DBus.Peer", "Ping") => Ok(Some(m.method_return())),
         ("org.freedesktop.DBus.Properties", "Get") => {
@@ -367,8 +443,10 @@ fn ask(app: &mut App, msg: Message, handle: String, what: AskFor, title: String,
     let items: Vec<(String, String)> = rows.iter().map(|(_, t, d)| (t.clone(), d.clone())).collect();
     let choices = rows.into_iter().map(|(c, _, _)| c).collect();
     crate::palette::open(app, None);
-    app.cap.portal.ask = Some(Ask { id, msg, handle, what, choices });
-    crate::palette::open_portal(app, &title, items, id);
+    app.cap.portal.ask = Some(Ask { id, msg, handle, what, choices, shown: std::time::Instant::now() });
+    // "Don't allow" (the last row) is selected: Enter alone never shares anything.
+    let last = items.len() - 1;
+    crate::palette::open_portal(app, &title, items, id, last);
     super::control::later(app, ASK_TIMEOUT, move |app| {
         if app.cap.portal.ask.as_ref().is_some_and(|a| a.id == id) {
             let a = app.cap.portal.ask.take().expect("asked");
@@ -378,39 +456,54 @@ fn ask(app: &mut App, msg: Message, handle: String, what: AskFor, title: String,
     });
 }
 
-/// A row was picked (Run::Portal).
-pub fn picked(app: &mut App, id: u64, i: usize) {
-    let Some(a) = app.cap.portal.ask.take_if(|a| a.id == id) else { return };
+/// A row was picked (Run::Portal). Returns whether the panel closes (false: a pick within
+/// [`GRACE`] of the question, ignored).
+pub fn picked(app: &mut App, id: u64, i: usize) -> bool {
+    if app.cap.portal.ask.as_ref().is_some_and(|a| a.id == id && a.shown.elapsed() < GRACE) {
+        return false;
+    }
+    let Some(a) = app.cap.portal.ask.take_if(|a| a.id == id) else { return true };
     let choice = a.choices.get(i).cloned().unwrap_or(Choice::No);
     match choice {
         Choice::No => reply(app, a.msg, CANCELLED, PropMap::new()),
         Choice::Region => {
-            // The overlay draws the region; its area comes back here.
-            let Ask { msg, what, .. } = a;
-            let msg = Rc::new(RefCell::new(Some(msg)));
-            let m2 = msg.clone();
-            app.cap.on_area = Some(Box::new(move |app, area| {
-                if let Some(m) = msg.borrow_mut().take() {
-                    granted(app, m, what, area_choice(area));
-                }
-            }));
-            app.cap.on_cancel = Some(Box::new(move |app| {
-                if let Some(m) = m2.borrow_mut().take() {
-                    reply(app, m, CANCELLED, PropMap::new());
-                }
-            }));
+            let Ask { msg, what, handle, .. } = a;
+            app.cap.portal.pending.insert(handle.clone(), String::new());
             // Later, once the panel has gone: the overlay takes the keyboard.
-            super::control::later(app, Duration::from_millis(150), |app| {
-                if let Err(e) = super::start(app, super::Mode::Shot, super::Target::Select, 0) {
-                    eprintln!("luneod: portal: region: {e}");
-                    if let Some(f) = app.cap.on_cancel.take() {
-                        f(app);
-                    }
-                }
-            });
+            super::control::later(app, Duration::from_millis(150), move |app| region(app, msg, what, handle));
         }
-        c => granted(app, a.msg, a.what, Some(c_to_pick(c))),
+        c => granted(app, a.msg, a.what, &a.handle, Some(c_to_pick(c))),
     }
+    true
+}
+
+/// "A region…": the capture overlay draws it; its area comes back here.
+fn region(app: &mut App, msg: Message, what: AskFor, handle: String) {
+    if !app.cap.portal.pending.contains_key(&handle) {
+        // Request.Close meanwhile.
+        return reply(app, msg, OTHER, PropMap::new());
+    }
+    // start() may cancel an open overlay first (firing its hooks): ours go in after it.
+    if let Err(e) = super::start(app, super::Mode::Shot, super::Target::Select, 0) {
+        eprintln!("luneod: portal: region: {e}");
+        app.cap.portal.pending.remove(&handle);
+        return reply(app, msg, OTHER, PropMap::new());
+    }
+    let msg = Rc::new(RefCell::new(Some(msg)));
+    let m2 = msg.clone();
+    let (h1, h2) = (handle.clone(), handle);
+    app.cap.on_area = Some(Box::new(move |app, area| {
+        app.cap.portal.pending.remove(&h1);
+        if let Some(m) = msg.borrow_mut().take() {
+            granted(app, m, what, &h1, area_choice(area));
+        }
+    }));
+    app.cap.on_cancel = Some(Box::new(move |app| {
+        app.cap.portal.pending.remove(&h2);
+        if let Some(m) = m2.borrow_mut().take() {
+            reply(app, m, CANCELLED, PropMap::new());
+        }
+    }));
 }
 
 /// What the user picked, ready to share.
@@ -453,7 +546,19 @@ fn close_request(app: &mut App, handle: &str) {
         crate::palette::close(app);
     }
     if let Some(m) = app.cap.portal.waiting.remove(handle) {
+        // PickColor: the overlay goes too (its cancel hook finds nothing left to answer).
+        app.cap.on_color = None;
+        super::cancel(app);
         reply(app, m, OTHER, PropMap::new());
+    }
+    if let Some(session) = app.cap.portal.pending.remove(handle) {
+        if session.is_empty() {
+            // A region being drawn: close the overlay (its cancel hook answers).
+            super::cancel(app);
+        } else {
+            // A stream starting: its process goes with the session.
+            close_session(app, &session, false);
+        }
     }
 }
 
@@ -463,6 +568,13 @@ fn close_request(app: &mut App, handle: &str) {
 fn start_session(app: &mut App, m: &Message, ret: Message, remote: bool) -> Result<Option<Message>, String> {
     let (handle, session, _app_id, _parent): (dbus::Path, dbus::Path, String, String) = m.read4().map_err(|e| e.to_string())?;
     let (handle, session) = (handle.to_string(), session.to_string());
+    if let Some(why) = super::control::sealed(app) {
+        eprintln!("luneod: portal: refused while {why}");
+        let mut ret = ret;
+        ret = ret.append2(OTHER, PropMap::new());
+        app.cap.portal.answered += 1;
+        return Ok(Some(ret));
+    }
     let s = app.cap.portal.sessions.get(&session).ok_or("no such session")?;
     let (types, app_id, devices) = (s.types, s.app_id.clone(), s.devices);
     let who = who(&app_id);
@@ -488,18 +600,18 @@ fn devices_text(d: u32) -> &'static str {
 }
 
 /// The user said yes (or chose a region): start what was asked for.
-fn granted(app: &mut App, m: Message, what: AskFor, pick: Option<Pick>) {
+fn granted(app: &mut App, m: Message, what: AskFor, handle: &str, pick: Option<Pick>) {
     let Some(pick) = pick else { return reply(app, m, CANCELLED, PropMap::new()) };
     match what {
         AskFor::Screenshot => shoot(app, m, pick),
         AskFor::Access => reply(app, m, OK, PropMap::new()),
         AskFor::Start(session) => {
             let Some(s) = app.cap.portal.sessions.get_mut(&session) else { return reply(app, m, OTHER, PropMap::new()) };
-            s.started = true;
             let cursor = s.cursor == 2;
             let remote = s.remote;
             let devices = s.devices;
             if matches!(pick, Pick::Control) {
+                s.started = true;
                 let mut res = PropMap::new();
                 res.insert("devices".into(), v(devices));
                 return reply(app, m, OK, res);
@@ -507,6 +619,8 @@ fn granted(app: &mut App, m: Message, what: AskFor, pick: Option<Pick>) {
             let Some(stream) = stream_for(app, &pick) else { return reply(app, m, OTHER, PropMap::new()) };
             let args = cast_args(&pick, cursor);
             let sess = session.clone();
+            let handle = handle.to_string();
+            app.cap.portal.pending.insert(handle.clone(), session.clone());
             let m = Rc::new(RefCell::new(Some(m)));
             portalcast::spawn(
                 app,
@@ -514,7 +628,13 @@ fn granted(app: &mut App, m: Message, what: AskFor, pick: Option<Pick>) {
                 args,
                 Box::new(move |app, r| {
                     let Some(m) = m.borrow_mut().take() else { return };
+                    let live = app.cap.portal.pending.remove(&handle).is_some() && app.cap.portal.sessions.contains_key(&sess);
                     match r {
+                        Ok(_) if !live => {
+                            // Request.Close or the session went meanwhile.
+                            portalcast::stop_session(app, &sess);
+                            reply(app, m, OTHER, PropMap::new());
+                        }
                         Ok(node) => {
                             let mut st = stream.clone();
                             st.node = node;
@@ -524,6 +644,7 @@ fn granted(app: &mut App, m: Message, what: AskFor, pick: Option<Pick>) {
                             sp.insert("source_type".into(), v(st.kind));
                             if let Some(s) = app.cap.portal.sessions.get_mut(&sess) {
                                 s.streams.push(st.clone());
+                                s.started = true;
                             }
                             let mut res = PropMap::new();
                             res.insert("streams".into(), v(vec![(node, sp)]));
@@ -545,6 +666,10 @@ fn granted(app: &mut App, m: Message, what: AskFor, pick: Option<Pick>) {
 }
 
 fn stream_for(app: &App, pick: &Pick) -> Option<Stream> {
+    stream_of(app, pick).filter(|s| s.size.0 > 0 && s.size.1 > 0 && s.crop.is_none_or(|c| c.2 > 0 && c.3 > 0))
+}
+
+fn stream_of(app: &App, pick: &Pick) -> Option<Stream> {
     let outs = super::outputs(app);
     match pick {
         Pick::Output(n) => {
@@ -623,6 +748,12 @@ fn notify(app: &mut App, m: &Message, member: &str) {
     let _opts: PropMap = it.read().unwrap_or_default();
     let Some(s) = app.cap.portal.sessions.get(&session) else { return };
     if !s.started || !s.remote {
+        return;
+    }
+    // Remote input must not answer luneo's own questions (portal choice, confirmations, polkit,
+    // the lock screen) or draw in the capture overlay.
+    if super::control::blocked(app, true).is_some() || app.cap.sel.is_some() {
+        app.cap.portal.refused += 1;
         return;
     }
     let devices = s.devices;
@@ -717,7 +848,7 @@ fn absolute(app: &mut App, session: &str, node: u32, x: f64, y: f64, t: u32) {
             None => return,
         }
     };
-    let (gx, gy) = (ox + x.clamp(0.0, st.size.0 as f64 - 1.0), oy + y.clamp(0.0, st.size.1 as f64 - 1.0));
+    let (gx, gy) = (ox + clamp_in(x, st.size.0), oy + clamp_in(y, st.size.1));
     let outs = super::outputs(app);
     let Some(o) = outs.iter().find(|o| o.contains(gx, gy)).cloned() else { return };
     let p = match app.cap.portal.sessions.get(session).and_then(|s| s.ptrs.get(&o.name)).cloned() {
@@ -737,6 +868,12 @@ fn absolute(app: &mut App, session: &str, node: u32, x: f64, y: f64, t: u32) {
     let py = (((gy - o.y) * o.scale).round().max(0.0) as u32).min(eh - 1);
     p.motion_absolute(t, px, py, ew, eh);
     p.frame();
+}
+
+/// `v` inside 0..len (never panics: a NaN or an empty length gives 0).
+fn clamp_in(v: f64, len: i32) -> f64 {
+    let max = (len as f64 - 1.0).max(0.0);
+    if v.is_nan() { 0.0 } else { v.clamp(0.0, max) }
 }
 
 /// The session's keyboard: the default keymap (XKB_DEFAULT_* as luneo-wm uses it).
@@ -798,6 +935,10 @@ fn keysym_code(app: &mut App, session: &str, sym: u32) -> Option<u32> {
 fn screenshot(app: &mut App, m: &Message, ret: Message) -> Result<Option<Message>, String> {
     let (handle, app_id, _parent, opts): (dbus::Path, String, String, PropMap) = m.read4().map_err(|e| e.to_string())?;
     let handle = handle.to_string();
+    if super::control::sealed(app).is_some() {
+        app.cap.portal.answered += 1;
+        return Ok(Some(ret.append2(OTHER, PropMap::new())));
+    }
     let flag = |k: &str| dbus::arg::prop_cast::<bool>(&opts, k).copied().unwrap_or(false);
     // Non-interactive and already allowed (the frontend asked through Access or its permission
     // store): the focused screen, without a second question.
@@ -869,6 +1010,10 @@ fn access(app: &mut App, m: &Message, ret: Message) -> Result<Option<Message>, S
     let subtitle: String = it.read().unwrap_or_default();
     let _body: String = it.read().unwrap_or_default();
     let opts: PropMap = it.read().unwrap_or_default();
+    if super::control::sealed(app).is_some() {
+        app.cap.portal.answered += 1;
+        return Ok(Some(ret.append2(OTHER, PropMap::new())));
+    }
     let grant = dbus::arg::prop_cast::<String>(&opts, "grant_label").cloned().unwrap_or_else(|| "Allow".into());
     let title = if title.is_empty() { format!("{} asks for access", who(&app_id)) } else { title };
     let rows = vec![(Choice::Control, grant, subtitle)];
@@ -879,8 +1024,12 @@ fn access(app: &mut App, m: &Message, ret: Message) -> Result<Option<Message>, S
 fn pick_color(app: &mut App, m: &Message, ret: Message) -> Result<Option<Message>, String> {
     let (handle, _app_id, _parent, _opts): (dbus::Path, String, String, PropMap) = m.read4().map_err(|e| e.to_string())?;
     let handle = handle.to_string();
+    if super::control::sealed(app).is_some() {
+        app.cap.portal.answered += 1;
+        return Ok(Some(ret.append2(OTHER, PropMap::new())));
+    }
     app.cap.portal.waiting.insert(handle.clone(), ret);
-    let h1 = handle.clone();
+    let (h1, h2) = (handle.clone(), handle.clone());
     app.cap.on_color = Some(Box::new(move |app, c| {
         if let Some(m) = app.cap.portal.waiting.remove(&h1) {
             let mut res = PropMap::new();
@@ -897,6 +1046,9 @@ fn pick_color(app: &mut App, m: &Message, ret: Message) -> Result<Option<Message
     let on_cancel = app.cap.on_cancel.take();
     if let Err(e) = super::start(app, super::Mode::Color, super::Target::Select, 0) {
         eprintln!("luneod: portal: colour: {e}");
+        let m = app.cap.portal.waiting.remove(&h2).expect("inserted above");
+        reply(app, m, OTHER, PropMap::new());
+        return Ok(None);
     }
     // start() may cancel an open overlay first (which would fire the hooks): set them after.
     app.cap.on_color = on_color;
@@ -914,6 +1066,24 @@ pub fn state(app: &App) -> Json {
             "streams": s.streams.iter().map(|st| json!({"node": st.node, "output": st.output, "window": st.window, "size": [st.size.0, st.size.1]})).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
         "answered": p.answered,
+        "refused": p.refused,
+        "frontend": p.frontend,
+        "pending": p.pending.len(),
         "casts": portalcast::count(app),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clamp_in;
+
+    #[test]
+    fn clamp_never_panics() {
+        assert_eq!(clamp_in(5.0, 0), 0.0);
+        assert_eq!(clamp_in(-3.0, 0), 0.0);
+        assert_eq!(clamp_in(f64::NAN, 100), 0.0);
+        assert_eq!(clamp_in(150.0, 100), 99.0);
+        assert_eq!(clamp_in(-1.0, 100), 0.0);
+        assert_eq!(clamp_in(42.5, 100), 42.5);
+    }
 }

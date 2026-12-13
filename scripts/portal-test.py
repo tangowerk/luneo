@@ -4,13 +4,13 @@
     scripts/portal-test.py serve                  start xdg-desktop-portal on the wm guest's bus
                                                   (transient unit, luneo's portal files from contrib/)
     scripts/portal-test.py unserve                stop it
-    scripts/portal-test.py cast [monitor|window] [--frames DIR] [--n N] [--cursor]
+    scripts/portal-test.py cast [monitor|window] [--frames DIR|fake] [--n N] [--cursor] [--close-after S]
                                                   ScreenCast: asks, waits for the choice in the guest
                                                   panel, then pulls N frames through the portal's
                                                   PipeWire remote into DIR (PNG) with gst-launch
     scripts/portal-test.py shot                   Screenshot: prints the uri
     scripts/portal-test.py color                  PickColor: prints the colour
-    scripts/portal-test.py remote [--move X,Y] [--click] [--type TEXT]
+    scripts/portal-test.py remote [--move X,Y] [--click] [--type TEXT] [--wait S]
                                                   RemoteDesktop (+ ScreenCast of a monitor): moves
                                                   the pointer to X,Y of the stream (default 100,100),
                                                   clicks there, types TEXT (ASCII letters)
@@ -94,8 +94,9 @@ class Client:
         self.n += 1
         return f"luneotest{os.getpid()}_{self.n}"
 
-    def request(self, iface, method, args_fmt, args, timeout=150):
-        """Calls a portal method with a handle_token and waits for its Response."""
+    def request(self, iface, method, args_fmt, args, timeout=150, close_after=None):
+        """Calls a portal method with a handle_token and waits for its Response. close_after: the
+        client gives up after that many seconds (Request.Close) instead of waiting."""
         tok = self.token()
         handle = f"/org/freedesktop/portal/desktop/request/{self.sender}/{tok}"
         out = {}
@@ -110,6 +111,13 @@ class Client:
         args[-1] = dict(args[-1], handle_token=GLib.Variant("s", tok))
         self.bus.call_sync(DEST, PATH, iface, method, GLib.Variant(args_fmt, tuple(args)), None, 0, 5000, None)
         tid = GLib.timeout_add_seconds(timeout, lambda: self.loop.quit() or False)
+        if close_after is not None:
+            def close():
+                self.bus.call_sync(DEST, handle, "org.freedesktop.portal.Request", "Close", None, None, 0, 5000, None)
+                out["code"], out["results"] = "closed", {}
+                self.loop.quit()
+                return False
+            GLib.timeout_add(int(close_after * 1000), close)
         self.loop.run()
         if "code" in out:
             GLib.source_remove(tid)
@@ -164,7 +172,9 @@ def cast(argv):
         sys.exit(f"SelectSources: response {code}")
     print(json.dumps({"asking": True}), flush=True)
     t0 = time.monotonic()
-    code, res = c.request("org.freedesktop.portal.ScreenCast", "Start", "(osa{sv})", [s, "", {}])
+    close_after = float(argv[argv.index("--close-after") + 1]) if "--close-after" in argv else None
+    code, res = c.request("org.freedesktop.portal.ScreenCast", "Start", "(osa{sv})", [s, "", {}],
+                          close_after=close_after)
     out = {"response": code, "waited": round(time.monotonic() - t0, 2)}
     if code == 0:
         streams = res.get("streams", [])
@@ -207,6 +217,9 @@ def remote(argv):
     print(json.dumps({"asking": True, "select": [code, code2]}), flush=True)
     code, res = c.request(rd, "Start", "(osa{sv})", [s, "", {}])
     out = {"response": code, "devices": res.get("devices"), "streams": [n for n, _ in res.get("streams", [])]}
+    if code == 0 and "--wait" in argv:
+        print(json.dumps(out), flush=True)
+        time.sleep(float(argv[argv.index("--wait") + 1]))
     if code == 0 and out["streams"]:
         node = out["streams"][0]
         c.bus.call_sync(DEST, PATH, rd, "NotifyPointerMotionAbsolute",

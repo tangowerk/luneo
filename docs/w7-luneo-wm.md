@@ -9,7 +9,8 @@ is unchanged (capture there still goes through Hyprland's protocols).
 
 - `ext-image-capture-source-v1` with output sources and foreign-toplevel sources,
   `ext-image-copy-capture-v1` (sessions, frames, damage, cursor sessions) and
-  `ext-foreign-toplevel-list-v1` (`crates/wm/src/capture.rs`, `toplevels.rs`).
+  `ext-foreign-toplevel-list-v1` (`crates/wm/src/capture.rs`, `toplevels.rs`; the list names
+  every window and title, so it is privileged like capture).
 - Toplevel identifiers are luneo's window ids as luneod names them (`0x<id hex>`), so
   `luneo_wm_v1` ids, luneod addresses and capture sources line up without a lookup table.
 - Buffers: shm (XRGB8888, ARGB8888) and dmabuf (ARGB/XRGB/ABGR/XBGR of the renderer's render
@@ -34,8 +35,10 @@ Only luneo's own programs: the capture globals are privileged like the virtual k
 (`privileged::may_capture`): the client's executable is `luneod`, `luneo-rec` or `luneo-cast` and
 it runs in a cgroup of a unit that runs luneod (`luneod`, `luneod-dev`, the wm guest units), or
 it is luneo-wm's own child. luneo-rec and luneo-cast are children of luneod and inherit its
-cgroup, so they pass in every way luneod is started. `LUNEO_WM_CAPTURE_ANY=1` opens the globals
-to every client (tests only: `grim`, a gst pipeline).
+cgroup, so they pass in every way luneod is started. Test switches open them to every client:
+`LUNEO_WM_CAPTURE_ANY=1` (capture and the toplevel list: `grim`, a gst pipeline) and
+`LUNEO_WM_DATA_CONTROL_ANY=1` (the clipboard: `wl-paste`). Both are honoured only by a nested
+luneo-wm (the guests, `privileged::test_switch`), never on DRM.
 
 Other apps get the screen only through the portal (below), after the user chose in luneo's
 panel.
@@ -68,7 +71,10 @@ for the rest. luneo-wm exports `XDG_CURRENT_DESKTOP=luneo` (W5), so the frontend
   brings its own loop and threads, and its real-time work (60 frames/s of copies) must not stall
   luneod's UI loop or take luneod down with it. luneo-cast captures through
   ext-image-copy-capture (privileged by name + luneod's cgroup, see above) and publishes a
-  `Video/Source` node (BGRx, memfd buffers it allocates itself). It dies with luneod
+  node (BGRx, memfd buffers it allocates itself) of class `Stream/Output/Video`, not
+  `Video/Source`: WirePlumber chooses its default video source (what a camera app opens) among
+  `Video/Source` nodes only, and a shared screen must never become that. Portal clients link to
+  the node id (a defined target), which works for streams. It dies with luneod
   (`PR_SET_PDEATHSIG` set by luneod before exec and by luneo-cast itself, plus "parent already
   gone" check and EOF on stdin) and with its session (Session.Close → `stop` on stdin, SIGTERM).
   A stream whose source goes away (window closed) ends its process; luneod then closes the
@@ -79,18 +85,33 @@ for the rest. luneo-wm exports `XDG_CURRENT_DESKTOP=luneo` (W5), so the frontend
 - ScreenCast/RemoteDesktop `Start`, interactive `Screenshot` and `AccessDialog` open the panel
   with a question and one row per choice: every screen, "A region…" (drawn with the capture
   overlay; the stream is that rectangle of the output), every window (also on hidden islands),
-  and "Don't allow". Enter on a row is the approval; Esc, closing the panel, opening another
-  panel mode or query, or 120 s without an answer is "no" (response 1).
+  and "Don't allow", which is selected: Enter alone never shares anything, and a pick in the
+  first 300 ms after the question appeared is ignored (an Enter meant for something else).
+  Enter on another row is the approval; Esc, closing the panel, opening another panel mode or
+  query, or 120 s without an answer is "no" (response 1).
 - Agents can't answer it: while a question waits, agent mouse/keyboard input is refused
   (`control::blocked`), `panel.type` refuses, and the rows are no registry actions (no MCP
   `run`). `panel_show` with a query replaces the question and so cancels it.
+- Only xdg-desktop-portal may call the backend: every `org.freedesktop.impl.portal.*` call
+  (Start, Notify*, Session.Close …) must come from the unique name owning
+  `org.freedesktop.portal.Desktop`, else AccessDenied. Otherwise any program on the session bus
+  could claim `permission_store_checked` or inject input into another app's session. When the
+  frontend goes away (NameOwnerChanged), every session, its streams and devices end.
+- The client giving up (Request.Close) ends what it asked for at every stage: the question, the
+  region overlay, a stream still starting (its luneo-cast is stopped), PickColor's overlay.
+- A session counts as started only once its stream runs (or, RemoteDesktop alone, once allowed):
+  a failed Start allows no input.
+- While the screen is locked or a polkit dialog is up (`control::sealed`) new requests are
+  refused (response 2).
 - A non-interactive screenshot (`interactive=false`) goes through the frontend's permission
   check: the first time it asks with `AccessDialog` (in the panel), afterwards its permission
   store answers and luneod takes the focused output without a second question.
 - RemoteDesktop: keyboard and pointer only (no touch), injected through luneo-wm's virtual
   pointer (absolute motion per stream: the stream's output, or the window's current place) and a
   virtual keyboard with the default keymap (keycodes and keysyms). Devices are dropped with the
-  session. RemoteDesktop without ScreenCast offers only "Allow control of …".
+  session. RemoteDesktop without ScreenCast offers only "Allow control of …". Remote input is
+  dropped while luneo itself asks or shows something it must not answer: a portal question, an
+  AI confirmation, polkit, the lock screen (`control::blocked`), or the capture overlay.
 - No restore tokens yet (`persist_mode` 0): every session asks.
 
 ### Testing (wm guest)
@@ -131,7 +152,8 @@ Pitfalls found on the way:
 
 ## Open
 
-- `capture_blocked` → lane A's lock state once `lock.rs` is on main.
+- `capture_blocked` → lane A's lock state once `lock.rs` is on main (outputs then show the lock
+  picture or black, window sources nothing; running streams pause).
 - Cursor: output frames paint the cursor only on DRM; cursor sessions exist but are stopped
   right away (no client of luneo uses them). ScreenCast's cursor modes: hidden or embedded only.
 - dmabuf for luneo-cast (zero copy to the consumer) and for luneo-rec; luneo-cast uses shm.

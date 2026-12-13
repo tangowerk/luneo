@@ -2660,12 +2660,13 @@ pub fn sub_open(app: &App) -> bool {
 }
 
 /// Shows a portal request's choices (screen-sharing, screenshot) in the main area.
-pub fn open_portal(app: &mut App, title: &str, items: Vec<(String, String)>, id: u64) {
+pub fn open_portal(app: &mut App, title: &str, items: Vec<(String, String)>, id: u64, sel: usize) {
     let items: Vec<Entry> =
         items.into_iter().enumerate().map(|(i, (t, d))| Entry::new(Kind::Sub, "", &t, &d, Run::Portal(id, i))).collect();
     if let Some(p) = app.ui.pal.open.as_mut() {
         p.area = Area::Main;
-        p.sub = Some(Sub { title: title.to_string(), items, sel: 0, scroll: 0 });
+        let scroll = sel.saturating_sub(p.rows.get().max(1) - 1);
+        p.sub = Some(Sub { title: title.to_string(), items, sel, scroll });
         p.confirm = None;
         p.note = None;
     }
@@ -2726,10 +2727,7 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
             return false;
         }
         Run::Emoji(s) => crate::clipboard::put_text(app, &s, !alt).map(|_| true),
-        Run::Portal(id, i) => {
-            crate::capture::portal::picked(app, id, i);
-            Ok(true)
-        }
+        Run::Portal(id, i) => Ok(crate::capture::portal::picked(app, id, i)),
         Run::Bind(combo) => {
             // Replayed once the card has closed and the keyboard focus is back.
             crate::card::replay_bind(app, combo);
