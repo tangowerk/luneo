@@ -161,6 +161,10 @@ pub fn activate(wm: &mut Wm, i: usize) {
     wm.output = Some(next.output.clone());
     wm.last_area = wm.work_area();
     wm.apply_camera();
+    // Mixed scales: windows hear the scale of the output that shows them now.
+    if mixed_scales(wm) {
+        wm.send_scale_all();
+    }
     wm.camera_dirty = true;
     wm.focus_dirty = true;
     crate::proto::changed(wm);
@@ -359,6 +363,34 @@ fn move_to_island_id(wm: &mut Wm, id: u32, target: u32) {
     wm.islands_dirty = true;
     wm.focus_dirty = true;
     wm.relayout();
+}
+
+/// Outputs with different scales (a window's scale depends on where it is shown).
+pub fn mixed_scales(wm: &Wm) -> bool {
+    let mut it = wm.screens.iter().map(|s| s.output.current_scale().fractional_scale());
+    let Some(first) = it.next() else { return false };
+    it.any(|s| (s - first).abs() > 1e-6)
+}
+
+/// The output whose scale a surface should render at: a layer surface's own output; for a
+/// window the output with the highest scale among those that show it (sharp everywhere), else
+/// the active one.
+pub fn output_for_surface(
+    wm: &Wm,
+    surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+) -> Option<Output> {
+    if let Some(o) = layer_output(wm, surface) {
+        return Some(o);
+    }
+    let window = wm.window_for_surface(surface);
+    let bbox = window.as_ref().and_then(|w| wm.space.element_bbox(w));
+    let showing = wm
+        .screens
+        .iter()
+        .map(|s| &s.output)
+        .filter(|o| bbox.zip(wm.space.output_geometry(o)).is_some_and(|(b, g)| b.overlaps(g)))
+        .max_by(|a, b| a.current_scale().fractional_scale().total_cmp(&b.current_scale().fractional_scale()));
+    showing.cloned().or_else(|| wm.output.clone())
 }
 
 /// The output a layer surface lives on.

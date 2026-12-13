@@ -430,6 +430,10 @@ impl Wm {
         let landed = self.camera.tick(std::time::Instant::now());
         self.apply_camera();
         if let Some(f) = landed {
+            // Other windows are on screen now: on mixed scales they hear this output's.
+            if crate::screens::mixed_scales(self) {
+                self.send_scale_all();
+            }
             let after = self.space.output_geometry(&output).map(|g| g.loc).unwrap_or_default();
             self.pointer_follows(before, after);
             crate::proto::flight(self, f.frames, f.max_gap.as_millis() as u32, f.elapsed().as_millis() as u32);

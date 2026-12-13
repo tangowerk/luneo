@@ -132,6 +132,8 @@ fn run(socket_name: Option<String>, execs: Vec<String>, drm: bool, session: bool
 
     event_loop
         .run(None::<Duration>, &mut wm, |wm| {
+            // Output enter/leave for windows that moved onto or off an output (W5: several).
+            wm.space.refresh();
             let _ = wm.dh.flush_clients();
         })
         .map_err(|e| e.to_string())

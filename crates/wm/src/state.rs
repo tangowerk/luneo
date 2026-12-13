@@ -813,7 +813,7 @@ impl Wm {
     /// Tells a surface the output's scale (fractional and integer preferred scale): clients such
     /// as luneod size their buffers only once they know it.
     pub fn send_scale(&self, surface: &WlSurface) {
-        let Some(output) = &self.output else { return };
+        let Some(output) = crate::screens::output_for_surface(self, surface) else { return };
         let scale = output.current_scale();
         with_states(surface, |states| {
             smithay::wayland::fractional_scale::with_fractional_scale(states, |fs| {
@@ -830,10 +830,11 @@ impl Wm {
 
     /// After a scale change: every window and layer surface hears the new scale.
     pub fn send_scale_all(&self) {
-        let Some(output) = &self.output else { return };
         let mut surfaces: Vec<WlSurface> =
             self.space.elements().filter_map(|w| w.toplevel().map(|t| t.wl_surface().clone())).collect();
-        surfaces.extend(layer_map_for_output(output).layers().map(|l| l.wl_surface().clone()));
+        for s in &self.screens {
+            surfaces.extend(layer_map_for_output(&s.output).layers().map(|l| l.wl_surface().clone()));
+        }
         for s in &surfaces {
             self.send_scale(s);
         }
