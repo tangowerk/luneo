@@ -1,4 +1,5 @@
 use super::*;
+use std::path::PathBuf;
 
 /// The shape of KC's `[hypr]` (SPEC 2026-12-13 W8), with placeholder values.
 const HYPR: &str = r#"# my config
@@ -268,5 +269,114 @@ fn file_backup_once_and_record() {
     let st3 = run_with(&cfg, &rec);
     assert_eq!(st3.now, vec!["output DP-3".to_string()]);
     assert_eq!(std::fs::read_to_string(backup_path(&cfg)).unwrap(), HYPR);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn duplicates_resolve_like_hyprland() {
+    let text = r#"
+[[hypr.monitor]]
+output = "DP-1"
+scale = 2
+
+[[hypr.monitor]]
+output = "eDP-1"
+scale = 1.5
+
+[[hypr.monitor]]
+output = "DP-1"
+scale = 1.25
+
+[[hypr.monitor]]
+output = "eDP-1"
+enabled = false
+
+[[hypr.window_rule]]
+name = "a"
+match = { class = "one" }
+float = true
+
+[[hypr.window_rule]]
+name = "a"
+match = { class = "two" }
+fullscreen = true
+
+[[hypr.window_rule]]
+name = "b"
+enabled = false
+match = { class = "x" }
+float = true
+
+[[hypr.window_rule]]
+name = "neg"
+match = { class = "negative:kitty" }
+float = true
+"#;
+    let out = run(text, &mut Record::default());
+    let c = luneo_wmconf::parse(out.text.as_deref().unwrap()).unwrap();
+    assert_eq!(c.outputs.len(), 1, "{:?}", c.outputs);
+    assert_eq!((c.outputs[0].name.as_str(), c.outputs[0].scale), ("DP-1", Some(1.25)), "last wins");
+    assert!(out.skipped.iter().any(|(i, why)| i == "output eDP-1" && why.contains("enabled = false")), "{:?}", out.skipped);
+    assert!(!out.notes.iter().any(|n| n.contains("enabled")), "{:?}", out.notes);
+    let a = &c.window_rules[0];
+    assert_eq!((a.name.as_str(), a.matches.app_id.as_ref().map(|p| p.as_str()), a.fullscreen, a.floating), ("a", Some("two"), Some(true), None));
+    assert!(!c.window_rules[1].enabled, "own match, switched off: kept switched off");
+    assert_eq!(c.window_rules.len(), 2);
+    assert!(out.skipped.iter().any(|(i, why)| i == "window_rule neg" && why.contains("negative")), "{:?}", out.skipped);
+}
+
+fn tmpdir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("luneo-wmmig-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn failed_write_records_nothing() {
+    let dir = tmpdir("fail");
+    let cfg = dir.join("luneo.toml");
+    let rec = dir.join("state/wm-migration.json");
+    std::fs::write(&cfg, HYPR).unwrap();
+    // The config's directory is read-only: neither backup nor config can be written.
+    use std::os::unix::fs::PermissionsExt;
+    let cdir = dir.join("cfg");
+    std::fs::create_dir_all(&cdir).unwrap();
+    let cfg = cdir.join("luneo.toml");
+    std::fs::write(&cfg, HYPR).unwrap();
+    std::fs::set_permissions(&cdir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let st = run_with(&cfg, &rec);
+    std::fs::set_permissions(&cdir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(st.error.is_some());
+    assert!(st.migrated.is_empty());
+    assert!(!rec.exists(), "no record after a failed run");
+    assert_eq!(std::fs::read_to_string(&cfg).unwrap(), HYPR);
+    assert!(!backup_path(&cfg).exists());
+    assert!(std::fs::read_dir(&cdir).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")), "no temp file left");
+    let st = run_with(&cfg, &rec);
+    assert!(st.error.is_none(), "{:?}", st.error);
+    assert_eq!(st.now.len(), 9, "everything taken over once it can be written");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn record_belongs_to_its_file_and_a_restore_starts_over() {
+    let dir = tmpdir("restore");
+    let cfg = dir.join("luneo.toml");
+    let rec = dir.join("state/wm-migration.json");
+    std::fs::write(&cfg, HYPR).unwrap();
+    assert_eq!(run_with(&cfg, &rec).now.len(), 9);
+    // Restored from the backup: migrated again, not "removed by the user".
+    std::fs::copy(backup_path(&cfg), &cfg).unwrap();
+    let st = run_with(&cfg, &rec);
+    assert_eq!(st.now.len(), 9, "{:?}", st.skipped);
+    assert_eq!(std::fs::read_to_string(backup_path(&cfg)).unwrap(), HYPR, "backup kept");
+    // Another config file with the same record: the record is ignored.
+    let other = dir.join("other.toml");
+    std::fs::write(&other, HYPR).unwrap();
+    let st = run_with(&other, &rec);
+    assert_eq!(st.now.len(), 9);
+    let r: Record = serde_json::from_str(&std::fs::read_to_string(&rec).unwrap()).unwrap();
+    assert_eq!(r.config, other.display().to_string());
     let _ = std::fs::remove_dir_all(&dir);
 }

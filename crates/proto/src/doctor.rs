@@ -153,6 +153,15 @@ pub fn browser_off(daemon: Option<&serde_json::Value>) -> bool {
     daemon.and_then(|d| d.pointer("/apptheme/browser_enabled")).and_then(|b| b.as_bool()) == Some(false)
 }
 
+/// A config error of a luneod that doesn't know luneo-wm's sections (older than W8): how to go back.
+pub fn wm_rollback_hint(err: &str) -> Option<String> {
+    ["output", "input", "look", "window_rule"].iter().any(|k| err.contains(&format!("unknown field `{k}`"))).then(|| {
+        "luneo.toml has luneo-wm sections this luneod doesn't know (older than W8): it runs on defaults. \
+Restore ~/.config/luneo/luneo.toml.pre-w8 (the file before the migration) or update luneo"
+            .to_string()
+    })
+}
+
 /// The "Config for luneo-wm" row from introspect `.wmconf` (luneod's wmmigrate).
 pub fn wmconf_check(w: &serde_json::Value) -> (Level, String) {
     let strs = |k: &str| w.get(k).and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>()).unwrap_or_default();
@@ -245,7 +254,11 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
         }
         push("render-path", "Core", "Render path", "how luneod's frames reach the compositor", if dmabuf { Level::Ok } else { Level::Warn }, detail, None);
     }
-    // W8: luneo-wm's own config sections, taken over from [hypr] at luneod's start.
+    // W8: luneo-wm's own config sections, taken over from [hypr] at luneod's start. An older
+    // luneod (a rollback) rejects the whole file because of them.
+    if let Some(hint) = daemon.and_then(|d| d.pointer("/config/error")).and_then(|e| e.as_str()).and_then(wm_rollback_hint) {
+        push("wmconf-rollback", "Core", "Config for luneo-wm", "monitors, keyboard, look and window rules of the luneo-wm session", Level::Warn, hint, None);
+    }
     if let Some(w) = daemon.and_then(|d| d.get("wmconf")).filter(|w| w.is_object()) {
         let (level, detail) = wmconf_check(w);
         push("wmconf", "Core", "Config for luneo-wm", "monitors, keyboard, look and window rules of the luneo-wm session", level, detail, None);
@@ -465,6 +478,8 @@ mod tests {
         let (l, d) = wmconf_check(&serde_json::json!({ "error": "bad" }));
         assert_eq!((l, d.as_str()), (Level::Warn, "[hypr] not taken over: bad"));
         assert_eq!(wmconf_check(&serde_json::json!({})).1, "nothing taken over from [hypr]");
+        assert!(wm_rollback_hint("TOML parse error at line 80, column 1\nunknown field `look`, expected one of `theme`, `hypr`").unwrap().contains("luneo.toml.pre-w8"));
+        assert!(wm_rollback_hint("unknown field `bogus`").is_none());
     }
 
     #[test]

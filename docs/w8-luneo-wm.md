@@ -73,10 +73,17 @@ so the first luneo-wm session already has the monitors and the keyboard layout):
 | `[hypr.motion]`, `[hypr.animations] enabled` | `[look]` fade (off when animations or the motion style are off), fade_ms (173 ms × the style's factor) |
 | `[[hypr.window_rule]]` match class/title + monitor/fullscreen/float/size | `[[window_rule]]` app_id/title + output/fullscreen/floating/size |
 
+- `[hypr]` lists are read as the Hyprland session reads them: a later `[[hypr.monitor]]` or
+  `[[hypr.window_rule]]` with the same output/name replaces an earlier one; a monitor rule with
+  `enabled = false` is not in effect and not taken over; a window rule with `enabled = false` and
+  a match of its own is taken over switched off. Patterns with Hyprland's `negative:` prefix have
+  no luneo-wm equivalent: such rules are reported, not migrated.
 - Idempotent: an output or rule whose name the target already has, or a key `[input]`/`[look]`
   already has, is left alone. What was taken over from which `[hypr]` value is kept in
   `$XDG_STATE_HOME/luneo/wm-migration.json`: an entry removed after the migration isn't added
-  again as long as its `[hypr]` source stays the same.
+  again as long as its `[hypr]` source stays the same. The record names its config file and the
+  file's state before the first write: a record of another file, or a file restored from the
+  backup, starts over. A failed run (nothing written) leaves the record as it was.
 - The first write keeps a copy of the file as `luneo.toml.pre-w8` (never overwritten). Comments
   and the rest of the file stay; the new sections go to the end under a comment line. `[hypr]`
   itself is not changed (the Hyprland session uses it until W9).
@@ -88,5 +95,11 @@ so the first luneo-wm session already has the monitors and the keyboard layout):
 - Report: introspect `.wmconf` (`migrated` all so far, `now` this start, `skipped` with reasons,
   `notes`, `backup`, `error`) and `luneo doctor --all`, row "Config for luneo-wm" (a warning
   only when the migration failed; nothing is written then).
+- Going back to a luneod older than W8: it doesn't know these sections and rejects the whole
+  file (it then runs on defaults, journal "config invalid, using defaults: … unknown field
+  `output`"). Restore the file from before the migration first:
+  `cp ~/.config/luneo/luneo.toml.pre-w8 ~/.config/luneo/luneo.toml` (changes made since are in
+  the current file; copy them over by hand). A current `luneo doctor` names this case when the
+  running luneod reports such an error.
 - Before writing, the result must pass both `luneo_wmconf::parse` and luneod's own config check;
   if the target sections are already invalid, nothing is migrated.

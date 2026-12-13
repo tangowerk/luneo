@@ -195,7 +195,8 @@ luneo-wm (luneo's own compositor) reads its own sections of luneo.toml: `[[outpu
 position, scale, VRR per monitor), `[input]` (keyboard layout, key repeat), `[look]` (gaps,
 rounded corners, dimming, fade) and `[[window_rule]]` (app_id/title regexes → island, output,
 fullscreen, floating, size). luneod fills them from `[hypr]` at its start (backup
-`luneo.toml.pre-w8`); reference and migration table: docs/w8-luneo-wm.md "Config".
+`luneo.toml.pre-w8`; restore it before going back to a luneod older than W8, which rejects
+the new sections); reference and migration table: docs/w8-luneo-wm.md "Config".
 ```toml
 [[output]]
 name = "eDP-1"

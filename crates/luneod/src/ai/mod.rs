@@ -315,6 +315,9 @@ pub fn tools() -> Vec<Tool> {
 // ---------------------------------------------------------------------------------------------
 // Prompt and context
 
+/// luneo-wm's own config sections (crates/wmconf): they do nothing in a Hyprland session.
+const WM_ONLY: [&str; 4] = ["output", "input", "look", "window_rule"];
+
 fn settings_doc() -> String {
     let mut out = String::new();
     if let Json::Object(top) = json!(crate::config::Config::default()) {
@@ -325,6 +328,7 @@ fn settings_doc() -> String {
                     let note = match (sec.as_str(), k.as_str()) {
                         ("theme", "name") => " (ember, lunar or glass)",
                         ("ai", "mode") => " (auto or plan)",
+                        (s, _) if WM_ONLY.contains(&s) => " (luneo-wm session only: no effect on Hyprland)",
                         _ => "",
                     };
                     out.push_str(&format!("- {sec}.{k} (default {v}){note}\n"));
@@ -485,7 +489,17 @@ fn snapshot_with(app: &App, detail: bool, all_settings: bool) -> String {
     if let Some(ai) = cfg.get_mut("ai").and_then(Json::as_object_mut) {
         ai.remove("providers");
     }
-    let changed = diff(&cfg, &json!(crate::config::Config::default()));
+    let mut defaults = json!(crate::config::Config::default());
+    if !crate::wmc::on(app) {
+        for k in WM_ONLY {
+            for v in [&mut cfg, &mut defaults] {
+                if let Some(o) = v.as_object_mut() {
+                    o.remove(k);
+                }
+            }
+        }
+    }
+    let changed = diff(&cfg, &defaults);
     if all_settings {
         s.push_str(&format!("Settings: {cfg}\n"));
         return s;
@@ -1430,6 +1444,14 @@ pub fn state(app: &App) -> Json {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn luneo_wm_settings_are_marked() {
+        let d = settings_doc();
+        assert!(d.contains("- look.gap (default 0) (luneo-wm session only"), "{d}");
+        assert!(d.contains("- input.kb_layout (default \"\") (luneo-wm session only"), "{d}");
+        assert!(!d.contains("- theme.name (default \"ember\") (luneo-wm"), "{d}");
+    }
 
     #[test]
     fn recursive_schemas_stop() {

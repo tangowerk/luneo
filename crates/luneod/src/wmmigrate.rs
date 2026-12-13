@@ -56,6 +56,19 @@ pub struct Record {
     /// Items migrated so far, in order.
     #[serde(default)]
     pub migrated: Vec<String>,
+    /// The config file this record belongs to; a record for another file is ignored.
+    #[serde(default)]
+    pub config: String,
+    /// Hash of the file as it was before the first write (= luneo.toml.pre-w8): a file restored
+    /// from the backup starts over instead of counting every entry as removed by the user.
+    #[serde(default)]
+    pub before: Option<String>,
+}
+
+/// FNV-1a, 64 bit (stable across Rust versions, unlike DefaultHasher).
+fn hash(text: &str) -> String {
+    let h = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3));
+    format!("{h:016x}")
 }
 
 /// One candidate: target key, its `[hypr]` source and what to write.
@@ -123,22 +136,34 @@ fn vrr_name(v: &Value) -> Option<&'static str> {
     }
 }
 
+/// A `[hypr]` list as hyprconf's keyed() reads it: a later entry with the same key replaces an
+/// earlier one (in its place). Entries without the key are kept as they are.
+fn resolve<'a>(list: &'a [Value], key: &str) -> Vec<&'a Table> {
+    let mut out: Vec<&Table> = Vec::new();
+    for t in list.iter().filter_map(Value::as_table) {
+        let k = t.get(key).and_then(Value::as_str).map(str::trim).filter(|k| !k.is_empty());
+        match k.and_then(|k| out.iter().position(|o| o.get(key).and_then(Value::as_str).map(str::trim) == Some(k))) {
+            Some(i) => out[i] = t,
+            None => out.push(t),
+        }
+    }
+    out
+}
+
 fn outputs(hypr: &Table, items: &mut Vec<Item_>, skipped: &mut Vec<(String, String)>, notes: &mut Vec<String>) {
     let misc_vrr = hypr.get("misc").and_then(|m| m.get("vrr"));
     let Some(list) = hypr.get("monitor").and_then(Value::as_array) else { return };
-    let mut seen = Vec::new();
-    for m in list.iter().filter_map(Value::as_table) {
+    for m in resolve(list, "output") {
         let name = m.get("output").and_then(Value::as_str).unwrap_or("").trim().to_string();
         let label = format!("output {name}");
         if name.is_empty() {
             skipped.push(("output (no name)".into(), "a rule for every monitor: luneo-wm uses each monitor's preferred mode".into()));
             continue;
         }
-        if seen.contains(&name) {
-            skipped.push((label, "a second [[hypr.monitor]] for the same output".into()));
+        if m.get("enabled").and_then(Value::as_bool) == Some(false) {
+            skipped.push((label, "switched off in [hypr] (enabled = false): the rule isn't in effect".into()));
             continue;
         }
-        seen.push(name.clone());
         let mut t = toml_edit::Table::new();
         t.insert("name", toml_edit::value(name.as_str()));
         let mut left = Vec::new();
@@ -181,7 +206,7 @@ fn outputs(hypr: &Table, items: &mut Vec<Item_>, skipped: &mut Vec<(String, Stri
             },
             None => {}
         }
-        for k in m.keys().filter(|k| !["output", "disabled", "mode", "position", "scale", "vrr"].contains(&k.as_str())) {
+        for k in m.keys().filter(|k| !["output", "enabled", "disabled", "mode", "position", "scale", "vrr"].contains(&k.as_str())) {
             left.push(k.clone());
         }
         if !left.is_empty() {
@@ -290,18 +315,12 @@ const EFFECTS: [&str; 4] = ["monitor", "fullscreen", "float", "size"];
 
 fn rules(hypr: &Table, items: &mut Vec<Item_>, skipped: &mut Vec<(String, String)>, notes: &mut Vec<String>) {
     let Some(list) = hypr.get("window_rule").and_then(Value::as_array) else { return };
-    let mut seen = Vec::new();
-    for r in list.iter().filter_map(Value::as_table) {
+    for r in resolve(list, "name") {
         let Some(name) = r.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()) else {
             skipped.push(("window_rule (no name)".into(), "rules are kept by name".into()));
             continue;
         };
         let label = format!("window_rule {name}");
-        if seen.contains(&name) {
-            skipped.push((label, "a second rule with the same name".into()));
-            continue;
-        }
-        seen.push(name);
         let Some(m) = r.get("match").and_then(Value::as_table).filter(|m| !m.is_empty()) else {
             let why = if r.keys().all(|k| k == "name" || k == "enabled") {
                 "no match of its own: it switches one of luneo's Hyprland default rules on or off"
@@ -319,6 +338,10 @@ fn rules(hypr: &Table, items: &mut Vec<Item_>, skipped: &mut Vec<(String, String
         let mut bad = None;
         for (from, to) in [("class", "app_id"), ("title", "title")] {
             let Some(v) = m.get(from) else { continue };
+            if let Some(neg) = v.as_str().filter(|s| s.trim_start().starts_with("negative:")) {
+                bad = Some(format!("{from} {neg:?} is a negative match, which luneo-wm rules don't have"));
+                break;
+            }
             match v.as_str().map(|s| (s, luneo_wmconf::Pattern::new(s))) {
                 Some((s, Ok(_))) => {
                     mt.insert(to, s.into());
@@ -530,47 +553,68 @@ pub fn run(path: &Path) -> State {
 
 pub fn run_with(path: &Path, rec_path: &Path) -> State {
     let mut st = State::default();
-    let mut rec: Record = std::fs::read_to_string(rec_path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     let backup = backup_path(path);
-    let res = (|| -> Result<Outcome, String> {
+    let config = path.display().to_string();
+    let saved: Option<Record> = std::fs::read_to_string(rec_path).ok().and_then(|s| serde_json::from_str(&s).ok());
+    let res = (|| -> Result<(Outcome, Record), String> {
         let text = crate::config::read(path)?;
+        // A record for another file, or a file restored from the backup, starts over.
+        let mut rec = saved.clone().filter(|r| r.config == config && r.before.as_deref() != Some(hash(&text).as_str())).unwrap_or_default();
+        rec.config = config.clone();
         let stamp = crate::hyprconf::stamp();
         let today = format!("{}-{}-{}", &stamp[..4], &stamp[4..6], &stamp[6..8]);
         let out = migrate(&text, &mut rec, &today)?;
         if let Some(new) = &out.text {
             if !backup.exists() {
-                std::fs::write(&backup, &text).map_err(|e| format!("{}: {e}", backup.display()))?;
+                write_new(&backup, &text)?;
+            }
+            if rec.before.is_none() {
+                rec.before = Some(hash(&text));
             }
             crate::config::write(path, new)?;
         }
-        Ok(out)
+        Ok((out, rec))
     })();
-    match res {
-        Ok(out) => {
+    // The record changes only after the file was written (a failed run must not count as done).
+    let rec = match res {
+        Ok((out, rec)) => {
             if !out.now.is_empty() {
                 eprintln!("luneod: luneo-wm config: took over {} from [hypr]", out.now.join(", "));
             }
             st.now = out.now;
             st.skipped = out.skipped;
             st.notes = out.notes;
+            if let Some(dir) = rec_path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if saved.as_ref() != Some(&rec)
+                && let Ok(s) = serde_json::to_string_pretty(&rec)
+                && let Err(e) = crate::config::write(rec_path, &s)
+            {
+                eprintln!("luneod: {}: {e}", rec_path.display());
+            }
+            rec
         }
         Err(e) => {
             eprintln!("luneod: luneo-wm config not migrated: {e}");
             st.error = Some(e);
+            saved.filter(|r| r.config == config).unwrap_or_default()
         }
-    }
-    if let Some(dir) = rec_path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    if let Ok(s) = serde_json::to_string_pretty(&rec)
-        && std::fs::read_to_string(rec_path).ok().as_deref() != Some(s.as_str())
-        && let Err(e) = crate::config::write(rec_path, &s)
-    {
-        eprintln!("luneod: {}: {e}", rec_path.display());
-    }
+    };
     st.migrated = rec.migrated;
     st.backup = backup.exists().then(|| backup.display().to_string());
     st
+}
+
+/// Writes a new file atomically (temp file + rename); a partial temp file is removed.
+fn write_new(path: &Path, text: &str) -> Result<(), String> {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("luneo.toml.pre-w8");
+    let tmp = path.with_file_name(format!(".{name}.tmp"));
+    let res = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, path));
+    res.map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{}: {e}", path.display())
+    })
 }
 
 #[cfg(test)]
