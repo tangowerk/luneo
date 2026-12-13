@@ -3,7 +3,9 @@
 //!
 //! - Origin: a window opened from another one (its process descends from that window's process,
 //!   or an agent started it through luneo) is linked to it, and it joins its origin's island.
-//! - Work: while an agent acts on a window (clicks, keys, typing in it), a bright line runs from
+//!   A program started through Hyprland (no process link) whose program or working folder lies in
+//!   a project links to that project's terminal (its agent's first).
+//! - Work: while an agent acts on a window (clicks, keys, typing, looking at it), a bright line runs from
 //!   the agent's terminal to that window; it fades out `WORK_SHOW` after the last action.
 
 use std::collections::HashMap;
@@ -71,17 +73,45 @@ fn window_above(clients: &[Client], pid: i64, include_self: bool) -> Option<Stri
 pub fn opened(app: &mut App, clients: &[Client], addr: &str) -> Option<String> {
     let c = clients.iter().find(|c| c.address == addr)?;
     let mut from = (c.pid > 0).then(|| window_above(clients, c.pid, false)).flatten().filter(|a| a != addr);
-    let links = &mut app.ui.canvas.links;
     if from.is_none()
-        && let Some((agent, at)) = links.exec.take()
+        && let Some((agent, at)) = app.ui.canvas.links.exec.take()
         && at.elapsed() < EXEC_WINDOW
         && agent != addr
     {
         from = Some(agent);
     }
+    // Started through Hyprland (an agent's `hyprctl dispatch exec_cmd`): no process link, but a
+    // program or working folder inside a project names it; its terminal is the origin.
+    if from.is_none() && c.pid > 0 {
+        from = project_terminal(app, clients, c.pid).filter(|a| a != addr);
+    }
     let from = from?;
+    let links = &mut app.ui.canvas.links;
     links.origin.insert(addr.to_string(), from.clone());
     Some(from)
+}
+
+/// The project (folder under ~/projects) of a process: its program's path, else its working folder.
+fn project_of(pid: i64) -> Option<String> {
+    let home = std::env::var("HOME").ok().filter(|h| !h.is_empty())?;
+    let short = |p: std::path::PathBuf| p.to_string_lossy().strip_prefix(home.as_str()).map(|r| format!("~{r}"));
+    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok().and_then(short).and_then(|p| crate::islands::project(&p));
+    exe.or_else(|| std::fs::read_link(format!("/proc/{pid}/cwd")).ok().and_then(short).and_then(|p| crate::islands::project(&p)))
+}
+
+/// The terminal of the project `pid` belongs to: an agent's working in it first, else the first
+/// terminal there.
+fn project_terminal(app: &App, clients: &[Client], pid: i64) -> Option<String> {
+    let proj = project_of(pid)?;
+    let agent = app.core.agents.list.iter().filter(|s| crate::islands::project(&s.dir).as_deref() == Some(proj.as_str())).find_map(|s| window_above(clients, s.pid, true));
+    agent.or_else(|| {
+        let kids = crate::launch::children();
+        clients
+            .iter()
+            .filter(|o| o.pid > 0 && crate::launch::is_terminal(&o.class))
+            .find(|o| crate::launch::identity(&kids, o.pid).as_deref().and_then(crate::islands::project).as_deref() == Some(proj.as_str()))
+            .map(|o| o.address.clone())
+    })
 }
 
 /// An agent (IPC `client`) is about to run `tool`: remembers what it acts on.
@@ -94,6 +124,12 @@ pub fn acting(app: &mut App, client: u64, tool: &str, args: &Json) {
     match tool {
         crate::capture::launch::EXEC | "app_launch" | "app_run" => {
             app.ui.canvas.links.exec = Some((agent, Instant::now()));
+        }
+        // Looking at or reading a named window counts too (screen_*, a11y with `window`).
+        t if t.starts_with("screen_") || t == crate::a11y::TREE || t == crate::a11y::FIND || t == crate::a11y::ACT => {
+            if let Some(w) = args["window"].as_str().filter(|a| clients.iter().any(|c| c.address == *a)) {
+                work(app, agent, w.to_string());
+            }
         }
         ctl::CLICK | ctl::DRAG | ctl::SCROLL | ctl::KEY | ctl::KEY_DOWN | ctl::TYPE | ctl::MOUSE_DOWN => {
             let named = args["window"].as_str().filter(|a| clients.iter().any(|c| c.address == *a)).map(str::to_string);

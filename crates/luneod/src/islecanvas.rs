@@ -447,7 +447,7 @@ pub fn draw(c: &mut Canvas, t: &crate::theme::Theme, sc: &Scene, map: &dyn Fn(f3
     // Lines: a window to the one it came from (dotted, faint), an agent to the window it works in
     // (denser and bright). They run centre to centre under the windows, seen between them.
     for l in &sc.links {
-        let (Some(a), Some(b)) = (tiled.iter().find(|w| w.addr == l.from), tiled.iter().find(|w| w.addr == l.to)) else { continue };
+        let (Some(a), Some(b)) = (sc.wins.iter().find(|w| w.addr == l.from), sc.wins.iter().find(|w| w.addr == l.to)) else { continue };
         let (ax, ay) = (a.x + a.w / 2.0, a.y + a.h / 2.0);
         let (bx, by) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
         let (qx, qy) = ((ax + bx) / 2.0, (ay + by) / 2.0 - 160.0);
