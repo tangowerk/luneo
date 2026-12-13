@@ -294,7 +294,7 @@ fn map_elements(wm: &mut Wm, renderer: &mut GlesRenderer) -> Vec<MapElement> {
         out.extend(scaled(window.render_elements(renderer, at, UScale::from(os), 1.0), at, zoom));
     }
     if wm.map.is_some() {
-        let pad = 60.0;
+        let pad = crate::map::CARD_PAD;
         let selected = wm.map.as_ref().map_or(0, |m| m.selected);
         for (i, isl) in wm.isles.islands.iter().enumerate() {
             let Some(b) = isl.bounds(wm.isles.dims) else { continue };

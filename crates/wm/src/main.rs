@@ -7,6 +7,7 @@ mod input;
 mod isles;
 mod map;
 mod msg;
+mod places;
 mod proto;
 mod state;
 mod vptr;

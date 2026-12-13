@@ -99,6 +99,8 @@ pub struct Wm {
     /// Island window size from luneod.
     pub size_override: Option<(i32, i32)>,
     pub map: Option<crate::map::MapState>,
+    /// Island places from the map, by name (kept across restarts).
+    pub places: std::collections::HashMap<String, (f64, f64)>,
     /// A timer for the next flight frame is pending.
     pub anim_timer: bool,
     /// When the current flight frame was due (the beat of the next one).
@@ -168,6 +170,7 @@ impl Wm {
             camera: crate::camera::Camera::new(),
             size_override: None,
             map: None,
+            places: crate::places::load(),
             anim_timer: false,
             frame_start: None,
             proto: crate::proto::Proto::new::<Wm>(&dh),

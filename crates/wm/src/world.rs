@@ -70,6 +70,12 @@ impl Wm {
         }
         let dims = self.dims();
         let sea = self.sea();
+        // An island whose name has a place from an earlier session goes there.
+        for isl in &mut self.isles.islands {
+            if isl.place.is_none() {
+                isl.place = self.places.get(&isl.name).copied();
+            }
+        }
         self.isles.layout(dims, sea);
         for w in &self.wins {
             if !w.placed {

@@ -20,10 +20,14 @@ const S_MAX: f64 = 0.5;
 /// A press that moves less than this (screen px) is a click.
 const CLICK: f64 = 6.0;
 const BTN_LEFT: u32 = 0x110;
+/// How far an island's card reaches beyond its windows (world px).
+pub const CARD_PAD: f64 = 60.0;
 
 pub struct Drag {
-    /// The window carried (None: the sea, panning).
+    /// The window carried (None: an island or the sea).
     pub win: Option<u32>,
+    /// The island carried (its card was pressed beside its windows); neither: the sea, panning.
+    pub island: Option<u32>,
     pub start: Point<f64, Logical>,
     pub last: Point<f64, Logical>,
     pub moved: bool,
@@ -141,10 +145,23 @@ pub fn pointer(wm: &mut Wm, screen: Point<f64, Logical>) {
     if (screen - d.start).x.hypot((screen - d.start).y) > CLICK {
         d.moved = true;
     }
-    if d.win.is_none() && d.moved {
-        // Panning moves the camera with the pointer.
-        let v = wm.camera.view;
-        wm.camera.set(View { x: v.x - delta.x / zoom, y: v.y - delta.y / zoom, ..v });
+    let (win, island, moved) = (d.win, d.island, d.moved);
+    if win.is_none() && moved {
+        match island {
+            // The island follows the pointer.
+            Some(i) => {
+                let mid = wm.isles.island(i).and_then(|isl| isl.bounds(wm.isles.dims)).map(|b| b.center());
+                if let Some((x, y)) = mid {
+                    wm.isles.place(i, (x + delta.x / zoom, y + delta.y / zoom));
+                    wm.relayout();
+                }
+            }
+            // Panning moves the camera with the pointer.
+            None => {
+                let v = wm.camera.view;
+                wm.camera.set(View { x: v.x - delta.x / zoom, y: v.y - delta.y / zoom, ..v });
+            }
+        }
     }
     wm.schedule_redraw();
 }
@@ -158,22 +175,53 @@ pub fn button(wm: &mut Wm, button: u32, state: ButtonState) {
         ButtonState::Pressed => {
             let p = to_world(wm, screen);
             let win = window_at(wm, p);
+            let island = if win.is_none() { card_at(wm, p) } else { None };
             let grab = win
                 .and_then(|w| wm.isles.rect(w))
                 .map_or(Point::default(), |r| Point::from((r.x - p.x, r.y - p.y)));
             if let Some(m) = wm.map.as_mut() {
-                m.drag = Some(Drag { win, start: screen, last: screen, moved: false, grab });
+                m.drag = Some(Drag { win, island, start: screen, last: screen, moved: false, grab });
             }
         }
         ButtonState::Released => {
             let Some(d) = wm.map.as_mut().and_then(|m| m.drag.take()) else { return };
-            match (d.win, d.moved) {
-                (Some(w), false) => land(wm, Some(w)),
-                (Some(w), true) => drop_window(wm, w, d.grab),
-                (None, _) => wm.schedule_redraw(),
+            match (d.win, d.island, d.moved) {
+                (Some(w), _, false) => land(wm, Some(w)),
+                (Some(w), _, true) => drop_window(wm, w, d.grab),
+                (None, Some(i), true) => island_placed(wm, i),
+                // A click on an island's card picks it (Enter lands there).
+                (None, Some(i), false) => {
+                    if let (Some(idx), Some(m)) = (wm.isles.index_of(i), wm.map.as_mut()) {
+                        m.selected = idx;
+                    }
+                    wm.schedule_redraw();
+                }
+                (None, None, _) => wm.schedule_redraw(),
             }
         }
     }
+}
+
+/// The island card under a world point (the card reaches CARD_PAD around the island's windows).
+fn card_at(wm: &Wm, p: Point<f64, Logical>) -> Option<u32> {
+    wm.isles.islands.iter().rev().find_map(|i| {
+        let b = i.bounds(wm.isles.dims)?;
+        (p.x >= b.x - CARD_PAD && p.x < b.x + b.w + CARD_PAD && p.y >= b.y - CARD_PAD && p.y < b.y + b.h + CARD_PAD)
+            .then_some(i.id)
+    })
+}
+
+/// An island was let go: its place is kept by name (unnamed islands keep it until luneo-wm ends).
+fn island_placed(wm: &mut Wm, island: u32) {
+    if let Some(i) = wm.isles.island(island) {
+        if let (false, Some(p)) = (i.name.starts_with('#'), i.place) {
+            wm.places.insert(i.name.clone(), p);
+            crate::places::save(&wm.places);
+        }
+    }
+    wm.places_dirty.extend(wm.wins.iter().map(|w| w.id));
+    crate::proto::changed(wm);
+    wm.schedule_redraw();
 }
 
 /// A window let go on the map: the nearest cell of the island under it, or a new island.

@@ -51,6 +51,8 @@ pub struct Island {
     pub last: Option<u32>,
     /// World position of cell (0, 0)'s centre.
     pub origin: (f64, f64),
+    /// Where the user put the island on the map (its middle); None: in the row.
+    pub place: Option<(f64, f64)>,
 }
 
 #[derive(Debug, Default)]
@@ -199,7 +201,7 @@ impl Isles {
         self.next_id += 1;
         let id = self.next_id;
         let name = if name.is_empty() { format!("#{id}") } else { name.to_string() };
-        self.islands.push(Island { id, name, cells: Vec::new(), last: None, origin: (0.0, 0.0) });
+        self.islands.push(Island { id, name, cells: Vec::new(), last: None, origin: (0.0, 0.0), place: None });
         id
     }
 
@@ -247,17 +249,46 @@ impl Isles {
         }
     }
 
-    /// Lays the islands side by side, `sea` apart, their middles on y = 0.
+    /// Lays the islands out: those the user placed where they were put, the others side by side
+    /// in a row, `sea` apart, their middles on y = 0, around the placed ones.
     pub fn layout(&mut self, dims: (i32, i32), sea: f64) {
         self.dims = dims;
+        let mut taken: Vec<Rect> = Vec::new();
+        for isl in &mut self.islands {
+            let (Some(p), Some(b)) = (isl.place, isl.local_bounds(dims)) else { continue };
+            isl.origin = ((p.0 - b.x - b.w / 2.0).round(), (p.1 - b.y - b.h / 2.0).round());
+            taken.push(Rect { x: p.0 - b.w / 2.0, y: p.1 - b.h / 2.0, w: b.w, h: b.h });
+        }
         let mut cursor = 0.0;
         for isl in &mut self.islands {
+            if isl.place.is_some() {
+                continue;
+            }
             let Some(b) = isl.local_bounds(dims) else {
                 isl.origin = (cursor, 0.0);
                 continue;
             };
+            // Past every placed island it would touch.
+            loop {
+                let r = Rect { x: cursor, y: -b.h / 2.0, w: b.w, h: b.h };
+                let hit = taken.iter().find(|t| {
+                    r.x < t.x + t.w + sea && t.x < r.x + r.w + sea && r.y < t.y + t.h + sea && t.y < r.y + r.h + sea
+                });
+                match hit {
+                    Some(t) => cursor = t.x + t.w + sea,
+                    None => break,
+                }
+            }
             isl.origin = ((cursor - b.x).round(), (-(b.y + b.h / 2.0)).round());
-            cursor = isl.origin.0 + b.x + b.w + sea;
+            taken.push(Rect { x: cursor, y: -b.h / 2.0, w: b.w, h: b.h });
+            cursor += b.w + sea;
+        }
+    }
+
+    /// Puts an island's middle at a world point (dragged on the map).
+    pub fn place(&mut self, id: u32, at: (f64, f64)) {
+        if let Some(i) = self.island_mut(id) {
+            i.place = Some(at);
         }
     }
 
@@ -473,6 +504,21 @@ mod tests {
         let c7 = s.island(b).unwrap().cell(7).unwrap().clone();
         let c2 = s.island(b).unwrap().cell(2).unwrap().clone();
         assert_eq!((c2.c, c2.r), (c7.c + 1, c7.r));
+    }
+
+    #[test]
+    fn placed_islands_stay_and_others_go_around() {
+        let mut s = isles(2);
+        let b = s.create("b");
+        s.add(b, 9);
+        let a = s.islands[0].id;
+        // a placed right where b would go: b moves on past it.
+        s.place(a, (3000.0, 0.0));
+        s.layout(DIMS, 800.0);
+        let (ba, bb) = (s.island(a).unwrap().bounds(DIMS).unwrap(), s.island(b).unwrap().bounds(DIMS).unwrap());
+        assert!((ba.center().0 - 3000.0).abs() < 1.0 && ba.center().1.abs() < 1.0, "{ba:?}");
+        let apart = bb.x + bb.w + 800.0 <= ba.x + 0.5 || ba.x + ba.w + 800.0 <= bb.x + 0.5;
+        assert!(apart, "{ba:?} {bb:?}");
     }
 
     #[test]
