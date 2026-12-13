@@ -171,11 +171,11 @@ pub fn seat_keymap_back(wm: &mut Wm) {
 impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Wm>> for Wm {
     fn request(
         wm: &mut Wm,
-        _client: &Client,
+        client: &Client,
         resource: &ZwpVirtualKeyboardV1,
         request: zwp_virtual_keyboard_v1::Request,
         _data: &VirtualKeyboardUserData<Wm>,
-        _dh: &DisplayHandle,
+        dh: &DisplayHandle,
         _init: &mut DataInit<'_, Wm>,
     ) {
         use zwp_virtual_keyboard_v1::Request as R;
@@ -184,6 +184,12 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Wm>> for Wm {
         }
         let id = resource.id();
         match request {
+            R::Keymap { size: 0, .. } => {
+                // xkbcommon's new_from_fd hands `size - 1` to libxkbcommon: an empty keymap panics
+                // (debug) or reads past the mapping (release). Ignored, like an invalid keymap.
+                let pid = client.get_credentials(dh).map(|c| c.pid).unwrap_or(0);
+                eprintln!("luneo-wm: empty virtual keyboard keymap from pid {pid} ignored");
+            }
             R::Keymap { format, fd, size } => {
                 if let Some((keymap, kid)) = load_keymap(format, fd, size) {
                     // The modifiers stay (as in Smithay); luneod sends its held ones after a keymap.
