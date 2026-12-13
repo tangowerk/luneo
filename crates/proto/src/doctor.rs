@@ -91,6 +91,48 @@ const RIVALS: &[(&str, &str)] = &[
     ("mate-polkit", "polkit dialog"),
 ];
 
+/// The session `luneo doctor` runs in (B-132 N4: in Plasma it said nothing about logging in).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Session {
+    Hyprland,
+    /// luneo's own compositor (LUNEO_WM in its clients): Hyprland isn't needed there.
+    LuneoWm,
+    /// Another graphical desktop; its name from XDG_CURRENT_DESKTOP when set.
+    Other(Option<String>),
+    /// No graphical session (TTY, ssh).
+    None,
+}
+
+impl Session {
+    pub fn from_env(var: impl Fn(&str) -> Option<String>) -> Session {
+        let set = |k: &str| var(k).is_some_and(|v| !v.is_empty());
+        if set("LUNEO_WM") {
+            Session::LuneoWm
+        } else if set("HYPRLAND_INSTANCE_SIGNATURE") {
+            Session::Hyprland
+        } else if set("WAYLAND_DISPLAY") || set("DISPLAY") {
+            Session::Other(var("XDG_CURRENT_DESKTOP").filter(|d| !d.is_empty()))
+        } else {
+            Session::None
+        }
+    }
+}
+
+/// Level and detail of the session check; `installed`: Hyprland is on PATH.
+fn session_check(s: &Session, installed: bool) -> (Level, String) {
+    const PICK: &str = "log out and pick 'Hyprland' (or 'luneo') in the login manager";
+    match s {
+        Session::Hyprland => (Level::Ok, "Hyprland running".into()),
+        Session::LuneoWm => (Level::Ok, "luneo-wm running".into()),
+        _ if !installed => (Level::Missing, "Hyprland is not installed".into()),
+        Session::Other(d) => {
+            let this = d.as_deref().map(|d| format!(" (this is {d})")).unwrap_or_default();
+            (Level::Missing, format!("you are not in the luneo/Hyprland session{this}: {PICK}"))
+        }
+        Session::None => (Level::Warn, format!("no graphical session here (TTY or ssh): to use luneo, {PICK}")),
+    }
+}
+
 /// All checks. `daemon`: luneod's introspection when it runs (polkit registration).
 pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
     let mut v = Vec::new();
@@ -99,8 +141,10 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
     let opt = |b: bool| if b { Level::Ok } else { Level::Optional };
 
     // Core.
-    let hypr = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some();
-    push("hyprland", "Core", "Hyprland", "the compositor luneo runs on", ok(hypr || has("Hyprland")), if hypr { "running".into() } else if has("Hyprland") { "installed, not this session: log in to the Hyprland session".into() } else { "not installed".into() }, Some("hyprland"));
+    let session = Session::from_env(|k| std::env::var(k).ok());
+    let hypr = session == Session::Hyprland;
+    let (level, detail) = session_check(&session, has("Hyprland"));
+    push("hyprland", "Core", "Session", "the compositor luneo runs on (Hyprland or luneo-wm)", level, detail, Some("hyprland"));
     if let Some(ver) = hyprland_version() {
         let new_enough = version_at_least(&ver, (0, 55));
         push("hyprland-version", "Core", "Hyprland version", "luneo needs the Lua config (0.55 or newer)", ok(new_enough), ver, Some("hyprland"));
@@ -118,7 +162,7 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
         None,
     );
     // Why luneod isn't there (B-132: doctor said nothing when it mattered most).
-    if daemon.is_none() && hypr && !dev && enabled == "enabled" {
+    if daemon.is_none() && (hypr || session == Session::LuneoWm) && !dev && enabled == "enabled" {
         let why = Command::new("journalctl")
             .args(["--user", "-u", "luneod.service", "-n", "30", "-o", "cat", "--no-pager"])
             .stderr(Stdio::null())
@@ -249,7 +293,16 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
     let chromium = ["google-chrome-stable", "chromium", "brave", "microsoft-edge-stable"].iter().any(|b| has(b));
     if chromium {
         let browser = crate::helper("browser-color").is_file() && (crate::polkit_action("org.luneo.browser-color").is_some() || Path::new("/etc/sudoers.d/luneo-browser-color").exists());
-        push("browser-color", "Root helpers", "Browser colour", "Chrome follows luneo's theme colour", opt(browser), if browser { String::new() } else { "comes with the package (or sudo scripts/install-browser-helper.sh)".into() }, None);
+        // Installed but off (B-132 N5: the root helper never runs unasked): say how to turn it on.
+        let off = daemon.and_then(|d| d.pointer("/apptheme/browser_enabled")).and_then(|b| b.as_bool()) == Some(false);
+        let detail = if !browser {
+            "comes with the package (or sudo scripts/install-browser-helper.sh)".into()
+        } else if off {
+            "installed, off: luneo set theme.browser true (runs the root helper on each theme change)".into()
+        } else {
+            String::new()
+        };
+        push("browser-color", "Root helpers", "Browser colour", "Chrome follows luneo's theme colour", opt(browser && !off), detail, None);
     }
 
     // Secrets (B-120 API keys, B-116 WhatsApp store key): report only.
@@ -337,6 +390,24 @@ mod tests {
         assert!(version_at_least("0.55.0", (0, 55)));
         assert!(!version_at_least("0.54.3", (0, 55)));
         assert!(version_at_least("1.0.0", (0, 55)));
+    }
+
+    #[test]
+    fn sessions() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            Session::from_env(move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string()))
+        };
+        assert_eq!(env(&[("HYPRLAND_INSTANCE_SIGNATURE", "x"), ("WAYLAND_DISPLAY", "wayland-1")]), Session::Hyprland);
+        // luneo-wm wins even when a nested Hyprland signature leaks in.
+        assert_eq!(env(&[("LUNEO_WM", "1"), ("HYPRLAND_INSTANCE_SIGNATURE", "x")]), Session::LuneoWm);
+        let kde = env(&[("WAYLAND_DISPLAY", "wayland-0"), ("XDG_CURRENT_DESKTOP", "KDE")]);
+        assert_eq!(kde, Session::Other(Some("KDE".into())));
+        assert_eq!(env(&[]), Session::None);
+        let (level, detail) = session_check(&kde, true);
+        assert_eq!(level, Level::Missing);
+        assert!(detail.contains("not in the luneo/Hyprland session (this is KDE)"), "{detail}");
+        assert_eq!(session_check(&Session::LuneoWm, false).0, Level::Ok);
+        assert_eq!(session_check(&Session::Other(None), false).1, "Hyprland is not installed");
     }
 
     #[test]
