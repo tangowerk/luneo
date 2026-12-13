@@ -1,6 +1,9 @@
 //! Privileged clients (W5): protocols that let a client act as the user (virtual keyboard and
-//! pointer, CTM) are only for luneod; the session lock (W6) only for luneo-lock started by luneod. `LUNEO_WM_VKBD_ANY=1` opens the virtual keyboard to every client (tests
-//! with wtype).
+//! pointer, CTM) are only for luneod; the session lock (W6) only for luneo-lock started by luneod; screen capture
+//! (W7) only for luneod and its luneo-rec/luneo-cast. Test switches (`LUNEO_WM_*_ANY=1`: wtype,
+//! grim, other lockers) open them to every client, but only in a debug luneo-wm that runs nested
+//! with `LUNEO_GUEST=1` (`test_switch`); release binaries don't contain their names
+//! (scripts/check-test-switches-release.sh).
 //!
 //! A client is luneod when both hold:
 //! - its process runs a binary named `luneod` (`/proc/<pid>/exe`), and
@@ -29,9 +32,9 @@ pub fn is_luneod(dh: &DisplayHandle, client: &Client) -> bool {
     exe_is_luneod(cred.pid) && started_as_luneod(cred.pid)
 }
 
-/// Binaries that may capture the screen (W7): luneod, its recorder and its screen-cast streams
-/// (children of luneod, so in luneod's cgroup).
-const CAPTURE: &[&str] = &["luneod", "luneo-rec", "luneo-cast"];
+/// luneod's helpers that may capture the screen (W7): its recorder and its screen-cast streams,
+/// started by luneod from beside its own binary.
+const CAPTURE_HELPERS: &[&str] = &["luneo-rec", "luneo-cast"];
 
 static NESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -75,8 +78,9 @@ pub fn data_control_any() -> bool {
     false
 }
 
-/// Whether the client may capture the screen: one of luneo's capture binaries started as part of
-/// luneod (its unit's cgroup, or luneo-wm's own child); in a debug test guest [`capture_any`]
+/// Whether the client may capture the screen: luneod itself, or a child of luneod that runs
+/// exactly luneo-rec or luneo-cast from beside luneod's binary (canonical paths: a copied or
+/// symlinked binary of that name elsewhere is refused); in a debug test guest [`capture_any`]
 /// opens it to every client.
 pub fn may_capture(dh: &DisplayHandle, client: &Client) -> bool {
     static ANY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -84,7 +88,22 @@ pub fn may_capture(dh: &DisplayHandle, client: &Client) -> bool {
         return true;
     }
     let Ok(cred) = client.get_credentials(dh) else { return false };
-    CAPTURE.iter().any(|n| exe_named(cred.pid, n)) && started_as_luneod(cred.pid)
+    if exe_is_luneod(cred.pid) && started_as_luneod(cred.pid) {
+        return true;
+    }
+    let stat = std::fs::read_to_string(format!("/proc/{}/stat", cred.pid)).unwrap_or_default();
+    let Some(pp) = parent_pid(&stat).filter(|pp| exe_is_luneod(*pp) && started_as_luneod(*pp)) else { return false };
+    let (Some(exe), Some(luneod)) = (exe_path(cred.pid), exe_path(pp)) else { return false };
+    helper_exe_ok(&exe, &luneod, CAPTURE_HELPERS)
+}
+
+/// The binary is one of `names` beside luneod's binary (canonical).
+fn helper_exe_ok(exe: &std::path::Path, luneod: &std::path::Path, names: &[&str]) -> bool {
+    let Some(dir) = luneod.parent() else { return false };
+    names.iter().any(|n| {
+        let b = dir.join(n);
+        std::fs::canonicalize(&b).unwrap_or(b) == exe
+    })
 }
 
 fn exe_is_luneod(pid: i32) -> bool {
@@ -188,9 +207,7 @@ fn guest_lock_bin(environ: &[u8]) -> Option<std::path::PathBuf> {
 /// The locker's binary is the one luneod runs: `luneo-lock` beside luneod (canonical), or the
 /// guest's test binary.
 fn lock_exe_ok(exe: &std::path::Path, luneod: &std::path::Path, guest_bin: Option<&std::path::Path>) -> bool {
-    let beside = luneod.parent().map(|d| d.join("luneo-lock"));
-    let beside = beside.map(|b| std::fs::canonicalize(&b).unwrap_or(b));
-    beside.as_deref() == Some(exe) || guest_bin == Some(exe)
+    helper_exe_ok(exe, luneod, &["luneo-lock"]) || guest_bin == Some(exe)
 }
 
 /// The filter for the session lock global: luneo-lock only (`LUNEO_WM_LOCK_ANY=1`: every
@@ -201,9 +218,30 @@ pub fn session_lock(dh: &DisplayHandle) -> impl Fn(&Client) -> bool + Send + Syn
     move |c| any || is_luneo_lock(&dh, c)
 }
 
-/// `LUNEO_WM_LOCK_ANY=1`: any client may lock (tests with other lockers; no expect_locker).
+/// `LUNEO_WM_LOCK_ANY=1`: any client may lock (tests with other lockers; no expect_locker), in
+/// a debug test guest only.
+#[cfg(debug_assertions)]
 pub fn lock_any() -> bool {
-    std::env::var_os("LUNEO_WM_LOCK_ANY").is_some_and(|v| v != "0")
+    static ANY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ANY.get_or_init(|| test_switch("LUNEO_WM_LOCK_ANY"))
+}
+
+#[cfg(not(debug_assertions))]
+pub fn lock_any() -> bool {
+    false
+}
+
+/// `LUNEO_WM_VKBD_ANY=1`: the virtual keyboard and pointer for every client (wtype, `luneo-wm
+/// msg pointer`), in a debug test guest only.
+#[cfg(debug_assertions)]
+fn vkbd_any() -> bool {
+    static ANY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ANY.get_or_init(|| test_switch("LUNEO_WM_VKBD_ANY"))
+}
+
+#[cfg(not(debug_assertions))]
+fn vkbd_any() -> bool {
+    false
 }
 
 /// Global data of a global only luneod may see (`can_view`).
@@ -222,7 +260,7 @@ impl Filter {
 
 /// The filter for the virtual keyboard global.
 pub fn virtual_keyboard(dh: &DisplayHandle) -> impl Fn(&Client) -> bool + Send + Sync + 'static {
-    let any = std::env::var_os("LUNEO_WM_VKBD_ANY").is_some_and(|v| v != "0");
+    let any = vkbd_any();
     let dh = dh.clone();
     move |c| any || is_luneod(&dh, c)
 }
@@ -230,6 +268,21 @@ pub fn virtual_keyboard(dh: &DisplayHandle) -> impl Fn(&Client) -> bool + Send +
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_helpers_must_be_beside_luneod() {
+        let dir = std::env::temp_dir().join(format!("luneo-wm-helpers-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::write(dir.join("bin/luneo-cast"), b"").unwrap();
+        std::fs::write(dir.join("luneo-cast"), b"").unwrap();
+        let luneod = dir.join("bin/luneod");
+        let beside = std::fs::canonicalize(dir.join("bin/luneo-cast")).unwrap();
+        assert!(helper_exe_ok(&beside, &luneod, CAPTURE_HELPERS));
+        // Same name elsewhere, or another binary beside luneod.
+        assert!(!helper_exe_ok(&std::fs::canonicalize(dir.join("luneo-cast")).unwrap(), &luneod, CAPTURE_HELPERS));
+        assert!(!helper_exe_ok(&dir.join("bin/luneo-wa"), &luneod, CAPTURE_HELPERS));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn test_switches_only_in_debug_guests() {
