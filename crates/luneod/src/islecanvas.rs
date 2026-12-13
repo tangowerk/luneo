@@ -28,9 +28,10 @@ use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, La
 use crate::agents::Phase;
 use crate::app::{App, Input, Role, Spec};
 
-/// Room the layout leaves under each window for its sign (isle.lua SIGN) and its cell pitch.
-const PITCH_X: f32 = 1.2;
-const SIGN: f32 = 150.0;
+/// The column right of each window (isle.lua INFO, GAP): screens are wider than high, so the
+/// island's facts stand beside the windows, not under them (KC 2026-12-13).
+pub const INFO: f32 = 340.0;
+pub const GAP: f32 = 24.0;
 /// How old git facts may be before a repaint asks again.
 const GIT_AGE: Duration = Duration::from_secs(15);
 const BLUE: Rgba = Rgba(106, 168, 232, 255);
@@ -128,8 +129,6 @@ pub struct Scene {
     pub wins: Vec<Win>,
     pub notes: Vec<Note>,
     pub list: Option<List>,
-    /// World position of the board (notes and list) when there are any.
-    pub board: Option<(f32, f32)>,
 }
 
 impl Scene {
@@ -151,7 +150,6 @@ impl Scene {
         if let Some(l) = &self.list {
             (&l.title, &l.items).hash(&mut h);
         }
-        self.board.map(|(x, y)| (x as i32, y as i32)).hash(&mut h);
         breathe.hash(&mut h);
         h.finish()
     }
@@ -395,31 +393,6 @@ fn win_of(app: &App, c: &crate::hypr::Client, x: f32, y: f32) -> Win {
     Win { addr: c.address.clone(), x, y, w: c.size.0 as f32, h: c.size.1 as f32, floating: c.floating, order, title, detail, agent: phase, since }
 }
 
-/// The free spot nearest to the island's middle for the board, one window cell in size.
-fn board_spot(wins: &[Win]) -> Option<(f32, f32)> {
-    let tiled: Vec<&Win> = wins.iter().filter(|w| !w.floating).collect();
-    let first = tiled.first()?;
-    let (cw, ch) = (first.w * PITCH_X, first.h + SIGN);
-    let (mx, my) = tiled.iter().fold((0.0, 0.0), |a, w| (a.0 + w.x + w.w / 2.0, a.1 + w.y + w.h / 2.0));
-    let (mx, my) = (mx / tiled.len() as f32, my / tiled.len() as f32);
-    let free = |x: f32, y: f32| tiled.iter().all(|w| x + first.w <= w.x - 40.0 || x >= w.x + w.w + 40.0 || y + first.h <= w.y - 40.0 || y >= w.y + w.h + SIGN);
-    let mut best: Option<((f32, f32), f32)> = None;
-    for w in &tiled {
-        for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (-0.5, 1.0), (0.5, 1.0), (-0.5, -1.0), (0.5, -1.0), (0.0, 1.0), (0.0, -1.0)] {
-            let (x, y) = (w.x + dx * cw, w.y + dy * ch);
-            if !free(x, y) {
-                continue;
-            }
-            // Left of the middle first (the mockup's place), then nearest.
-            let d = ((x + first.w / 2.0 - mx).powi(2) + (y + first.h / 2.0 - my).powi(2)).sqrt() + if dx < 0.0 { 0.0 } else { 120.0 };
-            if best.is_none_or(|b| d < b.1) {
-                best = Some(((x, y), d));
-            }
-        }
-    }
-    best.map(|b| b.0)
-}
-
 /// The scene of workspace `ws` with its windows' positions mapped by `pos` (screen or world).
 pub fn scene(app: &mut App, clients: &[crate::hypr::Client], ws: i64, pos: &dyn Fn(&crate::hypr::Client) -> Option<(f32, f32)>) -> Scene {
     let wins: Vec<Win> = clients
@@ -431,9 +404,8 @@ pub fn scene(app: &mut App, clients: &[crate::hypr::Client], ws: i64, pos: &dyn 
     let key = if name.is_empty() { format!("#{ws}") } else { name.clone() };
     let git = git_of(app, &name);
     let n = notes_of(app, &key);
-    let board = if n.notes.is_empty() && n.list.is_none() { None } else { board_spot(&wins) };
     let key = if name.is_empty() { format!("#{ws}") } else { name.clone() };
-    Scene { name, key, git, wins, notes: n.notes, list: n.list, board }
+    Scene { name, key, git, wins, notes: n.notes, list: n.list }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -479,108 +451,106 @@ pub fn draw(c: &mut Canvas, t: &crate::theme::Theme, sc: &Scene, map: &dyn Fn(f3
             c.shadow(sx, sy, (w.w + 140.0) * s, (w.h * 0.55 + 150.0) * s, 120.0 * s, 90.0 * s, col);
         }
     }
-    // The island's name and git state above its topmost window.
-    if let Some(top) = tiled.iter().min_by(|a, b| a.y.total_cmp(&b.y)) {
-        let left = tiled.iter().map(|w| w.x).fold(f32::MAX, f32::min);
-        let left = if (top.x - left).abs() < top.w * 1.5 { left } else { top.x };
-        if !sc.name.is_empty() {
-            let (sx, sy) = map(left, top.y - 90.0);
-            let nw = c.text(sx, sy, &sc.name, font(t, 60.0 * s, true), t.accent);
-            if !sc.git.is_empty() {
-                c.text(sx + nw + 24.0 * s, sy + 6.0 * s, &sc.git, font(t, 24.0 * s, false), t.muted);
-            }
-        }
-    }
-    // Signs: only under agents (other windows carry their pill), below the window, above it
-    // when the screen ends there, never outside the screen.
+    // Beside each window, on its right, its column. The island's oldest window carries the
+    // island (name, git, notes, list: one stable place, no jump when the focus moves), an
+    // agent's window its state. Nothing leaves the column: it ends with the window, and what
+    // doesn't fit there is left out.
+    let anchor = tiled.iter().min_by_key(|w| w.order).map(|w| w.addr.clone());
+    let cw = INFO * s;
     for w in &tiled {
-        let (dot, state) = match w.agent {
-            Some(Phase::NeedsYou) => (t.accent, "needs you"),
-            Some(Phase::Working) => (BLUE, "working"),
-            Some(Phase::Done) => (GREEN, "done"),
-            Some(Phase::Other) => (t.muted, "running"),
-            None => continue,
-        };
-        let f1 = font(t, 22.0 * s, true);
-        let f2 = font(t, 17.0 * s, false);
-        let pad = 12.0 * s;
-        let room = ((w.w - 12.0) * s).min(screen.0 - 4.0 * pad);
-        if room < 120.0 * s {
+        let home = anchor.as_deref() == Some(w.addr.as_str());
+        if !home && w.agent.is_none() {
             continue;
         }
-        let head = format!(" · {}", w.title);
-        let tw = c.text(-10000.0, 0.0, state, f1, dot) + c.text(-10000.0, 0.0, &head, f2, t.muted);
-        let lw = if w.detail.is_empty() { 0.0 } else { c.text(-10000.0, 0.0, &w.detail, f2, t.text) };
-        let bw = (22.0 * s + tw).max(lw).min(room) + 2.0 * pad;
-        let bh = if w.detail.is_empty() { 44.0 } else { 74.0 } * s;
-        let (wx, wy0) = map(w.x + 6.0, w.y);
-        let (_, wy1) = map(w.x, w.y + w.h);
-        // The box's top edge: under the window, else over it.
-        let top = if wy1 + 12.0 * s + bh <= screen.1 {
-            wy1 + 12.0 * s
-        } else if wy0 - 12.0 * s - bh >= 0.0 {
-            wy0 - 12.0 * s - bh
-        } else {
+        let (x0, top) = map(w.x + w.w + GAP, w.y);
+        let (_, bottom) = map(w.x, w.y + w.h);
+        if x0 > screen.0 || x0 + cw < 0.0 || top > screen.1 || bottom < 0.0 {
             continue;
-        };
-        let left = wx.clamp(pad, (screen.0 - bw - pad).max(pad));
-        // A dark backing: readable on stars, nebula and glow alike.
-        c.rrect(left, top, bw, bh, 12.0 * s, Rgba(10, 11, 15, 190));
-        let (sx, sy) = (left + pad, top + 28.0 * s);
-        let r = 6.0 * s;
-        c.rrect(sx, sy - r - 1.0 * s, 2.0 * r, 2.0 * r, r, dot);
-        let x = c.text(sx + 22.0 * s, sy, state, f1, dot);
-        let hl = crate::panel::fit(c, &head, f2, (room - 22.0 * s - x).max(0.0));
-        c.text(sx + 22.0 * s + x, sy, &hl, f2, t.muted);
-        if !w.detail.is_empty() {
-            let l = crate::panel::fit(c, &w.detail, f2, room);
-            c.text(sx, sy + 30.0 * s, &l, f2, t.text);
         }
-    }
-    // The board: notes, then the list under them.
-    if let Some((bx, by)) = sc.board {
-        let w0 = tiled.first().map(|w| w.w).unwrap_or(1100.0);
-        let mut y = by;
-        let nw = 380.0;
-        let cols = ((w0 / (nw + 30.0)).floor() as usize).max(1);
-        let mut row_h: f32 = 0.0;
-        for (i, n) in sc.notes.iter().enumerate() {
-            let col = i % cols;
-            if col == 0 && i > 0 {
-                y += row_h + 30.0;
-                row_h = 0.0;
+        let mut y = top;
+        if home && !sc.name.is_empty() {
+            let f = font(t, 44.0 * s, true);
+            let name = crate::panel::fit(c, &sc.name, f, cw);
+            if y + 56.0 * s <= bottom {
+                c.text(x0, y + 26.0 * s, &name, f, t.accent);
+                y += 56.0 * s;
             }
-            let x = bx + col as f32 * (nw + 30.0);
-            let f = font(t, 21.0 * s, false);
-            let lines = crate::chats::wrap_text(c, &n.text, f, (nw - 52.0) * s);
-            let lines: Vec<String> = lines.into_iter().take(8).collect();
-            let h = 44.0 + lines.len() as f32 * 30.0 + 34.0;
-            row_h = row_h.max(h);
-            let (sx, sy) = map(x, y);
-            c.shadow(sx, sy, nw * s, h * s, 6.0 * s, 24.0 * s, Rgba(0, 0, 0, 110));
-            c.rrect(sx, sy, nw * s, h * s, 6.0 * s, if i % 2 == 0 { NOTE_YELLOW } else { NOTE_TEAL });
+            if !sc.git.is_empty() && y + 28.0 * s <= bottom {
+                let f = font(t, 18.0 * s, false);
+                let g = crate::panel::fit(c, &sc.git, f, cw);
+                c.text(x0, y + 12.0 * s, &g, f, t.muted);
+                y += 28.0 * s;
+            }
+            y += 22.0 * s;
+        }
+        if let Some(phase) = w.agent {
+            let (dot, state) = match phase {
+                Phase::NeedsYou => (t.accent, "needs you"),
+                Phase::Working => (BLUE, "working"),
+                Phase::Done => (GREEN, "done"),
+                Phase::Other => (t.muted, "running"),
+            };
+            let pad = 14.0 * s;
+            let f1 = font(t, 22.0 * s, true);
+            let f2 = font(t, 17.0 * s, false);
+            let inner = cw - 2.0 * pad;
+            let lines: Vec<String> =
+                if w.detail.is_empty() { Vec::new() } else { crate::chats::wrap_text(c, &w.detail, f2, inner).into_iter().take(4).collect() };
+            let head = crate::panel::fit(c, &w.title, f2, inner);
+            let bh = 2.0 * pad + 30.0 * s + 26.0 * s + lines.len() as f32 * 25.0 * s;
+            if y + bh <= bottom {
+                // A dark backing: readable on stars, nebula and glow alike.
+                c.rrect(x0, y, cw, bh, 12.0 * s, Rgba(10, 11, 15, 190));
+                let r = 6.0 * s;
+                let ly = y + pad + 15.0 * s;
+                c.rrect(x0 + pad, ly - r - 1.0 * s, 2.0 * r, 2.0 * r, r, dot);
+                c.text(x0 + pad + 22.0 * s, ly, state, f1, dot);
+                c.text(x0 + pad, ly + 28.0 * s, &head, f2, t.muted);
+                for (k, l) in lines.iter().enumerate() {
+                    c.text(x0 + pad, ly + (56.0 + k as f32 * 25.0) * s, l, f2, t.text);
+                }
+                y += bh + 22.0 * s;
+            }
+        }
+        if !home {
+            continue;
+        }
+        // Notes, one under the other, then the list.
+        for (i, n) in sc.notes.iter().enumerate() {
+            let f = font(t, 20.0 * s, false);
+            let lines: Vec<String> = crate::chats::wrap_text(c, &n.text, f, cw - 44.0 * s).into_iter().take(6).collect();
+            let h = (40.0 + lines.len() as f32 * 28.0 + 32.0) * s;
+            if y + h > bottom {
+                break;
+            }
+            c.shadow(x0, y, cw, h, 6.0 * s, 24.0 * s, Rgba(0, 0, 0, 110));
+            c.rrect(x0, y, cw, h, 6.0 * s, if i % 2 == 0 { NOTE_YELLOW } else { NOTE_TEAL });
             for (k, l) in lines.iter().enumerate() {
-                c.text(sx + 26.0 * s, sy + (36.0 + k as f32 * 30.0) * s, l, f, Rgba(43, 36, 16, 255));
+                c.text(x0 + 22.0 * s, y + (32.0 + k as f32 * 28.0) * s, l, f, Rgba(43, 36, 16, 255));
             }
             let by_line = if n.by.is_empty() { ago(n.t) } else { format!("{} · {}", n.by, ago(n.t)) };
-            c.text(sx + 26.0 * s, sy + (h - 24.0) * s, &by_line, font(t, 15.0 * s, false), Rgba(43, 36, 16, 160));
-        }
-        if !sc.notes.is_empty() {
-            y += row_h + 40.0;
+            c.text(x0 + 22.0 * s, y + h - 20.0 * s, &by_line, font(t, 15.0 * s, false), Rgba(43, 36, 16, 160));
+            y += h + 18.0 * s;
         }
         if let Some(l) = &sc.list {
-            let lw = 560.0_f32.min(w0);
-            let h = 70.0 + l.items.len() as f32 * 40.0 + 10.0;
-            let (sx, sy) = map(bx, y);
-            c.rrect(sx, sy, lw * s, h * s, 16.0 * s, Rgba(21, 23, 29, 215));
-            c.border(sx, sy, lw * s, h * s, 16.0 * s, 1.0, t.line);
-            c.text(sx + 30.0 * s, sy + 36.0 * s, &l.title.to_uppercase(), font(t, 17.0 * s, true), t.faint);
-            let f = font(t, 20.0 * s, false);
-            for (k, it) in l.items.iter().enumerate() {
-                let iy = sy + (78.0 + k as f32 * 40.0) * s;
-                c.rect(sx + 30.0 * s, iy - 20.0 * s, (lw - 60.0) * s, 1.0, Rgba(255, 255, 255, 14));
-                let it = crate::panel::fit(c, it, f, (lw - 60.0) * s);
-                c.text(sx + 30.0 * s, iy, &it, f, t.text);
+            let room = ((bottom - y) / s - 80.0) / 38.0;
+            let shown = (room.max(0.0) as usize).min(l.items.len());
+            if shown > 0 {
+                let h = (66.0 + shown as f32 * 38.0 + 8.0) * s;
+                c.rrect(x0, y, cw, h, 14.0 * s, Rgba(21, 23, 29, 215));
+                c.border(x0, y, cw, h, 14.0 * s, 1.0, t.line);
+                c.text(x0 + 22.0 * s, y + 32.0 * s, &l.title.to_uppercase(), font(t, 16.0 * s, true), t.faint);
+                let f = font(t, 19.0 * s, false);
+                for (k, it) in l.items.iter().take(shown).enumerate() {
+                    let iy = y + (72.0 + k as f32 * 38.0) * s;
+                    c.rect(x0 + 22.0 * s, iy - 19.0 * s, cw - 44.0 * s, 1.0, Rgba(255, 255, 255, 14));
+                    let it = if k + 1 == shown && shown < l.items.len() {
+                        format!("+ {} more", l.items.len() - k)
+                    } else {
+                        crate::panel::fit(c, it, f, cw - 44.0 * s)
+                    };
+                    c.text(x0 + 22.0 * s, iy, &it, f, t.text);
+                }
             }
         }
     }
@@ -893,7 +863,6 @@ pub fn paint_shifted(app: &mut App, out: &str, sc: &Scene, dx: f32, dy: f32) {
         w.x -= dx;
         w.y -= dy;
     }
-    moved.board = moved.board.map(|(x, y)| (x - dx, y - dy));
     let breathe = if moved.waiting() { breathe_now(app) } else { 0.0 };
     let opos = app.core.hypr.as_ref().and_then(|h| h.model.monitors.iter().find(|m| m.name == out).map(|m| (m.x as f32, m.y as f32)));
     let sky = opos.and_then(|p| sky_of(app, p, &moved.key));
@@ -1025,11 +994,7 @@ mod tests {
     }
 
     #[test]
-    fn board_takes_a_free_spot() {
-        let wins = vec![win(0.0, 0.0), win(1200.0, 0.0)];
-        let (x, y) = board_spot(&wins).unwrap();
-        // Not on a window.
-        assert!(wins.iter().all(|w| x + 1000.0 <= w.x || x >= w.x + w.w || y + 900.0 <= w.y || y >= w.y + w.h));
+    fn git_line() {
         assert_eq!(git_text(&Git { branch: "main".into(), changed: 2, head: "7e44243".into(), ahead: 0 }), "main · 2 changed · 7e44243 · pushed");
     }
 }

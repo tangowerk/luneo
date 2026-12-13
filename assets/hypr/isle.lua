@@ -11,8 +11,8 @@
 
 LUNEO_ISLE = LUNEO_ISLE or { cell = {}, last = {}, rank = {}, seq = 0, order = {}, size = nil }
 local S = LUNEO_ISLE
-local PITCH_X = 1.2 -- cell width relative to the window width
-local SIGN = 150 -- room under each window (luneo's signs), logical px
+local INFO, GAP = 340, 24 -- luneo's column right of each window (islecanvas INFO, GAP), logical px
+local SPACE_X, SPACE_Y = 110, 70 -- free space between cells
 
 local function ws_of(ctx)
   local w = ctx.targets[1] and ctx.targets[1].window
@@ -21,7 +21,8 @@ end
 
 local function dims(a)
   local s = S.size or { w = 1116, h = 1134 }
-  return math.min(s.w, math.floor(a.w * 0.86)), math.min(s.h, math.floor(a.h - 60))
+  -- The window and its column fit the screen side by side (the laptop gets a narrower window).
+  return math.min(s.w, math.floor(a.w - INFO - GAP - 48)), math.min(s.h, math.floor(a.h - 60))
 end
 
 -- Small fixed offset per window so the cluster doesn't look like a table.
@@ -35,7 +36,7 @@ end
 
 -- World centre of a cell.
 local function world(c, r, w, h)
-  local px, py = w * PITCH_X, h + SIGN
+  local px, py = w + GAP + INFO + SPACE_X, h + SPACE_Y
   local x = c * px + ((r % 2 ~= 0) and px / 2 or 0)
   return x, r * py
 end
@@ -143,14 +144,16 @@ local function place(ctx)
   focus = focus or entries[1].k
   local fc = S.cell[focus]
   local camx, camy = world(fc.c, fc.r, w, h)
-  local fjx, fjy = jitter(focus, w * 0.08)
+  local span = math.min(w * 0.08, 70)
+  local fjx, fjy = jitter(focus, span)
   camx, camy = camx + fjx, camy + fjy
   local cx, cy = a.x + a.w / 2, a.y + a.h / 2
   for _, e in ipairs(entries) do
     local p = S.cell[e.k]
     local x, y = world(p.c, p.r, w, h)
-    local jx, jy = jitter(e.k, w * 0.08)
-    e.t:place({ x = math.floor(cx + x + jx - camx - w / 2), y = math.floor(cy + y + jy - camy - h / 2), w = w, h = h })
+    local jx, jy = jitter(e.k, span)
+    -- The focused window and its column together stand in the middle.
+    e.t:place({ x = math.floor(cx + x + jx - camx - (w + GAP + INFO) / 2), y = math.floor(cy + y + jy - camy - h / 2), w = w, h = h })
   end
 end
 

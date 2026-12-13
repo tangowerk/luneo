@@ -276,7 +276,8 @@ void space() {
     vec2 lp = (gl_FragCoord.xy - (v_rect.xy + v_rect.zw * 0.5)) / s;
     vec2 cam = v_a.yz;
     float z = v_a.w;
-    vec3 col = mix(vec3(0.012, 0.016, 0.034), vec3(0.02, 0.018, 0.04), clamp(lp.y / 1400.0 + 0.5, 0.0, 1.0));
+    // True black between the stars and clouds (KC 2026-12-13).
+    vec3 col = vec3(0.0);
     if (nebula > 0.0) {
         float ln = 1.0 - (1.0 - z) * NEB_D * 3.0;
         col += nebula_col((lp / ln + cam * NEB_D) / 900.0, v_color.rgb, v_b.rgb, nebula);
@@ -291,7 +292,8 @@ void space() {
         vec2 id = floor(sp / cell);
         vec2 f = sp - id * cell;
         float pr = h21(id + float(k) * 17.31);
-        if (pr > 0.86) continue;
+        // About two cells in five hold a star (was 86 %; KC 2026-12-13: fewer stars).
+        if (pr > 0.4) continue;
         vec2 at = (0.15 + 0.7 * vec2(h21(id * 1.37 + 3.1), h21(id * 0.71 + 8.4))) * cell;
         float r = mix(rmin, rmax, h21(id + 5.7)) * (0.85 + 0.15 * ls) * s;
         float dist = length(f - at) * ls * s;
