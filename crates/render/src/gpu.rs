@@ -716,16 +716,18 @@ impl Gpu {
     }
 
     /// wl_shm path: waits until frame `acquire` of `t` is read back and copies it into the
-    /// shared file (no-op on the dmabuf path). Err on a timeout or GPU error.
+    /// shared file (no-op on the dmabuf path). A frame slower than `timeout` is waited for until
+    /// the GPU is idle; Err only when it still isn't drawn then (device lost).
     pub fn finish_shm(&self, t: &Target, acquire: u64, timeout: Duration) -> Result<(), vk::Result> {
         let Some(out) = &t.shm else { return Ok(()) };
-        let sems = [t.sem];
-        let vals = [acquire];
-        let info = vk::SemaphoreWaitInfo::default().semaphores(&sems).values(&vals);
-        unsafe {
-            self.device.wait_semaphores(&info, timeout.as_nanos() as u64)?;
-            out.file.write_from(out.ptr, (t.w * t.h * 4) as usize);
+        if !self.wait_point(t, acquire, timeout) {
+            eprintln!("luneo-render: shm frame not drawn after {timeout:?}; waiting for the GPU");
+            unsafe { self.device.device_wait_idle() }?;
+            if unsafe { self.device.get_semaphore_counter_value(t.sem) }? < acquire {
+                return Err(vk::Result::ERROR_DEVICE_LOST);
+            }
         }
+        unsafe { out.file.write_from(out.ptr, (t.w * t.h * 4) as usize) };
         Ok(())
     }
 

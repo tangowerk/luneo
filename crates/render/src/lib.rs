@@ -524,17 +524,31 @@ impl Renderer {
             }
         };
 
+        // On an error from draw_into nothing was submitted. A new image was never handed out:
+        // drop it (the caller wouldn't know its buffer on the next frame).
+        let (acquire, release) = match self.draw_into(&mut pool.slots[idx], w, h) {
+            Ok(points) => points,
+            Err(e) => {
+                if new.is_some() {
+                    let s = pool.slots.swap_remove(idx);
+                    self.gpu.destroy_target(s.target);
+                }
+                return Err(e);
+            }
+        };
         // wl_shm: the pixels must be in the shared file before the commit.
-        let r = self.draw_into(&mut pool.slots[idx], w, h).and_then(|(acquire, release)| {
-            self.gpu.finish_shm(&pool.slots[idx].target, acquire, Duration::from_secs(2))?;
-            Ok((acquire, release))
-        });
-        if r.is_err() && new.is_some() {
-            // Never handed out: the caller wouldn't know its buffer on the next frame.
-            let s = pool.slots.swap_remove(idx);
-            self.gpu.destroy_target(s.target);
+        if let Err(e) = self.gpu.finish_shm(&pool.slots[idx].target, acquire, Duration::from_secs(2)) {
+            // Submitted but not drawn: the device is lost (finish_shm waited for the GPU to go
+            // idle). Nothing runs on it any more, so the image can go; a reused one is marked
+            // free again, since no wl_buffer was committed that the compositor could release.
+            if new.is_some() {
+                let s = pool.slots.swap_remove(idx);
+                self.gpu.destroy_target(s.target);
+            } else {
+                self.gpu.host_release(&pool.slots[idx].target);
+            }
+            return Err(e.into());
         }
-        let (acquire, release) = r?;
         Ok(Frame { id: pool.slots[idx].id, new, acquire, release })
     }
 
