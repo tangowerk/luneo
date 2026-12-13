@@ -54,10 +54,25 @@ install)
 # luneo-tty: what tty3 runs (scripts/vm-wm.sh tty)
 if [ "$(tty)" = /dev/tty3 ] && [ -f "$HOME/.luneo-tty" ]; then
     case "$(cat "$HOME/.luneo-tty")" in
-    direct) luneo-wm --backend drm --exec luneod 2> "$HOME/wm.log"; echo "luneo-wm ended: $?" >> "$HOME/wm.log" ;;
-    session) luneo-session 2> "$HOME/session.log"; echo "luneo-session ended: $?" >> "$HOME/session.log" ;;
+    direct) LUNEO_WM_STATS=1 luneo-wm --backend drm --exec luneod 2> "$HOME/wm.log"; echo "luneo-wm ended: $?" >> "$HOME/wm.log" ;;
+    session) LUNEO_WM_STATS=1 luneo-session 2> "$HOME/session.log"; echo "luneo-session ended: $?" >> "$HOME/session.log" ;;
     esac
 fi
+EOF
+    # The same for fish as login shell (CachyOS).
+    mkdir -p "$HOME/.config/fish/conf.d"
+    cat > "$HOME/.config/fish/conf.d/luneo-tty.fish" <<'EOF'
+# luneo-tty: what tty3 runs (scripts/vm-wm.sh tty)
+if status is-login; and test (tty) = /dev/tty3; and test -f $HOME/.luneo-tty
+    switch (cat $HOME/.luneo-tty)
+        case direct
+            env LUNEO_WM_STATS=1 luneo-wm --backend drm --exec luneod 2> $HOME/wm.log
+            echo "luneo-wm ended: $status" >> $HOME/wm.log
+        case session
+            env LUNEO_WM_STATS=1 luneo-session 2> $HOME/session.log
+            echo "luneo-session ended: $status" >> $HOME/session.log
+    end
+end
 EOF
     rm -rf "$t"
     echo installed
@@ -82,6 +97,8 @@ unplug | replug)
     v=detect
     [ "$cmd" = unplug ] && v=off
     echo "$v" | sudo tee "/sys/class/drm/$conn/status" >/dev/null
+    # virtio-gpu sends no hotplug uevent for a forced status: send one as the kernel would.
+    sudo udevadm trigger -c change "/sys/class/drm/${conn%%-*}"
     echo "$conn: $(cat /sys/class/drm/$conn/status)"
     ;;
 *)

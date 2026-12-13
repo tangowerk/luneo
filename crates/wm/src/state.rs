@@ -706,8 +706,17 @@ impl WlrLayerShellHandler for Wm {
         _layer: Layer,
         namespace: String,
     ) {
-        // The output the client asked for, else the active one.
-        let Some(output) = output.as_ref().and_then(Output::from_resource).or_else(|| self.output.clone()) else {
+        // The output the client asked for, else the active one. One that is gone (a client that
+        // reacts to `closed` before it sees the global go) is refused: closed again, at once.
+        let asked = output.as_ref().and_then(Output::from_resource);
+        if let Some(o) = &asked
+            && !self.screens.iter().any(|s| &s.output == o)
+        {
+            surface.send_close();
+            return;
+        }
+        let Some(output) = asked.or_else(|| self.output.clone()) else {
+            surface.send_close();
             return;
         };
         let mut map = layer_map_for_output(&output);
