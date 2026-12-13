@@ -139,16 +139,21 @@ fn geometry(wm: &Wm, src: &Src) -> Option<(smithay::output::Output, (i32, i32))>
     }
 }
 
-/// While the session is locked captures show black (lane A's lock, W6). The one hook: wire it to
-/// `wm.lock.locked` (and draw `lock::elements` for outputs) once lock.rs is on main.
-pub fn capture_blocked(_wm: &Wm) -> bool {
-    false
+/// While the session is locked (lane A's lock, W6) no capture shows the desktop: an output shows
+/// what its screen shows (the lock surface on black, no pointer), a window source nothing (a
+/// black frame). Running streams go on with that picture and come back after the unlock.
+pub fn capture_blocked(wm: &Wm) -> bool {
+    wm.lock.locked
 }
 
 /// What a frame of `src` shows, front to back, in the frame's physical coordinates.
 fn elements(wm: &mut Wm, renderer: &mut GlesRenderer, src: &Src, cursor: bool, fs_bg: Id) -> Vec<DrmElement> {
     if capture_blocked(wm) {
-        return Vec::new();
+        let Src::Output(name) = src else { return Vec::new() };
+        let Some(o) = wm.screens.iter().find(|s| s.output.name() == *name).map(|s| s.output.clone()) else {
+            return Vec::new();
+        };
+        return crate::lock::elements(wm, renderer, &o).into_iter().map(DrmElement::from).collect();
     }
     match src {
         Src::Output(name) => {
