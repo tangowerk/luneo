@@ -152,7 +152,7 @@ fn resolve(app: &App, a: &Args) -> Result<Tgt, String> {
         }
         "window" => {
             let addr = a.window.clone().ok_or("window: address missing")?;
-            let cl = app.core.hypr.as_ref().map(|h| h.clients().unwrap_or_default()).unwrap_or_default();
+            let cl = super::wmlayout::clients(app);
             let c = cl.into_iter().find(|c| c.address == addr).ok_or_else(|| format!("no window {addr}"))?;
             let win = Win {
                 stable: c.stable_id.clone(),

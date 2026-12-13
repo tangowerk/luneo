@@ -59,8 +59,10 @@ pub struct Capture {
     dmabuf: Option<Option<(u64, Vec<(u32, Vec<u64>)>)>>,
     /// An idle check of pending frames is queued.
     idle: bool,
-    /// Frames sent and pixels copied (introspection: `luneo-wm msg state`).
+    /// Frames sent (introspection).
     pub frames: u64,
+    /// ext-data-control (clipctl.rs).
+    pub data_control: Option<smithay::wayland::selection::ext_data_control::DataControlState>,
 }
 
 /// What a capture source shows.

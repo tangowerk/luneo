@@ -12,6 +12,7 @@ mod lock;
 mod power;
 mod xwayland;
 mod capture;
+mod clipctl;
 mod input;
 mod isles;
 mod map;
@@ -145,6 +146,7 @@ fn run(socket_name: Option<String>, execs: Vec<String>, drm: bool, session: bool
     let mut wm = Wm::new(dh, handle, event_loop.get_signal(), socket.clone());
     wm.xwayland = xw;
     xwayland::watch(&mut wm);
+    clipctl::init(&mut wm);
     if drm {
         udev::init(&mut wm, &mut event_loop)?;
     } else {

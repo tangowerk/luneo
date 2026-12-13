@@ -74,6 +74,9 @@ pub struct State {
     windows_changed: bool,
     /// The camera at rest: output, world x, y, width, height.
     pub camera: (String, i32, i32, i32, i32),
+    /// Every output's camera at rest (output, world x, y, width, height), W7: capture places
+    /// windows on screen by them.
+    pub cameras: Vec<(String, i32, i32, i32, i32)>,
     /// What the registered bindings do, by id.
     binds: HashMap<u32, Cmd>,
     /// Binds marked `locked = true` (Hyprland's bindl): the only ones run while locked (W6).
@@ -490,7 +493,11 @@ impl Dispatch2<Wm, App> for GlobalData {
                 }
                 crate::isleworld::changed(app);
             }
-            ev::Event::Camera { output, x, y, width, height } => st.camera = (output, x, y, width, height),
+            ev::Event::Camera { output, x, y, width, height } => {
+                st.cameras.retain(|c| c.0 != output);
+                st.cameras.push((output.clone(), x, y, width, height));
+                st.camera = (output, x, y, width, height);
+            }
             ev::Event::Flight { .. } => {}
         }
     }

@@ -454,11 +454,11 @@ fn capture(app: &mut App, a: Args, reply: Reply) {
         }
         "window" => {
             let Some(addr) = a.window.clone() else { return reply(app, Err("window: address missing".into())) };
-            let cl = app.core.hypr.as_ref().map(|h| h.clients().unwrap_or_default()).unwrap_or_default();
+            let cl = super::wmlayout::clients(app);
             let Some(c) = cl.into_iter().find(|c| c.address == addr) else {
                 return reply(app, Err(format!("no window {addr}")));
             };
-            let visible = app.core.hypr.as_ref().is_some_and(|h| h.model.monitors.iter().any(|m| m.active_workspace.id == c.workspace.id));
+            let visible = super::wmlayout::shown(app, &c);
             let what = format!(
                 "window {} ({}, {:?}) at {},{} size {}x{}{}",
                 c.address,
@@ -648,7 +648,7 @@ fn ocr(app: &mut App, a: Args, reply: Reply) {
     let outs = super::outputs(app);
     let (src, origin, logical_w) = match (&a.window, &a.output) {
         (Some(w), _) => {
-            let c = app.core.hypr.as_ref().and_then(|h| h.clients().ok()).and_then(|cs| cs.into_iter().find(|c| &c.address == w));
+            let c = super::wmlayout::clients(app).into_iter().find(|c| &c.address == w);
             match window_source(app, w) {
                 Ok(s) => (s, (0.0, 0.0), c.map_or(0.0, |c| c.size.0 as f64)),
                 Err(e) => return done(app, Err(e)),
@@ -683,8 +683,10 @@ fn ocr(app: &mut App, a: Args, reply: Reply) {
 
 /// The capture source of a window by address.
 fn window_source(app: &App, addr: &str) -> Result<Source, String> {
-    let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
-    let c = h.clients()?.into_iter().find(|c| c.address == addr).ok_or_else(|| format!("no window {addr}"))?;
+    if !super::wmlayout::on(app) {
+        app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
+    }
+    let c = super::wmlayout::clients(app).into_iter().find(|c| c.address == addr).ok_or_else(|| format!("no window {addr}"))?;
     Ok(Source::Window(c.stable_id))
 }
 

@@ -18,6 +18,7 @@ pub mod out;
 pub mod video;
 pub mod watch;
 pub mod wl;
+pub mod wmlayout;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -221,6 +222,9 @@ impl Cap {
 // Layout from Hyprland
 
 pub(crate) fn outputs(app: &App) -> Vec<Out> {
+    if wmlayout::on(app) {
+        return wmlayout::outputs(app);
+    }
     let names = app.output_names();
     app.core
         .hypr
@@ -252,6 +256,9 @@ pub(crate) fn user_outputs(app: &App) -> Vec<Out> {
 /// open special workspace lies above the normal one, and within a workspace fullscreen, pinned
 /// and floating windows above tiled ones.
 pub fn windows(app: &App) -> Vec<Win> {
+    if wmlayout::on(app) {
+        return wmlayout::windows(app);
+    }
     let Some(h) = app.core.hypr.as_ref() else { return Vec::new() };
     let visible: Vec<i64> = h.model.monitors.iter().map(|m| m.active_workspace.id).collect();
     let special: Vec<&str> =
@@ -325,7 +332,7 @@ pub fn start(app: &mut App, mode: Mode, target: Target, delay: u32) -> Result<()
             take(app, mode, Area::Output(name), delay);
         }
         Target::Window => {
-            let addr = app.core.hypr.as_ref().and_then(|h| h.model.active_window.as_ref().map(|w| w.address.clone()));
+            let addr = wmlayout::active_window(app);
             let win = windows(app).into_iter().find(|w| Some(&w.address) == addr.as_ref()).ok_or("no active window")?;
             take(app, mode, Area::Window(win), delay);
         }

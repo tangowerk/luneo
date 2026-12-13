@@ -136,7 +136,7 @@ fn st(app: &mut App) -> &mut State {
 }
 
 /// Window id → luneod's address of it.
-fn addr(id: u32) -> String {
+pub fn addr(id: u32) -> String {
     format!("0x{id:x}")
 }
 
