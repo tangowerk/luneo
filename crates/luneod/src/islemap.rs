@@ -255,24 +255,18 @@ impl Anim {
         Anim { from, to, t0: None, dur, dip, out }
     }
 
-    /// Half as far out (on the log scale) as needed to see both ends: a hop between islands then
-    /// travels sideways through space instead of only zooming out and in (KC 2026-12-13).
-    fn shallow(mut self) -> Anim {
-        if let Some(d) = self.dip {
-            let mid = (self.from.s.ln() + self.to.s.ln()) / 2.0;
-            self.dip = Some(mid + (d - mid) * 0.5);
-        }
+    /// No zoom at all: a hop between islands only travels sideways through space (KC 2026-12-13:
+    /// "nur noch XY-Bewegung").
+    fn flat(mut self) -> Anim {
+        self.dip = None;
         self
     }
 
-    /// A flight between two windows of one island (B-131): always out a little, deeper the
-    /// farther, back in at the target.
+    /// A flight between two windows of one island (B-131): sideways only, no zoom (KC 2026-12-13).
     fn local(from: View, to: View, speed: f32) -> Anim {
         let dist = ((to.cx - from.cx).powi(2) + (to.cy - from.cy).powi(2)).sqrt();
-        // Half as deep as first built (KC 2026-12-13: the up-and-down was too strong).
-        let z = (0.05 + dist / 14000.0).min(0.21);
         let dur = (0.3 + dist * 0.00012).min(0.62) * speed;
-        Anim { from, to, t0: None, dur, dip: Some((from.s.min(to.s) * (1.0 - z)).ln()), out: false }
+        Anim { from, to, t0: None, dur, dip: None, out: false }
     }
 
     fn at(&self, t: f32) -> View {
@@ -801,7 +795,7 @@ pub fn go(app: &mut App, to: Go) -> Result<String, String> {
         queue_isle(&mut m, i, false);
     }
     let to_view = m.home_view(t);
-    m.anim = Some(Anim::new(m.view, to_view, FLY, (m.mw, m.mh), false).shallow());
+    m.anim = Some(Anim::new(m.view, to_view, FLY, (m.mw, m.mh), false).flat());
     m.after = After::Close;
     m.sel = t;
     m.requery = window.is_some();
@@ -969,7 +963,7 @@ fn land(app: &mut App, i: usize, addr: Option<String>) {
     let to = m.home_view(i);
     let dur = if m.interactive { LAND } else { FLY };
     let a = Anim::new(m.view, to, dur, (m.mw, m.mh), false);
-    m.anim = Some(if m.interactive { a } else { a.shallow() });
+    m.anim = Some(if m.interactive { a } else { a.flat() });
     if m.shown {
         m.anim.as_mut().unwrap().t0 = Some(Instant::now());
     }
