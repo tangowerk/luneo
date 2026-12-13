@@ -97,8 +97,12 @@ Files in `contrib/session/` (luneo-git installs them):
   `Before=graphical-session.target`, `Wants=luneod.service`. luneo-wm (`--session`) puts
   WAYLAND_DISPLAY, XDG_CURRENT_DESKTOP=luneo, XDG_SESSION_TYPE=wayland and LUNEO_WM=1 into the
   systemd and D-Bus activation environments, then reports ready; graphical-session.target and
-  luneod (`After=graphical-session.target`) follow.
+  luneod (`After=graphical-session.target luneo-wm.service`: the second part matters when the
+  target is up already) follow.
 - Quitting luneo-wm (Super+Shift+Escape) ends the session: back to the login manager or TTY.
+- One graphical session per user: the user manager is shared, so a second session would take
+  over the first one's graphical-session.target and stop it on exit (seen in the VM with Plasma
+  on tty1). `luneo-session` refuses while `graphical-session.target` is active.
 
 ## VT switching
 
@@ -125,6 +129,31 @@ wtype; `WM_ENV=LUNEO_WM_VKBD_ANY=1 scripts/wm-guest.sh start`).
 - The os-tester VM has one head (`virtio-vga-gl` without `max_outputs`): DRM there covers one
   output, unplug/replug of it, VT switching and the session; two outputs are covered by the
   split test bed (same `screens.rs` code) and the hardware check list.
+
+## Results (VM, 2026-12-13)
+
+os-tester CachyOS VM (virtio-gpu with virgl/venus, one head `Virtual-1` 1280×800, QEMU usb
+tablet + keyboard), bundle from `scripts/vm-wm.sh`:
+
+| Check | Result |
+|---|---|
+| TTY start (`luneo-wm --backend drm --exec luneod`, tty3 autologin) | ok: GPU card1, output Virtual-1, luneod "on luneo-wm" |
+| `luneo-session` from tty3 | ok: luneo-wm.service (notify) → graphical-session.target → luneod; polkit agent registers (right session) |
+| Login manager entry (plasmalogin, `Session=luneo`) | ok: session Desktop=luneo, Type=wayland; quitting returns to the greeter |
+| Panel, kitty on an island, keyboard, pointer | ok |
+| VT switch (Ctrl+Alt+F1 to Plasma, Ctrl+Alt+F3 back) | ok: "session paused/active", picture back, typing without stuck modifiers |
+| Quit (Super+Shift+Escape) | ok: tty3 console back; session: units inactive, environment cleared, no processes left |
+| Unplug/replug (sysfs + uevent) | ok: windows kept, camera back, luneod's background back (after the fix below) |
+| Virtual keyboard | `wtype` gets "does not support the virtual keyboard protocol"; luneod keeps it |
+| Idle 30 s (luneo-wm, kitty + luneod) | 0.07 wakeups/s, 0 CPU ticks, no frames; PSS 29.7 MB |
+| Flights (75 Hz mode) | 18–29 frames per 0.55 s flight, max gap 36–67 ms: the VM's page flip completes only when QEMU took the frame (egl-headless), so pacing needs hardware (check list 6) |
+| Nested (winit) | W2/W4 flows in guest a: float, fullscreen, grid, flight (36 frames/552 ms, max gap 21 ms), map, Super-drag; idle 1.2 wakeups/s, PSS 28.9 MB (W4: 2.6/s, 28.6 MB) |
+
+Found in the VM and fixed: luneod started before the compositor when graphical-session.target
+was up already; a second session stopped the first one on exit; luneod recreates its background
+on `closed` before it sees the output's global go, so luneo-wm now closes layer surfaces asked
+for an output that is gone; virtio-gpu sends no uevent for a forced connector status
+(`vm-wm.sh` triggers one); a fresh system lacks `libseat.so.1` (`seatd` is in the depends).
 
 ## Hardware check list (KC's laptop, with the master)
 
