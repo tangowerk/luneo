@@ -28,6 +28,8 @@ pub struct Win {
     pub want_fullscreen: bool,
     /// Where the camera looks at a fullscreen floating window (an island window uses its cell's).
     pub fs_at: Option<(f64, f64)>,
+    /// Where and how big it was before it went fullscreen (world).
+    pub before_fs: Option<Rectangle<i32, Logical>>,
     /// Size at the last commit (a change is sent as its place).
     pub size: (i32, i32),
     pub app_id: String,
@@ -266,11 +268,16 @@ impl Wm {
         if w.floating == on {
             return;
         }
-        if w.fullscreen {
+        // A fullscreen window floats where and at the size it had before (the client hasn't
+        // shrunk yet).
+        let fullscreen = w.fullscreen;
+        let before_fs = w.before_fs.filter(|_| fullscreen);
+        crate::grab::cancel(self, Some(id));
+        if fullscreen {
             self.set_fullscreen(id, 0);
         }
         let Some(w) = self.win(id) else { return };
-        let geo = self.space.element_geometry(&w.window);
+        let geo = before_fs.or_else(|| self.space.element_geometry(&w.window));
         if on {
             // It stays where it is, at its size.
             let Some(g) = geo else { return };
@@ -351,6 +358,9 @@ impl Wm {
         if w.fullscreen == on {
             return;
         }
+        crate::grab::cancel(self, Some(id));
+        let Some(w) = self.win(id) else { return };
+        let before_fs = if on { self.space.element_geometry(&w.window) } else { None };
         // A floating window goes fullscreen where the camera looks now (at its middle on the map).
         let fs_at = if on && w.floating {
             let t = self.camera.target();
@@ -366,7 +376,9 @@ impl Wm {
         };
         if let Some(w) = self.wins.iter_mut().find(|w| w.id == id) {
             w.fullscreen = on;
+            w.want_fullscreen = false;
             w.fs_at = fs_at;
+            w.before_fs = before_fs;
         }
         self.windows_dirty.insert(id);
         self.relayout();
@@ -620,6 +632,9 @@ impl Wm {
         }
         self.windows_dirty.insert(id);
         let want_fs = self.win(id).is_some_and(|w| w.want_fullscreen);
+        if let Some(w) = self.wins.iter_mut().find(|w| w.id == id) {
+            w.want_fullscreen = false;
+        }
         if want_fs {
             self.set_fullscreen(id, 1);
         }

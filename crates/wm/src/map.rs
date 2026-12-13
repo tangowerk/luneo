@@ -64,6 +64,8 @@ pub fn request(wm: &mut Wm, state: u32) {
         return;
     }
     if open {
+        // A window carried with the pointer lands where it is (the map takes the release).
+        crate::grab::end(wm);
         let selected = wm.island_now.and_then(|i| wm.isles.index_of(i)).unwrap_or(0);
         wm.map = Some(MapState { selected, drag: None, card_ids: Default::default() });
         // Pointer focus leaves the windows: they are pictures now.

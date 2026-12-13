@@ -463,6 +463,7 @@ impl XdgShellHandler for Wm {
             fullscreen: false,
             want_fullscreen: false,
             fs_at: None,
+            before_fs: None,
             size: (0, 0),
             app_id: String::new(),
             title: String::new(),
@@ -579,7 +580,10 @@ impl XdgShellHandler for Wm {
     }
 
     /// A client-side drag (title bar): floating windows move with the pointer.
-    fn move_request(&mut self, surface: ToplevelSurface, _seat: wl_seat::WlSeat, _serial: Serial) {
+    fn move_request(&mut self, surface: ToplevelSurface, _seat: wl_seat::WlSeat, serial: Serial) {
+        if !self.button_held_for(&surface, serial) {
+            return;
+        }
         let Some(id) = self.wins.iter().find(|w| w.window.toplevel() == Some(&surface)).map(|w| w.id) else { return };
         crate::grab::start(self, id, crate::grab::Kind::Move, None);
     }
@@ -588,15 +592,30 @@ impl XdgShellHandler for Wm {
         &mut self,
         surface: ToplevelSurface,
         _seat: wl_seat::WlSeat,
-        _serial: Serial,
+        serial: Serial,
         edges: smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge,
     ) {
+        if !self.button_held_for(&surface, serial) {
+            return;
+        }
         let Some(id) = self.wins.iter().find(|w| w.window.toplevel() == Some(&surface)).map(|w| w.id) else { return };
         crate::grab::start(self, id, crate::grab::Kind::Resize, Some(crate::grab::edges_of(edges)));
     }
 }
 
 impl Wm {
+    /// A client's move/resize request names the press of a button still held on its window (a
+    /// window-menu "Move" sent with a key serial is refused: nothing would end it).
+    fn button_held_for(&self, surface: &ToplevelSurface, serial: Serial) -> bool {
+        let Some(pointer) = self.seat.get_pointer() else { return false };
+        if !pointer.has_grab(serial) {
+            return false;
+        }
+        pointer.grab_start_data().and_then(|d| d.focus).is_some_and(|(s, _)| {
+            s.id().same_client_as(&surface.wl_surface().id())
+        })
+    }
+
     /// A window's title or app id changed: luneod hears it (placed windows only).
     fn names_changed(&mut self, surface: &ToplevelSurface) {
         let (app_id, title) = with_states(surface.wl_surface(), |s| {

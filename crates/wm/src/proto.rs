@@ -227,6 +227,8 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
             }
             R::Bind { id, mods, keysym, keycode } => {
                 if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {
+                    // One id space for key and pointer bindings: an id changing kind leaves the other.
+                    c.buttons.retain(|b| b.id != id);
                     c.binds.retain(|b| b.id != id);
                     c.binds.push(Bind { id, mods, keysym, keycode });
                 }
@@ -260,6 +262,7 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                     _ => return,
                 };
                 if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {
+                    c.binds.retain(|b| b.id != id);
                     c.buttons.retain(|b| b.id != id);
                     c.buttons.push(ButtonBind { id, mods, button, kind });
                 }

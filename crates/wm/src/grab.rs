@@ -9,6 +9,7 @@
 
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::{self, ResizeEdge};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::desktop::WindowSurfaceType;
 use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER};
 use smithay::wayland::compositor::with_states;
 
@@ -126,12 +127,17 @@ fn start_from(wm: &mut Wm, id: u32, kind: Kind, edges: Option<(i32, i32)>, clien
     true
 }
 
-/// A pointer binding pressed on whatever lies under the pointer.
+/// A pointer binding pressed on whatever lies under the pointer: only a window that is the
+/// topmost thing there (not a layer surface above it, a fullscreen window or the background).
 pub fn start_binding(wm: &mut Wm, kind: Kind) -> bool {
     let pos = pointer_world(wm);
-    let Some(id) = wm.space.element_under(pos).and_then(|(w, _)| wm.win_by_window(w)).map(|w| w.id) else {
+    let Some((surface, _)) = wm.surface_under(pos) else { return false };
+    let Some((window, loc)) = wm.space.element_under(pos) else { return false };
+    let hit = window.surface_under(pos - loc.to_f64(), WindowSurfaceType::ALL).map(|(s, _)| s);
+    if hit.as_ref() != Some(&surface) {
         return false;
-    };
+    }
+    let Some(id) = wm.win_by_window(window).map(|w| w.id) else { return false };
     start_from(wm, id, kind, None, false)
 }
 
@@ -205,6 +211,33 @@ pub fn commit(wm: &mut Wm, surface: &WlSurface) {
     }
 }
 
+fn on_cell(wm: &Wm, id: u32) -> bool {
+    wm.win(id).is_some_and(|w| !w.floating && !w.fullscreen)
+        && wm.isles.island_of(id).is_some_and(|i| i.float(id).is_none())
+}
+
+/// Drops a drag of window `id` (or any, `None`) without landing it: the window's state changed
+/// under it (floated, back on its cell, fullscreen). The caller lays out.
+pub fn cancel(wm: &mut Wm, id: Option<u32>) {
+    if !wm.drag.as_ref().is_some_and(|d| id.is_none_or(|id| d.win == id)) {
+        return;
+    }
+    let Some(d) = wm.drag.take() else { return };
+    wm.held = None;
+    if d.kind == Kind::Resize {
+        if let Some(t) = wm.win(d.win).and_then(|w| w.window.toplevel().cloned()) {
+            t.with_pending_state(|s| s.states.unset(xdg_toplevel::State::Resizing));
+            t.send_pending_configure();
+        }
+    }
+    wm.places_dirty.insert(d.win);
+    if wm.map.is_none() {
+        let screen = wm.pointer_screen;
+        crate::input::pointer_to(wm, screen, wm.start.elapsed().as_millis() as u32);
+    }
+    wm.schedule_redraw();
+}
+
 /// The button was let go: the window stays (floating), lands on a cell (island window), or
 /// keeps its new size.
 pub fn end(wm: &mut Wm) {
@@ -220,7 +253,8 @@ pub fn end(wm: &mut Wm) {
                 t.send_pending_configure();
             }
         }
-        Kind::Move if d.island => {
+        // Still on a cell (it may have floated or gone fullscreen since).
+        Kind::Move if d.island && on_cell(wm, id) => {
             let geo = wm.space.element_geometry(&window).unwrap_or(d.start);
             let mid = (geo.loc.x as f64 + geo.size.w as f64 / 2.0, geo.loc.y as f64 + geo.size.h as f64 / 2.0);
             let own = wm.isles.island_of(id).map(|i| i.id);
