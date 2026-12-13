@@ -466,6 +466,7 @@ fn ext_for(kind: &str, mime: &str) -> &'static str {
         (_, m) if m.contains("mp4") => "mp4",
         (_, m) if m.contains("mpeg") => "mp3",
         (_, m) if m.contains("pdf") => "pdf",
+        (_, m) if m.starts_with("text/") => "txt",
         ("image", _) => "jpg",
         _ => "bin",
     }

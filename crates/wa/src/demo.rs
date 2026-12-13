@@ -76,6 +76,10 @@ pub fn seed(sh: &Shared) {
     st.put(sami, "m1", now - 86400 * 3, false, sami, &text("Haha ja genau 😄"), None, 0, false);
     let hv = people[4].0;
     st.put(hv, "h1", now - 86400 * 4, false, hv, &text("Ablesung Heizung am 15.12. zwischen 8 und 12 Uhr"), None, 0, false);
+    // Documents for the viewer (a two-page PDF and a text file, made by `media`).
+    st.put(hv, "h2", now - 86400 * 4 + 60, false, hv, &Body { kind: "document", text: "Ablesung-Termine.pdf".into(), media: true, ..Default::default() }, None, 0, false);
+    st.put(hv, "h3", now - 86400 * 4 + 120, false, hv, &Body { kind: "document", text: "Hausordnung.txt".into(), media: true, ..Default::default() }, None, 0, false);
+    st.put(hv, "h4", now - 86400 * 4 + 180, false, hv, &Body { kind: "document", text: "Mietvertrag.docx".into(), media: true, ..Default::default() }, None, 0, false);
     let mia = people[5].0;
     st.put(mia, "i1", now - 86400 * 5, true, "", &text("Danke dir!"), None, 3, false);
     // Lots of history in one chat, to scroll.
@@ -248,6 +252,23 @@ pub fn command(sh: &Arc<Shared>, cmd: &str, v: &Value) -> Option<Value> {
                     json!({ "ok": false, "error": "demo: ffmpeg failed", "id": id, "chat": chat })
                 });
             }
+            if kind == "document" {
+                let name = sh.store.lock().unwrap().message(&chat, id).map(|m| m.text).unwrap_or_default();
+                let safe = id.replace(|c: char| !c.is_ascii_alphanumeric(), "");
+                let (ext, bytes, mime) = if name.ends_with(".pdf") {
+                    ("pdf", pdf(&["Ablesung Heizung", "", "Haus A: 15.12., 8-10 Uhr", "Haus B: 15.12., 10-12 Uhr"], &["Seite 2", "", "Bitte Zugang zu allen Heizkoerpern."]), "application/pdf")
+                } else if name.ends_with(".txt") {
+                    let t: String = (1..=60).map(|i| format!("{i}. Regel der Hausordnung: Ruhezeiten, Treppenhaus, Muell und Fahrraeder.\n")).collect();
+                    ("txt", t.into_bytes(), "text/plain")
+                } else {
+                    ("bin", b"PK\x03\x04 demo".to_vec(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+                };
+                let path = sh.dir.join(format!("demo-{safe}.{ext}"));
+                return Some(match std::fs::write(&path, bytes) {
+                    Ok(()) => json!({ "ok": true, "path": path, "mime": mime, "id": id, "chat": chat }),
+                    Err(e) => json!({ "ok": false, "error": e.to_string(), "id": id, "chat": chat }),
+                });
+            }
             let voice = kind == "voice";
             let path = sh.dir.join(format!("demo-{}.wav", id.replace(|c: char| !c.is_ascii_alphanumeric(), "")));
             let tmp = crate::tmp_beside(&path);
@@ -268,6 +289,40 @@ pub fn command(sh: &Arc<Shared>, cmd: &str, v: &Value) -> Option<Value> {
         }
         _ => return None,
     })
+}
+
+/// A small PDF with one page per list of lines (Helvetica, ASCII only), for the viewer's document test.
+fn pdf(pages: &[&str], more: &[&str]) -> Vec<u8> {
+    let all = [pages, more];
+    let n = all.len();
+    let mut objs: Vec<String> = Vec::new();
+    // 1 catalog, 2 pages, 3 font, then per page: page object and its content stream.
+    objs.push("<< /Type /Catalog /Pages 2 0 R >>".into());
+    let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", 4 + 2 * i)).collect();
+    objs.push(format!("<< /Type /Pages /Kids [{}] /Count {n} >>", kids.join(" ")));
+    objs.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into());
+    for (i, lines) in all.iter().enumerate() {
+        objs.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>", 5 + 2 * i));
+        let mut st = String::from("BT /F1 24 Tf 60 760 Td 30 TL");
+        for l in lines.iter() {
+            st.push_str(&format!(" ({}) Tj T*", l.replace('\\', "").replace('(', "").replace(')', "")));
+        }
+        st.push_str(" ET");
+        objs.push(format!("<< /Length {} >>\nstream\n{st}\nendstream", st.len()));
+    }
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offs {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
 }
 
 fn text_body(t: &str) -> Body {

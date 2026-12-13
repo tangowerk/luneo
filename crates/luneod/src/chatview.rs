@@ -1,6 +1,8 @@
 //! The chats' media viewer (B-116): images, stickers, videos, voice messages and audio shown big in
 //! the panel instead of an outside app. Videos and audio play through ffmpeg: frames at exactly the
-//! drawn size come over a pipe (raw RGBA), the sound goes to PipeWire's pulse server.
+//! drawn size come over a pipe (raw RGBA), the sound goes to PipeWire's pulse server. Documents: PDFs as
+//! pages rendered by pdftoppm (poppler) into the runtime dir, text files as text; other types say so and
+//! open in another app only on Enter.
 
 use std::cell::Cell;
 use std::os::fd::{AsFd, AsRawFd};
@@ -21,8 +23,25 @@ use luneo_render::{Canvas, Rgba};
 
 /// Renderer key of the playing video's frame (top bits clear: not a raw or glyph key).
 const FRAME_KEY: u64 = 0x3c57_4156_4945_5700;
-/// Kinds the viewer shows; documents still open outside.
-const KINDS: [&str; 5] = ["image", "sticker", "video", "voice", "audio"];
+/// Kinds the viewer shows.
+const KINDS: [&str; 6] = ["image", "sticker", "video", "voice", "audio", "document"];
+/// PDF pages rendered at most (the first ones), and their long side in pixels.
+const MAX_PAGES: u32 = 40;
+const PAGE_PX: u32 = 1600;
+/// Text files shown up to this size.
+const MAX_TEXT: u64 = 512 * 1024;
+
+/// A document in the viewer.
+#[derive(Debug, Clone)]
+pub enum Doc {
+    Rendering,
+    /// Rendered PDF pages (files), the document's page count, the page shown.
+    Pages { files: Vec<PathBuf>, total: u32, page: usize },
+    /// A text file's lines and the first line shown.
+    Text { lines: Vec<String>, top: usize },
+    /// No preview (why); Enter opens it in another app.
+    Outside(String),
+}
 const SEEK: f64 = 10.0;
 
 #[derive(Default)]
@@ -50,6 +69,9 @@ pub struct Viewer {
     bar: Cell<[f32; 4]>,
     /// The progress repaint timer (removed on close, so a quickly reopened viewer doesn't get two).
     tick: Option<calloop::RegistrationToken>,
+    pub doc: Option<Doc>,
+    /// Text lines that fit at the last paint (page keys move by this).
+    text_rows: Cell<usize>,
 }
 
 struct Play {
@@ -70,6 +92,12 @@ pub fn hint(app: &App) -> Option<String> {
     let v = app.ui.chats.viewer.as_ref()?;
     Some(if matches!(v.kind.as_str(), "video" | "voice" | "audio") {
         "space play/pause · shift+←/→ 10 s back/ahead · ←/→ previous/next · esc close".into()
+    } else if v.kind == "document" {
+        match v.doc {
+            Some(Doc::Pages { .. }) => "↑/↓ pages · ←/→ previous/next · enter open in another app · esc close".into(),
+            Some(Doc::Text { .. }) => "↑/↓ pgup/pgdn scroll · ←/→ previous/next · enter open in another app · esc close".into(),
+            _ => "enter open in another app · ←/→ previous/next · esc close".into(),
+        }
     } else {
         "←/→ previous/next · esc close".into()
     })
@@ -81,6 +109,12 @@ pub fn state(app: &App) -> serde_json::Value {
     serde_json::json!({
         "kind": v.kind, "loaded": v.path.is_some(), "error": v.error, "playing": v.play.is_some() && !v.paused,
         "paused": v.paused, "ended": v.ended, "frame": v.frame, "pos": position(v), "dur": v.dur,
+        "doc": v.doc.as_ref().map(|d| match d {
+            Doc::Rendering => serde_json::json!({ "rendering": true }),
+            Doc::Pages { files, total, page } => serde_json::json!({ "pages": files.len(), "total": total, "page": page }),
+            Doc::Text { lines, top } => serde_json::json!({ "lines": lines.len(), "top": top }),
+            Doc::Outside(why) => serde_json::json!({ "outside": why }),
+        }),
     })
 }
 
@@ -92,7 +126,7 @@ fn showable(m: &Msg) -> bool {
     KINDS.contains(&m.kind.as_str()) && m.media && !m.deleted
 }
 
-/// Opens message `id` of the open chat in the viewer (documents open outside).
+/// Opens message `id` of the open chat in the viewer.
 pub fn open(app: &mut App, chat: &str, id: &str) {
     let Some(m) = app.core.whatsapp.open.as_ref().and_then(|o| o.msgs.iter().find(|m| m.id == id)).cloned() else { return };
     if !showable(&m) {
@@ -113,14 +147,121 @@ pub fn loaded(app: &mut App, id: &str, r: Result<PathBuf, String>) {
             if matches!(v.kind.as_str(), "video" | "voice" | "audio") {
                 probe(v, &p);
             }
-            v.path = Some(p);
-            if matches!(v.kind.as_str(), "video" | "voice" | "audio") {
+            v.path = Some(p.clone());
+            let kind = v.kind.clone();
+            if kind == "document" {
+                v.doc = Some(Doc::Rendering);
+            }
+            if matches!(kind.as_str(), "video" | "voice" | "audio") {
                 start_when_placed(app, 0.0, 0);
+            }
+            if kind == "document" {
+                let name = app.core.whatsapp.open.as_ref().and_then(|o| o.msgs.iter().find(|m| m.id == id)).map(|m| m.text.clone()).unwrap_or_default();
+                let id = id.to_string();
+                let job_id = id.clone();
+                crate::files::background(app, move || prepare_doc(&p, &name, &job_id), move |app, d| {
+                    if let Some(v) = app.ui.chats.viewer.as_mut().filter(|v| v.id == id) {
+                        v.doc = Some(d);
+                        crate::card::refresh(app);
+                    }
+                });
             }
         }
         Err(e) => v.error = Some(e),
     }
     crate::card::refresh(app);
+}
+
+/// Where rendered pages go: the runtime dir (memory, gone at logout), one folder per luneod.
+fn doc_dir() -> PathBuf {
+    let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    base.join(format!("luneo-docview-{}", std::process::id()))
+}
+
+/// Removes rendered pages (a new document, or the viewer closed).
+fn drop_pages() {
+    let _ = std::fs::remove_dir_all(doc_dir());
+}
+
+/// Text file types by name, also when WhatsApp's mime type says nothing.
+const TEXT_EXT: [&str; 10] = ["txt", "md", "csv", "log", "json", "xml", "yaml", "yml", "ini", "toml"];
+
+/// Off the event loop: renders a PDF's first pages or reads a text file.
+fn prepare_doc(path: &std::path::Path, name: &str, id: &str) -> Doc {
+    let ext = |s: &str| s.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    let (pe, ne) = (ext(&path.to_string_lossy()), ext(name));
+    if pe == "pdf" || ne == "pdf" {
+        return render_pdf(path, id).unwrap_or_else(Doc::Outside);
+    }
+    if pe == "txt" || TEXT_EXT.contains(&ne.as_str()) {
+        let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        if size > MAX_TEXT {
+            return Doc::Outside(format!("a text of {} KB: too long to show here", size / 1024));
+        }
+        return match std::fs::read(path).map(String::from_utf8) {
+            Ok(Ok(t)) => Doc::Text { lines: t.lines().map(|l| l.replace('\t', "    ")).collect(), top: 0 },
+            _ => Doc::Outside("not readable as text".into()),
+        };
+    }
+    Doc::Outside(if ne.is_empty() { "no preview for this file".into() } else { format!("no preview for .{ne} files") })
+}
+
+fn render_pdf(path: &std::path::Path, id: &str) -> Result<Doc, String> {
+    let info = Command::new("pdfinfo").arg(path).stderr(Stdio::null()).output().map_err(|_| "pdftoppm/pdfinfo (poppler) is not installed".to_string())?;
+    let total: u32 = String::from_utf8_lossy(&info.stdout)
+        .lines()
+        .find_map(|l| l.strip_prefix("Pages:").and_then(|n| n.trim().parse().ok()))
+        .ok_or("not a readable PDF")?;
+    drop_pages();
+    let dir = doc_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let prefix = dir.join(id.chars().filter(|c| c.is_ascii_alphanumeric()).take(40).collect::<String>());
+    let last = total.clamp(1, MAX_PAGES);
+    let ok = Command::new("pdftoppm")
+        .args(["-png", "-scale-to", &PAGE_PX.to_string(), "-f", "1", "-l", &last.to_string()])
+        .arg(path)
+        .arg(&prefix)
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "png")).collect()).unwrap_or_default();
+    files.sort();
+    if !ok || files.is_empty() {
+        return Err("the PDF could not be rendered".into());
+    }
+    Ok(Doc::Pages { files, total, page: 0 })
+}
+
+/// ↑/↓, PgUp/PgDn, Home/End in a document: pages or text lines.
+fn doc_move(app: &mut App, k: Keysym) -> bool {
+    let Some(v) = app.ui.chats.viewer.as_mut() else { return false };
+    let rows = v.text_rows.get().max(1);
+    match v.doc.as_mut() {
+        Some(Doc::Pages { files, page, .. }) => {
+            let n = files.len();
+            *page = match k {
+                Keysym::Down | Keysym::Page_Down | Keysym::space => (*page + 1).min(n - 1),
+                Keysym::Up | Keysym::Page_Up => page.saturating_sub(1),
+                Keysym::Home => 0,
+                Keysym::End => n - 1,
+                _ => return false,
+            };
+        }
+        Some(Doc::Text { lines, top }) => {
+            let max = lines.len().saturating_sub(rows);
+            *top = match k {
+                Keysym::Down => (*top + 1).min(max),
+                Keysym::Up => top.saturating_sub(1),
+                Keysym::Page_Down | Keysym::space => (*top + rows.saturating_sub(1).max(1)).min(max),
+                Keysym::Page_Up => top.saturating_sub(rows.saturating_sub(1).max(1)),
+                Keysym::Home => 0,
+                Keysym::End => max,
+                _ => return false,
+            };
+        }
+        _ => return false,
+    }
+    true
 }
 
 /// Duration, picture size and whether there is sound (ffprobe; a local file, a few ms).
@@ -325,6 +466,9 @@ fn stop_play(app: &mut App) {
 /// Closes the viewer (stops playback, frees the frame).
 pub fn close(app: &mut App) {
     stop_play(app);
+    if app.ui.chats.viewer.as_ref().is_some_and(|v| matches!(v.doc, Some(Doc::Pages { .. }))) {
+        drop_pages();
+    }
     if let Some(t) = app.ui.chats.viewer.as_mut().and_then(|v| v.tick.take()) {
         app.handle().remove(t);
     }
@@ -397,6 +541,14 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
         }
         Keysym::Left => step(app, -1),
         Keysym::Right => step(app, 1),
+        // Documents: Enter hands the file to another app (the user's choice, never on its own).
+        Keysym::Return | Keysym::KP_Enter if app.ui.chats.viewer.as_ref().is_some_and(|v| v.kind == "document") => {
+            if let Some(v) = app.ui.chats.viewer.as_ref() {
+                let (chat, id) = (v.chat.clone(), v.id.clone());
+                crate::whatsapp::open_media(app, &chat, &id);
+            }
+        }
+        s if app.ui.chats.viewer.as_ref().is_some_and(|v| v.kind == "document") && doc_move(app, s) => {}
         Keysym::space | Keysym::Return | Keysym::KP_Enter => toggle(app),
         _ => {}
     }
@@ -422,6 +574,61 @@ pub fn click(app: &mut App, h: &Hit) {
         _ => {}
     }
     crate::card::refresh(app);
+}
+
+fn paint_doc(c: &mut Canvas, t: &Theme, app: &App, v: &Viewer, [mx, my, mw, mh]: [f32; 4]) {
+    let bf = ui(t, t.fs_body, false);
+    let sf = ui(t, t.fs_small, false);
+    let name = app.core.whatsapp.open.as_ref().and_then(|o| o.msgs.iter().find(|m| m.id == v.id)).map(|m| m.text.clone()).unwrap_or_default();
+    let center = |c: &mut Canvas, s: &str, y: f32, f, col: Rgba| {
+        let s = fit(c, s, f, mw - 40.0);
+        let sw = c.measure(&s, f);
+        c.text(mx + (mw - sw) / 2.0, y, &s, f, col);
+    };
+    match &v.doc {
+        None | Some(Doc::Rendering) => center(c, "rendering …", my + mh / 2.0, bf, t.muted),
+        Some(Doc::Pages { files, total, page }) => {
+            let foot = 26.0;
+            let shown = files.get(*page).is_some_and(|p| c.image(mx, my, mw, mh - foot, 0.0, app.images.file_fit(p, crate::images::Fit::Contain)));
+            if !shown {
+                center(c, "loading …", my + mh / 2.0, bf, t.muted);
+            }
+            let more = if (files.len() as u32) < *total { format!(" (first {} shown)", files.len()) } else { String::new() };
+            center(c, &format!("{name} · page {} of {total}{more}", page + 1), my + mh - 6.0, sf, t.muted);
+        }
+        Some(Doc::Text { lines, top }) => {
+            // A sheet: lines from `top`, wrapped to the width, as many as fit.
+            let (px, pw) = (mx + (mw - (mw).min(900.0)) / 2.0, mw.min(900.0));
+            let mh = mh - 24.0;
+            c.rrect(px, my, pw, mh, 6.0, t.surface);
+            let lh = (t.fs_body * 1.45).round();
+            let mut y = my + 18.0 + lh / 2.0;
+            let mut rows = 0;
+            for l in lines.iter().skip(*top) {
+                let parts = if l.is_empty() { vec![String::new()] } else { crate::chats::wrap_text(c, l, bf, pw - 40.0) };
+                if y + lh * (parts.len() as f32 - 1.0) > my + mh - 12.0 {
+                    break;
+                }
+                for part in parts {
+                    c.text(px + 20.0, y, &part, bf, t.text);
+                    y += lh;
+                }
+                rows += 1;
+            }
+            v.text_rows.set(rows);
+            let pos = format!("{name} · lines {}–{} of {}", top + 1, top + rows, lines.len());
+            let pw2 = c.measure(&pos, sf);
+            c.text(px + pw - pw2 - 12.0, my + mh + 14.0, &pos, sf, t.faint);
+        }
+        Some(Doc::Outside(why)) => {
+            let gf = ui(t, 64.0, false);
+            let g = "📄";
+            let gw = c.measure(g, gf);
+            c.text(mx + (mw - gw) / 2.0, my + mh * 0.35, g, gf, t.text);
+            center(c, &name, my + mh * 0.35 + 70.0, bf, t.text);
+            center(c, &format!("{why} · enter opens it in another app"), my + mh * 0.35 + 100.0, sf, t.muted);
+        }
+    }
 }
 
 fn clock(s: f64) -> String {
@@ -486,6 +693,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         if !c.image(mx, my, mw, mh, 0.0, k) {
             center(c, "loading …", t.muted);
         }
+    } else if v.kind == "document" {
+        paint_doc(c, t, app, v, [mx, my, mw, mh]);
     } else if v.kind == "video" {
         let drawn = v.frame.is_some_and(|(pw, ph)| {
             let s = c.scale();
