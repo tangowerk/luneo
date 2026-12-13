@@ -1,0 +1,124 @@
+# W5: luneo-wm on DRM/KMS, several outputs, the luneo session
+
+W5 of B-133 (B-137) makes luneo-wm a real session: it runs on a TTY with the GPU and the input
+devices of the seat, drives every connected output, and starts from a login manager as "luneo"
+with luneod inside. The nested (winit) backend stays for development and the wm guest.
+
+## Backends
+
+- `luneo-wm --backend drm|winit`. Default: winit inside a graphical session (`WAYLAND_DISPLAY`
+  or `DISPLAY` set), else drm. `--session` implies drm (see Session).
+- **drm** (`crates/wm/src/udev.rs`): libseat opens the session (logind, or seatd), udev names
+  the primary GPU (`LUNEO_WM_DRM_DEVICE=/dev/dri/cardN` overrides), libinput reads the seat's
+  input devices. One GPU: its KMS device drives the outputs and its render node renders
+  (GLES 3 on GBM/EGL, the same `GlesRenderer` and render elements as nested). Outputs on a
+  second GPU (laptop dGPU ports, DisplayLink) are not driven yet.
+- Smithay's `DrmCompositor` composes each output: it puts a client buffer straight on a plane
+  where it can (direct scanout, see below), the pointer on the cursor plane, and composes the
+  rest with GLES. `LUNEO_WM_NO_SCANOUT=1` turns plane use off (always compose; for comparing).
+- linux-dmabuf v4 with feedback naming the render node (luneod picks its Vulkan device from it),
+  shm formats as the renderer reports them.
+
+## Frames
+
+- Nothing renders while nothing changes: a commit, input or a flight asks for a frame; each
+  output renders only when its picture changed (damage), then queues the frame for its next
+  vblank. While a frame is queued, further changes wait for that vblank and render right after
+  it (one frame in flight per output).
+- Frame callbacks go out at the vblank that showed the frame, so clients draw at the output's
+  real refresh (W1–W4 nested: a 60 Hz timer). A frame without damage still answers the clients'
+  frame callbacks, after one refresh.
+- Flights render one frame per vblank of the active output (the camera moves at each vblank);
+  windows other outputs show get their frame callbacks from those outputs.
+- `LUNEO_WM_STATS=1` logs per output every 10 s with frames: frames, longest gap between two
+  back-to-back frames, frames later than 1.5 refreshes, VRR state. `LUNEO_WM_DEBUG=1` logs every
+  render.
+
+## Several outputs: one archipelago, a camera per output
+
+- Every output is a camera onto the same world (SPEC). The output the pointer is on is the
+  *active* one: its camera is `Wm::camera`; flights, the map and fullscreen happen there. The
+  other outputs keep a parked camera resting on their island (`crates/wm/src/screens.rs`).
+- Outputs sit side by side in the screen layout (left to right, in the order they came); the
+  pointer crosses from one to the next there. Moving onto another output makes it the active one
+  (the camera of the one left lands where it was going and parks).
+- Focus: focusing a window whose island another output shows makes that output the active one
+  (the pointer goes to its middle) instead of flying the active camera away. Island windows
+  have one size everywhere: the smallest output's work area limits it (so a window fits wherever
+  a camera shows it).
+- Keys (luneo-wm's own): Super+Alt+Left/Right: the output beside becomes the active one, the
+  window its camera shows in the middle gets the focus. Super+Alt+Shift+Left/Right: the focused
+  window goes to the island the output beside shows, focus and pointer follow it.
+- luneo_wm_v1 `camera` events: one per output (the active one last), as the protocol already
+  described ("the world rectangle an output shows"); luneod ignores them so far.
+- Layer surfaces go on the output the client names (luneod puts its background on every output),
+  else the active one; keyboard focus for top/overlay layers looks at all outputs.
+- Hotplug: an output that goes away takes its camera along; windows stay where they are in the
+  world. When it was the active one, the next output takes over and its camera flies to the
+  focused window. A new output shows an island no other camera shows (else the active one's).
+
+## Per-output options (until W8 moves them to luneo.toml)
+
+`LUNEO_WM_OUTPUTS="NAME:opt=…,opt=…;NAME:…"` (the session script passes it on), e.g.
+`DP-2:mode=3440x1440@100,vrr=fullscreen;eDP-1:scale=1.5`:
+
+- `mode=WxH[@Hz]`: the mode with that size closest to that refresh (default: the preferred
+  mode).
+- `scale=S` (0.5–4, default 1).
+- `vrr=off|on|fullscreen` (default off): `on` keeps VRR on; `fullscreen` turns it on only while
+  a fullscreen window is shown alone on that output (games, video) and off on the desktop, where
+  luneo-wm draws only on changes anyway. Only on outputs whose connector says `vrr_capable`
+  (else logged and off).
+- `tearing=on`: accepted and logged, **not available**: Smithay 0.7's DrmCompositor has no
+  async page flips and no `wp_tearing_control` handler. Needs a Smithay update (async flips
+  landed upstream after 0.7) or our own atomic commit with `DRM_MODE_PAGE_FLIP_ASYNC`; W6+.
+
+## Direct scanout
+
+When a fullscreen window is shown alone (W4's `Wm::fullscreen_shown`), the frame holds only the
+overlay layers, the window's surfaces and the black behind it
+(`backend::fullscreen_elements`). The DrmCompositor then puts the window's buffer on the
+primary plane when it covers the output, is opaque, and its format/modifier can be scanned
+out (the dmabuf feedback's scanout tranche is not sent yet: clients allocate for rendering,
+which on AMD usually still scans out). The cursor goes on the cursor plane; a single overlay
+surface (a notification) may land on an overlay plane or force composition.
+
+## The luneo session
+
+Files in `contrib/session/` (luneo-git installs them):
+
+- `/usr/share/wayland-sessions/luneo.desktop`: "luneo" in the login manager, runs
+  `luneo-session`.
+- `luneo-session`: imports the login session's variables (XDG_SESSION_ID, XDG_SEAT, XDG_VTNR,
+  locale, XCURSOR_*, XKB_DEFAULT_*, LUNEO_WM_OUTPUTS) into the user manager, starts
+  `luneo-wm.service` and waits for it; afterwards stops the session (`luneo-wm-shutdown.target`)
+  and removes the variables again. From a TTY: just run `luneo-session`.
+- `luneo-wm.service`: `Type=notify`, `BindsTo=graphical-session.target`,
+  `Before=graphical-session.target`, `Wants=luneod.service`. luneo-wm (`--session`) puts
+  WAYLAND_DISPLAY, XDG_CURRENT_DESKTOP=luneo, XDG_SESSION_TYPE=wayland and LUNEO_WM=1 into the
+  systemd and D-Bus activation environments, then reports ready; graphical-session.target and
+  luneod (`After=graphical-session.target`) follow.
+- Quitting luneo-wm (Super+Shift+Escape) ends the session: back to the login manager or TTY.
+
+## VT switching
+
+Ctrl+Alt+F1…F12 switch VTs through libseat (also with the map open). Leaving: input and
+scanout stop (libinput suspended, DRM paused). Coming back: libinput resumes, the DRM state is
+restored, outputs are rescanned (one may have changed meanwhile) and every output redraws.
+
+## Privileged clients
+
+The virtual keyboard (`zwp_virtual_keyboard_manager_v1`, typing as the user) is only offered to
+luneod: a client whose process runs the `luneod` binary (`/proc/PID/exe`,
+`crates/wm/src/privileged.rs`). `LUNEO_WM_VKBD_ANY=1` opens it to every client (tests with
+wtype; `WM_ENV=LUNEO_WM_VKBD_ANY=1 scripts/wm-guest.sh start`).
+
+## Test beds
+
+- Nested, two outputs: `WM_ENV=LUNEO_WM_SPLIT=2 scripts/wm-guest.sh start` splits the window
+  into LUNEO-1 (left) and LUNEO-2 (right). Super+Ctrl+Alt+O unplugs/replugs LUNEO-2 (split mode
+  only). `luneo-wm msg state` lists every output's camera (`cameras`), `msg pointer X Y` takes
+  layout coordinates.
+- VM (os-tester): `scripts/vm-wm.sh bundle` on the host, copy the bundle in, `sh vm-wm.sh install
+  BUNDLE`, then `tty direct|session`, `go` (tty3 with autologin), `unplug`/`replug` (sysfs
+  connector status). The script refuses everything but `bundle` outside a VM.
