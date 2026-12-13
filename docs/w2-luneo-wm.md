@@ -76,5 +76,5 @@ luneod (`crates/luneod/src/wmc.rs`) keeps that state and on luneo-wm:
 ## Not yet
 
 - World surfaces (info columns, notes, chips as luneod surfaces in the world): W3.
-- Floating/fullscreen/grid windows, interactive move and resize, their binds: W4.
+- Floating/fullscreen/grid windows, interactive move and resize, their binds: done in W4 (docs/w4-luneo-wm.md).
 - Several monitors (one camera each), DRM/KMS: W5.
