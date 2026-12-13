@@ -110,6 +110,9 @@ struct ShmOut {
     file: ShmFile,
 }
 
+/// Set by the first [`Gpu::new`]: the loader environment (lavapipe skipped or not) is settled.
+static DRIVERS_DECIDED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+
 impl Gpu {
     /// Vulkan on the best device for `main_device` (the compositor's dev_t, None without
     /// linux-dmabuf feedback) and `wanted` (its ARGB8888 modifiers): see [`crate::probe`].
@@ -119,9 +122,13 @@ impl Gpu {
         unsafe {
             // The loader opens every installed driver; lavapipe alone maps libLLVM (~5 MB PSS)
             // although it is only needed when no GPU can render. Skip it unless the user chose,
-            // and load it in a second round only when nothing else works (B-134).
-            // Safe: called before any other thread exists.
-            let mut skip_lvp = std::env::var_os("VK_LOADER_DRIVERS_SELECT").is_none()
+            // and load it in a second round only when nothing else works (B-134). Decided once,
+            // by the first renderer at startup (no other thread yet): a renderer rebuilt later
+            // (device lost) keeps that environment, because changing it while other threads run
+            // is undefined behaviour.
+            let first = DRIVERS_DECIDED.set(()).is_ok();
+            let mut skip_lvp = first
+                && std::env::var_os("VK_LOADER_DRIVERS_SELECT").is_none()
                 && std::env::var_os("VK_LOADER_DRIVERS_DISABLE").is_none();
             if skip_lvp {
                 std::env::set_var("VK_LOADER_DRIVERS_DISABLE", "*lvp*");
