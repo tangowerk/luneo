@@ -45,7 +45,8 @@ struct Shared {
     /// How the stores were opened (encryption at rest, crate::crypt).
     crypt: Mutex<Crypt>,
     /// Groups whose member list was asked this session (LID senders without a number).
-    asked_groups: Mutex<std::collections::HashSet<String>>,
+    /// Per group the LIDs its member list was already asked for (once per sender and session).
+    asked_groups: Mutex<std::collections::HashMap<String, std::collections::HashSet<String>>>,
 }
 
 /// The stores' encryption, as `status` reports it.
@@ -86,7 +87,7 @@ impl Shared {
         let store = {
             let c = self.crypt.lock().unwrap();
             json!({ "encrypted": c.on_disk && c.prep.encrypted(), "on_disk": c.on_disk, "keyring": c.keyring, "locked": c.prep.locked,
-                "converted": c.prep.converted, "error": c.prep.error })
+                "key_lost": c.prep.key_lost, "converted": c.prep.converted, "error": c.prep.error })
         };
         self.emit(json!({ "ev": "status", "state": state, "own_chat": own_chat, "chats": chats, "messages": msgs, "since": since,
             "history": { "chunks": chunks, "chats": hc, "messages": hm }, "store": store }));
@@ -291,10 +292,11 @@ fn on_event(sh: &Shared, ev: &Event, client: &Arc<Client>) {
                 let id = m.info.id.to_string();
                 let ts = m.info.timestamp.as_secs();
                 let status = if src.is_from_me { 1 } else { 0 };
+                let changed = apply(&sh.store.lock().unwrap(), &chat, &id, ts, src.is_from_me, &sender, &m.message, status, true);
+                // After apply: unresolved_lids lists the senders of stored messages, this one included.
                 if src.is_group && !src.is_from_me && sender.ends_with("@lid") && sh.store.lock().unwrap().unresolved(&sender) {
                     resolve_lids(sh, client, &chat);
                 }
-                let changed = apply(&sh.store.lock().unwrap(), &chat, &id, ts, src.is_from_me, &sender, &m.message, status, true);
                 if let Some(c) = changed {
                     let msg = sh.store.lock().unwrap().message(&c, &id);
                     if let Some(msg) = msg {
@@ -369,14 +371,18 @@ fn on_event(sh: &Shared, ev: &Event, client: &Arc<Client>) {
 }
 
 /// Group senders known only by a LID get their phone number: from whatsapp-rust's LID↔PN mapping (local
-/// store), then, once per group and session, from the group's member list (one query to WhatsApp). Who stays
+/// store), then, once per unknown sender and session, from the group's member list (one query to WhatsApp). Who stays
 /// unknown keeps a neutral label (store::member_label); names from push names/contacts win over numbers.
 fn resolve_lids(sh: &Shared, client: &Arc<Client>, chat: &str) {
     let lids = sh.store.lock().unwrap().unresolved_lids(chat);
     if lids.is_empty() {
         return;
     }
-    let ask_group = chat.ends_with("@g.us") && sh.asked_groups.lock().unwrap().insert(chat.to_string());
+    let ask_group = chat.ends_with("@g.us") && {
+        let mut a = sh.asked_groups.lock().unwrap();
+        let seen = a.entry(chat.to_string()).or_default();
+        lids.iter().fold(false, |new, l| seen.insert(l.clone()) || new)
+    };
     let (c, chat) = (client.clone(), chat.to_string());
     let Some(sh) = SHARED.get().cloned() else { return };
     tokio::spawn(async move {
@@ -618,13 +624,18 @@ async fn open_stores(sh: &Arc<Shared>) {
     let use_keyring = sh.crypt.lock().unwrap().use_keyring;
     let dir = sh.dir.clone();
     let (kr, prep) = tokio::task::spawn_blocking(move || {
-        let kr = if use_keyring { crypt::keyring() } else { crypt::Keyring::Absent };
+        // A new key only while no encrypted store exists: else it would replace the one that store needs.
+        let kr = if use_keyring { crypt::keyring(!crypt::has_encrypted(&dir)) } else { crypt::Keyring::Absent };
         if let crypt::Keyring::Error(e) = &kr {
             eprintln!("luneo-wa: keyring: {e}");
         }
         let mut prep = crypt::prepare(&dir, kr.key());
         if let crypt::Keyring::Error(e) = &kr {
             prep.error.get_or_insert_with(|| format!("keyring: {e}"));
+        }
+        if prep.locked && matches!(kr, crypt::Keyring::Ready(_) | crypt::Keyring::Missing) {
+            prep.key_lost = true;
+            prep.error = Some("the keyring no longer has this store's key".into());
         }
         (kr, prep)
     })
@@ -958,6 +969,7 @@ async fn command(sh: &Arc<Shared>, link: &mut Option<Link>, v: Value) -> bool {
         }
         "status" => {
             let state = match link {
+                None if sh.crypt.lock().unwrap().prep.locked => "store_locked",
                 None => "unlinked",
                 Some(l) if l.client.pn().is_some() => {
                     if l.client.is_logged_in() { "connected" } else { "disconnected" }
@@ -1021,17 +1033,28 @@ async fn demo_session(sh: &Arc<Shared>) {
 /// Exit code that asks luneod to start luneo-wa again at once (not counted as a crash).
 const EXIT_RESTART: i32 = 75;
 
-/// A locked store: asks the keyring every 30 s; once the key is there luneo-wa ends with EXIT_RESTART and
-/// luneod starts it again, which opens the store.
+/// A locked store: asks the keyring every 30 s (never making a key); once it has the key that opens the
+/// stores luneo-wa ends with EXIT_RESTART and luneod starts it again, which opens them. A key that doesn't
+/// open them (keyring reset) keeps it waiting: only unlink or the old keyring helps then.
 fn wait_for_key(sh: &Arc<Shared>) {
     if !sh.crypt.lock().unwrap().use_keyring {
         return;
     }
+    let sh = sh.clone();
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
-            if let Ok(crypt::Keyring::Ready(_)) = tokio::task::spawn_blocking(crypt::keyring).await {
-                eprintln!("luneo-wa: keyring unlocked, starting again");
+            // Unlinked meanwhile: the stores are gone, a new link makes its own key.
+            if !sh.crypt.lock().unwrap().prep.locked {
+                return;
+            }
+            let d = sh.dir.clone();
+            let fits = move || match crypt::keyring(false) {
+                crypt::Keyring::Ready(k) => crypt::key_opens(&d, &k),
+                _ => false,
+            };
+            if tokio::task::spawn_blocking(fits).await.unwrap_or(false) {
+                eprintln!("luneo-wa: keyring has the store key, starting again");
                 std::process::exit(EXIT_RESTART);
             }
         }

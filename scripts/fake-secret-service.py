@@ -104,7 +104,8 @@ class Fake:
             inv.return_value(GLib.Variant("(vo)", (GLib.Variant("s", ""), f"{BASE}/session/s{self.sessions}")))
         elif method == "SearchItems":
             want = args[0]
-            hits = [f"{COLL}/{k}" for k, it in s["items"].items() if all(it["attrs"].get(a) == v for a, v in want.items())]
+            # Items a test wrote into the state file get their object here.
+            hits = [self.reg_item(k) for k, it in s["items"].items() if all(it["attrs"].get(a) == v for a, v in want.items())]
             inv.return_value(GLib.Variant("(aoao)", ([] if locked else hits, hits if locked else [])))
         elif method == "GetSecrets":
             items, session = args

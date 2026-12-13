@@ -26,6 +26,8 @@ pub enum Keyring {
     Locked,
     /// No Secret Service, or it has no default keyring.
     Absent,
+    /// The keyring is unlocked but has no key, and none was made: an encrypted store needs the lost one.
+    Missing,
     Error(String),
 }
 
@@ -35,6 +37,7 @@ impl Keyring {
             Keyring::Ready(_) => "ready",
             Keyring::Locked => "locked",
             Keyring::Absent => "absent",
+            Keyring::Missing => "missing",
             Keyring::Error(_) => "error",
         }
     }
@@ -93,15 +96,16 @@ fn valid(k: &str) -> bool {
     k.len() == 64 && k.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// The store key from the Secret Service; made and stored there when the keyring is unlocked and has none.
-pub fn keyring() -> Keyring {
-    match keyring_inner() {
+/// The store key from the Secret Service. With `create` a new one is made and stored there when the keyring is
+/// unlocked and has none; never pass it while an encrypted store exists (its key would be replaced).
+pub fn keyring(create: bool) -> Keyring {
+    match keyring_inner(create) {
         Ok(k) => k,
         Err(e) => Keyring::Error(e),
     }
 }
 
-fn keyring_inner() -> Result<Keyring, String> {
+fn keyring_inner(create: bool) -> Result<Keyring, String> {
     let Some((c, session)) = open()? else { return Ok(Keyring::Absent) };
     let (unlocked, locked) = search(&c)?;
     if !unlocked.is_empty() {
@@ -123,6 +127,9 @@ fn keyring_inner() -> Result<Keyring, String> {
     let is_locked: bool = cp.get("org.freedesktop.Secret.Collection", "Locked").map_err(|e| format!("Secret Service: {e}"))?;
     if is_locked {
         return Ok(Keyring::Locked);
+    }
+    if !create {
+        return Ok(Keyring::Missing);
     }
     let key = fresh_key()?;
     let attributes: HashMap<String, String> = attrs().into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
@@ -257,6 +264,28 @@ pub fn convert(path: &Path, key: &str) -> Result<(), String> {
 }
 
 /// How the stores are opened this run.
+/// The probes fail on purpose (plain or keyed?): SQLCipher would log each as an error.
+fn quiet() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if let Ok(db) = Db::open_in_memory() {
+            let _ = db.execute_batch("PRAGMA cipher_log_level = NONE;");
+        }
+    });
+}
+
+/// Some store exists that doesn't open plain: it is encrypted and only its own key opens it.
+pub fn has_encrypted(dir: &Path) -> bool {
+    quiet();
+    DBS.iter().map(|n| dir.join(n)).any(|p| p.exists() && !opens(&p, None))
+}
+
+/// `key` opens every store that exists (plain ones count as fine: they are converted with it).
+pub fn key_opens(dir: &Path, key: &str) -> bool {
+    quiet();
+    DBS.iter().map(|n| dir.join(n)).all(|p| !p.exists() || opens(&p, Some(key)) || opens(&p, None))
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct Prep {
     /// The key per store (by name in `DBS`), None: plain.
@@ -265,6 +294,8 @@ pub struct Prep {
     pub converted: Vec<&'static str>,
     /// An encrypted store without its key (keyring locked or gone): it can't be opened now.
     pub locked: bool,
+    /// Locked, and the keyring is unlocked but has no key that opens it (reset or replaced): only unlink helps.
+    pub key_lost: bool,
     pub error: Option<String>,
 }
 
@@ -282,10 +313,7 @@ impl Prep {
 /// Decides per store how it opens; converts plain stores when there is a key. Leftovers of a conversion
 /// that didn't finish are removed first (the plain original is still in place then).
 pub fn prepare(dir: &Path, key: Option<&str>) -> Prep {
-    // The probes below fail on purpose (plain or keyed?): SQLCipher would log each as an error.
-    if let Ok(db) = Db::open_in_memory() {
-        let _ = db.execute_batch("PRAGMA cipher_log_level = NONE;");
-    }
+    quiet();
     let mut p = Prep::default();
     for name in DBS {
         let path = dir.join(name);
@@ -397,6 +425,21 @@ mod tests {
         let other = "ff".repeat(32);
         let prep = prepare(&d, Some(&other));
         assert!(prep.locked && prep.key("chats.db").is_none() && prep.error.is_some());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A keyring reset (new or no key) must not look like "the key is back": luneo-wa would restart forever.
+    #[test]
+    fn only_the_stores_own_key_counts() {
+        let d = dir("reset");
+        assert!(!has_encrypted(&d) && key_opens(&d, KEY), "no store: a new key is fine");
+        let p = d.join("chats.db");
+        plain_db(&p);
+        assert!(!has_encrypted(&d) && key_opens(&d, KEY), "plain: converted with any key");
+        prepare(&d, Some(KEY));
+        assert!(has_encrypted(&d), "encrypted: no new key may be made");
+        assert!(key_opens(&d, KEY));
+        assert!(!key_opens(&d, &"ff".repeat(32)));
         let _ = std::fs::remove_dir_all(&d);
     }
 }
