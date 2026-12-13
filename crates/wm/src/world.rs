@@ -35,6 +35,14 @@ pub struct Win {
     pub app_id: String,
     pub title: String,
     pub pid: i32,
+    /// What window rules gave it at placement (W8, rules.rs).
+    pub ruled: crate::rules::Effects,
+    /// When it was placed (rules look at title changes for a moment after).
+    pub placed_at: Option<std::time::Instant>,
+    /// Darkened behind a modal dialog of its own (W8, look.rs).
+    pub dimmed: bool,
+    /// A modal dialog (xdg-dialog-v1).
+    pub modal: bool,
 }
 
 impl Win {
@@ -542,8 +550,13 @@ impl Wm {
         let idx = match target {
             "next" => cur.map_or(0, |c| (c + 1) % n),
             "prev" => cur.map_or(n - 1, |c| (c + n - 1) % n),
+            // Super+1–9: the n-th island of the row, left to right as they lie in the world (W8);
+            // another output showing it takes the focus (screens::follow_focus).
             t => match t.parse::<usize>() {
-                Ok(k) if (1..=n).contains(&k) => k - 1,
+                Ok(k) if (1..=n).contains(&k) => match self.isles.in_row().get(k - 1).and_then(|id| self.isles.index_of(*id)) {
+                    Some(i) => i,
+                    None => return,
+                },
                 _ => return,
             },
         };
@@ -612,11 +625,22 @@ impl Wm {
                 })
                 .unwrap_or_default()
         });
-        let floating = parent.is_some() || fixed;
-        let anchor = parent.or(self.focused);
+        // Window rules (W8): an output first becomes the active one, so the window opens there.
+        let fx = crate::rules::effects(&self.conf.cur, &app_id, &title);
+        if !fx.is_empty() {
+            eprintln!("luneo-wm: window {id} ({app_id:?}, {title:?}): rules {}", fx.names.join(", "));
+        }
+        let shown = fx.output.as_deref().and_then(|o| crate::screens::show_output(self, o));
+        let dialog = parent.is_some() || fixed;
+        let floating = fx.floating.unwrap_or(dialog);
+        // Floated by a rule, not a dialog: it floats above an island (as floated by hand).
+        let island_float = floating && fx.floating == Some(true) && parent.is_none();
+        let floating = floating && !island_float;
+        let anchor = if fx.output.is_some() || fx.island.is_some() { parent } else { parent.or(self.focused) };
         let float_at = if floating {
             // Centred over the window it belongs to (or the middle of the screen).
             let size = if fixed { min } else { toplevel.current_state().size.unwrap_or_default() };
+            let size = fx.size.map(Into::into).unwrap_or(size);
             let size = if size.w > 0 { size } else { (640, 480).into() };
             let center = anchor
                 .and_then(|a| self.win(a))
@@ -630,22 +654,53 @@ impl Wm {
         let island = if floating {
             None
         } else {
-            let island = anchor
-                .and_then(|a| self.isles.island_of(a).map(|i| i.id))
+            let named = fx.island.as_deref().map(|name| {
+                if !self.isles.islands.iter().any(|i| i.name == name) {
+                    self.islands_dirty = true;
+                }
+                self.isles.named(name)
+            });
+            // An output's rule: the island it shows (none yet: a new one).
+            let on_output = shown.map(|s| s.unwrap_or_else(|| {
+                self.islands_dirty = true;
+                self.isles.create("")
+            }));
+            let island = named
+                .or(on_output)
+                .or_else(|| anchor.and_then(|a| self.isles.island_of(a).map(|i| i.id)))
                 .or(self.island_now.filter(|i| self.isles.island(*i).is_some()))
                 .unwrap_or_else(|| {
                     self.islands_dirty = true;
                     self.isles.create("")
                 });
             self.isles.add(island, id);
+            if island_float {
+                // Above its island where the camera looks, at its own (or the rule's) size.
+                let size = fx.size.unwrap_or_else(|| {
+                    let s = toplevel.current_state().size.unwrap_or_default();
+                    if s.w > 0 { (s.w, s.h) } else { (640, 480) }
+                });
+                let c = self.camera.target();
+                self.isles.float(id, (c.x - size.0 as f64 / 2.0, c.y - size.1 as f64 / 2.0));
+            }
             Some(island)
         };
         if let Some(w) = self.wins.iter_mut().find(|w| w.id == id) {
             w.placed = true;
-            w.floating = floating;
+            w.floating = floating || island_float;
             w.float_at = float_at;
+            if floating || island_float {
+                w.float_size = fx.size.or(w.float_size);
+            }
             w.app_id = app_id;
             w.title = title;
+            w.placed_at = Some(std::time::Instant::now());
+            w.ruled = fx.clone();
+        }
+        if let Some(on) = fx.fullscreen {
+            if let Some(w) = self.wins.iter_mut().find(|w| w.id == id) {
+                w.want_fullscreen = on;
+            }
         }
         if island.is_some() && self.island_now.is_none() {
             self.island_now = island;
@@ -658,6 +713,66 @@ impl Wm {
         if want_fs {
             self.set_fullscreen(id, 1);
         }
+        crate::look::mapped(self, id);
         self.relayout();
+    }
+
+    /// A title (or app id) changed shortly after placement: rules that match now and didn't
+    /// before apply what they change (rules.rs `LATE`).
+    pub fn rules_late(&mut self, id: u32) {
+        let Some(w) = self.win(id) else { return };
+        if w.placed_at.is_none_or(|t| t.elapsed() > crate::rules::LATE) {
+            return;
+        }
+        let new = crate::rules::effects(&self.conf.cur, &w.app_id, &w.title);
+        let old = w.ruled.clone();
+        if new == old {
+            return;
+        }
+        eprintln!("luneo-wm: window {id} ({:?}, {:?}): rules now {}", w.app_id, w.title, new.names.join(", "));
+        if let Some(w) = self.wins.iter_mut().find(|w| w.id == id) {
+            w.ruled = new.clone();
+        }
+        if new.output.is_some() && new.output != old.output {
+            let output = new.output.clone().unwrap_or_default();
+            if let Some(shown) = crate::screens::show_output(self, &output) {
+                let target = match shown {
+                    Some(i) => self.isles.island(i).map(|i| i.name.clone()),
+                    None => {
+                        self.islands_dirty = true;
+                        let i = self.isles.create("");
+                        self.isles.island(i).map(|i| i.name.clone())
+                    }
+                };
+                // A fresh island has no window yet: the move creates it under that name.
+                if let Some(name) = target.filter(|_| new.island.is_none()) {
+                    self.move_to_island(id, &name);
+                }
+            }
+        }
+        if let Some(name) = new.island.as_deref().filter(|_| new.island != old.island) {
+            self.move_to_island(id, name);
+        }
+        if let Some(f) = new.floating.filter(|_| new.floating != old.floating) {
+            self.set_floating(id, f as u32);
+        }
+        if let Some(size) = new.size.filter(|_| new.size != old.size) {
+            if let Some(w) = self.wins.iter_mut().find(|w| w.id == id && w.floating) {
+                w.float_size = Some(size);
+            }
+            self.relayout();
+        }
+        if let Some(f) = new.fullscreen.filter(|_| new.fullscreen != old.fullscreen) {
+            self.set_fullscreen(id, f as u32);
+        }
+    }
+
+    /// luneod's island routing would move a window that a rule put on its island right after
+    /// it opened: the rule wins for `rules::KEEP`.
+    pub fn rule_keeps_island(&self, id: u32) -> bool {
+        self.win(id).is_some_and(|w| {
+            (w.ruled.island.is_some() || w.ruled.output.is_some())
+                && w.placed_at.is_some_and(|t| t.elapsed() < crate::rules::KEEP)
+        })
     }
 }

@@ -57,12 +57,6 @@ pub struct World {
     seq: u64,
 }
 
-impl World {
-    pub fn is_empty(&self) -> bool {
-        self.surfs.is_empty()
-    }
-}
-
 /// get_world_surface: gives `surface` the role.
 pub fn create(wm: &mut Wm, id: New<LuneoWorldSurfaceV1>, surface: WlSurface, init: &mut DataInit<'_, Wm>) {
     let res = init.init(id, ());

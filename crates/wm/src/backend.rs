@@ -163,6 +163,9 @@ smithay::backend::renderer::element::render_elements! {
     Scaled=RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>,
     Solid=SolidColorRenderElement,
     Tiled=crate::worldsurf::Tile,
+    Win=crate::look::Clip,
+    ScaledWin=RescaleRenderElement<crate::look::Clip>,
+    Ghost=smithay::backend::renderer::element::texture::TextureRenderElement<smithay::backend::renderer::gles::GlesTexture>,
 }
 
 /// Renders the output if anything changed, then lets the clients draw their next frame. During a
@@ -174,6 +177,8 @@ pub fn debug() -> bool {
 }
 
 pub fn render(wm: &mut Wm) {
+    crate::look::tick(wm);
+    crate::look::update_dimmed(wm);
     if wm.udev.is_some() {
         crate::udev::render(wm);
         return;
@@ -212,7 +217,7 @@ pub fn render(wm: &mut Wm) {
         // SAFETY: as below.
         let renderer = unsafe { &mut *renderer };
         Some(crate::lock::elements(wm, renderer, &output))
-    } else if split_elems.is_none() && (zoomed || fullscreen || !wm.world.is_empty()) {
+    } else if split_elems.is_none() {
         let Some(b) = wm.backend.as_mut() else { return };
         let renderer: *mut GlesRenderer = b.gfx.renderer();
         let bg = b.fs_bg.clone();
@@ -283,7 +288,7 @@ pub fn render(wm: &mut Wm) {
         // One picture holds every output here.
         crate::lock::frame(wm, None, outcome);
     }
-    if wm.camera.flying() && !wm.anim_timer {
+    if (wm.camera.flying() || crate::look::animating(wm)) && !wm.anim_timer {
         // The next flight frame one refresh after this one started (a fixed beat: render time
         // doesn't add up into late frames).
         wm.anim_timer = true;
@@ -406,15 +411,17 @@ pub fn world_elements(wm: &mut Wm, renderer: &mut GlesRenderer, output: &Output)
     let (above, below, sky) = crate::worldsurf::elements(wm, renderer, output, crate::worldsurf::Proj::Rest(out_geo.loc));
     let mut out = top;
     out.extend(above);
-    for window in wm.space.elements().rev() {
+    out.extend(crate::look::ghost_elements(wm, renderer, out_geo.loc, os).into_iter().map(MapElement::from));
+    let windows: Vec<smithay::desktop::Window> = wm.space.elements().rev().cloned().collect();
+    for window in &windows {
         let Some(loc) = wm.space.element_location(window) else { continue };
         let at = (loc - window.geometry().loc - out_geo.loc).to_physical_precise_round(os);
-        out.extend(
-            window
-                .render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(renderer, at, UScale::from(os), 1.0)
-                .into_iter()
-                .map(MapElement::from),
-        );
+        // Out of view: nothing to draw (as Smithay's space leaves them out).
+        let bbox = window.bbox();
+        if !Rectangle::new(loc - window.geometry().loc + bbox.loc, bbox.size).overlaps(out_geo) {
+            continue;
+        }
+        out.extend(crate::look::window_elements(wm, renderer, window, at, os).into_iter().map(MapElement::from));
     }
     out.extend(below);
     out.extend(sky);
@@ -443,15 +450,19 @@ pub fn map_elements(wm: &mut Wm, renderer: &mut GlesRenderer) -> Vec<MapElement>
             out.extend(scaled(w.window.render_elements(renderer, at, UScale::from(os), 0.9), at, zoom));
         }
     }
+    let windows: Vec<smithay::desktop::Window> = wm.space.elements().rev().cloned().collect();
+    {
+    }
     out.extend(above);
-    for window in wm.space.elements().rev() {
+    for window in &windows {
         if drag.is_some_and(|(id, _)| wm.win(id).is_some_and(|w| &w.window == window)) {
             continue;
         }
         let Some(loc) = wm.space.element_location(window) else { continue };
         let world = (loc - window.geometry().loc).to_f64();
         let at = phys(crate::map::to_screen(wm, world));
-        out.extend(scaled(window.render_elements(renderer, at, UScale::from(os), 1.0), at, zoom));
+        let elems = crate::look::window_elements(wm, renderer, window, at, os);
+        out.extend(elems.into_iter().map(move |e| MapElement::from(RescaleRenderElement::from_element(e, at, zoom))));
     }
     out.extend(below);
     if wm.map.is_some() {

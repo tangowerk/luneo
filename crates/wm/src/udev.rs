@@ -30,7 +30,7 @@ use smithay::backend::renderer::{ImportDma, ImportMemWl};
 use smithay::backend::session::libseat::LibSeatSession;
 use smithay::backend::session::{Event as SessionEvent, Session};
 use smithay::backend::udev::{UdevBackend, UdevEvent, all_gpus, primary_gpu};
-use smithay::desktop::space::{SpaceRenderElements, space_render_elements};
+use smithay::desktop::space::SpaceRenderElements;
 use smithay::input::pointer::{CursorImageAttributes, CursorImageStatus};
 use smithay::output::{Mode as WlMode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
@@ -721,6 +721,8 @@ fn resume(wm: &mut Wm) {
 fn vblank(wm: &mut Wm, crtc: crtc::Handle, _seq: Option<u32>) {
     let active_output = wm.output.clone();
     let flying = wm.camera.flying();
+    crate::look::tick(wm);
+    let fading = crate::look::animating(wm);
     let Some(gpu) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()) else { return };
     let Some(h) = gpu.heads.iter_mut().find(|h| h.crtc == crtc) else { return };
     if let Err(e) = h.drm.frame_submitted() {
@@ -739,7 +741,7 @@ fn vblank(wm: &mut Wm, crtc: crtc::Handle, _seq: Option<u32>) {
     h.last_vblank = Some(now);
     h.queued = false;
     let output = h.output.clone();
-    let again = h.dirty || (flying && active_output.as_ref() == Some(&output));
+    let again = h.dirty || (flying && active_output.as_ref() == Some(&output)) || fading;
     h.dirty = false;
     h.chained = again;
     // LUNEO_WM_STATS=1: every 10 s with frames, what each output did (measurements).
@@ -765,6 +767,8 @@ fn vblank(wm: &mut Wm, crtc: crtc::Handle, _seq: Option<u32>) {
 
 /// Renders every output that has something new (called from `Wm::schedule_redraw`).
 pub fn render(wm: &mut Wm) {
+    crate::look::tick(wm);
+    crate::look::update_dimmed(wm);
     let outputs: Vec<Output> =
         wm.udev.as_ref().and_then(|u| u.gpu.as_ref()).map(|g| g.heads.iter().map(|h| h.output.clone()).collect()).unwrap_or_default();
     for o in outputs {
@@ -1003,10 +1007,9 @@ pub fn elements(
         out.extend(crate::backend::map_elements(wm, renderer).into_iter().map(DrmElement::from));
     } else if active && wm.fullscreen_shown().is_some() {
         out.extend(crate::backend::fullscreen_elements(wm, renderer, fs_bg).into_iter().map(DrmElement::from));
-    } else if !wm.world.is_empty() {
+    } else {
+        // Windows through look.rs (corners, dimming, fades), world surfaces when luneod has some.
         out.extend(crate::backend::world_elements(wm, renderer, output).into_iter().map(DrmElement::from));
-    } else if let Ok(v) = space_render_elements(renderer, [&wm.space], output, 1.0) {
-        out.extend(v.into_iter().map(DrmElement::from));
     }
     out
 }

@@ -603,6 +603,14 @@ impl Isles {
         changed
     }
 
+    /// Island ids left to right as they lie in the world (Super+1–9 counts them so).
+    pub fn in_row(&self) -> Vec<u32> {
+        let mut v: Vec<(f64, u32)> =
+            self.islands.iter().map(|i| (i.bounds(self.dims).map_or(i.origin.0, |b| b.x), i.id)).collect();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        v.into_iter().map(|(_, id)| id).collect()
+    }
+
     /// The world's extent.
     pub fn bounds(&self) -> Option<Rect> {
         self.islands.iter().filter_map(|i| i.bounds(self.dims)).reduce(|a, b| a.union(&b))

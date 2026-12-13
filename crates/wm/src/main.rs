@@ -23,6 +23,7 @@ mod msg;
 mod places;
 mod privileged;
 mod proto;
+mod rules;
 mod screens;
 mod session;
 mod split;

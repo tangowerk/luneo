@@ -231,7 +231,13 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                     t.send_close();
                 }
             }
-            R::MoveWindow { window, island } => wm.move_to_island(window, &island),
+            R::MoveWindow { window, island } => {
+                if wm.rule_keeps_island(window) {
+                    eprintln!("luneo-wm: window {window} stays on its island (window rule), not moved to {island:?}");
+                } else {
+                    wm.move_to_island(window, &island);
+                }
+            }
             R::Go { target } => wm.go(&target),
             R::Swap { dir } => wm.swap(&dir),
             R::Map { state } => crate::map::request(wm, state),

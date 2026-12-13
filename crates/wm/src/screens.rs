@@ -233,6 +233,21 @@ pub fn activate(wm: &mut Wm, i: usize) {
     wm.schedule_redraw();
 }
 
+/// A window rule names output `sel`: that output becomes the active one (pointer in its middle).
+/// Returns None when no output has that name, else the island it shows (None: none yet).
+pub fn show_output(wm: &mut Wm, sel: &str) -> Option<Option<u32>> {
+    let i = wm.screens.iter().position(|s| output_named(&s.output, sel))?;
+    if Some(i) != wm.active_screen() {
+        activate(wm, i);
+        warp_center(wm);
+        // A camera that rested on no island yet shows none.
+        if wm.screens[i].island.is_none() {
+            return Some(None);
+        }
+    }
+    Some(wm.island_now.filter(|id| wm.isles.island(*id).is_some()))
+}
+
 /// Before the keyboard goes to window `id`: when another output shows its island, that output
 /// becomes the active one (and the pointer goes there), so no camera flies away from it.
 pub fn follow_focus(wm: &mut Wm, id: u32) {

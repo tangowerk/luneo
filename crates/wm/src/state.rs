@@ -38,6 +38,7 @@ use smithay::wayland::shell::wlr_layer::{
     KeyboardInteractivity, Layer, LayerSurface as WlrLayerSurface, WlrLayerShellHandler, WlrLayerShellState,
 };
 use smithay::wayland::shell::xdg::decoration::{XdgDecorationHandler, XdgDecorationState};
+use smithay::wayland::shell::xdg::dialog::{XdgDialogHandler, XdgDialogState};
 use smithay::wayland::shell::xdg::{
     PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState, XdgToplevelSurfaceData,
 };
@@ -137,6 +138,8 @@ pub struct Wm {
     pub xdg_shell_state: XdgShellState,
     #[allow(dead_code)] // owns the global
     pub xdg_decoration_state: XdgDecorationState,
+    #[allow(dead_code)] // owns the global
+    pub xdg_dialog_state: XdgDialogState,
     pub layer_shell_state: WlrLayerShellState,
     pub shm_state: ShmState,
     pub dmabuf_state: DmabufState,
@@ -223,6 +226,7 @@ impl Wm {
             compositor_state: CompositorState::new::<Wm>(&dh),
             xdg_shell_state: XdgShellState::new::<Wm>(&dh),
             xdg_decoration_state: XdgDecorationState::new::<Wm>(&dh),
+            xdg_dialog_state: XdgDialogState::new::<Wm>(&dh),
             layer_shell_state: WlrLayerShellState::new::<Wm>(&dh),
             shm_state: ShmState::new::<Wm>(&dh, vec![]),
             dmabuf_state: DmabufState::new(),
@@ -529,13 +533,21 @@ impl XdgShellHandler for Wm {
             app_id: String::new(),
             title: String::new(),
             pid,
+            ruled: Default::default(),
+            placed_at: None,
+            dimmed: false,
+            modal: false,
         });
         self.space.map_element(window, (-100_000, -100_000), false);
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         let Some(pos) = self.wins.iter().position(|w| w.window.toplevel() == Some(&surface)) else { return };
+        // Its last picture fades out where it was (W8).
+        let window = self.wins[pos].window.clone();
+        crate::look::closing(self, &window);
         let w = self.wins.remove(pos);
+        crate::look::closed(self, w.id);
         if self.held == Some(w.id) || self.drag.as_ref().is_some_and(|d| d.win == w.id) {
             self.drag = None;
             self.held = None;
@@ -703,6 +715,8 @@ impl Wm {
             let id = w.id;
             self.windows_dirty.insert(id);
             crate::proto::changed(self);
+            // A title set right after mapping: the window rules look again.
+            self.rules_late(id);
         }
     }
 
@@ -747,6 +761,16 @@ impl XdgDecorationHandler for Wm {
     }
     fn unset_mode(&mut self, toplevel: ToplevelSurface) {
         self.request_mode(toplevel, DecoMode::ServerSide);
+    }
+}
+
+/// xdg-dialog-v1: a modal dialog darkens the window it belongs to (`[look]` dim_modal, look.rs).
+impl XdgDialogHandler for Wm {
+    fn modal_changed(&mut self, toplevel: ToplevelSurface, is_modal: bool) {
+        if let Some(w) = self.wins.iter_mut().find(|w| w.window.toplevel() == Some(&toplevel)) {
+            w.modal = is_modal;
+        }
+        self.schedule_redraw();
     }
 }
 
@@ -914,6 +938,7 @@ impl Wm {
 delegate_compositor!(Wm);
 delegate_xdg_shell!(Wm);
 delegate_xdg_decoration!(Wm);
+smithay::delegate_xdg_dialog!(Wm);
 delegate_layer_shell!(Wm);
 delegate_shm!(Wm);
 delegate_dmabuf!(Wm);

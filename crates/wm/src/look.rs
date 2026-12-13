@@ -1,10 +1,92 @@
-//! luneo.toml `[look]` (W8): gaps of grid islands, rounded window corners, dimming a window
-//! behind its modal dialog, windows fading in and out.
+//! luneo.toml `[look]` (W8): gaps of grid islands (isles.rs), rounded window corners, a window
+//! darkened behind its modal dialog, windows fading in and out.
+//!
+//! Corners and dimming are one texture shader over a window's surfaces (`Clip`): it cuts the
+//! surfaces to the window geometry with rounded corners and darkens them. A window that needs
+//! neither keeps Smithay's own shader (and direct scanout). Fading is the elements' alpha; a
+//! closing window leaves a snapshot (`Ghost`) that fades out where it was. Nothing here animates
+//! at rest: fades ask for frames only while they run.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use smithay::backend::allocator::Fourcc;
+use smithay::backend::renderer::element::surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree};
+use smithay::backend::renderer::element::texture::TextureRenderElement;
+use smithay::backend::renderer::element::{Element, Id, Kind, RenderElement, UnderlyingStorage};
+use smithay::backend::renderer::gles::{
+    GlesError, GlesFrame, GlesRenderer, GlesTexProgram, GlesTexture, Uniform, UniformName, UniformType, ffi,
+};
+use smithay::backend::renderer::utils::{CommitCounter, DamageSet, OpaqueRegions, draw_render_elements};
+use smithay::backend::renderer::{Bind, Color32F, ContextId, Frame, Offscreen, Renderer};
+use smithay::desktop::{PopupManager, Window};
+use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform};
 
 use crate::state::Wm;
 
+/// The fragment shader: Smithay's texture shader plus the rounded clip and the dimming.
+const SHADER: &str = r#"
+#version 100
+//_DEFINES_
+#if defined(EXTERNAL)
+#extension GL_OES_EGL_image_external : require
+#endif
+precision mediump float;
+#if defined(EXTERNAL)
+uniform samplerExternalOES tex;
+#else
+uniform sampler2D tex;
+#endif
+uniform float alpha;
+varying vec2 v_coords;
+#if defined(DEBUG_FLAGS)
+uniform float tint;
+#endif
+// The window geometry in framebuffer pixels (gl_FragCoord): x0, y0, x1, y1.
+uniform vec4 clip;
+uniform float radius;
+uniform float dim;
+
+void main() {
+    vec4 color = texture2D(tex, v_coords);
+#if defined(NO_ALPHA)
+    color = vec4(color.rgb, 1.0);
+#endif
+    color.rgb *= 1.0 - dim;
+    // Distance outside the rounded rectangle (negative inside), half a pixel of antialiasing.
+    vec2 p = gl_FragCoord.xy;
+    vec2 c = clamp(p, clip.xy + radius, clip.zw - radius);
+    float d = length(p - c) - radius;
+    color *= alpha * clamp(0.5 - d, 0.0, 1.0);
+#if defined(DEBUG_FLAGS)
+    if (tint == 1.0)
+        color = vec4(0.0, 0.2, 0.0, 0.2) + color * 0.8;
+#endif
+    gl_FragColor = color;
+}
+"#;
+
 #[derive(Default)]
-pub struct Look {}
+pub struct Look {
+    program: Option<(ContextId<GlesTexture>, GlesTexProgram)>,
+    /// Render ids of clipped surfaces, per window and surface, with the look they were drawn
+    /// with: a new look (dimmed, another radius) is a new id, so damage tracking redraws them.
+    ids: HashMap<(u32, Id), (Id, (u32, u32))>,
+    /// Windows fading in: since when.
+    fades: HashMap<u32, Instant>,
+    ghosts: Vec<Ghost>,
+}
+
+/// A closed window fading out: a snapshot of its last picture.
+struct Ghost {
+    id: Id,
+    texture: GlesTexture,
+    context: ContextId<GlesTexture>,
+    /// Top-left of its geometry in the world, and its size (logical).
+    at: Point<i32, Logical>,
+    size: Size<i32, Logical>,
+    start: Instant,
+}
 
 /// `[look]` changed (reload).
 pub fn config_changed(wm: &mut Wm, old: &luneo_wmconf::Look) {
@@ -13,4 +95,406 @@ pub fn config_changed(wm: &mut Wm, old: &luneo_wmconf::Look) {
         wm.relayout();
     }
     wm.schedule_redraw();
+}
+
+fn fade_time(wm: &Wm) -> Option<Duration> {
+    let l = &wm.conf.cur.look;
+    (l.fade && l.fade_ms > 0).then(|| Duration::from_millis(l.fade_ms as u64))
+}
+
+/// A window was placed: it fades in (not a fullscreen one: games and videos come at once).
+pub fn mapped(wm: &mut Wm, id: u32) {
+    if fade_time(wm).is_some() && wm.win(id).is_some_and(|w| !w.fullscreen) {
+        wm.look.fades.insert(id, Instant::now());
+    }
+}
+
+/// Fades are running: every output that shows one renders each frame until they end.
+pub fn animating(wm: &Wm) -> bool {
+    !wm.look.fades.is_empty() || !wm.look.ghosts.is_empty()
+}
+
+/// Drops finished fades (once per frame, before the elements are built).
+pub fn tick(wm: &mut Wm) {
+    let Some(d) = fade_time(wm) else {
+        wm.look.fades.clear();
+        wm.look.ghosts.clear();
+        return;
+    };
+    // A fade that finished still draws this frame (at its end value): the next one has none.
+    wm.look.fades.retain(|_, t| t.elapsed() < d + d / 2);
+    wm.look.ghosts.retain(|g| g.start.elapsed() < d + d / 2);
+}
+
+fn alpha_in(wm: &Wm, id: u32) -> f32 {
+    match (wm.look.fades.get(&id), fade_time(wm)) {
+        (Some(t), Some(d)) => (t.elapsed().as_secs_f32() / d.as_secs_f32()).clamp(0.0, 1.0),
+        _ => 1.0,
+    }
+}
+
+/// The windows darkened behind a modal dialog of theirs (`[look]` dim_modal).
+pub fn update_dimmed(wm: &mut Wm) {
+    let on = wm.conf.cur.look.dim_modal;
+    let parents: Vec<u32> = if on {
+        wm.wins
+            .iter()
+            .filter(|w| w.modal && w.placed)
+            .filter_map(|w| w.window.toplevel().and_then(|t| t.parent()))
+            .filter_map(|p| wm.wins.iter().find(|w| w.surface().as_ref() == Some(&p)).map(|w| w.id))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut changed = false;
+    for w in &mut wm.wins {
+        let d = parents.contains(&w.id);
+        changed |= w.dimmed != d;
+        w.dimmed = d;
+    }
+    if changed {
+        wm.schedule_redraw();
+    }
+}
+
+/// The shader, compiled once per GL context.
+fn program(wm: &mut Wm, renderer: &mut GlesRenderer) -> Option<GlesTexProgram> {
+    let ctx = renderer.context_id();
+    if let Some((c, p)) = &wm.look.program {
+        if *c == ctx {
+            return Some(p.clone());
+        }
+    }
+    let uniforms =
+        [UniformName::new("clip", UniformType::_4f), UniformName::new("radius", UniformType::_1f), UniformName::new("dim", UniformType::_1f)];
+    match renderer.compile_custom_texture_shader(SHADER, &uniforms) {
+        Ok(p) => {
+            wm.look.program = Some((ctx, p.clone()));
+            Some(p)
+        }
+        Err(e) => {
+            eprintln!("luneo-wm: corner shader: {e}");
+            None
+        }
+    }
+}
+
+/// A window's elements, front to back (popups, then its surfaces), with its surface tree's top-left
+/// at `at` (physical, output-relative): rounded and dimmed as `[look]` says, faded in.
+pub fn window_elements(wm: &mut Wm, renderer: &mut GlesRenderer, window: &Window, at: Point<i32, Physical>, os: f64) -> Vec<Clip> {
+    let Some(toplevel) = window.toplevel().cloned() else {
+        return window.render_elements_plain(renderer, at, os);
+    };
+    let win = wm.win_by_window(window).map(|w| (w.id, w.fullscreen, w.dimmed));
+    let (id, fullscreen, dimmed) = win.unwrap_or((0, false, false));
+    let alpha = alpha_in(wm, id);
+    let look = &wm.conf.cur.look;
+    let radius = if fullscreen { 0.0 } else { look.rounding as f64 * os };
+    let dim = if dimmed { look.dim_strength as f32 } else { 0.0 };
+    let surface = toplevel.wl_surface();
+    let geo = window.geometry();
+    let mut out: Vec<Clip> = PopupManager::popups_for_surface(surface)
+        .flat_map(|(popup, offset)| {
+            let offset = (geo.loc + offset - popup.geometry().loc).to_physical_precise_round(os);
+            render_elements_from_surface_tree(renderer, popup.wl_surface(), at + offset, os, alpha, Kind::Unspecified)
+        })
+        .map(Clip::plain)
+        .collect::<Vec<_>>();
+    let elems: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+        render_elements_from_surface_tree(renderer, surface, at, os, alpha, Kind::Unspecified);
+    if radius <= 0.0 && dim <= 0.0 {
+        out.extend(elems.into_iter().map(Clip::plain));
+        return out;
+    }
+    let Some(program) = program(wm, renderer) else {
+        out.extend(elems.into_iter().map(Clip::plain));
+        return out;
+    };
+    let geo_phys = Rectangle::new(at + geo.loc.to_physical_precise_round(os), geo.size.to_physical_precise_round(os));
+    let key = ((radius * 16.0) as u32, (dim * 1000.0) as u32);
+    for e in elems {
+        // Smithay's id names the surface.
+        let sid = e.id().clone();
+        let id = match wm.look.ids.get(&(id, sid.clone())) {
+            Some((i, k)) if *k == key => i.clone(),
+            _ => {
+                let i = Id::new();
+                wm.look.ids.insert((id, sid), (i.clone(), key));
+                i
+            }
+        };
+        let own = e.geometry(Scale::from(os));
+        out.push(Clip { inner: e, look: Some(Shade { id, own, clip: geo_phys, radius: radius as f32, dim, program: program.clone() }) });
+    }
+    out
+}
+
+/// Forgets a closed window's ids and fade.
+pub fn closed(wm: &mut Wm, id: u32) {
+    wm.look.ids.retain(|(w, _), _| *w != id);
+    wm.look.fades.remove(&id);
+}
+
+trait Plain {
+    fn render_elements_plain(&self, renderer: &mut GlesRenderer, at: Point<i32, Physical>, os: f64) -> Vec<Clip>;
+}
+
+impl Plain for Window {
+    fn render_elements_plain(&self, renderer: &mut GlesRenderer, at: Point<i32, Physical>, os: f64) -> Vec<Clip> {
+        use smithay::backend::renderer::element::AsRenderElements;
+        AsRenderElements::<GlesRenderer>::render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
+            self,
+            renderer,
+            at,
+            Scale::from(os),
+            1.0,
+        )
+        .into_iter()
+        .map(Clip::plain)
+        .collect()
+    }
+}
+
+/// A closing window leaves a snapshot that fades out where it was (before it goes from the space).
+pub fn closing(wm: &mut Wm, window: &Window) {
+    let Some(_) = fade_time(wm) else { return };
+    let Some(w) = wm.win_by_window(window) else { return };
+    if w.fullscreen || !w.placed {
+        return;
+    }
+    let id = w.id;
+    let Some(loc) = wm.space.element_location(window) else { return };
+    let geo = window.geometry();
+    if geo.size.w <= 0 || geo.size.h <= 0 {
+        return;
+    }
+    // Only one someone sees: on an output now.
+    let bbox = Rectangle::new(loc, geo.size);
+    if !wm.screens.iter().any(|s| wm.space.output_geometry(&s.output).is_some_and(|g| g.overlaps(bbox))) {
+        return;
+    }
+    // At the active output's scale (sharp where it is most likely seen).
+    let os = wm.output.as_ref().map_or(1.0, |o| o.current_scale().fractional_scale());
+    let size = geo.size.to_physical_precise_round(os);
+    let Some(renderer) = crate::backend::renderer(wm) else { return };
+    let renderer: *mut GlesRenderer = renderer;
+    // SAFETY: the renderer lives in the backend, which building the elements doesn't touch.
+    let renderer = unsafe { &mut *renderer };
+    let at = Point::<i32, Logical>::from((-geo.loc.x, -geo.loc.y)).to_physical_precise_round(os);
+    let elems: Vec<Clip> = window_elements(wm, renderer, window, at, os);
+    if elems.is_empty() {
+        return;
+    }
+    let snap = (|| -> Result<GlesTexture, GlesError> {
+        let mut tex: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, Size::<i32, Buffer>::from((size.w, size.h)))?;
+        {
+            let mut fb = renderer.bind(&mut tex)?;
+            let full = Rectangle::from_size(size);
+            let mut frame = renderer.render(&mut fb, size, Transform::Normal)?;
+            frame.clear(Color32F::TRANSPARENT, &[full])?;
+            draw_render_elements::<GlesRenderer, _, _>(&mut frame, os, &elems, &[full])?;
+            let _ = frame.finish()?.wait();
+        }
+        Ok(tex)
+    })();
+    match snap {
+        Ok(texture) => {
+            let context = renderer.context_id();
+            wm.look.ghosts.push(Ghost { id: Id::new(), texture, context, at: loc, size: geo.size, start: Instant::now() });
+            wm.look.fades.remove(&id);
+            wm.schedule_redraw();
+        }
+        Err(e) => eprintln!("luneo-wm: fade-out snapshot: {e}"),
+    }
+}
+
+/// The fading snapshots an output shows (its place in the world: `out`), front to back.
+pub fn ghost_elements(wm: &Wm, renderer: &GlesRenderer, out: Point<i32, Logical>, os: f64) -> Vec<TextureRenderElement<GlesTexture>> {
+    let Some(d) = fade_time(wm) else { return Vec::new() };
+    let ctx = renderer.context_id();
+    wm.look
+        .ghosts
+        .iter()
+        .rev()
+        .filter(|g| g.context == ctx)
+        .map(|g| {
+            let a = 1.0 - (g.start.elapsed().as_secs_f32() / d.as_secs_f32()).clamp(0.0, 1.0);
+            let loc = (g.at - out).to_f64().to_physical(os);
+            TextureRenderElement::from_static_texture(
+                g.id.clone(),
+                ctx.clone(),
+                loc,
+                g.texture.clone(),
+                1,
+                Transform::Normal,
+                Some(a),
+                None,
+                Some(g.size),
+                None,
+                Kind::Unspecified,
+            )
+        })
+        .collect()
+}
+
+/// A window's surface: Smithay's element, or with corners and dimming (`look`).
+pub struct Clip {
+    inner: WaylandSurfaceRenderElement<GlesRenderer>,
+    look: Option<Shade>,
+}
+
+struct Shade {
+    id: Id,
+    /// The surface's own rectangle and the window geometry, in the physical space it was made in.
+    own: Rectangle<i32, Physical>,
+    clip: Rectangle<i32, Physical>,
+    radius: f32,
+    dim: f32,
+    program: GlesTexProgram,
+}
+
+impl Clip {
+    fn plain(inner: WaylandSurfaceRenderElement<GlesRenderer>) -> Clip {
+        Clip { inner, look: None }
+    }
+}
+
+impl Element for Clip {
+    fn id(&self) -> &Id {
+        self.look.as_ref().map_or(self.inner.id(), |s| &s.id)
+    }
+    fn current_commit(&self) -> CommitCounter {
+        self.inner.current_commit()
+    }
+    fn location(&self, scale: Scale<f64>) -> Point<i32, Physical> {
+        self.inner.location(scale)
+    }
+    fn src(&self) -> Rectangle<f64, Buffer> {
+        self.inner.src()
+    }
+    fn transform(&self) -> Transform {
+        self.inner.transform()
+    }
+    fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        self.inner.geometry(scale)
+    }
+    fn damage_since(&self, scale: Scale<f64>, commit: Option<CommitCounter>) -> DamageSet<i32, Physical> {
+        self.inner.damage_since(scale, commit)
+    }
+    fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
+        match &self.look {
+            // Corners cut away: nothing is sure to be opaque (blending stays on).
+            Some(s) if s.radius > 0.0 => OpaqueRegions::default(),
+            _ => self.inner.opaque_regions(scale),
+        }
+    }
+    fn alpha(&self) -> f32 {
+        self.inner.alpha()
+    }
+    fn kind(&self) -> Kind {
+        self.inner.kind()
+    }
+}
+
+impl RenderElement<GlesRenderer> for Clip {
+    fn draw(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        src: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        opaque_regions: &[Rectangle<i32, Physical>],
+    ) -> Result<(), GlesError> {
+        let Some(s) = &self.look else { return self.inner.draw(frame, src, dst, damage, opaque_regions) };
+        let (c0, c1, k) = clip_in_dst(s.own.to_f64(), s.clip.to_f64(), self.inner.src(), self.inner.transform(), src, dst);
+        // Physical output coordinates to gl_FragCoord: the frame's projection and viewport.
+        let m = *frame.projection();
+        let mut vp = [0i32; 4];
+        frame.with_context(|gl| unsafe { gl.GetIntegerv(ffi::VIEWPORT, vp.as_mut_ptr()) })?;
+        let frag = |p: (f64, f64)| {
+            let (x, y) = (p.0 as f32, p.1 as f32);
+            let nx = m[0] * x + m[3] * y + m[6];
+            let ny = m[1] * x + m[4] * y + m[7];
+            (vp[0] as f32 + (nx + 1.0) / 2.0 * vp[2] as f32, vp[1] as f32 + (ny + 1.0) / 2.0 * vp[3] as f32)
+        };
+        let (a, b) = (frag(c0), frag(c1));
+        let rect = [a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)];
+        let radius = (s.radius as f64 * k) as f32;
+        let radius = radius.min((rect[2] - rect[0]) / 2.0).min((rect[3] - rect[1]) / 2.0).max(0.0);
+        frame.override_default_tex_program(
+            s.program.clone(),
+            vec![Uniform::new("clip", rect), Uniform::new("radius", radius), Uniform::new("dim", s.dim)],
+        );
+        let res = self.inner.draw(frame, src, dst, damage, &[]);
+        frame.clear_tex_program_override();
+        res
+    }
+
+    fn underlying_storage(&self, renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
+        // A shaded surface must be drawn (no plane would round or dim it).
+        match self.look {
+            Some(_) => None,
+            None => self.inner.underlying_storage(renderer),
+        }
+    }
+}
+
+/// The window geometry's corners in the coordinates of `dst` (where the frame draws the surface
+/// now: moved, scaled on the map or cut by the split test bed), and the scale from the space the
+/// element was made in to `dst`.
+fn clip_in_dst(
+    own: Rectangle<f64, Physical>,
+    c: Rectangle<f64, Physical>,
+    full_src: Rectangle<f64, Buffer>,
+    transform: Transform,
+    src: Rectangle<f64, Buffer>,
+    dst: Rectangle<i32, Physical>,
+) -> ((f64, f64), (f64, f64), f64) {
+    // The part of the surface `dst` shows (a crop keeps a part of src; only for untransformed buffers).
+    let vis = if transform == Transform::Normal && full_src.size.w > 0.0 && full_src.size.h > 0.0 {
+        let fx = (src.loc.x - full_src.loc.x) / full_src.size.w;
+        let fy = (src.loc.y - full_src.loc.y) / full_src.size.h;
+        let fw = src.size.w / full_src.size.w;
+        let fh = src.size.h / full_src.size.h;
+        Rectangle::<f64, Physical>::new(
+            (own.loc.x + fx * own.size.w, own.loc.y + fy * own.size.h).into(),
+            (fw * own.size.w, fh * own.size.h).into(),
+        )
+    } else {
+        own
+    };
+    let d = dst.to_f64();
+    let kx = if vis.size.w > 0.0 { d.size.w / vis.size.w } else { 1.0 };
+    let ky = if vis.size.h > 0.0 { d.size.h / vis.size.h } else { 1.0 };
+    let map = |x: f64, y: f64| (d.loc.x + (x - vis.loc.x) * kx, d.loc.y + (y - vis.loc.y) * ky);
+    (map(c.loc.x, c.loc.y), map(c.loc.x + c.size.w, c.loc.y + c.size.h), kx.min(ky))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clip_follows_move_zoom_and_crop() {
+        let own = Rectangle::<f64, Physical>::new((100.0, 50.0).into(), (400.0, 300.0).into());
+        let clip = Rectangle::<f64, Physical>::new((110.0, 60.0).into(), (380.0, 280.0).into());
+        let src = Rectangle::<f64, Buffer>::new((0.0, 0.0).into(), (400.0, 300.0).into());
+        let at = |src_part: Rectangle<f64, Buffer>, dst: Rectangle<i32, Physical>| {
+            clip_in_dst(own, clip, src, Transform::Normal, src_part, dst)
+        };
+        // Moved only.
+        let (a, b, k) = at(src, Rectangle::new((0, 0).into(), (400, 300).into()));
+        assert_eq!((a, b, k), ((10.0, 10.0), (390.0, 290.0), 1.0));
+        // Half size (the map).
+        let (a, b, k) = at(src, Rectangle::new((0, 0).into(), (200, 150).into()));
+        assert_eq!((a, b, k), ((5.0, 5.0), (195.0, 145.0), 0.5));
+        // Right half cut away (a split edge): the clip keeps its place.
+        let half = Rectangle::<f64, Buffer>::new((0.0, 0.0).into(), (200.0, 300.0).into());
+        let (a, b, _) = at(half, Rectangle::new((0, 0).into(), (200, 300).into()));
+        assert_eq!((a, b), ((10.0, 10.0), (390.0, 290.0)));
+        // Left half cut away, drawn from x 0.
+        let right = Rectangle::<f64, Buffer>::new((200.0, 0.0).into(), (200.0, 300.0).into());
+        let (a, _, _) = at(right, Rectangle::new((0, 0).into(), (200, 300).into()));
+        assert_eq!(a, (-190.0, 10.0));
+    }
 }
