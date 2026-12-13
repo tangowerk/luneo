@@ -736,7 +736,7 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
         let wsel = if keyboard_area == Area::Ws { st.sel.as_ref() } else { None };
         let pad = t.pad + 6.0;
         let mark = c.mark();
-        let ty = palette::main_section(c, t, mx, by, if crate::islands::on(app) { "Islands" } else { "Workspaces" });
+        let ty = palette::main_section(c, t, mx, by, if crate::islands::on(app) || crate::wmc::on(app) { "Islands" } else { "Workspaces" });
         let max_h = (bh * 0.55 - (ty - by)).max(60.0);
         let (wx, ww) = (mx + pad, mw - 2.0 * pad);
         let used = if app.core.config.panel.window_previews {

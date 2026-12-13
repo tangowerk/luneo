@@ -229,6 +229,10 @@ pub fn refresh(app: &mut App) {
     if !app.ui.ov.open {
         return;
     }
+    if crate::wmc::on(app) {
+        refresh_wm(app);
+        return;
+    }
     let Some(h) = app.core.hypr.as_ref().filter(|h| h.connected) else { return };
     let Ok(clients) = h.clients() else { return };
     let m = &h.model;
@@ -327,6 +331,86 @@ pub fn refresh(app: &mut App) {
     }
     let ov = Ov { groups, min };
     // A selection whose window went away falls back to the focused window.
+    let st = &mut app.ui.ov;
+    if let Some(Target::Win(a) | Target::Min(a)) = &st.sel
+        && ov.win(a).is_none()
+    {
+        st.sel = None;
+    }
+    st.ov = ov;
+}
+
+/// On luneo-wm (B-133): one group, a box per island, windows placed as they lie on the island.
+fn refresh_wm(app: &mut App) {
+    let st = &app.core.wm;
+    let new_terms: Vec<(String, i64)> = st
+        .windows
+        .iter()
+        .map(|w| (format!("0x{:x}", w.id), w.pid as i64))
+        .filter(|(a, pid)| *pid > 0 && !app.ui.ov.idents.contains_key(a))
+        .collect();
+    if !new_terms.is_empty() {
+        let kids = crate::launch::children();
+        for (a, pid) in new_terms {
+            let is_term = app.core.wm.windows.iter().any(|w| format!("0x{:x}", w.id) == a && crate::launch::is_terminal(&w.app_id));
+            let id = if is_term { crate::launch::identity(&kids, pid) } else { None };
+            app.ui.ov.idents.insert(a, id);
+        }
+    }
+    let st = &app.core.wm;
+    let ov = &app.ui.ov;
+    let icon = |class: &str| {
+        let name = app.ui.pal.apps.for_class(class).map(|a| a.icon.clone()).filter(|i| !i.is_empty());
+        Some(app.images.icon(name.as_deref().unwrap_or(&class.to_lowercase())))
+    };
+    let output = app.output.clone().unwrap_or_default();
+    let (ow, oh) = app.output_size(None).unwrap_or((16.0, 9.0));
+    let mut ws = Vec::new();
+    for isl in &st.islands {
+        let mine: Vec<&crate::wmc::Window> = st.windows.iter().filter(|w| w.island == isl.id).collect();
+        // The island's extent: its windows' rectangles.
+        let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+        for w in &mine {
+            x0 = x0.min(w.place.0);
+            y0 = y0.min(w.place.1);
+            x1 = x1.max(w.place.0 + w.place.2);
+            y1 = y1.max(w.place.1 + w.place.3);
+        }
+        let (bw, bh) = ((x1 - x0).max(1) as f32, (y1 - y0).max(1) as f32);
+        // Fit the island into the monitor's aspect, centred.
+        let s = (ow / bw).min(oh / bh);
+        let (ox, oy) = ((ow - bw * s) / 2.0 / ow, (oh - bh * s) / 2.0 / oh);
+        let mut wins: Vec<Win> = mine
+            .iter()
+            .map(|w| {
+                let addr = format!("0x{:x}", w.id);
+                let rect = [
+                    ox + (w.place.0 - x0) as f32 * s / ow,
+                    oy + (w.place.1 - y0) as f32 * s / oh,
+                    w.place.2 as f32 * s / ow,
+                    w.place.3 as f32 * s / oh,
+                ];
+                Win {
+                    ident: ov.idents.get(&addr).cloned().flatten(),
+                    snap: ov.snaps.get(&addr).copied(),
+                    address: addr,
+                    class: w.app_id.clone(),
+                    title: w.title.clone(),
+                    icon: icon(&w.app_id),
+                    rect,
+                    floating: false,
+                    focused: st.focus.0 == w.id,
+                    ws: isl.id.to_string(),
+                }
+            })
+            .collect();
+        wins.sort_by(|a, b| (a.rect[1], a.rect[0]).partial_cmp(&(b.rect[1], b.rect[0])).unwrap_or(std::cmp::Ordering::Equal));
+        let active = st.focus.1 == isl.id;
+        let label = if isl.name.starts_with('#') { String::new() } else { isl.name.clone() };
+        ws.push(Ws { id: isl.id as i64, key: isl.index.to_string(), island: !label.is_empty(), label, active, focused: active, wins });
+    }
+    let groups = if ws.is_empty() { Vec::new() } else { vec![Group { monitor: output, free: None, aspect: ow / oh.max(1.0), ws }] };
+    let ov = Ov { groups, min: Vec::new() };
     let st = &mut app.ui.ov;
     if let Some(Target::Win(a) | Target::Min(a)) = &st.sel
         && ov.win(a).is_none()

@@ -32,6 +32,8 @@ pub struct Core {
     pub journal: Journal,
     pub ipc: Option<Ipc>,
     pub hypr: Option<Hypr>,
+    /// luneo-wm (B-133): luneod's side of luneo_wm_v1.
+    pub wm: crate::wmc::State,
     pub audio: Option<Audio>,
     pub backlight: Option<Backlight>,
     pub items: Items,
@@ -99,6 +101,7 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
     crate::winpill::config_changed(app);
     crate::islecanvas::changed(app);
     crate::islands::send_size(app, false);
+    crate::wmc::config_changed(app);
     if old.whatsapp.enabled != app.core.config.whatsapp.enabled {
         crate::whatsapp::sync(app);
     }
@@ -351,6 +354,7 @@ pub fn introspect(app: &App) -> Json {
     v["winpill"] = crate::winpill::state(app);
     v["isles"] = crate::islemap::state(app);
     v["canvas"] = crate::islecanvas::state(app);
+    v["wm"] = crate::wmc::state(app);
     v["files"] = crate::files::state(app);
     v["state_events"] = crate::state::introspect(app);
     v["viz"] = crate::viz::state(app);
@@ -391,6 +395,7 @@ pub fn run() -> Result<(), String> {
 
     let sock = ipc::bind(&mut app)?;
     hypr::start(&mut app);
+    crate::wmc::start(&mut app);
     crate::apptheme::sync(&mut app);
     crate::hyprconf::sync(&mut app);
     crate::a11y::enable_bridge(&mut app);

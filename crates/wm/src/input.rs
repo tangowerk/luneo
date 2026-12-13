@@ -102,18 +102,7 @@ pub fn key(wm: &mut Wm, code: u32, state: KeyState, time: u32) {
             | (mods.logo as u32 * MOD_SUPER);
         let raw = sym.modified_sym().raw();
         let base = sym.raw_latin_sym_or_raw_current_sym().map_or(raw, |k| k.raw());
-        let action = if map_open {
-            // The map takes every key while it is open.
-            Some(Action::Map(raw))
-        } else {
-            builtin(m, base, code).or_else(|| {
-                let lower = |k: u32| xkb_lower(k);
-                binds
-                    .iter()
-                    .find(|(_, b)| b.mods == m && (lower(b.keysym) == lower(base) || lower(b.keysym) == lower(raw)))
-                    .map(|(c, b)| Action::Bind(*c, b.id))
-            })
-        };
+        let action = if map_open { Some(Action::Map(raw)) } else { lookup(&binds, m, base, raw, code) };
         match action {
             Some(a) => {
                 wm.suppressed.push(code);
@@ -122,6 +111,46 @@ pub fn key(wm: &mut Wm, code: u32, state: KeyState, time: u32) {
             None => FilterResult::Forward,
         }
     });
+    run(wm, action);
+}
+
+/// The binding for a key: luneo-wm's own keys first, then the clients' bindings.
+fn lookup(binds: &[(usize, Bind)], m: u32, base: u32, raw: u32, code: u32) -> Option<Action> {
+    builtin(m, base, code).or_else(|| {
+        binds
+            .iter()
+            .find(|(_, b)| {
+                b.mods == m
+                    && if b.keysym == 0 {
+                        b.keycode == code
+                    } else {
+                        xkb_lower(b.keysym) == xkb_lower(base) || xkb_lower(b.keysym) == xkb_lower(raw)
+                    }
+            })
+            .map(|(c, b)| Action::Bind(*c, b.id))
+    })
+}
+
+/// A key combination from luneo_wm_v1.test_key: what a real press would do, nothing reaches a window.
+pub fn test_key(wm: &mut Wm, mods: u32, keysym: u32, keycode: u32) {
+    let binds: Vec<(usize, Bind)> =
+        wm.proto.clients.iter().enumerate().flat_map(|(i, c)| c.binds.iter().map(move |b| (i, *b))).collect();
+    // A keycode alone: its keysym on the current keymap (the map and built-in keys go by keysym).
+    let sym = if keysym == 0 && keycode != 0 {
+        let keyboard = wm.seat.get_keyboard().expect("seat keyboard");
+        keyboard.with_xkb_state(wm, |ctx| {
+            let xkb = ctx.xkb().lock().unwrap();
+            // SAFETY: only read, the keymap is not changed here.
+            unsafe { xkb.state().key_get_one_sym(keycode.into()).raw() }
+        })
+    } else {
+        keysym
+    };
+    let action = if wm.map.is_some() { Some(Action::Map(sym)) } else { lookup(&binds, mods, sym, sym, keycode) };
+    run(wm, action);
+}
+
+fn run(wm: &mut Wm, action: Option<Action>) {
     match action {
         Some(Action::Terminal) => {
             let term = std::env::var("LUNEO_WM_TERMINAL").unwrap_or_else(|_| "kitty".into());

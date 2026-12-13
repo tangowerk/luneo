@@ -725,6 +725,11 @@ impl App {
         self.registry_state.globals().any(|g| g.interface == interface)
     }
 
+    /// Binds luneo-wm's private interface (B-133).
+    pub fn bind_wm(&self) -> Result<crate::wmc::Wm, String> {
+        self.registry_state.bind_one(&self.qh, 1..=1, GlobalData).map_err(|e| e.to_string())
+    }
+
     /// Binds Hyprland's CTM control (nightlight, B-083).
     pub fn bind_ctm(&self) -> Result<crate::ctm::Manager, String> {
         self.registry_state.bind_one(&self.qh, 1..=2, GlobalData).map_err(|e| e.to_string())

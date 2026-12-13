@@ -37,6 +37,8 @@ const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
   click X Y             left click
   drag X1 Y1 X2 Y2 [MS] press, move in steps, release
   scroll X Y DY         scroll at a point (DY > 0: down)
+  key 'SUPER + W'       act as if the keys were pressed (luneo-wm's keys, bindings);
+                        the key: an XKB keysym name or code:N (XKB keycode)
 
 --wait: after the command, wait until the camera rests (max 3 s), then print the state.";
 
@@ -236,6 +238,28 @@ impl Dispatch<LuneoWmV1, ()> for State {
     }
 }
 
+/// "SUPER + SHIFT + code:10" / "SUPER + W" → (mods, keysym, keycode), as luneod sends binds.
+fn parse_keys(keys: &str) -> Option<(u32, u32, u32)> {
+    use smithay::input::keyboard::xkb;
+    let mut parts: Vec<&str> = keys.split('+').map(str::trim).filter(|p| !p.is_empty()).collect();
+    let key = parts.pop()?;
+    let mut mods = 0;
+    for m in parts {
+        mods |= match m.to_uppercase().as_str() {
+            "SUPER" => 64,
+            "SHIFT" => 1,
+            "CTRL" | "CONTROL" => 4,
+            "ALT" => 8,
+            _ => return None,
+        };
+    }
+    if let Some(code) = key.strip_prefix("code:") {
+        return Some((mods, 0, code.parse().ok()?));
+    }
+    let sym = xkb::keysym_from_name(key, xkb::KEYSYM_CASE_INSENSITIVE);
+    (sym.raw() != 0).then_some((mods, sym.raw(), 0))
+}
+
 fn num<T: std::str::FromStr>(a: Option<&String>) -> Result<T, String> {
     a.ok_or("missing argument")?.parse().map_err(|_| "bad number".to_string())
 }
@@ -289,6 +313,10 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         "swap" => wm.swap(a(1).ok_or("missing direction")?.clone()),
         "map" => wm.map(num(a(1))?),
         "size" => wm.set_window_size(num(a(1))?, num(a(2))?),
+        "key" => {
+            let (mods, sym, code) = parse_keys(a(1).ok_or("missing keys")?).ok_or("bad keys")?;
+            wm.test_key(mods, sym, code);
+        }
         "pointer" | "click" | "drag" | "scroll" => {
             let mgr = st.vptr_mgr.clone().ok_or("no virtual pointer")?;
             let (_, _, _, w, h) = st.camera.clone().ok_or("no camera yet")?;

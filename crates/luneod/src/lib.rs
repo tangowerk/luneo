@@ -17,6 +17,7 @@ pub mod setup_whatsapp;
 pub mod setup_keys;
 pub mod wsmap;
 pub mod winpill;
+pub mod wmc;
 pub mod overview;
 pub mod agents;
 pub mod power;

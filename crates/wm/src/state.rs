@@ -79,6 +79,8 @@ pub struct Wm {
     pub last_area: Rectangle<i32, Logical>,
     /// Mapped top/overlay layer surfaces that want the keyboard (to see new ones appear).
     pub focusable_layers: Vec<WlSurface>,
+    /// Layer surfaces that have a buffer (a bufferless commit of one that hasn't asks for a configure).
+    pub mapped_layers: Vec<WlSurface>,
     pub cursor: CursorImageStatus,
     /// Where the pointer is on the output (the world moves under it in flights).
     pub pointer_screen: Point<f64, Logical>,
@@ -153,6 +155,7 @@ impl Wm {
             redraw_scheduled: false,
             last_area: Rectangle::default(),
             focusable_layers: Vec::new(),
+            mapped_layers: Vec::new(),
             cursor: CursorImageStatus::default_named(),
             pointer_screen: Point::default(),
             wins: Vec::new(),
@@ -335,8 +338,19 @@ impl Wm {
                 .map(|d| d.lock().unwrap().initial_configure_sent)
         }) == Some(true);
         map.arrange();
-        if !initial_sent {
+        // A commit without a buffer asks for a configure: the first one, and after the client
+        // unmapped the surface with a null buffer (it starts over as after get_layer_surface;
+        // luneod reuses its panel surface that way).
+        let has_buffer = with_renderer_surface_state(surface, |s| s.buffer().is_some()).unwrap_or(false);
+        if has_buffer {
+            if !self.mapped_layers.contains(surface) {
+                self.mapped_layers.push(surface.clone());
+            }
+        } else if !initial_sent || !self.mapped_layers.contains(surface) {
             layer.layer_surface().send_configure();
+        }
+        if !has_buffer {
+            self.mapped_layers.retain(|s| s != surface);
         }
         drop(map);
         // Windows move only when an exclusive zone changed, not on every panel frame.
@@ -594,6 +608,7 @@ impl WlrLayerShellHandler for Wm {
         }
         drop(map);
         self.focusable_layers.retain(|s| s != surface.wl_surface());
+        self.mapped_layers.retain(|s| s != surface.wl_surface());
         let keyboard = self.seat.get_keyboard().expect("seat keyboard");
         if keyboard.current_focus().is_none_or(|f| f == *surface.wl_surface()) {
             let back = self.active_window();

@@ -29,6 +29,7 @@ pub struct Bind {
     pub id: u32,
     pub mods: u32,
     pub keysym: u32,
+    pub keycode: u32,
 }
 
 pub const MOD_SHIFT: u32 = 1;
@@ -208,12 +209,22 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                 wm.size_override = (width > 0 && height > 0).then_some((width, height));
                 wm.relayout();
             }
-            R::Bind { id, mods, keysym } => {
+            R::Bind { id, mods, keysym, keycode } => {
                 if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {
                     c.binds.retain(|b| b.id != id);
-                    c.binds.push(Bind { id, mods, keysym });
+                    c.binds.push(Bind { id, mods, keysym, keycode });
                 }
             }
+            R::NameIsland { island, name } => {
+                if !name.is_empty() && !wm.isles.islands.iter().any(|i| i.name == name) {
+                    if let Some(i) = wm.isles.islands.iter_mut().find(|i| i.id == island) {
+                        i.name = name;
+                        wm.islands_dirty = true;
+                        changed(wm);
+                    }
+                }
+            }
+            R::TestKey { mods, keysym, keycode } => crate::input::test_key(wm, mods, keysym, keycode),
             R::Unbind { id } => {
                 if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {
                     c.binds.retain(|b| b.id != id);

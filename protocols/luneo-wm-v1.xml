@@ -36,6 +36,12 @@
       <arg name="island" type="string"/>
     </request>
 
+    <request name="name_island">
+      <description summary="rename an island (refused when another island has the name)"/>
+      <arg name="island" type="uint"/>
+      <arg name="name" type="string"/>
+    </request>
+
     <request name="go">
       <description summary="move the focus and fly there">
         target: l, r, u, d (the nearest window of this island in that direction), next, prev
@@ -65,11 +71,24 @@
     <request name="bind">
       <description summary="a key binding that sends bind_pressed instead of reaching a window">
         mods: 1 shift, 4 ctrl, 8 alt, 64 super (the X11/XKB modifier bits). keysym: an XKB keysym
-        (case-insensitive for letters). A later bind with the same id replaces it.
+        (case-insensitive for letters), or 0 and keycode: an XKB keycode (evdev + 8, layout
+        independent). A later bind with the same id replaces it.
       </description>
       <arg name="id" type="uint"/>
       <arg name="mods" type="uint"/>
       <arg name="keysym" type="uint"/>
+      <arg name="keycode" type="uint"/>
+    </request>
+
+    <request name="test_key">
+      <description summary="act as if a key combination was pressed (tests)">
+        Runs luneo-wm's own keys and the bindings exactly as a press on a real keyboard would;
+        nothing reaches a window (virtual keyboards go straight to the focused window). Same
+        arguments as bind.
+      </description>
+      <arg name="mods" type="uint"/>
+      <arg name="keysym" type="uint"/>
+      <arg name="keycode" type="uint"/>
     </request>
 
     <request name="unbind">

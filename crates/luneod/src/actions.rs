@@ -2385,6 +2385,9 @@ fn island_go(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 
 fn workspace_focus(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: WorkspaceParams = params(p)?;
+    if crate::wmc::on(app) {
+        return wm_island_focus(app, p.id, dry);
+    }
     let h = app.core.hypr.as_ref().ok_or_else(|| Error::new(code::UNAVAILABLE, "no Hyprland connection"))?;
     let cur = h.active_workspace();
     let changed = cur != Some(p.id);
@@ -2401,6 +2404,17 @@ fn workspace_focus(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> 
 
 fn window_close(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: WindowParams = params(p)?;
+    if crate::wmc::on(app) {
+        let id = match &p.address {
+            Some(a) => wm_id(app, a)?,
+            None => Some(app.core.wm.focus.0).filter(|f| *f != 0).ok_or_else(|| failed("no active window"))?,
+        };
+        let label = wm_label(app, id);
+        if !dry && let Some(wm) = &app.core.wm.wm {
+            wm.close_window(id);
+        }
+        return Ok(Outcome { effect: format!("close window {label}"), inverse: None, key: None, state: json!({ "address": format!("0x{id:x}") }) });
+    }
     let h = app.core.hypr.as_ref().ok_or_else(|| Error::new(code::UNAVAILABLE, "no Hyprland connection"))?;
     let active = h.model.active_window.as_ref();
     let address = match &p.address {
@@ -2475,6 +2489,37 @@ fn window_close_all(app: &mut App, _p: Json, dry: bool) -> Result<Outcome, Error
     Ok(Outcome { effect: format!("close all {n} windows"), inverse: None, key: None, state: json!({ "windows": n }) })
 }
 
+/// On luneo-wm (B-133) a window's address is `0x<its luneo-wm id>`.
+fn wm_id(app: &App, address: &str) -> Result<u32, Error> {
+    let hex = address.strip_prefix("0x").unwrap_or(address);
+    let id = u32::from_str_radix(hex, 16).map_err(|_| Error::new(code::INVALID_PARAMS, format!("invalid window address {address:?}")))?;
+    if !app.core.wm.windows.iter().any(|w| w.id == id) {
+        return Err(failed(format!("no window {address}")));
+    }
+    Ok(id)
+}
+
+fn wm_label(app: &App, id: u32) -> String {
+    app.core.wm.windows.iter().find(|w| w.id == id).map_or(format!("0x{id:x}"), |w| format!("{} \"{}\"", w.app_id, w.title))
+}
+
+/// On luneo-wm a workspace is an island (its id): the camera flies there.
+fn wm_island_focus(app: &mut App, id: i64, dry: bool) -> Result<Outcome, Error> {
+    let st = &app.core.wm;
+    let isl = st.islands.iter().find(|i| i.id as i64 == id).ok_or_else(|| failed(format!("no island {id}")))?;
+    let cur = st.focus.1;
+    let changed = cur as i64 != id;
+    if !dry && changed && let Some(wm) = &st.wm {
+        wm.go(isl.index.to_string());
+    }
+    Ok(Outcome {
+        effect: format!("island {}", isl.name),
+        inverse: (changed && cur != 0).then(|| call("workspace.focus", json!({ "id": cur }))),
+        key: Some("workspace.focus".into()),
+        state: json!({ "workspace": id }),
+    })
+}
+
 fn hex_addr(address: &str) -> Result<String, Error> {
     let hex = address.strip_prefix("0x").unwrap_or(address);
     if hex.is_empty() || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -2485,6 +2530,19 @@ fn hex_addr(address: &str) -> Result<String, Error> {
 
 fn window_focus(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: WindowAddrParams = params(p)?;
+    if crate::wmc::on(app) {
+        let id = wm_id(app, &p.address)?;
+        let prev = Some(app.core.wm.focus.0).filter(|f| *f != 0 && *f != id);
+        if !dry && let Some(wm) = &app.core.wm.wm {
+            wm.focus_window(id);
+        }
+        return Ok(Outcome {
+            effect: format!("focus {}", wm_label(app, id)),
+            inverse: prev.map(|a| call("window.focus", json!({ "address": format!("0x{a:x}") }))),
+            key: Some("window.focus".into()),
+            state: Json::Null,
+        });
+    }
     let addr = hex_addr(&p.address)?;
     let h = app.core.hypr.as_ref().ok_or_else(|| Error::new(code::UNAVAILABLE, "no Hyprland connection"))?;
     let prev = h.model.active_window.as_ref().map(|w| w.address.clone()).filter(|a| *a != addr);
@@ -2502,6 +2560,26 @@ fn window_focus(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 
 fn window_move(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: WindowMoveParams = params(p)?;
+    if crate::wmc::on(app) {
+        let id = wm_id(app, &p.address)?;
+        let st = &app.core.wm;
+        let from = st.windows.iter().find(|w| w.id == id).and_then(|w| st.islands.iter().find(|i| i.id == w.island)).map(|i| i.name.clone()).unwrap_or_default();
+        // The target: an island by id or by name (a new name makes a new island).
+        let target = match p.workspace {
+            Some(w) => w.parse::<u32>().ok().and_then(|n| st.islands.iter().find(|i| i.id == n)).map_or(w, |i| i.name.clone()),
+            None => st.islands.iter().find(|i| i.id == st.focus.1).map(|i| i.name.clone()).ok_or_else(|| failed("no island"))?,
+        };
+        let changed = from != target;
+        if !dry && changed && let Some(wm) = &st.wm {
+            wm.move_window(id, target.clone());
+        }
+        return Ok(Outcome {
+            effect: format!("move {}: island {from} → {target}", wm_label(app, id)),
+            inverse: changed.then(|| call("window.move", json!({ "address": format!("0x{id:x}"), "workspace": from }))),
+            key: Some(format!("window.move:0x{id:x}")),
+            state: Json::Null,
+        });
+    }
     let addr = hex_addr(&p.address)?;
     let h = app.core.hypr.as_ref().ok_or_else(|| Error::new(code::UNAVAILABLE, "no Hyprland connection"))?;
     let c = h.clients().map_err(failed)?.into_iter().find(|c| c.address == addr).ok_or_else(|| failed(format!("no window {addr}")))?;

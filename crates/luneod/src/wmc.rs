@@ -1,0 +1,327 @@
+//! luneod on luneo-wm (B-133, W2): the client side of luneo_wm_v1 (protocols/luneo-wm-v1.xml).
+//! luneo-wm owns windows, islands, camera and flights; luneod decides the policy:
+//!
+//! - which island a window belongs to: a terminal goes to the island of its project (the folder
+//!   under ~/projects its shell works in, crate::islands::project), any other window to the island
+//!   of the window whose process started it;
+//! - the size of island windows (`[desktop] island_size` characters);
+//! - key bindings: luneo's binds that run a luneo command or a program (`luneo = …`,
+//!   `exec = …` in [hypr] binds) are registered with luneo-wm and run here when pressed. Hyprland
+//!   dispatchers (`dsp = …`) have no counterpart yet; luneo-wm's own keys cover the islands.
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use calloop::timer::{TimeoutAction, Timer};
+use serde_json::{Value as Json, json};
+use smithay_client_toolkit::dispatch2::Dispatch2;
+use wayland_client::{Connection, QueueHandle};
+
+use crate::app::{App, GlobalData};
+
+#[allow(non_upper_case_globals, non_camel_case_types, unused_imports, missing_docs, dead_code, clippy::all)]
+pub mod proto {
+    use wayland_client;
+    use wayland_client::protocol::*;
+    pub mod __interfaces {
+        use wayland_client::protocol::__interfaces::*;
+        wayland_scanner::generate_interfaces!("../../protocols/luneo-wm-v1.xml");
+    }
+    use self::__interfaces::*;
+    wayland_scanner::generate_client_code!("../../protocols/luneo-wm-v1.xml");
+}
+
+pub use proto::luneo_wm_v1::{self as ev, LuneoWmV1 as Wm};
+
+pub const INTERFACE: &str = "luneo_wm_v1";
+
+/// How long after a window appeared its shell has settled in its directory.
+const SETTLE: Duration = Duration::from_millis(400);
+
+#[derive(Debug, Clone, Default)]
+pub struct Island {
+    pub id: u32,
+    pub name: String,
+    pub index: u32,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Window {
+    pub id: u32,
+    pub app_id: String,
+    pub title: String,
+    pub pid: i32,
+    pub island: u32,
+    pub place: (i32, i32, i32, i32),
+}
+
+#[derive(Default)]
+pub struct State {
+    pub wm: Option<Wm>,
+    pub islands: Vec<Island>,
+    pub windows: Vec<Window>,
+    /// Focused window and the island the camera is on.
+    pub focus: (u32, u32),
+    pub map: bool,
+    /// Commands of the registered bindings, by id.
+    binds: HashMap<u32, String>,
+    /// Island window size last sent.
+    size: (i32, i32),
+}
+
+/// Running on luneo-wm (its socket offers luneo_wm_v1).
+pub fn on(app: &App) -> bool {
+    app.core.wm.wm.is_some()
+}
+
+/// Binds luneo_wm_v1 when luneod runs on luneo-wm.
+pub fn start(app: &mut App) {
+    if std::env::var_os("LUNEO_WM").is_none() || !app.has_global(INTERFACE) {
+        return;
+    }
+    match app.bind_wm() {
+        Ok(wm) => {
+            app.core.wm.wm = Some(wm);
+            eprintln!("luneod: on luneo-wm");
+            send_size(app);
+            sync_binds(app);
+        }
+        Err(e) => eprintln!("luneod: luneo_wm_v1: {e}"),
+    }
+}
+
+/// Config changed: window size and bindings again.
+pub fn config_changed(app: &mut App) {
+    if !on(app) {
+        return;
+    }
+    send_size(app);
+    sync_binds(app);
+}
+
+/// Island windows are a terminal of `[desktop] island_size` characters.
+fn send_size(app: &mut App) {
+    let (cw, ch) = crate::islands::cell(app);
+    let [cols, rows] = app.core.config.desktop.island_size;
+    let w = (cols.clamp(40, 400) as f32 * cw).round() as i32 + 24;
+    let h = (rows.clamp(10, 200) as f32 * ch).round() as i32 + 24;
+    if app.core.wm.size == (w, h) {
+        return;
+    }
+    app.core.wm.size = (w, h);
+    if let Some(wm) = &app.core.wm.wm {
+        wm.set_window_size(w, h);
+    }
+}
+
+/// XKB modifier bits as luneo_wm_v1 takes them.
+const SHIFT: u32 = 1;
+const CTRL: u32 = 4;
+const ALT: u32 = 8;
+const SUPER: u32 = 64;
+
+/// "SUPER + SHIFT + code:10" / "SUPER + W" / "XF86AudioMute" → (mods, keysym, keycode).
+pub fn parse_keys(keys: &str) -> Option<(u32, u32, u32)> {
+    let mut parts: Vec<&str> = keys.split('+').map(str::trim).filter(|p| !p.is_empty()).collect();
+    let key = parts.pop()?;
+    let mut mods = 0;
+    for m in parts {
+        mods |= match m.to_uppercase().as_str() {
+            "SUPER" | "MOD4" | "WIN" | "LOGO" => SUPER,
+            "SHIFT" => SHIFT,
+            "CTRL" | "CONTROL" => CTRL,
+            "ALT" | "MOD1" => ALT,
+            _ => return None,
+        };
+    }
+    if let Some(code) = key.strip_prefix("code:") {
+        return Some((mods, 0, code.parse().ok()?));
+    }
+    let sym = xkbcommon::xkb::keysym_from_name(key, xkbcommon::xkb::KEYSYM_CASE_INSENSITIVE);
+    (sym.raw() != 0).then_some((mods, sym.raw(), 0))
+}
+
+/// Registers luneo's binds that run a luneo command or a program.
+fn sync_binds(app: &mut App) {
+    let Some(wm) = app.core.wm.wm.clone() else { return };
+    let (all, _) = match crate::hyprconf::bind_lists(app) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("luneod: luneo-wm binds: {e}");
+            return;
+        }
+    };
+    let luneo = crate::hyprconf::luneo_bin();
+    let mut next: HashMap<u32, String> = HashMap::new();
+    for (i, b) in all.iter().enumerate() {
+        let Some(keys) = b.get("keys").and_then(toml::Value::as_str) else { continue };
+        let cmd = if let Some(c) = b.get("luneo").and_then(toml::Value::as_str) {
+            format!("{luneo} {c}")
+        } else if let Some(c) = b.get("exec").and_then(toml::Value::as_str) {
+            c.to_string()
+        } else {
+            continue;
+        };
+        let Some((mods, sym, code)) = parse_keys(keys) else { continue };
+        let id = i as u32 + 1;
+        wm.bind(id, mods, sym, code);
+        next.insert(id, cmd);
+    }
+    for id in app.core.wm.binds.keys() {
+        if !next.contains_key(id) {
+            wm.unbind(*id);
+        }
+    }
+    app.core.wm.binds = next;
+}
+
+fn run_bind(app: &mut App, id: u32) {
+    let Some(cmd) = app.core.wm.binds.get(&id).cloned() else { return };
+    if let Err(e) = crate::spawn::spawn(app, &["sh".into(), "-c".into(), cmd.clone()], None) {
+        eprintln!("luneod: bind {cmd:?}: {e}");
+    }
+}
+
+/// A new window: once its shell settled, it goes to its island.
+fn window_new(app: &mut App, id: u32) {
+    let _ = app.handle().insert_source(Timer::from_duration(SETTLE), move |_, _, app: &mut App| {
+        route(app, id);
+        TimeoutAction::Drop
+    });
+}
+
+fn ppid(pid: i64) -> Option<i64> {
+    let st = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    st.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok().filter(|&p: &i64| p > 1)
+}
+
+/// Whether an island's name is luneo-wm's placeholder (`#<id>`).
+fn unnamed(name: &str) -> bool {
+    name.starts_with('#')
+}
+
+/// A terminal goes to its project's island (an unnamed island it is alone on takes the name),
+/// any other window to the island of the window that started it.
+fn route(app: &mut App, id: u32) {
+    let st = &app.core.wm;
+    let Some(wm) = st.wm.clone() else { return };
+    let Some(w) = st.windows.iter().find(|w| w.id == id).cloned() else { return };
+    if w.island == 0 || w.pid <= 0 {
+        return;
+    }
+    let here = st.islands.iter().find(|i| i.id == w.island).cloned().unwrap_or_default();
+    if !crate::launch::is_terminal(&w.app_id) {
+        // The window whose process is an ancestor of this one.
+        let mut p = ppid(w.pid as i64);
+        let mut hops = 0;
+        while let Some(pid) = p {
+            if let Some(o) = st.windows.iter().find(|o| o.id != id && o.pid as i64 == pid && o.island != 0) {
+                if o.island != w.island
+                    && let Some(isl) = st.islands.iter().find(|i| i.id == o.island)
+                {
+                    wm.move_window(id, isl.name.clone());
+                }
+                return;
+            }
+            hops += 1;
+            if hops > 32 {
+                break;
+            }
+            p = ppid(pid);
+        }
+        return;
+    }
+    let kids = crate::launch::children();
+    let Some(proj) = crate::launch::identity(&kids, w.pid as i64).as_deref().and_then(crate::islands::project) else {
+        return;
+    };
+    if here.name == proj {
+        return;
+    }
+    let exists = st.islands.iter().any(|i| i.name == proj);
+    let alone = st.windows.iter().filter(|o| o.island == w.island).count() == 1;
+    if !exists && unnamed(&here.name) && alone {
+        wm.name_island(here.id, proj);
+    } else {
+        wm.move_window(id, proj);
+    }
+}
+
+/// luneod's view of luneo-wm for `luneo introspect` and the MCP.
+pub fn state(app: &App) -> Json {
+    let st = &app.core.wm;
+    json!({
+        "connected": st.wm.is_some(),
+        "islands": st.islands.iter().map(|i| json!({"id": i.id, "name": i.name, "index": i.index})).collect::<Vec<_>>(),
+        "windows": st.windows.iter().map(|w| json!({
+            "id": w.id, "app_id": w.app_id, "title": w.title, "pid": w.pid, "island": w.island,
+            "at": [w.place.0, w.place.1], "size": [w.place.2, w.place.3],
+        })).collect::<Vec<_>>(),
+        "focus": {"window": st.focus.0, "island": st.focus.1},
+        "map": st.map,
+        "binds": st.binds.len(),
+    })
+}
+
+impl Dispatch2<Wm, App> for GlobalData {
+    fn event(&self, app: &mut App, _: &Wm, event: ev::Event, _: &Connection, _: &QueueHandle<App>) {
+        let st = &mut app.core.wm;
+        match event {
+            ev::Event::Island { id, name, index } => match st.islands.iter_mut().find(|i| i.id == id) {
+                Some(i) => {
+                    i.name = name;
+                    i.index = index;
+                }
+                None => st.islands.push(Island { id, name, index }),
+            },
+            ev::Event::IslandRemoved { id } => st.islands.retain(|i| i.id != id),
+            ev::Event::Window { id, app_id, title, pid, island } => {
+                let new = !st.windows.iter().any(|w| w.id == id);
+                match st.windows.iter_mut().find(|w| w.id == id) {
+                    Some(w) => {
+                        w.app_id = app_id;
+                        w.title = title;
+                        w.pid = pid;
+                        w.island = island;
+                    }
+                    None => st.windows.push(Window { id, app_id, title, pid, island, place: (0, 0, 0, 0) }),
+                }
+                if new {
+                    window_new(app, id);
+                }
+            }
+            ev::Event::WindowPlace { id, x, y, width, height } => {
+                if let Some(w) = st.windows.iter_mut().find(|w| w.id == id) {
+                    w.place = (x, y, width, height);
+                }
+            }
+            ev::Event::WindowClosed { id } => st.windows.retain(|w| w.id != id),
+            ev::Event::Focus { window, island } => st.focus = (window, island),
+            ev::Event::MapState { open } => st.map = open != 0,
+            ev::Event::BindPressed { id } => run_bind(app, id),
+            ev::Event::Done => {
+                st.islands.sort_by_key(|i| i.index);
+                if crate::card::is_open(app) {
+                    crate::overview::refresh(app);
+                    crate::card::refresh(app);
+                }
+                crate::ipc::broadcast(app, "wm.changed", json!(null));
+            }
+            ev::Event::Camera { .. } | ev::Event::Flight { .. } => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_parse() {
+        assert_eq!(parse_keys("SUPER + code:10"), Some((SUPER, 0, 10)));
+        assert_eq!(parse_keys("SUPER + SHIFT + S").map(|k| (k.0, k.2)), Some((SUPER | SHIFT, 0)));
+        assert!(parse_keys("SUPER + SHIFT + S").is_some_and(|k| k.1 != 0));
+        assert!(parse_keys("XF86AudioMute").is_some_and(|k| k.0 == 0 && k.1 != 0));
+        assert_eq!(parse_keys("HYPER + X"), None);
+    }
+}
