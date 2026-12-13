@@ -11,6 +11,7 @@
 
 LUNEO_ISLE = LUNEO_ISLE or { cell = {}, last = {}, rank = {}, seq = 0, order = {}, size = nil }
 local S = LUNEO_ISLE
+S.cam = S.cam or {}
 -- Re-centres the focused window's island (luneod calls it too: LUNEO_ISLE.center()). Only on a
 -- workspace that runs this layout: during a reload they still run dwindle for a moment, and a
 -- "center" sent there shows Hyprland's "Unknown dwindle layoutmsg" error (pcall doesn't catch
@@ -158,6 +159,7 @@ local function place(ctx)
   local fjx, fjy = jitter(focus, span)
   camx, camy = camx + fjx, camy + fjy
   local cx, cy = a.x + a.w / 2, a.y + a.h / 2
+  S.cam[ws] = { x = camx, y = camy, w = w, h = h, aw = a.w, ah = a.h }
   for _, e in ipairs(entries) do
     local p = S.cell[e.k]
     local x, y = world(p.c, p.r, w, h)
@@ -165,6 +167,55 @@ local function place(ctx)
     -- The focused window and its column together stand in the middle.
     e.t:place({ x = math.floor(cx + x + jx - camx - (w + GAP + INFO) / 2), y = math.floor(cy + y + jy - camy - h / 2), w = w, h = h })
   end
+end
+
+-- A window dropped on the island map (luneod's overview): the cell nearest to where it was let
+-- go, its top-left (x, y) in monitor coordinates of workspace ws as the island shows now. A window
+-- of the same island in that cell trades places with it; from another island it takes the
+-- nearest free cell. Call before moving it there (place() keeps a cell it already has).
+function S.drop(addr, ws, x, y)
+  local cam = S.cam[ws]
+  if not cam then
+    return
+  end
+  local w, h = cam.w, cam.h
+  local X = x - cam.aw / 2 + cam.x + (w + GAP + INFO) / 2 - w / 2
+  local Y = y - cam.ah / 2 + cam.y
+  local alive = {}
+  for _, k in ipairs(S.order[ws] or {}) do
+    alive[k] = true
+  end
+  local function holder(c, r)
+    for k, p in pairs(S.cell) do
+      if k ~= addr and alive[k] and p.ws == ws and p.c == c and p.r == r then
+        return k
+      end
+    end
+  end
+  local old = S.cell[addr]
+  local same = old and old.ws == ws
+  local px, py = w + GAP + INFO + SPACE_X, h + SPACE_Y
+  local r0, c0 = math.floor(Y / py + 0.5), math.floor(X / px + 0.5)
+  local best, bd = nil, math.huge
+  for r = r0 - 2, r0 + 2 do
+    for c = c0 - 2, c0 + 2 do
+      if same or not holder(c, r) then
+        local wx, wy = world(c, r, w, h)
+        local d = (wx - X) ^ 2 + (wy - Y) ^ 2
+        if d < bd then
+          best, bd = { c, r }, d
+        end
+      end
+    end
+  end
+  if not best then
+    return
+  end
+  local other = holder(best[1], best[2])
+  if other and same then
+    S.cell[other] = { ws = ws, c = old.c, r = old.r }
+  end
+  S.cell[addr] = { ws = ws, c = best[1], r = best[2] }
 end
 
 local isle = {

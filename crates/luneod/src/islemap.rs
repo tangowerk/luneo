@@ -112,11 +112,14 @@ struct Isle {
     id: i64,
     key: String,
     name: String,
-    /// World position of its monitor box; its windows reach from ox+lo to ox+hi.
+    /// World position of its monitor box; its windows reach from ox+lo to ox+hi and from oy+top
+    /// to oy+bot (windows above and below the monitor too: the card holds all of them).
     ox: f32,
     oy: f32,
     lo: f32,
     hi: f32,
+    top: f32,
+    bot: f32,
 }
 
 impl Isle {
@@ -299,7 +302,7 @@ impl Map {
     fn bounds(&self) -> (f32, f32, f32, f32) {
         let mut b = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
         for i in &self.isles {
-            b = (b.0.min(i.ox + i.lo), b.1.min(i.oy), b.2.max(i.ox + i.hi), b.3.max(i.oy + self.mh));
+            b = (b.0.min(i.ox + i.lo), b.1.min(i.oy + i.top), b.2.max(i.ox + i.hi), b.3.max(i.oy + i.bot));
         }
         if self.isles.is_empty() { (0.0, 0.0, self.mw, self.mh) } else { b }
     }
@@ -314,7 +317,7 @@ impl Map {
             return View { cx: (x0 + x1) / 2.0, cy: (y0 + y1) / 2.0 - 20.0 / s, s };
         }
         let i = &self.isles[self.sel];
-        View { cx: i.ox + (i.lo + i.hi) / 2.0, cy: i.oy + self.mh / 2.0, s: 0.12 }
+        View { cx: i.ox + (i.lo + i.hi) / 2.0, cy: i.oy + (i.top + i.bot) / 2.0, s: 0.12 }
     }
 
     fn to_world(&self, sx: f32, sy: f32) -> (f32, f32) {
@@ -330,7 +333,7 @@ impl Map {
         let (x, y) = self.to_world(sx, sy);
         let pad = self.mw * GAP / 2.0;
         let lab = 60.0 / self.view.s;
-        self.isles.iter().position(|i| x >= i.ox + i.lo - pad && x < i.ox + i.hi + pad && y >= i.oy - pad - lab && y < i.oy + self.mh + pad)
+        self.isles.iter().position(|i| x >= i.ox + i.lo - pad && x < i.ox + i.hi + pad && y >= i.oy + i.top - pad - lab && y < i.oy + i.bot + pad)
     }
 
     fn clamp(&mut self) {
@@ -380,6 +383,33 @@ fn place(isles: &mut [Isle], places: &HashMap<String, [f32; 2]>, mw: f32, mh: f3
             i.ox = x - i.lo;
             i.oy = 0.0;
             x = i.ox + i.hi + mw * GAP;
+        }
+    }
+    separate(isles, mw, mh);
+}
+
+/// No two island cards overlap (a card grows with windows above or below its monitor box, and
+/// saved places were made for smaller ones): a later isle moves down below the one it hits,
+/// with room for its label.
+fn separate(isles: &mut [Isle], mw: f32, mh: f32) {
+    let gap = mw * GAP;
+    let label = mh * 0.12;
+    for _ in 0..isles.len() * isles.len() {
+        let mut moved = false;
+        for i in 1..isles.len() {
+            for j in 0..i {
+                let (a, b) = (&isles[j], &isles[i]);
+                let x_hit = b.ox + b.lo < a.ox + a.hi + gap && a.ox + a.lo < b.ox + b.hi + gap;
+                let y_hit = b.oy + b.top - label < a.oy + a.bot + gap && a.oy + a.top - label < b.oy + b.bot + gap;
+                if x_hit && y_hit {
+                    let below = a.oy + a.bot + gap + label - b.top;
+                    isles[i].oy = below;
+                    moved = true;
+                }
+            }
+        }
+        if !moved {
+            break;
         }
     }
 }
@@ -455,10 +485,12 @@ fn build(app: &App, interactive: bool) -> Result<Map, String> {
             clients.iter().filter(|c| c.mapped && !c.hidden && c.workspace.id == *id && !c.stable_id.is_empty()).collect();
         let lo = wins.iter().map(|c| rel(c).0).fold(0f32, f32::min);
         let hi = wins.iter().map(|c| rel(c).0 + c.size.0 as f32).fold(mw, f32::max);
+        let top = wins.iter().filter(|c| !c.floating).map(|c| rel(c).1).fold(0f32, f32::min);
+        let bot = wins.iter().filter(|c| !c.floating).map(|c| rel(c).1 + c.size.1 as f32).fold(mh, f32::max);
         let idents: Vec<String> =
             wins.iter().filter(|c| c.pid > 0 && crate::launch::is_terminal(&c.class)).filter_map(|c| crate::launch::identity(&kids, c.pid)).collect();
         let name = crate::islands::name(idents.iter().map(String::as_str)).unwrap_or_default();
-        isles.push(Isle { id: *id, key: crate::wsmap::key(app, *id), name, ox: 0.0, oy: 0.0, lo, hi });
+        isles.push(Isle { id: *id, key: crate::wsmap::key(app, *id), name, ox: 0.0, oy: 0.0, lo, hi, top, bot });
         members.push(wins);
     }
     place(&mut isles, &app.ui.isles.places, mw, mh);
@@ -1141,6 +1173,53 @@ fn dispatch_bg(app: &App, lua: String) {
     }
 }
 
+/// After a drop: once Hyprland laid the windows out again, every picture where its window stands
+/// (and its island's picture refreshed).
+fn requery_soon(app: &mut App) {
+    let t = Timer::from_duration(Duration::from_millis(150));
+    let _ = app.handle().insert_source(t, |_, _, app: &mut App| {
+        let Some(h) = app.core.hypr.as_ref() else { return TimeoutAction::Drop };
+        let Ok(clients) = h.clients() else { return TimeoutAction::Drop };
+        let Some(mon) = h.model.monitors.iter().find(|mo| app.ui.isles.m.as_ref().is_some_and(|m| m.out == mo.name)).cloned() else {
+            return TimeoutAction::Drop;
+        };
+        let Some(m) = app.ui.isles.m.as_mut() else { return TimeoutAction::Drop };
+        let mut touched = Vec::new();
+        for p in m.pics.iter_mut() {
+            if let Some(c) = clients.iter().find(|c| c.address == p.addr) {
+                let (ox, oy) = (m.isles[p.isle].ox, m.isles[p.isle].oy);
+                let (x, y) = (ox + (c.at.0 - mon.x) as f32, oy + (c.at.1 - mon.y) as f32);
+                if (x - p.x).abs() > 0.5 || (y - p.y).abs() > 0.5 {
+                    touched.push(p.isle);
+                }
+                (p.x, p.y, p.w, p.h) = (x, y, c.size.0 as f32, c.size.1 as f32);
+            }
+        }
+        touched.sort();
+        touched.dedup();
+        // Each card around its windows again (a moved window can make one smaller).
+        let (mw, mh) = (m.mw, m.mh);
+        for (n, isle) in m.isles.iter_mut().enumerate() {
+            let (mut lo, mut hi, mut top, mut bot) = (0f32, mw, 0f32, mh);
+            for p in m.pics.iter().filter(|p| p.isle == n) {
+                lo = lo.min(p.x - isle.ox);
+                hi = hi.max(p.x + p.w - isle.ox);
+                if !p.floating {
+                    top = top.min(p.y - isle.oy);
+                    bot = bot.max(p.y + p.h - isle.oy);
+                }
+            }
+            (isle.lo, isle.hi, isle.top, isle.bot) = (lo, hi, top, bot);
+        }
+        for i in touched {
+            queue_isle(m, i, false);
+        }
+        m.dirty = true;
+        kick(app);
+        TimeoutAction::Drop
+    });
+}
+
 /// Window positions of the target isle again (focusing a window re-centres its strip).
 fn requery(app: &mut App) {
     let Some(h) = app.core.hypr.as_ref() else { return };
@@ -1368,19 +1447,16 @@ fn draw(app: &App, c: &mut Canvas, w: f32, h: f32, alpha: f32) -> bool {
     }
     for (n, isle) in m.isles.iter().enumerate().filter(|_| m.local.is_none()) {
         let pad = 18.0 / v.s.max(0.2);
-        let (x0, y0) = map(isle.ox + isle.lo - pad, isle.oy - pad);
-        let (x1, y1) = map(isle.ox + isle.hi + pad, isle.oy + m.mh + pad);
+        let (x0, y0) = map(isle.ox + isle.lo - pad, isle.oy + isle.top - pad);
+        let (x1, y1) = map(isle.ox + isle.hi + pad, isle.oy + isle.bot + pad);
         if x1 < 0.0 || x0 > w || y1 < -60.0 || y0 > h + 40.0 {
             continue;
         }
         c.set_alpha(alpha * far);
-        c.rrect(x0, y0, x1 - x0, y1 - y0, 22.0 * v.s.max(0.3), Rgba(255, 255, 255, 16));
-        // What the monitor shows of the strip.
-        let (mx0, my0) = map(isle.ox, isle.oy);
-        c.border(mx0, my0, m.mw * v.s, m.mh * v.s, 10.0 * v.s, 1.5, Rgba(255, 255, 255, 38));
-        if m.interactive && n == m.sel && m.after == After::Stay {
-            c.border(x0 - 3.0, y0 - 3.0, x1 - x0 + 6.0, y1 - y0 + 6.0, 24.0 * v.s.max(0.3) + 3.0, 3.0, t.accent);
-        }
+        // One quiet card per island (KC: no second frame for the monitor's part); the selected one
+        // a little lighter instead of another frame.
+        let sel = m.interactive && n == m.sel && m.after == After::Stay;
+        c.rrect(x0, y0, x1 - x0, y1 - y0, 22.0 * v.s.max(0.3), Rgba(255, 255, 255, if sel { 26 } else { 12 }));
         if label > 0.0 {
             c.set_alpha(alpha * label);
             let fk = crate::panel::ui(t, 22.0, true);
@@ -1631,7 +1707,7 @@ fn key(app: &mut App, k: &KeyIn) {
 fn follow_sel(m: &mut Map) {
     let isle = &m.isles[m.sel];
     let (lo, hi) = (isle.ox + isle.lo, isle.ox + isle.hi);
-    let (top, bot) = (isle.oy, isle.oy + m.mh);
+    let (top, bot) = (isle.oy + isle.top, isle.oy + isle.bot);
     let (half, halfy) = (m.mw / 2.0 / m.view.s, m.mh / 2.0 / m.view.s);
     let (vl, vr) = (m.view.cx - half, m.view.cx + half);
     let (vt, vb) = (m.view.cy - halfy, m.view.cy + halfy);
@@ -1721,14 +1797,28 @@ fn release(app: &mut App, x: f32, y: f32) {
     }
 }
 
-/// A window picture let go at (x, y): onto another isle it moves there (at the end of its strip),
-/// onto the sea it starts a new isle in that place. Hyprland lays it out; the map shows it roughly.
+/// A window picture let go at (x, y): it takes the island cell nearest to that place (on its own
+/// island it trades places with a window there; on another one it moves over), onto the sea it
+/// starts a new isle in that place. Hyprland lays it out (LUNEO_ISLE.drop), the map follows.
 fn drop_window(app: &mut App, k: usize, x: f32, y: f32, gx: f32, gy: f32) {
     let Some(m) = app.ui.isles.m.as_ref() else { return };
     let from = m.pics[k].isle;
     let (wx, wy) = m.to_world(x, y);
     let target = m.isle_at(x, y);
+    // Where its top-left landed, in monitor coordinates of the target island.
+    let spot = target.map(|t| (m.isles[t].id, wx - gx - m.isles[t].ox, wy - gy - m.isles[t].oy));
+    if let Some((id, lx, ly)) = spot
+        && let Some(h) = app.core.hypr.as_ref()
+    {
+        let addr = &m.pics[k].addr;
+        let _ = h.request(&format!("eval if LUNEO_ISLE and LUNEO_ISLE.drop then LUNEO_ISLE.drop(\"{addr}\", {id}, {lx:.0}, {ly:.0}) end"));
+    }
     if target == Some(from) {
+        // Same island: the layout re-places it (and a window it traded with); the map re-reads.
+        if let Some(h) = app.core.hypr.as_ref() {
+            let _ = h.request("eval if LUNEO_ISLE and LUNEO_ISLE.center then LUNEO_ISLE.center() end");
+        }
+        requery_soon(app);
         return;
     }
     let out = m.out.clone();
@@ -1762,6 +1852,8 @@ fn drop_window(app: &mut App, k: usize, x: f32, y: f32, gx: f32, gy: f32) {
                 oy: wy - gy - (mh - m.pics[k].h) / 2.0,
                 lo: 0.0,
                 hi: mw,
+                top: 0.0,
+                bot: mh,
             });
             m.isles.len() - 1
         }
@@ -1771,12 +1863,17 @@ fn drop_window(app: &mut App, k: usize, x: f32, y: f32, gx: f32, gy: f32) {
     let p = &mut m.pics[k];
     p.isle = t;
     if target.is_some() {
-        p.x = if last > f32::MIN { last } else { tox + (m.mw - p.w) / 2.0 };
-        p.y = toy;
-        let end = p.x + p.w - tox;
+        // Where it was let go; the re-read moves it onto its cell.
+        let _ = (last, toy);
+        p.x = wx - gx;
+        p.y = wy - gy;
+        let (end, y0, y1) = (p.x + p.w - tox, p.y - m.isles[t].oy, p.y + p.h - m.isles[t].oy);
         if end > thi {
             m.isles[t].hi = end;
         }
+        m.isles[t].lo = m.isles[t].lo.min(p.x - tox);
+        m.isles[t].top = m.isles[t].top.min(y0);
+        m.isles[t].bot = m.isles[t].bot.max(y1);
     } else {
         p.x = m.isles[t].ox + (m.mw - p.w) / 2.0;
         p.y = m.isles[t].oy;
@@ -1786,6 +1883,9 @@ fn drop_window(app: &mut App, k: usize, x: f32, y: f32, gx: f32, gy: f32) {
     }
     m.sel = t;
     m.dirty = true;
+    if target.is_some() {
+        requery_soon(app);
+    }
     if target.is_none() {
         // The new isle keeps the place it was given.
         freeze_places(app);
@@ -1860,7 +1960,7 @@ mod tests {
 
     #[test]
     fn saved_places_and_the_rest_in_a_row() {
-        let isle = |id: i64, name: &str| Isle { id, key: id.to_string(), name: name.into(), ox: 0.0, oy: 0.0, lo: 0.0, hi: 100.0 };
+        let isle = |id: i64, name: &str| Isle { id, key: id.to_string(), name: name.into(), ox: 0.0, oy: 0.0, lo: 0.0, hi: 100.0, top: 0.0, bot: 100.0 };
         let mut v = vec![isle(1, "a"), isle(2, "b"), isle(3, "a"), isle(4, "")];
         let places: HashMap<String, [f32; 2]> = [("b".to_string(), [2.0, 1.5])].into();
         place(&mut v, &places, 100.0, 50.0);
