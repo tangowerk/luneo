@@ -189,7 +189,8 @@ fn spawn(app: &mut App) -> Result<(), String> {
     // Own scope: survives a luneod restart (the unit's cgroup would be killed with us).
     let mut cmd = if has_systemd_run() {
         let mut c = Command::new("systemd-run");
-        c.args(["--user", "--scope", "--quiet", "--collect", "--slice=session-graphical.slice", "--"]);
+        c.args(&crate::spawn::systemd_run_scope()[1..]);
+        c.args(["--slice=session-graphical.slice", "--"]);
         c.args(&argv);
         c
     } else {

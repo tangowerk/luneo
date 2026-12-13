@@ -40,6 +40,33 @@ pub fn program_of(line: &str) -> String {
     w.rsplit('/').next().unwrap_or(w).trim_matches(|c| c == '\'' || c == '"').to_string()
 }
 
+/// Whether systemd-run knows `--expand-environment` (systemd ≥ 254; checked once). Without
+/// `--expand-environment=no` systemd-run replaces `${VAR}` and `$VAR` words in the command with its
+/// own environment and `$$` with `$` before the program sees them (`sh -c 'X=1; echo ${X}'` printed
+/// nothing).
+pub fn systemd_run_expand_flag() -> bool {
+    use std::sync::OnceLock;
+    static HAS: OnceLock<bool> = OnceLock::new();
+    *HAS.get_or_init(|| {
+        Command::new("systemd-run")
+            .arg("--help")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("--expand-environment"))
+    })
+}
+
+/// `systemd-run --user --scope --quiet --collect [--expand-environment=no]`: the start of every
+/// transient scope luneod runs a program in; the caller adds `--unit=…`, `--` and the argv.
+pub fn systemd_run_scope() -> Vec<String> {
+    let mut v: Vec<String> = ["systemd-run", "--user", "--scope", "--quiet", "--collect"].iter().map(|s| s.to_string()).collect();
+    if systemd_run_expand_flag() {
+        v.push("--expand-environment=no".into());
+    }
+    v
+}
+
 /// A shell line wrapped so the program runs in its own transient scope
 /// (`app-luneo-<id>-<random>.scope`, the XDG naming systemd uses for apps): `systemd-run --scope`
 /// moves the process and then execs it, so it stays the same process (exec rules by pid still
@@ -52,7 +79,7 @@ pub fn scoped(line: &str, id: Option<&str>, on: bool) -> String {
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
     let unit = format!("app-luneo-{id}-{:08x}{:04x}", nonce, std::process::id() & 0xffff);
     let quoted = format!("'{}'", line.replace('\'', "'\\''"));
-    format!("systemd-run --user --scope --quiet --collect --unit={unit} -- sh -c {quoted}")
+    format!("{} --unit={unit} -- sh -c {quoted}", systemd_run_scope().join(" "))
 }
 
 /// Terminals tried when `xdg-terminal-exec` is missing, with the words that come before a command.
@@ -229,7 +256,8 @@ mod tests {
             return;
         }
         let s = scoped("echo 'hi' && exec kitty", Some("kitty"), true);
-        assert!(s.starts_with("systemd-run --user --scope --quiet --collect --unit=app-luneo-kitty-"), "{s}");
+        let flag = if systemd_run_expand_flag() { " --expand-environment=no" } else { "" };
+        assert!(s.starts_with(&format!("systemd-run --user --scope --quiet --collect{flag} --unit=app-luneo-kitty-")), "{s}");
         assert!(s.ends_with(" -- sh -c 'echo '\\''hi'\\'' && exec kitty'"), "{s}");
         assert_eq!(scoped("kitty", None, false), "kitty");
         // The live run needs a systemd user manager (none in a CI container).
@@ -239,5 +267,18 @@ mod tests {
         }
         let out = std::process::Command::new("sh").arg("-c").arg(scoped("cat /proc/self/cgroup", Some("t"), true)).output().unwrap();
         assert!(String::from_utf8_lossy(&out.stdout).contains("/app-luneo-t-"));
+        // `$` reaches the shell untouched: systemd-run would empty `${X}` (unset in its own
+        // environment) and turn `$$` into `$`. Older systemd without the flag still expands.
+        if !systemd_run_expand_flag() {
+            return;
+        }
+        let line = r#"X=inner; echo "${X}|$X|$$|\$X|${UNSET_LUNEO_T:-dflt}""#;
+        let out = std::process::Command::new("sh").arg("-c").arg(scoped(line, Some("t"), true)).output().unwrap();
+        let got = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let parts: Vec<&str> = got.split('|').collect();
+        assert_eq!(parts.len(), 5, "{got}");
+        assert_eq!(&parts[..2], ["inner", "inner"], "{got}");
+        assert!(parts[2].parse::<u32>().is_ok(), "$$ not expanded by sh: {got}");
+        assert_eq!(&parts[3..], ["$X", "dflt"], "{got}");
     }
 }

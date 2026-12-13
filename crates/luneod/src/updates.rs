@@ -669,8 +669,7 @@ pub fn run(app: &mut App, run: Run) -> Result<(), String> {
         crate::spawn::session_argv(&term)
     } else if crate::spawn::has("systemd-run") {
         // No `$` expansion by systemd-run (it turned the script's `$$` into `$`).
-        let mut v: Vec<String> =
-            ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--expand-environment=no"].iter().map(|s| s.to_string()).collect();
+        let mut v = crate::spawn::systemd_run_scope();
         v.push(format!("--unit=app-luneo-update-{id}"));
         v.push("--".into());
         v.extend(term);

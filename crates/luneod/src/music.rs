@@ -454,7 +454,9 @@ fn spawn_player(app: &mut App, tracks: Vec<Track>, volume: Option<u8>) -> Result
     // In its own scope: a restart of luneod (update) doesn't stop the music. systemd-run --scope
     // execs mpv in its own process, so the pid stays mpv's.
     let unit = format!("luneo-music-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis()));
-    let mut argv: Vec<String> = vec!["systemd-run".into(), "--user".into(), "--scope".into(), "--quiet".into(), "--collect".into(), format!("--unit={unit}")];
+    // No `$` expansion by systemd-run: titles and URLs go through as they are.
+    let mut argv = crate::spawn::systemd_run_scope();
+    argv.push(format!("--unit={unit}"));
     argv.extend(["mpv", "--no-video", "--no-terminal", "--force-window=no", "--ytdl-format=bestaudio/best", PLAYLIST_END, TITLE_ARG].iter().map(|s| s.to_string()));
     argv.extend(volume.map(|v| format!("--volume={v}")));
     // The first track's stream resolved ahead plays directly; its options only for that entry.
