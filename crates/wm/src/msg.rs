@@ -34,7 +34,7 @@ const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
   map 0|1|2             close / open / toggle the map
   size W H              island window size (0 0: default)
   pointer X Y           move the pointer (output px)
-  click X Y             left click
+  click X Y [right|middle]  a click (default: left)
   drag X1 Y1 X2 Y2 [MS] press, move in steps, release
   scroll X Y DY         scroll at a point (DY > 0: down)
   key 'SUPER + W'       act as if the keys were pressed (luneo-wm's keys, bindings);
@@ -329,12 +329,19 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             match cmd.as_str() {
                 "pointer" => to(num(a(1))?, num(a(2))?),
                 "click" => {
+                    let btn = match a(3).map(String::as_str) {
+                        Some("right") => BTN_LEFT + 1,
+                        Some("middle") => BTN_LEFT + 2,
+                        _ => BTN_LEFT,
+                    };
                     to(num(a(1))?, num(a(2))?);
-                    p.button(now_ms(t0), BTN_LEFT, wl_pointer::ButtonState::Pressed);
+                    flush(&mut queue, &mut st)?;
+                    std::thread::sleep(Duration::from_millis(20));
+                    p.button(now_ms(t0), btn, wl_pointer::ButtonState::Pressed);
                     p.frame();
                     flush(&mut queue, &mut st)?;
                     std::thread::sleep(Duration::from_millis(30));
-                    p.button(now_ms(t0), BTN_LEFT, wl_pointer::ButtonState::Released);
+                    p.button(now_ms(t0), btn, wl_pointer::ButtonState::Released);
                     p.frame();
                 }
                 "drag" => {

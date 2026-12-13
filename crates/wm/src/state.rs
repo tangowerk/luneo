@@ -7,9 +7,10 @@ use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::renderer::ImportDma;
 use smithay::backend::renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state};
 use smithay::desktop::{
-    LayerSurface, PopupKind, PopupManager, Space, Window, WindowSurfaceType, find_popup_root_surface,
-    get_popup_toplevel_coords, layer_map_for_output,
+    LayerSurface, PopupKeyboardGrab, PopupKind, PopupManager, PopupPointerGrab, PopupUngrabStrategy, Space, Window,
+    WindowSurfaceType, find_popup_root_surface, get_popup_toplevel_coords, layer_map_for_output,
 };
+use smithay::input::pointer::Focus;
 use smithay::input::pointer::CursorImageStatus;
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::Output;
@@ -317,11 +318,13 @@ impl Wm {
         let initial_sent = with_states(surface, |states| {
             states.data_map.get::<XdgToplevelSurfaceData>().map(|d| d.lock().unwrap().initial_configure_sent)
         });
+        // Placed at its first commit (whatever configures went out before: a client that asks to
+        // be maximized before it commits already got one).
+        if let Some(id) = self.win_by_window(&window).filter(|w| !w.placed).map(|w| w.id) {
+            self.place_new(id);
+            self.focus_window(Some(window.clone()), SERIAL_COUNTER.next_serial());
+        }
         if initial_sent == Some(false) {
-            if let Some(id) = self.win_by_window(&window).filter(|w| !w.placed).map(|w| w.id) {
-                self.place_new(id);
-                self.focus_window(Some(window.clone()), SERIAL_COUNTER.next_serial());
-            }
             toplevel.send_configure();
         }
     }
@@ -495,16 +498,45 @@ impl XdgShellHandler for Wm {
         surface.send_repositioned(token);
     }
 
-    fn grab(&mut self, _surface: PopupSurface, _seat: wl_seat::WlSeat, _serial: Serial) {
-        // Popup grabs (menus that close on an outside click) come with the input work of W2.
+    /// A menu takes keyboard and pointer until it closes (a click outside dismisses it).
+    fn grab(&mut self, surface: PopupSurface, seat: wl_seat::WlSeat, serial: Serial) {
+        let Some(seat) = Seat::<Wm>::from_resource(&seat) else { return };
+        let kind = PopupKind::Xdg(surface);
+        let Ok(root) = find_popup_root_surface(&kind) else { return };
+        let Ok(mut grab) = self.popups.grab_popup(root, kind, &seat, serial) else { return };
+        if let Some(keyboard) = seat.get_keyboard() {
+            if keyboard.is_grabbed()
+                && !(keyboard.has_grab(serial) || keyboard.has_grab(grab.previous_serial().unwrap_or(serial)))
+            {
+                grab.ungrab(PopupUngrabStrategy::All);
+                return;
+            }
+            keyboard.set_focus(self, grab.current_grab(), serial);
+            keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
+        }
+        if let Some(pointer) = seat.get_pointer() {
+            if pointer.is_grabbed()
+                && !(pointer.has_grab(serial) || pointer.has_grab(grab.previous_serial().unwrap_or_else(|| grab.serial())))
+            {
+                grab.ungrab(PopupUngrabStrategy::All);
+                return;
+            }
+            pointer.set_grab(self, PopupPointerGrab::new(&grab), serial, Focus::Keep);
+        }
     }
 
+    // Island windows have their size: maximize and fullscreen (W4) answer with the current state,
+    // and never before the window's first commit (the initial configure comes then).
     fn maximize_request(&mut self, surface: ToplevelSurface) {
-        surface.send_configure();
+        if surface.is_initial_configure_sent() {
+            surface.send_configure();
+        }
     }
 
     fn fullscreen_request(&mut self, surface: ToplevelSurface, _output: Option<wl_output::WlOutput>) {
-        surface.send_configure();
+        if surface.is_initial_configure_sent() {
+            surface.send_configure();
+        }
     }
 }
 

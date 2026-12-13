@@ -509,6 +509,9 @@ pub fn app_list(app: &App) -> Vec<apps::Entry> {
 // Entries
 
 fn windows(app: &App) -> Vec<Entry> {
+    if crate::wmc::on(app) {
+        return wm_windows(app);
+    }
     let Some(h) = app.core.hypr.as_ref().filter(|h| h.connected) else { return Vec::new() };
     let clients = match h.clients() {
         Ok(c) => c,
@@ -545,6 +548,38 @@ fn windows(app: &App) -> Vec<Entry> {
             e.alt = Some(Run::Call(Call {
                 name: "window.move".into(),
                 params: json!({ "address": c.address, "workspace": cur_ws.map(|w| w.to_string()), "from": c.workspace.id }),
+            }));
+            e
+        })
+        .collect()
+}
+
+/// Windows on luneo-wm (B-133): the focused one first (as Hyprland's focus history), then by age.
+fn wm_windows(app: &App) -> Vec<Entry> {
+    let st = &app.core.wm;
+    let cur = st.islands.iter().find(|i| i.id == st.focus.1).map(|i| i.name.clone());
+    st.windows
+        .iter()
+        .filter(|w| !w.app_id.is_empty() || !w.title.is_empty())
+        .enumerate()
+        .map(|(n, w)| {
+            let island = st.islands.iter().find(|i| i.id == w.island).map(|i| i.name.clone()).unwrap_or_default();
+            let title = if w.title.is_empty() { w.app_id.clone() } else { w.title.clone() };
+            let addr = format!("0x{:x}", w.id);
+            let ident = app.ui.ov.ident(&addr).map(str::to_string);
+            let detail = match &ident {
+                Some(i) => format!("{} · {island} · {i}", w.app_id),
+                None => format!("{} · {island}", w.app_id),
+            };
+            let run = Run::Call(Call { name: "window.focus".into(), params: json!({ "address": addr }) });
+            let mut e = Entry::new(Kind::Window, format!("win:{}", w.app_id), title, detail, run)
+                .hay(format!("{} {} {island} {}", w.app_id, w.title, ident.unwrap_or_default()));
+            e.order = if w.id == st.focus.0 { 0 } else { n as i64 + 1 };
+            let icon = app.ui.pal.apps.for_class(&w.app_id).map(|a| a.icon.clone()).filter(|i| !i.is_empty());
+            e.icon = Some(app.images.icon(icon.as_deref().unwrap_or(&w.app_id.to_lowercase())));
+            e.alt = Some(Run::Call(Call {
+                name: "window.move".into(),
+                params: json!({ "address": addr, "workspace": cur, "from": w.island }),
             }));
             e
         })
