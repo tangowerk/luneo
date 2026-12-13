@@ -226,6 +226,7 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
             }
             // W4 (luneo_wm_v1 v2): handled in the following commits.
             R::SetFloating { .. } | R::SetFullscreen { .. } | R::SetLayout { .. } | R::BindButton { .. } => {}
+            R::TestMods { .. } => {}
             R::TestKey { mods, keysym, keycode } => crate::input::test_key(wm, mods, keysym, keycode),
             R::Unbind { id } => {
                 if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {

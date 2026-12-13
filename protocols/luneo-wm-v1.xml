@@ -134,6 +134,14 @@
       <arg name="action" type="string"/>
     </request>
 
+    <request name="test_mods" since="2">
+      <description summary="hold modifiers for pointer bindings (tests)">
+        Virtual pointers carry no modifiers: buttons pressed while these mods are held (as XKB bits,
+        see bind) run pointer bindings as with the keys down. 0 lets go.
+      </description>
+      <arg name="mods" type="uint"/>
+    </request>
+
     <event name="island">
       <description summary="an island appeared, was renamed or moved in the world order"/>
       <arg name="id" type="uint"/>
