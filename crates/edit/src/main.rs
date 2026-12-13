@@ -440,7 +440,7 @@ fn run(o: Opts) -> Result<(), String> {
     let surface = app.compositor.create_surface(&qh);
     app.frac = app.frac_mgr.as_ref().map(|m| m.get_fractional_scale(&surface, &qh, GlobalData));
     app.viewport = app.viewporter.as_ref().map(|v| v.get_viewport(&surface, &qh, GlobalData));
-    app.sync = app.syncobj.as_ref().map(|m| m.get_surface(&surface, &qh, GlobalData));
+    app.update_sync(&surface);
     let w = app.xdg.create_window(surface, WindowDecorations::RequestServer, &qh);
     w.set_app_id(APP_ID);
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -483,12 +483,6 @@ impl App {
             None => (None, Vec::new()),
         };
         let r = Renderer::new(dev, &mods, FONT_FILES);
-        if let Ok(r) = &r
-            && r.path().present == Present::Shm
-        {
-            // shm buffers carry no syncobj points: they come back by wl_buffer.release.
-            self.syncobj = None;
-        }
         self.gpu_target = (dev, mods);
         r
     }
@@ -510,10 +504,26 @@ impl App {
         match Renderer::new(*dev, mods, FONT_FILES) {
             Ok(r) => {
                 self.renderer = Some(r);
+                // The new device may present the other way (dmabuf ↔ shm).
+                if let Some(surface) = self.window.as_ref().map(|w| w.wl_surface().clone()) {
+                    self.update_sync(&surface);
+                }
                 // From the loop, not from inside `present`.
                 self.handle.insert_idle(|app| app.redraw());
             }
             Err(e) => eprintln!("luneo-edit: no renderer ({e}); the window stays as it is, saving still works"),
+        }
+    }
+
+    /// Explicit sync only on the dmabuf path: shm buffers carry no syncobj points (they come
+    /// back by wl_buffer.release), and a syncobj surface with a shm buffer is a protocol error.
+    fn update_sync(&mut self, surface: &wl_surface::WlSurface) {
+        let dmabuf = self.renderer.as_ref().is_some_and(|r| r.path().present == Present::Dmabuf);
+        match (dmabuf, self.sync.take()) {
+            (true, None) => self.sync = self.syncobj.as_ref().map(|m| m.get_surface(surface, &self.qh, GlobalData)),
+            (true, Some(sync)) => self.sync = Some(sync),
+            (false, Some(sync)) => sync.destroy(),
+            (false, None) => {}
         }
     }
 
