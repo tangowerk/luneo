@@ -858,7 +858,7 @@ fn toward(m: &Map, from: usize, d: char) -> Option<usize> {
 fn local_switch(addr: &str) -> String {
     format!(
         "function() local an = hl.get_config(\"animations.enabled\"); hl.config({{ animations = {{ enabled = false }} }}); \
-         hl.dispatch(hl.dsp.focus({{ window = \"address:{addr}\" }})); pcall(hl.dispatch, hl.dsp.layout(\"center\")); \
+         hl.dispatch(hl.dsp.focus({{ window = \"address:{addr}\" }})); if LUNEO_ISLE and LUNEO_ISLE.center then LUNEO_ISLE.center() end; \
          hl.config({{ animations = {{ enabled = an }} }}) end"
     )
 }

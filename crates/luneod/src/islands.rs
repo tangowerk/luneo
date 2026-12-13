@@ -176,7 +176,7 @@ pub fn send_size(app: &App, force: bool) {
         Ok(r) if r.trim() == "ok" => {
             *sent = (w, h);
             eprintln!("luneod: island size {w}x{h}");
-            let _ = hy.request("eval if hl.get_config(\"general.layout\") == \"lua:luneo-isle\" then pcall(hl.dispatch, hl.dsp.layout(\"center\")) end");
+            let _ = hy.request("eval if LUNEO_ISLE and LUNEO_ISLE.center then LUNEO_ISLE.center() end");
         }
         Ok(r) | Err(r) => eprintln!("luneod: island size: {}", r.trim()),
     }

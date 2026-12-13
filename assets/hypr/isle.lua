@@ -11,6 +11,16 @@
 
 LUNEO_ISLE = LUNEO_ISLE or { cell = {}, last = {}, rank = {}, seq = 0, order = {}, size = nil }
 local S = LUNEO_ISLE
+-- Re-centres the focused window's island (luneod calls it too: LUNEO_ISLE.center()). Only on a
+-- workspace that runs this layout: during a reload they still run dwindle for a moment, and a
+-- "center" sent there shows Hyprland's "Unknown dwindle layoutmsg" error (pcall doesn't catch
+-- it, Hyprland reports it itself).
+function S.center()
+  local w = hl.get_active_window()
+  if w and not w.floating and w.workspace and w.workspace.tiled_layout == "lua:luneo-isle" then
+    hl.dispatch(hl.dsp.layout("center"))
+  end
+end
 local INFO, GAP = 340, 24 -- luneo's column right of each window (islecanvas INFO, GAP), logical px
 local SPACE_X, SPACE_Y = 110, 70 -- free space between cells
 
@@ -226,17 +236,13 @@ hl.dsp.luneo_isle = function(a)
     else
       me.c, me.r = me.c + d[1], me.r + d[2]
     end
-    pcall(hl.dispatch, hl.dsp.layout("center"))
+    S.center()
   end
 end
 
 if not S.hooked then
   S.hooked = true
   hl.on("window.active", function()
-    local w = hl.get_active_window()
-    if w and not w.floating and hl.get_config("general.layout") == "lua:luneo-isle" then
-      -- pcall: during a reload the layout may not be ours yet ("Unknown dwindle layoutmsg").
-      pcall(hl.dispatch, hl.dsp.layout("center"))
-    end
+    LUNEO_ISLE.center()
   end)
 end
