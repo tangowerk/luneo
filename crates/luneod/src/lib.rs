@@ -18,6 +18,7 @@ pub mod setup_keys;
 pub mod wsmap;
 pub mod winpill;
 pub mod wmc;
+pub mod wmmigrate;
 pub mod overview;
 pub mod agents;
 pub mod power;

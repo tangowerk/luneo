@@ -191,6 +191,25 @@ journal:
 claude mcp add -s user luneo -- luneo mcp
 ```
 
+luneo-wm (luneo's own compositor) reads its own sections of luneo.toml: `[[output]]` (mode,
+position, scale, VRR per monitor), `[input]` (keyboard layout, key repeat), `[look]` (gaps,
+rounded corners, dimming, fade) and `[[window_rule]]` (app_id/title regexes → island, output,
+fullscreen, floating, size). luneod fills them from `[hypr]` at its start (backup
+`luneo.toml.pre-w8`); reference and migration table: docs/w8-luneo-wm.md "Config".
+```toml
+[[output]]
+name = "eDP-1"
+scale = 1.5
+
+[input]
+kb_layout = "de"
+
+[look]
+gap = 5
+gap_out = 5
+rounding = 15
+```
+
 Binds: luneod generates them into `~/.config/hypr/luneo.lua` (Super+Space opens the panel);
 change them under `[[hypr.bind]]` in luneo.toml, not in the generated file.
 

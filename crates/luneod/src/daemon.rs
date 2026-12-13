@@ -56,6 +56,8 @@ pub struct Core {
     pub system: crate::system::State,
     pub apptheme: crate::apptheme::State,
     pub hyprconf: crate::hyprconf::State,
+    /// W8: what the last start took over from `[hypr]` into luneo-wm's sections.
+    pub wmconf: crate::wmmigrate::State,
     /// Workspace rules last sent by `wsmap` (None: send again).
     pub wsmap_rules: Option<String>,
     /// Lid state (M12f).
@@ -359,6 +361,7 @@ pub fn introspect(app: &App) -> Json {
     v["canvas"] = crate::islecanvas::state(app);
     v["canvas"]["world"] = crate::isleworld::state(app);
     v["wm"] = crate::wmc::state(app);
+    v["wmconf"] = app.core.wmconf.json();
     v["files"] = crate::files::state(app);
     v["state_events"] = crate::state::introspect(app);
     v["viz"] = crate::viz::state(app);
@@ -380,6 +383,8 @@ pub fn run() -> Result<(), String> {
     // PipeWire) inherits the mask and the signals reach the loop instead of killing us.
     let signals = Signals::new(&[Signal::SIGTERM, Signal::SIGINT, Signal::SIGUSR1]).map_err(|e| e.to_string())?;
     let path = config::path();
+    // W8: [hypr] → luneo-wm's own sections, before the file is read for good.
+    let wmconf = crate::wmmigrate::run(&path);
     let text = config::read(&path)?;
     let (cfg, text, error) = match Config::parse(&text) {
         Ok(c) => (c, text, None),
@@ -392,6 +397,7 @@ pub fn run() -> Result<(), String> {
     let theme = cfg.theme()?;
     let (mut app, mut event_loop) = app::connect(theme)?;
     app.core.config_path = Some(path);
+    app.core.wmconf = wmconf;
     apply_config(&mut app, cfg, text);
     app.core.config_error = error;
     app.core.journal = Journal::open(journal::default_path()).unwrap_or_else(|e| {

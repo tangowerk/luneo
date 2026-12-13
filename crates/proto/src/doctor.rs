@@ -153,6 +153,35 @@ pub fn browser_off(daemon: Option<&serde_json::Value>) -> bool {
     daemon.and_then(|d| d.pointer("/apptheme/browser_enabled")).and_then(|b| b.as_bool()) == Some(false)
 }
 
+/// The "Config for luneo-wm" row from introspect `.wmconf` (luneod's wmmigrate).
+pub fn wmconf_check(w: &serde_json::Value) -> (Level, String) {
+    let strs = |k: &str| w.get(k).and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>()).unwrap_or_default();
+    if let Some(e) = w.get("error").and_then(|e| e.as_str()) {
+        return (Level::Warn, format!("[hypr] not taken over: {e}"));
+    }
+    let migrated = strs("migrated");
+    let mut parts = Vec::new();
+    if migrated.is_empty() {
+        parts.push("nothing taken over from [hypr]".to_string());
+    } else {
+        let backup = w.get("backup").and_then(|b| b.as_str()).map(|b| format!(", backup {b}")).unwrap_or_default();
+        parts.push(format!("{} settings taken over from [hypr]{backup}", migrated.len()));
+    }
+    let skipped: Vec<String> = w
+        .get("skipped")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().map(|s| format!("{} ({})", s["item"].as_str().unwrap_or("?"), s["reason"].as_str().unwrap_or(""))).collect())
+        .unwrap_or_default();
+    if !skipped.is_empty() {
+        parts.push(format!("not taken over: {}", skipped.join("; ")));
+    }
+    let notes = strs("notes");
+    if !notes.is_empty() {
+        parts.push(notes.join("; "));
+    }
+    (Level::Ok, parts.join(". "))
+}
+
 /// All checks. `daemon`: luneod's introspection when it runs (polkit registration).
 pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
     let mut v = Vec::new();
@@ -209,6 +238,11 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
             detail.push_str(&format!("; no dmabuf: {why}"));
         }
         push("render-path", "Core", "Render path", "how luneod's frames reach the compositor", if dmabuf { Level::Ok } else { Level::Warn }, detail, None);
+    }
+    // W8: luneo-wm's own config sections, taken over from [hypr] at luneod's start.
+    if let Some(w) = daemon.and_then(|d| d.get("wmconf")).filter(|w| w.is_object()) {
+        let (level, detail) = wmconf_check(w);
+        push("wmconf", "Core", "Config for luneo-wm", "monitors, keyboard, look and window rules of the luneo-wm session", level, detail, None);
     }
     // Super+Return opens xdg-terminal-exec or the first terminal luneo knows.
     let term = ["xdg-terminal-exec", "kitty", "foot", "ghostty", "alacritty", "wezterm", "konsole", "gnome-terminal", "xterm"].into_iter().find(|t| has(t));
@@ -412,6 +446,18 @@ pub fn packages(checks: &[Check], with_optional: bool) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wmconf_row() {
+        let w = serde_json::json!({ "migrated": ["output:eDP-1", "look.gap"], "now": [], "backup": "/home/user/.config/luneo/luneo.toml.pre-w8",
+            "skipped": [{ "item": "window_rule a", "reason": "no match" }], "notes": ["look.gap: one gap"], "error": null });
+        let (l, d) = wmconf_check(&w);
+        assert_eq!(l, Level::Ok);
+        assert_eq!(d, "2 settings taken over from [hypr], backup /home/user/.config/luneo/luneo.toml.pre-w8. not taken over: window_rule a (no match). look.gap: one gap");
+        let (l, d) = wmconf_check(&serde_json::json!({ "error": "bad" }));
+        assert_eq!((l, d.as_str()), (Level::Warn, "[hypr] not taken over: bad"));
+        assert_eq!(wmconf_check(&serde_json::json!({})).1, "nothing taken over from [hypr]");
+    }
 
     #[test]
     fn hyprland_versions() {

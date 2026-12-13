@@ -57,6 +57,12 @@ pub struct Config {
     /// Hyprland config (M12a, docs/m12a-hypr.md): deviations from luneo's defaults, generated into
     /// ~/.config/hypr/luneo.lua by `hyprconf`.
     pub hypr: toml::Table,
+    /// luneo-wm's own sections (W8, crates/wmconf): luneo-wm reads them itself, luneod checks and
+    /// writes them (migration from `[hypr]`, Setup).
+    pub output: Vec<luneo_wmconf::Output>,
+    pub input: luneo_wmconf::Input,
+    pub look: luneo_wmconf::Look,
+    pub window_rule: Vec<luneo_wmconf::WindowRule>,
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Default)]
@@ -918,9 +924,15 @@ impl AiCfg {
 
 impl Config {
     /// Parses and validates (theme name, overrides, ranges).
+    /// The luneo-wm sections as luneo-wm reads them.
+    pub fn wm(&self) -> luneo_wmconf::WmConfig {
+        luneo_wmconf::WmConfig { outputs: self.output.clone(), input: self.input.clone(), look: self.look.clone(), window_rules: self.window_rule.clone() }
+    }
+
     pub fn parse(text: &str) -> Result<Config, String> {
         let mut cfg: Config = toml::from_str(text).map_err(|e| e.to_string().trim().to_string())?;
         cfg.idle.hibernate_set = hibernate_written(text);
+        cfg.wm().validate().map_err(|e| e.0.trim_start_matches("luneo.toml: ").to_string())?;
         let i = &mut cfg.idle;
         for t in [&mut i.ac, &mut i.battery] {
             if let Some(v) = i.lock_after_s {

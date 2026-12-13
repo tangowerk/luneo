@@ -10,6 +10,7 @@ repository.workspace = true
 qrcode = { version = "0.14", default-features = false }
 luneo-render = { path = "../render" }
 luneo-proto = { path = "../proto" }
+luneo-wmconf = { path = "../wmconf" }
 smithay-client-toolkit.workspace = true
 wayland-client.workspace = true
 wayland-protocols.workspace = true

@@ -1988,6 +1988,7 @@ dependencies = [
  "libc",
  "luneo-proto",
  "luneo-render",
+ "luneo-wmconf",
  "nucleo-matcher",
  "pipewire",
  "png",
