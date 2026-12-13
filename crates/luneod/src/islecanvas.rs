@@ -466,14 +466,17 @@ pub fn draw(c: &mut Canvas, t: &crate::theme::Theme, sc: &Scene, map: &dyn Fn(f3
     // Glow under agents' windows.
     for w in &tiled {
         let col = match w.agent {
-            Some(Phase::Working) => Some(Rgba(BLUE.0, BLUE.1, BLUE.2, 150)),
-            Some(Phase::NeedsYou) => Some(Rgba(230, 142, 13, (110.0 + 130.0 * breathe) as u8)),
+            Some(Phase::Working) => Some(Rgba(BLUE.0, BLUE.1, BLUE.2, 200)),
+            Some(Phase::NeedsYou) => Some(Rgba(230, 142, 13, (150.0 + 105.0 * breathe) as u8)),
             _ => None,
         };
         if let Some(col) = col {
-            // A narrow halo all around the window (KC: narrow, evenly around it).
-            let (sx, sy) = map(w.x, w.y);
-            c.shadow(sx, sy, w.w * s, w.h * s, 12.0 * s, 22.0 * s, col);
+            // A halo evenly around the window (KC: around it, narrower than the old pool, but
+            // clearly seen): drawn twice, a soft wide one and a brighter close one.
+            let (sx, sy) = map(w.x - 4.0, w.y - 4.0);
+            let (ww, wh) = ((w.w + 8.0) * s, (w.h + 8.0) * s);
+            c.shadow(sx, sy, ww, wh, 14.0 * s, 48.0 * s, col);
+            c.shadow(sx, sy, ww, wh, 14.0 * s, 16.0 * s, Rgba(col.0, col.1, col.2, (col.3 as f32 * 0.7) as u8));
         }
     }
     // Beside each window, on its right, its column. The island's oldest window carries the
