@@ -825,8 +825,19 @@ fn notify(app: &mut App, m: &Message, member: &str) {
         "NotifyKeyboardKeysym" if keyboard => {
             let sym: i32 = it.read().unwrap_or(0);
             let state: u32 = it.read().unwrap_or(0);
-            if let Some(code) = keysym_code(app, &session, sym as u32) {
-                key(app, &session, code, state == 1, t);
+            let Some((code, mods)) = keysym_code(app, &session, sym as u32) else { return };
+            // The level's modifiers (Shift for 'A' and '!', AltGr for '@' on a de layout)
+            // around the key: pressed before it, released after it.
+            if state == 1 {
+                for &m in &mods {
+                    key(app, &session, m, true, t);
+                }
+                key(app, &session, code, true, t);
+            } else {
+                key(app, &session, code, false, t);
+                for &m in mods.iter().rev() {
+                    key(app, &session, m, false, t);
+                }
             }
         }
         _ => {}
@@ -863,16 +874,17 @@ fn absolute(app: &mut App, session: &str, node: u32, x: f64, y: f64, t: u32) {
     let Some(st) = app.cap.portal.sessions.get(session).and_then(|s| s.streams.iter().find(|st| st.node == node).cloned()) else {
         return;
     };
-    // The stream's origin in the layout: a window's current place, else the stream's own.
-    let (ox, oy) = if st.window.is_empty() {
-        (st.pos.0 as f64, st.pos.1 as f64)
+    // The stream's place in the layout: a window's current place and size (it may have moved or
+    // shrunk since the grant: motion stays inside it), else the stream's own.
+    let ((ox, oy), (w, h)) = if st.window.is_empty() {
+        ((st.pos.0 as f64, st.pos.1 as f64), st.size)
     } else {
         match super::wmlayout::clients(app).into_iter().find(|c| c.address == st.window && !c.hidden) {
-            Some(c) => (c.at.0 as f64, c.at.1 as f64),
+            Some(c) => ((c.at.0 as f64, c.at.1 as f64), (c.size.0 as i32, c.size.1 as i32)),
             None => return,
         }
     };
-    let (gx, gy) = (ox + clamp_in(x, st.size.0), oy + clamp_in(y, st.size.1));
+    let (gx, gy) = (ox + clamp_in(x, w), oy + clamp_in(y, h));
     let outs = super::outputs(app);
     let Some(o) = outs.iter().find(|o| o.contains(gx, gy)).cloned() else { return };
     let p = match app.cap.portal.sessions.get(session).and_then(|s| s.ptrs.get(&o.name)).cloned() {
@@ -936,17 +948,43 @@ fn key(app: &mut App, session: &str, code: u32, down: bool, t: u32) {
     );
 }
 
-/// The evdev code of a key that gives `sym` on the first layout (any level).
-fn keysym_code(app: &mut App, session: &str, sym: u32) -> Option<u32> {
+/// The evdev code of a key that gives `sym` on the first layout, and the modifier keys (evdev
+/// codes) to hold for its level.
+fn keysym_code(app: &mut App, session: &str, sym: u32) -> Option<(u32, Vec<u32>)> {
     keyboard(app, session)?;
     let (_, state) = app.cap.portal.sessions.get(session)?.kb.as_ref()?;
-    let map = state.get_keymap();
+    keysym_plan(&state.get_keymap(), sym)
+}
+
+/// Shift_L, ISO_Level3_Shift (AltGr).
+const LEVEL_MODS: [u32; 2] = [0xffe1, 0xfe03];
+
+/// A key giving `sym` with no modifier, Shift, AltGr or both (checked on a fresh state, so the
+/// keymap's own types decide which level a combination reaches): its evdev code and the
+/// modifiers' evdev codes. The plainest combination wins.
+fn keysym_plan(map: &xkb::Keymap, sym: u32) -> Option<(u32, Vec<u32>)> {
     let (min, max) = (map.min_keycode().raw(), map.max_keycode().raw());
-    for kc in min..=max {
-        let k = xkb::Keycode::new(kc);
-        for level in 0..map.num_levels_for_key(k, 0) {
-            if map.key_get_syms_by_level(k, 0, level).iter().any(|s| s.raw() == sym) {
-                return Some(kc.saturating_sub(8));
+    let code_of = |want: u32| {
+        (min..=max).find(|&kc| map.key_get_syms_by_level(xkb::Keycode::new(kc), 0, 0).iter().any(|s| s.raw() == want))
+    };
+    let mods: Vec<u32> = LEVEL_MODS.iter().filter_map(|&m| code_of(m)).collect();
+    let combos: Vec<Vec<u32>> = match mods.as_slice() {
+        [] => vec![vec![]],
+        [a] => vec![vec![], vec![*a]],
+        [a, b, ..] => vec![vec![], vec![*a], vec![*b], vec![*a, *b]],
+    };
+    for combo in &combos {
+        let mut st = xkb::State::new(map);
+        for &m in combo {
+            st.update_key(xkb::Keycode::new(m), xkb::KeyDirection::Down);
+        }
+        for kc in min..=max {
+            if combo.contains(&kc) {
+                continue;
+            }
+            let k = xkb::Keycode::new(kc);
+            if st.key_get_syms(k).iter().any(|s| s.raw() == sym) {
+                return Some((kc.saturating_sub(8), combo.iter().map(|m| m - 8).collect()));
             }
         }
     }
@@ -1099,7 +1137,24 @@ pub fn state(app: &App) -> Json {
 
 #[cfg(test)]
 mod tests {
-    use super::{bus_signal, clamp_in};
+    use super::{bus_signal, clamp_in, keysym_plan, xkb};
+
+    #[test]
+    fn keysyms_press_their_level_modifiers() {
+        let ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        let map = xkb::Keymap::new_from_names(&ctx, "", "", "de", "", None, xkb::KEYMAP_COMPILE_NO_FLAGS).unwrap();
+        // evdev: 30 = A key, 2 = 1 key, 16 = Q key, 42 = left Shift.
+        assert_eq!(keysym_plan(&map, 'a' as u32), Some((30, vec![])));
+        assert_eq!(keysym_plan(&map, 'A' as u32), Some((30, vec![42])));
+        assert_eq!(keysym_plan(&map, '!' as u32), Some((2, vec![42])));
+        // '@' = AltGr+Q: the modifier is a key whose first level is ISO_Level3_Shift.
+        let (code, mods) = keysym_plan(&map, '@' as u32).unwrap();
+        assert_eq!(code, 16);
+        assert_eq!(mods.len(), 1);
+        let lvl3 = map.key_get_syms_by_level(xkb::Keycode::new(mods[0] + 8), 0, 0);
+        assert!(lvl3.iter().any(|s| s.raw() == 0xfe03));
+        assert_eq!(keysym_plan(&map, 0x1234567), None);
+    }
 
     #[test]
     fn only_the_bus_owns_name_changes() {
