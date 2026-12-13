@@ -297,8 +297,9 @@ fn sync_binds(app: &mut App) {
 /// Tells luneo-wm which process is the locker luneod started (0: none): only that one may lock.
 pub fn expect_locker(app: &App, pid: u32) {
     if let Some(wm) = app.core.wm.wm.as_ref().filter(|w| w.version() >= 4) {
-        // Goes out with the loop's flush, before luneo-lock has connected and bound its globals.
         wm.expect_locker(pid as i32);
+        // Now, not with the loop's next flush: luneo-lock may connect and ask to lock first.
+        app.flush_wayland();
     }
 }
 

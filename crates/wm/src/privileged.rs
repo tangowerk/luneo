@@ -68,8 +68,20 @@ pub fn is_luneo_lock(dh: &DisplayHandle, client: &Client) -> bool {
     let stat = std::fs::read_to_string(format!("/proc/{}/stat", cred.pid)).unwrap_or_default();
     let Some(pp) = parent_pid(&stat).filter(|pp| exe_is_luneod(*pp) && started_as_luneod(*pp)) else { return false };
     let (Some(exe), Some(luneod)) = (exe_path(cred.pid), exe_path(pp)) else { return false };
+    let own = std::fs::read(format!("/proc/{}/environ", cred.pid)).unwrap_or_default();
+    if injects_code(&own) {
+        eprintln!("luneo-wm: lock refused: the locker runs with LD_PRELOAD/LD_LIBRARY_PATH/LD_AUDIT");
+        return false;
+    }
     let environ = std::fs::read(format!("/proc/{pp}/environ")).unwrap_or_default();
     lock_exe_ok(&exe, &luneod, guest_lock_bin(&environ).as_deref())
+}
+
+/// An environment (NUL-separated) that makes the dynamic loader load other code.
+fn injects_code(environ: &[u8]) -> bool {
+    environ.split(|b| *b == 0).any(|v| {
+        ["LD_PRELOAD=", "LD_LIBRARY_PATH=", "LD_AUDIT="].iter().any(|k| v.starts_with(k.as_bytes()) && v.len() > k.len())
+    })
 }
 
 /// A process's binary (`/proc/<pid>/exe`, without the " (deleted)" of a rebuilt one).
@@ -187,6 +199,15 @@ mod tests {
         assert_eq!(guest_lock_bin(&raw(&[&bin])), None);
         assert_eq!(guest_lock_bin(&raw(&["LUNEO_GUEST=0", &bin])), None);
         assert_eq!(guest_lock_bin(&raw(&["LUNEO_GUEST=1", "LUNEO_LOCK_BIN="])), None);
+    }
+
+    #[test]
+    fn loader_injection_is_refused() {
+        assert!(injects_code(b"HOME=/home/user\0LD_PRELOAD=/tmp/x.so\0"));
+        assert!(injects_code(b"LD_LIBRARY_PATH=/tmp\0"));
+        assert!(injects_code(b"LD_AUDIT=/tmp/a.so"));
+        assert!(!injects_code(b"HOME=/home/user\0LD_PRELOAD=\0PATH=/usr/bin\0"));
+        assert!(!injects_code(b"MY_LD_PRELOAD=x\0"));
     }
 
     #[test]

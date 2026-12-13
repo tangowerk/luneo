@@ -321,10 +321,11 @@ pub fn forget_frames(wm: &mut Wm) {
     wm.lock.shown.clear();
 }
 
-/// Renders again after a failed locked frame while `locked` waits for it: 16 ms, doubling up
-/// to 1 s while it keeps failing (logged once per streak).
+/// Renders again after a failed locked frame while some output lacks one (before and after
+/// `locked`, e.g. after a VT return): 16 ms, doubling up to 1 s while it keeps failing (logged
+/// once per streak).
 fn retry(wm: &mut Wm) {
-    if wm.lock.retry || wm.lock.pending.is_none() {
+    if wm.lock.retry || !needs_locked_frame(wm) {
         return;
     }
     if wm.lock.backoff_ms == 0 {
@@ -335,7 +336,7 @@ fn retry(wm: &mut Wm) {
     let wait = std::time::Duration::from_millis(wm.lock.backoff_ms);
     let _ = wm.handle.insert_source(smithay::reexports::calloop::timer::Timer::from_duration(wait), |_, _, wm| {
         wm.lock.retry = false;
-        if wm.lock.locked && wm.lock.pending.is_some() {
+        if needs_locked_frame(wm) {
             crate::udev::mark_all_dirty(wm);
             wm.schedule_redraw();
         }
@@ -346,6 +347,11 @@ fn retry(wm: &mut Wm) {
 /// The lock request comes from the process luneod announced as its locker.
 fn locker_expected(expected: Option<i32>, pid: Option<i32>) -> bool {
     expected.is_some() && expected == pid
+}
+
+/// Locked, and an output (or the nested window) has no queued locked frame.
+fn needs_locked_frame(wm: &Wm) -> bool {
+    wm.lock.locked && !unseen_after_takeover(&wm.lock.shown, &screen_names(wm)).is_empty()
 }
 
 /// The retry delay after `ms` (0: first failure).

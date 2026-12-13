@@ -783,6 +783,13 @@ impl App {
         self.registry_state.bind_one(&self.qh, 1..=2, GlobalData).map_err(|e| e.to_string())
     }
 
+    /// Sends queued requests now (luneo-wm's expect_locker must arrive before the locker asks).
+    pub fn flush_wayland(&self) {
+        if let Err(e) = self.conn.flush() {
+            eprintln!("luneod: wayland flush: {e}");
+        }
+    }
+
     /// Binds a global by its interface (luneo-wm's output power, W6).
     pub fn bind_global<I>(&self, versions: std::ops::RangeInclusive<u32>) -> Result<I, String>
     where

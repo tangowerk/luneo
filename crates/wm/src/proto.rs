@@ -189,7 +189,8 @@ fn flush(wm: &mut Wm) {
 
 impl GlobalDispatch<LuneoWmV1, ()> for Wm {
     fn bind(wm: &mut Wm, dh: &DisplayHandle, client: &Client, resource: New<LuneoWmV1>, _: &(), init: &mut DataInit<'_, Wm>) {
-        let luneod = crate::privileged::virtual_keyboard(dh)(client);
+        // Strictly luneod (no test override): its bind flags and expected locker count.
+        let luneod = crate::privileged::is_luneod(dh, client);
         let res = init.init(resource, ());
         send_islands(wm, &res);
         for w in wm.wins.iter().filter(|w| w.placed) {

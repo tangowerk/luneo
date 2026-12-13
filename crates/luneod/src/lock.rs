@@ -182,6 +182,10 @@ fn spawn(app: &mut App) -> Result<(), String> {
         c
     };
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+    // luneo-wm refuses a locker the loader could inject code into (privileged::injects_code).
+    for k in ["LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT"] {
+        cmd.env_remove(k);
+    }
     // SAFETY: only async-signal-safe calls between fork and exec.
     unsafe {
         use std::os::unix::process::CommandExt;
@@ -245,8 +249,27 @@ fn exited(app: &mut App, pid: u32, code: Option<i32>) {
         return;
     }
     l.pid = None;
+    let held = l.state == State::Locked;
+    if !held {
+        // Never held the lock: luneo-wm must not keep expecting this pid.
+        crate::wmc::expect_locker(app, 0);
+    }
+    // On luneo-wm a refusal can also mean the pid wasn't announced in time: start a new locker
+    // (counted like a crash) rather than give up at once.
+    let refused_on_wm = code == Some(3) && crate::wmc::on(app);
+    let l = &mut app.core.lock;
     match (code, l.state) {
         (Some(0), _) => set_state(app, State::Unlocked),
+        (Some(3), State::Locking) if refused_on_wm => {
+            l.crashes.retain(|t| t.elapsed() < CRASH_WINDOW);
+            l.crashes.push(Instant::now());
+            if l.crashes.len() >= CRASH_LIMIT {
+                gave_up(app, "luneo-wm refused the lock screen repeatedly; see `journalctl --user -u luneod`".into());
+                return;
+            }
+            eprintln!("luneod: luneo-wm refused the lock; starting luneo-lock again");
+            respawn(app);
+        }
         // Never locked: refused (another lock screen) or setup error (missing PAM file).
         (Some(2 | 3), State::Locking) => {
             let msg = if code == Some(2) {
@@ -396,10 +419,11 @@ fn adopt(app: &mut App) {
 pub fn start(app: &mut App) {
     // A guest shares the user's runtime dir and logind session: it must neither adopt the user's
     // lock screen (which sealed all agent input in the guest) nor follow or set their lock state.
+    // Its own guest-named marker only (marker_path); the logind part below stays the user's.
+    adopt(app);
     if crate::guest() {
         return;
     }
-    adopt(app);
     let conn = match dbus::channel::Channel::get_private(dbus::channel::BusType::System) {
         Ok(mut ch) => {
             ch.set_watch_enabled(true);
