@@ -179,14 +179,12 @@ pub fn any_clients(app: &App) -> Option<Vec<crate::hypr::Client>> {
     app.core.hypr.as_ref()?.clients().ok()
 }
 
-/// The key of the island the camera is on (notes without an island).
+/// The key of the island the camera is on (notes without an island): the same key its scene
+/// (and so its column) reads notes under, not luneo-wm's island name, which is fixed at routing
+/// and drifts from it (a terminal changes folder, the naming one closes, a rename).
 pub fn focused_key(app: &App) -> Option<String> {
     let isl = app.core.wm.focus.1;
-    (isl != 0).then(|| {
-        let sc_name = app.core.wm.islands.iter().find(|i| i.id == isl).map(|i| i.name.clone()).unwrap_or_default();
-        // The name luneod gave it (its project), else islecanvas's key for it.
-        if !sc_name.is_empty() && !sc_name.starts_with('#') { sc_name } else { format!("#{isl}") }
-    })
+    (isl != 0).then(|| crate::islecanvas::isle_key(&clients(app), isl as i64))
 }
 
 /// A window settled on luneo-wm: where it came from (its origin line).

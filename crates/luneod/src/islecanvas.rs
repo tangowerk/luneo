@@ -231,7 +231,7 @@ fn isle_name(clients: &[crate::hypr::Client], ws: i64) -> String {
     crate::islands::name(idents.iter().map(String::as_str)).unwrap_or_default()
 }
 
-fn isle_key(clients: &[crate::hypr::Client], ws: i64) -> String {
+pub(crate) fn isle_key(clients: &[crate::hypr::Client], ws: i64) -> String {
     let n = isle_name(clients, ws);
     if n.is_empty() { format!("#{ws}") } else { n }
 }
