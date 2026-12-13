@@ -2001,6 +2001,7 @@ dependencies = [
  "toml",
  "toml_edit",
  "udev",
+ "unicode-segmentation",
  "ureq",
  "wayland-backend",
  "wayland-client",
