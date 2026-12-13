@@ -163,6 +163,20 @@ own chat only, SIGTERM stops.
   copies: one message as its text, one downloaded image as the image itself (other media as
   the file, `text/uri-list`), several as `Name: text` lines. Without a pick Ctrl+C copies the
   draft. Esc drops the pick.
+- **Selecting text in messages** (C-03, 2026-12-13, `chatsel.rs`): drag inside a message selects
+  part of it; the drag can run across messages (in reading order) and scrolls the view while the
+  pointer is held past the top or bottom edge of the message area (speed grows with the distance,
+  3–40 px per frame). Double click selects a word, triple click the whole message, Ctrl+A after a
+  press on a message every loaded message. The selection is drawn behind the text in the bubbles
+  and kept by (message id, byte offset of the bubble's text), so it survives scrolling and older
+  messages loading. Ctrl+C copies exactly the selected text; across messages as `Name: text`
+  lines (each part trimmed). Esc drops it. **Click vs drag:** a press on a message waits; moving
+  more than 4 px with the button held starts the text selection at the press point, letting go
+  before is a click, which picks the whole message as before (on release now, not on press).
+  Shift+press extends a text selection when there is one, else the pick. A text selection and a
+  pick exclude each other. Ctrl+C takes the selection where the focus is (messages after a press
+  there, the input after a press into it or typing), then the other one, then pick or draft.
+  Introspect `.whatsapp.text_selection {messages, chars, focus, dragging}` (counts only).
 - **Selecting text in the input:** Shift+←→ (Ctrl: by word), Shift+Home/End, Shift+↑↓,
   Ctrl+A (messages are picked with Alt+↑↓, KC 2026-12-11); with the mouse: drag,
   Shift+click extends, double click picks a word, triple click everything. Ctrl+C / Ctrl+Insert
@@ -178,10 +192,20 @@ own chat only, SIGTERM stops.
   the draft; the chat shows "Drop to send to …" while a drag is over it. A media message whose
   file luneo has (downloaded images) can be dragged out: `text/uri-list` plus the image type.
   A plain click on media still opens the viewer (on release, not on press).
-- **Sending files** (luneo-wa `send_file {chat, path, caption}`, outgoing.rs): images go out as
-  JPEG (others converted with ffmpeg, transparency onto white) with a ~100 px thumbnail and
-  their size; MP4 as video (thumbnail, length); audio files as audio; everything else as a
-  document with its name. Limit 100 MB (encrypted in memory). The sent file is cached under
+- **Sending files** (luneo-wa `send_file {chat, path, caption}`, outgoing.rs): images (type
+  sniffed from the content, else the extension: PNG, JPEG, WebP, BMP, GIF stills) go out as JPEG
+  photos (others converted with ffmpeg, transparency onto white; longest side at most 4096 px,
+  JPEGs over 16 MB encoded again) with a thumbnail fitted into 100 px and their size; animated
+  GIFs as a silent H.264 MP4 with gif playback; MP4 as video (thumbnail, length); audio files as
+  audio; everything else as a document with its name. A file whose content is a known image type
+  but doesn't decode is refused ("the image could not be read"), not sent as a broken document.
+  Limit 100 MB (encrypted in memory). The demo logs `send_file kind= mime= WxH bytes= thumb=`
+  (no content) to luneod's journal.
+- **Pasted screenshots arrived as `.png` documents (fixed 2026-12-13):** the paste read luneod's
+  own selection through a pipe made with `pipe2(O_NONBLOCK)`, which marks both ends; luneod's
+  sender then stopped at EAGAIN when the 64 KiB pipe buffer was full, the PNG was cut at 65536
+  bytes, ffmpeg couldn't convert it and it fell back to a document. Only the read end is
+  non-blocking now, and luneod's senders make the fd they get blocking. The sent file is cached under
   `media/` and the message's proto is stored, so it shows at once and downloads again later.
 - Introspect: `.whatsapp.dnd {device, over, dragging_out}`, `.attachments`, `.picked`.
 - Drops also land on a row of the chat list: that chat opens with the files attached (the row
