@@ -8,7 +8,8 @@
 #   scripts/worktree.sh start LANE [BRIEF]
 #                                       open a terminal with a Claude Code session named
 #                                       luneo-LANE in it (auto mode); BRIEF is a file the session
-#                                       is told to read first
+#                                       is told to read first; WORKER_MODEL=sonnet (or any
+#                                       claude --model value) picks the model, default: claude's own
 #   scripts/worktree.sh sync LANE       rebase lane/LANE onto main (in its worktree)
 #   scripts/worktree.sh list            worktrees, branches, commits ahead of/behind main, guests
 #   scripts/worktree.sh remove LANE     remove the worktree (refuses with uncommitted changes;
@@ -99,14 +100,19 @@ start)
     mkdir -p "$dir/target"
     # Absolute path: programs Hyprland starts don't have ~/.local/bin on PATH.
     claude=$(command -v claude) || { echo "claude not found on PATH" >&2; exit 1; }
+    model=
+    if [ -n "${WORKER_MODEL:-}" ]; then
+        case $WORKER_MODEL in *[!A-Za-z0-9.-]*) echo "bad WORKER_MODEL" >&2; exit 1 ;; esac
+        model=" --model $WORKER_MODEL"
+    fi
     {
         echo '#!/bin/sh'
         printf 'cd %s\n' "$dir"
         printf 'export PATH=%s\n' "$PATH"
         if [ -n "$prompt" ]; then
-            printf "exec %s -n luneo-%s --permission-mode auto '%s'\n" "$claude" "$lane" "$prompt"
+            printf "exec %s -n luneo-%s%s --permission-mode auto '%s'\n" "$claude" "$lane" "$model" "$prompt"
         else
-            printf 'exec %s -n luneo-%s --permission-mode auto\n' "$claude" "$lane"
+            printf 'exec %s -n luneo-%s%s --permission-mode auto\n' "$claude" "$lane" "$model"
         fi
     } > "$run"
     chmod +x "$run"
