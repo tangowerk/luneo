@@ -34,15 +34,18 @@ is unchanged (capture there still goes through Hyprland's protocols).
 ### Who may capture
 
 Only luneo's own programs: the capture globals are privileged like the virtual keyboard
-(`privileged::may_capture`): the client's executable is `luneod`, `luneo-rec` or `luneo-cast` and
-it runs in a cgroup of a unit that runs luneod (`luneod`, `luneod-dev`, the wm guest units), or
-it is luneo-wm's own child. luneo-rec and luneo-cast are children of luneod and inherit its
-cgroup, so they pass in every way luneod is started. Test switches open them to every client:
-`LUNEO_WM_CAPTURE_ANY=1` (capture and the toplevel list: `grim`, a gst pipeline) and
-`LUNEO_WM_DATA_CONTROL_ANY=1` (the clipboard: `wl-paste`). Both exist only in debug builds and
-work only in a nested luneo-wm started with `LUNEO_GUEST=1` (the wm guest with a debug luneo-wm
-and `WM_ENV="LUNEO_GUEST=1 LUNEO_WM_CAPTURE_ANY=1"`); `scripts/check-test-switches-release.sh`
-checks that a release luneo-wm doesn't contain the names.
+(`privileged::may_capture`): the client is luneod (its executable is `luneod` and it runs in a
+cgroup of a unit that runs luneod: `luneod`, `luneod-dev`, the wm guest units, or it is
+luneo-wm's own child), or a child of luneod whose executable is exactly `luneo-rec` or
+`luneo-cast` beside luneod's own binary (canonical paths, as for luneo-lock: a copy or symlink
+of that name elsewhere, or another program luneod started, is refused). Test switches open
+them to every client: `LUNEO_WM_CAPTURE_ANY=1` (capture and the toplevel list: `grim`, a gst
+pipeline) and `LUNEO_WM_DATA_CONTROL_ANY=1` (the clipboard: `wl-paste`), like lane A's
+`LUNEO_WM_VKBD_ANY` (wtype) and `LUNEO_WM_LOCK_ANY` (other lockers). All four exist only in
+debug builds and work only in a nested luneo-wm with `LUNEO_GUEST=1` (`privileged::test_switch`;
+scripts/wm-guest.sh sets LUNEO_GUEST=1 and picks target/debug/luneo-wm when WM_ENV holds a
+switch); `scripts/check-test-switches-release.sh` (run by scripts/ci.sh and the PKGBUILD's
+check()) fails on a release luneo-wm that contains a name.
 
 Other apps get the screen only through the portal (below), after the user chose in luneo's
 panel.
@@ -55,7 +58,7 @@ panel.
   luneo-wm: screenshot targets (monitor, window, region, overlay modes S/T/A/C), MCP
   `screen_capture`/`zoom`/`ocr`/`wait`/`record`, agent window sources, `screen_wait` on a window,
   the panel overview's window snapshots (all windows, also on hidden islands).
-- luneo-rec records through the same capture protocol (it is privileged by name and cgroup).
+- luneo-rec records through the same capture protocol (privileged as luneod's child beside its binary).
 
 ## The portal
 
@@ -74,7 +77,8 @@ for the rest. luneo-wm exports `XDG_CURRENT_DESKTOP=luneo` (W5), so the frontend
 - Each ScreenCast stream is a `luneo-cast` process (`crates/cast`), a child of luneod: PipeWire
   brings its own loop and threads, and its real-time work (60 frames/s of copies) must not stall
   luneod's UI loop or take luneod down with it. luneo-cast captures through
-  ext-image-copy-capture (privileged by name + luneod's cgroup, see above) and publishes a
+  ext-image-copy-capture (privileged: luneod's child running luneo-cast from beside luneod's
+  binary, canonical path, see above) and publishes a
   node (BGRx, memfd buffers it allocates itself) of class `Stream/Output/Video`, not
   `Video/Source`: WirePlumber chooses its default video source (what a camera app opens) among
   `Video/Source` nodes only, and a shared screen must never become that. Portal clients link to
@@ -83,6 +87,14 @@ for the rest. luneo-wm exports `XDG_CURRENT_DESKTOP=luneo` (W5), so the frontend
   gone" check and EOF on stdin) and with its session (Session.Close → `stop` on stdin, SIGTERM).
   A stream whose source goes away (window closed) ends its process; luneod then closes the
   session (`Session.Closed`).
+- Accepted gap: the node lives on the user's normal PipeWire daemon, so any unsandboxed
+  PipeWire client of the same user can see and read it while a share runs (as it can read the
+  microphone and the cameras: PipeWire gives such clients every permission). Sandboxed clients
+  (Flatpak) only reach it through the portal's restricted remote, which lists just the granted
+  node. Plan to close it: a WirePlumber access rule (or luneo-cast as a client with
+  `permissions` manager rights) that hides `luneo-cast` nodes from every client but the one
+  whose remote the portal opened; until then the stream only exists between the user's choice
+  and Session.Close.
 
 ### The user's choice
 

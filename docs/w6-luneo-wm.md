@@ -31,8 +31,9 @@ needs almost nothing new: it already spoke these protocols to Hyprland.
   luneo-wm checks at the lock request that the client is that pid, its parent is luneod and its
   binary is `luneo-lock` beside luneod's (in a test guest: luneod's `LUNEO_LOCK_BIN`). Anything
   else is refused with one log line. The expectation ends at unlock. `LUNEO_WM_LOCK_ANY=1` opens
-  it for any client (tests). luneo-lock goes non-dumpable only after binding its globals:
-  luneo-wm reads `/proc/<pid>/exe` of the client, which a non-dumpable process hides.
+  it for any client (tests; debug luneo-wm in a guest only since W7). luneo-lock goes
+  non-dumpable only after binding its globals: luneo-wm reads `/proc/<pid>/exe` of the client,
+  which a non-dumpable process hides.
 - Lock: at once nothing but the lock surfaces and black is drawn on every output (outputs
   without a lock surface yet are black), keyboard and pointer grabs end, a drag and the map
   close, the keyboard goes to the lock surface, the cursor is reset to the default (only the
