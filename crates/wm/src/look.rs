@@ -4,21 +4,21 @@
 //! Corners and dimming are one texture shader over a window's surfaces (`Clip`): it cuts the
 //! surfaces to the window geometry with rounded corners and darkens them. A window that needs
 //! neither keeps Smithay's own shader (and direct scanout). Fading is the elements' alpha; a
-//! closing window leaves a snapshot (`Ghost`) that fades out where it was. Nothing here animates
+//! closing window's last texture (kept while it is drawn, `Last`: a client that quits takes its
+//! buffers along first) fades out where it was (`Ghost`). Nothing here animates
 //! at rest: fades ask for frames only while they run.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::element::surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree};
 use smithay::backend::renderer::element::texture::TextureRenderElement;
 use smithay::backend::renderer::element::{Element, Id, Kind, RenderElement, UnderlyingStorage};
 use smithay::backend::renderer::gles::{
     GlesError, GlesFrame, GlesRenderer, GlesTexProgram, GlesTexture, Uniform, UniformName, UniformType, ffi,
 };
-use smithay::backend::renderer::utils::{CommitCounter, DamageSet, OpaqueRegions, draw_render_elements};
-use smithay::backend::renderer::{Bind, Color32F, ContextId, Frame, Offscreen, Renderer};
+use smithay::backend::renderer::utils::{CommitCounter, DamageSet, OpaqueRegions, with_renderer_surface_state};
+use smithay::backend::renderer::{ContextId, Renderer};
 use smithay::desktop::{PopupManager, Window};
 use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform};
 
@@ -74,17 +74,34 @@ pub struct Look {
     ids: HashMap<(u32, Id), (Id, (u32, u32))>,
     /// Windows fading in: since when.
     fades: HashMap<u32, Instant>,
+    /// Each window's last drawn picture (its main surface): what fades out when it closes. A
+    /// client that quits takes its buffers along before luneo-wm hears the window is gone.
+    last: HashMap<u32, Last>,
     ghosts: Vec<Ghost>,
 }
 
-/// A closed window fading out: a snapshot of its last picture.
-struct Ghost {
-    id: Id,
+/// A window's main surface as last drawn: the texture (shared with Smithay's surface state, no
+/// copy) and how it was placed.
+#[derive(Clone)]
+struct Last {
     texture: GlesTexture,
     context: ContextId<GlesTexture>,
-    /// Top-left of its geometry in the world, and its size (logical).
+    src: Rectangle<f64, Logical>,
+    dst: Size<i32, Logical>,
+    scale: i32,
+    transform: Transform,
+    /// The surface's top-left relative to the window geometry's.
+    offset: Point<i32, Logical>,
+    geo: Size<i32, Logical>,
+}
+
+/// A closed window fading out where it was.
+struct Ghost {
+    id: Id,
+    last: Last,
+    /// Top-left of its geometry in the world.
     at: Point<i32, Logical>,
-    size: Size<i32, Logical>,
+    radius: f64,
     start: Instant,
 }
 
@@ -202,6 +219,9 @@ pub fn window_elements(wm: &mut Wm, renderer: &mut GlesRenderer, window: &Window
         .collect::<Vec<_>>();
     let elems: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
         render_elements_from_surface_tree(renderer, surface, at, os, alpha, Kind::Unspecified);
+    if id != 0 {
+        remember(wm, renderer, id, window);
+    }
     if radius <= 0.0 && dim <= 0.0 {
         out.extend(elems.into_iter().map(Clip::plain));
         return out;
@@ -233,6 +253,7 @@ pub fn window_elements(wm: &mut Wm, renderer: &mut GlesRenderer, window: &Window
 pub fn closed(wm: &mut Wm, id: u32) {
     wm.look.ids.retain(|(w, _), _| *w != id);
     wm.look.fades.remove(&id);
+    wm.look.last.remove(&id);
 }
 
 trait Plain {
@@ -255,91 +276,102 @@ impl Plain for Window {
     }
 }
 
-/// A closing window leaves a snapshot that fades out where it was (before it goes from the space).
-pub fn closing(wm: &mut Wm, window: &Window) {
-    let Some(_) = fade_time(wm) else { return };
-    let Some(w) = wm.win_by_window(window) else { return };
-    if w.fullscreen || !w.placed {
+/// Remembers a window's main surface texture as it is drawn now (for its fade-out).
+fn remember(wm: &mut Wm, renderer: &GlesRenderer, id: u32, window: &Window) {
+    if fade_time(wm).is_none() {
         return;
     }
-    let id = w.id;
-    let Some(loc) = wm.space.element_location(window) else { return };
+    let Some(t) = window.toplevel() else { return };
+    let ctx = renderer.context_id();
     let geo = window.geometry();
-    if geo.size.w <= 0 || geo.size.h <= 0 {
-        return;
-    }
-    // Only one someone sees: on an output now.
-    let bbox = Rectangle::new(loc, geo.size);
-    if !wm.screens.iter().any(|s| wm.space.output_geometry(&s.output).is_some_and(|g| g.overlaps(bbox))) {
-        return;
-    }
-    // At the active output's scale (sharp where it is most likely seen).
-    let os = wm.output.as_ref().map_or(1.0, |o| o.current_scale().fractional_scale());
-    let size = geo.size.to_physical_precise_round(os);
-    let Some(renderer) = crate::backend::renderer(wm) else { return };
-    let renderer: *mut GlesRenderer = renderer;
-    // SAFETY: the renderer lives in the backend, which building the elements doesn't touch.
-    let renderer = unsafe { &mut *renderer };
-    let at = Point::<i32, Logical>::from((-geo.loc.x, -geo.loc.y)).to_physical_precise_round(os);
-    let elems: Vec<Clip> = window_elements(wm, renderer, window, at, os);
-    if elems.is_empty() {
-        return;
-    }
-    let snap = (|| -> Result<GlesTexture, GlesError> {
-        let mut tex: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, Size::<i32, Buffer>::from((size.w, size.h)))?;
-        {
-            let mut fb = renderer.bind(&mut tex)?;
-            let full = Rectangle::from_size(size);
-            let mut frame = renderer.render(&mut fb, size, Transform::Normal)?;
-            frame.clear(Color32F::TRANSPARENT, &[full])?;
-            draw_render_elements::<GlesRenderer, _, _>(&mut frame, os, &elems, &[full])?;
-            let _ = frame.finish()?.wait();
+    let last = with_renderer_surface_state(t.wl_surface(), |st| {
+        let view = st.view()?;
+        Some(Last {
+            texture: st.texture::<GlesTexture>(ctx.clone())?.clone(),
+            context: ctx.clone(),
+            src: view.src,
+            dst: view.dst,
+            scale: st.buffer_scale(),
+            transform: st.buffer_transform(),
+            offset: view.offset - geo.loc,
+            geo: geo.size,
+        })
+    })
+    .flatten();
+    match last {
+        Some(l) => {
+            wm.look.last.insert(id, l);
         }
-        Ok(tex)
-    })();
-    match snap {
-        Ok(texture) => {
-            let context = renderer.context_id();
-            wm.look.ghosts.push(Ghost { id: Id::new(), texture, context, at: loc, size: geo.size, start: Instant::now() });
-            wm.look.fades.remove(&id);
-            wm.schedule_redraw();
+        None => {
+            wm.look.last.remove(&id);
         }
-        Err(e) => eprintln!("luneo-wm: fade-out snapshot: {e}"),
     }
 }
 
-/// The fading snapshots an output shows (its place in the world: `out`), front to back.
-pub fn ghost_elements(wm: &Wm, renderer: &GlesRenderer, out: Point<i32, Logical>, os: f64) -> Vec<TextureRenderElement<GlesTexture>> {
+/// A closing window: its last picture fades out where it was (before it goes from the space).
+pub fn closing(wm: &mut Wm, window: &Window) {
+    let Some(w) = wm.win_by_window(window) else { return };
+    let id = w.id;
+    let fullscreen = w.fullscreen;
+    let Some(last) = wm.look.last.remove(&id) else { return };
+    if fade_time(wm).is_none() || fullscreen {
+        return;
+    }
+    let Some(loc) = wm.space.element_location(window) else { return };
+    // Only one someone sees: on an output now.
+    let bbox = Rectangle::new(loc, last.geo);
+    if !wm.screens.iter().any(|s| wm.space.output_geometry(&s.output).is_some_and(|g| g.overlaps(bbox))) {
+        return;
+    }
+    let radius = wm.conf.cur.look.rounding as f64;
+    wm.look.ghosts.push(Ghost { id: Id::new(), last, at: loc, radius, start: Instant::now() });
+    wm.schedule_redraw();
+}
+
+/// The fading windows an output shows (its place in the world: `out`), front to back.
+pub fn ghost_elements(wm: &mut Wm, renderer: &mut GlesRenderer, out: Point<i32, Logical>, os: f64) -> Vec<Clip<TextureRenderElement<GlesTexture>>> {
     let Some(d) = fade_time(wm) else { return Vec::new() };
+    if wm.look.ghosts.is_empty() {
+        return Vec::new();
+    }
     let ctx = renderer.context_id();
+    let program = program(wm, renderer);
     wm.look
         .ghosts
         .iter()
         .rev()
-        .filter(|g| g.context == ctx)
+        .filter(|g| g.last.context == ctx)
         .map(|g| {
             let a = 1.0 - (g.start.elapsed().as_secs_f32() / d.as_secs_f32()).clamp(0.0, 1.0);
-            let loc = (g.at - out).to_f64().to_physical(os);
-            TextureRenderElement::from_static_texture(
+            let l = &g.last;
+            let geo_at = (g.at - out).to_physical_precise_round(os);
+            let loc = (g.at - out + l.offset).to_f64().to_physical(os);
+            let e = TextureRenderElement::from_static_texture(
                 g.id.clone(),
                 ctx.clone(),
                 loc,
-                g.texture.clone(),
-                1,
-                Transform::Normal,
+                l.texture.clone(),
+                l.scale,
+                l.transform,
                 Some(a),
-                None,
-                Some(g.size),
+                Some(l.src),
+                Some(l.dst),
                 None,
                 Kind::Unspecified,
-            )
+            );
+            let shade = program.clone().filter(|_| g.radius > 0.0).map(|program| {
+                let own = e.geometry(Scale::from(os));
+                let clip = Rectangle::new(geo_at, l.geo.to_physical_precise_round(os));
+                Shade { id: g.id.clone(), own, clip, radius: (g.radius * os) as f32, dim: 0.0, program }
+            });
+            Clip { inner: e, look: shade }
         })
         .collect()
 }
 
 /// A window's surface: Smithay's element, or with corners and dimming (`look`).
-pub struct Clip {
-    inner: WaylandSurfaceRenderElement<GlesRenderer>,
+pub struct Clip<E = WaylandSurfaceRenderElement<GlesRenderer>> {
+    inner: E,
     look: Option<Shade>,
 }
 
@@ -353,13 +385,13 @@ struct Shade {
     program: GlesTexProgram,
 }
 
-impl Clip {
-    fn plain(inner: WaylandSurfaceRenderElement<GlesRenderer>) -> Clip {
+impl<E> Clip<E> {
+    fn plain(inner: E) -> Clip<E> {
         Clip { inner, look: None }
     }
 }
 
-impl Element for Clip {
+impl<E: Element> Element for Clip<E> {
     fn id(&self) -> &Id {
         self.look.as_ref().map_or(self.inner.id(), |s| &s.id)
     }
@@ -396,7 +428,7 @@ impl Element for Clip {
     }
 }
 
-impl RenderElement<GlesRenderer> for Clip {
+impl<E: RenderElement<GlesRenderer>> RenderElement<GlesRenderer> for Clip<E> {
     fn draw(
         &self,
         frame: &mut GlesFrame<'_, '_>,

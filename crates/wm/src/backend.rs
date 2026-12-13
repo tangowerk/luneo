@@ -165,7 +165,7 @@ smithay::backend::renderer::element::render_elements! {
     Tiled=crate::worldsurf::Tile,
     Win=crate::look::Clip,
     ScaledWin=RescaleRenderElement<crate::look::Clip>,
-    Ghost=smithay::backend::renderer::element::texture::TextureRenderElement<smithay::backend::renderer::gles::GlesTexture>,
+    Ghost=crate::look::Clip<smithay::backend::renderer::element::texture::TextureRenderElement<smithay::backend::renderer::gles::GlesTexture>>,
 }
 
 /// Renders the output if anything changed, then lets the clients draw their next frame. During a

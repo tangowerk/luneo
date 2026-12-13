@@ -737,6 +737,20 @@ mod tests {
     }
 
     #[test]
+    fn row_order_is_left_to_right() {
+        let mut s = isles(1);
+        let a = s.islands[0].id;
+        let b = s.create("b");
+        s.add(b, 5);
+        s.layout(DIMS, VIEW, 800.0);
+        assert_eq!(s.in_row(), vec![a, b]);
+        // b put on the map left of a: Super+1 is b now.
+        s.place(b, (-9000.0, 0.0));
+        s.layout(DIMS, VIEW, 800.0);
+        assert_eq!(s.in_row(), vec![b, a]);
+    }
+
+    #[test]
     fn front_is_last_focused_or_oldest() {
         let mut s = isles(3);
         assert_eq!(s.islands[0].front(), Some(3));

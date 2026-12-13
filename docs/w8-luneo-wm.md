@@ -1,6 +1,8 @@
 # W8: configuration and the daily switch to luneo-wm
 
-W8 of B-133 (B-140). This file collects W8's parts; lanes add their sections.
+W8 of B-133 (B-140). Three parts: **Config** (the sections and their schema, shared by luneo-wm,
+luneod and Setup), **Compositor** (what luneo-wm does with them) and **Migration** (luneod takes
+the user's `[hypr]` entries over).
 
 ## Config
 
@@ -16,7 +18,7 @@ them is an error that names the key and its line (luneo-wm keeps its previous co
 name = "eDP-1"                  # connector, or "desc:<make model serial>" (a prefix is enough)
 mode = "1920x1200@60"           # "WxH" or "WxH@Hz"; left out: the preferred mode
 position = "1080x1440"          # "XxY" in logical pixels, negative allowed; left out: automatic
-scale = 1.5                     # left out: luneo-wm picks one
+scale = 1.5                     # left out: 1 (luneo-wm doesn't guess from the DPI yet)
 vrr = "fullscreen"              # off | on | fullscreen (default: fullscreen, as misc.vrr = 2)
 enabled = true                  # false: the monitor stays off
 
@@ -29,8 +31,8 @@ repeat_rate = 40                # repeats per second
 repeat_delay = 250              # ms before a held key repeats
 
 [look]
-gap = 0                         # px between two windows
-gap_out = 0                     # px between a window and the screen edge
+gap = 0                         # px between two windows (grid islands), at most 200
+gap_out = 0                     # px between a window and the screen edge, at most 200
 rounding = 6                    # corner radius in px
 dim_modal = true                # darken a window while its modal dialog is open
 dim_strength = 0.5              # 0 … 1
@@ -59,7 +61,138 @@ fullscreen = true
 - Not (yet) in the schema: transform/rotation and mirroring of outputs, touchpad settings,
   opacity/position/tags of windows, shadows, blur, other animations (W9).
 
-### Migration from `[hypr]`
+## Compositor (luneo-wm)
+
+### Reading and reloading
+
+- Path: `$LUNEO_CONFIG`, else `$XDG_CONFIG_HOME/luneo/luneo.toml`, the same as luneod
+  (`luneo_wmconf::default_path`). The wm guest passes its own (`$G/cfg/luneo.toml`,
+  scripts/wm-guest.sh).
+- Reload: inotify on the file's folder (close-write, moved-to, create, delete: an editor's or
+  luneod's atomic rename counts), read 120 ms after the last event of a burst (each event
+  re-arms the timer). A folder that doesn't exist yet is watched for on its nearest existing
+  parent; a watched folder that is deleted or moved away is watched again when it is back. Only
+  the sections that changed are applied; the log says which (`config reloaded (input, look)`).
+- A file that doesn't parse keeps the last good config; the error is logged once (again only
+  when it changes). So does a file that is empty or missing on reload (a save in progress, or
+  removed). At start a bad file means the defaults, a missing file the default config.
+- A symlinked luneo.toml (dotfiles; luneod's migration writes through the link): edits of the
+  link's target are not seen unless the target lies in the same folder (the link's folder is
+  watched), luneod's writes through the link included.
+
+### `[[output]]`
+
+Matching as under Config (connector first, else a `desc:` prefix). On DRM make, model and serial come from the monitor's EDID the way libdisplay-info (and so
+Hyprland's `desc:`) names them (`crates/wm/src/edid.rs`): make = the PNP manufacturer name from
+`/usr/share/hwdata/pnp.ids` (hwdata, always installed with systemd; without it the three-letter
+code), model = the product name descriptor (else `0xPPPP`), serial = the serial string (else
+`0xSSSSSSSS`). wl_output make/model now carry these too (before: `luneo` / the connector).
+
+- `mode`: that size at the refresh closest to the one asked for; without `@Hz` the highest at that
+  size; no such size: the preferred mode (logged).
+- `scale`: none = 1 (luneo-wm doesn't guess from the DPI yet).
+- `vrr`: off | on | fullscreen (default fullscreen, as luneo's Hyprland `misc.vrr = 2`); an
+  output that can't do VRR logs it only when an entry asked for it.
+- `enabled = false`: the output stays dark and gets no camera; if every connected output is
+  turned off, the first one stays on (logged).
+- `position = "XxY"`: the output's place in the screen layout (logical px; negative allowed).
+  Outputs without a position follow left to right after the rightmost edge so far, top at 0. The
+  pointer crosses where outputs touch; a gap between them can't be crossed (as on Hyprland).
+  wl_output/xdg_output positions report the screen layout (before: world coordinates or 0,0).
+- Reload: positions at once; on DRM mode (`DrmOutput::use_mode`), scale, VRR and on/off live.
+  A mode change that the driver refuses is logged and applies at the next plug-in.
+- `LUNEO_WM_OUTPUTS` (W5) still overrides mode/scale/vrr/tearing per connector, for tests.
+- Nested (winit, split test bed): positions apply (pointer crossing, `msg pointer`), mode and
+  scale don't (the host window decides; the split halves can't have different scales).
+
+### `[input]`
+
+`kb_layout`, `kb_variant`, `kb_options`, `kb_model` and `repeat_rate`/`repeat_delay`
+(default 40/s after 250 ms, luneo's Hyprland values; before: 25/s after 600 ms). Empty values are
+left to libxkbcommon, so `XKB_DEFAULT_*` still work (options only when none are set). A keymap
+libxkbcommon can't compile (unknown layout) is logged: at start libxkbcommon's default, on
+reload the old keymap stays. A new keymap goes to every client; the virtual keyboard ledger
+(A-04) is cleared, since Smithay sent every wl_keyboard the seat keymap (`vkbd::seat_keymap_changed`).
+
+### `[look]`
+
+- `gap` / `gap_out`: grid islands only (tiles, `isles.rs` `Gaps`): `gap` between two tiles,
+  `gap_out` to the edge of the view. Each at most 200 px (wmconf; more is a config error), and a
+  tile never gets smaller than 1 px. Island cells keep their own spacing (GAP, INFO, SPACE_X/Y are
+  layout, not look). With luneo's default (0/0) the tiles touch, as on Hyprland with luneo's
+  defaults; KC's migrated config says 5/5. (Proposal for the master: no minimum; a grid that
+  needs air gets it from `gap`.)
+- `rounding`: window corners in px (logical, scaled per output). `dim_modal`/`dim_strength`: a
+  window whose modal dialog is open (xdg-dialog-v1 `set_modal`, which GTK 4 sends; luneo-wm now
+  offers xdg_wm_dialog_v1) is darkened by `dim_strength`.
+  Both are one texture shader over the window's surfaces (`look::Clip`): it cuts them to the window
+  geometry with rounded, antialiased corners and darkens them; popups are not cut. Fullscreen
+  windows are never rounded or dimmed, and a window that needs neither keeps Smithay's shader and
+  direct scanout. A new look (dialog opened, radius changed) gives the surfaces new render ids, so
+  damage tracking redraws them once.
+- `fade` / `fade_ms`: windows fade in when placed and out when they close (not fullscreen ones).
+  The fade-out uses the window's last texture, remembered while it is drawn (a client that quits
+  destroys its buffers before luneo-wm hears the window is gone, so a snapshot at close time is
+  empty). Fades ask for frames only while they run (nested: the flight timer; DRM: each vblank).
+- All windows now go through `backend::world_elements` (also without luneod's world surfaces,
+  nested and DRM): one place where windows are drawn.
+- At rest nothing changes: guest, all look options on, 20 s idle: luneo-wm 1 tick, ~2.4 context
+  switches/s, the same as with rounding and fade off; guest luneod 0 commits.
+
+### `[[window_rule]]`
+
+At placement (first commit) the enabled rules matching app_id (X11: class, through
+xwayland-satellite) and title (whole-string regexes) are merged: the first rule that sets an
+effect decides it (`rules.rs`).
+
+- `output`: that output becomes the active one first (pointer to its middle), so the window opens
+  on the island it shows (a new island when it shows none yet) and fullscreen covers that output.
+- `island`: that island by name (created if missing); with `output` too, the island wins for a
+  window that goes on an island: no output switch, no pointer warp, no island created for the
+  output. A floating dialog gets no island and follows the output rule instead.
+- `fullscreen`, `floating` (floating = above its island, like Super-floated; a dialog stays a
+  dialog), `size` (floating windows).
+- Title changes within 1 s of placement are matched again and the effects that changed are
+  applied (Hyprland's initial title: WoW's window gets "World of Warcraft" after mapping). An
+  output an island rule held back applies when a later title drops the island rule.
+- luneod's island routing (wmc.rs `route`, 400 ms after a window opens: terminals to their
+  project's island, other windows to their parent process' island) skips windows that an enabled
+  rule with `island` or `output` matches (`wmc::placed_by_rule`, the same `WindowRule::applies` on
+  the same app_id and title luneo-wm sends in luneo_wm_v1). As a second guard luneo-wm ignores
+  `move_window` for a window its rules placed during its first 2 s (logged): luneod matches
+  the title it has 400 ms after mapping, luneo-wm until 1 s, so a title that matches only later
+  may have been routed first; luneo-wm then moves it to the rule's island.
+
+### Workspaces
+
+Super+1–9 is the n-th island of the row, counted left to right as the islands lie in the world
+(`Isles::in_row`; an island placed on the map counts where it lies). When another output shows that
+island, that output takes the focus (W5 `follow_focus`); each output keeps the island it showed
+last (`Screen::island`). luneo-wm's own binding: luneod's binds can't take these keys.
+
+### Tests (wm guest, split, 2026-12-14)
+
+Config: LUNEO-2 at 0x0, LUNEO-1 at 800x0, layout de, gaps 5, rounding 15, dim, fade, a rule
+`{ app_id = "kitty", title = "World of Warcraft" }` → output LUNEO-2, fullscreen.
+
+| Check | Result |
+|---|---|
+| Positions: `msg pointer 100 100` → LUNEO-2, `900 100` → LUNEO-1; swapped in the file (atomic mv) | ok, reload logged, crossing follows |
+| Parse error (unknown key) twice | logged once, config kept |
+| Rounded corners (screenshot), colours unchanged against rounding 0 | ok (window pixels identical, corner pixel cut) |
+| Grid with gap 5 / gap_out 5 | 5 px to every edge and between tiles |
+| Rule: kitty titled "World of Warcraft" with the pointer on LUNEO-1 | opens fullscreen on LUNEO-2 |
+| Rule late: title "Battle.net", 0.4 s later "World of Warcraft" | `rules now wow`, fullscreen on LUNEO-2 |
+| Fade in (1.5 s) / fade out | text brightness rises / falls 190 → 158 → 127 → 93 → 62 → 30 → 0 in 0.2 s steps |
+| Modal dim (GTK 4 window + modal transient window) | parent 224 → 112 (0.5), back to 224 when the dialog closes |
+| `[input]` reload de → us dvorak → unknown → de | new keymap in a new client (xkbcli dump-keymap-wayland), unknown layout logged and old kept; wtype types right before and after a keymap change |
+| Idle 20 s, look on vs off | the same (see `[look]`) |
+
+Not tested here: DRM mode/scale/VRR changes and EDID matching on real monitors (KC's hardware
+check: the `desc:` of KC's `[[output]]` entries must equal what luneo-wm logs for the connector,
+`output DP-2 (<make> <model> <serial>)`), WoW itself.
+
+## Migration from `[hypr]` (luneod)
 
 luneod takes the user's `[hypr]` entries over once per config file, at the first start that has
 something to take over, on any compositor (also Hyprland, so the first luneo-wm session already

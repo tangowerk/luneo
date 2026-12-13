@@ -769,6 +769,9 @@ impl XdgDialogHandler for Wm {
     fn modal_changed(&mut self, toplevel: ToplevelSurface, is_modal: bool) {
         if let Some(w) = self.wins.iter_mut().find(|w| w.window.toplevel() == Some(&toplevel)) {
             w.modal = is_modal;
+            if crate::backend::debug() {
+                eprintln!("luneo-wm: window {} modal {is_modal}", w.id);
+            }
         }
         self.schedule_redraw();
     }
