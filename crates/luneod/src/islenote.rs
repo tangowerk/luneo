@@ -33,9 +33,9 @@ pub struct Edit {
     lay: Layout,
     /// Which editor this is (a late paste must not land in another one).
     seq: u64,
-    /// A paste is being read; Enter waits for it (the read reports success, failure or
-    /// replacement). `finish_keep`: finishing was asked meanwhile.
-    pending: bool,
+    /// When this editor's paste read started (only success reports back: a failed or replaced
+    /// read just times out, see `waiting`). `finish_keep`: finishing was asked meanwhile.
+    pending: Option<std::time::Instant>,
     finish_keep: Option<bool>,
     /// Opens this note once the editor has finished (a click on another note during a paste).
     then: Option<(String, String, Option<u64>, [f32; 4])>,
@@ -48,17 +48,26 @@ fn role(e: &Edit) -> Role {
     Role::NoteEdit(e.out.clone())
 }
 
+/// How long Enter (or a click elsewhere) waits for a paste still being read.
+const WAIT: std::time::Duration = std::time::Duration::from_millis(300);
+/// A paste read that never reported back counts as dead after this.
+const STALE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Is a paste read started at `since` possibly still delivering?
+fn waiting(since: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    since.is_some_and(|t| now.saturating_duration_since(t) < STALE)
+}
+
 static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// Opens the editor over `rect` (canvas coordinates of `out`) for note `id` of island `key`, or
 /// for a new note.
 pub fn open(app: &mut App, out: &str, key: &str, id: Option<u64>, rect: [f32; 4]) {
     if let Some(e) = app.ui.canvas.edit.as_mut() {
-        if e.pending {
+        if waiting(e.pending, std::time::Instant::now()) {
             // The paste being read lands first; this note opens after the old one is kept.
             e.then = Some((out.to_string(), key.to_string(), id, rect));
-            e.finish_keep = Some(true);
-            return;
+            return request_finish(app, true);
         }
         finish(app, true);
     }
@@ -68,7 +77,7 @@ pub fn open(app: &mut App, out: &str, key: &str, id: Option<u64>, rect: [f32; 4]
         .unwrap_or_default();
     let w = if id.is_some() { rect[2] } else { crate::islecanvas::INFO.min(rect[2].max(340.0)) };
     let (f, lay) = (Field::new(&text), Layout::default());
-    let e = Edit { out: out.to_string(), key: key.to_string(), id, old: text, f, top: 0, lay, seq: SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed), pending: false, finish_keep: None, then: None, at: (rect[0], rect[1]), w };
+    let e = Edit { out: out.to_string(), key: key.to_string(), id, old: text, f, top: 0, lay, seq: SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed), pending: None, finish_keep: None, then: None, at: (rect[0], rect[1]), w };
     app.place(
         role(&e),
         Spec {
@@ -199,19 +208,17 @@ fn key(app: &mut App, k: &KeyIn) {
         Keysym::x | Keysym::X if word => return copy(app, true),
         Keysym::v | Keysym::V if word => {
             let seq = e.seq;
-            let started = crate::clipboard::read_text_opt(app, move |app, t| {
+            let started = crate::clipboard::read_text_started(app, move |app, t| {
                 let Some(e) = app.ui.canvas.edit.as_mut().filter(|e| e.seq == seq) else { return };
-                e.pending = false;
-                if let Some(t) = t {
-                    e.f.insert(&crate::textedit::one_line(&t), MAX);
-                }
+                e.pending = None;
+                e.f.insert(&crate::textedit::one_line(&t), MAX);
                 match e.finish_keep.take() {
                     Some(keep) => finish(app, keep),
                     None => draw(app),
                 }
             });
             if let Some(e) = app.ui.canvas.edit.as_mut() {
-                e.pending = started;
+                e.pending = started.then(std::time::Instant::now);
             }
             return;
         }
@@ -240,11 +247,24 @@ fn copy(app: &mut App, cut: bool) {
     }
 }
 
-/// Finishes now, or once a paste still being read has landed (so Enter doesn't lose it).
+/// Finishes now, or (a paste still being read) once it has landed, at the latest after `WAIT`.
 fn request_finish(app: &mut App, keep: bool) {
-    match app.ui.canvas.edit.as_mut() {
-        Some(e) if e.pending && keep => e.finish_keep = Some(keep),
-        _ => finish(app, keep),
+    let Some(e) = app.ui.canvas.edit.as_mut() else { return };
+    if !keep || !waiting(e.pending, std::time::Instant::now()) {
+        return finish(app, keep);
+    }
+    let first = e.finish_keep.is_none();
+    e.finish_keep = Some(keep);
+    if first {
+        let seq = e.seq;
+        let _ = app.handle().insert_source(calloop::timer::Timer::from_duration(WAIT), move |_, _, app: &mut App| {
+            if let Some(e) = app.ui.canvas.edit.as_mut().filter(|e| e.seq == seq)
+                && let Some(keep) = e.finish_keep.take()
+            {
+                finish(app, keep);
+            }
+            calloop::timer::TimeoutAction::Drop
+        });
     }
 }
 
@@ -280,6 +300,18 @@ fn save(app: &mut App, e: &Edit, keep: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paste_wait_is_bounded() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        assert!(!waiting(None, t0));
+        assert!(waiting(Some(t0), t0 + Duration::from_millis(100)));
+        // A read that never reported back (failed, replaced) stops blocking Enter.
+        assert!(!waiting(Some(t0), t0 + STALE));
+        // A clock that went backwards doesn't panic.
+        assert!(waiting(Some(t0 + Duration::from_secs(1)), t0));
+    }
 
     #[test]
     fn editor_fits_six_lines() {
