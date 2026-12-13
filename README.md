@@ -28,6 +28,9 @@ PSS), no wakeups while idle, one consistent style, every change undoable.
   diff), an MCP server with desktop tools for agents, and AI input in the search (`<`).
 - **Undo**: every change luneo makes can be taken back with Super+Ctrl+Z (`luneo undo`).
 - **Crash toasts** in plain words, the technical report one click further.
+- **System updates** in Setup: what pacman would update (and, if you use yay or paru, the AUR),
+  a quiet entry in the panel when new updates wait, the update itself in a terminal you see,
+  and a restart hint after kernel, systemd, Mesa or Hyprland updates.
 
 | Themes | Setup |
 |---|---|
@@ -294,6 +297,20 @@ the answer as `[idle.battery] hibernate_after_s`.
 Video in fullscreen (Wayland idle inhibitors), `org.freedesktop.ScreenSaver.Inhibit` and
 `luneo awake` hold lock and suspend; logind `idle` inhibitors (downloads, builds) hold only the
 suspend.
+
+System updates (Setup → System updates): `checkupdates` (package `pacman-contrib`, the page
+offers it) looks for updates without root, every 6 h, a minute after a resume, never on the
+power-saver profile. A new set of updates puts one quiet entry into the panel's feed (no
+toast). "Update the system" opens a terminal with `pkexec pacman -Syu`: pacman's questions stay
+yours, nothing runs with `--noconfirm`. With `yay` or `paru` installed the page also lists AUR
+updates (a query, no build); updating them opens the helper's own `-Sua` in a terminal after a
+one-time confirmation: AUR packages are user-submitted and unreviewed, read each PKGBUILD.
+```toml
+[updates]
+interval_hours = 6   # 0: only when the page opens
+notify = true        # the feed entry
+aur = true           # list AUR updates when yay or paru is installed
+```
 
 Polkit agent: luneod registers as the session's authentication agent (`[polkit] enabled = true`,
 the default; it fails harmlessly while another agent such as Omarchy's shell plugin holds the
