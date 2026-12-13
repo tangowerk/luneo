@@ -44,6 +44,7 @@ pub struct Core {
     pub notify: Option<crate::notify::Notify>,
     pub lock: crate::lock::Lock,
     pub idle: crate::idle::Idle,
+    pub outpower: crate::outpower::State,
     pub polkit: Option<crate::polkit::Polkit>,
     pub bluetooth: Option<crate::bluetooth::Bluetooth>,
     pub network: Option<crate::network::Network>,

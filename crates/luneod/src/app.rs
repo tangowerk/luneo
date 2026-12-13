@@ -783,6 +783,15 @@ impl App {
         self.registry_state.bind_one(&self.qh, 1..=2, GlobalData).map_err(|e| e.to_string())
     }
 
+    /// Binds a global by its interface (luneo-wm's output power, W6).
+    pub fn bind_global<I>(&self, versions: std::ops::RangeInclusive<u32>) -> Result<I, String>
+    where
+        I: wayland_client::Proxy + 'static,
+        GlobalData: Dispatch2<I, App>,
+    {
+        self.registry_state.bind_one(&self.qh, versions, GlobalData).map_err(|e| e.to_string())
+    }
+
     /// Every output currently known.
     pub fn all_outputs(&self) -> Vec<wl_output::WlOutput> {
         self.output_state.outputs().collect()
