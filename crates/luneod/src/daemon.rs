@@ -399,6 +399,9 @@ pub fn run() -> Result<(), String> {
     let sock = ipc::bind(&mut app)?;
     hypr::start(&mut app);
     crate::wmc::start(&mut app);
+    if crate::wmc::on(&app) {
+        crate::capture::portal::start(&mut app);
+    }
     crate::apptheme::sync(&mut app);
     crate::hyprconf::sync(&mut app);
     crate::a11y::enable_bridge(&mut app);

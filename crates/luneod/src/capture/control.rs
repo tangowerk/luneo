@@ -884,6 +884,11 @@ fn wait(app: &mut App, a: In, reply: Reply) {
 // ---------------------------------------------------------------------------------------------
 // Checks
 
+/// The virtual input managers (the portal's RemoteDesktop makes devices of its own).
+pub(crate) fn managers(app: &App) -> (Option<ZwlrVirtualPointerManagerV1>, Option<ZwpVirtualKeyboardManagerV1>) {
+    (app.cap.ctl.ptr_mgr.clone(), app.cap.ctl.kb_mgr.clone())
+}
+
 /// Lock screen or polkit dialog: no agent access at all (not even asking for it).
 pub fn sealed(app: &App) -> Option<&'static str> {
     if app.core.lock.state != crate::lock::State::Unlocked {
@@ -905,6 +910,9 @@ pub fn blocked(app: &App, input: bool) -> Option<&'static str> {
     }
     if input && app.cap.sel.is_some() {
         return Some("the user is selecting a screen area");
+    }
+    if super::portal::choosing(app) {
+        return Some("a screen-sharing request is waiting for the user");
     }
     None
 }
@@ -2539,7 +2547,7 @@ fn now_ms() -> u32 {
 }
 
 /// A keymap in a memfd (NUL-terminated, as the protocol wants).
-fn keymap_fd(map: &str) -> Result<OwnedFd, String> {
+pub(crate) fn keymap_fd(map: &str) -> Result<OwnedFd, String> {
     // SAFETY: memfd_create with a static name.
     let fd = unsafe { libc::memfd_create(c"luneo-agent-keymap".as_ptr(), libc::MFD_CLOEXEC) };
     if fd < 0 {

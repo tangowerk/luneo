@@ -18,6 +18,8 @@ pub mod out;
 pub mod video;
 pub mod watch;
 pub mod wl;
+pub mod portal;
+pub mod portalcast;
 pub mod wmlayout;
 
 use std::collections::HashMap;
@@ -206,6 +208,12 @@ pub struct Cap {
     pub a11y: crate::a11y::A11y,
     /// Takes the next picked colour instead of the clipboard (the setup's colour editor).
     pub on_color: Option<Box<dyn FnOnce(&mut App, [u8; 3])>>,
+    /// Takes the next selected area instead of capturing it (the portal's region choice).
+    pub on_area: Option<Box<dyn FnOnce(&mut App, Area)>>,
+    /// Runs when the overlay closes without a pick (the portal answers "cancelled").
+    pub on_cancel: Option<Box<dyn FnOnce(&mut App)>>,
+    pub portal: portal::Portal,
+    pub portal_casts: portalcast::Casts,
 }
 
 impl Cap {
@@ -471,6 +479,10 @@ fn unmap_overlay(app: &mut App) {
 /// Closes the overlay and any countdown without capturing.
 pub fn cancel(app: &mut App) {
     app.cap.on_color = None;
+    app.cap.on_area = None;
+    if let Some(f) = app.cap.on_cancel.take() {
+        f(app);
+    }
     video::preview_want(app, false);
     if let Some(mut sel) = app.cap.sel.take()
         && let Some(t) = sel.frame_timer.take()
@@ -493,6 +505,13 @@ pub fn cancel(app: &mut App) {
 
 /// Captures `area` for `mode` (after `delay` seconds with a countdown).
 fn take(app: &mut App, mode: Mode, area: Area, delay: u32) {
+    if let Some(f) = app.cap.on_area.take() {
+        app.cap.sel = None;
+        app.cap.on_cancel = None;
+        unmap_overlay(app);
+        f(app, area);
+        return;
+    }
     // Frees the camera for luneo-rec (it retries while the helper lets go).
     video::preview_want(app, false);
     let sel = app.cap.sel.take();
@@ -1014,6 +1033,7 @@ fn pick_color(app: &mut App) {
     let Some((_, _, _, c)) = pixel_at(sel) else { return };
     let fmt = sel.fmt;
     let hook = app.cap.on_color.take();
+    app.cap.on_cancel = None;
     cancel(app);
     match hook {
         Some(f) => f(app, c),
