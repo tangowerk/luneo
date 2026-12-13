@@ -62,13 +62,11 @@ impl Wm {
 }
 
 pub fn handle<B: InputBackend>(wm: &mut Wm, event: InputEvent<B>) {
-    if matches!(
+    // Any event of a person at the desk (touch, gestures, tablets too) is activity; not a switch:
+    // closing the lid must not wake the displays (logind tells luneod about the lid).
+    if !matches!(
         event,
-        InputEvent::Keyboard { .. }
-            | InputEvent::PointerMotion { .. }
-            | InputEvent::PointerMotionAbsolute { .. }
-            | InputEvent::PointerButton { .. }
-            | InputEvent::PointerAxis { .. }
+        InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. } | InputEvent::SwitchToggle { .. }
     ) {
         crate::idle::activity(wm);
     }

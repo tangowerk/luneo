@@ -26,7 +26,8 @@ bundle)
     REPO=$(cd "$(dirname "$0")/.." && pwd)
     d=$(mktemp -d)
     mkdir -p "$d/b/bin" "$d/b/session"
-    for b in luneo-wm luneod luneo; do cp "$REPO/target/release/$b" "$d/b/bin/"; done
+    for b in luneo-wm luneod luneo luneo-lock; do cp "$REPO/target/release/$b" "$d/b/bin/"; done
+    cp "$REPO/pam/luneo" "$d/b/session/pam-luneo"
     cp "$REPO"/contrib/session/* "$d/b/session/"
     cp "$REPO/contrib/systemd/luneod.service" "$d/b/session/"
     cp "$0" "$d/b/vm-wm.sh"
@@ -44,7 +45,10 @@ install)
     for u in luneo-wm.service luneo-wm-shutdown.target luneod.service; do
         sudo install -Dm644 "$t/b/session/$u" "/usr/lib/systemd/user/$u"
     done
+    # luneo-lock's PAM service (W6: lock tests with the VM's test user).
+    sudo install -Dm644 "$t/b/session/pam-luneo" /etc/pam.d/luneo
     install -m755 "$t/b/vm-wm.sh" "$HOME/vm-wm.sh"
+    command -v xwayland-satellite >/dev/null || sudo pacman -S --noconfirm --needed xwayland-satellite xorg-xwayland >/dev/null
     command -v kitty >/dev/null || sudo pacman -S --noconfirm --needed kitty >/dev/null
     sudo mkdir -p /etc/systemd/system/getty@tty3.service.d
     printf '[Service]\nExecStart=\nExecStart=-/sbin/agetty -o "-p -f -- \\\\u" --noclear --autologin %s %%I $TERM\n' "$USER" |
