@@ -86,6 +86,10 @@ impl Dispatch<ZwlrVirtualPointerV1, Vptr> for Wm {
             let cur = g.take().unwrap_or_else(|| AxisFrame::new(time));
             *g = Some(f(cur));
         };
+        // Counts as input for idle, as on Hyprland (luneod tells its own echo by time, idle.rs).
+        if !matches!(request, R::Destroy) {
+            crate::idle::activity(wm);
+        }
         match request {
             R::Motion { time, dx, dy } => {
                 crate::screens::pointer_moved(wm, Point::from((dx, dy)), time);
