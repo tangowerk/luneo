@@ -1,0 +1,148 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="luneo_wm_v1">
+  <copyright>
+    Copyright 2026 tangowerk. SPDX-License-Identifier: GPL-3.0-only
+  </copyright>
+
+  <description summary="luneo-wm's private interface">
+    The interface between luneo-wm (the compositor) and luneod (luneo's desktop daemon) and its
+    tools. luneo-wm owns windows, islands, the camera and flights; luneod decides policy (which
+    island a window belongs to, key bindings, window size) and shows the panel.
+
+    On bind luneo-wm announces every island and window, the focus and the camera, then sends
+    done. Later changes come the same way, each batch ending with done.
+
+    Windows and islands are named by ids luneo-wm assigns (never 0, never reused while it runs).
+  </description>
+
+  <interface name="luneo_wm_v1" version="1">
+    <request name="destroy" type="destructor"/>
+
+    <request name="focus_window">
+      <description summary="give a window the keyboard; the camera flies to it"/>
+      <arg name="window" type="uint"/>
+    </request>
+
+    <request name="close_window">
+      <description summary="ask a window to close"/>
+      <arg name="window" type="uint"/>
+    </request>
+
+    <request name="move_window">
+      <description summary="put a window on the island of that name">
+        The island is created when none has the name. An empty island goes away.
+      </description>
+      <arg name="window" type="uint"/>
+      <arg name="island" type="string"/>
+    </request>
+
+    <request name="go">
+      <description summary="move the focus and fly there">
+        target: l, r, u, d (the nearest window of this island in that direction), next, prev
+        (the neighbouring island), or an island's number counted from 1 in world order.
+      </description>
+      <arg name="target" type="string"/>
+    </request>
+
+    <request name="swap">
+      <description summary="move the focused window one place in a direction (l r u d)">
+        A window in that direction trades places with it.
+      </description>
+      <arg name="dir" type="string"/>
+    </request>
+
+    <request name="map">
+      <description summary="the archipelago map: 0 close, 1 open, 2 toggle"/>
+      <arg name="state" type="uint"/>
+    </request>
+
+    <request name="set_window_size">
+      <description summary="size of island windows in logical px (0 0: luneo-wm's default)"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </request>
+
+    <request name="bind">
+      <description summary="a key binding that sends bind_pressed instead of reaching a window">
+        mods: 1 shift, 4 ctrl, 8 alt, 64 super (the X11/XKB modifier bits). keysym: an XKB keysym
+        (case-insensitive for letters). A later bind with the same id replaces it.
+      </description>
+      <arg name="id" type="uint"/>
+      <arg name="mods" type="uint"/>
+      <arg name="keysym" type="uint"/>
+    </request>
+
+    <request name="unbind">
+      <arg name="id" type="uint"/>
+    </request>
+
+    <event name="island">
+      <description summary="an island appeared, was renamed or moved in the world order"/>
+      <arg name="id" type="uint"/>
+      <arg name="name" type="string"/>
+      <arg name="index" type="uint" summary="position in world order, from 1"/>
+    </event>
+
+    <event name="island_removed">
+      <arg name="id" type="uint"/>
+    </event>
+
+    <event name="window">
+      <description summary="a window appeared or changed (title, app id, island)"/>
+      <arg name="id" type="uint"/>
+      <arg name="app_id" type="string"/>
+      <arg name="title" type="string"/>
+      <arg name="pid" type="int" summary="the client's pid, 0 when unknown"/>
+      <arg name="island" type="uint" summary="0: floating above all islands"/>
+    </event>
+
+    <event name="window_place">
+      <description summary="where a window lies in the world (logical px)"/>
+      <arg name="id" type="uint"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </event>
+
+    <event name="window_closed">
+      <arg name="id" type="uint"/>
+    </event>
+
+    <event name="focus">
+      <description summary="the focused window (0: none) and the island the camera is on"/>
+      <arg name="window" type="uint"/>
+      <arg name="island" type="uint"/>
+    </event>
+
+    <event name="camera">
+      <description summary="the world rectangle an output shows, sent when the camera rests"/>
+      <arg name="output" type="string"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </event>
+
+    <event name="flight">
+      <description summary="a finished camera flight: how smooth it was">
+        frames drawn, the longest gap between two frames and the whole duration, in ms.
+      </description>
+      <arg name="frames" type="uint"/>
+      <arg name="max_gap_ms" type="uint"/>
+      <arg name="duration_ms" type="uint"/>
+    </event>
+
+    <event name="map_state">
+      <arg name="open" type="uint"/>
+    </event>
+
+    <event name="bind_pressed">
+      <arg name="id" type="uint"/>
+    </event>
+
+    <event name="done">
+      <description summary="end of a batch of changes"/>
+    </event>
+  </interface>
+</protocol>

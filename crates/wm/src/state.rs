@@ -15,7 +15,6 @@ use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::Output;
 use smithay::reexports::calloop::{LoopHandle, LoopSignal};
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecoMode;
-use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason};
 use smithay::reexports::wayland_server::protocol::{wl_buffer, wl_output, wl_seat, wl_surface::WlSurface};
 use smithay::reexports::wayland_server::{Client, DisplayHandle, Resource};
@@ -81,6 +80,37 @@ pub struct Wm {
     /// Mapped top/overlay layer surfaces that want the keyboard (to see new ones appear).
     pub focusable_layers: Vec<WlSurface>,
     pub cursor: CursorImageStatus,
+    /// Where the pointer is on the output (the world moves under it in flights).
+    pub pointer_screen: Point<f64, Logical>,
+
+    /// Toplevel windows, oldest first.
+    pub wins: Vec<crate::world::Win>,
+    next_win: u32,
+    /// Focused window ids, latest last.
+    pub history: Vec<u32>,
+    pub focused: Option<u32>,
+    pub isles: crate::isles::Isles,
+    /// The island the camera is on.
+    pub island_now: Option<u32>,
+    pub camera: crate::camera::Camera,
+    /// Island window size from luneod.
+    pub size_override: Option<(i32, i32)>,
+    pub map: Option<crate::map::MapState>,
+    /// A timer for the next flight frame is pending.
+    pub anim_timer: bool,
+    /// When the current flight frame was due (the beat of the next one).
+    pub frame_start: Option<std::time::Instant>,
+    /// luneo_wm_v1 clients and what changed since the last batch they got.
+    pub proto: crate::proto::Proto,
+    pub windows_dirty: std::collections::BTreeSet<u32>,
+    pub places_dirty: std::collections::BTreeSet<u32>,
+    pub closed: Vec<u32>,
+    pub removed_islands: Vec<u32>,
+    pub islands_dirty: bool,
+    pub focus_dirty: bool,
+    pub camera_dirty: bool,
+    /// Keys whose press went to a binding: their release must not reach a window either.
+    pub suppressed: Vec<u32>,
 
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
@@ -124,6 +154,27 @@ impl Wm {
             last_area: Rectangle::default(),
             focusable_layers: Vec::new(),
             cursor: CursorImageStatus::default_named(),
+            pointer_screen: Point::default(),
+            wins: Vec::new(),
+            next_win: 0,
+            history: Vec::new(),
+            focused: None,
+            isles: Default::default(),
+            island_now: None,
+            camera: crate::camera::Camera::new(),
+            size_override: None,
+            map: None,
+            anim_timer: false,
+            frame_start: None,
+            proto: crate::proto::Proto::new::<Wm>(&dh),
+            windows_dirty: Default::default(),
+            places_dirty: Default::default(),
+            closed: Vec::new(),
+            removed_islands: Vec::new(),
+            islands_dirty: false,
+            focus_dirty: false,
+            camera_dirty: false,
+            suppressed: Vec::new(),
             compositor_state: CompositorState::new::<Wm>(&dh),
             xdg_shell_state: XdgShellState::new::<Wm>(&dh),
             xdg_decoration_state: XdgDecorationState::new::<Wm>(&dh),
@@ -173,34 +224,10 @@ impl Wm {
         Rectangle::new(geo.loc + zone.loc, zone.size)
     }
 
-    /// Lays the tiled windows out side by side over the work area (W1 placeholder: islands come in W2).
+    /// Windows moved when the work area changed (W1 name, kept for the layer code).
     pub fn arrange(&mut self) {
-        let area = self.work_area();
-        self.last_area = area;
-        let windows: Vec<Window> = self.space.elements().cloned().collect();
-        let n = windows.len() as i32;
-        if n == 0 || area.size.w <= 0 {
-            return;
-        }
-        let gap = 8;
-        let w = (area.size.w - gap * (n + 1)) / n;
-        let h = area.size.h - 2 * gap;
-        for (i, window) in windows.iter().enumerate() {
-            let Some(toplevel) = window.toplevel() else { continue };
-            toplevel.with_pending_state(|s| {
-                s.size = Some((w.max(1), h.max(1)).into());
-                s.states.set(xdg_toplevel::State::TiledLeft);
-                s.states.set(xdg_toplevel::State::TiledRight);
-                s.states.set(xdg_toplevel::State::TiledTop);
-                s.states.set(xdg_toplevel::State::TiledBottom);
-            });
-            if toplevel.is_initial_configure_sent() {
-                toplevel.send_pending_configure();
-            }
-            let loc = Point::from((area.loc.x + gap + i as i32 * (w + gap), area.loc.y + gap));
-            self.space.map_element(window.clone(), loc, false);
-        }
-        self.schedule_redraw();
+        self.last_area = self.work_area();
+        self.relayout();
     }
 
     /// Gives `window` the keyboard (and marks it activated), raising it.
@@ -216,9 +243,18 @@ impl Wm {
                 }
             }
         }
+        let id = window.as_ref().and_then(|w| self.win_by_window(w)).map(|w| w.id);
         let surface = window.and_then(|w| w.toplevel().map(|t| t.wl_surface().clone()));
         let keyboard = self.seat.get_keyboard().expect("seat keyboard");
         keyboard.set_focus(self, surface, serial);
+        self.window_focused(id);
+        // Floating windows stay above the island windows.
+        let floats: Vec<Window> = self.wins.iter().filter(|w| w.floating && w.placed).map(|w| w.window.clone()).collect();
+        for f in floats {
+            if Some(f.clone()) != self.active_window() {
+                self.space.raise_element(&f, false);
+            }
+        }
         self.schedule_redraw();
     }
 
@@ -279,6 +315,10 @@ impl Wm {
             states.data_map.get::<XdgToplevelSurfaceData>().map(|d| d.lock().unwrap().initial_configure_sent)
         });
         if initial_sent == Some(false) {
+            if let Some(id) = self.win_by_window(&window).filter(|w| !w.placed).map(|w| w.id) {
+                self.place_new(id);
+                self.focus_window(Some(window.clone()), SERIAL_COUNTER.next_serial());
+            }
             toplevel.send_configure();
         }
     }
@@ -346,8 +386,10 @@ impl Wm {
 
     /// The window that has (or last had) the keyboard among windows.
     pub fn active_window(&self) -> Option<Window> {
-        self.space.elements().find(|w| w.toplevel().is_some_and(|t| t.with_pending_state(|s| s.states.contains(xdg_toplevel::State::Activated)))).cloned()
-            .or_else(|| self.space.elements().last().cloned())
+        self.focused
+            .or_else(|| self.history.last().copied())
+            .and_then(|id| self.win(id))
+            .map(|w| w.window.clone())
     }
 
     /// An exclusive top/overlay layer holds the keyboard: clicks on windows must not take it.
@@ -369,20 +411,59 @@ impl XdgShellHandler for Wm {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        // Placed at its first commit, once app id, parent and size limits are known.
+        let pid = self
+            .dh
+            .get_client(surface.wl_surface().id())
+            .ok()
+            .and_then(|c| c.get_credentials(&self.dh).ok())
+            .map_or(0, |c| c.pid);
         let window = Window::new_wayland_window(surface);
-        self.space.map_element(window.clone(), (0, 0), true);
-        self.arrange();
-        self.focus_window(Some(window), Serial::from(0));
+        self.next_win += 1;
+        self.wins.push(crate::world::Win {
+            id: self.next_win,
+            window: window.clone(),
+            placed: false,
+            floating: false,
+            float_at: Point::default(),
+            app_id: String::new(),
+            title: String::new(),
+            pid,
+        });
+        self.space.map_element(window, (-100_000, -100_000), false);
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
-        let gone = self.space.elements().find(|w| w.toplevel() == Some(&surface)).cloned();
-        if let Some(w) = gone {
-            self.space.unmap_elem(&w);
+        let Some(pos) = self.wins.iter().position(|w| w.window.toplevel() == Some(&surface)) else { return };
+        let w = self.wins.remove(pos);
+        self.space.unmap_elem(&w.window);
+        let island = self.isles.island_of(w.id).map(|i| i.id);
+        if let Some(gone) = self.isles.remove(w.id) {
+            self.removed_islands.push(gone);
+            self.islands_dirty = true;
         }
-        self.arrange();
-        let next = self.space.elements().last().cloned();
-        self.focus_window(next, Serial::from(0));
+        self.history.retain(|h| *h != w.id);
+        self.closed.push(w.id);
+        self.windows_dirty.remove(&w.id);
+        self.places_dirty.remove(&w.id);
+        let was_focused = self.focused == Some(w.id);
+        if was_focused {
+            self.focused = None;
+        }
+        self.relayout();
+        if was_focused {
+            let next = self.next_focus(island).and_then(|id| self.win(id)).map(|w| w.window.clone());
+            self.focus_window(next, SERIAL_COUNTER.next_serial());
+        }
+        crate::proto::changed(self);
+    }
+
+    fn title_changed(&mut self, surface: ToplevelSurface) {
+        self.names_changed(&surface);
+    }
+
+    fn app_id_changed(&mut self, surface: ToplevelSurface) {
+        self.names_changed(&surface);
     }
 
     fn new_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {
@@ -414,6 +495,30 @@ impl XdgShellHandler for Wm {
 }
 
 impl Wm {
+    /// A window's title or app id changed: luneod hears it (placed windows only).
+    fn names_changed(&mut self, surface: &ToplevelSurface) {
+        let (app_id, title) = with_states(surface.wl_surface(), |s| {
+            s.data_map
+                .get::<XdgToplevelSurfaceData>()
+                .map(|d| {
+                    let d = d.lock().unwrap();
+                    (d.app_id.clone().unwrap_or_default(), d.title.clone().unwrap_or_default())
+                })
+                .unwrap_or_default()
+        });
+        let Some(w) = self.wins.iter_mut().find(|w| w.window.toplevel() == Some(surface)) else { return };
+        if w.app_id == app_id && w.title == title {
+            return;
+        }
+        w.app_id = app_id;
+        w.title = title;
+        if w.placed {
+            let id = w.id;
+            self.windows_dirty.insert(id);
+            crate::proto::changed(self);
+        }
+    }
+
     /// Keeps a popup inside the output (flipped/slid by its positioner rules).
     fn unconstrain_popup(&self, popup: &PopupSurface) {
         let Ok(root) = find_popup_root_surface(&PopupKind::Xdg(popup.clone())) else { return };
@@ -612,6 +717,7 @@ delegate_output!(Wm);
 delegate_viewporter!(Wm);
 delegate_fractional_scale!(Wm);
 delegate_virtual_keyboard_manager!(Wm);
+
 
 /// Spawns a client of this compositor (`sh -c LINE`) with its Wayland display, outside any
 /// Hyprland session.

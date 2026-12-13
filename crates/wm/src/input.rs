@@ -4,6 +4,8 @@ use smithay::backend::input::{
     AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent, KeyState,
     KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
 };
+
+use crate::proto::{Bind, MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_SUPER};
 use smithay::desktop::{WindowSurfaceType, layer_map_for_output};
 use smithay::input::keyboard::{FilterResult, XkbConfig, keysyms};
 use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent};
@@ -48,45 +50,16 @@ impl Wm {
 pub fn handle<B: InputBackend>(wm: &mut Wm, event: InputEvent<B>) {
     match event {
         InputEvent::Keyboard { event } => {
-            let serial = SERIAL_COUNTER.next_serial();
-            let time = Event::time_msec(&event);
-            let keyboard = wm.seat.get_keyboard().expect("seat keyboard");
-            let action = keyboard.input::<Action, _>(wm, event.key_code(), event.state(), serial, time, |_, mods, sym| {
-                // Compositor keys (W1: only a way to open a terminal for tests); everything else
-                // goes to the focused client.
-                if event.state() == KeyState::Pressed
-                    && mods.ctrl
-                    && mods.alt
-                    && sym.modified_sym().raw() == keysyms::KEY_Return
-                {
-                    return FilterResult::Intercept(Action::Terminal);
-                }
-                FilterResult::Forward
-            });
-            if let Some(Action::Terminal) = action {
-                let term = std::env::var("LUNEO_WM_TERMINAL").unwrap_or_else(|_| "kitty".into());
-                crate::state::spawn(&wm.socket, &term);
-            }
+            key(wm, event.key_code().raw(), event.state(), Event::time_msec(&event));
         }
         InputEvent::PointerMotionAbsolute { event } => {
             let Some(output) = wm.output.clone() else { return };
             let geo = wm.space.output_geometry(&output).unwrap_or_default();
-            let pos = event.position_transformed(geo.size) + geo.loc.to_f64();
-            let under = wm.surface_under(pos);
-            let pointer = wm.seat.get_pointer().expect("seat pointer");
-            let serial = SERIAL_COUNTER.next_serial();
-            pointer.motion(wm, under, &MotionEvent { location: pos, serial, time: event.time_msec() });
-            pointer.frame(wm);
+            let screen = event.position_transformed(geo.size);
+            pointer_to(wm, screen, event.time_msec());
         }
         InputEvent::PointerButton { event } => {
-            let pointer = wm.seat.get_pointer().expect("seat pointer");
-            let serial = SERIAL_COUNTER.next_serial();
-            let state = event.state();
-            if state == ButtonState::Pressed && !pointer.is_grabbed() {
-                click_focus(wm, pointer.current_location(), serial);
-            }
-            pointer.button(wm, &ButtonEvent { button: event.button_code(), state, serial, time: event.time_msec() });
-            pointer.frame(wm);
+            pointer_button(wm, event.button_code(), event.state(), event.time_msec());
         }
         InputEvent::PointerAxis { event } => {
             let source = event.source();
@@ -102,16 +75,159 @@ pub fn handle<B: InputBackend>(wm: &mut Wm, event: InputEvent<B>) {
                     frame = frame.stop(axis);
                 }
             }
-            let pointer = wm.seat.get_pointer().expect("seat pointer");
-            pointer.axis(wm, frame);
-            pointer.frame(wm);
+            pointer_axis(wm, frame);
         }
         _ => {}
     }
 }
 
+/// A key from any keyboard: compositor keys and client bindings first, the rest to the focus.
+pub fn key(wm: &mut Wm, code: u32, state: KeyState, time: u32) {
+    let serial = SERIAL_COUNTER.next_serial();
+    let keyboard = wm.seat.get_keyboard().expect("seat keyboard");
+    let binds: Vec<(usize, Bind)> =
+        wm.proto.clients.iter().enumerate().flat_map(|(i, c)| c.binds.iter().map(move |b| (i, *b))).collect();
+    let map_open = wm.map.is_some();
+    let action = keyboard.input::<Action, _>(wm, code.into(), state, serial, time, |wm, mods, sym| {
+        if state == KeyState::Released {
+            if let Some(i) = wm.suppressed.iter().position(|k| *k == code) {
+                wm.suppressed.remove(i);
+                return FilterResult::Intercept(Action::None);
+            }
+            return FilterResult::Forward;
+        }
+        let m = (mods.shift as u32 * MOD_SHIFT)
+            | (mods.ctrl as u32 * MOD_CTRL)
+            | (mods.alt as u32 * MOD_ALT)
+            | (mods.logo as u32 * MOD_SUPER);
+        let raw = sym.modified_sym().raw();
+        let base = sym.raw_latin_sym_or_raw_current_sym().map_or(raw, |k| k.raw());
+        let action = if map_open {
+            // The map takes every key while it is open.
+            Some(Action::Map(raw))
+        } else {
+            builtin(m, base, code).or_else(|| {
+                let lower = |k: u32| xkb_lower(k);
+                binds
+                    .iter()
+                    .find(|(_, b)| b.mods == m && (lower(b.keysym) == lower(base) || lower(b.keysym) == lower(raw)))
+                    .map(|(c, b)| Action::Bind(*c, b.id))
+            })
+        };
+        match action {
+            Some(a) => {
+                wm.suppressed.push(code);
+                FilterResult::Intercept(a)
+            }
+            None => FilterResult::Forward,
+        }
+    });
+    match action {
+        Some(Action::Terminal) => {
+            let term = std::env::var("LUNEO_WM_TERMINAL").unwrap_or_else(|_| "kitty".into());
+            crate::state::spawn(&wm.socket, &term);
+        }
+        Some(Action::Go(t)) => wm.go(t),
+        Some(Action::GoN(n)) => wm.go(&n.to_string()),
+        Some(Action::Swap(d)) => wm.swap(d),
+        Some(Action::MapToggle) => crate::map::request(wm, 2),
+        Some(Action::Map(sym)) => crate::map::key(wm, sym),
+        Some(Action::Bind(c, id)) => crate::proto::bind_pressed(wm, c, id),
+        Some(Action::None) | None => {}
+    }
+}
+
+/// Lower case for Latin letters (binds are case-insensitive).
+fn xkb_lower(k: u32) -> u32 {
+    if (0x41..=0x5a).contains(&k) { k + 0x20 } else { k }
+}
+
+/// XKB keycode of the key left of 1 (^ on German keyboards, ` on US): evdev 41 + 8.
+const KEY_GRAVE_XKB: u32 = 41 + 8;
+
+/// luneo-wm's own keys (W2): islands and the map. luneod adds its own bindings over the protocol.
+fn builtin(m: u32, sym: u32, code: u32) -> Option<Action> {
+    let dir = match sym {
+        keysyms::KEY_Left => Some("l"),
+        keysyms::KEY_Right => Some("r"),
+        keysyms::KEY_Up => Some("u"),
+        keysyms::KEY_Down => Some("d"),
+        _ => None,
+    };
+    match (m, dir) {
+        (MOD_SUPER, Some(d)) => return Some(Action::Go(d)),
+        (x, Some(d)) if x == MOD_SUPER | MOD_SHIFT => return Some(Action::Swap(d)),
+        _ => {}
+    }
+    if m == MOD_CTRL | MOD_ALT && sym == keysyms::KEY_Return {
+        return Some(Action::Terminal);
+    }
+    if m == MOD_SUPER && sym == keysyms::KEY_Tab {
+        return Some(Action::Go("next"));
+    }
+    if m == MOD_SUPER | MOD_SHIFT && (sym == keysyms::KEY_Tab || sym == keysyms::KEY_ISO_Left_Tab) {
+        return Some(Action::Go("prev"));
+    }
+    if m == MOD_SUPER && code == KEY_GRAVE_XKB {
+        return Some(Action::MapToggle);
+    }
+    if m == MOD_SUPER && (keysyms::KEY_1..=keysyms::KEY_9).contains(&sym) {
+        return Some(Action::GoN(sym - keysyms::KEY_1 + 1));
+    }
+    None
+}
+
+/// The pointer moves to `screen` (output coordinates).
+pub fn pointer_to(wm: &mut Wm, screen: Point<f64, Logical>, time: u32) {
+    let Some(output) = wm.output.clone() else { return };
+    let geo = wm.space.output_geometry(&output).unwrap_or_default();
+    let screen = Point::from((screen.x.clamp(0.0, geo.size.w as f64 - 1.0), screen.y.clamp(0.0, geo.size.h as f64 - 1.0)));
+    wm.pointer_screen = screen;
+    if wm.map.is_some() {
+        crate::map::pointer(wm, screen);
+        return;
+    }
+    let pos = screen + geo.loc.to_f64();
+    let under = wm.surface_under(pos);
+    let pointer = wm.seat.get_pointer().expect("seat pointer");
+    let serial = SERIAL_COUNTER.next_serial();
+    pointer.motion(wm, under, &MotionEvent { location: pos, serial, time });
+    pointer.frame(wm);
+}
+
+pub fn pointer_button(wm: &mut Wm, button: u32, state: ButtonState, time: u32) {
+    if wm.map.is_some() {
+        crate::map::button(wm, button, state);
+        return;
+    }
+    let pointer = wm.seat.get_pointer().expect("seat pointer");
+    let serial = SERIAL_COUNTER.next_serial();
+    if state == ButtonState::Pressed && !pointer.is_grabbed() {
+        click_focus(wm, pointer.current_location(), serial);
+    }
+    pointer.button(wm, &ButtonEvent { button, state, serial, time });
+    pointer.frame(wm);
+}
+
+pub fn pointer_axis(wm: &mut Wm, frame: AxisFrame) {
+    if wm.map.is_some() {
+        crate::map::axis(wm, &frame);
+        return;
+    }
+    let pointer = wm.seat.get_pointer().expect("seat pointer");
+    pointer.axis(wm, frame);
+    pointer.frame(wm);
+}
+
 enum Action {
+    None,
     Terminal,
+    Go(&'static str),
+    GoN(u32),
+    Swap(&'static str),
+    MapToggle,
+    Map(u32),
+    Bind(usize, u32),
 }
 
 /// A click gives the keyboard to what it hits: a layer surface that takes the keyboard, or a

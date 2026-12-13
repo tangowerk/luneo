@@ -1904,6 +1904,10 @@ name = "luneo-wm"
 version = "0.1.3"
 dependencies = [
  "smithay",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols-wlr",
+ "wayland-scanner",
 ]
 
 [[package]]

@@ -11,6 +11,13 @@ use smithay::backend::winit::{self, WinitEvent, WinitGraphicsBackend};
 use smithay::reexports::winit::platform::wayland::WindowAttributesExtWayland;
 use smithay::desktop::layer_map_for_output;
 use smithay::desktop::space::render_output;
+use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
+use smithay::backend::renderer::element::solid::SolidColorRenderElement;
+use smithay::backend::renderer::element::utils::RescaleRenderElement;
+use smithay::backend::renderer::element::{AsRenderElements, Id, Kind};
+use smithay::backend::renderer::utils::CommitCounter;
+use smithay::utils::{Logical, Physical, Point, Rectangle, Scale as UScale};
+use smithay::wayland::shell::wlr_layer::Layer;
 use smithay::input::pointer::CursorImageStatus;
 use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::reexports::calloop::EventLoop;
@@ -97,6 +104,7 @@ pub fn init(wm: &mut Wm, event_loop: &mut EventLoop<'static, Wm>) -> Result<(), 
                 }
                 wm.send_scale_all();
                 wm.arrange();
+                wm.camera_dirty = true;
             }
             WinitEvent::Input(event) => crate::input::handle(wm, event),
             WinitEvent::Redraw | WinitEvent::Focus(_) => wm.schedule_redraw(),
@@ -106,25 +114,56 @@ pub fn init(wm: &mut Wm, event_loop: &mut EventLoop<'static, Wm>) -> Result<(), 
     Ok(())
 }
 
-/// Renders the output if anything changed, then lets the clients draw their next frame.
+smithay::backend::renderer::element::render_elements! {
+    pub MapElement<=GlesRenderer>;
+    Surface=WaylandSurfaceRenderElement<GlesRenderer>,
+    Scaled=RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>,
+    Solid=SolidColorRenderElement,
+}
+
+/// Renders the output if anything changed, then lets the clients draw their next frame. During a
+/// flight every frame moves the camera and asks for the next one.
 pub fn render(wm: &mut Wm) {
     let Some(output) = wm.output.clone() else { return };
+    if wm.camera.flying() {
+        if !wm.anim_timer && wm.frame_start.is_none_or(|t| t.elapsed() > REFRESH * 2) {
+            // A flight starts: its beat starts now.
+            wm.frame_start = Some(std::time::Instant::now());
+        }
+        wm.camera_frame();
+    } else {
+        wm.frame_start = None;
+    }
+    let zoomed = (wm.camera.view.zoom - 1.0).abs() > 1e-6;
+    let map_elems = if zoomed {
+        let Some(b) = wm.backend.as_mut() else { return };
+        let renderer: *mut GlesRenderer = b.gfx.renderer();
+        // SAFETY: the renderer lives in wm.backend, which map_elements doesn't touch.
+        Some(map_elements(wm, unsafe { &mut *renderer }))
+    } else {
+        None
+    };
     let Some(b) = wm.backend.as_mut() else { return };
     let age = b.gfx.buffer_age().unwrap_or(0);
     let damage = {
         let Ok((renderer, mut fb)) = b.gfx.bind() else { return };
-        match render_output::<_, smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement<GlesRenderer>, _, _>(
-            &output,
-            renderer,
-            &mut fb,
-            1.0,
-            age,
-            [&wm.space],
-            &[],
-            &mut b.damage,
-            CLEAR,
-        ) {
-            Ok(r) => r.damage.cloned(),
+        let res = match &map_elems {
+            Some(elems) => b.damage.render_output(renderer, &mut fb, age, elems, CLEAR).map(|r| r.damage.cloned()),
+            None => render_output::<_, WaylandSurfaceRenderElement<GlesRenderer>, _, _>(
+                &output,
+                renderer,
+                &mut fb,
+                1.0,
+                age,
+                [&wm.space],
+                &[],
+                &mut b.damage,
+                CLEAR,
+            )
+            .map(|r| r.damage.cloned()),
+        };
+        match res {
+            Ok(d) => d,
             Err(e) => {
                 eprintln!("luneo-wm: render failed: {e:?}");
                 None
@@ -136,6 +175,21 @@ pub fn render(wm: &mut Wm) {
             eprintln!("luneo-wm: submit failed: {e}");
         }
     }
+    if wm.camera.flying() && !wm.anim_timer {
+        // The next flight frame one refresh after this one started (a fixed beat: render time
+        // doesn't add up into late frames).
+        wm.anim_timer = true;
+        let now = std::time::Instant::now();
+        let next = wm.frame_start.map_or(now + REFRESH, |t| t + REFRESH);
+        let wait = next.saturating_duration_since(now);
+        wm.frame_start = Some(next.max(now));
+        let _ = wm.handle.insert_source(Timer::from_duration(wait), |_, _, wm| {
+            wm.anim_timer = false;
+            wm.schedule_redraw();
+            TimeoutAction::Drop
+        });
+    }
+    let Some(b) = wm.backend.as_mut() else { return };
     // The host swaps without vsync: clients are paced at the refresh rate here, so one that
     // commits all the time cannot spin the loop.
     if b.frames_timer {
@@ -158,12 +212,96 @@ pub fn render(wm: &mut Wm) {
     });
 }
 
+/// A window's surfaces drawn at `zoom` around its top-left `at`.
+fn scaled(
+    elems: Vec<WaylandSurfaceRenderElement<GlesRenderer>>,
+    at: Point<i32, Physical>,
+    zoom: f64,
+) -> impl Iterator<Item = MapElement> {
+    elems.into_iter().map(move |e| MapElement::from(RescaleRenderElement::from_element(e, at, zoom)))
+}
+
+/// The render id of an island's card on the map (kept, so damage tracking sees the same card).
+fn card_id(map: &Option<crate::map::MapState>, island: u32) -> Id {
+    map.as_ref().and_then(|m| m.card_ids.lock().unwrap().entry(island).or_insert_with(Id::new).clone().into()).unwrap_or_else(Id::new)
+}
+
+/// What the map shows, front to back: top layers, a window being carried, the windows small and
+/// live, a card under each island, bottom layers.
+fn map_elements(wm: &mut Wm, renderer: &mut GlesRenderer) -> Vec<MapElement> {
+    let Some(output) = wm.output.clone() else { return Vec::new() };
+    let os = output.current_scale().fractional_scale();
+    let zoom = wm.camera.view.zoom;
+    let mut out: Vec<MapElement> = Vec::new();
+    // The layer map is a lock: take the layer elements first, then let go of it (zone() and
+    // to_screen() take it again).
+    let (top, bottom) = {
+        let layers = layer_map_for_output(&output);
+        let mut collect = |which: &[Layer]| {
+            let mut v: Vec<MapElement> = Vec::new();
+            for &l in which {
+                for layer in layers.layers_on(l).rev() {
+                    let Some(geo) = layers.layer_geometry(layer) else { continue };
+                    let loc = geo.loc.to_physical_precise_round(os);
+                    v.extend(
+                        layer
+                            .render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(renderer, loc, UScale::from(os), 1.0)
+                            .into_iter()
+                            .map(MapElement::from),
+                    );
+                }
+            }
+            v
+        };
+        (collect(&[Layer::Overlay, Layer::Top]), collect(&[Layer::Bottom, Layer::Background]))
+    };
+    out.extend(top);
+    let phys = |p: Point<f64, Logical>| Point::<i32, Physical>::from(((p.x * os).round() as i32, (p.y * os).round() as i32));
+    let drag = wm.map.as_ref().and_then(|m| m.drag.as_ref()).filter(|d| d.moved).and_then(|d| d.win.map(|w| (w, d.grab)));
+    if let Some((id, grab)) = drag {
+        if let Some(w) = wm.win(id) {
+            let world = crate::map::to_world(wm, wm.pointer_screen) + grab - w.window.geometry().loc.to_f64();
+            let at = phys(crate::map::to_screen(wm, world));
+            out.extend(scaled(w.window.render_elements(renderer, at, UScale::from(os), 0.9), at, zoom));
+        }
+    }
+    for window in wm.space.elements().rev() {
+        if drag.is_some_and(|(id, _)| wm.win(id).is_some_and(|w| &w.window == window)) {
+            continue;
+        }
+        let Some(loc) = wm.space.element_location(window) else { continue };
+        let world = (loc - window.geometry().loc).to_f64();
+        let at = phys(crate::map::to_screen(wm, world));
+        out.extend(scaled(window.render_elements(renderer, at, UScale::from(os), 1.0), at, zoom));
+    }
+    if wm.map.is_some() {
+        let pad = 60.0;
+        let selected = wm.map.as_ref().map_or(0, |m| m.selected);
+        for (i, isl) in wm.isles.islands.iter().enumerate() {
+            let Some(b) = isl.bounds(wm.isles.dims) else { continue };
+            let tl = crate::map::to_screen(wm, Point::from((b.x - pad, b.y - pad)));
+            let br = crate::map::to_screen(wm, Point::from((b.x + b.w + pad, b.y + b.h + pad)));
+            let (p0, p1) = (phys(tl), phys(br));
+            let rect = Rectangle::new(p0, (p1.x - p0.x, p1.y - p0.y).into());
+            let id = card_id(&wm.map, isl.id);
+            let color = if i == selected { [0.13, 0.14, 0.18, 1.0] } else { [0.075, 0.08, 0.10, 1.0] };
+            out.push(MapElement::from(SolidColorRenderElement::new(id, rect, CommitCounter::default(), color, Kind::Unspecified)));
+        }
+    }
+    out.extend(bottom);
+    out
+}
+
 fn send_frames(wm: &mut Wm) {
     let Some(output) = wm.output.clone() else { return };
     let now = wm.start.elapsed();
     let throttle = Some(Duration::from_millis(995));
+    // Windows out of view (other islands) draw about once a second; in the map all are in view.
+    let view = wm.space.output_geometry(&output).unwrap_or_default();
+    let all = wm.map.is_some() || wm.camera.view.zoom < 1.0;
     for window in wm.space.elements() {
-        window.send_frame(&output, now, throttle, |_, _| Some(output.clone()));
+        let seen = all || wm.space.element_bbox(window).is_some_and(|b| b.overlaps(view));
+        window.send_frame(&output, now, throttle, |_, _| seen.then(|| output.clone()));
     }
     let map = layer_map_for_output(&output);
     for layer in map.layers() {

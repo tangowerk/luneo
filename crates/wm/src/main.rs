@@ -2,8 +2,15 @@
 //! compositor, one output, windows side by side; luneod runs inside it as a client.
 
 mod backend;
+mod camera;
 mod input;
+mod isles;
+mod map;
+mod msg;
+mod proto;
 mod state;
+mod vptr;
+mod world;
 
 use std::io::Write;
 use std::time::Duration;
@@ -16,6 +23,7 @@ use smithay::wayland::socket::ListeningSocketSource;
 use state::Wm;
 
 const USAGE: &str = "usage: luneo-wm [--socket NAME] [--exec CMD]…
+       luneo-wm msg …   talk to a running luneo-wm (luneo-wm msg help)
 
   --socket NAME   Wayland socket name (default: the first free wayland-N)
   --exec CMD      start CMD (sh -c) inside luneo-wm once it listens; repeatable
@@ -30,6 +38,7 @@ fn main() {
         match a.as_str() {
             "--socket" => socket_name = args.next(),
             "--exec" => execs.extend(args.next()),
+            "msg" => std::process::exit(msg::main(args.collect())),
             "--version" | "-V" => {
                 println!("luneo-wm {}", env!("CARGO_PKG_VERSION"));
                 return;
@@ -69,6 +78,7 @@ fn run(socket_name: Option<String>, execs: Vec<String>) -> Result<(), String> {
         })
         .map_err(|e| e.to_string())?;
 
+    vptr::init(&dh);
     let mut wm = Wm::new(dh, handle, event_loop.get_signal(), socket.clone());
     backend::init(&mut wm, &mut event_loop)?;
 

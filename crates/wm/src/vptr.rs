@@ -1,0 +1,139 @@
+//! zwlr_virtual_pointer_v1: pointer input from clients (luneod's MCP mouse, `luneo-wm msg click`,
+//! tests). It takes the same way as the real pointer, map and bindings included. Open to every
+//! client for now, limited to luneod with W5 (like the virtual keyboard).
+
+use smithay::backend::input::{Axis, AxisSource, ButtonState};
+use smithay::input::pointer::AxisFrame;
+use smithay::output::Output;
+use smithay::reexports::wayland_protocols_wlr::virtual_pointer::v1::server::{
+    zwlr_virtual_pointer_manager_v1::{self, ZwlrVirtualPointerManagerV1},
+    zwlr_virtual_pointer_v1::{self, ZwlrVirtualPointerV1},
+};
+use smithay::reexports::wayland_server::protocol::wl_pointer;
+use smithay::reexports::wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, WEnum};
+use smithay::utils::Point;
+
+use crate::state::Wm;
+
+pub fn init(dh: &DisplayHandle) {
+    dh.create_global::<Wm, ZwlrVirtualPointerManagerV1, ()>(2, ());
+}
+
+/// One virtual pointer: its output and the axis frame being built.
+pub struct Vptr {
+    output: Option<Output>,
+    frame: std::sync::Mutex<Option<AxisFrame>>,
+}
+
+impl GlobalDispatch<ZwlrVirtualPointerManagerV1, ()> for Wm {
+    fn bind(
+        _wm: &mut Wm,
+        _dh: &DisplayHandle,
+        _client: &Client,
+        resource: New<ZwlrVirtualPointerManagerV1>,
+        _: &(),
+        init: &mut DataInit<'_, Wm>,
+    ) {
+        init.init(resource, ());
+    }
+}
+
+impl Dispatch<ZwlrVirtualPointerManagerV1, ()> for Wm {
+    fn request(
+        _wm: &mut Wm,
+        _client: &Client,
+        _resource: &ZwlrVirtualPointerManagerV1,
+        request: zwlr_virtual_pointer_manager_v1::Request,
+        _: &(),
+        _dh: &DisplayHandle,
+        init: &mut DataInit<'_, Wm>,
+    ) {
+        use zwlr_virtual_pointer_manager_v1::Request as R;
+        match request {
+            R::CreateVirtualPointer { id, .. } => {
+                init.init(id, Vptr { output: None, frame: Default::default() });
+            }
+            R::CreateVirtualPointerWithOutput { id, output, .. } => {
+                let output = output.as_ref().and_then(Output::from_resource);
+                init.init(id, Vptr { output, frame: Default::default() });
+            }
+            R::Destroy => {}
+            _ => {}
+        }
+    }
+}
+
+fn axis_of(a: WEnum<wl_pointer::Axis>) -> Axis {
+    match a {
+        WEnum::Value(wl_pointer::Axis::HorizontalScroll) => Axis::Horizontal,
+        _ => Axis::Vertical,
+    }
+}
+
+impl Dispatch<ZwlrVirtualPointerV1, Vptr> for Wm {
+    fn request(
+        wm: &mut Wm,
+        _client: &Client,
+        _resource: &ZwlrVirtualPointerV1,
+        request: zwlr_virtual_pointer_v1::Request,
+        data: &Vptr,
+        _dh: &DisplayHandle,
+        _init: &mut DataInit<'_, Wm>,
+    ) {
+        use zwlr_virtual_pointer_v1::Request as R;
+        let with_frame = |time: u32, f: &mut dyn FnMut(AxisFrame) -> AxisFrame| {
+            let mut g = data.frame.lock().unwrap();
+            let cur = g.take().unwrap_or_else(|| AxisFrame::new(time));
+            *g = Some(f(cur));
+        };
+        match request {
+            R::Motion { time, dx, dy } => {
+                let p = wm.pointer_screen + Point::from((dx, dy));
+                crate::input::pointer_to(wm, p, time);
+            }
+            R::MotionAbsolute { time, x, y, x_extent, y_extent } => {
+                // One output for now: absolute positions are in its area (W5: the bound output
+                // or the whole layout).
+                let _ = &data.output;
+                let Some(output) = wm.output.clone() else { return };
+                let Some(g) = wm.space.output_geometry(&output) else { return };
+                let fx = x as f64 / x_extent.max(1) as f64;
+                let fy = y as f64 / y_extent.max(1) as f64;
+                crate::input::pointer_to(wm, Point::from((fx * g.size.w as f64, fy * g.size.h as f64)), time);
+            }
+            R::Button { time, button, state } => {
+                let state = match state {
+                    WEnum::Value(wl_pointer::ButtonState::Pressed) => ButtonState::Pressed,
+                    _ => ButtonState::Released,
+                };
+                crate::input::pointer_button(wm, button, state, time);
+            }
+            R::Axis { time, axis, value } => {
+                with_frame(time, &mut |f| f.value(axis_of(axis), value));
+            }
+            R::AxisSource { axis_source } => {
+                let src = match axis_source {
+                    WEnum::Value(wl_pointer::AxisSource::Finger) => AxisSource::Finger,
+                    WEnum::Value(wl_pointer::AxisSource::Continuous) => AxisSource::Continuous,
+                    WEnum::Value(wl_pointer::AxisSource::WheelTilt) => AxisSource::WheelTilt,
+                    _ => AxisSource::Wheel,
+                };
+                with_frame(0, &mut |f| f.source(src));
+            }
+            R::AxisStop { time, axis } => {
+                with_frame(time, &mut |f| f.stop(axis_of(axis)));
+            }
+            R::AxisDiscrete { time, axis, value, discrete } => {
+                with_frame(time, &mut |f| f.value(axis_of(axis), value).v120(axis_of(axis), discrete * 120));
+            }
+            R::Frame => {
+                let frame = data.frame.lock().unwrap().take();
+                if let Some(f) = frame {
+                    crate::input::pointer_axis(wm, f);
+                }
+            }
+            R::Destroy => {}
+            _ => {}
+        }
+    }
+}

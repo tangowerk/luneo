@@ -1,0 +1,228 @@
+//! luneo_wm_v1, the private interface to luneod and its tools (protocols/luneo-wm-v1.xml).
+//!
+//! Changes collect in dirty sets on `Wm`; one idle callback sends them as a batch to every bound
+//! client, ending with `done`.
+
+use smithay::reexports::wayland_server::backend::GlobalId;
+use smithay::reexports::wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource};
+
+use crate::state::Wm;
+
+#[allow(non_upper_case_globals, non_camel_case_types, unused_imports, missing_docs, dead_code, clippy::all)]
+pub mod server {
+    use smithay::reexports::wayland_server;
+    use smithay::reexports::wayland_server::protocol::*;
+    pub mod __interfaces {
+        use smithay::reexports::wayland_server::backend as wayland_backend;
+        use smithay::reexports::wayland_server::protocol::__interfaces::*;
+        wayland_scanner::generate_interfaces!("../../protocols/luneo-wm-v1.xml");
+    }
+    use self::__interfaces::*;
+    wayland_scanner::generate_server_code!("../../protocols/luneo-wm-v1.xml");
+}
+
+use server::luneo_wm_v1::{self, LuneoWmV1};
+
+/// A key binding a client asked for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bind {
+    pub id: u32,
+    pub mods: u32,
+    pub keysym: u32,
+}
+
+pub const MOD_SHIFT: u32 = 1;
+pub const MOD_CTRL: u32 = 4;
+pub const MOD_ALT: u32 = 8;
+pub const MOD_SUPER: u32 = 64;
+
+pub struct Bound {
+    pub res: LuneoWmV1,
+    pub binds: Vec<Bind>,
+}
+
+pub struct Proto {
+    #[allow(dead_code)] // owns the global
+    global: GlobalId,
+    pub clients: Vec<Bound>,
+    scheduled: bool,
+}
+
+impl Proto {
+    pub fn new<D>(dh: &DisplayHandle) -> Proto
+    where
+        D: GlobalDispatch<LuneoWmV1, ()> + Dispatch<LuneoWmV1, ()> + 'static,
+    {
+        // Open to every client for now (tests use luneo-wm msg); limited to luneod with W5.
+        Proto { global: dh.create_global::<D, LuneoWmV1, ()>(1, ()), clients: Vec::new(), scheduled: false }
+    }
+}
+
+/// Something changed: the batch goes out at the next quiet moment.
+pub fn changed(wm: &mut Wm) {
+    if wm.proto.scheduled {
+        return;
+    }
+    wm.proto.scheduled = true;
+    wm.handle.insert_idle(|wm| {
+        wm.proto.scheduled = false;
+        flush(wm);
+    });
+}
+
+/// A finished flight, at once.
+pub fn flight(wm: &mut Wm, frames: u32, max_gap_ms: u32, duration_ms: u32) {
+    for c in &wm.proto.clients {
+        c.res.flight(frames, max_gap_ms, duration_ms);
+    }
+    changed(wm);
+}
+
+/// A binding fired.
+pub fn bind_pressed(wm: &mut Wm, client: usize, id: u32) {
+    if let Some(c) = wm.proto.clients.get(client) {
+        c.res.bind_pressed(id);
+        c.res.done();
+    }
+}
+
+pub fn map_state(wm: &mut Wm, open: bool) {
+    for c in &wm.proto.clients {
+        c.res.map_state(open as u32);
+    }
+    changed(wm);
+}
+
+fn send_islands(wm: &Wm, res: &LuneoWmV1) {
+    for (i, isl) in wm.isles.islands.iter().enumerate() {
+        res.island(isl.id, isl.name.clone(), i as u32 + 1);
+    }
+}
+
+fn send_window(wm: &Wm, res: &LuneoWmV1, id: u32) {
+    let Some(w) = wm.win(id).filter(|w| w.placed) else { return };
+    let island = wm.isles.island_of(id).map_or(0, |i| i.id);
+    res.window(id, w.app_id.clone(), w.title.clone(), w.pid, island);
+}
+
+fn send_place(wm: &Wm, res: &LuneoWmV1, id: u32) {
+    let Some(w) = wm.win(id).filter(|w| w.placed) else { return };
+    let Some(g) = wm.space.element_geometry(&w.window) else { return };
+    res.window_place(id, g.loc.x, g.loc.y, g.size.w, g.size.h);
+}
+
+fn send_focus(wm: &Wm, res: &LuneoWmV1) {
+    res.focus(wm.focused.unwrap_or(0), wm.island_now.unwrap_or(0));
+}
+
+fn send_camera(wm: &Wm, res: &LuneoWmV1) {
+    let Some(output) = &wm.output else { return };
+    let Some(g) = wm.space.output_geometry(output) else { return };
+    res.camera(output.name(), g.loc.x, g.loc.y, g.size.w, g.size.h);
+}
+
+fn flush(wm: &mut Wm) {
+    let windows: Vec<u32> = std::mem::take(&mut wm.windows_dirty).into_iter().collect();
+    let places: Vec<u32> = std::mem::take(&mut wm.places_dirty).into_iter().collect();
+    let closed = std::mem::take(&mut wm.closed);
+    let removed = std::mem::take(&mut wm.removed_islands);
+    // Islands renumber whenever one comes or goes: send them all.
+    let islands = std::mem::take(&mut wm.islands_dirty) || !removed.is_empty() || !windows.is_empty();
+    let focus = std::mem::take(&mut wm.focus_dirty);
+    let camera = std::mem::take(&mut wm.camera_dirty) && !wm.camera.flying();
+    if windows.is_empty() && places.is_empty() && closed.is_empty() && !islands && !focus && !camera {
+        return;
+    }
+    for c in &wm.proto.clients {
+        for id in &removed {
+            c.res.island_removed(*id);
+        }
+        if islands {
+            send_islands(wm, &c.res);
+        }
+        for id in &windows {
+            send_window(wm, &c.res, *id);
+        }
+        for id in &places {
+            send_place(wm, &c.res, *id);
+        }
+        for id in &closed {
+            c.res.window_closed(*id);
+        }
+        if focus {
+            send_focus(wm, &c.res);
+        }
+        if camera {
+            send_camera(wm, &c.res);
+        }
+        c.res.done();
+    }
+}
+
+impl GlobalDispatch<LuneoWmV1, ()> for Wm {
+    fn bind(wm: &mut Wm, _dh: &DisplayHandle, _client: &Client, resource: New<LuneoWmV1>, _: &(), init: &mut DataInit<'_, Wm>) {
+        let res = init.init(resource, ());
+        send_islands(wm, &res);
+        for w in wm.wins.iter().filter(|w| w.placed) {
+            send_window(wm, &res, w.id);
+            send_place(wm, &res, w.id);
+        }
+        send_focus(wm, &res);
+        send_camera(wm, &res);
+        res.map_state(wm.map.is_some() as u32);
+        res.done();
+        wm.proto.clients.push(Bound { res, binds: Vec::new() });
+    }
+}
+
+impl Dispatch<LuneoWmV1, ()> for Wm {
+    fn request(
+        wm: &mut Wm,
+        _client: &Client,
+        resource: &LuneoWmV1,
+        request: luneo_wm_v1::Request,
+        _: &(),
+        _dh: &DisplayHandle,
+        _init: &mut DataInit<'_, Wm>,
+    ) {
+        use luneo_wm_v1::Request as R;
+        match request {
+            R::Destroy => {}
+            R::FocusWindow { window } => {
+                if wm.map.is_some() {
+                    crate::map::land(wm, Some(window));
+                } else {
+                    wm.focus_id(window);
+                }
+            }
+            R::CloseWindow { window } => {
+                if let Some(t) = wm.win(window).and_then(|w| w.window.toplevel().cloned()) {
+                    t.send_close();
+                }
+            }
+            R::MoveWindow { window, island } => wm.move_to_island(window, &island),
+            R::Go { target } => wm.go(&target),
+            R::Swap { dir } => wm.swap(&dir),
+            R::Map { state } => crate::map::request(wm, state),
+            R::SetWindowSize { width, height } => {
+                wm.size_override = (width > 0 && height > 0).then_some((width, height));
+                wm.relayout();
+            }
+            R::Bind { id, mods, keysym } => {
+                if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {
+                    c.binds.retain(|b| b.id != id);
+                    c.binds.push(Bind { id, mods, keysym });
+                }
+            }
+            R::Unbind { id } => {
+                if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {
+                    c.binds.retain(|b| b.id != id);
+                }
+            }
+        }
+    }
+
+    fn destroyed(wm: &mut Wm, _client: smithay::reexports::wayland_server::backend::ClientId, resource: &LuneoWmV1, _: &()) {
+        wm.proto.clients.retain(|c| c.res.id() != resource.id());
+    }
+}

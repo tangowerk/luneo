@@ -12,3 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 smithay = { version = "0.7", default-features = false, features = ["backend_winit", "backend_egl", "renderer_gl", "wayland_frontend", "desktop", "use_system_lib"] }
+wayland-scanner = "0.31"
+wayland-backend = "0.3"
+wayland-client.workspace = true
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }

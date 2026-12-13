@@ -1,0 +1,357 @@
+//! `luneo-wm msg`: a small client of luneo_wm_v1 for scripts and tests (like hyprctl). Reads the
+//! state as JSON, sends requests, and moves a virtual pointer.
+
+use std::time::{Duration, Instant};
+
+use wayland_client::protocol::{wl_output, wl_pointer, wl_registry, wl_seat};
+use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, delegate_noop};
+use wayland_protocols_wlr::virtual_pointer::v1::client::{
+    zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1, zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
+};
+
+#[allow(non_upper_case_globals, non_camel_case_types, unused_imports, missing_docs, dead_code, clippy::all)]
+pub mod client {
+    use wayland_client;
+    use wayland_client::protocol::*;
+    pub mod __interfaces {
+        use wayland_client::protocol::__interfaces::*;
+        wayland_scanner::generate_interfaces!("../../protocols/luneo-wm-v1.xml");
+    }
+    use self::__interfaces::*;
+    wayland_scanner::generate_client_code!("../../protocols/luneo-wm-v1.xml");
+}
+
+use client::luneo_wm_v1::{self, LuneoWmV1};
+
+const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
+
+  state                 islands, windows, focus, camera as JSON (default)
+  watch                 print every event as a JSON line
+  focus ID | close ID   focus / close a window
+  move ID ISLAND        put a window on the island of that name
+  go l|r|u|d|next|prev|N
+  swap l|r|u|d          move the focused window one place
+  map 0|1|2             close / open / toggle the map
+  size W H              island window size (0 0: default)
+  pointer X Y           move the pointer (output px)
+  click X Y             left click
+  drag X1 Y1 X2 Y2 [MS] press, move in steps, release
+  scroll X Y DY         scroll at a point (DY > 0: down)
+
+--wait: after the command, wait until the camera rests (max 3 s), then print the state.";
+
+#[derive(Default, Clone)]
+struct Island {
+    id: u32,
+    name: String,
+    index: u32,
+}
+
+#[derive(Default, Clone)]
+struct Window {
+    id: u32,
+    app_id: String,
+    title: String,
+    pid: i32,
+    island: u32,
+    place: (i32, i32, i32, i32),
+}
+
+#[derive(Default)]
+struct State {
+    wm: Option<LuneoWmV1>,
+    vptr_mgr: Option<ZwlrVirtualPointerManagerV1>,
+    seat: Option<wl_seat::WlSeat>,
+    islands: Vec<Island>,
+    windows: Vec<Window>,
+    focus: (u32, u32),
+    camera: Option<(String, i32, i32, i32, i32)>,
+    map: bool,
+    /// Events since the last `done` (watch prints them).
+    batch: Vec<String>,
+    watch: bool,
+    cameras: u32,
+    flights: Vec<(u32, u32, u32)>,
+}
+
+fn esc(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    o.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+impl State {
+    fn json(&self) -> String {
+        let islands: Vec<String> = self
+            .islands
+            .iter()
+            .map(|i| format!("{{\"id\":{},\"name\":{},\"index\":{}}}", i.id, esc(&i.name), i.index))
+            .collect();
+        let windows: Vec<String> = self
+            .windows
+            .iter()
+            .map(|w| {
+                format!(
+                    "{{\"id\":{},\"app_id\":{},\"title\":{},\"pid\":{},\"island\":{},\"x\":{},\"y\":{},\"w\":{},\"h\":{}}}",
+                    w.id,
+                    esc(&w.app_id),
+                    esc(&w.title),
+                    w.pid,
+                    w.island,
+                    w.place.0,
+                    w.place.1,
+                    w.place.2,
+                    w.place.3
+                )
+            })
+            .collect();
+        let camera = self.camera.as_ref().map_or("null".into(), |(o, x, y, w, h)| {
+            format!("{{\"output\":{},\"x\":{x},\"y\":{y},\"w\":{w},\"h\":{h}}}", esc(o))
+        });
+        let flight = self.flights.last().map_or("null".into(), |(f, g, d)| {
+            format!("{{\"frames\":{f},\"max_gap_ms\":{g},\"duration_ms\":{d}}}")
+        });
+        format!(
+            "{{\"islands\":[{}],\"windows\":[{}],\"focus\":{{\"window\":{},\"island\":{}}},\"camera\":{camera},\"map\":{},\"flight\":{flight}}}",
+            islands.join(","),
+            windows.join(","),
+            self.focus.0,
+            self.focus.1,
+            self.map
+        )
+    }
+}
+
+impl Dispatch<wl_registry::WlRegistry, ()> for State {
+    fn event(
+        st: &mut State,
+        registry: &wl_registry::WlRegistry,
+        event: wl_registry::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<State>,
+    ) {
+        if let wl_registry::Event::Global { name, interface, version } = event {
+            match interface.as_str() {
+                "luneo_wm_v1" => st.wm = Some(registry.bind(name, version.min(1), qh, ())),
+                "zwlr_virtual_pointer_manager_v1" => st.vptr_mgr = Some(registry.bind(name, version.min(2), qh, ())),
+                "wl_seat" if st.seat.is_none() => st.seat = Some(registry.bind(name, 1, qh, ())),
+                _ => {}
+            }
+        }
+    }
+}
+
+delegate_noop!(State: ignore wl_seat::WlSeat);
+delegate_noop!(State: ignore wl_output::WlOutput);
+delegate_noop!(State: ZwlrVirtualPointerManagerV1);
+delegate_noop!(State: ZwlrVirtualPointerV1);
+
+impl Dispatch<LuneoWmV1, ()> for State {
+    fn event(st: &mut State, _: &LuneoWmV1, event: luneo_wm_v1::Event, _: &(), _: &Connection, _: &QueueHandle<State>) {
+        use luneo_wm_v1::Event as E;
+        let line = match &event {
+            E::Island { id, name, index } => format!("{{\"event\":\"island\",\"id\":{id},\"name\":{},\"index\":{index}}}", esc(name)),
+            E::IslandRemoved { id } => format!("{{\"event\":\"island_removed\",\"id\":{id}}}"),
+            E::Window { id, app_id, title, pid, island } => format!(
+                "{{\"event\":\"window\",\"id\":{id},\"app_id\":{},\"title\":{},\"pid\":{pid},\"island\":{island}}}",
+                esc(app_id),
+                esc(title)
+            ),
+            E::WindowPlace { id, x, y, width, height } => {
+                format!("{{\"event\":\"window_place\",\"id\":{id},\"x\":{x},\"y\":{y},\"w\":{width},\"h\":{height}}}")
+            }
+            E::WindowClosed { id } => format!("{{\"event\":\"window_closed\",\"id\":{id}}}"),
+            E::Focus { window, island } => format!("{{\"event\":\"focus\",\"window\":{window},\"island\":{island}}}"),
+            E::Camera { output, x, y, width, height } => format!(
+                "{{\"event\":\"camera\",\"output\":{},\"x\":{x},\"y\":{y},\"w\":{width},\"h\":{height}}}",
+                esc(output)
+            ),
+            E::Flight { frames, max_gap_ms, duration_ms } => {
+                format!("{{\"event\":\"flight\",\"frames\":{frames},\"max_gap_ms\":{max_gap_ms},\"duration_ms\":{duration_ms}}}")
+            }
+            E::MapState { open } => format!("{{\"event\":\"map_state\",\"open\":{}}}", *open != 0),
+            E::BindPressed { id } => format!("{{\"event\":\"bind_pressed\",\"id\":{id}}}"),
+            E::Done => String::new(),
+        };
+        match event {
+            E::Island { id, name, index } => match st.islands.iter_mut().find(|i| i.id == id) {
+                Some(i) => {
+                    i.name = name;
+                    i.index = index;
+                }
+                None => st.islands.push(Island { id, name, index }),
+            },
+            E::IslandRemoved { id } => st.islands.retain(|i| i.id != id),
+            E::Window { id, app_id, title, pid, island } => {
+                let w = match st.windows.iter_mut().find(|w| w.id == id) {
+                    Some(w) => w,
+                    None => {
+                        st.windows.push(Window { id, ..Default::default() });
+                        st.windows.last_mut().unwrap()
+                    }
+                };
+                w.app_id = app_id;
+                w.title = title;
+                w.pid = pid;
+                w.island = island;
+            }
+            E::WindowPlace { id, x, y, width, height } => {
+                if let Some(w) = st.windows.iter_mut().find(|w| w.id == id) {
+                    w.place = (x, y, width, height);
+                }
+            }
+            E::WindowClosed { id } => st.windows.retain(|w| w.id != id),
+            E::Focus { window, island } => st.focus = (window, island),
+            E::Camera { output, x, y, width, height } => {
+                st.camera = Some((output, x, y, width, height));
+                st.cameras += 1;
+            }
+            E::Flight { frames, max_gap_ms, duration_ms } => st.flights.push((frames, max_gap_ms, duration_ms)),
+            E::MapState { open } => st.map = open != 0,
+            E::Done => {
+                if st.watch {
+                    for l in st.batch.drain(..) {
+                        println!("{l}");
+                    }
+                    println!("{{\"event\":\"done\"}}");
+                }
+                st.islands.sort_by_key(|i| i.index);
+            }
+            _ => {}
+        }
+        if st.watch && !line.is_empty() {
+            st.batch.push(line);
+        }
+    }
+}
+
+fn num<T: std::str::FromStr>(a: Option<&String>) -> Result<T, String> {
+    a.ok_or("missing argument")?.parse().map_err(|_| "bad number".to_string())
+}
+
+const BTN_LEFT: u32 = 0x110;
+
+pub fn main(args: Vec<String>) -> i32 {
+    match run(args) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("luneo-wm msg: {e}");
+            1
+        }
+    }
+}
+
+fn now_ms(t0: Instant) -> u32 {
+    t0.elapsed().as_millis() as u32
+}
+
+fn run(mut args: Vec<String>) -> Result<(), String> {
+    let wait = args.first().is_some_and(|a| a == "--wait");
+    if wait {
+        args.remove(0);
+    }
+    let cmd = args.first().cloned().unwrap_or_else(|| "state".into());
+    if cmd == "help" || cmd == "--help" || cmd == "-h" {
+        println!("{HELP}");
+        return Ok(());
+    }
+    let conn = Connection::connect_to_env().map_err(|e| format!("no Wayland display: {e}"))?;
+    let mut queue: EventQueue<State> = conn.new_event_queue();
+    let qh = queue.handle();
+    conn.display().get_registry(&qh, ());
+    let mut st = State { watch: cmd == "watch", ..Default::default() };
+    queue.roundtrip(&mut st).map_err(|e| e.to_string())?;
+    let wm = st.wm.clone().ok_or("this compositor has no luneo_wm_v1 (not luneo-wm?)")?;
+    queue.roundtrip(&mut st).map_err(|e| e.to_string())?;
+    let a = |i: usize| args.get(i);
+    let t0 = Instant::now();
+    let cameras = st.cameras;
+    match cmd.as_str() {
+        "state" => {}
+        "watch" => loop {
+            queue.blocking_dispatch(&mut st).map_err(|e| e.to_string())?;
+        },
+        "focus" => wm.focus_window(num(a(1))?),
+        "close" => wm.close_window(num(a(1))?),
+        "move" => wm.move_window(num(a(1))?, a(2).ok_or("missing island")?.clone()),
+        "go" => wm.go(a(1).ok_or("missing target")?.clone()),
+        "swap" => wm.swap(a(1).ok_or("missing direction")?.clone()),
+        "map" => wm.map(num(a(1))?),
+        "size" => wm.set_window_size(num(a(1))?, num(a(2))?),
+        "pointer" | "click" | "drag" | "scroll" => {
+            let mgr = st.vptr_mgr.clone().ok_or("no virtual pointer")?;
+            let (_, _, _, w, h) = st.camera.clone().ok_or("no camera yet")?;
+            let p: ZwlrVirtualPointerV1 = mgr.create_virtual_pointer(st.seat.as_ref(), &qh, ());
+            let to = |x: f64, y: f64| {
+                p.motion_absolute(now_ms(t0), x.max(0.0) as u32, y.max(0.0) as u32, w as u32, h as u32);
+                p.frame();
+            };
+            let flush = |q: &mut EventQueue<State>, st: &mut State| q.roundtrip(st).map_err(|e| e.to_string());
+            match cmd.as_str() {
+                "pointer" => to(num(a(1))?, num(a(2))?),
+                "click" => {
+                    to(num(a(1))?, num(a(2))?);
+                    p.button(now_ms(t0), BTN_LEFT, wl_pointer::ButtonState::Pressed);
+                    p.frame();
+                    flush(&mut queue, &mut st)?;
+                    std::thread::sleep(Duration::from_millis(30));
+                    p.button(now_ms(t0), BTN_LEFT, wl_pointer::ButtonState::Released);
+                    p.frame();
+                }
+                "drag" => {
+                    let (x1, y1, x2, y2): (f64, f64, f64, f64) = (num(a(1))?, num(a(2))?, num(a(3))?, num(a(4))?);
+                    let ms: u64 = a(5).map_or(Ok(300), |_| num(a(5)))?;
+                    to(x1, y1);
+                    p.button(now_ms(t0), BTN_LEFT, wl_pointer::ButtonState::Pressed);
+                    p.frame();
+                    flush(&mut queue, &mut st)?;
+                    let steps = (ms / 16).max(2);
+                    for i in 1..=steps {
+                        let t = i as f64 / steps as f64;
+                        to(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t);
+                        flush(&mut queue, &mut st)?;
+                        std::thread::sleep(Duration::from_millis(16));
+                    }
+                    p.button(now_ms(t0), BTN_LEFT, wl_pointer::ButtonState::Released);
+                    p.frame();
+                }
+                _ => {
+                    to(num(a(1))?, num(a(2))?);
+                    let dy: f64 = num(a(3))?;
+                    p.axis_source(wl_pointer::AxisSource::Wheel);
+                    p.axis(now_ms(t0), wl_pointer::Axis::VerticalScroll, dy);
+                    p.frame();
+                }
+            }
+            flush(&mut queue, &mut st)?;
+            p.destroy();
+        }
+        c => return Err(format!("unknown command {c:?} (luneo-wm msg help)")),
+    }
+    queue.roundtrip(&mut st).map_err(|e| e.to_string())?;
+    if wait {
+        // A camera event comes when a flight landed (or right away when nothing flew).
+        let end = Instant::now() + Duration::from_secs(3);
+        std::thread::sleep(Duration::from_millis(30));
+        queue.roundtrip(&mut st).map_err(|e| e.to_string())?;
+        while st.cameras == cameras && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+            queue.roundtrip(&mut st).map_err(|e| e.to_string())?;
+        }
+    }
+    if cmd == "state" || wait {
+        println!("{}", st.json());
+    }
+    Ok(())
+}
