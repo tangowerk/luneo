@@ -256,6 +256,10 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
     push("yt-dlp", "Programs", "yt-dlp", "music mode search", opt(has("yt-dlp")), String::new(), Some("yt-dlp"));
     if has("pacman") {
         push("checkupdates", "Programs", "checkupdates", "Setup → System updates lists waiting updates", opt(has("checkupdates")), String::new(), Some("pacman-contrib"));
+        if has("checkupdates") {
+            // pacman-contrib lists it as the optdepend "for checkupdates" (1.13).
+            push("fakeroot", "Programs", "fakeroot", "checkupdates syncs its database copy with it", opt(has("fakeroot")), String::new(), Some("fakeroot"));
+        }
     }
     push("pdftoppm", "Programs", "poppler", "PDFs in the chats media viewer", opt(has("pdftoppm") && has("pdfinfo")), String::new(), Some("poppler"));
     push("claude", "Programs", "Claude Code", "the panel AI and agents", opt(has("claude")), if has("claude") { String::new() } else { "see claude.ai/code".into() }, None);

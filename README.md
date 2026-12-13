@@ -298,8 +298,8 @@ Video in fullscreen (Wayland idle inhibitors), `org.freedesktop.ScreenSaver.Inhi
 `luneo awake` hold lock and suspend; logind `idle` inhibitors (downloads, builds) hold only the
 suspend.
 
-System updates (Setup → System updates): `checkupdates` (package `pacman-contrib`, the page
-offers it) looks for updates without root, every 6 h, a minute after a resume, never on the
+System updates (Setup → System updates): `checkupdates` (packages `pacman-contrib` and `fakeroot`,
+the page offers them) looks for updates without root, every 6 h, a minute after a resume, never on the
 power-saver profile. A new set of updates puts one quiet entry into the panel's feed (no
 toast). "Update the system" opens a terminal with `pkexec pacman -Syu`: pacman's questions stay
 yours, nothing runs with `--noconfirm`. With `yay` or `paru` installed the page also lists AUR

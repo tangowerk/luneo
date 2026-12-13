@@ -31,6 +31,16 @@ use crate::app::App;
 use crate::items::unix_now;
 
 const ITEM: &str = "luneo:updates";
+/// The restart hint: its own item, untouched by the count logic; stays until dismissed or reboot.
+const ITEM_RESTART: &str = "luneo:updates-restart";
+/// Hard limit for checkupdates and the AUR query (`timeout`), and when luneod stops waiting.
+const CHECK_TIMEOUT_S: u64 = 120;
+/// How often a running update's files are looked at.
+const RUN_POLL: Duration = Duration::from_secs(2);
+/// The terminal must start the script within this long, else the start failed.
+const RUN_START_S: u64 = 60;
+/// After this long without an end the update counts as "still running?": a new start is allowed.
+const RUN_STALE_S: u64 = 6 * 3600;
 /// How often the timer looks whether a check is due.
 const TICK: Duration = Duration::from_secs(300);
 /// Opening the page checks again after this long.
@@ -63,16 +73,32 @@ pub struct State {
     /// `checkupdates` is installed (None: not looked yet).
     pub tool: Option<bool>,
     pub checking: bool,
+    /// When the running check started (a hung one is given up after [`CHECK_TIMEOUT_S`]).
+    checking_since: u64,
+    /// Generation of the running check: a late answer of a given-up check is dropped.
+    check_gen: u64,
     pub error: Option<String>,
     pub aur_error: Option<String>,
     /// Unix seconds of the last finished check.
     pub checked: u64,
     pub running: Option<Run>,
+    /// The running update: its files and start time.
+    job: Option<Job>,
     /// Packages updated since boot that want a restart (kernel, systemd, mesa, Hyprland …).
     pub restart: Vec<String>,
     resumed_at: Option<u64>,
     loaded: bool,
     file: Saved,
+}
+
+/// A started update, tracked by the files its script writes (the terminal's pid says nothing:
+/// single-instance terminals hand the window to a server and exit at once).
+struct Job {
+    run: Run,
+    before: Vec<Pkg>,
+    status: PathBuf,
+    pid: PathBuf,
+    started: u64,
 }
 
 /// `~/.local/state/luneo/updates.json`.
@@ -200,8 +226,37 @@ fn helper_from(has: impl Fn(&str) -> bool) -> Option<&'static str> {
     HELPERS.iter().copied().find(|h| has(h))
 }
 
+/// Packages checkupdates needs that are missing (pacman-contrib; fakeroot, its optdepend "for
+/// checkupdates", which it runs to sync its database copy).
+pub fn tool_missing() -> Vec<&'static str> {
+    let mut v = Vec::new();
+    if !crate::spawn::has("checkupdates") {
+        v.push("pacman-contrib");
+    }
+    if !crate::spawn::has("fakeroot") {
+        v.push("fakeroot");
+    }
+    v
+}
+
 pub fn tool() -> bool {
-    crate::spawn::has("checkupdates")
+    tool_missing().is_empty()
+}
+
+/// `cmd` under `timeout` (killed 10 s after the TERM) when coreutils' timeout is there.
+fn limited(cmd: &str) -> Command {
+    if crate::spawn::has("timeout") {
+        let mut c = Command::new("timeout");
+        c.args(["-k", "10", &CHECK_TIMEOUT_S.to_string(), cmd]);
+        c
+    } else {
+        Command::new(cmd)
+    }
+}
+
+/// Exit code 124: `timeout` ended it.
+fn timed_out(o: &std::process::Output) -> bool {
+    matches!(o.status.code(), Some(124 | 137))
 }
 
 fn cache_db() -> PathBuf {
@@ -229,9 +284,10 @@ fn run_check(aur: Option<&'static str>) -> Found {
     } else {
         let db = cache_db();
         let _ = std::fs::create_dir_all(&db);
-        let out = Command::new("checkupdates").arg("--nocolor").env("CHECKUPDATES_DB", &db).stdin(Stdio::null()).output();
+        let out = limited("checkupdates").arg("--nocolor").env("CHECKUPDATES_DB", &db).stdin(Stdio::null()).output();
         match out {
             Err(e) => Err(format!("checkupdates: {e}")),
+            Ok(o) if timed_out(&o) => Err(format!("check timed out after {CHECK_TIMEOUT_S} s (network?)")),
             // 2: nothing to update.
             Ok(o) if o.status.code() == Some(2) => Ok(Vec::new()),
             Ok(o) if !o.status.success() => {
@@ -257,9 +313,10 @@ fn run_check(aur: Option<&'static str>) -> Found {
 
 fn run_check_aur_part(aur: Option<&'static str>) -> Option<Result<Vec<Pkg>, String>> {
     aur.map(|h| {
-        let out = Command::new(h).arg("-Qua").stdin(Stdio::null()).output();
+        let out = limited(h).arg("-Qua").stdin(Stdio::null()).output();
         match out {
             Err(e) => Err(format!("{h}: {e}")),
+            Ok(o) if timed_out(&o) => Err(format!("{h} -Qua timed out after {CHECK_TIMEOUT_S} s")),
             Ok(o) => {
                 let v = parse(&String::from_utf8_lossy(&o.stdout), "aur");
                 // pacman's -Qu style: exit 1 with no output means "nothing to update".
@@ -279,16 +336,40 @@ pub enum Why {
 
 pub fn check(app: &mut App, why: Why) {
     load_file(app);
+    give_up_hung_check(app);
     if app.core.updates.checking {
         return;
     }
-    app.core.updates.checking = true;
+    let u = &mut app.core.updates;
+    u.checking = true;
+    u.checking_since = unix_now();
+    u.check_gen += 1;
+    let gen_ = u.check_gen;
     let aur = if app.core.config.updates.aur { helper() } else { None };
-    crate::setup_ai::background(app, move || run_check(aur), move |app, found| finished(app, found, why));
+    crate::setup_ai::background(app, move || run_check(aur), move |app, found| finished(app, found, why, gen_));
 }
 
-fn finished(app: &mut App, f: Found, why: Why) {
+/// Whether a check that started at `since` is hung at `now` (both programs run under `timeout`,
+/// so this only catches a stuck thread or a missing `timeout`).
+pub fn hung(since: u64, now: u64) -> bool {
+    now.saturating_sub(since) > CHECK_TIMEOUT_S * 2 + 30
+}
+
+fn give_up_hung_check(app: &mut App) {
     let u = &mut app.core.updates;
+    if u.checking && hung(u.checking_since, unix_now()) {
+        u.checking = false;
+        u.error = Some("check timed out".into());
+        // A late answer of that check is dropped.
+        u.check_gen += 1;
+    }
+}
+
+fn finished(app: &mut App, f: Found, why: Why, gen_: u64) {
+    let u = &mut app.core.updates;
+    if gen_ != u.check_gen {
+        return;
+    }
     u.checking = false;
     u.tool = Some(f.tool);
     match f.pkgs {
@@ -348,9 +429,9 @@ fn item_text(app: &App) -> (String, String) {
     (title, format!("{}. Setup → System updates.", parts.join(", ")))
 }
 
-fn put_item(app: &mut App, title: String, body: String) {
+fn put_item(app: &mut App, id: &str, title: String, body: String) {
     let item = crate::items::Item {
-        id: ITEM.into(),
+        id: id.into(),
         kind: crate::items::Kind::Notice,
         source: "updates".into(),
         title,
@@ -376,17 +457,17 @@ fn feed(app: &mut App, why: Why) {
     let fresh = now.iter().any(|k| !known.contains(k));
     let shown = app.core.items.get(ITEM).is_some();
     if now.is_empty() {
-        if shown && app.core.updates.restart.is_empty() {
+        if shown {
             app.core.items.remove(ITEM);
             app.items_changed(None);
         }
     } else if fresh && why == Why::Timer && app.core.config.updates.notify {
         let (t, b) = item_text(app);
-        put_item(app, t, b);
+        put_item(app, ITEM, t, b);
     } else if shown {
         let (t, b) = item_text(app);
         if app.core.items.get(ITEM).is_some_and(|i| i.title != t || i.body != b) {
-            put_item(app, t, b);
+            put_item(app, ITEM, t, b);
         }
     }
     app.core.updates.file.notified = now.into_iter().collect();
@@ -422,6 +503,7 @@ pub fn due(now: u64, checked: u64, hours: u32, resumed: Option<u64>) -> bool {
 }
 
 fn tick(app: &mut App) {
+    give_up_hung_check(app);
     let u = &app.core.updates;
     if u.checking || u.running.is_some() || !due(unix_now(), u.checked, app.core.config.updates.interval_hours, u.resumed_at) {
         return;
@@ -443,9 +525,11 @@ fn tick(app: &mut App) {
 // ---------------------------------------------------------------------------------------------
 // Running the update
 
-fn status_file() -> PathBuf {
+/// The files a running update's script writes: its exit code, and its shell's pid at the start.
+fn job_files() -> (PathBuf, PathBuf) {
     let rt = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    rt.join(format!("luneo-update-{}.status", std::process::id()))
+    let base = format!("luneo-update-{}", std::process::id());
+    (rt.join(format!("{base}.status")), rt.join(format!("{base}.pid")))
 }
 
 fn quote(s: &str) -> String {
@@ -463,7 +547,7 @@ pub fn command(run: Run, helper: &str) -> Vec<String> {
 
 /// The shell line the terminal runs: a heading, the command, its exit code into `status`, and a
 /// pause so the user reads the end.
-fn script(run: Run, helper: &str, status: &std::path::Path) -> String {
+fn script(run: Run, helper: &str, status: &std::path::Path, pid: &std::path::Path) -> String {
     let cmd = command(run, helper).iter().map(|w| quote(w)).collect::<Vec<_>>().join(" ");
     let head = match run {
         Run::System => format!(
@@ -474,17 +558,20 @@ fn script(run: Run, helper: &str, status: &std::path::Path) -> String {
         ),
     };
     format!(
-        "printf '\\033]2;luneo: updates\\007'; {head}; echo; {cmd}; s=$?; echo $s > {st}; echo; \
+        "echo $$ > {pf}; printf '\\033]2;luneo: updates\\007'; {head}; echo; {cmd}; s=$?; echo $s > {st}; echo; \
          if [ $s = 0 ]; then echo 'Done.'; else echo \"Ended with exit code $s.\"; fi; \
          printf 'Press Enter to close this window. '; read _",
-        st = quote(&status.to_string_lossy())
+        st = quote(&status.to_string_lossy()),
+        pf = quote(&pid.to_string_lossy())
     )
 }
 
 /// Whether `run` can start now; Ok: the AUR helper (empty for the system update).
 pub fn ready(app: &mut App, run: Run) -> Result<&'static str, String> {
     load_file(app);
-    if app.core.updates.running.is_some() {
+    if let Some(j) = &app.core.updates.job
+        && unix_now().saturating_sub(j.started) < RUN_STALE_S
+    {
         return Err("an update runs already: finish it in its terminal".into());
     }
     if crate::guest() && std::env::var_os("LUNEO_UPDATES_TEST").is_none() {
@@ -520,15 +607,18 @@ pub fn ready(app: &mut App, run: Run) -> Result<&'static str, String> {
 /// Opens the terminal with the update. Err: why not (shown as a note).
 pub fn run(app: &mut App, run: Run) -> Result<(), String> {
     let h = ready(app, run)?;
-    let status = status_file();
+    let (status, pid) = job_files();
     let _ = std::fs::remove_file(&status);
-    let term = crate::spawn::terminal_argv(&["sh".into(), "-c".into(), script(run, h, &status)]);
+    let _ = std::fs::remove_file(&pid);
+    let term = crate::spawn::terminal_argv(&["sh".into(), "-c".into(), script(run, h, &status, &pid)]);
     // Its own scope: a luneod restart must not take a running pacman with it.
     let argv = if crate::spawn::uwsm() {
         crate::spawn::session_argv(&term)
     } else if crate::spawn::has("systemd-run") {
         let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
-        let mut v: Vec<String> = ["systemd-run", "--user", "--scope", "--quiet", "--collect"].iter().map(|s| s.to_string()).collect();
+        // No `$` expansion by systemd-run (it turned the script's `$$` into `$`).
+        let mut v: Vec<String> =
+            ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--expand-environment=no"].iter().map(|s| s.to_string()).collect();
         v.push(format!("--unit=app-luneo-update-{nonce:08x}"));
         v.push("--".into());
         v.extend(term);
@@ -540,9 +630,77 @@ pub fn run(app: &mut App, run: Run) -> Result<(), String> {
         Run::System => app.core.updates.pkgs.clone(),
         Run::Aur => app.core.updates.aur.clone(),
     };
-    crate::spawn::spawn(app, &argv, Some(Box::new(move |app: &mut App, _code| ended(app, run, before, &status))))?;
+    // The terminal's own exit says nothing (single-instance terminals exit at once): the
+    // script's files tell when the update ends.
+    crate::spawn::spawn(app, &argv, None)?;
+    let had_job = app.core.updates.job.is_some();
+    app.core.updates.job = Some(Job { run, before, status, pid, started: unix_now() });
     app.core.updates.running = Some(run);
+    if !had_job {
+        let r = app.handle().insert_source(Timer::from_duration(RUN_POLL), |_, _, app: &mut App| {
+            if poll_job(app) { TimeoutAction::ToDuration(RUN_POLL) } else { TimeoutAction::Drop }
+        });
+        if let Err(e) = r {
+            eprintln!("luneod: update not watched: {e}");
+        }
+    }
     Ok(())
+}
+
+/// What the script's files say about a job.
+#[derive(Debug, PartialEq, Eq)]
+pub enum JobState {
+    Running,
+    /// Ended with this exit code.
+    Done(i32),
+    /// The script's shell is gone without an exit code (window closed).
+    Closed,
+    /// The script never started (terminal failed).
+    NotStarted,
+    /// Running for longer than [`RUN_STALE_S`]: maybe forgotten; a new start is allowed.
+    Stale,
+}
+
+/// `code`: the status file's content; `pid_alive`: None while the pid file is missing.
+pub fn job_state(code: Option<&str>, pid_alive: Option<bool>, age_s: u64) -> JobState {
+    if let Some(c) = code.and_then(|c| c.trim().parse::<i32>().ok()) {
+        return JobState::Done(c);
+    }
+    match pid_alive {
+        Some(false) => JobState::Closed,
+        None if age_s > RUN_START_S => JobState::NotStarted,
+        _ if age_s > RUN_STALE_S => JobState::Stale,
+        _ => JobState::Running,
+    }
+}
+
+fn alive(pid_file: &std::path::Path) -> Option<bool> {
+    let pid: i32 = std::fs::read_to_string(pid_file).ok()?.trim().parse().ok()?;
+    // SAFETY: signal 0 only checks the process exists.
+    let r = unsafe { libc::kill(pid, 0) };
+    Some(r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
+}
+
+/// Timer while an update runs. False: stop polling.
+fn poll_job(app: &mut App) -> bool {
+    let Some(j) = &app.core.updates.job else { return false };
+    let code = std::fs::read_to_string(&j.status).ok();
+    let st = job_state(code.as_deref(), alive(&j.pid), unix_now().saturating_sub(j.started));
+    match st {
+        JobState::Running => true,
+        // Keep watching: it may still end; a new start is allowed meanwhile.
+        JobState::Stale => {
+            app.core.updates.running = None;
+            true
+        }
+        _ => {
+            let Some(j) = app.core.updates.job.take() else { return false };
+            let _ = std::fs::remove_file(&j.status);
+            let _ = std::fs::remove_file(&j.pid);
+            ended(app, j.run, j.before, st);
+            false
+        }
+    }
 }
 
 pub fn confirm_aur(app: &mut App) {
@@ -555,11 +713,13 @@ pub fn aur_confirmed(app: &App) -> bool {
     app.core.updates.file.aur_ok
 }
 
-/// The terminal closed: read the exit code, note what wants a restart, check again.
-fn ended(app: &mut App, run: Run, before: Vec<Pkg>, status: &std::path::Path) {
+/// The update ended: note what wants a restart, check again.
+fn ended(app: &mut App, run: Run, before: Vec<Pkg>, st: JobState) {
     app.core.updates.running = None;
-    let code = std::fs::read_to_string(status).ok().and_then(|s| s.trim().parse::<i32>().ok());
-    let _ = std::fs::remove_file(status);
+    let code = match st {
+        JobState::Done(c) => Some(c),
+        _ => None,
+    };
     if code == Some(0) {
         let mut r = app.core.updates.restart.clone();
         for p in before.iter().filter(|p| wants_restart(&p.name)) {
@@ -572,15 +732,21 @@ fn ended(app: &mut App, run: Run, before: Vec<Pkg>, status: &std::path::Path) {
     if run == Run::System && kernel_replaced() && !app.core.updates.restart.iter().any(|n| n == "linux" || n.starts_with("linux-")) {
         app.core.updates.restart.push("linux".into());
     }
-    let msg = match code {
-        Some(0) => "update done".to_string(),
-        Some(c) => format!("the update ended with exit code {c}"),
-        None => "the update window closed before the update finished".to_string(),
+    let msg = match st {
+        JobState::Done(0) => "update done".to_string(),
+        JobState::Done(c) => format!("the update ended with exit code {c}"),
+        JobState::NotStarted => "the terminal didn't start the update".to_string(),
+        _ => "the update window closed before the update finished".to_string(),
     };
+    eprintln!("luneod: {msg}");
     crate::setup::note(app, &msg, code != Some(0));
+    let had = app.core.items.get(ITEM_RESTART).map(|i| i.body.clone());
     if !app.core.updates.restart.is_empty() {
         let names = app.core.updates.restart.join(", ");
-        put_item(app, "Restart recommended".into(), format!("Updated {names}: the new versions run after a restart."));
+        let body = format!("Updated {names}: the new versions run after a restart.");
+        if had.as_deref() != Some(body.as_str()) {
+            put_item(app, ITEM_RESTART, "Restart recommended".into(), body);
+        }
     }
     save(app);
     check(app, Why::Page);
@@ -600,6 +766,8 @@ pub fn state(app: &App) -> Json {
         "pkgs": u.pkgs,
         "aur": u.aur,
         "running": u.running,
+        "job": u.job.as_ref().map(|j| json!({ "run": j.run, "started": j.started, "status": j.status, "pid": j.pid })),
+        "missing": tool_missing(),
         "restart": u.restart,
         "aur_confirmed": u.file.aur_ok,
         "notified": u.file.notified.len(),
@@ -657,12 +825,12 @@ mod tests {
             assert_eq!(c[0], h);
             assert!(!c.iter().any(|w| w.contains("noconfirm")), "{c:?}");
             assert!(!c.iter().any(|w| w == "pkexec" || w == "sudo"), "{c:?}");
-            let s = script(Run::Aur, h, std::path::Path::new("/tmp/x.status"));
+            let s = script(Run::Aur, h, std::path::Path::new("/tmp/x.status"), std::path::Path::new("/tmp/x.pid"));
             assert!(!s.contains("noconfirm") && !s.contains("pkexec") && !s.contains("sudo"), "{s}");
         }
         let sys = command(Run::System, "");
         assert_eq!(sys, ["pkexec", "pacman", "-Syu"]);
-        assert!(!script(Run::System, "", std::path::Path::new("/tmp/x")).contains("noconfirm"));
+        assert!(!script(Run::System, "", std::path::Path::new("/tmp/x"), std::path::Path::new("/tmp/p")).contains("noconfirm"));
     }
 
     #[test]
@@ -676,7 +844,25 @@ mod tests {
 
     #[test]
     fn script_quotes_the_status_path() {
-        let s = script(Run::System, "", std::path::Path::new("/run/user/1000/it's.status"));
+        let s = script(Run::System, "", std::path::Path::new("/run/user/1000/it's.status"), std::path::Path::new("/run/p"));
         assert!(s.contains("echo $s > '/run/user/1000/it'\\''s.status'"), "{s}");
+        assert!(s.starts_with("echo $$ > '/run/p';"), "{s}");
+    }
+
+    #[test]
+    fn update_ends_by_its_files_not_the_terminal() {
+        assert_eq!(job_state(None, None, 5), JobState::Running, "terminal still starting");
+        assert_eq!(job_state(None, Some(true), 3600), JobState::Running);
+        assert_eq!(job_state(Some("0\n"), Some(false), 10), JobState::Done(0));
+        assert_eq!(job_state(Some("1"), Some(true), 10), JobState::Done(1));
+        assert_eq!(job_state(None, Some(false), 10), JobState::Closed, "window closed mid-update");
+        assert_eq!(job_state(None, None, RUN_START_S + 1), JobState::NotStarted);
+        assert_eq!(job_state(None, Some(true), RUN_STALE_S + 1), JobState::Stale);
+    }
+
+    #[test]
+    fn hung_checks_are_given_up() {
+        assert!(!hung(1000, 1000 + CHECK_TIMEOUT_S));
+        assert!(hung(1000, 1000 + CHECK_TIMEOUT_S * 3));
     }
 }

@@ -15,6 +15,9 @@ use luneo_render::Canvas;
 #[derive(Default)]
 pub struct Page {
     sel: usize,
+    /// The rows as last painted: a click or Enter acts only when the row under it is still the
+    /// same (a check finishing in between shifts the list).
+    painted: std::cell::RefCell<Vec<Row>>,
     /// The AUR risk notice waits for a second Enter.
     confirm: bool,
 }
@@ -23,6 +26,7 @@ impl Page {
     pub fn reset_view(&mut self) {
         self.sel = 0;
         self.confirm = false;
+        self.painted.borrow_mut().clear();
     }
 }
 
@@ -30,7 +34,7 @@ impl Page {
 enum Row {
     /// Count, last check; Enter checks now.
     Status,
-    /// checkupdates is missing: install pacman-contrib.
+    /// checkupdates or fakeroot is missing: install them.
     Install,
     /// `pkexec pacman -Syu` in a terminal.
     Update,
@@ -52,7 +56,7 @@ const INTERVALS: [u32; 6] = [0, 1, 3, 6, 12, 24];
 fn rows(app: &App) -> Vec<Row> {
     let u = &app.core.updates;
     let mut v = vec![Row::Status];
-    if u.tool == Some(false) && crate::spawn::has("pacman") {
+    if u.tool == Some(false) && crate::spawn::has("pacman") && !updates::tool_missing().is_empty() {
         v.push(Row::Install);
     }
     v.push(Row::Update);
@@ -131,7 +135,7 @@ fn press(app: &mut App, r: Row) {
     }
     match r {
         Row::Status => updates::check(app, updates::Why::Page),
-        Row::Install => crate::setup_system::install(app, vec!["pacman-contrib".into()]),
+        Row::Install => crate::setup_system::install(app, updates::tool_missing().into_iter().map(String::from).collect()),
         Row::Update => start(app, Run::System),
         Row::Restart => note(app, "restart when it suits you (panel → session menu)", false),
         Row::News => {
@@ -197,7 +201,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
         Keysym::Left | Keysym::Right if row == Some(Row::Interval) => set_interval(app, if k.sym == Keysym::Right { 1 } else { -1 }),
         Keysym::Right if matches!(row, Some(Row::Notify | Row::AurCheck)) => press(app, row.unwrap_or(Row::Notify)),
         Keysym::Return | Keysym::KP_Enter | Keysym::space => {
-            if let Some(r) = row {
+            if let Some(r) = row.filter(|r| still_shown(app, sel, *r)) {
                 press(app, r);
             }
         }
@@ -207,11 +211,26 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
     true
 }
 
+/// Row `i` is `r` now and was `r` when painted (what the user saw under the pointer or the
+/// selection). Unpainted (snapshots, before the first frame): the current list counts.
+fn still_shown(app: &App, i: usize, r: Row) -> bool {
+    same_row(&app.ui.setup.updates.painted.borrow(), &rows(app), i, r)
+}
+
+fn same_row(painted: &[Row], now: &[Row], i: usize, r: Row) -> bool {
+    now.get(i) == Some(&r) && (painted.is_empty() || painted.get(i) == Some(&r))
+}
+
 pub fn click(app: &mut App, hit: &Hit) {
     if let Hit::SetupRow(r) = *hit {
+        let Some(&row) = app.ui.setup.updates.painted.borrow().get(r) else { return };
+        // The list changed since the paint: the click meant another row; ignore it.
+        if rows(app).get(r) != Some(&row) {
+            return;
+        }
         let again = app.ui.setup.updates.sel == r;
         app.ui.setup.updates.sel = r;
-        if again && let Some(&row) = rows(app).get(r) {
+        if again {
             press(app, row);
         } else {
             app.ui.setup.updates.confirm = false;
@@ -230,7 +249,7 @@ fn texts(app: &App, r: Row) -> (String, String) {
     let h = updates::helper().unwrap_or("yay");
     match r {
         Row::Status => ("Updates".into(), "newer versions in the repositories".into()),
-        Row::Install => ("checkupdates is missing".into(), "package pacman-contrib".into()),
+        Row::Install => ("checkupdates can't run".into(), "needs pacman-contrib and fakeroot".into()),
         Row::Update => ("Update the system".into(), "pacman -Syu in a terminal".into()),
         Row::Restart => ("Restart recommended".into(), "updated parts run in their new version after a restart".into()),
         Row::News => ("Arch Linux news".into(), "manual steps are announced there".into()),
@@ -266,7 +285,7 @@ pub fn hint(app: &App) -> &'static str {
     }
     match rows(app).get(p.sel) {
         Some(Row::Status) => "enter check now · f5 check now · tab sections",
-        Some(Row::Install) => "enter install pacman-contrib (password dialog) · tab sections",
+        Some(Row::Install) => "enter install what checkupdates needs (password dialog) · tab sections",
         Some(Row::Update) => "enter update in a terminal (password) · f5 check again · tab sections",
         Some(Row::News) => "enter open the news in the browser · tab sections",
         Some(Row::Aur) => "enter update AUR packages in a terminal · tab sections",
@@ -310,6 +329,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let u = &app.core.updates;
     let cfg = &app.core.config.updates;
     let list = rows(app);
+    *p.painted.borrow_mut() = list.clone();
     let sel = p.sel.min(list.len().saturating_sub(1));
     let lf = ui(t, t.fs_label, false);
     let sf = ui(t, t.fs_small, false);
@@ -394,14 +414,14 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                     _ => format!("{n} update{}", if n == 1 { "" } else { "s" }),
                 };
                 let d = match (&u.error, u.tool) {
-                    (_, Some(false)) => "checkupdates (pacman-contrib) is missing".into(),
+                    (_, Some(false)) => format!("missing: {}", updates::tool_missing().join(", ")),
                     (Some(e), _) => e.clone(),
                     _ => checked_text(app),
                 };
                 let col = if u.error.is_some() || u.tool == Some(false) { t.warn } else if n > 0 { t.accent } else { vcol };
                 (v, d, col)
             }
-            Row::Install => ("install".into(), "enter: pacman -S pacman-contrib (password)".into(), vcol),
+            Row::Install => ("install".into(), format!("enter: pacman -S {} (password)", updates::tool_missing().join(" ")), vcol),
             Row::Update => match u.running {
                 Some(Run::System) => ("running …".into(), "in its terminal".into(), t.accent),
                 _ if u.pkgs.is_empty() && u.tool == Some(true) && u.error.is_none() => ("nothing waiting".into(), "enter runs pacman -Syu anyway".into(), vcol),
@@ -480,4 +500,20 @@ pub fn left(app: &mut App) -> bool {
         return true;
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stale_index_never_presses_another_row() {
+        let painted = [Row::Status, Row::Install, Row::Update];
+        let now = [Row::Status, Row::Update, Row::News];
+        // Index 1 was "Install" on screen and is "Update" now: neither acts.
+        assert!(!same_row(&painted, &now, 1, Row::Update));
+        assert!(!same_row(&painted, &now, 1, Row::Install));
+        assert!(same_row(&painted, &now, 0, Row::Status));
+        assert!(same_row(&[], &now, 1, Row::Update), "nothing painted yet: the current list");
+    }
 }
