@@ -9,7 +9,11 @@
 //! Outputs sit side by side in the screen layout (left to right, in the order they came), the
 //! pointer crosses between them there. In the world they lie wherever their camera looks.
 
+use std::time::Duration;
+
 use smithay::desktop::layer_map_for_output;
+use smithay::desktop::utils::send_frames_surface_tree;
+use smithay::input::pointer::CursorImageStatus;
 use smithay::output::Output;
 use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER};
 
@@ -56,11 +60,17 @@ pub fn layout(wm: &Wm) -> (Vec<i32>, (i32, i32)) {
 
 /// The output under a point of the screen layout and the point relative to it.
 pub fn locate(wm: &Wm, p: Point<f64, Logical>) -> Option<(usize, Point<f64, Logical>)> {
-    let (lefts, _) = layout(wm);
+    let sizes: Vec<(i32, i32)> = wm.screens.iter().map(|s| size_of(&s.output)).collect();
+    locate_in(&sizes, p)
+}
+
+/// `locate` over output sizes laid out left to right.
+fn locate_in(sizes: &[(i32, i32)], p: Point<f64, Logical>) -> Option<(usize, Point<f64, Logical>)> {
+    let mut left = 0;
     let mut best = None;
-    for (i, s) in wm.screens.iter().enumerate() {
-        let (w, h) = size_of(&s.output);
-        let r = Rectangle::<f64, Logical>::new((lefts[i] as f64, 0.0).into(), (w as f64, h as f64).into());
+    for (i, &(w, h)) in sizes.iter().enumerate() {
+        let r = Rectangle::<f64, Logical>::new((left as f64, 0.0).into(), (w as f64, h as f64).into());
+        left += w;
         if r.contains(p) {
             return Some((i, p - r.loc));
         }
@@ -205,8 +215,15 @@ pub fn add(wm: &mut Wm, output: Output) {
     if wm.screens.iter().any(|s| s.output == output) {
         return;
     }
-    let shown: Vec<u32> =
-        wm.screens.iter().filter_map(|s| s.island).chain(wm.island_now).collect();
+    // Islands the other cameras show (the active one's slot is stale: its island is island_now).
+    let active = wm.output.clone();
+    let shown: Vec<u32> = wm
+        .screens
+        .iter()
+        .filter(|s| Some(&s.output) != active.as_ref())
+        .filter_map(|s| s.island)
+        .chain(wm.island_now)
+        .collect();
     let island = wm.isles.islands.iter().map(|i| i.id).find(|id| !shown.contains(id)).or(wm.island_now);
     let mut camera = Camera::new();
     if let Some((x, y)) = island.and_then(|id| wm.isles.island(id)).and_then(|i| i.front()).and_then(|f| wm.view_point(f)) {
@@ -240,6 +257,13 @@ pub fn remove(wm: &mut Wm, output: &Output) {
         let other = if i == 0 { 1 } else { 0 };
         activate(wm, other);
         warp_center(wm);
+        // The window being worked on stays in view: the remaining camera goes to it.
+        if let Some(island) = wm.focused.and_then(|id| wm.isles.island_of(id)).map(|i| i.id) {
+            wm.island_now = Some(island);
+            if let Some(v) = wm.focus_view() {
+                wm.fly(v, crate::camera::FLY);
+            }
+        }
     }
     wm.screens.remove(i);
     // Layer surfaces on it go with it (their clients hear the wl_output leave).
@@ -270,8 +294,19 @@ pub fn focus_dir(wm: &mut Wm, d: i32) {
     }
     activate(wm, i as usize);
     warp_center(wm);
-    let front = wm.island_now.and_then(|id| wm.isles.island(id)).and_then(|i| i.front());
-    if let Some(f) = front {
+    // The window this camera shows in its middle (several outputs may look at one island).
+    let v = wm.camera.view;
+    let shown = wm
+        .wins
+        .iter()
+        .filter(|w| w.placed && !w.floating)
+        .filter_map(|w| {
+            let (x, y) = wm.view_point(w.id)?;
+            Some(((x - v.x).powi(2) + (y - v.y).powi(2), w.id))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, id)| id);
+    if let Some(f) = shown.or_else(|| wm.island_now.and_then(|id| wm.isles.island(id)).and_then(|i| i.front())) {
         wm.focus_id(f);
     }
 }
@@ -292,21 +327,21 @@ pub fn send_dir(wm: &mut Wm, d: i32) {
     {
         return;
     }
+    // The output it goes to takes over first: the old one keeps its camera on its island.
+    activate(wm, i as usize);
+    warp_center(wm);
     // Onto that island by id: islands without a name can't be found by name.
     if name.is_empty() {
         move_to_island_id(wm, id, island);
     } else {
         wm.move_to_island(id, &name);
     }
-    if wm.screens.get(i as usize).is_some() {
-        activate(wm, i as usize);
-        warp_center(wm);
-        let serial = SERIAL_COUNTER.next_serial();
-        let window = wm.win(id).map(|w| w.window.clone());
-        wm.focus_window(window, serial);
-        if let Some(v) = wm.focus_view() {
-            wm.fly(v, crate::camera::HOP);
-        }
+    wm.island_now = Some(island);
+    let serial = SERIAL_COUNTER.next_serial();
+    let window = wm.win(id).map(|w| w.window.clone());
+    wm.focus_window(window, serial);
+    if let Some(v) = wm.focus_view() {
+        wm.fly(v, crate::camera::HOP);
     }
 }
 
@@ -337,4 +372,76 @@ pub fn layer_output(
         .map(|s| &s.output)
         .find(|o| layer_map_for_output(o).layer_for_surface(surface, WindowSurfaceType::TOPLEVEL).is_some())
         .cloned()
+}
+
+/// Frame callbacks for what `output` shows; windows no output shows draw about once a second
+/// (sent with the active output). Under a fullscreen window shown alone nothing else draws.
+pub fn send_frames(wm: &mut Wm, output: &Output) {
+    let now = wm.start.elapsed();
+    let throttle = Some(Duration::from_millis(995));
+    let active = wm.output.as_ref() == Some(output);
+    let view = wm.space.output_geometry(output).unwrap_or_default();
+    let all = active && (wm.map.is_some() || wm.camera.view.zoom < 1.0);
+    let fs = if active { wm.fullscreen_shown().map(|w| w.window.clone()) } else { None };
+    let others: Vec<smithay::utils::Rectangle<i32, smithay::utils::Logical>> =
+        wm.screens.iter().filter(|s| &s.output != output).filter_map(|s| wm.space.output_geometry(&s.output)).collect();
+    for window in wm.space.elements() {
+        let bbox = wm.space.element_bbox(window);
+        let seen = match &fs {
+            Some(f) => f == window,
+            None => all || bbox.is_some_and(|b| b.overlaps(view)),
+        };
+        // A window another output shows gets its frames there; one no output shows, here (when
+        // active), throttled.
+        let elsewhere = bbox.is_some_and(|b| others.iter().any(|o| b.overlaps(*o)));
+        if !seen && (elsewhere || !active) {
+            continue;
+        }
+        window.send_frame(output, now, throttle, |_, _| seen.then(|| output.clone()));
+    }
+    let map = layer_map_for_output(output);
+    for layer in map.layers() {
+        layer.send_frame(output, now, throttle, |_, _| Some(output.clone()));
+    }
+    drop(map);
+    if active {
+        if let CursorImageStatus::Surface(s) = &wm.cursor {
+            send_frames_surface_tree(s, output, now, throttle, |_, _| Some(output.clone()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smithay::output::{Mode, PhysicalProperties, Scale, Subpixel};
+
+    fn output(name: &str, w: i32, h: i32, scale: f64) -> Output {
+        let o = Output::new(
+            name.into(),
+            PhysicalProperties { size: (0, 0).into(), subpixel: Subpixel::Unknown, make: "t".into(), model: "t".into() },
+        );
+        let mode = Mode { size: (w, h).into(), refresh: 60_000 };
+        o.change_current_state(Some(mode), Some(smithay::utils::Transform::Normal), Some(Scale::Fractional(scale)), None);
+        o
+    }
+
+    #[test]
+    fn logical_size_follows_scale() {
+        assert_eq!(size_of(&output("eDP-1", 1920, 1200, 1.5)), (1280, 800));
+        assert_eq!(size_of(&output("DP-2", 3440, 1440, 1.0)), (3440, 1440));
+    }
+
+    #[test]
+    fn locate_in_layout() {
+        let sizes = [(1280, 800), (3440, 1440)];
+        let at = |x: f64, y: f64| locate_in(&sizes, (x, y).into()).map(|(i, p)| (i, p.x, p.y));
+        assert_eq!(at(100.0, 100.0), Some((0, 100.0, 100.0)));
+        assert_eq!(at(1300.0, 1000.0), Some((1, 20.0, 1000.0)));
+        // Below the laptop's 800 px: its bottom edge, not the big screen beside it.
+        assert_eq!(at(100.0, 1000.0), Some((0, 100.0, 799.0)));
+        // Past the right end: the big screen's right edge.
+        assert_eq!(at(9000.0, 10.0), Some((1, 3439.0, 10.0)));
+        assert_eq!(locate_in(&[], (0.0, 0.0).into()), None);
+    }
 }

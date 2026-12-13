@@ -28,9 +28,7 @@ use smithay::backend::renderer::{ImportDma, ImportMemWl};
 use smithay::backend::session::libseat::LibSeatSession;
 use smithay::backend::session::{Event as SessionEvent, Session};
 use smithay::backend::udev::{UdevBackend, UdevEvent, all_gpus, primary_gpu};
-use smithay::desktop::layer_map_for_output;
 use smithay::desktop::space::{SpaceRenderElements, space_render_elements};
-use smithay::desktop::utils::send_frames_surface_tree;
 use smithay::input::pointer::{CursorImageAttributes, CursorImageStatus};
 use smithay::output::{Mode as WlMode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
@@ -553,7 +551,7 @@ fn vblank(wm: &mut Wm, crtc: crtc::Handle, _seq: Option<u32>) {
         );
         h.stats_since = now;
     }
-    send_frames(wm, &output);
+    crate::screens::send_frames(wm, &output);
     if again {
         render_output(wm, &output);
     }
@@ -587,7 +585,7 @@ fn render_output(wm: &mut Wm, output: &Output) {
     if is_active && wm.camera.flying() {
         wm.camera_frame();
     }
-    let elements = elements(wm, renderer, output, is_active, fs_bg);
+    let elements = elements(wm, renderer, output, is_active, fs_bg, true);
     let fullscreen = is_active && wm.fullscreen_shown().is_some();
     if crate::backend::debug() {
         eprintln!("luneo-wm: render {} +{} ms ({} elements)", output.name(), wm.start.elapsed().as_millis(), elements.len());
@@ -628,17 +626,24 @@ fn render_output(wm: &mut Wm, output: &Output) {
         if let Some(h) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()).and_then(|g| g.heads.iter_mut().find(|h| h.output == output)) {
             h.frames_timer = false;
         }
-        send_frames(wm, &output);
+        crate::screens::send_frames(wm, &output);
         TimeoutAction::Drop
     });
 }
 
 /// What an output shows, front to back: the cursor (active output), then the map, a fullscreen
 /// window alone, or the space (windows and layers) where its camera looks.
-fn elements(wm: &mut Wm, renderer: &mut GlesRenderer, output: &Output, active: bool, fs_bg: Id) -> Vec<DrmElement> {
+pub fn elements(
+    wm: &mut Wm,
+    renderer: &mut GlesRenderer,
+    output: &Output,
+    active: bool,
+    fs_bg: Id,
+    cursor: bool,
+) -> Vec<DrmElement> {
     let mut out: Vec<DrmElement> = Vec::new();
     let scale = output.current_scale().fractional_scale();
-    if active {
+    if active && cursor {
         out.extend(cursor_elements(wm, renderer, scale));
     }
     let zoomed = active && (wm.camera.view.zoom - 1.0).abs() > 1e-6;
@@ -688,43 +693,6 @@ fn cursor_elements(wm: &mut Wm, renderer: &mut GlesRenderer, scale: f64) -> Vec<
             .into_iter()
             .map(DrmElement::from)
             .collect()
-        }
-    }
-}
-
-/// Frame callbacks for what `output` shows; windows no output shows draw about once a second
-/// (sent with the active output). Under a fullscreen window shown alone nothing else draws.
-fn send_frames(wm: &mut Wm, output: &Output) {
-    let now = wm.start.elapsed();
-    let throttle = Some(Duration::from_millis(995));
-    let active = wm.output.as_ref() == Some(output);
-    let view = wm.space.output_geometry(output).unwrap_or_default();
-    let all = active && (wm.map.is_some() || wm.camera.view.zoom < 1.0);
-    let fs = if active { wm.fullscreen_shown().map(|w| w.window.clone()) } else { None };
-    let others: Vec<smithay::utils::Rectangle<i32, smithay::utils::Logical>> =
-        wm.screens.iter().filter(|s| &s.output != output).filter_map(|s| wm.space.output_geometry(&s.output)).collect();
-    for window in wm.space.elements() {
-        let bbox = wm.space.element_bbox(window);
-        let seen = match &fs {
-            Some(f) => f == window,
-            None => all || bbox.is_some_and(|b| b.overlaps(view)),
-        };
-        // A window another output shows gets its frames there; one no output shows, here (when
-        // active), throttled.
-        let elsewhere = bbox.is_some_and(|b| others.iter().any(|o| b.overlaps(*o)));
-        if !seen && (elsewhere || !active) {
-            continue;
-        }
-        window.send_frame(output, now, throttle, |_, _| seen.then(|| output.clone()));
-    }
-    let map = layer_map_for_output(output);
-    for layer in map.layers() {
-        layer.send_frame(output, now, throttle, |_, _| Some(output.clone()));
-    }
-    drop(map);
-    if active {
-        if let CursorImageStatus::Surface(s) = &wm.cursor {
-            send_frames_surface_tree(s, output, now, throttle, |_, _| Some(output.clone()));
         }
     }
 }

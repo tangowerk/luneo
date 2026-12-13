@@ -38,7 +38,7 @@ const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
   layout ISLAND islands|grid|toggle   an island's layout (ISLAND 0: the camera's)
   bind-button ID MODS BUTTON move|resize   a pointer binding (MODS as XKB bits, 64 Super)
   mods MODS             hold modifiers for pointer bindings (tests; 0 lets go)
-  pointer X Y           move the pointer (output px)
+  pointer X Y           move the pointer (px of the screen layout: outputs side by side)
   click X Y [right|middle]  a click (default: left)
   drag X1 Y1 X2 Y2 [MS] [right] [super] [mid:float|mid:fullscreen|mid:map]
                         press, move in steps, release (super: Super held; mid: toggle the
@@ -78,6 +78,8 @@ struct State {
     windows: Vec<Window>,
     focus: (u32, u32),
     camera: Option<(String, i32, i32, i32, i32)>,
+    /// Every output's camera (W5), in the order they came (the active one is `camera`).
+    all_cameras: Vec<(String, i32, i32, i32, i32)>,
     map: bool,
     /// Events since the last `done` (watch prints them).
     batch: Vec<String>,
@@ -134,15 +136,21 @@ impl State {
         let camera = self.camera.as_ref().map_or("null".into(), |(o, x, y, w, h)| {
             format!("{{\"output\":{},\"x\":{x},\"y\":{y},\"w\":{w},\"h\":{h}}}", esc(o))
         });
+        let cameras: Vec<String> = self
+            .all_cameras
+            .iter()
+            .map(|(o, x, y, w, h)| format!("{{\"output\":{},\"x\":{x},\"y\":{y},\"w\":{w},\"h\":{h}}}", esc(o)))
+            .collect();
         let flight = self.flights.last().map_or("null".into(), |(f, g, d)| {
             format!("{{\"frames\":{f},\"max_gap_ms\":{g},\"duration_ms\":{d}}}")
         });
         format!(
-            "{{\"islands\":[{}],\"windows\":[{}],\"focus\":{{\"window\":{},\"island\":{}}},\"camera\":{camera},\"map\":{},\"flight\":{flight}}}",
+            "{{\"islands\":[{}],\"windows\":[{}],\"focus\":{{\"window\":{},\"island\":{}}},\"camera\":{camera},\"cameras\":[{}],\"map\":{},\"flight\":{flight}}}",
             islands.join(","),
             windows.join(","),
             self.focus.0,
             self.focus.1,
+            cameras.join(","),
             self.map
         )
     }
@@ -249,6 +257,10 @@ impl Dispatch<LuneoWmV1, ()> for State {
             E::WindowClosed { id } => st.windows.retain(|w| w.id != id),
             E::Focus { window, island } => st.focus = (window, island),
             E::Camera { output, x, y, width, height } => {
+                match st.all_cameras.iter_mut().find(|c| c.0 == output) {
+                    Some(c) => *c = (output.clone(), x, y, width, height),
+                    None => st.all_cameras.push((output.clone(), x, y, width, height)),
+                }
                 st.camera = Some((output, x, y, width, height));
                 st.cameras += 1;
             }
@@ -357,7 +369,10 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         }
         "pointer" | "click" | "drag" | "scroll" => {
             let mgr = st.vptr_mgr.clone().ok_or("no virtual pointer")?;
-            let (_, _, _, w, h) = st.camera.clone().ok_or("no camera yet")?;
+            st.camera.clone().ok_or("no camera yet")?;
+            // Positions are in the screen layout: every output side by side (W5).
+            let w: i32 = st.all_cameras.iter().map(|c| c.3).sum();
+            let h: i32 = st.all_cameras.iter().map(|c| c.4).max().unwrap_or(0);
             let p: ZwlrVirtualPointerV1 = mgr.create_virtual_pointer(st.seat.as_ref(), &qh, ());
             let to = |x: f64, y: f64| {
                 p.motion_absolute(now_ms(t0), x.max(0.0) as u32, y.max(0.0) as u32, w as u32, h as u32);

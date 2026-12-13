@@ -88,18 +88,22 @@ impl Dispatch<ZwlrVirtualPointerV1, Vptr> for Wm {
         };
         match request {
             R::Motion { time, dx, dy } => {
-                let p = wm.pointer_screen + Point::from((dx, dy));
-                crate::input::pointer_to(wm, p, time);
+                crate::screens::pointer_moved(wm, Point::from((dx, dy)), time);
             }
             R::MotionAbsolute { time, x, y, x_extent, y_extent } => {
-                // One output for now: absolute positions are in its area (W5: the bound output
-                // or the whole layout).
-                let _ = &data.output;
-                let Some(output) = wm.output.clone() else { return };
-                let Some(g) = wm.space.output_geometry(&output) else { return };
+                // Within the bound output, else within the whole screen layout (W5).
                 let fx = x as f64 / x_extent.max(1) as f64;
                 let fy = y as f64 / y_extent.max(1) as f64;
-                crate::input::pointer_to(wm, Point::from((fx * g.size.w as f64, fy * g.size.h as f64)), time);
+                let (lefts, (lw, lh)) = crate::screens::layout(wm);
+                let bound = data.output.as_ref().and_then(|o| wm.screens.iter().position(|s| &s.output == o));
+                let p = match bound {
+                    Some(i) => {
+                        let (w, h) = crate::screens::size_of(&wm.screens[i].output);
+                        Point::from((lefts[i] as f64 + fx * w as f64, fy * h as f64))
+                    }
+                    None => Point::from((fx * lw as f64, fy * lh as f64)),
+                };
+                crate::screens::pointer_to_global(wm, p, time);
             }
             R::Button { time, button, state } => {
                 let state = match state {

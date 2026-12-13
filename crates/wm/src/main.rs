@@ -15,6 +15,7 @@ mod privileged;
 mod proto;
 mod screens;
 mod session;
+mod split;
 mod state;
 mod udev;
 mod vptr;

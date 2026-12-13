@@ -41,6 +41,8 @@ pub struct Backend {
     last_frames: Option<std::time::Instant>,
     /// Render id of the black behind a fullscreen window (kept for damage tracking).
     fs_bg: Id,
+    /// Two outputs in the window (LUNEO_WM_SPLIT=2, split.rs).
+    pub split: Option<crate::split::Split>,
 }
 
 impl Backend {
@@ -97,12 +99,27 @@ pub fn init(wm: &mut Wm, event_loop: &mut EventLoop<'static, Wm>) -> Result<(), 
         }
     }
 
-    wm.backend = Some(Backend { damage: OutputDamageTracker::from_output(&output), gfx, frames_timer: false, last_frames: None, fs_bg: Id::new() });
+    let split = crate::split::wanted().then(|| crate::split::init(wm, &output, size, scale));
+    wm.backend = Some(Backend {
+        damage: OutputDamageTracker::from_output(&output),
+        gfx,
+        frames_timer: false,
+        last_frames: None,
+        fs_bg: Id::new(),
+        split,
+    });
 
     event_loop
         .handle()
         .insert_source(events, |event, _, wm| match event {
             WinitEvent::Resized { size, scale_factor } => {
+                if wm.backend.as_ref().is_some_and(|b| b.split.is_some()) {
+                    crate::split::resized(wm, size, scale_factor);
+                    wm.send_scale_all();
+                    wm.arrange();
+                    wm.camera_dirty = true;
+                    return;
+                }
                 let Some(output) = wm.output.clone() else { return };
                 let mode = Mode { size, refresh: 60_000 };
                 output.change_current_state(Some(mode), None, Some(Scale::Fractional(scale_factor)), None);
@@ -167,7 +184,16 @@ pub fn render(wm: &mut Wm) {
         wm.frame_start = None;
     }
     let zoomed = (wm.camera.view.zoom - 1.0).abs() > 1e-6;
-    let map_elems = if zoomed || wm.fullscreen_shown().is_some() {
+    let split_elems = if wm.backend.as_ref().is_some_and(|b| b.split.is_some()) {
+        let Some(b) = wm.backend.as_mut() else { return };
+        let renderer: *mut GlesRenderer = b.gfx.renderer();
+        // SAFETY: as below.
+        let renderer = unsafe { &mut *renderer };
+        Some(crate::split::elements(wm, renderer))
+    } else {
+        None
+    };
+    let map_elems = if split_elems.is_none() && (zoomed || wm.fullscreen_shown().is_some()) {
         let Some(b) = wm.backend.as_mut() else { return };
         let renderer: *mut GlesRenderer = b.gfx.renderer();
         let bg = b.fs_bg.clone();
@@ -182,9 +208,12 @@ pub fn render(wm: &mut Wm) {
     let age = b.gfx.buffer_age().unwrap_or(0);
     let damage = {
         let Ok((renderer, mut fb)) = b.gfx.bind() else { return };
-        let res = match &map_elems {
-            Some(elems) => b.damage.render_output(renderer, &mut fb, age, elems, CLEAR).map(|r| r.damage.cloned()),
-            None => render_output::<_, WaylandSurfaceRenderElement<GlesRenderer>, _, _>(
+        let res = match (&split_elems, &map_elems, b.split.as_mut()) {
+            (Some(elems), _, Some(split)) => {
+                split.damage.render_output(renderer, &mut fb, age, elems, CLEAR).map(|r| r.damage.cloned())
+            }
+            (_, Some(elems), _) => b.damage.render_output(renderer, &mut fb, age, elems, CLEAR).map(|r| r.damage.cloned()),
+            _ => render_output::<_, WaylandSurfaceRenderElement<GlesRenderer>, _, _>(
                 &output,
                 renderer,
                 &mut fb,
@@ -365,6 +394,14 @@ pub fn map_elements(wm: &mut Wm, renderer: &mut GlesRenderer) -> Vec<MapElement>
 }
 
 fn send_frames(wm: &mut Wm) {
+    if wm.screens.len() > 1 {
+        // Several outputs (split test bed): each one's windows, as on DRM.
+        let outputs: Vec<Output> = wm.screens.iter().map(|s| s.output.clone()).collect();
+        for o in &outputs {
+            crate::screens::send_frames(wm, o);
+        }
+        return;
+    }
     let Some(output) = wm.output.clone() else { return };
     let now = wm.start.elapsed();
     let throttle = Some(Duration::from_millis(995));

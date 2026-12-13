@@ -186,6 +186,7 @@ fn run(wm: &mut Wm, action: Option<Action>) {
         Some(Action::Screen(d)) => crate::screens::focus_dir(wm, d),
         Some(Action::SendScreen(d)) => crate::screens::send_dir(wm, d),
         Some(Action::Vt(n)) => crate::udev::change_vt(wm, n),
+        Some(Action::SplitToggle) => crate::split::toggle(wm),
         Some(Action::Map(sym)) => crate::map::key(wm, sym),
         Some(Action::Bind(c, id)) => crate::proto::bind_pressed(wm, c, id),
         Some(Action::None) | None => {}
@@ -220,6 +221,10 @@ fn builtin(m: u32, sym: u32, code: u32) -> Option<Action> {
     }
     if side != 0 && m == MOD_SUPER | MOD_ALT | MOD_SHIFT {
         return Some(Action::SendScreen(side));
+    }
+    // The split test bed: unplug/replug the second output.
+    if m == MOD_SUPER | MOD_CTRL | MOD_ALT && (sym == keysyms::KEY_o || sym == keysyms::KEY_O) && crate::split::wanted() {
+        return Some(Action::SplitToggle);
     }
     match (m, dir) {
         (MOD_SUPER, Some(d)) => return Some(Action::Go(d)),
@@ -346,6 +351,7 @@ enum Action {
     Screen(i32),
     SendScreen(i32),
     Vt(i32),
+    SplitToggle,
     Bind(usize, u32),
 }
 

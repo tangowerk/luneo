@@ -13,7 +13,9 @@
 #
 # Uses target/release (build first). Files live in $XDG_RUNTIME_DIR/luneo-wm-guest; a test config
 # in its cfg/luneo.toml before `start` replaces the default written here. GUEST_ENV="A=1 B=2"
-# passes extra variables to the guest luneod.
+# passes extra variables to the guest luneod, WM_ENV="A=1" to luneo-wm (at `start`), e.g.
+# WM_ENV="LUNEO_WM_SPLIT=2" for two outputs side by side in the window (W5 test bed) or
+# LUNEO_WM_VKBD_ANY=1 to let wtype type (the virtual keyboard is luneod's only).
 # Named instances run side by side (LUNEO_GUEST_NAME=a or .luneo-guest-name, see
 # scripts/guest-name.sh): files in luneo-wm-guest-a, socket wayland-luneo-wm-a, output
 # LUNEO-TEST-wm-a. `luneo mcp --guest` reaches this guest when no Hyprland guest of that name runs.
@@ -142,7 +144,7 @@ start)
 #!/bin/sh
 unset HYPRLAND_INSTANCE_SIGNATURE DISPLAY
 echo \$\$ > "$G/pid"
-export XKB_DEFAULT_LAYOUT="$layout" LUNEO_WM_APP_ID=$APP_ID XDG_STATE_HOME="$G/state"
+export XKB_DEFAULT_LAYOUT="$layout" LUNEO_WM_APP_ID=$APP_ID XDG_STATE_HOME="$G/state" ${WM_ENV:-}
 cd "$G"
 exec "$G/luneo-wm" --socket $SOCK > "$G/wm.log" 2>&1
 EOF
