@@ -65,7 +65,7 @@ impl Proto {
         D: GlobalDispatch<LuneoWmV1, ()> + Dispatch<LuneoWmV1, ()> + 'static,
     {
         // Open to every client for now (tests use luneo-wm msg); limited to luneod with W5.
-        Proto { global: dh.create_global::<D, LuneoWmV1, ()>(3, ()), clients: Vec::new(), scheduled: false }
+        Proto { global: dh.create_global::<D, LuneoWmV1, ()>(4, ()), clients: Vec::new(), scheduled: false }
     }
 }
 
@@ -271,6 +271,8 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                     c.buttons.push(ButtonBind { id, mods, button, kind });
                 }
             }
+            // W6 (luneo_wm_v1 v4): handled in the lock commits.
+            R::SetBindFlags { .. } | R::ExpectLocker { .. } => {}
             R::TestKey { mods, keysym, keycode } => crate::input::test_key(wm, mods, keysym, keycode),
             R::Unbind { id } => {
                 if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {

@@ -15,7 +15,7 @@
     Windows and islands are named by ids luneo-wm assigns (never 0, never reused while it runs).
   </description>
 
-  <interface name="luneo_wm_v1" version="3">
+  <interface name="luneo_wm_v1" version="4">
     <request name="destroy" type="destructor"/>
 
     <request name="focus_window">
@@ -151,6 +151,27 @@
       </description>
       <arg name="id" type="new_id" interface="luneo_world_surface_v1"/>
       <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+
+    <request name="set_bind_flags" since="4">
+      <description summary="flags of a key binding (W6)">
+        Bits: 1 locked. Locked: while the session is locked (ext-session-lock) luneo-wm runs only bindings with
+        this flag; all others, and luneo-wm's own keys, stay off (VT switching excepted). Only
+        luneod's flags count (luneo-wm's privileged-client check); other clients' are ignored.
+        Applies to the binding with this id; a later bind with the same id keeps its flags.
+      </description>
+      <arg name="id" type="uint"/>
+      <arg name="flags" type="uint"/>
+    </request>
+
+    <request name="expect_locker" since="4">
+      <description summary="the session locker luneod started (W6)">
+        The pid of the luneo-lock process luneod just started. luneo-wm grants ext-session-lock
+        only to that process (besides its binary and parent checks); 0: no locker expected. Only
+        luneod may send it (others are ignored). Sent before the locker can connect is not
+        guaranteed: luneo-wm checks the pid when the lock is requested.
+      </description>
+      <arg name="pid" type="int"/>
     </request>
 
     <event name="island">
