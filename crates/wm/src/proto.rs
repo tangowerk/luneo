@@ -132,10 +132,13 @@ fn send_focus(wm: &Wm, res: &LuneoWmV1) {
     res.focus(wm.focused.unwrap_or(0), wm.island_now.unwrap_or(0));
 }
 
+/// One event per output (W5: each output is a camera; the active one last).
 fn send_camera(wm: &Wm, res: &LuneoWmV1) {
-    let Some(output) = &wm.output else { return };
-    let Some(g) = wm.space.output_geometry(output) else { return };
-    res.camera(output.name(), g.loc.x, g.loc.y, g.size.w, g.size.h);
+    let active = wm.output.iter();
+    for output in wm.screens.iter().map(|s| &s.output).filter(|o| Some(*o) != wm.output.as_ref()).chain(active) {
+        let Some(g) = wm.space.output_geometry(output) else { continue };
+        res.camera(output.name(), g.loc.x, g.loc.y, g.size.w, g.size.h);
+    }
 }
 
 fn flush(wm: &mut Wm) {

@@ -49,6 +49,14 @@ impl Backend {
     }
 }
 
+/// The renderer of whichever backend runs (nested or DRM).
+pub fn renderer(wm: &mut Wm) -> Option<&mut GlesRenderer> {
+    if let Some(u) = wm.udev.as_mut() {
+        return u.renderer();
+    }
+    wm.backend.as_mut().map(|b| b.renderer())
+}
+
 /// Opens the host window, creates the output and the dmabuf global, and feeds winit's events
 /// into the loop.
 pub fn init(wm: &mut Wm, event_loop: &mut EventLoop<'static, Wm>) -> Result<(), String> {
@@ -70,8 +78,7 @@ pub fn init(wm: &mut Wm, event_loop: &mut EventLoop<'static, Wm>) -> Result<(), 
     let mode = Mode { size, refresh: 60_000 };
     output.change_current_state(Some(mode), Some(Transform::Flipped180), Some(Scale::Fractional(scale)), Some((0, 0).into()));
     output.set_preferred(mode);
-    wm.space.map_output(&output, (0, 0));
-    wm.output = Some(output.clone());
+    crate::screens::add(wm, output.clone());
 
     // linux-dmabuf v4 with feedback naming the render node: luneod's Vulkan renderer picks its
     // device from it (it refuses to start without).
@@ -142,6 +149,10 @@ pub fn debug() -> bool {
 }
 
 pub fn render(wm: &mut Wm) {
+    if wm.udev.is_some() {
+        crate::udev::render(wm);
+        return;
+    }
     let Some(output) = wm.output.clone() else { return };
     if debug() {
         eprintln!("luneo-wm: render +{} ms", wm.start.elapsed().as_millis());
@@ -253,7 +264,7 @@ fn card_id(map: &Option<crate::map::MapState>, island: u32) -> Id {
 /// A fullscreen window on screen, front to back: overlay layers, the window (its popups), black
 /// behind it. Nothing else is drawn: W5's direct scanout hooks in here (one opaque surface of
 /// output size and no overlay surface: put its buffer on the primary plane instead of composing).
-fn fullscreen_elements(wm: &mut Wm, renderer: &mut GlesRenderer, bg: Id) -> Vec<MapElement> {
+pub fn fullscreen_elements(wm: &mut Wm, renderer: &mut GlesRenderer, bg: Id) -> Vec<MapElement> {
     let Some(output) = wm.output.clone() else { return Vec::new() };
     let os = output.current_scale().fractional_scale();
     let mut out: Vec<MapElement> = Vec::new();
@@ -289,7 +300,7 @@ fn fullscreen_elements(wm: &mut Wm, renderer: &mut GlesRenderer, bg: Id) -> Vec<
 
 /// What the map shows, front to back: top layers, a window being carried, the windows small and
 /// live, a card under each island, bottom layers.
-fn map_elements(wm: &mut Wm, renderer: &mut GlesRenderer) -> Vec<MapElement> {
+pub fn map_elements(wm: &mut Wm, renderer: &mut GlesRenderer) -> Vec<MapElement> {
     let Some(output) = wm.output.clone() else { return Vec::new() };
     let os = output.current_scale().fractional_scale();
     let zoom = wm.camera.view.zoom;
@@ -377,6 +388,11 @@ fn send_frames(wm: &mut Wm) {
 
 /// Shows the cursor a client asked for on the host window (W1: named cursors only).
 pub fn apply_cursor(wm: &mut Wm) {
+    if wm.udev.is_some() {
+        // luneo-wm draws the cursor itself on DRM outputs.
+        wm.schedule_redraw();
+        return;
+    }
     let Some(b) = wm.backend.as_ref() else { return };
     let window = b.gfx.window();
     match &wm.cursor {

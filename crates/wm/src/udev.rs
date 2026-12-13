@@ -1,0 +1,746 @@
+//! The DRM/KMS backend (W5): luneo-wm as the session on a TTY. libseat opens the devices,
+//! libinput the input, the primary GPU's KMS device drives every connected output through
+//! Smithay's DrmCompositor (GLES on GBM/EGL, direct scanout and the cursor plane where the
+//! planes allow it). Frames are paced by the outputs' vblanks; nothing renders while nothing
+//! changes.
+//!
+//! Per-output options (until the luneo.toml migration, W8) come from `LUNEO_WM_OUTPUTS`, e.g.
+//! `DP-2:mode=3440x1440@100,vrr=fullscreen;eDP-1:scale=1.5` (`vrr` off|on|fullscreen, default
+//! off; `tearing` is accepted but not available yet, see docs/w5-luneo-wm.md).
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use smithay::backend::allocator::Fourcc;
+use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
+use smithay::backend::drm::compositor::FrameFlags;
+use smithay::backend::drm::exporter::gbm::GbmFramebufferExporter;
+use smithay::backend::drm::output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements};
+use smithay::backend::drm::{DrmDevice, DrmDeviceFd, DrmEvent, DrmNode, VrrSupport};
+use smithay::backend::egl::{EGLContext, EGLDevice, EGLDisplay};
+use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface};
+use smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement;
+use smithay::backend::renderer::element::surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree};
+use smithay::backend::renderer::element::{Id, Kind};
+use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::backend::renderer::{ImportDma, ImportMemWl};
+use smithay::backend::session::libseat::LibSeatSession;
+use smithay::backend::session::{Event as SessionEvent, Session};
+use smithay::backend::udev::{UdevBackend, UdevEvent, all_gpus, primary_gpu};
+use smithay::desktop::layer_map_for_output;
+use smithay::desktop::space::{SpaceRenderElements, space_render_elements};
+use smithay::desktop::utils::send_frames_surface_tree;
+use smithay::input::pointer::{CursorImageAttributes, CursorImageStatus};
+use smithay::output::{Mode as WlMode, Output, PhysicalProperties, Scale, Subpixel};
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+use smithay::reexports::calloop::{EventLoop, RegistrationToken};
+use smithay::reexports::drm::control::{Device as _, ModeTypeFlags, connector, crtc};
+use smithay::reexports::input::Libinput;
+use smithay::reexports::rustix::fs::OFlags;
+use smithay::reexports::wayland_server::backend::GlobalId;
+use smithay::utils::{DeviceFd, Physical, Point, Transform};
+use smithay::wayland::compositor::with_states;
+use smithay::wayland::dmabuf::DmabufFeedbackBuilder;
+
+use crate::backend::MapElement;
+use crate::state::Wm;
+
+const CLEAR: [f32; 4] = [0.02, 0.02, 0.03, 1.0];
+
+type Allocator = GbmAllocator<DrmDeviceFd>;
+type Exporter = GbmFramebufferExporter<DrmDeviceFd>;
+type Out = DrmOutput<Allocator, Exporter, (), DrmDeviceFd>;
+
+smithay::backend::renderer::element::render_elements! {
+    pub DrmElement<=GlesRenderer>;
+    Map=MapElement,
+    Space=SpaceRenderElements<GlesRenderer, WaylandSurfaceRenderElement<GlesRenderer>>,
+    Cursor=MemoryRenderBufferRenderElement<GlesRenderer>,
+    CursorSurface=WaylandSurfaceRenderElement<GlesRenderer>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Vrr {
+    Off,
+    On,
+    /// Only while a fullscreen window is shown alone (games, video).
+    Fullscreen,
+}
+
+/// What `LUNEO_WM_OUTPUTS` says about one output.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OutputCfg {
+    pub mode: Option<(u16, u16, Option<u32>)>,
+    pub scale: Option<f64>,
+    pub vrr: Option<Vrr>,
+    pub tearing: bool,
+}
+
+/// Parses `NAME:key=value,…;NAME:…`.
+pub fn parse_outputs(s: &str) -> HashMap<String, OutputCfg> {
+    let mut out = HashMap::new();
+    for part in s.split(';').map(str::trim).filter(|p| !p.is_empty()) {
+        let (name, opts) = part.split_once(':').unwrap_or((part, ""));
+        let mut c = OutputCfg::default();
+        for kv in opts.split(',').map(str::trim).filter(|k| !k.is_empty()) {
+            let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+            match k {
+                "mode" => {
+                    let (size, hz) = v.split_once('@').map_or((v, None), |(s, h)| (s, h.parse::<f64>().ok()));
+                    if let Some((w, h)) = size.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))) {
+                        c.mode = Some((w, h, hz.map(|h| (h * 1000.0).round() as u32)));
+                    }
+                }
+                "scale" => c.scale = v.parse().ok().filter(|s: &f64| *s >= 0.5 && *s <= 4.0),
+                "vrr" => {
+                    c.vrr = match v {
+                        "on" | "1" | "true" => Some(Vrr::On),
+                        "fullscreen" => Some(Vrr::Fullscreen),
+                        _ => Some(Vrr::Off),
+                    }
+                }
+                "tearing" => c.tearing = matches!(v, "on" | "1" | "true"),
+                _ => eprintln!("luneo-wm: LUNEO_WM_OUTPUTS: unknown option {k:?} for {name}"),
+            }
+        }
+        out.insert(name.to_string(), c);
+    }
+    out
+}
+
+/// One connected output.
+struct Head {
+    output: Output,
+    connector: connector::Handle,
+    crtc: crtc::Handle,
+    drm: Out,
+    global: Option<GlobalId>,
+    /// A frame is queued: the next render waits for its vblank.
+    queued: bool,
+    /// Something changed while a frame was queued.
+    dirty: bool,
+    /// Frame callbacks for an empty frame wait for this timer.
+    frames_timer: bool,
+    vrr: Vrr,
+    vrr_on: bool,
+    fs_bg: Id,
+    refresh: Duration,
+    last_vblank: Option<Instant>,
+    /// The frame that just went out was rendered at the vblank before it (a flight, a video).
+    chained: bool,
+    /// Vblank intervals while frames came back to back (LUNEO_WM_STATS log).
+    stats: FrameStats,
+    stats_since: Instant,
+}
+
+fn stats_log() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var_os("LUNEO_WM_STATS").is_some())
+}
+
+#[derive(Default, Clone, Copy, Debug)]
+struct FrameStats {
+    frames: u64,
+    max_gap: Duration,
+    late: u64,
+}
+
+struct Gpu {
+    node: DrmNode,
+    token: RegistrationToken,
+    renderer: GlesRenderer,
+    manager: DrmOutputManager<Allocator, Exporter, (), DrmDeviceFd>,
+    heads: Vec<Head>,
+}
+
+pub struct Udev {
+    session: LibSeatSession,
+    libinput: Libinput,
+    gpu: Option<Gpu>,
+    cursors: crate::cursor::Cursors,
+    active: bool,
+    cfg: HashMap<String, OutputCfg>,
+    no_scanout: bool,
+}
+
+impl Udev {
+    pub fn renderer(&mut self) -> Option<&mut GlesRenderer> {
+        self.gpu.as_mut().map(|g| &mut g.renderer)
+    }
+}
+
+/// Opens the session, the primary GPU and the input devices.
+pub fn init(wm: &mut Wm, event_loop: &mut EventLoop<'static, Wm>) -> Result<(), String> {
+    let (session, notifier) = LibSeatSession::new().map_err(|e| format!("libseat session: {e} (see docs/system-requirements.md)"))?;
+    let seat = session.seat();
+    let path = match std::env::var_os("LUNEO_WM_DRM_DEVICE") {
+        Some(p) => std::path::PathBuf::from(p),
+        None => primary_gpu(&seat)
+            .ok()
+            .flatten()
+            .or_else(|| all_gpus(&seat).ok().and_then(|g| g.into_iter().next()))
+            .ok_or("no GPU found")?,
+    };
+    let udev = UdevBackend::new(&seat).map_err(|e| format!("udev: {e}"))?;
+
+    let mut libinput = Libinput::new_with_udev::<LibinputSessionInterface<LibSeatSession>>(session.clone().into());
+    libinput.udev_assign_seat(&seat).map_err(|_| "libinput: cannot assign the seat")?;
+    let input = LibinputInputBackend::new(libinput.clone());
+
+    let cfg = parse_outputs(&std::env::var("LUNEO_WM_OUTPUTS").unwrap_or_default());
+    wm.udev = Some(Udev {
+        session,
+        libinput,
+        gpu: None,
+        cursors: crate::cursor::Cursors::new(),
+        active: true,
+        cfg,
+        no_scanout: std::env::var_os("LUNEO_WM_NO_SCANOUT").is_some(),
+    });
+
+    let handle = event_loop.handle();
+    handle
+        .insert_source(input, |event, _, wm| crate::input::handle(wm, event))
+        .map_err(|e| format!("libinput source: {e}"))?;
+    handle
+        .insert_source(notifier, |event, _, wm| match event {
+            SessionEvent::PauseSession => pause(wm),
+            SessionEvent::ActivateSession => resume(wm),
+        })
+        .map_err(|e| format!("session source: {e}"))?;
+
+    let node = DrmNode::from_path(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    gpu_added(wm, node, &path)?;
+    handle
+        .insert_source(udev, move |event, _, wm| match event {
+            UdevEvent::Changed { device_id } => {
+                if wm.udev.as_ref().and_then(|u| u.gpu.as_ref()).is_some_and(|g| g.node.dev_id() == device_id) {
+                    scan(wm);
+                }
+            }
+            UdevEvent::Added { device_id, path } => {
+                // A GPU that comes back (driver reload): the one luneo-wm runs on only.
+                let ours = wm.udev.as_ref().is_some_and(|u| u.gpu.is_none());
+                if ours && DrmNode::from_dev_id(device_id).is_ok_and(|n| n.dev_id() == node.dev_id()) {
+                    if let Err(e) = gpu_added(wm, node, &path) {
+                        eprintln!("luneo-wm: {e}");
+                    }
+                }
+            }
+            UdevEvent::Removed { device_id } => {
+                if wm.udev.as_ref().and_then(|u| u.gpu.as_ref()).is_some_and(|g| g.node.dev_id() == device_id) {
+                    gpu_removed(wm);
+                }
+            }
+        })
+        .map_err(|e| format!("udev source: {e}"))?;
+    Ok(())
+}
+
+/// Opens the GPU: DRM device, GBM, EGL/GLES, the dmabuf global, then its outputs.
+fn gpu_added(wm: &mut Wm, node: DrmNode, path: &Path) -> Result<(), String> {
+    let Some(u) = wm.udev.as_mut() else { return Ok(()) };
+    let flags = OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK;
+    let fd = u.session.open(path, flags).map_err(|e| format!("open {}: {e}", path.display()))?;
+    let fd = DrmDeviceFd::new(DeviceFd::from(fd));
+    let (drm, notifier) = DrmDevice::new(fd.clone(), true).map_err(|e| format!("drm device: {e}"))?;
+    let gbm = GbmDevice::new(fd).map_err(|e| format!("gbm: {e}"))?;
+    // SAFETY: the display lives as long as the renderer that owns its context.
+    let display = unsafe { EGLDisplay::new(gbm.clone()) }.map_err(|e| format!("egl display: {e}"))?;
+    let render_node = EGLDevice::device_for_display(&display)
+        .ok()
+        .and_then(|d| d.try_get_render_node().ok().flatten())
+        .unwrap_or(node);
+    let context = EGLContext::new(&display).map_err(|e| format!("egl context: {e}"))?;
+    // SAFETY: the context is current only on this thread.
+    let renderer = unsafe { GlesRenderer::new(context) }.map_err(|e| format!("gles: {e}"))?;
+    let render_formats = renderer.egl_context().dmabuf_render_formats().clone();
+    let allocator = GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
+    let exporter = GbmFramebufferExporter::new(gbm.clone(), Some(render_node));
+    let manager = DrmOutputManager::new(
+        drm,
+        allocator,
+        exporter,
+        Some(gbm),
+        [Fourcc::Argb8888, Fourcc::Xrgb8888, Fourcc::Abgr8888, Fourcc::Xbgr8888],
+        render_formats,
+    );
+
+    // Clients render on the same GPU (luneod picks its Vulkan device from the feedback).
+    let formats = renderer.dmabuf_formats();
+    if wm.dmabuf_global.is_none() {
+        match DmabufFeedbackBuilder::new(render_node.dev_id(), formats.clone()).build() {
+            Ok(fb) => wm.dmabuf_global = Some(wm.dmabuf_state.create_global_with_default_feedback::<Wm>(&wm.dh, &fb)),
+            Err(_) => wm.dmabuf_global = Some(wm.dmabuf_state.create_global::<Wm>(&wm.dh, formats)),
+        }
+    }
+    wm.shm_state.update_formats(renderer.shm_formats());
+
+    let token = wm
+        .handle
+        .insert_source(notifier, move |event, meta, wm| match event {
+            DrmEvent::VBlank(crtc) => vblank(wm, crtc, meta.as_ref().map(|m| m.sequence)),
+            DrmEvent::Error(e) => eprintln!("luneo-wm: drm: {e}"),
+        })
+        .map_err(|e| format!("drm source: {e}"))?;
+    eprintln!("luneo-wm: GPU {} (render node {render_node})", path.display());
+    let Some(u) = wm.udev.as_mut() else { return Ok(()) };
+    u.gpu = Some(Gpu { node, token, renderer, manager, heads: Vec::new() });
+    scan(wm);
+    Ok(())
+}
+
+fn gpu_removed(wm: &mut Wm) {
+    let outputs: Vec<Output> =
+        wm.udev.as_ref().and_then(|u| u.gpu.as_ref()).map(|g| g.heads.iter().map(|h| h.output.clone()).collect()).unwrap_or_default();
+    for o in &outputs {
+        crate::screens::remove(wm, o);
+    }
+    let Some(u) = wm.udev.as_mut() else { return };
+    if let Some(gpu) = u.gpu.take() {
+        wm.handle.remove(gpu.token);
+        for h in gpu.heads {
+            if let Some(g) = h.global {
+                wm.dh.remove_global::<Wm>(g);
+            }
+        }
+    }
+}
+
+/// Connected connectors with a free CRTC each; outputs that went away are dropped (their
+/// windows stay in the world), new ones get a camera.
+fn scan(wm: &mut Wm) {
+    let Some(gpu) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()) else { return };
+    let dev = gpu.manager.device();
+    let Ok(res) = dev.resource_handles() else { return };
+    let mut connected = Vec::new();
+    for &c in res.connectors() {
+        let Ok(info) = dev.get_connector(c, true) else { continue };
+        if info.state() == connector::State::Connected && !info.modes().is_empty() {
+            connected.push(info);
+        }
+    }
+    // Gone first (frees their CRTCs).
+    let gone: Vec<Output> = gpu
+        .heads
+        .iter()
+        .filter(|h| !connected.iter().any(|c| c.handle() == h.connector))
+        .map(|h| h.output.clone())
+        .collect();
+    for o in gone {
+        head_removed(wm, &o);
+    }
+    let Some(gpu) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()) else { return };
+    let dev = gpu.manager.device();
+    let mut new = Vec::new();
+    let mut used: Vec<crtc::Handle> = gpu.heads.iter().map(|h| h.crtc).collect();
+    for info in connected {
+        if gpu.heads.iter().any(|h| h.connector == info.handle()) {
+            continue;
+        }
+        // The CRTC its encoder drives now (no modeset flicker), else any free one it can use.
+        let current = info.current_encoder().and_then(|e| dev.get_encoder(e).ok()).and_then(|e| e.crtc());
+        let crtc = current.filter(|c| !used.contains(c)).or_else(|| {
+            info.encoders().iter().filter_map(|e| dev.get_encoder(*e).ok()).find_map(|e| {
+                res.filter_crtcs(e.possible_crtcs()).into_iter().find(|c| !used.contains(c))
+            })
+        });
+        let Some(crtc) = crtc else {
+            eprintln!("luneo-wm: no free CRTC for {}-{}", info.interface().as_str(), info.interface_id());
+            continue;
+        };
+        used.push(crtc);
+        new.push((info, crtc));
+    }
+    for (info, crtc) in new {
+        head_added(wm, info, crtc);
+    }
+}
+
+fn head_added(wm: &mut Wm, info: connector::Info, crtc: crtc::Handle) {
+    let name = format!("{}-{}", info.interface().as_str(), info.interface_id());
+    let Some(u) = wm.udev.as_mut() else { return };
+    let cfg = u.cfg.get(&name).cloned().unwrap_or_default();
+    let Some(gpu) = u.gpu.as_mut() else { return };
+    let modes = info.modes();
+    let preferred = modes.iter().position(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED)).unwrap_or(0);
+    let mode = cfg
+        .mode
+        .and_then(|(w, h, hz)| {
+            modes
+                .iter()
+                .filter(|m| m.size() == (w, h))
+                .min_by_key(|m| hz.map_or(0, |hz| (WlMode::from(**m).refresh - hz as i32).unsigned_abs()))
+        })
+        .copied()
+        .unwrap_or(modes[preferred]);
+    let wl_mode = WlMode::from(mode);
+    let (pw, ph) = info.size().unwrap_or((0, 0));
+    let output = Output::new(
+        name.clone(),
+        PhysicalProperties {
+            size: (pw as i32, ph as i32).into(),
+            subpixel: Subpixel::Unknown,
+            make: "luneo".into(),
+            model: name.clone(),
+        },
+    );
+    let scale = cfg.scale.unwrap_or(1.0);
+    output.change_current_state(Some(wl_mode), Some(Transform::Normal), Some(Scale::Fractional(scale)), None);
+    output.set_preferred(wl_mode);
+    let planes = gpu.manager.device().planes(&crtc).ok();
+    let drm = match gpu.manager.initialize_output::<_, DrmElement>(
+        crtc,
+        mode,
+        &[info.handle()],
+        &output,
+        planes,
+        &mut gpu.renderer,
+        &DrmOutputRenderElements::default(),
+    ) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("luneo-wm: output {name}: {e}");
+            return;
+        }
+    };
+    let vrr_support =
+        drm.with_compositor(|c| c.vrr_supported(info.handle())).unwrap_or(VrrSupport::NotSupported);
+    let vrr = match (cfg.vrr.unwrap_or(Vrr::Off), vrr_support) {
+        (v, VrrSupport::Supported) => v,
+        (Vrr::Off, _) => Vrr::Off,
+        (v, s) => {
+            eprintln!("luneo-wm: {name}: VRR {v:?} asked for, but the output says {s:?}: off");
+            Vrr::Off
+        }
+    };
+    if cfg.tearing {
+        eprintln!("luneo-wm: {name}: tearing asked for; not available in this build (docs/w5-luneo-wm.md)");
+    }
+    let global = output.create_global::<Wm>(&wm.dh);
+    let refresh = Duration::from_secs_f64(1000.0 / wl_mode.refresh.max(1) as f64);
+    eprintln!(
+        "luneo-wm: output {name} {}x{}@{:.2} scale {scale} vrr {vrr:?} ({vrr_support:?})",
+        wl_mode.size.w,
+        wl_mode.size.h,
+        wl_mode.refresh as f64 / 1000.0
+    );
+    gpu.heads.push(Head {
+        output: output.clone(),
+        connector: info.handle(),
+        crtc,
+        drm,
+        global: Some(global),
+        queued: false,
+        dirty: true,
+        frames_timer: false,
+        vrr,
+        vrr_on: false,
+        fs_bg: Id::new(),
+        refresh,
+        last_vblank: None,
+        chained: false,
+        stats: FrameStats::default(),
+        stats_since: Instant::now(),
+    });
+    if vrr == Vrr::On {
+        if let Some(h) = gpu.heads.last_mut() {
+            h.vrr_on = h.drm.with_compositor(|c| c.use_vrr(true)).is_ok();
+        }
+    }
+    crate::screens::add(wm, output);
+    wm.schedule_redraw();
+}
+
+fn head_removed(wm: &mut Wm, output: &Output) {
+    crate::screens::remove(wm, output);
+    let Some(gpu) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()) else { return };
+    let Some(i) = gpu.heads.iter().position(|h| &h.output == output) else { return };
+    let h = gpu.heads.remove(i);
+    eprintln!("luneo-wm: output {} gone", output.name());
+    if let Some(g) = h.global {
+        wm.dh.disable_global::<Wm>(g.clone());
+        // Removed a little later, so clients bound to it see it go first.
+        let dh = wm.dh.clone();
+        let _ = wm.handle.insert_source(Timer::from_duration(Duration::from_secs(5)), move |_, _, _| {
+            dh.remove_global::<Wm>(g.clone());
+            TimeoutAction::Drop
+        });
+    }
+}
+
+/// Another VT (Ctrl+Alt+Fn).
+pub fn change_vt(wm: &mut Wm, vt: i32) {
+    let Some(u) = wm.udev.as_mut() else { return };
+    if let Err(e) = u.session.change_vt(vt) {
+        eprintln!("luneo-wm: change to VT {vt}: {e}");
+    }
+}
+
+/// Our VT is left: stop input and scanout until it comes back.
+fn pause(wm: &mut Wm) {
+    eprintln!("luneo-wm: session paused");
+    let Some(u) = wm.udev.as_mut() else { return };
+    u.active = false;
+    u.libinput.suspend();
+    if let Some(gpu) = u.gpu.as_mut() {
+        gpu.manager.pause();
+    }
+}
+
+fn resume(wm: &mut Wm) {
+    eprintln!("luneo-wm: session active");
+    let Some(u) = wm.udev.as_mut() else { return };
+    u.active = true;
+    if u.libinput.resume().is_err() {
+        eprintln!("luneo-wm: libinput did not resume");
+    }
+    if let Some(gpu) = u.gpu.as_mut() {
+        if let Err(e) = gpu.manager.activate(false) {
+            eprintln!("luneo-wm: drm activate: {e}");
+        }
+        for h in &mut gpu.heads {
+            h.queued = false;
+            h.dirty = true;
+            h.drm.reset_buffers();
+        }
+    }
+    // Outputs may have changed while away.
+    scan(wm);
+    // Keys held when we left are up by now.
+    wm.suppressed.clear();
+    wm.schedule_redraw();
+}
+
+/// A frame reached the screen: clients may draw the next one; the output renders again when
+/// something changed meanwhile (or a flight goes on).
+fn vblank(wm: &mut Wm, crtc: crtc::Handle, _seq: Option<u32>) {
+    let active_output = wm.output.clone();
+    let flying = wm.camera.flying();
+    let Some(gpu) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()) else { return };
+    let Some(h) = gpu.heads.iter_mut().find(|h| h.crtc == crtc) else { return };
+    if let Err(e) = h.drm.frame_submitted() {
+        eprintln!("luneo-wm: frame_submitted: {e}");
+    }
+    let now = Instant::now();
+    // Frames rendered back to back (one per vblank): how evenly they reach the screen.
+    if let Some(l) = h.last_vblank.filter(|_| h.chained) {
+        let gap = now - l;
+        h.stats.max_gap = h.stats.max_gap.max(gap);
+        if gap > h.refresh + h.refresh / 2 {
+            h.stats.late += 1;
+        }
+    }
+    h.stats.frames += 1;
+    h.last_vblank = Some(now);
+    h.queued = false;
+    let output = h.output.clone();
+    let again = h.dirty || (flying && active_output.as_ref() == Some(&output));
+    h.dirty = false;
+    h.chained = again;
+    // LUNEO_WM_STATS=1: every 10 s with frames, what each output did (measurements).
+    if stats_log() && h.stats_since.elapsed() >= Duration::from_secs(10) {
+        let s = std::mem::take(&mut h.stats);
+        eprintln!(
+            "luneo-wm: stats {} frames={} max_gap_ms={:.1} late={} refresh_ms={:.2} vrr={}",
+            output.name(),
+            s.frames,
+            s.max_gap.as_secs_f64() * 1000.0,
+            s.late,
+            h.refresh.as_secs_f64() * 1000.0,
+            h.vrr_on
+        );
+        h.stats_since = now;
+    }
+    send_frames(wm, &output);
+    if again {
+        render_output(wm, &output);
+    }
+}
+
+/// Renders every output that has something new (called from `Wm::schedule_redraw`).
+pub fn render(wm: &mut Wm) {
+    let outputs: Vec<Output> =
+        wm.udev.as_ref().and_then(|u| u.gpu.as_ref()).map(|g| g.heads.iter().map(|h| h.output.clone()).collect()).unwrap_or_default();
+    for o in outputs {
+        render_output(wm, &o);
+    }
+}
+
+fn render_output(wm: &mut Wm, output: &Output) {
+    let Some(u) = wm.udev.as_mut() else { return };
+    let active = u.active;
+    let no_scanout = u.no_scanout;
+    let Some(gpu) = u.gpu.as_mut() else { return };
+    let Some(h) = gpu.heads.iter_mut().find(|h| &h.output == output) else { return };
+    if !active || h.queued {
+        h.dirty = true;
+        return;
+    }
+    let fs_bg = h.fs_bg.clone();
+    let renderer: *mut GlesRenderer = &mut gpu.renderer;
+    // SAFETY: the renderer lives in wm.udev, which building the elements doesn't touch (the
+    // same split as backend::render).
+    let renderer = unsafe { &mut *renderer };
+    let is_active = wm.output.as_ref() == Some(output);
+    if is_active && wm.camera.flying() {
+        wm.camera_frame();
+    }
+    let elements = elements(wm, renderer, output, is_active, fs_bg);
+    let fullscreen = is_active && wm.fullscreen_shown().is_some();
+    if crate::backend::debug() {
+        eprintln!("luneo-wm: render {} +{} ms ({} elements)", output.name(), wm.start.elapsed().as_millis(), elements.len());
+    }
+    let Some(gpu) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()) else { return };
+    let Some(h) = gpu.heads.iter_mut().find(|h| &h.output == output) else { return };
+    if h.vrr == Vrr::Fullscreen && h.vrr_on != fullscreen {
+        h.vrr_on = h.drm.with_compositor(|c| c.use_vrr(fullscreen)).is_ok() && fullscreen;
+    }
+    let flags = if no_scanout { FrameFlags::empty() } else { FrameFlags::DEFAULT };
+    let res = h.drm.render_frame(renderer, &elements, CLEAR, flags);
+    let queued = match res {
+        Ok(r) if !r.is_empty => match h.drm.queue_frame(()) {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("luneo-wm: queue_frame {}: {e}", output.name());
+                false
+            }
+        },
+        Ok(_) => false,
+        Err(e) => {
+            eprintln!("luneo-wm: render {}: {e}", output.name());
+            false
+        }
+    };
+    h.queued = queued;
+    if queued {
+        return;
+    }
+    // Nothing new on screen: clients still get their frame callbacks, once per refresh.
+    if h.frames_timer {
+        return;
+    }
+    h.frames_timer = true;
+    let wait = h.refresh;
+    let output = output.clone();
+    let _ = wm.handle.insert_source(Timer::from_duration(wait), move |_, _, wm| {
+        if let Some(h) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()).and_then(|g| g.heads.iter_mut().find(|h| h.output == output)) {
+            h.frames_timer = false;
+        }
+        send_frames(wm, &output);
+        TimeoutAction::Drop
+    });
+}
+
+/// What an output shows, front to back: the cursor (active output), then the map, a fullscreen
+/// window alone, or the space (windows and layers) where its camera looks.
+fn elements(wm: &mut Wm, renderer: &mut GlesRenderer, output: &Output, active: bool, fs_bg: Id) -> Vec<DrmElement> {
+    let mut out: Vec<DrmElement> = Vec::new();
+    let scale = output.current_scale().fractional_scale();
+    if active {
+        out.extend(cursor_elements(wm, renderer, scale));
+    }
+    let zoomed = active && (wm.camera.view.zoom - 1.0).abs() > 1e-6;
+    if zoomed {
+        out.extend(crate::backend::map_elements(wm, renderer).into_iter().map(DrmElement::from));
+    } else if active && wm.fullscreen_shown().is_some() {
+        out.extend(crate::backend::fullscreen_elements(wm, renderer, fs_bg).into_iter().map(DrmElement::from));
+    } else if let Ok(v) = space_render_elements(renderer, [&wm.space], output, 1.0) {
+        out.extend(v.into_iter().map(DrmElement::from));
+    }
+    out
+}
+
+fn cursor_elements(wm: &mut Wm, renderer: &mut GlesRenderer, scale: f64) -> Vec<DrmElement> {
+    let pos = wm.pointer_screen;
+    let mut status = wm.cursor.clone();
+    if let CursorImageStatus::Surface(s) = &status {
+        if !smithay::utils::IsAlive::alive(s) {
+            status = CursorImageStatus::default_named();
+            wm.cursor = status.clone();
+        }
+    }
+    match status {
+        CursorImageStatus::Hidden => Vec::new(),
+        CursorImageStatus::Named(icon) => {
+            let Some(u) = wm.udev.as_mut() else { return Vec::new() };
+            let img = u.cursors.get(icon, scale);
+            let at = (pos - img.hotspot.to_f64()).to_physical(scale);
+            MemoryRenderBufferRenderElement::from_buffer(renderer, at, &img.buffer, None, None, None, Kind::Cursor)
+                .map(|e| vec![DrmElement::from(e)])
+                .unwrap_or_default()
+        }
+        CursorImageStatus::Surface(surface) => {
+            let hotspot = with_states(&surface, |s| {
+                s.data_map.get::<std::sync::Mutex<CursorImageAttributes>>().map(|a| a.lock().unwrap().hotspot)
+            })
+            .unwrap_or_default();
+            let at: Point<i32, Physical> = (pos - hotspot.to_f64()).to_physical(scale).to_i32_round();
+            render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
+                renderer,
+                &surface,
+                at,
+                scale,
+                1.0,
+                Kind::Cursor,
+            )
+            .into_iter()
+            .map(DrmElement::from)
+            .collect()
+        }
+    }
+}
+
+/// Frame callbacks for what `output` shows; windows no output shows draw about once a second
+/// (sent with the active output). Under a fullscreen window shown alone nothing else draws.
+fn send_frames(wm: &mut Wm, output: &Output) {
+    let now = wm.start.elapsed();
+    let throttle = Some(Duration::from_millis(995));
+    let active = wm.output.as_ref() == Some(output);
+    let view = wm.space.output_geometry(output).unwrap_or_default();
+    let all = active && (wm.map.is_some() || wm.camera.view.zoom < 1.0);
+    let fs = if active { wm.fullscreen_shown().map(|w| w.window.clone()) } else { None };
+    let others: Vec<smithay::utils::Rectangle<i32, smithay::utils::Logical>> =
+        wm.screens.iter().filter(|s| &s.output != output).filter_map(|s| wm.space.output_geometry(&s.output)).collect();
+    for window in wm.space.elements() {
+        let bbox = wm.space.element_bbox(window);
+        let seen = match &fs {
+            Some(f) => f == window,
+            None => all || bbox.is_some_and(|b| b.overlaps(view)),
+        };
+        // A window another output shows gets its frames there; one no output shows, here (when
+        // active), throttled.
+        let elsewhere = bbox.is_some_and(|b| others.iter().any(|o| b.overlaps(*o)));
+        if !seen && (elsewhere || !active) {
+            continue;
+        }
+        window.send_frame(output, now, throttle, |_, _| seen.then(|| output.clone()));
+    }
+    let map = layer_map_for_output(output);
+    for layer in map.layers() {
+        layer.send_frame(output, now, throttle, |_, _| Some(output.clone()));
+    }
+    drop(map);
+    if active {
+        if let CursorImageStatus::Surface(s) = &wm.cursor {
+            send_frames_surface_tree(s, output, now, throttle, |_, _| Some(output.clone()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outputs_cfg() {
+        let c = parse_outputs("DP-2:mode=3440x1440@100,vrr=fullscreen; eDP-1:scale=1.5,tearing=on;X");
+        assert_eq!(c["DP-2"].mode, Some((3440, 1440, Some(100_000))));
+        assert_eq!(c["DP-2"].vrr, Some(Vrr::Fullscreen));
+        assert_eq!(c["eDP-1"].scale, Some(1.5));
+        assert!(c["eDP-1"].tearing);
+        assert_eq!(c["X"], OutputCfg::default());
+        assert!(parse_outputs("").is_empty());
+    }
+}

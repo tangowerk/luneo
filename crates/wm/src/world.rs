@@ -64,7 +64,7 @@ impl Wm {
     /// Size of island windows: luneod's choice, else the default, never wider than the work area
     /// with the column beside it.
     pub fn dims(&self) -> (i32, i32) {
-        let z = self.zone();
+        let z = self.sizing_zone();
         let (w, h) = self.size_override.unwrap_or(DEFAULT_SIZE);
         let w = w.min(z.size.w - crate::isles::INFO - crate::isles::GAP - 48).max(200);
         let h = h.min(z.size.h - 60).max(150);
@@ -73,7 +73,18 @@ impl Wm {
 
     /// Stretch of sea between two islands: a neighbour never shows beside a window at an edge.
     fn sea(&self) -> f64 {
-        self.zone().size.w as f64 * 0.6
+        self.sizing_zone().size.w as f64 * 0.6
+    }
+
+    /// The work area island windows are sized for: the smallest output's (W5: one size on every
+    /// output, so a window fits wherever a camera shows it).
+    fn sizing_zone(&self) -> Rectangle<i32, Logical> {
+        self.screens
+            .iter()
+            .map(|s| layer_map_for_output(&s.output).non_exclusive_zone())
+            .filter(|z| z.size.w > 0 && z.size.h > 0)
+            .min_by_key(|z| z.size.w as i64 * z.size.h as i64)
+            .unwrap_or_else(|| self.zone())
     }
 
     /// Recomputes where every window lies, tells windows their size and moves them there.
@@ -139,6 +150,7 @@ impl Wm {
         }
         // Floating windows stay above the islands (a focused fullscreen window above them).
         self.restack();
+        crate::screens::refit_parked(self);
         if !self.camera.flying() {
             if let Some(v) = self.focus_view() {
                 // Layout changes (a window opened or closed) move the camera smoothly.
@@ -183,7 +195,7 @@ impl Wm {
     }
 
     /// The world point the camera centres on for this window.
-    fn view_point(&self, id: u32) -> Option<(f64, f64)> {
+    pub fn view_point(&self, id: u32) -> Option<(f64, f64)> {
         let w = self.win(id)?;
         match (w.fullscreen, w.fs_at) {
             (true, Some(p)) => Some(p),
@@ -459,6 +471,8 @@ impl Wm {
         };
         self.history.retain(|h| *h != id);
         self.history.push(id);
+        // Another output shows its island: that output takes the focus instead of a flight.
+        crate::screens::follow_focus(self, id);
         let floating = self.win(id).is_some_and(|w| w.floating);
         if !floating {
             self.isles.set_last(id);

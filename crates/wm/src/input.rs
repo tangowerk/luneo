@@ -2,7 +2,7 @@
 
 use smithay::backend::input::{
     AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent, KeyState,
-    KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
+    KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
 };
 
 use crate::proto::{Bind, MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_SUPER};
@@ -62,10 +62,13 @@ pub fn handle<B: InputBackend>(wm: &mut Wm, event: InputEvent<B>) {
             key(wm, event.key_code().raw(), event.state(), Event::time_msec(&event));
         }
         InputEvent::PointerMotionAbsolute { event } => {
-            let Some(output) = wm.output.clone() else { return };
-            let geo = wm.space.output_geometry(&output).unwrap_or_default();
-            let screen = event.position_transformed(geo.size);
-            pointer_to(wm, screen, event.time_msec());
+            // Over the whole screen layout (W5: every output side by side).
+            let (_, (w, h)) = crate::screens::layout(wm);
+            let p = event.position_transformed((w, h).into());
+            crate::screens::pointer_to_global(wm, p, event.time_msec());
+        }
+        InputEvent::PointerMotion { event } => {
+            crate::screens::pointer_moved(wm, event.delta(), event.time_msec());
         }
         InputEvent::PointerButton { event } => {
             pointer_button(wm, event.button_code(), event.state(), event.time_msec());
@@ -111,6 +114,11 @@ pub fn key(wm: &mut Wm, code: u32, state: KeyState, time: u32) {
             | (mods.logo as u32 * MOD_SUPER);
         let raw = sym.modified_sym().raw();
         let base = sym.raw_latin_sym_or_raw_current_sym().map_or(raw, |k| k.raw());
+        // Ctrl+Alt+Fn: another virtual terminal (DRM session only), also with the map open.
+        if (keysyms::KEY_XF86Switch_VT_1..=keysyms::KEY_XF86Switch_VT_12).contains(&raw) {
+            wm.suppressed.push(code);
+            return FilterResult::Intercept(Action::Vt((raw - keysyms::KEY_XF86Switch_VT_1 + 1) as i32));
+        }
         let action = if map_open { Some(Action::Map(raw)) } else { lookup(&binds, m, base, raw, code) };
         match action {
             Some(a) => {
@@ -175,6 +183,9 @@ fn run(wm: &mut Wm, action: Option<Action>) {
             }
         }
         Some(Action::MapToggle) => crate::map::request(wm, 2),
+        Some(Action::Screen(d)) => crate::screens::focus_dir(wm, d),
+        Some(Action::SendScreen(d)) => crate::screens::send_dir(wm, d),
+        Some(Action::Vt(n)) => crate::udev::change_vt(wm, n),
         Some(Action::Map(sym)) => crate::map::key(wm, sym),
         Some(Action::Bind(c, id)) => crate::proto::bind_pressed(wm, c, id),
         Some(Action::None) | None => {}
@@ -198,6 +209,18 @@ fn builtin(m: u32, sym: u32, code: u32) -> Option<Action> {
         keysyms::KEY_Down => Some("d"),
         _ => None,
     };
+    let side = match dir {
+        Some("l") => -1,
+        Some("r") => 1,
+        _ => 0,
+    };
+    // Outputs (W5): Super+Alt+Left/Right focus the output beside, with Shift the window goes there.
+    if side != 0 && m == MOD_SUPER | MOD_ALT {
+        return Some(Action::Screen(side));
+    }
+    if side != 0 && m == MOD_SUPER | MOD_ALT | MOD_SHIFT {
+        return Some(Action::SendScreen(side));
+    }
     match (m, dir) {
         (MOD_SUPER, Some(d)) => return Some(Action::Go(d)),
         (x, Some(d)) if x == MOD_SUPER | MOD_SHIFT => return Some(Action::Swap(d)),
@@ -320,6 +343,9 @@ enum Action {
     Swap(&'static str),
     MapToggle,
     Map(u32),
+    Screen(i32),
+    SendScreen(i32),
+    Vt(i32),
     Bind(usize, u32),
 }
 

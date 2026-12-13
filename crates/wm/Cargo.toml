@@ -11,7 +11,8 @@ name = "luneo-wm"
 path = "src/main.rs"
 
 [dependencies]
-smithay = { version = "0.7", default-features = false, features = ["backend_winit", "backend_egl", "renderer_gl", "wayland_frontend", "desktop", "use_system_lib"] }
+smithay = { version = "0.7", default-features = false, features = ["backend_winit", "backend_egl", "renderer_gl", "wayland_frontend", "desktop", "use_system_lib", "backend_drm", "backend_gbm", "backend_libinput", "backend_udev", "backend_session_libseat"] }
+xcursor = "0.3"
 wayland-scanner = "0.31"
 wayland-backend = "0.3"
 wayland-client.workspace = true

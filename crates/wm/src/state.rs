@@ -70,10 +70,15 @@ pub struct Wm {
     pub signal: LoopSignal,
     pub socket: String,
     pub backend: Option<Backend>,
+    /// The DRM/KMS backend (W5), instead of `backend`.
+    pub udev: Option<crate::udev::Udev>,
 
     pub space: Space<Window>,
     pub popups: PopupManager,
+    /// The active output (the pointer's): its camera is `camera` (W5: see screens.rs).
     pub output: Option<Output>,
+    /// Every output with its parked camera (W5).
+    pub screens: Vec<crate::screens::Screen>,
     /// A repaint is scheduled (an idle callback renders once, then sends frame callbacks).
     pub redraw_scheduled: bool,
     /// Work area at the last arrangement (layer commits re-arrange only when it changed).
@@ -158,9 +163,11 @@ impl Wm {
             signal,
             socket,
             backend: None,
+            udev: None,
             space: Space::default(),
             popups: PopupManager::default(),
             output: None,
+            screens: Vec::new(),
             redraw_scheduled: false,
             last_area: Rectangle::default(),
             focusable_layers: Vec::new(),
@@ -204,8 +211,8 @@ impl Wm {
             primary_selection_state: PrimarySelectionState::new::<Wm>(&dh),
             viewporter_state: ViewporterState::new::<Wm>(&dh),
             fractional_scale_state: FractionalScaleManagerState::new::<Wm>(&dh),
-            // Every client may type for now (tests use wtype); W5 limits it to luneod.
-            virtual_keyboard_state: VirtualKeyboardManagerState::new::<Wm, _>(&dh, |_| true),
+            // Only luneod may type as the user (W5, privileged.rs).
+            virtual_keyboard_state: VirtualKeyboardManagerState::new::<Wm, _>(&dh, crate::privileged::virtual_keyboard(&dh)),
             seat,
             dh,
         }
@@ -347,7 +354,7 @@ impl Wm {
 
     /// Layer surfaces: initial configure, re-arrangement when their size or zone changes.
     fn layer_commit(&mut self, surface: &WlSurface) {
-        let Some(output) = self.output.clone() else { return };
+        let Some(output) = crate::screens::layer_output(self, surface) else { return };
         let mut map = layer_map_for_output(&output);
         let Some(layer) = map.layer_for_surface(surface, WindowSurfaceType::TOPLEVEL).cloned() else { return };
         let initial_sent = with_states(surface, |states| {
@@ -384,16 +391,21 @@ impl Wm {
     /// keeps it; when the focused one goes away or stops wanting it, the active window gets it back.
     pub fn layer_focus(&mut self) {
         let Some(output) = self.output.clone() else { return };
+        // Every output's layers (the active one's first): a panel may sit on another output.
+        let outputs: Vec<Output> = std::iter::once(output.clone())
+            .chain(self.screens.iter().map(|s| s.output.clone()).filter(|o| *o != output))
+            .collect();
         let wanting: Vec<(WlSurface, KeyboardInteractivity)> = {
-            let map = layer_map_for_output(&output);
             // Overlay before top, newest first within a layer.
             let mut v = Vec::new();
-            for layer in [Layer::Overlay, Layer::Top] {
-                for l in map.layers_on(layer).rev() {
-                    let k = l.cached_state().keyboard_interactivity;
-                    let mapped = with_renderer_surface_state(l.wl_surface(), |s| s.buffer().is_some()).unwrap_or(false);
-                    if mapped && k != KeyboardInteractivity::None {
-                        v.push((l.wl_surface().clone(), k));
+            for map in outputs.iter().map(layer_map_for_output) {
+                for layer in [Layer::Overlay, Layer::Top] {
+                    for l in map.layers_on(layer).rev() {
+                        let k = l.cached_state().keyboard_interactivity;
+                        let mapped = with_renderer_surface_state(l.wl_surface(), |s| s.buffer().is_some()).unwrap_or(false);
+                        if mapped && k != KeyboardInteractivity::None {
+                            v.push((l.wl_surface().clone(), k));
+                        }
                     }
                 }
             }
@@ -403,7 +415,7 @@ impl Wm {
         let focus = keyboard.current_focus();
         let exclusive = wanting.iter().find(|(_, k)| *k == KeyboardInteractivity::Exclusive).map(|(s, _)| s.clone());
         let new = wanting.iter().find(|(s, _)| !self.focusable_layers.contains(s)).map(|(s, _)| s.clone());
-        let focus_is_layer = focus.as_ref().is_some_and(|f| layer_map_for_output(&output).layer_for_surface(f, WindowSurfaceType::TOPLEVEL).is_some());
+        let focus_is_layer = focus.as_ref().is_some_and(|f| crate::screens::layer_output(self, f).is_some());
         let focus_still_wants = focus.as_ref().is_some_and(|f| wanting.iter().any(|(s, _)| s == f));
         self.focusable_layers = wanting.into_iter().map(|(s, _)| s).collect();
         let serial = SERIAL_COUNTER.next_serial();
@@ -690,12 +702,14 @@ impl WlrLayerShellHandler for Wm {
     fn new_layer_surface(
         &mut self,
         surface: WlrLayerSurface,
-        _output: Option<wl_output::WlOutput>,
+        output: Option<wl_output::WlOutput>,
         _layer: Layer,
         namespace: String,
     ) {
-        // One output in W1; multi-monitor placement comes with W5.
-        let Some(output) = self.output.clone() else { return };
+        // The output the client asked for, else the active one.
+        let Some(output) = output.as_ref().and_then(Output::from_resource).or_else(|| self.output.clone()) else {
+            return;
+        };
         let mut map = layer_map_for_output(&output);
         if let Err(e) = map.map_layer(&LayerSurface::new(surface, namespace)) {
             eprintln!("luneo-wm: layer surface refused: {e}");
@@ -707,13 +721,13 @@ impl WlrLayerShellHandler for Wm {
     }
 
     fn layer_destroyed(&mut self, surface: WlrLayerSurface) {
-        let Some(output) = self.output.clone() else { return };
-        let mut map = layer_map_for_output(&output);
-        let found = map.layers().find(|l| l.layer_surface() == &surface).cloned();
-        if let Some(layer) = found {
-            map.unmap_layer(&layer);
+        if let Some(output) = crate::screens::layer_output(self, surface.wl_surface()) {
+            let mut map = layer_map_for_output(&output);
+            let found = map.layers().find(|l| l.layer_surface() == &surface).cloned();
+            if let Some(layer) = found {
+                map.unmap_layer(&layer);
+            }
         }
-        drop(map);
         self.focusable_layers.retain(|s| s != surface.wl_surface());
         self.mapped_layers.retain(|s| s != surface.wl_surface());
         let keyboard = self.seat.get_keyboard().expect("seat keyboard");
@@ -738,7 +752,7 @@ impl DmabufHandler for Wm {
     }
 
     fn dmabuf_imported(&mut self, _global: &DmabufGlobal, dmabuf: Dmabuf, notifier: ImportNotifier) {
-        let ok = self.backend.as_mut().is_some_and(|b| b.renderer().import_dmabuf(&dmabuf, None).is_ok());
+        let ok = crate::backend::renderer(self).is_some_and(|r| r.import_dmabuf(&dmabuf, None).is_ok());
         if ok {
             let _ = notifier.successful::<Wm>();
         } else {

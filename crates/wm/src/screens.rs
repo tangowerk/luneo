@@ -1,0 +1,340 @@
+//! Several outputs (W5): one archipelago, each output is a camera onto it.
+//!
+//! `Wm::output` and `Wm::camera` stay what they were in W1–W4: the *active* output (the one
+//! the pointer is on) and its camera; flights, the map and fullscreen happen there. Every other
+//! output keeps its own camera parked here, resting on the island it shows. Moving the pointer
+//! onto another output swaps the cameras; focusing a window that another output shows makes that
+//! output the active one instead of flying the active camera there.
+//!
+//! Outputs sit side by side in the screen layout (left to right, in the order they came), the
+//! pointer crosses between them there. In the world they lie wherever their camera looks.
+
+use smithay::desktop::layer_map_for_output;
+use smithay::output::Output;
+use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER};
+
+use crate::camera::{Camera, View};
+use crate::state::Wm;
+
+pub struct Screen {
+    pub output: Output,
+    /// The camera while this output isn't the active one (the active one's lives in `Wm::camera`).
+    pub camera: Camera,
+    /// The island this camera rests on (the active one's: `Wm::island_now`).
+    pub island: Option<u32>,
+}
+
+impl Wm {
+    /// Index of the active output in `screens`.
+    pub fn active_screen(&self) -> Option<usize> {
+        let out = self.output.as_ref()?;
+        self.screens.iter().position(|s| &s.output == out)
+    }
+}
+
+/// Size of an output in logical pixels.
+pub fn size_of(output: &Output) -> (i32, i32) {
+    let Some(mode) = output.current_mode() else { return (0, 0) };
+    let scale = output.current_scale().fractional_scale();
+    let size = output.current_transform().transform_size(mode.size).to_f64().to_logical(scale);
+    (size.w.round() as i32, size.h.round() as i32)
+}
+
+/// Left edge of each output in the screen layout and the layout's size.
+pub fn layout(wm: &Wm) -> (Vec<i32>, (i32, i32)) {
+    let mut x = 0;
+    let mut lefts = Vec::new();
+    let mut h = 0;
+    for s in &wm.screens {
+        lefts.push(x);
+        let (w, sh) = size_of(&s.output);
+        x += w;
+        h = h.max(sh);
+    }
+    (lefts, (x, h))
+}
+
+/// The output under a point of the screen layout and the point relative to it.
+pub fn locate(wm: &Wm, p: Point<f64, Logical>) -> Option<(usize, Point<f64, Logical>)> {
+    let (lefts, _) = layout(wm);
+    let mut best = None;
+    for (i, s) in wm.screens.iter().enumerate() {
+        let (w, h) = size_of(&s.output);
+        let r = Rectangle::<f64, Logical>::new((lefts[i] as f64, 0.0).into(), (w as f64, h as f64).into());
+        if r.contains(p) {
+            return Some((i, p - r.loc));
+        }
+        // Off every output (below a shorter one, past the ends): the nearest edge.
+        let cx = p.x.clamp(r.loc.x, r.loc.x + r.size.w - 1.0);
+        let cy = p.y.clamp(r.loc.y, r.loc.y + r.size.h - 1.0);
+        let d = (cx - p.x).powi(2) + (cy - p.y).powi(2);
+        if best.as_ref().is_none_or(|(bd, _, _)| d < *bd) {
+            best = Some((d, i, Point::from((cx, cy)) - r.loc));
+        }
+    }
+    best.map(|(_, i, p)| (i, p))
+}
+
+/// Where the pointer is in the screen layout.
+pub fn pointer_global(wm: &Wm) -> Point<f64, Logical> {
+    let (lefts, _) = layout(wm);
+    let x = wm.active_screen().map_or(0, |i| lefts[i]);
+    wm.pointer_screen + Point::from((x as f64, 0.0))
+}
+
+/// The pointer moves to a point of the screen layout: onto another output it takes that
+/// output's camera along.
+pub fn pointer_to_global(wm: &mut Wm, p: Point<f64, Logical>, time: u32) {
+    let Some((i, local)) = locate(wm, p) else { return };
+    if wm.udev.is_some() {
+        // luneo-wm draws the cursor itself.
+        wm.schedule_redraw();
+    }
+    if Some(i) != wm.active_screen() {
+        if wm.drag.is_some() || wm.map.is_some() {
+            // A drag or the map keeps the pointer on its output.
+            let geo = wm.output.as_ref().map(|o| size_of(o)).unwrap_or_default();
+            let (lefts, _) = layout(wm);
+            let x0 = wm.active_screen().map_or(0, |a| lefts[a]) as f64;
+            let local = Point::from(((p.x - x0).clamp(0.0, geo.0 as f64 - 1.0), p.y.clamp(0.0, geo.1 as f64 - 1.0)));
+            crate::input::pointer_to(wm, local, time);
+            return;
+        }
+        activate(wm, i);
+    }
+    crate::input::pointer_to(wm, local, time);
+}
+
+/// Relative pointer motion (mice, touchpads).
+pub fn pointer_moved(wm: &mut Wm, delta: Point<f64, Logical>, time: u32) {
+    let p = pointer_global(wm) + delta;
+    pointer_to_global(wm, p, time);
+}
+
+/// Top-left of an output in the world for a camera view (zoom 1), as `Wm::apply_camera`.
+fn world_loc(output: &Output, v: View) -> Point<i32, Logical> {
+    let z = layer_map_for_output(output).non_exclusive_zone();
+    Point::from((
+        (v.x - z.loc.x as f64 - z.size.w as f64 / 2.0).round() as i32,
+        (v.y - z.loc.y as f64 - z.size.h as f64 / 2.0).round() as i32,
+    ))
+}
+
+/// Puts a parked output where its camera looks.
+fn place(wm: &mut Wm, i: usize) {
+    let s = &wm.screens[i];
+    let loc = world_loc(&s.output, s.camera.view);
+    if wm.space.output_geometry(&s.output).map(|g| g.loc) != Some(loc) {
+        let output = s.output.clone();
+        wm.space.map_output(&output, loc);
+    }
+}
+
+/// Makes output `i` the active one: the active camera lands where it was going and parks, the
+/// new output's camera takes over.
+pub fn activate(wm: &mut Wm, i: usize) {
+    let Some(cur) = wm.active_screen() else { return };
+    if cur == i || i >= wm.screens.len() {
+        return;
+    }
+    if wm.map.is_some() {
+        crate::map::land(wm, None);
+    }
+    let target = wm.camera.target();
+    wm.camera.set(target);
+    wm.apply_camera();
+    wm.screens[cur].camera.set(target);
+    wm.screens[cur].island = wm.island_now;
+    let next = &wm.screens[i];
+    wm.camera.set(next.camera.view);
+    wm.island_now = next.island.filter(|id| wm.isles.island(*id).is_some()).or(wm.island_now);
+    wm.output = Some(next.output.clone());
+    wm.last_area = wm.work_area();
+    wm.apply_camera();
+    wm.camera_dirty = true;
+    wm.focus_dirty = true;
+    crate::proto::changed(wm);
+    wm.schedule_redraw();
+}
+
+/// Before the keyboard goes to window `id`: when another output shows its island, that output
+/// becomes the active one (and the pointer goes there), so no camera flies away from it.
+pub fn follow_focus(wm: &mut Wm, id: u32) {
+    if wm.screens.len() < 2 {
+        return;
+    }
+    let Some(island) = wm.isles.island_of(id).map(|i| i.id) else { return };
+    if wm.island_now == Some(island) {
+        return;
+    }
+    let Some(cur) = wm.active_screen() else { return };
+    let Some(i) = wm.screens.iter().enumerate().position(|(k, s)| k != cur && s.island == Some(island)) else {
+        return;
+    };
+    activate(wm, i);
+    warp_center(wm);
+}
+
+/// The pointer to the middle of the active output.
+pub fn warp_center(wm: &mut Wm) {
+    let Some(output) = wm.output.clone() else { return };
+    let (w, h) = size_of(&output);
+    let time = wm.start.elapsed().as_millis() as u32;
+    crate::input::pointer_to(wm, Point::from((w as f64 / 2.0, h as f64 / 2.0)), time);
+}
+
+/// After a relayout: parked cameras stay on their island (its front window in the middle), as
+/// the active one does.
+pub fn refit_parked(wm: &mut Wm) {
+    let cur = wm.active_screen();
+    for i in 0..wm.screens.len() {
+        if Some(i) == cur {
+            continue;
+        }
+        let front = wm.screens[i].island.and_then(|id| wm.isles.island(id)).and_then(|isl| isl.front());
+        if let Some((x, y)) = front.and_then(|f| wm.view_point(f)) {
+            wm.screens[i].camera.set(View { x, y, zoom: 1.0 });
+        }
+        place(wm, i);
+    }
+}
+
+/// A new output: the first becomes the active one; later ones show an island no output shows
+/// yet (else the active one's).
+pub fn add(wm: &mut Wm, output: Output) {
+    if wm.screens.iter().any(|s| s.output == output) {
+        return;
+    }
+    let shown: Vec<u32> =
+        wm.screens.iter().filter_map(|s| s.island).chain(wm.island_now).collect();
+    let island = wm.isles.islands.iter().map(|i| i.id).find(|id| !shown.contains(id)).or(wm.island_now);
+    let mut camera = Camera::new();
+    if let Some((x, y)) = island.and_then(|id| wm.isles.island(id)).and_then(|i| i.front()).and_then(|f| wm.view_point(f)) {
+        camera.set(View { x, y, zoom: 1.0 });
+    } else {
+        camera.set(wm.camera.target());
+    }
+    wm.screens.push(Screen { output: output.clone(), camera, island });
+    if wm.output.is_none() {
+        wm.output = Some(output.clone());
+        wm.camera.set(wm.screens.last().map(|s| s.camera.view).unwrap_or(View { x: 0.0, y: 0.0, zoom: 1.0 }));
+        wm.space.map_output(&output, (0, 0));
+        wm.apply_camera();
+        wm.arrange();
+    } else {
+        let i = wm.screens.len() - 1;
+        place(wm, i);
+        wm.send_scale_all();
+    }
+    wm.camera_dirty = true;
+    crate::proto::changed(wm);
+    wm.schedule_redraw();
+}
+
+/// An output went away: windows stay in the world; when it was the active one, the first
+/// remaining output takes over (with the pointer).
+pub fn remove(wm: &mut Wm, output: &Output) {
+    let Some(i) = wm.screens.iter().position(|s| &s.output == output) else { return };
+    let was_active = wm.output.as_ref() == Some(output);
+    if was_active && wm.screens.len() > 1 {
+        let other = if i == 0 { 1 } else { 0 };
+        activate(wm, other);
+        warp_center(wm);
+    }
+    wm.screens.remove(i);
+    // Layer surfaces on it go with it (their clients hear the wl_output leave).
+    {
+        let mut map = layer_map_for_output(output);
+        let layers: Vec<_> = map.layers().cloned().collect();
+        for l in layers {
+            l.layer_surface().send_close();
+            map.unmap_layer(&l);
+        }
+    }
+    wm.space.unmap_output(output);
+    if wm.screens.is_empty() {
+        wm.output = None;
+    }
+    wm.camera_dirty = true;
+    crate::proto::changed(wm);
+    wm.schedule_redraw();
+}
+
+/// Focus to the output left (-1) or right (+1) of the active one (luneo-wm's Super+Alt+arrows).
+pub fn focus_dir(wm: &mut Wm, d: i32) {
+    let Some(cur) = wm.active_screen() else { return };
+    let n = wm.screens.len() as i32;
+    let i = cur as i32 + d;
+    if n < 2 || i < 0 || i >= n {
+        return;
+    }
+    activate(wm, i as usize);
+    warp_center(wm);
+    let front = wm.island_now.and_then(|id| wm.isles.island(id)).and_then(|i| i.front());
+    if let Some(f) = front {
+        wm.focus_id(f);
+    }
+}
+
+/// The focused window to the island the output left (-1) or right (+1) shows; focus and pointer
+/// go with it (Super+Alt+Shift+arrows).
+pub fn send_dir(wm: &mut Wm, d: i32) {
+    let Some(cur) = wm.active_screen() else { return };
+    let n = wm.screens.len() as i32;
+    let i = cur as i32 + d;
+    if n < 2 || i < 0 || i >= n {
+        return;
+    }
+    let Some(id) = wm.focused else { return };
+    let Some(island) = wm.screens[i as usize].island.filter(|id| wm.isles.island(*id).is_some()) else { return };
+    let Some(name) = wm.isles.island(island).map(|i| i.name.clone()) else { return };
+    if wm.win(id).is_none_or(|w| w.floating || w.fullscreen) || wm.isles.island_of(id).is_some_and(|i| i.id == island)
+    {
+        return;
+    }
+    // Onto that island by id: islands without a name can't be found by name.
+    if name.is_empty() {
+        move_to_island_id(wm, id, island);
+    } else {
+        wm.move_to_island(id, &name);
+    }
+    if wm.screens.get(i as usize).is_some() {
+        activate(wm, i as usize);
+        warp_center(wm);
+        let serial = SERIAL_COUNTER.next_serial();
+        let window = wm.win(id).map(|w| w.window.clone());
+        wm.focus_window(window, serial);
+        if let Some(v) = wm.focus_view() {
+            wm.fly(v, crate::camera::HOP);
+        }
+    }
+}
+
+/// `Wm::move_to_island` for an island known by id.
+fn move_to_island_id(wm: &mut Wm, id: u32, target: u32) {
+    let old = wm.isles.island_of(id).map(|i| i.id);
+    if let Some(gone) = wm.isles.remove(id) {
+        wm.removed_islands.push(gone);
+    }
+    wm.isles.add(target, id);
+    if old == wm.island_now {
+        wm.island_now = Some(target);
+    }
+    wm.windows_dirty.insert(id);
+    wm.islands_dirty = true;
+    wm.focus_dirty = true;
+    wm.relayout();
+}
+
+/// The output a layer surface lives on.
+pub fn layer_output(
+    wm: &Wm,
+    surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+) -> Option<Output> {
+    use smithay::desktop::WindowSurfaceType;
+    wm.screens
+        .iter()
+        .map(|s| &s.output)
+        .find(|o| layer_map_for_output(o).layer_for_surface(surface, WindowSurfaceType::TOPLEVEL).is_some())
+        .cloned()
+}
