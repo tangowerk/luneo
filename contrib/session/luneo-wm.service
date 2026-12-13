@@ -1,0 +1,17 @@
+[Unit]
+Description=luneo-wm, the luneo session's compositor
+Documentation=https://github.com/tangowerk/luneo
+BindsTo=graphical-session.target
+Before=graphical-session.target
+Wants=graphical-session-pre.target
+After=graphical-session-pre.target
+# luneod belongs to the session even when it isn't enabled for graphical-session.target.
+Wants=luneod.service
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/luneo-wm --session
+Slice=session.slice
+# Quitting (Super+Shift+Escape) ends the session; a crash too, back to the login manager.
+Restart=no
+TimeoutStopSec=10

@@ -7,11 +7,13 @@ pkgdesc='Desktop layer for Hyprland: panel, notifications, lock screen, capture,
 arch=(x86_64)
 url='https://github.com/tangowerk/luneo'
 license=(GPL-3.0-only)
-# Linked: dbus … opus, libgcc, glibc. Loaded or run at runtime (namcap can't see them):
+# Linked: dbus … opus, libgcc, glibc; luneo-wm: libinput, libseat (seatd), libdrm, libgbm (mesa), libEGL (libglvnd), libgudev.
+# Loaded or run at runtime (namcap can't see them):
 # vulkan-icd-loader + a driver, hyprland, upower, polkit (pkexec, agent), glib2 (gsettings), bash,
 # the fonts the themes name.
 depends=(
   dbus libpipewire libxkbcommon openssl pam systemd-libs opus libgcc glibc
+  libinput libgudev seatd libdrm mesa libglvnd
   vulkan-icd-loader vulkan-driver hyprland upower polkit glib2 bash
   adwaita-fonts ttf-jetbrains-mono-nerd
 )
@@ -65,9 +67,14 @@ build() {
 package() {
   cd "$_pkgname"
   local b
-  for b in luneod luneo luneo-lock luneo-rec luneo-edit luneo-wa; do
+  for b in luneod luneo luneo-lock luneo-rec luneo-edit luneo-wa luneo-wm; do
     install -Dm755 "target/dist/$b" "$pkgdir/usr/bin/$b"
   done
+  # The luneo session (luneo-wm as the compositor, W5).
+  install -Dm755 contrib/session/luneo-session "$pkgdir/usr/bin/luneo-session"
+  install -Dm644 contrib/session/luneo.desktop "$pkgdir/usr/share/wayland-sessions/luneo.desktop"
+  install -Dm644 contrib/session/luneo-wm.service "$pkgdir/usr/lib/systemd/user/luneo-wm.service"
+  install -Dm644 contrib/session/luneo-wm-shutdown.target "$pkgdir/usr/lib/systemd/user/luneo-wm-shutdown.target"
   install -Dm644 contrib/systemd/luneod.service "$pkgdir/usr/lib/systemd/user/luneod.service"
   install -Dm644 contrib/systemd/luneo-stt.service "$pkgdir/usr/lib/systemd/user/luneo-stt.service"
 

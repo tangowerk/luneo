@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=luneo
+Comment=luneo's own Wayland compositor (luneo-wm) with luneod
+Exec=luneo-session
+TryExec=luneo-wm
+Type=Application
+DesktopNames=luneo

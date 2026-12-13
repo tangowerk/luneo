@@ -1,0 +1,32 @@
+#!/bin/sh
+# Starts the luneo session: luneo-wm runs as a systemd user service (luneo-wm.service), which
+# brings up graphical-session.target, and luneod.service starts inside it. Started by a login
+# manager (wayland-sessions/luneo.desktop) or by hand from a TTY. Returns when luneo-wm ends.
+set -u
+
+if systemctl --user -q is-active luneo-wm.service; then
+    echo "luneo-session: a luneo session is already running" >&2
+    exit 1
+fi
+# A session that ended badly leaves failed units behind; they would block the new one.
+systemctl --user reset-failed luneo-wm.service luneod.service graphical-session.target 2>/dev/null
+
+# What the login manager set and the services need: the login session (libseat finds the seat
+# through it), locale, paths.
+for v in XDG_SESSION_ID XDG_SEAT XDG_VTNR XDG_SESSION_CLASS LANG LANGUAGE LC_ALL PATH \
+    XCURSOR_THEME XCURSOR_SIZE XKB_DEFAULT_LAYOUT XKB_DEFAULT_VARIANT XKB_DEFAULT_OPTIONS \
+    LUNEO_WM_OUTPUTS; do
+    eval "isset=\${$v+x}"
+    [ -n "$isset" ] && systemctl --user import-environment "$v"
+done
+# Nothing of an earlier graphical session may reach this one.
+systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE 2>/dev/null
+
+systemctl --user --wait start luneo-wm.service
+status=$?
+
+# Stops luneod and everything else of the session, then forgets its variables.
+systemctl --user start --job-mode=replace-irreversibly luneo-wm-shutdown.target
+systemctl --user unset-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE LUNEO_WM \
+    XDG_SESSION_ID XDG_SEAT XDG_VTNR XDG_SESSION_CLASS LUNEO_WM_OUTPUTS
+exit $status

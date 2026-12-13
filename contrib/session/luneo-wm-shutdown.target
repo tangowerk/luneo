@@ -1,0 +1,6 @@
+[Unit]
+Description=End of the luneo session
+DefaultDependencies=no
+StopWhenUnneeded=true
+Conflicts=graphical-session.target graphical-session-pre.target
+After=graphical-session.target graphical-session-pre.target
