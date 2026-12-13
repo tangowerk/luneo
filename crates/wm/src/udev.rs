@@ -130,6 +130,10 @@ struct Head {
     /// Vblank intervals while frames came back to back (LUNEO_WM_STATS log).
     stats: FrameStats,
     stats_since: Instant,
+    /// Switched off (wlr-output-power-management, W6): nothing renders until it is on again.
+    off: bool,
+    /// The CTM blob set on the CRTC (nightlight, W6).
+    ctm_blob: Option<u64>,
 }
 
 fn stats_log() -> bool {
@@ -441,18 +445,23 @@ fn head_added(wm: &mut Wm, info: connector::Info, crtc: crtc::Handle) {
         chained: false,
         stats: FrameStats::default(),
         stats_since: Instant::now(),
+        off: false,
+        ctm_blob: None,
     });
     if vrr == Vrr::On {
         if let Some(h) = gpu.heads.last_mut() {
             h.vrr_on = h.drm.with_compositor(|c| c.use_vrr(true)).is_ok();
         }
     }
-    crate::screens::add(wm, output);
+    crate::screens::add(wm, output.clone());
+    // The nightlight's matrix for an output that comes back.
+    crate::ctm::reapply(wm, &output);
     wm.schedule_redraw();
 }
 
 fn head_removed(wm: &mut Wm, output: &Output) {
     crate::screens::remove(wm, output);
+    crate::power::output_removed(wm, output);
     let Some(gpu) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()) else { return };
     let Some(i) = gpu.heads.iter().position(|h| &h.output == output) else { return };
     let h = gpu.heads.remove(i);
@@ -506,6 +515,11 @@ fn resume(wm: &mut Wm) {
     }
     // Outputs may have changed while away.
     scan(wm);
+    // Another DRM master may have changed the colour state meanwhile.
+    let outputs: Vec<Output> = wm.screens.iter().map(|s| s.output.clone()).collect();
+    for o in &outputs {
+        crate::ctm::reapply(wm, o);
+    }
     // Keys held when we left (Ctrl+Alt of Ctrl+Alt+Fn) are up by now: release them, so no
     // modifier sticks (to the focus as well, which saw them go down).
     let keyboard = wm.seat.get_keyboard().expect("seat keyboard");
@@ -558,6 +572,7 @@ fn vblank(wm: &mut Wm, crtc: crtc::Handle, _seq: Option<u32>) {
         h.stats_since = now;
     }
     crate::screens::send_frames(wm, &output);
+    crate::lock::send_frames(wm, &output);
     if again {
         render_output(wm, &output);
     }
@@ -582,6 +597,12 @@ fn render_output(wm: &mut Wm, output: &Output) {
         h.dirty = true;
         return;
     }
+    if h.off {
+        // Switched off: shows nothing (a lock counts as shown there).
+        h.dirty = true;
+        crate::lock::rendered(wm, Some(output));
+        return;
+    }
     let fs_bg = h.fs_bg.clone();
     let renderer: *mut GlesRenderer = &mut gpu.renderer;
     // SAFETY: the renderer lives in wm.udev, which building the elements doesn't touch (the
@@ -591,7 +612,16 @@ fn render_output(wm: &mut Wm, output: &Output) {
     if is_active && wm.camera.flying() {
         wm.camera_frame();
     }
-    let elements = elements(wm, renderer, output, is_active, fs_bg, true);
+    let locked = wm.lock.locked;
+    let elements = if locked {
+        // Only the lock surface (or black) and the pointer.
+        let scale = output.current_scale().fractional_scale();
+        let mut v = if is_active { cursor_elements(wm, renderer, scale) } else { Vec::new() };
+        v.extend(crate::lock::elements(wm, renderer, output).into_iter().map(DrmElement::from));
+        v
+    } else {
+        elements(wm, renderer, output, is_active, fs_bg, true)
+    };
     let fullscreen = is_active && wm.fullscreen_shown().is_some();
     if crate::backend::debug() {
         eprintln!("luneo-wm: render {} +{} ms ({} elements)", output.name(), wm.start.elapsed().as_millis(), elements.len());
@@ -618,6 +648,14 @@ fn render_output(wm: &mut Wm, output: &Output) {
         }
     };
     h.queued = queued;
+    if locked {
+        // Queued (shows at the next vblank) or unchanged (already shows the lock).
+        crate::lock::rendered(wm, Some(output));
+    }
+    let Some(h) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()).and_then(|g| g.heads.iter_mut().find(|h| &h.output == output))
+    else {
+        return;
+    };
     if queued {
         return;
     }
@@ -633,8 +671,108 @@ fn render_output(wm: &mut Wm, output: &Output) {
             h.frames_timer = false;
         }
         crate::screens::send_frames(wm, &output);
+        crate::lock::send_frames(wm, &output);
         TimeoutAction::Drop
     });
+}
+
+/// Rendering is possible now (the session is active and has an output).
+pub fn can_render(wm: &Wm) -> bool {
+    wm.udev.as_ref().is_some_and(|u| u.active && u.gpu.as_ref().is_some_and(|g| !g.heads.is_empty()))
+}
+
+/// Switches an output's display on or off (DPMS, W6). Off: the CRTC goes inactive, nothing
+/// renders; on: the next frame re-enables it. Returns whether it is in the asked state.
+pub fn set_power(wm: &mut Wm, output: &Output, on: bool) -> bool {
+    let Some(u) = wm.udev.as_mut() else { return false };
+    let active = u.active;
+    let Some(gpu) = u.gpu.as_mut() else { return false };
+    let Some(h) = gpu.heads.iter_mut().find(|h| &h.output == output) else { return false };
+    if h.off == !on {
+        return true;
+    }
+    if on {
+        h.off = false;
+        h.queued = false;
+        h.dirty = true;
+        // A full frame: the next queue_frame turns the CRTC on again.
+        h.drm.reset_buffers();
+        eprintln!("luneo-wm: {} on", output.name());
+        wm.schedule_redraw();
+        return true;
+    }
+    if !active {
+        // Paused (another VT): off once we are back, by the next request.
+        return false;
+    }
+    match h.drm.with_compositor(|c| c.clear()) {
+        Ok(()) => {
+            h.off = true;
+            h.queued = false;
+            eprintln!("luneo-wm: {} off", output.name());
+            true
+        }
+        Err(e) => {
+            eprintln!("luneo-wm: {} off: {e}", output.name());
+            false
+        }
+    }
+}
+
+/// Sets a colour matrix on an output's CRTC (row-major 3×3, None: identity): the CRTC's CTM
+/// property where the driver has one, else a gamma ramp with the diagonal (the nightlight's
+/// matrices are diagonal). Err: neither works.
+pub fn set_ctm(wm: &mut Wm, output: &Output, m: Option<[f64; 9]>) -> Result<(), String> {
+    use smithay::reexports::drm::control::property;
+    let Some(gpu) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()) else { return Err("no GPU".into()) };
+    let Some(h) = gpu.heads.iter_mut().find(|h| &h.output == output) else { return Err("no such output".into()) };
+    let dev = gpu.manager.device();
+    let props = dev.get_properties(h.crtc).map_err(|e| e.to_string())?;
+    let ctm_prop = props
+        .as_hashmap(dev)
+        .map_err(|e| e.to_string())?
+        .get("CTM")
+        .map(|i| i.handle());
+    if let Some(prop) = ctm_prop {
+        let value = match m {
+            None => 0,
+            Some(m) => {
+                let blob = CtmBlob { matrix: m.map(s31_32) };
+                match dev.create_property_blob(&blob).map_err(|e| format!("CTM blob: {e}"))? {
+                    property::Value::Blob(id) => id,
+                    _ => return Err("CTM blob: unexpected value".into()),
+                }
+            }
+        };
+        dev.set_property(h.crtc, prop, value).map_err(|e| format!("CTM: {e}"))?;
+        if let Some(old) = std::mem::replace(&mut h.ctm_blob, (value != 0).then_some(value)) {
+            let _ = dev.destroy_property_blob(old);
+        }
+        return Ok(());
+    }
+    // No CTM: the legacy gamma ramp (atomic drivers map it onto GAMMA_LUT).
+    let len = dev.get_crtc(h.crtc).map_err(|e| e.to_string())?.gamma_length() as usize;
+    if len < 2 {
+        return Err("the CRTC has neither CTM nor a gamma ramp".into());
+    }
+    let gains = m.map_or([1.0; 3], |m| [m[0], m[4], m[8]]);
+    let ramp = |g: f64| -> Vec<u16> {
+        (0..len).map(|i| ((i as f64 / (len - 1) as f64) * g.clamp(0.0, 1.0) * 65535.0).round() as u16).collect()
+    };
+    let (r, g, b) = (ramp(gains[0]), ramp(gains[1]), ramp(gains[2]));
+    dev.set_gamma(h.crtc, &r, &g, &b).map_err(|e| format!("gamma: {e}"))
+}
+
+/// struct drm_color_ctm.
+#[repr(C)]
+struct CtmBlob {
+    matrix: [u64; 9],
+}
+
+/// A coefficient in the S31.32 sign-magnitude format of drm_color_ctm.
+fn s31_32(v: f64) -> u64 {
+    let mag = (v.abs() * (1u64 << 32) as f64).round().min((1u64 << 63) as f64 - 1.0) as u64;
+    if v < 0.0 { mag | (1 << 63) } else { mag }
 }
 
 /// What an output shows, front to back: the cursor (active output), then the map, a fullscreen
@@ -708,6 +846,14 @@ fn cursor_elements(wm: &mut Wm, renderer: &mut GlesRenderer, scale: f64) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ctm_fixed_point() {
+        assert_eq!(s31_32(1.0), 1 << 32);
+        assert_eq!(s31_32(0.5), 1 << 31);
+        assert_eq!(s31_32(-1.0), (1 << 32) | (1 << 63));
+        assert_eq!(s31_32(0.0), 0);
+    }
 
     #[test]
     fn outputs_cfg() {

@@ -151,6 +151,15 @@ pub struct Wm {
     #[allow(dead_code)] // owns the global
     pub virtual_keyboard_state: VirtualKeyboardManagerState,
     pub seat: Seat<Wm>,
+    /// ext-session-lock (W6, lock.rs).
+    pub lock: crate::lock::Lock,
+    /// ext-idle-notify and idle-inhibit (W6, idle.rs).
+    pub idle: crate::idle::Idle,
+    /// XWayland through xwayland-satellite (W6, xwayland.rs).
+    pub xwayland: crate::xwayland::Xwayland,
+    /// Colour matrices (nightlight) and output power (W6, ctm.rs, power.rs).
+    pub ctm: crate::ctm::Ctm,
+    pub power: crate::power::Power,
 }
 
 impl Wm {
@@ -162,7 +171,7 @@ impl Wm {
         seat.add_pointer();
         Wm {
             start: Instant::now(),
-            handle,
+            handle: handle.clone(),
             signal,
             socket,
             backend: None,
@@ -218,6 +227,11 @@ impl Wm {
             // Only luneod may type as the user (W5, privileged.rs).
             virtual_keyboard_state: VirtualKeyboardManagerState::new::<Wm, _>(&dh, crate::privileged::virtual_keyboard(&dh)),
             seat,
+            lock: crate::lock::Lock::new(&dh),
+            idle: crate::idle::Idle::new(&dh, handle.clone()),
+            xwayland: Default::default(),
+            ctm: crate::ctm::Ctm::new(&dh),
+            power: crate::power::Power::new(&dh),
             dh,
         }
     }
@@ -270,8 +284,13 @@ impl Wm {
         }
         let id = window.as_ref().and_then(|w| self.win_by_window(w)).map(|w| w.id);
         let surface = window.and_then(|w| w.toplevel().map(|t| t.wl_surface().clone()));
-        let keyboard = self.seat.get_keyboard().expect("seat keyboard");
-        keyboard.set_focus(self, surface, serial);
+        if self.lock.locked {
+            // The window is the one to come back to; the keyboard stays with the lock.
+            crate::lock::focus(self);
+        } else {
+            let keyboard = self.seat.get_keyboard().expect("seat keyboard");
+            keyboard.set_focus(self, surface, serial);
+        }
         self.window_focused(id);
         // Floating windows stay above the island windows, a fullscreen one above all when focused.
         self.restack();
@@ -280,6 +299,9 @@ impl Wm {
 
     /// Gives the keyboard to a layer surface that asked for it (the panel, a palette).
     pub fn focus_layer(&mut self, surface: &WlSurface, serial: Serial) {
+        if self.lock.locked {
+            return crate::lock::focus(self);
+        }
         let keyboard = self.seat.get_keyboard().expect("seat keyboard");
         keyboard.set_focus(self, Some(surface.clone()), serial);
     }
@@ -308,6 +330,10 @@ impl CompositorHandler for Wm {
             if let Some(window) = self.space.elements().find(|w| w.toplevel().is_some_and(|t| *t.wl_surface() == root)) {
                 window.on_commit();
             }
+        }
+        if self.lock.is_lock_surface(surface) {
+            // Its first buffer: the pointer over it gets to it.
+            crate::lock::committed(self);
         }
         self.toplevel_commit(surface);
         crate::grab::commit(self, surface);
@@ -393,6 +419,10 @@ impl Wm {
     /// that wants the keyboard (exclusive or on demand) gets it when it appears; an exclusive one
     /// keeps it; when the focused one goes away or stops wanting it, the active window gets it back.
     pub fn layer_focus(&mut self) {
+        if self.lock.locked {
+            // The lock keeps the keyboard; unlocking runs this again.
+            return;
+        }
         let Some(output) = self.output.clone() else { return };
         // Every output's layers (the active one's first): a panel may sit on another output.
         let outputs: Vec<Output> = std::iter::once(output.clone())
@@ -544,6 +574,11 @@ impl XdgShellHandler for Wm {
 
     /// A menu takes keyboard and pointer until it closes (a click outside dismisses it).
     fn grab(&mut self, surface: PopupSurface, seat: wl_seat::WlSeat, serial: Serial) {
+        if self.lock.locked {
+            // Nothing takes the input from the lock (a menu opened behind it is dismissed).
+            surface.send_popup_done();
+            return;
+        }
         let Some(seat) = Seat::<Wm>::from_resource(&seat) else { return };
         let kind = PopupKind::Xdg(surface);
         let Ok(root) = find_popup_root_surface(&kind) else { return };
@@ -880,6 +915,9 @@ pub fn spawn(socket: &str, line: &str) {
     let mut cmd = std::process::Command::new("sh");
     cmd.arg("-c").arg(line).env("WAYLAND_DISPLAY", socket).env("LUNEO_WM", "1");
     cmd.env_remove("HYPRLAND_INSTANCE_SIGNATURE").env_remove("DISPLAY");
+    if let Some(d) = crate::xwayland::display() {
+        cmd.env("DISPLAY", d);
+    }
     if let Err(e) = cmd.spawn() {
         eprintln!("luneo-wm: cannot start {line:?}: {e}");
     }

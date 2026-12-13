@@ -6,6 +6,11 @@ mod backend;
 mod cursor;
 mod grab;
 mod camera;
+mod ctm;
+mod idle;
+mod lock;
+mod power;
+mod xwayland;
 mod input;
 mod isles;
 mod map;
@@ -112,11 +117,16 @@ fn run(socket_name: Option<String>, execs: Vec<String>, drm: bool, session: bool
         .map_err(|e| e.to_string())?;
 
     vptr::init(&dh);
+    // The X display is taken before the backend (set_env exports it).
+    let mut xw = xwayland::Xwayland::default();
+    let x_display = xwayland::reserve(&mut xw);
     if session {
         // Before the backend: EGL/Mesa threads must not see set_var.
-        session::set_env(&socket);
+        session::set_env(&socket, x_display.as_deref());
     }
     let mut wm = Wm::new(dh, handle, event_loop.get_signal(), socket.clone());
+    wm.xwayland = xw;
+    xwayland::watch(&mut wm);
     if drm {
         udev::init(&mut wm, &mut event_loop)?;
     } else {
@@ -125,6 +135,9 @@ fn run(socket_name: Option<String>, execs: Vec<String>, drm: bool, session: bool
 
     // The socket name on stdout, for scripts that start luneo-wm and talk to it.
     println!("WAYLAND_DISPLAY={socket}");
+    if let Some(d) = &x_display {
+        println!("DISPLAY={d}");
+    }
     let _ = std::io::stdout().flush();
     if session {
         session::export();
@@ -139,6 +152,7 @@ fn run(socket_name: Option<String>, execs: Vec<String>, drm: bool, session: bool
         .run(None::<Duration>, &mut wm, |wm| {
             // Output enter/leave for windows that moved onto or off an output (W5: several).
             wm.space.refresh();
+            idle::refresh(wm);
             let _ = wm.dh.flush_clients();
         })
         .map_err(|e| e.to_string())

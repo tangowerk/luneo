@@ -6,12 +6,12 @@ use std::os::unix::net::UnixDatagram;
 use std::process::Command;
 
 /// Variables services started after us need to reach luneo-wm.
-const VARS: &[&str] = &["WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "LUNEO_WM"];
+const VARS: &[&str] = &["WAYLAND_DISPLAY", "DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "LUNEO_WM"];
 
 /// Sets the session's variables in our own environment (inherited by `--exec` children and
 /// imported by `export`). Must run before the backend starts: EGL/Mesa start threads that may
 /// read the environment, and set_var next to a getenv in another thread is undefined behaviour.
-pub fn set_env(socket: &str) {
+pub fn set_env(socket: &str, x_display: Option<&str>) {
     // SAFETY: called once in `run` before any thread exists (no backend, no EGL yet).
     unsafe {
         std::env::set_var("WAYLAND_DISPLAY", socket);
@@ -20,6 +20,10 @@ pub fn set_env(socket: &str) {
         std::env::set_var("LUNEO_WM", "1");
         // Nothing of a host session may leak into ours.
         std::env::remove_var("DISPLAY");
+        // Ours (W6, xwayland.rs), when there is one.
+        if let Some(d) = x_display {
+            std::env::set_var("DISPLAY", d);
+        }
         std::env::remove_var("HYPRLAND_INSTANCE_SIGNATURE");
     }
 }

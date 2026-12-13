@@ -116,6 +116,9 @@ pub fn init(wm: &mut Wm, event_loop: &mut EventLoop<'static, Wm>) -> Result<(), 
                 if wm.backend.as_ref().is_some_and(|b| b.split.is_some()) {
                     crate::split::resized(wm, size, scale_factor);
                     wm.send_scale_all();
+                    for o in wm.screens.iter().map(|s| s.output.clone()).collect::<Vec<_>>() {
+                        crate::lock::output_changed(wm, &o);
+                    }
                     wm.arrange();
                     wm.camera_dirty = true;
                     return;
@@ -129,6 +132,7 @@ pub fn init(wm: &mut Wm, event_loop: &mut EventLoop<'static, Wm>) -> Result<(), 
                     b.damage = OutputDamageTracker::from_output(&output);
                 }
                 wm.send_scale_all();
+                crate::lock::output_changed(wm, &output);
                 wm.arrange();
                 wm.camera_dirty = true;
             }
@@ -195,7 +199,13 @@ pub fn render(wm: &mut Wm) {
         None
     };
     let fullscreen = wm.fullscreen_shown().is_some();
-    let map_elems = if split_elems.is_none() && (zoomed || fullscreen || !wm.world.is_empty()) {
+    let map_elems = if split_elems.is_none() && wm.lock.locked {
+        let Some(b) = wm.backend.as_mut() else { return };
+        let renderer: *mut GlesRenderer = b.gfx.renderer();
+        // SAFETY: as below.
+        let renderer = unsafe { &mut *renderer };
+        Some(crate::lock::elements(wm, renderer, &output))
+    } else if split_elems.is_none() && (zoomed || fullscreen || !wm.world.is_empty()) {
         let Some(b) = wm.backend.as_mut() else { return };
         let renderer: *mut GlesRenderer = b.gfx.renderer();
         let bg = b.fs_bg.clone();
@@ -245,6 +255,10 @@ pub fn render(wm: &mut Wm) {
         if let Err(e) = b.gfx.submit(Some(&damage)) {
             eprintln!("luneo-wm: submit failed: {e}");
         }
+    }
+    if wm.lock.locked {
+        // One picture holds every output here.
+        crate::lock::rendered(wm, None);
     }
     if wm.camera.flying() && !wm.anim_timer {
         // The next flight frame one refresh after this one started (a fixed beat: render time
@@ -436,7 +450,19 @@ pub fn map_elements(wm: &mut Wm, renderer: &mut GlesRenderer) -> Vec<MapElement>
     out
 }
 
+/// Rendering is possible now (an output, an active session).
+pub fn can_render(wm: &Wm) -> bool {
+    if wm.udev.is_some() {
+        return crate::udev::can_render(wm);
+    }
+    wm.output.is_some()
+}
+
 fn send_frames(wm: &mut Wm) {
+    let outputs: Vec<Output> = wm.screens.iter().map(|s| s.output.clone()).collect();
+    for o in &outputs {
+        crate::lock::send_frames(wm, o);
+    }
     if wm.screens.len() > 1 {
         // Several outputs (split test bed): each one's windows, as on DRM.
         let outputs: Vec<Output> = wm.screens.iter().map(|s| s.output.clone()).collect();
