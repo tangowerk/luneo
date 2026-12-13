@@ -8,7 +8,9 @@
 //! - key bindings: luneo's binds that run a luneo command or a program (`luneo = …`,
 //!   `exec = …` in [hypr] binds) are registered with luneo-wm and run here when pressed; of the
 //!   Hyprland dispatchers (`dsp = …`) those that mean something on islands (close, workspace
-//!   numbers, focus directions, next/previous, Alt+Tab) do the same on luneo-wm.
+//!   numbers, focus directions, next/previous, Alt+Tab, floating, fullscreen) do the same on
+//!   luneo-wm; the mouse binds that move and resize windows (Super+left/right button) become
+//!   luneo-wm pointer bindings (W4).
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -16,7 +18,7 @@ use std::time::Duration;
 use calloop::timer::{TimeoutAction, Timer};
 use serde_json::{Value as Json, json};
 use smithay_client_toolkit::dispatch2::Dispatch2;
-use wayland_client::{Connection, QueueHandle};
+use wayland_client::{Connection, Proxy, QueueHandle};
 
 use crate::app::{App, GlobalData};
 
@@ -128,6 +130,35 @@ enum Cmd {
     Go(String),
     /// The focused window to the island of that number (from 1).
     MoveTo(u32),
+    /// The focused window floating (luneo_wm_v1 set_floating state: 0 off, 1 on, 2 toggle).
+    Float(u32),
+    Fullscreen(u32),
+}
+
+/// A mouse bind (`mouse = true`) that moves or resizes the window under the pointer.
+fn mouse_action(dsp: &str) -> Option<&'static str> {
+    match dsp {
+        "window.drag" => Some("move"),
+        "window.resize" => Some("resize"),
+        _ => None,
+    }
+}
+
+/// "SUPER + mouse:272" → (mods, button code).
+fn parse_button(keys: &str) -> Option<(u32, u32)> {
+    let (mods, rest) = keys.rsplit_once('+').map_or(("", keys), |(m, k)| (m, k));
+    let button: u32 = rest.trim().strip_prefix("mouse:")?.parse().ok()?;
+    let mods = if mods.trim().is_empty() { 0 } else { parse_keys(&format!("{mods} + A"))?.0 };
+    Some((mods, button))
+}
+
+/// Hyprland's float action argument → set_floating state.
+fn float_state(action: Option<&str>) -> u32 {
+    match action {
+        Some("set" | "float" | "on") => 1,
+        Some("unset" | "tile" | "off") => 0,
+        _ => 2,
+    }
 }
 
 /// Hyprland dispatchers of luneo's binds that mean something on luneo-wm (the rest waits for W4:
@@ -147,6 +178,9 @@ fn dsp_cmd(dsp: &str, args: Option<&toml::Value>) -> Option<Cmd> {
             (_, Some("m-1")) => Cmd::Go("prev".into()),
             _ => return None,
         },
+        "window.float" => Cmd::Float(float_state(s("action"))),
+        // Full width (maximized) has no counterpart on islands yet.
+        "window.fullscreen" if s("mode").is_none_or(|m| m == "fullscreen") => Cmd::Fullscreen(2),
         "window.cycle_next" => {
             let back = arg("next").and_then(toml::Value::as_bool) == Some(false);
             Cmd::Go(if back { "cycle_prev" } else { "cycle" }.into())
@@ -194,8 +228,18 @@ fn sync_binds(app: &mut App) {
     };
     let luneo = crate::hyprconf::luneo_bin();
     let mut next: HashMap<u32, Cmd> = HashMap::new();
+    let v2 = wm.version() >= 2;
     for (i, b) in all.iter().enumerate() {
         let Some(keys) = b.get("keys").and_then(toml::Value::as_str) else { continue };
+        if b.get("mouse").and_then(toml::Value::as_bool) == Some(true) {
+            let action = b.get("dsp").and_then(toml::Value::as_str).and_then(mouse_action);
+            if let (true, Some(action), Some((mods, button))) = (v2, action, parse_button(keys)) {
+                let id = i as u32 + 1;
+                wm.bind_button(id, mods, button, action.into());
+                next.insert(id, Cmd::Go(String::new()));
+            }
+            continue;
+        }
         let cmd = if let Some(c) = b.get("luneo").and_then(toml::Value::as_str) {
             Cmd::Shell(format!("{luneo} {c}"))
         } else if let Some(c) = b.get("exec").and_then(toml::Value::as_str) {
@@ -235,7 +279,11 @@ fn run_bind(app: &mut App, id: u32) {
                 wm.close_window(st.focus.0);
             }
         }
+        Cmd::Go(t) if t.is_empty() => {}
         Cmd::Go(t) => wm.go(t),
+        Cmd::Float(state) if wm.version() >= 2 => wm.set_floating(0, state),
+        Cmd::Fullscreen(state) if wm.version() >= 2 => wm.set_fullscreen(0, state),
+        Cmd::Float(_) | Cmd::Fullscreen(_) => {}
         Cmd::MoveTo(slot) => {
             if st.focus.0 == 0 {
                 return;
@@ -401,6 +449,16 @@ mod tests {
         assert_eq!(dsp_cmd("focus", Some(&toml::Value::Table(t))), Some(Cmd::Go("next".into())));
         assert_eq!(dsp_cmd("window.close", None), Some(Cmd::Close));
         assert_eq!(dsp_cmd("window.pseudo", None), None);
+        let t: toml::Table = toml::from_str("action = \"toggle\"").unwrap();
+        assert_eq!(dsp_cmd("window.float", Some(&toml::Value::Table(t))), Some(Cmd::Float(2)));
+        let t: toml::Table = toml::from_str("mode = \"fullscreen\"").unwrap();
+        assert_eq!(dsp_cmd("window.fullscreen", Some(&toml::Value::Table(t))), Some(Cmd::Fullscreen(2)));
+        let t: toml::Table = toml::from_str("mode = \"maximized\"").unwrap();
+        assert_eq!(dsp_cmd("window.fullscreen", Some(&toml::Value::Table(t))), None);
+        assert_eq!(parse_button("SUPER + mouse:272"), Some((SUPER, 272)));
+        assert_eq!(parse_button("SUPER + SHIFT + mouse:273"), Some((SUPER | SHIFT, 273)));
+        assert_eq!(parse_button("SUPER + Q"), None);
+        assert_eq!(mouse_action("window.drag"), Some("move"));
     }
 
     #[test]
