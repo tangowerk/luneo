@@ -458,57 +458,83 @@ const ISLE_LUA: &str = include_str!("../../../assets/hypr/isle.lua");
 const WS_LUA: &str = include_str!("../../../assets/hypr/workspaces.lua");
 
 /// Rescue when luneod doesn't come up (B-132, fresh-install report): it paints the background and
-/// runs luneo's binds, so without it the screen stays black and nothing answers. 20 s after
-/// Hyprland started (once per Hyprland run), a `luneo ping` that fails shows Hyprland's own
-/// background and logo again and large notifications with the way out (Super+Return still opens a
-/// terminal: `luneo launch` starts it directly then; Super+Shift+Escape leaves Hyprland). They
-/// stay until luneod answers (checked every 10 s) and then go away (N3: small text top right was
-/// easy to miss on a large screen).
+/// runs luneo's binds, so without it the screen stays black and nothing answers. From 10 s after
+/// Hyprland started, a `luneo ping` runs every 5 s; after two failures in a row (20 s) Hyprland's
+/// own background and logo come back with large notifications naming the way out (Super+Return
+/// still opens a terminal: `luneo launch` starts it directly then; Super+Shift+Escape leaves
+/// Hyprland). They stay until a ping answers, then go; the checks stop once luneod answered (N3:
+/// small text top right was easy to miss on a large screen).
+///
+/// Nothing here may block Hyprland (review C-04): the ping runs through `hl.exec_cmd` in the
+/// background and touches a marker file that the next tick reads. Its output, not an exit code:
+/// Hyprland ignores SIGCHLD, so `os.execute` and `popen():close()` never return one.
 fn rescue_lua(luneo: &str) -> String {
     // The timers start with Hyprland (hyprland.start), not at load: `Hyprland --verify` (our check
     // of every generated config) crashed tearing down a timer made at load time (0.57.2).
     format!(
         r#"
--- Rescue: luneod not running 20 s after Hyprland started (see luneo doctor).
-function LUNEO_UP()
-  -- Hyprland ignores SIGCHLD, so exit codes never arrive (os.execute and close() return nil, "No
-  -- child processes"): the command prints "up" instead. timeout: it blocks Hyprland while it runs.
-  local p = io.popen({ping} .. " >/dev/null 2>&1 && echo up")
-  if not p then
-    return false
+-- Rescue: luneod not answering 20 s after Hyprland started (see luneo doctor).
+local rescue_texts = {{
+  "luneo isn't running",
+  "Super+Return opens a terminal: run  luneo doctor",
+  "Super+Shift+Escape leaves Hyprland",
+}}
+-- A reload (luneod writes this file as it comes up) starts a new Lua state, but Hyprland keeps
+-- the notifications: clear an earlier notice by its text.
+for _, n in ipairs(hl.notification.get() or {{}}) do
+  local ok, t = pcall(function() return n:get_text() end)
+  for _, mine in ipairs(rescue_texts) do
+    if ok and t == mine then
+      pcall(function() n:dismiss() end)
+    end
   end
-  local out = p:read("a") or ""
-  p:close()
-  return out:find("up", 1, true) ~= nil
 end
-function LUNEO_RESCUE_WATCH()
-  if not LUNEO_RESCUE or not LUNEO_UP() then
-    return
-  end
-  for _, n in ipairs(LUNEO_RESCUE.notes) do
-    n:dismiss()
-  end
-  LUNEO_RESCUE.timer:set_enabled(false)
-  LUNEO_RESCUE = nil
+LUNEO_RESCUE = {{ fails = 0, probing = false }}
+LUNEO_RESCUE.marker = (os.getenv("XDG_RUNTIME_DIR") or "/tmp") .. "/luneo-rescue-" .. (os.getenv("HYPRLAND_INSTANCE_SIGNATURE") or "hypr")
+function LUNEO_RESCUE_PROBE()
+  os.remove(LUNEO_RESCUE.marker)
+  hl.exec_cmd({ping} .. " >/dev/null 2>&1 && touch '" .. LUNEO_RESCUE.marker .. "'")
+  LUNEO_RESCUE.probing = true
 end
 function LUNEO_RESCUE_SHOW()
-  if LUNEO_UP() then
-    return
-  end
   hl.config({{ misc = {{ background_color = "rgb(1d1f26)", disable_hyprland_logo = false }} }})
   local day, c = 86400000, "rgb(ff8800)"
-  LUNEO_RESCUE = {{ notes = {{
-    hl.notification.create({{ text = "luneo isn't running", duration = day, font_size = 40, icon = "warning", color = c }}),
-    hl.notification.create({{ text = "Super+Return opens a terminal: run  luneo doctor", duration = day, font_size = 24, icon = "info", color = c }}),
-    hl.notification.create({{ text = "Super+Shift+Escape leaves Hyprland", duration = day, font_size = 24, icon = "info", color = c }}),
-  }} }}
-  LUNEO_RESCUE.timer = hl.timer(LUNEO_RESCUE_WATCH, {{ timeout = 10000, type = "repeat" }})
+  LUNEO_RESCUE.notes = {{
+    hl.notification.create({{ text = rescue_texts[1], duration = day, font_size = 40, icon = "warning", color = c }}),
+    hl.notification.create({{ text = rescue_texts[2], duration = day, font_size = 24, icon = "info", color = c }}),
+    hl.notification.create({{ text = rescue_texts[3], duration = day, font_size = 24, icon = "info", color = c }}),
+  }}
+end
+function LUNEO_RESCUE_TICK()
+  local r = LUNEO_RESCUE
+  if r.probing then
+    local f = io.open(r.marker, "r")
+    if f then
+      f:close()
+      os.remove(r.marker)
+      for _, n in ipairs(r.notes or {{}}) do
+        n:dismiss()
+      end
+      r.notes = nil
+      r.timer:set_enabled(false)
+      r.probing = false
+      return
+    end
+    r.fails = r.fails + 1
+    if r.fails >= 2 and not r.notes then
+      LUNEO_RESCUE_SHOW()
+    end
+  end
+  LUNEO_RESCUE_PROBE()
 end
 hl.on("hyprland.start", function()
-  hl.timer(LUNEO_RESCUE_SHOW, {{ timeout = 20000, type = "oneshot" }})
+  hl.timer(function()
+    LUNEO_RESCUE_PROBE()
+    LUNEO_RESCUE.timer = hl.timer(LUNEO_RESCUE_TICK, {{ timeout = 5000, type = "repeat" }})
+  end, {{ timeout = 10000, type = "oneshot" }})
 end)
 "#,
-        ping = lua_str(&format!("timeout 1 {luneo} ping"))
+        ping = lua_str(&format!("timeout 3 {luneo} ping"))
     )
 }
 
@@ -927,15 +953,23 @@ mod tests {
     }
 
     #[test]
-    fn rescue_reads_output_not_exit_codes() {
+    fn rescue_never_blocks_hyprland() {
         let lua = rescue_lua("/x/luneo");
-        // Hyprland ignores SIGCHLD: os.execute and close() never return an exit code there.
-        assert!(!lua.contains("os.execute("), "{lua}");
-        assert!(lua.contains(r#"io.popen("timeout 1 /x/luneo ping" .. " >/dev/null 2>&1 && echo up")"#), "{lua}");
+        // Hyprland ignores SIGCHLD (no exit codes), and a blocking call freezes the compositor:
+        // the ping runs in the background and leaves a marker file.
+        for blocking in ["os.execute(", "io.popen(", ":read("] {
+            assert!(!lua.contains(blocking), "{blocking} in {lua}");
+        }
+        assert!(lua.contains(r#"hl.exec_cmd("timeout 3 /x/luneo ping" .. " >/dev/null 2>&1 && touch '""#), "{lua}");
+        assert!(lua.contains("io.open(r.marker"));
+        // Two failed checks before the notice; dismissed and stopped once a ping answered.
+        assert!(lua.contains("r.fails >= 2"));
+        // A reload (luneod rewrites luneo.lua as it comes up) clears an earlier notice.
+        assert!(lua.find("n:get_text()").unwrap() < lua.find("LUNEO_RESCUE = {").unwrap());
+        assert!(lua.contains(":dismiss()") && lua.contains("set_enabled(false)"));
         // Timers only inside hyprland.start (Hyprland --verify crashed on load-time timers).
         let start = lua.find("hl.on(\"hyprland.start\"").unwrap();
-        assert!(!lua[..start].lines().any(|l| l.trim_start().starts_with("hl.timer(")));
-        assert!(lua.contains(":dismiss()") && lua.contains("set_enabled(false)"));
+        assert!(!lua[..start].contains("hl.timer("));
     }
 
     #[test]
