@@ -365,13 +365,19 @@ fn unnamed(name: &str) -> bool {
     name.starts_with('#')
 }
 
+/// Whether a `[[window_rule]]` places this window (island or output): luneo-wm put it there, so
+/// luneod's routing leaves it alone.
+pub fn placed_by_rule(rules: &[luneo_wmconf::WindowRule], app_id: &str, title: &str) -> bool {
+    rules.iter().any(|r| r.applies(app_id, title) && (r.island.is_some() || r.output.is_some()))
+}
+
 /// A terminal goes to its project's island (an unnamed island it is alone on takes the name),
-/// any other window to the island of the window that started it.
+/// any other window to the island of the window that started it, unless a window rule placed it.
 fn route(app: &mut App, id: u32) {
     let st = &app.core.wm;
     let Some(wm) = st.wm.clone() else { return };
     let Some(w) = st.windows.iter().find(|w| w.id == id).cloned() else { return };
-    if w.island == 0 || w.pid <= 0 {
+    if w.island == 0 || w.pid <= 0 || placed_by_rule(&app.core.config.window_rule, &w.app_id, &w.title) {
         return;
     }
     let here = st.islands.iter().find(|i| i.id == w.island).cloned().unwrap_or_default();
@@ -506,6 +512,19 @@ impl Dispatch2<Wm, App> for GlobalData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rules_with_island_or_output_stop_routing() {
+        let c = crate::config::Config::parse(
+            "[[window_rule]]\nname = \"g\"\nmatch = { app_id = \"game\" }\nisland = \"games\"\n\
+             [[window_rule]]\nname = \"f\"\nmatch = { app_id = \"calc\" }\nfloating = true\n\
+             [[window_rule]]\nname = \"o\"\nenabled = false\nmatch = { title = \"off\" }\noutput = \"DP-1\"\n",
+        )
+        .unwrap();
+        assert!(placed_by_rule(&c.window_rule, "game", "x"));
+        assert!(!placed_by_rule(&c.window_rule, "calc", "x"), "floating only: still routed");
+        assert!(!placed_by_rule(&c.window_rule, "kitty", "off"), "disabled rule");
+    }
 
     #[test]
     fn only_locked_binds_run_while_locked() {
