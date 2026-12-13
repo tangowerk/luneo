@@ -40,7 +40,9 @@ const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
   mods MODS             hold modifiers for pointer bindings (tests; 0 lets go)
   pointer X Y           move the pointer (output px)
   click X Y [right|middle]  a click (default: left)
-  drag X1 Y1 X2 Y2 [MS] [right] [super]  press, move in steps, release (super: Super held)
+  drag X1 Y1 X2 Y2 [MS] [right] [super] [mid:float|mid:fullscreen|mid:map]
+                        press, move in steps, release (super: Super held; mid: toggle the
+                        focused window's floating/fullscreen or open the map halfway)
   scroll X Y DY         scroll at a point (DY > 0: down)
   key 'SUPER + W'       act as if the keys were pressed (luneo-wm's keys, bindings);
                         the key: an XKB keysym name or code:N (XKB keycode)
@@ -394,7 +396,16 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
                     p.frame();
                     flush(&mut queue, &mut st)?;
                     let steps = (ms / 16).max(2);
+                    let mid = rest.iter().find_map(|r| r.strip_prefix("mid:"));
                     for i in 1..=steps {
+                        if i == steps / 2 + 1 {
+                            match mid {
+                                Some("float") => wm.set_floating(0, 2),
+                                Some("fullscreen") => wm.set_fullscreen(0, 2),
+                                Some("map") => wm.map(1),
+                                _ => {}
+                            }
+                        }
                         let t = i as f64 / steps as f64;
                         to(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t);
                         flush(&mut queue, &mut st)?;
