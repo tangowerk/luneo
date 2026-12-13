@@ -4,7 +4,8 @@
 //! pages rendered by pdftoppm (poppler) into the runtime dir, text files as text; other types say so and
 //! open in another app only on Enter.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::os::fd::{AsFd, AsRawFd};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -28,15 +29,16 @@ const KINDS: [&str; 6] = ["image", "sticker", "video", "voice", "audio", "docume
 /// PDF pages rendered at most (the first ones), and their long side in pixels.
 const MAX_PAGES: u32 = 40;
 const PAGE_PX: u32 = 1600;
-/// Text files shown up to this size.
+/// Text files shown up to this size; longer lines are cut for the view.
 const MAX_TEXT: u64 = 512 * 1024;
+const MAX_LINE: usize = 4000;
 
 /// A document in the viewer.
 #[derive(Debug, Clone)]
 pub enum Doc {
     Rendering,
-    /// Rendered PDF pages (files), the document's page count, the page shown.
-    Pages { files: Vec<PathBuf>, total: u32, page: usize },
+    /// Rendered PDF pages (files in `dir`, this render's own folder), the document's page count, the page shown.
+    Pages { dir: PathBuf, files: Vec<PathBuf>, total: u32, page: usize },
     /// A text file's lines and the first line shown.
     Text { lines: Vec<String>, top: usize },
     /// No preview (why); Enter opens it in another app.
@@ -72,6 +74,10 @@ pub struct Viewer {
     pub doc: Option<Doc>,
     /// Text lines that fit at the last paint (page keys move by this).
     text_rows: Cell<usize>,
+    /// Text lines wrapped at the width of the last paint (by line index): each line is wrapped once.
+    wrapped: RefCell<(f32, HashMap<usize, Vec<String>>)>,
+    /// The document render this viewer waits for (a late one of an earlier viewer is thrown away).
+    render: u64,
 }
 
 struct Play {
@@ -111,7 +117,7 @@ pub fn state(app: &App) -> serde_json::Value {
         "paused": v.paused, "ended": v.ended, "frame": v.frame, "pos": position(v), "dur": v.dur,
         "doc": v.doc.as_ref().map(|d| match d {
             Doc::Rendering => serde_json::json!({ "rendering": true }),
-            Doc::Pages { files, total, page } => serde_json::json!({ "pages": files.len(), "total": total, "page": page }),
+            Doc::Pages { files, total, page, .. } => serde_json::json!({ "pages": files.len(), "total": total, "page": page }),
             Doc::Text { lines, top } => serde_json::json!({ "lines": lines.len(), "top": top }),
             Doc::Outside(why) => serde_json::json!({ "outside": why }),
         }),
@@ -157,12 +163,19 @@ pub fn loaded(app: &mut App, id: &str, r: Result<PathBuf, String>) {
             }
             if kind == "document" {
                 let name = app.core.whatsapp.open.as_ref().and_then(|o| o.msgs.iter().find(|m| m.id == id)).map(|m| m.text.clone()).unwrap_or_default();
-                let id = id.to_string();
-                let job_id = id.clone();
-                crate::files::background(app, move || prepare_doc(&p, &name, &job_id), move |app, d| {
-                    if let Some(v) = app.ui.chats.viewer.as_mut().filter(|v| v.id == id) {
-                        v.doc = Some(d);
-                        crate::card::refresh(app);
+                static RENDERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                let seq = RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if let Some(v) = app.ui.chats.viewer.as_mut() {
+                    v.render = seq;
+                }
+                crate::files::background(app, move || prepare_doc(&p, &name, seq), move |app, d| {
+                    match app.ui.chats.viewer.as_mut().filter(|v| v.render == seq) {
+                        Some(v) => {
+                            v.doc = Some(d);
+                            crate::card::refresh(app);
+                        }
+                        // The viewer closed or moved on meanwhile: its pages go.
+                        None => drop_pages(&d),
                     }
                 });
             }
@@ -172,26 +185,32 @@ pub fn loaded(app: &mut App, id: &str, r: Result<PathBuf, String>) {
     crate::card::refresh(app);
 }
 
-/// Where rendered pages go: the runtime dir (memory, gone at logout), one folder per luneod.
-fn doc_dir() -> PathBuf {
+/// Where render `seq`'s pages go: the runtime dir (memory, gone at logout), one folder per luneod and render.
+fn doc_dir(seq: u64) -> PathBuf {
     let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join(format!("luneo-docview-{}", std::process::id()))
+    base.join(format!("luneo-docview-{}", std::process::id())).join(seq.to_string())
 }
 
-/// Removes rendered pages (a new document, or the viewer closed).
-fn drop_pages() {
-    let _ = std::fs::remove_dir_all(doc_dir());
+/// Removes a document's rendered pages (viewer closed or moved on, or a render nobody waits for any more).
+fn drop_pages(d: &Doc) {
+    if let Doc::Pages { dir, .. } = d {
+        let _ = std::fs::remove_dir_all(dir);
+        // The luneod folder too once it is empty (fails while other renders have theirs in it).
+        if let Some(parent) = dir.parent() {
+            let _ = std::fs::remove_dir(parent);
+        }
+    }
 }
 
 /// Text file types by name, also when WhatsApp's mime type says nothing.
 const TEXT_EXT: [&str; 10] = ["txt", "md", "csv", "log", "json", "xml", "yaml", "yml", "ini", "toml"];
 
 /// Off the event loop: renders a PDF's first pages or reads a text file.
-fn prepare_doc(path: &std::path::Path, name: &str, id: &str) -> Doc {
+fn prepare_doc(path: &std::path::Path, name: &str, seq: u64) -> Doc {
     let ext = |s: &str| s.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
     let (pe, ne) = (ext(&path.to_string_lossy()), ext(name));
     if pe == "pdf" || ne == "pdf" {
-        return render_pdf(path, id).unwrap_or_else(Doc::Outside);
+        return render_pdf(path, seq).unwrap_or_else(Doc::Outside);
     }
     if pe == "txt" || TEXT_EXT.contains(&ne.as_str()) {
         let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
@@ -199,23 +218,31 @@ fn prepare_doc(path: &std::path::Path, name: &str, id: &str) -> Doc {
             return Doc::Outside(format!("a text of {} KB: too long to show here", size / 1024));
         }
         return match std::fs::read(path).map(String::from_utf8) {
-            Ok(Ok(t)) => Doc::Text { lines: t.lines().map(|l| l.replace('\t', "    ")).collect(), top: 0 },
+            Ok(Ok(t)) => Doc::Text { lines: t.lines().map(text_line).collect(), top: 0 },
             _ => Doc::Outside("not readable as text".into()),
         };
     }
     Doc::Outside(if ne.is_empty() { "no preview for this file".into() } else { format!("no preview for .{ne} files") })
 }
 
-fn render_pdf(path: &std::path::Path, id: &str) -> Result<Doc, String> {
+/// A text line for the view: tabs as spaces, cut after MAX_LINE characters.
+fn text_line(l: &str) -> String {
+    let mut s: String = l.chars().take(MAX_LINE).collect::<String>().replace('\t', "    ");
+    if l.chars().nth(MAX_LINE).is_some() {
+        s.push_str(" …");
+    }
+    s
+}
+
+fn render_pdf(path: &std::path::Path, seq: u64) -> Result<Doc, String> {
     let info = Command::new("pdfinfo").arg(path).stderr(Stdio::null()).output().map_err(|_| "pdftoppm/pdfinfo (poppler) is not installed".to_string())?;
     let total: u32 = String::from_utf8_lossy(&info.stdout)
         .lines()
         .find_map(|l| l.strip_prefix("Pages:").and_then(|n| n.trim().parse().ok()))
         .ok_or("not a readable PDF")?;
-    drop_pages();
-    let dir = doc_dir();
+    let dir = doc_dir(seq);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let prefix = dir.join(id.chars().filter(|c| c.is_ascii_alphanumeric()).take(40).collect::<String>());
+    let prefix = dir.join("page");
     let last = total.clamp(1, MAX_PAGES);
     let ok = Command::new("pdftoppm")
         .args(["-png", "-scale-to", &PAGE_PX.to_string(), "-f", "1", "-l", &last.to_string()])
@@ -224,12 +251,15 @@ fn render_pdf(path: &std::path::Path, id: &str) -> Result<Doc, String> {
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|s| s.success());
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "png")).collect()).unwrap_or_default();
+    let own = |p: &PathBuf| p.extension().is_some_and(|e| e == "png") && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("page-"));
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir).map(|d| d.flatten().map(|e| e.path()).filter(own).collect()).unwrap_or_default();
     files.sort();
-    if !ok || files.is_empty() {
+    let doc = Doc::Pages { dir, files, total, page: 0 };
+    if !ok || matches!(&doc, Doc::Pages { files, .. } if files.is_empty()) {
+        drop_pages(&doc);
         return Err("the PDF could not be rendered".into());
     }
-    Ok(Doc::Pages { files, total, page: 0 })
+    Ok(doc)
 }
 
 /// ↑/↓, PgUp/PgDn, Home/End in a document: pages or text lines.
@@ -466,8 +496,8 @@ fn stop_play(app: &mut App) {
 /// Closes the viewer (stops playback, frees the frame).
 pub fn close(app: &mut App) {
     stop_play(app);
-    if app.ui.chats.viewer.as_ref().is_some_and(|v| matches!(v.doc, Some(Doc::Pages { .. }))) {
-        drop_pages();
+    if let Some(d) = app.ui.chats.viewer.as_ref().and_then(|v| v.doc.as_ref()) {
+        drop_pages(d);
     }
     if let Some(t) = app.ui.chats.viewer.as_mut().and_then(|v| v.tick.take()) {
         app.handle().remove(t);
@@ -519,7 +549,8 @@ fn step(app: &mut App, dir: i64) {
     let Some(v) = app.ui.chats.viewer.as_ref() else { return };
     let (chat, id) = (v.chat.clone(), v.id.clone());
     let Some(o) = app.core.whatsapp.open.as_ref().filter(|o| o.chat == chat) else { return };
-    let media: Vec<&Msg> = o.msgs.iter().filter(|m| showable(m)).collect();
+    // Documents only open when asked for (Enter on them): stepping would download and render each one.
+    let media: Vec<&Msg> = o.msgs.iter().filter(|m| m.id == id || (showable(m) && m.kind != "document")).collect();
     let Some(i) = media.iter().position(|m| m.id == id) else { return };
     let j = i as i64 + dir;
     if j < 0 || j >= media.len() as i64 {
@@ -548,7 +579,10 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                 crate::whatsapp::open_media(app, &chat, &id);
             }
         }
-        s if app.ui.chats.viewer.as_ref().is_some_and(|v| v.kind == "document") && doc_move(app, s) => {}
+        // Documents don't play: other keys (space while rendering or without a preview) do nothing.
+        s if app.ui.chats.viewer.as_ref().is_some_and(|v| v.kind == "document") => {
+            doc_move(app, s);
+        }
         Keysym::space | Keysym::Return | Keysym::KP_Enter => toggle(app),
         _ => {}
     }
@@ -587,7 +621,7 @@ fn paint_doc(c: &mut Canvas, t: &Theme, app: &App, v: &Viewer, [mx, my, mw, mh]:
     };
     match &v.doc {
         None | Some(Doc::Rendering) => center(c, "rendering …", my + mh / 2.0, bf, t.muted),
-        Some(Doc::Pages { files, total, page }) => {
+        Some(Doc::Pages { files, total, page, .. }) => {
             let foot = 26.0;
             let shown = files.get(*page).is_some_and(|p| c.image(mx, my, mw, mh - foot, 0.0, app.images.file_fit(p, crate::images::Fit::Contain)));
             if !shown {
@@ -603,14 +637,23 @@ fn paint_doc(c: &mut Canvas, t: &Theme, app: &App, v: &Viewer, [mx, my, mw, mh]:
             c.rrect(px, my, pw, mh, 6.0, t.surface);
             let lh = (t.fs_body * 1.45).round();
             let mut y = my + 18.0 + lh / 2.0;
+            let bottom = my + mh - 12.0;
             let mut rows = 0;
-            for l in lines.iter().skip(*top) {
-                let parts = if l.is_empty() { vec![String::new()] } else { crate::chats::wrap_text(c, l, bf, pw - 40.0) };
-                if y + lh * (parts.len() as f32 - 1.0) > my + mh - 12.0 {
+            let mut wrapped = v.wrapped.borrow_mut();
+            if wrapped.0 != pw {
+                *wrapped = (pw, HashMap::new());
+            }
+            for (i, l) in lines.iter().enumerate().skip(*top) {
+                let parts = wrapped.1.entry(i).or_insert_with(|| if l.is_empty() { vec![String::new()] } else { crate::chats::wrap_text(c, l, bf, pw - 40.0) });
+                // A line that doesn't fit whole ends the sheet; the first one shows what fits (clipped).
+                if rows > 0 && y + lh * (parts.len() as f32 - 1.0) > bottom {
                     break;
                 }
-                for part in parts {
-                    c.text(px + 20.0, y, &part, bf, t.text);
+                for part in parts.iter() {
+                    if y > bottom {
+                        break;
+                    }
+                    c.text(px + 20.0, y, part, bf, t.text);
                     y += lh;
                 }
                 rows += 1;

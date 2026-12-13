@@ -256,6 +256,7 @@ fn status_text(app: &App) -> (String, bool) {
         "connecting" => "connecting …".into(),
         "disconnected" => "offline · reconnecting".into(),
         "failed" => return ("luneo-wa keeps ending (journal)".into(), true),
+        "store_locked" if w.store["key_lost"] == true => return ("key lost · unlink to start over".into(), true),
         "store_locked" => return ("waiting for your keyring".into(), true),
         "pair_failed" | "qr_expired" => return ("linking failed · try again".into(), true),
         s => s.to_string(),
@@ -270,8 +271,11 @@ pub fn storage_text(app: &App) -> (String, String, bool) {
     if !st.is_object() {
         return ("…".into(), String::new(), false);
     }
+    if st["key_lost"] == true {
+        return ("key lost".into(), "your keyring no longer has the key of the stored chats: unlink to start over".into(), true);
+    }
     if st["locked"] == true {
-        return ("locked".into(), "encrypted, and the keyring is locked or lost its key: unlock it".into(), true);
+        return ("locked".into(), "encrypted, and your keyring is locked: unlock it".into(), true);
     }
     if st["on_disk"] != true {
         return ("in memory".into(), "nothing stored on this computer".into(), false);
