@@ -50,6 +50,8 @@ pub struct Config {
     pub dictation: DictationCfg,
     /// WhatsApp (B-116): chats in the panel through a linked device.
     pub whatsapp: WhatsappCfg,
+    /// System updates (B-124): checks for pacman/AUR updates and the hint in the panel.
+    pub updates: UpdatesCfg,
     /// Extra app templates (`[[template]]`): rendered with the theme palette on every theme change.
     pub template: Vec<TemplateCfg>,
     /// Hyprland config (M12a, docs/m12a-hypr.md): deviations from luneo's defaults, generated into
@@ -323,6 +325,24 @@ pub struct CrashCfg {
 impl Default for CrashCfg {
     fn default() -> Self {
         CrashCfg { toasts: true }
+    }
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct UpdatesCfg {
+    /// Hours between automatic checks (checkupdates, never as root, skipped on the power-saver
+    /// profile); also after a resume. 0: only when Setup → System updates opens.
+    pub interval_hours: u32,
+    /// A quiet item in the panel's feed when a new set of updates waits (no toast).
+    pub notify: bool,
+    /// Also list AUR updates when yay or paru is installed (a query, never a build).
+    pub aur: bool,
+}
+
+impl Default for UpdatesCfg {
+    fn default() -> Self {
+        UpdatesCfg { interval_hours: 6, notify: true, aur: true }
     }
 }
 

@@ -1756,6 +1756,7 @@ pub fn snapshot(app: &mut App, scale: f32, query: &str) -> Result<Vec<(String, (
         ("setup-whatsapp-armed".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("chats".into(), palette::Mode::Chats, String::new(), (ow, oh)),
         ("setup-system".into(), palette::Mode::Setup, String::new(), (ow, oh)),
+        ("setup-updates".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-battery".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-fingerprint".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-desktop-end".into(), palette::Mode::Setup, String::new(), (ow, oh)),

@@ -262,6 +262,7 @@ pub fn resumed_from_sleep(app: &mut App) {
     app.core.idle.made_with = [u32::MAX; 4];
     app.core.idle.screens_off = false;
     sync(app);
+    crate::updates::resumed(app);
 }
 
 /// The "Stay awake" switch. Returns the previous value.

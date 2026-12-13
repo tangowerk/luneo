@@ -84,6 +84,8 @@ pub struct Core {
     pub whatsapp: crate::whatsapp::State,
     /// Control from the phone through the own chat (M17c).
     pub chatctl: crate::chatctl::Ctl,
+    /// System updates (B-124).
+    pub updates: crate::updates::State,
 }
 
 /// Makes `cfg` the running config.
@@ -363,6 +365,7 @@ pub fn introspect(app: &App) -> Json {
     v["render"] = app.render_path().into();
     v["dictation"] = crate::dictate::state_json(app);
     v["whatsapp"] = crate::whatsapp::state(app);
+    v["updates"] = crate::updates::state(app);
     v
 }
 
@@ -411,6 +414,7 @@ pub fn run() -> Result<(), String> {
     crate::agents::start(&mut app);
     crate::crash::start(&mut app);
     crate::setup_system::welcome(&mut app);
+    crate::updates::start(&mut app);
     crate::drives::start(&mut app);
     audio::start(&mut app);
     backlight::start(&mut app);

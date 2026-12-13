@@ -137,7 +137,7 @@ const fn nav(id: &'static str, label: &'static str, topic: &'static str, hypr: b
     Nav { id, label, topic, hypr }
 }
 
-const NAV: [Nav; 28] = [
+const NAV: [Nav; 29] = [
     nav("windows", "Windows", "Look", true),
     nav("effects", "Effects", "", false),
     nav("animations", "Animations", "", false),
@@ -165,6 +165,7 @@ const NAV: [Nav; 28] = [
     nav("autostart", "Autostart", "", false),
     nav("env", "Environment", "", false),
     nav("fingerprint", "Fingerprint", "", false),
+    nav("updates", "System updates", "", false),
     nav("system", "System check", "", false),
 ];
 
@@ -286,6 +287,8 @@ pub struct State {
     pub keyboard: crate::setup_keyboard::Page,
     /// Date & time page (B-123).
     pub time: crate::setup_time::Page,
+    /// System updates page (B-124).
+    pub updates: crate::setup_updates::Page,
     /// Idle page (B-059).
     pub idle: crate::setup_idle::Page,
     /// Dictation page (B-061).
@@ -344,6 +347,10 @@ pub(crate) fn nav_id(app: &App) -> &'static str {
 
 fn system_page(app: &App) -> bool {
     unfiltered_page(app, &["system"])
+}
+
+fn updates_page(app: &App) -> bool {
+    unfiltered_page(app, &["updates"])
 }
 
 fn anim_page(app: &App) -> bool {
@@ -850,6 +857,7 @@ pub fn enter(app: &mut App) {
     crate::setup_apps::load(app, id);
     crate::setup_keyboard::load(app, id);
     crate::setup_time::load(app, id);
+    crate::setup_updates::load(app, id);
     let s = &mut app.ui.setup;
     s.edit = None;
     s.focus = Focus::List;
@@ -868,7 +876,7 @@ fn query(app: &App) -> String {
 
 /// Search words of luneo's own pages (their settings aren't Hyprland options, so the filter over
 /// all settings can't find them): the navigation marks a matching page, Enter opens it.
-const PAGE_WORDS: [(&str, &str); 11] = [
+const PAGE_WORDS: [(&str, &str); 12] = [
     ("monitors", "monitor display screen resolution mode scale rotate mirror refresh hdr vrr"),
     ("keys", "keys binds bindings shortcuts hotkeys keyboard"),
     ("rules", "window rules layer float opacity"),
@@ -880,6 +888,7 @@ const PAGE_WORDS: [(&str, &str); 11] = [
     ("whatsapp", "whatsapp chats messages link qr messenger nachrichten"),
     ("battery", "battery charge limit threshold power"),
     ("fingerprint", "fingerprint fprint finger enroll"),
+    ("updates", "updates update upgrade pacman packages aur yay paru restart reboot aktualisierung"),
 ];
 
 /// NAV indices of pages whose label or search words hold every word of `q` (empty `q`: none).
@@ -912,6 +921,7 @@ fn link_opts(app: &App) -> Vec<Opt> {
             "apps" => crate::setup_apps::search(app),
             "keyboard" => crate::setup_keyboard::search(app),
             "time" => crate::setup_time::search(app),
+            "updates" => crate::setup_updates::search(app),
             "animations" => crate::setup_anim::search(app),
             _ => continue,
         };
@@ -947,6 +957,7 @@ fn open_link(app: &mut App, nav: &str, row: usize) {
         "apps" => crate::setup_apps::select(app, row),
         "keyboard" => crate::setup_keyboard::select(app, row),
         "time" => crate::setup_time::select(app, row),
+        "updates" => crate::setup_updates::select(app, row),
         "animations" => crate::setup_anim::select(app, row),
         _ => {}
     }
@@ -967,6 +978,7 @@ fn open_page(app: &mut App, i: usize) {
     s.whatsapp.reset_view();
     s.ai.reset_view();
     s.system.reset_view();
+    s.updates.reset_view();
     s.nav = i;
     s.sel = 0;
     s.scroll.set(0);
@@ -981,6 +993,7 @@ fn open_page(app: &mut App, i: usize) {
     crate::setup_apps::load(app, NAV[i].id);
     crate::setup_keyboard::load(app, NAV[i].id);
     crate::setup_time::load(app, NAV[i].id);
+    crate::setup_updates::load(app, NAV[i].id);
 }
 
 /// Indices of the shown options.
@@ -1442,6 +1455,14 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
         }
         return crate::setup_system::key(app, k);
     }
+    if updates_page(app) && app.ui.setup.focus != Focus::Nav {
+        // ← changes the interval on its row; elsewhere it goes to the navigation.
+        if matches!(k.sym, Keysym::Tab | Keysym::ISO_Left_Tab) || (k.sym == Keysym::Left && !crate::setup_updates::left(app)) {
+            app.ui.setup.focus = Focus::Nav;
+            return true;
+        }
+        return crate::setup_updates::key(app, k);
+    }
     if anim_page(app) && app.ui.setup.focus != Focus::Nav {
         let back = match k.sym {
             Keysym::Tab | Keysym::ISO_Left_Tab => true,
@@ -1516,6 +1537,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                 s.whatsapp.reset_view();
                 s.ai.reset_view();
                 s.system.reset_view();
+                s.updates.reset_view();
                 s.nav = i as usize;
                 s.sel = 0;
                 s.scroll.set(0);
@@ -1526,6 +1548,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                 crate::setup_apps::load(app, id);
                 crate::setup_keyboard::load(app, id);
                 crate::setup_time::load(app, id);
+                crate::setup_updates::load(app, id);
                 return true;
             }
         }
@@ -1819,6 +1842,11 @@ pub fn click(app: &mut App, hit: &Hit, x: f32, y: f32) {
         crate::setup_system::click(app, hit);
         return;
     }
+    if updates_page(app) && matches!(hit, Hit::SetupRow(_)) {
+        app.ui.setup.focus = Focus::List;
+        crate::setup_updates::click(app, hit);
+        return;
+    }
     if anim_page(app) && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_)) {
         app.ui.setup.focus = Focus::List;
         crate::setup_anim::click(app, hit);
@@ -1908,6 +1936,9 @@ pub fn scroll(app: &mut App, rows_delta: i64) {
     }
     if system_page(app) {
         return crate::setup_system::scroll(app, rows_delta);
+    }
+    if updates_page(app) {
+        return crate::setup_updates::scroll(app, rows_delta);
     }
     if device_page(app) {
         return crate::setup_device::scroll(app, rows_delta);
@@ -2003,6 +2034,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     let apps_counts = crate::setup_apps::counts(app);
     let keyboard_counts = crate::setup_keyboard::counts(app);
     let time_counts = crate::setup_time::counts(app);
+    let updates_counts = crate::setup_updates::counts(app);
     let list_count = |id: &str| {
         if id == "animations" {
             return Some(anim_counts);
@@ -2033,6 +2065,9 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         }
         if id == "time" {
             return Some(time_counts);
+        }
+        if id == "updates" {
+            return Some(updates_counts);
         }
         if id == "battery" {
             return Some(battery_counts);
@@ -2138,6 +2173,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     }
     if system_page(app) {
         crate::setup_system::paint(c, t, app, lx, y, lw, h, hits);
+        return;
+    }
+    if updates_page(app) {
+        crate::setup_updates::paint(c, t, app, lx, y, lw, h, hits);
         return;
     }
     if device_page(app) {
@@ -2550,6 +2589,13 @@ pub fn snapshot_state(app: &mut App, which: &str) {
         crate::setup_system::snapshot_state(app);
         return;
     }
+    if which == "updates" {
+        let s = &mut app.ui.setup;
+        s.nav = NAV.iter().position(|n| n.id == "updates").unwrap_or(0);
+        s.focus = Focus::List;
+        crate::setup_updates::snapshot_state(app);
+        return;
+    }
     if which == "ai" {
         let s = &mut app.ui.setup;
         s.nav = NAV.iter().position(|n| n.id == "ai").unwrap_or(0);
@@ -2679,6 +2725,9 @@ pub fn hint(app: &App) -> &'static str {
     if system_page(app) && app.ui.setup.focus != Focus::Nav {
         return crate::setup_system::hint(app);
     }
+    if updates_page(app) && app.ui.setup.focus != Focus::Nav {
+        return crate::setup_updates::hint(app);
+    }
     if device_page(app) && app.ui.setup.focus != Focus::Nav {
         return crate::setup_device::hint(app);
     }
@@ -2731,6 +2780,7 @@ pub fn state(app: &App) -> Json {
         "apps": crate::setup_apps::state(app),
         "keyboard": crate::setup_keyboard::state(app),
         "time": crate::setup_time::state(app),
+        "updates": crate::setup_updates::state(app),
     })
 }
 

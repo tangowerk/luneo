@@ -125,7 +125,7 @@ pub fn counts(app: &App) -> (usize, usize) {
     (c.iter().filter(|c| matches!(c.level, Level::Missing | Level::Warn)).count(), c.len())
 }
 
-fn install(app: &mut App, pkgs: Vec<String>) {
+pub(crate) fn install(app: &mut App, pkgs: Vec<String>) {
     if pkgs.is_empty() || app.ui.setup.system.installing.is_some() {
         return;
     }
