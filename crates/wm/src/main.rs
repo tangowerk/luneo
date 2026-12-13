@@ -111,6 +111,10 @@ fn run(socket_name: Option<String>, execs: Vec<String>, drm: bool, session: bool
         .map_err(|e| e.to_string())?;
 
     vptr::init(&dh);
+    if session {
+        // Before the backend: EGL/Mesa threads must not see set_var.
+        session::set_env(&socket);
+    }
     let mut wm = Wm::new(dh, handle, event_loop.get_signal(), socket.clone());
     if drm {
         udev::init(&mut wm, &mut event_loop)?;
@@ -122,7 +126,7 @@ fn run(socket_name: Option<String>, execs: Vec<String>, drm: bool, session: bool
     println!("WAYLAND_DISPLAY={socket}");
     let _ = std::io::stdout().flush();
     if session {
-        session::export(&socket);
+        session::export();
     }
     session::notify_ready();
     for line in &execs {

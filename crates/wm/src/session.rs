@@ -8,9 +8,11 @@ use std::process::Command;
 /// Variables services started after us need to reach luneo-wm.
 const VARS: &[&str] = &["WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "LUNEO_WM"];
 
-/// Puts the display into the systemd user manager's and D-Bus activation environment.
-pub fn export(socket: &str) {
-    // SAFETY: called once at start, before any thread of ours exists.
+/// Sets the session's variables in our own environment (inherited by `--exec` children and
+/// imported by `export`). Must run before the backend starts: EGL/Mesa start threads that may
+/// read the environment, and set_var next to a getenv in another thread is undefined behaviour.
+pub fn set_env(socket: &str) {
+    // SAFETY: called once in `run` before any thread exists (no backend, no EGL yet).
     unsafe {
         std::env::set_var("WAYLAND_DISPLAY", socket);
         std::env::set_var("XDG_CURRENT_DESKTOP", "luneo");
@@ -20,6 +22,11 @@ pub fn export(socket: &str) {
         std::env::remove_var("DISPLAY");
         std::env::remove_var("HYPRLAND_INSTANCE_SIGNATURE");
     }
+}
+
+/// Puts the display into the systemd user manager's and D-Bus activation environment (child
+/// processes only: our own environment was set by `set_env`).
+pub fn export() {
     run("systemctl", &[&["--user", "import-environment"], VARS].concat());
     run("dbus-update-activation-environment", &[&["--systemd"], VARS].concat());
 }
