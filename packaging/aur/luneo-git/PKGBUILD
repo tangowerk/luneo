@@ -13,7 +13,7 @@ license=(GPL-3.0-only)
 # the fonts the themes name.
 depends=(
   dbus libpipewire libxkbcommon openssl pam systemd-libs opus libgcc glibc
-  libinput libgudev seatd libdrm mesa libglvnd
+  libinput libgudev seatd libdrm mesa libglvnd xdg-desktop-portal pipewire
   vulkan-icd-loader vulkan-driver hyprland upower polkit glib2 bash
   adwaita-fonts ttf-jetbrains-mono-nerd
 )
@@ -38,6 +38,7 @@ optdepends=(
   'claude-code: the panel AI and agent awareness through Claude Code'
   'fastflowlm: dictation, speech to text on the NPU (luneo-stt.service)'
   'poppler: PDFs shown in the chats media viewer (pdftoppm)'
+  'xdg-desktop-portal-gtk: file chooser and the other portals luneo does not serve, in the luneo session'
   'gnome-keyring: Secret Service for AI provider keys and the WhatsApp store key (KeePassXC or oo7 work too)'
 )
 provides=("$_pkgname")
@@ -75,7 +76,7 @@ check() {
 package() {
   cd "$_pkgname"
   local b
-  for b in luneod luneo luneo-lock luneo-rec luneo-edit luneo-wa luneo-wm; do
+  for b in luneod luneo luneo-lock luneo-rec luneo-edit luneo-wa luneo-wm luneo-cast; do
     install -Dm755 "target/dist/$b" "$pkgdir/usr/bin/$b"
   done
   # The luneo session (luneo-wm as the compositor, W5).
@@ -83,6 +84,9 @@ package() {
   install -Dm644 contrib/session/luneo.desktop "$pkgdir/usr/share/wayland-sessions/luneo.desktop"
   install -Dm644 contrib/session/luneo-wm.service "$pkgdir/usr/lib/systemd/user/luneo-wm.service"
   install -Dm644 contrib/session/luneo-wm-shutdown.target "$pkgdir/usr/lib/systemd/user/luneo-wm-shutdown.target"
+  # luneo's portal backend (luneod on luneo-wm, W7) for XDG_CURRENT_DESKTOP=luneo.
+  install -Dm644 contrib/portal/luneo.portal "$pkgdir/usr/share/xdg-desktop-portal/portals/luneo.portal"
+  install -Dm644 contrib/portal/luneo-portals.conf "$pkgdir/usr/share/xdg-desktop-portal/luneo-portals.conf"
   install -Dm644 contrib/systemd/luneod.service "$pkgdir/usr/lib/systemd/user/luneod.service"
   install -Dm644 contrib/systemd/luneo-stt.service "$pkgdir/usr/lib/systemd/user/luneo-stt.service"
 
