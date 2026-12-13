@@ -104,12 +104,18 @@ fn can_install() -> bool {
     crate::spawn::has("pacman") && crate::spawn::has("pkexec")
 }
 
+/// What the system check reads of luneod's own state (the paths `luneo doctor` finds in
+/// introspection): polkit registration, whether the browser colour is turned on.
+fn doctor_input(polkit: Json, browser_on: bool) -> Json {
+    json!({ "polkit": polkit, "apptheme": { "browser_enabled": browser_on } })
+}
+
 /// Runs the checks (page opened, after an install).
 pub fn load(app: &mut App, nav: &str) {
     if nav != "system" {
         return;
     }
-    let daemon = json!({ "polkit": crate::polkit::state(app) });
+    let daemon = doctor_input(crate::polkit::state(app), crate::apptheme::browser_on(app));
     app.ui.setup.system.checks = doctor::run(Some(&daemon));
 }
 
@@ -458,7 +464,7 @@ pub fn welcome(app: &mut App) {
     let _ = std::fs::write(&marker, "");
     // The system check runs at the first start too (KC 2026-12-11), off the loop: it asks
     // systemctl, pacman and D-Bus. The toast names what's missing.
-    let daemon = json!({ "polkit": crate::polkit::state(app) });
+    let daemon = doctor_input(crate::polkit::state(app), crate::apptheme::browser_on(app));
     crate::setup_ai::background(app, move || doctor::run(Some(&daemon)), |app, checks| {
         let missing = checks.iter().filter(|c| c.level == Level::Missing).count();
         app.ui.setup.system.checks = checks;
@@ -493,4 +499,16 @@ fn welcome_toast(app: &mut App, missing: usize) {
         notif: None,
     };
     crate::status::add_item(app, item);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn system_check_sees_the_browser_colour_off() {
+        assert!(doctor::browser_off(Some(&doctor_input(json!({}), false))));
+        assert!(!doctor::browser_off(Some(&doctor_input(json!({}), true))));
+        assert!(!doctor::browser_off(None), "no daemon: unknown, not off");
+    }
 }

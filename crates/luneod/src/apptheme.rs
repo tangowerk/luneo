@@ -612,6 +612,11 @@ fn browser_enabled(cfg: Option<bool>, applied: &BTreeMap<String, String>) -> boo
     cfg.unwrap_or_else(|| applied.contains_key("browser"))
 }
 
+/// The browser colour is turned on (config, or applied by an earlier luneo).
+pub fn browser_on(app: &App) -> bool {
+    browser_enabled(app.core.config.theme.browser, &applied())
+}
+
 fn browser(app: &mut App, p: &Palette, ps: &[Proc]) {
     let Some(bg) = p.get("browser").or_else(|| p.get("background")) else { return };
     let color: String = bg.chars().skip(1).take(6).collect::<String>().to_lowercase();
@@ -792,7 +797,7 @@ pub fn state(app: &App) -> Json {
         "gtk": a.gtk,
         "browser": a.browser,
         "browser_helper": browser_helper().is_file(),
-        "browser_enabled": browser_enabled(app.core.config.theme.browser, &applied()),
+        "browser_enabled": browser_on(app),
     })
 }
 
