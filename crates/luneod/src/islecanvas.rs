@@ -465,9 +465,9 @@ pub fn draw(c: &mut Canvas, t: &crate::theme::Theme, sc: &Scene, map: &dyn Fn(f3
             _ => None,
         };
         if let Some(col) = col {
-            // A pool of light under and around the window's lower half.
-            let (sx, sy) = map(w.x - 70.0, w.y + w.h * 0.45);
-            c.shadow(sx, sy, (w.w + 140.0) * s, (w.h * 0.55 + 150.0) * s, 120.0 * s, 90.0 * s, col);
+            // A narrow halo all around the window (KC: narrow, evenly around it).
+            let (sx, sy) = map(w.x, w.y);
+            c.shadow(sx, sy, w.w * s, w.h * s, 12.0 * s, 22.0 * s, col);
         }
     }
     // Beside each window, on its right, its column. The island's oldest window carries the
