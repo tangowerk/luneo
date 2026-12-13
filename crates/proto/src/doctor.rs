@@ -159,7 +159,7 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
         Some(p) if p["enabled"] != false => {
             let reg = p["registered"] == true;
             let err = p.get("error").and_then(|e| e.as_str()).unwrap_or("another agent may hold the session");
-            push("polkit-agent", "Core", "Polkit agent", "password dialogs for system changes", if reg { Level::Ok } else { Level::Warn }, if reg { "luneod is the agent".into() } else { format!("not registered: {err}") }, None);
+            push("polkit-agent", "Core", "Polkit agent", "password dialogs for system changes", if reg { Level::Ok } else { Level::Warn }, if reg { "luneod is the agent".into() } else if p["outside_session"] == true { format!("{err}: system password prompts use another agent; start luneod with systemctl --user start luneod") } else { format!("not registered: {err}") }, None);
         }
         _ => {}
     }

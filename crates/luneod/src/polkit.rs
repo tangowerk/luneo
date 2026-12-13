@@ -81,6 +81,8 @@ pub struct Polkit {
     queue: VecDeque<Request>,
     active: Option<Active>,
     last_error: Option<String>,
+    /// Registration failed because luneod runs in another login session (B-147).
+    outside_session: bool,
 }
 
 struct Fd(RawFd);
@@ -124,8 +126,16 @@ pub fn start(app: &mut App) {
         }),
     );
     let fd = conn.channel().watch().fd;
-    app.core.polkit =
-        Some(Polkit { conn, inbox, authority: None, registered: false, queue: VecDeque::new(), active: None, last_error: None });
+    app.core.polkit = Some(Polkit {
+        conn,
+        inbox,
+        authority: None,
+        registered: false,
+        queue: VecDeque::new(),
+        active: None,
+        last_error: None,
+        outside_session: false,
+    });
     let res = app.handle().insert_source(Generic::new(Fd(fd), Interest::READ, Mode::Level), |_, _, app: &mut App| {
         let Some(p) = &app.core.polkit else { return Ok(PostAction::Remove) };
         if p.conn.channel().read_write(Some(Duration::ZERO)).is_err() {
@@ -205,15 +215,37 @@ fn register(app: &mut App) {
         Ok(()) => {
             p.registered = true;
             p.last_error = None;
+            p.outside_session = false;
             eprintln!("luneod: polkit agent registered");
         }
         Err(e) => {
             p.registered = false;
             let msg = e.message().unwrap_or("unknown error").to_string();
-            eprintln!("luneod: polkit agent not registered: {msg}");
-            p.last_error = Some(msg);
+            p.outside_session = outside_session(&p.conn);
+            if p.outside_session {
+                // polkitd only accepts an agent from inside the session it serves ("Passed session
+                // and the session the caller is in differs"): luneod was started from another
+                // session (ssh, a TTY, another desktop) instead of its unit or the Hyprland session.
+                eprintln!("luneod: polkit agent: {OUTSIDE}; system password prompts will use another agent");
+                p.last_error = Some(OUTSIDE.into());
+            } else {
+                eprintln!("luneod: polkit agent not registered: {msg}");
+                p.last_error = Some(msg);
+            }
         }
     }
+}
+
+const OUTSIDE: &str = "luneod runs outside the login session (started by hand?)";
+
+/// luneod's own process sits in a login session other than the graphical one. A process outside
+/// any session (the user unit) counts as inside: polkitd maps it to the user's display session.
+fn outside_session(conn: &LocalConnection) -> bool {
+    let Some(display) = crate::lock::session_path(conn) else { return false };
+    let mgr = conn.with_proxy("org.freedesktop.login1", "/org/freedesktop/login1", CALL);
+    let own: Result<(dbus::Path<'static>,), _> =
+        mgr.method_call("org.freedesktop.login1.Manager", "GetSessionByPID", (std::process::id(),));
+    own.is_ok_and(|(own,)| own != display)
 }
 
 fn pump(app: &mut App) {
@@ -543,6 +575,7 @@ pub fn state(app: &App) -> Json {
             "dialog": p.active.as_ref().map(|a| a.pid),
             "queued": p.queue.len(),
             "error": p.last_error,
+            "outside_session": p.outside_session,
         }),
     }
 }
