@@ -775,7 +775,9 @@ fn sync_inner(app: &mut App) -> Result<(), String> {
         }
         if let Some(text) = new_config_text.filter(|t| *t != app.core.config_text) {
             let path = app.core.config_path.clone().unwrap_or_else(crate::config::path);
-            std::fs::write(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
+            // config::write creates ~/.config/luneo: a fresh install has none, and a plain write
+            // failed there, so the loader was never written (B-132 retest).
+            crate::config::write(&path, &text)?;
         }
         write_atomic(&main, &loader(&generated))?;
         app.core.hyprconf.migrated = Some(ts);
