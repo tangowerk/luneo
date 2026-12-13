@@ -157,6 +157,12 @@ pub fn browser_off(daemon: Option<&serde_json::Value>) -> bool {
 pub fn wmconf_check(w: &serde_json::Value) -> (Level, String) {
     let strs = |k: &str| w.get(k).and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>()).unwrap_or_default();
     if let Some(e) = w.get("error").and_then(|e| e.as_str()) {
+        // TOML errors span lines (excerpt and caret): where, then what.
+        let lines: Vec<&str> = e.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        let e = match lines[..] {
+            [first, .., last] if lines.len() > 2 => format!("{first}: {last}"),
+            _ => lines.join(" "),
+        };
         return (Level::Warn, format!("[hypr] not taken over: {e}"));
     }
     let migrated = strs("migrated");
@@ -454,6 +460,8 @@ mod tests {
         let (l, d) = wmconf_check(&w);
         assert_eq!(l, Level::Ok);
         assert_eq!(d, "2 settings taken over from [hypr], backup /home/user/.config/luneo/luneo.toml.pre-w8. not taken over: window_rule a (no match). look.gap: one gap");
+        let toml = "luneo.toml: TOML parse error at line 9, column 1\n  |\n9 | gaps = 3\n  | ^^^^\nunknown field `gaps`\n";
+        assert_eq!(wmconf_check(&serde_json::json!({ "error": toml })).1, "[hypr] not taken over: luneo.toml: TOML parse error at line 9, column 1: unknown field `gaps`");
         let (l, d) = wmconf_check(&serde_json::json!({ "error": "bad" }));
         assert_eq!((l, d.as_str()), (Level::Warn, "[hypr] not taken over: bad"));
         assert_eq!(wmconf_check(&serde_json::json!({})).1, "nothing taken over from [hypr]");

@@ -139,6 +139,14 @@ fn idempotent_and_user_edits_survive() {
 }
 
 #[test]
+fn split_arrays_keep_their_place() {
+    // A [[hypr.monitor]] after other tables (the guest's default config does this) must stay there.
+    let text = format!("{HYPR}\n[[hypr.monitor]]\noutput = \"WAYLAND-1\"\nscale = 1\n");
+    let new = run(&text, &mut Record::default()).text.unwrap();
+    assert!(new.starts_with(&text), "{new}");
+}
+
+#[test]
 fn no_hypr_nothing_to_do() {
     let out = run("[theme]\nname = \"ember\"\n", &mut Record::default());
     assert!(out.text.is_none() && out.now.is_empty() && out.skipped.is_empty());

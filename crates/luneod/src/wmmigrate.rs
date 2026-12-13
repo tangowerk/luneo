@@ -412,6 +412,23 @@ fn present(doc: &DocumentMut, key: &str) -> bool {
     }
 }
 
+/// The highest document position of any table in `t` (-1: none).
+fn last_position(t: &toml_edit::Table) -> isize {
+    let mut max = t.position().unwrap_or(-1);
+    for (_, it) in t.iter() {
+        match it {
+            Item::Table(s) => max = max.max(last_position(s)),
+            Item::ArrayOfTables(a) => {
+                for s in a.iter() {
+                    max = max.max(last_position(s));
+                }
+            }
+            _ => {}
+        }
+    }
+    max
+}
+
 /// Migrates `[hypr]` in `text` into the luneo-wm sections. `rec` is updated (sources seen,
 /// items migrated); `today` goes into the comment above the first migrated section.
 pub fn migrate(text: &str, rec: &mut Record, today: &str) -> Result<Outcome, String> {
@@ -430,6 +447,9 @@ pub fn migrate(text: &str, rec: &mut Record, today: &str) -> Result<Outcome, Str
     }
 
     let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
+    // New tables get positions after every existing one: without them toml_edit renders them
+    // between the elements of an array of tables that is split over the file.
+    let mut pos = last_position(doc.as_table()) + 1;
     let mut first = true;
     for it in items {
         if present(&doc, &it.key) {
@@ -451,6 +471,8 @@ pub fn migrate(text: &str, rec: &mut Record, today: &str) -> Result<Outcome, Str
                 if let Some(c) = comment {
                     t.decor_mut().set_prefix(c);
                 }
+                t.set_position(Some(pos));
+                pos += 1;
                 arr.push(t);
             }
             Write::Key { section, key, value } => {
@@ -459,6 +481,8 @@ pub fn migrate(text: &str, rec: &mut Record, today: &str) -> Result<Outcome, Str
                     if let Some(c) = &comment {
                         t.decor_mut().set_prefix(c.clone());
                     }
+                    t.set_position(Some(pos));
+                    pos += 1;
                     Item::Table(t)
                 });
                 let sec = sec.as_table_like_mut().ok_or_else(|| format!("{section} is not a table"))?;
