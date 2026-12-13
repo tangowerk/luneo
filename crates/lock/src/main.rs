@@ -537,7 +537,12 @@ impl App {
             Present::Shm => self.syncobj = None,
             Present::Dmabuf => {}
         }
-        eprintln!("luneo-lock: render path: {}", r.path());
+        let sync = match (r.path().present, self.syncobj.is_some()) {
+            (Present::Shm, _) => "copy per frame",
+            (_, true) => "explicit sync",
+            (_, false) => "implicit sync",
+        };
+        eprintln!("luneo-lock: render path: {}, {sync}", r.path());
         Ok(r)
     }
 

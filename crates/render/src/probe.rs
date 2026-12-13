@@ -172,6 +172,21 @@ pub(crate) unsafe fn caps(instance: &ash::Instance, pdev: vk::PhysicalDevice, ma
 
         let mut dmabuf: Vec<String> =
             DMABUF_EXTS.iter().filter(|n| !has(n)).map(|n| n.to_string_lossy().into_owned()).collect();
+        // Each image's timeline goes to the compositor as DRM syncobj: it must be exportable as
+        // an opaque fd (Venus crashed in vkQueueSubmit2 signalling one, B-132 B6).
+        if dmabuf.is_empty() && props.api_version >= vk::API_VERSION_1_3 {
+            let mut ty = vk::SemaphoreTypeCreateInfo::default().semaphore_type(vk::SemaphoreType::TIMELINE);
+            let info = vk::PhysicalDeviceExternalSemaphoreInfo::default()
+                .handle_type(vk::ExternalSemaphoreHandleTypeFlags::OPAQUE_FD)
+                .push_next(&mut ty);
+            let mut out = vk::ExternalSemaphoreProperties::default();
+            instance.get_physical_device_external_semaphore_properties(pdev, &info, &mut out);
+            if !out.external_semaphore_features.contains(vk::ExternalSemaphoreFeatureFlags::EXPORTABLE)
+                || hidden("timelineExport")
+            {
+                dmabuf.push("exportable timeline semaphores (opaque fd)".to_string());
+            }
+        }
         let mut main = false;
         if has(ext::physical_device_drm::NAME) {
             if let Some(dev) = main_device {
