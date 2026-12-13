@@ -1531,7 +1531,8 @@ fn send_keys_as(app: &mut App, seq: &[(Vec<usize>, xkb::Keysym)], text: bool) ->
     // While any key is held (the user's push-to-talk key, or the agent's), Hyprland reads the
     // first key after a keymap change with the old keymap: it got lost ("eute" for "Heute",
     // dictated parts without their joining space). A Shift tap first is Shift in any keymap.
-    if new_map && !app.cap.ctl.held_mods.contains(&0) {
+    // luneo-wm sends each client the keymap before the first key (A-04): no tap there.
+    if new_map && !app.cap.ctl.held_mods.contains(&0) && !crate::wmc::on(app) {
         kb.key(t, MODS[0].2, 1);
         kb.key(t, MODS[0].2, 0);
         kb.modifiers(base, 0, 0, 0);
