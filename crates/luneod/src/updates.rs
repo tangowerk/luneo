@@ -481,8 +481,8 @@ fn script(run: Run, helper: &str, status: &std::path::Path) -> String {
     )
 }
 
-/// Opens the terminal with the update. Err: why not (shown as a note).
-pub fn run(app: &mut App, run: Run) -> Result<(), String> {
+/// Whether `run` can start now; Ok: the AUR helper (empty for the system update).
+pub fn ready(app: &mut App, run: Run) -> Result<&'static str, String> {
     load_file(app);
     if app.core.updates.running.is_some() {
         return Err("an update runs already: finish it in its terminal".into());
@@ -514,6 +514,12 @@ pub fn run(app: &mut App, run: Run) -> Result<(), String> {
     if crate::spawn::terminal_name().is_none() {
         return Err("no terminal installed".into());
     }
+    Ok(h)
+}
+
+/// Opens the terminal with the update. Err: why not (shown as a note).
+pub fn run(app: &mut App, run: Run) -> Result<(), String> {
+    let h = ready(app, run)?;
     let status = status_file();
     let _ = std::fs::remove_file(&status);
     let term = crate::spawn::terminal_argv(&["sh".into(), "-c".into(), script(run, h, &status)]);

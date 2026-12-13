@@ -103,10 +103,26 @@ fn set_interval(app: &mut App, step: i64) {
 }
 
 fn start(app: &mut App, run: Run) {
-    match updates::run(app, run) {
-        Ok(()) => note(app, "the update runs in a terminal: answer its questions there", false),
-        Err(e) => note(app, &e, true),
+    if let Err(e) = updates::ready(app, run) {
+        note(app, &e, true);
+        return;
     }
+    // The panel holds the keyboard: it closes first, so the terminal maps with the focus and
+    // gets pacman's questions and the password.
+    crate::palette::close(app);
+    if let Err(e) = updates::run(app, run) {
+        eprintln!("luneod: update not started: {e}");
+        let msg = format!("Update not started: {e}");
+        put_note_item(app, msg);
+    }
+}
+
+/// The panel is closed by then: an error goes into the feed instead of the page's note line.
+fn put_note_item(app: &mut App, msg: String) {
+    let mut item = crate::items::needs("luneo:updates-error", "updates", "System update", msg, crate::items::Urgency::Normal);
+    item.kind = crate::items::Kind::Notice;
+    item.dismissable = true;
+    crate::status::add_item(app, item);
 }
 
 fn press(app: &mut App, r: Row) {
@@ -213,17 +229,17 @@ fn texts(app: &App, r: Row) -> (String, String) {
     let u = &app.core.updates;
     let h = updates::helper().unwrap_or("yay");
     match r {
-        Row::Status => ("Updates".into(), "packages with a newer version in the Arch repositories".into()),
-        Row::Install => ("checkupdates is missing".into(), "luneo checks for updates with it (package pacman-contrib)".into()),
-        Row::Update => ("Update the system".into(), "pacman -Syu in a terminal, with your password".into()),
+        Row::Status => ("Updates".into(), "newer versions in the repositories".into()),
+        Row::Install => ("checkupdates is missing".into(), "package pacman-contrib".into()),
+        Row::Update => ("Update the system".into(), "pacman -Syu in a terminal".into()),
         Row::Restart => ("Restart recommended".into(), "updated parts run in their new version after a restart".into()),
-        Row::News => ("Arch Linux news".into(), "manual steps for an update are announced there first".into()),
+        Row::News => ("Arch Linux news".into(), "manual steps are announced there".into()),
         Row::Pkg(i) => u.pkgs.get(i).map(|p| (p.name.clone(), String::new())).unwrap_or_default(),
-        Row::Aur => ("Update AUR packages".into(), format!("{h} -Sua in a terminal, with its own prompts")),
-        Row::AurCheck => ("Check the AUR".into(), format!("ask {h} which AUR packages have updates (no build)")),
+        Row::Aur => ("Update AUR packages".into(), format!("{h} -Sua in a terminal")),
+        Row::AurCheck => ("Check the AUR".into(), format!("asks {h}, builds nothing")),
         Row::AurPkg(i) => u.aur.get(i).map(|p| (p.name.clone(), String::new())).unwrap_or_default(),
-        Row::Interval => ("Check automatically".into(), "in the background, also after a resume; not on power saver".into()),
-        Row::Notify => ("Hint in the panel".into(), "one quiet entry in the feed per new set of updates".into()),
+        Row::Interval => ("Check automatically".into(), "also after a resume, not on power saver".into()),
+        Row::Notify => ("Hint in the panel".into(), "a quiet entry in the feed".into()),
     }
 }
 
@@ -377,9 +393,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                     _ if n == 0 => "up to date".into(),
                     _ => format!("{n} update{}", if n == 1 { "" } else { "s" }),
                 };
-                let d = match &u.error {
-                    Some(e) => e.clone(),
-                    None => checked_text(app),
+                let d = match (&u.error, u.tool) {
+                    (_, Some(false)) => "checkupdates (pacman-contrib) is missing".into(),
+                    (Some(e), _) => e.clone(),
+                    _ => checked_text(app),
                 };
                 let col = if u.error.is_some() || u.tool == Some(false) { t.warn } else if n > 0 { t.accent } else { vcol };
                 (v, d, col)
@@ -387,7 +404,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             Row::Install => ("install".into(), "enter: pacman -S pacman-contrib (password)".into(), vcol),
             Row::Update => match u.running {
                 Some(Run::System) => ("running …".into(), "in its terminal".into(), t.accent),
-                _ if u.pkgs.is_empty() => ("nothing waiting".into(), "enter runs pacman -Syu anyway".into(), vcol),
+                _ if u.pkgs.is_empty() && u.tool == Some(true) && u.error.is_none() => ("nothing waiting".into(), "enter runs pacman -Syu anyway".into(), vcol),
+                _ if u.pkgs.is_empty() => ("enter: start".into(), "pacman shows what it would update and asks first".into(), vcol),
                 _ => ("enter: start".into(), "a terminal opens; pacman asks before it changes anything".into(), vcol),
             },
             Row::Restart => (u.restart.join(", "), "updated since this boot".into(), t.warn),
