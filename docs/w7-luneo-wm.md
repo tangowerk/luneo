@@ -25,9 +25,11 @@ is unchanged (capture there still goes through Hyprland's protocols).
   away is stopped; a size change sends new constraints and stops the frame in flight.
 - `ext-data-control-v1` for luneod (`clipctl.rs`): the colour picker and the text mode put their
   result on the clipboard with it.
-- Lock screen: `capture::capture_blocked(wm)` is the single hook that must say "blocked" while
-  the session is locked (lane A's `lock.rs`); then output frames are black. Not wired yet (see
-  HANDOFF / open points): it returns false until lock.rs is on main.
+- Lock screen: `capture::capture_blocked(wm)` (= `wm.lock.locked`, lane A's `lock.rs`) is the
+  single hook. While locked an output source shows what its screen shows (`lock::elements`: the
+  lock surface on black, no pointer), a window source a black frame. Running streams stay open:
+  they get that one frame and then nothing (no damage) until the unlock; luneod refuses new
+  portal requests and screenshots meanwhile (`control::sealed`).
 
 ### Who may capture
 
@@ -141,6 +143,18 @@ Pitfalls found on the way:
 - The first `wtype` key after luneod (re)started its own virtual keyboard arrives with the
   previous keymap (wtype's code 1 = Escape): luneo-wm sends the new keymap only after the key.
   Tests send a harmless key first. (luneo-wm, lane A.)
+- luneo-cast sends a capture to PipeWire in the process call the frame triggers; with no free
+  buffer then (a slow consumer) the frame waited for the next one. A source that then stops
+  changing (a locked screen) left the stream on the frame before: the pacing timer now
+  triggers again until the newest capture went out.
+- An empty virtual keyboard keymap (`size` 0) made Smithay pass `size - 1` to xkbcommon: a panic
+  in a debug luneo-wm (it happened twice in the lock tests, client not identified), a read past
+  the mapping in release. luneo-wm ignores such a keymap (`vkbd.rs`).
+- Lock tests need a debug luneo-wm and luneo-lock: `WM_BIN=target/debug/luneo-wm
+  WM_ENV="LUNEO_GUEST=1 LUNEO_WM_TEST_LOCK_INPUT=1 LUNEO_WM_VKBD_ANY=1"
+  GUEST_ENV="LUNEO_LOCK_BIN=target/debug/luneo-lock LUNEO_LOCK_FAKE_PASSWORD=…"
+  scripts/wm-guest.sh start`; `restart` needs WM_BIN again (else it copies the release binary).
+  PNG frames of long streams fill /tmp quickly: delete them after each run.
 
 ## Numbers (wm guest 1600×900, nested, host load 3–7)
 
@@ -154,11 +168,13 @@ Pitfalls found on the way:
 - Static screen while shared: frames only on damage (a static window: 1 frame in 20 s).
 - Idle with the portal served, no agents, 30 s: 0 commits, 0.30 wakeups/s, 0 CPU ticks.
 - Recording on luneo-wm (W7, mpv probe): 10.8 s, 52 fps, 565 frames, encode 14 ms average.
+- Lock with a running share (debug wm guest, 3 runs each): a window stream gets one black frame
+  while locked and the window again after the unlock; a monitor stream shows the lock screen
+  (clock and password field, no desktop) and the desktop again after the unlock. Screenshot and
+  a new ScreenCast while locked: response 2, "refused while the screen is locked".
 
 ## Open
 
-- `capture_blocked` → lane A's lock state once `lock.rs` is on main (outputs then show the lock
-  picture or black, window sources nothing; running streams pause).
 - Cursor: output frames paint the cursor only on DRM; cursor sessions exist but are stopped
   right away (no client of luneo uses them). ScreenCast's cursor modes: hidden or embedded only.
 - dmabuf for luneo-cast (zero copy to the consumer) and for luneo-rec; luneo-cast uses shm.
