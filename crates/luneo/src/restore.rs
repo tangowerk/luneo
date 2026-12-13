@@ -303,7 +303,13 @@ fn plan() -> (Vec<Step>, Vec<String>) {
         });
     }
     if hypr_reload {
-        steps.push(Step { what: "reload Hyprland".into(), run: Box::new(|| hyprctl(&["reload"])) });
+        // No Hyprland running (uninstall from a TTY or ssh after logging out): its next start
+        // reads the restored config, nothing to fix by hand.
+        let reload = || match hyprctl(&["reload"]) {
+            Err(e) if e.contains("no such instance") => Ok(()),
+            r => r,
+        };
+        steps.push(Step { what: "reload Hyprland".into(), run: Box::new(reload) });
     }
     root_notes(&mut notes);
     (steps, notes)
