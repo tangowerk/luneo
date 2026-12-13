@@ -478,6 +478,10 @@ struct Shared {
     last: Option<Instant>,
     quit: Option<String>,
     copied: u64,
+    /// The newest capture has not reached a PipeWire buffer yet (none was free when the process
+    /// ran): the pacing timer triggers again. Without it a still source (a locked screen, a paused
+    /// window) would leave its last change stuck here and the stream on the frame before.
+    unsent: bool,
 }
 
 fn run(opts: Opts) -> Result<String, String> {
@@ -518,6 +522,7 @@ fn run(opts: Opts) -> Result<String, String> {
         last: None,
         quit: None,
         copied: 0,
+        unsent: false,
     }));
     let queue = Rc::new(RefCell::new(queue));
     let qh = queue.borrow().handle();
@@ -607,6 +612,7 @@ fn run(opts: Opts) -> Result<String, String> {
                 let mut g = sh.borrow_mut();
                 let Some(i) = g.wl.ready else { return };
                 let Some(mut buf) = s.dequeue_buffer() else { return };
+                g.unsent = false;
                 let out = g.stream_size;
                 let src_size = g.wl.bufs_size;
                 let crop = g.crop.unwrap_or((0, 0, src_size.0, src_size.1));
@@ -649,12 +655,18 @@ fn run(opts: Opts) -> Result<String, String> {
         let sh = shared.clone();
         let qh = qh.clone();
         let conn = conn.clone();
+        let stream = stream.clone();
         mainloop.loop_().add_timer(move |_| {
             let mut g = sh.borrow_mut();
             if g.streaming {
                 if let Err(e) = g.wl.request(&qh) {
                     g.quit = Some(e);
                 }
+            }
+            let retry = g.streaming && g.unsent;
+            drop(g);
+            if retry {
+                let _ = stream.trigger_process();
             }
             let _ = conn.flush();
         })
@@ -694,6 +706,7 @@ fn run(opts: Opts) -> Result<String, String> {
                 return;
             }
             if new_frame {
+                sh.borrow_mut().unsent = true;
                 let _ = stream.trigger_process();
             }
             let _ = conn.flush();
