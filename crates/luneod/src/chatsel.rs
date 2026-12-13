@@ -201,6 +201,8 @@ pub fn press(app: &mut App, id: &str, x: f32, y: f32) -> bool {
     if app.mods.shift && app.ui.chats.msel.anchor.is_none() {
         return false;
     }
+    // The chat takes the keys (Ctrl+C, Ctrl+A, Esc), as a click on a message always did.
+    app.ui.chats.focus = crate::chats::Focus::Chat;
     app.ui.chats.msel.focus = true;
     let p = pos_at(app, x, y).filter(|p| p.id == id).unwrap_or(Pos { id: id.to_string(), at: 0 });
     let now = Instant::now();

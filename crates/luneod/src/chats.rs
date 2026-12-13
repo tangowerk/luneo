@@ -212,6 +212,8 @@ fn delete_selection(app: &mut App) -> Option<String> {
 
 /// Inserts at the cursor (in place of a selection) and moves it behind the text.
 fn insert(app: &mut App, text: &str) {
+    // Text going into the input gives it the focus for Ctrl+A / Ctrl+C back.
+    app.ui.chats.msel.focus = false;
     delete_selection(app);
     app.ui.chats.anchor = None;
     let i = cur(app);
@@ -235,6 +237,7 @@ fn copy_selection(app: &mut App, cut: bool) -> bool {
 
 /// Clipboard contents into the open chat: text at the cursor, files and images as attachments.
 fn paste(app: &mut App) {
+    app.ui.chats.msel.focus = false;
     let chat = app.ui.chats.sel.clone();
     crate::clipboard::read_paste(app, move |app, p| {
         match p {
@@ -538,7 +541,6 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                     if typed.is_empty() || k.ctrl || k.alt {
                         return true;
                     }
-                    app.ui.chats.msel.focus = false;
                     insert(app, &typed);
                 }
             }
@@ -735,6 +737,7 @@ fn reset_scroll(app: &mut App) {
     let c = &mut app.ui.chats;
     c.pick = None;
     c.msel.clear();
+    c.msel.focus = false;
     c.scroll = 0.0;
     c.target = 0.0;
     c.max_scroll.set(f32::INFINITY);

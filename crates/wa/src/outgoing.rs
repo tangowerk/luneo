@@ -91,9 +91,24 @@ fn output(mut cmd: Command, limit: Duration) -> Option<(bool, Vec<u8>)> {
     Some((status?.success(), data))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests: behave as if ffmpeg were not installed (this thread only).
+    static NO_FFMPEG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The ffmpeg program (a missing one in tests that ask for it).
+fn ffmpeg_bin() -> &'static str {
+    #[cfg(test)]
+    if NO_FFMPEG.with(|c| c.get()) {
+        return "luneo-wa-test-no-ffmpeg";
+    }
+    "ffmpeg"
+}
+
 /// ffmpeg reading `input`, writing one encoded output to stdout.
 fn ffmpeg(input: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = Command::new(ffmpeg_bin());
     cmd.args(["-v", "error", "-nostdin", "-i"]).arg(input).args(args).arg("-");
     output(cmd, CHILD_LIMIT).filter(|(ok, d)| *ok && !d.is_empty()).map(|(_, d)| d)
 }
@@ -156,11 +171,22 @@ pub fn sniff(head: &[u8]) -> Option<&'static str> {
         Some("image/gif")
     } else if head.len() >= 12 && &head[..4] == b"RIFF" && &head[8..12] == b"WEBP" {
         Some("image/webp")
-    } else if head.starts_with(b"BM") && head.len() >= 26 {
+    } else if is_bmp(head) {
         Some("image/bmp")
     } else {
         None
     }
+}
+
+/// A BMP file header: "BM", then (after the file size and two reserved words) a pixel offset
+/// past the headers and a known DIB header size. Text starting with "BM" doesn't pass.
+fn is_bmp(h: &[u8]) -> bool {
+    if h.len() < 18 || !h.starts_with(b"BM") {
+        return false;
+    }
+    let u32_at = |i: usize| u32::from_le_bytes([h[i], h[i + 1], h[i + 2], h[i + 3]]);
+    let dib = u32_at(14);
+    h[6..10] == [0, 0, 0, 0] && matches!(dib, 12 | 40 | 52 | 56 | 64 | 108 | 124) && u32_at(10) >= 14 + dib
 }
 
 fn head(path: &Path) -> Vec<u8> {
@@ -194,9 +220,17 @@ fn thumb_of_jpeg(data: &[u8]) -> Option<Vec<u8>> {
     thumb
 }
 
+/// Why an image could not be prepared.
+enum NoImage {
+    /// ffmpeg is missing or didn't finish: the file goes as a document.
+    Unavailable,
+    /// ffmpeg ran and rejected the file: it is damaged.
+    Rejected,
+}
+
 /// An image as WhatsApp shows it inline: JPEG (others converted, transparency onto white),
-/// longest side at most MAX_SIDE, with its size and thumbnail. None: ffmpeg can't decode it.
-fn image(path: &Path, mime: &str, name: String) -> Option<Prepared> {
+/// longest side at most MAX_SIDE, with its size and thumbnail.
+fn image(path: &Path, mime: &str, name: String) -> Result<Prepared, NoImage> {
     let len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     let as_is = (mime == "image/jpeg" && len <= MAX_IMAGE_BYTES)
         .then(|| std::fs::read(path).ok())
@@ -209,12 +243,18 @@ fn image(path: &Path, mime: &str, name: String) -> Option<Prepared> {
                 "scale=w='min(iw,{MAX_SIDE})':h='min(ih,{MAX_SIDE})':force_original_aspect_ratio=decrease,\
                  format=rgba,split[b][f];[b]drawbox=c=white@1:replace=1:t=fill[w];[w][f]overlay,format=yuvj420p"
             );
-            ffmpeg(path, &["-frames:v", "1", "-vf", &vf, "-q:v", "3", "-f", "mjpeg"])?
+            let mut cmd = Command::new(ffmpeg_bin());
+            cmd.args(["-v", "error", "-nostdin", "-i"]).arg(path).args(["-frames:v", "1", "-vf", &vf, "-q:v", "3", "-f", "mjpeg", "-"]);
+            match output(cmd, CHILD_LIMIT) {
+                Some((true, d)) if !d.is_empty() => d,
+                Some(_) => return Err(NoImage::Rejected),
+                None => return Err(NoImage::Unavailable),
+            }
         }
     };
     let size = jpeg_size(&data);
     let thumb = thumb_of_jpeg(&data);
-    Some(Prepared { kind: "image", mime: "image/jpeg".into(), data, thumb, size, secs: 0, name, waveform: None, gif: false })
+    Ok(Prepared { kind: "image", mime: "image/jpeg".into(), data, thumb, size, secs: 0, name, waveform: None, gif: false })
 }
 
 /// An animated GIF as WhatsApp sends one: a silent H.264 MP4 played as a looping GIF.
@@ -274,11 +314,12 @@ pub fn prepare(path: &Path) -> Result<Prepared, String> {
     }
     if mime.starts_with("image/") {
         return match image(path, mime, name.clone()) {
-            Some(p) => Ok(p),
-            // A file whose content is a known image type but doesn't decode is damaged: sending
-            // it as a file would only pass the damage on. Other types (HEIC …) go as documents.
-            None if sniffed.is_some() => Err("the image could not be read (damaged?)".into()),
-            None => Ok(doc(read()?)),
+            Ok(p) => Ok(p),
+            // A file whose content is a known image type and that ffmpeg rejects is damaged: sending
+            // it as a file would only pass the damage on. Other types (HEIC …) and a missing ffmpeg:
+            // a document.
+            Err(NoImage::Rejected) if sniffed.is_some() => Err("the image could not be read (damaged?)".into()),
+            Err(_) => Ok(doc(read()?)),
         };
     }
     if mime.starts_with("video/") {
@@ -445,6 +486,13 @@ mod tests {
         assert_eq!(sniff(b"GIF89a.."), Some("image/gif"));
         assert_eq!(sniff(b"RIFF\0\0\0\0WEBPVP8 "), Some("image/webp"));
         assert_eq!(sniff(b"%PDF-1.7"), None);
+        // Text that starts with "BM" is no bitmap; a real BMP header (40-byte DIB) is.
+        assert_eq!(sniff(b"BMI values per person, measured weekly\n"), None);
+        let mut bmp = b"BM".to_vec();
+        for v in [70u32, 0, 54, 40, 2, 2] {
+            bmp.extend_from_slice(&v.to_le_bytes());
+        }
+        assert_eq!(sniff(&bmp), Some("image/bmp"));
     }
 
     #[test]
@@ -462,6 +510,11 @@ mod tests {
         assert_eq!(r.size, Some((1091, 633)));
         let t = r.thumb.expect("thumbnail");
         assert_eq!(jpeg_size(&t), Some((100, 58)));
+        // Without ffmpeg a valid PNG still goes, as a document.
+        NO_FFMPEG.with(|c| c.set(true));
+        let r = prepare(&p);
+        NO_FFMPEG.with(|c| c.set(false));
+        assert_eq!(r.unwrap().kind, "document");
         // Cut off (the 64 KiB clipboard bug): refused, not sent as a broken file.
         let d = std::fs::read(&p).unwrap();
         std::fs::write(&p, &d[..d.len() / 2]).unwrap();
@@ -490,6 +543,15 @@ mod tests {
         assert_eq!((r.kind, r.mime.as_str(), r.gif, r.size), ("video", "video/mp4", true, Some((64, 48))));
         assert!(r.thumb.is_some());
         let _ = std::fs::remove_file(&anim);
+    }
+
+    #[test]
+    fn text_starting_with_bm_is_a_document() {
+        let p = std::env::temp_dir().join(format!("luneo-wa-test-{}-bmi.csv", std::process::id()));
+        std::fs::write(&p, b"BMI values per person, measured weekly\n22.1,23.4\n").unwrap();
+        let r = prepare(&p).unwrap();
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(r.kind, "document");
     }
 
     #[test]
