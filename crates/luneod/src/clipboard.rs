@@ -376,6 +376,7 @@ impl Dispatch2<ExtDataControlSourceV1, App> for SourceData {
                 };
                 if let Some(data) = data {
                     let _ = std::thread::Builder::new().name("luneo-clip-send".into()).spawn(move || {
+                        blocking(&fd);
                         let mut f = File::from(fd);
                         let _ = f.write_all(&data);
                     });
@@ -386,6 +387,19 @@ impl Dispatch2<ExtDataControlSourceV1, App> for SourceData {
                 app.clip.sources.retain(|s| s != src);
             }
             _ => {}
+        }
+    }
+}
+
+/// Makes a pipe end handed to luneod for writing blocking: a reader may have created it
+/// non-blocking (both ends), and `write_all` would then stop at the first full pipe buffer.
+pub fn blocking(fd: &impl AsRawFd) {
+    let fd = fd.as_raw_fd();
+    // SAFETY: F_GETFL/F_SETFL on an fd owned by the caller.
+    unsafe {
+        let fl = libc::fcntl(fd, libc::F_GETFL);
+        if fl >= 0 && fl & libc::O_NONBLOCK != 0 {
+            libc::fcntl(fd, libc::F_SETFL, fl & !libc::O_NONBLOCK);
         }
     }
 }
@@ -417,8 +431,19 @@ fn read_offer(app: &mut App, offer: &ExtDataControlOfferV1, mime: &str, limit: u
 /// blocking the loop; `done` as in [`read_offer`]. Drag-and-drop uses it for wl_data_offer.
 pub fn read_pipe(app: &mut App, receive: impl FnOnce(BorrowedFd), limit: usize, done: Done) -> Option<(RegistrationToken, RegistrationToken)> {
     let mut fds = [0 as RawFd; 2];
-    // SAFETY: plain pipe2 into a local array.
-    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
+    // SAFETY: plain pipe2 into a local array. Only the read end is non-blocking: O_NONBLOCK on
+    // pipe2 marks both ends, and a writer with a non-blocking end (luneod's own source, when a
+    // paste reads luneod's selection) stops at EAGAIN once the 64 KiB pipe buffer is full.
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+        return None;
+    }
+    // SAFETY: fcntl on the read end just created.
+    if unsafe { libc::fcntl(fds[0], libc::F_SETFL, libc::O_NONBLOCK) } != 0 {
+        // SAFETY: both fds are owned here and not used afterwards.
+        unsafe {
+            libc::close(fds[0]);
+            libc::close(fds[1]);
+        }
         return None;
     }
     // SAFETY: both fds were just created and are owned here.

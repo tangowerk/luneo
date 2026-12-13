@@ -244,6 +244,7 @@ impl Dispatch2<WlDataSource, App> for SourceData {
                 if let Some(data) = data {
                     // Off the loop: the reader may take its time.
                     let _ = std::thread::Builder::new().name("luneo-dnd-send".into()).spawn(move || {
+                        crate::clipboard::blocking(&fd);
                         let _ = File::from(fd).write_all(&data);
                     });
                 }
