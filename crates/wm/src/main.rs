@@ -87,6 +87,7 @@ fn main() {
             }
         }
     }
+    privileged::set_nested(!drm);
     let res = run(socket_name, execs, drm, session);
     if session {
         session::unexport();

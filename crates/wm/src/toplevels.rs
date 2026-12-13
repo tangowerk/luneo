@@ -34,8 +34,12 @@ pub struct Toplevels {
 /// User data of a handle: the window id.
 pub struct HandleData(pub u32);
 
+/// Global data: the display, to look at a client's process. The list names every window and its
+/// title, so it is privileged like capture (privileged.rs).
+pub struct ListGlobal(DisplayHandle);
+
 pub fn init(dh: &DisplayHandle) {
-    dh.create_global::<Wm, ExtForeignToplevelListV1, ()>(1, ());
+    dh.create_global::<Wm, ExtForeignToplevelListV1, ListGlobal>(1, ListGlobal(dh.clone()));
 }
 
 /// The window id a handle names (None once the window is gone).
@@ -108,13 +112,13 @@ pub fn sync(wm: &mut Wm) {
     }
 }
 
-impl GlobalDispatch<ExtForeignToplevelListV1, ()> for Wm {
+impl GlobalDispatch<ExtForeignToplevelListV1, ListGlobal> for Wm {
     fn bind(
         wm: &mut Wm,
         dh: &DisplayHandle,
         _client: &Client,
         resource: New<ExtForeignToplevelListV1>,
-        _: &(),
+        _: &ListGlobal,
         init: &mut DataInit<'_, Wm>,
     ) {
         let list = init.init(resource, ());
@@ -131,6 +135,10 @@ impl GlobalDispatch<ExtForeignToplevelListV1, ()> for Wm {
             announce(dh, &list, k);
         }
         t.lists.push(list);
+    }
+
+    fn can_view(client: Client, g: &ListGlobal) -> bool {
+        crate::privileged::may_capture(&g.0, &client)
     }
 }
 

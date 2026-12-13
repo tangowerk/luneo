@@ -3,7 +3,7 @@
 //! frames into the client's shm or dmabuf buffers).
 //!
 //! - Only luneo's own processes may capture (privileged.rs: luneod, luneo-rec, luneo-cast);
-//!   `LUNEO_WM_CAPTURE_ANY=1` opens it to every client (tests with grim and friends).
+//!   `LUNEO_WM_CAPTURE_ANY=1` opens it to every client in a nested luneo-wm (tests with grim).
 //! - A frame is rendered from the same elements the output shows (`udev::elements`, on both
 //!   backends), or a window's surfaces alone, into the client's buffer: a dmabuf is rendered into
 //!   directly, shm goes through an offscreen texture and a readback.
@@ -332,10 +332,6 @@ fn capture_into(wm: &mut Wm, i: usize, buffer: &WlBuffer) -> Result<Option<Vec<R
     let scale = output.current_scale().fractional_scale();
     let psize: Size<i32, Physical> = Size::from(size);
     // Buffer checks before any work.
-    enum Target {
-        Shm(wl_shm::Format),
-        Dma(smithay::backend::allocator::dmabuf::Dmabuf),
-    }
     let target = if let Ok(d) = smithay::wayland::dmabuf::get_dmabuf(buffer) {
         if (d.width() as i32, d.height() as i32) != size {
             return Err(FailureReason::BufferConstraints);
@@ -365,6 +361,32 @@ fn capture_into(wm: &mut Wm, i: usize, buffer: &WlBuffer) -> Result<Option<Vec<R
         Ok(_) => return Ok(None),
         Err(_) => return Err(FailureReason::Unknown),
     };
+    // The session's tracker now counts this frame as delivered: if writing it fails, forget the
+    // tracker so the next frame is whole again (else the stream would wait for damage forever).
+    let written = write_frame(renderer, buffer, target, size, psize, scale, &elems);
+    if let Err(e) = written {
+        wm.capture.sessions[i].damage = None;
+        return Err(e);
+    }
+    let _ = renderer.cleanup_texture_cache();
+    Ok(Some(damage))
+}
+
+/// Where a frame goes: the client's shm buffer (in this format) or its dmabuf.
+enum Target {
+    Shm(wl_shm::Format),
+    Dma(smithay::backend::allocator::dmabuf::Dmabuf),
+}
+
+fn write_frame(
+    renderer: &mut GlesRenderer,
+    buffer: &WlBuffer,
+    target: Target,
+    size: (i32, i32),
+    psize: Size<i32, Physical>,
+    scale: f64,
+    elems: &[DrmElement],
+) -> Result<(), FailureReason> {
     let mut full = OutputDamageTracker::new(psize, scale, Transform::Normal);
     match target {
         Target::Dma(mut dmabuf) => {
@@ -415,8 +437,7 @@ fn capture_into(wm: &mut Wm, i: usize, buffer: &WlBuffer) -> Result<Option<Vec<R
             .map_err(|_| FailureReason::BufferConstraints)?;
         }
     }
-    let _ = renderer.cleanup_texture_cache();
-    Ok(Some(damage))
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------

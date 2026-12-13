@@ -33,12 +33,26 @@ pub fn is_luneod(dh: &DisplayHandle, client: &Client) -> bool {
 /// (children of luneod, so in luneod's cgroup).
 const CAPTURE: &[&str] = &["luneod", "luneo-rec", "luneo-cast"];
 
+static NESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Called once before the backend starts: nested (winit) luneo-wm is a test bed (the guests).
+pub fn set_nested(nested: bool) {
+    NESTED.store(nested, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// A test switch (`VAR=1`) that opens a privileged global to every client. Honoured only in a
+/// nested luneo-wm: a real (DRM) session never opens capture or the clipboard to everyone because
+/// of a stray variable in the environment.
+pub fn test_switch(var: &str) -> bool {
+    NESTED.load(std::sync::atomic::Ordering::Relaxed) && std::env::var_os(var).is_some_and(|v| v != "0")
+}
+
 /// Whether the client may capture the screen: one of luneo's capture binaries started as part of
 /// luneod (its unit's cgroup, or luneo-wm's own child). `LUNEO_WM_CAPTURE_ANY=1` opens capture to
-/// every client (tests with grim and the like).
+/// every client in a nested luneo-wm (tests with grim and the like).
 pub fn may_capture(dh: &DisplayHandle, client: &Client) -> bool {
     static ANY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *ANY.get_or_init(|| std::env::var_os("LUNEO_WM_CAPTURE_ANY").is_some_and(|v| v != "0")) {
+    if *ANY.get_or_init(|| test_switch("LUNEO_WM_CAPTURE_ANY")) {
         return true;
     }
     let Ok(cred) = client.get_credentials(dh) else { return false };
@@ -188,6 +202,18 @@ pub fn virtual_keyboard(dh: &DisplayHandle) -> impl Fn(&Client) -> bool + Send +
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_switches_only_nested() {
+        // SAFETY: test-only variable, set before it is read.
+        unsafe { std::env::set_var("LUNEO_WM_TEST_SWITCH_PROBE", "1") };
+        set_nested(false);
+        assert!(!test_switch("LUNEO_WM_TEST_SWITCH_PROBE"));
+        set_nested(true);
+        assert!(test_switch("LUNEO_WM_TEST_SWITCH_PROBE"));
+        assert!(!test_switch("LUNEO_WM_TEST_SWITCH_UNSET"));
+        set_nested(false);
+    }
 
     #[test]
     fn this_process_is_not_luneod() {
