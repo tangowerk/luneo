@@ -636,7 +636,7 @@ mod tests {
 
     #[test]
     fn configured_positions() {
-        // KC's desk: the ultrawide at 0x0, the laptop (1280x800 logical) below it at 1080x1440.
+        // A desk: an ultrawide at 0x0, the laptop (1280x800 logical) below it at 1080x1440.
         let (rects, bbox) = layout_in(&[((1280, 800), Some((1080, 1440))), ((3440, 1440), Some((0, 0)))]);
         assert_eq!(rects[0], Rectangle::new((1080, 1440).into(), (1280, 800).into()));
         assert_eq!(rects[1], Rectangle::new((0, 0).into(), (3440, 1440).into()));

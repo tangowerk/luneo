@@ -51,7 +51,7 @@ mod tests {
 [[window_rule]]
 name = "wow-fullscreen-ultrawide"
 match = { app_id = "steam_app_battlenet", title = "World of Warcraft" }
-output = "desc:iiyama Corporation PL3493WQ"
+output = "desc:Example Corp PL0000"
 fullscreen = true
 
 [[window_rule]]
@@ -82,7 +82,7 @@ fullscreen = false
     fn first_rule_decides_each_effect() {
         let cfg = luneo_wmconf::parse(CFG).unwrap();
         let wow = effects(&cfg, "steam_app_battlenet", "World of Warcraft");
-        assert_eq!(wow.output.as_deref(), Some("desc:iiyama Corporation PL3493WQ"));
+        assert_eq!(wow.output.as_deref(), Some("desc:Example Corp PL0000"));
         assert_eq!(wow.fullscreen, Some(true));
         assert_eq!(wow.names, ["wow-fullscreen-ultrawide"]);
         // Whole-string match: the launcher's other titles don't count; the disabled rule never.

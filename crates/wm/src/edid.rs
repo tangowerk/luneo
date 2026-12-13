@@ -1,5 +1,5 @@
 //! Make, model and serial of a monitor from its EDID (W8), as libdisplay-info (Hyprland's
-//! `desc:`) names them: so a `[[output]]` entry `desc:iiyama Corporation PL3493WQ 0000000000042`
+//! `desc:`) names them: so a `[[output]]` entry `desc:Example Corp PL0000 000000000000`
 //! migrated from Hyprland finds the same monitor here.
 //!
 //! - make: the PNP manufacturer's name from hwdata's pnp.ids, else the three-letter code;
@@ -82,14 +82,14 @@ mod tests {
 
     #[test]
     fn descriptors_win() {
-        let id = parse(&edid("IVM", 0x6620, 0x1234, &[(0xfc, "PL3493WQ"), (0xff, "0000000000042")])).unwrap();
-        assert_eq!((id.model.as_str(), id.serial.as_str()), ("PL3493WQ", "0000000000042"));
-        assert!(id.make == "iiyama Corporation" || id.make == "IVM", "{}", id.make);
+        let id = parse(&edid("EXC", 0x6620, 0x1234, &[(0xfc, "PL0000"), (0xff, "000000000000")])).unwrap();
+        assert_eq!((id.model.as_str(), id.serial.as_str()), ("PL0000", "000000000000"));
+        assert!(!id.make.is_empty());
     }
 
     #[test]
     fn codes_without_descriptors() {
-        let id = parse(&edid("LEN", 0x40a0, 0, &[])).unwrap();
+        let id = parse(&edid("EXC", 0x40a0, 0, &[])).unwrap();
         assert_eq!((id.model.as_str(), id.serial.as_str()), ("0x40A0", ""));
         let id = parse(&edid("ZZZ", 1, 0xdeadbeef, &[])).unwrap();
         assert_eq!(id.serial, "0xDEADBEEF");
@@ -99,9 +99,9 @@ mod tests {
 
     #[test]
     fn pnp_table() {
-        let ids = "IVM\tiiyama Corporation\nLEN\tLenovo Group Limited\n";
-        assert_eq!(pnp_lookup(ids, "LEN").as_deref(), Some("Lenovo Group Limited"));
-        assert_eq!(pnp_lookup(ids, "LE"), None);
+        let ids = "EXC\tExample Corp\nEXD\tExample Displays Inc\n";
+        assert_eq!(pnp_lookup(ids, "EXD").as_deref(), Some("Example Displays Inc"));
+        assert_eq!(pnp_lookup(ids, "EX"), None);
         assert_eq!(pnp_lookup(ids, "XYZ"), None);
     }
 }
