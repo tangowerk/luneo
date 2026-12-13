@@ -64,11 +64,13 @@ pub struct Lock {
     logind: Option<Logind>,
     /// Sleep is waiting for the lock (inhibitor released once locked or after SLEEP_WAIT).
     sleep_pending: Option<RegistrationToken>,
+    /// Hibernate after suspend, asked once (C-05).
+    pub ask: crate::sleepask::State,
 }
 
 impl Default for Lock {
     fn default() -> Self {
-        Lock { state: State::Unlocked, pid: None, crashes: Vec::new(), last_error: None, since: None, logind: None, sleep_pending: None }
+        Lock { state: State::Unlocked, pid: None, crashes: Vec::new(), last_error: None, since: None, logind: None, sleep_pending: None, ask: Default::default() }
     }
 }
 
@@ -288,6 +290,7 @@ fn set_state(app: &mut App, s: State) {
             release_sleep(app);
             // Hold the next sleep again until the lock is up.
             take_inhibitor(app);
+            crate::sleepask::unlocked(app);
         }
         State::Locking => {}
     }
@@ -455,6 +458,7 @@ fn signal(app: &mut App, m: Message) {
                 // Woke up: hold the next sleep again.
                 take_inhibitor(app);
                 crate::idle::resumed_from_sleep(app);
+                crate::sleepask::resumed(app);
             }
         }
         (Some(SESSION), Some("Lock")) => {
@@ -539,26 +543,22 @@ fn set_locked_hint(app: &mut App, locked: bool) {
     let _ = g.conn.process(Duration::ZERO);
 }
 
-/// Where the hibernate delay lives (written by the `sleep-delay` helper).
-const SLEEP_CONF: &str = "/etc/systemd/sleep.conf.d/luneo.conf";
-
-fn sleep_conf_delay() -> Option<u32> {
-    let t = std::fs::read_to_string(SLEEP_CONF).ok()?;
-    t.lines().find_map(|l| l.trim().strip_prefix("HibernateDelaySec=")).and_then(|v| v.trim().parse().ok())
-}
-
 /// Idle and lid suspend (B-059): suspend-then-hibernate when the current power source has a
-/// `hibernate_after_s`, else a plain suspend. The delay goes to sleep.conf through the root helper
-/// first when it differs (polkit allows the active session without a password).
+/// `hibernate_after_s` the user decided on (`sleepask`: undecided = plain suspend, asked after
+/// resume), else a plain suspend. The delay goes to sleep.conf through the root helper first when
+/// it differs (polkit allows the active session without a password).
 pub fn sleep(app: &mut App) -> Result<(), String> {
-    let after = app.core.config.idle.times(crate::power::on_battery(app)).hibernate_after_s;
+    let after = crate::sleepask::before_sleep(app);
+    if crate::sleepask::is_fake() {
+        return crate::sleepask::fake_sleep(app, after);
+    }
     if after == 0 || can(app, "CanSuspendThenHibernate").as_deref() != Some("yes") {
         return suspend(app);
     }
-    if sleep_conf_delay() == Some(after) {
+    if crate::sleepask::sleep_conf_delay() == Some(after) {
         return logind_sleep(app, "SuspendThenHibernate");
     }
-    let helper = luneo_proto::helper("sleep-delay");
+    let helper = crate::sleepask::helper();
     if !helper.is_file() {
         eprintln!("luneod: no sleep-delay helper; suspend-then-hibernate with systemd's own delay");
         return logind_sleep(app, "SuspendThenHibernate");
@@ -581,16 +581,17 @@ pub fn sleep(app: &mut App) -> Result<(), String> {
 
 /// The sleep-delay helper is installed (hibernate after suspend can use luneo's times).
 pub fn hibernate_ready() -> bool {
-    luneo_proto::helper("sleep-delay").is_file()
+    crate::sleepask::helper().is_file()
 }
 
 /// For introspect: the delay in force and whether hibernate after suspend can work.
 pub fn sleep_state(app: &App, after: u32) -> serde_json::Value {
     serde_json::json!({
         "after_s": after,
-        "written_s": sleep_conf_delay(),
-        "helper": luneo_proto::helper("sleep-delay").is_file(),
-        "can": can(app, "CanSuspendThenHibernate"),
+        "written_s": crate::sleepask::sleep_conf_delay(),
+        "helper": crate::sleepask::helper().is_file(),
+        "can": crate::sleepask::can(app),
+        "ask": crate::sleepask::state(app),
     })
 }
 

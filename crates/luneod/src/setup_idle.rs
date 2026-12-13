@@ -153,6 +153,12 @@ fn default_time(battery: bool, i: usize) -> u32 {
     time_val(if battery { &IdleTimes::BATTERY } else { &IdleTimes::AC }, i)
 }
 
+/// Write `v` into the file (else remove the key: luneo's default). The hibernate delay is always
+/// written: a value the user picked is their answer, and luneo stops asking (C-05, `sleepask`).
+fn keep(battery: bool, k: usize, v: u32) -> bool {
+    k == 4 || v != default_time(battery, k)
+}
+
 fn slider_val(c: &ScreensaverCfg, i: usize) -> u8 {
     [c.activity, c.chaos, c.density][i]
 }
@@ -231,7 +237,7 @@ fn change(app: &mut App, r: Row, d: i64) {
         }
         Row::Time(b, k) => {
             let v = time_step(time_val(times(app, b), k), d);
-            (v != default_time(b, k)).then_some(json!(v))
+            keep(b, k, v).then_some(json!(v))
         }
         Row::Slider(k) => {
             let cur = slider_val(&app.core.config.screensaver, k) as i64;
@@ -299,7 +305,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                 match parse_time(&buf) {
                     Some(v) => {
                         let key = key_of(r).expect("time key");
-                        set(app, &key, (v != default_time(b, i)).then_some(json!(v)));
+                        set(app, &key, keep(b, i, v).then_some(json!(v)));
                     }
                     None => note(app, "type minutes (90) or hours (2h, 1.5h), at least 1 min", true),
                 }
@@ -524,7 +530,11 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                     }
                     _ => chooser(c, &dur(time_val(tm, k))),
                 }
-                meaning(c, &time_meaning(tm, k));
+                if k == 4 && b && time_val(tm, k) > 0 && !crate::sleepask::decided(app) {
+                    meaning(c, "plain suspend until you answer luneo's question (or pick a time here)");
+                } else {
+                    meaning(c, &time_meaning(tm, k));
+                }
             }
             Row::LockBeforeSleep => {
                 label(c, "Lock before sleep");

@@ -298,7 +298,7 @@ fn luneo_bin() -> String {
 pub fn state(app: &App) -> Json {
     let i = &app.core.idle;
     let t = times(app);
-    let hib = app.core.config.idle.times(crate::power::on_battery(app)).hibernate_after_s;
+    let hib = app.core.config.idle.times(crate::sleepask::on_battery(app)).hibernate_after_s;
     json!({
         "enabled": app.core.config.idle.enabled,
         "on_battery": crate::power::on_battery(app),

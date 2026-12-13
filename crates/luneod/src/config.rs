@@ -499,6 +499,10 @@ pub struct IdleCfg {
     lock_after_s: Option<u32>,
     #[serde(skip_serializing)]
     suspend_after_s: Option<u32>,
+    /// `hibernate_after_s` is written in the file (`[idle.ac]` or `[idle.battery]`): the user
+    /// decided, luneo doesn't ask (C-05, `sleepask`).
+    #[serde(skip)]
+    pub hibernate_set: bool,
 }
 
 impl Default for IdleCfg {
@@ -510,6 +514,7 @@ impl Default for IdleCfg {
             lock_before_sleep: true,
             lock_after_s: None,
             suspend_after_s: None,
+            hibernate_set: false,
         }
     }
 }
@@ -890,6 +895,7 @@ impl Config {
     /// Parses and validates (theme name, overrides, ranges).
     pub fn parse(text: &str) -> Result<Config, String> {
         let mut cfg: Config = toml::from_str(text).map_err(|e| e.to_string().trim().to_string())?;
+        cfg.idle.hibernate_set = hibernate_written(text);
         let i = &mut cfg.idle;
         for t in [&mut i.ac, &mut i.battery] {
             if let Some(v) = i.lock_after_s {
@@ -1019,6 +1025,14 @@ pub fn read(path: &Path) -> Result<String, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
         Err(e) => Err(format!("{}: {e}", path.display())),
     }
+}
+
+/// `[idle.ac]` or `[idle.battery]` holds `hibernate_after_s` (a second, cheap parse: the typed
+/// config fills in defaults and can't tell).
+fn hibernate_written(text: &str) -> bool {
+    let Ok(t) = toml::from_str::<toml::Table>(text) else { return false };
+    let idle = t.get("idle").and_then(|v| v.as_table());
+    ["ac", "battery"].iter().any(|s| idle.and_then(|i| i.get(*s)).and_then(|v| v.as_table()).is_some_and(|x| x.contains_key("hibernate_after_s")))
 }
 
 /// Writes atomically (temp file + rename in the same directory).

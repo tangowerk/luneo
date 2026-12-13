@@ -85,6 +85,7 @@ pub mod journal;
 pub mod kbd;
 pub mod launch;
 pub mod lock;
+pub mod sleepask;
 pub mod keymap;
 pub mod lookup;
 pub mod media;

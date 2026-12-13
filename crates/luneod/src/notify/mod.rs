@@ -754,7 +754,7 @@ pub fn invoke(app: &mut App, id: &str, key: &str) -> Result<(), String> {
         return Err(format!("notification {id} has no action {key:?}"));
     }
     // luneo's own screenshot and WhatsApp toasts.
-    if crate::capture::out::action(app, n.nid, key) || crate::whatsapp::action(app, n.nid, key) {
+    if crate::capture::out::action(app, n.nid, key) || crate::whatsapp::action(app, n.nid, key) || crate::sleepask::action(app, n.nid, key) {
         if !n.resident {
             close(app, n.nid, DISMISSED);
         }
