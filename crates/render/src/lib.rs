@@ -524,15 +524,17 @@ impl Renderer {
             }
         };
 
-        let r = self.draw_into(&mut pool.slots[idx], w, h);
+        // wl_shm: the pixels must be in the shared file before the commit.
+        let r = self.draw_into(&mut pool.slots[idx], w, h).and_then(|(acquire, release)| {
+            self.gpu.finish_shm(&pool.slots[idx].target, acquire, Duration::from_secs(2))?;
+            Ok((acquire, release))
+        });
         if r.is_err() && new.is_some() {
             // Never handed out: the caller wouldn't know its buffer on the next frame.
             let s = pool.slots.swap_remove(idx);
             self.gpu.destroy_target(s.target);
         }
         let (acquire, release) = r?;
-        // wl_shm: the pixels must be in the shared file before the commit.
-        self.gpu.finish_shm(&pool.slots[idx].target, acquire, Duration::from_secs(2))?;
         Ok(Frame { id: pool.slots[idx].id, new, acquire, release })
     }
 
