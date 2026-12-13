@@ -17,6 +17,8 @@ case "${1:-}" in
 test)
   cargo build --release --workspace --locked
   cargo test --release --workspace --locked
+  # No guest-only test password path in a release luneo-lock (W6).
+  scripts/check-lock-release.sh target/release/luneo-lock
   ;;
 package)
   tag=${2:?tag like v0.1.0}

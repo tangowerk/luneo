@@ -1,6 +1,6 @@
 //! zwlr_virtual_pointer_v1: pointer input from clients (luneod's MCP mouse, `luneo-wm msg click`,
-//! tests). It takes the same way as the real pointer, map and bindings included. Open to every
-//! client for now, limited to luneod with W5 (like the virtual keyboard).
+//! tests). It takes the same way as the real pointer, map and bindings included. luneod only
+//! (the virtual keyboard's filter, `LUNEO_WM_VKBD_ANY=1` opens both); dropped while locked (W6).
 
 use smithay::backend::input::{Axis, AxisSource, ButtonState};
 use smithay::input::pointer::AxisFrame;
@@ -16,7 +16,7 @@ use smithay::utils::Point;
 use crate::state::Wm;
 
 pub fn init(dh: &DisplayHandle) {
-    dh.create_global::<Wm, ZwlrVirtualPointerManagerV1, ()>(2, ());
+    dh.create_global::<Wm, ZwlrVirtualPointerManagerV1, crate::privileged::Filter>(2, crate::privileged::Filter::luneod(dh));
 }
 
 /// One virtual pointer: its output and the axis frame being built.
@@ -25,16 +25,20 @@ pub struct Vptr {
     frame: std::sync::Mutex<Option<AxisFrame>>,
 }
 
-impl GlobalDispatch<ZwlrVirtualPointerManagerV1, ()> for Wm {
+impl GlobalDispatch<ZwlrVirtualPointerManagerV1, crate::privileged::Filter> for Wm {
     fn bind(
         _wm: &mut Wm,
         _dh: &DisplayHandle,
         _client: &Client,
         resource: New<ZwlrVirtualPointerManagerV1>,
-        _: &(),
+        _: &crate::privileged::Filter,
         init: &mut DataInit<'_, Wm>,
     ) {
         init.init(resource, ());
+    }
+
+    fn can_view(client: Client, filter: &crate::privileged::Filter) -> bool {
+        filter.allows(&client)
     }
 }
 
@@ -86,6 +90,10 @@ impl Dispatch<ZwlrVirtualPointerV1, Vptr> for Wm {
             let cur = g.take().unwrap_or_else(|| AxisFrame::new(time));
             *g = Some(f(cur));
         };
+        // Nothing synthetic reaches the lock screen (no wake, no idle reset either).
+        if !matches!(request, R::Destroy) && crate::lock::drops_virtual_input(wm) {
+            return;
+        }
         // Counts as input for idle, as on Hyprland (luneod tells its own echo by time, idle.rs).
         if !matches!(request, R::Destroy) {
             crate::idle::activity(wm);

@@ -52,6 +52,23 @@ pub struct Lock {
     from_holder: bool,
     /// Black behind/instead of lock surfaces, one id per output name (damage tracking).
     black: std::collections::HashMap<String, Id>,
+    /// Outputs whose last queued frame was a locked one (by name; "" = the nested window).
+    shown: Vec<String>,
+    /// A retry of failed locked frames is scheduled.
+    retry: bool,
+    /// `LUNEO_WM_TEST_LOCK_INPUT=1` (wm guest only): virtual input reaches the lock screen.
+    test_input: bool,
+}
+
+/// What became of an output's frame while locked (`frame`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Frame {
+    /// Queued for the next vblank (nested: submitted).
+    Queued,
+    /// Nothing changed: the screen keeps the previous frame.
+    Unchanged,
+    /// Rendering or queueing failed: the screen still shows whatever was there before.
+    Failed,
 }
 
 impl Lock {
@@ -65,6 +82,9 @@ impl Lock {
             surfaces: Vec::new(),
             from_holder: false,
             black: Default::default(),
+            shown: Vec::new(),
+            retry: false,
+            test_input: std::env::var_os("LUNEO_WM_TEST_LOCK_INPUT").is_some_and(|v| v == "1"),
         }
     }
 
@@ -104,7 +124,11 @@ impl SessionLockHandler for Wm {
             return;
         }
         self.lock.locked = true;
+        self.lock.shown.clear();
         self.lock.pending = Some(confirmation);
+        // No client's cursor image over the lock (it could draw a fake prompt at the pointer).
+        self.cursor = smithay::input::pointer::CursorImageStatus::default_named();
+        crate::backend::apply_cursor(self);
         self.lock.unseen = self.screens.iter().map(|s| s.output.name()).collect();
         // Grabs (menus, drags) and the map end: input belongs to the lock now.
         let serial = SERIAL_COUNTER.next_serial();
@@ -132,6 +156,7 @@ impl SessionLockHandler for Wm {
         // Only reached through `Dispatch` below for the holder.
         eprintln!("luneo-wm: session unlocked");
         self.lock.locked = false;
+        self.lock.shown.clear();
         self.lock.holder = None;
         self.lock.pending = None;
         self.lock.surfaces.clear();
@@ -239,6 +264,75 @@ pub fn rendered(wm: &mut Wm, output: Option<&Output>) {
     }
 }
 
+/// An output's frame while locked: only a frame that reached the queue (or an unchanged screen
+/// that already shows a queued locked frame) counts as seen; a failed one is retried.
+pub fn frame(wm: &mut Wm, output: Option<&Output>, f: Frame) {
+    let key = output.map_or(String::new(), |o| o.name());
+    let seen = shown_after(&mut wm.lock.shown, &key, f);
+    if seen {
+        rendered(wm, output);
+    } else if f == Frame::Failed {
+        retry(wm);
+    }
+}
+
+/// Updates the set of outputs that show a locked frame; true if `key` shows one now.
+fn shown_after(shown: &mut Vec<String>, key: &str, f: Frame) -> bool {
+    match f {
+        Frame::Queued => {
+            if !shown.iter().any(|k| k == key) {
+                shown.push(key.to_string());
+            }
+            true
+        }
+        Frame::Unchanged => shown.iter().any(|k| k == key),
+        Frame::Failed => {
+            shown.retain(|k| k != key);
+            false
+        }
+    }
+}
+
+/// The outputs' contents are unknown (VT switch back, buffers reset): locked frames must be
+/// queued again before they count.
+pub fn forget_frames(wm: &mut Wm) {
+    wm.lock.shown.clear();
+}
+
+fn retry(wm: &mut Wm) {
+    if wm.lock.retry {
+        return;
+    }
+    wm.lock.retry = true;
+    let _ = wm.handle.insert_source(
+        smithay::reexports::calloop::timer::Timer::from_duration(std::time::Duration::from_millis(16)),
+        |_, _, wm| {
+            wm.lock.retry = false;
+            if wm.lock.locked {
+                crate::udev::mark_all_dirty(wm);
+                wm.schedule_redraw();
+            }
+            smithay::reexports::calloop::timer::TimeoutAction::Drop
+        },
+    );
+}
+
+/// Virtual keyboard and pointer input is dropped while locked (no agent typing a password, no
+/// synthetic wake or idle reset); the wm guest's lock tests opt out (`test_input`).
+pub fn drops_virtual_input(wm: &Wm) -> bool {
+    wm.lock.locked && !wm.lock.test_input
+}
+
+/// While locked only the lock client may set a cursor image (else the named default).
+pub fn cursor_allowed(wm: &Wm, image: &smithay::input::pointer::CursorImageStatus) -> bool {
+    let smithay::input::pointer::CursorImageStatus::Surface(s) = image else { return true };
+    if !wm.lock.locked {
+        return true;
+    }
+    let Ok(client) = wm.dh.get_client(s.id()) else { return false };
+    wm.lock.surfaces.iter().any(|(_, l)| wm.dh.get_client(l.wl_surface().id()).is_ok_and(|c| c == client))
+}
+
 /// Every output rendered a locked frame: the locker hears `locked`.
 pub fn confirm(wm: &mut Wm) {
     if let Some(l) = wm.lock.pending.take() {
@@ -317,5 +411,25 @@ pub fn output_changed(wm: &Wm, output: &Output) {
             s.with_pending_state(|st| st.size = Some((w.max(1) as u32, h.max(1) as u32).into()));
             s.send_configure();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_queued_locked_frame_counts_as_seen() {
+        let mut shown = Vec::new();
+        // A failed or unchanged first frame never confirms the lock.
+        assert!(!shown_after(&mut shown, "DP-1", Frame::Failed));
+        assert!(!shown_after(&mut shown, "DP-1", Frame::Unchanged));
+        assert!(shown_after(&mut shown, "DP-1", Frame::Queued));
+        // After a queued locked frame an unchanged screen still shows it.
+        assert!(shown_after(&mut shown, "DP-1", Frame::Unchanged));
+        assert!(!shown_after(&mut shown, "eDP-1", Frame::Unchanged));
+        // A failure forgets it: the next unchanged frame doesn't count.
+        assert!(!shown_after(&mut shown, "DP-1", Frame::Failed));
+        assert!(!shown_after(&mut shown, "DP-1", Frame::Unchanged));
     }
 }

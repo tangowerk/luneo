@@ -47,7 +47,7 @@ use smithay::wayland::virtual_keyboard::VirtualKeyboardManagerState;
 use smithay::{
     delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_fractional_scale, delegate_layer_shell,
     delegate_output, delegate_primary_selection, delegate_seat, delegate_shm, delegate_viewporter,
-    delegate_virtual_keyboard_manager, delegate_xdg_decoration, delegate_xdg_shell,
+    delegate_xdg_decoration, delegate_xdg_shell,
 };
 
 use crate::backend::Backend;
@@ -829,6 +829,9 @@ impl SeatHandler for Wm {
     }
 
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
+        if !crate::lock::cursor_allowed(self, &image) {
+            return;
+        }
         self.cursor = image;
         crate::backend::apply_cursor(self);
     }
@@ -906,7 +909,7 @@ delegate_primary_selection!(Wm);
 delegate_output!(Wm);
 delegate_viewporter!(Wm);
 delegate_fractional_scale!(Wm);
-delegate_virtual_keyboard_manager!(Wm);
+// The virtual keyboard's dispatch: vkbd.rs (drops input while locked).
 
 
 /// Spawns a client of this compositor (`sh -c LINE`) with its Wayland display, outside any

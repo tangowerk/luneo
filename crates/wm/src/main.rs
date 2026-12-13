@@ -23,6 +23,7 @@ mod session;
 mod split;
 mod state;
 mod udev;
+mod vkbd;
 mod vptr;
 mod world;
 mod worldsurf;

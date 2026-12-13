@@ -1,5 +1,5 @@
-//! Privileged clients (W5): protocols that let a client act as the user (the virtual keyboard)
-//! are only for luneod; the session lock (W6) only for luneo-lock started by luneod. `LUNEO_WM_VKBD_ANY=1` opens the virtual keyboard to every client (tests
+//! Privileged clients (W5): protocols that let a client act as the user (virtual keyboard and
+//! pointer, CTM) are only for luneod; the session lock (W6) only for luneo-lock started by luneod. `LUNEO_WM_VKBD_ANY=1` opens the virtual keyboard to every client (tests
 //! with wtype).
 //!
 //! A client is luneod when both hold:
@@ -57,14 +57,46 @@ fn parent_pid(stat: &str) -> Option<i32> {
     stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
 }
 
-/// Whether the client's process is luneo-lock started by luneod (W6): its binary is named
-/// `luneo-lock` and its parent is luneod (luneod starts it through `systemd-run --scope`, which
-/// execs in place, so the parent stays luneod).
+/// Whether the client's process is luneo-lock started by luneod (W6): its parent is luneod
+/// (luneod starts it through `systemd-run --scope`, which execs in place, so the parent stays
+/// luneod) and it runs exactly the binary luneod starts as its locker: `luneo-lock` next to
+/// luneod's own binary, or in a test guest luneod's `LUNEO_LOCK_BIN` (read from luneod's
+/// environment, like luneod's `lock::lock_bin`). Any other program luneod started (apps run
+/// through its spawn) is refused, whatever it is named.
 pub fn is_luneo_lock(dh: &DisplayHandle, client: &Client) -> bool {
     let Ok(cred) = client.get_credentials(dh) else { return false };
     let stat = std::fs::read_to_string(format!("/proc/{}/stat", cred.pid)).unwrap_or_default();
-    exe_named(cred.pid, "luneo-lock")
-        && parent_pid(&stat).is_some_and(|pp| exe_is_luneod(pp) && started_as_luneod(pp))
+    let Some(pp) = parent_pid(&stat).filter(|pp| exe_is_luneod(*pp) && started_as_luneod(*pp)) else { return false };
+    let (Some(exe), Some(luneod)) = (exe_path(cred.pid), exe_path(pp)) else { return false };
+    let environ = std::fs::read(format!("/proc/{pp}/environ")).unwrap_or_default();
+    lock_exe_ok(&exe, &luneod, guest_lock_bin(&environ).as_deref())
+}
+
+/// A process's binary (`/proc/<pid>/exe`, without the " (deleted)" of a rebuilt one).
+fn exe_path(pid: i32) -> Option<std::path::PathBuf> {
+    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+    let s = exe.to_str()?;
+    Some(s.strip_suffix(" (deleted)").unwrap_or(s).into())
+}
+
+/// `LUNEO_LOCK_BIN` of a luneod environment (NUL-separated), honoured only with `LUNEO_GUEST=1`
+/// (luneod itself ignores it outside a guest).
+fn guest_lock_bin(environ: &[u8]) -> Option<std::path::PathBuf> {
+    let vars: Vec<&[u8]> = environ.split(|b| *b == 0).collect();
+    if !vars.iter().any(|v| *v == b"LUNEO_GUEST=1") {
+        return None;
+    }
+    let bin = vars.iter().find_map(|v| v.strip_prefix(b"LUNEO_LOCK_BIN="))?;
+    let bin = std::str::from_utf8(bin).ok().filter(|b| !b.is_empty())?;
+    std::fs::canonicalize(bin).ok()
+}
+
+/// The locker's binary is the one luneod runs: `luneo-lock` beside luneod (canonical), or the
+/// guest's test binary.
+fn lock_exe_ok(exe: &std::path::Path, luneod: &std::path::Path, guest_bin: Option<&std::path::Path>) -> bool {
+    let beside = luneod.parent().map(|d| d.join("luneo-lock"));
+    let beside = beside.map(|b| std::fs::canonicalize(&b).unwrap_or(b));
+    beside.as_deref() == Some(exe) || guest_bin == Some(exe)
 }
 
 /// The filter for the session lock global: luneo-lock only (`LUNEO_WM_LOCK_ANY=1`: every
@@ -116,6 +148,40 @@ mod tests {
         assert!(!luneod_cgroup(&format!("{base}/app.slice/app-kitty-1234.scope")));
         assert!(!luneod_cgroup(&format!("{base}/app.slice/run-u12.service")));
         assert!(!luneod_cgroup(&format!("{base}/app.slice/luneod.service/x.scope")));
+    }
+
+    #[test]
+    fn lock_binary_must_be_the_one_beside_luneod() {
+        use std::path::Path;
+        let luneod = Path::new("/usr/bin/luneod");
+        assert!(lock_exe_ok(Path::new("/usr/bin/luneo-lock"), luneod, None));
+        // Named luneo-lock elsewhere (an app luneod spawned, a copy): refused.
+        assert!(!lock_exe_ok(Path::new("/tmp/x/luneo-lock"), luneod, None));
+        assert!(!lock_exe_ok(Path::new("/home/user/.local/bin/luneo-lock"), luneod, None));
+        assert!(!lock_exe_ok(Path::new("/usr/bin/kitty"), luneod, None));
+        // The guest's test binary only when luneod's environment names it.
+        let dbg = Path::new("/home/user/luneo/target/debug/luneo-lock");
+        assert!(lock_exe_ok(dbg, luneod, Some(dbg)));
+        assert!(!lock_exe_ok(dbg, luneod, None));
+    }
+
+    #[test]
+    fn guest_lock_bin_needs_a_guest_luneod() {
+        // An existing path (canonicalize): this test binary stands in for luneo-lock.
+        let me = std::env::current_exe().unwrap();
+        let raw = |vars: &[&str]| -> Vec<u8> {
+            let mut v = Vec::new();
+            for s in vars {
+                v.extend_from_slice(s.as_bytes());
+                v.push(0);
+            }
+            v
+        };
+        let bin = format!("LUNEO_LOCK_BIN={}", me.display());
+        assert_eq!(guest_lock_bin(&raw(&["LUNEO_GUEST=1", &bin])), Some(std::fs::canonicalize(&me).unwrap()));
+        assert_eq!(guest_lock_bin(&raw(&[&bin])), None);
+        assert_eq!(guest_lock_bin(&raw(&["LUNEO_GUEST=0", &bin])), None);
+        assert_eq!(guest_lock_bin(&raw(&["LUNEO_GUEST=1", "LUNEO_LOCK_BIN="])), None);
     }
 
     #[test]

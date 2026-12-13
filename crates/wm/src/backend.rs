@@ -223,6 +223,7 @@ pub fn render(wm: &mut Wm) {
     };
     let Some(b) = wm.backend.as_mut() else { return };
     let age = b.gfx.buffer_age().unwrap_or(0);
+    let mut render_failed = false;
     let damage = {
         let Ok((renderer, mut fb)) = b.gfx.bind() else { return };
         let res = match (&split_elems, &map_elems, b.split.as_mut()) {
@@ -247,18 +248,25 @@ pub fn render(wm: &mut Wm) {
             Ok(d) => d,
             Err(e) => {
                 eprintln!("luneo-wm: render failed: {e:?}");
+                render_failed = true;
                 None
             }
         }
     };
-    if let Some(damage) = damage {
-        if let Err(e) = b.gfx.submit(Some(&damage)) {
-            eprintln!("luneo-wm: submit failed: {e}");
-        }
-    }
+    let outcome = match &damage {
+        Some(damage) => match b.gfx.submit(Some(damage)) {
+            Ok(()) => crate::lock::Frame::Queued,
+            Err(e) => {
+                eprintln!("luneo-wm: submit failed: {e}");
+                crate::lock::Frame::Failed
+            }
+        },
+        None if render_failed => crate::lock::Frame::Failed,
+        None => crate::lock::Frame::Unchanged,
+    };
     if wm.lock.locked {
         // One picture holds every output here.
-        crate::lock::rendered(wm, None);
+        crate::lock::frame(wm, None, outcome);
     }
     if wm.camera.flying() && !wm.anim_timer {
         // The next flight frame one refresh after this one started (a fixed beat: render time

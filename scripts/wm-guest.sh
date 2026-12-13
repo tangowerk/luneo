@@ -16,7 +16,9 @@
 # in its cfg/luneo.toml before `start` replaces the default written here. GUEST_ENV="A=1 B=2"
 # passes extra variables to the guest luneod, WM_ENV="A=1" to luneo-wm (at `start`), e.g.
 # WM_ENV="LUNEO_WM_SPLIT=2" for two outputs side by side in the window (W5 test bed) or
-# LUNEO_WM_VKBD_ANY=1 to let wtype type (the virtual keyboard is luneod's only).
+# LUNEO_WM_VKBD_ANY=1 to let wtype type and `luneo-wm msg pointer|click|drag|scroll` move
+# (virtual keyboard and pointer are luneod's only), LUNEO_WM_TEST_LOCK_INPUT=1 to let them reach
+# the lock screen (luneo-wm drops virtual input while locked).
 # Named instances run side by side (LUNEO_GUEST_NAME=a or .luneo-guest-name, see
 # scripts/guest-name.sh): files in luneo-wm-guest-a, socket wayland-luneo-wm-a, output
 # LUNEO-TEST-wm-a. `luneo mcp --guest` reaches this guest when no Hyprland guest of that name runs.

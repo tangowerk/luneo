@@ -76,6 +76,8 @@ pub struct State {
     pub camera: (String, i32, i32, i32, i32),
     /// What the registered bindings do, by id.
     binds: HashMap<u32, Cmd>,
+    /// Binds marked `locked = true` (Hyprland's bindl): the only ones run while locked (W6).
+    lock_ok: std::collections::HashSet<u32>,
     /// Island window size last sent.
     size: (i32, i32),
 }
@@ -234,6 +236,7 @@ fn sync_binds(app: &mut App) {
     };
     let luneo = crate::hyprconf::luneo_bin();
     let mut next: HashMap<u32, Cmd> = HashMap::new();
+    let mut lock_ok = std::collections::HashSet::new();
     let v2 = wm.version() >= 2;
     for (i, b) in all.iter().enumerate() {
         let Some(keys) = b.get("keys").and_then(toml::Value::as_str) else { continue };
@@ -269,6 +272,9 @@ fn sync_binds(app: &mut App) {
         }
         wm.bind(id, mods, sym, code);
         next.insert(id, cmd);
+        if runs_while_locked(b) {
+            lock_ok.insert(id);
+        }
     }
     for id in app.core.wm.binds.keys() {
         if !next.contains_key(id) {
@@ -276,10 +282,20 @@ fn sync_binds(app: &mut App) {
         }
     }
     app.core.wm.binds = next;
+    app.core.wm.lock_ok = lock_ok;
+}
+
+/// A bind that works while the session is locked: marked `locked = true` (luneo-wm passes only
+/// volume, brightness and media keys through a lock in the first place).
+fn runs_while_locked(b: &toml::Table) -> bool {
+    b.get("locked").and_then(toml::Value::as_bool) == Some(true)
 }
 
 fn run_bind(app: &mut App, id: u32) {
     let Some(cmd) = app.core.wm.binds.get(&id).cloned() else { return };
+    if crate::lock::is_locked(app) && !app.core.wm.lock_ok.contains(&id) {
+        return;
+    }
     let st = &app.core.wm;
     let Some(wm) = st.wm.clone() else { return };
     match cmd {
@@ -465,6 +481,23 @@ impl Dispatch2<Wm, App> for GlobalData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_locked_binds_run_while_locked() {
+        let cfg = crate::hyprconf::merged(&toml::Table::new()).unwrap();
+        let binds: Vec<toml::Table> =
+            cfg.get("bind").and_then(|v| v.as_array()).unwrap().iter().filter_map(|v| v.as_table().cloned()).collect();
+        let keys = |k: &str| binds.iter().find(|b| b.get("keys").and_then(toml::Value::as_str) == Some(k)).unwrap();
+        for k in ["XF86AudioRaiseVolume", "XF86AudioMute", "XF86MonBrightnessUp"] {
+            assert!(runs_while_locked(keys(k)), "{k}");
+        }
+        let unmarked = binds.iter().filter(|b| !runs_while_locked(b)).count();
+        assert!(unmarked > 10, "most binds stay off while locked");
+        let mut b = toml::Table::new();
+        b.insert("keys".into(), "XF86AudioPlay".into());
+        b.insert("exec".into(), "some-app".into());
+        assert!(!runs_while_locked(&b), "a user's media-key bind without locked = true stays off");
+    }
 
     #[test]
     fn dispatchers_map() {

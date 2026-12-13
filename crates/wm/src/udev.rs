@@ -42,6 +42,7 @@ use smithay::wayland::compositor::with_states;
 use smithay::wayland::dmabuf::DmabufFeedbackBuilder;
 
 use crate::backend::MapElement;
+use crate::lock::Frame;
 use crate::state::Wm;
 
 const CLEAR: [f32; 4] = [0.02, 0.02, 0.03, 1.0];
@@ -504,7 +505,9 @@ fn resume(wm: &mut Wm) {
         eprintln!("luneo-wm: libinput did not resume");
     }
     if let Some(gpu) = u.gpu.as_mut() {
-        if let Err(e) = gpu.manager.activate(false) {
+        // While locked the CRTCs go dark first (connectors off): the framebuffer from before
+        // the switch may still show windows; the next locked frame brings the outputs back.
+        if let Err(e) = gpu.manager.activate(wm.lock.locked) {
             eprintln!("luneo-wm: drm activate: {e}");
         }
         for h in &mut gpu.heads {
@@ -513,6 +516,7 @@ fn resume(wm: &mut Wm) {
             h.drm.reset_buffers();
         }
     }
+    crate::lock::forget_frames(wm);
     // Outputs may have changed while away.
     scan(wm);
     // Another DRM master may have changed the colour state meanwhile.
@@ -633,24 +637,29 @@ fn render_output(wm: &mut Wm, output: &Output) {
     }
     let flags = if no_scanout { FrameFlags::empty() } else { FrameFlags::DEFAULT };
     let res = h.drm.render_frame(renderer, &elements, CLEAR, flags);
-    let queued = match res {
+    let outcome = match res {
         Ok(r) if !r.is_empty => match h.drm.queue_frame(()) {
-            Ok(()) => true,
+            Ok(()) => Frame::Queued,
             Err(e) => {
                 eprintln!("luneo-wm: queue_frame {}: {e}", output.name());
-                false
+                Frame::Failed
             }
         },
-        Ok(_) => false,
+        Ok(_) => Frame::Unchanged,
         Err(e) => {
             eprintln!("luneo-wm: render {}: {e}", output.name());
-            false
+            Frame::Failed
         }
     };
+    let queued = outcome == Frame::Queued;
     h.queued = queued;
+    if outcome == Frame::Failed {
+        // The next render must not count as "unchanged" against a frame that never showed.
+        h.drm.reset_buffers();
+        h.dirty = true;
+    }
     if locked {
-        // Queued (shows at the next vblank) or unchanged (already shows the lock).
-        crate::lock::rendered(wm, Some(output));
+        crate::lock::frame(wm, Some(output), outcome);
     }
     let Some(h) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()).and_then(|g| g.heads.iter_mut().find(|h| &h.output == output))
     else {
@@ -674,6 +683,15 @@ fn render_output(wm: &mut Wm, output: &Output) {
         crate::lock::send_frames(wm, &output);
         TimeoutAction::Drop
     });
+}
+
+/// Every output renders again at the next redraw.
+pub fn mark_all_dirty(wm: &mut Wm) {
+    if let Some(gpu) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()) {
+        for h in &mut gpu.heads {
+            h.dirty = true;
+        }
+    }
 }
 
 /// Rendering is possible now (the session is active and has an output).
