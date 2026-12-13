@@ -82,7 +82,8 @@ pub struct Wm {
     /// A repaint is scheduled (an idle callback renders once, then sends frame callbacks).
     pub redraw_scheduled: bool,
     /// Work area at the last arrangement (layer commits re-arrange only when it changed).
-    pub last_area: Rectangle<i32, Logical>,
+    /// Every output's non-exclusive zone at the last arrange (see `zones`).
+    pub last_area: Vec<Rectangle<i32, Logical>>,
     /// Mapped top/overlay layer surfaces that want the keyboard (to see new ones appear).
     pub focusable_layers: Vec<WlSurface>,
     /// Layer surfaces that have a buffer (a bufferless commit of one that hasn't asks for a configure).
@@ -169,7 +170,7 @@ impl Wm {
             output: None,
             screens: Vec::new(),
             redraw_scheduled: false,
-            last_area: Rectangle::default(),
+            last_area: Vec::new(),
             focusable_layers: Vec::new(),
             mapped_layers: Vec::new(),
             cursor: CursorImageStatus::default_named(),
@@ -239,17 +240,15 @@ impl Wm {
         self.space.elements().find(|w| w.toplevel().is_some_and(|t| *t.wl_surface() == root)).cloned()
     }
 
-    /// The area windows may use on the output: everything but exclusive layer zones.
-    pub fn work_area(&self) -> Rectangle<i32, Logical> {
-        let Some(output) = &self.output else { return Rectangle::default() };
-        let geo = self.space.output_geometry(output).unwrap_or_default();
-        let zone = layer_map_for_output(output).non_exclusive_zone();
-        Rectangle::new(geo.loc + zone.loc, zone.size)
+    /// Every output's non-exclusive zone, in screen order: window sizes follow the smallest
+    /// (`sizing_zone`), where parked outputs sit in the world follows each of them.
+    pub fn zones(&self) -> Vec<Rectangle<i32, Logical>> {
+        self.screens.iter().map(|s| layer_map_for_output(&s.output).non_exclusive_zone()).collect()
     }
 
     /// Windows moved when the work area changed (W1 name, kept for the layer code).
     pub fn arrange(&mut self) {
-        self.last_area = self.work_area();
+        self.last_area = self.zones();
         self.relayout();
     }
 
@@ -379,8 +378,9 @@ impl Wm {
             self.mapped_layers.retain(|s| s != surface);
         }
         drop(map);
-        // Windows move only when an exclusive zone changed, not on every panel frame.
-        if self.work_area() != self.last_area {
+        // Windows move only when an exclusive zone changed (on any output), not on every panel
+        // frame.
+        if self.zones() != self.last_area {
             self.arrange();
         }
         self.layer_focus();
@@ -439,12 +439,15 @@ impl Wm {
 
     /// An exclusive top/overlay layer holds the keyboard: clicks on windows must not take it.
     pub fn exclusive_layer(&self) -> bool {
-        let Some(output) = &self.output else { return false };
-        let map = layer_map_for_output(output);
-        [Layer::Overlay, Layer::Top].into_iter().any(|layer| {
-            map.layers_on(layer).any(|l| {
-                l.cached_state().keyboard_interactivity == KeyboardInteractivity::Exclusive
-                    && with_renderer_surface_state(l.wl_surface(), |s| s.buffer().is_some()).unwrap_or(false)
+        // On any output: layer_focus gives an exclusive one the keyboard wherever it sits, so a
+        // click on another output must not take it away.
+        self.screens.iter().any(|s| {
+            let map = layer_map_for_output(&s.output);
+            [Layer::Overlay, Layer::Top].into_iter().any(|layer| {
+                map.layers_on(layer).any(|l| {
+                    l.cached_state().keyboard_interactivity == KeyboardInteractivity::Exclusive
+                        && with_renderer_surface_state(l.wl_surface(), |s| s.buffer().is_some()).unwrap_or(false)
+                })
             })
         })
     }
@@ -656,8 +659,9 @@ impl Wm {
     fn unconstrain_popup(&self, popup: &PopupSurface) {
         let Ok(root) = find_popup_root_surface(&PopupKind::Xdg(popup.clone())) else { return };
         let Some(window) = self.window_for_surface(&root) else {
-            // A layer surface's popup: constrain to the output around the layer.
-            let Some(output) = &self.output else { return };
+            // A layer surface's popup: constrain to the output the layer sits on.
+            let Some(output) = crate::screens::layer_output(self, &root) else { return };
+            let output = &output;
             let map = layer_map_for_output(output);
             let Some(layer) = map.layer_for_surface(&root, WindowSurfaceType::TOPLEVEL) else { return };
             let Some(geo) = map.layer_geometry(layer) else { return };
@@ -668,8 +672,9 @@ impl Wm {
             popup.with_pending_state(|s| s.geometry = s.positioner.get_unconstrained_geometry(target));
             return;
         };
-        let Some(output) = &self.output else { return };
-        let out = self.space.output_geometry(output).unwrap_or_default();
+        // The output that shows the window (a parked one too), else the active one.
+        let Some(output) = crate::screens::showing_output(self, &window) else { return };
+        let out = self.space.output_geometry(&output).unwrap_or_default();
         let win_loc = self.space.element_location(&window).unwrap_or_default();
         let mut target = out;
         target.loc -= win_loc + window.geometry().loc;

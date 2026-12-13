@@ -159,7 +159,6 @@ pub fn activate(wm: &mut Wm, i: usize) {
     wm.camera.set(next.camera.view);
     wm.island_now = next.island.filter(|id| wm.isles.island(*id).is_some()).or(wm.island_now);
     wm.output = Some(next.output.clone());
-    wm.last_area = wm.work_area();
     wm.apply_camera();
     // Mixed scales: windows hear the scale of the output that shows them now.
     if mixed_scales(wm) {
@@ -246,6 +245,10 @@ pub fn add(wm: &mut Wm, output: Output) {
         let i = wm.screens.len() - 1;
         place(wm, i);
         wm.send_scale_all();
+        // A smaller output (or its zone) changes window sizes on every island.
+        if wm.zones() != wm.last_area {
+            wm.arrange();
+        }
     }
     wm.camera_dirty = true;
     crate::proto::changed(wm);
@@ -282,6 +285,9 @@ pub fn remove(wm: &mut Wm, output: &Output) {
     wm.space.unmap_output(output);
     if wm.screens.is_empty() {
         wm.output = None;
+    } else if wm.zones() != wm.last_area {
+        // The smallest output may be gone: windows grow back.
+        wm.arrange();
     }
     wm.camera_dirty = true;
     crate::proto::changed(wm);
@@ -363,6 +369,20 @@ fn move_to_island_id(wm: &mut Wm, id: u32, target: u32) {
     wm.islands_dirty = true;
     wm.focus_dirty = true;
     wm.relayout();
+}
+
+/// The output that shows `window`: the active one when it does, else the one showing most of
+/// it, else the active one.
+pub fn showing_output(wm: &Wm, window: &smithay::desktop::Window) -> Option<Output> {
+    let active = wm.output.clone();
+    let Some(bbox) = wm.space.element_bbox(window) else { return active };
+    let overlap = |o: &Output| {
+        wm.space.output_geometry(o).and_then(|g| g.intersection(bbox)).map_or(0, |r| r.size.w as i64 * r.size.h as i64)
+    };
+    if active.as_ref().is_some_and(|o| overlap(o) > 0) {
+        return active;
+    }
+    wm.screens.iter().map(|s| &s.output).filter(|o| overlap(o) > 0).max_by_key(|o| overlap(o)).cloned().or(active)
 }
 
 /// Outputs with different scales (a window's scale depends on where it is shown).
