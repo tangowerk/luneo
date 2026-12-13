@@ -80,6 +80,16 @@ fn number(jid: &str) -> String {
     }
 }
 
+const MEMBER: &str = "Member ";
+
+/// A short neutral label for a group sender known only by a LID (no name, no number): stable per person,
+/// so two unknown members stay apart, and never the LID itself.
+fn member_label(jid: &str) -> String {
+    let h = jid.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
+    const A: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    format!("{MEMBER}{}{}", A[(h % 32) as usize] as char, A[((h >> 5) % 32) as usize] as char)
+}
+
 impl Store {
     pub fn open(path: &Path) -> rusqlite::Result<Store> {
         Store::open_keyed(path, None)
@@ -185,7 +195,36 @@ impl Store {
             [&canon],
             |r| r.get(0),
         );
-        n.unwrap_or_else(|| number(jid))
+        if let Some(n) = n {
+            return n;
+        }
+        // A phone number of it or of any alias (a LID resolved to its number).
+        let pn: Option<String> = self.row(
+            "SELECT jid FROM alias WHERE canon = ?1 AND jid LIKE '%@s.whatsapp.net' LIMIT 1",
+            [&canon],
+            |r| r.get(0),
+        );
+        for j in [jid, canon.as_str()].into_iter().chain(pn.as_deref()) {
+            let n = number(j);
+            if !n.is_empty() {
+                return n;
+            }
+        }
+        if jid.ends_with("@lid") { member_label(jid) } else { String::new() }
+    }
+
+    /// A LID sender without a name or a phone number.
+    pub fn unresolved(&self, jid: &str) -> bool {
+        jid.ends_with("@lid") && self.name_of(jid).starts_with(MEMBER)
+    }
+
+    /// Group senders of `chat` known only by their LID (no name, no phone number), for resolving.
+    pub fn unresolved_lids(&self, chat: &str) -> Vec<String> {
+        let Ok(mut st) = self.db.prepare_cached("SELECT DISTINCT sender FROM msgs WHERE chat = ?1 AND from_me = 0 AND sender LIKE '%@lid'") else {
+            return Vec::new();
+        };
+        let senders: Vec<String> = st.query_map([chat], |r| r.get(0)).map(|m| m.flatten().collect()).unwrap_or_default();
+        senders.into_iter().filter(|j| self.unresolved(j)).collect()
     }
 
     /// Creates the chat if needed and updates what is given.
@@ -465,6 +504,24 @@ mod tests {
         assert_eq!(s.chats(10, &[]).len(), 1);
         s.set_name(lid, "Test Person", 1);
         assert_eq!(s.chat(pn, &[]).unwrap().name, "Test Person", "name of an alias");
+    }
+
+    #[test]
+    fn lid_only_senders_get_a_neutral_label() {
+        let s = mem();
+        let g = "120363000000000009@g.us";
+        let lid = "98765432109876@lid";
+        s.put(g, "a", 10, false, lid, &text("hi"), None, 0, true);
+        let m = s.message(g, "a").unwrap();
+        assert!(m.sender.starts_with("Member ") && !m.sender.contains("98765"), "{}", m.sender);
+        assert_eq!(s.unresolved_lids(g), vec![lid.to_string()]);
+        // Resolved to a phone number: the number shows.
+        s.alias(lid, "4900000000077@s.whatsapp.net");
+        assert_eq!(s.message(g, "a").unwrap().sender, "+4900000000077");
+        assert!(s.unresolved_lids(g).is_empty());
+        // A push name wins over the number.
+        s.set_name(lid, "Kim", 1);
+        assert_eq!(s.message(g, "a").unwrap().sender, "Kim");
     }
 
     #[test]

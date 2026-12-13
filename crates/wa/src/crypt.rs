@@ -216,6 +216,11 @@ pub fn convert(path: &Path, key: &str) -> Result<(), String> {
         .map_err(|e| format!("export: {e}"))?;
         before
     };
+    // Test hook: a pause with the copy half done, to kill luneo-wa right there (guest crash test).
+    if let Some(ms) = std::env::var("LUNEO_WA_TEST_CONVERT_PAUSE_MS").ok().and_then(|v| v.parse().ok()) {
+        eprintln!("luneo-wa: test pause before verifying {}", path.file_name().and_then(|n| n.to_str()).unwrap_or(""));
+        std::thread::sleep(Duration::from_millis(ms));
+    }
     // Verified: the copy opens with the key and holds the same rows.
     let verify = || -> Result<(), String> {
         let db = Db::open_with_flags(&tmp, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(|e| e.to_string())?;

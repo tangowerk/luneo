@@ -44,6 +44,8 @@ struct Shared {
     hist: Mutex<(u32, u32, u32)>,
     /// How the stores were opened (encryption at rest, crate::crypt).
     crypt: Mutex<Crypt>,
+    /// Groups whose member list was asked this session (LID senders without a number).
+    asked_groups: Mutex<std::collections::HashSet<String>>,
 }
 
 /// The stores' encryption, as `status` reports it.
@@ -289,6 +291,9 @@ fn on_event(sh: &Shared, ev: &Event, client: &Arc<Client>) {
                 let id = m.info.id.to_string();
                 let ts = m.info.timestamp.as_secs();
                 let status = if src.is_from_me { 1 } else { 0 };
+                if src.is_group && !src.is_from_me && sender.ends_with("@lid") && sh.store.lock().unwrap().unresolved(&sender) {
+                    resolve_lids(sh, client, &chat);
+                }
                 let changed = apply(&sh.store.lock().unwrap(), &chat, &id, ts, src.is_from_me, &sender, &m.message, status, true);
                 if let Some(c) = changed {
                     let msg = sh.store.lock().unwrap().message(&c, &id);
@@ -362,6 +367,60 @@ fn on_event(sh: &Shared, ev: &Event, client: &Arc<Client>) {
         _ => {}
     }
 }
+
+/// Group senders known only by a LID get their phone number: from whatsapp-rust's LID↔PN mapping (local
+/// store), then, once per group and session, from the group's member list (one query to WhatsApp). Who stays
+/// unknown keeps a neutral label (store::member_label); names from push names/contacts win over numbers.
+fn resolve_lids(sh: &Shared, client: &Arc<Client>, chat: &str) {
+    let lids = sh.store.lock().unwrap().unresolved_lids(chat);
+    if lids.is_empty() {
+        return;
+    }
+    let ask_group = chat.ends_with("@g.us") && sh.asked_groups.lock().unwrap().insert(chat.to_string());
+    let (c, chat) = (client.clone(), chat.to_string());
+    let Some(sh) = SHARED.get().cloned() else { return };
+    tokio::spawn(async move {
+        let mut found = 0;
+        for l in &lids {
+            let Ok(j) = l.parse::<Jid>() else { continue };
+            if let Ok(Some(e)) = c.get_lid_pn_entry(&j).await {
+                sh.store.lock().unwrap().alias(l, &format!("{}@s.whatsapp.net", e.phone_number));
+                found += 1;
+            }
+        }
+        if found < lids.len()
+            && ask_group
+            && let Ok(g) = chat.parse::<Jid>()
+        {
+            match c.groups().fetch_metadata(&g).await {
+                Ok(meta) => {
+                    let st = sh.store.lock().unwrap();
+                    for p in &meta.participants {
+                        let lid = if p.jid.server.is_lid_family() { Some(&p.jid) } else { p.lid.as_ref() };
+                        let pn = if p.jid.server.is_pn_family() { Some(&p.jid) } else { p.phone_number.as_ref() };
+                        if let (Some(lid), Some(pn)) = (lid, pn) {
+                            let lid = jid_str(lid);
+                            if lids.contains(&lid) && st.unresolved(&lid) {
+                                st.alias(&lid, &jid_str(pn));
+                                found += 1;
+                            }
+                        }
+                    }
+                }
+                Err(e) => eprintln!("luneo-wa: group members: {e}"),
+            }
+        }
+        // Counts only.
+        eprintln!("luneo-wa: group senders by LID only: {}, resolved {found}", lids.len());
+        if found > 0 {
+            sh.emit(json!({ "ev": "changed", "chat": chat }));
+            sh.emit_chat(&chat);
+        }
+    });
+}
+
+/// The one Shared of the process, for tasks started from callbacks that only hold a reference.
+static SHARED: std::sync::OnceLock<Arc<Shared>> = std::sync::OnceLock::new();
 
 struct Link {
     handle: BotHandle,
@@ -907,6 +966,11 @@ async fn command(sh: &Arc<Shared>, link: &mut Option<Link>, v: Value) -> bool {
             let before = v["before"].as_i64().unwrap_or(0);
             let before_id = v["before_id"].as_str().filter(|s| !s.is_empty());
             let msgs = sh.store.lock().unwrap().messages(&chat, limit, before, before_id);
+            if let Some(l) = link.as_ref()
+                && chat.ends_with("@g.us")
+            {
+                resolve_lids(sh, &l.client, &chat);
+            }
             reply(true, json!({ "chat": chat, "before": before, "before_id": before_id, "messages": msgs }));
         }
         // luneod transcribed a voice message: kept with it, the chat view gets the message again.
@@ -1016,7 +1080,9 @@ fn main() {
             out: tx,
             hist: Mutex::new((0, 0, 0)),
             crypt: Mutex::new(Crypt { use_keyring, demo_store, ..Default::default() }),
+            asked_groups: Mutex::default(),
         });
+        let _ = SHARED.set(sh.clone());
         // One writer, so lines never interleave.
         tokio::spawn(async move {
             use std::io::Write;
@@ -1105,6 +1171,7 @@ mod tests {
             out: tx,
             hist: Mutex::new((0, 0, 0)),
             crypt: Mutex::new(Crypt::default()),
+            asked_groups: Mutex::default(),
         };
         (Arc::new(sh), rx)
     }

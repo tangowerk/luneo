@@ -45,6 +45,14 @@ pub fn seed(sh: &Shared) {
     st.put(fam, "f1", now - 7200, false, people[6].0, &text("Seid ihr Sonntag da?"), None, 0, true);
     st.put(fam, "f2", now - 3700, false, people[6].0, &Body { kind: "image", text: "Fotos vom Wochenende".into(), media: true, ..Default::default() }, None, 0, true);
     st.react(fam, "f2", "❤️");
+    // Group senders known by their LID only (B-116): one the phone mapped to a contact (shows the contact's
+    // name), one with a push name, one nobody knows (a neutral "Member XY", never the LID).
+    let (lid_known, lid_pushed, lid_unknown) = ("201000000000001@lid", "201000000000002@lid", "201000000000003@lid");
+    st.alias(lid_known, people[7].0);
+    st.set_name(lid_pushed, "Tante Ruth", 1);
+    st.put(fam, "f3", now - 3500, false, lid_known, &text("Ich bringe Kuchen mit"), None, 0, true);
+    st.put(fam, "f4", now - 3400, false, lid_pushed, &text("Wir kommen gegen drei"), None, 0, true);
+    st.put(fam, "f5", now - 3300, false, lid_unknown, &text("Wer holt Oma ab?"), None, 0, true);
 
     let jonas = people[1].0;
     st.put(jonas, "j1", now - 5400, false, jonas, &text("Donnerstag 19 Uhr passt dir?"), None, 0, false);
