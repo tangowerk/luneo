@@ -36,6 +36,8 @@ const CLEAR: [f32; 4] = [0.02, 0.02, 0.03, 1.0];
 pub struct Backend {
     gfx: WinitGraphicsBackend<GlesRenderer>,
     damage: OutputDamageTracker,
+    /// The last frame failed: the next one repaints everything (buffer age 0).
+    full_redraw: bool,
     /// Frame callbacks wait for this timer (they go out at most once per refresh).
     frames_timer: bool,
     last_frames: Option<std::time::Instant>,
@@ -102,6 +104,7 @@ pub fn init(wm: &mut Wm, event_loop: &mut EventLoop<'static, Wm>) -> Result<(), 
     let split = crate::split::wanted().then(|| crate::split::init(wm, &output, size, scale));
     wm.backend = Some(Backend {
         damage: OutputDamageTracker::from_output(&output),
+        full_redraw: false,
         gfx,
         frames_timer: false,
         last_frames: None,
@@ -222,10 +225,16 @@ pub fn render(wm: &mut Wm) {
         None
     };
     let Some(b) = wm.backend.as_mut() else { return };
-    let age = b.gfx.buffer_age().unwrap_or(0);
+    let age = if b.full_redraw { 0 } else { b.gfx.buffer_age().unwrap_or(0) };
     let mut render_failed = false;
     let damage = {
-        let Ok((renderer, mut fb)) = b.gfx.bind() else { return };
+        let Ok((renderer, mut fb)) = b.gfx.bind() else {
+            b.full_redraw = true;
+            if wm.lock.locked {
+                crate::lock::frame(wm, None, crate::lock::Frame::Failed);
+            }
+            return;
+        };
         let res = match (&split_elems, &map_elems, b.split.as_mut()) {
             (Some(elems), _, Some(split)) => {
                 split.damage.render_output(renderer, &mut fb, age, elems, CLEAR).map(|r| r.damage.cloned())
@@ -264,6 +273,8 @@ pub fn render(wm: &mut Wm) {
         None if render_failed => crate::lock::Frame::Failed,
         None => crate::lock::Frame::Unchanged,
     };
+    // After a failure the damage trackers think the failed frame is on screen: repaint all.
+    b.full_redraw = outcome == crate::lock::Frame::Failed;
     if wm.lock.locked {
         // One picture holds every output here.
         crate::lock::frame(wm, None, outcome);

@@ -18,7 +18,8 @@
 # WM_ENV="LUNEO_WM_SPLIT=2" for two outputs side by side in the window (W5 test bed) or
 # LUNEO_WM_VKBD_ANY=1 to let wtype type and `luneo-wm msg pointer|click|drag|scroll` move
 # (virtual keyboard and pointer are luneod's only), LUNEO_WM_TEST_LOCK_INPUT=1 to let them reach
-# the lock screen (luneo-wm drops virtual input while locked).
+# the lock screen (luneo-wm drops virtual input while locked; debug luneo-wm with LUNEO_GUEST=1
+# only: WM_BIN=target/debug/luneo-wm).
 # Named instances run side by side (LUNEO_GUEST_NAME=a or .luneo-guest-name, see
 # scripts/guest-name.sh): files in luneo-wm-guest-a, socket wayland-luneo-wm-a, output
 # LUNEO-TEST-wm-a. `luneo mcp --guest` reaches this guest when no Hyprland guest of that name runs.
@@ -50,7 +51,7 @@ start_wm() {
     stop_wm
     # A copy outside the repo, run from the guest folder: the user's luneod sends a window whose
     # program or working folder lies in a project to that project's island.
-    cp "$BIN/luneo-wm" "$G/luneo-wm"
+    cp "${WM_BIN:-$BIN/luneo-wm}" "$G/luneo-wm"
     rm -f "$G/wm.log" "$G/xdisplay"
     ws=$(cat "$G/ws")
     # Placed by its app_id (a window rule), not by the exec rule: Hyprland's exec rule missed

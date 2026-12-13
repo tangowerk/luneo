@@ -507,8 +507,21 @@ fn resume(wm: &mut Wm) {
     if let Some(gpu) = u.gpu.as_mut() {
         // While locked the CRTCs go dark first (connectors off): the framebuffer from before
         // the switch may still show windows; the next locked frame brings the outputs back.
-        if let Err(e) = gpu.manager.activate(wm.lock.locked) {
+        let locked = wm.lock.locked;
+        if let Err(e) = gpu.manager.activate(locked) {
             eprintln!("luneo-wm: drm activate: {e}");
+            if locked {
+                // Dark CRTCs failed: activate plainly, then switch every head off one by one
+                // before anything renders (the locked frame turns each one on again).
+                if let Err(e) = gpu.manager.activate(false) {
+                    eprintln!("luneo-wm: drm activate (plain): {e}");
+                }
+                for h in &mut gpu.heads {
+                    if let Err(e) = h.drm.with_compositor(|c| c.clear()) {
+                        eprintln!("luneo-wm: {}: clear while locked: {e}", h.output.name());
+                    }
+                }
+            }
         }
         for h in &mut gpu.heads {
             h.queued = false;

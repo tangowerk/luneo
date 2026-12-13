@@ -56,6 +56,8 @@ pub struct Lock {
     shown: Vec<String>,
     /// A retry of failed locked frames is scheduled.
     retry: bool,
+    /// Its current delay (0: no failure streak).
+    backoff_ms: u64,
     /// `LUNEO_WM_TEST_LOCK_INPUT=1` (wm guest only): virtual input reaches the lock screen.
     test_input: bool,
 }
@@ -84,7 +86,8 @@ impl Lock {
             black: Default::default(),
             shown: Vec::new(),
             retry: false,
-            test_input: std::env::var_os("LUNEO_WM_TEST_LOCK_INPUT").is_some_and(|v| v == "1"),
+            backoff_ms: 0,
+            test_input: test_input_env(),
         }
     }
 
@@ -117,10 +120,15 @@ impl SessionLockHandler for Wm {
         self.lock.holder = Some(confirmation.ext_session_lock().clone());
         self.lock.surfaces.clear();
         if restore {
-            // Nothing but black is on screen already.
-            confirmation.lock();
+            // `locked` again only once every output shows a locked frame (normally they do
+            // already: the session stayed locked and black since the old locker died).
+            self.lock.unseen = unseen_after_takeover(&self.lock.shown, &screen_names(self));
+            self.lock.pending = Some(confirmation);
             focus(self);
             self.schedule_redraw();
+            if self.lock.unseen.is_empty() || !crate::backend::can_render(self) {
+                confirm(self);
+            }
             return;
         }
         self.lock.locked = true;
@@ -269,6 +277,9 @@ pub fn rendered(wm: &mut Wm, output: Option<&Output>) {
 pub fn frame(wm: &mut Wm, output: Option<&Output>, f: Frame) {
     let key = output.map_or(String::new(), |o| o.name());
     let seen = shown_after(&mut wm.lock.shown, &key, f);
+    if f == Frame::Queued {
+        wm.lock.backoff_ms = 0;
+    }
     if seen {
         rendered(wm, output);
     } else if f == Frame::Failed {
@@ -299,22 +310,61 @@ pub fn forget_frames(wm: &mut Wm) {
     wm.lock.shown.clear();
 }
 
+/// Renders again after a failed locked frame while `locked` waits for it: 16 ms, doubling up
+/// to 1 s while it keeps failing (logged once per streak).
 fn retry(wm: &mut Wm) {
-    if wm.lock.retry {
+    if wm.lock.retry || wm.lock.pending.is_none() {
         return;
     }
+    if wm.lock.backoff_ms == 0 {
+        eprintln!("luneo-wm: a locked frame failed; retrying until it shows (locked waits)");
+    }
+    wm.lock.backoff_ms = next_backoff(wm.lock.backoff_ms);
     wm.lock.retry = true;
-    let _ = wm.handle.insert_source(
-        smithay::reexports::calloop::timer::Timer::from_duration(std::time::Duration::from_millis(16)),
-        |_, _, wm| {
-            wm.lock.retry = false;
-            if wm.lock.locked {
-                crate::udev::mark_all_dirty(wm);
-                wm.schedule_redraw();
-            }
-            smithay::reexports::calloop::timer::TimeoutAction::Drop
-        },
-    );
+    let wait = std::time::Duration::from_millis(wm.lock.backoff_ms);
+    let _ = wm.handle.insert_source(smithay::reexports::calloop::timer::Timer::from_duration(wait), |_, _, wm| {
+        wm.lock.retry = false;
+        if wm.lock.locked && wm.lock.pending.is_some() {
+            crate::udev::mark_all_dirty(wm);
+            wm.schedule_redraw();
+        }
+        smithay::reexports::calloop::timer::TimeoutAction::Drop
+    });
+}
+
+/// The retry delay after `ms` (0: first failure).
+fn next_backoff(ms: u64) -> u64 {
+    if ms == 0 { 16 } else { (ms * 2).min(1000) }
+}
+
+fn screen_names(wm: &Wm) -> Vec<String> {
+    wm.screens.iter().map(|s| s.output.name()).collect()
+}
+
+/// Outputs a new locker must still wait for after taking over: those without a queued locked
+/// frame ("" in `shown` stands for the whole nested window).
+fn unseen_after_takeover(shown: &[String], screens: &[String]) -> Vec<String> {
+    if shown.iter().any(|k| k.is_empty()) {
+        return Vec::new();
+    }
+    screens.iter().filter(|n| !shown.contains(n)).cloned().collect()
+}
+
+/// `LUNEO_WM_TEST_LOCK_INPUT=1` with `LUNEO_GUEST=1`, in debug builds only (release binaries
+/// don't contain the name: scripts/check-lock-release.sh).
+#[cfg(debug_assertions)]
+fn test_input_env() -> bool {
+    let on = |k: &str| std::env::var_os(k).is_some_and(|v| v == "1");
+    let t = on("LUNEO_GUEST") && on("LUNEO_WM_TEST_LOCK_INPUT");
+    if t {
+        eprintln!("luneo-wm: test guest: virtual input reaches the lock screen");
+    }
+    t
+}
+
+#[cfg(not(debug_assertions))]
+fn test_input_env() -> bool {
+    false
 }
 
 /// Virtual keyboard and pointer input is dropped while locked (no agent typing a password, no
@@ -431,5 +481,26 @@ mod tests {
         // A failure forgets it: the next unchanged frame doesn't count.
         assert!(!shown_after(&mut shown, "DP-1", Frame::Failed));
         assert!(!shown_after(&mut shown, "DP-1", Frame::Unchanged));
+    }
+
+    #[test]
+    fn takeover_waits_for_outputs_without_a_locked_frame() {
+        let screens = vec!["DP-1".to_string(), "eDP-1".to_string()];
+        assert!(unseen_after_takeover(&["DP-1".into(), "eDP-1".into()], &screens).is_empty());
+        assert_eq!(unseen_after_takeover(&["DP-1".into()], &screens), vec!["eDP-1".to_string()]);
+        assert_eq!(unseen_after_takeover(&[], &screens), screens);
+        assert!(unseen_after_takeover(&["".into()], &screens).is_empty());
+    }
+
+    #[test]
+    fn retry_backs_off_to_a_second() {
+        let mut ms = 0;
+        let mut seen = Vec::new();
+        for _ in 0..10 {
+            ms = next_backoff(ms);
+            seen.push(ms);
+        }
+        assert_eq!(&seen[..7], &[16, 32, 64, 128, 256, 512, 1000]);
+        assert!(seen.iter().all(|m| *m <= 1000));
     }
 }
