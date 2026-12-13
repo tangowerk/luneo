@@ -163,6 +163,9 @@ fn focused_kbds(wm: &mut Wm, board: &ObjectId) -> Vec<(WlKeyboard, bool)> {
     let mut out = Vec::new();
     for kbd in kbds {
         if !ledger.needs(&kbd, b.id) {
+            // Same keymap from another board: this one types now (and may hold modifiers), so
+            // its going away must give the seat keymap back.
+            ledger.held(kbd.clone(), b.id, board.clone());
             out.push((kbd, false));
             continue;
         }
@@ -317,9 +320,7 @@ mod tests {
     /// Gives keymap `id` from `board` where needed, like focused_kbds: whether it was sent.
     fn give(l: &mut Ledger<&'static str, u8>, kbd: &'static str, id: u64, board: u8) -> bool {
         let send = l.needs(&kbd, id);
-        if send {
-            l.held(kbd, id, board);
-        }
+        l.held(kbd, id, board);
         send
     }
 
@@ -354,6 +355,18 @@ mod tests {
         assert!(l.needs(&"kitty1", 7));
         assert!(!l.needs(&"kitty2", 9), "the other board's keyboard is untouched");
         assert!(give(&mut l, "kitty1", 7, 3));
+    }
+
+    /// Re-review: two boards with one keymap; the second types (holds Super) and disconnects:
+    /// its keyboards get the seat keymap back although the first board sent the keymap.
+    #[test]
+    fn the_board_that_typed_last_owns_the_keyboard() {
+        let mut l = Ledger::default();
+        assert!(give(&mut l, "kitty", 7, 1));
+        assert!(!give(&mut l, "kitty", 7, 2), "same keymap: nothing resent");
+        assert_eq!(l.take_back_board(&2), ["kitty"], "board 2 goes away: seat keymap and modifiers");
+        assert!(l.needs(&"kitty", 7));
+        assert!(l.take_back_board(&1).is_empty());
     }
 
     /// Review 2 and 3: after a focus change (or a failed send) the keyboard still holds a virtual
