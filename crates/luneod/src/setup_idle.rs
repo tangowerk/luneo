@@ -153,10 +153,11 @@ fn default_time(battery: bool, i: usize) -> u32 {
     time_val(if battery { &IdleTimes::BATTERY } else { &IdleTimes::AC }, i)
 }
 
-/// Write `v` into the file (else remove the key: luneo's default). The hibernate delay is always
-/// written: a value the user picked is their answer, and luneo stops asking (C-05, `sleepask`).
+/// Write `v` into the file (else remove the key: luneo's default). Only called for the row the
+/// user changed. The battery hibernate delay is always written: a value the user picked is their
+/// answer, and luneo stops asking (C-05, `sleepask`); AC has no question, its default stays unset.
 fn keep(battery: bool, k: usize, v: u32) -> bool {
-    k == 4 || v != default_time(battery, k)
+    (k == 4 && battery) || v != default_time(battery, k)
 }
 
 fn slider_val(c: &ScreensaverCfg, i: usize) -> u8 {
@@ -637,6 +638,14 @@ mod tests {
             v = n;
         }
         assert_eq!(v, 60);
+    }
+
+    #[test]
+    fn hibernate_kept_only_on_battery() {
+        assert!(keep(true, 4, 7200)); // battery default, still written: the user's answer
+        assert!(!keep(false, 4, 0)); // AC default: removed, decides nothing
+        assert!(keep(false, 4, 3600));
+        assert!(!keep(true, 3, default_time(true, 3)));
     }
 
     #[test]

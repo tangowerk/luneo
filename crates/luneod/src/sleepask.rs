@@ -100,15 +100,17 @@ pub fn can(app: &App) -> Option<String> {
     }
 }
 
-/// The user decided (or an earlier luneo applied a delay): no question.
+/// The user decided for battery (or an earlier luneo applied a delay): no question. Only
+/// `[idle.battery]` counts: an AC value says nothing about battery (review C-05).
 pub fn decided(app: &App) -> bool {
-    app.core.config.idle.hibernate_set || sleep_conf_delay().is_some()
+    app.core.config.idle.hibernate_written(true) || sleep_conf_delay().is_some()
 }
 
-/// The plan for the current power source.
+/// The plan for the current power source (only that source's written value decides).
 pub fn current(app: &App) -> Plan {
-    let after = app.core.config.idle.times(on_battery(app)).hibernate_after_s;
-    plan(after, app.core.config.idle.hibernate_set, sleep_conf_delay(), helper().is_file(), || can(app))
+    let battery = on_battery(app);
+    let idle = &app.core.config.idle;
+    plan(idle.times(battery).hibernate_after_s, idle.hibernate_written(battery), sleep_conf_delay(), helper().is_file(), || can(app))
 }
 
 /// Before an idle or lid suspend: the delay to use. Arms the question when undecided.
@@ -230,7 +232,7 @@ pub fn state(app: &App) -> serde_json::Value {
     let s = &app.core.lock.ask;
     json!({
         "decided": decided(app),
-        "explicit": app.core.config.idle.hibernate_set,
+        "explicit": { "ac": app.core.config.idle.hibernate_written(false), "battery": app.core.config.idle.hibernate_written(true) },
         "armed": s.armed,
         "due": s.due,
         "shown": s.nid != 0 && app.core.items.get(&crate::notify::item_id(s.nid)).is_some(),
@@ -288,15 +290,30 @@ mod tests {
     #[test]
     fn explicit_only_when_written() {
         let set = |t: &str| crate::config::Config::parse(t).expect("parses").idle.hibernate_set;
-        assert!(!set(""));
-        assert!(!set("[idle.battery]\nlock_after_s = 300\n"));
-        assert!(set("[idle.battery]\nhibernate_after_s = 0\n"));
-        assert!(set("[idle.battery]\nhibernate_after_s = 7200\n"));
-        assert!(set("[idle.ac]\nhibernate_after_s = 3600\n"));
+        assert_eq!(set(""), [false, false]);
+        assert_eq!(set("[idle.battery]\nlock_after_s = 300\n"), [false, false]);
+        assert_eq!(set("[idle.battery]\nhibernate_after_s = 0\n"), [false, true]);
+        assert_eq!(set("[idle.battery]\nhibernate_after_s = 7200\n"), [false, true]);
+        assert_eq!(set("[idle.ac]\nhibernate_after_s = 3600\n"), [true, false]);
         // Unanswered: the battery default stays 7200, but the plan is a plain suspend.
         let c = crate::config::Config::parse("").expect("parses");
         assert_eq!(c.idle.battery.hibernate_after_s, 7200);
-        assert_eq!(plan(c.idle.battery.hibernate_after_s, c.idle.hibernate_set, None, true, yes), Plan::PlainAsk);
+        assert_eq!(plan(c.idle.battery.hibernate_after_s, c.idle.hibernate_written(true), None, true, yes), Plan::PlainAsk);
+    }
+
+    #[test]
+    fn ac_value_does_not_decide_battery() {
+        // Setup's AC row nudged to 0 (written explicitly): battery stays undecided, no pkexec.
+        let c = crate::config::Config::parse("[idle.ac]\nhibernate_after_s = 0\n").expect("parses");
+        assert!(c.idle.hibernate_written(false) && !c.idle.hibernate_written(true));
+        let i = &c.idle;
+        assert_eq!(plan(i.times(true).hibernate_after_s, i.hibernate_written(true), None, true, yes), Plan::PlainAsk);
+        assert_eq!(plan(i.times(false).hibernate_after_s, i.hibernate_written(false), None, true, yes), Plan::Use(0));
+        // An explicit AC delay is used on AC.
+        let c = crate::config::Config::parse("[idle.ac]\nhibernate_after_s = 3600\n").expect("parses");
+        let i = &c.idle;
+        assert_eq!(plan(i.times(false).hibernate_after_s, i.hibernate_written(false), None, true, yes), Plan::Use(3600));
+        assert_eq!(plan(i.times(true).hibernate_after_s, i.hibernate_written(true), None, true, yes), Plan::PlainAsk);
     }
 
     #[test]

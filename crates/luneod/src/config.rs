@@ -499,10 +499,10 @@ pub struct IdleCfg {
     lock_after_s: Option<u32>,
     #[serde(skip_serializing)]
     suspend_after_s: Option<u32>,
-    /// `hibernate_after_s` is written in the file (`[idle.ac]` or `[idle.battery]`): the user
-    /// decided, luneo doesn't ask (C-05, `sleepask`).
+    /// `hibernate_after_s` is written in the file, per power source ([AC, battery]): the user
+    /// decided for that source, luneo doesn't ask (C-05, `sleepask`).
     #[serde(skip)]
-    pub hibernate_set: bool,
+    pub hibernate_set: [bool; 2],
 }
 
 impl Default for IdleCfg {
@@ -514,7 +514,7 @@ impl Default for IdleCfg {
             lock_before_sleep: true,
             lock_after_s: None,
             suspend_after_s: None,
-            hibernate_set: false,
+            hibernate_set: [false; 2],
         }
     }
 }
@@ -544,6 +544,11 @@ fn battery_times<'de, D: serde::Deserializer<'de>>(d: D) -> Result<IdleTimes, D:
 impl IdleCfg {
     pub fn times(&self, on_battery: bool) -> &IdleTimes {
         if on_battery { &self.battery } else { &self.ac }
+    }
+
+    /// `hibernate_after_s` of this power source is written in the file.
+    pub fn hibernate_written(&self, on_battery: bool) -> bool {
+        self.hibernate_set[on_battery as usize]
     }
 }
 
@@ -1027,12 +1032,12 @@ pub fn read(path: &Path) -> Result<String, String> {
     }
 }
 
-/// `[idle.ac]` or `[idle.battery]` holds `hibernate_after_s` (a second, cheap parse: the typed
-/// config fills in defaults and can't tell).
-fn hibernate_written(text: &str) -> bool {
-    let Ok(t) = toml::from_str::<toml::Table>(text) else { return false };
+/// Whether `[idle.ac]` / `[idle.battery]` hold `hibernate_after_s` (a second, cheap parse: the
+/// typed config fills in defaults and can't tell).
+fn hibernate_written(text: &str) -> [bool; 2] {
+    let Ok(t) = toml::from_str::<toml::Table>(text) else { return [false; 2] };
     let idle = t.get("idle").and_then(|v| v.as_table());
-    ["ac", "battery"].iter().any(|s| idle.and_then(|i| i.get(*s)).and_then(|v| v.as_table()).is_some_and(|x| x.contains_key("hibernate_after_s")))
+    ["ac", "battery"].map(|s| idle.and_then(|i| i.get(s)).and_then(|v| v.as_table()).is_some_and(|x| x.contains_key("hibernate_after_s")))
 }
 
 /// Writes atomically (temp file + rename in the same directory).
