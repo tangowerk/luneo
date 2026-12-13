@@ -444,46 +444,16 @@ pub(crate) fn font(t: &crate::theme::Theme, px: f32, strong: bool) -> luneo_rend
 pub fn draw(c: &mut Canvas, t: &crate::theme::Theme, sc: &Scene, map: &dyn Fn(f32, f32) -> (f32, f32), s: f32, breathe: f32, screen: (f32, f32)) -> Hits {
     let mut hits = Hits::default();
     let tiled: Vec<&Win> = sc.wins.iter().filter(|w| !w.floating).collect();
-    // Lines: a window to the one it came from (dotted, faint), an agent to the window it works in
-    // (denser and bright). They run centre to centre under the windows, seen between them.
-    for l in &sc.links {
-        let (Some(a), Some(b)) = (sc.wins.iter().find(|w| w.addr == l.from), sc.wins.iter().find(|w| w.addr == l.to)) else { continue };
-        let (ax, ay) = (a.x + a.w / 2.0, a.y + a.h / 2.0);
-        let (bx, by) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
-        let (qx, qy) = ((ax + bx) / 2.0, (ay + by) / 2.0 - 160.0);
-        let len = ((bx - ax).powi(2) + (by - ay).powi(2)).sqrt() * 1.1;
-        let (step, r, col) = if l.work { (14.0, 3.2, Rgba(BLUE.0, BLUE.1, BLUE.2, 220)) } else { (26.0, 2.6, Rgba(230, 142, 13, 90)) };
-        let n = (len / step).ceil().max(2.0) as usize;
-        for i in 0..=n {
-            let u = i as f32 / n as f32;
-            let x = (1.0 - u).powi(2) * ax + 2.0 * u * (1.0 - u) * qx + u * u * bx;
-            let y = (1.0 - u).powi(2) * ay + 2.0 * u * (1.0 - u) * qy + u * u * by;
-            let (sx, sy) = map(x, y);
-            let r = (r * s).max(1.0);
-            c.rrect(sx - r, sy - r, 2.0 * r, 2.0 * r, r, col);
-        }
-    }
+    draw_links(c, sc, map, s);
     // Glow under agents' windows.
     for w in &tiled {
-        let col = match w.agent {
-            Some(Phase::Working) => Some(Rgba(BLUE.0, BLUE.1, BLUE.2, 200)),
-            Some(Phase::NeedsYou) => Some(Rgba(230, 142, 13, (150.0 + 105.0 * breathe) as u8)),
-            _ => None,
-        };
-        if let Some(col) = col {
-            // A halo evenly around the window (KC: around it, narrower than the old pool, but
-            // clearly seen): drawn twice, a soft wide one and a brighter close one.
-            let (sx, sy) = map(w.x - 4.0, w.y - 4.0);
-            let (ww, wh) = ((w.w + 8.0) * s, (w.h + 8.0) * s);
-            c.shadow(sx, sy, ww, wh, 14.0 * s, 84.0 * s, col);
-            c.shadow(sx, sy, ww, wh, 14.0 * s, 30.0 * s, Rgba(col.0, col.1, col.2, (col.3 as f32 * 0.5) as u8));
-        }
+        draw_halo(c, w, map, s, breathe);
     }
     // Beside each window, on its right, its column. The island's oldest window carries the
     // island (name, git, notes, list: one stable place, no jump when the focus moves), an
     // agent's window its state. Nothing leaves the column: it ends with the window, and what
     // doesn't fit there is left out.
-    let anchor = tiled.iter().min_by_key(|w| w.order).map(|w| w.addr.clone());
+    let anchor = home_of(sc);
     for w in &tiled {
         let home = anchor.as_deref() == Some(w.addr.as_str());
         if !home && w.agent.is_none() {
@@ -496,108 +466,175 @@ pub fn draw(c: &mut Canvas, t: &crate::theme::Theme, sc: &Scene, map: &dyn Fn(f3
         if cw < 160.0 * s || x0 + cw < 0.0 || top > screen.1 || bottom < 0.0 {
             continue;
         }
-        let mut y = top;
-        if home && !sc.name.is_empty() {
-            let f = font(t, 44.0 * s, true);
-            let name = crate::panel::fit(c, &sc.name, f, cw);
-            if y + 56.0 * s <= bottom {
-                c.text(x0, y + 26.0 * s, &name, f, t.accent);
-                y += 56.0 * s;
-            }
-            if !sc.git.is_empty() {
-                // Wrapped at its " · " parts: never cut at the column's edge.
-                let f = font(t, 18.0 * s, false);
-                for l in git_lines(c, &sc.git, f, cw) {
-                    if y + 28.0 * s > bottom {
-                        break;
-                    }
-                    c.text(x0, y + 12.0 * s, &l, f, t.muted);
-                    y += 26.0 * s;
+        draw_column(c, t, sc, w, home, (x0, top, bottom, cw), s, &mut hits);
+    }
+    hits
+}
+
+/// The window carrying the island's facts: its oldest tiled one.
+pub fn home_of(sc: &Scene) -> Option<String> {
+    sc.wins.iter().filter(|w| !w.floating).min_by_key(|w| w.order).map(|w| w.addr.clone())
+}
+
+/// Lines: a window to the one it came from (dotted, faint), an agent to the window it works in
+/// (denser and bright). They run centre to centre under the windows, seen between them.
+pub fn draw_links(c: &mut Canvas, sc: &Scene, map: &dyn Fn(f32, f32) -> (f32, f32), s: f32) {
+    for l in &sc.links {
+        let (Some(a), Some(b)) = (sc.wins.iter().find(|w| w.addr == l.from), sc.wins.iter().find(|w| w.addr == l.to)) else { continue };
+        for (x, y, r, col) in link_dots(a, b, l.work) {
+            let (sx, sy) = map(x, y);
+            let r = (r * s).max(1.0);
+            c.rrect(sx - r, sy - r, 2.0 * r, 2.0 * r, r, col);
+        }
+    }
+}
+
+/// The dots of a line from window `a` to `b` in world coordinates: (x, y, radius, colour).
+pub fn link_dots(a: &Win, b: &Win, work: bool) -> Vec<(f32, f32, f32, Rgba)> {
+    let (ax, ay) = (a.x + a.w / 2.0, a.y + a.h / 2.0);
+    let (bx, by) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
+    let (qx, qy) = ((ax + bx) / 2.0, (ay + by) / 2.0 - 160.0);
+    let len = ((bx - ax).powi(2) + (by - ay).powi(2)).sqrt() * 1.1;
+    let (step, r, col) = if work { (14.0, 3.2, Rgba(BLUE.0, BLUE.1, BLUE.2, 220)) } else { (26.0, 2.6, Rgba(230, 142, 13, 90)) };
+    let n = (len / step).ceil().max(2.0) as usize;
+    (0..=n)
+        .map(|i| {
+            let u = i as f32 / n as f32;
+            let x = (1.0 - u).powi(2) * ax + 2.0 * u * (1.0 - u) * qx + u * u * bx;
+            let y = (1.0 - u).powi(2) * ay + 2.0 * u * (1.0 - u) * qy + u * u * by;
+            (x, y, r, col)
+        })
+        .collect()
+}
+
+/// The halo's colour of an agent's window (None: no agent at work or waiting).
+pub fn halo_color(w: &Win, breathe: f32) -> Option<Rgba> {
+    match w.agent {
+        Some(Phase::Working) => Some(Rgba(BLUE.0, BLUE.1, BLUE.2, 200)),
+        Some(Phase::NeedsYou) => Some(Rgba(230, 142, 13, (150.0 + 105.0 * breathe) as u8)),
+        _ => None,
+    }
+}
+
+/// How far the halo reaches beyond the window (logical px at scale 1).
+pub const HALO: f32 = 4.0 + 84.0 + 12.0;
+
+/// The glow around an agent's window.
+pub fn draw_halo(c: &mut Canvas, w: &Win, map: &dyn Fn(f32, f32) -> (f32, f32), s: f32, breathe: f32) {
+    if let Some(col) = halo_color(w, breathe) {
+        // A halo evenly around the window (KC: around it, narrower than the old pool, but
+        // clearly seen): drawn twice, a soft wide one and a brighter close one.
+        let (sx, sy) = map(w.x - 4.0, w.y - 4.0);
+        let (ww, wh) = ((w.w + 8.0) * s, (w.h + 8.0) * s);
+        c.shadow(sx, sy, ww, wh, 14.0 * s, 84.0 * s, col);
+        c.shadow(sx, sy, ww, wh, 14.0 * s, 30.0 * s, Rgba(col.0, col.1, col.2, (col.3 as f32 * 0.5) as u8));
+    }
+}
+
+/// One window's column at (x0, top) down to `bottom`, `cw` wide: the island's facts when `home`,
+/// an agent's state, notes and list (their click regions go into `hits`).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_column(c: &mut Canvas, t: &crate::theme::Theme, sc: &Scene, w: &Win, home: bool, (x0, top, bottom, cw): (f32, f32, f32, f32), s: f32, hits: &mut Hits) {
+    let mut y = top;
+    if home && !sc.name.is_empty() {
+        let f = font(t, 44.0 * s, true);
+        let name = crate::panel::fit(c, &sc.name, f, cw);
+        if y + 56.0 * s <= bottom {
+            c.text(x0, y + 26.0 * s, &name, f, t.accent);
+            y += 56.0 * s;
+        }
+        if !sc.git.is_empty() {
+            // Wrapped at its " · " parts: never cut at the column's edge.
+            let f = font(t, 18.0 * s, false);
+            for l in git_lines(c, &sc.git, f, cw) {
+                if y + 28.0 * s > bottom {
+                    break;
                 }
-            }
-            y += 22.0 * s;
-        }
-        if let Some(phase) = w.agent {
-            let (dot, state) = match phase {
-                Phase::NeedsYou => (t.accent, "needs you"),
-                Phase::Working => (BLUE, "working"),
-                Phase::Done => (GREEN, "done"),
-                Phase::Other => (t.muted, "running"),
-            };
-            let pad = 14.0 * s;
-            let f1 = font(t, 22.0 * s, true);
-            let f2 = font(t, 17.0 * s, false);
-            let inner = cw - 2.0 * pad;
-            let lines: Vec<String> =
-                if w.detail.is_empty() { Vec::new() } else { crate::chats::wrap_text(c, &w.detail, f2, inner).into_iter().take(4).collect() };
-            let head = crate::panel::fit(c, &w.title, f2, inner);
-            let bh = 2.0 * pad + 30.0 * s + 26.0 * s + lines.len() as f32 * 25.0 * s;
-            if y + bh <= bottom {
-                // A dark backing: readable on stars, nebula and glow alike.
-                c.rrect(x0, y, cw, bh, 12.0 * s, Rgba(10, 11, 15, 190));
-                let r = 6.0 * s;
-                let ly = y + pad + 15.0 * s;
-                c.rrect(x0 + pad, ly - r - 1.0 * s, 2.0 * r, 2.0 * r, r, dot);
-                c.text(x0 + pad + 22.0 * s, ly, state, f1, dot);
-                c.text(x0 + pad, ly + 28.0 * s, &head, f2, t.muted);
-                for (k, l) in lines.iter().enumerate() {
-                    c.text(x0 + pad, ly + (56.0 + k as f32 * 25.0) * s, l, f2, t.text);
-                }
-                y += bh + 22.0 * s;
+                c.text(x0, y + 12.0 * s, &l, f, t.muted);
+                y += 26.0 * s;
             }
         }
-        if !home {
-            continue;
-        }
-        // A new note: click, type, enter (crate::islenote).
-        if !sc.key.is_empty() && y + 44.0 * s <= bottom {
-            let bw = 130.0 * s;
-            c.border(x0, y, bw, 38.0 * s, 19.0 * s, 1.0, t.line);
-            c.text(x0 + 18.0 * s, y + 19.0 * s, "+  note", font(t, 17.0 * s, false), t.muted);
-            hits.push(x0, y, bw, 38.0 * s, Hit::IsleNoteAdd(sc.key.clone()));
-            y += 38.0 * s + 18.0 * s;
-        }
-        // Notes, the newest first (a new one is always seen), then the list.
-        for n in sc.notes.iter().rev() {
-            let f = font(t, 20.0 * s, false);
-            let lines: Vec<String> = crate::chats::wrap_text(c, &n.text, f, cw - 44.0 * s).into_iter().take(6).collect();
-            let h = (40.0 + lines.len() as f32 * 28.0 + 32.0) * s;
-            if y + h > bottom {
-                break;
-            }
-            c.shadow(x0, y, cw, h, 6.0 * s, 24.0 * s, Rgba(0, 0, 0, 110));
-            c.rrect(x0, y, cw, h, 6.0 * s, if n.id % 2 == 1 { NOTE_YELLOW } else { NOTE_TEAL });
+        y += 22.0 * s;
+    }
+    if let Some(phase) = w.agent {
+        let (dot, state) = match phase {
+            Phase::NeedsYou => (t.accent, "needs you"),
+            Phase::Working => (BLUE, "working"),
+            Phase::Done => (GREEN, "done"),
+            Phase::Other => (t.muted, "running"),
+        };
+        let pad = 14.0 * s;
+        let f1 = font(t, 22.0 * s, true);
+        let f2 = font(t, 17.0 * s, false);
+        let inner = cw - 2.0 * pad;
+        let lines: Vec<String> =
+            if w.detail.is_empty() { Vec::new() } else { crate::chats::wrap_text(c, &w.detail, f2, inner).into_iter().take(4).collect() };
+        let head = crate::panel::fit(c, &w.title, f2, inner);
+        let bh = 2.0 * pad + 30.0 * s + 26.0 * s + lines.len() as f32 * 25.0 * s;
+        if y + bh <= bottom {
+            // A dark backing: readable on stars, nebula and glow alike.
+            c.rrect(x0, y, cw, bh, 12.0 * s, Rgba(10, 11, 15, 190));
+            let r = 6.0 * s;
+            let ly = y + pad + 15.0 * s;
+            c.rrect(x0 + pad, ly - r - 1.0 * s, 2.0 * r, 2.0 * r, r, dot);
+            c.text(x0 + pad + 22.0 * s, ly, state, f1, dot);
+            c.text(x0 + pad, ly + 28.0 * s, &head, f2, t.muted);
             for (k, l) in lines.iter().enumerate() {
-                c.text(x0 + 22.0 * s, y + (32.0 + k as f32 * 28.0) * s, l, f, Rgba(43, 36, 16, 255));
+                c.text(x0 + pad, ly + (56.0 + k as f32 * 25.0) * s, l, f2, t.text);
             }
-            let by_line = if n.by.is_empty() { ago(n.t) } else { format!("{} · {}", n.by, ago(n.t)) };
-            c.text(x0 + 22.0 * s, y + h - 20.0 * s, &by_line, font(t, 15.0 * s, false), Rgba(43, 36, 16, 160));
-            hits.push(x0, y, cw, h, Hit::IsleNote(sc.key.clone(), n.id));
-            y += h + 18.0 * s;
+            y += bh + 22.0 * s;
         }
-        if let Some(l) = &sc.list {
-            let room = ((bottom - y) / s - 80.0) / 38.0;
-            let shown = (room.max(0.0) as usize).min(l.items.len());
-            if shown > 0 {
-                let h = (66.0 + shown as f32 * 38.0 + 8.0) * s;
-                c.rrect(x0, y, cw, h, 14.0 * s, Rgba(21, 23, 29, 215));
-                c.border(x0, y, cw, h, 14.0 * s, 1.0, t.line);
-                c.text(x0 + 22.0 * s, y + 32.0 * s, &l.title.to_uppercase(), font(t, 16.0 * s, true), t.faint);
-                let f = font(t, 19.0 * s, false);
-                for (k, it) in l.items.iter().take(shown).enumerate() {
-                    let iy = y + (72.0 + k as f32 * 38.0) * s;
-                    c.rect(x0 + 22.0 * s, iy - 19.0 * s, cw - 44.0 * s, 1.0, Rgba(255, 255, 255, 14));
-                    let it = if k + 1 == shown && shown < l.items.len() {
-                        format!("+ {} more", l.items.len() - k)
-                    } else {
-                        crate::panel::fit(c, it, f, cw - 44.0 * s)
-                    };
-                    c.text(x0 + 22.0 * s, iy, &it, f, t.text);
-                }
+    }
+    if !home {
+        return;
+    }
+    // A new note: click, type, enter (crate::islenote).
+    if !sc.key.is_empty() && y + 44.0 * s <= bottom {
+        let bw = 130.0 * s;
+        c.border(x0, y, bw, 38.0 * s, 19.0 * s, 1.0, t.line);
+        c.text(x0 + 18.0 * s, y + 19.0 * s, "+  note", font(t, 17.0 * s, false), t.muted);
+        hits.push(x0, y, bw, 38.0 * s, Hit::IsleNoteAdd(sc.key.clone()));
+        y += 38.0 * s + 18.0 * s;
+    }
+    // Notes, the newest first (a new one is always seen), then the list.
+    for n in sc.notes.iter().rev() {
+        let f = font(t, 20.0 * s, false);
+        let lines: Vec<String> = crate::chats::wrap_text(c, &n.text, f, cw - 44.0 * s).into_iter().take(6).collect();
+        let h = (40.0 + lines.len() as f32 * 28.0 + 32.0) * s;
+        if y + h > bottom {
+            break;
+        }
+        c.shadow(x0, y, cw, h, 6.0 * s, 24.0 * s, Rgba(0, 0, 0, 110));
+        c.rrect(x0, y, cw, h, 6.0 * s, if n.id % 2 == 1 { NOTE_YELLOW } else { NOTE_TEAL });
+        for (k, l) in lines.iter().enumerate() {
+            c.text(x0 + 22.0 * s, y + (32.0 + k as f32 * 28.0) * s, l, f, Rgba(43, 36, 16, 255));
+        }
+        let by_line = if n.by.is_empty() { ago(n.t) } else { format!("{} · {}", n.by, ago(n.t)) };
+        c.text(x0 + 22.0 * s, y + h - 20.0 * s, &by_line, font(t, 15.0 * s, false), Rgba(43, 36, 16, 160));
+        hits.push(x0, y, cw, h, Hit::IsleNote(sc.key.clone(), n.id));
+        y += h + 18.0 * s;
+    }
+    if let Some(l) = &sc.list {
+        let room = ((bottom - y) / s - 80.0) / 38.0;
+        let shown = (room.max(0.0) as usize).min(l.items.len());
+        if shown > 0 {
+            let h = (66.0 + shown as f32 * 38.0 + 8.0) * s;
+            c.rrect(x0, y, cw, h, 14.0 * s, Rgba(21, 23, 29, 215));
+            c.border(x0, y, cw, h, 14.0 * s, 1.0, t.line);
+            c.text(x0 + 22.0 * s, y + 32.0 * s, &l.title.to_uppercase(), font(t, 16.0 * s, true), t.faint);
+            let f = font(t, 19.0 * s, false);
+            for (k, it) in l.items.iter().take(shown).enumerate() {
+                let iy = y + (72.0 + k as f32 * 38.0) * s;
+                c.rect(x0 + 22.0 * s, iy - 19.0 * s, cw - 44.0 * s, 1.0, Rgba(255, 255, 255, 14));
+                let it = if k + 1 == shown && shown < l.items.len() {
+                    format!("+ {} more", l.items.len() - k)
+                } else {
+                    crate::panel::fit(c, it, f, cw - 44.0 * s)
+                };
+                c.text(x0 + 22.0 * s, iy, &it, f, t.text);
             }
         }
     }
-    hits
 }
 
 /// The git line in lines that fit `w`, broken between its " · " parts (a part too long on its
