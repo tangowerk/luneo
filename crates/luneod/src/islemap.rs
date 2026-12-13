@@ -1364,7 +1364,7 @@ fn draw(app: &App, c: &mut Canvas, w: f32, h: f32, alpha: f32) -> bool {
     let map = |x: f32, y: f32| ((x - v.cx) * v.s + w / 2.0, (y - v.cy) * v.s + h / 2.0);
     let label = ((0.8 - v.s) / 0.3).clamp(0.0, 1.0);
     if let Some(sc) = &m.scene {
-        crate::islecanvas::draw(c, t, sc, &map, v.s, 0.5);
+        crate::islecanvas::draw(c, t, sc, &map, v.s, 0.5, (w, h));
     }
     for (n, isle) in m.isles.iter().enumerate().filter(|_| m.local.is_none()) {
         let pad = 18.0 / v.s.max(0.2);

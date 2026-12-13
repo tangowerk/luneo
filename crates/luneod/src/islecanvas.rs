@@ -369,12 +369,19 @@ fn win_of(app: &App, c: &crate::hypr::Client, x: f32, y: f32) -> Win {
     let agent = app.core.agents.list.iter().find(|s| s.window.as_deref() == Some(c.address.as_str()));
     let (title, detail, phase, since) = match agent {
         Some(s) => {
+            // What it does now (or asks, or last said): the session's name is only its first
+            // topic and goes stale (KC 2026-12-13).
             let what = match &s.detail.activity {
                 Some((tool, target)) if !target.is_empty() => format!("{tool}: {target}"),
                 Some((tool, _)) => tool.clone(),
-                None => s.detail.last.lines().next().unwrap_or("").to_string(),
+                None => s.detail.last.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string(),
             };
-            (s.name.clone(), what, Some(s.phase), ago(s.since))
+            // The title line: how long in this state, and the context in use.
+            let mut head = ago(s.since);
+            if s.detail.window > 0 && s.detail.context > 0 {
+                head = format!("{head} · context {} %", (s.detail.context * 100 / s.detail.window).min(100));
+            }
+            (head, what, Some(s.phase), String::new())
         }
         None => {
             let app_name = app.ui.pal.apps.for_class(&c.class).map(|a| a.name.clone()).unwrap_or_else(|| c.class.clone());
@@ -437,7 +444,8 @@ fn font(t: &crate::theme::Theme, px: f32, strong: bool) -> luneo_render::Font {
 }
 
 /// Draws a scene; `map` turns world into surface coordinates at scale `s`. `breathe` 0…1.
-pub fn draw(c: &mut Canvas, t: &crate::theme::Theme, sc: &Scene, map: &dyn Fn(f32, f32) -> (f32, f32), s: f32, breathe: f32) {
+/// `screen` is the surface's size: signs stay inside it.
+pub fn draw(c: &mut Canvas, t: &crate::theme::Theme, sc: &Scene, map: &dyn Fn(f32, f32) -> (f32, f32), s: f32, breathe: f32, screen: (f32, f32)) {
     let tiled: Vec<&Win> = sc.wins.iter().filter(|w| !w.floating).collect();
     // Path through the windows in the order they came.
     let mut ordered = tiled.clone();
@@ -483,41 +491,50 @@ pub fn draw(c: &mut Canvas, t: &crate::theme::Theme, sc: &Scene, map: &dyn Fn(f3
             }
         }
     }
-    // Signs.
+    // Signs: only under agents (other windows carry their pill), below the window, above it
+    // when the screen ends there, never outside the screen.
     for w in &tiled {
-        let (sx, sy) = map(w.x + 6.0, w.y + w.h + 34.0);
-        let room = (w.w - 12.0) * s;
         let (dot, state) = match w.agent {
-            Some(Phase::NeedsYou) => (t.accent, "waiting for you"),
+            Some(Phase::NeedsYou) => (t.accent, "needs you"),
             Some(Phase::Working) => (BLUE, "working"),
             Some(Phase::Done) => (GREEN, "done"),
             Some(Phase::Other) => (t.muted, "running"),
-            None => (t.faint, ""),
+            None => continue,
         };
-        // On a glow the sign gets a dark backing, or its colours drown.
-        if matches!(w.agent, Some(Phase::NeedsYou | Phase::Working)) {
-            let f1 = font(t, 22.0 * s, true);
-            let tw = c.text(-10000.0, 0.0, &format!("{} · {state}", w.title), f1, t.text);
-            let lw = c.text(-10000.0, 0.0, &w.detail, font(t, 17.0 * s, false), t.text).min(room);
-            let bw = (tw + 44.0 * s).max(lw + 24.0 * s).min(room + 24.0 * s);
-            c.rrect(sx - 12.0 * s, sy - 22.0 * s, bw, 76.0 * s, 12.0 * s, Rgba(10, 11, 15, 200));
-        }
-        let r = 6.0 * s;
-        c.rrect(sx, sy - r, 2.0 * r, 2.0 * r, r, dot);
         let f1 = font(t, 22.0 * s, true);
-        let title = crate::panel::fit(c, &w.title, f1, room * 0.55);
-        let tw = c.text(sx + 22.0 * s, sy, &title, f1, t.text);
-        if !state.is_empty() {
-            c.text(sx + 22.0 * s + tw, sy, &format!(" · {state}"), font(t, 22.0 * s, false), dot);
+        let f2 = font(t, 17.0 * s, false);
+        let pad = 12.0 * s;
+        let room = ((w.w - 12.0) * s).min(screen.0 - 4.0 * pad);
+        if room < 120.0 * s {
+            continue;
         }
-        let mut line = w.detail.clone();
-        if !w.since.is_empty() {
-            line = if line.is_empty() { w.since.clone() } else { format!("{line} · {}", w.since) };
-        }
-        if !line.is_empty() {
-            let f2 = font(t, 17.0 * s, false);
-            let l = crate::panel::fit(c, &line, f2, room);
-            c.text(sx, sy + 30.0 * s, &l, f2, t.muted);
+        let head = format!(" · {}", w.title);
+        let tw = c.text(-10000.0, 0.0, state, f1, dot) + c.text(-10000.0, 0.0, &head, f2, t.muted);
+        let lw = if w.detail.is_empty() { 0.0 } else { c.text(-10000.0, 0.0, &w.detail, f2, t.text) };
+        let bw = (22.0 * s + tw).max(lw).min(room) + 2.0 * pad;
+        let bh = if w.detail.is_empty() { 44.0 } else { 74.0 } * s;
+        let (wx, wy0) = map(w.x + 6.0, w.y);
+        let (_, wy1) = map(w.x, w.y + w.h);
+        // The box's top edge: under the window, else over it.
+        let top = if wy1 + 12.0 * s + bh <= screen.1 {
+            wy1 + 12.0 * s
+        } else if wy0 - 12.0 * s - bh >= 0.0 {
+            wy0 - 12.0 * s - bh
+        } else {
+            continue;
+        };
+        let left = wx.clamp(pad, (screen.0 - bw - pad).max(pad));
+        // A dark backing: readable on stars, nebula and glow alike.
+        c.rrect(left, top, bw, bh, 12.0 * s, Rgba(10, 11, 15, 190));
+        let (sx, sy) = (left + pad, top + 28.0 * s);
+        let r = 6.0 * s;
+        c.rrect(sx, sy - r - 1.0 * s, 2.0 * r, 2.0 * r, r, dot);
+        let x = c.text(sx + 22.0 * s, sy, state, f1, dot);
+        let hl = crate::panel::fit(c, &head, f2, (room - 22.0 * s - x).max(0.0));
+        c.text(sx + 22.0 * s + x, sy, &hl, f2, t.muted);
+        if !w.detail.is_empty() {
+            let l = crate::panel::fit(c, &w.detail, f2, room);
+            c.text(sx, sy + 30.0 * s, &l, f2, t.text);
         }
     }
     // The board: notes, then the list under them.
@@ -678,7 +695,7 @@ fn paint_all_inner(app: &mut App) {
             if let Some(k) = &sky {
                 k.paint(c, w, h);
             }
-            draw(c, &t, &sc, &|x, y| (x, y), 1.0, breathe);
+            draw(c, &t, &sc, &|x, y| (x, y), 1.0, breathe, (w, h));
             Default::default()
         });
     }
@@ -888,7 +905,7 @@ pub fn paint_shifted(app: &mut App, out: &str, sc: &Scene, dx: f32, dy: f32) {
         if let Some(k) = &sky {
             k.paint(c, w, h);
         }
-        draw(c, &t, &moved, &|x, y| (x, y), 1.0, breathe);
+        draw(c, &t, &moved, &|x, y| (x, y), 1.0, breathe, (w, h));
         Default::default()
     });
 }
