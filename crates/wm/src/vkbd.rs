@@ -30,7 +30,7 @@ use crate::state::Wm;
 #[derive(Default)]
 pub struct Vkbds {
     boards: HashMap<ObjectId, Board>,
-    ledger: Ledger<WlKeyboard>,
+    ledger: Ledger<WlKeyboard, ObjectId>,
 }
 
 /// One virtual keyboard: its keymap and its last modifiers (serialized for that keymap).
@@ -40,41 +40,61 @@ struct Board {
     mods: [u32; 4],
 }
 
-/// Which wl_keyboards hold a virtual keyboard's keymap instead of the seat's (by keymap id).
-/// A wl_keyboard not listed holds the seat's keymap: Smithay sends that one to every new one.
-pub struct Ledger<K> {
-    given: Vec<(K, u64)>,
+/// Which wl_keyboards hold a virtual keyboard's keymap instead of the seat's: the keymap id
+/// (None: some virtual keymap, state unknown, resend before the next virtual key) and the board
+/// that sent it. A wl_keyboard not listed holds the seat's keymap: Smithay sends that one to
+/// every new one.
+pub struct Ledger<K, B> {
+    given: Vec<(K, Option<u64>, B)>,
 }
 
-impl<K> Default for Ledger<K> {
+impl<K, B> Default for Ledger<K, B> {
     fn default() -> Self {
         Ledger { given: Vec::new() }
     }
 }
 
-impl<K: PartialEq> Ledger<K> {
-    /// `kbd` is about to get keys with keymap `id`: whether the keymap must be sent first.
-    pub fn give(&mut self, kbd: K, id: u64) -> bool {
-        match self.given.iter_mut().find(|(k, _)| *k == kbd) {
-            Some((_, held)) if *held == id => false,
-            Some((_, held)) => {
-                *held = id;
-                true
+impl<K: PartialEq, B: PartialEq> Ledger<K, B> {
+    /// Whether `kbd` must get keymap `id` (and its modifiers) before a key of that keymap.
+    pub fn needs(&self, kbd: &K, id: u64) -> bool {
+        !self.given.iter().any(|(k, held, _)| k == kbd && *held == Some(id))
+    }
+
+    /// `kbd` got keymap `id` from `board` (after a successful send).
+    pub fn held(&mut self, kbd: K, id: u64, board: B) {
+        match self.given.iter_mut().find(|(k, _, _)| *k == kbd) {
+            Some(e) => {
+                e.1 = Some(id);
+                e.2 = board;
             }
-            None => {
-                self.given.push((kbd, id));
-                true
-            }
+            None => self.given.push((kbd, Some(id), board)),
+        }
+    }
+
+    /// The keyboards for which `pred` holds keep a virtual keymap but get it (and its modifiers)
+    /// again before the next virtual key: a failed send, or a focus change (`enter` sent the
+    /// seat's modifiers, which the client reads with the virtual keymap).
+    pub fn unsure(&mut self, pred: impl Fn(&K) -> bool) {
+        for e in self.given.iter_mut().filter(|e| pred(&e.0)) {
+            e.1 = None;
         }
     }
 
     /// The wl_keyboards that need the seat's keymap again (before a real key); they hold it after.
     pub fn take_back(&mut self) -> Vec<K> {
-        self.given.drain(..).map(|(k, _)| k).collect()
+        self.given.drain(..).map(|(k, _, _)| k).collect()
+    }
+
+    /// Those that hold `board`'s keymap, when it goes away: the seat's keymap again, so no
+    /// modifier of the dead board stays held and a board with the same keymap sends it anew.
+    pub fn take_back_board(&mut self, board: &B) -> Vec<K> {
+        let (back, keep) = self.given.drain(..).partition(|(_, _, b)| b == board);
+        self.given = keep;
+        back.into_iter().map(|(k, _, _)| k).collect()
     }
 
     fn retain(&mut self, keep: impl Fn(&K) -> bool) {
-        self.given.retain(|(k, _)| keep(k));
+        self.given.retain(|(k, _, _)| keep(k));
     }
 }
 
@@ -90,57 +110,83 @@ fn keymap_id(text: &str) -> u64 {
     h.finish()
 }
 
+/// Largest keymap luneo-wm reads (a full keymap is ~100 KiB).
+const MAX_KEYMAP: u32 = 4 << 20;
+
+/// The keymap text: `size` bytes from the start of the client's file, up to the first NUL. Read,
+/// not mapped: a size past the end of the file (or a file shrunk later) would be SIGBUS in a
+/// mapping; here it is an error.
+fn read_keymap(file: &std::fs::File, size: u32) -> Result<String, String> {
+    use std::os::unix::fs::FileExt;
+    if size == 0 || size > MAX_KEYMAP {
+        return Err(format!("keymap size {size} refused"));
+    }
+    let mut buf = vec![0u8; size as usize];
+    file.read_exact_at(&mut buf, 0).map_err(|e| format!("keymap not readable ({size} bytes): {e}"))?;
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    buf.truncate(end);
+    String::from_utf8(buf).map_err(|_| "keymap is not UTF-8".to_string())
+}
+
 fn load_keymap(format: u32, fd: OwnedFd, size: u32) -> Option<(KeymapFile, u64)> {
     if format != KeymapFormat::XkbV1 as u32 {
         eprintln!("luneo-wm: virtual keyboard: unsupported keymap format {format}");
         return None;
     }
-    let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
-    // SAFETY: the fd is mapped read-only for the length the client gave.
-    let keymap = unsafe {
-        xkb::Keymap::new_from_fd(&context, fd, size as usize, xkb::KEYMAP_FORMAT_TEXT_V1, xkb::KEYMAP_COMPILE_NO_FLAGS)
-    };
-    match keymap {
-        Ok(Some(k)) => Some((KeymapFile::new(&k), keymap_id(&k.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1)))),
-        Ok(None) => {
-            eprintln!("luneo-wm: virtual keyboard: invalid keymap");
-            None
-        }
+    let text = match read_keymap(&std::fs::File::from(fd), size) {
+        Ok(t) => t,
         Err(e) => {
-            eprintln!("luneo-wm: virtual keyboard: keymap not readable: {e}");
+            eprintln!("luneo-wm: virtual keyboard: {e}");
+            return None;
+        }
+    };
+    let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+    match xkb::Keymap::new_from_string(&context, text, xkb::KEYMAP_FORMAT_TEXT_V1, xkb::KEYMAP_COMPILE_NO_FLAGS) {
+        Some(k) => Some((KeymapFile::new(&k), keymap_id(&k.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1)))),
+        None => {
+            eprintln!("luneo-wm: virtual keyboard: invalid keymap");
             None
         }
     }
 }
 
-/// The focused client's wl_keyboards, each with `board`'s keymap (sent first where it lacks it,
-/// with the board's modifiers after it: a new keymap resets the client's state). `true`: sent now.
+/// The focused client's wl_keyboards that hold `board`'s keymap, sending it first where it lacks
+/// it, with the board's modifiers after it (a new keymap resets the client's state). `true`: sent
+/// now. A keyboard whose keymap could not be sent is left out (its keys would be misread).
 fn focused_kbds(wm: &mut Wm, board: &ObjectId) -> Vec<(WlKeyboard, bool)> {
     let keyboard = wm.seat.get_keyboard().expect("seat keyboard");
     let Some(client) = keyboard.current_focus().and_then(|s| s.client()) else { return Vec::new() };
     let kbds: Vec<WlKeyboard> = keyboard.client_keyboards(&client).collect();
     let Some(b) = wm.vkbd.boards.get(board) else { return Vec::new() };
-    wm.vkbd.ledger.retain(|k| k.is_alive());
-    kbds.into_iter()
-        .map(|kbd| {
-            let fresh = wm.vkbd.ledger.give(kbd.clone(), b.id);
-            if fresh {
-                if let Err(e) = b.keymap.send(&kbd) {
-                    eprintln!("luneo-wm: virtual keyboard: keymap not sent: {e}");
-                }
+    let ledger = &mut wm.vkbd.ledger;
+    ledger.retain(|k| k.is_alive());
+    let mut out = Vec::new();
+    for kbd in kbds {
+        if !ledger.needs(&kbd, b.id) {
+            out.push((kbd, false));
+            continue;
+        }
+        match b.keymap.send(&kbd) {
+            Ok(()) => {
+                ledger.held(kbd.clone(), b.id, board.clone());
                 let [d, l, k, g] = b.mods;
                 kbd.modifiers(SERIAL_COUNTER.next_serial().into(), d, l, k, g);
+                out.push((kbd, true));
             }
-            (kbd, fresh)
-        })
-        .collect()
+            Err(e) => {
+                eprintln!("luneo-wm: virtual keyboard: keymap not sent: {e}");
+                // Whatever it held before (seat's or a virtual keymap) it still holds.
+                ledger.unsure(|k| *k == kbd);
+            }
+        }
+    }
+    out
 }
 
-/// Before a real key: every wl_keyboard holding a virtual keymap gets the seat's keymap back,
-/// the focused client's ones with the seat's modifiers (as Smithay does on a keymap change).
-pub fn seat_keymap_back(wm: &mut Wm) {
-    wm.vkbd.ledger.retain(|k| k.is_alive());
-    let kbds = wm.vkbd.ledger.take_back();
+/// The seat's keymap to `kbds` (they held a virtual one), the focused client's ones with the
+/// seat's modifiers (as Smithay does on a keymap change).
+fn seat_keymap_to(wm: &mut Wm, kbds: Vec<WlKeyboard>) {
+    let kbds: Vec<WlKeyboard> = kbds.into_iter().filter(|k| k.is_alive()).collect();
     if kbds.is_empty() {
         return;
     }
@@ -153,10 +199,13 @@ pub fn seat_keymap_back(wm: &mut Wm) {
     let mods = keyboard.modifier_state().serialized;
     let focus = keyboard.current_focus().and_then(|s| s.client()).map(|c| c.id());
     for kbd in kbds {
+        // A failed send (no temporary file for an old wl_keyboard) is only logged: rare, and the
+        // keyboard is then no longer tracked.
         if let Err(e) = seat_map.send(&kbd) {
             eprintln!("luneo-wm: seat keymap not sent: {e}");
+            continue;
         }
-        if kbd.client().map(|c| c.id()) == focus && focus.is_some() {
+        if focus.is_some() && kbd.client().map(|c| c.id()) == focus {
             kbd.modifiers(
                 SERIAL_COUNTER.next_serial().into(),
                 mods.depressed,
@@ -166,6 +215,20 @@ pub fn seat_keymap_back(wm: &mut Wm) {
             );
         }
     }
+}
+
+/// Before a real key: every wl_keyboard holding a virtual keymap gets the seat's keymap back.
+pub fn seat_keymap_back(wm: &mut Wm) {
+    let kbds = wm.vkbd.ledger.take_back();
+    seat_keymap_to(wm, kbds);
+}
+
+/// Keyboard focus moved to `client`: its `enter` carried the seat's modifiers, which a keyboard
+/// holding a virtual keymap reads with that keymap; the next virtual key resends keymap and
+/// modifiers there.
+pub fn focus_changed(wm: &mut Wm, client: Option<&Client>) {
+    let Some(id) = client.map(|c| c.id()) else { return };
+    wm.vkbd.ledger.unsure(|k| k.client().is_some_and(|c| c.id() == id));
 }
 
 impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Wm>> for Wm {
@@ -185,8 +248,8 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Wm>> for Wm {
         let id = resource.id();
         match request {
             R::Keymap { size: 0, .. } => {
-                // xkbcommon's new_from_fd hands `size - 1` to libxkbcommon: an empty keymap panics
-                // (debug) or reads past the mapping (release). Ignored, like an invalid keymap.
+                // Ignored like an invalid keymap (read_keymap refuses it too), with the sender's pid:
+                // seen in the wm guest's lock tests, client unknown (b-03).
                 let pid = client.get_credentials(dh).map(|c| c.pid).unwrap_or(0);
                 eprintln!("luneo-wm: empty virtual keyboard keymap from pid {pid} ignored");
             }
@@ -225,7 +288,10 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Wm>> for Wm {
     }
 
     fn destroyed(wm: &mut Wm, _client: ClientId, resource: &ZwpVirtualKeyboardV1, _data: &VirtualKeyboardUserData<Wm>) {
-        wm.vkbd.boards.remove(&resource.id());
+        let id = resource.id();
+        wm.vkbd.boards.remove(&id);
+        let kbds = wm.vkbd.ledger.take_back_board(&id);
+        seat_keymap_to(wm, kbds);
     }
 }
 
@@ -248,24 +314,80 @@ mod tests {
         assert!(!dropped_while_locked(&R::Destroy));
     }
 
+    /// Gives keymap `id` from `board` where needed, like focused_kbds: whether it was sent.
+    fn give(l: &mut Ledger<&'static str, u8>, kbd: &'static str, id: u64, board: u8) -> bool {
+        let send = l.needs(&kbd, id);
+        if send {
+            l.held(kbd, id, board);
+        }
+        send
+    }
+
     /// A-04: a wl_keyboard created after another one got a virtual keymap holds the seat's keymap;
     /// a virtual keyboard with that same keymap must still send it there before its first key.
     #[test]
     fn every_keyboard_gets_the_virtual_keymap_before_its_first_key() {
         let mut l = Ledger::default();
-        assert!(l.give("kitty1", 7), "first key: keymap first");
-        assert!(!l.give("kitty1", 7), "same keymap again: no resend");
+        assert!(give(&mut l, "kitty1", 7, 1), "first key: keymap first");
+        assert!(!give(&mut l, "kitty1", 7, 1), "same keymap again: no resend");
         // A new client's wl_keyboard (Smithay sent it the seat's keymap), same virtual keymap.
-        assert!(l.give("kitty2", 7));
+        assert!(give(&mut l, "kitty2", 7, 1));
         // A second virtual keyboard with another keymap, then the first one again.
-        assert!(l.give("kitty2", 9));
-        assert!(l.give("kitty2", 7));
+        assert!(give(&mut l, "kitty2", 9, 2));
+        assert!(give(&mut l, "kitty2", 7, 1));
         // A real key: both get the seat's keymap back, the next virtual key resends.
         let mut back = l.take_back();
         back.sort();
         assert_eq!(back, ["kitty1", "kitty2"]);
         assert!(l.take_back().is_empty());
-        assert!(l.give("kitty1", 7));
+        assert!(give(&mut l, "kitty1", 7, 1));
+    }
+
+    /// Review 1: a board that goes away takes its keymap (and held modifiers) along; a new board
+    /// with the identical keymap (luneod after a restart) sends keymap and modifiers again.
+    #[test]
+    fn a_destroyed_board_gives_the_seat_keymap_back() {
+        let mut l = Ledger::default();
+        give(&mut l, "kitty1", 7, 1);
+        give(&mut l, "kitty2", 9, 2);
+        assert_eq!(l.take_back_board(&1), ["kitty1"]);
+        assert!(l.needs(&"kitty1", 7));
+        assert!(!l.needs(&"kitty2", 9), "the other board's keyboard is untouched");
+        assert!(give(&mut l, "kitty1", 7, 3));
+    }
+
+    /// Review 2 and 3: after a focus change (or a failed send) the keyboard still holds a virtual
+    /// keymap, gets it again before the next virtual key and the seat's one before a real key.
+    #[test]
+    fn unsure_keyboards_get_the_keymap_again() {
+        let mut l = Ledger::default();
+        give(&mut l, "kitty1", 7, 1);
+        give(&mut l, "kitty2", 7, 1);
+        l.unsure(|k| *k == "kitty1");
+        assert!(l.needs(&"kitty1", 7));
+        assert!(!l.needs(&"kitty2", 7));
+        let mut back = l.take_back();
+        back.sort();
+        assert_eq!(back, ["kitty1", "kitty2"], "still taken back before a real key");
+        // A keyboard never given anything stays untracked when a send to it fails.
+        l.unsure(|k| *k == "kitty3");
+        assert!(l.take_back().is_empty());
+    }
+
+    /// Review 4: a size past the end of the file is an error, not SIGBUS; text ends at the NUL.
+    #[test]
+    fn keymap_sizes_past_the_file_are_refused() {
+        use std::io::Write;
+        let path = std::env::temp_dir().join(format!("luneo-wm-vkbd-test-{}", std::process::id()));
+        let mut f = std::fs::File::create(&path).unwrap();
+        f.write_all(b"xkb_keymap {}\0").unwrap();
+        let f = std::fs::File::open(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(read_keymap(&f, 14).unwrap(), "xkb_keymap {}");
+        assert_eq!(read_keymap(&f, 5).unwrap(), "xkb_k");
+        assert!(read_keymap(&f, 4096).is_err(), "size past the end of the file");
+        assert!(read_keymap(&f, 0).is_err());
+        assert!(read_keymap(&f, MAX_KEYMAP + 1).is_err());
     }
 
     #[test]
