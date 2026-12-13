@@ -113,9 +113,14 @@ restored, outputs are rescanned (one may have changed meanwhile) and every outpu
 ## Privileged clients
 
 The virtual keyboard (`zwp_virtual_keyboard_manager_v1`, typing as the user) is only offered to
-luneod: a client whose process runs the `luneod` binary (`/proc/PID/exe`,
-`crates/wm/src/privileged.rs`). `LUNEO_WM_VKBD_ANY=1` opens it to every client (tests with
-wtype; `WM_ENV=LUNEO_WM_VKBD_ANY=1 scripts/wm-guest.sh start`).
+luneod (`crates/wm/src/privileged.rs`): the client's process runs a binary named `luneod`
+(`/proc/PID/exe`) and was started as luneod: it lives in the cgroup of `luneod.service`,
+`luneod-dev.service` or the wm guest's `luneo-wm-guest[-N].service`, or it is luneo-wm's own
+child (`--exec luneod`). A copied or symlinked binary run by hand is refused (tested: wtype
+renamed to luneod). What remains: a process of the same user can edit the user unit or ptrace
+luneod, as on any desktop that trusts its user; the pid is the one at connect time
+(SO_PEERCRED; wayland-server exposes no pidfd). `LUNEO_WM_VKBD_ANY=1` opens it to every client
+(tests with wtype; `WM_ENV=LUNEO_WM_VKBD_ANY=1 scripts/wm-guest.sh start`).
 
 ## Test beds
 
