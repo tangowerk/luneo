@@ -175,6 +175,7 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
     let mpris = Path::new("/etc/mpv/scripts/mpris.so").exists() || Path::new("/usr/lib/mpv-mpris/mpris.so").exists();
     push("mpv-mpris", "Programs", "mpv-mpris", "music in the media row, media keys", opt(mpris), String::new(), Some("mpv-mpris"));
     push("yt-dlp", "Programs", "yt-dlp", "music mode search", opt(has("yt-dlp")), String::new(), Some("yt-dlp"));
+    push("pdftoppm", "Programs", "poppler", "PDFs in the chats media viewer", opt(has("pdftoppm") && has("pdfinfo")), String::new(), Some("poppler"));
     push("claude", "Programs", "Claude Code", "the panel AI and agents", opt(has("claude")), if has("claude") { String::new() } else { "see claude.ai/code".into() }, None);
     if has("claude") {
         let (level, detail) = match crate::claude::mcp_command() {

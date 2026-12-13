@@ -33,6 +33,7 @@ optdepends=(
   'hyprsunset: nightlight when Hyprland'"'"'s colour control is taken'
   'claude-code: the panel AI and agent awareness through Claude Code'
   'fastflowlm: dictation, speech to text on the NPU (luneo-stt.service)'
+  'poppler: PDFs shown in the chats media viewer (pdftoppm)'
   'gnome-keyring: Secret Service for AI provider keys and the WhatsApp store key (KeePassXC or oo7 work too)'
 )
 conflicts=(luneo-git)

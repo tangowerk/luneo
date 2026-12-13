@@ -109,8 +109,15 @@ own chat only, SIGTERM stops.
   videos and audio played by ffmpeg (`-re`, frames as raw RGBA at exactly the drawn physical size on
   a pipe → `put_image` under one key; sound via `-f pulse`; ffprobe first for size, duration, audio).
   Space pauses (SIGSTOP/SIGCONT), Shift+←/→ and clicks on the track seek (restart with `-ss`), ←/→
-  step through the chat's media, Esc/backdrop closes. Documents still open outside. Closing the panel
-  or leaving the mode stops playback. introspect `.whatsapp.viewer`.
+  step through the chat's media, Esc/backdrop closes. Closing the panel or leaving the mode stops
+  playback. introspect `.whatsapp.viewer` (`doc`: pages/total/page, lines/top, or `outside`).
+- Documents (2026-12-13): PDFs show inline as pages (poppler's `pdfinfo` + `pdftoppm -png -scale-to
+  1600`, the first 40 pages, into `$XDG_RUNTIME_DIR/luneo-docview-<pid>`, removed when the viewer
+  closes or moves on; ↑/↓ PgUp/PgDn Home/End turn pages). Text files (`.txt` from a `text/*` mime,
+  or by name: md csv log json xml yaml ini toml; up to 512 KB, UTF-8) show as a scrolling sheet.
+  Everything else (docx, zip …) shows its name and "no preview"; Enter hands it to another app
+  (xdg-open), never on its own. Demo: the Hausverwaltung chat has a 2-page PDF (made by luneo-wa
+  itself), a text file and a .docx.
 - Demo: luneo-wa `--demo` makes an ffmpeg test pattern for images and a silent 6 s test video. Guest
   sound goes to the user's real PipeWire (the espeak voice message is audible).
 
@@ -208,17 +215,57 @@ the same chat, prefixed `luneo:` (so its answers never trigger again). chatctl.r
   volume/mute/media there: the guest's audio is the host's PipeWire and internal actions are not
   guest-blocked.
 
-## Encryption at rest (deferred, 2026-12-11)
-- Checked: the disk has no LUKS and the system runs no Secret Service (gnome-keyring is not installed
-  since the 2026-12-04 reinstall). A key file next to the store would protect nothing.
-- Works technically: `libsqlite3-sys` feature `bundled-sqlcipher` (unifies with whatsapp-rust's store),
-  `SqliteDatabaseConfig.connection_init` keys the session store's connections (`PRAGMA key` first),
-  `sqlcipher_export` converts a plain store in place (prototype tested, then removed).
-- KC deferred it. Decided for later: without an unlocked keyring WhatsApp keeps running unencrypted and
-  Setup warns visibly; once a keyring exists the store is converted automatically. Needs gnome-keyring
-  plus `pam_gnome_keyring` in greetd's PAM (system-requirements), also useful for B-120's API keys.
+## Encryption at rest (built 2026-12-13, decided 2026-12-11)
+- Both stores are SQLCipher databases (`libsqlite3-sys` feature `bundled-sqlcipher`, one copy for
+  rusqlite and whatsapp-rust's diesel store; links the system libcrypto luneo-wa used already, no new
+  package). `chats.db` gets `PRAGMA key` right after opening; `session.db` through
+  `SqliteDatabaseConfig::with_connection_init` (every pooled connection, before the store's pragmas).
+  Raw 256-bit key (`x'…'`), no KDF, so pooled connections open fast. crates/wa/src/crypt.rs.
+- The key: 32 random bytes (getrandom) as hex, made by luneo-wa the first time it starts with an
+  unlocked Secret Service, stored there as "luneo: WhatsApp store" (`service=luneo whatsapp=store-key`).
+  luneo-wa reads it itself (blocking D-Bus before the store opens); it never appears in a log or error.
+- Start (`open_stores`), per store: missing → created keyed when there is a key; opens with the key →
+  keyed; opens plain and there is a key → converted; opens plain without a key → stays plain; opens
+  neither way → "locked" (an encrypted store whose key is unavailable).
+- Conversion (`crypt::convert`): WAL checkpoint (TRUNCATE), row counts per table, `ATTACH … KEY` a
+  temporary `<store>.enc-tmp`, `sqlcipher_export`, `user_version` copied; the copy is verified (opens
+  with the key, same row counts, does not open plain), fsynced, then renamed over the plain file (the
+  directory fsynced). A crash before the rename leaves the plain store and a leftover temp file, which
+  the next start removes before converting again; after the rename the store is encrypted. Tested with
+  kill -9 in the middle (`LUNEO_WA_TEST_CONVERT_PAUSE_MS` pauses before the verify).
+- Without an unlocked keyring WhatsApp runs plain; Setup → WhatsApp "Stored chats" shows "not
+  encrypted" in the warning colour with the reason (keyring locked / none found / error). Once a
+  keyring is there, the next start converts.
+- Encrypted store, keyring locked or key gone: status `store_locked` (Account row "waiting for your
+  keyring", Stored chats "locked"), nothing opens, no network. luneo-wa asks the keyring every 30 s;
+  with the key it exits with code 75 and luneod starts it again at once (not counted as a crash).
+- Unlink: the device is logged out, the store files (also leftovers and demo media) and the key item
+  are deleted. The next link makes a new key.
+- Not encrypted: downloaded media and thumbnails (`media/`, `thumbs/`), voice clips in
+  `~/.cache/luneo/voice/`; they stay 0600 in a 0700 dir. Deleted plain pages may survive on disk
+  after the conversion (no LUKS).
+- Status: luneo-wa's `status` carries `store {encrypted, on_disk, keyring, locked, converted,
+  error}`; introspect `.whatsapp.store`, `.setup.whatsapp.storage`. `luneo doctor`: keyring (running,
+  default collection locked; checked with `busctl list` + `get-property`, never activated),
+  keyring-pam (`pam_gnome_keyring` in `/etc/pam.d/greetd`), whatsapp-store. Report only.
+- Guest tests: `LUNEO_WA_DEMO_STORE=1` in GUEST_ENV makes the demo keep its chats in files and create
+  a real session store, keyed like the real one. The demo asks a keyring only inside a guest whose
+  session bus is the guest's own (`LUNEO_GUEST` set and the bus address contains `luneo-guest`).
+  `scripts/fake-secret-service.py --bus unix:path=$G/bus --state F.json` serves a fake keyring on
+  that bus (state file re-read on every call: `locked`, `default`, items). Start it before luneo-wa:
+  the guest bus otherwise D-Bus-activates the user's gnome-keyring (`--start`, times out after 5 s).
 
 ## Tests
+- Encryption (2026-12-13, guest c): plain demo store → fake keyring locked (plain, warning) → unlocked
+  + restart (both stores converted, 9 chats / 141 messages intact) → restart (opens encrypted) →
+  locked (`store_locked`) → unlocked (restart after ≤ 30 s by itself) → unlink (files and key gone) →
+  link with a locked keyring (plain) → no default keyring (`absent`, plain) → unlocked (converted).
+  kill -9 during the conversion: plain store intact, leftover removed, converted on the next start.
+  No Secret Service at all (own bus without activation): `absent`, plain.
+- Dictation into the chat input (2026-12-13): `LUNEO_DICTATE_FILE`, chat open with the input focused,
+  `luneo run dictate.start`: the text lands in the draft at the cursor (36 characters), a second
+  dictation appends with a space; nothing is sent (the auto-send of `[dictation] send` only applies
+  to the search/AI field).
 - Guest: `GUEST_ENV="LUNEO_WA_DEMO_UNLINKED=1" scripts/guest.sh start`, then `luneo panel show
   setup`, `panel.type 'keys="whatsapp<enter><down><enter><enter>"'`, `luneo wait 'whatsapp.qr > 0'`,
   `luneo wait 'whatsapp.status == connected'`. Chats: `luneo panel show chats`,
@@ -227,9 +274,23 @@ the same chat, prefixed `luneo:` (so its answers never trigger again). chatctl.r
 - Real account: only `scripts/wa-selftest.py` (own chat, counts only), run by KC.
 
 ## Open
-- Encryption at rest: whatsapp-rust's SqliteStore has no key hook; files are 0600 in a 0700 dir.
-- On-demand history for chats older than the initial sync.
-- Group sender names come from push names/address book; LID-only senders may show a number.
+- On-demand history for chats older than the initial sync (only chats with at least one stored
+  message can ask the phone, see "Older messages from the phone").
+
+## Group senders known only by a LID (2026-12-13)
+- WhatsApp addresses many group senders by LID (`…@lid`), not by phone number. A name comes, in
+  this order, from the address book (contacts, app state), push names (history and live messages),
+  any alias of the LID (LID↔PN from history mappings, `sender_alt` of live messages); then the phone
+  number of the LID or an alias.
+- Still unknown LIDs of a group are resolved by luneo-wa (`resolve_lids`): first whatsapp-rust's
+  local LID↔PN mapping (`Client::get_lid_pn_entry`), then once per group and session its member
+  list (`groups().fetch_metadata`: participants carry LID and phone number). Triggered by a live
+  message from an unknown LID and by opening the group. The journal logs counts only.
+- Whoever stays unknown shows as "Member XY": two characters from a hash of the LID, stable, so
+  two unknown members stay apart; the LID itself never shows. The chat list preview keeps the
+  whole label (first names elsewhere).
+- Demo: the group "Familie" has a LID sender aliased to a contact (shows "Mara"), one with a push
+  name ("Tante Ruth") and one unknown ("Member Y6").
 
 ## Reply drafts with confirmation (M17b, B-117)
 
