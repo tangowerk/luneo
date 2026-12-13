@@ -495,8 +495,12 @@ fn run(opts: Opts) -> Result<String, String> {
     let stream = pw::stream::StreamRc::new(
         core,
         "luneo-cast",
+        // A stream, not a Video/Source device: WirePlumber picks its default video source (what
+        // a camera app opens without asking) among Video/Source nodes only, and a screen must
+        // never become that. Portal clients link to the node by id (a defined target), which
+        // works for streams too.
         pw::properties::properties! {
-            *pw::keys::MEDIA_CLASS => "Video/Source",
+            *pw::keys::MEDIA_CLASS => "Stream/Output/Video",
             *pw::keys::MEDIA_TYPE => "Video",
             *pw::keys::MEDIA_CATEGORY => "Source",
             *pw::keys::MEDIA_ROLE => "Screen",
