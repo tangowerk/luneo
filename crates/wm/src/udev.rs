@@ -506,7 +506,13 @@ fn resume(wm: &mut Wm) {
     }
     // Outputs may have changed while away.
     scan(wm);
-    // Keys held when we left are up by now.
+    // Keys held when we left (Ctrl+Alt of Ctrl+Alt+Fn) are up by now: release them, so no
+    // modifier sticks (to the focus as well, which saw them go down).
+    let keyboard = wm.seat.get_keyboard().expect("seat keyboard");
+    let time = wm.start.elapsed().as_millis() as u32;
+    for k in keyboard.pressed_keys() {
+        crate::input::key(wm, k.raw(), smithay::backend::input::KeyState::Released, time);
+    }
     wm.suppressed.clear();
     wm.schedule_redraw();
 }
