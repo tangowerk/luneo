@@ -1,0 +1,455 @@
+//! luneo-wm's own sections of luneo.toml (W8, docs/w8-luneo-wm.md "Config"):
+//!
+//! - `[[output]]`: one entry per monitor (connector name or `desc:<make model serial>`), its mode,
+//!   position in the logical layout, scale, VRR and whether it is used at all.
+//! - `[input]`: the XKB keymap and key repeat.
+//! - `[look]`: gaps, rounded corners, dimming behind modal dialogs, fading.
+//! - `[[window_rule]]`: windows matched by app_id/class and title (regexes, whole string) get an
+//!   island, an output, fullscreen, floating or a size.
+//!
+//! luneo-wm reads these sections itself (it works without luneod); luneod writes them (Setup, the
+//! migration from `[hypr]`). Only these four sections are read: every other section of the file is
+//! ignored, an unknown key inside one of them is an error naming the key and its line.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+
+use serde::de::{self, Deserializer};
+use serde::{Deserialize, Serialize, Serializer};
+
+/// The four sections. Missing sections and keys take their defaults.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct WmConfig {
+    #[serde(default, rename = "output", skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<Output>,
+    #[serde(default)]
+    pub input: Input,
+    #[serde(default)]
+    pub look: Look,
+    #[serde(default, rename = "window_rule", skip_serializing_if = "Vec::is_empty")]
+    pub window_rules: Vec<WindowRule>,
+}
+
+/// `[[output]]`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Output {
+    /// Connector ("eDP-1", "DP-2") or "desc:<make model serial>" (a prefix of it is enough, as in
+    /// Hyprland), see [`output_matches`].
+    pub name: String,
+    /// "WxH" or "WxH@Hz"; none: the monitor's preferred mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
+    /// "XxY" in logical pixels of the layout (negative allowed); none: placed automatically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<Position>,
+    /// none: luneo-wm picks one.
+    #[serde(default, deserialize_with = "opt_number", skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f64>,
+    #[serde(default)]
+    pub vrr: Vrr,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Vrr {
+    Off,
+    On,
+    /// Only while a window is fullscreen (games): luneo's Hyprland default (`misc.vrr = 2`).
+    #[default]
+    Fullscreen,
+}
+
+/// `[input]`: empty strings leave the value to libxkbcommon (XKB_DEFAULT_* or its built-in "us").
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Input {
+    pub kb_layout: String,
+    pub kb_variant: String,
+    pub kb_options: String,
+    pub kb_model: String,
+    /// Repeats per second.
+    pub repeat_rate: u32,
+    /// Milliseconds before a held key repeats.
+    pub repeat_delay: u32,
+}
+
+impl Default for Input {
+    /// luneo's Hyprland defaults (assets/hypr/defaults.toml `[hypr.input]`).
+    fn default() -> Self {
+        Input { kb_layout: String::new(), kb_variant: String::new(), kb_options: String::new(), kb_model: String::new(), repeat_rate: 40, repeat_delay: 250 }
+    }
+}
+
+/// `[look]`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Look {
+    /// Pixels between two windows.
+    pub gap: u32,
+    /// Pixels between a window and the screen edge.
+    pub gap_out: u32,
+    /// Corner radius in pixels (0: square).
+    pub rounding: u32,
+    /// Darken a window while it has a modal dialog open.
+    pub dim_modal: bool,
+    /// 0 … 1
+    #[serde(deserialize_with = "number")]
+    pub dim_strength: f64,
+    /// Windows fade in and out.
+    pub fade: bool,
+    pub fade_ms: u32,
+}
+
+impl Default for Look {
+    /// luneo's Hyprland look (gaps 0, rounding 6, Hyprland's dim_modal, fadeIn 1.73 ds).
+    fn default() -> Self {
+        Look { gap: 0, gap_out: 0, rounding: 6, dim_modal: true, dim_strength: 0.5, fade: true, fade_ms: 170 }
+    }
+}
+
+/// `[[window_rule]]`: the first enabled rule that sets an effect decides it (rules are applied in
+/// file order, later rules only fill effects earlier ones left unset).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WindowRule {
+    pub name: String,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    #[serde(rename = "match")]
+    pub matches: Match,
+    /// Name of the island the window goes to (created if missing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub island: Option<String>,
+    /// An `[[output]]` name (connector or desc:…).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fullscreen: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floating: Option<bool>,
+    /// "WxH" in logical pixels (floating windows).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<Size>,
+}
+
+/// `match = { app_id = "…", title = "…" }`: every pattern given must match. `app_id` is the
+/// Wayland app_id, or the class of an X11 window.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Match {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_id: Option<Pattern>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<Pattern>,
+}
+
+impl Match {
+    pub fn is_match(&self, app_id: &str, title: &str) -> bool {
+        self.app_id.as_ref().is_none_or(|p| p.is_match(app_id)) && self.title.as_ref().is_none_or(|p| p.is_match(title))
+    }
+}
+
+impl WindowRule {
+    /// Enabled and matching.
+    pub fn applies(&self, app_id: &str, title: &str) -> bool {
+        self.enabled && self.matches.is_match(app_id, title)
+    }
+}
+
+impl WmConfig {
+    /// The `[[output]]` entry of a monitor: one naming its connector first, else the first whose
+    /// `desc:` matches.
+    pub fn output_for(&self, connector: &str, make: &str, model: &str, serial: &str) -> Option<&Output> {
+        self.outputs.iter().find(|o| o.name == connector).or_else(|| {
+            let desc = description(make, model, serial);
+            self.outputs.iter().find(|o| desc_matches(&o.name, &desc))
+        })
+    }
+
+    /// The enabled rules matching a window, in file order.
+    pub fn rules_for<'a>(&'a self, app_id: &'a str, title: &'a str) -> impl Iterator<Item = &'a WindowRule> + 'a {
+        self.window_rules.iter().filter(move |r| r.applies(app_id, title))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Monitor matching (shared, so luneo-wm and luneod agree)
+
+/// A monitor's description as Hyprland builds it for `desc:`: make, model and serial, the empty
+/// ones left out.
+pub fn description(make: &str, model: &str, serial: &str) -> String {
+    [make, model, serial].iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+fn desc_matches(selector: &str, desc: &str) -> bool {
+    selector.strip_prefix("desc:").map(str::trim).is_some_and(|d| !d.is_empty() && desc.starts_with(d))
+}
+
+/// Whether an output name (connector or `desc:<prefix>`) names this monitor. Like Hyprland, a
+/// `desc:` selector matches when the description starts with it.
+pub fn output_matches(selector: &str, connector: &str, make: &str, model: &str, serial: &str) -> bool {
+    selector == connector || desc_matches(selector, &description(make, model, serial))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Value types written as strings
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Mode {
+    pub width: u32,
+    pub height: u32,
+    /// Hz; none: the highest the monitor offers at that size.
+    pub refresh: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Position {
+    pub x: i32,
+    pub y: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Size {
+    pub w: u32,
+    pub h: u32,
+}
+
+fn pair<T: FromStr>(s: &str, what: &str, example: &str) -> Result<(T, T), String> {
+    let bad = || format!("{what} {s:?}: expected {example}");
+    let (a, b) = s.trim().split_once('x').ok_or_else(bad)?;
+    Ok((a.trim().parse().map_err(|_| bad())?, b.trim().parse().map_err(|_| bad())?))
+}
+
+impl FromStr for Mode {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        let (size, hz) = match s.split_once('@') {
+            Some((size, hz)) => (size, Some(hz)),
+            None => (s, None),
+        };
+        let (width, height) = pair::<u32>(size, "mode", "\"WxH\" or \"WxH@Hz\"")?;
+        let refresh = match hz {
+            None => None,
+            Some(hz) => Some(
+                hz.trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|r| r.is_finite() && *r > 0.0)
+                    .ok_or_else(|| format!("mode {s:?}: refresh {hz:?} is not a positive number"))?,
+            ),
+        };
+        if width == 0 || height == 0 {
+            return Err(format!("mode {s:?}: width and height must be positive"));
+        }
+        Ok(Mode { width, height, refresh })
+    }
+}
+
+impl fmt::Display for Mode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}x{}", self.width, self.height)?;
+        match self.refresh {
+            Some(r) => write!(f, "@{r}"),
+            None => Ok(()),
+        }
+    }
+}
+
+impl FromStr for Position {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        // "-1920x0": the separator is the first 'x', a sign belongs to the number after it.
+        let (x, y) = pair::<i32>(s, "position", "\"XxY\" (e.g. \"1920x0\")")?;
+        Ok(Position { x, y })
+    }
+}
+
+impl fmt::Display for Position {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}x{}", self.x, self.y)
+    }
+}
+
+impl FromStr for Size {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        let (w, h) = pair::<u32>(s, "size", "\"WxH\" (e.g. \"1280x800\")")?;
+        if w == 0 || h == 0 {
+            return Err(format!("size {s:?}: width and height must be positive"));
+        }
+        Ok(Size { w, h })
+    }
+}
+
+impl fmt::Display for Size {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}x{}", self.w, self.h)
+    }
+}
+
+/// A regex that must match the whole string (as `^(?:…)$`).
+#[derive(Clone)]
+pub struct Pattern {
+    source: String,
+    re: regex_lite::Regex,
+}
+
+impl Pattern {
+    pub fn new(source: &str) -> Result<Pattern, String> {
+        let re = regex_lite::Regex::new(&format!("^(?:{source})$")).map_err(|e| format!("regex {source:?}: {e}"))?;
+        Ok(Pattern { source: source.to_string(), re })
+    }
+    pub fn as_str(&self) -> &str {
+        &self.source
+    }
+    pub fn is_match(&self, s: &str) -> bool {
+        self.re.is_match(s)
+    }
+}
+
+impl PartialEq for Pattern {
+    fn eq(&self, o: &Self) -> bool {
+        self.source == o.source
+    }
+}
+
+impl fmt::Debug for Pattern {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}", self.source)
+    }
+}
+
+macro_rules! string_serde {
+    ($($t:ty: $parse:expr),*) => {$(
+        impl Serialize for $t {
+            fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                s.collect_str(self)
+            }
+        }
+        impl<'de> Deserialize<'de> for $t {
+            fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                let s = String::deserialize(d)?;
+                $parse(&s).map_err(de::Error::custom)
+            }
+        }
+    )*};
+}
+
+impl fmt::Display for Pattern {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.source)
+    }
+}
+
+string_serde!(Mode: Mode::from_str, Position: Position::from_str, Size: Size::from_str, Pattern: Pattern::new);
+
+/// An integer or a float (TOML `scale = 1` as well as `1.5`).
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Num {
+    I(i64),
+    F(f64),
+}
+
+fn number<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    Ok(match Num::deserialize(d)? {
+        Num::I(i) => i as f64,
+        Num::F(f) => f,
+    })
+}
+
+fn opt_number<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    number(d).map(Some)
+}
+
+fn yes() -> bool {
+    true
+}
+
+// ---------------------------------------------------------------------------------------------
+// Parsing
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Error(pub String);
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// Parses luneo.toml text: the four sections, checked (unknown keys, bad values, duplicate names,
+/// a rule without a pattern). Other sections are ignored, but the file must be valid TOML.
+pub fn parse(text: &str) -> Result<WmConfig, Error> {
+    let c: WmConfig = toml::from_str(text).map_err(|e| Error(format!("luneo.toml: {e}")))?;
+    c.validate()?;
+    Ok(c)
+}
+
+/// Reads and parses a file; a missing file is the default config.
+pub fn load(path: &Path) -> Result<WmConfig, Error> {
+    match std::fs::read_to_string(path) {
+        Ok(s) => parse(&s).map_err(|e| Error(e.0.replacen("luneo.toml", &path.display().to_string(), 1))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(WmConfig::default()),
+        Err(e) => Err(Error(format!("{}: {e}", path.display()))),
+    }
+}
+
+/// luneod's config path: `$LUNEO_CONFIG`, else `$XDG_CONFIG_HOME/luneo/luneo.toml`, else
+/// `~/.config/luneo/luneo.toml`.
+pub fn default_path() -> PathBuf {
+    if let Some(p) = std::env::var_os("LUNEO_CONFIG") {
+        return PathBuf::from(p);
+    }
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    base.join("luneo").join("luneo.toml")
+}
+
+impl WmConfig {
+    pub fn validate(&self) -> Result<(), Error> {
+        let err = |s: String| Err(Error(format!("luneo.toml: {s}")));
+        for (i, o) in self.outputs.iter().enumerate() {
+            let at = format!("[[output]] #{} ({:?})", i + 1, o.name);
+            if o.name.trim().is_empty() || o.name.trim() == "desc:" {
+                return err(format!("[[output]] #{}: name is empty", i + 1));
+            }
+            if self.outputs[..i].iter().any(|p| p.name == o.name) {
+                return err(format!("{at}: a second entry for the same name"));
+            }
+            if let Some(s) = o.scale.filter(|s| !(s.is_finite() && (0.25..=10.0).contains(s))) {
+                return err(format!("{at}: scale {s} is outside 0.25 … 10"));
+            }
+        }
+        if !(0.0..=1.0).contains(&self.look.dim_strength) {
+            return err(format!("[look]: dim_strength {} is outside 0 … 1", self.look.dim_strength));
+        }
+        for (i, r) in self.window_rules.iter().enumerate() {
+            let at = format!("[[window_rule]] #{} ({:?})", i + 1, r.name);
+            if r.name.trim().is_empty() {
+                return err(format!("[[window_rule]] #{}: name is empty", i + 1));
+            }
+            if self.window_rules[..i].iter().any(|p| p.name == r.name) {
+                return err(format!("{at}: a second rule with the same name"));
+            }
+            if r.matches.app_id.is_none() && r.matches.title.is_none() {
+                return err(format!("{at}: match needs app_id or title"));
+            }
+            if r.island.as_deref().is_some_and(|s| s.trim().is_empty()) || r.output.as_deref().is_some_and(|s| s.trim().is_empty()) {
+                return err(format!("{at}: island and output must not be empty"));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

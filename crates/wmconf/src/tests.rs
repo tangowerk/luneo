@@ -1,0 +1,165 @@
+use super::*;
+
+const FULL: &str = r#"
+[theme]
+name = "ember"
+whatever = 1
+
+[[output]]
+name = "eDP-1"
+mode = "1920x1200@60.00"
+position = "1080x1440"
+scale = 1.5
+
+[[output]]
+name = "desc:iiyama Corporation PL3493WQ 000000000000"
+mode = "3440x1440@120"
+position = "0x0"
+scale = 1
+vrr = "fullscreen"
+
+[[output]]
+name = "HDMI-A-1"
+enabled = false
+
+[input]
+kb_layout = "de"
+repeat_rate = 30
+
+[look]
+gap = 5
+gap_out = 5
+rounding = 15
+dim_strength = 1
+
+[[window_rule]]
+name = "wow"
+match = { app_id = "^steam_app_battlenet$", title = "World of Warcraft" }
+output = "desc:iiyama Corporation PL3493WQ 000000000000"
+fullscreen = true
+
+[[window_rule]]
+name = "calc"
+enabled = false
+match = { app_id = "gnome-calculator" }
+floating = true
+size = "400x600"
+island = "tools"
+"#;
+
+#[test]
+fn parses_all_sections_and_ignores_others() {
+    let c = parse(FULL).unwrap();
+    assert_eq!(c.outputs.len(), 3);
+    let e = &c.outputs[0];
+    assert_eq!(e.mode, Some(Mode { width: 1920, height: 1200, refresh: Some(60.0) }));
+    assert_eq!(e.position, Some(Position { x: 1080, y: 1440 }));
+    assert_eq!(e.scale, Some(1.5));
+    assert_eq!(e.vrr, Vrr::Fullscreen, "default");
+    assert!(e.enabled);
+    assert_eq!(c.outputs[1].scale, Some(1.0), "integer scale");
+    assert!(!c.outputs[2].enabled);
+    assert_eq!(c.outputs[2].mode, None);
+    assert_eq!(c.input.kb_layout, "de");
+    assert_eq!(c.input.repeat_rate, 30);
+    assert_eq!(c.input.repeat_delay, 250, "default");
+    assert_eq!((c.look.gap, c.look.gap_out, c.look.rounding), (5, 5, 15));
+    assert_eq!(c.look.dim_strength, 1.0);
+    assert!(c.look.dim_modal && c.look.fade);
+    assert_eq!(c.window_rules.len(), 2);
+    let r = &c.window_rules[1];
+    assert!(!r.enabled);
+    assert_eq!(r.size, Some(Size { w: 400, h: 600 }));
+    assert_eq!(r.island.as_deref(), Some("tools"));
+}
+
+#[test]
+fn empty_and_defaults() {
+    let c = parse("").unwrap();
+    assert_eq!(c, WmConfig::default());
+    assert_eq!(c.look.rounding, 6);
+    assert_eq!(c.input.kb_layout, "", "empty: libxkbcommon decides");
+    assert_eq!(load(Path::new("/nonexistent/luneo.toml")).unwrap(), WmConfig::default());
+}
+
+#[test]
+fn unknown_keys_are_errors_with_their_name() {
+    for (text, key) in [
+        ("[look]\ngaps = 3\n", "gaps"),
+        ("[input]\nkb_layuot = \"de\"\n", "kb_layuot"),
+        ("[[output]]\nname = \"DP-1\"\nrefresh = 60\n", "refresh"),
+        ("[[window_rule]]\nname = \"x\"\nmatch = { class = \"y\" }\n", "class"),
+        ("[[window_rule]]\nname = \"x\"\nmatch = { app_id = \"y\" }\nopacity = 0.5\n", "opacity"),
+    ] {
+        let e = parse(text).unwrap_err().0;
+        assert!(e.contains(key), "{text}: {e}");
+        assert!(e.contains("line"), "line number in {e}");
+    }
+}
+
+#[test]
+fn bad_values() {
+    for (text, want) in [
+        ("[[output]]\nname = \"DP-1\"\nmode = \"3440x\"\n", "mode"),
+        ("[[output]]\nname = \"DP-1\"\nmode = \"3440x1440@fast\"\n", "refresh"),
+        ("[[output]]\nname = \"DP-1\"\nposition = \"0,0\"\n", "position"),
+        ("[[output]]\nname = \"DP-1\"\nscale = 0\n", "scale"),
+        ("[[output]]\nname = \"DP-1\"\nvrr = \"sometimes\"\n", "sometimes"),
+        ("[[output]]\nname = \"\"\n", "name is empty"),
+        ("[[output]]\nname = \"DP-1\"\n[[output]]\nname = \"DP-1\"\n", "second entry"),
+        ("[look]\ndim_strength = 2\n", "dim_strength"),
+        ("[[window_rule]]\nname = \"x\"\nmatch = { app_id = \"(\" }\n", "regex"),
+        ("[[window_rule]]\nname = \"x\"\nmatch = {}\n", "app_id or title"),
+        ("[[window_rule]]\nname = \"x\"\n", "match"),
+        ("[[window_rule]]\nname = \"x\"\nmatch = { title = \"a\" }\nsize = \"10\"\n", "size"),
+        ("[[window_rule]]\nname = \"x\"\nmatch = { title = \"a\" }\n[[window_rule]]\nname = \"x\"\nmatch = { title = \"b\" }\n", "same name"),
+        ("[look\n", "luneo.toml"),
+    ] {
+        let e = parse(text).unwrap_err().0;
+        assert!(e.contains(want), "{text}: {e}");
+    }
+}
+
+#[test]
+fn negative_position_and_mode_without_refresh() {
+    let c = parse("[[output]]\nname = \"DP-1\"\nmode = \"2560x1440\"\nposition = \"-2560x-100\"\n").unwrap();
+    assert_eq!(c.outputs[0].position, Some(Position { x: -2560, y: -100 }));
+    assert_eq!(c.outputs[0].mode, Some(Mode { width: 2560, height: 1440, refresh: None }));
+}
+
+#[test]
+fn patterns_match_the_whole_string() {
+    let c = parse(FULL).unwrap();
+    let wow = &c.window_rules[0];
+    assert!(wow.applies("steam_app_battlenet", "World of Warcraft"));
+    assert!(!wow.applies("steam_app_battlenet", "World of Warcraft Launcher"), "whole title");
+    assert!(!wow.applies("steam_app_battlenet", "Battle.net"));
+    let calc = &c.window_rules[1];
+    assert!(!calc.applies("gnome-calculator", "x"), "disabled");
+    assert!(calc.matches.is_match("gnome-calculator", "anything"), "title not given: any");
+    assert!(!calc.matches.is_match("org.gnome-calculator", ""), "anchored");
+    assert_eq!(c.rules_for("steam_app_battlenet", "World of Warcraft").count(), 1);
+}
+
+#[test]
+fn monitors_by_connector_or_description() {
+    let c = parse(FULL).unwrap();
+    let iiyama = ("iiyama Corporation", "PL3493WQ", "000000000000");
+    assert!(output_matches("desc:iiyama Corporation PL3493WQ 000000000000", "DP-2", iiyama.0, iiyama.1, iiyama.2));
+    assert!(output_matches("desc:iiyama Corporation PL3493WQ", "DP-2", iiyama.0, iiyama.1, iiyama.2), "prefix");
+    assert!(!output_matches("desc:Dell", "DP-2", iiyama.0, iiyama.1, iiyama.2));
+    assert!(!output_matches("desc:", "DP-2", iiyama.0, iiyama.1, iiyama.2));
+    assert!(output_matches("DP-2", "DP-2", "", "", ""));
+    assert_eq!(c.output_for("DP-2", iiyama.0, iiyama.1, iiyama.2).map(|o| o.scale), Some(Some(1.0)));
+    assert_eq!(c.output_for("eDP-1", "BOE", "0x0BCA", "").map(|o| o.name.as_str()), Some("eDP-1"));
+    assert!(c.output_for("DP-3", "Dell", "U2720Q", "").is_none());
+    assert_eq!(description("BOE", " 0x0BCA ", ""), "BOE 0x0BCA");
+}
+
+#[test]
+fn round_trips_through_toml() {
+    let c = parse(FULL).unwrap();
+    let text = toml::to_string(&c).unwrap();
+    assert_eq!(parse(&text).unwrap(), c, "{text}");
+    assert!(text.contains("mode = \"1920x1200@60\""), "{text}");
+}

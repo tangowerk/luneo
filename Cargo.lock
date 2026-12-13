@@ -1969,6 +1969,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "luneo-wmconf"
+version = "0.1.3"
+dependencies = [
+ "regex-lite",
+ "serde",
+ "toml",
+]
+
+[[package]]
 name = "luneod"
 version = "0.1.3"
 dependencies = [
