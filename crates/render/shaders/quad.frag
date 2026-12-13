@@ -292,8 +292,8 @@ void space() {
         vec2 id = floor(sp / cell);
         vec2 f = sp - id * cell;
         float pr = h21(id + float(k) * 17.31);
-        // About two cells in five hold a star (was 86 %; KC 2026-12-13: fewer stars).
-        if (pr > 0.4) continue;
+        // About one cell in five holds a star (was 86 %, then 40 %; KC 2026-12-13: fewer stars).
+        if (pr > 0.2) continue;
         vec2 at = (0.15 + 0.7 * vec2(h21(id * 1.37 + 3.1), h21(id * 0.71 + 8.4))) * cell;
         float r = mix(rmin, rmax, h21(id + 5.7)) * (0.85 + 0.15 * ls) * s;
         float dist = length(f - at) * ls * s;

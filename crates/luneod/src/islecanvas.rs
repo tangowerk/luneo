@@ -456,7 +456,6 @@ pub fn draw(c: &mut Canvas, t: &crate::theme::Theme, sc: &Scene, map: &dyn Fn(f3
     // agent's window its state. Nothing leaves the column: it ends with the window, and what
     // doesn't fit there is left out.
     let anchor = tiled.iter().min_by_key(|w| w.order).map(|w| w.addr.clone());
-    let cw = INFO * s;
     for w in &tiled {
         let home = anchor.as_deref() == Some(w.addr.as_str());
         if !home && w.agent.is_none() {
@@ -464,7 +463,9 @@ pub fn draw(c: &mut Canvas, t: &crate::theme::Theme, sc: &Scene, map: &dyn Fn(f3
         }
         let (x0, top) = map(w.x + w.w + GAP, w.y);
         let (_, bottom) = map(w.x, w.y + w.h);
-        if x0 > screen.0 || x0 + cw < 0.0 || top > screen.1 || bottom < 0.0 {
+        // The column ends at the screen's edge (a window placed further right leaves less room).
+        let cw = (INFO * s).min(screen.0 - x0 - 16.0 * s);
+        if cw < 160.0 * s || x0 + cw < 0.0 || top > screen.1 || bottom < 0.0 {
             continue;
         }
         let mut y = top;
@@ -475,11 +476,16 @@ pub fn draw(c: &mut Canvas, t: &crate::theme::Theme, sc: &Scene, map: &dyn Fn(f3
                 c.text(x0, y + 26.0 * s, &name, f, t.accent);
                 y += 56.0 * s;
             }
-            if !sc.git.is_empty() && y + 28.0 * s <= bottom {
+            if !sc.git.is_empty() {
+                // Wrapped at its " · " parts: never cut at the column's edge.
                 let f = font(t, 18.0 * s, false);
-                let g = crate::panel::fit(c, &sc.git, f, cw);
-                c.text(x0, y + 12.0 * s, &g, f, t.muted);
-                y += 28.0 * s;
+                for l in git_lines(c, &sc.git, f, cw) {
+                    if y + 28.0 * s > bottom {
+                        break;
+                    }
+                    c.text(x0, y + 12.0 * s, &l, f, t.muted);
+                    y += 26.0 * s;
+                }
             }
             y += 22.0 * s;
         }
@@ -554,6 +560,20 @@ pub fn draw(c: &mut Canvas, t: &crate::theme::Theme, sc: &Scene, map: &dyn Fn(f3
             }
         }
     }
+}
+
+/// The git line in lines that fit `w`, broken between its " · " parts (a part too long on its
+/// own is shortened).
+fn git_lines(c: &mut Canvas, git: &str, f: luneo_render::Font, w: f32) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for part in git.split(" · ") {
+        let joined = out.last().map(|l| format!("{l} · {part}"));
+        match joined {
+            Some(j) if c.measure(&j, f) <= w => *out.last_mut().unwrap() = j,
+            _ => out.push(crate::panel::fit(c, part, f, w)),
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------------------------

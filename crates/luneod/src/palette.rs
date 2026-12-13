@@ -1784,6 +1784,30 @@ fn agent_entries(app: &App, rest: &str) -> Vec<Entry> {
     out
 }
 
+/// `+ text`: a note pinned on the focused island (B-131); `+` alone lists the island's notes,
+/// Enter on one removes it (`luneo undo` brings it back).
+fn note_entries(app: &mut App, text: &str) -> Vec<Entry> {
+    let key = crate::islecanvas::focused_key(app).filter(|_| crate::islecanvas::on(app));
+    let Some(key) = key else {
+        let mut e = Entry::new(Kind::Action, "note:off", "Island notes", "notes need the islands (Setup → Desktop)", Run::None);
+        e.warn = true;
+        return vec![e];
+    };
+    if !text.is_empty() {
+        let call = Call { name: "island.note".into(), params: json!({ "text": text, "island": key }) };
+        return vec![Entry::new(Kind::Action, "note:new", format!("Note: {text}"), format!("enter pins it on {key}"), Run::Call(call))];
+    }
+    let mut out =
+        vec![Entry::new(Kind::Action, "note:new", format!("Pin a note on {key}"), "type the note after +, enter pins it", Run::None)];
+    for (i, n) in crate::islecanvas::notes_of(app, &key).notes.iter().enumerate() {
+        let call = Call { name: "island.unnote".into(), params: json!({ "id": n.id, "island": key }) };
+        let mut e = Entry::new(Kind::Action, &format!("note:{}", n.id), n.text.clone(), "enter removes the note (luneo undo brings it back)", Run::Call(call));
+        e.order = i as i64 + 1;
+        out.push(e);
+    }
+    out
+}
+
 /// Entries computed from the query itself: prefixes and commands with arguments.
 fn dynamic(app: &mut App, q: &str) -> Vec<Entry> {
     let mut out = Vec::new();
@@ -1831,6 +1855,9 @@ fn dynamic(app: &mut App, q: &str) -> Vec<Entry> {
     }
     if let Some(rest) = qt.strip_prefix('@') {
         return agent_entries(app, rest);
+    }
+    if let Some(rest) = qt.strip_prefix('+') {
+        return note_entries(app, rest.trim());
     }
     if let Some(s) = qt.strip_prefix('?') {
         let s = s.trim().to_string();
@@ -1929,7 +1956,7 @@ fn search(app: &mut App) {
     let Some(p) = app.ui.pal.open.as_ref() else { return };
     let picker = p.mode != Mode::All;
     let dynamic = if picker { Vec::new() } else { dynamic(app, &q) };
-    let prefixed = !picker && matches!(q.trim_start().chars().next(), Some('=' | '>' | '?' | '<' | '@'));
+    let prefixed = !picker && matches!(q.trim_start().chars().next(), Some('=' | '>' | '?' | '<' | '@' | '+'));
     let fr = app.ui.pal.frecency.as_ref();
     let Some(p) = app.ui.pal.open.as_mut() else { return };
     let mut scored: Vec<(f32, usize)> = Vec::new();
@@ -4265,6 +4292,7 @@ fn prefix_hint(q: &str) -> Option<&'static str> {
         ">" => "run a command in a terminal",
         "?" => "search the web",
         "@" => "ask an agent session",
+        "+" => "pin a note on this island",
         _ => return None,
     })
 }
