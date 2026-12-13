@@ -156,6 +156,7 @@ fn run(wm: &mut Wm, action: Option<Action>) {
             let term = std::env::var("LUNEO_WM_TERMINAL").unwrap_or_else(|_| "kitty".into());
             crate::state::spawn(&wm.socket, &term);
         }
+        Some(Action::Quit) => wm.signal.stop(),
         Some(Action::Go(t)) => wm.go(t),
         Some(Action::GoN(n)) => wm.go(&n.to_string()),
         Some(Action::Swap(d)) => wm.swap(d),
@@ -190,6 +191,10 @@ fn builtin(m: u32, sym: u32, code: u32) -> Option<Action> {
     }
     if m == MOD_CTRL | MOD_ALT && sym == keysyms::KEY_Return {
         return Some(Action::Terminal);
+    }
+    // The way out, as on Hyprland (luneo's Super+Shift+Escape).
+    if m == MOD_SUPER | MOD_SHIFT && sym == keysyms::KEY_Escape {
+        return Some(Action::Quit);
     }
     if m == MOD_SUPER && sym == keysyms::KEY_Tab {
         return Some(Action::Go("next"));
@@ -251,6 +256,7 @@ pub fn pointer_axis(wm: &mut Wm, frame: AxisFrame) {
 enum Action {
     None,
     Terminal,
+    Quit,
     Go(&'static str),
     GoN(u32),
     Swap(&'static str),

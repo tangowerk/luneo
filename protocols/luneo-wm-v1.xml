@@ -45,7 +45,8 @@
     <request name="go">
       <description summary="move the focus and fly there">
         target: l, r, u, d (the nearest window of this island in that direction), next, prev
-        (the neighbouring island), or an island's number counted from 1 in world order.
+        (the neighbouring island), an island's number counted from 1 in world order, or cycle,
+        cycle_prev (the next / previous window of this island in the order they came).
       </description>
       <arg name="target" type="string"/>
     </request>

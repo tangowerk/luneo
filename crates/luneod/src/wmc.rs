@@ -6,8 +6,9 @@
 //!   of the window whose process started it;
 //! - the size of island windows (`[desktop] island_size` characters);
 //! - key bindings: luneo's binds that run a luneo command or a program (`luneo = …`,
-//!   `exec = …` in [hypr] binds) are registered with luneo-wm and run here when pressed. Hyprland
-//!   dispatchers (`dsp = …`) have no counterpart yet; luneo-wm's own keys cover the islands.
+//!   `exec = …` in [hypr] binds) are registered with luneo-wm and run here when pressed; of the
+//!   Hyprland dispatchers (`dsp = …`) those that mean something on islands (close, workspace
+//!   numbers, focus directions, next/previous, Alt+Tab) do the same on luneo-wm.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -63,8 +64,8 @@ pub struct State {
     /// Focused window and the island the camera is on.
     pub focus: (u32, u32),
     pub map: bool,
-    /// Commands of the registered bindings, by id.
-    binds: HashMap<u32, String>,
+    /// What the registered bindings do, by id.
+    binds: HashMap<u32, Cmd>,
     /// Island window size last sent.
     size: (i32, i32),
 }
@@ -114,6 +115,42 @@ fn send_size(app: &mut App) {
     }
 }
 
+/// What a binding does on luneo-wm.
+#[derive(Debug, Clone, PartialEq)]
+enum Cmd {
+    /// A luneo command or a program (sh -c).
+    Shell(String),
+    Close,
+    Go(String),
+    /// The focused window to the island of that number (from 1).
+    MoveTo(u32),
+}
+
+/// Hyprland dispatchers of luneo's binds that mean something on luneo-wm (the rest waits for W4:
+/// floating, fullscreen, resize).
+fn dsp_cmd(dsp: &str, args: Option<&toml::Value>) -> Option<Cmd> {
+    let arg = |k: &str| args.and_then(|a| a.get(k));
+    let s = |k: &str| arg(k).and_then(toml::Value::as_str);
+    Some(match dsp {
+        "window.close" => Cmd::Close,
+        "luneo_workspace" => {
+            let slot = arg("slot").and_then(toml::Value::as_integer)? as u32;
+            if arg("move").and_then(toml::Value::as_bool) == Some(true) { Cmd::MoveTo(slot) } else { Cmd::Go(slot.to_string()) }
+        }
+        "focus" => match (s("direction"), s("workspace")) {
+            (Some(d), _) => Cmd::Go(d.to_string()),
+            (_, Some("m+1")) => Cmd::Go("next".into()),
+            (_, Some("m-1")) => Cmd::Go("prev".into()),
+            _ => return None,
+        },
+        "window.cycle_next" => {
+            let back = arg("next").and_then(toml::Value::as_bool) == Some(false);
+            Cmd::Go(if back { "cycle_prev" } else { "cycle" }.into())
+        }
+        _ => return None,
+    })
+}
+
 /// XKB modifier bits as luneo_wm_v1 takes them.
 const SHIFT: u32 = 1;
 const CTRL: u32 = 4;
@@ -152,17 +189,21 @@ fn sync_binds(app: &mut App) {
         }
     };
     let luneo = crate::hyprconf::luneo_bin();
-    let mut next: HashMap<u32, String> = HashMap::new();
+    let mut next: HashMap<u32, Cmd> = HashMap::new();
     for (i, b) in all.iter().enumerate() {
         let Some(keys) = b.get("keys").and_then(toml::Value::as_str) else { continue };
         let cmd = if let Some(c) = b.get("luneo").and_then(toml::Value::as_str) {
-            format!("{luneo} {c}")
+            Cmd::Shell(format!("{luneo} {c}"))
         } else if let Some(c) = b.get("exec").and_then(toml::Value::as_str) {
-            c.to_string()
+            Cmd::Shell(c.to_string())
+        } else if let Some(d) = b.get("dsp").and_then(toml::Value::as_str) {
+            let Some(c) = dsp_cmd(d, b.get("args")) else { continue };
+            c
         } else {
             continue;
         };
         let Some((mods, sym, code)) = parse_keys(keys) else { continue };
+        // A later bind on the same keys wins (as in Hyprland's config order).
         let id = i as u32 + 1;
         wm.bind(id, mods, sym, code);
         next.insert(id, cmd);
@@ -177,8 +218,28 @@ fn sync_binds(app: &mut App) {
 
 fn run_bind(app: &mut App, id: u32) {
     let Some(cmd) = app.core.wm.binds.get(&id).cloned() else { return };
-    if let Err(e) = crate::spawn::spawn(app, &["sh".into(), "-c".into(), cmd.clone()], None) {
-        eprintln!("luneod: bind {cmd:?}: {e}");
+    let st = &app.core.wm;
+    let Some(wm) = st.wm.clone() else { return };
+    match cmd {
+        Cmd::Shell(line) => {
+            if let Err(e) = crate::spawn::spawn(app, &["sh".into(), "-c".into(), line.clone()], None) {
+                eprintln!("luneod: bind {line:?}: {e}");
+            }
+        }
+        Cmd::Close => {
+            if st.focus.0 != 0 {
+                wm.close_window(st.focus.0);
+            }
+        }
+        Cmd::Go(t) => wm.go(t),
+        Cmd::MoveTo(slot) => {
+            if st.focus.0 == 0 {
+                return;
+            }
+            // A number past the last island makes a new one.
+            let name = st.islands.iter().find(|i| i.index == slot).map_or_else(|| format!("#new{slot}"), |i| i.name.clone());
+            wm.move_window(st.focus.0, name);
+        }
     }
 }
 
@@ -315,6 +376,16 @@ impl Dispatch2<Wm, App> for GlobalData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dispatchers_map() {
+        let t: toml::Table = toml::from_str("slot = 3\nmove = true").unwrap();
+        assert_eq!(dsp_cmd("luneo_workspace", Some(&toml::Value::Table(t))), Some(Cmd::MoveTo(3)));
+        let t: toml::Table = toml::from_str("workspace = \"m+1\"").unwrap();
+        assert_eq!(dsp_cmd("focus", Some(&toml::Value::Table(t))), Some(Cmd::Go("next".into())));
+        assert_eq!(dsp_cmd("window.close", None), Some(Cmd::Close));
+        assert_eq!(dsp_cmd("window.pseudo", None), None);
+    }
 
     #[test]
     fn keys_parse() {

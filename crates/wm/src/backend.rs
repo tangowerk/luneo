@@ -106,8 +106,18 @@ pub fn init(wm: &mut Wm, event_loop: &mut EventLoop<'static, Wm>) -> Result<(), 
                 wm.arrange();
                 wm.camera_dirty = true;
             }
-            WinitEvent::Input(event) => crate::input::handle(wm, event),
-            WinitEvent::Redraw | WinitEvent::Focus(_) => wm.schedule_redraw(),
+            WinitEvent::Input(event) => {
+                if debug() {
+                    eprintln!("luneo-wm: host input");
+                }
+                crate::input::handle(wm, event)
+            }
+            WinitEvent::Redraw | WinitEvent::Focus(_) => {
+                if debug() {
+                    eprintln!("luneo-wm: host redraw/focus");
+                }
+                wm.schedule_redraw()
+            }
             WinitEvent::CloseRequested => wm.signal.stop(),
         })
         .map_err(|e| format!("winit source: {e}"))?;
@@ -123,8 +133,17 @@ smithay::backend::renderer::element::render_elements! {
 
 /// Renders the output if anything changed, then lets the clients draw their next frame. During a
 /// flight every frame moves the camera and asks for the next one.
+/// LUNEO_WM_DEBUG=1: log every frame and host event (idle hunting).
+pub fn debug() -> bool {
+    static D: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *D.get_or_init(|| std::env::var_os("LUNEO_WM_DEBUG").is_some())
+}
+
 pub fn render(wm: &mut Wm) {
     let Some(output) = wm.output.clone() else { return };
+    if debug() {
+        eprintln!("luneo-wm: render +{} ms", wm.start.elapsed().as_millis());
+    }
     if wm.camera.flying() {
         if !wm.anim_timer && wm.frame_start.is_none_or(|t| t.elapsed() > REFRESH * 2) {
             // A flight starts: its beat starts now.

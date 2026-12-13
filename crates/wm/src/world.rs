@@ -234,6 +234,20 @@ impl Wm {
             }
             return;
         }
+        if target == "cycle" || target == "cycle_prev" {
+            // The next window of this island in the order they came (Alt+Tab).
+            let Some(isl) = self.island_now.and_then(|i| self.isles.island(i)) else { return };
+            let mut order: Vec<(u64, u32)> = isl.cells.iter().map(|c| (c.rank, c.win)).collect();
+            order.sort();
+            let n = order.len();
+            if n < 2 {
+                return;
+            }
+            let at = self.focused.and_then(|f| order.iter().position(|(_, w)| *w == f)).unwrap_or(0);
+            let next = if target == "cycle" { (at + 1) % n } else { (at + n - 1) % n };
+            self.focus_id(order[next].1);
+            return;
+        }
         let n = self.isles.islands.len();
         if n == 0 {
             return;
