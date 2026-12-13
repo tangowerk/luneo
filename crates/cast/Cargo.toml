@@ -1,0 +1,14 @@
+[package]
+name = "luneo-cast"
+description = "luneo's screen-cast streams: ext-image-copy-capture frames as a PipeWire video source (the portal's ScreenCast)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+wayland-client.workspace = true
+wayland-protocols.workspace = true
+pipewire = { workspace = true, features = ["v0_3_34"] }
+serde_json.workspace = true
+libc = "0.2"
