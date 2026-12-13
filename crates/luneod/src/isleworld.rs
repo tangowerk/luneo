@@ -48,9 +48,10 @@ const RES_NEBULA: f32 = 0.125;
 /// Breathing of a waiting agent's halo: a 2.4 s breath in 8 steps a second (KC 2026-12-13).
 const BREATHE_STEP: Duration = Duration::from_millis(125);
 /// Star layers: cell size, depth (parallax, thousandths), cells per tile side, radius range,
-/// faintest alpha (as the shader's space()).
+/// faintest alpha (as the shader's space()). Tiles of ~1.0–1.2k px: the brightest layer
+/// repeating every 784 px showed on the map.
 const STARS: [(f32, u32, u32, f32, f32, f32); 3] =
-    [(74.0, 60, 10, 0.5, 1.1, 0.18), (112.0, 180, 7, 0.8, 1.7, 0.3), (196.0, 450, 4, 1.2, 2.6, 0.5)];
+    [(74.0, 60, 14, 0.5, 1.1, 0.18), (112.0, 180, 10, 0.8, 1.7, 0.3), (196.0, 450, 6, 1.2, 2.6, 0.5)];
 
 /// The role object of a world surface and its wl_surface (destroyed with it).
 pub struct Shell {
@@ -718,6 +719,8 @@ pub fn state(app: &App) -> Json {
         "run_ms": s.run_us / 1000,
         "commits": s.commits,
         "moves": s.moves,
+        // Every surface commit of luneod (idle checks: must not grow).
+        "luneod_commits": app.metrics.commits,
     })
 }
 

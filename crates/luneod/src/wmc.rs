@@ -70,6 +70,8 @@ pub struct State {
     /// Focused window and the island the camera is on.
     pub focus: (u32, u32),
     pub map: bool,
+    /// A window came or went in this batch.
+    windows_changed: bool,
     /// The camera at rest: output, world x, y, width, height.
     pub camera: (String, i32, i32, i32, i32),
     /// What the registered bindings do, by id.
@@ -414,6 +416,7 @@ impl Dispatch2<Wm, App> for GlobalData {
                     None => st.windows.push(Window { id, app_id, title, pid, island, ..Default::default() }),
                 }
                 if new {
+                    app.core.wm.windows_changed = true;
                     window_new(app, id);
                 }
             }
@@ -433,7 +436,10 @@ impl Dispatch2<Wm, App> for GlobalData {
                     i.layout = layout;
                 }
             }
-            ev::Event::WindowClosed { id } => st.windows.retain(|w| w.id != id),
+            ev::Event::WindowClosed { id } => {
+                st.windows.retain(|w| w.id != id);
+                st.windows_changed = true;
+            }
             ev::Event::Focus { window, island } => st.focus = (window, island),
             ev::Event::MapState { open } => st.map = open != 0,
             ev::Event::BindPressed { id } => run_bind(app, id),
@@ -444,6 +450,10 @@ impl Dispatch2<Wm, App> for GlobalData {
                     crate::card::refresh(app);
                 }
                 crate::ipc::broadcast(app, "wm.changed", json!(null));
+                // Agents find their windows by process: again when windows came or went.
+                if std::mem::take(&mut app.core.wm.windows_changed) {
+                    crate::agents::scan(app, false);
+                }
                 crate::isleworld::changed(app);
             }
             ev::Event::Camera { output, x, y, width, height } => st.camera = (output, x, y, width, height),

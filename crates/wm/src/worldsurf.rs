@@ -206,6 +206,18 @@ pub fn elements(
             tiles(s, r, renderer, proj, view, os, target);
             continue;
         }
+        // Out of view: no elements (nebulae of other islands, columns far away).
+        let seen = match proj {
+            Proj::Rest(out) => Rectangle::new(r.loc - out, r.size).overlaps(Rectangle::from_size(view)),
+            Proj::Map { zoom, .. } => {
+                let p = crate::map::to_screen(wm, r.loc.to_f64());
+                let (w, h) = (r.size.w as f64 * zoom, r.size.h as f64 * zoom);
+                p.x + w > 0.0 && p.y + h > 0.0 && p.x < view.w as f64 && p.y < view.h as f64
+            }
+        };
+        if !seen {
+            continue;
+        }
         match proj {
             Proj::Rest(out) => {
                 let at = (r.loc - out).to_physical_precise_round(os);
@@ -296,7 +308,7 @@ pub fn under(wm: &Wm, pos: Point<f64, Logical>, above: bool) -> Option<(WlSurfac
         if !r.to_f64().contains(pos) {
             return None;
         }
-        under_from_surface_tree(&s.surface, pos - r.loc.to_f64(), r.loc, WindowSurfaceType::ALL).map(|(s, l)| (s, l.to_f64()))
+        under_from_surface_tree(&s.surface, pos, r.loc, WindowSurfaceType::ALL).map(|(s, l)| (s, l.to_f64()))
     })
 }
 

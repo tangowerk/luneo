@@ -8,6 +8,7 @@
 #   scripts/wm-guest.sh run CMD…        run CMD inside luneo-wm (luneo, kitty, wtype …)
 #   scripts/wm-guest.sh shot FILE.png   screenshot of luneo-wm's output
 #   scripts/wm-guest.sh restart         restart luneo-wm and the guest luneod (after a build)
+#   scripts/wm-guest.sh luneod          restart only the guest luneod (windows stay)
 #   scripts/wm-guest.sh log [N]         luneo-wm's log and the guest luneod's journal
 #   scripts/wm-guest.sh stop            tear everything down
 #
@@ -174,6 +175,11 @@ restart)
     start_wm
     start_luneod
     ;;
+luneod)
+    # Only the guest luneod again (luneo-wm and its windows stay).
+    [ -f "$G/run.sh" ] || { echo "start first" >&2; exit 1; }
+    start_luneod
+    ;;
 log)
     tail -n "${2:-40}" "$G/wm.log" 2>/dev/null || true
     journalctl --user -u "$UNIT" --no-pager -n "${2:-40}"
@@ -182,7 +188,7 @@ stop)
     stop_all
     ;;
 *)
-    sed -n '2,16p' "$0"
+    sed -n '2,17p' "$0"
     exit 2
     ;;
 esac
