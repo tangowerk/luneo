@@ -132,8 +132,8 @@ impl Gpu {
                 let created = entry.create_instance(&vk::InstanceCreateInfo::default().application_info(&app), None);
                 let result = match created {
                     Ok(instance) => {
-                        let found = instance.enumerate_physical_devices().and_then(|list| {
-                            list.into_iter().map(|p| probe::caps(&instance, p, main_device)).collect::<Result<Vec<_>, _>>()
+                        let found = instance.enumerate_physical_devices().map(|list| {
+                            list.into_iter().map(|p| probe::caps(&instance, p, main_device)).collect::<Vec<_>>()
                         });
                         match found {
                             Ok(cands) => {

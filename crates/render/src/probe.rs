@@ -8,7 +8,9 @@
 //!
 //! Test switches: `LUNEO_RENDER=shm|dmabuf` forces a path (`auto` or unset: dmabuf when possible);
 //! `LUNEO_VK_HIDE=name,…` treats Vulkan extensions or features (by their spec name, e.g.
-//! `VK_EXT_image_drm_format_modifier`, `bufferDeviceAddress`) as missing.
+//! `VK_EXT_image_drm_format_modifier`, `bufferDeviceAddress`) as missing; `timelineExport` hides
+//! exportable timeline semaphores, `extensionList` makes a device's extension list unreadable (a
+//! broken driver).
 
 use std::ffi::CStr;
 
@@ -109,14 +111,19 @@ fn dev_major_minor(dev: u64) -> (i64, i64) {
 }
 
 /// Checks `pdev` against luneo's requirements. `main_device`: the compositor's dev_t.
-pub(crate) unsafe fn caps(instance: &ash::Instance, pdev: vk::PhysicalDevice, main_device: Option<u64>) -> Result<Caps, vk::Result> {
+pub(crate) unsafe fn caps(instance: &ash::Instance, pdev: vk::PhysicalDevice, main_device: Option<u64>) -> Caps {
     let hide = hidden();
     let hidden = |n: &str| hide.iter().any(|h| h == n);
     unsafe {
         let props = instance.get_physical_device_properties(pdev);
         let name = props.device_name_as_c_str().map_or_else(|_| "?".to_string(), |n| n.to_string_lossy().into_owned());
         let software = props.device_type == vk::PhysicalDeviceType::CPU;
-        let exts = instance.enumerate_device_extension_properties(pdev)?;
+        // A driver that fails here makes only its own device unusable, not the selection (review b-01).
+        let (exts, exts_err) = match instance.enumerate_device_extension_properties(pdev) {
+            Ok(_) if hidden("extensionList") => (Vec::new(), Some(vk::Result::ERROR_INITIALIZATION_FAILED)),
+            Ok(list) => (list, None),
+            Err(r) => (Vec::new(), Some(r)),
+        };
         let has = |n: &CStr| {
             exts.iter().any(|x| x.extension_name_as_c_str() == Ok(n)) && !hidden(&n.to_string_lossy())
         };
@@ -127,6 +134,9 @@ pub(crate) unsafe fn caps(instance: &ash::Instance, pdev: vk::PhysicalDevice, ma
             .map(|i| i as u32);
 
         let mut core = Vec::new();
+        if let Some(r) = exts_err {
+            core.push(format!("a readable extension list ({r})"));
+        }
         if qfam.is_none() {
             core.push("a graphics queue".to_string());
         }
@@ -200,7 +210,7 @@ pub(crate) unsafe fn caps(instance: &ash::Instance, pdev: vk::PhysicalDevice, ma
         } else {
             dmabuf.push(ext::physical_device_drm::NAME.to_string_lossy().into_owned());
         }
-        Ok(Caps { pdev, name, software, main, qfam, core_missing: core, dmabuf_missing: dmabuf })
+        Caps { pdev, name, software, main, qfam, core_missing: core, dmabuf_missing: dmabuf }
     }
 }
 
