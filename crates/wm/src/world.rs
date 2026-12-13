@@ -102,6 +102,8 @@ impl Wm {
                 isl.place = self.places.get(&isl.name).copied();
             }
         }
+        let look = &self.conf.cur.look;
+        self.isles.gaps = crate::isles::Gaps { inner: look.gap as f64, outer: look.gap_out as f64 };
         self.isles.layout(dims, view, sea);
         for w in &self.wins {
             if !w.placed || self.held == Some(w.id) {

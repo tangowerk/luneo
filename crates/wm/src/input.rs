@@ -15,9 +15,50 @@ use smithay::wayland::shell::wlr_layer::{KeyboardInteractivity, Layer};
 
 use crate::state::Wm;
 
-/// The keymap comes from libxkbcommon's defaults, so XKB_DEFAULT_LAYOUT/VARIANT/OPTIONS apply.
-pub fn xkb_config() -> XkbConfig<'static> {
-    XkbConfig::default()
+/// The keymap of luneo.toml's `[input]` (W8): empty values are left to libxkbcommon, so
+/// XKB_DEFAULT_LAYOUT/VARIANT/OPTIONS/MODEL still apply (options: only when none are set).
+pub fn xkb_config(i: &luneo_wmconf::Input) -> XkbConfig<'_> {
+    XkbConfig {
+        rules: "",
+        model: &i.kb_model,
+        layout: &i.kb_layout,
+        variant: &i.kb_variant,
+        options: (!i.kb_options.is_empty()).then(|| i.kb_options.clone()),
+    }
+}
+
+/// The seat's keyboard with the config's keymap and repeat; a keymap libxkbcommon refuses (an
+/// unknown layout) falls back to its defaults.
+pub fn add_keyboard(seat: &mut smithay::input::Seat<Wm>, i: &luneo_wmconf::Input) {
+    let (delay, rate) = (i.repeat_delay as i32, i.repeat_rate as i32);
+    if let Err(e) = seat.add_keyboard(xkb_config(i), delay, rate) {
+        eprintln!("luneo-wm: keymap {}: {e:?}; using libxkbcommon's default", describe(i));
+        seat.add_keyboard(XkbConfig::default(), delay, rate).expect("keyboard with the default keymap");
+    }
+}
+
+fn describe(i: &luneo_wmconf::Input) -> String {
+    format!("layout {:?} variant {:?} options {:?} model {:?}", i.kb_layout, i.kb_variant, i.kb_options, i.kb_model)
+}
+
+/// `[input]` changed (reload): a new keymap for every client, new repeat values.
+pub fn config_changed(wm: &mut Wm, old: &luneo_wmconf::Input) {
+    let new = wm.conf.cur.input.clone();
+    let keyboard = wm.seat.get_keyboard().expect("seat keyboard");
+    let keymap = |i: &luneo_wmconf::Input| (i.kb_layout.clone(), i.kb_variant.clone(), i.kb_options.clone(), i.kb_model.clone());
+    if keymap(old) != keymap(&new) {
+        match keyboard.set_xkb_config(wm, xkb_config(&new)) {
+            Ok(()) => {
+                // Smithay sent the new keymap to every wl_keyboard: none holds a virtual one now.
+                crate::vkbd::seat_keymap_changed(wm);
+                eprintln!("luneo-wm: keymap {}", describe(&new));
+            }
+            Err(e) => eprintln!("luneo-wm: keymap {}: {e:?}; keeping the old one", describe(&new)),
+        }
+    }
+    if (old.repeat_rate, old.repeat_delay) != (new.repeat_rate, new.repeat_delay) {
+        keyboard.change_repeat_info(new.repeat_rate as i32, new.repeat_delay as i32);
+    }
 }
 
 /// A surface under the pointer and where its origin lies in global coordinates.
@@ -75,9 +116,14 @@ pub fn handle<B: InputBackend>(wm: &mut Wm, event: InputEvent<B>) {
             key(wm, event.key_code().raw(), event.state(), Event::time_msec(&event));
         }
         InputEvent::PointerMotionAbsolute { event } => {
-            // Over the whole screen layout (W5: every output side by side).
-            let (_, (w, h)) = crate::screens::layout(wm);
-            let p = event.position_transformed((w, h).into());
+            // Nested: the host window shows the outputs side by side. DRM (tablets, touchscreens):
+            // over the whole screen layout.
+            let p = if wm.udev.is_none() {
+                crate::screens::window_point(wm, |(w, h)| event.position_transformed((w, h).into()))
+            } else {
+                let (_, b) = crate::screens::layout(wm);
+                event.position_transformed(b.size) + b.loc.to_f64()
+            };
             crate::screens::pointer_to_global(wm, p, event.time_msec());
         }
         InputEvent::PointerMotion { event } => {

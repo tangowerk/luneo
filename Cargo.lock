@@ -1959,7 +1959,9 @@ name = "luneo-wm"
 version = "0.1.3"
 dependencies = [
  "calloop 0.14.5",
+ "inotify",
  "libc",
+ "luneo-wmconf",
  "smithay",
  "wayland-backend",
  "wayland-client",

@@ -6,8 +6,9 @@
 //! onto another output swaps the cameras; focusing a window that another output shows makes that
 //! output the active one instead of flying the active camera there.
 //!
-//! Outputs sit side by side in the screen layout (left to right, in the order they came), the
-//! pointer crosses between them there. In the world they lie wherever their camera looks.
+//! Outputs sit in the screen layout where their `[[output]]` position puts them (W8), the others
+//! side by side left to right in the order they came; the pointer crosses between them there. In
+//! the world they lie wherever their camera looks.
 
 use std::time::Duration;
 
@@ -44,8 +45,60 @@ pub fn size_of(output: &Output) -> (i32, i32) {
     (size.w.round() as i32, size.h.round() as i32)
 }
 
-/// Left edge of each output in the screen layout and the layout's size.
-pub fn layout(wm: &Wm) -> (Vec<i32>, (i32, i32)) {
+/// A monitor's serial number (EDID), kept on its Output for `desc:` matching (W8).
+struct Serial(String);
+
+pub fn set_serial(output: &Output, serial: &str) {
+    output.user_data().insert_if_missing(|| Serial(serial.to_string()));
+}
+
+/// The `[[output]]` entry of an output (connector name first, else `desc:` make model serial).
+pub fn output_conf<'a>(wm: &'a Wm, output: &Output) -> Option<&'a luneo_wmconf::Output> {
+    let p = output.physical_properties();
+    let serial = output.user_data().get::<Serial>().map_or("", |s| s.0.as_str());
+    wm.conf.cur.output_for(&output.name(), &p.make, &p.model, serial)
+}
+
+/// Whether `[[output]]` selector `sel` (connector or desc:…) names this output.
+pub fn output_named(output: &Output, sel: &str) -> bool {
+    let p = output.physical_properties();
+    let serial = output.user_data().get::<Serial>().map_or("", |s| s.0.as_str());
+    luneo_wmconf::output_matches(sel, &output.name(), &p.make, &p.model, serial)
+}
+
+/// Each output's rectangle in the screen layout (logical px, screen order) and the rectangle
+/// around all of them (W8: `[[output]]` position; outputs without one follow left to right).
+pub fn layout(wm: &Wm) -> (Vec<Rectangle<i32, Logical>>, Rectangle<i32, Logical>) {
+    let items: Vec<((i32, i32), Option<(i32, i32)>)> = wm
+        .screens
+        .iter()
+        .map(|s| (size_of(&s.output), output_conf(wm, &s.output).and_then(|o| o.position).map(|p| (p.x, p.y))))
+        .collect();
+    layout_in(&items)
+}
+
+/// `layout` over (size, configured position): positioned outputs where they are put, the others
+/// in order right of the rightmost edge so far, top at 0.
+fn layout_in(items: &[((i32, i32), Option<(i32, i32)>)]) -> (Vec<Rectangle<i32, Logical>>, Rectangle<i32, Logical>) {
+    let mut right = items.iter().filter_map(|((w, _), p)| p.map(|p| p.0 + w)).max().unwrap_or(0);
+    let rects: Vec<Rectangle<i32, Logical>> = items
+        .iter()
+        .map(|&((w, h), p)| {
+            let at = p.unwrap_or_else(|| {
+                let at = (right, 0);
+                right += w;
+                at
+            });
+            Rectangle::new(at.into(), (w, h).into())
+        })
+        .collect();
+    let bbox = rects.iter().copied().reduce(|a, b| a.merge(b)).unwrap_or_default();
+    (rects, bbox)
+}
+
+/// Left edge of each output in the nested host window: side by side in screen order (the split
+/// test bed draws them there, whatever the screen layout says).
+pub fn window_lefts(wm: &Wm) -> (Vec<i32>, (i32, i32)) {
     let mut x = 0;
     let mut lefts = Vec::new();
     let mut h = 0;
@@ -58,23 +111,33 @@ pub fn layout(wm: &Wm) -> (Vec<i32>, (i32, i32)) {
     (lefts, (x, h))
 }
 
-/// The output under a point of the screen layout and the point relative to it.
-pub fn locate(wm: &Wm, p: Point<f64, Logical>) -> Option<(usize, Point<f64, Logical>)> {
-    let sizes: Vec<(i32, i32)> = wm.screens.iter().map(|s| size_of(&s.output)).collect();
-    locate_in(&sizes, p)
+/// A point of the nested host window (`at` maps the window's size to it) in the screen layout.
+pub fn window_point(wm: &Wm, at: impl Fn((i32, i32)) -> Point<f64, Logical>) -> Point<f64, Logical> {
+    let (lefts, size) = window_lefts(wm);
+    let p = at(size);
+    let i = lefts.iter().rposition(|l| p.x >= *l as f64).unwrap_or(0);
+    let (rects, _) = layout(wm);
+    match rects.get(i) {
+        Some(r) => p - Point::from((lefts[i] as f64, 0.0)) + r.loc.to_f64(),
+        None => p,
+    }
 }
 
-/// `locate` over output sizes laid out left to right.
-fn locate_in(sizes: &[(i32, i32)], p: Point<f64, Logical>) -> Option<(usize, Point<f64, Logical>)> {
-    let mut left = 0;
+/// The output under a point of the screen layout and the point relative to it.
+pub fn locate(wm: &Wm, p: Point<f64, Logical>) -> Option<(usize, Point<f64, Logical>)> {
+    let (rects, _) = layout(wm);
+    locate_in(&rects, p)
+}
+
+/// `locate` over the outputs' rectangles.
+fn locate_in(rects: &[Rectangle<i32, Logical>], p: Point<f64, Logical>) -> Option<(usize, Point<f64, Logical>)> {
     let mut best = None;
-    for (i, &(w, h)) in sizes.iter().enumerate() {
-        let r = Rectangle::<f64, Logical>::new((left as f64, 0.0).into(), (w as f64, h as f64).into());
-        left += w;
+    for (i, r) in rects.iter().enumerate() {
+        let r = r.to_f64();
         if r.contains(p) {
             return Some((i, p - r.loc));
         }
-        // Off every output (below a shorter one, past the ends): the nearest edge.
+        // Off every output (below a shorter one, past the ends, in a gap): the nearest edge.
         let cx = p.x.clamp(r.loc.x, r.loc.x + r.size.w - 1.0);
         let cy = p.y.clamp(r.loc.y, r.loc.y + r.size.h - 1.0);
         let d = (cx - p.x).powi(2) + (cy - p.y).powi(2);
@@ -87,9 +150,9 @@ fn locate_in(sizes: &[(i32, i32)], p: Point<f64, Logical>) -> Option<(usize, Poi
 
 /// Where the pointer is in the screen layout.
 pub fn pointer_global(wm: &Wm) -> Point<f64, Logical> {
-    let (lefts, _) = layout(wm);
-    let x = wm.active_screen().map_or(0, |i| lefts[i]);
-    wm.pointer_screen + Point::from((x as f64, 0.0))
+    let (rects, _) = layout(wm);
+    let at = wm.active_screen().and_then(|i| rects.get(i)).map_or(Point::default(), |r| r.loc.to_f64());
+    wm.pointer_screen + at
 }
 
 /// The pointer moves to a point of the screen layout: onto another output it takes that
@@ -104,9 +167,9 @@ pub fn pointer_to_global(wm: &mut Wm, p: Point<f64, Logical>, time: u32) {
         if wm.drag.is_some() || wm.map.is_some() {
             // A drag or the map keeps the pointer on its output.
             let geo = wm.output.as_ref().map(|o| size_of(o)).unwrap_or_default();
-            let (lefts, _) = layout(wm);
-            let x0 = wm.active_screen().map_or(0, |a| lefts[a]) as f64;
-            let local = Point::from(((p.x - x0).clamp(0.0, geo.0 as f64 - 1.0), p.y.clamp(0.0, geo.1 as f64 - 1.0)));
+            let (rects, _) = layout(wm);
+            let o = wm.active_screen().and_then(|a| rects.get(a)).map_or(Point::default(), |r| r.loc.to_f64());
+            let local = Point::from(((p.x - o.x).clamp(0.0, geo.0 as f64 - 1.0), (p.y - o.y).clamp(0.0, geo.1 as f64 - 1.0)));
             crate::input::pointer_to(wm, local, time);
             return;
         }
@@ -274,6 +337,7 @@ pub fn add(wm: &mut Wm, output: Output) {
             wm.arrange();
         }
     }
+    advertise(wm);
     wm.camera_dirty = true;
     crate::proto::changed(wm);
     wm.schedule_redraw();
@@ -313,9 +377,50 @@ pub fn remove(wm: &mut Wm, output: &Output) {
         // The smallest output may be gone: windows grow back.
         wm.arrange();
     }
+    advertise(wm);
     wm.camera_dirty = true;
     crate::proto::changed(wm);
     wm.schedule_redraw();
+}
+
+/// luneo.toml's `[[output]]` changed: positions take effect at once (the layout is computed
+/// each time), mode, scale, VRR and on/off on DRM (udev.rs).
+pub fn config_changed(wm: &mut Wm) {
+    if wm.udev.is_some() {
+        crate::udev::outputs_changed(wm);
+    }
+    advertise(wm);
+    // The pointer keeps its place on its output; crossing over follows the new layout.
+    wm.camera_dirty = true;
+    crate::proto::changed(wm);
+    wm.schedule_redraw();
+}
+
+/// An output's mode or scale changed: its layers, the lock, window sizes and scales follow.
+pub fn output_resized(wm: &mut Wm, output: &Output) {
+    layer_map_for_output(output).arrange();
+    wm.send_scale_all();
+    crate::lock::output_changed(wm, output);
+    wm.arrange();
+    if wm.output.as_ref() == Some(output) {
+        wm.apply_camera();
+    } else if let Some(i) = wm.screens.iter().position(|s| &s.output == output) {
+        place(wm, i);
+    }
+    advertise(wm);
+    wm.camera_dirty = true;
+    crate::proto::changed(wm);
+    wm.schedule_redraw();
+}
+
+/// Tells clients (wl_output geometry, xdg_output) where each output sits in the screen layout.
+pub fn advertise(wm: &Wm) {
+    let (rects, _) = layout(wm);
+    for (s, r) in wm.screens.iter().zip(rects) {
+        if s.output.current_location() != r.loc {
+            s.output.change_current_state(None, None, None, Some(r.loc));
+        }
+    }
 }
 
 /// Focus to the output left (-1) or right (+1) of the active one (luneo-wm's Super+Alt+arrows).
@@ -503,8 +608,8 @@ mod tests {
 
     #[test]
     fn locate_in_layout() {
-        let sizes = [(1280, 800), (3440, 1440)];
-        let at = |x: f64, y: f64| locate_in(&sizes, (x, y).into()).map(|(i, p)| (i, p.x, p.y));
+        let (rects, _) = layout_in(&[((1280, 800), None), ((3440, 1440), None)]);
+        let at = |x: f64, y: f64| locate_in(&rects, (x, y).into()).map(|(i, p)| (i, p.x, p.y));
         assert_eq!(at(100.0, 100.0), Some((0, 100.0, 100.0)));
         assert_eq!(at(1300.0, 1000.0), Some((1, 20.0, 1000.0)));
         // Below the laptop's 800 px: its bottom edge, not the big screen beside it.
@@ -512,5 +617,25 @@ mod tests {
         // Past the right end: the big screen's right edge.
         assert_eq!(at(9000.0, 10.0), Some((1, 3439.0, 10.0)));
         assert_eq!(locate_in(&[], (0.0, 0.0).into()), None);
+    }
+
+    #[test]
+    fn configured_positions() {
+        // KC's desk: the ultrawide at 0x0, the laptop (1280x800 logical) below it at 1080x1440.
+        let (rects, bbox) = layout_in(&[((1280, 800), Some((1080, 1440))), ((3440, 1440), Some((0, 0)))]);
+        assert_eq!(rects[0], Rectangle::new((1080, 1440).into(), (1280, 800).into()));
+        assert_eq!(rects[1], Rectangle::new((0, 0).into(), (3440, 1440).into()));
+        assert_eq!(bbox, Rectangle::new((0, 0).into(), (3440, 2240).into()));
+        let at = |x: f64, y: f64| locate_in(&rects, (x, y).into()).map(|(i, p)| (i, p.x, p.y));
+        // Down from the ultrawide's bottom edge above the laptop: onto the laptop.
+        assert_eq!(at(1500.0, 1440.0), Some((0, 420.0, 0.0)));
+        assert_eq!(at(1500.0, 1439.0), Some((1, 1500.0, 1439.0)));
+        // Beside the laptop (nothing below the ultrawide there): the ultrawide's bottom edge.
+        assert_eq!(at(100.0, 1500.0), Some((1, 100.0, 1439.0)));
+        // One without a position goes right of the rightmost edge.
+        let (rects, _) = layout_in(&[((1000, 500), None), ((800, 600), Some((-800, 0)))]);
+        assert_eq!(rects[0].loc, (0, 0).into());
+        let (rects, _) = layout_in(&[((800, 600), Some((0, 0))), ((1000, 500), None), ((640, 480), None)]);
+        assert_eq!((rects[1].loc, rects[2].loc), ((800, 0).into(), (1800, 0).into()));
     }
 }

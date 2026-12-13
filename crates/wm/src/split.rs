@@ -92,7 +92,7 @@ pub fn elements(wm: &mut Wm, renderer: &mut GlesRenderer) -> Vec<SplitElement> {
     let Some(s) = wm.backend.as_ref().and_then(|b| b.split.as_ref()) else { return Vec::new() };
     let fs_bg = s.fs_bg.clone();
     let second = s.second.clone();
-    let (lefts, _) = crate::screens::layout(wm);
+    let (lefts, _) = crate::screens::window_lefts(wm);
     let outputs: Vec<Output> = wm.screens.iter().map(|s| s.output.clone()).collect();
     let mut out = Vec::new();
     for (i, o) in outputs.iter().enumerate() {

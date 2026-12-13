@@ -226,6 +226,12 @@ pub fn seat_keymap_back(wm: &mut Wm) {
     seat_keymap_to(wm, kbds);
 }
 
+/// The seat's keymap changed (`[input]` reloaded): Smithay sent it to every wl_keyboard, so none
+/// holds a virtual keymap any more; the next virtual key sends its keymap again.
+pub fn seat_keymap_changed(wm: &mut Wm) {
+    let _ = wm.vkbd.ledger.take_back();
+}
+
 /// Keyboard focus moved to `client`: its `enter` carried the seat's modifiers, which a keyboard
 /// holding a virtual keymap reads with that keymap; the next virtual key resends keymap and
 /// modifiers there.

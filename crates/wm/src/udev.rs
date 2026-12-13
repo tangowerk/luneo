@@ -4,9 +4,11 @@
 //! planes allow it). Frames are paced by the outputs' vblanks; nothing renders while nothing
 //! changes.
 //!
-//! Per-output options (until the luneo.toml migration, W8) come from `LUNEO_WM_OUTPUTS`, e.g.
-//! `DP-2:mode=3440x1440@100,vrr=fullscreen;eDP-1:scale=1.5` (`vrr` off|on|fullscreen, default
-//! off; `tearing` is accepted but not available yet, see docs/w5-luneo-wm.md).
+//! Per-output options come from luneo.toml's `[[output]]` (W8: mode, scale, VRR, enabled; the
+//! position is screens.rs's), matched by connector or `desc:` (make, model and serial from the
+//! EDID, edid.rs); a reload applies them live. `LUNEO_WM_OUTPUTS` overrides them for tests, e.g.
+//! `DP-2:mode=3440x1440@100,vrr=fullscreen;eDP-1:scale=1.5` (`vrr` off|on|fullscreen; `tearing`
+//! is accepted but not available yet, see docs/w5-luneo-wm.md).
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -108,9 +110,85 @@ pub fn parse_outputs(s: &str) -> HashMap<String, OutputCfg> {
     out
 }
 
+/// What an output runs with: its `[[output]]` entry, `LUNEO_WM_OUTPUTS` on top.
+#[derive(Clone, Debug, PartialEq)]
+struct Want {
+    /// (width, height, refresh in mHz; none: the highest at that size); none: the preferred mode.
+    mode: Option<(u16, u16, Option<u32>)>,
+    scale: f64,
+    vrr: Vrr,
+    /// VRR was asked for explicitly (an output that can't do it says so in the log).
+    vrr_asked: bool,
+    enabled: bool,
+    tearing: bool,
+}
+
+fn want(wm: &Wm, env: &HashMap<String, OutputCfg>, name: &str, id: &crate::edid::Ident) -> Want {
+    let c = wm.conf.cur.output_for(name, &id.make, &id.model, &id.serial);
+    let mut w = Want {
+        mode: c.and_then(|c| c.mode).map(|m| (m.width as u16, m.height as u16, m.refresh.map(|r| (r * 1000.0).round() as u32))),
+        scale: c.and_then(|c| c.scale).unwrap_or(1.0),
+        vrr: match c.map(|c| c.vrr).unwrap_or_default() {
+            luneo_wmconf::Vrr::Off => Vrr::Off,
+            luneo_wmconf::Vrr::On => Vrr::On,
+            luneo_wmconf::Vrr::Fullscreen => Vrr::Fullscreen,
+        },
+        vrr_asked: c.is_some(),
+        enabled: c.is_none_or(|c| c.enabled),
+        tearing: false,
+    };
+    if let Some(e) = env.get(name) {
+        w.mode = e.mode.or(w.mode);
+        w.scale = e.scale.unwrap_or(w.scale);
+        if let Some(v) = e.vrr {
+            w.vrr = v;
+            w.vrr_asked = true;
+        }
+        w.tearing = e.tearing;
+    }
+    w
+}
+
+/// The connector's mode for `want`: that size at the refresh closest to the one asked for (none:
+/// the highest), else the preferred one.
+fn pick_mode(name: &str, modes: &[smithay::reexports::drm::control::Mode], want: Option<(u16, u16, Option<u32>)>) -> smithay::reexports::drm::control::Mode {
+    let preferred = modes.iter().position(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED)).unwrap_or(0);
+    let Some((w, h, hz)) = want else { return modes[preferred] };
+    let refresh = |m: &smithay::reexports::drm::control::Mode| WlMode::from(*m).refresh;
+    let same = modes.iter().filter(|m| m.size() == (w, h));
+    let found = match hz {
+        Some(hz) => same.min_by_key(|m| (refresh(m) - hz as i32).unsigned_abs()),
+        None => same.max_by_key(|m| refresh(m)),
+    };
+    match found {
+        Some(m) => *m,
+        None => {
+            eprintln!("luneo-wm: {name}: no mode {w}x{h}; using the preferred one");
+            modes[preferred]
+        }
+    }
+}
+
+/// The monitor's make, model and serial from the connector's EDID.
+fn ident(dev: &impl smithay::reexports::drm::control::Device, c: connector::Handle) -> crate::edid::Ident {
+    let blob = dev.get_properties(c).ok().and_then(|props| {
+        let (ids, vals) = props.as_props_and_values();
+        ids.iter().zip(vals).find_map(|(id, v)| {
+            let info = dev.get_property(*id).ok()?;
+            (info.name().to_str() == Ok("EDID")).then_some(*v)
+        })
+    });
+    blob.filter(|b| *b != 0)
+        .and_then(|b| dev.get_property_blob(b).ok())
+        .and_then(|e| crate::edid::parse(&e))
+        .unwrap_or_default()
+}
+
 /// One connected output.
 struct Head {
     output: Output,
+    ident: crate::edid::Ident,
+    want: Want,
     connector: connector::Handle,
     crtc: crtc::Handle,
     drm: Out,
@@ -311,8 +389,8 @@ fn gpu_removed(wm: &mut Wm) {
     }
 }
 
-/// Connected connectors with a free CRTC each; outputs that went away are dropped (their
-/// windows stay in the world), new ones get a camera.
+/// Connected connectors with a free CRTC each; outputs that went away (or that luneo.toml turned
+/// off) are dropped (their windows stay in the world), new ones get a camera.
 fn scan(wm: &mut Wm) {
     let Some(gpu) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()) else { return };
     let dev = gpu.manager.device();
@@ -321,25 +399,44 @@ fn scan(wm: &mut Wm) {
     for &c in res.connectors() {
         let Ok(info) = dev.get_connector(c, true) else { continue };
         if info.state() == connector::State::Connected && !info.modes().is_empty() {
-            connected.push(info);
+            let id = ident(dev, c);
+            connected.push((info, id));
         }
     }
+    let env = wm.udev.as_ref().map(|u| u.cfg.clone()).unwrap_or_default();
+    let name = |info: &connector::Info| format!("{}-{}", info.interface().as_str(), info.interface_id());
+    // Turned off in luneo.toml: not used (unless it is the only one: a screen stays on).
+    let wanted: Vec<(connector::Info, crate::edid::Ident, Want)> =
+        connected.into_iter().map(|(info, id)| (want(wm, &env, &name(&info), &id), info, id)).map(|(w, i, id)| (i, id, w)).collect();
+    let any_enabled = wanted.iter().any(|(_, _, w)| w.enabled);
+    let keep = |w: &Want, i: usize| w.enabled || (!any_enabled && i == 0);
+    let Some(gpu) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()) else { return };
     // Gone first (frees their CRTCs).
     let gone: Vec<Output> = gpu
         .heads
         .iter()
-        .filter(|h| !connected.iter().any(|c| c.handle() == h.connector))
+        .filter(|h| !wanted.iter().enumerate().any(|(i, (c, _, w))| c.handle() == h.connector && keep(w, i)))
         .map(|h| h.output.clone())
         .collect();
     for o in gone {
+        if wanted.iter().any(|(c, _, _)| name(c) == o.name()) {
+            eprintln!("luneo-wm: output {} turned off in luneo.toml", o.name());
+            // Still connected: dark before it goes.
+            if let Some(h) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()).and_then(|g| g.heads.iter_mut().find(|h| h.output == o)) {
+                let _ = h.drm.with_compositor(|c| c.clear());
+            }
+        }
         head_removed(wm, &o);
+    }
+    if !any_enabled && wanted.len() > 1 {
+        eprintln!("luneo-wm: luneo.toml turns every output off; keeping {} on", wanted.first().map(|(c, _, _)| name(c)).unwrap_or_default());
     }
     let Some(gpu) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()) else { return };
     let dev = gpu.manager.device();
     let mut new = Vec::new();
     let mut used: Vec<crtc::Handle> = gpu.heads.iter().map(|h| h.crtc).collect();
-    for info in connected {
-        if gpu.heads.iter().any(|h| h.connector == info.handle()) {
+    for (i, (info, id, w)) in wanted.into_iter().enumerate() {
+        if !keep(&w, i) || gpu.heads.iter().any(|h| h.connector == info.handle()) {
             continue;
         }
         // The CRTC its encoder drives now (no modeset flicker), else any free one it can use.
@@ -350,46 +447,50 @@ fn scan(wm: &mut Wm) {
             })
         });
         let Some(crtc) = crtc else {
-            eprintln!("luneo-wm: no free CRTC for {}-{}", info.interface().as_str(), info.interface_id());
+            eprintln!("luneo-wm: no free CRTC for {}", name(&info));
             continue;
         };
         used.push(crtc);
-        new.push((info, crtc));
+        new.push((info, crtc, id, w));
     }
-    for (info, crtc) in new {
-        head_added(wm, info, crtc);
+    for (info, crtc, id, w) in new {
+        head_added(wm, info, crtc, id, w);
     }
 }
 
-fn head_added(wm: &mut Wm, info: connector::Info, crtc: crtc::Handle) {
+/// VRR as wanted, as far as the connector can.
+fn vrr_for(name: &str, want: &Want, support: VrrSupport) -> Vrr {
+    match (want.vrr, support) {
+        (v, VrrSupport::Supported) => v,
+        (Vrr::Off, _) => Vrr::Off,
+        (v, s) => {
+            if want.vrr_asked {
+                eprintln!("luneo-wm: {name}: VRR {v:?} asked for, but the output says {s:?}: off");
+            }
+            Vrr::Off
+        }
+    }
+}
+
+fn head_added(wm: &mut Wm, info: connector::Info, crtc: crtc::Handle, id: crate::edid::Ident, cfg: Want) {
     let name = format!("{}-{}", info.interface().as_str(), info.interface_id());
     let Some(u) = wm.udev.as_mut() else { return };
-    let cfg = u.cfg.get(&name).cloned().unwrap_or_default();
     let Some(gpu) = u.gpu.as_mut() else { return };
-    let modes = info.modes();
-    let preferred = modes.iter().position(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED)).unwrap_or(0);
-    let mode = cfg
-        .mode
-        .and_then(|(w, h, hz)| {
-            modes
-                .iter()
-                .filter(|m| m.size() == (w, h))
-                .min_by_key(|m| hz.map_or(0, |hz| (WlMode::from(**m).refresh - hz as i32).unsigned_abs()))
-        })
-        .copied()
-        .unwrap_or(modes[preferred]);
+    let mode = pick_mode(&name, info.modes(), cfg.mode);
     let wl_mode = WlMode::from(mode);
     let (pw, ph) = info.size().unwrap_or((0, 0));
+    // Make and model as the EDID says (clients and `desc:` see the same); none: the connector.
     let output = Output::new(
         name.clone(),
         PhysicalProperties {
             size: (pw as i32, ph as i32).into(),
             subpixel: Subpixel::Unknown,
-            make: "luneo".into(),
-            model: name.clone(),
+            make: if id.make.is_empty() { "luneo".into() } else { id.make.clone() },
+            model: if id.model.is_empty() { name.clone() } else { id.model.clone() },
         },
     );
-    let scale = cfg.scale.unwrap_or(1.0);
+    crate::screens::set_serial(&output, &id.serial);
+    let scale = cfg.scale;
     output.change_current_state(Some(wl_mode), Some(Transform::Normal), Some(Scale::Fractional(scale)), None);
     output.set_preferred(wl_mode);
     let planes = gpu.manager.device().planes(&crtc).ok();
@@ -410,27 +511,23 @@ fn head_added(wm: &mut Wm, info: connector::Info, crtc: crtc::Handle) {
     };
     let vrr_support =
         drm.with_compositor(|c| c.vrr_supported(info.handle())).unwrap_or(VrrSupport::NotSupported);
-    let vrr = match (cfg.vrr.unwrap_or(Vrr::Off), vrr_support) {
-        (v, VrrSupport::Supported) => v,
-        (Vrr::Off, _) => Vrr::Off,
-        (v, s) => {
-            eprintln!("luneo-wm: {name}: VRR {v:?} asked for, but the output says {s:?}: off");
-            Vrr::Off
-        }
-    };
+    let vrr = vrr_for(&name, &cfg, vrr_support);
     if cfg.tearing {
         eprintln!("luneo-wm: {name}: tearing asked for; not available in this build (docs/w5-luneo-wm.md)");
     }
     let global = output.create_global::<Wm>(&wm.dh);
     let refresh = Duration::from_secs_f64(1000.0 / wl_mode.refresh.max(1) as f64);
     eprintln!(
-        "luneo-wm: output {name} {}x{}@{:.2} scale {scale} vrr {vrr:?} ({vrr_support:?})",
+        "luneo-wm: output {name} ({}) {}x{}@{:.2} scale {scale} vrr {vrr:?} ({vrr_support:?})",
+        luneo_wmconf::description(&id.make, &id.model, &id.serial),
         wl_mode.size.w,
         wl_mode.size.h,
         wl_mode.refresh as f64 / 1000.0
     );
     gpu.heads.push(Head {
         output: output.clone(),
+        ident: id,
+        want: cfg,
         connector: info.handle(),
         crtc,
         drm,
@@ -457,6 +554,77 @@ fn head_added(wm: &mut Wm, info: connector::Info, crtc: crtc::Handle) {
     crate::screens::add(wm, output.clone());
     // The nightlight's matrix for an output that comes back.
     crate::ctm::reapply(wm, &output);
+    wm.schedule_redraw();
+}
+
+/// luneo.toml's `[[output]]` changed: outputs turned on or off, then mode, scale and VRR of the
+/// others, live (the position is read by screens.rs each time).
+pub fn outputs_changed(wm: &mut Wm) {
+    scan(wm);
+    let env = wm.udev.as_ref().map(|u| u.cfg.clone()).unwrap_or_default();
+    let heads: Vec<(Output, crate::edid::Ident, Want)> = wm
+        .udev
+        .as_ref()
+        .and_then(|u| u.gpu.as_ref())
+        .map(|g| g.heads.iter().map(|h| (h.output.clone(), h.ident.clone(), h.want.clone())).collect())
+        .unwrap_or_default();
+    for (output, id, old) in heads {
+        let name = output.name();
+        let new = want(wm, &env, &name, &id);
+        if new == old {
+            continue;
+        }
+        let Some(u) = wm.udev.as_mut() else { return };
+        let active = u.active;
+        let Some(gpu) = u.gpu.as_mut() else { return };
+        let Some(h) = gpu.heads.iter_mut().find(|h| h.output == output) else { continue };
+        h.want = new.clone();
+        let mut size_changed = false;
+        if new.mode != old.mode {
+            let modes = gpu.manager.device().get_connector(h.connector, false).map(|i| i.modes().to_vec()).unwrap_or_default();
+            if !modes.is_empty() {
+                let mode = pick_mode(&name, &modes, new.mode);
+                let wl_mode = WlMode::from(mode);
+                if output.current_mode() != Some(wl_mode) {
+                    if !active {
+                        eprintln!("luneo-wm: {name}: mode change while the session is paused; at the next plug-in");
+                    } else {
+                        match h.drm.use_mode(mode, &mut gpu.renderer, &DrmOutputRenderElements::<GlesRenderer, DrmElement>::default()) {
+                            Ok(()) => {
+                                output.change_current_state(Some(wl_mode), None, None, None);
+                                output.set_preferred(wl_mode);
+                                h.refresh = Duration::from_secs_f64(1000.0 / wl_mode.refresh.max(1) as f64);
+                                h.queued = false;
+                                h.dirty = true;
+                                h.drm.reset_buffers();
+                                size_changed = true;
+                                eprintln!("luneo-wm: {name}: mode {}x{}@{:.2}", wl_mode.size.w, wl_mode.size.h, wl_mode.refresh as f64 / 1000.0);
+                            }
+                            Err(e) => eprintln!("luneo-wm: {name}: mode change refused ({e}); applies at the next plug-in"),
+                        }
+                    }
+                }
+            }
+        }
+        if (new.scale - old.scale).abs() > 1e-9 {
+            output.change_current_state(None, None, Some(Scale::Fractional(new.scale)), None);
+            size_changed = true;
+            eprintln!("luneo-wm: {name}: scale {}", new.scale);
+        }
+        if (new.vrr, new.vrr_asked) != (old.vrr, old.vrr_asked) {
+            let support = h.drm.with_compositor(|c| c.vrr_supported(h.connector)).unwrap_or(VrrSupport::NotSupported);
+            h.vrr = vrr_for(&name, &new, support);
+            let on = h.vrr == Vrr::On;
+            if h.vrr_on != on && h.vrr != Vrr::Fullscreen {
+                h.vrr_on = h.drm.with_compositor(|c| c.use_vrr(on)).is_ok() && on;
+            }
+            eprintln!("luneo-wm: {name}: vrr {:?}", h.vrr);
+        }
+        h.dirty = true;
+        if size_changed {
+            crate::screens::output_resized(wm, &output);
+        }
+    }
     wm.schedule_redraw();
 }
 

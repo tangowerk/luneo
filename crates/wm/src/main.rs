@@ -7,12 +7,15 @@ mod cursor;
 mod grab;
 mod camera;
 mod ctm;
+mod edid;
 mod idle;
 mod lock;
+mod look;
 mod power;
 mod xwayland;
 mod capture;
 mod clipctl;
+mod config;
 mod input;
 mod isles;
 mod map;
@@ -147,6 +150,7 @@ fn run(socket_name: Option<String>, execs: Vec<String>, drm: bool, session: bool
     let mut wm = Wm::new(dh, handle, event_loop.get_signal(), socket.clone());
     wm.xwayland = xw;
     xwayland::watch(&mut wm);
+    config::watch(&mut wm);
     clipctl::init(&mut wm);
     if drm {
         udev::init(&mut wm, &mut event_loop)?;

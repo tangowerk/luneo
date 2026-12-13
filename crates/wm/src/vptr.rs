@@ -106,15 +106,10 @@ impl Dispatch<ZwlrVirtualPointerV1, Vptr> for Wm {
                 // Within the bound output, else within the whole screen layout (W5).
                 let fx = x as f64 / x_extent.max(1) as f64;
                 let fy = y as f64 / y_extent.max(1) as f64;
-                let (lefts, (lw, lh)) = crate::screens::layout(wm);
+                let (rects, b) = crate::screens::layout(wm);
                 let bound = data.output.as_ref().and_then(|o| wm.screens.iter().position(|s| &s.output == o));
-                let p = match bound {
-                    Some(i) => {
-                        let (w, h) = crate::screens::size_of(&wm.screens[i].output);
-                        Point::from((lefts[i] as f64 + fx * w as f64, fy * h as f64))
-                    }
-                    None => Point::from((fx * lw as f64, fy * lh as f64)),
-                };
+                let r = bound.and_then(|i| rects.get(i).copied()).unwrap_or(b);
+                let p = Point::from((r.loc.x as f64 + fx * r.size.w as f64, r.loc.y as f64 + fy * r.size.h as f64));
                 crate::screens::pointer_to_global(wm, p, time);
             }
             R::Button { time, button, state } => {

@@ -164,14 +164,18 @@ pub struct Wm {
     pub power: crate::power::Power,
     /// Virtual keyboards and the keymaps they gave to clients (A-04, vkbd.rs).
     pub vkbd: crate::vkbd::Vkbds,
+    /// luneo.toml's luneo-wm sections (W8, config.rs).
+    pub conf: crate::config::Config,
+    /// Rounded corners, dimming, fades (W8, look.rs).
+    pub look: crate::look::Look,
 }
 
 impl Wm {
     pub fn new(dh: DisplayHandle, handle: LoopHandle<'static, Wm>, signal: LoopSignal, socket: String) -> Wm {
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(&dh, "seat0");
-        let xkb = crate::input::xkb_config();
-        seat.add_keyboard(xkb, 600, 25).expect("keyboard with the default keymap");
+        let conf = crate::config::Config::load();
+        crate::input::add_keyboard(&mut seat, &conf.cur.input);
         seat.add_pointer();
         Wm {
             start: Instant::now(),
@@ -238,6 +242,8 @@ impl Wm {
             ctm: crate::ctm::Ctm::new(&dh),
             power: crate::power::Power::new(&dh),
             vkbd: Default::default(),
+            conf,
+            look: Default::default(),
             dh,
         }
     }

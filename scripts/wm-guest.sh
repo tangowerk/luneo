@@ -167,7 +167,7 @@ start)
 #!/bin/sh
 unset HYPRLAND_INSTANCE_SIGNATURE DISPLAY
 echo \$\$ > "$G/pid"
-export XKB_DEFAULT_LAYOUT="$layout" LUNEO_WM_APP_ID=$APP_ID XDG_STATE_HOME="$G/state" LUNEO_GUEST=1 ${WM_ENV:-}
+export XKB_DEFAULT_LAYOUT="$layout" LUNEO_WM_APP_ID=$APP_ID XDG_STATE_HOME="$G/state" LUNEO_CONFIG="$G/cfg/luneo.toml" LUNEO_GUEST=1 ${WM_ENV:-}
 cd "$G"
 exec "$G/luneo-wm" --socket $SOCK > "$G/wm.log" 2>&1
 EOF

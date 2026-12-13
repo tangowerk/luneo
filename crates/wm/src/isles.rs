@@ -14,8 +14,6 @@
 /// luneo's column right of each window and the gap before it (luneod's island canvas).
 pub const INFO: i32 = 340;
 pub const GAP: i32 = 24;
-/// Gap around and between grid tiles.
-pub const GRID_GAP: f64 = 12.0;
 /// Preferred tile width / height and the cost of an empty tile (as grid.lua).
 const GRID_TARGET: f64 = 1.3;
 const GRID_EMPTY: f64 = 0.25;
@@ -37,16 +35,21 @@ pub fn grid_shape(n: usize, w: f64, h: f64) -> (usize, usize) {
     (bc, br)
 }
 
-/// Tile i (from 0) of n in `area`, gaps taken off: a last row that isn't full is stretched.
-pub fn grid_tile(i: usize, n: usize, area: Rect) -> Rect {
+/// Tile i (from 0) of n in `area`, `gap` between tiles (half of it taken off each side of a tile):
+/// a last row that isn't full is stretched.
+pub fn grid_tile(i: usize, n: usize, area: Rect, gap: f64) -> Rect {
     let (cols, rows) = grid_shape(n, area.w, area.h);
     let h = area.h / rows as f64;
     let last = n - (rows - 1) * cols;
     let (row, col) = (i / cols, i % cols);
     let per = if row == rows - 1 { last } else { cols };
     let w = area.w / per as f64;
-    let g = GRID_GAP;
-    Rect { x: (area.x + col as f64 * w + g / 2.0).round(), y: (area.y + row as f64 * h + g / 2.0).round(), w: (w - g).round(), h: (h - g).round() }
+    let g = gap;
+    // Edges rounded one way (half up), so an odd gap splits without a pixel lost or doubled.
+    let r = |v: f64| (v + 0.5).floor();
+    let (x0, x1) = (r(area.x + col as f64 * w + g / 2.0), r(area.x + (col + 1) as f64 * w - g / 2.0));
+    let (y0, y1) = (r(area.y + row as f64 * h + g / 2.0), r(area.y + (row + 1) as f64 * h - g / 2.0));
+    Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
 }
 
 /// Free space between cells.
@@ -106,6 +109,8 @@ pub struct Island {
     pub grid: bool,
     /// Size of the work area at the last layout (a grid fills it).
     pub view: (i32, i32),
+    /// Grid gaps at the last layout: between tiles and to the edge (`[look]` gap, gap_out).
+    pub gaps: Gaps,
     /// Windows floating above the island.
     pub floats: Vec<Float>,
 }
@@ -119,6 +124,16 @@ pub struct Isles {
     pub dims: (i32, i32),
     /// Work area size (a grid island fills it).
     pub view: (i32, i32),
+    /// Grid gaps (luneo.toml `[look]`, W8).
+    pub gaps: Gaps,
+}
+
+/// Gaps of a grid island: between two tiles and between a tile and the edge of the view
+/// (`[look]` gap and gap_out, as Hyprland's gaps on luneo's grid layout).
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct Gaps {
+    pub inner: f64,
+    pub outer: f64,
 }
 
 pub const DIRS: [(&str, (i32, i32)); 4] = [("l", (-1, 0)), ("r", (1, 0)), ("u", (0, -1)), ("d", (0, 1))];
@@ -194,10 +209,11 @@ impl Island {
         order.iter().position(|(_, w)| *w == win)
     }
 
-    /// The area a grid island tiles, relative to its origin (the view, gaps around it).
+    /// The area a grid island tiles, relative to its origin: the view less the outer gap, plus
+    /// the half inner gap each tile gives up at its edges.
     fn grid_area(&self) -> Rect {
         let (w, h) = (self.view.0 as f64, self.view.1 as f64);
-        let g = GRID_GAP / 2.0;
+        let g = self.gaps.outer - self.gaps.inner / 2.0;
         Rect { x: -w / 2.0 + g, y: -h / 2.0 + g, w: w - 2.0 * g, h: h - 2.0 * g }
     }
 
@@ -209,7 +225,7 @@ impl Island {
     pub fn rect(&self, win: u32, dims: (i32, i32)) -> Option<Rect> {
         if self.grid {
             let i = self.grid_index(win)?;
-            let t = grid_tile(i, self.cells.len(), self.grid_area());
+            let t = grid_tile(i, self.cells.len(), self.grid_area(), self.gaps.inner);
             return Some(Rect { x: t.x + self.origin.0, y: t.y + self.origin.1, ..t });
         }
         let cell = self.cell(win)?;
@@ -306,6 +322,7 @@ impl Isles {
             place: None,
             grid: false,
             view: self.view,
+            gaps: self.gaps,
             floats: Vec::new(),
         });
         id
@@ -363,6 +380,7 @@ impl Isles {
         self.view = view;
         for isl in &mut self.islands {
             isl.view = view;
+            isl.gaps = self.gaps;
         }
         let mut taken: Vec<Rect> = Vec::new();
         for isl in &mut self.islands {
@@ -728,8 +746,8 @@ mod tests {
         let a = Rect { x: 0.0, y: 0.0, w: 1600.0, h: 900.0 };
         let (cols, rows) = grid_shape(5, a.w, a.h);
         assert_eq!(rows, 2);
-        let last = grid_tile(4, 5, a);
-        let first = grid_tile(0, 5, a);
+        let last = grid_tile(4, 5, a, 12.0);
+        let first = grid_tile(0, 5, a, 12.0);
         assert!(last.w >= first.w, "{first:?} {last:?}");
         assert_eq!(cols * rows >= 5, true);
     }
@@ -760,6 +778,28 @@ mod tests {
         for w in 1..=5 {
             assert_eq!(s.islands[0].cell(w).map(|c| (c.c, c.r)), before.islands[0].cell(w).map(|c| (c.c, c.r)));
         }
+    }
+
+    #[test]
+    fn grid_gaps_follow_look() {
+        let mut s = isles(2);
+        let a = s.islands[0].id;
+        s.set_grid(a, true);
+        s.gaps = Gaps { inner: 5.0, outer: 5.0 };
+        s.layout(DIMS, VIEW, 800.0);
+        let (r1, r2) = (s.rect(1).unwrap(), s.rect(2).unwrap());
+        let o = s.islands[0].origin;
+        // 5 px to the view's edges, 5 px between the two tiles.
+        assert_eq!(r1.x - (o.0 - VIEW.0 as f64 / 2.0), 5.0);
+        assert_eq!(r1.y - (o.1 - VIEW.1 as f64 / 2.0), 5.0);
+        assert_eq!(r2.x - (r1.x + r1.w), 5.0);
+        assert_eq!((o.0 + VIEW.0 as f64 / 2.0) - (r2.x + r2.w), 5.0);
+        // No gaps (luneo's default look): the tiles cover the view.
+        s.gaps = Gaps::default();
+        s.layout(DIMS, VIEW, 800.0);
+        let (r1, r2) = (s.rect(1).unwrap(), s.rect(2).unwrap());
+        assert_eq!(r2.x, r1.x + r1.w);
+        assert_eq!(r1.w + r2.w, VIEW.0 as f64);
     }
 
     #[test]

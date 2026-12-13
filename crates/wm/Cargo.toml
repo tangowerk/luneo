@@ -19,3 +19,5 @@ wayland-scanner = "0.31"
 wayland-backend = "0.3"
 wayland-client.workspace = true
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+luneo-wmconf = { path = "../wmconf" }
+inotify.workspace = true
