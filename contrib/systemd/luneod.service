@@ -2,7 +2,9 @@
 Description=luneo desktop layer daemon
 Documentation=https://github.com/tangowerk/luneo
 PartOf=graphical-session.target
-After=graphical-session.target
+# luneo-wm.service: in the luneo session wait for the compositor (its environment), also when
+# graphical-session.target is up already (another session of the same user).
+After=graphical-session.target luneo-wm.service
 Requisite=graphical-session.target
 
 [Service]

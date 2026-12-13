@@ -8,6 +8,12 @@ if systemctl --user -q is-active luneo-wm.service; then
     echo "luneo-session: a luneo session is already running" >&2
     exit 1
 fi
+# Another graphical session of this user (Plasma, Hyprland on another VT) shares the user
+# manager: its graphical-session.target would be taken over and stopped with ours.
+if systemctl --user -q is-active graphical-session.target; then
+    echo "luneo-session: another graphical session of this user is running; log out of it first" >&2
+    exit 1
+fi
 # A session that ended badly leaves failed units behind; they would block the new one.
 systemctl --user reset-failed luneo-wm.service luneod.service graphical-session.target 2>/dev/null
 
