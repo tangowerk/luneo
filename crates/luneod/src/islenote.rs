@@ -33,9 +33,12 @@ pub struct Edit {
     lay: Layout,
     /// Which editor this is (a late paste must not land in another one).
     seq: u64,
-    /// A paste is being read; Enter waits for it. `done` = the owner asked to finish meanwhile.
+    /// A paste is being read; Enter waits for it (the read reports success, failure or
+    /// replacement). `finish_keep`: finishing was asked meanwhile.
     pending: bool,
     finish_keep: Option<bool>,
+    /// Opens this note once the editor has finished (a click on another note during a paste).
+    then: Option<(String, String, Option<u64>, [f32; 4])>,
     /// Top-left on the output (logical) and width.
     at: (f32, f32),
     w: f32,
@@ -50,7 +53,13 @@ static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 /// Opens the editor over `rect` (canvas coordinates of `out`) for note `id` of island `key`, or
 /// for a new note.
 pub fn open(app: &mut App, out: &str, key: &str, id: Option<u64>, rect: [f32; 4]) {
-    if app.ui.canvas.edit.is_some() {
+    if let Some(e) = app.ui.canvas.edit.as_mut() {
+        if e.pending {
+            // The paste being read lands first; this note opens after the old one is kept.
+            e.then = Some((out.to_string(), key.to_string(), id, rect));
+            e.finish_keep = Some(true);
+            return;
+        }
         finish(app, true);
     }
     let text = id
@@ -59,7 +68,7 @@ pub fn open(app: &mut App, out: &str, key: &str, id: Option<u64>, rect: [f32; 4]
         .unwrap_or_default();
     let w = if id.is_some() { rect[2] } else { crate::islecanvas::INFO.min(rect[2].max(340.0)) };
     let (f, lay) = (Field::new(&text), Layout::default());
-    let e = Edit { out: out.to_string(), key: key.to_string(), id, old: text, f, top: 0, lay, seq: SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed), pending: false, finish_keep: None, at: (rect[0], rect[1]), w };
+    let e = Edit { out: out.to_string(), key: key.to_string(), id, old: text, f, top: 0, lay, seq: SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed), pending: false, finish_keep: None, then: None, at: (rect[0], rect[1]), w };
     app.place(
         role(&e),
         Spec {
@@ -190,17 +199,17 @@ fn key(app: &mut App, k: &KeyIn) {
         Keysym::x | Keysym::X if word => return copy(app, true),
         Keysym::v | Keysym::V if word => {
             let seq = e.seq;
-            crate::clipboard::read_text(app, move |app, s| {
+            let started = crate::clipboard::read_text_opt(app, move |app, t| {
                 let Some(e) = app.ui.canvas.edit.as_mut().filter(|e| e.seq == seq) else { return };
                 e.pending = false;
-                e.f.insert(&crate::textedit::one_line(&s), MAX);
+                if let Some(t) = t {
+                    e.f.insert(&crate::textedit::one_line(&t), MAX);
+                }
                 match e.finish_keep.take() {
                     Some(keep) => finish(app, keep),
                     None => draw(app),
                 }
             });
-            // Only a read that really started can be waited for.
-            let started = app.clip.pasting();
             if let Some(e) = app.ui.canvas.edit.as_mut() {
                 e.pending = started;
             }
@@ -241,8 +250,17 @@ fn request_finish(app: &mut App, keep: bool) {
 
 /// Closes the editor; `keep` writes the change (an emptied note is removed).
 fn finish(app: &mut App, keep: bool) {
-    let Some(e) = app.ui.canvas.edit.take() else { return };
+    let Some(mut e) = app.ui.canvas.edit.take() else { return };
     app.destroy(&role(&e));
+    if let Some((out, key, id, rect)) = e.then.take() {
+        save(app, &e, keep);
+        return open(app, &out, &key, id, rect);
+    }
+    save(app, &e, keep);
+}
+
+/// Writes the change of a finished editor (an emptied note is removed).
+fn save(app: &mut App, e: &Edit, keep: bool) {
     if !keep {
         return;
     }

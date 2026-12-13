@@ -20,8 +20,8 @@ pub struct Field {
 pub struct Layout {
     pub lines: Vec<(usize, usize)>,
     pub xs: Vec<Vec<(usize, f32)>>,
-    /// Per line: it wraps on into the next one (no line break), and it ends in a space.
-    pub soft: Vec<(bool, bool)>,
+    /// Per line: it wraps on into the next one (no line break).
+    pub soft: Vec<bool>,
 }
 
 impl Layout {
@@ -45,7 +45,7 @@ impl Layout {
             })
             .collect();
         let soft = (0..lines.len())
-            .map(|k| (lines.get(k + 1).is_some_and(|n| n.0 == lines[k].1), text[lines[k].0..lines[k].1].ends_with(' ')))
+            .map(|k| lines.get(k + 1).is_some_and(|n| n.0 == lines[k].1))
             .collect();
         Layout { lines, xs, soft }
     }
@@ -65,14 +65,15 @@ impl Layout {
     }
 
     /// The boundary of line `k` nearest to `x`. A line that wraps on doesn't offer its very end
-    /// (that position is the next line's start); a line ended by a line break does.
+    /// (that position is the next line's start, so End on a wrap inside a word stops before the
+    /// line's last character); a line ended by a line break does.
     pub fn at_x(&self, k: usize, x: f32) -> usize {
         if self.is_empty() {
             return 0;
         }
         let k = k.min(self.lines.len() - 1);
         let b = &self.xs[k];
-        let n = if self.soft[k].0 && b.len() > 1 { b.len() - 1 } else { b.len() };
+        let n = if self.soft[k] && b.len() > 1 { b.len() - 1 } else { b.len() };
         b[..n].iter().min_by(|a, c| (a.1 - x).abs().total_cmp(&(c.1 - x).abs())).map_or(0, |b| b.0)
     }
 }
@@ -96,7 +97,17 @@ impl Field {
         self.cur = self.text.len();
     }
 
+    /// `at` as a cluster boundary of the current text (an offset from an older layout can be past
+    /// the end or inside a character).
+    fn snap(&self, at: usize) -> usize {
+        if at >= self.text.len() {
+            return self.text.len();
+        }
+        self.text.grapheme_indices(true).map(|(i, _)| i).take_while(|&i| i <= at).last().unwrap_or(0)
+    }
+
     fn go(&mut self, to: usize, extend: bool) {
+        let to = self.snap(to);
         self.cur = to;
         if !extend {
             self.anchor = to;
@@ -166,14 +177,15 @@ impl Field {
         self.go(at, extend);
     }
 
-    /// End of the line: before the trailing space of a line that wraps on (after it is the next
-    /// line's start); at the line's end for a line break, the last line, and a wrap inside a word
-    /// (which is drawn as the next line's start, there is no better place).
+    /// End of the line: before the last character of a line that wraps on (after it is the next
+    /// line's start: that is the trailing space, or inside a word its last character); at the
+    /// line's end for a line break and the last line.
     pub fn end(&mut self, lay: &Layout, extend: bool) {
         let k = lay.line_of(self.cur);
-        let Some(&(_, e)) = lay.lines.get(k) else { return self.go(self.text.len(), extend) };
-        let at = if lay.soft[k].0 && !lay.soft[k].1 { e } else { lay.at_x(k, 1.0e5) };
-        self.go(at, extend);
+        if lay.lines.get(k).is_none() {
+            return self.go(self.text.len(), extend);
+        }
+        self.go(lay.at_x(k, 1.0e5), extend);
     }
 
     pub fn text_start(&mut self, extend: bool) {
@@ -432,10 +444,40 @@ mod tests {
         f.vertical(&l, true, false);
         f.end(&l, false);
         assert_eq!(f.cur, 5);
-        // Wrap inside a word: the end of the line (the next line's start).
+        // Wrap inside a word: stays on its line, before the last character.
         let l = lay("abcdefgh", 40.0);
         let mut f = at("abcdefgh", 1);
         f.end(&l, false);
-        assert_eq!(f.cur, 4);
+        assert_eq!(f.cur, 3);
+        assert_eq!(l.line_of(f.cur), 0);
+    }
+
+    #[test]
+    fn stale_offsets_are_clamped() {
+        let mut f = at("aä", 3);
+        f.set_cursor(99, false);
+        assert_eq!(f.cur, 3);
+        // An offset from an older, longer text, or inside "ä".
+        let l = lay("abcdefg", 1000.0);
+        f.cur = l.at_x(0, 1000.0);
+        f.go(7, false);
+        assert_eq!(f.cur, 3);
+        f.go(2, false);
+        assert_eq!(f.cur, 1);
+        f.right(false);
+        f.backspace(false);
+        assert_eq!(f.text, "a");
+    }
+
+    #[test]
+    fn wraps_on_cluster_boundaries() {
+        // 3 chars per 30 wide: the flag (2 chars) must not be cut in the middle.
+        let t = "ab🇩🇪cd";
+        let l = lay(t, 30.0);
+        for &(s, e) in &l.lines {
+            assert!(t.is_char_boundary(s) && t.is_char_boundary(e));
+        }
+        let joined: Vec<&str> = l.lines.iter().map(|&(s, e)| &t[s..e]).collect();
+        assert!(joined.iter().all(|x| !x.contains('\u{1f1e9}') || x.contains('\u{1f1ea}')), "{joined:?}");
     }
 }

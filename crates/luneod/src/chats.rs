@@ -296,8 +296,11 @@ pub(crate) fn wrap_by(text: &str, w: f32, mut measure: impl FnMut(&str) -> f32) 
     let mut out = Vec::new();
     let mut base = 0;
     for para in text.split('\n') {
-        // Char boundaries of the paragraph (and its end).
-        let idx: Vec<usize> = para.char_indices().map(|(i, _)| i).chain(std::iter::once(para.len())).collect();
+        // Grapheme cluster boundaries of the paragraph (and its end): a break never splits an emoji.
+        let idx: Vec<usize> = unicode_segmentation::UnicodeSegmentation::grapheme_indices(para, true)
+            .map(|(i, _)| i)
+            .chain(std::iter::once(para.len()))
+            .collect();
         let mut k0 = 0; // index into idx where the line starts
         while k0 + 1 < idx.len() {
             let start = idx[k0];

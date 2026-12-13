@@ -114,6 +114,8 @@ pub struct Clip {
     read: Option<(RegistrationToken, RegistrationToken)>,
     /// Running read for a Ctrl+V.
     paste_read: Option<(RegistrationToken, RegistrationToken)>,
+    /// Tells the owner of `paste_read` that its read was replaced (it gets no result then).
+    paste_abort: Option<Box<dyn FnOnce(&mut App)>>,
     /// Running read for an agent (`clipboard_read`).
     agent_read: Option<(RegistrationToken, RegistrationToken)>,
     entries: Option<Vec<Entry>>,
@@ -150,11 +152,6 @@ impl Clip {
 
     fn dir(&self) -> PathBuf {
         self.dir.clone().unwrap_or_else(default_dir)
-    }
-
-    /// A text read for a paste is under way.
-    pub fn pasting(&self) -> bool {
-        self.paste_read.is_some()
     }
 
     pub fn path(&self, e: &Entry) -> PathBuf {
@@ -648,16 +645,38 @@ fn offer_mimes(offer: &ExtDataControlOfferV1) -> Vec<String> {
     offer.data::<OfferData>().map(|d| d.mimes.lock().expect("offer mimes").clone()).unwrap_or_default()
 }
 
-/// Text of the current selection (sensitive ones too: pasting an API key into the palette),
-/// handed to `done` once read. Nothing happens without a text selection.
-pub fn read_text(app: &mut App, done: impl FnOnce(&mut App, String) + 'static) {
-    let Some(offer) = app.clip.selection.clone() else { return };
-    let mimes = offer_mimes(&offer);
-    let Some(mime) = TEXT_MIMES.iter().find(|t| mimes.iter().any(|m| m == *t)) else { return };
+/// Drops a running paste read; its owner (if it asked for that) hears about it as a failure.
+fn cancel_paste_read(app: &mut App) {
     if let Some((s, t)) = app.clip.paste_read.take() {
         app.handle().remove(s);
         app.handle().remove(t);
     }
+    if let Some(abort) = app.clip.paste_abort.take() {
+        abort(app);
+    }
+}
+
+/// Text of the current selection (sensitive ones too: pasting an API key into the palette),
+/// handed to `done` once read. Nothing happens without a text selection.
+pub fn read_text(app: &mut App, done: impl FnOnce(&mut App, String) + 'static) {
+    read_text_opt(app, move |app, t| {
+        if let Some(t) = t {
+            done(app, t);
+        }
+    });
+}
+
+/// As [`read_text`], but `done` is always called once a read has started: with None when it
+/// failed, timed out or was replaced by another paste read. Returns false (and never calls
+/// `done`) when no read started.
+pub fn read_text_opt(app: &mut App, done: impl FnOnce(&mut App, Option<String>) + 'static) -> bool {
+    let Some(offer) = app.clip.selection.clone() else { return false };
+    let mimes = offer_mimes(&offer);
+    let Some(mime) = TEXT_MIMES.iter().find(|t| mimes.iter().any(|m| m == *t)) else { return false };
+    cancel_paste_read(app);
+    let done: std::rc::Rc<std::cell::RefCell<Option<Box<dyn FnOnce(&mut App, Option<String>)>>>> =
+        std::rc::Rc::new(std::cell::RefCell::new(Some(Box::new(done))));
+    let d2 = done.clone();
     app.clip.paste_read = read_offer(
         app,
         &offer,
@@ -665,11 +684,21 @@ pub fn read_text(app: &mut App, done: impl FnOnce(&mut App, String) + 'static) {
         MAX_TEXT,
         Box::new(move |app, data| {
             app.clip.paste_read = None;
-            if let Some(d) = data {
-                done(app, String::from_utf8_lossy(&d).into_owned());
+            app.clip.paste_abort = None;
+            if let Some(f) = done.borrow_mut().take() {
+                f(app, data.map(|d| String::from_utf8_lossy(&d).into_owned()));
             }
         }),
     );
+    if app.clip.paste_read.is_none() {
+        return false;
+    }
+    app.clip.paste_abort = Some(Box::new(move |app| {
+        if let Some(f) = d2.borrow_mut().take() {
+            f(app, None);
+        }
+    }));
+    true
 }
 
 /// What a paste into a chat brings: files (copied in a file manager), an image, or text.
@@ -741,10 +770,7 @@ pub fn read_paste(app: &mut App, done: impl FnOnce(&mut App, Paste) + 'static) {
     } else {
         return;
     };
-    if let Some((s, t)) = app.clip.paste_read.take() {
-        app.handle().remove(s);
-        app.handle().remove(t);
-    }
+    cancel_paste_read(app);
     let m2 = mime.clone();
     app.clip.paste_read = read_offer(
         app,
