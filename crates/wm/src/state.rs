@@ -130,6 +130,8 @@ pub struct Wm {
     pub test_mods: u32,
     /// luneod's surfaces in the world (W3).
     pub world: crate::worldsurf::World,
+    /// Screen capture sessions and toplevel handles (W7).
+    pub capture: crate::capture::Capture,
 
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
@@ -211,6 +213,7 @@ impl Wm {
             held: None,
             test_mods: 0,
             world: Default::default(),
+            capture: Default::default(),
             compositor_state: CompositorState::new::<Wm>(&dh),
             xdg_shell_state: XdgShellState::new::<Wm>(&dh),
             xdg_decoration_state: XdgDecorationState::new::<Wm>(&dh),
@@ -245,6 +248,7 @@ impl Wm {
         self.handle.insert_idle(|wm| {
             wm.redraw_scheduled = false;
             crate::backend::render(wm);
+            crate::capture::rendered(wm);
         });
     }
 

@@ -11,6 +11,7 @@ mod idle;
 mod lock;
 mod power;
 mod xwayland;
+mod capture;
 mod input;
 mod isles;
 mod map;
@@ -22,6 +23,7 @@ mod screens;
 mod session;
 mod split;
 mod state;
+mod toplevels;
 mod udev;
 mod vkbd;
 mod vptr;
@@ -135,6 +137,7 @@ fn run(socket_name: Option<String>, execs: Vec<String>, drm: bool, session: bool
     // The X display is taken before the backend (set_env exports it).
     let mut xw = xwayland::Xwayland::default();
     let x_display = xwayland::reserve(&mut xw);
+    capture::init(&dh);
     if session {
         // Before the backend: EGL/Mesa threads must not see set_var.
         session::set_env(&socket, x_display.as_deref());
@@ -169,6 +172,7 @@ fn run(socket_name: Option<String>, execs: Vec<String>, drm: bool, session: bool
             // Output enter/leave for windows that moved onto or off an output (W5: several).
             wm.space.refresh();
             idle::refresh(wm);
+            toplevels::sync(wm);
             let _ = wm.dh.flush_clients();
         })
         .map_err(|e| e.to_string())

@@ -29,6 +29,22 @@ pub fn is_luneod(dh: &DisplayHandle, client: &Client) -> bool {
     exe_is_luneod(cred.pid) && started_as_luneod(cred.pid)
 }
 
+/// Binaries that may capture the screen (W7): luneod, its recorder and its screen-cast streams
+/// (children of luneod, so in luneod's cgroup).
+const CAPTURE: &[&str] = &["luneod", "luneo-rec", "luneo-cast"];
+
+/// Whether the client may capture the screen: one of luneo's capture binaries started as part of
+/// luneod (its unit's cgroup, or luneo-wm's own child). `LUNEO_WM_CAPTURE_ANY=1` opens capture to
+/// every client (tests with grim and the like).
+pub fn may_capture(dh: &DisplayHandle, client: &Client) -> bool {
+    static ANY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ANY.get_or_init(|| std::env::var_os("LUNEO_WM_CAPTURE_ANY").is_some_and(|v| v != "0")) {
+        return true;
+    }
+    let Ok(cred) = client.get_credentials(dh) else { return false };
+    CAPTURE.iter().any(|n| exe_named(cred.pid, n)) && started_as_luneod(cred.pid)
+}
+
 fn exe_is_luneod(pid: i32) -> bool {
     exe_named(pid, "luneod")
 }
