@@ -162,6 +162,8 @@ pub struct Wm {
     /// Colour matrices (nightlight) and output power (W6, ctm.rs, power.rs).
     pub ctm: crate::ctm::Ctm,
     pub power: crate::power::Power,
+    /// Virtual keyboards and the keymaps they gave to clients (A-04, vkbd.rs).
+    pub vkbd: crate::vkbd::Vkbds,
 }
 
 impl Wm {
@@ -235,6 +237,7 @@ impl Wm {
             xwayland: Default::default(),
             ctm: crate::ctm::Ctm::new(&dh),
             power: crate::power::Power::new(&dh),
+            vkbd: Default::default(),
             dh,
         }
     }
@@ -913,7 +916,7 @@ delegate_primary_selection!(Wm);
 delegate_output!(Wm);
 delegate_viewporter!(Wm);
 delegate_fractional_scale!(Wm);
-// The virtual keyboard's dispatch: vkbd.rs (drops input while locked).
+// The virtual keyboard's dispatch: vkbd.rs (drops input while locked, keymap per wl_keyboard).
 
 
 /// Spawns a client of this compositor (`sh -c LINE`) with its Wayland display, outside any

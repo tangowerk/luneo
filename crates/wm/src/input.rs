@@ -108,6 +108,8 @@ pub fn handle<B: InputBackend>(wm: &mut Wm, event: InputEvent<B>) {
 
 /// A key from any keyboard: compositor keys and client bindings first, the rest to the focus.
 pub fn key(wm: &mut Wm, code: u32, state: KeyState, time: u32) {
+    // Clients a virtual keyboard typed into read this key with the seat's keymap again.
+    crate::vkbd::seat_keymap_back(wm);
     let serial = SERIAL_COUNTER.next_serial();
     let keyboard = wm.seat.get_keyboard().expect("seat keyboard");
     let binds: Vec<(usize, Bind)> =
