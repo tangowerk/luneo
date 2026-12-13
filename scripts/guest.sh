@@ -16,14 +16,20 @@
 #
 # Uses target/release and the repo's assets/ (build first). Guest files live in $XDG_RUNTIME_DIR/luneo-guest; put a test
 # config into its cfg/luneo.toml before `start` to change the defaults written here.
+# Several guests run side by side when named (LUNEO_GUEST_NAME=a or .luneo-guest-name in the
+# checkout, see scripts/guest-name.sh): files in luneo-guest-a, units luneo-guest-a(-bus), output
+# LUNEO-TEST-guest-a. `luneo mcp --guest` with the same LUNEO_GUEST_NAME talks to that guest.
 # GUEST_ENV="A=1 B=2" scripts/guest.sh start|restart passes extra variables to the guest luneod
 # (test hooks such as LUNEO_NET_HIDE_WIRED=1).
 set -eu
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 BIN=$REPO/target/release
-G=${XDG_RUNTIME_DIR:?}/luneo-guest
-OUT=LUNEO-TEST-guest
+. "$REPO/scripts/guest-name.sh"
+G=${XDG_RUNTIME_DIR:?}/luneo-guest$SFX
+OUT=LUNEO-TEST-guest$SFX
+UNIT=luneo-guest$SFX
+BUS_UNIT=luneo-guest$SFX-bus
 # The user's Hyprland (the nested one gets its own signature).
 HOST_SIG=${LUNEO_GUEST_HOST_SIG:-${HYPRLAND_INSTANCE_SIGNATURE:-}}
 
@@ -57,8 +63,8 @@ check() {
     [ "$S_PID" = "$was_pid" ] || say "the user's luneod restarted ($was_pid -> $S_PID)"
     [ "$S_NOTIFY" = "$S_PID" ] || say "org.freedesktop.Notifications belongs to pid $S_NOTIFY, not luneod $S_PID"
     [ "$S_AGENTS" = "$was_agents" ] || say "luneod's agents changed: $was_agents -> $S_AGENTS"
-    out_id=$(host monitors all -j | jq '[.[] | select(.name == "'$OUT'") | .id][0] // -1')
-    host clients -j | jq -e ".[] | select(.class == \"aquamarine\" and .monitor != $out_id)" >/dev/null \
+    test_ids=$(host monitors all -j | jq -c '[.[] | select(.name | startswith("LUNEO-TEST-")) | .id]')
+    host clients -j | jq -e ".[] | select(.class == \"aquamarine\" and ((.monitor as \$m | $test_ids | index(\$m)) | not))" >/dev/null \
         && say "a nested compositor window is on the user's screen"
     host monitors all -j | jq -e '.[] | select(.name == "'$OUT'")' >/dev/null && [ ! -f "$G/wd" ] && say "$OUT is still there"
     [ $bad = 0 ] && echo "session check: ok"
@@ -72,9 +78,9 @@ guest_env() {
 }
 
 start_luneod() {
-    systemctl --user stop luneo-guest 2>/dev/null || true
-    systemctl --user reset-failed luneo-guest 2>/dev/null || true
-    systemd-run --user --quiet --unit=luneo-guest --collect -p Restart=no \
+    systemctl --user stop "$UNIT" 2>/dev/null || true
+    systemctl --user reset-failed "$UNIT" 2>/dev/null || true
+    systemd-run --user --quiet --unit="$UNIT" --collect -p Restart=no \
         -E LUNEO_GUEST=1 -E WAYLAND_DISPLAY="$(cat "$G/wd")" -E HYPRLAND_INSTANCE_SIGNATURE="$(cat "$G/sig")" \
         -E LUNEO_CONFIG="$G/cfg/luneo.toml" -E LUNEO_HYPR_DIR="$G/hypr" -E XDG_STATE_HOME="$G/state" \
         -E CLAUDE_CONFIG_DIR="$G/claude" -E DBUS_SESSION_BUS_ADDRESS="unix:path=$G/bus" \
@@ -87,7 +93,7 @@ start_luneod() {
 }
 
 stop_all() {
-    systemctl --user stop luneo-guest luneo-guest-bus 2>/dev/null || true
+    systemctl --user stop "$UNIT" "$BUS_UNIT" 2>/dev/null || true
     # The nested Hyprland first: windows on a removed monitor move to the user's screen.
     if [ -f "$G/pid" ]; then
         kill "$(cat "$G/pid")" 2>/dev/null || true
@@ -114,6 +120,9 @@ case "${1:-}" in
 start)
     [ -n "$HOST_SIG" ] || { echo "no HYPRLAND_INSTANCE_SIGNATURE" >&2; exit 1; }
     [ -x "$BIN/luneod" ] || { echo "build first: cargo build --release --workspace" >&2; exit 1; }
+    # One start at a time across all guests: each places its test output right of all others.
+    exec 9>"$XDG_RUNTIME_DIR/luneo-guest-start.lock"
+    flock 9
     stop_all
     size=${2:-1600x900}
     mkdir -p "$G"
@@ -158,25 +167,32 @@ echo \$\$ > "$G/pid"
 exec Hyprland -c "$G/hypr/hyprland.lua" > "$G/nest/hyprland.log" 2>&1
 EOF
     chmod +x "$G/nest/run.sh"
-    before=$(ls "$XDG_RUNTIME_DIR" | grep -E '^wayland-[0-9]+$' | sort || true)
+    rm -f "$G/pid"
     host dispatch "hl.dsp.exec_cmd(\"$G/nest/run.sh\", { workspace = \"$ws silent\" })" >/dev/null
+    # Hyprland writes its pid and display into hypr/<signature>/hyprland.lock: find ours by pid
+    # (other guests may be starting at the same time).
     i=0
-    wd=
-    while [ -z "$wd" ] && [ $i -lt 100 ]; do
+    sig=
+    while [ -z "$sig" ] && [ $i -lt 100 ]; do
         sleep 0.1; i=$((i + 1))
-        wd=$(ls "$XDG_RUNTIME_DIR" | grep -E '^wayland-[0-9]+$' | sort | while read -r s; do echo "$before" | grep -qx "$s" || echo "$s"; done | head -1)
+        [ -f "$G/pid" ] || continue
+        pid=$(cat "$G/pid")
+        for l in "$XDG_RUNTIME_DIR"/hypr/*/hyprland.lock; do
+            [ -f "$l" ] && [ "$(sed -n 1p "$l")" = "$pid" ] || continue
+            d=${l%/hyprland.lock}
+            w=$(sed -n 2p "$l")
+            [ -S "$d/.socket.sock" ] && [ -n "$w" ] && [ -S "$XDG_RUNTIME_DIR/$w" ] || continue
+            sig=${d##*/}
+            wd=$w
+        done
     done
-    [ -n "$wd" ] || { echo "nested Hyprland did not start (see $G/nest/hyprland.log)" >&2; stop_all; exit 1; }
+    [ -n "$sig" ] && [ -n "$wd" ] || { echo "nested Hyprland did not start (see $G/nest/hyprland.log)" >&2; stop_all; exit 1; }
     echo "$wd" > "$G/wd"
-    sleep 0.5
-    pid=$(cat "$G/pid")
-    sig=$(ls -t "$XDG_RUNTIME_DIR/hypr" | while read -r s; do
-        [ -S "$XDG_RUNTIME_DIR/hypr/$s/.socket.sock" ] && [ "$s" != "$HOST_SIG" ] && echo "$s"; done | head -1)
     echo "$sig" > "$G/sig"
 
-    systemctl --user stop luneo-guest-bus 2>/dev/null || true
+    systemctl --user stop "$BUS_UNIT" 2>/dev/null || true
     rm -f "$G/bus"
-    systemd-run --user --quiet --unit=luneo-guest-bus --collect dbus-daemon --session --nofork --address="unix:path=$G/bus"
+    systemd-run --user --quiet --unit="$BUS_UNIT" --collect dbus-daemon --session --nofork --address="unix:path=$G/bus"
     i=0
     while [ ! -S "$G/bus" ] && [ $i -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
     start_luneod
@@ -201,7 +217,7 @@ check)
     check
     ;;
 log)
-    journalctl --user -u luneo-guest --no-pager -n "${2:-40}"
+    journalctl --user -u "$UNIT" --no-pager -n "${2:-40}"
     ;;
 stop)
     stop_all

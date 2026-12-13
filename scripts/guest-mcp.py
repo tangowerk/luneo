@@ -4,14 +4,20 @@
   scripts/guest-mcp.py 'mouse:click {"x": 400, "y": 300}' 'keyboard:type {"text": "hi"}' …
 
 Each argument is `group:op {json params}`. Coordinates are pixels of the guest's screen
-(monitor WAYLAND-1). Prints each result's text (images are left out). The guest grants access
+(monitor WAYLAND-1). The guest is the checkout's own (scripts/guest-name.sh). Prints each result's text (images are left out). The guest grants access
 itself; nothing here reaches the user's screen.
 """
 import json
+import os
 import subprocess
 import sys
 
-p = subprocess.Popen(["luneo", "mcp", "--guest"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+# The guest of this checkout (scripts/guest-name.sh): LUNEO_GUEST_NAME, else .luneo-guest-name.
+env = dict(os.environ)
+name_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".luneo-guest-name")
+if not env.get("LUNEO_GUEST_NAME") and os.path.exists(name_file):
+    env["LUNEO_GUEST_NAME"] = open(name_file).read().strip()
+p = subprocess.Popen(["luneo", "mcp", "--guest"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
 n = 0
 
 

@@ -205,12 +205,20 @@ impl Server {
     }
 }
 
-/// The guest luneod's socket (scripts/guest.sh writes the nested display's name), looked up on
-/// every connect: the guest may be restarted between calls.
+/// The guest luneod's socket, looked up on every connect (the guest may be restarted between calls). The
+/// guest scripts write the display name into `wd`: scripts/guest.sh (nested Hyprland) first, else
+/// scripts/wm-guest.sh (luneo-wm). `LUNEO_GUEST_NAME` picks a named instance (one per worktree).
 fn guest_socket() -> Result<std::path::PathBuf, String> {
     let dir = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is not set")?);
-    let wd = std::fs::read_to_string(dir.join("luneo-guest/wd"))
-        .map_err(|_| "no guest desktop is running (start it with scripts/guest.sh start)".to_string())?;
+    let name = std::env::var("LUNEO_GUEST_NAME").unwrap_or_default();
+    let sfx = if name.is_empty() { String::new() } else { format!("-{name}") };
+    let wd = ["luneo-guest", "luneo-wm-guest"]
+        .iter()
+        .find_map(|d| std::fs::read_to_string(dir.join(format!("{d}{sfx}/wd"))).ok())
+        .ok_or_else(|| {
+            let which = if name.is_empty() { String::new() } else { format!(" named '{name}'") };
+            format!("no guest desktop{which} is running (start it with scripts/guest.sh start or scripts/wm-guest.sh start)")
+        })?;
     let sock = dir.join(format!("luneo-{}.sock", wd.trim()));
     if !sock.exists() {
         return Err("the guest desktop has no luneod (scripts/guest.sh restart)".into());
@@ -219,7 +227,7 @@ fn guest_socket() -> Result<std::path::PathBuf, String> {
 }
 
 /// Prepended to the instructions of `luneo mcp --guest`.
-const GUEST_NOTE: &str = "GUEST DESKTOP: these tools act on an isolated nested Hyprland with its own luneod (scripts/guest.sh), not on the user's screen. Its keyboard, pointer and focus are its own: input here never reaches the user, and access needs no grant. Actions that would reach the real system (audio, Bluetooth, network, drives, media, music, power and session, lock, brightness, the user's agent sessions) are refused. ";
+const GUEST_NOTE: &str = "GUEST DESKTOP: these tools act on an isolated nested desktop (Hyprland via scripts/guest.sh or luneo-wm via scripts/wm-guest.sh) with its own luneod, not on the user's screen. Its keyboard, pointer and focus are its own: input here never reaches the user, and access needs no grant. Actions that would reach the real system (audio, Bluetooth, network, drives, media, music, power and session, lock, brightness, the user's agent sessions) are refused. ";
 
 /// How long requests the client sent before closing stdin may still run.
 const GRACE: std::time::Duration = std::time::Duration::from_secs(2);

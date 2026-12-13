@@ -17,7 +17,9 @@ set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
 guest=$here/guest.sh
-G=${XDG_RUNTIME_DIR:?}/luneo-guest
+REPO=$(cd "$here/.." && pwd)
+. "$here/guest-name.sh"
+G=${XDG_RUNTIME_DIR:?}/luneo-guest$SFX
 SESS=$G/claude/sessions
 
 windows() {

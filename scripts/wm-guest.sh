@@ -14,13 +14,20 @@
 # Uses target/release (build first). Files live in $XDG_RUNTIME_DIR/luneo-wm-guest; a test config
 # in its cfg/luneo.toml before `start` replaces the default written here. GUEST_ENV="A=1 B=2"
 # passes extra variables to the guest luneod.
+# Named instances run side by side (LUNEO_GUEST_NAME=a or .luneo-guest-name, see
+# scripts/guest-name.sh): files in luneo-wm-guest-a, socket wayland-luneo-wm-a, output
+# LUNEO-TEST-wm-a. `luneo mcp --guest` reaches this guest when no Hyprland guest of that name runs.
 set -eu
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 BIN=$REPO/target/release
-G=${XDG_RUNTIME_DIR:?}/luneo-wm-guest
-OUT=LUNEO-TEST-wm
-SOCK=wayland-luneo-wm
+. "$REPO/scripts/guest-name.sh"
+G=${XDG_RUNTIME_DIR:?}/luneo-wm-guest$SFX
+OUT=LUNEO-TEST-wm$SFX
+SOCK=wayland-luneo-wm$SFX
+UNIT=luneo-wm-guest$SFX
+BUS_UNIT=luneo-wm-guest$SFX-bus
+APP_ID=luneo-wm-guest$SFX
 HOST_SIG=${HYPRLAND_INSTANCE_SIGNATURE:-}
 
 host() { HYPRLAND_INSTANCE_SIGNATURE=$HOST_SIG hyprctl "$@"; }
@@ -40,7 +47,7 @@ start_wm() {
     ws=$(cat "$G/ws")
     # Placed by its app_id (a window rule), not by the exec rule: Hyprland's exec rule missed
     # the winit window and put it on the user's active workspace.
-    r=$(host eval "hl.window_rule({ match = { class = \"^luneo-wm-guest\$\" }, name = \"luneo-wm-guest\", workspace = \"$ws silent\", float = true, size = { $(cat "$G/size" | tr x ,) }, move = { 0, 0 } })")
+    r=$(host eval "hl.window_rule({ match = { class = \"^$APP_ID\$\" }, name = \"$APP_ID\", workspace = \"$ws silent\", float = true, size = { $(cat "$G/size" | tr x ,) }, move = { 0, 0 } })")
     [ "$r" = ok ] || { echo "window rule refused: $r" >&2; exit 1; }
     host dispatch "hl.dsp.exec_cmd(\"$G/run.sh\", { workspace = \"$ws silent\" })" >/dev/null
     i=0
@@ -48,10 +55,10 @@ start_wm() {
     [ -S "$XDG_RUNTIME_DIR/$SOCK" ] || { echo "luneo-wm did not start (see $G/wm.log)" >&2; exit 1; }
     # Its window must sit on the invisible monitor, never on the user's: end it at once if not.
     i=0
-    while ! host clients -j | jq -e '.[] | select(.class == "luneo-wm-guest")' >/dev/null && [ $i -lt 30 ]; do
+    while ! host clients -j | jq -e '.[] | select(.class == "'$APP_ID'")' >/dev/null && [ $i -lt 30 ]; do
         sleep 0.05; i=$((i + 1))
     done
-    if host clients -j | jq -e '.[] | select(.class == "luneo-wm-guest") | select(.monitor != '"$(out_id)"')' >/dev/null; then
+    if host clients -j | jq -e '.[] | select(.class == "'$APP_ID'") | select(.monitor != '"$(out_id)"')' >/dev/null; then
         stop_wm
         echo "the luneo-wm window landed on the user's screen: stopped" >&2
         exit 1
@@ -70,9 +77,9 @@ stop_wm() {
 out_id() { host monitors all -j | jq '[.[] | select(.name == "'$OUT'") | .id][0] // -1'; }
 
 start_luneod() {
-    systemctl --user stop luneo-wm-guest 2>/dev/null || true
-    systemctl --user reset-failed luneo-wm-guest 2>/dev/null || true
-    systemd-run --user --quiet --unit=luneo-wm-guest --collect -p Restart=no \
+    systemctl --user stop "$UNIT" 2>/dev/null || true
+    systemctl --user reset-failed "$UNIT" 2>/dev/null || true
+    systemd-run --user --quiet --unit="$UNIT" --collect -p Restart=no \
         -E LUNEO_GUEST=1 -E LUNEO_WM=1 -E WAYLAND_DISPLAY=$SOCK -E HYPRLAND_INSTANCE_SIGNATURE= \
         -E LUNEO_CONFIG="$G/cfg/luneo.toml" -E XDG_STATE_HOME="$G/state" \
         -E CLAUDE_CONFIG_DIR="$G/claude" -E DBUS_SESSION_BUS_ADDRESS="unix:path=$G/bus" \
@@ -81,10 +88,13 @@ start_luneod() {
         "$BIN/luneod"
     i=0
     while [ ! -S "$XDG_RUNTIME_DIR/luneo-$SOCK.sock" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    # For luneo mcp --guest (it reads the display name from here).
+    echo "$SOCK" > "$G/wd"
 }
 
 stop_all() {
-    systemctl --user stop luneo-wm-guest luneo-wm-guest-bus 2>/dev/null || true
+    systemctl --user stop "$UNIT" "$BUS_UNIT" 2>/dev/null || true
+    rm -f "$G/wd"
     stop_wm
     if host monitors all -j | grep -q "\"$OUT\""; then
         host output remove "$OUT" >/dev/null
@@ -103,6 +113,9 @@ case "${1:-}" in
 start)
     [ -n "$HOST_SIG" ] || { echo "no HYPRLAND_INSTANCE_SIGNATURE" >&2; exit 1; }
     [ -x "$BIN/luneo-wm" ] && [ -x "$BIN/luneod" ] || { echo "build first: cargo build --release --workspace" >&2; exit 1; }
+    # One start at a time across all guests: each places its test output right of all others.
+    exec 9>"$XDG_RUNTIME_DIR/luneo-guest-start.lock"
+    flock 9
     stop_all
     size=${2:-1600x900}
     mkdir -p "$G/state" "$G/claude" "$G/cfg" "$G/share/luneo"
@@ -129,16 +142,16 @@ start)
 #!/bin/sh
 unset HYPRLAND_INSTANCE_SIGNATURE DISPLAY
 echo \$\$ > "$G/pid"
-export XKB_DEFAULT_LAYOUT="$layout" LUNEO_WM_APP_ID=luneo-wm-guest XDG_STATE_HOME="$G/state"
+export XKB_DEFAULT_LAYOUT="$layout" LUNEO_WM_APP_ID=$APP_ID XDG_STATE_HOME="$G/state"
 cd "$G"
 exec "$G/luneo-wm" --socket $SOCK > "$G/wm.log" 2>&1
 EOF
     chmod +x "$G/run.sh"
     start_wm
 
-    systemctl --user stop luneo-wm-guest-bus 2>/dev/null || true
+    systemctl --user stop "$BUS_UNIT" 2>/dev/null || true
     rm -f "$G/bus"
-    systemd-run --user --quiet --unit=luneo-wm-guest-bus --collect dbus-daemon --session --nofork --address="unix:path=$G/bus"
+    systemd-run --user --quiet --unit="$BUS_UNIT" --collect dbus-daemon --session --nofork --address="unix:path=$G/bus"
     i=0
     while [ ! -S "$G/bus" ] && [ $i -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
     start_luneod
@@ -160,7 +173,7 @@ restart)
     ;;
 log)
     tail -n "${2:-40}" "$G/wm.log" 2>/dev/null || true
-    journalctl --user -u luneo-wm-guest --no-pager -n "${2:-40}"
+    journalctl --user -u "$UNIT" --no-pager -n "${2:-40}"
     ;;
 stop)
     stop_all
