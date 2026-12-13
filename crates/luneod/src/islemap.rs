@@ -136,6 +136,9 @@ struct Pic {
     w: f32,
     h: f32,
     key: Option<(u64, (u32, u32))>,
+    /// The picture before the newest grab: drawn until the new one is on the GPU (a grab arriving
+    /// mid-flight showed the placeholder for one frame).
+    prev: Option<(u64, (u32, u32))>,
     full: bool,
     /// Grabbed in this session.
     live: bool,
@@ -481,6 +484,7 @@ fn build(app: &App, interactive: bool) -> Result<Map, String> {
                 w: c.size.0 as f32,
                 h: c.size.1 as f32,
                 key: app.ui.isles.cache.get(&c.address).copied(),
+                prev: None,
                 full: false,
                 live: false,
                 project,
@@ -798,7 +802,8 @@ pub fn go(app: &mut App, to: Go) -> Result<String, String> {
     m.anim = Some(Anim::new(m.view, to_view, FLY, (m.mw, m.mh), false).flat());
     m.after = After::Close;
     m.sel = t;
-    m.requery = window.is_some();
+    // Another isle is laid out anew when it is shown: read where its windows stand then.
+    m.requery = window.is_some() || t != home;
     m.target = Some((t, window));
     m.switch = Some(switch);
     let out = m.out.clone();
@@ -983,6 +988,8 @@ fn land(app: &mut App, i: usize, addr: Option<String>) {
     // Back home without a window: nothing to switch.
     let same = i == m.home && addr.is_none();
     m.switch = (!same).then_some(lua);
+    // Another isle is laid out anew when it is shown: read where its windows stand then.
+    m.requery |= i != m.home;
     queue_isle(m, i, false);
     m.dirty = true;
     let other = (i != m.home).then(|| (m.out.clone(), id));
@@ -1062,7 +1069,8 @@ fn next_grab(app: &mut App) {
                 let px = (shot.w, shot.h);
                 let key = app.images.raw(crate::images::Raw { w: shot.w, h: shot.h, px: shot.px });
                 let Some(m) = app.ui.isles.m.as_mut() else { return };
-                m.pics[i].key = Some((key, px));
+                let old = m.pics[i].key.replace((key, px));
+                m.pics[i].prev = old.or(m.pics[i].prev);
                 m.pics[i].full = full;
                 m.pics[i].live = true;
                 m.dirty = true;
@@ -1140,16 +1148,25 @@ fn requery(app: &mut App) {
     let Some(mon) = h.model.monitors.iter().find(|mo| app.ui.isles.m.as_ref().is_some_and(|m| m.out == mo.name)).cloned() else { return };
     let Some(m) = app.ui.isles.m.as_mut() else { return };
     let Some(i) = m.target.as_ref().map(|t| t.0) else { return };
-    let ox = m.isles[i].ox;
+    let (ox, oy) = (m.isles[i].ox, m.isles[i].oy);
     for p in m.pics.iter_mut().filter(|p| p.isle == i) {
         if let Some(c) = clients.iter().find(|c| c.address == p.addr) {
             p.x = ox + (c.at.0 - mon.x) as f32;
-            p.y = (c.at.1 - mon.y) as f32;
+            p.y = oy + (c.at.1 - mon.y) as f32;
             p.w = c.size.0 as f32;
             p.h = c.size.1 as f32;
         }
     }
     queue_isle(m, i, false);
+    m.dirty = true;
+    // The canvas under the overlay too, where the windows stand now.
+    let other = (i != m.home).then(|| (m.out.clone(), m.isles[i].id));
+    if let Some((out, ws)) = other
+        && let Some(sc) = land_scene(app, &out, ws)
+    {
+        crate::islecanvas::paint_shifted(app, &out, &sc, 0.0, 0.0);
+    }
+    let Some(m) = app.ui.isles.m.as_mut() else { return };
     if !m.grabbing {
         next_grab(app);
     }
@@ -1384,18 +1401,20 @@ fn draw(app: &App, c: &mut Canvas, w: f32, h: f32, alpha: f32) -> bool {
             continue;
         }
         let r = 8.0 * v.s;
-        let drawn = p.key.is_some_and(|(key, px)| {
+        let pic = |c: &mut Canvas, (key, px): (u64, (u32, u32)), live: bool| {
             // A cached picture from when the window had another width: fit it, don't stretch.
             let (ia, ba) = (px.0 as f32 / px.1.max(1) as f32, sw / sh.max(1.0));
-            if !p.live && (ia / ba - 1.0).abs() > 0.03 {
+            if !live && (ia / ba - 1.0).abs() > 0.03 {
                 c.rrect(sx, sy, sw, sh, r, Rgba(16, 17, 22, 255));
                 let (fw, fh) = if ia > ba { (sw, sw / ia) } else { (sh * ia, sh) };
                 c.image_scaled(sx + (sw - fw) / 2.0, sy + (sh - fh) / 2.0, fw, fh, r, key, px)
             } else {
                 c.image_scaled(sx, sy, sw, sh, r, key, px)
             }
-        });
-        missing |= p.key.is_some() && !drawn;
+        };
+        let fresh = p.key.is_some_and(|k| pic(c, k, p.live));
+        missing |= p.key.is_some() && !fresh;
+        let drawn = fresh || p.prev.is_some_and(|k| pic(c, k, false));
         if !drawn {
             c.rrect(sx, sy, sw, sh, r, Rgba(28, 30, 38, 255));
             let isz = (sh * 0.3).clamp(12.0, 64.0);
