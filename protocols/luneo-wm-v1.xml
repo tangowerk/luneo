@@ -15,7 +15,7 @@
     Windows and islands are named by ids luneo-wm assigns (never 0, never reused while it runs).
   </description>
 
-  <interface name="luneo_wm_v1" version="2">
+  <interface name="luneo_wm_v1" version="3">
     <request name="destroy" type="destructor"/>
 
     <request name="focus_window">
@@ -142,6 +142,17 @@
       <arg name="mods" type="uint"/>
     </request>
 
+    <request name="get_world_surface" since="3">
+      <description summary="give a surface the world surface role (W3)">
+        luneod's things in the world (an island's info column, notes, an agent's halo, the lines
+        between windows, the sky) are its own surfaces that luneo-wm places in world coordinates:
+        they move with the camera exactly as the windows do, during flights and on the map, with
+        no work in the client. The surface must have no other role.
+      </description>
+      <arg name="id" type="new_id" interface="luneo_world_surface_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+
     <event name="island">
       <description summary="an island appeared, was renamed or moved in the world order"/>
       <arg name="id" type="uint"/>
@@ -223,5 +234,77 @@
     <event name="done">
       <description summary="end of a batch of changes"/>
     </event>
+  </interface>
+  <interface name="luneo_world_surface_v1" version="3">
+    <description summary="a client surface placed in the world (W3)">
+      A world surface shows its buffer (its size: the buffer's, or the viewport's destination)
+      at a place in the world. Nothing is shown until it has a place (place or anchor) and a
+      buffer. Its place, z, tiling and alpha apply at once, without a commit: a client moves or
+      fades a surface without drawing it again.
+
+      It takes pointer input inside its input region (wl_surface.set_input_region; empty: none),
+      never the keyboard. Frame callbacks run while it is in view. luneo-wm sends the output's
+      preferred scale (fractional-scale, wl_surface.preferred_buffer_scale) when the role is
+      given and when the scale changes.
+
+      On a fullscreen window at rest no world surface is drawn. On the map, surfaces in the world
+      are drawn scaled with the windows; tiled ones keep their size.
+    </description>
+
+    <enum name="error">
+      <entry name="role" value="0" summary="the wl_surface already has another role"/>
+    </enum>
+
+    <enum name="corner">
+      <entry name="top_left" value="0"/>
+      <entry name="top_right" value="1"/>
+      <entry name="bottom_left" value="2"/>
+      <entry name="bottom_right" value="3"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="the surface leaves the world (and loses the role)"/>
+    </request>
+
+    <request name="place">
+      <description summary="put the surface's top-left at a world point (logical px)"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+    </request>
+
+    <request name="anchor">
+      <description summary="keep the surface beside a window">
+        The surface's top-left sits at that corner of the window's rectangle (its place in the
+        world as window_place tells it) plus (dx, dy), and follows the window when it moves
+        (relayout, drags, the map). Hidden while the window is unknown or closed.
+      </description>
+      <arg name="window" type="uint"/>
+      <arg name="corner" type="uint" enum="corner"/>
+      <arg name="dx" type="int"/>
+      <arg name="dy" type="int"/>
+    </request>
+
+    <request name="set_z">
+      <description summary="stacking: below the windows (z &lt; 0) or above them (z &gt;= 0)">
+        Lower z lies further down; equal z: the later surface lies above. Default -1 (just
+        below the windows). Every world surface lies above the bottom and background layers and
+        below the top and overlay layers.
+      </description>
+      <arg name="z" type="int"/>
+    </request>
+
+    <request name="set_tile">
+      <description summary="repeat the surface over the whole output (the sky's stars)">
+        depth in thousandths, 0 off. A tiled surface repeats from its place in both directions
+        and moves depth/1000 times as far as the windows when the camera moves (parallax: 1000
+        moves with the world). The map doesn't scale it. Takes no input.
+      </description>
+      <arg name="depth" type="uint"/>
+    </request>
+
+    <request name="set_alpha">
+      <description summary="opacity in thousandths (default 1000), e.g. a breathing glow"/>
+      <arg name="alpha" type="uint"/>
+    </request>
   </interface>
 </protocol>

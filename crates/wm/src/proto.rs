@@ -205,6 +205,8 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
         use luneo_wm_v1::Request as R;
         match request {
             R::Destroy => {}
+            // Offered from version 3 on (W3, world surfaces).
+            R::GetWorldSurface { .. } => {}
             R::FocusWindow { window } => {
                 if wm.map.is_some() {
                     crate::map::land(wm, Some(window));
