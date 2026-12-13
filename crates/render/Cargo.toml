@@ -10,3 +10,4 @@ repository.workspace = true
 ash.workspace = true
 cosmic-text.workspace = true
 swash.workspace = true
+libc = "0.2"

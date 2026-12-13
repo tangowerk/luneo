@@ -1,14 +1,21 @@
-//! Vulkan context and exportable render targets. All `unsafe` of luneo lives in this crate.
+//! Vulkan context and render targets. All `unsafe` of luneo lives in this crate.
 //!
-//! Images are created with a DRM format modifier the compositor accepts, exported as dmabuf,
-//! and each carries its own timeline semaphore (exported as DRM syncobj) for explicit sync:
-//! point 2k+1 = rendering done (acquire), 2k+2 = compositor done (release).
+//! Dmabuf path: images are created with a DRM format modifier the compositor accepts, exported
+//! as dmabuf, and each carries its own timeline semaphore (exported as DRM syncobj) for explicit
+//! sync: point 2k+1 = rendering done (acquire), 2k+2 = compositor done (release).
+//! wl_shm path (B-134): plain images, read back into a shared file after each frame; the release
+//! point is signalled from the host on wl_buffer.release. The device and path come from
+//! [`crate::probe`].
 
 use std::cell::Cell;
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::time::Duration;
 
 use ash::{ext, khr, vk};
+
+use crate::NewBuffer;
+use crate::probe::{self, Present, RenderPath};
+use crate::shm::ShmFile;
 
 pub const FORMAT: vk::Format = vk::Format::B8G8R8A8_UNORM; // = DRM ARGB8888
 
@@ -32,6 +39,7 @@ pub(crate) struct Gpu {
     mem_props: vk::PhysicalDeviceMemoryProperties,
     /// Modifiers usable as exportable colour attachment and accepted by the compositor.
     modifiers: Vec<u64>,
+    pub path: RenderPath,
     layout: vk::PipelineLayout,
     pipeline: vk::Pipeline,
     sampler: vk::Sampler,
@@ -90,106 +98,99 @@ pub(crate) struct Target {
     pub modifier: u64,
     /// Instances of the frame in flight on this target.
     pub insts: Option<Buf>,
+    /// wl_shm output: readback buffer and the shared file (None on the dmabuf path).
+    shm: Option<ShmOut>,
 }
 
-fn dev_major_minor(dev: u64) -> (i64, i64) {
-    let major = ((dev >> 8) & 0xfff) | ((dev >> 32) & !0xfff);
-    let minor = (dev & 0xff) | ((dev >> 12) & !0xff);
-    (major as i64, minor as i64)
+/// Readback of a target on the wl_shm path.
+struct ShmOut {
+    buf: vk::Buffer,
+    mem: vk::DeviceMemory,
+    ptr: *const u8,
+    file: ShmFile,
 }
 
 impl Gpu {
-    pub fn new(main_device: u64, wanted: &[u64]) -> Result<Gpu, String> {
+    /// Vulkan on the best device for `main_device` (the compositor's dev_t, None without
+    /// linux-dmabuf feedback) and `wanted` (its ARGB8888 modifiers): see [`crate::probe`].
+    pub fn new(main_device: Option<u64>, wanted: &[u64]) -> Result<Gpu, String> {
         let e = |r: vk::Result| r.to_string();
+        let mode = probe::mode()?;
         unsafe {
             // The loader opens every installed driver; lavapipe alone maps libLLVM (~5 MB PSS)
-            // although it can never be the compositor's device. Skip it unless the user chose.
+            // although it is only needed when no GPU can render. Skip it unless the user chose,
+            // and load it in a second round only when nothing else works (B-134).
             // Safe: called before any other thread exists.
-            if std::env::var_os("VK_LOADER_DRIVERS_SELECT").is_none()
-                && std::env::var_os("VK_LOADER_DRIVERS_DISABLE").is_none()
-            {
+            let mut skip_lvp = std::env::var_os("VK_LOADER_DRIVERS_SELECT").is_none()
+                && std::env::var_os("VK_LOADER_DRIVERS_DISABLE").is_none();
+            if skip_lvp {
                 std::env::set_var("VK_LOADER_DRIVERS_DISABLE", "*lvp*");
             }
-            let entry = ash::Entry::load().map_err(|err| err.to_string())?;
+            let entry = ash::Entry::load().map_err(|err| format!("no Vulkan loader ({err}); install vulkan-icd-loader"))?;
             let app = vk::ApplicationInfo::default().application_name(c"luneo").api_version(vk::API_VERSION_1_3);
-            // Errors say what is missing (B-132: a fresh install only printed Vulkan's own words,
-            // "Initialization of an object has failed", "Unable to find a Vulkan driver").
-            let instance = entry.create_instance(&vk::InstanceCreateInfo::default().application_info(&app), None).map_err(
-                |r| match r {
-                    vk::Result::ERROR_INCOMPATIBLE_DRIVER => "no Vulkan 1.3 GPU driver (luneo needs a GPU driver such as \
-                        vulkan-radeon, vulkan-intel or nvidia-utils; software Vulkan (lavapipe) can't share images with \
-                        the compositor)"
-                        .to_string(),
-                    r => format!("Vulkan instance: {r}"),
-                },
-            )?;
-
-            // Pick the physical device that is the compositor's main device.
-            let (maj, min) = dev_major_minor(main_device);
-            let mut pick = None;
-            let mut seen = Vec::new();
-            for pdev in instance.enumerate_physical_devices().map_err(e)? {
-                let exts = instance.enumerate_device_extension_properties(pdev).map_err(e)?;
-                let has = |n: &std::ffi::CStr| exts.iter().any(|x| x.extension_name_as_c_str() == Ok(n));
-                let name = instance.get_physical_device_properties(pdev).device_name_as_c_str().map_or_else(
-                    |_| "?".to_string(),
-                    |n| n.to_string_lossy().into_owned(),
-                );
-                if !has(ext::physical_device_drm::NAME) {
-                    seen.push(format!("{name} (no VK_EXT_physical_device_drm)"));
+            let (instance, cands, choice) = loop {
+                let created = entry.create_instance(&vk::InstanceCreateInfo::default().application_info(&app), None);
+                let result = match created {
+                    Ok(instance) => {
+                        let found = instance.enumerate_physical_devices().and_then(|list| {
+                            list.into_iter().map(|p| probe::caps(&instance, p, main_device)).collect::<Result<Vec<_>, _>>()
+                        });
+                        match found {
+                            Ok(cands) => {
+                                let choice = probe::choose(&cands, mode, main_device, |i| {
+                                    probe::usable_modifiers(&instance, cands[i].pdev, wanted)
+                                });
+                                Ok((instance, cands, choice))
+                            }
+                            Err(r) => {
+                                instance.destroy_instance(None);
+                                Err(r)
+                            }
+                        }
+                    }
+                    Err(r) => Err(r),
+                };
+                let failed = match &result {
+                    Ok((_, _, Ok(_))) => false,
+                    Ok((_, _, Err(_))) | Err(vk::Result::ERROR_INCOMPATIBLE_DRIVER) => true,
+                    Err(_) => false,
+                };
+                if failed && skip_lvp {
+                    // Nothing without lavapipe: try again with it.
+                    if let Ok((instance, ..)) = result {
+                        instance.destroy_instance(None);
+                    }
+                    std::env::remove_var("VK_LOADER_DRIVERS_DISABLE");
+                    skip_lvp = false;
                     continue;
                 }
-                let mut drm = vk::PhysicalDeviceDrmPropertiesEXT::default();
-                let mut p2 = vk::PhysicalDeviceProperties2::default().push_next(&mut drm);
-                instance.get_physical_device_properties2(pdev, &mut p2);
-                let hit = (drm.has_render != 0 && (drm.render_major, drm.render_minor) == (maj, min))
-                    || (drm.has_primary != 0 && (drm.primary_major, drm.primary_minor) == (maj, min));
-                if hit {
-                    pick = Some(pdev);
-                    break;
+                match result {
+                    Ok((instance, cands, Ok(choice))) => break (instance, cands, choice),
+                    Ok((instance, _, Err(msg))) => {
+                        instance.destroy_instance(None);
+                        return Err(msg);
+                    }
+                    // Errors say what is missing (B-132: a fresh install only printed Vulkan's own
+                    // words, "Initialization of an object has failed").
+                    Err(vk::Result::ERROR_INCOMPATIBLE_DRIVER) => {
+                        return Err("no Vulkan 1.3 driver (install vulkan-radeon, vulkan-intel or nvidia-utils for \
+                            the GPU, or vulkan-swrast for software rendering)"
+                            .to_string());
+                    }
+                    Err(r) => return Err(format!("Vulkan instance: {r}")),
                 }
-                seen.push(format!("{name} (not the compositor's GPU)"));
-            }
-            let pdev = pick.ok_or_else(|| {
-                format!(
-                    "no Vulkan device matches the compositor's GPU (found: {}); is luneod running inside Hyprland?",
-                    if seen.is_empty() { "none".to_string() } else { seen.join(", ") }
-                )
-            })?;
-
-            let qfam = instance
-                .get_physical_device_queue_family_properties(pdev)
-                .iter()
-                .position(|q| q.queue_flags.contains(vk::QueueFlags::GRAPHICS))
-                .ok_or("no graphics queue")? as u32;
+            };
+            let caps = &cands[choice.index];
+            let pdev = caps.pdev;
+            let gpu_name = caps.name.clone();
+            let qfam = caps.qfam.ok_or("no graphics queue")?;
+            let present = choice.path.present;
             let prio = [1.0];
             let qinfo = [vk::DeviceQueueCreateInfo::default().queue_family_index(qfam).queue_priorities(&prio)];
-            let need = [
-                khr::external_memory_fd::NAME,
-                ext::external_memory_dma_buf::NAME,
-                ext::image_drm_format_modifier::NAME,
-                khr::external_semaphore_fd::NAME,
-                ext::queue_family_foreign::NAME,
-            ];
-            let exts = instance.enumerate_device_extension_properties(pdev).map_err(e)?;
-            let missing: Vec<String> = need
-                .iter()
-                .filter(|n| !exts.iter().any(|x| x.extension_name_as_c_str() == Ok(**n)))
-                .map(|n| n.to_string_lossy().into_owned())
-                .collect();
-            let props = instance.get_physical_device_properties(pdev);
-            let gpu_name = props.device_name_as_c_str().map_or_else(|_| "?".into(), |n| n.to_string_lossy().into_owned());
-            if !missing.is_empty() {
-                return Err(format!("the GPU driver of {gpu_name} lacks {} (needed to share images with the compositor)", missing.join(", ")));
-            }
-            if props.api_version < vk::API_VERSION_1_3 {
-                return Err(format!(
-                    "{gpu_name} offers Vulkan {}.{}, luneo needs 1.3",
-                    vk::api_version_major(props.api_version),
-                    vk::api_version_minor(props.api_version)
-                ));
-            }
-            let ext_names = need.map(|n| n.as_ptr());
+            let ext_names: Vec<*const std::ffi::c_char> = match present {
+                Present::Dmabuf => probe::DMABUF_EXTS.iter().map(|n| n.as_ptr()).collect(),
+                Present::Shm => Vec::new(),
+            };
             let mut f13 = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true).synchronization2(true);
             let mut f12 = vk::PhysicalDeviceVulkan12Features::default()
                 .timeline_semaphore(true)
@@ -204,7 +205,13 @@ impl Gpu {
                 .enabled_extension_names(&ext_names)
                 .push_next(&mut f13)
                 .push_next(&mut f12);
-            let device = instance.create_device(pdev, &dinfo, None).map_err(|r| format!("Vulkan device on {gpu_name}: {r}"))?;
+            let device = match instance.create_device(pdev, &dinfo, None) {
+                Ok(d) => d,
+                Err(r) => {
+                    instance.destroy_instance(None);
+                    return Err(format!("Vulkan device on {gpu_name}: {r}"));
+                }
+            };
             let queue = device.get_device_queue(qfam, 0);
             let pool = device
                 .create_command_pool(
@@ -227,7 +234,8 @@ impl Gpu {
                 queue,
                 qfam,
                 pool,
-                modifiers: Vec::new(),
+                modifiers: choice.modifiers,
+                path: choice.path,
                 layout: vk::PipelineLayout::null(),
                 pipeline: vk::Pipeline::null(),
                 sampler: vk::Sampler::null(),
@@ -243,10 +251,6 @@ impl Gpu {
                 gpu.device.create_semaphore(&vk::SemaphoreCreateInfo::default().push_next(&mut sem_type), None).map_err(e)?;
             gpu.create_textures()?;
             gpu.create_pipeline()?;
-            gpu.modifiers = gpu.usable_modifiers(wanted);
-            if gpu.modifiers.is_empty() {
-                return Err("no common ARGB8888 modifier".into());
-            }
             Ok(gpu)
         }
     }
@@ -624,50 +628,110 @@ impl Gpu {
         }
     }
 
-    /// Modifiers the device can render to and export, intersected with the compositor's list.
-    unsafe fn usable_modifiers(&self, wanted: &[u64]) -> Vec<u64> {
-        unsafe {
-            let mut list = vk::DrmFormatModifierPropertiesListEXT::default();
-            let mut fp = vk::FormatProperties2::default().push_next(&mut list);
-            self.instance.get_physical_device_format_properties2(self.pdev, FORMAT, &mut fp);
-            let mut props = vec![vk::DrmFormatModifierPropertiesEXT::default(); list.drm_format_modifier_count as usize];
-            list.p_drm_format_modifier_properties = props.as_mut_ptr();
-            let mut fp = vk::FormatProperties2::default().push_next(&mut list);
-            self.instance.get_physical_device_format_properties2(self.pdev, FORMAT, &mut fp);
-
-            props
-                .iter()
-                .filter(|p| p.drm_format_modifier_tiling_features.contains(vk::FormatFeatureFlags::COLOR_ATTACHMENT))
-                .map(|p| p.drm_format_modifier)
-                .filter(|m| wanted.contains(m))
-                .filter(|&m| {
-                    let mut mi = vk::PhysicalDeviceImageDrmFormatModifierInfoEXT::default()
-                        .drm_format_modifier(m)
-                        .sharing_mode(vk::SharingMode::EXCLUSIVE);
-                    let mut ext_info = vk::PhysicalDeviceExternalImageFormatInfo::default()
-                        .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
-                    let info = vk::PhysicalDeviceImageFormatInfo2::default()
-                        .format(FORMAT)
-                        .ty(vk::ImageType::TYPE_2D)
-                        .tiling(vk::ImageTiling::DRM_FORMAT_MODIFIER_EXT)
-                        .usage(vk::ImageUsageFlags::COLOR_ATTACHMENT)
-                        .push_next(&mut mi)
-                        .push_next(&mut ext_info);
-                    let mut ext_props = vk::ExternalImageFormatProperties::default();
-                    let mut out = vk::ImageFormatProperties2::default().push_next(&mut ext_props);
-                    self.instance.get_physical_device_image_format_properties2(self.pdev, &info, &mut out).is_ok()
-                        && ext_props
-                            .external_memory_properties
-                            .external_memory_features
-                            .contains(vk::ExternalMemoryFeatureFlags::EXPORTABLE)
-                })
-                .collect()
+    /// Creates a render target for the chosen path, with what the caller hands the compositor.
+    pub fn create_target(&self, w: u32, h: u32) -> Result<(Target, NewBuffer), String> {
+        match self.path.present {
+            Present::Dmabuf => {
+                let (t, planes, timeline) = self.create_dmabuf_target(w, h)?;
+                let modifier = t.modifier;
+                Ok((t, NewBuffer::Dmabuf { modifier, planes, timeline }))
+            }
+            Present::Shm => self.create_shm_target(w, h),
         }
+    }
+
+    /// Plain image, readback buffer and shared file for the wl_shm path.
+    fn create_shm_target(&self, w: u32, h: u32) -> Result<(Target, NewBuffer), String> {
+        let e = |r: vk::Result| r.to_string();
+        let size = w as usize * h as usize * 4;
+        let file = ShmFile::new(size)?;
+        let fd = file.fd().try_clone_to_owned().map_err(|e| e.to_string())?;
+        unsafe {
+            let d = &self.device;
+            let image = d
+                .create_image(
+                    &vk::ImageCreateInfo::default()
+                        .image_type(vk::ImageType::TYPE_2D)
+                        .format(FORMAT)
+                        .extent(vk::Extent3D { width: w, height: h, depth: 1 })
+                        .mip_levels(1)
+                        .array_layers(1)
+                        .samples(vk::SampleCountFlags::TYPE_1)
+                        .tiling(vk::ImageTiling::OPTIMAL)
+                        .usage(vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC)
+                        .initial_layout(vk::ImageLayout::UNDEFINED),
+                    None,
+                )
+                .map_err(e)?;
+            let req = d.get_image_memory_requirements(image);
+            let ti = self
+                .memory_type(req.memory_type_bits, vk::MemoryPropertyFlags::empty(), vk::MemoryPropertyFlags::DEVICE_LOCAL)
+                .ok_or("no memory type")?;
+            let mem = d
+                .allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(req.size).memory_type_index(ti), None)
+                .map_err(e)?;
+            d.bind_image_memory(image, mem, 0).map_err(e)?;
+            let view = d
+                .create_image_view(
+                    &vk::ImageViewCreateInfo::default()
+                        .image(image)
+                        .view_type(vk::ImageViewType::TYPE_2D)
+                        .format(FORMAT)
+                        .subresource_range(color_range()),
+                    None,
+                )
+                .map_err(e)?;
+            let buf = d
+                .create_buffer(
+                    &vk::BufferCreateInfo::default().size(size as u64).usage(vk::BufferUsageFlags::TRANSFER_DST),
+                    None,
+                )
+                .map_err(e)?;
+            let breq = d.get_buffer_memory_requirements(buf);
+            // Cached: the CPU reads every byte (uncached reads from a GPU heap are very slow).
+            let host = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+            let bti = self
+                .memory_type(breq.memory_type_bits, host, vk::MemoryPropertyFlags::HOST_CACHED)
+                .ok_or("no host memory")?;
+            let bmem = d
+                .allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(breq.size).memory_type_index(bti), None)
+                .map_err(e)?;
+            d.bind_buffer_memory(buf, bmem, 0).map_err(e)?;
+            let ptr = d.map_memory(bmem, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty()).map_err(e)? as *const u8;
+            let mut sem_type =
+                vk::SemaphoreTypeCreateInfo::default().semaphore_type(vk::SemaphoreType::TIMELINE).initial_value(0);
+            let sem = d.create_semaphore(&vk::SemaphoreCreateInfo::default().push_next(&mut sem_type), None).map_err(e)?;
+            let cmd = d
+                .allocate_command_buffers(
+                    &vk::CommandBufferAllocateInfo::default()
+                        .command_pool(self.pool)
+                        .level(vk::CommandBufferLevel::PRIMARY)
+                        .command_buffer_count(1),
+                )
+                .map_err(e)?[0];
+            let shm = Some(ShmOut { buf, mem: bmem, ptr, file });
+            let t = Target { w, h, image, view, mem, sem, cmd, release: 0, modifier: 0, insts: None, shm };
+            Ok((t, NewBuffer::Shm { fd, stride: w * 4, size: size as u32 }))
+        }
+    }
+
+    /// wl_shm path: waits until frame `acquire` of `t` is read back and copies it into the
+    /// shared file (no-op on the dmabuf path). Err on a timeout or GPU error.
+    pub fn finish_shm(&self, t: &Target, acquire: u64, timeout: Duration) -> Result<(), vk::Result> {
+        let Some(out) = &t.shm else { return Ok(()) };
+        let sems = [t.sem];
+        let vals = [acquire];
+        let info = vk::SemaphoreWaitInfo::default().semaphores(&sems).values(&vals);
+        unsafe {
+            self.device.wait_semaphores(&info, timeout.as_nanos() as u64)?;
+            out.file.write_from(out.ptr, (t.w * t.h * 4) as usize);
+        }
+        Ok(())
     }
 
     /// Creates an exportable render target. Returns it with the dmabuf planes and the syncobj fd.
     #[allow(clippy::type_complexity)]
-    pub fn create_target(&self, w: u32, h: u32) -> Result<(Target, Vec<(OwnedFd, u32, u32)>, OwnedFd), String> {
+    fn create_dmabuf_target(&self, w: u32, h: u32) -> Result<(Target, Vec<(OwnedFd, u32, u32)>, OwnedFd), String> {
         let e = |r: vk::Result| r.to_string();
         unsafe {
             let d = &self.device;
@@ -775,7 +839,7 @@ impl Gpu {
                 )
                 .map_err(e)?[0];
 
-            let t = Target { w, h, image, view, mem, sem, cmd, release: 0, modifier, insts: None };
+            let t = Target { w, h, image, view, mem, sem, cmd, release: 0, modifier, insts: None, shm: None };
             Ok((t, planes, OwnedFd::from_raw_fd(sem_fd)))
         }
     }
@@ -882,6 +946,37 @@ impl Gpu {
             record(d, cmd);
             d.cmd_end_rendering(cmd);
 
+            if let Some(out_buf) = t.shm.as_ref().map(|o| o.buf) {
+                // wl_shm: copy into the readback buffer for the CPU.
+                let to_src = [vk::ImageMemoryBarrier2::default()
+                    .src_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
+                    .src_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE)
+                    .dst_stage_mask(vk::PipelineStageFlags2::COPY)
+                    .dst_access_mask(vk::AccessFlags2::TRANSFER_READ)
+                    .old_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                    .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+                    .image(t.image)
+                    .subresource_range(color_range())];
+                d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().image_memory_barriers(&to_src));
+                let region = vk::BufferImageCopy::default()
+                    .image_subresource(vk::ImageSubresourceLayers {
+                        aspect_mask: vk::ImageAspectFlags::COLOR,
+                        mip_level: 0,
+                        base_array_layer: 0,
+                        layer_count: 1,
+                    })
+                    .image_extent(vk::Extent3D { width: t.w, height: t.h, depth: 1 });
+                d.cmd_copy_image_to_buffer(cmd, t.image, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, out_buf, &[region]);
+                let to_host = [vk::BufferMemoryBarrier2::default()
+                    .src_stage_mask(vk::PipelineStageFlags2::COPY)
+                    .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+                    .dst_stage_mask(vk::PipelineStageFlags2::HOST)
+                    .dst_access_mask(vk::AccessFlags2::HOST_READ)
+                    .buffer(out_buf)
+                    .size(vk::WHOLE_SIZE)];
+                d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().buffer_memory_barriers(&to_host));
+                return self.submit_target(t, cmd);
+            }
             // Hand it to the compositor.
             let release = [vk::ImageMemoryBarrier2::default()
                 .src_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
@@ -895,6 +990,14 @@ impl Gpu {
                 .image(t.image)
                 .subresource_range(color_range())];
             d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().image_memory_barriers(&release));
+            self.submit_target(t, cmd)
+        }
+    }
+
+    /// Ends `cmd` and submits it: signals `t`'s acquire point and the frame counter.
+    fn submit_target(&self, t: &mut Target, cmd: vk::CommandBuffer) -> Result<(u64, u64), vk::Result> {
+        unsafe {
+            let d = &self.device;
             d.end_command_buffer(cmd)?;
 
             let acquire_point = t.release + 1;
@@ -925,6 +1028,11 @@ impl Gpu {
         }
         unsafe {
             let d = &self.device;
+            if let Some(out) = t.shm.take() {
+                d.unmap_memory(out.mem);
+                d.destroy_buffer(out.buf, None);
+                d.free_memory(out.mem, None);
+            }
             d.free_command_buffers(self.pool, &[t.cmd]);
             d.destroy_semaphore(t.sem, None);
             d.destroy_image_view(t.view, None);

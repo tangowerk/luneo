@@ -15,7 +15,11 @@ mod atlas;
 pub mod theme;
 pub mod saver;
 mod gpu;
+mod probe;
+mod shm;
 mod vector;
+
+pub use probe::{Present, RenderPath};
 
 use std::collections::HashMap;
 use std::os::fd::OwnedFd;
@@ -185,15 +189,27 @@ impl From<ash::vk::Result> for RenderError {
     }
 }
 
-/// An image to import once as wl_buffer (linux-dmabuf) plus timeline (drm-syncobj).
+/// An image to import once as wl_buffer (`w`×`h` physical pixels, ARGB8888 premultiplied).
 pub struct NewImage {
     pub w: u32,
     pub h: u32,
-    pub modifier: u64,
-    /// (fd, offset, stride) per memory plane.
-    pub planes: Vec<(OwnedFd, u32, u32)>,
-    /// DRM syncobj fd of the image's timeline semaphore.
-    pub timeline: OwnedFd,
+    pub buf: NewBuffer,
+}
+
+/// How a [`NewImage`] is shared with the compositor (one kind per renderer, see [`Renderer::path`]).
+pub enum NewBuffer {
+    /// linux-dmabuf buffer plus timeline (drm-syncobj).
+    Dmabuf {
+        modifier: u64,
+        /// (fd, offset, stride) per memory plane.
+        planes: Vec<(OwnedFd, u32, u32)>,
+        /// DRM syncobj fd of the image's timeline semaphore.
+        timeline: OwnedFd,
+    },
+    /// wl_shm pool of `size` bytes over `fd`, one buffer at offset 0 (wl_shm format argb8888).
+    /// The frame is complete when [`Renderer::try_render`] returns; report the compositor's
+    /// wl_buffer.release with [`Renderer::buffer_released`].
+    Shm { fd: OwnedFd, stride: u32, size: u32 },
 }
 
 struct Slot {
@@ -219,9 +235,11 @@ impl ImagePool {
 }
 
 impl Renderer {
-    /// `main_device`: the compositor's dev_t from linux-dmabuf feedback; `modifiers`: the
-    /// ARGB8888 modifiers it accepts on that device. Only `font_files` are loaded.
-    pub fn new(main_device: u64, modifiers: &[u64], font_files: &[&str]) -> Result<Renderer, String> {
+    /// `main_device`: the compositor's dev_t from linux-dmabuf feedback (None: it has none);
+    /// `modifiers`: the ARGB8888 modifiers it accepts on that device. Only `font_files` are
+    /// loaded. Picks the device and path ([`Renderer::path`]): dmabuf on the compositor's GPU
+    /// when it can, else wl_shm on any device with the core features.
+    pub fn new(main_device: Option<u64>, modifiers: &[u64], font_files: &[&str]) -> Result<Renderer, String> {
         let gpu = Gpu::new(main_device, modifiers)?;
         let mut db = fontdb::Database::new();
         for f in font_files {
@@ -255,6 +273,11 @@ impl Renderer {
             texs: (0..gpu::MAX_TEX).map(|_| None).collect(),
             graves: Vec::new(),
         })
+    }
+
+    /// The device and the way frames reach the compositor.
+    pub fn path(&self) -> &RenderPath {
+        &self.gpu.path
     }
 
     /// Starts a new frame at `scale` (physical pixels per logical pixel).
@@ -484,15 +507,17 @@ impl Renderer {
             // At the limit the oldest image is drawn into anyway, as before the limit existed: a
             // compositor that never reports releases (implicit sync in a nested Hyprland) must not
             // stop the surface for good. Below it, a new image is cheaper than tearing.
-            if gpu.try_wait_free(&pool.slots[i].target, Duration::from_millis(100))? || n_fit >= max {
+            // wl_shm: releases come as Wayland events, which can't arrive while we block here.
+            let wait = if gpu.path.present == Present::Shm { Duration::ZERO } else { Duration::from_millis(100) };
+            if gpu.try_wait_free(&pool.slots[i].target, wait)? || n_fit >= max {
                 idx = Some(i);
             }
         }
         let (idx, new) = match idx {
             Some(i) => (i, None),
             None => {
-                let (target, planes, timeline) = gpu.create_target(w, h).map_err(RenderError::Failed)?;
-                let new = NewImage { w, h, modifier: target.modifier, planes, timeline };
+                let (target, buf) = gpu.create_target(w, h).map_err(RenderError::Failed)?;
+                let new = NewImage { w, h, buf };
                 self.next_id += 1;
                 pool.slots.push(Slot { id: self.next_id, target });
                 (pool.slots.len() - 1, Some(new))
@@ -506,6 +531,8 @@ impl Renderer {
             self.gpu.destroy_target(s.target);
         }
         let (acquire, release) = r?;
+        // wl_shm: the pixels must be in the shared file before the commit.
+        self.gpu.finish_shm(&pool.slots[idx].target, acquire, Duration::from_secs(2))?;
         Ok(Frame { id: pool.slots[idx].id, new, acquire, release })
     }
 
@@ -584,7 +611,7 @@ impl Renderer {
         pool.slots.iter().find(|s| s.id == id).is_none_or(|s| self.gpu.wait_point(&s.target, acquire, timeout))
     }
 
-    /// Implicit-sync fallback: the compositor released image `id` (wl_buffer.release).
+    /// Implicit-sync fallback and wl_shm: the compositor released image `id` (wl_buffer.release).
     pub fn buffer_released(&self, pool: &ImagePool, id: u64) {
         if let Some(s) = pool.slots.iter().find(|s| s.id == id) {
             self.gpu.host_release(&s.target);

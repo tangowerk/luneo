@@ -358,6 +358,7 @@ pub fn introspect(app: &App) -> Json {
     v["files"] = crate::files::state(app);
     v["state_events"] = crate::state::introspect(app);
     v["viz"] = crate::viz::state(app);
+    v["render"] = app.render_path().into();
     v["dictation"] = crate::dictate::state_json(app);
     v["whatsapp"] = crate::whatsapp::state(app);
     v

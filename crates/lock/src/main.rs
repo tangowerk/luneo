@@ -37,7 +37,7 @@ use luneo_render::saver;
 use luneo_render::theme::{self, FONT_FILES, Theme, ThemeName, Token};
 use wayland_client::protocol::wl_callback;
 use wayland_protocols::ext::idle_notify::v1::client::{ext_idle_notification_v1, ext_idle_notifier_v1};
-use luneo_render::{DRM_FORMAT_ARGB8888, ImagePool, RenderError, Renderer};
+use luneo_render::{DRM_FORMAT_ARGB8888, ImagePool, NewBuffer, Present, RenderError, Renderer};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
     delegate_dispatch2, delegate_registry,
@@ -501,30 +501,44 @@ impl App {
     }
 
     fn init_gpu(&mut self, event_loop: &mut EventLoop<'static, App>) -> Result<Renderer, String> {
-        // The real lock insists on explicit sync; the demo may fall back (nested compositors).
-        if self.syncobj.is_none() && self.opts.snapshot.is_none() && !self.opts.demo {
-            return Err("no wp_linux_drm_syncobj_manager_v1".into());
-        }
-        self.dmabuf.get_default_feedback(&self.qh).map_err(|_| "no linux-dmabuf v4")?;
+        let feedback = self.dmabuf.get_default_feedback(&self.qh).is_ok();
         let t = Instant::now();
-        while self.feedback.is_none() && t.elapsed() < Duration::from_secs(2) {
+        while feedback && self.feedback.is_none() && t.elapsed() < Duration::from_secs(2) {
             event_loop.dispatch(Some(Duration::from_millis(50)), self).map_err(|e| e.to_string())?;
         }
-        let fb = self.feedback.take().ok_or("no dmabuf feedback")?;
-        let dev = fb.main_device();
-        let table = fb.format_table();
-        let mut mods: Vec<u64> = fb
-            .tranches()
-            .iter()
-            .filter(|t| t.device == dev)
-            .flat_map(|t| t.formats.iter())
-            .filter_map(|&i| table.get(i as usize))
-            .filter(|f| f.format == DRM_FORMAT_ARGB8888)
-            .map(|f| f.modifier)
-            .collect();
-        mods.sort_unstable();
-        mods.dedup();
-        Renderer::new(dev, &mods, FONT_FILES)
+        let (dev, mods) = match self.feedback.take() {
+            Some(fb) => {
+                let dev = fb.main_device();
+                let table = fb.format_table();
+                let mut mods: Vec<u64> = fb
+                    .tranches()
+                    .iter()
+                    .filter(|t| t.device == dev)
+                    .flat_map(|t| t.formats.iter())
+                    .filter_map(|&i| table.get(i as usize))
+                    .filter(|f| f.format == DRM_FORMAT_ARGB8888)
+                    .map(|f| f.modifier)
+                    .collect();
+                mods.sort_unstable();
+                mods.dedup();
+                (Some(dev), mods)
+            }
+            None => (None, Vec::new()),
+        };
+        let r = Renderer::new(dev, &mods, FONT_FILES)?;
+        match r.path().present {
+            // The real lock insists on explicit sync for dmabufs; the demo may fall back (nested
+            // compositors).
+            Present::Dmabuf if self.syncobj.is_none() && self.opts.snapshot.is_none() && !self.opts.demo => {
+                return Err("no wp_linux_drm_syncobj_manager_v1".into());
+            }
+            Present::Shm if self.shm.is_none() && self.opts.snapshot.is_none() => return Err("no wl_shm".into()),
+            // shm buffers can't carry syncobj points: they come back by wl_buffer.release.
+            Present::Shm => self.syncobj = None,
+            Present::Dmabuf => {}
+        }
+        eprintln!("luneo-lock: render path: {}", r.path());
+        Ok(r)
     }
 
     fn add_output(&mut self, output: wl_output::WlOutput) {
@@ -669,19 +683,31 @@ impl App {
                     }
                 }
                 if let Some(new) = frame.new {
-                    let Ok(params) = self.dmabuf.create_params(&self.qh) else { return };
-                    for (plane, (fd, offset, stride)) in new.planes.iter().enumerate() {
-                        params.add(fd.as_fd(), plane as u32, *offset, *stride, new.modifier);
-                    }
-                    let (buffer, _) = params.create_immed(
-                        new.w as i32,
-                        new.h as i32,
-                        DRM_FORMAT_ARGB8888,
-                        zwp_linux_buffer_params_v1::Flags::empty(),
-                        &self.qh,
-                    );
-                    let timeline = self.syncobj.as_ref().map(|m| m.import_timeline(new.timeline.as_fd(), &self.qh, GlobalData));
-                    s.buffers.insert(frame.id, (buffer, timeline));
+                    let entry = match &new.buf {
+                        NewBuffer::Dmabuf { modifier, planes, timeline } => {
+                            let Ok(params) = self.dmabuf.create_params(&self.qh) else { return };
+                            for (plane, (fd, offset, stride)) in planes.iter().enumerate() {
+                                params.add(fd.as_fd(), plane as u32, *offset, *stride, *modifier);
+                            }
+                            let (buffer, _) = params.create_immed(
+                                new.w as i32,
+                                new.h as i32,
+                                DRM_FORMAT_ARGB8888,
+                                zwp_linux_buffer_params_v1::Flags::empty(),
+                                &self.qh,
+                            );
+                            (buffer, self.syncobj.as_ref().map(|m| m.import_timeline(timeline.as_fd(), &self.qh, GlobalData)))
+                        }
+                        NewBuffer::Shm { fd, stride, size } => {
+                            let Some(shm) = &self.shm else { return };
+                            let pool = shm.wl_shm().create_pool(fd.as_fd(), *size as i32, &self.qh, GlobalData);
+                            let fmt = wl_shm::Format::Argb8888;
+                            let buffer = pool.create_buffer(0, new.w as i32, new.h as i32, *stride as i32, fmt, &self.qh, ShmRelease);
+                            pool.destroy();
+                            (buffer, None)
+                        }
+                    };
+                    s.buffers.insert(frame.id, entry);
                 }
                 let (buffer, timeline) = &s.buffers[&frame.id];
                 let surface = s.shell.wl_surface();
@@ -1445,6 +1471,7 @@ ignore_events!(
     wp_linux_drm_syncobj_manager_v1::WpLinuxDrmSyncobjManagerV1,
     wp_linux_drm_syncobj_surface_v1::WpLinuxDrmSyncobjSurfaceV1,
     wp_linux_drm_syncobj_timeline_v1::WpLinuxDrmSyncobjTimelineV1,
+    wayland_client::protocol::wl_shm_pool::WlShmPool,
 );
 
 impl Dispatch2<wp_fractional_scale_v1::WpFractionalScaleV1, App> for GlobalData {
@@ -1543,6 +1570,24 @@ impl DmabufHandler for App {
         if self.syncobj.is_some() {
             return;
         }
+        self.buffer_released(buffer);
+    }
+}
+
+/// User data of wl_shm buffers of the GPU renderer: their release frees the image.
+struct ShmRelease;
+
+impl Dispatch2<wl_buffer::WlBuffer, App> for ShmRelease {
+    fn event(&self, app: &mut App, buffer: &wl_buffer::WlBuffer, event: wl_buffer::Event, _: &Connection, _: &QueueHandle<App>) {
+        if let wl_buffer::Event::Release = event {
+            app.buffer_released(buffer);
+        }
+    }
+}
+
+impl App {
+    /// The compositor let go of `buffer` (implicit sync or wl_shm): its image may be drawn again.
+    fn buffer_released(&self, buffer: &wl_buffer::WlBuffer) {
         let Some(Draw::Gpu(r)) = &self.draw else { return };
         for s in &self.surfs {
             if let Some((&id, _)) = s.buffers.iter().find(|(_, (b, _))| b == buffer) {

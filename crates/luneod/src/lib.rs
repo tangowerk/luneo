@@ -27,6 +27,7 @@ pub mod corners;
 pub mod drives;
 pub mod focusfx;
 pub mod saver;
+pub mod shmbuf;
 pub mod islands;
 pub mod islecanvas;
 pub mod islelinks;

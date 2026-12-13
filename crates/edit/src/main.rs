@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use calloop::timer::{TimeoutAction, Timer};
 use calloop::{EventLoop, LoopHandle};
 use luneo_render::theme::{self, FONT_FILES, ICON_FONT, Theme, ThemeName, Token};
-use luneo_render::{DRM_FORMAT_ARGB8888, Font, ImagePool, RenderError, Renderer, Rgba};
+use luneo_render::{DRM_FORMAT_ARGB8888, Font, ImagePool, NewBuffer, Present, RenderError, Renderer, Rgba};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
     delegate_dispatch2, delegate_registry,
@@ -54,7 +54,7 @@ use smithay_client_toolkit::{
 use wayland_client::{
     Connection, Proxy, QueueHandle,
     globals::registry_queue_init,
-    protocol::{wl_buffer, wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface},
+    protocol::{wl_buffer, wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
 };
 use wayland_protocols::wp::{
     cursor_shape::v1::client::wp_cursor_shape_device_v1::{self, WpCursorShapeDeviceV1},
@@ -298,11 +298,13 @@ struct App {
     viewporter: Option<wp_viewporter::WpViewporter>,
     dmabuf: DmabufState,
     syncobj: Option<wp_linux_drm_syncobj_manager_v1::WpLinuxDrmSyncobjManagerV1>,
+    /// For the renderer's wl_shm path (B-134).
+    shm: Option<wl_shm::WlShm>,
     cursor_mgr: Option<CursorShapeManager>,
     feedback: Option<DmabufFeedback>,
     renderer: Option<Renderer>,
     /// Compositor device and modifiers, to make a new renderer after a lost device.
-    gpu_target: (u64, Vec<u64>),
+    gpu_target: (Option<u64>, Vec<u64>),
     keyboard: Option<wl_keyboard::WlKeyboard>,
     pointer: Option<(wl_pointer::WlPointer, Option<WpCursorShapeDeviceV1>)>,
     pointer_serial: u32,
@@ -316,7 +318,8 @@ struct App {
     logical: (u32, u32),
     configured: bool,
     pool: ImagePool,
-    buffers: HashMap<u64, (wl_buffer::WlBuffer, Timeline)>,
+    /// Timeline None: wl_shm buffer.
+    buffers: HashMap<u64, (wl_buffer::WlBuffer, Option<Timeline>)>,
     frame_pending: bool,
     dirty: bool,
     /// (source rect, physical size) of the uploaded view texture.
@@ -378,10 +381,11 @@ fn run(o: Opts) -> Result<(), String> {
         viewporter: globals.bind(&qh, 1..=1, GlobalData).ok(),
         dmabuf: DmabufState::new(&globals, &qh),
         syncobj: globals.bind(&qh, 1..=1, GlobalData).ok(),
+        shm: globals.bind(&qh, 1..=1, GlobalData).ok(),
         cursor_mgr: CursorShapeManager::bind(&globals, &qh).ok(),
         feedback: None,
         renderer: None,
-        gpu_target: (0, Vec::new()),
+        gpu_target: (None, Vec::new()),
         keyboard: None,
         pointer: None,
         pointer_serial: 0,
@@ -454,26 +458,37 @@ fn run(o: Opts) -> Result<(), String> {
 
 impl App {
     fn init_gpu(&mut self, event_loop: &mut EventLoop<'static, App>) -> Result<Renderer, String> {
-        self.dmabuf.get_default_feedback(&self.qh).map_err(|_| "no linux-dmabuf v4")?;
+        let feedback = self.dmabuf.get_default_feedback(&self.qh).is_ok();
         let t = Instant::now();
-        while self.feedback.is_none() && t.elapsed() < Duration::from_secs(2) {
+        while feedback && self.feedback.is_none() && t.elapsed() < Duration::from_secs(2) {
             event_loop.dispatch(Some(Duration::from_millis(50)), self).map_err(|e| e.to_string())?;
         }
-        let fb = self.feedback.take().ok_or("no dmabuf feedback")?;
-        let dev = fb.main_device();
-        let table = fb.format_table();
-        let mut mods: Vec<u64> = fb
-            .tranches()
-            .iter()
-            .filter(|t| t.device == dev)
-            .flat_map(|t| t.formats.iter())
-            .filter_map(|&i| table.get(i as usize))
-            .filter(|f| f.format == DRM_FORMAT_ARGB8888)
-            .map(|f| f.modifier)
-            .collect();
-        mods.sort_unstable();
-        mods.dedup();
+        let (dev, mods) = match self.feedback.take() {
+            Some(fb) => {
+                let dev = fb.main_device();
+                let table = fb.format_table();
+                let mut mods: Vec<u64> = fb
+                    .tranches()
+                    .iter()
+                    .filter(|t| t.device == dev)
+                    .flat_map(|t| t.formats.iter())
+                    .filter_map(|&i| table.get(i as usize))
+                    .filter(|f| f.format == DRM_FORMAT_ARGB8888)
+                    .map(|f| f.modifier)
+                    .collect();
+                mods.sort_unstable();
+                mods.dedup();
+                (Some(dev), mods)
+            }
+            None => (None, Vec::new()),
+        };
         let r = Renderer::new(dev, &mods, FONT_FILES);
+        if let Ok(r) = &r
+            && r.path().present == Present::Shm
+        {
+            // shm buffers carry no syncobj points: they come back by wl_buffer.release.
+            self.syncobj = None;
+        }
         self.gpu_target = (dev, mods);
         r
     }
@@ -484,7 +499,9 @@ impl App {
         eprintln!("luneo-edit: GPU device lost; restarting the renderer");
         for (_, (b, t)) in self.buffers.drain() {
             b.destroy();
-            t.destroy();
+            if let Some(t) = t {
+                t.destroy();
+            }
         }
         // The images belong to the lost device: leave them to the process exit.
         std::mem::forget(std::mem::take(&mut self.pool));
@@ -768,33 +785,55 @@ impl App {
         for id in self.pool.take_freed() {
             if let Some((b, t)) = self.buffers.remove(&id) {
                 b.destroy();
-                t.destroy();
+                if let Some(t) = t {
+                    t.destroy();
+                }
             }
         }
-        let (Some(syncobj), Some(sync), Some(win)) = (&self.syncobj, &self.sync, &self.window) else { return };
+        let Some(win) = &self.window else { return };
         if let Some(new) = frame.new {
-            let Ok(params) = self.dmabuf.create_params(&self.qh) else { return };
-            for (plane, (fd, offset, stride)) in new.planes.iter().enumerate() {
-                params.add(fd.as_fd(), plane as u32, *offset, *stride, new.modifier);
-            }
-            let (buffer, _) = params.create_immed(
-                new.w as i32,
-                new.h as i32,
-                DRM_FORMAT_ARGB8888,
-                zwp_linux_buffer_params_v1::Flags::empty(),
-                &self.qh,
-            );
-            let timeline = syncobj.import_timeline(new.timeline.as_fd(), &self.qh, GlobalData);
-            self.buffers.insert(frame.id, (buffer, timeline));
+            let entry = match &new.buf {
+                NewBuffer::Dmabuf { modifier, planes, timeline } => {
+                    let Some(syncobj) = &self.syncobj else { return };
+                    let Ok(params) = self.dmabuf.create_params(&self.qh) else { return };
+                    for (plane, (fd, offset, stride)) in planes.iter().enumerate() {
+                        params.add(fd.as_fd(), plane as u32, *offset, *stride, *modifier);
+                    }
+                    let (buffer, _) = params.create_immed(
+                        new.w as i32,
+                        new.h as i32,
+                        DRM_FORMAT_ARGB8888,
+                        zwp_linux_buffer_params_v1::Flags::empty(),
+                        &self.qh,
+                    );
+                    (buffer, Some(syncobj.import_timeline(timeline.as_fd(), &self.qh, GlobalData)))
+                }
+                NewBuffer::Shm { fd, stride, size } => {
+                    let Some(shm) = &self.shm else { return };
+                    let pool = shm.create_pool(fd.as_fd(), *size as i32, &self.qh, GlobalData);
+                    let fmt = wl_shm::Format::Argb8888;
+                    let buffer = pool.create_buffer(0, new.w as i32, new.h as i32, *stride as i32, fmt, &self.qh, ShmRelease);
+                    pool.destroy();
+                    (buffer, None)
+                }
+            };
+            self.buffers.insert(frame.id, entry);
         }
-        let (buffer, timeline) = &self.buffers[&frame.id];
+        let Some((buffer, timeline)) = self.buffers.get(&frame.id) else { return };
         let surface = win.wl_surface();
         match &self.viewport {
             Some(v) => v.set_destination(lw as i32, lh as i32),
             None => surface.set_buffer_scale(s.ceil() as i32),
         }
-        sync.set_acquire_point(timeline, (frame.acquire >> 32) as u32, frame.acquire as u32);
-        sync.set_release_point(timeline, (frame.release >> 32) as u32, frame.release as u32);
+        match (&self.sync, timeline) {
+            (Some(sync), Some(timeline)) => {
+                sync.set_acquire_point(timeline, (frame.acquire >> 32) as u32, frame.acquire as u32);
+                sync.set_release_point(timeline, (frame.release >> 32) as u32, frame.release as u32);
+            }
+            (None, None) => {}
+            // A dmabuf needs explicit sync here (no implicit-sync fallback in the editor).
+            _ => return,
+        }
         surface.attach(Some(buffer), 0, 0);
         surface.damage_buffer(0, 0, w as i32, h as i32);
         surface.frame(&self.qh, smithay_client_toolkit::compositor::FrameCallbackData(surface.clone()));
@@ -1331,7 +1370,23 @@ ignore_events!(
     wp_linux_drm_syncobj_manager_v1::WpLinuxDrmSyncobjManagerV1,
     wp_linux_drm_syncobj_surface_v1::WpLinuxDrmSyncobjSurfaceV1,
     wp_linux_drm_syncobj_timeline_v1::WpLinuxDrmSyncobjTimelineV1,
+    wl_shm::WlShm,
+    wayland_client::protocol::wl_shm_pool::WlShmPool,
 );
+
+/// User data of wl_shm buffers: their release frees the image for the next frame.
+struct ShmRelease;
+
+impl Dispatch2<wl_buffer::WlBuffer, App> for ShmRelease {
+    fn event(&self, app: &mut App, buffer: &wl_buffer::WlBuffer, event: wl_buffer::Event, _: &Connection, _: &QueueHandle<App>) {
+        if let wl_buffer::Event::Release = event
+            && let Some(r) = &app.renderer
+            && let Some((&id, _)) = app.buffers.iter().find(|(_, (b, _))| b == buffer)
+        {
+            r.buffer_released(&app.pool, id);
+        }
+    }
+}
 
 impl Dispatch2<wp_fractional_scale_v1::WpFractionalScaleV1, App> for GlobalData {
     fn event(

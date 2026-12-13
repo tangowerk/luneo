@@ -130,7 +130,20 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
     }
     let icd = std::fs::read_dir("/usr/share/vulkan/icd.d").map(|d| d.flatten().any(|e| !e.file_name().to_string_lossy().contains("lvp"))).unwrap_or(false);
     let lvp_only = !icd && std::fs::read_dir("/usr/share/vulkan/icd.d").is_ok_and(|mut d| d.next().is_some());
-    push("vulkan", "Core", "Vulkan driver", "luneo draws with the GPU", ok(icd), if icd { "found".into() } else if lvp_only { "only software Vulkan (lavapipe), luneo needs a GPU driver (vulkan-radeon, vulkan-intel or nvidia-utils)".into() } else { "no Vulkan driver (vulkan-radeon, vulkan-intel or nvidia-utils)".into() }, None);
+    // Software Vulkan works through the wl_shm fallback (B-134), only slower.
+    let vk_level = if icd { Level::Ok } else if lvp_only { Level::Warn } else { Level::Missing };
+    push("vulkan", "Core", "Vulkan driver", "luneo draws with the GPU", vk_level, if icd { "found".into() } else if lvp_only { "only software Vulkan (lavapipe): luneo works, but draws on the CPU; a GPU driver (vulkan-radeon, vulkan-intel or nvidia-utils) is much faster".into() } else { "no Vulkan driver (vulkan-radeon, vulkan-intel or nvidia-utils; vulkan-swrast for software rendering)".into() }, None);
+    // The path luneod chose (B-134): dmabuf on the GPU is the fast one.
+    if let Some(r) = daemon.and_then(|d| d.get("render")).filter(|r| r.is_object()) {
+        let s = |k: &str| r.get(k).and_then(|v| v.as_str()).unwrap_or("?");
+        let dmabuf = s("present") == "dmabuf";
+        let sync = if !dmabuf { "copies each frame into shared memory" } else if r["sync"] == true { "explicit sync" } else { "implicit sync" };
+        let mut detail = format!("{} on {}{}, {sync}", s("present"), s("device"), if r["software"] == true { " (software)" } else { "" });
+        if let Some(why) = r.get("reason").and_then(|v| v.as_str()) {
+            detail.push_str(&format!("; no dmabuf: {why}"));
+        }
+        push("render-path", "Core", "Render path", "how luneod's frames reach the compositor", if dmabuf { Level::Ok } else { Level::Warn }, detail, None);
+    }
     // Super+Return opens xdg-terminal-exec or the first terminal luneo knows.
     let term = ["xdg-terminal-exec", "kitty", "foot", "ghostty", "alacritty", "wezterm", "konsole", "gnome-terminal", "xterm"].into_iter().find(|t| has(t));
     push("terminal", "Core", "Terminal", "Super+Return and luneo's terminal actions", ok(term.is_some()), term.map_or("none installed".into(), |t| t.to_string()), Some("kitty"));

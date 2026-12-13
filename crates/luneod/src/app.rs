@@ -10,7 +10,7 @@ use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
 
 use calloop::{LoopHandle, RegistrationToken};
-use luneo_render::{Canvas, DRM_FORMAT_ARGB8888, ImagePool, Renderer};
+use luneo_render::{Canvas, DRM_FORMAT_ARGB8888, ImagePool, NewBuffer, Renderer};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, Region},
     delegate_dispatch2, delegate_registry,
@@ -296,6 +296,8 @@ pub struct App {
     /// before the commit and images come back by wl_buffer.release (test setups, slower).
     syncobj: Option<wp_linux_drm_syncobj_manager_v1::WpLinuxDrmSyncobjManagerV1>,
     feedback: Option<DmabufFeedback>,
+    /// wl_shm output path of the renderer (B-134).
+    shm: Option<wayland_client::protocol::wl_shm::WlShm>,
     renderer: Option<Renderer>,
     pointer: Option<(wl_pointer::WlPointer, Option<WpCursorShapeDeviceV1>)>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
@@ -378,6 +380,7 @@ pub fn connect(theme: Theme) -> Result<(App, EventLoop<'static, App>), String> {
         dmabuf: DmabufState::new(&globals, &qh),
         syncobj: globals.bind(&qh, 1..=1, GlobalData).inspect_err(|_| eprintln!("luneod: no drm-syncobj: implicit-sync fallback")).ok(),
         feedback: None,
+        shm: globals.bind(&qh, 1..=1, GlobalData).ok(),
         renderer: None,
         pointer: None,
         keyboard: None,
@@ -433,29 +436,51 @@ pub fn connect(theme: Theme) -> Result<(App, EventLoop<'static, App>), String> {
 }
 
 impl App {
-    /// Waits for the default dmabuf feedback, then creates the renderer on the compositor's device.
+    /// Waits for the default dmabuf feedback, then creates the renderer on the compositor's device
+    /// (or, without dmabuf, on any device with wl_shm output, B-134).
     fn init_renderer(&mut self, event_loop: &mut EventLoop<'static, App>) -> Result<(), String> {
-        self.dmabuf.get_default_feedback(&self.qh).map_err(|_| "compositor lacks linux-dmabuf v4")?;
-        let t = Instant::now();
-        while self.feedback.is_none() && t.elapsed() < Duration::from_secs(2) {
-            event_loop.dispatch(Some(Duration::from_millis(50)), self).map_err(|e| e.to_string())?;
+        let (dev, mods) = match self.dmabuf.get_default_feedback(&self.qh) {
+            Ok(_) => {
+                let t = Instant::now();
+                while self.feedback.is_none() && t.elapsed() < Duration::from_secs(2) {
+                    event_loop.dispatch(Some(Duration::from_millis(50)), self).map_err(|e| e.to_string())?;
+                }
+                match self.feedback.take() {
+                    Some(fb) => crate::shmbuf::argb_modifiers(&fb),
+                    None => (None, Vec::new()),
+                }
+            }
+            Err(_) => (None, Vec::new()),
+        };
+        let r = Renderer::new(dev, &mods, FONT_FILES)?;
+        if r.path().present == luneo_render::Present::Shm {
+            if self.shm.is_none() {
+                return Err("the compositor offers neither usable dmabufs nor wl_shm".into());
+            }
+            // Explicit sync only applies to dmabufs: shm buffers come back by wl_buffer.release.
+            self.syncobj = None;
         }
-        let fb = self.feedback.take().ok_or("no dmabuf feedback")?;
-        let dev = fb.main_device();
-        let table = fb.format_table();
-        let mut mods: Vec<u64> = fb
-            .tranches()
-            .iter()
-            .filter(|t| t.device == dev)
-            .flat_map(|t| t.formats.iter())
-            .filter_map(|&i| table.get(i as usize))
-            .filter(|f| f.format == DRM_FORMAT_ARGB8888)
-            .map(|f| f.modifier)
-            .collect();
-        mods.sort_unstable();
-        mods.dedup();
-        self.renderer = Some(Renderer::new(dev, &mods, FONT_FILES)?);
+        let sync = match (r.path().present, self.syncobj.is_some()) {
+            (luneo_render::Present::Shm, _) => "copy per frame",
+            (_, true) => "explicit sync",
+            (_, false) => "implicit sync",
+        };
+        eprintln!("luneod: render path: {}, {sync}", r.path());
+        self.renderer = Some(r);
         Ok(())
+    }
+
+    /// The renderer's path for introspection and `luneo doctor` (None before it exists).
+    pub fn render_path(&self) -> Option<serde_json::Value> {
+        let r = self.renderer.as_ref()?;
+        let p = r.path();
+        Some(serde_json::json!({
+            "present": p.present.as_str(),
+            "device": p.device,
+            "software": p.software,
+            "sync": self.syncobj.is_some(),
+            "reason": p.reason,
+        }))
     }
 
     /// Handle of the event loop (cloned, so callers keep no borrow of the app).
@@ -944,18 +969,23 @@ impl App {
         self.metrics.paint_us_max = self.metrics.paint_us_max.max(us);
 
         if let Some(new) = frame.new {
-            let params = self.dmabuf.create_params(&self.qh).expect("dmabuf params");
-            for (plane, (fd, offset, stride)) in new.planes.iter().enumerate() {
-                params.add(fd.as_fd(), plane as u32, *offset, *stride, new.modifier);
-            }
-            let (buffer, _) = params.create_immed(
-                new.w as i32,
-                new.h as i32,
-                DRM_FORMAT_ARGB8888,
-                zwp_linux_buffer_params_v1::Flags::empty(),
-                &self.qh,
-            );
-            let timeline = self.syncobj.as_ref().map(|m| m.import_timeline(new.timeline.as_fd(), &self.qh, GlobalData));
+            let (buffer, timeline) = match &new.buf {
+                NewBuffer::Dmabuf { modifier, planes, timeline } => {
+                    let params = self.dmabuf.create_params(&self.qh).expect("dmabuf params");
+                    for (plane, (fd, offset, stride)) in planes.iter().enumerate() {
+                        params.add(fd.as_fd(), plane as u32, *offset, *stride, *modifier);
+                    }
+                    let (buffer, _) = params.create_immed(
+                        new.w as i32,
+                        new.h as i32,
+                        DRM_FORMAT_ARGB8888,
+                        zwp_linux_buffer_params_v1::Flags::empty(),
+                        &self.qh,
+                    );
+                    (buffer, self.syncobj.as_ref().map(|m| m.import_timeline(timeline.as_fd(), &self.qh, GlobalData)))
+                }
+                NewBuffer::Shm { .. } => (crate::shmbuf::create(self.shm.as_ref().expect("wl_shm"), &new, &self.qh), None),
+            };
             s.buffers.insert(frame.id, (buffer, timeline));
         }
         let (buffer, timeline) = &s.buffers[&frame.id];
@@ -1680,6 +1710,13 @@ impl DmabufHandler for App {
         if self.syncobj.is_some() {
             return;
         }
+        self.buffer_released(buffer);
+    }
+}
+
+impl App {
+    /// The compositor let go of `buffer` (implicit sync or wl_shm): its image may be drawn again.
+    pub(crate) fn buffer_released(&self, buffer: &wl_buffer::WlBuffer) {
         let Some(r) = &self.renderer else { return };
         for s in &self.surfs {
             if let Some((&id, _)) = s.buffers.iter().find(|(_, (b, _))| b == buffer) {
