@@ -279,7 +279,7 @@ saver_after_s = 120
 lock_after_s = 300
 screen_off_after_s = 420
 suspend_after_s = 900
-hibernate_after_s = 7200
+hibernate_after_s = 7200   # asked once: until set here or answered, a plain suspend
 [screensaver]              # "Synapse"
 activity = 65              # 0..100
 chaos = 65
@@ -288,7 +288,9 @@ fps = 30                   # 15 on battery (fps_battery)
 clock = true
 ```
 Hibernate after suspend writes `HibernateDelaySec` through a root helper
-(`sudo scripts/install-sleep-helper.sh`, comes with the package).
+(`sudo scripts/install-sleep-helper.sh`, comes with the package). luneo doesn't use it unasked:
+after the first battery suspend it asks once ("Hibernate after 2 h" / "Just suspend") and stores
+the answer as `[idle.battery] hibernate_after_s`.
 Video in fullscreen (Wayland idle inhibitors), `org.freedesktop.ScreenSaver.Inhibit` and
 `luneo awake` hold lock and suspend; logind `idle` inhibitors (downloads, builds) hold only the
 suspend.

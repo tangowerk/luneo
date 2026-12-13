@@ -531,7 +531,11 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                     _ => chooser(c, &dur(time_val(tm, k))),
                 }
                 if k == 4 && b && time_val(tm, k) > 0 && !crate::sleepask::decided(app) {
-                    meaning(c, "plain suspend until you answer luneo's question (or pick a time here)");
+                    meaning(c, if crate::sleepask::helper().is_file() {
+                        "plain suspend until you answer luneo's question (or pick a time here)"
+                    } else {
+                        "plain suspend until you pick a time here"
+                    });
                 } else {
                     meaning(c, &time_meaning(tm, k));
                 }

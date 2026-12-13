@@ -13,7 +13,9 @@
 - **Idle chain** (`idle.rs`): four ext-idle-notify timeouts (saver, lock, screen off, suspend)
   from `[idle.ac]` / `[idle.battery]`, re-created when the power source changes. Displays off
   through `hl.dsp.dpms`. Suspend goes through `lock::sleep`: suspend-then-hibernate with the
-  `sleep-delay` helper when `hibernate_after_s` > 0.
+  `sleep-delay` helper when `hibernate_after_s` > 0 and the user decided (`sleepask.rs`, C-05:
+  the key written in luneo.toml or luneo's sleep.conf present; else a plain suspend and one
+  question after resume, again at most once a day when dismissed).
 - **luneo-lock**: `--saver A,C,D,FPS,CLOCK --saver-after S [--saver-now]`; own idle notification
   for the delay, any key returns to the password field (typed characters count). `--demo`
   falls back to implicit sync without drm-syncobj (nested compositors), the real lock doesn't.

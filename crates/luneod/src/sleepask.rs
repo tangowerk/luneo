@@ -174,8 +174,8 @@ fn ask(app: &mut App) {
         app,
         crate::notify::Request {
             app: APP.into(),
-            summary: "Hibernate after a long sleep?".into(),
-            body: "On battery, luneo can save your session to disk after 2 h of suspend, so a sleeping laptop doesn't run flat. Change it any time in Setup → Idle.".into(),
+            summary: "Hibernate on battery?".into(),
+            body: "After 2 h of suspend on battery, luneo can save your session to disk, so the battery doesn't run flat. Setup → Idle changes it later.".into(),
             actions: vec![("hibernate".into(), "Hibernate after 2 h".into()), ("suspend".into(), "Just suspend".into())],
             tag: Some(TAG.into()),
             icon: "battery".into(),
