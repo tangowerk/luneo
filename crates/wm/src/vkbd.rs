@@ -30,6 +30,13 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Wm>> for Wm {
         if crate::lock::drops_virtual_input(wm) && dropped_while_locked(&request) {
             return;
         }
+        if let zwp_virtual_keyboard_v1::Request::Keymap { size: 0, .. } = request {
+            // Smithay hands `size - 1` to xkbcommon: an empty keymap panics (debug) or reads
+            // past the mapping (release). Ignored, like an invalid keymap.
+            let pid = client.get_credentials(dh).map(|c| c.pid).unwrap_or(0);
+            eprintln!("luneo-wm: empty virtual keyboard keymap from pid {pid} ignored");
+            return;
+        }
         <VirtualKeyboardManagerState as Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Wm>, Wm>>::request(
             wm, client, resource, request, data, dh, init,
         );
