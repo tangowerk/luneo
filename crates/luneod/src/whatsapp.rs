@@ -1244,6 +1244,7 @@ pub fn state(app: &App) -> Json {
         "drafts": { "on": app.core.config.whatsapp.drafts, "waiting": app.core.whatsapp.ai_drafts.len(), "asking": app.core.whatsapp.drafting.len() },
         "attachments": app.ui.chats.attach.values().map(Vec::len).sum::<usize>(),
         "picked": crate::chats::picked_count(app),
+        "text_selection": crate::chatsel::state(app),
         "input": crate::chats::input_state(app),
         "voice": crate::voicenote::state_json(app),
         "error": w.error,

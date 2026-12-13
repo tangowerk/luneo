@@ -59,7 +59,7 @@ pub struct Ui {
     lines: std::cell::RefCell<Vec<(usize, usize)>>,
     /// Wrapped bubbles by (text hash, width, font size): scrolling repaints every frame, and wrapping
     /// a long chat each time took ~45 ms.
-    wrapped: std::cell::RefCell<std::collections::HashMap<(u64, u32, u32), (Vec<String>, f32)>>,
+    wrapped: std::cell::RefCell<std::collections::HashMap<(u64, u32, u32), (Vec<(usize, usize)>, f32)>>,
     /// The input's visible lines as last painted: (text x, line centre y, byte range), for clicks.
     input_rows: std::cell::RefCell<Vec<(f32, f32, usize, usize)>>,
     /// The media viewer over the chats (images, videos, voice).
@@ -76,6 +76,15 @@ pub struct Ui {
     /// A media message dragged before its file was there: the drag starts when it arrives
     /// (the button still held).
     drag_wait: Option<String>,
+    /// Text selected in the messages (mouse, Ctrl+A in the message area).
+    pub(crate) msel: crate::chatsel::Sel,
+}
+
+impl Ui {
+    /// Drops the whole-message pick (a text selection in the messages replaces it).
+    pub(crate) fn pick_clear(&mut self) {
+        self.pick = None;
+    }
 }
 
 const LIST_W: f32 = 470.0;
@@ -242,7 +251,7 @@ fn paste(app: &mut App) {
 }
 
 /// The word (run of non-space characters) around byte `i`.
-fn word_at(d: &str, i: usize) -> (usize, usize) {
+pub(crate) fn word_at(d: &str, i: usize) -> (usize, usize) {
     let lo = d[..i].char_indices().rev().take_while(|(_, ch)| !ch.is_whitespace()).last().map_or(i, |(j, _)| j);
     let hi = i + d[i..].find(char::is_whitespace).unwrap_or(d.len() - i);
     (lo, hi)
@@ -394,10 +403,14 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
             match k.sym {
                 Keysym::Escape if app.ui.chats.asking != 0 => app.ui.chats.asking = 0,
                 Keysym::Escape if selection(app).is_some() => app.ui.chats.anchor = None,
+                Keysym::Escape if crate::chatsel::active(app) => app.ui.chats.msel.clear(),
                 Keysym::Escape if app.ui.chats.pick.is_some() => app.ui.chats.pick = None,
                 // Alt+↑↓ pick messages (from the newest on screen), Ctrl+C copies them; Shift+↑↓ always select
                 // text, like in any editor (KC 2026-12-11).
-                Keysym::Up | Keysym::Down if k.alt => pick_step(app, k.sym == Keysym::Down),
+                Keysym::Up | Keysym::Down if k.alt => {
+                    app.ui.chats.msel.clear();
+                    pick_step(app, k.sym == Keysym::Down)
+                }
                 Keysym::Up | Keysym::Down if k.shift => {
                     let down = k.sym == Keysym::Down;
                     if app.ui.chats.lines.borrow().len() > 1 {
@@ -407,21 +420,14 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                         move_to(app, n, true);
                     }
                 }
+                // Ctrl+A after a press on a message: every loaded message; else the input.
+                Keysym::a | Keysym::A if k.ctrl && app.ui.chats.msel.focus => crate::chatsel::select_all(app),
                 Keysym::a | Keysym::A if k.ctrl => {
                     let len = draft(app).len();
                     app.ui.chats.anchor = Some(0);
                     app.ui.chats.cur = Some(len);
                 }
-                Keysym::c | Keysym::C if k.ctrl => {
-                    if !copy_selection(app, false) {
-                        copy(app);
-                    }
-                }
-                Keysym::Insert if k.ctrl => {
-                    if !copy_selection(app, false) {
-                        copy(app);
-                    }
-                }
+                Keysym::c | Keysym::C | Keysym::Insert if k.ctrl => copy_any(app),
                 Keysym::x | Keysym::X if k.ctrl => {
                     copy_selection(app, true);
                 }
@@ -532,6 +538,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                     if typed.is_empty() || k.ctrl || k.alt {
                         return true;
                     }
+                    app.ui.chats.msel.focus = false;
                     insert(app, &typed);
                 }
             }
@@ -727,6 +734,7 @@ const WHEEL_PX: f32 = 4.0;
 fn reset_scroll(app: &mut App) {
     let c = &mut app.ui.chats;
     c.pick = None;
+    c.msel.clear();
     c.scroll = 0.0;
     c.target = 0.0;
     c.max_scroll.set(f32::INFINITY);
@@ -867,6 +875,18 @@ fn copy_text_of(m: &Msg) -> String {
     }
 }
 
+/// Who wrote a message of the open chat, as copied lines name it.
+pub(crate) fn sender_name(app: &App, m: &Msg) -> String {
+    let chat = app.core.whatsapp.chats.iter().find(|c| c.id == app.ui.chats.sel);
+    if m.mine {
+        "Me".to_string()
+    } else if !m.sender.is_empty() && chat.is_some_and(|c| c.group) {
+        m.sender.clone()
+    } else {
+        chat.map_or(String::new(), display_name)
+    }
+}
+
 /// A downloaded file of a media message, if luneo has one.
 fn media_file(app: &App, m: &Msg) -> Option<std::path::PathBuf> {
     crate::whatsapp::local_file(app, &m.id)
@@ -879,6 +899,18 @@ fn image_mime(p: &std::path::Path) -> Option<&'static str> {
         "webp" => Some("image/webp"),
         _ => None,
     }
+}
+
+/// Ctrl+C / Ctrl+Insert: the text selected where the focus is (messages or input), else the
+/// other selection, else the picked messages or the draft.
+fn copy_any(app: &mut App) {
+    if app.ui.chats.msel.focus && crate::chatsel::copy(app) {
+        return;
+    }
+    if copy_selection(app, false) || crate::chatsel::copy(app) {
+        return;
+    }
+    copy(app);
 }
 
 /// Ctrl+C: the picked messages (one image: the image itself), else the draft.
@@ -904,17 +936,7 @@ fn copy(app: &mut App) {
     } else if let [m] = msgs.as_slice() {
         crate::clipboard::copy_text(app, &copy_text_of(m))
     } else {
-        let chat = app.core.whatsapp.chats.iter().find(|c| c.id == app.ui.chats.sel).cloned();
-        let name_of = |m: &Msg| {
-            if m.mine {
-                "Me".to_string()
-            } else if !m.sender.is_empty() && chat.as_ref().is_some_and(|c| c.group) {
-                m.sender.clone()
-            } else {
-                chat.as_ref().map_or(String::new(), display_name)
-            }
-        };
-        let text: Vec<String> = msgs.iter().map(|m| format!("{}: {}", name_of(m), copy_text_of(m))).collect();
+        let text: Vec<String> = msgs.iter().map(|m| format!("{}: {}", sender_name(app, m), copy_text_of(m))).collect();
         crate::clipboard::copy_text(app, &text.join("\n"))
     };
     match r {
@@ -936,7 +958,12 @@ pub fn press(app: &mut App, h: &Hit, x: f32, y: f32) {
             }
         }
         Hit::ChatMedia(id) => pick_click(app, id),
-        Hit::ChatInput => click_input(app, x, y),
+        // A press on a message: a click picks it (on release), a drag selects text (chatsel.rs).
+        Hit::ChatMsg(id) if !app.mods.ctrl && crate::chatsel::press(app, id, x, y) => {}
+        Hit::ChatInput => {
+            app.ui.chats.msel.focus = false;
+            click_input(app, x, y)
+        }
         _ => click(app, h),
     }
 }
@@ -1018,8 +1045,14 @@ fn input_offset(app: &mut App, x: f32, y: f32) -> Option<usize> {
     }))
 }
 
+/// A click on a message (released without a drag): picks it as before.
+pub(crate) fn pick_message(app: &mut App, id: &str) {
+    pick_click(app, id);
+}
+
 fn pick_click(app: &mut App, id: &str) {
     app.ui.chats.focus = Focus::Chat;
+    app.ui.chats.msel.clear();
     let c = &mut app.ui.chats;
     c.pick = match c.pick.take() {
         Some((a, _)) if app.mods.shift => Some((a, id.to_string())),
@@ -1045,7 +1078,7 @@ pub fn picked_count(app: &App) -> usize {
 }
 
 pub fn pressing(app: &App) -> bool {
-    app.ui.chats.press.is_some() || app.ui.chats.drag_wait.is_some() || app.ui.chats.selecting
+    app.ui.chats.press.is_some() || app.ui.chats.drag_wait.is_some() || app.ui.chats.selecting || crate::chatsel::pressing(app)
 }
 
 /// A media file arrived: a drag waiting for it starts now.
@@ -1065,6 +1098,10 @@ fn start_drag(app: &mut App, id: &str) {
 
 /// Moved far enough with a media message held: it is dragged out as a file.
 pub fn press_motion(app: &mut App, x: f32, y: f32) {
+    if crate::chatsel::pressing(app) {
+        crate::chatsel::motion(app, x, y);
+        return;
+    }
     if app.ui.chats.selecting {
         // Selecting text in the input: the cursor follows the pointer, the press point stays the anchor.
         if let Some(at) = input_offset(app, x, y)
@@ -1090,6 +1127,11 @@ pub fn press_motion(app: &mut App, x: f32, y: f32) {
 /// Released without a drag: the media message opens.
 pub fn press_release(app: &mut App, _: f32, _: f32) {
     app.ui.chats.selecting = false;
+    if crate::chatsel::pressing(app) {
+        crate::chatsel::release(app);
+        crate::card::refresh(app);
+        return;
+    }
     // Let go before the file came: no drag, no viewer.
     app.ui.chats.drag_wait = None;
     if let Some((_, _, id)) = app.ui.chats.press.take() {
@@ -1109,6 +1151,17 @@ fn scroll_msgs(app: &mut App, px: f32) {
         crate::whatsapp::older(app);
     }
     animate(app);
+}
+
+/// Moves the messages by `px` at once (auto-scroll while selecting text), loading older ones near the top.
+pub(crate) fn scroll_now(app: &mut App, px: f32) {
+    let c = &mut app.ui.chats;
+    let max = c.max_scroll.get();
+    c.target = (c.scroll + px).clamp(0.0, max.max(0.0));
+    c.scroll = c.target;
+    if max.is_finite() && c.target >= max - c.view_h.get() {
+        crate::whatsapp::older(app);
+    }
 }
 
 /// Eases `scroll` towards `target`, one step per frame.
@@ -1415,8 +1468,23 @@ pub fn when_long(ts: i64) -> String {
     format!("{} {}", day_label(ts), clock(ts))
 }
 
-/// `wrap` plus the widest line, remembered per text and width.
-fn wrap_cached(app: &App, c: &mut Canvas, text: &str, f: luneo_render::Font, w: f32) -> (Vec<String>, f32) {
+/// The text a message's bubble shows (and a text selection in it refers to).
+pub(crate) fn bubble_text(app: &App, m: &Msg) -> String {
+    let dur = format!("{}:{:02}", m.secs / 60, m.secs % 60);
+    if m.kind == "text" && !m.deleted {
+        m.text.clone()
+    } else if m.kind == "voice" && !m.deleted && !m.transcript.is_empty() {
+        format!("🎤 {dur}\n{}", m.transcript)
+    } else if m.kind == "voice" && !m.deleted && app.core.whatsapp.transcribing.contains(&m.id) {
+        format!("🎤 {dur} · transcribing …")
+    } else {
+        crate::whatsapp::preview(m)
+    }
+}
+
+/// A bubble's lines (byte ranges, wrapped at spaces, else anywhere) plus the widest line, remembered
+/// per text and width.
+fn wrap_cached(app: &App, c: &mut Canvas, text: &str, f: luneo_render::Font, w: f32) -> (Vec<(usize, usize)>, f32) {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut h);
@@ -1425,8 +1493,8 @@ fn wrap_cached(app: &App, c: &mut Canvas, text: &str, f: luneo_render::Font, w: 
     if let Some(v) = app.ui.chats.wrapped.borrow().get(&key) {
         return v.clone();
     }
-    let lines = wrap(c, text, f, w);
-    let tw = lines.iter().map(|l| c.measure(l, f)).fold(0.0f32, f32::max);
+    let lines = wrap_spans(c, text, f, w);
+    let tw = lines.iter().map(|&(s, e)| c.measure(text[s..e].trim_end_matches(' '), f)).fold(0.0f32, f32::max);
     let mut m = app.ui.chats.wrapped.borrow_mut();
     if m.len() > 4000 {
         m.clear();
@@ -1689,20 +1757,12 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
     let mut skip = 0usize;
     let (mut vis_lo, mut vis_hi) = (end, 0usize);
     app.ui.chats.view_h.set(clip_bot - clip_top);
+    app.ui.chats.msel.area.set((clip_top, clip_bot));
+    let mut rows = Vec::new();
     c.clip(x, clip_top, w, clip_bot - clip_top);
     for k in (0..end).rev() {
         let m = &list[k];
-        let body = crate::whatsapp::preview(m);
-        let dur = format!("{}:{:02}", m.secs / 60, m.secs % 60);
-        let text = if m.kind == "text" && !m.deleted {
-            m.text.clone()
-        } else if m.kind == "voice" && !m.deleted && !m.transcript.is_empty() {
-            format!("🎤 {dur}\n{}", m.transcript)
-        } else if m.kind == "voice" && !m.deleted && app.core.whatsapp.transcribing.contains(&m.id) {
-            format!("🎤 {dur} · transcribing …")
-        } else {
-            body
-        };
+        let text = bubble_text(app, m);
         let who = if chat.group && !m.mine && !m.sender.is_empty() { Some(m.sender.clone()) } else { None };
         let (lines, tw) = wrap_cached(app, c, &text, mf, bubble_max - 24.0);
         let meta = format!("{}{}{}", if m.edited { "edited " } else { "" }, if m.ts > 0 { clock(m.ts) } else { String::new() }, if m.mine { format!(" {}", tick(m)) } else { String::new() });
@@ -1776,8 +1836,27 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
             push_clipped(hits, clip_top, clip_bot, bx, y0, bw, bh, Hit::ChatMedia(m.id.clone()));
         }
         let col = if m.deleted || m.status == 0 && m.mine && m.ts == 0 { t.muted } else { t.text };
-        for l in &lines {
-            c.text(bx + 12.0, ty + lh / 2.0, l, mf, col);
+        let selected = if k < open.msgs.len() { crate::chatsel::range_in(app, k, &text) } else { None };
+        for &(s, e) in &lines {
+            let ly = ty + lh / 2.0;
+            // The selected part of this line, behind the text (a selected line break as a small block).
+            if let Some((lo, hi)) = selected
+                && lo <= e
+                && hi > s
+            {
+                let (a, b) = (lo.max(s), hi.min(e));
+                let x0 = bx + 12.0 + c.measure(&text[s..a], mf);
+                let mut x1 = bx + 12.0 + c.measure(text[s..b].trim_end_matches(' '), mf);
+                if hi > e {
+                    x1 += 5.0;
+                }
+                let acc = t.accent;
+                c.rect(x0, ly - lh / 2.0, (x1 - x0).max(0.0), lh, Rgba(acc.0, acc.1, acc.2, 90));
+            }
+            c.text(bx + 12.0, ly, text[s..e].trim_end_matches(' '), mf, col);
+            if k < open.msgs.len() && ly + lh / 2.0 > clip_top && ly - lh / 2.0 < clip_bot {
+                rows.push(crate::chatsel::Row { id: m.id.clone(), x: bx + 12.0, y: ly, lh, s, e });
+            }
             ty += lh;
         }
         c.text(bx + bw - 10.0 - metaw, y0 + bh - 9.0, &meta, sf, t.faint);
@@ -1790,6 +1869,7 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
         by = y0 - 10.0;
     }
     c.unclip();
+    *app.ui.chats.msel.rows.borrow_mut() = rows;
     app.ui.chats.visible.set((vis_lo.min(vis_hi), vis_hi));
     if app.ui.chats.drop_over {
         let (ox, oy, ow, oh) = (x + 14.0, clip_top + 10.0, w - 28.0, clip_bot - clip_top - 20.0);

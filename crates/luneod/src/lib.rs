@@ -93,6 +93,7 @@ pub mod palette;
 pub mod card;
 pub mod chats;
 pub mod chatctl;
+pub mod chatsel;
 pub mod chatview;
 pub mod dnd;
 pub mod polkit;

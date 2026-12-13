@@ -132,6 +132,7 @@ const CHAT: &[(&str, &str)] = &[
     ("ctrl+r", "record a voice message (enter sends, esc drops)"),
     ("ctrl+o", "attach media"),
     ("alt+↑↓", "pick messages · ctrl+c copies them"),
+    ("drag in messages", "select text (double click a word, triple click a message, ctrl+a all after a click there)"),
     ("shift+arrows, ctrl+a", "select text in the input"),
     ("ctrl+c, ctrl+x, ctrl+v", "copy, cut, paste"),
     ("pgup, pgdn", "scroll · pgup at the top loads older ones"),
