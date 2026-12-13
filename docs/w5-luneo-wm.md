@@ -125,3 +125,37 @@ wtype; `WM_ENV=LUNEO_WM_VKBD_ANY=1 scripts/wm-guest.sh start`).
 - The os-tester VM has one head (`virtio-vga-gl` without `max_outputs`): DRM there covers one
   output, unplug/replug of it, VT switching and the session; two outputs are covered by the
   split test bed (same `screens.rs` code) and the hardware check list.
+
+## Hardware check list (KC's laptop, with the master)
+
+Only on real hardware; luneo-wm must not run on KC's TTYs before this is done together. Start:
+log out of Hyprland (or Ctrl+Alt+F3 and log in), then
+`LUNEO_WM_STATS=1 LUNEO_WM_OUTPUTS="DP-2:mode=3440x1440@100;eDP-1:scale=1.5" luneo-session`
+(session.log: `journalctl --user -u luneo-wm -b`). The way out: Super+Shift+Escape.
+
+1. **Outputs**: DP-2 3440×1440@100 and eDP-1 at 1.5 come up (log lines `output DP-2 …`), both
+   show luneod's background; pointer crosses at the edge between them in the order logged.
+2. **Cameras**: two kitty on different islands; Super+Alt+Left/Right focuses the other output,
+   Super+Alt+Shift+Left/Right sends a window there; clicking a window on the other output works
+   without a flight on either output. Text sharp on both (mixed scales).
+3. **Hotplug**: DP-2 cable out and in: windows stay, the focused one stays in view on eDP-1, DP-2
+   comes back showing an island.
+4. **VT switch**: Ctrl+Alt+F2 and back (Ctrl+Alt+F3 or wherever the session runs): picture and
+   input back, no stuck modifier (type a few letters, Super+arrows).
+5. **Idle and PSR**: nothing moving, 30 s: `stats` lines stop (no frames); eDP-1 stays
+   frames=0 while a video plays on DP-2 (the PSR pitfall: a commit on an idle eDP-1 made DP-2
+   drop frames under Hyprland).
+6. **Frame pacing**: flights between islands on DP-2: `stats DP-2 … max_gap_ms` ≈ 10 (100 Hz),
+   `late=0`; flight events (`luneo-wm msg watch`) max gap ≈ 10 ms.
+7. **Direct scanout**: `mpv --fs` (or a game) fullscreen on DP-2, alone: GPU load lower than
+   with `LUNEO_WM_NO_SCANOUT=1`; `sudo cat /sys/kernel/debug/dri/*/state` shows the primary
+   plane's fb with the video's size/format (not luneo-wm's swapchain).
+8. **VRR**: `LUNEO_WM_OUTPUTS="DP-2:mode=3440x1440@100,vrr=fullscreen"`: log says
+   `vrr Fullscreen (Supported…)`; a fullscreen game: the monitor's OSD shows the refresh
+   following the fps, `stats … vrr=true`; back on the desktop `vrr=false`. `vrr=on` keeps it on.
+9. **Tearing**: not available in this build (logged); nothing to test.
+10. **Input latency**: typing and pointer feel as on Hyprland (same machine, same app); if in
+    doubt, a 240 fps phone video of a key press vs. the glyph, Hyprland vs. luneo-wm.
+11. **Session**: "luneo" in greetd's/the login manager's list (luneo-git installed): log in,
+    luneod and the panel come, Super+Shift+Escape returns to the login manager; `systemctl
+    --user show-environment | grep WAYLAND` is empty afterwards.
