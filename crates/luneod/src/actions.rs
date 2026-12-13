@@ -2279,6 +2279,8 @@ struct IslandNoteParams {
     island: Option<String>,
     /// Who wrote it (shown under the note).
     by: Option<String>,
+    /// Replaces the text of this note (from island notes in introspect) instead of adding one.
+    id: Option<u64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -2305,6 +2307,15 @@ fn island_note(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: IslandNoteParams = params(p)?;
     if dry {
         return Ok(Outcome { effect: "would pin the note".into(), inverse: None, key: None, state: Json::Null });
+    }
+    if let Some(id) = p.id {
+        let (key, old) = crate::islecanvas::edit_note(app, p.island, id, &p.text).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
+        return Ok(Outcome {
+            effect: format!("note {id} on {key} changed"),
+            inverse: Some(call("island.note", json!({ "text": old, "island": key, "id": id }))),
+            key: None,
+            state: json!({ "id": id, "island": key }),
+        });
     }
     let by = p.by.unwrap_or_default();
     let (key, id) = crate::islecanvas::add_note(app, p.island, &p.text, &by).map_err(|e| Error::new(code::UNAVAILABLE, e))?;

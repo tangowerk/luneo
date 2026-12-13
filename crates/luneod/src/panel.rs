@@ -61,6 +61,9 @@ fn item_icon(it: &Item) -> &'static str {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Hit {
     Workspace(i64),
+    /// Island canvas: a note (island key, id) / the "+ note" button (B-131).
+    IsleNote(String, u64),
+    IsleNoteAdd(String),
     /// Overview: a window rectangle / a minimized window (address).
     OvWin(String),
     OvMin(String),

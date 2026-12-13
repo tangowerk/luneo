@@ -28,6 +28,7 @@ pub mod focusfx;
 pub mod saver;
 pub mod islands;
 pub mod islecanvas;
+pub mod islenote;
 pub mod islemap;
 pub mod files;
 pub mod setup_apps;

@@ -114,6 +114,8 @@ pub enum Role {
     Canvas(String),
     /// Horizon chip of an output (B-131): 0 previous island, 1 next island, 2… an agent out of view.
     Horizon(String, u8),
+    /// A note being written in place on an output's island canvas (B-131).
+    NoteEdit(String),
 }
 
 /// The shell role object of a surface.
@@ -181,6 +183,8 @@ struct Surf {
     buffers: HashMap<u64, (wl_buffer::WlBuffer, Option<Timeline>)>,
     /// Click regions of the last frame (logical, surface-local).
     hits: Hits,
+    /// Input region set by `set_input_rects` (None: the spec's whole or empty region).
+    input_rects: Option<Vec<[i32; 4]>>,
     free_timer: Option<RegistrationToken>,
     scale_timer: Option<RegistrationToken>,
 }
@@ -597,6 +601,27 @@ impl App {
     }
 
     /// Hit regions of the last frame of a surface.
+    /// Takes pointer input only inside `rects` (logical, surface-local); clicks elsewhere pass
+    /// through. Commits only when the region changed.
+    pub fn set_input_rects(&mut self, role: &Role, rects: &[[f32; 4]]) {
+        let Some(i) = self.idx(role) else { return };
+        let r: Vec<[i32; 4]> =
+            rects.iter().map(|q| [q[0].floor() as i32, q[1].floor() as i32, q[2].ceil() as i32, q[3].ceil() as i32]).collect();
+        if self.surfs[i].input_rects.as_ref() == Some(&r) {
+            return;
+        }
+        let Ok(region) = Region::new(&self.compositor) else { return };
+        for q in &r {
+            region.add(q[0], q[1], q[2], q[3]);
+        }
+        let s = &mut self.surfs[i];
+        s.shell.wl_surface().set_input_region(Some(region.wl_region()));
+        if s.mapped {
+            s.shell.commit();
+        }
+        s.input_rects = Some(r);
+    }
+
     pub fn hits(&self, role: &Role) -> Option<&Hits> {
         self.idx(role).map(|i| &self.surfs[i].hits)
     }
@@ -827,6 +852,7 @@ impl App {
             pool: ImagePool::default(),
             buffers: HashMap::new(),
             hits: Hits::default(),
+            input_rects: None,
             free_timer: None,
             scale_timer: None,
         });

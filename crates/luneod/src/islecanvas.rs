@@ -27,6 +27,7 @@ use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, La
 
 use crate::agents::Phase;
 use crate::app::{App, Input, Role, Spec};
+use crate::panel::{Hit, Hits};
 
 /// The column right of each window (isle.lua INFO, GAP): screens are wider than high, so the
 /// island's facts stand beside the windows, not under them (KC 2026-12-13).
@@ -36,7 +37,7 @@ pub const GAP: f32 = 24.0;
 const GIT_AGE: Duration = Duration::from_secs(15);
 const BLUE: Rgba = Rgba(106, 168, 232, 255);
 const GREEN: Rgba = Rgba(120, 190, 120, 255);
-const NOTE_YELLOW: Rgba = Rgba(241, 215, 122, 255);
+pub(crate) const NOTE_YELLOW: Rgba = Rgba(241, 215, 122, 255);
 const NOTE_TEAL: Rgba = Rgba(159, 211, 199, 255);
 
 #[derive(Default)]
@@ -52,6 +53,8 @@ pub struct State {
     t0: Option<Instant>,
     /// Horizon chips shown: text, colour kind and what a click does.
     chips: HashMap<Role, Chip>,
+    /// The note being written in place (crate::islenote).
+    pub edit: Option<crate::islenote::Edit>,
     /// Perf check: paint_all runs, their total time (µs), canvas commits.
     runs: u64,
     run_us: u64,
@@ -241,6 +244,21 @@ pub fn add_note(app: &mut App, island: Option<String>, text: &str, by: &str) -> 
     Ok((key, id))
 }
 
+/// Replaces a note's text; returns the old text (for the undo).
+pub fn edit_note(app: &mut App, island: Option<String>, id: u64, text: &str) -> Result<(String, String), String> {
+    let key = island.or_else(|| focused_key(app)).ok_or("no island")?;
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("the note is empty (island.unnote removes it)".into());
+    }
+    let all = notes(app);
+    let n = all.get_mut(&key).and_then(|e| e.notes.iter_mut().find(|n| n.id == id)).ok_or_else(|| format!("no note {id} on {key}"))?;
+    let old = std::mem::replace(&mut n.text, text.chars().take(400).collect());
+    save_notes(app);
+    changed(app);
+    Ok((key, old))
+}
+
 /// Removes a note; returns it (for the undo).
 pub fn remove_note(app: &mut App, island: Option<String>, id: u64) -> Result<(String, Note), String> {
     let key = island.or_else(|| focused_key(app)).ok_or("no island")?;
@@ -411,13 +429,14 @@ pub fn scene(app: &mut App, clients: &[crate::hypr::Client], ws: i64, pos: &dyn 
 // ---------------------------------------------------------------------------------------------
 // Drawing
 
-fn font(t: &crate::theme::Theme, px: f32, strong: bool) -> luneo_render::Font {
+pub(crate) fn font(t: &crate::theme::Theme, px: f32, strong: bool) -> luneo_render::Font {
     crate::panel::ui(t, px.max(3.0), strong)
 }
 
 /// Draws a scene; `map` turns world into surface coordinates at scale `s`. `breathe` 0…1.
 /// `screen` is the surface's size: signs stay inside it.
-pub fn draw(c: &mut Canvas, t: &crate::theme::Theme, sc: &Scene, map: &dyn Fn(f32, f32) -> (f32, f32), s: f32, breathe: f32, screen: (f32, f32)) {
+pub fn draw(c: &mut Canvas, t: &crate::theme::Theme, sc: &Scene, map: &dyn Fn(f32, f32) -> (f32, f32), s: f32, breathe: f32, screen: (f32, f32)) -> Hits {
+    let mut hits = Hits::default();
     let tiled: Vec<&Win> = sc.wins.iter().filter(|w| !w.floating).collect();
     // Path through the windows in the order they came.
     let mut ordered = tiled.clone();
@@ -521,8 +540,16 @@ pub fn draw(c: &mut Canvas, t: &crate::theme::Theme, sc: &Scene, map: &dyn Fn(f3
         if !home {
             continue;
         }
-        // Notes, one under the other, then the list.
-        for (i, n) in sc.notes.iter().enumerate() {
+        // A new note: click, type, enter (crate::islenote).
+        if !sc.key.is_empty() && y + 44.0 * s <= bottom {
+            let bw = 130.0 * s;
+            c.border(x0, y, bw, 38.0 * s, 19.0 * s, 1.0, t.line);
+            c.text(x0 + 18.0 * s, y + 19.0 * s, "+  note", font(t, 17.0 * s, false), t.muted);
+            hits.push(x0, y, bw, 38.0 * s, Hit::IsleNoteAdd(sc.key.clone()));
+            y += 38.0 * s + 18.0 * s;
+        }
+        // Notes, the newest first (a new one is always seen), then the list.
+        for n in sc.notes.iter().rev() {
             let f = font(t, 20.0 * s, false);
             let lines: Vec<String> = crate::chats::wrap_text(c, &n.text, f, cw - 44.0 * s).into_iter().take(6).collect();
             let h = (40.0 + lines.len() as f32 * 28.0 + 32.0) * s;
@@ -530,12 +557,13 @@ pub fn draw(c: &mut Canvas, t: &crate::theme::Theme, sc: &Scene, map: &dyn Fn(f3
                 break;
             }
             c.shadow(x0, y, cw, h, 6.0 * s, 24.0 * s, Rgba(0, 0, 0, 110));
-            c.rrect(x0, y, cw, h, 6.0 * s, if i % 2 == 0 { NOTE_YELLOW } else { NOTE_TEAL });
+            c.rrect(x0, y, cw, h, 6.0 * s, if n.id % 2 == 1 { NOTE_YELLOW } else { NOTE_TEAL });
             for (k, l) in lines.iter().enumerate() {
                 c.text(x0 + 22.0 * s, y + (32.0 + k as f32 * 28.0) * s, l, f, Rgba(43, 36, 16, 255));
             }
             let by_line = if n.by.is_empty() { ago(n.t) } else { format!("{} · {}", n.by, ago(n.t)) };
             c.text(x0 + 22.0 * s, y + h - 20.0 * s, &by_line, font(t, 15.0 * s, false), Rgba(43, 36, 16, 160));
+            hits.push(x0, y, cw, h, Hit::IsleNote(sc.key.clone(), n.id));
             y += h + 18.0 * s;
         }
         if let Some(l) = &sc.list {
@@ -560,6 +588,7 @@ pub fn draw(c: &mut Canvas, t: &crate::theme::Theme, sc: &Scene, map: &dyn Fn(f3
             }
         }
     }
+    hits
 }
 
 /// The git line in lines that fit `w`, broken between its " · " parts (a part too long on its
@@ -685,9 +714,9 @@ fn paint_all_inner(app: &mut App) {
             if let Some(k) = &sky {
                 k.paint(c, w, h);
             }
-            draw(c, &t, &sc, &|x, y| (x, y), 1.0, breathe, (w, h));
-            Default::default()
+            draw(c, &t, &sc, &|x, y| (x, y), 1.0, breathe, (w, h))
         });
+        take_clicks(app, &role);
     }
     chips(app, &outs, &clients);
     // The breathing of a waiting agent, ~12 frames a second.
@@ -850,8 +879,23 @@ pub fn chip_configured(app: &mut App, role: &Role) {
     draw_chip(app, role);
 }
 
-/// A click on a horizon chip flies there.
+/// A click on a horizon chip flies there; one on a note or "+ note" writes in place.
 pub fn input(app: &mut App, ev: &Input) -> bool {
+    if crate::islenote::input(app, ev) {
+        return true;
+    }
+    if let Input::Click(Role::Canvas(out), x, y) = ev {
+        let hit = app.hits(&Role::Canvas(out.clone())).and_then(|h| h.at_rect(*x, *y)).map(|(r, h)| (r, h.clone()));
+        match hit {
+            Some((r, Hit::IsleNote(key, id))) => crate::islenote::open(app, out, &key, Some(id), r),
+            Some((r, Hit::IsleNoteAdd(key))) => crate::islenote::open(app, out, &key, None, r),
+            _ => {}
+        }
+        return true;
+    }
+    if matches!(ev, Input::Enter(Role::Canvas(_)) | Input::Leave(Role::Canvas(_)) | Input::Motion(Role::Canvas(_), ..) | Input::Release(Role::Canvas(_), ..) | Input::Scroll(Role::Canvas(_), _)) {
+        return true;
+    }
     let Input::Click(role @ Role::Horizon(..), ..) = ev else { return false };
     let Some(chip) = app.ui.canvas.chips.get(role).cloned() else { return true };
     let to = match chip.go.as_str() {
@@ -894,9 +938,16 @@ pub fn paint_shifted(app: &mut App, out: &str, sc: &Scene, dx: f32, dy: f32) {
         if let Some(k) = &sky {
             k.paint(c, w, h);
         }
-        draw(c, &t, &moved, &|x, y| (x, y), 1.0, breathe, (w, h));
-        Default::default()
+        draw(c, &t, &moved, &|x, y| (x, y), 1.0, breathe, (w, h))
     });
+    take_clicks(app, &role);
+}
+
+/// The canvas takes clicks only on its notes and buttons; everywhere else they pass through to
+/// the desktop.
+fn take_clicks(app: &mut App, role: &Role) {
+    let rects: Vec<[f32; 4]> = app.hits(role).map(|h| h.regions().iter().map(|(r, _)| *r).collect()).unwrap_or_default();
+    app.set_input_rects(role, &rects);
 }
 
 // ---------------------------------------------------------------------------------------------

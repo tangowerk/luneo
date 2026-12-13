@@ -179,6 +179,7 @@ pub fn redraw(app: &mut App, role: &Role) {
         Role::Isles(_) => crate::islemap::configured(app),
         Role::Canvas(n) => crate::islecanvas::configured(app, &n.clone()),
         Role::Horizon(..) => crate::islecanvas::chip_configured(app, &role.clone()),
+        Role::NoteEdit(..) => crate::islenote::configured(app),
         Role::Osd
         | Role::Background(_)
         | Role::Capture(_)
@@ -640,7 +641,7 @@ pub fn feed_hit(app: &mut App, h: Hit) {
         Hit::SetupNav(_) | Hit::SetupRow(_) | Hit::SetupBar(..) | Hit::SetupToggle(_) | Hit::SetupMenu(_) | Hit::SetupMon(_) | Hit::SetupField(_) => {}
         Hit::ChatRow(..) | Hit::ChatInput | Hit::ChatVoice | Hit::ChatSuggest | Hit::ChatMedia(_) | Hit::ChatMsg(_) | Hit::ChatAttach(_) => crate::chats::click(app, &h),
         Hit::ViewerClose | Hit::ViewerPrev | Hit::ViewerNext | Hit::ViewerPlay | Hit::ViewerSeek => crate::chatview::click(app, &h),
-        Hit::KeepYes | Hit::KeepRevert | Hit::PairYes | Hit::PairNo => {}
+        Hit::KeepYes | Hit::KeepRevert | Hit::PairYes | Hit::PairNo | Hit::IsleNote(..) | Hit::IsleNoteAdd(_) => {}
     }
     card::refresh(app);
 }

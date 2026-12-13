@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""Calls luneo MCP tools on the guest desktop (scripts/guest.sh), one connection for all calls.
+
+  scripts/guest-mcp.py 'mouse:click {"x": 400, "y": 300}' 'keyboard:type {"text": "hi"}' …
+
+Each argument is `group:op {json params}`. Coordinates are pixels of the guest's screen
+(monitor WAYLAND-1). Prints each result's text (images are left out). The guest grants access
+itself; nothing here reaches the user's screen.
+"""
+import json
+import subprocess
+import sys
+
+p = subprocess.Popen(["luneo", "mcp", "--guest"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+n = 0
+
+
+def rpc(method, params=None, note=False):
+    global n
+    msg = {"jsonrpc": "2.0", "method": method}
+    if params is not None:
+        msg["params"] = params
+    if not note:
+        n += 1
+        msg["id"] = n
+    p.stdin.write(json.dumps(msg) + "\n")
+    p.stdin.flush()
+    if note:
+        return None
+    while True:
+        r = json.loads(p.stdout.readline())
+        if r.get("id") == n:
+            return r
+
+
+rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "guest-mcp", "version": "1"}})
+rpc("notifications/initialized", note=True)
+for arg in sys.argv[1:]:
+    name, _, rest = arg.partition(" ")
+    group, _, op = name.partition(":")
+    args = json.loads(rest) if rest.strip() else {}
+    args["op"] = op
+    r = rpc("tools/call", {"name": group, "arguments": args})
+    if "error" in r:
+        print(f"{name}: error {r['error']}")
+        continue
+    for c in r["result"].get("content", []):
+        if c.get("type") == "text":
+            print(f"{name}: {c['text'][:600]}")
+p.stdin.close()
+p.wait(timeout=10)
