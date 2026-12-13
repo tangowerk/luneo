@@ -19,6 +19,8 @@ test)
   cargo test --release --workspace --locked
   # No guest-only test password path in a release luneo-lock (W6).
   scripts/check-lock-release.sh target/release/luneo-lock target/release/luneo-wm
+  # No guest-only switch that opens capture, clipboard, lock or virtual input to every client.
+  scripts/check-test-switches-release.sh target/release/luneo-wm
   ;;
 package)
   tag=${2:?tag like v0.1.0}

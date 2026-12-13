@@ -71,6 +71,8 @@ check() {
   cd "$_pkgname"
   # The packaged luneo-lock must not carry the test guest's fake password path (W6).
   scripts/check-lock-release.sh target/dist/luneo-lock target/dist/luneo-wm
+  # Nor a guest-only switch that opens capture, clipboard, lock or virtual input to every client.
+  scripts/check-test-switches-release.sh target/dist/luneo-wm
 }
 
 package() {

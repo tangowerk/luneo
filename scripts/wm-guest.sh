@@ -18,8 +18,11 @@
 # WM_ENV="LUNEO_WM_SPLIT=2" for two outputs side by side in the window (W5 test bed) or
 # LUNEO_WM_VKBD_ANY=1 to let wtype type and `luneo-wm msg pointer|click|drag|scroll` move
 # (virtual keyboard and pointer are luneod's only), LUNEO_WM_TEST_LOCK_INPUT=1 to let them reach
-# the lock screen (luneo-wm drops virtual input while locked; debug luneo-wm with LUNEO_GUEST=1
-# only: WM_BIN=target/debug/luneo-wm).
+# the lock screen (luneo-wm drops virtual input while locked), LUNEO_WM_CAPTURE_ANY=1 (grim),
+# LUNEO_WM_DATA_CONTROL_ANY=1 (wl-paste), LUNEO_WM_LOCK_ANY=1 (other lockers). These test
+# switches exist only in a debug luneo-wm: with one in WM_ENV the guest runs
+# target/debug/luneo-wm (`cargo build -p luneo-wm` first; WM_BIN=… picks another binary). luneo-wm
+# always gets LUNEO_GUEST=1. The binary chosen at `start` is kept for `restart`.
 # Named instances run side by side (LUNEO_GUEST_NAME=a or .luneo-guest-name, see
 # scripts/guest-name.sh): files in luneo-wm-guest-a, socket wayland-luneo-wm-a, output
 # LUNEO-TEST-wm-a. `luneo mcp --guest` reaches this guest when no Hyprland guest of that name runs.
@@ -51,7 +54,7 @@ start_wm() {
     stop_wm
     # A copy outside the repo, run from the guest folder: the user's luneod sends a window whose
     # program or working folder lies in a project to that project's island.
-    cp "${WM_BIN:-$BIN/luneo-wm}" "$G/luneo-wm"
+    cp "$(cat "$G/wm-bin")" "$G/luneo-wm"
     rm -f "$G/wm.log" "$G/xdisplay"
     ws=$(cat "$G/ws")
     # Placed by its app_id (a window rule), not by the exec rule: Hyprland's exec rule missed
@@ -152,11 +155,19 @@ start)
     while ! host monitors -j | jq -e '.[] | select(.name == "'$OUT'")' >/dev/null && [ $i -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
     host monitors -j | jq -r '.[] | select(.name == "'$OUT'") | .activeWorkspace.id' > "$G/ws"
 
+    # Test switches are compiled into debug builds only (crates/wm/src/privileged.rs).
+    wm_bin=${WM_BIN:-$BIN/luneo-wm}
+    case "${WM_ENV:-}" in
+    *_ANY=1* | *TEST_*=1*) wm_bin=${WM_BIN:-$REPO/target/debug/luneo-wm} ;;
+    esac
+    [ -x "$wm_bin" ] || { echo "missing $wm_bin (cargo build -p luneo-wm)" >&2; exit 1; }
+    echo "$wm_bin" > "$G/wm-bin"
+
     cat > "$G/run.sh" <<EOF
 #!/bin/sh
 unset HYPRLAND_INSTANCE_SIGNATURE DISPLAY
 echo \$\$ > "$G/pid"
-export XKB_DEFAULT_LAYOUT="$layout" LUNEO_WM_APP_ID=$APP_ID XDG_STATE_HOME="$G/state" ${WM_ENV:-}
+export XKB_DEFAULT_LAYOUT="$layout" LUNEO_WM_APP_ID=$APP_ID XDG_STATE_HOME="$G/state" LUNEO_GUEST=1 ${WM_ENV:-}
 cd "$G"
 exec "$G/luneo-wm" --socket $SOCK > "$G/wm.log" 2>&1
 EOF
