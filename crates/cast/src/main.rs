@@ -154,6 +154,16 @@ struct Wl {
     stopped: Option<String>,
     frames: u64,
     failed: u32,
+    /// LUNEO_CAST_DEBUG: when the frame in flight was asked for, and latencies (ready − asked) in µs.
+    asked: Option<u64>,
+    lat: Vec<u64>,
+}
+
+fn now_us() -> u64 {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: plain syscall into a local.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    ts.tv_sec as u64 * 1_000_000 + ts.tv_nsec as u64 / 1000
 }
 
 fn memfd(len: usize) -> Result<File, String> {
@@ -210,6 +220,7 @@ impl Wl {
         f.damage_buffer(0, 0, size.0 as i32, size.1 as i32);
         f.capture();
         self.frame = Some((f, i));
+        self.asked = Some(now_us());
         Ok(())
     }
 }
@@ -290,6 +301,17 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, ()> for Wl {
                     st.ready = Some(i);
                     st.frames += 1;
                     st.failed = 0;
+                }
+                if let Some(p) = st.asked.take()
+                    && std::env::var_os("LUNEO_CAST_DEBUG").is_some()
+                {
+                    st.lat.push(now_us().saturating_sub(p));
+                    if st.lat.len() == 120 {
+                        st.lat.sort_unstable();
+                        let avg = st.lat.iter().sum::<u64>() / 120;
+                        eprintln!("luneo-cast: latency avg {avg} µs, median {} µs, max {} µs", st.lat[60], st.lat[119]);
+                        st.lat.clear();
+                    }
                 }
             }
             E::Failed { reason } => {

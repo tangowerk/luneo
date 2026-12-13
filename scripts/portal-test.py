@@ -134,14 +134,19 @@ class Client:
 
 
 def pull(fd, node, frames, n):
-    os.makedirs(frames, exist_ok=True)
+    """frames: a folder for PNGs, or "fake" (count only, for CPU numbers)."""
     t0 = time.monotonic()
-    p = subprocess.run(
-        ["timeout", "-s", "INT", "20", "gst-launch-1.0", "-q", "pipewiresrc", f"fd={fd}", f"path={node}",
-         "stream-properties=props,node.dont-fallback=true", f"num-buffers={n}", "!", "videoconvert", "!",
-         "pngenc", "!", "multifilesink", f"location={frames}/f%03d.png"],
-        pass_fds=(fd,), capture_output=True, text=True)
-    got = len([f for f in os.listdir(frames) if f.endswith(".png")])
+    src = ["gst-launch-1.0", "-q", "pipewiresrc", f"fd={fd}", f"path={node}",
+           "stream-properties=props,node.dont-fallback=true", f"num-buffers={n}", "!"]
+    if frames == "fake":
+        sink = ["video/x-raw,format=BGRx", "!", "fakesink", "sync=false"]
+    else:
+        os.makedirs(frames, exist_ok=True)
+        sink = ["videoconvert", "!", "pngenc", "!", "multifilesink", f"location={frames}/f%03d.png"]
+    secs = str(max(20, n // 20))
+    p = subprocess.run(["timeout", "-s", "INT", secs] + src + sink, pass_fds=(fd,), capture_output=True, text=True)
+    got = n if frames == "fake" and p.returncode == 0 else (
+        len([f for f in os.listdir(frames) if f.endswith(".png")]) if frames != "fake" else -1)
     return {"frames": got, "seconds": round(time.monotonic() - t0, 2), "gst_exit": p.returncode,
             "gst_err": p.stderr.strip()[-300:]}
 
