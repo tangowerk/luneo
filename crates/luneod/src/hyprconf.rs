@@ -460,28 +460,55 @@ const WS_LUA: &str = include_str!("../../../assets/hypr/workspaces.lua");
 /// Rescue when luneod doesn't come up (B-132, fresh-install report): it paints the background and
 /// runs luneo's binds, so without it the screen stays black and nothing answers. 20 s after
 /// Hyprland started (once per Hyprland run), a `luneo ping` that fails shows Hyprland's own
-/// background and logo again and a notification with the way out (Super+Return still opens a
-/// terminal: `luneo launch` starts it directly then; Super+Shift+Escape leaves Hyprland).
+/// background and logo again and large notifications with the way out (Super+Return still opens a
+/// terminal: `luneo launch` starts it directly then; Super+Shift+Escape leaves Hyprland). They
+/// stay until luneod answers (checked every 10 s) and then go away (N3: small text top right was
+/// easy to miss on a large screen).
 fn rescue_lua(luneo: &str) -> String {
-    // The timer starts with Hyprland (hyprland.start), not at load: `Hyprland --verify` (our check
+    // The timers start with Hyprland (hyprland.start), not at load: `Hyprland --verify` (our check
     // of every generated config) crashed tearing down a timer made at load time (0.57.2).
     format!(
         r#"
 -- Rescue: luneod not running 20 s after Hyprland started (see luneo doctor).
-function LUNEO_RESCUE()
-  -- timeout: os.execute blocks Hyprland while it runs.
-  local r = os.execute({ping} .. " >/dev/null 2>&1")
-  if r == true or r == 0 then
+function LUNEO_UP()
+  -- Hyprland ignores SIGCHLD, so exit codes never arrive (os.execute and close() return nil, "No
+  -- child processes"): the command prints "up" instead. timeout: it blocks Hyprland while it runs.
+  local p = io.popen({ping} .. " >/dev/null 2>&1 && echo up")
+  if not p then
+    return false
+  end
+  local out = p:read("a") or ""
+  p:close()
+  return out:find("up", 1, true) ~= nil
+end
+function LUNEO_RESCUE_WATCH()
+  if not LUNEO_RESCUE or not LUNEO_UP() then
+    return
+  end
+  for _, n in ipairs(LUNEO_RESCUE.notes) do
+    n:dismiss()
+  end
+  LUNEO_RESCUE.timer:set_enabled(false)
+  LUNEO_RESCUE = nil
+end
+function LUNEO_RESCUE_SHOW()
+  if LUNEO_UP() then
     return
   end
   hl.config({{ misc = {{ background_color = "rgb(1d1f26)", disable_hyprland_logo = false }} }})
-  hl.notification.create({{ text = "luneod isn't running. Super+Return opens a terminal (run: luneo doctor), Super+Shift+Escape leaves Hyprland.", timeout = 120000 }})
+  local day, c = 86400000, "rgb(ff8800)"
+  LUNEO_RESCUE = {{ notes = {{
+    hl.notification.create({{ text = "luneo isn't running", duration = day, font_size = 40, icon = "warning", color = c }}),
+    hl.notification.create({{ text = "Super+Return opens a terminal: run  luneo doctor", duration = day, font_size = 24, icon = "info", color = c }}),
+    hl.notification.create({{ text = "Super+Shift+Escape leaves Hyprland", duration = day, font_size = 24, icon = "info", color = c }}),
+  }} }}
+  LUNEO_RESCUE.timer = hl.timer(LUNEO_RESCUE_WATCH, {{ timeout = 10000, type = "repeat" }})
 end
 hl.on("hyprland.start", function()
-  hl.timer(LUNEO_RESCUE, {{ timeout = 20000, type = "oneshot" }})
+  hl.timer(LUNEO_RESCUE_SHOW, {{ timeout = 20000, type = "oneshot" }})
 end)
 "#,
-        ping = lua_str(&format!("timeout 2 {luneo} ping"))
+        ping = lua_str(&format!("timeout 1 {luneo} ping"))
     )
 }
 
@@ -897,6 +924,18 @@ mod tests {
         if let Some(p) = std::env::var_os("LUNEO_HYPR_DUMP") {
             std::fs::write(p, lua).unwrap();
         }
+    }
+
+    #[test]
+    fn rescue_reads_output_not_exit_codes() {
+        let lua = rescue_lua("/x/luneo");
+        // Hyprland ignores SIGCHLD: os.execute and close() never return an exit code there.
+        assert!(!lua.contains("os.execute("), "{lua}");
+        assert!(lua.contains(r#"io.popen("timeout 1 /x/luneo ping" .. " >/dev/null 2>&1 && echo up")"#), "{lua}");
+        // Timers only inside hyprland.start (Hyprland --verify crashed on load-time timers).
+        let start = lua.find("hl.on(\"hyprland.start\"").unwrap();
+        assert!(!lua[..start].lines().any(|l| l.trim_start().starts_with("hl.timer(")));
+        assert!(lua.contains(":dismiss()") && lua.contains("set_enabled(false)"));
     }
 
     #[test]
