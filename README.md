@@ -295,9 +295,10 @@ suspend.
 
 Polkit agent: luneod registers as the session's authentication agent (`[polkit] enabled = true`,
 the default; it fails harmlessly while another agent such as Omarchy's shell plugin holds the
-session). Each request opens `luneo-lock --polkit`, a centred dialog on the focused monitor that
-relays the PAM conversation of polkit's own helper (fingerprint first, then the password, as
-`/etc/pam.d/polkit-1` orders them); requests are queued one at a time.
+session, or while luneod was started by hand from another login session such as ssh or a TTY;
+`luneo doctor` names the cause). Each request opens `luneo-lock --polkit`, a centred dialog on
+the focused monitor that relays the PAM conversation of polkit's own helper (fingerprint first,
+then the password, as `/etc/pam.d/polkit-1` orders them); requests are queued one at a time.
 
 App theming: every applied theme change (picker Enter, `luneo theme`, config edits, undo)
 renders the theme's palette into app files under `~/.local/state/luneo/theme/` and reloads what
