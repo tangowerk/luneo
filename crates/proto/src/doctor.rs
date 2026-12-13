@@ -129,7 +129,7 @@ fn session_check(s: &Session, installed: bool) -> (Level, String) {
             let this = d.as_deref().map(|d| format!(" (this is {d})")).unwrap_or_default();
             (Level::Missing, format!("you are not in the luneo/Hyprland session{this}: {PICK}"))
         }
-        Session::None => (Level::Warn, format!("no graphical session here (TTY or ssh): to use luneo, {PICK}")),
+        Session::None => (Level::Warn, "no graphical session here (TTY or ssh): luneo runs once you log in with 'Hyprland' (or 'luneo') picked in the login manager".into()),
     }
 }
 
@@ -143,8 +143,10 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
     // Core.
     let session = Session::from_env(|k| std::env::var(k).ok());
     let hypr = session == Session::Hyprland;
-    let (level, detail) = session_check(&session, has("Hyprland"));
-    push("hyprland", "Core", "Session", "the compositor luneo runs on (Hyprland or luneo-wm)", level, detail, Some("hyprland"));
+    let installed = has("Hyprland");
+    let (level, detail) = session_check(&session, installed);
+    // The package only when it is missing (in Plasma "install hyprland" would be no help).
+    push("hyprland", "Core", "Session", "the compositor luneo runs on (Hyprland or luneo-wm)", level, detail, (!installed).then_some("hyprland"));
     if let Some(ver) = hyprland_version() {
         let new_enough = version_at_least(&ver, (0, 55));
         push("hyprland-version", "Core", "Hyprland version", "luneo needs the Lua config (0.55 or newer)", ok(new_enough), ver, Some("hyprland"));
