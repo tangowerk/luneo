@@ -116,12 +116,15 @@ pub enum Role {
     Horizon(String, u8),
     /// A note being written in place on an output's island canvas (B-131).
     NoteEdit(String),
+    /// A surface luneo-wm places in the world (W3, crate::isleworld): column, halo, sky …
+    World(String),
 }
 
 /// The shell role object of a surface.
 enum Shell {
     Layer(LayerSurface),
     Window(Window),
+    World(crate::isleworld::Shell),
 }
 
 impl Shell {
@@ -129,6 +132,7 @@ impl Shell {
         match self {
             Shell::Layer(l) => l.wl_surface(),
             Shell::Window(w) => w.wl_surface(),
+            Shell::World(w) => &w.surface,
         }
     }
 
@@ -139,7 +143,7 @@ impl Shell {
     fn layer(&self) -> Option<&LayerSurface> {
         match self {
             Shell::Layer(l) => Some(l),
-            Shell::Window(_) => None,
+            Shell::Window(_) | Shell::World(_) => None,
         }
     }
 }
@@ -187,6 +191,9 @@ struct Surf {
     input_rects: Option<Vec<[i32; 4]>>,
     free_timer: Option<RegistrationToken>,
     scale_timer: Option<RegistrationToken>,
+    /// Buffer resolution against the output's (world surfaces: soft glows and nebulae draw
+    /// smaller and the compositor scales them up).
+    res: f32,
 }
 
 impl Surf {
@@ -598,6 +605,22 @@ impl App {
         }
     }
 
+    /// A world surface's role object (W3).
+    pub fn world_shell(&self, role: &Role) -> Option<&crate::isleworld::Shell> {
+        match &self.surfs[self.idx(role)?].shell {
+            Shell::World(w) => Some(w),
+            _ => None,
+        }
+    }
+
+    /// Draws a surface's buffer at `res` times the output's resolution (takes effect with its
+    /// next frame).
+    pub fn set_resolution(&mut self, role: &Role, res: f32) {
+        if let Some(i) = self.idx(role) {
+            self.surfs[i].res = res.clamp(0.05, 1.0);
+        }
+    }
+
     /// Configured logical size of a surface (None before its configure).
     pub fn surface_logical(&self, role: &Role) -> Option<(u32, u32)> {
         let s = &self.surfs[self.idx(role)?];
@@ -802,6 +825,11 @@ impl App {
                 }
                 let s = &mut self.surfs[i];
                 s.want = true;
+                if matches!(s.shell, Shell::World(_)) {
+                    s.logical = spec.size;
+                    s.spec = spec;
+                    return;
+                }
                 let changed = s.spec != spec;
                 if changed {
                     if let Some(l) = s.shell.layer() {
@@ -842,7 +870,10 @@ impl App {
         let frac = self.frac_mgr.as_ref().map(|m| m.get_fractional_scale(&surface, qh, GlobalData));
         let viewport = self.viewporter.as_ref().map(|v| v.get_viewport(&surface, qh, GlobalData));
         let sync = self.syncobj.as_ref().map(|m| m.get_surface(&surface, qh, GlobalData));
-        let shell = if matches!(role, Role::Preview(_)) {
+        let shell = if matches!(role, Role::World(_)) {
+            let Some(w) = crate::isleworld::shell(self, surface, qh) else { return };
+            Shell::World(w)
+        } else if matches!(role, Role::Preview(_)) {
             let Some(xdg) = self.xdg_shell.as_ref() else {
                 eprintln!("luneod: no xdg-shell for {role:?}");
                 return;
@@ -885,7 +916,13 @@ impl App {
             input_rects: None,
             free_timer: None,
             scale_timer: None,
+            res: 1.0,
         });
+        if let Some(s) = self.surfs.last_mut().filter(|s| matches!(s.shell, Shell::World(_))) {
+            // A world surface has no configure: its size is the client's.
+            s.configured = true;
+            s.logical = s.spec.size;
+        }
     }
 
     /// Paints and commits one frame of `role` (if configured). Returns whether it drew.
@@ -910,7 +947,7 @@ impl App {
             self.wait_scale(i);
             return false;
         };
-        let scale = scale120 as f64 / 120.0;
+        let scale = scale120 as f64 / 120.0 * s.res as f64;
         let (lw, lh) = s.logical;
         let tiny = s.spec.tiny && s.viewport.is_some();
         let (w, h) = if tiny { (1, 1) } else { ((lw as f64 * scale).round() as u32, (lh as f64 * scale).round() as u32) };

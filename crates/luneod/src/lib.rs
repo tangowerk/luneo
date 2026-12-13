@@ -30,6 +30,7 @@ pub mod saver;
 pub mod shmbuf;
 pub mod islands;
 pub mod islecanvas;
+pub mod isleworld;
 pub mod islelinks;
 pub mod islenote;
 pub mod islemap;

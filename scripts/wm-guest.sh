@@ -120,7 +120,8 @@ start)
     flock 9
     stop_all
     size=${2:-1600x900}
-    mkdir -p "$G/state" "$G/claude" "$G/cfg" "$G/share/luneo"
+    # sessions/ exists before luneod starts: it watches it only when it is there.
+    mkdir -p "$G/state" "$G/claude/sessions" "$G/cfg" "$G/share/luneo"
     printf 'H_WD=%s\nH_SIG=%s\n' "${WAYLAND_DISPLAY:?}" "$HOST_SIG" > "$G/host_env"
     for d in sounds emoji templates themes; do ln -sfn "$REPO/assets/$d" "$G/share/luneo/$d"; done
     home_share=${XDG_DATA_HOME:-$HOME/.local/share}

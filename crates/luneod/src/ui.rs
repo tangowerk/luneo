@@ -180,6 +180,7 @@ pub fn redraw(app: &mut App, role: &Role) {
         Role::Canvas(n) => crate::islecanvas::configured(app, &n.clone()),
         Role::Horizon(..) => crate::islecanvas::chip_configured(app, &role.clone()),
         Role::NoteEdit(..) => crate::islenote::configured(app),
+        Role::World(..) => crate::isleworld::redraw(app, &role.clone()),
         Role::Osd
         | Role::Background(_)
         | Role::Capture(_)

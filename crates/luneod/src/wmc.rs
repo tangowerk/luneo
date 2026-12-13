@@ -70,6 +70,8 @@ pub struct State {
     /// Focused window and the island the camera is on.
     pub focus: (u32, u32),
     pub map: bool,
+    /// The camera at rest: output, world x, y, width, height.
+    pub camera: (String, i32, i32, i32, i32),
     /// What the registered bindings do, by id.
     binds: HashMap<u32, Cmd>,
     /// Island window size last sent.
@@ -309,6 +311,7 @@ fn run_bind(app: &mut App, id: u32) {
 fn window_new(app: &mut App, id: u32) {
     let _ = app.handle().insert_source(Timer::from_duration(SETTLE), move |_, _, app: &mut App| {
         route(app, id);
+        crate::isleworld::opened(app, id);
         TimeoutAction::Drop
     });
 }
@@ -441,8 +444,10 @@ impl Dispatch2<Wm, App> for GlobalData {
                     crate::card::refresh(app);
                 }
                 crate::ipc::broadcast(app, "wm.changed", json!(null));
+                crate::isleworld::changed(app);
             }
-            ev::Event::Camera { .. } | ev::Event::Flight { .. } => {}
+            ev::Event::Camera { output, x, y, width, height } => st.camera = (output, x, y, width, height),
+            ev::Event::Flight { .. } => {}
         }
     }
 }

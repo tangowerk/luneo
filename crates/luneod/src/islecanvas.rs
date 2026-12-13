@@ -57,6 +57,8 @@ pub struct State {
     pub links: crate::islelinks::Links,
     /// The note being written in place (crate::islenote).
     pub edit: Option<crate::islenote::Edit>,
+    /// The canvas as world surfaces on luneo-wm (crate::isleworld).
+    pub world: crate::isleworld::State,
     /// Perf check: paint_all runs, their total time (µs), canvas commits.
     runs: u64,
     run_us: u64,
@@ -198,6 +200,9 @@ fn save_notes(app: &mut App) {
 
 /// The key of the focused monitor's island: its project, else `#<workspace>`.
 pub fn focused_key(app: &App) -> Option<String> {
+    if crate::wmc::on(app) {
+        return crate::isleworld::focused_key(app);
+    }
     let h = app.core.hypr.as_ref()?;
     let mon = h.model.monitors.iter().find(|m| m.focused)?;
     let clients = h.clients().ok()?;
@@ -670,6 +675,9 @@ pub fn changed(app: &mut App) {
 }
 
 pub fn changed_in(app: &mut App, d: Duration) {
+    if crate::wmc::on(app) {
+        return crate::isleworld::changed_in(app, d);
+    }
     if !on(app) && app.ui.canvas.sigs.is_empty() {
         return;
     }
@@ -932,7 +940,7 @@ pub fn chip_configured(app: &mut App, role: &Role) {
 
 /// A click on a horizon chip flies there; one on a note or "+ note" writes in place.
 pub fn input(app: &mut App, ev: &Input) -> bool {
-    if crate::islenote::input(app, ev) {
+    if crate::islenote::input(app, ev) || crate::isleworld::input(app, ev) {
         return true;
     }
     if let Input::Click(Role::Canvas(out), x, y) = ev {

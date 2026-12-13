@@ -118,8 +118,7 @@ fn project_terminal(app: &App, clients: &[Client], pid: i64) -> Option<String> {
 pub fn acting(app: &mut App, client: u64, tool: &str, args: &Json) {
     use crate::capture::control as ctl;
     let Some(pid) = crate::ipc::peer_pid(app, client) else { return };
-    let Some(h) = app.core.hypr.as_ref() else { return };
-    let Ok(clients) = h.clients() else { return };
+    let Some(clients) = crate::isleworld::any_clients(app) else { return };
     let Some(agent) = window_above(&clients, pid as i64, true) else { return };
     match tool {
         crate::capture::launch::EXEC | "app_launch" | "app_run" => {
@@ -139,7 +138,7 @@ pub fn acting(app: &mut App, client: u64, tool: &str, args: &Json) {
                 None => {
                     let t = calloop::timer::Timer::from_duration(Duration::from_millis(350));
                     let _ = app.handle().insert_source(t, move |_, _, app: &mut App| {
-                        let w = app.core.hypr.as_ref().and_then(|h| h.clients().ok()).and_then(|cs| cs.into_iter().find(|c| c.focus_history == 0).map(|c| c.address));
+                        let w = crate::isleworld::any_clients(app).and_then(|cs| cs.into_iter().find(|c| c.focus_history == 0).map(|c| c.address));
                         if let Some(w) = w {
                             work(app, agent.clone(), w);
                         }
