@@ -1161,10 +1161,18 @@ fn requery(app: &mut App) {
     m.dirty = true;
     // The canvas under the overlay too, where the windows stand now.
     let other = (i != m.home).then(|| (m.out.clone(), m.isles[i].id));
+    // The sky where the flight lands, not where the view is now (that drew another nebula
+    // under the overlay, replaced once more at the end: KC 2026-12-13).
+    let land_sky = m.anim.as_ref().map(|a| (m.sky_base.0 + a.to.cx, m.sky_base.1 + a.to.cy));
     if let Some((out, ws)) = other
         && let Some(sc) = land_scene(app, &out, ws)
     {
+        let now = app.ui.isles.sky;
+        if let Some(s) = land_sky {
+            app.ui.isles.sky = s;
+        }
         crate::islecanvas::paint_shifted(app, &out, &sc, 0.0, 0.0);
+        app.ui.isles.sky = now;
     }
     let Some(m) = app.ui.isles.m.as_mut() else { return };
     if !m.grabbing {
@@ -1338,10 +1346,11 @@ fn draw(app: &App, c: &mut Canvas, w: f32, h: f32, alpha: f32) -> bool {
             };
             let scale = if m.local.is_some() { 1.0 } else { v.s };
             // At rest the canvas shows only the island's own cloud: a neighbour's fades out as
-            // the view comes home (its centre a screen width away), and in as the map zooms out,
-            // so the colours don't jump when the overlay hands over (KC 2026-12-13).
-            let d = ((at.0 - w / 2.0).powi(2) + (at.1 - h / 2.0).powi(2)).sqrt() / w;
-            let near = 1.0 - ((d - 0.25) / 0.6).clamp(0.0, 1.0);
+            // the view comes home (gone when its centre is a screen width or height away, the
+            // nearest a neighbour can be), and in as the map zooms out, so the colours don't
+            // jump when the overlay hands over (KC 2026-12-13).
+            let d = ((at.0 - w / 2.0).abs() / w).max((at.1 - h / 2.0).abs() / h);
+            let near = 1.0 - ((d - 0.3) / 0.65).clamp(0.0, 1.0);
             let strength = near.max(far);
             sky.nebula(c, w, h, at, scale, crate::islecanvas::hues(&key(i)), strength);
         }
