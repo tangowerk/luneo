@@ -181,13 +181,17 @@ pub fn command(sh: &Arc<Shared>, cmd: &str, v: &Value) -> Option<Value> {
                 Ok(p) => p,
                 Err(e) => return Some(json!({ "ok": false, "error": e })),
             };
+            // Test hook: what would go out (kind, type, size, thumbnail), never the content.
+            let (w, h) = p.size.unwrap_or((0, 0));
+            let thumb = p.thumb.as_ref().map_or(0, Vec::len);
+            eprintln!("luneo-wa demo: send_file kind={} mime={} {w}x{h} bytes={} thumb={thumb} gif={}", p.kind, p.mime, p.data.len(), p.gif);
             let id = format!("demo{}", crate::now_s() * 1000 + rand_ms());
             let cached = crate::stored_sent(sh, &chat, &id, &p, &caption, None);
             if let Some(m) = sh.store.lock().unwrap().message(&chat, &id) {
                 sh.emit(json!({ "ev": "msg", "msg": m }));
             }
             sh.emit_chat(&chat);
-            json!({ "ok": true, "id": id, "path": cached, "kind": p.kind })
+            json!({ "ok": true, "id": id, "path": cached, "kind": p.kind, "mime": p.mime, "width": w, "height": h, "thumb": thumb })
         }
         // The "phone" answers once per chat with 30 older messages, after that with none.
         "history" => {

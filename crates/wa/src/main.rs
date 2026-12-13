@@ -564,7 +564,7 @@ async fn send_file(client: &Arc<Client>, to: &Jid, p: &outgoing::Prepared, capti
             m::image_message(up, o)
         }
         "video" => {
-            let mut o = m::VideoOptions::default().with_mimetype(p.mime.clone()).with_duration_seconds(p.secs);
+            let mut o = m::VideoOptions::default().with_mimetype(p.mime.clone()).with_duration_seconds(p.secs).with_gif_playback(p.gif);
             if let Some(t) = &p.thumb {
                 o = o.with_jpeg_thumbnail(t.clone());
             }
