@@ -292,7 +292,7 @@ fn wrap_spans(c: &mut Canvas, text: &str, f: luneo_render::Font, w: f32) -> Vec<
     wrap_by(text, w, |t| c.measure(t, f))
 }
 
-fn wrap_by(text: &str, w: f32, mut measure: impl FnMut(&str) -> f32) -> Vec<(usize, usize)> {
+pub(crate) fn wrap_by(text: &str, w: f32, mut measure: impl FnMut(&str) -> f32) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut base = 0;
     for para in text.split('\n') {

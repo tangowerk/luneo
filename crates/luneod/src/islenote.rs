@@ -1,7 +1,9 @@
 //! Notes written in place on the island canvas (B-131): a click on a note or on "+ note" in an
 //! island's column opens a small editor right over it (a layer surface with the keyboard).
 //! Enter keeps the note, Escape drops the change, an emptied note is removed; a click elsewhere
-//! (the keyboard leaves) keeps it too. Every change goes through the `island.note` /
+//! (the keyboard leaves) keeps it too. The text is a small field (crate::textedit): the cursor
+//! moves with the arrows, Home/End, Ctrl+arrows (words) and a click; Shift extends a selection,
+//! Ctrl+A/C/X/V work on it and the clipboard. A note is one line of text (wrapped), no newlines. Every change goes through the `island.note` /
 //! `island.unnote` actions, so `luneo undo` takes it back.
 
 use luneo_proto::Call;
@@ -11,6 +13,7 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
 use crate::app::{App, Input, KeyIn, Role, Spec};
+use crate::textedit::{Field, Layout};
 
 /// The longest note (as `island.note`).
 const MAX: usize = 400;
@@ -23,8 +26,11 @@ pub struct Edit {
     key: String,
     /// The note being changed; None writes a new one.
     id: Option<u64>,
-    text: String,
+    f: Field,
     old: String,
+    /// First wrapped line shown, and the layout of the last paint (clicks and Up/Down use it).
+    top: usize,
+    lay: Layout,
     /// Top-left on the output (logical) and width.
     at: (f32, f32),
     w: f32,
@@ -45,7 +51,8 @@ pub fn open(app: &mut App, out: &str, key: &str, id: Option<u64>, rect: [f32; 4]
         .map(|n| n.text)
         .unwrap_or_default();
     let w = if id.is_some() { rect[2] } else { crate::islecanvas::INFO.min(rect[2].max(340.0)) };
-    let e = Edit { out: out.to_string(), key: key.to_string(), id, old: text.clone(), text, at: (rect[0], rect[1]), w };
+    let (f, lay) = (Field::new(&text), Layout::default());
+    let e = Edit { out: out.to_string(), key: key.to_string(), id, old: text, f, top: 0, lay, at: (rect[0], rect[1]), w };
     app.place(
         role(&e),
         Spec {
@@ -71,35 +78,52 @@ pub fn configured(app: &mut App) {
     draw(app);
 }
 
+/// Left edge of the text and of line 0's centre line.
+const PAD: f32 = 22.0;
+const TOP: f32 = 32.0;
+const STEP: f32 = 28.0;
+
 fn draw(app: &mut App) {
     let Some(e) = app.ui.canvas.edit.clone() else { return };
     let t = app.theme;
+    let mut done = None;
     app.present(&role(&e), |_, c, w, h| {
         let ink = Rgba(43, 36, 16, 255);
         c.rrect(0.0, 0.0, w, h, 6.0, crate::islecanvas::NOTE_YELLOW);
         c.border(0.5, 0.5, w - 1.0, h - 1.0, 6.0, 2.0, t.accent);
         let f = crate::islecanvas::font(&t, 20.0, false);
-        let mut lines = if e.text.is_empty() { vec![String::new()] } else { crate::chats::wrap_text(c, &e.text, f, w - 44.0) };
-        // A trailing space wraps away: keep the caret after it.
-        if e.text.ends_with(' ') && let Some(l) = lines.last_mut() {
-            l.push(' ');
+        let lay = Layout::build(&e.f.text, w - 2.0 * PAD, |s| c.measure(s, f));
+        // Keep the cursor's line in view.
+        let line = lay.line_of(e.f.cur);
+        let mut top = e.top.min(lay.lines.len().saturating_sub(LINES));
+        if line < top {
+            top = line;
+        } else if line >= top + LINES {
+            top = line + 1 - LINES;
         }
-        let skip = lines.len().saturating_sub(LINES);
-        let mut caret = (22.0, 32.0);
-        for (k, l) in lines.iter().skip(skip).enumerate() {
-            let y = 32.0 + k as f32 * 28.0;
-            let lw = c.text(22.0, y, l, f, ink);
-            caret = (22.0 + lw + 1.0, y);
+        let sel = e.f.sel();
+        for (k, &(s, en)) in lay.lines.iter().enumerate().skip(top).take(LINES) {
+            let y = TOP + (k - top) as f32 * STEP;
+            if let Some((a, b)) = sel.filter(|&(a, b)| a < en.max(s + 1) && b > s) {
+                let x = |at: usize| PAD + lay.xs[k].iter().find(|p| p.0 >= at.clamp(s, en)).map_or(0.0, |p| p.1);
+                let (x0, x1) = (x(a), x(b.min(en)));
+                c.rect(x0, y - 13.0, (x1 - x0).max(0.0), 26.0, Rgba(t.accent.0, t.accent.1, t.accent.2, 140));
+            }
+            c.text(PAD, y, e.f.text[s..en].trim_end_matches(' '), f, ink);
         }
-        if e.text.is_empty() {
-            c.text(22.0, 32.0, "Write a note…", f, Rgba(43, 36, 16, 110));
-            caret = (22.0, 32.0);
+        if e.f.text.is_empty() {
+            c.text(PAD, TOP, "Write a note…", f, Rgba(43, 36, 16, 110));
         }
-        c.rect(caret.0, caret.1 - 12.0, 2.0, 24.0, ink);
+        let y = TOP + (line - top) as f32 * STEP;
+        c.rect(PAD + lay.x_of(e.f.cur) - 0.5, y - 12.0, 1.5, 24.0, ink);
         let hint = if e.id.is_some() { "enter keeps · esc drops · empty removes" } else { "enter pins · esc drops" };
-        c.text(22.0, h - 20.0, hint, crate::islecanvas::font(&t, 15.0, false), Rgba(43, 36, 16, 160));
+        c.text(PAD, h - 20.0, hint, crate::islecanvas::font(&t, 15.0, false), Rgba(43, 36, 16, 160));
+        done = Some((top, lay));
         Default::default()
     });
+    if let Some((top, lay)) = done && let Some(cur) = app.ui.canvas.edit.as_mut() {
+        (cur.top, cur.lay) = (top, lay);
+    }
 }
 
 /// Keys, clicks inside the editor and the keyboard leaving it. False: not the editor's.
@@ -111,8 +135,8 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
         Input::Key(k) if matches!(app.kb_role, Some(Role::NoteEdit(_))) => key(app, k),
         // A click elsewhere: the note is kept.
         Input::KeyboardLeave => finish(app, true),
-        Input::Click(Role::NoteEdit(_), ..)
-        | Input::RightClick(Role::NoteEdit(_), ..)
+        Input::Click(Role::NoteEdit(_), x, y) => click(app, *x, *y),
+        Input::RightClick(Role::NoteEdit(_), ..)
         | Input::Enter(Role::NoteEdit(_))
         | Input::Leave(Role::NoteEdit(_))
         | Input::Motion(Role::NoteEdit(_), ..)
@@ -123,28 +147,72 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
     true
 }
 
+/// A click in the text puts the cursor there.
+fn click(app: &mut App, x: f32, y: f32) {
+    let Some(e) = app.ui.canvas.edit.as_mut() else { return };
+    if e.lay.lines.is_empty() {
+        return;
+    }
+    let k = e.top + ((y - (TOP - STEP / 2.0)) / STEP).floor().max(0.0) as usize;
+    let at = e.lay.at_x(k, x - PAD);
+    e.f.set_cursor(at, false);
+    draw(app);
+}
+
 fn key(app: &mut App, k: &KeyIn) {
     let Some(e) = app.ui.canvas.edit.as_mut() else { return };
+    let (sh, word) = (k.shift, k.ctrl);
+    let lay = e.lay.clone();
     match k.sym {
         Keysym::Escape => return finish(app, false),
         Keysym::Return | Keysym::KP_Enter => return finish(app, true),
-        Keysym::BackSpace if k.ctrl => {
-            let t = e.text.trim_end_matches(' ');
-            let cut = t.rfind(' ').map_or(0, |i| i + 1);
-            e.text.truncate(cut);
-        }
-        Keysym::BackSpace => {
-            e.text.pop();
+        Keysym::Left if word => e.f.word_left(sh),
+        Keysym::Left => e.f.left(sh),
+        Keysym::Right if word => e.f.word_right(sh),
+        Keysym::Right => e.f.right(sh),
+        Keysym::Up => e.f.vertical(&lay, false, sh),
+        Keysym::Down => e.f.vertical(&lay, true, sh),
+        Keysym::Home if word => e.f.text_start(sh),
+        Keysym::Home => e.f.home(&lay, sh),
+        Keysym::End if word => e.f.text_end(sh),
+        Keysym::End => e.f.end(&lay, sh),
+        Keysym::BackSpace => e.f.backspace(word),
+        Keysym::Delete => e.f.delete(word),
+        Keysym::a | Keysym::A if word => e.f.select_all(),
+        Keysym::c | Keysym::C if word => return copy(app, false),
+        Keysym::x | Keysym::X if word => return copy(app, true),
+        Keysym::v | Keysym::V if word => {
+            return crate::clipboard::read_text(app, |app, s| {
+                if let Some(e) = app.ui.canvas.edit.as_mut() {
+                    e.f.insert(&crate::textedit::one_line(&s), MAX);
+                    draw(app);
+                }
+            });
         }
         _ => match &k.text {
-            Some(s) if !k.ctrl && !k.alt && !s.chars().any(char::is_control) => {
-                let room = MAX.saturating_sub(e.text.chars().count());
-                e.text.extend(s.chars().take(room));
-            }
+            Some(s) if !k.ctrl && !k.alt && !s.chars().any(char::is_control) => e.f.insert(s, MAX),
             _ => return,
         },
     }
     draw(app);
+}
+
+/// Ctrl+C / Ctrl+X: the selection to the clipboard (cut removes it).
+fn copy(app: &mut App, cut: bool) {
+    let Some(e) = app.ui.canvas.edit.as_mut() else { return };
+    let s = e.f.selected().to_string();
+    if s.is_empty() {
+        return;
+    }
+    if cut {
+        e.f.insert("", MAX);
+    }
+    if let Err(err) = crate::clipboard::copy_text(app, &s) {
+        eprintln!("luneod: island note: copy: {err}");
+    }
+    if cut {
+        draw(app);
+    }
 }
 
 /// Closes the editor; `keep` writes the change (an emptied note is removed).
@@ -154,7 +222,7 @@ fn finish(app: &mut App, keep: bool) {
     if !keep {
         return;
     }
-    let text = e.text.trim();
+    let text = e.f.text.trim();
     let call = match (e.id, text.is_empty()) {
         (None, true) => return,
         (None, false) => Call { name: "island.note".into(), params: json!({ "text": text, "island": e.key }) },

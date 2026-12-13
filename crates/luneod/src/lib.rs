@@ -33,6 +33,7 @@ pub mod islecanvas;
 pub mod isleworld;
 pub mod islelinks;
 pub mod islenote;
+pub mod textedit;
 pub mod islemap;
 pub mod files;
 pub mod setup_apps;
