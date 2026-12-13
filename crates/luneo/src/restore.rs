@@ -156,7 +156,7 @@ fn unquote(v: &str) -> &str {
 fn root_notes(notes: &mut Vec<String>) {
     let packaged = Command::new("pacman").args(["-Qqo", "/usr/bin/luneod"]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
     if packaged {
-        notes.push("installed as a package: `sudo pacman -Rs luneo` removes the binaries, root helpers, polkit actions and the PAM file".into());
+        notes.push("installed as a package: `sudo pacman -R luneo` then removes the binaries, root helpers, polkit actions and the PAM file (not -Rs: that also removes Hyprland if it came with luneo)".into());
         return;
     }
     let local = Path::new("/usr/local/lib/luneo");
@@ -371,7 +371,7 @@ pub fn run(dry_run: bool, yes: bool) -> ExitCode {
     if steps.is_empty() {
         return ExitCode::SUCCESS;
     }
-    println!("luneo.toml, luneo's state and the backups stay.");
+    println!("luneo.toml, luneo's state, the backups and the generated ~/.config/hypr/luneo.lua (no longer loaded) stay.");
     if dry_run {
         println!("(dry run: nothing changed)");
         return ExitCode::SUCCESS;
@@ -382,7 +382,11 @@ pub fn run(dry_run: bool, yes: bool) -> ExitCode {
         let mut a = String::new();
         let _ = std::io::stdin().read_line(&mut a);
         if !matches!(a.trim(), "y" | "Y" | "yes") {
-            println!("Nothing changed.");
+            if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                println!("Nothing changed.");
+            } else {
+                println!("Nothing changed: no terminal to ask (pass --yes).");
+            }
             return ExitCode::FAILURE;
         }
     }

@@ -52,17 +52,32 @@ hardware is untested. Expect rough edges and say what breaks in an issue.
 - `spike/`, `mockups/`, `docs/`: measurement references, style mockups, analysis and results.
 
 ## Install (Arch Linux)
+**Requirements**: Arch Linux (or an Arch-based distribution) with Hyprland ≥ 0.55 (Lua config;
+the package pulls it in) and a Vulkan GPU driver (`vulkan-radeon`, `vulkan-intel` or
+`nvidia-utils`; software Vulkan is not enough). luneo runs only in a Hyprland session, not in
+Plasma or GNOME.
+
 luneo is not in the AUR; the package recipes live in this repository.
 
-**Release package**: download `luneo-<version>-1-x86_64.pkg.tar.zst` from the
-[latest release](https://github.com/tangowerk/luneo/releases/latest) (built by GitHub Actions,
-checksums in `sha256sums.txt`) and install it:
+**Release package**: download the package and its checksums from the
+[latest release](https://github.com/tangowerk/luneo/releases/latest) (built by GitHub Actions),
+check and install it:
 
 ```sh
-sudo pacman -U luneo-0.1.0-1-x86_64.pkg.tar.zst
-systemctl --user enable --now luneod
+v=$(curl -fsSL https://api.github.com/repos/tangowerk/luneo/releases/latest | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p')
+curl -fLO "https://github.com/tangowerk/luneo/releases/download/v$v/luneo-$v-1-x86_64.pkg.tar.zst"
+curl -fLO "https://github.com/tangowerk/luneo/releases/download/v$v/sha256sums.txt"
+sha256sum -c --ignore-missing sha256sums.txt
+sudo pacman -U "luneo-$v-1-x86_64.pkg.tar.zst"
+systemctl --user enable luneod      # starts with every Hyprland session
 luneo doctor                        # what is still missing (optional packages, MCP for Claude Code)
 ```
+
+Then log out and choose the **Hyprland** session at the login screen (either Hyprland entry
+works). At its first start luneod writes `~/.config/hypr/hyprland.lua` (your previous file is
+kept as `hyprland.lua.luneo-bak-*`). If luneod doesn't come up, Hyprland shows a notice after
+20 s: **Super+Return** still opens a terminal (run `luneo doctor` there) and
+**Super+Shift+Escape** leaves Hyprland.
 
 **From source**: `packaging/aur/luneo` builds the latest release tag, `packaging/aur/luneo-git`
 the current `main`:
@@ -78,8 +93,8 @@ Update a `-git` build with `git pull` in the clone and `makepkg -si` again. The 
 the lock screen's PAM file, the root helpers with their polkit actions and luneo's data;
 optional features list their packages as optdepends. Before removing the package run
 `luneo uninstall` as your user (it undoes luneo's changes in your home), then
-`sudo pacman -R luneo` (or `luneo-git`). AUR helpers can build the same directories
-(`paru -Bi .` or `yay -Bi .`).
+`sudo pacman -R luneo` (or `luneo-git`). Don't use `-Rs`: it would also remove Hyprland if it
+came with luneo. AUR helpers can build the same directories (`paru -Bi .` or `yay -Bi .`).
 
 ## First steps
 - **Super+Space** opens the panel. Type to search; Enter runs, Ctrl+Enter runs the
@@ -106,8 +121,6 @@ User install without root: `scripts/install-user.sh` (binaries to `~/.local/bin`
 user unit that also routes the media keys, Super+Space (panel) and Super+Ctrl+Z (undo) to luneo at
 runtime; the Hyprland config is not touched, so `hyprctl reload` drops those binds until the
 next `systemctl --user restart luneod`).
-
-Runs on Hyprland ≥ 0.55 (Lua config) with a Vulkan driver.
 
 ## CLI
 ```
@@ -175,10 +188,8 @@ journal:
 claude mcp add -s user luneo -- luneo mcp
 ```
 
-Panel bind (Hyprland Lua; luneo will generate these later):
-```lua
-hl.bind("SUPER + SPACE", hl.dsp.exec_cmd("luneo panel"))
-```
+Binds: luneod generates them into `~/.config/hypr/luneo.lua` (Super+Space opens the panel);
+change them under `[[hypr.bind]]` in luneo.toml, not in the generated file.
 
 Backgrounds and themes: luneod draws the desktop background itself (one background layer
 surface per output, decoded at the output's size, crossfade on a change, no commits otherwise).
@@ -246,7 +257,8 @@ the info panel a media row with buttons.
 
 Lock screen: `luneo lock` (also the panel and `loginctl lock-session`) starts `luneo-lock`
 (ext-session-lock-v1): password via PAM and fingerprint via fprintd at the same time, one
-surface per output, CPU fallback without Vulkan. It needs its PAM service file once:
+surface per output, CPU fallback without Vulkan. It needs the PAM service file
+`/etc/pam.d/luneo`: the package installs it; a build from source installs it once with
 ```sh
 sudo install -m644 pam/luneo /etc/pam.d/luneo   # luneo-lock refuses to lock without it
 ```
@@ -403,10 +415,11 @@ lines with window-relative boxes. luneod switches `toolkit-accessibility` on onc
 Chromium and Electron start with their bridge, which stays dormant until an agent reads; the
 AT-SPI client runs in its own thread, started on the first call.
 
-Going back to Omarchy: `luneo uninstall --restore` (also from a TTY; `--dry-run` shows the plan)
-stops and disables luneod, re-enables Omarchy's notification, polkit and lock plugins and its idle
-timers, brings hypridle and `omarchy-sleep-lock.service` back and restarts the Omarchy shell.
-Binaries, luneo.toml and backups stay; `scripts/install-user.sh` brings luneod back.
+Uninstall: `luneo uninstall` (also from a TTY; `--dry-run` shows the plan, `--yes` skips the
+question) stops and disables luneod and puts your previous Hyprland config back. Users coming
+from Omarchy (an Arch + Hyprland setup) also get its notification, polkit and lock plugins, idle
+timers and hypridle back. Binaries, luneo.toml and backups stay; `scripts/install-user.sh`
+brings luneod back.
 
 ## License
 GPL-3.0-only, see `LICENSE`.

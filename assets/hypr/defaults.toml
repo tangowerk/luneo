@@ -845,6 +845,12 @@ keys = "XF86PowerOff"
 desc = "System menu"
 luneo = "panel menu"
 
+# Works without luneod (B-132): a way out when luneod doesn't come up.
+[[hypr.bind]]
+keys = "SUPER + SHIFT + ESCAPE"
+desc = "Leave Hyprland"
+dsp = "exit"
+
 [[hypr.bind]]
 keys = "SUPER + CTRL + ESCAPE"
 desc = "Stop agents"

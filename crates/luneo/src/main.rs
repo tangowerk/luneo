@@ -267,6 +267,72 @@ fn claude_permission() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Terminals tried when `xdg-terminal-exec` is missing (as luneod's spawn::TERMINALS), with the
+/// words before a command.
+const TERMINALS: &[(&str, &[&str])] = &[
+    ("kitty", &[]),
+    ("foot", &[]),
+    ("ghostty", &["-e"]),
+    ("alacritty", &["-e"]),
+    ("wezterm", &["start", "--"]),
+    ("konsole", &["-e"]),
+    ("gnome-terminal", &["--"]),
+    ("xterm", &["-e"]),
+];
+
+fn installed(prog: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(prog).is_file()))
+}
+
+/// `luneo launch [--focus R] [--here] [--] cmd…` without luneod: starts the command itself, in its
+/// own session (a leading `xdg-terminal-exec` becomes the first installed terminal).
+fn launch_direct(args: &[String]) -> ExitCode {
+    let mut i = 0;
+    while let Some(a) = args.get(i) {
+        match a.as_str() {
+            "--focus" => i += 2,
+            "--here" => i += 1,
+            "--" => {
+                i += 1;
+                break;
+            }
+            _ => break,
+        }
+    }
+    let mut cmd = args.get(i..).unwrap_or_default().join(" ");
+    if cmd.is_empty() {
+        eprintln!("launch [--focus REGEX] [--here] [--] <command …>");
+        return ExitCode::from(2);
+    }
+    if let Some(rest) = cmd.strip_prefix("xdg-terminal-exec").filter(|r| r.is_empty() || r.starts_with(' '))
+        && !installed("xdg-terminal-exec")
+    {
+        let rest = rest.trim().to_string();
+        match TERMINALS.iter().find(|(t, _)| installed(t)) {
+            Some((t, pre)) if rest.is_empty() => cmd = t.to_string(),
+            Some((t, pre)) => cmd = format!("{t} {}{rest}", pre.iter().map(|p| format!("{p} ")).collect::<String>()),
+            None => {
+                eprintln!("luneo: no terminal installed (xdg-terminal-exec, kitty, foot, alacritty, konsole …)");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    eprintln!("luneo: luneod isn't running; starting {cmd:?} directly");
+    use std::os::unix::process::CommandExt;
+    let r = std::process::Command::new("sh")
+        .args(["-c", &cmd])
+        .stdin(std::process::Stdio::null())
+        .process_group(0)
+        .spawn();
+    match r {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("luneo: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn run_action(name: &str, params: Json, dry_run: bool, confirm: bool) -> (String, Json) {
     (method::RUN.into(), json!({ "name": name, "params": params, "dry_run": dry_run, "confirm": confirm }))
 }
@@ -310,6 +376,11 @@ fn main() -> ExitCode {
     }
     if args[0] == "wait" {
         return wait(&args[1..], raw_json);
+    }
+    // Without luneod a launch bind still opens its program (B-132: a fresh install whose luneod
+    // doesn't come up must not leave the user without a terminal).
+    if args[0] == "launch" && !dry_run && Conn::open().is_err() {
+        return launch_direct(&args[1..]);
     }
     if args[0] == "ask" {
         return ask(&args[1..].join(" "), dry_run, new, raw_json);

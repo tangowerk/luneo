@@ -58,6 +58,20 @@ fn running() -> Vec<String> {
         .collect()
 }
 
+/// "0.57.2" from `Hyprland --version` ("Hyprland 0.57.2 built from branch …").
+fn hyprland_version() -> Option<String> {
+    let out = Command::new("Hyprland").arg("--version").stderr(Stdio::null()).output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let word = text.split_whitespace().skip_while(|w| *w != "Hyprland").nth(1)?;
+    let v = word.trim_start_matches('v').trim_end_matches(',');
+    v.chars().next()?.is_ascii_digit().then(|| v.to_string())
+}
+
+fn version_at_least(v: &str, min: (u32, u32)) -> bool {
+    let mut it = v.split(['.', '-']).map(|p| p.parse::<u32>().unwrap_or(0));
+    (it.next().unwrap_or(0), it.next().unwrap_or(0)) >= min
+}
+
 fn unit(args: &[&str]) -> String {
     Command::new("systemctl").arg("--user").args(args).stderr(Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
 }
@@ -86,7 +100,11 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
 
     // Core.
     let hypr = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some();
-    push("hyprland", "Core", "Hyprland", "the compositor luneo runs on", ok(hypr || has("Hyprland")), if hypr { "running".into() } else if has("Hyprland") { "installed, not this session".into() } else { "not installed".into() }, Some("hyprland"));
+    push("hyprland", "Core", "Hyprland", "the compositor luneo runs on", ok(hypr || has("Hyprland")), if hypr { "running".into() } else if has("Hyprland") { "installed, not this session: log in to the Hyprland session".into() } else { "not installed".into() }, Some("hyprland"));
+    if let Some(ver) = hyprland_version() {
+        let new_enough = version_at_least(&ver, (0, 55));
+        push("hyprland-version", "Core", "Hyprland version", "luneo needs the Lua config (0.55 or newer)", ok(new_enough), ver, Some("hyprland"));
+    }
     let enabled = unit(&["is-enabled", "luneod.service"]);
     let active = unit(&["is-active", "luneod.service"]);
     let dev = unit(&["is-active", "luneod-dev.service"]) == "active";
@@ -99,8 +117,23 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
         if dev { "luneod-dev runs (development)".into() } else if enabled == "enabled" { format!("enabled, {active}") } else { "not enabled: systemctl --user enable --now luneod".into() },
         None,
     );
+    // Why luneod isn't there (B-132: doctor said nothing when it mattered most).
+    if daemon.is_none() && hypr && !dev && enabled == "enabled" {
+        let why = Command::new("journalctl")
+            .args(["--user", "-u", "luneod.service", "-n", "30", "-o", "cat", "--no-pager"])
+            .stderr(Stdio::null())
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).lines().filter(|l| l.starts_with("luneod: ")).last().unwrap_or("").to_string())
+            .unwrap_or_default();
+        let why = if why.is_empty() { "no message; see journalctl --user -u luneod".to_string() } else { why };
+        push("luneod-running", "Core", "luneod running", "panel, binds, background", Level::Missing, why, None);
+    }
     let icd = std::fs::read_dir("/usr/share/vulkan/icd.d").map(|d| d.flatten().any(|e| !e.file_name().to_string_lossy().contains("lvp"))).unwrap_or(false);
-    push("vulkan", "Core", "Vulkan driver", "luneo draws with the GPU", ok(icd), if icd { "found".into() } else { "no Vulkan driver (vulkan-radeon, vulkan-intel or nvidia-utils)".into() }, None);
+    let lvp_only = !icd && std::fs::read_dir("/usr/share/vulkan/icd.d").is_ok_and(|mut d| d.next().is_some());
+    push("vulkan", "Core", "Vulkan driver", "luneo draws with the GPU", ok(icd), if icd { "found".into() } else if lvp_only { "only software Vulkan (lavapipe), luneo needs a GPU driver (vulkan-radeon, vulkan-intel or nvidia-utils)".into() } else { "no Vulkan driver (vulkan-radeon, vulkan-intel or nvidia-utils)".into() }, None);
+    // Super+Return opens xdg-terminal-exec or the first terminal luneo knows.
+    let term = ["xdg-terminal-exec", "kitty", "foot", "ghostty", "alacritty", "wezterm", "konsole", "gnome-terminal", "xterm"].into_iter().find(|t| has(t));
+    push("terminal", "Core", "Terminal", "Super+Return and luneo's terminal actions", ok(term.is_some()), term.map_or("none installed".into(), |t| t.to_string()), Some("kitty"));
     // Fonts the themes name (cosmic-text finds them through fontconfig's directories).
     let font = |prefix: &str| font_file(prefix);
     let adw = font("AdwaitaSans-");
@@ -242,6 +275,14 @@ pub fn packages(checks: &[Check], with_optional: bool) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hyprland_versions() {
+        assert!(version_at_least("0.57.2", (0, 55)));
+        assert!(version_at_least("0.55.0", (0, 55)));
+        assert!(!version_at_least("0.54.3", (0, 55)));
+        assert!(version_at_least("1.0.0", (0, 55)));
+    }
 
     #[test]
     fn runs_and_lists_packages() {

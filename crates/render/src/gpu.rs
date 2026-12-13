@@ -112,15 +112,31 @@ impl Gpu {
             }
             let entry = ash::Entry::load().map_err(|err| err.to_string())?;
             let app = vk::ApplicationInfo::default().application_name(c"luneo").api_version(vk::API_VERSION_1_3);
-            let instance = entry.create_instance(&vk::InstanceCreateInfo::default().application_info(&app), None).map_err(e)?;
+            // Errors say what is missing (B-132: a fresh install only printed Vulkan's own words,
+            // "Initialization of an object has failed", "Unable to find a Vulkan driver").
+            let instance = entry.create_instance(&vk::InstanceCreateInfo::default().application_info(&app), None).map_err(
+                |r| match r {
+                    vk::Result::ERROR_INCOMPATIBLE_DRIVER => "no Vulkan 1.3 GPU driver (luneo needs a GPU driver such as \
+                        vulkan-radeon, vulkan-intel or nvidia-utils; software Vulkan (lavapipe) can't share images with \
+                        the compositor)"
+                        .to_string(),
+                    r => format!("Vulkan instance: {r}"),
+                },
+            )?;
 
             // Pick the physical device that is the compositor's main device.
             let (maj, min) = dev_major_minor(main_device);
             let mut pick = None;
+            let mut seen = Vec::new();
             for pdev in instance.enumerate_physical_devices().map_err(e)? {
                 let exts = instance.enumerate_device_extension_properties(pdev).map_err(e)?;
                 let has = |n: &std::ffi::CStr| exts.iter().any(|x| x.extension_name_as_c_str() == Ok(n));
+                let name = instance.get_physical_device_properties(pdev).device_name_as_c_str().map_or_else(
+                    |_| "?".to_string(),
+                    |n| n.to_string_lossy().into_owned(),
+                );
                 if !has(ext::physical_device_drm::NAME) {
+                    seen.push(format!("{name} (no VK_EXT_physical_device_drm)"));
                     continue;
                 }
                 let mut drm = vk::PhysicalDeviceDrmPropertiesEXT::default();
@@ -132,8 +148,14 @@ impl Gpu {
                     pick = Some(pdev);
                     break;
                 }
+                seen.push(format!("{name} (not the compositor's GPU)"));
             }
-            let pdev = pick.ok_or("no Vulkan device matches the compositor's main device")?;
+            let pdev = pick.ok_or_else(|| {
+                format!(
+                    "no Vulkan device matches the compositor's GPU (found: {}); is luneod running inside Hyprland?",
+                    if seen.is_empty() { "none".to_string() } else { seen.join(", ") }
+                )
+            })?;
 
             let qfam = instance
                 .get_physical_device_queue_family_properties(pdev)
@@ -142,13 +164,32 @@ impl Gpu {
                 .ok_or("no graphics queue")? as u32;
             let prio = [1.0];
             let qinfo = [vk::DeviceQueueCreateInfo::default().queue_family_index(qfam).queue_priorities(&prio)];
-            let ext_names = [
-                khr::external_memory_fd::NAME.as_ptr(),
-                ext::external_memory_dma_buf::NAME.as_ptr(),
-                ext::image_drm_format_modifier::NAME.as_ptr(),
-                khr::external_semaphore_fd::NAME.as_ptr(),
-                ext::queue_family_foreign::NAME.as_ptr(),
+            let need = [
+                khr::external_memory_fd::NAME,
+                ext::external_memory_dma_buf::NAME,
+                ext::image_drm_format_modifier::NAME,
+                khr::external_semaphore_fd::NAME,
+                ext::queue_family_foreign::NAME,
             ];
+            let exts = instance.enumerate_device_extension_properties(pdev).map_err(e)?;
+            let missing: Vec<String> = need
+                .iter()
+                .filter(|n| !exts.iter().any(|x| x.extension_name_as_c_str() == Ok(**n)))
+                .map(|n| n.to_string_lossy().into_owned())
+                .collect();
+            let props = instance.get_physical_device_properties(pdev);
+            let gpu_name = props.device_name_as_c_str().map_or_else(|_| "?".into(), |n| n.to_string_lossy().into_owned());
+            if !missing.is_empty() {
+                return Err(format!("the GPU driver of {gpu_name} lacks {} (needed to share images with the compositor)", missing.join(", ")));
+            }
+            if props.api_version < vk::API_VERSION_1_3 {
+                return Err(format!(
+                    "{gpu_name} offers Vulkan {}.{}, luneo needs 1.3",
+                    vk::api_version_major(props.api_version),
+                    vk::api_version_minor(props.api_version)
+                ));
+            }
+            let ext_names = need.map(|n| n.as_ptr());
             let mut f13 = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true).synchronization2(true);
             let mut f12 = vk::PhysicalDeviceVulkan12Features::default()
                 .timeline_semaphore(true)
@@ -163,7 +204,7 @@ impl Gpu {
                 .enabled_extension_names(&ext_names)
                 .push_next(&mut f13)
                 .push_next(&mut f12);
-            let device = instance.create_device(pdev, &dinfo, None).map_err(e)?;
+            let device = instance.create_device(pdev, &dinfo, None).map_err(|r| format!("Vulkan device on {gpu_name}: {r}"))?;
             let queue = device.get_device_queue(qfam, 0);
             let pool = device
                 .create_command_pool(

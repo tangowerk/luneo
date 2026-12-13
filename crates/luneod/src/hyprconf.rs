@@ -457,6 +457,34 @@ const ISLE_LUA: &str = include_str!("../../../assets/hypr/isle.lua");
 /// Super+1…0 per monitor: the dispatcher `hl.dsp.luneo_workspace` (assets/hypr/workspaces.lua).
 const WS_LUA: &str = include_str!("../../../assets/hypr/workspaces.lua");
 
+/// Rescue when luneod doesn't come up (B-132, fresh-install report): it paints the background and
+/// runs luneo's binds, so without it the screen stays black and nothing answers. 20 s after
+/// Hyprland started (once per Hyprland run), a `luneo ping` that fails shows Hyprland's own
+/// background and logo again and a notification with the way out (Super+Return still opens a
+/// terminal: `luneo launch` starts it directly then; Super+Shift+Escape leaves Hyprland).
+fn rescue_lua(luneo: &str) -> String {
+    // The timer starts with Hyprland (hyprland.start), not at load: `Hyprland --verify` (our check
+    // of every generated config) crashed tearing down a timer made at load time (0.57.2).
+    format!(
+        r#"
+-- Rescue: luneod not running 20 s after Hyprland started (see luneo doctor).
+function LUNEO_RESCUE()
+  -- timeout: os.execute blocks Hyprland while it runs.
+  local r = os.execute({ping} .. " >/dev/null 2>&1")
+  if r == true or r == 0 then
+    return
+  end
+  hl.config({{ misc = {{ background_color = "rgb(1d1f26)", disable_hyprland_logo = false }} }})
+  hl.notification.create({{ text = "luneod isn't running. Super+Return opens a terminal (run: luneo doctor), Super+Shift+Escape leaves Hyprland.", timeout = 120000 }})
+end
+hl.on("hyprland.start", function()
+  hl.timer(LUNEO_RESCUE, {{ timeout = 20000, type = "oneshot" }})
+end)
+"#,
+        ping = lua_str(&format!("timeout 2 {luneo} ping"))
+    )
+}
+
 /// The generated luneo.lua for `cfg` (merged defaults + user).
 pub fn render(cfg: &Table, luneo: &str, theme: &Path) -> Result<String, String> {
     let mut o = String::new();
@@ -556,6 +584,7 @@ pub fn render(cfg: &Table, luneo: &str, theme: &Path) -> Result<String, String> 
     if !execs.is_empty() && !crate::guest() {
         o.push_str(&format!("\nhl.on(\"hyprland.start\", function()\n{}end)\n", execs.concat()));
     }
+    o.push_str(&rescue_lua(luneo));
     Ok(o)
 }
 
