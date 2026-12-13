@@ -149,6 +149,7 @@ fn start(wm: &mut Wm) {
     }
     cmd.env("WAYLAND_DISPLAY", &wm.socket).env("DISPLAY", format!(":{n}"));
     cmd.env_remove("HYPRLAND_INSTANCE_SIGNATURE");
+    crate::state::unblock_signals(&mut cmd);
     let inherit = fds.clone();
     // SAFETY: only fcntl (async-signal-safe) between fork and exec.
     unsafe {

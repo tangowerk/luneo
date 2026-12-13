@@ -918,8 +918,23 @@ pub fn spawn(socket: &str, line: &str) {
     if let Some(d) = crate::xwayland::display() {
         cmd.env("DISPLAY", d);
     }
+    unblock_signals(&mut cmd);
     if let Err(e) = cmd.spawn() {
         eprintln!("luneo-wm: cannot start {line:?}: {e}");
+    }
+}
+
+/// Children start with no blocked signals (luneo-wm blocks SIGTERM/SIGINT/SIGHUP for its loop).
+pub fn unblock_signals(cmd: &mut std::process::Command) {
+    // SAFETY: only async-signal-safe calls between fork and exec.
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        cmd.pre_exec(|| {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            libc::pthread_sigmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
+            Ok(())
+        });
     }
 }
 

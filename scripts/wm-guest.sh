@@ -49,6 +49,7 @@ start_wm() {
     # A copy outside the repo, run from the guest folder: the user's luneod sends a window whose
     # program or working folder lies in a project to that project's island.
     cp "$BIN/luneo-wm" "$G/luneo-wm"
+    rm -f "$G/wm.log" "$G/xdisplay"
     ws=$(cat "$G/ws")
     # Placed by its app_id (a window rule), not by the exec rule: Hyprland's exec rule missed
     # the winit window and put it on the user's active workspace.

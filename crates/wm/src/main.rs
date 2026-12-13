@@ -95,6 +95,20 @@ fn main() {
 
 fn run(socket_name: Option<String>, execs: Vec<String>, drm: bool, session: bool) -> Result<(), String> {
     let mut event_loop: EventLoop<'static, Wm> = EventLoop::try_new().map_err(|e| e.to_string())?;
+    // SIGTERM/SIGINT/SIGHUP end the loop like Super+Shift+Escape: the X display's lock file and
+    // socket go, the session's variables are unset (W6). Blocked here before any thread starts;
+    // children get an empty mask again (state::unblock_signals).
+    {
+        use calloop::signals::{Signal, Signals};
+        let signals = Signals::new(&[Signal::SIGTERM, Signal::SIGINT, Signal::SIGHUP]).map_err(|e| format!("signals: {e}"))?;
+        event_loop
+            .handle()
+            .insert_source(signals, |ev, _, wm: &mut Wm| {
+                eprintln!("luneo-wm: {:?}: quitting", ev.signal());
+                wm.signal.stop();
+            })
+            .map_err(|e| format!("signals: {e}"))?;
+    }
     let display: Display<Wm> = Display::new().map_err(|e| e.to_string())?;
     let dh = display.handle();
 
