@@ -6,10 +6,12 @@ fn main() {
         return;
     }
     // Outside Hyprland (e.g. the unit enabled in a Plasma session, B-132) there is nothing to do:
-    // end cleanly instead of failing five times in a row.
+    // end cleanly instead of failing five times in a row. luneo-wm (LUNEO_WM=1 in its clients)
+    // is luneo's own compositor: Hyprland features stay off there.
+    let in_wm = std::env::var_os("LUNEO_WM").is_some();
     let sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").unwrap_or_default();
     let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_default();
-    if sig.is_empty() || !std::path::Path::new(&runtime).join("hypr").join(&sig).is_dir() {
+    if !in_wm && (sig.is_empty() || !std::path::Path::new(&runtime).join("hypr").join(&sig).is_dir()) {
         eprintln!("luneod: not inside a Hyprland session (luneo runs on Hyprland only); nothing to do");
         return;
     }

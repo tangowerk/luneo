@@ -1,0 +1,14 @@
+[package]
+name = "luneo-wm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "luneo's Wayland compositor"
+
+[[bin]]
+name = "luneo-wm"
+path = "src/main.rs"
+
+[dependencies]
+smithay = { version = "0.7", default-features = false, features = ["backend_winit", "backend_egl", "renderer_gl", "wayland_frontend", "desktop", "use_system_lib"] }

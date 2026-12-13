@@ -227,6 +227,10 @@ pub fn lua_str(s: &str) -> String {
 
 /// Connects to the Hyprland instance of this session (none: Hyprland features stay off).
 pub fn start(app: &mut App) {
+    if std::env::var_os("LUNEO_WM").is_some() {
+        eprintln!("luneod: running on luneo-wm, Hyprland features off");
+        return;
+    }
     let (Some(sig), Some(rt)) = (std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE"), std::env::var_os("XDG_RUNTIME_DIR"))
     else {
         eprintln!("luneod: HYPRLAND_INSTANCE_SIGNATURE not set, Hyprland features off");

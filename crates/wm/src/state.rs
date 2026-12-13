@@ -1,0 +1,632 @@
+//! The compositor state and the Wayland protocol handlers it implements.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use smithay::backend::allocator::dmabuf::Dmabuf;
+use smithay::backend::renderer::ImportDma;
+use smithay::backend::renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state};
+use smithay::desktop::{
+    LayerSurface, PopupKind, PopupManager, Space, Window, WindowSurfaceType, find_popup_root_surface,
+    get_popup_toplevel_coords, layer_map_for_output,
+};
+use smithay::input::pointer::CursorImageStatus;
+use smithay::input::{Seat, SeatHandler, SeatState};
+use smithay::output::Output;
+use smithay::reexports::calloop::{LoopHandle, LoopSignal};
+use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecoMode;
+use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
+use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason};
+use smithay::reexports::wayland_server::protocol::{wl_buffer, wl_output, wl_seat, wl_surface::WlSurface};
+use smithay::reexports::wayland_server::{Client, DisplayHandle, Resource};
+use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Serial};
+use smithay::wayland::buffer::BufferHandler;
+use smithay::wayland::compositor::{
+    CompositorClientState, CompositorHandler, CompositorState, get_parent, is_sync_subsurface, with_states,
+};
+use smithay::wayland::dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier};
+use smithay::wayland::fractional_scale::{FractionalScaleHandler, FractionalScaleManagerState};
+use smithay::wayland::output::{OutputHandler, OutputManagerState};
+use smithay::wayland::selection::data_device::{
+    ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler, set_data_device_focus,
+};
+use smithay::wayland::selection::primary_selection::{
+    PrimarySelectionHandler, PrimarySelectionState, set_primary_focus,
+};
+use smithay::wayland::selection::SelectionHandler;
+use smithay::wayland::shell::wlr_layer::{
+    KeyboardInteractivity, Layer, LayerSurface as WlrLayerSurface, WlrLayerShellHandler, WlrLayerShellState,
+};
+use smithay::wayland::shell::xdg::decoration::{XdgDecorationHandler, XdgDecorationState};
+use smithay::wayland::shell::xdg::{
+    PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState, XdgToplevelSurfaceData,
+};
+use smithay::wayland::shm::{ShmHandler, ShmState};
+use smithay::wayland::viewporter::ViewporterState;
+use smithay::wayland::virtual_keyboard::VirtualKeyboardManagerState;
+use smithay::{
+    delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_fractional_scale, delegate_layer_shell,
+    delegate_output, delegate_primary_selection, delegate_seat, delegate_shm, delegate_viewporter,
+    delegate_virtual_keyboard_manager, delegate_xdg_decoration, delegate_xdg_shell,
+};
+
+use crate::backend::Backend;
+
+/// Per-client data every Wayland client carries.
+#[derive(Default)]
+pub struct ClientState {
+    pub compositor_state: CompositorClientState,
+}
+
+impl ClientData for ClientState {
+    fn initialized(&self, _client_id: ClientId) {}
+    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+}
+
+pub struct Wm {
+    pub start: Instant,
+    pub dh: DisplayHandle,
+    pub handle: LoopHandle<'static, Wm>,
+    pub signal: LoopSignal,
+    pub socket: String,
+    pub backend: Option<Backend>,
+
+    pub space: Space<Window>,
+    pub popups: PopupManager,
+    pub output: Option<Output>,
+    /// A repaint is scheduled (an idle callback renders once, then sends frame callbacks).
+    pub redraw_scheduled: bool,
+    /// Work area at the last arrangement (layer commits re-arrange only when it changed).
+    pub last_area: Rectangle<i32, Logical>,
+    /// Mapped top/overlay layer surfaces that want the keyboard (to see new ones appear).
+    pub focusable_layers: Vec<WlSurface>,
+    pub cursor: CursorImageStatus,
+
+    pub compositor_state: CompositorState,
+    pub xdg_shell_state: XdgShellState,
+    #[allow(dead_code)] // owns the global
+    pub xdg_decoration_state: XdgDecorationState,
+    pub layer_shell_state: WlrLayerShellState,
+    pub shm_state: ShmState,
+    pub dmabuf_state: DmabufState,
+    pub dmabuf_global: Option<DmabufGlobal>,
+    #[allow(dead_code)] // owns the global
+    pub output_manager_state: OutputManagerState,
+    pub seat_state: SeatState<Wm>,
+    pub data_device_state: DataDeviceState,
+    pub primary_selection_state: PrimarySelectionState,
+    #[allow(dead_code)] // owns the global
+    pub viewporter_state: ViewporterState,
+    #[allow(dead_code)] // owns the global
+    pub fractional_scale_state: FractionalScaleManagerState,
+    #[allow(dead_code)] // owns the global
+    pub virtual_keyboard_state: VirtualKeyboardManagerState,
+    pub seat: Seat<Wm>,
+}
+
+impl Wm {
+    pub fn new(dh: DisplayHandle, handle: LoopHandle<'static, Wm>, signal: LoopSignal, socket: String) -> Wm {
+        let mut seat_state = SeatState::new();
+        let mut seat = seat_state.new_wl_seat(&dh, "seat0");
+        let xkb = crate::input::xkb_config();
+        seat.add_keyboard(xkb, 600, 25).expect("keyboard with the default keymap");
+        seat.add_pointer();
+        Wm {
+            start: Instant::now(),
+            handle,
+            signal,
+            socket,
+            backend: None,
+            space: Space::default(),
+            popups: PopupManager::default(),
+            output: None,
+            redraw_scheduled: false,
+            last_area: Rectangle::default(),
+            focusable_layers: Vec::new(),
+            cursor: CursorImageStatus::default_named(),
+            compositor_state: CompositorState::new::<Wm>(&dh),
+            xdg_shell_state: XdgShellState::new::<Wm>(&dh),
+            xdg_decoration_state: XdgDecorationState::new::<Wm>(&dh),
+            layer_shell_state: WlrLayerShellState::new::<Wm>(&dh),
+            shm_state: ShmState::new::<Wm>(&dh, vec![]),
+            dmabuf_state: DmabufState::new(),
+            dmabuf_global: None,
+            output_manager_state: OutputManagerState::new_with_xdg_output::<Wm>(&dh),
+            seat_state,
+            data_device_state: DataDeviceState::new::<Wm>(&dh),
+            primary_selection_state: PrimarySelectionState::new::<Wm>(&dh),
+            viewporter_state: ViewporterState::new::<Wm>(&dh),
+            fractional_scale_state: FractionalScaleManagerState::new::<Wm>(&dh),
+            // Every client may type for now (tests use wtype); W5 limits it to luneod.
+            virtual_keyboard_state: VirtualKeyboardManagerState::new::<Wm, _>(&dh, |_| true),
+            seat,
+            dh,
+        }
+    }
+
+    /// Asks for one repaint at the next quiet moment of the event loop.
+    pub fn schedule_redraw(&mut self) {
+        if self.redraw_scheduled {
+            return;
+        }
+        self.redraw_scheduled = true;
+        self.handle.insert_idle(|wm| {
+            wm.redraw_scheduled = false;
+            crate::backend::render(wm);
+        });
+    }
+
+    /// The window whose surface tree holds `surface` (toplevel, subsurface).
+    pub fn window_for_surface(&self, surface: &WlSurface) -> Option<Window> {
+        let mut root = surface.clone();
+        while let Some(parent) = get_parent(&root) {
+            root = parent;
+        }
+        self.space.elements().find(|w| w.toplevel().is_some_and(|t| *t.wl_surface() == root)).cloned()
+    }
+
+    /// The area windows may use on the output: everything but exclusive layer zones.
+    pub fn work_area(&self) -> Rectangle<i32, Logical> {
+        let Some(output) = &self.output else { return Rectangle::default() };
+        let geo = self.space.output_geometry(output).unwrap_or_default();
+        let zone = layer_map_for_output(output).non_exclusive_zone();
+        Rectangle::new(geo.loc + zone.loc, zone.size)
+    }
+
+    /// Lays the tiled windows out side by side over the work area (W1 placeholder: islands come in W2).
+    pub fn arrange(&mut self) {
+        let area = self.work_area();
+        self.last_area = area;
+        let windows: Vec<Window> = self.space.elements().cloned().collect();
+        let n = windows.len() as i32;
+        if n == 0 || area.size.w <= 0 {
+            return;
+        }
+        let gap = 8;
+        let w = (area.size.w - gap * (n + 1)) / n;
+        let h = area.size.h - 2 * gap;
+        for (i, window) in windows.iter().enumerate() {
+            let Some(toplevel) = window.toplevel() else { continue };
+            toplevel.with_pending_state(|s| {
+                s.size = Some((w.max(1), h.max(1)).into());
+                s.states.set(xdg_toplevel::State::TiledLeft);
+                s.states.set(xdg_toplevel::State::TiledRight);
+                s.states.set(xdg_toplevel::State::TiledTop);
+                s.states.set(xdg_toplevel::State::TiledBottom);
+            });
+            if toplevel.is_initial_configure_sent() {
+                toplevel.send_pending_configure();
+            }
+            let loc = Point::from((area.loc.x + gap + i as i32 * (w + gap), area.loc.y + gap));
+            self.space.map_element(window.clone(), loc, false);
+        }
+        self.schedule_redraw();
+    }
+
+    /// Gives `window` the keyboard (and marks it activated), raising it.
+    pub fn focus_window(&mut self, window: Option<Window>, serial: Serial) {
+        if let Some(w) = &window {
+            self.space.raise_element(w, true);
+        }
+        for w in self.space.elements() {
+            let active = window.as_ref() == Some(w);
+            if w.set_activated(active) {
+                if let Some(t) = w.toplevel() {
+                    t.send_pending_configure();
+                }
+            }
+        }
+        let surface = window.and_then(|w| w.toplevel().map(|t| t.wl_surface().clone()));
+        let keyboard = self.seat.get_keyboard().expect("seat keyboard");
+        keyboard.set_focus(self, surface, serial);
+        self.schedule_redraw();
+    }
+
+    /// Gives the keyboard to a layer surface that asked for it (the panel, a palette).
+    pub fn focus_layer(&mut self, surface: &WlSurface, serial: Serial) {
+        let keyboard = self.seat.get_keyboard().expect("seat keyboard");
+        keyboard.set_focus(self, Some(surface.clone()), serial);
+    }
+}
+
+impl BufferHandler for Wm {
+    fn buffer_destroyed(&mut self, _buffer: &wl_buffer::WlBuffer) {}
+}
+
+impl CompositorHandler for Wm {
+    fn compositor_state(&mut self) -> &mut CompositorState {
+        &mut self.compositor_state
+    }
+
+    fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
+        &client.get_data::<ClientState>().expect("client state").compositor_state
+    }
+
+    fn commit(&mut self, surface: &WlSurface) {
+        on_commit_buffer_handler::<Self>(surface);
+        if !is_sync_subsurface(surface) {
+            let mut root = surface.clone();
+            while let Some(parent) = get_parent(&root) {
+                root = parent;
+            }
+            if let Some(window) = self.space.elements().find(|w| w.toplevel().is_some_and(|t| *t.wl_surface() == root)) {
+                window.on_commit();
+            }
+        }
+        self.toplevel_commit(surface);
+        self.layer_commit(surface);
+        self.popups.commit(surface);
+        if let Some(popup) = self.popups.find_popup(surface) {
+            if let PopupKind::Xdg(xdg) = &popup {
+                if !xdg.is_initial_configure_sent() {
+                    let _ = xdg.send_configure();
+                }
+            }
+        }
+        self.schedule_redraw();
+    }
+}
+
+impl Wm {
+    /// A new toplevel's first commit gets its initial configure.
+    fn toplevel_commit(&mut self, surface: &WlSurface) {
+        let Some(window) = self.space.elements().find(|w| w.toplevel().is_some_and(|t| t.wl_surface() == surface)).cloned()
+        else {
+            return;
+        };
+        let Some(toplevel) = window.toplevel() else { return };
+        let initial_sent = with_states(surface, |states| {
+            states.data_map.get::<XdgToplevelSurfaceData>().map(|d| d.lock().unwrap().initial_configure_sent)
+        });
+        if initial_sent == Some(false) {
+            toplevel.send_configure();
+        }
+    }
+
+    /// Layer surfaces: initial configure, re-arrangement when their size or zone changes.
+    fn layer_commit(&mut self, surface: &WlSurface) {
+        let Some(output) = self.output.clone() else { return };
+        let mut map = layer_map_for_output(&output);
+        let Some(layer) = map.layer_for_surface(surface, WindowSurfaceType::TOPLEVEL).cloned() else { return };
+        let initial_sent = with_states(surface, |states| {
+            states
+                .data_map
+                .get::<smithay::wayland::shell::wlr_layer::LayerSurfaceData>()
+                .map(|d| d.lock().unwrap().initial_configure_sent)
+        }) == Some(true);
+        map.arrange();
+        if !initial_sent {
+            layer.layer_surface().send_configure();
+        }
+        drop(map);
+        // Windows move only when an exclusive zone changed, not on every panel frame.
+        if self.work_area() != self.last_area {
+            self.arrange();
+        }
+        self.layer_focus();
+    }
+
+    /// Keyboard focus for layer surfaces, as wlroots compositors do it: a top/overlay surface
+    /// that wants the keyboard (exclusive or on demand) gets it when it appears; an exclusive one
+    /// keeps it; when the focused one goes away or stops wanting it, the active window gets it back.
+    pub fn layer_focus(&mut self) {
+        let Some(output) = self.output.clone() else { return };
+        let wanting: Vec<(WlSurface, KeyboardInteractivity)> = {
+            let map = layer_map_for_output(&output);
+            // Overlay before top, newest first within a layer.
+            let mut v = Vec::new();
+            for layer in [Layer::Overlay, Layer::Top] {
+                for l in map.layers_on(layer).rev() {
+                    let k = l.cached_state().keyboard_interactivity;
+                    let mapped = with_renderer_surface_state(l.wl_surface(), |s| s.buffer().is_some()).unwrap_or(false);
+                    if mapped && k != KeyboardInteractivity::None {
+                        v.push((l.wl_surface().clone(), k));
+                    }
+                }
+            }
+            v
+        };
+        let keyboard = self.seat.get_keyboard().expect("seat keyboard");
+        let focus = keyboard.current_focus();
+        let exclusive = wanting.iter().find(|(_, k)| *k == KeyboardInteractivity::Exclusive).map(|(s, _)| s.clone());
+        let new = wanting.iter().find(|(s, _)| !self.focusable_layers.contains(s)).map(|(s, _)| s.clone());
+        let focus_is_layer = focus.as_ref().is_some_and(|f| layer_map_for_output(&output).layer_for_surface(f, WindowSurfaceType::TOPLEVEL).is_some());
+        let focus_still_wants = focus.as_ref().is_some_and(|f| wanting.iter().any(|(s, _)| s == f));
+        self.focusable_layers = wanting.into_iter().map(|(s, _)| s).collect();
+        let serial = SERIAL_COUNTER.next_serial();
+        if let Some(s) = exclusive.or(new) {
+            if focus.as_ref() != Some(&s) {
+                self.focus_layer(&s, serial);
+            }
+        } else if focus_is_layer && !focus_still_wants {
+            let back = self.active_window();
+            self.focus_window(back, serial);
+        }
+    }
+
+    /// The window that has (or last had) the keyboard among windows.
+    pub fn active_window(&self) -> Option<Window> {
+        self.space.elements().find(|w| w.toplevel().is_some_and(|t| t.with_pending_state(|s| s.states.contains(xdg_toplevel::State::Activated)))).cloned()
+            .or_else(|| self.space.elements().last().cloned())
+    }
+
+    /// An exclusive top/overlay layer holds the keyboard: clicks on windows must not take it.
+    pub fn exclusive_layer(&self) -> bool {
+        let Some(output) = &self.output else { return false };
+        let map = layer_map_for_output(output);
+        [Layer::Overlay, Layer::Top].into_iter().any(|layer| {
+            map.layers_on(layer).any(|l| {
+                l.cached_state().keyboard_interactivity == KeyboardInteractivity::Exclusive
+                    && with_renderer_surface_state(l.wl_surface(), |s| s.buffer().is_some()).unwrap_or(false)
+            })
+        })
+    }
+}
+
+impl XdgShellHandler for Wm {
+    fn xdg_shell_state(&mut self) -> &mut XdgShellState {
+        &mut self.xdg_shell_state
+    }
+
+    fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        let window = Window::new_wayland_window(surface);
+        self.space.map_element(window.clone(), (0, 0), true);
+        self.arrange();
+        self.focus_window(Some(window), Serial::from(0));
+    }
+
+    fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        let gone = self.space.elements().find(|w| w.toplevel() == Some(&surface)).cloned();
+        if let Some(w) = gone {
+            self.space.unmap_elem(&w);
+        }
+        self.arrange();
+        let next = self.space.elements().last().cloned();
+        self.focus_window(next, Serial::from(0));
+    }
+
+    fn new_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {
+        surface.with_pending_state(|s| s.geometry = positioner.get_geometry());
+        self.unconstrain_popup(&surface);
+        let _ = self.popups.track_popup(PopupKind::Xdg(surface));
+    }
+
+    fn reposition_request(&mut self, surface: PopupSurface, positioner: PositionerState, token: u32) {
+        surface.with_pending_state(|s| {
+            s.geometry = positioner.get_geometry();
+            s.positioner = positioner;
+        });
+        self.unconstrain_popup(&surface);
+        surface.send_repositioned(token);
+    }
+
+    fn grab(&mut self, _surface: PopupSurface, _seat: wl_seat::WlSeat, _serial: Serial) {
+        // Popup grabs (menus that close on an outside click) come with the input work of W2.
+    }
+
+    fn maximize_request(&mut self, surface: ToplevelSurface) {
+        surface.send_configure();
+    }
+
+    fn fullscreen_request(&mut self, surface: ToplevelSurface, _output: Option<wl_output::WlOutput>) {
+        surface.send_configure();
+    }
+}
+
+impl Wm {
+    /// Keeps a popup inside the output (flipped/slid by its positioner rules).
+    fn unconstrain_popup(&self, popup: &PopupSurface) {
+        let Ok(root) = find_popup_root_surface(&PopupKind::Xdg(popup.clone())) else { return };
+        let Some(window) = self.window_for_surface(&root) else {
+            // A layer surface's popup: constrain to the output around the layer.
+            let Some(output) = &self.output else { return };
+            let map = layer_map_for_output(output);
+            let Some(layer) = map.layer_for_surface(&root, WindowSurfaceType::TOPLEVEL) else { return };
+            let Some(geo) = map.layer_geometry(layer) else { return };
+            let out = self.space.output_geometry(output).unwrap_or_default();
+            let mut target = out;
+            target.loc -= geo.loc;
+            target.loc -= get_popup_toplevel_coords(&PopupKind::Xdg(popup.clone()));
+            popup.with_pending_state(|s| s.geometry = s.positioner.get_unconstrained_geometry(target));
+            return;
+        };
+        let Some(output) = &self.output else { return };
+        let out = self.space.output_geometry(output).unwrap_or_default();
+        let win_loc = self.space.element_location(&window).unwrap_or_default();
+        let mut target = out;
+        target.loc -= win_loc + window.geometry().loc;
+        target.loc -= get_popup_toplevel_coords(&PopupKind::Xdg(popup.clone()));
+        popup.with_pending_state(|s| s.geometry = s.positioner.get_unconstrained_geometry(target));
+    }
+}
+
+impl XdgDecorationHandler for Wm {
+    fn new_decoration(&mut self, toplevel: ToplevelSurface) {
+        // luneo draws no title bars: windows go without decorations of their own either.
+        toplevel.with_pending_state(|s| s.decoration_mode = Some(DecoMode::ServerSide));
+    }
+    fn request_mode(&mut self, toplevel: ToplevelSurface, _mode: DecoMode) {
+        toplevel.with_pending_state(|s| s.decoration_mode = Some(DecoMode::ServerSide));
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_pending_configure();
+        }
+    }
+    fn unset_mode(&mut self, toplevel: ToplevelSurface) {
+        self.request_mode(toplevel, DecoMode::ServerSide);
+    }
+}
+
+impl WlrLayerShellHandler for Wm {
+    fn shell_state(&mut self) -> &mut WlrLayerShellState {
+        &mut self.layer_shell_state
+    }
+
+    fn new_layer_surface(
+        &mut self,
+        surface: WlrLayerSurface,
+        _output: Option<wl_output::WlOutput>,
+        _layer: Layer,
+        namespace: String,
+    ) {
+        // One output in W1; multi-monitor placement comes with W5.
+        let Some(output) = self.output.clone() else { return };
+        let mut map = layer_map_for_output(&output);
+        if let Err(e) = map.map_layer(&LayerSurface::new(surface, namespace)) {
+            eprintln!("luneo-wm: layer surface refused: {e}");
+        }
+    }
+
+    fn new_popup(&mut self, _parent: WlrLayerSurface, popup: PopupSurface) {
+        self.unconstrain_popup(&popup);
+    }
+
+    fn layer_destroyed(&mut self, surface: WlrLayerSurface) {
+        let Some(output) = self.output.clone() else { return };
+        let mut map = layer_map_for_output(&output);
+        let found = map.layers().find(|l| l.layer_surface() == &surface).cloned();
+        if let Some(layer) = found {
+            map.unmap_layer(&layer);
+        }
+        drop(map);
+        self.focusable_layers.retain(|s| s != surface.wl_surface());
+        let keyboard = self.seat.get_keyboard().expect("seat keyboard");
+        if keyboard.current_focus().is_none_or(|f| f == *surface.wl_surface()) {
+            let back = self.active_window();
+            self.focus_window(back, SERIAL_COUNTER.next_serial());
+        }
+        self.arrange();
+        self.layer_focus();
+    }
+}
+
+impl ShmHandler for Wm {
+    fn shm_state(&self) -> &ShmState {
+        &self.shm_state
+    }
+}
+
+impl DmabufHandler for Wm {
+    fn dmabuf_state(&mut self) -> &mut DmabufState {
+        &mut self.dmabuf_state
+    }
+
+    fn dmabuf_imported(&mut self, _global: &DmabufGlobal, dmabuf: Dmabuf, notifier: ImportNotifier) {
+        let ok = self.backend.as_mut().is_some_and(|b| b.renderer().import_dmabuf(&dmabuf, None).is_ok());
+        if ok {
+            let _ = notifier.successful::<Wm>();
+        } else {
+            notifier.failed();
+        }
+    }
+}
+
+impl SeatHandler for Wm {
+    type KeyboardFocus = WlSurface;
+    type PointerFocus = WlSurface;
+    type TouchFocus = WlSurface;
+
+    fn seat_state(&mut self) -> &mut SeatState<Wm> {
+        &mut self.seat_state
+    }
+
+    fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
+        let client = focused.and_then(|s| self.dh.get_client(s.id()).ok());
+        set_data_device_focus(&self.dh, seat, client.clone());
+        set_primary_focus(&self.dh, seat, client);
+    }
+
+    fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
+        self.cursor = image;
+        crate::backend::apply_cursor(self);
+    }
+}
+
+impl SelectionHandler for Wm {
+    type SelectionUserData = ();
+}
+
+impl DataDeviceHandler for Wm {
+    fn data_device_state(&self) -> &DataDeviceState {
+        &self.data_device_state
+    }
+}
+
+impl ClientDndGrabHandler for Wm {}
+impl ServerDndGrabHandler for Wm {}
+
+impl PrimarySelectionHandler for Wm {
+    fn primary_selection_state(&self) -> &PrimarySelectionState {
+        &self.primary_selection_state
+    }
+}
+
+impl OutputHandler for Wm {}
+
+impl FractionalScaleHandler for Wm {
+    fn new_fractional_scale(&mut self, surface: WlSurface) {
+        self.send_scale(&surface);
+    }
+}
+
+impl Wm {
+    /// Tells a surface the output's scale (fractional and integer preferred scale): clients such
+    /// as luneod size their buffers only once they know it.
+    pub fn send_scale(&self, surface: &WlSurface) {
+        let Some(output) = &self.output else { return };
+        let scale = output.current_scale();
+        with_states(surface, |states| {
+            smithay::wayland::fractional_scale::with_fractional_scale(states, |fs| {
+                fs.set_preferred_scale(scale.fractional_scale())
+            });
+            smithay::wayland::compositor::send_surface_state(
+                surface,
+                states,
+                scale.integer_scale(),
+                smithay::utils::Transform::Normal,
+            );
+        });
+    }
+
+    /// After a scale change: every window and layer surface hears the new scale.
+    pub fn send_scale_all(&self) {
+        let Some(output) = &self.output else { return };
+        let mut surfaces: Vec<WlSurface> =
+            self.space.elements().filter_map(|w| w.toplevel().map(|t| t.wl_surface().clone())).collect();
+        surfaces.extend(layer_map_for_output(output).layers().map(|l| l.wl_surface().clone()));
+        for s in &surfaces {
+            self.send_scale(s);
+        }
+    }
+}
+
+delegate_compositor!(Wm);
+delegate_xdg_shell!(Wm);
+delegate_xdg_decoration!(Wm);
+delegate_layer_shell!(Wm);
+delegate_shm!(Wm);
+delegate_dmabuf!(Wm);
+delegate_seat!(Wm);
+delegate_data_device!(Wm);
+delegate_primary_selection!(Wm);
+delegate_output!(Wm);
+delegate_viewporter!(Wm);
+delegate_fractional_scale!(Wm);
+delegate_virtual_keyboard_manager!(Wm);
+
+/// Spawns a client of this compositor (`sh -c LINE`) with its Wayland display, outside any
+/// Hyprland session.
+pub fn spawn(socket: &str, line: &str) {
+    let mut cmd = std::process::Command::new("sh");
+    cmd.arg("-c").arg(line).env("WAYLAND_DISPLAY", socket).env("LUNEO_WM", "1");
+    cmd.env_remove("HYPRLAND_INSTANCE_SIGNATURE").env_remove("DISPLAY");
+    if let Err(e) = cmd.spawn() {
+        eprintln!("luneo-wm: cannot start {line:?}: {e}");
+    }
+}
+
+/// Inserts a freshly accepted client.
+pub fn insert_client(dh: &mut DisplayHandle, stream: std::os::unix::net::UnixStream) {
+    if let Err(e) = dh.insert_client(stream, Arc::new(ClientState::default())) {
+        eprintln!("luneo-wm: client refused: {e}");
+    }
+}

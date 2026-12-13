@@ -1,0 +1,172 @@
+#!/bin/sh
+# luneo-wm as a guest for tests: luneo's own compositor nested in a window on an invisible
+# headless monitor of the user's Hyprland, with a guest luneod inside (LUNEO_GUEST=1, own
+# config, state, Claude dir and a private session bus). Nothing appears on the user's screens and
+# its keyboard focus is its own.
+#
+#   scripts/wm-guest.sh start [WxH]     set it up (default 1600x900)
+#   scripts/wm-guest.sh run CMD…        run CMD inside luneo-wm (luneo, kitty, wtype …)
+#   scripts/wm-guest.sh shot FILE.png   screenshot of luneo-wm's output
+#   scripts/wm-guest.sh restart         restart luneo-wm and the guest luneod (after a build)
+#   scripts/wm-guest.sh log [N]         luneo-wm's log and the guest luneod's journal
+#   scripts/wm-guest.sh stop            tear everything down
+#
+# Uses target/release (build first). Files live in $XDG_RUNTIME_DIR/luneo-wm-guest; a test config
+# in its cfg/luneo.toml before `start` replaces the default written here. GUEST_ENV="A=1 B=2"
+# passes extra variables to the guest luneod.
+set -eu
+
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+BIN=$REPO/target/release
+G=${XDG_RUNTIME_DIR:?}/luneo-wm-guest
+OUT=LUNEO-TEST-wm
+SOCK=wayland-luneo-wm
+HOST_SIG=${HYPRLAND_INSTANCE_SIGNATURE:-}
+
+host() { HYPRLAND_INSTANCE_SIGNATURE=$HOST_SIG hyprctl "$@"; }
+
+guest_env() {
+    [ -f "$G/pid" ] || { echo "luneo-wm guest is not running (scripts/wm-guest.sh start)" >&2; exit 1; }
+    export WAYLAND_DISPLAY=$SOCK LUNEO_WM=1 PATH="$BIN:$PATH"
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=$G/bus" XDG_STATE_HOME="$G/state" LUNEO_CONFIG="$G/cfg/luneo.toml"
+    unset HYPRLAND_INSTANCE_SIGNATURE DISPLAY
+}
+
+start_wm() {
+    stop_wm
+    # A copy outside the repo, run from the guest folder: the user's luneod sends a window whose
+    # program or working folder lies in a project to that project's island.
+    cp "$BIN/luneo-wm" "$G/luneo-wm"
+    ws=$(cat "$G/ws")
+    # Placed by its app_id (a window rule), not by the exec rule: Hyprland's exec rule missed
+    # the winit window and put it on the user's active workspace.
+    r=$(host eval "hl.window_rule({ match = { class = \"^luneo-wm-guest\$\" }, name = \"luneo-wm-guest\", workspace = \"$ws silent\", float = true, size = { $(cat "$G/size" | tr x ,) }, move = { 0, 0 } })")
+    [ "$r" = ok ] || { echo "window rule refused: $r" >&2; exit 1; }
+    host dispatch "hl.dsp.exec_cmd(\"$G/run.sh\", { workspace = \"$ws silent\" })" >/dev/null
+    i=0
+    while [ ! -S "$XDG_RUNTIME_DIR/$SOCK" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    [ -S "$XDG_RUNTIME_DIR/$SOCK" ] || { echo "luneo-wm did not start (see $G/wm.log)" >&2; exit 1; }
+    # Its window must sit on the invisible monitor, never on the user's: end it at once if not.
+    i=0
+    while ! host clients -j | jq -e '.[] | select(.class == "luneo-wm-guest")' >/dev/null && [ $i -lt 30 ]; do
+        sleep 0.05; i=$((i + 1))
+    done
+    if host clients -j | jq -e '.[] | select(.class == "luneo-wm-guest") | select(.monitor != '"$(out_id)"')' >/dev/null; then
+        stop_wm
+        echo "the luneo-wm window landed on the user's screen: stopped" >&2
+        exit 1
+    fi
+}
+
+stop_wm() {
+    if [ -f "$G/pid" ]; then
+        kill "$(cat "$G/pid")" 2>/dev/null || true
+        i=0
+        while kill -0 "$(cat "$G/pid")" 2>/dev/null && [ $i -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
+        rm -f "$G/pid"
+    fi
+}
+
+out_id() { host monitors all -j | jq '[.[] | select(.name == "'$OUT'") | .id][0] // -1'; }
+
+start_luneod() {
+    systemctl --user stop luneo-wm-guest 2>/dev/null || true
+    systemctl --user reset-failed luneo-wm-guest 2>/dev/null || true
+    systemd-run --user --quiet --unit=luneo-wm-guest --collect -p Restart=no \
+        -E LUNEO_GUEST=1 -E LUNEO_WM=1 -E WAYLAND_DISPLAY=$SOCK -E HYPRLAND_INSTANCE_SIGNATURE= \
+        -E LUNEO_CONFIG="$G/cfg/luneo.toml" -E XDG_STATE_HOME="$G/state" \
+        -E CLAUDE_CONFIG_DIR="$G/claude" -E DBUS_SESSION_BUS_ADDRESS="unix:path=$G/bus" \
+        -E XDG_DATA_HOME="$G/share" \
+        $(for kv in ${GUEST_ENV:-}; do printf -- '-E %s ' "$kv"; done) \
+        "$BIN/luneod"
+    i=0
+    while [ ! -S "$XDG_RUNTIME_DIR/luneo-$SOCK.sock" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+}
+
+stop_all() {
+    systemctl --user stop luneo-wm-guest luneo-wm-guest-bus 2>/dev/null || true
+    stop_wm
+    if host monitors all -j | grep -q "\"$OUT\""; then
+        host output remove "$OUT" >/dev/null
+    fi
+    # The user's session environment must still point at the user's compositor.
+    if [ -f "$G/host_env" ]; then
+        . "$G/host_env"
+        if [ "$(systemctl --user show-environment | sed -n 's/^WAYLAND_DISPLAY=//p')" != "$H_WD" ]; then
+            echo "restoring the user's session environment" >&2
+            systemctl --user set-environment WAYLAND_DISPLAY="$H_WD" HYPRLAND_INSTANCE_SIGNATURE="$H_SIG"
+        fi
+    fi
+}
+
+case "${1:-}" in
+start)
+    [ -n "$HOST_SIG" ] || { echo "no HYPRLAND_INSTANCE_SIGNATURE" >&2; exit 1; }
+    [ -x "$BIN/luneo-wm" ] && [ -x "$BIN/luneod" ] || { echo "build first: cargo build --release --workspace" >&2; exit 1; }
+    stop_all
+    size=${2:-1600x900}
+    mkdir -p "$G/state" "$G/claude" "$G/cfg" "$G/share/luneo"
+    printf 'H_WD=%s\nH_SIG=%s\n' "${WAYLAND_DISPLAY:?}" "$HOST_SIG" > "$G/host_env"
+    for d in sounds emoji templates themes; do ln -sfn "$REPO/assets/$d" "$G/share/luneo/$d"; done
+    home_share=${XDG_DATA_HOME:-$HOME/.local/share}
+    for d in applications icons; do [ -d "$home_share/$d" ] && ln -sfn "$home_share/$d" "$G/share/$d"; done
+    if [ ! -f "$G/cfg/luneo.toml" ] || grep -q '^# wm-guest.sh default' "$G/cfg/luneo.toml"; then
+        printf '# wm-guest.sh default\n[theme]\napps = false\n\n[idle]\nenabled = false\n' > "$G/cfg/luneo.toml"
+    fi
+    layout=$(host devices -j | jq -r '[.keyboards[] | select(.main)][0].layout // "us"')
+
+    # The invisible monitor, right of everything with a gap the pointer never crosses.
+    right=$(host monitors all -j | jq '[.[] | select(.name != "'$OUT'") | .x + (.width / .scale)] | max | floor')
+    w=${size%x*}; h=${size#*x}
+    echo "$size" > "$G/size"
+    host output create headless "$OUT" >/dev/null
+    host eval "hl.monitor({ output = \"$OUT\", mode = \"${w}x${h}@60\", position = \"$((right + 2000))x0\", scale = 1 })" >/dev/null
+    i=0
+    while ! host monitors -j | jq -e '.[] | select(.name == "'$OUT'")' >/dev/null && [ $i -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
+    host monitors -j | jq -r '.[] | select(.name == "'$OUT'") | .activeWorkspace.id' > "$G/ws"
+
+    cat > "$G/run.sh" <<EOF
+#!/bin/sh
+unset HYPRLAND_INSTANCE_SIGNATURE DISPLAY
+echo \$\$ > "$G/pid"
+export XKB_DEFAULT_LAYOUT="$layout" LUNEO_WM_APP_ID=luneo-wm-guest
+cd "$G"
+exec "$G/luneo-wm" --socket $SOCK > "$G/wm.log" 2>&1
+EOF
+    chmod +x "$G/run.sh"
+    start_wm
+
+    systemctl --user stop luneo-wm-guest-bus 2>/dev/null || true
+    rm -f "$G/bus"
+    systemd-run --user --quiet --unit=luneo-wm-guest-bus --collect dbus-daemon --session --nofork --address="unix:path=$G/bus"
+    i=0
+    while [ ! -S "$G/bus" ] && [ $i -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
+    start_luneod
+    echo "luneo-wm guest: WAYLAND_DISPLAY=$SOCK on $OUT; files in $G"
+    ;;
+run)
+    shift
+    guest_env
+    exec "$@"
+    ;;
+shot)
+    [ -f "$G/pid" ] || { echo "not running" >&2; exit 1; }
+    grim -o "$OUT" "${2:?file}"
+    ;;
+restart)
+    [ -f "$G/run.sh" ] || { echo "start first" >&2; exit 1; }
+    start_wm
+    start_luneod
+    ;;
+log)
+    tail -n "${2:-40}" "$G/wm.log" 2>/dev/null || true
+    journalctl --user -u luneo-wm-guest --no-pager -n "${2:-40}"
+    ;;
+stop)
+    stop_all
+    ;;
+*)
+    sed -n '2,16p' "$0"
+    exit 2
+    ;;
+esac
