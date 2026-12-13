@@ -84,6 +84,18 @@ pub fn peer_program(app: &App, client: u64) -> Option<String> {
     program_of(c.stream.as_raw_fd())
 }
 
+/// The process id behind a client, as the kernel reports it.
+pub fn peer_pid(app: &App, client: u64) -> Option<i32> {
+    let c = app.core.ipc.as_ref()?.clients.get(&client)?;
+    let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: getsockopt into a local ucred of the given size.
+    let r = unsafe {
+        libc::getsockopt(c.stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, &mut cred as *mut _ as *mut libc::c_void, &mut len)
+    };
+    (r == 0 && cred.pid > 0).then_some(cred.pid)
+}
+
 fn program_of(fd: std::os::fd::RawFd) -> Option<String> {
     let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;

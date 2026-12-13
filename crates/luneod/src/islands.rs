@@ -8,7 +8,8 @@
 //! An island is named after its project: the folder under ~/projects its terminals (and Claude
 //! Code sessions) work in. A new window whose project has an island elsewhere on its monitor goes
 //! there; a project with no island yet gets a new one when the current island belongs to another
-//! project.
+//! project. Any other window opened from a window (its process, or an agent's start through luneo)
+//! joins that window's island (crate::islelinks).
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -195,12 +196,23 @@ pub fn window_opened(app: &mut App, data: &str) {
 }
 
 fn route(app: &mut App, addr: &str) {
-    let Some(h) = app.core.hypr.as_ref().filter(|h| h.connected) else { return };
-    let Ok(clients) = h.clients() else { return };
+    let Some(clients) = app.core.hypr.as_ref().filter(|h| h.connected).and_then(|h| h.clients().ok()) else { return };
     let Some(c) = clients.iter().find(|c| c.address == addr) else { return };
-    if c.floating || c.pid <= 0 || c.workspace.id <= 0 || !crate::launch::is_terminal(&c.class) {
+    // Where it came from (a line to that window, crate::islelinks).
+    let from = crate::islelinks::opened(app, &clients, addr);
+    if c.pid <= 0 || c.workspace.id <= 0 {
         return;
     }
+    if c.floating || !crate::launch::is_terminal(&c.class) {
+        // A window opened from another one joins that window's island.
+        let ws = from.and_then(|f| clients.iter().find(|o| o.address == f)).map(|o| o.workspace.id).filter(|&w| w > 0 && w != c.workspace.id);
+        if let Some(id) = ws {
+            move_to(app, addr, id);
+        }
+        crate::islecanvas::changed(app);
+        return;
+    }
+    crate::islecanvas::changed(app);
     let kids = crate::launch::children();
     let Some(proj) = crate::launch::identity(&kids, c.pid).as_deref().and_then(project) else { return };
     let mon = c.monitor;
@@ -220,13 +232,17 @@ fn route(app: &mut App, addr: &str) {
     let mut target = idents.iter().filter(|(_, v)| name(v.iter().map(String::as_str)).as_deref() == Some(proj.as_str())).map(|(id, _)| *id).min();
     if target.is_none() && here.is_some() {
         // The current island is another project's: this one gets a new island.
-        let monitor = h.model.monitors.iter().find(|m| m.id == mon).map(|m| m.name.clone());
+        let monitor = app.core.hypr.as_ref().and_then(|h| h.model.monitors.iter().find(|m| m.id == mon).map(|m| m.name.clone()));
         target = monitor.and_then(|m| crate::wsmap::free_id(app, &m));
     }
     let Some(id) = target else { return };
     if id == c.workspace.id {
         return;
     }
+    move_to(app, addr, id);
+}
+
+fn move_to(app: &App, addr: &str, id: i64) {
     let lua = format!("hl.dsp.window.move({{ workspace = \"{id}\", follow = true, window = \"address:{addr}\" }})");
     if let Some(h) = app.core.hypr.as_ref()
         && let Err(e) = h.dispatch(&lua)

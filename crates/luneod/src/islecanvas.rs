@@ -53,6 +53,8 @@ pub struct State {
     t0: Option<Instant>,
     /// Horizon chips shown: text, colour kind and what a click does.
     chips: HashMap<Role, Chip>,
+    /// Lines between windows: origins and agents at work (crate::islelinks).
+    pub links: crate::islelinks::Links,
     /// The note being written in place (crate::islenote).
     pub edit: Option<crate::islenote::Edit>,
     /// Perf check: paint_all runs, their total time (µs), canvas commits.
@@ -132,6 +134,7 @@ pub struct Scene {
     pub wins: Vec<Win>,
     pub notes: Vec<Note>,
     pub list: Option<List>,
+    pub links: Vec<crate::islelinks::Link>,
 }
 
 impl Scene {
@@ -153,6 +156,7 @@ impl Scene {
         if let Some(l) = &self.list {
             (&l.title, &l.items).hash(&mut h);
         }
+        self.links.hash(&mut h);
         breathe.hash(&mut h);
         h.finish()
     }
@@ -423,7 +427,9 @@ pub fn scene(app: &mut App, clients: &[crate::hypr::Client], ws: i64, pos: &dyn 
     let git = git_of(app, &name);
     let n = notes_of(app, &key);
     let key = if name.is_empty() { format!("#{ws}") } else { name.clone() };
-    Scene { name, key, git, wins, notes: n.notes, list: n.list }
+    let addrs: Vec<&str> = wins.iter().map(|w| w.addr.as_str()).collect();
+    let links = crate::islelinks::among(app, clients, &addrs);
+    Scene { name, key, git, wins, notes: n.notes, list: n.list, links }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -438,23 +444,23 @@ pub(crate) fn font(t: &crate::theme::Theme, px: f32, strong: bool) -> luneo_rend
 pub fn draw(c: &mut Canvas, t: &crate::theme::Theme, sc: &Scene, map: &dyn Fn(f32, f32) -> (f32, f32), s: f32, breathe: f32, screen: (f32, f32)) -> Hits {
     let mut hits = Hits::default();
     let tiled: Vec<&Win> = sc.wins.iter().filter(|w| !w.floating).collect();
-    // Path through the windows in the order they came.
-    let mut ordered = tiled.clone();
-    ordered.sort_by_key(|w| w.order);
-    for pair in ordered.windows(2) {
-        let (a, b) = (pair[0], pair[1]);
+    // Lines: a window to the one it came from (dotted, faint), an agent to the window it works in
+    // (denser and bright). They run centre to centre under the windows, seen between them.
+    for l in &sc.links {
+        let (Some(a), Some(b)) = (tiled.iter().find(|w| w.addr == l.from), tiled.iter().find(|w| w.addr == l.to)) else { continue };
         let (ax, ay) = (a.x + a.w / 2.0, a.y + a.h / 2.0);
         let (bx, by) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
-        let (qx, qy) = ((ax + bx) / 2.0, (ay + by) / 2.0 - 220.0);
+        let (qx, qy) = ((ax + bx) / 2.0, (ay + by) / 2.0 - 160.0);
         let len = ((bx - ax).powi(2) + (by - ay).powi(2)).sqrt() * 1.1;
-        let n = (len / 26.0).ceil().max(2.0) as usize;
+        let (step, r, col) = if l.work { (14.0, 3.2, Rgba(BLUE.0, BLUE.1, BLUE.2, 220)) } else { (26.0, 2.6, Rgba(230, 142, 13, 90)) };
+        let n = (len / step).ceil().max(2.0) as usize;
         for i in 0..=n {
             let u = i as f32 / n as f32;
             let x = (1.0 - u).powi(2) * ax + 2.0 * u * (1.0 - u) * qx + u * u * bx;
             let y = (1.0 - u).powi(2) * ay + 2.0 * u * (1.0 - u) * qy + u * u * by;
             let (sx, sy) = map(x, y);
-            let r = (2.6 * s).max(1.0);
-            c.rrect(sx - r, sy - r, 2.0 * r, 2.0 * r, r, Rgba(230, 142, 13, 80));
+            let r = (r * s).max(1.0);
+            c.rrect(sx - r, sy - r, 2.0 * r, 2.0 * r, r, col);
         }
     }
     // Glow under agents' windows.
@@ -1051,6 +1057,7 @@ pub fn state(app: &App) -> Json {
         "run_ms": app.ui.canvas.run_us / 1000,
         "commits": app.ui.canvas.commits,
         "details": app.ui.canvas.details.is_some(),
+        "links": app.ui.canvas.links.state(),
         "git": app.ui.canvas.git.iter().map(|(k, (_, g))| (k.clone(), json!(g.as_ref().map(git_text)))).collect::<serde_json::Map<_, _>>(),
         "notes": app.ui.canvas.notes.as_ref().map(|n| n.iter().map(|(k, v)| (k.clone(), json!({ "notes": v.notes.len(), "list": v.list.as_ref().map(|l| l.items.len()) }))).collect::<serde_json::Map<_, _>>()),
     })
