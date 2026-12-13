@@ -238,6 +238,26 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
         push("browser-color", "Root helpers", "Browser colour", "Chrome follows luneo's theme colour", opt(browser), if browser { String::new() } else { "comes with the package (or sudo scripts/install-browser-helper.sh)".into() }, None);
     }
 
+    // Secrets (B-120 API keys, B-116 WhatsApp store key): report only.
+    let (level, detail) = keyring_state();
+    push("keyring", "Secrets", "Keyring (Secret Service)", "AI provider keys and the key of the WhatsApp store", level, detail, Some("gnome-keyring"));
+    if Path::new("/etc/pam.d/greetd").is_file() && has("gnome-keyring-daemon") {
+        let pam = std::fs::read_to_string("/etc/pam.d/greetd").is_ok_and(|t| t.lines().any(|l| !l.trim_start().starts_with('#') && l.contains("pam_gnome_keyring.so")));
+        push("keyring-pam", "Secrets", "Keyring unlocked at login", "the keyring opens with your login password", opt(pam), if pam { "pam_gnome_keyring in /etc/pam.d/greetd".into() } else { "sudo scripts/install-keyring-pam.sh (the keyring password must equal the login password)".into() }, None);
+    }
+    if let Some(st) = daemon.and_then(|d| d.pointer("/whatsapp")).filter(|w| w["enabled"] == true).and_then(|w| w.get("store")).filter(|s| s.is_object()) {
+        let (level, detail) = if st["locked"] == true {
+            (Level::Warn, "encrypted, but the keyring is locked or lost the key: WhatsApp waits for it".to_string())
+        } else if st["encrypted"] == true {
+            (Level::Ok, "encrypted, key in the keyring".to_string())
+        } else if st["on_disk"] == true {
+            (Level::Warn, format!("not encrypted (keyring {}): encrypted at the next start once a keyring is unlocked", st["keyring"].as_str().unwrap_or("?")))
+        } else {
+            (Level::Ok, "nothing stored".to_string())
+        };
+        push("whatsapp-store", "Secrets", "WhatsApp store", "luneo's copy of your chats, encrypted with a key from the keyring", level, detail, None);
+    }
+
     // Programs that take a role luneod plays.
     let procs = running();
     for (bin, role) in RIVALS {
@@ -246,6 +266,27 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
         }
     }
     v
+}
+
+/// The Secret Service on the session bus: running (never activated by this check), its default keyring and
+/// whether that is unlocked.
+fn keyring_state() -> (Level, String) {
+    let busctl = |args: &[&str]| {
+        Command::new("busctl").arg("--user").args(args).stderr(Stdio::null()).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    };
+    // `list` shows running names with their pid and activatable ones with "-" (no activation).
+    let list = busctl(&["--no-legend", "--no-pager", "list"]).unwrap_or_default();
+    let row = list.lines().find(|l| l.split_whitespace().next() == Some("org.freedesktop.secrets"));
+    let running = row.is_some_and(|l| l.split_whitespace().nth(1).is_some_and(|p| p != "-"));
+    if !running {
+        let how = if row.is_some() { "installed, not running yet (starts on first use; unlocked only by your login)" } else { "none: install gnome-keyring (or KeePassXC, oo7); API keys and the WhatsApp store key need one" };
+        return (Level::Optional, how.into());
+    }
+    match busctl(&["get-property", "org.freedesktop.secrets", "/org/freedesktop/secrets/aliases/default", "org.freedesktop.Secret.Collection", "Locked"]) {
+        Some(v) if v == "b false" => (Level::Ok, "running, default keyring unlocked".into()),
+        Some(_) => (Level::Warn, "running, default keyring locked: unlock it (or log in with pam_gnome_keyring)".into()),
+        None => (Level::Warn, "running, but no default keyring".into()),
+    }
 }
 
 /// The operator user from tailscaled's prefs (local API on its socket), if it answers.

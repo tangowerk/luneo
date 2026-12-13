@@ -62,6 +62,8 @@ class Fake:
             self.save({"locked": False, "default": True, "items": {}})
         conn.register_object(BASE, IFACE["org.freedesktop.Secret.Service"], self.call, None, None)
         conn.register_object(COLL, IFACE["org.freedesktop.Secret.Collection"], self.call, self.prop, None)
+        # gnome-keyring also serves the default collection under its alias path.
+        conn.register_object(BASE + "/aliases/default", IFACE["org.freedesktop.Secret.Collection"], self.call, self.prop, None)
         for k in self.load()["items"]:
             self.reg_item(k)
 
