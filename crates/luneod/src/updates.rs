@@ -49,7 +49,7 @@ const PAGE_FRESH: u64 = 15 * 60;
 const HELPERS: [&str; 2] = ["yay", "paru"];
 pub const NEWS_URL: &str = "https://archlinux.org/news/";
 
-#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Pkg {
     pub name: String,
     pub old: String,
@@ -59,7 +59,7 @@ pub struct Pkg {
 }
 
 /// Which update runs in a terminal.
-#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Run {
     System,
@@ -87,18 +87,24 @@ pub struct State {
     /// Packages updated since boot that want a restart (kernel, systemd, mesa, Hyprland …).
     pub restart: Vec<String>,
     resumed_at: Option<u64>,
+    /// The job timer is armed.
+    watching: bool,
     loaded: bool,
     file: Saved,
 }
 
 /// A started update, tracked by the files its script writes (the terminal's pid says nothing:
-/// single-instance terminals hand the window to a server and exit at once).
+/// single-instance terminals hand the window to a server and exit at once). Saved in
+/// updates.json, so a luneod restart mid-update still refuses a second start and sees the end.
+#[derive(Serialize, Deserialize, Clone, Debug)]
 struct Job {
     run: Run,
     before: Vec<Pkg>,
     status: PathBuf,
     pid: PathBuf,
     started: u64,
+    /// The boot it ran in (a job from an earlier boot is over).
+    boot: String,
 }
 
 /// `~/.local/state/luneo/updates.json`.
@@ -113,6 +119,8 @@ struct Saved {
     /// Restart hint and the boot it belongs to.
     restart: Vec<String>,
     boot: String,
+    /// The running update.
+    job: Option<Job>,
 }
 
 fn state_file() -> PathBuf {
@@ -131,8 +139,24 @@ fn load_file(app: &mut App) {
     u.loaded = true;
     u.file = std::fs::read(state_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     u.checked = u.file.checked;
-    if u.file.boot == boot_id() {
+    let boot = boot_id();
+    if u.file.boot == boot {
         u.restart = u.file.restart.clone();
+    }
+    // A job from before a luneod restart: watch it on (its terminal lives in its own scope).
+    match u.file.job.take() {
+        Some(j) if j.boot == boot => {
+            if unix_now().saturating_sub(j.started) < RUN_STALE_S {
+                u.running = Some(j.run);
+            }
+            u.job = Some(j);
+            watch_job(app);
+        }
+        Some(j) => {
+            let _ = std::fs::remove_file(&j.status);
+            let _ = std::fs::remove_file(&j.pid);
+        }
+        None => {}
     }
 }
 
@@ -141,6 +165,7 @@ fn save(app: &mut App) {
     u.file.checked = u.checked;
     u.file.restart = u.restart.clone();
     u.file.boot = boot_id();
+    u.file.job = u.job.clone();
     let path = state_file();
     if let Some(d) = path.parent() {
         let _ = std::fs::create_dir_all(d);
@@ -254,6 +279,30 @@ fn limited(cmd: &str) -> Command {
     }
 }
 
+/// A `db.lck` left in our private database copy (a checkupdates killed by `timeout -k` leaves
+/// pacman's lock behind, and every later check would fail on it): removed when no process uses
+/// that copy.
+fn clear_stale_lock(db: &std::path::Path) {
+    let lck = db.join("db.lck");
+    if !lck.exists() {
+        return;
+    }
+    let needle = db.to_string_lossy().into_owned();
+    if !in_use(&needle) {
+        eprintln!("luneod: removing a stale {}", lck.display());
+        let _ = std::fs::remove_file(&lck);
+    }
+}
+
+/// Some process's command line or environment names `path` (checkupdates passes it as
+/// CHECKUPDATES_DB and pacman as --dbpath/--root below it).
+fn in_use(path: &str) -> bool {
+    let Ok(rd) = std::fs::read_dir("/proc") else { return true };
+    rd.flatten().filter(|e| e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit())).any(|e| {
+        ["cmdline", "environ"].iter().any(|f| std::fs::read(e.path().join(f)).is_ok_and(|b| String::from_utf8_lossy(&b).contains(path)))
+    })
+}
+
 /// Exit code 124: `timeout` ended it.
 fn timed_out(o: &std::process::Output) -> bool {
     matches!(o.status.code(), Some(124 | 137))
@@ -284,6 +333,7 @@ fn run_check(aur: Option<&'static str>) -> Found {
     } else {
         let db = cache_db();
         let _ = std::fs::create_dir_all(&db);
+        clear_stale_lock(&db);
         let out = limited("checkupdates").arg("--nocolor").env("CHECKUPDATES_DB", &db).stdin(Stdio::null()).output();
         match out {
             Err(e) => Err(format!("checkupdates: {e}")),
@@ -526,9 +576,10 @@ fn tick(app: &mut App) {
 // Running the update
 
 /// The files a running update's script writes: its exit code, and its shell's pid at the start.
-fn job_files() -> (PathBuf, PathBuf) {
+/// Per job (a stale job's late write never lands in a newer job's files).
+fn job_files(id: &str) -> (PathBuf, PathBuf) {
     let rt = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    let base = format!("luneo-update-{}", std::process::id());
+    let base = format!("luneo-update-{id}");
     (rt.join(format!("{base}.status")), rt.join(format!("{base}.pid")))
 }
 
@@ -607,7 +658,9 @@ pub fn ready(app: &mut App, run: Run) -> Result<&'static str, String> {
 /// Opens the terminal with the update. Err: why not (shown as a note).
 pub fn run(app: &mut App, run: Run) -> Result<(), String> {
     let h = ready(app, run)?;
-    let (status, pid) = job_files();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let id = format!("{}-{:x}{:08x}", std::process::id(), now.as_secs(), now.subsec_nanos());
+    let (status, pid) = job_files(&id);
     let _ = std::fs::remove_file(&status);
     let _ = std::fs::remove_file(&pid);
     let term = crate::spawn::terminal_argv(&["sh".into(), "-c".into(), script(run, h, &status, &pid)]);
@@ -615,11 +668,10 @@ pub fn run(app: &mut App, run: Run) -> Result<(), String> {
     let argv = if crate::spawn::uwsm() {
         crate::spawn::session_argv(&term)
     } else if crate::spawn::has("systemd-run") {
-        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
         // No `$` expansion by systemd-run (it turned the script's `$$` into `$`).
         let mut v: Vec<String> =
             ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--expand-environment=no"].iter().map(|s| s.to_string()).collect();
-        v.push(format!("--unit=app-luneo-update-{nonce:08x}"));
+        v.push(format!("--unit=app-luneo-update-{id}"));
         v.push("--".into());
         v.extend(term);
         v
@@ -633,18 +685,30 @@ pub fn run(app: &mut App, run: Run) -> Result<(), String> {
     // The terminal's own exit says nothing (single-instance terminals exit at once): the
     // script's files tell when the update ends.
     crate::spawn::spawn(app, &argv, None)?;
-    let had_job = app.core.updates.job.is_some();
-    app.core.updates.job = Some(Job { run, before, status, pid, started: unix_now() });
+    app.core.updates.job = Some(Job { run, before, status, pid, started: unix_now(), boot: boot_id() });
     app.core.updates.running = Some(run);
-    if !had_job {
-        let r = app.handle().insert_source(Timer::from_duration(RUN_POLL), |_, _, app: &mut App| {
-            if poll_job(app) { TimeoutAction::ToDuration(RUN_POLL) } else { TimeoutAction::Drop }
-        });
-        if let Err(e) = r {
-            eprintln!("luneod: update not watched: {e}");
-        }
-    }
+    save(app);
+    watch_job(app);
     Ok(())
+}
+
+/// Arms the job timer (once).
+fn watch_job(app: &mut App) {
+    if app.core.updates.watching {
+        return;
+    }
+    let r = app.handle().insert_source(Timer::from_duration(RUN_POLL), |_, _, app: &mut App| {
+        if poll_job(app) {
+            TimeoutAction::ToDuration(RUN_POLL)
+        } else {
+            app.core.updates.watching = false;
+            TimeoutAction::Drop
+        }
+    });
+    match r {
+        Ok(_) => app.core.updates.watching = true,
+        Err(e) => eprintln!("luneod: update not watched: {e}"),
+    }
 }
 
 /// What the script's files say about a job.
@@ -864,5 +928,34 @@ mod tests {
     fn hung_checks_are_given_up() {
         assert!(!hung(1000, 1000 + CHECK_TIMEOUT_S));
         assert!(hung(1000, 1000 + CHECK_TIMEOUT_S * 3));
+    }
+}
+
+#[cfg(test)]
+mod job_tests {
+    use super::*;
+
+    #[test]
+    fn per_job_files_and_a_saved_job() {
+        let (a, ap) = job_files("1-a");
+        let (b, _) = job_files("1-b");
+        assert_ne!(a, b, "a stale job never writes into a newer job's status");
+        assert!(a.to_string_lossy().ends_with("luneo-update-1-a.status") && ap.to_string_lossy().ends_with("luneo-update-1-a.pid"));
+        let j = Job { run: Run::System, before: Vec::new(), status: a, pid: ap, started: 7, boot: "b".into() };
+        let saved = Saved { job: Some(j), ..Default::default() };
+        let back: Saved = serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        let j = back.job.expect("job survives a luneod restart");
+        assert_eq!((j.run, j.started, j.boot.as_str()), (Run::System, 7, "b"));
+    }
+
+    #[test]
+    fn stale_lock_only_when_unused() {
+        let rt = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let dir = rt.join(format!("luneo-lck-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("db.lck"), "").unwrap();
+        clear_stale_lock(&dir);
+        assert!(!dir.join("db.lck").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
