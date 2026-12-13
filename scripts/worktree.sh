@@ -97,13 +97,16 @@ start)
     # A script, so the command line is not quoted through Hyprland's exec.
     run=$dir/target/.worker-start.sh
     mkdir -p "$dir/target"
+    # Absolute path: programs Hyprland starts don't have ~/.local/bin on PATH.
+    claude=$(command -v claude) || { echo "claude not found on PATH" >&2; exit 1; }
     {
         echo '#!/bin/sh'
         printf 'cd %s\n' "$dir"
+        printf 'export PATH=%s\n' "$PATH"
         if [ -n "$prompt" ]; then
-            printf "exec claude -n luneo-%s --permission-mode auto '%s'\n" "$lane" "$prompt"
+            printf "exec %s -n luneo-%s --permission-mode auto '%s'\n" "$claude" "$lane" "$prompt"
         else
-            printf 'exec claude -n luneo-%s --permission-mode auto\n' "$lane"
+            printf 'exec %s -n luneo-%s --permission-mode auto\n' "$claude" "$lane"
         fi
     } > "$run"
     chmod +x "$run"
