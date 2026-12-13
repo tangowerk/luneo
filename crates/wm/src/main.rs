@@ -20,6 +20,7 @@ mod state;
 mod udev;
 mod vptr;
 mod world;
+mod worldsurf;
 
 use std::io::Write;
 use std::time::Duration;

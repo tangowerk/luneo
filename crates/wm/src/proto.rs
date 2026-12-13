@@ -65,7 +65,7 @@ impl Proto {
         D: GlobalDispatch<LuneoWmV1, ()> + Dispatch<LuneoWmV1, ()> + 'static,
     {
         // Open to every client for now (tests use luneo-wm msg); limited to luneod with W5.
-        Proto { global: dh.create_global::<D, LuneoWmV1, ()>(2, ()), clients: Vec::new(), scheduled: false }
+        Proto { global: dh.create_global::<D, LuneoWmV1, ()>(3, ()), clients: Vec::new(), scheduled: false }
     }
 }
 
@@ -208,8 +208,7 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
         use luneo_wm_v1::Request as R;
         match request {
             R::Destroy => {}
-            // Offered from version 3 on (W3, world surfaces).
-            R::GetWorldSurface { .. } => {}
+            R::GetWorldSurface { id, surface } => crate::worldsurf::create(wm, id, surface, _init),
             R::FocusWindow { window } => {
                 if wm.map.is_some() {
                     crate::map::land(wm, Some(window));

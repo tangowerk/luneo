@@ -45,11 +45,13 @@ impl Wm {
             });
         }
         in_layer(Layer::Overlay).or_else(|| in_layer(Layer::Top)).or_else(|| {
-            self.space
-                .element_under(pos)
-                .and_then(|(w, loc)| {
-                    w.surface_under(pos - loc.to_f64(), WindowSurfaceType::ALL).map(|(s, l)| (s, (l + loc).to_f64()))
+            crate::worldsurf::under(self, pos, true)
+                .or_else(|| {
+                    self.space.element_under(pos).and_then(|(w, loc)| {
+                        w.surface_under(pos - loc.to_f64(), WindowSurfaceType::ALL).map(|(s, l)| (s, (l + loc).to_f64()))
+                    })
                 })
+                .or_else(|| crate::worldsurf::under(self, pos, false))
                 .or_else(|| in_layer(Layer::Bottom))
                 .or_else(|| in_layer(Layer::Background))
         })

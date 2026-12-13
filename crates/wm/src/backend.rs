@@ -155,6 +155,7 @@ smithay::backend::renderer::element::render_elements! {
     Surface=WaylandSurfaceRenderElement<GlesRenderer>,
     Scaled=RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>,
     Solid=SolidColorRenderElement,
+    Tiled=crate::worldsurf::Tile,
 }
 
 /// Renders the output if anything changed, then lets the clients draw their next frame. During a
@@ -193,14 +194,20 @@ pub fn render(wm: &mut Wm) {
     } else {
         None
     };
-    let map_elems = if split_elems.is_none() && (zoomed || wm.fullscreen_shown().is_some()) {
+    let fullscreen = wm.fullscreen_shown().is_some();
+    let map_elems = if split_elems.is_none() && (zoomed || fullscreen || !wm.world.is_empty()) {
         let Some(b) = wm.backend.as_mut() else { return };
         let renderer: *mut GlesRenderer = b.gfx.renderer();
         let bg = b.fs_bg.clone();
-        // SAFETY: the renderer lives in wm.backend, which map_elements and fullscreen_elements
-        // don't touch.
+        // SAFETY: the renderer lives in wm.backend, which the element builders don't touch.
         let renderer = unsafe { &mut *renderer };
-        Some(if zoomed { map_elements(wm, renderer) } else { fullscreen_elements(wm, renderer, bg) })
+        Some(if zoomed {
+            map_elements(wm, renderer)
+        } else if fullscreen {
+            fullscreen_elements(wm, renderer, bg)
+        } else {
+            world_elements(wm, renderer)
+        })
     } else {
         None
     };
@@ -327,35 +334,68 @@ pub fn fullscreen_elements(wm: &mut Wm, renderer: &mut GlesRenderer, bg: Id) -> 
     out
 }
 
-/// What the map shows, front to back: top layers, a window being carried, the windows small and
-/// live, a card under each island, bottom layers.
+/// Layer surfaces' elements, front to back: (overlay and top, bottom and background).
+fn layer_elements(output: &Output, renderer: &mut GlesRenderer, os: f64) -> (Vec<MapElement>, Vec<MapElement>) {
+    // The layer map is a lock: take the layer elements, then let go of it (zone() and
+    // to_screen() take it again).
+    let layers = layer_map_for_output(output);
+    let mut collect = |which: &[Layer]| {
+        let mut v: Vec<MapElement> = Vec::new();
+        for &l in which {
+            for layer in layers.layers_on(l).rev() {
+                let Some(geo) = layers.layer_geometry(layer) else { continue };
+                let loc = geo.loc.to_physical_precise_round(os);
+                v.extend(
+                    layer
+                        .render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(renderer, loc, UScale::from(os), 1.0)
+                        .into_iter()
+                        .map(MapElement::from),
+                );
+            }
+        }
+        v
+    };
+    (collect(&[Layer::Overlay, Layer::Top]), collect(&[Layer::Bottom, Layer::Background]))
+}
+
+/// The desktop with world surfaces (W3), front to back: top layers, world surfaces above the
+/// windows, the windows, those below, the sky, bottom layers. Windows and world surfaces share
+/// the output's integer place in the world, so they move together pixel-exact.
+fn world_elements(wm: &mut Wm, renderer: &mut GlesRenderer) -> Vec<MapElement> {
+    let Some(output) = wm.output.clone() else { return Vec::new() };
+    let os = output.current_scale().fractional_scale();
+    let Some(out_geo) = wm.space.output_geometry(&output) else { return Vec::new() };
+    let (top, bottom) = layer_elements(&output, renderer, os);
+    let (above, below, sky) = crate::worldsurf::elements(wm, renderer, &output, crate::worldsurf::Proj::Rest(out_geo.loc));
+    let mut out = top;
+    out.extend(above);
+    for window in wm.space.elements().rev() {
+        let Some(loc) = wm.space.element_location(window) else { continue };
+        let at = (loc - window.geometry().loc - out_geo.loc).to_physical_precise_round(os);
+        out.extend(
+            window
+                .render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(renderer, at, UScale::from(os), 1.0)
+                .into_iter()
+                .map(MapElement::from),
+        );
+    }
+    out.extend(below);
+    out.extend(sky);
+    out.extend(bottom);
+    out
+}
+
+/// What the map shows, front to back: top layers, a window being carried, world surfaces above
+/// the windows, the windows small and live, those below, a card under each island, the sky,
+/// bottom layers.
 pub fn map_elements(wm: &mut Wm, renderer: &mut GlesRenderer) -> Vec<MapElement> {
     let Some(output) = wm.output.clone() else { return Vec::new() };
     let os = output.current_scale().fractional_scale();
     let zoom = wm.camera.view.zoom;
     let mut out: Vec<MapElement> = Vec::new();
-    // The layer map is a lock: take the layer elements first, then let go of it (zone() and
-    // to_screen() take it again).
-    let (top, bottom) = {
-        let layers = layer_map_for_output(&output);
-        let mut collect = |which: &[Layer]| {
-            let mut v: Vec<MapElement> = Vec::new();
-            for &l in which {
-                for layer in layers.layers_on(l).rev() {
-                    let Some(geo) = layers.layer_geometry(layer) else { continue };
-                    let loc = geo.loc.to_physical_precise_round(os);
-                    v.extend(
-                        layer
-                            .render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(renderer, loc, UScale::from(os), 1.0)
-                            .into_iter()
-                            .map(MapElement::from),
-                    );
-                }
-            }
-            v
-        };
-        (collect(&[Layer::Overlay, Layer::Top]), collect(&[Layer::Bottom, Layer::Background]))
-    };
+    let (top, bottom) = layer_elements(&output, renderer, os);
+    let origin = crate::map::to_world(wm, Point::from((0.0, 0.0)));
+    let (above, below, sky) = crate::worldsurf::elements(wm, renderer, &output, crate::worldsurf::Proj::Map { zoom, origin });
     out.extend(top);
     let phys = |p: Point<f64, Logical>| Point::<i32, Physical>::from(((p.x * os).round() as i32, (p.y * os).round() as i32));
     let drag = wm.map.as_ref().and_then(|m| m.drag.as_ref()).filter(|d| d.moved).and_then(|d| d.win.map(|w| (w, d.grab)));
@@ -366,6 +406,7 @@ pub fn map_elements(wm: &mut Wm, renderer: &mut GlesRenderer) -> Vec<MapElement>
             out.extend(scaled(w.window.render_elements(renderer, at, UScale::from(os), 0.9), at, zoom));
         }
     }
+    out.extend(above);
     for window in wm.space.elements().rev() {
         if drag.is_some_and(|(id, _)| wm.win(id).is_some_and(|w| &w.window == window)) {
             continue;
@@ -375,6 +416,7 @@ pub fn map_elements(wm: &mut Wm, renderer: &mut GlesRenderer) -> Vec<MapElement>
         let at = phys(crate::map::to_screen(wm, world));
         out.extend(scaled(window.render_elements(renderer, at, UScale::from(os), 1.0), at, zoom));
     }
+    out.extend(below);
     if wm.map.is_some() {
         let pad = crate::map::CARD_PAD;
         let selected = wm.map.as_ref().map_or(0, |m| m.selected);
@@ -389,6 +431,7 @@ pub fn map_elements(wm: &mut Wm, renderer: &mut GlesRenderer) -> Vec<MapElement>
             out.push(MapElement::from(SolidColorRenderElement::new(id, rect, CommitCounter::default(), color, Kind::Unspecified)));
         }
     }
+    out.extend(sky);
     out.extend(bottom);
     out
 }
@@ -417,6 +460,7 @@ fn send_frames(wm: &mut Wm) {
         };
         window.send_frame(&output, now, throttle, |_, _| seen.then(|| output.clone()));
     }
+    crate::worldsurf::send_frames(wm, &output, now, view, all);
     let map = layer_map_for_output(&output);
     for layer in map.layers() {
         layer.send_frame(&output, now, throttle, |_, _| Some(output.clone()));

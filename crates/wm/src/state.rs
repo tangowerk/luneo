@@ -128,6 +128,8 @@ pub struct Wm {
     pub held: Option<u32>,
     /// Modifiers held for pointer bindings by a test (luneo_wm_v1.test_mods).
     pub test_mods: u32,
+    /// luneod's surfaces in the world (W3).
+    pub world: crate::worldsurf::World,
 
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
@@ -199,6 +201,7 @@ impl Wm {
             drag: None,
             held: None,
             test_mods: 0,
+            world: Default::default(),
             compositor_state: CompositorState::new::<Wm>(&dh),
             xdg_shell_state: XdgShellState::new::<Wm>(&dh),
             xdg_decoration_state: XdgDecorationState::new::<Wm>(&dh),
@@ -849,6 +852,7 @@ impl Wm {
         for s in &self.screens {
             surfaces.extend(layer_map_for_output(&s.output).layers().map(|l| l.wl_surface().clone()));
         }
+        surfaces.extend(crate::worldsurf::surfaces(self));
         for s in &surfaces {
             self.send_scale(s);
         }
