@@ -4,8 +4,9 @@
 //! Runs at every luneod start, on any compositor, before the config is parsed. Idempotent: an
 //! entry the target already has (output by name, rule by name, a key of `[input]`/`[look]`) is
 //! never touched, and an entry the user removed after it was migrated is not brought back while
-//! its `[hypr]` source stays the same (the sources migrated last are kept in
-//! `$XDG_STATE_HOME/luneo/wm-migration.json`). The first write backs the file up once as
+//! its `[hypr]` source stays the same (the sources migrated last are kept per config file in
+//! `$XDG_STATE_HOME/luneo/wm-migration.json`; a file with none of the four sections next to an
+//! existing backup was restored and starts over). The first write backs the file up once as
 //! `luneo.toml.pre-w8`. `[hypr]` itself stays untouched (the Hyprland session keeps using it
 //! until W9). The report (what was taken over, what not and why) is in introspect `.wmconf` and
 //! `luneo doctor` ("Config for luneo-wm").
@@ -56,19 +57,30 @@ pub struct Record {
     /// Items migrated so far, in order.
     #[serde(default)]
     pub migrated: Vec<String>,
-    /// The config file this record belongs to; a record for another file is ignored.
-    #[serde(default)]
-    pub config: String,
-    /// Hash of the file as it was before the first write (= luneo.toml.pre-w8): a file restored
-    /// from the backup starts over instead of counting every entry as removed by the user.
-    #[serde(default)]
-    pub before: Option<String>,
 }
 
-/// FNV-1a, 64 bit (stable across Rust versions, unlike DefaultHasher).
-fn hash(text: &str) -> String {
-    let h = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3));
-    format!("{h:016x}")
+/// `wm-migration.json`: one record per config file (canonical path), so isolated configs
+/// (`LUNEO_CONFIG`) never touch each other's entries.
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Records {
+    #[serde(default)]
+    pub files: BTreeMap<String, Record>,
+}
+
+/// The config path as the record's key: canonical when it can be resolved (the file or at least
+/// its directory exists).
+fn record_key(path: &Path) -> String {
+    let canon = std::fs::canonicalize(path).ok().or_else(|| {
+        let dir = std::fs::canonicalize(path.parent()?).ok()?;
+        Some(dir.join(path.file_name()?))
+    });
+    canon.unwrap_or_else(|| path.to_path_buf()).display().to_string()
+}
+
+/// Whether the text has any of luneo-wm's sections (a file without them next to an existing
+/// backup was restored from it, or the user removed everything: both start over).
+fn has_targets(text: &str) -> bool {
+    toml::from_str::<Table>(text).is_ok_and(|t| ["output", "input", "look", "window_rule"].iter().any(|k| t.contains_key(*k)))
 }
 
 /// One candidate: target key, its `[hypr]` source and what to write.
@@ -554,22 +566,20 @@ pub fn run(path: &Path) -> State {
 pub fn run_with(path: &Path, rec_path: &Path) -> State {
     let mut st = State::default();
     let backup = backup_path(path);
-    let config = path.display().to_string();
-    let saved: Option<Record> = std::fs::read_to_string(rec_path).ok().and_then(|s| serde_json::from_str(&s).ok());
+    let key = record_key(path);
+    let mut all: Records = std::fs::read_to_string(rec_path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let saved = all.files.get(&key).cloned();
     let res = (|| -> Result<(Outcome, Record), String> {
         let text = crate::config::read(path)?;
-        // A record for another file, or a file restored from the backup, starts over.
-        let mut rec = saved.clone().filter(|r| r.config == config && r.before.as_deref() != Some(hash(&text).as_str())).unwrap_or_default();
-        rec.config = config.clone();
+        // Restored from the backup (none of the target sections left): start over.
+        let restored = backup.exists() && !has_targets(&text);
+        let mut rec = if restored { Record::default() } else { saved.clone().unwrap_or_default() };
         let stamp = crate::hyprconf::stamp();
         let today = format!("{}-{}-{}", &stamp[..4], &stamp[4..6], &stamp[6..8]);
         let out = migrate(&text, &mut rec, &today)?;
         if let Some(new) = &out.text {
             if !backup.exists() {
                 write_new(&backup, &text)?;
-            }
-            if rec.before.is_none() {
-                rec.before = Some(hash(&text));
             }
             crate::config::write(path, new)?;
         }
@@ -584,21 +594,23 @@ pub fn run_with(path: &Path, rec_path: &Path) -> State {
             st.now = out.now;
             st.skipped = out.skipped;
             st.notes = out.notes;
-            if let Some(dir) = rec_path.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            if saved.as_ref() != Some(&rec)
-                && let Ok(s) = serde_json::to_string_pretty(&rec)
-                && let Err(e) = crate::config::write(rec_path, &s)
-            {
-                eprintln!("luneod: {}: {e}", rec_path.display());
+            if saved.as_ref() != Some(&rec) {
+                all.files.insert(key, rec.clone());
+                if let Some(dir) = rec_path.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                if let Ok(s) = serde_json::to_string_pretty(&all)
+                    && let Err(e) = crate::config::write(rec_path, &s)
+                {
+                    eprintln!("luneod: {}: {e}", rec_path.display());
+                }
             }
             rec
         }
         Err(e) => {
             eprintln!("luneod: luneo-wm config not migrated: {e}");
             st.error = Some(e);
-            saved.filter(|r| r.config == config).unwrap_or_default()
+            saved.unwrap_or_default()
         }
     };
     st.migrated = rec.migrated;

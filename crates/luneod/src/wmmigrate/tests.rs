@@ -360,23 +360,36 @@ fn failed_write_records_nothing() {
 }
 
 #[test]
-fn record_belongs_to_its_file_and_a_restore_starts_over() {
+fn one_record_per_config_and_a_restore_starts_over() {
     let dir = tmpdir("restore");
-    let cfg = dir.join("luneo.toml");
+    let (da, db) = (dir.join("a"), dir.join("b"));
+    std::fs::create_dir_all(&da).unwrap();
+    std::fs::create_dir_all(&db).unwrap();
+    let (a, b) = (da.join("luneo.toml"), db.join("luneo.toml"));
     let rec = dir.join("state/wm-migration.json");
-    std::fs::write(&cfg, HYPR).unwrap();
-    assert_eq!(run_with(&cfg, &rec).now.len(), 9);
-    // Restored from the backup: migrated again, not "removed by the user".
-    std::fs::copy(backup_path(&cfg), &cfg).unwrap();
-    let st = run_with(&cfg, &rec);
+    std::fs::write(&a, HYPR).unwrap();
+    std::fs::write(&b, HYPR).unwrap();
+    assert_eq!(run_with(&a, &rec).now.len(), 9);
+    // The user removes a migrated key in A.
+    let ta = std::fs::read_to_string(&a).unwrap();
+    let at = ta.rfind("rounding = 15\n").unwrap();
+    std::fs::write(&a, format!("{}{}", &ta[..at], &ta[at + "rounding = 15\n".len()..])).unwrap();
+    // B (another LUNEO_CONFIG) migrates with its own record and leaves A's alone.
+    assert_eq!(run_with(&b, &rec).now.len(), 9);
+    let all: Records = serde_json::from_str(&std::fs::read_to_string(&rec).unwrap()).unwrap();
+    assert_eq!(all.files.len(), 2, "{:?}", all.files.keys());
+    assert!(all.files.keys().all(|k| k.starts_with('/')));
+    let st = run_with(&a, &rec);
+    assert!(st.now.is_empty(), "removed key stays removed: {:?}", st.now);
+    assert_eq!(st.migrated.len(), 9);
+    // Restored from the backup, even with an edit since: no target section left → starts over.
+    std::fs::write(&a, format!("# edited after the restore\n{HYPR}")).unwrap();
+    let st = run_with(&a, &rec);
     assert_eq!(st.now.len(), 9, "{:?}", st.skipped);
-    assert_eq!(std::fs::read_to_string(backup_path(&cfg)).unwrap(), HYPR, "backup kept");
-    // Another config file with the same record: the record is ignored.
-    let other = dir.join("other.toml");
-    std::fs::write(&other, HYPR).unwrap();
-    let st = run_with(&other, &rec);
-    assert_eq!(st.now.len(), 9);
-    let r: Record = serde_json::from_str(&std::fs::read_to_string(&rec).unwrap()).unwrap();
-    assert_eq!(r.config, other.display().to_string());
+    assert!(!st.skipped.iter().any(|(_, why)| why.contains("removed after")));
+    assert_eq!(std::fs::read_to_string(backup_path(&a)).unwrap(), HYPR, "backup kept");
+    // B's record is untouched by A's runs.
+    let all2: Records = serde_json::from_str(&std::fs::read_to_string(&rec).unwrap()).unwrap();
+    assert_eq!(all.files.get(&record_key(&b)), all2.files.get(&record_key(&b)));
     let _ = std::fs::remove_dir_all(&dir);
 }

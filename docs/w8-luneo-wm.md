@@ -81,9 +81,10 @@ so the first luneo-wm session already has the monitors and the keyboard layout):
 - Idempotent: an output or rule whose name the target already has, or a key `[input]`/`[look]`
   already has, is left alone. What was taken over from which `[hypr]` value is kept in
   `$XDG_STATE_HOME/luneo/wm-migration.json`: an entry removed after the migration isn't added
-  again as long as its `[hypr]` source stays the same. The record names its config file and the
-  file's state before the first write: a record of another file, or a file restored from the
-  backup, starts over. A failed run (nothing written) leaves the record as it was.
+  again as long as its `[hypr]` source stays the same. There is one record per config file
+  (canonical path), so isolated configs (`LUNEO_CONFIG`) keep their own. A file that has none of
+  the four sections while `luneo.toml.pre-w8` exists was restored from the backup (or emptied by
+  hand) and starts over. A failed run (nothing written) leaves the record as it was.
 - The first write keeps a copy of the file as `luneo.toml.pre-w8` (never overwritten). Comments
   and the rest of the file stay; the new sections go to the end under a comment line. `[hypr]`
   itself is not changed (the Hyprland session uses it until W9).
