@@ -914,6 +914,9 @@ pub fn blocked(app: &App, input: bool) -> Option<&'static str> {
     if super::portal::choosing(app) {
         return Some("a screen-sharing request is waiting for the user");
     }
+    if crate::palette::confirming(app) {
+        return Some("the panel asks the user to confirm");
+    }
     None
 }
 

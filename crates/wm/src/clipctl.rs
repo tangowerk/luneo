@@ -10,8 +10,8 @@ use crate::state::Wm;
 /// Creates the global (after `Wm::new`: it needs the primary selection state).
 pub fn init(wm: &mut Wm) {
     let dh = wm.dh.clone();
-    // Its own test switch (wl-paste/wl-copy in the guest), nested luneo-wm only.
-    let any = crate::privileged::test_switch("LUNEO_WM_DATA_CONTROL_ANY");
+    // Its own test switch (wl-paste/wl-copy in a debug test guest).
+    let any = crate::privileged::data_control_any();
     let filter_dh = dh.clone();
     let state = DataControlState::new::<Wm, _>(&dh, Some(&wm.primary_selection_state), move |c| {
         any || crate::privileged::is_luneod(&filter_dh, c)

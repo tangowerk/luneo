@@ -2344,6 +2344,11 @@ pub fn is_open(app: &App) -> bool {
     app.ui.pal.open.is_some()
 }
 
+/// Whether the panel waits for "Enter again to confirm" (agent and remote input may not answer).
+pub fn confirming(app: &App) -> bool {
+    app.ui.pal.open.as_ref().is_some_and(|p| p.confirm.is_some())
+}
+
 pub fn open(app: &mut App, output: Option<String>) {
     open_mode(app, output, Mode::All);
 }

@@ -37,8 +37,10 @@ it runs in a cgroup of a unit that runs luneod (`luneod`, `luneod-dev`, the wm g
 it is luneo-wm's own child. luneo-rec and luneo-cast are children of luneod and inherit its
 cgroup, so they pass in every way luneod is started. Test switches open them to every client:
 `LUNEO_WM_CAPTURE_ANY=1` (capture and the toplevel list: `grim`, a gst pipeline) and
-`LUNEO_WM_DATA_CONTROL_ANY=1` (the clipboard: `wl-paste`). Both are honoured only by a nested
-luneo-wm (the guests, `privileged::test_switch`), never on DRM.
+`LUNEO_WM_DATA_CONTROL_ANY=1` (the clipboard: `wl-paste`). Both exist only in debug builds and
+work only in a nested luneo-wm started with `LUNEO_GUEST=1` (the wm guest with a debug luneo-wm
+and `WM_ENV="LUNEO_GUEST=1 LUNEO_WM_CAPTURE_ANY=1"`); `scripts/check-test-switches-release.sh`
+checks that a release luneo-wm doesn't contain the names.
 
 Other apps get the screen only through the portal (below), after the user chose in luneo's
 panel.
@@ -96,7 +98,8 @@ for the rest. luneo-wm exports `XDG_CURRENT_DESKTOP=luneo` (W5), so the frontend
   (Start, Notify*, Session.Close …) must come from the unique name owning
   `org.freedesktop.portal.Desktop`, else AccessDenied. Otherwise any program on the session bus
   could claim `permission_store_checked` or inject input into another app's session. When the
-  frontend goes away (NameOwnerChanged), every session, its streams and devices end.
+  frontend goes away (NameOwnerChanged from the bus itself; one sent directly by a client is
+  ignored), every session, its streams and devices end.
 - The client giving up (Request.Close) ends what it asked for at every stage: the question, the
   region overlay, a stream still starting (its luneo-cast is stopped), PickColor's overlay.
 - A session counts as started only once its stream runs (or, RemoteDesktop alone, once allowed):
@@ -111,7 +114,9 @@ for the rest. luneo-wm exports `XDG_CURRENT_DESKTOP=luneo` (W5), so the frontend
   virtual keyboard with the default keymap (keycodes and keysyms). Devices are dropped with the
   session. RemoteDesktop without ScreenCast offers only "Allow control of …". Remote input is
   dropped while luneo itself asks or shows something it must not answer: a portal question, an
-  AI confirmation, polkit, the lock screen (`control::blocked`), or the capture overlay.
+  AI confirmation, the panel's "Enter again to confirm", polkit, the lock screen
+  (`control::blocked`), or the capture overlay. Releases (button/key up, scroll end) always go
+  through, so nothing stays held.
 - No restore tokens yet (`persist_mode` 0): every session asks.
 
 ### Testing (wm guest)

@@ -259,7 +259,7 @@ fn frontend_gone(app: &mut App) {
 }
 
 fn signal(app: &mut App, m: &Message) {
-    if m.member().as_deref() != Some("NameOwnerChanged") || m.interface().as_deref() != Some("org.freedesktop.DBus") {
+    if !bus_signal(m.sender().as_deref(), m.path().as_deref(), m.interface().as_deref(), m.member().as_deref()) {
         return;
     }
     let Ok((name, old, new)) = m.read3::<String, String, String>() else { return };
@@ -270,6 +270,15 @@ fn signal(app: &mut App, m: &Message) {
         frontend_gone(app);
     }
     app.cap.portal.frontend = (!new.is_empty()).then_some(new);
+}
+
+/// A NameOwnerChanged from the bus itself. The match rule also lets through signals any client
+/// sends to us directly: a forged one must not make its sender the trusted frontend.
+fn bus_signal(sender: Option<&str>, path: Option<&str>, iface: Option<&str>, member: Option<&str>) -> bool {
+    sender == Some("org.freedesktop.DBus")
+        && path == Some("/org/freedesktop/DBus")
+        && iface == Some("org.freedesktop.DBus")
+        && member == Some("NameOwnerChanged")
 }
 
 fn send(app: &App, m: Message) {
@@ -745,14 +754,17 @@ fn notify(app: &mut App, m: &Message, member: &str) {
     let mut it = m.iter_init();
     let Ok(session) = it.read::<dbus::Path>() else { return };
     let session = session.to_string();
-    let _opts: PropMap = it.read().unwrap_or_default();
+    let opts: PropMap = it.read().unwrap_or_default();
     let Some(s) = app.cap.portal.sessions.get(&session) else { return };
     if !s.started || !s.remote {
         return;
     }
     // Remote input must not answer luneo's own questions (portal choice, confirmations, polkit,
-    // the lock screen) or draw in the capture overlay.
-    if super::control::blocked(app, true).is_some() || app.cap.sel.is_some() {
+    // the lock screen) or draw in the capture overlay. Releases and the end of a scroll still go
+    // through: dropping them would leave a key or button held.
+    let finish = dbus::arg::prop_cast::<bool>(&opts, "finish").copied().unwrap_or(false);
+    let release = is_release(member, it.clone(), finish);
+    if !release && (super::control::blocked(app, true).is_some() || app.cap.sel.is_some()) {
         app.cap.portal.refused += 1;
         return;
     }
@@ -818,6 +830,18 @@ fn notify(app: &mut App, m: &Message, member: &str) {
             }
         }
         _ => {}
+    }
+}
+
+/// Whether a Notify call only lets go (button or key up, scroll end): never refused.
+fn is_release(member: &str, mut args: dbus::arg::Iter<'_>, finish: bool) -> bool {
+    match member {
+        "NotifyPointerButton" | "NotifyKeyboardKeycode" | "NotifyKeyboardKeysym" => {
+            let _code: i32 = args.read().unwrap_or(0);
+            args.read::<u32>().is_ok_and(|state| state == 0)
+        }
+        "NotifyPointerAxis" => finish,
+        _ => false,
     }
 }
 
@@ -1075,7 +1099,19 @@ pub fn state(app: &App) -> Json {
 
 #[cfg(test)]
 mod tests {
-    use super::clamp_in;
+    use super::{bus_signal, clamp_in};
+
+    #[test]
+    fn only_the_bus_owns_name_changes() {
+        let n = Some("NameOwnerChanged");
+        let (p, i) = (Some("/org/freedesktop/DBus"), Some("org.freedesktop.DBus"));
+        assert!(bus_signal(Some("org.freedesktop.DBus"), p, i, n));
+        // Sent by a client straight to us, or from another path.
+        assert!(!bus_signal(Some(":1.42"), p, i, n));
+        assert!(!bus_signal(None, p, i, n));
+        assert!(!bus_signal(Some("org.freedesktop.DBus"), Some("/evil"), i, n));
+        assert!(!bus_signal(Some("org.freedesktop.DBus"), p, i, Some("NameAcquired")));
+    }
 
     #[test]
     fn clamp_never_panics() {

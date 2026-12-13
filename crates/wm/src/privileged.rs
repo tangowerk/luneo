@@ -40,19 +40,47 @@ pub fn set_nested(nested: bool) {
     NESTED.store(nested, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// A test switch (`VAR=1`) that opens a privileged global to every client. Honoured only in a
-/// nested luneo-wm: a real (DRM) session never opens capture or the clipboard to everyone because
-/// of a stray variable in the environment.
-pub fn test_switch(var: &str) -> bool {
-    NESTED.load(std::sync::atomic::Ordering::Relaxed) && std::env::var_os(var).is_some_and(|v| v != "0")
+/// A test switch (`VAR=1`) that opens a privileged global to every client: debug builds only (a
+/// release binary doesn't even contain the names: scripts/check-test-switches-release.sh), and
+/// only in a nested luneo-wm started as a test guest (`LUNEO_GUEST=1`, as lock.rs's test input).
+#[cfg(debug_assertions)]
+fn test_switch(var: &str) -> bool {
+    let on = |k: &str| std::env::var_os(k).is_some_and(|v| v == "1");
+    let t = NESTED.load(std::sync::atomic::Ordering::Relaxed) && on("LUNEO_GUEST") && on(var);
+    if t {
+        eprintln!("luneo-wm: test guest: {var} opens a privileged global to every client");
+    }
+    t
+}
+
+/// `LUNEO_WM_CAPTURE_ANY=1`: capture and the toplevel list for every client (grim, gst).
+#[cfg(debug_assertions)]
+pub fn capture_any() -> bool {
+    test_switch("LUNEO_WM_CAPTURE_ANY")
+}
+
+/// `LUNEO_WM_DATA_CONTROL_ANY=1`: the clipboard for every client (wl-paste in the guest).
+#[cfg(debug_assertions)]
+pub fn data_control_any() -> bool {
+    test_switch("LUNEO_WM_DATA_CONTROL_ANY")
+}
+
+#[cfg(not(debug_assertions))]
+pub fn capture_any() -> bool {
+    false
+}
+
+#[cfg(not(debug_assertions))]
+pub fn data_control_any() -> bool {
+    false
 }
 
 /// Whether the client may capture the screen: one of luneo's capture binaries started as part of
-/// luneod (its unit's cgroup, or luneo-wm's own child). `LUNEO_WM_CAPTURE_ANY=1` opens capture to
-/// every client in a nested luneo-wm (tests with grim and the like).
+/// luneod (its unit's cgroup, or luneo-wm's own child); in a debug test guest [`capture_any`]
+/// opens it to every client.
 pub fn may_capture(dh: &DisplayHandle, client: &Client) -> bool {
     static ANY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *ANY.get_or_init(|| test_switch("LUNEO_WM_CAPTURE_ANY")) {
+    if *ANY.get_or_init(capture_any) {
         return true;
     }
     let Ok(cred) = client.get_credentials(dh) else { return false };
@@ -204,15 +232,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_switches_only_nested() {
-        // SAFETY: test-only variable, set before it is read.
-        unsafe { std::env::set_var("LUNEO_WM_TEST_SWITCH_PROBE", "1") };
-        set_nested(false);
-        assert!(!test_switch("LUNEO_WM_TEST_SWITCH_PROBE"));
+    fn test_switches_only_in_debug_guests() {
+        // SAFETY: test-only variables, set before they are read (no other test reads them).
+        unsafe { std::env::set_var("LUNEO_WM_DATA_CONTROL_ANY", "1") };
         set_nested(true);
-        assert!(test_switch("LUNEO_WM_TEST_SWITCH_PROBE"));
-        assert!(!test_switch("LUNEO_WM_TEST_SWITCH_UNSET"));
+        unsafe { std::env::remove_var("LUNEO_GUEST") };
+        assert!(!data_control_any(), "needs the guest marker");
+        unsafe { std::env::set_var("LUNEO_GUEST", "1") };
         set_nested(false);
+        assert!(!data_control_any(), "needs a nested luneo-wm");
+        set_nested(true);
+        // Release builds never honour it.
+        assert_eq!(data_control_any(), cfg!(debug_assertions));
+        set_nested(false);
+        unsafe {
+            std::env::remove_var("LUNEO_GUEST");
+            std::env::remove_var("LUNEO_WM_DATA_CONTROL_ANY");
+        }
     }
 
     #[test]
