@@ -152,6 +152,11 @@ impl Clip {
         self.dir.clone().unwrap_or_else(default_dir)
     }
 
+    /// A text read for a paste is under way.
+    pub fn pasting(&self) -> bool {
+        self.paste_read.is_some()
+    }
+
     pub fn path(&self, e: &Entry) -> PathBuf {
         self.dir().join(format!("{}.{}", e.id, e.ext()))
     }

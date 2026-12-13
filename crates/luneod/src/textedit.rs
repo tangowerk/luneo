@@ -1,6 +1,10 @@
 //! A small multi-line text field model: cursor and selection as byte offsets, word jumps, and
 //! movement over the wrapped lines of a [`Layout`]. No drawing and no clipboard here (the owner
-//! does both), so it is plain unit-testable. Used by the island note editor.
+//! does both), so it is plain unit-testable. Used by the island note editor. Steps, deletes and
+//! click positions are on extended grapheme clusters (an emoji with skin tone, a flag, a letter
+//! with a combining mark each count as one).
+
+use unicode_segmentation::UnicodeSegmentation;
 
 /// The text with a cursor and the selection's other end (`anchor`; equal to `cur` when nothing is
 /// selected). Both are byte offsets on char boundaries.
@@ -16,6 +20,8 @@ pub struct Field {
 pub struct Layout {
     pub lines: Vec<(usize, usize)>,
     pub xs: Vec<Vec<(usize, f32)>>,
+    /// Per line: it wraps on into the next one (no line break), and it ends in a space.
+    pub soft: Vec<(bool, bool)>,
 }
 
 impl Layout {
@@ -31,32 +37,42 @@ impl Layout {
             .iter()
             .map(|&(s, e)| {
                 let seg = &text[s..e];
-                seg.char_indices()
+                seg.grapheme_indices(true)
                     .map(|(i, _)| i)
                     .chain(std::iter::once(seg.len()))
                     .map(|i| (s + i, if i == 0 { 0.0 } else { measure(&format!("{}|", &seg[..i])) - bar }))
                     .collect()
             })
             .collect();
-        Layout { lines, xs }
+        let soft = (0..lines.len())
+            .map(|k| (lines.get(k + 1).is_some_and(|n| n.0 == lines[k].1), text[lines[k].0..lines[k].1].ends_with(' ')))
+            .collect();
+        Layout { lines, xs, soft }
     }
 
     /// The line a cursor at `at` is drawn on (a break position belongs to the line after it).
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+
     pub fn line_of(&self, at: usize) -> usize {
         self.lines.iter().rposition(|l| l.0 <= at).unwrap_or(0)
     }
 
     pub fn x_of(&self, at: usize) -> f32 {
         let k = self.line_of(at);
-        self.xs[k].iter().find(|b| b.0 >= at).map_or(0.0, |b| b.1)
+        self.xs.get(k).and_then(|l| l.iter().find(|b| b.0 >= at)).map_or(0.0, |b| b.1)
     }
 
     /// The boundary of line `k` nearest to `x`. A line that wraps on doesn't offer its very end
-    /// (that position is the next line's start).
+    /// (that position is the next line's start); a line ended by a line break does.
     pub fn at_x(&self, k: usize, x: f32) -> usize {
+        if self.is_empty() {
+            return 0;
+        }
         let k = k.min(self.lines.len() - 1);
         let b = &self.xs[k];
-        let n = if k + 1 < self.lines.len() && b.len() > 1 { b.len() - 1 } else { b.len() };
+        let n = if self.soft[k].0 && b.len() > 1 { b.len() - 1 } else { b.len() };
         b[..n].iter().min_by(|a, c| (a.1 - x).abs().total_cmp(&(c.1 - x).abs())).map_or(0, |b| b.0)
     }
 }
@@ -92,11 +108,11 @@ impl Field {
     }
 
     fn prev(&self, at: usize) -> usize {
-        self.text[..at].char_indices().next_back().map_or(0, |(i, _)| i)
+        self.text[..at].grapheme_indices(true).next_back().map_or(0, |(i, _)| i)
     }
 
     fn next(&self, at: usize) -> usize {
-        self.text[at..].chars().next().map_or(at, |c| at + c.len_utf8())
+        self.text[at..].graphemes(true).next().map_or(at, |g| at + g.len())
     }
 
     pub fn left(&mut self, extend: bool) {
@@ -146,13 +162,17 @@ impl Field {
     }
 
     pub fn home(&mut self, lay: &Layout, extend: bool) {
-        self.go(lay.lines[lay.line_of(self.cur)].0, extend);
+        let at = lay.lines.get(lay.line_of(self.cur)).map_or(0, |l| l.0);
+        self.go(at, extend);
     }
 
-    /// End of the line; on a wrapped line before its trailing space.
+    /// End of the line: before the trailing space of a line that wraps on (after it is the next
+    /// line's start); at the line's end for a line break, the last line, and a wrap inside a word
+    /// (which is drawn as the next line's start, there is no better place).
     pub fn end(&mut self, lay: &Layout, extend: bool) {
         let k = lay.line_of(self.cur);
-        let at = lay.at_x(k, 1.0e5);
+        let Some(&(_, e)) = lay.lines.get(k) else { return self.go(self.text.len(), extend) };
+        let at = if lay.soft[k].0 && !lay.soft[k].1 { e } else { lay.at_x(k, 1.0e5) };
         self.go(at, extend);
     }
 
@@ -168,7 +188,7 @@ impl Field {
     pub fn vertical(&mut self, lay: &Layout, down: bool, extend: bool) {
         let k = lay.line_of(self.cur);
         let to = if down { k + 1 } else { k.wrapping_sub(1) };
-        if to >= lay.lines.len() {
+        if to >= lay.lines.len() || lay.is_empty() {
             return self.go(if down { self.text.len() } else { 0 }, extend);
         }
         let x = lay.x_of(self.cur);
@@ -179,7 +199,17 @@ impl Field {
     pub fn insert(&mut self, s: &str, max: usize) {
         let (a, b) = self.sel().unwrap_or((self.cur, self.cur));
         let kept = self.text[..a].chars().count() + self.text[b..].chars().count();
-        let ins: String = s.chars().take(max.saturating_sub(kept)).collect();
+        // Whole clusters only.
+        let mut room = max.saturating_sub(kept);
+        let mut ins = String::new();
+        for g in s.graphemes(true) {
+            let n = g.chars().count();
+            if n > room {
+                break;
+            }
+            room -= n;
+            ins.push_str(g);
+        }
         self.text.replace_range(a..b, &ins);
         self.go(a + ins.len(), false);
     }
@@ -347,5 +377,65 @@ mod tests {
         f.delete(true);
         assert_eq!(f.cur, 0);
         assert_eq!(one_line("a\nb\t\u{7}c\r"), "a b c ");
+    }
+
+    #[test]
+    fn grapheme_clusters() {
+        for g in ["👍🏽", "🇩🇪", "👨\u{200d}👩\u{200d}👧", "e\u{301}"] {
+            let text = format!("a{g}b");
+            let mut f = at(&text, 0);
+            f.right(false);
+            f.right(false);
+            assert_eq!(f.cur, 1 + g.len(), "{g}");
+            f.left(false);
+            assert_eq!(f.cur, 1, "{g}");
+            f.right(false);
+            f.backspace(false);
+            assert_eq!(f.text, "ab", "{g}");
+            // Click/measure boundaries are cluster boundaries too.
+            let l = lay(&text, 1000.0);
+            assert_eq!(l.xs[0].len(), 4, "{g}");
+        }
+        // An insert that doesn't fit whole is cut before the cluster.
+        let mut f = at("", 0);
+        f.insert("a🇩🇪b", 2);
+        assert_eq!(f.text, "a");
+        f.insert("🇩🇪", 3);
+        assert_eq!(f.text, "a🇩🇪");
+    }
+
+    #[test]
+    fn empty_layout_does_not_panic() {
+        let l = Layout::default();
+        let mut f = at("abc", 1);
+        f.home(&l, false);
+        f.end(&l, false);
+        f.vertical(&l, true, false);
+        f.vertical(&l, false, true);
+        assert_eq!(l.at_x(0, 5.0), 0);
+        assert_eq!(l.x_of(1), 0.0);
+    }
+
+    #[test]
+    fn end_on_wrapped_and_break_lines() {
+        // Wrap after a space: before the space.
+        let l = lay("aaa bbb", 40.0);
+        let mut f = at("aaa bbb", 1);
+        f.end(&l, false);
+        assert_eq!(f.cur, 3);
+        // A line break: at the very end of the line.
+        let t = "ab\ncd";
+        let l = lay(t, 100.0);
+        let mut f = at(t, 0);
+        f.end(&l, false);
+        assert_eq!(f.cur, 2);
+        f.vertical(&l, true, false);
+        f.end(&l, false);
+        assert_eq!(f.cur, 5);
+        // Wrap inside a word: the end of the line (the next line's start).
+        let l = lay("abcdefgh", 40.0);
+        let mut f = at("abcdefgh", 1);
+        f.end(&l, false);
+        assert_eq!(f.cur, 4);
     }
 }

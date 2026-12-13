@@ -31,6 +31,11 @@ pub struct Edit {
     /// First wrapped line shown, and the layout of the last paint (clicks and Up/Down use it).
     top: usize,
     lay: Layout,
+    /// Which editor this is (a late paste must not land in another one).
+    seq: u64,
+    /// A paste is being read; Enter waits for it. `done` = the owner asked to finish meanwhile.
+    pending: bool,
+    finish_keep: Option<bool>,
     /// Top-left on the output (logical) and width.
     at: (f32, f32),
     w: f32,
@@ -39,6 +44,8 @@ pub struct Edit {
 fn role(e: &Edit) -> Role {
     Role::NoteEdit(e.out.clone())
 }
+
+static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// Opens the editor over `rect` (canvas coordinates of `out`) for note `id` of island `key`, or
 /// for a new note.
@@ -52,7 +59,7 @@ pub fn open(app: &mut App, out: &str, key: &str, id: Option<u64>, rect: [f32; 4]
         .unwrap_or_default();
     let w = if id.is_some() { rect[2] } else { crate::islecanvas::INFO.min(rect[2].max(340.0)) };
     let (f, lay) = (Field::new(&text), Layout::default());
-    let e = Edit { out: out.to_string(), key: key.to_string(), id, old: text, f, top: 0, lay, at: (rect[0], rect[1]), w };
+    let e = Edit { out: out.to_string(), key: key.to_string(), id, old: text, f, top: 0, lay, seq: SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed), pending: false, finish_keep: None, at: (rect[0], rect[1]), w };
     app.place(
         role(&e),
         Spec {
@@ -134,7 +141,7 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
     match ev {
         Input::Key(k) if matches!(app.kb_role, Some(Role::NoteEdit(_))) => key(app, k),
         // A click elsewhere: the note is kept.
-        Input::KeyboardLeave => finish(app, true),
+        Input::KeyboardLeave => request_finish(app, true),
         Input::Click(Role::NoteEdit(_), x, y) => click(app, *x, *y),
         Input::RightClick(Role::NoteEdit(_), ..)
         | Input::Enter(Role::NoteEdit(_))
@@ -165,7 +172,7 @@ fn key(app: &mut App, k: &KeyIn) {
     let lay = e.lay.clone();
     match k.sym {
         Keysym::Escape => return finish(app, false),
-        Keysym::Return | Keysym::KP_Enter => return finish(app, true),
+        Keysym::Return | Keysym::KP_Enter => return request_finish(app, true),
         Keysym::Left if word => e.f.word_left(sh),
         Keysym::Left => e.f.left(sh),
         Keysym::Right if word => e.f.word_right(sh),
@@ -182,12 +189,22 @@ fn key(app: &mut App, k: &KeyIn) {
         Keysym::c | Keysym::C if word => return copy(app, false),
         Keysym::x | Keysym::X if word => return copy(app, true),
         Keysym::v | Keysym::V if word => {
-            return crate::clipboard::read_text(app, |app, s| {
-                if let Some(e) = app.ui.canvas.edit.as_mut() {
-                    e.f.insert(&crate::textedit::one_line(&s), MAX);
-                    draw(app);
+            let seq = e.seq;
+            crate::clipboard::read_text(app, move |app, s| {
+                let Some(e) = app.ui.canvas.edit.as_mut().filter(|e| e.seq == seq) else { return };
+                e.pending = false;
+                e.f.insert(&crate::textedit::one_line(&s), MAX);
+                match e.finish_keep.take() {
+                    Some(keep) => finish(app, keep),
+                    None => draw(app),
                 }
             });
+            // Only a read that really started can be waited for.
+            let started = app.clip.pasting();
+            if let Some(e) = app.ui.canvas.edit.as_mut() {
+                e.pending = started;
+            }
+            return;
         }
         _ => match &k.text {
             Some(s) if !k.ctrl && !k.alt && !s.chars().any(char::is_control) => e.f.insert(s, MAX),
@@ -197,21 +214,28 @@ fn key(app: &mut App, k: &KeyIn) {
     draw(app);
 }
 
-/// Ctrl+C / Ctrl+X: the selection to the clipboard (cut removes it).
+/// Ctrl+C / Ctrl+X: the selection to the clipboard; a cut removes it only once the copy worked.
 fn copy(app: &mut App, cut: bool) {
-    let Some(e) = app.ui.canvas.edit.as_mut() else { return };
+    let Some(e) = app.ui.canvas.edit.as_ref() else { return };
     let s = e.f.selected().to_string();
     if s.is_empty() {
         return;
     }
-    if cut {
-        e.f.insert("", MAX);
-    }
     if let Err(err) = crate::clipboard::copy_text(app, &s) {
         eprintln!("luneod: island note: copy: {err}");
+        return;
     }
-    if cut {
+    if cut && let Some(e) = app.ui.canvas.edit.as_mut() {
+        e.f.insert("", MAX);
         draw(app);
+    }
+}
+
+/// Finishes now, or once a paste still being read has landed (so Enter doesn't lose it).
+fn request_finish(app: &mut App, keep: bool) {
+    match app.ui.canvas.edit.as_mut() {
+        Some(e) if e.pending && keep => e.finish_keep = Some(keep),
+        _ => finish(app, keep),
     }
 }
 
