@@ -181,7 +181,7 @@ pub fn follow_focus(wm: &mut Wm, id: u32) {
         return;
     }
     let Some(cur) = wm.active_screen() else { return };
-    let Some(i) = wm.screens.iter().enumerate().position(|(k, s)| k != cur && s.island == Some(island)) else {
+    let Some(i) = wm.screens.iter().enumerate().position(|(k, _)| k != cur && parked_island(wm, k) == Some(island)) else {
         return;
     };
     activate(wm, i);
@@ -196,6 +196,28 @@ pub fn warp_center(wm: &mut Wm) {
     crate::input::pointer_to(wm, Point::from((w as f64 / 2.0, h as f64 / 2.0)), time);
 }
 
+/// The placed tiled window whose view point is nearest `v` (the one a camera there shows).
+fn window_in_view(wm: &Wm, v: View) -> Option<u32> {
+    wm.wins
+        .iter()
+        .filter(|w| w.placed && !w.floating)
+        .filter_map(|w| {
+            let (x, y) = wm.view_point(w.id)?;
+            Some(((x - v.x).powi(2) + (y - v.y).powi(2), w.id))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, id)| id)
+}
+
+/// The island a parked output shows: its slot, else (an output added before there were
+/// islands, or its island is gone) the island of the window its camera looks at.
+fn parked_island(wm: &Wm, i: usize) -> Option<u32> {
+    let s = &wm.screens[i];
+    s.island
+        .filter(|id| wm.isles.island(*id).is_some())
+        .or_else(|| window_in_view(wm, s.camera.view).and_then(|w| wm.isles.island_of(w)).map(|isl| isl.id))
+}
+
 /// After a relayout: parked cameras stay on their island (its front window in the middle), as
 /// the active one does.
 pub fn refit_parked(wm: &mut Wm) {
@@ -204,6 +226,8 @@ pub fn refit_parked(wm: &mut Wm) {
         if Some(i) == cur {
             continue;
         }
+        // Unknown so far (added before there were islands): learn it from what the camera shows.
+        wm.screens[i].island = parked_island(wm, i);
         let front = wm.screens[i].island.and_then(|id| wm.isles.island(id)).and_then(|isl| isl.front());
         if let Some((x, y)) = front.and_then(|f| wm.view_point(f)) {
             wm.screens[i].camera.set(View { x, y, zoom: 1.0 });
@@ -305,17 +329,7 @@ pub fn focus_dir(wm: &mut Wm, d: i32) {
     activate(wm, i as usize);
     warp_center(wm);
     // The window this camera shows in its middle (several outputs may look at one island).
-    let v = wm.camera.view;
-    let shown = wm
-        .wins
-        .iter()
-        .filter(|w| w.placed && !w.floating)
-        .filter_map(|w| {
-            let (x, y) = wm.view_point(w.id)?;
-            Some(((x - v.x).powi(2) + (y - v.y).powi(2), w.id))
-        })
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, id)| id);
+    let shown = window_in_view(wm, wm.camera.view);
     if let Some(f) = shown.or_else(|| wm.island_now.and_then(|id| wm.isles.island(id)).and_then(|i| i.front())) {
         wm.focus_id(f);
     }
@@ -331,7 +345,7 @@ pub fn send_dir(wm: &mut Wm, d: i32) {
         return;
     }
     let Some(id) = wm.focused else { return };
-    let Some(island) = wm.screens[i as usize].island.filter(|id| wm.isles.island(*id).is_some()) else { return };
+    let Some(island) = parked_island(wm, i as usize) else { return };
     let Some(name) = wm.isles.island(island).map(|i| i.name.clone()) else { return };
     if wm.win(id).is_none_or(|w| w.floating || w.fullscreen) || wm.isles.island_of(id).is_some_and(|i| i.id == island)
     {
