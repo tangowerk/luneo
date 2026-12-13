@@ -1454,6 +1454,7 @@ pub fn state(app: &App) -> serde_json::Value {
         "control": control::state(app),
         "a11y": crate::a11y::state(app),
         "test_monitor": testmon::state(app),
+        "portal": portal::state(app),
     })
 }
 
