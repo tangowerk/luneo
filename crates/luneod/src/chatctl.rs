@@ -208,7 +208,7 @@ fn screenshot(app: &mut App, chat: &str, cmd: &str) {
         log(app, cmd, "refused: locked");
         return answer(app, chat, "the screen is locked: no screenshot");
     }
-    let Some(out) = app.core.hypr.as_ref().and_then(|h| h.model.focused_monitor.clone()).or_else(|| app.output_names().into_iter().next()) else {
+    let Some(out) = crate::wmc::active_output(app).or_else(|| app.output_names().into_iter().next()) else {
         log(app, cmd, "refused: no monitor");
         return answer(app, chat, "no monitor");
     };

@@ -483,7 +483,7 @@ fn next(app: &mut App) {
 fn spawn(app: &mut App, req: &Request) -> Result<u32, String> {
     let mut argv = crate::lock::lock_argv(app, false);
     argv.insert(1, "--polkit".into());
-    let output = app.core.hypr.as_ref().and_then(|h| h.model.focused_monitor.clone());
+    let output = crate::wmc::active_output(app);
     let line = json!({
         "cookie": req.cookie,
         "users": req.users,

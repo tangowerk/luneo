@@ -427,6 +427,15 @@ pub fn recent_window(st: &State, matches: impl Fn(&str) -> bool) -> Option<&Wind
     st.windows.iter().filter(|w| matches(&w.app_id)).min_by_key(|w| rank(w.id))
 }
 
+/// The output the user works on: Hyprland's focused monitor, luneo-wm's active output (its
+/// camera event, `App::output`).
+pub fn active_output(app: &App) -> Option<String> {
+    if on(app) {
+        return app.output.clone();
+    }
+    app.core.hypr.as_ref().and_then(|h| h.model.focused_monitor.clone())
+}
+
 /// luneod's view of luneo-wm for `luneo introspect` and the MCP.
 pub fn state(app: &App) -> Json {
     let st = &app.core.wm;
@@ -440,6 +449,7 @@ pub fn state(app: &App) -> Json {
         })).collect::<Vec<_>>(),
         "focus": {"window": st.focus.0, "island": st.focus.1},
         "map": st.map,
+        "output": app.output,
         "binds": st.binds.len(),
     })
 }
@@ -518,7 +528,10 @@ impl Dispatch2<Wm, App> for GlobalData {
             ev::Event::Camera { output, x, y, width, height } => {
                 st.cameras.retain(|c| c.0 != output);
                 st.cameras.push((output.clone(), x, y, width, height));
-                st.camera = (output, x, y, width, height);
+                // luneo-wm sends the active output's camera last: OSD, toasts, panel, polkit and
+                // screenshots follow it (Hyprland: the focused monitor, hypr.rs).
+                app.output = Some(output.clone());
+                app.core.wm.camera = (output, x, y, width, height);
             }
             ev::Event::Flight { .. } => {}
         }

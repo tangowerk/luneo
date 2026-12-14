@@ -790,7 +790,7 @@ fn paint_arrangement(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f3
         let ox = x + (w - (maxx - minx) as f32 * k) / 2.0;
         let oy = y + 32.0;
         s.arr.set((ox, oy, k, minx, miny));
-        let panel_out = app.ui.card.output.clone().or_else(|| app.core.hypr.as_ref().and_then(|h| h.model.focused_monitor.clone()));
+        let panel_out = app.ui.card.output.clone().or_else(|| crate::wmc::active_output(app));
         let mut order: Vec<_> = rects.clone();
         order.sort_by_key(|r| r.0 == s.mon);
         for (i, r) in order {

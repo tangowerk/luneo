@@ -913,7 +913,7 @@ fn activate(app: &mut App, t: &Target) {
 fn win_monitor(app: &App, addr: &str) -> String {
     let on = app.ui.ov.ov.groups.iter().find(|g| g.ws.iter().any(|w| w.wins.iter().any(|x| x.address == addr)));
     on.map(|g| g.monitor.clone())
-        .or_else(|| app.core.hypr.as_ref().and_then(|h| h.model.focused_monitor.clone()))
+        .or_else(|| crate::wmc::active_output(app))
         .unwrap_or_default()
 }
 

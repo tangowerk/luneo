@@ -1058,12 +1058,7 @@ fn prompt_place(app: &mut App) {
     if app.ui.bt_prompt.is_none() || !app.ready() {
         return;
     }
-    let out = app
-        .core
-        .hypr
-        .as_ref()
-        .and_then(|h| h.model.focused_monitor.clone())
-        .or_else(|| app.user_output_names().into_iter().next());
+    let out = crate::wmc::active_output(app).or_else(|| app.user_output_names().into_iter().next());
     let Some(out) = out else { return };
     for r in app.roles() {
         if let Role::BtPrompt(o) = &r
