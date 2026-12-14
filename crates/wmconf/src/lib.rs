@@ -2,7 +2,7 @@
 //!
 //! - `[[output]]`: one entry per monitor (connector name or `desc:<make model serial>`), its mode,
 //!   position in the logical layout, scale, VRR and whether it is used at all.
-//! - `[input]`: the XKB keymap and key repeat.
+//! - `[input]`: the XKB keymap, key repeat, touchpad and pointer settings (libinput).
 //! - `[look]`: gaps, rounded corners, dimming behind modal dialogs, fading.
 //! - `[[window_rule]]`: windows matched by app_id/class and title (regexes, whole string) get an
 //!   island, an output, fullscreen, floating or a size.
@@ -64,6 +64,8 @@ pub enum Vrr {
 }
 
 /// `[input]`: empty strings leave the value to libxkbcommon (XKB_DEFAULT_* or its built-in "us").
+/// The pointer keys go to every libinput device that has the setting (DRM session only; nested,
+/// the host compositor decides).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Input {
@@ -75,12 +77,55 @@ pub struct Input {
     pub repeat_rate: u32,
     /// Milliseconds before a held key repeats.
     pub repeat_delay: u32,
+    /// Touchpads: a tap clicks (one finger left, two right, three middle).
+    pub tap: bool,
+    /// Touchpads: clicking with two fingers is a right click, three a middle click (instead of
+    /// the bottom-right corner of a clickpad); luneo's Hyprland `clickfinger_behavior`.
+    pub clickfinger: bool,
+    /// Content follows the fingers (touchpads) or the wheel turns the other way (mice).
+    pub natural_scroll: bool,
+    /// Touchpads: off while typing.
+    pub disable_while_typing: bool,
+    /// Pointer acceleration: adaptive (faster movements go further) or flat (games).
+    pub accel_profile: AccelProfile,
+    /// -1 … 1, 0 is libinput's default speed.
+    #[serde(deserialize_with = "number")]
+    pub pointer_speed: f64,
+    /// Touchpad scrolling is multiplied by this (wheels keep their notches), 0.1 … 10.
+    #[serde(deserialize_with = "number")]
+    pub scroll_factor: f64,
+    /// Swaps the left and right buttons.
+    pub left_handed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AccelProfile {
+    #[default]
+    Adaptive,
+    Flat,
 }
 
 impl Default for Input {
-    /// luneo's Hyprland defaults (assets/hypr/defaults.toml `[hypr.input]`).
+    /// luneo's Hyprland defaults (assets/hypr/defaults.toml `[hypr.input]`), libinput's for the
+    /// pointer, except tap (on, libinput: off).
     fn default() -> Self {
-        Input { kb_layout: String::new(), kb_variant: String::new(), kb_options: String::new(), kb_model: String::new(), repeat_rate: 40, repeat_delay: 250 }
+        Input {
+            kb_layout: String::new(),
+            kb_variant: String::new(),
+            kb_options: String::new(),
+            kb_model: String::new(),
+            repeat_rate: 40,
+            repeat_delay: 250,
+            tap: true,
+            clickfinger: true,
+            natural_scroll: false,
+            disable_while_typing: true,
+            accel_profile: AccelProfile::Adaptive,
+            pointer_speed: 0.0,
+            scroll_factor: 1.0,
+            left_handed: false,
+        }
     }
 }
 
@@ -436,6 +481,12 @@ impl WmConfig {
             if v > MAX_GAP {
                 return err(format!("[look]: {key} {v} is above {MAX_GAP}"));
             }
+        }
+        if !(self.input.pointer_speed.is_finite() && (-1.0..=1.0).contains(&self.input.pointer_speed)) {
+            return err(format!("[input]: pointer_speed {} is outside -1 … 1", self.input.pointer_speed));
+        }
+        if !(self.input.scroll_factor.is_finite() && (0.1..=10.0).contains(&self.input.scroll_factor)) {
+            return err(format!("[input]: scroll_factor {} is outside 0.1 … 10", self.input.scroll_factor));
         }
         if !(0.0..=1.0).contains(&self.look.dim_strength) {
             return err(format!("[look]: dim_strength {} is outside 0 … 1", self.look.dim_strength));

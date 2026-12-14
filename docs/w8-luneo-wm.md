@@ -29,6 +29,14 @@ kb_options = ""
 kb_model = ""
 repeat_rate = 40                # repeats per second
 repeat_delay = 250              # ms before a held key repeats
+tap = true                      # touchpads: tap to click
+clickfinger = true              # touchpads: two-finger click = right, three = middle
+natural_scroll = false          # touchpads and mice
+disable_while_typing = true     # touchpads
+accel_profile = "adaptive"      # adaptive | flat
+pointer_speed = 0               # -1 … 1
+scroll_factor = 1.0             # touchpad scrolling × this, 0.1 … 10 (wheels keep their notches)
+left_handed = false
 
 [look]
 gap = 0                         # px between two windows (grid islands), at most 200
@@ -113,6 +121,16 @@ left to libxkbcommon, so `XKB_DEFAULT_*` still work (options only when none are 
 libxkbcommon can't compile (unknown layout) is logged: at start libxkbcommon's default, on
 reload the old keymap stays. A new keymap goes to every client; the virtual keyboard ledger
 (A-04) is cleared, since Smithay sent every wl_keyboard the seat keymap (`vkbd::seat_keymap_changed`).
+
+Pointer keys (A-06, DRM session only; nested, the host compositor configures its devices):
+`tap`, `clickfinger` (click method: finger count instead of clickpad button areas),
+`natural_scroll`, `disable_while_typing`, `accel_profile` (adaptive | flat), `pointer_speed`
+(-1 … 1), `left_handed` go to every libinput device that offers the setting (a key a device
+lacks is skipped for it), when the device appears and on reload (`inputdev.rs`). Defaults are
+libinput's except `tap` (libinput: off) and `clickfinger` (luneo's Hyprland
+`clickfinger_behavior = true`). `scroll_factor` is luneo-wm's: it scales finger and continuous
+scrolling (touchpads, trackpoints), not wheels, whose notches (v120) stay whole. Hyprland's
+`input:scroll_factor` (mice) has no counterpart.
 
 ### `[look]`
 
@@ -202,6 +220,8 @@ has the monitors and the keyboard layout):
 |---|---|
 | `[[hypr.monitor]]` output, mode, position, scale, vrr, disabled | `[[output]]` name, mode, position, scale, vrr, enabled (`[hypr.misc] vrr` for outputs without their own) |
 | `[hypr.input]` kb_layout/variant/options/model, repeat_rate/delay | `[input]` |
+| `[hypr.input]` natural_scroll, accel_profile (adaptive/flat; custom and "" skipped), sensitivity, left_handed | `[input]` natural_scroll, accel_profile, pointer_speed (clamped to -1 … 1), left_handed (lane B, A-06) |
+| `[hypr.input.touchpad]` tap-to-click, clickfinger_behavior, natural_scroll, disable_while_typing, scroll_factor | `[input]` tap, clickfinger, natural_scroll (the touchpad's value wins over input's), disable_while_typing, scroll_factor (clamped to 0.1 … 10) (lane B, A-06) |
 | `[hypr.general]` gaps_in, gaps_out | `[look]` gap (right + left of gaps_in, the distance of two neighbours), gap_out (the largest side); both clamped to 0 … 200 with a note |
 | `[hypr.decoration]` rounding, dim_modal, dim_strength | `[look]` |
 | `[hypr.motion]`, `[hypr.animations] enabled` | `[look]` fade (off when animations or the motion style are off), fade_ms (173 ms × the style's factor) |

@@ -25,6 +25,11 @@ enabled = false
 [input]
 kb_layout = "de"
 repeat_rate = 30
+natural_scroll = true
+accel_profile = "flat"
+pointer_speed = -0.5
+scroll_factor = 2
+tap = false
 
 [look]
 gap = 5
@@ -63,6 +68,10 @@ fn parses_all_sections_and_ignores_others() {
     assert_eq!(c.input.kb_layout, "de");
     assert_eq!(c.input.repeat_rate, 30);
     assert_eq!(c.input.repeat_delay, 250, "default");
+    let i = &c.input;
+    assert!(i.natural_scroll && !i.tap && i.clickfinger && i.disable_while_typing && !i.left_handed);
+    assert_eq!(i.accel_profile, AccelProfile::Flat);
+    assert_eq!((i.pointer_speed, i.scroll_factor), (-0.5, 2.0), "integer scroll_factor");
     assert_eq!((c.look.gap, c.look.gap_out, c.look.rounding), (5, 5, 15));
     assert_eq!(c.look.dim_strength, 1.0);
     assert!(c.look.dim_modal && c.look.fade);
@@ -79,6 +88,9 @@ fn empty_and_defaults() {
     assert_eq!(c, WmConfig::default());
     assert_eq!(c.look.rounding, 6);
     assert_eq!(c.input.kb_layout, "", "empty: libxkbcommon decides");
+    let i = &c.input;
+    assert!(i.tap && i.clickfinger && i.disable_while_typing && !i.natural_scroll && !i.left_handed);
+    assert_eq!((i.accel_profile, i.pointer_speed, i.scroll_factor), (AccelProfile::Adaptive, 0.0, 1.0));
     assert_eq!(load(Path::new("/nonexistent/luneo.toml")).unwrap(), WmConfig::default());
 }
 
@@ -108,6 +120,10 @@ fn bad_values() {
         ("[[output]]\nname = \"\"\n", "name is empty"),
         ("[[output]]\nname = \"DP-1\"\n[[output]]\nname = \"DP-1\"\n", "second entry"),
         ("[look]\ndim_strength = 2\n", "dim_strength"),
+        ("[input]\npointer_speed = 1.5\n", "pointer_speed 1.5"),
+        ("[input]\nscroll_factor = 0\n", "scroll_factor 0"),
+        ("[input]\naccel_profile = \"custom\"\n", "custom"),
+        ("[input]\ntap = \"yes\"\n", "tap"),
         ("[look]\ngap = 201\n", "gap 201"),
         ("[look]\ngap_out = 5000\n", "gap_out 5000"),
         ("[[window_rule]]\nname = \"x\"\nmatch = { app_id = \"(\" }\n", "regex"),

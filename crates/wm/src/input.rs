@@ -500,7 +500,7 @@ mod tests {
     use super::*;
 
     fn bind(id: u32, mods: u32, keysym: u32, keycode: u32, locked: bool) -> (usize, Bind) {
-        (0, Bind { id, mods, keysym, keycode, locked })
+        (0, Bind { id, mods, keysym, keycode, locked, always: false })
     }
 
     #[test]

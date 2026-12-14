@@ -32,10 +32,14 @@ pub struct Bind {
     pub keycode: u32,
     /// Runs while the session is locked (set_bind_flags, luneod's binds only).
     pub locked: bool,
+    /// Runs while the focused window inhibits shortcuts (set_bind_flags, luneod's binds only).
+    pub always: bool,
 }
 
 /// set_bind_flags: the binding works while locked.
 pub const BIND_LOCKED: u32 = 1;
+/// set_bind_flags: the binding works while shortcuts are inhibited (lock, rescue keys).
+pub const BIND_ALWAYS: u32 = 2;
 
 pub const MOD_SHIFT: u32 = 1;
 pub const MOD_CTRL: u32 = 4;
@@ -249,9 +253,10 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                 if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {
                     // One id space for key and pointer bindings: an id changing kind leaves the other.
                     c.buttons.retain(|b| b.id != id);
-                    let locked = c.binds.iter().any(|b| b.id == id && b.locked);
+                    let old = c.binds.iter().find(|b| b.id == id);
+                    let (locked, always) = old.map_or((false, false), |b| (b.locked, b.always));
                     c.binds.retain(|b| b.id != id);
-                    c.binds.push(Bind { id, mods, keysym, keycode, locked });
+                    c.binds.push(Bind { id, mods, keysym, keycode, locked, always });
                 }
             }
             R::NameIsland { island, name } => {
@@ -293,6 +298,7 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                     let luneod = c.luneod;
                     if let Some(b) = c.binds.iter_mut().find(|b| b.id == id) {
                         b.locked = luneod && flags & BIND_LOCKED != 0;
+                        b.always = luneod && flags & BIND_ALWAYS != 0;
                     }
                 }
             }

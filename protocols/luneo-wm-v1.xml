@@ -155,8 +155,10 @@
 
     <request name="set_bind_flags" since="4">
       <description summary="flags of a key binding (W6)">
-        Bits: 1 locked. Locked: while the session is locked (ext-session-lock) luneo-wm runs only bindings with
-        this flag; all others, and luneo-wm's own keys, stay off (VT switching excepted). Only
+        Bits: 1 locked, 2 always. Locked: while the session is locked (ext-session-lock) luneo-wm runs only bindings with
+        this flag; all others, and luneo-wm's own keys, stay off (VT switching excepted). Always: the binding
+        also works while the focused window inhibits shortcuts (keyboard-shortcuts-inhibit: VMs, remote
+        desktops), as locked bindings do; meant for lock and rescue keys. Older luneo-wm ignore the bit. Only
         luneod's flags count (luneo-wm's privileged-client check); other clients' are ignored.
         Applies to the binding with this id; a later bind with the same id keeps its flags.
       </description>
