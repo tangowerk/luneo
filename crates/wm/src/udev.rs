@@ -48,6 +48,7 @@ use smithay::wayland::compositor::with_states;
 use smithay::wayland::dmabuf::DmabufFeedbackBuilder;
 
 use crate::backend::MapElement;
+use smithay::backend::renderer::element::utils::RescaleRenderElement;
 use crate::lock::Frame;
 use crate::state::Wm;
 
@@ -61,10 +62,12 @@ type Out = DrmOutput<Allocator, Exporter, OutputPresentationFeedback, DrmDeviceF
 smithay::backend::renderer::element::render_elements! {
     pub DrmElement<=GlesRenderer>;
     Map=MapElement,
-    Zoomed=smithay::backend::renderer::element::utils::RescaleRenderElement<MapElement>,
+    Zoomed=RescaleRenderElement<MapElement>,
     Space=SpaceRenderElements<GlesRenderer, WaylandSurfaceRenderElement<GlesRenderer>>,
     Cursor=MemoryRenderBufferRenderElement<GlesRenderer>,
     CursorSurface=WaylandSurfaceRenderElement<GlesRenderer>,
+    ZoomedCursor=RescaleRenderElement<MemoryRenderBufferRenderElement<GlesRenderer>>,
+    ZoomedCursorSurface=RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -960,7 +963,7 @@ fn render_output(wm: &mut Wm, output: &Output) {
     let elements = if locked {
         // Only the lock surface (or black) and the pointer.
         let scale = output.current_scale().fractional_scale();
-        let mut v = if is_active { cursor_elements(wm, renderer, scale) } else { Vec::new() };
+        let mut v = if is_active { cursor_elements(wm, renderer, scale, 1.0) } else { Vec::new() };
         v.extend(crate::lock::elements(wm, renderer, output).into_iter().map(DrmElement::from));
         v
     } else {
@@ -1153,7 +1156,9 @@ pub fn elements(
     let mut out: Vec<DrmElement> = Vec::new();
     let scale = output.current_scale().fractional_scale();
     if active && cursor {
-        out.extend(cursor_elements(wm, renderer, scale));
+        // Zoomed, the pointer grows with the picture (as Hyprland's cursor:zoom_factor).
+        let zoom = crate::zoom::factor(wm, output);
+        out.extend(cursor_elements(wm, renderer, scale, zoom));
     }
     let zoomed = active && (wm.camera.view.zoom - 1.0).abs() > 1e-6;
     let shown = if zoomed {
@@ -1172,8 +1177,13 @@ pub fn elements(
     out
 }
 
-fn cursor_elements(wm: &mut Wm, renderer: &mut GlesRenderer, scale: f64) -> Vec<DrmElement> {
+/// The pointer's image at the pointer; `zoom` > 1 (desktop zoom, A-12) scales it around its
+/// hotspot, a named cursor loaded at that size (sharp). A cursor that big leaves the cursor plane
+/// and is composited while the zoom lasts.
+fn cursor_elements(wm: &mut Wm, renderer: &mut GlesRenderer, scale: f64, zoom: f64) -> Vec<DrmElement> {
     let pos = wm.pointer_screen;
+    let origin: Point<i32, Physical> = pos.to_physical(scale).to_i32_round();
+    let zoomed = zoom > 1.0;
     let mut status = wm.cursor.clone();
     if let CursorImageStatus::Surface(s) = &status {
         if !smithay::utils::IsAlive::alive(s) {
@@ -1185,10 +1195,13 @@ fn cursor_elements(wm: &mut Wm, renderer: &mut GlesRenderer, scale: f64) -> Vec<
         CursorImageStatus::Hidden => Vec::new(),
         CursorImageStatus::Named(icon) => {
             let Some(u) = wm.udev.as_mut() else { return Vec::new() };
-            let img = u.cursors.get(icon, scale);
+            let img = u.cursors.get(icon, scale * zoom);
             let at = (pos - img.hotspot.to_f64()).to_physical(scale);
             MemoryRenderBufferRenderElement::from_buffer(renderer, at, &img.buffer, None, None, None, Kind::Cursor)
-                .map(|e| vec![DrmElement::from(e)])
+                .map(|e| match zoomed {
+                    true => vec![DrmElement::from(RescaleRenderElement::from_element(e, origin, zoom))],
+                    false => vec![DrmElement::from(e)],
+                })
                 .unwrap_or_default()
         }
         CursorImageStatus::Surface(surface) => {
@@ -1206,7 +1219,10 @@ fn cursor_elements(wm: &mut Wm, renderer: &mut GlesRenderer, scale: f64) -> Vec<
                 Kind::Cursor,
             )
             .into_iter()
-            .map(DrmElement::from)
+            .map(|e| match zoomed {
+                true => DrmElement::from(RescaleRenderElement::from_element(e, origin, zoom)),
+                false => DrmElement::from(e),
+            })
             .collect()
         }
     }

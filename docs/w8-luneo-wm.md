@@ -303,8 +303,12 @@ islands layout ignores it; leaving the grid or floating clears it.
 - Drawing only: the output's elements (map, fullscreen window or world; not the pointer, not the
   lock screen) are wrapped in `RescaleRenderElement` around the pointer, so the point under the
   pointer stays where it is and the view's top-left is pointer × (1 − 1/factor) (Hyprland's
-  attached camera, the formula luneod's `desktop::zoom_view` uses). Input needs no mapping; the
-  pointer keeps its size. Captures show the zoomed picture (they build the same elements).
+  attached camera, the formula luneod's `desktop::zoom_view` uses). Input needs no mapping. The
+  pointer grows with the picture around its hotspot (as Hyprland's): a named cursor is loaded at
+  scale × factor (sharp) and drawn scaled; a client cursor surface is drawn scaled. A pointer that
+  big leaves the cursor plane and is composited while zoomed (no cost at 1.0). Only where luneo-wm
+  draws the pointer (DRM); a nested luneo-wm shows the host's cursor, unscaled, so the guest
+  can't show it (not checked on hardware yet). Captures show the zoomed picture (they build the same elements).
   Pointer motion redraws while zoomed. At 1.0 nothing is wrapped.
 - Runtime only: ends when the last luneod goes away (nobody could take it back), a named zoom
   when its output goes.
