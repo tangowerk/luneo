@@ -144,8 +144,10 @@ pub fn mark_focus_flight(st: &mut State, id: u32) {
 /// asked for without one.
 fn focused(st: &mut State, window: u32, island: u32) {
     let quiet = st.quiet.take().is_some_and(|q| q == window);
-    // A window an output shows whole needs no camera move (no flight: pills stay).
-    if st.focus != (window, island) && !quiet && !shown_whole(st, window) {
+    // An ordinary focus always hops the camera (focus_view centres the window, also when it is
+    // fully visible); only a floating window an output shows whole stays still.
+    let still = st.windows.iter().any(|w| w.id == window && (w.floating || w.island == 0)) && shown_whole(st, window);
+    if st.focus != (window, island) && !quiet && !still {
         st.fly_until = Some(std::time::Instant::now() + FLIGHT_CAP);
     }
     st.focus = (window, island);
@@ -702,13 +704,16 @@ mod tests {
     }
 
     #[test]
-    fn focus_on_a_whole_visible_window_starts_no_flight() {
-        let w = |id, x| Window { id, island: 1, place: (x, 0, 400, 300), ..Default::default() };
-        let mut st = State { cameras: vec![("A".into(), 0, 0, 800, 600)], windows: vec![w(1, 0), w(2, 2000)], ..Default::default() };
+    fn only_a_floating_window_shown_whole_focuses_without_flight() {
+        let w = |id, x, floating| Window { id, island: 1, floating, place: (x, 0, 400, 300), ..Default::default() };
+        let mut st = State { cameras: vec![("A".into(), 0, 0, 800, 600)], windows: vec![w(1, 0, false), w(2, 100, true), w(3, 2000, true)], ..Default::default() };
         focused(&mut st, 1, 1);
-        assert!(!flying(&st), "the camera stays: pills stay");
+        assert!(flying(&st), "an ordinary focus hops even when the window is fully visible");
+        st.fly_until = None;
         focused(&mut st, 2, 1);
-        assert!(flying(&st), "a window off the camera: it flies");
+        assert!(!flying(&st), "a floating window shown whole: no flight");
+        focused(&mut st, 3, 1);
+        assert!(flying(&st), "a floating window off the camera: it flies");
     }
 
     #[test]

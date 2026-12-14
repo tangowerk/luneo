@@ -378,6 +378,17 @@ fn wm_shown(clients: &[Client], outs: &[String]) -> Vec<(usize, String)> {
     v
 }
 
+/// The output whose camera a flight moves: the one showing the newly focused window; when no
+/// camera shows it (it is off screen), the active output (`app.output` is still the old one then,
+/// the best guess left).
+fn moving_output(clients: &[Client], outs: &[String], focused: Option<&str>, active_output: Option<&str>) -> Option<String> {
+    let c = clients.iter().find(|c| Some(c.address.as_str()) == focused && !c.hidden);
+    match c.and_then(|c| outs.get(c.monitor as usize)) {
+        Some(o) => Some(o.clone()),
+        None => active_output.map(str::to_string),
+    }
+}
+
 fn view(app: &App) -> Result<View, String> {
     if crate::wmc::on(app) {
         let st = &app.core.wm;
@@ -388,14 +399,15 @@ fn view(app: &App) -> Result<View, String> {
         }
         // wm_clients hides minimized windows.
         let clients = crate::capture::wmlayout::wm_clients(app);
+        let active = crate::wmc::focused_address(app);
         let mut shown = wm_shown(&clients, &outs);
         // While a camera may fly only the active output's (the moving one's) pills go; the other
         // outputs keep theirs untouched (no remap: PSR on an idle eDP-1).
         if crate::wmc::flying(st) {
-            let moving = app.output.clone();
-            shown.retain(|(_, o)| Some(o) != moving.as_ref());
+            let moving = moving_output(&clients, &outs, active.as_deref(), app.output.as_deref());
+            shown.retain(|(_, o)| Some(o.as_str()) != moving.as_deref());
         }
-        return Ok(View { clients, shown, monitors: Vec::new(), active: crate::wmc::focused_address(app) });
+        return Ok(View { clients, shown, monitors: Vec::new(), active });
     }
     let clients = app.core.hypr.as_ref().ok_or("no Hyprland")?.clients()?;
     let shown = visible(app, &clients);
@@ -1486,5 +1498,16 @@ mod tests {
         b2.focus_history = 1;
         assert!(covered(&[b2.clone(), a.clone()], 0, rect, true));
         assert!(!covered(&[b2, a], 1, rect, true));
+    }
+
+    #[test]
+    fn flight_moves_the_output_of_the_focused_window() {
+        let outs = vec!["A".to_string(), "B".to_string()];
+        let v = vec![client(1, 0, (0, 0), (800, 600)), client(2, 1, (0, 0), (800, 600))];
+        assert_eq!(moving_output(&v, &outs, Some("0x2"), Some("A")).as_deref(), Some("B"));
+        let mut v2 = v.clone();
+        v2[1].hidden = true;
+        assert_eq!(moving_output(&v2, &outs, Some("0x2"), Some("A")).as_deref(), Some("A"), "off screen: the active output");
+        assert_eq!(moving_output(&v, &outs, None, None), None);
     }
 }
