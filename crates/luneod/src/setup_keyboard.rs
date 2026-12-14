@@ -107,18 +107,10 @@ fn variants_of(layout: &str) -> Vec<(String, String)> {
 }
 
 /// What luneo.toml asks for now (falling back to luneo's defaults): layouts with variants and
-/// the options string. On luneo-wm its own `[input]` (W8), on Hyprland `[hypr.input]`.
+/// the options string, from luneo-wm's `[input]` (W8).
 fn current(app: &App) -> (Vec<(String, String)>, String) {
-    let (lay, var, opts) = if crate::wmc::on(app) {
-        let i = &app.core.config.input;
-        (i.kb_layout.clone(), i.kb_variant.clone(), i.kb_options.clone())
-    } else {
-        let merged = crate::hyprconf::merged(&app.core.config.hypr).unwrap_or_default();
-        let input = merged.get("input").and_then(|v| v.as_table());
-        let get = |k: &str| input.and_then(|t| t.get(k)).and_then(|v| v.as_str()).unwrap_or("").to_string();
-        (get("kb_layout"), get("kb_variant"), get("kb_options"))
-    };
-    parse_current(&lay, &var, opts)
+    let i = &app.core.config.input;
+    parse_current(&i.kb_layout, &i.kb_variant, i.kb_options.clone())
 }
 
 fn parse_current(lay: &str, var: &str, opts: String) -> (Vec<(String, String)>, String) {

@@ -202,7 +202,7 @@ pub struct TemplateCfg {
 #[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct DisplayCfg {
-    /// Nightlight: warmer colours on every monitor (runs hyprsunset).
+    /// Nightlight: warmer colours on every monitor (luneo-wm's colour matrix).
     pub nightlight: bool,
     /// Nightlight colour temperature in kelvin.
     pub nightlight_k: u32,

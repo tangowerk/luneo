@@ -400,18 +400,12 @@ fn push_unique(v: &mut Vec<String>, s: &str) {
     }
 }
 
-/// Open windows, the focused one first: luneo-wm's own list, else Hyprland's clients.
+/// Open windows, the focused one first.
 fn windows(app: &App) -> Vec<(String, String)> {
-    if crate::wmc::on(app) {
-        let st = &app.core.wm;
-        let mut w: Vec<&crate::wmc::Window> = st.windows.iter().filter(|w| !w.app_id.is_empty()).collect();
-        w.sort_by_key(|w| w.id != st.focus.0);
-        return w.into_iter().map(|w| (w.app_id.clone(), w.title.clone())).collect();
-    }
-    let mut cs = app.core.hypr.as_ref().and_then(|h| h.clients().ok()).unwrap_or_default();
-    cs.retain(|c| c.mapped && !c.class.is_empty());
-    cs.sort_by_key(|c| if c.focus_history < 0 { i64::MAX } else { c.focus_history });
-    cs.into_iter().map(|c| (c.class, c.title)).collect()
+    let st = &app.core.wm;
+    let mut w: Vec<&crate::wmc::Window> = st.windows.iter().filter(|w| !w.app_id.is_empty()).collect();
+    w.sort_by_key(|w| w.id != st.focus.0);
+    w.into_iter().map(|w| (w.app_id.clone(), w.title.clone())).collect()
 }
 
 fn form_for(app: &App, i: Option<usize>) -> Form {

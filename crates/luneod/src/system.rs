@@ -1,6 +1,5 @@
-//! System menu backends: power (logind), nightlight (Hyprland's CTM control, else a hyprsunset
-//! child), monitor scale and
-//! mirroring.
+//! System menu backends: power (logind), nightlight (luneo-wm's CTM control), monitor scale and
+//! mirroring (not on luneo-wm yet, B-156).
 //!
 //! Scale and mirroring change the monitor's rule in luneo.toml (crate::monitors, M12c). Scales
 //! kept in `$XDG_STATE_HOME/luneo/display.json` before M12c move into luneo.toml once.
@@ -12,20 +11,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::app::App;
 use crate::wintypes::Monitor;
-use crate::spawn;
 
 /// Scales offered for a monitor.
 pub const SCALES: [f64; 4] = [1.0, 1.25, 1.5, 2.0];
 
 #[derive(Default)]
 pub struct State {
-    /// Running hyprsunset child: pid, temperature, start number.
-    nightlight: Option<(u32, u32, u64)>,
-    nightlight_seq: u64,
     /// Bound CTM control while the nightlight runs through it (B-083).
     pub(crate) ctm: Option<crate::ctm::Manager>,
     ctm_kelvin: Option<u32>,
-    /// Another client holds the CTM: use hyprsunset.
+    /// Another client holds the CTM: no nightlight from luneo.
     ctm_blocked: bool,
 }
 
@@ -60,8 +55,7 @@ fn save(s: &Saved) -> Result<(), String> {
 /// Introspection: nightlight and luneo's monitor scales.
 pub fn state(app: &App) -> serde_json::Value {
     serde_json::json!({
-        "nightlight": app.core.system.ctm_kelvin.map(|k| serde_json::json!({ "backend": "ctm", "kelvin": k }))
-            .or_else(|| app.core.system.nightlight.map(|(pid, k, _)| serde_json::json!({ "backend": "hyprsunset", "pid": pid, "kelvin": k }))),
+        "nightlight": app.core.system.ctm_kelvin.map(|k| serde_json::json!({ "backend": "ctm", "kelvin": k })),
         "ctm": { "offered": crate::ctm::available(app), "blocked": app.core.system.ctm_blocked },
         "scales_to_move": load().scale,
     })
@@ -75,14 +69,14 @@ pub fn start(app: &mut App) {
 // Nightlight
 
 pub fn nightlight_available(app: &App) -> bool {
-    crate::ctm::available(app) || spawn::has("hyprsunset")
+    crate::ctm::available(app)
 }
 
 pub fn nightlight_on(app: &App) -> bool {
-    app.core.system.ctm_kelvin.is_some() || app.core.system.nightlight.is_some()
+    app.core.system.ctm_kelvin.is_some()
 }
 
-/// Another client holds the CTM: switch to hyprsunset.
+/// Another client holds the CTM: the nightlight is off until luneod starts again.
 pub fn ctm_blocked(app: &mut App) {
     app.core.system.ctm_blocked = true;
     app.core.system.ctm_kelvin = None;
@@ -98,11 +92,10 @@ pub fn outputs_changed(app: &mut App) {
     }
 }
 
-/// Starts, restarts or stops hyprsunset to match the config.
+/// Sets or clears the CTM to match the config.
 pub fn nightlight_sync(app: &mut App) {
     let want = app.core.config.display.nightlight.then_some(app.core.config.display.nightlight_k.clamp(1000, 20000));
-    let have = app.core.system.ctm_kelvin.or(app.core.system.nightlight.map(|(_, k, _)| k));
-    if want == have {
+    if want == app.core.system.ctm_kelvin {
         return;
     }
     // Through the CTM control: one matrix per output, no process.
@@ -113,7 +106,6 @@ pub fn nightlight_sync(app: &mut App) {
         match crate::ctm::apply(app, k) {
             Ok(()) => {
                 app.core.system.ctm_kelvin = Some(k);
-                stop_hyprsunset(app);
                 return;
             }
             Err(e) => eprintln!("luneod: nightlight: CTM control: {e}"),
@@ -121,39 +113,6 @@ pub fn nightlight_sync(app: &mut App) {
     }
     if app.core.system.ctm_kelvin.take().is_some() || app.core.system.ctm.is_some() {
         crate::ctm::release(app);
-    }
-    stop_hyprsunset(app);
-    hyprsunset(app, want);
-}
-
-fn stop_hyprsunset(app: &mut App) {
-    if let Some((pid, _, _)) = app.core.system.nightlight.take() {
-        // SAFETY: plain syscall on our own child (reaped by its pidfd watch).
-        unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
-    }
-}
-
-fn hyprsunset(app: &mut App, want: Option<u32>) {
-    let Some(k) = want else { return };
-    if !spawn::has("hyprsunset") {
-        eprintln!("luneod: nightlight needs hyprsunset");
-        return;
-    }
-    // No hyprsunset.conf: its profiles would switch the temperature at their times.
-    let empty = std::env::var("XDG_RUNTIME_DIR").map_or_else(|_| "/nonexistent".into(), |d| format!("{d}/luneo-no-config"));
-    let argv = ["hyprsunset".to_string(), "-t".into(), k.to_string()];
-    app.core.system.nightlight_seq += 1;
-    let seq = app.core.system.nightlight_seq;
-    let on_exit: spawn::OnExit = Box::new(move |app: &mut App, code| {
-        // Only the current child counts (a replaced one exits after its successor started).
-        if app.core.system.nightlight.is_some_and(|(_, _, s)| s == seq) {
-            app.core.system.nightlight = None;
-            eprintln!("luneod: hyprsunset exited ({code:?})");
-        }
-    });
-    match spawn::spawn_env(app, &argv, &[("XDG_CONFIG_HOME", &empty)], Some(on_exit)) {
-        Ok(pid) => app.core.system.nightlight = Some((pid, k, seq)),
-        Err(e) => eprintln!("luneod: nightlight: {e}"),
     }
 }
 
@@ -181,10 +140,7 @@ pub fn clean_scale(scale: f64, w: i64, h: i64) -> f64 {
 }
 
 pub fn monitors(app: &App) -> Vec<Monitor> {
-    if crate::wmc::on(app) {
-        return wm_monitors(app);
-    }
-    app.core.hypr.as_ref().map(|h| h.model.monitors.clone()).unwrap_or_default()
+    wm_monitors(app)
 }
 
 /// luneo-wm's outputs that are on, in Hyprland's shape (the palette's scale menu, set_scale).
@@ -270,24 +226,9 @@ pub fn monitors_changed(app: &mut App) {
     }
 }
 
-/// Starts (`of`: Some) or ends mirroring on `name`.
-pub fn set_mirror(app: &mut App, name: &str, of: Option<&str>, dry: bool) -> Result<(), String> {
-    if crate::wmc::on(app) {
-        return Err("mirroring isn't available on luneo-wm yet".into());
-    }
-    monitor(app, name)?;
-    if let Some(of) = of {
-        if of == name {
-            return Err("a monitor can't mirror itself".into());
-        }
-        monitor(app, of)?;
-    }
-    if dry {
-        return Ok(());
-    }
-    // The rule keeps mode, position and scale; mirror is one more field (M12c).
-    let mon = crate::monitors::list(app).into_iter().find(|x| x.name.as_deref() == Some(name)).ok_or_else(|| format!("no monitor {name:?}"))?;
-    crate::monitors::update(app, &mon, "mirror", of.map(|o| serde_json::json!(o)))
+/// Starts (`of`: Some) or ends mirroring on `name`: not on luneo-wm yet (B-156).
+pub fn set_mirror(_app: &mut App, _name: &str, _of: Option<&str>, _dry: bool) -> Result<(), String> {
+    Err("mirroring isn't available on luneo-wm yet".into())
 }
 
 #[cfg(test)]

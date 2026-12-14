@@ -79,115 +79,9 @@ pub fn is_internal(name: &str) -> bool {
     crate::system::is_internal(name)
 }
 
-fn match_key(name: &str, desc: &str) -> String {
-    if is_internal(name) || desc.is_empty() { name.to_string() } else { format!("desc:{desc}") }
-}
-
-/// The user's monitor rules from luneo.toml.
-fn rules(app: &App) -> Vec<Map<String, Json>> {
-    let Some(toml::Value::Array(a)) = app.core.config.hypr.get("monitor") else { return Vec::new() };
-    a.iter().filter_map(|v| match serde_json::to_value(v) {
-        Ok(Json::Object(m)) => Some(m),
-        _ => None,
-    })
-    .collect()
-}
-
-pub fn rule_matches(out: &str, name: &str, desc: &str) -> bool {
-    out == name || out.strip_prefix("desc:").is_some_and(|d| !d.is_empty() && desc.starts_with(d.trim()))
-}
-
-fn bitdepth_of(format: &str) -> i64 {
-    if format.contains("2101010") || format.contains("16161616") { 10 } else { 8 }
-}
-
-/// Connected monitors (Hyprland's `j/monitors all`, luneo-wm's outputs), then remembered ones that
-/// aren't connected.
+/// Connected monitors (luneo-wm's outputs), then remembered ones that aren't connected.
 pub fn list(app: &App) -> Vec<Mon> {
-    if crate::wmc::on(app) {
-        return list_wm(app);
-    }
-    let rules = rules(app);
-    let live: Vec<Json> = app
-        .core
-        .hypr
-        .as_ref()
-        .filter(|h| h.connected)
-        .and_then(|h| h.request("j/monitors all").ok())
-        .and_then(|r| serde_json::from_str::<Vec<Json>>(&r).ok())
-        .unwrap_or_default();
-    let mut out = Vec::new();
-    let mut used = HashSet::new();
-    for m in &live {
-        let name = m["name"].as_str().unwrap_or_default().to_string();
-        if name.is_empty() || crate::capture::testmon::is_test(&name) {
-            continue;
-        }
-        let desc = m["description"].as_str().unwrap_or_default().to_string();
-        let rule = rules.iter().enumerate().find(|(_, r)| r.get("output").and_then(Json::as_str).is_some_and(|o| rule_matches(o, &name, &desc)));
-        if let Some((i, _)) = rule {
-            used.insert(i);
-        }
-        let make = m["make"].as_str().unwrap_or_default();
-        let model = m["model"].as_str().unwrap_or_default();
-        let label = if is_internal(&name) {
-            "Internal display".to_string()
-        } else {
-            let mk = make.split_whitespace().next().unwrap_or(make);
-            format!("{mk} {model}").trim().to_string()
-        };
-        let mut modes: Vec<String> = m["availableModes"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(|s| s.trim_end_matches("Hz").to_string())).collect();
-        modes.dedup();
-        out.push(Mon {
-            key: match_key(&name, &desc),
-            label,
-            desc,
-            w: m["width"].as_i64().unwrap_or(0),
-            h: m["height"].as_i64().unwrap_or(0),
-            hz: m["refreshRate"].as_f64().unwrap_or(0.0),
-            x: m["x"].as_i64().unwrap_or(0),
-            y: m["y"].as_i64().unwrap_or(0),
-            scale: m["scale"].as_f64().unwrap_or(1.0),
-            transform: m["transform"].as_i64().unwrap_or(0),
-            vrr: m["vrr"].as_bool().unwrap_or(false),
-            bitdepth: bitdepth_of(m["currentFormat"].as_str().unwrap_or("")),
-            mirror: m["mirrorOf"].as_str().filter(|s| *s != "none").unwrap_or("").to_string(),
-            disabled: m["disabled"].as_bool().unwrap_or(false),
-            modes,
-            hdr: m["hardwareDetails"]["hdr"].as_bool().unwrap_or(false),
-            cm: m["colorManagementPreset"].as_str().unwrap_or("srgb").to_string(),
-            sdr_brightness: m["sdrBrightness"].as_f64().unwrap_or(1.0),
-            sdr_saturation: m["sdrSaturation"].as_f64().unwrap_or(1.0),
-            internal: is_internal(&name),
-            focused: m["focused"].as_bool().unwrap_or(false),
-            rule: rule.map(|(_, r)| (r["output"].as_str().unwrap_or_default().to_string(), r.clone())),
-            name: Some(name),
-        });
-    }
-    for (i, r) in rules.iter().enumerate() {
-        let o = r.get("output").and_then(Json::as_str).unwrap_or_default();
-        if used.contains(&i) || o.is_empty() {
-            continue;
-        }
-        let (w, h, hz) = parse_mode(r.get("mode").and_then(Json::as_str).unwrap_or(""));
-        let (x, y) = r.get("position").and_then(Json::as_str).and_then(|p| p.split_once('x')).and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))).unwrap_or((0, 0));
-        out.push(Mon {
-            name: None,
-            key: o.to_string(),
-            label: o.strip_prefix("desc:").map_or(o, |d| d).to_string(),
-            w,
-            h,
-            hz,
-            x,
-            y,
-            scale: r.get("scale").and_then(Json::as_f64).unwrap_or(1.0),
-            transform: r.get("transform").and_then(Json::as_i64).unwrap_or(0),
-            internal: is_internal(o),
-            rule: Some((o.to_string(), r.clone())),
-            ..Default::default()
-        });
-    }
-    out
+    list_wm(app)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -552,11 +446,7 @@ fn keep_place(app: &mut App) {
     if app.ui.keep.is_none() || !app.ready() {
         return;
     }
-    let focused = if crate::wmc::on(app) {
-        crate::wmc::active_output(app)
-    } else {
-        app.core.hypr.as_ref().and_then(|h| h.model.focused_monitor.clone())
-    };
+    let focused = crate::wmc::active_output(app);
     let outs = app.user_output_names();
     for r in app.roles() {
         if let Role::Keep(o) = &r
@@ -644,21 +534,13 @@ pub fn keep_click(app: &mut App, role: &Role, x: f32, y: f32) {
 // ---------------------------------------------------------------------------------------------
 // Hotplug
 
-/// Hyprland's monitors changed: re-place an open dialog, tell about a new unknown monitor.
+/// The outputs changed: re-place an open dialog, tell about a new unknown monitor.
 pub fn changed(app: &mut App) {
     if keep_active(app) {
         keep_place(app);
     }
-    let wm = crate::wmc::on(app);
-    let names: Vec<(String, String, i64, i64, f64)> = if wm {
-        crate::wmout::outputs(app).into_iter().map(|o| (o.name, o.desc, o.w, o.h, o.hz)).collect()
-    } else {
-        app.core
-            .hypr
-            .as_ref()
-            .map(|h| h.model.monitors.iter().map(|m| (m.name.clone(), m.description.clone(), m.width, m.height, m.refresh)).collect())
-            .unwrap_or_default()
-    };
+    let names: Vec<(String, String, i64, i64, f64)> =
+        crate::wmout::outputs(app).into_iter().map(|o| (o.name, o.desc, o.w, o.h, o.hz)).collect();
     let first = app.ui.seen_outputs.is_none();
     let seen = app.ui.seen_outputs.get_or_insert_with(HashSet::new);
     let mut new = Vec::new();
@@ -667,13 +549,9 @@ pub fn changed(app: &mut App) {
             new.push(n.clone());
         }
     }
-    let rules = rules(app);
     for (name, desc, w, h, hz) in new {
-        let known = if wm {
-            crate::wmout::entry_for(&app.core.config.output, &name, &desc, app.core.wm.outputs.iter().any(|o| o.name == name)).is_some()
-        } else {
-            rules.iter().any(|r| r.get("output").and_then(Json::as_str).is_some_and(|o| rule_matches(o, &name, &desc)))
-        };
+        let known =
+            crate::wmout::entry_for(&app.core.config.output, &name, &desc, app.core.wm.outputs.iter().any(|o| o.name == name)).is_some();
         if known {
             continue;
         }

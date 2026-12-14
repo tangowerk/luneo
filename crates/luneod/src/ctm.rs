@@ -1,8 +1,8 @@
-//! Nightlight without hyprsunset (B-083): luneod binds Hyprland's CTM control while the
-//! nightlight is on and sets a colour matrix for the wanted temperature on every output.
-//! Destroying the manager resets all outputs to identity (protocol guarantee), so "off" and a
-//! crash of luneod both give the normal colours back. If another client (hyprsunset) holds the
-//! CTM, Hyprland sends `blocked` and luneo falls back to a hyprsunset child.
+//! Nightlight (B-083): luneod binds the CTM control (hyprland-ctm-control-v1, which luneo-wm
+//! offers, W6) while the nightlight is on and sets a colour matrix for the wanted temperature on
+//! every output. Destroying the manager resets all outputs to identity (protocol guarantee), so
+//! "off" and a crash of luneod both give the normal colours back. If another client holds the
+//! CTM, the compositor sends `blocked` and luneo's nightlight stays off.
 
 use smithay_client_toolkit::dispatch2::Dispatch2;
 use wayland_client::{Connection, QueueHandle};
@@ -70,7 +70,7 @@ impl Dispatch2<Manager, App> for GlobalData {
     fn event(&self, app: &mut App, m: &Manager, ev: mgr::Event, _: &Connection, _: &QueueHandle<App>) {
         match ev {
             mgr::Event::Blocked => {
-            eprintln!("luneod: nightlight: another program holds the colour matrix, using hyprsunset");
+            eprintln!("luneod: nightlight: another program holds the colour matrix: nightlight off");
             m.destroy();
             if app.core.system.ctm.as_ref() == Some(m) {
                 app.core.system.ctm = None;

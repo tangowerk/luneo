@@ -3789,7 +3789,7 @@ fn nightlight(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: NotifyDndParams = params(p)?;
     let on = p.on.unwrap_or(!app.core.config.display.nightlight);
     if on && !crate::system::nightlight_available(app) {
-        return Err(Error::new(code::UNAVAILABLE, "nightlight needs Hyprland's CTM control or hyprsunset"));
+        return Err(Error::new(code::UNAVAILABLE, "nightlight needs luneo-wm's CTM control (another program may hold it)"));
     }
     let mut o = config_change(app, "display.nightlight", Some(&json!(on)), None, dry)?;
     o.effect = format!("nightlight {}", if on { "on" } else { "off" });
