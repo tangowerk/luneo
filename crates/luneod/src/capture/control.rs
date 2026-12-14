@@ -1796,7 +1796,10 @@ fn focus_for_keys(app: &mut App, addr: &str) -> Result<bool, String> {
             return Err("not done: the map or overview is open and focusing the window would close it; close it first or focus the window yourself".into());
         }
         let id = u32::from_str_radix(addr.trim_start_matches("0x"), 16).map_err(|_| format!("no window {addr}"))?;
-        app.core.wm.wm.as_ref().ok_or("luneo-wm is not connected")?.focus_window(id);
+        if app.core.wm.wm.is_none() {
+            return Err("luneo-wm is not connected".into());
+        }
+        crate::wmc::focus_window(app, id);
         return Ok(true);
     }
     let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;

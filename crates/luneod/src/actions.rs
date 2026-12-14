@@ -2745,8 +2745,8 @@ fn window_focus(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     if crate::wmc::on(app) {
         let id = wm_id(app, &p.address)?;
         let prev = Some(app.core.wm.focus.0).filter(|f| *f != 0 && *f != id);
-        if !dry && let Some(wm) = &app.core.wm.wm {
-            wm.focus_window(id);
+        if !dry {
+            crate::wmc::focus_window(app, id);
         }
         return Ok(Outcome {
             effect: format!("focus {}", wm_label(app, id)),

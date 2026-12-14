@@ -107,6 +107,22 @@ pub fn flying(st: &State) -> bool {
     st.fly_until.is_some_and(|t| std::time::Instant::now() < t)
 }
 
+/// Marks a camera flight when luneod itself focuses window `id` (the `Focus` event comes later;
+/// until then the cameras would look at rest).
+pub fn mark_focus_flight(st: &mut State, id: u32) {
+    if st.focus.0 != id {
+        st.fly_until = Some(std::time::Instant::now() + FLIGHT_CAP);
+    }
+}
+
+/// Focuses a window on luneo-wm and marks the flight it may cause.
+pub fn focus_window(app: &mut App, id: u32) {
+    mark_focus_flight(&mut app.core.wm, id);
+    if let Some(wm) = &app.core.wm.wm {
+        wm.focus_window(id);
+    }
+}
+
 /// Running on luneo-wm (its socket offers luneo_wm_v1).
 pub fn on(app: &App) -> bool {
     app.core.wm.wm.is_some()
@@ -789,6 +805,15 @@ impl Dispatch2<Wm, App> for GlobalData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_focus_marks_a_flight_unless_already_focused() {
+        let mut st = State { focus: (3, 1), ..Default::default() };
+        mark_focus_flight(&mut st, 3);
+        assert!(!flying(&st), "the window already has the focus");
+        mark_focus_flight(&mut st, 4);
+        assert!(flying(&st));
+    }
 
     #[test]
     fn flight_ends_at_the_cap() {
