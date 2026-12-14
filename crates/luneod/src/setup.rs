@@ -521,6 +521,18 @@ pub fn load(app: &mut App) {
         return;
     }
     let Some(h) = app.core.hypr.as_ref() else {
+        if crate::wmc::on(app) {
+            // luneo-wm: no Hyprland options; the monitors and luneo's own pages work.
+            let s = &mut app.ui.setup;
+            s.opts.clear();
+            s.error = None;
+            if s.nav >= NAV.len() {
+                s.nav = 0;
+            }
+            load_monitors(app);
+            crate::setup_keys::load(app);
+            return;
+        }
         app.ui.setup.error = Some("Hyprland is not reachable".into());
         return;
     };
@@ -2343,6 +2355,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     let full_h = h;
     let y0 = y;
     let mon_page = NAV[s.nav].id == "monitors" && !searching;
+    if !mon_page && !searching && app.core.hypr.is_none() && crate::wmc::on(app) && rows(app).is_empty() {
+        c.text(lx + 20.0, y + 30.0, "Hyprland settings: not used on luneo-wm", bf, t.muted);
+        return;
+    }
     if mon_page {
         paint_arrangement(c, t, app, lx, y, lw, ARR_H, hits);
     }
