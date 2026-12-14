@@ -50,10 +50,7 @@ pub const BIND_LOCK: u32 = 4;
 /// set_bind_flags: bind_released follows when the key goes up (v5, hold-to-talk).
 pub const BIND_RELEASE: u32 = 8;
 
-pub const MOD_SHIFT: u32 = 1;
-pub const MOD_CTRL: u32 = 4;
-pub const MOD_ALT: u32 = 8;
-pub const MOD_SUPER: u32 = 64;
+pub use luneo_wmconf::binds::{MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_SUPER};
 
 /// A pointer binding: luneo-wm moves or resizes the window under the pointer while it is held.
 #[derive(Clone, Copy, Debug, PartialEq)]

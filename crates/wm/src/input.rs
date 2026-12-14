@@ -375,68 +375,49 @@ fn run(wm: &mut Wm, action: Option<Action>) {
     }
 }
 
-/// Lower case for Latin letters (binds are case-insensitive).
-fn xkb_lower(k: u32) -> u32 {
-    if (0x41..=0x5a).contains(&k) { k + 0x20 } else { k }
+use luneo_wmconf::binds::sym_lower as xkb_lower;
+
+/// luneo-wm's own keys (W2): islands, the map, outputs, the ways out. The list is
+/// `luneo_wmconf::BUILTIN_BINDS` (luneod's key lookup leaves these combinations out); luneod adds
+/// its own bindings over the protocol.
+fn builtin(m: u32, sym: u32, code: u32) -> Option<Action> {
+    let b = luneo_wmconf::binds::builtin_bind(m, sym, code, crate::split::wanted())?;
+    action_of(b.action)
 }
 
-/// XKB keycode of the key left of 1 (^ on German keyboards, ` on US): evdev 41 + 8.
-const KEY_GRAVE_XKB: u32 = 41 + 8;
-
-/// luneo-wm's own keys (W2): islands and the map. luneod adds its own bindings over the protocol.
-fn builtin(m: u32, sym: u32, code: u32) -> Option<Action> {
-    let dir = match sym {
-        keysyms::KEY_Left => Some("l"),
-        keysyms::KEY_Right => Some("r"),
-        keysyms::KEY_Up => Some("u"),
-        keysyms::KEY_Down => Some("d"),
+/// A builtin's action by its name in `BUILTIN_BINDS`.
+fn action_of(name: &str) -> Option<Action> {
+    let dir = |d: &str| match d {
+        "left" => Some("l"),
+        "right" => Some("r"),
+        "up" => Some("u"),
+        "down" => Some("d"),
         _ => None,
     };
-    let side = match dir {
-        Some("l") => -1,
-        Some("r") => 1,
-        _ => 0,
-    };
-    // Outputs (W5): Super+Alt+Left/Right focus the output beside, with Shift the window goes there.
-    if side != 0 && m == MOD_SUPER | MOD_ALT {
-        return Some(Action::Screen(side));
-    }
-    if side != 0 && m == MOD_SUPER | MOD_ALT | MOD_SHIFT {
-        return Some(Action::SendScreen(side));
-    }
-    // The split test bed: unplug/replug the second output.
-    if m == MOD_SUPER | MOD_CTRL | MOD_ALT && (sym == keysyms::KEY_o || sym == keysyms::KEY_O) && crate::split::wanted() {
-        return Some(Action::SplitToggle);
-    }
-    match (m, dir) {
-        (MOD_SUPER, Some(d)) => return Some(Action::Go(d)),
-        (x, Some(d)) if x == MOD_SUPER | MOD_SHIFT => return Some(Action::Swap(d)),
-        _ => {}
-    }
-    if m == MOD_CTRL | MOD_ALT && sym == keysyms::KEY_Return {
-        return Some(Action::Terminal);
-    }
-    // The way out, as on Hyprland (luneo's Super+Shift+Escape).
-    if m == MOD_SUPER | MOD_SHIFT && sym == keysyms::KEY_Escape {
-        return Some(Action::Quit);
-    }
-    if m == MOD_SUPER && sym == keysyms::KEY_Tab {
-        return Some(Action::Go("next"));
-    }
-    if m == MOD_SUPER | MOD_SHIFT && (sym == keysyms::KEY_Tab || sym == keysyms::KEY_ISO_Left_Tab) {
-        return Some(Action::Go("prev"));
-    }
-    // Grid (tiles the view) or cells for the camera's island.
-    if m == MOD_SUPER && (sym == keysyms::KEY_g || sym == keysyms::KEY_G) {
-        return Some(Action::Grid);
-    }
-    if m == MOD_SUPER && code == KEY_GRAVE_XKB {
-        return Some(Action::MapToggle);
-    }
-    if m == MOD_SUPER && (keysyms::KEY_1..=keysyms::KEY_9).contains(&sym) {
-        return Some(Action::GoN(sym - keysyms::KEY_1 + 1));
-    }
-    None
+    Some(match name {
+        "terminal" => Action::Terminal,
+        "quit" => Action::Quit,
+        "grid" => Action::Grid,
+        "map" => Action::MapToggle,
+        "split-toggle" => Action::SplitToggle,
+        "screen-left" => Action::Screen(-1),
+        "screen-right" => Action::Screen(1),
+        "send-screen-left" => Action::SendScreen(-1),
+        "send-screen-right" => Action::SendScreen(1),
+        "go-next" => Action::Go("next"),
+        "go-prev" => Action::Go("prev"),
+        _ => {
+            if let Some(d) = name.strip_prefix("swap-") {
+                Action::Swap(dir(d)?)
+            } else {
+                let g = name.strip_prefix("go-")?;
+                match dir(g) {
+                    Some(d) => Action::Go(d),
+                    None => Action::GoN(g.parse().ok().filter(|n| (1..=9).contains(n))?),
+                }
+            }
+        }
+    })
 }
 
 /// The pointer moves to `screen` (output coordinates).
@@ -629,6 +610,24 @@ mod tests {
 
     fn bind(id: u32, mods: u32, keysym: u32, keycode: u32, locked: bool) -> (usize, Bind) {
         (0, Bind { id, mods, keysym, keycode, locked, always: false, lock: false, release: false })
+    }
+
+    #[test]
+    fn every_builtin_has_an_action() {
+        for b in luneo_wmconf::BUILTIN_BINDS {
+            assert!(action_of(b.action).is_some(), "{}", b.action);
+        }
+        assert_eq!(action_of("go-left"), Some(Action::Go("l")));
+        assert_eq!(action_of("swap-down"), Some(Action::Swap("d")));
+        assert_eq!(action_of("go-7"), Some(Action::GoN(7)));
+        assert_eq!(action_of("go-0"), None);
+        // As before the list: Super+Alt+arrows, Super+Shift+Tab (base and shifted keysym), the map by keycode.
+        assert_eq!(builtin(MOD_SUPER | MOD_ALT, keysyms::KEY_Right, 0), Some(Action::Screen(1)));
+        assert_eq!(builtin(MOD_SUPER | MOD_ALT | MOD_SHIFT, keysyms::KEY_Left, 0), Some(Action::SendScreen(-1)));
+        assert_eq!(builtin(MOD_SUPER | MOD_SHIFT, keysyms::KEY_ISO_Left_Tab, 0), Some(Action::Go("prev")));
+        assert_eq!(builtin(MOD_SUPER, keysyms::KEY_G, 0), Some(Action::Grid));
+        assert_eq!(builtin(MOD_SUPER, keysyms::KEY_dead_circumflex, 49), Some(Action::MapToggle));
+        assert_eq!(builtin(MOD_SUPER, keysyms::KEY_space, 65), None);
     }
 
     #[test]
