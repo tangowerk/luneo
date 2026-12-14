@@ -60,11 +60,14 @@ fn shift_positions(t: &mut toml_edit::Table, from: isize) {
 /// that isn't in the file yet goes (None: at the end).
 pub type Change = (String, Option<WindowRule>, Option<usize>);
 
+/// A rule's previous entry (JSON, None: it didn't exist) and its index.
+pub type Old = (Option<Json>, Option<usize>);
+
 /// Replaces, adds or removes `[[window_rule]]` entries by name, keeping everything else (comments,
 /// order). A rule that exists is replaced in place; a new one is inserted at its index (the
 /// inverse of a removal) or appended. Returns the new text and each rule's previous entry (JSON)
 /// and index.
-pub fn set_rules(text: &str, changes: &[Change]) -> Result<(String, Vec<(Option<Json>, Option<usize>)>), String> {
+pub fn set_rules(text: &str, changes: &[Change]) -> Result<(String, Vec<Old>), String> {
     let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
     if doc.get("window_rule").is_some_and(|i| i.as_array_of_tables().is_none()) {
         return Err("window_rule is not [[window_rule]]".into());
