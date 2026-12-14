@@ -1127,16 +1127,42 @@ fn link_target(path: &Path) -> Result<PathBuf, String> {
 /// Sets (`Some`) or removes (`None`) the dotted `key` in `text`, keeping everything else.
 /// Returns the new text and the value the file had before (None: key was absent).
 pub fn edit(text: &str, key: &str, value: Option<&Json>) -> Result<(String, Option<Json>), String> {
+    edit_slot(text, key, value, None).map(|e| (e.text, e.old))
+}
+
+/// The result of [`edit_slot`].
+pub struct Edited {
+    pub text: String,
+    /// The value the file had before (None: key was absent).
+    pub old: Option<Json>,
+    /// Where and how the old value was written (position, comments, spelling, the tables its
+    /// removal pruned): handed back to `edit_slot` with `old`, it puts the file back byte for
+    /// byte. None when the key was absent (removing the new key is exact already).
+    pub slot: Option<Json>,
+}
+
+/// [`edit`] that also returns the old entry's slot, and takes one: a `slot` from an earlier edit
+/// of the same key restores that entry exactly (where it was, with its comments) as long as
+/// it still holds `value` and its place is free; otherwise the edit is a plain one.
+pub fn edit_slot(text: &str, key: &str, value: Option<&Json>, slot: Option<&Json>) -> Result<Edited, String> {
     let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
     let parts: Vec<&str> = key.split('.').collect();
     if parts.iter().any(|p| p.is_empty()) {
         return Err(format!("invalid key {key:?}"));
     }
+    if let (Some(v), Some(slot)) = (value, slot) {
+        let old = item_at(doc.as_item(), &parts).and_then(item_json);
+        let redo = make_slot(doc.as_item(), &parts, false);
+        if restore_slot(&mut doc, &parts, v, slot).is_some() {
+            return Ok(Edited { text: doc.to_string(), slot: old.as_ref().and(redo), old });
+        }
+    }
+    let new_slot = make_slot(doc.as_item(), &parts, value.is_none());
     let (last, parents) = parts.split_last().expect("non-empty");
     let mut item: &mut Item = doc.as_item_mut();
     for p in parents {
         if value.is_none() && item.get(p).is_none() {
-            return Ok((text.to_string(), None)); // nothing to remove
+            return Ok(Edited { text: text.to_string(), old: None, slot: None }); // nothing to remove
         }
         if item.get(p).is_none() {
             item.as_table_like_mut()
@@ -1181,7 +1207,193 @@ pub fn edit(text: &str, key: &str, value: Option<&Json>) -> Result<(String, Opti
             }
         }
     }
-    Ok((doc.to_string(), old))
+    let slot = if old.is_some() { new_slot } else { None };
+    Ok(Edited { text: doc.to_string(), old, slot })
+}
+
+fn item_at<'a>(mut item: &'a Item, path: &[&str]) -> Option<&'a Item> {
+    for p in path {
+        item = item.as_table_like()?.get(p)?;
+    }
+    Some(item)
+}
+
+fn item_at_mut<'a>(mut item: &'a mut Item, path: &[&str]) -> Option<&'a mut Item> {
+    for p in path {
+        item = item.as_table_like_mut()?.get_mut(p)?;
+    }
+    Some(item)
+}
+
+/// The slot of the entry at `parts`: the outermost entry an edit replaces or (`removing`)
+/// takes away together with the tables it leaves empty, as TOML text with its comments, its
+/// index among its parent's entries and the document positions of its tables.
+fn make_slot(root: &Item, parts: &[&str], removing: bool) -> Option<Json> {
+    item_at(root, parts)?;
+    let mut depth = parts.len();
+    // A removal also prunes each parent it leaves empty, deepest first.
+    while removing && depth > 1 && item_at(root, &parts[..depth - 1])?.as_table_like()?.len() == 1 {
+        depth -= 1;
+    }
+    let (name, parent_path) = parts[..depth].split_last()?;
+    let parent = item_at(root, parent_path)?.as_table_like()?;
+    let index = parent.iter().position(|(k, _)| k == *name)?;
+    let (k, item) = parent.get_key_value(name)?;
+    let mut frag = DocumentMut::new();
+    frag.as_table_mut().insert_formatted(k, item.clone());
+    // Each header of the entry with the number of other headers shown before it (positions
+    // are renumbered when the file is read again, so they can't be kept as they are).
+    let base: Vec<String> = parts[..depth].iter().map(|p| p.to_string()).collect();
+    let mut own = Vec::new();
+    table_paths(item, &mut Vec::new(), &mut own);
+    let order = table_order(root);
+    let positions: Vec<Json> = own
+        .iter()
+        .filter_map(|rel| {
+            let abs = [base.clone(), rel.clone()].concat();
+            let at = order.iter().position(|p| *p == abs)?;
+            let before = order[..at].iter().filter(|p| !p.starts_with(&base)).count();
+            Some(serde_json::json!([rel, before]))
+        })
+        .collect();
+    Some(serde_json::json!({
+        "path": parts[..depth],
+        "index": index,
+        "toml": frag.to_string(),
+        "positions": positions,
+    }))
+}
+
+/// The paths (keys; an array of tables adds the entry's index) of the header tables in `item`,
+/// `item` itself included.
+fn table_paths(item: &Item, path: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
+    let table = |t: &toml_edit::Table, path: &mut Vec<String>, out: &mut Vec<Vec<String>>| {
+        if !t.is_dotted() {
+            out.push(path.clone());
+        }
+        for (k, v) in t.iter() {
+            path.push(k.to_string());
+            table_paths(v, path, out);
+            path.pop();
+        }
+    };
+    match item {
+        Item::Table(t) => table(t, path, out),
+        Item::ArrayOfTables(a) => {
+            for (i, t) in a.iter().enumerate() {
+                path.push(i.to_string());
+                table(t, path, out);
+                path.pop();
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The header tables of a document in the order they are written (as toml_edit's Display
+/// orders them: by position, a table without one right after the one before it).
+fn table_order(root: &Item) -> Vec<Vec<String>> {
+    let mut paths = Vec::new();
+    table_paths(root, &mut Vec::new(), &mut paths);
+    let mut last = 0;
+    let mut keyed: Vec<(isize, Vec<String>)> = paths
+        .into_iter()
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            if let Some(pos) = table_at(root, &p).and_then(toml_edit::Table::position) {
+                last = pos;
+            }
+            (last, p)
+        })
+        .collect();
+    keyed.sort_by_key(|(pos, _)| *pos);
+    keyed.into_iter().map(|(_, p)| p).collect()
+}
+
+fn table_at<'a>(item: &'a Item, path: &[String]) -> Option<&'a toml_edit::Table> {
+    let Some((p, rest)) = path.split_first() else { return item.as_table() };
+    match item {
+        Item::ArrayOfTables(a) => {
+            let t = a.get(p.parse().ok()?)?;
+            let Some((q, rest)) = rest.split_first() else { return Some(t) };
+            table_at(t.get(q)?, rest)
+        }
+        other => table_at(other.as_table_like()?.get(p)?, rest),
+    }
+}
+
+fn table_at_mut<'a>(item: &'a mut Item, path: &[String]) -> Option<&'a mut toml_edit::Table> {
+    let Some((p, rest)) = path.split_first() else { return item.as_table_mut() };
+    match item {
+        Item::ArrayOfTables(a) => {
+            let t = a.get_mut(p.parse().ok()?)?;
+            let Some((q, rest)) = rest.split_first() else { return Some(t) };
+            table_at_mut(t.get_mut(q)?, rest)
+        }
+        other => table_at_mut(other.as_table_like_mut()?.get_mut(p)?, rest),
+    }
+}
+
+/// Puts a slot's entry back when it still holds `value` at `parts` and its place is free (or,
+/// for the key itself, holds a value to replace). None: the slot doesn't fit, nothing changed.
+fn restore_slot(doc: &mut DocumentMut, parts: &[&str], value: &Json, slot: &Json) -> Option<()> {
+    let path: Vec<&str> = slot.get("path")?.as_array()?.iter().map(|p| p.as_str()).collect::<Option<_>>()?;
+    if path.is_empty() || path.len() > parts.len() || path != parts[..path.len()] {
+        return None;
+    }
+    let frag: DocumentMut = slot.get("toml")?.as_str()?.parse().ok()?;
+    let (name, parent_path) = path.split_last()?;
+    let (key, item) = frag.as_table().get_key_value(name)?;
+    let (key, item) = (key.clone(), item.clone());
+    if item_at(&item, &parts[path.len()..]).and_then(item_json).as_ref() != Some(value) {
+        return None;
+    }
+    let mut own: Vec<(Vec<String>, usize)> = Vec::new();
+    for p in slot.get("positions")?.as_array()? {
+        own.push((serde_json::from_value(p.get(0)?.clone()).ok()?, p.get(1)?.as_u64()? as usize));
+    }
+    let base: Vec<String> = path.iter().map(|p| p.to_string()).collect();
+    let mut order: Vec<Vec<String>> = table_order(doc.as_item()).into_iter().filter(|p| !p.starts_with(&base)).collect();
+    let parent = item_at_mut(doc.as_item_mut(), parent_path)?;
+    let existing = parent.as_table_like()?.contains_key(name).then_some(());
+    if existing.is_some() && path.len() != parts.len() {
+        return None; // a pruned table is back (keys added under it): a plain edit
+    }
+    let index = slot.get("index")?.as_u64()? as usize;
+    match parent {
+        Item::Table(t) => {
+            // In place when it is there, else at the end and the later ones moved after it.
+            let later: Vec<String> =
+                if existing.is_some() { Vec::new() } else { t.iter().skip(index).map(|(k, _)| k.to_string()).collect() };
+            t.insert_formatted(&key, item);
+            for k in later {
+                let (k, v) = t.remove_entry(&k)?;
+                t.insert_formatted(&k, v);
+            }
+        }
+        Item::Value(toml_edit::Value::InlineTable(t)) => {
+            let v = item.into_value().ok()?;
+            let later: Vec<String> =
+                if existing.is_some() { Vec::new() } else { t.iter().skip(index).map(|(k, _)| k.to_string()).collect() };
+            t.insert_formatted(&key, v);
+            for k in later {
+                let (k, v) = t.remove_entry(&k)?;
+                t.insert_formatted(&k, v);
+            }
+        }
+        _ => return None,
+    }
+    // Number the headers again with the entry's ones where they were.
+    own.sort_by_key(|(_, before)| *before);
+    for (n, (rel, before)) in own.into_iter().enumerate() {
+        order.insert((before + n).min(order.len()), [base.clone(), rel].concat());
+    }
+    for (i, p) in order.iter().enumerate() {
+        if let Some(t) = table_at_mut(doc.as_item_mut(), p) {
+            t.set_position(Some(i as isize + 1));
+        }
+    }
+    Some(())
 }
 
 /// Replaces the `[[hypr.monitor]]` rules for the given outputs (`output` = name or "desc:…");
@@ -1443,6 +1655,108 @@ mod tests {
         let (back, _) = edit(&new, "ai.providers.spark", Some(&old)).unwrap();
         let c: toml::Value = toml::from_str(&back).unwrap();
         assert_eq!(c["ai"]["providers"]["spark"]["extra"]["k"].as_integer(), Some(1));
+    }
+
+    /// An unset and its undo (config.set with the old value and slot) give the file back byte for byte.
+    fn unset_undo(text: &str, key: &str) {
+        let e = edit_slot(text, key, None, None).unwrap();
+        assert_ne!(e.text, text, "{key} was there");
+        let (old, slot) = (e.old.expect("old value"), e.slot.expect("slot"));
+        let back = edit_slot(&e.text, key, Some(&old), Some(&slot)).unwrap();
+        assert_eq!(back.text, text, "unset+undo of {key}");
+        assert_eq!(back.old, None);
+        // Through the journal: the slot survives JSON.
+        let slot: Json = serde_json::from_str(&slot.to_string()).unwrap();
+        assert_eq!(edit_slot(&e.text, key, Some(&old), Some(&slot)).unwrap().text, text);
+    }
+
+    /// A set and its undo give the file back byte for byte (unset for a new key, set with slot
+    /// for one that was there).
+    fn set_undo(text: &str, key: &str, value: Json) {
+        let e = edit_slot(text, key, Some(&value), None).unwrap();
+        let back = match (e.old, e.slot) {
+            (Some(old), Some(slot)) => edit_slot(&e.text, key, Some(&old), Some(&slot)).unwrap(),
+            (None, None) => edit_slot(&e.text, key, None, None).unwrap(),
+            other => panic!("old and slot go together: {other:?}"),
+        };
+        assert_eq!(back.text, text, "set+undo of {key}");
+    }
+
+    const COMMENTED: &str = "# luneo\n\n[osd]\n# how long\ntimeout_ms = 2000 # ms\nstyle = 'pill'\n\n\
+        # the theme\n[theme]  # header\nname = \"glass\"\n\n[theme.overrides]\naccent = \"#ff8800\"\n\n\
+        [input]\nkb = { layout = \"de\" ,  variant = 'nodeadkeys', options = \"\" } # inline\n\
+        hex = 0x10\nlist = [ 1, 2,\n  3 ]\n\n# end\n[z]\nlast = true\n# trailing\n";
+
+    #[test]
+    fn unset_undo_is_byte_identical() {
+        Config::parse(COMMENTED).ok();
+        for key in [
+            "osd.timeout_ms",
+            "osd.style",
+            "theme.name",
+            "theme.overrides.accent",
+            "theme.overrides",
+            "theme",
+            "input.kb.layout",
+            "input.kb.variant",
+            "input.kb.options",
+            "input.kb",
+            "input.hex",
+            "input.list",
+            "z.last",
+            "z",
+        ] {
+            unset_undo(COMMENTED, key);
+        }
+        // Root keys, dotted keys, arrays of tables, a table whose subtable sits after another one.
+        unset_undo("a = 1\n# b\nb = 2\nc = 3\n", "a");
+        unset_undo("a = 1\n# b\nb = 2\nc = 3\n", "b");
+        unset_undo("hypr.input.kb_layout = \"de\" # mine\nx = 1\n", "hypr.input.kb_layout");
+        unset_undo("[a]\nx = 1\n[b]\ny = 2\n[a.sub]\nz = 3\n\n# c\n[c]\n", "a");
+        unset_undo("[a]\nx = 1\n[b]\ny = 2\n[a.sub]\nz = 3\n\n# c\n[c]\n", "a.sub.z");
+        let aot = "[hypr]\nx = 1\n# rules\n[[hypr.exec]]\ncmd = \"a\"\n[[hypr.exec]]\ncmd = \"b\" # two\n[other]\nk = 1\n";
+        unset_undo(aot, "hypr.exec");
+        unset_undo("[ai.providers.spark]\nurl = \"http://x\"\nmodel = \"m\"\n[ai.providers.spark.extra]\nk = 1\n[ai]\nprovider = \"spark\"\n", "ai.providers.spark");
+    }
+
+    #[test]
+    fn set_undo_is_byte_identical() {
+        set_undo(COMMENTED, "osd.timeout_ms", Json::from(900));
+        set_undo(COMMENTED, "osd.new_key", Json::from(true));
+        set_undo(COMMENTED, "theme.overrides.bg", Json::from("#000000"));
+        set_undo(COMMENTED, "input.kb.layout", Json::from("us"));
+        set_undo(COMMENTED, "input.kb.model", Json::from("pc105"));
+        set_undo(COMMENTED, "input.hex", Json::from(17));
+        set_undo(COMMENTED, "input.list", serde_json::json!([4]));
+        set_undo(COMMENTED, "brand.new.table", Json::from(1));
+        set_undo(COMMENTED, "theme", serde_json::json!({ "name": "ember" }));
+        set_undo("", "a.b", Json::from(1));
+    }
+
+    #[test]
+    fn a_stale_slot_is_a_plain_edit() {
+        let text = "[osd]\ntimeout_ms = 2000\nstyle = \"pill\"\n";
+        let e = edit_slot(text, "osd.timeout_ms", None, None).unwrap();
+        let slot = e.slot.unwrap();
+        // Another value than the slot holds: written plainly, at the end.
+        let t = edit_slot(&e.text, "osd.timeout_ms", Some(&Json::from(5)), Some(&slot)).unwrap().text;
+        assert_eq!(t, "[osd]\nstyle = \"pill\"\ntimeout_ms = 5\n");
+        // The whole table went and came back with another key: the slot's table doesn't fit.
+        let e = edit_slot("[osd]\nx = 1\n", "osd.x", None, None).unwrap();
+        let (slot, old) = (e.slot.unwrap(), e.old.unwrap());
+        let t = edit_slot(&e.text, "osd.y", Some(&Json::from(2)), None).unwrap().text;
+        let t = edit_slot(&t, "osd.x", Some(&old), Some(&slot)).unwrap().text;
+        assert_eq!(t, "[osd]\ny = 2\nx = 1\n");
+        // Headers added meanwhile don't move it: it comes back between the same neighbours.
+        let text = "[a]\nx = 1\n\n# t\n[t]\ny = 2\n[t.sub]\nz = 3\n[b]\nw = 4\n";
+        let e = edit_slot(text, "t", None, None).unwrap();
+        let t = edit_slot(&e.text, "c.k", Some(&Json::from(5)), None).unwrap().text;
+        let t = edit_slot(&t, "t", Some(&e.old.unwrap()), Some(&e.slot.unwrap())).unwrap().text;
+        assert_eq!(t, format!("{text}\n[c]\nk = 5\n"));
+        unset_undo(text, "a");
+        // A slot for another key is ignored.
+        let t = edit_slot("", "osd.z", Some(&old), Some(&slot)).unwrap().text;
+        assert_eq!(t, "[osd]\nz = 1\n");
     }
 
     #[test]

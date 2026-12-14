@@ -1101,6 +1101,9 @@ struct ConfigSetParams {
     key: String,
     /// Bool, number, string or array.
     value: Json,
+    /// Set by undo only: where the old entry was (position, comments), to restore it exactly.
+    #[serde(default)]
+    slot: Option<Json>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -2030,14 +2033,15 @@ fn display_kbd_backlight(app: &mut App, p: Json, dry: bool) -> Result<Outcome, E
     })
 }
 
-fn config_change(app: &mut App, key: &str, value: Option<&Json>, dry: bool) -> Result<Outcome, Error> {
+fn config_change(app: &mut App, key: &str, value: Option<&Json>, slot: Option<&Json>, dry: bool) -> Result<Outcome, Error> {
     // Templates carry shell commands (`reload`): only a hand edit of luneo.toml sets them.
     if key == "template" || key.starts_with("template.") {
         return Err(Error::new(code::INVALID_PARAMS, "template entries can only be edited in luneo.toml by hand"));
     }
     let path = app.core.config_path.clone().unwrap_or_else(config::path);
     let text = config::read(&path).map_err(failed)?;
-    let (new_text, old) = config::edit(&text, key, value).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
+    let config::Edited { text: new_text, old, slot: old_slot } =
+        config::edit_slot(&text, key, value, slot).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
     let cfg = config::Config::parse(&new_text).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
     let changed = new_text != text;
     if !dry && changed {
@@ -2045,8 +2049,9 @@ fn config_change(app: &mut App, key: &str, value: Option<&Json>, dry: bool) -> R
         daemon::apply_config(app, cfg, new_text);
     }
     let show = |v: Option<&Json>| v.map_or("default".to_string(), |v| v.to_string());
+    // The slot puts the old entry back where it was, comments and spelling included.
     let inverse = changed.then(|| match &old {
-        Some(v) => call("config.set", json!({ "key": key, "value": v })),
+        Some(v) => call("config.set", json!({ "key": key, "value": v, "slot": old_slot })),
         None => call("config.unset", json!({ "key": key })),
     });
     Ok(Outcome {
@@ -2291,7 +2296,9 @@ fn keys_bind(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 
 fn config_set(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: ConfigSetParams = params(p)?;
-    config_change(app, &p.key, Some(&unquote(p.value)), dry)
+    // An undo's value is the file's own: never unquoted.
+    let value = if p.slot.is_some() { p.value } else { unquote(p.value) };
+    config_change(app, &p.key, Some(&value), p.slot.as_ref(), dry)
 }
 
 /// Models sometimes send a string with its JSON quotes kept (`"\"ember\""`, `"'ember'"`):
@@ -2314,7 +2321,7 @@ fn unquote(v: Json) -> Json {
 
 fn config_unset(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: ConfigKeyParams = params(p)?;
-    config_change(app, &p.key, None, dry)
+    config_change(app, &p.key, None, None, dry)
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -2327,6 +2334,10 @@ struct KeyboardLayoutParams {
     variant: Option<String>,
     #[serde(default)]
     options: Option<String>,
+    /// Set by undo only: where each old entry (layout, variant, options) was, to restore it
+    /// exactly, as `[field, slot]` pairs in the order they are applied.
+    #[serde(default)]
+    slots: Option<Vec<(String, Json)>>,
 }
 
 fn keyboard_layout(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
@@ -2335,13 +2346,24 @@ fn keyboard_layout(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> 
     let text = config::read(&path).map_err(failed)?;
     let mut new_text = text.clone();
     let mut old = serde_json::Map::new();
+    let mut slots: Vec<(String, Json)> = Vec::new();
     let layout = Some(p.layout.clone());
     // luneo-wm reads its own [input] (W8); the Hyprland session [hypr.input].
     let section = if crate::wmc::on(app) { "input" } else { "hypr.input" };
-    for (field, v) in [("layout", &layout), ("variant", &p.variant), ("options", &p.options)] {
+    let mut fields = vec![("layout", &layout), ("variant", &p.variant), ("options", &p.options)];
+    // An undo goes in its slots' order: each slot was taken after the fields before it were
+    // written, so they come back last first.
+    let given = p.slots.as_deref().unwrap_or_default();
+    fields.sort_by_key(|(f, _)| given.iter().position(|(g, _)| g == f).unwrap_or(usize::MAX));
+    for (field, v) in fields {
         let key = format!("{section}.kb_{field}");
         let v = v.as_ref().filter(|s| !s.trim().is_empty()).map(|s| json!(s.trim()));
-        let (t, o) = config::edit(&new_text, &key, v.as_ref()).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
+        let slot = given.iter().find(|(g, _)| g == field).map(|(_, s)| s);
+        let e = config::edit_slot(&new_text, &key, v.as_ref(), slot).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
+        let (t, o) = (e.text, e.old);
+        if let Some(s) = e.slot {
+            slots.insert(0, (field.to_string(), s));
+        }
         new_text = t;
         // The inverse's layout must be a string (it is required): "" = the default.
         old.insert(field.to_string(), o.unwrap_or(if field == "layout" { json!("") } else { Json::Null }));
@@ -2355,7 +2377,12 @@ fn keyboard_layout(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> 
     let shown = |s: &Option<String>| s.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "default".into());
     Ok(Outcome {
         effect: format!("keyboard: {} {} {}", shown(&layout), shown(&p.variant), shown(&p.options)),
-        inverse: changed.then(|| call("keyboard.layout", Json::Object(old))),
+        inverse: changed.then(|| {
+            if !slots.is_empty() {
+                old.insert("slots".into(), json!(slots));
+            }
+            call("keyboard.layout", Json::Object(old))
+        }),
         key: Some("keyboard.layout".into()),
         state: Json::Null,
     })
@@ -3450,7 +3477,7 @@ fn notify_summarize(app: &mut App, _p: Json, dry: bool) -> Result<Outcome, Error
 fn notify_dnd(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: NotifyDndParams = params(p)?;
     let on = p.on.unwrap_or(!app.core.config.notify.dnd);
-    let mut o = config_change(app, "notify.dnd", Some(&json!(on)), dry)?;
+    let mut o = config_change(app, "notify.dnd", Some(&json!(on)), None, dry)?;
     o.effect = format!("do not disturb {}", if on { "on" } else { "off" });
     Ok(o)
 }
@@ -3634,7 +3661,7 @@ fn nightlight(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     if on && !crate::system::nightlight_available(app) {
         return Err(Error::new(code::UNAVAILABLE, "nightlight needs Hyprland's CTM control or hyprsunset"));
     }
-    let mut o = config_change(app, "display.nightlight", Some(&json!(on)), dry)?;
+    let mut o = config_change(app, "display.nightlight", Some(&json!(on)), None, dry)?;
     o.effect = format!("nightlight {}", if on { "on" } else { "off" });
     Ok(o)
 }
