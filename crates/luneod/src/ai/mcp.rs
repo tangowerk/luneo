@@ -101,8 +101,9 @@ struct CallParams {
     tool: String,
     #[serde(default)]
     args: Json,
-    /// AI session id (set by the claude-code provider).
-    session: Option<u64>,
+    /// The palette session's secret token (`LUNEO_SESSION`, set by the claude-code provider for
+    /// the proxy it starts). Not the session id: that one is shown in introspect and events.
+    session: Option<String>,
     /// MCP client name (external agents).
     agent: Option<String>,
     /// Tool profile of the client (`luneo mcp --profile`).
@@ -192,8 +193,8 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
         return None;
     }
     // The palette's own claude-code request: submitting it was the user's permission.
-    if let Some(sid) = p.session {
-        let live = app.core.ai.session.as_ref().is_some_and(|s| s.id == sid);
+    if let Some(token) = p.session {
+        let live = app.core.ai.session.as_ref().is_some_and(|s| super::token_matches(app, s.id, &token));
         return session_tool(app, client, req, &p.tool, args, action, live);
     }
     // Actions that only read (notify.list …) need no grant. Class ReadOnly alone isn't enough:
@@ -309,7 +310,7 @@ const STREAM_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 const STREAM_WAIT_MUSIC: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Second line of the grant question.
-const GRANT_DETAIL: &str = "screen, mouse, keyboard, apps and commands, notifications, messages, settings and the clipboard for this connection, without further questions (new autostart, binds or AI/WhatsApp settings still ask) (ends with it or after 30 min unused; Super+Ctrl+Esc stops it) · enter allows · esc denies";
+const GRANT_DETAIL: &str = "screen, mouse, keyboard, apps and commands, notifications, messages, settings and the clipboard for this connection, without further questions (Hyprland config, autostart, binds, templates, the terminal, default apps, Claude Code hooks, AI, dictation and WhatsApp settings still ask) (ends with it or after 30 min unused; Super+Ctrl+Esc stops it) · enter allows · esc denies";
 
 /// Actions an external agent may call without the grant: they only read.
 /// (notify.list is not among them: notification texts are private, the grant covers them.)
@@ -345,7 +346,7 @@ pub const POWER: [&str; 3] = ["system.logout", "system.reboot", "system.shutdown
 /// to keep code running or to send keys elsewhere, so agents and the panel's AI ask first.
 /// Keys that start programs are `config::STARTS_PROGRAMS` (one place, with tests); these are the
 /// ones that redirect data or control luneo.
-const SENSITIVE_KEYS: &[&str] = &["ai", "whatsapp", "dictation", "agents", "notify.rule"];
+const SENSITIVE_KEYS: &[&str] = &["ai", "whatsapp", "dictation", "agents", "notify.rule", "palette.web_search"];
 
 /// A key that is sensitive, lies inside one, or contains one (`hypr` holds `hypr.exec`: setting
 /// or removing the parent changes the child too).
@@ -358,6 +359,13 @@ fn sensitive_key(key: &str) -> bool {
 pub fn sensitive(call: &Call) -> bool {
     match call.name.as_str() {
         "keys.bind" | "hypr.entries" => true,
+        // What runs on a file or link (and so on every later file.open), and commands installed into
+        // Claude Code's settings.json (permission hook, status line for limits).
+        "apps.default" | "agents.permission_hook" | "agents.claude_limits" => true,
+        // Writes under [hypr]: only the reviewed fields go through unasked (config::MONITOR_RULE_FIELDS).
+        "monitor.rules" => !crate::config::monitor_rules_reviewed(&call.params),
+        // keyboard.layout writes only kb_layout/kb_variant/kb_options ([hypr.input] or [input]): XKB
+        // names, which can't start a program (config::KEYBOARD_LAYOUT_KEYS).
         // Approving another Claude Code session's permission question (it may run anything), or typing
         // into that session: the user confirms.
         "session.answer" => call.params.get("allow").and_then(|a| a.as_bool()) != Some(false),
@@ -801,6 +809,14 @@ mod confirm_tests {
         assert!(sensitive(&c("config.unset", json!({ "key": "desktop" }))));
         assert!(sensitive(&c("config.set", json!({ "key": "template", "value": [] }))));
         assert!(!sensitive(&c("config.set", json!({ "key": "desktop.zoom_step", "value": 0.5 }))));
+        assert!(sensitive(&c("apps.default", json!({ "category": "browser", "app": "x" }))));
+        assert!(sensitive(&c("agents.permission_hook", json!({ "on": true }))));
+        assert!(sensitive(&c("agents.claude_limits", json!({ "on": true }))));
+        assert!(sensitive(&c("config.set", json!({ "key": "palette.web_search", "value": "https://x/?q={q}" }))));
+        let mon = |rule: serde_json::Value| c("monitor.rules", json!({ "rules": [{ "output": "DP-2", "rule": rule }] }));
+        assert!(!sensitive(&mon(json!({ "mode": "preferred", "scale": 1 }))));
+        assert!(sensitive(&mon(json!({ "mode": "preferred", "on_created": "x" }))));
+        assert!(!sensitive(&c("keyboard.layout", json!({ "layout": "de" }))));
         assert!(ai_must_ask(&c("app.run", json!({ "command": "true" }))));
         assert!(ai_must_ask(&c("system.reboot", json!({}))));
         assert!(!ai_must_ask(&c("window.close", json!({}))));

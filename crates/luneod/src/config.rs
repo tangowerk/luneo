@@ -7,13 +7,14 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use toml_edit::{DocumentMut, Item};
 
 use crate::theme::{self, Theme, ThemeName};
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Default)]
+#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub theme: ThemeCfg,
@@ -56,6 +57,7 @@ pub struct Config {
     pub template: Vec<TemplateCfg>,
     /// Hyprland config (M12a, docs/m12a-hypr.md): deviations from luneo's defaults, generated into
     /// ~/.config/hypr/luneo.lua by `hyprconf`.
+    #[schemars(with = "serde_json::Map<String, Json>")]
     pub hypr: toml::Table,
     /// luneo-wm's own sections (W8, crates/wmconf): luneo-wm reads them itself, luneod checks and
     /// writes them (migration from `[hypr]`, Setup).
@@ -81,6 +83,28 @@ pub const STARTS_PROGRAMS: &[&str] = &[
     "ai.providers",
 ];
 
+/// Fields of a `[[hypr.monitor]]` rule that `monitor.rules` may write without asking (Hyprland's
+/// monitor spec: modes, placement, colour; none of them runs anything). A rule with any other
+/// field is treated like a `[hypr]` change (ai::mcp::sensitive).
+pub const MONITOR_RULE_FIELDS: &[&str] = &[
+    "output", "mode", "position", "scale", "transform", "vrr", "bitdepth", "mirror", "disabled", "cm", "sdrbrightness",
+    "sdrsaturation", "sdr_min_luminance", "sdr_max_luminance", "min_luminance", "max_luminance", "max_avg_luminance",
+    "supports_wide_color", "supports_hdr", "reserved",
+];
+
+/// The keys `keyboard.layout` writes (under `[hypr.input]` or luneo-wm's `[input]`): XKB names only.
+pub const KEYBOARD_LAYOUT_KEYS: &[&str] = &["kb_layout", "kb_variant", "kb_options"];
+
+/// `monitor.rules` params whose rules hold only [`MONITOR_RULE_FIELDS`] (null rules remove).
+pub fn monitor_rules_reviewed(params: &Json) -> bool {
+    let Some(rules) = params.get("rules").and_then(Json::as_array) else { return false };
+    rules.iter().all(|r| match r.get("rule") {
+        None | Some(Json::Null) => true,
+        Some(Json::Object(m)) => m.keys().all(|k| MONITOR_RULE_FIELDS.contains(&k.as_str())),
+        Some(_) => false,
+    })
+}
+
 /// Whether `key` (dotted) starts programs: it is, lies inside, or contains one of
 /// [`STARTS_PROGRAMS`] (setting or removing `desktop` changes `desktop.terminal`).
 pub fn starts_programs(key: &str) -> bool {
@@ -94,7 +118,7 @@ pub fn key_touches(key: &str, prefixes: &[&str]) -> bool {
         || prefixes.iter().any(|p| key == *p || key.starts_with(&format!("{p}.")) || p.starts_with(&format!("{key}.")))
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Default)]
+#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct TemplateCfg {
     /// Template file: relative to `~/.config/luneo/templates`, or absolute / `~/`.
@@ -105,7 +129,7 @@ pub struct TemplateCfg {
     pub reload: String,
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct DisplayCfg {
     /// Nightlight: warmer colours on every monitor (runs hyprsunset).
@@ -120,7 +144,7 @@ impl Default for DisplayCfg {
     }
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct DesktopCfg {
     /// `monitor`: every monitor has its own workspaces, Super+1…0 go to the focused monitor's
@@ -162,7 +186,7 @@ pub struct DesktopCfg {
     pub island_sky: bool,
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct DrivesCfg {
     /// Mount a removable drive (USB stick, SD card) or a disk image you set up when it appears,
@@ -170,7 +194,7 @@ pub struct DrivesCfg {
     pub automount: bool,
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct FocusCfg {
     /// Inactive windows towards grey, percent (0 = colour as is).
@@ -193,7 +217,7 @@ impl Default for FocusCfg {
     }
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct CornersCfg {
     /// What each screen corner opens: "off", "panel" or a panel mode (clipboard, emoji, menu,
@@ -235,7 +259,7 @@ impl Default for DrivesCfg {
     }
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct WhatsappCfg {
     /// Run the linked device (luneo-wa). WhatsApp's terms forbid third-party clients: Setup → WhatsApp
@@ -277,7 +301,7 @@ impl Default for WhatsappCfg {
     }
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct DictationCfg {
     /// Dictation on (the binds and the panel's microphone stay, but do nothing when off).
@@ -349,7 +373,7 @@ impl Default for DictationCfg {
     }
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct CrashCfg {
     /// A toast when one of your programs crashes (systemd-coredump saved a core). Test binaries
@@ -363,7 +387,7 @@ impl Default for CrashCfg {
     }
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct UpdatesCfg {
     /// Hours between automatic checks (checkupdates, never as root, skipped on the power-saver
@@ -381,7 +405,7 @@ impl Default for UpdatesCfg {
     }
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct FilesCfg {
     /// The full search also finds files and folders by name (from three characters on).
@@ -398,7 +422,7 @@ impl Default for FilesCfg {
     }
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct PowerCfg {
     /// power-profiles-daemon profile set when the laptop goes on AC (and at start on AC):
@@ -414,7 +438,7 @@ impl Default for PowerCfg {
     }
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct AgentsCfg {
     /// Toast when a session needs you (a permission or an answer) and its window isn't focused.
@@ -434,7 +458,7 @@ impl Default for AgentsCfg {
     }
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Default)]
+#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct WsAssign {
     /// `desc:<description>` or a connector name, as in monitor rules.
@@ -463,7 +487,7 @@ impl Default for DesktopCfg {
     }
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct CaptureCfg {
     /// Screenshot folder (empty: XDG_PICTURES_DIR/Screenshots); `~/` allowed.
@@ -509,7 +533,7 @@ impl Default for CaptureCfg {
     }
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct ClipboardCfg {
     /// Keep a history of copies (Super+Ctrl+V); off: nothing is read or stored.
@@ -522,7 +546,7 @@ impl Default for ClipboardCfg {
     }
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct PolkitCfg {
     /// luneo is the polkit authentication agent of this session (off: another agent is).
@@ -535,7 +559,7 @@ impl Default for PolkitCfg {
     }
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct IdleCfg {
     /// luneo runs the idle chain, locks before sleep and serves org.freedesktop.ScreenSaver
@@ -608,7 +632,7 @@ impl IdleCfg {
 }
 
 /// The idle chain's steps, in seconds without input (0 = never).
-#[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq)]
+#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, Copy, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct IdleTimes {
     /// Screensaver.
@@ -636,7 +660,7 @@ impl Default for IdleTimes {
 }
 
 /// The screensaver "Synapse" (B-059): sliders 0..100.
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct ScreensaverCfg {
     /// How much fires.
@@ -658,12 +682,13 @@ impl Default for ScreensaverCfg {
     }
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct ThemeCfg {
     /// ember, lunar, glass or a user theme (`~/.config/luneo/themes/<name>/theme.toml`).
     pub name: String,
     /// Token overrides on top of the named theme (`accent = "#ff8800"`).
+    #[schemars(with = "BTreeMap<String, Json>")]
     pub overrides: BTreeMap<String, toml::Value>,
     /// Icon theme for app icons (empty: the system's GTK icon theme).
     pub icon_theme: String,
@@ -683,7 +708,7 @@ impl Default for ThemeCfg {
     }
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct BackgroundCfg {
     /// luneo draws the desktop background (off: another wallpaper program does).
@@ -701,7 +726,7 @@ impl Default for BackgroundCfg {
     }
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct OsdCfg {
     /// How long the OSD stays after the last change.
@@ -720,7 +745,7 @@ impl Default for OsdCfg {
     }
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct PanelCfg {
     /// Battery percent at or below which a "Battery low" item appears (0 = off).
@@ -768,7 +793,7 @@ impl Default for PanelCfg {
     }
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct NotifyCfg {
     /// Own `org.freedesktop.Notifications` (off: another daemon keeps showing them).
@@ -812,7 +837,7 @@ impl Default for NotifyCfg {
     }
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Default)]
+#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct RuleCfg {
     /// Glob on the app name (`*`, `?`; case-insensitive; empty = any).
@@ -834,7 +859,7 @@ pub struct RuleCfg {
     pub triage: Option<String>,
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct PaletteCfg {
     /// Web search URL for the `?` prefix; `{q}` becomes the query.
@@ -847,7 +872,7 @@ impl Default for PaletteCfg {
     }
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct AiCfg {
     /// Name of the active provider in `[ai.providers]` (empty: the first one).
@@ -891,7 +916,7 @@ impl Default for AiCfg {
     }
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderCfg {
     /// openai (chat completions: OpenAI, Ollama, llama.cpp, OpenRouter …), anthropic, or
@@ -1884,62 +1909,153 @@ mod tests {
         }
     }
 
-    /// A field name that sounds like it runs something.
-    fn command_like(name: &str) -> bool {
-        const WORDS: &[&str] = &[
-            "cmd", "cmds", "command", "commands", "exec", "run", "script", "reload", "hook", "hooks", "shell", "program",
-            "terminal", "launch", "spawn", "bin", "binary", "autostart", "dispatcher", "action", "actions", "argv", "args",
-        ];
-        let segs: Vec<&str> = name.split('_').collect();
-        segs.first() == Some(&"on") || segs.iter().any(|s| WORDS.contains(s))
+    /// Free-form leaves of the config schema: (path, kind) with `*` for a map entry and `[]` for a
+    /// list item; kind "string" (free text) or "any" (free-form value: a table of anything).
+    /// Fixed-choice strings (enums), numbers and bools are left out: they can't name a program.
+    fn free_leaves() -> Vec<(String, &'static str)> {
+        fn walk(s: &Json, defs: &Json, path: &str, out: &mut Vec<(String, &'static str)>, depth: usize) {
+            assert!(depth < 40, "schema too deep at {path}");
+            let join = |k: &str| if path.is_empty() { k.to_string() } else { format!("{path}.{k}") };
+            if let Some(r) = s.get("$ref").and_then(Json::as_str) {
+                let name = r.rsplit('/').next().unwrap();
+                return walk(&defs[name], defs, path, out, depth + 1);
+            }
+            if s == &Json::Bool(true) || s.as_object().is_some_and(|m| m.is_empty()) {
+                return out.push((path.to_string(), "any"));
+            }
+            for k in ["anyOf", "oneOf", "allOf"] {
+                for sub in s.get(k).and_then(Json::as_array).into_iter().flatten() {
+                    walk(sub, defs, path, out, depth + 1);
+                }
+            }
+            if let Some(props) = s.get("properties").and_then(Json::as_object) {
+                for (k, v) in props {
+                    walk(v, defs, &join(k), out, depth + 1);
+                }
+            }
+            if let Some(ap) = s.get("additionalProperties").filter(|a| **a != Json::Bool(false)) {
+                walk(ap, defs, &join("*"), out, depth + 1);
+            }
+            if let Some(items) = s.get("items") {
+                walk(items, defs, &format!("{path}[]"), out, depth + 1);
+            }
+            let types: Vec<&str> = match s.get("type") {
+                Some(Json::String(t)) => vec![t.as_str()],
+                Some(Json::Array(a)) => a.iter().filter_map(Json::as_str).collect(),
+                _ => vec![],
+            };
+            if types.contains(&"string") && s.get("enum").is_none() && s.get("const").is_none() {
+                out.push((path.to_string(), "string"));
+            }
+        }
+        let schema = schemars::schema_for!(Config);
+        let root = schema.as_value();
+        let mut out = Vec::new();
+        walk(root, &root["$defs"], "", &mut out, 0);
+        out.sort();
+        out.dedup();
+        out
     }
 
-    /// Command-like fields that were looked at, with the key they live under.
-    const REVIEWED: &[(&str, &str)] =
-        &[("reload", "template.reload"), ("command", "ai.providers.x.command"), ("terminal", "desktop.terminal")];
+    /// Every free-form leaf of the config (from its JSON schema, so nested types, lists and
+    /// luneo-wm's sections included), reviewed by full path: `true` = it can start a program or
+    /// run a command (must be covered by STARTS_PROGRAMS), `false` = data, with why not.
+    const REVIEWED: &[(&str, bool, &str)] = &[
+        ("ai.chats", false, "a mode name; ai is sensitive in ai::mcp anyway"),
+        ("ai.digest", false, "a mode name"),
+        ("ai.language", false, "a language code"),
+        ("ai.mode", false, "a mode name"),
+        ("ai.phone", false, "a mode name; phone control is sensitive in ai::mcp"),
+        ("ai.provider", false, "the name of an [ai.providers] entry"),
+        ("ai.providers.*.command", true, "the CLI the claude-code provider runs"),
+        ("ai.providers.*.effort", true, "under ai.providers (covered as a whole)"),
+        ("ai.providers.*.model", true, "under ai.providers (covered as a whole)"),
+        ("ai.providers.*.type", true, "under ai.providers: claude-code runs a CLI"),
+        ("ai.providers.*.url", true, "under ai.providers (covered as a whole)"),
+        ("background.path", false, "an image file, only read"),
+        ("capture.dir", false, "a folder screenshots are written to"),
+        ("capture.ocr_languages", false, "tesseract language codes"),
+        ("capture.video_codec", false, "h264 | h265"),
+        ("capture.video_dir", false, "a folder recordings are written to"),
+        ("capture.video_encoder", false, "auto | vulkan | vaapi | x264"),
+        ("capture.video_quality", false, "low … near-lossless"),
+        ("capture.webcam", false, "auto | off | a device path or name, only opened as a camera"),
+        ("corners.bottom_left", false, "off | panel | a panel mode"),
+        ("corners.bottom_right", false, "off | panel | a panel mode"),
+        ("corners.top_left", false, "off | panel | a panel mode"),
+        ("corners.top_right", false, "off | panel | a panel mode"),
+        ("desktop.lid_alone", false, "a lid policy name"),
+        ("desktop.lid_docked", false, "a lid policy name"),
+        ("desktop.terminal", true, "the program luneo runs for shells and terminal apps"),
+        ("desktop.workspace_mode", false, "a mode name"),
+        ("desktop.workspaces[].monitor", false, "a connector or desc:"),
+        ("dictation.endpoint", false, "where audio goes (sensitive in ai::mcp)"),
+        ("dictation.language", false, "a language code"),
+        ("dictation.model", false, "a model name"),
+        ("dictation.replace.*", false, "text typed instead of a spoken word"),
+        ("files.roots[]", false, "folders searched by name"),
+        ("hypr.*", true, "free-form Hyprland config"),
+        ("input.kb_layout", false, "XKB names"),
+        ("input.kb_model", false, "XKB names"),
+        ("input.kb_options", false, "XKB names"),
+        ("input.kb_variant", false, "XKB names"),
+        ("notify.rule[].app", false, "a glob"),
+        ("notify.rule[].summary", false, "a glob"),
+        ("notify.rule[].triage", false, "need | later | quiet"),
+        ("notify.rule[].urgency", false, "low | normal | critical"),
+        ("notify.sound_critical_file", false, "a sound file, only played"),
+        ("notify.sound_file", false, "a sound file, only played"),
+        ("output[].mode", false, "WxH@Hz"),
+        ("output[].name", false, "a connector or desc:"),
+        ("output[].position", false, "XxY"),
+        ("palette.web_search", false, "an http(s) URL template (checked at parse); searches go there (sensitive in ai::mcp)"),
+        ("panel.vpn_devices[]", false, "network device names"),
+        ("power.profile_ac", false, "a power profile name"),
+        ("power.profile_battery", false, "a power profile name"),
+        ("template[].dest", true, "a file luneo writes (the template section runs reload)"),
+        ("template[].reload", true, "a shell command"),
+        ("template[].src", true, "a template file (the template section runs reload)"),
+        ("theme.blur", false, "a blur mode"),
+        ("theme.icon_theme", false, "an icon theme name"),
+        ("theme.name", false, "a theme name"),
+        ("theme.overrides.*", false, "colour tokens, checked as #rrggbb at parse"),
+        ("whatsapp.control_word", false, "a word (whatsapp is sensitive in ai::mcp)"),
+        ("window_rule[].island", false, "an island name"),
+        ("window_rule[].match.app_id", false, "a regex"),
+        ("window_rule[].match.title", false, "a regex"),
+        ("window_rule[].name", false, "the rule's name"),
+        ("window_rule[].output", false, "an [[output]] name"),
+        ("window_rule[].size", false, "WxH"),
+    ];
+
+    /// A schema path as a config key (`ai.providers.*.command` → `ai.providers.x.command`).
+    fn as_key(path: &str) -> String {
+        path.replace("[]", "").replace('*', "x")
+    }
 
     #[test]
-    fn command_like_fields_start_programs() {
-        // Every struct field of luneod's config and luneo-wm's sections (also inside lists,
-        // which a default config doesn't show).
-        let sources = [include_str!("config.rs"), include_str!("../../wmconf/src/lib.rs")];
-        let field = regex_lite::Regex::new(r"(?m)^\s*pub ([a-z_][a-z0-9_]*): ").unwrap();
-        let mut found = Vec::new();
-        for src in sources {
-            let src = src.split("#[cfg(test)]").next().unwrap();
-            for c in field.captures_iter(src) {
-                let name = c.get(1).unwrap().as_str();
-                if command_like(name) {
-                    found.push(name.to_string());
-                }
-            }
+    fn every_free_field_is_reviewed() {
+        let leaves = free_leaves();
+        assert!(leaves.iter().any(|(p, _)| p == "template[].reload"), "the schema walk reaches list items");
+        assert!(leaves.iter().any(|(p, _)| p == "window_rule[].match.title"), "and luneo-wm's sections");
+        for (path, kind) in &leaves {
+            let Some((_, program, _)) = REVIEWED.iter().find(|(p, ..)| p == path) else {
+                panic!("config field `{path}` ({kind}) is new: review it in REVIEWED (and STARTS_PROGRAMS if it can start a program)")
+            };
+            assert_eq!(*program, starts_programs(&as_key(path)), "{path}: REVIEWED and STARTS_PROGRAMS disagree");
         }
-        for name in &found {
-            let key = REVIEWED.iter().find(|(n, _)| n == name).map(|(_, k)| *k);
-            let key = key.unwrap_or_else(|| panic!("config field `{name}` sounds like a command: add it to REVIEWED and its key to STARTS_PROGRAMS"));
-            assert!(starts_programs(key), "{key} must start programs");
+        for (path, ..) in REVIEWED {
+            assert!(leaves.iter().any(|(p, _)| p == path), "REVIEWED lists `{path}`, which the schema no longer has");
         }
-        for (name, _) in REVIEWED {
-            assert!(found.iter().any(|f| f == name), "REVIEWED lists `{name}`, which no longer exists");
-        }
-        // Leaf keys of the default config too (paths, not just names).
-        fn leaves(j: &Json, path: &mut Vec<String>, out: &mut Vec<String>) {
-            match j {
-                Json::Object(m) => {
-                    for (k, v) in m {
-                        path.push(k.clone());
-                        leaves(v, path, out);
-                        path.pop();
-                    }
-                }
-                _ => out.push(path.join(".")),
-            }
-        }
-        let mut all = Vec::new();
-        leaves(&serde_json::to_value(Config::default()).unwrap(), &mut Vec::new(), &mut all);
-        for key in all.iter().filter(|k| command_like(k.rsplit('.').next().unwrap())) {
-            assert!(starts_programs(key), "{key} sounds like a command but isn't in STARTS_PROGRAMS");
-        }
+    }
+
+    #[test]
+    fn monitor_rules_only_reviewed_fields() {
+        let ok = serde_json::json!({ "rules": [{ "output": "DP-2", "rule": { "mode": "preferred", "scale": 1.5 } }, { "output": "x", "rule": null }] });
+        assert!(monitor_rules_reviewed(&ok));
+        let other = serde_json::json!({ "rules": [{ "output": "DP-2", "rule": { "mode": "preferred", "exec": "x" } }] });
+        assert!(!monitor_rules_reviewed(&other));
+        assert!(!monitor_rules_reviewed(&serde_json::json!({})));
     }
 
     #[test]

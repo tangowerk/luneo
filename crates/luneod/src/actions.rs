@@ -2366,6 +2366,10 @@ struct KeyboardLayoutParams {
     slots: Option<Vec<(String, Json)>>,
 }
 
+/// The fields keyboard.layout writes (`kb_<field>`): config::KEYBOARD_LAYOUT_KEYS, which the AI
+/// check reviews as XKB names only.
+const KB_FIELDS: [&str; 3] = ["layout", "variant", "options"];
+
 fn keyboard_layout(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: KeyboardLayoutParams = params(p)?;
     let path = app.core.config_path.clone().unwrap_or_else(config::path);
@@ -2376,7 +2380,8 @@ fn keyboard_layout(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> 
     let layout = Some(p.layout.clone());
     // luneo-wm reads its own [input] (W8); the Hyprland session [hypr.input].
     let section = if crate::wmc::on(app) { "input" } else { "hypr.input" };
-    let mut fields = vec![("layout", &layout), ("variant", &p.variant), ("options", &p.options)];
+    let [fl, fv, fo] = KB_FIELDS;
+    let mut fields = vec![(fl, &layout), (fv, &p.variant), (fo, &p.options)];
     // An undo goes in its slots' order: each slot was taken after the fields before it were
     // written, so they come back last first.
     let given = p.slots.as_deref().filter(|_| undoing()).unwrap_or_default();
@@ -3572,6 +3577,12 @@ fn notify_send(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keyboard_layout_writes_reviewed_keys() {
+        let keys: Vec<String> = KB_FIELDS.iter().map(|f| format!("kb_{f}")).collect();
+        assert_eq!(keys, config::KEYBOARD_LAYOUT_KEYS);
+    }
 
     #[test]
     fn restore_slots_are_undo_only() {

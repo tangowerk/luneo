@@ -24,6 +24,7 @@ use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize, Serializer};
 
 /// The four sections. Missing sections and keys take their defaults.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct WmConfig {
     #[serde(default, rename = "output", skip_serializing_if = "Vec::is_empty")]
@@ -37,6 +38,7 @@ pub struct WmConfig {
 }
 
 /// `[[output]]`
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Output {
@@ -45,9 +47,11 @@ pub struct Output {
     pub name: String,
     /// "WxH" or "WxH@Hz"; none: the monitor's preferred mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<String>"))]
     pub mode: Option<Mode>,
     /// "XxY" in logical pixels of the layout (negative allowed); none: placed automatically.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<String>"))]
     pub position: Option<Position>,
     /// none: luneo-wm picks one.
     #[serde(default, deserialize_with = "opt_number", skip_serializing_if = "Option::is_none")]
@@ -58,6 +62,7 @@ pub struct Output {
     pub enabled: bool,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Vrr {
@@ -71,6 +76,7 @@ pub enum Vrr {
 /// `[input]`: empty strings leave the value to libxkbcommon (XKB_DEFAULT_* or its built-in "us").
 /// The pointer keys go to every libinput device that has the setting (DRM session only; nested,
 /// the host compositor decides).
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Input {
@@ -103,6 +109,7 @@ pub struct Input {
     pub left_handed: bool,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AccelProfile {
@@ -135,6 +142,7 @@ impl Default for Input {
 }
 
 /// `[look]`
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Look {
@@ -163,6 +171,7 @@ impl Default for Look {
 
 /// `[[window_rule]]`: the first enabled rule that sets an effect decides it (rules are applied in
 /// file order, later rules only fill effects earlier ones left unset).
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WindowRule {
@@ -183,17 +192,21 @@ pub struct WindowRule {
     pub floating: Option<bool>,
     /// "WxH" in logical pixels (floating windows).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<String>"))]
     pub size: Option<Size>,
 }
 
 /// `match = { app_id = "…", title = "…" }`: every pattern given must match. `app_id` is the
 /// Wayland app_id, or the class of an X11 window.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Match {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<String>"))]
     pub app_id: Option<Pattern>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<String>"))]
     pub title: Option<Pattern>,
 }
 
