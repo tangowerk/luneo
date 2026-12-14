@@ -32,6 +32,7 @@ pub mod drives;
 pub mod focusfx;
 pub mod saver;
 pub mod shmbuf;
+pub mod islandir;
 pub mod islands;
 pub mod islecanvas;
 pub mod isleworld;

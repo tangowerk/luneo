@@ -519,7 +519,7 @@ fn windows(app: &App) -> Vec<Entry> {
         .filter(|w| !w.app_id.is_empty() || !w.title.is_empty())
         .enumerate()
         .map(|(n, w)| {
-            let island = st.islands.iter().find(|i| i.id == w.island).map(|i| i.name.clone()).unwrap_or_default();
+            let island = st.islands.iter().find(|i| i.id == w.island).map(|i| crate::islandir::label(&i.name)).unwrap_or_default();
             let title = if w.title.is_empty() { w.app_id.clone() } else { w.title.clone() };
             let addr = format!("0x{:x}", w.id);
             let ident = app.ui.ov.ident(&addr).map(str::to_string);

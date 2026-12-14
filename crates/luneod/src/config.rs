@@ -55,6 +55,8 @@ pub struct Config {
     pub updates: UpdatesCfg,
     /// Extra app templates (`[[template]]`): rendered with the theme palette on every theme change.
     pub template: Vec<TemplateCfg>,
+    /// Islands bound to folders (B-159): `[[island.rule]]` picks a window's island.
+    pub island: crate::islandir::IslandCfg,
     /// The former Hyprland config (M12a … W9): read only by the migrations (wmmigrate) and the
     /// legacy `[[hypr.bind]]`/terminal-tag readers until step 19 of W9-1 drops it.
     #[schemars(with = "serde_json::Map<String, Json>")]
@@ -1950,6 +1952,7 @@ mod tests {
         ("whatsapp", "the linked device (sensitive in ai::mcp)"),
         ("updates", "check interval; never runs pacman on its own"),
         ("template", "reload: a shell command"),
+        ("island", "rules: app id, title part, folder; no commands"),
         ("hypr", "free-form Hyprland config"),
         ("bind", "key binds: exec and luneo run commands"),
         ("autostart", "commands run at login"),
@@ -2023,6 +2026,9 @@ mod tests {
     /// luneo-wm's sections included), reviewed by full path: `true` = it can start a program or
     /// run a command (must be covered by STARTS_PROGRAMS), `false` = data, with why not.
     const REVIEWED: &[(&str, bool, &str)] = &[
+        ("island.rule[].app", false, "an app id to match"),
+        ("island.rule[].title", false, "a title part to match"),
+        ("island.rule[].dir", false, "a folder, focused or home: where the window goes"),
         ("ai.chats", false, "a mode name; ai is sensitive in ai::mcp anyway"),
         ("ai.digest", false, "a mode name"),
         ("ai.language", false, "a language code"),

@@ -102,7 +102,7 @@ pub struct Win {
 #[derive(Clone, Debug, Default)]
 pub struct Scene {
     pub name: String,
-    /// The island's key (its project, else `#<workspace>`): picks its sky colours.
+    /// The island's key (its folder, else `#<id>`): its notes, and its sky colours.
     pub key: String,
     pub git: String,
     pub wins: Vec<Win>,
@@ -124,7 +124,67 @@ fn notes_path() -> std::path::PathBuf {
 
 fn notes(app: &mut App) -> &mut HashMap<String, IsleNotes> {
     let st = &mut app.ui.canvas;
-    st.notes.get_or_insert_with(|| std::fs::read_to_string(notes_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default())
+    st.notes.get_or_insert_with(load_notes)
+}
+
+/// The notes file; notes kept under a project name by an older luneod move to that project's
+/// folder once (B-159; the file as it was stays as island-notes.json.pre-dirs).
+fn load_notes() -> HashMap<String, IsleNotes> {
+    let path = notes_path();
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let mut all: HashMap<String, IsleNotes> = serde_json::from_str(&text).unwrap_or_default();
+    if migrate_notes(&mut all, crate::islandir::migrated_key) {
+        let bak = path.with_extension("json.pre-dirs");
+        if !bak.exists() {
+            let _ = std::fs::write(&bak, &text);
+        }
+        if let Ok(t) = serde_json::to_string_pretty(&all) {
+            let tmp = path.with_extension("json.tmp");
+            if std::fs::write(&tmp, t).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
+    }
+    all
+}
+
+/// Moves notes from old keys to the ones `to` gives (joined with notes already there, numbered
+/// after them); true when something moved.
+fn migrate_notes(all: &mut HashMap<String, IsleNotes>, to: impl Fn(&str) -> Option<String>) -> bool {
+    let moves: Vec<(String, String)> = all.keys().filter_map(|k| to(k).map(|t| (k.clone(), t))).collect();
+    for (from, key) in &moves {
+        let Some(old) = all.remove(from) else { continue };
+        merge_notes(all, key, old);
+    }
+    !moves.is_empty()
+}
+
+/// An island got a folder: notes it had without one (under `#<id>` or a name given by hand) go
+/// with it. Notes of a folder stay with that folder.
+pub fn island_renamed(app: &mut App, id: u32, old: &str, new: &str) {
+    let from = if old.starts_with('#') || old.is_empty() { format!("#{id}") } else { old.to_string() };
+    if crate::islandir::is_dir(&from) || from == new || new.starts_with('#') {
+        return;
+    }
+    let all = notes(app);
+    let Some(n) = all.remove(&from) else { return };
+    merge_notes(all, new, n);
+    save_notes(app);
+    changed(app);
+}
+
+/// Adds `old`'s notes (and its list, when `key` has none) to the notes of `key`.
+pub(crate) fn merge_notes(all: &mut HashMap<String, IsleNotes>, key: &str, old: IsleNotes) {
+    let e = all.entry(key.to_string()).or_default();
+    let mut next = e.notes.iter().map(|n| n.id).max().unwrap_or(0);
+    for mut n in old.notes {
+        next += 1;
+        n.id = next;
+        e.notes.push(n);
+    }
+    if e.list.is_none() {
+        e.list = old.list;
+    }
 }
 
 fn save_notes(app: &mut App) {
@@ -141,7 +201,7 @@ fn save_notes(app: &mut App) {
     }
 }
 
-/// The key of the focused monitor's island: its project, else `#<workspace>`.
+/// The key of the island the camera is on: its folder, else `#<id>`.
 pub fn focused_key(app: &App) -> Option<String> {
     crate::isleworld::focused_key(app)
 }
@@ -159,18 +219,15 @@ fn ident(pid: i64) -> Option<String> {
     ids.entry(pid).or_insert_with(|| crate::launch::identity(kids, pid)).clone()
 }
 
-fn isle_name(clients: &[crate::wintypes::Client], ws: i64) -> String {
-    let idents: Vec<String> = clients
-        .iter()
-        .filter(|c| c.place.id() == Some(ws) && c.pid > 0 && crate::launch::is_terminal(&c.class))
-        .filter_map(|c| ident(c.pid))
-        .collect();
-    crate::islands::name(idents.iter().map(String::as_str)).unwrap_or_default()
+/// luneo-wm's name of island `id`: its folder (B-159), a name given by hand, or empty.
+fn isle_name(app: &App, id: i64) -> String {
+    app.core.wm.islands.iter().find(|i| i.id as i64 == id).map(|i| i.name.clone()).filter(|n| !n.starts_with('#')).unwrap_or_default()
 }
 
-pub(crate) fn isle_key(clients: &[crate::wintypes::Client], ws: i64) -> String {
-    let n = isle_name(clients, ws);
-    if n.is_empty() { format!("#{ws}") } else { n }
+/// The key an island's notes are kept under: its name (its folder), else `#<id>`.
+pub(crate) fn isle_key(app: &App, id: i64) -> String {
+    let n = isle_name(app, id);
+    if n.is_empty() { format!("#{id}") } else { n }
 }
 
 /// Adds a note to an island (default the focused one); returns its id.
@@ -288,7 +345,7 @@ fn read_git(dir: &std::path::Path) -> Option<Git> {
     Some(g)
 }
 
-/// Git facts of a project, asking again in the background when they are old.
+/// Git facts of an island's folder (`~` form), asking again in the background when they are old.
 fn git_of(app: &mut App, project: &str) -> String {
     if project.is_empty() {
         return String::new();
@@ -298,7 +355,7 @@ fn git_of(app: &mut App, project: &str) -> String {
     let known = st.git.get(project).and_then(|(_, g)| g.as_ref()).map(git_text).unwrap_or_default();
     if !fresh && !st.git_busy.contains(project) {
         st.git_busy.insert(project.to_string());
-        let dir = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("projects").join(project);
+        let dir = crate::islandir::expand(project);
         let p = project.to_string();
         crate::files::background(app, move || read_git(&dir), move |app, g| {
             let st = &mut app.ui.canvas;
@@ -364,11 +421,11 @@ pub fn scene(app: &mut App, clients: &[crate::wintypes::Client], ws: i64, pos: &
         .filter(|c| c.place.id() == Some(ws) && c.mapped && !c.hidden && !c.full.on())
         .filter_map(|c| pos(c).map(|(x, y)| win_of(app, c, x, y)))
         .collect();
-    let name = isle_name(clients, ws);
-    let key = if name.is_empty() { format!("#{ws}") } else { name.clone() };
-    let git = git_of(app, &name);
+    let key = isle_key(app, ws);
+    let dir = isle_name(app, ws);
+    let git = if crate::islandir::is_dir(&dir) { git_of(app, &dir) } else { String::new() };
     let n = notes_of(app, &key);
-    let key = if name.is_empty() { format!("#{ws}") } else { name.clone() };
+    let name = crate::islandir::label(&dir);
     let addrs: Vec<&str> = wins.iter().map(|w| w.addr.as_str()).collect();
     let links = crate::islelinks::among(app, clients, &addrs);
     Scene { name, key, git, wins, notes: n.notes, list: n.list, links }
@@ -608,6 +665,22 @@ pub fn state(app: &App) -> Json {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn notes_move_to_their_folder() {
+        let note = |id, t: &str| Note { id, text: t.into(), by: String::new(), t: 0 };
+        let mut all: HashMap<String, IsleNotes> = HashMap::new();
+        all.insert("luneo".into(), IsleNotes { notes: vec![note(1, "a"), note(2, "b")], list: None });
+        all.insert("~/projects/luneo".into(), IsleNotes { notes: vec![note(1, "c")], list: None });
+        all.insert("gone".into(), IsleNotes { notes: vec![note(1, "d")], list: None });
+        let to = |k: &str| (k == "luneo").then(|| "~/projects/luneo".to_string());
+        assert!(migrate_notes(&mut all, to));
+        let l = &all["~/projects/luneo"].notes;
+        assert_eq!(l.iter().map(|n| (n.id, n.text.as_str())).collect::<Vec<_>>(), vec![(1, "c"), (2, "a"), (3, "b")]);
+        assert!(!all.contains_key("luneo"));
+        assert!(all.contains_key("gone"), "a name without a folder keeps its notes");
+        assert!(!migrate_notes(&mut all, to));
+    }
     use super::*;
 
     #[test]

@@ -3,8 +3,8 @@
 //!
 //! - Origin: a window opened from another one (its process descends from that window's process,
 //!   or an agent started it through luneo) is linked to it, and it joins its origin's island.
-//!   A program started through Hyprland (no process link) whose program or working folder lies in
-//!   a project links to that project's terminal (its agent's first).
+//!   A program started without a process link (an agent's exec through luneo-wm) whose program or
+//!   working folder lies in an island's folder links to that folder's terminal (its agent's first).
 //! - Work: while an agent acts on a window (clicks, keys, typing, looking at it), a bright line runs from
 //!   the agent's terminal to that window; it fades out `WORK_SHOW` after the last action.
 
@@ -80,8 +80,8 @@ pub fn opened(app: &mut App, clients: &[Client], addr: &str) -> Option<String> {
     {
         from = Some(agent);
     }
-    // Started through Hyprland (an agent's `hyprctl dispatch exec_cmd`): no process link, but a
-    // program or working folder inside a project names it; its terminal is the origin.
+    // No process link, but a program or working folder inside an island's folder names it; its
+    // terminal is the origin.
     if from.is_none() && c.pid > 0 {
         from = project_terminal(app, clients, c.pid).filter(|a| a != addr);
     }
@@ -91,25 +91,33 @@ pub fn opened(app: &mut App, clients: &[Client], addr: &str) -> Option<String> {
     Some(from)
 }
 
-/// The project (folder under ~/projects) of a process: its program's path, else its working folder.
+/// The island folder of a process (B-159): its program's path (in the home folder), else its
+/// working folder; not the home folder itself.
 fn project_of(pid: i64) -> Option<String> {
-    let home = std::env::var("HOME").ok().filter(|h| !h.is_empty())?;
-    let short = |p: std::path::PathBuf| p.to_string_lossy().strip_prefix(home.as_str()).map(|r| format!("~{r}"));
-    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok().and_then(short).and_then(|p| crate::islands::project(&p));
-    exe.or_else(|| std::fs::read_link(format!("/proc/{pid}/cwd")).ok().and_then(short).and_then(|p| crate::islands::project(&p)))
+    // A program in the home folder only (not /usr/bin).
+    let exe = std::fs::read_link(format!("/proc/{pid}/exe"))
+        .ok()
+        .filter(|p| crate::islandir::tilde(p).starts_with("~/"))
+        .and_then(|p| p.parent().and_then(crate::islandir::auto));
+    exe.or_else(|| std::fs::read_link(format!("/proc/{pid}/cwd")).ok().and_then(|d| crate::islandir::auto(&d)))
 }
 
-/// The terminal of the project `pid` belongs to: an agent's working in it first, else the first
+/// The island folder of a terminal identity ("~/x/src", "Claude Code · ~/x").
+fn ident_folder(ident: &str) -> Option<String> {
+    crate::islandir::auto(&crate::islandir::expand(ident.rsplit(" · ").next()?))
+}
+
+/// The terminal of the folder `pid` belongs to: an agent's working in it first, else the first
 /// terminal there.
 fn project_terminal(app: &App, clients: &[Client], pid: i64) -> Option<String> {
     let proj = project_of(pid)?;
-    let agent = app.core.agents.list.iter().filter(|s| crate::islands::project(&s.dir).as_deref() == Some(proj.as_str())).find_map(|s| window_above(clients, s.pid, true));
+    let agent = app.core.agents.list.iter().filter(|s| ident_folder(&s.dir).as_deref() == Some(proj.as_str())).find_map(|s| window_above(clients, s.pid, true));
     agent.or_else(|| {
         let kids = crate::launch::children();
         clients
             .iter()
             .filter(|o| o.pid > 0 && crate::launch::is_terminal(&o.class))
-            .find(|o| crate::launch::identity(&kids, o.pid).as_deref().and_then(crate::islands::project).as_deref() == Some(proj.as_str()))
+            .find(|o| crate::launch::identity(&kids, o.pid).as_deref().and_then(ident_folder).as_deref() == Some(proj.as_str()))
             .map(|o| o.address.clone())
     })
 }

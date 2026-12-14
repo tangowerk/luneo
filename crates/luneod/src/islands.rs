@@ -1,34 +1,10 @@
 //! Islands (B-128, B-131, KC 2026-12-12, mockups/islands2): luneo-wm lays windows out on
-//! islands (crates/wm isles.rs); luneod names them and helps route windows.
+//! islands (crates/wm isles.rs); luneod names them and routes windows (crate::wmc).
 //!
-//! An island is named after its project: the folder under ~/projects its terminals (and Claude
-//! Code sessions) work in (crate::wmc routes a new terminal to its project's island). Any other
-//! window opened from a window (its process, or an agent's start through luneo) joins that
-//! window's island (crate::islelinks).
+//! An island is a folder (B-159, crate::islandir): a new window goes to the island of the folder
+//! it works in, else stays on the focused island.
 
 use crate::app::App;
-
-/// The project of a terminal identity ("~/projects/gw-case/src", "Claude Code · ~/projects/x"):
-/// the folder right under ~/projects.
-pub fn project(ident: &str) -> Option<String> {
-    let dir = ident.rsplit(" · ").next().unwrap_or(ident);
-    let rest = dir.strip_prefix("~/projects/")?;
-    let p = rest.split('/').next().filter(|p| !p.is_empty())?;
-    Some(p.to_string())
-}
-
-/// The name of an island from its windows' identities: the most common project (ties: the first).
-pub fn name<'a>(idents: impl Iterator<Item = &'a str>) -> Option<String> {
-    let mut count: Vec<(String, usize)> = Vec::new();
-    for p in idents.filter_map(project) {
-        match count.iter_mut().find(|(q, _)| *q == p) {
-            Some(e) => e.1 += 1,
-            None => count.push((p, 1)),
-        }
-    }
-    let best = count.iter().map(|(_, n)| *n).max()?;
-    count.into_iter().find(|(_, n)| *n == best).map(|(p, _)| p)
-}
 
 /// Size of a terminal character cell (logical px), measured on a coding agent's terminal (its
 /// pty size against its window size); 9 × 18 (an 11 pt monospace font) until one is found.
@@ -86,21 +62,5 @@ pub fn slot_target(app: &App, slot: i64) -> String {
     match app.core.wm.islands.iter().find(|i| i.index as i64 == slot) {
         Some(i) => i.id.to_string(),
         None => format!("#{slot}"),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn project_names() {
-        assert_eq!(project("~/projects/gw-case/src").as_deref(), Some("gw-case"));
-        assert_eq!(project("Claude Code · ~/projects/luneo").as_deref(), Some("luneo"));
-        assert_eq!(project("~/projects"), None);
-        assert_eq!(project("~"), None);
-        assert_eq!(project("/tmp/x"), None);
-        assert_eq!(name(["~/projects/a", "~/projects/b/x", "~/projects/b"].into_iter()).as_deref(), Some("b"));
-        assert_eq!(name(["~", "/tmp"].into_iter()), None);
     }
 }

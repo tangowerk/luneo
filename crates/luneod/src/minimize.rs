@@ -82,7 +82,7 @@ fn set_list(st: &mut State, list: Vec<Min>) -> bool {
 /// when the island has none yet; "floating" for a window above the islands.
 fn wm_from(st: &crate::wmc::State, island: u32) -> String {
     match st.islands.iter().find(|i| i.id == island) {
-        Some(i) if !i.name.starts_with('#') => i.name.clone(),
+        Some(i) if !i.name.starts_with('#') => crate::islandir::label(&i.name),
         Some(i) => i.index.to_string(),
         None => "floating".into(),
     }

@@ -295,9 +295,16 @@ pub const ACTIONS: &[Def] = &[
         run: island_go,
     },
     Def {
+        name: "island.dir",
+        class: Class::Reversible,
+        summary: "Islands: bind an island (default the focused one; island = its id) to a folder (dir: a path, ~ for home; a folder inside a git checkout means the repository's root); an island already on that folder takes its windows (they merge)",
+        schema: schema::<IslandDirParams>,
+        run: island_dir,
+    },
+    Def {
         name: "island.note",
         class: Class::Reversible,
-        summary: "Islands: pin a note to an island's canvas (default the focused island; island = its project name or #<workspace>), shown beside its windows",
+        summary: "Islands: pin a note to an island's canvas (default the focused island; island = its folder or #<id>), shown beside its windows",
         schema: schema::<IslandNoteParams>,
         run: island_note,
     },
@@ -458,7 +465,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "window.move",
         class: Class::Reversible,
-        summary: "Move a window to a workspace without following it",
+        summary: "Move a window to an island (by id, name or folder) without following it",
         schema: schema::<WindowMoveParams>,
         run: window_move,
     },
@@ -857,6 +864,7 @@ const GUEST_SAFE: &[&str] = &[
     "window.close_all",
     "island.map",
     "island.go",
+    "island.dir",
     "island.note",
     "island.unnote",
     "island.list",
@@ -1240,9 +1248,10 @@ struct WindowAddrParams {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct WindowMoveParams {
-    /// Hyprland window address (0x…).
+    /// Window address (0x…).
     address: String,
-    /// Workspace id or name (default: the active workspace).
+    /// Island: its id, its name, or a folder ("~/projects/x": that folder's island, made when
+    /// missing); default the island the camera is on.
     workspace: Option<String>,
 }
 
@@ -2511,10 +2520,19 @@ struct IslandGoParams {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct IslandDirParams {
+    /// The folder: a path (~ for home); its git repository's root when it lies in one.
+    dir: String,
+    /// The island's id (desktop_state); default the island the camera is on.
+    island: Option<u32>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct IslandNoteParams {
     /// The note's text (up to 400 characters).
     text: String,
-    /// Island: its project name or #<workspace>; default the focused one.
+    /// Island: its folder ("~/projects/x") or #<id>; default the focused one.
     island: Option<String>,
     /// Who wrote it (shown under the note).
     by: Option<String>,
@@ -2606,6 +2624,61 @@ fn island_map(app: &mut App, _: Json, dry: bool) -> Result<Outcome, Error> {
     }
     let effect = if open { "close the island map" } else { "open the island map" };
     Ok(Outcome { effect: if dry { format!("would {effect}") } else { effect.into() }, inverse: None, key: None, state: Json::Null })
+}
+
+/// The island name of a folder as given (`~`, a path): the root of its repository in `~` form.
+/// `#…` passes unchanged (the undo of a binding gives an unnamed island its placeholder back).
+fn folder_name(dir: &str) -> Result<String, Error> {
+    let dir = dir.trim();
+    if dir.starts_with('#') {
+        return Ok(dir.to_string());
+    }
+    let d = match dir {
+        "" => return Err(Error::new(code::INVALID_PARAMS, "dir: a folder")),
+        "home" | "~" => return Ok(crate::islandir::HOME.into()),
+        d => crate::islandir::expand(d),
+    };
+    if !d.is_absolute() || !d.is_dir() {
+        return Err(failed(format!("no folder {dir}")));
+    }
+    Ok(crate::islandir::tilde(&crate::islandir::root(&d)))
+}
+
+fn island_dir(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: IslandDirParams = params(p)?;
+    let st = &app.core.wm;
+    let wm = st.wm.clone().ok_or_else(|| Error::new(code::UNAVAILABLE, "no luneo-wm connection"))?;
+    let id = p.island.unwrap_or(st.focus.1);
+    let isl = st.islands.iter().find(|i| i.id == id).cloned().ok_or_else(|| failed(format!("no island {id}")))?;
+    let to = folder_name(&p.dir)?;
+    let shown = |n: &str| if n.starts_with('#') { format!("island {}", isl.index) } else { n.to_string() };
+    if isl.name == to {
+        return Ok(Outcome { effect: format!("{} is on {to} already", shown(&isl.name)), inverse: None, key: None, state: Json::Null });
+    }
+    if st.islands.iter().any(|i| i.name == to) {
+        // Same folder: this island's windows join that island (their notes are that folder's).
+        let wins: Vec<u32> = st.windows.iter().filter(|w| w.island == id && !w.floating).map(|w| w.id).collect();
+        if !dry {
+            for w in &wins {
+                wm.move_window(*w, to.clone());
+            }
+        }
+        return Ok(Outcome {
+            effect: format!("{} joins {to} ({} windows)", shown(&isl.name), wins.len()),
+            inverse: None,
+            key: None,
+            state: json!({ "merged": to }),
+        });
+    }
+    if !dry {
+        wm.name_island(id, to.clone());
+    }
+    Ok(Outcome {
+        effect: format!("{} → {to}", shown(&isl.name)),
+        inverse: Some(call("island.dir", json!({ "dir": isl.name, "island": id }))),
+        key: Some(format!("island.dir:{id}")),
+        state: Json::Null,
+    })
 }
 
 fn island_go(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
@@ -2786,6 +2859,8 @@ fn window_move(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let from = st.windows.iter().find(|w| w.id == id).and_then(|w| st.islands.iter().find(|i| i.id == w.island)).map(|i| i.name.clone()).unwrap_or_default();
     // The target: an island by id or by name (a new name makes a new island).
     let target = match p.workspace {
+        // A folder: its island (B-159), named as routing names it.
+        Some(w) if crate::islandir::is_dir(w.trim()) && !st.islands.iter().any(|i| i.name == w) => folder_name(&w)?,
         Some(w) => crate::wmc::island_name(st, &w),
         None => st.islands.iter().find(|i| i.id == st.focus.1).map(|i| i.name.clone()).ok_or_else(|| failed("no island"))?,
     };

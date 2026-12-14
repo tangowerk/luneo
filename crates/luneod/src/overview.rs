@@ -299,7 +299,7 @@ fn refresh_wm(app: &mut App) {
             .collect();
         wins.sort_by(|a, b| (a.rect[1], a.rect[0]).partial_cmp(&(b.rect[1], b.rect[0])).unwrap_or(std::cmp::Ordering::Equal));
         let active = st.focus.1 == isl.id;
-        let label = if isl.name.starts_with('#') { String::new() } else { isl.name.clone() };
+        let label = crate::islandir::label(&isl.name);
         ws.push(Ws { id: isl.id as i64, key: isl.index.to_string(), island: !label.is_empty(), label, active, focused: active, wins });
     }
     let groups = if ws.is_empty() { Vec::new() } else { vec![Group { monitor: output, aspect: ow / oh.max(1.0), ws }] };

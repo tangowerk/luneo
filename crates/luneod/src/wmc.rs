@@ -1,9 +1,8 @@
 //! luneod on luneo-wm (B-133, W2): the client side of luneo_wm_v1 (protocols/luneo-wm-v1.xml).
 //! luneo-wm owns windows, islands, camera and flights; luneod decides the policy:
 //!
-//! - which island a window belongs to: a terminal goes to the island of its project (the folder
-//!   under ~/projects its shell works in, crate::islands::project), any other window to the island
-//!   of the window whose process started it;
+//! - which island a window belongs to: the island of the folder it works in (B-159,
+//!   crate::islandir: rules, terminal folder, agent, title, open files, the window it came from);
 //! - the size of island windows (`[desktop] island_size` characters);
 //! - key bindings: luneo's binds that run a luneo command or a program (`luneo = …`,
 //!   `exec = …` in [hypr] binds) are registered with luneo-wm and run here when pressed; of the
@@ -339,8 +338,11 @@ pub fn placed_by_rule(rules: &[luneo_wmconf::WindowRule], app_id: &str, title: &
     rules.iter().any(|r| r.applies(app_id, title) && (r.island.is_some() || r.output.is_some()))
 }
 
-/// A terminal goes to its project's island (an unnamed island it is alone on takes the name),
-/// any other window to the island of the window that started it, unless a window rule placed it.
+/// Where a new window goes (B-159, SPEC 2026-12-14): the island of its folder. The first
+/// source that names one wins: `[[island.rule]]`, a terminal's folder (its agent's first), an
+/// agent session in it, a path in its title, the files it has open, the window it came from.
+/// Nothing found: it stays where luneo-wm put it (the focused island); alone on a fresh island
+/// (there was none) it becomes Home. Nothing moves after this (a `cd` later changes nothing).
 fn route(app: &mut App, id: u32) {
     let st = &mut app.core.wm;
     let Some(wm) = st.wm.clone() else { return };
@@ -348,50 +350,108 @@ fn route(app: &mut App, id: u32) {
     // An X window whose pid luneo-wm couldn't learn in time: routed when it comes.
     w.pid_wait = (w.pid <= 0).then(|| (w.island, std::time::Instant::now() + LATE_PID));
     let w = w.clone();
-    let st = &app.core.wm;
-    if w.island == 0 || w.pid <= 0 || placed_by_rule(&app.core.config.window_rule, &w.app_id, &w.title) {
+    if w.island == 0 || placed_by_rule(&app.core.config.window_rule, &w.app_id, &w.title) {
         return;
     }
     // MCP exec with a workspace put this process tree on an island (capture/launch.rs exec_on).
-    if app.cap.launch.placed.iter().any(|p| crate::capture::launch::descends(w.pid as u32, *p)) {
+    if w.pid > 0 && app.cap.launch.placed.iter().any(|p| crate::capture::launch::descends(w.pid as u32, *p)) {
         return;
     }
-    let here = st.islands.iter().find(|i| i.id == w.island).cloned().unwrap_or_default();
-    if !crate::launch::is_terminal(&w.app_id) {
-        // The window whose process is an ancestor of this one.
-        let mut p = ppid(w.pid as i64);
-        let mut hops = 0;
-        while let Some(pid) = p {
-            if let Some(o) = st.windows.iter().find(|o| o.id != id && o.pid as i64 == pid && o.island != 0) {
-                if o.island != w.island
-                    && let Some(isl) = st.islands.iter().find(|i| i.id == o.island)
-                {
-                    wm.move_window(id, isl.name.clone());
-                }
-                return;
-            }
-            hops += 1;
-            if hops > 32 {
-                break;
-            }
-            p = ppid(pid);
-        }
-        return;
-    }
-    let kids = crate::launch::children();
-    let Some(proj) = crate::launch::identity(&kids, w.pid as i64).as_deref().and_then(crate::islands::project) else {
-        return;
+    let to = match crate::islandir::rule(&app.core.config.island.rule, &w.app_id, &w.title) {
+        Some(crate::islandir::Choice::Focused) => return,
+        Some(crate::islandir::Choice::Dir(d)) => Some(Dest::Dir(d)),
+        None => dest(app, &w),
     };
-    if here.name == proj {
+    let st = &app.core.wm;
+    let here = st.islands.iter().find(|i| i.id == w.island).cloned().unwrap_or_default();
+    let alone = st.windows.iter().filter(|o| o.island == w.island).count() == 1;
+    let to = match to {
+        Some(Dest::Island(i)) => {
+            if i != w.island
+                && let Some(isl) = st.islands.iter().find(|x| x.id == i)
+            {
+                wm.move_window(id, isl.name.clone());
+            }
+            return;
+        }
+        Some(Dest::Dir(d)) => d,
+        // Nothing names a folder: a window alone on an island nobody named (luneo-wm made it,
+        // there was none) makes it Home, unless Home is elsewhere already.
+        None if alone && unnamed(&here.name) && !st.islands.iter().any(|i| i.name == crate::islandir::HOME) => {
+            wm.name_island(here.id, crate::islandir::HOME.into());
+            return;
+        }
+        None => return,
+    };
+    if here.name == to {
         return;
     }
-    let exists = st.islands.iter().any(|i| i.name == proj);
-    let alone = st.windows.iter().filter(|o| o.island == w.island).count() == 1;
+    let exists = st.islands.iter().any(|i| i.name == to);
     if !exists && unnamed(&here.name) && alone {
-        wm.name_island(here.id, proj);
+        wm.name_island(here.id, to);
     } else {
-        wm.move_window(id, proj);
+        wm.move_window(id, to);
     }
+}
+
+/// Islands named after their project by an older luneod ("luneo") take their folder's name
+/// ("~/projects/luneo") when that folder exists and no island has it yet.
+fn rename_old_islands(st: &State) {
+    let Some(wm) = st.wm.as_ref() else { return };
+    for i in &st.islands {
+        if let Some(to) = crate::islandir::migrated_key(&i.name).filter(|k| !st.islands.iter().any(|o| &o.name == k)) {
+            wm.name_island(i.id, to);
+        }
+    }
+}
+
+/// A window's island as routing finds it.
+#[derive(Debug, PartialEq)]
+enum Dest {
+    /// The island of this folder name.
+    Dir(String),
+    /// The island of the window it came from (luneo-wm's id).
+    Island(u32),
+}
+
+/// luneo's own guesses for a window's island (after the rules).
+fn dest(app: &App, w: &Window) -> Option<Dest> {
+    use crate::islandir::{auto, of_open_files, of_title};
+    let st = &app.core.wm;
+    if w.pid > 0 && crate::launch::is_terminal(&w.app_id) {
+        // The terminal's folder: a Claude Code session in it first, else its foreground process.
+        let kids = crate::launch::children();
+        let ident = crate::launch::identity(&kids, w.pid as i64).unwrap_or_default();
+        let dir = ident.rsplit(" · ").next().unwrap_or_default();
+        if let Some(d) = (!dir.is_empty()).then(|| auto(&crate::islandir::expand(dir))).flatten() {
+            return Some(Dest::Dir(d));
+        }
+    }
+    let addr = format!("0x{:x}", w.id);
+    if let Some(s) = app.core.agents.list.iter().find(|s| s.window.as_deref() == Some(addr.as_str()))
+        && let Some(d) = auto(&crate::islandir::expand(&s.dir))
+    {
+        return Some(Dest::Dir(d));
+    }
+    if let Some(d) = of_title(&w.title).and_then(|d| auto(&d)) {
+        return Some(Dest::Dir(d));
+    }
+    if w.pid <= 0 {
+        return None;
+    }
+    if let Some(d) = of_open_files(w.pid as i64).and_then(|d| auto(&d)) {
+        return Some(Dest::Dir(d));
+    }
+    // The window whose process is an ancestor of this one.
+    let mut p = ppid(w.pid as i64);
+    for _ in 0..32 {
+        let pid = p?;
+        if let Some(o) = st.windows.iter().find(|o| o.id != w.id && o.pid as i64 == pid && o.island != 0) {
+            return Some(Dest::Island(o.island));
+        }
+        p = ppid(pid);
+    }
+    None
 }
 
 /// Sets a window's pid from a `window` event (its island already updated); true when routing
@@ -567,8 +627,11 @@ impl Dispatch2<Wm, App> for GlobalData {
         match event {
             ev::Event::Island { id, name, index } => match st.islands.iter_mut().find(|i| i.id == id) {
                 Some(i) => {
-                    i.name = name;
+                    let old = std::mem::replace(&mut i.name, name.clone());
                     i.index = index;
+                    if old != name {
+                        crate::islecanvas::island_renamed(app, id, &old, &name);
+                    }
                 }
                 None => st.islands.push(Island { id, name, index, layout: String::new() }),
             },
@@ -649,6 +712,7 @@ impl Dispatch2<Wm, App> for GlobalData {
                     return;
                 }
                 st.islands.sort_by_key(|i| i.index);
+                rename_old_islands(st);
                 if crate::card::is_open(app) {
                     crate::overview::refresh(app);
                     crate::card::refresh(app);

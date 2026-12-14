@@ -582,9 +582,9 @@ fn derive(app: &mut App, c: &Client) -> Info {
     let mon = c.output.clone();
     let ws = match &c.place {
         crate::wintypes::Place::Special(n) => n.trim_start_matches("special:").to_string(),
-        _ => crate::wintypes::place_name(app, c),
+        _ => crate::islandir::label(&crate::wintypes::place_name(app, c)),
     };
-    let mut win_row = format!("{} · workspace {ws} · {mon} · {}×{}", app_name, c.size.0, c.size.1);
+    let mut win_row = format!("{} · island {ws} · {mon} · {}×{}", app_name, c.size.0, c.size.1);
     let mut tags: Vec<&'static str> = Vec::new();
     if c.floating {
         tags.push("floating");
