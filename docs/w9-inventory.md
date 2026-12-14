@@ -268,9 +268,13 @@ host. After W9 KC's session is luneo-wm, so before deleting guest.sh:
   `luneo-wm msg virtual-output … --exec run.sh`: the output claims its luneo-wm child). Still open: on KC's release
   luneo-wm only luneod may create one, so the script needs a luneod path (`luneo` CLI/IPC → v10)
   and `shot` needs luneod's capture; the MCP `test_monitor` needs the same plus input (below).
+  (Both done since B-11, see the note below.)
 - **Until then KC can't host guests while on luneo-wm**: the probe session (w8-probe.md) and
   worker guests need Hyprland running. Keep Hyprland installed (but unused by luneo) until the
   host replacement exists; delete guest.sh/guest-isles.sh only then.
+  (Overtaken 2026-12-14: KC moved to luneo-wm and Hyprland was uninstalled; guest.sh no longer
+  runs. wm-guest.sh on KC's release luneo-wm works through `luneo test-output` (B-11): checked
+  2026-12-14, panel in the guest, `shot` via the host's luneod.)
 - worktree.sh: start worker terminals through `luneo app run …` instead of `hyprctl dispatch`.
 
 ## 6. Cut order (each commit green: `cargo test --release`, release checks)
