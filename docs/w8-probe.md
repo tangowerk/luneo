@@ -241,6 +241,28 @@ own way back doesn't help: `Ctrl+Alt+F2`, log in, `systemctl --user stop luneo-w
   picture and input on all monitors (plug DP-2 back in: it comes up), no stuck modifier. *Way
   back*: power button briefly; nothing at all: hold it, note the time (`journalctl -b -1`).
 
+## 6b. Second probe: fixes since the first one (2026-12-14)
+
+Short list for the next luneo session; the rest of sections 2–6 that were not done yet (4.3,
+4.9, 5, 6.x) still apply.
+
+- [ ] **Explicit sync**: `journalctl --user -u luneo-wm -b | grep -i syncobj` → no line (a line
+  "no drm syncobj eventfd" means the device can't, clients stay on implicit sync). luneod:
+  `journalctl --user -u luneod -b | grep -i -E 'syncobj|implicit'` → no fallback to implicit
+  sync. Panel, Chrome, kitty and a Vulkan game draw normally. *Way back* if windows freeze or
+  never show their first frame: `systemctl --user edit luneo-wm.service` →
+  `Environment=LUNEO_WM_NO_SYNCOBJ=1`, log out and in.
+- [ ] **One island on both monitors**: right after login both monitors may show the same
+  island. Play a video (or run `timing_client 300`) there → no stutter on DP-2; the
+  `stats DP-2` line keeps `max_gap_ms` ≈ 8–10, the summary ≈ 120 fps.
+- [ ] **Cursor reset** (11a3ae2): hover a link in Chrome (hand), move to the background → arrow;
+  close a window under the pointer with a text cursor → arrow.
+- [ ] **Monitor positions**: `luneo introspect | jq -c '.wm.outputs[] | {name, pos}'` → the
+  `[[output]]` positions (DP-2 0,0; eDP-1 1080,1440), not side by side (the guest reports them
+  right, so note what the real session shows).
+- Known, not luneo-wm: a shaped X window (`xeyes`, `xclock -shape`) shows leftovers of its first,
+  smaller picture outside its shape (xwayland-satellite gives no shape; `xeyes +shape` is clean).
+
 ## 7. What to send back
 
 Run in the luneo session (or from `Ctrl+Alt+F2` if it hangs), the files go to the master:
