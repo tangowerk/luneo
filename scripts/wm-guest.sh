@@ -34,12 +34,13 @@
 #
 # Host: the user's Hyprland (HYPRLAND_INSTANCE_SIGNATURE), or luneo-wm (LUNEO_WM set, A-13): there
 # the output is a virtual output of luneo_wm_v1 v10: the unit luneo-wm-guest[-NAME]-out runs
-# `luneo-wm msg virtual-output … --exec run.sh`, which holds the output and starts luneo-wm as its
-# child; only that child's window goes there (claim_process). luneo-wm gives virtual outputs to luneod only (a debug host
-# guest with LUNEO_WM_VOUT_ANY=1 to any client), and `shot` needs capture rights on the host
-# (LUNEO_WM_CAPTURE_ANY=1 there). A luneo-wm guest hosting another one:
-#   WM_ENV="LUNEO_WM_VOUT_ANY=1 LUNEO_WM_CAPTURE_ANY=1" scripts/wm-guest.sh start
-#   scripts/wm-guest.sh run env LUNEO_GUEST_NAME=a2 scripts/wm-guest.sh start 800x600
+# `luneo test-output create … --exec run.sh` (B-11), which has the host's luneod make the output
+# and starts luneo-wm as its child; only that child's window goes there (claim_process). luneo-wm
+# gives virtual outputs to luneod only; without a luneod on the host the unit runs `luneo-wm msg
+# virtual-output` (a debug host with LUNEO_WM_VOUT_ANY=1). `shot` goes through the host's luneod
+# too (grim needs LUNEO_WM_CAPTURE_ANY=1 on a debug host). A luneo-wm guest hosting another one:
+#   scripts/wm-guest.sh start
+#   scripts/wm-guest.sh run env LUNEO_GUEST_NAME=b2 scripts/wm-guest.sh start 800x600
 set -eu
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
@@ -118,8 +119,15 @@ start_wm_on_wm() {
     systemctl --user stop "$OUT_UNIT" 2>/dev/null || true
     systemctl --user reset-failed "$OUT_UNIT" 2>/dev/null || true
     rm -f "$G/out-ready"
+    # luneo-wm gives virtual outputs to luneod only (B-11): through the host's luneod when it
+    # runs, else straight (a debug host with LUNEO_WM_VOUT_ANY=1).
+    if host_luneod; then
+        holder="$BIN/luneo test-output create"
+    else
+        holder="$BIN/luneo-wm msg virtual-output"
+    fi
     systemd-run --user --quiet --unit="$OUT_UNIT" --collect -p Restart=no -E WAYLAND_DISPLAY="$H_WD" \
-        "$BIN/luneo-wm" msg virtual-output "$OUT" "${w}x${h}" --app-id "$APP_ID" --ready "$G/out-ready" --exec "$G/run.sh"
+        $holder "$OUT" "${w}x${h}" --app-id "$APP_ID" --ready "$G/out-ready" --exec "$G/run.sh"
     i=0
     while [ ! -s "$G/out-ready" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
     if [ ! -s "$G/out-ready" ]; then
@@ -136,6 +144,12 @@ start_wm_on_wm() {
         echo "the luneo-wm window landed in the host's world (not on $OUT): stopped" >&2
         exit 1
     fi
+}
+
+# Whether the host's luneod answers (its IPC socket on the host's display).
+host_luneod() {
+    . "$G/host_env"
+    WAYLAND_DISPLAY="$H_WD" "$BIN/luneo" ping >/dev/null 2>&1
 }
 
 # The guest's socket, then its X display (printed once the backend is up).
@@ -337,7 +351,12 @@ run)
     ;;
 shot)
     [ -f "$G/pid" ] || { echo "not running" >&2; exit 1; }
-    grim -o "$OUT" "${2:?file}"
+    if [ "$HOST_KIND" = wm ] && host_luneod; then
+        # grim can't capture on a release luneo-wm: the host's luneod does (B-11).
+        WAYLAND_DISPLAY="$H_WD" "$BIN/luneo" test-output shot "$OUT" "${2:?file}" >/dev/null
+    else
+        grim -o "$OUT" "${2:?file}"
+    fi
     ;;
 restart)
     [ -f "$G/run.sh" ] || { echo "start first" >&2; exit 1; }
