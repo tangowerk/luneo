@@ -334,7 +334,7 @@ fn ipc_create(app: &mut App, client: u64, a: IpcArgs, done: JsonDone) {
             None => return done(app, Err("the connecting process is unknown (SO_PEERCRED)".into())),
         }
     }
-    let who = crate::ipc::peer_program(app, client).unwrap_or_else(|| "script".into());
+    let who = crate::ipc::peer_pid(app, client).map_or_else(|| "luneo test-output".into(), |p| format!("luneo test-output (pid {p})"));
     app.cap.testmon.mons.push(Mon::new(name.clone(), client, who, (w, h, scale, 0), true));
     let n = name.clone();
     open(

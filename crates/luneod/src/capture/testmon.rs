@@ -341,7 +341,7 @@ pub fn remove(app: &mut App, name: &str) -> Result<(), String> {
         super::testwm::remove_output(app, name);
         pids.retain(|p| std::path::Path::new(&format!("/proc/{p}")).exists());
         if !pids.is_empty() {
-            end_later(app, pids);
+            end_later(app, pids, true);
         }
         return Ok(());
     }
@@ -381,7 +381,7 @@ pub fn remove(app: &mut App, name: &str) -> Result<(), String> {
         let _ = h.request(&format!("eval {lua}"));
     }
     if !own.is_empty() {
-        end_later(app, own);
+        end_later(app, own, false);
     }
     let cursor = cursor_pos(app);
     let r = request(app, &format!("output remove {name}"))?;
@@ -504,8 +504,10 @@ pub fn has_window(app: &App, addr: &str) -> bool {
 const PARK: &str = "special:luneo-test-park";
 
 /// Programs an agent started on a removed test monitor that ignored the close: SIGTERM after
-/// 1 s, SIGKILL after 3 s (only processes still alive with the same start time).
-pub(super) fn end_later(app: &mut App, pids: Vec<u32>) {
+/// 1 s, SIGKILL after 3 s (only processes still alive with the same start time). `group`: the
+/// pids lead their process groups (luneo-wm's start scripts): the whole group gets the signal,
+/// not only the script waiting for the program.
+pub(super) fn end_later(app: &mut App, pids: Vec<u32>, group: bool) {
     let starts: Vec<(u32, Option<String>)> = pids.into_iter().map(|p| (p, proc_start(p))).collect();
     for (delay, sig) in [(1000u64, libc::SIGTERM), (3000, libc::SIGKILL)] {
         let starts = starts.clone();
@@ -514,7 +516,7 @@ pub(super) fn end_later(app: &mut App, pids: Vec<u32>) {
                 if st.is_some() && proc_start(*p) == *st {
                     eprintln!("luneod: test monitor program {p} ignored the close: signal {sig}");
                     // SAFETY: plain kill(2) on a pid we checked is still the same process.
-                    unsafe { libc::kill(*p as i32, sig) };
+                    unsafe { libc::kill(if group { -(*p as i32) } else { *p as i32 }, sig) };
                 }
             }
             calloop::timer::TimeoutAction::Drop
