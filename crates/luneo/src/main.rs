@@ -75,12 +75,15 @@ usage: luneo [--json] <command>   (luneo --version)
                          includes, GTK, Claude Code hook …); TTY-safe
   claude-statusline      Claude Code's status line command (keeps the subscription limits for the panel)
   claude-permission      Claude Code's PermissionRequest hook: the question waits in luneo's panel
+  test-output create NAME WxH [--app-id A] [--ready F] [--pid P]… [--exec CMD…] | shot NAME FILE
+                         luneo-wm: hold a virtual test output while this runs / capture one
   ping
   raw <method> [json]    send any request";
 
 mod mcp;
 mod restore;
 mod statusline;
+mod testout;
 
 struct Conn {
     stream: UnixStream,
@@ -339,6 +342,10 @@ fn run_action(name: &str, params: Json, dry_run: bool, confirm: bool) -> (String
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // Before the global flags are taken out: --exec's command keeps all of its arguments.
+    if args.first().is_some_and(|a| a == "test-output") {
+        return testout::run(&args[1..]);
+    }
     let mut flag = |f: &str| {
         let had = args.iter().any(|a| a == f);
         args.retain(|a| a != f);
