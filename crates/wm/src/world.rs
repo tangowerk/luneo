@@ -94,7 +94,7 @@ impl Wm {
     }
 
     /// Stretch of sea between two islands: a neighbour never shows beside a window at an edge.
-    fn sea(&self) -> f64 {
+    pub fn sea(&self) -> f64 {
         self.sizing_zone().size.w as f64 * 0.6
     }
 
@@ -855,7 +855,10 @@ impl Wm {
         let shown = Some(())
             .filter(|_| crate::rules::output_applies(&fx, !floating))
             .and_then(|_| crate::screens::show_output(self, fx.output.as_deref().unwrap_or_default()));
-        let anchor = if fx.output.is_some() || fx.island.is_some() { parent } else { parent.or(self.focused) };
+        // A camera on an empty place (a monitor that shows no island yet): a new window gets an
+        // island there instead of joining the focused window's on the other monitor.
+        let spot = crate::screens::active_spot(self).filter(|_| parent.is_none());
+        let anchor = if fx.output.is_some() || fx.island.is_some() || spot.is_some() { parent } else { parent.or(self.focused) };
         let float_at = if floating {
             // Centred over the window it belongs to (or the middle of the screen).
             let size = if fixed { min } else { toplevel.current_state().size.unwrap_or_default() };
@@ -897,6 +900,9 @@ impl Wm {
                     self.islands_dirty = true;
                     self.isles.create("")
                 });
+            if spot.is_some() && self.isles.island(island).is_some_and(|i| i.cells.is_empty() && i.floats.is_empty()) {
+                crate::screens::spot_taken(self, island);
+            }
             self.isles.add(island, id);
             if island_float {
                 // Above its island where the camera looks, at its own (or the rule's) size.
