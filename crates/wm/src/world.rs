@@ -630,14 +630,16 @@ impl Wm {
         if !fx.is_empty() {
             eprintln!("luneo-wm: window {id} ({app_id:?}, {title:?}): rules {}", fx.names.join(", "));
         }
-        // With an island too the island wins (the focus follows it to whichever output shows it):
-        // no output switch, no island for the output.
-        let shown = fx.output.as_deref().filter(|_| fx.island.is_none()).and_then(|o| crate::screens::show_output(self, o));
         let dialog = parent.is_some() || fixed;
         let floating = fx.floating.unwrap_or(dialog);
         // Floated by a rule, not a dialog: it floats above an island (as floated by hand).
         let island_float = floating && fx.floating == Some(true) && parent.is_none();
         let floating = floating && !island_float;
+        // With an island too the island wins for a window that goes on one: no output switch, no
+        // island for the output. A floating dialog gets no island, so its output still counts.
+        let shown = Some(())
+            .filter(|_| crate::rules::output_applies(&fx, !floating))
+            .and_then(|_| crate::screens::show_output(self, fx.output.as_deref().unwrap_or_default()));
         let anchor = if fx.output.is_some() || fx.island.is_some() { parent } else { parent.or(self.focused) };
         let float_at = if floating {
             // Centred over the window it belongs to (or the middle of the screen).
@@ -740,10 +742,14 @@ impl Wm {
         if let Some(w) = self.wins.iter_mut().find(|w| w.id == id) {
             w.ruled = new.clone();
         }
-        // An island rule wins over an output rule (as at placement).
-        if new.output.is_some() && new.output != old.output && new.island.is_none() {
+        // An island rule wins over an output rule (as at placement), only while it holds; a
+        // window not on an island (a floating dialog) keeps its output.
+        let on_island = self.isles.island_of(id).is_some();
+        if crate::rules::late_output(&old, &new, on_island) {
             let output = new.output.clone().unwrap_or_default();
-            if let Some(shown) = crate::screens::show_output(self, &output) {
+            // A window on an island goes to the island that output shows; a floating dialog only
+            // brings the output to the front.
+            if let Some(shown) = crate::screens::show_output(self, &output).filter(|_| on_island && new.island.is_none()) {
                 let target = match shown {
                     Some(i) => self.isles.island(i).map(|i| i.name.clone()),
                     None => {
@@ -753,12 +759,13 @@ impl Wm {
                     }
                 };
                 // A fresh island has no window yet: the move creates it under that name.
-                if let Some(name) = target.filter(|_| new.island.is_none()) {
+                if let Some(name) = target {
                     self.move_to_island(id, &name);
                 }
             }
         }
-        if let Some(name) = new.island.as_deref().filter(|_| new.island != old.island) {
+        // As at placement: a floating dialog gets no island.
+        if let Some(name) = new.island.as_deref().filter(|_| new.island != old.island && on_island) {
             self.move_to_island(id, name);
         }
         if let Some(f) = new.floating.filter(|_| new.floating != old.floating) {

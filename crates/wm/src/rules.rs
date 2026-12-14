@@ -30,6 +30,18 @@ impl Effects {
     }
 }
 
+/// Whether the output rule applies: an island rule wins over it, but only for a window that really
+/// goes on an island (`on_island`; a floating dialog doesn't, so it keeps its output).
+pub fn output_applies(fx: &Effects, on_island: bool) -> bool {
+    fx.output.is_some() && !(fx.island.is_some() && on_island)
+}
+
+/// After a late title change: whether to apply the output rule now. When it changed, or when an
+/// island rule that held it back no longer matches.
+pub fn late_output(old: &Effects, new: &Effects, on_island: bool) -> bool {
+    output_applies(new, on_island) && (new.output != old.output || !output_applies(old, on_island))
+}
+
 pub fn effects(cfg: &WmConfig, app_id: &str, title: &str) -> Effects {
     let mut e = Effects::default();
     for r in cfg.rules_for(app_id, title) {
@@ -94,5 +106,34 @@ fullscreen = false
         let pip = effects(&cfg, "firefox", "Picture-in-picture");
         assert_eq!((pip.floating, pip.size, pip.fullscreen), (Some(true), Some((480, 270)), None));
         assert!(effects(&cfg, "kitty", "").is_empty());
+    }
+
+    fn fx(island: Option<&str>, output: Option<&str>) -> Effects {
+        Effects { island: island.map(Into::into), output: output.map(Into::into), ..Effects::default() }
+    }
+
+    #[test]
+    fn island_rule_holds_the_output_back_only_on_an_island() {
+        let both = fx(Some("games"), Some("DP-2"));
+        assert!(!output_applies(&both, true));
+        // A floating dialog gets no island: the output still counts.
+        assert!(output_applies(&both, false));
+        assert!(output_applies(&fx(None, Some("DP-2")), true));
+        assert!(!output_applies(&fx(Some("games"), None), false));
+    }
+
+    #[test]
+    fn late_output_when_the_island_rule_goes() {
+        let both = fx(Some("games"), Some("DP-2"));
+        let out = fx(None, Some("DP-2"));
+        // A later title drops the island rule: the held-back output applies now.
+        assert!(late_output(&both, &out, true));
+        // Same output, still held back / already applied: nothing to do.
+        assert!(!late_output(&both, &both, true));
+        assert!(!late_output(&out, &out, true));
+        // A new output; an island rule appearing holds it back.
+        assert!(late_output(&Effects::default(), &out, true));
+        assert!(!late_output(&Effects::default(), &both, true));
+        assert!(late_output(&Effects::default(), &both, false));
     }
 }
