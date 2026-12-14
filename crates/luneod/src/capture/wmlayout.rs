@@ -108,6 +108,46 @@ pub fn clients(app: &App) -> Vec<Client> {
     app.core.hypr.as_ref().and_then(|h| h.clients().ok()).unwrap_or_default()
 }
 
+/// Whether an output's camera shows more or less than the output (map/overview zoom): its
+/// size differs from the output's logical size.
+fn camera_zoomed(app: &App, o: &Out) -> bool {
+    camera(app, &o.name).is_some_and(|(_, _, cw, ch)| (cw as f64 - o.w).abs() > 1.0 || (ch as f64 - o.h).abs() > 1.0)
+}
+
+/// Whether the map is open or any output's camera is zoomed (overview).
+pub fn zoomed(app: &App) -> bool {
+    on(app) && (app.core.wm.map || outputs(app).iter().any(|o| camera_zoomed(app, o)))
+}
+
+/// The part of a window input can reach, in layout coordinates (x, y, w, h): its rect clipped
+/// to the output that shows it (beyond the camera edge a point would land on the neighbour
+/// output). Errors instead of guessing: window-relative positions mean nothing while the
+/// camera is zoomed. Hyprland: the window's own rect.
+pub fn visible_rect(app: &App, c: &Client) -> Result<(i64, i64, i64, i64), String> {
+    if !on(app) {
+        return Ok((c.at.0, c.at.1, c.size.0, c.size.1));
+    }
+    if c.hidden {
+        return Err(format!("window {} is outside every screen's view: focus it first (window_focus)", c.address));
+    }
+    let outs = outputs(app);
+    let o = outs.get(c.monitor as usize).ok_or_else(|| format!("window {} has no output", c.address))?;
+    if app.core.wm.map || camera_zoomed(app, o) {
+        return Err(format!(
+            "not done: {} shows a zoomed view (map or overview): close it first, window-relative positions don't apply there",
+            o.name
+        ));
+    }
+    clip(c.at, c.size, o).ok_or_else(|| format!("window {} is outside every screen's view: focus it first (window_focus)", c.address))
+}
+
+/// A rect (at, size) ∩ an output's rect, None when empty.
+fn clip(at: (i64, i64), size: (i64, i64), o: &Out) -> Option<(i64, i64, i64, i64)> {
+    let (x0, y0) = (at.0.max(o.x as i64), at.1.max(o.y as i64));
+    let (x1, y1) = ((at.0 + size.0).min((o.x + o.w) as i64), (at.1 + size.1).min((o.y + o.h) as i64));
+    (x1 > x0 && y1 > y0).then_some((x0, y0, x1 - x0, y1 - y0))
+}
+
 /// One window by address, in layout coordinates (either session).
 pub fn client(app: &App, addr: &str) -> Option<Client> {
     clients(app).into_iter().find(|c| c.address == addr)
@@ -150,6 +190,16 @@ pub(crate) fn windows(app: &App) -> Vec<super::Win> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn clip_stops_at_the_output_edge() {
+        let o = Out { name: "A".into(), x: 1000.0, y: 0.0, w: 800.0, h: 600.0, scale: 1.0 };
+        assert_eq!(clip((1700, 100), (300, 200), &o), Some((1700, 100, 100, 200)), "the part beyond the edge is the neighbour's");
+        assert_eq!(clip((900, 0), (100, 100), &o), None);
+        assert_eq!(clip((1100, 50), (100, 100), &o), Some((1100, 50, 100, 100)));
+    }
+
     #[test]
     fn empty_client_is_hidden() {
         let c = super::empty(10);

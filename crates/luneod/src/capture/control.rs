@@ -1043,6 +1043,7 @@ fn visible_window(app: &App, addr: &str) -> Result<crate::hypr::Client, String> 
         let place = if super::wmlayout::on(app) { "outside every screen's view" } else { "on a hidden workspace" };
         return Err(format!("window {addr} is {place}: focus it first (window_focus)"));
     }
+    super::wmlayout::visible_rect(app, &c)?;
     Ok(c)
 }
 
@@ -1053,7 +1054,15 @@ fn point(app: &App, a: &In, x: f64, y: f64) -> Result<(f64, f64), String> {
     }
     if let Some(addr) = &a.window {
         let c = visible_window(app, addr)?;
-        return Ok((c.at.0 as f64 + x, c.at.1 as f64 + y));
+        let (px, py) = (c.at.0 as f64 + x, c.at.1 as f64 + y);
+        if super::wmlayout::on(app) {
+            // Beyond the camera edge the point would hit the neighbour output: refuse.
+            let (rx, ry, rw, rh) = super::wmlayout::visible_rect(app, &c)?;
+            if px < rx as f64 || py < ry as f64 || px >= (rx + rw) as f64 || py >= (ry + rh) as f64 {
+                return Err(format!("{x},{y} is outside the visible part of window {addr} ({rw}x{rh} shown): scroll or focus it first"));
+            }
+        }
+        return Ok((px, py));
     }
     let id = a
         .image
@@ -1265,6 +1274,15 @@ fn window_at(app: &App, (x, y): (f64, f64)) -> Option<crate::hypr::Client> {
     if super::wmlayout::on(app) {
         // luneo-wm has no stacking list: fullscreen over floating over tiled, the focused one on top.
         cl.sort_by_key(|c| (c.fullscreen != 0, c.floating, c.focus_history == 0));
+        // Only what an output shows counts (a zoomed view shows no window-relative places).
+        cl = cl
+            .into_iter()
+            .filter_map(|mut c| {
+                let (x, y, w, h) = super::wmlayout::visible_rect(app, &c).ok()?;
+                (c.at, c.size) = ((x, y), (w, h));
+                Some(c)
+            })
+            .collect();
     }
     topmost_at(cl, |c| super::wmlayout::shown(app, c), (x, y))
 }
@@ -1762,6 +1780,10 @@ fn focus_for_keys(app: &mut App, addr: &str) -> Result<bool, String> {
         if crate::card::is_open(app) {
             return Err("not done: luneo's panel is open and holds the keyboard; close it (panel_hide) before sending keys to a window".into());
         }
+        // Focusing flies the camera and would close the map: refuse rather than move the user's view.
+        if super::wmlayout::zoomed(app) {
+            return Err("not done: the map or overview is open and focusing the window would close it; close it first or focus the window yourself".into());
+        }
         let id = u32::from_str_radix(addr.trim_start_matches("0x"), 16).map_err(|_| format!("no window {addr}"))?;
         app.core.wm.wm.as_ref().ok_or("luneo-wm is not connected")?.focus_window(id);
         return Ok(true);
@@ -1795,6 +1817,16 @@ fn focus_for_keys(app: &mut App, addr: &str) -> Result<bool, String> {
 /// A short frame around the window keyboard input goes to (show_pointer), not again for the
 /// same window within [`KEY_FRAME_AGAIN`]; none while a luneo surface has the keyboard.
 fn frame_for_keys(app: &mut App, addr: Option<&str>) {
+    if super::wmlayout::on(app) {
+        // The focus change may fly the camera: the window's place is only known afterwards.
+        let addr = addr.map(str::to_string);
+        later(app, Duration::from_millis(350), move |app| frame_for_keys_now(app, addr.as_deref()));
+    } else {
+        frame_for_keys_now(app, addr);
+    }
+}
+
+fn frame_for_keys_now(app: &mut App, addr: Option<&str>) {
     if !app.core.config.agents.show_pointer || crate::card::is_open(app) {
         return;
     }
@@ -1803,8 +1835,9 @@ fn frame_for_keys(app: &mut App, addr: Option<&str>) {
         return;
     }
     let Some(c) = super::wmlayout::client(app, &addr).filter(|c| !c.hidden) else { return };
+    let Ok((x, y, w, h)) = super::wmlayout::visible_rect(app, &c) else { return };
     app.cap.ctl.key_frame = Some((addr, Instant::now()));
-    show_frame(app, (c.at.0 as f64, c.at.1 as f64, c.size.0 as f64, c.size.1 as f64));
+    show_frame(app, (x as f64, y as f64, w as f64, h as f64));
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -365,7 +365,11 @@ fn global_box(app: &App, addr: &str, (x, y, w, h): (i32, i32, i32, i32)) -> Opti
     if !crate::capture::wmlayout::shown(app, &c) {
         return None;
     }
-    Some((c.at.0 as f64 + x as f64, c.at.1 as f64 + y as f64, w as f64, h as f64))
+    // Clipped to what the output shows (none while its view is zoomed).
+    let (vx, vy, vw, vh) = crate::capture::wmlayout::visible_rect(app, &c).ok()?;
+    let (bx, by) = (c.at.0 as f64 + x as f64, c.at.1 as f64 + y as f64);
+    let (x0, y0, x1, y1) = (bx.max(vx as f64), by.max(vy as f64), (bx + w as f64).min((vx + vw) as f64), (by + h as f64).min((vy + vh) as f64));
+    (x1 > x0 && y1 > y0).then_some((x0, y0, x1 - x0, y1 - y0))
 }
 
 /// The frame around an element an agent acted on (not for hidden windows: the pill says it).
