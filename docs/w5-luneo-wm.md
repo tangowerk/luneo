@@ -163,6 +163,9 @@ for an output that is gone; virtio-gpu sends no uevent for a forced connector st
 
 ## Hardware check list (KC's laptop, with the master)
 
+Superseded by the one ordered probe checklist in docs/w8-probe.md (every item below is in it,
+with the W6–W8 checks and the way back for each risky one); kept for the history.
+
 Only on real hardware; luneo-wm must not run on KC's TTYs before this is done together. Start:
 log out of Hyprland (or Ctrl+Alt+F3 and log in), then
 `LUNEO_WM_STATS=1 LUNEO_WM_OUTPUTS="DP-2:mode=3440x1440@100;eDP-1:scale=1.5" luneo-session`

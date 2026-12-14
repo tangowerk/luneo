@@ -1,10 +1,14 @@
 # W8 probe: first luneo session on real hardware
 
-One ordered checklist for the first switch from Hyprland to the luneo session (luneo-wm +
-luneod) on the laptop with the external monitor. It collects the hardware checks of
-docs/w5..w8-luneo-wm.md and the lane handoffs (a-03 … a-08, b-03 … b-06). Each item: **do** →
-**expect** → *note if not*. Write the notes next to the item; send them back with the logs from
-the last section.
+The ONE ordered checklist for the first switch from Hyprland to the luneo session (luneo-wm +
+luneod) on the laptop with the external monitor. It replaces the hardware lists of
+docs/w5-luneo-wm.md and docs/w6-luneo-wm.md and collects every check that the guest and the VM
+could not do (docs/w8-luneo-wm.md, lane handoffs a-03 … a-11, b-03 … b-08, c-13, d-04 … d-08).
+
+Each item: **do** → **expect** → *note if not*. Write the notes next to the item and send them
+back with the logs from section 7. The order goes from safe to risky: sections 2–5 never turn a
+screen off on purpose; section 6 can leave a screen dark, and each item there says how to get it
+back. Skip anything in section 6 you don't want to try today.
 
 Connector names below are the usual ones (external `DP-2`, internal `eDP-1`); use what
 `luneo-wm msg state` lists if they differ.
@@ -25,6 +29,8 @@ scripts/install-user.sh --wm-stats     # --wm-stats: frame statistics in the jou
 sudo install -Dm644 ~/.local/share/luneo/system/wayland-sessions/luneo.desktop /usr/share/wayland-sessions/luneo.desktop
 sudo install -Dm644 ~/.local/share/luneo/system/xdg-desktop-portal/portals/luneo.portal /usr/share/xdg-desktop-portal/portals/luneo.portal
 sudo install -Dm644 ~/.local/share/luneo/system/xdg-desktop-portal/luneo-portals.conf /usr/share/xdg-desktop-portal/luneo-portals.conf
+# the frame-timing test client for 4.8 (stays in target/, nothing is installed)
+cargo build --release -p luneo-wm --example timing_client
 ```
 
 `scripts/install-user.sh --dry-run` shows what it would change without touching anything. A
@@ -40,36 +46,54 @@ The script warns when the home, `~/.local` or `~/.local/bin` is writable by othe
 write there controls what the entry starts) and notes when other users can read the home. The
 package's entry (`Exec=luneo-session` from `/usr/bin`) has neither issue.
 
-- [ ] `luneo doctor --all` → group "luneo session": "Login entry", "Portal backend", "luneo-wm
-  service" all `ok` (`opt` until the first luneo session, `MISS` after it; either names the sudo
-  line still to run) → *copy the group*.
-- [ ] `luneo doctor --all` → rows "Config for luneo-wm" (settings taken over from `[hypr]`, no
-  error) and "Binds on luneo-wm" (binds that do nothing there yet) → *copy both rows*.
-- [ ] Dependencies: `pacman -Q seatd xwayland-satellite xorg-xwayland xdg-desktop-portal-gtk hwdata`
-  → all installed.
-- [ ] `systemctl --user cat luneo-wm.service | grep ExecStart` → `~/.local/bin/luneo-wm --session`.
+- [ ] **Doctor, session rows**: `luneo doctor --all` → group "luneo session": "Login entry",
+  "Portal backend", "luneo-wm service" all `ok` (`opt` until the first luneo session, `MISS`
+  after it; either names the sudo line still to run) → *copy the group*.
+- [ ] **Doctor, config rows**: `luneo doctor --all` → rows "Config for luneo-wm" (settings taken
+  over from `[hypr]`, no error) and "Binds on luneo-wm" (binds that do nothing there yet) →
+  *copy both rows*.
+- [ ] **Dependencies**: `pacman -Q seatd xwayland-satellite xorg-xwayland xdg-desktop-portal-gtk
+  hwdata` → all installed.
+- [ ] **Unit**: `systemctl --user cat luneo-wm.service | grep ExecStart` →
+  `~/.local/bin/luneo-wm --session`.
+- [ ] **Palette AI on Hyprland first** (c-13): one palette AI (claude-code) request that changes
+  something (e.g. "turn the volume to 30 %") → it runs without a grant question → *note if a
+  grant question shows*. (Repeated in the luneo session in 4.4.)
 - [ ] Save open work, then log out of Hyprland. Only one graphical session per user:
   `luneo-session` refuses while Hyprland still runs on another VT.
 
 ## 1. Rescue (read before starting)
 
-- **Quit**: `Super+Shift+Escape` ends the luneo session → back to the login manager.
-- **Terminal**: `Ctrl+Alt+Return` opens kitty (luneo-wm's own key; works without luneod and
-  while a game inhibits shortcuts).
-- **VT switch**: `Ctrl+Alt+F2` → text login. From there: `systemctl --user stop luneo-wm.service`
-  ends the session; `journalctl --user -u luneo-wm -b` shows why it hung.
+Keys that always work, also without luneod and while a game inhibits shortcuts:
+
+| Key | Does |
+|---|---|
+| `Super+Shift+Escape` | ends the luneo session → back to the login manager |
+| `Ctrl+Alt+Return` | opens kitty (luneo-wm's own key) |
+| `Ctrl+Alt+F2` | text login on VT 2 (VT switching always works, also while locked) |
+
+- **From the text login**: `systemctl --user stop luneo-wm.service` ends the session;
+  `journalctl --user -u luneo-wm -b` shows why it hung. Back to the session's VT with
+  `Ctrl+Alt+F1` (or wherever the login manager started it).
 - **Back to Hyprland**: in the login manager pick the Hyprland session again (tuigreet: `F3`
   lists the sessions; its default command stays Hyprland). Nothing in `[hypr]` was changed; the
   migration only added `[[output]]`, `[input]`, `[look]`, `[[window_rule]]`.
-- After Hyprland is back: `systemctl --user show-environment | grep -E 'WAYLAND|DISPLAY|XDG_CURRENT'`
-  → Hyprland's values, no `luneo` → *note if luneo's are left*.
-- Nothing reacts at all (no VT switch): hold the power button; note the time for the journal
+- **After Hyprland is back**: `systemctl --user show-environment | grep -E
+  'WAYLAND|DISPLAY|XDG_CURRENT'` → Hyprland's values, no `luneo` → *note if luneo's are left*
+  (they are cleared when the luneo session ends cleanly; W5 item 11).
+- **Nothing reacts at all** (no VT switch): hold the power button; note the time for the journal
   (`journalctl -b -1`).
+
+What luneo-wm does to never leave every screen dark (a-08): when no output would be on (all
+turned off in luneo.toml, or the only one left turned off at runtime), it brings one up anyway,
+preferring an output that is off only at runtime (the closed lid) over one luneo.toml turned
+off. Setup refuses to turn off the last monitor. Section 6 checks this.
 
 ## 2. First start
 
 - [ ] **Login**: the login manager lists "luneo"; pick it and log in → background on both
-  monitors, the panel opens with `Super+Space` → *note how far it got*.
+  monitors, the panel opens with `Super+Space`; no "luneod isn't running" rescue notice →
+  *note how far it got*.
 - [ ] **Outputs**: `luneo-wm msg state | jq .outputs` → DP-2 at its full mode (3440×1440 @
   100 Hz), eDP-1 at scale 1.5, both `enabled` → *modes/scales actually seen*.
 - [ ] **EDID `desc:`**: `journalctl --user -u luneo-wm -b | grep 'output '` shows
@@ -79,67 +103,80 @@ package's entry (`Exec=luneo-session` from `/usr/bin`) has neither issue.
 - [ ] **Arrangement**: the pointer crosses between the monitors at the edge where they touch, in
   the order of the migrated `position` values.
 - [ ] **Scale/sharpness**: text in kitty sharp on both monitors (mixed scales).
-- [ ] **VRR**: log says `vrr Fullscreen (Supported…)` for DP-2 (default `vrr = "fullscreen"`).
+- [ ] **VRR in the log**: `vrr Fullscreen (Supported…)` for DP-2 (default `vrr = "fullscreen"`).
 - [ ] **Keymap**: German layout in kitty (ä ö ü ß, AltGr+Q = @); key repeat after ~250 ms,
   fast (40/s) as on Hyprland.
-- [ ] **Touchpad**: tap = click, two-finger click = right, three = middle; natural scroll as
-  on Hyprland; scrolling speed feels the same (migrated `scroll_factor = 0.4`); the touchpad
-  ignores the palm while typing. Setup → luneo-wm → Input changes apply at once.
+- [ ] **Touchpad values** (C-11 migration): tap = click, two-finger click = right, three =
+  middle; natural scroll as on Hyprland; scrolling speed the same (migrated
+  `scroll_factor = 0.4`); the palm is ignored while typing → *note each value that feels
+  different*. Setup → luneo-wm → Input: change one value → applies at once; change it back.
 - [ ] **Pointer**: mouse speed/acceleration as on Hyprland (`pointer_speed`, `accel_profile`).
+- [ ] **Input latency**: typing and pointer feel as on Hyprland → *anything sluggish* (if in
+  doubt: a 240 fps phone video of a key press vs. the glyph, Hyprland vs. luneo-wm).
 
-## 3. Daily things
+## 3. Windows and apps
 
 - [ ] **Launch apps**: from the panel (Chrome, Files, a terminal): the window opens on an island
-  and gets the focus; a second launch of a running app focuses it.
+  and gets the focus; a second launch of a running app focuses it (b-07 launch tokens; also a
+  single-instance GTK app started again from the palette while another window has the focus).
 - [ ] **Islands/cameras**: two kitty on different islands; `Super+1…9` goes to the n-th island;
-  `Super+Alt+Left/Right` makes the other monitor the active one, with Shift the window goes there;
-  a click on a window on the other monitor focuses it without a flight.
-- [ ] **Links**: a link clicked in kitty or a chat opens the browser and raises/focuses it
-  (xdg-activation).
-- [ ] **Notifications**: a click on a notification focuses its app; a window that asks for
-  attention without a fresh click is marked urgent instead of stealing focus.
+  `Super+Alt+Left/Right` makes the other monitor the active one, with Shift the window goes
+  there; a click on a window on the other monitor focuses it without a flight on either one.
+- [ ] **Links** (activation tokens): a link clicked in kitty or a chat opens the browser and
+  raises/focuses it, also when the browser sits on another island.
+- [ ] **Notifications**: a click on a notification (or its action button) focuses its app; a
+  window that asks for attention without a fresh click is marked urgent instead of stealing the
+  focus.
 - [ ] **Maximize**: on a grid island (`Super+G`) a GTK title-bar double-click fills the island,
-  again restores.
-- [ ] **Dictation hold key**: hold the dictation key (Menu, or Super + the key left of Y),
-  speak, let go → recording stops on release and the text is typed into the focused window; a
-  short tap dictates until a pause → *note if release isn't seen (it cancels after 300 ms)*.
-- [ ] **Lock on both monitors**: `Super+Ctrl+L` → lock screen on both monitors, nothing of the
-  desktop visible, volume/brightness keys still work; unlock with the password → the focused
-  window is focused again.
-- [ ] **Idle**: leave it alone for the configured times → screens off, then lock; any input
-  turns the screens back on.
-- [ ] **Nightlight**: turn it on (panel search "nightlight") → both monitors turn warm; off →
-  neutral; still warm after a VT switch and back → *note a monitor that doesn't change*.
-- [ ] **Lid, docked**: lid closed with DP-2 connected → eDP-1 dark within ~1 s, windows reachable
-  on DP-2; open → back. Lid closed while locked → eDP-1 stays on until unlock. Unplug DP-2 with
-  the lid closed → eDP-1 comes back on (then logind suspends as configured).
-- [ ] **Monitor Setup**: Setup → Monitors lists both monitors with make/model, DP-2's full mode
-  list, no "not connected" duplicates of the migrated entries. Change DP-2's refresh rate:
-  answer Revert, then again and Keep → `[[output]]` in luneo.toml changes, the screen follows.
-- [ ] **Hotplug**: DP-2 cable out and in → windows stay, the focused one stays in view on eDP-1,
-  DP-2 comes back showing an island.
-- [ ] **Suspend/resume**: laptop alone, lid closed → suspends; open → lock screen, then picture
-  and input on all monitors, no stuck modifier.
-- [ ] **VT switch**: `Ctrl+Alt+F2` and back (`Ctrl+Alt+F1` or the VT the session runs on) →
-  picture and input back, typing without stuck modifiers.
-- [ ] **Screen sharing**: in Chrome open a getDisplayMedia test page (e.g. the WebRTC samples'
-  "getDisplayMedia" demo) → luneo's panel asks, "Don't allow" is preselected; pick a screen →
-  the page shows it live; pick a window, then a region; stop → the panel question is gone,
-  nothing keeps sharing.
-- [ ] **Screenshot**: luneo's capture (all modes) on both monitors.
+  again restores; `Super+Shift+F` does the same for the focused tile.
+- [ ] **Minimize from apps** (a-10/b-08): Chrome's own minimize button (title bar) → the window
+  leaves its island and shows in the panel's side column (MINIMIZED); the palette lists it with
+  "· minimized", Enter brings it back focused. Same with `luneo minimize` / `luneo restore` in
+  kitty → *note an app whose minimize button does nothing*.
+- [ ] **Window pills on both monitors** (d-08, only one output tested before): pills sit at their
+  windows on DP-2 and on eDP-1, none hang over the other monitor; they hide during a flight and
+  come back; a click on a pill focuses its window.
+- [ ] **Hot corners**: the configured corner (top left: panel) fires on each monitor; the corner
+  on the edge shared by the two monitors does not fire when the pointer crosses over.
 - [ ] **X11 app**: `xeyes` (or any X11 app) → appears after ~0.3 s the first time, follows the
-  pointer; `echo $DISPLAY` in kitty is set.
-- [ ] **Idle cost and PSR**: nothing moving for 30 s → the `stats` lines in the luneo-wm journal
-  stop; eDP-1 keeps `frames=0` while a video plays on DP-2 → *DP-2 stutters?*
-- [ ] **Frame pacing**: flights between islands on DP-2 → `stats DP-2 … max_gap_ms` ≈ 10,
+  pointer; `echo $DISPLAY` in kitty is set. Its pid (A-11): `luneo-wm msg state | jq
+  '.windows[] | select(.app_id|test("xeyes";"i")) | .pid'` equals `pgrep -x xeyes` (not
+  xwayland-satellite's pid) → *both numbers*.
+- [ ] **Polkit dialog on the active monitor** (d-07): focus a window on eDP-1, run `pkexec true`
+  in kitty there → the password dialog shows on eDP-1; press Escape/Cancel (don't enter the
+  password). Same on DP-2.
+
+## 4. luneo features
+
+- [ ] **4.1 Screenshot**: luneo's capture (all modes) on both monitors.
+- [ ] **4.2 Recording**: a short recording of DP-2, then of eDP-1; optional with the webcam
+  bubble: drag the bubble during the recording → it follows the pointer on both monitors (b-08
+  pointer query; positions with a non-default arrangement were not checked) → *note an offset*.
+- [ ] **4.3 Screen sharing**: in Chrome open a getDisplayMedia test page (e.g. the WebRTC
+  samples' "getDisplayMedia" demo) → luneo's panel asks, "Don't allow" is preselected; pick a
+  screen → the page shows it live; pick a window, then a region; stop → the panel question is
+  gone, nothing keeps sharing.
+- [ ] **4.4 Palette AI without a grant question** (c-13): one palette AI (claude-code) request
+  that changes something runs without a grant question in the luneo session too.
+- [ ] **4.5 Dictation hold key** (real key; the guest can't press one): hold the dictation key
+  (Menu, or Super + the key left of Y), speak, let go → recording stops on release and the text
+  is typed into the focused window; a short tap dictates until a pause → *note if the release
+  isn't seen (then it behaves like a tap)*.
+- [ ] **4.6 Idle cost and PSR**: nothing moving for 30 s → the `stats` lines in the luneo-wm
+  journal stop; eDP-1 keeps `frames=0` while a video plays on DP-2 → *DP-2 stutters?*
+- [ ] **4.7 Frame pacing**: flights between islands on DP-2 → `stats DP-2 … max_gap_ms` ≈ 10,
   `late=0`.
-- [ ] **Direct scanout**: `mpv --fs` a video on DP-2 alone → GPU load lower than with
-  `LUNEO_WM_NO_SCANOUT=1` (drop-in `Environment=`); optional:
+- [ ] **4.8 Presentation time on DRM** (a-10): on DP-2 run
+  `~/projects/luneo/target/release/examples/timing_client 300` → every frame line has
+  `"presented":true`, `flags` 7 (vsync + hw clock + hw completion; 15 when scanned out),
+  `refresh_ns` ≈ 10000000; the summary has `discarded` 0 and `max_gap_ms` ≈ 10 → *the summary
+  line*. On eDP-1: `refresh_ns` of its mode.
+- [ ] **4.9 Direct scanout**: `mpv --fs` a video on DP-2 alone → GPU load lower than with
+  `LUNEO_WM_NO_SCANOUT=1` (drop-in `Environment=`, next login); optional:
   `sudo sh -c 'cat /sys/kernel/debug/dri/*/state'` shows the video's size on the primary plane
   (the glob must expand as root: debugfs isn't readable for the user).
-- [ ] **Input latency**: typing and pointer feel as on Hyprland → *anything sluggish*.
 
-## 4. WoW
+## 5. WoW
 
 - [ ] **Fullscreen + output**: start WoW → the migrated rule puts it fullscreen on DP-2 (also
   when the title appears only after mapping).
@@ -147,11 +184,64 @@ package's entry (`Exec=luneo-session` from `/usr/bin`) has neither issue.
   the desktop `vrr=false`.
 - [ ] **Mouse look**: hold the right button and move → the camera turns, the pointer neither
   leaves the window nor jumps when let go; nothing reaches the other monitor.
-- [ ] **Keys**: WoW's own keys (also Super combinations it doesn't use) don't trigger luneo,
-  except lock, volume/media and the rescue keys.
+- [ ] **Keys**: WoW's own keys (also Super combinations it doesn't use) don't trigger luneo.
+  Exceptions that must still work while WoW has the focus: volume/media keys, `Ctrl+Alt+Return`
+  (kitty opens), and the lock key (tried in 6.2).
 - [ ] **Alt-tab out and back**: focus another window and return → mouse look still works.
 
-## 5. What to send back
+## 6. Things that can turn a screen dark (each with its way back)
+
+Do these last, one at a time, with nothing unsaved open. If a screen stays dark and the item's
+own way back doesn't help: `Ctrl+Alt+F2`, log in, `systemctl --user stop luneo-wm.service`
+(section 1).
+
+- [ ] **6.1 Nightlight**: turn it on (panel search "nightlight") → both monitors turn warm; off
+  → neutral; on again, `Ctrl+Alt+F2` and back → still warm → *note a monitor that doesn't
+  change* (the log then says `ctm <output>: the CRTC has neither CTM nor a gamma ramp`).
+  *Way back*: nightlight off; odd colours that stay: `systemctl --user restart luneod` in kitty
+  (luneo-wm resets every output when luneod goes away).
+- [ ] **6.2 Lock on both monitors**: `Super+Ctrl+L` → lock screen on both monitors, nothing of
+  the desktop visible, volume/brightness/media keys still work (real keys); unlock with the
+  password → the focused window is focused again. Lock again while WoW (or a VM) has the focus
+  → it locks. Locked, `Ctrl+Alt+F2` and back → the lock screen comes first, no frame of the
+  desktop in between (a-03; the VM could only sample this) → *note any desktop flash*.
+  *Way back*: a black screen that takes no password means the locker died; luneod restarts it
+  within a few seconds. Else `Ctrl+Alt+F2` → `systemctl --user stop luneo-wm.service`.
+- [ ] **6.3 Idle**: leave it alone for the configured times → screens off, then lock; any input
+  turns the screens back on. *Way back*: move the mouse / press Shift.
+- [ ] **6.4 VT switch**: `Ctrl+Alt+F2` and back (`Ctrl+Alt+F1` or the VT the session runs on)
+  → picture and input back on both monitors, typing without stuck modifiers (a few letters,
+  `Super+arrows`). *Way back*: switch to the other VT and back once more; else stop the unit from
+  VT 2.
+- [ ] **6.5 Monitor Setup** (b-06, a-09): Setup → Monitors lists both monitors with make/model,
+  DP-2's full mode list, no "not connected" duplicates of the migrated entries. Change DP-2's
+  refresh rate → the "Keep?" question shows ABOVE the Setup panel (a-09 layer order); answer
+  Revert → back; again and Keep → `[[output]]` in luneo.toml changes, the screen follows.
+  *Way back*: a mode that leaves DP-2 black: do nothing, it reverts after 15 s; else
+  `luneo undo` in kitty on eDP-1 (luneo-wm reloads luneo.toml itself).
+- [ ] **6.6 Hotplug**: DP-2 cable out and in → windows stay, the focused one stays in view on
+  eDP-1, DP-2 comes back showing an island. *Way back*: plug it in again; DP-2 stays dark after
+  replug: unplug/replug once more, else log out with `Super+Shift+Escape`.
+- [ ] **6.7 Lid, docked** (b-06): lid closed with DP-2 connected → eDP-1 dark within ~1 s,
+  windows reachable on DP-2; open → eDP-1 back. Lid closed while locked → eDP-1 stays on until
+  unlock (then goes dark). `luneo introspect | jq .lid` while closed → `closed: true`, `off:
+  true` → *copy it*. *Way back*: open the lid.
+- [ ] **6.8 Rescue order, last monitor** (a-08): lid closed, DP-2 the only one on. Setup →
+  Monitors → turn DP-2 off → Setup refuses ("the last monitor can't be turned off"); if it goes
+  through instead, luneo-wm brings eDP-1 (off only because of the lid) on rather than leave
+  every screen dark, and the Keep? question reverts DP-2 after 15 s → *note which happened*.
+  *Way back*: wait 15 s; open the lid (eDP-1 shows the Keep? question: Revert); else
+  `Ctrl+Alt+F2`, delete the `enabled = false` line of DP-2 in `~/.config/luneo/luneo.toml`
+  (luneo-wm reloads it), back with `Ctrl+Alt+F1`.
+- [ ] **6.9 Dock unplug with the lid closed**: lid closed, unplug DP-2 → luneod turns eDP-1 on
+  again, then logind suspends as configured (`HandleLidSwitch`, suspend by default). Open the lid
+  → lock screen on eDP-1, then the desktop after the password. *Way back*: open the lid / press
+  the power button briefly to wake it.
+- [ ] **6.10 Suspend/resume**: laptop alone, lid closed → suspends; open → lock screen, then
+  picture and input on all monitors (plug DP-2 back in: it comes up), no stuck modifier. *Way
+  back*: power button briefly; nothing at all: hold it, note the time (`journalctl -b -1`).
+
+## 7. What to send back
 
 Run in the luneo session (or from `Ctrl+Alt+F2` if it hangs), the files go to the master:
 
@@ -173,7 +263,7 @@ them anywhere outside this machine.
 Afterwards: `scripts/install-user.sh --wm-only --no-wm-stats` (frame statistics off from the next
 luneo session).
 
-## 6. Before installing the AUR package
+## 8. Before installing the AUR package
 
 The package ships the same files under `/usr`; the copies from `install-user.sh` would shadow or
 duplicate them (user units in `~/.config` win over the package's, the session entry would point

@@ -76,7 +76,8 @@ needs almost nothing new: it already spoke these protocols to Hyprland.
   all outputs are reset.
 - Nested: nothing is applied (debug log); luneod reports success.
 - virtio-gpu (the test VM) has neither CTM nor a gamma ramp: luneo-wm logs
-  `ctm <output>: the CRTC has neither CTM nor a gamma ramp`. Not checked on real hardware yet.
+  `ctm <output>: the CRTC has neither CTM nor a gamma ramp`. Not checked on real hardware yet
+  (docs/w8-probe.md 6.1).
 
 ## Displays off (`crates/wm/src/power.rs`, wlr-output-power-management-v1)
 
@@ -95,6 +96,9 @@ needs almost nothing new: it already spoke these protocols to Hyprland.
 - VM (os-tester, virtio-gpu, DRM): lock/unlock with the VM user's PAM, kill -9 of the locker,
   display off by the idle chain and back on at a pointer move, X app in the session (`luneo-session`
   exports DISPLAY), clean environment and X files after quitting.
+
+Real hardware (CTM on a real CRTC, lock and displays off on two DRM outputs): docs/w8-probe.md
+6.1–6.3.
 
 ## Guest-only test hooks
 
