@@ -86,7 +86,7 @@ struct Server {
     /// Talks to the guest luneod of scripts/guest.sh instead of the session's.
     guest: bool,
     conn: Option<Conn>,
-    /// The palette session's secret token (`LUNEO_SESSION`), never its id.
+    /// `LUNEO_SESSION` (set for the panel AI's proxy): a hint; luneod recognises that proxy by its process.
     session: Option<String>,
     agent: Option<String>,
     profile: Option<String>,

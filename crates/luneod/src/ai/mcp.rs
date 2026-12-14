@@ -101,9 +101,11 @@ struct CallParams {
     tool: String,
     #[serde(default)]
     args: Json,
-    /// The palette session's secret token (`LUNEO_SESSION`, set by the claude-code provider for
-    /// the proxy it starts). Not the session id: that one is shown in introspect and events.
-    session: Option<String>,
+    /// `LUNEO_SESSION` of the proxy: only a hint, never trusted. Whether a connection is the panel
+    /// AI's is decided by its process (`panel_connection`).
+    #[serde(default)]
+    #[allow(dead_code)]
+    session: Option<Json>,
     /// MCP client name (external agents).
     agent: Option<String>,
     /// Tool profile of the client (`luneo mcp --profile`).
@@ -115,6 +117,41 @@ fn text(t: impl Into<String>, is_error: bool) -> Option<Result<Json, Error>> {
     Some(Ok(json!({ "text": t.into(), "is_error": is_error })))
 }
 
+/// How many parents up from the connection's process the `claude -p` may be: Claude Code starts
+/// the proxy itself (1); one more for a wrapper.
+const PANEL_DEPTH: usize = 2;
+
+/// Whether this connection is the MCP proxy of a `claude -p` luneod started for the panel's AI:
+/// the peer process (SO_PEERCRED, the kernel's word) descends from one of those processes.
+/// Some(true): it serves the current palette session; Some(false): an earlier one (its calls
+/// end there). None: any other client, whatever it says about itself.
+fn panel_connection(app: &App, client: u64) -> Option<bool> {
+    let runs = super::claude::run_pids(app);
+    if runs.is_empty() {
+        return None;
+    }
+    let pids: Vec<i32> = runs.iter().map(|(p, _)| *p as i32).collect();
+    let found = descends_from(crate::ipc::peer_pid(app, client)?, &pids, PANEL_DEPTH)?;
+    let sid = runs.iter().find(|(p, _)| *p as i32 == found).map(|(_, s)| *s)?;
+    Some(app.core.ai.session.as_ref().is_some_and(|s| s.id == sid && s.agent.is_none()))
+}
+
+/// The one of `ancestors` that `pid`'s parent chain reaches within `depth` steps (not `pid` itself).
+fn descends_from(pid: i32, ancestors: &[i32], depth: usize) -> Option<i32> {
+    let parent = |pid: i32| {
+        let st = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        st.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse::<i32>().ok()
+    };
+    let mut p = pid;
+    for _ in 0..depth {
+        p = parent(p).filter(|&q| q > 1)?;
+        if ancestors.contains(&p) {
+            return Some(p);
+        }
+    }
+    None
+}
+
 /// Handles `mcp.call`. None: the reply waits for the user (sent through `ipc::reply`).
 pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result<Json, Error>> {
     let mut p: CallParams = match serde_json::from_value(params) {
@@ -122,8 +159,11 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
         Err(e) => return Some(Err(Error::new(code::INVALID_PARAMS, e.to_string()))),
     };
     let args = if p.args.is_null() { json!({}) } else { std::mem::take(&mut p.args) };
+    // The panel AI's own connection (Some(live)), by the process behind it; a `session` value from
+    // anyone else counts for nothing.
+    let panel = panel_connection(app, client);
     // The palette's own AI always gets the core profile, whatever its proxy says.
-    let profile = match p.session {
+    let profile = match panel {
         Some(_) => Ok(super::surface::Profile::Core),
         None => super::surface::Profile::parse(p.profile.as_deref()),
     };
@@ -137,11 +177,11 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
         return text(super::desktop_state(app, args["settings"].as_bool() == Some(true)), false);
     }
     // Notification texts are private (codes, messages): the palette's own AI and granted agents only.
-    if p.tool == READ_NOTES && (p.session.is_some() || app.cap.agent.granted(client)) {
+    if p.tool == READ_NOTES && (panel == Some(true) || app.cap.agent.granted(client)) {
         return text(super::notifications(app), false);
     }
     if p.tool == AI_WAIT {
-        if p.session.is_some() {
+        if panel.is_some() {
             return text("not available to the palette's AI", true);
         }
         let secs = args["timeout"].as_f64().unwrap_or(AI_WAIT_DEFAULT).clamp(0.0, AI_WAIT_MAX);
@@ -193,8 +233,7 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
         return None;
     }
     // The palette's own claude-code request: submitting it was the user's permission.
-    if let Some(token) = p.session {
-        let live = app.core.ai.session.as_ref().is_some_and(|s| super::token_matches(app, s.id, &token));
+    if let Some(live) = panel {
         return session_tool(app, client, req, &p.tool, args, action, live);
     }
     // Actions that only read (notify.list …) need no grant. Class ReadOnly alone isn't enough:
@@ -362,6 +401,14 @@ pub fn sensitive(call: &Call) -> bool {
         // What runs on a file or link (and so on every later file.open), and commands installed into
         // Claude Code's settings.json (permission hook, status line for limits).
         "apps.default" | "agents.permission_hook" | "agents.claude_limits" => true,
+        // Mute/hide rules decide which notifications the user sees (as notify.rule does).
+        "notify.mute" => true,
+        // A panel item whose button runs a command, opens a file, or runs an action that would ask:
+        // the user's later click must not run what the agent couldn't run itself.
+        "item.add" => call.params.get("target").is_some_and(|t| match serde_json::from_value::<crate::items::Target>(t.clone()) {
+            Ok(t) => target_asks(&t),
+            Err(_) => !t.is_null(),
+        }),
         // Writes under [hypr]: only the reviewed fields go through unasked (config::MONITOR_RULE_FIELDS).
         "monitor.rules" => !crate::config::monitor_rules_reviewed(&call.params),
         // keyboard.layout writes only kb_layout/kb_variant/kb_options ([hypr.input] or [input]): XKB
@@ -375,6 +422,16 @@ pub fn sensitive(call: &Call) -> bool {
             sensitive_key(key)
         }
         _ => false,
+    }
+}
+
+fn target_asks(t: &crate::items::Target) -> bool {
+    use crate::items::Target;
+    match t {
+        Target::Window(_) | Target::Workspace(_) => false,
+        Target::Command(_) | Target::Open(_) => true,
+        Target::Run(name, params) => ai_must_ask(&Call { name: name.clone(), params: params.clone() }),
+        Target::Expand { then, .. } => target_asks(then),
     }
 }
 
@@ -776,11 +833,32 @@ pub fn client_gone(app: &mut App, client: u64) {
 
 #[cfg(test)]
 mod confirm_tests {
-    use super::{Call, ai_must_ask, sensitive};
+    use super::{Call, PANEL_DEPTH, ai_must_ask, descends_from, sensitive};
     use serde_json::json;
 
     fn c(name: &str, params: serde_json::Value) -> Call {
         Call { name: name.into(), params }
+    }
+
+    #[test]
+    fn panel_connection_by_descent() {
+        let me = std::process::id() as i32;
+        // A child of ours descends from us in one step; we don't descend from ourselves.
+        let mut child = crate::spawn::command("sleep").arg("5").spawn().unwrap();
+        let cid = child.id() as i32;
+        assert_eq!(descends_from(cid, &[me], 1), Some(me));
+        assert_eq!(descends_from(me, &[me], 2), None);
+        assert_eq!(descends_from(cid, &[12345678], PANEL_DEPTH), None);
+        // A grandchild through a shell: within two steps, not within one.
+        let mut gc = crate::spawn::command("sh").args(["-c", "sleep 5 & echo $!; wait"]).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(gc.stdout.as_mut().unwrap()), &mut line).unwrap();
+        let g: i32 = line.trim().parse().unwrap();
+        assert_eq!(descends_from(g, &[me], 2), Some(me));
+        assert_eq!(descends_from(g, &[me], 1), None);
+        let _ = (child.kill(), gc.kill());
+        let _ = (child.wait(), gc.wait());
+        let _ = crate::spawn::command("kill").arg(g.to_string()).status();
     }
 
     #[test]
@@ -817,6 +895,16 @@ mod confirm_tests {
         assert!(!sensitive(&mon(json!({ "mode": "preferred", "scale": 1 }))));
         assert!(sensitive(&mon(json!({ "mode": "preferred", "on_created": "x" }))));
         assert!(!sensitive(&c("keyboard.layout", json!({ "layout": "de" }))));
+        assert!(sensitive(&c("notify.mute", json!({ "app": "x" }))));
+        let item = |target: serde_json::Value| c("item.add", json!({ "source": "a", "title": "t", "target": target }));
+        assert!(!sensitive(&c("item.add", json!({ "source": "a", "title": "t" }))));
+        assert!(!sensitive(&item(json!({ "window": "0x1" }))));
+        assert!(sensitive(&item(json!({ "command": "true" }))));
+        assert!(sensitive(&item(json!({ "open": "/tmp/x" }))));
+        assert!(sensitive(&item(json!({ "run": ["config.set", { "key": "hypr.exec", "value": [] }] }))));
+        assert!(sensitive(&item(json!({ "run": ["app.run", { "command": "true" }] }))));
+        assert!(!sensitive(&item(json!({ "run": ["audio.volume", { "value": 10 }] }))));
+        assert!(sensitive(&item(json!({ "bogus": 1 }))));
         assert!(ai_must_ask(&c("app.run", json!({ "command": "true" }))));
         assert!(ai_must_ask(&c("system.reboot", json!({}))));
         assert!(!ai_must_ask(&c("window.close", json!({}))));

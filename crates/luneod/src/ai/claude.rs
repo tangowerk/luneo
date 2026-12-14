@@ -38,31 +38,12 @@ const IDLE_END: std::time::Duration = std::time::Duration::from_secs(600);
 const SERVER: &str = "luneo";
 const MCP_PREFIX: &str = "mcp__luneo__";
 
-/// A file removed when this is dropped.
-struct TempFile(std::path::PathBuf);
-
-impl Drop for TempFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
-/// Writes the MCP config to a file only the user can read: on the command line the session
-/// token would be in /proc/<pid>/cmdline, readable by every user.
-fn mcp_config_file(seq: u64, config: &Json) -> Result<std::path::PathBuf, String> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).ok_or("XDG_RUNTIME_DIR is not set")?;
-    let path = dir.join(format!("luneo-ai-mcp-{}-{seq}.json", std::process::id()));
-    let _ = std::fs::remove_file(&path);
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    f.write_all(config.to_string().as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(path)
+/// Process ids of the `claude -p` processes luneod started, with the luneo session each serves:
+/// the conversation's and the warm spare. Their MCP proxies are recognised by descent
+/// (`ai::mcp::panel_connection`), not by anything they say.
+pub fn run_pids(app: &App) -> Vec<(u32, u64)> {
+    let a = &app.core.ai;
+    a.claude.iter().chain(a.spare.iter().map(|s| &s.run)).map(|r| (r.child.id(), r.session)).collect()
 }
 
 pub struct Run {
@@ -74,8 +55,6 @@ pub struct Run {
     token: Option<RegistrationToken>,
     /// tool_use id → step index in the current turn.
     steps: HashMap<String, usize>,
-    /// Its MCP config (holds the session token): a user-only file, removed with the run.
-    _mcp_file: TempFile,
     result: bool,
     started: std::time::Instant,
     /// Time to the first text or tool use (logged with LUNEO_AI_DEBUG).
@@ -294,16 +273,12 @@ fn spawn(
         "type": "stdio",
         "command": luneo_bin(),
         "args": ["mcp", "--profile", "core"],
-        "env": { "LUNEO_SESSION": super::session_token(app, session) },
+        "env": { "LUNEO_SESSION": session.to_string() },
     }}});
-    app.core.ai.next_gen += 1;
-    let seq = app.core.ai.next_gen;
-    let mcp_file = TempFile(mcp_config_file(seq, &mcp)?);
     let mut cmd = crate::spawn::command(find_command(p.command.as_deref().unwrap_or("claude")));
     cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
         .args(["--include-partial-messages", "--model", &p.model])
-        .args(["--setting-sources", "", "--strict-mcp-config", "--mcp-config"])
-        .arg(&mcp_file.0)
+        .args(["--setting-sources", "", "--strict-mcp-config", "--mcp-config", &mcp.to_string()])
         .args(["--system-prompt", &(system_prompt() + if dry_run { DRY_RUN } else { "" })])
         // Claude Code records the first prompt of a conversation and reuses it on --resume: a
         // conversation started as a dry run would keep saying "would" after a real follow-up
@@ -355,6 +330,8 @@ fn spawn(
         let fd = stdout.as_raw_fd();
         libc::fcntl(fd, libc::F_SETFL, libc::fcntl(fd, libc::F_GETFL) | libc::O_NONBLOCK);
     }
+    app.core.ai.next_gen += 1;
+    let seq = app.core.ai.next_gen;
     let mut buf: Vec<u8> = Vec::new();
     let token = app
         .handle()
@@ -374,7 +351,6 @@ fn spawn(
         stdin: Some(stdin),
         token: Some(token),
         steps: HashMap::new(),
-        _mcp_file: mcp_file,
         // No turn yet: it may end without being a failure.
         result: true,
         started: std::time::Instant::now(),
