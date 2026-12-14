@@ -343,15 +343,14 @@ pub const POWER: [&str; 3] = ["system.logout", "system.reboot", "system.shutdown
 
 /// Config keys that decide what runs, where data goes or who may control luneo: changing them is a way
 /// to keep code running or to send keys elsewhere, so agents and the panel's AI ask first.
-const SENSITIVE_KEYS: &[&str] =
-    &["hypr.exec", "hypr.env", "hypr.bind", "hypr.autostart", "ai", "whatsapp", "dictation", "agents", "template", "notify.rule"];
+/// Keys that start programs are `config::STARTS_PROGRAMS` (one place, with tests); these are the
+/// ones that redirect data or control luneo.
+const SENSITIVE_KEYS: &[&str] = &["ai", "whatsapp", "dictation", "agents", "notify.rule"];
 
 /// A key that is sensitive, lies inside one, or contains one (`hypr` holds `hypr.exec`: setting
 /// or removing the parent changes the child too).
 fn sensitive_key(key: &str) -> bool {
-    let key = key.trim();
-    key.is_empty()
-        || SENSITIVE_KEYS.iter().any(|p| key == *p || key.starts_with(&format!("{p}.")) || p.starts_with(&format!("{key}.")))
+    crate::config::starts_programs(key) || crate::config::key_touches(key, SENSITIVE_KEYS)
 }
 
 /// A change that installs something that runs later (commands, binds, autostart, env) or redirects data
@@ -794,6 +793,14 @@ mod confirm_tests {
         assert!(sensitive(&c("config.set", json!({ "key": "", "value": 1 }))));
         assert!(!sensitive(&c("config.set", json!({ "key": "notify.dnd", "value": true }))));
         assert!(!sensitive(&c("config.set", json!({ "key": "hyprx", "value": 1 }))));
+        // Anything under [hypr] can start programs (workspace rules' on_created_empty, exec binds …).
+        let rule = json!([{ "workspace": "9", "on_created_empty": "kitty" }]);
+        assert!(sensitive(&c("config.set", json!({ "key": "hypr.workspace_rule", "value": rule }))));
+        assert!(sensitive(&c("config.set", json!({ "key": "hypr.misc.disable_logo", "value": true }))));
+        assert!(sensitive(&c("config.set", json!({ "key": "desktop.terminal", "value": "x" }))));
+        assert!(sensitive(&c("config.unset", json!({ "key": "desktop" }))));
+        assert!(sensitive(&c("config.set", json!({ "key": "template", "value": [] }))));
+        assert!(!sensitive(&c("config.set", json!({ "key": "desktop.zoom_step", "value": 0.5 }))));
         assert!(ai_must_ask(&c("app.run", json!({ "command": "true" }))));
         assert!(ai_must_ask(&c("system.reboot", json!({}))));
         assert!(!ai_must_ask(&c("window.close", json!({}))));

@@ -65,6 +65,35 @@ pub struct Config {
     pub window_rule: Vec<luneo_wmconf::WindowRule>,
 }
 
+/// Config keys whose value starts programs or runs commands: the key and everything below it.
+/// The one place that knows it (agents and the panel's AI ask before changing them,
+/// `ai::mcp::sensitive`); the tests below fail when a section or a command-like field is added
+/// without being classified here.
+pub const STARTS_PROGRAMS: &[&str] = &[
+    // Free-form Hyprland config, generated into Lua: exec/autostart, env, binds (the exec
+    // dispatcher), workspace rules (`on_created_empty`), plugins, permissions …
+    "hypr",
+    // `reload`: a shell command run after the template is rendered.
+    "template",
+    // The program luneo runs for shells and terminal apps.
+    "desktop.terminal",
+    // `command`: the CLI the claude-code provider runs.
+    "ai.providers",
+];
+
+/// Whether `key` (dotted) starts programs: it is, lies inside, or contains one of
+/// [`STARTS_PROGRAMS`] (setting or removing `desktop` changes `desktop.terminal`).
+pub fn starts_programs(key: &str) -> bool {
+    key_touches(key, STARTS_PROGRAMS)
+}
+
+/// `key` is one of `prefixes`, lies inside one, or contains one. An empty key is the whole file.
+pub fn key_touches(key: &str, prefixes: &[&str]) -> bool {
+    let key = key.trim();
+    key.is_empty()
+        || prefixes.iter().any(|p| key == *p || key.starts_with(&format!("{p}.")) || p.starts_with(&format!("{key}.")))
+}
+
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct TemplateCfg {
@@ -1807,6 +1836,120 @@ mod tests {
         // A slot for another key is ignored.
         let t = edit_slot("", "osd.z", Some(&old), Some(&slot)).unwrap().text;
         assert_eq!(t, "[osd]\nz = 1\n");
+    }
+
+    /// Every top-level section, classified: a new one must be added here (and to
+    /// STARTS_PROGRAMS when a value of it can start a program or run a command).
+    const SECTIONS: &[(&str, &str)] = &[
+        ("theme", "names and colours"),
+        ("background", "an image path"),
+        ("osd", "look and timing"),
+        ("panel", "look and behaviour"),
+        ("palette", "look and behaviour"),
+        ("ai", "providers: ai.providers runs a CLI (starts programs); the rest redirects data (sensitive in ai::mcp)"),
+        ("notify", "rules hide/mute (sensitive in ai::mcp), no commands"),
+        ("idle", "times"),
+        ("screensaver", "look"),
+        ("polkit", "on/off of luneo's agent"),
+        ("clipboard", "history on/off"),
+        ("display", "nightlight, brightness"),
+        ("capture", "folders, codecs, a webcam name"),
+        ("desktop", "desktop.terminal starts programs"),
+        ("agents", "toasts (sensitive in ai::mcp)"),
+        ("power", "profile names"),
+        ("crash", "toasts"),
+        ("files", "search folders"),
+        ("drives", "automount"),
+        ("corners", "panel modes only (CornersCfg)"),
+        ("focus", "look"),
+        ("dictation", "endpoint redirects audio (sensitive in ai::mcp)"),
+        ("whatsapp", "the linked device (sensitive in ai::mcp)"),
+        ("updates", "check interval; never runs pacman on its own"),
+        ("template", "reload: a shell command"),
+        ("hypr", "free-form Hyprland config"),
+        ("output", "luneo-wm monitors"),
+        ("input", "luneo-wm keyboard and pointer"),
+        ("look", "luneo-wm look"),
+        ("window_rule", "luneo-wm rules: match, island, output, fullscreen, floating, size; no commands"),
+    ];
+
+    #[test]
+    fn every_section_is_classified() {
+        let j = serde_json::to_value(Config::default()).unwrap();
+        let have: std::collections::BTreeSet<&str> = j.as_object().unwrap().keys().map(String::as_str).collect();
+        let known: std::collections::BTreeSet<&str> = SECTIONS.iter().map(|(k, _)| *k).collect();
+        assert_eq!(have, known, "a section was added or removed: classify it in SECTIONS (and STARTS_PROGRAMS)");
+        for p in STARTS_PROGRAMS {
+            assert!(known.contains(p.split('.').next().unwrap()), "{p}");
+        }
+    }
+
+    /// A field name that sounds like it runs something.
+    fn command_like(name: &str) -> bool {
+        const WORDS: &[&str] = &[
+            "cmd", "cmds", "command", "commands", "exec", "run", "script", "reload", "hook", "hooks", "shell", "program",
+            "terminal", "launch", "spawn", "bin", "binary", "autostart", "dispatcher", "action", "actions", "argv", "args",
+        ];
+        let segs: Vec<&str> = name.split('_').collect();
+        segs.first() == Some(&"on") || segs.iter().any(|s| WORDS.contains(s))
+    }
+
+    /// Command-like fields that were looked at, with the key they live under.
+    const REVIEWED: &[(&str, &str)] =
+        &[("reload", "template.reload"), ("command", "ai.providers.x.command"), ("terminal", "desktop.terminal")];
+
+    #[test]
+    fn command_like_fields_start_programs() {
+        // Every struct field of luneod's config and luneo-wm's sections (also inside lists,
+        // which a default config doesn't show).
+        let sources = [include_str!("config.rs"), include_str!("../../wmconf/src/lib.rs")];
+        let field = regex_lite::Regex::new(r"(?m)^\s*pub ([a-z_][a-z0-9_]*): ").unwrap();
+        let mut found = Vec::new();
+        for src in sources {
+            let src = src.split("#[cfg(test)]").next().unwrap();
+            for c in field.captures_iter(src) {
+                let name = c.get(1).unwrap().as_str();
+                if command_like(name) {
+                    found.push(name.to_string());
+                }
+            }
+        }
+        for name in &found {
+            let key = REVIEWED.iter().find(|(n, _)| n == name).map(|(_, k)| *k);
+            let key = key.unwrap_or_else(|| panic!("config field `{name}` sounds like a command: add it to REVIEWED and its key to STARTS_PROGRAMS"));
+            assert!(starts_programs(key), "{key} must start programs");
+        }
+        for (name, _) in REVIEWED {
+            assert!(found.iter().any(|f| f == name), "REVIEWED lists `{name}`, which no longer exists");
+        }
+        // Leaf keys of the default config too (paths, not just names).
+        fn leaves(j: &Json, path: &mut Vec<String>, out: &mut Vec<String>) {
+            match j {
+                Json::Object(m) => {
+                    for (k, v) in m {
+                        path.push(k.clone());
+                        leaves(v, path, out);
+                        path.pop();
+                    }
+                }
+                _ => out.push(path.join(".")),
+            }
+        }
+        let mut all = Vec::new();
+        leaves(&serde_json::to_value(Config::default()).unwrap(), &mut Vec::new(), &mut all);
+        for key in all.iter().filter(|k| command_like(k.rsplit('.').next().unwrap())) {
+            assert!(starts_programs(key), "{key} sounds like a command but isn't in STARTS_PROGRAMS");
+        }
+    }
+
+    #[test]
+    fn program_keys_and_their_parents() {
+        for k in ["hypr", "hypr.workspace_rule", "hypr.exec", "template", "desktop", "desktop.terminal", "ai", "ai.providers.x.command", ""] {
+            assert!(starts_programs(k), "{k}");
+        }
+        for k in ["desktop.zoom_step", "hyprx", "ai.language", "theme.name", "window_rule"] {
+            assert!(!starts_programs(k), "{k}");
+        }
     }
 
     #[test]
