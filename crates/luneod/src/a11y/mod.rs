@@ -157,9 +157,11 @@ fn send(app: &mut App, job: impl FnOnce(u64) -> Job, done: Done) {
 
 /// The window an agent means: by address or the focused one.
 fn window(app: &App, addr: Option<&str>) -> Result<(Win, crate::hypr::Client), String> {
-    let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
-    let clients = h.clients()?;
-    let active = h.model.active_window.as_ref().map(|w| w.address.clone());
+    if !crate::capture::wmlayout::on(app) {
+        app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
+    }
+    let clients = crate::capture::wmlayout::clients(app);
+    let active = crate::capture::wmlayout::active_window(app);
     let c = match addr {
         Some(a) => clients.into_iter().find(|c| c.address == a).ok_or_else(|| format!("no window {a}"))?,
         None => {
@@ -359,9 +361,8 @@ fn type_into(app: &mut App, addr: String, mut keys: std::collections::VecDeque<K
 
 /// Global logical box of an element in a window on a visible workspace.
 fn global_box(app: &App, addr: &str, (x, y, w, h): (i32, i32, i32, i32)) -> Option<(f64, f64, f64, f64)> {
-    let hy = app.core.hypr.as_ref()?;
-    let c = hy.clients().ok()?.into_iter().find(|c| c.address == addr)?;
-    if !hy.model.monitors.iter().any(|m| m.active_workspace.id == c.workspace.id) {
+    let c = crate::capture::wmlayout::client(app, addr)?;
+    if !crate::capture::wmlayout::shown(app, &c) {
         return None;
     }
     Some((c.at.0 as f64 + x as f64, c.at.1 as f64 + y as f64, w as f64, h as f64))
@@ -437,7 +438,7 @@ pub fn with_ref(app: &mut App, mut args: Json, reply: Reply, then: impl FnOnce(&
 
 /// No accessibility tree: OCR lines of the window grab with their boxes (window-relative).
 fn ocr_fallback(app: &mut App, addr: &str, reply: Reply) {
-    let c = app.core.hypr.as_ref().and_then(|h| h.clients().ok()).and_then(|v| v.into_iter().find(|c| c.address == addr));
+    let c = crate::capture::wmlayout::client(app, addr);
     let Some(c) = c else { return reply(app, Err(format!("no window {addr}"))) };
     let langs = crate::capture::out::ocr_languages(app);
     let size = c.size;
