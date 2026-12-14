@@ -518,6 +518,11 @@ pub fn activate(app: &mut App, id: &str) -> Result<bool, String> {
     }
     let Some(target) = app.core.items.get(id).and_then(|i| i.target.clone()) else { return Ok(false) };
     match target {
+        Target::Window(addr) if crate::wmc::on(app) => {
+            // luneo-wm: `0x<id>`; window.focus flies there.
+            let c = luneo_proto::Call { name: "window.focus".into(), params: json!({ "address": addr }) };
+            actions::run(app, c, false, false, true).map_err(|e| e.message)?;
+        }
         Target::Window(addr) => {
             let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
             let hex = addr.strip_prefix("0x").unwrap_or(&addr);
