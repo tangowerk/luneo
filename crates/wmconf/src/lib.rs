@@ -10,6 +10,11 @@
 //! luneo-wm reads these sections itself (it works without luneod); luneod writes them (Setup, the
 //! migration from `[hypr]`). Only these four sections are read: every other section of the file is
 //! ignored, an unknown key inside one of them is an error naming the key and its line.
+//!
+//! [`binds`]: luneo-wm's own key bindings (not in the file), one list for luneo-wm and luneod.
+
+pub mod binds;
+pub use binds::{BUILTIN_BINDS, BuiltinBind};
 
 use std::fmt;
 use std::path::{Path, PathBuf};
