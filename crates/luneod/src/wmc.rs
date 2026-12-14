@@ -521,11 +521,12 @@ pub fn neighbour(st: &State, id: u32, d: &str) -> Option<u32> {
         _ => return None,
     };
     let center = |w: &Window| (w.place.0 as f64 + w.place.2 as f64 / 2.0, w.place.1 as f64 + w.place.3 as f64 / 2.0);
-    let me = st.windows.iter().find(|w| w.id == id && w.island != 0)?;
+    // A fullscreen window's place is the screen, not its cell: neither side of a swap.
+    let me = st.windows.iter().find(|w| w.id == id && w.island != 0 && !w.fullscreen)?;
     let (fx, fy) = center(me);
     let mut best = None;
     let mut bs = f64::INFINITY;
-    for w in st.windows.iter().filter(|w| w.id != id && w.island == me.island && !w.floating) {
+    for w in st.windows.iter().filter(|w| w.id != id && w.island == me.island && !w.floating && !w.fullscreen) {
         let (vx, vy) = (center(w).0 - fx, center(w).1 - fy);
         let along = vx * dx + vy * dy;
         let across = (vx * dy - vy * dx).abs();
@@ -691,6 +692,10 @@ mod tests {
         assert_eq!(neighbour(&st, 1, "l"), None, "another island's window doesn't count");
         assert_eq!(neighbour(&st, 2, "d"), Some(3));
         assert_eq!(neighbour(&st, 1, "u"), None);
+        let mut st = st;
+        st.windows[1].fullscreen = true;
+        assert_eq!(neighbour(&st, 1, "r"), Some(3), "a fullscreen window is no neighbour: the next one");
+        assert_eq!(neighbour(&st, 2, "d"), None, "a fullscreen window doesn't swap");
     }
 
     #[test]
