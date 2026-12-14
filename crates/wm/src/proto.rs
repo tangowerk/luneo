@@ -82,7 +82,7 @@ impl Proto {
         D: GlobalDispatch<LuneoWmV1, ()> + Dispatch<LuneoWmV1, ()> + 'static,
     {
         // Open to every client for now (tests use luneo-wm msg); limited to luneod with W5.
-        Proto { global: dh.create_global::<D, LuneoWmV1, ()>(5, ()), clients: Vec::new(), scheduled: false }
+        Proto { global: dh.create_global::<D, LuneoWmV1, ()>(6, ()), clients: Vec::new(), scheduled: false }
     }
 }
 
@@ -287,6 +287,7 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
             }
             R::TestMods { mods } => wm.test_mods = mods,
             R::SetMaximized { .. } => {} // A-07 implements it
+            R::DisableOutput { .. } => {} // a-08 implements it
             R::BindButton { id, mods, button, action } => {
                 let kind = match action.as_str() {
                     "move" => crate::grab::Kind::Move,

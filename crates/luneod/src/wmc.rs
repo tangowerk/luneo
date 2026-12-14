@@ -667,6 +667,8 @@ impl Dispatch2<Wm, App> for GlobalData {
             }
             // luneo_wm_v1 v5 (bound up to v4 so far: never sent yet).
             ev::Event::Flight { .. } | ev::Event::BindReleased { .. } | ev::Event::WindowUrgent { .. } => {}
+            // luneo_wm_v1 v6 (b-06): not bound yet.
+            ev::Event::Output { .. } | ev::Event::OutputRemoved { .. } => {}
         }
     }
 }

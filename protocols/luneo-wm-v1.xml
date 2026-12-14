@@ -15,7 +15,7 @@
     Windows and islands are named by ids luneo-wm assigns (never 0, never reused while it runs).
   </description>
 
-  <interface name="luneo_wm_v1" version="5">
+  <interface name="luneo_wm_v1" version="6">
     <request name="destroy" type="destructor"/>
 
     <request name="focus_window">
@@ -194,6 +194,19 @@
       <arg name="state" type="uint"/>
     </request>
 
+    <request name="disable_output" since="6">
+      <description summary="turn an output off for now, or back on (docked lid, B-06)">
+        state 1: the output named (connector) goes off as if its [[output]] entry said
+        enabled = false: its head is dropped, its windows stay in the world, and as with the
+        config at least one connected output stays on. state 0: back on (unless the config turns
+        it off). Runtime only: nothing is written, and the override is forgotten when the
+        connector is unplugged, when luneo-wm restarts and when the client that set it goes
+        away. An unknown name is ignored. The change is reported with output events.
+      </description>
+      <arg name="name" type="string"/>
+      <arg name="state" type="uint"/>
+    </request>
+
     <event name="island">
       <description summary="an island appeared, was renamed or moved in the world order"/>
       <arg name="id" type="uint"/>
@@ -288,6 +301,28 @@
       </description>
       <arg name="id" type="uint"/>
       <arg name="urgent" type="uint"/>
+    </event>
+
+    <event name="output" since="6">
+      <description summary="a connected output: its identity, modes and whether it is on (B-06)">
+        Sent for every connected output (connector), also one that is turned off (it has no
+        wl_output then), when the client binds and whenever one of these values changes, as part
+        of a batch ending with done. name: the connector ("DP-2", as wl_output.name).
+        description: make, model and serial from the EDID joined by spaces, empty parts left out
+        (luneo_wmconf::description: what an [[output]] "desc:" name matches); empty without EDID.
+        modes: every mode of the connector as "WxH@mHz", separated by spaces, the preferred mode
+        first. enabled: 1 on (it has a wl_output), 0 off (by [[output]] enabled = false or
+        disable_output).
+      </description>
+      <arg name="name" type="string"/>
+      <arg name="description" type="string"/>
+      <arg name="modes" type="string"/>
+      <arg name="enabled" type="uint"/>
+    </event>
+
+    <event name="output_removed" since="6">
+      <description summary="an output was unplugged (B-06)"/>
+      <arg name="name" type="string"/>
     </event>
 
     <event name="done">

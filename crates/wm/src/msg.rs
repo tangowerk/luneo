@@ -219,6 +219,14 @@ impl Dispatch<LuneoWmV1, ()> for State {
             E::WindowUrgent { id, urgent } => {
                 format!("{{\"event\":\"window_urgent\",\"id\":{id},\"urgent\":{}}}", *urgent != 0)
             }
+            E::Output { name, description, modes, enabled } => format!(
+                "{{\"event\":\"output\",\"name\":{},\"description\":{},\"modes\":{},\"enabled\":{}}}",
+                esc(name),
+                esc(description),
+                esc(modes),
+                *enabled != 0
+            ),
+            E::OutputRemoved { name } => format!("{{\"event\":\"output_removed\",\"name\":{}}}", esc(name)),
             E::Done => String::new(),
         };
         match event {
