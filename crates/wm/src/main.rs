@@ -13,6 +13,7 @@ mod idle;
 mod lock;
 mod look;
 mod power;
+mod present;
 mod xwayland;
 mod capture;
 mod clipctl;

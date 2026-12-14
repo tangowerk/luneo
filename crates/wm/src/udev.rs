@@ -19,7 +19,7 @@ use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
 use smithay::backend::drm::compositor::FrameFlags;
 use smithay::backend::drm::exporter::gbm::GbmFramebufferExporter;
 use smithay::backend::drm::output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements};
-use smithay::backend::drm::{DrmDevice, DrmDeviceFd, DrmEvent, DrmNode, VrrSupport};
+use smithay::backend::drm::{DrmDevice, DrmDeviceFd, DrmEvent, DrmEventMetadata, DrmEventTime, DrmNode, VrrSupport};
 use smithay::backend::egl::{EGLContext, EGLDevice, EGLDisplay};
 use smithay::backend::input::InputEvent;
 use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface};
@@ -32,6 +32,7 @@ use smithay::backend::session::libseat::LibSeatSession;
 use smithay::backend::session::{Event as SessionEvent, Session};
 use smithay::backend::udev::{UdevBackend, UdevEvent, all_gpus, primary_gpu};
 use smithay::desktop::space::SpaceRenderElements;
+use smithay::desktop::utils::OutputPresentationFeedback;
 use smithay::input::pointer::{CursorImageAttributes, CursorImageStatus};
 use smithay::output::{Mode as WlMode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
@@ -40,7 +41,9 @@ use smithay::reexports::drm::control::{Device as _, ModeTypeFlags, connector, cr
 use smithay::reexports::input::Libinput;
 use smithay::reexports::rustix::fs::OFlags;
 use smithay::reexports::wayland_server::backend::GlobalId;
-use smithay::utils::{DeviceFd, Physical, Point, Transform};
+use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback;
+use smithay::utils::{Clock, DeviceFd, Monotonic, Physical, Point, Time, Transform};
+use smithay::wayland::presentation::Refresh;
 use smithay::wayland::compositor::with_states;
 use smithay::wayland::dmabuf::DmabufFeedbackBuilder;
 
@@ -52,7 +55,8 @@ const CLEAR: [f32; 4] = [0.02, 0.02, 0.03, 1.0];
 
 type Allocator = GbmAllocator<DrmDeviceFd>;
 type Exporter = GbmFramebufferExporter<DrmDeviceFd>;
-type Out = DrmOutput<Allocator, Exporter, (), DrmDeviceFd>;
+/// A queued frame carries the presentation feedback of what it shows (A-10, present.rs).
+type Out = DrmOutput<Allocator, Exporter, OutputPresentationFeedback, DrmDeviceFd>;
 
 smithay::backend::renderer::element::render_elements! {
     pub DrmElement<=GlesRenderer>;
@@ -238,7 +242,7 @@ struct Gpu {
     node: DrmNode,
     token: RegistrationToken,
     renderer: GlesRenderer,
-    manager: DrmOutputManager<Allocator, Exporter, (), DrmDeviceFd>,
+    manager: DrmOutputManager<Allocator, Exporter, OutputPresentationFeedback, DrmDeviceFd>,
     heads: Vec<Head>,
 }
 
@@ -395,7 +399,7 @@ fn gpu_added(wm: &mut Wm, node: DrmNode, path: &Path) -> Result<(), String> {
     let token = wm
         .handle
         .insert_source(notifier, move |event, meta, wm| match event {
-            DrmEvent::VBlank(crtc) => vblank(wm, crtc, meta.as_ref().map(|m| m.sequence)),
+            DrmEvent::VBlank(crtc) => vblank(wm, crtc, meta.as_ref()),
             DrmEvent::Error(e) => eprintln!("luneo-wm: drm: {e}"),
         })
         .map_err(|e| format!("drm source: {e}"))?;
@@ -847,15 +851,27 @@ fn resume(wm: &mut Wm) {
 
 /// A frame reached the screen: clients may draw the next one; the output renders again when
 /// something changed meanwhile (or a flight goes on).
-fn vblank(wm: &mut Wm, crtc: crtc::Handle, _seq: Option<u32>) {
+fn vblank(wm: &mut Wm, crtc: crtc::Handle, meta: Option<&DrmEventMetadata>) {
     let active_output = wm.output.clone();
     let flying = wm.camera.flying();
     crate::look::tick(wm);
     let fading = crate::look::animating(wm);
     let Some(gpu) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()) else { return };
     let Some(h) = gpu.heads.iter_mut().find(|h| h.crtc == crtc) else { return };
-    if let Err(e) = h.drm.frame_submitted() {
-        eprintln!("luneo-wm: frame_submitted: {e}");
+    match h.drm.frame_submitted() {
+        Ok(Some(mut fb)) => {
+            // The frame is on screen: its surfaces hear when (the vblank's time and sequence).
+            let time: Time<Monotonic> = match meta.map(|m| m.time) {
+                Some(DrmEventTime::Monotonic(t)) if !t.is_zero() => t.into(),
+                _ => Clock::<Monotonic>::new().now(),
+            };
+            let refresh = if h.vrr_on { Refresh::variable(h.refresh) } else { Refresh::fixed(h.refresh) };
+            let seq = meta.map_or(0, |m| m.sequence as u64);
+            use wp_presentation_feedback::Kind;
+            fb.presented(time, refresh, seq, Kind::Vsync | Kind::HwClock | Kind::HwCompletion);
+        }
+        Ok(None) => {}
+        Err(e) => eprintln!("luneo-wm: frame_submitted: {e}"),
     }
     let now = Instant::now();
     // Frames rendered back to back (one per vblank): how evenly they reach the screen.
@@ -959,9 +975,16 @@ fn render_output(wm: &mut Wm, output: &Output) {
         h.vrr_on = h.drm.with_compositor(|c| c.use_vrr(fullscreen)).is_ok() && fullscreen;
     }
     let flags = if no_scanout { FrameFlags::empty() } else { FrameFlags::DEFAULT };
-    let res = h.drm.render_frame(renderer, &elements, CLEAR, flags);
+    let res = h.drm.render_frame(renderer, &elements, CLEAR, flags).map(|r| (!r.is_empty).then(|| r.states.clone()));
+    // What the frame drew answers its presentation feedback at the vblank (present.rs).
+    let feedback = match &res {
+        Ok(Some(states)) => Some(crate::present::take(wm, output, states)),
+        _ => None,
+    };
+    let Some(gpu) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()) else { return };
+    let Some(h) = gpu.heads.iter_mut().find(|h| &h.output == output) else { return };
     let outcome = match res {
-        Ok(r) if !r.is_empty => match h.drm.queue_frame(()) {
+        Ok(Some(_)) => match h.drm.queue_frame(feedback.expect("feedback")) {
             Ok(()) => Frame::Queued,
             Err(e) => {
                 eprintln!("luneo-wm: queue_frame {}: {e}", output.name());

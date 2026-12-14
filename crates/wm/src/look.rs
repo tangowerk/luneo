@@ -383,6 +383,12 @@ pub fn ghost_elements(wm: &mut Wm, renderer: &mut GlesRenderer, out: Point<i32, 
         .collect()
 }
 
+/// The id of the element drawn in place of a window surface's own (corners, dimming), for
+/// presentation feedback (present.rs).
+pub fn drawn_as(wm: &Wm, surface: &Id) -> Option<Id> {
+    wm.look.ids.values().flatten().find(|(s, _, _)| s == surface).map(|(_, c, _)| c.clone())
+}
+
 /// A window's surface: Smithay's element, or with corners and dimming (`look`).
 pub struct Clip<E = WaylandSurfaceRenderElement<GlesRenderer>> {
     inner: E,

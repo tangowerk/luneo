@@ -182,6 +182,11 @@ pub struct Wm {
     pub held_binds: Vec<crate::input::Held>,
     /// A focus_window_quiet runs (A-10): no flight to a window an output shows already.
     pub quiet_focus: bool,
+    /// wp_presentation, tearing control, cursor shape (A-10).
+    #[allow(dead_code)] // owns the globals
+    pub present: crate::present::Present,
+    /// Nested: frames submitted so far (wp_presentation's sequence there).
+    pub present_seq: u64,
     /// Connected outputs for luneo_wm_v1 v6 and disable_output (A-08, outputs.rs).
     pub outputs: crate::outputs::Outputs,
 }
@@ -266,6 +271,8 @@ impl Wm {
             activation: smithay::wayland::xdg_activation::XdgActivationState::new::<Wm>(&dh),
             user_focus: None,
             quiet_focus: false,
+            present: crate::present::Present::new(&dh),
+            present_seq: 0,
             outputs: Default::default(),
             dh,
         }

@@ -1,0 +1,168 @@
+//! Frame timing for clients (A-10): wp_presentation (when a frame reached the screen),
+//! wp_tearing_control_v1 (accepted, the hint is kept but not used: Smithay 0.7's DrmCompositor
+//! has no async page flips) and wp_cursor_shape_v1 (named cursors without a client theme).
+//!
+//! Presentation feedback: after an output's frame is rendered, the feedback of every surface that
+//! frame drew is taken (`take`) and answered when the frame is on screen: on DRM at its vblank
+//! (hardware clock and sequence), nested when the host buffer was submitted. A surface the frame
+//! didn't draw keeps its feedback; its next commit discards it (as the protocol says).
+
+use std::sync::Mutex;
+
+use smithay::backend::renderer::element::{Id, RenderElementPresentationState, RenderElementState, RenderElementStates};
+use smithay::desktop::layer_map_for_output;
+use smithay::desktop::utils::OutputPresentationFeedback;
+use smithay::output::Output;
+use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback;
+use smithay::reexports::wayland_protocols::wp::tearing_control::v1::server::{
+    wp_tearing_control_manager_v1::{self, WpTearingControlManagerV1},
+    wp_tearing_control_v1::{self, WpTearingControlV1},
+};
+use smithay::reexports::wayland_server::backend::GlobalId;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::reexports::wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource};
+use smithay::utils::{ClockSource, Monotonic};
+use smithay::wayland::compositor::with_states;
+use smithay::wayland::cursor_shape::CursorShapeManagerState;
+use smithay::wayland::presentation::PresentationState;
+
+use crate::state::Wm;
+
+pub struct Present {
+    #[allow(dead_code)] // owns the global
+    presentation: PresentationState,
+    #[allow(dead_code)] // owns the global
+    tearing: GlobalId,
+    #[allow(dead_code)] // owns the global
+    cursor_shape: CursorShapeManagerState,
+}
+
+impl Present {
+    pub fn new(dh: &DisplayHandle) -> Present {
+        Present {
+            presentation: PresentationState::new::<Wm>(dh, Monotonic::ID as u32),
+            tearing: dh.create_global::<Wm, WpTearingControlManagerV1, ()>(1, ()),
+            cursor_shape: CursorShapeManagerState::new::<Wm>(dh),
+        }
+    }
+}
+
+/// How a surface's frame was drawn on this output, if at all: Smithay's state for its surface,
+/// or for the element look.rs drew in its place (rounded corners, dimming).
+fn drawn(wm: &Wm, states: &RenderElementStates, surface: &WlSurface) -> Option<RenderElementState> {
+    let sid = Id::from_wayland_resource(surface);
+    states.element_render_state(sid.clone()).or_else(|| crate::look::drawn_as(wm, &sid).and_then(|id| states.element_render_state(id)))
+}
+
+/// The feedback of every window, popup and layer surface the output's frame drew.
+pub fn take(wm: &Wm, output: &Output, states: &RenderElementStates) -> OutputPresentationFeedback {
+    let mut fb = OutputPresentationFeedback::new(output);
+    let on = |s: &WlSurface, _: &_| drawn(wm, states, s).filter(|st| st.presentation_state != RenderElementPresentationState::Skipped).map(|_| output.clone());
+    let flags = |s: &WlSurface, _: &_| match drawn(wm, states, s) {
+        Some(st) if st.presentation_state == RenderElementPresentationState::ZeroCopy => wp_presentation_feedback::Kind::ZeroCopy,
+        _ => wp_presentation_feedback::Kind::empty(),
+    };
+    for w in wm.space.elements() {
+        w.take_presentation_feedback(&mut fb, on, flags);
+    }
+    for layer in layer_map_for_output(output).layers() {
+        layer.take_presentation_feedback(&mut fb, on, flags);
+    }
+    fb
+}
+
+/// What a surface asked for with wp_tearing_control_v1 (kept for when async flips come).
+#[derive(Default)]
+pub struct TearingHint {
+    /// A tearing control object exists for the surface.
+    pub bound: bool,
+    pub tearing: bool,
+}
+
+impl GlobalDispatch<WpTearingControlManagerV1, ()> for Wm {
+    fn bind(_: &mut Wm, _: &DisplayHandle, _: &Client, resource: New<WpTearingControlManagerV1>, _: &(), init: &mut DataInit<'_, Wm>) {
+        init.init(resource, ());
+    }
+}
+
+impl Dispatch<WpTearingControlManagerV1, ()> for Wm {
+    fn request(
+        _: &mut Wm,
+        _: &Client,
+        manager: &WpTearingControlManagerV1,
+        request: wp_tearing_control_manager_v1::Request,
+        _: &(),
+        _: &DisplayHandle,
+        init: &mut DataInit<'_, Wm>,
+    ) {
+        use wp_tearing_control_manager_v1::Request as R;
+        match request {
+            R::Destroy => {}
+            R::GetTearingControl { id, surface } => {
+                let exists = with_states(&surface, |s| {
+                    s.data_map.insert_if_missing_threadsafe(|| Mutex::new(TearingHint::default()));
+                    let mut h = s.data_map.get::<Mutex<TearingHint>>().expect("hint").lock().unwrap();
+                    std::mem::replace(&mut h.bound, true)
+                });
+                if exists {
+                    manager.post_error(
+                        wp_tearing_control_manager_v1::Error::TearingControlExists,
+                        "the surface has a tearing control already",
+                    );
+                    return;
+                }
+                init.init(id, surface.downgrade());
+            }
+            _ => {}
+        }
+    }
+}
+
+type WeakSurface = smithay::reexports::wayland_server::Weak<WlSurface>;
+
+/// The hint applies with the surface's next commit; luneo-wm keeps only the latest (nothing uses it
+/// yet), so it is stored at once.
+fn with_hint(surface: &WeakSurface, f: impl FnOnce(&mut TearingHint)) {
+    let Ok(surface) = surface.upgrade() else { return };
+    with_states(&surface, |s| {
+        if let Some(h) = s.data_map.get::<Mutex<TearingHint>>() {
+            f(&mut h.lock().unwrap());
+        }
+    });
+}
+
+impl Dispatch<WpTearingControlV1, WeakSurface> for Wm {
+    fn request(
+        _: &mut Wm,
+        _: &Client,
+        _: &WpTearingControlV1,
+        request: wp_tearing_control_v1::Request,
+        surface: &WeakSurface,
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Wm>,
+    ) {
+        use wp_tearing_control_v1::Request as R;
+        match request {
+            R::SetPresentationHint { hint } => {
+                let tearing = matches!(hint.into_result(), Ok(wp_tearing_control_v1::PresentationHint::Async));
+                with_hint(surface, |h| h.tearing = tearing);
+            }
+            R::Destroy => with_hint(surface, |h| *h = TearingHint::default()),
+            _ => {}
+        }
+    }
+}
+
+smithay::delegate_presentation!(Wm);
+smithay::delegate_cursor_shape!(Wm);
+
+impl smithay::wayland::tablet_manager::TabletSeatHandler for Wm {}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn monotonic_is_clock_monotonic() {
+        // wp_presentation.clock_id: clients compare against clock_gettime(CLOCK_MONOTONIC).
+        assert_eq!(<smithay::utils::Monotonic as smithay::utils::ClockSource>::ID as u32, libc::CLOCK_MONOTONIC as u32);
+    }
+}

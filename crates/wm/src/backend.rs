@@ -238,6 +238,7 @@ pub fn render(wm: &mut Wm) {
     let Some(b) = wm.backend.as_mut() else { return };
     let age = if b.full_redraw { 0 } else { b.gfx.buffer_age().unwrap_or(0) };
     let mut render_failed = false;
+    let mut states = Default::default();
     let damage = {
         let Ok((renderer, mut fb)) = b.gfx.bind() else {
             b.full_redraw = true;
@@ -248,9 +249,11 @@ pub fn render(wm: &mut Wm) {
         };
         let res = match (&split_elems, &map_elems, b.split.as_mut()) {
             (Some(elems), _, Some(split)) => {
-                split.damage.render_output(renderer, &mut fb, age, elems, CLEAR).map(|r| r.damage.cloned())
+                split.damage.render_output(renderer, &mut fb, age, elems, CLEAR).map(|r| (r.damage.cloned(), r.states))
             }
-            (_, Some(elems), _) => b.damage.render_output(renderer, &mut fb, age, elems, CLEAR).map(|r| r.damage.cloned()),
+            (_, Some(elems), _) => {
+                b.damage.render_output(renderer, &mut fb, age, elems, CLEAR).map(|r| (r.damage.cloned(), r.states))
+            }
             _ => render_output::<_, WaylandSurfaceRenderElement<GlesRenderer>, _, _>(
                 &output,
                 renderer,
@@ -262,10 +265,13 @@ pub fn render(wm: &mut Wm) {
                 &mut b.damage,
                 CLEAR,
             )
-            .map(|r| r.damage.cloned()),
+            .map(|r| (r.damage.cloned(), r.states)),
         };
         match res {
-            Ok(d) => d,
+            Ok((d, s)) => {
+                states = s;
+                d
+            }
             Err(e) => {
                 eprintln!("luneo-wm: render failed: {e:?}");
                 render_failed = true;
@@ -284,6 +290,10 @@ pub fn render(wm: &mut Wm) {
         None if render_failed => crate::lock::Frame::Failed,
         None => crate::lock::Frame::Unchanged,
     };
+    if outcome == crate::lock::Frame::Queued {
+        presented(wm, &states);
+    }
+    let Some(b) = wm.backend.as_mut() else { return };
     // After a failure the damage trackers think the failed frame is on screen: repaint all.
     b.full_redraw = outcome == crate::lock::Frame::Failed;
     if wm.lock.locked {
@@ -325,6 +335,19 @@ pub fn render(wm: &mut Wm) {
         send_frames(wm);
         TimeoutAction::Drop
     });
+}
+
+/// Nested: the frame went to the host, which swaps without telling when it is shown: the
+/// surfaces it drew hear "presented" now (no vsync, no hardware clock; A-10, present.rs).
+fn presented(wm: &mut Wm, states: &smithay::backend::renderer::element::RenderElementStates) {
+    use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind;
+    let outputs: Vec<Output> = wm.screens.iter().map(|s| s.output.clone()).collect();
+    wm.present_seq += 1;
+    let now = smithay::utils::Clock::<smithay::utils::Monotonic>::new().now();
+    for o in &outputs {
+        let mut fb = crate::present::take(wm, o, states);
+        fb.presented(now, smithay::wayland::presentation::Refresh::fixed(REFRESH), wm.present_seq, Kind::empty());
+    }
 }
 
 /// A nested output's one mode becomes `mode` (the host window's size, A-09): the former size
