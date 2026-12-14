@@ -137,7 +137,7 @@ const fn nav(id: &'static str, label: &'static str, topic: &'static str, hypr: b
     Nav { id, label, topic, hypr }
 }
 
-const NAV: [Nav; 31] = [
+const NAV: [Nav; 32] = [
     nav("windows", "Windows", "Look", true),
     nav("effects", "Effects", "", false),
     nav("animations", "Animations", "", false),
@@ -154,6 +154,7 @@ const NAV: [Nav; 31] = [
     nav("keys", "Keys", "", false),
     nav("wmlook", "Look", "luneo-wm", false),
     nav("wmrules", "Window rules", "", false),
+    nav("wminput", "Input", "", false),
     nav("idle", "Idle", "Power", false),
     nav("power", "Power & lid", "", false),
     nav("battery", "Battery", "", false),
@@ -357,7 +358,7 @@ fn updates_page(app: &App) -> bool {
     unfiltered_page(app, &["updates"])
 }
 
-/// One of the luneo-wm pages (Look, Window rules): its id.
+/// One of the luneo-wm pages (Look, Window rules, Input): its id.
 fn wm_page(app: &App) -> Option<&'static str> {
     let id = NAV[app.ui.setup.nav].id;
     unfiltered_page(app, &crate::setup_wm::PAGES).then_some(id)
@@ -887,7 +888,7 @@ fn query(app: &App) -> String {
 
 /// Search words of luneo's own pages (their settings aren't Hyprland options, so the filter over
 /// all settings can't find them): the navigation marks a matching page, Enter opens it.
-const PAGE_WORDS: [(&str, &str); 14] = [
+const PAGE_WORDS: [(&str, &str); 15] = [
     ("monitors", "monitor display screen resolution mode scale rotate mirror refresh hdr vrr"),
     ("keys", "keys binds bindings shortcuts hotkeys keyboard"),
     ("rules", "window rules layer float opacity"),
@@ -902,6 +903,7 @@ const PAGE_WORDS: [(&str, &str); 14] = [
     ("updates", "updates update upgrade pacman packages aur yay paru restart reboot aktualisierung"),
     ("wmlook", "luneo-wm gaps gap rounding corners dim modal dialog fade look"),
     ("wmrules", "luneo-wm window rules app_id title island output fullscreen floating size"),
+    ("wminput", "luneo-wm input touchpad tap click clickfinger natural scrolling scroll speed pointer mouse acceleration left-handed key repeat"),
 ];
 
 /// NAV indices of pages whose label or search words hold every word of `q` (empty `q`: none).
@@ -2687,7 +2689,7 @@ pub fn snapshot_state(app: &mut App, which: &str) {
         crate::setup_desktop::snapshot_state(app, rest);
         return;
     }
-    for nav in ["wmlook", "wmrules"] {
+    for nav in crate::setup_wm::PAGES {
         if let Some(rest) = which.strip_prefix(nav) {
             let s = &mut app.ui.setup;
             s.nav = NAV.iter().position(|n| n.id == nav).unwrap_or(0);

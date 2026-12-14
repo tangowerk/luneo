@@ -16,8 +16,8 @@ use crate::panel::{Hit, Hits};
 use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, num_font, selection, ui, upper};
 use crate::theme::Theme;
 
-/// The luneo-wm pages: Look here, Window rules in `setup_wmrules`.
-pub const PAGES: [&str; 2] = ["wmlook", "wmrules"];
+/// The luneo-wm pages: Look here, Window rules in `setup_wmrules`, Input in `setup_wminput`.
+pub const PAGES: [&str; 3] = ["wmlook", "wmrules", "wminput"];
 
 const R_GAP: usize = 0;
 const R_GAP_OUT: usize = 1;
@@ -57,6 +57,8 @@ pub struct Page {
     scroll: Cell<usize>,
     /// The Window rules page.
     pub rules: crate::setup_wmrules::Page,
+    /// The Input page.
+    pub input: crate::setup_wminput::Page,
 }
 
 impl Page {
@@ -64,10 +66,14 @@ impl Page {
         self.sel = 0;
         self.scroll.set(0);
         self.rules.reset_view();
+        self.input.reset_view();
     }
 }
 
 pub fn search(app: &App, nav: &str) -> Vec<crate::setup::SearchRow> {
+    if nav == "wminput" {
+        return crate::setup_wminput::search(app);
+    }
     if nav == "wmrules" {
         return crate::setup_wmrules::search(app);
     }
@@ -75,6 +81,9 @@ pub fn search(app: &App, nav: &str) -> Vec<crate::setup::SearchRow> {
 }
 
 pub fn select(app: &mut App, nav: &str, i: usize) {
+    if nav == "wminput" {
+        return crate::setup_wminput::select(app, i);
+    }
     if nav == "wmrules" {
         return crate::setup_wmrules::select(app, i);
     }
@@ -107,6 +116,9 @@ fn dim(app: &App, row: usize) -> bool {
 }
 
 pub fn counts(app: &App, nav: &str) -> (usize, usize) {
+    if nav == "wminput" {
+        return crate::setup_wminput::counts(app);
+    }
     if nav == "wmrules" {
         return crate::setup_wmrules::counts(app);
     }
@@ -171,6 +183,9 @@ fn is_toggle(row: usize) -> bool {
 // Input
 
 pub fn key(app: &mut App, nav: &str, k: &KeyIn) -> bool {
+    if nav == "wminput" {
+        return crate::setup_wminput::key(app, k);
+    }
     if nav == "wmrules" {
         return crate::setup_wmrules::key(app, k);
     }
@@ -188,6 +203,9 @@ pub fn key(app: &mut App, nav: &str, k: &KeyIn) -> bool {
 
 /// ← on the page: one step down on a value; false (back to the navigation) on toggles.
 pub fn left(app: &mut App, nav: &str, k: &KeyIn) -> bool {
+    if nav == "wminput" {
+        return crate::setup_wminput::left(app, k);
+    }
     if nav == "wmrules" {
         return crate::setup_wmrules::left(app);
     }
@@ -201,6 +219,9 @@ pub fn left(app: &mut App, nav: &str, k: &KeyIn) -> bool {
 
 /// Click targets per row: SetupField(row * 2) ‹, row * 2 + 1 ›.
 pub fn click(app: &mut App, nav: &str, hit: &Hit) {
+    if nav == "wminput" {
+        return crate::setup_wminput::click(app, hit);
+    }
     if nav == "wmrules" {
         return crate::setup_wmrules::click(app, hit);
     }
@@ -221,6 +242,9 @@ pub fn click(app: &mut App, nav: &str, hit: &Hit) {
 }
 
 pub fn scroll(app: &mut App, nav: &str, delta: i64) {
+    if nav == "wminput" {
+        return crate::setup_wminput::scroll(app, delta);
+    }
     if nav == "wmrules" {
         return crate::setup_wmrules::scroll(app, delta);
     }
@@ -238,6 +262,9 @@ pub fn form_open(app: &App, nav: &str) -> bool {
 }
 
 pub fn hint(app: &App, nav: &str) -> &'static str {
+    if nav == "wminput" {
+        return crate::setup_wminput::hint(app);
+    }
     if nav == "wmrules" {
         return crate::setup_wmrules::hint(app);
     }
@@ -255,11 +282,16 @@ pub fn state(app: &App) -> Json {
         "look": { "gap": l.gap, "gap_out": l.gap_out, "rounding": l.rounding, "dim_modal": l.dim_modal,
                   "dim_strength": l.dim_strength, "fade": l.fade, "fade_ms": l.fade_ms },
         "rules": crate::setup_wmrules::state(app),
+        "input": crate::setup_wminput::state(app),
     })
 }
 
-/// Snapshot: `wmlook` the first row, `wmrules` the list, `wmrules-edit` the form of its first rule.
+/// Snapshot: `wmlook` the first row, `wmrules` the list, `wmrules-edit` the form of its first rule,
+/// `wminput` / `wminput-edit` (setup_wminput).
 pub fn snapshot_state(app: &mut App, nav: &str, edit: bool) {
+    if nav == "wminput" {
+        return crate::setup_wminput::snapshot_state(app, edit);
+    }
     if nav == "wmrules" {
         return crate::setup_wmrules::snapshot_state(app, edit);
     }
@@ -270,13 +302,18 @@ pub fn snapshot_state(app: &mut App, nav: &str, edit: bool) {
 // Paint
 
 /// The line under the page title while the session is Hyprland (None on luneo-wm).
-pub fn session_line(app: &App) -> Option<&'static str> {
-    (!crate::wmc::on(app)).then_some("Applies in the luneo-wm session · Hyprland keeps its own pages under Look and Windows")
+pub fn session_line(app: &App, nav: &str) -> Option<&'static str> {
+    let s = if nav == "wminput" {
+        "Applies in the luneo-wm session · Hyprland keeps its own page under Input → Keyboard & mouse"
+    } else {
+        "Applies in the luneo-wm session · Hyprland keeps its own pages under Look and Windows"
+    };
+    (!crate::wmc::on(app)).then_some(s)
 }
 
 /// Paints the session line; returns the height it took.
-pub fn paint_session(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32) -> f32 {
-    let Some(s) = session_line(app) else { return 0.0 };
+pub fn paint_session(c: &mut Canvas, t: &Theme, app: &App, nav: &str, lx: f32, y: f32, lw: f32) -> f32 {
+    let Some(s) = session_line(app, nav) else { return 0.0 };
     let sf = ui(t, t.fs_small, false);
     let s = fit(c, s, sf, lw - 40.0);
     c.rrect(lx + 20.0, y + 10.0, 6.0, 6.0, 3.0, t.warn);
@@ -295,8 +332,11 @@ fn shown(l: &Look, row: usize) -> String {
 
 #[allow(clippy::too_many_arguments)]
 pub fn paint(c: &mut Canvas, t: &Theme, app: &App, nav: &str, lx: f32, y: f32, lw: f32, h: f32, hits: &mut Hits) {
-    let top = paint_session(c, t, app, lx, y, lw);
+    let top = paint_session(c, t, app, nav, lx, y, lw);
     let (y, h) = (y + top, h - top);
+    if nav == "wminput" {
+        return crate::setup_wminput::paint(c, t, app, lx, y, lw, h, hits);
+    }
     if nav == "wmrules" {
         return crate::setup_wmrules::paint(c, t, app, lx, y, lw, h, hits);
     }
