@@ -299,13 +299,9 @@ pub fn come_back(app: &mut App) {
 pub fn load_lookup(app: &mut App) {
     // luneo-wm: no `j/binds`; luneo's own bind list is what luneo-wm runs.
     if app.core.wm.wm.is_some() {
-        match crate::hyprconf::bind_lists(app) {
-            Ok((all, _)) => {
-                let layout = app.keymap.as_deref().and_then(crate::keymap::Layout::compile);
-                app.ui.card.lookup = crate::lookup::from_binds(&crate::lookup::binds_json(&all), &[], layout.as_ref());
-            }
-            Err(e) => eprintln!("luneod: lookup: {e}"),
-        }
+        let all = crate::wmc::lookup_binds(app);
+        let layout = app.keymap.as_deref().and_then(crate::keymap::Layout::compile);
+        app.ui.card.lookup = crate::lookup::from_binds(&crate::lookup::binds_json(&all), &[], layout.as_ref());
         return;
     }
     let Some(h) = app.core.hypr.as_ref().filter(|h| h.connected) else { return };
@@ -423,6 +419,13 @@ pub fn close_then(app: &mut App, call: luneo_proto::Call) {
 
 pub fn replay_bind(app: &mut App, combo: String) {
     let _ = app.handle().insert_source(Timer::from_duration(BIND_DELAY), move |_, _, app: &mut App| {
+        // luneo-wm: replayed keys don't reach its binds, run the bind itself.
+        if app.core.wm.wm.is_some() {
+            if !crate::wmc::run_combo(app, &combo) {
+                eprintln!("luneod: bind {combo}: not a luneo-wm bind");
+            }
+            return TimeoutAction::Drop;
+        }
         // A bind luneo generated runs its dispatcher directly; others are replayed as keys.
         if let Some(lua) = crate::hyprconf::bind_dispatch(app, &combo)
             && let Some(h) = app.core.hypr.as_ref()

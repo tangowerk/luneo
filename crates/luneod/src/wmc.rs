@@ -242,6 +242,72 @@ pub fn parse_keys(keys: &str) -> Option<(u32, u32, u32)> {
     (sym.raw() != 0).then_some((mods, sym.raw(), 0))
 }
 
+/// What luneo-wm registers for one bind.
+enum Reg {
+    Key { cmd: Cmd, mods: u32, sym: u32, code: u32 },
+    Mouse { action: &'static str, mods: u32, button: u32 },
+}
+
+/// The registration of a bind, or None when luneo-wm doesn't take it (no command for it, bad
+/// keys, a pointer bind without luneo-wm v2).
+fn classify(b: &toml::Table, luneo: &str, v2: bool) -> Option<Reg> {
+    let keys = b.get("keys").and_then(toml::Value::as_str)?;
+    if b.get("mouse").and_then(toml::Value::as_bool) == Some(true) {
+        let action = b.get("dsp").and_then(toml::Value::as_str).and_then(mouse_action)?;
+        let (mods, button) = parse_button(keys)?;
+        return v2.then_some(Reg::Mouse { action, mods, button });
+    }
+    let cmd = if let Some(c) = b.get("luneo").and_then(toml::Value::as_str) {
+        Cmd::Shell(format!("{luneo} {c}"))
+    } else if let Some(c) = b.get("exec").and_then(toml::Value::as_str) {
+        Cmd::Shell(c.to_string())
+    } else if let Some(d) = b.get("dsp").and_then(toml::Value::as_str) {
+        dsp_cmd(d, b.get("args"))?
+    } else {
+        return None;
+    };
+    let (mods, sym, code) = parse_keys(keys)?;
+    Some(Reg::Key { cmd, mods, sym, code })
+}
+
+/// The binds luneo-wm really registers, for the key lookup: a later bind on the same keys wins
+/// (as in luneo-wm), the order is kept. Empty without luneo-wm.
+pub fn lookup_binds(app: &App) -> Vec<toml::Table> {
+    let Some(wm) = app.core.wm.wm.as_ref() else { return Vec::new() };
+    let Ok((all, _)) = crate::hyprconf::bind_lists(app) else { return Vec::new() };
+    let luneo = crate::hyprconf::luneo_bin();
+    let v2 = wm.version() >= 2;
+    let ident = |r: &Reg| match r {
+        Reg::Key { mods, sym, code, .. } => (false, *mods, *sym, *code),
+        Reg::Mouse { mods, button, .. } => (true, *mods, *button, 0),
+    };
+    let regs: Vec<Option<_>> = all.iter().map(|b| classify(b, &luneo, v2).map(|r| ident(&r))).collect();
+    all.iter()
+        .enumerate()
+        .filter(|(i, _)| regs[*i].is_some_and(|id| !regs[i + 1..].contains(&Some(id))))
+        .map(|(_, b)| b.clone())
+        .collect()
+}
+
+/// Runs the bind on `combo` ("super+RETURN") as luneo-wm would on the keys: the key lookup's Enter
+/// (replayed keys don't reach luneo-wm's binds). False when no registered bind has these keys.
+pub fn run_combo(app: &mut App, combo: &str) -> bool {
+    let Some(want) = parse_keys(combo) else { return false };
+    let Ok((all, _)) = crate::hyprconf::bind_lists(app) else { return false };
+    let id = all.iter().enumerate().rev().find_map(|(i, b)| {
+        let id = i as u32 + 1;
+        let keys = b.get("keys").and_then(toml::Value::as_str)?;
+        (matches!(app.core.wm.binds.get(&id), Some(c) if !matches!(c, Cmd::Mouse)) && parse_keys(keys) == Some(want)).then_some(id)
+    });
+    match id {
+        Some(id) => {
+            run_bind(app, id);
+            true
+        }
+        None => false,
+    }
+}
+
 /// Registers luneo's binds that run a luneo command or a program.
 fn sync_binds(app: &mut App) {
     let Some(wm) = app.core.wm.wm.clone() else { return };
@@ -258,50 +324,44 @@ fn sync_binds(app: &mut App) {
     let mut dropped = Vec::new();
     let v2 = wm.version() >= 2;
     for (i, b) in all.iter().enumerate() {
-        let Some(keys) = b.get("keys").and_then(toml::Value::as_str) else { continue };
-        if b.get("mouse").and_then(toml::Value::as_bool) == Some(true) {
-            let action = b.get("dsp").and_then(toml::Value::as_str).and_then(mouse_action);
-            if let (true, Some(action), Some((mods, button))) = (v2, action, parse_button(keys)) {
-                let id = i as u32 + 1;
+        // A later bind on the same keys wins (as in Hyprland's config order).
+        let id = i as u32 + 1;
+        match classify(b, &luneo, v2) {
+            None => {
+                // A dispatcher luneo-wm doesn't know yet (reported in the status).
+                let is_cmd = b.get("luneo").or(b.get("exec")).is_some();
+                if let (false, Some(d), Some(keys)) = (is_cmd, b.get("dsp").and_then(toml::Value::as_str), b.get("keys").and_then(toml::Value::as_str))
+                    && b.get("mouse").and_then(toml::Value::as_bool) != Some(true)
+                    && dsp_cmd(d, b.get("args")).is_none()
+                {
+                    dropped.push(format!("{d} ({keys})"));
+                }
+            }
+            Some(Reg::Mouse { action, mods, button }) => {
                 if app.core.wm.binds.get(&id).is_some_and(|c| !matches!(c, Cmd::Mouse)) {
                     wm.unbind(id);
                 }
                 wm.bind_button(id, mods, button, action.into());
                 next.insert(id, Cmd::Mouse);
             }
-            continue;
-        }
-        let cmd = if let Some(c) = b.get("luneo").and_then(toml::Value::as_str) {
-            Cmd::Shell(format!("{luneo} {c}"))
-        } else if let Some(c) = b.get("exec").and_then(toml::Value::as_str) {
-            Cmd::Shell(c.to_string())
-        } else if let Some(d) = b.get("dsp").and_then(toml::Value::as_str) {
-            let Some(c) = dsp_cmd(d, b.get("args")) else {
-                dropped.push(format!("{d} ({keys})"));
-                continue;
-            };
-            c
-        } else {
-            continue;
-        };
-        let Some((mods, sym, code)) = parse_keys(keys) else { continue };
-        // A later bind on the same keys wins (as in Hyprland's config order).
-        let id = i as u32 + 1;
-        // Key and pointer bindings share ids: an older luneo-wm keeps the other
-        // kind's entry under the same id.
-        if matches!(app.core.wm.binds.get(&id), Some(Cmd::Mouse)) {
-            wm.unbind(id);
-        }
-        wm.bind(id, mods, sym, code);
-        next.insert(id, cmd);
-        let locked = runs_while_locked(b);
-        if locked {
-            lock_ok.insert(id);
-        }
-        // luneo-wm passes exactly these through a lock (v4; older ones pass none); the lock bind
-        // also through a shortcuts inhibitor (bits 2 and 4, older luneo-wm ignore them).
-        if wm.version() >= 4 {
-            wm.set_bind_flags(id, bind_flags(b));
+            Some(Reg::Key { cmd, mods, sym, code }) => {
+                // Key and pointer bindings share ids: an older luneo-wm keeps the other
+                // kind's entry under the same id.
+                if matches!(app.core.wm.binds.get(&id), Some(Cmd::Mouse)) {
+                    wm.unbind(id);
+                }
+                wm.bind(id, mods, sym, code);
+                next.insert(id, cmd);
+                let locked = runs_while_locked(b);
+                if locked {
+                    lock_ok.insert(id);
+                }
+                // luneo-wm passes exactly these through a lock (v4; older ones pass none); the lock
+                // bind also through a shortcuts inhibitor (bits 2 and 4, older luneo-wm ignore them).
+                if wm.version() >= 4 {
+                    wm.set_bind_flags(id, bind_flags(b));
+                }
+            }
         }
     }
     for id in app.core.wm.binds.keys() {

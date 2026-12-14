@@ -367,7 +367,11 @@ pub fn frame_done(app: &mut App) {
         return;
     }
     v.waiting = false;
-    let out = app.ui.card.output.as_deref();
+    // The card's output, else the focused one, else the first user output (a bind opens the card
+    // without naming one).
+    let named = app.ui.card.output.as_deref().or(app.output.as_deref());
+    let first = if named.is_none() { app.user_output_names().into_iter().next() } else { None };
+    let out = named.or(first.as_deref());
     let hypr = out.and_then(|o| app.core.hypr.as_ref()?.model.monitors.iter().find(|m| m.name == o).map(|m| m.refresh));
     // luneo-wm: no Hyprland model; the output's current wl_output mode.
     let wl = out.and_then(|o| app.output_refresh_hz(o));
