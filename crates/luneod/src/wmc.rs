@@ -99,6 +99,9 @@ pub struct State {
     pub fly_until: Option<std::time::Instant>,
     /// A window came or went in this batch.
     windows_changed: bool,
+    /// The first `done` came: windows announced before it were there before luneod (a restart)
+    /// and keep their islands; only later ones are routed.
+    synced: bool,
     /// A window was minimized or restored in this batch.
     minimized_changed: bool,
     /// The pointer as luneo-wm last reported it (v7 query_pointer).
@@ -313,10 +316,13 @@ pub fn expect_locker(app: &App, pid: u32) {
     }
 }
 
-/// A new window: once its shell settled, it goes to its island.
-fn window_new(app: &mut App, id: u32) {
+/// A new window: once its shell settled, it goes to its island (`route`: false for the windows
+/// luneo-wm lists when luneod connects; they stay where they are, the user may have moved them).
+fn window_new(app: &mut App, id: u32, route_it: bool) {
     let _ = app.handle().insert_source(Timer::from_duration(SETTLE), move |_, _, app: &mut App| {
-        route(app, id);
+        if route_it {
+            route(app, id);
+        }
         crate::isleworld::opened(app, id);
         TimeoutAction::Drop
     });
@@ -650,7 +656,8 @@ impl Dispatch2<Wm, App> for GlobalData {
                 }
                 if new {
                     app.core.wm.windows_changed = true;
-                    window_new(app, id);
+                    let synced = app.core.wm.synced;
+                    window_new(app, id, synced);
                     crate::winpill::changed(app);
                 } else {
                     crate::winpill::title_changed(app, &format!("0x{id:x}"));
@@ -707,6 +714,7 @@ impl Dispatch2<Wm, App> for GlobalData {
             // Matched against the bind the recording was started by (dictate keeps its id).
             ev::Event::BindReleased { id } => crate::dictate::key_released(app, id),
             ev::Event::Done => {
+                st.synced = true;
                 // Only a pointer answer or a captured key (or nothing): nothing to refresh.
                 if std::mem::take(&mut st.batch_events) == 0 {
                     return;
