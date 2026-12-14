@@ -276,9 +276,9 @@ pub fn call(app: &mut App, client: u64, tool: &str, args: Json, reply: Reply) {
                 let reply: Reply = Box::new(move |app, r| {
                     reply(app, r.map(|(t, i)| (format!("{t}\n(opened on workspace {ws}: another agent is recording the focused monitor)"), i)))
                 });
-                return exec(app, a, reply);
+                return exec(app, client, a, reply);
             }
-            exec(app, a, reply)
+            exec(app, client, a, reply)
         }
         WINDOW_WAIT => window_wait(app, a, reply),
         _ => reply(app, Err(format!("unknown tool {tool}"))),
@@ -374,7 +374,7 @@ pub(super) fn tail(path: &PathBuf, n: usize) -> String {
     lines[lines.len().saturating_sub(n)..].join("\n")
 }
 
-fn exec(app: &mut App, a: Args, reply: Reply) {
+fn exec(app: &mut App, client: u64, a: Args, reply: Reply) {
     let Some(cmd) = a.cmd.clone().filter(|c| !c.trim().is_empty()) else {
         return reply(app, Err("cmd missing".into()));
     };
@@ -413,7 +413,7 @@ fn exec(app: &mut App, a: Args, reply: Reply) {
             return reply(app, Err("workspace: a name or id".into()));
         }
         drop((file, err));
-        return exec_on(app, a, cmd, cwd, ws, log, reply);
+        return exec_on(app, client, a, cmd, cwd, ws, log, reply);
     }
     let mut argv = vec![cmd.clone()];
     argv.extend(a.args.iter().cloned());
@@ -505,7 +505,8 @@ fn sh_quote(s: &str) -> String {
 /// `exec` with a workspace: Hyprland starts it (its exec rules put the windows of that process
 /// tree on the workspace, silently). Hyprland's child isn't ours: a small script records its pid
 /// and the exit code in files next to the log.
-fn exec_on(app: &mut App, a: Args, cmd: String, cwd: Option<PathBuf>, ws: String, log: PathBuf, reply: Reply) {
+#[allow(clippy::too_many_arguments)]
+fn exec_on(app: &mut App, client: u64, a: Args, cmd: String, cwd: Option<PathBuf>, ws: String, log: PathBuf, reply: Reply) {
     let stem = log.with_extension("");
     let (script, pidf, exitf) = (stem.with_extension("sh"), stem.with_extension("pid"), stem.with_extension("exit"));
     // Numbering restarts with luneod: files of an earlier run must not answer for this one.
@@ -539,7 +540,7 @@ fn exec_on(app: &mut App, a: Args, cmd: String, cwd: Option<PathBuf>, ws: String
     }
     if on_wm_test {
         let wait = a.wait_window.unwrap_or(true).then(|| timeout(&a));
-        return super::testwm::exec(app, super::testwm::Started { cmd, ws, script, exitf, log, wait }, reply);
+        return super::testwm::exec(app, client, super::testwm::Started { cmd, ws, script, exitf, log, wait }, reply);
     }
     let line = format!("sh {}", sh_quote(&script.to_string_lossy()));
     // luneo-wm has no exec rules: luneod starts it, and once its window is there place_on moves

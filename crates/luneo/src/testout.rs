@@ -17,7 +17,7 @@ usage: luneo test-output create NAME WxH [--scale S] [--app-id A] [--ready FILE]
            windows of the processes given with --pid, and with --exec of CMD (run as a child,
            its end ends this command with its status), go there; --app-id: only windows with
            this app id; --ready writes NAME to FILE once the output exists
-  shot     a PNG of a test output (LUNEO-TEST-…) through luneod's capture";
+  shot     a PNG of a test output held with create (by any script) through luneod's capture";
 
 pub fn run(args: &[String]) -> ExitCode {
     let r = match args.first().map(String::as_str) {
@@ -115,10 +115,42 @@ fn create(args: &[String]) -> Result<(), String> {
 
 fn shot(args: &[String]) -> Result<(), String> {
     let (Some(name), Some(file)) = (args.first(), args.get(1)) else { return Err("shot NAME FILE.png".into()) };
-    let file = std::path::absolute(file).map_err(|e| format!("{file}: {e}"))?;
-    let r = call(&mut Conn::open()?, json!({ "action": "shot", "name": name, "file": file }))?;
-    println!("{r}");
+    let r = call(&mut Conn::open()?, json!({ "action": "shot", "name": name }))?;
+    let png = r["png"].as_str().and_then(unbase64).ok_or("luneod sent no PNG")?;
+    std::fs::write(file, png).map_err(|e| format!("{file}: {e}"))?;
+    println!("{}", json!({ "file": file, "width": r["width"], "height": r["height"] }));
     Ok(())
+}
+
+/// Standard base64 (RFC 4648, with padding) to bytes; None on anything else.
+fn unbase64(s: &str) -> Option<Vec<u8>> {
+    let val = |c: u8| match c {
+        b'A'..=b'Z' => Some(c - b'A'),
+        b'a'..=b'z' => Some(c - b'a' + 26),
+        b'0'..=b'9' => Some(c - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    };
+    let b = s.as_bytes();
+    if b.len() % 4 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(b.len() / 4 * 3);
+    for (i, q) in b.chunks(4).enumerate() {
+        let last = i == b.len() / 4 - 1;
+        let pad = q.iter().rev().take_while(|&&c| c == b'=').count();
+        if pad > 2 || (pad > 0 && !last) {
+            return None;
+        }
+        let mut n = 0u32;
+        for &c in &q[..4 - pad] {
+            n = n << 6 | val(c)? as u32;
+        }
+        n <<= 6 * pad as u32;
+        out.extend_from_slice(&[(n >> 16) as u8, (n >> 8) as u8, n as u8][..3 - pad]);
+    }
+    Some(out)
 }
 
 #[cfg(test)]
@@ -148,5 +180,17 @@ mod tests {
         assert!(parse_create(&v("LUNEO-TEST-x 800")).is_err());
         assert!(parse_create(&v("LUNEO-TEST-x 800x600 --exec")).is_err());
         assert!(parse_create(&v("LUNEO-TEST-x 800x600 --bogus 1")).is_err());
+    }
+
+    #[test]
+    fn unbase64_reads_rfc4648() {
+        assert_eq!(unbase64("").unwrap(), b"");
+        assert_eq!(unbase64("Zg==").unwrap(), b"f");
+        assert_eq!(unbase64("Zm8=").unwrap(), b"fo");
+        assert_eq!(unbase64("Zm9vYmFy").unwrap(), b"foobar");
+        assert_eq!(unbase64("/+8=").unwrap(), [0xff, 0xef]);
+        assert!(unbase64("Zg=").is_none());
+        assert!(unbase64("Zg==Zg==").is_none());
+        assert!(unbase64("Z!==").is_none());
     }
 }

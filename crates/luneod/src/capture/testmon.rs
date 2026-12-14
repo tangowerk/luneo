@@ -47,6 +47,9 @@ pub struct Mon {
     applied: Option<Instant>,
     /// luneo-wm: processes claimed for it (their windows go there), ended when it goes.
     pub pids: Vec<u32>,
+    /// luneo-wm: claim_process requests sent for it (luneo-wm takes at most [`super::testwm::MAX_CLAIMS`]
+    /// per output and drops more without telling).
+    pub claims: usize,
     /// luneo-wm: held by a script's IPC connection (`luneo test-output`), not by an agent: no
     /// grace time, untouched by grants and the kill switch.
     pub held: bool,
@@ -54,7 +57,7 @@ pub struct Mon {
 
 impl Mon {
     pub(super) fn new(name: String, owner: u64, agent: String, want: (i64, i64, f64, i64), held: bool) -> Mon {
-        Mon { name, owner: Some(owner), agent, want, geo: None, grace: None, applied: None, pids: Vec::new(), held }
+        Mon { name, owner: Some(owner), agent, want, geo: None, grace: None, applied: None, pids: Vec::new(), claims: 0, held }
     }
 
     /// Wanted size in px and scale.
@@ -339,7 +342,9 @@ pub fn remove(app: &mut App, name: &str) -> Result<(), String> {
         // luneo-wm asks its windows to close and never shows them elsewhere; programs started
         // there that stay are ended like on Hyprland.
         super::testwm::remove_output(app, name);
-        pids.retain(|p| std::path::Path::new(&format!("/proc/{p}")).exists());
+        // Start scripts lead their process groups: a group whose script ended may still run the program.
+        // SAFETY: kill(2) with signal 0 only checks that the group exists.
+        pids.retain(|p| std::path::Path::new(&format!("/proc/{p}")).exists() || unsafe { libc::kill(-(*p as i32), 0) } == 0);
         if !pids.is_empty() {
             end_later(app, pids, true);
         }
@@ -415,12 +420,12 @@ fn remove_logged(app: &mut App, name: &str) {
 
 /// A connection closed: its monitor waits [`GRACE`] for the agent to come back.
 pub fn client_gone(app: &mut App, client: u64) {
-    let Some(i) = app.cap.testmon.mons.iter().position(|m| m.owner == Some(client)) else { return };
-    // A script's output (luneo test-output) lasts exactly as long as its connection.
-    if app.cap.testmon.mons[i].held {
-        let name = app.cap.testmon.mons[i].name.clone();
-        return remove_logged(app, &name);
+    // Scripts' outputs (luneo test-output) last exactly as long as their connection: all of them.
+    let held: Vec<String> = app.cap.testmon.mons.iter().filter(|m| m.held && m.owner == Some(client)).map(|m| m.name.clone()).collect();
+    for n in held {
+        remove_logged(app, &n);
     }
+    let Some(i) = app.cap.testmon.mons.iter().position(|m| m.owner == Some(client)) else { return };
     app.cap.testmon.mons[i].owner = None;
     let name = app.cap.testmon.mons[i].name.clone();
     let n = name.clone();
@@ -513,7 +518,12 @@ pub(super) fn end_later(app: &mut App, pids: Vec<u32>, group: bool) {
         let starts = starts.clone();
         let _ = app.handle().insert_source(calloop::timer::Timer::from_duration(Duration::from_millis(delay)), move |_, _, _: &mut App| {
             for (p, st) in &starts {
-                if st.is_some() && proc_start(*p) == *st {
+                let leader = st.is_some() && proc_start(*p) == *st;
+                // The group outlives its leader (the start script ended, the program stays): its id
+                // can't be reused while it has members, so members left are still ours.
+                // SAFETY: kill(2) with signal 0 only checks that the group exists.
+                let members = group && proc_start(*p).is_none() && unsafe { libc::kill(-(*p as i32), 0) } == 0;
+                if leader || members {
                     eprintln!("luneod: test monitor program {p} ignored the close: signal {sig}");
                     // SAFETY: plain kill(2) on a pid we checked is still the same process.
                     unsafe { libc::kill(if group { -(*p as i32) } else { *p as i32 }, sig) };

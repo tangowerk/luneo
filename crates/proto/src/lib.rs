@@ -50,8 +50,8 @@ pub mod method {
     pub const AGENT_PERMISSION: &str = "agent.permission";
     /// luneo-wm's virtual test outputs (`luneo test-output`, B-11): `{"action":"create","name",
     /// "width","height","scale"?,"app_id"?,"pids"?,"claim_self"?}` → `{"output",…}` once it exists;
-    /// it lasts as long as the connection. `{"action":"shot","name","file"}` writes a PNG of a
-    /// test output → `{"file","width","height"}`.
+    /// it lasts as long as the connection; pids only the caller and its children. `{"action":"shot","name"}`: a PNG of a
+    /// test output a script holds → `{"png" (base64),"width","height"}`.
     pub const TEST_OUTPUT: &str = "test_output";
 }
 

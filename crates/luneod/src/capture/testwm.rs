@@ -26,11 +26,15 @@ use crate::app::App;
 
 /// How long luneo-wm gets to announce a new virtual output.
 const OUTPUT_WAIT: Duration = Duration::from_secs(2);
-/// How long `exec` on a virtual output watches before it replies (its windows can't be seen).
+/// How long `exec` on a virtual output watches before it replies (its windows can't be seen;
+/// also after the program exited: a background child's window may still come).
 const SETTLE: Duration = Duration::from_millis(2000);
 const POLL: Duration = Duration::from_millis(50);
 /// Outputs scripts may hold at once (luneo-wm takes 8 in all; agents have 4).
 const MAX_HELD: usize = 4;
+/// claim_process requests luneo-wm takes per output; it drops more without an answer, so luneod
+/// counts them and refuses past this.
+pub const MAX_CLAIMS: usize = 16;
 
 type Done = Box<dyn FnOnce(&mut App, Result<(), String>)>;
 
@@ -83,8 +87,15 @@ pub fn remove_output(app: &mut App, name: &str) {
     }
 }
 
-fn claim(app: &App, name: &str, pid: i32) -> Result<(), String> {
-    wm(app)?.claim_process(name.to_string(), pid);
+/// Sends a claim for `pid`, counted against the output's [`MAX_CLAIMS`].
+fn claim(app: &mut App, name: &str, pid: i32) -> Result<(), String> {
+    let wm = wm(app)?;
+    let m = app.cap.testmon.mons.iter_mut().find(|m| m.name == name).ok_or_else(|| format!("no test monitor {name}"))?;
+    if m.claims >= MAX_CLAIMS {
+        return Err(format!("{name} took {MAX_CLAIMS} programs already (luneo-wm's limit): remove it and create a new one"));
+    }
+    m.claims += 1;
+    wm.claim_process(name.to_string(), pid);
     app.flush_wayland();
     Ok(())
 }
@@ -170,12 +181,16 @@ pub struct Started {
 
 /// `exec` on a virtual output: luneod starts the script itself, claims its pid for the output,
 /// then lets it run the program (its windows can't open before the claim).
-pub fn exec(app: &mut App, s: Started, reply: Reply) {
-    let Some(i) = app.cap.testmon.mons.iter().position(|m| m.name == s.ws) else {
-        return reply(app, Err(format!("no test monitor {} (test_monitor create makes one)", s.ws)));
-    };
+pub fn exec(app: &mut App, client: u64, s: Started, reply: Reply) {
+    // Only the caller's own test monitor: never another agent's or a script's.
+    if testmon::of_client(app, client).is_none_or(|m| m.name != s.ws) {
+        return reply(app, Err(format!("{} is not your test monitor (test_monitor create makes yours)", s.ws)));
+    }
     if let Err(e) = wm(app) {
         return reply(app, Err(e));
+    }
+    if app.cap.testmon.mons.iter().any(|m| m.name == s.ws && m.claims >= MAX_CLAIMS) {
+        return reply(app, Err(format!("{} took {MAX_CLAIMS} programs already (luneo-wm's limit): remove it and create a new one", s.ws)));
     }
     let before = super::launch::open_windows(app);
     let mut c = crate::spawn::command("sh");
@@ -206,7 +221,9 @@ pub fn exec(app: &mut App, s: Started, reply: Reply) {
             app.cap.launch.exited.insert(pid, code);
         })),
     );
-    app.cap.testmon.mons[i].pids.push(pid);
+    if let Some(m) = app.cap.testmon.mons.iter_mut().find(|m| m.name == s.ws) {
+        m.pids.push(pid);
+    }
     let placed = &mut app.cap.launch.placed;
     placed.retain(|p| std::path::Path::new(&format!("/proc/{p}")).exists());
     placed.push(pid);
@@ -231,19 +248,27 @@ struct Watch {
 /// instance it handed over to) opened in the person's world.
 fn settle(app: &mut App, w: Watch, reply: Reply) {
     let code = std::fs::read_to_string(&w.s.exitf).ok().map(|c| c.trim().to_string());
-    if code.is_none() && w.start.elapsed() < w.until {
+    // Also after the start script ended: a program that forks into the background (its window comes
+    // from an orphan, outside the claimed parent chain) opens it a moment later.
+    if w.start.elapsed() < w.until {
         super::control::later(app, POLL, move |app| settle(app, w, reply));
         return;
     }
     let new: Vec<crate::wintypes::Client> =
         super::launch::clients(app).into_iter().filter(|c| c.mapped && !w.before.contains(&c.address)).collect();
-    let (own, other): (Vec<_>, Vec<_>) = new.iter().partition(|c| c.pid > 0 && super::launch::descends(c.pid as u32, w.pid));
+    // The program's own: in the script's process tree, or in its process group (left the tree).
+    let ours = |c: &crate::wintypes::Client| {
+        c.pid > 0
+            && (super::launch::descends(c.pid as u32, w.pid)
+                || crate::procid::Proc::of(c.pid as i32).and_then(|p| p.pgrp()) == Some(w.pid as i32))
+    };
+    let (own, other): (Vec<_>, Vec<_>) = new.iter().partition(|c| ours(c));
     let lines = |v: &[&crate::wintypes::Client]| v.iter().map(|c| super::launch::describe(app, c)).collect::<Vec<_>>().join("\n");
     let mut t = w.head.clone();
     let waited = w.start.elapsed().as_secs_f64();
     match &code {
         Some(code) => {
-            t += &format!("\nit exited with code {code} after {waited:.1} s. Last output:\n{}", super::launch::tail(&w.s.log, 20));
+            t += &format!("\nit exited with code {code} (seen after {waited:.1} s). Last output:\n{}", super::launch::tail(&w.s.log, 20));
         }
         None => {
             t += &format!(
@@ -254,7 +279,7 @@ fn settle(app: &mut App, w: Watch, reply: Reply) {
     }
     if !own.is_empty() {
         t += &format!(
-            "\nNOT on the test monitor: the program opened X windows, which luneo-wm never moves to a test monitor; they are in the person's world:\n{}",
+            "\nNOT on the test monitor: the program opened windows in the person's world (X windows, which luneo-wm never moves there, or windows of a process that left the program's process tree before they opened, e.g. one that forked into the background); they go when the test monitor is removed:\n{}",
             lines(&own)
         );
     }
@@ -285,7 +310,7 @@ struct IpcArgs {
     /// Also the connecting process (and so every child it starts).
     #[serde(default)]
     claim_self: bool,
-    /// `shot`: the PNG to write (absolute).
+    /// Refused (`shot` returns the PNG; earlier clients sent a path).
     file: Option<String>,
 }
 
@@ -327,13 +352,10 @@ fn ipc_create(app: &mut App, client: u64, a: IpcArgs, done: JsonDone) {
         return done(app, Err("width and height: 64..8192".into()));
     }
     let scale = a.scale.filter(|s| *s > 0.0).unwrap_or(1.0).clamp(0.5, 4.0);
-    let mut pids = a.pids;
-    if a.claim_self {
-        match crate::ipc::peer_pid(app, client) {
-            Some(p) => pids.push(p),
-            None => return done(app, Err("the connecting process is unknown (SO_PEERCRED)".into())),
-        }
-    }
+    let pids = match claimable(app, client, a.pids, a.claim_self) {
+        Ok(p) => p,
+        Err(e) => return done(app, Err(e)),
+    };
     let who = crate::ipc::peer_pid(app, client).map_or_else(|| "luneo test-output".into(), |p| format!("luneo test-output (pid {p})"));
     app.cap.testmon.mons.push(Mon::new(name.clone(), client, who, (w, h, scale, 0), true));
     let n = name.clone();
@@ -360,14 +382,46 @@ fn ipc_create(app: &mut App, client: u64, a: IpcArgs, done: JsonDone) {
     );
 }
 
-/// A PNG of a test output (agents' and scripts' alike; never one of the person's screens).
-fn shot(app: &mut App, a: IpcArgs, done: JsonDone) {
-    if !testmon::is_test(&a.name) {
-        return done(app, Err(format!("{}: only test outputs ({}-…)", a.name, testmon::PREFIX)));
+/// The processes a script may claim: itself (`claim_self`) and processes descending from it.
+/// Anything else (pid 1, luneod, the person's programs) would send the person's windows to an
+/// output they don't see, without a grant: refused.
+fn claimable(app: &App, client: u64, pids: Vec<i32>, claim_self: bool) -> Result<Vec<i32>, String> {
+    let peer = crate::ipc::peer(app, client).ok_or("the connecting process is unknown (SO_PEERCRED)")?;
+    check_claims(peer.pid, std::process::id() as i32, &pids, |p, root| super::launch::descends(p, root))?;
+    let mut v = pids;
+    if claim_self {
+        v.push(peer.pid);
     }
-    let Some(file) = a.file.map(PathBuf::from).filter(|f| f.is_absolute()) else {
-        return done(app, Err("file: an absolute path".into()));
-    };
+    if v.len() > MAX_CLAIMS {
+        return Err(format!("at most {MAX_CLAIMS} processes (luneo-wm's limit)"));
+    }
+    Ok(v)
+}
+
+/// [`claimable`]'s rule: each pid is the caller (`peer`) or descends from it, never pid ≤ 1 or
+/// luneod (`own`).
+fn check_claims(peer: i32, own: i32, pids: &[i32], descends: impl Fn(u32, u32) -> bool) -> Result<(), String> {
+    if peer <= 1 || peer == own {
+        return Err(format!("process {peer} can't claim windows"));
+    }
+    for &p in pids {
+        if p <= 1 || p == own || !descends(p as u32, peer as u32) {
+            return Err(format!("pid {p}: only the calling process and its children can be claimed"));
+        }
+    }
+    Ok(())
+}
+
+/// A PNG of a script's test output (held through `luneo test-output create`; never an agent's
+/// test monitor or one of the person's screens), returned in the reply (base64): luneod writes
+/// no file for its callers.
+fn shot(app: &mut App, a: IpcArgs, done: JsonDone) {
+    if !app.cap.testmon.mons.iter().any(|m| m.held && m.name == a.name) {
+        return done(app, Err(format!("{}: only test outputs held with luneo test-output create", a.name)));
+    }
+    if a.file.is_some() {
+        return done(app, Err("file: not taken (the PNG comes in the reply)".into()));
+    }
     if app.output_by_name(&a.name).is_none() {
         return done(app, Err(format!("no output {}", a.name)));
     }
@@ -385,11 +439,29 @@ fn shot(app: &mut App, a: IpcArgs, done: JsonDone) {
                 "luneo-test-shot",
                 move || {
                     let png = super::out::png(&s)?;
-                    std::fs::write(&file, png).map_err(|e| format!("{}: {e}", file.display()))?;
-                    Ok(json!({ "file": file, "width": s.w, "height": s.h }))
+                    Ok(json!({ "png": super::agent::base64(&png), "width": s.w, "height": s.h }))
                 },
                 move |app: &mut App, r| done(app, r),
             );
         }),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_claims;
+
+    #[test]
+    fn scripts_claim_only_themselves_and_their_children() {
+        // 100 is the caller; 101 its child; 200 someone else's; 50 is luneod.
+        let desc = |p: u32, root: u32| p == root || (p == 101 && root == 100);
+        assert!(check_claims(100, 50, &[], desc).is_ok());
+        assert!(check_claims(100, 50, &[100, 101], desc).is_ok());
+        assert!(check_claims(100, 50, &[200], desc).is_err());
+        assert!(check_claims(100, 50, &[1], desc).is_err());
+        assert!(check_claims(100, 50, &[0], desc).is_err());
+        assert!(check_claims(100, 50, &[50], desc).is_err());
+        assert!(check_claims(1, 50, &[], desc).is_err());
+        assert!(check_claims(50, 50, &[], desc).is_err());
+    }
 }
