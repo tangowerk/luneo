@@ -182,6 +182,11 @@ pub fn key(wm: &mut Wm, code: u32, state: KeyState, time: u32) {
     let inhibited = crate::constraints::shortcuts_inhibited(wm);
     let action = keyboard.input::<Action, _>(wm, code.into(), state, serial, time, |wm, mods, sym| {
         if state == KeyState::Released {
+            // A hold-to-talk binding: its client hears the key go up (whatever came between).
+            if let Some(i) = wm.held_binds.iter().position(|(k, _, _)| *k == code) {
+                let (_, res, id) = wm.held_binds.remove(i);
+                crate::proto::bind_released(&res, id);
+            }
             if let Some(i) = wm.suppressed.iter().position(|k| *k == code) {
                 wm.suppressed.remove(i);
                 return FilterResult::Intercept(Action::None);
@@ -213,12 +218,25 @@ pub fn key(wm: &mut Wm, code: u32, state: KeyState, time: u32) {
         match action {
             Some(a) => {
                 wm.suppressed.push(code);
+                if let Action::Bind(c, id) = a {
+                    hold(wm, code, c, id);
+                }
                 FilterResult::Intercept(a)
             }
             None => FilterResult::Forward,
         }
     });
     run(wm, action);
+}
+
+/// A binding flagged release went down with this key: its release is the client's to hear.
+fn hold(wm: &mut Wm, code: u32, client: usize, id: u32) {
+    if !crate::proto::wants_release(wm, client, id) {
+        return;
+    }
+    let res = wm.proto.clients[client].res.clone();
+    wm.held_binds.retain(|(k, _, _)| *k != code);
+    wm.held_binds.push((code, res, id));
 }
 
 /// The binding for a key: luneo-wm's own keys first, then the clients' bindings.
@@ -281,7 +299,17 @@ pub fn test_key(wm: &mut Wm, mods: u32, keysym: u32, keycode: u32) {
     } else {
         lookup(&binds, mods, sym, sym, keycode)
     };
+    let tap = match action {
+        Some(Action::Bind(c, id)) if crate::proto::wants_release(wm, c, id) => {
+            Some((wm.proto.clients[c].res.clone(), id))
+        }
+        _ => None,
+    };
     run(wm, action);
+    // A test key is a tap: a hold-to-talk binding hears its release at once.
+    if let Some((res, id)) = tap {
+        crate::proto::bind_released(&res, id);
+    }
 }
 
 fn run(wm: &mut Wm, action: Option<Action>) {
@@ -563,7 +591,7 @@ mod tests {
     use super::*;
 
     fn bind(id: u32, mods: u32, keysym: u32, keycode: u32, locked: bool) -> (usize, Bind) {
-        (0, Bind { id, mods, keysym, keycode, locked, always: false, lock: false })
+        (0, Bind { id, mods, keysym, keycode, locked, always: false, lock: false, release: false })
     }
 
     #[test]

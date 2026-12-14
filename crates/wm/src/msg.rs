@@ -47,6 +47,9 @@ const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
   scroll X Y DY         scroll at a point (DY > 0: down)
   key 'SUPER + W'       act as if the keys were pressed (luneo-wm's keys, bindings);
                         the key: an XKB keysym name or code:N (XKB keycode)
+  try-bind 'SUPER + W' [FLAGS]  bind the keys for this client (set_bind_flags FLAGS, 8:
+                        release), press them as `key` does, print the binding events it heard
+  maximize ID 0|1|2     maximized off / on / toggle on a grid island (ID 0: focused)
 
 --wait: after the command, wait until the camera rests (max 3 s), then print the state.";
 
@@ -87,6 +90,8 @@ struct State {
     watch: bool,
     cameras: u32,
     flights: Vec<(u32, u32, u32)>,
+    /// bind_pressed / bind_released events (try-bind).
+    bind_events: Vec<String>,
 }
 
 fn esc(s: &str) -> String {
@@ -168,7 +173,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
     ) {
         if let wl_registry::Event::Global { name, interface, version } = event {
             match interface.as_str() {
-                "luneo_wm_v1" => st.wm = Some(registry.bind(name, version.min(2), qh, ())),
+                "luneo_wm_v1" => st.wm = Some(registry.bind(name, version.min(5), qh, ())),
                 "zwlr_virtual_pointer_manager_v1" => st.vptr_mgr = Some(registry.bind(name, version.min(2), qh, ())),
                 "wl_seat" if st.seat.is_none() => st.seat = Some(registry.bind(name, 1, qh, ())),
                 _ => {}
@@ -279,6 +284,7 @@ impl Dispatch<LuneoWmV1, ()> for State {
             }
             E::Flight { frames, max_gap_ms, duration_ms } => st.flights.push((frames, max_gap_ms, duration_ms)),
             E::MapState { open } => st.map = open != 0,
+            E::BindPressed { .. } | E::BindReleased { .. } => st.bind_events.push(line.clone()),
             E::Done => {
                 if st.watch {
                     for l in st.batch.drain(..) {
@@ -376,6 +382,18 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         "layout" => wm.set_layout(num(a(1))?, a(2).ok_or("missing layout")?.clone()),
         "bind-button" => wm.bind_button(num(a(1))?, num(a(2))?, num(a(3))?, a(4).ok_or("missing action")?.clone()),
         "mods" => wm.test_mods(num(a(1))?),
+        "try-bind" => {
+            let (mods, sym, code) = parse_keys(a(1).ok_or("missing keys")?).ok_or("bad keys")?;
+            let flags: u32 = a(2).map_or(Ok(0), |_| num(a(2)))?;
+            wm.bind(1, mods, sym, code);
+            wm.set_bind_flags(1, flags);
+            wm.test_key(mods, sym, code);
+            queue.roundtrip(&mut st).map_err(|e| e.to_string())?;
+            for l in &st.bind_events {
+                println!("{l}");
+            }
+        }
+        "maximize" => wm.set_maximized(num(a(1))?, num(a(2))?),
         "key" => {
             let (mods, sym, code) = parse_keys(a(1).ok_or("missing keys")?).ok_or("bad keys")?;
             wm.test_key(mods, sym, code);

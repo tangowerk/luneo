@@ -125,6 +125,9 @@ pub struct Wm {
     pub camera_dirty: bool,
     /// Keys whose press went to a binding: their release must not reach a window either.
     pub suppressed: Vec<u32>,
+    /// Keys of pressed bindings flagged release: (keycode, client, binding id); their release
+    /// sends bind_released (v5, hold-to-talk).
+    pub held_binds: Vec<(u32, crate::proto::server::luneo_wm_v1::LuneoWmV1, u32)>,
     /// A window moved or resized with the pointer (W4, grab.rs).
     pub drag: Option<crate::grab::WinDrag>,
     /// The window a drag holds: relayout leaves it where the pointer puts it.
@@ -221,6 +224,7 @@ impl Wm {
             focus_dirty: false,
             camera_dirty: false,
             suppressed: Vec::new(),
+            held_binds: Vec::new(),
             drag: None,
             held: None,
             test_mods: 0,

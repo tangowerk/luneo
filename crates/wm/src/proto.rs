@@ -37,6 +37,8 @@ pub struct Bind {
     /// Locks the session (set_bind_flags, luneod's binds only): with `always`, shortcut
     /// inhibitors are honoured (constraints.rs).
     pub lock: bool,
+    /// The client hears bind_released when the key goes up (set_bind_flags, any client).
+    pub release: bool,
 }
 
 /// set_bind_flags: the binding works while locked.
@@ -45,6 +47,8 @@ pub const BIND_LOCKED: u32 = 1;
 pub const BIND_ALWAYS: u32 = 2;
 /// set_bind_flags: the binding locks the session.
 pub const BIND_LOCK: u32 = 4;
+/// set_bind_flags: bind_released follows when the key goes up (v5, hold-to-talk).
+pub const BIND_RELEASE: u32 = 8;
 
 pub const MOD_SHIFT: u32 = 1;
 pub const MOD_CTRL: u32 = 4;
@@ -111,6 +115,22 @@ pub fn bind_pressed(wm: &mut Wm, client: usize, id: u32) {
     if let Some(c) = wm.proto.clients.get(client) {
         c.res.bind_pressed(id);
         c.res.done();
+    }
+}
+
+/// Whether the client's binding with this id wants bind_released (flag 8, v5 clients).
+pub fn wants_release(wm: &Wm, client: usize, id: u32) -> bool {
+    wm.proto
+        .clients
+        .get(client)
+        .is_some_and(|c| c.res.version() >= 5 && c.binds.iter().any(|b| b.id == id && b.release))
+}
+
+/// The key of a pressed binding flagged release went up (the client may have unbound it since).
+pub fn bind_released(res: &LuneoWmV1, id: u32) {
+    if res.is_alive() {
+        res.bind_released(id);
+        res.done();
     }
 }
 
@@ -259,9 +279,10 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                     // One id space for key and pointer bindings: an id changing kind leaves the other.
                     c.buttons.retain(|b| b.id != id);
                     let old = c.binds.iter().find(|b| b.id == id);
-                    let (locked, always, lock) = old.map_or((false, false, false), |b| (b.locked, b.always, b.lock));
+                    let (locked, always, lock, release) =
+                        old.map_or((false, false, false, false), |b| (b.locked, b.always, b.lock, b.release));
                     c.binds.retain(|b| b.id != id);
-                    c.binds.push(Bind { id, mods, keysym, keycode, locked, always, lock });
+                    c.binds.push(Bind { id, mods, keysym, keycode, locked, always, lock, release });
                 }
             }
             R::NameIsland { island, name } => {
@@ -307,6 +328,7 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                         b.locked = luneod && flags & BIND_LOCKED != 0;
                         b.always = luneod && flags & BIND_ALWAYS != 0;
                         b.lock = luneod && flags & BIND_LOCK != 0;
+                        b.release = flags & BIND_RELEASE != 0;
                     }
                 }
                 // A lock+always binding lets inhibitors become active (constraints.rs).
@@ -331,6 +353,7 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
 
     fn destroyed(wm: &mut Wm, _client: smithay::reexports::wayland_server::backend::ClientId, resource: &LuneoWmV1, _: &()) {
         wm.proto.clients.retain(|c| c.res.id() != resource.id());
+        wm.held_binds.retain(|(_, res, _)| res.id() != resource.id());
         // luneod gone: no rescue keys known, inhibitors end (constraints.rs).
         crate::constraints::update(wm);
     }
