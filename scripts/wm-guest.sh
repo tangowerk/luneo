@@ -81,14 +81,36 @@ start_wm() {
     fi
 }
 
-stop_wm() {
-    if [ -f "$G/pid" ]; then
-        kill "$(cat "$G/pid")" 2>/dev/null || true
-        i=0
-        while kill -0 "$(cat "$G/pid")" 2>/dev/null && [ $i -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
-        rm -f "$G/pid"
-    fi
+# Every luneo-wm of this guest: the pid file's, and any other copy run from the guest folder (a
+# luneo-wm whose pid file is gone, e.g. a hung one an earlier stop gave up on).
+wm_pids() {
+    { [ -f "$G/pid" ] && cat "$G/pid"; pgrep -f "^$G/luneo-wm( |\$)" || true; } | sort -u | while read -r p; do
+        if kill -0 "$p" 2>/dev/null; then echo "$p"; fi
+    done
 }
+
+# Ends luneo-wm before its output goes: a hung luneo-wm ignores SIGTERM (its signal handler runs in
+# the stuck event loop), so after 3 s it gets SIGKILL. A window left when the output is removed
+# lands on the user's screen (a-06, 2026-12-14).
+stop_wm() {
+    pids=$(wm_pids)
+    if [ -n "$pids" ]; then
+        kill $pids 2>/dev/null || true
+        i=0
+        while [ -n "$(wm_pids)" ] && [ $i -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
+        pids=$(wm_pids)
+        if [ -n "$pids" ]; then
+            echo "luneo-wm ($pids) did not end on SIGTERM: SIGKILL" >&2
+            kill -9 $pids 2>/dev/null || true
+            i=0
+            while [ -n "$(wm_pids)" ] && [ $i -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
+        fi
+    fi
+    rm -f "$G/pid"
+}
+
+# The guest's host windows (app_id $APP_ID) as "pid address" lines.
+guest_windows() { host clients -j | jq -r '.[] | select(.class == "'$APP_ID'") | "\(.pid) \(.address)"'; }
 
 out_id() { host monitors all -j | jq '[.[] | select(.name == "'$OUT'") | .id][0] // -1'; }
 
@@ -112,8 +134,25 @@ stop_all() {
     systemctl --user stop "$UNIT" "$BUS_UNIT" 2>/dev/null || true
     rm -f "$G/wd"
     stop_wm
+    # Never remove the output while a guest window is still on it: it would move to the user's
+    # screen. Its process must go first; if it doesn't, the output stays and stop fails.
+    if [ -n "$(guest_windows)" ]; then
+        guest_windows | while read -r p _; do
+            [ "$(readlink "/proc/$p/exe" 2>/dev/null)" = "$G/luneo-wm" ] && kill -9 "$p" 2>/dev/null || true
+        done
+        i=0
+        while [ -n "$(guest_windows)" ] && [ $i -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
+    fi
+    if [ -n "$(guest_windows)" ]; then
+        echo "a $APP_ID window is still open ($(guest_windows | tr '\n' ' ')): output $OUT kept, stop failed" >&2
+        exit 1
+    fi
     if host monitors all -j | grep -q "\"$OUT\""; then
         host output remove "$OUT" >/dev/null
+    fi
+    if host monitors all -j | grep -q "\"$OUT\""; then
+        echo "output $OUT is still there after removing it" >&2
+        exit 1
     fi
     # The user's session environment must still point at the user's compositor.
     if [ -f "$G/host_env" ]; then
