@@ -60,20 +60,6 @@ fn running() -> Vec<String> {
         .collect()
 }
 
-/// "0.57.2" from `Hyprland --version` ("Hyprland 0.57.2 built from branch …").
-fn hyprland_version() -> Option<String> {
-    let out = crate::spawn::command("Hyprland").arg("--version").stderr(Stdio::null()).output().ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let word = text.split_whitespace().skip_while(|w| *w != "Hyprland").nth(1)?;
-    let v = word.trim_start_matches('v').trim_end_matches(',');
-    v.chars().next()?.is_ascii_digit().then(|| v.to_string())
-}
-
-fn version_at_least(v: &str, min: (u32, u32)) -> bool {
-    let mut it = v.split(['.', '-']).map(|p| p.parse::<u32>().unwrap_or(0));
-    (it.next().unwrap_or(0), it.next().unwrap_or(0)) >= min
-}
-
 fn unit(args: &[&str]) -> String {
     crate::spawn::command("systemctl").arg("--user").args(args).stderr(Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
 }
@@ -96,20 +82,21 @@ const RIVALS: &[(&str, &str)] = &[
 /// The session `luneo doctor` runs in (B-132 N4: in Plasma it said nothing about logging in).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Session {
-    Hyprland,
-    /// luneo's own compositor (LUNEO_WM in its clients): Hyprland isn't needed there.
+    /// luneo's own compositor (LUNEO_WM in its clients): the luneo session.
     LuneoWm,
-    /// Not this shell, but a Hyprland of this user runs (ssh, `ssh -X`, a shell from elsewhere).
-    HyprlandElsewhere,
-    /// Another desktop, named by XDG_CURRENT_DESKTOP, and no Hyprland of this user runs.
+    /// Not this shell, but the user's luneo session runs (ssh, a shell from elsewhere).
+    LuneoWmElsewhere,
+    /// Hyprland: luneo ran there until 0.2; luneod ends at once there since W9.
+    Hyprland,
+    /// Another desktop, named by XDG_CURRENT_DESKTOP, and no luneo session of this user runs.
     Other(String),
     /// Nothing says which session this is (TTY, ssh, a display without XDG_CURRENT_DESKTOP).
     Unknown,
 }
 
 impl Session {
-    /// `var`: the environment; `hypr_runs`: a Hyprland instance of this user exists.
-    pub fn from_env(var: impl Fn(&str) -> Option<String>, hypr_runs: bool) -> Session {
+    /// `var`: the environment; `wm_runs`: the user's luneo-wm runs (its user unit is active).
+    pub fn from_env(var: impl Fn(&str) -> Option<String>, wm_runs: bool) -> Session {
         let get = |k: &str| var(k).filter(|v| !v.is_empty());
         if get("LUNEO_WM").is_some() {
             return Session::LuneoWm;
@@ -117,10 +104,10 @@ impl Session {
         if get("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
             return Session::Hyprland;
         }
-        if hypr_runs {
-            return Session::HyprlandElsewhere;
+        if wm_runs {
+            return Session::LuneoWmElsewhere;
         }
-        let ours = |d: &str| d.split(':').any(|p| p.eq_ignore_ascii_case("hyprland") || p.eq_ignore_ascii_case("luneo"));
+        let ours = |d: &str| d.split(':').any(|p| p.eq_ignore_ascii_case("luneo"));
         match get("XDG_CURRENT_DESKTOP") {
             Some(d) if !ours(&d) => Session::Other(d),
             _ => Session::Unknown,
@@ -128,24 +115,17 @@ impl Session {
     }
 }
 
-/// A Hyprland instance of this user: a socket dir in `$XDG_RUNTIME_DIR/hypr`.
-fn hyprland_instance() -> bool {
-    let Some(rt) = std::env::var_os("XDG_RUNTIME_DIR") else { return false };
-    std::fs::read_dir(Path::new(&rt).join("hypr")).is_ok_and(|d| d.flatten().any(|e| e.path().join(".socket.sock").exists()))
-}
-
-/// Level and detail of the session check; `installed`: Hyprland is on PATH. MISS (exit 1) only
+/// Level and detail of the session check; `installed`: luneo-wm is on PATH. MISS (exit 1) only
 /// when another desktop is positively identified; an unclear case is a warning.
 fn session_check(s: &Session, installed: bool) -> (Level, String) {
-    const PICK: &str = "log out and pick 'Hyprland' (or 'luneo') in the login manager";
+    const PICK: &str = "log out and pick 'luneo' in the login manager";
     match s {
-        Session::Hyprland => (Level::Ok, "Hyprland running".into()),
-        Session::LuneoWm => (Level::Ok, "luneo-wm running".into()),
-        Session::HyprlandElsewhere => (Level::Ok, "Hyprland runs (not in this shell)".into()),
-        Session::Other(_) if !installed => (Level::Missing, "Hyprland is not installed".into()),
-        Session::Unknown if !installed => (Level::Warn, "Hyprland is not installed".into()),
-        Session::Other(d) => (Level::Missing, format!("you are not in the luneo/Hyprland session (this is {d}): {PICK}")),
-        Session::Unknown => (Level::Warn, "no Hyprland session found here (TTY or ssh?): luneo runs once you log in with 'Hyprland' (or 'luneo') picked in the login manager".into()),
+        Session::LuneoWm => (Level::Ok, "luneo session running".into()),
+        Session::LuneoWmElsewhere => (Level::Ok, "luneo session runs (not in this shell)".into()),
+        _ if !installed => (Level::Missing, "luneo-wm is not installed (part of the luneo package)".into()),
+        Session::Hyprland => (Level::Missing, format!("you are in Hyprland; luneo runs in its own session now: {PICK}")),
+        Session::Other(d) => (Level::Missing, format!("you are not in the luneo session (this is {d}): {PICK}")),
+        Session::Unknown => (Level::Warn, format!("no luneo session found here (TTY or ssh?): luneo runs once you {PICK}")),
     }
 }
 
@@ -240,16 +220,10 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
     let opt = |b: bool| if b { Level::Ok } else { Level::Optional };
 
     // Core.
-    let session = Session::from_env(|k| std::env::var(k).ok(), hyprland_instance());
-    let hypr = session == Session::Hyprland;
-    let installed = has("Hyprland");
+    let session = Session::from_env(|k| std::env::var(k).ok(), unit(&["is-active", "luneo-wm.service"]) == "active");
+    let installed = has("luneo-wm");
     let (level, detail) = session_check(&session, installed);
-    // The package only when it is missing (in Plasma "install hyprland" would be no help).
-    push("hyprland", "Core", "Session", "the compositor luneo runs on (Hyprland or luneo-wm)", level, detail, (!installed).then_some("hyprland"));
-    if let Some(ver) = hyprland_version() {
-        let new_enough = version_at_least(&ver, (0, 55));
-        push("hyprland-version", "Core", "Hyprland version", "luneo needs the Lua config (0.55 or newer)", ok(new_enough), ver, Some("hyprland"));
-    }
+    push("session", "Core", "Session", "the luneo session (luneo-wm, luneo's own compositor)", level, detail, None);
     let enabled = unit(&["is-enabled", "luneod.service"]);
     let active = unit(&["is-active", "luneod.service"]);
     let dev = unit(&["is-active", "luneod-dev.service"]) == "active";
@@ -257,13 +231,13 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
         "luneod",
         "Core",
         "luneod service",
-        "starts luneo with the Hyprland session",
+        "starts luneo with the luneo session",
         if enabled == "enabled" || dev { Level::Ok } else { Level::Missing },
         if dev { "luneod-dev runs (development)".into() } else if enabled == "enabled" { format!("enabled, {active}") } else { "not enabled: systemctl --user enable --now luneod".into() },
         None,
     );
     // Why luneod isn't there (B-132: doctor said nothing when it mattered most).
-    if daemon.is_none() && (hypr || session == Session::LuneoWm) && !dev && enabled == "enabled" {
+    if daemon.is_none() && session == Session::LuneoWm && !dev && enabled == "enabled" {
         let why = crate::spawn::command("journalctl")
             .args(["--user", "-u", "luneod.service", "-n", "30", "-o", "cat", "--no-pager"])
             .stderr(Stdio::null())
@@ -560,37 +534,35 @@ mod tests {
     }
 
     #[test]
-    fn hyprland_versions() {
-        assert!(version_at_least("0.57.2", (0, 55)));
-        assert!(version_at_least("0.55.0", (0, 55)));
-        assert!(!version_at_least("0.54.3", (0, 55)));
-        assert!(version_at_least("1.0.0", (0, 55)));
-    }
-
-    #[test]
     fn sessions() {
-        let env = |pairs: &'static [(&'static str, &'static str)], hypr_runs: bool| {
-            Session::from_env(move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string()), hypr_runs)
+        let env = |pairs: &'static [(&'static str, &'static str)], wm_runs: bool| {
+            Session::from_env(move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string()), wm_runs)
         };
-        assert_eq!(env(&[("HYPRLAND_INSTANCE_SIGNATURE", "x"), ("WAYLAND_DISPLAY", "wayland-1")], true), Session::Hyprland);
+        assert_eq!(env(&[("LUNEO_WM", "1"), ("WAYLAND_DISPLAY", "wayland-1")], true), Session::LuneoWm);
         // luneo-wm wins even when a nested Hyprland signature leaks in.
         assert_eq!(env(&[("LUNEO_WM", "1"), ("HYPRLAND_INSTANCE_SIGNATURE", "x")], false), Session::LuneoWm);
+        let hypr = env(&[("HYPRLAND_INSTANCE_SIGNATURE", "x")], false);
+        assert_eq!(hypr, Session::Hyprland);
         let kde = env(&[("WAYLAND_DISPLAY", "wayland-0"), ("XDG_CURRENT_DESKTOP", "KDE")], false);
         assert_eq!(kde, Session::Other("KDE".into()));
-        // ssh -X while the user's Hyprland runs at the desk: no complaint.
-        assert_eq!(env(&[("DISPLAY", "localhost:10.0")], true), Session::HyprlandElsewhere);
-        assert_eq!(env(&[("XDG_CURRENT_DESKTOP", "KDE")], true), Session::HyprlandElsewhere);
+        // ssh while the user's luneo session runs at the desk: no complaint.
+        assert_eq!(env(&[("DISPLAY", "localhost:10.0")], true), Session::LuneoWmElsewhere);
+        assert_eq!(env(&[("XDG_CURRENT_DESKTOP", "KDE")], true), Session::LuneoWmElsewhere);
         // A display without a named desktop, or a TTY: unclear, only a warning.
         assert_eq!(env(&[("DISPLAY", "localhost:10.0")], false), Session::Unknown);
         assert_eq!(env(&[], false), Session::Unknown);
-        assert_eq!(env(&[("XDG_CURRENT_DESKTOP", "Hyprland")], false), Session::Unknown);
+        assert_eq!(env(&[("XDG_CURRENT_DESKTOP", "luneo")], false), Session::Unknown);
+        assert_eq!(env(&[("XDG_CURRENT_DESKTOP", "Hyprland")], false), Session::Other("Hyprland".into()));
         let (level, detail) = session_check(&kde, true);
         assert_eq!(level, Level::Missing);
-        assert!(detail.contains("not in the luneo/Hyprland session (this is KDE)"), "{detail}");
+        assert!(detail.contains("not in the luneo session (this is KDE)"), "{detail}");
+        let (level, detail) = session_check(&hypr, true);
+        assert_eq!(level, Level::Missing);
+        assert!(detail.contains("you are in Hyprland") && detail.contains("pick 'luneo'"), "{detail}");
         assert_eq!(session_check(&Session::Unknown, true).0, Level::Warn);
-        assert_eq!(session_check(&Session::HyprlandElsewhere, true).0, Level::Ok);
+        assert_eq!(session_check(&Session::LuneoWmElsewhere, true).0, Level::Ok);
         assert_eq!(session_check(&Session::LuneoWm, false).0, Level::Ok);
-        assert_eq!(session_check(&Session::Other("KDE".into()), false).1, "Hyprland is not installed");
+        assert!(session_check(&Session::Other("KDE".into()), false).1.starts_with("luneo-wm is not installed"));
     }
 
     #[test]
