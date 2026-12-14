@@ -871,28 +871,15 @@ fn pick_sender(cands: &[Cand], mut pid: Option<u32>, names: &[String]) -> Option
 /// the desktop entry or app name.
 fn focus_sender(app: &mut App, n: &Notif) -> Result<(), String> {
     let names: Vec<String> = [n.desktop_entry.clone(), Some(n.app.clone())].into_iter().flatten().map(|s| s.to_lowercase()).collect();
-    if crate::wmc::on(app) {
-        let st = &app.core.wm;
-        let rank = |id: u32| st.recent.iter().position(|r| *r == id).map_or(i64::MAX, |p| p as i64);
-        let cands: Vec<Cand> =
-            st.windows.iter().map(|w| Cand { addr: w.id.to_string(), pid: w.pid as i64, class: w.app_id.clone(), rank: rank(w.id) }).collect();
-        let id: u32 = pick_sender(&cands, n.pid, &names).ok_or("sender window not found")?.parse().map_err(|_| "bad window id")?;
-        crate::wmc::focus_window(app, id);
-        return Ok(());
-    }
-    let h = app.core.hypr.as_ref().filter(|h| h.connected).ok_or("no Hyprland connection")?;
-    let cands: Vec<Cand> = h
-        .clients()?
-        .into_iter()
-        .filter(|c| c.mapped)
-        .map(|c| Cand { addr: c.address, pid: c.pid, class: c.class, rank: c.focus_history })
-        .collect();
-    let addr = pick_sender(&cands, n.pid, &names).ok_or("sender window not found")?;
-    let hex = addr.trim_start_matches("0x");
-    h.dispatch(&format!("hl.dsp.focus({{ window = \"address:0x{hex}\" }})"))
+    let st = &app.core.wm;
+    let rank = |id: u32| st.recent.iter().position(|r| *r == id).map_or(i64::MAX, |p| p as i64);
+    let cands: Vec<Cand> =
+        st.windows.iter().map(|w| Cand { addr: w.id.to_string(), pid: w.pid as i64, class: w.app_id.clone(), rank: rank(w.id) }).collect();
+    let id: u32 = pick_sender(&cands, n.pid, &names).ok_or("sender window not found")?.parse().map_err(|_| "bad window id")?;
+    crate::wmc::focus_window(app, id);
+    Ok(())
 }
 
-/// Is the focused window fullscreen?
 /// Why a notification of `app_name` got no toast (for notify:send's reply).
 pub fn quiet_reason(app: &App, app_name: &str, summary: &str, level: Level) -> &'static str {
     let cfg = &app.core.config.notify;
@@ -919,17 +906,10 @@ pub fn quiet_reason(app: &App, app_name: &str, summary: &str, level: Level) -> &
     }
 }
 
+/// Is the focused window fullscreen?
 fn fullscreen(app: &App) -> bool {
-    if crate::wmc::on(app) {
-        let st = &app.core.wm;
-        return st.windows.iter().any(|w| w.id == st.focus.0 && w.fullscreen);
-    }
-    let Some(h) = app.core.hypr.as_ref().filter(|h| h.connected) else { return false };
-    h.request("j/activewindow")
-        .ok()
-        .and_then(|r| serde_json::from_str::<serde_json::Value>(&r).ok())
-        .and_then(|v| v.get("fullscreen").and_then(|f| f.as_i64()))
-        .is_some_and(|f| f > 0)
+    let st = &app.core.wm;
+    st.windows.iter().any(|w| w.id == st.focus.0 && w.fullscreen)
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -1012,20 +1012,16 @@ fn show_text(app: &mut App) {
     show(app, &t, None);
 }
 
-/// Whether Hyprland reports `keysym` as held (an eval that fails on purpose while it is).
-fn key_down(app: &App, keysym: &str) -> bool {
-    let Some(h) = app.core.hypr.as_ref() else { return false };
-    let lua = format!("if hl.is_key_down({}) then error(\"luneo-key-down\") end", crate::hypr::lua_str(keysym));
-    h.request(&format!("eval {lua}")).is_ok_and(|r| r.contains("luneo-key-down"))
+/// Whether `keysym` is held. luneo-wm has no key-state query for luneod yet (B-155): a held
+/// recording ends by its bind's release instead, so this is never asked there.
+fn key_down(_app: &App, _keysym: &str) -> bool {
+    false
 }
 
-const MODIFIERS: [&str; 8] = ["Super_L", "Super_R", "Control_L", "Control_R", "Alt_L", "Alt_R", "Shift_L", "Shift_R"];
-
-fn mods_held(app: &App) -> bool {
-    let Some(h) = app.core.hypr.as_ref() else { return false };
-    let cond: Vec<String> = MODIFIERS.iter().map(|m| format!("hl.is_key_down(\"{m}\")")).collect();
-    let lua = format!("if {} then error(\"luneo-key-down\") end", cond.join(" or "));
-    h.request(&format!("eval {lua}")).is_ok_and(|r| r.contains("luneo-key-down"))
+/// Whether a modifier is held (typed keys would trigger the user's binds). Not known on luneo-wm
+/// yet (B-155, see [`key_down`]).
+fn mods_held(_app: &App) -> bool {
+    false
 }
 
 /// Runs `f` once no modifier is held (typed keys would otherwise trigger the user's binds).

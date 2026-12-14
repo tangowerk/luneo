@@ -202,11 +202,7 @@ fn fire(app: &mut App, which: Which) {
 }
 
 fn dpms(app: &mut App, on: bool) -> Result<(), String> {
-    if crate::wmc::on(app) {
-        return crate::outpower::set(app, on);
-    }
-    let h = app.core.hypr.as_ref().ok_or("no Hyprland")?;
-    h.dispatch(&format!("hl.dsp.dpms({{ action = \"{}\" }})", if on { "on" } else { "off" }))
+    crate::outpower::set(app, on)
 }
 
 fn screens_off(app: &mut App) {
