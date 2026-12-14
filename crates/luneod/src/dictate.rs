@@ -180,8 +180,9 @@ struct Rec {
     mode: Mode,
     /// Keysym watched in `Mode::Hold`.
     hold: Option<String>,
-    /// The held key's release comes as an event (luneo-wm `bind_released`), not by polling.
-    key_event: bool,
+    /// luneo-wm: the id of the bind whose key is held; its `bind_released` ends the recording
+    /// (no polling). Matched against this id, not the live bind map (a re-sync may change it).
+    key_bind: Option<u32>,
     dest: Dest,
     tick: Option<RegistrationToken>,
     /// Level last drawn (OSD redraws only on visible changes).
@@ -241,6 +242,8 @@ pub struct State {
     focus_pending: bool,
     /// Recording whose text went into the open panel (sent at its end, [dictation] send).
     panel_rec: Option<u64>,
+    /// A held recording that lost its key's release (`hold_lost`): its parts are thrown away.
+    discarded: Option<u64>,
     /// Since when typing waits for the modifiers (logged once per wait).
     mods_wait: Option<Instant>,
     /// When typing goes ahead even with a modifier held (set once recording ended).
@@ -412,7 +415,7 @@ pub fn start(app: &mut App, hold: Option<String>, ai: bool) -> Result<String, St
         started: Instant::now(),
         mode,
         hold,
-        key_event: false,
+        key_bind: None,
         dest,
         tick: None,
         shown: 0,
@@ -675,13 +678,20 @@ fn tick(app: &mut App) {
         let b = r.buf.borrow();
         (b.level_db, b.pcm.len(), b.last_voice, b.voiced)
     };
-    if elapsed >= Duration::from_secs(cfg.max_s.max(1) as u64) {
+    let key_bind = app.core.dictate.rec.as_ref().and_then(|r| r.key_bind).filter(|_| mode == Mode::Hold);
+    let over_max = elapsed >= Duration::from_secs(cfg.max_s.max(1) as u64);
+    if let Some(id) = key_bind
+        && let Some(why) = hold_lost(over_max, crate::lock::is_locked(app), crate::wmc::on(app), crate::wmc::is_dictation_bind(app, id))
+    {
+        discard(app, why);
+        return;
+    }
+    if over_max {
         stop(app);
         return;
     }
-    let by_event = app.core.dictate.rec.as_ref().is_some_and(|r| r.key_event);
     if mode == Mode::Hold
-        && !by_event
+        && key_bind.is_none()
         && let Some(key) = hold
         && !key_down(app, &key)
         && key_up(app, elapsed, &cfg)
@@ -761,21 +771,56 @@ fn key_up(app: &mut App, held: Duration, cfg: &crate::config::DictationCfg) -> b
     }
 }
 
-/// luneo-wm (v5): the recording a release-flagged bind just started hears its key going up as an
-/// event (`key_released`); the tick no longer asks for it. False when no held recording runs.
-pub fn hold_by_event(app: &mut App) -> bool {
+/// luneo-wm (v5): the recording bind `id` just started hears its key going up as an event
+/// (`key_released` with that id); the tick no longer asks for it. False when no held recording runs.
+pub fn hold_by_event(app: &mut App, id: u32) -> bool {
     match app.core.dictate.rec.as_mut() {
         Some(r) if r.mode == Mode::Hold => {
-            r.key_event = true;
+            r.key_bind = Some(id);
             true
         }
         _ => false,
     }
 }
 
-/// luneo-wm's `bind_released` of the dictation bind: tap or hold by how long it was held.
-pub fn key_released(app: &mut App) {
-    let Some(r) = app.core.dictate.rec.as_ref().filter(|r| r.mode == Mode::Hold && r.key_event) else { return };
+/// Whether bind `id`'s release ends the recording: a held one started by that very bind.
+fn release_matches(mode: Mode, key_bind: Option<u32>, id: u32) -> bool {
+    mode == Mode::Hold && key_bind == Some(id)
+}
+
+/// Why a recording held by event must end without its release: it reached `max_s`, the session
+/// locked, luneo-wm went away, or its bind is no longer a dictation bind (a re-sync dropped or
+/// changed it). The release would never come or can't be trusted, so nothing is transcribed.
+fn hold_lost(over_max: bool, locked: bool, wm: bool, bind_ok: bool) -> Option<&'static str> {
+    if over_max {
+        Some("the key was held longer than [dictation] max_s")
+    } else if locked {
+        Some("the session locked")
+    } else if !wm {
+        Some("luneo-wm went away")
+    } else if !bind_ok {
+        Some("its key binding changed")
+    } else {
+        None
+    }
+}
+
+/// Ends a held recording that lost its release: cancelled, and parts already sent are thrown
+/// away when they come back (nothing is typed).
+fn discard(app: &mut App, why: &str) {
+    let id = app.core.dictate.rec.as_ref().map(|r| r.id);
+    eprintln!("luneod: dictation discarded: {why}");
+    cancel(app);
+    let s = &mut app.core.dictate;
+    s.discarded = id;
+    s.out.retain(|(_, _, r)| r.is_none() || *r != id);
+    show(app, "Dictation discarded", None);
+}
+
+/// luneo-wm's `bind_released` of bind `id`: ends the recording that bind started, tap or hold by
+/// how long it was held.
+pub fn key_released(app: &mut App, id: u32) {
+    let Some(r) = app.core.dictate.rec.as_ref().filter(|r| release_matches(r.mode, r.key_bind, id)) else { return };
     let held = r.started.elapsed();
     let cfg = app.core.config.dictation.clone();
     if !key_up(app, held, &cfg) {
@@ -1152,6 +1197,9 @@ fn part_done(app: &mut App, dest: Dest, rec: u64, last: bool, audio_ms: u64, ser
     s.busy = s.busy.saturating_sub(1);
     s.timing = Some((audio_ms, server_ms));
     eprintln!("luneod: dictation: {audio_ms} ms audio recognised in {server_ms} ms");
+    if s.discarded == Some(rec) {
+        return;
+    }
     let newest = rec == s.seq;
     let text = match res {
         Ok(t) => clean(&t, &app.core.config.dictation.replace),
@@ -1732,6 +1780,23 @@ mod tests {
         let pressed = Instant::now();
         let released = pressed + Duration::from_millis(ms);
         key_up_kind(released - pressed, &cfg)
+    }
+
+    #[test]
+    fn release_only_from_the_bind_that_started_it() {
+        assert!(release_matches(Mode::Hold, Some(4), 4));
+        assert!(!release_matches(Mode::Hold, Some(4), 5), "another bind's release (e.g. after a re-sync)");
+        assert!(!release_matches(Mode::Hold, None, 4), "polled hold");
+        assert!(!release_matches(Mode::UntilSilence, Some(4), 4), "already a tap");
+    }
+
+    #[test]
+    fn a_hold_that_loses_its_release_is_discarded() {
+        assert_eq!(hold_lost(false, false, true, true), None);
+        assert!(hold_lost(true, false, true, true).is_some_and(|w| w.contains("max_s")));
+        assert!(hold_lost(false, true, true, true).is_some_and(|w| w.contains("locked")));
+        assert!(hold_lost(false, false, false, true).is_some_and(|w| w.contains("luneo-wm")));
+        assert!(hold_lost(false, false, true, false).is_some_and(|w| w.contains("binding")));
     }
 
     #[test]

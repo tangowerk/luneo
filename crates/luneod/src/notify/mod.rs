@@ -131,6 +131,9 @@ pub struct Notif {
     pub spans: Vec<Span>,
     #[serde(skip)]
     pub pid: Option<u32>,
+    /// The D-Bus unique name that sent it (None: luneo's own): action signals go only there.
+    #[serde(skip)]
+    pub sender: Option<String>,
     /// App icon (image key; None: monogram).
     #[serde(skip)]
     pub icon: Option<u64>,
@@ -158,6 +161,7 @@ impl Notif {
             desktop_entry: None,
             spans: Vec::new(),
             pid: None,
+            sender: None,
             icon: None,
             image: None,
         }
@@ -205,6 +209,8 @@ pub struct Request {
     /// x-canonical-private-synchronous / x-dunst-stack-tag: replaces the app's notification with the same tag.
     pub tag: Option<String>,
     pub pid: Option<u32>,
+    /// The caller's D-Bus unique name (None: luneo's own notifications).
+    pub sender: Option<String>,
     /// `app_icon`: icon name, path or file:// URI.
     pub icon: String,
     pub image: Option<ImageHint>,
@@ -374,6 +380,15 @@ fn signal(app: &App, member: &str, nid: u32, arg: impl dbus::arg::Append) {
     }
 }
 
+/// A signal for the notification's sender only (destination = its unique name): an action and
+/// its activation token are the sender's business, not every client's on the bus. None when the
+/// message can't be addressed (a bad name).
+fn unicast(member: &str, nid: u32, arg: impl dbus::arg::Append, dest: &str) -> Option<Message> {
+    let mut m = Message::new_signal(PATH, IFACE, member).ok()?.append2(nid, arg);
+    m.set_destination(Some(dbus::strings::BusName::new(dest.to_string()).ok()?));
+    Some(m)
+}
+
 fn error(m: &Message, name: &str, text: &str) -> Message {
     let text = std::ffi::CString::new(text.replace('\0', "")).unwrap_or_default();
     m.error(&dbus::strings::ErrorName::new(name).expect("valid error name"), &text)
@@ -488,6 +503,7 @@ fn parse(app: &App, m: &Message) -> Result<Request, String> {
         suppress_sound: h_bool(&hints, "suppress-sound"),
         tag: h_str(&hints, "x-canonical-private-synchronous").or_else(|| h_str(&hints, "x-dunst-stack-tag")),
         pid,
+        sender: m.sender().map(|s| s.to_string()),
         icon,
         image: ["image-data", "image_data"]
             .iter()
@@ -618,6 +634,7 @@ pub fn notify(app: &mut App, mut req: Request) -> u32 {
         desktop_entry: req.desktop_entry.clone(),
         spans: if styled { spans } else { Vec::new() },
         pid: req.pid,
+        sender: req.sender.clone(),
         icon,
         image,
     };
@@ -779,13 +796,18 @@ pub fn invoke(app: &mut App, id: &str, key: &str) -> Result<(), String> {
         }
         return Ok(());
     }
-    if key != "default" || n.default_action {
+    if (key != "default" || n.default_action)
+        && let Some(dest) = n.sender.as_deref()
+    {
         // Spec 1.2: the token first, so the app can raise its window when it handles the action
-        // (luneo-wm only; luneod focuses the sender's window itself as well).
-        if let Some(t) = crate::activation::token(app) {
-            signal(app, "ActivationToken", n.nid, t);
+        // (luneo-wm only; luneod focuses the sender's window itself as well). Both only to the
+        // sender: a broadcast token would let any client on the bus take the focus with it.
+        if let Some(m) = crate::activation::token(app).and_then(|t| unicast("ActivationToken", n.nid, t, dest)) {
+            send(app, m);
         }
-        signal(app, "ActionInvoked", n.nid, key);
+        if let Some(m) = unicast("ActionInvoked", n.nid, key, dest) {
+            send(app, m);
+        }
     }
     if key == "default"
         && let Err(e) = focus_sender(app, &n)
@@ -999,6 +1021,15 @@ pub fn state(app: &App) -> serde_json::Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn action_signals_go_to_the_sender_only() {
+        let m = super::unicast("ActionInvoked", 7, "open", ":1.42").unwrap();
+        assert_eq!(m.destination().as_deref(), Some(":1.42"));
+        assert_eq!(m.member().as_deref(), Some("ActionInvoked"));
+        assert_eq!(m.get2::<u32, String>(), (Some(7), Some("open".into())));
+        assert!(super::unicast("ActionInvoked", 7, "open", "not a bus name!").is_none());
+    }
+
     #[test]
     fn clear_all_keeps_reason_dismissed() {
         let mut reasons = HashMap::new();

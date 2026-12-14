@@ -449,6 +449,11 @@ fn sync_binds(app: &mut App) {
     app.core.wm.dropped = dropped;
 }
 
+/// Whether bind `id` is (still) a push-to-talk bind registered with luneo-wm.
+pub fn is_dictation_bind(app: &App, id: u32) -> bool {
+    matches!(app.core.wm.binds.get(&id), Some(Cmd::Dictate { .. }))
+}
+
 /// Tells luneo-wm which process is the locker luneod started (0: none): only that one may lock.
 pub fn expect_locker(app: &App, pid: u32) {
     if let Some(wm) = app.core.wm.wm.as_ref().filter(|w| w.version() >= 4) {
@@ -516,7 +521,7 @@ fn run_bind(app: &mut App, id: u32, keyed: bool) {
             }
             // The key going up comes as bind_released (flag 8, v5); older luneo-wm: polled as before.
             if keyed && wm.version() >= 5 {
-                crate::dictate::hold_by_event(app);
+                crate::dictate::hold_by_event(app, id);
             }
         }
         Cmd::Swap(d) => wm.swap(d),
@@ -807,11 +812,8 @@ impl Dispatch2<Wm, App> for GlobalData {
                 st.map = open != 0;
             }
             ev::Event::BindPressed { id } => run_bind(app, id, true),
-            ev::Event::BindReleased { id } => {
-                if matches!(st.binds.get(&id), Some(Cmd::Dictate { .. })) {
-                    crate::dictate::key_released(app);
-                }
-            }
+            // Matched against the bind the recording was started by (dictate keeps its id).
+            ev::Event::BindReleased { id } => crate::dictate::key_released(app, id),
             ev::Event::Done => {
                 st.islands.sort_by_key(|i| i.index);
                 if crate::card::is_open(app) {
