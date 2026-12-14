@@ -33,9 +33,9 @@
 # LUNEO-TEST-wm-a. `luneo mcp --guest` reaches this guest when no Hyprland guest of that name runs.
 #
 # Host: the user's Hyprland (HYPRLAND_INSTANCE_SIGNATURE), or luneo-wm (LUNEO_WM set, A-13): there
-# the output is a virtual output of luneo_wm_v1 v10 (`luneo-wm msg virtual-output`, held by the
-# unit luneo-wm-guest[-NAME]-out) that takes the guest's window by its app_id; luneo-wm itself runs
-# in the unit luneo-wm-guest[-NAME]-wm. luneo-wm gives virtual outputs to luneod only (a debug host
+# the output is a virtual output of luneo_wm_v1 v10: the unit luneo-wm-guest[-NAME]-out runs
+# `luneo-wm msg virtual-output … --exec run.sh`, which holds the output and starts luneo-wm as its
+# child; only that child's window goes there (claim_process). luneo-wm gives virtual outputs to luneod only (a debug host
 # guest with LUNEO_WM_VOUT_ANY=1 to any client), and `shot` needs capture rights on the host
 # (LUNEO_WM_CAPTURE_ANY=1 there). A luneo-wm guest hosting another one:
 #   WM_ENV="LUNEO_WM_VOUT_ANY=1 LUNEO_WM_CAPTURE_ANY=1" scripts/wm-guest.sh start
@@ -65,7 +65,6 @@ else
     HOST_KIND=hypr
 fi
 OUT_UNIT=$UNIT-out
-WM_UNIT=$UNIT-wm
 # On a luneo-wm host: its windows by app_id (luneo-wm msg state).
 host_wm_windows() {
     "$BIN/luneo-wm" msg state 2>/dev/null | jq -r '.windows[]? | select(.app_id == "'$APP_ID'") | "\(.pid) \(.id)"'
@@ -110,13 +109,25 @@ start_wm() {
     fi
 }
 
-# On a luneo-wm host: luneo-wm in a unit of its own (a process started here would die with the
-# caller); the virtual output takes its window by app_id.
+# On a luneo-wm host: one unit (a process started here would die with the caller) holds the
+# virtual output and runs luneo-wm as its child; the output takes windows of that child only
+# (claim_process) and ends with it.
 start_wm_on_wm() {
     . "$G/host_env"
-    systemctl --user stop "$WM_UNIT" 2>/dev/null || true
-    systemctl --user reset-failed "$WM_UNIT" 2>/dev/null || true
-    systemd-run --user --quiet --unit="$WM_UNIT" --collect -p Restart=no -E WAYLAND_DISPLAY="$H_WD" "$G/run.sh"
+    w=$(cut -dx -f1 "$G/size"); h=$(cut -dx -f2 "$G/size")
+    systemctl --user stop "$OUT_UNIT" 2>/dev/null || true
+    systemctl --user reset-failed "$OUT_UNIT" 2>/dev/null || true
+    rm -f "$G/out-ready"
+    systemd-run --user --quiet --unit="$OUT_UNIT" --collect -p Restart=no -E WAYLAND_DISPLAY="$H_WD" \
+        "$BIN/luneo-wm" msg virtual-output "$OUT" "${w}x${h}" --app-id "$APP_ID" --ready "$G/out-ready" --exec "$G/run.sh"
+    i=0
+    while [ ! -s "$G/out-ready" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    if [ ! -s "$G/out-ready" ]; then
+        journalctl --user -u "$OUT_UNIT" --no-pager -n 5 -o cat >&2 || true
+        echo "the host luneo-wm made no virtual output $OUT (luneod's only; a debug host guest needs LUNEO_WM_VOUT_ANY=1)" >&2
+        systemctl --user stop "$OUT_UNIT" 2>/dev/null || true
+        exit 1
+    fi
     wait_wm_up
     # Its window must be on the virtual output, never in the host's world (the user's screens).
     sleep 0.3
@@ -164,7 +175,8 @@ stop_wm() {
     fi
     rm -f "$G/pid"
     if [ "$HOST_KIND" = wm ]; then
-        systemctl --user stop "$WM_UNIT" 2>/dev/null || true
+        # The holder ends with luneo-wm, its child (the virtual output goes with it).
+        systemctl --user stop "$OUT_UNIT" 2>/dev/null || true
     fi
 }
 
@@ -277,22 +289,9 @@ start)
     w=${size%x*}; h=${size#*x}
     echo "$size" > "$G/size"
     if [ "$HOST_KIND" = wm ]; then
-        # luneo-wm has no keyboard list to ask: the caller's XKB_DEFAULT_LAYOUT, else us.
+        # luneo-wm has no keyboard list to ask: the caller's XKB_DEFAULT_LAYOUT, else us. The
+        # virtual output comes with luneo-wm (start_wm_on_wm).
         layout=${XKB_DEFAULT_LAYOUT:-us}
-        # The invisible output: a virtual output held by a unit (it goes when the unit stops).
-        systemctl --user stop "$OUT_UNIT" 2>/dev/null || true
-        systemctl --user reset-failed "$OUT_UNIT" 2>/dev/null || true
-        rm -f "$G/out-ready"
-        systemd-run --user --quiet --unit="$OUT_UNIT" --collect -p Restart=no -E WAYLAND_DISPLAY="$WAYLAND_DISPLAY" \
-            "$BIN/luneo-wm" msg virtual-output "$OUT" "${w}x${h}" --app-id "$APP_ID" --ready "$G/out-ready"
-        i=0
-        while [ ! -s "$G/out-ready" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
-        if [ ! -s "$G/out-ready" ]; then
-            journalctl --user -u "$OUT_UNIT" --no-pager -n 5 -o cat >&2 || true
-            echo "the host luneo-wm made no virtual output $OUT (luneod's only; a debug host guest needs LUNEO_WM_VOUT_ANY=1)" >&2
-            systemctl --user stop "$OUT_UNIT" 2>/dev/null || true
-            exit 1
-        fi
     else
         layout=$(host devices -j | jq -r '[.keyboards[] | select(.main)][0].layout // "us"')
         # The invisible monitor, right of everything with a gap the pointer never crosses.

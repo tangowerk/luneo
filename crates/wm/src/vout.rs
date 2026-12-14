@@ -6,13 +6,18 @@
 //!   `Wm::screens`, so no camera looks at it, the pointer never reaches it, it shows no island,
 //!   and output events (connectors) don't name it. Its wl_output position lies right of every
 //!   real output (`advertise`).
-//! - A new toplevel whose app_id is the output's claim leaves `Wm::wins` at its first commit and
-//!   lives here: maximized to the output's size, never focused, in no window event, not in the
+//! - Claims (A-13 review): only processes claimed with claim_process (pid + start time) and their
+//!   descendants give windows to a virtual output, matching its app_id (empty: any). app_id alone
+//!   never moves a window: the person's own kitty would otherwise vanish there. X windows (all from
+//!   xwayland-satellite) are never taken.
+//! - Such a toplevel leaves `Wm::wins` at its first commit and lives here: maximized to the output's size, never focused, in no window event, not in the
 //!   space. Commits of its surfaces queue one frame tick (`FRAME` later): frame callbacks, then
-//!   pending captures. Nothing runs while nothing draws.
+//!   pending captures; they never repaint the real outputs. Nothing runs while nothing draws.
+//!   Its popups are dismissed (new and grabs): they could take the person's keyboard and pointer.
 //! - Nothing is rendered except for screen capture (capture.rs asks `elements`).
 //! - Removed (request, its client gone): its windows are asked to close and wait in `orphans`
-//!   until they do, never drawn anywhere: a test window can't land on the person's screen.
+//!   until they do, never drawn anywhere: a test window can't land on the person's screen. Its
+//!   global is disabled at once and destroyed `GLOBAL_GRACE` later (as udev's head_removed).
 //! - Layer surfaces on a virtual output are refused (new_layer_surface only takes `screens`).
 
 use std::time::Duration;
@@ -40,14 +45,20 @@ const MAX: usize = 8;
 const FRAME: Duration = Duration::from_micros(16_667);
 /// Gap between the real outputs and the virtual ones in the wl_output layout.
 const GAP: i32 = 2000;
+/// At most this many claimed processes per output.
+const MAX_CLAIMS: usize = 16;
+/// How long a removed output's global stays (disabled) before it is destroyed.
+const GLOBAL_GRACE: Duration = Duration::from_secs(5);
 
 pub struct VOut {
     pub output: Output,
     global: Option<GlobalId>,
     /// The luneo_wm_v1 object that created it.
     owner: ObjectId,
-    /// New toplevels with this app_id go here (empty: none).
+    /// New toplevels of claimed processes with this app_id go here (empty: any app_id).
     app_id: String,
+    /// Claimed processes: pid and start time (/proc stat field 22).
+    claims: Vec<(i32, u64)>,
     pub windows: Vec<Window>,
 }
 
@@ -105,7 +116,14 @@ pub fn create(wm: &mut Wm, owner: ObjectId, name: &str, width: i32, height: i32,
     output.set_preferred(mode);
     let global = Some(output.create_global::<Wm>(&wm.dh));
     eprintln!("luneo-wm: virtual output {name} {width}x{height} at scale {scale} (windows: app_id {app_id:?})");
-    wm.vouts.outs.push(VOut { output, global, owner, app_id: app_id.to_string(), windows: Vec::new() });
+    wm.vouts.outs.push(VOut {
+        output,
+        global,
+        owner,
+        app_id: app_id.to_string(),
+        claims: Vec::new(),
+        windows: Vec::new(),
+    });
     crate::screens::advertise(wm);
 }
 
@@ -116,6 +134,55 @@ pub fn remove(wm: &mut Wm, owner: &ObjectId, name: &str) {
         Some(_) => eprintln!("luneo-wm: remove_virtual_output {name}: another client's; ignored"),
         None => eprintln!("luneo-wm: remove_virtual_output: no virtual output {name:?}"),
     }
+}
+
+/// claim_process: windows of `pid` and its descendants go to virtual output `name` (its creator's).
+pub fn claim_process(wm: &mut Wm, owner: &ObjectId, name: &str, pid: i32) {
+    let Some(v) = wm.vouts.outs.iter_mut().find(|v| v.output.name() == name && v.owner == *owner) else {
+        eprintln!("luneo-wm: claim_process: no virtual output {name:?} of this client; ignored");
+        return;
+    };
+    let Some((_, start)) = (pid > 0).then(|| proc_stat(pid)).flatten() else {
+        eprintln!("luneo-wm: claim_process {name}: no process {pid}; ignored");
+        return;
+    };
+    if v.claims.len() >= MAX_CLAIMS {
+        eprintln!("luneo-wm: claim_process {name}: {MAX_CLAIMS} claims already; ignored");
+        return;
+    }
+    if !v.claims.contains(&(pid, start)) {
+        v.claims.push((pid, start));
+    }
+    eprintln!("luneo-wm: virtual output {name} takes windows of process {pid} and its children");
+}
+
+/// Parent pid and start time from a /proc/<pid>/stat line (the name may hold spaces and parens).
+pub fn parse_stat(stat: &str) -> Option<(i32, u64)> {
+    let rest = &stat[stat.rfind(')')? + 1..];
+    let f: Vec<&str> = rest.split_whitespace().collect();
+    // f[0] is field 3 (state): ppid is field 4, starttime field 22.
+    Some((f.get(1)?.parse().ok()?, f.get(19)?.parse().ok()?))
+}
+
+fn proc_stat(pid: i32) -> Option<(i32, u64)> {
+    parse_stat(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
+}
+
+/// Whether `pid` is one of `claims` or descends from one (parent chain, at most 64 steps).
+/// `stat` gives a process's parent and start time.
+pub fn descends(pid: i32, claims: &[(i32, u64)], stat: impl Fn(i32) -> Option<(i32, u64)>) -> bool {
+    let mut p = pid;
+    for _ in 0..64 {
+        if p <= 1 {
+            return false;
+        }
+        let Some((ppid, start)) = stat(p) else { return false };
+        if claims.contains(&(p, start)) {
+            return true;
+        }
+        p = ppid;
+    }
+    false
 }
 
 /// The client (its luneo_wm_v1) went away: its virtual outputs go with it.
@@ -136,14 +203,26 @@ fn drop_at(wm: &mut Wm, i: usize) {
         wm.vouts.orphans.push(w);
     }
     if let Some(g) = v.global.take() {
-        wm.dh.remove_global::<Wm>(g);
+        // Disabled now, destroyed a little later: clients bound to it see it go first.
+        wm.dh.disable_global::<Wm>(g.clone());
+        let dh = wm.dh.clone();
+        let _ = wm.handle.insert_source(Timer::from_duration(GLOBAL_GRACE), move |_, _, _| {
+            dh.remove_global::<Wm>(g.clone());
+            TimeoutAction::Drop
+        });
     }
 }
 
-/// A new toplevel's first commit (still in `wins`, not placed): when a virtual output claims its
-/// app_id it moves there and gets its configure. True when it was taken.
+/// A new toplevel's first commit (still in `wins`, not placed): when its process is claimed by a
+/// virtual output (and the app_id matches) it moves there and gets its configure. True when taken.
 pub fn claim(wm: &mut Wm, window: &Window) -> bool {
-    if wm.vouts.outs.iter().all(|v| v.app_id.is_empty()) {
+    if wm.vouts.outs.iter().all(|v| v.claims.is_empty()) {
+        return false;
+    }
+    let Some(pos) = wm.wins.iter().position(|w| &w.window == window && !w.placed) else { return false };
+    let client_pid = wm.wins[pos].client_pid;
+    // X windows all come from xwayland-satellite (luneo-wm's child): never claimed.
+    if client_pid <= 0 || crate::xwayland::satellite_pid(&wm.xwayland).is_some_and(|s| s as i32 == client_pid) {
         return false;
     }
     let Some(toplevel) = window.toplevel().cloned() else { return false };
@@ -151,8 +230,11 @@ pub fn claim(wm: &mut Wm, window: &Window) -> bool {
         s.data_map.get::<XdgToplevelSurfaceData>().and_then(|d| d.lock().unwrap().app_id.clone())
     })
     .unwrap_or_default();
-    let Some(i) = wm.vouts.outs.iter().position(|v| !v.app_id.is_empty() && v.app_id == app_id) else { return false };
-    let Some(pos) = wm.wins.iter().position(|w| &w.window == window && !w.placed) else { return false };
+    let Some(i) = wm.vouts.outs.iter().position(|v| {
+        !v.claims.is_empty() && (v.app_id.is_empty() || v.app_id == app_id) && descends(client_pid, &v.claims, proc_stat)
+    }) else {
+        return false;
+    };
     let win = wm.wins.remove(pos);
     wm.space.unmap_elem(&win.window);
     let output = wm.vouts.outs[i].output.clone();
@@ -196,6 +278,12 @@ pub fn committed(wm: &mut Wm, root: &WlSurface) {
     } else if let Some(w) = wm.vouts.orphans.iter().find(|w| is(w)) {
         w.on_commit();
     }
+}
+
+/// Whether a root surface is a window of a virtual output (or an orphan of a removed one).
+pub fn owns(wm: &Wm, root: &WlSurface) -> bool {
+    let is = |w: &Window| w.toplevel().is_some_and(|t| t.wl_surface() == root);
+    wm.vouts.outs.iter().flat_map(|v| v.windows.iter()).chain(wm.vouts.orphans.iter()).any(is)
 }
 
 /// A toplevel went away: true when it was one of ours (or an orphan).
@@ -284,6 +372,32 @@ mod tests {
         assert!(check("LUNEO-TEST-x", 1600, 8193, 0, false).is_err());
         assert!(check("LUNEO-TEST-x", 1600, 900, 0, true).is_err());
         assert!(check("LUNEO-TEST-x", 1600, 900, MAX, false).is_err());
+    }
+
+    #[test]
+    fn stat_lines() {
+        let line = "1234 (we ird) name) S 77 1234 1234 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 98765 1000 10";
+        assert_eq!(parse_stat(line), Some((77, 98765)));
+        assert_eq!(parse_stat("garbage"), None);
+    }
+
+    #[test]
+    fn claims_reach_descendants_only() {
+        // 10 (start 5) → 20 → 30; 40 is elsewhere (parent 1).
+        let tree = |p: i32| match p {
+            10 => Some((1, 5)),
+            20 => Some((10, 6)),
+            30 => Some((20, 7)),
+            40 => Some((1, 8)),
+            _ => None,
+        };
+        let claims = [(10, 5)];
+        assert!(descends(10, &claims, tree));
+        assert!(descends(30, &claims, tree));
+        assert!(!descends(40, &claims, tree));
+        // pid 10 reused by another process (other start time): not claimed.
+        assert!(!descends(30, &[(10, 4)], tree));
+        assert!(!descends(1, &claims, tree));
     }
 
     #[test]

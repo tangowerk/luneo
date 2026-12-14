@@ -411,16 +411,15 @@ impl CompositorHandler for Wm {
 
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
+        let mut root = surface.clone();
+        while let Some(parent) = get_parent(&root) {
+            root = parent;
+        }
         if !is_sync_subsurface(surface) {
-            let mut root = surface.clone();
-            while let Some(parent) = get_parent(&root) {
-                root = parent;
-            }
             // Minimized windows commit too (A-10): `wins`, not the space.
             if let Some(w) = self.wins.iter().find(|w| w.window.toplevel().is_some_and(|t| *t.wl_surface() == root)) {
                 w.window.on_commit();
             } else {
-                // A window on a virtual output (A-13).
                 crate::vout::committed(self, &root);
             }
         }
@@ -439,7 +438,11 @@ impl CompositorHandler for Wm {
                 }
             }
         }
-        self.schedule_redraw();
+        // A window of a virtual output (A-13) repaints no real output (also its first commit, when
+        // it just went there).
+        if !crate::vout::owns(self, &root) {
+            self.schedule_redraw();
+        }
     }
 }
 
@@ -826,9 +829,11 @@ impl XdgShellHandler for Wm {
 
 impl Wm {
     /// Whether a popup belongs to a minimized window (its root surface is one).
+    /// Also a window of a virtual output (A-13 review): its menus could take the person's keyboard
+    /// and pointer, so they are dismissed like a minimized window's.
     fn popup_of_minimized(&self, popup: &PopupSurface) -> bool {
         let Ok(root) = find_popup_root_surface(&PopupKind::Xdg(popup.clone())) else { return false };
-        self.wins.iter().any(|w| w.minimized && w.surface().as_ref() == Some(&root))
+        self.wins.iter().any(|w| w.minimized && w.surface().as_ref() == Some(&root)) || crate::vout::owns(self, &root)
     }
 
     /// A client's move/resize request names the press of a button still held on its window (a

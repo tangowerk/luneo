@@ -61,10 +61,11 @@ const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
   focus-quiet ID        focus as an agent (no flight when on screen, tokens stay good)
                         (minimize, geometry, where, focus-quiet: luneod's only, or any client in a
                         debug test guest with its windows switch, scripts/wm-guest.sh)
-  virtual-output NAME WxH [--scale S] [--app-id A] [--ready FILE]
-                        an output nobody sees (NAME: LUNEO-TEST-…), windows with app_id A on it;
-                        held until this client ends (kill it to remove the output); --ready
-                        writes NAME to FILE once it exists (luneod's only, or any client in a debug
+  virtual-output NAME WxH [--scale S] [--app-id A] [--ready FILE] [--pid P]… [--exec CMD…]
+                        an output nobody sees (NAME: LUNEO-TEST-…); windows of process P (and its
+                        children) or of CMD (run as a child, the output ends with it) go there,
+                        with app_id A only if given; held until this client ends (kill it to
+                        remove the output); --ready writes NAME to FILE once it exists (luneod's only, or any client in a debug
                         test guest with its virtual-output switch, scripts/wm-guest.sh)
   capture [--key 'SUPER + 1'] [--cancel MS]  wait for the next key combination (capture_next_key):
                         print it as JSON (keysym 0: none came in 10 s, or a lock); --key sends it
@@ -555,13 +556,19 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             let size = a(2).ok_or("missing size WxH")?;
             let (w, h) = size.split_once('x').ok_or("size: WxH")?;
             let (w, h): (i32, i32) = (w.parse().map_err(|_| "bad width")?, h.parse().map_err(|_| "bad height")?);
-            let (mut scale, mut app_id, mut ready) = (1.0f64, String::new(), None);
+            let (mut scale, mut app_id, mut ready, mut pids, mut exec) = (1.0f64, String::new(), None, Vec::new(), None);
             let mut i = 3;
             while let Some(arg) = a(i) {
                 match arg.as_str() {
                     "--scale" => scale = num(a(i + 1))?,
                     "--app-id" => app_id = a(i + 1).ok_or("missing app_id")?.clone(),
                     "--ready" => ready = Some(a(i + 1).ok_or("missing file")?.clone()),
+                    "--pid" => pids.push(num::<i32>(a(i + 1))?),
+                    "--exec" => {
+                        exec = Some(args[i + 1..].to_vec()).filter(|c| !c.is_empty());
+                        exec.as_ref().ok_or("--exec: missing command")?;
+                        break;
+                    }
                     other => return Err(format!("unknown argument {other}")),
                 }
                 i += 2;
@@ -573,9 +580,28 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             if !st.wl_outputs.iter().any(|o| o.2 == name) {
                 return Err(format!("no output {name} came (luneod's only, or a debug test guest with its virtual-output switch; see luneo-wm's log)"));
             }
+            // Windows only of the processes named, or of the command run below (this process's child).
+            if exec.is_some() {
+                pids.push(std::process::id() as i32);
+            }
+            for p in &pids {
+                wm.claim_process(name.clone(), *p);
+            }
+            queue.roundtrip(&mut st).map_err(|e| e.to_string())?;
             println!("{{\"output\":{}}}", esc(&name));
             if let Some(f) = ready {
                 std::fs::write(&f, format!("{name}\n")).map_err(|e| format!("{f}: {e}"))?;
+            }
+            if let Some(cmd) = exec {
+                let mut child = std::process::Command::new(&cmd[0])
+                    .args(&cmd[1..])
+                    .spawn()
+                    .map_err(|e| format!("{}: {e}", cmd[0]))?;
+                // Its end ends the output (this process exits with its status).
+                std::thread::spawn(move || {
+                    let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(1);
+                    std::process::exit(code);
+                });
             }
             // The output lasts while this client is connected: hold it until killed or luneo-wm ends.
             loop {

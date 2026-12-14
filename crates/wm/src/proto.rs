@@ -491,8 +491,7 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                 crate::vout::create(wm, resource.id(), &name, width, height, scale, &app_id);
             }
             R::RemoveVirtualOutput { name } => crate::vout::remove(wm, &resource.id(), &name),
-            // Not yet (A-13 review).
-            R::ClaimProcess { .. } => {}
+            R::ClaimProcess { name, pid } => crate::vout::claim_process(wm, &resource.id(), &name, pid),
             R::Unbind { id } => {
                 if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {
                     c.binds.retain(|b| b.id != id);
