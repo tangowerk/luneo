@@ -367,6 +367,10 @@ fn handle_line(app: &mut App, client: u64, line: &str) -> Option<Response> {
         crate::agents::permission(app, client, id, req.params);
         return None;
     }
+    if req.method == method::TEST_OUTPUT {
+        crate::capture::testwm::ipc(app, client, id, req.params);
+        return None;
+    }
     if req.method == method::MCP_CALL {
         let r = crate::ai::mcp::call(app, client, id, req.params)?;
         return Some(match r {

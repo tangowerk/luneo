@@ -48,6 +48,11 @@ pub mod method {
     /// "tool_name","tool_input","cwd"}` → `{"behavior": "allow"|"deny"|null, "message"?}`; the
     /// reply waits until the user answers in the panel (null: answered elsewhere or gone).
     pub const AGENT_PERMISSION: &str = "agent.permission";
+    /// luneo-wm's virtual test outputs (`luneo test-output`, B-11): `{"action":"create","name",
+    /// "width","height","scale"?,"app_id"?,"pids"?,"claim_self"?}` → `{"output",…}` once it exists;
+    /// it lasts as long as the connection. `{"action":"shot","name","file"}` writes a PNG of a
+    /// test output → `{"file","width","height"}`.
+    pub const TEST_OUTPUT: &str = "test_output";
 }
 
 /// Error codes in replies.

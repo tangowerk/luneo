@@ -13,6 +13,7 @@ pub mod convert;
 pub mod launch;
 pub mod preview;
 pub mod testmon;
+pub mod testwm;
 pub mod control;
 pub mod edit;
 pub mod out;

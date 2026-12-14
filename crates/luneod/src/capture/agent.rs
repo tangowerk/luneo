@@ -406,7 +406,8 @@ fn capture(app: &mut App, a: Args, reply: Reply) {
     match target.as_str() {
         "monitor" => {
             let name = a.output.clone().or_else(|| super::focused_output(app));
-            let Some(o) = name.and_then(|n| outs.iter().find(|o| o.name == n).cloned()) else {
+            // luneo-wm's virtual test outputs lie outside the screen layout.
+            let Some(o) = name.and_then(|n| outs.iter().find(|o| o.name == n).cloned().or_else(|| super::testwm::out(app, &n))) else {
                 return reply(app, Err("no such output".into()));
             };
             let what = format!("monitor {} at {},{} ({}x{} logical, scale {})", o.name, o.x, o.y, o.w, o.h, o.scale);
@@ -538,6 +539,7 @@ pub(super) fn hand_out(app: &mut App, s: Shot, what: String, map: Map, reply: Re
     // old answer (wmc::pointer::fresh); Hyprland is asked synchronously.
     if let Src::Output(n) = &map.src
         && crate::wmc::on(app)
+        && !super::testmon::is_test(n)
         && crate::wmc::zoom(&app.core.wm) > 1.001
     {
         let n = n.clone();

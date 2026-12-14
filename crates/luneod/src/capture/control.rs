@@ -1075,6 +1075,9 @@ fn point(app: &App, a: &In, x: f64, y: f64) -> Result<(f64, f64), String> {
     let (sx, sy) = (img.map.off.0 + x * f, img.map.off.1 + y * f);
     let mut win = None;
     let origin = match &img.map.src {
+        Src::Output(n) if super::testwm::is_virtual(app, n) => {
+            return Err(format!("{n} is a luneo-wm test monitor: it takes no mouse input yet (keys neither); look with screen:capture"));
+        }
         Src::Output(n) => {
             let o = super::outputs(app).into_iter().find(|o| &o.name == n).ok_or_else(|| format!("monitor {n} is gone"))?;
             (o.x, o.y)

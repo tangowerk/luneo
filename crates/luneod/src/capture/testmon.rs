@@ -12,6 +12,9 @@
 //! (leftover after a crash). When the connection closes it waits 60 s: a new granted connection
 //! of the same agent takes it over. Windows that `exec` started there are closed on removal;
 //! other windows come floating to the user's current workspace (nothing is hidden).
+//!
+//! On luneo-wm a test monitor is a virtual output of luneo_wm_v1 v10 (`testwm`): only windows of
+//! processes `exec` started there go to it, and scripts can hold one too (`luneo test-output`).
 
 use std::time::{Duration, Instant};
 
@@ -25,7 +28,7 @@ pub const TOOL: &str = "test_monitor";
 /// Name prefix of the headless outputs.
 pub const PREFIX: &str = "LUNEO-TEST";
 /// At most this many test monitors (one per agent connection).
-const MAX: usize = 4;
+pub(super) const MAX: usize = 4;
 /// Gap between the user's layout and a test monitor, and between test monitors (logical px).
 const GAP: i64 = 2000;
 /// A closed connection's monitor waits this long for its agent to come back.
@@ -42,6 +45,22 @@ pub struct Mon {
     pub geo: Option<(i64, i64, i64, i64, f64)>,
     grace: Option<RegistrationToken>,
     applied: Option<Instant>,
+    /// luneo-wm: processes claimed for it (their windows go there), ended when it goes.
+    pub pids: Vec<u32>,
+    /// luneo-wm: held by a script's IPC connection (`luneo test-output`), not by an agent: no
+    /// grace time, untouched by grants and the kill switch.
+    pub held: bool,
+}
+
+impl Mon {
+    pub(super) fn new(name: String, owner: u64, agent: String, want: (i64, i64, f64, i64), held: bool) -> Mon {
+        Mon { name, owner: Some(owner), agent, want, geo: None, grace: None, applied: None, pids: Vec::new(), held }
+    }
+
+    /// Wanted size in px and scale.
+    pub fn size(&self) -> (i64, i64, f64) {
+        (self.want.0, self.want.1, self.want.2)
+    }
 }
 
 #[derive(Default)]
@@ -100,7 +119,7 @@ fn describe(m: &Json) -> String {
 
 /// The test monitor of a connection.
 pub fn of_client(app: &App, client: u64) -> Option<&Mon> {
-    app.cap.testmon.mons.iter().find(|m| m.owner == Some(client))
+    app.cap.testmon.mons.iter().find(|m| m.owner == Some(client) && !m.held)
 }
 
 pub fn call(app: &mut App, client: u64, args: Json, reply: Reply) {
@@ -113,6 +132,10 @@ pub fn call(app: &mut App, client: u64, args: Json, reply: Reply) {
                 None => Ok(("you have no test monitor".into(), Vec::new())),
             };
             reply(app, r)
+        }
+        "status" if crate::wmc::on(app) => {
+            let t = of_client(app, client).map_or_else(|| "you have no test monitor".to_string(), super::testwm::describe);
+            reply(app, Ok((t, Vec::new())))
         }
         "status" => {
             let t = of_client(app, client)
@@ -132,7 +155,7 @@ pub fn adopt(app: &mut App, client: u64) {
         return;
     }
     let Some(agent) = app.cap.agent.grants.get(&client).map(|g| g.agent.clone()) else { return };
-    let Some(i) = app.cap.testmon.mons.iter().position(|m| m.owner.is_none() && m.agent == agent) else { return };
+    let Some(i) = app.cap.testmon.mons.iter().position(|m| m.owner.is_none() && !m.held && m.agent == agent) else { return };
     if let Some(t) = app.cap.testmon.mons[i].grace.take() {
         app.handle().remove(t);
     }
@@ -159,6 +182,9 @@ fn create(app: &mut App, client: u64, args: &Json, reply: Reply) {
     let w = args["width"].as_i64().unwrap_or(1920).clamp(320, 7680);
     let h = args["height"].as_i64().unwrap_or(1080).clamp(240, 4320);
     let scale = args["scale"].as_f64().unwrap_or(1.0).clamp(0.5, 3.0);
+    if crate::wmc::on(app) {
+        return super::testwm::create(app, client, (w, h, scale), reply);
+    }
     let mons = match monitors(app) {
         Ok(m) => m,
         Err(e) => return reply(app, Err(e)),
@@ -167,7 +193,7 @@ fn create(app: &mut App, client: u64, args: &Json, reply: Reply) {
     let name = match of_client(app, client) {
         Some(m) => m.name.clone(),
         None => {
-            if app.cap.testmon.mons.len() >= MAX {
+            if agent_mons(app) >= MAX {
                 return reply(app, Err(format!("all {MAX} test monitors are in use by other agents")));
             }
             let Some(n) = (1..=MAX)
@@ -194,7 +220,7 @@ fn create(app: &mut App, client: u64, args: &Json, reply: Reply) {
     let want = (w, h, scale, x);
     match app.cap.testmon.mons.iter_mut().find(|m| m.name == name) {
         Some(m) => m.want = want,
-        None => app.cap.testmon.mons.push(Mon { name: name.clone(), owner: Some(client), agent, want, geo: None, grace: None, applied: None }),
+        None => app.cap.testmon.mons.push(Mon::new(name.clone(), client, agent, want, false)),
     }
     if let Err(e) = apply(app, &name) {
         return reply(app, Err(e));
@@ -301,11 +327,23 @@ pub fn monitors_changed(app: &mut App) {
 /// Removes a test monitor: windows `exec` started there are closed, others come floating to
 /// the user's current workspace.
 pub fn remove(app: &mut App, name: &str) -> Result<(), String> {
+    let mut pids = Vec::new();
     if let Some(i) = app.cap.testmon.mons.iter().position(|m| m.name == name) {
         let m = app.cap.testmon.mons.remove(i);
         if let Some(t) = m.grace {
             app.handle().remove(t);
         }
+        pids = m.pids;
+    }
+    if crate::wmc::on(app) {
+        // luneo-wm asks its windows to close and never shows them elsewhere; programs started
+        // there that stay are ended like on Hyprland.
+        super::testwm::remove_output(app, name);
+        pids.retain(|p| std::path::Path::new(&format!("/proc/{p}")).exists());
+        if !pids.is_empty() {
+            end_later(app, pids);
+        }
+        return Ok(());
     }
     super::preview::close(app, name);
     let Some(m) = entry(app, name) else { return Ok(()) };
@@ -378,6 +416,11 @@ fn remove_logged(app: &mut App, name: &str) {
 /// A connection closed: its monitor waits [`GRACE`] for the agent to come back.
 pub fn client_gone(app: &mut App, client: u64) {
     let Some(i) = app.cap.testmon.mons.iter().position(|m| m.owner == Some(client)) else { return };
+    // A script's output (luneo test-output) lasts exactly as long as its connection.
+    if app.cap.testmon.mons[i].held {
+        let name = app.cap.testmon.mons[i].name.clone();
+        return remove_logged(app, &name);
+    }
     app.cap.testmon.mons[i].owner = None;
     let name = app.cap.testmon.mons[i].name.clone();
     let n = name.clone();
@@ -404,7 +447,7 @@ pub fn prune(app: &mut App) {
         .testmon
         .mons
         .iter()
-        .filter(|m| m.owner.is_some_and(|c| !app.cap.agent.grants.contains_key(&c)))
+        .filter(|m| !m.held && m.owner.is_some_and(|c| !app.cap.agent.grants.contains_key(&c)))
         .map(|m| m.name.clone())
         .collect();
     for n in gone {
@@ -412,9 +455,10 @@ pub fn prune(app: &mut App) {
     }
 }
 
-/// Kill switch: every test monitor goes, also those waiting for their agent.
+/// Kill switch: every agent's test monitor goes, also those waiting for their agent (scripts'
+/// outputs on luneo-wm stay: they are no agent's).
 pub fn remove_all(app: &mut App) {
-    let all: Vec<String> = app.cap.testmon.mons.iter().map(|m| m.name.clone()).collect();
+    let all: Vec<String> = app.cap.testmon.mons.iter().filter(|m| !m.held).map(|m| m.name.clone()).collect();
     for n in all {
         remove_logged(app, &n);
     }
@@ -429,9 +473,14 @@ fn put_back(app: &App, to: (i64, i64), only_from: Option<(i64, i64)>) {
     let _ = request(app, &format!("eval hl.dispatch(hl.dsp.cursor.move({{ x = {}, y = {} }}))", to.0, to.1));
 }
 
+/// How many test monitors agents have (scripts' outputs don't count).
+pub(super) fn agent_mons(app: &App) -> usize {
+    app.cap.testmon.mons.iter().filter(|m| !m.held).count()
+}
+
 /// Whether any test monitor exists.
 pub fn any(app: &App) -> bool {
-    !app.cap.testmon.mons.is_empty()
+    agent_mons(app) > 0
 }
 
 /// Whether a global logical point lies on a test monitor.
@@ -456,7 +505,7 @@ const PARK: &str = "special:luneo-test-park";
 
 /// Programs an agent started on a removed test monitor that ignored the close: SIGTERM after
 /// 1 s, SIGKILL after 3 s (only processes still alive with the same start time).
-fn end_later(app: &mut App, pids: Vec<u32>) {
+pub(super) fn end_later(app: &mut App, pids: Vec<u32>) {
     let starts: Vec<(u32, Option<String>)> = pids.into_iter().map(|p| (p, proc_start(p))).collect();
     for (delay, sig) in [(1000u64, libc::SIGTERM), (3000, libc::SIGKILL)] {
         let starts = starts.clone();
@@ -506,6 +555,8 @@ pub fn state(app: &App) -> Json {
             "name": m.name,
             "agent": m.agent,
             "connected": m.owner.is_some(),
+            "held": m.held,
+            "pids": m.pids,
             "geometry": m.geo.map(|g| [g.0, g.1, g.2, g.3]),
             "preview": super::preview::state(app, &m.name),
         }))

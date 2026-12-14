@@ -45,7 +45,7 @@ fn placed_file() -> PathBuf {
     PathBuf::from(base).join("luneo-exec-pids")
 }
 
-fn save_placed(pids: &[u32]) {
+pub(super) fn save_placed(pids: &[u32]) {
     let text: String = pids.iter().map(|p| format!("{p}\n")).collect();
     if let Err(e) = std::fs::write(placed_file(), text) {
         eprintln!("luneod: {}: {e}", placed_file().display());
@@ -62,7 +62,7 @@ pub fn load_placed() -> Vec<u32> {
 #[derive(Default)]
 pub struct Launch {
     /// pid → exit code (None: killed by a signal) of commands started by `exec`.
-    exited: HashMap<u32, Option<i32>>,
+    pub(super) exited: HashMap<u32, Option<i32>>,
     next: u64,
     /// Start scripts of `exec` with a workspace: their windows on the test monitor are closed
     /// (not parked) when it goes.
@@ -179,7 +179,7 @@ pub(crate) fn descends(mut p: u32, root: u32) -> bool {
     false
 }
 
-fn clients(app: &App) -> Vec<Client> {
+pub(super) fn clients(app: &App) -> Vec<Client> {
     crate::wmc::any_clients(app)
 }
 
@@ -351,7 +351,7 @@ fn log_dir() -> PathBuf {
 }
 
 /// The last `n` lines of a file.
-fn remember_log(app: &mut App, pid: u32, log: &std::path::Path) {
+pub(super) fn remember_log(app: &mut App, pid: u32, log: &std::path::Path) {
     let logs = &mut app.cap.launch.logs;
     if logs.len() >= KEEP_EXITS {
         logs.clear();
@@ -368,7 +368,7 @@ pub fn log_folder() -> PathBuf {
     log_dir()
 }
 
-fn tail(path: &PathBuf, n: usize) -> String {
+pub(super) fn tail(path: &PathBuf, n: usize) -> String {
     let text = std::fs::read_to_string(path).unwrap_or_default();
     let lines: Vec<&str> = text.lines().collect();
     lines[lines.len().saturating_sub(n)..].join("\n")
@@ -510,7 +510,11 @@ fn exec_on(app: &mut App, a: Args, cmd: String, cwd: Option<PathBuf>, ws: String
     let (script, pidf, exitf) = (stem.with_extension("sh"), stem.with_extension("pid"), stem.with_extension("exit"));
     // Numbering restarts with luneod: files of an earlier run must not answer for this one.
     let _ = (std::fs::remove_file(&pidf), std::fs::remove_file(&exitf));
-    let mut sh = String::from("echo $$ > ") + &sh_quote(&pidf.to_string_lossy()) + "\n";
+    // A luneo-wm test monitor takes windows of claimed processes only: the script waits for a
+    // line on stdin, sent once luneod claimed its pid (testwm::exec).
+    let on_wm_test = crate::wmc::on(app) && super::testmon::is_test(&ws);
+    let mut sh = String::from(if on_wm_test { "read -r _go || exit 1\n" } else { "" });
+    sh += &(String::from("echo $$ > ") + &sh_quote(&pidf.to_string_lossy()) + "\n");
     if let Some(d) = &cwd {
         sh += &format!("cd {} || exit 127\n", sh_quote(&d.to_string_lossy()));
     }
@@ -532,6 +536,10 @@ fn exec_on(app: &mut App, a: Args, cmd: String, cwd: Option<PathBuf>, ws: String
     );
     if let Err(e) = std::fs::write(&script, sh) {
         return reply(app, Err(format!("{}: {e}", script.display())));
+    }
+    if on_wm_test {
+        let wait = a.wait_window.unwrap_or(true).then(|| timeout(&a));
+        return super::testwm::exec(app, super::testwm::Started { cmd, ws, script, exitf, log, wait }, reply);
     }
     let line = format!("sh {}", sh_quote(&script.to_string_lossy()));
     // luneo-wm has no exec rules: luneod starts it, and once its window is there place_on moves
