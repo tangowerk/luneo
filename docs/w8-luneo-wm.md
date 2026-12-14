@@ -465,6 +465,23 @@ new output never shares a seat with an old one's lingering clients.
   dropped, never sent to the person. A per-keyboard route (not per client) means luneod's own
   keyboard for the person's windows (typing, clipboard paste) can never be redirected by a
   forgotten state.
+- Route ack (A-16, v13): every `route_virtual_keyboard` of a v13 client is answered with
+  `keyboard_routed(keyboard, name, ok)`, in order. ok 0 (no virtual keyboard of that id of this
+  client, no virtual output of that name with a test seat, a client that may not route) also
+  *drops* the board: its keys and modifiers go nowhere until a later route is accepted or it is
+  destroyed, and a route it had before ends. Chosen over a "routed before first key" mode because
+  requests are handled in order: a client that sends the route before the keyboard's first key
+  (luneod creates the board, routes it, sends the keymap, then waits for the ack) can never have a
+  key reach `seat0`, and a refused route can't leave a board that silently types at the person.
+  Empty name: ok 1, back to `seat0` (an explicit choice, not a fallback). luneod: bind v13, type
+  only after ok 1, destroy the board on ok 0 (today a no-op arm; lane B).
+  `luneo-wm msg vout-type NAME TEXT` waits for the ack and fails on ok 0; `--anyway` types after a
+  refused route too (test of the drop).
+  Guest check (2026-12-14, wm guest `a`, debug luneo-wm): kitty in the world on `seat0` (`cat >
+  world.txt`), kitty on `LUNEO-TEST-v1` (`cat > vout.txt`). `vout-type LUNEO-TEST-missing` →
+  `ok:false`, exit 1; with `--anyway` the keys were sent and dropped; `vout-type LUNEO-TEST-v1
+  'hello A-16\n'` → `ok:true`, vout.txt `hello A-16`; world.txt stayed empty while `wtype` (the
+  positive control) reached it; `seat0` focus stayed window 1.
 - Not the person's activity: test input resets no idle timer and wakes nothing. While the
   session is locked it is dropped like all virtual input (review decision: the lock rule holds
   for test seats too; captures of virtual outputs still work while locked, A-13). The test seat's cursor image is drawn nowhere; pointer constraints and
