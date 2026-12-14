@@ -599,19 +599,25 @@ is in until-a-pause mode 35 ms after start (before the first 66 ms tick: from th
   Environment says why on such a row. Every program luneod starts gets them (`spawn::command`):
   palette apps, binds, autostart, `luneo launch`, helpers; a change in Setup reaches the next
   program without a new login.
-- **Session export**: only when the systemd user manager belongs to this session (its
-  `WAYLAND_DISPLAY` is luneod's and `LUNEO_WM=1`, as `luneo-wm --session` exports it) and luneod is
-  no guest: `dbus-update-activation-environment --systemd K=V…` (never `--all`) at start and after
-  a change. Before a name is exported the first time, the manager's earlier value (or its absence)
-  goes to `$XDG_RUNTIME_DIR/luneo-session-env` (`K=V` or bare `K`); a name dropped from the config
-  gets it back at once, and `luneo-session` restores all of them when the session ends, so a later
-  Hyprland login sees what it saw before. A value systemd prints escaped (`$'…'`) can't be
-  restored and is left alone. The D-Bus activation environment isn't cleaned up (dbus-daemon has
-  no unset); it ends with the bus or is overwritten by the next session's export.
+- **Session export**: only the variables the user set in `[hypr.env]` (never luneo's defaults:
+  those reach luneod's own children only), and only when the systemd user manager belongs to this
+  session (its `WAYLAND_DISPLAY` is luneod's and `LUNEO_WM=1`, as `luneo-wm --session` exports it)
+  and luneod is no guest: `dbus-update-activation-environment --systemd K=V…` (never `--all`) at
+  start and after a change. Before anything is exported, the manager's earlier value of each name
+  (or its absence) is written to `$XDG_RUNTIME_DIR/luneo-session-env` (first line `# WAYLAND_DISPLAY=…`,
+  then `K=V` or bare `K`). A name dropped from the config gets its earlier value back at once (manager
+  and D-Bus activation) and leaves the record only when that worked. `luneo-session` restores the
+  record at logout (before the shutdown target), but only if the manager's `WAYLAND_DISPLAY` is
+  still the record's (with `LUNEO_WM=1`) or already gone; another session's display there → the
+  record is just deleted. A record left over from a session that ended without teardown is restored
+  at the next `luneo-session` start. D-Bus activation has no unset: a name without an earlier value
+  is set empty there. A value systemd prints escaped (`$'…'`) can't be restored and is left alone.
 - **Autostart**: the `[[hypr.exec]]` commands run once per luneo-wm start, only in the session that
   owns the manager (never in a guest or a luneo-wm nested in another session: the user's programs
-  would start twice, cf. 2026-12-06). Each runs as `sh -c` through `session_argv` in its own app
-  scope (`[desktop] app_scopes`), so a luneod restart doesn't take it along, and doesn't run it
+  would start twice, cf. 2026-12-06). Each runs as `sh -c` in its own scope: uwsm's
+  (`session_argv`), else always `systemd-run --user --scope` (also with `app_scopes = false`);
+  without either, autostart is skipped with a log line. So a luneod restart doesn't take them along
+  and doesn't run them
   again: `$XDG_RUNTIME_DIR/luneo-autostart-<display>` holds the compositor socket's inode and change
   time. luneo's own default `dbus-update-activation-environment --systemd --all` is skipped
   (luneo-wm exports its display itself).
@@ -619,8 +625,8 @@ is in until-a-pause mode 35 ms after start (before the first 66 ms tick: from th
 
 Guest checks (2026-12-14, wm guest c, config with `C17_TEST` and an exec entry that appends to a
 file): first round (before the review) autostart ran once and not after `wm-guest.sh luneod`;
-after the review the guest runs **no** autostart (no file, no marker) and writes no
+after the reviews the guest runs **no** autostart (no file, no marker) and writes no
 `luneo-session-env`; `luneo launch -- kitty` has the `C17_TEST` value, a live `luneo set
 hypr.env.C17_TEST …` reaches the next kitty; the host's `systemctl --user show-environment` was
-byte-identical before and after both rounds. The real-session path (export, restore at logout,
+byte-identical before and after every round. The real-session path (export, restore at logout,
 autostart once) is a w8-probe item.

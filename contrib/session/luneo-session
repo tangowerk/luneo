@@ -17,6 +17,39 @@ fi
 # A session that ended badly leaves failed units behind; they would block the new one.
 systemctl --user reset-failed luneo-wm.service luneod.service graphical-session.target 2>/dev/null
 
+# The [hypr.env] variables luneod exported to the user manager (crates/luneod/src/sessenv.rs) get
+# their earlier values back: `NAME=value`, or a bare `NAME` (it had none: unset in the manager,
+# empty in D-Bus activation, which has no unset). The first line names the session's display.
+envrec=${XDG_RUNTIME_DIR:-/nonexistent}/luneo-session-env
+restore_env() {
+    [ -f "$envrec" ] || return 0
+    while IFS= read -r line; do
+        case $line in
+        '#'* | '') ;;
+        [A-Za-z_]*=*) dbus-update-activation-environment --systemd "$line" ;;
+        *[!A-Za-z0-9_]*) ;;
+        *) systemctl --user unset-environment "$line" && dbus-update-activation-environment "$line=" ;;
+        esac
+    done < "$envrec"
+    rm -f "$envrec"
+}
+# Only while the manager still belongs to the session that wrote the record: its display, or none
+# at all (luneo-wm unsets its own variables when it ends, before this runs). Another session's
+# display there: just forget the record.
+restore_env_if_ours() {
+    [ -f "$envrec" ] || return 0
+    disp=$(sed -n '1s/^# WAYLAND_DISPLAY=//p' "$envrec")
+    menv=$(systemctl --user show-environment 2>/dev/null) || { rm -f "$envrec"; return 0; }
+    cur=$(printf '%s\n' "$menv" | sed -n 's/^WAYLAND_DISPLAY=//p')
+    if [ -z "$cur" ] || { [ "$cur" = "$disp" ] && printf '%s\n' "$menv" | grep -qx 'LUNEO_WM=1'; }; then
+        restore_env
+    else
+        rm -f "$envrec"
+    fi
+}
+# Left over from a session that ended without its teardown (no other graphical session runs now).
+restore_env
+
 # What the login manager set and the services need: the login session (libseat finds the seat
 # through it), locale, paths.
 for v in XDG_SESSION_ID XDG_SEAT XDG_VTNR XDG_SESSION_CLASS LANG LANGUAGE LC_ALL PATH \
@@ -35,22 +68,10 @@ done=
 teardown() {
     [ -n "$done" ] && return
     done=1
+    restore_env_if_ours
     systemctl --user start --job-mode=replace-irreversibly luneo-wm-shutdown.target
     systemctl --user unset-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE LUNEO_WM \
         XDG_SESSION_ID XDG_SEAT XDG_VTNR XDG_SESSION_CLASS LUNEO_WM_OUTPUTS
-    # The [hypr.env] variables luneod exported for this session get their earlier values back
-    # (`NAME=value`, or a bare `NAME`: it had none); crates/luneod/src/sessenv.rs.
-    envrec=${XDG_RUNTIME_DIR:-/nonexistent}/luneo-session-env
-    if [ -f "$envrec" ]; then
-        while IFS= read -r line; do
-            case $line in
-            [A-Za-z_]*=*) systemctl --user set-environment "$line" ;;
-            *[!A-Za-z0-9_]* | '') ;;
-            *) systemctl --user unset-environment "$line" ;;
-            esac
-        done < "$envrec"
-        rm -f "$envrec"
-    fi
 }
 trap 'teardown; exit 129' HUP
 trap 'teardown; exit 130' INT

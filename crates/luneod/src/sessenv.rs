@@ -7,14 +7,15 @@
 //! value the session already has, e.g. `XCURSOR_SIZE` from the login manager, stays). Some names
 //! are never taken (see [`why_not`]).
 //!
-//! Only when the luneo session owns the systemd user manager (its WAYLAND_DISPLAY is ours and
-//! LUNEO_WM=1, set by `luneo-wm --session`) and this is no guest, the variables also go to the
-//! manager and D-Bus activation (`dbus-update-activation-environment --systemd K=V…`, never
-//! `--all`). Before a name is exported the first time, the manager's earlier value (or its
-//! absence) is kept in `$XDG_RUNTIME_DIR/luneo-session-env` (`K=V` or a bare `K`); a name dropped
-//! from the config gets it back at once, and `luneo-session` restores all of them when the session
-//! ends. The D-Bus activation environment can't be cleaned up that way (dbus-daemon has no unset);
-//! it ends with the session's bus or is overwritten by the next session's export.
+//! Only the variables the user set in `[hypr.env]` (not luneo's defaults) also go to the systemd
+//! user manager and D-Bus activation (`dbus-update-activation-environment --systemd K=V…`, never
+//! `--all`), and only when the luneo session owns the manager (its WAYLAND_DISPLAY is ours and
+//! LUNEO_WM=1, set by `luneo-wm --session`) and this is no guest. Before anything is exported,
+//! the manager's earlier value of each name (or its absence) is written to
+//! `$XDG_RUNTIME_DIR/luneo-session-env`; a name dropped from the config gets it back at once (and
+//! leaves the record only when that worked), and `luneo-session` restores the rest at logout
+//! (only while the manager still belongs to that session) and a leftover one at the next start.
+//! D-Bus activation has no unset: a name that had no earlier value is set empty there.
 //!
 //! Autostart: the `[[hypr.exec]]` commands run once per luneo-wm start (a marker in
 //! `$XDG_RUNTIME_DIR` names the compositor's socket instance), not again after a luneod restart,
@@ -92,6 +93,12 @@ pub fn env(user: &Table, present: impl Fn(&str) -> bool) -> Vec<(String, String)
         .collect()
 }
 
+/// The variables the user set in `[hypr.env]` themselves (the ones that go to the user manager).
+pub fn user_env(user: &Table) -> Vec<(String, String)> {
+    let mine = user.get("env").and_then(Value::as_table);
+    env(user, |_| true).into_iter().filter(|(k, _)| mine.is_some_and(|t| t.contains_key(k))).collect()
+}
+
 /// `[[hypr.exec]]` commands luneo-wm runs at its start (luneo's default plumbing left out).
 pub fn autostart(user: &Table) -> Vec<String> {
     let Ok(m) = crate::hyprconf::merged(user) else { return Vec::new() };
@@ -142,25 +149,31 @@ fn manager_value<'a>(env: &'a str, name: &str) -> Option<&'a str> {
 /// One recorded name: its value before luneod exported it (None: it had none).
 type Record = Vec<(String, Option<String>)>;
 
+/// The record file: `# WAYLAND_DISPLAY=<display>` (whose session wrote it; luneo-session checks it
+/// before restoring), then `K=earlier` or a bare `K` per line.
 fn parse_record(text: &str) -> Record {
     text.lines()
-        .filter_map(|l| match l.split_once('=') {
-            Some((k, v)) => Some((k.to_string(), Some(v.to_string()))),
-            None => Some((l.to_string(), None)),
+        .filter(|l| !l.starts_with('#'))
+        .map(|l| match l.split_once('=') {
+            Some((k, v)) => (k.to_string(), Some(v.to_string())),
+            None => (l.to_string(), None),
         })
         .filter(|(k, _)| valid_name(k))
         .collect()
 }
 
-fn format_record(r: &Record) -> String {
-    r.iter().map(|(k, v)| match v { Some(v) => format!("{k}={v}\n"), None => format!("{k}\n") }).collect()
+fn format_record(display: &str, r: &Record) -> String {
+    let mut s = format!("# WAYLAND_DISPLAY={display}\n");
+    for (k, v) in r {
+        s.push_str(&match v { Some(v) => format!("{k}={v}\n"), None => format!("{k}\n") });
+    }
+    s
 }
 
-/// What to do with the manager for `wanted` (the config's variables, defaults already left out
-/// where the manager had a value of its own): the new record, the names to put back (earlier
-/// value or unset) and the variables to export. A name whose earlier value systemd prints
-/// escaped (`$'…'`, newlines and the like) can't be restored by `luneo-session` and stays
-/// untouched.
+/// What to do with the manager for `wanted` (the user's own `[hypr.env]` variables): the new
+/// record, the names to put back (earlier value or none) and the variables to export. A name
+/// whose earlier value systemd prints escaped (`$'…'`, newlines and the like) can't be restored by
+/// `luneo-session` and stays untouched.
 fn plan(manager: &str, record: Record, wanted: &[(String, String)]) -> (Record, Record, Vec<(String, String)>) {
     let (keep, restore): (Record, Record) = record.into_iter().partition(|(k, _)| wanted.iter().any(|(n, _)| n == k));
     let mut rec = keep;
@@ -177,6 +190,22 @@ fn plan(manager: &str, record: Record, wanted: &[(String, String)]) -> (Record, 
         export.push((k.clone(), v.clone()));
     }
     (rec, restore, export)
+}
+
+/// The command that gives `k` its earlier value back in the manager and D-Bus activation (none:
+/// unset in the manager, empty in D-Bus activation, which has no unset). luneo-session's
+/// teardown does the same.
+fn restore_argv(k: &str, earlier: Option<&str>) -> Vec<String> {
+    match earlier {
+        Some(v) => vec!["dbus-update-activation-environment".into(), "--systemd".into(), format!("{k}={v}")],
+        None => vec![
+            "sh".into(),
+            "-c".into(),
+            "systemctl --user unset-environment \"$1\" && dbus-update-activation-environment \"$1=\"".into(),
+            "sh".into(),
+            k.into(),
+        ],
+    }
 }
 
 /// Applies `[hypr.env]` on luneo-wm: at start and after each config change.
@@ -203,32 +232,52 @@ pub fn apply(app: &mut App) {
     export(app, &manager);
 }
 
-fn run(app: &mut App, argv: Vec<String>) {
-    if let Err(e) = crate::spawn::spawn(app, &argv, None) {
-        eprintln!("luneod: session env: {e}");
-    }
+fn write_record(file: &std::path::Path, rec: &Record) -> bool {
+    let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_default();
+    let res = if rec.is_empty() {
+        std::fs::remove_file(file).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
+    } else {
+        std::fs::write(file, format_record(&display, rec))
+    };
+    res.map_err(|e| eprintln!("luneod: {}: {e}", file.display())).is_ok()
 }
 
-/// Exports the config's variables to the user manager and D-Bus activation, restores names we
-/// exported earlier and no longer have, and keeps the record for `luneo-session`.
+/// Exports the user's own `[hypr.env]` variables to the user manager and D-Bus activation and
+/// restores names exported earlier and no longer set. The record is written first (it already
+/// holds the names being restored); a restored name leaves it only once its restore succeeded.
 fn export(app: &mut App, manager: &str) {
     let Some(file) = record_file() else { return };
     let record = parse_record(&std::fs::read_to_string(&file).unwrap_or_default());
-    // A name of our own record counts as absent: its value in the manager is ours.
-    let wanted = env(&app.core.config.hypr, |k| !record.iter().any(|(n, _)| n == k) && manager_value(manager, k).is_some());
+    let wanted = user_env(&app.core.config.hypr);
     let (rec, restore, vars) = plan(manager, record, &wanted);
+    let mut all = rec.clone();
+    all.extend(restore.iter().cloned());
+    if !write_record(&file, &all) {
+        // Without the record nothing could be taken back: export nothing.
+        return;
+    }
     for (k, v) in restore {
-        let arg = match v { Some(v) => vec!["set-environment".to_string(), format!("{k}={v}")], None => vec!["unset-environment".to_string(), k] };
-        run(app, ["systemctl".to_string(), "--user".to_string()].into_iter().chain(arg).collect());
+        let argv = restore_argv(&k, v.as_deref());
+        let f = file.clone();
+        let done = Box::new(move |_: &mut App, code: Option<i32>| {
+            if code != Some(0) {
+                eprintln!("luneod: session env: restoring {k} failed; luneo-session tries again at logout");
+                return;
+            }
+            let mut r = parse_record(&std::fs::read_to_string(&f).unwrap_or_default());
+            r.retain(|(n, _)| *n != k);
+            write_record(&f, &r);
+        });
+        if let Err(e) = crate::spawn::spawn(app, &argv, Some(done)) {
+            eprintln!("luneod: session env: {e}");
+        }
     }
     if !vars.is_empty() {
         let mut argv: Vec<String> = ["dbus-update-activation-environment", "--systemd"].map(String::from).to_vec();
         argv.extend(vars.iter().map(|(k, v)| format!("{k}={v}")));
-        run(app, argv);
-    }
-    let res = if rec.is_empty() { std::fs::remove_file(&file).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }) } else { std::fs::write(&file, format_record(&rec)) };
-    if let Err(e) = res {
-        eprintln!("luneod: {}: {e}", file.display());
+        if let Err(e) = crate::spawn::spawn(app, &argv, None) {
+            eprintln!("luneod: session env: {e}");
+        }
     }
 }
 
@@ -240,6 +289,18 @@ fn instance() -> Option<(PathBuf, String)> {
     let display = std::env::var("WAYLAND_DISPLAY").ok().filter(|d| !d.is_empty() && !d.contains('/'))?;
     let m = std::fs::metadata(dir.join(&display)).ok()?;
     Some((dir.join(format!("luneo-autostart-{display}")), format!("{}:{}:{}.{}", m.dev(), m.ino(), m.ctime(), m.ctime_nsec())))
+}
+
+/// An autostart command in its own scope: uwsm's, else always a transient systemd scope (also
+/// with `app_scopes = false`), so a luneod restart doesn't take it along. None without either.
+fn autostart_argv(cmd: &str, uwsm: bool, systemd_run: bool) -> Option<Vec<String>> {
+    if uwsm {
+        Some(crate::spawn::session_argv(&["sh".into(), "-c".into(), cmd.into()]))
+    } else if systemd_run {
+        Some(["sh".into(), "-c".into(), crate::spawn::scoped(cmd, None, true)].to_vec())
+    } else {
+        None
+    }
 }
 
 /// Runs the autostart commands once per luneo-wm start (call after [`apply`]); only in the
@@ -259,15 +320,18 @@ pub fn autostart_once(app: &mut App) {
     if std::fs::read_to_string(&marker).is_ok_and(|s| s.trim() == id) {
         return;
     }
+    let (uwsm, systemd_run) = (crate::spawn::uwsm(), crate::spawn::has("systemd-run"));
+    if !uwsm && !systemd_run {
+        eprintln!("luneod: autostart: neither uwsm nor systemd-run; skipped (a luneod restart would end the programs)");
+        return;
+    }
     if let Err(e) = std::fs::write(&marker, &id) {
         // Without the marker a luneod restart would start everything again.
         eprintln!("luneod: autostart: {}: {e}; skipped", marker.display());
         return;
     }
-    let scopes = app.core.config.desktop.app_scopes;
     for cmd in cmds {
-        // Its own scope (uwsm's, or a transient one), so a luneod restart doesn't take it along.
-        let argv = crate::spawn::session_argv(&["sh".into(), "-c".into(), crate::spawn::scoped(&cmd, None, scopes)]);
+        let Some(argv) = autostart_argv(&cmd, uwsm, systemd_run) else { continue };
         match crate::spawn::spawn(app, &argv, None) {
             Ok(_) => eprintln!("luneod: autostart: {cmd}"),
             Err(e) => eprintln!("luneod: autostart {cmd}: {e}"),
@@ -335,11 +399,29 @@ mod tests {
         let rec = parse_record("GONE\nKEEP=was\n");
         let wanted = vec![("FOO".to_string(), "new".to_string()), ("NEW".into(), "1".into()), ("KEEP".into(), "2".into()), ("ODD".into(), "x".into())];
         let (rec, restore, export) = plan(mgr, rec, &wanted);
+        assert_eq!(parse_record(&format_record("wayland-1", &rec)), rec);
         assert_eq!(restore, vec![("GONE".to_string(), None)]);
         assert_eq!(rec, vec![("KEEP".to_string(), Some("was".to_string())), ("FOO".into(), Some("old".into())), ("NEW".into(), None)]);
         let names: Vec<&str> = export.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(names, ["FOO", "NEW", "KEEP"]);
-        assert_eq!(parse_record(&format_record(&rec)), rec);
+    }
+
+    #[test]
+    fn only_user_set_names_go_to_the_manager() {
+        let u = user_env(&t("[env]\nFOO = 'x'\nPATH = '/x'\nMOZ_ENABLE_WAYLAND = '1'"));
+        assert_eq!(u, vec![("FOO".to_string(), "x".to_string()), ("MOZ_ENABLE_WAYLAND".into(), "1".into())]);
+        assert!(user_env(&Table::new()).is_empty());
+    }
+
+    #[test]
+    fn restore_and_autostart_commands() {
+        assert_eq!(restore_argv("A", Some("b c")), ["dbus-update-activation-environment", "--systemd", "A=b c"]);
+        let u = restore_argv("A", None);
+        assert_eq!(u.last().map(String::as_str), Some("A"));
+        assert!(u[2].contains("unset-environment") && u[2].contains("\"$1=\""));
+        assert_eq!(autostart_argv("x", false, false), None);
+        let s = autostart_argv("x", false, true).unwrap();
+        assert!(s[2].contains("--scope") || !crate::spawn::has("systemd-run"), "{s:?}");
     }
 
     #[test]
