@@ -23,7 +23,8 @@
 //!   the output and drawn in its captures.
 //! - A virtual pointer bound to an output that is neither a screen nor a virtual output with a
 //!   test seat (a removed one) drops everything (vptr.rs): it never moves the person's pointer.
-//! - xwayland-satellite is never tagged (it serves every X window; X windows are never claimed).
+//! - xwayland-satellite is never tagged (it serves every X window): a claimed X window (vout.rs)
+//!   is shown on its virtual output but gets no test input.
 //! - Smithay's seat global carries no data luneo-wm can read except through its Debug text
 //!   (the seat's name): `seat_name` reads only up to that field. `names_readable` checks this at
 //!   the first virtual output; if Smithay's Debug output changes, virtual outputs get no seat

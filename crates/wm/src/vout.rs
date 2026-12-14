@@ -9,7 +9,9 @@
 //! - Claims (A-13 review): only processes claimed with claim_process (pid + start time) and their
 //!   descendants give windows to a virtual output, matching its app_id (empty: any). app_id alone
 //!   never moves a window: the person's own kitty would otherwise vanish there. X windows (all from
-//!   xwayland-satellite) are never taken.
+//!   xwayland-satellite) are taken only by the pid the X server named for them (xpid.rs, title
+//!   match), after their pid query; they are shown and captured there but get no input (satellite
+//!   sees only the person's seat, tseat.rs).
 //! - Such a toplevel leaves `Wm::wins` at its first commit and lives here: maximized to the
 //!   output's size, never focused by the person's seat, in no window event, not in the space.
 //!   Commits of its surfaces (popups too) queue one frame tick (`FRAME` later): frame callbacks,
@@ -482,8 +484,14 @@ pub fn claim(wm: &mut Wm, window: &Window) -> bool {
     settle_ended(wm);
     let Some(pos) = wm.wins.iter().position(|w| &w.window == window && !w.placed) else { return false };
     let client_pid = wm.wins[pos].client_pid;
-    // X windows all come from xwayland-satellite (luneo-wm's child): never claimed.
-    if client_pid <= 0 || crate::xwayland::satellite_pid(&wm.xwayland).is_some_and(|s| s as i32 == client_pid) {
+    // X windows all come from xwayland-satellite (luneo-wm's child): one is claimed only by the
+    // pid the X server named for it (xpid.rs, matched by title), never by satellite's.
+    let client_pid = if crate::xwayland::satellite_pid(&wm.xwayland).is_some_and(|s| s as i32 == client_pid) {
+        crate::xpid::matched_pid(wm, wm.wins[pos].id).unwrap_or(0)
+    } else {
+        client_pid
+    };
+    if client_pid <= 0 {
         return false;
     }
     let Some(toplevel) = window.toplevel().cloned() else { return false };

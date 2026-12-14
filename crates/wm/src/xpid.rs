@@ -276,6 +276,14 @@ fn done(wm: &mut Wm, seq: u64, res: Result<Vec<XWin>, String>) {
     }
 }
 
+/// The app pid of an X window matched by title (a class-only match may be another window's).
+pub fn matched_pid(wm: &Wm, id: u32) -> Option<i32> {
+    if !wm.xpid.assigned.iter().any(|(w, _, by_class)| *w == id && !*by_class) {
+        return None;
+    }
+    wm.win(id).map(|w| w.pid).filter(|p| *p > 0)
+}
+
 /// Waiting X windows the query `seq` (or an earlier one) answered are placed, with or without
 /// their pid; `u64::MAX`: all of them (the hold or the query timed out).
 fn release(wm: &mut Wm, seq: u64) {
@@ -287,6 +295,12 @@ fn release(wm: &mut Wm, seq: u64) {
         }
     }
     for (id, _) in go {
+        // A virtual output may claim it by its app's pid (A-13): it never reaches the screens.
+        if let Some(window) = wm.win(id).filter(|w| !w.placed).map(|w| w.window.clone()) {
+            if crate::vout::claim(wm, &window) {
+                continue;
+            }
+        }
         wm.first_place(id);
         // Renamed while it waited (names_changed skips unplaced windows): unmatched, it is asked
         // about again with its new title.
