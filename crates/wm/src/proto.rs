@@ -492,6 +492,8 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
             }
             R::RemoveVirtualOutput { name } => crate::vout::remove(wm, &resource.id(), &name),
             R::ClaimProcess { name, pid } => crate::vout::claim_process(wm, &resource.id(), &name, pid),
+            // v11 (A-14): not offered yet (the global stays v10).
+            R::RouteVirtualKeyboard { .. } => {}
             R::Unbind { id } => {
                 if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {
                     c.binds.retain(|b| b.id != id);
@@ -572,6 +574,7 @@ mod tests {
             (w::REQ_CREATE_VIRTUAL_OUTPUT_OPCODE, 29),
             (w::REQ_REMOVE_VIRTUAL_OUTPUT_OPCODE, 30),
             (w::REQ_CLAIM_PROCESS_OPCODE, 31),
+            (w::REQ_ROUTE_VIRTUAL_KEYBOARD_OPCODE, 32),
         ];
         let evt = [
             (w::EVT_ISLAND_OPCODE, 0),

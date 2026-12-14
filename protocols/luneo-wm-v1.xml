@@ -370,6 +370,23 @@
       <arg name="pid" type="int"/>
     </request>
 
+    <request name="route_virtual_keyboard" since="11">
+      <description summary="a virtual keyboard types into a virtual output (A-14)">
+        keyboard: the protocol id of a zwp_virtual_keyboard_v1 of this client (wl_proxy_get_id).
+        Its keys and modifiers go to the seat of the virtual output named (see
+        create_virtual_output): to the window there that has that seat's keyboard focus, never
+        to the person's seat or windows. An empty name routes it back to the person's seat. While
+        the virtual output named is gone, the keyboard's keys are dropped (they never fall back
+        to the person's seat). The route lasts until changed or until the keyboard is destroyed;
+        a route may be set before the keyboard's keymap. Pointers need no route: a
+        zwlr_virtual_pointer_v1 created with a virtual output's wl_output moves that output's
+        seat. An id that names no virtual keyboard of this client, or a name that is no virtual
+        output, is ignored and logged. Only luneod may send it (others are ignored).
+      </description>
+      <arg name="keyboard" type="uint"/>
+      <arg name="name" type="string"/>
+    </request>
+
     <event name="island">
       <description summary="an island appeared, was renamed or moved in the world order"/>
       <arg name="id" type="uint"/>
