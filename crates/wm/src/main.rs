@@ -22,6 +22,7 @@ mod input;
 mod inputdev;
 mod constraints;
 mod isles;
+mod keycap;
 mod layers;
 mod map;
 mod msg;

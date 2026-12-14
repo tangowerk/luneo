@@ -83,7 +83,7 @@ impl Proto {
         D: GlobalDispatch<LuneoWmV1, ()> + Dispatch<LuneoWmV1, ()> + 'static,
     {
         // Open to every client for now (tests use luneo-wm msg); limited to luneod with W5.
-        Proto { global: dh.create_global::<D, LuneoWmV1, ()>(7, ()), clients: Vec::new(), scheduled: false }
+        Proto { global: dh.create_global::<D, LuneoWmV1, ()>(8, ()), clients: Vec::new(), scheduled: false }
     }
 }
 
@@ -456,8 +456,14 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                 wm.focus_id(window);
                 wm.quiet_focus = false;
             }
-            // v8 (A-11): not yet (the global offers v7).
-            R::CaptureNextKey | R::CancelCapture => {}
+            // v8 (A-11): luneod's only (Setup → Keys), any client in a debug test guest.
+            R::CaptureNextKey
+                if !(wm.proto.clients.iter().any(|c| c.res == *resource && c.luneod) || crate::privileged::keys_any()) =>
+            {
+                eprintln!("luneo-wm: capture_next_key from a client that isn't luneod: ignored");
+            }
+            R::CaptureNextKey => crate::keycap::start(wm, resource),
+            R::CancelCapture => crate::keycap::cancel(wm, resource),
             R::Unbind { id } => {
                 if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {
                     c.binds.retain(|b| b.id != id);
@@ -484,6 +490,7 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
             }
         }
         wm.held_binds.retain(|h| h.res.id() != resource.id());
+        crate::keycap::cancel(wm, resource);
         crate::outputs::client_gone(wm, &resource.id());
         // luneod gone: no rescue keys known, inhibitors end (constraints.rs).
         crate::constraints::update(wm);

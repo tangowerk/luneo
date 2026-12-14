@@ -265,6 +265,19 @@ pub fn windows_any() -> bool {
     false
 }
 
+/// `LUNEO_WM_KEYS_ANY=1`: capture_next_key (luneo_wm_v1 v8, A-11) for every client (`luneo-wm
+/// msg capture`), in a debug test guest only.
+#[cfg(debug_assertions)]
+pub fn keys_any() -> bool {
+    static ANY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ANY.get_or_init(|| test_switch("LUNEO_WM_KEYS_ANY"))
+}
+
+#[cfg(not(debug_assertions))]
+pub fn keys_any() -> bool {
+    false
+}
+
 /// `LUNEO_WM_VKBD_ANY=1`: the virtual keyboard and pointer for every client (wtype, `luneo-wm
 /// msg pointer`), in a debug test guest only.
 #[cfg(debug_assertions)]

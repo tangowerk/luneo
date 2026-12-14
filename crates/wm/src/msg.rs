@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use wayland_client::protocol::{wl_output, wl_pointer, wl_registry, wl_seat};
-use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, delegate_noop};
+use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop};
 use wayland_protocols_wlr::virtual_pointer::v1::client::{
     zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1, zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
 };
@@ -59,6 +59,10 @@ const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
   focus-quiet ID        focus as an agent (no flight when on screen, tokens stay good)
                         (minimize, geometry, where, focus-quiet: luneod's only, or any client in a
                         debug test guest with its windows switch, scripts/wm-guest.sh)
+  capture [--key 'SUPER + 1'] [--cancel MS]  wait for the next key combination (capture_next_key):
+                        print it as JSON (keysym 0: none came in 10 s, or a lock); --key sends it
+                        as `key` does, --cancel MS ends the capture after MS ms (luneod's only, or
+                        any client in a debug test guest with LUNEO_WM_KEYS_ANY=1)
 
 --wait: after the command, wait until the camera rests (max 3 s), then print the state.";
 
@@ -108,6 +112,8 @@ struct State {
     outputs: Vec<(String, String, String, bool)>,
     /// The answer to query_pointer (v7) as JSON.
     pointer: Option<String>,
+    /// key_captured (v8): mods, keysym, code.
+    captured: Option<(u32, u32, u32)>,
 }
 
 fn esc(s: &str) -> String {
@@ -200,7 +206,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
     ) {
         if let wl_registry::Event::Global { name, interface, version } = event {
             match interface.as_str() {
-                "luneo_wm_v1" => st.wm = Some(registry.bind(name, version.min(7), qh, ())),
+                "luneo_wm_v1" => st.wm = Some(registry.bind(name, version.min(8), qh, ())),
                 "zwlr_virtual_pointer_manager_v1" => st.vptr_mgr = Some(registry.bind(name, version.min(2), qh, ())),
                 "wl_seat" if st.seat.is_none() => st.seat = Some(registry.bind(name, 1, qh, ())),
                 _ => {}
@@ -345,7 +351,7 @@ impl Dispatch<LuneoWmV1, ()> for State {
                 }
             }
             E::Pointer { .. } => st.pointer = Some(line.replace("{\"event\":\"pointer\",", "{")),
-            E::KeyCaptured { .. } => {}
+            E::KeyCaptured { mods, keysym, code } => st.captured = Some((mods, keysym, code)),
         }
         if st.watch && !line.is_empty() {
             st.batch.push(line);
@@ -470,6 +476,50 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         "key" => {
             let (mods, sym, code) = parse_keys(a(1).ok_or("missing keys")?).ok_or("bad keys")?;
             wm.test_key(mods, sym, code);
+        }
+        "capture" => {
+            if wm.version() < 8 {
+                return Err("luneo-wm offers luneo_wm_v1 < 8 (no capture_next_key)".into());
+            }
+            let (mut key, mut cancel) = (None, None);
+            let mut i = 1;
+            while let Some(arg) = a(i) {
+                match arg.as_str() {
+                    "--key" => key = Some(parse_keys(a(i + 1).ok_or("missing keys")?).ok_or("bad keys")?),
+                    "--cancel" => cancel = Some(Duration::from_millis(num(a(i + 1))?)),
+                    other => return Err(format!("unknown argument {other}")),
+                }
+                i += 2;
+            }
+            wm.capture_next_key();
+            if let Some((mods, sym, code)) = key {
+                wm.test_key(mods, sym, code);
+            }
+            // The capture ends after 10 s at the latest (with an event): wait a little longer.
+            let end = Instant::now() + Duration::from_secs(12);
+            loop {
+                queue.roundtrip(&mut st).map_err(|e| e.to_string())?;
+                if let Some((mods, keysym, code)) = st.captured {
+                    use smithay::input::keyboard::xkb;
+                    let name = xkb::keysym_get_name(xkb::Keysym::new(keysym));
+                    println!(
+                        "{{\"mods\":{mods},\"keysym\":{keysym},\"name\":{},\"code\":{code},\"ms\":{}}}",
+                        esc(&name),
+                        now_ms(t0)
+                    );
+                    break;
+                }
+                if cancel.is_some_and(|c| t0.elapsed() >= c) {
+                    wm.cancel_capture();
+                    queue.roundtrip(&mut st).map_err(|e| e.to_string())?;
+                    println!("{{\"cancelled\":true,\"event\":{}}}", st.captured.is_some());
+                    break;
+                }
+                if Instant::now() >= end {
+                    return Err("no key_captured within 12 s".into());
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
         "pointer" | "click" | "drag" | "scroll" | "rel" => {
             let mgr = st.vptr_mgr.clone().ok_or("no virtual pointer")?;

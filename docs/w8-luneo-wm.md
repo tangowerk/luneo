@@ -251,6 +251,28 @@ islands layout ignores it; leaving the grid or floating clears it.
 - Test client `crates/wm/examples/timing_client.rs`: N frames with feedback (JSON lines),
   `--minimize-at K`, `--shape NAME` on pointer enter, tearing hint async.
 
+### Key capture for Setup → Keys (A-11, luneo_wm_v1 v8, `keycap.rs`)
+
+- `capture_next_key()` (luneod's only; `LUNEO_WM_KEYS_ANY=1` opens it to `luneo-wm msg capture`
+  in a debug test guest): the next key combination pressed goes to the client as
+  `key_captured(mods, keysym, code)` + done, and nowhere else: no window, no binding, none of
+  luneo-wm's own keys (Super+1, Super+Shift+Escape …), whether the map is open or a window
+  inhibits shortcuts. The key's release is swallowed too. Modifier keys alone (Shift, Ctrl, Alt,
+  Super, AltGr, Caps Lock, Num Lock) don't end it: they reach the focused window as usual, the key
+  pressed with them is the combination. VT switching still switches. `test_key` is captured like
+  a real key; virtual keyboards (wtype, luneod's vkbd) are not.
+- keysym: the key's first-level keysym, Latin from another layout where the current one has none
+  (Smithay's `raw_latin_sym_or_raw_current_sym`, lower case): Shift+1 is mods 1 + keysym `1`, as
+  `bind` takes it. code: the XKB keycode (evdev + 8; 0 from a test_key by keysym).
+- One capture at a time; it costs a timer only while it runs. Ends: the key; `cancel_capture()`
+  (no event); the client goes (no event); after 10 s, at lock, or when another client starts a
+  capture (each reported as `key_captured(0, 0, 0)`). While locked, the request is answered at
+  once with 0, 0, 0. The same client asking again restarts the 10 s silently.
+- What luneod must do (Setup → Keys record mode on luneo-wm, lane B/D): bind v8, send
+  `capture_next_key` when the row enters record mode, take `key_captured` as the new combination
+  (keysym 0 → leave record mode unchanged), `cancel_capture` when the user leaves the row or the
+  panel; no submap as on Hyprland.
+
 ### `[look]`
 
 - `gap` / `gap_out`: grid islands only (tiles, `isles.rs` `Gaps`): `gap` between two tiles,

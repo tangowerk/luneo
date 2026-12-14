@@ -125,6 +125,8 @@ impl SessionLockHandler for Wm {
             return; // dropping the locker sends `finished`
         }
         let restore = self.lock.locked;
+        // A running key capture (Setup → Keys) ends: keys belong to the lock now.
+        crate::keycap::end_for_lock(self);
         eprintln!("luneo-wm: session {}", if restore { "lock taken over by a new locker" } else { "locking" });
         self.lock.holder = Some(confirmation.ext_session_lock().clone());
         self.lock.surfaces.clear();

@@ -210,6 +210,11 @@ pub fn key(wm: &mut Wm, code: u32, state: KeyState, time: u32, device: Option<St
             wm.suppressed.push(code);
             return FilterResult::Intercept(Action::Vt((raw - keysyms::KEY_XF86Switch_VT_1 + 1) as i32));
         }
+        // capture_next_key (v8): the combination goes to luneod, not to a window or a binding.
+        if !locked && crate::keycap::key(wm, m, base, code) {
+            wm.suppressed.push(code);
+            return FilterResult::Intercept(Action::None);
+        }
         let action = if locked {
             // Only volume, brightness and media keys reach their bindings (like Hyprland's bindl);
             // everything else goes to the lock surface.
@@ -327,6 +332,9 @@ pub fn test_key(wm: &mut Wm, mods: u32, keysym: u32, keycode: u32) {
     } else {
         keysym
     };
+    if !wm.lock.locked && crate::keycap::key(wm, mods, sym, keycode) {
+        return;
+    }
     let action = if wm.lock.locked {
         lookup_locked(&binds, mods, sym, sym, keycode)
     } else if wm.map.is_some() {
