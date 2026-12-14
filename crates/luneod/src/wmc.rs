@@ -46,6 +46,8 @@ pub const INTERFACE: &str = "luneo_wm_v1";
 
 /// How long after a window appeared its shell has settled in its directory.
 const SETTLE: Duration = Duration::from_millis(400);
+/// A pid that comes later than this after routing ran without it routes nothing any more.
+const LATE_PID: Duration = Duration::from_millis(1600);
 
 #[derive(Debug, Clone, Default)]
 pub struct Island {
@@ -71,9 +73,10 @@ pub struct Window {
     /// Hidden by luneo-wm (window_flags bit 8, v7): not drawn, not placed, no input; it keeps its
     /// island and comes back with set_minimized 0 or a focus.
     pub minimized: bool,
-    /// Routing found no pid yet (an X window whose pid came too late, A-11): routed once more
-    /// when a `window` event brings it.
-    pub pid_wait: bool,
+    /// Routing found no pid yet (an X window whose pid came too late, A-11): the island it was on
+    /// and until when a `window` event bringing the pid routes it once more (not after the user
+    /// moved it, not long after it opened).
+    pub pid_wait: Option<(u32, std::time::Instant)>,
 }
 
 #[derive(Default)]
@@ -321,7 +324,7 @@ fn route(app: &mut App, id: u32) {
     let Some(wm) = st.wm.clone() else { return };
     let Some(w) = st.windows.iter_mut().find(|w| w.id == id) else { return };
     // An X window whose pid luneo-wm couldn't learn in time: routed when it comes.
-    w.pid_wait = w.pid <= 0;
+    w.pid_wait = (w.pid <= 0).then(|| (w.island, std::time::Instant::now() + LATE_PID));
     let w = w.clone();
     let st = &app.core.wm;
     if w.island == 0 || w.pid <= 0 || placed_by_rule(&app.core.config.window_rule, &w.app_id, &w.title) {
@@ -369,15 +372,17 @@ fn route(app: &mut App, id: u32) {
     }
 }
 
-/// Sets a window's pid from a `window` event; true when routing waited for it (it ran while the
-/// pid was 0) and it came now: route once more, then never again for this window.
-fn pid_came(w: &mut Window, pid: i32) -> bool {
-    let came = w.pid <= 0 && pid > 0 && w.pid_wait;
+/// Sets a window's pid from a `window` event (its island already updated); true when routing
+/// waited for it (it ran while the pid was 0) and it came now, in time, with the window still on
+/// the island it was on then (a window the user moved meanwhile stays): route once more. The
+/// wait ends with the first real pid either way.
+fn pid_came(w: &mut Window, pid: i32, now: std::time::Instant) -> bool {
+    let fresh = w.pid <= 0 && pid > 0;
     w.pid = pid;
-    if came {
-        w.pid_wait = false;
+    if !fresh {
+        return false;
     }
-    came
+    w.pid_wait.take().is_some_and(|(island, until)| island == w.island && now <= until)
 }
 
 /// Starts (`on`) or ends luneo-wm's key capture for Setup → Keys record mode (v8, A-11): the
@@ -551,8 +556,8 @@ impl Dispatch2<Wm, App> for GlobalData {
                     Some(w) => {
                         w.app_id = app_id;
                         w.title = title;
-                        reroute = pid_came(w, pid);
                         w.island = island;
+                        reroute = pid_came(w, pid, std::time::Instant::now());
                     }
                     None => st.windows.push(Window { id, app_id, title, pid, island, ..Default::default() }),
                 }
@@ -687,18 +692,27 @@ mod tests {
 
     #[test]
     fn a_late_x11_pid_routes_once() {
-        let mut w = Window { id: 1, pid: 0, ..Default::default() };
+        let t = std::time::Instant::now();
+        let until = t + LATE_PID;
         // Before routing ran (inside the settle time) the pid just comes: the settle routes it.
-        assert!(!pid_came(&mut w, 0));
-        assert!(!pid_came(&mut w, 4242));
+        let mut w = Window { id: 1, pid: 0, island: 2, ..Default::default() };
+        assert!(!pid_came(&mut w, 0, t));
+        assert!(!pid_came(&mut w, 4242, t));
         // Routing ran while the pid was 0: the first real pid routes again, once.
-        let mut w = Window { id: 1, pid: 0, pid_wait: true, ..Default::default() };
-        assert!(!pid_came(&mut w, 0), "still 0");
-        assert!(pid_came(&mut w, 4242));
+        let mut w = Window { id: 1, pid: 0, island: 2, pid_wait: Some((2, until)), ..Default::default() };
+        assert!(!pid_came(&mut w, 0, t), "still 0");
+        assert!(pid_came(&mut w, 4242, t));
         assert_eq!(w.pid, 4242);
-        assert!(!pid_came(&mut w, 4242), "title change: no new routing");
-        assert!(!pid_came(&mut w, 0));
-        assert!(!pid_came(&mut w, 4243), "only once");
+        assert!(!pid_came(&mut w, 4242, t), "title change: no new routing");
+        assert!(!pid_came(&mut w, 0, t));
+        assert!(!pid_came(&mut w, 4243, t), "only once");
+        // The user moved it meanwhile: it stays where it is.
+        let mut w = Window { id: 1, pid: 0, island: 3, pid_wait: Some((2, until)), ..Default::default() };
+        assert!(!pid_came(&mut w, 4242, t));
+        assert!(w.pid_wait.is_none());
+        // Too late: nothing moves any more.
+        let mut w = Window { id: 1, pid: 0, island: 2, pid_wait: Some((2, until)), ..Default::default() };
+        assert!(!pid_came(&mut w, 4242, until + Duration::from_millis(1)));
     }
 
     #[test]

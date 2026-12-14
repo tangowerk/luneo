@@ -2445,6 +2445,7 @@ pub fn show_keys(app: &mut App) {
 fn switch_mode(app: &mut App, mode: Mode, back: bool) {
     restore_previews(app);
     let was_clip = app.ui.pal.open.as_ref().is_some_and(|p| p.mode == Mode::Clipboard);
+    let was_setup = app.ui.pal.open.as_ref().is_some_and(|p| p.mode == Mode::Setup);
     if was_clip && mode != Mode::Clipboard {
         app.clip.unload();
     }
@@ -2462,6 +2463,10 @@ fn switch_mode(app: &mut App, mode: Mode, back: bool) {
         p.secret = None;
     }
     app.ui.sel = None;
+    // Leaving Setup ends a key recording (luneo-wm's capture, Hyprland's submap) and its form.
+    if was_setup && mode != Mode::Setup {
+        crate::setup_keys::closed(app);
+    }
     if mode == Mode::Setup {
         crate::setup::enter(app);
     }
