@@ -292,9 +292,9 @@ fn pointer_value(key: &str, from: &str, v: &Value, notes: &mut Vec<String>) -> R
     }
 }
 
-/// luneo's Hyprland defaults' `[hypr.input]`.
+/// luneo's former Hyprland defaults' `[hypr.input]`.
 fn hypr_defaults_input() -> Option<&'static Table> {
-    crate::hyprconf::defaults().ok().and_then(|d| d.get("input")).and_then(Value::as_table)
+    legacy::hypr_input()
 }
 
 fn input(hypr: &Table, items: &mut Vec<Item_>, skipped: &mut Vec<(String, String)>, notes: &mut Vec<String>) {
@@ -334,7 +334,7 @@ fn input(hypr: &Table, items: &mut Vec<Item_>, skipped: &mut Vec<(String, String
             skipped.push((format!("hypr.{label}"), input_unmapped(k).into()));
         }
     }
-    // The value Hyprland ran with: the user's, else luneo's Hyprland default (defaults.toml)
+    // The value Hyprland ran with: the user's, else luneo's Hyprland default (legacy.rs)
     // where that differs from luneo-wm's own default (touchpad scroll_factor 0.4), so both
     // sessions behave the same.
     let defaults = hypr_defaults_input();
@@ -424,7 +424,7 @@ fn look(hypr: &Table, items: &mut Vec<Item_>, skipped: &mut Vec<(String, String)
     let motion = hypr.get("motion");
     let enabled = get("animations", "enabled");
     if motion.is_some() || enabled.is_some() {
-        let m = crate::hyprconf::Motion::from(motion);
+        let m = legacy::Motion::from(motion);
         let fade = enabled.and_then(Value::as_bool) != Some(false) && m.style != "off" && m.fade;
         push("fade", "motion", fade.into());
         if fade && motion.is_some() {
@@ -669,7 +669,7 @@ pub fn backup_path(config: &Path) -> PathBuf {
 }
 
 fn today() -> String {
-    let stamp = crate::hyprconf::stamp();
+    let stamp = crate::config::bak_stamp();
     format!("{}-{}-{}", &stamp[..4], &stamp[4..6], &stamp[6..8])
 }
 
@@ -776,6 +776,7 @@ fn write_new(path: &Path, text: &str) -> Result<(), String> {
     })
 }
 
+mod legacy;
 pub mod w9;
 
 #[cfg(test)]

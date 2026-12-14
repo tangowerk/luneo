@@ -9,7 +9,6 @@ pub mod app;
 pub mod apps;
 pub mod binds;
 pub mod apptheme;
-pub mod hyprconf;
 pub mod setup;
 pub mod setup_desktop;
 pub mod setup_idle;

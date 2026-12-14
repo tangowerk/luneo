@@ -57,7 +57,7 @@ fn leaf_cwd(pid: i64) -> Option<PathBuf> {
     leaf(&children(), pid).into_iter().rev().find_map(cwd).filter(|d| d.is_dir())
 }
 
-/// The class pattern of `terminal-tag` in assets/hypr/defaults.toml (a test keeps them equal).
+/// The class pattern of luneo's former Hyprland rule `terminal-tag`.
 const TERMINAL_TAG_CLASS: &str = r"(Alacritty|kitty|com.mitchellh.ghostty|foot|org\.codeberg\.dnkl\.foot|wezterm|TUI\..*)";
 
 /// Whether a window of this class carries Hyprland's `terminal` tag: the `terminal-tag` rule of the
@@ -167,10 +167,7 @@ pub fn run(app: &mut App, command: &str, focus: Option<&str>, here: bool, dry: b
 #[cfg(test)]
 mod tests {
     #[test]
-    fn terminal_tag_follows_the_rule_in_the_defaults() {
-        let defaults = include_str!("../../../assets/hypr/defaults.toml");
-        let pat = format!("class = '{TERMINAL_TAG_CLASS}'");
-        assert!(defaults.contains(&pat), "TERMINAL_TAG_CLASS differs from terminal-tag in assets/hypr/defaults.toml");
+    fn terminal_tag_classes() {
         for c in ["kitty", "foot", "org.codeberg.dnkl.foot", "wezterm", "TUI.btop", "Alacritty"] {
             assert!(has_terminal_tag(c, None), "{c}");
         }

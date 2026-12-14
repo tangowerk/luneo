@@ -684,7 +684,7 @@ impl Dispatch2<Wm, App> for GlobalData {
                 st.cameras.retain(|c| c.0 != output);
                 st.cameras.push((output.clone(), x, y, width, height));
                 // luneo-wm sends the active output's camera last: OSD, toasts, panel, polkit and
-                // screenshots follow it (Hyprland: the focused monitor, hypr.rs).
+                // screenshots follow it.
                 app.output = Some(output.clone());
                 app.core.wm.camera = (output, x, y, width, height);
                 crate::winpill::geometry_changed(app);

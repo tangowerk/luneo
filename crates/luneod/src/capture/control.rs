@@ -2760,8 +2760,6 @@ mod tests {
         assert_eq!(k.len(), 1);
     }
 
-    use super::*;
-
     #[test]
     fn combos() {
         let (m, s) = parse_combo("ctrl+shift+t").unwrap();

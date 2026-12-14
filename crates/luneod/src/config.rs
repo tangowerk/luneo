@@ -55,8 +55,8 @@ pub struct Config {
     pub updates: UpdatesCfg,
     /// Extra app templates (`[[template]]`): rendered with the theme palette on every theme change.
     pub template: Vec<TemplateCfg>,
-    /// Hyprland config (M12a, docs/m12a-hypr.md): deviations from luneo's defaults, generated into
-    /// ~/.config/hypr/luneo.lua by `hyprconf`.
+    /// The former Hyprland config (M12a … W9): read only by the migrations (wmmigrate) and the
+    /// legacy `[[hypr.bind]]`/terminal-tag readers until step 19 of W9-1 drops it.
     #[schemars(with = "serde_json::Map<String, Json>")]
     pub hypr: toml::Table,
     /// Key binds (`[[bind]]`, W9-0): the user's deviations from luneo's defaults
@@ -1172,6 +1172,18 @@ impl Config {
         v.extend(self.theme.overrides.iter().filter_map(|(k, val)| Some((k.clone(), theme::token(val)?))));
         (base, v)
     }
+}
+
+/// "20261205-013012" (local time), the stamp of `*.luneo-bak-*` files.
+pub(crate) fn bak_stamp() -> String {
+    // SAFETY: localtime_r writes into the tm we own.
+    let tm = unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut tm);
+        tm
+    };
+    format!("{:04}{:02}{:02}-{:02}{:02}{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec)
 }
 
 /// Config file path: `$LUNEO_CONFIG`, else `$XDG_CONFIG_HOME/luneo/luneo.toml`.

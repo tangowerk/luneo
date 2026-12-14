@@ -73,7 +73,7 @@ fn term_include(i: usize) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     if path.exists() {
-        let bak = format!("{}.luneo-bak-{}", path.display(), crate::hyprconf::stamp());
+        let bak = format!("{}.luneo-bak-{}", path.display(), crate::config::bak_stamp());
         std::fs::copy(&path, &bak).map_err(|e| format!("{bak}: {e}"))?;
     }
     let text = if top {

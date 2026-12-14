@@ -594,7 +594,7 @@ fn add_gtk_import(path: &Path, cur: &str, line: &str) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     if path.exists() {
-        let bak = format!("{}.luneo-bak-{}", path.display(), crate::hyprconf::stamp());
+        let bak = format!("{}.luneo-bak-{}", path.display(), crate::config::bak_stamp());
         std::fs::copy(path, &bak).map_err(|e| format!("{bak}: {e}"))?;
     }
     // An older import of luneo's file (other path) is replaced, not kept twice.
