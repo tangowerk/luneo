@@ -59,6 +59,7 @@ pub const GROUPS: &[Group] = &[
             ("close_all", "window_close_all"),
             ("minimize", "window_minimize"),
             ("restore", "window_restore"),
+            ("reset_size", "window_reset_size"),
             ("workspace", "workspace_focus"),
             ("wait", "window_wait"),
         ],

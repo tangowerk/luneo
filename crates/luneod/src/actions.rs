@@ -358,6 +358,13 @@ pub const ACTIONS: &[Def] = &[
         run: window_minimize,
     },
     Def {
+        name: "window.reset_size",
+        class: Class::Reversible,
+        summary: "Give an island window the island's size again after it was resized (Super + right mouse button); on a grid island the dividers go back to equal tiles (nothing to undo)",
+        schema: schema::<WindowParams>,
+        run: window_reset_size,
+    },
+    Def {
         name: "window.restore",
         class: Class::Reversible,
         summary: "Restore a minimized window (default: the newest) to the current workspace (luneo-wm: to its island) and focus it",
@@ -861,6 +868,7 @@ const GUEST_SAFE: &[&str] = &[
     "window.close",
     "window.minimize",
     "window.restore",
+    "window.reset_size",
     "window.close_all",
     "island.map",
     "island.go",
@@ -2780,6 +2788,22 @@ fn window_minimize(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> 
         key: None,
         state: Json::Null,
     })
+}
+
+fn window_reset_size(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: WindowParams = params(p)?;
+    let id = match &p.address {
+        Some(a) => wm_id(app, a)?,
+        None => Some(app.core.wm.focus.0).filter(|f| *f != 0).ok_or_else(|| failed("no active window"))?,
+    };
+    let w = app.core.wm.windows.iter().find(|w| w.id == id);
+    if w.is_some_and(|w| w.floating || w.island == 0) {
+        return Err(failed(format!("{} floats: it keeps the size it was given", wm_label(app, id))));
+    }
+    if !dry && !crate::wmc::reset_window_size(app, id) {
+        return Err(failed("this luneo-wm can't reset window sizes yet (update luneo-wm)"));
+    }
+    Ok(Outcome { effect: format!("reset the size of {}", wm_label(app, id)), inverse: None, key: None, state: Json::Null })
 }
 
 fn window_restore(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {

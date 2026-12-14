@@ -307,6 +307,14 @@ fn send_size(app: &mut App) {
     }
 }
 
+/// An island window back to the island's size, or its grid's dividers back to equal (luneo_wm_v1
+/// v14 reset_window_size, B-160). False when luneo-wm is older.
+pub fn reset_window_size(app: &App, id: u32) -> bool {
+    let Some(wm) = app.core.wm.wm.as_ref().filter(|w| w.version() >= 14) else { return false };
+    wm.reset_window_size(id);
+    true
+}
+
 /// Tells luneo-wm which process is the locker luneod started (0: none): only that one may lock.
 pub fn expect_locker(app: &App, pid: u32) {
     if let Some(wm) = app.core.wm.wm.as_ref().filter(|w| w.version() >= 4) {
@@ -776,7 +784,8 @@ impl Dispatch2<Wm, App> for GlobalData {
             }
             ev::Event::ClaimDone { name, pid, ok } => crate::capture::testwm::claim_done(app, &name, pid, ok != 0),
             ev::Event::TestSeat { name, seat } => crate::capture::testseat::announced(app, &name, &seat),
-            // v13 (A-16): luneod binds up to v12 so far (lane B waits for the route ack).
+            // v13 (A-16): luneod doesn't wait for the route's answer (a refused route drops the
+            // keyboard: its keys go nowhere).
             ev::Event::KeyboardRouted { .. } => {}
             ev::Event::OutputRemoved { name } => {
                 st.outputs.retain(|o| o.name != name);

@@ -44,7 +44,8 @@ pub fn open_folders(app: &mut App, output: Option<String>, what: DirFor) {
     draw(app);
 }
 
-/// The full search's entries: move the focused window, change the focused island's folder.
+/// The full search's entries: move the focused window, reset its size, change the focused
+/// island's folder.
 pub(super) fn palette_entries(app: &App) -> Vec<Entry> {
     let st = &app.core.wm;
     let mut v = Vec::new();
@@ -53,6 +54,13 @@ pub(super) fn palette_entries(app: &App) -> Vec<Entry> {
         v.push(
             Entry::new(Kind::System, "dir:move", "Move window to island …", format!("{what}: pick an island or a folder"), call("panel.show", json!({ "mode": "folder", "window": format!("0x{:x}", w.id) })))
                 .hay("move window to island folder insel fenster verschieben ordner"),
+        );
+    }
+    if let Some(w) = st.windows.iter().find(|w| w.id == st.focus.0 && w.island != 0 && !w.floating) {
+        let what = if w.app_id.is_empty() { w.title.clone() } else { w.app_id.clone() };
+        v.push(
+            Entry::new(Kind::System, "win:reset-size", "Reset window size", format!("{what}: the island's size again"), call("window.reset_size", json!({ "address": format!("0x{:x}", w.id) })))
+                .hay("reset window size fenstergröße zurücksetzen größe standard grid dividers"),
         );
     }
     if let Some(i) = st.islands.iter().find(|i| i.id == st.focus.1) {
