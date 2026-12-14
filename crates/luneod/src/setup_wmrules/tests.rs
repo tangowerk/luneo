@@ -24,7 +24,11 @@ island = "work"
 timeout_ms = 1500
 "#;
 
-fn rule(name: &str, app_id: &str) -> WindowRule {
+fn rule(name: &str, app_id: &str) -> Json {
+    serde_json::to_value(rule_of(name, app_id)).unwrap()
+}
+
+fn rule_of(name: &str, app_id: &str) -> WindowRule {
     WindowRule {
         name: name.into(),
         enabled: true,
@@ -47,7 +51,7 @@ fn undo(text: &str, changes: &[Change], olds: &[(Option<Json>, Option<usize>)]) 
         .iter()
         .zip(olds)
         .rev()
-        .map(|((n, _, _), (old, at))| (n.clone(), old.clone().map(|j| serde_json::from_value(j).unwrap()), *at))
+        .map(|((n, _, _), (old, at))| (n.clone(), old.clone(), *at))
         .collect();
     set_rules(text, &inv).unwrap().0
 }
@@ -61,7 +65,7 @@ fn append_writes_wmconf_rule_and_keeps_the_rest() {
     assert!(t.contains("# games\n[[window_rule]]\nname = \"wow\""));
     assert_eq!(names(&t), ["wow", "term", "float-mpv"]);
     let c = luneo_wmconf::parse(&t).unwrap();
-    assert_eq!(c.window_rules[2], rule("float-mpv", "^mpv$"));
+    assert_eq!(c.window_rules[2], rule_of("float-mpv", "^mpv$"));
     assert!(t.contains("name = \"float-mpv\"\nenabled = true\nmatch = { app_id = \"^mpv$\" }\nisland = \"games\"\nfloating = true\nsize = \"1280x800\""), "{t}");
     crate::config::Config::parse(&t).expect("luneod accepts it");
     assert_eq!(undo(&t, &ch, &olds), FILE);
@@ -71,7 +75,7 @@ fn append_writes_wmconf_rule_and_keeps_the_rest() {
 fn replace_in_place_keeps_comment_and_position() {
     let mut r = luneo_wmconf::parse(FILE).unwrap().window_rules[0].clone();
     r.enabled = false;
-    let ch = vec![("wow".to_string(), Some(r.clone()), None)];
+    let ch = vec![("wow".to_string(), Some(serde_json::to_value(&r).unwrap()), None)];
     let (t, olds) = set_rules(FILE, &ch).unwrap();
     assert!(t.contains("# games\n[[window_rule]]\nname = \"wow\"\nenabled = false\n"), "{t}");
     assert_eq!(names(&t), ["wow", "term"]);
@@ -113,7 +117,7 @@ fn removing_the_last_rule_drops_the_list() {
 fn rename_keeps_the_place_in_the_list() {
     let mut r = luneo_wmconf::parse(FILE).unwrap().window_rules[0].clone();
     r.name = "warcraft".into();
-    let ch = vec![("wow".to_string(), None, None), ("warcraft".to_string(), Some(r), Some(0))];
+    let ch = vec![("wow".to_string(), None, None), ("warcraft".to_string(), Some(serde_json::to_value(&r).unwrap()), Some(0))];
     let (t, olds) = set_rules(FILE, &ch).unwrap();
     assert_eq!(names(&t), ["warcraft", "term"]);
     assert!(t.find("name = \"warcraft\"").unwrap() < t.find("name = \"term\"").unwrap());
@@ -130,6 +134,65 @@ fn first_rule_in_an_empty_file() {
     let (t, _) = set_rules("[look]\ngap = 2\n", &ch).unwrap();
     assert_eq!(names(&t), ["a"]);
     assert!(t.starts_with("[look]\ngap = 2\n"));
+}
+
+const COMMENTED: &str = r#"[[window_rule]]
+# the terminal
+name = "term"   # short
+match = { app_id = "^kitty$" }
+island = "work" # my island
+floating = true
+"#;
+
+/// The rule a Setup toggle or form save sends: the whole WindowRule serialized.
+fn as_setup_sends(text: &str, f: impl Fn(&mut WindowRule)) -> Json {
+    let mut r = luneo_wmconf::parse(text).unwrap().window_rules[0].clone();
+    f(&mut r);
+    serde_json::to_value(r).unwrap()
+}
+
+#[test]
+fn edits_keep_comments_key_order_and_spacing() {
+    // Unchanged save: nothing changes (no `enabled = true` added).
+    let ch = vec![("term".to_string(), Some(as_setup_sends(COMMENTED, |_| {})), None)];
+    assert_eq!(set_rules(COMMENTED, &ch).unwrap().0, COMMENTED);
+    // Toggle off: one key appended, all else as it was; undo is byte-identical.
+    let ch = vec![("term".to_string(), Some(as_setup_sends(COMMENTED, |r| r.enabled = false)), None)];
+    let (t, olds) = set_rules(COMMENTED, &ch).unwrap();
+    assert_eq!(t, format!("{COMMENTED}enabled = false\n"));
+    assert_eq!(undo(&t, &ch, &olds), COMMENTED);
+    // Change a value, drop a key, add one: comments and the order of the rest stay.
+    let ch = vec![(
+        "term".to_string(),
+        Some(as_setup_sends(COMMENTED, |r| {
+            r.island = Some("games".into());
+            r.floating = None;
+            r.fullscreen = Some(true);
+        })),
+        None,
+    )];
+    let (t, olds) = set_rules(COMMENTED, &ch).unwrap();
+    assert_eq!(t, "[[window_rule]]\n# the terminal\nname = \"term\"   # short\nmatch = { app_id = \"^kitty$\" }\nisland = \"games\" # my island\nfullscreen = true\n");
+    assert_eq!(luneo_wmconf::parse(&undo(&t, &ch, &olds)).unwrap(), luneo_wmconf::parse(COMMENTED).unwrap());
+}
+
+#[test]
+fn names_are_exact_and_a_missing_delete_fails() {
+    let text = "[[window_rule]]\nname = \" x \"\nmatch = { title = \"a\" }\n";
+    assert!(set_rules(text, &[("x".into(), None, None)]).is_err(), "\"x\" is not \" x \"");
+    let (t, _) = set_rules(text, &[(" x ".into(), None, None)]).unwrap();
+    assert!(names(&t).is_empty());
+    assert!(set_rules(FILE, &[("nope".into(), None, None)]).unwrap_err().contains("nope"));
+    // A rule that doesn't pass wmconf (bad regex) is refused.
+    assert!(set_rules(FILE, &[("x".into(), Some(json!({ "match": { "app_id": "(" } })), None)]).is_err());
+}
+
+#[test]
+fn regexes_are_not_trimmed() {
+    let mut f = form();
+    f.title = " Mail ".into();
+    let r = form_rule(&f, &[]).unwrap();
+    assert_eq!(r.matches.title.unwrap().as_str(), " Mail ");
 }
 
 #[test]

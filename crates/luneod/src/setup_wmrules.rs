@@ -23,14 +23,57 @@ use crate::theme::Theme;
 // ---------------------------------------------------------------------------------------------
 // Writing luneo.toml
 
-/// A rule as luneo.toml writes it: name, enabled, match (inline), then the effects.
-fn rule_table(r: &WindowRule) -> Result<toml_edit::Table, String> {
-    let Json::Object(m) = serde_json::to_value(r).map_err(|e| e.to_string())? else { return Err("rule is not a table".into()) };
+/// The keys of a rule as luneo.toml writes them: null values left out, checked as a
+/// `luneo_wmconf::WindowRule` (regexes, size), `name` set to the rule's name.
+fn rule_keys(name: &str, rule: &Json) -> Result<serde_json::Map<String, Json>, String> {
+    let Json::Object(m) = rule else { return Err(format!("{name}: rule must be an object")) };
+    let mut m: serde_json::Map<String, Json> = m.iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.clone(), v.clone())).collect();
+    m.insert("name".into(), json!(name));
+    serde_json::from_value::<WindowRule>(Json::Object(m.clone())).map_err(|e| format!("{name}: {e}"))?;
+    Ok(m)
+}
+
+/// A new rule's table: name, enabled, match (inline), then the effects in the given order.
+fn rule_table(m: &serde_json::Map<String, Json>) -> Result<toml_edit::Table, String> {
     let mut t = toml_edit::Table::new();
-    for (k, v) in &m {
+    let first = ["name", "enabled", "match"];
+    for k in first.iter().filter(|k| m.contains_key(**k)) {
+        t.insert(k, Item::Value(crate::config::from_json(&m[*k])?));
+    }
+    for (k, v) in m.iter().filter(|(k, _)| !first.contains(&k.as_str())) {
         t.insert(k, Item::Value(crate::config::from_json(v)?));
     }
     Ok(t)
+}
+
+/// Brings an existing rule's table to `m` in place: keys that are gone are removed, changed
+/// values replaced (keeping their spacing and trailing comment), new keys appended; unchanged
+/// keys, their order and every comment stay as they were.
+fn sync_table(t: &mut toml_edit::Table, m: &serde_json::Map<String, Json>) -> Result<(), String> {
+    let gone: Vec<String> = t.iter().map(|(k, _)| k.to_string()).filter(|k| !m.contains_key(k)).collect();
+    for k in gone {
+        t.remove(&k);
+    }
+    for (k, v) in m {
+        if t.get(k).and_then(crate::config::item_json).as_ref() == Some(v) {
+            continue;
+        }
+        // enabled = true is the default: a rule without the key keeps going without it.
+        if k == "enabled" && *v == json!(true) && t.get(k).is_none() {
+            continue;
+        }
+        let mut new = crate::config::from_json(v)?;
+        match t.get_mut(k).and_then(Item::as_value_mut) {
+            Some(old) => {
+                *new.decor_mut() = old.decor().clone();
+                *old = new;
+            }
+            None => {
+                t.insert(k, Item::Value(new));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Moves every table at document position `from` or later one place on (room for an insert).
@@ -56,16 +99,18 @@ fn shift_positions(t: &mut toml_edit::Table, from: isize) {
     }
 }
 
-/// One change of [`set_rules`]: the rule's name, the new rule (None removes it) and where a rule
-/// that isn't in the file yet goes (None: at the end).
-pub type Change = (String, Option<WindowRule>, Option<usize>);
+/// One change of [`set_rules`]: the rule's exact name, the new rule as JSON (the keys of a
+/// `[[window_rule]]` table; None removes it) and where a rule that isn't in the file yet goes
+/// (None: at the end).
+pub type Change = (String, Option<Json>, Option<usize>);
 
 /// A rule's previous entry (JSON, None: it didn't exist) and its index.
 pub type Old = (Option<Json>, Option<usize>);
 
-/// Replaces, adds or removes `[[window_rule]]` entries by name, keeping everything else (comments,
-/// order). A rule that exists is replaced in place; a new one is inserted at its index (the
-/// inverse of a removal) or appended. Returns the new text and each rule's previous entry (JSON)
+/// Replaces, adds or removes `[[window_rule]]` entries by their exact name, keeping everything else
+/// (comments, order). A rule that exists is edited in place (only the keys that differ); a new one
+/// is inserted at its index (the inverse of a removal) or appended; removing a name that isn't
+/// there is an error. Returns the new text and each rule's previous entry (JSON)
 /// and index.
 pub fn set_rules(text: &str, changes: &[Change]) -> Result<(String, Vec<Old>), String> {
     let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
@@ -84,25 +129,23 @@ pub fn set_rules(text: &str, changes: &[Change]) -> Result<(String, Vec<Old>), S
             _ => None,
         };
         olds.push((old, pos));
-        let new = rule.as_ref().map(rule_table).transpose()?;
-        let mut new = match new {
-            Some(t) => t,
-            None => {
-                if let (Some(i), Some(a)) = (pos, doc.get_mut("window_rule").and_then(Item::as_array_of_tables_mut)) {
+        let keys = rule.as_ref().map(|r| rule_keys(name, r)).transpose()?;
+        let Some(keys) = keys else {
+            match (pos, doc.get_mut("window_rule").and_then(Item::as_array_of_tables_mut)) {
+                (Some(i), Some(a)) => {
                     a.remove(i);
                 }
-                continue;
+                _ => return Err(format!("there is no window rule named {name:?}")),
             }
+            continue;
         };
         match pos {
             Some(i) => {
                 let a = doc.get_mut("window_rule").and_then(Item::as_array_of_tables_mut).expect("found above");
-                let old = a.get(i).expect("position");
-                *new.decor_mut() = old.decor().clone();
-                new.set_position(old.position());
-                a.replace(i, new);
+                sync_table(a.get_mut(i).expect("position"), &keys)?;
             }
             None => {
+                let mut new = rule_table(&keys)?;
                 let i = at.unwrap_or(len).min(len);
                 match before {
                     Some(p) => {
@@ -165,8 +208,8 @@ fn is_text(f: F) -> bool {
 
 #[derive(Clone, Debug, Default)]
 struct Form {
-    /// Name and index of the edited rule; None: new.
-    orig: Option<(String, usize)>,
+    /// Name of the edited rule; None: new.
+    orig: Option<String>,
     name: String,
     app_id: String,
     title: String,
@@ -378,7 +421,7 @@ fn form_for(app: &App, i: Option<usize>) -> Form {
     }
     let pat = |p: &Option<Pattern>| p.as_ref().map(|p| p.as_str().to_string()).unwrap_or_default();
     Form {
-        orig: r.zip(i).map(|(r, i)| (r.name.clone(), i)),
+        orig: r.map(|r| r.name.clone()),
         name: r.map(|r| r.name.clone()).unwrap_or_default(),
         app_id: r.map(|r| pat(&r.matches.app_id)).unwrap_or_default(),
         title: r.map(|r| pat(&r.matches.title)).unwrap_or_default(),
@@ -415,16 +458,17 @@ fn name_of(app_id: &str) -> String {
 
 /// The rule the form describes; the error names the field. `taken`: names of the other rules.
 fn form_rule(f: &Form, taken: &[&str]) -> Result<WindowRule, (F, String)> {
-    let name = f.name.trim();
-    if name.is_empty() {
+    // The name as typed (rules are looked up by their exact name); only an empty one is refused.
+    let name = f.name.as_str();
+    if name.trim().is_empty() {
         return Err((F::Name, "the rule needs a name".into()));
     }
     if taken.contains(&name) {
         return Err((F::Name, format!("there is already a rule named {name}")));
     }
+    // A regex is taken as typed: spaces may be part of it.
     let pat = |s: &str, f: F| -> Result<Option<Pattern>, (F, String)> {
-        let s = s.trim();
-        if s.is_empty() {
+        if s.trim().is_empty() {
             return Ok(None);
         }
         Pattern::new(s).map(Some).map_err(|e| (f, e))
@@ -451,12 +495,14 @@ fn form_rule(f: &Form, taken: &[&str]) -> Result<WindowRule, (F, String)> {
 }
 
 fn save(app: &mut App, f: &Form) -> Result<String, (F, String)> {
-    let orig = f.orig.as_ref().map(|(n, _)| n.as_str());
+    let orig = f.orig.as_deref();
     let taken: Vec<&str> = rules(app).iter().map(|r| r.name.as_str()).filter(|n| Some(*n) != orig).collect();
     let rule = form_rule(f, &taken)?;
-    let changes = match &f.orig {
+    // Where the old rule is now (the file may have changed while the form was open).
+    let at = orig.and_then(|o| rules(app).iter().position(|r| r.name == o));
+    let changes = match (orig, at) {
         // Renamed: the old name goes, the new one takes its place in the list.
-        Some((old, i)) if *old != rule.name => vec![(old.clone(), None, None), (rule.name.clone(), Some(&rule), Some(*i))],
+        (Some(old), Some(i)) if old != rule.name => vec![(old.to_string(), None, None), (rule.name.clone(), Some(&rule), Some(i))],
         _ => vec![(rule.name.clone(), Some(&rule), None)],
     };
     run(app, changes).map_err(|e| (F::Buttons, e))?;
@@ -668,7 +714,7 @@ pub fn state(app: &App) -> Json {
         "selected": selected_rule(app).and_then(|i| rules(app).get(i)).map(|r| r.name.clone()),
         "form": p.form.as_ref().map(|f| json!({
             "field": label(FIELDS[f.field]),
-            "editing": f.orig.as_ref().map(|(n, _)| n.clone()),
+            "editing": f.orig.clone(),
             "values": FIELDS.iter().filter(|x| !matches!(x, F::FromWindow | F::Buttons)).map(|x| (label(*x).to_string(), json!(f.value(*x)))).collect::<serde_json::Map<_, _>>(),
             "window": f.windows.get(f.pick).map(|(a, t)| format!("{a} — {t}")),
             "windows": f.windows.len(),

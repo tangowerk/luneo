@@ -2143,22 +2143,11 @@ fn wm_rules(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     if p.rules.is_empty() {
         return Err(Error::new(code::INVALID_PARAMS, "rules is empty"));
     }
-    let mut changes: Vec<crate::setup_wmrules::Change> = Vec::new();
-    for c in p.rules {
-        let name = c.name.trim().to_string();
-        if name.is_empty() {
-            return Err(Error::new(code::INVALID_PARAMS, "name is empty"));
-        }
-        let rule = match c.rule {
-            None => None,
-            Some(mut j) => {
-                let Some(o) = j.as_object_mut() else { return Err(Error::new(code::INVALID_PARAMS, format!("{name}: rule must be an object"))) };
-                o.insert("name".into(), json!(name));
-                Some(serde_json::from_value::<luneo_wmconf::WindowRule>(j).map_err(|e| Error::new(code::INVALID_PARAMS, format!("{name}: {e}")))?)
-            }
-        };
-        changes.push((name, rule, c.at));
+    // Names are matched exactly (a rule may be named " x "); only an empty one is refused.
+    if p.rules.iter().any(|c| c.name.trim().is_empty()) {
+        return Err(Error::new(code::INVALID_PARAMS, "name is empty"));
     }
+    let changes: Vec<crate::setup_wmrules::Change> = p.rules.into_iter().map(|c| (c.name, c.rule, c.at)).collect();
     let path = app.core.config_path.clone().unwrap_or_else(config::path);
     let text = config::read(&path).map_err(failed)?;
     let (new_text, olds) = crate::setup_wmrules::set_rules(&text, &changes).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
@@ -2177,7 +2166,21 @@ fn wm_rules(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     Ok(Outcome {
         effect: format!("luneo-wm window rules: {}", names.join(", ")),
         inverse,
-        key: Some(format!("wm.rules:{}", names.join(","))),
+        // Edits of the same rules coalesce; adding or removing one is a step of its own (a delete
+        // and a re-add of the same name must not merge into one undo).
+        key: Some(format!(
+            "wm.rules:{}",
+            changes
+                .iter()
+                .zip(&olds)
+                .map(|((n, r, _), (old, _))| match (r.is_some(), old.is_some()) {
+                    (true, true) => format!("={n}"),
+                    (true, false) => format!("+{n}"),
+                    _ => format!("-{n}"),
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        )),
         state: json!({ "rules": names }),
     })
 }
