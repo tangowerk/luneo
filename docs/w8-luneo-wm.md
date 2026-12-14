@@ -210,6 +210,13 @@ islands layout ignores it; leaving the grid or floating clears it.
 
 ### Minimize, floating geometry, pointer, frame timing (A-10, luneo_wm_v1 v7)
 
+- The four v7 requests are luneod's only (as `disable_output`); in a debug test guest
+  `LUNEO_WM_WINDOWS_ANY=1` opens them to `luneo-wm msg`. Window 0 for set_minimized: 1 the focused
+  window, 0 the window minimized last, 2 the focused one (or, without one, the one minimized last).
+  xdg_toplevel.set_minimized is honoured only while luneod is bound at v7 (else ignored and
+  logged: nothing could restore the window). Minimizing dismisses the window's popups (and their
+  grabs) and discards its pending presentation feedback. focus_window_quiet leaves an open map
+  open. A new window never takes a minimized window's cell.
 - `set_minimized(window, 0|1|2)`, and xdg_toplevel.set_minimized from the client: the window
   leaves the layout and the space (`Isles::hide`): not drawn, no input, no frame callbacks, no
   `window_place` while minimized. Its island keeps it (the `window` event still names the island)
