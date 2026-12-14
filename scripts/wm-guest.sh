@@ -23,6 +23,8 @@
 # LUNEO_WM_OUTPUTS_ANY=1 (`luneo-wm msg disable-output`). These test switches exist only in a
 # debug luneo-wm: with one in WM_ENV the guest runs target/debug/luneo-wm (`cargo build -p
 # luneo-wm` first; WM_BIN=… picks another binary). luneo-wm always gets LUNEO_GUEST=1. The binary chosen at `start` is kept for `restart`.
+# Likewise a LUNEO_TEST_* switch in GUEST_ENV (LUNEO_TEST_LID_FILE: the lid from a file,
+# crates/luneod/src/lid.rs) runs target/debug/luneod (LUNEOD_BIN=… picks another).
 # Named instances run side by side (LUNEO_GUEST_NAME=a or .luneo-guest-name, see
 # scripts/guest-name.sh): files in luneo-wm-guest-a, socket wayland-luneo-wm-a, output
 # LUNEO-TEST-wm-a. `luneo mcp --guest` reaches this guest when no Hyprland guest of that name runs.
@@ -115,6 +117,11 @@ guest_windows() { host clients -j | jq -r '.[] | select(.class == "'$APP_ID'") |
 out_id() { host monitors all -j | jq '[.[] | select(.name == "'$OUT'") | .id][0] // -1'; }
 
 start_luneod() {
+    # luneod's test switches (LUNEO_TEST_*) exist only in a debug luneod (`cargo build -p luneod`).
+    case "${GUEST_ENV:-}" in
+    *LUNEO_TEST_*) luneod_bin=${LUNEOD_BIN:-$REPO/target/debug/luneod} ;;
+    *) luneod_bin=${LUNEOD_BIN:-$BIN/luneod} ;;
+    esac
     systemctl --user stop "$UNIT" 2>/dev/null || true
     systemctl --user reset-failed "$UNIT" 2>/dev/null || true
     systemd-run --user --quiet --unit="$UNIT" --collect -p Restart=no \
@@ -123,7 +130,7 @@ start_luneod() {
         -E CLAUDE_CONFIG_DIR="$G/claude" -E DBUS_SESSION_BUS_ADDRESS="unix:path=$G/bus" \
         -E XDG_DATA_HOME="$G/share" -E DISPLAY="$(cat "$G/xdisplay" 2>/dev/null)" \
         $(for kv in ${GUEST_ENV:-}; do printf -- '-E %s ' "$kv"; done) \
-        "$BIN/luneod"
+        "$luneod_bin"
     i=0
     while [ ! -S "$XDG_RUNTIME_DIR/luneo-$SOCK.sock" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
     # For luneo mcp --guest (it reads the display name from here).

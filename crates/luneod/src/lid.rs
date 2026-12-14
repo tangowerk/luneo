@@ -13,8 +13,9 @@
 //!   [`SETTLE`] (a dock brings several outputs at once).
 //!
 //! Test switch (debug builds in a test guest only, like luneo-wm's): `LUNEO_TEST_LID_FILE=<path>`
-//! reads the lid from that file ("closed" / anything else) instead of logind (the guest would
-//! otherwise see the host's real lid). Release builds don't contain the name
+//! reads the lid from that file instead of logind (the guest would otherwise see the host's real
+//! lid): "closed" or "open", optionally followed by the output that plays the laptop panel
+//! ("closed LUNEO-1"; the guest's outputs are no eDP). Release builds don't contain the name
 //! (scripts/check-test-switches-release.sh).
 
 use std::time::Duration;
@@ -44,6 +45,8 @@ pub struct State {
     source: &'static str,
     /// luneo-wm is older than v6: said once.
     told_old: bool,
+    /// Test switch: the output that plays the laptop panel.
+    test_internal: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -61,7 +64,20 @@ pub enum Act {
 /// What to do now. `outs`: connected outputs (name, on), test monitors left out; `off`: the one
 /// this luneod turned off; `edge`: the lid just closed.
 pub fn decide(closed: bool, edge: bool, locked: bool, policy: &str, outs: &[(String, bool)], off: Option<&str>) -> Act {
-    let external = outs.iter().any(|(n, on)| *on && !crate::system::is_internal(n));
+    decide_with(closed, edge, locked, policy, outs, off, crate::system::is_internal)
+}
+
+/// [`decide`] with `internal` naming the laptop panel (the test guest's outputs are no eDP).
+pub fn decide_with(
+    closed: bool,
+    edge: bool,
+    locked: bool,
+    policy: &str,
+    outs: &[(String, bool)],
+    off: Option<&str>,
+    internal: impl Fn(&str) -> bool,
+) -> Act {
+    let external = outs.iter().any(|(n, on)| *on && !internal(n));
     if let Some(o) = off {
         if !outs.iter().any(|(n, _)| n == o) {
             return Act::Forget;
@@ -72,7 +88,7 @@ pub fn decide(closed: bool, edge: bool, locked: bool, policy: &str, outs: &[(Str
         return Act::Nothing;
     }
     match policy {
-        "display-off" if !locked => outs.iter().find(|(n, on)| *on && crate::system::is_internal(n)).map_or(Act::Nothing, |(n, _)| Act::Off(n.clone())),
+        "display-off" if !locked => outs.iter().find(|(n, on)| *on && internal(n)).map_or(Act::Nothing, |(n, _)| Act::Off(n.clone())),
         "lock" if edge && !locked => Act::Lock,
         _ => Act::Nothing,
     }
@@ -151,7 +167,9 @@ fn check(app: &mut App) {
     let outs: Vec<(String, bool)> = crate::wmout::outputs(app).into_iter().map(|o| (o.name, o.enabled)).collect();
     let l = &app.core.lid;
     let policy = app.core.config.desktop.lid_docked.clone();
-    let act = decide(l.closed, l.edge, crate::lock::is_locked(app), &policy, &outs, l.off.as_deref());
+    let ti = l.test_internal.clone();
+    let internal = |n: &str| ti.as_deref().map_or_else(|| crate::system::is_internal(n), |t| t == n);
+    let act = decide_with(l.closed, l.edge, crate::lock::is_locked(app), &policy, &outs, l.off.as_deref(), internal);
     app.core.lid.edge = false;
     match act {
         Act::Nothing => {}
@@ -193,7 +211,10 @@ pub fn start_test(app: &mut App) {
     eprintln!("luneod: test guest: the lid comes from {} (LUNEO_TEST_LID_FILE), not logind", path.to_string_lossy());
     app.core.lid.source = "test";
     let _ = app.handle().insert_source(Timer::immediate(), move |_, _, app: &mut App| {
-        let closed = std::fs::read_to_string(&path).is_ok_and(|s| s.trim() == "closed");
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let mut words = text.split_whitespace();
+        let closed = words.next() == Some("closed");
+        app.core.lid.test_internal = words.next().map(str::to_string);
         raw(app, closed);
         TimeoutAction::ToDuration(Duration::from_millis(100))
     });
