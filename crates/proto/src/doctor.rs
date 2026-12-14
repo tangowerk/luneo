@@ -179,6 +179,12 @@ pub fn wmconf_check(w: &serde_json::Value) -> (Level, String) {
         return (Level::Warn, format!("luneo-wm settings missing; to take them over again: delete {backup} and restart luneod"));
     }
     let migrated = strs("migrated");
+    let pending = strs("pending");
+    if !pending.is_empty() {
+        let backup = w.get("backup").and_then(|b| b.as_str()).unwrap_or("luneo.toml.pre-w8");
+        let keys: Vec<&str> = pending.iter().map(|p| p.split(' ').next().unwrap_or(p)).collect();
+        return (Level::Warn, format!("new settings can be taken over ({}): delete {backup} and restart luneod", keys.join(", ")));
+    }
     let mut parts = Vec::new();
     match (w.get("done_at").and_then(|d| d.as_str()), w.get("backup").and_then(|b| b.as_str())) {
         (Some(at), Some(backup)) => parts.push(format!(
@@ -263,11 +269,11 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
     // W8: luneo-wm's own config sections, taken over from [hypr] at luneod's start. An older
     // luneod (a rollback) rejects the whole file because of them.
     if let Some(hint) = daemon.and_then(|d| d.pointer("/config/error")).and_then(|e| e.as_str()).and_then(wm_rollback_hint) {
-        push("wmconf-rollback", "Core", "Config for luneo-wm", "monitors, keyboard, look and window rules of the luneo-wm session", Level::Warn, hint, None);
+        push("wmconf-rollback", "Core", "Config for luneo-wm", "monitors, input, look and window rules of the luneo-wm session", Level::Warn, hint, None);
     }
     if let Some(w) = daemon.and_then(|d| d.get("wmconf")).filter(|w| w.is_object()) {
         let (level, detail) = wmconf_check(w);
-        push("wmconf", "Core", "Config for luneo-wm", "monitors, keyboard, look and window rules of the luneo-wm session", level, detail, None);
+        push("wmconf", "Core", "Config for luneo-wm", "monitors, input, look and window rules of the luneo-wm session", level, detail, None);
     }
     // Binds of Hyprland dispatchers luneo-wm can't run (no luneo_wm_v1 request): said, not dropped silently.
     if let Some(d) = daemon.and_then(|d| d.pointer("/wm/binds_dropped")).and_then(|v| v.as_array()).filter(|a| !a.is_empty()) {
@@ -492,6 +498,10 @@ mod tests {
         assert_eq!(wmconf_check(&serde_json::json!({})).1, "nothing to take over from [hypr]");
         let (l, d) = wmconf_check(&serde_json::json!({ "missing": true, "backup": "/home/user/.config/luneo/luneo.toml.pre-w8", "migrated": ["x"] }));
         assert_eq!((l, d.as_str()), (Level::Warn, "luneo-wm settings missing; to take them over again: delete /home/user/.config/luneo/luneo.toml.pre-w8 and restart luneod"));
+        let w = serde_json::json!({ "pending": ["input.tap (from input.touchpad.tap-to-click)", "input.scroll_factor (from input.touchpad.scroll_factor, luneo's Hyprland default)"],
+            "backup": "/home/user/.config/luneo/luneo.toml.pre-w8", "migrated": ["x"] });
+        let (l, d) = wmconf_check(&w);
+        assert_eq!((l, d.as_str()), (Level::Warn, "new settings can be taken over (input.tap, input.scroll_factor): delete /home/user/.config/luneo/luneo.toml.pre-w8 and restart luneod"));
         assert!(wm_rollback_hint("TOML parse error at line 80, column 1\nunknown field `look`, expected one of `theme`, `hypr`").unwrap().contains("luneo.toml.pre-w8"));
         assert!(wm_rollback_hint("unknown field `bogus`").is_none());
     }

@@ -64,6 +64,9 @@ windows = "fade"
 kb_layout = "de"
 "#;
 
+/// What HYPR takes over.
+const N: usize = 2 + 2 + 5 + 1;
+
 fn run(text: &str) -> Outcome {
     migrate(text, "2026-12-14").unwrap()
 }
@@ -107,7 +110,9 @@ fn kc_shape() {
     let cfg = crate::config::Config::parse(&new).unwrap();
     assert_eq!(cfg.hypr["input"]["kb_layout"].as_str(), Some("de"));
     assert_eq!(cfg.look.gap, 5);
-    assert_eq!(out.now.len(), 2 + 1 + 5 + 1, "{:?}", out.now);
+    // 2 outputs, kb_layout + luneo's touchpad scroll_factor, 5 look keys, 1 rule.
+    assert_eq!(c.input.scroll_factor, 0.4, "luneo's Hyprland default, not luneo-wm's 1.0");
+    assert_eq!(out.now.len(), N, "{:?}", out.now);
 }
 
 #[test]
@@ -297,14 +302,14 @@ fn once_per_file_backup_first_redo_after_deleting_it() {
     std::fs::write(&cfg, HYPR).unwrap();
     let st = super::run(&cfg);
     assert!(st.error.is_none(), "{:?}", st.error);
-    assert_eq!(st.now.len(), 9);
+    assert_eq!(st.now.len(), N);
     assert!(st.done_at.is_some());
     assert_eq!(std::fs::read_to_string(backup_path(&cfg)).unwrap(), HYPR);
     let after = std::fs::read_to_string(&cfg).unwrap();
     // Backup present: nothing happens, the report comes from the backup.
     let st = super::run(&cfg);
     assert!(st.now.is_empty());
-    assert_eq!(st.migrated.len(), 9, "recomputed from the backup");
+    assert_eq!(st.migrated.len(), N, "recomputed from the backup");
     assert!(st.done_at.is_some() && st.backup.is_some());
     assert_eq!(std::fs::read_to_string(&cfg).unwrap(), after);
     // Removed and changed entries stay as the user left them, [hypr] changes aren't carried over.
@@ -345,7 +350,7 @@ fn rollback_keeping_the_backup_is_reported_removing_it_runs_again() {
     let dir = tmpdir("rollback");
     let cfg = dir.join("luneo.toml");
     std::fs::write(&cfg, HYPR).unwrap();
-    assert_eq!(super::run(&cfg).now.len(), 9);
+    assert_eq!(super::run(&cfg).now.len(), N);
     // cp: the backup stays, the file has none of the sections → missing, nothing written.
     std::fs::copy(backup_path(&cfg), &cfg).unwrap();
     let st = super::run(&cfg);
@@ -355,7 +360,7 @@ fn rollback_keeping_the_backup_is_reported_removing_it_runs_again() {
     std::fs::copy(backup_path(&cfg), &cfg).unwrap();
     std::fs::remove_file(backup_path(&cfg)).unwrap();
     let st = super::run(&cfg);
-    assert_eq!(st.now.len(), 9);
+    assert_eq!(st.now.len(), N);
     assert!(!st.missing);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -390,7 +395,7 @@ fn failed_write_leaves_no_backup() {
     assert_eq!(std::fs::read_to_string(&cfg).unwrap(), HYPR);
     assert!(!backup_path(&cfg).exists());
     assert!(std::fs::read_dir(&cdir).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")), "no temp file left");
-    assert_eq!(super::run(&cfg).now.len(), 9, "the next start tries again");
+    assert_eq!(super::run(&cfg).now.len(), N, "the next start tries again");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -403,7 +408,7 @@ fn symlinked_config_stays_a_link() {
     let cfg = dir.join("cfg/luneo.toml");
     std::fs::write(&real, HYPR).unwrap();
     std::os::unix::fs::symlink(&real, &cfg).unwrap();
-    assert_eq!(super::run(&cfg).now.len(), 9);
+    assert_eq!(super::run(&cfg).now.len(), N);
     assert!(std::fs::symlink_metadata(&cfg).unwrap().file_type().is_symlink());
     assert!(std::fs::read_to_string(&real).unwrap().contains("[look]"));
     assert_eq!(std::fs::read_to_string(backup_path(&cfg)).unwrap(), HYPR);
@@ -420,4 +425,137 @@ fn gaps_are_clamped_to_luneo_wm_range() {
     let out = run("[hypr.general]\ngaps_out = -4\n");
     assert_eq!(luneo_wmconf::parse(out.text.as_deref().unwrap()).unwrap().look.gap_out, 0);
     assert_eq!(run("[hypr.general]\ngaps_out = 5\n").notes, Vec::<String>::new(), "no note in range");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Touchpad and pointer (C-11, ~/projects/luneo-a/HANDOFF.md "Migration")
+
+fn input_of(text: &str) -> (luneo_wmconf::Input, Outcome) {
+    let out = run(text);
+    let c = luneo_wmconf::parse(out.text.as_deref().unwrap_or(text)).unwrap();
+    (c.input, out)
+}
+
+#[test]
+fn every_pointer_row() {
+    let (i, out) = input_of(
+        r#"
+[hypr.input]
+natural_scroll = false
+accel_profile = "flat"
+sensitivity = -0.5
+left_handed = true
+
+[hypr.input.touchpad]
+natural_scroll = true
+tap-to-click = false
+clickfinger_behavior = false
+disable_while_typing = false
+scroll_factor = 2.5
+"#,
+    );
+    assert!(!i.tap && !i.clickfinger && !i.disable_while_typing && i.left_handed);
+    assert!(i.natural_scroll, "the touchpad's natural_scroll wins");
+    assert_eq!(i.accel_profile, luneo_wmconf::AccelProfile::Flat);
+    assert_eq!((i.pointer_speed, i.scroll_factor), (-0.5, 2.5));
+    assert!(out.now.contains(&"input.tap (from input.touchpad.tap-to-click)".to_string()), "{:?}", out.now);
+    assert!(out.now.contains(&"input.pointer_speed (from input.sensitivity)".to_string()));
+    assert!(out.now.contains(&"input.natural_scroll (from input.touchpad.natural_scroll)".to_string()));
+    assert_eq!(out.now.len(), 8);
+    assert!(out.notes.iter().any(|n| n.starts_with("input.natural_scroll: Hyprland had true for touchpads and false for mice")), "{:?}", out.notes);
+    assert!(out.skipped.is_empty(), "{:?}", out.skipped);
+}
+
+#[test]
+fn mouse_natural_scroll_alone_and_numeric_bools() {
+    let (i, out) = input_of("[hypr.input]\nnatural_scroll = true\n[hypr.input.touchpad]\ntap-to-click = 0\ndisable_while_typing = 1\n");
+    assert!(i.natural_scroll && !i.tap && i.disable_while_typing);
+    assert!(out.now.contains(&"input.natural_scroll (from input.natural_scroll)".to_string()));
+    assert!(out.notes.iter().all(|n| !n.starts_with("input.natural_scroll")), "only one of the two set: no note");
+}
+
+#[test]
+fn pointer_values_are_clamped() {
+    let (i, out) = input_of("[hypr.input]\nsensitivity = 3\n[hypr.input.touchpad]\nscroll_factor = 0.01\n");
+    assert_eq!((i.pointer_speed, i.scroll_factor), (1.0, 0.1));
+    assert!(out.notes.iter().any(|n| n == "input.pointer_speed: Hyprland had 3 (sensitivity); luneo-wm allows -1 … 1, taken over as 1"), "{:?}", out.notes);
+    assert!(out.notes.iter().any(|n| n.starts_with("input.scroll_factor: Hyprland had 0.01")));
+    // In range: an integer stays an integer.
+    let new = run("[hypr.input.touchpad]\nscroll_factor = 2\n").text.unwrap();
+    assert!(new.contains("scroll_factor = 2\n"), "{new}");
+}
+
+#[test]
+fn unmapped_and_unreadable_are_reported() {
+    let (i, out) = input_of(
+        r#"
+[hypr.input]
+accel_profile = "custom 0.5 0 1"
+scroll_factor = 2
+numlock_by_default = true
+left_handed = "yes"
+
+[hypr.input.touchpad]
+drag_lock = true
+middle_button_emulation = true
+"#,
+    );
+    assert_eq!(i.accel_profile, luneo_wmconf::AccelProfile::Adaptive);
+    let why = |item: &str| out.skipped.iter().find(|(i, _)| i == item).map(|(_, w)| w.clone()).unwrap_or_else(|| panic!("{item}: {:?}", out.skipped));
+    assert!(why("hypr.input.accel_profile").contains("custom curve"));
+    assert!(why("hypr.input.scroll_factor").contains("touchpads only"));
+    assert!(why("hypr.input.numlock_by_default").contains("no luneo-wm setting"));
+    assert!(why("hypr.input.touchpad.drag_lock").contains("no luneo-wm setting"));
+    assert!(why("hypr.input.touchpad.middle_button_emulation").contains("no luneo-wm setting"));
+    assert!(why("hypr.input.left_handed").contains("unreadable"));
+    assert!(why("hypr.input.accel_profile").contains("custom"));
+    let out = run("[hypr.input]\naccel_profile = \"\"\ntouchpad = 3\n");
+    assert!(out.skipped.iter().any(|(i, w)| i == "hypr.input.accel_profile" && w.contains("libinput's default")), "{:?}", out.skipped);
+    assert!(out.skipped.iter().any(|(i, w)| i == "hypr.input.touchpad" && w == "not a table"));
+}
+
+#[test]
+fn effective_hyprland_default() {
+    // No touchpad keys of the user's: luneo's Hyprland default 0.4 (defaults.toml) is what
+    // Hyprland ran with, so luneo-wm gets it too; clickfinger_behavior = true there equals
+    // luneo-wm's default and isn't written.
+    let out = run("[hypr.decoration]\nrounding = 4\n");
+    assert_eq!(out.now, vec!["input.scroll_factor (from input.touchpad.scroll_factor, luneo's Hyprland default)".to_string(), "look.rounding (from decoration.rounding)".to_string()]);
+    let new = out.text.unwrap();
+    assert!(new.contains("[input]\nscroll_factor = 0.4\n"), "{new}");
+    assert!(!new.contains("clickfinger"));
+    // The user's own value wins.
+    let (i, out) = input_of("[hypr.input.touchpad]\nscroll_factor = 0.8\n");
+    assert_eq!(i.scroll_factor, 0.8);
+    assert_eq!(out.now, vec!["input.scroll_factor (from input.touchpad.scroll_factor)".to_string()]);
+    // A value already in [input] is never touched.
+    let text = "[hypr.input.touchpad]\nscroll_factor = 0.8\n\n[input]\nscroll_factor = 1.5\n";
+    assert!(run(text).text.is_none());
+}
+
+#[test]
+fn configs_migrated_before_c11_get_a_hint_and_a_redo_adds_only_the_new_keys() {
+    let dir = tmpdir("pending");
+    let cfg = dir.join("luneo.toml");
+    let text = format!("{HYPR}[hypr.input.touchpad]\ntap-to-click = false\n");
+    // A migration without the pointer keys (as before C-11): the new keys taken out again.
+    let done = run(&text).text.unwrap().replace("tap = false\n", "").replace("scroll_factor = 0.4\n", "");
+    assert!(luneo_wmconf::parse(&done).unwrap().input.tap);
+    std::fs::write(&cfg, &done).unwrap();
+    std::fs::write(backup_path(&cfg), &text).unwrap();
+    let st = super::run(&cfg);
+    assert!(st.now.is_empty() && !st.missing);
+    assert_eq!(st.pending.len(), 2, "{:?}", st.pending);
+    assert!(st.pending[0].starts_with("input.tap ") && st.pending[1].starts_with("input.scroll_factor "));
+    assert_eq!(std::fs::read_to_string(&cfg).unwrap(), done, "only reported, nothing written");
+    // Redo: only the two keys are added, the rest stays byte for byte.
+    std::fs::remove_file(backup_path(&cfg)).unwrap();
+    let st = super::run(&cfg);
+    assert_eq!(st.now.len(), 2, "{:?}", st.now);
+    assert!(st.pending.is_empty());
+    let after = std::fs::read_to_string(&cfg).unwrap();
+    let i = luneo_wmconf::parse(&after).unwrap().input;
+    assert!(!i.tap && i.scroll_factor == 0.4);
+    assert!(after.starts_with(&done[..done.find("[input]").unwrap()]));
+    let _ = std::fs::remove_dir_all(&dir);
 }

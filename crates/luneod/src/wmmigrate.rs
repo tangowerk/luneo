@@ -8,7 +8,9 @@
 //! entries removed later stay removed, `[hypr]` changes made afterwards are not carried over (to
 //! redo it: delete the backup and restart luneod). `[hypr]` itself stays untouched. The report
 //! (what was taken over, what not and why) is in introspect `.wmconf` and `luneo doctor`
-//! ("Config for luneo-wm").
+//! ("Config for luneo-wm"). Touchpad/pointer keys take the value Hyprland ran with, luneo's
+//! Hyprland default included (touchpad scroll_factor 0.4); `pending` names those a redo would add
+//! to a config migrated before they existed (C-11).
 
 use std::path::{Path, PathBuf};
 
@@ -27,6 +29,9 @@ pub struct State {
     /// The backup exists, but the file has none of the four sections while `[hypr]` has
     /// something for them (rolled back with cp, or removed by hand).
     pub missing: bool,
+    /// The backup exists and the file lacks `[input]` touchpad/pointer keys a redo would take over
+    /// (added to the migration after it ran, C-11): what a redo would add.
+    pub pending: Vec<String>,
     /// Taken over by this start.
     pub now: Vec<String>,
     /// Not taken over: (item, reason).
@@ -43,6 +48,7 @@ impl State {
             "migrated": self.migrated,
             "done_at": self.done_at,
             "missing": self.missing,
+            "pending": self.pending,
             "now": self.now,
             "skipped": self.skipped.iter().map(|(i, r)| json!({ "item": i, "reason": r })).collect::<Vec<_>>(),
             "notes": self.notes,
@@ -73,6 +79,8 @@ pub struct Outcome {
     /// How many entries `[hypr]` had to take over (also the ones the target already had).
     pub candidates: usize,
     pub now: Vec<String>,
+    /// The target keys of `now` ("input.tap", "output:eDP-1", …).
+    pub now_keys: Vec<String>,
     pub skipped: Vec<(String, String)>,
     pub notes: Vec<String>,
 }
@@ -201,9 +209,85 @@ fn outputs(hypr: &Table, items: &mut Vec<Item_>, skipped: &mut Vec<(String, Stri
 const INPUT_STR: [&str; 4] = ["kb_layout", "kb_variant", "kb_options", "kb_model"];
 const INPUT_NUM: [&str; 2] = ["repeat_rate", "repeat_delay"];
 
-fn input(hypr: &Table, items: &mut Vec<Item_>, skipped: &mut Vec<(String, String)>) {
-    let Some(inp) = hypr.get("input").and_then(Value::as_table) else { return };
-    for (k, v) in inp {
+/// The touchpad and pointer keys of `[input]` (a-06) and where Hyprland keeps each, in
+/// priority order: `input.touchpad.natural_scroll` wins over `input.natural_scroll`.
+const POINTER: [(&str, &[&str]); 8] = [
+    ("tap", &["touchpad.tap-to-click"]),
+    ("clickfinger", &["touchpad.clickfinger_behavior"]),
+    ("natural_scroll", &["touchpad.natural_scroll", "natural_scroll"]),
+    ("disable_while_typing", &["touchpad.disable_while_typing"]),
+    ("scroll_factor", &["touchpad.scroll_factor"]),
+    ("accel_profile", &["accel_profile"]),
+    ("pointer_speed", &["sensitivity"]),
+    ("left_handed", &["left_handed"]),
+];
+
+/// `[hypr.input]` keys without a luneo-wm counterpart, with the reason.
+fn input_unmapped(path: &str) -> &'static str {
+    match path {
+        "scroll_factor" => "mouse wheels keep their notches in luneo-wm; [input] scroll_factor is for touchpads only",
+        "touchpad" => "not a table",
+        _ => "no luneo-wm setting yet",
+    }
+}
+
+/// A written value as JSON (numbers as floats, like wmconf's serialized defaults).
+fn ej(v: &toml_edit::Value) -> Json {
+    match v {
+        toml_edit::Value::Boolean(b) => json!(*b.value()),
+        toml_edit::Value::Integer(i) => json!(*i.value() as f64),
+        toml_edit::Value::Float(f) => json!(*f.value()),
+        toml_edit::Value::String(s) => json!(s.value()),
+        _ => Json::Null,
+    }
+}
+
+/// A Hyprland bool: true/false or 0/1.
+fn flag(v: &Value) -> Option<bool> {
+    v.as_bool().or_else(|| match v.as_integer()? {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    })
+}
+
+/// The value at `path` ("touchpad.tap-to-click") below an `[input]` table.
+fn at<'a>(t: Option<&'a Table>, path: &str) -> Option<&'a Value> {
+    let (sec, k) = match path.split_once('.') {
+        Some((s, k)) => (t?.get(s)?.as_table(), k),
+        None => (t, path),
+    };
+    sec?.get(k)
+}
+
+/// One pointer key from its Hyprland value: the value, or why it is left out. Clamped values get
+/// a note.
+fn pointer_value(key: &str, from: &str, v: &Value, notes: &mut Vec<String>) -> Result<toml_edit::Value, String> {
+    let unreadable = || format!("unreadable value {}", tj(v));
+    let mut clamp = |lo: f64, hi: f64| -> Result<toml_edit::Value, String> {
+        let x = num(v).filter(|x| x.is_finite()).ok_or_else(unreadable)?;
+        let c = x.clamp(lo, hi);
+        if c != x {
+            notes.push(format!("input.{key}: Hyprland had {x} ({from}); luneo-wm allows {lo} … {hi}, taken over as {c}"));
+        }
+        Ok(if v.is_integer() && c == x { (x as i64).into() } else { c.into() })
+    };
+    match key {
+        "scroll_factor" => clamp(0.1, 10.0),
+        "pointer_speed" => clamp(-1.0, 1.0),
+        "accel_profile" => match v.as_str().map(str::trim) {
+            Some(p @ ("adaptive" | "flat")) => Ok(p.into()),
+            Some("") => Err("empty: libinput's default, which is adaptive in luneo-wm too".into()),
+            Some(p) if p.starts_with("custom") => Err("a custom curve, which luneo-wm doesn't have (adaptive or flat)".into()),
+            _ => Err(unreadable()),
+        },
+        _ => flag(v).map(Into::into).ok_or_else(unreadable),
+    }
+}
+
+fn input(hypr: &Table, items: &mut Vec<Item_>, skipped: &mut Vec<(String, String)>, notes: &mut Vec<String>) {
+    let inp = hypr.get("input").and_then(Value::as_table);
+    for (k, v) in inp.into_iter().flatten() {
         let label = format!("input.{k}");
         if let Some(&key) = INPUT_STR.iter().find(|x| **x == k) {
             match v.as_str() {
@@ -215,9 +299,57 @@ fn input(hypr: &Table, items: &mut Vec<Item_>, skipped: &mut Vec<(String, String
                 Some(i) => items.push(Item_ { key: label.clone(), label, write: Write::Key { section: "input", key, value: i.into() } }),
                 None => skipped.push((label, "not a whole number".into())),
             }
-        } else {
-            skipped.push((format!("hypr.{label}"), "no luneo-wm setting yet".into()));
+        } else if k == "touchpad" && v.is_table() {
+            for tk in v.as_table().into_iter().flat_map(|t| t.keys()) {
+                let path = format!("touchpad.{tk}");
+                if !POINTER.iter().any(|(_, from)| from.contains(&path.as_str())) {
+                    skipped.push((format!("hypr.input.{path}"), "no luneo-wm setting yet".into()));
+                }
+            }
+        } else if !POINTER.iter().any(|(_, from)| from.contains(&k.as_str())) {
+            skipped.push((format!("hypr.{label}"), input_unmapped(k).into()));
         }
+    }
+    // The value Hyprland ran with: the user's, else luneo's Hyprland default (defaults.toml)
+    // where that differs from luneo-wm's own default (touchpad scroll_factor 0.4), so both
+    // sessions behave the same.
+    let defaults = crate::hyprconf::defaults().ok().and_then(|d| d.get("input")).and_then(Value::as_table);
+    let wm_default = serde_json::to_value(luneo_wmconf::Input::default()).unwrap_or(Json::Null);
+    for (key, from) in POINTER {
+        let user = from.iter().find_map(|f| at(inp, f).map(|v| (*f, v)));
+        let (path, v, by_default) = match user {
+            Some((f, v)) => (f, v, false),
+            None => match from.iter().find_map(|f| at(defaults, f).map(|v| (*f, v))) {
+                Some((f, v)) => (f, v, true),
+                None => continue,
+            },
+        };
+        let hk = format!("hypr.input.{path}");
+        let value = match pointer_value(key, path, v, notes) {
+            Ok(value) => value,
+            Err(why) => {
+                if !by_default {
+                    skipped.push((hk, why));
+                }
+                continue;
+            }
+        };
+        if by_default && ej(&value) == wm_default[key] {
+            continue;
+        }
+        if key == "natural_scroll"
+            && let [a, b] = from
+            && let (Some(x), Some(y)) = (at(inp, a).and_then(flag), at(inp, b).and_then(flag))
+            && x != y
+        {
+            notes.push(format!("input.natural_scroll: Hyprland had {x} for touchpads and {y} for mice; luneo-wm uses one value for both, the touchpad's"));
+        }
+        let label = if by_default {
+            format!("input.{key} (from input.{path}, luneo's Hyprland default)")
+        } else {
+            format!("input.{key} (from input.{path})")
+        };
+        items.push(Item_ { key: format!("input.{key}"), label, write: Write::Key { section: "input", key, value } });
     }
 }
 
@@ -449,7 +581,7 @@ pub fn migrate(text: &str, today: &str) -> Result<Outcome, String> {
     luneo_wmconf::parse(text).map_err(|e| e.0)?;
     let mut items = Vec::new();
     outputs(hypr, &mut items, &mut out.skipped, &mut out.notes);
-    input(hypr, &mut items, &mut out.skipped);
+    input(hypr, &mut items, &mut out.skipped, &mut out.notes);
     look(hypr, &mut items, &mut out.skipped, &mut out.notes);
     rules(hypr, &mut items, &mut out.skipped, &mut out.notes);
     if hypr.contains_key("workspace_rule") {
@@ -496,6 +628,7 @@ pub fn migrate(text: &str, today: &str) -> Result<Outcome, String> {
             }
         }
         out.now.push(it.label);
+        out.now_keys.push(it.key);
     }
     if out.now.is_empty() {
         return Ok(out);
@@ -580,11 +713,21 @@ pub fn run(path: &Path) -> State {
         if let Ok(out) = std::fs::read_to_string(&backup).map_err(|e| e.to_string()).and_then(|t| migrate(&t, "")) {
             (st.migrated, st.skipped, st.notes) = (out.now, out.skipped, out.notes);
         }
-        if let Ok(text) = crate::config::read(path) {
-            st.missing = !has_targets(&text) && migrate(&text, "").is_ok_and(|o| o.candidates > 0);
+        if let Ok(text) = crate::config::read(path)
+            && let Ok(o) = migrate(&text, "")
+        {
+            st.missing = !has_targets(&text) && o.candidates > 0;
+            st.pending = pending(&o);
         }
     }
     st
+}
+
+/// What a redo would add of the touchpad/pointer keys (the doctor row's hint for configs
+/// migrated before C-11).
+fn pending(o: &Outcome) -> Vec<String> {
+    let new = |k: &str| k.strip_prefix("input.").is_some_and(|k| POINTER.iter().any(|(p, _)| *p == k));
+    o.now_keys.iter().zip(&o.now).filter(|(k, _)| new(k)).map(|(_, l)| l.clone()).collect()
 }
 
 /// Whether the text has any of luneo-wm's four sections.

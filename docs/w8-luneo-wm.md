@@ -66,7 +66,7 @@ fullscreen = true
 - Window rules: `app_id` is the Wayland app_id or the class of an X11 window. Patterns are
   regexes (regex-lite syntax) that must match the whole string. A rule needs `app_id` or
   `title`; every pattern given must match. Rules apply in file order.
-- Not (yet) in the schema: transform/rotation and mirroring of outputs, touchpad settings,
+- Not (yet) in the schema: transform/rotation and mirroring of outputs,
   opacity/position/tags of windows, shadows, blur, other animations (W9).
 
 ## Compositor (luneo-wm)
@@ -284,13 +284,21 @@ has the monitors and the keyboard layout):
 |---|---|
 | `[[hypr.monitor]]` output, mode, position, scale, vrr, disabled | `[[output]]` name, mode, position, scale, vrr, enabled (`[hypr.misc] vrr` for outputs without their own) |
 | `[hypr.input]` kb_layout/variant/options/model, repeat_rate/delay | `[input]` |
-| `[hypr.input]` natural_scroll, accel_profile (adaptive/flat; custom and "" skipped), sensitivity, left_handed | `[input]` natural_scroll, accel_profile, pointer_speed (clamped to -1 … 1), left_handed (lane B, A-06) |
-| `[hypr.input.touchpad]` tap-to-click, clickfinger_behavior, natural_scroll, disable_while_typing, scroll_factor | `[input]` tap, clickfinger, natural_scroll (the touchpad's value wins over input's), disable_while_typing, scroll_factor (clamped to 0.1 … 10) (lane B, A-06) |
+| `[hypr.input]` natural_scroll, accel_profile (adaptive/flat; custom and "" skipped), sensitivity, left_handed | `[input]` natural_scroll, accel_profile, pointer_speed (clamped to -1 … 1), left_handed (C-11) |
+| `[hypr.input.touchpad]` tap-to-click, clickfinger_behavior, natural_scroll, disable_while_typing, scroll_factor | `[input]` tap, clickfinger, natural_scroll (the touchpad's value wins over input's, with a note when they differ), disable_while_typing, scroll_factor (clamped to 0.1 … 10) (C-11) |
 | `[hypr.general]` gaps_in, gaps_out | `[look]` gap (right + left of gaps_in, the distance of two neighbours), gap_out (the largest side); both clamped to 0 … 200 with a note |
 | `[hypr.decoration]` rounding, dim_modal, dim_strength | `[look]` |
 | `[hypr.motion]`, `[hypr.animations] enabled` | `[look]` fade (off when animations or the motion style are off), fade_ms (173 ms × the style's factor) |
 | `[[hypr.window_rule]]` match class/title + monitor/fullscreen/float/size | `[[window_rule]]` app_id/title + output/fullscreen/floating/size |
 
+- Touchpad and pointer keys take the value Hyprland ran with: the user's `[hypr.input]`, else
+  luneo's Hyprland default (`assets/hypr/defaults.toml`) where that differs from luneo-wm's own
+  default. Today that is `[hypr.input.touchpad] scroll_factor = 0.4` (luneo-wm: 1.0), so every
+  config with a `[hypr]` table gets `[input] scroll_factor = 0.4` (label "…, luneo's Hyprland
+  default") and touchpad scrolling feels the same in both sessions. A config without any `[hypr]`
+  is not migrated and keeps luneo-wm's 1.0. Bools may be true/false or 0/1. Hyprland's mouse
+  `input.scroll_factor`, `touchpad.drag_lock`, `middle_button_emulation`, `numlock_by_default`
+  and other keys without a counterpart are reported as not taken over.
 - `[hypr]` lists are read as the Hyprland session reads them: a later `[[hypr.monitor]]` or
   `[[hypr.window_rule]]` with the same output/name replaces an earlier one; a monitor rule with
   `enabled = false` is not in effect and not taken over; a window rule with `enabled = false` and
@@ -321,7 +329,11 @@ has the monitors and the keyboard layout):
   `backup`, `done_at`, `error`; after the first run recomputed from the backup) and `luneo doctor
   --all`, row "Config for luneo-wm": "N settings taken over from [hypr] on <date>; to redo it:
   delete …/luneo.toml.pre-w8 and restart luneod" plus what wasn't taken over (a warning only when
-  the migration failed; nothing is written then).
+  the migration failed; nothing is written then). A config migrated before the touchpad keys
+  existed (C-11): while the backup exists and `[input]` lacks a touchpad/pointer key a redo would
+  take over, the row warns "new settings can be taken over (input.tap, …): delete … and restart
+  luneod" (introspect `.wmconf.pending`); the redo adds only those keys. Deleting such a key
+  from `[input]` by hand brings the warning back; set it to the default value instead.
 - Going back to a luneod older than W8: it doesn't know these sections and rejects the whole
   file (it then runs on defaults, journal "config invalid, using defaults: … unknown field
   `output`"). Put the file from before the migration back first:
