@@ -500,7 +500,7 @@ pub fn map_elements(wm: &mut Wm, renderer: &mut GlesRenderer) -> Vec<MapElement>
         let pad = crate::map::CARD_PAD;
         let selected = wm.map.as_ref().map_or(0, |m| m.selected);
         for (i, isl) in wm.isles.islands.iter().enumerate() {
-            let Some(b) = isl.bounds(wm.isles.dims) else { continue };
+            let Some(b) = isl.bounds(wm.isles.sizing()) else { continue };
             let tl = crate::map::to_screen(wm, Point::from((b.x - pad, b.y - pad)));
             let br = crate::map::to_screen(wm, Point::from((b.x + b.w + pad, b.y + b.h + pad)));
             let (p0, p1) = (phys(tl), phys(br));

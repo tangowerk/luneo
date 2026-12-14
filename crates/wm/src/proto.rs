@@ -85,7 +85,7 @@ impl Proto {
         D: GlobalDispatch<LuneoWmV1, ()> + Dispatch<LuneoWmV1, ()> + 'static,
     {
         // Open to every client for now (tests use luneo-wm msg); limited to luneod with W5.
-        Proto { global: dh.create_global::<D, LuneoWmV1, ()>(13, ()), clients: Vec::new(), scheduled: false }
+        Proto { global: dh.create_global::<D, LuneoWmV1, ()>(14, ()), clients: Vec::new(), scheduled: false }
     }
 }
 
@@ -494,6 +494,11 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
             }
             R::RemoveVirtualOutput { name } => crate::vout::remove(wm, &resource.id(), &name),
             // v12 (A-15): luneod's only, like the other virtual output requests.
+            // v14 (B-160): any client (as move_window).
+            R::ResetWindowSize { window } => {
+                let id = if window == 0 { wm.focused.unwrap_or(0) } else { window };
+                wm.reset_window_size(id);
+            }
             R::ShowTestSeats { on } => {
                 if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {
                     c.show_seats = on != 0;
@@ -609,6 +614,7 @@ mod tests {
             (w::REQ_CLAIM_PROCESS_OPCODE, 31),
             (w::REQ_ROUTE_VIRTUAL_KEYBOARD_OPCODE, 32),
             (w::REQ_SHOW_TEST_SEATS_OPCODE, 33),
+            (w::REQ_RESET_WINDOW_SIZE_OPCODE, 34),
         ];
         let evt = [
             (w::EVT_ISLAND_OPCODE, 0),

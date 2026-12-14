@@ -136,7 +136,7 @@ fn window_at(wm: &Wm, p: Point<f64, Logical>) -> Option<u32> {
 pub fn island_at(wm: &Wm, p: Point<f64, Logical>) -> Option<u32> {
     let (w, h) = wm.isles.dims;
     wm.isles.islands.iter().find_map(|i| {
-        let b = i.bounds(wm.isles.dims)?;
+        let b = i.bounds(wm.isles.sizing())?;
         let (mx, my) = (w as f64 / 2.0, h as f64 / 2.0);
         (p.x >= b.x - mx && p.x < b.x + b.w + mx && p.y >= b.y - my && p.y < b.y + b.h + my).then_some(i.id)
     })
@@ -156,7 +156,7 @@ pub fn pointer(wm: &mut Wm, screen: Point<f64, Logical>) {
         match island {
             // The island follows the pointer.
             Some(i) => {
-                let mid = wm.isles.island(i).and_then(|isl| isl.bounds(wm.isles.dims)).map(|b| b.center());
+                let mid = wm.isles.island(i).and_then(|isl| isl.bounds(wm.isles.sizing())).map(|b| b.center());
                 if let Some((x, y)) = mid {
                     wm.isles.place(i, (x + delta.x / zoom, y + delta.y / zoom));
                     wm.relayout();
@@ -211,7 +211,7 @@ pub fn button(wm: &mut Wm, button: u32, state: ButtonState) {
 /// The island card under a world point (the card reaches CARD_PAD around the island's windows).
 fn card_at(wm: &Wm, p: Point<f64, Logical>) -> Option<u32> {
     wm.isles.islands.iter().rev().find_map(|i| {
-        let b = i.bounds(wm.isles.dims)?;
+        let b = i.bounds(wm.isles.sizing())?;
         (p.x >= b.x - CARD_PAD && p.x < b.x + b.w + CARD_PAD && p.y >= b.y - CARD_PAD && p.y < b.y + b.h + CARD_PAD)
             .then_some(i.id)
     })
@@ -233,7 +233,7 @@ fn island_placed(wm: &mut Wm, island: u32) {
 /// A window let go on the map: the nearest cell of the island under it, or a new island.
 fn drop_window(wm: &mut Wm, win: u32, grab: Point<f64, Logical>) {
     let p = to_world(wm, wm.pointer_screen);
-    let (w, h) = wm.isles.dims;
+    let (w, h) = wm.isles.sizing().of(win);
     // The window's middle where it was let go.
     let mid = (p.x + grab.x + w as f64 / 2.0, p.y + grab.y + h as f64 / 2.0);
     let old = wm.isles.island_of(win).map(|i| i.id);

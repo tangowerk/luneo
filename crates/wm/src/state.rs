@@ -696,6 +696,7 @@ impl XdgShellHandler for Wm {
             self.removed_islands.push(gone);
             self.islands_dirty = true;
         }
+        self.isles.sizes.remove(&w.id);
         self.history.retain(|h| *h != w.id);
         self.closed.push(w.id);
         self.windows_dirty.remove(&w.id);

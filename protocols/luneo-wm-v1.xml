@@ -18,7 +18,7 @@
     built against an older version must keep working (proto.rs pins the opcodes).
   </description>
 
-  <interface name="luneo_wm_v1" version="13">
+  <interface name="luneo_wm_v1" version="14">
     <request name="destroy" type="destructor"/>
 
     <request name="focus_window">
@@ -129,7 +129,9 @@
       <description summary="a pointer binding luneo-wm runs itself while the button is held">
         mods as in bind; button: a linux input button code (BTN_LEFT 0x110). action: move (drag
         the window under the pointer) or resize (the nearest corner follows the pointer). unbind
-        with the same id removes it.
+        with the same id removes it. Since v14 (B-160) resize also works on island windows: a
+        window on cells gets a size of its own (its neighbours move aside), on a grid island the
+        divider next to the corner moves.
       </description>
       <arg name="id" type="uint"/>
       <arg name="mods" type="uint"/>
@@ -436,6 +438,16 @@
         Only luneod may send it (others are ignored).
       </description>
       <arg name="on" type="uint"/>
+    </request>
+
+    <request name="reset_window_size" since="14">
+      <description summary="an island window back to the island's size (B-160)">
+        A window given a size of its own on its island's cells (resize binding) goes back to the
+        size of every island window (set_window_size); on a grid island the grid's dividers go
+        back to equal tiles. window 0: the focused one. Floating windows keep their size (the
+        request is ignored). Any client may send it.
+      </description>
+      <arg name="window" type="uint"/>
     </request>
 
     <event name="island">

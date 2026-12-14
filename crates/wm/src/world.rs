@@ -86,11 +86,23 @@ impl Wm {
     /// Size of island windows: luneod's choice, else the default, never wider than the work area
     /// with the column beside it.
     pub fn dims(&self) -> (i32, i32) {
-        let z = self.sizing_zone();
+        let (lw, lh) = self.size_limit();
         let (w, h) = self.size_override.unwrap_or(DEFAULT_SIZE);
-        let w = w.min(z.size.w - crate::isles::INFO - crate::isles::GAP - 48).max(200);
-        let h = h.min(z.size.h - 60).max(150);
-        (w, h)
+        (w.min(lw).max(200), h.min(lh).max(150))
+    }
+
+    /// The largest island window: the work area with the column beside it (B-160: also the
+    /// limit of a window's own size).
+    fn size_limit(&self) -> (i32, i32) {
+        let z = self.sizing_zone();
+        (z.size.w - crate::isles::INFO - crate::isles::GAP - 48, z.size.h - 60)
+    }
+
+    /// A window's own size or its grid's dividers back to the island's (B-160, palette).
+    pub fn reset_window_size(&mut self, id: u32) {
+        if self.win(id).is_some_and(|w| !w.floating) && self.isles.reset_size(id) {
+            self.relayout();
+        }
     }
 
     /// Stretch of sea between two islands: a neighbour never shows beside a window at an edge.
@@ -126,6 +138,7 @@ impl Wm {
         }
         let look = &self.conf.cur.look;
         self.isles.gaps = crate::isles::Gaps { inner: look.gap as f64, outer: look.gap_out as f64 };
+        self.isles.limit = self.size_limit();
         self.isles.layout(dims, view, sea);
         // Maximized means a grid tile: a window that floats or left the grid loses it.
         for i in 0..self.wins.len() {
@@ -191,8 +204,16 @@ impl Wm {
         // Floating windows stay above the islands (a focused fullscreen window above them).
         self.restack();
         crate::screens::refit_parked(self);
-        // An agent's quiet focus (a window restored for it) leaves the camera to window_focused.
-        if !self.camera.flying() && !self.quiet_focus {
+        // Resizing an island window: the camera stays on it at once (the corner follows the
+        // pointer), no hop per pointer motion.
+        if crate::grab::island_resize(self) {
+            if let Some(v) = self.focus_view() {
+                self.camera.set(v);
+                self.apply_camera();
+                self.camera_dirty = true;
+            }
+        } else if !self.camera.flying() && !self.quiet_focus {
+            // An agent's quiet focus (a window restored for it) leaves the camera to window_focused.
             if let Some(v) = self.focus_view() {
                 // Layout changes (a window opened or closed) move the camera smoothly.
                 self.fly(v, camera::HOP);

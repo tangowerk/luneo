@@ -10,6 +10,12 @@
 //! W4: an island can be a grid instead (its windows tile one screen, as luneo's equal grid on
 //! Hyprland, the former assets/hypr/grid.lua), and a window can float above its island (it keeps its own
 //! place relative to the island and goes back to the cell it left).
+//!
+//! B-160: a window on cells may have a size of its own and a grid its own dividers (islesize.rs).
+
+use std::collections::HashMap;
+
+use crate::islesize::{self, Sizing, Split};
 
 /// luneo's column right of each window and the gap before it (luneod's island canvas).
 pub const INFO: i32 = 340;
@@ -54,8 +60,8 @@ pub fn grid_tile(i: usize, n: usize, area: Rect, gap: f64) -> Rect {
 }
 
 /// Free space between cells.
-const SPACE_X: f64 = 110.0;
-const SPACE_Y: f64 = 70.0;
+pub(crate) const SPACE_X: f64 = 110.0;
+pub(crate) const SPACE_Y: f64 = 70.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rect {
@@ -127,6 +133,8 @@ pub struct Island {
     pub floats: Vec<Float>,
     /// Minimized windows of the island (A-10): not laid out, not drawn.
     pub hidden: Vec<Hidden>,
+    /// A grid's own dividers (B-160); None: equal tiles.
+    pub split: Option<Split>,
 }
 
 #[derive(Debug, Default)]
@@ -140,6 +148,11 @@ pub struct Isles {
     pub view: (i32, i32),
     /// Grid gaps (luneo.toml `[look]`, W8).
     pub gaps: Gaps,
+    /// Windows' own sizes on cells (B-160): kept by the window wherever it goes, until reset or
+    /// closed.
+    pub sizes: HashMap<u32, (i32, i32)>,
+    /// The largest size a window takes on a cell (0: no limit): the work area with the column.
+    pub limit: (i32, i32),
 }
 
 /// Gaps of a grid island: between two tiles and between a tile and the edge of the view
@@ -240,16 +253,49 @@ impl Island {
         self.hidden.iter().find(|h| h.win == win)
     }
 
+    /// The grid's shape and its dividers (its own when they fit, else equal).
+    pub fn split_now(&self) -> ((usize, usize), Split) {
+        let n = self.cells.len();
+        let a = self.grid_area();
+        let shape = grid_shape(n, a.w, a.h);
+        let s = self.split.clone().filter(|s| s.fits(n, shape)).unwrap_or_else(|| Split::equal(n, shape));
+        (shape, s)
+    }
+
+    /// Row and column of a grid window's tile.
+    pub fn grid_pos(&self, win: u32) -> Option<(usize, usize)> {
+        let i = self.grid_index(win)?;
+        let a = self.grid_area();
+        let (cols, _) = grid_shape(self.cells.len(), a.w, a.h);
+        Some((i / cols, i % cols))
+    }
+
+    /// The size of the grid's tiling area.
+    pub fn grid_size(&self) -> (f64, f64) {
+        let a = self.grid_area();
+        (a.w, a.h)
+    }
+
+    /// Every cell the island holds, the home cells of floating and minimized windows included.
+    fn all_cells(&self) -> Vec<(u32, i32, i32)> {
+        let homes = self.floats.iter().filter_map(|f| f.home.map(|(c, r)| (f.win, c, r)));
+        let homes = homes.chain(self.hidden.iter().filter_map(|h| h.home.map(|(c, r)| (h.win, c, r))));
+        self.cells.iter().map(|c| (c.win, c.c, c.r)).chain(homes).collect()
+    }
+
     /// The window's rectangle in the world.
-    pub fn rect(&self, win: u32, dims: (i32, i32)) -> Option<Rect> {
+    pub fn rect(&self, win: u32, sz: Sizing) -> Option<Rect> {
         if self.grid {
-            let i = self.grid_index(win)?;
-            let t = grid_tile(i, self.cells.len(), self.grid_area(), self.gaps.inner);
+            let pos = self.grid_pos(win)?;
+            let (_, split) = self.split_now();
+            let t = islesize::tile(&split, pos, self.grid_area(), self.gaps.inner);
             return Some(Rect { x: t.x + self.origin.0, y: t.y + self.origin.1, ..t });
         }
-        let cell = self.cell(win)?;
-        let (x, y) = self.center_of(cell, dims);
-        let (w, h) = (dims.0 as f64, dims.1 as f64);
+        self.cell(win)?;
+        let c = islesize::centres(&self.all_cells(), sz);
+        let (x, y) = self.placed(win, c[&win], sz.base);
+        let (w, h) = sz.of(win);
+        let (w, h) = (w as f64, h as f64);
         let group = w + (GAP + INFO) as f64;
         Some(Rect { x: (x - group / 2.0).floor(), y: (y - h / 2.0).floor(), w, h })
     }
@@ -265,25 +311,25 @@ impl Island {
     }
 
     /// Where the camera looks when this window has the focus: the middle of the window and its column.
-    pub fn focus_point(&self, win: u32, dims: (i32, i32)) -> Option<(f64, f64)> {
+    pub fn focus_point(&self, win: u32, sz: Sizing) -> Option<(f64, f64)> {
         if self.grid {
             // The whole grid is in view whichever window has the focus.
             self.cell(win)?;
             return Some(self.origin);
         }
-        let r = self.rect(win, dims)?;
+        let r = self.rect(win, sz)?;
         Some((r.x + (r.w + (GAP + INFO) as f64) / 2.0, r.y + r.h / 2.0))
     }
 
-    fn center_of(&self, cell: &Cell, dims: (i32, i32)) -> (f64, f64) {
-        let (x, y) = world(cell.c, cell.r, dims);
-        let (jx, jy) = jitter(cell.win, dims);
+    /// A cell's centre in the world: the lattice's (relative to the origin) and the window's jitter.
+    fn placed(&self, win: u32, (x, y): (f64, f64), base: (i32, i32)) -> (f64, f64) {
+        let (jx, jy) = jitter(win, base);
         (self.origin.0 + x + jx, self.origin.1 + y + jy)
     }
 
     /// Everything the island covers (windows and their columns), relative to its origin.
-    fn local_bounds(&self, dims: (i32, i32)) -> Option<Rect> {
-        let (w, h) = (dims.0 as f64, dims.1 as f64);
+    fn local_bounds(&self, sz: Sizing) -> Option<Rect> {
+        let (w, h) = (sz.base.0 as f64, sz.base.1 as f64);
         let group = w + (GAP + INFO) as f64;
         if self.grid && !self.cells.is_empty() {
             let (vw, vh) = (self.view.0 as f64, self.view.1 as f64);
@@ -291,16 +337,16 @@ impl Island {
         }
         // A floating window's old cell still counts: floating a window doesn't shift the island;
         // nor does minimizing one (A-10).
-        let homes = self.floats.iter().filter_map(|f| f.home.map(|(c, r)| (f.win, c, r)));
-        let homes = homes.chain(self.hidden.iter().filter_map(|h| h.home.map(|(c, r)| (h.win, c, r))));
-        self.cells
+        let cells = self.all_cells();
+        let centres = islesize::centres(&cells, sz);
+        cells
             .iter()
-            .map(|c| (c.win, c.c, c.r))
-            .chain(homes)
-            .map(|(win, c, r)| {
-                let (x, y) = world(c, r, dims);
-                let (jx, jy) = jitter(win, dims);
-                Rect { x: x + jx - group / 2.0, y: y + jy - h / 2.0, w: group, h }
+            .map(|&(win, _, _)| {
+                let (x, y) = centres[&win];
+                let (jx, jy) = jitter(win, sz.base);
+                let (w, h) = sz.of(win);
+                let (gw, h) = ((w + GAP + INFO) as f64, h as f64);
+                Rect { x: x + jx - gw / 2.0, y: y + jy - h / 2.0, w: gw, h }
             })
             .reduce(|a, b| a.union(&b))
             // Only floating windows from nowhere: the island keeps the room of one cell.
@@ -310,8 +356,8 @@ impl Island {
     }
 
     /// The island's extent in the world.
-    pub fn bounds(&self, dims: (i32, i32)) -> Option<Rect> {
-        self.local_bounds(dims).map(|r| Rect { x: r.x + self.origin.0, y: r.y + self.origin.1, ..r })
+    pub fn bounds(&self, sz: Sizing) -> Option<Rect> {
+        self.local_bounds(sz).map(|r| Rect { x: r.x + self.origin.0, y: r.y + self.origin.1, ..r })
     }
 
     /// The window the island shows first: the one focused here last, else the oldest.
@@ -324,6 +370,11 @@ impl Island {
 }
 
 impl Isles {
+    /// How cells are laid out now (the last layout's window size, the windows' own sizes).
+    pub fn sizing(&self) -> Sizing<'_> {
+        Sizing { base: self.dims, own: &self.sizes, limit: self.limit }
+    }
+
     pub fn island(&self, id: u32) -> Option<&Island> {
         self.islands.iter().find(|i| i.id == id)
     }
@@ -358,6 +409,7 @@ impl Isles {
             gaps: self.gaps,
             floats: Vec::new(),
             hidden: Vec::new(),
+            split: None,
         });
         id
     }
@@ -418,10 +470,19 @@ impl Isles {
         for isl in &mut self.islands {
             isl.view = view;
             isl.gaps = self.gaps;
+            // Dividers made for another grid (a window more or less): equal tiles again.
+            if isl.split.is_some() {
+                let n = isl.cells.len();
+                let a = isl.grid_area();
+                if isl.split.as_ref().is_some_and(|s| !s.fits(n, grid_shape(n, a.w, a.h))) {
+                    isl.split = None;
+                }
+            }
         }
+        let sz = Sizing { base: dims, own: &self.sizes, limit: self.limit };
         let mut taken: Vec<Rect> = Vec::new();
         for isl in &mut self.islands {
-            let (Some(p), Some(b)) = (isl.place, isl.local_bounds(dims)) else { continue };
+            let (Some(p), Some(b)) = (isl.place, isl.local_bounds(sz)) else { continue };
             isl.origin = ((p.0 - b.x - b.w / 2.0).round(), (p.1 - b.y - b.h / 2.0).round());
             taken.push(Rect { x: p.0 - b.w / 2.0, y: p.1 - b.h / 2.0, w: b.w, h: b.h });
         }
@@ -430,7 +491,7 @@ impl Isles {
             if isl.place.is_some() {
                 continue;
             }
-            let Some(b) = isl.local_bounds(dims) else {
+            let Some(b) = isl.local_bounds(sz) else {
                 isl.origin = (cursor, 0.0);
                 continue;
             };
@@ -459,7 +520,7 @@ impl Isles {
     }
 
     pub fn rect(&self, win: u32) -> Option<Rect> {
-        self.island_of(win)?.rect(win, self.dims)
+        self.island_of(win)?.rect(win, self.sizing())
     }
 
     pub fn max_rect(&self, win: u32) -> Option<Rect> {
@@ -467,13 +528,13 @@ impl Isles {
     }
 
     pub fn focus_point(&self, win: u32) -> Option<(f64, f64)> {
-        self.island_of(win)?.focus_point(win, self.dims)
+        self.island_of(win)?.focus_point(win, self.sizing())
     }
 
     /// The nearest window of the same island in direction `d`, by the windows' places.
     pub fn toward(&self, win: u32, d: (i32, i32)) -> Option<u32> {
         let isl = self.island_of(win)?;
-        let (fx, fy) = isl.rect(win, self.dims)?.center();
+        let (fx, fy) = isl.rect(win, self.sizing())?.center();
         let (dx, dy) = (d.0 as f64, d.1 as f64);
         let mut best = None;
         let mut bs = f64::INFINITY;
@@ -481,7 +542,7 @@ impl Isles {
             if cell.win == win {
                 continue;
             }
-            let Some(r) = isl.rect(cell.win, self.dims) else { continue };
+            let Some(r) = isl.rect(cell.win, self.sizing()) else { continue };
             let (vx, vy) = (r.center().0 - fx, r.center().1 - fy);
             let along = vx * dx + vy * dy;
             let across = (vx * dy - vy * dx).abs();
@@ -539,7 +600,7 @@ impl Isles {
             let isl = self.island(island).expect("island");
             let hit = isl.cells.iter().map(|c| c.win).find(|w| {
                 *w != win
-                    && isl.rect(*w, dims).is_some_and(|r| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)
+                    && isl.rect(*w, self.sizing()).is_some_and(|r| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)
             });
             let isl = self.island_mut(island).expect("island");
             if let (Some(o), Some(me)) = (hit, isl.cells.iter().position(|c| c.win == win)) {
@@ -555,22 +616,28 @@ impl Isles {
         }
         self.seq += 1;
         let rank = self.seq;
-        let Some(isl) = self.island_mut(island) else { return };
+        let sz = Sizing { base: dims, own: &self.sizes, limit: self.limit };
+        let Some(isl) = self.islands.iter_mut().find(|i| i.id == island) else { return };
         let (w, h) = dims;
         // The point is where the window's middle lands; cells are measured at the window+column middle.
         let (lx, ly) = (x - isl.origin.0 + (GAP + INFO) as f64 / 2.0, y - isl.origin.1);
         let px = (w + GAP + INFO) as f64 + SPACE_X;
         let py = h as f64 + SPACE_Y;
         let (r0, c0) = ((ly / py).round() as i32, (lx / px).round() as i32);
+        // Windows of their own size stretch the lattice: look around every cell it has too.
+        let cells = isl.all_cells();
+        let lattice = islesize::Lattice::new(&cells, sz);
+        let (cmin, cmax) = cells.iter().fold((c0, c0), |(a, b), x| (a.min(x.1), b.max(x.1)));
+        let (rmin, rmax) = cells.iter().fold((r0, r0), |(a, b), x| (a.min(x.2), b.max(x.2)));
         let holder = |isl: &Island, c: i32, r: i32| isl.cells.iter().find(|x| x.win != win && x.c == c && x.r == r).map(|x| x.win);
         let mut best = None;
         let mut bd = f64::INFINITY;
-        for r in r0 - 2..=r0 + 2 {
-            for c in c0 - 2..=c0 + 2 {
+        for r in rmin - 2..=rmax + 2 {
+            for c in cmin - 2..=cmax + 2 {
                 if !same && holder(isl, c, r).is_some() {
                     continue;
                 }
-                let (wx, wy) = world(c, r, dims);
+                let (wx, wy) = lattice.nominal(c, r);
                 let d = (wx - lx).powi(2) + (wy - ly).powi(2);
                 if d < bd {
                     best = Some((c, r));
@@ -694,17 +761,34 @@ impl Isles {
         changed
     }
 
+    /// A window's own size on cells (B-160), or the grid's dividers moved: `start` (the split
+    /// when the drag began) with the divider next to the window's tile moved by `d` px.
+    pub fn resize_tile(&mut self, win: u32, start: &Split, edges: (i32, i32), d: (f64, f64), min: (f64, f64)) {
+        let Some(isl) = self.islands.iter_mut().find(|i| i.grid && i.cell(win).is_some()) else { return };
+        let Some(pos) = isl.grid_pos(win) else { return };
+        isl.split = Some(start.moved(pos, edges, d, isl.grid_size(), min));
+    }
+
+    /// Back to the size every window has (B-160): a window's own size on cells, or its grid's
+    /// dividers. Returns whether anything changed.
+    pub fn reset_size(&mut self, win: u32) -> bool {
+        if let Some(isl) = self.islands.iter_mut().find(|i| i.grid && i.cell(win).is_some()) {
+            return isl.split.take().is_some();
+        }
+        self.sizes.remove(&win).is_some()
+    }
+
     /// Island ids left to right as they lie in the world (Super+1–9 counts them so).
     pub fn in_row(&self) -> Vec<u32> {
         let mut v: Vec<(f64, u32)> =
-            self.islands.iter().map(|i| (i.bounds(self.dims).map_or(i.origin.0, |b| b.x), i.id)).collect();
+            self.islands.iter().map(|i| (i.bounds(self.sizing()).map_or(i.origin.0, |b| b.x), i.id)).collect();
         v.sort_by(|a, b| a.0.total_cmp(&b.0));
         v.into_iter().map(|(_, id)| id).collect()
     }
 
     /// The world's extent.
     pub fn bounds(&self) -> Option<Rect> {
-        self.islands.iter().filter_map(|i| i.bounds(self.dims)).reduce(|a, b| a.union(&b))
+        self.islands.iter().filter_map(|i| i.bounds(self.sizing())).reduce(|a, b| a.union(&b))
     }
 }
 
@@ -734,7 +818,7 @@ mod tests {
             for b in &isl.cells {
                 if a.win != b.win {
                     assert!((a.c, a.r) != (b.c, b.r), "{a:?} {b:?}");
-                    let (ra, rb) = (isl.rect(a.win, DIMS).unwrap(), isl.rect(b.win, DIMS).unwrap());
+                    let (ra, rb) = (isl.rect(a.win, s.sizing()).unwrap(), isl.rect(b.win, s.sizing()).unwrap());
                     let apart = ra.x + ra.w + (GAP + INFO) as f64 <= rb.x
                         || rb.x + rb.w + (GAP + INFO) as f64 <= ra.x
                         || ra.y + ra.h <= rb.y
@@ -763,7 +847,7 @@ mod tests {
         s.add(b, 10);
         s.add(b, 11);
         s.layout(DIMS, VIEW, 800.0);
-        let (ba, bb) = (s.islands[0].bounds(DIMS).unwrap(), s.islands[1].bounds(DIMS).unwrap());
+        let (ba, bb) = (s.islands[0].bounds(s.sizing()).unwrap(), s.islands[1].bounds(s.sizing()).unwrap());
         assert!((bb.x - (ba.x + ba.w) - 800.0).abs() < 1.5, "{ba:?} {bb:?}");
         assert!((ba.center().1).abs() < 1.0 && (bb.center().1).abs() < 1.0);
     }
@@ -821,7 +905,7 @@ mod tests {
         // a placed right where b would go: b moves on past it.
         s.place(a, (3000.0, 0.0));
         s.layout(DIMS, VIEW, 800.0);
-        let (ba, bb) = (s.island(a).unwrap().bounds(DIMS).unwrap(), s.island(b).unwrap().bounds(DIMS).unwrap());
+        let (ba, bb) = (s.island(a).unwrap().bounds(s.sizing()).unwrap(), s.island(b).unwrap().bounds(s.sizing()).unwrap());
         assert!((ba.center().0 - 3000.0).abs() < 1.0 && ba.center().1.abs() < 1.0, "{ba:?}");
         let apart = bb.x + bb.w + 800.0 <= ba.x + 0.5 || ba.x + ba.w + 800.0 <= bb.x + 0.5;
         assert!(apart, "{ba:?} {bb:?}");
@@ -1050,11 +1134,11 @@ mod tests {
     #[test]
     fn minimizing_doesnt_shift_the_island() {
         let mut s = isles(3);
-        let b = s.islands[0].bounds(DIMS);
+        let b = s.islands[0].bounds(s.sizing());
         let r1 = s.rect(1);
         s.hide(3);
         s.layout(DIMS, VIEW, 800.0);
-        assert_eq!(s.islands[0].bounds(DIMS).map(|r| (r.x, r.y, r.w, r.h)), b.map(|r| (r.x, r.y, r.w, r.h)));
+        assert_eq!(s.islands[0].bounds(s.sizing()).map(|r| (r.x, r.y, r.w, r.h)), b.map(|r| (r.x, r.y, r.w, r.h)));
         assert_eq!(s.rect(1).map(|r| (r.x, r.y)), r1.map(|r| (r.x, r.y)));
     }
 
@@ -1076,5 +1160,53 @@ mod tests {
         s.hide(1);
         assert_eq!(s.remove(1), Some(a));
         assert!(!s.hide(9));
+    }
+    #[test]
+    fn an_own_size_moves_neighbours_and_travels_with_the_window() {
+        let mut s = isles(5);
+        s.sizes.insert(1, (1800, 1200));
+        s.layout(DIMS, VIEW, 800.0);
+        assert_eq!(s.rect(1).map(|r| (r.w, r.h)), Some((1800.0, 1200.0)));
+        let rects: Vec<Rect> = (1..=5).map(|w| s.rect(w).unwrap()).collect();
+        for (i, a) in rects.iter().enumerate() {
+            for b in &rects[i + 1..] {
+                let apart = a.x + a.w + (GAP + INFO) as f64 <= b.x
+                    || b.x + b.w + (GAP + INFO) as f64 <= a.x
+                    || a.y + a.h <= b.y
+                    || b.y + b.h <= a.y;
+                assert!(apart, "{a:?} {b:?}");
+            }
+        }
+        // To another island: the size comes along; reset: the island's size again.
+        let b = s.create("b");
+        s.add(b, 1);
+        s.layout(DIMS, VIEW, 800.0);
+        assert_eq!(s.rect(1).map(|r| (r.w, r.h)), Some((1800.0, 1200.0)));
+        assert!(s.reset_size(1));
+        assert_eq!(s.rect(1).map(|r| (r.w, r.h)), Some((DIMS.0 as f64, DIMS.1 as f64)));
+        assert!(!s.reset_size(1));
+    }
+
+    #[test]
+    fn a_grid_divider_moves_and_resets() {
+        let mut s = isles(2);
+        let a = s.islands[0].id;
+        s.set_grid(a, true);
+        s.layout(DIMS, VIEW, 800.0);
+        let (r1, r2) = (s.rect(1).unwrap(), s.rect(2).unwrap());
+        let start = s.islands[0].split_now().1;
+        s.resize_tile(1, &start, (1, 1), (200.0, 50.0), (160.0, 100.0));
+        let (m1, m2) = (s.rect(1).unwrap(), s.rect(2).unwrap());
+        assert!((m1.w - r1.w - 200.0).abs() <= 1.0, "{r1:?} → {m1:?}");
+        assert_eq!(m1.x + m1.w, m2.x);
+        assert_eq!(m2.x + m2.w, r2.x + r2.w);
+        // A third window: equal tiles again.
+        s.add(a, 3);
+        s.layout(DIMS, VIEW, 800.0);
+        assert!(s.islands[0].split.is_none());
+        s.remove(3);
+        s.resize_tile(1, &start, (1, 1), (200.0, 50.0), (160.0, 100.0));
+        assert!(s.reset_size(2));
+        assert_eq!(s.rect(1), Some(r1));
     }
 }

@@ -24,6 +24,7 @@ mod input;
 mod inputdev;
 mod constraints;
 mod isles;
+mod islesize;
 mod keycap;
 mod layers;
 mod map;

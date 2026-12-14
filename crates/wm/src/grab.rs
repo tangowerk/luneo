@@ -4,8 +4,13 @@
 //!
 //! A floating window follows the pointer freely and keeps its new place above its island. An
 //! island window carried this way lands on the nearest cell of the island under its middle when
-//! let go (as a drag on the map does). Resizing works on floating windows: the corner nearest to
-//! the pointer (or the edge a client asked for) follows it, the opposite one stays put.
+//! let go (as a drag on the map does). Resizing a floating window: the corner nearest to the
+//! pointer (or the edge a client asked for) follows it, the opposite one stays put.
+//!
+//! B-160: resizing an island window gives it a size of its own (islesize.rs); the camera stays
+//! centred on it, so it grows on both sides and by twice the pointer's way, which keeps the
+//! corner under the pointer. On a grid island the divider next to that corner follows the
+//! pointer instead.
 
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::{self, ResizeEdge};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -30,11 +35,18 @@ pub struct WinDrag {
     pub kind: Kind,
     /// Pointer (world) and window rectangle (world) when it started.
     start_ptr: Point<f64, Logical>,
+    /// Pointer on the screen when it started: an island window's resize moves the camera, so
+    /// its way is measured on the screen, not in the world.
+    start_screen: Point<f64, Logical>,
     start: Rectangle<i32, Logical>,
     /// Which sides follow the pointer: -1 left/top, 1 right/bottom, 0 neither.
     edges: (i32, i32),
-    /// An island window carried (it lands on a cell when let go).
+    /// An island window carried (it lands on a cell when let go) or resized (B-160).
     island: bool,
+    /// Resizing an island window: its size on the cell when it started.
+    own: (i32, i32),
+    /// Resizing a grid island's window: the dividers when it started.
+    split: Option<crate::islesize::Split>,
     /// Started by the client: the release that ends it reaches the client too.
     client: bool,
 }
@@ -82,8 +94,7 @@ fn pointer_world(wm: &Wm) -> Point<f64, Logical> {
 }
 
 /// Starts moving or resizing a window. `edges`: the sides a client asked for (None: the corner
-/// nearest to the pointer). Refused on the map, for fullscreen windows, and resizes of island
-/// windows (an island's windows share one size).
+/// nearest to the pointer). Refused on the map, for fullscreen and maximized windows.
 pub fn start(wm: &mut Wm, id: u32, kind: Kind, edges: Option<(i32, i32)>) -> bool {
     start_from(wm, id, kind, edges, true)
 }
@@ -93,16 +104,22 @@ fn start_from(wm: &mut Wm, id: u32, kind: Kind, edges: Option<(i32, i32)>, clien
         return false;
     }
     let Some(w) = wm.win(id).filter(|w| w.placed && !w.fullscreen) else { return false };
-    if kind == Kind::Resize && !w.floating {
+    if kind == Kind::Resize && w.maximized {
         return false;
     }
     let island = !w.floating;
+    if kind == Kind::Resize && island && !on_cell(wm, id) {
+        return false;
+    }
     let window = w.window.clone();
     let Some(start) = wm.space.element_geometry(&window) else { return false };
     let ptr = pointer_world(wm);
     let edges = edges.unwrap_or_else(|| corner(start, ptr));
-    wm.drag = Some(WinDrag { win: id, kind, start_ptr: ptr, start, edges, island, client });
-    if island {
+    let own = wm.isles.sizing().of(id);
+    let split = wm.isles.island_of(id).filter(|i| i.grid).map(|i| i.split_now().1);
+    let start_screen = wm.pointer_screen;
+    wm.drag = Some(WinDrag { win: id, kind, start_ptr: ptr, start_screen, start, edges, island, own, split, client });
+    if island && kind == Kind::Move {
         wm.held = Some(id);
     }
     if wm.focused != Some(id) {
@@ -141,6 +158,11 @@ pub fn start_binding(wm: &mut Wm, kind: Kind) -> bool {
     start_from(wm, id, kind, None, false)
 }
 
+/// Whether an island window is being resized (the camera follows it at once).
+pub fn island_resize(wm: &Wm) -> bool {
+    wm.drag.as_ref().is_some_and(|d| d.kind == Kind::Resize && d.island)
+}
+
 /// Whether a drag the client started is going (its button release goes to the client).
 pub fn client_drag(wm: &Wm) -> bool {
     wm.drag.as_ref().is_some_and(|d| d.client)
@@ -151,6 +173,12 @@ pub fn motion(wm: &mut Wm, pos: Point<f64, Logical>) {
     let Some(d) = wm.drag.as_ref() else { return };
     let (id, kind, start, edges, island) = (d.win, d.kind, d.start, d.edges, d.island);
     let delta = pos - d.start_ptr;
+    if kind == Kind::Resize && island {
+        let (own, split) = (d.own, d.split.clone());
+        let way = wm.pointer_screen - d.start_screen;
+        resize_island(wm, id, own, split, edges, (way.x, way.y));
+        return;
+    }
     let Some(w) = wm.win(id) else {
         wm.drag = None;
         return;
@@ -182,6 +210,45 @@ pub fn motion(wm: &mut Wm, pos: Point<f64, Logical>) {
     wm.schedule_redraw();
 }
 
+/// The pointer moved `d` while resizing island window `id` (B-160): a size of its own on its
+/// cell (twice the way: it grows on both sides), or the grid's divider.
+fn resize_island(
+    wm: &mut Wm,
+    id: u32,
+    own: (i32, i32),
+    split: Option<crate::islesize::Split>,
+    edges: (i32, i32),
+    d: (f64, f64),
+) {
+    let Some(w) = wm.win(id) else { return };
+    let Some(t) = w.window.toplevel().cloned() else { return };
+    let (min, max) = with_states(t.wl_surface(), |s| {
+        let c = s.cached_state.get::<smithay::wayland::shell::xdg::SurfaceCachedState>().current().clone();
+        (c.min_size, c.max_size)
+    });
+    let min = (min.w.max(MIN.0), min.h.max(MIN.1));
+    match split {
+        Some(s) => wm.isles.resize_tile(id, &s, edges, d, (min.0 as f64, min.1 as f64)),
+        None => {
+            let lim = wm.isles.limit;
+            let cap = |a: i32, b: i32| match (a > 0, b > 0) {
+                (true, true) => a.min(b),
+                (true, false) => a,
+                _ => b,
+            };
+            let max = (cap(max.w, lim.0), cap(max.h, lim.1));
+            let r = resized(Rectangle::new((0, 0).into(), own.into()), edges, (2.0 * d.0, 2.0 * d.1), min, max);
+            let size = (r.size.w, r.size.h);
+            if size == wm.isles.dims {
+                wm.isles.sizes.remove(&id);
+            } else {
+                wm.isles.sizes.insert(id, size);
+            }
+        }
+    }
+    wm.relayout();
+}
+
 /// A floating window's top-left: above its island, or (a dialog) in the world.
 fn set_float_loc(wm: &mut Wm, id: u32, loc: Point<i32, Logical>) {
     if wm.isles.island_of(id).and_then(|i| i.float(id)).is_some() {
@@ -194,7 +261,7 @@ fn set_float_loc(wm: &mut Wm, id: u32, loc: Point<i32, Logical>) {
 /// A commit during a resize: the sides that don't follow the pointer stay where they were,
 /// whatever size the client took (terminals round to their cells).
 pub fn commit(wm: &mut Wm, surface: &WlSurface) {
-    let Some(d) = wm.drag.as_ref().filter(|d| d.kind == Kind::Resize) else { return };
+    let Some(d) = wm.drag.as_ref().filter(|d| d.kind == Kind::Resize && !d.island) else { return };
     let (id, start, edges) = (d.win, d.start, d.edges);
     let Some(w) = wm.win(id) else { return };
     if w.window.toplevel().map(|t| t.wl_surface()) != Some(surface) {
@@ -251,6 +318,10 @@ pub fn end(wm: &mut Wm) {
             if let Some(t) = window.toplevel() {
                 t.with_pending_state(|s| s.states.unset(xdg_toplevel::State::Resizing));
                 t.send_pending_configure();
+            }
+            if d.island {
+                // Neighbours and the island settle; the camera on the window as always.
+                wm.relayout();
             }
         }
         // Still on a cell (it may have floated or gone fullscreen since).
