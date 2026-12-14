@@ -142,10 +142,15 @@ scrolling (touchpads, trackpoints), not wheels, whose notches (v120) stay whole.
   surface (Smithay); a persistent one takes hold again on the next motion over it. Locked: mouse
   and touchpad motion only produce relative events (accelerated and unaccelerated deltas from
   libinput); confined: the target is clamped to the constraint surface's own size (a root
-  without a buffer size: its window geometry; unknown: the pointer moves freely), and the pointer
-  focus stays on that surface while it moves, so subsurfaces or windows on top are no walls and
-  get no enter/leave (a leave would release the constraint and end a oneshot one); a step that
-  leaves the region moves along one axis or not at all. A cursor
+  without a buffer size: its window geometry; unknown: the pointer moves freely), a step that
+  leaves the region moves along one axis or not at all. Over its own window (subsurfaces
+  included) the pointer focus stays on the confined surface (Smithay releases a constraint on
+  every leave of its surface, which would end a oneshot one), so subsurfaces are no walls but
+  get no pointer events while confined. Another window, luneo's layers (grant questions,
+  notifications, panel) or another output under the target get the pointer as usual, which
+  ends the constraint (a oneshot one for good). Relative motion goes to the pointer's focus,
+  whatever it is (popups, layer surfaces too). A click goes to what lies under the pointer
+  after click focus (a held focus or a newly raised window is re-evaluated first). A cursor
   position hint moves the real pointer there while locked (it appears where the game's was).
   Absolute motion (tablets, luneod's virtual pointer `motion_absolute`) is not held. The virtual
   pointer's relative motion is (`luneo-wm msg rel DX DY [N]`). Lid: `SwitchToggle(Lid)` is only

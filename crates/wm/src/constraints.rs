@@ -43,7 +43,8 @@ impl Constraints {
     }
 }
 
-fn root(s: &WlSurface) -> WlSurface {
+/// The root of a surface's subsurface tree.
+pub fn root(s: &WlSurface) -> WlSurface {
     let mut s = s.clone();
     while let Some(p) = get_parent(&s) {
         s = p;
@@ -167,16 +168,34 @@ pub fn motion(wm: &mut Wm, delta: Point<f64, Logical>, unaccel: Point<f64, Logic
         return;
     }
     let pos = pointer.current_location();
-    let focus = pointer.current_focus().and_then(|f| origin(wm, &f).map(|o| (f, o)));
+    // Relative motion goes to the pointer's focus, whatever it is (a window, subsurface, popup,
+    // layer surface, X11 override-redirect).
+    let focus = pointer.current_focus().map(|f| {
+        let at = wm.surface_under(pos).filter(|(s, _)| *s == f).map(|(_, l)| l);
+        let o = at.or_else(|| origin(wm, &f)).unwrap_or(pos);
+        (f, o)
+    });
     pointer.relative_motion(wm, focus, &RelativeMotionEvent { delta, delta_unaccel: unaccel, utime });
     match hold(wm, &pointer) {
         Hold::Free => crate::screens::pointer_moved(wm, delta, time),
         Hold::Locked => pointer.frame(wm),
         Hold::Confined(surface, o, b, region) => match confine(pos - o, delta, b, region.as_ref()) {
-            // The focus stays on the confined surface while it moves (over a subsurface or
-            // another window on top too): a leave would release the constraint, and a oneshot
-            // one would be gone.
-            Some(p) => crate::input::pointer_to_held(wm, p + o, (surface, o), time),
+            Some(p) => {
+                let t = p + o;
+                let under = wm.surface_under(t);
+                let same_root = under.as_ref().is_some_and(|(s, _)| root(s) == root(&surface));
+                let out = wm.output.as_ref().and_then(|out| wm.space.output_geometry(out));
+                if same_root && out.is_some_and(|g| g.to_f64().contains(t)) {
+                    // Over its own window (a subsurface too) the focus stays on the confined
+                    // surface: Smithay releases a constraint on every leave of its surface, and a
+                    // oneshot one would be gone.
+                    crate::input::pointer_to_held(wm, t, (surface, o), time)
+                } else {
+                    // Another window, luneo's layers (questions, notifications, panel) or
+                    // another output: they get the pointer, which ends the constraint.
+                    crate::screens::pointer_moved(wm, t - pos, time)
+                }
+            }
             None => pointer.frame(wm),
         },
     }

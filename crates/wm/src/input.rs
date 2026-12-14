@@ -464,6 +464,17 @@ pub fn pointer_button(wm: &mut Wm, button: u32, state: ButtonState, time: u32) {
             }
         }
         click_focus(wm, pointer.current_location(), serial);
+        // The click may have raised another window under the pointer, or the pointer's focus
+        // was held on a confined surface: the press goes to what is under it now (same window
+        // keeps a held focus).
+        let pos = pointer.current_location();
+        let under = wm.surface_under(pos);
+        let root = crate::constraints::root;
+        let focus = pointer.current_focus();
+        if under.as_ref().map(|(s, _)| root(s)) != focus.as_ref().map(root) {
+            pointer.motion(wm, under, &MotionEvent { location: pos, serial, time });
+            pointer.frame(wm);
+        }
     }
     pointer.button(wm, &ButtonEvent { button, state, serial, time });
     pointer.frame(wm);

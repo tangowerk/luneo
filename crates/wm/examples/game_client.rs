@@ -3,7 +3,7 @@
 //! gets, one event per line on stdout.
 //!
 //!   cargo build --release -p luneo-wm --example game_client
-//!   game_client lock|confine|none [inhibit] [sub] [on-sub] [oneshot]
+//!   game_client lock|confine|none [inhibit] [sub] [on-sub] [oneshot] [size=WxH]
 //!
 //! `sub`: a green 200x200 subsurface at (220, 100) over the window (games, video players);
 //! `on-sub`: the constraint goes on that subsurface; `oneshot`: a oneshot constraint (else
@@ -31,8 +31,15 @@ use wayland_protocols::wp::relative_pointer::zv1::client::{
 };
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
-const W: i32 = 640;
-const H: i32 = 400;
+/// The window size: `size=WxH` on the command line, else 640x400.
+fn dims() -> (i32, i32) {
+    std::env::args()
+        .find_map(|a| {
+            let (w, h) = a.strip_prefix("size=")?.split_once('x')?;
+            Some((w.parse().ok()?, h.parse().ok()?))
+        })
+        .unwrap_or((640, 400))
+}
 
 #[derive(Default)]
 struct S {
@@ -184,7 +191,8 @@ impl Dispatch<xdg_surface::XdgSurface, wl_surface::WlSurface> for S {
     ) {
         if let xdg_surface::Event::Configure { serial } = e {
             x.ack_configure(serial);
-            let buffer = buffer(s, qh, W, H, [0x20, 0x20, 0x90, 0xff]);
+            let (w, h) = dims();
+            let buffer = buffer(s, qh, w, h, [0x20, 0x20, 0x90, 0xff]);
             if let Some(sub) = &s.sub {
                 let b = buffer_of(s, qh, 200, 200, [0x20, 0x90, 0x20, 0xff]);
                 sub.attach(Some(&b), 0, 0);
@@ -192,7 +200,7 @@ impl Dispatch<xdg_surface::XdgSurface, wl_surface::WlSurface> for S {
                 sub.commit();
             }
             surface.attach(Some(&buffer), 0, 0);
-            surface.damage(0, 0, W, H);
+            surface.damage(0, 0, w, h);
             surface.commit();
         }
     }
