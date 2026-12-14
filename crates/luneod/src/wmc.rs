@@ -77,6 +77,10 @@ pub struct State {
     /// most recent of an app's windows).
     pub recent: Vec<u32>,
     pub map: bool,
+    /// luneo-wm sends no camera event while the camera flies (focus change, map open/close): until
+    /// the next one (landing) or this time (cap), cameras are stale. The `flight` event (v5) isn't
+    /// bound yet.
+    pub fly_until: Option<std::time::Instant>,
     /// A window came or went in this batch.
     windows_changed: bool,
     /// The camera at rest: output, world x, y, width, height.
@@ -92,6 +96,15 @@ pub struct State {
     size: (i32, i32),
     /// Binds of Hyprland dispatchers luneo-wm has no counterpart for ("dsp (keys)"), for doctor.
     pub dropped: Vec<String>,
+}
+
+/// The longest a camera flight is assumed to take after a focus or map change (focus flies 0.55 s,
+/// map close 0.36 s) when no camera event ends it sooner.
+const FLIGHT_CAP: std::time::Duration = std::time::Duration::from_millis(1000);
+
+/// Whether the camera may be flying: cameras are stale, window places on screen not reliable yet.
+pub fn flying(st: &State) -> bool {
+    st.fly_until.is_some_and(|t| std::time::Instant::now() < t)
 }
 
 /// Running on luneo-wm (its socket offers luneo_wm_v1).
@@ -713,13 +726,21 @@ impl Dispatch2<Wm, App> for GlobalData {
                 st.windows_changed = true;
             }
             ev::Event::Focus { window, island } => {
+                if st.focus != (window, island) {
+                    st.fly_until = Some(std::time::Instant::now() + FLIGHT_CAP);
+                }
                 st.focus = (window, island);
                 if window != 0 {
                     st.recent.retain(|w| *w != window);
                     st.recent.insert(0, window);
                 }
             }
-            ev::Event::MapState { open } => st.map = open != 0,
+            ev::Event::MapState { open } => {
+                if st.map != (open != 0) {
+                    st.fly_until = Some(std::time::Instant::now() + FLIGHT_CAP);
+                }
+                st.map = open != 0;
+            }
             ev::Event::BindPressed { id } => run_bind(app, id),
             ev::Event::Done => {
                 st.islands.sort_by_key(|i| i.index);
@@ -739,6 +760,7 @@ impl Dispatch2<Wm, App> for GlobalData {
                 }
             }
             ev::Event::Camera { output, x, y, width, height } => {
+                st.fly_until = None;
                 st.cameras.retain(|c| c.0 != output);
                 st.cameras.push((output.clone(), x, y, width, height));
                 // luneo-wm sends the active output's camera last: OSD, toasts, panel, polkit and
@@ -767,6 +789,16 @@ impl Dispatch2<Wm, App> for GlobalData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flight_ends_at_the_cap() {
+        let mut st = State::default();
+        assert!(!flying(&st));
+        st.fly_until = Some(std::time::Instant::now() + FLIGHT_CAP);
+        assert!(flying(&st));
+        st.fly_until = Some(std::time::Instant::now() - std::time::Duration::from_millis(1));
+        assert!(!flying(&st), "past the cap the cameras count again");
+    }
 
     #[test]
     fn fullscreen_by_camera() {

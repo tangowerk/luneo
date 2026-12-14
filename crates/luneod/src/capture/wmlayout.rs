@@ -130,6 +130,9 @@ pub fn visible_rect(app: &App, c: &Client) -> Result<(i64, i64, i64, i64), Strin
     if c.hidden {
         return Err(format!("window {} is outside every screen's view: focus it first (window_focus)", c.address));
     }
+    if crate::wmc::flying(&app.core.wm) {
+        return Err("not done: the view is moving (camera flight after a focus change or the map); try again in a second".into());
+    }
     let outs = outputs(app);
     let o = outs.get(c.monitor as usize).ok_or_else(|| format!("window {} has no output", c.address))?;
     if app.core.wm.map || camera_zoomed(app, o) {

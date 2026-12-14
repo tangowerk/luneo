@@ -1054,15 +1054,7 @@ fn point(app: &App, a: &In, x: f64, y: f64) -> Result<(f64, f64), String> {
     }
     if let Some(addr) = &a.window {
         let c = visible_window(app, addr)?;
-        let (px, py) = (c.at.0 as f64 + x, c.at.1 as f64 + y);
-        if super::wmlayout::on(app) {
-            // Beyond the camera edge the point would hit the neighbour output: refuse.
-            let (rx, ry, rw, rh) = super::wmlayout::visible_rect(app, &c)?;
-            if px < rx as f64 || py < ry as f64 || px >= (rx + rw) as f64 || py >= (ry + rh) as f64 {
-                return Err(format!("{x},{y} is outside the visible part of window {addr} ({rw}x{rh} shown): scroll or focus it first"));
-            }
-        }
-        return Ok((px, py));
+        return in_window(app, &c, (c.at.0 as f64 + x, c.at.1 as f64 + y));
     }
     let id = a
         .image
@@ -1074,6 +1066,7 @@ fn point(app: &App, a: &In, x: f64, y: f64) -> Result<(f64, f64), String> {
     }
     let f = img.full.0 as f64 / img.shown.0.max(1) as f64;
     let (sx, sy) = (img.map.off.0 + x * f, img.map.off.1 + y * f);
+    let mut win = None;
     let origin = match &img.map.src {
         Src::Output(n) => {
             let o = super::outputs(app).into_iter().find(|o| &o.name == n).ok_or_else(|| format!("monitor {n} is gone"))?;
@@ -1081,6 +1074,8 @@ fn point(app: &App, a: &In, x: f64, y: f64) -> Result<(f64, f64), String> {
         }
         Src::Window(addr) => {
             let c = visible_window(app, addr)?;
+            // The place is checked below, with the window's own visible part.
+            win = Some(c.clone());
             (c.at.0 as f64, c.at.1 as f64)
         }
     };
@@ -1091,7 +1086,23 @@ fn point(app: &App, a: &In, x: f64, y: f64) -> Result<(f64, f64), String> {
         }
         return Ok((origin.0 + zx + sx / scale / z, origin.1 + zy + sy / scale / z));
     }
-    Ok((origin.0 + sx / scale, origin.1 + sy / scale))
+    let p = (origin.0 + sx / scale, origin.1 + sy / scale);
+    match win {
+        Some(c) => in_window(app, &c, p),
+        None => Ok(p),
+    }
+}
+
+/// A global point of window `c`'s own area, refused on luneo-wm when it lies beyond the visible
+/// part (beyond the camera edge it would hit the neighbour output).
+fn in_window(app: &App, c: &crate::hypr::Client, (px, py): (f64, f64)) -> Result<(f64, f64), String> {
+    if super::wmlayout::on(app) {
+        let (rx, ry, rw, rh) = super::wmlayout::visible_rect(app, c)?;
+        if px < rx as f64 || py < ry as f64 || px >= (rx + rw) as f64 || py >= (ry + rh) as f64 {
+            return Err(format!("{px:.0},{py:.0} is outside the visible part of window {} ({rw}x{rh} shown): scroll or focus it first", c.address));
+        }
+    }
+    Ok((px, py))
 }
 
 fn xy(a: &In) -> Result<(f64, f64), String> {
@@ -1818,12 +1829,22 @@ fn focus_for_keys(app: &mut App, addr: &str) -> Result<bool, String> {
 /// same window within [`KEY_FRAME_AGAIN`]; none while a luneo surface has the keyboard.
 fn frame_for_keys(app: &mut App, addr: Option<&str>) {
     if super::wmlayout::on(app) {
-        // The focus change may fly the camera: the window's place is only known afterwards.
-        let addr = addr.map(str::to_string);
-        later(app, Duration::from_millis(350), move |app| frame_for_keys_now(app, addr.as_deref()));
+        // The focus change may fly the camera: the window's place is only known after the landing
+        // camera event (looked at every 60 ms, for up to 1.5 s).
+        wait_frame(app, addr.map(str::to_string), 25);
     } else {
         frame_for_keys_now(app, addr);
     }
+}
+
+fn wait_frame(app: &mut App, addr: Option<String>, tries: u32) {
+    later(app, Duration::from_millis(60), move |app| {
+        if crate::wmc::flying(&app.core.wm) && tries > 0 {
+            wait_frame(app, addr, tries - 1);
+        } else {
+            frame_for_keys_now(app, addr.as_deref());
+        }
+    });
 }
 
 fn frame_for_keys_now(app: &mut App, addr: Option<&str>) {
