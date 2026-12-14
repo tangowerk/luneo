@@ -274,9 +274,10 @@
         event (followed by done) to this client, instead of running it: it reaches no window and
         no binding (luneo-wm's own keys included). Modifier keys alone don't end the capture: they
         go on to the focused window as usual, and the key pressed with them is the combination.
-        The key's release is swallowed as well. test_key is captured like a real key; virtual
-        keyboards are not (they type into the focused window). VT switching (Ctrl+Alt+Fn) still
-        switches.
+        The key's release is swallowed as well. A test_key of the capturing client itself is
+        captured like a real key; another client's test_key runs as if no capture ran (it can't
+        choose the combination). Virtual keyboards are not captured (they type into the focused
+        window). VT switching (Ctrl+Alt+Fn) still switches.
         The capture ends with that key, with cancel_capture, after 10 s, when the session locks
         and when the client goes away. Except for cancel_capture and the client's going, its end
         is reported: key_captured with keysym 0 and code 0. One capture runs at a time: a new
