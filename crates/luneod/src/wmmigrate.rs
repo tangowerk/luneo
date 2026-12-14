@@ -77,7 +77,9 @@ pub struct Outcome {
     pub text: Option<String>,
     /// How many entries `[hypr]` had to take over (also the ones the target already had).
     pub candidates: usize,
-    /// Of those, the ones from the user's own `[hypr]` (not luneo's Hyprland defaults).
+    /// Of those, the ones that make a file without the sections "missing": the user's own entries,
+    /// not luneo's Hyprland defaults and not touchpad/pointer keys (the Input page unsets them when
+    /// they are reset, which can empty `[input]`).
     pub own: usize,
     pub now: Vec<String>,
     /// The target keys of `now` ("input.tap", "output:eDP-1", …).
@@ -601,7 +603,8 @@ pub fn migrate(text: &str, today: &str) -> Result<Outcome, String> {
     }
 
     out.candidates = items.len();
-    out.own = items.iter().filter(|i| !i.by_default).count();
+    let pointer = |k: &str| k.strip_prefix("input.").is_some_and(|k| POINTER.iter().any(|(p, _)| *p == k));
+    out.own = items.iter().filter(|i| !i.by_default && !pointer(&i.key)).count();
     let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
     // New tables get positions after every existing one: without them toml_edit renders them
     // between the elements of an array of tables that is split over the file.

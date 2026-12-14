@@ -301,8 +301,8 @@ has the monitors and the keyboard layout):
   `input.natural_scroll` is not taken over; a note when it differed). A config migrated before
   C-11 doesn't get these keys (the one-shot already ran): luneo-wm's defaults apply, Setup →
   luneo-wm → Input sets them. Deleting the backup to redo would also bring back everything removed
-  since, so doctor doesn't suggest it. luneo's default (0.4) alone never makes a file count as
-  "missing". Hyprland's mouse
+  since, so doctor doesn't suggest it. Touchpad/pointer keys (the user's or luneo's 0.4) never
+  make a file count as "missing": resetting them all on the Input page empties `[input]`. Hyprland's mouse
   `input.scroll_factor`, `touchpad.drag_lock`, `middle_button_emulation`, `numlock_by_default`
   and other keys without a counterpart are reported as not taken over.
 - `[hypr]` lists are read as the Hyprland session reads them: a later `[[hypr.monitor]]` or

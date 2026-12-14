@@ -581,3 +581,23 @@ fn luneo_defaults_alone_dont_make_a_config_missing() {
     assert!(super::run(&cfg).missing);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn pointer_keys_reset_on_the_input_page_dont_make_a_config_missing() {
+    let dir = tmpdir("ptrmissing");
+    let cfg = dir.join("luneo.toml");
+    let text = "[hypr.input]\nsensitivity = 0.5\n\n[hypr.input.touchpad]\ntap-to-click = false\nscroll_factor = 0.8\n";
+    std::fs::write(&cfg, text).unwrap();
+    assert_eq!(super::run(&cfg).now.len(), 3);
+    // All three reset on the Input page: config.unset removes the keys and the emptied [input].
+    std::fs::write(&cfg, text).unwrap();
+    let st = super::run(&cfg);
+    assert!(!st.missing && st.now.is_empty() && st.migrated.is_empty(), "{st:?}");
+    assert_eq!(std::fs::read_to_string(&cfg).unwrap(), text, "nothing written back");
+    // Outputs, look or rules gone with them: missing.
+    let text = format!("{text}\n[hypr.decoration]\nrounding = 4\n");
+    std::fs::write(&cfg, &text).unwrap();
+    std::fs::write(backup_path(&cfg), &text).unwrap();
+    assert!(super::run(&cfg).missing);
+    let _ = std::fs::remove_dir_all(&dir);
+}
