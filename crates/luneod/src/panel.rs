@@ -64,6 +64,8 @@ pub enum Hit {
     /// Island canvas: a note (island key, id) / the "+ note" button (B-131).
     IsleNote(String, u64),
     IsleNoteAdd(String),
+    /// Island canvas: the column's name card (the window it stands beside): picks the folder.
+    IsleDir(String),
     /// Overview: a window rectangle / a minimized window (address).
     OvWin(String),
     OvMin(String),

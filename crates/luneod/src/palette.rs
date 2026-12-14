@@ -27,6 +27,9 @@ use crate::panel::{self, Hit, Hits};
 use crate::theme::Theme;
 use crate::{actions, apps, calc, spawn, ui};
 
+mod dirs;
+pub use dirs::{DirFor, open_folders};
+
 pub const ROW_H: f32 = 40.0;
 /// Icon column of the list.
 const ICON: f32 = 24.0;
@@ -197,6 +200,9 @@ pub enum Mode {
     Music,
     /// WhatsApp chats (B-116, crate::chats): list left, the chat right.
     Chats,
+    /// A folder for an island or a window (B-159, palette/dirs.rs): islands, recent folders,
+    /// repositories, a typed path.
+    Folder,
 }
 
 impl Mode {
@@ -220,6 +226,7 @@ impl Mode {
             "network" | "net" | "wifi" | "wlan" => Some(Mode::Network),
             "music" | "musik" | "youtube" | "yt" => Some(Mode::Music),
             "chats" | "chat" | "whatsapp" | "wa" => Some(Mode::Chats),
+            "folder" | "folders" | "dir" => Some(Mode::Folder),
             _ => None,
         }
     }
@@ -397,6 +404,8 @@ pub struct Palette {
     ai_text: std::cell::RefCell<Vec<(String, Option<(usize, usize)>)>>,
     /// Ctrl+A: the whole query is selected (typing replaces it, Backspace clears it).
     all: bool,
+    /// Folder mode: what is being placed ("Folder of island luneo", "Move kitty to …").
+    dir_hint: String,
 }
 
 impl Palette {
@@ -438,6 +447,7 @@ impl Palette {
             ai_unfold: std::collections::HashSet::new(),
             ai_text: std::cell::RefCell::new(Vec::new()),
             all: false,
+            dir_hint: String::new(),
         }
     }
 }
@@ -485,6 +495,8 @@ pub struct State {
     pub open: Option<Box<Palette>>,
     pub(crate) apps: apps::Index,
     frecency: Option<Frecency>,
+    /// What the folder mode places (B-159): set before it opens.
+    dir_for: Option<DirFor>,
 }
 
 impl ui::Ui {
@@ -867,6 +879,7 @@ fn build_base(app: &mut App) -> Vec<Entry> {
         Mode::Music => return music_entries(app),
         // Painted by crate::chats.
         Mode::Chats => return Vec::new(),
+        Mode::Folder => return dirs::entries(app),
     }
     let mut v = windows(app);
     v.push(
@@ -885,6 +898,7 @@ fn build_base(app: &mut App) -> Vec<Entry> {
     ] {
         v.push(Entry::new(Kind::System, format!("mode:{mode}"), title, detail, call("panel.show", json!({ "mode": mode }))).hay(hay));
     }
+    v.extend(dirs::palette_entries(app));
     // Every Setup page by its name ("Keyboard layout", "Default apps"): a name typed in the
     // search must reach the page, not an action with a similar summary.
     let mut i = 0;
@@ -1942,8 +1956,15 @@ fn search(app: &mut App) {
     crate::files::query_changed(app, if all { &q } else { "" });
     let Some(p) = app.ui.pal.open.as_ref() else { return };
     let picker = p.mode != Mode::All;
-    let dynamic = if picker { Vec::new() } else { dynamic(app, &q) };
-    let prefixed = !picker && matches!(q.trim_start().chars().next(), Some('=' | '>' | '?' | '<' | '@' | '+'));
+    // Folder mode: a typed path lists that folder's folders instead of filtering.
+    let typed = if p.mode == Mode::Folder { dirs::typed(app, &q) } else { None };
+    let path = typed.is_some();
+    let dynamic = match typed {
+        Some(v) => v,
+        None if picker => Vec::new(),
+        None => dynamic(app, &q),
+    };
+    let prefixed = path || (!picker && matches!(q.trim_start().chars().next(), Some('=' | '>' | '?' | '<' | '@' | '+')));
     let fr = app.ui.pal.frecency.as_ref();
     let Some(p) = app.ui.pal.open.as_mut() else { return };
     let mut scored: Vec<(f32, usize)> = Vec::new();
@@ -1951,7 +1972,7 @@ fn search(app: &mut App) {
         // Only the prefix entry.
     } else if picker && (q.trim().is_empty() || p.mode == Mode::Music) {
         // Emoji: recently used first.
-        let recent = |e: &Entry| if p.mode == Mode::Emoji { fr.map_or(0.0, |f| f.score(&e.key)) } else { 0.0 };
+        let recent = |e: &Entry| if p.mode == Mode::Emoji || dirs::recent(p.mode) { fr.map_or(0.0, |f| f.score(&e.key)) } else { 0.0 };
         scored = p.base.iter().enumerate().map(|(i, e)| (recent(e) * 1e6 - i as f32, i)).collect();
     } else if q.trim().is_empty() {
         for (i, e) in p.base.iter().enumerate() {
@@ -2183,8 +2204,9 @@ fn sub_actions(e: &Entry, app: &App) -> Vec<Entry> {
             if let Some(Run::Call(m)) = &e.alt
                 && m.params["workspace"].as_str().is_some_and(|w| m.params["from"].as_i64().map(|f| f.to_string()).as_deref() != Some(w))
             {
-                v.push(sub("Move to the current workspace", Run::Call(Call { name: m.name.clone(), params: json!({ "address": addr, "workspace": m.params["workspace"] }) })));
+                v.push(sub("Move to the current island", Run::Call(Call { name: m.name.clone(), params: json!({ "address": addr, "workspace": m.params["workspace"] }) })));
             }
+            v.push(sub("Move to another island …", call("panel.show", json!({ "mode": "folder", "window": addr }))));
             v.push(sub("Close", Run::Call(Call { name: "window.close".into(), params: json!({ "address": addr }) })));
         }
         (Kind::Action, Run::Call(c)) => {
@@ -2462,6 +2484,7 @@ pub fn hide(app: &mut App) {
     if p.mode == Mode::Clipboard {
         app.clip.unload();
     }
+    app.ui.pal.dir_for = None;
     crate::network::mode(app, false);
     let big_list = matches!(p.mode, Mode::Clipboard | Mode::Emoji);
     crate::ai::end(app);
@@ -3557,6 +3580,10 @@ pub fn key(app: &mut App, k: KeyIn) {
         Keysym::Tab | Keysym::ISO_Left_Tab => {
             if in_sub {
                 p.sub = None;
+            } else if p.mode == Mode::Folder {
+                // Tab completes the selected folder into the field.
+                dirs::complete(app);
+                return;
             } else if let Some(e) = p.results.get(p.sel).cloned() {
                 let items = sub_actions(&e, app);
                 if let Some(p) = app.ui.pal.open.as_mut()
@@ -4095,7 +4122,7 @@ fn row(c: &mut Canvas, t: &Theme, e: &Entry, x: f32, y: f32, w: f32, selected: b
             Kind::Sound => Some(e.glyph.unwrap_or("\u{f04c3}")),
             Kind::Key => Some("\u{f030c}"),
             Kind::Chat => Some("\u{f05a3}"),
-            Kind::File => Some("\u{f0214}"),
+            Kind::File => Some(e.glyph.unwrap_or("\u{f0214}")),
         };
         match glyph {
             Some(g) => {
@@ -4151,6 +4178,7 @@ fn mode_label(m: Mode) -> &'static str {
         Mode::Audio => "Audio",
         Mode::Network => "Network",
         Mode::Music => "Music",
+        Mode::Folder => "Folder",
     }
 }
 
@@ -4204,6 +4232,7 @@ pub fn paint_input_caret(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32,
         Mode::Network => "\u{f05a9}",
         Mode::Music => "\u{f075a}",
         Mode::Chats => "\u{f05a3}",
+        Mode::Folder => "\u{f024b}",
         Mode::All => "\u{f002}",
     };
     let gf = Font { family: crate::theme::ICON_FONT, size: 18.0, weight: 400 };
@@ -4250,6 +4279,7 @@ pub fn paint_input_caret(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32,
                 Mode::Network => "Wi-Fi, wired, VPN",
                 Mode::Music => "Search YouTube",
                 Mode::Chats => "Search chats",
+                Mode::Folder => p.dir_hint.as_str(),
             };
             let hw = c.text(tx + 8.0, cy, hint, qf, t.faint);
             // The prefixes (= > ? < @) are listed under F1; each one names itself once typed.
@@ -4381,7 +4411,7 @@ pub fn paint_main(
         c.text(x + pad, cy + ROW_H / 2.0, "No matches", ui_font(t, t.fs_body, false), t.muted);
     }
     let lw = match p.mode {
-        Mode::All | Mode::Menu | Mode::Keys | Mode::Setup | Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Music => w,
+        Mode::All | Mode::Menu | Mode::Keys | Mode::Setup | Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Music | Mode::Folder => w,
         Mode::Clipboard => (w * 0.46).max(CLIP_LIST_W),
         _ => (w * 0.36).max(PICK_LIST_W),
     };
@@ -4401,7 +4431,7 @@ pub fn paint_main(
         }
         cy += ROW_H;
     }
-    if !matches!(p.mode, Mode::All | Mode::Menu | Mode::Keys | Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Music) {
+    if !matches!(p.mode, Mode::All | Mode::Menu | Mode::Keys | Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Music | Mode::Folder) {
         if let Some((pv, sw)) = items.get(sel).and_then(|e| e.preview.as_ref()) {
             c.rect(x + lw, list_top, t.border, y + h - list_top - 8.0, t.line);
             paint_preview(c, t, pv, sw, x + lw + 8.0, list_top, w - lw - 16.0, y + h - list_top - 8.0);
@@ -4452,6 +4482,7 @@ pub fn footer(p: &Palette, ai: Option<&AiView>, area: Area) -> (String, Option<(
                     Mode::Emoji => format!("enter insert · ctrl+c copy · type to filter · {back}"),
                     Mode::Menu if p.sub.is_some() => "enter choose · esc back".to_string(),
                     Mode::Menu => format!("enter run · type to filter · {back}"),
+                    Mode::Folder => format!("enter pick · tab complete · type a name or a path (~/…) · {back}"),
                     Mode::Keys if items.get(p.sel).is_some_and(|e| matches!(e.run, Run::None)) => format!("shown for reference · type to filter · {back}"),
                     Mode::Keys => format!("enter runs the bind · type to filter · {back}"),
                     Mode::Setup | Mode::Chats => String::new(),

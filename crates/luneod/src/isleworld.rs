@@ -3,9 +3,9 @@
 //! camera pixel-exact in flights and on the map; luneod draws each one only when what it shows
 //! changes, never per frame.
 //!
-//! - a column right of a window (crate::islecanvas::draw_column): the island's oldest window
-//!   carries name, git, "+ note", notes and list, an agent's window its state; anchored to the
-//!   window, so it follows relayouts and drags. A grid island has one column right of its grid
+//! - a column right of each tiled window (crate::islecanvas::draw_column): an agent's state, then
+//!   the island's name (a folder chip), git, "+ note", notes and list; anchored to the window, so
+//!   it follows relayouts and drags. A grid island has one column right of its grid
 //!   (its tiles fill the view: no room beside each); a floating window shows a column only for
 //!   an agent, above the windows.
 //! - an agent's halo: its own small surface (drawn at quarter resolution, luneo-wm scales it up);
@@ -262,7 +262,6 @@ fn wants(app: &mut App) -> HashMap<String, Want> {
             continue;
         }
         let grid = layout == "grid";
-        let home = crate::islecanvas::home_of(&sc);
         // Halos and columns.
         for w in &sc.wins {
             let id = id_of(&w.addr);
@@ -284,10 +283,11 @@ fn wants(app: &mut App) -> HashMap<String, Want> {
                     },
                 );
             }
-            let is_home = home.as_deref() == Some(w.addr.as_str());
-            let column = if grid { false } else if w.floating { w.agent.is_some() } else { is_home || w.agent.is_some() };
+            // Every tiled window carries the island's full column (B-159: whichever window the
+            // camera shows, its island is in view); a floating one only an agent's state.
+            let column = if grid { false } else if w.floating { w.agent.is_some() } else { true };
             if column {
-                out.insert(format!("col:{id}"), column_want(&sc, w, is_home && !w.floating, w.h, if w.floating { Z_FLOAT_COLUMN } else { Z_COLUMN }));
+                out.insert(format!("col:{id}"), column_want(&sc, w, !w.floating, w.h, if w.floating { Z_FLOAT_COLUMN } else { Z_COLUMN }));
             }
         }
         // A grid island: one column right of its grid, beside the top row's last tile.
@@ -676,7 +676,8 @@ fn breathe(app: &mut App) {
     }
 }
 
-/// Clicks on a column's "+ note" or a note open the editor over it on the screen.
+/// Clicks on a column's "+ note" or a note open the editor over it on the screen; on its name
+/// card, the folder picker.
 pub fn input(app: &mut App, ev: &Input) -> bool {
     match ev {
         Input::Click(role @ Role::World(k), x, y) => {
@@ -689,6 +690,12 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
                 match h {
                     Hit::IsleNote(key, id) => crate::islenote::open(app, &cam.0, &key, Some(id), rect),
                     Hit::IsleNoteAdd(key) => crate::islenote::open(app, &cam.0, &key, None, rect),
+                    Hit::IsleDir(addr) => {
+                        let isl = app.core.wm.windows.iter().find(|w| w.id == id_of(&addr)).map(|w| w.island).unwrap_or(0);
+                        if isl != 0 {
+                            crate::palette::open_folders(app, Some(cam.0.clone()), crate::palette::DirFor::Island(isl));
+                        }
+                    }
                     _ => {}
                 }
             }

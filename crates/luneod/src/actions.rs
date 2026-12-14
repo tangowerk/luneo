@@ -402,7 +402,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "panel.show",
         class: Class::ReadOnly,
-        summary: "Open the panel; mode: all (default), themes, backgrounds, clipboard, emoji, menu, keys or setup; query puts text into its search (\"< …\" asks the AI), submit: true runs such an AI request right away (then ai_wait waits for the answer) or a shell command \"> …\" (in a terminal, background: true without; needs the agent grant)",
+        summary: "Open the panel; mode: all (default), themes, backgrounds, clipboard, emoji, menu, keys, setup or folder (pick the folder of an island, island = id, or the island a window moves to, window = 0x…); query puts text into its search (\"< …\" asks the AI), submit: true runs such an AI request right away (then ai_wait waits for the answer) or a shell command \"> …\" (in a terminal, background: true without; needs the agent grant)",
         schema: schema::<PanelParams>,
         run: panel_show,
     },
@@ -1332,7 +1332,8 @@ struct PanelParams {
     /// What the main area shows: all (default: search + dashboard), themes (theme picker),
     /// backgrounds (background picker), clipboard (history), emoji, menu (system menu), keys
     /// (key binds), setup, bluetooth, audio (outputs, inputs, apps with volume), network
-    /// (Wi-Fi, wired, VPN) or music (YouTube search and player; the query searches).
+    /// (Wi-Fi, wired, VPN), music (YouTube search and player; the query searches) or folder
+    /// (an island's folder, or the island a window moves to: island, window).
     mode: Option<String>,
     /// Setup page to open (mode setup, panel.show only; default desktop), by topic: Look effects;
     /// Desktop desktop, monitors; Input keyboard, keys; luneo-wm wmlook, wmrules, wminput; Power
@@ -1346,6 +1347,11 @@ struct PanelParams {
     submit: Option<bool>,
     /// With a `>` query: run it in the background (Ctrl+Enter) instead of a terminal.
     background: Option<bool>,
+    /// Mode folder (panel.show only): the island whose folder to pick (id; default the focused
+    /// one).
+    island: Option<u32>,
+    /// Mode folder (panel.show only): the window (0x…) to move to the picked folder's island.
+    window: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -3115,7 +3121,7 @@ fn app_launch(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 fn panel_mode(p: &PanelParams) -> Result<palette::Mode, Error> {
     match p.mode.as_deref() {
         None => Ok(palette::Mode::All),
-        Some(m) => palette::Mode::parse(m).ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("mode: expected all, themes, backgrounds, clipboard, emoji, menu, keys, setup, bluetooth, audio, network, music or chats, got {m:?}"))),
+        Some(m) => palette::Mode::parse(m).ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("mode: expected all, themes, backgrounds, clipboard, emoji, menu, keys, setup, bluetooth, audio, network, music, chats or folder, got {m:?}"))),
     }
 }
 
@@ -3164,6 +3170,14 @@ fn panel_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     if p.page.is_some() && mode != palette::Mode::Setup {
         return Err(Error::new(code::INVALID_PARAMS, "page needs mode setup"));
     }
+    if (p.island.is_some() || p.window.is_some()) && mode != palette::Mode::Folder {
+        return Err(Error::new(code::INVALID_PARAMS, "island and window need mode folder"));
+    }
+    let dir_for = match (&p.window, p.island) {
+        (Some(w), _) => Some(palette::DirFor::Window(wm_id(app, w)?)),
+        (None, Some(i)) => Some(palette::DirFor::Island(i)),
+        (None, None) => None,
+    };
     let page = p.page.clone().unwrap_or_else(|| "desktop".into());
     if mode == palette::Mode::Setup && !crate::setup::has_page(&page) {
         return Err(Error::new(code::INVALID_PARAMS, format!("page {page:?}: no such setup page")));
@@ -3175,7 +3189,12 @@ fn panel_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
             crate::setup::preselect(app, &page);
         }
         crate::corners::explicit_open(app);
-        palette::open_mode(app, p.output, mode);
+        if mode == palette::Mode::Folder {
+            let t = dir_for.unwrap_or(palette::DirFor::Island(app.core.wm.focus.1));
+            palette::open_folders(app, p.output, t);
+        } else {
+            palette::open_mode(app, p.output, mode);
+        }
         // Setup: text left in the field would hide the page asked for (typing searches).
         if p.query.is_some() || mode == palette::Mode::Setup {
             palette::set_query(app, &query);

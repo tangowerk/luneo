@@ -4,7 +4,7 @@
 //!
 //! - a column beside each window: what it is and does (a coding agent's session, state, current
 //!   tool and how long; a terminal's folder; an app's title), and the island's name with its git
-//!   state on its oldest window;
+//!   state beside every tiled window (B-159);
 //! - notes and a list pinned to the island (`island.note`, `island.list`; agents can write them
 //!   through MCP);
 //! - lines between windows: where one came from, which window an agent works in;
@@ -32,6 +32,8 @@ const BLUE: Rgba = Rgba(106, 168, 232, 255);
 const GREEN: Rgba = Rgba(120, 190, 120, 255);
 pub(crate) const NOTE_YELLOW: Rgba = Rgba(224, 205, 142, 255);
 const NOTE_TEAL: Rgba = Rgba(156, 196, 187, 255);
+/// The folder chip's mark on the name card (nerd font folder).
+const FOLDER_GLYPH: &str = "\u{f024b}";
 
 #[derive(Default)]
 pub struct State {
@@ -438,11 +440,6 @@ pub(crate) fn font(t: &crate::theme::Theme, px: f32, strong: bool) -> luneo_rend
     crate::panel::ui(t, px.max(3.0), strong)
 }
 
-/// The window carrying the island's facts: its oldest tiled one.
-pub fn home_of(sc: &Scene) -> Option<String> {
-    sc.wins.iter().filter(|w| !w.floating).min_by_key(|w| w.order).map(|w| w.addr.clone())
-}
-
 /// The dots of a line from window `a` to `b` in world coordinates: (x, y, radius, colour).
 pub fn link_dots(a: &Win, b: &Win, work: bool) -> Vec<(f32, f32, f32, Rgba)> {
     let (ax, ay) = (a.x + a.w / 2.0, a.y + a.h / 2.0);
@@ -509,24 +506,7 @@ pub fn draw_column(c: &mut Canvas, t: &crate::theme::Theme, sc: &Scene, w: &Win,
     let (pad, gap, inner) = (INSET * s, SPACE * s, cw - 2.0 * INSET * s);
     let (body, small) = (font(t, BODY * s, false), font(t, SMALL * s, false));
     let mut y = top;
-    if home && !sc.name.is_empty() {
-        // The island: its name and git state, in a card like everything below it.
-        let f = font(t, NAME * s, true);
-        let name = crate::panel::fit(c, &sc.name, f, inner - 20.0 * s);
-        let git = if sc.git.is_empty() { Vec::new() } else { git_lines(c, &sc.git, small, inner) };
-        let h = 2.0 * pad + 30.0 * s + git.len() as f32 * 22.0 * s;
-        if y + h <= bottom {
-            c.rrect(x0, y, cw, h, RADIUS * s, CARD);
-            let ly = y + pad + 15.0 * s;
-            let r = 4.0 * s;
-            c.rrect(x0 + pad, ly - r, 2.0 * r, 2.0 * r, r, t.accent);
-            c.text(x0 + pad + 18.0 * s, ly, &name, f, t.text);
-            for (k, l) in git.iter().enumerate() {
-                c.text(x0 + pad, ly + (30.0 + k as f32 * 22.0) * s, l, small, t.muted);
-            }
-            y += h + gap;
-        }
-    }
+    // An agent's state leads its column (B-159).
     if let Some(phase) = w.agent {
         let (dot, state) = match phase {
             Phase::NeedsYou => (t.accent, "needs you"),
@@ -549,6 +529,29 @@ pub fn draw_column(c: &mut Canvas, t: &crate::theme::Theme, sc: &Scene, w: &Win,
             c.text(x0 + cw - pad - hw, ly, &head, small, t.muted);
             for (k, l) in lines.iter().enumerate() {
                 c.text(x0 + pad, ly + (30.0 + k as f32 * 26.0) * s, l, body, t.muted);
+            }
+            y += h + gap;
+        }
+    }
+    if home && !sc.name.is_empty() {
+        // The island: its name and git state, in a card like everything below it.
+        let f = font(t, NAME * s, true);
+        let name = crate::panel::fit(c, &sc.name, f, inner - 44.0 * s);
+        let git = if sc.git.is_empty() { Vec::new() } else { git_lines(c, &sc.git, small, inner) };
+        let h = 2.0 * pad + 30.0 * s + git.len() as f32 * 22.0 * s;
+        if y + h <= bottom {
+            c.rrect(x0, y, cw, h, RADIUS * s, CARD);
+            let ly = y + pad + 15.0 * s;
+            let r = 4.0 * s;
+            c.rrect(x0 + pad, ly - r, 2.0 * r, 2.0 * r, r, t.accent);
+            c.text(x0 + pad + 18.0 * s, ly, &name, f, t.text);
+            // A folder chip: a click picks the island's folder (crate::palette, mode folder).
+            let g = font(t, SMALL * s, false);
+            let gw = c.measure(FOLDER_GLYPH, g);
+            c.text(x0 + cw - pad - gw, ly, FOLDER_GLYPH, g, t.faint);
+            hits.push(x0, y, cw, h, Hit::IsleDir(w.addr.clone()));
+            for (k, l) in git.iter().enumerate() {
+                c.text(x0 + pad, ly + (30.0 + k as f32 * 22.0) * s, l, small, t.muted);
             }
             y += h + gap;
         }

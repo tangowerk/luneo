@@ -107,6 +107,13 @@ const PICKER: &[(&str, &str)] = &[
 
 const MENU: &[(&str, &str)] = &[("enter", "run / open"), ("type", "filter"), ("esc", "back")];
 
+const FOLDER: &[(&str, &str)] = &[
+    ("enter", "pick the folder (an island: move there or merge)"),
+    ("type", "filter · ~/ or / starts a path"),
+    ("tab", "complete the selected folder into the path"),
+    ("esc", "clear / close"),
+];
+
 const SETUP: &[(&str, &str)] = &[
     ("tab", "between the page list and the page"),
     ("↑↓", "move"),
@@ -156,6 +163,7 @@ pub fn current(app: &crate::app::App, mode: Mode, area: Area, ai: bool) -> Optio
         (Mode::Bluetooth, _) => ("Bluetooth", BLUETOOTH),
         (Mode::Themes | Mode::Backgrounds, _) => ("Themes and backgrounds", PICKER),
         (Mode::Menu, _) => ("Menu", MENU),
+        (Mode::Folder, _) => ("Folder", FOLDER),
         (Mode::Setup, _) => ("Setup", SETUP),
         (Mode::Chats, _) if app.ui.chats.focus == crate::chats::Focus::Chat => ("Chat", CHAT),
         (Mode::Chats, _) => ("Chats", CHAT_LIST),
