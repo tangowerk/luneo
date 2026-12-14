@@ -46,6 +46,20 @@ pub enum Target {
     Expand { details: String, label: String, then: Box<Target> },
 }
 
+impl Target {
+    /// What a click on it does, for confirmations: the command, path or action with its
+    /// parameters; None for plain jumps (window, workspace).
+    pub fn describe(&self) -> Option<String> {
+        match self {
+            Target::Window(_) | Target::Workspace(_) => None,
+            Target::Command(c) => Some(format!("runs the command `{c}`")),
+            Target::Open(p) => Some(format!("opens {p:?}")),
+            Target::Run(name, params) => Some(format!("runs {name} {params}")),
+            Target::Expand { then, .. } => then.describe().map(|d| format!("folds out, then {d}")),
+        }
+    }
+}
+
 #[derive(Serialize, Clone, Debug)]
 pub struct Item {
     pub id: String,

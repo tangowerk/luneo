@@ -31,6 +31,8 @@ struct Client {
     reader: Option<RegistrationToken>,
     /// None: not subscribed; Some(empty): all events; else event name prefixes.
     subscribed: Option<Vec<String>>,
+    /// The process that connected (SO_PEERCRED at accept, with its start time).
+    peer: Option<crate::procid::Proc>,
 }
 
 pub struct Ipc {
@@ -87,12 +89,21 @@ pub fn peer_program(app: &App, client: u64) -> Option<String> {
 /// The process id behind a client, as the kernel reports it.
 pub fn peer_pid(app: &App, client: u64) -> Option<i32> {
     let c = app.core.ipc.as_ref()?.clients.get(&client)?;
+    cred_pid(c.stream.as_raw_fd())
+}
+
+/// The process that connected as this client, while that very process still runs (not a later
+/// one with the same pid).
+pub fn peer(app: &App, client: u64) -> Option<crate::procid::Proc> {
+    let c = app.core.ipc.as_ref()?.clients.get(&client)?;
+    c.peer.filter(|p| p.alive())
+}
+
+fn cred_pid(fd: std::os::fd::RawFd) -> Option<i32> {
     let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
     // SAFETY: getsockopt into a local ucred of the given size.
-    let r = unsafe {
-        libc::getsockopt(c.stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, &mut cred as *mut _ as *mut libc::c_void, &mut len)
-    };
+    let r = unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_PEERCRED, &mut cred as *mut _ as *mut libc::c_void, &mut len) };
     (r == 0 && cred.pid > 0).then_some(cred.pid)
 }
 
@@ -134,7 +145,8 @@ fn add_client(app: &mut App, stream: UnixStream) {
     let Ok(read_half) = stream.try_clone() else { return };
     let id = ipc.next;
     ipc.next += 1;
-    ipc.clients.insert(id, Client { stream, out: Vec::new(), writer: None, reader: None, subscribed: None });
+    let peer = cred_pid(stream.as_raw_fd()).and_then(crate::procid::Proc::of);
+    ipc.clients.insert(id, Client { stream, out: Vec::new(), writer: None, reader: None, subscribed: None, peer });
     let mut buf: Vec<u8> = Vec::new();
     let token = app.handle().insert_source(Generic::new(read_half, Interest::READ, Mode::Level), move |_, s, app: &mut App| {
         Ok(on_readable(app, id, s, &mut buf))

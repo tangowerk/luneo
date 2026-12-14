@@ -3335,6 +3335,10 @@ fn item_add(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         notif: None,
     };
     let mut effect = format!("item {:?}", item.title);
+    // The confirmation must say what its button would do.
+    if let Some(d) = item.target.as_ref().and_then(items::Target::describe) {
+        effect.push_str(&format!(" whose button {d}"));
+    }
     let id = if dry { item.id.clone() } else { status::add_item(app, item) };
     if !dry {
         if let Some(ms) = p.toast_ms {
@@ -3577,6 +3581,18 @@ fn notify_send(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn item_add_effect_names_the_button() {
+        let d = |t: Json| serde_json::from_value::<items::Target>(t).unwrap().describe();
+        assert_eq!(d(json!({ "command": "echo hi" })).unwrap(), "runs the command `echo hi`");
+        assert_eq!(d(json!({ "open": "/tmp/x" })).unwrap(), "opens \"/tmp/x\"");
+        assert_eq!(d(json!({ "run": ["audio.volume", { "value": 10 }] })).unwrap(), "runs audio.volume {\"value\":10}");
+        assert_eq!(d(json!({ "workspace": 2 })), None);
+        let then = items::Target::Command("x".into());
+        let fold = items::Target::Expand { details: String::new(), label: String::new(), then: Box::new(then) };
+        assert_eq!(fold.describe().unwrap(), "folds out, then runs the command `x`");
+    }
 
     #[test]
     fn keyboard_layout_writes_reviewed_keys() {

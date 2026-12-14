@@ -117,39 +117,34 @@ fn text(t: impl Into<String>, is_error: bool) -> Option<Result<Json, Error>> {
     Some(Ok(json!({ "text": t.into(), "is_error": is_error })))
 }
 
-/// How many parents up from the connection's process the `claude -p` may be: Claude Code starts
-/// the proxy itself (1); one more for a wrapper.
-const PANEL_DEPTH: usize = 2;
-
 /// Whether this connection is the MCP proxy of a `claude -p` luneod started for the panel's AI:
-/// the peer process (SO_PEERCRED, the kernel's word) descends from one of those processes.
-/// Some(true): it serves the current palette session; Some(false): an earlier one (its calls
-/// end there). None: any other client, whatever it says about itself.
+/// the process that connected (pid and start time from accept, still the same process) runs
+/// luneo's own binary and sits in the process group of one of those runs (each is its own group
+/// leader; Claude Code starts its MCP servers in its group, wrappers in between change nothing).
+/// Programs the AI's Bash tool starts are in that group too, but aren't luneo.
+/// Some(true): it serves the current palette session; Some(false): an earlier one (its calls end
+/// there). None: any other client, whatever it says about itself.
 fn panel_connection(app: &App, client: u64) -> Option<bool> {
-    let runs = super::claude::run_pids(app);
+    let runs = super::claude::runs(app);
     if runs.is_empty() {
         return None;
     }
-    let pids: Vec<i32> = runs.iter().map(|(p, _)| *p as i32).collect();
-    let found = descends_from(crate::ipc::peer_pid(app, client)?, &pids, PANEL_DEPTH)?;
-    let sid = runs.iter().find(|(p, _)| *p as i32 == found).map(|(_, s)| *s)?;
+    let peer = crate::ipc::peer(app, client)?;
+    let sid = run_of(peer, &runs, &super::claude::luneo_bin())?;
     Some(app.core.ai.session.as_ref().is_some_and(|s| s.id == sid && s.agent.is_none()))
 }
 
-/// The one of `ancestors` that `pid`'s parent chain reaches within `depth` steps (not `pid` itself).
-fn descends_from(pid: i32, ancestors: &[i32], depth: usize) -> Option<i32> {
-    let parent = |pid: i32| {
-        let st = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-        st.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse::<i32>().ok()
+/// The session of the run whose group `peer` is in, if `peer` runs `luneo` (same file as
+/// `luneo_bin`) and that run's leader is still the process luneod started.
+fn run_of(peer: crate::procid::Proc, runs: &[(crate::procid::Proc, u64)], luneo: &std::path::Path) -> Option<u64> {
+    let group = peer.pgrp()?;
+    let &(_, sid) = runs.iter().find(|(r, _)| r.pid == group && r.pid != peer.pid && r.alive())?;
+    let exe = peer.exe()?;
+    let same = |a: &std::path::Path, b: &std::path::Path| {
+        use std::os::unix::fs::MetadataExt;
+        matches!((std::fs::metadata(a), std::fs::metadata(b)), (Ok(x), Ok(y)) if x.dev() == y.dev() && x.ino() == y.ino())
     };
-    let mut p = pid;
-    for _ in 0..depth {
-        p = parent(p).filter(|&q| q > 1)?;
-        if ancestors.contains(&p) {
-            return Some(p);
-        }
-    }
-    None
+    same(&exe, luneo).then_some(sid)
 }
 
 /// Handles `mcp.call`. None: the reply waits for the user (sent through `ipc::reply`).
@@ -833,7 +828,7 @@ pub fn client_gone(app: &mut App, client: u64) {
 
 #[cfg(test)]
 mod confirm_tests {
-    use super::{Call, PANEL_DEPTH, ai_must_ask, descends_from, sensitive};
+    use super::{Call, ai_must_ask, run_of, sensitive};
     use serde_json::json;
 
     fn c(name: &str, params: serde_json::Value) -> Call {
@@ -841,24 +836,51 @@ mod confirm_tests {
     }
 
     #[test]
-    fn panel_connection_by_descent() {
-        let me = std::process::id() as i32;
-        // A child of ours descends from us in one step; we don't descend from ourselves.
-        let mut child = crate::spawn::command("sleep").arg("5").spawn().unwrap();
-        let cid = child.id() as i32;
-        assert_eq!(descends_from(cid, &[me], 1), Some(me));
-        assert_eq!(descends_from(me, &[me], 2), None);
-        assert_eq!(descends_from(cid, &[12345678], PANEL_DEPTH), None);
-        // A grandchild through a shell: within two steps, not within one.
-        let mut gc = crate::spawn::command("sh").args(["-c", "sleep 5 & echo $!; wait"]).stdout(std::process::Stdio::piped()).spawn().unwrap();
-        let mut line = String::new();
-        std::io::BufRead::read_line(&mut std::io::BufReader::new(gc.stdout.as_mut().unwrap()), &mut line).unwrap();
-        let g: i32 = line.trim().parse().unwrap();
-        assert_eq!(descends_from(g, &[me], 2), Some(me));
-        assert_eq!(descends_from(g, &[me], 1), None);
-        let _ = (child.kill(), gc.kill());
-        let _ = (child.wait(), gc.wait());
-        let _ = crate::spawn::command("kill").arg(g.to_string()).status();
+    fn panel_connection_by_group_and_binary() {
+        use crate::procid::Proc;
+        use std::os::unix::process::CommandExt;
+        // A "run": its own group leader (as claude.rs starts claude), with a shell child that
+        // starts `sleep` through a wrapper (more than two steps down) and a `sh` of its own.
+        let mut run = crate::spawn::command("sh")
+            .args(["-c", "sh -c 'sleep 5 & echo $!; wait' & sleep 5 & echo $!; wait"])
+            .stdout(std::process::Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut out = std::io::BufReader::new(run.stdout.take().unwrap());
+        let mut pids = Vec::new();
+        for _ in 0..2 {
+            let mut line = String::new();
+            std::io::BufRead::read_line(&mut out, &mut line).unwrap();
+            pids.push(line.trim().parse::<i32>().unwrap());
+        }
+        // `echo $!` can come before the child's exec: wait until both run sleep.
+        let is_sleep = |p: i32| std::fs::read_link(format!("/proc/{p}/exe")).is_ok_and(|e| e.ends_with("sleep"));
+        for _ in 0..200 {
+            if pids.iter().all(|&p| is_sleep(p)) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let leader = Proc::of(run.id() as i32).unwrap();
+        let deep = Proc::of(pids[0]).unwrap();
+        let runs = [(leader, 7u64)];
+        let sleep = std::fs::read_link(format!("/proc/{}/exe", deep.pid)).unwrap();
+        // The binary decides: as `sleep` it counts at any depth, as luneo it doesn't.
+        assert_eq!(run_of(deep, &runs, &sleep), Some(7));
+        assert_eq!(run_of(Proc::of(pids[1]).unwrap(), &runs, &sleep), Some(7));
+        assert_eq!(run_of(deep, &runs, std::path::Path::new("/proc/self/exe")), None);
+        // The leader itself isn't its own proxy; a stale start time of the leader or the peer
+        // (a reused pid) counts for nothing.
+        assert_eq!(run_of(leader, &runs, &sleep), None);
+        assert_eq!(run_of(deep, &[(Proc { start: leader.start + 1, ..leader }, 7)], &sleep), None);
+        assert_eq!(run_of(Proc { start: deep.start + 1, ..deep }, &runs, &sleep), None);
+        // A process outside the group (this test) doesn't count either.
+        let me = Proc::of(std::process::id() as i32).unwrap();
+        assert_eq!(run_of(me, &runs, &std::fs::read_link("/proc/self/exe").unwrap()), None);
+        // SAFETY: kill the test's own process group.
+        unsafe { libc::kill(-leader.pid, libc::SIGKILL) };
+        let _ = run.wait();
     }
 
     #[test]

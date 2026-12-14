@@ -38,12 +38,12 @@ const IDLE_END: std::time::Duration = std::time::Duration::from_secs(600);
 const SERVER: &str = "luneo";
 const MCP_PREFIX: &str = "mcp__luneo__";
 
-/// Process ids of the `claude -p` processes luneod started, with the luneo session each serves:
-/// the conversation's and the warm spare. Their MCP proxies are recognised by descent
-/// (`ai::mcp::panel_connection`), not by anything they say.
-pub fn run_pids(app: &App) -> Vec<(u32, u64)> {
+/// The `claude -p` processes luneod started (each its own process group), with the luneo
+/// session each serves: the conversation's and the warm spare. Their MCP proxies are recognised
+/// by group and binary (`ai::mcp::panel_connection`), not by anything they say.
+pub fn runs(app: &App) -> Vec<(crate::procid::Proc, u64)> {
     let a = &app.core.ai;
-    a.claude.iter().chain(a.spare.iter().map(|s| &s.run)).map(|r| (r.child.id(), r.session)).collect()
+    a.claude.iter().chain(a.spare.iter().map(|s| &s.run)).filter_map(|r| Some((r.proc?, r.session))).collect()
 }
 
 pub struct Run {
@@ -51,6 +51,8 @@ pub struct Run {
     /// The luneo session it serves (its `LUNEO_SESSION`).
     session: u64,
     child: Child,
+    /// The child with its start time (taken right after spawn, while luneod still holds it).
+    proc: Option<crate::procid::Proc>,
     stdin: Option<ChildStdin>,
     token: Option<RegistrationToken>,
     /// tool_use id → step index in the current turn.
@@ -344,9 +346,11 @@ fn spawn(
             },
         )
         .map_err(|e| e.to_string())?;
+    let proc = crate::procid::Proc::of(child.id() as i32);
     Ok(Run {
         seq,
         session,
+        proc,
         child,
         stdin: Some(stdin),
         token: Some(token),
