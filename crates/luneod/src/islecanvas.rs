@@ -30,8 +30,8 @@ pub const GAP: f32 = 24.0;
 const GIT_AGE: Duration = Duration::from_secs(15);
 const BLUE: Rgba = Rgba(106, 168, 232, 255);
 const GREEN: Rgba = Rgba(120, 190, 120, 255);
-pub(crate) const NOTE_YELLOW: Rgba = Rgba(241, 215, 122, 255);
-const NOTE_TEAL: Rgba = Rgba(159, 211, 199, 255);
+pub(crate) const NOTE_YELLOW: Rgba = Rgba(224, 205, 142, 255);
+const NOTE_TEAL: Rgba = Rgba(156, 196, 187, 255);
 
 #[derive(Default)]
 pub struct State {
@@ -407,51 +407,68 @@ pub fn link_dots(a: &Win, b: &Win, work: bool) -> Vec<(f32, f32, f32, Rgba)> {
 /// The halo's colour of an agent's window (None: no agent at work or waiting).
 pub fn halo_color(w: &Win, breathe: f32) -> Option<Rgba> {
     match w.agent {
-        Some(Phase::Working) => Some(Rgba(BLUE.0, BLUE.1, BLUE.2, 200)),
-        Some(Phase::NeedsYou) => Some(Rgba(230, 142, 13, (150.0 + 105.0 * breathe) as u8)),
+        Some(Phase::Working) => Some(Rgba(BLUE.0, BLUE.1, BLUE.2, 170)),
+        Some(Phase::NeedsYou) => Some(Rgba(230, 142, 13, (130.0 + 100.0 * breathe) as u8)),
         _ => None,
     }
 }
 
 /// How far the halo reaches beyond the window (logical px at scale 1).
-pub const HALO: f32 = 4.0 + 84.0 + 12.0;
+pub const HALO: f32 = 4.0 + GLOW + 6.0;
+const GLOW: f32 = 136.0;
 
-/// The glow around an agent's window.
+/// The glow around an agent's window: a mist that fades out and frays into the nebula's noise
+/// (KC 2026-12-14: more diffuse than the old double halo), the same for a window every paint.
 pub fn draw_halo(c: &mut Canvas, w: &Win, map: &dyn Fn(f32, f32) -> (f32, f32), s: f32, breathe: f32) {
     if let Some(col) = halo_color(w, breathe) {
-        // A halo evenly around the window (KC: around it, narrower than the old pool, but
-        // clearly seen): drawn twice, a soft wide one and a brighter close one.
         let (sx, sy) = map(w.x - 4.0, w.y - 4.0);
         let (ww, wh) = ((w.w + 8.0) * s, (w.h + 8.0) * s);
-        c.shadow(sx, sy, ww, wh, 14.0 * s, 84.0 * s, col);
-        c.shadow(sx, sy, ww, wh, 14.0 * s, 30.0 * s, Rgba(col.0, col.1, col.2, (col.3 as f32 * 0.5) as u8));
+        c.glow(sx, sy, ww, wh, 14.0 * s, GLOW * s, (w.order % 97) as f32 * 1.7, col);
     }
+}
+
+/// The column's look (KC 2026-12-14, B-158: calmer): cards of one width, one corner radius and
+/// one inset; one text size and a small one, plus the island's name.
+pub(crate) const RADIUS: f32 = 10.0;
+const INSET: f32 = 18.0;
+const SPACE: f32 = 14.0;
+pub(crate) const BODY: f32 = 18.0;
+const SMALL: f32 = 15.0;
+const NAME: f32 = 26.0;
+const CARD: Rgba = Rgba(13, 14, 19, 200);
+const INK: Rgba = Rgba(43, 36, 16, 255);
+
+/// A line of an agent's text without markdown marks ("**Stand:**", "# x", "- y", `code`).
+fn plain(s: &str) -> String {
+    let t = s.trim_start_matches(['#', '>', ' ']);
+    let t = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")).unwrap_or(t);
+    t.replace("**", "").replace("__", "").replace('`', "")
 }
 
 /// One window's column at (x0, top) down to `bottom`, `cw` wide: the island's facts when `home`,
 /// an agent's state, notes and list (their click regions go into `hits`).
 #[allow(clippy::too_many_arguments)]
 pub fn draw_column(c: &mut Canvas, t: &crate::theme::Theme, sc: &Scene, w: &Win, home: bool, (x0, top, bottom, cw): (f32, f32, f32, f32), s: f32, hits: &mut Hits) {
+    let (pad, gap, inner) = (INSET * s, SPACE * s, cw - 2.0 * INSET * s);
+    let (body, small) = (font(t, BODY * s, false), font(t, SMALL * s, false));
     let mut y = top;
     if home && !sc.name.is_empty() {
-        let f = font(t, 44.0 * s, true);
-        let name = crate::panel::fit(c, &sc.name, f, cw);
-        if y + 56.0 * s <= bottom {
-            c.text(x0, y + 26.0 * s, &name, f, t.accent);
-            y += 56.0 * s;
-        }
-        if !sc.git.is_empty() {
-            // Wrapped at its " · " parts: never cut at the column's edge.
-            let f = font(t, 18.0 * s, false);
-            for l in git_lines(c, &sc.git, f, cw) {
-                if y + 28.0 * s > bottom {
-                    break;
-                }
-                c.text(x0, y + 12.0 * s, &l, f, t.muted);
-                y += 26.0 * s;
+        // The island: its name and git state, in a card like everything below it.
+        let f = font(t, NAME * s, true);
+        let name = crate::panel::fit(c, &sc.name, f, inner - 20.0 * s);
+        let git = if sc.git.is_empty() { Vec::new() } else { git_lines(c, &sc.git, small, inner) };
+        let h = 2.0 * pad + 30.0 * s + git.len() as f32 * 22.0 * s;
+        if y + h <= bottom {
+            c.rrect(x0, y, cw, h, RADIUS * s, CARD);
+            let ly = y + pad + 15.0 * s;
+            let r = 4.0 * s;
+            c.rrect(x0 + pad, ly - r, 2.0 * r, 2.0 * r, r, t.accent);
+            c.text(x0 + pad + 18.0 * s, ly, &name, f, t.text);
+            for (k, l) in git.iter().enumerate() {
+                c.text(x0 + pad, ly + (30.0 + k as f32 * 22.0) * s, l, small, t.muted);
             }
+            y += h + gap;
         }
-        y += 22.0 * s;
     }
     if let Some(phase) = w.agent {
         let (dot, state) = match phase {
@@ -460,75 +477,70 @@ pub fn draw_column(c: &mut Canvas, t: &crate::theme::Theme, sc: &Scene, w: &Win,
             Phase::Done => (GREEN, "done"),
             Phase::Other => (t.muted, "running"),
         };
-        let pad = 14.0 * s;
-        let f1 = font(t, 22.0 * s, true);
-        let f2 = font(t, 17.0 * s, false);
-        let inner = cw - 2.0 * pad;
         let lines: Vec<String> =
-            if w.detail.is_empty() { Vec::new() } else { crate::chats::wrap_text(c, &w.detail, f2, inner).into_iter().take(4).collect() };
-        let head = crate::panel::fit(c, &w.title, f2, inner);
-        let bh = 2.0 * pad + 30.0 * s + 26.0 * s + lines.len() as f32 * 25.0 * s;
-        if y + bh <= bottom {
+            if w.detail.is_empty() { Vec::new() } else { crate::chats::wrap_text(c, &plain(&w.detail), body, inner).into_iter().take(4).collect() };
+        let head = crate::panel::fit(c, &w.title, small, inner - 120.0 * s);
+        let h = 2.0 * pad + 26.0 * s + lines.len() as f32 * 26.0 * s;
+        if y + h <= bottom {
             // A dark backing: readable on stars, nebula and glow alike.
-            c.rrect(x0, y, cw, bh, 12.0 * s, Rgba(10, 11, 15, 190));
-            let r = 6.0 * s;
-            let ly = y + pad + 15.0 * s;
-            c.rrect(x0 + pad, ly - r - 1.0 * s, 2.0 * r, 2.0 * r, r, dot);
-            c.text(x0 + pad + 22.0 * s, ly, state, f1, dot);
-            c.text(x0 + pad, ly + 28.0 * s, &head, f2, t.muted);
+            c.rrect(x0, y, cw, h, RADIUS * s, CARD);
+            let ly = y + pad + 12.0 * s;
+            let r = 4.0 * s;
+            c.rrect(x0 + pad, ly - r, 2.0 * r, 2.0 * r, r, dot);
+            c.text(x0 + pad + 18.0 * s, ly, state, body, t.text);
+            let hw = c.measure(&head, small);
+            c.text(x0 + cw - pad - hw, ly, &head, small, t.muted);
             for (k, l) in lines.iter().enumerate() {
-                c.text(x0 + pad, ly + (56.0 + k as f32 * 25.0) * s, l, f2, t.text);
+                c.text(x0 + pad, ly + (30.0 + k as f32 * 26.0) * s, l, body, t.muted);
             }
-            y += bh + 22.0 * s;
+            y += h + gap;
         }
     }
     if !home {
         return;
     }
-    // A new note: click, type, enter (crate::islenote).
-    if !sc.key.is_empty() && y + 44.0 * s <= bottom {
-        let bw = 130.0 * s;
-        c.border(x0, y, bw, 38.0 * s, 19.0 * s, 1.0, t.line);
-        c.text(x0 + 18.0 * s, y + 19.0 * s, "+  note", font(t, 17.0 * s, false), t.muted);
-        hits.push(x0, y, bw, 38.0 * s, Hit::IsleNoteAdd(sc.key.clone()));
-        y += 38.0 * s + 18.0 * s;
+    // A new note: click, type, ctrl+enter (crate::islenote).
+    if !sc.key.is_empty() && y + 40.0 * s <= bottom {
+        let h = 40.0 * s;
+        c.border(x0, y, cw, h, RADIUS * s, 1.0, t.line);
+        c.text(x0 + pad, y + h / 2.0, "+  note", small, t.muted);
+        hits.push(x0, y, cw, h, Hit::IsleNoteAdd(sc.key.clone()));
+        y += h + gap;
     }
     // Notes, the newest first (a new one is always seen), then the list.
     for n in sc.notes.iter().rev() {
-        let f = font(t, 20.0 * s, false);
-        let lines: Vec<String> = crate::chats::wrap_text(c, &n.text, f, cw - 44.0 * s).into_iter().take(6).collect();
-        let h = (40.0 + lines.len() as f32 * 28.0 + 32.0) * s;
+        let lines: Vec<String> = crate::chats::wrap_text(c, &n.text, body, inner).into_iter().take(6).collect();
+        let h = 2.0 * pad + (lines.len() as f32 * 26.0 + 22.0) * s;
         if y + h > bottom {
             break;
         }
-        c.shadow(x0, y, cw, h, 6.0 * s, 24.0 * s, Rgba(0, 0, 0, 110));
-        c.rrect(x0, y, cw, h, 6.0 * s, if n.id % 2 == 1 { NOTE_YELLOW } else { NOTE_TEAL });
+        c.shadow(x0, y, cw, h, RADIUS * s, 18.0 * s, Rgba(0, 0, 0, 90));
+        c.rrect(x0, y, cw, h, RADIUS * s, if n.id % 2 == 1 { NOTE_YELLOW } else { NOTE_TEAL });
         for (k, l) in lines.iter().enumerate() {
-            c.text(x0 + 22.0 * s, y + (32.0 + k as f32 * 28.0) * s, l, f, Rgba(43, 36, 16, 255));
+            c.text(x0 + pad, y + pad + (12.0 + k as f32 * 26.0) * s, l, body, INK);
         }
         let by_line = if n.by.is_empty() { ago(n.t) } else { format!("{} · {}", n.by, ago(n.t)) };
-        c.text(x0 + 22.0 * s, y + h - 20.0 * s, &by_line, font(t, 15.0 * s, false), Rgba(43, 36, 16, 160));
+        c.text(x0 + pad, y + h - pad - 6.0 * s, &by_line, small, Rgba(INK.0, INK.1, INK.2, 150));
         hits.push(x0, y, cw, h, Hit::IsleNote(sc.key.clone(), n.id));
-        y += h + 18.0 * s;
+        y += h + gap;
     }
     if let Some(l) = &sc.list {
-        let room = ((bottom - y) / s - 80.0) / 38.0;
+        let room = ((bottom - y) / s - 2.0 * INSET - 26.0) / 32.0;
         let shown = (room.max(0.0) as usize).min(l.items.len());
         if shown > 0 {
-            let h = (66.0 + shown as f32 * 38.0 + 8.0) * s;
-            c.rrect(x0, y, cw, h, 14.0 * s, Rgba(21, 23, 29, 215));
-            c.border(x0, y, cw, h, 14.0 * s, 1.0, t.line);
-            c.text(x0 + 22.0 * s, y + 32.0 * s, &l.title.to_uppercase(), font(t, 16.0 * s, true), t.faint);
-            let f = font(t, 19.0 * s, false);
+            let h = 2.0 * pad + (26.0 + shown as f32 * 32.0) * s;
+            c.rrect(x0, y, cw, h, RADIUS * s, CARD);
+            let ly = y + pad + 10.0 * s;
+            c.text(x0 + pad, ly, &l.title.to_uppercase(), font(t, SMALL * s, true), t.faint);
             for (k, it) in l.items.iter().take(shown).enumerate() {
-                let iy = y + (72.0 + k as f32 * 38.0) * s;
-                c.rect(x0 + 22.0 * s, iy - 19.0 * s, cw - 44.0 * s, 1.0, Rgba(255, 255, 255, 14));
+                let iy = ly + (36.0 + k as f32 * 32.0) * s;
+                c.rect(x0 + pad, iy - 16.0 * s, inner, 1.0, Rgba(255, 255, 255, 14));
                 let it = if k + 1 == shown && shown < l.items.len() {
                     format!("+ {} more", l.items.len() - k)
                 } else {
-                    crate::panel::fit(c, it, f, cw - 44.0 * s)
+                    crate::panel::fit(c, it, body, inner)
                 };
-                c.text(x0 + 22.0 * s, iy, &it, f, t.text);
+                c.text(x0 + pad, iy, &it, body, t.text);
             }
         }
     }
@@ -597,6 +609,14 @@ pub fn state(app: &App) -> Json {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_drops_markdown_marks() {
+        assert_eq!(plain("**Stand:** Du arbeitest in `luneo`"), "Stand: Du arbeitest in luneo");
+        assert_eq!(plain("## Next steps"), "Next steps");
+        assert_eq!(plain("- item one"), "item one");
+        assert_eq!(plain("a - b"), "a - b");
+    }
 
     #[test]
     fn git_line() {

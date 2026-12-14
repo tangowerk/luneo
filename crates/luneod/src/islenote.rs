@@ -120,9 +120,9 @@ fn draw(app: &mut App) {
     let mut done = None;
     app.present(&role(&e), |_, c, w, h| {
         let ink = Rgba(43, 36, 16, 255);
-        c.rrect(0.0, 0.0, w, h, 6.0, crate::islecanvas::NOTE_YELLOW);
-        c.border(0.5, 0.5, w - 1.0, h - 1.0, 6.0, 2.0, t.accent);
-        let f = crate::islecanvas::font(&t, 20.0, false);
+        c.rrect(0.0, 0.0, w, h, crate::islecanvas::RADIUS, crate::islecanvas::NOTE_YELLOW);
+        c.border(0.5, 0.5, w - 1.0, h - 1.0, crate::islecanvas::RADIUS, 2.0, t.accent);
+        let f = crate::islecanvas::font(&t, crate::islecanvas::BODY, false);
         let lay = Layout::build(&e.f.text, w - 2.0 * PAD, |s| c.measure(s, f));
         // Keep the cursor's line in view.
         let line = lay.line_of(e.f.cur);

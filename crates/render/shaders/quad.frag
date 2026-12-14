@@ -322,6 +322,22 @@ void nebula_patch() {
     o_color = vec4(add * env * al, 0.0);
 }
 
+// An agent's glow (kind 11, KC 2026-12-14): light around the rounded box b fading out over
+// `reach`, broken up by the nebula's noise so it reads as mist rather than a frame. Static: the
+// noise depends only on the position in the box and the seed.
+void glow() {
+    float reach = max(v_a.z, 1.0);
+    float d = max(rbox(v_b, v_a.y), 0.0) / reach;
+    if (d >= 1.0) { o_color = vec4(0.0); return; }
+    // No bright rim at the window's edge: a low, long falloff.
+    float env = (1.0 - d) * exp(-2.6 * d) * 0.8;
+    vec2 p = (gl_FragCoord.xy - v_b.xy) / reach * 0.6 + vec2(v_a.w, v_a.w * 0.37);
+    float n = smoothstep(0.28, 0.74, fbm(p));
+    // Clouded even at the edge, fraying into wisps further out.
+    float mist = mix(0.5 + 0.8 * n, 0.08 + 1.5 * n, smoothstep(0.0, 0.6, d));
+    o_color = v_color * env * mist;
+}
+
 void main() {
     if (v_a.x < 0.5) shape();
     else if (v_a.x < 1.5) vector_glyph();
@@ -333,5 +349,6 @@ void main() {
     else if (v_a.x < 7.5) arc();
     else if (v_a.x < 8.5) outrun();
     else if (v_a.x < 9.5) space();
-    else nebula_patch();
+    else if (v_a.x < 10.5) nebula_patch();
+    else glow();
 }

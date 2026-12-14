@@ -890,6 +890,21 @@ impl Canvas<'_> {
         });
     }
 
+    /// A misty glow around the box (an agent's window): `reach` logical px wide, fading out and
+    /// fraying into noise towards its edge; `seed` picks the noise (stable per window).
+    #[allow(clippy::too_many_arguments)]
+    pub fn glow(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, reach: f32, seed: f32, c: Rgba) {
+        if w <= 0.0 || h <= 0.0 || c.3 == 0 || reach <= 0.0 {
+            return;
+        }
+        let s = self.s;
+        let b = [(x + self.dx) * s, (y + self.dy) * s, w * s, h * s];
+        let g = reach * s;
+        let rect = [b[0] - g, b[1] - g, b[2] + 2.0 * g, b[3] + 2.0 * g];
+        let color = self.color(c);
+        self.c.insts.push(Inst { rect, color, a: [11.0, r * s, g, seed.rem_euclid(97.0)], b });
+    }
+
     /// Line from (x0, y0) to (x1, y1) of width `w` with round caps.
     #[allow(clippy::too_many_arguments)]
     pub fn line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, w: f32, c: Rgba) {
