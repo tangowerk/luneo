@@ -2143,14 +2143,16 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         id if list_count(id).is_some() => list_count(id).map_or(0, |c| c.1),
         _ => s.opts.iter().filter(|o| o.nav == id).count(),
     };
-    // Rows shrink a little when the card is too low for every entry (topic headings of TOPIC_H).
+    // Rows and topic headings shrink together when the card is too low for every entry.
     let topics = NAV.iter().filter(|n| !n.topic.is_empty()).count() as f32;
     let entries = NAV.len() as f32;
-    let nav_row = ((h - 10.0 - topics * TOPIC_H - 6.0) / entries).clamp(18.0, NAV_ROW);
+    let shrink = ((h - 16.0) / (entries * NAV_ROW + topics * TOPIC_H)).min(1.0);
+    let nav_row = (NAV_ROW * shrink).max(16.0);
+    let topic_h = (TOPIC_H * shrink).max(12.0);
     for (i, n) in NAV.iter().enumerate() {
         if !n.topic.is_empty() {
-            c.text(x + 18.0, ny + TOPIC_H / 2.0 + 2.0, &upper(t, n.topic), lf, t.faint);
-            ny += TOPIC_H;
+            c.text(x + 18.0, ny + topic_h / 2.0 + 2.0, &upper(t, n.topic), lf, t.faint);
+            ny += topic_h;
         }
         let soon = false;
         let on = i == s.nav && !searching;

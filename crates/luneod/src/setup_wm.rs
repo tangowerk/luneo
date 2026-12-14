@@ -306,7 +306,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, nav: &str, lx: f32, y: f32, l
     let sf = ui(t, t.fs_small, false);
     let bf = ui(t, t.fs_body, false);
     let nf = num_font(t, t.fs_body);
-    let vx = lx + 36.0 + 300.0;
+    // Values right of the longest description.
+    let vx = (lx + lw - 260.0).max(lx + 36.0 + 420.0);
     let row_h = ROW_H + 18.0;
     let mut ry = y + 6.0;
     for (row, label) in LABELS.iter().enumerate() {
