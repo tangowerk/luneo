@@ -190,12 +190,13 @@ pub fn open_windows(app: &App) -> HashSet<String> {
 
 /// One line about a window (address, class, title, workspace, monitor, pid, geometry).
 pub fn describe(app: &App, c: &Client) -> String {
-    let mon = app
-        .core
-        .hypr
-        .as_ref()
-        .and_then(|h| h.model.monitors.iter().find(|m| m.id == c.monitor).map(|m| m.name.clone()))
-        .unwrap_or_else(|| "?".into());
+    let mon = if crate::wmc::on(app) {
+        // luneo-wm: the output whose camera shows the window's middle (none: off every view).
+        crate::wmc::output_at(&app.core.wm, c.at.0 + c.size.0 / 2, c.at.1 + c.size.1 / 2)
+    } else {
+        app.core.hypr.as_ref().and_then(|h| h.model.monitors.iter().find(|m| m.id == c.monitor).map(|m| m.name.clone()))
+    }
+    .unwrap_or_else(|| "?".into());
     format!(
         "window {} {} {:?} on workspace {} (monitor {mon}, pid {}, at {},{} size {}x{}, {}{})",
         c.address,
