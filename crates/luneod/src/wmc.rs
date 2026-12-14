@@ -362,6 +362,20 @@ fn route(app: &mut App, id: u32) {
     }
 }
 
+/// Starts (`on`) or ends luneo-wm's key capture for Setup → Keys record mode (v8, A-11): the
+/// next combination comes as `key_captured` instead of reaching a window or a binding. False
+/// when luneo-wm is older than v8.
+pub fn capture_key(app: &App, on: bool) -> bool {
+    let Some(wm) = app.core.wm.wm.as_ref().filter(|w| w.version() >= 8) else { return false };
+    if on {
+        wm.capture_next_key();
+    } else {
+        wm.cancel_capture();
+    }
+    app.flush_wayland();
+    true
+}
+
 /// The most recently focused window that `matches` (app_id), for launch-or-focus.
 pub fn recent_window(st: &State, matches: impl Fn(&str) -> bool) -> Option<&Window> {
     let rank = |id: u32| st.recent.iter().position(|r| *r == id).unwrap_or(usize::MAX);
@@ -500,7 +514,7 @@ pub fn state(app: &App) -> Json {
 impl Dispatch2<Wm, App> for GlobalData {
     fn event(&self, app: &mut App, _: &Wm, event: ev::Event, _: &Connection, _: &QueueHandle<App>) {
         let st = &mut app.core.wm;
-        if !matches!(event, ev::Event::Done | ev::Event::Pointer { .. }) {
+        if !matches!(event, ev::Event::Done | ev::Event::Pointer { .. } | ev::Event::KeyCaptured { .. }) {
             st.batch_events += 1;
         }
         match event {
@@ -579,7 +593,7 @@ impl Dispatch2<Wm, App> for GlobalData {
             // Matched against the bind the recording was started by (dictate keeps its id).
             ev::Event::BindReleased { id } => crate::dictate::key_released(app, id),
             ev::Event::Done => {
-                // Only a pointer answer (or nothing): nothing to refresh.
+                // Only a pointer answer or a captured key (or nothing): nothing to refresh.
                 if std::mem::take(&mut st.batch_events) == 0 {
                     return;
                 }
@@ -628,8 +642,7 @@ impl Dispatch2<Wm, App> for GlobalData {
             ev::Event::Pointer { output, x, y, world_x, world_y } => {
                 pointer::answered(&mut st.pointer, pointer::Pointer { output, x, y, world_x, world_y });
             }
-            // luneo_wm_v1 v8 (A-11; bound up to v7 so far: never sent yet).
-            ev::Event::KeyCaptured { .. } => {}
+            ev::Event::KeyCaptured { mods, keysym, code } => crate::setup_keys::captured(app, mods, keysym, code),
             ev::Event::Output { name, description, modes, enabled } => {
                 let info = crate::wmout::Info { modes: crate::wmout::proto_modes(&modes), name, desc: description, enabled: enabled != 0 };
                 match st.outputs.iter_mut().find(|o| o.name == info.name) {

@@ -3,7 +3,8 @@
 //! +Alt = apps), edited in a small form. A change goes through the `keys.bind` action (journalled,
 //! `luneo undo`): user binds on a key combination replace luneo's defaults on it, `unbind` turns
 //! a default off. Recording a combination puts Hyprland into an empty submap, so no bind fires
-//! while the user presses the new keys.
+//! while the user presses the new keys; on luneo-wm luneod asks for the next key instead
+//! (luneo_wm_v1 v8 capture_next_key, A-11) and the panel never sees it.
 
 use std::cell::Cell;
 
@@ -524,7 +525,100 @@ fn record(app: &mut App, on: bool) {
         }
         f.recording = on;
     }
-    crate::hyprconf::record(app, on);
+    if !crate::wmc::capture_key(app, on) {
+        crate::hyprconf::record(app, on);
+    }
+}
+
+/// luneo-wm's answer to record mode (`key_captured`, v8): the combination pressed, or keysym 0
+/// when the capture ended without one (10 s, lock, another capture). Esc alone cancels, as on
+/// Hyprland.
+pub fn captured(app: &mut App, mods: u32, keysym: u32, code: u32) {
+    if !recording(app) {
+        // Recording already ended here (a wtype key reached the panel, Esc, the form closed).
+        return;
+    }
+    let got = capture_outcome(app.ui.setup.keys.layout.as_ref(), mods, keysym, code);
+    if got == Captured::Again {
+        crate::wmc::capture_key(app, true);
+        return;
+    }
+    if let Some(f) = app.ui.setup.keys.form.as_mut() {
+        // luneo-wm's capture is over: nothing to cancel.
+        f.recording = false;
+        if let Captured::Keys(k) = &got {
+            f.keys = k.clone();
+            f.field = F_KIND;
+        }
+    }
+    match got {
+        Captured::Keys(k) => recorded_note(app, &k),
+        Captured::Ended => note(app, "no key pressed: recording ended", false),
+        Captured::Cancelled | Captured::Again => note(app, "", false),
+    }
+    crate::card::refresh(app);
+}
+
+#[derive(Debug, PartialEq)]
+enum Captured {
+    /// The new combination.
+    Keys(String),
+    /// Esc alone: record mode ends unchanged, as on Hyprland.
+    Cancelled,
+    /// keysym 0: luneo-wm ended the capture without a key (10 s, lock, another capture).
+    Ended,
+    /// A key with neither a bindable name nor a code: wait for the next one, as on Hyprland.
+    Again,
+}
+
+fn capture_outcome(layout: Option<&Layout>, mods: u32, keysym: u32, code: u32) -> Captured {
+    if keysym == 0 {
+        return Captured::Ended;
+    }
+    if keysym == Keysym::Escape.raw() && mods == 0 {
+        return Captured::Cancelled;
+    }
+    captured_keys(layout, mods, keysym, code).map_or(Captured::Again, Captured::Keys)
+}
+
+/// The note after a combination was recorded: a warning when it is one of luneo-wm's own keys.
+fn recorded_note(app: &mut App, keys: &str) {
+    match taken_by_wm(app, keys) {
+        Some(what) => note(app, &format!("{} is luneo-wm's own key ({what}): a bind on it never runs", caps_text(app, keys)), true),
+        None => note(app, "", false),
+    }
+}
+
+/// The key string of a captured combination (`mods` as luneo_wm_v1 bind's bits, `keysym` the
+/// key's first-level keysym, `code` its XKB keycode, 0 from a test key): the same as recording
+/// the key on Hyprland gives (by name, or `code:N` where Hyprland binds by code).
+fn captured_keys(layout: Option<&Layout>, mods: u32, keysym: u32, code: u32) -> Option<String> {
+    use luneo_wmconf::binds::{MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_SUPER};
+    let ev_code = if code >= 8 { code - 8 } else { 0 };
+    let key = keymap::bind_key(layout, ev_code, Keysym::new(keysym))?;
+    let mut parts: Vec<&str> = Vec::new();
+    for (bit, m) in [(MOD_SUPER, "SUPER"), (MOD_SHIFT, "SHIFT"), (MOD_CTRL, "CTRL"), (MOD_ALT, "ALT")] {
+        if mods & bit != 0 {
+            parts.push(m);
+        }
+    }
+    parts.push(&key);
+    Some(parts.join(" + "))
+}
+
+/// On luneo-wm: the description of luneo-wm's own key on `keys`, which takes it before any bind
+/// (the key lookup leaves such binds out the same way, `luneo_wmconf::binds::intercepted`).
+fn taken_by_wm(app: &App, keys: &str) -> Option<&'static str> {
+    if !crate::wmc::on(app) {
+        return None;
+    }
+    builtin_on(app.ui.setup.keys.layout.as_ref(), keys)
+}
+
+fn builtin_on(layout: Option<&Layout>, keys: &str) -> Option<&'static str> {
+    let (mods, sym, code) = crate::wmc::parse_keys(keys)?;
+    let sym = if sym == 0 { layout.and_then(|l| l.sym(code)).map_or(0, |s| s.raw()) } else { sym };
+    luneo_wmconf::binds::intercepted(mods, sym, code).map(|b| b.desc)
 }
 
 /// The panel closed or setup left the page: never leave Hyprland in the recording submap.
@@ -555,11 +649,13 @@ fn form_key(app: &mut App, k: &KeyIn) {
             }
             parts.push(&key);
             f.keys = parts.join(" + ");
+            let keys = f.keys.clone();
             app.ui.setup.keys.form = Some(f);
             record(app, false);
             if let Some(f) = app.ui.setup.keys.form.as_mut() {
                 f.field = F_KIND;
             }
+            recorded_note(app, &keys);
             return;
         }
         app.ui.setup.keys.form = Some(f);
@@ -1078,5 +1174,45 @@ fn paint_form(c: &mut Canvas, t: &Theme, app: &App, f: &Form, lx: f32, y: f32, l
         }
         hits.push(x, cy - 14.0, w, 28.0, Hit::SetupField(F_BUTTONS + i));
         x += w + 10.0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn captured_keys_read_like_recorded_ones() {
+        // Super+Shift+K from a real key (keysym lower case, XKB code 45) and from a test key.
+        assert_eq!(capture_outcome(None, 65, 0x6b, 45), Captured::Keys("SUPER + SHIFT + K".into()));
+        assert_eq!(capture_outcome(None, 65, 0x6b, 0), Captured::Keys("SUPER + SHIFT + K".into()));
+        assert_eq!(capture_outcome(None, 4 | 8, 0x74, 28), Captured::Keys("CTRL + ALT + T".into()));
+        assert_eq!(capture_outcome(None, 64, Keysym::Return.raw(), 36), Captured::Keys("SUPER + Return".into()));
+        // German layout: ß by code (evdev 12), z where the layout has it, Shift+1 as 1.
+        let de = crate::keymap::tests::german();
+        assert_eq!(capture_outcome(Some(&de), 64, Keysym::ssharp.raw(), 20), Captured::Keys("SUPER + code:20".into()));
+        assert_eq!(capture_outcome(Some(&de), 64, 0x7a, 29), Captured::Keys("SUPER + Z".into()));
+        assert_eq!(capture_outcome(Some(&de), 65, 0x31, 10), Captured::Keys("SUPER + SHIFT + 1".into()));
+    }
+
+    #[test]
+    fn capture_without_a_key_ends_and_esc_cancels() {
+        assert_eq!(capture_outcome(None, 0, 0, 0), Captured::Ended);
+        assert_eq!(capture_outcome(None, 0, Keysym::Escape.raw(), 9), Captured::Cancelled);
+        // Esc with a modifier is a combination like any other.
+        assert_eq!(capture_outcome(None, 65, Keysym::Escape.raw(), 9), Captured::Keys("SUPER + SHIFT + Escape".into()));
+        // Punctuation from a test key (no code) has no bindable name: wait for the next key.
+        assert_eq!(capture_outcome(None, 64, Keysym::ssharp.raw(), 0), Captured::Again);
+    }
+
+    #[test]
+    fn luneo_wms_own_keys_are_flagged() {
+        assert_eq!(builtin_on(None, "SUPER + 1"), Some("Island 1"));
+        assert_eq!(builtin_on(None, "SUPER + SHIFT + Escape"), Some("Leave the session"));
+        assert!(builtin_on(None, "SUPER + SHIFT + K").is_none());
+        // By code: Super+code:10 is Super+1 on a German layout, Super+code:49 the map.
+        let de = crate::keymap::tests::german();
+        assert_eq!(builtin_on(Some(&de), "SUPER + code:10"), Some("Island 1"));
+        assert_eq!(builtin_on(Some(&de), "SUPER + code:49"), Some("The map of all islands"));
     }
 }
