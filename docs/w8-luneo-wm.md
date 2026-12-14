@@ -512,20 +512,26 @@ its own frames, the real output isn't repainted).
 
 ### Claims and layer surfaces on virtual outputs (A-15, luneo_wm_v1 v12)
 
-Claims (`vout.rs`):
+Claims (`claims.rs` rules, `vout.rs` wiring):
 - `claim_done(name, pid, ok)` answers every claim_process of a v12 client, in order: ok 0 for an
-  unknown or foreign output, a pid that doesn't run, pid ≤ 1, luneo-wm itself, 16 live claims,
-  or a client that may not claim. luneod starts the program only after ok 1.
-- Dead claims are dropped before a new one is counted (a dead process can't be an ancestor any
-  more: its children were reparented), so short-lived test programs no longer fill the 16 slots.
-- Session claims: a claimed pid that leads its own session (and isn't the claiming client, whose
-  session would take everything it starts) covers every process of that session started after
-  it, also one that forked into the background and was reparented to init before its window came.
-  luneod should start test programs with `setsid` (pre_exec) and claim them. A session claim
-  stays while its session has processes (a /proc scan, only when a claim is added). Limits: a
-  program that calls `setsid` itself (double-fork daemons) leaves the claim; a cgroup per test
-  program (systemd scope) would close that, if ever needed. A session number reused while the
-  claim is still listed (pid wrap-around after the session emptied) would match a newer session.
+  unknown or foreign output, a pid that doesn't run, 16 live claims, a client that may not
+  claim, and the person's processes (review): pid ≤ 1, luneo-wm, the claiming client, an
+  ancestor of either (parent chain with start times), the leader of their sessions. luneod
+  starts the program only after ok 1.
+- Ended claims are dropped before a new one is counted and before claims are matched, so
+  short-lived test programs no longer fill the 16 slots.
+- Session claims: a claimed pid that leads its own session covers every process of that session
+  started after it **while it runs** (same pid and start time: a session number is free for
+  reuse once the session is empty, review). A pidfd watches the leader; when it ends, the
+  processes the session has at that moment become plain claims (up to 64 per output) with their
+  descendants. So a program that forked into the background and exited stays claimed, and a
+  later session with the same number doesn't. Without pidfd (or before its event is read) the
+  same happens at the next window or client match. luneod should start test programs with
+  `setsid`, held before exec, and claim them. Limit: a program that calls `setsid` itself leaves
+  the claim (a cgroup per program would close that).
+- `luneo-wm msg virtual-output … --exec CMD` no longer claims itself (refused now): it starts
+  CMD through `sh` waiting on a pipe, claims that pid, checks claim_done and only then lets it
+  exec (if msg dies first, the pipe closes and the command never runs).
 
 Layer surfaces (`vout.rs`, `tseat.rs`):
 - Only the output's creator (luneod) may map layer surfaces on it; others' are closed at once
@@ -541,11 +547,16 @@ Layer surfaces (`vout.rs`, `tseat.rs`):
 - luneod sees `seat0` only unless it sends `show_test_seats(1)` before `create_virtual_output`;
   it then gets `test_seat(name, seat)` and must bind that seat from a **new** wl_registry (the
   pool seat's global is older than its registry). Without it its layer surfaces there are drawn
-  but get no input.
+  but get no input. A shown seat stays bound in that client after its output goes; while the
+  client lives the pool gives that seat only to the same client's outputs (review), so its old
+  wl_seat never reaches another client's output.
+- Subsurfaces and popups of these layer surfaces tick the output's frame clock too (review).
 - The output going away (request or client gone) closes its layer surfaces. A client's
   destruction runs that, and the test keyboard's refocus after a layer surface is destroyed, at
   the next idle moment: inside the destruction a focus change to the dying client's surfaces made
-  wayland-backend panic (seen in the guest check).
+  wayland-backend panic (seen in the guest check). The same now holds for `seat0`: refocus,
+  arrange and layer focus after any layer surface is destroyed run at the next idle moment
+  (luneod dying with its panel focused).
 - Exclusive zones of layer surfaces don't shrink the output's windows (they stay maximized to
   the output's full size).
 
@@ -565,6 +576,15 @@ closed. `--no-seats`: drawn, no input events. A `setsid sh -c 'sleep 1.5; kitty 
 by pid: its kitty (reparented to init) went to the virtual output and saw only the test seat.
 Idle (`wm-idle.sh wm 20`, debug): 2.40/s without, 2.25/s with a held layer surface on a virtual
 output.
+
+Review round (same guest): claims on pid 1, the calling shell (an ancestor of the client),
+luneo-wm and the shell's session leader → all ok 0 (logged "refused"); `vout-claims … 20` still
+20/20. The setsid kitty: the leader's end was seen ("session … ended its leader; 1 of its
+processes stay claimed") and kitty still went to the virtual output. `virtual-output … --exec
+kitty` through the pipe gate: claimed, its window on the output. `vout-layer`: test-seat input
+only, foreign layer closed. Guest luneod restarted with its panel open: luneo-wm kept running.
+Idle 2.35/s. Not exercised at runtime: ticks of layer subsurfaces/popups, a shown seat's reuse
+(both small and covered by reading the code).
 
 ## Migration from `[hypr]` (luneod)
 
