@@ -170,6 +170,10 @@ fn root_notes(notes: &mut Vec<String>) {
         notes.push("the lock screen's PAM file stays: `sudo rm /etc/pam.d/luneo`".into());
     }
     notes.push("binaries in ~/.local/bin (luneod, luneo, luneo-lock, luneo-rec, luneo-edit, luneo-wa) and ~/.local/share/luneo stay".into());
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+    if home.join(".local/bin/luneo-wm").exists() {
+        notes.push("the luneo session (luneo-wm, its user units, the login entry) stays: `scripts/install-user.sh --uninstall-wm` removes it and prints the sudo lines".into());
+    }
 }
 
 fn plan() -> (Vec<Step>, Vec<String>) {

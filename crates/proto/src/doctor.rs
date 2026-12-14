@@ -7,6 +7,8 @@ use std::process::Stdio;
 
 use serde::Serialize;
 
+mod session;
+
 #[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
@@ -293,6 +295,11 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
             push("polkit-agent", "Core", "Polkit agent", "password dialogs for system changes", if reg { Level::Ok } else { Level::Warn }, if reg { "luneod is the agent".into() } else if p["outside_session"] == true { format!("{err}: system password prompts use another agent; start luneod with systemctl --user start luneod") } else { format!("not registered: {err}") }, None);
         }
         _ => {}
+    }
+
+    // The luneo session's files (W8): only where luneo-wm is installed.
+    for r in session::checks(&session::Dirs::from_env(), has("luneo-wm")) {
+        push(r.id, "luneo session", r.label, r.what, r.level, r.detail, None);
     }
 
     // System services (system bus).
