@@ -94,11 +94,6 @@ pub fn is_test_seat(seat: &wl_seat::WlSeat) -> bool {
     seat.data::<SeatData>().is_some()
 }
 
-/// Whether `kb` is a test seat's keyboard.
-pub fn is_test_keyboard(app: &App, kb: &wl_keyboard::WlKeyboard) -> bool {
-    app.cap.testmon.seats.seats.iter().any(|s| s.keyboard.as_ref() == Some(kb))
-}
-
 /// For introspection: output → seat name and devices.
 pub fn state(app: &App) -> serde_json::Value {
     serde_json::Value::Array(

@@ -118,6 +118,8 @@ struct Drag {
     /// Modifiers held for the drag (released at its end).
     mods: Vec<usize>,
     out: String,
+    /// A drag on a luneo-wm test monitor: every step and the release use only its pointer.
+    pinned: bool,
     from: (f64, f64),
     to: (f64, f64),
     button: u32,
@@ -138,13 +140,12 @@ pub struct Control {
     kb_mgr: Option<ZwpVirtualKeyboardManagerV1>,
     ptrs: HashMap<String, ZwlrVirtualPointerV1>,
     kb: Option<ZwpVirtualKeyboardV1>,
-    /// luneo-wm test monitors' own virtual keyboards (routed to their seats) and the keymap last
-    /// sent to each.
-    test_kbs: HashMap<String, (ZwpVirtualKeyboardV1, String)>,
+    /// luneo-wm test monitors' own virtual keyboards, routed to their seats (vout).
+    test_kbs: HashMap<String, vout::TestKb>,
+    /// Tool calls waiting for a test keyboard's route to be confirmed (vout::ensure_kb).
+    kb_wait: Vec<(String, vout::KbDone)>,
     /// While set, the keyboard functions type into this test monitor's keyboard (vout::with_kb).
     kb_to: Option<String>,
-    /// The agent connection whose input tool runs now (its own test monitor only).
-    pub caller: Option<u64>,
     /// Keymap text last sent to the virtual keyboard.
     kb_map: String,
     idle: Option<ExtIdleNotificationV1>,
@@ -423,7 +424,9 @@ fn window_output(app: &App, addr: &str) -> Option<String> {
 }
 
 /// Runs an input tool; `reply` gets the result (now or later).
-pub fn call(app: &mut App, tool: &str, args: Json, reply: Reply) {
+/// `client`: the agent connection that asked (None: luneo itself); a luneo-wm test monitor takes
+/// input only from the connection it belongs to.
+pub fn call(app: &mut App, client: Option<u64>, tool: &str, args: Json, reply: Reply) {
     // luneo-wm: where the action left the pointer is known by the next tool (wmc::pointer): a new
     // question even when one is open, whose answer may predate this tool's moves.
     let reply: Reply = Box::new(move |app: &mut App, r| {
@@ -439,8 +442,8 @@ pub fn call(app: &mut App, tool: &str, args: Json, reply: Reply) {
         return wait(app, a, reply);
     }
     // luneo-wm test monitors have a seat of their own: nothing of the person's is borrowed.
-    match vout::target(app, tool, &a) {
-        Ok(Some(out)) => return vout::go(app, tool, a, out, reply),
+    match vout::target(app, client, tool, &a) {
+        Ok(Some(out)) => return vout::go(app, client, tool, a, out, reply),
         Ok(None) => {}
         Err(e) => return reply(app, Err(e)),
     }
@@ -470,7 +473,7 @@ pub fn call(app: &mut App, tool: &str, args: Json, reply: Reply) {
             let reply: Reply = Box::new(move |app: &mut App, r| {
                 reply(app, r.map(|(t, imgs)| (format!("(waited {waited:.1} s for the user's input to pause) {t}"), imgs)))
             });
-            call(app, &tool, raw, reply)
+            call(app, client, &tool, raw, reply)
         });
     }
     go(app, tool, a, false, reply)
@@ -554,7 +557,7 @@ fn run(app: &mut App, tool: &str, a: In, reply: Reply) {
         SCROLL => scroll(app, &a),
         KEY => keys(app, &a),
         TYPE => type_text(app, &a),
-        DRAG => return drag(app, a, reply),
+        DRAG => return drag(app, a, None, reply),
         _ => Err(format!("unknown tool {tool}")),
     };
     arm_hold_timer(app);
@@ -711,7 +714,7 @@ fn release_buttons(app: &mut App, which: Option<u32>) {
             continue;
         }
         // The pointer of the output it now is on would do too; ours is the one that pressed.
-        let p = app.cap.ctl.ptrs.get(&out).cloned().or_else(|| app.cap.ctl.ptrs.values().next().cloned());
+        let p = release_ptr(&app.cap.ctl.ptrs, &out, super::testwm::is_virtual(app, &out));
         if let Some(p) = p {
             press(&p, t, b, false);
         }
@@ -1100,8 +1103,8 @@ fn point(app: &App, a: &In, x: f64, y: f64) -> Result<(f64, f64), String> {
     let (sx, sy) = (img.map.off.0 + x * f, img.map.off.1 + y * f);
     let mut win = None;
     let origin = match &img.map.src {
+        // Whose it is was checked by vout::target before (a call never gets here otherwise).
         Src::Output(n) if super::testwm::is_virtual(app, n) => {
-            vout::own(app, n)?;
             let o = super::testwm::out(app, n).ok_or_else(|| format!("test monitor {n} is gone"))?;
             (o.x, o.y)
         }
@@ -1149,14 +1152,6 @@ fn xy(a: &In) -> Result<(f64, f64), String> {
 // ---------------------------------------------------------------------------------------------
 // Pointer
 
-/// Outputs a virtual pointer reaches: the screen layout's and luneo-wm's test monitors (outside
-/// it; a pointer made with one's wl_output moves that output's own seat).
-fn pointer_outs(app: &App) -> Vec<super::Out> {
-    let mut v = super::outputs(app);
-    v.extend(super::testwm::outs(app));
-    v
-}
-
 fn ptr(app: &mut App, out: &str) -> Result<ZwlrVirtualPointerV1, String> {
     if let Some(p) = app.cap.ctl.ptrs.get(out) {
         return Ok(p.clone());
@@ -1173,11 +1168,24 @@ fn ptr(app: &mut App, out: &str) -> Result<ZwlrVirtualPointerV1, String> {
 }
 
 /// Moves the pointer to a global logical point; returns the output's name and its local point.
-fn move_to(app: &mut App, (gx, gy): (f64, f64)) -> Result<(ZwlrVirtualPointerV1, String, (f64, f64)), String> {
-    let o = pointer_outs(app)
-        .into_iter()
-        .find(|o| o.contains(gx, gy))
-        .ok_or_else(|| format!("{gx:.0},{gy:.0} is on no monitor"))?;
+fn move_to(app: &mut App, g: (f64, f64)) -> Result<(ZwlrVirtualPointerV1, String, (f64, f64)), String> {
+    move_on(app, None, g)
+}
+
+/// [`move_to`] on the person's screens (`pin` None: never a test monitor's pointer) or only on
+/// luneo-wm test monitor `pin` (never the person's pointer).
+fn move_on(app: &mut App, pin: Option<&str>, (gx, gy): (f64, f64)) -> Result<(ZwlrVirtualPointerV1, String, (f64, f64)), String> {
+    let o = match pin {
+        Some(n) => super::testwm::outs(app)
+            .into_iter()
+            .find(|o| o.name == n)
+            .filter(|o| o.contains(gx, gy))
+            .ok_or_else(|| format!("{gx:.0},{gy:.0} is not on test monitor {n}"))?,
+        None => super::outputs(app)
+            .into_iter()
+            .find(|o| o.contains(gx, gy))
+            .ok_or_else(|| format!("{gx:.0},{gy:.0} is on no monitor"))?,
+    };
     let p = ptr(app, &o.name)?;
     let (ew, eh) = ((o.w * o.scale).round().max(1.0) as u32, (o.h * o.scale).round().max(1.0) as u32);
     let px = (((gx - o.x) * o.scale).round().max(0.0) as u32).min(ew - 1);
@@ -1286,7 +1294,8 @@ fn scroll(app: &mut App, a: &In) -> Result<(String, After), String> {
     Ok((format!("scrolled dy {} dx {} at {:.0},{:.0}", a.dy.unwrap_or(0.0), a.dx.unwrap_or(0.0), g.0, g.1), After::Output(out)))
 }
 
-fn drag(app: &mut App, a: In, reply: Reply) {
+/// `pin`: a drag on that luneo-wm test monitor (vout::target checked that it starts and ends there).
+fn drag(app: &mut App, a: In, pin: Option<String>, reply: Reply) {
     let r = (|| -> Result<Drag, String> {
         let (x, y) = xy(&a)?;
         let to = (a.to_x.ok_or("to_x missing")?, a.to_y.ok_or("to_y missing")?);
@@ -1297,13 +1306,13 @@ fn drag(app: &mut App, a: In, reply: Reply) {
             Some(m) if !m.trim().is_empty() => parse_combo(&format!("{m}+x"))?.0,
             _ => Vec::new(),
         };
-        let (p, out, local) = move_to(app, from)?;
+        let (p, out, local) = move_on(app, pin.as_deref(), from)?;
         if !mods.is_empty() {
             mods_down(app, &mods, true)?;
         }
         press(&p, now_ms(), b, true);
         show_ring(app, &out, local);
-        Ok(Drag { mods, out, from, to, button: b, step: 0, timer: None, done: None })
+        Ok(Drag { mods, out, pinned: pin.is_some(), from, to, button: b, step: 0, timer: None, done: None })
     })();
     let mut d = match r {
         Ok(d) => d,
@@ -1315,7 +1324,7 @@ fn drag(app: &mut App, a: In, reply: Reply) {
     let moved = d.mods.contains(&3).then(|| window_at(app, from)).flatten();
     d.done = Some(Box::new(move |app: &mut App, r: Result<String, String>| match r {
         Ok(_) => {
-            let out = pointer_outs(app).into_iter().find(|o| o.contains(to.0, to.1)).map(|o| o.name);
+            let out = super::outputs(app).into_iter().chain(super::testwm::outs(app)).find(|o| o.contains(to.0, to.1)).map(|o| o.name);
             let after = out.map_or(After::Focused, After::Output);
             let text = format!("dragged from {:.0},{:.0} to {:.0},{:.0} (global logical)", from.0, from.1, to.0, to.1);
             let Some(w) = moved else { return finish(app, &shot_a, text, after, reply) };
@@ -1378,15 +1387,19 @@ fn drag_step(app: &mut App) {
     d.timer = None;
     d.step += 1;
     let (step, from, to, button, out) = (d.step, d.from, d.to, d.button, d.out.clone());
+    let pin = d.pinned.then(|| out.clone());
     if step <= DRAG_STEPS {
         let f = step as f64 / DRAG_STEPS as f64;
         let g = (from.0 + (to.0 - from.0) * f, from.1 + (to.1 - from.1) * f);
-        if let Err(e) = move_to(app, g) {
+        if let Err(e) = move_on(app, pin.as_deref(), g) {
             return drag_end(app, Err(e));
         }
     } else {
-        // Release where the last motion went (its output's pointer).
-        let target = pointer_outs(app).into_iter().find(|o| o.contains(to.0, to.1)).map(|o| o.name).unwrap_or(out);
+        // Release where the last motion went (its output's pointer; a test monitor's own only).
+        let target = match pin {
+            Some(p) => p,
+            None => super::outputs(app).into_iter().find(|o| o.contains(to.0, to.1)).map(|o| o.name).unwrap_or(out),
+        };
         match ptr(app, &target) {
             Ok(p) => press(&p, now_ms(), button, false),
             Err(e) => return drag_end(app, Err(e)),
@@ -1401,14 +1414,28 @@ fn drag_step(app: &mut App) {
     }
 }
 
+/// The pointer that releases a button pressed on `out`: that output's; for a person's output also
+/// another of theirs, never a test monitor's; for a test monitor (`virt`) only its own.
+fn release_ptr<P: Clone>(ptrs: &HashMap<String, P>, out: &str, virt: bool) -> Option<P> {
+    if let Some(p) = ptrs.get(out) {
+        return Some(p.clone());
+    }
+    if virt {
+        return None;
+    }
+    let mut v: Vec<(&String, &P)> = ptrs.iter().filter(|(n, _)| !super::testmon::is_test(n)).collect();
+    v.sort_by_key(|(n, _)| n.as_str());
+    v.first().map(|(_, p)| (*p).clone())
+}
+
 fn drag_end(app: &mut App, r: Result<String, String>) {
     let Some(mut d) = app.cap.ctl.drag.take() else { return };
     if let Some(t) = d.timer.take() {
         app.handle().remove(t);
     }
-    // The pointer that pressed (a test monitor's moves only its seat).
+    // The pointer that pressed; gone with its test monitor (kill switch): nothing to release.
     if r.is_err()
-        && let Some(p) = app.cap.ctl.ptrs.get(&d.out).or_else(|| app.cap.ctl.ptrs.values().next()).cloned()
+        && let Some(p) = release_ptr(&app.cap.ctl.ptrs, &d.out, d.pinned)
     {
         press(&p, now_ms(), d.button, false);
     }
@@ -1596,14 +1623,13 @@ fn make_keymap_fixed(
 /// The virtual keyboard with `map` loaded.
 fn keyboard(app: &mut App, map: &str) -> Result<ZwpVirtualKeyboardV1, String> {
     if let Some(out) = app.cap.ctl.kb_to.clone() {
-        let (kb, _) = vout::keyboard(app, &out)?;
-        let last = vout::map_of(app, &out).expect("made");
-        if *last != map {
+        let t = vout::ready_kb(app, &out)?;
+        if t.map != map {
             let fd = keymap_fd(map)?;
-            kb.keymap(1 /* xkb_v1 */, fd.as_fd(), map.len() as u32 + 1);
-            *vout::map_of(app, &out).expect("made") = map.to_string();
+            t.kb.keymap(1 /* xkb_v1 */, fd.as_fd(), map.len() as u32 + 1);
+            t.map = map.to_string();
         }
-        return Ok(kb);
+        return Ok(t.kb.clone());
     }
     if app.cap.ctl.kb.is_none() {
         let mgr = app.cap.ctl.kb_mgr.clone().ok_or("the compositor offers no virtual keyboard")?;
@@ -1653,7 +1679,7 @@ fn send_keys_as(app: &mut App, seq: &[(Vec<usize>, xkb::Keysym)], text: bool) ->
     }
     let (map, codes) = make_keymap_fixed(&fixed, &syms, &pref)?;
     let new_map = match app.cap.ctl.kb_to.clone() {
-        Some(o) => app.cap.ctl.test_kbs.get(&o).is_none_or(|(_, m)| *m != map),
+        Some(o) => app.cap.ctl.test_kbs.get(&o).is_none_or(|t| t.map != map),
         None => app.cap.ctl.kb_map != map,
     };
     let kb = keyboard(app, &map)?;
@@ -2214,9 +2240,10 @@ fn teardown(app: &mut App) {
     if let Some(kb) = c.kb.take() {
         kb.destroy();
     }
-    for (_, (kb, _)) in c.test_kbs.drain() {
-        kb.destroy();
+    for (_, t) in c.test_kbs.drain() {
+        t.kb.destroy();
     }
+    let waiting = std::mem::take(&mut c.kb_wait);
     c.kb_to = None;
     c.kb_map.clear();
     if let Some(n) = c.idle.take() {
@@ -2230,6 +2257,9 @@ fn teardown(app: &mut App) {
     }
     hide_pills(app);
     hide_ring(app);
+    for (_, done) in waiting {
+        done(app, Err("not done: the user stopped the agents".into()));
+    }
 }
 
 /// Kill switch: every grant ends and its connection is never asked again; a running palette AI

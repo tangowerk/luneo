@@ -712,11 +712,9 @@ pub fn agent_tool(app: &mut App, client: u64, req: u64, tool: &str, args: Json) 
         };
         crate::ipc::reply(app, client, req, Ok(v));
     });
-    // Input tools act on this connection's own test monitor only.
-    app.cap.ctl.caller = Some(client);
     if crate::capture::control::is_tool(tool) {
         let tool = tool.to_string();
-        crate::a11y::with_ref(app, args, reply, move |app, args, reply| crate::capture::control::call(app, &tool, args, reply));
+        crate::a11y::with_ref(app, args, reply, move |app, args, reply| crate::capture::control::call(app, Some(client), &tool, args, reply));
     } else if crate::diag::is_tool(tool) {
         crate::diag::call(app, tool, args, reply);
     } else if crate::a11y::is_tool(tool) {

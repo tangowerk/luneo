@@ -90,6 +90,13 @@ pub fn remove_output(app: &mut App, name: &str) {
     // Agent input there stops at once (its pointer and keyboard go first), and luneod's seat of it.
     super::control::forget_test_output(app, name);
     super::testseat::forget(app, name);
+    // Claims still waiting for luneo-wm's answer fail: their programs never start.
+    let st = &mut app.cap.testmon.wm;
+    let (gone, rest): (Vec<Pending>, Vec<Pending>) = std::mem::take(&mut st.pending).into_iter().partition(|p| p.name == name);
+    st.pending = rest.into();
+    for p in gone {
+        (p.done)(app, Err(format!("test monitor {name} was removed")));
+    }
     if let Ok(wm) = wm(app) {
         wm.remove_virtual_output(name.to_string());
         app.flush_wayland();
@@ -141,6 +148,9 @@ fn claim_all(app: &mut App, name: String, mut pids: Vec<i32>, done: Done) {
         return done(app, Ok(()));
     }
     let pid = pids.remove(0);
+    if !app.cap.testmon.mons.iter().any(|m| m.name == name) {
+        return done(app, Err(format!("{name} was removed")));
+    }
     let n = name.clone();
     claim(
         app,
@@ -297,6 +307,14 @@ pub fn exec(app: &mut App, client: u64, s: Started, reply: Reply) {
         &ws,
         pid as i32,
         Box::new(move |app: &mut App, r| {
+            // The agent may have lost its grant or its test monitor while luneo-wm answered: then
+            // the held program never runs (its windows would have nowhere to go but the world).
+            let r = r.and_then(|()| {
+                if !app.cap.agent.grants.contains_key(&client) {
+                    return Err("the user stopped the agents".to_string());
+                }
+                testmon::of_client(app, client).filter(|m| m.name == s.ws).map(|_| ()).ok_or_else(|| format!("test monitor {} was removed", s.ws))
+            });
             if let Err(e) = r {
                 drop(go);
                 // SAFETY: plain kill(2) of the script's own process group (it leads it).

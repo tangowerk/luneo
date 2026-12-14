@@ -315,8 +315,9 @@ pub struct App {
     pointer_serial: u32,
     cursor_hand: bool,
     pub(crate) mods: Modifiers,
-    /// Modifiers of luneo-wm's test seats' keyboards (capture::testseat), apart from the person's.
-    test_mods: Modifiers,
+    /// The luneod surface a luneo-wm test seat's keyboard is on (capture::testseat), apart from
+    /// the person's `kb_role`.
+    pub test_kb_role: Option<Role>,
     /// The luneo surface that has the keyboard (None: a window or nothing).
     pub kb_role: Option<Role>,
     /// The seat's keymap as text (setup's key recording and key labels compile it on demand).
@@ -399,7 +400,7 @@ pub fn connect(theme: Theme) -> Result<(App, EventLoop<'static, App>), String> {
         pointer_serial: 0,
         cursor_hand: false,
         mods: Modifiers::default(),
-        test_mods: Modifiers::default(),
+        test_kb_role: None,
         kb_role: None,
         keymap: None,
         theme,
@@ -1765,42 +1766,60 @@ impl Dispatch2<ext_idle_notification_v1::ExtIdleNotificationV1, App> for IdleDat
 }
 
 impl KeyboardHandler for App {
-    fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, s: &wl_surface::WlSurface, _: u32, _: &[u32], _: &[Keysym]) {
+    // Only the person's keyboard (`self.keyboard`) drives luneo's UI. A luneo-wm test seat's
+    // keyboard (capture::testseat) reaches luneod only for its surfaces on that test output, and
+    // there are none that take keys yet: its focus is tracked apart (`test_kb_role`) and its keys
+    // are dropped, so they never land in the person's panel, palette or focus (B-12 review).
+    fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, kb: &wl_keyboard::WlKeyboard, s: &wl_surface::WlSurface, _: u32, _: &[u32], _: &[Keysym]) {
+        if !self.persons_keyboard(kb) {
+            self.test_kb_role = self.role_of(s);
+            return;
+        }
         self.kb_role = self.role_of(s);
     }
-    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, s: &wl_surface::WlSurface, _: u32) {
+    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, kb: &wl_keyboard::WlKeyboard, s: &wl_surface::WlSurface, _: u32) {
+        if !self.persons_keyboard(kb) {
+            if self.role_of(s) == self.test_kb_role {
+                self.test_kb_role = None;
+            }
+            return;
+        }
         if self.role_of(s) == self.kb_role {
             self.kb_role = None;
         }
         ui::input(self, Input::KeyboardLeave);
     }
     fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, kb: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
-        let mut k = self.key_in(e);
-        if crate::capture::testseat::is_test_keyboard(self, kb) {
-            let m = self.test_mods;
-            (k.ctrl, k.shift, k.alt, k.logo) = (m.ctrl, m.shift, m.alt, m.logo);
+        if !self.persons_keyboard(kb) {
+            return;
         }
+        let k = self.key_in(e);
         self.as_input_origin(|app| ui::input(app, Input::Key(k)));
     }
-    fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
+    fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, kb: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
+        if !self.persons_keyboard(kb) {
+            return;
+        }
         let k = self.key_in(e);
         ui::input(self, Input::Key(k));
     }
     fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
     fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, kb: &wl_keyboard::WlKeyboard, _: u32, m: Modifiers, _: RawModifiers, _: u32) {
-        // A test seat's modifiers are its own (the person's stay as they are).
-        if crate::capture::testseat::is_test_keyboard(self, kb) {
-            self.test_mods = m;
-            return;
+        if self.persons_keyboard(kb) {
+            self.mods = m;
         }
-        self.mods = m;
     }
     fn update_keymap(&mut self, _: &Connection, _: &QueueHandle<Self>, kb: &wl_keyboard::WlKeyboard, keymap: smithay_client_toolkit::seat::keyboard::Keymap<'_>) {
-        // The person's keymap only (luneo's agent keymaps of a test seat are no layout of theirs).
-        if self.keyboard.as_ref() != Some(kb) {
-            return;
+        if self.persons_keyboard(kb) {
+            self.keymap = Some(keymap.as_string());
         }
-        self.keymap = Some(keymap.as_string());
+    }
+}
+
+impl App {
+    /// The keyboard of the person's seat (not a luneo-wm test seat's).
+    fn persons_keyboard(&self, kb: &wl_keyboard::WlKeyboard) -> bool {
+        self.keyboard.as_ref() == Some(kb)
     }
 }
 
@@ -1883,7 +1902,15 @@ impl OutputHandler for App {
             crate::monitors::changed(self);
         }
     }
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, o: wl_output::WlOutput) {
+        // A test monitor luneo-wm removed: its agent input and seat go at once (sctk still knows
+        // the output's name here; it forgets it right after).
+        if crate::wmc::on(self)
+            && let Some(name) = self.output_state.info(&o).and_then(|i| i.name).filter(|n| crate::capture::testmon::is_test(n))
+        {
+            crate::capture::control::forget_test_output(self, &name);
+            crate::capture::testseat::forget(self, &name);
+        }
         crate::background::sync(self);
         crate::corners::sync(self);
         if crate::wmc::on(self) {
@@ -1983,6 +2010,9 @@ impl PointerHandler for App {
         // A luneo-wm test seat's pointer (capture::testseat) on luneod's surfaces of its output:
         // same input, but the cursor and serials stay the person's seat's.
         let ours = self.pointer.as_ref().is_some_and(|(p, _)| p == ptr);
+        if !ours {
+            return self.test_pointer_frame(events);
+        }
         for e in events {
             let Some(role) = self.role_of(&e.surface) else { continue };
             let (x, y) = e.position;
@@ -1994,11 +2024,6 @@ impl PointerHandler for App {
                 _ => (role, x, y),
             };
             match e.kind {
-                PointerEventKind::Enter { .. } if !ours => {
-                    self.pointer_at = Some(PointerAt { role: role.clone(), x, y });
-                    ui::input(self, Input::Enter(role.clone()));
-                    ui::input(self, Input::Motion(role, x as f32, y as f32));
-                }
                 PointerEventKind::Enter { serial } => {
                     if let Some((_, Some(shape))) = &self.pointer {
                         let s = if matches!(role, Role::Capture(_)) {
@@ -2027,9 +2052,7 @@ impl PointerHandler for App {
                 }
                 // BTN_LEFT
                 PointerEventKind::Press { button: 0x110, serial, .. } => {
-                    if ours {
-                        self.press_serial = serial;
-                    }
+                    self.press_serial = serial;
                     self.as_input_origin(|app| ui::input(app, Input::Click(role, x as f32, y as f32)))
                 }
                 // BTN_RIGHT
@@ -2050,6 +2073,31 @@ impl PointerHandler for App {
                 }
                 _ => {}
             }
+        }
+    }
+}
+
+impl App {
+    /// A luneo-wm test seat's pointer: input for the luneod surface it is on (luneo-wm sends it only
+    /// for surfaces on that test output), never re-targeted to the person's focused surface and
+    /// never touching their pointer state, cursor or serials.
+    fn test_pointer_frame(&mut self, events: &[PointerEvent]) {
+        for e in events {
+            let Some(role) = self.role_of(&e.surface) else { continue };
+            let (x, y) = (e.position.0 as f32, e.position.1 as f32);
+            let input = match e.kind {
+                PointerEventKind::Enter { .. } => {
+                    ui::input(self, Input::Enter(role.clone()));
+                    Input::Motion(role, x, y)
+                }
+                PointerEventKind::Leave { .. } => Input::Leave(role),
+                PointerEventKind::Motion { .. } => Input::Motion(role, x, y),
+                PointerEventKind::Press { button: 0x110, .. } => Input::Click(role, x, y),
+                PointerEventKind::Press { button: 0x111, .. } => Input::RightClick(role, x, y),
+                PointerEventKind::Release { button: 0x110, .. } => Input::Release(role, x, y),
+                _ => continue,
+            };
+            self.as_input_origin(|app| ui::input(app, input));
         }
     }
 }

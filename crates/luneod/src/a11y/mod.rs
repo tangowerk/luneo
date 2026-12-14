@@ -306,6 +306,7 @@ fn act_on(app: &mut App, client: u64, r: u32, act: Act, addr: String, reply: Rep
                     let head = o.text;
                     return crate::capture::control::call(
                         app,
+                        Some(client),
                         crate::capture::control::CLICK,
                         args,
                         Box::new(move |app: &mut App, r| reply(app, r.map(|_| (head, Vec::new())))),
@@ -315,7 +316,7 @@ fn act_on(app: &mut App, client: u64, r: u32, act: Act, addr: String, reply: Rep
                     mark(app, addr, *ext);
                 }
                 match o.typing {
-                    Some((addr, keys)) => type_into(app, addr, keys.into(), o.text, reply),
+                    Some((addr, keys)) => type_into(app, client, addr, keys.into(), o.text, reply),
                     None => reply(app, Ok((o.text, Vec::new()))),
                 }
             }
@@ -327,7 +328,7 @@ fn act_on(app: &mut App, client: u64, r: u32, act: Act, addr: String, reply: Rep
 /// Keyboard steps into a window after the element got focus (see [`Out::typing`]), with a
 /// short gap between steps (a select-all's Ctrl must be up before the text; once a page
 /// reloaded, Ctrl+Shift+R (verify)).
-fn type_into(app: &mut App, addr: String, mut keys: std::collections::VecDeque<Key>, head: String, reply: Reply) {
+fn type_into(app: &mut App, client: u64, addr: String, mut keys: std::collections::VecDeque<Key>, head: String, reply: Reply) {
     use crate::capture::control;
     let Some(k) = keys.pop_front() else { return reply(app, Ok((head, Vec::new()))) };
     let (tool, args) = match k {
@@ -336,6 +337,7 @@ fn type_into(app: &mut App, addr: String, mut keys: std::collections::VecDeque<K
     };
     control::call(
         app,
+        Some(client),
         tool,
         args,
         Box::new(move |app: &mut App, r| {
@@ -348,7 +350,7 @@ fn type_into(app: &mut App, addr: String, mut keys: std::collections::VecDeque<K
             let mut next = Some((addr, keys, head, reply));
             let t = app.handle().insert_source(calloop::timer::Timer::from_duration(TYPE_GAP), move |_, _, app: &mut App| {
                 if let Some((addr, keys, head, reply)) = next.take() {
-                    type_into(app, addr, keys, head, reply);
+                    type_into(app, client, addr, keys, head, reply);
                 }
                 calloop::timer::TimeoutAction::Drop
             });
