@@ -50,7 +50,6 @@ pub struct Ui {
     pub focusfx: crate::focusfx::State,
     /// Screensaver (B-059).
     pub saver: crate::saver::State,
-    pub isles: crate::islemap::State,
     /// Island canvas: signs, notes, paths, agent glow (B-131).
     pub canvas: crate::islecanvas::State,
     pub files: crate::files::State,
@@ -176,9 +175,6 @@ pub fn redraw(app: &mut App, role: &Role) {
         Role::Flash => crate::focusfx::redraw(app),
         // A (re)configured saver paints at once; the timer keeps it going.
         Role::Saver(n) => crate::saver::configured(app, &n.clone()),
-        Role::Isles(_) => crate::islemap::configured(app),
-        Role::Canvas(n) => crate::islecanvas::configured(app, &n.clone()),
-        Role::Horizon(..) => crate::islecanvas::chip_configured(app, &role.clone()),
         Role::NoteEdit(..) => crate::islenote::configured(app),
         Role::World(..) => crate::isleworld::redraw(app, &role.clone()),
         Role::Osd
@@ -502,7 +498,6 @@ pub fn closed(app: &mut App, role: &Role) {
             app.ui.toast_phase = Phase::Hidden;
         }
         Role::Preview(n) => crate::capture::preview::closed(app, n),
-        Role::Isles(_) => crate::islemap::closed(app),
         _ => {}
     }
 }
@@ -847,9 +842,6 @@ pub fn menu_key(app: &mut App, k: &KeyIn) -> bool {
 
 pub fn input(app: &mut App, ev: Input) {
     if crate::saver::input(app, &ev) {
-        return;
-    }
-    if crate::islemap::input(app, &ev) {
         return;
     }
     if crate::islecanvas::input(app, &ev) {

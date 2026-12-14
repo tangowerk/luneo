@@ -108,12 +108,6 @@ pub enum Role {
     WinPill(String),
     /// The window pill's card: details and window actions (B-114).
     WinCard(String),
-    /// Island map / flight overlay of an output (B-129).
-    Isles(String),
-    /// Island canvas of an output: signs, notes, paths under the windows (B-131).
-    Canvas(String),
-    /// Horizon chip of an output (B-131): 0 previous island, 1 next island, 2… an agent out of view.
-    Horizon(String, u8),
     /// A note being written in place on an output's island canvas (B-131).
     NoteEdit(String),
     /// A surface luneo-wm places in the world (W3, crate::isleworld): column, halo, sky …
@@ -1213,7 +1207,6 @@ impl App {
             self.core.items.all().iter().filter_map(|i| i.notif.as_ref()?.image.map(|m| m.key)).collect();
         keep.extend(self.ui.min.snap_keys());
         keep.extend(self.ui.ov.snap_keys());
-        keep.extend(self.ui.isles.keys());
         self.images.retain_raw(|k| keep.contains(&k));
         if let Some(r) = self.renderer.as_mut() {
             for k in r.image_keys() {
@@ -1741,7 +1734,6 @@ impl Dispatch2<wayland_client::protocol::wl_callback::WlCallback, App> for Frame
         if let wayland_client::protocol::wl_callback::Event::Done { .. } = event {
             match &self.0 {
                 Role::Saver(name) => crate::saver::frame_done(app, name),
-                Role::Isles(_) => crate::islemap::frame_done(app),
                 Role::Card => crate::viz::frame_done(app),
                 _ => {}
             }

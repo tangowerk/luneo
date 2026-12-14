@@ -1,32 +1,25 @@
 //! Island canvas (B-131, KC 2026-12-12, mockups/islands2): what lies on an island around its
-//! windows, drawn on a layer between the wallpaper and the windows (namespace `luneo-canvas`) and
-//! in the flight overlay, so it moves with the island:
+//! windows. This module keeps the island's facts and draws its pieces; crate::isleworld puts them
+//! on luneo-wm's world surfaces, so they move with the island:
 //!
-//! - a sign under each window: what it is and does (a coding agent's session, state, current
+//! - a column beside each window: what it is and does (a coding agent's session, state, current
 //!   tool and how long; a terminal's folder; an app's title), and the island's name with its git
-//!   state above it;
+//!   state on its oldest window;
 //! - notes and a list pinned to the island (`island.note`, `island.list`; agents can write them
-//!   through MCP), on the free spot nearest to the middle;
-//! - a dotted path through the windows in the order they came;
+//!   through MCP);
+//! - lines between windows: where one came from, which window an agent works in;
 //! - a glow under a working agent's window, breathing amber while it waits for the user.
-//!
-//! Painted only when something it shows changes (window places, focus, agents, notes, git), and
-//! only when the picture differs (any commit on eDP-1 costs DP-2 a frame). The amber breathing is
-//! the one animation; it runs only while an agent waits on a visible island.
 
 use std::collections::{HashMap, HashSet};
-use std::hash::{Hash, Hasher};
+use std::hash::Hash;
 use std::time::{Duration, Instant};
 
-use calloop::RegistrationToken;
-use calloop::timer::{TimeoutAction, Timer};
 use luneo_render::{Canvas, Rgba};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
-use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
 use crate::agents::Phase;
-use crate::app::{App, Input, Role, Spec};
+use crate::app::{App, Input};
 use crate::panel::{Hit, Hits};
 
 /// The column right of each window (isle.lua INFO, GAP): screens are wider than high, so the
@@ -42,36 +35,15 @@ const NOTE_TEAL: Rgba = Rgba(159, 211, 199, 255);
 
 #[derive(Default)]
 pub struct State {
-    /// Picture hash per output (nothing new → no commit).
-    sigs: HashMap<String, u64>,
-    soon: Option<RegistrationToken>,
-    breathe: Option<RegistrationToken>,
-    details: Option<RegistrationToken>,
     notes: Option<HashMap<String, IsleNotes>>,
     git: HashMap<String, (Instant, Option<Git>)>,
     git_busy: HashSet<String>,
-    t0: Option<Instant>,
-    /// Horizon chips shown: text, colour kind and what a click does.
-    chips: HashMap<Role, Chip>,
     /// Lines between windows: origins and agents at work (crate::islelinks).
     pub links: crate::islelinks::Links,
     /// The note being written in place (crate::islenote).
     pub edit: Option<crate::islenote::Edit>,
     /// The canvas as world surfaces on luneo-wm (crate::isleworld).
     pub world: crate::isleworld::State,
-    /// Perf check: paint_all runs, their total time (µs), canvas commits.
-    runs: u64,
-    run_us: u64,
-    commits: u64,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct Chip {
-    text: String,
-    /// Bold part (island or session name).
-    name: String,
-    wait: bool,
-    go: String,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
@@ -137,31 +109,6 @@ pub struct Scene {
     pub notes: Vec<Note>,
     pub list: Option<List>,
     pub links: Vec<crate::islelinks::Link>,
-}
-
-impl Scene {
-    fn waiting(&self) -> bool {
-        self.wins.iter().any(|w| w.agent == Some(Phase::NeedsYou))
-    }
-
-    fn hash(&self, breathe: u32) -> u64 {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        self.name.hash(&mut h);
-        self.git.hash(&mut h);
-        for w in &self.wins {
-            (w.x as i32, w.y as i32, w.w as i32, w.h as i32, &w.title, &w.detail, &w.since, w.floating).hash(&mut h);
-            w.agent.map(|p| p as u8).hash(&mut h);
-        }
-        for n in &self.notes {
-            (n.id, &n.text).hash(&mut h);
-        }
-        if let Some(l) = &self.list {
-            (&l.title, &l.items).hash(&mut h);
-        }
-        self.links.hash(&mut h);
-        breathe.hash(&mut h);
-        h.finish()
-    }
 }
 
 pub fn on(app: &App) -> bool {
@@ -444,54 +391,9 @@ pub(crate) fn font(t: &crate::theme::Theme, px: f32, strong: bool) -> luneo_rend
     crate::panel::ui(t, px.max(3.0), strong)
 }
 
-/// Draws a scene; `map` turns world into surface coordinates at scale `s`. `breathe` 0…1.
-/// `screen` is the surface's size: signs stay inside it.
-pub fn draw(c: &mut Canvas, t: &crate::theme::Theme, sc: &Scene, map: &dyn Fn(f32, f32) -> (f32, f32), s: f32, breathe: f32, screen: (f32, f32)) -> Hits {
-    let mut hits = Hits::default();
-    let tiled: Vec<&Win> = sc.wins.iter().filter(|w| !w.floating).collect();
-    draw_links(c, sc, map, s);
-    // Glow under agents' windows.
-    for w in &tiled {
-        draw_halo(c, w, map, s, breathe);
-    }
-    // Beside each window, on its right, its column. The island's oldest window carries the
-    // island (name, git, notes, list: one stable place, no jump when the focus moves), an
-    // agent's window its state. Nothing leaves the column: it ends with the window, and what
-    // doesn't fit there is left out.
-    let anchor = home_of(sc);
-    for w in &tiled {
-        let home = anchor.as_deref() == Some(w.addr.as_str());
-        if !home && w.agent.is_none() {
-            continue;
-        }
-        let (x0, top) = map(w.x + w.w + GAP, w.y);
-        let (_, bottom) = map(w.x, w.y + w.h);
-        // The column ends at the screen's edge (a window placed further right leaves less room).
-        let cw = (INFO * s).min(screen.0 - x0 - 16.0 * s);
-        if cw < 160.0 * s || x0 + cw < 0.0 || top > screen.1 || bottom < 0.0 {
-            continue;
-        }
-        draw_column(c, t, sc, w, home, (x0, top, bottom, cw), s, &mut hits);
-    }
-    hits
-}
-
 /// The window carrying the island's facts: its oldest tiled one.
 pub fn home_of(sc: &Scene) -> Option<String> {
     sc.wins.iter().filter(|w| !w.floating).min_by_key(|w| w.order).map(|w| w.addr.clone())
-}
-
-/// Lines: a window to the one it came from (dotted, faint), an agent to the window it works in
-/// (denser and bright). They run centre to centre under the windows, seen between them.
-pub fn draw_links(c: &mut Canvas, sc: &Scene, map: &dyn Fn(f32, f32) -> (f32, f32), s: f32) {
-    for l in &sc.links {
-        let (Some(a), Some(b)) = (sc.wins.iter().find(|w| w.addr == l.from), sc.wins.iter().find(|w| w.addr == l.to)) else { continue };
-        for (x, y, r, col) in link_dots(a, b, l.work) {
-            let (sx, sy) = map(x, y);
-            let r = (r * s).max(1.0);
-            c.rrect(sx - r, sy - r, 2.0 * r, 2.0 * r, r, col);
-        }
-    }
 }
 
 /// The dots of a line from window `a` to `b` in world coordinates: (x, y, radius, colour).
@@ -657,17 +559,7 @@ fn git_lines(c: &mut Canvas, git: &str, f: luneo_render::Font, w: f32) -> Vec<St
 }
 
 // ---------------------------------------------------------------------------------------------
-// The layer
-
-/// Repaint step of a waiting agent's breathing glow (only while one is in view).
-const BREATHE_STEP: Duration = Duration::from_millis(125);
-
-fn breathe_now(app: &App) -> f32 {
-    let t = app.ui.canvas.t0.map_or(0.0, |t0| t0.elapsed().as_secs_f32());
-    // A slow breath (2.4 s), painted 8 times a second (BREATHE_STEP): smooth enough for a soft
-    // glow, a third cheaper than 12 (KC 2026-12-13: pulse only where it costs little).
-    0.5 - 0.5 * (t * std::f32::consts::TAU / 2.4).cos()
-}
+// Repaints: the canvas lives in luneo-wm's world surfaces (crate::isleworld).
 
 /// Something on an island changed: repaint soon (coalesced).
 pub fn changed(app: &mut App) {
@@ -675,343 +567,16 @@ pub fn changed(app: &mut App) {
 }
 
 pub fn changed_in(app: &mut App, d: Duration) {
-    if crate::wmc::on(app) {
-        return crate::isleworld::changed_in(app, d);
-    }
-    if !on(app) && app.ui.canvas.sigs.is_empty() {
-        return;
-    }
-    if d <= Duration::from_millis(40) && app.ui.canvas.soon.is_some() {
-        return;
-    }
-    let tok = app.handle().insert_source(Timer::from_duration(d), |_, _, app: &mut App| {
-        app.ui.canvas.soon = None;
-        paint_all(app);
-        TimeoutAction::Drop
-    });
-    if d <= Duration::from_millis(40) {
-        app.ui.canvas.soon = tok.ok();
-    }
+    crate::isleworld::changed_in(app, d);
 }
 
-/// The focus moved: Hyprland may still animate the windows to their new places.
-pub fn focus_changed(app: &mut App) {
-    changed(app);
-    changed_in(app, Duration::from_millis(480));
-}
-
-/// Paints (or removes) the canvas of every output.
-pub fn paint_all(app: &mut App) {
-    let t0 = Instant::now();
-    paint_all_inner(app);
-    app.ui.canvas.runs += 1;
-    app.ui.canvas.run_us += t0.elapsed().as_micros() as u64;
-}
-
-fn paint_all_inner(app: &mut App) {
-    // A flight runs: its overlay covers the canvas; finish() asks again.
-    if crate::islemap::running(app) && on(app) {
-        return;
-    }
-    let outs: Vec<crate::wintypes::Monitor> = app.core.hypr.as_ref().map(|h| h.model.monitors.clone()).unwrap_or_default();
-    if !on(app) {
-        for o in &outs {
-            app.destroy(&Role::Canvas(o.name.clone()));
-        }
-        app.ui.canvas.sigs.clear();
-        let chips: Vec<Role> = app.ui.canvas.chips.drain().map(|(r, _)| r).collect();
-        for r in chips {
-            app.destroy(&r);
-        }
-        stop_timers(app);
-        return;
-    }
-    if app.ui.canvas.t0.is_none() {
-        app.ui.canvas.t0 = Some(Instant::now());
-    }
-    let Some(h) = app.core.hypr.as_ref() else { return };
-    let Ok(clients) = h.clients() else { return };
-    let mut waiting = false;
-    let mut working = false;
-    for o in outs.iter().filter(|o| o.mirror_of.is_empty() || o.mirror_of == "none") {
-        let role = Role::Canvas(o.name.clone());
-        let (ox, oy) = (o.x as f32, o.y as f32);
-        let sc = scene(app, &clients, o.active_workspace.id, &|c| Some((c.at.0 as f32 - ox, c.at.1 as f32 - oy)));
-        waiting |= sc.waiting();
-        working |= sc.wins.iter().any(|w| w.agent == Some(Phase::Working));
-        if !app.roles().contains(&role) {
-            app.place(
-                role.clone(),
-                Spec {
-                    layer: Layer::Bottom,
-                    anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
-                    size: (0, 0),
-                    margin: [0; 4],
-                    keyboard: KeyboardInteractivity::None,
-                    input: false,
-                    namespace: "luneo-canvas",
-                    output: Some(o.name.clone()),
-                    tiny: false,
-                },
-            );
-        }
-        if app.surface_logical(&role).is_none() {
-            app.ui.canvas.sigs.remove(&o.name);
-            continue;
-        }
-        let breathe = if sc.waiting() { breathe_now(app) } else { 0.0 };
-        let sky = sky_of(app, (ox, oy), &sc.key);
-        let sig = sc.hash((breathe * 20.0) as u32) ^ sky_hash(&sky);
-        if app.ui.canvas.sigs.get(&o.name) == Some(&sig) {
-            continue;
-        }
-        app.ui.canvas.sigs.insert(o.name.clone(), sig);
-        app.ui.canvas.commits += 1;
-        let t = app.theme;
-        app.set_opaque(&role, sky.is_some());
-        app.present(&role, |_, c, w, h| {
-            if let Some(k) = &sky {
-                k.paint(c, w, h);
-            }
-            draw(c, &t, &sc, &|x, y| (x, y), 1.0, breathe, (w, h))
-        });
-        take_clicks(app, &role);
-    }
-    chips(app, &outs, &clients);
-    // The breathing of a waiting agent, 8 frames a second.
-    if waiting && app.ui.canvas.breathe.is_none() {
-        app.ui.canvas.breathe = app
-            .handle()
-            .insert_source(Timer::from_duration(BREATHE_STEP), |_, _, app: &mut App| {
-                paint_all(app);
-                if app.ui.canvas.breathe.is_some() { TimeoutAction::ToDuration(BREATHE_STEP) } else { TimeoutAction::Drop }
-            })
-            .ok();
-    } else if !waiting && let Some(t) = app.ui.canvas.breathe.take() {
-        app.handle().remove(t);
-    }
-    // Working agents: their current tool, every two seconds.
-    if working && app.ui.canvas.details.is_none() {
-        app.ui.canvas.details = app
-            .handle()
-            .insert_source(Timer::from_duration(Duration::from_secs(2)), |_, _, app: &mut App| {
-                if crate::agents::refresh_details(app) {
-                    paint_all(app);
-                }
-                if app.ui.canvas.details.is_some() { TimeoutAction::ToDuration(Duration::from_secs(2)) } else { TimeoutAction::Drop }
-            })
-            .ok();
-    } else if !working && let Some(t) = app.ui.canvas.details.take() {
-        app.handle().remove(t);
-    }
-}
-
-// ---------------------------------------------------------------------------------------------
-// Horizon chips
-
-const CHIP_H: u32 = 40;
-
-/// The neighbouring islands at the left and right edge, and agents waiting out of view.
-fn chips(app: &mut App, outs: &[crate::wintypes::Monitor], clients: &[crate::wintypes::Client]) {
-    let mut want: Vec<(Role, Chip, Anchor, [i32; 4])> = Vec::new();
-    let waiting: Vec<&crate::agents::Session> = app.core.agents.list.iter().filter(|s| s.phase == Phase::NeedsYou && s.window.is_some()).collect();
-    for o in outs.iter().filter(|o| o.mirror_of.is_empty() || o.mirror_of == "none") {
-        let cur = o.active_workspace.id;
-        let mut ids: Vec<i64> = app
-            .core
-            .hypr
-            .as_ref()
-            .map(|h| h.model.workspaces.iter().filter(|w| w.monitor == o.name && w.id > 0 && w.windows > 0).map(|w| w.id).collect())
-            .unwrap_or_default();
-        if !ids.contains(&cur) {
-            ids.push(cur);
-        }
-        ids.sort();
-        let Some(i) = ids.iter().position(|w| *w == cur) else { continue };
-        if ids.len() > 1 {
-            for (slot, j, go) in [(0u8, (i + ids.len() - 1) % ids.len(), "prev"), (1u8, (i + 1) % ids.len(), "next")] {
-                if slot == 1 && ids.len() == 2 && j == (i + ids.len() - 1) % ids.len() {
-                    continue;
-                }
-                let ws = ids[j];
-                let name = isle_name(clients, ws);
-                let name = if name.is_empty() { format!("island {ws}") } else { name };
-                let n = clients.iter().filter(|c| c.place.id() == Some(ws) && c.mapped).count();
-                let waits = clients
-                    .iter()
-                    .filter(|c| c.place.id() == Some(ws))
-                    .filter(|c| waiting.iter().any(|s| s.window.as_deref() == Some(c.address.as_str())))
-                    .count();
-                let mut text = format!(" · {n}");
-                if waits > 0 {
-                    text.push_str(&format!(" · {waits} waits"));
-                }
-                let anchor = if slot == 0 { Anchor::LEFT } else { Anchor::RIGHT };
-                let margin = if slot == 0 { [0, 0, 0, 18] } else { [0, 18, 0, 0] };
-                want.push((Role::Horizon(o.name.clone(), slot), Chip { text, name, wait: waits > 0, go: go.into() }, anchor, margin));
-            }
-        }
-        // Agents on this island but out of view.
-        let (mw, mh) = (o.width as f32 / o.scale.max(0.1) as f32, o.height as f32 / o.scale.max(0.1) as f32);
-        let mut slot = 2u8;
-        for s in &waiting {
-            let Some(c) = clients.iter().find(|c| Some(c.address.as_str()) == s.window.as_deref() && c.place.id() == Some(cur)) else { continue };
-            let (x, y) = ((c.at.0 - o.x) as f32, (c.at.1 - o.y) as f32);
-            let (w, h) = (c.size.0 as f32, c.size.1 as f32);
-            if x + w > 40.0 && x < mw - 40.0 && y + h > 40.0 && y < mh - 40.0 {
-                continue;
-            }
-            let (cx, cy) = (x + w / 2.0 - mw / 2.0, y + h / 2.0 - mh / 2.0);
-            let ang = cy.atan2(cx).to_degrees();
-            let arrow = ["→", "↘", "↓", "↙", "←", "↖", "↑", "↗"][(((ang / 45.0).round() as i32 % 8) + 8) as usize % 8];
-            let est = (s.name.chars().count() as f32 * 10.0 + 120.0) as i32;
-            let px = (mw / 2.0 + cx).clamp(24.0, mw - est as f32 - 24.0) as i32;
-            let py = (mh / 2.0 + cy).clamp(24.0, mh - CHIP_H as f32 - 24.0) as i32;
-            want.push((
-                Role::Horizon(o.name.clone(), slot),
-                Chip { text: format!(" waits {arrow}"), name: s.name.clone(), wait: true, go: c.address.clone() },
-                Anchor::TOP | Anchor::LEFT,
-                [py, 0, 0, px],
-            ));
-            slot += 1;
-            if slot > 4 {
-                break;
-            }
-        }
-    }
-    let keep: Vec<Role> = want.iter().map(|w| w.0.clone()).collect();
-    let gone: Vec<Role> = app.ui.canvas.chips.keys().filter(|r| !keep.contains(r)).cloned().collect();
-    for r in gone {
-        app.ui.canvas.chips.remove(&r);
-        app.destroy(&r);
-    }
-    for (role, chip, anchor, margin) in want {
-        let Role::Horizon(out, _) = &role else { continue };
-        let w = ((chip.name.chars().count() + chip.text.chars().count()) as f32 * 9.6 + 40.0) as u32;
-        let spec = Spec {
-            layer: Layer::Top,
-            anchor,
-            size: (w, CHIP_H),
-            margin,
-            keyboard: KeyboardInteractivity::None,
-            input: true,
-            namespace: "luneo-horizon",
-            output: Some(out.clone()),
-            tiny: false,
-        };
-        let same = app.ui.canvas.chips.get(&role) == Some(&chip);
-        app.ui.canvas.chips.insert(role.clone(), chip);
-        app.place(role.clone(), spec);
-        if !same && app.surface_logical(&role).is_some() {
-            draw_chip(app, &role);
-        }
-    }
-}
-
-fn draw_chip(app: &mut App, role: &Role) {
-    let Some(chip) = app.ui.canvas.chips.get(role).cloned() else { return };
-    let t = app.theme;
-    app.present(role, |_, c, w, h| {
-        let col = if chip.wait { t.accent } else { t.line };
-        c.rrect(0.5, 0.5, w - 1.0, h - 1.0, 12.0, Rgba(12, 13, 17, 215));
-        c.border(0.5, 0.5, w - 1.0, h - 1.0, 12.0, 1.0, col);
-        let fb = font(&t, 16.0, true);
-        let fr = font(&t, 16.0, false);
-        let (arrow_l, text) = if chip.go == "prev" { ("← ", chip.text.clone()) } else { ("", chip.text.clone()) };
-        let tail = if chip.go == "next" { " →" } else { "" };
-        let full = c.text(-10000.0, 0.0, &format!("{arrow_l}{}{text}{tail}", chip.name), fb, t.text);
-        let mut x = ((w - full) / 2.0).max(10.0);
-        let fg = if chip.wait { t.accent } else { t.muted };
-        if !arrow_l.is_empty() {
-            x += c.text(x, h / 2.0, arrow_l, fr, fg);
-        }
-        x += c.text(x, h / 2.0, &chip.name, fb, if chip.wait { t.accent } else { t.text });
-        x += c.text(x, h / 2.0, &text, fr, fg);
-        if !tail.is_empty() {
-            c.text(x, h / 2.0, tail, fr, fg);
-        }
-        Default::default()
-    });
-}
-
-pub fn chip_configured(app: &mut App, role: &Role) {
-    draw_chip(app, role);
-}
-
-/// A click on a horizon chip flies there; one on a note or "+ note" writes in place.
+/// A click on a note or "+ note" writes in place.
 pub fn input(app: &mut App, ev: &Input) -> bool {
-    if crate::islenote::input(app, ev) || crate::isleworld::input(app, ev) {
-        return true;
-    }
-    if let Input::Click(Role::Canvas(out), x, y) = ev {
-        let hit = app.hits(&Role::Canvas(out.clone())).and_then(|h| h.at_rect(*x, *y)).map(|(r, h)| (r, h.clone()));
-        match hit {
-            Some((r, Hit::IsleNote(key, id))) => crate::islenote::open(app, out, &key, Some(id), r),
-            Some((r, Hit::IsleNoteAdd(key))) => crate::islenote::open(app, out, &key, None, r),
-            _ => {}
-        }
-        return true;
-    }
-    if matches!(ev, Input::Enter(Role::Canvas(_)) | Input::Leave(Role::Canvas(_)) | Input::Motion(Role::Canvas(_), ..) | Input::Release(Role::Canvas(_), ..) | Input::Scroll(Role::Canvas(_), _)) {
-        return true;
-    }
-    let Input::Click(role @ Role::Horizon(..), ..) = ev else { return false };
-    let Some(chip) = app.ui.canvas.chips.get(role).cloned() else { return true };
-    let to = match chip.go.as_str() {
-        "prev" => crate::islemap::Go::Step(-1),
-        "next" => crate::islemap::Go::Step(1),
-        a => crate::islemap::Go::Window(a.to_string()),
-    };
-    if let Err(e) = crate::islemap::go(app, to) {
-        eprintln!("luneod: horizon: {e}");
-    }
-    true
-}
-
-fn stop_timers(app: &mut App) {
-    for t in [app.ui.canvas.breathe.take(), app.ui.canvas.details.take()].into_iter().flatten() {
-        app.handle().remove(t);
-    }
-}
-
-/// Paints `out`'s canvas from a scene in world coordinates shifted by (dx, dy): the flight's
-/// scene at its landing place, without asking Hyprland or /proc anything (B-131 perf).
-pub fn paint_shifted(app: &mut App, out: &str, sc: &Scene, dx: f32, dy: f32) {
-    let role = Role::Canvas(out.to_string());
-    if app.surface_logical(&role).is_none() {
-        return;
-    }
-    let mut moved = sc.clone();
-    for w in &mut moved.wins {
-        w.x -= dx;
-        w.y -= dy;
-    }
-    let breathe = if moved.waiting() { breathe_now(app) } else { 0.0 };
-    let opos = app.core.hypr.as_ref().and_then(|h| h.model.monitors.iter().find(|m| m.name == out).map(|m| (m.x as f32, m.y as f32)));
-    let sky = opos.and_then(|p| sky_of(app, p, &moved.key));
-    app.ui.canvas.sigs.insert(out.to_string(), moved.hash((breathe * 20.0) as u32) ^ sky_hash(&sky));
-    app.ui.canvas.commits += 1;
-    let t = app.theme;
-    app.set_opaque(&role, sky.is_some());
-    app.present(&role, |_, c, w, h| {
-        if let Some(k) = &sky {
-            k.paint(c, w, h);
-        }
-        draw(c, &t, &moved, &|x, y| (x, y), 1.0, breathe, (w, h))
-    });
-    take_clicks(app, &role);
-}
-
-/// The canvas takes clicks only on its notes and buttons; everywhere else they pass through to
-/// the desktop.
-fn take_clicks(app: &mut App, role: &Role) {
-    let rects: Vec<[f32; 4]> = app.hits(role).map(|h| h.regions().iter().map(|(r, _)| *r).collect()).unwrap_or_default();
-    app.set_input_rects(role, &rects);
+    crate::islenote::input(app, ev) || crate::isleworld::input(app, ev)
 }
 
 // ---------------------------------------------------------------------------------------------
-// Sky (B-131): space behind the islands. One sky over all monitors: its point at a monitor's top
-// left is the camera (`islemap::sky`, moved by every flight) plus the monitor's layout position.
+// Colours
 
 /// Two hues per island, picked by its key.
 const HUES: [(Rgba, Rgba); 8] = [
@@ -1031,85 +596,8 @@ pub fn hues(key: &str) -> (Rgba, Rgba) {
     HUES[(h % HUES.len() as u64) as usize]
 }
 
-/// Mixes two colours, `t` 0..1 towards `b`.
-pub fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
-    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    Rgba(l(a.0, b.0), l(a.1, b.1), l(a.2, b.2), 255)
-}
-
-/// What the sky shows over one surface.
-#[derive(Clone, Copy, Debug)]
-pub struct Sky {
-    /// Sky point at the surface's top left (logical px).
-    pub at: (f32, f32),
-    pub zoom: f32,
-    pub hues: (Rgba, Rgba),
-}
-
-/// Depth of the nebula's texture (as in the shader).
-const NEB_D: f32 = 0.06;
-
-impl Sky {
-    /// The stars over the whole surface.
-    pub fn stars(&self, c: &mut Canvas, w: f32, h: f32) {
-        let cam = (self.at.0 + w / 2.0, self.at.1 + h / 2.0);
-        c.space(0.0, 0.0, w, h, cam, self.zoom, self.hues.0, self.hues.1, 0.0);
-    }
-
-    /// An island's nebula around (cx, cy) on the surface, `scale` its size (1 at rest): its
-    /// texture is the one sky's, only its cloud moves with the island.
-    #[allow(clippy::too_many_arguments)]
-    pub fn nebula(&self, c: &mut Canvas, w: f32, h: f32, (cx, cy): (f32, f32), scale: f32, hues: (Rgba, Rgba), strength: f32) {
-        if strength <= 0.001 {
-            return;
-        }
-        let (hw, hh) = (w * 0.95 * scale, h * 1.4 * scale);
-        if cx + hw < 0.0 || cx - hw > w || cy + hh < 0.0 || cy - hh > h {
-            return;
-        }
-        let ln = 1.0 - (1.0 - self.zoom) * NEB_D * 3.0;
-        let k = 1.0 / (ln * NEB_D);
-        let cam = (self.at.0 + w / 2.0 + (cx - w / 2.0) * k, self.at.1 + h / 2.0 + (cy - h / 2.0) * k);
-        c.nebula(cx - hw, cy - hh, 2.0 * hw, 2.0 * hh, cam, self.zoom, hues.0, hues.1, strength.min(1.0));
-    }
-
-    /// At rest: the stars and the island's nebula.
-    pub fn paint(&self, c: &mut Canvas, w: f32, h: f32) {
-        self.stars(c, w, h);
-        self.nebula(c, w, h, (w / 2.0, h / 2.0), 1.0, self.hues, 1.0);
-    }
-}
-
-pub fn sky_on(app: &App) -> bool {
-    app.core.config.desktop.island_sky && on(app)
-}
-
-/// The resting sky over a monitor at layout position `pos` showing island `key`.
-fn sky_of(app: &App, pos: (f32, f32), key: &str) -> Option<Sky> {
-    let cam = crate::islemap::sky(app);
-    sky_on(app).then(|| Sky { at: (cam.0 + pos.0, cam.1 + pos.1), zoom: 1.0, hues: hues(key) })
-}
-
-fn sky_hash(s: &Option<Sky>) -> u64 {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    s.map(|s| (s.at.0 as i32, s.at.1 as i32, (s.zoom * 1000.0) as i32, s.hues.0.0, s.hues.0.1, s.hues.0.2)).hash(&mut h);
-    h.finish()
-}
-
-/// The layer got its size: paint it.
-pub fn configured(app: &mut App, out: &str) {
-    app.ui.canvas.sigs.remove(out);
-    paint_all(app);
-}
-
 pub fn state(app: &App) -> Json {
     json!({
-        "outputs": app.ui.canvas.sigs.keys().collect::<Vec<_>>(),
-        "breathing": app.ui.canvas.breathe.is_some(),
-        "runs": app.ui.canvas.runs,
-        "run_ms": app.ui.canvas.run_us / 1000,
-        "commits": app.ui.canvas.commits,
-        "details": app.ui.canvas.details.is_some(),
         "links": app.ui.canvas.links.state(),
         "git": app.ui.canvas.git.iter().map(|(k, (_, g))| (k.clone(), json!(g.as_ref().map(git_text)))).collect::<serde_json::Map<_, _>>(),
         "notes": app.ui.canvas.notes.as_ref().map(|n| n.iter().map(|(k, v)| (k.clone(), json!({ "notes": v.notes.len(), "list": v.list.as_ref().map(|l| l.items.len()) }))).collect::<serde_json::Map<_, _>>()),
@@ -1119,10 +607,6 @@ pub fn state(app: &App) -> Json {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn win(x: f32, y: f32) -> Win {
-        Win { addr: String::new(), x, y, w: 1000.0, h: 900.0, floating: false, order: 0, title: String::new(), detail: String::new(), agent: None, since: String::new() }
-    }
 
     #[test]
     fn git_line() {

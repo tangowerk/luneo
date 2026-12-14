@@ -22,8 +22,7 @@ pub struct State {
 /// The focus moved to window `addr`.
 pub fn focused(app: &mut App, addr: &str) {
     let f = app.core.config.focus.clone();
-    // An island flight hands over to the focused window by itself (B-131).
-    if !f.flash || f.flash_pct == 0 || crate::islemap::running(app) {
+    if !f.flash || f.flash_pct == 0 {
         return;
     }
     let Some(h) = &app.core.hypr else { return };

@@ -349,7 +349,7 @@ fn wants(app: &mut App) -> HashMap<String, Want> {
             let x1 = sc.wins.iter().map(|w| w.x + w.w + GAP + INFO).fold(f32::MIN, f32::max);
             let y1 = sc.wins.iter().map(|w| w.y + w.h).fold(f32::MIN, f32::max);
             let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
-            // As big as the Hyprland canvas's nebula around a screen (islecanvas::Sky::nebula).
+            // About 1.9 × 2.8 screens around the island (the size the Hyprland canvas used).
             let (w, h) = ((vw * 1.9).round(), (vh * 2.8).round());
             let hues = crate::islecanvas::hues(&sc.key);
             let f = fnv(&sc.key);
