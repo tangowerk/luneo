@@ -286,9 +286,10 @@ fn sync_binds(app: &mut App) {
         if locked {
             lock_ok.insert(id);
         }
-        // luneo-wm passes exactly these through a lock (v4; older ones pass none).
+        // luneo-wm passes exactly these through a lock (v4; older ones pass none); "always" ones
+        // also through a shortcuts inhibitor (bit 2, older luneo-wm ignore it).
         if wm.version() >= 4 {
-            wm.set_bind_flags(id, locked as u32);
+            wm.set_bind_flags(id, bind_flags(b));
         }
     }
     for id in app.core.wm.binds.keys() {
@@ -313,6 +314,16 @@ pub fn expect_locker(app: &App, pid: u32) {
 /// volume, brightness and media keys through a lock in the first place).
 fn runs_while_locked(b: &toml::Table) -> bool {
     b.get("locked").and_then(toml::Value::as_bool) == Some(true)
+}
+
+/// A bind that must work while a window inhibits shortcuts (VMs, remote desktops): the lock key.
+fn runs_always(b: &toml::Table) -> bool {
+    b.get("luneo").and_then(toml::Value::as_str).is_some_and(|c| c.split_whitespace().next() == Some("lock"))
+}
+
+/// luneo_wm_v1 set_bind_flags bits: 1 locked, 2 always.
+fn bind_flags(b: &toml::Table) -> u32 {
+    runs_while_locked(b) as u32 | (runs_always(b) as u32) << 1
 }
 
 fn run_bind(app: &mut App, id: u32) {
@@ -674,6 +685,9 @@ mod tests {
         b.insert("keys".into(), "XF86AudioPlay".into());
         b.insert("exec".into(), "some-app".into());
         assert!(!runs_while_locked(&b), "a user's media-key bind without locked = true stays off");
+        assert_eq!(bind_flags(keys("SUPER + CTRL + L")), 2, "the lock key passes a shortcuts inhibitor");
+        assert_eq!(bind_flags(keys("XF86AudioMute")), 1);
+        assert_eq!(bind_flags(&b), 0);
     }
 
     #[test]
