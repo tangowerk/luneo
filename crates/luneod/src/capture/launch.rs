@@ -17,7 +17,7 @@ use serde_json::{Value as Json, json};
 
 use super::agent::Reply;
 use crate::app::App;
-use crate::hypr::Client;
+use crate::wintypes::Client;
 
 pub const EXEC: &str = "exec";
 pub const WINDOW_WAIT: &str = "window_wait";
@@ -633,7 +633,7 @@ fn place_on(app: &mut App, c: Client, ws: &str) -> Client {
         // The move is asynchronous (the island changes with luneo-wm's events): take the window
         // as luneod knows it now (position) and name the island it is going to.
         let fresh = crate::wmc::clients(app).into_iter().find(|x| x.address == c.address).unwrap_or(c);
-        return Client { workspace: crate::hypr::WsRef { id, name }, ..fresh };
+        return Client { workspace: crate::wintypes::WsRef { id, name }, ..fresh };
     }
     let Some(h) = app.core.hypr.as_ref() else { return c };
     let target = crate::hypr::lua_str(ws);
@@ -749,7 +749,7 @@ mod tests {
             address: "0x1".into(),
             class: String::new(),
             title: String::new(),
-            workspace: crate::hypr::WsRef { id: 1, name: "1".into() },
+            workspace: crate::wintypes::WsRef { id: 1, name: "1".into() },
             mapped: true,
             focus_history: 0,
             pid: 1,

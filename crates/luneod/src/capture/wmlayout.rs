@@ -7,7 +7,7 @@
 //! Windows no camera shows keep their world place and are `hidden`.
 
 use crate::app::App;
-use crate::hypr::Client;
+use crate::wintypes::Client;
 
 use super::Out;
 
@@ -45,7 +45,7 @@ pub fn wm_clients(app: &App) -> Vec<Client> {
         let mut c = empty(w.id);
         c.class = w.app_id.clone();
         c.title = w.title.clone();
-        c.workspace = crate::hypr::WsRef { id: w.island as i64, name: String::new() };
+        c.workspace = crate::wintypes::WsRef { id: w.island as i64, name: String::new() };
         c.mapped = w.place.2 > 0 && w.place.3 > 0;
         c.focus_history = if st.focus.0 == w.id { 0 } else { 1 };
         c.pid = w.pid as i64;
@@ -90,7 +90,7 @@ fn empty(id: u32) -> Client {
         address: crate::isleworld::addr(id),
         class: String::new(),
         title: String::new(),
-        workspace: crate::hypr::WsRef { id: 0, name: String::new() },
+        workspace: crate::wintypes::WsRef { id: 0, name: String::new() },
         mapped: false,
         focus_history: 1,
         pid: 0,

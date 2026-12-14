@@ -1041,7 +1041,7 @@ fn mark(app: &mut App) {
 // Coordinates
 
 /// A visible window by address.
-fn visible_window(app: &App, addr: &str) -> Result<crate::hypr::Client, String> {
+fn visible_window(app: &App, addr: &str) -> Result<crate::wintypes::Client, String> {
     if !super::wmlayout::on(app) {
         app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
     }
@@ -1102,7 +1102,7 @@ fn point(app: &App, a: &In, x: f64, y: f64) -> Result<(f64, f64), String> {
 
 /// A global point of window `c`'s own area, refused on luneo-wm when it lies beyond the visible
 /// part (beyond the camera edge it would hit the neighbour output).
-fn in_window(app: &App, c: &crate::hypr::Client, (px, py): (f64, f64)) -> Result<(f64, f64), String> {
+fn in_window(app: &App, c: &crate::wintypes::Client, (px, py): (f64, f64)) -> Result<(f64, f64), String> {
     if super::wmlayout::on(app) {
         let (rx, ry, rw, rh) = super::wmlayout::visible_rect(app, c)?;
         if px < rx as f64 || py < ry as f64 || px >= (rx + rw) as f64 || py >= (ry + rh) as f64 {
@@ -1302,7 +1302,7 @@ fn drag(app: &mut App, a: In, reply: Reply) {
 }
 
 /// The topmost window at a global logical point on a visible workspace.
-fn window_at(app: &App, (x, y): (f64, f64)) -> Option<crate::hypr::Client> {
+fn window_at(app: &App, (x, y): (f64, f64)) -> Option<crate::wintypes::Client> {
     if !super::wmlayout::on(app) {
         app.core.hypr.as_ref()?;
     }
@@ -1325,7 +1325,7 @@ fn window_at(app: &App, (x, y): (f64, f64)) -> Option<crate::hypr::Client> {
 }
 
 /// The last (topmost) window of a bottom-first list that is shown and covers the point.
-fn topmost_at(cl: Vec<crate::hypr::Client>, shown: impl Fn(&crate::hypr::Client) -> bool, (x, y): (i64, i64)) -> Option<crate::hypr::Client> {
+fn topmost_at(cl: Vec<crate::wintypes::Client>, shown: impl Fn(&crate::wintypes::Client) -> bool, (x, y): (i64, i64)) -> Option<crate::wintypes::Client> {
     cl.into_iter().rev().find(|c| {
         c.mapped
             && !c.hidden
@@ -2724,12 +2724,12 @@ ignore_events!(ZwlrVirtualPointerManagerV1, ZwlrVirtualPointerV1);
 mod tests {
     use super::*;
 
-    fn win(address: &str, at: (i64, i64), hidden: bool) -> crate::hypr::Client {
-        crate::hypr::Client {
+    fn win(address: &str, at: (i64, i64), hidden: bool) -> crate::wintypes::Client {
+        crate::wintypes::Client {
             address: address.into(),
             class: String::new(),
             title: String::new(),
-            workspace: crate::hypr::WsRef { id: 0, name: String::new() },
+            workspace: crate::wintypes::WsRef { id: 0, name: String::new() },
             mapped: true,
             focus_history: 1,
             pid: 1,

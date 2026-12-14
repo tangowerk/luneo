@@ -274,7 +274,7 @@ pub fn windows(app: &App) -> Vec<Win> {
     let special: Vec<&str> =
         h.model.monitors.iter().map(|m| m.special_workspace.name.as_str()).filter(|n| !n.is_empty()).collect();
     let cl = h.clients().unwrap_or_default();
-    let mut cl: Vec<(usize, crate::hypr::Client)> = cl
+    let mut cl: Vec<(usize, crate::wintypes::Client)> = cl
         .into_iter()
         .enumerate()
         .filter(|(_, c)| {
