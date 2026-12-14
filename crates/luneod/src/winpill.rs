@@ -6,6 +6,11 @@
 //! pill or Super+I (focused window) opens the card under it: details and the window actions a
 //! title bar used to carry (float, fullscreen, pin, hide, move, close).
 //!
+//! On luneo-wm (W8) the windows come from luneo_wm_v1 (`wmc`, window places in layout
+//! coordinates through the cameras): window, place, focus, flags and camera events trigger a
+//! look, there is no poll at all, and a click on a pill focuses its window. Pills are hidden
+//! while the camera flies or the map is open; minimized windows get none (not on screen).
+//!
 //! Hyprland sends no event for moves and resizes: with a floating window visible the pills look
 //! at the window list twice a second (tiled only: every 5 s) and follow at 30 Hz for a second
 //! after something moved. Content is recomputed on Hyprland
@@ -196,7 +201,7 @@ struct Term {
 }
 
 fn enabled(app: &App) -> bool {
-    app.core.config.desktop.window_pill && app.core.hypr.as_ref().is_some_and(|h| h.connected)
+    app.core.config.desktop.window_pill && (crate::wmc::on(app) || app.core.hypr.as_ref().is_some_and(|h| h.connected))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -205,6 +210,14 @@ fn enabled(app: &App) -> bool {
 /// Focus, workspace or windows changed: look again shortly.
 pub fn changed(app: &mut App) {
     app.ui.winpill.full = true;
+    schedule(app, SOON);
+}
+
+/// Window places or cameras changed (luneo-wm): look again shortly, content as it is.
+pub fn geometry_changed(app: &mut App) {
+    if !app.core.config.desktop.window_pill {
+        return;
+    }
     schedule(app, SOON);
 }
 
@@ -262,6 +275,11 @@ fn corner_radius(app: &mut App) -> f32 {
     }
     let rounding = match app.ui.winpill.rounding {
         Some(r) => r,
+        None if crate::wmc::on(app) => {
+            let r = app.core.config.look.rounding as f32;
+            app.ui.winpill.rounding = Some(r);
+            r
+        }
         None => {
             let r = app.core.hypr.as_ref().and_then(|h| h.query::<IntOpt>("getoption decoration:rounding").ok()).map_or(0.0, |o| o.int as f32);
             app.ui.winpill.rounding = Some(r);
@@ -333,6 +351,57 @@ fn visible(app: &App, clients: &[Client]) -> Vec<(usize, String)> {
     v
 }
 
+/// What one look works on.
+struct View {
+    clients: Vec<Client>,
+    shown: Vec<(usize, String)>,
+    monitors: Vec<crate::hypr::Monitor>,
+    active: Option<String>,
+}
+
+/// luneo-wm: the windows that get a pill, with their output (`Client::monitor` indexes `outs`,
+/// as `wmlayout::wm_clients` sets it). Hidden (no camera shows it, minimized) and unmapped windows
+/// get none; an output with a fullscreen window shows none.
+fn wm_shown(clients: &[Client], outs: &[String]) -> Vec<(usize, String)> {
+    let mut v = Vec::new();
+    for (mi, name) in outs.iter().enumerate() {
+        let on = |c: &Client| c.mapped && !c.hidden && c.monitor == mi as i64;
+        if clients.iter().any(|c| on(c) && c.fullscreen != 0) {
+            continue;
+        }
+        for (i, c) in clients.iter().enumerate() {
+            if on(c) && c.size.0 >= MIN_WIN.0 && c.size.1 >= MIN_WIN.1 {
+                v.push((i, name.clone()));
+            }
+        }
+    }
+    v
+}
+
+fn view(app: &App) -> Result<View, String> {
+    if crate::wmc::on(app) {
+        let st = &app.core.wm;
+        let outs: Vec<String> = crate::capture::user_outputs(app).into_iter().map(|o| o.name).collect();
+        // Cameras are stale while one flies, and the map shows the world from afar: no pills.
+        if crate::wmc::flying(st) || st.map {
+            return Ok(View { clients: Vec::new(), shown: Vec::new(), monitors: Vec::new(), active: None });
+        }
+        let mut clients = crate::capture::wmlayout::wm_clients(app);
+        for c in &mut clients {
+            if st.windows.iter().any(|w| w.minimized && format!("0x{:x}", w.id) == c.address) {
+                c.hidden = true;
+            }
+        }
+        let shown = wm_shown(&clients, &outs);
+        return Ok(View { clients, shown, monitors: Vec::new(), active: crate::wmc::focused_address(app) });
+    }
+    let clients = app.core.hypr.as_ref().ok_or("no Hyprland")?.clients()?;
+    let shown = visible(app, &clients);
+    let monitors = app.core.hypr.as_ref().map(|h| h.model.monitors.clone()).unwrap_or_default();
+    let active = app.core.hypr.as_ref().and_then(|h| h.model.active_window.as_ref().map(|w| w.address.clone()));
+    Ok(View { clients, shown, monitors, active })
+}
+
 /// Re-reads the windows: places, moves, repaints or hides pills; plans the next look.
 pub fn sync(app: &mut App) {
     let full = std::mem::take(&mut app.ui.winpill.full);
@@ -342,18 +411,15 @@ pub fn sync(app: &mut App) {
         hide_all(app);
         return;
     }
-    let clients = match app.core.hypr.as_ref().map(|h| h.clients()) {
-        Some(Ok(c)) => c,
-        Some(Err(e)) => {
+    let wm = crate::wmc::on(app);
+    let View { clients, shown, monitors, active } = match view(app) {
+        Ok(v) => v,
+        Err(e) => {
             app.ui.winpill.last_error = Some(e);
             return;
         }
-        None => return,
     };
-    let monitors = app.core.hypr.as_ref().map(|h| h.model.monitors.clone()).unwrap_or_default();
     let outs = crate::capture::user_outputs(app);
-    let shown = visible(app, &clients);
-    let active = app.core.hypr.as_ref().and_then(|h| h.model.active_window.as_ref().map(|w| w.address.clone()));
     let card_addr = app.ui.winpill.card.as_ref().map(|k| k.address.clone());
     // The focused window's pill only right after it got the focus.
     let focus_left = match &app.ui.winpill.focus {
@@ -404,6 +470,10 @@ pub fn sync(app: &mut App) {
         if covered {
             continue;
         }
+        // luneo-wm: the corner must be on the output (a window half off the camera's edge).
+        if wm && (rect.0 < o.x || rect.1 < o.y || rect.0 + rect.2 > o.x + o.w || rect.1 + rect.3 > o.y + o.h) {
+            continue;
+        }
         let local = (rect.0 - o.x, rect.1 - o.y, rect.2, rect.3);
         if crate::capture::video::records(app, out, local) {
             continue;
@@ -450,6 +520,19 @@ pub fn sync(app: &mut App) {
         }
     }
     // The next look.
+    if wm {
+        // luneo-wm sends events for everything the pills show: no poll. Only the focused
+        // window's pill has a time (it goes after FOCUS_SHOW), and the cameras' flight ends.
+        if let Some(left) = focus_left {
+            app.ui.winpill.full = true;
+            schedule(app, left + Duration::from_millis(10));
+        }
+        if let Some(t) = app.core.wm.fly_until.filter(|t| *t > Instant::now()) {
+            app.ui.winpill.full = true;
+            schedule(app, t - Instant::now() + Duration::from_millis(10));
+        }
+        return;
+    }
     if moved {
         app.ui.winpill.fast_until = Some(Instant::now() + FAST_FOR);
     }
@@ -607,8 +690,18 @@ fn derive(app: &mut App, c: &Client, monitors: &[crate::hypr::Monitor]) -> Info 
     let entry = app.ui.pal.apps.for_class(&c.class);
     let app_name = entry.map(|a| a.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| pretty_class(&c.class));
     let icon_name = entry.map(|a| a.icon.clone()).filter(|i| !i.is_empty()).unwrap_or_else(|| c.class.to_lowercase());
-    let mon = monitors.iter().find(|m| m.id == c.monitor).map_or(String::new(), |m| m.name.clone());
-    let ws = if c.workspace.id < 0 { c.workspace.name.trim_start_matches("special:").to_string() } else { crate::wsmap::key(app, c.workspace.id) };
+    let mon = if crate::wmc::on(app) {
+        crate::capture::user_outputs(app).get(c.monitor as usize).map_or(String::new(), |o| o.name.clone())
+    } else {
+        monitors.iter().find(|m| m.id == c.monitor).map_or(String::new(), |m| m.name.clone())
+    };
+    let ws = if c.workspace.id < 0 {
+        c.workspace.name.trim_start_matches("special:").to_string()
+    } else if crate::wmc::on(app) {
+        c.workspace.name.clone()
+    } else {
+        crate::wsmap::key(app, c.workspace.id)
+    };
     let mut win_row = format!("{} · workspace {ws} · {mon} · {}×{}", app_name, c.size.0, c.size.1);
     let mut tags: Vec<&'static str> = Vec::new();
     if c.floating {
@@ -862,12 +955,17 @@ const WAIT: luneo_render::Rgba = luneo_render::Rgba::hex(0xe6c20d);
 // ---------------------------------------------------------------------------------------------
 // Card
 
-fn acts(info: &Info) -> Vec<Act> {
+fn acts(info: &Info, wm: bool) -> Vec<Act> {
     let mut v = Vec::new();
     if info.asks.is_some() {
         v.extend([Act::Allow, Act::Deny]);
     }
-    v.extend([Act::Float, Act::Full, Act::Pin, Act::Hide, Act::Move, Act::Close]);
+    // Pin and move to a workspace slot have no counterpart on luneo-wm.
+    if wm {
+        v.extend([Act::Float, Act::Full, Act::Hide, Act::Close]);
+    } else {
+        v.extend([Act::Float, Act::Full, Act::Pin, Act::Hide, Act::Move, Act::Close]);
+    }
     v
 }
 
@@ -894,7 +992,7 @@ pub fn toggle_card(app: &mut App, address: Option<String>) -> Result<String, Str
     }
     close_card(app);
     let addr = address
-        .or_else(|| app.core.hypr.as_ref().and_then(|h| h.model.active_window.as_ref().map(|w| w.address.clone())))
+        .or_else(|| crate::wmc::focused_address(app))
         .ok_or("no focused window")?;
     if crate::card::is_open(app) {
         crate::card::close(app);
@@ -981,7 +1079,7 @@ fn draw_card(app: &mut App, role: &Role) {
     let (sel, moving) = (k.sel, k.moving);
     let t = app.theme;
     let key = info.glyph.is_none().then(|| app.images.icon(&info.icon_name));
-    let list = acts(&info);
+    let list = acts(&info, crate::wmc::on(app));
     let mut hits: Vec<([f32; 4], Act)> = Vec::new();
     app.present(role, |_, c, w, h| {
         let r = t.radius.min(12.0);
@@ -1163,7 +1261,7 @@ fn move_to(app: &mut App, slot: i64) {
 fn key(app: &mut App, k: &KeyIn) {
     let Some(card) = app.ui.winpill.card.as_ref() else { return };
     let Some(info) = card_info(app) else { return };
-    let list = acts(&info);
+    let list = acts(&info, crate::wmc::on(app));
     let (sel, moving) = (card.sel, card.moving);
     let digit = k.text.as_deref().and_then(|s| s.chars().next()).and_then(|c| c.to_digit(10)).map(|d| if d == 0 { 10 } else { d as i64 });
     if let Some(d) = digit {
@@ -1210,6 +1308,13 @@ fn set_sel(app: &mut App, i: usize) {
 /// Pointer and keys for the pills and the card. True: handled.
 pub fn input(app: &mut App, ev: &Input) -> bool {
     match ev {
+        // luneo-wm: a click focuses the window (the card opens with Super+I).
+        Input::Click(Role::WinPill(a), ..) if crate::wmc::on(app) => {
+            if let Some(id) = a.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()) {
+                crate::wmc::focus_window(app, id);
+            }
+            true
+        }
         Input::Click(Role::WinPill(a), ..) => {
             let a = a.clone();
             if let Err(e) = toggle_card(app, Some(a)) {
@@ -1300,5 +1405,49 @@ mod tests {
         }
         assert_eq!(tilde("/etc/pacman.conf"), "pacman.conf");
         assert_eq!(short_cmd("cargo build --manifest-path /opt/x/Cargo.toml"), "cargo build --manifest-path Cargo.toml");
+    }
+
+    fn client(id: u32, mon: i64, at: (i64, i64), size: (i64, i64)) -> Client {
+        Client {
+            address: format!("0x{id:x}"),
+            class: "kitty".into(),
+            title: String::new(),
+            workspace: crate::hypr::WsRef { id: 1, name: "a".into() },
+            mapped: true,
+            focus_history: 0,
+            pid: 1,
+            at,
+            size,
+            floating: false,
+            pinned: false,
+            hidden: false,
+            fullscreen: 0,
+            monitor: mon,
+            stable_id: String::new(),
+        }
+    }
+
+    #[test]
+    fn wm_pills_by_output() {
+        let outs = vec!["A".to_string(), "B".to_string()];
+        let mut v = vec![client(1, 0, (0, 0), (800, 600)), client(2, 1, (0, 0), (800, 600)), client(3, 0, (0, 0), (100, 50))];
+        // Small windows get none; each window goes to its output.
+        assert_eq!(wm_shown(&v, &outs), vec![(0, "A".to_string()), (1, "B".to_string())]);
+        // Hidden (no camera / minimized) and unmapped: none.
+        v[0].hidden = true;
+        v[1].mapped = false;
+        assert!(wm_shown(&v, &outs).is_empty());
+        // A fullscreen window takes its output's pills away, not the other output's.
+        v[0].hidden = false;
+        v[1].mapped = true;
+        v[1].fullscreen = 1;
+        assert_eq!(wm_shown(&v, &outs), vec![(0, "A".to_string())]);
+    }
+
+    #[test]
+    fn wm_card_has_no_pin_or_move() {
+        let i = Info::default();
+        assert!(acts(&i, true).iter().all(|a| !matches!(a, Act::Pin | Act::Move)));
+        assert!(acts(&i, false).contains(&Act::Pin));
     }
 }

@@ -144,7 +144,8 @@ pub fn mark_focus_flight(st: &mut State, id: u32) {
 /// asked for without one.
 fn focused(st: &mut State, window: u32, island: u32) {
     let quiet = st.quiet.take().is_some_and(|q| q == window);
-    if st.focus != (window, island) && !quiet {
+    // A window an output shows whole needs no camera move (no flight: pills stay).
+    if st.focus != (window, island) && !quiet && !shown_whole(st, window) {
         st.fly_until = Some(std::time::Instant::now() + FLIGHT_CAP);
     }
     st.focus = (window, island);
@@ -523,17 +524,23 @@ impl Dispatch2<Wm, App> for GlobalData {
                 if new {
                     app.core.wm.windows_changed = true;
                     window_new(app, id);
+                    crate::winpill::changed(app);
+                } else {
+                    crate::winpill::title_changed(app, &format!("0x{id:x}"));
                 }
             }
             ev::Event::WindowPlace { id, x, y, width, height } => {
                 if let Some(w) = st.windows.iter_mut().find(|w| w.id == id) {
                     w.place = (x, y, width, height);
+                    // Window pills follow moves on this event (no poll).
+                    crate::winpill::geometry_changed(app);
                 }
             }
             ev::Event::WindowState { id, floating, fullscreen } => {
                 if let Some(w) = st.windows.iter_mut().find(|w| w.id == id) {
                     w.floating = floating != 0;
                     w.fullscreen = fullscreen != 0;
+                    crate::winpill::changed(app);
                 }
             }
             ev::Event::IslandLayout { id, layout } => {
@@ -548,15 +555,23 @@ impl Dispatch2<Wm, App> for GlobalData {
                 st.windows.retain(|w| w.id != id);
                 st.recent.retain(|w| *w != id);
                 st.windows_changed = true;
+                crate::winpill::changed(app);
             }
             ev::Event::Focus { window, island } => {
+                let moved = st.focus != (window, island);
                 focused(st, window, island);
+                if moved && window != 0 {
+                    crate::winpill::focused(app, &format!("0x{window:x}"));
+                } else if moved {
+                    crate::winpill::changed(app);
+                }
             }
             ev::Event::MapState { open } => {
                 if st.map != (open != 0) {
                     st.fly_until = Some(std::time::Instant::now() + FLIGHT_CAP);
                 }
                 st.map = open != 0;
+                crate::winpill::changed(app);
             }
             ev::Event::BindPressed { id } => binds::run_bind(app, id, true),
             // Matched against the bind the recording was started by (dictate keeps its id).
@@ -595,6 +610,7 @@ impl Dispatch2<Wm, App> for GlobalData {
                 // screenshots follow it (Hyprland: the focused monitor, hypr.rs).
                 app.output = Some(output.clone());
                 app.core.wm.camera = (output, x, y, width, height);
+                crate::winpill::geometry_changed(app);
             }
             ev::Event::Flight { .. } | ev::Event::WindowUrgent { .. } => {}
             ev::Event::WindowFlags { id, flags } => {
@@ -604,6 +620,7 @@ impl Dispatch2<Wm, App> for GlobalData {
                         st.minimized_changed = true;
                     }
                     apply_flags(w, flags);
+                    crate::winpill::changed(app);
                 }
             }
             ev::Event::Pointer { output, x, y, world_x, world_y } => {
