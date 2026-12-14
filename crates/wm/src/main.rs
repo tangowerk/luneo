@@ -2,6 +2,7 @@
 //! compositor (winit, development and the wm guest) or as the session on a TTY (DRM/KMS, W5);
 //! luneod runs inside it as a client.
 
+mod activation;
 mod backend;
 mod cursor;
 mod grab;

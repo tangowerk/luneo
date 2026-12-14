@@ -24,11 +24,18 @@
 //! environment is refused) are defence in depth against a same-user process that execs the
 //! real binary with injected code.
 
+use smithay::reexports::wayland_server::backend::ClientId;
 use smithay::reexports::wayland_server::{Client, DisplayHandle};
 
 /// Whether the client's process is luneod.
 pub fn is_luneod(dh: &DisplayHandle, client: &Client) -> bool {
     let Ok(cred) = client.get_credentials(dh) else { return false };
+    exe_is_luneod(cred.pid) && started_as_luneod(cred.pid)
+}
+
+/// Whether the client with this id is luneod (as `is_luneod`).
+pub fn is_luneod_id(dh: &DisplayHandle, id: &ClientId) -> bool {
+    let Ok(cred) = dh.backend_handle().get_client_credentials(id.clone()) else { return false };
     exe_is_luneod(cred.pid) && started_as_luneod(cred.pid)
 }
 

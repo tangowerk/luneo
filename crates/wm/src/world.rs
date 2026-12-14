@@ -29,6 +29,8 @@ pub struct Win {
     /// Fills its grid island's tiling area, above the island's tiles (A-07; only on a grid
     /// island, never floating: relayout clears it elsewhere).
     pub maximized: bool,
+    /// Asked for the focus without a valid xdg-activation token (A-07); cleared when focused.
+    pub urgent: bool,
     /// Where the camera looks at a fullscreen floating window (an island window uses its cell's).
     pub fs_at: Option<(f64, f64)>,
     /// Where and how big it was before it went fullscreen (world).
@@ -547,6 +549,7 @@ impl Wm {
         };
         self.history.retain(|h| *h != id);
         self.history.push(id);
+        self.set_urgent(id, false);
         // Another output shows its island: that output takes the focus instead of a flight.
         crate::screens::follow_focus(self, id);
         let floating = self.win(id).is_some_and(|w| w.floating);

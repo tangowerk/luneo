@@ -176,6 +176,8 @@ pub struct Wm {
     pub conf: crate::config::Config,
     /// Rounded corners, dimming, fades (W8, look.rs).
     pub look: crate::look::Look,
+    /// xdg-activation tokens (A-07, activation.rs).
+    pub activation: smithay::wayland::xdg_activation::XdgActivationState,
 }
 
 impl Wm {
@@ -255,6 +257,7 @@ impl Wm {
             vkbd: Default::default(),
             conf,
             look: Default::default(),
+            activation: smithay::wayland::xdg_activation::XdgActivationState::new::<Wm>(&dh),
             dh,
         }
     }
@@ -535,6 +538,7 @@ impl XdgShellHandler for Wm {
             fullscreen: false,
             want_fullscreen: false,
             maximized: false,
+            urgent: false,
             fs_at: None,
             before_fs: None,
             size: (0, 0),

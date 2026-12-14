@@ -157,6 +157,9 @@ fn send_window(wm: &Wm, res: &LuneoWmV1, id: u32) {
     if res.version() >= 2 {
         res.window_state(id, w.floating as u32, w.fullscreen as u32);
     }
+    if res.version() >= 5 {
+        res.window_urgent(id, w.urgent as u32);
+    }
 }
 
 fn send_place(wm: &Wm, res: &LuneoWmV1, id: u32) {

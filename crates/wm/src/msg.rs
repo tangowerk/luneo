@@ -71,6 +71,7 @@ struct Window {
     place: (i32, i32, i32, i32),
     floating: bool,
     fullscreen: bool,
+    urgent: bool,
 }
 
 #[derive(Default)]
@@ -124,7 +125,7 @@ impl State {
             .iter()
             .map(|w| {
                 format!(
-                    "{{\"id\":{},\"app_id\":{},\"title\":{},\"pid\":{},\"island\":{},\"x\":{},\"y\":{},\"w\":{},\"h\":{},\"floating\":{},\"fullscreen\":{}}}",
+                    "{{\"id\":{},\"app_id\":{},\"title\":{},\"pid\":{},\"island\":{},\"x\":{},\"y\":{},\"w\":{},\"h\":{},\"floating\":{},\"fullscreen\":{},\"urgent\":{}}}",
                     w.id,
                     esc(&w.app_id),
                     esc(&w.title),
@@ -135,7 +136,8 @@ impl State {
                     w.place.2,
                     w.place.3,
                     w.floating,
-                    w.fullscreen
+                    w.fullscreen,
+                    w.urgent
                 )
             })
             .collect();
@@ -267,6 +269,11 @@ impl Dispatch<LuneoWmV1, ()> for State {
                     w.fullscreen = fullscreen != 0;
                 }
             }
+            E::WindowUrgent { id, urgent } => {
+                if let Some(w) = st.windows.iter_mut().find(|w| w.id == id) {
+                    w.urgent = urgent != 0;
+                }
+            }
             E::IslandLayout { id, layout } => {
                 if let Some(i) = st.islands.iter_mut().find(|i| i.id == id) {
                     i.layout = layout;
@@ -294,6 +301,7 @@ impl Dispatch<LuneoWmV1, ()> for State {
                 }
                 st.islands.sort_by_key(|i| i.index);
             }
+            // v6 outputs (a-08).
             _ => {}
         }
         if st.watch && !line.is_empty() {
