@@ -383,6 +383,10 @@ fn route(app: &mut App, id: u32) {
     if w.island == 0 || w.pid <= 0 || placed_by_rule(&app.core.config.window_rule, &w.app_id, &w.title) {
         return;
     }
+    // MCP exec with a workspace put this process tree on an island (capture/launch.rs exec_on).
+    if app.cap.launch.placed.iter().any(|p| crate::capture::launch::descends(w.pid as u32, *p)) {
+        return;
+    }
     let here = st.islands.iter().find(|i| i.id == w.island).cloned().unwrap_or_default();
     if !crate::launch::is_terminal(&w.app_id) {
         // The window whose process is an ancestor of this one.
@@ -425,6 +429,41 @@ fn route(app: &mut App, id: u32) {
 pub fn recent_window(st: &State, matches: impl Fn(&str) -> bool) -> Option<&Window> {
     let rank = |id: u32| st.recent.iter().position(|r| *r == id).unwrap_or(usize::MAX);
     st.windows.iter().filter(|w| matches(&w.app_id)).min_by_key(|w| rank(w.id))
+}
+
+/// luneo-wm's windows in the shape of Hyprland's client list (address `0x<id>`, workspace = the
+/// island, focus_history from the focus order, world coordinates), for code that reads clients.
+pub fn clients(app: &App) -> Vec<crate::hypr::Client> {
+    let st = &app.core.wm;
+    st.windows
+        .iter()
+        .map(|w| crate::hypr::Client {
+            address: format!("0x{:x}", w.id),
+            class: w.app_id.clone(),
+            title: w.title.clone(),
+            workspace: crate::hypr::WsRef {
+                id: w.island as i64,
+                name: st.islands.iter().find(|i| i.id == w.island).map(|i| i.name.clone()).unwrap_or_default(),
+            },
+            mapped: true,
+            focus_history: st.recent.iter().position(|r| *r == w.id).map_or(-1, |p| p as i64),
+            pid: w.pid as i64,
+            at: (w.place.0 as i64, w.place.1 as i64),
+            size: (w.place.2 as i64, w.place.3 as i64),
+            floating: w.floating || w.island == 0,
+            pinned: false,
+            hidden: false,
+            fullscreen: w.fullscreen as i64,
+            monitor: 0,
+            stable_id: String::new(),
+        })
+        .collect()
+}
+
+/// An island named by its id or its name → its name (a name no island has stays: moving a
+/// window there makes a new island).
+pub fn island_name(st: &State, ws: &str) -> String {
+    ws.parse::<u32>().ok().and_then(|n| st.islands.iter().find(|i| i.id == n)).map_or_else(|| ws.to_string(), |i| i.name.clone())
 }
 
 /// The output the user works on: Hyprland's focused monitor, luneo-wm's active output (its
@@ -541,6 +580,14 @@ impl Dispatch2<Wm, App> for GlobalData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn island_names() {
+        let st = State { islands: vec![Island { id: 7, name: "games".into(), index: 1, layout: String::new() }], ..Default::default() };
+        assert_eq!(island_name(&st, "7"), "games");
+        assert_eq!(island_name(&st, "games"), "games");
+        assert_eq!(island_name(&st, "9"), "9", "an unknown id is a new island's name");
+    }
 
     #[test]
     fn recent_window_prefers_last_focused() {

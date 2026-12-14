@@ -178,6 +178,9 @@ pub(crate) fn descends(mut p: u32, root: u32) -> bool {
 }
 
 fn clients(app: &App) -> Vec<Client> {
+    if crate::wmc::on(app) {
+        return crate::wmc::clients(app);
+    }
     app.core.hypr.as_ref().and_then(|h| h.clients().ok()).unwrap_or_default()
 }
 
@@ -522,12 +525,9 @@ fn exec_on(app: &mut App, a: Args, cmd: String, cwd: Option<PathBuf>, ws: String
         return reply(app, Err(format!("{}: {e}", script.display())));
     }
     let line = format!("sh {}", sh_quote(&script.to_string_lossy()));
-    let lua = format!(
-        "hl.dispatch(hl.dsp.exec_cmd({}, {{ workspace = {} }}))",
-        crate::hypr::lua_str(&line),
-        crate::hypr::lua_str(&format!("{ws} silent"))
-    );
-    let r = app.core.hypr.as_ref().ok_or("no Hyprland connection".to_string()).and_then(|h| h.request(&format!("eval {lua}")));
+    // luneo-wm has no exec rules: luneod starts it, and once its window is there place_on moves
+    // it to the island (wmc::route leaves the process tree alone).
+    let r = if crate::wmc::on(app) { crate::ui::exec(app, &line).map(|_| "ok".to_string()) } else { exec_hypr(app, &line, &ws) };
     match r {
         Ok(r) if r.trim() == "ok" => {}
         Ok(r) => return reply(app, Err(format!("hyprland: {}", r.trim()))),
@@ -582,10 +582,29 @@ fn exec_on(app: &mut App, a: Args, cmd: String, cwd: Option<PathBuf>, ws: String
     }));
 }
 
+/// Hyprland starts `line` on workspace `ws` (silently); "ok" or its answer.
+fn exec_hypr(app: &App, line: &str, ws: &str) -> Result<String, String> {
+    let lua = format!(
+        "hl.dispatch(hl.dsp.exec_cmd({}, {{ workspace = {} }}))",
+        crate::hypr::lua_str(line),
+        crate::hypr::lua_str(&format!("{ws} silent"))
+    );
+    app.core.hypr.as_ref().ok_or("no Hyprland connection".to_string()).and_then(|h| h.request(&format!("eval {lua}")))
+}
+
 /// Moves a window to workspace `ws` (silently) unless it is there; returns it as it is now.
 fn place_on(app: &mut App, c: Client, ws: &str) -> Client {
     if c.workspace.name == ws || c.workspace.id.to_string() == ws {
         return c;
+    }
+    if crate::wmc::on(app) {
+        let st = &app.core.wm;
+        let (Some(wm), Ok(id)) = (st.wm.clone(), u32::from_str_radix(c.address.trim_start_matches("0x"), 16)) else { return c };
+        let name = crate::wmc::island_name(st, ws);
+        wm.move_window(id, name.clone());
+        eprintln!("luneod: exec: window {} moved to island {name}", c.address);
+        let id = st.islands.iter().find(|i| i.name == name).map_or(0, |i| i.id as i64);
+        return Client { workspace: crate::hypr::WsRef { id, name }, ..c };
     }
     let Some(h) = app.core.hypr.as_ref() else { return c };
     let target = crate::hypr::lua_str(ws);

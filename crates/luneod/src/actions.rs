@@ -2653,7 +2653,7 @@ fn window_move(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         let from = st.windows.iter().find(|w| w.id == id).and_then(|w| st.islands.iter().find(|i| i.id == w.island)).map(|i| i.name.clone()).unwrap_or_default();
         // The target: an island by id or by name (a new name makes a new island).
         let target = match p.workspace {
-            Some(w) => w.parse::<u32>().ok().and_then(|n| st.islands.iter().find(|i| i.id == n)).map_or(w, |i| i.name.clone()),
+            Some(w) => crate::wmc::island_name(st, &w),
             None => st.islands.iter().find(|i| i.id == st.focus.1).map(|i| i.name.clone()).ok_or_else(|| failed("no island"))?,
         };
         let changed = from != target;
