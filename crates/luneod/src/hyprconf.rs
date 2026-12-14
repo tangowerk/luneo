@@ -402,9 +402,20 @@ pub fn record(app: &App, on: bool) {
 
 /// The merged binds (luneo's defaults + the user's), and the defaults alone.
 pub fn bind_lists(app: &App) -> Result<(Vec<Table>, Vec<Table>), String> {
-    let all = merged(&app.core.config.hypr)?.get("bind").map(list).unwrap_or_default();
-    let defaults = merged(&Table::new())?.get("bind").map(list).unwrap_or_default();
+    let mut all = merged(&app.core.config.hypr)?.get("bind").map(list).unwrap_or_default();
+    let mut defaults = merged(&Table::new())?.get("bind").map(list).unwrap_or_default();
+    if crate::wmc::on(app) {
+        all.iter_mut().chain(defaults.iter_mut()).for_each(|b| session_desc(b));
+    }
     Ok((all, defaults))
+}
+
+/// Default bind texts that name Hyprland say it neutrally on luneo-wm (shown in Setup → Keys and
+/// the key lookup; the bind itself is unchanged).
+fn session_desc(b: &mut Table) {
+    if b.get("desc").and_then(Value::as_str) == Some("Leave Hyprland") {
+        b.insert("desc".into(), "Leave session".into());
+    }
 }
 
 /// The dispatcher expression (`hl.dsp.…(…)`) of the generated bind on `combo` ("super+RETURN"):
@@ -934,6 +945,16 @@ pub fn preview(app: &App) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn leave_text_is_neutral_on_wm() {
+        let mut b: Table = toml::from_str("keys = \"SUPER + SHIFT + ESCAPE\"\ndesc = \"Leave Hyprland\"").unwrap();
+        session_desc(&mut b);
+        assert_eq!(b["desc"].as_str(), Some("Leave session"));
+        let mut o: Table = toml::from_str("desc = \"Terminal\"").unwrap();
+        session_desc(&mut o);
+        assert_eq!(o["desc"].as_str(), Some("Terminal"));
+    }
+
     use super::*;
 
     fn t(s: &str) -> Table {

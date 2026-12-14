@@ -181,10 +181,16 @@ mod tests {
     #[test]
     fn leaf_cwd_follows_newest_child() {
         let mut child = crate::spawn::command("sh").arg("-c").arg("cd /tmp && sleep 5").spawn().unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        let d = leaf_cwd(std::process::id() as i64);
+        // The shell needs a moment to cd and start sleep: poll (bounded) instead of one fixed wait.
+        let want = Some(std::path::PathBuf::from("/tmp"));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut d = leaf_cwd(std::process::id() as i64);
+        while d != want && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            d = leaf_cwd(std::process::id() as i64);
+        }
         child.kill().ok();
         child.wait().ok();
-        assert_eq!(d.as_deref(), Some(std::path::Path::new("/tmp")));
+        assert_eq!(d, want);
     }
 }

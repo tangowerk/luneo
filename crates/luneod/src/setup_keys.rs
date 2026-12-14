@@ -989,6 +989,7 @@ fn paint_form(c: &mut Canvas, t: &Theme, app: &App, f: &Form, lx: f32, y: f32, l
             F_KIND => {
                 let mut x = vx;
                 for (i, k) in KINDS.iter().enumerate() {
+                    let k = if i == 2 && crate::wmc::on(app) { "compositor command" } else { k };
                     let w = c.measure(k, sf) + 20.0;
                     if i == f.kind {
                         c.rrect(x, cy - 11.0, w, 22.0, t.radius_pill.min(11.0), t.accent);

@@ -188,6 +188,8 @@ fn rows_of(app: &App, page: &str) -> Vec<Row> {
             r.extend([Row::Corner(0), Row::Corner(1), Row::Corner(2), Row::Corner(3), Row::CornerDelay, Row::CornerFull, Row::PanelShared, Row::PanelPreviews, Row::PanelViz, Row::ZoomStep]);
             r
         }
+        // Layer animation and the focus effects go through Hyprland (layer rules, window shader).
+        "effects" if crate::wmc::on(app) => vec![Row::Fade, Row::Dim, Row::Blur],
         "effects" => vec![Row::Fade, Row::Dim, Row::HyprAnim, Row::Blur, Row::Focus(0), Row::Focus(1), Row::Focus(2), Row::Focus(3), Row::Focus(4)],
         "power" => vec![Row::LidDocked, Row::LidAlone, Row::Power(0), Row::Power(1)],
         "agents" => vec![Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::Agent(3), Row::ClaudeLimits],
@@ -978,7 +980,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                     } else if v == 0 {
                         "the desktop stays as it is"
                     } else {
-                        "Hyprland fades it in and out (speed: Setup → Animations)"
+                        if crate::wmc::on(app) { "it fades in and out" } else { "Hyprland fades it in and out (speed: Setup → Animations)" }
                     },
                 );
             }
@@ -1115,11 +1117,19 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             "space on/off · del: luneo's default (on)",
         ),
         Some(Row::Blur) => (
-            "Windows themselves stay unblurred unless your Hyprland blur is on. Costs about 1 % GPU with a still picture behind, more with video.",
+            if crate::wmc::on(app) {
+                "Costs about 1 % GPU with a still picture behind, more with video."
+            } else {
+                "Windows themselves stay unblurred unless your Hyprland blur is on. Costs about 1 % GPU with a still picture behind, more with video."
+            },
             "←→ choose · del: luneo's default (auto)",
         ),
         Some(Row::Fade | Row::Dim | Row::HyprAnim) => (
-            "The panel itself appears at once; only the darkening behind it fades (by Hyprland, in step with the display).",
+            if crate::wmc::on(app) {
+                "The panel itself appears at once; only the darkening behind it fades."
+            } else {
+                "The panel itself appears at once; only the darkening behind it fades (by Hyprland, in step with the display)."
+            },
             "←→ choose · space on/off · del: luneo's default",
         ),
         Some(Row::ClaudeLimits) => (

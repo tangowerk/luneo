@@ -172,6 +172,28 @@ const NAV: [Nav; 32] = [
     nav("system", "System check", "", false),
 ];
 
+/// Where the luneo-wm equivalent of a Hyprland-only page lives (None: no equivalent yet).
+fn wm_alternative(id: &str) -> Option<&'static str> {
+    match id {
+        "windows" | "layouts" => Some("On luneo-wm see the Look page under luneo-wm"),
+        "rules" => Some("On luneo-wm see Window rules under luneo-wm"),
+        "input" => Some("On luneo-wm the keyboard layout page sets the keyboard"),
+        _ => None,
+    }
+}
+
+/// Pages that only work in a Hyprland session: their rows are Hyprland options or `[hypr]` entries
+/// that luneo-wm doesn't read. On luneo-wm they show one line instead (D-04).
+const HYPR_ONLY: [&str; 12] = [
+    "windows", "animations", "cursor", "layouts", "focus", "rules", "workspaces", "monitors", "input", "gestures",
+    "autostart", "env",
+];
+
+/// Page `id` is Hyprland-only and this is a luneo-wm session.
+pub(crate) fn na_here(app: &App, id: &str) -> bool {
+    crate::wmc::on(app) && HYPR_ONLY.contains(&id)
+}
+
 /// The Hyprland options worth a place in Setup, in page order, with their sub-heading (KC
 /// 2026-12-11: only sensible ones, inside the topics; the rest stays in luneo.toml).
 const CURATED: &[(&str, &str, &str)] = &[
@@ -306,7 +328,8 @@ pub struct State {
 /// Pages without a filter of their own give way to the search over all settings while
 /// something is typed ("Filter all settings"); an empty field shows the page again.
 fn unfiltered_page(app: &App, ids: &[&str]) -> bool {
-    ids.contains(&NAV[app.ui.setup.nav].id) && query(app).is_empty()
+    let id = NAV[app.ui.setup.nav].id;
+    ids.contains(&id) && query(app).is_empty() && !na_here(app, id)
 }
 
 fn desktop_page(app: &App) -> bool {
@@ -375,6 +398,9 @@ fn keys_page(app: &App) -> bool {
 /// The current page is one of the keyed lists (rules, workspaces, autostart, env).
 fn list_page(app: &App) -> Option<&'static str> {
     let id = NAV[app.ui.setup.nav].id;
+    if na_here(app, id) {
+        return None;
+    }
     crate::setup_lists::which(id, 0).map(|_| id)
 }
 
@@ -485,6 +511,15 @@ fn xkb_layouts() -> Vec<String> {
 
 /// Loads the options from the running Hyprland.
 pub fn load(app: &mut App) {
+    if crate::wmc::on(app) {
+        // luneo-wm has no Hyprland options and no Hyprland monitors: only luneo's own pages load.
+        let s = &mut app.ui.setup;
+        s.opts.clear();
+        s.mons.clear();
+        s.error = None;
+        crate::setup_keys::load(app);
+        return;
+    }
     let Some(h) = app.core.hypr.as_ref() else {
         app.ui.setup.error = Some("Hyprland is not reachable".into());
         return;
@@ -907,6 +942,12 @@ const PAGE_WORDS: [(&str, &str); 15] = [
 ];
 
 /// NAV indices of pages whose label or search words hold every word of `q` (empty `q`: none).
+fn page_hits_for(app: &App, q: &str) -> Vec<usize> {
+    let mut v = page_hits(q);
+    v.retain(|&i| !na_here(app, NAV[i].id));
+    v
+}
+
 fn page_hits(q: &str) -> Vec<usize> {
     let words: Vec<&str> = q.split_whitespace().collect();
     if words.is_empty() {
@@ -925,7 +966,7 @@ fn page_hits(q: &str) -> Vec<usize> {
 /// The rows of luneo's own pages as search entries.
 fn link_opts(app: &App) -> Vec<Opt> {
     let mut v = Vec::new();
-    for n in NAV.iter().filter(|n| !n.hypr) {
+    for n in NAV.iter().filter(|n| !n.hypr && !na_here(app, n.id)) {
         let rows = match n.id {
             id if crate::setup_desktop::PAGES.contains(&id) => crate::setup_desktop::search(app, id),
             "idle" => crate::setup_idle::search(app),
@@ -1611,7 +1652,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
         (Focus::List, Keysym::Return | Keysym::KP_Enter) => {
             if let Some(&idx) = list.get(s.sel) {
                 open_editor(app, idx);
-            } else if searching && let Some(&i) = page_hits(&query(app)).first() {
+            } else if searching && let Some(&i) = page_hits_for(app, &query(app)).first() {
                 open_page(app, i);
             }
         }
@@ -2062,7 +2103,7 @@ fn gradient(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, stops: &[[u8; 4]]) {
 pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f32, hits: &mut Hits) {
     let s = &app.ui.setup;
     let searching = !query(app).is_empty() && !custom_page(app);
-    let found_pages = if searching { page_hits(&query(app)) } else { Vec::new() };
+    let found_pages = if searching { page_hits_for(app, &query(app)) } else { Vec::new() };
     let (keys_changed, keys_total) = crate::setup_keys::counts(app);
     let list_counts: Vec<(&str, (usize, usize))> =
         ["rules", "workspaces", "autostart", "env"].iter().map(|id| (*id, crate::setup_lists::counts(app, id))).collect();
@@ -2163,13 +2204,16 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         }
         let cy = ny + nav_row / 2.0;
         let found = searching && found_pages.contains(&i);
-        let col = if soon { t.faint } else if on { t.text } else if found { t.accent } else { t.muted };
+        let na = na_here(app, n.id);
+        let col = if soon || (na && !on) { t.faint } else if on { t.text } else if found { t.accent } else { t.muted };
         c.text(x + 18.0, cy, n.label, bf, col);
         let sf = num_font(t, t.fs_small);
         let right = x + NAV_W - 16.0;
         if soon {
             let tw = c.measure("coming", sf);
             c.text(right - tw, cy, "coming", sf, t.faint);
+        } else if na {
+            hits.push(x, ny, NAV_W, nav_row, Hit::SetupNav(i));
         } else {
             let ch = counts(n.id);
             let txt = if ch > 0 { format!("● {ch}") } else { totals(n.id).to_string() };
@@ -2185,6 +2229,14 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     let lw = w - NAV_W - 1.0;
     if let Some(e) = &s.error {
         c.text(lx + 20.0, y + 30.0, e, bf, t.warn);
+        return;
+    }
+    if na_here(app, NAV[s.nav].id) && !searching {
+        c.text(lx + 20.0, y + 30.0, "Hyprland session only", bf, t.muted);
+        if let Some(hint) = wm_alternative(NAV[s.nav].id) {
+            let sf = ui(t, t.fs_small, false);
+            c.text(lx + 20.0, y + 54.0, hint, sf, t.faint);
+        }
         return;
     }
     if keys_page(app) {
@@ -2277,7 +2329,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     let height = |l: &(Option<String>, usize)| if l.0.is_some() { SUB_H } else { ROW_H };
     if lines.is_empty() {
         s.scroll.set(0);
-        if searching && let Some(&i) = page_hits(&query(app)).first() {
+        if searching && let Some(&i) = page_hits_for(app, &query(app)).first() {
             c.text(lx + 20.0, y + 30.0, &format!("No Hyprland option matches · Enter opens {}", NAV[i].label), bf, t.muted);
             return;
         }
@@ -2832,7 +2884,7 @@ pub fn state(app: &App) -> Json {
         "editing": s.edit.as_ref().map(|e| match e { Edit::Text(b) => format!("text {b}"), Edit::Menu(_, i) => format!("menu {i}"), Edit::Colour(c) => format!("colour field {}", c.field) }),
         "error": s.error,
         // Pages the filter's words point to (luneo's own pages aren't options: Enter opens the first).
-        "pages": page_hits(&query(app)).iter().map(|&i| NAV[i].id).collect::<Vec<_>>(),
+        "pages": page_hits_for(app, &query(app)).iter().map(|&i| NAV[i].id).collect::<Vec<_>>(),
         "keys": crate::setup_keys::state(app),
         "lists": crate::setup_lists::state(app),
         "anim": crate::setup_anim::state(app),
@@ -2853,6 +2905,17 @@ pub fn state(app: &App) -> Json {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hypr_only_pages_exist_and_luneo_pages_are_not_listed() {
+        for id in HYPR_ONLY {
+            assert!(NAV.iter().any(|n| n.id == id), "{id}");
+        }
+        // Pages that work on luneo-wm must stay out of the list.
+        for id in ["effects", "desktop", "keyboard", "keys", "wmlook", "wmrules", "idle", "power"] {
+            assert!(!HYPR_ONLY.contains(&id), "{id}");
+        }
+    }
+
     use super::*;
 
     #[test]
