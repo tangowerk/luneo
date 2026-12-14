@@ -383,6 +383,10 @@ fn missing_empty_or_nothing_to_do_writes_nothing() {
 #[test]
 fn failed_write_leaves_no_backup() {
     use std::os::unix::fs::PermissionsExt;
+    // root (the CI container) writes into a read-only directory anyway.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
     let dir = tmpdir("fail");
     let cdir = dir.join("cfg");
     std::fs::create_dir_all(&cdir).unwrap();
