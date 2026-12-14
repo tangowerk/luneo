@@ -2680,6 +2680,9 @@ fn window_move(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 
 fn window_swap(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: WindowSwapParams = params(p)?;
+    if crate::wmc::on(app) {
+        return wm_swap(app, p, dry);
+    }
     let h = app.core.hypr.as_ref().ok_or_else(|| Error::new(code::UNAVAILABLE, "no Hyprland connection"))?;
     let addr = match &p.address {
         Some(a) => hex_addr(a)?,
@@ -2726,6 +2729,39 @@ fn window_swap(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     Ok(Outcome {
         effect: format!("swapped {} \"{}\" with {} \"{}\"", c.class, c.title, o.class, o.title),
         inverse: Some(call("window.swap", json!({ "address": addr, "with": o.address }))),
+        key: None,
+        state: Json::Null,
+    })
+}
+
+/// luneo-wm's swap moves the focused window one place in a direction (luneo_wm_v1 `swap`).
+fn wm_swap(app: &mut App, p: WindowSwapParams, dry: bool) -> Result<Outcome, Error> {
+    let st = &app.core.wm;
+    let focused = Some(st.focus.0).filter(|f| *f != 0).ok_or_else(|| failed("no active window"))?;
+    if let Some(a) = &p.address
+        && wm_id(app, a)? != focused
+    {
+        return Err(failed("on luneo-wm only the focused window swaps places (focus it first)"));
+    }
+    let (d, back) = match (p.with.as_deref(), p.direction.as_deref()) {
+        (None, Some("left" | "l")) => ("l", "right"),
+        (None, Some("right" | "r")) => ("r", "left"),
+        (None, Some("up" | "u")) => ("u", "down"),
+        (None, Some("down" | "d")) => ("d", "up"),
+        (Some(_), _) => return Err(failed("on luneo-wm windows swap by direction (left, right, up, down), not `with`")),
+        (None, Some(d)) => return Err(Error::new(code::INVALID_PARAMS, format!("direction {d:?}: left, right, up or down"))),
+        (None, None) => return Err(Error::new(code::INVALID_PARAMS, "give with or direction")),
+    };
+    let w = st.windows.iter().find(|w| w.id == focused);
+    if w.is_some_and(|w| w.floating || w.island == 0) {
+        return Err(failed(format!("{} floats: only island windows swap places", wm_label(app, focused))));
+    }
+    if !dry && let Some(wm) = &st.wm {
+        wm.swap(d.into());
+    }
+    Ok(Outcome {
+        effect: format!("swap {} {}", wm_label(app, focused), p.direction.unwrap_or_default()),
+        inverse: Some(call("window.swap", json!({ "address": format!("0x{focused:x}"), "direction": back }))),
         key: None,
         state: Json::Null,
     })
