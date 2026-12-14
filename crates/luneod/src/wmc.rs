@@ -483,6 +483,15 @@ pub fn island_name(st: &State, ws: &str) -> String {
     ws.parse::<u32>().ok().and_then(|n| st.islands.iter().find(|i| i.id == n)).map_or_else(|| ws.to_string(), |i| i.name.clone())
 }
 
+/// The output whose camera shows world point (x, y).
+pub fn output_at(st: &State, x: i64, y: i64) -> Option<String> {
+    let inside = |c: &&(String, i32, i32, i32, i32)| {
+        let (cx, cy, cw, ch) = (c.1 as i64, c.2 as i64, c.3 as i64, c.4 as i64);
+        x >= cx && x < cx + cw && y >= cy && y < cy + ch
+    };
+    st.cameras.iter().find(inside).map(|c| c.0.clone())
+}
+
 /// A fullscreen window on the island `output` shows (its middle inside the output's camera).
 pub fn fullscreen_on(st: &State, output: &str) -> bool {
     let Some(&(_, cx, cy, cw, ch)) = st.cameras.iter().find(|c| c.0 == output) else { return false };
@@ -615,6 +624,8 @@ mod tests {
         assert!(!fullscreen_on(&st, "A"));
         assert!(fullscreen_on(&st, "B"));
         assert!(!fullscreen_on(&st, "C"));
+        assert_eq!(output_at(&st, 2100, 10).as_deref(), Some("B"));
+        assert_eq!(output_at(&st, 1000, 10), None);
     }
 
     #[test]

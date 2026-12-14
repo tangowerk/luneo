@@ -119,8 +119,11 @@ pub fn hypr_overrides(app: &App, user: &mut Table) {
 /// Size of a terminal character cell (logical px), measured on a coding agent's terminal (its
 /// pty size against its window size); 9 × 18 (an 11 pt monospace font) until one is found.
 pub fn cell(app: &App) -> (f32, f32) {
-    let Some(h) = app.core.hypr.as_ref() else { return (9.0, 18.0) };
-    let clients = h.clients().unwrap_or_default();
+    let on_wm = crate::wmc::on(app);
+    if app.core.hypr.is_none() && !on_wm {
+        return (9.0, 18.0);
+    }
+    let clients = crate::wmc::any_clients(app);
     // The terminal's own cell size in pixels (kitty, foot … fill ws_xpixel): never derived from
     // the window, whose size the island layout itself sets (that fed back: every Super+arrow grew
     // the windows by their borders and the terminals reflowed).
@@ -130,7 +133,14 @@ pub fn cell(app: &App) -> (f32, f32) {
         if cols < 20 || rows < 5 || xp == 0 || yp == 0 {
             continue;
         }
-        let scale = h.model.monitors.iter().find(|m| m.id == c.monitor).map_or(1.0, |m| m.scale.max(0.5) as f32);
+        let scale = if on_wm {
+            // The output whose camera shows the window's middle (world coordinates).
+            let out = crate::wmc::output_at(&app.core.wm, c.at.0 + c.size.0 / 2, c.at.1 + c.size.1 / 2);
+            app.output_scale(out.as_deref()).max(0.5)
+        } else {
+            let mons = app.core.hypr.as_ref().map(|h| h.model.monitors.as_slice()).unwrap_or_default();
+            mons.iter().find(|m| m.id == c.monitor).map_or(1.0, |m| m.scale.max(0.5) as f32)
+        };
         let (cw, ch) = (xp as f32 / cols as f32 / scale, yp as f32 / rows as f32 / scale);
         if (4.0..30.0).contains(&cw) && (8.0..60.0).contains(&ch) {
             return (cw, ch);
