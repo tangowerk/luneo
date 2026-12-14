@@ -81,15 +81,18 @@ has the monitors and the keyboard layout):
   no luneo-wm equivalent: such rules are reported, not migrated.
 - One-shot: every luneod start checks for `luneo.toml.pre-w8` next to the config. Only when it
   doesn't exist (and `[hypr]` has something to take over) the migration runs: it writes the
-  backup first (temp file + rename), then adds the sections. With the backup present nothing
+  backup first (temp file + rename; also when the file already had everything, which closes the
+  gate), then adds the sections. With the backup present nothing
   happens: entries removed or changed afterwards stay as they are, and `[hypr]` changes made later
   are not carried over (the Hyprland session is frozen after 0.1.3; luneo-wm settings are edited
   in the new sections and Setup). To redo it: delete `luneo.toml.pre-w8` and restart luneod; an
   output, rule or key the file already has is left alone then, only what's missing is added.
 - A missing or empty luneo.toml, or one without anything to take over, is left alone (no backup).
-  If writing luneo.toml fails, the backup is removed again, so the next start tries again.
+  If writing luneo.toml fails, the backup is removed again, so the next start tries again (if
+  that removal fails too, the error says to delete it by hand).
 - Comments and the rest of the file stay; the new sections go to the end under a comment line. A
-  symlinked luneo.toml (dotfiles) is written through the link and stays a link. `[hypr]` itself
+  symlinked luneo.toml (dotfiles) is written through the link and stays a link; a dangling or
+  cyclic link is an error and nothing is written. `[hypr]` itself
   is not changed (the Hyprland session uses it until W9).
 - Not taken over, with the reason in the report: rules without a match of their own (switches of
   luneo's default rules), rules matching on anything but class/title (initial_title, xwayland …),
@@ -103,9 +106,12 @@ has the monitors and the keyboard layout):
   the migration failed; nothing is written then).
 - Going back to a luneod older than W8: it doesn't know these sections and rejects the whole
   file (it then runs on defaults, journal "config invalid, using defaults: … unknown field
-  `output`"). Restore the file from before the migration first:
-  `cp ~/.config/luneo/luneo.toml.pre-w8 ~/.config/luneo/luneo.toml` (changes made since are in
-  the current file; copy them over by hand). A current `luneo doctor` names this case when the
+  `output`"). Put the file from before the migration back first:
+  `mv ~/.config/luneo/luneo.toml.pre-w8 ~/.config/luneo/luneo.toml` (changes made since are in
+  the current file; copy them over by hand). `mv`, not `cp`: with the backup gone, the next W8
+  luneod takes the settings over again. If the backup stays while the file has none of the four
+  sections, doctor warns "luneo-wm settings missing; to take them over again: delete … and
+  restart luneod" (nothing happens automatically). A current `luneo doctor` names this case when the
   running luneod reports such an error.
 - Before writing, the result must pass both `luneo_wmconf::parse` and luneod's own config check;
   if the target sections are already invalid, nothing is migrated.

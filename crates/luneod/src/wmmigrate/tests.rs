@@ -322,6 +322,39 @@ fn once_per_file_backup_first_redo_after_deleting_it() {
 }
 
 #[test]
+fn backup_closes_the_gate_even_when_nothing_was_added() {
+    let dir = tmpdir("gate");
+    let cfg = dir.join("luneo.toml");
+    let done = migrate(HYPR, "x").unwrap().text.unwrap();
+    std::fs::write(&cfg, &done).unwrap();
+    let st = super::run(&cfg);
+    assert!(st.now.is_empty() && st.error.is_none());
+    assert_eq!(std::fs::read_to_string(backup_path(&cfg)).unwrap(), done, "backup written although nothing was added");
+    assert!(!st.missing);
+    assert_eq!(std::fs::read_to_string(&cfg).unwrap(), done);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rollback_with_cp_is_reported_with_mv_it_runs_again() {
+    let dir = tmpdir("rollback");
+    let cfg = dir.join("luneo.toml");
+    std::fs::write(&cfg, HYPR).unwrap();
+    assert_eq!(super::run(&cfg).now.len(), 9);
+    // cp: the backup stays, the file has none of the sections → missing, nothing written.
+    std::fs::copy(backup_path(&cfg), &cfg).unwrap();
+    let st = super::run(&cfg);
+    assert!(st.missing && st.now.is_empty());
+    assert_eq!(std::fs::read_to_string(&cfg).unwrap(), HYPR);
+    // mv (as the docs say): the next start takes everything over again.
+    std::fs::rename(backup_path(&cfg), &cfg).unwrap();
+    let st = super::run(&cfg);
+    assert_eq!(st.now.len(), 9);
+    assert!(!st.missing);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn missing_empty_or_nothing_to_do_writes_nothing() {
     let dir = tmpdir("empty");
     let cfg = dir.join("luneo.toml");

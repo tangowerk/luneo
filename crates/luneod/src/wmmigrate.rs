@@ -24,6 +24,9 @@ pub struct State {
     pub migrated: Vec<String>,
     /// When the migration ran (the backup's mtime, local time), None: not yet.
     pub done_at: Option<String>,
+    /// The backup exists, but the file has none of the four sections while `[hypr]` has
+    /// something for them (rolled back with cp, or removed by hand).
+    pub missing: bool,
     /// Taken over by this start.
     pub now: Vec<String>,
     /// Not taken over: (item, reason).
@@ -39,6 +42,7 @@ impl State {
         json!({
             "migrated": self.migrated,
             "done_at": self.done_at,
+            "missing": self.missing,
             "now": self.now,
             "skipped": self.skipped.iter().map(|(i, r)| json!({ "item": i, "reason": r })).collect::<Vec<_>>(),
             "notes": self.notes,
@@ -66,6 +70,8 @@ enum Write {
 pub struct Outcome {
     /// The new text, None when nothing changed.
     pub text: Option<String>,
+    /// How many entries `[hypr]` had to take over (also the ones the target already had).
+    pub candidates: usize,
     pub now: Vec<String>,
     pub skipped: Vec<(String, String)>,
     pub notes: Vec<String>,
@@ -438,6 +444,7 @@ pub fn migrate(text: &str, today: &str) -> Result<Outcome, String> {
         out.skipped.push(("hypr.workspace_rule".into(), "luneo-wm has islands, not numbered workspaces".into()));
     }
 
+    out.candidates = items.len();
     let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
     // New tables get positions after every existing one: without them toml_edit renders them
     // between the elements of an array of tables that is split over the file.
@@ -517,47 +524,60 @@ fn mtime(path: &Path) -> Option<String> {
 pub fn run(path: &Path) -> State {
     let mut st = State::default();
     let backup = backup_path(path);
+    if !backup.exists() {
+        let res = (|| -> Result<Outcome, String> {
+            let text = crate::config::read(path)?;
+            if text.trim().is_empty() {
+                return Ok(Outcome::default());
+            }
+            let out = migrate(&text, &today())?;
+            // The backup closes the gate whenever [hypr] had something to take over, also when the
+            // file already had all of it.
+            if out.candidates > 0 {
+                write_new(&backup, &text)?;
+            }
+            if let Some(new) = &out.text
+                && let Err(e) = crate::config::write(path, new)
+            {
+                // Not migrated after all: the next start tries again.
+                return Err(match std::fs::remove_file(&backup) {
+                    Ok(()) => e,
+                    Err(r) => format!("{e}; the backup {} could not be removed ({r}): delete it and restart luneod", backup.display()),
+                });
+            }
+            Ok(out)
+        })();
+        match res {
+            Ok(out) => {
+                if !out.now.is_empty() {
+                    eprintln!("luneod: luneo-wm config: took over {} from [hypr]", out.now.join(", "));
+                }
+                st.now = out.now;
+            }
+            Err(e) => {
+                eprintln!("luneod: luneo-wm config not migrated: {e}");
+                st.error = Some(e);
+            }
+        }
+    }
     if backup.exists() {
-        // Done before: report what that run took over (recomputed from the backup, nothing written).
+        // Done (now or before): what the migration takes over from the backup's [hypr], and
+        // whether the file still has it.
         st.done_at = mtime(&backup).or_else(|| Some("?".into()));
+        st.backup = Some(backup.display().to_string());
         if let Ok(out) = std::fs::read_to_string(&backup).map_err(|e| e.to_string()).and_then(|t| migrate(&t, "")) {
             (st.migrated, st.skipped, st.notes) = (out.now, out.skipped, out.notes);
         }
-        st.backup = Some(backup.display().to_string());
-        return st;
-    }
-    let res = (|| -> Result<Outcome, String> {
-        let text = crate::config::read(path)?;
-        if text.trim().is_empty() {
-            return Ok(Outcome::default());
-        }
-        let out = migrate(&text, &today())?;
-        if let Some(new) = &out.text {
-            write_new(&backup, &text)?;
-            if let Err(e) = crate::config::write(path, new) {
-                // Not migrated after all: the next start tries again.
-                let _ = std::fs::remove_file(&backup);
-                return Err(e);
-            }
-        }
-        Ok(out)
-    })();
-    match res {
-        Ok(out) => {
-            if !out.now.is_empty() {
-                eprintln!("luneod: luneo-wm config: took over {} from [hypr]", out.now.join(", "));
-                st.done_at = mtime(&backup);
-            }
-            st.migrated = out.now.clone();
-            (st.now, st.skipped, st.notes) = (out.now, out.skipped, out.notes);
-        }
-        Err(e) => {
-            eprintln!("luneod: luneo-wm config not migrated: {e}");
-            st.error = Some(e);
+        if let Ok(text) = crate::config::read(path) {
+            st.missing = !has_targets(&text) && migrate(&text, "").is_ok_and(|o| o.candidates > 0);
         }
     }
-    st.backup = backup.exists().then(|| backup.display().to_string());
     st
+}
+
+/// Whether the text has any of luneo-wm's four sections.
+fn has_targets(text: &str) -> bool {
+    toml::from_str::<Table>(text).is_ok_and(|t| ["output", "input", "look", "window_rule"].iter().any(|k| t.contains_key(*k)))
 }
 
 /// Writes a new file atomically (temp file + rename); a partial temp file is removed.

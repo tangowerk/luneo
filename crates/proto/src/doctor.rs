@@ -157,7 +157,7 @@ pub fn browser_off(daemon: Option<&serde_json::Value>) -> bool {
 pub fn wm_rollback_hint(err: &str) -> Option<String> {
     ["output", "input", "look", "window_rule"].iter().any(|k| err.contains(&format!("unknown field `{k}`"))).then(|| {
         "luneo.toml has luneo-wm sections this luneod doesn't know (older than W8): it runs on defaults. \
-Restore ~/.config/luneo/luneo.toml.pre-w8 (the file before the migration) or update luneo"
+Put the file from before the migration back: mv ~/.config/luneo/luneo.toml.pre-w8 ~/.config/luneo/luneo.toml (or update luneo)"
             .to_string()
     })
 }
@@ -173,6 +173,10 @@ pub fn wmconf_check(w: &serde_json::Value) -> (Level, String) {
             _ => lines.join(" "),
         };
         return (Level::Warn, format!("[hypr] not taken over: {e}"));
+    }
+    if w.get("missing").and_then(|m| m.as_bool()) == Some(true) {
+        let backup = w.get("backup").and_then(|b| b.as_str()).unwrap_or("luneo.toml.pre-w8");
+        return (Level::Warn, format!("luneo-wm settings missing; to take them over again: delete {backup} and restart luneod"));
     }
     let migrated = strs("migrated");
     let mut parts = Vec::new();
@@ -480,6 +484,8 @@ mod tests {
         let (l, d) = wmconf_check(&serde_json::json!({ "error": "bad" }));
         assert_eq!((l, d.as_str()), (Level::Warn, "[hypr] not taken over: bad"));
         assert_eq!(wmconf_check(&serde_json::json!({})).1, "nothing to take over from [hypr]");
+        let (l, d) = wmconf_check(&serde_json::json!({ "missing": true, "backup": "/home/user/.config/luneo/luneo.toml.pre-w8", "migrated": ["x"] }));
+        assert_eq!((l, d.as_str()), (Level::Warn, "luneo-wm settings missing; to take them over again: delete /home/user/.config/luneo/luneo.toml.pre-w8 and restart luneod"));
         assert!(wm_rollback_hint("TOML parse error at line 80, column 1\nunknown field `look`, expected one of `theme`, `hypr`").unwrap().contains("luneo.toml.pre-w8"));
         assert!(wm_rollback_hint("unknown field `bogus`").is_none());
     }

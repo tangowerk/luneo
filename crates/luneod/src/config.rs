@@ -1075,28 +1075,44 @@ fn hibernate_written(text: &str) -> [bool; 2] {
 /// Writes atomically (temp file + rename in the same directory). A symlink (dotfiles) is written
 /// through: the temp file goes next to its target, the link stays a link.
 pub fn write(path: &Path, text: &str) -> Result<(), String> {
-    let target = link_target(path);
+    let target = link_target(path)?;
+    let linked = target != path;
     let path = target.as_path();
     let dir = path.parent().ok_or("config path has no directory")?;
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    // Only the caller's own path gets its directory created, never a link target's.
+    if !linked {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
     let tmp = dir.join(format!(".{}.tmp", path.file_name().and_then(|n| n.to_str()).unwrap_or("luneo.toml")));
-    std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    let res = std::fs::write(&tmp, text)
+        .map_err(|e| format!("{}: {e}", tmp.display()))
+        .and_then(|()| std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display())));
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
 }
 
-/// The file a path finally names: symlinks followed (also a dangling one, whose target is
-/// created), anything else as it is.
-fn link_target(path: &Path) -> PathBuf {
+/// The file a path finally names: symlinks followed. A path that doesn't exist is itself; a
+/// dangling or cyclic symlink is an error (writing would create a file somewhere unexpected).
+fn link_target(path: &Path) -> Result<PathBuf, String> {
     let mut p = path.to_path_buf();
     for _ in 0..40 {
-        let Ok(meta) = std::fs::symlink_metadata(&p) else { break };
+        let meta = match std::fs::symlink_metadata(&p) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && p == path => return Ok(p),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(format!("{}: the symlink points to {}, which doesn't exist", path.display(), p.display()));
+            }
+            Err(e) => return Err(format!("{}: {e}", p.display())),
+        };
         if !meta.file_type().is_symlink() {
-            break;
+            return Ok(p);
         }
-        let Ok(to) = std::fs::read_link(&p) else { break };
+        let to = std::fs::read_link(&p).map_err(|e| format!("{}: {e}", p.display()))?;
         p = if to.is_absolute() { to } else { p.parent().map_or(to.clone(), |d| d.join(&to)) };
     }
-    p
+    Err(format!("{}: too many levels of symlinks", path.display()))
 }
 
 /// Sets (`Some`) or removes (`None`) the dotted `key` in `text`, keeping everything else.
@@ -1475,7 +1491,21 @@ mod tests {
         write(&link, "a = 2\n").unwrap();
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "still a link");
         assert_eq!(std::fs::read_to_string(&real).unwrap(), "a = 2\n");
-        assert!(std::fs::read_dir(dir.join("config")).unwrap().count() == 1, "no temp file next to the link");
+        assert!(!dir.join("config/.luneo.toml.tmp").exists() && !dir.join("dotfiles/.luneo.toml.tmp").exists(), "no temp file left");
+        // Dangling and cyclic links: an error, nothing created, the link stays.
+        let dangling = dir.join("config/dangling.toml");
+        std::os::unix::fs::symlink("../nowhere/x.toml", &dangling).unwrap();
+        assert!(write(&dangling, "c = 1\n").unwrap_err().contains("doesn't exist"));
+        assert!(!dir.join("nowhere").exists());
+        assert!(std::fs::symlink_metadata(&dangling).unwrap().file_type().is_symlink());
+        let (l1, l2) = (dir.join("config/l1.toml"), dir.join("config/l2.toml"));
+        std::os::unix::fs::symlink("l2.toml", &l1).unwrap();
+        std::os::unix::fs::symlink("l1.toml", &l2).unwrap();
+        assert!(write(&l1, "d = 1\n").unwrap_err().contains("too many levels"));
+        // A failed rename leaves no temp file: the target is a directory.
+        std::fs::create_dir_all(dir.join("isdir.toml/x")).unwrap();
+        assert!(write(&dir.join("isdir.toml"), "e = 1\n").is_err());
+        assert!(!dir.join(".isdir.toml.tmp").exists(), "temp file removed");
         // A plain file stays a plain file.
         let plain = dir.join("plain.toml");
         write(&plain, "b = 1\n").unwrap();
