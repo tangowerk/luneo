@@ -57,6 +57,8 @@ struct Row {
     st: St,
     group: usize,
     conflict: bool,
+    /// A Hyprland dispatcher luneo-wm has no counterpart for: the bind does nothing there.
+    unmapped: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -159,9 +161,11 @@ pub fn load(app: &mut App) {
     let user_norms: Vec<String> = user.iter().map(|u| norm_keys(&keys_of(u))).collect();
     let mut rows = Vec::new();
     let mut done: Vec<String> = Vec::new();
+    let on_wm = crate::wmc::on(app);
     let push = |rows: &mut Vec<Row>, b: &Table, st: St| {
         let keys = keys_of(b);
-        rows.push(Row { norm: norm_keys(&keys), group: group_of(&keys), keys, bind: b.clone(), st, conflict: false });
+        let unmapped = on_wm && crate::wmc::unmapped_dsp(b).is_some();
+        rows.push(Row { norm: norm_keys(&keys), group: group_of(&keys), keys, bind: b.clone(), st, conflict: false, unmapped });
     };
     for d in &defaults {
         let n = norm_keys(&keys_of(d));
@@ -758,6 +762,7 @@ pub fn state(app: &App) -> Json {
     json!({
         "binds": k.rows.len(),
         "changed": counts(app).0,
+        "unmapped": k.rows.iter().filter(|r| r.unmapped).map(|r| r.keys.clone()).collect::<Vec<_>>(),
         "conflicts": k.rows.iter().filter(|r| r.conflict).map(|r| r.keys.clone()).collect::<Vec<_>>(),
         "selected": sel,
         "form": k.form.as_ref().map(|f| json!({
@@ -886,6 +891,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                     let w = c.measure("off", sf);
                     c.text(right - w, cy, "off", sf, t.faint);
                     right -= w + 10.0;
+                } else if r.unmapped {
+                    let w = c.measure("not on luneo-wm", sf);
+                    c.text(right - w, cy, "not on luneo-wm", sf, t.warn);
+                    right -= w + 10.0;
                 } else if r.conflict {
                     let w = c.measure("⚠ same keys", sf);
                     c.text(right - w, cy, "⚠ same keys", sf, t.warn);
@@ -928,7 +937,11 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             };
             let sw = c.measure(s, mf);
             c.text(lx + lw - 20.0 - sw, dy + 24.0, s, mf, col);
-            if r.conflict {
+            if r.unmapped {
+                let m = "not available on luneo-wm";
+                let mw = c.measure(m, mf);
+                c.text(lx + lw - 20.0 - mw, dy + 50.0, m, mf, t.warn);
+            } else if r.conflict {
                 let m = "another bind uses the same keys";
                 let mw = c.measure(m, mf);
                 c.text(lx + lw - 20.0 - mw, dy + 50.0, m, mf, t.warn);

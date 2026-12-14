@@ -98,6 +98,8 @@ pub struct State {
     size: (i32, i32),
     /// Binds of Hyprland dispatchers luneo-wm has no counterpart for ("dsp (keys)"), for doctor.
     pub dropped: Vec<String>,
+    /// Entries of `dropped` already written to the log (once per bind, not at every re-sync).
+    dropped_logged: std::collections::HashSet<String>,
 }
 
 /// The longest a camera flight is assumed to take after a focus or map change (focus flies 0.55 s,
@@ -266,6 +268,17 @@ fn dsp_cmd(dsp: &str, args: Option<&toml::Value>) -> Option<Cmd> {
     })
 }
 
+/// "dsp (keys)" of a key bind on a Hyprland dispatcher luneo-wm has no counterpart for (the bind
+/// is dropped there); None for every other bind. Setup → Keys marks these rows.
+pub fn unmapped_dsp(b: &toml::Table) -> Option<String> {
+    if b.get("luneo").or(b.get("exec")).is_some() || b.get("mouse").and_then(toml::Value::as_bool) == Some(true) {
+        return None;
+    }
+    let d = b.get("dsp").and_then(toml::Value::as_str)?;
+    let keys = b.get("keys").and_then(toml::Value::as_str)?;
+    dsp_cmd(d, b.get("args")).is_none().then(|| format!("{d} ({keys})"))
+}
+
 /// XKB modifier bits as luneo_wm_v1 takes them.
 use luneo_wmconf::binds::{MOD_ALT as ALT, MOD_CTRL as CTRL, MOD_SHIFT as SHIFT, MOD_SUPER as SUPER};
 
@@ -405,13 +418,9 @@ fn sync_binds(app: &mut App) {
         let id = i as u32 + 1;
         match classify(b, &luneo, v2, v5) {
             None => {
-                // A dispatcher luneo-wm doesn't know yet (reported in the status).
-                let is_cmd = b.get("luneo").or(b.get("exec")).is_some();
-                if let (false, Some(d), Some(keys)) = (is_cmd, b.get("dsp").and_then(toml::Value::as_str), b.get("keys").and_then(toml::Value::as_str))
-                    && b.get("mouse").and_then(toml::Value::as_bool) != Some(true)
-                    && dsp_cmd(d, b.get("args")).is_none()
-                {
-                    dropped.push(format!("{d} ({keys})"));
+                // A dispatcher luneo-wm doesn't know yet (reported in the status, logged once).
+                if let Some(d) = unmapped_dsp(b) {
+                    dropped.push(d);
                 }
             }
             Some(Reg::Mouse { action, mods, button }) => {
@@ -451,6 +460,11 @@ fn sync_binds(app: &mut App) {
     app.core.wm.binds = next;
     app.core.wm.keys = next_keys;
     app.core.wm.lock_ok = lock_ok;
+    for d in &dropped {
+        if app.core.wm.dropped_logged.insert(d.clone()) {
+            eprintln!("luneod: luneo-wm has no counterpart for the bind {d}: not available on luneo-wm");
+        }
+    }
     app.core.wm.dropped = dropped;
     // A recording held by a bind that is gone now (keys or command changed) is discarded.
     crate::dictate::binds_synced(app);
@@ -896,6 +910,15 @@ mod tests {
         assert!(!flying(&st), "the window already has the focus");
         mark_focus_flight(&mut st, 4);
         assert!(flying(&st));
+    }
+
+    #[test]
+    fn unmapped_dispatchers_are_named() {
+        let t = |s: &str| s.parse::<toml::Table>().unwrap();
+        assert_eq!(unmapped_dsp(&t("keys = 'SUPER + P'\ndsp = 'window.pseudo'")).as_deref(), Some("window.pseudo (SUPER + P)"));
+        assert_eq!(unmapped_dsp(&t("keys = 'SUPER + Q'\ndsp = 'window.close'")), None, "mapped");
+        assert_eq!(unmapped_dsp(&t("keys = 'SUPER + R'\nluneo = 'panel'")), None, "a command, not a dispatcher");
+        assert_eq!(unmapped_dsp(&t("keys = 'SUPER + mouse:272'\ndsp = 'window.drag'\nmouse = true")), None, "pointer bind");
     }
 
     #[test]
