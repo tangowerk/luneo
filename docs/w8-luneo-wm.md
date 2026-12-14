@@ -166,6 +166,34 @@ scrolling (touchpads, trackpoints), not wheels, whose notches (v120) stay whole.
 - Test client: `cargo build --release -p luneo-wm --example game_client`, then
   `game_client lock|confine|none [inhibit]` in the guest prints every event it gets.
 
+### Activation, hold keys, maximize (A-07)
+
+- xdg-activation v1 (`activation.rs`): a token is valid for 20 s when luneod made it (privileged
+  check; no serial needed: launches, notification clicks) or when the client that has the keyboard
+  made it with a serial no older than the keyboard's last enter (a key or click in that client: a
+  link clicked in a terminal raises the browser). A valid activation focuses the window as
+  luneod's `focus_window` does (the camera flies to its island, the map lands on it); any other
+  marks the window urgent (`window_urgent`, v5; cleared when it gets the focus), the focus stays.
+  Tokens are used once. GTK 4's `present()` without a fresh input sends serial 0: invalid, urgent.
+- `bind_released` (v5): a binding flagged release (`set_bind_flags` bit 8, any client for its own
+  binds) remembers its key while held; the key's release sends `bind_released` (also after an
+  unbind, a lock or a VT switch). `test_key` sends pressed and released at once. luneo-wm's
+  real-key path is not reachable in the guest (wtype bypasses the key filter): hardware check.
+- Maximize: an xdg maximize request or `set_maximized` (v5) on a tile of a grid island makes it
+  fill the island's tiling area (the tile of a grid of one, same gaps) above the other tiles, with
+  the Maximized state in its configure; a focused tile of the same island comes above it. On an
+  islands layout or floating the request is answered with the current state; a maximized window
+  that floats or whose island leaves the grid loses the state; fullscreen covers it meanwhile.
+- `luneo-wm msg try-bind 'KEYS' [FLAGS]` binds for itself, presses and prints the binding events;
+  `msg maximize ID 0|1|2`; `msg state` shows `urgent`.
+
+Guest checks (2026-12-14): try-bind with flag 8 → pressed + released, without → pressed only.
+Two GTK 4 clients: a token minted (GdkAppLaunchContext) by the focused one after a click and used
+by the other → the other gets the focus (also across islands: flight 550 ms, 35 frames); minted
+while kitty has the keyboard → urgent, focus stays; focus clears urgent. Grid of three: msg
+maximize and a GTK title double-click fill 1590×890 (gaps 5), double-click again restores;
+islands layout ignores it; leaving the grid or floating clears it.
+
 ### `[look]`
 
 - `gap` / `gap_out`: grid islands only (tiles, `isles.rs` `Gaps`): `gap` between two tiles,
