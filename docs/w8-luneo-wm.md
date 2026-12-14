@@ -284,8 +284,8 @@ has the monitors and the keyboard layout):
 |---|---|
 | `[[hypr.monitor]]` output, mode, position, scale, vrr, disabled | `[[output]]` name, mode, position, scale, vrr, enabled (`[hypr.misc] vrr` for outputs without their own) |
 | `[hypr.input]` kb_layout/variant/options/model, repeat_rate/delay | `[input]` |
-| `[hypr.input]` natural_scroll, accel_profile (adaptive/flat; custom and "" skipped), sensitivity, left_handed | `[input]` natural_scroll, accel_profile, pointer_speed (clamped to -1 … 1), left_handed (C-11) |
-| `[hypr.input.touchpad]` tap-to-click, clickfinger_behavior, natural_scroll, disable_while_typing, scroll_factor | `[input]` tap, clickfinger, natural_scroll (the touchpad's value wins over input's, with a note when they differ), disable_while_typing, scroll_factor (clamped to 0.1 … 10) (C-11) |
+| `[hypr.input]` accel_profile (adaptive/flat; custom and "" skipped), sensitivity, left_handed | `[input]` accel_profile, pointer_speed (clamped to -1 … 1), left_handed (C-11) |
+| `[hypr.input.touchpad]` tap-to-click, clickfinger_behavior, natural_scroll, disable_while_typing, scroll_factor | `[input]` tap, clickfinger, natural_scroll, disable_while_typing, scroll_factor (clamped to 0.1 … 10) (C-11) |
 | `[hypr.general]` gaps_in, gaps_out | `[look]` gap (right + left of gaps_in, the distance of two neighbours), gap_out (the largest side); both clamped to 0 … 200 with a note |
 | `[hypr.decoration]` rounding, dim_modal, dim_strength | `[look]` |
 | `[hypr.motion]`, `[hypr.animations] enabled` | `[look]` fade (off when animations or the motion style are off), fade_ms (173 ms × the style's factor) |
@@ -296,7 +296,13 @@ has the monitors and the keyboard layout):
   default. Today that is `[hypr.input.touchpad] scroll_factor = 0.4` (luneo-wm: 1.0), so every
   config with a `[hypr]` table gets `[input] scroll_factor = 0.4` (label "…, luneo's Hyprland
   default") and touchpad scrolling feels the same in both sessions. A config without any `[hypr]`
-  is not migrated and keeps luneo-wm's 1.0. Bools may be true/false or 0/1. Hyprland's mouse
+  is not migrated and keeps luneo-wm's 1.0. Bools may be true/false or 0/1. luneo-wm has one
+  `natural_scroll` for touchpads and mice: it follows the touchpad's (Hyprland's mouse-only
+  `input.natural_scroll` is not taken over; a note when it differed). A config migrated before
+  C-11 doesn't get these keys (the one-shot already ran): luneo-wm's defaults apply, Setup →
+  luneo-wm → Input sets them. Deleting the backup to redo would also bring back everything removed
+  since, so doctor doesn't suggest it. luneo's default (0.4) alone never makes a file count as
+  "missing". Hyprland's mouse
   `input.scroll_factor`, `touchpad.drag_lock`, `middle_button_emulation`, `numlock_by_default`
   and other keys without a counterpart are reported as not taken over.
 - `[hypr]` lists are read as the Hyprland session reads them: a later `[[hypr.monitor]]` or
@@ -329,11 +335,8 @@ has the monitors and the keyboard layout):
   `backup`, `done_at`, `error`; after the first run recomputed from the backup) and `luneo doctor
   --all`, row "Config for luneo-wm": "N settings taken over from [hypr] on <date>; to redo it:
   delete …/luneo.toml.pre-w8 and restart luneod" plus what wasn't taken over (a warning only when
-  the migration failed; nothing is written then). A config migrated before the touchpad keys
-  existed (C-11): while the backup exists and `[input]` lacks a touchpad/pointer key a redo would
-  take over, the row warns "new settings can be taken over (input.tap, …): delete … and restart
-  luneod" (introspect `.wmconf.pending`); the redo adds only those keys. Deleting such a key
-  from `[input]` by hand brings the warning back; set it to the default value instead.
+  the migration failed; nothing is written then). `migrated` and the count name only what the
+  file still has.
 - Going back to a luneod older than W8: it doesn't know these sections and rejects the whole
   file (it then runs on defaults, journal "config invalid, using defaults: … unknown field
   `output`"). Put the file from before the migration back first:

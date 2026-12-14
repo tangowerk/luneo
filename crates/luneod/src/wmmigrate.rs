@@ -9,8 +9,8 @@
 //! redo it: delete the backup and restart luneod). `[hypr]` itself stays untouched. The report
 //! (what was taken over, what not and why) is in introspect `.wmconf` and `luneo doctor`
 //! ("Config for luneo-wm"). Touchpad/pointer keys take the value Hyprland ran with, luneo's
-//! Hyprland default included (touchpad scroll_factor 0.4); `pending` names those a redo would add
-//! to a config migrated before they existed (C-11).
+//! Hyprland default included (touchpad scroll_factor 0.4, C-11). Configs migrated before C-11 don't
+//! get them: luneo-wm's defaults apply, Setup → luneo-wm → Input sets them.
 
 use std::path::{Path, PathBuf};
 
@@ -22,16 +22,14 @@ use toml_edit::{DocumentMut, Item};
 /// What the last run found (introspect `.wmconf`).
 #[derive(Default, Debug, Clone, Serialize)]
 pub struct State {
-    /// What the migration took over (this start, or recomputed from the backup).
+    /// What the migration took over and the file still has (this start, or recomputed from the
+    /// backup and checked against the file).
     pub migrated: Vec<String>,
     /// When the migration ran (the backup's mtime, local time), None: not yet.
     pub done_at: Option<String>,
     /// The backup exists, but the file has none of the four sections while `[hypr]` has
     /// something for them (rolled back with cp, or removed by hand).
     pub missing: bool,
-    /// The backup exists and the file lacks `[input]` touchpad/pointer keys a redo would take over
-    /// (added to the migration after it ran, C-11): what a redo would add.
-    pub pending: Vec<String>,
     /// Taken over by this start.
     pub now: Vec<String>,
     /// Not taken over: (item, reason).
@@ -48,7 +46,6 @@ impl State {
             "migrated": self.migrated,
             "done_at": self.done_at,
             "missing": self.missing,
-            "pending": self.pending,
             "now": self.now,
             "skipped": self.skipped.iter().map(|(i, r)| json!({ "item": i, "reason": r })).collect::<Vec<_>>(),
             "notes": self.notes,
@@ -63,6 +60,8 @@ struct Item_ {
     key: String,
     label: String,
     write: Write,
+    /// From luneo's Hyprland defaults, not the user's `[hypr]` (doesn't count for `missing`).
+    by_default: bool,
 }
 
 enum Write {
@@ -78,6 +77,8 @@ pub struct Outcome {
     pub text: Option<String>,
     /// How many entries `[hypr]` had to take over (also the ones the target already had).
     pub candidates: usize,
+    /// Of those, the ones from the user's own `[hypr]` (not luneo's Hyprland defaults).
+    pub own: usize,
     pub now: Vec<String>,
     /// The target keys of `now` ("input.tap", "output:eDP-1", …).
     pub now_keys: Vec<String>,
@@ -202,7 +203,7 @@ fn outputs(hypr: &Table, items: &mut Vec<Item_>, skipped: &mut Vec<(String, Stri
         if !left.is_empty() {
             notes.push(format!("{label}: left out {} (no luneo-wm setting)", left.join(", ")));
         }
-        items.push(Item_ { key: format!("output:{name}"), label, write: Write::Output(t) });
+        items.push(Item_ { key: format!("output:{name}"), label, write: Write::Output(t), by_default: false });
     }
 }
 
@@ -210,11 +211,12 @@ const INPUT_STR: [&str; 4] = ["kb_layout", "kb_variant", "kb_options", "kb_model
 const INPUT_NUM: [&str; 2] = ["repeat_rate", "repeat_delay"];
 
 /// The touchpad and pointer keys of `[input]` (a-06) and where Hyprland keeps each, in
-/// priority order: `input.touchpad.natural_scroll` wins over `input.natural_scroll`.
+/// priority order. `input.natural_scroll` (mice only in Hyprland) is not taken over: luneo-wm's one
+/// natural_scroll follows the touchpad's.
 const POINTER: [(&str, &[&str]); 8] = [
     ("tap", &["touchpad.tap-to-click"]),
     ("clickfinger", &["touchpad.clickfinger_behavior"]),
-    ("natural_scroll", &["touchpad.natural_scroll", "natural_scroll"]),
+    ("natural_scroll", &["touchpad.natural_scroll"]),
     ("disable_while_typing", &["touchpad.disable_while_typing"]),
     ("scroll_factor", &["touchpad.scroll_factor"]),
     ("accel_profile", &["accel_profile"]),
@@ -285,18 +287,23 @@ fn pointer_value(key: &str, from: &str, v: &Value, notes: &mut Vec<String>) -> R
     }
 }
 
+/// luneo's Hyprland defaults' `[hypr.input]`.
+fn hypr_defaults_input() -> Option<&'static Table> {
+    crate::hyprconf::defaults().ok().and_then(|d| d.get("input")).and_then(Value::as_table)
+}
+
 fn input(hypr: &Table, items: &mut Vec<Item_>, skipped: &mut Vec<(String, String)>, notes: &mut Vec<String>) {
     let inp = hypr.get("input").and_then(Value::as_table);
     for (k, v) in inp.into_iter().flatten() {
         let label = format!("input.{k}");
         if let Some(&key) = INPUT_STR.iter().find(|x| **x == k) {
             match v.as_str() {
-                Some(s) => items.push(Item_ { key: label.clone(), label, write: Write::Key { section: "input", key, value: s.into() } }),
+                Some(s) => items.push(Item_ { key: label.clone(), label, write: Write::Key { section: "input", key, value: s.into() }, by_default: false }),
                 None => skipped.push((label, "not a string".into())),
             }
         } else if let Some(&key) = INPUT_NUM.iter().find(|x| **x == k) {
             match v.as_integer().filter(|i| *i >= 0) {
-                Some(i) => items.push(Item_ { key: label.clone(), label, write: Write::Key { section: "input", key, value: i.into() } }),
+                Some(i) => items.push(Item_ { key: label.clone(), label, write: Write::Key { section: "input", key, value: i.into() }, by_default: false }),
                 None => skipped.push((label, "not a whole number".into())),
             }
         } else if k == "touchpad" && v.is_table() {
@@ -306,6 +313,18 @@ fn input(hypr: &Table, items: &mut Vec<Item_>, skipped: &mut Vec<(String, String
                     skipped.push((format!("hypr.input.{path}"), "no luneo-wm setting yet".into()));
                 }
             }
+        } else if k == "natural_scroll" {
+            // Mice only in Hyprland; luneo-wm has one value for touchpads and mice, the touchpad's
+            // (the user's, luneo's Hyprland default, or Hyprland's off).
+            let p = "touchpad.natural_scroll";
+            let pad = at(inp, p).or_else(|| at(hypr_defaults_input(), p)).and_then(flag).unwrap_or(false);
+            match flag(v) {
+                Some(m) if m != pad => notes.push(format!(
+                    "input.natural_scroll: Hyprland had {m} for mice and {pad} for touchpads; luneo-wm uses one value for both, the touchpad's"
+                )),
+                Some(_) => {}
+                None => skipped.push((format!("hypr.{label}"), format!("unreadable value {}", tj(v)))),
+            }
         } else if !POINTER.iter().any(|(_, from)| from.contains(&k.as_str())) {
             skipped.push((format!("hypr.{label}"), input_unmapped(k).into()));
         }
@@ -313,7 +332,7 @@ fn input(hypr: &Table, items: &mut Vec<Item_>, skipped: &mut Vec<(String, String
     // The value Hyprland ran with: the user's, else luneo's Hyprland default (defaults.toml)
     // where that differs from luneo-wm's own default (touchpad scroll_factor 0.4), so both
     // sessions behave the same.
-    let defaults = crate::hyprconf::defaults().ok().and_then(|d| d.get("input")).and_then(Value::as_table);
+    let defaults = hypr_defaults_input();
     let wm_default = serde_json::to_value(luneo_wmconf::Input::default()).unwrap_or(Json::Null);
     for (key, from) in POINTER {
         let user = from.iter().find_map(|f| at(inp, f).map(|v| (*f, v)));
@@ -337,19 +356,12 @@ fn input(hypr: &Table, items: &mut Vec<Item_>, skipped: &mut Vec<(String, String
         if by_default && ej(&value) == wm_default[key] {
             continue;
         }
-        if key == "natural_scroll"
-            && let [a, b] = from
-            && let (Some(x), Some(y)) = (at(inp, a).and_then(flag), at(inp, b).and_then(flag))
-            && x != y
-        {
-            notes.push(format!("input.natural_scroll: Hyprland had {x} for touchpads and {y} for mice; luneo-wm uses one value for both, the touchpad's"));
-        }
         let label = if by_default {
             format!("input.{key} (from input.{path}, luneo's Hyprland default)")
         } else {
             format!("input.{key} (from input.{path})")
         };
-        items.push(Item_ { key: format!("input.{key}"), label, write: Write::Key { section: "input", key, value } });
+        items.push(Item_ { key: format!("input.{key}"), label, write: Write::Key { section: "input", key, value }, by_default });
     }
 }
 
@@ -357,7 +369,7 @@ fn look(hypr: &Table, items: &mut Vec<Item_>, skipped: &mut Vec<(String, String)
     let get = |sec: &str, k: &str| hypr.get(sec).and_then(|s| s.get(k));
     let mut push = |key: &'static str, from: &str, value: toml_edit::Value| {
         let label = format!("look.{key} (from {from})");
-        items.push(Item_ { key: format!("look.{key}"), label, write: Write::Key { section: "look", key, value } });
+        items.push(Item_ { key: format!("look.{key}"), label, write: Write::Key { section: "look", key, value }, by_default: false });
     };
     if let Some(v) = get("general", "gaps_in") {
         match sides(v) {
@@ -532,7 +544,7 @@ fn rules(hypr: &Table, items: &mut Vec<Item_>, skipped: &mut Vec<(String, String
         if !left.is_empty() {
             notes.push(format!("{label}: left out {}", left.join(", ")));
         }
-        items.push(Item_ { key: format!("window_rule:{name}"), label, write: Write::Rule(t) });
+        items.push(Item_ { key: format!("window_rule:{name}"), label, write: Write::Rule(t), by_default: false });
     }
 }
 
@@ -589,6 +601,7 @@ pub fn migrate(text: &str, today: &str) -> Result<Outcome, String> {
     }
 
     out.candidates = items.len();
+    out.own = items.iter().filter(|i| !i.by_default).count();
     let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
     // New tables get positions after every existing one: without them toml_edit renders them
     // between the elements of an array of tables that is split over the file.
@@ -710,24 +723,22 @@ pub fn run(path: &Path) -> State {
         // whether the file still has it.
         st.done_at = mtime(&backup).or_else(|| Some("?".into()));
         st.backup = Some(backup.display().to_string());
+        let text = crate::config::read(path).ok();
         if let Ok(out) = std::fs::read_to_string(&backup).map_err(|e| e.to_string()).and_then(|t| migrate(&t, "")) {
-            (st.migrated, st.skipped, st.notes) = (out.now, out.skipped, out.notes);
+            // Only what the file still has: entries removed since, and keys the mapping gained
+            // after the migration ran (C-11), aren't counted.
+            let doc = text.as_deref().and_then(|t| t.parse::<DocumentMut>().ok());
+            st.migrated = out.now_keys.iter().zip(out.now).filter(|(k, _)| doc.as_ref().is_some_and(|d| present(d, k))).map(|(_, l)| l).collect();
+            (st.skipped, st.notes) = (out.skipped, out.notes);
         }
-        if let Ok(text) = crate::config::read(path)
-            && let Ok(o) = migrate(&text, "")
+        if let Some(text) = &text
+            && let Ok(o) = migrate(text, "")
         {
-            st.missing = !has_targets(&text) && o.candidates > 0;
-            st.pending = pending(&o);
+            // luneo's Hyprland defaults alone (scroll_factor 0.4) don't make a file "missing".
+            st.missing = !has_targets(text) && o.own > 0;
         }
     }
     st
-}
-
-/// What a redo would add of the touchpad/pointer keys (the doctor row's hint for configs
-/// migrated before C-11).
-fn pending(o: &Outcome) -> Vec<String> {
-    let new = |k: &str| k.strip_prefix("input.").is_some_and(|k| POINTER.iter().any(|(p, _)| *p == k));
-    o.now_keys.iter().zip(&o.now).filter(|(k, _)| new(k)).map(|(_, l)| l.clone()).collect()
 }
 
 /// Whether the text has any of luneo-wm's four sections.
