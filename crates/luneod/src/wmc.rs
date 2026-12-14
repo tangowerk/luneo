@@ -526,16 +526,18 @@ pub fn neighbour(st: &State, id: u32, d: &str) -> Option<u32> {
     let (fx, fy) = center(me);
     let mut best = None;
     let mut bs = f64::INFINITY;
-    for w in st.windows.iter().filter(|w| w.id != id && w.island == me.island && !w.floating && !w.fullscreen) {
+    for w in st.windows.iter().filter(|w| w.id != id && w.island == me.island && !w.floating) {
         let (vx, vy) = (center(w).0 - fx, center(w).1 - fy);
         let along = vx * dx + vy * dy;
         let across = (vx * dy - vy * dx).abs();
         if along > 1.0 && along + across * 2.0 < bs {
             bs = along + across * 2.0;
-            best = Some(w.id);
+            best = Some(w);
         }
     }
-    best
+    // luneo-wm's toward() would pick a fullscreen window too: then no swap (its place is the
+    // screen, not a cell), rather than a different partner than luneo-wm's.
+    best.filter(|w| !w.fullscreen).map(|w| w.id)
 }
 
 /// The output whose camera shows world point (x, y).
@@ -694,7 +696,7 @@ mod tests {
         assert_eq!(neighbour(&st, 1, "u"), None);
         let mut st = st;
         st.windows[1].fullscreen = true;
-        assert_eq!(neighbour(&st, 1, "r"), Some(3), "a fullscreen window is no neighbour: the next one");
+        assert_eq!(neighbour(&st, 1, "r"), None, "the nearest one is fullscreen: no swap (as luneo-wm picks it)");
         assert_eq!(neighbour(&st, 2, "d"), None, "a fullscreen window doesn't swap");
     }
 
