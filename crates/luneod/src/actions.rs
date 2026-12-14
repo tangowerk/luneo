@@ -2766,11 +2766,16 @@ fn wm_swap(app: &mut App, p: WindowSwapParams, dry: bool) -> Result<Outcome, Err
     if w.is_some_and(|w| w.floating || w.island == 0) {
         return Err(failed(format!("{} floats: only island windows swap places", wm_label(app, focused))));
     }
+    // Like Hyprland: only a neighbour to trade with counts (luneo-wm would move a lone window into
+    // the empty cell, which has no clean inverse); nothing moved = an error, no journal step.
+    let Some(other) = crate::wmc::neighbour(st, focused, d) else {
+        return Err(failed(format!("{}: no window to swap with in that direction", wm_label(app, focused))));
+    };
     if !dry && let Some(wm) = &st.wm {
         wm.swap(d.into());
     }
     Ok(Outcome {
-        effect: format!("swap {} {}", wm_label(app, focused), p.direction.unwrap_or_default()),
+        effect: format!("swapped {} with {}", wm_label(app, focused), wm_label(app, other)),
         inverse: Some(call("window.swap", json!({ "address": format!("0x{focused:x}"), "direction": back }))),
         key: None,
         state: Json::Null,

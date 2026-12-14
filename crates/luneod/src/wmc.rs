@@ -510,6 +510,33 @@ pub fn island_name(st: &State, ws: &str) -> String {
     ws.parse::<u32>().ok().and_then(|n| st.islands.iter().find(|i| i.id == n)).map_or_else(|| ws.to_string(), |i| i.name.clone())
 }
 
+/// The island window `id` trades places with when it swaps in direction `d` (l r u d): the one
+/// luneo-wm picks (crates/wm isles.rs `toward`, here on the placed rectangles).
+pub fn neighbour(st: &State, id: u32, d: &str) -> Option<u32> {
+    let (dx, dy) = match d {
+        "l" => (-1.0, 0.0),
+        "r" => (1.0, 0.0),
+        "u" => (0.0, -1.0),
+        "d" => (0.0, 1.0),
+        _ => return None,
+    };
+    let center = |w: &Window| (w.place.0 as f64 + w.place.2 as f64 / 2.0, w.place.1 as f64 + w.place.3 as f64 / 2.0);
+    let me = st.windows.iter().find(|w| w.id == id && w.island != 0)?;
+    let (fx, fy) = center(me);
+    let mut best = None;
+    let mut bs = f64::INFINITY;
+    for w in st.windows.iter().filter(|w| w.id != id && w.island == me.island && !w.floating) {
+        let (vx, vy) = (center(w).0 - fx, center(w).1 - fy);
+        let along = vx * dx + vy * dy;
+        let across = (vx * dy - vy * dx).abs();
+        if along > 1.0 && along + across * 2.0 < bs {
+            bs = along + across * 2.0;
+            best = Some(w.id);
+        }
+    }
+    best
+}
+
 /// The output whose camera shows world point (x, y).
 pub fn output_at(st: &State, x: i64, y: i64) -> Option<String> {
     let inside = |c: &&(String, i32, i32, i32, i32)| {
@@ -654,6 +681,16 @@ mod tests {
         assert!(!fullscreen_on(&st, "C"));
         assert_eq!(output_at(&st, 2100, 10).as_deref(), Some("B"));
         assert_eq!(output_at(&st, 1000, 10), None);
+    }
+
+    #[test]
+    fn swap_neighbours() {
+        let w = |id, island, x, y| Window { id, island, place: (x, y, 100, 100), ..Default::default() };
+        let st = State { windows: vec![w(1, 1, 0, 0), w(2, 1, 200, 0), w(3, 1, 200, 300), w(4, 2, -300, 0)], ..Default::default() };
+        assert_eq!(neighbour(&st, 1, "r"), Some(2));
+        assert_eq!(neighbour(&st, 1, "l"), None, "another island's window doesn't count");
+        assert_eq!(neighbour(&st, 2, "d"), Some(3));
+        assert_eq!(neighbour(&st, 1, "u"), None);
     }
 
     #[test]
