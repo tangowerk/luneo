@@ -381,6 +381,8 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
             R::TestKey { mods, keysym, keycode } => {
                 crate::activation::by_user(wm, |wm| crate::input::test_key(wm, mods, keysym, keycode))
             }
+            // v7 (A-10): not yet (the global offers v6).
+            R::SetMinimized { .. } | R::SetWindowGeometry { .. } | R::QueryPointer | R::FocusWindowQuiet { .. } => {}
             R::Unbind { id } => {
                 if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {
                     c.binds.retain(|b| b.id != id);

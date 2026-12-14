@@ -247,6 +247,11 @@ impl Dispatch<LuneoWmV1, ()> for State {
                 *enabled != 0
             ),
             E::OutputRemoved { name } => format!("{{\"event\":\"output_removed\",\"name\":{}}}", esc(name)),
+            E::WindowFlags { id, flags } => format!("{{\"event\":\"window_flags\",\"id\":{id},\"flags\":{flags}}}"),
+            E::Pointer { output, x, y, world_x, world_y } => format!(
+                "{{\"event\":\"pointer\",\"output\":{},\"x\":{x},\"y\":{y},\"world_x\":{world_x},\"world_y\":{world_y}}}",
+                esc(output)
+            ),
             E::Done => String::new(),
         };
         match event {
@@ -319,6 +324,7 @@ impl Dispatch<LuneoWmV1, ()> for State {
                 st.outputs.push((name, description, modes, enabled != 0));
             }
             E::OutputRemoved { name } => st.outputs.retain(|o| o.0 != name),
+            E::WindowFlags { .. } | E::Pointer { .. } => {}
         }
         if st.watch && !line.is_empty() {
             st.batch.push(line);

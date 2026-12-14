@@ -15,7 +15,7 @@
     Windows and islands are named by ids luneo-wm assigns (never 0, never reused while it runs).
   </description>
 
-  <interface name="luneo_wm_v1" version="6">
+  <interface name="luneo_wm_v1" version="7">
     <request name="destroy" type="destructor"/>
 
     <request name="focus_window">
@@ -207,6 +207,50 @@
       <arg name="state" type="uint"/>
     </request>
 
+    <request name="set_minimized" since="7">
+      <description summary="hide a window, or bring it back (A-10)">
+        state: 0 restore, 1 minimize, 2 toggle. window 0: the focused one. A minimized window
+        leaves its island's layout (its cell stays free for it as far as possible) and is not
+        drawn; it keeps its island (window event) and its other states. Restored it takes the cell
+        it left (or the nearest free one), or its place above the island when it floated, without
+        taking the focus. focus_window, focus_window_quiet and an xdg-activation with a valid token
+        restore it too. xdg_toplevel.set_minimized from the client minimizes it the same way.
+        The focus leaves a minimized window as if it had closed.
+      </description>
+      <arg name="window" type="uint"/>
+      <arg name="state" type="uint"/>
+    </request>
+
+    <request name="set_window_geometry" since="7">
+      <description summary="move and size a floating window (A-10)">
+        x, y: the window's top-left in the world (logical px, as window_place reports it);
+        width, height: its size (0 or less: the size stays). Only floating windows (not
+        fullscreen); for any other window the request is ignored and logged. window 0: the
+        focused one. A minimized floating window takes the place when it is restored.
+      </description>
+      <arg name="window" type="uint"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </request>
+
+    <request name="query_pointer" since="7">
+      <description summary="ask once where the pointer is (A-10)">
+        luneo-wm answers with one pointer event, followed by done, to this client only. There is
+        no stream of pointer positions (no cost while nothing asks).
+      </description>
+    </request>
+
+    <request name="focus_window_quiet" since="7">
+      <description summary="focus a window for an agent, not for the person (A-10)">
+        As focus_window, but it doesn't count as the person's move: xdg-activation tokens made
+        before it stay good. The camera doesn't move when an output shows the window already
+        (it flies as focus_window does when no output shows it).
+      </description>
+      <arg name="window" type="uint"/>
+    </request>
+
     <event name="island">
       <description summary="an island appeared, was renamed or moved in the world order"/>
       <arg name="id" type="uint"/>
@@ -323,6 +367,29 @@
     <event name="output_removed" since="6">
       <description summary="an output was unplugged (B-06)"/>
       <arg name="name" type="string"/>
+    </event>
+
+    <event name="window_flags" since="7">
+      <description summary="a window's states as bits, sent after its window event (A-10)">
+        flags: 1 floating, 2 fullscreen, 4 maximized, 8 minimized; later versions may add bits.
+        Comes with every window event to v7 clients (window_state and window_urgent still come
+        too).
+      </description>
+      <arg name="id" type="uint"/>
+      <arg name="flags" type="uint"/>
+    </event>
+
+    <event name="pointer" since="7">
+      <description summary="where the pointer is: the answer to query_pointer (A-10)">
+        output: the output the pointer is on (connector). x, y: the pointer in the screen layout
+        (logical px; outputs where their [[output]] position puts them, as wl_output reports
+        them). world_x, world_y: the world point under the pointer (on the map too).
+      </description>
+      <arg name="output" type="string"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="world_x" type="int"/>
+      <arg name="world_y" type="int"/>
     </event>
 
     <event name="done">
