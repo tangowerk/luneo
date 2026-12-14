@@ -237,6 +237,16 @@ impl Island {
         Some(Rect { x: (x - group / 2.0).floor(), y: (y - h / 2.0).floor(), w, h })
     }
 
+    /// A maximized window's rectangle in the world: the whole area the grid's tiles share.
+    pub fn max_rect(&self, win: u32) -> Option<Rect> {
+        if !self.grid || self.cell(win).is_none() {
+            return None;
+        }
+        // The one tile of a grid of one: the same edges and rounding as a lone window's.
+        let t = grid_tile(0, 1, self.grid_area(), self.gaps.inner);
+        Some(Rect { x: t.x + self.origin.0, y: t.y + self.origin.1, ..t })
+    }
+
     /// Where the camera looks when this window has the focus: the middle of the window and its column.
     pub fn focus_point(&self, win: u32, dims: (i32, i32)) -> Option<(f64, f64)> {
         if self.grid {
@@ -425,6 +435,10 @@ impl Isles {
 
     pub fn rect(&self, win: u32) -> Option<Rect> {
         self.island_of(win)?.rect(win, self.dims)
+    }
+
+    pub fn max_rect(&self, win: u32) -> Option<Rect> {
+        self.island_of(win)?.max_rect(win)
     }
 
     pub fn focus_point(&self, win: u32) -> Option<(f64, f64)> {
@@ -792,6 +806,28 @@ mod tests {
         let first = grid_tile(0, 5, a, 12.0);
         assert!(last.w >= first.w, "{first:?} {last:?}");
         assert_eq!(cols * rows >= 5, true);
+    }
+
+    #[test]
+    fn a_maximized_window_covers_every_tile_of_its_grid() {
+        let mut s = Isles::default();
+        let a = s.create("a");
+        for w in 1..=4 {
+            s.add(a, w);
+        }
+        s.gaps = Gaps { inner: 10.0, outer: 20.0 };
+        s.layout((800, 600), (1600, 900), 900.0);
+        assert_eq!(s.max_rect(1), None, "islands layout: no maximize");
+        s.set_grid(a, true);
+        s.layout((800, 600), (1600, 900), 900.0);
+        let m = s.max_rect(2).unwrap();
+        for w in 1..=4 {
+            let t = s.rect(w).unwrap();
+            assert!(m.x <= t.x && m.y <= t.y && m.x + m.w >= t.x + t.w && m.y + m.h >= t.y + t.h, "{m:?} ⊇ {t:?}");
+        }
+        // Inside the outer gap, like a lone tile.
+        let o = s.island(a).unwrap().origin;
+        assert_eq!((m.x - o.0, m.w), (-800.0 + 20.0, 1600.0 - 40.0));
     }
 
     #[test]

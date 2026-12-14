@@ -307,7 +307,10 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                 wm.set_layout(id, &layout);
             }
             R::TestMods { mods } => wm.test_mods = mods,
-            R::SetMaximized { .. } => {} // A-07 implements it
+            R::SetMaximized { window, state } => {
+                let id = if window == 0 { wm.focused.unwrap_or(0) } else { window };
+                wm.set_maximized(id, state);
+            }
             R::DisableOutput { .. } => {} // a-08 implements it
             R::BindButton { id, mods, button, action } => {
                 let kind = match action.as_str() {

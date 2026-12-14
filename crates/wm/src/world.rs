@@ -26,6 +26,9 @@ pub struct Win {
     pub fullscreen: bool,
     /// Asked for fullscreen before its first commit.
     pub want_fullscreen: bool,
+    /// Fills its grid island's tiling area, above the island's tiles (A-07; only on a grid
+    /// island, never floating: relayout clears it elsewhere).
+    pub maximized: bool,
     /// Where the camera looks at a fullscreen floating window (an island window uses its cell's).
     pub fs_at: Option<(f64, f64)>,
     /// Where and how big it was before it went fullscreen (world).
@@ -113,6 +116,15 @@ impl Wm {
         let look = &self.conf.cur.look;
         self.isles.gaps = crate::isles::Gaps { inner: look.gap as f64, outer: look.gap_out as f64 };
         self.isles.layout(dims, view, sea);
+        // Maximized means a grid tile: a window that floats or left the grid loses it.
+        for i in 0..self.wins.len() {
+            let w = &self.wins[i];
+            if w.maximized && w.placed && !self.may_maximize(w) {
+                let id = w.id;
+                self.wins[i].maximized = false;
+                self.windows_dirty.insert(id);
+            }
+        }
         for w in &self.wins {
             if !w.placed || self.held == Some(w.id) {
                 continue;
@@ -124,10 +136,12 @@ impl Wm {
             } else if w.floating {
                 (self.float_loc(w), w.float_size, false)
             } else {
-                let Some(r) = self.isles.rect(w.id) else { continue };
-                (Point::from((r.x as i32, r.y as i32)), Some((r.w as i32, r.h as i32)), true)
+                let maxed = if w.maximized { self.isles.max_rect(w.id) } else { None };
+                let Some(r) = maxed.or_else(|| self.isles.rect(w.id)) else { continue };
+                (Point::from((r.x as i32, r.y as i32)), Some((r.w as i32, r.h as i32)), maxed.is_none())
             };
             let fullscreen = w.fullscreen;
+            let maximized = w.maximized && !w.fullscreen;
             toplevel.with_pending_state(|s| {
                 if let Some((w, h)) = size {
                     s.size = Some((w, h).into());
@@ -148,6 +162,11 @@ impl Wm {
                     s.states.set(xdg_toplevel::State::Fullscreen);
                 } else {
                     s.states.unset(xdg_toplevel::State::Fullscreen);
+                }
+                if maximized {
+                    s.states.set(xdg_toplevel::State::Maximized);
+                } else {
+                    s.states.unset(xdg_toplevel::State::Maximized);
                 }
             });
             if toplevel.is_initial_configure_sent() {
@@ -259,6 +278,22 @@ impl Wm {
                 self.space.raise_element(&e, false);
             }
         }
+        // A maximized window lies above its island's tiles, unless another of them has the focus.
+        let focused_island = focused.and_then(|id| self.isles.island_of(id)).map(|i| i.id);
+        let maxed: Vec<Window> = self
+            .wins
+            .iter()
+            .filter(|w| w.maximized && w.placed && !w.fullscreen && !w.floating)
+            .filter(|w| {
+                focused == Some(w.id)
+                    || focused_island != self.isles.island_of(w.id).map(|i| i.id)
+                    || focused.and_then(|id| self.win(id)).is_some_and(|f| f.floating)
+            })
+            .map(|w| w.window.clone())
+            .collect();
+        for m in maxed {
+            self.space.raise_element(&m, false);
+        }
         let active_fs = focused.and_then(|id| self.win(id)).filter(|w| w.fullscreen).map(|w| w.window.clone());
         let floats: Vec<Window> = self
             .wins
@@ -354,6 +389,32 @@ impl Wm {
         if let Some(v) = self.focus_view() {
             self.fly(v, camera::HOP);
         }
+    }
+
+    /// Whether a window may be maximized: a tile of a grid island (not floating).
+    fn may_maximize(&self, w: &Win) -> bool {
+        !w.floating && self.isles.island_of(w.id).is_some_and(|i| i.grid && i.cell(w.id).is_some())
+    }
+
+    /// Maximized on (1), off (0) or toggled (2): on a grid island the window fills the island's
+    /// tiling area above the other tiles (Hyprland's fullscreen 1); elsewhere nothing changes.
+    /// Returns whether the state changed (a configure with it is on its way then).
+    pub fn set_maximized(&mut self, id: u32, state: u32) -> bool {
+        let Some(w) = self.win(id).filter(|w| w.placed) else { return false };
+        let on = match state {
+            0 => false,
+            1 => true,
+            _ => !w.maximized,
+        };
+        if w.maximized == on || (on && !self.may_maximize(w)) {
+            return false;
+        }
+        if let Some(w) = self.wins.iter_mut().find(|w| w.id == id) {
+            w.maximized = on;
+        }
+        self.windows_dirty.insert(id);
+        self.relayout();
+        true
     }
 
     /// Fullscreen on (1), off (0) or toggled (2): the window covers the output where the camera

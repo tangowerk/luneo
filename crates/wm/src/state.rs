@@ -534,6 +534,7 @@ impl XdgShellHandler for Wm {
             float_size: None,
             fullscreen: false,
             want_fullscreen: false,
+            maximized: false,
             fs_at: None,
             before_fs: None,
             size: (0, 0),
@@ -636,10 +637,21 @@ impl XdgShellHandler for Wm {
         }
     }
 
-    // Island windows have their size: maximize answers with the current state, and never before
-    // the window's first commit (the initial configure comes then).
+    // A window on a grid island fills the island's tiling area (A-07); elsewhere island windows
+    // have their size. Either way the answer carries the state, never before the window's first
+    // commit (the initial configure comes then).
     fn maximize_request(&mut self, surface: ToplevelSurface) {
-        if surface.is_initial_configure_sent() {
+        let id = self.wins.iter().find(|w| w.window.toplevel() == Some(&surface)).map(|w| w.id);
+        let changed = id.is_some_and(|id| self.set_maximized(id, 1));
+        if !changed && surface.is_initial_configure_sent() {
+            surface.send_configure();
+        }
+    }
+
+    fn unmaximize_request(&mut self, surface: ToplevelSurface) {
+        let id = self.wins.iter().find(|w| w.window.toplevel() == Some(&surface)).map(|w| w.id);
+        let changed = id.is_some_and(|id| self.set_maximized(id, 0));
+        if !changed && surface.is_initial_configure_sent() {
             surface.send_configure();
         }
     }
