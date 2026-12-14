@@ -217,6 +217,15 @@ struct ActiveTags {
 /// `terminal`). Sent as key states without a window target, so layer surfaces get them too; the
 /// release comes 50 ms later (send_shortcut sometimes leaves a key stuck).
 pub fn universal(app: &mut App, what: &str) -> Result<String, String> {
+    if crate::wmc::on(app) {
+        // luneo-wm has no tags: a terminal is a window whose app id says so (launch::is_terminal).
+        let st = &app.core.wm;
+        let terminal = st.windows.iter().find(|w| w.id == st.focus.0).is_some_and(|w| crate::launch::is_terminal(&w.app_id));
+        let (key, mods) = universal_keys(what, terminal)?;
+        let combo = format!("{}+{}", mods.to_lowercase().replace(' ', "+"), key.to_lowercase());
+        crate::capture::control::press_combo(app, &combo)?;
+        return Ok(format!("{what}: {} {key}", mods.replace(' ', "+")));
+    }
     let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
     let terminal = h
         .query::<ActiveTags>("activewindow")
@@ -224,14 +233,7 @@ pub fn universal(app: &mut App, what: &str) -> Result<String, String> {
         .tags
         .iter()
         .any(|t| t.trim_end_matches('*') == "terminal");
-    let (key, term_shift) = match what {
-        "copy" => ("C", true),
-        "paste" => ("V", true),
-        "cut" => ("X", false),
-        "all" => ("A", false),
-        _ => return Err(format!("what must be copy, paste, cut or all, not {what:?}")),
-    };
-    let mods = if terminal && term_shift { "CTRL SHIFT" } else { "CTRL" };
+    let (key, mods) = universal_keys(what, terminal)?;
     let state = |s: &str| format!("hl.dsp.send_key_state({{ mods = {}, key = {}, state = {} }})", lua_str(mods), lua_str(key), lua_str(s));
     h.dispatch(&state("down"))?;
     let up = state("up");
@@ -244,6 +246,32 @@ pub fn universal(app: &mut App, what: &str) -> Result<String, String> {
         TimeoutAction::Drop
     });
     Ok(format!("{what}: {} {key}", mods.replace(' ', "+")))
+}
+
+/// The key and modifiers (Hyprland spelling) a universal copy/paste/cut/all sends.
+fn universal_keys(what: &str, terminal: bool) -> Result<(&'static str, &'static str), String> {
+    let (key, term_shift) = match what {
+        "copy" => ("C", true),
+        "paste" => ("V", true),
+        "cut" => ("X", false),
+        "all" => ("A", false),
+        _ => return Err(format!("what must be copy, paste, cut or all, not {what:?}")),
+    };
+    Ok((key, if terminal && term_shift { "CTRL SHIFT" } else { "CTRL" }))
+}
+
+#[cfg(test)]
+mod universal_tests {
+    use super::universal_keys;
+
+    #[test]
+    fn terminals_take_ctrl_shift_for_copy_and_paste_only() {
+        assert_eq!(universal_keys("copy", true), Ok(("C", "CTRL SHIFT")));
+        assert_eq!(universal_keys("paste", false), Ok(("V", "CTRL")));
+        assert_eq!(universal_keys("cut", true), Ok(("X", "CTRL")));
+        assert_eq!(universal_keys("all", true), Ok(("A", "CTRL")));
+        assert!(universal_keys("zoom", false).is_err());
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
