@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::os::fd::{AsFd, AsRawFd};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use calloop::generic::Generic;
@@ -235,7 +235,7 @@ fn text_line(l: &str) -> String {
 }
 
 fn render_pdf(path: &std::path::Path, seq: u64) -> Result<Doc, String> {
-    let info = Command::new("pdfinfo").arg(path).stderr(Stdio::null()).output().map_err(|_| "pdftoppm/pdfinfo (poppler) is not installed".to_string())?;
+    let info = crate::spawn::command("pdfinfo").arg(path).stderr(Stdio::null()).output().map_err(|_| "pdftoppm/pdfinfo (poppler) is not installed".to_string())?;
     let total: u32 = String::from_utf8_lossy(&info.stdout)
         .lines()
         .find_map(|l| l.strip_prefix("Pages:").and_then(|n| n.trim().parse().ok()))
@@ -244,7 +244,7 @@ fn render_pdf(path: &std::path::Path, seq: u64) -> Result<Doc, String> {
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let prefix = dir.join("page");
     let last = total.clamp(1, MAX_PAGES);
-    let ok = Command::new("pdftoppm")
+    let ok = crate::spawn::command("pdftoppm")
         .args(["-png", "-scale-to", &PAGE_PX.to_string(), "-f", "1", "-l", &last.to_string()])
         .arg(path)
         .arg(&prefix)
@@ -296,7 +296,7 @@ fn doc_move(app: &mut App, k: Keysym) -> bool {
 
 /// Duration, picture size and whether there is sound (ffprobe; a local file, a few ms).
 fn probe(v: &mut Viewer, p: &std::path::Path) {
-    let out = Command::new("ffprobe")
+    let out = crate::spawn::command("ffprobe")
         .args(["-v", "error", "-show_entries", "stream=codec_type,width,height:format=duration", "-of", "json"])
         .arg(p)
         .stdin(Stdio::null())
@@ -349,7 +349,7 @@ fn start(app: &mut App, from: f64) {
     let Some(path) = v.path.clone() else { return };
     let video = v.kind == "video" && v.src.is_some();
     let size = frame_size(v);
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = crate::spawn::command("ffmpeg");
     cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-ss", &format!("{from:.2}"), "-re", "-i"]).arg(&path);
     if video {
         cmd.args(["-map", "0:v:0", "-vf", &format!("scale={}:{},format=rgba", size.0, size.1), "-f", "rawvideo", "pipe:1"]);

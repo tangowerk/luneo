@@ -12,7 +12,7 @@
 //! it is served: Enter then plays at once, or as soon as YouTube serves it.
 
 use std::collections::{HashMap, HashSet};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use calloop::RegistrationToken;
@@ -182,7 +182,7 @@ pub fn parse(json: &str) -> Result<Vec<Track>, String> {
 }
 
 fn search_blocking(q: &str) -> Result<Vec<Track>, String> {
-    let out = Command::new("yt-dlp")
+    let out = crate::spawn::command("yt-dlp")
         .args(["--flat-playlist", "-J", "--no-warnings", "--ignore-config"])
         .arg(format!("ytsearch{RESULTS}:{q}"))
         .stdin(Stdio::null())
@@ -298,7 +298,7 @@ fn resolve_sender(app: &mut App) -> Option<Sender<Resolved>> {
 }
 
 fn resolve_blocking(url: &str) -> Result<Stream, String> {
-    let out = Command::new("yt-dlp")
+    let out = crate::spawn::command("yt-dlp")
         .args(["--ignore-config", "--no-warnings", "--no-playlist", "-f", "bestaudio/best", "-J"])
         .arg(url)
         .stdin(Stdio::null())

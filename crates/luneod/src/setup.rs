@@ -1331,7 +1331,7 @@ fn open_editor(app: &mut App, idx: usize) {
 }
 
 fn font_families() -> Vec<String> {
-    let out = std::process::Command::new("fc-list").args([":", "family"]).output();
+    let out = crate::spawn::command("fc-list").args([":", "family"]).output();
     let mut v: Vec<String> = out
         .map(|o| String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| l.split(',').next()).map(str::to_string).collect())
         .unwrap_or_default();

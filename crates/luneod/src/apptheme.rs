@@ -534,7 +534,7 @@ fn gtk(app: &mut App, p: &Palette) {
     // `gtk_orig`: color-scheme|gtk-theme|accent-color as gsettings prints them).
     if !applied().contains_key("gtk_orig") {
         let get = |k: &str| {
-            std::process::Command::new("gsettings")
+            crate::spawn::command("gsettings")
                 .args(["get", "org.gnome.desktop.interface", k])
                 .output()
                 .ok()
@@ -680,7 +680,7 @@ fn hook(app: &mut App, rel: &str, text: &str, vars: &BTreeMap<String, String>, p
         // Only a running tmux server, and only one that sources luneo's file.
         "tmux.conf" if ps.iter().any(|p| p.comm == "tmux: server") => {
             let path = out_dir().join(rel);
-            let ok = std::process::Command::new("tmux")
+            let ok = crate::spawn::command("tmux")
                 .args(["source-file", "-q"])
                 .arg(&path)
                 .stdin(std::process::Stdio::null())

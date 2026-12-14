@@ -319,7 +319,7 @@ fn arg(v: &str) -> Result<&str, String> {
 }
 
 fn journal(args: &Json) -> Result<String, String> {
-    let mut cmd = Command::new("journalctl");
+    let mut cmd = crate::spawn::command("journalctl");
     cmd.args(["--no-pager", "-q", "-o", "short-iso"]);
     let system = args["system"].as_bool() == Some(true);
     if !system {
@@ -347,7 +347,7 @@ fn journal(args: &Json) -> Result<String, String> {
 
 fn cores(args: &Json) -> Result<String, String> {
     if let Some(pid) = args["pid"].as_u64() {
-        let text = run(Command::new("coredumpctl").args(["info", "--no-pager", &pid.to_string()]))?;
+        let text = run(crate::spawn::command("coredumpctl").args(["info", "--no-pager", &pid.to_string()]))?;
         // The crashing thread's stack comes first; other threads follow at length.
         let mut out = Vec::new();
         let mut threads = 0;
@@ -364,7 +364,7 @@ fn cores(args: &Json) -> Result<String, String> {
         return Ok(out.join("\n"));
     }
     let since = args["since"].as_str().unwrap_or("-1day");
-    let text = run(Command::new("coredumpctl").args(["list", "--no-pager", "--no-legend", &format!("--since={}", arg(since)?)]))
+    let text = run(crate::spawn::command("coredumpctl").args(["list", "--no-pager", "--no-legend", &format!("--since={}", arg(since)?)]))
         .unwrap_or_default();
     // coredumpctl pads its columns widely.
     let text: Vec<String> = text.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).collect();
@@ -406,7 +406,7 @@ fn health() -> String {
     }
     s.push_str(&format!("Disks: {}\n", disks()));
     let failed = |user: bool| {
-        let mut c = Command::new("systemctl");
+        let mut c = crate::spawn::command("systemctl");
         if user {
             c.arg("--user");
         }

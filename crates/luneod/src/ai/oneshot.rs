@@ -2,7 +2,7 @@
 //! digests, B-060). Runs on its own thread; the answer comes back to the loop.
 
 use std::os::unix::process::CommandExt;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use calloop::channel::{Event, channel};
 
@@ -76,7 +76,7 @@ pub fn ask_with(
 
 /// Claude Code (`claude -p`, the user's own login): no tools, no settings, no MCP.
 fn claude_code(p: &crate::config::ProviderCfg, system: &str, prompt: &str) -> Result<String, String> {
-    let mut cmd = Command::new(super::claude::find_command(p.command.as_deref().unwrap_or("claude")));
+    let mut cmd = crate::spawn::command(super::claude::find_command(p.command.as_deref().unwrap_or("claude")));
     cmd.args(["-p", "--output-format", "text", "--model", &p.model])
         .args(["--setting-sources", "", "--strict-mcp-config", "--tools", ""])
         .args(["--system-prompt", system])

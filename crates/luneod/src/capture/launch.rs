@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -407,7 +407,7 @@ fn exec(app: &mut App, a: Args, reply: Reply) {
     let mut argv = vec![cmd.clone()];
     argv.extend(a.args.iter().cloned());
     let argv = crate::spawn::session_argv(&argv);
-    let mut c = Command::new(&argv[0]);
+    let mut c = crate::spawn::command(&argv[0]);
     c.args(&argv[1..]).envs(&a.env).stdin(Stdio::null()).stdout(Stdio::from(file)).stderr(Stdio::from(err));
     if let Some(d) = &cwd {
         c.current_dir(d);
@@ -669,7 +669,7 @@ pub fn after_launch(app: &mut App, before: HashSet<String>, state: &Json, effect
 /// Whether an app scope luneo started for desktop id `unit_id` still runs
 /// (`app-luneo-<id>-….scope`, see `spawn::scoped`). Unknown (no systemctl) counts as running.
 fn app_scope_running(unit_id: &str) -> bool {
-    let out = Command::new("systemctl")
+    let out = crate::spawn::command("systemctl")
         .args(["--user", "list-units", "--plain", "--no-legend", "--state=active,activating"])
         .arg(format!("app-luneo-{unit_id}-*"))
         .stdin(Stdio::null())

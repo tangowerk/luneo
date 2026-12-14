@@ -559,7 +559,7 @@ pub fn exec_app(app: &App, cmd: &str, id: Option<&str>) -> Result<(), String> {
         return h.dispatch(&format!("hl.dsp.exec_cmd({})", hypr::lua_str(cmd)));
     }
     // `&` detaches; the shell exits at once and is reaped here.
-    std::process::Command::new("sh")
+    crate::spawn::command("sh")
         .arg("-c")
         .arg(format!("{cmd} &"))
         .stdin(std::process::Stdio::null())

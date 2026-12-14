@@ -52,7 +52,7 @@ fn program() -> String {
 }
 
 fn read() -> Info {
-    let out = std::process::Command::new(program()).arg("show").output();
+    let out = crate::spawn::command(program()).arg("show").output();
     let Ok(o) = out else { return Info { error: Some("timedatectl is missing".into()), ..Default::default() } };
     if !o.status.success() {
         let e = String::from_utf8_lossy(&o.stderr).trim().to_string();
@@ -64,7 +64,7 @@ fn read() -> Info {
 }
 
 fn zones() -> Vec<String> {
-    let out = std::process::Command::new(program()).arg("list-timezones").output();
+    let out = crate::spawn::command(program()).arg("list-timezones").output();
     out.map(|o| String::from_utf8_lossy(&o.stdout).lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect()).unwrap_or_default()
 }
 

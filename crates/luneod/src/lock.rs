@@ -13,7 +13,7 @@
 use std::cell::RefCell;
 use std::io::{BufRead, BufReader};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -188,13 +188,13 @@ fn spawn(app: &mut App) -> Result<(), String> {
     argv.extend(saver_args(app));
     // Own scope: survives a luneod restart (the unit's cgroup would be killed with us).
     let mut cmd = if has_systemd_run() {
-        let mut c = Command::new("systemd-run");
+        let mut c = crate::spawn::command("systemd-run");
         c.args(&crate::spawn::systemd_run_scope()[1..]);
         c.args(["--slice=session-graphical.slice", "--"]);
         c.args(&argv);
         c
     } else {
-        let mut c = Command::new(&argv[0]);
+        let mut c = crate::spawn::command(&argv[0]);
         c.args(&argv[1..]);
         c
     };

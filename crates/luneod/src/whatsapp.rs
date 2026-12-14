@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::os::fd::{AsFd, AsRawFd};
 use std::path::PathBuf;
-use std::process::{ChildStdin, Command, Stdio};
+use std::process::{ChildStdin, Stdio};
 use std::time::{Duration, Instant};
 
 use calloop::generic::Generic;
@@ -225,7 +225,7 @@ pub fn sync(app: &mut App) {
 }
 
 fn spawn(app: &mut App) -> Result<(), String> {
-    let mut cmd = Command::new(binary());
+    let mut cmd = crate::spawn::command(binary());
     if crate::guest() {
         // A guest shares HOME with the user: never open the real account there.
         // LUNEO_WA_DEMO_UNLINKED: the demo starts unlinked, to test the Setup page's linking.

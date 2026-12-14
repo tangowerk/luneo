@@ -15,7 +15,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::os::fd::{AsFd, BorrowedFd, RawFd};
-use std::process::{Command, Stdio};
+use std::process::{Stdio};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -493,7 +493,7 @@ fn spawn(app: &mut App, req: &Request) -> Result<u32, String> {
         "output": output,
     })
     .to_string();
-    let mut cmd = Command::new(&argv[0]);
+    let mut cmd = crate::spawn::command(&argv[0]);
     // The result is the exit code (0 = authenticated); stdout is not needed.
     cmd.args(&argv[1..]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::inherit());
     // SAFETY: only async-signal-safe calls between fork and exec.

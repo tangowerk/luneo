@@ -162,7 +162,7 @@ mod tests {
 
     #[test]
     fn leaf_cwd_follows_newest_child() {
-        let mut child = std::process::Command::new("sh").arg("-c").arg("cd /tmp && sleep 5").spawn().unwrap();
+        let mut child = crate::spawn::command("sh").arg("-c").arg("cd /tmp && sleep 5").spawn().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(200));
         let d = leaf_cwd(std::process::id() as i64);
         child.kill().ok();

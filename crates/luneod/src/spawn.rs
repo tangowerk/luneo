@@ -24,7 +24,7 @@ pub fn has(bin: &str) -> bool {
 /// fakeroot → `faked`) could then not end it with TERM, the helper stayed in luneod.service's
 /// cgroup and held every luneod stop for 90 s (2026-12-14).
 pub fn command(prog: impl AsRef<std::ffi::OsStr>) -> Command {
-    let mut c = Command::new(prog);
+    let mut c = Command::new(prog); // raw: the one place (see no_raw_commands)
     unmask(&mut c);
     c
 }
@@ -72,7 +72,7 @@ pub fn systemd_run_expand_flag() -> bool {
     use std::sync::OnceLock;
     static HAS: OnceLock<bool> = OnceLock::new();
     *HAS.get_or_init(|| {
-        Command::new("systemd-run")
+        command("systemd-run")
             .arg("--help")
             .stdin(Stdio::null())
             .stderr(Stdio::null())
@@ -209,7 +209,7 @@ pub fn spawn(app: &mut App, argv: &[String], on_exit: Option<OnExit>) -> Result<
 /// [`spawn`] with extra environment variables.
 pub fn spawn_env(app: &mut App, argv: &[String], env: &[(&str, &str)], on_exit: Option<OnExit>) -> Result<u32, String> {
     let (prog, args) = argv.split_first().ok_or("empty command")?;
-    let mut cmd = Command::new(prog);
+    let mut cmd = command(prog);
     cmd.args(args).envs(env.iter().copied()).stdin(Stdio::null()).stdout(Stdio::null());
     // Children must not inherit our blocked signal mask (calloop Signals blocks SIGTERM …).
     unsafe {
@@ -282,12 +282,41 @@ mod tests {
                 let s = String::from_utf8_lossy(&o.stdout).into_owned();
                 u64::from_str_radix(s.split_whitespace().nth(1).unwrap_or("x"), 16).unwrap()
             };
-            (blk(Command::new("sh")), blk(command("sh")))
+            (blk(Command::new("sh")), blk(command("sh"))) // raw: the std behaviour under test
         })
         .join()
         .unwrap();
         assert_ne!(plain & (1 << (libc::SIGTERM - 1)), 0, "std keeps the mask: the reason for command()");
         assert_eq!(clean, 0);
+    }
+
+    /// Every program luneod starts goes through [`command`]: a raw `Command::new` hands the child
+    /// luneod's blocked SIGTERM/SIGINT/SIGUSR1 (C-08: a `faked` that held luneod stops for 90 s).
+    /// A line that really needs one says why with a `// raw:` comment.
+    #[test]
+    fn no_raw_commands() {
+        fn walk(dir: &std::path::Path, bad: &mut Vec<String>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, bad);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    let text = std::fs::read_to_string(&p).unwrap();
+                    for (i, line) in text.lines().enumerate() {
+                        let code = line.trim_start();
+                        if code.starts_with("//") || line.contains("// raw:") {
+                            continue;
+                        }
+                        if code.contains(concat!("Command", "::new(")) {
+                            bad.push(format!("{}:{}: {}", p.display(), i + 1, code));
+                        }
+                    }
+                }
+            }
+        }
+        let mut bad = Vec::new();
+        walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut bad);
+        assert!(bad.is_empty(), "use crate::spawn::command instead:\n{}", bad.join("\n"));
     }
 
     #[test]
@@ -312,7 +341,7 @@ mod tests {
         if !user_bus {
             return;
         }
-        let out = std::process::Command::new("sh").arg("-c").arg(scoped("cat /proc/self/cgroup", Some("t"), true)).output().unwrap();
+        let out = command("sh").arg("-c").arg(scoped("cat /proc/self/cgroup", Some("t"), true)).output().unwrap();
         assert!(String::from_utf8_lossy(&out.stdout).contains("/app-luneo-t-"));
         // `$` reaches the shell untouched: systemd-run would empty `${X}` (unset in its own
         // environment) and turn `$$` into `$`. Older systemd without the flag still expands.
@@ -320,7 +349,7 @@ mod tests {
             return;
         }
         let line = r#"X=inner; echo "${X}|$X|$$|\$X|${UNSET_LUNEO_T:-dflt}""#;
-        let out = std::process::Command::new("sh").arg("-c").arg(scoped(line, Some("t"), true)).output().unwrap();
+        let out = command("sh").arg("-c").arg(scoped(line, Some("t"), true)).output().unwrap();
         let got = String::from_utf8_lossy(&out.stdout).trim().to_string();
         let parts: Vec<&str> = got.split('|').collect();
         assert_eq!(parts.len(), 5, "{got}");

@@ -8,7 +8,7 @@
 use std::io::Write;
 use std::os::fd::{AsFd, AsRawFd};
 use std::path::PathBuf;
-use std::process::{ChildStdin, Command, Stdio};
+use std::process::{ChildStdin, Stdio};
 
 use calloop::generic::Generic;
 use calloop::{Interest, Mode, PostAction};
@@ -47,7 +47,7 @@ fn binary() -> PathBuf {
 }
 
 pub fn spawn(app: &mut App, session: &str, args: Vec<String>, ready: Ready) {
-    let mut cmd = Command::new(binary());
+    let mut cmd = crate::spawn::command(binary());
     cmd.args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
     // SAFETY: only async-signal-safe calls between fork and exec.
     unsafe {

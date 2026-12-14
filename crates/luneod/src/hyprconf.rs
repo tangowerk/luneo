@@ -651,7 +651,7 @@ fn loader(generated: &Path) -> String {
 
 /// `Hyprland --verify-config` on a candidate file (must end in .lua).
 fn verify(path: &Path) -> Result<(), String> {
-    let out = std::process::Command::new("Hyprland")
+    let out = crate::spawn::command("Hyprland")
         .arg("--verify-config")
         .arg("-c")
         .arg(path)

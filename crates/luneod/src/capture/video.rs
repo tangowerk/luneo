@@ -14,7 +14,7 @@
 use std::io::Write;
 use std::os::fd::{AsFd, AsRawFd};
 use std::path::{Path, PathBuf};
-use std::process::{ChildStdin, Command, Stdio};
+use std::process::{ChildStdin, Stdio};
 use std::time::{Duration, Instant};
 
 use calloop::generic::Generic;
@@ -370,7 +370,7 @@ pub fn start(
             format!("{:02x}{:02x}{:02x}", a.0, a.1, a.2),
         ]);
     }
-    let mut cmd = Command::new(rec_binary());
+    let mut cmd = crate::spawn::command(rec_binary());
     cmd.args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
     // Children must not inherit our blocked signal mask (calloop Signals blocks SIGTERM …).
     // SAFETY: only async-signal-safe calls between fork and exec.
@@ -1124,7 +1124,7 @@ pub fn preview_want(app: &mut App, want: bool) {
         return;
     }
     let webcam = app.core.config.capture.webcam.trim().to_string();
-    let mut cmd = Command::new(rec_binary());
+    let mut cmd = crate::spawn::command(rec_binary());
     cmd.arg("--preview");
     if !webcam.is_empty() {
         cmd.args(["--camera", &webcam]);

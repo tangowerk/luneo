@@ -248,7 +248,7 @@ fn fill(exec: &str, q: &str) -> String {
 /// Exec of the default app for the file's type when that app runs in a terminal.
 fn terminal_default(path: &Path) -> Option<String> {
     let run = |args: &[&std::ffi::OsStr]| {
-        let o = std::process::Command::new("xdg-mime").args(args).output().ok()?;
+        let o = crate::spawn::command("xdg-mime").args(args).output().ok()?;
         let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
         (o.status.success() && !s.is_empty()).then_some(s)
     };

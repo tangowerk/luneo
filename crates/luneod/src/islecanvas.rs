@@ -331,7 +331,7 @@ fn git_text(g: &Git) -> String {
 }
 
 fn read_git(dir: &std::path::Path) -> Option<Git> {
-    let o = std::process::Command::new("git").arg("-C").arg(dir).args(["status", "--porcelain=v2", "--branch"]).output().ok()?;
+    let o = crate::spawn::command("git").arg("-C").arg(dir).args(["status", "--porcelain=v2", "--branch"]).output().ok()?;
     if !o.status.success() {
         return None;
     }

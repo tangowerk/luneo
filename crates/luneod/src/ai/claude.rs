@@ -16,7 +16,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 
 use calloop::generic::Generic;
 use calloop::{Interest, Mode, PostAction, RegistrationToken};
@@ -267,7 +267,7 @@ fn spawn(
         "args": ["mcp", "--profile", "core"],
         "env": { "LUNEO_SESSION": session.to_string() },
     }}});
-    let mut cmd = Command::new(find_command(p.command.as_deref().unwrap_or("claude")));
+    let mut cmd = crate::spawn::command(find_command(p.command.as_deref().unwrap_or("claude")));
     cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
         .args(["--include-partial-messages", "--model", &p.model])
         .args(["--setting-sources", "", "--strict-mcp-config", "--mcp-config", &mcp.to_string()])

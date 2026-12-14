@@ -996,7 +996,7 @@ impl Job {
 /// Converts an audio file (a voice message: Ogg/Opus) to 16 kHz mono WAV with ffmpeg.
 fn to_wav(src: &std::path::Path) -> Result<Vec<u8>, String> {
     use std::os::unix::process::CommandExt;
-    let mut cmd = std::process::Command::new("ffmpeg");
+    let mut cmd = crate::spawn::command("ffmpeg");
     cmd.args(["-nostdin", "-v", "error", "-i"]).arg(src).args(["-ac", "1", "-ar", "16000", "-f", "wav", "-"]);
     cmd.stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     // SAFETY: only async-signal-safe calls between fork and exec (the thread inherited luneod's mask).

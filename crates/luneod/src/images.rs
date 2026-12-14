@@ -229,7 +229,7 @@ impl Images {
 
 /// The GTK icon theme: gsettings, else settings.ini, else hicolor.
 fn system_theme() -> String {
-    let out = std::process::Command::new("gsettings")
+    let out = crate::spawn::command("gsettings")
         .args(["get", "org.gnome.desktop.interface", "icon-theme"])
         .stderr(std::process::Stdio::null())
         .output();

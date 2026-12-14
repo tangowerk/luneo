@@ -2,7 +2,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use super::Mode;
 use super::wl::Shot;
@@ -310,7 +310,7 @@ pub fn ocr_languages(app: &App) -> String {
     use std::sync::OnceLock;
     static INSTALLED: OnceLock<Vec<String>> = OnceLock::new();
     let installed = INSTALLED.get_or_init(|| {
-        Command::new("tesseract")
+        crate::spawn::command("tesseract")
             .arg("--list-langs")
             .stderr(Stdio::null())
             .output()
@@ -410,7 +410,7 @@ fn tesseract_run(data: &[u8], langs: &str, psm: Option<&str>) -> Result<String, 
 
 fn tesseract_raw(data: &[u8], langs: &str, psm: Option<&str>, tsv: bool) -> Result<String, String> {
     let data = data.to_vec();
-    let mut cmd = Command::new("tesseract");
+    let mut cmd = crate::spawn::command("tesseract");
     let langs = if langs == "auto" || langs.is_empty() { "eng" } else { langs };
     cmd.args(["stdin", "stdout", "-l", langs]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     if let Some(p) = psm {

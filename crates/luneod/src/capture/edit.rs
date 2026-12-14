@@ -52,7 +52,7 @@ fn theme_args(app: &App) -> Vec<String> {
 }
 
 fn command(argv0: &Path) -> Command {
-    let mut cmd = Command::new(argv0);
+    let mut cmd = crate::spawn::command(argv0);
     // Children must not inherit our blocked signal mask (calloop Signals blocks SIGTERM …).
     // SAFETY: only async-signal-safe calls between fork and exec.
     unsafe {
