@@ -170,8 +170,10 @@ if [ -n "$core" ]; then
   done
   [ ! -d "$share/omarchy" ] || { [ -n "$dry" ] && echo "would remove $share/omarchy"; } || rm -rf "$share/omarchy"
 
-  sed -e "s|^ExecStart=.*|ExecStart=$bin/luneod|" \
-      -e "/^ExecStart=/a Environment=LUNEO=$bin/luneo" \
+  # A home with spaces: systemd takes the program and the whole assignment in double quotes.
+  q=; [[ $bin != *[[:space:]]* ]] || q='"'
+  sed -e "s|^ExecStart=.*|ExecStart=$q$bin/luneod$q|" \
+      -e "/^ExecStart=/a Environment=${q}LUNEO=$bin/luneo$q" \
       "$repo/contrib/systemd/luneod.service" > "$work/luneod.service"
   put 644 "$work/luneod.service" "$unitdir/luneod.service"
 
