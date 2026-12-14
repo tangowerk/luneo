@@ -141,12 +141,24 @@ pub fn renamed(wm: &mut Wm, id: u32) {
     if !is_satellite(wm, id) {
         return;
     }
-    if let Some(i) = wm.xpid.assigned.iter().position(|(w, _, by_class)| *w == id && *by_class) {
-        wm.xpid.assigned.remove(i); // its pid stays until a better match
-    } else if wm.xpid.assigned.iter().any(|(w, ..)| *w == id) {
+    if wm.xpid.assigned.iter().any(|(w, _, by_class)| *w == id && !*by_class) {
         return;
     }
-    ask(wm, id);
+    let title = names(wm, id).map(|n| n.1).unwrap_or_default();
+    if !may_ask(&wm.xpid.tries, id, &title) {
+        return; // a class-only match stays (its X window must not look free to others)
+    }
+    // A class-only match is open again for the query (its pid stays until a better match), and
+    // back when no query comes after all.
+    let kept = wm.xpid.assigned.iter().position(|(w, ..)| *w == id).map(|i| wm.xpid.assigned.remove(i));
+    if !ask(wm, id) {
+        wm.xpid.assigned.extend(kept);
+    }
+}
+
+/// Whether a window may be asked about (again): tries left and not asked with this title.
+fn may_ask(tries: &[(u32, u8, String)], id: u32, title: &str) -> bool {
+    tries.iter().find(|(w, ..)| *w == id).is_none_or(|(_, n, t)| *n < TRIES && t != title)
 }
 
 /// One more query for this window, unless it used its tries or was asked with this title.
@@ -154,8 +166,10 @@ pub fn renamed(wm: &mut Wm, id: u32) {
 fn ask(wm: &mut Wm, id: u32) -> bool {
     prune(wm);
     let title = names(wm, id).map(|n| n.1).unwrap_or_default();
+    if !may_ask(&wm.xpid.tries, id, &title) {
+        return false;
+    }
     match wm.xpid.tries.iter_mut().find(|(w, ..)| *w == id) {
-        Some((_, n, t)) if *n >= TRIES || *t == title => return false,
         Some((_, n, t)) => {
             *n += 1;
             *t = title;
@@ -274,6 +288,11 @@ fn release(wm: &mut Wm, seq: u64) {
     }
     for (id, _) in go {
         wm.first_place(id);
+        // Renamed while it waited (names_changed skips unplaced windows): unmatched, it is asked
+        // about again with its new title.
+        if !wm.xpid.assigned.iter().any(|(w, ..)| *w == id) {
+            renamed(wm, id);
+        }
     }
 }
 
@@ -417,6 +436,17 @@ mod tests {
         // Instance name as app id, case aside; no pid: no match.
         assert_eq!(assign(&[w(1, "xterm", "a")], &[], &two, true), vec![(1, 10, 100, false)]);
         assert_eq!(assign(&[w(1, "XTerm", "a")], &[], &[x(10, "XTerm", "a", 0)], true), vec![]);
+    }
+
+    /// A-11 re-review: a window is asked again only with tries left and a new title (a class-only
+    /// match stays assigned otherwise; a window renamed while held is asked with its new title).
+    #[test]
+    fn a_window_is_asked_again_only_with_a_new_title_and_tries_left() {
+        let tries = vec![(1, 1, "xterm".to_string()), (2, super::TRIES, "a".to_string())];
+        assert!(super::may_ask(&tries, 3, ""), "never asked");
+        assert!(!super::may_ask(&tries, 1, "xterm"), "same title");
+        assert!(super::may_ask(&tries, 1, "vim"), "renamed (also while held)");
+        assert!(!super::may_ask(&tries, 2, "b"), "tries used up");
     }
 
     /// A-11 review: the class fallback must not hand a window a sibling's X window.
