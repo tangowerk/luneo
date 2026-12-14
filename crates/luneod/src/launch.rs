@@ -86,6 +86,11 @@ pub fn identity(kids: &HashMap<i64, Vec<i64>>, pid: i64) -> Option<String> {
 
 /// The focused terminal's directory, if a terminal has the focus.
 pub fn focused_dir(app: &App) -> Option<PathBuf> {
+    if crate::wmc::on(app) {
+        let st = &app.core.wm;
+        let w = st.windows.iter().find(|w| w.id == st.focus.0 && w.pid > 0 && is_terminal(&w.app_id))?;
+        return leaf_cwd(w.pid as i64);
+    }
     let h = app.core.hypr.as_ref()?;
     let addr = h.model.active_window.as_ref()?.address.clone();
     let c = h.clients().ok()?.into_iter().find(|c| c.address == addr)?;
