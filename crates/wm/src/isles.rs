@@ -289,8 +289,10 @@ impl Island {
             let (vw, vh) = (self.view.0 as f64, self.view.1 as f64);
             return Some(Rect { x: -vw / 2.0, y: -vh / 2.0, w: vw, h: vh });
         }
-        // A floating window's old cell still counts: floating a window doesn't shift the island.
+        // A floating window's old cell still counts: floating a window doesn't shift the island;
+        // nor does minimizing one (A-10).
         let homes = self.floats.iter().filter_map(|f| f.home.map(|(c, r)| (f.win, c, r)));
+        let homes = homes.chain(self.hidden.iter().filter_map(|h| h.home.map(|(c, r)| (h.win, c, r))));
         self.cells
             .iter()
             .map(|c| (c.win, c.c, c.r))
@@ -302,7 +304,9 @@ impl Island {
             })
             .reduce(|a, b| a.union(&b))
             // Only floating windows from nowhere: the island keeps the room of one cell.
-            .or_else(|| (!self.floats.is_empty()).then_some(Rect { x: -group / 2.0, y: -h / 2.0, w: group, h }))
+            .or_else(|| {
+                (!self.floats.is_empty() || !self.hidden.is_empty()).then_some(Rect { x: -group / 2.0, y: -h / 2.0, w: group, h })
+            })
     }
 
     /// The island's extent in the world.
@@ -1019,6 +1023,17 @@ mod tests {
         s.unhide(2);
         let (c2, c4) = (s.islands[0].cell(2).unwrap(), s.islands[0].cell(4).unwrap());
         assert_ne!((c2.c, c2.r), (c4.c, c4.r));
+    }
+
+    #[test]
+    fn minimizing_doesnt_shift_the_island() {
+        let mut s = isles(3);
+        let b = s.islands[0].bounds(DIMS);
+        let r1 = s.rect(1);
+        s.hide(3);
+        s.layout(DIMS, VIEW, 800.0);
+        assert_eq!(s.islands[0].bounds(DIMS).map(|r| (r.x, r.y, r.w, r.h)), b.map(|r| (r.x, r.y, r.w, r.h)));
+        assert_eq!(s.rect(1).map(|r| (r.x, r.y)), r1.map(|r| (r.x, r.y)));
     }
 
     #[test]

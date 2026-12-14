@@ -187,7 +187,12 @@ fn window_flags(w: &crate::world::Win) -> u32 {
 fn send_pointer(wm: &Wm, res: &LuneoWmV1) {
     let output = wm.output.as_ref().map(|o| o.name()).unwrap_or_default();
     let p = crate::screens::pointer_global(wm);
-    let world = crate::map::to_world(wm, wm.pointer_screen);
+    // As input does: at rest the output's place in the space, on the map (zoomed) the map's camera.
+    let at = wm.output.as_ref().and_then(|o| wm.space.output_geometry(o)).map(|g| g.loc.to_f64());
+    let world = match at {
+        Some(loc) if (wm.camera.view.zoom - 1.0).abs() < 1e-6 => wm.pointer_screen + loc,
+        _ => crate::map::to_world(wm, wm.pointer_screen),
+    };
     res.pointer(output, p.x.round() as i32, p.y.round() as i32, world.x.round() as i32, world.y.round() as i32);
     res.done();
 }
