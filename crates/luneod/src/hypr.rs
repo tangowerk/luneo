@@ -399,7 +399,6 @@ fn requery(app: &mut App) {
     crate::ui::hypr_changed(app, true);
     crate::islecanvas::changed(app);
     crate::system::monitors_changed(app);
-    crate::capture::testmon::monitors_changed(app);
     crate::monitors::changed(app);
     crate::bluetooth::outputs_changed(app);
     if let Some(reloaded) = app.core.hypr.as_mut().and_then(|h| h.layout.take()) {
