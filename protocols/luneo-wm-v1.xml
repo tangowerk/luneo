@@ -379,16 +379,17 @@
         output named (see create_virtual_output). The process is known by pid and start time
         (read when the request comes): a pid reused by another process later doesn't count. An X
         window (through xwayland-satellite) is never taken. Send it before the process opens its
-        window, e.g. for a child started stopped, or for the claiming client's own pid when it
-        starts the program itself. Since v12: when pid leads its own session (started with
-        setsid) and isn't the claiming client itself, every process of that session started
-        after it counts too, also one reparented away from it (a program that forks into the
-        background and exits); a process that calls setsid itself leaves the claim. Claims
-        whose process ended (and, for a session claim, whose session is empty) are dropped
-        before a new one is counted; at most 16 live claims per output. A pid that doesn't run
-        (or is 1 or luneo-wm itself), an unknown name or another client's output is ignored and
-        logged. A v12 client gets claim_done for each. Only luneod may send it (others are
-        ignored).
+        window, e.g. for a child held before its exec. Refused (A-15 review): pid 1 or less,
+        luneo-wm, the claiming client, an ancestor of either, and the leader of luneo-wm's or the
+        client's session: they would send the person's programs there. Since v12: when pid
+        leads its own session (started with setsid), every process of that session started
+        after it counts too while it runs; when it ends, the processes its session has then
+        stay claimed (with their descendants), so a program that forks into the background and
+        exits keeps its windows there. A process that calls setsid itself leaves the claim.
+        Claims whose process ended are dropped before a new one is counted; at most 16 live
+        claims per output. A pid that doesn't run, an unknown name or another client's output
+        is ignored and logged. A v12 client gets claim_done for each. Only luneod may send it
+        (others are ignored).
       </description>
       <arg name="name" type="string"/>
       <arg name="pid" type="int"/>
@@ -422,7 +423,9 @@
         client's own layer surfaces on such an output take that seat's input (see
         create_virtual_output); the client must tell seats apart by wl_seat.name and use the
         person's seat for everything else; a capability of that seat going away is no change of
-        the person's seat. After the output is removed, new registries no longer list its seat.
+        the person's seat. After the output is removed, new registries no longer list its seat;
+        while this client lives, that seat is given only to its own later outputs (its old
+        wl_seat stays bound).
         Only luneod may send it (others are ignored).
       </description>
       <arg name="on" type="uint"/>

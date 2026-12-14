@@ -138,6 +138,8 @@ struct State {
     pointer: Option<String>,
     /// key_captured (v8): mods, keysym, code.
     captured: Option<(u32, u32, u32)>,
+    /// claim_done answers (v12): pid, ok.
+    claims_done: Vec<(i32, bool)>,
     /// wl_outputs (v4: with their name): registry name, proxy, output name, current mode (px).
     wl_outputs: Vec<(u32, wl_output::WlOutput, String, (i32, i32))>,
 }
@@ -408,7 +410,8 @@ impl Dispatch<LuneoWmV1, ()> for State {
             }
             E::Pointer { .. } => st.pointer = Some(line.replace("{\"event\":\"pointer\",", "{")),
             E::KeyCaptured { mods, keysym, code } => st.captured = Some((mods, keysym, code)),
-            E::ClaimDone { .. } | E::TestSeat { .. } => {}
+            E::ClaimDone { pid, ok, .. } => st.claims_done.push((pid, ok != 0)),
+            E::TestSeat { .. } => {}
         }
         if st.watch && !line.is_empty() {
             st.batch.push(line);
@@ -461,6 +464,55 @@ fn text_keymap(text: &str) -> Result<(String, std::collections::HashMap<char, u3
         "xkb_keymap {{\nxkb_keycodes \"t\" {{ minimum = 8; maximum = 255;\n{keycodes}}};\nxkb_types \"t\" {{ include \"complete\" }};\nxkb_compat \"t\" {{ include \"complete\" }};\nxkb_symbols \"t\" {{\n{symbols}}};\n}};\n"
     );
     Ok((map, codes))
+}
+
+/// Holds a started command before it runs until `open` (a pipe its `sh` waits on): claimed first.
+struct Gate {
+    r: std::os::fd::OwnedFd,
+    w: std::os::fd::OwnedFd,
+}
+
+impl Gate {
+    fn new() -> Result<Gate, String> {
+        use std::os::fd::FromRawFd;
+        let mut fds = [0; 2];
+        // SAFETY: two fds written into fds on success.
+        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+            return Err("pipe2 failed".into());
+        }
+        // SAFETY: fresh fds, owned from here.
+        Ok(unsafe { Gate { r: std::os::fd::OwnedFd::from_raw_fd(fds[0]), w: std::os::fd::OwnedFd::from_raw_fd(fds[1]) } })
+    }
+
+    /// Starts `cmd` through `sh`, which waits on the pipe (fd 3) before it execs `cmd` (same pid);
+    /// if the pipe closes first (this process died), it exits instead. (A pre_exec that waits
+    /// would block here: spawn waits for the exec.)
+    fn spawn(&self, cmd: &[String]) -> Result<std::process::Child, String> {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::process::CommandExt;
+        let r = self.r.as_raw_fd();
+        let mut c = std::process::Command::new("sh");
+        c.arg("-c").arg("IFS= read -r go <&3 || exit 1; exec 3<&-; exec \"$@\"").arg("sh").args(cmd);
+        // SAFETY: only dup2/fcntl (async-signal-safe) between fork and exec.
+        unsafe {
+            c.pre_exec(move || {
+                let ok = if r == 3 { libc::fcntl(3, libc::F_SETFD, 0) } else { libc::dup2(r, 3) };
+                if ok < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        c.spawn().map_err(|e| format!("{}: {e}", cmd[0]))
+    }
+
+    /// Lets the child go on to its exec.
+    fn open(self) -> Result<(), String> {
+        use std::os::fd::AsRawFd;
+        // SAFETY: one byte from a valid buffer to our pipe.
+        let n = unsafe { libc::write(self.w.as_raw_fd(), b"\n".as_ptr().cast(), 1) };
+        if n == 1 { Ok(()) } else { Err("gate: write failed".into()) }
+    }
 }
 
 /// The keymap in a memfd (NUL-terminated).
@@ -657,23 +709,37 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             if !st.wl_outputs.iter().any(|o| o.2 == name) {
                 return Err(format!("no output {name} came (luneod's only, or a debug test guest with its virtual-output switch; see luneo-wm's log)"));
             }
-            // Windows only of the processes named, or of the command run below (this process's child).
-            if exec.is_some() {
-                pids.push(std::process::id() as i32);
-            }
+            // Windows only of the processes named, or of the command run below: started held (it
+            // waits on a pipe before exec), claimed, then let go (luneo-wm refuses a claim on
+            // this client itself, A-15 review).
+            let gate = if exec.is_some() { Some(Gate::new()?) } else { None };
+            let mut child = match (&exec, &gate) {
+                (Some(cmd), Some(g)) => {
+                    let c = g.spawn(cmd)?;
+                    pids.push(c.id() as i32);
+                    Some(c)
+                }
+                _ => None,
+            };
             for p in &pids {
                 wm.claim_process(name.clone(), *p);
             }
             queue.roundtrip(&mut st).map_err(|e| e.to_string())?;
+            if wm.version() >= 12 {
+                let refused: Vec<i32> = st.claims_done.iter().filter(|c| !c.1).map(|c| c.0).collect();
+                if !refused.is_empty() {
+                    if let Some(c) = child.as_mut() {
+                        let _ = c.kill();
+                    }
+                    return Err(format!("claims refused for {refused:?} (see luneo-wm's log)"));
+                }
+            }
             println!("{{\"output\":{}}}", esc(&name));
             if let Some(f) = ready {
                 std::fs::write(&f, format!("{name}\n")).map_err(|e| format!("{f}: {e}"))?;
             }
-            if let Some(cmd) = exec {
-                let mut child = std::process::Command::new(&cmd[0])
-                    .args(&cmd[1..])
-                    .spawn()
-                    .map_err(|e| format!("{}: {e}", cmd[0]))?;
+            if let (Some(mut child), Some(g)) = (child.take(), gate) {
+                g.open()?;
                 // Its end ends the output (this process exits with its status).
                 std::thread::spawn(move || {
                     let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(1);

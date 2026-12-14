@@ -1026,13 +1026,19 @@ impl WlrLayerShellHandler for Wm {
         }
         self.focusable_layers.retain(|s| s != surface.wl_surface());
         self.mapped_layers.retain(|s| s != surface.wl_surface());
-        let keyboard = self.seat.get_keyboard().expect("seat keyboard");
-        if keyboard.current_focus().is_none_or(|f| f == *surface.wl_surface()) {
-            let back = self.active_window();
-            self.focus_window(back, SERIAL_COUNTER.next_serial());
-        }
-        self.arrange();
-        self.layer_focus();
+        // Focus and arrangement at the next idle moment (A-15 review): this runs inside the
+        // client's destruction when luneod dies, and a keyboard leave naming its surface there
+        // made wayland-backend panic (seen with virtual outputs, vout.rs client_gone).
+        let gone = surface.wl_surface().clone();
+        self.handle.insert_idle(move |wm| {
+            let keyboard = wm.seat.get_keyboard().expect("seat keyboard");
+            if keyboard.current_focus().is_none_or(|f| f == gone || !smithay::reexports::wayland_server::Resource::is_alive(&f)) {
+                let back = wm.active_window();
+                wm.focus_window(back, SERIAL_COUNTER.next_serial());
+            }
+            wm.arrange();
+            wm.layer_focus();
+        });
     }
 }
 

@@ -17,6 +17,7 @@ mod present;
 mod xwayland;
 mod xpid;
 mod capture;
+mod claims;
 mod clipctl;
 mod config;
 mod input;

@@ -28,9 +28,10 @@
 //!   windows, top and overlay above), tick its frame clock like its windows, and take input only
 //!   from its test seat (tseat.rs). Without show_test_seats the creator can't see that seat: its
 //!   layer surfaces there are shown but get no input.
-//! - Claims (A-15): claims of processes that ended are dropped before a new one is counted
-//!   (a dead claimed process can't be anyone's ancestor any more: its children were reparented),
-//!   and a v12 client gets claim_done for every claim_process.
+//! - Claims (A-15, rules in claims.rs): ended ones are dropped before a new one is counted, a
+//!   session leader's claim covers its session while it runs and hands it over to plain claims
+//!   when it ends (pidfd), the person's processes are refused, and a v12 client gets claim_done
+//!   for every claim_process.
 
 use std::time::Duration;
 
@@ -43,7 +44,7 @@ use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::DisplayHandle;
-use smithay::reexports::wayland_server::backend::{GlobalId, ObjectId};
+use smithay::reexports::wayland_server::backend::{ClientId, GlobalId, ObjectId};
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Physical, Point, Transform};
@@ -52,6 +53,7 @@ use smithay::wayland::compositor::with_states;
 use smithay::wayland::shell::wlr_layer::{KeyboardInteractivity, Layer, LayerSurface as WlrLayerSurface};
 use smithay::wayland::shell::xdg::XdgToplevelSurfaceData;
 
+use crate::claims::{self, Claim, proc_stat};
 use crate::state::Wm;
 
 /// Every virtual output's name starts with this (luneod leaves such outputs alone).
@@ -62,8 +64,6 @@ const MAX: usize = 8;
 const FRAME: Duration = Duration::from_micros(16_667);
 /// Gap between the real outputs and the virtual ones in the wl_output layout.
 const GAP: i32 = 2000;
-/// At most this many claimed processes per output.
-const MAX_CLAIMS: usize = 16;
 /// How long a removed output's global stays (disabled) before it is destroyed.
 const GLOBAL_GRACE: Duration = Duration::from_secs(5);
 
@@ -76,6 +76,10 @@ pub struct VOut {
     app_id: String,
     /// Claimed processes: pid and start time (/proc stat field 22).
     claims: Vec<Claim>,
+    /// Processes taken over from session claims whose leader ended (`settle`).
+    inherited: Vec<Claim>,
+    /// pidfd watches of session claims' leaders: pid, start time, event source.
+    watches: Vec<(i32, u64, smithay::reexports::calloop::RegistrationToken)>,
     pub windows: Vec<Window>,
     /// Its test seat (A-14, tseat.rs; None when seat names can't be read).
     pub seat: Option<smithay::input::Seat<Wm>>,
@@ -114,6 +118,9 @@ struct PoolSeat {
     seat: smithay::input::Seat<Wm>,
     used: bool,
     last: u64,
+    /// The client it was shown to (show_test_seats): its wl_seat stays bound after the output
+    /// goes, so while that client lives the seat goes to its own outputs only (A-15 review).
+    shown_to: Option<ClientId>,
 }
 
 /// Test seats in the pool: two per possible virtual output, so one whose old clients linger
@@ -134,7 +141,7 @@ impl VOuts {
         if crate::tseat::names_readable(seat0) {
             for id in 1..=POOL {
                 let seat = seat_state.new_wl_seat(dh, crate::tseat::seat_name_for(id));
-                v.pool.push(PoolSeat { id, seat, used: false, last: 0 });
+                v.pool.push(PoolSeat { id, seat, used: false, last: 0, shown_to: None });
             }
         }
         v
@@ -146,11 +153,13 @@ impl VOuts {
         self.tagged.push((id, std::sync::Arc::downgrade(client)));
     }
 
-    /// A free test seat (no output has it, no client tagged with it is left), least recently used.
-    fn take_seat(&mut self) -> Option<(u64, Seat<Wm>)> {
+    /// A free test seat for an output of client `owner` (no output has it, no client tagged with
+    /// it is left, not shown to another client that still lives), least recently used.
+    fn take_seat(&mut self, owner: Option<&ClientId>, alive: impl Fn(&ClientId) -> bool) -> Option<(u64, Seat<Wm>)> {
         self.tagged.retain(|(_, w)| w.strong_count() > 0);
         let tagged: Vec<u64> = self.tagged.iter().map(|t| t.0).collect();
-        let pool: Vec<(u64, bool, u64)> = self.pool.iter().map(|p| (p.id, p.used, p.last)).collect();
+        let blocked = |p: &PoolSeat| p.shown_to.as_ref().is_some_and(|c| Some(c) != owner && alive(c));
+        let pool: Vec<(u64, bool, u64)> = self.pool.iter().map(|p| (p.id, p.used || blocked(p), p.last)).collect();
         let id = pick_seat(&pool, &tagged)?;
         let p = self.pool.iter_mut().find(|p| p.id == id)?;
         self.handouts += 1;
@@ -226,7 +235,9 @@ pub fn create(
     output.change_current_state(Some(mode), Some(Transform::Normal), Some(Scale::Fractional(scale)), None);
     output.set_preferred(mode);
     let global = Some(output.create_global::<Wm>(&wm.dh));
-    let taken_seat = wm.vouts.take_seat();
+    let owner_client = res.client().map(|c| c.id());
+    let dh = wm.dh.clone();
+    let taken_seat = wm.vouts.take_seat(owner_client.as_ref(), |c| dh.backend_handle().get_client_data(c.clone()).is_ok());
     if taken_seat.is_none() {
         eprintln!("luneo-wm: virtual output {name}: no free test seat (no input there)");
     }
@@ -240,6 +251,9 @@ pub fn create(
         && let Some(data) = c.get_data::<crate::state::ClientState>()
     {
         data.shown_seats.lock().unwrap().push(id);
+        if let Some(p) = wm.vouts.pool.iter_mut().find(|p| p.id == id) {
+            p.shown_to = owner_client.clone();
+        }
     }
     let seat = taken_seat.map(|(_, mut seat)| {
         crate::input::add_keyboard(&mut seat, &wm.conf.cur.input);
@@ -253,6 +267,8 @@ pub fn create(
         owner,
         app_id: app_id.to_string(),
         claims: Vec::new(),
+        inherited: Vec::new(),
+        watches: Vec::new(),
         windows: Vec::new(),
         seat,
         seat_id: seat_id.unwrap_or(0),
@@ -278,130 +294,125 @@ pub fn remove(wm: &mut Wm, owner: &ObjectId, name: &str) {
 /// claim_process: windows of `pid` and its descendants go to virtual output `name` (its creator's).
 /// `client_pid`: the claiming client's process. False when refused (claim_done, v12).
 pub fn claim_process(wm: &mut Wm, owner: &ObjectId, client_pid: i32, name: &str, pid: i32) -> bool {
-    let Some(v) = wm.vouts.outs.iter_mut().find(|v| v.output.name() == name && v.owner == *owner) else {
+    let Some(i) = wm.vouts.outs.iter().position(|v| v.output.name() == name && v.owner == *owner) else {
         eprintln!("luneo-wm: claim_process: no virtual output {name:?} of this client; ignored");
         return false;
     };
-    // Not init, not luneo-wm itself (every program it starts would follow).
-    let usable = pid > 1 && pid as u32 != std::process::id();
-    let Some(st) = usable.then(|| proc_stat(pid)).flatten() else {
-        eprintln!("luneo-wm: claim_process {name}: no process {pid} to claim; ignored");
+    // Never the person's programs (review): luneo-wm, the client, their ancestors and session leaders.
+    if let Some(why) = claims::refusal(pid, client_pid, std::process::id() as i32, &proc_stat) {
+        eprintln!("luneo-wm: claim_process {name}: process {pid} is {why}; refused");
         return false;
-    };
-    // A session leader (a program started with setsid) takes its whole session along: what it
-    // forks into the background (reparented to init before its window comes) stays claimed. Never
-    // the claiming client's own session (luneod's would take every program it starts).
-    let session = st.sid == pid && pid != client_pid;
+    }
+    let Some(st) = proc_stat(pid) else { return false };
+    // A session leader (a program started with setsid) takes its session along while it runs: what
+    // it forks into the background stays claimed (taken over when it ends, `settle`).
+    let session = st.sid == pid;
     let claim = Claim { pid, start: st.start, session };
-    match add_claim(&mut v.claims, claim, |p| proc_stat(p).map(|s| s.start), session_has_members) {
-        Ok(()) => {
-            let what = if session { "its session" } else { "its children" };
-            eprintln!("luneo-wm: virtual output {name} takes windows of process {pid} and {what}");
-            true
-        }
-        Err(()) => {
-            eprintln!("luneo-wm: claim_process {name}: {MAX_CLAIMS} live claims already; ignored");
-            false
-        }
-    }
-}
-
-/// A claimed process (A-13 review, A-15).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Claim {
-    pub pid: i32,
-    /// Its start time (/proc stat field 22): a pid reused later is another process.
-    pub start: u64,
-    /// It led its own session when claimed: every process of that session started since counts.
-    pub session: bool,
-}
-
-/// Adds a claim after dropping those that can't match any more: the process ended (`start_of`
-/// gives a running process's start time; another one: the pid was reused) and, for a session
-/// claim, no process is left in its session (`session_alive`). Err past MAX_CLAIMS.
-fn add_claim(
-    claims: &mut Vec<Claim>,
-    claim: Claim,
-    start_of: impl Fn(i32) -> Option<u64>,
-    session_alive: impl Fn(i32) -> bool,
-) -> Result<(), ()> {
-    claims.retain(|c| start_of(c.pid) == Some(c.start) || c.session && session_alive(c.pid));
-    if let Some(c) = claims.iter_mut().find(|c| c.pid == claim.pid && c.start == claim.start) {
-        c.session |= claim.session;
-        return Ok(());
-    }
-    if claims.len() >= MAX_CLAIMS {
-        return Err(());
-    }
-    claims.push(claim);
-    Ok(())
-}
-
-/// What luneo-wm reads from /proc/<pid>/stat.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Stat {
-    pub ppid: i32,
-    pub sid: i32,
-    pub start: u64,
-}
-
-/// Parent pid, session id and start time from a /proc/<pid>/stat line (the name may hold
-/// spaces and parens).
-pub fn parse_stat(stat: &str) -> Option<Stat> {
-    let rest = &stat[stat.rfind(')')? + 1..];
-    let f: Vec<&str> = rest.split_whitespace().collect();
-    // f[0] is field 3 (state): ppid is field 4, session field 6, starttime field 22.
-    Some(Stat { ppid: f.get(1)?.parse().ok()?, sid: f.get(3)?.parse().ok()?, start: f.get(19)?.parse().ok()? })
-}
-
-fn proc_stat(pid: i32) -> Option<Stat> {
-    parse_stat(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
-}
-
-/// Whether any process is in session `sid` (a /proc scan: only when a claim is added).
-fn session_has_members(sid: i32) -> bool {
-    let Ok(dir) = std::fs::read_dir("/proc") else { return false };
-    dir.flatten()
-        .filter_map(|e| e.file_name().to_str().and_then(|n| n.parse::<i32>().ok()))
-        .any(|p| proc_stat(p).is_some_and(|s| s.sid == sid))
-}
-
-/// Whether `pid` is claimed: one of `claims` or a descendant of one (parent chain, at most 64
-/// steps), or in the session of a session claim and started after its leader.
-pub fn descends(pid: i32, claims: &[Claim], stat: impl Fn(i32) -> Option<Stat>) -> bool {
-    if pid <= 1 {
+    let known = wm.vouts.outs[i].claims.iter().any(|c| c.pid == pid && c.start == st.start && c.session);
+    if claims::add(&mut wm.vouts.outs[i].claims, claim, proc_stat).is_err() {
+        eprintln!("luneo-wm: claim_process {name}: {} live claims already; ignored", claims::MAX_CLAIMS);
         return false;
     }
-    let Some(me) = stat(pid) else { return false };
-    if claims.iter().any(|c| c.session && c.pid == me.sid && me.start >= c.start) {
-        return true;
+    let what = if session { "its session" } else { "its children" };
+    eprintln!("luneo-wm: virtual output {name} takes windows of process {pid} and {what}");
+    if session && !known {
+        watch_leader(wm, i, claim);
     }
-    let mut p = pid;
-    for _ in 0..64 {
-        if p <= 1 {
-            return false;
-        }
-        let Some(s) = stat(p) else { return false };
-        if claims.iter().any(|c| c.pid == p && c.start == s.start) {
-            return true;
-        }
-        p = s.ppid;
+    true
+}
+
+/// A pidfd for a session claim's leader: when it ends, its session's processes become plain
+/// claims (`settle`). Without pidfd the claim is settled at the next window or client instead.
+fn watch_leader(wm: &mut Wm, i: usize, c: Claim) {
+    use smithay::reexports::calloop::generic::Generic;
+    use smithay::reexports::calloop::{Interest, Mode, PostAction};
+    use std::os::fd::FromRawFd;
+    // SAFETY: pidfd_open returns a new fd or -1.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, c.pid, 0) } as i32;
+    if fd < 0 {
+        return;
     }
-    false
+    // SAFETY: a fresh fd, owned from here.
+    let fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) };
+    let output = wm.vouts.outs[i].output.clone();
+    let token = wm.handle.insert_source(Generic::new(fd, Interest::READ, Mode::Level), move |_, _, wm: &mut Wm| {
+        if let Some(i) = wm.vouts.outs.iter().position(|v| v.output == output) {
+            wm.vouts.outs[i].watches.retain(|w| (w.0, w.1) != (c.pid, c.start));
+            settle(wm, i, c);
+        }
+        Ok(PostAction::Remove)
+    });
+    if let Ok(t) = token {
+        wm.vouts.outs[i].watches.push((c.pid, c.start, t));
+    }
+}
+
+/// A session claim whose leader ended: the processes of its session (started since) become plain
+/// claims of their own, so its background children stay claimed, and the session number, free
+/// for reuse once empty, no longer counts.
+fn settle(wm: &mut Wm, i: usize, c: Claim) {
+    let v = &mut wm.vouts.outs[i];
+    v.claims.retain(|x| (x.pid, x.start) != (c.pid, c.start));
+    if let Some(p) = v.watches.iter().position(|w| (w.0, w.1) == (c.pid, c.start)) {
+        let (_, _, t) = v.watches.remove(p);
+        wm.handle.remove(t);
+    }
+    let v = &mut wm.vouts.outs[i];
+    v.inherited.retain(|x| claims::alive(x, &proc_stat));
+    let mut n = 0;
+    for m in claims::members(c.pid, c.start) {
+        if v.inherited.len() >= claims::MAX_INHERITED {
+            eprintln!("luneo-wm: virtual output {}: {} inherited claims; the rest of session {} is dropped", v.output.name(), claims::MAX_INHERITED, c.pid);
+            break;
+        }
+        if !v.inherited.contains(&m) {
+            v.inherited.push(m);
+            n += 1;
+        }
+    }
+    eprintln!("luneo-wm: virtual output {}: session {} ended its leader; {n} of its processes stay claimed", v.output.name(), c.pid);
+}
+
+/// Before claims are matched: session claims whose leader ended are settled (their pidfd may not
+/// have been read yet), and ended plain claims dropped.
+fn settle_ended(wm: &mut Wm) {
+    for i in 0..wm.vouts.outs.len() {
+        let ended: Vec<Claim> =
+            wm.vouts.outs[i].claims.iter().filter(|c| c.session && !claims::alive(c, &proc_stat)).copied().collect();
+        for c in ended {
+            settle(wm, i, c);
+        }
+        let v = &mut wm.vouts.outs[i];
+        v.claims.retain(|c| claims::alive(c, &proc_stat));
+        v.inherited.retain(|c| claims::alive(c, &proc_stat));
+    }
+}
+
+impl VOut {
+    fn any_claim(&self) -> bool {
+        !self.claims.is_empty() || !self.inherited.is_empty()
+    }
+
+    /// Whether `pid` is claimed by this output (its claims and those taken over from sessions).
+    fn covers(&self, pid: i32) -> bool {
+        let all: Vec<Claim> = self.claims.iter().chain(&self.inherited).copied().collect();
+        claims::covers(pid, &all, proc_stat)
+    }
 }
 
 /// The virtual output (with a test seat) that claims a new client's process, if any: the client
 /// then sees only that output's seat (tseat::can_view).
-pub fn claimed_by(wm: &Wm, pid: i32) -> Option<(u64, String)> {
-    if pid <= 0 || wm.vouts.outs.iter().all(|v| v.claims.is_empty()) {
+pub fn claimed_by(wm: &mut Wm, pid: i32) -> Option<(u64, String)> {
+    if pid <= 0 || wm.vouts.outs.iter().all(|v| !v.any_claim()) {
         return None;
     }
+    settle_ended(wm);
     // xwayland-satellite (luneo-wm's child, so claimed when luneo-wm itself runs on a virtual
     // output) serves every X window: it keeps the person's seat (A-14 review).
     if crate::xwayland::satellite_pid(&wm.xwayland).is_some_and(|s| s as i32 == pid) {
         return None;
     }
-    let v = wm.vouts.outs.iter().find(|v| v.seat.is_some() && descends(pid, &v.claims, proc_stat))?;
+    let v = wm.vouts.outs.iter().find(|v| v.seat.is_some() && v.covers(pid))?;
     Some((v.seat_id, v.output.name()))
 }
 
@@ -427,6 +438,9 @@ fn drop_at(wm: &mut Wm, i: usize) {
             t.send_close();
         }
         wm.vouts.orphans.push(w);
+    }
+    for (_, _, t) in v.watches.drain(..) {
+        wm.handle.remove(t);
     }
     // Its layer surfaces (luneod's) are closed; luneod makes new ones where it wants them.
     let layers: Vec<LayerSurface> = layer_map_for_output(&v.output).layers().cloned().collect();
@@ -462,9 +476,10 @@ fn drop_at(wm: &mut Wm, i: usize) {
 /// A new toplevel's first commit (still in `wins`, not placed): when its process is claimed by a
 /// virtual output (and the app_id matches) it moves there and gets its configure. True when taken.
 pub fn claim(wm: &mut Wm, window: &Window) -> bool {
-    if wm.vouts.outs.iter().all(|v| v.claims.is_empty()) {
+    if wm.vouts.outs.iter().all(|v| !v.any_claim()) {
         return false;
     }
+    settle_ended(wm);
     let Some(pos) = wm.wins.iter().position(|w| &w.window == window && !w.placed) else { return false };
     let client_pid = wm.wins[pos].client_pid;
     // X windows all come from xwayland-satellite (luneo-wm's child): never claimed.
@@ -477,7 +492,7 @@ pub fn claim(wm: &mut Wm, window: &Window) -> bool {
     })
     .unwrap_or_default();
     let Some(i) = wm.vouts.outs.iter().position(|v| {
-        !v.claims.is_empty() && (v.app_id.is_empty() || v.app_id == app_id) && descends(client_pid, &v.claims, proc_stat)
+        v.any_claim() && (v.app_id.is_empty() || v.app_id == app_id) && v.covers(client_pid)
     }) else {
         return false;
     };
@@ -681,6 +696,9 @@ pub fn committed(wm: &mut Wm, root: &WlSurface) {
         tick_soon(wm);
     } else if let Some(w) = wm.vouts.orphans.iter().find(|w| is(w)) {
         w.on_commit();
+    } else if layer_index(wm, root).is_some() {
+        // A subsurface or popup of one of its layer surfaces (A-15 review): its frame clock too.
+        tick_soon(wm);
     }
 }
 
@@ -800,84 +818,6 @@ mod tests {
         assert!(check("LUNEO-TEST-x", 1600, 8193, 0, false).is_err());
         assert!(check("LUNEO-TEST-x", 1600, 900, 0, true).is_err());
         assert!(check("LUNEO-TEST-x", 1600, 900, MAX, false).is_err());
-    }
-
-    #[test]
-    fn stat_lines() {
-        let line = "1234 (we ird) name) S 77 1234 1200 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 98765 1000 10";
-        assert_eq!(parse_stat(line), Some(Stat { ppid: 77, sid: 1200, start: 98765 }));
-        assert_eq!(parse_stat("garbage"), None);
-    }
-
-    fn st(ppid: i32, sid: i32, start: u64) -> Option<Stat> {
-        Some(Stat { ppid, sid, start })
-    }
-
-    #[test]
-    fn claims_reach_descendants_only() {
-        // 10 (start 5) → 20 → 30; 40 is elsewhere (parent 1). All in session 3.
-        let tree = |p: i32| match p {
-            10 => st(1, 3, 5),
-            20 => st(10, 3, 6),
-            30 => st(20, 3, 7),
-            40 => st(1, 3, 8),
-            _ => None,
-        };
-        let claims = [Claim { pid: 10, start: 5, session: false }];
-        assert!(descends(10, &claims, tree));
-        assert!(descends(30, &claims, tree));
-        assert!(!descends(40, &claims, tree));
-        // pid 10 reused by another process (other start time): not claimed.
-        assert!(!descends(30, &[Claim { pid: 10, start: 4, session: false }], tree));
-        assert!(!descends(1, &claims, tree));
-    }
-
-    /// A program that forks into the background: its leader exits, the child is reparented to
-    /// init before its window comes. A session claim still covers it (A-15).
-    #[test]
-    fn session_claims_cover_reparented_children() {
-        // Leader 10 (session 10, start 5) is gone; 20 (start 6) now has parent 1, session 10.
-        // 30 is another session's; 40 in session 10 but older than the claim (can't happen for a
-        // real session, a reused number would): not claimed.
-        let tree = |p: i32| match p {
-            20 => st(1, 10, 6),
-            30 => st(1, 7, 9),
-            40 => st(1, 10, 2),
-            _ => None,
-        };
-        let session = [Claim { pid: 10, start: 5, session: true }];
-        assert!(descends(20, &session, tree));
-        assert!(!descends(30, &session, tree));
-        assert!(!descends(40, &session, tree));
-        // The same without the session: the background child escapes.
-        assert!(!descends(20, &[Claim { pid: 10, start: 5, session: false }], tree));
-    }
-
-    /// Claims of ended processes make room; a pid reused by another process isn't the claim; a
-    /// session claim stays while its session has processes.
-    #[test]
-    fn dead_claims_are_dropped() {
-        let c = |pid, session| Claim { pid, start: 1, session };
-        let mut claims = Vec::new();
-        // 16 programs, all running.
-        for p in 0..MAX_CLAIMS as i32 {
-            assert!(add_claim(&mut claims, c(100 + p, false), |_| Some(1), |_| false).is_ok());
-        }
-        assert_eq!(claims.len(), MAX_CLAIMS);
-        // While they run, a 17th is refused.
-        assert!(add_claim(&mut claims, c(500, false), |_| Some(1), |_| false).is_err());
-        // All ended (pid 100 now another process, start 9): room again.
-        assert!(add_claim(&mut claims, c(500, false), |p| (p == 100).then_some(9), |_| false).is_ok());
-        assert_eq!(claims, [c(500, false)]);
-        // The same claim again: still one.
-        assert!(add_claim(&mut claims, c(500, false), |_| Some(1), |_| false).is_ok());
-        assert_eq!(claims.len(), 1);
-        // A session claim whose leader ended stays while its session has processes.
-        let mut claims = vec![c(600, true)];
-        assert!(add_claim(&mut claims, c(700, false), |p| (p == 700).then_some(1), |s| s == 600).is_ok());
-        assert_eq!(claims, [c(600, true), c(700, false)]);
-        assert!(add_claim(&mut claims, c(800, false), |p| (p == 800).then_some(1), |_| false).is_ok());
-        assert_eq!(claims, [c(800, false)]);
     }
 
     #[test]
