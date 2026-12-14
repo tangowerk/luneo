@@ -236,7 +236,7 @@ fn look(hypr: &Table, items: &mut Vec<Item_>, skipped: &mut Vec<(String, String)
                 if (h - w).abs() > 0.01 {
                     notes.push(format!("look.gap: Hyprland had {h} px across and {w} px down between windows; luneo-wm uses one gap, {}", h.max(w)));
                 }
-                push("gap", "general.gaps_in", (h.max(w).round() as i64).into());
+                push("gap", "general.gaps_in", gap_px("gap", h.max(w), notes).into());
             }
             None => skipped.push(("hypr.general.gaps_in".into(), format!("unreadable value {}", tj(v)))),
         }
@@ -248,7 +248,7 @@ fn look(hypr: &Table, items: &mut Vec<Item_>, skipped: &mut Vec<(String, String)
                 if s.iter().any(|x| (x - max).abs() > 0.01) {
                     notes.push(format!("look.gap_out: Hyprland had {s:?} (top, right, bottom, left); luneo-wm uses one value, {max}"));
                 }
-                push("gap_out", "general.gaps_out", (max.round() as i64).into());
+                push("gap_out", "general.gaps_out", gap_px("gap_out", max, notes).into());
             }
             None => skipped.push(("hypr.general.gaps_out".into(), format!("unreadable value {}", tj(v)))),
         }
@@ -283,6 +283,18 @@ fn look(hypr: &Table, items: &mut Vec<Item_>, skipped: &mut Vec<(String, String)
             push("fade_ms", "motion", ms.into());
         }
     }
+}
+
+/// A gap in luneo-wm's range (0 … wmconf::MAX_GAP): a larger or negative Hyprland value would
+/// fail the whole migration's check, so it is clamped with a note.
+fn gap_px(key: &str, v: f64, notes: &mut Vec<String>) -> i64 {
+    let max = i64::from(luneo_wmconf::MAX_GAP);
+    let px = v.round() as i64;
+    let c = px.clamp(0, max);
+    if c != px {
+        notes.push(format!("look.{key}: Hyprland had {px} px; luneo-wm allows 0 … {max}, taken over as {c}"));
+    }
+    c
 }
 
 const MATCH_OK: [&str; 2] = ["class", "title"];

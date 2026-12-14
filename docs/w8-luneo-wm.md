@@ -202,7 +202,7 @@ has the monitors and the keyboard layout):
 |---|---|
 | `[[hypr.monitor]]` output, mode, position, scale, vrr, disabled | `[[output]]` name, mode, position, scale, vrr, enabled (`[hypr.misc] vrr` for outputs without their own) |
 | `[hypr.input]` kb_layout/variant/options/model, repeat_rate/delay | `[input]` |
-| `[hypr.general]` gaps_in, gaps_out | `[look]` gap (right + left of gaps_in, the distance of two neighbours), gap_out (the largest side) |
+| `[hypr.general]` gaps_in, gaps_out | `[look]` gap (right + left of gaps_in, the distance of two neighbours), gap_out (the largest side); both clamped to 0 … 200 with a note |
 | `[hypr.decoration]` rounding, dim_modal, dim_strength | `[look]` |
 | `[hypr.motion]`, `[hypr.animations] enabled` | `[look]` fade (off when animations or the motion style are off), fade_ms (173 ms × the style's factor) |
 | `[[hypr.window_rule]]` match class/title + monitor/fullscreen/float/size | `[[window_rule]]` app_id/title + output/fullscreen/floating/size |

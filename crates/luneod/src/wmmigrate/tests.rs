@@ -409,3 +409,15 @@ fn symlinked_config_stays_a_link() {
     assert_eq!(std::fs::read_to_string(backup_path(&cfg)).unwrap(), HYPR);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn gaps_are_clamped_to_luneo_wm_range() {
+    let out = run("[hypr.general]\ngaps_in = 150\ngaps_out = 500\n");
+    let c = luneo_wmconf::parse(out.text.as_deref().expect("migrated, not failed")).unwrap();
+    assert_eq!((c.look.gap, c.look.gap_out), (luneo_wmconf::MAX_GAP, luneo_wmconf::MAX_GAP));
+    assert!(out.notes.iter().any(|n| n == "look.gap: Hyprland had 300 px; luneo-wm allows 0 … 200, taken over as 200"), "{:?}", out.notes);
+    assert!(out.notes.iter().any(|n| n.starts_with("look.gap_out: Hyprland had 500 px")));
+    let out = run("[hypr.general]\ngaps_out = -4\n");
+    assert_eq!(luneo_wmconf::parse(out.text.as_deref().unwrap()).unwrap().look.gap_out, 0);
+    assert_eq!(run("[hypr.general]\ngaps_out = 5\n").notes, Vec::<String>::new(), "no note in range");
+}
