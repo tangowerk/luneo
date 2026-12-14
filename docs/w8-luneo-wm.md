@@ -492,10 +492,7 @@ new output never shares a seat with an old one's lingering clients.
   `seat0`; the claimed one sees only `luneo-test-seat-1`; the guest luneod (installed build with
   b-11) survives `test_monitor create/remove` twice (it died before the fix). Idle with the 16
   empty seats: `wm-idle.sh wm 20` 2.10/s (no devices, no timers).
-- Not done: layer surfaces on virtual outputs (luneod's panel/toasts) stay refused. Allowing them
-  needs a layer map per virtual output, its layers in `vout::elements`, `tseat::under` and
-  keyboard interactivity on the test seat, and luneod creating them for that wl_output: a package
-  of its own. Touch on test seats; `[input]` keymap reloads don't reach test seats (they keep the
+- Not done: touch on test seats; `[input]` keymap reloads don't reach test seats (they keep the
   keymap from their creation; virtual keyboards bring their own anyway).
 
 `luneo-wm msg vout-click NAME X Y [right]` (output px) and `vout-type NAME TEXT` (newline =
@@ -512,6 +509,62 @@ and `wtype` afterwards typed into kitty only; the app saw no focus-out. Removing
 the app. Idle (`wm-idle.sh wm 20`, debug): 2.90/s without, 2.15/s with the idle app on the virtual
 output once GTK's cursor blink ended (29/s during the first ~10 s of blinking in the focused entry:
 its own frames, the real output isn't repainted).
+
+### Claims and layer surfaces on virtual outputs (A-15, luneo_wm_v1 v12)
+
+Claims (`vout.rs`):
+- `claim_done(name, pid, ok)` answers every claim_process of a v12 client, in order: ok 0 for an
+  unknown or foreign output, a pid that doesn't run, pid ≤ 1, luneo-wm itself, 16 live claims,
+  or a client that may not claim. luneod starts the program only after ok 1.
+- Dead claims are dropped before a new one is counted (a dead process can't be an ancestor any
+  more: its children were reparented), so short-lived test programs no longer fill the 16 slots.
+- Session claims: a claimed pid that leads its own session (and isn't the claiming client, whose
+  session would take everything it starts) covers every process of that session started after
+  it, also one that forked into the background and was reparented to init before its window came.
+  luneod should start test programs with `setsid` (pre_exec) and claim them. A session claim
+  stays while its session has processes (a /proc scan, only when a claim is added). Limits: a
+  program that calls `setsid` itself (double-fork daemons) leaves the claim; a cgroup per test
+  program (systemd scope) would close that, if ever needed. A session number reused while the
+  claim is still listed (pid wrap-around after the session emptied) would match a newer session.
+
+Layer surfaces (`vout.rs`, `tseat.rs`):
+- Only the output's creator (luneod) may map layer surfaces on it; others' are closed at once
+  (logged). They live in the output's own layer map: never in `screens`, so `seat0`, its layer
+  focus, exclusive zones and real-output rendering never see them. Commits tick the output's frame
+  clock (frame callbacks for windows and layers), never a real output's repaint.
+- Captures of the output draw background/bottom below its windows, top/overlay above, popups
+  with them; popups are constrained to the output relative to the layer surface.
+- Input from the output's test seat only: the test pointer finds overlay/top, windows,
+  bottom/background in that order; a press on a top/overlay surface that wants the keyboard
+  gives it the test keyboard; an exclusive one keeps it, one that newly wants it gets it when it
+  maps (as `seat0` does). A popup grab of a layer surface's popup on `seat0` is dismissed.
+- luneod sees `seat0` only unless it sends `show_test_seats(1)` before `create_virtual_output`;
+  it then gets `test_seat(name, seat)` and must bind that seat from a **new** wl_registry (the
+  pool seat's global is older than its registry). Without it its layer surfaces there are drawn
+  but get no input.
+- The output going away (request or client gone) closes its layer surfaces. A client's
+  destruction runs that, and the test keyboard's refocus after a layer surface is destroyed, at
+  the next idle moment: inside the destruction a focus change to the dying client's surfaces made
+  wayland-backend panic (seen in the guest check).
+- Exclusive zones of layer surfaces don't shrink the output's windows (they stay maximized to
+  the output's full size).
+
+Tools: `luneo-wm msg vout-claims NAME N` (N short-lived claimed children one after another, then
+two refused claims) and `msg vout-layer NAME WxH [--no-seats] [--hold S]` (luneod's part: a top
+layer surface on a new output, the test seat bound from a new registry, input printed per seat,
+a second client's layer surface there must be closed).
+
+Guest check (2026-12-14, wm guest `a`, debug luneo-wm, kitty focused in the world):
+`vout-claims … 20` → 20/20 ok, both refusals ok 0 (no `MAX_CLAIMS` hit). `vout-layer` 800x600:
+test seat `luneo-test-seat-1` bound from the second registry, the layer surface got the test
+keyboard at map, `vout-click 50 50` → pointer enter at 50,50 and button press/release on the test
+seat, `vout-type ab` → two keys on the test seat, a click at 600,500 (outside) → pointer leave;
+no event on the client's `seat0` devices, the guest's focus stayed on kitty (window 1); the
+capture shows the layer's colour at 50,50 and black outside; the foreign layer surface was
+closed. `--no-seats`: drawn, no input events. A `setsid sh -c 'sleep 1.5; kitty & exit'` claimed
+by pid: its kitty (reparented to init) went to the virtual output and saw only the test seat.
+Idle (`wm-idle.sh wm 20`, debug): 2.40/s without, 2.25/s with a held layer surface on a virtual
+output.
 
 ## Migration from `[hypr]` (luneod)
 
