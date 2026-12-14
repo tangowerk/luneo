@@ -129,9 +129,9 @@ pub fn init(wm: &mut Wm, event_loop: &mut EventLoop<'static, Wm>) -> Result<(), 
                 }
                 let Some(output) = wm.output.clone() else { return };
                 let mode = Mode { size, refresh: 60_000 };
-                output.change_current_state(Some(mode), None, Some(Scale::Fractional(scale_factor)), None);
-                output.set_preferred(mode);
+                nested_mode(&output, mode, scale_factor);
                 layer_map_for_output(&output).arrange();
+                crate::screens::advertise(wm);
                 if let Some(b) = wm.backend.as_mut() {
                     b.damage = OutputDamageTracker::from_output(&output);
                 }
@@ -325,6 +325,18 @@ pub fn render(wm: &mut Wm) {
         send_frames(wm);
         TimeoutAction::Drop
     });
+}
+
+/// A nested output's one mode becomes `mode` (the host window's size, A-09): the former size
+/// leaves the mode list, so a client binding wl_output later sees only the current one. Clients
+/// bound before keep the old modes (the protocol can't take a mode back); `current` marks the
+/// right one.
+pub fn nested_mode(output: &Output, mode: Mode, scale: f64) {
+    if let Some(old) = output.current_mode().filter(|m| *m != mode) {
+        output.delete_mode(old);
+    }
+    output.change_current_state(Some(mode), None, Some(Scale::Fractional(scale)), None);
+    output.set_preferred(mode);
 }
 
 /// A window's surfaces drawn at `zoom` around its top-left `at`.

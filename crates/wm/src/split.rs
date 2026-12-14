@@ -44,6 +44,10 @@ fn half(size: Size<i32, Physical>) -> Size<i32, Physical> {
 /// Sets the first output to the left half and adds the second one.
 pub fn init(wm: &mut Wm, first: &Output, size: Size<i32, Physical>, scale: f64) -> Split {
     let mode = Mode { size: half(size), refresh: 60_000 };
+    // The whole window's size leaves LUNEO-1's mode list (A-09).
+    if let Some(old) = first.current_mode().filter(|m| *m != mode) {
+        first.delete_mode(old);
+    }
     first.change_current_state(Some(mode), Some(Transform::Normal), Some(Scale::Fractional(scale)), None);
     first.set_preferred(mode);
     let second = Output::new(
@@ -68,16 +72,18 @@ pub fn resized(wm: &mut Wm, size: Size<i32, Physical>, scale: f64) {
     let outputs: Vec<Output> = wm.screens.iter().map(|s| s.output.clone()).collect();
     let mode = Mode { size: half(size), refresh: 60_000 };
     for o in &outputs {
-        o.change_current_state(Some(mode), None, Some(Scale::Fractional(scale)), None);
-        o.set_preferred(mode);
+        crate::backend::nested_mode(o, mode, scale);
         smithay::desktop::layer_map_for_output(o).arrange();
     }
     if let Some(s) = wm.backend.as_mut().and_then(|b| b.split.as_mut()) {
         s.damage = OutputDamageTracker::new(size, scale, Transform::Flipped180);
         // An output that is off follows the window too (it comes back at the right size).
-        s.second.change_current_state(Some(mode), None, Some(Scale::Fractional(scale)), None);
-        s.second.set_preferred(mode);
+        if !outputs.contains(&s.second) {
+            crate::backend::nested_mode(&s.second, mode, scale);
+        }
     }
+    // LUNEO-2 starts where LUNEO-1 now ends: wl_output/xdg_output positions follow (A-09).
+    crate::screens::advertise(wm);
     publish(wm);
 }
 
