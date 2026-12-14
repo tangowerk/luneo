@@ -10,8 +10,8 @@
 //!   keymap (code 1 → Escape). luneo-wm tracks which keymap each wl_keyboard holds instead
 //!   (`Ledger`), and gives the seat's keymap back before the next key of a real keyboard.
 //! - a board routed to a virtual output (luneo_wm_v1 route_virtual_keyboard, A-14) types into
-//!   that output's test seat (tseat.rs), also while locked; while that output is gone its keys
-//!   are dropped, never sent to the person's seat.
+//!   that output's test seat (tseat.rs); while that output is gone its keys are dropped, never
+//!   sent to the person's seat. While locked they are dropped like every virtual key.
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -281,10 +281,10 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Wm>> for Wm {
         _init: &mut DataInit<'_, Wm>,
     ) {
         use zwp_virtual_keyboard_v1::Request as R;
-        let id = resource.id();
-        if crate::lock::drops_virtual_input(wm) && dropped_while_locked(&request) && !wm.vkbd.routes.contains_key(&id) {
+        if crate::lock::drops_virtual_input(wm) && dropped_while_locked(&request) {
             return;
         }
+        let id = resource.id();
         match request {
             R::Keymap { size: 0, .. } => {
                 // Ignored like an invalid keymap (read_keymap refuses it too), with the sender's pid:

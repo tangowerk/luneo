@@ -2,8 +2,7 @@
 //! tests). It takes the same way as the real pointer, map and bindings included. luneod only
 //! (the virtual keyboard's filter, `LUNEO_WM_VKBD_ANY=1` opens both); dropped while locked (W6).
 //! A pointer created with a virtual output's wl_output moves that output's test seat instead
-//! (A-14, tseat.rs): never the person's pointer, not their activity, also while locked (nothing
-//! of the person's is reachable there).
+//! (A-14, tseat.rs): never the person's pointer, not their activity; dropped while locked too.
 
 use smithay::backend::input::{Axis, AxisSource, ButtonState};
 use smithay::input::pointer::AxisFrame;
@@ -102,7 +101,12 @@ impl Dispatch<ZwlrVirtualPointerV1, Vptr> for Wm {
             let cur = g.take().unwrap_or_else(|| AxisFrame::new(time));
             *g = Some(f(cur));
         };
+        // Nothing synthetic while the session is locked (test seats too, A-14 review).
+        let dropped = !matches!(request, R::Destroy) && crate::lock::drops_virtual_input(wm);
         if let Some(o) = data.output.as_ref().filter(|o| crate::tseat::is_vout(wm, o)) {
+            if dropped {
+                return;
+            }
             let o = o.clone();
             match request {
                 R::Motion { time, dx, dy } => crate::tseat::motion_by(wm, &o, dx, dy, time),
@@ -135,7 +139,7 @@ impl Dispatch<ZwlrVirtualPointerV1, Vptr> for Wm {
             return;
         }
         // Nothing synthetic reaches the lock screen (no wake, no idle reset either).
-        if !matches!(request, R::Destroy) && crate::lock::drops_virtual_input(wm) {
+        if dropped {
             return;
         }
         // Counts as input for idle, as on Hyprland (luneod tells its own echo by time, idle.rs).

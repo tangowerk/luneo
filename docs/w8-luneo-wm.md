@@ -457,9 +457,9 @@ Design: **one wl_seat per virtual output**, named like the output, created and r
   dropped, never sent to the person. A per-keyboard route (not per client) means luneod's own
   keyboard for the person's windows (typing, clipboard paste) can never be redirected by a
   forgotten state.
-- Not the person's activity: test input resets no idle timer, wakes nothing, and works while
-  the session is locked (nothing of the person's is reachable; captures of virtual outputs work
-  while locked too, A-13). The test seat's cursor image is drawn nowhere; pointer constraints and
+- Not the person's activity: test input resets no idle timer and wakes nothing. While the
+  session is locked it is dropped like all virtual input (review decision: the lock rule holds
+  for test seats too; captures of virtual outputs still work while locked, A-13). The test seat's cursor image is drawn nowhere; pointer constraints and
   shortcut inhibitors follow `seat0` only.
 - Popups: allowed for a virtual output's windows (dismissed only for orphans), constrained to the
   output, drawn in its captures, their commits tick the output's frame clock only. Their grabs

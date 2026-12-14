@@ -14,7 +14,8 @@
 //!   it, buttons, axes); a zwp_virtual_keyboard_v1 routed with luneo_wm_v1 route_virtual_keyboard
 //!   types into it (vkbd.rs). A press focuses the window under the test pointer for the test
 //!   keyboard; a new window of the output gets the test keyboard when nothing has it. None of it
-//!   counts as the person's activity (no idle reset, no wake).
+//!   counts as the person's activity (no idle reset, no wake); while the session is locked it is
+//!   dropped like all virtual input (A-14 review).
 //! - Popups of these windows work: their grabs name the test seat (the only seat their client
 //!   sees), are constrained to the output and drawn in its captures.
 //! - Smithay's seat global carries no data luneo-wm can read except through its Debug text
