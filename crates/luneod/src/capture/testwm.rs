@@ -5,7 +5,9 @@
 //! (claim_process) before the program runs, so only that process tree's windows go there.
 //! Windows of other processes (an app that hands its start to an instance already running in the
 //! person's world) stay in the world: the reply says so. luneo-wm doesn't list windows on a
-//! virtual output and gives them no pointer or keyboard; screen capture by output name works.
+//! virtual output; screen capture by output name works, and agents' input goes through the
+//! output's own seat (control::vout, v11/v12). The program starts held in a session of its own
+//! and runs once luneo-wm confirmed the claim (claim_done, v12).
 //!
 //! Scripts hold one through IPC (`luneo test-output create`, scripts/wm-guest.sh on a luneo-wm
 //! host): it lasts as long as their connection; `luneo test-output shot` captures one.
@@ -32,9 +34,10 @@ const SETTLE: Duration = Duration::from_millis(2000);
 const POLL: Duration = Duration::from_millis(50);
 /// Outputs scripts may hold at once (luneo-wm takes 8 in all; agents have 4).
 const MAX_HELD: usize = 4;
-/// claim_process requests luneo-wm takes per output; it drops more without an answer, so luneod
-/// counts them and refuses past this.
+/// Live claims luneo-wm takes per output (it answers more with claim_done ok 0).
 pub const MAX_CLAIMS: usize = 16;
+/// How long luneo-wm gets to answer a claim (claim_done).
+const CLAIM_WAIT: Duration = Duration::from_secs(2);
 
 type Done = Box<dyn FnOnce(&mut App, Result<(), String>)>;
 
@@ -52,8 +55,11 @@ pub fn describe(m: &Mon) -> String {
     let (w, h, s) = m.size();
     format!(
         "test monitor {0} ({w}x{h} px, scale {s}) on luneo-wm — exec with workspace \"{0}\" starts programs there, \
-         screen:capture with output \"{0}\" looks at it. luneo-wm doesn't list its windows (window tools don't see them) \
-         and gives them no mouse or keyboard input yet. It has no preview window for the user.",
+         screen:capture with output \"{0}\" looks at it. luneo-wm doesn't list its windows (window tools don't see them). \
+         Mouse tools on its screenshot (or global points on it) click there with its own pointer; key_press and type_text \
+         with output \"{0}\" type into its window that has the keyboard focus (a click gives it). Its input never touches \
+         the user's pointer or focus and isn't paused while they work; holding keys or buttons doesn't work there. \
+         It has no preview window for the user.",
         m.name
     )
 }
@@ -81,23 +87,88 @@ fn wait_output(app: &mut App, name: String, start: Instant, done: Done) {
 
 /// Removes a virtual output (luneo-wm asks its windows to close).
 pub fn remove_output(app: &mut App, name: &str) {
+    // Agent input there stops at once (its pointer and keyboard go first), and luneod's seat of it.
+    super::control::forget_test_output(app, name);
+    super::testseat::forget(app, name);
     if let Ok(wm) = wm(app) {
         wm.remove_virtual_output(name.to_string());
         app.flush_wayland();
     }
 }
 
-/// Sends a claim for `pid`, counted against the output's [`MAX_CLAIMS`].
-fn claim(app: &mut App, name: &str, pid: i32) -> Result<(), String> {
-    let wm = wm(app)?;
-    let m = app.cap.testmon.mons.iter_mut().find(|m| m.name == name).ok_or_else(|| format!("no test monitor {name}"))?;
-    if m.claims >= MAX_CLAIMS {
-        return Err(format!("{name} took {MAX_CLAIMS} programs already (luneo-wm's limit): remove it and create a new one"));
-    }
-    m.claims += 1;
+/// luneo-wm's side of test monitors that waits for answers.
+#[derive(Default)]
+pub struct State {
+    /// claim_process requests waiting for their claim_done (v12), oldest first.
+    pending: std::collections::VecDeque<Pending>,
+    next: u64,
+}
+
+struct Pending {
+    id: u64,
+    name: String,
+    pid: i32,
+    done: Done,
+}
+
+/// Claims `pid` for output `name`; `done` gets luneo-wm's answer (claim_done, v12; before v12 the
+/// claim is taken as done once sent).
+fn claim(app: &mut App, name: &str, pid: i32, done: Done) {
+    let wm = match wm(app) {
+        Ok(w) => w,
+        Err(e) => return done(app, Err(e)),
+    };
     wm.claim_process(name.to_string(), pid);
     app.flush_wayland();
-    Ok(())
+    if wm.version() < 12 {
+        return done(app, Ok(()));
+    }
+    let st = &mut app.cap.testmon.wm;
+    st.next += 1;
+    let id = st.next;
+    st.pending.push_back(Pending { id, name: name.to_string(), pid, done });
+    super::control::later(app, CLAIM_WAIT, move |app| {
+        let st = &mut app.cap.testmon.wm;
+        let Some(i) = st.pending.iter().position(|p| p.id == id) else { return };
+        let p = st.pending.remove(i).expect("found");
+        (p.done)(app, Err(format!("luneo-wm didn't answer the claim of pid {} for {} (see its log)", p.pid, p.name)));
+    });
+}
+
+/// Claims each of `pids` in turn; stops at the first refusal.
+fn claim_all(app: &mut App, name: String, mut pids: Vec<i32>, done: Done) {
+    if pids.is_empty() {
+        return done(app, Ok(()));
+    }
+    let pid = pids.remove(0);
+    let n = name.clone();
+    claim(
+        app,
+        &n,
+        pid,
+        Box::new(move |app: &mut App, r| match r {
+            Ok(()) => claim_all(app, name, pids, done),
+            Err(e) => done(app, Err(e)),
+        }),
+    );
+}
+
+/// luneo-wm's answer to a claim_process (in order, one per request).
+pub fn claim_done(app: &mut App, name: &str, pid: i32, ok: bool) {
+    let st = &mut app.cap.testmon.wm;
+    let Some(i) = st.pending.iter().position(|p| p.name == name && p.pid == pid) else {
+        eprintln!("luneod: claim_done for {name} pid {pid} that nobody waits for (late?)");
+        return;
+    };
+    let p = st.pending.remove(i).expect("found");
+    let r = if ok { Ok(()) } else { Err(refused(name, pid)) };
+    (p.done)(app, r)
+}
+
+fn refused(name: &str, pid: i32) -> String {
+    format!(
+        "luneo-wm refused to take the windows of pid {pid} for {name}: it took {MAX_CLAIMS} running programs already (luneo-wm's limit: remove it and create a new one), or the process ended or may not be claimed"
+    )
 }
 
 /// `test_monitor` create on luneo-wm: a virtual output for the connection (one per connection;
@@ -160,7 +231,15 @@ pub(crate) fn out(app: &App, name: &str) -> Option<super::Out> {
     Some(super::Out { name: name.to_string(), x: x as f64, y: y as f64, w: w as f64, h: h as f64, scale: m.size().2 })
 }
 
-/// Whether `name` is a virtual test output on luneo-wm (it takes no input).
+/// Every test monitor's and script's virtual output that luneo-wm made (pointer targets).
+pub(crate) fn outs(app: &App) -> Vec<super::Out> {
+    if !crate::wmc::on(app) {
+        return Vec::new();
+    }
+    app.cap.testmon.mons.iter().filter_map(|m| out(app, &m.name)).collect()
+}
+
+/// Whether `name` is a virtual test output on luneo-wm.
 pub fn is_virtual(app: &App, name: &str) -> bool {
     crate::wmc::on(app) && testmon::is_test(name)
 }
@@ -189,15 +268,21 @@ pub fn exec(app: &mut App, client: u64, s: Started, reply: Reply) {
     if let Err(e) = wm(app) {
         return reply(app, Err(e));
     }
-    if app.cap.testmon.mons.iter().any(|m| m.name == s.ws && m.claims >= MAX_CLAIMS) {
-        return reply(app, Err(format!("{} took {MAX_CLAIMS} programs already (luneo-wm's limit): remove it and create a new one", s.ws)));
-    }
     let before = super::launch::open_windows(app);
     let mut c = crate::spawn::command("sh");
     c.arg(&s.script).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
     {
         use std::os::unix::process::CommandExt;
-        c.process_group(0);
+        // A session of its own: luneo-wm then counts every process of it as claimed, also children
+        // that fork into the background and get reparented (claim_process, v12). It leads its
+        // process group too, which removal signals.
+        // SAFETY: setsid is async-signal-safe.
+        unsafe {
+            c.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
     }
     let mut child = match c.spawn() {
         Ok(ch) => ch,
@@ -205,15 +290,30 @@ pub fn exec(app: &mut App, client: u64, s: Started, reply: Reply) {
     };
     let pid = child.id();
     let go = child.stdin.take();
-    if let Err(e) = claim(app, &s.ws, pid as i32) {
-        let _ = child.kill();
-        let _ = crate::spawn::watch(app, child, None);
-        return reply(app, Err(e));
-    }
-    // The claim is on its way to luneo-wm ahead of anything the program sends: now it may start.
-    if let Some(mut go) = go {
-        let _ = go.write_all(b"go\n");
-    }
+    // The script waits on its stdin: the program runs only once luneo-wm took the claim.
+    let ws = s.ws.clone();
+    claim(
+        app,
+        &ws,
+        pid as i32,
+        Box::new(move |app: &mut App, r| {
+            if let Err(e) = r {
+                drop(go);
+                // SAFETY: plain kill(2) of the script's own process group (it leads it).
+                unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
+                let _ = crate::spawn::watch(app, child, None);
+                return reply(app, Err(format!("{} was not started: {e}", s.cmd)));
+            }
+            if let Some(mut go) = go {
+                let _ = go.write_all(b"go\n");
+            }
+            started(app, pid, child, before, s, reply);
+        }),
+    );
+}
+
+/// The claimed start script runs: watch it and reply.
+fn started(app: &mut App, pid: u32, child: std::process::Child, before: std::collections::HashSet<String>, s: Started, reply: Reply) {
     let _ = crate::spawn::watch(
         app,
         child,
@@ -365,19 +465,25 @@ fn ipc_create(app: &mut App, client: u64, a: IpcArgs, done: JsonDone) {
         (w, h, scale),
         a.app_id.as_deref().unwrap_or(""),
         Box::new(move |app: &mut App, r| {
-            let r = r.and_then(|()| {
-                if !app.cap.testmon.mons.iter().any(|m| m.name == n) {
-                    return Err("the connection ended".to_string());
-                }
-                for p in &pids {
-                    claim(app, &n, *p)?;
-                }
-                Ok(json!({ "output": n, "width": w, "height": h, "scale": scale, "claimed": pids }))
-            });
-            if r.is_err() {
+            if let Err(e) = r.and_then(|()| {
+                app.cap.testmon.mons.iter().any(|m| m.name == n).then_some(()).ok_or_else(|| "the connection ended".to_string())
+            }) {
                 forget(app, &n);
+                return done(app, Err(e));
             }
-            done(app, r)
+            let c = n.clone();
+            claim_all(
+                app,
+                n.clone(),
+                pids.clone(),
+                Box::new(move |app: &mut App, r| match r {
+                    Ok(()) => done(app, Ok(json!({ "output": c, "width": w, "height": h, "scale": scale, "claimed": pids }))),
+                    Err(e) => {
+                        forget(app, &c);
+                        done(app, Err(e))
+                    }
+                }),
+            );
         }),
     );
 }

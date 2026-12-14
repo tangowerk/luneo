@@ -315,6 +315,8 @@ pub struct App {
     pointer_serial: u32,
     cursor_hand: bool,
     pub(crate) mods: Modifiers,
+    /// Modifiers of luneo-wm's test seats' keyboards (capture::testseat), apart from the person's.
+    test_mods: Modifiers,
     /// The luneo surface that has the keyboard (None: a window or nothing).
     pub kb_role: Option<Role>,
     /// The seat's keymap as text (setup's key recording and key labels compile it on demand).
@@ -397,6 +399,7 @@ pub fn connect(theme: Theme) -> Result<(App, EventLoop<'static, App>), String> {
         pointer_serial: 0,
         cursor_hand: false,
         mods: Modifiers::default(),
+        test_mods: Modifiers::default(),
         kb_role: None,
         keymap: None,
         theme,
@@ -791,7 +794,7 @@ impl App {
 
     /// Binds luneo-wm's private interface (B-133).
     pub fn bind_wm(&self) -> Result<crate::wmc::Wm, String> {
-        self.registry_state.bind_one(&self.qh, 1..=10, GlobalData).map_err(|e| e.to_string())
+        self.registry_state.bind_one(&self.qh, 1..=12, GlobalData).map_err(|e| e.to_string())
     }
 
     /// Binds Hyprland's CTM control (nightlight, B-083).
@@ -1664,6 +1667,10 @@ impl App {
         self.seat.as_ref()
     }
 
+    pub fn display(&self) -> wayland_client::protocol::wl_display::WlDisplay {
+        self.conn.display()
+    }
+
     pub fn qh(&self) -> QueueHandle<App> {
         self.qh.clone()
     }
@@ -1767,8 +1774,12 @@ impl KeyboardHandler for App {
         }
         ui::input(self, Input::KeyboardLeave);
     }
-    fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
-        let k = self.key_in(e);
+    fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, kb: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
+        let mut k = self.key_in(e);
+        if crate::capture::testseat::is_test_keyboard(self, kb) {
+            let m = self.test_mods;
+            (k.ctrl, k.shift, k.alt, k.logo) = (m.ctrl, m.shift, m.alt, m.logo);
+        }
         self.as_input_origin(|app| ui::input(app, Input::Key(k)));
     }
     fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
@@ -1776,10 +1787,19 @@ impl KeyboardHandler for App {
         ui::input(self, Input::Key(k));
     }
     fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
-    fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, m: Modifiers, _: RawModifiers, _: u32) {
+    fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, kb: &wl_keyboard::WlKeyboard, _: u32, m: Modifiers, _: RawModifiers, _: u32) {
+        // A test seat's modifiers are its own (the person's stay as they are).
+        if crate::capture::testseat::is_test_keyboard(self, kb) {
+            self.test_mods = m;
+            return;
+        }
         self.mods = m;
     }
-    fn update_keymap(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, keymap: smithay_client_toolkit::seat::keyboard::Keymap<'_>) {
+    fn update_keymap(&mut self, _: &Connection, _: &QueueHandle<Self>, kb: &wl_keyboard::WlKeyboard, keymap: smithay_client_toolkit::seat::keyboard::Keymap<'_>) {
+        // The person's keymap only (luneo's agent keymaps of a test seat are no layout of theirs).
+        if self.keyboard.as_ref() != Some(kb) {
+            return;
+        }
         self.keymap = Some(keymap.as_string());
     }
 }
@@ -1885,6 +1905,11 @@ impl SeatHandler for App {
         }
     }
     fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, cap: Capability) {
+        // Only the person's seat (a test seat of luneo-wm never comes here, see capture::testseat;
+        // a second seat of any kind doesn't replace the first one's devices).
+        if crate::capture::testseat::is_test_seat(&seat) || self.seat.as_ref().is_some_and(|s| s != &seat) {
+            return;
+        }
         // Seats bound at startup never pass through new_seat.
         if self.seat.is_none() {
             self.seat = Some(seat.clone());
@@ -1916,7 +1941,12 @@ impl SeatHandler for App {
             }
         }
     }
-    fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, cap: Capability) {
+    fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: wl_seat::WlSeat, cap: Capability) {
+        // Another seat losing a capability is no change of ours (B-12: a test seat's went away and
+        // released the person's pointer and keyboard).
+        if self.seat.as_ref() != Some(&seat) {
+            return;
+        }
         if cap == Capability::Pointer
             && let Some((p, shape)) = self.pointer.take()
         {
@@ -1949,7 +1979,10 @@ impl App {
 }
 
 impl PointerHandler for App {
-    fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
+    fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, ptr: &wl_pointer::WlPointer, events: &[PointerEvent]) {
+        // A luneo-wm test seat's pointer (capture::testseat) on luneod's surfaces of its output:
+        // same input, but the cursor and serials stay the person's seat's.
+        let ours = self.pointer.as_ref().is_some_and(|(p, _)| p == ptr);
         for e in events {
             let Some(role) = self.role_of(&e.surface) else { continue };
             let (x, y) = e.position;
@@ -1961,6 +1994,11 @@ impl PointerHandler for App {
                 _ => (role, x, y),
             };
             match e.kind {
+                PointerEventKind::Enter { .. } if !ours => {
+                    self.pointer_at = Some(PointerAt { role: role.clone(), x, y });
+                    ui::input(self, Input::Enter(role.clone()));
+                    ui::input(self, Input::Motion(role, x as f32, y as f32));
+                }
                 PointerEventKind::Enter { serial } => {
                     if let Some((_, Some(shape))) = &self.pointer {
                         let s = if matches!(role, Role::Capture(_)) {
@@ -1989,7 +2027,9 @@ impl PointerHandler for App {
                 }
                 // BTN_LEFT
                 PointerEventKind::Press { button: 0x110, serial, .. } => {
-                    self.press_serial = serial;
+                    if ours {
+                        self.press_serial = serial;
+                    }
                     self.as_input_origin(|app| ui::input(app, Input::Click(role, x as f32, y as f32)))
                 }
                 // BTN_RIGHT

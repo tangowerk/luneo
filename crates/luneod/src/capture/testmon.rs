@@ -47,9 +47,6 @@ pub struct Mon {
     applied: Option<Instant>,
     /// luneo-wm: processes claimed for it (their windows go there), ended when it goes.
     pub pids: Vec<u32>,
-    /// luneo-wm: claim_process requests sent for it (luneo-wm takes at most [`super::testwm::MAX_CLAIMS`]
-    /// per output and drops more without telling).
-    pub claims: usize,
     /// luneo-wm: held by a script's IPC connection (`luneo test-output`), not by an agent: no
     /// grace time, untouched by grants and the kill switch.
     pub held: bool,
@@ -57,7 +54,7 @@ pub struct Mon {
 
 impl Mon {
     pub(super) fn new(name: String, owner: u64, agent: String, want: (i64, i64, f64, i64), held: bool) -> Mon {
-        Mon { name, owner: Some(owner), agent, want, geo: None, grace: None, applied: None, pids: Vec::new(), claims: 0, held }
+        Mon { name, owner: Some(owner), agent, want, geo: None, grace: None, applied: None, pids: Vec::new(), held }
     }
 
     /// Wanted size in px and scale.
@@ -69,6 +66,9 @@ impl Mon {
 #[derive(Default)]
 pub struct TestMon {
     pub mons: Vec<Mon>,
+    /// luneo-wm: claims waiting for claim_done, test seats and input devices (testwm).
+    pub wm: super::testwm::State,
+    pub seats: super::testseat::State,
 }
 
 pub fn is_test(name: &str) -> bool {
@@ -571,6 +571,7 @@ pub fn state(app: &App) -> Json {
             "pids": m.pids,
             "geometry": m.geo.map(|g| [g.0, g.1, g.2, g.3]),
             "preview": super::preview::state(app, &m.name),
+            "seat": super::testseat::state(app).as_array().into_iter().flatten().find(|s| s["output"] == m.name.as_str()),
         }))
         .collect::<Vec<_>>())
 }

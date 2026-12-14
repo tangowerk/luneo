@@ -243,6 +243,7 @@ pub fn start(app: &mut App) {
             app.core.wm.wm = Some(wm);
             app.core.wm.zoom = 1.0;
             eprintln!("luneod: on luneo-wm");
+            crate::capture::testseat::opt_in(app);
             send_size(app);
             binds::sync_binds(app);
             crate::sessenv::apply(app);
@@ -709,8 +710,8 @@ impl Dispatch2<Wm, App> for GlobalData {
                 }
                 st.outputs_changed = true;
             }
-            // v12 (A-15): luneod binds up to v11 so far (lane B wires claims and test seats).
-            ev::Event::ClaimDone { .. } | ev::Event::TestSeat { .. } => {}
+            ev::Event::ClaimDone { name, pid, ok } => crate::capture::testwm::claim_done(app, &name, pid, ok != 0),
+            ev::Event::TestSeat { name, seat } => crate::capture::testseat::announced(app, &name, &seat),
             ev::Event::OutputRemoved { name } => {
                 st.outputs.retain(|o| o.name != name);
                 st.outputs_changed = true;

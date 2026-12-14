@@ -44,6 +44,9 @@ use super::agent::{self, Reply, Src};
 use crate::app::{App, GlobalData, Input, Role, Spec};
 use crate::panel::Hits;
 
+mod vout;
+pub use vout::forget as forget_test_output;
+
 /// Input idle timeout for telling the user's input from ours.
 const IDLE_MS: u32 = 200;
 /// A `resumed` this soon after our own input is ours.
@@ -135,6 +138,13 @@ pub struct Control {
     kb_mgr: Option<ZwpVirtualKeyboardManagerV1>,
     ptrs: HashMap<String, ZwlrVirtualPointerV1>,
     kb: Option<ZwpVirtualKeyboardV1>,
+    /// luneo-wm test monitors' own virtual keyboards (routed to their seats) and the keymap last
+    /// sent to each.
+    test_kbs: HashMap<String, (ZwpVirtualKeyboardV1, String)>,
+    /// While set, the keyboard functions type into this test monitor's keyboard (vout::with_kb).
+    kb_to: Option<String>,
+    /// The agent connection whose input tool runs now (its own test monitor only).
+    pub caller: Option<u64>,
     /// Keymap text last sent to the virtual keyboard.
     kb_map: String,
     idle: Option<ExtIdleNotificationV1>,
@@ -428,6 +438,12 @@ pub fn call(app: &mut App, tool: &str, args: Json, reply: Reply) {
     if tool == WAIT {
         return wait(app, a, reply);
     }
+    // luneo-wm test monitors have a seat of their own: nothing of the person's is borrowed.
+    match vout::target(app, tool, &a) {
+        Ok(Some(out)) => return vout::go(app, tool, a, out, reply),
+        Ok(None) => {}
+        Err(e) => return reply(app, Err(e)),
+    }
     // Input on the virtual test monitor goes on while the user works: it isn't paused, it only
     // waits for a short gap in their input (it borrows the one pointer and the focus for a few
     // ms, which the user's next key or move would otherwise land in).
@@ -564,7 +580,16 @@ fn held_text(app: &App) -> String {
 }
 
 fn held_mask(app: &App) -> u32 {
+    // Holds are the person's seat's (a test monitor's keyboard holds nothing).
+    if app.cap.ctl.kb_to.is_some() {
+        return 0;
+    }
     app.cap.ctl.held_mods.iter().fold(0, |m, &i| m | MODS[i].3)
+}
+
+/// Keys held down on the keyboard in use (none on a test monitor's).
+fn held_keys(app: &App) -> Vec<(u32, u32)> {
+    if app.cap.ctl.kb_to.is_some() { Vec::new() } else { app.cap.ctl.held_keys.clone() }
 }
 
 /// Splits "ctrl a shift+w" into modifier indices and keysyms (combos are flattened).
@@ -1076,7 +1101,9 @@ fn point(app: &App, a: &In, x: f64, y: f64) -> Result<(f64, f64), String> {
     let mut win = None;
     let origin = match &img.map.src {
         Src::Output(n) if super::testwm::is_virtual(app, n) => {
-            return Err(format!("{n} is a luneo-wm test monitor: it takes no mouse input yet (keys neither); look with screen:capture"));
+            vout::own(app, n)?;
+            let o = super::testwm::out(app, n).ok_or_else(|| format!("test monitor {n} is gone"))?;
+            (o.x, o.y)
         }
         Src::Output(n) => {
             let o = super::outputs(app).into_iter().find(|o| &o.name == n).ok_or_else(|| format!("monitor {n} is gone"))?;
@@ -1122,6 +1149,14 @@ fn xy(a: &In) -> Result<(f64, f64), String> {
 // ---------------------------------------------------------------------------------------------
 // Pointer
 
+/// Outputs a virtual pointer reaches: the screen layout's and luneo-wm's test monitors (outside
+/// it; a pointer made with one's wl_output moves that output's own seat).
+fn pointer_outs(app: &App) -> Vec<super::Out> {
+    let mut v = super::outputs(app);
+    v.extend(super::testwm::outs(app));
+    v
+}
+
 fn ptr(app: &mut App, out: &str) -> Result<ZwlrVirtualPointerV1, String> {
     if let Some(p) = app.cap.ctl.ptrs.get(out) {
         return Ok(p.clone());
@@ -1139,7 +1174,7 @@ fn ptr(app: &mut App, out: &str) -> Result<ZwlrVirtualPointerV1, String> {
 
 /// Moves the pointer to a global logical point; returns the output's name and its local point.
 fn move_to(app: &mut App, (gx, gy): (f64, f64)) -> Result<(ZwlrVirtualPointerV1, String, (f64, f64)), String> {
-    let o = super::outputs(app)
+    let o = pointer_outs(app)
         .into_iter()
         .find(|o| o.contains(gx, gy))
         .ok_or_else(|| format!("{gx:.0},{gy:.0} is on no monitor"))?;
@@ -1280,7 +1315,7 @@ fn drag(app: &mut App, a: In, reply: Reply) {
     let moved = d.mods.contains(&3).then(|| window_at(app, from)).flatten();
     d.done = Some(Box::new(move |app: &mut App, r: Result<String, String>| match r {
         Ok(_) => {
-            let out = super::outputs(app).into_iter().find(|o| o.contains(to.0, to.1)).map(|o| o.name);
+            let out = pointer_outs(app).into_iter().find(|o| o.contains(to.0, to.1)).map(|o| o.name);
             let after = out.map_or(After::Focused, After::Output);
             let text = format!("dragged from {:.0},{:.0} to {:.0},{:.0} (global logical)", from.0, from.1, to.0, to.1);
             let Some(w) = moved else { return finish(app, &shot_a, text, after, reply) };
@@ -1351,7 +1386,7 @@ fn drag_step(app: &mut App) {
         }
     } else {
         // Release where the last motion went (its output's pointer).
-        let target = super::outputs(app).into_iter().find(|o| o.contains(to.0, to.1)).map(|o| o.name).unwrap_or(out);
+        let target = pointer_outs(app).into_iter().find(|o| o.contains(to.0, to.1)).map(|o| o.name).unwrap_or(out);
         match ptr(app, &target) {
             Ok(p) => press(&p, now_ms(), button, false),
             Err(e) => return drag_end(app, Err(e)),
@@ -1371,8 +1406,9 @@ fn drag_end(app: &mut App, r: Result<String, String>) {
     if let Some(t) = d.timer.take() {
         app.handle().remove(t);
     }
+    // The pointer that pressed (a test monitor's moves only its seat).
     if r.is_err()
-        && let Some(p) = app.cap.ctl.ptrs.values().next().cloned()
+        && let Some(p) = app.cap.ctl.ptrs.get(&d.out).or_else(|| app.cap.ctl.ptrs.values().next()).cloned()
     {
         press(&p, now_ms(), d.button, false);
     }
@@ -1559,6 +1595,16 @@ fn make_keymap_fixed(
 
 /// The virtual keyboard with `map` loaded.
 fn keyboard(app: &mut App, map: &str) -> Result<ZwpVirtualKeyboardV1, String> {
+    if let Some(out) = app.cap.ctl.kb_to.clone() {
+        let (kb, _) = vout::keyboard(app, &out)?;
+        let last = vout::map_of(app, &out).expect("made");
+        if *last != map {
+            let fd = keymap_fd(map)?;
+            kb.keymap(1 /* xkb_v1 */, fd.as_fd(), map.len() as u32 + 1);
+            *vout::map_of(app, &out).expect("made") = map.to_string();
+        }
+        return Ok(kb);
+    }
     if app.cap.ctl.kb.is_none() {
         let mgr = app.cap.ctl.kb_mgr.clone().ok_or("the compositor offers no virtual keyboard")?;
         let seat = app.seat().cloned().ok_or("no seat")?;
@@ -1576,7 +1622,7 @@ fn keyboard(app: &mut App, map: &str) -> Result<ZwpVirtualKeyboardV1, String> {
 
 /// Presses (`down`) or releases the modifiers with the virtual keyboard.
 fn mods_down(app: &mut App, mods: &[usize], down: bool) -> Result<(), String> {
-    let fixed = app.cap.ctl.held_keys.clone();
+    let fixed = held_keys(app);
     let (map, _) = make_keymap_fixed(&fixed, &[], &HashMap::new())?;
     let kb = keyboard(app, &map)?;
     let t = now_ms();
@@ -1600,13 +1646,16 @@ fn send_keys(app: &mut App, seq: &[(Vec<usize>, xkb::Keysym)]) -> Result<(), Str
 /// user's codes (those matter only for binds, B-082); keys like Return keep the user's code.
 fn send_keys_as(app: &mut App, seq: &[(Vec<usize>, xkb::Keysym)], text: bool) -> Result<(), String> {
     let syms: Vec<xkb::Keysym> = seq.iter().map(|(_, s)| *s).collect();
-    let fixed = app.cap.ctl.held_keys.clone();
+    let fixed = held_keys(app);
     let mut pref = user_codes(app);
     if text {
         pref.retain(|&s, _| xkb::keysym_to_utf32(xkb::Keysym::new(s)) < 0x20);
     }
     let (map, codes) = make_keymap_fixed(&fixed, &syms, &pref)?;
-    let new_map = app.cap.ctl.kb_map != map;
+    let new_map = match app.cap.ctl.kb_to.clone() {
+        Some(o) => app.cap.ctl.test_kbs.get(&o).is_none_or(|(_, m)| *m != map),
+        None => app.cap.ctl.kb_map != map,
+    };
     let kb = keyboard(app, &map)?;
     let base = held_mask(app);
     // A new keymap resets the compositor's modifier state: held modifiers again.
@@ -1670,6 +1719,10 @@ fn keys(app: &mut App, a: &In) -> Result<(String, After), String> {
             seq.push(parse_combo(c)?);
         }
     }
+    if let Some(o) = app.cap.ctl.kb_to.clone() {
+        send_keys(app, &seq)?;
+        return Ok((format!("pressed {spec} on test monitor {o} (its window with the keyboard focus)"), After::Output(o)));
+    }
     if let Some(w) = &a.window
         && !focus_for_keys(app, w)?
     {
@@ -1694,6 +1747,10 @@ fn type_text(app: &mut App, a: &In) -> Result<(String, After), String> {
     }
     let seq: Vec<(Vec<usize>, xkb::Keysym)> = text.chars().filter(|&c| c != '\r').map(|c| (Vec::new(), char_sym(c))).collect();
     let n = text.chars().count();
+    if let Some(o) = app.cap.ctl.kb_to.clone() {
+        type_seq(app, seq)?;
+        return Ok((format!("typed {n} characters on test monitor {o} (into its window with the keyboard focus)"), After::Output(o)));
+    }
     if let Some(w) = &a.window
         && !focus_for_keys(app, w)?
     {
@@ -2157,6 +2214,10 @@ fn teardown(app: &mut App) {
     if let Some(kb) = c.kb.take() {
         kb.destroy();
     }
+    for (_, (kb, _)) in c.test_kbs.drain() {
+        kb.destroy();
+    }
+    c.kb_to = None;
     c.kb_map.clear();
     if let Some(n) = c.idle.take() {
         n.destroy();
