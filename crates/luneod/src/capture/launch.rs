@@ -28,6 +28,8 @@ const WAIT_MAX: f64 = 60.0;
 /// wait_exit waits longer (a build, a test run).
 const WAIT_EXIT_MAX: f64 = 600.0;
 const POLL: Duration = Duration::from_millis(100);
+/// luneo-wm: how long `exec` with a workspace watches for the program's window to place it.
+const PLACE_WAIT: Duration = Duration::from_secs(30);
 /// Exit codes kept for `exec` replies.
 const KEEP_EXITS: usize = 64;
 
@@ -542,6 +544,23 @@ fn exec_on(app: &mut App, a: Args, cmd: String, cwd: Option<PathBuf>, ws: String
         save_placed(&app.cap.launch.placed);
         remember_log(app, pid, &log);
         let head = format!("started {cmd} (pid {pid}) on workspace {ws}; output in {}", log.display());
+        if crate::wmc::on(app) {
+            // luneo-wm has no exec rule: the window goes to the island whenever it comes (up to
+            // PLACE_WAIT), also without wait_window or after the reply's own wait ran out.
+            let (ws, exitf) = (ws.clone(), exitf.clone());
+            let want = Want { class: None, title: None, pid: Some(pid), before: Some(before.clone()), either: false };
+            wait_for(
+                app,
+                want,
+                PLACE_WAIT,
+                Some(Box::new(move |_: &App| exitf.exists())),
+                Box::new(move |app: &mut App, c, _| {
+                    if let Some(c) = c {
+                        place_on(app, c, &ws);
+                    }
+                }),
+            );
+        }
         if !a.wait_window.unwrap_or(true) {
             return reply(app, Ok((head, Vec::new())));
         }
