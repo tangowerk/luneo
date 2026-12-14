@@ -348,7 +348,7 @@ const GRANT_DETAIL: &str = "screen, mouse, keyboard, apps and commands, notifica
 
 /// Actions an external agent may call without the grant: they only read.
 /// (notify.list is not among them: notification texts are private, the grant covers them.)
-const READS: &[&str] = &["music.search", "hypr.preview", "network.scan", "bluetooth.discover", "keys.list", "desktop.agents", "panel.rows"];
+const READS: &[&str] = &["music.search", "network.scan", "bluetooth.discover", "keys.list", "desktop.agents", "panel.rows"];
 
 /// Actions a guest luneod refuses: they reach the user's real system (sound, radios, network,
 /// drives, players, power and session, logind lock, backlights, the user's agent sessions).

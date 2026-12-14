@@ -156,10 +156,7 @@ fn apply(app: &mut App, layouts: &[(String, String)], grp: &str, msg: &str) {
     let (lay, var, o) = values(layouts, &opts, grp);
     let call = luneo_proto::Call { name: "keyboard.layout".into(), params: json!({ "layout": lay, "variant": var, "options": o }) };
     match crate::actions::run(app, call, false, false, true) {
-        Ok(_) => match app.core.hyprconf.error.clone() {
-            Some(e) => note(app, &e, true),
-            None => note(app, msg, false),
-        },
+        Ok(_) => note(app, msg, false),
         Err(e) => note(app, &e.message, true),
     }
 }

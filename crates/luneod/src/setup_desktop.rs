@@ -1093,10 +1093,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             "←→ choose · del: luneo's default",
         ),
         Some(Row::Focus(_)) => (
-            match &app.ui.focusfx.error {
-                Some(_) => "Grey isn't in place: see `luneo --json introspect | jq .focus` (error).",
-                None => "Grey and darker go through a copy of Hyprland's window shader that luneo keeps (~/.config/hypr/shaders).",
-            },
+            "Grey and darker have no effect in the luneo session yet; the flash works.",
             "←→ choose · space on/off · del: luneo's default",
         ),
         Some(Row::PanelPreviews) => (

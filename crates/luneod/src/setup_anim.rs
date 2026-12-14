@@ -147,11 +147,7 @@ fn set(app: &mut App, key: &str, value: Option<Json>) -> Result<(), String> {
         Some(v) => luneo_proto::Call { name: "config.set".into(), params: json!({ "key": key, "value": v }) },
         None => luneo_proto::Call { name: "config.unset".into(), params: json!({ "key": key }) },
     };
-    let r = crate::actions::run(app, call, false, false, true).map(|_| ()).map_err(|e| e.message);
-    if r.is_ok() && app.core.hyprconf.error.is_some() {
-        return Err(format!("Hyprland rejected it: {}", app.core.hyprconf.error.clone().unwrap_or_default()));
-    }
-    r
+    crate::actions::run(app, call, false, false, true).map(|_| ()).map_err(|e| e.message)
 }
 
 /// Writes one `[hypr.motion]` field; the default value is unset instead.

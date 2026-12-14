@@ -4,7 +4,7 @@
 //!   Hyprland numbers workspaces globally, so each monitor owns a block of ten ids (block 0 =
 //!   1–10, block 1 = 11–20 …), shown as 1…0 everywhere. The block belongs to the physical monitor
 //!   (description, kept in `$XDG_STATE_HOME/luneo/workspace-blocks.json`), the internal panel
-//!   first. Super+N runs `hl.dsp.luneo_workspace` (assets/hypr/workspaces.lua), which adds the
+//!   first. Super+N runs `hl.dsp.luneo_workspace` (the former assets/hypr/workspaces.lua), which adds the
 //!   focused monitor's base from the runtime table `LUNEO_WS` luneod keeps up to date. Workspaces
 //!   of an unplugged monitor are appended to the block of the one they landed on (after its own
 //!   `monitor_workspaces`) and go back under their old numbers on replug; a workspace moved to

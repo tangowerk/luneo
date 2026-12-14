@@ -1230,10 +1230,7 @@ fn set(app: &mut App, idx: usize, value: Option<Json>) {
     match crate::actions::run(app, call, false, false, true) {
         Ok(_) => {
             reload_values(app);
-            match app.core.hyprconf.error.clone() {
-                Some(e) => note(app, &e, true),
-                None => note(app, "", false),
-            }
+            note(app, "", false);
         }
         Err(e) => note(app, &e.message, true),
     }

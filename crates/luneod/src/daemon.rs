@@ -55,7 +55,6 @@ pub struct Core {
     pub viz: crate::viz::State,
     pub system: crate::system::State,
     pub apptheme: crate::apptheme::State,
-    pub hyprconf: crate::hyprconf::State,
     /// W8: what the last start took over from `[hypr]` into luneo-wm's sections.
     pub wmconf: crate::wmmigrate::State,
     /// Workspace rules last sent by `wsmap` (None: send again).
@@ -179,7 +178,6 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
         || old.theme.name != app.core.config.theme.name
         || old.theme.blur != app.core.config.theme.blur;
     if (hypr_changed || focus_changed) && app.core.ipc.is_some() {
-        crate::hyprconf::sync(app);
         crate::setup_keys::config_changed(app);
         crate::setup::lists_config_changed(app);
     }
@@ -354,7 +352,6 @@ pub fn introspect(app: &App) -> Json {
         "media": crate::media::state(app),
         "display": crate::system::state(app),
         "apptheme": crate::apptheme::state(app),
-        "hyprconf": crate::hyprconf::state(app),
         "setup": crate::setup::state(app),
         "actions": actions::list(),
     });
@@ -420,7 +417,6 @@ pub fn run() -> Result<(), String> {
         crate::capture::portal::start(&mut app);
     }
     crate::apptheme::sync(&mut app);
-    crate::hyprconf::sync(&mut app);
     crate::a11y::enable_bridge(&mut app);
     if let Err(e) = watch_config(&mut app) {
         eprintln!("luneod: config not watched: {e}");

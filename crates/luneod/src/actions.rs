@@ -428,13 +428,6 @@ pub const ACTIONS: &[Def] = &[
         run: panel_type,
     },
     Def {
-        name: "hypr.preview",
-        class: Class::ReadOnly,
-        summary: "The Hyprland config luneo generates from luneo.toml ([hypr]) and its defaults, as Lua",
-        schema: schema::<Empty>,
-        run: hypr_preview,
-    },
-    Def {
         name: "panel.snapshot",
         class: Class::ReadOnly,
         summary: "Render the panel in every mode, toasts and the media OSD offscreen into PAM files (visual checks)",
@@ -904,7 +897,6 @@ const GUEST_SAFE: &[&str] = &[
     "keys.list",
     "monitor.rules",
     "hypr.entries",
-    "hypr.preview",
     "wm.rules",
     "wm.outputs",
     // luneod's own surfaces and state (XDG_STATE_HOME of the guest).
@@ -2281,19 +2273,11 @@ fn check_bind(keys: &str, e: &Json) -> Result<(), String> {
     Ok(())
 }
 
-/// Writes `new_text` and applies it; if Hyprland rejects the generated config, the old text
-/// goes back and the error is returned.
-fn write_hypr(app: &mut App, path: &std::path::Path, text: &str, new_text: String) -> Result<(), Error> {
+/// Writes `new_text` (checked first) and applies it.
+fn write_hypr(app: &mut App, path: &std::path::Path, _text: &str, new_text: String) -> Result<(), Error> {
     let cfg = config::Config::parse(&new_text).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
     config::write(path, &new_text).map_err(failed)?;
     daemon::apply_config(app, cfg, new_text);
-    if let Some(e) = app.core.hyprconf.error.clone() {
-        config::write(path, text).map_err(failed)?;
-        if let Ok(old) = config::Config::parse(text) {
-            daemon::apply_config(app, old, text.to_string());
-        }
-        return Err(Error::new(code::INVALID_PARAMS, format!("Hyprland rejected it: {e}")));
-    }
     Ok(())
 }
 
@@ -3594,11 +3578,6 @@ fn panel_snapshot(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: SnapshotParams = params(p)?;
     let files = if dry { Vec::new() } else { ui::snapshot(app, std::path::Path::new(&p.dir), p.scale.unwrap_or(1.25), p.query.as_deref().unwrap_or("")).map_err(failed)? };
     Ok(Outcome { effect: format!("{} file(s) in {}", files.len(), p.dir), inverse: None, key: None, state: json!({ "files": files }) })
-}
-
-fn hypr_preview(app: &mut App, _p: Json, _dry: bool) -> Result<Outcome, Error> {
-    let lua = crate::hyprconf::preview(app).map_err(failed)?;
-    Ok(Outcome { effect: format!("{} lines", lua.lines().count()), inverse: None, key: None, state: json!({ "lua": lua }) })
 }
 
 fn item_add(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {

@@ -389,9 +389,6 @@ pub fn update(app: &mut App, m: &Mon, field: &str, value: Option<Json>) -> Resul
     if risky {
         app.core.journal.break_coalesce();
     }
-    if !wm && let Some(e) = app.core.hyprconf.error.clone() {
-        return Err(e);
-    }
     if RISKY.contains(&field)
         && let Some(inv) = r.inverse
     {
@@ -457,8 +454,7 @@ pub fn set_positions(app: &mut App, moves: &[(Mon, i64, i64)]) -> Result<(), Str
         return Ok(());
     }
     let call = Call { name: "monitor.rules".into(), params: json!({ "rules": rules }) };
-    crate::actions::run(app, call, false, false, true).map_err(|e| e.message)?;
-    app.core.hyprconf.error.clone().map_or(Ok(()), Err)
+    crate::actions::run(app, call, false, false, true).map(|_| ()).map_err(|e| e.message)
 }
 
 /// Forgets a monitor's settings (its rule or `[[output]]` entry).

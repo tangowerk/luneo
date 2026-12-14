@@ -28,8 +28,6 @@ link() {
   run ln -sfn "$target" "$path"
 }
 
-# Hyprland borders: the frozen colours file becomes a link to the rendered one.
-link "$cfg/hypr/luneo/theme.lua" "$out/hyprland.lua"
 # btop reads themes/current.theme (Omarchy linked it to its own state).
 link "$cfg/btop/themes/current.theme" "$out/btop.theme"
 # LazyVim theme spec (Omarchy linked it to its theme's neovim.lua).

@@ -1,6 +1,6 @@
 //! Islands (B-128, B-131, KC 2026-12-12, mockups/islands2): with `[desktop] islands` every
 //! workspace is an island. Its tiled windows lie loosely on it (`lua:luneo-isle`,
-//! assets/hypr/isle.lua), all of one size: a terminal of `island_size` characters. The focused
+//! the former assets/hypr/isle.lua), all of one size: a terminal of `island_size` characters. The focused
 //! window stands in the middle; Super+arrows fly to the nearest window in that direction,
 //! Super+Shift+arrows move the focused window there, Super+Tab / Super+Shift+Tab go to the next /
 //! previous island of the monitor (Super+1…9 stay the island numbers).
@@ -15,7 +15,6 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use calloop::timer::{TimeoutAction, Timer};
-use toml::{Table, Value};
 
 use crate::app::App;
 
@@ -46,74 +45,6 @@ pub fn name<'a>(idents: impl Iterator<Item = &'a str>) -> Option<String> {
     }
     let best = count.iter().map(|(_, n)| *n).max()?;
     count.into_iter().find(|(_, n)| *n == best).map(|(p, _)| p)
-}
-
-enum Bind {
-    Dsp(&'static str, Table),
-    Luneo(String),
-}
-
-/// Layout and keys for islands in the generated Hyprland config (user binds on the same keys win).
-pub fn hypr_overrides(app: &App, user: &mut Table) {
-    if !on(app) {
-        return;
-    }
-    let general = user.entry("general").or_insert_with(|| Value::Table(Table::new()));
-    if let Some(g) = general.as_table_mut() {
-        g.insert("layout".into(), Value::String("lua:luneo-isle".into()));
-    }
-    let binds = user.entry("bind").or_insert_with(|| Value::Array(Vec::new()));
-    let Some(list) = binds.as_array_mut() else { return };
-    let taken: Vec<String> =
-        list.iter().filter_map(|b| b.get("keys").and_then(Value::as_str)).map(crate::binds::norm_keys).collect();
-    let isle = |k: &str, v: &str| {
-        let mut a = Table::new();
-        a.insert(k.into(), Value::String(v.into()));
-        a
-    };
-    let ws = |w: &str| {
-        let mut a = Table::new();
-        a.insert("workspace".into(), Value::String(w.into()));
-        a
-    };
-    // Flights go through luneod (its overlay); without them Hyprland moves directly.
-    let fly = app.core.config.desktop.island_flights;
-    let mut ours: Vec<(String, String, Bind)> = Vec::new();
-    for (key, d, name) in [("LEFT", "l", "left"), ("RIGHT", "r", "right"), ("UP", "u", "up"), ("DOWN", "d", "down")] {
-        let walk = if fly { Bind::Luneo(format!("run island.go to={d}")) } else { Bind::Dsp("luneo_isle", isle("dir", d)) };
-        ours.push((format!("SUPER + {key}"), format!("Island: window {name}"), walk));
-        ours.push((format!("SUPER + SHIFT + {key}"), format!("Island: move window {name}"), Bind::Dsp("luneo_isle", isle("swap", d))));
-    }
-    ours.push(("SUPER + code:49".into(), "Island map".into(), Bind::Luneo("run island.map".into())));
-    if fly {
-        ours.push(("SUPER + TAB".into(), "Next island".into(), Bind::Luneo("run island.go to=next".into())));
-        ours.push(("SUPER + SHIFT + TAB".into(), "Previous island".into(), Bind::Luneo("run island.go to=prev".into())));
-        for n in 1..=10 {
-            let key = if n == 10 { "0".to_string() } else { n.to_string() };
-            ours.push((format!("SUPER + code:{}", n + 9), format!("Island {key}"), Bind::Luneo(format!("run island.go to={key}"))));
-        }
-    } else {
-        ours.push(("SUPER + TAB".into(), "Next island".into(), Bind::Dsp("focus", ws("m+1"))));
-        ours.push(("SUPER + SHIFT + TAB".into(), "Previous island".into(), Bind::Dsp("focus", ws("m-1"))));
-    }
-    for (keys, desc, what) in ours {
-        if taken.contains(&crate::binds::norm_keys(&keys)) {
-            continue;
-        }
-        let mut b = Table::new();
-        b.insert("keys".into(), Value::String(keys));
-        b.insert("desc".into(), Value::String(desc));
-        match what {
-            Bind::Dsp(d, args) => {
-                b.insert("dsp".into(), Value::String(d.into()));
-                b.insert("args".into(), Value::Table(args));
-            }
-            Bind::Luneo(cmd) => {
-                b.insert("luneo".into(), Value::String(cmd));
-            }
-        }
-        list.push(Value::Table(b));
-    }
 }
 
 /// Size of a terminal character cell (logical px), measured on a coding agent's terminal (its

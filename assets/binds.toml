@@ -231,7 +231,7 @@ dsp = "focus"
 args = { direction = "d" }
 
 # Workspaces 1-10 on the number row: the focused monitor's own in [desktop] workspace_mode = "monitor",
-# the shared workspaces 1-10 in "shared" (assets/hypr/workspaces.lua).
+# the shared workspaces 1-10 in "shared" (the former assets/hypr/workspaces.lua).
 [[bind]]
 keys = "SUPER + code:10"
 desc = "Switch to workspace 1"

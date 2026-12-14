@@ -299,26 +299,6 @@ pub fn image_done(app: &mut App) {
     }
 }
 
-/// The Hyprland settings of the focus frame (`[focus] border`), merged over the user's `[hypr]`
-/// table: a thin accent border on the focused window, none on the others.
-pub fn hypr_overrides(app: &App, user: &mut toml::Table) {
-    if !app.core.config.focus.border {
-        return;
-    }
-    let a = app.theme.accent;
-    let hex = |alpha: u8| format!("rgba({:02x}{:02x}{:02x}{alpha:02x})", a.0, a.1, a.2);
-    let general = user.entry("general").or_insert_with(|| toml::Value::Table(toml::Table::new()));
-    let Some(g) = general.as_table_mut() else { return };
-    g.entry("border_size").or_insert(toml::Value::Integer(2));
-    if !g.contains_key("col.active_border") {
-        let mut grad = toml::Table::new();
-        grad.insert("colors".into(), toml::Value::Array(vec![toml::Value::String(hex(0xdd)), toml::Value::String(hex(0x40))]));
-        grad.insert("angle".into(), toml::Value::Integer(45));
-        g.insert("col.active_border".into(), toml::Value::Table(grad));
-    }
-    g.entry("col.inactive_border").or_insert(toml::Value::String("rgba(00000000)".into()));
-}
-
 // ---------------------------------------------------------------------------------------------
 // Model
 

@@ -140,11 +140,10 @@ pub const GROUPS: &[Group] = &[
     },
     Group {
         name: "config",
-        intro: "luneo's settings (luneo.toml, live, undoable) and the Hyprland config luneo generates from it.",
+        intro: "luneo's settings (luneo.toml, live, undoable).",
         ops: &[
             ("set", "config_set"),
             ("unset", "config_unset"),
-            ("preview", "hypr_preview"),
             ("entries", "hypr_entries"),
             ("wm_rules", "wm_rules"),
             ("bind", "keys_bind"),

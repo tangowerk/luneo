@@ -663,16 +663,8 @@ fn counted(what: &str, n: usize) -> Option<String> {
 }
 
 /// Hook for a changed core file (by relative path).
-fn hook(app: &mut App, rel: &str, text: &str, vars: &BTreeMap<String, String>, ps: &[Proc]) -> Option<String> {
+fn hook(rel: &str, vars: &BTreeMap<String, String>, ps: &[Proc]) -> Option<String> {
     match rel {
-        "hyprland.lua" => {
-            let h = app.core.hypr.as_ref()?;
-            Some(match h.request(&format!("eval {text}")) {
-                Ok(r) if r.trim() == "ok" || r.trim().is_empty() => "hyprland eval".into(),
-                Ok(r) => format!("hyprland eval: {}", r.trim()),
-                Err(e) => format!("hyprland eval: {e}"),
-            })
-        }
         "foot.ini" => counted("foot recoloured", recolour_terminals(ps, "foot", &osc(vars))),
         "btop.theme" => counted("btop signalled", signal(ps, "btop", libc::SIGUSR2)),
         "kitty.conf" => counted("kitty signalled", signal(ps, "kitty", libc::SIGUSR1)),
@@ -748,9 +740,9 @@ pub fn sync(app: &mut App) {
     }
     app.core.apptheme = st;
     let ps = if changed.is_empty() && reloads.is_empty() { Vec::new() } else { procs() };
-    for (rel, text) in &changed {
+    for (rel, _) in &changed {
         app.core.apptheme.written.push(rel.clone());
-        if let Some(h) = hook(app, rel, text, &vars, &ps) {
+        if let Some(h) = hook(rel, &vars, &ps) {
             app.core.apptheme.hooks.push(h);
         }
     }
