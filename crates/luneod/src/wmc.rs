@@ -867,6 +867,8 @@ impl Dispatch2<Wm, App> for GlobalData {
             ev::Event::Flight { .. } | ev::Event::WindowUrgent { .. } => {}
             // luneo_wm_v1 v7 (A-10; bound up to v6 so far: never sent yet).
             ev::Event::WindowFlags { .. } | ev::Event::Pointer { .. } => {}
+            // luneo_wm_v1 v8 (A-11; bound up to v7 so far: never sent yet).
+            ev::Event::KeyCaptured { .. } => {}
             ev::Event::Output { name, description, modes, enabled } => {
                 let info = crate::wmout::Info { modes: crate::wmout::proto_modes(&modes), name, desc: description, enabled: enabled != 0 };
                 match st.outputs.iter_mut().find(|o| o.name == info.name) {

@@ -18,7 +18,7 @@
     built against an older version must keep working (proto.rs pins the opcodes).
   </description>
 
-  <interface name="luneo_wm_v1" version="7">
+  <interface name="luneo_wm_v1" version="8">
     <request name="destroy" type="destructor"/>
 
     <request name="focus_window">
@@ -268,6 +268,31 @@
       <arg name="window" type="uint"/>
     </request>
 
+    <request name="capture_next_key" since="8">
+      <description summary="hand the next key combination to this client (Setup → Keys, A-11)">
+        luneo-wm answers the next key combination pressed on any keyboard with one key_captured
+        event (followed by done) to this client, instead of running it: it reaches no window and
+        no binding (luneo-wm's own keys included). Modifier keys alone don't end the capture: they
+        go on to the focused window as usual, and the key pressed with them is the combination.
+        The key's release is swallowed as well. test_key is captured like a real key; virtual
+        keyboards are not (they type into the focused window). VT switching (Ctrl+Alt+Fn) still
+        switches.
+        The capture ends with that key, with cancel_capture, after 10 s, when the session locks
+        and when the client goes away. Except for cancel_capture and the client's going, its end
+        is reported: key_captured with keysym 0 and code 0. One capture runs at a time: a new
+        capture_next_key starts it again for the client that sent it (a capture of another client
+        ends, reported; one of the same client ends without an event). While the session is locked the
+        request is answered at once with keysym 0 and code 0. Only luneod may send it (others
+        are ignored).
+      </description>
+    </request>
+
+    <request name="cancel_capture" since="8">
+      <description summary="end a running capture_next_key without a key (A-11)">
+        No event follows. Ignored when no capture of this client runs.
+      </description>
+    </request>
+
     <event name="island">
       <description summary="an island appeared, was renamed or moved in the world order"/>
       <arg name="id" type="uint"/>
@@ -411,6 +436,19 @@
       <arg name="y" type="int"/>
       <arg name="world_x" type="int"/>
       <arg name="world_y" type="int"/>
+    </event>
+
+    <event name="key_captured" since="8">
+      <description summary="the key combination capture_next_key waited for (A-11)">
+        mods: the modifiers held, as bind's mods (1 shift, 4 ctrl, 8 alt, 64 super). keysym: the
+        key's keysym on its first shift level (what bind expects with these mods: Shift+1 is
+        SHIFT and the keysym "1"; on a non-Latin layout the Latin keysym of the key where another
+        layout has one), code: its XKB keycode (evdev + 8). keysym 0 and code 0: the capture
+        ended without a key (10 s passed, or the session locked; mods 0).
+      </description>
+      <arg name="mods" type="uint"/>
+      <arg name="keysym" type="uint"/>
+      <arg name="code" type="uint"/>
     </event>
   </interface>
   <interface name="luneo_world_surface_v1" version="3">

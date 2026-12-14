@@ -456,6 +456,8 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                 wm.focus_id(window);
                 wm.quiet_focus = false;
             }
+            // v8 (A-11): not yet (the global offers v7).
+            R::CaptureNextKey | R::CancelCapture => {}
             R::Unbind { id } => {
                 if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {
                     c.binds.retain(|b| b.id != id);
@@ -523,6 +525,8 @@ mod tests {
             (w::REQ_SET_WINDOW_GEOMETRY_OPCODE, 23),
             (w::REQ_QUERY_POINTER_OPCODE, 24),
             (w::REQ_FOCUS_WINDOW_QUIET_OPCODE, 25),
+            (w::REQ_CAPTURE_NEXT_KEY_OPCODE, 26),
+            (w::REQ_CANCEL_CAPTURE_OPCODE, 27),
         ];
         let evt = [
             (w::EVT_ISLAND_OPCODE, 0),
@@ -544,6 +548,7 @@ mod tests {
             (w::EVT_DONE_OPCODE, 16),
             (w::EVT_WINDOW_FLAGS_OPCODE, 17),
             (w::EVT_POINTER_OPCODE, 18),
+            (w::EVT_KEY_CAPTURED_OPCODE, 19),
         ];
         for (i, (got, want)) in req.iter().chain(evt.iter()).enumerate() {
             assert_eq!(*got, *want, "message {i}: opcode moved");
