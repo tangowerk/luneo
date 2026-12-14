@@ -402,3 +402,66 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
         crate::constraints::update(wm);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::server::luneo_wm_v1 as w;
+
+    /// Clients built against an older XML (KC's installed luneod) decode messages by opcode: a new
+    /// request or event goes at the end of the interface, never between (A-10 review).
+    #[test]
+    fn opcodes_of_released_messages_stay() {
+        let req = [
+            (w::REQ_DESTROY_OPCODE, 0),
+            (w::REQ_FOCUS_WINDOW_OPCODE, 1),
+            (w::REQ_CLOSE_WINDOW_OPCODE, 2),
+            (w::REQ_MOVE_WINDOW_OPCODE, 3),
+            (w::REQ_NAME_ISLAND_OPCODE, 4),
+            (w::REQ_GO_OPCODE, 5),
+            (w::REQ_SWAP_OPCODE, 6),
+            (w::REQ_MAP_OPCODE, 7),
+            (w::REQ_SET_WINDOW_SIZE_OPCODE, 8),
+            (w::REQ_BIND_OPCODE, 9),
+            (w::REQ_TEST_KEY_OPCODE, 10),
+            (w::REQ_UNBIND_OPCODE, 11),
+            (w::REQ_SET_FLOATING_OPCODE, 12),
+            (w::REQ_SET_FULLSCREEN_OPCODE, 13),
+            (w::REQ_SET_LAYOUT_OPCODE, 14),
+            (w::REQ_BIND_BUTTON_OPCODE, 15),
+            (w::REQ_TEST_MODS_OPCODE, 16),
+            (w::REQ_GET_WORLD_SURFACE_OPCODE, 17),
+            (w::REQ_SET_BIND_FLAGS_OPCODE, 18),
+            (w::REQ_EXPECT_LOCKER_OPCODE, 19),
+            (w::REQ_SET_MAXIMIZED_OPCODE, 20),
+            (w::REQ_DISABLE_OUTPUT_OPCODE, 21),
+            (w::REQ_SET_MINIMIZED_OPCODE, 22),
+            (w::REQ_SET_WINDOW_GEOMETRY_OPCODE, 23),
+            (w::REQ_QUERY_POINTER_OPCODE, 24),
+            (w::REQ_FOCUS_WINDOW_QUIET_OPCODE, 25),
+        ];
+        let evt = [
+            (w::EVT_ISLAND_OPCODE, 0),
+            (w::EVT_ISLAND_REMOVED_OPCODE, 1),
+            (w::EVT_WINDOW_OPCODE, 2),
+            (w::EVT_WINDOW_PLACE_OPCODE, 3),
+            (w::EVT_WINDOW_CLOSED_OPCODE, 4),
+            (w::EVT_FOCUS_OPCODE, 5),
+            (w::EVT_CAMERA_OPCODE, 6),
+            (w::EVT_FLIGHT_OPCODE, 7),
+            (w::EVT_MAP_STATE_OPCODE, 8),
+            (w::EVT_BIND_PRESSED_OPCODE, 9),
+            (w::EVT_WINDOW_STATE_OPCODE, 10),
+            (w::EVT_ISLAND_LAYOUT_OPCODE, 11),
+            (w::EVT_BIND_RELEASED_OPCODE, 12),
+            (w::EVT_WINDOW_URGENT_OPCODE, 13),
+            (w::EVT_OUTPUT_OPCODE, 14),
+            (w::EVT_OUTPUT_REMOVED_OPCODE, 15),
+            (w::EVT_DONE_OPCODE, 16),
+            (w::EVT_WINDOW_FLAGS_OPCODE, 17),
+            (w::EVT_POINTER_OPCODE, 18),
+        ];
+        for (i, (got, want)) in req.iter().chain(evt.iter()).enumerate() {
+            assert_eq!(*got, *want, "message {i}: opcode moved");
+        }
+    }
+}

@@ -13,6 +13,9 @@
     done. Later changes come the same way, each batch ending with done.
 
     Windows and islands are named by ids luneo-wm assigns (never 0, never reused while it runs).
+
+    New requests and events go at the end of the interface: clients decode by opcode, and one
+    built against an older version must keep working (proto.rs pins the opcodes).
   </description>
 
   <interface name="luneo_wm_v1" version="7">
@@ -369,6 +372,10 @@
       <arg name="name" type="string"/>
     </event>
 
+    <event name="done">
+      <description summary="end of a batch of changes"/>
+    </event>
+
     <event name="window_flags" since="7">
       <description summary="a window's states as bits, sent after its window event (A-10)">
         flags: 1 floating, 2 fullscreen, 4 maximized, 8 minimized; later versions may add bits.
@@ -390,10 +397,6 @@
       <arg name="y" type="int"/>
       <arg name="world_x" type="int"/>
       <arg name="world_y" type="int"/>
-    </event>
-
-    <event name="done">
-      <description summary="end of a batch of changes"/>
     </event>
   </interface>
   <interface name="luneo_world_surface_v1" version="3">
