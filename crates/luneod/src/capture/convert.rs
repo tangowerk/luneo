@@ -2,13 +2,15 @@
 //!
 //! One ffmpeg child at a time, watched by calloop (stdout = `-progress pipe:1`, pidfd for the
 //! exit). A GIF takes two passes (palette, then the GIF) so the progress is real and memory does
-//! not grow with the length. The progress is one notification that is replaced; "Cancel" kills
-//! the child and removes everything it wrote.
+//! not grow with the length. The progress is one notification that is replaced; "Cancel" (or
+//! closing it) kills the child. Everything a job writes lives in a private directory it created
+//! next to the source (`.luneo-convert-…`, mode 0700): the output is renamed to its final free name
+//! only at the end, so a failure or a cancel can only ever remove what the job made itself.
 
 use std::collections::HashMap;
 use std::os::fd::{AsFd, AsRawFd};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use calloop::generic::Generic;
 use calloop::{Interest, Mode as CMode, PostAction};
@@ -35,27 +37,42 @@ const GIF_FPS: u32 = 15;
 const GIF_WIDTH: u32 = 960;
 
 struct Job {
+    /// Identifies the job in callbacks (ffprobe, ffmpeg passes).
+    id: u64,
     pid: u32,
     kind: Kind,
     src: PathBuf,
-    out: PathBuf,
-    /// GIF: the palette file of pass 1 (None for MP4).
-    palette: Option<PathBuf>,
-    /// 1 = palette pass, 2 = the output (MP4 has only 2).
+    /// Private directory (created by this job) holding `out`, `palette.png`, `log` and `probe`.
+    dir: PathBuf,
+    /// Name shown while running (the final name is picked again at the end).
+    shown: String,
+    /// 1 = palette pass (GIF), 2 = the output pass (MP4 has only this one).
     pass: u8,
+    /// Id of the progress notification (kept current after every replace).
     nid: u32,
-    /// Seconds of the source (0 = unknown).
+    /// Seconds of the source (0 = not known yet).
     duration: f64,
     buf: Vec<u8>,
     percent: u8,
     cancelled: bool,
-    /// ffmpeg's stderr (errors only), for the failure toast.
-    log: PathBuf,
+}
+
+impl Job {
+    fn out(&self) -> PathBuf {
+        self.dir.join("out")
+    }
+    fn palette(&self) -> PathBuf {
+        self.dir.join("palette.png")
+    }
+    fn log(&self) -> PathBuf {
+        self.dir.join("log")
+    }
 }
 
 #[derive(Default)]
 pub struct Convert {
     job: Option<Job>,
+    next: u64,
     /// "… ready" toasts: notification id → converted file.
     done: HashMap<u32, PathBuf>,
 }
@@ -108,7 +125,7 @@ pub fn gif_args(src: &Path, palette: &Path, out: &Path) -> Vec<String> {
     let mut a = base(src);
     a.extend(["-i".into(), palette.to_string_lossy().into_owned()]);
     let graph = format!("[0:v:0]{}[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=5", gif_scale());
-    a.extend(["-filter_complex".into(), graph, "-loop".into(), "0".into(), "-n".into()]);
+    a.extend(["-filter_complex".into(), graph, "-loop".into(), "0".into(), "-f".into(), "gif".into(), "-y".into()]);
     a.push(out.to_string_lossy().into_owned());
     a
 }
@@ -119,7 +136,7 @@ pub fn mp4_args(src: &Path, out: &Path) -> Vec<String> {
     let vf = "scale='min(1920,iw)':'min(1080,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2";
     a.extend(["-map", "0:v:0", "-map", "0:a:0?"].map(String::from));
     a.extend(["-vf", vf, "-c:v", "libx264", "-crf", "28", "-preset", "medium", "-pix_fmt", "yuv420p"].map(String::from));
-    a.extend(["-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", "-n"].map(String::from));
+    a.extend(["-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", "-f", "mp4", "-y"].map(String::from));
     a.push(out.to_string_lossy().into_owned());
     a
 }
@@ -162,17 +179,37 @@ fn toast(app: &mut App, replaces: u32, summary: &str, body: &str, actions: Vec<(
     crate::notify::notify(app, req)
 }
 
-fn duration_of(src: &Path) -> f64 {
-    let out = Command::new("ffprobe")
-        .args(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"])
-        .arg(src)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output();
-    out.ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<f64>().ok()).filter(|d| *d > 0.0).unwrap_or(0.0)
+/// The progress notification (replaces the previous one; its id may change when the old one was gone).
+fn show_progress(app: &mut App) {
+    let Some(j) = app.cap.convert.job.as_ref() else { return };
+    let body = if j.duration <= 0.0 || j.pass == 1 {
+        format!("{}\nPreparing …\nClose to cancel", j.shown)
+    } else {
+        format!("{}\nClose to cancel", j.shown)
+    };
+    let (nid, label, p) = (j.nid, j.kind.label(), j.percent);
+    let id = toast(app, nid, &format!("Creating {label}"), &body, vec![("cancel", "Cancel")], Some(p), true);
+    if let Some(j) = app.cap.convert.job.as_mut() {
+        j.nid = id;
+    }
 }
 
-/// Starts converting `src`. Errors (and "already running") are shown as a toast by the caller of `action`.
+/// A private directory next to `src` that this call created (`create_dir` fails on anything existing).
+fn private_dir(src: &Path) -> Result<PathBuf, String> {
+    use std::os::unix::fs::DirBuilderExt;
+    let parent = src.parent().unwrap_or(Path::new("."));
+    for n in 0..100 {
+        let d = parent.join(format!(".luneo-convert-{}-{n}", std::process::id()));
+        match std::fs::DirBuilder::new().mode(0o700).create(&d) {
+            Ok(()) => return Ok(d),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("{}: {e}", parent.display())),
+        }
+    }
+    Err("no free temporary directory".into())
+}
+
+/// Starts converting `src`. Errors are shown as a toast by `start_or_toast`.
 pub fn start(app: &mut App, src: &Path, kind: Kind) -> Result<(), String> {
     if app.cap.convert.job.is_some() {
         return Err("A conversion is already running".into());
@@ -183,59 +220,76 @@ pub fn start(app: &mut App, src: &Path, kind: Kind) -> Result<(), String> {
     if !src.is_file() {
         return Err(format!("{} does not exist any more", src.display()));
     }
-    let out = out_path(src, kind, |p| p.exists());
-    let tag = std::process::id();
-    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    let palette = (kind == Kind::Gif).then(|| dir.join(format!("luneo-palette-{tag}.png")));
-    let log = dir.join(format!("luneo-convert-{tag}.log"));
-    let name = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let first = if kind == Kind::Gif { format!("{name}\nPreparing colours …") } else { name.clone() };
-    let nid = toast(app, 0, &format!("Creating {}", kind.label()), &first, vec![("cancel", "Cancel")], Some(0), true);
-    let job = Job {
+    let shown = out_path(src, kind, |p| p.exists()).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let dir = private_dir(src)?;
+    app.cap.convert.next += 1;
+    let id = app.cap.convert.next;
+    app.cap.convert.job = Some(Job {
+        id,
         pid: 0,
         kind,
         src: src.to_path_buf(),
-        out,
-        palette,
+        dir,
+        shown,
         pass: if kind == Kind::Gif { 1 } else { 2 },
-        nid,
-        duration: duration_of(src),
+        nid: 0,
+        duration: 0.0,
         buf: Vec::new(),
         percent: 0,
         cancelled: false,
-        log,
-    };
-    app.cap.convert.job = Some(job);
+    });
+    show_progress(app);
+    probe_duration(app, id);
     if let Err(e) = run_pass(app) {
         finish_failed(app, &e);
     }
     Ok(())
 }
 
+/// ffprobe as a watched child (stdout into the job's directory): the percent appears once it is known.
+fn probe_duration(app: &mut App, id: u64) {
+    let Some(j) = app.cap.convert.job.as_ref().filter(|j| j.id == id) else { return };
+    let file = j.dir.join("probe");
+    let Ok(out) = std::fs::File::create(&file) else { return };
+    let mut cmd = crate::spawn::command("ffprobe");
+    cmd.args(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"])
+        .arg(&j.src)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(out))
+        .stderr(Stdio::null());
+    let Ok(child) = cmd.spawn() else { return };
+    let _ = crate::spawn::watch(
+        app,
+        child,
+        Some(Box::new(move |app: &mut App, code| {
+            let Some(j) = app.cap.convert.job.as_mut().filter(|j| j.id == id) else { return };
+            if code == Some(0)
+                && let Some(d) = std::fs::read_to_string(j.dir.join("probe")).ok().and_then(|t| t.trim().parse::<f64>().ok())
+            {
+                j.duration = d.max(0.0);
+            }
+        })),
+    );
+}
+
 fn run_pass(app: &mut App) -> Result<(), String> {
     let job = app.cap.convert.job.as_ref().ok_or("no job")?;
     let args = match (job.kind, job.pass) {
-        (Kind::Gif, 1) => gif_palette_args(&job.src, job.palette.as_ref().expect("gif has a palette")),
-        (Kind::Gif, _) => gif_args(&job.src, job.palette.as_ref().expect("gif has a palette"), &job.out),
-        _ => mp4_args(&job.src, &job.out),
+        (Kind::Gif, 1) => gif_palette_args(&job.src, &job.palette()),
+        (Kind::Gif, _) => gif_args(&job.src, &job.palette(), &job.out()),
+        _ => mp4_args(&job.src, &job.out()),
     };
-    let stderr = std::fs::File::create(&job.log).map(Stdio::from).unwrap_or_else(|_| Stdio::null());
-    let mut cmd = Command::new("ffmpeg");
+    let stderr = std::fs::File::create(job.log()).map(Stdio::from).unwrap_or_else(|_| Stdio::null());
+    let id = job.id;
+    let mut cmd = crate::spawn::command("ffmpeg");
     cmd.args(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(stderr);
-    // Children must not inherit our blocked signal mask (calloop Signals blocks SIGTERM …).
-    // SAFETY: only async-signal-safe calls between fork and exec.
-    unsafe {
-        use std::os::unix::process::CommandExt;
-        cmd.pre_exec(|| {
-            let mut set: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut set);
-            libc::pthread_sigmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
-            Ok(())
-        });
-    }
     let mut child = cmd.spawn().map_err(|e| format!("ffmpeg: {e}"))?;
     let pid = child.id();
-    let stdout = child.stdout.take().ok_or("ffmpeg: no stdout")?;
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("ffmpeg: no stdout".into());
+    };
     // SAFETY: fcntl on an fd we own.
     unsafe {
         let fd = stdout.as_raw_fd();
@@ -265,8 +319,10 @@ fn run_pass(app: &mut App) -> Result<(), String> {
     if let Err(e) = r {
         eprintln!("luneod: ffmpeg output: {e}");
     }
-    let watched = crate::spawn::watch(app, child, Some(Box::new(move |app: &mut App, code| exited(app, pid, code))));
-    if !watched {
+    // `watch` consumes the child; when it cannot watch, the child must not keep running.
+    if !crate::spawn::watch(app, child, Some(Box::new(move |app: &mut App, code| exited(app, id, pid, code)))) {
+        // SAFETY: signalling the child we just started (its thread still reaps it).
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
         return Err("cannot watch ffmpeg (no pidfd)".into());
     }
     Ok(())
@@ -288,21 +344,17 @@ fn progress(app: &mut App, pid: u32) {
         return;
     }
     j.percent = p;
-    let (nid, kind, name) = (j.nid, j.kind, j.out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-    toast(app, nid, &format!("Creating {}", kind.label()), &name, vec![("cancel", "Cancel")], Some(p), true);
+    show_progress(app);
 }
 
-fn exited(app: &mut App, pid: u32, code: Option<i32>) {
-    if !app.cap.convert.job.as_ref().is_some_and(|j| j.pid == pid) {
-        return;
-    }
-    let j = app.cap.convert.job.as_ref().expect("checked");
+fn exited(app: &mut App, id: u64, pid: u32, code: Option<i32>) {
+    let Some(j) = app.cap.convert.job.as_ref().filter(|j| j.id == id && j.pid == pid) else { return };
     if j.cancelled {
-        cleanup(app);
+        remove_job(app, "cancelled");
         return;
     }
     if code != Some(0) {
-        let tail = std::fs::read_to_string(&j.log).unwrap_or_default();
+        let tail = std::fs::read_to_string(j.log()).unwrap_or_default();
         let msg = tail.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("ffmpeg failed").trim().to_string();
         finish_failed(app, &msg);
         return;
@@ -311,65 +363,86 @@ fn exited(app: &mut App, pid: u32, code: Option<i32>) {
         let j = app.cap.convert.job.as_mut().expect("checked");
         j.pass = 2;
         j.percent = 0;
-        let (nid, name) = (j.nid, j.out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-        toast(app, nid, "Creating GIF", &name, vec![("cancel", "Cancel")], Some(0), true);
+        show_progress(app);
         if let Err(e) = run_pass(app) {
             finish_failed(app, &e);
         }
         return;
     }
-    let (nid, kind, out) = (j.nid, j.kind, j.out.clone());
-    cleanup_files(app);
-    app.cap.convert.job = None;
-    let bytes = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
-    let name = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let actions = vec![("default", "Open"), ("folder", "Folder"), ("copyfile", "Copy file")];
-    let id = toast(app, nid, &format!("{} ready", kind.label()), &format!("{name}\n{}", size_text(bytes)), actions, None, false);
-    if id != 0 {
-        app.cap.convert.done.insert(id, out);
-        if app.cap.convert.done.len() > 50 {
-            let min = *app.cap.convert.done.keys().min().expect("not empty");
-            app.cap.convert.done.remove(&min);
+    finish_ok(app);
+}
+
+/// Moves the finished temp output to its final free name (never replacing a file) and reports it.
+fn finish_ok(app: &mut App) {
+    let Some(j) = app.cap.convert.job.as_ref() else { return };
+    let (src, kind, tmp) = (j.src.clone(), j.kind, j.out());
+    let mut linked = Err("no free file name".to_string());
+    for _ in 0..100 {
+        let out = out_path(&src, kind, |p| p.symlink_metadata().is_ok());
+        match std::fs::hard_link(&tmp, &out) {
+            Ok(()) => {
+                linked = Ok(out);
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                linked = Err(format!("{}: {e}", out.display()));
+                break;
+            }
         }
+    }
+    match linked {
+        Ok(out) => {
+            let j = app.cap.convert.job.take().expect("checked");
+            let _ = std::fs::remove_dir_all(&j.dir);
+            let bytes = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+            let name = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let actions = vec![("default", "Open"), ("folder", "Folder"), ("copyfile", "Copy file")];
+            let id = toast(app, j.nid, &format!("{} ready", kind.label()), &format!("{name}\n{}", size_text(bytes)), actions, None, false);
+            if id != 0 {
+                app.cap.convert.done.insert(id, out);
+                if app.cap.convert.done.len() > 50 {
+                    let min = *app.cap.convert.done.keys().min().expect("not empty");
+                    app.cap.convert.done.remove(&min);
+                }
+            }
+        }
+        Err(e) => finish_failed(app, &e),
     }
 }
 
-/// Removes the partial output, the palette and the log.
-fn cleanup_files(app: &mut App) {
-    if let Some(j) = app.cap.convert.job.as_ref() {
-        let _ = std::fs::remove_file(&j.log);
-        if let Some(p) = &j.palette {
-            let _ = std::fs::remove_file(p);
-        }
-    }
-}
-
-fn cleanup(app: &mut App) {
+/// Ends the job and removes its private directory (only files the job made), then tells the user.
+fn remove_job(app: &mut App, what: &str) {
     let Some(j) = app.cap.convert.job.take() else { return };
-    let _ = std::fs::remove_file(&j.out);
-    let _ = std::fs::remove_file(&j.log);
-    if let Some(p) = &j.palette {
-        let _ = std::fs::remove_file(p);
-    }
-    toast(app, j.nid, &format!("{} cancelled", j.kind.label()), "", Vec::new(), None, false);
+    let _ = std::fs::remove_dir_all(&j.dir);
+    toast(app, j.nid, &format!("{} {what}", j.kind.label()), "", Vec::new(), None, false);
 }
 
 fn finish_failed(app: &mut App, msg: &str) {
     let Some(j) = app.cap.convert.job.take() else { return };
-    let _ = std::fs::remove_file(&j.out);
-    let _ = std::fs::remove_file(&j.log);
-    if let Some(p) = &j.palette {
-        let _ = std::fs::remove_file(p);
-    }
+    let _ = std::fs::remove_dir_all(&j.dir);
     toast(app, j.nid, &format!("{} failed", j.kind.label()), msg, Vec::new(), None, false);
 }
 
-/// Kills the running conversion at once (SIGKILL: ffmpeg would flush first, and the output is discarded anyway); the partial files go when the child is reaped.
+/// Kills the running conversion at once (SIGKILL: ffmpeg would flush first, and the output is
+/// discarded anyway); the job's directory goes when the child is reaped.
 fn cancel(app: &mut App) {
     let Some(j) = app.cap.convert.job.as_mut() else { return };
+    if j.cancelled {
+        return;
+    }
     j.cancelled = true;
-    // SAFETY: signalling our own child.
-    unsafe { libc::kill(j.pid as libc::pid_t, libc::SIGKILL) };
+    if j.pid != 0 {
+        // SAFETY: signalling our own child.
+        unsafe { libc::kill(j.pid as libc::pid_t, libc::SIGKILL) };
+    }
+}
+
+/// The notification `nid` was closed (dismissed, cleared, expired): closing the progress one cancels the job.
+pub fn closed(app: &mut App, nid: u32) {
+    if app.cap.convert.job.as_ref().is_some_and(|j| j.nid == nid) {
+        cancel(app);
+    }
 }
 
 /// A conversion toast's action. Returns false when `nid` is not one of ours.
@@ -399,7 +472,7 @@ pub fn action(app: &mut App, nid: u32, key: &str) -> bool {
 /// Toast for a refused start.
 pub fn start_or_toast(app: &mut App, src: &Path, kind: Kind) {
     if let Err(e) = start(app, src, kind) {
-        toast(app, 0, &format!("{}", kind.label()), &e, Vec::new(), None, false);
+        toast(app, 0, kind.label(), &e, Vec::new(), None, false);
     }
 }
 
@@ -445,9 +518,9 @@ mod tests {
         let g2 = gif_args(src, Path::new("/r/pal.png"), Path::new("/v/a.gif"));
         assert!(g2.iter().any(|a| a.contains("paletteuse")));
         assert!(g2.windows(2).any(|w| w == ["-loop", "0"]));
-        assert!(g2.contains(&"-n".to_string()));
+        assert!(g2.windows(2).any(|w| w == ["-f", "gif"]));
         let m = mp4_args(src, Path::new("/v/a-small.mp4"));
-        for want in ["libx264", "28", "aac", "96k", "+faststart", "0:a:0?"] {
+        for want in ["libx264", "28", "aac", "96k", "+faststart", "0:a:0?", "mp4"] {
             assert!(m.contains(&want.to_string()), "{want}");
         }
         assert!(m.iter().any(|a| a.contains("min(1080,ih)")));
@@ -460,5 +533,18 @@ mod tests {
         assert_eq!(size_text(2_500_000), "2.5 MB");
         assert_eq!(size_text(1500), "2 kB");
         assert_eq!(size_text(0), "1 kB");
+    }
+
+    #[test]
+    fn private_dirs_are_new_and_closed() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("luneo-convert-test-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let src = base.join("a.mp4");
+        let d1 = private_dir(&src).unwrap();
+        let d2 = private_dir(&src).unwrap();
+        assert_ne!(d1, d2);
+        assert_eq!(std::fs::metadata(&d1).unwrap().permissions().mode() & 0o777, 0o700);
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }

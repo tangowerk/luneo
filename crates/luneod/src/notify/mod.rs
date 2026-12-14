@@ -742,6 +742,7 @@ pub fn sync(app: &mut App) {
             app.handle().remove(t);
         }
         signal(app, "NotificationClosed", nid, reason);
+        crate::capture::convert::closed(app, nid);
     }
 }
 
