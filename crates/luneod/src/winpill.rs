@@ -333,7 +333,7 @@ fn visible(app: &App, clients: &[Client]) -> Vec<(usize, String)> {
         let on = |c: &Client| {
             c.mapped
                 && !c.hidden
-                && c.monitor == m.id
+                && c.output == m.name
                 && match special {
                     Some(s) => c.workspace.name == s,
                     None => c.workspace.id == m.active_workspace.id || c.pinned,
@@ -355,17 +355,16 @@ fn visible(app: &App, clients: &[Client]) -> Vec<(usize, String)> {
 struct View {
     clients: Vec<Client>,
     shown: Vec<(usize, String)>,
-    monitors: Vec<crate::wintypes::Monitor>,
     active: Option<String>,
 }
 
-/// luneo-wm: the windows that get a pill, with their output (`Client::monitor` indexes `outs`,
-/// as `wmlayout::wm_clients` sets it). Hidden (no camera shows it, minimized) and unmapped windows
+/// luneo-wm: the windows that get a pill, with their output (`Client::output`, as
+/// `wmlayout::wm_clients` sets it). Hidden (no camera shows it, minimized) and unmapped windows
 /// get none; an output with a fullscreen window shows none.
 fn wm_shown(clients: &[Client], outs: &[String]) -> Vec<(usize, String)> {
     let mut v = Vec::new();
-    for (mi, name) in outs.iter().enumerate() {
-        let on = |c: &Client| c.mapped && !c.hidden && c.monitor == mi as i64;
+    for name in outs {
+        let on = |c: &Client| c.mapped && !c.hidden && c.output == *name;
         if clients.iter().any(|c| on(c) && c.full.on()) {
             continue;
         }
@@ -383,7 +382,7 @@ fn wm_shown(clients: &[Client], outs: &[String]) -> Vec<(usize, String)> {
 /// the best guess left).
 fn moving_output(clients: &[Client], outs: &[String], focused: Option<&str>, active_output: Option<&str>) -> Option<String> {
     let c = clients.iter().find(|c| Some(c.address.as_str()) == focused && !c.hidden);
-    match c.and_then(|c| outs.get(c.monitor as usize)) {
+    match c.map(|c| &c.output).filter(|o| outs.contains(o)) {
         Some(o) => Some(o.clone()),
         None => active_output.map(str::to_string),
     }
@@ -395,7 +394,7 @@ fn view(app: &App) -> Result<View, String> {
         let outs: Vec<String> = crate::capture::user_outputs(app).into_iter().map(|o| o.name).collect();
         // The map shows the world from afar: no pills.
         if st.map {
-            return Ok(View { clients: Vec::new(), shown: Vec::new(), monitors: Vec::new(), active: None });
+            return Ok(View { clients: Vec::new(), shown: Vec::new(), active: None });
         }
         // wm_clients hides minimized windows.
         let clients = crate::capture::wmlayout::wm_clients(app);
@@ -407,13 +406,12 @@ fn view(app: &App) -> Result<View, String> {
             let moving = moving_output(&clients, &outs, active.as_deref(), app.output.as_deref());
             shown.retain(|(_, o)| Some(o.as_str()) != moving.as_deref());
         }
-        return Ok(View { clients, shown, monitors: Vec::new(), active });
+        return Ok(View { clients, shown, active });
     }
     let clients = app.core.hypr.as_ref().ok_or("no Hyprland")?.clients()?;
     let shown = visible(app, &clients);
-    let monitors = app.core.hypr.as_ref().map(|h| h.model.monitors.clone()).unwrap_or_default();
     let active = app.core.hypr.as_ref().and_then(|h| h.model.active_window.as_ref().map(|w| w.address.clone()));
-    Ok(View { clients, shown, monitors, active })
+    Ok(View { clients, shown, active })
 }
 
 /// Re-reads the windows: places, moves, repaints or hides pills; plans the next look.
@@ -426,7 +424,7 @@ pub fn sync(app: &mut App) {
         return;
     }
     let wm = crate::wmc::on(app);
-    let View { clients, shown, monitors, active } = match view(app) {
+    let View { clients, shown, active } = match view(app) {
         Ok(v) => v,
         Err(e) => {
             app.ui.winpill.last_error = Some(e);
@@ -456,7 +454,7 @@ pub fn sync(app: &mut App) {
         let from = (c.title.clone(), c.floating, c.pinned, c.workspace.id);
         let old = app.ui.winpill.pills.get(&c.address);
         let stale = full || old.is_none_or(|p| p.from != from || p.output != *out || p.info == Info::default());
-        let info = if stale { derive(app, c, &monitors) } else { old.map(|p| p.info.clone()).unwrap_or_default() };
+        let info = if stale { derive(app, c) } else { old.map(|p| p.info.clone()).unwrap_or_default() };
         let prev = app.ui.winpill.pills.get(&c.address).map(|p| (p.info == info, p.size, p.focused, p.margin));
         let size = match prev {
             Some((true, size, ..)) => size,
@@ -571,7 +569,7 @@ fn covered(clients: &[Client], i: usize, rect: (f64, f64, f64, f64), wm: bool) -
     clients.iter().enumerate().filter(|(j, u)| *j != i && z(*j, u) > zc).map(|(_, u)| u).any(|u| {
         u.mapped
             && !u.hidden
-            && u.monitor == c.monitor
+            && u.output == c.output
             && (wm || u.workspace.id == c.workspace.id || u.pinned)
             && (u.at.0 as f64) < rect.0 + rect.2
             && ((u.at.0 + u.size.0) as f64) > rect.0
@@ -709,15 +707,11 @@ fn kilo(n: u64) -> String {
     if n >= 1000 { format!("{}k", n / 1000) } else { n.to_string() }
 }
 
-fn derive(app: &mut App, c: &Client, monitors: &[crate::wintypes::Monitor]) -> Info {
+fn derive(app: &mut App, c: &Client) -> Info {
     let entry = app.ui.pal.apps.for_class(&c.class);
     let app_name = entry.map(|a| a.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| pretty_class(&c.class));
     let icon_name = entry.map(|a| a.icon.clone()).filter(|i| !i.is_empty()).unwrap_or_else(|| c.class.to_lowercase());
-    let mon = if crate::wmc::on(app) {
-        crate::capture::user_outputs(app).get(c.monitor as usize).map_or(String::new(), |o| o.name.clone())
-    } else {
-        monitors.iter().find(|m| m.id == c.monitor).map_or(String::new(), |m| m.name.clone())
-    };
+    let mon = c.output.clone();
     let ws = if c.workspace.id < 0 {
         c.workspace.name.trim_start_matches("special:").to_string()
     } else if crate::wmc::on(app) {
@@ -1450,7 +1444,7 @@ mod tests {
             fullscreen: 0,
             monitor: mon,
             stable_id: String::new(),
-            output: String::new(),
+            output: ["A", "B"].get(mon as usize).map_or(String::new(), |o| o.to_string()),
             place: Default::default(),
             full: Default::default(),
         }

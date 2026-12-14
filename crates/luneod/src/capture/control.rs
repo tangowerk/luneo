@@ -405,11 +405,11 @@ fn after_output(app: &App, after: &After) -> Option<String> {
 fn window_output(app: &App, addr: &str) -> Option<String> {
     if super::wmlayout::on(app) {
         let c = super::wmlayout::client(app, addr).filter(|c| !c.hidden)?;
-        return super::outputs(app).get(c.monitor as usize).map(|o| o.name.clone());
+        return Some(c.output).filter(|o| !o.is_empty());
     }
     let h = app.core.hypr.as_ref()?;
     let c = h.clients().ok()?.into_iter().find(|c| c.address == addr)?;
-    h.model.monitors.iter().find(|m| m.id == c.monitor).map(|m| m.name.clone())
+    Some(c.output).filter(|o| !o.is_empty())
 }
 
 /// Runs an input tool; `reply` gets the result (now or later).
@@ -2235,7 +2235,7 @@ fn act_text(app: &App, tool: &str, args: &Json) -> (String, Option<String>) {
     let win = args["window"].as_str().and_then(|a| {
         let h = app.core.hypr.as_ref()?;
         let c = h.clients().ok()?.into_iter().find(|c| c.address == a)?;
-        let out = h.model.monitors.iter().find(|m| m.id == c.monitor).map(|m| m.name.clone());
+        let out = Some(c.output.clone()).filter(|o| !o.is_empty());
         Some((if c.class.is_empty() { "a window".to_string() } else { c.class }, out))
     });
     let in_win = |verb: &str| match &win {

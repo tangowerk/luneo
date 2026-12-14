@@ -151,7 +151,7 @@ pub fn focused(app: &mut App, addr: &str) {
     let Some(h) = &app.core.hypr else { return };
     let Ok(cs) = h.clients() else { return };
     let Some(c) = cs.into_iter().find(|c| c.address == addr) else { return };
-    let Some(m) = h.model.monitors.iter().find(|m| m.id == c.monitor) else { return };
+    let Some(m) = h.model.monitors.iter().find(|m| m.name == c.output) else { return };
     if !app.user_output_names().contains(&m.name) || c.size.0 <= 0 || c.size.1 <= 0 {
         return;
     }
