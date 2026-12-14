@@ -1208,10 +1208,7 @@ fn deliver(app: &mut App, dest: Dest, text: String, rec: Option<u64>) {
         }
         return;
     }
-    let join = app.core.dictate.last.as_ref().is_some_and(|l| {
-        l.dest == dest && l.at.elapsed() < JOIN_WITHIN && !l.typed.ends_with(char::is_whitespace)
-    });
-    let typed = if join { format!(" {text}") } else { text.clone() };
+    let typed = joined(app.core.dictate.last.as_ref(), &dest, &text);
     let session = matches!(&dest, Dest::Session(pid, _) if app.core.agents.list.iter().any(|s| s.pid == *pid));
     let panel = dest == Dest::Panel && crate::card::is_open(app);
     // luneo-wm: keys are remembered (paste again / undo) only once really typed; Hyprland as before.
@@ -1270,10 +1267,20 @@ struct Typed {
     dest: Dest,
 }
 
+/// `text` as typed after the last part: with a joining space when it went to the same place
+/// moments ago and didn't end in one.
+fn joined(last: Option<&Last>, dest: &Dest, text: &str) -> String {
+    let join = last.is_some_and(|l| l.dest == *dest && l.at.elapsed() < JOIN_WITHIN && !l.typed.ends_with(char::is_whitespace));
+    if join { format!(" {text}") } else { text.to_string() }
+}
+
 /// Remembers a delivered part for paste again / undo (parts of one recording add up).
 fn remember(app: &mut App, d: &Typed) {
+    remember_in(&mut app.core.dictate.last, d);
+}
+
+fn remember_in(l: &mut Option<Last>, d: &Typed) {
     let Some(rec) = d.rec else { return };
-    let l = &mut app.core.dictate.last;
     match l {
         // Parts of one recording add up (undo removes the whole dictation).
         Some(l) if l.rec == rec && l.dest == d.dest => {
@@ -1285,10 +1292,9 @@ fn remember(app: &mut App, d: &Typed) {
     }
 }
 
-/// luneo-wm: a part was not typed. Nothing of this dictation is remembered as typed any more
-/// (undo would delete the user's own text).
+/// luneo-wm: a part was not typed. `dictate.last` stays: it holds only what really was typed
+/// (remember runs after typing), so paste again, undo and the joining space keep working.
 fn refused(app: &mut App, msg: &str) {
-    app.core.dictate.last = None;
     fail(app, msg);
 }
 
@@ -1662,6 +1668,23 @@ fn replace_word(text: &str, from: &str, to: &str) -> String {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn refused_part_keeps_what_was_typed() {
+        let dest = Dest::Window("0x2".into());
+        let mut last = None;
+        let part = |last: &Option<Last>, text: &str| Typed { rec: Some(1), text: text.into(), typed: joined(last.as_ref(), &dest, text), dest: dest.clone() };
+        let hello = part(&last, "Hello");
+        remember_in(&mut last, &hello);
+        // A refused part ("big") is neither typed nor remembered: last stays as it was.
+        let _refused = part(&last, "big");
+        let world = part(&last, "world");
+        assert_eq!(world.typed, " world", "the joining space still follows what was typed");
+        remember_in(&mut last, &world);
+        let l = last.unwrap();
+        assert_eq!(l.typed, "Hello world");
+        assert_eq!(l.text, "Hello world");
+    }
 
     #[test]
     fn clean_drops_silence_and_loops() {
