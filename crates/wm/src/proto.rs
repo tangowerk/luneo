@@ -301,6 +301,8 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                         b.always = luneod && flags & BIND_ALWAYS != 0;
                     }
                 }
+                // The first `always` flag lets inhibitors become active (constraints.rs).
+                crate::constraints::update(wm);
             }
             R::ExpectLocker { pid } => {
                 if wm.proto.clients.iter().any(|c| c.res == *resource && c.luneod) {
@@ -319,5 +321,7 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
 
     fn destroyed(wm: &mut Wm, _client: smithay::reexports::wayland_server::backend::ClientId, resource: &LuneoWmV1, _: &()) {
         wm.proto.clients.retain(|c| c.res.id() != resource.id());
+        // luneod gone: no rescue keys known, inhibitors end (constraints.rs).
+        crate::constraints::update(wm);
     }
 }

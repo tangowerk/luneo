@@ -3,12 +3,15 @@
 //! gets, one event per line on stdout.
 //!
 //!   cargo build --release -p luneo-wm --example game_client
-//!   game_client lock|confine|none [inhibit]
+//!   game_client lock|confine|none [inhibit] [sub]
+//!
+//! `sub`: a green 200x200 subsurface at (220, 100) over the window (games, video players).
 
 use std::os::fd::AsFd;
 
 use wayland_client::protocol::{
-    wl_buffer, wl_compositor, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface,
+    wl_buffer, wl_compositor, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_subcompositor,
+    wl_subsurface, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
@@ -32,6 +35,8 @@ const H: i32 = 400;
 #[derive(Default)]
 struct S {
     compositor: Option<wl_compositor::WlCompositor>,
+    subcompositor: Option<wl_subcompositor::WlSubcompositor>,
+    sub: Option<wl_surface::WlSurface>,
     shm: Option<wl_shm::WlShm>,
     seat: Option<wl_seat::WlSeat>,
     wm_base: Option<xdg_wm_base::XdgWmBase>,
@@ -56,6 +61,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for S {
         if let wl_registry::Event::Global { name, interface, version } = e {
             match interface.as_str() {
                 "wl_compositor" => s.compositor = Some(r.bind(name, version.min(4), qh, ())),
+                "wl_subcompositor" => s.subcompositor = Some(r.bind(name, 1, qh, ())),
                 "wl_shm" => s.shm = Some(r.bind(name, 1, qh, ())),
                 "wl_seat" => s.seat = Some(r.bind(name, version.min(5), qh, ())),
                 "xdg_wm_base" => s.wm_base = Some(r.bind(name, 1, qh, ())),
@@ -82,9 +88,12 @@ impl Dispatch<wl_seat::WlSeat, ()> for S {
 }
 
 impl Dispatch<wl_pointer::WlPointer, ()> for S {
-    fn event(_: &mut S, _: &wl_pointer::WlPointer, e: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<S>) {
+    fn event(s: &mut S, _: &wl_pointer::WlPointer, e: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<S>) {
         match e {
-            wl_pointer::Event::Enter { surface_x, surface_y, .. } => say(format!("enter {surface_x:.0} {surface_y:.0}")),
+            wl_pointer::Event::Enter { surface_x, surface_y, surface, .. } => {
+                let which = if s.sub.as_ref() == Some(&surface) { " sub" } else { "" };
+                say(format!("enter{which} {surface_x:.0} {surface_y:.0}"))
+            }
             wl_pointer::Event::Leave { .. } => say("leave".into()),
             wl_pointer::Event::Motion { surface_x, surface_y, .. } => say(format!("motion {surface_x:.0} {surface_y:.0}")),
             wl_pointer::Event::Button { button, state, .. } => say(format!("button {button} {state:?}")),
@@ -173,7 +182,13 @@ impl Dispatch<xdg_surface::XdgSurface, wl_surface::WlSurface> for S {
     ) {
         if let xdg_surface::Event::Configure { serial } = e {
             x.ack_configure(serial);
-            let buffer = buffer(s, qh);
+            let buffer = buffer(s, qh, W, H, [0x20, 0x20, 0x90, 0xff]);
+            if let Some(sub) = &s.sub {
+                let b = buffer_of(s, qh, 200, 200, [0x20, 0x90, 0x20, 0xff]);
+                sub.attach(Some(&b), 0, 0);
+                sub.damage(0, 0, 200, 200);
+                sub.commit();
+            }
             surface.attach(Some(&buffer), 0, 0);
             surface.damage(0, 0, W, H);
             surface.commit();
@@ -190,6 +205,8 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for S {
 }
 
 delegate_noop!(S: ignore wl_compositor::WlCompositor);
+delegate_noop!(S: ignore wl_subcompositor::WlSubcompositor);
+delegate_noop!(S: ignore wl_subsurface::WlSubsurface);
 delegate_noop!(S: ignore wl_surface::WlSurface);
 delegate_noop!(S: ignore wl_shm::WlShm);
 delegate_noop!(S: ignore wl_shm_pool::WlShmPool);
@@ -198,18 +215,22 @@ delegate_noop!(S: ZwpPointerConstraintsV1);
 delegate_noop!(S: ZwpRelativePointerManagerV1);
 delegate_noop!(S: ZwpKeyboardShortcutsInhibitManagerV1);
 
-/// A solid dark-red frame (easy to spot in a screenshot).
-fn buffer(s: &S, qh: &QueueHandle<S>) -> wl_buffer::WlBuffer {
-    let size = (W * H * 4) as usize;
+/// A solid frame in one colour (BGRA bytes; easy to spot in a screenshot).
+fn buffer(s: &S, qh: &QueueHandle<S>, w: i32, h: i32, bgra: [u8; 4]) -> wl_buffer::WlBuffer {
+    buffer_of(s, qh, w, h, bgra)
+}
+
+fn buffer_of(s: &S, qh: &QueueHandle<S>, w: i32, h: i32, bgra: [u8; 4]) -> wl_buffer::WlBuffer {
+    let size = (w * h * 4) as usize;
     let name = c"game-client";
     // SAFETY: a fresh anonymous file; the fd is owned by the File right away.
     let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
     assert!(fd >= 0, "memfd_create");
     let file = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(fd) };
-    let px: Vec<u8> = (0..W * H).flat_map(|_| [0x20u8, 0x20, 0x90, 0xff]).collect();
+    let px: Vec<u8> = (0..w * h).flat_map(|_| bgra).collect();
     std::io::Write::write_all(&mut &file, &px).expect("write buffer");
     let pool = s.shm.as_ref().expect("wl_shm").create_pool(file.as_fd(), size as i32, qh, ());
-    let b = pool.create_buffer(0, W, H, W * 4, wl_shm::Format::Argb8888, qh, ());
+    let b = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, qh, ());
     pool.destroy();
     b
 }
@@ -235,6 +256,13 @@ fn main() {
     let top = xdg.get_toplevel(&qh, ());
     top.set_title("game-client".into());
     top.set_app_id("game-client".into());
+    if std::env::args().any(|a| a == "sub") {
+        let sub = s.compositor.as_ref().expect("wl_compositor").create_surface(&qh, ());
+        let ss = s.subcompositor.as_ref().expect("wl_subcompositor").get_subsurface(&sub, &surface, &qh, ());
+        ss.set_position(220, 100);
+        ss.set_desync();
+        s.sub = Some(sub);
+    }
     surface.commit();
     let pointer = s.pointer.clone().expect("a pointer");
     if let Some(r) = &s.relative {

@@ -247,12 +247,14 @@ fn lookup_locked(binds: &[(usize, Bind)], m: u32, base: u32, raw: u32, code: u32
     client_bind(&locked, m, base, raw, code)
 }
 
-/// The binding for a key while the focused window inhibits shortcuts (A-06): only bindings luneod
-/// marked `always` or `locked` (lock, the agent kill switch, volume and media keys); luneo-wm's
-/// own keys go to the window too (VT switching excepted, handled before).
+/// The binding for a key while the focused window inhibits shortcuts (A-06): luneo-wm's rescue
+/// keys (Ctrl+Alt+Return terminal, Super+Shift+Escape quit), then only bindings luneod marked
+/// `always` or `locked` (lock, the agent kill switch, volume and media keys). luneo-wm's other
+/// keys go to the window (VT switching passes, handled before).
 fn lookup_inhibited(binds: &[(usize, Bind)], m: u32, base: u32, raw: u32, code: u32) -> Option<Action> {
+    let rescue = builtin(m, base, code).filter(|a| matches!(a, Action::Terminal | Action::Quit));
     let pass: Vec<(usize, Bind)> = binds.iter().filter(|(_, b)| b.always || b.locked).copied().collect();
-    client_bind(&pass, m, base, raw, code)
+    rescue.or_else(|| client_bind(&pass, m, base, raw, code))
 }
 
 /// A key combination from luneo_wm_v1.test_key: what a real press would do, nothing reaches a window.
@@ -551,7 +553,10 @@ mod tests {
         assert_eq!(inh(0, keysyms::KEY_XF86AudioRaiseVolume), Some(Action::Bind(0, 3)));
         assert_eq!(inh(MOD_SUPER, keysyms::KEY_space), None, "goes to the VM");
         assert_eq!(inh(MOD_SUPER, keysyms::KEY_Tab), None, "luneo-wm's own keys too");
-        assert_eq!(inh(MOD_SUPER | MOD_SHIFT, keysyms::KEY_Escape), None);
+        assert_eq!(inh(MOD_SUPER, keysyms::KEY_g), None);
+        // The rescue builtins always pass.
+        assert_eq!(inh(MOD_SUPER | MOD_SHIFT, keysyms::KEY_Escape), Some(Action::Quit));
+        assert_eq!(inh(MOD_CTRL | MOD_ALT, keysyms::KEY_Return), Some(Action::Terminal));
     }
 
     #[test]
