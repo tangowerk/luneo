@@ -1083,7 +1083,7 @@ pub fn write(path: &Path, text: &str) -> Result<(), String> {
     if !linked {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    let tmp = dir.join(format!(".{}.tmp", path.file_name().and_then(|n| n.to_str()).unwrap_or("luneo.toml")));
+    let tmp = tmp_path(path);
     let res = std::fs::write(&tmp, text)
         .map_err(|e| format!("{}: {e}", tmp.display()))
         .and_then(|()| std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display())));
@@ -1091,6 +1091,15 @@ pub fn write(path: &Path, text: &str) -> Result<(), String> {
         let _ = std::fs::remove_file(&tmp);
     }
     res
+}
+
+/// A temp file next to `path` that no other writer uses (pid + counter), so cleaning up after a
+/// failure only ever removes this writer's own file.
+pub fn tmp_path(path: &Path) -> PathBuf {
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("luneo.toml");
+    path.with_file_name(format!(".{name}.{}.{n}.tmp", std::process::id()))
 }
 
 /// The file a path finally names: symlinks followed. A path that doesn't exist is itself; a
@@ -1503,9 +1512,15 @@ mod tests {
         std::os::unix::fs::symlink("l1.toml", &l2).unwrap();
         assert!(write(&l1, "d = 1\n").unwrap_err().contains("too many levels"));
         // A failed rename leaves no temp file: the target is a directory.
+        // Another writer's temp file stays.
         std::fs::create_dir_all(dir.join("isdir.toml/x")).unwrap();
+        std::fs::write(dir.join(".isdir.toml.tmp"), "someone else's").unwrap();
         assert!(write(&dir.join("isdir.toml"), "e = 1\n").is_err());
-        assert!(!dir.join(".isdir.toml.tmp").exists(), "temp file removed");
+        let left: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".tmp")).collect();
+        assert_eq!(left, vec![".isdir.toml.tmp".to_string()], "own temp file removed, the other one kept");
+        let (a, b) = (tmp_path(&dir.join("x.toml")), tmp_path(&dir.join("x.toml")));
+        assert_ne!(a, b);
+        assert!(a.file_name().unwrap().to_string_lossy().contains(&std::process::id().to_string()));
         // A plain file stays a plain file.
         let plain = dir.join("plain.toml");
         write(&plain, "b = 1\n").unwrap();

@@ -157,7 +157,7 @@ pub fn browser_off(daemon: Option<&serde_json::Value>) -> bool {
 pub fn wm_rollback_hint(err: &str) -> Option<String> {
     ["output", "input", "look", "window_rule"].iter().any(|k| err.contains(&format!("unknown field `{k}`"))).then(|| {
         "luneo.toml has luneo-wm sections this luneod doesn't know (older than W8): it runs on defaults. \
-Put the file from before the migration back: mv ~/.config/luneo/luneo.toml.pre-w8 ~/.config/luneo/luneo.toml (or update luneo)"
+Put the file from before the migration back: cp ~/.config/luneo/luneo.toml.pre-w8 ~/.config/luneo/luneo.toml && rm ~/.config/luneo/luneo.toml.pre-w8 (or update luneo)"
             .to_string()
     })
 }

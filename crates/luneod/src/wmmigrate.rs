@@ -534,7 +534,7 @@ pub fn run(path: &Path) -> State {
             // The backup closes the gate whenever [hypr] had something to take over, also when the
             // file already had all of it.
             if out.candidates > 0 {
-                write_new(&backup, &text)?;
+                write_new(&backup, &pre_w8(&text)?)?;
             }
             if let Some(new) = &out.text
                 && let Err(e) = crate::config::write(path, new)
@@ -580,10 +580,22 @@ fn has_targets(text: &str) -> bool {
     toml::from_str::<Table>(text).is_ok_and(|t| ["output", "input", "look", "window_rule"].iter().any(|k| t.contains_key(*k)))
 }
 
+/// The backup's text: the file without luneo-wm's four sections, so it is a valid pre-W8 config
+/// for an older luneod also when the file already had some of them (comments and the rest kept).
+pub fn pre_w8(text: &str) -> Result<String, String> {
+    if !has_targets(text) {
+        return Ok(text.to_string());
+    }
+    let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
+    for k in ["output", "input", "look", "window_rule"] {
+        doc.remove(k);
+    }
+    Ok(doc.to_string())
+}
+
 /// Writes a new file atomically (temp file + rename); a partial temp file is removed.
 fn write_new(path: &Path, text: &str) -> Result<(), String> {
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("luneo.toml.pre-w8");
-    let tmp = path.with_file_name(format!(".{name}.tmp"));
+    let tmp = crate::config::tmp_path(path);
     let res = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, path));
     res.map_err(|e| {
         let _ = std::fs::remove_file(&tmp);

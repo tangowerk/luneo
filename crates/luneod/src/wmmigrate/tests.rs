@@ -317,7 +317,9 @@ fn once_per_file_backup_first_redo_after_deleting_it() {
     std::fs::remove_file(backup_path(&cfg)).unwrap();
     let st = super::run(&cfg);
     assert_eq!(st.now, vec!["output DP-3".to_string(), "look.rounding (from decoration.rounding)".to_string()]);
-    assert_eq!(std::fs::read_to_string(backup_path(&cfg)).unwrap(), edited, "new backup of the file before the redo");
+    let backup = std::fs::read_to_string(backup_path(&cfg)).unwrap();
+    assert_eq!(backup, pre_w8(&edited).unwrap(), "new backup of the file before the redo, without the luneo-wm sections");
+    assert!(backup.contains("output = \"DP-3\"") && !super::has_targets(&backup));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -329,14 +331,17 @@ fn backup_closes_the_gate_even_when_nothing_was_added() {
     std::fs::write(&cfg, &done).unwrap();
     let st = super::run(&cfg);
     assert!(st.now.is_empty() && st.error.is_none());
-    assert_eq!(std::fs::read_to_string(backup_path(&cfg)).unwrap(), done, "backup written although nothing was added");
+    let backup = std::fs::read_to_string(backup_path(&cfg)).unwrap();
+    assert_eq!(backup, HYPR, "backup written although nothing was added, without the luneo-wm sections");
+    assert!(crate::config::Config::parse(&backup).is_ok());
+    assert!(!super::has_targets(&backup));
     assert!(!st.missing);
     assert_eq!(std::fs::read_to_string(&cfg).unwrap(), done);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn rollback_with_cp_is_reported_with_mv_it_runs_again() {
+fn rollback_keeping_the_backup_is_reported_removing_it_runs_again() {
     let dir = tmpdir("rollback");
     let cfg = dir.join("luneo.toml");
     std::fs::write(&cfg, HYPR).unwrap();
@@ -346,8 +351,9 @@ fn rollback_with_cp_is_reported_with_mv_it_runs_again() {
     let st = super::run(&cfg);
     assert!(st.missing && st.now.is_empty());
     assert_eq!(std::fs::read_to_string(&cfg).unwrap(), HYPR);
-    // mv (as the docs say): the next start takes everything over again.
-    std::fs::rename(backup_path(&cfg), &cfg).unwrap();
+    // cp + rm (as the docs say): the next start takes everything over again.
+    std::fs::copy(backup_path(&cfg), &cfg).unwrap();
+    std::fs::remove_file(backup_path(&cfg)).unwrap();
     let st = super::run(&cfg);
     assert_eq!(st.now.len(), 9);
     assert!(!st.missing);
