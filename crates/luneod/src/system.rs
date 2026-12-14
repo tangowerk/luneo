@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::app::App;
-use crate::hypr::Monitor;
+use crate::wintypes::Monitor;
 use crate::spawn;
 
 /// Scales offered for a monitor.
@@ -205,7 +205,7 @@ fn wm_monitors(app: &App) -> Vec<Monitor> {
             scale: o.scale,
             refresh: o.hz,
             mirror_of: String::new(),
-            active_workspace: crate::hypr::WsRef { id: 0, name: String::new() },
+            active_workspace: crate::wintypes::WsRef { id: 0, name: String::new() },
             special_workspace: Default::default(),
             name: o.name,
         })

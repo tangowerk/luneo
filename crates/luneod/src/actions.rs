@@ -2722,7 +2722,7 @@ fn window_close_all(app: &mut App, _p: Json, dry: bool) -> Result<Outcome, Error
         return Ok(Outcome { effect: format!("close all {n} windows"), inverse: None, key: None, state: json!({ "windows": n }) });
     }
     let h = app.core.hypr.as_ref().ok_or_else(|| Error::new(code::UNAVAILABLE, "no Hyprland connection"))?;
-    let clients: Vec<hypr::Client> = h.clients().map_err(failed)?.into_iter().filter(|c| c.mapped).collect();
+    let clients: Vec<crate::wintypes::Client> = h.clients().map_err(failed)?.into_iter().filter(|c| c.mapped).collect();
     if !dry {
         for c in &clients {
             if let Err(e) = h.dispatch(&format!("hl.dsp.window.close({{ window = \"address:{}\" }})", c.address)) {

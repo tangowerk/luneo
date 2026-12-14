@@ -10,7 +10,6 @@ use calloop::timer::{TimeoutAction, Timer};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
 use crate::app::{App, Role, Spec};
-use crate::hypr;
 use crate::palette::{self, Mode};
 
 /// Corner size (logical px).
@@ -54,7 +53,7 @@ struct Screen {
 }
 
 impl Screen {
-    fn of(m: &hypr::Monitor) -> Screen {
+    fn of(m: &crate::wintypes::Monitor) -> Screen {
         let s = m.scale.max(0.1);
         Screen { name: m.name.clone(), x: m.x, y: m.y, w: (m.width as f64 / s).round() as i64, h: (m.height as f64 / s).round() as i64 }
     }

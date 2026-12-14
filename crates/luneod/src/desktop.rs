@@ -70,7 +70,7 @@ fn monitor_rule(app: &App, name: &str) -> Table {
         .core
         .hypr
         .as_ref()
-        .and_then(|h| h.query::<Vec<crate::hypr::Monitor>>("monitors all").ok())
+        .and_then(|h| h.query::<Vec<crate::wintypes::Monitor>>("monitors all").ok())
         .and_then(|ms| ms.into_iter().find(|m| m.name == name).map(|m| m.description))
         .unwrap_or_default();
     let cfg = crate::hyprconf::merged(&app.core.config.hypr).unwrap_or_default();

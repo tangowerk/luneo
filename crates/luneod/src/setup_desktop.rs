@@ -331,7 +331,7 @@ fn set_field(app: &mut App, field: &str, value: Json, default: Json) {
 }
 
 /// The monitor key written to the configuration: `desc:<description>`, else the connector.
-fn monitor_key(m: &crate::hypr::Monitor) -> String {
+fn monitor_key(m: &crate::wintypes::Monitor) -> String {
     if m.description.trim().is_empty() { m.name.clone() } else { format!("desc:{}", m.description.trim()) }
 }
 

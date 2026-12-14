@@ -27,7 +27,8 @@ use toml::{Table, Value};
 
 use crate::app::App;
 use crate::config::WsAssign;
-use crate::hypr::{Hypr, Monitor, Workspace, lua_str};
+use crate::hypr::{Hypr, Workspace, lua_str};
+use crate::wintypes::Monitor;
 
 pub const COUNT: usize = 10;
 

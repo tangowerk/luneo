@@ -156,7 +156,7 @@ fn send(app: &mut App, job: impl FnOnce(u64) -> Job, done: Done) {
 }
 
 /// The window an agent means: by address or the focused one.
-fn window(app: &App, addr: Option<&str>) -> Result<(Win, crate::hypr::Client), String> {
+fn window(app: &App, addr: Option<&str>) -> Result<(Win, crate::wintypes::Client), String> {
     if !crate::capture::wmlayout::on(app) {
         app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
     }
