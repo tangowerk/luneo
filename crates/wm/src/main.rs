@@ -17,6 +17,8 @@ mod capture;
 mod clipctl;
 mod config;
 mod input;
+mod inputdev;
+mod constraints;
 mod isles;
 mod map;
 mod msg;

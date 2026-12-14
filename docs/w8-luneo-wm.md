@@ -132,6 +132,26 @@ libinput's except `tap` (libinput: off) and `clickfinger` (luneo's Hyprland
 scrolling (touchpads, trackpoints), not wheels, whose notches (v120) stay whole. Hyprland's
 `input:scroll_factor` (mice) has no counterpart.
 
+### Games and remote desktops (A-06, `constraints.rs`)
+
+- pointer-constraints v1 (lock, confine) and relative-pointer v1: a constraint holds only for the
+  surface whose window has the keyboard and the pointer (inside the constraint's region). It is
+  released when the keyboard moves on, the session locks, the map opens or the pointer leaves the
+  surface (Smithay); a persistent one takes hold again on the next motion over it. Locked: mouse
+  and touchpad motion only produce relative events (accelerated and unaccelerated deltas from
+  libinput); confined: the pointer stops at the surface/region edge, sliding along it. A cursor
+  position hint moves the real pointer there while locked (it appears where the game's was).
+  Absolute motion (tablets, luneod's virtual pointer `motion_absolute`) is not held. The virtual
+  pointer's relative motion is (`luneo-wm msg rel DX DY [N]`). Lid: `SwitchToggle(Lid)` is only
+  logged; luneod reads logind's LidClosed.
+- keyboard-shortcuts-inhibit v1: an inhibitor is active while its surface's window has the
+  keyboard (granted without asking; none while locked or with the map open). Then luneo-wm's own
+  keys go to the window and only luneod's bindings flagged `always` or `locked`
+  (`set_bind_flags`) run: lock, the agent kill switch, volume/brightness/media keys. VT switching
+  always works. A click on another window ends it (pointer bindings are not inhibited).
+- Test client: `cargo build --release -p luneo-wm --example game_client`, then
+  `game_client lock|confine|none [inhibit]` in the guest prints every event it gets.
+
 ### `[look]`
 
 - `gap` / `gap_out`: grid islands only (tiles, `isles.rs` `Gaps`): `gap` between two tiles,

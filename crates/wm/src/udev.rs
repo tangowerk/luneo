@@ -21,6 +21,7 @@ use smithay::backend::drm::exporter::gbm::GbmFramebufferExporter;
 use smithay::backend::drm::output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements};
 use smithay::backend::drm::{DrmDevice, DrmDeviceFd, DrmEvent, DrmNode, VrrSupport};
 use smithay::backend::egl::{EGLContext, EGLDevice, EGLDisplay};
+use smithay::backend::input::InputEvent;
 use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface};
 use smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement;
 use smithay::backend::renderer::element::surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree};
@@ -243,6 +244,8 @@ pub struct Udev {
     active: bool,
     cfg: HashMap<String, OutputCfg>,
     no_scanout: bool,
+    /// Pointer devices, configured from `[input]` (A-06).
+    pub devices: crate::inputdev::Devices,
 }
 
 impl Udev {
@@ -278,11 +281,28 @@ pub fn init(wm: &mut Wm, event_loop: &mut EventLoop<'static, Wm>) -> Result<(), 
         active: true,
         cfg,
         no_scanout: std::env::var_os("LUNEO_WM_NO_SCANOUT").is_some(),
+        devices: Default::default(),
     });
 
     let handle = event_loop.handle();
     handle
-        .insert_source(input, |event, _, wm| crate::input::handle(wm, event))
+        .insert_source(input, |event, _, wm| {
+            match &event {
+                InputEvent::DeviceAdded { device } => {
+                    let conf = wm.conf.cur.input.clone();
+                    if let Some(u) = wm.udev.as_mut() {
+                        u.devices.added(device.clone(), &conf);
+                    }
+                }
+                InputEvent::DeviceRemoved { device } => {
+                    if let Some(u) = wm.udev.as_mut() {
+                        u.devices.removed(device);
+                    }
+                }
+                _ => {}
+            }
+            crate::input::handle(wm, event)
+        })
         .map_err(|e| format!("libinput source: {e}"))?;
     handle
         .insert_source(notifier, |event, _, wm| match event {

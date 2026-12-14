@@ -100,7 +100,9 @@ impl Dispatch<ZwlrVirtualPointerV1, Vptr> for Wm {
         }
         match request {
             R::Motion { time, dx, dy } => {
-                crate::screens::pointer_moved(wm, Point::from((dx, dy)), time);
+                // Like a mouse: relative-pointer events, held by pointer constraints (A-06).
+                let d = Point::from((dx, dy));
+                crate::constraints::motion(wm, d, d, time as u64 * 1000, time);
             }
             R::MotionAbsolute { time, x, y, x_extent, y_extent } => {
                 // Within the bound output, else within the whole screen layout (W5).

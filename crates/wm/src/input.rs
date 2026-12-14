@@ -2,7 +2,7 @@
 
 use smithay::backend::input::{
     AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent, KeyState,
-    KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
+    KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent, Switch, SwitchState, SwitchToggleEvent,
 };
 
 use crate::proto::{Bind, MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_SUPER};
@@ -58,6 +58,9 @@ pub fn config_changed(wm: &mut Wm, old: &luneo_wmconf::Input) {
     }
     if (old.repeat_rate, old.repeat_delay) != (new.repeat_rate, new.repeat_delay) {
         keyboard.change_repeat_info(new.repeat_rate as i32, new.repeat_delay as i32);
+    }
+    if let Some(u) = wm.udev.as_mut() {
+        u.devices.apply_all(&new);
     }
 }
 
@@ -127,16 +130,22 @@ pub fn handle<B: InputBackend>(wm: &mut Wm, event: InputEvent<B>) {
             crate::screens::pointer_to_global(wm, p, event.time_msec());
         }
         InputEvent::PointerMotion { event } => {
-            crate::screens::pointer_moved(wm, event.delta(), event.time_msec());
+            crate::constraints::motion(wm, event.delta(), event.delta_unaccel(), event.time(), event.time_msec());
         }
         InputEvent::PointerButton { event } => {
             pointer_button(wm, event.button_code(), event.state(), event.time_msec());
         }
         InputEvent::PointerAxis { event } => {
             let source = event.source();
+            // Touchpads and trackpoints scroll by `scroll_factor`; wheels keep whole notches.
+            let factor = match source {
+                AxisSource::Finger | AxisSource::Continuous => wm.conf.cur.input.scroll_factor,
+                _ => 1.0,
+            };
             let mut frame = AxisFrame::new(event.time_msec()).source(source);
             for axis in [Axis::Horizontal, Axis::Vertical] {
-                let amount = event.amount(axis).unwrap_or_else(|| event.amount_v120(axis).unwrap_or(0.0) * 15.0 / 120.0);
+                let amount = event.amount(axis).map(|a| a * factor);
+                let amount = amount.unwrap_or_else(|| event.amount_v120(axis).unwrap_or(0.0) * 15.0 / 120.0);
                 if amount != 0.0 {
                     frame = frame.value(axis, amount);
                     if let Some(v120) = event.amount_v120(axis) {
@@ -147,6 +156,14 @@ pub fn handle<B: InputBackend>(wm: &mut Wm, event: InputEvent<B>) {
                 }
             }
             pointer_axis(wm, frame);
+        }
+        InputEvent::SwitchToggle { event } => {
+            // The lid: luneod reads logind's LidClosed and turns the internal panel off (A-06:
+            // no protocol event); logged for hardware checks.
+            if event.switch() == Some(Switch::Lid) {
+                let closed = event.state() == SwitchState::On;
+                eprintln!("luneo-wm: lid {}", if closed { "closed" } else { "open" });
+            }
         }
         _ => {}
     }
@@ -162,6 +179,7 @@ pub fn key(wm: &mut Wm, code: u32, state: KeyState, time: u32) {
         wm.proto.clients.iter().enumerate().flat_map(|(i, c)| c.binds.iter().map(move |b| (i, *b))).collect();
     let map_open = wm.map.is_some();
     let locked = wm.lock.locked;
+    let inhibited = crate::constraints::shortcuts_inhibited(wm);
     let action = keyboard.input::<Action, _>(wm, code.into(), state, serial, time, |wm, mods, sym| {
         if state == KeyState::Released {
             if let Some(i) = wm.suppressed.iter().position(|k| *k == code) {
@@ -187,6 +205,8 @@ pub fn key(wm: &mut Wm, code: u32, state: KeyState, time: u32) {
             lookup_locked(&binds, m, base, raw, code)
         } else if map_open {
             Some(Action::Map(raw))
+        } else if inhibited {
+            lookup_inhibited(&binds, m, base, raw, code)
         } else {
             lookup(&binds, m, base, raw, code)
         };
@@ -227,6 +247,14 @@ fn lookup_locked(binds: &[(usize, Bind)], m: u32, base: u32, raw: u32, code: u32
     client_bind(&locked, m, base, raw, code)
 }
 
+/// The binding for a key while the focused window inhibits shortcuts (A-06): only bindings luneod
+/// marked `always` or `locked` (lock, the agent kill switch, volume and media keys); luneo-wm's
+/// own keys go to the window too (VT switching excepted, handled before).
+fn lookup_inhibited(binds: &[(usize, Bind)], m: u32, base: u32, raw: u32, code: u32) -> Option<Action> {
+    let pass: Vec<(usize, Bind)> = binds.iter().filter(|(_, b)| b.always || b.locked).copied().collect();
+    client_bind(&pass, m, base, raw, code)
+}
+
 /// A key combination from luneo_wm_v1.test_key: what a real press would do, nothing reaches a window.
 pub fn test_key(wm: &mut Wm, mods: u32, keysym: u32, keycode: u32) {
     let binds: Vec<(usize, Bind)> =
@@ -246,6 +274,8 @@ pub fn test_key(wm: &mut Wm, mods: u32, keysym: u32, keycode: u32) {
         lookup_locked(&binds, mods, sym, sym, keycode)
     } else if wm.map.is_some() {
         Some(Action::Map(sym))
+    } else if crate::constraints::shortcuts_inhibited(wm) {
+        lookup_inhibited(&binds, mods, sym, sym, keycode)
     } else {
         lookup(&binds, mods, sym, sym, keycode)
     };
@@ -379,6 +409,8 @@ pub fn pointer_to(wm: &mut Wm, screen: Point<f64, Logical>, time: u32) {
     let serial = SERIAL_COUNTER.next_serial();
     pointer.motion(wm, under, &MotionEvent { location: pos, serial, time });
     pointer.frame(wm);
+    // A constraint of the surface now under the pointer may take hold (A-06).
+    crate::constraints::maybe_activate(wm);
 }
 
 pub fn pointer_button(wm: &mut Wm, button: u32, state: ButtonState, time: u32) {
@@ -501,6 +533,25 @@ mod tests {
 
     fn bind(id: u32, mods: u32, keysym: u32, keycode: u32, locked: bool) -> (usize, Bind) {
         (0, Bind { id, mods, keysym, keycode, locked, always: false })
+    }
+
+    #[test]
+    fn an_inhibitor_holds_back_all_but_always_and_locked_binds() {
+        let mut lock = bind(1, MOD_SUPER | MOD_CTRL, keysyms::KEY_l, 0, false);
+        lock.1.always = true;
+        let binds = [
+            lock,
+            bind(2, MOD_SUPER | MOD_CTRL, keysyms::KEY_Escape, 0, true), // the agent kill switch
+            bind(3, 0, keysyms::KEY_XF86AudioRaiseVolume, 0, true),
+            bind(4, MOD_SUPER, keysyms::KEY_space, 0, false), // the palette
+        ];
+        let inh = |m, sym| lookup_inhibited(&binds, m, sym, sym, 0);
+        assert_eq!(inh(MOD_SUPER | MOD_CTRL, keysyms::KEY_l), Some(Action::Bind(0, 1)));
+        assert_eq!(inh(MOD_SUPER | MOD_CTRL, keysyms::KEY_Escape), Some(Action::Bind(0, 2)));
+        assert_eq!(inh(0, keysyms::KEY_XF86AudioRaiseVolume), Some(Action::Bind(0, 3)));
+        assert_eq!(inh(MOD_SUPER, keysyms::KEY_space), None, "goes to the VM");
+        assert_eq!(inh(MOD_SUPER, keysyms::KEY_Tab), None, "luneo-wm's own keys too");
+        assert_eq!(inh(MOD_SUPER | MOD_SHIFT, keysyms::KEY_Escape), None);
     }
 
     #[test]

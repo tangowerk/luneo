@@ -21,3 +21,6 @@ wayland-client.workspace = true
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 luneo-wmconf = { path = "../wmconf" }
 inotify.workspace = true
+
+[dev-dependencies]
+wayland-protocols = { workspace = true, features = ["unstable"] }

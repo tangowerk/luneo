@@ -39,6 +39,7 @@ const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
   bind-button ID MODS BUTTON move|resize   a pointer binding (MODS as XKB bits, 64 Super)
   mods MODS             hold modifiers for pointer bindings (tests; 0 lets go)
   pointer X Y           move the pointer (px of the screen layout: outputs side by side)
+  rel DX DY [N]         relative motion like a mouse, N steps of DX DY (pointer constraints, games)
   click X Y [right|middle]  a click (default: left)
   drag X1 Y1 X2 Y2 [MS] [right] [super] [mid:float|mid:fullscreen|mid:map]
                         press, move in steps, release (super: Super held; mid: toggle the
@@ -367,7 +368,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             let (mods, sym, code) = parse_keys(a(1).ok_or("missing keys")?).ok_or("bad keys")?;
             wm.test_key(mods, sym, code);
         }
-        "pointer" | "click" | "drag" | "scroll" => {
+        "pointer" | "click" | "drag" | "scroll" | "rel" => {
             let mgr = st.vptr_mgr.clone().ok_or("no virtual pointer")?;
             st.camera.clone().ok_or("no camera yet")?;
             // Positions are in the screen layout: every output side by side (W5).
@@ -381,6 +382,16 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             let flush = |q: &mut EventQueue<State>, st: &mut State| q.roundtrip(st).map_err(|e| e.to_string());
             match cmd.as_str() {
                 "pointer" => to(num(a(1))?, num(a(2))?),
+                "rel" => {
+                    let (dx, dy): (f64, f64) = (num(a(1))?, num(a(2))?);
+                    let n: u32 = a(3).map_or(Ok(1), |_| num(a(3)))?;
+                    for _ in 0..n {
+                        p.motion(now_ms(t0), dx, dy);
+                        p.frame();
+                        flush(&mut queue, &mut st)?;
+                        std::thread::sleep(Duration::from_millis(8));
+                    }
+                }
                 "click" => {
                     let btn = match a(3).map(String::as_str) {
                         Some("right") => BTN_LEFT + 1,

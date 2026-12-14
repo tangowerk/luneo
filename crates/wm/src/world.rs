@@ -462,6 +462,7 @@ impl Wm {
         let time = self.start.elapsed().as_millis() as u32;
         pointer.motion(self, under, &smithay::input::pointer::MotionEvent { location: pos, serial, time });
         pointer.frame(self);
+        crate::constraints::maybe_activate(self);
     }
 
     /// Focuses a window and flies to it: a hop on the same island, a flight to another.

@@ -92,6 +92,8 @@ pub struct Wm {
     pub cursor: CursorImageStatus,
     /// Where the pointer is on the output (the world moves under it in flights).
     pub pointer_screen: Point<f64, Logical>,
+    /// Pointer constraints, relative pointer, shortcut inhibitors (A-06).
+    pub constraints: crate::constraints::Constraints,
 
     /// Toplevel windows, oldest first.
     pub wins: Vec<crate::world::Win>,
@@ -197,6 +199,7 @@ impl Wm {
             mapped_layers: Vec::new(),
             cursor: CursorImageStatus::default_named(),
             pointer_screen: Point::default(),
+            constraints: crate::constraints::Constraints::new(&dh),
             wins: Vec::new(),
             next_win: 0,
             history: Vec::new(),
@@ -867,6 +870,7 @@ impl SeatHandler for Wm {
         crate::vkbd::focus_changed(self, client.as_ref());
         set_data_device_focus(&self.dh, seat, client.clone());
         set_primary_focus(&self.dh, seat, client);
+        crate::constraints::focus_changed(self, focused);
     }
 
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
