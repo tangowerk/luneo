@@ -87,6 +87,7 @@ pub fn guest() -> bool {
 }
 pub mod frecency;
 pub mod hypr;
+pub mod wintypes;
 pub mod idle;
 pub mod outpower;
 pub mod images;

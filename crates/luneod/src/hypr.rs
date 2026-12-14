@@ -18,6 +18,8 @@ use serde_json::json;
 
 use crate::app::App;
 use crate::ipc;
+use crate::wintypes::special_id;
+pub use crate::wintypes::{Client, Monitor, SpecialRef, WsRef};
 
 const QUERY_TIMEOUT: Duration = Duration::from_millis(1000);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
@@ -30,52 +32,6 @@ pub struct Model {
     pub focused_monitor: Option<String>,
     pub workspaces: Vec<Workspace>,
     pub active_window: Option<Window>,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone)]
-pub struct Monitor {
-    pub id: i64,
-    pub name: String,
-    #[serde(default)]
-    pub description: String,
-    #[serde(default)]
-    pub x: i64,
-    #[serde(default)]
-    pub y: i64,
-    pub width: i64,
-    pub height: i64,
-    pub scale: f64,
-    #[serde(rename(deserialize = "refreshRate"), default)]
-    pub refresh: f64,
-    /// Output this one mirrors ("none": none).
-    #[serde(rename(deserialize = "mirrorOf"), default)]
-    pub mirror_of: String,
-    #[serde(rename(deserialize = "activeWorkspace"))]
-    pub active_workspace: WsRef,
-    /// The special workspace shown over this monitor (name empty: none).
-    #[serde(rename(deserialize = "specialWorkspace"), default)]
-    pub special_workspace: SpecialRef,
-    pub focused: bool,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, Default)]
-pub struct SpecialRef {
-    #[serde(default)]
-    pub name: String,
-}
-
-
-/// Hyprland 0.57 sends no `id` for special workspaces (older versions a negative one): read a
-/// missing id as negative, which the rest of luneod already treats as special.
-fn special_id() -> i64 {
-    -99
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone)]
-pub struct WsRef {
-    #[serde(default = "special_id")]
-    pub id: i64,
-    pub name: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -94,44 +50,6 @@ pub struct Window {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub urgent: Option<bool>,
-}
-
-/// One window from `j/clients`.
-#[derive(Serialize, Deserialize, Debug, Clone)]
-pub struct Client {
-    pub address: String,
-    #[serde(default)]
-    pub class: String,
-    #[serde(default)]
-    pub title: String,
-    pub workspace: WsRef,
-    #[serde(default)]
-    pub mapped: bool,
-    /// 0 = focused, 1 = before that …
-    #[serde(rename(deserialize = "focusHistoryID"), default)]
-    pub focus_history: i64,
-    #[serde(default)]
-    pub pid: i64,
-    /// Global logical position and size.
-    #[serde(default)]
-    pub at: (i64, i64),
-    #[serde(default)]
-    pub size: (i64, i64),
-    #[serde(default)]
-    pub floating: bool,
-    /// Pinned floating windows are drawn above the others on every workspace.
-    #[serde(default)]
-    pub pinned: bool,
-    #[serde(default)]
-    pub hidden: bool,
-    #[serde(default)]
-    pub fullscreen: i64,
-    /// Monitor id.
-    #[serde(default)]
-    pub monitor: i64,
-    /// Matches the ext-foreign-toplevel identifier.
-    #[serde(rename(deserialize = "stableId"), default)]
-    pub stable_id: String,
 }
 
 pub struct Hypr {
