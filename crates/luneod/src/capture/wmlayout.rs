@@ -108,6 +108,11 @@ pub fn clients(app: &App) -> Vec<Client> {
     app.core.hypr.as_ref().and_then(|h| h.clients().ok()).unwrap_or_default()
 }
 
+/// One window by address, in layout coordinates (either session).
+pub fn client(app: &App, addr: &str) -> Option<Client> {
+    clients(app).into_iter().find(|c| c.address == addr)
+}
+
 /// Whether a window is on screen now (Hyprland: on a visible workspace).
 pub fn shown(app: &App, c: &Client) -> bool {
     if on(app) {
