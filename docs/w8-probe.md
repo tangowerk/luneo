@@ -252,9 +252,13 @@ Short list for the next luneo session; the rest of sections 2–6 that were not 
   sync. Panel, Chrome, kitty and a Vulkan game draw normally. *Way back* if windows freeze or
   never show their first frame: `systemctl --user edit luneo-wm.service` →
   `Environment=LUNEO_WM_NO_SYNCOBJ=1`, log out and in.
-- [ ] **One island on both monitors**: right after login both monitors may show the same
-  island. Play a video (or run `timing_client 300`) there → no stutter on DP-2; the
-  `stats DP-2` line keeps `max_gap_ms` ≈ 8–10, the summary ≈ 120 fps.
+- [ ] **Second monitor empty at login** (e738fe5): after login one monitor shows the first
+  island, the other an empty sky. Move the pointer there (or `Super+Alt+arrow`), open kitty →
+  it starts a new island right there, no flight, nothing moves on the other monitor.
+  `Super+Alt+Shift+arrow` sends the focused window onto an empty monitor the same way.
+- [ ] **One island on both monitors** (frame pacing): fly one monitor to the other's island
+  (`Super+1…9`), play a video there → no stutter on DP-2; `stats DP-2` keeps `max_gap_ms` ≈
+  8–10.
 - [ ] **Cursor reset** (11a3ae2): hover a link in Chrome (hand), move to the background → arrow;
   close a window under the pointer with a text cursor → arrow.
 - [ ] **Monitor positions**: `luneo introspect | jq -c '.wm.outputs[] | {name, pos}'` → the
