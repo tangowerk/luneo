@@ -234,6 +234,8 @@ pub struct State {
     /// Texts waiting to be typed: (place, text, recording; None: typed again).
     out: VecDeque<(Dest, String, Option<u64>)>,
     flushing: bool,
+    /// luneo-wm: a part waits for its window's focus (`type_when_focused`); later parts wait too.
+    focus_pending: bool,
     /// Recording whose text went into the open panel (sent at its end, [dictation] send).
     panel_rec: Option<u64>,
     /// Since when typing waits for the modifiers (logged once per wait).
@@ -1137,6 +1139,10 @@ fn flush(app: &mut App) {
 
 fn flush_step(app: &mut App) {
     while let Some((dest, _, _)) = app.core.dictate.out.front() {
+        // A part waiting for luneo-wm's focus goes first; type_when_focused resumes here.
+        if app.core.dictate.focus_pending {
+            return;
+        }
         let keys = !(*dest == Dest::Panel && crate::card::is_open(app)) && *dest != Dest::Ai;
         if keys && mods_held(app) {
             let wait = if is_recording(app) {
@@ -1206,37 +1212,31 @@ fn deliver(app: &mut App, dest: Dest, text: String, rec: Option<u64>) {
         l.dest == dest && l.at.elapsed() < JOIN_WITHIN && !l.typed.ends_with(char::is_whitespace)
     });
     let typed = if join { format!(" {text}") } else { text.clone() };
-    if let Some(rec) = rec {
-        let l = &mut app.core.dictate.last;
-        match l {
-            // Parts of one recording add up (undo removes the whole dictation).
-            Some(l) if l.rec == rec && l.dest == dest => {
-                l.text = format!("{} {text}", l.text);
-                l.typed.push_str(&typed);
-                l.at = Instant::now();
-            }
-            _ => *l = Some(Last { rec, text: text.clone(), typed: typed.clone(), dest: dest.clone(), at: Instant::now() }),
-        }
+    let session = matches!(&dest, Dest::Session(pid, _) if app.core.agents.list.iter().any(|s| s.pid == *pid));
+    let panel = dest == Dest::Panel && crate::card::is_open(app);
+    // luneo-wm: keys are remembered (paste again / undo) only once really typed; Hyprland as before.
+    let wm_keys = crate::wmc::on(app) && !session && !panel;
+    let done = Typed { rec, text, typed, dest };
+    if !wm_keys {
+        remember(app, &done);
     }
     eprintln!(
         "luneod: dictation: {} characters to {}{}",
-        typed.chars().count(),
-        dest.label(),
+        done.typed.chars().count(),
+        done.dest.label(),
         if is_recording(app) { " while recording" } else { "" }
     );
-    if dest == Dest::Panel && crate::card::is_open(app) {
-        crate::palette::dictate_into(app, &typed);
+    if panel {
+        crate::palette::dictate_into(app, &done.typed);
         app.core.dictate.panel_rec = rec;
         return;
     }
-    let session = matches!(&dest, Dest::Session(pid, _) if app.core.agents.list.iter().any(|s| s.pid == *pid));
     // luneo-wm: the map or the panel holds the keyboard; keys would land there.
-    if !session && crate::wmc::on(app) && (app.core.wm.map || crate::card::is_open(app)) {
-        fail(app, "Not typed: the map or the panel is open");
-        return;
+    if wm_keys && (app.core.wm.map || crate::card::is_open(app)) {
+        return refused(app, "Not typed: the map or the panel is open");
     }
-    let r = match &dest {
-        Dest::Session(pid, _) if session => crate::agents::send_input(app, *pid, &typed, &[], false).map(|_| ()),
+    let r = match &done.dest {
+        Dest::Session(pid, _) if session => crate::agents::send_input(app, *pid, &done.typed, &[], false).map(|_| ()),
         Dest::Window(addr) if !focused_is(app, addr) && window_exists(app, addr) && crate::wmc::on(app) => {
             // luneo-wm: the window gets the focus back; the keys go once luneo-wm says it has it.
             let Some(id) = addr.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()) else { return };
@@ -1244,38 +1244,82 @@ fn deliver(app: &mut App, dest: Dest, text: String, rec: Option<u64>) {
                 wm.focus_window(id);
                 app.flush_wayland();
             }
-            type_when_focused(app, id, typed, Instant::now() + FOCUS_WAIT);
+            app.core.dictate.focus_pending = true;
+            type_when_focused(app, id, done, Instant::now() + FOCUS_WAIT);
             return;
         }
         Dest::Window(addr) if !focused_is(app, addr) && window_exists(app, addr) => {
-            crate::capture::control::window_input(app, addr, &typed, &[])
+            crate::capture::control::window_input(app, addr, &done.typed, &[])
         }
-        _ => crate::capture::control::type_focused(app, &typed),
+        _ => crate::capture::control::type_focused(app, &done.typed),
     };
-    if let Err(e) = r {
-        fail(app, &format!("Could not type the dictation: {e}"));
+    match r {
+        Ok(()) if wm_keys => remember(app, &done),
+        Ok(()) => {}
+        Err(e) if wm_keys => refused(app, &format!("Could not type the dictation: {e}")),
+        Err(e) => fail(app, &format!("Could not type the dictation: {e}")),
     }
+}
+
+/// A dictation part on its way: what to remember once it is typed.
+struct Typed {
+    rec: Option<u64>,
+    text: String,
+    /// What is typed, with a joining space.
+    typed: String,
+    dest: Dest,
+}
+
+/// Remembers a delivered part for paste again / undo (parts of one recording add up).
+fn remember(app: &mut App, d: &Typed) {
+    let Some(rec) = d.rec else { return };
+    let l = &mut app.core.dictate.last;
+    match l {
+        // Parts of one recording add up (undo removes the whole dictation).
+        Some(l) if l.rec == rec && l.dest == d.dest => {
+            l.text = format!("{} {}", l.text, d.text);
+            l.typed.push_str(&d.typed);
+            l.at = Instant::now();
+        }
+        _ => *l = Some(Last { rec, text: d.text.clone(), typed: d.typed.clone(), dest: d.dest.clone(), at: Instant::now() }),
+    }
+}
+
+/// luneo-wm: a part was not typed. Nothing of this dictation is remembered as typed any more
+/// (undo would delete the user's own text).
+fn refused(app: &mut App, msg: &str) {
+    app.core.dictate.last = None;
+    fail(app, msg);
 }
 
 /// How long dictation waits for luneo-wm to focus the target window.
 const FOCUS_WAIT: Duration = Duration::from_millis(500);
 
-/// luneo-wm: types `text` once window `id` has the focus (its Focus event), else gives up at
-/// `until` without typing (the keys would go elsewhere).
-fn type_when_focused(app: &mut App, id: u32, text: String, until: Instant) {
+/// luneo-wm: types a part once window `id` has the focus (its Focus event), else gives up at
+/// `until` without typing (the keys would go elsewhere). Then the parts after it go on.
+fn type_when_focused(app: &mut App, id: u32, d: Typed, until: Instant) {
+    let done = |app: &mut App| {
+        app.core.dictate.focus_pending = false;
+        if app.core.dictate.flushing {
+            flush_step(app);
+        }
+    };
     if app.core.wm.map || crate::card::is_open(app) {
-        return fail(app, "Not typed: the map or the panel is open");
+        refused(app, "Not typed: the map or the panel is open");
+        return done(app);
     }
     if app.core.wm.focus.0 == id {
-        if let Err(e) = crate::capture::control::type_focused(app, &text) {
-            fail(app, &format!("Could not type the dictation: {e}"));
+        match crate::capture::control::type_focused(app, &d.typed) {
+            Ok(()) => remember(app, &d),
+            Err(e) => refused(app, &format!("Could not type the dictation: {e}")),
         }
-        return;
+        return done(app);
     }
     if Instant::now() >= until || !app.core.wm.windows.iter().any(|w| w.id == id) {
-        return fail(app, "Not typed: the dictation's window did not get the focus");
+        refused(app, "Not typed: the dictation's window did not get the focus");
+        return done(app);
     }
-    crate::capture::control::later(app, Duration::from_millis(20), move |app| type_when_focused(app, id, text, until));
+    crate::capture::control::later(app, Duration::from_millis(20), move |app| type_when_focused(app, id, d, until));
 }
 
 // ---------------------------------------------------------------------------------------------
