@@ -268,15 +268,71 @@ pub fn tool() -> bool {
     tool_missing().is_empty()
 }
 
-/// `cmd` under `timeout` (killed 10 s after the TERM) when coreutils' timeout is there.
-fn limited(cmd: &str) -> Command {
+/// Variables of luneod's environment a check's program gets (systemd-run starts it in the user
+/// manager's environment): fakes in PATH, the AUR helper's cache and config, the language.
+const CHECK_ENV: &[&str] = &["PATH", "HOME", "LANG", "LC_ALL", "LC_MESSAGES", "TMPDIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME"];
+
+/// Runs `cmd args` for a check, with `env` set and no stdin: under `timeout` (killed 10 s after
+/// the TERM) when coreutils' timeout is there, and in a transient user service of its own when
+/// systemd-run is there. When the program ends, systemd stops whatever it left behind
+/// (checkupdates' fakeroot leaves its `faked` when it is killed), instead of it staying in
+/// luneod.service's cgroup and holding the next luneod stop. `--wait --pipe` gives luneod the
+/// program's output and exit code. When systemd-run can't start the service (no user manager on
+/// the bus), the program runs directly.
+fn run_limited(cmd: &str, args: &[&str], env: &[(&str, &std::ffi::OsStr)]) -> std::io::Result<std::process::Output> {
+    let mut argv: Vec<std::ffi::OsString> = Vec::new();
     if crate::spawn::has("timeout") {
-        let mut c = Command::new("timeout");
-        c.args(["-k", "10", &CHECK_TIMEOUT_S.to_string(), cmd]);
-        c
-    } else {
-        Command::new(cmd)
+        argv.extend(["timeout", "-k", "10", &CHECK_TIMEOUT_S.to_string()].map(Into::into));
     }
+    argv.push(cmd.into());
+    argv.extend(args.iter().map(Into::into));
+    if crate::spawn::has("systemd-run") {
+        let mut c = crate::spawn::command("systemd-run");
+        c.args(check_unit_args(cmd, crate::spawn::systemd_run_expand_flag()));
+        let pass = CHECK_ENV.iter().filter_map(|k| std::env::var_os(k).map(|v| (*k, v)));
+        for (k, v) in pass.chain(env.iter().map(|(k, v)| (*k, v.to_os_string()))) {
+            let mut kv = std::ffi::OsString::from(format!("{k}="));
+            kv.push(v);
+            c.arg("-E").arg(kv);
+        }
+        // The user manager listens on the user bus; a guest luneod's session bus is a private one.
+        if let Some(rt) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|d| d.join("bus").exists()) {
+            let mut a = std::ffi::OsString::from("unix:path=");
+            a.push(rt.join("bus"));
+            c.env("DBUS_SESSION_BUS_ADDRESS", a);
+        }
+        let out = c.arg("--").args(&argv).stdin(Stdio::null()).output()?;
+        if !unit_not_started(&out) {
+            return Ok(out);
+        }
+        eprintln!("luneod: update check without its own service: {}", last_line(&out.stderr));
+    }
+    crate::spawn::command(&argv[0]).args(&argv[1..]).envs(env.iter().copied()).stdin(Stdio::null()).output()
+}
+
+/// systemd-run failed before the program ran (its own messages; the program's exit 1 has other
+/// words or none).
+fn unit_not_started(o: &std::process::Output) -> bool {
+    let e = String::from_utf8_lossy(&o.stderr);
+    o.status.code() == Some(1)
+        && o.stdout.is_empty()
+        && e.lines().any(|l| ["Failed to start transient", "Failed to connect to", "Failed to create bus"].iter().any(|p| l.starts_with(p)))
+}
+
+/// systemd-run's options for a check's service (before the `-E` variables).
+fn check_unit_args(cmd: &str, expand_flag: bool) -> Vec<String> {
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+    let unit = format!("luneo-check-{}-{:08x}{:04x}", crate::spawn::unit_part(cmd), nonce, std::process::id() & 0xffff);
+    let mut v: Vec<String> = ["--user", "--wait", "--pipe", "--quiet", "--collect"].iter().map(|s| s.to_string()).collect();
+    v.push(format!("--unit={unit}"));
+    v.push("--description=luneo update check".into());
+    // Leftovers that ignore TERM get KILL soon; the service ends even if luneod (and with it
+    // systemd-run) goes away mid-check.
+    v.extend(["-p".into(), "TimeoutStopSec=5".into(), "-p".into(), format!("RuntimeMaxSec={}", CHECK_TIMEOUT_S + 30)]);
+    if expand_flag {
+        v.push("--expand-environment=no".into());
+    }
+    v
 }
 
 /// A `db.lck` left in our private database copy (a checkupdates killed by `timeout -k` leaves
@@ -334,7 +390,7 @@ fn run_check(aur: Option<&'static str>) -> Found {
         let db = cache_db();
         let _ = std::fs::create_dir_all(&db);
         clear_stale_lock(&db);
-        let out = limited("checkupdates").arg("--nocolor").env("CHECKUPDATES_DB", &db).stdin(Stdio::null()).output();
+        let out = run_limited("checkupdates", &["--nocolor"], &[("CHECKUPDATES_DB", db.as_os_str())]);
         match out {
             Err(e) => Err(format!("checkupdates: {e}")),
             Ok(o) if timed_out(&o) => Err(format!("check timed out after {CHECK_TIMEOUT_S} s (network?)")),
@@ -347,7 +403,7 @@ fn run_check(aur: Option<&'static str>) -> Found {
             Ok(o) => {
                 let mut v = parse(&String::from_utf8_lossy(&o.stdout), "");
                 if !v.is_empty() {
-                    let sl = Command::new("pacman").args(["-Sl", "--dbpath"]).arg(&db).stdin(Stdio::null()).stderr(Stdio::null()).output();
+                    let sl = crate::spawn::command("pacman").args(["-Sl", "--dbpath"]).arg(&db).stdin(Stdio::null()).stderr(Stdio::null()).output();
                     let repos = sl.map(|o| parse_repos(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default();
                     for p in &mut v {
                         p.repo = repos.get(&p.name).cloned().unwrap_or_default();
@@ -363,7 +419,7 @@ fn run_check(aur: Option<&'static str>) -> Found {
 
 fn run_check_aur_part(aur: Option<&'static str>) -> Option<Result<Vec<Pkg>, String>> {
     aur.map(|h| {
-        let out = limited(h).arg("-Qua").stdin(Stdio::null()).output();
+        let out = run_limited(h, &["-Qua"], &[]);
         match out {
             Err(e) => Err(format!("{h}: {e}")),
             Ok(o) if timed_out(&o) => Err(format!("{h} -Qua timed out after {CHECK_TIMEOUT_S} s")),
@@ -921,6 +977,40 @@ mod tests {
         assert_eq!(job_state(None, Some(false), 10), JobState::Closed, "window closed mid-update");
         assert_eq!(job_state(None, None, RUN_START_S + 1), JobState::NotStarted);
         assert_eq!(job_state(None, Some(true), RUN_STALE_S + 1), JobState::Stale);
+    }
+
+    #[test]
+    fn checks_run_in_a_service_of_their_own() {
+        let a = check_unit_args("yay", true);
+        for o in ["--user", "--wait", "--pipe", "--collect", "--expand-environment=no", "TimeoutStopSec=5"] {
+            assert!(a.iter().any(|x| x == o), "{o} in {a:?}");
+        }
+        assert!(a.iter().any(|x| x.starts_with("--unit=luneo-check-yay-")));
+        assert!(a.iter().any(|x| x.starts_with("RuntimeMaxSec=") && x[14..].parse::<u64>().unwrap() > CHECK_TIMEOUT_S));
+        assert!(!check_unit_args("yay", false).iter().any(|x| x.starts_with("--expand")));
+        let out = |code: i32, stdout: &str, stderr: &str| std::process::Output {
+            status: std::os::unix::process::ExitStatusExt::from_raw(code << 8),
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+        };
+        assert!(unit_not_started(&out(1, "", "Failed to start transient service unit: Process org.freedesktop.systemd1 exited with status 1\n")));
+        assert!(unit_not_started(&out(1, "", "Failed to connect to user scope bus via local transport: No such file or directory\n")));
+        assert!(!unit_not_started(&out(1, "", " -> error: failed to synchronize\n")), "the program's own failure");
+        assert!(!unit_not_started(&out(1, "a 1 -> 2\n", "Failed to connect to x\n")));
+    }
+
+    #[test]
+    fn a_check_leaves_nothing_behind() {
+        // Needs a systemd user manager (none in a CI container) and systemd-run ≥ 254 (`$!`).
+        let bus = std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|d| std::path::Path::new(&d).join("systemd/private").exists());
+        if !bus || !crate::spawn::has("systemd-run") || !crate::spawn::systemd_run_expand_flag() {
+            return;
+        }
+        // A daemon of its own session, like fakeroot's faked.
+        let o = run_limited("sh", &["-c", "setsid sleep 300 </dev/null >/dev/null 2>&1 & echo $!; exit 3"], &[("LUNEO_T", "x".as_ref())]).unwrap();
+        assert_eq!(o.status.code(), Some(3), "{}", String::from_utf8_lossy(&o.stderr));
+        let pid: u32 = String::from_utf8_lossy(&o.stdout).trim().parse().unwrap();
+        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists(), "the leftover was stopped with the service");
     }
 
     #[test]

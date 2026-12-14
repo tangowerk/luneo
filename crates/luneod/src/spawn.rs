@@ -18,6 +18,30 @@ pub fn has(bin: &str) -> bool {
         .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(bin).is_file()))
 }
 
+/// `Command::new(prog)` whose child starts with an empty signal mask. luneod blocks SIGTERM,
+/// SIGINT and SIGUSR1 in every thread (calloop's signal source), a child keeps that mask across
+/// exec and std::process does not reset it: a program that daemonizes a helper (checkupdates →
+/// fakeroot → `faked`) could then not end it with TERM, the helper stayed in luneod.service's
+/// cgroup and held every luneod stop for 90 s (2026-12-14).
+pub fn command(prog: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut c = Command::new(prog);
+    unmask(&mut c);
+    c
+}
+
+/// Lets `cmd`'s child start with an empty signal mask (see [`command`]).
+pub fn unmask(cmd: &mut Command) -> &mut Command {
+    use std::os::unix::process::CommandExt;
+    unsafe {
+        cmd.pre_exec(|| {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            libc::pthread_sigmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
+            Ok(())
+        })
+    }
+}
+
 /// Whether `uwsm` is available (checked once).
 pub fn uwsm() -> bool {
     use std::sync::OnceLock;
@@ -241,6 +265,29 @@ mod tests {
         assert_eq!(program_of("cd '/x y' && exec /usr/bin/foot -e nvim"), "foot");
         assert_eq!(program_of("xdg-open 'a b.pdf'"), "xdg-open");
         assert_eq!(program_of(""), "");
+    }
+
+    #[test]
+    fn command_clears_the_blocked_signal_mask() {
+        // A thread of its own blocks TERM like luneod's threads do; the mask stays in that thread.
+        let (plain, clean) = std::thread::spawn(|| {
+            unsafe {
+                let mut set: libc::sigset_t = std::mem::zeroed();
+                libc::sigemptyset(&mut set);
+                libc::sigaddset(&mut set, libc::SIGTERM);
+                libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+            }
+            let blk = |mut c: Command| {
+                let o = c.args(["-c", "grep SigBlk /proc/self/status"]).output().unwrap();
+                let s = String::from_utf8_lossy(&o.stdout).into_owned();
+                u64::from_str_radix(s.split_whitespace().nth(1).unwrap_or("x"), 16).unwrap()
+            };
+            (blk(Command::new("sh")), blk(command("sh")))
+        })
+        .join()
+        .unwrap();
+        assert_ne!(plain & (1 << (libc::SIGTERM - 1)), 0, "std keeps the mask: the reason for command()");
+        assert_eq!(clean, 0);
     }
 
     #[test]
