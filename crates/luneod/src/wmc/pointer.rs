@@ -47,6 +47,13 @@ pub fn ask(app: &App) -> bool {
     true
 }
 
+/// Asks again even with a question open: luneod just moved the pointer (a zoom pan), and the open
+/// question's answer may predate the move. False before v7.
+pub fn refresh(app: &App) -> bool {
+    app.core.wm.pointer.asked.set(None);
+    ask(app)
+}
+
 /// The pointer as luneo-wm last reported it (screen layout), asking again for next time. None
 /// before the first answer or before v7.
 pub fn cursor(app: &App) -> Option<(i64, i64)> {

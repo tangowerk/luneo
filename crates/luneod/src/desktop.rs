@@ -180,7 +180,10 @@ fn zoom_next(cur: f64, step: &str, step_size: f64, pan_ok: bool) -> Result<f64, 
 /// Moves the pointer (the attached view follows it).
 fn move_pointer(app: &mut App, x: f64, y: f64) -> Result<(), String> {
     if crate::wmc::on(app) {
-        return crate::capture::control::warp(app, (x, y));
+        crate::capture::control::warp(app, (x, y))?;
+        // zoom_view (the next capture) reads the pointer luneo-wm reports: ask after the move.
+        crate::wmc::pointer::refresh(app);
+        return Ok(());
     }
     let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
     h.request(&format!("eval hl.dispatch(hl.dsp.cursor.move({{ x = {x}, y = {y} }}))")).map(|_| ())
