@@ -377,7 +377,9 @@ impl Isles {
         let rank = self.seq;
         let dims = self.dims;
         let Some(isl) = self.island_mut(island) else { return };
-        let used = isl.used();
+        // A minimized window's cell stays its own (A-10): a new window takes another.
+        let mut used = isl.used();
+        used.extend(isl.hidden.iter().filter_map(|h| h.home.filter(|_| h.float_at.is_none())));
         let near = isl.last.and_then(|l| isl.cell(l)).map(|c| (c.c, c.r)).or_else(|| used.first().copied());
         let (c, r) = match near {
             Some(n) => free_near(&used, n, dims),
@@ -1023,6 +1025,26 @@ mod tests {
         s.unhide(2);
         let (c2, c4) = (s.islands[0].cell(2).unwrap(), s.islands[0].cell(4).unwrap());
         assert_ne!((c2.c, c2.r), (c4.c, c4.r));
+    }
+
+    #[test]
+    fn a_new_window_leaves_a_minimized_windows_cell_free() {
+        let mut s = isles(2);
+        let a = s.islands[0].id;
+        let home = s.islands[0].cell(2).map(|c| (c.c, c.r)).unwrap();
+        s.hide(2);
+        s.add(a, 3);
+        let c3 = s.islands[0].cell(3).map(|c| (c.c, c.r)).unwrap();
+        assert_ne!(c3, home);
+        s.unhide(2);
+        assert_eq!(s.islands[0].cell(2).map(|c| (c.c, c.r)), Some(home));
+        // Only minimized windows: a new one still avoids their cells.
+        let mut s = isles(1);
+        let home = s.islands[0].cell(1).map(|c| (c.c, c.r)).unwrap();
+        s.hide(1);
+        let b = s.islands[0].id;
+        s.add(b, 5);
+        assert_ne!(s.islands[0].cell(5).map(|c| (c.c, c.r)), Some(home));
     }
 
     #[test]

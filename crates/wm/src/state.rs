@@ -182,6 +182,8 @@ pub struct Wm {
     pub held_binds: Vec<crate::input::Held>,
     /// A focus_window_quiet runs (A-10): no flight to a window an output shows already.
     pub quiet_focus: bool,
+    /// Counts minimizes (A-10, `Win::minimized_at`).
+    pub minimize_seq: u64,
     /// wp_presentation, tearing control, cursor shape (A-10).
     #[allow(dead_code)] // owns the globals
     pub present: crate::present::Present,
@@ -271,6 +273,7 @@ impl Wm {
             activation: smithay::wayland::xdg_activation::XdgActivationState::new::<Wm>(&dh),
             user_focus: None,
             quiet_focus: false,
+            minimize_seq: 0,
             present: crate::present::Present::new(&dh),
             present_seq: 0,
             outputs: Default::default(),
@@ -563,6 +566,7 @@ impl XdgShellHandler for Wm {
             maximized: false,
             urgent: false,
             minimized: false,
+            minimized_at: 0,
             fs_at: None,
             before_fs: None,
             size: (0, 0),
@@ -684,9 +688,14 @@ impl XdgShellHandler for Wm {
         }
     }
 
-    /// The client minimizes itself (A-10): as luneo_wm_v1 set_minimized.
+    /// The client minimizes itself (A-10): as luneo_wm_v1 set_minimized, but only while a
+    /// luneod that knows minimized windows (v7) is bound: nothing else could bring it back.
     fn minimize_request(&mut self, surface: ToplevelSurface) {
         let Some(id) = self.wins.iter().find(|w| w.window.toplevel() == Some(&surface)).map(|w| w.id) else { return };
+        if !crate::proto::restorer_bound(self) {
+            eprintln!("luneo-wm: window {id} asked to be minimized: ignored (no luneod with luneo_wm_v1 v7 to restore it)");
+            return;
+        }
         self.set_minimized(id, 1);
     }
 

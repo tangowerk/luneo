@@ -11,7 +11,7 @@ use std::sync::Mutex;
 
 use smithay::backend::renderer::element::{Id, RenderElementPresentationState, RenderElementState, RenderElementStates};
 use smithay::desktop::layer_map_for_output;
-use smithay::desktop::utils::OutputPresentationFeedback;
+use smithay::desktop::utils::{OutputPresentationFeedback, take_presentation_feedback_surface_tree};
 use smithay::output::Output;
 use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback;
 use smithay::reexports::wayland_protocols::wp::tearing_control::v1::server::{
@@ -68,7 +68,25 @@ pub fn take(wm: &Wm, output: &Output, states: &RenderElementStates) -> OutputPre
     for layer in layer_map_for_output(output).layers() {
         layer.take_presentation_feedback(&mut fb, on, flags);
     }
+    // Surfaces outside the space: the lock surface, luneod's world surfaces, a client's cursor.
+    let mut others: Vec<WlSurface> = crate::worldsurf::surfaces(wm);
+    others.extend(wm.lock.surface_for(output).cloned());
+    if let smithay::input::pointer::CursorImageStatus::Surface(c) = &wm.cursor {
+        others.push(c.clone());
+    }
+    for s in &others {
+        take_presentation_feedback_surface_tree(s, &mut fb, on, flags);
+    }
     fb
+}
+
+/// A window that won't be drawn for now (minimized): its pending feedback is discarded at once,
+/// so a client waiting for it learns that frame was never shown.
+pub fn discard(wm: &Wm, window: &smithay::desktop::Window) {
+    let Some(output) = wm.output.clone() else { return };
+    let mut fb = OutputPresentationFeedback::new(&output);
+    window.take_presentation_feedback(&mut fb, |_, _| Some(output.clone()), |_, _| wp_presentation_feedback::Kind::empty());
+    fb.discarded();
 }
 
 /// What a surface asked for with wp_tearing_control_v1 (kept for when async flips come).

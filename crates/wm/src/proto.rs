@@ -99,6 +99,12 @@ pub fn changed(wm: &mut Wm) {
     });
 }
 
+/// Someone can bring a minimized window back: luneod bound at v7 (or any client in a debug test
+/// guest with LUNEO_WM_WINDOWS_ANY=1). Without one, xdg minimize requests are ignored (A-10).
+pub fn restorer_bound(wm: &Wm) -> bool {
+    wm.proto.clients.iter().any(|c| c.res.version() >= 7 && (c.luneod || crate::privileged::windows_any()))
+}
+
 /// A finished flight, at once.
 pub fn flight(wm: &mut Wm, frames: u32, max_gap_ms: u32, duration_ms: u32) {
     for c in &wm.proto.clients {
@@ -419,9 +425,22 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
             R::TestKey { mods, keysym, keycode } => {
                 crate::activation::by_user(wm, |wm| crate::input::test_key(wm, mods, keysym, keycode))
             }
+            // v7 window requests: luneod's only (as disable_output), any client in a debug test guest.
+            R::SetMinimized { .. } | R::SetWindowGeometry { .. } | R::QueryPointer | R::FocusWindowQuiet { .. }
+                if !(wm.proto.clients.iter().any(|c| c.res == *resource && c.luneod) || crate::privileged::windows_any()) =>
+            {
+                eprintln!("luneo-wm: a luneod-only request from another client: ignored");
+            }
             R::SetMinimized { window, state } => {
-                let id = if window == 0 { wm.focused.unwrap_or(0) } else { window };
-                wm.set_minimized(id, state);
+                // window 0: minimize the focused one; restore the one minimized last; toggle the
+                // focused one, or with no focus restore the one minimized last.
+                let id = match (window, state) {
+                    (0, 1) => wm.focused,
+                    (0, 0) => wm.last_minimized(),
+                    (0, _) => wm.focused.or_else(|| wm.last_minimized()),
+                    (w, _) => Some(w),
+                };
+                wm.set_minimized(id.unwrap_or(0), state);
             }
             R::SetWindowGeometry { window, x, y, width, height } => {
                 let id = if window == 0 { wm.focused.unwrap_or(0) } else { window };
@@ -431,13 +450,10 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
             R::QueryPointer => send_pointer(wm, resource),
             R::FocusWindowQuiet { window } => {
                 // An agent's focus: not the person's move (activation tokens stay good), and no
-                // flight to a window on screen.
+                // flight to a window on screen. With the map open it stays open (the person is
+                // looking at it): the window gets the keyboard, the camera doesn't move.
                 wm.quiet_focus = true;
-                if wm.map.is_some() {
-                    crate::map::land(wm, Some(window));
-                } else {
-                    wm.focus_id(window);
-                }
+                wm.focus_id(window);
                 wm.quiet_focus = false;
             }
             R::Unbind { id } => {

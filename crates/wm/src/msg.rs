@@ -57,6 +57,8 @@ const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
   geometry ID X Y W H   move and size a floating window (world px; W H 0 0: keep the size)
   where                 where the pointer is (query_pointer): output, screen layout, world
   focus-quiet ID        focus as an agent (no flight when on screen, tokens stay good)
+                        (minimize, geometry, where, focus-quiet: luneod's only, or any client in a
+                        debug test guest with LUNEO_WM_WINDOWS_ANY=1)
 
 --wait: after the command, wait until the camera rests (max 3 s), then print the state.";
 

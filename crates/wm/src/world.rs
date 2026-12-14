@@ -34,6 +34,9 @@ pub struct Win {
     /// Minimized (A-10): out of the layout and the space (not drawn, takes no input); its
     /// island keeps what it left (`Isles::hide`).
     pub minimized: bool,
+    /// When it was minimized last (`Wm::minimize_seq`): set_minimized with window 0 restores the
+    /// newest.
+    pub minimized_at: u64,
     /// Where the camera looks at a fullscreen floating window (an island window uses its cell's).
     pub fs_at: Option<(f64, f64)>,
     /// Where and how big it was before it went fullscreen (world).
@@ -185,7 +188,8 @@ impl Wm {
         // Floating windows stay above the islands (a focused fullscreen window above them).
         self.restack();
         crate::screens::refit_parked(self);
-        if !self.camera.flying() {
+        // An agent's quiet focus (a window restored for it) leaves the camera to window_focused.
+        if !self.camera.flying() && !self.quiet_focus {
             if let Some(v) = self.focus_view() {
                 // Layout changes (a window opened or closed) move the camera smoothly.
                 self.fly(v, camera::HOP);
@@ -443,11 +447,19 @@ impl Wm {
         crate::grab::cancel(self, Some(id));
         let Some(w) = self.win(id) else { return };
         let window = w.window.clone();
+        self.minimize_seq += 1;
+        let seq = self.minimize_seq;
         if let Some(w) = self.wins.iter_mut().find(|w| w.id == id) {
             w.minimized = on;
+            if on {
+                w.minimized_at = seq;
+            }
         }
         self.windows_dirty.insert(id);
         if on {
+            self.hide_popups(&window);
+            // Frames it committed and that won't be shown now: discarded, not left hanging.
+            crate::present::discard(self, &window);
             let island = self.isles.island_of(id).map(|i| i.id);
             self.isles.hide(id);
             self.space.unmap_elem(&window);
@@ -473,6 +485,32 @@ impl Wm {
         }
         crate::proto::changed(self);
         self.schedule_redraw();
+    }
+
+    /// The window minimized last (set_minimized's window 0 when restoring).
+    pub fn last_minimized(&self) -> Option<u32> {
+        self.wins.iter().filter(|w| w.minimized).max_by_key(|w| w.minimized_at).map(|w| w.id)
+    }
+
+    /// A window going away from the screen closes its menus; a menu's grab of keyboard and
+    /// pointer ends with them (else the keys go to a menu nobody sees).
+    fn hide_popups(&mut self, window: &Window) {
+        let Some(surface) = window.toplevel().map(|t| t.wl_surface().clone()) else { return };
+        let popups: Vec<_> = smithay::desktop::PopupManager::popups_for_surface(&surface).map(|(p, _)| p).collect();
+        if popups.is_empty() {
+            return;
+        }
+        for p in popups {
+            if let smithay::desktop::PopupKind::Xdg(x) = p {
+                x.send_popup_done();
+            }
+        }
+        if let Some(k) = self.seat.get_keyboard() {
+            k.unset_grab(self);
+        }
+        if let Some(p) = self.seat.get_pointer() {
+            p.unset_grab(self, SERIAL_COUNTER.next_serial(), self.start.elapsed().as_millis() as u32);
+        }
     }
 
     /// Moves and sizes a floating window (A-10, luneo_wm_v1 set_window_geometry): top-left at a

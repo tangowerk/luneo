@@ -251,6 +251,20 @@ pub fn outputs_any() -> bool {
     false
 }
 
+/// `LUNEO_WM_WINDOWS_ANY=1`: luneo_wm_v1's luneod-only window requests (set_minimized,
+/// set_window_geometry, focus_window_quiet, query_pointer; A-10) for every client (`luneo-wm
+/// msg minimize|geometry|focus-quiet|where`), in a debug test guest only.
+#[cfg(debug_assertions)]
+pub fn windows_any() -> bool {
+    static ANY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ANY.get_or_init(|| test_switch("LUNEO_WM_WINDOWS_ANY"))
+}
+
+#[cfg(not(debug_assertions))]
+pub fn windows_any() -> bool {
+    false
+}
+
 /// `LUNEO_WM_VKBD_ANY=1`: the virtual keyboard and pointer for every client (wtype, `luneo-wm
 /// msg pointer`), in a debug test guest only.
 #[cfg(debug_assertions)]
