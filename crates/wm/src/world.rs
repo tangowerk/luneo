@@ -296,6 +296,17 @@ impl Wm {
         for m in maxed {
             self.space.raise_element(&m, false);
         }
+        // The focused tile of an island with a maximized window (relayout's map_element raised
+        // that one to the top).
+        let tile = focused.and_then(|id| self.win(id)).filter(|w| !w.floating && !w.fullscreen && !w.maximized);
+        let island_maxed = tile.is_some_and(|t| {
+            let isl = self.isles.island_of(t.id).map(|i| i.id);
+            self.wins.iter().any(|w| w.maximized && self.isles.island_of(w.id).map(|i| i.id) == isl)
+        });
+        if let Some(t) = tile.filter(|_| island_maxed) {
+            let t = t.window.clone();
+            self.space.raise_element(&t, false);
+        }
         let active_fs = focused.and_then(|id| self.win(id)).filter(|w| w.fullscreen).map(|w| w.window.clone());
         let floats: Vec<Window> = self
             .wins
