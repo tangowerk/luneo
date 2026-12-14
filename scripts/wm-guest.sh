@@ -19,10 +19,10 @@
 # LUNEO_WM_VKBD_ANY=1 to let wtype type and `luneo-wm msg pointer|click|drag|scroll` move
 # (virtual keyboard and pointer are luneod's only), LUNEO_WM_TEST_LOCK_INPUT=1 to let them reach
 # the lock screen (luneo-wm drops virtual input while locked), LUNEO_WM_CAPTURE_ANY=1 (grim),
-# LUNEO_WM_DATA_CONTROL_ANY=1 (wl-paste), LUNEO_WM_LOCK_ANY=1 (other lockers). These test
-# switches exist only in a debug luneo-wm: with one in WM_ENV the guest runs
-# target/debug/luneo-wm (`cargo build -p luneo-wm` first; WM_BIN=… picks another binary). luneo-wm
-# always gets LUNEO_GUEST=1. The binary chosen at `start` is kept for `restart`.
+# LUNEO_WM_DATA_CONTROL_ANY=1 (wl-paste), LUNEO_WM_LOCK_ANY=1 (other lockers),
+# LUNEO_WM_OUTPUTS_ANY=1 (`luneo-wm msg disable-output`). These test switches exist only in a
+# debug luneo-wm: with one in WM_ENV the guest runs target/debug/luneo-wm (`cargo build -p
+# luneo-wm` first; WM_BIN=… picks another binary). luneo-wm always gets LUNEO_GUEST=1. The binary chosen at `start` is kept for `restart`.
 # Named instances run side by side (LUNEO_GUEST_NAME=a or .luneo-guest-name, see
 # scripts/guest-name.sh): files in luneo-wm-guest-a, socket wayland-luneo-wm-a, output
 # LUNEO-TEST-wm-a. `luneo mcp --guest` reaches this guest when no Hyprland guest of that name runs.

@@ -23,6 +23,7 @@ mod constraints;
 mod isles;
 mod map;
 mod msg;
+mod outputs;
 mod places;
 mod privileged;
 mod proto;

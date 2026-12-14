@@ -135,7 +135,8 @@ fn want(wm: &Wm, env: &HashMap<String, OutputCfg>, name: &str, id: &crate::edid:
             luneo_wmconf::Vrr::Fullscreen => Vrr::Fullscreen,
         },
         vrr_asked: c.is_some(),
-        enabled: c.is_none_or(|c| c.enabled),
+        // luneod's disable_output (A-08) counts like enabled = false, also over a reload.
+        enabled: c.is_none_or(|c| c.enabled) && !wm.outputs.runtime_off(name),
         tearing: false,
     };
     if let Some(e) = env.get(name) {
@@ -397,6 +398,7 @@ fn gpu_added(wm: &mut Wm, node: DrmNode, path: &Path) -> Result<(), String> {
 }
 
 fn gpu_removed(wm: &mut Wm) {
+    crate::outputs::set_all(wm, Vec::new());
     let outputs: Vec<Output> =
         wm.udev.as_ref().and_then(|u| u.gpu.as_ref()).map(|g| g.heads.iter().map(|h| h.output.clone()).collect()).unwrap_or_default();
     for o in &outputs {
@@ -432,6 +434,24 @@ fn scan(wm: &mut Wm) {
     // Turned off in luneo.toml: not used (unless it is the only one: a screen stays on).
     let wanted: Vec<(connector::Info, crate::edid::Ident, Want)> =
         connected.into_iter().map(|(info, id)| (want(wm, &env, &name(&info), &id), info, id)).map(|(w, i, id)| (i, id, w)).collect();
+    // What luneod hears about every connected output (v6; `enabled` filled in at the end).
+    let mut known: Vec<(connector::Handle, crate::outputs::Known)> = wanted
+        .iter()
+        .map(|(info, id, _)| {
+            let mode = |m: &smithay::reexports::drm::control::Mode| {
+                let w = WlMode::from(*m);
+                (w.size.w, w.size.h, w.refresh)
+            };
+            let preferred = info.modes().iter().find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED)).map(mode);
+            let k = crate::outputs::Known {
+                name: name(info),
+                description: luneo_wmconf::description(&id.make, &id.model, &id.serial),
+                modes: crate::outputs::modes_string(info.modes().iter().map(mode), preferred),
+                enabled: false,
+            };
+            (info.handle(), k)
+        })
+        .collect();
     let any_enabled = wanted.iter().any(|(_, _, w)| w.enabled);
     let keep = |w: &Want, i: usize| w.enabled || (!any_enabled && i == 0);
     let Some(gpu) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()) else { return };
@@ -444,7 +464,7 @@ fn scan(wm: &mut Wm) {
         .collect();
     for o in gone {
         if wanted.iter().any(|(c, _, _)| name(c) == o.name()) {
-            eprintln!("luneo-wm: output {} turned off in luneo.toml", o.name());
+            eprintln!("luneo-wm: output {} turned off (luneo.toml or disable_output)", o.name());
             // Still connected: dark before it goes.
             if let Some(h) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()).and_then(|g| g.heads.iter_mut().find(|h| h.output == o)) {
                 let _ = h.drm.with_compositor(|c| c.clear());
@@ -480,6 +500,12 @@ fn scan(wm: &mut Wm) {
     for (info, crtc, id, w) in new {
         head_added(wm, info, crtc, id, w);
     }
+    let heads: Vec<connector::Handle> =
+        wm.udev.as_ref().and_then(|u| u.gpu.as_ref()).map(|g| g.heads.iter().map(|h| h.connector).collect()).unwrap_or_default();
+    for (c, k) in &mut known {
+        k.enabled = heads.contains(c);
+    }
+    crate::outputs::set_all(wm, known.into_iter().map(|(_, k)| k).collect());
 }
 
 /// VRR as wanted, as far as the connector can.

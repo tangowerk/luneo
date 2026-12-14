@@ -111,6 +111,7 @@ pub fn init(wm: &mut Wm, event_loop: &mut EventLoop<'static, Wm>) -> Result<(), 
         fs_bg: Id::new(),
         split,
     });
+    crate::split::apply(wm);
 
     event_loop
         .handle()
@@ -138,6 +139,7 @@ pub fn init(wm: &mut Wm, event_loop: &mut EventLoop<'static, Wm>) -> Result<(), 
                 crate::lock::output_changed(wm, &output);
                 wm.arrange();
                 wm.camera_dirty = true;
+                crate::split::publish(wm);
             }
             WinitEvent::Input(event) => {
                 if debug() {

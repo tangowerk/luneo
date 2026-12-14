@@ -112,6 +112,18 @@ code), model = the product name descriptor (else `0xPPPP`), serial = the serial 
 - `LUNEO_WM_OUTPUTS` (W5) still overrides mode/scale/vrr/tearing per connector, for tests.
 - Nested (winit, split test bed): positions apply (pointer crossing, `msg pointer`), mode and
   scale don't (the host window decides; the split halves can't have different scales).
+- luneod's view (luneo_wm_v1 v6, A-08, `outputs.rs`): an `output` event for every connected
+  connector, also one that is off (no wl_output then), on bind and when description, modes or
+  on/off change; `output_removed` on unplug. description = `luneo_wmconf::description` of the
+  EDID (what `desc:` matches; empty without EDID), modes = every DRM mode as `WxH@mHz`, preferred
+  first, no duplicates; nested: the current size as the one mode, no description.
+- `disable_output(name, 1|0)` (luneod only; `LUNEO_WM_OUTPUTS_ANY=1` in a debug test guest):
+  runtime off, the same path as `enabled = false` (scan drops the head, windows stay in the
+  world, the first output stays on when all are off), so a reload keeps it off. Forgotten on
+  unplug, restart and when the luneo_wm_v1 object that set it goes away (tracked by object id:
+  with the system libwayland a gone client's ClientId is null in `destroyed`). Nested: only the
+  split test bed's LUNEO-2 can go off (also by `enabled = false` now); LUNEO-1 stays on (logged).
+  `luneo-wm msg disable-output NAME 1|0 [S]` holds the override S seconds and prints the events.
 
 ### `[input]`
 

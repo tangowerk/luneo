@@ -403,6 +403,9 @@ pub fn remove(wm: &mut Wm, output: &Output) {
 pub fn config_changed(wm: &mut Wm) {
     if wm.udev.is_some() {
         crate::udev::outputs_changed(wm);
+    } else {
+        // Nested: LUNEO-2 of the split test bed on or off, the outputs for luneod (A-08).
+        crate::split::apply(wm);
     }
     advertise(wm);
     // The pointer keeps its place on its output; crossing over follows the new layout.

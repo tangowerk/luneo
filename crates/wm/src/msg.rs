@@ -50,6 +50,9 @@ const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
   try-bind 'SUPER + W' [FLAGS]  bind the keys for this client (set_bind_flags FLAGS, 8:
                         release), press them as `key` does, print the binding events it heard
   maximize ID 0|1|2     maximized off / on / toggle on a grid island (ID 0: focused)
+  disable-output NAME 1|0 [S]  turn an output off / back on for S seconds (the override ends
+                        when this client goes; luneod's only, LUNEO_WM_OUTPUTS_ANY in a test guest),
+                        printing the events meanwhile
 
 --wait: after the command, wait until the camera rests (max 3 s), then print the state.";
 
@@ -93,6 +96,8 @@ struct State {
     flights: Vec<(u32, u32, u32)>,
     /// bind_pressed / bind_released events (try-bind).
     bind_events: Vec<String>,
+    /// Connected outputs (v6): name, description, modes, enabled.
+    outputs: Vec<(String, String, String, bool)>,
 }
 
 fn esc(s: &str) -> String {
@@ -152,14 +157,22 @@ impl State {
         let flight = self.flights.last().map_or("null".into(), |(f, g, d)| {
             format!("{{\"frames\":{f},\"max_gap_ms\":{g},\"duration_ms\":{d}}}")
         });
+        let outputs: Vec<String> = self
+            .outputs
+            .iter()
+            .map(|(n, d, m, e)| {
+                format!("{{\"name\":{},\"description\":{},\"modes\":{},\"enabled\":{e}}}", esc(n), esc(d), esc(m))
+            })
+            .collect();
         format!(
-            "{{\"islands\":[{}],\"windows\":[{}],\"focus\":{{\"window\":{},\"island\":{}}},\"camera\":{camera},\"cameras\":[{}],\"map\":{},\"flight\":{flight}}}",
+            "{{\"islands\":[{}],\"windows\":[{}],\"focus\":{{\"window\":{},\"island\":{}}},\"camera\":{camera},\"cameras\":[{}],\"map\":{},\"flight\":{flight},\"outputs\":[{}]}}",
             islands.join(","),
             windows.join(","),
             self.focus.0,
             self.focus.1,
             cameras.join(","),
-            self.map
+            self.map,
+            outputs.join(",")
         )
     }
 }
@@ -175,7 +188,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
     ) {
         if let wl_registry::Event::Global { name, interface, version } = event {
             match interface.as_str() {
-                "luneo_wm_v1" => st.wm = Some(registry.bind(name, version.min(5), qh, ())),
+                "luneo_wm_v1" => st.wm = Some(registry.bind(name, version.min(6), qh, ())),
                 "zwlr_virtual_pointer_manager_v1" => st.vptr_mgr = Some(registry.bind(name, version.min(2), qh, ())),
                 "wl_seat" if st.seat.is_none() => st.seat = Some(registry.bind(name, 1, qh, ())),
                 _ => {}
@@ -301,8 +314,11 @@ impl Dispatch<LuneoWmV1, ()> for State {
                 }
                 st.islands.sort_by_key(|i| i.index);
             }
-            // v6 outputs (a-08).
-            _ => {}
+            E::Output { name, description, modes, enabled } => {
+                st.outputs.retain(|o| o.0 != name);
+                st.outputs.push((name, description, modes, enabled != 0));
+            }
+            E::OutputRemoved { name } => st.outputs.retain(|o| o.0 != name),
         }
         if st.watch && !line.is_empty() {
             st.batch.push(line);
@@ -402,6 +418,20 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             }
         }
         "maximize" => wm.set_maximized(num(a(1))?, num(a(2))?),
+        "disable-output" => {
+            // The override lasts while this client is connected: hold it, printing what changes.
+            wm.disable_output(a(1).ok_or("missing output")?.clone(), num(a(2))?);
+            let secs: u64 = a(3).map_or(Ok(0), |_| num(a(3)))?;
+            st.watch = true;
+            let end = Instant::now() + Duration::from_secs(secs);
+            loop {
+                queue.roundtrip(&mut st).map_err(|e| e.to_string())?;
+                if Instant::now() >= end {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
         "key" => {
             let (mods, sym, code) = parse_keys(a(1).ok_or("missing keys")?).ok_or("bad keys")?;
             wm.test_key(mods, sym, code);

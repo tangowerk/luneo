@@ -238,6 +238,19 @@ pub fn lock_any() -> bool {
     false
 }
 
+/// `LUNEO_WM_OUTPUTS_ANY=1`: disable_output for every client (`luneo-wm msg disable-output`), in
+/// a debug test guest only.
+#[cfg(debug_assertions)]
+pub fn outputs_any() -> bool {
+    static ANY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ANY.get_or_init(|| test_switch("LUNEO_WM_OUTPUTS_ANY"))
+}
+
+#[cfg(not(debug_assertions))]
+pub fn outputs_any() -> bool {
+    false
+}
+
 /// `LUNEO_WM_VKBD_ANY=1`: the virtual keyboard and pointer for every client (wtype, `luneo-wm
 /// msg pointer`), in a debug test guest only.
 #[cfg(debug_assertions)]

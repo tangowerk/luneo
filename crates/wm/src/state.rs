@@ -180,6 +180,8 @@ pub struct Wm {
     /// Keys of pressed bindings flagged release: (keycode, client, binding id, input device id);
     /// their release sends bind_released (v5, hold-to-talk).
     pub held_binds: Vec<crate::input::Held>,
+    /// Connected outputs for luneo_wm_v1 v6 and disable_output (A-08, outputs.rs).
+    pub outputs: crate::outputs::Outputs,
 }
 
 impl Wm {
@@ -261,6 +263,7 @@ impl Wm {
             look: Default::default(),
             activation: smithay::wayland::xdg_activation::XdgActivationState::new::<Wm>(&dh),
             user_focus: None,
+            outputs: Default::default(),
             dh,
         }
     }

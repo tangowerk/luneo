@@ -26,6 +26,9 @@ pub struct Split {
     second: Output,
     global: Option<GlobalId>,
     fs_bg: [Id; 2],
+    /// LUNEO-2 is plugged in (Super+Ctrl+Alt+O unplugs it); on only when also wanted (A-08:
+    /// `[[output]] enabled`, disable_output).
+    plugged: bool,
 }
 
 /// Whether the split test bed is asked for.
@@ -51,7 +54,13 @@ pub fn init(wm: &mut Wm, first: &Output, size: Size<i32, Physical>, scale: f64) 
     second.set_preferred(mode);
     let global = Some(second.create_global::<Wm>(&wm.dh));
     crate::screens::add(wm, second.clone());
-    Split { damage: OutputDamageTracker::new(size, scale, Transform::Flipped180), second, global, fs_bg: [Id::new(), Id::new()] }
+    Split {
+        damage: OutputDamageTracker::new(size, scale, Transform::Flipped180),
+        second,
+        global,
+        fs_bg: [Id::new(), Id::new()],
+        plugged: true,
+    }
 }
 
 /// The host window changed size: both halves follow.
@@ -65,26 +74,76 @@ pub fn resized(wm: &mut Wm, size: Size<i32, Physical>, scale: f64) {
     }
     if let Some(s) = wm.backend.as_mut().and_then(|b| b.split.as_mut()) {
         s.damage = OutputDamageTracker::new(size, scale, Transform::Flipped180);
+        // An output that is off follows the window too (it comes back at the right size).
+        s.second.change_current_state(Some(mode), None, Some(Scale::Fractional(scale)), None);
+        s.second.set_preferred(mode);
     }
+    publish(wm);
 }
 
 /// LUNEO-2 unplugged or plugged in again (Super+Ctrl+Alt+O in split mode).
 pub fn toggle(wm: &mut Wm) {
     let Some(s) = wm.backend.as_mut().and_then(|b| b.split.as_mut()) else { return };
+    s.plugged = !s.plugged;
+    eprintln!("luneo-wm: {SECOND} {}", if s.plugged { "plugged in" } else { "unplugged" });
+    apply(wm);
+}
+
+/// LUNEO-2 on while plugged in and wanted (`[[output]] enabled`, disable_output; LUNEO-1 always
+/// stays on: the test bed's "one output stays on"), then the outputs for luneod.
+pub fn apply(wm: &mut Wm) {
+    let Some(s) = wm.backend.as_ref().and_then(|b| b.split.as_ref()) else {
+        publish(wm);
+        return;
+    };
     let second = s.second.clone();
-    if wm.screens.iter().any(|sc| sc.output == second) {
-        let global = s.global.take();
+    let wanted = s.plugged
+        && wm.conf.cur.output_for(SECOND, "luneo", "split", "").is_none_or(|c| c.enabled)
+        && !wm.outputs.runtime_off(SECOND);
+    let on = wm.screens.iter().any(|sc| sc.output == second);
+    if on && !wanted {
+        let global = wm.backend.as_mut().and_then(|b| b.split.as_mut()).and_then(|s| s.global.take());
         crate::screens::remove(wm, &second);
         if let Some(g) = global {
             wm.dh.remove_global::<Wm>(g);
         }
-        eprintln!("luneo-wm: {SECOND} unplugged");
-    } else {
-        s.global = Some(second.create_global::<Wm>(&wm.dh));
+        eprintln!("luneo-wm: {SECOND} off");
+    } else if !on && wanted {
+        let global = second.create_global::<Wm>(&wm.dh);
+        if let Some(s) = wm.backend.as_mut().and_then(|b| b.split.as_mut()) {
+            s.global = Some(global);
+        }
         crate::screens::add(wm, second);
-        eprintln!("luneo-wm: {SECOND} plugged in");
+        eprintln!("luneo-wm: {SECOND} on");
     }
+    if crate::outputs::runtime_off_name(wm, crate::backend::OUTPUT_NAME) {
+        eprintln!("luneo-wm: {} stays on (nested: the window's first output)", crate::backend::OUTPUT_NAME);
+    }
+    publish(wm);
     wm.schedule_redraw();
+}
+
+/// The nested outputs for luneod (v6): no EDID, the current size as the one mode.
+pub fn publish(wm: &mut Wm) {
+    let known = |o: &Output, enabled: bool| {
+        let m = o.current_mode();
+        crate::outputs::Known {
+            name: o.name(),
+            description: String::new(),
+            modes: crate::outputs::modes_string([], m.map(|m| (m.size.w, m.size.h, m.refresh))),
+            enabled,
+        }
+    };
+    let mut now = Vec::new();
+    let first = wm.screens.iter().find(|s| s.output.name() == crate::backend::OUTPUT_NAME).map(|s| s.output.clone());
+    if let Some(o) = first {
+        now.push(known(&o, true));
+    }
+    if let Some(s) = wm.backend.as_ref().and_then(|b| b.split.as_ref()).filter(|s| s.plugged) {
+        let on = wm.screens.iter().any(|sc| sc.output == s.second);
+        now.push(known(&s.second, on));
+    }
+    crate::outputs::set_all(wm, now);
 }
 
 /// Every output's picture, cut to its half and moved there (the host draws the cursor).

@@ -181,6 +181,10 @@ fn send_camera(wm: &Wm, res: &LuneoWmV1) {
     }
 }
 
+fn send_output(res: &LuneoWmV1, k: &crate::outputs::Known) {
+    res.output(k.name.clone(), k.description.clone(), k.modes.clone(), k.enabled as u32);
+}
+
 fn flush(wm: &mut Wm) {
     let windows: Vec<u32> = std::mem::take(&mut wm.windows_dirty).into_iter().collect();
     let places: Vec<u32> = std::mem::take(&mut wm.places_dirty).into_iter().collect();
@@ -190,7 +194,17 @@ fn flush(wm: &mut Wm) {
     let islands = std::mem::take(&mut wm.islands_dirty) || !removed.is_empty() || !windows.is_empty();
     let focus = std::mem::take(&mut wm.focus_dirty);
     let camera = std::mem::take(&mut wm.camera_dirty) && !wm.camera.flying();
-    if windows.is_empty() && places.is_empty() && closed.is_empty() && !islands && !focus && !camera {
+    let outs = std::mem::take(&mut wm.outputs.dirty);
+    let outs_gone = std::mem::take(&mut wm.outputs.removed);
+    if windows.is_empty()
+        && places.is_empty()
+        && closed.is_empty()
+        && !islands
+        && !focus
+        && !camera
+        && outs.is_empty()
+        && outs_gone.is_empty()
+    {
         return;
     }
     for c in &wm.proto.clients {
@@ -215,6 +229,14 @@ fn flush(wm: &mut Wm) {
         if camera {
             send_camera(wm, &c.res);
         }
+        if c.res.version() >= 6 {
+            for name in &outs_gone {
+                c.res.output_removed(name.clone());
+            }
+            for k in wm.outputs.known.iter().filter(|k| outs.contains(&k.name)) {
+                send_output(&c.res, k);
+            }
+        }
         c.res.done();
     }
 }
@@ -232,6 +254,11 @@ impl GlobalDispatch<LuneoWmV1, ()> for Wm {
         send_focus(wm, &res);
         send_camera(wm, &res);
         res.map_state(wm.map.is_some() as u32);
+        if res.version() >= 6 {
+            for k in &wm.outputs.known {
+                send_output(&res, k);
+            }
+        }
         res.done();
         wm.proto.clients.push(Bound { res, luneod, binds: Vec::new(), buttons: Vec::new() });
     }
@@ -317,7 +344,13 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                 let id = if window == 0 { wm.focused.unwrap_or(0) } else { window };
                 wm.set_maximized(id, state);
             }
-            R::DisableOutput { .. } => {} // a-08 implements it
+            R::DisableOutput { name, state } => {
+                if wm.proto.clients.iter().any(|c| c.res == *resource && c.luneod) || crate::privileged::outputs_any() {
+                    crate::outputs::disable(wm, resource.id(), &name, state);
+                } else {
+                    eprintln!("luneo-wm: disable_output from a client that isn't luneod: ignored");
+                }
+            }
             R::BindButton { id, mods, button, action } => {
                 let kind = match action.as_str() {
                     "move" => crate::grab::Kind::Move,
@@ -365,6 +398,7 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
     fn destroyed(wm: &mut Wm, _client: smithay::reexports::wayland_server::backend::ClientId, resource: &LuneoWmV1, _: &()) {
         wm.proto.clients.retain(|c| c.res.id() != resource.id());
         wm.held_binds.retain(|h| h.res.id() != resource.id());
+        crate::outputs::client_gone(wm, &resource.id());
         // luneod gone: no rescue keys known, inhibitors end (constraints.rs).
         crate::constraints::update(wm);
     }
