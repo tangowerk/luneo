@@ -3,7 +3,7 @@
 //! call, /proc): it runs when the page opens.
 
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use serde::Serialize;
 
@@ -41,7 +41,7 @@ fn has(bin: &str) -> bool {
 
 /// Names on the system bus, running and activatable.
 fn system_names() -> Vec<String> {
-    let Ok(out) = Command::new("busctl").args(["--system", "--no-legend", "--no-pager", "list"]).stderr(Stdio::null()).output() else {
+    let Ok(out) = crate::spawn::command("busctl").args(["--system", "--no-legend", "--no-pager", "list"]).stderr(Stdio::null()).output() else {
         return Vec::new();
     };
     String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.split_whitespace().next().map(str::to_string)).collect()
@@ -60,7 +60,7 @@ fn running() -> Vec<String> {
 
 /// "0.57.2" from `Hyprland --version` ("Hyprland 0.57.2 built from branch …").
 fn hyprland_version() -> Option<String> {
-    let out = Command::new("Hyprland").arg("--version").stderr(Stdio::null()).output().ok()?;
+    let out = crate::spawn::command("Hyprland").arg("--version").stderr(Stdio::null()).output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
     let word = text.split_whitespace().skip_while(|w| *w != "Hyprland").nth(1)?;
     let v = word.trim_start_matches('v').trim_end_matches(',');
@@ -73,7 +73,7 @@ fn version_at_least(v: &str, min: (u32, u32)) -> bool {
 }
 
 fn unit(args: &[&str]) -> String {
-    Command::new("systemctl").arg("--user").args(args).stderr(Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
+    crate::spawn::command("systemctl").arg("--user").args(args).stderr(Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
 }
 
 /// Other programs that take a role luneod plays (only one may hold it).
@@ -235,7 +235,7 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
     );
     // Why luneod isn't there (B-132: doctor said nothing when it mattered most).
     if daemon.is_none() && (hypr || session == Session::LuneoWm) && !dev && enabled == "enabled" {
-        let why = Command::new("journalctl")
+        let why = crate::spawn::command("journalctl")
             .args(["--user", "-u", "luneod.service", "-n", "30", "-o", "cat", "--no-pager"])
             .stderr(Stdio::null())
             .output()
@@ -304,7 +304,7 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
     push("gsettings", "Programs", "gsettings", "GTK apps follow luneo's theme", opt(has("gsettings")), String::new(), Some("glib2"));
     push("tesseract", "Programs", "Tesseract", "text recognition in captures", opt(has("tesseract")), String::new(), Some("tesseract"));
     if has("tesseract") {
-        let langs = Command::new("tesseract").arg("--list-langs").stderr(Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+        let langs = crate::spawn::command("tesseract").arg("--list-langs").stderr(Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
         let eng = langs.lines().any(|l| l.trim() == "eng");
         push("tesseract-eng", "Programs", "Tesseract English", "OCR language data", opt(eng), String::new(), Some("tesseract-data-eng"));
     }
@@ -427,7 +427,7 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
 /// whether that is unlocked.
 fn keyring_state() -> (Level, String) {
     let busctl = |args: &[&str]| {
-        Command::new("busctl").arg("--user").args(args).stderr(Stdio::null()).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        crate::spawn::command("busctl").arg("--user").args(args).stderr(Stdio::null()).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
     };
     // `list` shows running names with their pid and activatable ones with "-" (no activation).
     let list = busctl(&["--no-legend", "--no-pager", "list"]).unwrap_or_default();

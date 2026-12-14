@@ -4,7 +4,7 @@
 //! exit code.
 
 use std::os::fd::{FromRawFd, OwnedFd};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 
 use calloop::generic::Generic;
 use calloop::{Interest, Mode, PostAction};
@@ -18,29 +18,11 @@ pub fn has(bin: &str) -> bool {
         .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(bin).is_file()))
 }
 
-/// `Command::new(prog)` whose child starts with an empty signal mask. luneod blocks SIGTERM,
-/// SIGINT and SIGUSR1 in every thread (calloop's signal source), a child keeps that mask across
-/// exec and std::process does not reset it: a program that daemonizes a helper (checkupdates →
-/// fakeroot → `faked`) could then not end it with TERM, the helper stayed in luneod.service's
-/// cgroup and held every luneod stop for 90 s (2026-12-14).
-pub fn command(prog: impl AsRef<std::ffi::OsStr>) -> Command {
-    let mut c = Command::new(prog); // raw: the one place (see no_raw_commands)
-    unmask(&mut c);
-    c
-}
-
-/// Lets `cmd`'s child start with an empty signal mask (see [`command`]).
-pub fn unmask(cmd: &mut Command) -> &mut Command {
-    use std::os::unix::process::CommandExt;
-    unsafe {
-        cmd.pre_exec(|| {
-            let mut set: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut set);
-            libc::pthread_sigmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
-            Ok(())
-        })
-    }
-}
+/// A `Command` whose child starts with an empty signal mask: luneod blocks SIGTERM, SIGINT and
+/// SIGUSR1 in every thread and std::process keeps that mask in children (a `faked` of
+/// checkupdates once held every luneod stop for 90 s). Every program luneod starts goes through
+/// this (see `no_raw_commands`).
+pub use luneo_proto::spawn::{command, unmask};
 
 /// Whether `uwsm` is available (checked once).
 pub fn uwsm() -> bool {
@@ -258,6 +240,7 @@ pub fn watch(app: &mut App, mut child: Child, on_exit: Option<OnExit>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     #[test]
     fn program_of_lines() {
@@ -290,7 +273,8 @@ mod tests {
         assert_eq!(clean, 0);
     }
 
-    /// Every program luneod starts goes through [`command`]: a raw `Command::new` hands the child
+    /// Every program luneod starts goes through [`command`] (also in the crates it runs
+    /// in-process): a raw `Command::new` hands the child
     /// luneod's blocked SIGTERM/SIGINT/SIGUSR1 (C-08: a `faked` that held luneod stops for 90 s).
     /// A line that really needs one says why with a `// raw:` comment.
     #[test]
@@ -314,8 +298,12 @@ mod tests {
                 }
             }
         }
+        // luneod's own code and the crates it runs in-process (proto: doctor::run in Setup).
         let mut bad = Vec::new();
-        walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut bad);
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        for c in ["luneod", "proto", "render"] {
+            walk(&crates.join(c).join("src"), &mut bad);
+        }
         assert!(bad.is_empty(), "use crate::spawn::command instead:\n{}", bad.join("\n"));
     }
 
