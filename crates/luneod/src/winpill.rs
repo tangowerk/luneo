@@ -570,7 +570,7 @@ fn covered(clients: &[Client], i: usize, rect: (f64, f64, f64, f64), wm: bool) -
         u.mapped
             && !u.hidden
             && u.output == c.output
-            && (wm || u.workspace.id == c.workspace.id || u.pinned)
+            && (wm || u.place == c.place || u.pinned)
             && (u.at.0 as f64) < rect.0 + rect.2
             && ((u.at.0 + u.size.0) as f64) > rect.0
             && (u.at.1 as f64) < rect.1 + rect.3
@@ -712,12 +712,10 @@ fn derive(app: &mut App, c: &Client) -> Info {
     let app_name = entry.map(|a| a.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| pretty_class(&c.class));
     let icon_name = entry.map(|a| a.icon.clone()).filter(|i| !i.is_empty()).unwrap_or_else(|| c.class.to_lowercase());
     let mon = c.output.clone();
-    let ws = if c.workspace.id < 0 {
-        c.workspace.name.trim_start_matches("special:").to_string()
-    } else if crate::wmc::on(app) {
-        c.workspace.name.clone()
-    } else {
-        crate::wsmap::key(app, c.workspace.id)
+    let ws = match &c.place {
+        crate::wintypes::Place::Special(n) => n.trim_start_matches("special:").to_string(),
+        crate::wintypes::Place::Workspace(id) if *id >= 0 => crate::wsmap::key(app, *id),
+        p => crate::wintypes::place_name(app, p),
     };
     let mut win_row = format!("{} · workspace {ws} · {mon} · {}×{}", app_name, c.size.0, c.size.1);
     let mut tags: Vec<&'static str> = Vec::new();
@@ -1481,8 +1479,8 @@ mod tests {
         let mut float = client(2, 0, (600, 0), (400, 300));
         float.floating = true;
         // Island id differs (workspace.id): luneo-wm doesn't care.
-        float.workspace.id = 7;
-        tiled.workspace.id = 1;
+        float.place = crate::wintypes::Place::Workspace(7);
+        tiled.place = crate::wintypes::Place::Workspace(1);
         let v = vec![tiled.clone(), float.clone()];
         assert!(covered(&v, 0, rect, true), "a floating window above covers the tiled one's pill");
         assert!(!covered(&v, 0, rect, false), "Hyprland: another workspace doesn't cover");

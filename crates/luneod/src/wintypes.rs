@@ -174,6 +174,23 @@ impl Place {
     }
 }
 
+/// The name of a place for people: Hyprland workspace → its name in the model (the id when the
+/// model doesn't know it), luneo-wm island → its name in core.wm, special workspace → its full
+/// name, floating/unknown → "".
+pub fn place_name(app: &crate::app::App, place: &Place) -> String {
+    let ws = app.core.hypr.as_ref().map(|h| h.model.workspaces.as_slice()).unwrap_or_default();
+    place_name_in(place, ws, &app.core.wm.islands)
+}
+
+fn place_name_in(place: &Place, workspaces: &[crate::hypr::Workspace], islands: &[crate::wmc::Island]) -> String {
+    match place {
+        Place::Workspace(id) => workspaces.iter().find(|w| w.id == *id).map_or_else(|| id.to_string(), |w| w.name.clone()),
+        Place::Island(id) => islands.iter().find(|i| i.id == *id).map(|i| i.name.clone()).unwrap_or_default(),
+        Place::Special(n) => n.clone(),
+        Place::Floating | Place::Unknown => String::new(),
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Fullscreen {
     #[default]
@@ -269,6 +286,21 @@ mod tests {
         assert!(Place::Special("special:luneo-min".into()).is_named("special:luneo-min"));
         assert!(!Place::Workspace(1).is_named("special:luneo-min"));
         assert_eq!(Place::Floating.label(), "");
+    }
+
+    #[test]
+    fn place_names() {
+        let ws = |id: i64, name: &str| crate::hypr::Workspace { id, name: name.into(), monitor: String::new(), windows: 0 };
+        let isle = |id: u32, name: &str| crate::wmc::Island { id, name: name.into(), index: 0, layout: String::new() };
+        let wss = [ws(1, "1"), ws(-1337, "foo")];
+        let isles = [isle(4, "games")];
+        assert_eq!(place_name_in(&Place::Workspace(1), &wss, &isles), "1");
+        assert_eq!(place_name_in(&Place::Workspace(-1337), &wss, &isles), "foo", "named workspace: negative id, name from the model");
+        assert_eq!(place_name_in(&Place::Workspace(5), &wss, &isles), "5", "unknown to the model: the id");
+        assert_eq!(place_name_in(&Place::Island(4), &wss, &isles), "games");
+        assert_eq!(place_name_in(&Place::Island(9), &wss, &isles), "");
+        assert_eq!(place_name_in(&Place::Special("special:minimized".into()), &wss, &isles), "special:minimized");
+        assert_eq!(place_name_in(&Place::Floating, &wss, &isles), "");
     }
 
     #[test]
