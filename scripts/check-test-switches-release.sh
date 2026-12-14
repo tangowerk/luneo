@@ -2,14 +2,15 @@
 # Release (or dist) luneo-wm must not contain the guest-only switches that open privileged
 # globals to every client: capture/toplevel list and the clipboard (W7), the session lock and
 # the virtual keyboard/pointer (W5/W6), disable_output (A-08). Their names are compiled into
-# debug builds only (crates/wm/src/privileged.rs). Sibling of scripts/check-lock-release.sh.
+# debug builds only (crates/wm/src/privileged.rs). luneod: the test lid (LUNEO_TEST_LID_FILE,
+# crates/luneod/src/lid.rs). Sibling of scripts/check-lock-release.sh.
 # Usage: scripts/check-test-switches-release.sh [BIN…]
 set -eu
 cd "$(dirname "$0")/.."
-[ $# -gt 0 ] || set -- target/release/luneo-wm
+[ $# -gt 0 ] || set -- target/release/luneo-wm target/release/luneod
 for b in "$@"; do
     [ -f "$b" ] || { echo "missing: $b (build first)" >&2; exit 2; }
-    n=$(strings "$b" | grep -cE 'LUNEO_WM_CAPTURE_ANY|LUNEO_WM_DATA_CONTROL_ANY|LUNEO_WM_LOCK_ANY|LUNEO_WM_VKBD_ANY|LUNEO_WM_OUTPUTS_ANY' || true)
+    n=$(strings "$b" | grep -cE 'LUNEO_WM_CAPTURE_ANY|LUNEO_WM_DATA_CONTROL_ANY|LUNEO_WM_LOCK_ANY|LUNEO_WM_VKBD_ANY|LUNEO_WM_OUTPUTS_ANY|LUNEO_TEST_LID_FILE' || true)
     if [ "$n" != 0 ]; then
         echo "FAIL: $b contains a guest-only test switch" >&2
         exit 1

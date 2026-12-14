@@ -357,6 +357,7 @@ fn set_state(app: &mut App, s: State) {
             // Hold the next sleep again until the lock is up.
             take_inhibitor(app);
             crate::sleepask::unlocked(app);
+            crate::lid::unlocked(app);
         }
         State::Locking => {}
     }

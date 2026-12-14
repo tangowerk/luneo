@@ -29,6 +29,11 @@ pub struct State {
 
 /// `closed`: the lid switch turned on. Returns what was done.
 pub fn lid(app: &mut App, closed: bool) -> Result<String, String> {
+    if crate::wmc::on(app) {
+        // luneo-wm: logind's LidClosed drives it (crate::lid), not a switch bind.
+        let _ = closed;
+        return Err("on luneo-wm the lid comes from logind (see `luneo introspect` .lid)".into());
+    }
     let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
     if !closed {
         let Some(name) = app.core.desktop.lid_off.take() else { return Ok("lid opened".into()) };

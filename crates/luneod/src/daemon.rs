@@ -62,6 +62,8 @@ pub struct Core {
     pub wsmap_rules: Option<String>,
     /// Lid state (M12f).
     pub desktop: crate::desktop::State,
+    /// The lid on luneo-wm (b-06).
+    pub lid: crate::lid::State,
     /// Claude Code sessions (M11d).
     pub agents: crate::agents::State,
     /// Power profile per power source (B-052).
@@ -361,6 +363,7 @@ pub fn introspect(app: &App) -> Json {
     v["canvas"] = crate::islecanvas::state(app);
     v["canvas"]["world"] = crate::isleworld::state(app);
     v["wm"] = crate::wmc::state(app);
+    v["lid"] = crate::lid::state(app);
     v["wmconf"] = app.core.wmconf.json();
     v["files"] = crate::files::state(app);
     v["state_events"] = crate::state::introspect(app);
@@ -408,6 +411,7 @@ pub fn run() -> Result<(), String> {
     let sock = ipc::bind(&mut app)?;
     hypr::start(&mut app);
     crate::wmc::start(&mut app);
+    crate::lid::start_test(&mut app);
     if crate::wmc::on(&app) {
         crate::capture::portal::start(&mut app);
     }

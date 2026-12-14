@@ -93,6 +93,8 @@ pub struct SysState {
 pub struct Sysbus {
     conn: LocalConnection,
     dirty: Rc<Cell<bool>>,
+    /// logind's LidClosed as its last PropertiesChanged said (taken by the fd source).
+    lid: Rc<Cell<Option<bool>>>,
     scheduled: bool,
     pub state: SysState,
     /// Device path of the primary Wi-Fi device (for the strength).
@@ -105,6 +107,15 @@ impl AsFd for Fd {
         // SAFETY: the fd belongs to the connection, which lives in `App` as long as the source.
         unsafe { BorrowedFd::borrow_raw(self.0) }
     }
+}
+
+const LOGIND: &str = "org.freedesktop.login1";
+const LOGIND_PATH: &str = "/org/freedesktop/login1";
+const LOGIND_MANAGER: &str = "org.freedesktop.login1.Manager";
+
+/// LidClosed from a PropertiesChanged of login1.Manager (None: not among the changed values).
+pub fn lid_from_changed(changed: &dbus::arg::PropMap) -> Option<bool> {
+    changed.get("LidClosed").and_then(|v| dbus::arg::RefArg::as_i64(&v.0)).map(|v| v != 0)
 }
 
 const PPD: &str = "org.freedesktop.UPower.PowerProfiles";
@@ -242,12 +253,38 @@ pub fn start(app: &mut App) {
         format!("type='signal',sender='{NM}',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',arg0='{NM_DEV}'"),
         format!("type='signal',sender='{NM}',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',arg0='{NM_ACTIVE}'"),
         format!("type='signal',sender='{NM}',interface='{NM_DEV}',member='StateChanged'"),
+        format!("type='signal',sender='{LOGIND}',path='{LOGIND_PATH}',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',arg0='{LOGIND_MANAGER}'"),
     ];
     for r in &rules {
         if let Err(e) = conn.add_match_no_cb(r) {
             eprintln!("luneod: dbus match {r}: {e}");
         }
     }
+    // The lid (W8, crate::lid): taken from the signal itself, before the generic handler below.
+    let lid = Rc::new(Cell::new(None));
+    let l = lid.clone();
+    let path = LOGIND_PATH.to_string();
+    conn.start_receive(
+        MatchRule::new_signal("org.freedesktop.DBus.Properties", "PropertiesChanged").with_path(path),
+        Box::new(move |msg, c| {
+            let (iface, changed, invalidated): (String, dbus::arg::PropMap, Vec<String>) = match msg.read3() {
+                Ok(v) => v,
+                Err(_) => return true,
+            };
+            if iface != LOGIND_MANAGER {
+                return true;
+            }
+            match lid_from_changed(&changed) {
+                Some(v) => l.set(Some(v)),
+                None if invalidated.iter().any(|p| p == "LidClosed") => {
+                    l.set(c.with_proxy(LOGIND, LOGIND_PATH, TIMEOUT).get::<bool>(LOGIND_MANAGER, "LidClosed").ok())
+                }
+                None => {}
+            }
+            true
+        }),
+    );
+    let initial_lid = conn.with_proxy(LOGIND, LOGIND_PATH, TIMEOUT).get::<bool>(LOGIND_MANAGER, "LidClosed").ok();
     let dirty = Rc::new(Cell::new(false));
     let d = dirty.clone();
     conn.start_receive(
@@ -258,7 +295,7 @@ pub fn start(app: &mut App) {
         }),
     );
     let fd = conn.channel().watch().fd;
-    let mut s = Sysbus { conn, dirty, scheduled: false, state: SysState::default(), wifi_ap: None };
+    let mut s = Sysbus { conn, dirty, lid, scheduled: false, state: SysState::default(), wifi_ap: None };
     s.state = s.read_all();
     s.drain();
     s.dirty.set(false);
@@ -269,6 +306,9 @@ pub fn start(app: &mut App) {
             return Ok(PostAction::Remove);
         }
         s.drain();
+        if let Some(closed) = s.lid.take() {
+            crate::lid::logind(app, closed);
+        }
         schedule(app);
         Ok(PostAction::Continue)
     });
@@ -277,6 +317,9 @@ pub fn start(app: &mut App) {
         return;
     }
     app.core.sysbus = Some(s);
+    if let Some(closed) = initial_lid {
+        crate::lid::logind(app, closed);
+    }
 }
 
 fn schedule(app: &mut App) {
