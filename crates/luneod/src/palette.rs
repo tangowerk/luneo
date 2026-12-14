@@ -569,11 +569,14 @@ fn wm_windows(app: &App) -> Vec<Entry> {
             let title = if w.title.is_empty() { w.app_id.clone() } else { w.title.clone() };
             let addr = format!("0x{:x}", w.id);
             let ident = app.ui.ov.ident(&addr).map(str::to_string);
+            let island = if w.minimized { format!("{island} · minimized") } else { island };
             let detail = match &ident {
                 Some(i) => format!("{} · {island} · {i}", w.app_id),
                 None => format!("{} · {island}", w.app_id),
             };
-            let run = Run::Call(Call { name: "window.focus".into(), params: json!({ "address": addr }) });
+            // A minimized window comes back on its island (restore focuses it).
+            let name = if w.minimized { "window.restore" } else { "window.focus" };
+            let run = Run::Call(Call { name: name.into(), params: json!({ "address": addr }) });
             let mut e = Entry::new(Kind::Window, format!("win:{}", w.app_id), title, detail, run)
                 .hay(format!("{} {} {island} {}", w.app_id, w.title, ident.unwrap_or_default()));
             e.order = if w.id == st.focus.0 { 0 } else { n as i64 + 1 };

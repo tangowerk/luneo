@@ -172,6 +172,9 @@ pub fn opened(app: &mut App) {
     let mut order: Vec<(i64, String, String)> = clients
         .into_iter()
         .filter(|c| on_wm || (c.mapped && !c.hidden))
+        // A minimized window on luneo-wm isn't in the space: no grab (its snapshot is the one
+        // taken when it was minimized).
+        .filter(|c| !on_wm || !crate::wmc::minimized(&app.core.wm, &c.address))
         .filter(|c| !c.stable_id.is_empty() && (on_wm || c.workspace.id > 0 || c.workspace.name == crate::minimize::WS))
         .map(|c| (c.focus_history.max(0), c.address, c.stable_id))
         .collect();
@@ -375,7 +378,7 @@ fn refresh_wm(app: &mut App) {
     let (ow, oh) = app.output_size(None).unwrap_or((16.0, 9.0));
     let mut ws = Vec::new();
     for isl in &st.islands {
-        let mine: Vec<&crate::wmc::Window> = st.windows.iter().filter(|w| w.island == isl.id).collect();
+        let mine: Vec<&crate::wmc::Window> = st.windows.iter().filter(|w| w.island == isl.id && !w.minimized).collect();
         // The island's extent: its windows' rectangles.
         let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
         for w in &mine {
@@ -418,7 +421,29 @@ fn refresh_wm(app: &mut App) {
         ws.push(Ws { id: isl.id as i64, key: isl.index.to_string(), island: !label.is_empty(), label, active, focused: active, wins });
     }
     let groups = if ws.is_empty() { Vec::new() } else { vec![Group { monitor: output, free: None, aspect: ow / oh.max(1.0), ws }] };
-    let ov = Ov { groups, min: Vec::new() };
+    // Minimized windows: the side column, newest first (crate::minimize keeps the order).
+    let min: Vec<Win> = app
+        .ui
+        .min
+        .list
+        .iter()
+        .filter_map(|m| {
+            let w = st.windows.iter().find(|w| crate::isleworld::addr(w.id) == m.address)?;
+            Some(Win {
+                ident: ov.idents.get(&m.address).cloned().flatten(),
+                snap: m.snap.or_else(|| ov.snaps.get(&m.address).copied()),
+                address: m.address.clone(),
+                class: w.app_id.clone(),
+                title: w.title.clone(),
+                icon: icon(&w.app_id),
+                rect: [0.0, 0.0, 1.0, 1.0],
+                floating: w.floating,
+                focused: false,
+                ws: m.from.clone(),
+            })
+        })
+        .collect();
+    let ov = Ov { groups, min };
     let st = &mut app.ui.ov;
     if let Some(Target::Win(a) | Target::Min(a)) = &st.sel
         && ov.win(a).is_none()

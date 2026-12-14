@@ -23,6 +23,7 @@ use wayland_client::{Connection, Proxy, QueueHandle};
 use crate::app::{App, GlobalData};
 
 mod binds;
+pub mod pointer;
 
 use binds::Cmd;
 pub use binds::{has_dictation_bind, lookup_binds, parse_keys, run_combo, unmapped_dsp};
@@ -65,6 +66,11 @@ pub struct Window {
     pub place: (i32, i32, i32, i32),
     pub floating: bool,
     pub fullscreen: bool,
+    /// Fills its grid island's tiling area (window_flags bit 4, v7).
+    pub maximized: bool,
+    /// Hidden by luneo-wm (window_flags bit 8, v7): not drawn, not placed, no input; it keeps its
+    /// island and comes back with set_minimized 0 or a focus.
+    pub minimized: bool,
 }
 
 #[derive(Default)]
@@ -88,6 +94,11 @@ pub struct State {
     pub fly_until: Option<std::time::Instant>,
     /// A window came or went in this batch.
     windows_changed: bool,
+    /// A window was minimized or restored in this batch.
+    minimized_changed: bool,
+    /// A quiet focus (focus_window_quiet) of this window that moves no camera: its focus event
+    /// marks no flight.
+    quiet: Option<u32>,
     /// The camera at rest: output, world x, y, width, height.
     pub camera: (String, i32, i32, i32, i32),
     /// Every output's camera at rest (output, world x, y, width, height), W7: capture places
@@ -124,12 +135,80 @@ pub fn mark_focus_flight(st: &mut State, id: u32) {
     }
 }
 
+/// luneo-wm's focus event: a change marks a camera flight, unless it is the quiet focus luneod
+/// asked for without one.
+fn focused(st: &mut State, window: u32, island: u32) {
+    let quiet = st.quiet.take().is_some_and(|q| q == window);
+    if st.focus != (window, island) && !quiet {
+        st.fly_until = Some(std::time::Instant::now() + FLIGHT_CAP);
+    }
+    st.focus = (window, island);
+    if window != 0 {
+        st.recent.retain(|w| *w != window);
+        st.recent.insert(0, window);
+    }
+}
+
 /// Focuses a window on luneo-wm and marks the flight it may cause.
 pub fn focus_window(app: &mut App, id: u32) {
     mark_focus_flight(&mut app.core.wm, id);
     if let Some(wm) = &app.core.wm.wm {
         wm.focus_window(id);
     }
+}
+
+/// window_flags bits (luneo_wm_v1 v7).
+const FLAG_FLOATING: u32 = 1;
+const FLAG_FULLSCREEN: u32 = 2;
+const FLAG_MAXIMIZED: u32 = 4;
+const FLAG_MINIMIZED: u32 = 8;
+
+/// A window's states from its window_flags.
+fn apply_flags(w: &mut Window, flags: u32) {
+    w.floating = flags & FLAG_FLOATING != 0;
+    w.fullscreen = flags & FLAG_FULLSCREEN != 0;
+    w.maximized = flags & FLAG_MAXIMIZED != 0;
+    w.minimized = flags & FLAG_MINIMIZED != 0;
+}
+
+/// Whether the window with this address (`0x<id>`) is minimized.
+pub fn minimized(st: &State, addr: &str) -> bool {
+    let id = u32::from_str_radix(addr.trim_start_matches("0x"), 16).unwrap_or(0);
+    st.windows.iter().any(|w| w.id == id && w.minimized)
+}
+
+/// Whether luneo-wm takes the v7 window requests (set_minimized, set_window_geometry,
+/// query_pointer, focus_window_quiet).
+pub fn v7(app: &App) -> bool {
+    app.core.wm.wm.as_ref().is_some_and(|w| w.version() >= 7)
+}
+
+/// Whether an output's camera shows all of window `id` (not minimized).
+fn shown_whole(st: &State, id: u32) -> bool {
+    let Some(w) = st.windows.iter().find(|w| w.id == id && !w.minimized) else { return false };
+    let (x, y, ww, wh) = w.place;
+    ww > 0 && wh > 0 && st.cameras.iter().any(|&(_, cx, cy, cw, ch)| x >= cx && y >= cy && x + ww <= cx + cw && y + wh <= cy + ch)
+}
+
+/// Focuses a window for an agent (luneo_wm_v1 v7 focus_window_quiet): not the person's move
+/// (their xdg-activation tokens stay good), and the camera stays when an output shows the window
+/// whole or the map is open; a minimized window comes back. Before v7: focus_window.
+pub fn focus_window_quiet(app: &mut App, id: u32) {
+    let st = &mut app.core.wm;
+    let Some(wm) = st.wm.clone().filter(|w| w.version() >= 7) else { return focus_window(app, id) };
+    if st.map || shown_whole(st, id) {
+        // No flight: the focus event that follows must not mark one either.
+        st.quiet = Some(id);
+    } else {
+        mark_focus_flight(st, id);
+    }
+    wm.focus_window_quiet(id);
+}
+
+/// Focuses a window for whoever runs the action: quietly for an agent (MCP), as the person's
+/// choice otherwise (palette, binds, the panel).
+pub fn focus_window_for(app: &mut App, id: u32) {
+    if crate::actions::for_agent() { focus_window_quiet(app, id) } else { focus_window(app, id) }
 }
 
 /// Running on luneo-wm (its socket offers luneo_wm_v1).
@@ -302,7 +381,7 @@ pub fn clients(app: &App) -> Vec<crate::hypr::Client> {
             size: (w.place.2 as i64, w.place.3 as i64),
             floating: w.floating || w.island == 0,
             pinned: false,
-            hidden: false,
+            hidden: w.minimized,
             fullscreen: w.fullscreen as i64,
             monitor: 0,
             stable_id: String::new(),
@@ -400,6 +479,7 @@ pub fn state(app: &App) -> Json {
             "id": w.id, "app_id": w.app_id, "title": w.title, "pid": w.pid, "island": w.island,
             "at": [w.place.0, w.place.1], "size": [w.place.2, w.place.3],
             "floating": w.floating, "fullscreen": w.fullscreen,
+            "maximized": w.maximized, "minimized": w.minimized,
         })).collect::<Vec<_>>(),
         "focus": {"window": st.focus.0, "island": st.focus.1},
         "map": st.map,
@@ -454,19 +534,15 @@ impl Dispatch2<Wm, App> for GlobalData {
                 }
             }
             ev::Event::WindowClosed { id } => {
+                if st.windows.iter().any(|w| w.id == id && w.minimized) {
+                    st.minimized_changed = true;
+                }
                 st.windows.retain(|w| w.id != id);
                 st.recent.retain(|w| *w != id);
                 st.windows_changed = true;
             }
             ev::Event::Focus { window, island } => {
-                if st.focus != (window, island) {
-                    st.fly_until = Some(std::time::Instant::now() + FLIGHT_CAP);
-                }
-                st.focus = (window, island);
-                if window != 0 {
-                    st.recent.retain(|w| *w != window);
-                    st.recent.insert(0, window);
-                }
+                focused(st, window, island);
             }
             ev::Event::MapState { open } => {
                 if st.map != (open != 0) {
@@ -489,6 +565,11 @@ impl Dispatch2<Wm, App> for GlobalData {
                     crate::agents::scan(app, false);
                 }
                 crate::isleworld::changed(app);
+                // The panel's side column and the palette list minimized windows.
+                if std::mem::take(&mut app.core.wm.minimized_changed) {
+                    crate::minimize::refresh(app);
+                    crate::ui::minimized_changed(app);
+                }
                 if std::mem::take(&mut app.core.wm.outputs_changed) {
                     crate::monitors::changed(app);
                     crate::lid::wm_outputs(app);
@@ -504,8 +585,17 @@ impl Dispatch2<Wm, App> for GlobalData {
                 app.core.wm.camera = (output, x, y, width, height);
             }
             ev::Event::Flight { .. } | ev::Event::WindowUrgent { .. } => {}
-            // luneo_wm_v1 v7 (A-10; bound up to v6 so far: never sent yet).
-            ev::Event::WindowFlags { .. } | ev::Event::Pointer { .. } => {}
+            ev::Event::WindowFlags { id, flags } => {
+                if let Some(w) = st.windows.iter_mut().find(|w| w.id == id) {
+                    let minimized = flags & FLAG_MINIMIZED != 0;
+                    if w.minimized != minimized {
+                        st.minimized_changed = true;
+                    }
+                    apply_flags(w, flags);
+                }
+            }
+            // Only the pointer query's own connection asks (pointer::query).
+            ev::Event::Pointer { .. } => {}
             // luneo_wm_v1 v8 (A-11; bound up to v7 so far: never sent yet).
             ev::Event::KeyCaptured { .. } => {}
             ev::Event::Output { name, description, modes, enabled } => {
@@ -535,6 +625,40 @@ mod tests {
         assert!(!flying(&st), "the window already has the focus");
         mark_focus_flight(&mut st, 4);
         assert!(flying(&st));
+    }
+
+    #[test]
+    fn flags_make_the_window_model() {
+        let mut w = Window::default();
+        apply_flags(&mut w, FLAG_FLOATING | FLAG_MINIMIZED);
+        assert!(w.floating && w.minimized && !w.fullscreen && !w.maximized);
+        apply_flags(&mut w, FLAG_MAXIMIZED | 64);
+        assert!(w.maximized && !w.floating && !w.minimized, "unknown later bits are ignored");
+        apply_flags(&mut w, FLAG_FULLSCREEN);
+        assert!(w.fullscreen && !w.maximized);
+        let st = State { windows: vec![Window { id: 5, minimized: true, ..Default::default() }, Window { id: 6, ..Default::default() }], ..Default::default() };
+        assert!(minimized(&st, "0x5"));
+        assert!(!minimized(&st, "0x6"));
+        assert!(!minimized(&st, "0x7"));
+    }
+
+    #[test]
+    fn quiet_focus_on_screen_marks_no_flight() {
+        let w = |id, x| Window { id, island: 1, place: (x, 0, 400, 300), ..Default::default() };
+        let mut st = State { cameras: vec![("A".into(), 0, 0, 1000, 800)], windows: vec![w(1, 10), w(2, 900)], focus: (1, 1), ..Default::default() };
+        assert!(shown_whole(&st, 1));
+        assert!(!shown_whole(&st, 2), "only partly on screen: the camera may move");
+        st.windows[0].minimized = true;
+        assert!(!shown_whole(&st, 1), "a minimized window comes back: the camera may move");
+        st.windows[0].minimized = false;
+        st.focus = (2, 1);
+        st.quiet = Some(1);
+        focused(&mut st, 1, 1);
+        assert!(!flying(&st), "the quiet focus luneod asked for");
+        assert_eq!(st.quiet, None);
+        focused(&mut st, 2, 1);
+        assert!(flying(&st), "another focus change flies as before");
+        assert_eq!(st.recent, [2, 1]);
     }
 
     #[test]

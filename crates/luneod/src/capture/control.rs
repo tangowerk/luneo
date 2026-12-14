@@ -708,8 +708,8 @@ pub fn release_all(app: &mut App) {
 // ---------------------------------------------------------------------------------------------
 // The shared pointer and the virtual test monitor
 
-/// Hyprland's pointer position (global logical). luneo-wm doesn't report one (needs a protocol
-/// event): `None`, see [`try_cursor_pos`] for the reason.
+/// The pointer position (global logical: Hyprland's cursorpos, luneo-wm's screen layout point
+/// from query_pointer). `None` when it can't be had, see [`try_cursor_pos`] for the reason.
 pub(crate) fn cursor_pos(app: &App) -> Option<(i64, i64)> {
     try_cursor_pos(app).ok()
 }
@@ -717,7 +717,8 @@ pub(crate) fn cursor_pos(app: &App) -> Option<(i64, i64)> {
 /// [`cursor_pos`] with the reason it is missing.
 pub(crate) fn try_cursor_pos(app: &App) -> Result<(i64, i64), String> {
     if super::wmlayout::on(app) {
-        return Err("the pointer position is not available on luneo-wm".into());
+        let p = crate::wmc::pointer::query()?;
+        return Ok((p.x as i64, p.y as i64));
     }
     let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
     let v: Json = serde_json::from_str(&h.request("j/cursorpos")?).map_err(|e| e.to_string())?;
@@ -1799,7 +1800,8 @@ fn focus_for_keys(app: &mut App, addr: &str) -> Result<bool, String> {
         if app.core.wm.wm.is_none() {
             return Err("luneo-wm is not connected".into());
         }
-        crate::wmc::focus_window(app, id);
+        // The agent's focus, not the person's: no camera flight to a window on screen.
+        crate::wmc::focus_window_quiet(app, id);
         return Ok(true);
     }
     let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;

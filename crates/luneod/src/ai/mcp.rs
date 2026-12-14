@@ -509,7 +509,7 @@ pub fn granted_call(app: &mut App, client: u64, req: u64, tool: &str, mut args: 
             }
             let Some((call, agent)) = pending.take() else { return calloop::timer::TimeoutAction::Drop };
             app.core.journal.set_origin(Some(agent));
-            let r = actions::run(app, call, false, irreversible, true);
+            let r = actions::by_agent(|| actions::run(app, call, false, irreversible, true));
             app.core.journal.set_origin(None);
             let waited = if found { format!("waited {:.1} s for its sound, then ", started.elapsed().as_secs_f64()) } else { String::new() };
             let v = match r {
@@ -533,7 +533,7 @@ pub fn granted_call(app: &mut App, client: u64, req: u64, tool: &str, mut args: 
         let ok = app.handle().insert_source(t, move |_, _, app: &mut App| {
             let Some((call, agent, irreversible)) = pending.take() else { return calloop::timer::TimeoutAction::Drop };
             app.core.journal.set_origin(Some(agent));
-            let r = actions::run(app, call, false, irreversible, true);
+            let r = actions::by_agent(|| actions::run(app, call, false, irreversible, true));
             app.core.journal.set_origin(None);
             let v = match r {
                 Ok(r) => json!({ "text": format!("closed the panel, then {}", r.effect), "is_error": false }),
@@ -550,7 +550,7 @@ pub fn granted_call(app: &mut App, client: u64, req: u64, tool: &str, mut args: 
     let launching = info.name == "app.launch";
     let before = launching.then(|| crate::capture::launch::open_windows(app));
     app.core.journal.set_origin(Some(agent));
-    let r = actions::run(app, call, false, info.class == Class::Irreversible, true);
+    let r = actions::by_agent(|| actions::run(app, call, false, info.class == Class::Irreversible, true));
     app.core.journal.set_origin(None);
     if let (Some(before), Ok(r)) = (before, &r)
         && r.state["wait_window"].as_bool() == Some(true)

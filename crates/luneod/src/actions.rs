@@ -367,7 +367,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "window.restore",
         class: Class::Reversible,
-        summary: "Restore a minimized window (default: the newest) to the current workspace",
+        summary: "Restore a minimized window (default: the newest) to the current workspace (luneo-wm: to its island) and focus it",
         schema: schema::<WindowParams>,
         run: window_restore,
     },
@@ -891,6 +891,29 @@ thread_local! {
 
 fn undoing() -> bool {
     UNDOING.with(|u| u.get())
+}
+
+thread_local! {
+    /// True while an action runs for an agent (MCP): focus changes are then the agent's, not the
+    /// person's (luneo-wm focus_window_quiet).
+    static AGENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` (an action call) for an agent, also when it unwinds.
+pub fn by_agent<T>(f: impl FnOnce() -> T) -> T {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            AGENT.with(|u| u.set(self.0));
+        }
+    }
+    let _reset = Reset(AGENT.with(|u| u.replace(true)));
+    f()
+}
+
+/// Whether the action running now runs for an agent ([`by_agent`]).
+pub fn for_agent() -> bool {
+    AGENT.with(|u| u.get())
 }
 
 /// Runs `f` as an undo (slots honoured), also when it unwinds.
@@ -2751,7 +2774,7 @@ fn window_focus(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         let id = wm_id(app, &p.address)?;
         let prev = Some(app.core.wm.focus.0).filter(|f| *f != 0 && *f != id);
         if !dry {
-            crate::wmc::focus_window(app, id);
+            crate::wmc::focus_window_for(app, id);
         }
         return Ok(Outcome {
             effect: format!("focus {}", wm_label(app, id)),
@@ -2917,6 +2940,9 @@ fn wm_swap(app: &mut App, p: WindowSwapParams, dry: bool) -> Result<Outcome, Err
 
 fn window_set(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: WindowSetParams = params(p)?;
+    if crate::wmc::on(app) {
+        return wm_window_set(app, p, dry);
+    }
     let h = app.core.hypr.as_ref().ok_or_else(|| Error::new(code::UNAVAILABLE, "no Hyprland connection"))?;
     let addr = match &p.address {
         Some(a) => hex_addr(a)?,
@@ -3002,6 +3028,133 @@ fn window_set(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let what = if parts.is_empty() { "unchanged".to_string() } else { parts.join(", ") };
     Ok(Outcome {
         effect: format!("window {} \"{}\": {what}", c.class, c.title.chars().take(60).collect::<String>()),
+        inverse: changed.then(|| call("window.set", back)),
+        key: Some(format!("window.set:{addr}")),
+        state: Json::Null,
+    })
+}
+
+/// window.set on luneo-wm: floating, fullscreen and maximized by its requests; position and size
+/// (v7 set_window_geometry) for floating windows only. x, y are layout coordinates as
+/// desktop_state and the pointer tools use them (the output's camera turns them into world ones).
+fn wm_window_set(app: &mut App, p: WindowSetParams, dry: bool) -> Result<Outcome, Error> {
+    let st = &app.core.wm;
+    let wm = st.wm.clone().ok_or_else(|| Error::new(code::UNAVAILABLE, "luneo-wm is not connected"))?;
+    let id = match &p.address {
+        Some(a) => wm_id(app, a)?,
+        None => Some(st.focus.0).filter(|f| *f != 0).ok_or_else(|| failed("no active window"))?,
+    };
+    let w = st.windows.iter().find(|w| w.id == id).cloned().ok_or_else(|| failed("window gone"))?;
+    let addr = format!("0x{id:x}");
+    let old_fs = if w.fullscreen { "fullscreen" } else if w.maximized { "maximized" } else { "off" };
+    let want_fs = match p.fullscreen.as_deref() {
+        None => None,
+        Some(m @ ("off" | "maximized" | "fullscreen")) => Some(m),
+        Some(m) => return Err(Error::new(code::INVALID_PARAMS, format!("fullscreen {m:?}: off, maximized or fullscreen"))),
+    };
+    if [p.width, p.height].iter().flatten().any(|v| *v < 20) {
+        return Err(Error::new(code::INVALID_PARAMS, "width and height must be at least 20"));
+    }
+    let geometry = p.x.is_some() || p.y.is_some() || p.width.is_some() || p.height.is_some();
+    let floating = p.floating.unwrap_or(w.floating);
+    if geometry && !floating {
+        return Err(Error::new(
+            code::INVALID_PARAMS,
+            "the window is tiled on its island: only a floating window takes a position and size (add floating: true to float it)",
+        ));
+    }
+    if geometry && matches!(want_fs.unwrap_or(old_fs), "maximized" | "fullscreen") {
+        return Err(Error::new(code::INVALID_PARAMS, "position and size don't apply to a fullscreen or maximized window"));
+    }
+    let v = wayland_client::Proxy::version(&wm);
+    let need = |n: u32, what: &str| if v < n { Err(failed(format!("this luneo-wm can't {what} (needs luneo_wm_v1 v{n})"))) } else { Ok(()) };
+    if p.floating.is_some_and(|f| f != w.floating) || want_fs.is_some_and(|f| f == "fullscreen" || old_fs == "fullscreen") {
+        need(2, "float or fullscreen windows")?;
+    }
+    if want_fs == Some("maximized") || (old_fs == "maximized" && want_fs.is_some()) {
+        need(5, "maximize windows")?;
+    }
+    if geometry {
+        need(7, "move or size windows")?;
+    }
+    // Where the window is on screen now (layout coordinates) and the world point of a layout one.
+    let now = crate::capture::wmlayout::client(app, &addr).filter(|c| !c.hidden);
+    let world = |app: &App, x: i64, y: i64| -> Result<(i32, i32), Error> {
+        let o = crate::capture::wmlayout::outputs(app)
+            .into_iter()
+            .find(|o| o.contains(x as f64, y as f64))
+            .ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("{x},{y} is on no screen")))?;
+        let c = app.core.wm.cameras.iter().find(|c| c.0 == o.name).ok_or_else(|| failed(format!("no camera for {}", o.name)))?;
+        if (c.3 as f64 - o.w).abs() > 1.0 {
+            return Err(failed(format!("{} shows a zoomed view (map or overview): close it first", o.name)));
+        }
+        Ok((c.1 + (x as f64 - o.x) as i32, c.2 + (y as f64 - o.y) as i32))
+    };
+    let pos = match (p.x, p.y) {
+        (None, None) => (w.place.0, w.place.1),
+        (x, y) => {
+            let at = now.as_ref().map(|c| c.at);
+            let (lx, ly) = match (x, y, at) {
+                (Some(x), Some(y), _) => (x, y),
+                (Some(x), None, Some(a)) => (x, a.1),
+                (None, Some(y), Some(a)) => (a.0, y),
+                _ => return Err(Error::new(code::INVALID_PARAMS, "the window is off screen: give both x and y")),
+            };
+            world(app, lx, ly)?
+        }
+    };
+    let size = (p.width.unwrap_or(w.place.2 as i64) as i32, p.height.unwrap_or(w.place.3 as i64) as i32);
+    let mut parts = Vec::new();
+    let mut changed = false;
+    if !dry {
+        // Leaving fullscreen or maximized first: floating and geometry apply to the normal window.
+        if old_fs != "off" && (geometry || p.floating.is_some() || want_fs.is_some_and(|f| f != old_fs)) {
+            if old_fs == "fullscreen" { wm.set_fullscreen(id, 0) } else { wm.set_maximized(id, 0) }
+        }
+        if let Some(f) = p.floating.filter(|f| *f != w.floating) {
+            wm.set_floating(id, f as u32);
+        }
+        if geometry {
+            let keep = p.width.is_none() && p.height.is_none();
+            wm.set_window_geometry(id, pos.0, pos.1, if keep { 0 } else { size.0 }, if keep { 0 } else { size.1 });
+        }
+        match want_fs {
+            Some("fullscreen") if old_fs != "fullscreen" => wm.set_fullscreen(id, 1),
+            Some("maximized") if old_fs != "maximized" => wm.set_maximized(id, 1),
+            _ => {}
+        }
+        app.flush_wayland();
+    }
+    if let Some(f) = p.floating.filter(|f| *f != w.floating) {
+        parts.push(if f { "floating".to_string() } else { "tiled".to_string() });
+        changed = true;
+    }
+    if p.width.is_some() || p.height.is_some() {
+        parts.push(format!("size {}x{}", size.0, size.1));
+        changed = true;
+    }
+    if let (Some(x), Some(y)) = (p.x, p.y) {
+        parts.push(format!("at {x},{y}"));
+        changed = true;
+    }
+    if let Some(f) = want_fs.filter(|f| *f != old_fs) {
+        parts.push(format!("fullscreen {f}"));
+        changed = true;
+    }
+    // The way back: the old floating state, its place on screen (floating only) and fullscreen mode.
+    let mut back = json!({ "address": addr, "floating": w.floating, "fullscreen": old_fs });
+    if w.floating
+        && old_fs == "off"
+        && let Some(c) = &now
+    {
+        back["x"] = json!(c.at.0);
+        back["y"] = json!(c.at.1);
+        back["width"] = json!(w.place.2);
+        back["height"] = json!(w.place.3);
+    }
+    let what = if parts.is_empty() { "unchanged".to_string() } else { parts.join(", ") };
+    Ok(Outcome {
+        effect: format!("window {} \"{}\": {what}", w.app_id, w.title.chars().take(60).collect::<String>()),
         inverse: changed.then(|| call("window.set", back)),
         key: Some(format!("window.set:{addr}")),
         state: Json::Null,

@@ -475,6 +475,9 @@ fn snapshot_with(app: &App, detail: bool, all_settings: bool) -> String {
             }
         }
     }
+    if crate::wmc::on(app) {
+        s.push_str(&wm_lines(app, detail));
+    }
     if let Some(a) = &c.audio {
         s.push_str(&audio_lines(&a.state()));
     }
@@ -507,6 +510,49 @@ fn snapshot_with(app: &App, detail: bool, all_settings: bool) -> String {
     match changed {
         Some(d) => s.push_str(&format!("Settings changed from the defaults: {d}\n")),
         None => s.push_str("Settings: all defaults\n"),
+    }
+    s
+}
+
+/// luneo-wm's islands and windows (addresses `0x<id>`; positions in the screen layout the
+/// pointer tools use, "off screen" when no output's camera shows the window).
+fn wm_lines(app: &App, detail: bool) -> String {
+    let st = &app.core.wm;
+    let isl = |id: u32| st.islands.iter().find(|i| i.id == id).map_or_else(|| "none (floating)".to_string(), |i| format!("{} \"{}\"", i.index, i.name));
+    let names: Vec<String> = st.islands.iter().map(|i| format!("{} \"{}\" ({})", i.index, i.name, i.layout)).collect();
+    let mut s = format!("Islands (luneo-wm): {}\n", names.join(", "));
+    let placed = crate::capture::wmlayout::wm_clients(app);
+    match st.windows.iter().find(|w| w.id == st.focus.0) {
+        Some(w) => s.push_str(&format!("Focused window: {} \"{}\" (0x{:x})\n", w.app_id, w.title, w.id)),
+        None => s.push_str("Focused window: none\n"),
+    }
+    s.push_str("Windows:\n");
+    for w in &st.windows {
+        let title: String = w.title.chars().take(80).collect();
+        s.push_str(&format!("- 0x{:x} {} \"{title}\" on island {}", w.id, w.app_id, isl(w.island)));
+        let mut flags = Vec::new();
+        if w.minimized {
+            flags.push("minimized".to_string());
+        }
+        if detail {
+            let c = placed.iter().find(|c| c.address == format!("0x{:x}", w.id));
+            match c.filter(|c| !c.hidden) {
+                Some(c) => flags.push(format!("at {},{} size {}x{}", c.at.0, c.at.1, c.size.0, c.size.1)),
+                None if !w.minimized => flags.push("off screen".into()),
+                None => {}
+            }
+            flags.push(format!("pid {}", w.pid));
+            flags.push(if w.floating { "floating" } else { "tiled" }.into());
+        }
+        if w.fullscreen {
+            flags.push("fullscreen".into());
+        } else if w.maximized {
+            flags.push("maximized".into());
+        }
+        if !flags.is_empty() {
+            s.push_str(&format!(" ({})", flags.join(", ")));
+        }
+        s.push('\n');
     }
     s
 }

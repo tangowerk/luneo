@@ -34,26 +34,32 @@ fn camera(app: &App, output: &str) -> Option<(i32, i32, i32, i32)> {
     app.core.wm.cameras.iter().find(|c| c.0 == output).map(|c| (c.1, c.2, c.3, c.4))
 }
 
-/// luneo-wm's windows as Hyprland clients in layout coordinates (`hidden`: no camera shows it;
-/// `monitor`: the index of the output that does).
+/// luneo-wm's windows as Hyprland clients in layout coordinates (`hidden`: no camera shows it,
+/// or it is minimized; `monitor`: the index of the output that does).
 pub fn wm_clients(app: &App) -> Vec<Client> {
     let outs = outputs(app);
     let mut v = crate::isleworld::clients(app);
-    // Floating windows (island 0) too: they lie in the world like the others.
+    // Floating windows (island 0) too: they lie in the world like the others. Minimized ones
+    // (isleworld leaves them out) stay hidden at their last place.
     let st = &app.core.wm;
-    for w in st.windows.iter().filter(|w| w.island == 0) {
+    let mut minimized = Vec::new();
+    for w in st.windows.iter().filter(|w| w.island == 0 || w.minimized) {
         let mut c = empty(w.id);
         c.class = w.app_id.clone();
         c.title = w.title.clone();
-        c.workspace = crate::hypr::WsRef { id: 0, name: String::new() };
+        c.workspace = crate::hypr::WsRef { id: w.island as i64, name: String::new() };
         c.mapped = w.place.2 > 0 && w.place.3 > 0;
         c.focus_history = if st.focus.0 == w.id { 0 } else { 1 };
         c.pid = w.pid as i64;
         c.at = (w.place.0 as i64, w.place.1 as i64);
         c.size = (w.place.2 as i64, w.place.3 as i64);
-        c.floating = true;
+        c.floating = w.floating || w.island == 0;
         c.fullscreen = w.fullscreen as i64;
-        v.push(c);
+        if w.minimized {
+            minimized.push(c);
+        } else {
+            v.push(c);
+        }
     }
     for c in &mut v {
         let (wx, wy, ww, wh) = (c.at.0 as i32, c.at.1 as i32, c.size.0 as i32, c.size.1 as i32);
@@ -77,6 +83,7 @@ pub fn wm_clients(app: &App) -> Vec<Client> {
             None => c.hidden = true,
         }
     }
+    v.extend(minimized);
     v
 }
 
