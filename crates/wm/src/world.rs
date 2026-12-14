@@ -45,7 +45,10 @@ pub struct Win {
     pub size: (i32, i32),
     pub app_id: String,
     pub title: String,
+    /// The app's pid as luneod hears it: an X window's from the X server (xpid.rs), 0 unknown.
     pub pid: i32,
+    /// The Wayland client's pid (xwayland-satellite's for every X window).
+    pub client_pid: i32,
     /// What window rules gave it at placement (W8, rules.rs).
     pub ruled: crate::rules::Effects,
     /// When it was placed (rules look at title changes for a moment after).
@@ -935,6 +938,8 @@ impl Wm {
         }
         crate::look::mapped(self, id);
         self.relayout();
+        // An X window: its app's pid from the X server (A-11).
+        crate::xpid::check(self);
     }
 
     /// A title (or app id) changed shortly after placement: rules that match now and didn't

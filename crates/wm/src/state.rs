@@ -164,6 +164,8 @@ pub struct Wm {
     pub idle: crate::idle::Idle,
     /// XWayland through xwayland-satellite (W6, xwayland.rs).
     pub xwayland: crate::xwayland::Xwayland,
+    /// X windows' pids (A-11, xpid.rs).
+    pub xpid: crate::xpid::XPid,
     /// Colour matrices (nightlight) and output power (W6, ctm.rs, power.rs).
     pub ctm: crate::ctm::Ctm,
     pub power: crate::power::Power,
@@ -268,6 +270,7 @@ impl Wm {
             lock: crate::lock::Lock::new(&dh),
             idle: crate::idle::Idle::new(&dh, handle.clone()),
             xwayland: Default::default(),
+            xpid: Default::default(),
             ctm: crate::ctm::Ctm::new(&dh),
             power: crate::power::Power::new(&dh),
             vkbd: Default::default(),
@@ -581,6 +584,10 @@ impl XdgShellHandler for Wm {
             .ok()
             .and_then(|c| c.get_credentials(&self.dh).ok())
             .map_or(0, |c| c.pid);
+        // An X window's client is xwayland-satellite: its app's pid comes from the X server
+        // (xpid.rs), unknown (0) until then.
+        let client_pid = pid;
+        let pid = if crate::xwayland::satellite_pid(&self.xwayland).is_some_and(|s| s as i32 == pid) { 0 } else { pid };
         let window = Window::new_wayland_window(surface);
         self.next_win += 1;
         self.wins.push(crate::world::Win {
@@ -602,6 +609,7 @@ impl XdgShellHandler for Wm {
             app_id: String::new(),
             title: String::new(),
             pid,
+            client_pid,
             ruled: Default::default(),
             placed_at: None,
             dimmed: false,
@@ -824,6 +832,8 @@ impl Wm {
             crate::proto::changed(self);
             // A title set right after mapping: the window rules look again.
             self.rules_late(id);
+            // An X window renamed: its X window may be found now.
+            crate::xpid::check(self);
         }
     }
 

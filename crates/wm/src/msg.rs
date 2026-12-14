@@ -62,7 +62,7 @@ const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
   capture [--key 'SUPER + 1'] [--cancel MS]  wait for the next key combination (capture_next_key):
                         print it as JSON (keysym 0: none came in 10 s, or a lock); --key sends it
                         as `key` does, --cancel MS ends the capture after MS ms (luneod's only, or
-                        any client in a debug test guest with LUNEO_WM_KEYS_ANY=1)
+                        any client in a debug test guest with its keys switch, scripts/wm-guest.sh)
 
 --wait: after the command, wait until the camera rests (max 3 s), then print the state.";
 

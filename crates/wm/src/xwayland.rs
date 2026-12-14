@@ -28,6 +28,11 @@ pub fn display() -> Option<&'static str> {
     DISPLAY.get().map(String::as_str)
 }
 
+/// xwayland-satellite's pid while it runs (the Wayland client of every X window).
+pub fn satellite_pid(x: &Xwayland) -> Option<u32> {
+    x.running
+}
+
 #[derive(Default)]
 pub struct Xwayland {
     n: Option<u32>,

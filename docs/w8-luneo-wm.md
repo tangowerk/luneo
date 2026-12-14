@@ -273,6 +273,21 @@ islands layout ignores it; leaving the grid or floating clears it.
   (keysym 0 → leave record mode unchanged), `cancel_capture` when the user leaves the row or the
   panel; no submap as on Hyprland.
 
+### X11 pids (A-11, `xpid.rs`)
+
+- Every X window is a toplevel of xwayland-satellite, so its Wayland client pid is the satellite's.
+  luneo_wm_v1 `window` now carries the X app's pid: such a window starts with pid 0 (unknown,
+  never the satellite's), and when it is placed or renamed luneo-wm asks the X server on a thread
+  (a short X connection, cut after 3 s): the root's mapped children (satellite 0.8 keeps no
+  `_NET_CLIENT_LIST`; used where present), their `WM_CLASS`, title (`_NET_WM_NAME`/`WM_NAME`) and
+  pid (XRes LocalClientPID, the connection's real pid; `_NET_WM_PID` without XRes). The window
+  takes the first free X window of its class (app id = WM_CLASS class or instance) and title, or
+  the only free one of its class; the pid comes as a new `window` event. Nothing runs between X
+  windows appearing: no idle cost.
+- Limits: satellite tells nobody which X window a toplevel is, so two X windows of one class with
+  the same title may swap pids (mostly one program anyway). The first `window` event of an X
+  window has pid 0; the real pid follows a few ms later (guest: next batch).
+
 ### `[look]`
 
 - `gap` / `gap_out`: grid islands only (tiles, `isles.rs` `Gaps`): `gap` between two tiles,

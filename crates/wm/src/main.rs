@@ -15,6 +15,7 @@ mod look;
 mod power;
 mod present;
 mod xwayland;
+mod xpid;
 mod capture;
 mod clipctl;
 mod config;
