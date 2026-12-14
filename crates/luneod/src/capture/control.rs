@@ -246,7 +246,7 @@ pub fn tools() -> Vec<Json> {
     let shot = json!({
         "wait_idle": { "type": "boolean", "description": "while the user is using mouse or keyboard, wait (up to 30 s) until agent input may go on instead of refusing" },
         "screenshot": { "type": "boolean", "description": "return a screenshot ~0.4 s after the action" },
-        "output": { "type": "string", "description": "monitor for the screenshot (default: the one with the window that got the input)" }
+        "output": { "type": "string", "description": "monitor for the screenshot (default: the one with the window that got the input); on luneo-wm your test monitor's name (LUNEO-TEST-n) also sends the keys there, to its window with the keyboard focus" }
     });
     vec![
         json!({
