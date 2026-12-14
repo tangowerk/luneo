@@ -179,11 +179,14 @@ fn rows_of(app: &App, page: &str) -> Vec<Row> {
             if app.core.config.desktop.islands {
                 r.push(Row::IslandSky);
             }
-            r.push(Row::WsMode);
-            if crate::wsmap::per_monitor(app) {
-                r.push(Row::WsSlots);
-            } else {
-                r.extend((0..crate::wsmap::monitors(app).len()).map(Row::Grid));
+            // On luneo-wm islands replace workspaces: no workspace rows.
+            if !crate::wmc::on(app) {
+                r.push(Row::WsMode);
+                if crate::wsmap::per_monitor(app) {
+                    r.push(Row::WsSlots);
+                } else {
+                    r.extend((0..crate::wsmap::monitors(app).len()).map(Row::Grid));
+                }
             }
             r.extend([Row::Corner(0), Row::Corner(1), Row::Corner(2), Row::Corner(3), Row::CornerDelay, Row::CornerFull, Row::PanelShared, Row::PanelPreviews, Row::PanelViz, Row::ZoomStep]);
             r

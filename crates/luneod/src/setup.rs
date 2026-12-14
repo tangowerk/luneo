@@ -177,7 +177,7 @@ fn wm_alternative(id: &str) -> Option<&'static str> {
     match id {
         "windows" | "layouts" => Some("On luneo-wm see the Look page under luneo-wm"),
         "rules" => Some("On luneo-wm see Window rules under luneo-wm"),
-        "input" => Some("On luneo-wm the keyboard layout page sets the keyboard"),
+        "input" | "cursor" => Some("On luneo-wm see Input under luneo-wm (touchpad, pointer, key repeat); the keyboard layout has its own page"),
         _ => None,
     }
 }
@@ -2911,7 +2911,7 @@ mod tests {
             assert!(NAV.iter().any(|n| n.id == id), "{id}");
         }
         // Pages that work on luneo-wm must stay out of the list.
-        for id in ["effects", "desktop", "keyboard", "keys", "wmlook", "wmrules", "idle", "power"] {
+        for id in ["effects", "desktop", "keyboard", "keys", "wmlook", "wmrules", "wminput", "idle", "power"] {
             assert!(!HYPR_ONLY.contains(&id), "{id}");
         }
     }
