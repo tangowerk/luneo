@@ -18,7 +18,7 @@
     built against an older version must keep working (proto.rs pins the opcodes).
   </description>
 
-  <interface name="luneo_wm_v1" version="9">
+  <interface name="luneo_wm_v1" version="10">
     <request name="destroy" type="destructor"/>
 
     <request name="focus_window">
@@ -312,6 +312,42 @@
       </description>
       <arg name="name" type="string"/>
       <arg name="factor" type="fixed"/>
+    </request>
+
+    <request name="create_virtual_output" since="10">
+      <description summary="an output nobody sees, for test desktops (A-13)">
+        Adds a headless output: a wl_output (with xdg_output) named name, mode width x height
+        (physical px, 60 Hz) at scale (fixed; 0 or less: 1), like Hyprland's `output create
+        headless`. It is not shown on any screen, takes no part in the screen layout (the pointer
+        never reaches it; its wl_output position lies right of all real outputs), shows no island
+        and no camera looks at it, and it is not reported with output events (those are
+        connectors). Windows: a new toplevel whose app_id equals app_id (exact, when it is not
+        empty) is placed on this output instead of the world when it is first committed: it fills
+        the output (maximized), never gets the keyboard or the pointer, is on no island and in no
+        window event, and gets frame callbacks while it draws (nothing is drawn when nothing
+        changes). Screen capture of the output (ext-image-copy-capture) shows these windows.
+        Layer surfaces on it are refused (closed). Only windows that open after the request are
+        taken. When the output is removed its windows are asked to close (xdg_toplevel.close) and
+        are never shown anywhere else.
+        name must start with "LUNEO-TEST-" and differ from every output; width and height
+        64..8192; at most 8 virtual outputs. A request that breaks a rule is ignored and logged.
+        The output is removed with remove_virtual_output, when the client that created it goes
+        away, and when luneo-wm ends. Only luneod may send it (others are ignored).
+      </description>
+      <arg name="name" type="string"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+      <arg name="scale" type="fixed"/>
+      <arg name="app_id" type="string"/>
+    </request>
+
+    <request name="remove_virtual_output" since="10">
+      <description summary="remove a virtual output (A-13)">
+        Removes a virtual output this client created (its windows are asked to close, see
+        create_virtual_output). An unknown name, or one another client created, is ignored. Only
+        luneod may send it (others are ignored).
+      </description>
+      <arg name="name" type="string"/>
     </request>
 
     <event name="island">

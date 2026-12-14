@@ -481,6 +481,8 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                     eprintln!("luneo-wm: set_zoom from a client that isn't luneod: ignored");
                 }
             }
+            // v10 (A-13): not yet (the global offers v9).
+            R::CreateVirtualOutput { .. } | R::RemoveVirtualOutput { .. } => {}
             R::Unbind { id } => {
                 if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {
                     c.binds.retain(|b| b.id != id);
@@ -557,6 +559,8 @@ mod tests {
             (w::REQ_CAPTURE_NEXT_KEY_OPCODE, 26),
             (w::REQ_CANCEL_CAPTURE_OPCODE, 27),
             (w::REQ_SET_ZOOM_OPCODE, 28),
+            (w::REQ_CREATE_VIRTUAL_OUTPUT_OPCODE, 29),
+            (w::REQ_REMOVE_VIRTUAL_OUTPUT_OPCODE, 30),
         ];
         let evt = [
             (w::EVT_ISLAND_OPCODE, 0),
