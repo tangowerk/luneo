@@ -34,8 +34,15 @@ login). (The package installs the same files to `/usr/bin`, `/usr/lib/systemd/us
 `/usr/share`; see `packaging/aur/luneo-git/PKGBUILD` and docs/system-requirements.md. The portal
 files only take effect where `XDG_CURRENT_DESKTOP=luneo`, so Hyprland keeps its own portal.)
 
+The staged login entry is single-user: its `Exec=` starts `~/.local/bin/luneo-session` of the
+user who ran the script, yet `/usr/share/wayland-sessions` lists it for everyone on the machine.
+The script warns when the home, `~/.local` or `~/.local/bin` is writable by others (whoever can
+write there controls what the entry starts) and notes when other users can read the home. The
+package's entry (`Exec=luneo-session` from `/usr/bin`) has neither issue.
+
 - [ ] `luneo doctor --all` → group "luneo session": "Login entry", "Portal backend", "luneo-wm
-  service" all `ok` (a `MISS` names the sudo line still to run) → *copy the group*.
+  service" all `ok` (`opt` until the first luneo session, `MISS` after it; either names the sudo
+  line still to run) → *copy the group*.
 - [ ] `luneo doctor --all` → rows "Config for luneo-wm" (settings taken over from `[hypr]`, no
   error) and "Binds on luneo-wm" (binds that do nothing there yet) → *copy both rows*.
 - [ ] Dependencies: `pacman -Q seatd xwayland-satellite xorg-xwayland xdg-desktop-portal-gtk hwdata`

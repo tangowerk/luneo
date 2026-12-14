@@ -120,11 +120,11 @@ if [ -n "$uninstall" ]; then
   gone "$unitdir/luneo-wm.service.d"
   for e in "${sysfiles[@]}"; do gone "$staged/${e%%:*}"; done
   for d in xdg-desktop-portal/portals xdg-desktop-portal wayland-sessions ""; do gone "$staged/$d"; done
-  [ -z "$changed" ] || systemctl_user daemon-reload
+  systemctl_user daemon-reload
   rm_lines=()
   for e in "${sysfiles[@]}"; do
     f=${e#*:}
-    if [ -e "$f" ] && ! owned "$f"; then rm_lines+=("$f"); fi
+    if [ -e "$f" ] && ! owned "$f"; then rm_lines+=("$(printf %q "$f")"); fi
   done
   if [ ${#rm_lines[@]} -gt 0 ]; then
     echo "The system files of the luneo session stay (no package owns them; the AUR package needs them gone):"
@@ -145,6 +145,14 @@ if [ -n "$build" ]; then
     cargo build --release --workspace --manifest-path "$repo/Cargo.toml"
   fi
 fi
+
+# Every binary before anything is installed: a missing one must not leave half an install behind.
+need=()
+[ -z "$core" ] || need+=(luneod luneo luneo-lock luneo-rec luneo-cast luneo-edit luneo-wa)
+[ -z "$wm" ] || need+=(luneo-wm)
+for b in "${need[@]}"; do
+  [ -x "$rel/$b" ] || { echo "install-user.sh: $rel/$b is missing: build it first${wm:+ (or pass --no-wm for luneo-wm)}" >&2; exit 1; }
+done
 
 if [ -n "$core" ]; then
   for b in luneod luneo luneo-lock luneo-rec luneo-cast luneo-edit luneo-wa; do put 755 "$rel/$b" "$bin/$b"; done
@@ -177,10 +185,11 @@ if [ -n "$core" ]; then
 fi
 
 if [ -n "$wm" ]; then
-  [ -x "$rel/luneo-wm" ] || { echo "install-user.sh: $rel/luneo-wm is missing: build it or pass --no-wm" >&2; exit 1; }
   put 755 "$rel/luneo-wm" "$bin/luneo-wm"
   put 755 "$repo/contrib/session/luneo-session" "$bin/luneo-session"
-  sed "s|^ExecStart=/usr/bin/luneo-wm|ExecStart=$bin/luneo-wm|" "$repo/contrib/session/luneo-wm.service" > "$work/luneo-wm.service"
+  # A home with spaces: systemd and desktop entries take the program in double quotes.
+  q=; [[ $bin != *[[:space:]]* ]] || q='"'
+  sed "s|^ExecStart=/usr/bin/luneo-wm|ExecStart=$q$bin/luneo-wm$q|" "$repo/contrib/session/luneo-wm.service" > "$work/luneo-wm.service"
   put 644 "$work/luneo-wm.service" "$unitdir/luneo-wm.service"
   put 644 "$repo/contrib/session/luneo-wm-shutdown.target" "$unitdir/luneo-wm-shutdown.target"
   case $stats in
@@ -189,15 +198,16 @@ if [ -n "$wm" ]; then
     off) gone "$unitdir/luneo-wm.service.d/stats.conf"; gone "$unitdir/luneo-wm.service.d" ;;
   esac
   # Root-owned files: staged here, copied by the sudo lines below.
-  sed -e "s|^Exec=.*|Exec=$bin/luneo-session|" -e "s|^TryExec=.*|TryExec=$bin/luneo-wm|" \
+  sed -e "s|^Exec=.*|Exec=$q$bin/luneo-session$q|" -e "s|^TryExec=.*|TryExec=$bin/luneo-wm|" \
       "$repo/contrib/session/luneo.desktop" > "$work/luneo.desktop"
   put 644 "$work/luneo.desktop" "$staged/wayland-sessions/luneo.desktop"
   put 644 "$repo/contrib/portal/luneo.portal" "$staged/xdg-desktop-portal/portals/luneo.portal"
   put 644 "$repo/contrib/portal/luneo-portals.conf" "$staged/xdg-desktop-portal/luneo-portals.conf"
 fi
 
-# The unit files are in place; reload only when one changed (a running luneo-wm keeps running either way).
-[ -z "$changed" ] || systemctl_user daemon-reload
+# The unit files are in place; reload always, so nothing restarts from a stale unit (a running luneo-wm keeps
+# running either way).
+systemctl_user daemon-reload
 if [ -n "$core" ]; then
   if [ -f "$unitdir/luneo-stt.service" ] && [ "$(ulimit -l)" = unlimited ]; then
     systemctl_user enable --now luneo-stt.service
@@ -226,10 +236,22 @@ if [ -n "$wm" ]; then
     # In a dry run the staged file may not exist yet: compare with what it would hold.
     [ -f "$src" ] || src=$work/$(basename "$src")
     [ -f "$src" ] || src=$repo/contrib/portal/$(basename "$dst")
-    cmp -s "$src" "$dst" || lines+=("  sudo install -Dm644 $staged/${e%%:*} $dst")
+    # A file a package owns belongs to the package: no hint to overwrite it.
+    owned "$dst" && continue
+    cmp -s "$src" "$dst" || lines+=("  sudo install -Dm644 $(printf %q "$staged/${e%%:*}") $(printf %q "$dst")")
   done
   if [ ${#lines[@]} -gt 0 ]; then
     echo "The luneo session needs these system files (login manager entry, portal backend); copy them with:"
     printf '%s\n' "${lines[@]}"
+  fi
+  # The login entry is for every user of this machine, but starts this user's ~/.local/bin/luneo-session.
+  for d in "$HOME" "$HOME/.local" "$bin"; do
+    [ -d "$d" ] || continue
+    if [ -n "$(find "$d" -maxdepth 0 -perm /022)" ]; then
+      echo "warning: $d is writable by others: whoever can write there controls what the 'luneo' login entry starts (chmod go-w $(printf %q "$d"))" >&2
+    fi
+  done
+  if [ -n "$(find "$HOME" -maxdepth 0 -perm /005)" ]; then
+    echo "note: the 'luneo' login entry is single-user: other users who pick it would start your $bin/luneo-session" >&2
   fi
 fi
