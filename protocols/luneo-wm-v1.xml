@@ -18,7 +18,7 @@
     built against an older version must keep working (proto.rs pins the opcodes).
   </description>
 
-  <interface name="luneo_wm_v1" version="12">
+  <interface name="luneo_wm_v1" version="13">
     <request name="destroy" type="destructor"/>
 
     <request name="focus_window">
@@ -407,6 +407,13 @@
         zwlr_virtual_pointer_v1 created with a virtual output's wl_output moves that output's
         seat. An id that names no virtual keyboard of this client, or a name that is no virtual
         output, is ignored and logged. Only luneod may send it (others are ignored).
+        Since v13 (A-16) every route_virtual_keyboard of a v13 client is answered with
+        keyboard_routed, in order, and a refused route is no longer only ignored: a virtual
+        keyboard whose route to a virtual output is refused (no virtual output of that name with
+        a test seat) is dropped from then on, until a later route is accepted or the keyboard is
+        destroyed; a route it had before ends. Its keys and modifiers then go nowhere, never to
+        the person's seat. Send the route before the keyboard's first key: luneo-wm handles
+        requests in order, so no key can reach the person's seat before the route is decided.
       </description>
       <arg name="keyboard" type="uint"/>
       <arg name="name" type="string"/>
@@ -610,6 +617,20 @@
       </description>
       <arg name="name" type="string"/>
       <arg name="seat" type="string"/>
+    </event>
+
+    <event name="keyboard_routed" since="13">
+      <description summary="the answer to route_virtual_keyboard (A-16)">
+        Sent for every route_virtual_keyboard of a v13 client, in order, with the request's
+        keyboard and name. ok: 1 the route holds (the keyboard types into the virtual output's
+        test seat; for an empty name: into the person's seat again), 0 refused: no virtual
+        keyboard of that id of this client, no virtual output of that name with a test seat, or
+        the client may not route. After ok 0 the keyboard (if it exists) types nowhere until a
+        later route is accepted (see route_virtual_keyboard). Type only after ok 1.
+      </description>
+      <arg name="keyboard" type="uint"/>
+      <arg name="name" type="string"/>
+      <arg name="ok" type="uint"/>
     </event>
   </interface>
   <interface name="luneo_world_surface_v1" version="3">

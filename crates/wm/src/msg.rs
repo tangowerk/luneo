@@ -331,6 +331,9 @@ impl Dispatch<LuneoWmV1, ()> for State {
             E::TestSeat { name, seat } => {
                 format!("{{\"event\":\"test_seat\",\"name\":{},\"seat\":{}}}", esc(name), esc(seat))
             }
+            E::KeyboardRouted { keyboard, name, ok } => {
+                format!("{{\"event\":\"keyboard_routed\",\"keyboard\":{keyboard},\"name\":{},\"ok\":{}}}", esc(name), *ok != 0)
+            }
             E::Done => String::new(),
         };
         match event {
@@ -411,7 +414,7 @@ impl Dispatch<LuneoWmV1, ()> for State {
             E::Pointer { .. } => st.pointer = Some(line.replace("{\"event\":\"pointer\",", "{")),
             E::KeyCaptured { mods, keysym, code } => st.captured = Some((mods, keysym, code)),
             E::ClaimDone { pid, ok, .. } => st.claims_done.push((pid, ok != 0)),
-            E::TestSeat { .. } => {}
+            E::TestSeat { .. } | E::KeyboardRouted { .. } => {}
         }
         if st.watch && !line.is_empty() {
             st.batch.push(line);

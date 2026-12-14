@@ -626,6 +626,7 @@ mod tests {
             (w::EVT_KEY_CAPTURED_OPCODE, 19),
             (w::EVT_CLAIM_DONE_OPCODE, 20),
             (w::EVT_TEST_SEAT_OPCODE, 21),
+            (w::EVT_KEYBOARD_ROUTED_OPCODE, 22),
         ];
         for (i, (got, want)) in req.iter().chain(evt.iter()).enumerate() {
             assert_eq!(*got, *want, "message {i}: opcode moved");

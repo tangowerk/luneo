@@ -568,7 +568,9 @@ impl Dispatch2<Wm, App> for GlobalData {
         let st = &mut app.core.wm;
         if !matches!(
             event,
-            ev::Event::Done | ev::Event::Pointer { .. } | ev::Event::KeyCaptured { .. } | ev::Event::ClaimDone { .. } | ev::Event::TestSeat { .. }
+            ev::Event::Done | ev::Event::Pointer { .. } | ev::Event::KeyCaptured { .. } | ev::Event::ClaimDone { .. }
+                | ev::Event::TestSeat { .. }
+                | ev::Event::KeyboardRouted { .. }
         ) {
             st.batch_events += 1;
         }
@@ -712,6 +714,8 @@ impl Dispatch2<Wm, App> for GlobalData {
             }
             ev::Event::ClaimDone { name, pid, ok } => crate::capture::testwm::claim_done(app, &name, pid, ok != 0),
             ev::Event::TestSeat { name, seat } => crate::capture::testseat::announced(app, &name, &seat),
+            // v13 (A-16): luneod binds up to v12 so far (lane B waits for the route ack).
+            ev::Event::KeyboardRouted { .. } => {}
             ev::Event::OutputRemoved { name } => {
                 st.outputs.retain(|o| o.name != name);
                 st.outputs_changed = true;
