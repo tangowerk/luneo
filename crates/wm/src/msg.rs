@@ -77,6 +77,11 @@ const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
                         test guest with its virtual-output and keyboard switches)
   seats [S]             bind every wl_seat announced (as GTK does) for S seconds, print their
                         names; fails if the connection dies (test seats must stay unannounced)
+  vout-layer NAME WxH [--no-seats] [--hold S]  a virtual output with a layer surface of this
+                        client on it (show_test_seats unless --no-seats); prints the input it gets
+                        per seat; a second client's layer surface there must be closed (A-15)
+  vout-claims NAME N    a virtual output, N short-lived claimed children one after another, then
+                        two refused claims; prints every claim_done (luneo_wm_v1 v12)
   capture [--key 'SUPER + 1'] [--cancel MS]  wait for the next key combination (capture_next_key):
                         print it as JSON (keysym 0: none came in 10 s, or a lock); --key sends it
                         as `key` does, --cancel MS ends the capture after MS ms (luneod's only, or
@@ -231,7 +236,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
         }
         if let wl_registry::Event::Global { name, interface, version } = event {
             match interface.as_str() {
-                "luneo_wm_v1" => st.wm = Some(registry.bind(name, version.min(11), qh, ())),
+                "luneo_wm_v1" => st.wm = Some(registry.bind(name, version.min(12), qh, ())),
                 "zwp_virtual_keyboard_manager_v1" => st.vkbd_mgr = Some(registry.bind(name, 1, qh, ())),
                 "wl_output" if version >= 4 => {
                     let o: wl_output::WlOutput = registry.bind(name, 4, qh, ());
@@ -502,8 +507,12 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         println!("{HELP}");
         return Ok(());
     }
-    if cmd == "seats" {
-        return crate::msgseats::run(&args);
+    // Test clients with a state of their own (msgseats.rs, msglayer.rs).
+    match cmd.as_str() {
+        "seats" => return crate::msgseats::run(&args),
+        "vout-layer" => return crate::msglayer::layer(&args),
+        "vout-claims" => return crate::msglayer::claims(&args),
+        _ => {}
     }
     let conn = Connection::connect_to_env().map_err(|e| format!("no Wayland display: {e}"))?;
     let mut queue: EventQueue<State> = conn.new_event_queue();

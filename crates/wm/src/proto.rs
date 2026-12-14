@@ -68,6 +68,8 @@ pub struct Bound {
     pub luneod: bool,
     pub binds: Vec<Bind>,
     pub buttons: Vec<ButtonBind>,
+    /// show_test_seats (v12): virtual outputs it creates show it their seat.
+    pub show_seats: bool,
 }
 
 pub struct Proto {
@@ -83,7 +85,7 @@ impl Proto {
         D: GlobalDispatch<LuneoWmV1, ()> + Dispatch<LuneoWmV1, ()> + 'static,
     {
         // Open to every client for now (tests use luneo-wm msg); limited to luneod with W5.
-        Proto { global: dh.create_global::<D, LuneoWmV1, ()>(11, ()), clients: Vec::new(), scheduled: false }
+        Proto { global: dh.create_global::<D, LuneoWmV1, ()>(12, ()), clients: Vec::new(), scheduled: false }
     }
 }
 
@@ -307,7 +309,7 @@ impl GlobalDispatch<LuneoWmV1, ()> for Wm {
             }
         }
         res.done();
-        wm.proto.clients.push(Bound { res, luneod, binds: Vec::new(), buttons: Vec::new() });
+        wm.proto.clients.push(Bound { res, luneod, binds: Vec::new(), buttons: Vec::new(), show_seats: false });
     }
 }
 
@@ -482,18 +484,34 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                 }
             }
             // v10 (A-13): luneod's only (test monitors), any client in a debug test guest.
-            R::CreateVirtualOutput { .. } | R::RemoveVirtualOutput { .. } | R::ClaimProcess { .. }
+            R::CreateVirtualOutput { .. } | R::RemoveVirtualOutput { .. } | R::ShowTestSeats { .. }
                 if !(wm.proto.clients.iter().any(|c| c.res == *resource && c.luneod) || crate::privileged::vout_any()) =>
             {
                 eprintln!("luneo-wm: a virtual output request from a client that isn't luneod: ignored");
             }
             R::CreateVirtualOutput { name, width, height, scale, app_id } => {
-                crate::vout::create(wm, resource.id(), &name, width, height, scale, &app_id);
+                crate::vout::create(wm, resource, &name, width, height, scale, &app_id);
             }
             R::RemoveVirtualOutput { name } => crate::vout::remove(wm, &resource.id(), &name),
-            R::ClaimProcess { name, pid } => crate::vout::claim_process(wm, &resource.id(), &name, pid),
-            // v12 (A-15): not offered yet (the global stays v11).
-            R::ShowTestSeats { .. } => {}
+            // v12 (A-15): luneod's only, like the other virtual output requests.
+            R::ShowTestSeats { on } => {
+                if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {
+                    c.show_seats = on != 0;
+                }
+            }
+            R::ClaimProcess { name, pid } => {
+                let allowed =
+                    wm.proto.clients.iter().any(|c| c.res == *resource && c.luneod) || crate::privileged::vout_any();
+                if !allowed {
+                    eprintln!("luneo-wm: a virtual output request from a client that isn't luneod: ignored");
+                }
+                let client_pid = _client.get_credentials(_dh).map(|c| c.pid).unwrap_or(0);
+                let ok = allowed && crate::vout::claim_process(wm, &resource.id(), client_pid, &name, pid);
+                // v12 (A-15): the answer, so the program starts only once it is claimed.
+                if resource.version() >= 12 {
+                    resource.claim_done(name, pid, ok as u32);
+                }
+            }
             // v11 (A-14): luneod's only (MCP input on test monitors), any client in a debug test guest.
             R::RouteVirtualKeyboard { keyboard, name } => {
                 if wm.proto.clients.iter().any(|c| c.res == *resource && c.luneod) || crate::privileged::vout_any() {

@@ -60,6 +60,9 @@ pub struct ClientState {
     /// The test seat id of the virtual output whose claim covered this client's process when it
     /// connected (A-14): it sees only that seat (tseat::can_view).
     pub vout: std::sync::OnceLock<u64>,
+    /// Test seat ids of virtual outputs this client created with show_test_seats on (A-15): it
+    /// sees them next to the person's seat (its layer surfaces there take their input).
+    pub shown_seats: std::sync::Mutex<Vec<u64>>,
 }
 
 impl ClientData for ClientState {
@@ -508,6 +511,10 @@ impl Wm {
 
     /// Layer surfaces: initial configure, re-arrangement when their size or zone changes.
     fn layer_commit(&mut self, surface: &WlSurface) {
+        // A virtual output's (A-15): its own map, test seat and frame clock.
+        if crate::vout::layer_commit(self, surface) {
+            return;
+        }
         let Some(output) = crate::screens::layer_output(self, surface) else { return };
         let mut map = layer_map_for_output(&output);
         let Some(layer) = map.layer_for_surface(surface, WindowSurfaceType::TOPLEVEL).cloned() else { return };
@@ -905,6 +912,8 @@ impl Wm {
         if let Some(output) = crate::vout::output_of_surface(self, &root) {
             let (w, h) = crate::screens::size_of(&output);
             let mut target = Rectangle::<i32, Logical>::from_size((w, h).into());
+            // A layer surface's popup (A-15): relative to where the layer surface sits.
+            target.loc -= crate::vout::layer_loc(self, &root).unwrap_or_default();
             target.loc -= get_popup_toplevel_coords(&PopupKind::Xdg(popup.clone()));
             popup.with_pending_state(|s| s.geometry = s.positioner.get_unconstrained_geometry(target));
             return;
@@ -978,6 +987,12 @@ impl WlrLayerShellHandler for Wm {
         // The output the client asked for, else the active one. One that is gone (a client that
         // reacts to `closed` before it sees the global go) is refused: closed again, at once.
         let asked = output.as_ref().and_then(Output::from_resource);
+        // A virtual output takes its creator's layer surfaces only (A-15).
+        if let Some(o) = &asked
+            && crate::vout::new_layer(self, o, surface.clone(), namespace.clone())
+        {
+            return;
+        }
         if let Some(o) = &asked
             && !self.screens.iter().any(|s| &s.output == o)
         {
@@ -999,6 +1014,9 @@ impl WlrLayerShellHandler for Wm {
     }
 
     fn layer_destroyed(&mut self, surface: WlrLayerSurface) {
+        if crate::vout::layer_destroyed(self, &surface) {
+            return;
+        }
         if let Some(output) = crate::screens::layer_output(self, surface.wl_surface()) {
             let mut map = layer_map_for_output(&output);
             let found = map.layers().find(|l| l.layer_surface() == &surface).cloned();

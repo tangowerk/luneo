@@ -18,7 +18,7 @@
     built against an older version must keep working (proto.rs pins the opcodes).
   </description>
 
-  <interface name="luneo_wm_v1" version="11">
+  <interface name="luneo_wm_v1" version="12">
     <request name="destroy" type="destructor"/>
 
     <request name="focus_window">
@@ -341,8 +341,15 @@
         person's seat is refused (popup_done).
         Screen capture of the output (ext-image-copy-capture) shows these windows and their
         popups, also while the session is locked: it shows no screen of the person.
-        Layer surfaces on it are refused (closed). Only windows that open after the request are
-        taken. When the output is removed its windows are asked to close (xdg_toplevel.close) and
+        Layer surfaces (since v12): only the client that created the output may put layer
+        surfaces on it (its wl_output in get_layer_surface); any other client's are closed at
+        once. They are drawn in its captures (background and bottom below its windows, top and
+        overlay above) and take input from its seat only, never from the person's: a press on a
+        top/overlay one that wants the keyboard gives it that seat's keyboard, one that newly
+        wants it (or an exclusive one) gets it when it maps. To receive that input the client
+        needs the seat (show_test_seats); a popup grab of one on the person's seat is refused.
+        When the output is removed they are closed (closed event). Only windows that open after
+        the request are taken. When the output is removed its windows are asked to close (xdg_toplevel.close) and
         are never shown anywhere else.
         name must start with "LUNEO-TEST-" and differ from every output; width and height
         64..8192; at most 8 virtual outputs. A request that breaks a rule is ignored and logged.
@@ -373,8 +380,14 @@
         (read when the request comes): a pid reused by another process later doesn't count. An X
         window (through xwayland-satellite) is never taken. Send it before the process opens its
         window, e.g. for a child started stopped, or for the claiming client's own pid when it
-        starts the program itself. At most 16 per output; a pid that doesn't run, an unknown name
-        or another client's output is ignored and logged. Only luneod may send it (others are
+        starts the program itself. Since v12: when pid leads its own session (started with
+        setsid) and isn't the claiming client itself, every process of that session started
+        after it counts too, also one reparented away from it (a program that forks into the
+        background and exits); a process that calls setsid itself leaves the claim. Claims
+        whose process ended (and, for a session claim, whose session is empty) are dropped
+        before a new one is counted; at most 16 live claims per output. A pid that doesn't run
+        (or is 1 or luneo-wm itself), an unknown name or another client's output is ignored and
+        logged. A v12 client gets claim_done for each. Only luneod may send it (others are
         ignored).
       </description>
       <arg name="name" type="string"/>
@@ -401,12 +414,16 @@
     <request name="show_test_seats" since="12">
       <description summary="this client also sees the seats of its virtual outputs (A-15)">
         on: 1 from now on the wl_seat of every virtual output this object creates is shown to
-        this client too, next to the person's seat (the global is offered when the output is
-        created: send it before create_virtual_output); 0 stops that for outputs created later.
-        Seats already created keep their visibility. It lets the client's own layer surfaces on
-        such an output take that seat's input (see create_virtual_output); the client must tell
-        seats apart by wl_seat.name (the test_seat event) and use the person's seat for all
-        else. Only luneod may send it (others are ignored).
+        this client too, next to the person's seat; 0 stops that for outputs created later.
+        Send it before create_virtual_output. The seat's global exists before the output (luneo-wm
+        makes all test seats at start), so a registry the client already has never announces
+        it: after the test_seat event, make a new wl_registry and bind the wl_seat whose name
+        test_seat gave (other seats announced there are ones the client knows). It lets the
+        client's own layer surfaces on such an output take that seat's input (see
+        create_virtual_output); the client must tell seats apart by wl_seat.name and use the
+        person's seat for everything else; a capability of that seat going away is no change of
+        the person's seat. After the output is removed, new registries no longer list its seat.
+        Only luneod may send it (others are ignored).
       </description>
       <arg name="on" type="uint"/>
     </request>

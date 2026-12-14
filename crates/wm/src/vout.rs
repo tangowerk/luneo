@@ -21,23 +21,35 @@
 //!   until they do, never drawn anywhere: a test window can't land on the person's screen. Its
 //!   global is disabled at once and destroyed `GLOBAL_GRACE` later (as udev's head_removed); its
 //!   test seat goes back to the pool.
-//! - Layer surfaces on a virtual output are refused (new_layer_surface only takes `screens`).
+//! - Layer surfaces (A-15): only the output's creator (luneod: its panel and toasts for tests on
+//!   a test monitor) may put layer surfaces on it; every other client's are closed at once. They
+//!   live in the output's own layer map (never in `screens`, so the person's seat, focus and
+//!   rendering never see them), are drawn in its captures (background and bottom below the
+//!   windows, top and overlay above), tick its frame clock like its windows, and take input only
+//!   from its test seat (tseat.rs). Without show_test_seats the creator can't see that seat: its
+//!   layer surfaces there are shown but get no input.
+//! - Claims (A-15): claims of processes that ended are dropped before a new one is counted
+//!   (a dead claimed process can't be anyone's ancestor any more: its children were reparented),
+//!   and a v12 client gets claim_done for every claim_process.
 
 use std::time::Duration;
 
 use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
 use smithay::backend::renderer::element::AsRenderElements;
 use smithay::backend::renderer::gles::GlesRenderer;
-use smithay::desktop::Window;
+use smithay::desktop::{LayerSurface, Window, WindowSurfaceType, layer_map_for_output};
 use smithay::input::Seat;
 use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::DisplayHandle;
 use smithay::reexports::wayland_server::backend::{GlobalId, ObjectId};
+use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Physical, Point, Transform};
+use smithay::backend::renderer::utils::with_renderer_surface_state;
 use smithay::wayland::compositor::with_states;
+use smithay::wayland::shell::wlr_layer::{KeyboardInteractivity, Layer, LayerSurface as WlrLayerSurface};
 use smithay::wayland::shell::xdg::XdgToplevelSurfaceData;
 
 use crate::state::Wm;
@@ -63,7 +75,7 @@ pub struct VOut {
     /// New toplevels of claimed processes with this app_id go here (empty: any app_id).
     app_id: String,
     /// Claimed processes: pid and start time (/proc stat field 22).
-    claims: Vec<(i32, u64)>,
+    claims: Vec<Claim>,
     pub windows: Vec<Window>,
     /// Its test seat (A-14, tseat.rs; None when seat names can't be read).
     pub seat: Option<smithay::input::Seat<Wm>>,
@@ -73,6 +85,10 @@ pub struct VOut {
     pub seat_id: u64,
     /// Where its test pointer is (output-local logical px).
     pub pointer: Point<f64, Logical>,
+    /// Its layer surfaces that have a buffer, in the order they were mapped (layers.rs).
+    pub mapped_layers: Vec<WlSurface>,
+    /// Its mapped top/overlay layer surfaces that want the keyboard (tseat::refocus).
+    pub focusable_layers: Vec<WlSurface>,
 }
 
 #[derive(Default)]
@@ -184,7 +200,16 @@ pub fn scale_of(fixed: f64) -> f64 {
 }
 
 /// create_virtual_output from `owner` (luneod, or any client in a debug test guest).
-pub fn create(wm: &mut Wm, owner: ObjectId, name: &str, width: i32, height: i32, scale: f64, app_id: &str) {
+pub fn create(
+    wm: &mut Wm,
+    res: &crate::proto::server::luneo_wm_v1::LuneoWmV1,
+    name: &str,
+    width: i32,
+    height: i32,
+    scale: f64,
+    app_id: &str,
+) {
+    let owner = res.id();
     let taken = wm.screens.iter().any(|s| s.output.name() == name)
         || wm.outputs.known.iter().any(|k| k.name == name)
         || wm.vouts.outs.iter().any(|v| v.output.name() == name);
@@ -206,6 +231,16 @@ pub fn create(wm: &mut Wm, owner: ObjectId, name: &str, width: i32, height: i32,
         eprintln!("luneo-wm: virtual output {name}: no free test seat (no input there)");
     }
     let seat_id = taken_seat.as_ref().map(|t| t.0);
+    // show_test_seats (A-15): its client may see the seat too. The global exists already (pool),
+    // so only a registry the client makes from now on lists it.
+    let show = seat_id.is_some() && wm.proto.clients.iter().any(|c| c.res == *res && c.show_seats);
+    if show
+        && let Some(id) = seat_id
+        && let Some(c) = res.client()
+        && let Some(data) = c.get_data::<crate::state::ClientState>()
+    {
+        data.shown_seats.lock().unwrap().push(id);
+    }
     let seat = taken_seat.map(|(_, mut seat)| {
         crate::input::add_keyboard(&mut seat, &wm.conf.cur.input);
         seat.add_pointer();
@@ -222,8 +257,13 @@ pub fn create(wm: &mut Wm, owner: ObjectId, name: &str, width: i32, height: i32,
         seat,
         seat_id: seat_id.unwrap_or(0),
         pointer: Point::default(),
+        mapped_layers: Vec::new(),
+        focusable_layers: Vec::new(),
     });
     crate::screens::advertise(wm);
+    if show && res.version() >= 12 && let Some(id) = seat_id {
+        res.test_seat(name.to_string(), crate::tseat::seat_name_for(id));
+    }
 }
 
 /// remove_virtual_output: only its creator may.
@@ -236,50 +276,116 @@ pub fn remove(wm: &mut Wm, owner: &ObjectId, name: &str) {
 }
 
 /// claim_process: windows of `pid` and its descendants go to virtual output `name` (its creator's).
-pub fn claim_process(wm: &mut Wm, owner: &ObjectId, name: &str, pid: i32) {
+/// `client_pid`: the claiming client's process. False when refused (claim_done, v12).
+pub fn claim_process(wm: &mut Wm, owner: &ObjectId, client_pid: i32, name: &str, pid: i32) -> bool {
     let Some(v) = wm.vouts.outs.iter_mut().find(|v| v.output.name() == name && v.owner == *owner) else {
         eprintln!("luneo-wm: claim_process: no virtual output {name:?} of this client; ignored");
-        return;
+        return false;
     };
-    let Some((_, start)) = (pid > 0).then(|| proc_stat(pid)).flatten() else {
-        eprintln!("luneo-wm: claim_process {name}: no process {pid}; ignored");
-        return;
+    // Not init, not luneo-wm itself (every program it starts would follow).
+    let usable = pid > 1 && pid as u32 != std::process::id();
+    let Some(st) = usable.then(|| proc_stat(pid)).flatten() else {
+        eprintln!("luneo-wm: claim_process {name}: no process {pid} to claim; ignored");
+        return false;
     };
-    if v.claims.len() >= MAX_CLAIMS {
-        eprintln!("luneo-wm: claim_process {name}: {MAX_CLAIMS} claims already; ignored");
-        return;
+    // A session leader (a program started with setsid) takes its whole session along: what it
+    // forks into the background (reparented to init before its window comes) stays claimed. Never
+    // the claiming client's own session (luneod's would take every program it starts).
+    let session = st.sid == pid && pid != client_pid;
+    let claim = Claim { pid, start: st.start, session };
+    match add_claim(&mut v.claims, claim, |p| proc_stat(p).map(|s| s.start), session_has_members) {
+        Ok(()) => {
+            let what = if session { "its session" } else { "its children" };
+            eprintln!("luneo-wm: virtual output {name} takes windows of process {pid} and {what}");
+            true
+        }
+        Err(()) => {
+            eprintln!("luneo-wm: claim_process {name}: {MAX_CLAIMS} live claims already; ignored");
+            false
+        }
     }
-    if !v.claims.contains(&(pid, start)) {
-        v.claims.push((pid, start));
-    }
-    eprintln!("luneo-wm: virtual output {name} takes windows of process {pid} and its children");
 }
 
-/// Parent pid and start time from a /proc/<pid>/stat line (the name may hold spaces and parens).
-pub fn parse_stat(stat: &str) -> Option<(i32, u64)> {
+/// A claimed process (A-13 review, A-15).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Claim {
+    pub pid: i32,
+    /// Its start time (/proc stat field 22): a pid reused later is another process.
+    pub start: u64,
+    /// It led its own session when claimed: every process of that session started since counts.
+    pub session: bool,
+}
+
+/// Adds a claim after dropping those that can't match any more: the process ended (`start_of`
+/// gives a running process's start time; another one: the pid was reused) and, for a session
+/// claim, no process is left in its session (`session_alive`). Err past MAX_CLAIMS.
+fn add_claim(
+    claims: &mut Vec<Claim>,
+    claim: Claim,
+    start_of: impl Fn(i32) -> Option<u64>,
+    session_alive: impl Fn(i32) -> bool,
+) -> Result<(), ()> {
+    claims.retain(|c| start_of(c.pid) == Some(c.start) || c.session && session_alive(c.pid));
+    if let Some(c) = claims.iter_mut().find(|c| c.pid == claim.pid && c.start == claim.start) {
+        c.session |= claim.session;
+        return Ok(());
+    }
+    if claims.len() >= MAX_CLAIMS {
+        return Err(());
+    }
+    claims.push(claim);
+    Ok(())
+}
+
+/// What luneo-wm reads from /proc/<pid>/stat.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stat {
+    pub ppid: i32,
+    pub sid: i32,
+    pub start: u64,
+}
+
+/// Parent pid, session id and start time from a /proc/<pid>/stat line (the name may hold
+/// spaces and parens).
+pub fn parse_stat(stat: &str) -> Option<Stat> {
     let rest = &stat[stat.rfind(')')? + 1..];
     let f: Vec<&str> = rest.split_whitespace().collect();
-    // f[0] is field 3 (state): ppid is field 4, starttime field 22.
-    Some((f.get(1)?.parse().ok()?, f.get(19)?.parse().ok()?))
+    // f[0] is field 3 (state): ppid is field 4, session field 6, starttime field 22.
+    Some(Stat { ppid: f.get(1)?.parse().ok()?, sid: f.get(3)?.parse().ok()?, start: f.get(19)?.parse().ok()? })
 }
 
-fn proc_stat(pid: i32) -> Option<(i32, u64)> {
+fn proc_stat(pid: i32) -> Option<Stat> {
     parse_stat(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
 }
 
-/// Whether `pid` is one of `claims` or descends from one (parent chain, at most 64 steps).
-/// `stat` gives a process's parent and start time.
-pub fn descends(pid: i32, claims: &[(i32, u64)], stat: impl Fn(i32) -> Option<(i32, u64)>) -> bool {
+/// Whether any process is in session `sid` (a /proc scan: only when a claim is added).
+fn session_has_members(sid: i32) -> bool {
+    let Ok(dir) = std::fs::read_dir("/proc") else { return false };
+    dir.flatten()
+        .filter_map(|e| e.file_name().to_str().and_then(|n| n.parse::<i32>().ok()))
+        .any(|p| proc_stat(p).is_some_and(|s| s.sid == sid))
+}
+
+/// Whether `pid` is claimed: one of `claims` or a descendant of one (parent chain, at most 64
+/// steps), or in the session of a session claim and started after its leader.
+pub fn descends(pid: i32, claims: &[Claim], stat: impl Fn(i32) -> Option<Stat>) -> bool {
+    if pid <= 1 {
+        return false;
+    }
+    let Some(me) = stat(pid) else { return false };
+    if claims.iter().any(|c| c.session && c.pid == me.sid && me.start >= c.start) {
+        return true;
+    }
     let mut p = pid;
     for _ in 0..64 {
         if p <= 1 {
             return false;
         }
-        let Some((ppid, start)) = stat(p) else { return false };
-        if claims.contains(&(p, start)) {
+        let Some(s) = stat(p) else { return false };
+        if claims.iter().any(|c| c.pid == p && c.start == s.start) {
             return true;
         }
-        p = ppid;
+        p = s.ppid;
     }
     false
 }
@@ -300,10 +406,16 @@ pub fn claimed_by(wm: &Wm, pid: i32) -> Option<(u64, String)> {
 }
 
 /// The client (its luneo_wm_v1) went away: its virtual outputs go with it.
+/// Removed at the next idle moment: this runs inside the client's destruction, where a focus
+/// change (keyboard leave, pointer leave) to its own layer surfaces would name objects of a
+/// client the backend no longer knows (wayland-backend panics: A-15 guest check).
 pub fn client_gone(wm: &mut Wm, owner: &ObjectId) {
-    while let Some(i) = wm.vouts.outs.iter().position(|v| v.owner == *owner) {
-        drop_at(wm, i);
-    }
+    let owner = owner.clone();
+    wm.handle.insert_idle(move |wm| {
+        while let Some(i) = wm.vouts.outs.iter().position(|v| v.owner == owner) {
+            drop_at(wm, i);
+        }
+    });
 }
 
 fn drop_at(wm: &mut Wm, i: usize) {
@@ -315,6 +427,18 @@ fn drop_at(wm: &mut Wm, i: usize) {
             t.send_close();
         }
         wm.vouts.orphans.push(w);
+    }
+    // Its layer surfaces (luneod's) are closed; luneod makes new ones where it wants them.
+    let layers: Vec<LayerSurface> = layer_map_for_output(&v.output).layers().cloned().collect();
+    for l in layers {
+        layer_map_for_output(&v.output).unmap_layer(&l);
+        l.layer_surface().send_close();
+    }
+    // Its creator no longer gets its seat shown in new registries.
+    if let Some(c) = wm.proto.clients.iter().find(|c| c.res.id() == v.owner).and_then(|c| c.res.client())
+        && let Some(data) = c.get_data::<crate::state::ClientState>()
+    {
+        data.shown_seats.lock().unwrap().retain(|id| *id != v.seat_id);
     }
     if let Some(mut seat) = v.seat.take() {
         crate::tseat::release(wm, &seat);
@@ -382,7 +506,7 @@ pub fn claim(wm: &mut Wm, window: &Window) -> bool {
     true
 }
 
-/// The virtual output a window surface (or a popup of one) lives on.
+/// The virtual output a window or layer surface (or a popup of one) lives on.
 pub fn output_of_surface(wm: &Wm, surface: &WlSurface) -> Option<Output> {
     let root = tree_root(wm, surface);
     wm.vouts
@@ -390,6 +514,149 @@ pub fn output_of_surface(wm: &Wm, surface: &WlSurface) -> Option<Output> {
         .iter()
         .find(|v| v.windows.iter().any(|w| w.toplevel().is_some_and(|t| *t.wl_surface() == root)))
         .map(|v| v.output.clone())
+        .or_else(|| layer_index(wm, &root).map(|i| wm.vouts.outs[i].output.clone()))
+}
+
+/// The virtual output (index) whose layer map holds layer surface `surface`.
+pub fn layer_index(wm: &Wm, surface: &WlSurface) -> Option<usize> {
+    wm.vouts.outs.iter().position(|v| {
+        layer_map_for_output(&v.output).layer_for_surface(surface, WindowSurfaceType::TOPLEVEL).is_some()
+    })
+}
+
+/// Where layer surface `root` of a virtual output sits there (output-local logical px).
+pub fn layer_loc(wm: &Wm, root: &WlSurface) -> Option<Point<i32, Logical>> {
+    let i = layer_index(wm, root)?;
+    let map = layer_map_for_output(&wm.vouts.outs[i].output);
+    let l = map.layer_for_surface(root, WindowSurfaceType::TOPLEVEL)?;
+    map.layer_geometry(l).map(|g| g.loc)
+}
+
+/// A new layer surface asking for `output`: when it is a virtual output, it is mapped there if
+/// its client created the output, else closed. False when `output` is no virtual output.
+pub fn new_layer(wm: &mut Wm, output: &Output, surface: WlrLayerSurface, namespace: String) -> bool {
+    let Some(i) = wm.vouts.outs.iter().position(|v| &v.output == output) else { return false };
+    let owner = wm.proto.clients.iter().find(|c| c.res.id() == wm.vouts.outs[i].owner).and_then(|c| c.res.client());
+    if owner.is_none() || owner != surface.wl_surface().client() {
+        eprintln!("luneo-wm: layer surface {namespace:?} on virtual output {}: not its creator's; closed", output.name());
+        surface.send_close();
+        return true;
+    }
+    let wl = surface.wl_surface().clone();
+    if let Err(e) = layer_map_for_output(output).map_layer(&LayerSurface::new(surface, namespace)) {
+        eprintln!("luneo-wm: layer surface refused: {e}");
+        return true;
+    }
+    wm.send_scale(&wl);
+    true
+}
+
+fn has_buffer(surface: &WlSurface) -> bool {
+    with_renderer_surface_state(surface, |s| s.buffer().is_some()).unwrap_or(false)
+}
+
+/// A commit of one of a virtual output's layer surfaces: its configure, the map order, the test
+/// keyboard, a frame tick. False when it is none of theirs.
+pub fn layer_commit(wm: &mut Wm, surface: &WlSurface) -> bool {
+    let Some(i) = layer_index(wm, surface) else { return false };
+    {
+        let output = wm.vouts.outs[i].output.clone();
+        let mut map = layer_map_for_output(&output);
+        let Some(layer) = map.layer_for_surface(surface, WindowSurfaceType::TOPLEVEL).cloned() else { return false };
+        let initial_sent = with_states(surface, |states| {
+            states
+                .data_map
+                .get::<smithay::wayland::shell::wlr_layer::LayerSurfaceData>()
+                .map(|d| d.lock().unwrap().initial_configure_sent)
+        }) == Some(true);
+        map.arrange();
+        let mapped = &mut wm.vouts.outs[i].mapped_layers;
+        // As state.rs layer_commit: a bufferless commit asks for a configure (first, or after a
+        // null buffer unmapped it).
+        if has_buffer(surface) {
+            if !mapped.contains(surface) {
+                mapped.push(surface.clone());
+            }
+        } else {
+            if !initial_sent || !mapped.contains(surface) {
+                layer.layer_surface().send_configure();
+            }
+            mapped.retain(|s| s != surface);
+        }
+    }
+    crate::tseat::refocus(wm, i);
+    tick_soon(wm);
+    true
+}
+
+/// One of a virtual output's layer surfaces went away. False when it is none of theirs.
+pub fn layer_destroyed(wm: &mut Wm, surface: &WlrLayerSurface) -> bool {
+    let wl = surface.wl_surface();
+    let Some(i) = layer_index(wm, wl) else { return false };
+    {
+        let mut map = layer_map_for_output(&wm.vouts.outs[i].output);
+        let found = map.layers().find(|l| l.layer_surface() == surface).cloned();
+        if let Some(l) = found {
+            map.unmap_layer(&l);
+        }
+    }
+    let v = &mut wm.vouts.outs[i];
+    v.mapped_layers.retain(|s| s != wl);
+    v.focusable_layers.retain(|s| s != wl);
+    // Later, as in client_gone: this may run inside its client's destruction.
+    let output = v.output.clone();
+    wm.handle.insert_idle(move |wm| {
+        if let Some(i) = wm.vouts.outs.iter().position(|v| v.output == output) {
+            crate::tseat::refocus(wm, i);
+        }
+    });
+    tick_soon(wm);
+    true
+}
+
+/// Mapped layer surfaces of output `i` on `layer`, back to front (layers.rs order).
+pub fn layers_on(wm: &Wm, i: usize, layer: Layer) -> Vec<LayerSurface> {
+    let v = &wm.vouts.outs[i];
+    let map = layer_map_for_output(&v.output);
+    crate::layers::stack(&map, layer, &v.mapped_layers).into_iter().filter(|l| has_buffer(l.wl_surface())).collect()
+}
+
+/// Output `i`'s mapped top/overlay layer surfaces that want the keyboard, first choice first
+/// (overlay before top, the one mapped last first), and whether that first one is exclusive.
+pub fn layers_wanting_keyboard(wm: &Wm, i: usize) -> Vec<(WlSurface, bool)> {
+    let mut out = Vec::new();
+    for layer in [Layer::Overlay, Layer::Top] {
+        for l in layers_on(wm, i, layer).iter().rev() {
+            match l.cached_state().keyboard_interactivity {
+                KeyboardInteractivity::None => {}
+                k => out.push((l.wl_surface().clone(), k == KeyboardInteractivity::Exclusive)),
+            }
+        }
+    }
+    out
+}
+
+/// The surface under `p` (output-local logical px) among output `i`'s layer surfaces on
+/// `layers`, front to back, and its origin there.
+pub fn layer_surface_under(
+    wm: &Wm,
+    i: usize,
+    layers: &[Layer],
+    p: Point<f64, Logical>,
+) -> Option<(WlSurface, Point<f64, Logical>, WlSurface)> {
+    let v = &wm.vouts.outs[i];
+    let map = layer_map_for_output(&v.output);
+    for &layer in layers {
+        let Some(l) = crate::layers::under(&map, layer, p, &v.mapped_layers) else { continue };
+        if !has_buffer(l.wl_surface()) {
+            continue;
+        }
+        let Some(geo) = map.layer_geometry(&l) else { continue };
+        if let Some((s, at)) = l.surface_under(p - geo.loc.to_f64(), WindowSurfaceType::ALL) {
+            return Some((s, (at + geo.loc).to_f64(), l.wl_surface().clone()));
+        }
+    }
+    None
 }
 
 /// A popup's toplevel surface (through nested popups); any other surface itself.
@@ -417,10 +684,12 @@ pub fn committed(wm: &mut Wm, root: &WlSurface) {
     }
 }
 
-/// Whether a root surface is a window of a virtual output (or an orphan of a removed one).
+/// Whether a root surface is a window or layer surface of a virtual output (or an orphan of a
+/// removed one).
 pub fn owns(wm: &Wm, root: &WlSurface) -> bool {
     let is = |w: &Window| w.toplevel().is_some_and(|t| t.wl_surface() == root);
     wm.vouts.outs.iter().flat_map(|v| v.windows.iter()).chain(wm.vouts.orphans.iter()).any(is)
+        || layer_index(wm, root).is_some()
 }
 
 /// A toplevel went away: true when it was one of ours (or an orphan).
@@ -451,6 +720,9 @@ fn tick_soon(wm: &mut Wm) {
             for w in &v.windows {
                 w.send_frame(o, now, None, |_, _| Some(o.clone()));
             }
+            for l in layer_map_for_output(o).layers() {
+                l.send_frame(o, now, None, |_, _| Some(o.clone()));
+            }
         }
         // Captures waiting for a change of a virtual output get it now.
         crate::capture::rendered(wm);
@@ -468,9 +740,26 @@ pub fn by_name(wm: &Wm, name: &str) -> Option<Output> {
 
 /// What a capture of virtual output `output` shows, front to back, in physical px of the output.
 pub fn elements(wm: &Wm, renderer: &mut GlesRenderer, output: &Output) -> Vec<crate::udev::DrmElement> {
-    let Some(v) = wm.vouts.outs.iter().find(|v| &v.output == output) else { return Vec::new() };
+    let Some(i) = wm.vouts.outs.iter().position(|v| &v.output == output) else { return Vec::new() };
+    let v = &wm.vouts.outs[i];
     let scale = output.current_scale().fractional_scale();
     let mut out = Vec::new();
+    let layer_elements = |renderer: &mut GlesRenderer, out: &mut Vec<crate::udev::DrmElement>, which: &[Layer]| {
+        for &layer in which {
+            let ls = layers_on(wm, i, layer);
+            let map = layer_map_for_output(output);
+            for l in ls.iter().rev() {
+                let Some(geo) = map.layer_geometry(l) else { continue };
+                let at = geo.loc.to_physical_precise_round(scale);
+                out.extend(
+                    l.render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(renderer, at, scale.into(), 1.0)
+                        .into_iter()
+                        .map(|e| crate::udev::DrmElement::from(crate::backend::MapElement::from(e))),
+                );
+            }
+        }
+    };
+    layer_elements(renderer, &mut out, &[Layer::Overlay, Layer::Top]);
     for w in v.windows.iter().rev() {
         let at: Point<i32, Physical> =
             (Point::<f64, Logical>::default() - w.geometry().loc.to_f64()).to_physical(scale).to_i32_round();
@@ -480,6 +769,7 @@ pub fn elements(wm: &Wm, renderer: &mut GlesRenderer, output: &Output) -> Vec<cr
                 .map(|e| crate::udev::DrmElement::from(crate::backend::MapElement::from(e))),
         );
     }
+    layer_elements(renderer, &mut out, &[Layer::Bottom, Layer::Background]);
     out
 }
 
@@ -514,28 +804,80 @@ mod tests {
 
     #[test]
     fn stat_lines() {
-        let line = "1234 (we ird) name) S 77 1234 1234 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 98765 1000 10";
-        assert_eq!(parse_stat(line), Some((77, 98765)));
+        let line = "1234 (we ird) name) S 77 1234 1200 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 98765 1000 10";
+        assert_eq!(parse_stat(line), Some(Stat { ppid: 77, sid: 1200, start: 98765 }));
         assert_eq!(parse_stat("garbage"), None);
+    }
+
+    fn st(ppid: i32, sid: i32, start: u64) -> Option<Stat> {
+        Some(Stat { ppid, sid, start })
     }
 
     #[test]
     fn claims_reach_descendants_only() {
-        // 10 (start 5) → 20 → 30; 40 is elsewhere (parent 1).
+        // 10 (start 5) → 20 → 30; 40 is elsewhere (parent 1). All in session 3.
         let tree = |p: i32| match p {
-            10 => Some((1, 5)),
-            20 => Some((10, 6)),
-            30 => Some((20, 7)),
-            40 => Some((1, 8)),
+            10 => st(1, 3, 5),
+            20 => st(10, 3, 6),
+            30 => st(20, 3, 7),
+            40 => st(1, 3, 8),
             _ => None,
         };
-        let claims = [(10, 5)];
+        let claims = [Claim { pid: 10, start: 5, session: false }];
         assert!(descends(10, &claims, tree));
         assert!(descends(30, &claims, tree));
         assert!(!descends(40, &claims, tree));
         // pid 10 reused by another process (other start time): not claimed.
-        assert!(!descends(30, &[(10, 4)], tree));
+        assert!(!descends(30, &[Claim { pid: 10, start: 4, session: false }], tree));
         assert!(!descends(1, &claims, tree));
+    }
+
+    /// A program that forks into the background: its leader exits, the child is reparented to
+    /// init before its window comes. A session claim still covers it (A-15).
+    #[test]
+    fn session_claims_cover_reparented_children() {
+        // Leader 10 (session 10, start 5) is gone; 20 (start 6) now has parent 1, session 10.
+        // 30 is another session's; 40 in session 10 but older than the claim (can't happen for a
+        // real session, a reused number would): not claimed.
+        let tree = |p: i32| match p {
+            20 => st(1, 10, 6),
+            30 => st(1, 7, 9),
+            40 => st(1, 10, 2),
+            _ => None,
+        };
+        let session = [Claim { pid: 10, start: 5, session: true }];
+        assert!(descends(20, &session, tree));
+        assert!(!descends(30, &session, tree));
+        assert!(!descends(40, &session, tree));
+        // The same without the session: the background child escapes.
+        assert!(!descends(20, &[Claim { pid: 10, start: 5, session: false }], tree));
+    }
+
+    /// Claims of ended processes make room; a pid reused by another process isn't the claim; a
+    /// session claim stays while its session has processes.
+    #[test]
+    fn dead_claims_are_dropped() {
+        let c = |pid, session| Claim { pid, start: 1, session };
+        let mut claims = Vec::new();
+        // 16 programs, all running.
+        for p in 0..MAX_CLAIMS as i32 {
+            assert!(add_claim(&mut claims, c(100 + p, false), |_| Some(1), |_| false).is_ok());
+        }
+        assert_eq!(claims.len(), MAX_CLAIMS);
+        // While they run, a 17th is refused.
+        assert!(add_claim(&mut claims, c(500, false), |_| Some(1), |_| false).is_err());
+        // All ended (pid 100 now another process, start 9): room again.
+        assert!(add_claim(&mut claims, c(500, false), |p| (p == 100).then_some(9), |_| false).is_ok());
+        assert_eq!(claims, [c(500, false)]);
+        // The same claim again: still one.
+        assert!(add_claim(&mut claims, c(500, false), |_| Some(1), |_| false).is_ok());
+        assert_eq!(claims.len(), 1);
+        // A session claim whose leader ended stays while its session has processes.
+        let mut claims = vec![c(600, true)];
+        assert!(add_claim(&mut claims, c(700, false), |p| (p == 700).then_some(1), |s| s == 600).is_ok());
+        assert_eq!(claims, [c(600, true), c(700, false)]);
+        assert!(add_claim(&mut claims, c(800, false), |p| (p == 800).then_some(1), |_| false).is_ok());
+        assert_eq!(claims, [c(800, false)]);
     }
 
     #[test]

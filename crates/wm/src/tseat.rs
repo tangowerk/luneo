@@ -41,6 +41,7 @@ use smithay::reexports::wayland_server::Client;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, SERIAL_COUNTER};
 use smithay::wayland::seat::SeatGlobalData;
+use smithay::wayland::shell::wlr_layer::Layer;
 
 use crate::state::{ClientState, Wm};
 
@@ -91,20 +92,21 @@ pub fn seat_name_for(id: u64) -> String {
 
 /// Whether `client` sees the seat global `data` (state.rs's GlobalDispatch for wl_seat).
 pub fn can_view(client: &Client, data: &SeatGlobalData<Wm>) -> bool {
-    let tag = client.get_data::<ClientState>().and_then(|c| c.vout.get().copied());
-    visible(tag, seat_name(data).as_deref())
+    let Some(state) = client.get_data::<ClientState>() else { return visible(None, &[], seat_name(data).as_deref()) };
+    let shown = state.shown_seats.lock().unwrap().clone();
+    visible(state.vout.get().copied(), &shown, seat_name(data).as_deref())
 }
 
-/// The rule: a test client sees its output's seat only, everyone else the person's only. A seat
-/// whose name can't be read counts as the person's; another name that isn't a test seat's is
-/// shown to nobody.
-fn visible(client_seat: Option<u64>, seat: Option<&str>) -> bool {
+/// The rule: a test client sees its output's seat only, everyone else the person's, plus the
+/// seats of virtual outputs it created with show_test_seats (`shown`, A-15). A seat whose name
+/// can't be read counts as the person's; another name that isn't a test seat's is shown to nobody.
+fn visible(client_seat: Option<u64>, shown: &[u64], seat: Option<&str>) -> bool {
     match seat {
         None => client_seat.is_none(),
         Some(MAIN) => client_seat.is_none(),
         Some(name) => {
             let id = name.strip_prefix(PREFIX).and_then(|n| n.parse::<u64>().ok());
-            id.is_some() && id == client_seat
+            id.is_some() && (id == client_seat || client_seat.is_none() && id.is_some_and(|id| shown.contains(&id)))
         }
     }
 }
@@ -128,9 +130,20 @@ pub fn keyboard(wm: &Wm, name: &str) -> Option<KeyboardHandle<Wm>> {
     wm.vouts.outs.iter().find(|v| v.output.name() == name)?.seat.as_ref()?.get_keyboard()
 }
 
-/// The surface under `p` (output-local logical px) and its origin there: windows front to back,
-/// popups included. A window's geometry starts at the output's top-left (vout::elements).
+/// The surface under `p` (output-local logical px) and its origin there, front to back: overlay
+/// and top layer surfaces, windows, bottom and background layer surfaces (A-15), popups
+/// included. A window's geometry starts at the output's top-left (vout::elements).
 fn under(wm: &Wm, i: usize, p: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
+    if let Some((s, at, _)) = crate::vout::layer_surface_under(wm, i, &[Layer::Overlay, Layer::Top], p) {
+        return Some((s, at));
+    }
+    if let Some((s, at)) = window_under(wm, i, p) {
+        return Some((s, at));
+    }
+    crate::vout::layer_surface_under(wm, i, &[Layer::Bottom, Layer::Background], p).map(|(s, at, _)| (s, at))
+}
+
+fn window_under(wm: &Wm, i: usize, p: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
     for w in wm.vouts.outs[i].windows.iter().rev() {
         let loc = Point::<i32, Logical>::default() - w.geometry().loc;
         if let Some((s, at)) = w.surface_under(p - loc.to_f64(), WindowSurfaceType::ALL) {
@@ -138,6 +151,24 @@ fn under(wm: &Wm, i: usize, p: Point<f64, Logical>) -> Option<(WlSurface, Point<
         }
     }
     None
+}
+
+/// What a press at `p` gives the test keyboard to: a top/overlay layer surface under it that
+/// wants the keyboard, else the window under it. None while an exclusive layer surface holds it,
+/// or when nothing there takes the keyboard.
+fn press_target(wm: &Wm, i: usize, p: Point<f64, Logical>) -> Option<WlSurface> {
+    let wanting = crate::vout::layers_wanting_keyboard(wm, i);
+    if wanting.iter().any(|(_, exclusive)| *exclusive) {
+        return None;
+    }
+    if let Some((_, _, root)) = crate::vout::layer_surface_under(wm, i, &[Layer::Overlay, Layer::Top], p) {
+        return wanting.iter().any(|(s, _)| *s == root).then_some(root);
+    }
+    let hit = wm.vouts.outs[i].windows.iter().rev().find(|w| {
+        let loc = Point::<i32, Logical>::default() - w.geometry().loc;
+        w.surface_under(p - loc.to_f64(), WindowSurfaceType::ALL).is_some()
+    });
+    hit.and_then(|w| w.toplevel()).map(|t| t.wl_surface().clone())
 }
 
 /// Moves the test pointer of `output` to a fraction of its size (absolute motion).
@@ -174,12 +205,7 @@ pub fn button(wm: &mut Wm, output: &Output, button: u32, state: ButtonState, tim
         && let Some(keyboard) = seat.get_keyboard()
         && !keyboard.is_grabbed()
     {
-        let p = wm.vouts.outs[i].pointer;
-        let hit = wm.vouts.outs[i].windows.iter().rev().find(|w| {
-            let loc = Point::<i32, Logical>::default() - w.geometry().loc;
-            w.surface_under(p - loc.to_f64(), WindowSurfaceType::ALL).is_some()
-        });
-        if let Some(t) = hit.and_then(|w| w.toplevel()).map(|t| t.wl_surface().clone())
+        if let Some(t) = press_target(wm, i, wm.vouts.outs[i].pointer)
             && keyboard.current_focus().as_ref() != Some(&t)
         {
             keyboard.set_focus(wm, Some(t), serial);
@@ -198,17 +224,29 @@ pub fn axis(wm: &mut Wm, output: &Output, frame: AxisFrame) {
     pointer.frame(wm);
 }
 
-/// The test keyboard of output `i` goes to its front window when it has none (a new window, the
-/// focused one closed).
+/// The test keyboard of output `i`, after its windows or layer surfaces changed: as the person's
+/// seat does it (state.rs layer_focus), an exclusive top/overlay layer surface keeps it and one
+/// that newly wants it gets it; otherwise the focused window or layer surface keeps it while it
+/// is there (and still wants it), else the front window gets it.
 pub fn refocus(wm: &mut Wm, i: usize) {
-    let v = &wm.vouts.outs[i];
+    let wanting = crate::vout::layers_wanting_keyboard(wm, i);
+    let v = &mut wm.vouts.outs[i];
     let Some(keyboard) = v.seat.as_ref().and_then(|s| s.get_keyboard()) else { return };
-    let alive = |s: &WlSurface| v.windows.iter().any(|w| w.toplevel().is_some_and(|t| t.wl_surface() == s));
-    if keyboard.current_focus().is_some_and(|s| alive(&s)) || keyboard.is_grabbed() {
+    let exclusive = wanting.iter().find(|(_, e)| *e).map(|(s, _)| s.clone());
+    let new = wanting.iter().find(|(s, _)| !v.focusable_layers.contains(s)).map(|(s, _)| s.clone());
+    v.focusable_layers = wanting.iter().map(|(s, _)| s.clone()).collect();
+    if keyboard.is_grabbed() {
         return;
     }
+    let focus = keyboard.current_focus();
+    let v = &wm.vouts.outs[i];
+    let window = |s: &WlSurface| v.windows.iter().any(|w| w.toplevel().is_some_and(|t| t.wl_surface() == s));
+    let keep = focus.clone().filter(|f| window(f) || wanting.iter().any(|(s, _)| s == f));
     let front = v.windows.last().and_then(|w| w.toplevel()).map(|t| t.wl_surface().clone());
-    keyboard.set_focus(wm, front, SERIAL_COUNTER.next_serial());
+    let target = exclusive.or(new).or(keep).or(front);
+    if target != focus {
+        keyboard.set_focus(wm, target, SERIAL_COUNTER.next_serial());
+    }
 }
 
 /// The output is going: its seat lets go of every surface.
@@ -263,19 +301,25 @@ mod tests {
     fn who_sees_which_seat() {
         let (a, b) = (seat_name_for(1), seat_name_for(2));
         // The person's apps (and luneod): the person's seat only.
-        assert!(visible(None, Some(MAIN)));
-        assert!(!visible(None, Some(&a)));
+        assert!(visible(None, &[], Some(MAIN)));
+        assert!(!visible(None, &[], Some(&a)));
         // A test app: its own output's seat only (by id: a later output of the same name is
         // another seat).
-        assert!(!visible(Some(1), Some(MAIN)));
-        assert!(visible(Some(1), Some(&a)));
-        assert!(!visible(Some(1), Some(&b)));
+        assert!(!visible(Some(1), &[], Some(MAIN)));
+        assert!(visible(Some(1), &[], Some(&a)));
+        assert!(!visible(Some(1), &[], Some(&b)));
         // Unreadable: as the person's seat, never shown to a test app.
-        assert!(visible(None, None));
-        assert!(!visible(Some(1), None));
+        assert!(visible(None, &[], None));
+        assert!(!visible(Some(1), &[], None));
         // Another name: nobody.
-        assert!(!visible(None, Some("seat1")));
-        assert!(!visible(Some(1), Some("seat1")));
-        assert!(!visible(Some(1), Some("luneo-test-seat-x")));
+        assert!(!visible(None, &[], Some("seat1")));
+        assert!(!visible(Some(1), &[], Some("seat1")));
+        assert!(!visible(Some(1), &[], Some("luneo-test-seat-x")));
+        // luneod with show_test_seats (A-15): the person's seat and the seats it was shown.
+        assert!(visible(None, &[1], Some(MAIN)));
+        assert!(visible(None, &[1], Some(&a)));
+        assert!(!visible(None, &[1], Some(&b)));
+        // A test client is never shown more than its own seat.
+        assert!(!visible(Some(2), &[1], Some(&a)));
     }
 }
