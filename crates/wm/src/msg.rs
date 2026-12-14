@@ -58,7 +58,7 @@ const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
   where                 where the pointer is (query_pointer): output, screen layout, world
   focus-quiet ID        focus as an agent (no flight when on screen, tokens stay good)
                         (minimize, geometry, where, focus-quiet: luneod's only, or any client in a
-                        debug test guest with LUNEO_WM_WINDOWS_ANY=1)
+                        debug test guest with its windows switch, scripts/wm-guest.sh)
 
 --wait: after the command, wait until the camera rests (max 3 s), then print the state.";
 
