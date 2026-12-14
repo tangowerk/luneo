@@ -180,6 +180,8 @@ pub struct Wm {
     /// Keys of pressed bindings flagged release: (keycode, client, binding id, input device id);
     /// their release sends bind_released (v5, hold-to-talk).
     pub held_binds: Vec<crate::input::Held>,
+    /// A focus_window_quiet runs (A-10): no flight to a window an output shows already.
+    pub quiet_focus: bool,
     /// Connected outputs for luneo_wm_v1 v6 and disable_output (A-08, outputs.rs).
     pub outputs: crate::outputs::Outputs,
 }
@@ -263,6 +265,7 @@ impl Wm {
             look: Default::default(),
             activation: smithay::wayland::xdg_activation::XdgActivationState::new::<Wm>(&dh),
             user_focus: None,
+            quiet_focus: false,
             outputs: Default::default(),
             dh,
         }
@@ -287,7 +290,8 @@ impl Wm {
         while let Some(parent) = get_parent(&root) {
             root = parent;
         }
-        self.space.elements().find(|w| w.toplevel().is_some_and(|t| *t.wl_surface() == root)).cloned()
+        // From `wins`, not the space: a minimized window isn't mapped (A-10).
+        self.wins.iter().map(|w| &w.window).find(|w| w.toplevel().is_some_and(|t| *t.wl_surface() == root)).cloned()
     }
 
     /// Every output's non-exclusive zone, in screen order: window sizes follow the smallest
@@ -304,6 +308,10 @@ impl Wm {
 
     /// Gives `window` the keyboard (and marks it activated), raising it.
     pub fn focus_window(&mut self, window: Option<Window>, serial: Serial) {
+        // A minimized window comes back first (A-10: focus_window, a valid activation).
+        if let Some(id) = window.as_ref().and_then(|w| self.win_by_window(w)).filter(|w| w.minimized).map(|w| w.id) {
+            self.set_minimized(id, 0);
+        }
         if let Some(w) = &window {
             self.space.raise_element(w, true);
         }
@@ -360,8 +368,9 @@ impl CompositorHandler for Wm {
             while let Some(parent) = get_parent(&root) {
                 root = parent;
             }
-            if let Some(window) = self.space.elements().find(|w| w.toplevel().is_some_and(|t| *t.wl_surface() == root)) {
-                window.on_commit();
+            // Minimized windows commit too (A-10): `wins`, not the space.
+            if let Some(w) = self.wins.iter().find(|w| w.window.toplevel().is_some_and(|t| *t.wl_surface() == root)) {
+                w.window.on_commit();
             }
         }
         if self.lock.is_lock_surface(surface) {
@@ -386,7 +395,8 @@ impl CompositorHandler for Wm {
 impl Wm {
     /// A new toplevel's first commit gets its initial configure.
     fn toplevel_commit(&mut self, surface: &WlSurface) {
-        let Some(window) = self.space.elements().find(|w| w.toplevel().is_some_and(|t| t.wl_surface() == surface)).cloned()
+        let Some(window) =
+            self.wins.iter().map(|w| &w.window).find(|w| w.toplevel().is_some_and(|t| t.wl_surface() == surface)).cloned()
         else {
             return;
         };
@@ -545,6 +555,7 @@ impl XdgShellHandler for Wm {
             want_fullscreen: false,
             maximized: false,
             urgent: false,
+            minimized: false,
             fs_at: None,
             before_fs: None,
             size: (0, 0),
@@ -664,6 +675,12 @@ impl XdgShellHandler for Wm {
         if !changed && surface.is_initial_configure_sent() {
             surface.send_configure();
         }
+    }
+
+    /// The client minimizes itself (A-10): as luneo_wm_v1 set_minimized.
+    fn minimize_request(&mut self, surface: ToplevelSurface) {
+        let Some(id) = self.wins.iter().find(|w| w.window.toplevel() == Some(&surface)).map(|w| w.id) else { return };
+        self.set_minimized(id, 1);
     }
 
     /// Fullscreen on the one output there is (W5 picks the output asked for).
@@ -957,7 +974,7 @@ impl Wm {
     /// After a scale change: every window and layer surface hears the new scale.
     pub fn send_scale_all(&self) {
         let mut surfaces: Vec<WlSurface> =
-            self.space.elements().filter_map(|w| w.toplevel().map(|t| t.wl_surface().clone())).collect();
+            self.wins.iter().filter_map(|w| w.window.toplevel().map(|t| t.wl_surface().clone())).collect();
         for s in &self.screens {
             surfaces.extend(layer_map_for_output(&s.output).layers().map(|l| l.wl_surface().clone()));
         }

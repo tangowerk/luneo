@@ -95,6 +95,17 @@ pub struct Float {
     pub rank: u64,
 }
 
+/// A minimized window (A-10): out of the layout, it keeps its island and what it left there.
+#[derive(Debug, Clone)]
+pub struct Hidden {
+    pub win: u32,
+    /// The cell it lay on (or a floating window's home cell).
+    pub home: Option<(i32, i32)>,
+    /// Floating: its top-left relative to the island's origin.
+    pub float_at: Option<(f64, f64)>,
+    pub rank: u64,
+}
+
 #[derive(Debug, Clone)]
 pub struct Island {
     pub id: u32,
@@ -114,6 +125,8 @@ pub struct Island {
     pub gaps: Gaps,
     /// Windows floating above the island.
     pub floats: Vec<Float>,
+    /// Minimized windows of the island (A-10): not laid out, not drawn.
+    pub hidden: Vec<Hidden>,
 }
 
 #[derive(Debug, Default)]
@@ -223,6 +236,10 @@ impl Island {
         self.floats.iter().find(|f| f.win == win)
     }
 
+    pub fn hidden(&self, win: u32) -> Option<&Hidden> {
+        self.hidden.iter().find(|h| h.win == win)
+    }
+
     /// The window's rectangle in the world.
     pub fn rect(&self, win: u32, dims: (i32, i32)) -> Option<Rect> {
         if self.grid {
@@ -315,9 +332,9 @@ impl Isles {
         self.islands.iter().position(|i| i.id == id)
     }
 
-    /// The island a window lies on (on a cell or floating above it).
+    /// The island a window lies on (on a cell or floating above it, or minimized there).
     pub fn island_of(&self, win: u32) -> Option<&Island> {
-        self.islands.iter().find(|i| i.cell(win).is_some() || i.float(win).is_some())
+        self.islands.iter().find(|i| i.cell(win).is_some() || i.float(win).is_some() || i.hidden(win).is_some())
     }
 
     /// A new island at the east end of the world. An empty name becomes `#<id>`.
@@ -336,6 +353,7 @@ impl Isles {
             view: self.view,
             gaps: self.gaps,
             floats: Vec::new(),
+            hidden: Vec::new(),
         });
         id
     }
@@ -366,14 +384,15 @@ impl Isles {
 
     /// Takes a window off its island. Returns the island's id when that left it empty (it is gone).
     pub fn remove(&mut self, win: u32) -> Option<u32> {
-        let i = self.islands.iter().position(|i| i.cell(win).is_some() || i.float(win).is_some())?;
+        let i = self.islands.iter().position(|i| i.cell(win).is_some() || i.float(win).is_some() || i.hidden(win).is_some())?;
         let isl = &mut self.islands[i];
         isl.cells.retain(|c| c.win != win);
         isl.floats.retain(|f| f.win != win);
+        isl.hidden.retain(|h| h.win != win);
         if isl.last == Some(win) {
             isl.last = None;
         }
-        if isl.cells.is_empty() && isl.floats.is_empty() {
+        if isl.cells.is_empty() && isl.floats.is_empty() && isl.hidden.is_empty() {
             return Some(self.islands.remove(i).id);
         }
         None
@@ -595,6 +614,49 @@ impl Isles {
         isl.cells.push(Cell { win, c, r, rank: f.rank });
     }
 
+    /// Minimizes a window (A-10): off its cell (or out of the floats), remembered for `unhide`.
+    /// Returns whether it was on an island.
+    pub fn hide(&mut self, win: u32) -> bool {
+        let Some(isl) = self.islands.iter_mut().find(|i| i.cell(win).is_some() || i.float(win).is_some()) else {
+            return false;
+        };
+        let h = if let Some(me) = isl.cells.iter().position(|c| c.win == win) {
+            let c = isl.cells.remove(me);
+            Hidden { win, home: Some((c.c, c.r)), float_at: None, rank: c.rank }
+        } else {
+            let me = isl.floats.iter().position(|f| f.win == win).expect("float");
+            let f = isl.floats.remove(me);
+            Hidden { win, home: f.home, float_at: Some(f.at), rank: f.rank }
+        };
+        if isl.last == Some(win) {
+            isl.last = None;
+        }
+        isl.hidden.push(h);
+        true
+    }
+
+    /// A minimized window back: on the cell it left when that is free (else the nearest free
+    /// one), or floating where it floated.
+    pub fn unhide(&mut self, win: u32) {
+        let dims = self.dims;
+        let Some(isl) = self.islands.iter_mut().find(|i| i.hidden(win).is_some()) else { return };
+        let h = isl.hidden.remove(isl.hidden.iter().position(|h| h.win == win).expect("hidden"));
+        if let Some(at) = h.float_at {
+            isl.floats.push(Float { win, at, home: h.home, rank: h.rank });
+            return;
+        }
+        let used = isl.used();
+        let (c, r) = match h.home {
+            Some(home) if !used.contains(&home) => home,
+            Some(home) => free_near(&used, home, dims),
+            None => match used.first().copied() {
+                Some(n) => free_near(&used, n, dims),
+                None => (0, 0),
+            },
+        };
+        isl.cells.push(Cell { win, c, r, rank: h.rank });
+    }
+
     /// Where a floating window's top-left lies in the world.
     pub fn float_at(&self, win: u32) -> Option<(f64, f64)> {
         let isl = self.island_of(win)?;
@@ -604,10 +666,17 @@ impl Isles {
 
     /// Moves a floating window's top-left to a world point.
     pub fn move_float(&mut self, win: u32, at: (f64, f64)) {
-        let Some(isl) = self.islands.iter_mut().find(|i| i.float(win).is_some()) else { return };
+        let Some(isl) = self.islands.iter_mut().find(|i| i.float(win).is_some() || i.hidden(win).is_some()) else {
+            return;
+        };
         let o = isl.origin;
+        let rel = (at.0 - o.0, at.1 - o.1);
         if let Some(f) = isl.floats.iter_mut().find(|f| f.win == win) {
-            f.at = (at.0 - o.0, at.1 - o.1);
+            f.at = rel;
+        }
+        // Minimized while floating: it comes back there.
+        if let Some(h) = isl.hidden.iter_mut().find(|h| h.win == win && h.float_at.is_some()) {
+            h.float_at = Some(rel);
         }
     }
 
@@ -929,5 +998,46 @@ mod tests {
         assert_ne!((c1.c, c1.r), taken);
         assert_eq!(s.remove(2), None);
         assert_eq!(s.remove(1), Some(a));
+    }
+
+    #[test]
+    fn a_minimized_window_keeps_its_island_and_comes_back_to_its_cell() {
+        let mut s = isles(3);
+        let a = s.islands[0].id;
+        let cell = s.islands[0].cell(2).unwrap().clone();
+        assert!(s.hide(2));
+        assert!(s.islands[0].cell(2).is_none());
+        assert!(s.rect(2).is_none(), "out of the layout");
+        assert_eq!(s.island_of(2).map(|i| i.id), Some(a));
+        s.unhide(2);
+        let back = s.islands[0].cell(2).unwrap();
+        assert_eq!((back.c, back.r, back.rank), (cell.c, cell.r, cell.rank));
+        // Its cell taken meanwhile: the nearest free one.
+        s.hide(2);
+        s.add(a, 4);
+        s.islands[0].hidden[0].home = s.islands[0].cell(4).map(|c| (c.c, c.r));
+        s.unhide(2);
+        let (c2, c4) = (s.islands[0].cell(2).unwrap(), s.islands[0].cell(4).unwrap());
+        assert_ne!((c2.c, c2.r), (c4.c, c4.r));
+    }
+
+    #[test]
+    fn minimized_alone_keeps_the_island_and_floats_back() {
+        let mut s = isles(1);
+        let a = s.islands[0].id;
+        s.float(1, (100.0, 50.0));
+        let at = s.float_at(1);
+        assert!(s.hide(1));
+        assert_eq!(s.islands.len(), 1, "an island with only minimized windows stays");
+        assert_eq!(s.islands[0].front(), None);
+        // Moved while minimized (set_window_geometry): it comes back there.
+        s.move_float(1, (300.0, 60.0));
+        s.unhide(1);
+        assert!(s.islands[0].float(1).is_some());
+        assert_ne!(s.float_at(1), at);
+        assert_eq!(s.float_at(1), Some((300.0, 60.0)));
+        s.hide(1);
+        assert_eq!(s.remove(1), Some(a));
+        assert!(!s.hide(9));
     }
 }

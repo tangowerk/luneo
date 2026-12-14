@@ -83,7 +83,7 @@ impl Proto {
         D: GlobalDispatch<LuneoWmV1, ()> + Dispatch<LuneoWmV1, ()> + 'static,
     {
         // Open to every client for now (tests use luneo-wm msg); limited to luneod with W5.
-        Proto { global: dh.create_global::<D, LuneoWmV1, ()>(6, ()), clients: Vec::new(), scheduled: false }
+        Proto { global: dh.create_global::<D, LuneoWmV1, ()>(7, ()), clients: Vec::new(), scheduled: false }
     }
 }
 
@@ -157,6 +157,39 @@ fn send_window(wm: &Wm, res: &LuneoWmV1, id: u32) {
     if res.version() >= 5 {
         res.window_urgent(id, w.urgent as u32);
     }
+    if res.version() >= 7 {
+        res.window_flags(id, window_flags(w));
+    }
+}
+
+/// window_flags bits (v7).
+pub const FLAG_FLOATING: u32 = 1;
+pub const FLAG_FULLSCREEN: u32 = 2;
+pub const FLAG_MAXIMIZED: u32 = 4;
+pub const FLAG_MINIMIZED: u32 = 8;
+
+fn window_flags(w: &crate::world::Win) -> u32 {
+    let mut f = 0;
+    for (on, bit) in [
+        (w.floating, FLAG_FLOATING),
+        (w.fullscreen, FLAG_FULLSCREEN),
+        (w.maximized, FLAG_MAXIMIZED),
+        (w.minimized, FLAG_MINIMIZED),
+    ] {
+        if on {
+            f |= bit;
+        }
+    }
+    f
+}
+
+/// query_pointer's answer, to the asking client only (v7): output, screen layout point, world point.
+fn send_pointer(wm: &Wm, res: &LuneoWmV1) {
+    let output = wm.output.as_ref().map(|o| o.name()).unwrap_or_default();
+    let p = crate::screens::pointer_global(wm);
+    let world = crate::map::to_world(wm, wm.pointer_screen);
+    res.pointer(output, p.x.round() as i32, p.y.round() as i32, world.x.round() as i32, world.y.round() as i32);
+    res.done();
 }
 
 fn send_place(wm: &Wm, res: &LuneoWmV1, id: u32) {
@@ -381,8 +414,27 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
             R::TestKey { mods, keysym, keycode } => {
                 crate::activation::by_user(wm, |wm| crate::input::test_key(wm, mods, keysym, keycode))
             }
-            // v7 (A-10): not yet (the global offers v6).
-            R::SetMinimized { .. } | R::SetWindowGeometry { .. } | R::QueryPointer | R::FocusWindowQuiet { .. } => {}
+            R::SetMinimized { window, state } => {
+                let id = if window == 0 { wm.focused.unwrap_or(0) } else { window };
+                wm.set_minimized(id, state);
+            }
+            R::SetWindowGeometry { window, x, y, width, height } => {
+                let id = if window == 0 { wm.focused.unwrap_or(0) } else { window };
+                let size = (width > 0 && height > 0).then_some((width, height));
+                wm.set_window_geometry(id, (x, y), size);
+            }
+            R::QueryPointer => send_pointer(wm, resource),
+            R::FocusWindowQuiet { window } => {
+                // An agent's focus: not the person's move (activation tokens stay good), and no
+                // flight to a window on screen.
+                wm.quiet_focus = true;
+                if wm.map.is_some() {
+                    crate::map::land(wm, Some(window));
+                } else {
+                    wm.focus_id(window);
+                }
+                wm.quiet_focus = false;
+            }
             R::Unbind { id } => {
                 if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {
                     c.binds.retain(|b| b.id != id);

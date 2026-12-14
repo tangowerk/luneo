@@ -31,6 +31,9 @@ pub struct Win {
     pub maximized: bool,
     /// Asked for the focus without a valid xdg-activation token (A-07); cleared when focused.
     pub urgent: bool,
+    /// Minimized (A-10): out of the layout and the space (not drawn, takes no input); its
+    /// island keeps what it left (`Isles::hide`).
+    pub minimized: bool,
     /// Where the camera looks at a fullscreen floating window (an island window uses its cell's).
     pub fs_at: Option<(f64, f64)>,
     /// Where and how big it was before it went fullscreen (world).
@@ -121,14 +124,14 @@ impl Wm {
         // Maximized means a grid tile: a window that floats or left the grid loses it.
         for i in 0..self.wins.len() {
             let w = &self.wins[i];
-            if w.maximized && w.placed && !self.may_maximize(w) {
+            if w.maximized && w.placed && !w.minimized && !self.may_maximize(w) {
                 let id = w.id;
                 self.wins[i].maximized = false;
                 self.windows_dirty.insert(id);
             }
         }
         for w in &self.wins {
-            if !w.placed || self.held == Some(w.id) {
+            if !w.placed || w.minimized || self.held == Some(w.id) {
                 continue;
             }
             let Some(toplevel) = w.window.toplevel() else { continue };
@@ -285,7 +288,7 @@ impl Wm {
         let maxed: Vec<Window> = self
             .wins
             .iter()
-            .filter(|w| w.maximized && w.placed && !w.fullscreen && !w.floating)
+            .filter(|w| w.maximized && w.placed && !w.minimized && !w.fullscreen && !w.floating)
             .map(|w| w.window.clone())
             .collect();
         for m in maxed {
@@ -304,7 +307,7 @@ impl Wm {
         let floats: Vec<Window> = self
             .wins
             .iter()
-            .filter(|w| w.floating && w.placed && !w.fullscreen && Some(w.id) != focused)
+            .filter(|w| w.floating && w.placed && !w.minimized && !w.fullscreen && Some(w.id) != focused)
             .map(|w| w.window.clone())
             .collect();
         for f in floats {
@@ -322,7 +325,7 @@ impl Wm {
 
     /// Floats a window above its island (1), puts it back on its cell (0) or toggles (2).
     pub fn set_floating(&mut self, id: u32, state: u32) {
-        let Some(w) = self.win(id).filter(|w| w.placed) else { return };
+        let Some(w) = self.win(id).filter(|w| w.placed && !w.minimized) else { return };
         let on = match state {
             0 => false,
             1 => true,
@@ -406,7 +409,7 @@ impl Wm {
     /// tiling area above the other tiles (Hyprland's fullscreen 1); elsewhere nothing changes.
     /// Returns whether the state changed (a configure with it is on its way then).
     pub fn set_maximized(&mut self, id: u32, state: u32) -> bool {
-        let Some(w) = self.win(id).filter(|w| w.placed) else { return false };
+        let Some(w) = self.win(id).filter(|w| w.placed && !w.minimized) else { return false };
         let on = match state {
             0 => false,
             1 => true,
@@ -421,6 +424,73 @@ impl Wm {
         self.windows_dirty.insert(id);
         self.relayout();
         true
+    }
+
+    /// Minimized on (1), off (0) or toggled (2) (A-10). Minimized, a window leaves the layout and
+    /// the space (not drawn, no input, no frame callbacks); its island keeps its cell or floating
+    /// place for it, and the focus moves on as if it had closed. Restored, it lies where it was,
+    /// without the focus (focus_window restores and focuses).
+    pub fn set_minimized(&mut self, id: u32, state: u32) {
+        let Some(w) = self.win(id).filter(|w| w.placed) else { return };
+        let on = match state {
+            0 => false,
+            1 => true,
+            _ => !w.minimized,
+        };
+        if w.minimized == on {
+            return;
+        }
+        crate::grab::cancel(self, Some(id));
+        let Some(w) = self.win(id) else { return };
+        let window = w.window.clone();
+        if let Some(w) = self.wins.iter_mut().find(|w| w.id == id) {
+            w.minimized = on;
+        }
+        self.windows_dirty.insert(id);
+        if on {
+            let island = self.isles.island_of(id).map(|i| i.id);
+            self.isles.hide(id);
+            self.space.unmap_elem(&window);
+            let was_focused = self.focused == Some(id);
+            if was_focused {
+                self.focused = None;
+                self.focus_dirty = true;
+            }
+            self.relayout();
+            if was_focused {
+                let next = self.next_focus(island).and_then(|id| self.win(id)).map(|w| w.window.clone());
+                self.focus_window(next, SERIAL_COUNTER.next_serial());
+            }
+        } else {
+            self.isles.unhide(id);
+            // relayout maps it again where it belongs.
+            self.relayout();
+        }
+        crate::proto::changed(self);
+        self.schedule_redraw();
+    }
+
+    /// Moves and sizes a floating window (A-10, luneo_wm_v1 set_window_geometry): top-left at a
+    /// world point, `size` None keeps its size. Tiled and fullscreen windows refuse (logged).
+    pub fn set_window_geometry(&mut self, id: u32, at: (i32, i32), size: Option<(i32, i32)>) {
+        let Some(w) = self.win(id).filter(|w| w.placed) else { return };
+        if !w.floating || w.fullscreen {
+            eprintln!("luneo-wm: set_window_geometry: window {id} isn't floating (or is fullscreen): ignored");
+            return;
+        }
+        crate::grab::cancel(self, Some(id));
+        if self.isles.island_of(id).is_some() {
+            self.isles.move_float(id, (at.0 as f64, at.1 as f64));
+        }
+        if let Some(w) = self.wins.iter_mut().find(|w| w.id == id) {
+            // A dialog without an island keeps its place on the Win.
+            w.float_at = Point::from(at);
+            if let Some((sw, sh)) = size {
+                w.float_size = Some((sw.max(1), sh.max(1)));
+            }
+        }
+        self.places_dirty.insert(id);
+        self.relayout();
     }
 
     /// Fullscreen on (1), off (0) or toggled (2): the window covers the output where the camera
@@ -556,6 +626,8 @@ impl Wm {
         self.set_urgent(id, false);
         // Another output shows its island: that output takes the focus instead of a flight.
         crate::screens::follow_focus(self, id);
+        // An agent's quiet focus (A-10): the camera stays when the window is on screen already.
+        let still = self.quiet_focus && self.on_screen(id);
         let floating = self.win(id).is_some_and(|w| w.floating);
         if !floating {
             self.isles.set_last(id);
@@ -564,7 +636,7 @@ impl Wm {
             if island.is_some() {
                 self.island_now = island;
             }
-            if let Some(v) = self.focus_view() {
+            if let Some(v) = self.focus_view().filter(|_| !still) {
                 self.fly(v, dur);
             }
         } else {
@@ -574,18 +646,28 @@ impl Wm {
                 self.island_now = island;
             }
             // A floating window out of sight: the camera goes to its middle (else it stays).
-            if let Some(v) = self.float_view(id) {
+            if let Some(v) = self.float_view(id).filter(|_| !still) {
                 self.fly(v, dur);
             }
         }
         crate::proto::changed(self);
     }
 
+    /// Whether an output shows the whole window now (camera at rest, no map).
+    pub fn on_screen(&self, id: u32) -> bool {
+        if self.map.is_some() || self.camera.flying() || (self.camera.view.zoom - 1.0).abs() > 1e-6 {
+            return false;
+        }
+        let Some(g) = self.win(id).and_then(|w| self.space.element_geometry(&w.window)) else { return false };
+        self.screens.iter().any(|s| self.space.output_geometry(&s.output).is_some_and(|o| o.contains_rect(g)))
+    }
+
     /// The window to focus after `gone` closed: the latest one on the same island, else the
     /// latest anywhere.
     pub fn next_focus(&self, island: Option<u32>) -> Option<u32> {
         let on = |id: &u32| island.is_some() && self.isles.island_of(*id).map(|i| i.id) == island;
-        self.history.iter().rev().find(|id| on(id)).or_else(|| self.history.last()).copied()
+        let shown = |id: &&u32| self.win(**id).is_some_and(|w| !w.minimized);
+        self.history.iter().rev().filter(shown).find(|id| on(id)).or_else(|| self.history.iter().rev().find(shown)).copied()
     }
 
     /// Focus moves: l r u d on the island, next/prev/N between islands.
@@ -651,6 +733,7 @@ impl Wm {
         if w.floating || !w.placed {
             return;
         }
+        let w_minimized = w.minimized;
         if self.isles.island_of(id).is_some_and(|i| i.name == name) {
             return;
         }
@@ -660,6 +743,10 @@ impl Wm {
             self.removed_islands.push(gone);
         }
         self.isles.add(target, id);
+        if w_minimized {
+            // Stays minimized, on the new island (it comes back on the cell it got there).
+            self.isles.hide(id);
+        }
         if self.island_now == old && self.isles.island(old.unwrap_or(0)).is_none() || self.focused == Some(id) {
             self.island_now = Some(target);
         }

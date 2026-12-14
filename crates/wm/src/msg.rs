@@ -53,6 +53,10 @@ const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
   disable-output NAME 1|0 [S]  turn an output off / back on for S seconds (the override ends
                         when this client goes; luneod's only, or any client in a debug test guest),
                         printing the events meanwhile
+  minimize ID 0|1|2     restore / minimize / toggle (ID 0: focused)
+  geometry ID X Y W H   move and size a floating window (world px; W H 0 0: keep the size)
+  where                 where the pointer is (query_pointer): output, screen layout, world
+  focus-quiet ID        focus as an agent (no flight when on screen, tokens stay good)
 
 --wait: after the command, wait until the camera rests (max 3 s), then print the state.";
 
@@ -75,6 +79,8 @@ struct Window {
     floating: bool,
     fullscreen: bool,
     urgent: bool,
+    /// window_flags (v7): 1 floating, 2 fullscreen, 4 maximized, 8 minimized.
+    flags: u32,
 }
 
 #[derive(Default)]
@@ -98,6 +104,8 @@ struct State {
     bind_events: Vec<String>,
     /// Connected outputs (v6): name, description, modes, enabled.
     outputs: Vec<(String, String, String, bool)>,
+    /// The answer to query_pointer (v7) as JSON.
+    pointer: Option<String>,
 }
 
 fn esc(s: &str) -> String {
@@ -130,7 +138,7 @@ impl State {
             .iter()
             .map(|w| {
                 format!(
-                    "{{\"id\":{},\"app_id\":{},\"title\":{},\"pid\":{},\"island\":{},\"x\":{},\"y\":{},\"w\":{},\"h\":{},\"floating\":{},\"fullscreen\":{},\"urgent\":{}}}",
+                    "{{\"id\":{},\"app_id\":{},\"title\":{},\"pid\":{},\"island\":{},\"x\":{},\"y\":{},\"w\":{},\"h\":{},\"floating\":{},\"fullscreen\":{},\"urgent\":{},\"flags\":{},\"minimized\":{}}}",
                     w.id,
                     esc(&w.app_id),
                     esc(&w.title),
@@ -142,7 +150,9 @@ impl State {
                     w.place.3,
                     w.floating,
                     w.fullscreen,
-                    w.urgent
+                    w.urgent,
+                    w.flags,
+                    w.flags & 8 != 0
                 )
             })
             .collect();
@@ -188,7 +198,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
     ) {
         if let wl_registry::Event::Global { name, interface, version } = event {
             match interface.as_str() {
-                "luneo_wm_v1" => st.wm = Some(registry.bind(name, version.min(6), qh, ())),
+                "luneo_wm_v1" => st.wm = Some(registry.bind(name, version.min(7), qh, ())),
                 "zwlr_virtual_pointer_manager_v1" => st.vptr_mgr = Some(registry.bind(name, version.min(2), qh, ())),
                 "wl_seat" if st.seat.is_none() => st.seat = Some(registry.bind(name, 1, qh, ())),
                 _ => {}
@@ -324,7 +334,12 @@ impl Dispatch<LuneoWmV1, ()> for State {
                 st.outputs.push((name, description, modes, enabled != 0));
             }
             E::OutputRemoved { name } => st.outputs.retain(|o| o.0 != name),
-            E::WindowFlags { .. } | E::Pointer { .. } => {}
+            E::WindowFlags { id, flags } => {
+                if let Some(w) = st.windows.iter_mut().find(|w| w.id == id) {
+                    w.flags = flags;
+                }
+            }
+            E::Pointer { .. } => st.pointer = Some(line.replace("{\"event\":\"pointer\",", "{")),
         }
         if st.watch && !line.is_empty() {
             st.batch.push(line);
@@ -424,6 +439,14 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             }
         }
         "maximize" => wm.set_maximized(num(a(1))?, num(a(2))?),
+        "minimize" => wm.set_minimized(num(a(1))?, num(a(2))?),
+        "geometry" => wm.set_window_geometry(num(a(1))?, num(a(2))?, num(a(3))?, num(a(4))?, num(a(5))?),
+        "focus-quiet" => wm.focus_window_quiet(num(a(1))?),
+        "where" => {
+            wm.query_pointer();
+            queue.roundtrip(&mut st).map_err(|e| e.to_string())?;
+            println!("{}", st.pointer.as_deref().ok_or("no pointer event (luneo-wm older than v7?)")?);
+        }
         "disable-output" => {
             // The override lasts while this client is connected: hold it, printing what changes.
             wm.disable_output(a(1).ok_or("missing output")?.clone(), num(a(2))?);
