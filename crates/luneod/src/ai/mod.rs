@@ -315,9 +315,6 @@ pub fn tools() -> Vec<Tool> {
 // ---------------------------------------------------------------------------------------------
 // Prompt and context
 
-/// luneo-wm's own config sections (crates/wmconf): they do nothing in a Hyprland session.
-const WM_ONLY: [&str; 4] = ["output", "input", "look", "window_rule"];
-
 fn settings_doc() -> String {
     let mut out = String::new();
     if let Json::Object(top) = json!(crate::config::Config::default()) {
@@ -328,7 +325,6 @@ fn settings_doc() -> String {
                     let note = match (sec.as_str(), k.as_str()) {
                         ("theme", "name") => " (ember, lunar or glass)",
                         ("ai", "mode") => " (auto or plan)",
-                        (s, _) if WM_ONLY.contains(&s) => " (luneo-wm session only: no effect on Hyprland)",
                         _ => "",
                     };
                     out.push_str(&format!("- {sec}.{k} (default {v}){note}\n"));
@@ -351,24 +347,12 @@ pub fn new_session_id(app: &mut App) -> u64 {
     if n == 8 && r != 0 { r } else { app.core.ai.next_id }
 }
 
-/// True in a luneo-wm session (luneo-wm sets LUNEO_WM=1 in its clients): prompts name the right
-/// window manager.
-pub(crate) fn in_luneo_wm() -> bool {
-    std::env::var_os("LUNEO_WM").is_some()
-}
-
 /// The window manager as the prompts name it.
-pub(crate) fn wm_name(wm: bool) -> &'static str {
-    if wm { "luneo-wm, luneo's own compositor" } else { "Hyprland" }
-}
+pub(crate) const WM_NAME: &str = "luneo-wm, luneo's own compositor";
 
 pub fn system_prompt() -> String {
-    prompt_for(in_luneo_wm())
-}
-
-fn prompt_for(wm: bool) -> String {
     format!(
-        "You are luneo, the assistant built into a Linux desktop ({}). The user types a request into the \
+        "You are luneo, the assistant built into a Linux desktop ({WM_NAME}). The user types a request into the \
 command palette, in German or English.\n\
 \n\
 Act through the tools; each one is a desktop action. Call them directly as tool calls (never write a call as \
@@ -388,7 +372,6 @@ Reply in the user's language, in at most two short sentences of plain text (no m
 confirmation is enough. Questions about the desktop are answered from the desktop state.\n\
 \n\
 Settings for config_set (dotted keys):\n{}",
-        wm_name(wm),
         settings_doc()
     )
 }
@@ -435,62 +418,6 @@ pub fn desktop_state(app: &App, all_settings: bool) -> String {
 fn snapshot_with(app: &App, detail: bool, all_settings: bool) -> String {
     let c = &app.core;
     let mut s = format!("Time: {}\n", now_local());
-    if let Some(h) = c.hypr.as_ref().filter(|h| h.connected) {
-        let m = &h.model;
-        let mons: Vec<String> = m
-            .monitors
-            .iter()
-            .map(|mo| {
-                format!(
-                    "{} (workspace {}{})",
-                    mo.name,
-                    mo.active_workspace.id,
-                    if mo.focused { ", focused" } else { "" }
-                )
-            })
-            .collect();
-        s.push_str(&format!("Monitors: {}\n", mons.join(", ")));
-        let ws: Vec<String> =
-            m.workspaces.iter().map(|w| format!("{} on {} ({} windows)", w.name, w.monitor, w.windows)).collect();
-        s.push_str(&format!("Workspaces: {}\n", ws.join("; ")));
-        let bases = crate::wsmap::bases(app);
-        if !bases.is_empty() {
-            let b: Vec<String> = bases.iter().map(|(n, b)| format!("{n} {}–{}", b + 1, b + 10)).collect();
-            s.push_str(&format!(
-                "Workspaces are per monitor ({}): the user calls id base+N \"workspace N\" of that monitor (N 10 = key 0).\n",
-                b.join(", ")
-            ));
-        }
-        match &m.active_window {
-            Some(w) => s.push_str(&format!("Focused window: {} \"{}\" ({})\n", w.class, w.title, w.address)),
-            None => s.push_str("Focused window: none\n"),
-        }
-        if let Ok(cs) = h.clients() {
-            s.push_str("Windows:\n");
-            for w in cs.iter().filter(|w| w.mapped) {
-                let title: String = w.title.chars().take(80).collect();
-                s.push_str(&format!("- {} {} \"{}\" on workspace {}", w.address, w.class, title, w.workspace.name));
-                if detail {
-                    let mon = m.monitors.iter().find(|mo| mo.id == w.monitor).map_or("?", |mo| mo.name.as_str());
-                    s.push_str(&format!(
-                        " (monitor {mon}, pid {}, at {},{} size {}x{}{}{})",
-                        w.pid,
-                        w.at.0,
-                        w.at.1,
-                        w.size.0,
-                        w.size.1,
-                        if w.floating { ", floating" } else { ", tiled" },
-                        match w.fullscreen {
-                            0 => "",
-                            1 => ", maximized",
-                            _ => ", fullscreen",
-                        }
-                    ));
-                }
-                s.push('\n');
-            }
-        }
-    }
     if crate::wmc::on(app) {
         s.push_str(&wm_lines(app, detail));
     }
@@ -508,16 +435,7 @@ fn snapshot_with(app: &App, detail: bool, all_settings: bool) -> String {
     if let Some(ai) = cfg.get_mut("ai").and_then(Json::as_object_mut) {
         ai.remove("providers");
     }
-    let mut defaults = json!(crate::config::Config::default());
-    if !crate::wmc::on(app) {
-        for k in WM_ONLY {
-            for v in [&mut cfg, &mut defaults] {
-                if let Some(o) = v.as_object_mut() {
-                    o.remove(k);
-                }
-            }
-        }
-    }
+    let defaults = json!(crate::config::Config::default());
     let changed = diff(&cfg, &defaults);
     if all_settings {
         s.push_str(&format!("Settings: {cfg}\n"));
@@ -1509,11 +1427,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn luneo_wm_settings_are_marked() {
+    fn luneo_wm_settings_are_listed() {
         let d = settings_doc();
-        assert!(d.contains("- look.gap (default 0) (luneo-wm session only"), "{d}");
-        assert!(d.contains("- input.kb_layout (default \"\") (luneo-wm session only"), "{d}");
-        assert!(!d.contains("- theme.name (default \"ember\") (luneo-wm"), "{d}");
+        assert!(d.contains("- look.gap (default 0)\n"), "{d}");
+        assert!(d.contains("- input.kb_layout (default \"\")\n"), "{d}");
+        assert!(!d.contains("luneo-wm session only"), "{d}");
     }
 
     #[test]
@@ -1558,8 +1476,7 @@ mod tests {
 
     #[test]
     fn prompt_names_the_window_manager() {
-        assert!(prompt_for(false).contains("desktop (Hyprland)"));
-        let p = prompt_for(true);
-        assert!(p.contains("desktop (luneo-wm") && !p.contains("(Hyprland)"), "{p}");
+        let p = system_prompt();
+        assert!(p.contains("desktop (luneo-wm") && !p.contains("Hyprland"), "{p}");
     }
 }

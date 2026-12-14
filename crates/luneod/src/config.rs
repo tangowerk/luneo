@@ -89,15 +89,6 @@ pub const STARTS_PROGRAMS: &[&str] = &[
     "ai.providers",
 ];
 
-/// Fields of a `[[hypr.monitor]]` rule that `monitor.rules` may write without asking (Hyprland's
-/// monitor spec: modes, placement, colour; none of them runs anything). A rule with any other
-/// field is treated like a `[hypr]` change (ai::mcp::sensitive).
-pub const MONITOR_RULE_FIELDS: &[&str] = &[
-    "output", "mode", "position", "scale", "transform", "vrr", "bitdepth", "mirror", "disabled", "cm", "sdrbrightness",
-    "sdrsaturation", "sdr_min_luminance", "sdr_max_luminance", "min_luminance", "max_luminance", "max_avg_luminance",
-    "supports_wide_color", "supports_hdr", "reserved",
-];
-
 /// The keys `keyboard.layout` writes (under `[hypr.input]` or luneo-wm's `[input]`): XKB names only.
 pub const KEYBOARD_LAYOUT_KEYS: &[&str] = &["kb_layout", "kb_variant", "kb_options"];
 
@@ -170,16 +161,6 @@ fn strip_retired(text: &str, retired: &[&str]) -> Option<String> {
         }
     }
     Some(doc.to_string())
-}
-
-/// `monitor.rules` params whose rules hold only [`MONITOR_RULE_FIELDS`] (null rules remove).
-pub fn monitor_rules_reviewed(params: &Json) -> bool {
-    let Some(rules) = params.get("rules").and_then(Json::as_array) else { return false };
-    rules.iter().all(|r| match r.get("rule") {
-        None | Some(Json::Null) => true,
-        Some(Json::Object(m)) => m.keys().all(|k| MONITOR_RULE_FIELDS.contains(&k.as_str())),
-        Some(_) => false,
-    })
 }
 
 /// Whether `key` (dotted) starts programs: it is, lies inside, or contains one of
@@ -1574,15 +1555,8 @@ fn restore_slot(doc: &mut DocumentMut, parts: &[&str], value: &Json, slot: &Json
     Some(())
 }
 
-/// Replaces the `[[hypr.monitor]]` rules for the given outputs (`output` = name or "desc:…");
-/// None removes a rule. Returns the new text and each output's previous rule. Other rules,
-/// comments and order stay; a new rule is appended.
-pub fn set_monitor_rules(text: &str, changes: &[(String, Option<Json>)]) -> Result<(String, Vec<Option<Json>>), String> {
-    set_keyed(text, "monitor", "output", changes)
-}
-
 /// Replaces or removes entries of the array of tables `[[hypr.<list>]]` matched by `field`
-/// (monitor/output, window_rule/name, exec/cmd …): Some(table) replaces the entry in place (or
+/// (exec/cmd …): Some(table) replaces the entry in place (or
 /// appends it, `field` first), None removes it. Returns the new text and the old entries.
 pub fn set_keyed(text: &str, list: &str, field: &str, changes: &[(String, Option<Json>)]) -> Result<(String, Vec<Option<Json>>), String> {
     let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
@@ -2169,15 +2143,6 @@ mod tests {
     }
 
     #[test]
-    fn monitor_rules_only_reviewed_fields() {
-        let ok = serde_json::json!({ "rules": [{ "output": "DP-2", "rule": { "mode": "preferred", "scale": 1.5 } }, { "output": "x", "rule": null }] });
-        assert!(monitor_rules_reviewed(&ok));
-        let other = serde_json::json!({ "rules": [{ "output": "DP-2", "rule": { "mode": "preferred", "exec": "x" } }] });
-        assert!(!monitor_rules_reviewed(&other));
-        assert!(!monitor_rules_reviewed(&serde_json::json!({})));
-    }
-
-    #[test]
     fn program_keys_and_their_parents() {
         for k in ["hypr", "hypr.workspace_rule", "hypr.exec", "template", "desktop", "desktop.terminal", "ai", "ai.providers.x.command", ""] {
             assert!(starts_programs(k), "{k}");
@@ -2195,17 +2160,17 @@ mod tests {
     }
 
     #[test]
-    fn monitor_rules_replace_add_remove() {
+    fn keyed_replace_add_remove() {
         let text = "[a]\nx = 1\n\n# mine\n[[hypr.monitor]]\noutput = \"eDP-1\"\nscale = 1.5\n";
         let rule = serde_json::json!({ "scale": 2, "mode": "preferred" });
-        let (t, old) = set_monitor_rules(text, &[("eDP-1".into(), Some(rule))]).unwrap();
+        let (t, old) = set_keyed(text, "monitor", "output", &[("eDP-1".into(), Some(rule))]).unwrap();
         assert!(t.contains("# mine\n[[hypr.monitor]]\noutput = \"eDP-1\""), "{t}");
         assert!(t.contains("scale = 2") && t.contains("mode = \"preferred\""), "{t}");
         assert_eq!(old[0], Some(serde_json::json!({ "output": "eDP-1", "scale": 1.5 })));
-        let (t2, old2) = set_monitor_rules(&t, &[("DP-2".into(), Some(serde_json::json!({ "scale": 1 })))]).unwrap();
+        let (t2, old2) = set_keyed(&t, "monitor", "output", &[("DP-2".into(), Some(serde_json::json!({ "scale": 1 })))]).unwrap();
         assert_eq!(old2[0], None);
         assert!(t2.contains("output = \"DP-2\""));
-        let (t3, _) = set_monitor_rules(&t2, &[("DP-2".into(), None), ("eDP-1".into(), None)]).unwrap();
+        let (t3, _) = set_keyed(&t2, "monitor", "output", &[("DP-2".into(), None), ("eDP-1".into(), None)]).unwrap();
         assert_eq!(t3, "[a]\nx = 1\n");
     }
 

@@ -1,9 +1,8 @@
-//! Monitors (M12c, SPEC 2026-12-05): live data, the `[[hypr.monitor]]` rule of each monitor, changes
+//! Monitors (M12c, SPEC 2026-12-05): live data, the `[[output]]` entry of each monitor, changes
 //! with "Keep? 15 s", docking in the arrangement and the hint for a new monitor.
 //!
 //! External monitors are matched by `desc:<description>`, internal panels by name. Every change
-//! writes the monitor's whole rule through `monitor.rules` (journalled); luneod then regenerates the
-//! Hyprland config and reloads (M12a). Risky changes (mode, scale, rotation, bit depth, mirror,
+//! writes the monitor's whole entry through `wm.outputs` (journalled); luneo-wm reloads the file. Risky changes (mode, scale, rotation, bit depth, mirror,
 //! disable) show a dialog on every monitor; without "Keep" within 15 s the change is reverted.
 
 use std::collections::HashSet;
@@ -314,15 +313,6 @@ fn parse_mode(m: &str) -> (i64, i64, f64) {
     (w, h, hz.parse().unwrap_or(0.0))
 }
 
-/// The rule describing what `m` shows now (base for its first change).
-fn live_rule(m: &Mon) -> Map<String, Json> {
-    let mut r = Map::new();
-    r.insert("mode".into(), json!(format!("{}x{}@{:.2}", m.w, m.h, m.hz)));
-    r.insert("position".into(), json!(format!("{}x{}", m.x, m.y)));
-    r.insert("scale".into(), json!(m.scale));
-    r
-}
-
 /// Valid scales of a mode: "auto", then every k/120 between 0.5 and 3 with a whole-pixel logical size.
 pub fn scales(w: i64, h: i64) -> Vec<f64> {
     (60..=360)
@@ -356,30 +346,8 @@ pub fn update(app: &mut App, m: &Mon, field: &str, value: Option<Json>) -> Resul
             return Err("the last monitor can't be turned off".into());
         }
     }
-    let wm = crate::wmc::on(app);
-    let call = if wm {
-        let (k, v) = wm_field(field, value.as_ref())?;
-        let Some(call) = wm_call(&[(m, wm_entry(m, &[(k, v)]))]) else { return Ok(()) };
-        call
-    } else {
-        let (out, mut rule) = match &m.rule {
-            Some((o, r)) => (o.clone(), r.clone()),
-            None => (m.key.clone(), live_rule(m)),
-        };
-        rule.remove("output");
-        match &value {
-            Some(v) => {
-                rule.insert(field.into(), v.clone());
-            }
-            None => {
-                rule.remove(field);
-            }
-        }
-        if field == "mirror" && value.is_none() && m.rule.is_none() {
-            return Ok(());
-        }
-        Call { name: "monitor.rules".into(), params: json!({ "rules": [{ "output": out, "rule": rule }] }) }
-    };
+    let (k, v) = wm_field(field, value.as_ref())?;
+    let Some(call) = wm_call(&[(m, wm_entry(m, &[(k, v)]))]) else { return Ok(()) };
     // A risky change gets its own journal entry, and nothing merges into it later: a revert drops exactly it.
     let risky = RISKY.contains(&field);
     if risky {
@@ -411,60 +379,25 @@ fn describe(field: &str, v: Option<&Json>) -> String {
 
 /// Writes one field without asking "Keep?" (taking over an old setting).
 pub fn adopt(app: &mut App, m: &Mon, field: &str, value: Json) -> Result<(), String> {
-    if crate::wmc::on(app) {
-        let (k, v) = wm_field(field, Some(&value))?;
-        let Some(call) = wm_call(&[(m, wm_entry(m, &[(k, v)]))]) else { return Ok(()) };
-        return crate::actions::run(app, call, false, false, false).map(|_| ()).map_err(|e| e.message);
-    }
-    let (out, mut rule) = match &m.rule {
-        Some((o, r)) => (o.clone(), r.clone()),
-        None => (m.key.clone(), live_rule(m)),
-    };
-    rule.remove("output");
-    rule.insert(field.into(), value);
-    let call = Call { name: "monitor.rules".into(), params: json!({ "rules": [{ "output": out, "rule": rule }] }) };
+    let (k, v) = wm_field(field, Some(&value))?;
+    let Some(call) = wm_call(&[(m, wm_entry(m, &[(k, v)]))]) else { return Ok(()) };
     crate::actions::run(app, call, false, false, false).map(|_| ()).map_err(|e| e.message)
 }
 
 /// Writes new positions (logical, already docked) for several monitors at once; no "Keep?".
 pub fn set_positions(app: &mut App, moves: &[(Mon, i64, i64)]) -> Result<(), String> {
-    if crate::wmc::on(app) {
-        let changes: Vec<(&Mon, Option<Map<String, Json>>)> = moves
-            .iter()
-            .filter(|(m, x, y)| (m.x, m.y) != (*x, *y) || m.ruled("position").is_none())
-            .map(|(m, x, y)| (m, wm_entry(m, &[("position", Some(json!(format!("{x}x{y}"))))])))
-            .collect();
-        let Some(call) = wm_call(&changes) else { return Ok(()) };
-        return crate::actions::run(app, call, false, false, true).map(|_| ()).map_err(|e| e.message);
-    }
-    let mut rules = Vec::new();
-    for (m, x, y) in moves {
-        if (m.x, m.y) == (*x, *y) && m.rule.is_some() {
-            continue;
-        }
-        let (out, mut rule) = match &m.rule {
-            Some((o, r)) => (o.clone(), r.clone()),
-            None => (m.key.clone(), live_rule(m)),
-        };
-        rule.remove("output");
-        rule.insert("position".into(), json!(format!("{x}x{y}")));
-        rules.push(json!({ "output": out, "rule": rule }));
-    }
-    if rules.is_empty() {
-        return Ok(());
-    }
-    let call = Call { name: "monitor.rules".into(), params: json!({ "rules": rules }) };
+    let changes: Vec<(&Mon, Option<Map<String, Json>>)> = moves
+        .iter()
+        .filter(|(m, x, y)| (m.x, m.y) != (*x, *y) || m.ruled("position").is_none())
+        .map(|(m, x, y)| (m, wm_entry(m, &[("position", Some(json!(format!("{x}x{y}"))))])))
+        .collect();
+    let Some(call) = wm_call(&changes) else { return Ok(()) };
     crate::actions::run(app, call, false, false, true).map(|_| ()).map_err(|e| e.message)
 }
 
 /// Forgets a monitor's settings (its rule or `[[output]]` entry).
 pub fn forget(app: &mut App, m: &Mon) -> Result<(), String> {
-    let call = if crate::wmc::on(app) {
-        let Some(call) = wm_call(&[(m, None)]) else { return Ok(()) };
-        call
-    } else {
-        Call { name: "monitor.rules".into(), params: json!({ "rules": [{ "output": m.rule.as_ref().map_or(m.key.clone(), |r| r.0.clone()), "rule": null }] }) }
-    };
+    let Some(call) = wm_call(&[(m, None)]) else { return Ok(()) };
     crate::actions::run(app, call, false, false, true).map(|_| ()).map_err(|e| e.message)
 }
 

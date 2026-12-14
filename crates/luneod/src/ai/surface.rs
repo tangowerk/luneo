@@ -37,14 +37,14 @@ pub const GROUPS: &[Group] = &[
     },
     Group {
         name: "display",
-        intro: "Screens: brightness, keyboard backlight, night light, scale, mirroring and monitor rules.",
+        intro: "Screens: brightness, keyboard backlight, night light, scale, mirroring and monitor settings.",
         ops: &[
             ("brightness", "display_brightness"),
             ("kbd_backlight", "display_kbd_backlight"),
             ("nightlight", "display_nightlight"),
             ("scale", "display_scale"),
             ("mirror", "display_mirror"),
-            ("monitor", "monitor_rules"),
+            ("monitor", "wm_outputs"),
         ],
     },
     Group {
@@ -250,7 +250,7 @@ impl Profile {
                 "audio" | "display" | "desktop" | "system" | "notify" | "media" | "network" | "bluetooth" => true,
                 "window" => op != "wait",
                 "app" => op != "exec",
-                "config" => matches!(op, "set" | "unset" | "preview"),
+                "config" => matches!(op, "set" | "unset"),
                 "screen" => matches!(op, "capture" | "zoom" | "ocr" | "wait"),
                 // B-040: the panel's AI may click and type too (it steps the panel aside); holding
                 // buttons or keys stays with external agents.

@@ -750,13 +750,6 @@ pub const ACTIONS: &[Def] = &[
         run: net_scan,
     },
     Def {
-        name: "monitor.rules",
-        class: Class::Reversible,
-        summary: "Replace or remove monitor rules ([[hypr.monitor]] in luneo.toml; output = name or \"desc:…\", rule = HL.MonitorSpec fields, null removes); Hyprland reloads",
-        schema: schema::<MonitorRulesParams>,
-        run: monitor_rules,
-    },
-    Def {
         name: "hypr.entries",
         class: Class::Reversible,
         summary: "Set or remove the user's entries of a Hyprland list in luneo.toml: section window_rule / layer_rule (key = rule name), workspace_rule (key = workspace), exec (autostart, key = command); entry = the whole table (HL.*RuleSpec fields; enabled = false turns luneo's default off), null removes the user's entry (luneo's default applies again); Hyprland reloads",
@@ -895,7 +888,6 @@ const GUEST_SAFE: &[&str] = &[
     "keyboard.layout",
     "keys.bind",
     "keys.list",
-    "monitor.rules",
     "hypr.entries",
     "wm.rules",
     "wm.outputs",
@@ -1233,21 +1225,6 @@ struct KeysBindParam {
     keys: String,
     /// The user's binds on these keys; null removes them (luneo's defaults apply again).
     entries: Option<Vec<Json>>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct MonitorRulesParams {
-    rules: Vec<MonitorRuleParam>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct MonitorRuleParam {
-    /// Output name (eDP-1) or `desc:<description>`.
-    output: String,
-    /// The whole rule (mode, position, scale, transform, vrr, bitdepth, mirror, disabled, …); null removes it.
-    rule: Option<Json>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -2217,34 +2194,6 @@ fn config_change(app: &mut App, key: &str, value: Option<&Json>, slot: Option<&J
         inverse,
         key: Some(format!("config:{key}")),
         state: json!({ "key": key, "value": value }),
-    })
-}
-
-fn monitor_rules(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: MonitorRulesParams = params(p)?;
-    if p.rules.is_empty() {
-        return Err(Error::new(code::INVALID_PARAMS, "rules is empty"));
-    }
-    let changes: Vec<(String, Option<Json>)> = p.rules.into_iter().map(|r| (r.output, r.rule)).collect();
-    let path = app.core.config_path.clone().unwrap_or_else(config::path);
-    let text = config::read(&path).map_err(failed)?;
-    let (new_text, olds) = config::set_monitor_rules(&text, &changes).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
-    let cfg = config::Config::parse(&new_text).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
-    let changed = new_text != text;
-    if !dry && changed {
-        config::write(&path, &new_text).map_err(failed)?;
-        daemon::apply_config(app, cfg, new_text);
-    }
-    let outputs: Vec<&str> = changes.iter().map(|(o, _)| o.as_str()).collect();
-    let inverse = changed.then(|| {
-        let rules: Vec<Json> = changes.iter().zip(&olds).map(|((o, _), old)| json!({ "output": o, "rule": old })).collect();
-        call("monitor.rules", json!({ "rules": rules }))
-    });
-    Ok(Outcome {
-        effect: format!("monitor rules: {}", outputs.join(", ")),
-        inverse,
-        key: Some(format!("monitor:{}", outputs.join(","))),
-        state: json!({ "outputs": outputs }),
     })
 }
 
@@ -4315,7 +4264,7 @@ fn display_scale(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let (old, new) = crate::system::set_scale(app, &p.output, p.scale, dry).map_err(failed)?;
     Ok(Outcome {
         effect: format!("scale {} {old} → {new}", p.output),
-        // Journalled as the monitor.rules change it made (one undo step, "Keep?" reverts it).
+        // Journalled as the wm.outputs change it made (one undo step, "Keep?" reverts it).
         inverse: None,
         key: Some(format!("display.scale:{}", p.output)),
         state: json!({ "output": p.output, "scale": new }),
@@ -4331,7 +4280,7 @@ fn display_mirror(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     };
     Ok(Outcome {
         effect,
-        // Journalled as the monitor.rules change it made.
+        // Journalled as the wm.outputs change it made.
         inverse: None,
         key: Some(format!("display.mirror:{}", p.output)),
         state: json!({ "output": p.output, "of": p.of }),

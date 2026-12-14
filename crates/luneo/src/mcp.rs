@@ -15,7 +15,7 @@ use crate::Conn;
 /// Protocol version answered when the client doesn't name one.
 const PROTOCOL: &str = "2025-06-18";
 
-const INSTRUCTIONS: &str = "luneo controls the user's Linux desktop (Hyprland). Tools are grouped: each takes `op` \
+const INSTRUCTIONS: &str = "luneo controls the user's Linux desktop (luneo-wm, luneo's own compositor). Tools are grouped: each takes `op` \
 plus that op's parameters (listed in the tool description; `group:op` names one op). desktop_state reads windows \
 (address, geometry, pid), workspaces, monitors, audio, network, luneo's panel and its AI. Reversible changes can be \
 undone by the user (`luneo undo`). Reading is free; anything that changes the desktop needs the user's grant once per \
@@ -72,13 +72,6 @@ const RESOURCES: &[Resource] = &[
         description: "luneo's settings file (only what differs from the defaults)",
         tool: "",
         args: "{}",
-    },
-    Resource {
-        uri: "luneo://hyprland",
-        name: "Generated Hyprland config",
-        description: "The Lua config luneo generates for Hyprland from luneo.toml and its defaults",
-        tool: "config",
-        args: r#"{"op":"preview"}"#,
     },
 ];
 
@@ -228,7 +221,7 @@ fn guest_socket() -> Result<std::path::PathBuf, String> {
 }
 
 /// Prepended to the instructions of `luneo mcp --guest`.
-const GUEST_NOTE: &str = "GUEST DESKTOP: these tools act on an isolated nested desktop (Hyprland via scripts/guest.sh or luneo-wm via scripts/wm-guest.sh) with its own luneod, not on the user's screen. Its keyboard, pointer and focus are its own: input here never reaches the user, and access needs no grant. Actions that would reach the real system (audio, Bluetooth, network, drives, media, music, power and session, lock, brightness, dictation, WhatsApp, default apps, the user's agent sessions) are refused, and so are commands naming pkexec, sudo or a systemctl/loginctl power verb. Recordings get no desktop sound, microphone or webcam. It is not a sandbox: programs started here (app:exec) run as the user, with the user's files and network. ";
+const GUEST_NOTE: &str = "GUEST DESKTOP: these tools act on an isolated nested desktop (luneo-wm via scripts/wm-guest.sh) with its own luneod, not on the user's screen. Its keyboard, pointer and focus are its own: input here never reaches the user, and access needs no grant. Actions that would reach the real system (audio, Bluetooth, network, drives, media, music, power and session, lock, brightness, dictation, WhatsApp, default apps, the user's agent sessions) are refused, and so are commands naming pkexec, sudo or a systemctl/loginctl power verb. Recordings get no desktop sound, microphone or webcam. It is not a sandbox: programs started here (app:exec) run as the user, with the user's files and network. ";
 
 /// How long requests the client sent before closing stdin may still run.
 const GRACE: std::time::Duration = std::time::Duration::from_secs(2);

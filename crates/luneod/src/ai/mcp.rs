@@ -344,7 +344,7 @@ const STREAM_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 const STREAM_WAIT_MUSIC: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Second line of the grant question.
-const GRANT_DETAIL: &str = "screen, mouse, keyboard, apps and commands, notifications, messages, settings and the clipboard for this connection, without further questions (Hyprland config, autostart, binds, templates, the terminal, default apps, Claude Code hooks, AI, dictation and WhatsApp settings still ask) (ends with it or after 30 min unused; Super+Ctrl+Esc stops it) · enter allows · esc denies";
+const GRANT_DETAIL: &str = "screen, mouse, keyboard, apps and commands, notifications, messages, settings and the clipboard for this connection, without further questions (autostart, binds, templates, the terminal, default apps, Claude Code hooks, AI, dictation and WhatsApp settings still ask) (ends with it or after 30 min unused; Super+Ctrl+Esc stops it) · enter allows · esc denies";
 
 /// Actions an external agent may call without the grant: they only read.
 /// (notify.list is not among them: notification texts are private, the grant covers them.)
@@ -388,8 +388,6 @@ pub fn sensitive(call: &Call) -> bool {
             Ok(t) => target_asks(&t),
             Err(_) => !t.is_null(),
         }),
-        // Writes under [hypr]: only the reviewed fields go through unasked (config::MONITOR_RULE_FIELDS).
-        "monitor.rules" => !crate::config::monitor_rules_reviewed(&call.params),
         // keyboard.layout writes only kb_layout/kb_variant/kb_options ([hypr.input] or [input]): XKB
         // names, which can't start a program (config::KEYBOARD_LAYOUT_KEYS).
         // Approving another Claude Code session's permission question (it may run anything), or typing
@@ -898,9 +896,6 @@ mod confirm_tests {
         assert!(sensitive(&c("agents.permission_hook", json!({ "on": true }))));
         assert!(sensitive(&c("agents.claude_limits", json!({ "on": true }))));
         assert!(sensitive(&c("config.set", json!({ "key": "palette.web_search", "value": "https://x/?q={q}" }))));
-        let mon = |rule: serde_json::Value| c("monitor.rules", json!({ "rules": [{ "output": "DP-2", "rule": rule }] }));
-        assert!(!sensitive(&mon(json!({ "mode": "preferred", "scale": 1 }))));
-        assert!(sensitive(&mon(json!({ "mode": "preferred", "on_created": "x" }))));
         assert!(!sensitive(&c("keyboard.layout", json!({ "layout": "de" }))));
         assert!(sensitive(&c("notify.mute", json!({ "app": "x" }))));
         let item = |target: serde_json::Value| c("item.add", json!({ "source": "a", "title": "t", "target": target }));

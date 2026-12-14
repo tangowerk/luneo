@@ -105,15 +105,7 @@ Call them as usual, then say what would happen, in the conditional (\"Würde die
 the volume to 30 %.\"), never as if it was done.\n";
 
 fn system_prompt() -> String {
-    prompt_for(super::in_luneo_wm())
-}
-
-fn prompt_for(wm: bool) -> String {
-    let wm_tool = if wm {
-        "There is no hyprctl: the window manager is luneo-wm, controlled only through the luneo tools."
-    } else {
-        "hyprctl controls the window manager."
-    };
+    let wm_tool = "The window manager is luneo-wm, controlled only through the luneo tools.";
     format!(
         "You are luneo, the assistant built into a Linux desktop ({} on Arch). The user types a request into \
 the command palette, in German or English, and reads your answer there.\n\
@@ -139,7 +131,7 @@ Reply in the user's language, in at most two short sentences of plain text (no m
 confirmation is enough. Questions about the desktop are answered from the desktop state.\n\
 \n\
 Settings for config:set (dotted keys):\n{}",
-        super::wm_name(wm),
+        super::WM_NAME,
         wm_tool,
         settings_doc()
     )
@@ -697,8 +689,6 @@ mod tests {
     fn prompt_names_server() {
         let p = system_prompt();
         assert!(p.contains("mcp__luneo__") && p.contains("theme.name"));
-        assert!(prompt_for(false).contains("hyprctl controls"));
-        let p = prompt_for(true);
-        assert!(p.contains("(luneo-wm") && p.contains("There is no hyprctl") && !p.contains("hyprctl controls"), "{p}");
+        assert!(p.contains("(luneo-wm") && p.contains("controlled only through the luneo tools") && !p.contains("hyprctl"), "{p}");
     }
 }
