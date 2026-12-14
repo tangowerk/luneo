@@ -20,7 +20,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 use calloop::timer::{TimeoutAction, Timer};
@@ -280,6 +280,9 @@ const CHECK_ENV: &[&str] = &["PATH", "HOME", "LANG", "LC_ALL", "LC_MESSAGES", "T
 /// program's output and exit code. When systemd-run can't start the service (no user manager on
 /// the bus), the program runs directly.
 fn run_limited(cmd: &str, args: &[&str], env: &[(&str, &std::ffi::OsStr)]) -> std::io::Result<std::process::Output> {
+    if EXITING.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(std::io::Error::other("luneod is exiting"));
+    }
     let mut argv: Vec<std::ffi::OsString> = Vec::new();
     if crate::spawn::has("timeout") {
         argv.extend(["timeout", "-k", "10", &CHECK_TIMEOUT_S.to_string()].map(Into::into));
@@ -319,10 +322,45 @@ fn unit_not_started(o: &std::process::Output) -> bool {
         && e.lines().any(|l| ["Failed to start transient", "Failed to connect to", "Failed to create bus"].iter().any(|p| l.starts_with(p)))
 }
 
+/// The start of this luneod's check units: one per Wayland display, so a guest's luneod never
+/// stops the checks of the session's luneod (both use the same user manager).
+fn unit_prefix() -> String {
+    let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_default();
+    format!("luneo-check-{}-", crate::spawn::unit_part(&display))
+}
+
+/// Stops this luneod's check units (a check left running by a luneod that went away mid-check
+/// holds pacman's lock of the private database copy). `wait`: until they are gone (at most
+/// TimeoutStopSec), else only queued (luneod is exiting).
+fn stop_check_units(wait: bool) {
+    if !crate::spawn::has("systemctl") {
+        return;
+    }
+    let mut c = crate::spawn::command("systemctl");
+    c.args(["--user", "stop", "--quiet"]);
+    if !wait {
+        c.arg("--no-block");
+    }
+    let _ = c.arg(format!("{}*", unit_prefix())).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+}
+
+/// Set when luneod exits: a check's thread starts no further program (its next one, the AUR
+/// query, would start after the stop).
+static EXITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// luneod exits: a running check's service would outlive it (systemd-run doesn't stop the unit
+/// when it is killed).
+pub fn exiting(app: &App) {
+    EXITING.store(true, std::sync::atomic::Ordering::SeqCst);
+    if app.core.updates.checking {
+        stop_check_units(false);
+    }
+}
+
 /// systemd-run's options for a check's service (before the `-E` variables).
 fn check_unit_args(cmd: &str, expand_flag: bool) -> Vec<String> {
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
-    let unit = format!("luneo-check-{}-{:08x}{:04x}", crate::spawn::unit_part(cmd), nonce, std::process::id() & 0xffff);
+    let unit = format!("{}{}-{:08x}{:04x}", unit_prefix(), crate::spawn::unit_part(cmd), nonce, std::process::id() & 0xffff);
     let mut v: Vec<String> = ["--user", "--wait", "--pipe", "--quiet", "--collect"].iter().map(|s| s.to_string()).collect();
     v.push(format!("--unit={unit}"));
     v.push("--description=luneo update check".into());
@@ -389,6 +427,7 @@ fn run_check(aur: Option<&'static str>) -> Found {
     } else {
         let db = cache_db();
         let _ = std::fs::create_dir_all(&db);
+        stop_check_units(true);
         clear_stale_lock(&db);
         let out = run_limited("checkupdates", &["--nocolor"], &[("CHECKUPDATES_DB", db.as_os_str())]);
         match out {
@@ -985,7 +1024,7 @@ mod tests {
         for o in ["--user", "--wait", "--pipe", "--collect", "--expand-environment=no", "TimeoutStopSec=5"] {
             assert!(a.iter().any(|x| x == o), "{o} in {a:?}");
         }
-        assert!(a.iter().any(|x| x.starts_with("--unit=luneo-check-yay-")));
+        assert!(a.iter().any(|x| x.starts_with(&format!("--unit={}yay-", unit_prefix()))));
         assert!(a.iter().any(|x| x.starts_with("RuntimeMaxSec=") && x[14..].parse::<u64>().unwrap() > CHECK_TIMEOUT_S));
         assert!(!check_unit_args("yay", false).iter().any(|x| x.starts_with("--expand")));
         let out = |code: i32, stdout: &str, stderr: &str| std::process::Output {

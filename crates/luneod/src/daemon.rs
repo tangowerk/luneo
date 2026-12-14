@@ -455,6 +455,7 @@ pub fn run() -> Result<(), String> {
     while !app.exit {
         event_loop.dispatch(None, &mut app).map_err(|e| e.to_string())?;
     }
+    crate::updates::exiting(&app);
     eprintln!("luneod: exiting");
     Ok(())
 }
