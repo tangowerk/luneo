@@ -416,8 +416,9 @@ pub fn world_elements(wm: &mut Wm, renderer: &mut GlesRenderer, output: &Output)
     for window in &windows {
         let Some(loc) = wm.space.element_location(window) else { continue };
         let at = (loc - window.geometry().loc - out_geo.loc).to_physical_precise_round(os);
-        // Out of view: nothing to draw (as Smithay's space leaves them out).
-        let bbox = window.bbox();
+        // Out of view: nothing to draw (as Smithay's space leaves them out). With popups: a menu
+        // reaching onto the next output is drawn there too.
+        let bbox = window.bbox_with_popups();
         if !Rectangle::new(loc - window.geometry().loc + bbox.loc, bbox.size).overlaps(out_geo) {
             continue;
         }

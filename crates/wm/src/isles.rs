@@ -49,7 +49,8 @@ pub fn grid_tile(i: usize, n: usize, area: Rect, gap: f64) -> Rect {
     let r = |v: f64| (v + 0.5).floor();
     let (x0, x1) = (r(area.x + col as f64 * w + g / 2.0), r(area.x + (col + 1) as f64 * w - g / 2.0));
     let (y0, y1) = (r(area.y + row as f64 * h + g / 2.0), r(area.y + (row + 1) as f64 * h - g / 2.0));
-    Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+    // A gap wider than the tile leaves it one pixel (not negative).
+    Rect { x: x0, y: y0, w: (x1 - x0).max(1.0), h: (y1 - y0).max(1.0) }
 }
 
 /// Free space between cells.
@@ -213,7 +214,8 @@ impl Island {
     /// the half inner gap each tile gives up at its edges.
     fn grid_area(&self) -> Rect {
         let (w, h) = (self.view.0 as f64, self.view.1 as f64);
-        let g = self.gaps.outer - self.gaps.inner / 2.0;
+        // Never smaller than one pixel (wmconf caps the gaps; a tiny view still mustn't go negative).
+        let g = (self.gaps.outer - self.gaps.inner / 2.0).min((w.min(h) - 1.0) / 2.0);
         Rect { x: -w / 2.0 + g, y: -h / 2.0 + g, w: w - 2.0 * g, h: h - 2.0 * g }
     }
 
@@ -734,6 +736,24 @@ mod tests {
         assert!((ba.center().0 - 3000.0).abs() < 1.0 && ba.center().1.abs() < 1.0, "{ba:?}");
         let apart = bb.x + bb.w + 800.0 <= ba.x + 0.5 || ba.x + ba.w + 800.0 <= bb.x + 0.5;
         assert!(apart, "{ba:?} {bb:?}");
+    }
+
+    #[test]
+    fn huge_gaps_leave_tiles_positive() {
+        let a = Rect { x: 0.0, y: 0.0, w: 300.0, h: 200.0 };
+        for i in 0..5 {
+            let t = grid_tile(i, 5, a, 400.0);
+            assert!(t.w >= 1.0 && t.h >= 1.0, "{t:?}");
+        }
+        let mut s = isles(3);
+        let id = s.islands[0].id;
+        s.set_grid(id, true);
+        s.gaps = Gaps { inner: 0.0, outer: 5000.0 };
+        s.layout(DIMS, VIEW, 800.0);
+        for w in 1..=3 {
+            let r = s.rect(w).unwrap();
+            assert!(r.w >= 1.0 && r.h >= 1.0, "{r:?}");
+        }
     }
 
     #[test]

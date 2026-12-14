@@ -630,7 +630,9 @@ impl Wm {
         if !fx.is_empty() {
             eprintln!("luneo-wm: window {id} ({app_id:?}, {title:?}): rules {}", fx.names.join(", "));
         }
-        let shown = fx.output.as_deref().and_then(|o| crate::screens::show_output(self, o));
+        // With an island too the island wins (the focus follows it to whichever output shows it):
+        // no output switch, no island for the output.
+        let shown = fx.output.as_deref().filter(|_| fx.island.is_none()).and_then(|o| crate::screens::show_output(self, o));
         let dialog = parent.is_some() || fixed;
         let floating = fx.floating.unwrap_or(dialog);
         // Floated by a rule, not a dialog: it floats above an island (as floated by hand).
@@ -660,13 +662,18 @@ impl Wm {
                 }
                 self.isles.named(name)
             });
-            // An output's rule: the island it shows (none yet: a new one).
-            let on_output = shown.map(|s| s.unwrap_or_else(|| {
-                self.islands_dirty = true;
-                self.isles.create("")
-            }));
+            // An output's rule: the island it shows (none yet: a new one). Only without an island
+            // rule (`shown` is None then).
+            let on_output = || {
+                shown.map(|s| {
+                    s.unwrap_or_else(|| {
+                        self.islands_dirty = true;
+                        self.isles.create("")
+                    })
+                })
+            };
             let island = named
-                .or(on_output)
+                .or_else(on_output)
                 .or_else(|| anchor.and_then(|a| self.isles.island_of(a).map(|i| i.id)))
                 .or(self.island_now.filter(|i| self.isles.island(*i).is_some()))
                 .unwrap_or_else(|| {
@@ -733,7 +740,8 @@ impl Wm {
         if let Some(w) = self.wins.iter_mut().find(|w| w.id == id) {
             w.ruled = new.clone();
         }
-        if new.output.is_some() && new.output != old.output {
+        // An island rule wins over an output rule (as at placement).
+        if new.output.is_some() && new.output != old.output && new.island.is_none() {
             let output = new.output.clone().unwrap_or_default();
             if let Some(shown) = crate::screens::show_output(self, &output) {
                 let target = match shown {

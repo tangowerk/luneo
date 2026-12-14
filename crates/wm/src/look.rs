@@ -71,7 +71,9 @@ pub struct Look {
     program: Option<(ContextId<GlesTexture>, GlesTexProgram)>,
     /// Render ids of clipped surfaces, per window and surface, with the look they were drawn
     /// with: a new look (dimmed, another radius) is a new id, so damage tracking redraws them.
-    ids: HashMap<(u32, Id), (Id, (u32, u32))>,
+    /// Per window: (Smithay's surface id, our id, look key); rebuilt at each draw, so ids of
+    /// surfaces no longer drawn (a destroyed subsurface) go away.
+    ids: HashMap<u32, Vec<(Id, Id, (u32, u32))>>,
     /// Windows fading in: since when.
     fades: HashMap<u32, Instant>,
     /// Each window's last drawn picture (its main surface): what fades out when it closes. A
@@ -111,6 +113,10 @@ pub fn config_changed(wm: &mut Wm, old: &luneo_wmconf::Look) {
     if (old.gap, old.gap_out) != (new.gap, new.gap_out) {
         wm.relayout();
     }
+    if fade_time(wm).is_none() {
+        // No fade-out any more: let go of the kept textures.
+        forget_fades(wm);
+    }
     wm.schedule_redraw();
 }
 
@@ -134,13 +140,18 @@ pub fn animating(wm: &Wm) -> bool {
 /// Drops finished fades (once per frame, before the elements are built).
 pub fn tick(wm: &mut Wm) {
     let Some(d) = fade_time(wm) else {
-        wm.look.fades.clear();
-        wm.look.ghosts.clear();
+        forget_fades(wm);
         return;
     };
     // A fade that finished still draws this frame (at its end value): the next one has none.
     wm.look.fades.retain(|_, t| t.elapsed() < d + d / 2);
     wm.look.ghosts.retain(|g| g.start.elapsed() < d + d / 2);
+}
+
+fn forget_fades(wm: &mut Wm) {
+    wm.look.fades.clear();
+    wm.look.ghosts.clear();
+    wm.look.last.clear();
 }
 
 fn alpha_in(wm: &Wm, id: u32) -> f32 {
@@ -222,7 +233,9 @@ pub fn window_elements(wm: &mut Wm, renderer: &mut GlesRenderer, window: &Window
     if id != 0 {
         remember(wm, renderer, id, window);
     }
-    if radius <= 0.0 && dim <= 0.0 {
+    // Without a window of ours (id 0) there is nothing to key ids by: drawn plain.
+    if (radius <= 0.0 && dim <= 0.0) || id == 0 {
+        wm.look.ids.remove(&id);
         out.extend(elems.into_iter().map(Clip::plain));
         return out;
     }
@@ -231,27 +244,28 @@ pub fn window_elements(wm: &mut Wm, renderer: &mut GlesRenderer, window: &Window
         return out;
     };
     let geo_phys = Rectangle::new(at + geo.loc.to_physical_precise_round(os), geo.size.to_physical_precise_round(os));
-    let key = ((radius * 16.0) as u32, (dim * 1000.0) as u32);
+    // Logical radius: a window drawn on outputs of different scales keeps its ids.
+    let key = ((radius / os * 16.0).round() as u32, (dim * 1000.0) as u32);
+    let before = wm.look.ids.remove(&id).unwrap_or_default();
+    let mut now = Vec::with_capacity(elems.len());
     for e in elems {
         // Smithay's id names the surface.
         let sid = e.id().clone();
-        let id = match wm.look.ids.get(&(id, sid.clone())) {
-            Some((i, k)) if *k == key => i.clone(),
-            _ => {
-                let i = Id::new();
-                wm.look.ids.insert((id, sid), (i.clone(), key));
-                i
-            }
+        let cid = match before.iter().find(|(s, _, k)| *s == sid && *k == key) {
+            Some((_, i, _)) => i.clone(),
+            None => Id::new(),
         };
+        now.push((sid, cid.clone(), key));
         let own = e.geometry(Scale::from(os));
-        out.push(Clip { inner: e, look: Some(Shade { id, own, clip: geo_phys, radius: radius as f32, dim, program: program.clone() }) });
+        out.push(Clip { inner: e, look: Some(Shade { id: cid, own, clip: geo_phys, radius: radius as f32, dim, program: program.clone() }) });
     }
+    wm.look.ids.insert(id, now);
     out
 }
 
 /// Forgets a closed window's ids and fade.
 pub fn closed(wm: &mut Wm, id: u32) {
-    wm.look.ids.retain(|(w, _), _| *w != id);
+    wm.look.ids.remove(&id);
     wm.look.fades.remove(&id);
     wm.look.last.remove(&id);
 }

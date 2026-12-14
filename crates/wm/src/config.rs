@@ -5,17 +5,17 @@
 //! The file is `$LUNEO_CONFIG`, else `$XDG_CONFIG_HOME/luneo/luneo.toml` (luneod's path). Its
 //! folder is watched with inotify (an editor's or luneod's atomic rename counts as well as a
 //! write); a burst of events is read once, `DEBOUNCE` after the last one. A file that doesn't parse
-//! keeps the last good config and is logged once per distinct error; a missing file is the
-//! default config. A folder that doesn't exist yet is waited for on the nearest existing parent.
+//! keeps the last good config and is logged once per distinct error; so does a file that is missing
+//! or empty on reload (mid-save); at start a missing file is the default config. A folder that doesn't exist yet is waited for on the nearest existing parent.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use inotify::{Inotify, WatchMask};
+use inotify::{EventMask, Inotify, WatchDescriptor, WatchMask};
 use luneo_wmconf::WmConfig;
 use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
-use smithay::reexports::calloop::{Interest, Mode, PostAction};
+use smithay::reexports::calloop::{Interest, Mode, PostAction, RegistrationToken};
 
 use crate::state::Wm;
 
@@ -26,10 +26,10 @@ pub struct Config {
     pub cur: WmConfig,
     /// The last error logged (the same one is not logged again).
     last_error: Option<String>,
-    /// A reload is pending (debounce timer armed).
-    pending: bool,
+    /// The armed debounce timer: every event re-arms it, so the reload comes after the last one.
+    pending: Option<RegistrationToken>,
     /// Folders watched: the config's folder, or (while it is missing) the nearest parent.
-    watched: Vec<PathBuf>,
+    watched: Vec<(PathBuf, WatchDescriptor)>,
     watches: Option<inotify::Watches>,
 }
 
@@ -37,7 +37,7 @@ impl Config {
     /// Reads the config at start (before the seat exists: the keyboard needs `[input]`).
     pub fn load() -> Config {
         let path = luneo_wmconf::default_path();
-        let mut c = Config { path, cur: WmConfig::default(), last_error: None, pending: false, watched: Vec::new(), watches: None };
+        let mut c = Config { path, cur: WmConfig::default(), last_error: None, pending: None, watched: Vec::new(), watches: None };
         match luneo_wmconf::load(&c.path) {
             Ok(cfg) => {
                 eprintln!("luneo-wm: config {}", c.path.display());
@@ -84,12 +84,20 @@ pub fn watch(wm: &mut Wm) {
         let ino = unsafe { ino.get_mut() };
         let name = wm.conf.path.file_name().map(|n| n.to_os_string());
         let parent = wm.conf.path.parent().map(Path::to_path_buf);
-        let own_dir = parent.as_ref().is_some_and(|p| wm.conf.watched.contains(p));
+        let own_dir = parent.as_ref().is_some_and(|p| wm.conf.watched.iter().any(|(d, _)| d == p));
         let mut hit = false;
+        let mut gone = Vec::new();
         while let Ok(events) = ino.read_events(&mut buf) {
             let mut any = false;
             for ev in events {
                 any = true;
+                // A watched folder deleted or moved away: its watch is dead (IGNORED follows);
+                // forget it so `rewatch` watches the folder again (or a parent) when it is back.
+                if ev.mask.intersects(EventMask::DELETE_SELF | EventMask::MOVE_SELF | EventMask::IGNORED) {
+                    gone.push(ev.wd.clone());
+                    hit = true;
+                    continue;
+                }
                 // In the config's own folder only the file counts; in a parent anything may be
                 // the missing folder appearing.
                 hit |= !own_dir || ev.name.is_none() || ev.name.map(|n| n.to_os_string()) == name;
@@ -97,6 +105,19 @@ pub fn watch(wm: &mut Wm) {
             if !any {
                 break;
             }
+        }
+        for wd in gone {
+            if let Some(i) = wm.conf.watched.iter().position(|(_, w)| *w == wd) {
+                let (_, wd) = wm.conf.watched.remove(i);
+                // Already gone for a deleted folder; for a moved one it would still report.
+                if let Some(w) = wm.conf.watches.as_mut() {
+                    let _ = w.remove(wd);
+                }
+            }
+        }
+        if hit {
+            // Now, not at the reload: a folder created and filled within the debounce is seen.
+            rewatch(wm);
         }
         if hit {
             schedule(wm);
@@ -111,7 +132,7 @@ pub fn watch(wm: &mut Wm) {
 /// Watches the config's folder (or its nearest existing parent while it is missing).
 fn rewatch(wm: &mut Wm) {
     let Some(dir) = watch_dir(&wm.conf.path) else { return };
-    if wm.conf.watched.contains(&dir) {
+    if wm.conf.watched.iter().any(|(d, _)| *d == dir) {
         return;
     }
     let Some(w) = wm.conf.watches.as_mut() else { return };
@@ -123,27 +144,34 @@ fn rewatch(wm: &mut Wm) {
         | WatchMask::DELETE_SELF
         | WatchMask::MOVE_SELF;
     match w.add(&dir, mask) {
-        Ok(_) => wm.conf.watched.push(dir),
+        Ok(wd) => wm.conf.watched.push((dir, wd)),
         Err(e) => eprintln!("luneo-wm: config watch {}: {e}", dir.display()),
     }
 }
 
 /// A reload `DEBOUNCE` after the last event of a burst.
 fn schedule(wm: &mut Wm) {
-    if wm.conf.pending {
-        return;
+    if let Some(t) = wm.conf.pending.take() {
+        wm.handle.remove(t);
     }
-    wm.conf.pending = true;
-    let _ = wm.handle.insert_source(Timer::from_duration(DEBOUNCE), |_, _, wm| {
-        wm.conf.pending = false;
+    let t = wm.handle.insert_source(Timer::from_duration(DEBOUNCE), |_, _, wm| {
+        wm.conf.pending = None;
         rewatch(wm);
         reload(wm);
         TimeoutAction::Drop
     });
+    wm.conf.pending = t.ok();
 }
 
 /// Reads the file again and applies what changed.
 pub fn reload(wm: &mut Wm) {
+    // Missing or empty: a save in progress (or the file removed): keep what runs. Only the start
+    // takes a missing file as the defaults.
+    match std::fs::metadata(&wm.conf.path) {
+        Ok(m) if m.len() > 0 => {}
+        Ok(_) => return wm.conf.error(format!("{} is empty", wm.conf.path.display())),
+        Err(e) => return wm.conf.error(format!("{}: {e}", wm.conf.path.display())),
+    }
     let new = match luneo_wmconf::load(&wm.conf.path) {
         Ok(c) => c,
         Err(e) => {
