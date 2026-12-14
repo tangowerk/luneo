@@ -854,26 +854,27 @@ impl App {
         })
     }
 
-    /// Known scale of an output (1.0 if unknown).
-    /// An output's scale when known: the fractional scale our surfaces got there, else its
-    /// current mode's width against its xdg-output logical width (None: unknown; the wl_output's
-    /// integer scale is no answer on a fractional output).
+    /// An output's scale when known: its current mode's width against its xdg-output logical
+    /// width (rounded to 1/120 as wp_fractional_scale does), else the fractional scale our
+    /// surfaces got there (None: unknown; the wl_output's integer scale is no answer on a
+    /// fractional output). The output's own numbers come first: on luneo-wm a surface's preferred
+    /// scale can be another output's (world surfaces show on several; 2026-12-14 the MCP tools
+    /// saw DP-2 at 1.5 and eDP-1 at 1, and clicks missed).
     pub fn known_output_scale(&self, name: &str) -> Option<f32> {
-        if let Some(s) = self.scales.get(name) {
-            return Some(*s as f32 / 120.0);
-        }
-        self.output_state.outputs().find_map(|o| {
+        let xdg = self.output_state.outputs().find_map(|o| {
             let info = self.output_state.info(&o).filter(|i| i.name.as_deref() == Some(name))?;
             let mode = info.modes.iter().find(|m| m.current)?;
             let (lw, _) = info.logical_size?;
             let rotated = matches!(info.transform, wl_output::Transform::_90 | wl_output::Transform::_270 | wl_output::Transform::Flipped90 | wl_output::Transform::Flipped270);
             let w = if rotated { mode.dimensions.1 } else { mode.dimensions.0 };
-            (lw > 0 && w > 0).then(|| w as f32 / lw as f32)
-        })
+            (lw > 0 && w > 0).then(|| (w as f32 / lw as f32 * 120.0).round() / 120.0)
+        });
+        xdg.or_else(|| self.scales.get(name).map(|s| *s as f32 / 120.0))
     }
 
+    /// An output's scale, 1.0 if unknown (see `known_output_scale`).
     pub fn output_scale(&self, name: Option<&str>) -> f32 {
-        name.and_then(|n| self.scales.get(n)).map_or(1.0, |s| *s as f32 / 120.0)
+        name.and_then(|n| self.known_output_scale(n)).unwrap_or(1.0)
     }
 
     /// Makes `role` wanted with `spec`: creates the surface, or updates it (an output or layer
@@ -1614,7 +1615,10 @@ impl App {
 
     fn on_scale(&mut self, frac: &wp_fractional_scale_v1::WpFractionalScaleV1, scale120: u32) {
         let Some(i) = self.surfs.iter().position(|s| s.frac.as_ref().map(|f| f.id()) == Some(frac.id())) else { return };
-        if let Some(name) = self.surfs[i].spec.output.clone() {
+        // A world surface (luneo-wm) can show on several outputs at once: its preferred scale is
+        // the largest of them, not its output's (a card mirrored onto eDP-1 at 1.5 made DP-2 1.5).
+        let world = matches!(self.surfs[i].shell, Shell::World(_));
+        if let Some(name) = self.surfs[i].spec.output.clone().filter(|_| !world) {
             self.scales.insert(name, scale120);
         }
         let s = &mut self.surfs[i];

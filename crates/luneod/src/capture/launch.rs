@@ -205,15 +205,25 @@ pub fn describe(app: &App, c: &Client) -> String {
         app.core.hypr.as_ref().and_then(|h| h.model.monitors.iter().find(|m| m.id == c.monitor).map(|m| m.name.clone()))
     }
     .unwrap_or_else(|| "?".into());
+    // luneo-wm: `c` is in world coordinates; the reply speaks the layout the pointer tools use.
+    let at = if crate::wmc::on(app) {
+        super::wmlayout::client(app, &c.address).filter(|l| !l.hidden).map(|l| l.at)
+    } else {
+        Some(c.at)
+    };
+    let at = at.map_or_else(|| "off screen".to_string(), |(x, y)| format!("at {x},{y}"));
+    let name = crate::wintypes::place_name(app, c);
+    let place = match (name.is_empty(), crate::wmc::on(app)) {
+        (true, true) => "on no island".to_string(),
+        (false, true) => format!("on island {name}"),
+        (_, false) => format!("on workspace {name}"),
+    };
     format!(
-        "window {} {} {:?} on workspace {} (monitor {mon}, pid {}, at {},{} size {}x{}, {}{})",
+        "window {} {} {:?} {place} (monitor {mon}, pid {}, {at} size {}x{}, {}{})",
         c.address,
         c.class,
         c.title,
-        crate::wintypes::place_name(app, &c),
         c.pid,
-        c.at.0,
-        c.at.1,
         c.size.0,
         c.size.1,
         if c.floating { "floating" } else { "tiled" },
