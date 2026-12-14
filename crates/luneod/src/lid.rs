@@ -37,8 +37,12 @@ pub struct State {
     pub closed: bool,
     /// The lid closed since the last check (for `lid_docked = "lock"`: lock once).
     edge: bool,
-    /// The internal output this luneod turned off.
+    /// The internal output this luneod turned off (luneo-wm confirmed it: a v6 `output` event
+    /// with enabled 0).
     pub off: Option<String>,
+    /// disable_output sent for it, not confirmed yet.
+    asked: Option<String>,
+    confirm: Option<RegistrationToken>,
     debounce: Option<RegistrationToken>,
     settle: Option<RegistrationToken>,
     /// Where the lid comes from: "logind" or "test".
@@ -141,6 +145,16 @@ pub fn outputs_changed(app: &mut App) {
     }
 }
 
+/// luneo_wm_v1 v6 reported outputs: a requested off is confirmed at once.
+pub fn wm_outputs(app: &mut App) {
+    if app.core.lid.asked.is_some() {
+        confirm_off(app);
+        if app.core.lid.off.is_some() {
+            crate::ipc::broadcast(app, "lid", state(app));
+        }
+    }
+}
+
 /// The session was unlocked: what was held back may apply now.
 pub fn unlocked(app: &mut App) {
     if crate::wmc::on(app) && app.core.lid.raw.is_some() {
@@ -165,19 +179,26 @@ fn check(app: &mut App) {
         return;
     }
     let outs: Vec<(String, bool)> = crate::wmout::outputs(app).into_iter().map(|o| (o.name, o.enabled)).collect();
+    confirm_off(app);
     let l = &app.core.lid;
     let policy = app.core.config.desktop.lid_docked.clone();
     let ti = l.test_internal.clone();
     let internal = |n: &str| ti.as_deref().map_or_else(|| crate::system::is_internal(n), |t| t == n);
-    let act = decide_with(l.closed, l.edge, crate::lock::is_locked(app), &policy, &outs, l.off.as_deref(), internal);
+    // Asked but not confirmed yet counts as off (no second request; opening turns it on).
+    let off = l.off.as_deref().or(l.asked.as_deref());
+    let act = decide_with(l.closed, l.edge, crate::lock::is_locked(app), &policy, &outs, off, internal);
     app.core.lid.edge = false;
     match act {
         Act::Nothing => {}
-        Act::Forget => app.core.lid.off = None,
+        Act::Forget => {
+            app.core.lid.off = None;
+            app.core.lid.asked = None;
+        }
         Act::Off(name) => {
             if crate::wmc::disable_output(app, &name, true) {
-                eprintln!("luneod: lid closed while docked: {name} off");
-                app.core.lid.off = Some(name);
+                eprintln!("luneod: lid closed while docked: asked luneo-wm to turn {name} off");
+                app.core.lid.asked = Some(name);
+                wait_confirm(app);
             } else if !std::mem::replace(&mut app.core.lid.told_old, true) {
                 eprintln!("luneod: lid closed while docked: luneo-wm has no disable_output (luneo_wm_v1 < 6), {name} stays on");
             }
@@ -186,6 +207,7 @@ fn check(app: &mut App) {
             crate::wmc::disable_output(app, &name, false);
             eprintln!("luneod: lid: {name} on again");
             app.core.lid.off = None;
+            app.core.lid.asked = None;
         }
         Act::Lock => {
             if let Err(e) = crate::lock::lock(app) {
@@ -196,9 +218,45 @@ fn check(app: &mut App) {
     crate::ipc::broadcast(app, "lid", state(app));
 }
 
+/// How long luneo-wm has to report a turned-off output (v6 `output`, enabled 0).
+const CONFIRM: Duration = Duration::from_secs(2);
+
+/// The output asked off is reported off by luneo-wm: it counts as off now.
+fn confirm_off(app: &mut App) {
+    let l = &mut app.core.lid;
+    let Some(name) = l.asked.clone() else { return };
+    if app.core.wm.outputs.iter().any(|o| o.name == name && !o.enabled) {
+        eprintln!("luneod: lid: {name} is off");
+        l.off = Some(name);
+        l.asked = None;
+        if let Some(t) = l.confirm.take() {
+            app.handle().remove(t);
+        }
+    }
+}
+
+/// No confirmation within [`CONFIRM`]: warn. The request stays `asked` (not `off`): opening the lid
+/// still sends the "on" (harmless if luneo-wm never turned it off), and no second request is sent
+/// while the lid stays closed.
+fn wait_confirm(app: &mut App) {
+    if let Some(t) = app.core.lid.confirm.take() {
+        app.handle().remove(t);
+    }
+    let t = app.handle().insert_source(Timer::from_duration(CONFIRM), |_, _, app: &mut App| {
+        app.core.lid.confirm = None;
+        confirm_off(app);
+        if let Some(name) = app.core.lid.asked.clone() {
+            eprintln!("luneod: lid: luneo-wm didn't report {name} off within {} s; it may still be on", CONFIRM.as_secs());
+        }
+        crate::ipc::broadcast(app, "lid", state(app));
+        TimeoutAction::Drop
+    });
+    app.core.lid.confirm = t.ok();
+}
+
 pub fn state(app: &App) -> Json {
     let l = &app.core.lid;
-    json!({ "known": l.raw.is_some(), "closed": l.closed, "raw": l.raw, "off": l.off, "source": l.source })
+    json!({ "known": l.raw.is_some(), "closed": l.closed, "raw": l.raw, "off": l.off, "asked": l.asked, "source": l.source })
 }
 
 // ---------------------------------------------------------------------------------------------

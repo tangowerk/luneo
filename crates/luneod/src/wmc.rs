@@ -735,6 +735,7 @@ impl Dispatch2<Wm, App> for GlobalData {
                 crate::isleworld::changed(app);
                 if std::mem::take(&mut app.core.wm.outputs_changed) {
                     crate::monitors::changed(app);
+                    crate::lid::wm_outputs(app);
                 }
             }
             ev::Event::Camera { output, x, y, width, height } => {
