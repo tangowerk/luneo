@@ -460,6 +460,23 @@ pub fn clients(app: &App) -> Vec<crate::hypr::Client> {
         .collect()
 }
 
+/// The windows of either session as Hyprland clients (Hyprland: `j/clients`; empty without a
+/// connection).
+pub fn any_clients(app: &App) -> Vec<crate::hypr::Client> {
+    if on(app) {
+        return clients(app);
+    }
+    app.core.hypr.as_ref().and_then(|h| h.clients().ok()).unwrap_or_default()
+}
+
+/// The focused window's address in either session (luneo-wm: `0x<id>`).
+pub fn focused_address(app: &App) -> Option<String> {
+    if on(app) {
+        return Some(app.core.wm.focus.0).filter(|f| *f != 0).map(|f| format!("0x{f:x}"));
+    }
+    app.core.hypr.as_ref().and_then(|h| h.model.active_window.as_ref()).map(|w| w.address.clone())
+}
+
 /// An island named by its id or its name → its name (a name no island has stays: moving a
 /// window there makes a new island).
 pub fn island_name(st: &State, ws: &str) -> String {

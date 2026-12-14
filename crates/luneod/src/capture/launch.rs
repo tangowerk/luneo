@@ -178,10 +178,7 @@ pub(crate) fn descends(mut p: u32, root: u32) -> bool {
 }
 
 fn clients(app: &App) -> Vec<Client> {
-    if crate::wmc::on(app) {
-        return crate::wmc::clients(app);
-    }
-    app.core.hypr.as_ref().and_then(|h| h.clients().ok()).unwrap_or_default()
+    crate::wmc::any_clients(app)
 }
 
 /// Addresses of the windows open now.

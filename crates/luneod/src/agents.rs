@@ -766,7 +766,7 @@ fn item_id(pid: i64) -> String {
 
 /// A toast for `s`, unless its window has the focus.
 fn toast(app: &mut App, s: &Session, what: &str) {
-    let focused = app.core.hypr.as_ref().and_then(|h| h.model.active_window.as_ref()).map(|w| w.address.clone());
+    let focused = crate::wmc::focused_address(app);
     if s.window.is_some() && s.window == focused {
         return;
     }
@@ -1067,7 +1067,7 @@ pub fn report(app: &mut App, limit: usize) -> Json {
     refresh_details(app);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
     let secs = |t: u64| now.saturating_sub(t) / 1000;
-    let clients = app.core.hypr.as_ref().and_then(|h| h.clients().ok()).unwrap_or_default();
+    let clients = crate::wmc::any_clients(app);
     let sessions: Vec<Json> = app
         .core
         .agents

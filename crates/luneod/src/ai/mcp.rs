@@ -507,7 +507,7 @@ pub fn granted_call(app: &mut App, client: u64, req: u64, tool: &str, mut args: 
         let effect = r.effect.clone();
         let t = calloop::timer::Timer::from_duration(std::time::Duration::from_millis(700));
         let ok = app.handle().insert_source(t, move |_, _, app: &mut App| {
-            let open = app.core.hypr.as_ref().and_then(|h| h.clients().ok()).is_some_and(|cs| cs.iter().any(|c| c.address == addr));
+            let open = crate::wmc::any_clients(app).iter().any(|c| c.address == addr);
             let v = if open {
                 json!({ "text": format!("{effect}: the window is still open after 0.7 s; the app may be asking for confirmation (look at the screen)"), "is_error": true })
             } else {

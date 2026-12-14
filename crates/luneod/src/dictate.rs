@@ -1345,7 +1345,7 @@ fn dest_now(app: &App) -> Dest {
     if crate::card::is_open(app) {
         return Dest::Panel;
     }
-    let Some(addr) = focused_addr(app) else {
+    let Some(addr) = crate::wmc::focused_address(app) else {
         return Dest::Focused;
     };
     match app.core.agents.list.iter().find(|s| s.window.as_deref() == Some(addr.as_str())) {
@@ -1354,23 +1354,12 @@ fn dest_now(app: &App) -> Dest {
     }
 }
 
-/// The focused window's address (luneo-wm: `0x<id>`, as agents.rs names session windows).
-fn focused_addr(app: &App) -> Option<String> {
-    if crate::wmc::on(app) {
-        return Some(app.core.wm.focus.0).filter(|f| *f != 0).map(|f| format!("0x{f:x}"));
-    }
-    app.core.hypr.as_ref().and_then(|h| h.model.active_window.as_ref()).map(|w| w.address.clone())
-}
-
 fn focused_is(app: &App, addr: &str) -> bool {
-    focused_addr(app).is_some_and(|a| a == addr)
+    crate::wmc::focused_address(app).is_some_and(|a| a == addr)
 }
 
 fn window_exists(app: &App, addr: &str) -> bool {
-    if crate::wmc::on(app) {
-        return app.core.wm.windows.iter().any(|w| format!("0x{:x}", w.id) == addr);
-    }
-    app.core.hypr.as_ref().and_then(|h| h.clients().ok()).is_some_and(|cs| cs.iter().any(|c| c.address == addr))
+    crate::wmc::any_clients(app).iter().any(|c| c.address == addr)
 }
 
 fn show(app: &mut App, text: &str, level: Option<u8>) {
