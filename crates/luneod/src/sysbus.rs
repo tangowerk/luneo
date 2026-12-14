@@ -95,6 +95,9 @@ pub struct Sysbus {
     dirty: Rc<Cell<bool>>,
     /// logind's LidClosed as its last PropertiesChanged said (taken by the fd source).
     lid: Rc<Cell<Option<bool>>>,
+    /// Woken after every blocking call on `conn`: libdbus may have read signals into its buffer
+    /// then, which the fd source never sees (a LidClosed = false left there kept the panel dark).
+    wake: Option<calloop::ping::Ping>,
     scheduled: bool,
     pub state: SysState,
     /// Device path of the primary Wi-Fi device (for the strength).
@@ -130,11 +133,22 @@ impl Sysbus {
     /// Sets the active profile (power-saver, balanced, performance).
     pub fn set_power_profile(&self, profile: &str) -> Result<(), String> {
         use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
-        self.conn.with_proxy(PPD, PPD_PATH, TIMEOUT).set(PPD, "ActiveProfile", profile.to_string()).map_err(|e| e.to_string())
+        let r = self.conn.with_proxy(PPD, PPD_PATH, TIMEOUT).set(PPD, "ActiveProfile", profile.to_string()).map_err(|e| e.to_string());
+        self.called();
+        r
     }
 
     fn get<T: for<'b> dbus::arg::Get<'b> + 'static>(&self, dest: &str, path: &str, iface: &str, prop: &str) -> Option<T> {
-        self.conn.with_proxy(dest, path, TIMEOUT).get::<T>(iface, prop).ok()
+        let r = self.conn.with_proxy(dest, path, TIMEOUT).get::<T>(iface, prop).ok();
+        self.called();
+        r
+    }
+
+    /// A blocking call ran: drain soon (from the loop, see [`after_calls`]).
+    fn called(&self) {
+        if let Some(w) = &self.wake {
+            w.ping();
+        }
     }
 
     fn read_battery(&self) -> Option<Battery> {
@@ -295,7 +309,14 @@ pub fn start(app: &mut App) {
         }),
     );
     let fd = conn.channel().watch().fd;
-    let mut s = Sysbus { conn, dirty, lid, scheduled: false, state: SysState::default(), wifi_ap: None };
+    let (ping, ping_source) = match calloop::ping::make_ping() {
+        Ok((p, src)) => (Some(p), Some(src)),
+        Err(e) => {
+            eprintln!("luneod: dbus wake: {e}");
+            (None, None)
+        }
+    };
+    let mut s = Sysbus { conn, dirty, lid, wake: None, scheduled: false, state: SysState::default(), wifi_ap: None };
     s.state = s.read_all();
     s.drain();
     s.dirty.set(false);
@@ -318,10 +339,27 @@ pub fn start(app: &mut App) {
         eprintln!("luneod: dbus source: {e}");
         return;
     }
+    s.wake = ping;
     app.core.sysbus = Some(s);
+    if let Some(src) = ping_source
+        && let Err(e) = app.handle().insert_source(src, |_, _, app: &mut App| after_calls(app))
+    {
+        eprintln!("luneod: dbus wake source: {e}");
+    }
     if let Some(closed) = initial_lid {
         crate::lid::logind(app, closed);
     }
+}
+
+/// After blocking calls (woken by [`Sysbus::called`], any caller: power profile, introspect,
+/// Wi-Fi strength): handle what libdbus buffered meanwhile, the lid included.
+fn after_calls(app: &mut App) {
+    let Some(s) = &mut app.core.sysbus else { return };
+    s.drain();
+    if let Some(closed) = s.lid.take() {
+        crate::lid::logind(app, closed);
+    }
+    schedule(app);
 }
 
 fn schedule(app: &mut App) {
@@ -355,4 +393,25 @@ fn schedule(app: &mut App) {
         }
         TimeoutAction::Drop
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    /// The wake after blocking calls: pings from any number of calls give one pass of the loop
+    /// (after_calls), with no bus fd activity needed.
+    #[test]
+    fn calls_wake_the_loop_once() {
+        let mut ev: calloop::EventLoop<u32> = calloop::EventLoop::try_new().unwrap();
+        let (ping, src) = calloop::ping::make_ping().unwrap();
+        ev.handle().insert_source(src, |_, _, n: &mut u32| *n += 1).unwrap();
+        let mut n = 0;
+        ping.ping();
+        ping.ping();
+        ev.dispatch(Some(Duration::from_millis(50)), &mut n).unwrap();
+        assert_eq!(n, 1);
+        ev.dispatch(Some(Duration::from_millis(20)), &mut n).unwrap();
+        assert_eq!(n, 1, "no wake without a call");
+    }
 }
