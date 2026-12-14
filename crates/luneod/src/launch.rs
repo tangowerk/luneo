@@ -108,18 +108,9 @@ pub fn identity(kids: &HashMap<i64, Vec<i64>>, pid: i64) -> Option<String> {
 
 /// The focused terminal's directory, if a terminal has the focus.
 pub fn focused_dir(app: &App) -> Option<PathBuf> {
-    if crate::wmc::on(app) {
-        let st = &app.core.wm;
-        let w = st.windows.iter().find(|w| w.id == st.focus.0 && w.pid > 0 && is_terminal(&w.app_id))?;
-        return leaf_cwd(w.pid as i64);
-    }
-    let h = app.core.hypr.as_ref()?;
-    let addr = h.model.active_window.as_ref()?.address.clone();
-    let c = h.clients().ok()?.into_iter().find(|c| c.address == addr)?;
-    if !TERMINALS.contains(&c.class.to_lowercase().as_str()) || c.pid <= 0 {
-        return None;
-    }
-    leaf_cwd(c.pid)
+    let st = &app.core.wm;
+    let w = st.windows.iter().find(|w| w.id == st.focus.0 && w.pid > 0 && is_terminal(&w.app_id))?;
+    leaf_cwd(w.pid as i64)
 }
 
 fn sh_quote(s: &str) -> String {
@@ -137,42 +128,18 @@ pub enum Done {
 /// `matches`; `None` when there is none.
 /// `new_if_focused`: None when that window has the focus already (the caller starts another).
 pub fn focus_existing(app: &mut App, matches: impl Fn(&App, &str) -> bool, new_if_focused: bool, dry: bool) -> Result<Option<Done>, String> {
-    if crate::wmc::on(app) {
-        // luneo-wm: by app_id (X11: class); focusing a minimized window brings it back.
-        let st = &app.core.wm;
-        let Some(w) = crate::wmc::recent_window(st, |id| matches(app, id)) else { return Ok(None) };
-        if new_if_focused && st.focus.0 == w.id {
-            return Ok(None);
-        }
-        let label = format!("{} \"{}\"", w.app_id, w.title);
-        let (id, minimized) = (w.id, w.minimized);
-        if !dry {
-            crate::wmc::focus_window_for(app, id);
-        }
-        return Ok(Some(if minimized { Done::Restored(label) } else { Done::Focused(label) }));
-    }
-    let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
-    let found = h
-        .clients()?
-        .into_iter()
-        .filter(|c| c.mapped && matches(app, &c.class))
-        .min_by_key(|c| if c.focus_history < 0 { i64::MAX } else { c.focus_history });
-    let Some(c) = found else { return Ok(None) };
-    // Its window has the focus already: start another one instead.
-    if new_if_focused && c.focus_history == 0 && !c.place.is_named(crate::minimize::WS) {
+    // By app_id (X11: class); focusing a minimized window brings it back.
+    let st = &app.core.wm;
+    let Some(w) = crate::wmc::recent_window(st, |id| matches(app, id)) else { return Ok(None) };
+    if new_if_focused && st.focus.0 == w.id {
         return Ok(None);
     }
-    let label = format!("{} \"{}\"", c.class, c.title);
-    if c.place.is_named(crate::minimize::WS) {
-        if !dry {
-            crate::minimize::restore(app, Some(&c.address), false)?;
-        }
-        return Ok(Some(Done::Restored(label)));
-    }
+    let label = format!("{} \"{}\"", w.app_id, w.title);
+    let (id, minimized) = (w.id, w.minimized);
     if !dry {
-        h.dispatch(&format!("hl.dsp.focus({{ window = \"address:{}\" }})", c.address))?;
+        crate::wmc::focus_window_for(app, id);
     }
-    Ok(Some(Done::Focused(label)))
+    Ok(Some(if minimized { Done::Restored(label) } else { Done::Focused(label) }))
 }
 
 /// Focuses (or restores) the most recent window whose class matches `focus`, else starts

@@ -297,25 +297,14 @@ pub fn come_back(app: &mut App) {
 
 /// Reads the key binds for the lookup (before the entries are built).
 pub fn load_lookup(app: &mut App) {
-    // luneo-wm: no `j/binds`; luneo's own bind list is what luneo-wm runs.
-    if app.core.wm.wm.is_some() {
-        let all = crate::wmc::lookup_binds(app);
-        let layout = app.keymap.as_deref().and_then(crate::keymap::Layout::compile);
-        let mut groups = crate::lookup::from_binds(&crate::lookup::binds_json(&all), &[], layout.as_ref(), true);
-        // luneo-wm's own keys come before the palette prefixes and capture keys.
-        let at = groups.iter().position(|g| g.name == "Palette prefixes").unwrap_or(groups.len());
-        groups.insert(at, crate::lookup::builtin_group(layout.as_ref()));
-        app.ui.card.lookup = groups;
-        return;
-    }
-    let Some(h) = app.core.hypr.as_ref().filter(|h| h.connected) else { return };
-    match h.request("j/binds") {
-        Ok(j) => {
-            let layout = app.keymap.as_deref().and_then(crate::keymap::Layout::compile);
-            app.ui.card.lookup = crate::lookup::from_binds(&j, &[], layout.as_ref(), false);
-        }
-        Err(e) => eprintln!("luneod: lookup: {e}"),
-    }
+    // luneo's own bind list is what luneo-wm runs.
+    let all = crate::wmc::lookup_binds(app);
+    let layout = app.keymap.as_deref().and_then(crate::keymap::Layout::compile);
+    let mut groups = crate::lookup::from_binds(&crate::lookup::binds_json(&all), &[], layout.as_ref(), true);
+    // luneo-wm's own keys come before the palette prefixes and capture keys.
+    let at = groups.iter().position(|g| g.name == "Palette prefixes").unwrap_or(groups.len());
+    groups.insert(at, crate::lookup::builtin_group(layout.as_ref()));
+    app.ui.card.lookup = groups;
 }
 
 /// The palette state was taken (closing): fade the card out with `last` painted, then unmap.
@@ -422,24 +411,9 @@ pub fn close_then(app: &mut App, call: luneo_proto::Call) {
 
 pub fn replay_bind(app: &mut App, combo: String) {
     let _ = app.handle().insert_source(Timer::from_duration(BIND_DELAY), move |_, _, app: &mut App| {
-        // luneo-wm: replayed keys don't reach its binds, run the bind itself.
-        if app.core.wm.wm.is_some() {
-            if !crate::wmc::run_combo(app, &combo) {
-                eprintln!("luneod: bind {combo}: not a luneo-wm bind");
-            }
-            return TimeoutAction::Drop;
-        }
-        // A bind luneo generated runs its dispatcher directly; others are replayed as keys.
-        if let Some(lua) = crate::hyprconf::bind_dispatch(app, &combo)
-            && let Some(h) = app.core.hypr.as_ref()
-        {
-            if let Err(e) = h.dispatch(&lua) {
-                eprintln!("luneod: bind {combo}: {e}");
-            }
-            return TimeoutAction::Drop;
-        }
-        if let Err(e) = crate::capture::control::press_combo(app, &combo) {
-            eprintln!("luneod: bind {combo}: {e}");
+        // Replayed keys don't reach luneo-wm's binds: run the bind itself.
+        if !crate::wmc::run_combo(app, &combo) {
+            eprintln!("luneod: bind {combo}: not a luneo-wm bind");
         }
         TimeoutAction::Drop
     });
@@ -1067,7 +1041,7 @@ pub fn rows(app: &App) -> Vec<Json> {
     let quick = palette::quick_entries(app);
     let quick_name = |i: usize| quick.get(i).map(|e| (e.key.trim_start_matches("menu:").to_string(), e.title.clone()));
     let agent = |pid: i64| app.core.agents.list.iter().find(|s| s.pid == pid);
-    let clients = app.core.hypr.as_ref().and_then(|h| h.clients().ok()).unwrap_or_default();
+    let clients = crate::wmc::clients(app);
     let window = |a: &str| clients.iter().find(|c| c.address == a).map_or_else(|| format!("Window {a}"), |c| format!("{} \"{}\"", c.class, c.title));
     for (r, h) in hits.regions() {
         let rect = json!([(gx + r[0] as f64).round(), (gy + r[1] as f64).round(), r[2].round(), r[3].round()]);

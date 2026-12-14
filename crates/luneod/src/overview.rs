@@ -157,23 +157,15 @@ pub fn opened(app: &mut App) {
     if !app.core.config.panel.window_previews {
         return;
     }
-    // luneo-wm: every window (luneo-wm renders hidden ones too, from their surfaces).
-    let on_wm = crate::wmc::on(app);
-    let clients = if on_wm {
-        crate::capture::wmlayout::wm_clients(app)
-    } else {
-        let Some(h) = app.core.hypr.as_ref().filter(|h| h.connected) else { return };
-        let Ok(clients) = h.clients() else { return };
-        clients
-    };
-    // Windows on the focused monitor's visible workspace first: they are what the user looks at.
+    // Every window (luneo-wm renders hidden ones too, from their surfaces).
+    let clients = crate::capture::wmlayout::wm_clients(app);
+    // The most recently focused first: they are what the user looks at.
     let mut order: Vec<(i64, String, String)> = clients
         .into_iter()
-        .filter(|c| on_wm || (c.mapped && !c.hidden))
-        // A minimized window on luneo-wm isn't in the space: no grab (its snapshot is the one
-        // taken when it was minimized).
-        .filter(|c| !on_wm || !crate::wmc::minimized(&app.core.wm, &c.address))
-        .filter(|c| !c.stable_id.is_empty() && (on_wm || c.place.id().is_some_and(|i| i > 0) || c.place.is_named(crate::minimize::WS)))
+        // A minimized window isn't in the space: no grab (its snapshot is the one taken when it
+        // was minimized).
+        .filter(|c| !crate::wmc::minimized(&app.core.wm, &c.address))
+        .filter(|c| !c.stable_id.is_empty())
         .map(|c| (c.focus_history.max(0), c.address, c.stable_id))
         .collect();
     order.sort();

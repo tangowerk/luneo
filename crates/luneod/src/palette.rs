@@ -510,54 +510,8 @@ pub fn app_list(app: &App) -> Vec<apps::Entry> {
 // ---------------------------------------------------------------------------------------------
 // Entries
 
+/// Open windows: the focused one first, then by age.
 fn windows(app: &App) -> Vec<Entry> {
-    if crate::wmc::on(app) {
-        return wm_windows(app);
-    }
-    let Some(h) = app.core.hypr.as_ref().filter(|h| h.connected) else { return Vec::new() };
-    let clients = match h.clients() {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("luneod: palette: {e}");
-            return Vec::new();
-        }
-    };
-    let cur_ws = h.active_workspace();
-    clients
-        .into_iter()
-        .filter(|c| c.mapped && (!c.class.is_empty() || !c.title.is_empty()))
-        .map(|c| {
-            let ws = crate::wintypes::place_name(app, &c);
-            let title = if c.title.is_empty() { c.class.clone() } else { c.title.clone() };
-            let addr = c.address.clone();
-            let minimized = c.place.is_named(crate::minimize::WS);
-            let (detail, run) = if minimized {
-                (format!("{} · minimized", c.class), Run::Call(Call { name: "window.restore".into(), params: json!({ "address": addr }) }))
-            } else {
-                (format!("{} · ws {ws}", c.class), Run::Call(Call { name: "window.focus".into(), params: json!({ "address": addr }) }))
-            };
-            let ident = app.ui.ov.ident(&addr).map(str::to_string);
-            let detail = match &ident {
-                Some(i) => format!("{detail} · {i}"),
-                None => detail,
-            };
-            let mut e = Entry::new(Kind::Window, format!("win:{}", c.class), title, detail, run)
-            .hay(format!("{} {} {} {}", c.class, c.title, ws, ident.unwrap_or_default()));
-            e.order = c.focus_history;
-            let icon = app.ui.pal.apps.for_class(&c.class).map(|a| a.icon.clone()).filter(|i| !i.is_empty());
-            e.icon = Some(app.images.icon(icon.as_deref().unwrap_or(&c.class.to_lowercase())));
-            // Tab menu needs these; kept in the alt slot as data.
-            e.alt = Some(Run::Call(Call {
-                name: "window.move".into(),
-                params: json!({ "address": c.address, "workspace": cur_ws.map(|w| w.to_string()), "from": c.place.id() }),
-            }));
-            e
-        })
-        .collect()
-}
-
-/// Windows on luneo-wm (B-133): the focused one first (as Hyprland's focus history), then by age.
-fn wm_windows(app: &App) -> Vec<Entry> {
     let st = &app.core.wm;
     let cur = st.islands.iter().find(|i| i.id == st.focus.1).map(|i| i.name.clone());
     st.windows
@@ -675,8 +629,8 @@ fn menu_entries(app: &App) -> Vec<Entry> {
     add("logout", "Log out".into(), String::new(), call("system.logout", json!({})), "logout exit session");
     add("reboot", "Restart".into(), String::new(), call("system.reboot", json!({})), "reboot");
     add("shutdown", "Shut down".into(), String::new(), call("system.shutdown", json!({})), "power off poweroff");
-    let windows = app.core.hypr.as_ref().and_then(|h| h.clients().ok()).map_or(0, |cs| cs.iter().filter(|c| c.mapped).count());
-    add("setup", "Setup".into(), "All settings".into(), call("panel.show", json!({ "mode": "setup" })), "settings preferences configure options hyprland config");
+    let windows = app.core.wm.windows.len();
+    add("setup", "Setup".into(), "All settings".into(), call("panel.show", json!({ "mode": "setup" })), "settings preferences configure options config");
     add("closeall", "Close all windows".into(), format!("{windows} open"), call("window.close_all", json!({})), "quit kill everything apps");
     if app.cap.wl.available() {
         let cap = |mode: &str, target: &str, delay: u32| call("capture.start", json!({ "mode": mode, "target": target, "delay": delay }));
@@ -705,13 +659,8 @@ fn menu_entries(app: &App) -> Vec<Entry> {
     if let Some(b) = app.core.bluetooth.as_ref().filter(|b| b.adapter.is_some()) {
         add("bluetooth", "Bluetooth".into(), b.summary(), call("panel.show", json!({ "mode": "bluetooth" })), "bt devices headphones pair connect");
     }
+    // No mirroring on luneo-wm yet (B-156).
     let mons = crate::system::monitors(app);
-    // No mirroring on luneo-wm (yet).
-    if mons.len() > 1 && !crate::wmc::on(app) {
-        let cur: Vec<String> = mons.iter().filter(|m| crate::system::is_mirroring(m)).map(|m| format!("{} shows {}", m.name, m.mirror_of)).collect();
-        let detail = if cur.is_empty() { "off".to_string() } else { cur.join(", ") };
-        add("mirror", "Mirror displays".into(), detail, Run::Menu("mirror".into()), "monitor screen duplicate");
-    }
     for m in mons.iter().filter(|m| crate::system::is_internal(&m.name)) {
         add(
             &format!("scale:{}", m.name),

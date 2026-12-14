@@ -1,12 +1,8 @@
-//! Minimize (M10): a window goes to the hidden special workspace [`WS`]; the panel's side column
-//! lists it with a snapshot taken right after, and restoring moves it to the current workspace.
-//! Hyprland is the source of truth: after a luneod restart the windows are found by workspace
-//! name (no snapshot then, icon only).
-//!
-//! On luneo-wm (luneo_wm_v1 v7) luneo-wm hides the window itself (set_minimized; an app's own
-//! minimize button too) and reports it in window_flags; the snapshot is taken just before, as a
-//! minimized window isn't drawn. Restoring brings it back to its island (focus_window). When
-//! luneod goes away luneo-wm restores every minimized window, so none is ever lost.
+//! Minimize (M10): luneo-wm hides the window (luneo_wm_v1 v7 set_minimized; an app's own minimize
+//! button too) and reports it in window_flags; the panel's side column lists it with a snapshot
+//! taken just before, as a minimized window isn't drawn. Restoring brings it back to its island
+//! (focus_window). When luneod goes away luneo-wm restores every minimized window, so none is
+//! ever lost; after a luneod restart they come back without a snapshot (icon only).
 
 use std::collections::HashMap;
 
@@ -14,7 +10,6 @@ use serde_json::{Value as Json, json};
 
 use crate::app::App;
 use crate::capture::wl::{self, Source};
-use crate::hypr;
 
 /// Hidden special workspace of minimized windows.
 pub const WS: &str = "special:luneo-min";
@@ -60,10 +55,6 @@ fn hex_addr(address: &str) -> Result<String, String> {
     Ok(format!("0x{hex}"))
 }
 
-fn ws_label(c: &crate::wintypes::Client) -> String {
-    c.place.label()
-}
-
 /// Cuts a window image to the tile's 16:10 from the top left (where terminals and browsers
 /// keep what identifies them); a centred crop of a wide window shows only empty middle.
 fn crop_tile(s: wl::Shot) -> wl::Shot {
@@ -78,30 +69,6 @@ fn crop_tile(s: wl::Shot) -> wl::Shot {
         px.extend_from_slice(&s.px[start..start + cw as usize * 4]);
     }
     wl::Shot { w: cw as u32, h: ch as u32, px }
-}
-
-/// Re-reads the minimized windows from Hyprland or luneo-wm. Returns whether the list changed.
-pub fn refresh(app: &mut App) -> bool {
-    if crate::wmc::on(app) {
-        return refresh_wm(app);
-    }
-    let Some(h) = app.core.hypr.as_ref().filter(|h| h.connected) else { return false };
-    let Ok(clients) = h.clients() else { return false };
-    let st = &mut app.ui.min;
-    let mut list: Vec<(u64, Min)> = clients
-        .into_iter()
-        .filter(|c| c.place.is_named(WS))
-        .map(|c| {
-            let (from, snap, order) = st.known.get(&c.address).cloned().unwrap_or_default();
-            (order, Min { address: c.address, class: c.class, title: c.title, from, snap })
-        })
-        .collect();
-    list.sort_by(|a, b| b.0.cmp(&a.0));
-    let list: Vec<Min> = list.into_iter().map(|(_, m)| m).collect();
-    // Forget windows that are gone or back (their snapshot with them).
-    let alive: Vec<&str> = list.iter().map(|m| m.address.as_str()).collect();
-    st.known.retain(|a, _| alive.contains(&a.as_str()));
-    set_list(st, list)
 }
 
 fn set_list(st: &mut State, list: Vec<Min>) -> bool {
@@ -121,9 +88,10 @@ fn wm_from(st: &crate::wmc::State, island: u32) -> String {
     }
 }
 
-/// [`refresh`] on luneo-wm: the windows its window_flags call minimized, newest first (one
-/// minimized by its app or before luneod started is new at its first sighting).
-fn refresh_wm(app: &mut App) -> bool {
+/// Re-reads the minimized windows: the ones luneo-wm's window_flags call minimized, newest first
+/// (one minimized by its app or before luneod started is new at its first sighting). Returns
+/// whether the list changed.
+pub fn refresh(app: &mut App) -> bool {
     wm_list(&mut app.ui.min, &app.core.wm)
 }
 
@@ -169,8 +137,8 @@ fn wm_window(app: &App, address: Option<&str>) -> Result<u32, String> {
     Ok(id)
 }
 
-/// [`minimize`] on luneo-wm.
-fn minimize_wm(app: &mut App, address: Option<&str>, dry: bool) -> Result<(String, String, String), String> {
+/// Minimizes a window (default: the focused one). Returns (class, title, from island).
+pub fn minimize(app: &mut App, address: Option<&str>, dry: bool) -> Result<(String, String, String), String> {
     let Some(wm) = app.core.wm.wm.clone().filter(|w| wayland_client::Proxy::version(w) >= 7) else {
         return Err("this luneo-wm can't minimize windows (needs luneo_wm_v1 v7)".into());
     };
@@ -235,9 +203,10 @@ fn snapshot(app: &mut App, shot: wl::Shot) -> u64 {
     app.images.raw(crate::images::Raw { w: small.w, h: small.h, px: small.px })
 }
 
-/// [`restore`] on luneo-wm: the window takes its place on its island again and the focus (an
-/// agent's restore keeps the camera where it is when an output shows the window).
-fn restore_wm(app: &mut App, address: Option<&str>, dry: bool) -> Result<(String, String, String, String), String> {
+/// Restores a minimized window (default: the newest): it takes its place on its island again and
+/// the focus (an agent's restore keeps the camera where it is when an output shows the window).
+/// Returns (address, class, title, where it went).
+pub fn restore(app: &mut App, address: Option<&str>, dry: bool) -> Result<(String, String, String, String), String> {
     refresh(app);
     // Minimized a moment ago, not reported yet: still waiting for its snapshot, it simply stays;
     // asked already, it comes back like a minimized one.
@@ -271,79 +240,6 @@ fn restore_wm(app: &mut App, address: Option<&str>, dry: bool) -> Result<(String
         app.flush_wayland();
     }
     Ok((m.address, m.class, m.title, m.from))
-}
-
-/// Minimizes a window (default: the active one). Returns (class, title, from workspace).
-pub fn minimize(app: &mut App, address: Option<&str>, dry: bool) -> Result<(String, String, String), String> {
-    if crate::wmc::on(app) {
-        return minimize_wm(app, address, dry);
-    }
-    let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
-    let addr = match address {
-        Some(a) => hex_addr(a)?,
-        None => h.model.active_window.as_ref().map(|w| w.address.clone()).ok_or("no active window")?,
-    };
-    let c = h.clients()?.into_iter().find(|c| c.address == addr).ok_or_else(|| format!("no window {addr}"))?;
-    if c.place.is_named(WS) {
-        return Err(format!("{} \"{}\" is already minimized", c.class, c.title));
-    }
-    let from = ws_label(&c);
-    if dry {
-        return Ok((c.class, c.title, from));
-    }
-    h.dispatch(&format!("hl.dsp.window.move({{ workspace = {}, follow = false, window = \"address:{addr}\" }})", hypr::lua_str(WS)))?;
-    let st = &mut app.ui.min;
-    st.seq += 1;
-    st.known.insert(addr.clone(), (from.clone(), None, st.seq));
-    // Hidden windows still deliver frames: grab after the move, the user sees no delay.
-    if !c.stable_id.is_empty() {
-        let a2 = addr.clone();
-        wl::grab(
-            app,
-            Source::Window(c.stable_id.clone()),
-            false,
-            Box::new(move |app: &mut App, r| {
-                let Ok(shot) = r else { return };
-                let key = snapshot(app, shot);
-                match app.ui.min.known.get_mut(&a2) {
-                    Some(k) => k.1 = Some(key),
-                    None => return,
-                }
-                if refresh(app) {
-                    crate::ui::minimized_changed(app);
-                }
-            }),
-        );
-    }
-    refresh(app);
-    crate::ui::minimized_changed(app);
-    Ok((c.class, c.title, from))
-}
-
-/// Restores a minimized window (default: the newest) to the current workspace and focuses it.
-/// Returns (address, class, title, workspace it went to).
-pub fn restore(app: &mut App, address: Option<&str>, dry: bool) -> Result<(String, String, String, String), String> {
-    if crate::wmc::on(app) {
-        return restore_wm(app, address, dry);
-    }
-    refresh(app);
-    let m = match address {
-        Some(a) => {
-            let addr = hex_addr(a)?;
-            app.ui.min.list.iter().find(|m| m.address == addr).cloned().ok_or_else(|| format!("window {addr} is not minimized"))?
-        }
-        None => app.ui.min.list.first().cloned().ok_or("no minimized window")?,
-    };
-    let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
-    let to = h.active_workspace().ok_or("no active workspace")?.to_string();
-    if !dry {
-        let a = &m.address;
-        h.dispatch(&format!("hl.dsp.window.move({{ workspace = {}, follow = false, window = \"address:{a}\" }})", hypr::lua_str(&to)))?;
-        h.dispatch(&format!("hl.dsp.focus({{ window = \"address:{a}\" }})"))?;
-        refresh(app);
-        crate::ui::minimized_changed(app);
-    }
-    Ok((m.address, m.class, m.title, to))
 }
 
 /// State for `introspect`.

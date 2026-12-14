@@ -13,7 +13,7 @@ use crate::app::{App, Input, KeyIn, Role, Spec};
 use crate::items::{Kind, Target, Urgency};
 use crate::osd::{self, Phase};
 use crate::panel::{self, Hit, RowUi};
-use crate::{actions, card, hypr, ipc, palette};
+use crate::{actions, card, ipc, palette};
 
 /// After hovering a toast, it stays at least this long.
 const TOAST_AFTER_HOVER: Duration = Duration::from_secs(2);
@@ -532,7 +532,7 @@ pub fn activate(app: &mut App, id: &str) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Starts a command: through Hyprland (session environment) or a shell, in its own scope
+/// Starts a command through a shell, in its own scope
 /// (`[desktop] app_scopes`).
 pub fn exec(app: &App, cmd: &str) -> Result<(), String> {
     exec_app(app, cmd, None)
@@ -542,13 +542,8 @@ pub fn exec(app: &App, cmd: &str) -> Result<(), String> {
 pub fn exec_app(app: &App, cmd: &str, id: Option<&str>) -> Result<(), String> {
     crate::spawn::guest_line_gate(std::iter::once(cmd))?;
     let cmd = &crate::spawn::scoped(cmd, id, app.core.config.desktop.app_scopes);
-    if let Some(h) = &app.core.hypr
-        && h.connected
-    {
-        return h.dispatch(&format!("hl.dsp.exec_cmd({})", hypr::lua_str(cmd)));
-    }
-    // `&` detaches; the shell exits at once and is reaped here. luneo-wm: the window may take
-    // the focus (an xdg-activation token from luneod).
+    // `&` detaches; the shell exits at once and is reaped here. The window may take the focus (an
+    // xdg-activation token from luneod).
     crate::spawn::command("sh")
         .arg("-c")
         .arg(format!("{cmd} &"))
