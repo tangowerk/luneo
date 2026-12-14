@@ -429,6 +429,68 @@ Not tested here: DRM mode/scale/VRR changes and EDID matching on real monitors (
 check: the `desc:` of KC's `[[output]]` entries must equal what luneo-wm logs for the connector,
 `output DP-2 (<make> <model> <serial>)`), WoW itself.
 
+### Input on virtual outputs: test seats (A-14, luneo_wm_v1 v11, `tseat.rs`)
+
+Goal: luneod's MCP mouse and keyboard reach windows on a virtual output (the test monitor, a
+nested guest) while the person keeps working: their pointer, keyboard focus and grabs never move,
+and test input never reaches their windows.
+
+Design: **one wl_seat per virtual output**, named like the output, created and removed with it.
+- Visibility: a client whose process a virtual output claimed when it connected
+  (`ClientState::vout`, `state::insert_client`) sees **only** that output's seat; every other
+  client (the person's apps, luneod, xwayland-satellite) sees **only** `seat0`. The person's apps
+  can't pick a test seat by mistake (several apps take the last or first seat), and a test app
+  can't grab, paste or activate on the person's seat: clipboard, primary selection and popup
+  grabs are per seat. A process that connected before its claim keeps `seat0` (and its window
+  stays in the world anyway).
+- The test seat's keyboard focus and pointer only reach that output's windows and popups; `seat0`
+  never reaches them (they are not in the space, `wins`, focus lists). A press focuses the window
+  under the test pointer; a new window gets the test keyboard when no window there has it; the
+  focused one closing passes it to the front window.
+- Pointer: no new protocol. A zwlr_virtual_pointer_v1 created with a virtual output's wl_output
+  (luneod does that per output already, `capture/control.rs`) moves that output's test pointer:
+  absolute motion as a fraction of the output, relative motion clamped to it, buttons, axes.
+  The seat argument is ignored there.
+- Keyboard: `route_virtual_keyboard(keyboard, name)` (v11): the protocol id of one of the
+  client's zwp_virtual_keyboard_v1 objects is sent to the output's test seat (keymap ledger as
+  usual, vkbd.rs). Empty name: back to `seat0`. While the output is gone, the board's keys are
+  dropped, never sent to the person. A per-keyboard route (not per client) means luneod's own
+  keyboard for the person's windows (typing, clipboard paste) can never be redirected by a
+  forgotten state.
+- Not the person's activity: test input resets no idle timer, wakes nothing, and works while
+  the session is locked (nothing of the person's is reachable; captures of virtual outputs work
+  while locked too, A-13). The test seat's cursor image is drawn nowhere; pointer constraints and
+  shortcut inhibitors follow `seat0` only.
+- Popups: allowed for a virtual output's windows (dismissed only for orphans), constrained to the
+  output, drawn in its captures, their commits tick the output's frame clock only. Their grabs
+  name the test seat (the only one their client sees), so a menu can't take the person's input.
+- Smithay limits: the wl_seat global has no data luneo-wm can read but its Debug text; luneo-wm
+  reads the seat name from it and stops formatting there (`tseat::seat_name`). At the first
+  virtual output it checks this on `seat0`; if it fails (a Smithay update), virtual outputs get no
+  seat (no input, as before) rather than a seat shown to the wrong clients. Virtual output names
+  are now ASCII letters, digits and `-_.` only. Smithay's SeatState can't drop a seat: each
+  virtual output leaves one empty Seat behind (a few hundred bytes), its global is removed.
+- Not done: layer surfaces on virtual outputs (luneod's panel/toasts) stay refused. Allowing them
+  needs a layer map per virtual output, its layers in `vout::elements`, `tseat::under` and
+  keyboard interactivity on the test seat, and luneod creating them for that wl_output: a package
+  of its own. Touch on test seats; `[input]` keymap reloads don't reach test seats (they keep the
+  keymap from their creation; virtual keyboards bring their own anyway).
+
+`luneo-wm msg vout-click NAME X Y [right]` (output px) and `vout-type NAME TEXT` (newline =
+Return) drive it in a debug guest (`WM_ENV="LUNEO_WM_VOUT_ANY=1 LUNEO_WM_VKBD_ANY=1 …"`).
+
+Guest check (2026-12-14, wm guest `a`, debug luneo-wm): kitty in the world (`seat0` focus, running
+`cat > file`), a GTK 4 app (entry, button, menu button with a popover) on `LUNEO-TEST-v1` 800x600
+via `msg virtual-output … --exec`. Log: "client of process … sees only the test seat". The app got
+keyboard focus at start; `vout-click` on the button → `clicked`; click into the entry,
+`vout-type 'hello A-14\n'` → every character and `enter hello A-14`; click on the menu button →
+popover drawn in the capture, click on its item → `item`; reopened, click outside → dismissed.
+Meanwhile the guest's focus stayed on kitty (`msg state` focus window 1), kitty's file stayed empty,
+and `wtype` afterwards typed into kitty only; the app saw no focus-out. Removing the output closed
+the app. Idle (`wm-idle.sh wm 20`, debug): 2.90/s without, 2.15/s with the idle app on the virtual
+output once GTK's cursor blink ended (29/s during the first ~10 s of blinking in the focused entry:
+its own frames, the real output isn't repainted).
+
 ## Migration from `[hypr]` (luneod)
 
 luneod takes the user's `[hypr]` entries over once per config file, at the first start that has
