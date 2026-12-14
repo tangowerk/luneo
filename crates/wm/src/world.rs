@@ -466,6 +466,11 @@ impl Wm {
             // relayout maps it again where it belongs.
             self.relayout();
         }
+        // The pointer finds what lies under it now (not the hidden window, or the one back).
+        if self.map.is_none() && self.drag.is_none() {
+            let screen = self.pointer_screen;
+            crate::input::pointer_to(self, screen, self.start.elapsed().as_millis() as u32);
+        }
         crate::proto::changed(self);
         self.schedule_redraw();
     }
