@@ -269,6 +269,12 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
         let (level, detail) = wmconf_check(w);
         push("wmconf", "Core", "Config for luneo-wm", "monitors, keyboard, look and window rules of the luneo-wm session", level, detail, None);
     }
+    // Binds of Hyprland dispatchers luneo-wm can't run (no luneo_wm_v1 request): said, not dropped silently.
+    if let Some(d) = daemon.and_then(|d| d.pointer("/wm/binds_dropped")).and_then(|v| v.as_array()).filter(|a| !a.is_empty()) {
+        let names: Vec<&str> = d.iter().filter_map(|x| x.as_str()).collect();
+        let detail = format!("{} binds do nothing on luneo-wm (no counterpart yet): {}", names.len(), names.join(", "));
+        push("wm-binds", "Core", "Binds on luneo-wm", "Hyprland key bindings luneo-wm runs", Level::Warn, detail, None);
+    }
     // Super+Return opens xdg-terminal-exec or the first terminal luneo knows.
     let term = ["xdg-terminal-exec", "kitty", "foot", "ghostty", "alacritty", "wezterm", "konsole", "gnome-terminal", "xterm"].into_iter().find(|t| has(t));
     push("terminal", "Core", "Terminal", "Super+Return and luneo's terminal actions", ok(term.is_some()), term.map_or("none installed".into(), |t| t.to_string()), Some("kitty"));

@@ -86,6 +86,8 @@ pub struct State {
     lock_ok: std::collections::HashSet<u32>,
     /// Island window size last sent.
     size: (i32, i32),
+    /// Binds of Hyprland dispatchers luneo-wm has no counterpart for ("dsp (keys)"), for doctor.
+    pub dropped: Vec<String>,
 }
 
 /// Running on luneo-wm (its socket offers luneo_wm_v1).
@@ -149,6 +151,8 @@ enum Cmd {
     /// The focused window floating (luneo_wm_v1 set_floating state: 0 off, 1 on, 2 toggle).
     Float(u32),
     Fullscreen(u32),
+    /// The focused window trades places with its neighbour in a direction (l r u d).
+    Swap(String),
     /// A pointer binding luneo-wm runs itself (nothing to run here).
     Mouse,
 }
@@ -179,8 +183,8 @@ fn float_state(action: Option<&str>) -> u32 {
     }
 }
 
-/// Hyprland dispatchers of luneo's binds that mean something on luneo-wm (the rest waits for W4:
-/// floating, fullscreen, resize).
+/// Hyprland dispatchers of luneo's binds that mean something on luneo-wm (the rest is listed in
+/// `State::dropped`: luneo_wm_v1 has no request for it).
 fn dsp_cmd(dsp: &str, args: Option<&toml::Value>) -> Option<Cmd> {
     let arg = |k: &str| args.and_then(|a| a.get(k));
     let s = |k: &str| arg(k).and_then(toml::Value::as_str);
@@ -199,6 +203,10 @@ fn dsp_cmd(dsp: &str, args: Option<&toml::Value>) -> Option<Cmd> {
         "window.float" => Cmd::Float(float_state(s("action"))),
         // Full width (maximized) has no counterpart on islands yet.
         "window.fullscreen" if s("mode").is_none_or(|m| m == "fullscreen") => Cmd::Fullscreen(2),
+        "window.swap" => match s("direction") {
+            Some(d @ ("l" | "r" | "u" | "d")) => Cmd::Swap(d.into()),
+            _ => return None,
+        },
         "window.cycle_next" => {
             let back = arg("next").and_then(toml::Value::as_bool) == Some(false);
             Cmd::Go(if back { "cycle_prev" } else { "cycle" }.into())
@@ -247,6 +255,7 @@ fn sync_binds(app: &mut App) {
     let luneo = crate::hyprconf::luneo_bin();
     let mut next: HashMap<u32, Cmd> = HashMap::new();
     let mut lock_ok = std::collections::HashSet::new();
+    let mut dropped = Vec::new();
     let v2 = wm.version() >= 2;
     for (i, b) in all.iter().enumerate() {
         let Some(keys) = b.get("keys").and_then(toml::Value::as_str) else { continue };
@@ -267,7 +276,10 @@ fn sync_binds(app: &mut App) {
         } else if let Some(c) = b.get("exec").and_then(toml::Value::as_str) {
             Cmd::Shell(c.to_string())
         } else if let Some(d) = b.get("dsp").and_then(toml::Value::as_str) {
-            let Some(c) = dsp_cmd(d, b.get("args")) else { continue };
+            let Some(c) = dsp_cmd(d, b.get("args")) else {
+                dropped.push(format!("{d} ({keys})"));
+                continue;
+            };
             c
         } else {
             continue;
@@ -299,6 +311,7 @@ fn sync_binds(app: &mut App) {
     }
     app.core.wm.binds = next;
     app.core.wm.lock_ok = lock_ok;
+    app.core.wm.dropped = dropped;
 }
 
 /// Tells luneo-wm which process is the locker luneod started (0: none): only that one may lock.
@@ -349,6 +362,7 @@ fn run_bind(app: &mut App, id: u32) {
         Cmd::Float(state) if wm.version() >= 2 => wm.set_floating(0, state),
         Cmd::Fullscreen(state) if wm.version() >= 2 => wm.set_fullscreen(0, state),
         Cmd::Float(_) | Cmd::Fullscreen(_) => {}
+        Cmd::Swap(d) => wm.swap(d),
         Cmd::MoveTo(slot) => {
             if st.focus.0 == 0 {
                 return;
@@ -536,6 +550,7 @@ pub fn state(app: &App) -> Json {
         "map": st.map,
         "output": app.output,
         "binds": st.binds.len(),
+        "binds_dropped": st.dropped,
     })
 }
 
@@ -698,6 +713,9 @@ mod tests {
         assert_eq!(dsp_cmd("focus", Some(&toml::Value::Table(t))), Some(Cmd::Go("next".into())));
         assert_eq!(dsp_cmd("window.close", None), Some(Cmd::Close));
         assert_eq!(dsp_cmd("window.pseudo", None), None);
+        let t: toml::Table = toml::from_str("direction = \"u\"").unwrap();
+        assert_eq!(dsp_cmd("window.swap", Some(&toml::Value::Table(t))), Some(Cmd::Swap("u".into())));
+        assert_eq!(dsp_cmd("window.swap", None), None);
         let t: toml::Table = toml::from_str("action = \"toggle\"").unwrap();
         assert_eq!(dsp_cmd("window.float", Some(&toml::Value::Table(t))), Some(Cmd::Float(2)));
         let t: toml::Table = toml::from_str("mode = \"fullscreen\"").unwrap();
