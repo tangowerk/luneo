@@ -235,10 +235,10 @@ fn route(app: &mut App, addr: &str) {
     crate::islecanvas::changed(app);
     let kids = crate::launch::children();
     let Some(proj) = crate::launch::identity(&kids, c.pid).as_deref().and_then(project) else { return };
-    let mon = c.output.clone();
+    let mon = c.monitor;
     // Island names of the workspaces on this monitor, from their other terminals.
     let mut idents: HashMap<i64, Vec<String>> = HashMap::new();
-    for o in clients.iter().filter(|o| o.address != addr && o.output == mon && o.place.id().is_some_and(|i| i > 0) && o.pid > 0) {
+    for o in clients.iter().filter(|o| o.address != addr && o.monitor == mon && o.place.id().is_some_and(|i| i > 0) && o.pid > 0) {
         if crate::launch::is_terminal(&o.class)
             && let Some(i) = crate::launch::identity(&kids, o.pid)
         {
@@ -252,7 +252,8 @@ fn route(app: &mut App, addr: &str) {
     let mut target = idents.iter().filter(|(_, v)| name(v.iter().map(String::as_str)).as_deref() == Some(proj.as_str())).map(|(id, _)| *id).min();
     if target.is_none() && here.is_some() {
         // The current island is another project's: this one gets a new island.
-        target = Some(mon.as_str()).filter(|m| !m.is_empty()).and_then(|m| crate::wsmap::free_id(app, m));
+        let monitor = app.core.hypr.as_ref().and_then(|h| h.model.monitors.iter().find(|m| m.id == mon).map(|m| m.name.clone()));
+        target = monitor.and_then(|m| crate::wsmap::free_id(app, &m));
     }
     let Some(id) = target else { return };
     if Some(id) == c.place.id() {

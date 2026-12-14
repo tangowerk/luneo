@@ -129,9 +129,14 @@ pub enum Place {
 }
 
 impl Place {
-    /// Hyprland's workspace reference: a negative id is a special workspace.
+    /// Hyprland's workspace reference: special when the name says so (`special:…`) or the id is
+    /// missing (-99, 0.57); named workspaces (`name:foo`) have negative ids too and stay workspaces.
     pub fn of_workspace(ws: &WsRef) -> Place {
-        if ws.id < 0 { Place::Special(ws.name.clone()) } else { Place::Workspace(ws.id) }
+        if ws.name.starts_with("special:") || ws.id == special_id() {
+            Place::Special(ws.name.clone())
+        } else {
+            Place::Workspace(ws.id)
+        }
     }
 
     /// luneo-wm's island id (0: none, the window floats).
@@ -235,6 +240,10 @@ mod tests {
         let c = client(r#"{"address":"0x3","workspace":{"name":"special:minimized"},"monitor":0}"#, &mons);
         assert_eq!(c.place, Place::Special("special:minimized".into()));
         assert_eq!(c.full, Fullscreen::Off);
+        // A named workspace has a negative id (about -1337) and is no special workspace.
+        let c = client(r#"{"address":"0x5","workspace":{"id":-1337,"name":"foo"},"monitor":0}"#, &mons);
+        assert_eq!(c.place, Place::Workspace(-1337));
+        assert!(!c.place.is_special());
         // A monitor id the list doesn't know (-1: none) gives no output.
         let c = client(r#"{"address":"0x4","workspace":{"id":-98,"name":"special:x"},"monitor":-1}"#, &mons);
         assert_eq!((c.output.as_str(), c.place.is_special()), ("", true));
