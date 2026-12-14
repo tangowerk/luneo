@@ -877,9 +877,7 @@ fn focus_sender(app: &mut App, n: &Notif) -> Result<(), String> {
         let cands: Vec<Cand> =
             st.windows.iter().map(|w| Cand { addr: w.id.to_string(), pid: w.pid as i64, class: w.app_id.clone(), rank: rank(w.id) }).collect();
         let id: u32 = pick_sender(&cands, n.pid, &names).ok_or("sender window not found")?.parse().map_err(|_| "bad window id")?;
-        if let Some(wm) = &st.wm {
-            wm.focus_window(id);
-        }
+        crate::wmc::focus_window(app, id);
         return Ok(());
     }
     let h = app.core.hypr.as_ref().filter(|h| h.connected).ok_or("no Hyprland connection")?;

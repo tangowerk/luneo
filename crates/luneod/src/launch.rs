@@ -123,8 +123,9 @@ pub fn focus_existing(app: &mut App, matches: impl Fn(&App, &str) -> bool, new_i
             return Ok(None);
         }
         let label = format!("{} \"{}\"", w.app_id, w.title);
-        if !dry && let Some(wm) = &st.wm {
-            wm.focus_window(w.id);
+        let id = w.id;
+        if !dry {
+            crate::wmc::focus_window(app, id);
         }
         return Ok(Some(Done::Focused(label)));
     }

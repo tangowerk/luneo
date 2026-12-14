@@ -1392,10 +1392,8 @@ fn deliver(app: &mut App, dest: Dest, text: String, rec: Option<u64>) {
         Dest::Window(addr) if !focused_is(app, addr) && window_exists(app, addr) && crate::wmc::on(app) => {
             // luneo-wm: the window gets the focus back; the keys go once luneo-wm says it has it.
             let Some(id) = addr.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()) else { return };
-            if let Some(wm) = &app.core.wm.wm {
-                wm.focus_window(id);
-                app.flush_wayland();
-            }
+            crate::wmc::focus_window(app, id);
+            app.flush_wayland();
             app.core.dictate.focus_pending = true;
             type_when_focused(app, id, done, Instant::now() + FOCUS_WAIT);
             return;
