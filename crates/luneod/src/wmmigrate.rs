@@ -423,7 +423,7 @@ fn present(doc: &DocumentMut, key: &str) -> bool {
 }
 
 /// The highest document position of any table in `t` (-1: none).
-fn last_position(t: &toml_edit::Table) -> isize {
+pub(crate) fn last_position(t: &toml_edit::Table) -> isize {
     let mut max = t.position().unwrap_or(-1);
     for (_, it) in t.iter() {
         match it {

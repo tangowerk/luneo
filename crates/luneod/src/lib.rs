@@ -47,6 +47,8 @@ pub mod music;
 pub mod viz;
 pub mod wired;
 pub mod setup_lists;
+pub mod setup_wm;
+pub mod setup_wmrules;
 pub mod setup_system;
 pub mod setup_device;
 pub mod charge;

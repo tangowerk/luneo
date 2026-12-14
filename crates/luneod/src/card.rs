@@ -314,6 +314,7 @@ pub fn closed(app: &mut App, last: Box<Palette>) {
     crate::viz::sync(app);
     crate::setup_keys::closed(app);
     crate::setup_anim::closed(app);
+    crate::setup_wm::closed(app);
     crate::overview::closed(app);
     crate::chatview::close(app);
     app.ui.menu_clear();

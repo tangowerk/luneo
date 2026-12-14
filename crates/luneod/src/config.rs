@@ -1350,7 +1350,7 @@ pub fn set_mute_rule(text: &str, app: &str, mute: bool) -> Result<String, String
     Ok(doc.to_string())
 }
 
-fn from_json(v: &Json) -> Result<toml_edit::Value, String> {
+pub(crate) fn from_json(v: &Json) -> Result<toml_edit::Value, String> {
     Ok(match v {
         Json::Bool(b) => (*b).into(),
         Json::Number(n) => match n.as_i64() {
@@ -1377,7 +1377,7 @@ fn from_json(v: &Json) -> Result<toml_edit::Value, String> {
 }
 
 /// Any item as JSON: values, tables (also `[a.b]` sections and their subtables) and arrays of tables.
-fn item_json(i: &Item) -> Option<Json> {
+pub(crate) fn item_json(i: &Item) -> Option<Json> {
     match i {
         Item::None => None,
         Item::Value(v) => Some(to_json(v)),

@@ -771,6 +771,13 @@ pub const ACTIONS: &[Def] = &[
         run: hypr_entries,
     },
     Def {
+        name: "wm.rules",
+        class: Class::Reversible,
+        summary: "Set or remove luneo-wm's window rules ([[window_rule]] in luneo.toml, kept by name): rule = { enabled, match: { app_id, title } (regexes over the whole text, at least one), island, output (an [[output]] name or connector), fullscreen, floating, size \"WxH\" }, null removes it; at = list index for a new rule (rules apply in order; default: the end). luneo-wm reloads the file itself",
+        schema: schema::<WmRulesParams>,
+        run: wm_rules,
+    },
+    Def {
         name: "keys.bind",
         class: Class::Reversible,
         summary: "Set the user's key binds on key combinations ([[hypr.bind]] in luneo.toml; keys like \"SUPER + SHIFT + W\" or \"SUPER + code:20\"; each entry: desc plus one of luneo (luneo CLI command), exec (shell command) or dsp (+ args, a Hyprland dispatcher under hl.dsp), options repeating/locked/release; {unbind: true} switches luneo's default off; entries null goes back to luneo's defaults); Hyprland reloads",
@@ -1010,6 +1017,25 @@ struct HyprEntryChange {
     key: String,
     /// The whole entry; null removes the user's entry.
     entry: Option<Json>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WmRulesParams {
+    rules: Vec<WmRuleChange>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WmRuleChange {
+    /// The rule's name.
+    name: String,
+    /// The whole rule (its name is `name`); null removes it.
+    #[serde(default)]
+    rule: Option<Json>,
+    /// Index in the list for a rule that doesn't exist yet; absent: at the end.
+    #[serde(default)]
+    at: Option<usize>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -2107,6 +2133,52 @@ fn hypr_entries(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         inverse,
         key: Some(format!("hypr:{}:{}", p.section, keys.join(","))),
         state: json!({ "section": p.section, "keys": keys }),
+    })
+}
+
+/// luneo-wm's `[[window_rule]]` entries by name (Setup → Window rules). The inverse puts a removed
+/// rule back at its old index.
+fn wm_rules(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: WmRulesParams = params(p)?;
+    if p.rules.is_empty() {
+        return Err(Error::new(code::INVALID_PARAMS, "rules is empty"));
+    }
+    let mut changes: Vec<crate::setup_wmrules::Change> = Vec::new();
+    for c in p.rules {
+        let name = c.name.trim().to_string();
+        if name.is_empty() {
+            return Err(Error::new(code::INVALID_PARAMS, "name is empty"));
+        }
+        let rule = match c.rule {
+            None => None,
+            Some(mut j) => {
+                let Some(o) = j.as_object_mut() else { return Err(Error::new(code::INVALID_PARAMS, format!("{name}: rule must be an object"))) };
+                o.insert("name".into(), json!(name));
+                Some(serde_json::from_value::<luneo_wmconf::WindowRule>(j).map_err(|e| Error::new(code::INVALID_PARAMS, format!("{name}: {e}")))?)
+            }
+        };
+        changes.push((name, rule, c.at));
+    }
+    let path = app.core.config_path.clone().unwrap_or_else(config::path);
+    let text = config::read(&path).map_err(failed)?;
+    let (new_text, olds) = crate::setup_wmrules::set_rules(&text, &changes).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
+    let cfg = config::Config::parse(&new_text).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
+    let changed = new_text != text;
+    if !dry && changed {
+        config::write(&path, &new_text).map_err(failed)?;
+        daemon::apply_config(app, cfg, new_text);
+    }
+    let names: Vec<&str> = changes.iter().map(|(n, _, _)| n.as_str()).collect();
+    let inverse = changed.then(|| {
+        // Backwards, so a rename (remove + insert at the old index) is undone in the right order.
+        let rules: Vec<Json> = changes.iter().zip(&olds).rev().map(|((n, _, _), (old, at))| json!({ "name": n, "rule": old, "at": at })).collect();
+        call("wm.rules", json!({ "rules": rules }))
+    });
+    Ok(Outcome {
+        effect: format!("luneo-wm window rules: {}", names.join(", ")),
+        inverse,
+        key: Some(format!("wm.rules:{}", names.join(","))),
+        state: json!({ "rules": names }),
     })
 }
 

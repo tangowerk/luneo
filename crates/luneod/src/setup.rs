@@ -137,7 +137,7 @@ const fn nav(id: &'static str, label: &'static str, topic: &'static str, hypr: b
     Nav { id, label, topic, hypr }
 }
 
-const NAV: [Nav; 29] = [
+const NAV: [Nav; 31] = [
     nav("windows", "Windows", "Look", true),
     nav("effects", "Effects", "", false),
     nav("animations", "Animations", "", false),
@@ -152,6 +152,8 @@ const NAV: [Nav; 29] = [
     nav("keyboard", "Keyboard layout", "", false),
     nav("gestures", "Gestures", "", true),
     nav("keys", "Keys", "", false),
+    nav("wmlook", "Look", "luneo-wm", false),
+    nav("wmrules", "Window rules", "", false),
     nav("idle", "Idle", "Power", false),
     nav("power", "Power & lid", "", false),
     nav("battery", "Battery", "", false),
@@ -275,6 +277,8 @@ pub struct State {
     pub lists: crate::setup_lists::Page,
     /// Animations page (M12e).
     pub anim: crate::setup_anim::Page,
+    /// luneo-wm pages: Look and Window rules (W8).
+    pub wm: crate::setup_wm::Page,
     /// Desktop page (M12f).
     pub desktop: crate::setup_desktop::Page,
     /// System page (B-095).
@@ -353,6 +357,12 @@ fn updates_page(app: &App) -> bool {
     unfiltered_page(app, &["updates"])
 }
 
+/// One of the luneo-wm pages (Look, Window rules): its id.
+fn wm_page(app: &App) -> Option<&'static str> {
+    let id = NAV[app.ui.setup.nav].id;
+    unfiltered_page(app, &crate::setup_wm::PAGES).then_some(id)
+}
+
 fn anim_page(app: &App) -> bool {
     unfiltered_page(app, &["animations"])
 }
@@ -369,7 +379,7 @@ fn list_page(app: &App) -> Option<&'static str> {
 
 /// Keys or a list page: the page handles its own rows, search and form.
 fn custom_page(app: &App) -> bool {
-    keys_page(app) || list_page(app).is_some() || anim_page(app) || desktop_page(app) || idle_page(app) || dictate_page(app) || whatsapp_page(app) || ai_page(app) || system_page(app)
+    keys_page(app) || list_page(app).is_some() || anim_page(app) || wm_page(app).is_some() || desktop_page(app) || idle_page(app) || dictate_page(app) || whatsapp_page(app) || ai_page(app) || system_page(app)
 }
 
 impl State {
@@ -849,6 +859,7 @@ pub fn enter(app: &mut App) {
     crate::setup_keys::closed(app);
     crate::setup_lists::closed(app);
     crate::setup_anim::closed(app);
+    crate::setup_wm::closed(app);
     load(app);
     let id = NAV[app.ui.setup.nav].id;
     crate::setup_lists::load(app, id);
@@ -876,7 +887,7 @@ fn query(app: &App) -> String {
 
 /// Search words of luneo's own pages (their settings aren't Hyprland options, so the filter over
 /// all settings can't find them): the navigation marks a matching page, Enter opens it.
-const PAGE_WORDS: [(&str, &str); 12] = [
+const PAGE_WORDS: [(&str, &str); 14] = [
     ("monitors", "monitor display screen resolution mode scale rotate mirror refresh hdr vrr"),
     ("keys", "keys binds bindings shortcuts hotkeys keyboard"),
     ("rules", "window rules layer float opacity"),
@@ -889,6 +900,8 @@ const PAGE_WORDS: [(&str, &str); 12] = [
     ("battery", "battery charge limit threshold power"),
     ("fingerprint", "fingerprint fprint finger enroll"),
     ("updates", "updates update upgrade pacman packages aur yay paru restart reboot aktualisierung"),
+    ("wmlook", "luneo-wm gaps gap rounding corners dim modal dialog fade look"),
+    ("wmrules", "luneo-wm window rules app_id title island output fullscreen floating size"),
 ];
 
 /// NAV indices of pages whose label or search words hold every word of `q` (empty `q`: none).
@@ -923,6 +936,7 @@ fn link_opts(app: &App) -> Vec<Opt> {
             "time" => crate::setup_time::search(app),
             "updates" => crate::setup_updates::search(app),
             "animations" => crate::setup_anim::search(app),
+            id if crate::setup_wm::PAGES.contains(&id) => crate::setup_wm::search(app, id),
             _ => continue,
         };
         v.extend(rows.into_iter().filter(|r| !r.label.is_empty()).map(|r| Opt {
@@ -959,6 +973,7 @@ fn open_link(app: &mut App, nav: &str, row: usize) {
         "time" => crate::setup_time::select(app, row),
         "updates" => crate::setup_updates::select(app, row),
         "animations" => crate::setup_anim::select(app, row),
+        id if crate::setup_wm::PAGES.contains(&id) => crate::setup_wm::select(app, id, row),
         _ => {}
     }
 }
@@ -972,6 +987,7 @@ fn open_page(app: &mut App, i: usize) {
     }
     s.lists.reset_view();
     s.anim.reset_view();
+    s.wm.reset_view();
     s.desktop.reset_view();
     s.idle.reset_view();
     s.dictate.reset_view();
@@ -1474,6 +1490,20 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
         }
         return true;
     }
+    if let Some(nav) = wm_page(app)
+        && app.ui.setup.focus != Focus::Nav
+    {
+        let form = crate::setup_wm::form_open(app, nav);
+        let back = match k.sym {
+            Keysym::Tab | Keysym::ISO_Left_Tab if !form => true,
+            Keysym::Left if !form => !crate::setup_wm::left(app, nav, k),
+            _ => return crate::setup_wm::key(app, nav, k),
+        };
+        if back {
+            app.ui.setup.focus = Focus::Nav;
+        }
+        return true;
+    }
     if let Some(nav) = list_page(app)
         && app.ui.setup.focus != Focus::Nav
     {
@@ -1531,6 +1561,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                 }
                 s.lists.reset_view();
                 s.anim.reset_view();
+                s.wm.reset_view();
                 s.desktop.reset_view();
                 s.idle.reset_view();
                 s.dictate.reset_view();
@@ -1847,6 +1878,13 @@ pub fn click(app: &mut App, hit: &Hit, x: f32, y: f32) {
         crate::setup_updates::click(app, hit);
         return;
     }
+    if let Some(nav) = wm_page(app)
+        && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_))
+    {
+        app.ui.setup.focus = Focus::List;
+        crate::setup_wm::click(app, nav, hit);
+        return;
+    }
     if anim_page(app) && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_)) {
         app.ui.setup.focus = Focus::List;
         crate::setup_anim::click(app, hit);
@@ -1918,6 +1956,9 @@ pub fn scroll(app: &mut App, rows_delta: i64) {
     }
     if anim_page(app) {
         return crate::setup_anim::scroll(app, rows_delta);
+    }
+    if let Some(nav) = wm_page(app) {
+        return crate::setup_wm::scroll(app, nav, rows_delta);
     }
     if desktop_page(app) {
         return crate::setup_desktop::scroll(app, rows_delta);
@@ -2039,6 +2080,9 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         if id == "animations" {
             return Some(anim_counts);
         }
+        if crate::setup_wm::PAGES.contains(&id) {
+            return Some(crate::setup_wm::counts(app, id));
+        }
         if crate::setup_desktop::PAGES.contains(&id) {
             return Some(crate::setup_desktop::counts(app, id));
         }
@@ -2149,6 +2193,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     }
     if anim_page(app) {
         crate::setup_anim::paint(c, t, app, lx, y, lw, h, hits);
+        return;
+    }
+    if let Some(nav) = wm_page(app) {
+        crate::setup_wm::paint(c, t, app, nav, lx, y, lw, h, hits);
         return;
     }
     if desktop_page(app) {
@@ -2637,6 +2685,15 @@ pub fn snapshot_state(app: &mut App, which: &str) {
         crate::setup_desktop::snapshot_state(app, rest);
         return;
     }
+    for nav in ["wmlook", "wmrules"] {
+        if let Some(rest) = which.strip_prefix(nav) {
+            let s = &mut app.ui.setup;
+            s.nav = NAV.iter().position(|n| n.id == nav).unwrap_or(0);
+            s.focus = Focus::List;
+            crate::setup_wm::snapshot_state(app, nav, rest == "-edit");
+            return;
+        }
+    }
     if let Some(rest) = which.strip_prefix("animations") {
         let s = &mut app.ui.setup;
         s.nav = NAV.iter().position(|n| n.id == "animations").unwrap_or(0);
@@ -2707,6 +2764,11 @@ pub fn hint(app: &App) -> &'static str {
     if anim_page(app) && app.ui.setup.focus != Focus::Nav {
         return crate::setup_anim::hint(app);
     }
+    if let Some(nav) = wm_page(app)
+        && app.ui.setup.focus != Focus::Nav
+    {
+        return crate::setup_wm::hint(app, nav);
+    }
     if desktop_page(app) && app.ui.setup.focus != Focus::Nav {
         return crate::setup_desktop::hint(app);
     }
@@ -2770,6 +2832,7 @@ pub fn state(app: &App) -> Json {
         "keys": crate::setup_keys::state(app),
         "lists": crate::setup_lists::state(app),
         "anim": crate::setup_anim::state(app),
+        "wm": crate::setup_wm::state(app),
         "desktop": crate::setup_desktop::state(app),
         "idle": crate::setup_idle::state(app),
         "dictation": crate::setup_dictate::state(app),

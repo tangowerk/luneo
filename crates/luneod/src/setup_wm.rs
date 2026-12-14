@@ -1,0 +1,418 @@
+//! Setup → luneo-wm → Look (W8, C-10): luneo-wm's own `[look]` section (crates/wmconf): gaps,
+//! rounded corners, dimming behind modal dialogs and fading. Written through `config.set` /
+//! `config.unset` (journal, `luneo undo`); a value equal to luneo's default is unset. Shown in
+//! every session; while it is Hyprland a line says the values apply in the luneo-wm session
+//! (Hyprland keeps its own Windows and Animations pages).
+
+use std::cell::Cell;
+
+use luneo_render::Canvas;
+use luneo_wmconf::{Look, MAX_GAP};
+use serde_json::{Value as Json, json};
+use smithay_client_toolkit::seat::keyboard::Keysym;
+
+use crate::app::{App, KeyIn};
+use crate::panel::{Hit, Hits};
+use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, num_font, selection, ui, upper};
+use crate::theme::Theme;
+
+/// The luneo-wm pages: Look here, Window rules in `setup_wmrules`.
+pub const PAGES: [&str; 2] = ["wmlook", "wmrules"];
+
+const R_GAP: usize = 0;
+const R_GAP_OUT: usize = 1;
+const R_ROUNDING: usize = 2;
+const R_DIM: usize = 3;
+const R_DIM_STRENGTH: usize = 4;
+const R_FADE: usize = 5;
+const R_FADE_MS: usize = 6;
+const ROWS: usize = 7;
+
+/// The `[look]` key of each row.
+const KEYS: [&str; ROWS] = ["gap", "gap_out", "rounding", "dim_modal", "dim_strength", "fade", "fade_ms"];
+const LABELS: [&str; ROWS] =
+    ["Gap between windows", "Gap to the screen edge", "Rounded corners", "Dim behind dialogs", "Dim strength", "Fade windows", "Fade duration"];
+
+fn what_of(row: usize) -> &'static str {
+    match row {
+        R_GAP => "space between two tiles of a grid island",
+        R_GAP_OUT => "space between the tiles and the edge of the screen",
+        R_ROUNDING => "corner radius of every window that isn't fullscreen",
+        R_DIM => "a window darkens while its modal dialog is open",
+        R_DIM_STRENGTH => "how dark that window gets",
+        R_FADE => "windows fade in when they open and out when they close",
+        _ => "how long a fade takes",
+    }
+}
+
+/// The largest corner radius offered (the file may hold more).
+const MAX_ROUNDING: u32 = 40;
+/// The longest fade offered.
+const MAX_FADE_MS: u32 = 1000;
+
+#[derive(Default)]
+pub struct Page {
+    sel: usize,
+    /// Kept for the setup API (the page has no scrolling list).
+    scroll: Cell<usize>,
+    /// The Window rules page.
+    pub rules: crate::setup_wmrules::Page,
+}
+
+impl Page {
+    pub fn reset_view(&mut self) {
+        self.sel = 0;
+        self.scroll.set(0);
+        self.rules.reset_view();
+    }
+}
+
+pub fn search(app: &App, nav: &str) -> Vec<crate::setup::SearchRow> {
+    if nav == "wmrules" {
+        return crate::setup_wmrules::search(app);
+    }
+    LABELS.iter().enumerate().map(|(row, l)| crate::setup::SearchRow { row, label: l.to_string(), what: what_of(row).into() }).collect()
+}
+
+pub fn select(app: &mut App, nav: &str, i: usize) {
+    if nav == "wmrules" {
+        return crate::setup_wmrules::select(app, i);
+    }
+    app.ui.setup.wm.sel = i.min(ROWS - 1);
+}
+
+fn look(app: &App) -> &Look {
+    &app.core.config.look
+}
+
+fn value(l: &Look, row: usize) -> Json {
+    match row {
+        R_GAP => json!(l.gap),
+        R_GAP_OUT => json!(l.gap_out),
+        R_ROUNDING => json!(l.rounding),
+        R_DIM => json!(l.dim_modal),
+        R_DIM_STRENGTH => json!(l.dim_strength),
+        R_FADE => json!(l.fade),
+        _ => json!(l.fade_ms),
+    }
+}
+
+fn changed(app: &App, row: usize) -> bool {
+    value(look(app), row) != value(&Look::default(), row)
+}
+
+/// Rows greyed out: the strength while dimming is off, the duration while fading is off.
+fn dim(app: &App, row: usize) -> bool {
+    (row == R_DIM_STRENGTH && !look(app).dim_modal) || (row == R_FADE_MS && !look(app).fade)
+}
+
+pub fn counts(app: &App, nav: &str) -> (usize, usize) {
+    if nav == "wmrules" {
+        return crate::setup_wmrules::counts(app);
+    }
+    ((0..ROWS).filter(|r| changed(app, *r)).count(), ROWS)
+}
+
+/// Writes `[look] <key>`: luneo's default is unset instead.
+fn write(app: &mut App, row: usize, v: Json) {
+    let key = format!("look.{}", KEYS[row]);
+    let call = if v == value(&Look::default(), row) {
+        luneo_proto::Call { name: "config.unset".into(), params: json!({ "key": key }) }
+    } else {
+        luneo_proto::Call { name: "config.set".into(), params: json!({ "key": key, "value": v }) }
+    };
+    if let Err(e) = crate::actions::run(app, call, false, false, true) {
+        note(app, &e.message, true);
+    }
+}
+
+/// The value one step (`d`) from `cur`; `big`: Shift.
+fn stepped(l: &Look, row: usize, d: i64, big: bool) -> Json {
+    let int = |cur: u32, small: i64, large: i64, max: u32| {
+        let s = if big { large } else { small };
+        // A value above the offered maximum (hand edit) only goes down.
+        json!((cur as i64 + s * d).clamp(0, max.max(cur) as i64))
+    };
+    match row {
+        R_GAP => int(l.gap, 1, 10, MAX_GAP),
+        R_GAP_OUT => int(l.gap_out, 1, 10, MAX_GAP),
+        R_ROUNDING => int(l.rounding, 1, 5, MAX_ROUNDING),
+        R_DIM => json!(!l.dim_modal),
+        R_DIM_STRENGTH => {
+            let s = if big { 0.25 } else { 0.05 };
+            json!(((l.dim_strength + s * d as f64).clamp(0.0, 1.0) * 100.0).round() / 100.0)
+        }
+        R_FADE => json!(!l.fade),
+        _ => int(l.fade_ms, 10, 50, MAX_FADE_MS),
+    }
+}
+
+fn change(app: &mut App, row: usize, d: i64, big: bool) {
+    let v = stepped(look(app), row, d, big);
+    if v != value(look(app), row) {
+        write(app, row, v);
+    }
+}
+
+fn reset(app: &mut App, row: usize) {
+    if !changed(app, row) {
+        note(app, "already luneo's default", false);
+        return;
+    }
+    write(app, row, value(&Look::default(), row));
+    note(app, &format!("{}: back to luneo's default", LABELS[row]), false);
+}
+
+fn is_toggle(row: usize) -> bool {
+    matches!(row, R_DIM | R_FADE)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Input
+
+pub fn key(app: &mut App, nav: &str, k: &KeyIn) -> bool {
+    if nav == "wmrules" {
+        return crate::setup_wmrules::key(app, k);
+    }
+    let sel = app.ui.setup.wm.sel;
+    match k.sym {
+        Keysym::Down => app.ui.setup.wm.sel = (sel + 1).min(ROWS - 1),
+        Keysym::Up => app.ui.setup.wm.sel = sel.saturating_sub(1),
+        Keysym::Right | Keysym::space => change(app, sel, 1, k.shift),
+        Keysym::Return | Keysym::KP_Enter if is_toggle(sel) => change(app, sel, 1, false),
+        Keysym::Delete => reset(app, sel),
+        _ => return false,
+    }
+    true
+}
+
+/// ← on the page: one step down on a value; false (back to the navigation) on toggles.
+pub fn left(app: &mut App, nav: &str, k: &KeyIn) -> bool {
+    if nav == "wmrules" {
+        return crate::setup_wmrules::left(app);
+    }
+    let sel = app.ui.setup.wm.sel;
+    if is_toggle(sel) {
+        return false;
+    }
+    change(app, sel, -1, k.shift);
+    true
+}
+
+/// Click targets per row: SetupField(row * 2) ‹, row * 2 + 1 ›.
+pub fn click(app: &mut App, nav: &str, hit: &Hit) {
+    if nav == "wmrules" {
+        return crate::setup_wmrules::click(app, hit);
+    }
+    match *hit {
+        Hit::SetupRow(r) if r < ROWS => {
+            let again = app.ui.setup.wm.sel == r;
+            app.ui.setup.wm.sel = r;
+            if again && is_toggle(r) {
+                change(app, r, 1, false);
+            }
+        }
+        Hit::SetupField(f) if f / 2 < ROWS => {
+            app.ui.setup.wm.sel = f / 2;
+            change(app, f / 2, if f % 2 == 0 { -1 } else { 1 }, false);
+        }
+        _ => {}
+    }
+}
+
+pub fn scroll(app: &mut App, nav: &str, delta: i64) {
+    if nav == "wmrules" {
+        return crate::setup_wmrules::scroll(app, delta);
+    }
+    let p = &mut app.ui.setup.wm;
+    p.sel = (p.sel as i64 + delta).clamp(0, ROWS as i64 - 1) as usize;
+}
+
+pub fn closed(app: &mut App) {
+    crate::setup_wmrules::closed(app);
+}
+
+/// Whether the page keeps Tab and ← for itself (an open form).
+pub fn form_open(app: &App, nav: &str) -> bool {
+    nav == "wmrules" && crate::setup_wmrules::form_open(app)
+}
+
+pub fn hint(app: &App, nav: &str) -> &'static str {
+    if nav == "wmrules" {
+        return crate::setup_wmrules::hint(app);
+    }
+    match app.ui.setup.wm.sel {
+        R_DIM | R_FADE => "space on/off · del default · tab sections",
+        _ => "←→ change (shift: big steps) · del default · tab sections · esc back",
+    }
+}
+
+pub fn state(app: &App) -> Json {
+    let l = look(app);
+    json!({
+        "selected": LABELS[app.ui.setup.wm.sel.min(ROWS - 1)],
+        "session": if crate::wmc::on(app) { "luneo-wm" } else { "hyprland" },
+        "look": { "gap": l.gap, "gap_out": l.gap_out, "rounding": l.rounding, "dim_modal": l.dim_modal,
+                  "dim_strength": l.dim_strength, "fade": l.fade, "fade_ms": l.fade_ms },
+        "rules": crate::setup_wmrules::state(app),
+    })
+}
+
+/// Snapshot: `wmlook` the first row, `wmrules` the list, `wmrules-edit` the form of its first rule.
+pub fn snapshot_state(app: &mut App, nav: &str, edit: bool) {
+    if nav == "wmrules" {
+        return crate::setup_wmrules::snapshot_state(app, edit);
+    }
+    app.ui.setup.wm.sel = if edit { R_DIM_STRENGTH } else { R_GAP };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Paint
+
+/// The line under the page title while the session is Hyprland (None on luneo-wm).
+pub fn session_line(app: &App) -> Option<&'static str> {
+    (!crate::wmc::on(app)).then_some("Applies in the luneo-wm session · Hyprland keeps its own pages under Look and Windows")
+}
+
+/// Paints the session line; returns the height it took.
+pub fn paint_session(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32) -> f32 {
+    let Some(s) = session_line(app) else { return 0.0 };
+    let sf = ui(t, t.fs_small, false);
+    let s = fit(c, s, sf, lw - 40.0);
+    c.rrect(lx + 20.0, y + 10.0, 6.0, 6.0, 3.0, t.warn);
+    c.text(lx + 34.0, y + 14.0, &s, sf, t.muted);
+    28.0
+}
+
+fn shown(l: &Look, row: usize) -> String {
+    match row {
+        R_GAP | R_GAP_OUT | R_ROUNDING => format!("{} px", value(l, row)),
+        R_DIM_STRENGTH => format!("{} %", (l.dim_strength * 100.0).round()),
+        R_FADE_MS => format!("{} ms", l.fade_ms),
+        _ => String::new(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn paint(c: &mut Canvas, t: &Theme, app: &App, nav: &str, lx: f32, y: f32, lw: f32, h: f32, hits: &mut Hits) {
+    let top = paint_session(c, t, app, lx, y, lw);
+    let (y, h) = (y + top, h - top);
+    if nav == "wmrules" {
+        return crate::setup_wmrules::paint(c, t, app, lx, y, lw, h, hits);
+    }
+    let l = look(app);
+    let sel = app.ui.setup.wm.sel.min(ROWS - 1);
+    let lf = ui(t, t.fs_label, false);
+    let sf = ui(t, t.fs_small, false);
+    let bf = ui(t, t.fs_body, false);
+    let nf = num_font(t, t.fs_body);
+    let vx = lx + 36.0 + 300.0;
+    let row_h = ROW_H + 18.0;
+    let mut ry = y + 6.0;
+    for (row, label) in LABELS.iter().enumerate() {
+        let head = match row {
+            R_GAP => Some("Spacing · grid islands"),
+            R_ROUNDING => Some("Windows"),
+            R_FADE => Some("Motion"),
+            _ => None,
+        };
+        if let Some(head) = head {
+            c.text(lx + 20.0, ry + SUB_H - 9.0, &upper(t, head), lf, t.faint);
+            ry += SUB_H;
+        }
+        let is_sel = row == sel;
+        let cy = ry + row_h / 2.0;
+        let (ly, dy) = (cy - 8.0, cy + 11.0);
+        if is_sel {
+            selection(c, t, lx, ry, lw, row_h);
+        }
+        hits.push(lx, ry, lw, row_h, Hit::SetupRow(row));
+        if changed(app, row) {
+            c.rrect(lx + 20.0, ly - 3.0, 6.0, 6.0, 3.0, t.accent);
+        }
+        let grey = dim(app, row);
+        c.text(lx + 36.0, ly, label, ui(t, t.fs_body, is_sel), if grey { t.muted } else { t.text });
+        let what = match row {
+            R_DIM_STRENGTH if grey => "no effect while dimming is off",
+            R_FADE_MS if grey => "no effect while fading is off",
+            _ => what_of(row),
+        };
+        c.text(lx + 36.0, dy, what, sf, t.faint);
+        if is_toggle(row) {
+            crate::setup_idle::toggle(c, t, vx, cy, value(l, row).as_bool() == Some(true));
+        } else {
+            let col = if grey { t.muted } else if is_sel { t.text } else { t.muted };
+            let v = shown(l, row);
+            let lw_ = c.measure("‹", nf);
+            c.text(vx, cy, "‹", nf, col);
+            hits.push(vx - 8.0, ry, lw_ + 16.0, row_h, Hit::SetupField(row * 2));
+            let tw = c.text(vx + lw_ + 12.0, cy, &v, nf, col);
+            let rx = vx + lw_ + 24.0 + tw;
+            c.text(rx, cy, "›", nf, col);
+            hits.push(rx - 8.0, ry, lw_ + 16.0, row_h, Hit::SetupField(row * 2 + 1));
+        }
+        ry += row_h;
+    }
+    // Detail strip.
+    let dy = y + h - DETAIL_H;
+    c.rect(lx, dy, lw, t.border.max(1.0), t.line);
+    let (l1, l2) = match sel {
+        R_GAP | R_GAP_OUT => ("Gaps apply to grid islands only; island cells keep their own spacing.", "0 … 200 px · Shift+←→ in steps of 10"),
+        R_ROUNDING => ("Fullscreen windows are never rounded.", "Shift+←→ in steps of 5"),
+        R_DIM | R_DIM_STRENGTH => ("GTK 4 apps tell luneo-wm when a dialog is modal; the window behind it darkens.", "0 % keeps it as it is, 100 % makes it black"),
+        _ => ("Windows fade in when placed and out when they close; fullscreen windows don't fade.", "Shift+←→ in steps of 50 ms"),
+    };
+    let l1 = fit(c, l1, bf, lw - 40.0);
+    c.text(lx + 20.0, dy + 24.0, &l1, bf, t.text);
+    let l2 = fit(c, &format!("{l2}  ·  [look] {}  ·  del: back to luneo's default", KEYS[sel]), sf, lw - 40.0);
+    c.text(lx + 20.0, dy + 50.0, &l2, sf, t.faint);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steps_stay_in_range() {
+        let l = Look::default();
+        assert_eq!(stepped(&l, R_GAP, -1, false), json!(0));
+        assert_eq!(stepped(&l, R_GAP, 1, true), json!(10));
+        let l = Look { gap: 195, ..Look::default() };
+        assert_eq!(stepped(&l, R_GAP, 1, true), json!(200));
+        assert_eq!(stepped(&l, R_DIM_STRENGTH, 1, false), json!(0.55));
+        let l = Look { dim_strength: 0.98, ..Look::default() };
+        assert_eq!(stepped(&l, R_DIM_STRENGTH, 1, true), json!(1.0));
+        assert_eq!(stepped(&l, R_DIM, 1, false), json!(false));
+        // A hand-edited radius above the offered maximum only goes down.
+        let l = Look { rounding: 60, ..Look::default() };
+        assert_eq!(stepped(&l, R_ROUNDING, 1, false), json!(60));
+        assert_eq!(stepped(&l, R_ROUNDING, -1, false), json!(59));
+    }
+
+    #[test]
+    fn look_writes_go_through_config_edit() {
+        let text = "# mine\n[panel]\nshared = true\n";
+        let (t, old) = crate::config::edit(text, "look.gap", Some(&json!(12))).unwrap();
+        assert_eq!(old, None);
+        assert!(t.starts_with(text));
+        let c = crate::config::Config::parse(&t).unwrap();
+        assert_eq!(c.look.gap, 12);
+        assert_eq!(luneo_wmconf::parse(&t).unwrap().look.gap, 12);
+        let (t2, _) = crate::config::edit(&t, "look.dim_strength", Some(&json!(0.35))).unwrap();
+        assert_eq!(crate::config::Config::parse(&t2).unwrap().look.dim_strength, 0.35);
+        // Out of range: luneod's check refuses it, so config.set writes nothing.
+        let (bad, _) = crate::config::edit(&t, "look.gap", Some(&json!(MAX_GAP + 1))).unwrap();
+        assert!(crate::config::Config::parse(&bad).is_err());
+        // Back to the default: the key and the emptied table go.
+        let (back, old) = crate::config::edit(&t, "look.gap", None).unwrap();
+        assert_eq!(old, Some(json!(12)));
+        assert_eq!(back, text);
+    }
+
+    #[test]
+    fn keys_are_wmconf_fields() {
+        let t = KEYS.iter().map(|k| format!("{k} = {}", value(&Look::default(), KEYS.iter().position(|x| x == k).unwrap()))).collect::<Vec<_>>();
+        let c = luneo_wmconf::parse(&format!("[look]\n{}\n", t.join("\n"))).expect("every key known to wmconf");
+        assert_eq!(c.look, Look::default());
+    }
+}
