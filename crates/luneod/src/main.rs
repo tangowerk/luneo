@@ -15,8 +15,21 @@ fn main() {
         eprintln!("luneod: not inside a Hyprland session (luneo runs on Hyprland only); nothing to do");
         return;
     }
+    // The compositor ended (logout) but the user manager restarts the unit with its old
+    // environment: nothing to serve, end cleanly instead of failing until the start limit.
+    if !wayland_answers(&runtime) {
+        eprintln!("luneod: the Wayland compositor is gone (session ended); nothing to do");
+        return;
+    }
     if let Err(e) = luneod::daemon::run() {
         eprintln!("luneod: {e}");
         std::process::exit(1);
     }
+}
+
+/// Whether `$WAYLAND_DISPLAY` (a name in the runtime dir, or a path) accepts a connection.
+fn wayland_answers(runtime: &str) -> bool {
+    let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-0".into());
+    let path = std::path::Path::new(runtime).join(display);
+    std::os::unix::net::UnixStream::connect(path).is_ok()
 }
