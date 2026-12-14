@@ -1155,6 +1155,25 @@ fn move_to(app: &mut App, (gx, gy): (f64, f64)) -> Result<(ZwlrVirtualPointerV1,
     Ok((p, o.name.clone(), (gx - o.x, gy - o.y)))
 }
 
+/// Moves the pointer to a global logical point through the virtual pointer (the zoomed view's
+/// pan on luneo-wm, which has no cursor dispatcher).
+/// One motion only (a glide's steps; no hop beside the target, which would jitter the view).
+pub(crate) fn warp(app: &mut App, (gx, gy): (f64, f64)) -> Result<(), String> {
+    let o = super::outputs(app)
+        .into_iter()
+        .find(|o| o.contains(gx, gy))
+        .ok_or_else(|| format!("{gx:.0},{gy:.0} is on no monitor"))?;
+    let p = ptr(app, &o.name)?;
+    let (ew, eh) = ((o.w * o.scale).round().max(1.0) as u32, (o.h * o.scale).round().max(1.0) as u32);
+    let px = (((gx - o.x) * o.scale).round().max(0.0) as u32).min(ew - 1);
+    let py = (((gy - o.y) * o.scale).round().max(0.0) as u32).min(eh - 1);
+    mark(app);
+    p.motion_absolute(now_ms(), px, py, ew, eh);
+    p.frame();
+    app.flush_wayland();
+    Ok(())
+}
+
 fn button(a: &In) -> Result<u32, String> {
     match a.button.as_deref().unwrap_or("left") {
         "left" => Ok(BTN_LEFT),

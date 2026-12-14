@@ -107,10 +107,16 @@ struct BoolOpt {
 
 /// How `output` is zoomed right now: (factor, logical top left of the view on it). Hyprland
 /// zooms the monitor under the pointer; with the camera attached (luneo's zoom sets that) the
-/// view's corner is pointer × (1 − 1/factor). A free camera gives NaN corners.
+/// view's corner is pointer × (1 − 1/factor). A free camera gives NaN corners. luneo-wm (v9) zooms
+/// the same way, always attached; its factor is the one luneod sent.
 pub fn zoom_view(app: &App, output: &str) -> Option<(f64, f64, f64)> {
-    let h = app.core.hypr.as_ref()?;
-    let z = h.query::<FloatOpt>("getoption cursor:zoom_factor").ok()?.float;
+    let (z, attached) = if crate::wmc::on(app) {
+        (crate::wmc::zoom(&app.core.wm), true)
+    } else {
+        let h = app.core.hypr.as_ref()?;
+        let z = h.query::<FloatOpt>("getoption cursor:zoom_factor").ok()?.float;
+        (z, z <= 1.001 || h.query::<BoolOpt>("getoption cursor:zoom_detached_camera").is_ok_and(|b| b.int == 0))
+    };
     if z <= 1.001 {
         return None;
     }
@@ -119,31 +125,71 @@ pub fn zoom_view(app: &App, output: &str) -> Option<(f64, f64, f64)> {
     if !o.contains(cx as f64, cy as f64) {
         return None;
     }
-    if h.query::<BoolOpt>("getoption cursor:zoom_detached_camera").map_or(true, |b| b.int != 0) {
+    if !attached {
         return Some((z, f64::NAN, f64::NAN));
     }
-    let k = 1.0 - 1.0 / z;
-    Some((z, (cx as f64 - o.x) * k, (cy as f64 - o.y) * k))
+    let (x, y) = view_corner(z, (cx as f64 - o.x, cy as f64 - o.y), (o.w, o.h));
+    Some((z, x, y))
 }
 
-pub fn zoom(app: &mut App, step: &str, at: Option<(f64, f64)>, duration_ms: Option<f64>, centre: bool) -> Result<String, String> {
+/// The zoomed view's top left on an output of size `size` when the pointer is at `p` (local):
+/// p × (1 − 1/z), the pointer clamped onto the output (luneo-wm clamps it the same way).
+fn view_corner(z: f64, p: (f64, f64), size: (f64, f64)) -> (f64, f64) {
+    let k = 1.0 - 1.0 / z;
+    (p.0.clamp(0.0, (size.0 - 1.0).max(0.0)) * k, p.1.clamp(0.0, (size.1 - 1.0).max(0.0)) * k)
+}
+
+/// The desktop zoom factor now (1.0: off).
+fn zoom_factor(app: &App) -> Result<f64, String> {
+    if crate::wmc::on(app) {
+        return Ok(crate::wmc::zoom(&app.core.wm));
+    }
     let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
-    let cur = h.query::<FloatOpt>("getoption cursor:zoom_factor").map(|o| o.float).unwrap_or(1.0).max(1.0);
-    let s = app.core.config.desktop.zoom_step.clamp(0.1, 10.0);
-    let v = match step {
-        "in" => cur + s,
-        "out" => (cur - s).max(1.0),
-        "reset" => 1.0,
-        "pan" if cur > 1.0 && at.is_some() => cur,
-        "pan" => return Err("pan needs x, y and a zoomed view (zoom in first)".into()),
-        _ => return Err(format!("step must be in, out, reset or pan, not {step:?}")),
-    };
-    let v = (v.min(20.0) * 100.0).round() / 100.0;
-    // The camera stays on the pointer: the view is then predictable (agents click into it).
+    Ok(h.query::<FloatOpt>("getoption cursor:zoom_factor").map(|o| o.float).unwrap_or(1.0).max(1.0))
+}
+
+/// Sets the desktop zoom, the camera on the pointer: the view is then predictable (agents click
+/// into it).
+fn set_zoom_factor(app: &mut App, v: f64) -> Result<(), String> {
+    if crate::wmc::on(app) {
+        return if crate::wmc::set_zoom(app, v) { Ok(()) } else { Err("this luneo-wm has no zoom (needs luneo_wm_v1 v9)".into()) };
+    }
+    let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
     let r = h.request(&format!("eval hl.config({{ cursor = {{ zoom_factor = {v}, zoom_detached_camera = false }} }})"))?;
     if r.trim() != "ok" {
         return Err(r.trim().to_string());
     }
+    Ok(())
+}
+
+/// The next zoom factor for `step` from `cur` (in, out, reset, pan keeps it): steps of
+/// `[desktop] zoom_step`, from 1 to 20, two decimals.
+fn zoom_next(cur: f64, step: &str, step_size: f64, pan_ok: bool) -> Result<f64, String> {
+    let s = step_size.clamp(0.1, 10.0);
+    let v = match step {
+        "in" => cur + s,
+        "out" => (cur - s).max(1.0),
+        "reset" => 1.0,
+        "pan" if cur > 1.0 && pan_ok => cur,
+        "pan" => return Err("pan needs x, y and a zoomed view (zoom in first)".into()),
+        _ => return Err(format!("step must be in, out, reset or pan, not {step:?}")),
+    };
+    Ok((v.min(20.0) * 100.0).round() / 100.0)
+}
+
+/// Moves the pointer (the attached view follows it).
+fn move_pointer(app: &mut App, x: f64, y: f64) -> Result<(), String> {
+    if crate::wmc::on(app) {
+        return crate::capture::control::warp(app, (x, y));
+    }
+    let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
+    h.request(&format!("eval hl.dispatch(hl.dsp.cursor.move({{ x = {x}, y = {y} }}))")).map(|_| ())
+}
+
+pub fn zoom(app: &mut App, step: &str, at: Option<(f64, f64)>, duration_ms: Option<f64>, centre: bool) -> Result<String, String> {
+    let cur = zoom_factor(app)?;
+    let v = zoom_next(cur, step, app.core.config.desktop.zoom_step, at.is_some())?;
+    set_zoom_factor(app, v)?;
     if let Some((x, y)) = at
         && v > 1.0
     {
@@ -165,10 +211,7 @@ pub fn zoom(app: &mut App, step: &str, at: Option<(f64, f64)>, duration_ms: Opti
                 let n = (ms / 16.0).round() as u32;
                 pan_step(app, 1, n, from, (cx.round(), cy.round()));
             }
-            _ => {
-                let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
-                h.request(&format!("eval hl.dispatch(hl.dsp.cursor.move({{ x = {}, y = {} }}))", cx.round(), cy.round()))?;
-            }
+            _ => move_pointer(app, cx.round(), cy.round())?,
         }
         let verb = if step == "pan" { format!("zoom {v}: view moves") } else { format!("zoom {cur} → {v},") };
         if !centre {
@@ -190,8 +233,7 @@ fn pan_step(app: &mut App, i: u32, n: u32, from: (f64, f64), to: (f64, f64)) {
     let f = i as f64 / n as f64;
     let e = f * f * (3.0 - 2.0 * f);
     let (x, y) = (from.0 + (to.0 - from.0) * e, from.1 + (to.1 - from.1) * e);
-    let Some(h) = app.core.hypr.as_ref() else { return };
-    if let Err(e) = h.request(&format!("eval hl.dispatch(hl.dsp.cursor.move({{ x = {}, y = {} }}))", x.round(), y.round())) {
+    if let Err(e) = move_pointer(app, x.round(), y.round()) {
         eprintln!("luneod: zoom pan: {e}");
         return;
     }
@@ -480,6 +522,32 @@ pub fn reloaded(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The same steps and limits on Hyprland and luneo-wm.
+    #[test]
+    fn zoom_steps() {
+        assert_eq!(zoom_next(1.0, "in", 0.5, false), Ok(1.5));
+        assert_eq!(zoom_next(1.5, "out", 0.5, false), Ok(1.0));
+        assert_eq!(zoom_next(1.2, "out", 0.5, false), Ok(1.0), "never below 1");
+        assert_eq!(zoom_next(19.8, "in", 0.5, false), Ok(20.0), "at most 20");
+        assert_eq!(zoom_next(3.0, "reset", 0.5, false), Ok(1.0));
+        assert_eq!(zoom_next(1.0, "in", 0.0, false), Ok(1.1), "step at least 0.1");
+        assert_eq!(zoom_next(1.0, "in", 1.0 / 3.0, false), Ok(1.33), "two decimals");
+        assert_eq!(zoom_next(2.0, "pan", 0.5, true), Ok(2.0));
+        assert!(zoom_next(1.0, "pan", 0.5, true).is_err(), "pan needs a zoomed view");
+        assert!(zoom_next(2.0, "pan", 0.5, false).is_err(), "pan needs x, y");
+        assert!(zoom_next(2.0, "sideways", 0.5, false).is_err());
+    }
+
+    /// The view's corner is pointer × (1 − 1/z), the pointer clamped onto the output (luneo-wm's
+    /// zoom.rs: a stale pointer past the edge never shows what lies beyond).
+    #[test]
+    fn zoom_corner() {
+        assert_eq!(view_corner(2.0, (200.0, 100.0), (1600.0, 900.0)), (100.0, 50.0));
+        assert_eq!(view_corner(4.0, (1599.0, 899.0), (1600.0, 900.0)), (1199.25, 674.25));
+        assert_eq!(view_corner(2.0, (2400.0, -30.0), (1600.0, 900.0)), (799.5, 0.0));
+        assert_eq!(view_corner(2.0, (5.0, 5.0), (0.0, 0.0)), (0.0, 0.0));
+    }
 
     #[test]
     fn pop_boxes() {

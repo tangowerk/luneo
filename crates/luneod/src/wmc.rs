@@ -123,6 +123,9 @@ pub struct State {
     lock_ok: std::collections::HashSet<u32>,
     /// Island window size last sent.
     size: (i32, i32),
+    /// Desktop zoom factor last sent with set_zoom (v9; 0 or 1: off). luneo-wm forgets it when it
+    /// restarts or the last luneod goes, so it starts at 1.0 with every bind.
+    pub zoom: f64,
     /// Binds of Hyprland dispatchers luneo-wm has no counterpart for ("dsp (keys)"), for doctor.
     pub dropped: Vec<String>,
     /// Entries of `dropped` already written to the log (once per bind, not at every re-sync).
@@ -238,6 +241,7 @@ pub fn start(app: &mut App) {
     match app.bind_wm() {
         Ok(wm) => {
             app.core.wm.wm = Some(wm);
+            app.core.wm.zoom = 1.0;
             eprintln!("luneod: on luneo-wm");
             send_size(app);
             binds::sync_binds(app);
@@ -259,6 +263,21 @@ pub fn disable_output(app: &App, name: &str, off: bool) -> bool {
     wm.disable_output(name.to_string(), off as u32);
     app.flush_wayland();
     true
+}
+
+/// Desktop zoom (luneo_wm_v1 v9 set_zoom): `factor` on the output the pointer is on, following the
+/// pointer to another output, like Hyprland's cursor:zoom_factor. False before v9.
+pub fn set_zoom(app: &mut App, factor: f64) -> bool {
+    let Some(wm) = app.core.wm.wm.clone().filter(|w| w.version() >= 9) else { return false };
+    wm.set_zoom(String::new(), factor);
+    app.flush_wayland();
+    app.core.wm.zoom = factor;
+    true
+}
+
+/// The desktop zoom factor on luneo-wm (1.0: off).
+pub fn zoom(st: &State) -> f64 {
+    st.zoom.max(1.0)
 }
 
 /// Config changed: window size and bindings again.
@@ -531,6 +550,7 @@ pub fn state(app: &App) -> Json {
         })).collect::<Vec<_>>(),
         "focus": {"window": st.focus.0, "island": st.focus.1},
         "map": st.map,
+        "zoom": zoom(st),
         "output": app.output,
         "binds": st.binds.len(),
         "binds_dropped": st.dropped,
