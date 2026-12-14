@@ -20,6 +20,7 @@ pub mod setup_keys;
 pub mod wsmap;
 pub mod winpill;
 pub mod wmc;
+pub mod sessenv;
 pub mod wmmigrate;
 pub mod wmout;
 pub mod lid;

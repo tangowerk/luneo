@@ -184,11 +184,9 @@ fn wm_alternative(id: &str) -> Option<&'static str> {
 
 /// Pages that only work in a Hyprland session: their rows are Hyprland options or `[hypr]` entries
 /// that luneo-wm doesn't read. On luneo-wm they show one line instead (D-04).
-/// (Monitors works on both since b-06: `[[output]]` on luneo-wm.)
-const HYPR_ONLY: [&str; 11] = [
-    "windows", "animations", "cursor", "layouts", "focus", "rules", "workspaces", "input", "gestures",
-    "autostart", "env",
-];
+/// (Monitors works on both since b-06: `[[output]]` on luneo-wm; Autostart and Environment since
+/// c-17: luneod applies `[[hypr.exec]]` and `[hypr.env]` there, see sessenv.)
+const HYPR_ONLY: [&str; 9] = ["windows", "animations", "cursor", "layouts", "focus", "rules", "workspaces", "input", "gestures"];
 
 /// Page `id` is Hyprland-only and this is a luneo-wm session.
 pub(crate) fn na_here(app: &App, id: &str) -> bool {
@@ -2953,7 +2951,7 @@ mod tests {
             assert!(NAV.iter().any(|n| n.id == id), "{id}");
         }
         // Pages that work on luneo-wm must stay out of the list.
-        for id in ["effects", "desktop", "keyboard", "keys", "wmlook", "wmrules", "wminput", "idle", "power"] {
+        for id in ["effects", "desktop", "keyboard", "keys", "wmlook", "wmrules", "wminput", "idle", "power", "autostart", "env"] {
             assert!(!HYPR_ONLY.contains(&id), "{id}");
         }
     }

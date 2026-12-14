@@ -888,7 +888,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, nav: &str, lx: f32, y: f32, l
         Which::WindowRules => ("Rules match windows by class, title, tag … (regexes) and apply effects.", "Fill from window takes class and title of an open window."),
         Which::LayerRules => ("Layer rules match surfaces like bars and overlays by namespace.", "luneo's own surfaces have their rules here."),
         Which::Workspaces => ("Workspace rules: monitor, persistence, layout, gaps per workspace.", "The workspace is a number, a name, or a selector like special:scratchpad."),
-        Which::Autostart => ("Commands run once when Hyprland starts.", "Changes apply at the next login."),
+        Which::Autostart => ("Commands run once when the session starts.", "Changes apply at the next login."),
+        Which::Env if crate::wmc::on(app) => ("Environment variables for everything luneo starts.", "Changes reach programs started from now on."),
         Which::Env => ("Environment variables Hyprland sets for everything it starts.", "Changes reach programs started after the next login."),
     };
     match list.get(sel).copied().flatten().and_then(|i| p.rows.get(i)) {

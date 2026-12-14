@@ -38,6 +38,14 @@ teardown() {
     systemctl --user start --job-mode=replace-irreversibly luneo-wm-shutdown.target
     systemctl --user unset-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE LUNEO_WM \
         XDG_SESSION_ID XDG_SEAT XDG_VTNR XDG_SESSION_CLASS LUNEO_WM_OUTPUTS
+    # The [hypr.env] variables luneod exported for this session (crates/luneod/src/sessenv.rs).
+    envkeys=${XDG_RUNTIME_DIR:-/nonexistent}/luneo-session-env
+    if [ -f "$envkeys" ]; then
+        names=$(grep -E '^[A-Za-z_][A-Za-z0-9_]*$' "$envkeys")
+        # shellcheck disable=SC2086 # one name per line, checked by luneod
+        [ -n "$names" ] && systemctl --user unset-environment $names
+        rm -f "$envkeys"
+    fi
 }
 trap 'teardown; exit 129' HUP
 trap 'teardown; exit 130' INT

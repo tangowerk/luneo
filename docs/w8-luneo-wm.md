@@ -585,3 +585,32 @@ the click sends ActivationToken (32 chars) before ActionInvoked, the notifier pr
 gets the focus. `msg key code:135` (press and release at once) with `tap = true`: the recording
 is in until-a-pause mode 35 ms after start (before the first 66 ms tick: from the event); with
 `tap = false` it is cancelled. Super+Shift+F on a grid of two: 800 → 1600 wide and back.
+
+## Autostart and environment in luneod (c-17)
+
+`[hypr.env]` and `[[hypr.exec]]` work on luneo-wm as on Hyprland (`crates/luneod/src/sessenv.rs`).
+
+- **Environment**: luneo's defaults merged with the user's `[hypr.env]` (`NAME = false` turns one
+  off), minus what the session sets itself (`WAYLAND_DISPLAY`, `DISPLAY`, `XDG_CURRENT_DESKTOP`,
+  `XDG_SESSION_TYPE`, `LUNEO_WM`, `HYPRLAND_INSTANCE_SIGNATURE`) and the Hyprland default
+  `XDG_SESSION_DESKTOP` (kept when the user sets it). Every program luneod starts gets them
+  (`spawn::command`): palette apps, binds, autostart, `luneo launch`, helpers; a change in Setup
+  reaches the next program without a new login. When the systemd user manager belongs to this
+  session (its `WAYLAND_DISPLAY` is luneod's and `LUNEO_WM=1`, as `luneo-wm --session` exports
+  it), luneod also runs `dbus-update-activation-environment --systemd K=V…` (never `--all`) at
+  start and after a change, unsets names it exported before and no longer has, and keeps the names
+  in `$XDG_RUNTIME_DIR/luneo-session-env`; `luneo-session` unsets them when the session ends, so a
+  later Hyprland login doesn't inherit them. A guest (`LUNEO_GUEST=1`) or a luneo-wm nested in
+  another session never touches the manager.
+- **Autostart**: the `[[hypr.exec]]` commands run once per luneo-wm start, as `sh -c` in their own
+  app scope (`[desktop] app_scopes`) with the environment above. A luneod restart doesn't run them
+  again: `$XDG_RUNTIME_DIR/luneo-autostart-<display>` holds the compositor socket's inode and
+  change time. luneo's own default `dbus-update-activation-environment --systemd --all` is skipped
+  (luneo-wm exports its display itself).
+- Setup → Autostart and Environment are no longer marked "Hyprland only" on luneo-wm.
+
+Guest check (2026-12-14, wm guest c): config with `C17_TEST = "hello c17"` and an exec entry that
+appends `run $C17_TEST` to a file → one line `run hello c17` after start, still one after
+`wm-guest.sh luneod`; `luneo launch -- kitty` has `C17_TEST=hello c17` in its environ; after
+`luneo set hypr.env.C17_TEST second` the next kitty has `second`. The host's
+`systemctl --user show-environment` was byte-identical before and after.

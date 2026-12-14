@@ -241,6 +241,8 @@ pub fn start(app: &mut App) {
             eprintln!("luneod: on luneo-wm");
             send_size(app);
             binds::sync_binds(app);
+            crate::sessenv::apply(app);
+            crate::sessenv::autostart_once(app);
             // A locker started before luneo_wm_v1 was bound (lock adopted at start).
             if let Some(pid) = crate::lock::locker_pid(app).filter(|_| crate::lock::is_locked(app)) {
                 expect_locker(app, pid);
@@ -266,6 +268,7 @@ pub fn config_changed(app: &mut App) {
     }
     send_size(app);
     binds::sync_binds(app);
+    crate::sessenv::apply(app);
 }
 
 /// Island windows are a terminal of `[desktop] island_size` characters.

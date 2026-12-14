@@ -21,8 +21,13 @@ pub fn has(bin: &str) -> bool {
 /// A `Command` whose child starts with an empty signal mask: luneod blocks SIGTERM, SIGINT and
 /// SIGUSR1 in every thread and std::process keeps that mask in children (a `faked` of
 /// checkupdates once held every luneod stop for 90 s). Every program luneod starts goes through
-/// this (see `no_raw_commands`).
-pub use luneo_proto::spawn::{command, unmask};
+/// this (see `no_raw_commands`). On luneo-wm it also carries `[hypr.env]` (sessenv, C-17).
+pub fn command(prog: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    let mut c = luneo_proto::spawn::command(prog);
+    c.envs(crate::sessenv::vars());
+    c
+}
+pub use luneo_proto::spawn::unmask;
 
 /// Whether `uwsm` is available (checked once).
 pub fn uwsm() -> bool {
