@@ -51,7 +51,7 @@ const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
                         release), press them as `key` does, print the binding events it heard
   maximize ID 0|1|2     maximized off / on / toggle on a grid island (ID 0: focused)
   disable-output NAME 1|0 [S]  turn an output off / back on for S seconds (the override ends
-                        when this client goes; luneod's only, LUNEO_WM_OUTPUTS_ANY in a test guest),
+                        when this client goes; luneod's only, or any client in a debug test guest),
                         printing the events meanwhile
 
 --wait: after the command, wait until the camera rests (max 3 s), then print the state.";

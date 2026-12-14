@@ -86,6 +86,11 @@ pub fn disable(wm: &mut Wm, client: ObjectId, name: &str, state: u32) {
         eprintln!("luneo-wm: disable_output: no output {name:?}");
         return;
     }
+    // Never all dark: an off that would leave no output on is refused, not kept for later.
+    if state != 0 && !wm.outputs.known.iter().any(|k| k.name != name && k.enabled) {
+        eprintln!("luneo-wm: disable_output {name}: no other output is on; refused");
+        return;
+    }
     let was = wm.outputs.runtime_off(name);
     wm.outputs.off.retain(|(n, _)| n != name);
     if state != 0 {

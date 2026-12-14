@@ -121,6 +121,9 @@ struct Want {
     /// VRR was asked for explicitly (an output that can't do it says so in the log).
     vrr_asked: bool,
     enabled: bool,
+    /// Off by luneo.toml (`enabled = false`) / by luneod's disable_output: `enabled` is neither.
+    config_off: bool,
+    runtime_off: bool,
     tearing: bool,
 }
 
@@ -137,6 +140,8 @@ fn want(wm: &Wm, env: &HashMap<String, OutputCfg>, name: &str, id: &crate::edid:
         vrr_asked: c.is_some(),
         // luneod's disable_output (A-08) counts like enabled = false, also over a reload.
         enabled: c.is_none_or(|c| c.enabled) && !wm.outputs.runtime_off(name),
+        config_off: c.is_some_and(|c| !c.enabled),
+        runtime_off: wm.outputs.runtime_off(name),
         tearing: false,
     };
     if let Some(e) = env.get(name) {
@@ -452,8 +457,11 @@ fn scan(wm: &mut Wm) {
             (info.handle(), k)
         })
         .collect();
+    // Every output off (luneo.toml, disable_output): one stays on, one only luneod turned off first.
+    let flags: Vec<(bool, bool)> = wanted.iter().map(|(_, _, w)| (w.config_off, w.runtime_off)).collect();
     let any_enabled = wanted.iter().any(|(_, _, w)| w.enabled);
-    let keep = |w: &Want, i: usize| w.enabled || (!any_enabled && i == 0);
+    let fallback = if any_enabled { None } else { fallback_output(&flags) };
+    let keep = |w: &Want, i: usize| w.enabled || fallback == Some(i);
     let Some(gpu) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()) else { return };
     // Gone first (frees their CRTCs).
     let gone: Vec<Output> = gpu
@@ -472,33 +480,25 @@ fn scan(wm: &mut Wm) {
         }
         head_removed(wm, &o);
     }
-    if !any_enabled && wanted.len() > 1 {
-        eprintln!("luneo-wm: luneo.toml turns every output off; keeping {} on", wanted.first().map(|(c, _, _)| name(c)).unwrap_or_default());
+    if let Some(i) = fallback.filter(|_| wanted.len() > 1) {
+        eprintln!("luneo-wm: every output is turned off; keeping {} on", name(&wanted[i].0));
     }
-    let Some(gpu) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()) else { return };
-    let dev = gpu.manager.device();
-    let mut new = Vec::new();
-    let mut used: Vec<crtc::Handle> = gpu.heads.iter().map(|h| h.crtc).collect();
-    for (i, (info, id, w)) in wanted.into_iter().enumerate() {
-        if !keep(&w, i) || gpu.heads.iter().any(|h| h.connector == info.handle()) {
-            continue;
+    let mut tried = Vec::new();
+    for (i, (info, id, w)) in wanted.iter().enumerate() {
+        if keep(w, i) {
+            tried.push(i);
+            add_head(wm, info, id, w);
         }
-        // The CRTC its encoder drives now (no modeset flicker), else any free one it can use.
-        let current = info.current_encoder().and_then(|e| dev.get_encoder(e).ok()).and_then(|e| e.crtc());
-        let crtc = current.filter(|c| !used.contains(c)).or_else(|| {
-            info.encoders().iter().filter_map(|e| dev.get_encoder(*e).ok()).find_map(|e| {
-                res.filter_crtcs(e.possible_crtcs()).into_iter().find(|c| !used.contains(c))
-            })
-        });
-        let Some(crtc) = crtc else {
-            eprintln!("luneo-wm: no free CRTC for {}", name(&info));
-            continue;
-        };
-        used.push(crtc);
-        new.push((info, crtc, id, w));
     }
-    for (info, crtc, id, w) in new {
-        head_added(wm, info, crtc, id, w);
+    // No head came up (a mode or CRTC refused): any other connected output rather than all dark.
+    if !wanted.is_empty() && wm.udev.as_ref().and_then(|u| u.gpu.as_ref()).is_some_and(|g| g.heads.is_empty()) {
+        for i in rescue_order(&flags).into_iter().filter(|i| !tried.contains(i)) {
+            let (info, id, w) = &wanted[i];
+            eprintln!("luneo-wm: no output came up; trying {}", name(info));
+            if add_head(wm, info, id, w) {
+                break;
+            }
+        }
     }
     let heads: Vec<connector::Handle> =
         wm.udev.as_ref().and_then(|u| u.gpu.as_ref()).map(|g| g.heads.iter().map(|h| h.connector).collect()).unwrap_or_default();
@@ -506,6 +506,49 @@ fn scan(wm: &mut Wm) {
         k.enabled = heads.contains(c);
     }
     crate::outputs::set_all(wm, known.into_iter().map(|(_, k)| k).collect());
+}
+
+/// A connected output gets a head (unless it has one): the CRTC its encoder drives now (no modeset
+/// flicker), else any free one it can use. Whether it has a head afterwards.
+fn add_head(wm: &mut Wm, info: &connector::Info, id: &crate::edid::Ident, w: &Want) -> bool {
+    let name = format!("{}-{}", info.interface().as_str(), info.interface_id());
+    let Some(gpu) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()) else { return false };
+    if gpu.heads.iter().any(|h| h.connector == info.handle()) {
+        return true;
+    }
+    let dev = gpu.manager.device();
+    let Ok(res) = dev.resource_handles() else { return false };
+    let used: Vec<crtc::Handle> = gpu.heads.iter().map(|h| h.crtc).collect();
+    let current = info.current_encoder().and_then(|e| dev.get_encoder(e).ok()).and_then(|e| e.crtc());
+    let crtc = current.filter(|c| !used.contains(c)).or_else(|| {
+        info.encoders().iter().filter_map(|e| dev.get_encoder(*e).ok()).find_map(|e| {
+            res.filter_crtcs(e.possible_crtcs()).into_iter().find(|c| !used.contains(c))
+        })
+    });
+    let Some(crtc) = crtc else {
+        eprintln!("luneo-wm: no free CRTC for {name}");
+        return false;
+    };
+    head_added(wm, info.clone(), crtc, id.clone(), w.clone());
+    wm.udev.as_ref().and_then(|u| u.gpu.as_ref()).is_some_and(|g| g.heads.iter().any(|h| h.connector == info.handle()))
+}
+
+/// The output that stays on when every connected one is turned off (flags: luneo.toml off,
+/// disable_output off): the first one only luneod turned off, else the first.
+fn fallback_output(flags: &[(bool, bool)]) -> Option<usize> {
+    flags.iter().position(|(config_off, _)| !config_off).or((!flags.is_empty()).then_some(0))
+}
+
+/// The order to try outputs in when none came up: not turned off at runtime, then on in
+/// luneo.toml but off at runtime, then the rest.
+fn rescue_order(flags: &[(bool, bool)]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..flags.len()).collect();
+    order.sort_by_key(|&i| match flags[i] {
+        (_, false) => 0,
+        (false, true) => 1,
+        (true, true) => 2,
+    });
+    order
 }
 
 /// VRR as wanted, as far as the connector can.
@@ -1109,6 +1152,15 @@ fn cursor_elements(wm: &mut Wm, renderer: &mut GlesRenderer, scale: f64) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_output_stays_on() {
+        // (luneo.toml off, disable_output off)
+        assert_eq!(fallback_output(&[(true, false), (false, true)]), Some(1), "runtime off before config off");
+        assert_eq!(fallback_output(&[(true, false), (true, true)]), Some(0));
+        assert_eq!(fallback_output(&[]), None);
+        assert_eq!(rescue_order(&[(true, true), (false, true), (true, false), (false, false)]), [2, 3, 1, 0]);
+    }
 
     #[test]
     fn ctm_fixed_point() {
