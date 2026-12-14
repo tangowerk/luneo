@@ -2553,6 +2553,16 @@ fn window_restore(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 }
 
 fn window_close_all(app: &mut App, _p: Json, dry: bool) -> Result<Outcome, Error> {
+    if crate::wmc::on(app) {
+        let ids: Vec<u32> = app.core.wm.windows.iter().map(|w| w.id).collect();
+        if !dry && let Some(wm) = &app.core.wm.wm {
+            for id in &ids {
+                wm.close_window(*id);
+            }
+        }
+        let n = ids.len();
+        return Ok(Outcome { effect: format!("close all {n} windows"), inverse: None, key: None, state: json!({ "windows": n }) });
+    }
     let h = app.core.hypr.as_ref().ok_or_else(|| Error::new(code::UNAVAILABLE, "no Hyprland connection"))?;
     let clients: Vec<hypr::Client> = h.clients().map_err(failed)?.into_iter().filter(|c| c.mapped).collect();
     if !dry {
