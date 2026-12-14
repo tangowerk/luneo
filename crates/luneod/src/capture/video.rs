@@ -741,7 +741,7 @@ fn toast_done(app: &mut App, path: &Path, info: &Json, preview: Option<Shot>) {
         body = format!("{name}\nended early: {c}");
     }
     let img = preview.map(|s| ImageHint::Raw(crate::images::Raw { w: s.w, h: s.h, px: s.px }));
-    let actions = [("default", "Open"), ("folder", "Folder"), ("copy", "Copy path"), ("delete", "Delete")]
+    let actions = [("default", "Open"), ("folder", "Folder"), ("copy", "Copy path"), ("gif", "GIF"), ("mp4", "Small MP4"), ("delete", "Delete")]
         .map(|(k, l)| (k.to_string(), l.to_string()))
         .to_vec();
     let nid = toast(app, "Recording saved", &body, img, actions);
@@ -762,6 +762,11 @@ pub fn action(app: &mut App, nid: u32, key: &str) -> bool {
         "default" => open(app, &path),
         "folder" => open(app, path.parent().unwrap_or(Path::new("/"))),
         "copy" => crate::clipboard::copy_text(app, &path.to_string_lossy()),
+        "gif" | "mp4" => {
+            let kind = if key == "gif" { super::convert::Kind::Gif } else { super::convert::Kind::SmallMp4 };
+            super::convert::start_or_toast(app, &path, kind);
+            Ok(())
+        }
         "delete" => {
             app.cap.video.files.remove(&nid);
             std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))

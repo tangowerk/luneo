@@ -9,6 +9,7 @@
 
 pub mod agent;
 pub mod clip;
+pub mod convert;
 pub mod launch;
 pub mod preview;
 pub mod testmon;
@@ -201,6 +202,7 @@ pub struct Cap {
     pub agent: agent::Agent,
     pub ctl: control::Control,
     pub video: video::Video,
+    pub convert: convert::Convert,
     pub launch: launch::Launch,
     pub testmon: testmon::TestMon,
     pub preview: preview::Previews,

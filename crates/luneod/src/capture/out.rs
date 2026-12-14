@@ -226,7 +226,7 @@ pub fn edited(app: &mut App, path: PathBuf, copied: bool) {
 
 /// A screenshot toast's action. Returns false when `nid` is not one of ours.
 pub fn action(app: &mut App, nid: u32, key: &str) -> bool {
-    if super::video::action(app, nid, key) {
+    if super::video::action(app, nid, key) || super::convert::action(app, nid, key) {
         return true;
     }
     let Some(path) = app.cap.shots.get(&nid).cloned() else { return false };
