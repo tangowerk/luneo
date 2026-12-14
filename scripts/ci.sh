@@ -9,7 +9,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 deps=(base-devel git rust shaderc clang pkgconf dbus libpipewire libxkbcommon openssl pam
-      systemd-libs opus vulkan-icd-loader adwaita-fonts ttf-jetbrains-mono-nerd)
+      systemd-libs opus vulkan-icd-loader adwaita-fonts ttf-jetbrains-mono-nerd
+      # luneo-wm (smithay: DRM/GBM, libinput, libseat, system libwayland, EGL/GLES).
+      seatd libinput libdrm mesa wayland)
 pacman -Syu --noconfirm --needed "${deps[@]}" >/dev/null
 git config --system --add safe.directory '*'
 

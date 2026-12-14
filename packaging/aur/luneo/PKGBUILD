@@ -15,7 +15,7 @@ depends=(
   vulkan-icd-loader vulkan-driver hyprland upower polkit glib2 bash
   adwaita-fonts ttf-jetbrains-mono-nerd
 )
-makedepends=(git cargo shaderc clang pkgconf)
+makedepends=(git cargo shaderc clang pkgconf seatd libinput libdrm mesa wayland)
 optdepends=(
   'udisks2: mount USB sticks and SD cards'
   'power-profiles-daemon: power profile per power source'
