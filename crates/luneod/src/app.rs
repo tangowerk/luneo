@@ -835,15 +835,20 @@ impl App {
     }
 
     /// Known scale of an output (1.0 if unknown).
-    /// An output's scale when known: the fractional scale our surfaces got there, else the
-    /// wl_output's integer scale (None: no such output).
+    /// An output's scale when known: the fractional scale our surfaces got there, else its
+    /// current mode's width against its xdg-output logical width (None: unknown; the wl_output's
+    /// integer scale is no answer on a fractional output).
     pub fn known_output_scale(&self, name: &str) -> Option<f32> {
         if let Some(s) = self.scales.get(name) {
             return Some(*s as f32 / 120.0);
         }
         self.output_state.outputs().find_map(|o| {
-            let info = self.output_state.info(&o)?;
-            (info.name.as_deref() == Some(name)).then_some(info.scale_factor as f32)
+            let info = self.output_state.info(&o).filter(|i| i.name.as_deref() == Some(name))?;
+            let mode = info.modes.iter().find(|m| m.current)?;
+            let (lw, _) = info.logical_size?;
+            let rotated = matches!(info.transform, wl_output::Transform::_90 | wl_output::Transform::_270 | wl_output::Transform::Flipped90 | wl_output::Transform::Flipped270);
+            let w = if rotated { mode.dimensions.1 } else { mode.dimensions.0 };
+            (lw > 0 && w > 0).then(|| w as f32 / lw as f32)
         })
     }
 
