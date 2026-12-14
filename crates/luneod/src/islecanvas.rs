@@ -225,7 +225,7 @@ fn ident(pid: i64) -> Option<String> {
 fn isle_name(clients: &[crate::wintypes::Client], ws: i64) -> String {
     let idents: Vec<String> = clients
         .iter()
-        .filter(|c| c.workspace.id == ws && c.pid > 0 && crate::launch::is_terminal(&c.class))
+        .filter(|c| c.place.id() == Some(ws) && c.pid > 0 && crate::launch::is_terminal(&c.class))
         .filter_map(|c| ident(c.pid))
         .collect();
     crate::islands::name(idents.iter().map(String::as_str)).unwrap_or_default()
@@ -424,7 +424,7 @@ fn win_of(app: &App, c: &crate::wintypes::Client, x: f32, y: f32) -> Win {
 pub fn scene(app: &mut App, clients: &[crate::wintypes::Client], ws: i64, pos: &dyn Fn(&crate::wintypes::Client) -> Option<(f32, f32)>) -> Scene {
     let wins: Vec<Win> = clients
         .iter()
-        .filter(|c| c.workspace.id == ws && c.mapped && !c.hidden && !c.full.on())
+        .filter(|c| c.place.id() == Some(ws) && c.mapped && !c.hidden && !c.full.on())
         .filter_map(|c| pos(c).map(|(x, y)| win_of(app, c, x, y)))
         .collect();
     let name = isle_name(clients, ws);
@@ -836,10 +836,10 @@ fn chips(app: &mut App, outs: &[crate::wintypes::Monitor], clients: &[crate::win
                 let ws = ids[j];
                 let name = isle_name(clients, ws);
                 let name = if name.is_empty() { format!("island {ws}") } else { name };
-                let n = clients.iter().filter(|c| c.workspace.id == ws && c.mapped).count();
+                let n = clients.iter().filter(|c| c.place.id() == Some(ws) && c.mapped).count();
                 let waits = clients
                     .iter()
-                    .filter(|c| c.workspace.id == ws)
+                    .filter(|c| c.place.id() == Some(ws))
                     .filter(|c| waiting.iter().any(|s| s.window.as_deref() == Some(c.address.as_str())))
                     .count();
                 let mut text = format!(" · {n}");
@@ -855,7 +855,7 @@ fn chips(app: &mut App, outs: &[crate::wintypes::Monitor], clients: &[crate::win
         let (mw, mh) = (o.width as f32 / o.scale.max(0.1) as f32, o.height as f32 / o.scale.max(0.1) as f32);
         let mut slot = 2u8;
         for s in &waiting {
-            let Some(c) = clients.iter().find(|c| Some(c.address.as_str()) == s.window.as_deref() && c.workspace.id == cur) else { continue };
+            let Some(c) = clients.iter().find(|c| Some(c.address.as_str()) == s.window.as_deref() && c.place.id() == Some(cur)) else { continue };
             let (x, y) = ((c.at.0 - o.x) as f32, (c.at.1 - o.y) as f32);
             let (w, h) = (c.size.0 as f32, c.size.1 as f32);
             if x + w > 40.0 && x < mw - 40.0 && y + h > 40.0 && y < mh - 40.0 {

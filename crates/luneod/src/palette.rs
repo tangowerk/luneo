@@ -530,7 +530,7 @@ fn windows(app: &App) -> Vec<Entry> {
             let ws = if c.workspace.name == c.workspace.id.to_string() { c.workspace.id.to_string() } else { c.workspace.name.clone() };
             let title = if c.title.is_empty() { c.class.clone() } else { c.title.clone() };
             let addr = c.address.clone();
-            let minimized = c.workspace.name == crate::minimize::WS;
+            let minimized = c.place.is_named(crate::minimize::WS);
             let (detail, run) = if minimized {
                 (format!("{} · minimized", c.class), Run::Call(Call { name: "window.restore".into(), params: json!({ "address": addr }) }))
             } else {

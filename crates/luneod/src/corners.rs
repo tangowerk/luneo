@@ -167,7 +167,7 @@ fn fullscreen_on(app: &App, output: &str) -> bool {
     }
     let Some(h) = &app.core.hypr else { return false };
     let Some(ws) = h.model.monitors.iter().find(|m| m.name == output).map(|m| m.active_workspace.id) else { return false };
-    h.clients().is_ok_and(|cs| cs.iter().any(|c| c.workspace.id == ws && c.full.on()))
+    h.clients().is_ok_and(|cs| cs.iter().any(|c| c.place.id() == Some(ws) && c.full.on()))
 }
 
 fn fire(app: &mut App, role: &Role) {

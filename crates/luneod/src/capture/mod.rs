@@ -278,12 +278,12 @@ pub fn windows(app: &App) -> Vec<Win> {
         .into_iter()
         .enumerate()
         .filter(|(_, c)| {
-            let on_special = special.contains(&c.workspace.name.as_str());
-            c.mapped && !c.hidden && (on_special || visible.contains(&c.workspace.id)) && c.size.0 > 0 && c.size.1 > 0
+            let on_special = matches!(&c.place, crate::wintypes::Place::Special(n) if special.contains(&n.as_str()));
+            c.mapped && !c.hidden && (on_special || c.place.id().is_some_and(|i| visible.contains(&i))) && c.size.0 > 0 && c.size.1 > 0
         })
         .collect();
     cl.sort_by_key(|(i, c)| {
-        let on_special = special.contains(&c.workspace.name.as_str());
+        let on_special = matches!(&c.place, crate::wintypes::Place::Special(n) if special.contains(&n.as_str()));
         (!on_special, !c.full.on(), !c.pinned, !c.floating, std::cmp::Reverse(*i))
     });
     cl.into_iter()

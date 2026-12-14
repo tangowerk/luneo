@@ -158,7 +158,7 @@ struct Pill {
     info: Info,
     output: String,
     /// What the info was derived from: (title, floating, pinned, workspace).
-    from: (String, bool, bool, i64),
+    from: (String, bool, bool, crate::wintypes::Place),
     size: (f32, f32),
     /// Margins from the output's top right: (top, right).
     margin: (i32, i32),
@@ -335,7 +335,7 @@ fn visible(app: &App, clients: &[Client]) -> Vec<(usize, String)> {
                 && !c.hidden
                 && c.output == m.name
                 && match special {
-                    Some(s) => c.workspace.name == s,
+                    Some(s) => c.place.is_named(s),
                     None => c.workspace.id == m.active_workspace.id || c.pinned,
                 }
         };
@@ -451,7 +451,7 @@ pub fn sync(app: &mut App) {
             continue;
         }
         let Some(o) = outs.iter().find(|o| &o.name == out) else { continue };
-        let from = (c.title.clone(), c.floating, c.pinned, c.workspace.id);
+        let from = (c.title.clone(), c.floating, c.pinned, c.place.clone());
         let old = app.ui.winpill.pills.get(&c.address);
         let stale = full || old.is_none_or(|p| p.from != from || p.output != *out || p.info == Info::default());
         let info = if stale { derive(app, c) } else { old.map(|p| p.info.clone()).unwrap_or_default() };

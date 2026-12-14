@@ -159,11 +159,11 @@ pub fn focus_existing(app: &mut App, matches: impl Fn(&App, &str) -> bool, new_i
         .min_by_key(|c| if c.focus_history < 0 { i64::MAX } else { c.focus_history });
     let Some(c) = found else { return Ok(None) };
     // Its window has the focus already: start another one instead.
-    if new_if_focused && c.focus_history == 0 && c.workspace.name != crate::minimize::WS {
+    if new_if_focused && c.focus_history == 0 && !c.place.is_named(crate::minimize::WS) {
         return Ok(None);
     }
     let label = format!("{} \"{}\"", c.class, c.title);
-    if c.workspace.name == crate::minimize::WS {
+    if c.place.is_named(crate::minimize::WS) {
         if !dry {
             crate::minimize::restore(app, Some(&c.address), false)?;
         }

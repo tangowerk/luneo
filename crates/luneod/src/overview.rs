@@ -175,7 +175,7 @@ pub fn opened(app: &mut App) {
         // A minimized window on luneo-wm isn't in the space: no grab (its snapshot is the one
         // taken when it was minimized).
         .filter(|c| !on_wm || !crate::wmc::minimized(&app.core.wm, &c.address))
-        .filter(|c| !c.stable_id.is_empty() && (on_wm || c.workspace.id > 0 || c.workspace.name == crate::minimize::WS))
+        .filter(|c| !c.stable_id.is_empty() && (on_wm || c.place.id().is_some_and(|i| i > 0) || c.place.is_named(crate::minimize::WS)))
         .map(|c| (c.focus_history.max(0), c.address, c.stable_id))
         .collect();
     order.sort();
@@ -288,7 +288,7 @@ pub fn refresh(app: &mut App) {
             rect,
             floating: c.floating,
             focused: active_addr.as_deref() == Some(c.address.as_str()),
-            ws: if c.workspace.id > 0 { c.workspace.id.to_string() } else { c.workspace.name.clone() },
+            ws: c.place.label(),
         }
     };
     let mut mons: Vec<&crate::wintypes::Monitor> = m.monitors.iter().filter(|mo| !crate::capture::testmon::is_test(&mo.name)).collect();
@@ -314,7 +314,7 @@ pub fn refresh(app: &mut App) {
             .into_iter()
             .map(|(id, name)| {
                 let mut wins: Vec<Win> =
-                    clients.iter().filter(|c| c.mapped && !c.hidden && c.workspace.id == id).map(|c| make(c, Some(mo))).collect();
+                    clients.iter().filter(|c| c.mapped && !c.hidden && c.place.id() == Some(id)).map(|c| make(c, Some(mo))).collect();
                 // Tiled first, floating on top; within each top to bottom, left to right.
                 wins.sort_by(|a, b| (a.floating, a.rect[1], a.rect[0]).partial_cmp(&(b.floating, b.rect[1], b.rect[0])).unwrap_or(std::cmp::Ordering::Equal));
                 let active = id == mo.active_workspace.id;

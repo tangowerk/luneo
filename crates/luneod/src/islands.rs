@@ -220,12 +220,12 @@ fn route(app: &mut App, addr: &str) {
     }
     // Where it came from (a line to that window, crate::islelinks).
     let from = crate::islelinks::opened(app, &clients, addr);
-    if c.pid <= 0 || c.workspace.id <= 0 {
+    if c.pid <= 0 || c.place.id().is_none_or(|i| i <= 0) {
         return;
     }
     if c.floating || !crate::launch::is_terminal(&c.class) {
         // A window opened from another one joins that window's island.
-        let ws = from.and_then(|f| clients.iter().find(|o| o.address == f)).map(|o| o.workspace.id).filter(|&w| w > 0 && w != c.workspace.id);
+        let ws = from.and_then(|f| clients.iter().find(|o| o.address == f)).and_then(|o| o.place.id()).filter(|&w| w > 0 && Some(w) != c.place.id());
         if let Some(id) = ws {
             move_to(app, addr, id);
         }
@@ -238,14 +238,14 @@ fn route(app: &mut App, addr: &str) {
     let mon = c.output.clone();
     // Island names of the workspaces on this monitor, from their other terminals.
     let mut idents: HashMap<i64, Vec<String>> = HashMap::new();
-    for o in clients.iter().filter(|o| o.address != addr && o.output == mon && o.workspace.id > 0 && o.pid > 0) {
+    for o in clients.iter().filter(|o| o.address != addr && o.output == mon && o.place.id().is_some_and(|i| i > 0) && o.pid > 0) {
         if crate::launch::is_terminal(&o.class)
             && let Some(i) = crate::launch::identity(&kids, o.pid)
         {
-            idents.entry(o.workspace.id).or_default().push(i);
+            idents.entry(o.place.id().unwrap_or_default()).or_default().push(i);
         }
     }
-    let here = idents.get(&c.workspace.id).and_then(|v| name(v.iter().map(String::as_str)));
+    let here = idents.get(&c.place.id().unwrap_or_default()).and_then(|v| name(v.iter().map(String::as_str)));
     if here.as_deref() == Some(proj.as_str()) {
         return;
     }
@@ -255,7 +255,7 @@ fn route(app: &mut App, addr: &str) {
         target = Some(mon.as_str()).filter(|m| !m.is_empty()).and_then(|m| crate::wsmap::free_id(app, m));
     }
     let Some(id) = target else { return };
-    if id == c.workspace.id {
+    if Some(id) == c.place.id() {
         return;
     }
     move_to(app, addr, id);

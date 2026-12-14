@@ -149,6 +149,22 @@ impl Place {
     pub fn is_special(&self) -> bool {
         matches!(self, Place::Special(_))
     }
+
+    /// Whether this is the special workspace with that (full) name.
+    pub fn is_named(&self, name: &str) -> bool {
+        matches!(self, Place::Special(n) if n == name)
+    }
+
+    /// The id as text for a workspace or island, the name for a special workspace, "" otherwise
+    /// (what `window.move`'s `workspace` and the window lists show).
+    pub fn label(&self) -> String {
+        match self {
+            Place::Workspace(i) if *i > 0 => i.to_string(),
+            Place::Island(i) => i.to_string(),
+            Place::Special(n) => n.clone(),
+            _ => String::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -232,6 +248,16 @@ mod tests {
             assert_eq!(Fullscreen::from_code(f.code()), f);
         }
         assert_eq!(Fullscreen::from_code(3).name(), "fullscreen");
+    }
+
+    #[test]
+    fn place_labels() {
+        assert_eq!(Place::Workspace(3).label(), "3");
+        assert_eq!(Place::Island(4).label(), "4");
+        assert_eq!(Place::Special("special:luneo-min".into()).label(), "special:luneo-min");
+        assert!(Place::Special("special:luneo-min".into()).is_named("special:luneo-min"));
+        assert!(!Place::Workspace(1).is_named("special:luneo-min"));
+        assert_eq!(Place::Floating.label(), "");
     }
 
     #[test]

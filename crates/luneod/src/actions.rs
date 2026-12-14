@@ -2832,7 +2832,7 @@ fn window_move(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         Some(w) => w,
         None => h.active_workspace().ok_or_else(|| failed("no active workspace"))?.to_string(),
     };
-    let from = if c.workspace.id > 0 { c.workspace.id.to_string() } else { c.workspace.name.clone() };
+    let from = c.place.label();
     let changed = from != target;
     if !dry && changed {
         h.dispatch(&format!("hl.dsp.window.move({{ workspace = {}, follow = false, window = \"address:{addr}\" }})", hypr::lua_str(&target)))

@@ -633,7 +633,7 @@ fn place_on(app: &mut App, c: Client, ws: &str) -> Client {
         // The move is asynchronous (the island changes with luneo-wm's events): take the window
         // as luneod knows it now (position) and name the island it is going to.
         let fresh = crate::wmc::clients(app).into_iter().find(|x| x.address == c.address).unwrap_or(c);
-        return Client { workspace: crate::wintypes::WsRef { id, name }, ..fresh };
+        return Client { place: crate::wintypes::Place::of_island(id as u32), workspace: crate::wintypes::WsRef { id, name }, ..fresh };
     }
     let Some(h) = app.core.hypr.as_ref() else { return c };
     let target = crate::hypr::lua_str(ws);

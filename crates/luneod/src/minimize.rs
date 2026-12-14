@@ -61,7 +61,7 @@ fn hex_addr(address: &str) -> Result<String, String> {
 }
 
 fn ws_label(c: &crate::wintypes::Client) -> String {
-    if c.workspace.id > 0 { c.workspace.id.to_string() } else { c.workspace.name.clone() }
+    c.place.label()
 }
 
 /// Cuts a window image to the tile's 16:10 from the top left (where terminals and browsers
@@ -90,7 +90,7 @@ pub fn refresh(app: &mut App) -> bool {
     let st = &mut app.ui.min;
     let mut list: Vec<(u64, Min)> = clients
         .into_iter()
-        .filter(|c| c.workspace.name == WS)
+        .filter(|c| c.place.is_named(WS))
         .map(|c| {
             let (from, snap, order) = st.known.get(&c.address).cloned().unwrap_or_default();
             (order, Min { address: c.address, class: c.class, title: c.title, from, snap })
@@ -284,7 +284,7 @@ pub fn minimize(app: &mut App, address: Option<&str>, dry: bool) -> Result<(Stri
         None => h.model.active_window.as_ref().map(|w| w.address.clone()).ok_or("no active window")?,
     };
     let c = h.clients()?.into_iter().find(|c| c.address == addr).ok_or_else(|| format!("no window {addr}"))?;
-    if c.workspace.name == WS {
+    if c.place.is_named(WS) {
         return Err(format!("{} \"{}\" is already minimized", c.class, c.title));
     }
     let from = ws_label(&c);
