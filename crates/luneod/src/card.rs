@@ -301,7 +301,11 @@ pub fn load_lookup(app: &mut App) {
     if app.core.wm.wm.is_some() {
         let all = crate::wmc::lookup_binds(app);
         let layout = app.keymap.as_deref().and_then(crate::keymap::Layout::compile);
-        app.ui.card.lookup = crate::lookup::from_binds(&crate::lookup::binds_json(&all), &[], layout.as_ref(), true);
+        let mut groups = crate::lookup::from_binds(&crate::lookup::binds_json(&all), &[], layout.as_ref(), true);
+        // luneo-wm's own keys come before the palette prefixes and capture keys.
+        let at = groups.iter().position(|g| g.name == "Palette prefixes").unwrap_or(groups.len());
+        groups.insert(at, crate::lookup::builtin_group(layout.as_ref()));
+        app.ui.card.lookup = groups;
         return;
     }
     let Some(h) = app.core.hypr.as_ref().filter(|h| h.connected) else { return };

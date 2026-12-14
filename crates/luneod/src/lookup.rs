@@ -165,6 +165,37 @@ pub fn binds_json(binds: &[toml::Table]) -> String {
     serde_json::Value::Array(out).to_string()
 }
 
+/// luneo-wm's own keys (`luneo_wmconf::BUILTIN_BINDS`, test-bed keys left out) as a group of the
+/// cheat sheet: they are not luneo.toml binds, so the bind list doesn't have them. The numbered
+/// island keys are one row. Not runnable from the list (replayed keys don't reach luneo-wm).
+pub fn builtin_group(layout: Option<&crate::keymap::Layout>) -> Group {
+    let chips = |keys: &str| -> Vec<String> {
+        keys.split('+')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(|p| match p.to_lowercase().as_str() {
+                "super" => "Super".to_string(),
+                "shift" => "Shift".to_string(),
+                "ctrl" => "Ctrl".to_string(),
+                "alt" => "Alt".to_string(),
+                _ if p.starts_with("code:") => crate::keymap::key_label(layout, p),
+                _ => key_chip(p),
+            })
+            .collect()
+    };
+    let mut rows = Vec::new();
+    for b in luneo_wmconf::BUILTIN_BINDS.iter().filter(|b| !b.test_bed) {
+        if b.action.strip_prefix("go-").is_some_and(|n| n.len() == 1 && n.chars().all(|c| c.is_ascii_digit())) {
+            if b.action == "go-1" {
+                rows.push(Row { name: "Go to island 1–9".into(), keys: vec!["Super".into(), "1…9".into()], combo: None, focus: false });
+            }
+            continue;
+        }
+        rows.push(Row { name: b.desc.to_string(), keys: chips(b.keys), combo: None, focus: false });
+    }
+    Group { name: "luneo-wm", rows }
+}
+
 /// Builds the groups from `j/binds` JSON (`focus`: descriptions of launch-or-focus binds;
 /// `layout` labels `code:N` keys, B-072).
 pub fn from_binds(json: &str, focus: &[String], layout: Option<&crate::keymap::Layout>, code_combo: bool) -> Vec<Group> {
@@ -381,5 +412,18 @@ desc = "Bad mod"
         assert!(filter(&g, "scr").iter().any(|r| r.0 == "Capture overlay"));
         assert_eq!(filter(&g, "work").len(), 1);
         assert_eq!(filter(&g, "print").len(), 1);
+    }
+
+    #[test]
+    fn luneo_wm_builtins_are_a_group() {
+        let g = builtin_group(None);
+        assert_eq!(g.name, "luneo-wm");
+        let find = |n: &str| g.rows.iter().find(|r| r.name.contains(n));
+        assert_eq!(find("Open a terminal").map(|r| r.keys.clone()), Some(vec!["Ctrl".into(), "Alt".into(), "Return".into()]));
+        assert!(find("Island 1").is_none(), "the numbered keys are one row");
+        assert_eq!(find("island 1–9").map(|r| r.keys.len()), Some(2));
+        assert!(find("test bed").is_none());
+        assert!(g.rows.iter().all(|r| r.combo.is_none()));
+        assert!(find("map of all").is_some_and(|r| r.keys.last().is_some_and(|k| !k.is_empty())));
     }
 }
