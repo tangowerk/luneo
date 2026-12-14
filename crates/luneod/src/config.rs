@@ -63,6 +63,14 @@ pub struct Config {
     /// (assets/binds.toml); an entry on the same keys replaces luneo's, `unbind = true` removes it.
     #[schemars(with = "Vec<serde_json::Map<String, Json>>")]
     pub bind: Vec<toml::Table>,
+    /// Autostart (`[[autostart]]`, W9-1): `cmd` runs once per luneo-wm start (sessenv);
+    /// `enabled = false` keeps an entry without running it.
+    #[schemars(with = "Vec<serde_json::Map<String, Json>>")]
+    pub autostart: Vec<toml::Table>,
+    /// Session environment (`[env]`, W9-1): `NAME = "value"` for every program luneo starts,
+    /// merged over luneo's defaults (sessenv::DEFAULT_ENV); `NAME = false` turns a default off.
+    #[schemars(with = "serde_json::Map<String, Json>")]
+    pub env: toml::Table,
     /// luneo-wm's own sections (W8, crates/wmconf): luneo-wm reads them itself, luneod checks and
     /// writes them (migration from `[hypr]`, Setup).
     pub output: Vec<luneo_wmconf::Output>,
@@ -81,6 +89,10 @@ pub const STARTS_PROGRAMS: &[&str] = &[
     "hypr",
     // Key binds: `exec` runs a shell command, `luneo` a luneo command.
     "bind",
+    // Commands run at login.
+    "autostart",
+    // Variables for every program luneo starts (LD_PRELOAD, PATH-like lookups …).
+    "env",
     // `reload`: a shell command run after the template is rendered.
     "template",
     // The program luneo runs for shells and terminal apps.
@@ -1555,21 +1567,16 @@ fn restore_slot(doc: &mut DocumentMut, parts: &[&str], value: &Json, slot: &Json
     Some(())
 }
 
-/// Replaces or removes entries of the array of tables `[[hypr.<list>]]` matched by `field`
-/// (exec/cmd …): Some(table) replaces the entry in place (or
-/// appends it, `field` first), None removes it. Returns the new text and the old entries.
+/// Replaces or removes entries of the top-level array of tables `[[<list>]]` matched by `field`
+/// (autostart/cmd): Some(table) replaces the entry in place (or appends it, `field` first), None
+/// removes it. Returns the new text and the old entries.
 pub fn set_keyed(text: &str, list: &str, field: &str, changes: &[(String, Option<Json>)]) -> Result<(String, Vec<Option<Json>>), String> {
     let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
-    let hypr = doc.as_table_mut().entry("hypr").or_insert_with(|| {
-        let mut t = toml_edit::Table::new();
-        t.set_implicit(true);
-        Item::Table(t)
-    });
-    let hypr = hypr.as_table_like_mut().ok_or("hypr is not a table")?;
-    if hypr.get(list).is_none() {
-        hypr.insert(list, Item::ArrayOfTables(toml_edit::ArrayOfTables::new()));
+    let top = doc.as_table_mut();
+    if top.get(list).is_none() {
+        top.insert(list, Item::ArrayOfTables(toml_edit::ArrayOfTables::new()));
     }
-    let arr = hypr.get_mut(list).and_then(Item::as_array_of_tables_mut).ok_or_else(|| format!("hypr.{list} is not an array of tables"))?;
+    let arr = top.get_mut(list).and_then(Item::as_array_of_tables_mut).ok_or_else(|| format!("{list} is not an array of tables"))?;
     let mut olds = Vec::new();
     for (key, entry) in changes {
         let pos = arr.iter().position(|t| t.get(field).and_then(Item::as_str) == Some(key.as_str()));
@@ -1589,7 +1596,7 @@ pub fn set_keyed(text: &str, list: &str, field: &str, changes: &[(String, Option
                 }
                 Some(t)
             }
-            Some(_) => return Err(format!("hypr.{list} entry {key} must be a table")),
+            Some(_) => return Err(format!("{list} entry {key} must be a table")),
             None => None,
         };
         match (pos, new) {
@@ -1607,10 +1614,7 @@ pub fn set_keyed(text: &str, list: &str, field: &str, changes: &[(String, Option
         }
     }
     if arr.is_empty() {
-        hypr.remove(list);
-        if hypr.is_empty() {
-            doc.as_table_mut().remove("hypr");
-        }
+        top.remove(list);
     }
     Ok((doc.to_string(), olds))
 }
@@ -1984,6 +1988,8 @@ mod tests {
         ("template", "reload: a shell command"),
         ("hypr", "free-form Hyprland config"),
         ("bind", "key binds: exec and luneo run commands"),
+        ("autostart", "commands run at login"),
+        ("env", "variables for every started program"),
         ("output", "luneo-wm monitors"),
         ("input", "luneo-wm keyboard and pointer"),
         ("look", "luneo-wm look"),
@@ -2088,6 +2094,8 @@ mod tests {
         ("files.roots[]", false, "folders searched by name"),
         ("hypr.*", true, "free-form Hyprland config"),
         ("bind[].*", true, "key binds: exec runs a shell command, luneo a luneo command"),
+        ("autostart[].*", true, "commands run at login"),
+        ("env.*", true, "variables for every started program"),
         ("input.kb_layout", false, "XKB names"),
         ("input.kb_model", false, "XKB names"),
         ("input.kb_options", false, "XKB names"),
@@ -2154,23 +2162,22 @@ mod tests {
 
     #[test]
     fn keyed_entry_keeps_its_subtables() {
-        let text = "[[hypr.window_rule]]\nname = \"x\"\nfloat = true\n[hypr.window_rule.match]\nclass = \"foo\"\n";
-        let (_, olds) = set_keyed(text, "window_rule", "name", &[("x".into(), None)]).unwrap();
-        assert_eq!(olds[0].as_ref().unwrap()["match"]["class"], "foo");
+        let text = "[[autostart]]\ncmd = \"x\"\n[autostart.extra]\nk = \"foo\"\n";
+        let (_, olds) = set_keyed(text, "autostart", "cmd", &[("x".into(), None)]).unwrap();
+        assert_eq!(olds[0].as_ref().unwrap()["extra"]["k"], "foo");
     }
 
     #[test]
     fn keyed_replace_add_remove() {
-        let text = "[a]\nx = 1\n\n# mine\n[[hypr.monitor]]\noutput = \"eDP-1\"\nscale = 1.5\n";
-        let rule = serde_json::json!({ "scale": 2, "mode": "preferred" });
-        let (t, old) = set_keyed(text, "monitor", "output", &[("eDP-1".into(), Some(rule))]).unwrap();
-        assert!(t.contains("# mine\n[[hypr.monitor]]\noutput = \"eDP-1\""), "{t}");
-        assert!(t.contains("scale = 2") && t.contains("mode = \"preferred\""), "{t}");
-        assert_eq!(old[0], Some(serde_json::json!({ "output": "eDP-1", "scale": 1.5 })));
-        let (t2, old2) = set_keyed(&t, "monitor", "output", &[("DP-2".into(), Some(serde_json::json!({ "scale": 1 })))]).unwrap();
+        let text = "[a]\nx = 1\n\n# mine\n[[autostart]]\ncmd = \"waybar\"\nenabled = true\n";
+        let entry = serde_json::json!({ "enabled": false });
+        let (t, old) = set_keyed(text, "autostart", "cmd", &[("waybar".into(), Some(entry))]).unwrap();
+        assert!(t.contains("# mine\n[[autostart]]\ncmd = \"waybar\"\nenabled = false"), "{t}");
+        assert_eq!(old[0], Some(serde_json::json!({ "cmd": "waybar", "enabled": true })));
+        let (t2, old2) = set_keyed(&t, "autostart", "cmd", &[("x".into(), Some(serde_json::json!({})))]).unwrap();
         assert_eq!(old2[0], None);
-        assert!(t2.contains("output = \"DP-2\""));
-        let (t3, _) = set_keyed(&t2, "monitor", "output", &[("DP-2".into(), None), ("eDP-1".into(), None)]).unwrap();
+        assert!(t2.contains("cmd = \"x\""));
+        let (t3, _) = set_keyed(&t2, "autostart", "cmd", &[("x".into(), None), ("waybar".into(), None)]).unwrap();
         assert_eq!(t3, "[a]\nx = 1\n");
     }
 

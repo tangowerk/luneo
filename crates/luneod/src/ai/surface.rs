@@ -144,7 +144,7 @@ pub const GROUPS: &[Group] = &[
         ops: &[
             ("set", "config_set"),
             ("unset", "config_unset"),
-            ("entries", "hypr_entries"),
+            ("autostart", "autostart_set"),
             ("wm_rules", "wm_rules"),
             ("bind", "keys_bind"),
             ("claude_limits", "agents_claude_limits"),

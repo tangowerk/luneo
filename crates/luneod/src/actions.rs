@@ -750,11 +750,11 @@ pub const ACTIONS: &[Def] = &[
         run: net_scan,
     },
     Def {
-        name: "hypr.entries",
+        name: "autostart.set",
         class: Class::Reversible,
-        summary: "Set or remove the user's entries of a Hyprland list in luneo.toml: section window_rule / layer_rule (key = rule name), workspace_rule (key = workspace), exec (autostart, key = command); entry = the whole table (HL.*RuleSpec fields; enabled = false turns luneo's default off), null removes the user's entry (luneo's default applies again); Hyprland reloads",
-        schema: schema::<HyprEntriesParams>,
-        run: hypr_entries,
+        summary: "Set or remove autostart commands ([[autostart]] in luneo.toml, run once per login): cmd = the command, entry = { enabled } (enabled = false keeps it without running it), null removes it",
+        schema: schema::<AutostartParams>,
+        run: autostart_set,
     },
     Def {
         name: "wm.rules",
@@ -888,7 +888,7 @@ const GUEST_SAFE: &[&str] = &[
     "keyboard.layout",
     "keys.bind",
     "keys.list",
-    "hypr.entries",
+    "autostart.set",
     "wm.rules",
     "wm.outputs",
     // luneod's own surfaces and state (XDG_STATE_HOME of the guest).
@@ -1159,18 +1159,16 @@ struct LevelParams {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct HyprEntriesParams {
-    /// window_rule, layer_rule, workspace_rule or exec.
-    section: String,
-    changes: Vec<HyprEntryChange>,
+struct AutostartParams {
+    changes: Vec<AutostartChange>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct HyprEntryChange {
-    /// The rule's name, the workspace, or the autostart command.
-    key: String,
-    /// The whole entry; null removes the user's entry.
+struct AutostartChange {
+    /// The command (the entry's key).
+    cmd: String,
+    /// The whole entry without `cmd`; null removes it.
     entry: Option<Json>,
 }
 
@@ -2230,24 +2228,18 @@ fn write_hypr(app: &mut App, path: &std::path::Path, _text: &str, new_text: Stri
     Ok(())
 }
 
-fn hypr_entries(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: HyprEntriesParams = params(p)?;
-    let field = match p.section.as_str() {
-        "window_rule" | "layer_rule" => "name",
-        "workspace_rule" => "workspace",
-        "exec" => "cmd",
-        s => return Err(Error::new(code::INVALID_PARAMS, format!("unknown section {s:?} (window_rule, layer_rule, workspace_rule, exec)"))),
-    };
+fn autostart_set(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: AutostartParams = params(p)?;
     if p.changes.is_empty() {
         return Err(Error::new(code::INVALID_PARAMS, "changes is empty"));
     }
-    if p.changes.iter().any(|c| c.key.trim().is_empty()) {
-        return Err(Error::new(code::INVALID_PARAMS, format!("{field} is empty")));
+    if p.changes.iter().any(|c| c.cmd.trim().is_empty()) {
+        return Err(Error::new(code::INVALID_PARAMS, "cmd is empty"));
     }
-    let changes: Vec<(String, Option<Json>)> = p.changes.into_iter().map(|c| (c.key, c.entry)).collect();
+    let changes: Vec<(String, Option<Json>)> = p.changes.into_iter().map(|c| (c.cmd, c.entry)).collect();
     let path = app.core.config_path.clone().unwrap_or_else(config::path);
     let text = config::read(&path).map_err(failed)?;
-    let (new_text, olds) = config::set_keyed(&text, &p.section, field, &changes).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
+    let (new_text, olds) = config::set_keyed(&text, "autostart", "cmd", &changes).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
     config::Config::parse(&new_text).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
     let changed = new_text != text;
     if !dry && changed {
@@ -2255,14 +2247,26 @@ fn hypr_entries(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     }
     let keys: Vec<&str> = changes.iter().map(|(k, _)| k.as_str()).collect();
     let inverse = changed.then(|| {
-        let ch: Vec<Json> = changes.iter().zip(&olds).map(|((k, _), old)| json!({ "key": k, "entry": old })).collect();
-        call("hypr.entries", json!({ "section": p.section, "changes": ch }))
+        let ch: Vec<Json> = changes
+            .iter()
+            .zip(&olds)
+            .map(|((k, _), old)| {
+                let old = old.clone().map(|mut o| {
+                    if let Json::Object(m) = &mut o {
+                        m.remove("cmd");
+                    }
+                    o
+                });
+                json!({ "cmd": k, "entry": old })
+            })
+            .collect();
+        call("autostart.set", json!({ "changes": ch }))
     });
     Ok(Outcome {
-        effect: format!("{}: {}", p.section.replace('_', " "), keys.join(", ")),
+        effect: format!("autostart: {}", keys.join(", ")),
         inverse,
-        key: Some(format!("hypr:{}:{}", p.section, keys.join(","))),
-        state: json!({ "section": p.section, "keys": keys }),
+        key: Some(format!("autostart:{}", keys.join(","))),
+        state: json!({ "commands": keys }),
     })
 }
 

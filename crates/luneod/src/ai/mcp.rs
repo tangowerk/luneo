@@ -376,7 +376,7 @@ fn sensitive_key(key: &str) -> bool {
 /// (AI provider commands and URLs, speech endpoint, phone control).
 pub fn sensitive(call: &Call) -> bool {
     match call.name.as_str() {
-        "keys.bind" | "hypr.entries" => true,
+        "keys.bind" | "autostart.set" => true,
         // What runs on a file or link (and so on every later file.open), and commands installed into
         // Claude Code's settings.json (permission hook, status line for limits).
         "apps.default" | "agents.permission_hook" | "agents.claude_limits" => true,
@@ -870,6 +870,9 @@ mod confirm_tests {
         assert!(sensitive(&c("config.set", json!({ "key": "hypr.autostart", "value": [] }))));
         assert!(sensitive(&c("config.set", json!({ "key": "ai.providers.x.url", "value": "http://x" }))));
         assert!(sensitive(&c("keys.bind", json!({}))));
+        assert!(sensitive(&c("autostart.set", json!({}))));
+        assert!(sensitive(&c("config.set", json!({ "key": "autostart", "value": [{ "cmd": "x" }] }))));
+        assert!(sensitive(&c("config.set", json!({ "key": "env.LD_PRELOAD", "value": "/x.so" }))));
         assert!(sensitive(&c("session.answer", json!({ "pid": 1, "allow": true }))));
         assert!(!sensitive(&c("session.answer", json!({ "pid": 1, "allow": false }))));
         assert!(!sensitive(&c("config.set", json!({ "key": "panel.shared", "value": true }))));

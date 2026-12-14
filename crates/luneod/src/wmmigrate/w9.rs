@@ -1,10 +1,13 @@
-//! W9-0 (B-150): the user's `[[hypr.bind]]` → `[[bind]]`, once per config file.
+//! W9-0 (B-150): the user's `[[hypr.bind]]` → `[[bind]]`, once per config file; since W9-1 also
+//! `[[hypr.exec]]` → `[[autostart]]` and `[hypr.env]` → `[env]`.
 //!
 //! Same rules as pre-w8 (wmmigrate.rs): at luneod's start, before the config is parsed, only while
 //! `luneo.toml.pre-w9` doesn't exist. The backup is written first (the file without `[[bind]]`, so
 //! an older luneod can read it), then the entries move: an entry on keys `[[bind]]` already has is
 //! dropped (it did nothing: `[[bind]]` wins, binds::user), the others are appended to `[[bind]]`
-//! with their comments. The rest of `[hypr]` stays. With the backup present nothing happens.
+//! with their comments. Autostart and environment move the same way (a command or name the new
+//! section already has is dropped; luneo's old Hyprland plumbing command too). The rest of `[hypr]`
+//! stays. With the backup present nothing happens.
 
 use std::path::{Path, PathBuf};
 
@@ -46,49 +49,25 @@ pub fn backup_path(config: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
-/// Moves `[[hypr.bind]]` in `text` to `[[bind]]`; `today` goes into the comment above the first moved entry.
+/// luneo's Hyprland-era default autostart entry: luneo-wm's session does it itself.
+const PLUMBING: &str = "dbus-update-activation-environment --systemd --all";
+
+/// Moves `[[hypr.bind]]`, `[[hypr.exec]]` and `[hypr.env]` in `text` to `[[bind]]`, `[[autostart]]`
+/// and `[env]`; `today` goes into the comment above the first moved entry of each.
 pub fn migrate(text: &str, today: &str) -> Result<Outcome, String> {
     let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
-    let legacy: Vec<toml_edit::Table> = match doc.get("hypr").and_then(|h| h.get("bind")) {
-        None => return Ok(Outcome::default()),
-        Some(i) => i.as_array_of_tables().ok_or("hypr.bind is not an array of tables")?.iter().cloned().collect(),
-    };
-    if legacy.is_empty() {
-        return Ok(Outcome::default());
-    }
-    let norm = |t: &toml_edit::Table| t.get("keys").and_then(Item::as_str).map(crate::binds::norm_keys);
-    let taken: Vec<String> = match doc.get("bind") {
-        None => Vec::new(),
-        Some(i) => i.as_array_of_tables().ok_or("bind is not an array of tables")?.iter().filter_map(norm).collect(),
-    };
     let mut out = Outcome::default();
-    let mut pos = super::last_position(doc.as_table()) + 1;
-    let mut moved = Vec::new();
-    for mut t in legacy {
-        if norm(&t).is_some_and(|k| taken.contains(&k)) {
-            out.dropped += 1;
-            continue;
-        }
-        if moved.is_empty() {
-            let prefix = t.decor().prefix().and_then(|p| p.as_str()).unwrap_or("").trim_start_matches('\n').to_string();
-            t.decor_mut().set_prefix(format!("\n# Key binds: moved from [[hypr.bind]] on {today} (backup: luneo.toml.pre-w9)\n{prefix}"));
-        }
-        t.set_position(Some(pos));
-        pos += 1;
-        moved.push(t);
+    let any = ["bind", "exec", "env"].iter().any(|k| doc.get("hypr").and_then(|h| h.get(k)).is_some());
+    if !any {
+        return Ok(out);
     }
-    out.moved = moved.len();
-    let hypr = doc.get_mut("hypr").and_then(Item::as_table_like_mut).ok_or("hypr is not a table")?;
-    hypr.remove("bind");
-    if hypr.is_empty() {
+    binds(&mut doc, today, &mut out)?;
+    autostart(&mut doc, today, &mut out)?;
+    env(&mut doc, today, &mut out)?;
+    if let Some(hypr) = doc.get("hypr").and_then(Item::as_table_like)
+        && hypr.is_empty()
+    {
         doc.as_table_mut().remove("hypr");
-    }
-    if !moved.is_empty() {
-        let arr = doc.as_table_mut().entry("bind").or_insert(Item::ArrayOfTables(toml_edit::ArrayOfTables::new()));
-        let arr = arr.as_array_of_tables_mut().ok_or("bind is not an array of tables")?;
-        for t in moved {
-            arr.push(t);
-        }
     }
     let new = doc.to_string();
     crate::config::Config::parse(&new).map_err(|e| format!("the migrated config would not be valid, nothing written: {e}"))?;
@@ -97,10 +76,98 @@ pub fn migrate(text: &str, today: &str) -> Result<Outcome, String> {
     Ok(out)
 }
 
-/// The backup's text: the file without `[[bind]]` (an older luneod rejects the section).
+/// Takes `[hypr.<key>]` out of `doc` (None: not there).
+fn take_hypr(doc: &mut DocumentMut, key: &str) -> Result<Option<Item>, String> {
+    let Some(hypr) = doc.get_mut("hypr") else { return Ok(None) };
+    let hypr = hypr.as_table_like_mut().ok_or("hypr is not a table")?;
+    Ok(hypr.remove(key))
+}
+
+/// Appends `moved` to the top-level `[[name]]`, the first one with a comment.
+fn append(doc: &mut DocumentMut, name: &str, label: &str, from: &str, today: &str, mut moved: Vec<toml_edit::Table>) -> Result<(), String> {
+    if moved.is_empty() {
+        return Ok(());
+    }
+    let mut pos = super::last_position(doc.as_table()) + 1;
+    for (i, t) in moved.iter_mut().enumerate() {
+        if i == 0 {
+            let prefix = t.decor().prefix().and_then(|p| p.as_str()).unwrap_or("").trim_start_matches('\n').to_string();
+            t.decor_mut().set_prefix(format!("\n# {label}: moved from {from} on {today} (backup: luneo.toml.pre-w9)\n{prefix}"));
+        }
+        t.set_position(Some(pos));
+        pos += 1;
+    }
+    let arr = doc.as_table_mut().entry(name).or_insert(Item::ArrayOfTables(toml_edit::ArrayOfTables::new()));
+    let arr = arr.as_array_of_tables_mut().ok_or_else(|| format!("{name} is not an array of tables"))?;
+    for t in moved {
+        arr.push(t);
+    }
+    Ok(())
+}
+
+fn autostart(doc: &mut DocumentMut, today: &str, out: &mut Outcome) -> Result<(), String> {
+    let Some(item) = take_hypr(doc, "exec")? else { return Ok(()) };
+    let legacy = item.as_array_of_tables().ok_or("hypr.exec is not an array of tables")?;
+    let cmd = |t: &toml_edit::Table| t.get("cmd").and_then(Item::as_str).map(|c| c.trim().to_string());
+    let taken: Vec<String> = match doc.get("autostart") {
+        None => Vec::new(),
+        Some(i) => i.as_array_of_tables().ok_or("autostart is not an array of tables")?.iter().filter_map(cmd).collect(),
+    };
+    let mut moved = Vec::new();
+    for t in legacy.iter() {
+        match cmd(t) {
+            Some(c) if c != PLUMBING && !taken.contains(&c) => moved.push(t.clone()),
+            _ => out.dropped += 1,
+        }
+    }
+    out.moved += moved.len();
+    append(doc, "autostart", "Autostart", "[[hypr.exec]]", today, moved)
+}
+
+fn env(doc: &mut DocumentMut, today: &str, out: &mut Outcome) -> Result<(), String> {
+    let Some(item) = take_hypr(doc, "env")? else { return Ok(()) };
+    let legacy = item.as_table_like().ok_or("hypr.env is not a table")?;
+    if doc.get("env").is_none() {
+        let mut t = toml_edit::Table::new();
+        t.set_position(Some(super::last_position(doc.as_table()) + 1));
+        t.decor_mut().set_prefix(format!("\n# Environment: moved from [hypr.env] on {today} (backup: luneo.toml.pre-w9)\n"));
+        doc.as_table_mut().insert("env", Item::Table(t));
+    }
+    let env = doc.get_mut("env").and_then(Item::as_table_like_mut).ok_or("env is not a table")?;
+    for (k, v) in legacy.iter() {
+        if env.contains_key(k) {
+            out.dropped += 1;
+        } else {
+            env.insert(k, v.clone());
+            out.moved += 1;
+        }
+    }
+    Ok(())
+}
+
+fn binds(doc: &mut DocumentMut, today: &str, out: &mut Outcome) -> Result<(), String> {
+    let legacy: Vec<toml_edit::Table> = match doc.get("hypr").and_then(|h| h.get("bind")) {
+        None => return Ok(()),
+        Some(i) => i.as_array_of_tables().ok_or("hypr.bind is not an array of tables")?.iter().cloned().collect(),
+    };
+    let norm = |t: &toml_edit::Table| t.get("keys").and_then(Item::as_str).map(crate::binds::norm_keys);
+    let taken: Vec<String> = match doc.get("bind") {
+        None => Vec::new(),
+        Some(i) => i.as_array_of_tables().ok_or("bind is not an array of tables")?.iter().filter_map(norm).collect(),
+    };
+    let (moved, dropped): (Vec<_>, Vec<_>) = legacy.into_iter().partition(|t| !norm(t).is_some_and(|k| taken.contains(&k)));
+    out.dropped += dropped.len();
+    out.moved += moved.len();
+    take_hypr(doc, "bind")?;
+    append(doc, "bind", "Key binds", "[[hypr.bind]]", today, moved)
+}
+
+/// The backup's text: the file without `[[bind]]`, `[[autostart]]` and `[env]` (an older luneod
+/// rejects those sections).
 pub fn pre_w9(text: &str) -> Result<String, String> {
     let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
-    if doc.remove("bind").is_none() {
+    let removed = ["bind", "autostart", "env"].iter().filter(|k| doc.remove(k).is_some()).count();
+    if removed == 0 {
         return Ok(text.to_string());
     }
     Ok(doc.to_string())
@@ -131,12 +198,12 @@ pub fn run(path: &Path, today: &str) -> State {
         match res {
             Ok(out) => {
                 if out.text.is_some() {
-                    eprintln!("luneod: key binds: moved {} from [[hypr.bind]] to [[bind]] ({} dropped)", out.moved, out.dropped);
+                    eprintln!("luneod: pre-w9: moved {} entries from [hypr] to [[bind]]/[[autostart]]/[env] ({} dropped)", out.moved, out.dropped);
                 }
                 (st.now, st.dropped) = (out.moved, out.dropped);
             }
             Err(e) => {
-                eprintln!("luneod: key binds not moved to [[bind]]: {e}");
+                eprintln!("luneod: pre-w9: [hypr] entries not moved: {e}");
                 st.error = Some(e);
             }
         }
@@ -197,6 +264,26 @@ exec = "kitty"
         assert_eq!(pre_w9(text).unwrap(), text);
         assert_eq!(pre_w9("[[bind]]\nkeys = \"A\"\n\n[panel]\nbattery_low = 20\n").unwrap(), "\n[panel]\nbattery_low = 20\n");
         assert_eq!(migrate("[panel]\nbattery_low = 20\n", "d").unwrap(), Outcome::default());
+    }
+
+    #[test]
+    fn moves_autostart_and_env() {
+        let text = "[hypr.env]\nFOO = \"1\"\nBAR = \"old\"\n\n[[hypr.exec]]\ncmd = \"dbus-update-activation-environment --systemd --all\"\n\n# bar\n[[hypr.exec]]\ncmd = \"waybar\"\n\n[[hypr.exec]]\ncmd = \"nm-applet\"\nenabled = false\n\n[env]\nBAR = \"new\"\n";
+        let out = migrate(text, "d").unwrap();
+        assert_eq!((out.moved, out.dropped), (3, 2));
+        let new = out.text.unwrap();
+        let c = crate::config::Config::parse(&new).unwrap();
+        assert!(c.hypr.is_empty(), "{new}");
+        assert_eq!(c.env["FOO"].as_str(), Some("1"));
+        assert_eq!(c.env["BAR"].as_str(), Some("new"));
+        assert_eq!(crate::sessenv::autostart(&c.autostart), ["waybar"]);
+        assert_eq!(c.autostart.len(), 2);
+        assert!(new.contains("# Autostart: moved from [[hypr.exec]] on d (backup: luneo.toml.pre-w9)\n# bar\n[[autostart]]\ncmd = \"waybar\""), "{new}");
+        let bak = pre_w9(&new).unwrap();
+        assert!(!bak.contains("[env]") && !bak.contains("autostart"), "{bak}");
+        // Without an [env] yet: a new table with the comment.
+        let new = migrate("[hypr.env]\nFOO = \"1\"\n", "d").unwrap().text.unwrap();
+        assert!(new.contains("# Environment: moved from [hypr.env] on d (backup: luneo.toml.pre-w9)\n[env]\nFOO = \"1\""), "{new}");
     }
 
     #[test]

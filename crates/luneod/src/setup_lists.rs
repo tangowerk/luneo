@@ -1,7 +1,7 @@
 
 //! Setup → Autostart, Environment (M12e, SPEC 2026-12-05): luneo's defaults merged with the
-//! user's `[[hypr.exec]]` / `[hypr.env]` (luneod applies them on luneo-wm, see sessenv), edited in
-//! a small form. Autostart goes through the `hypr.entries` action, environment variables through
+//! user's `[[autostart]]` / `[env]` (luneod applies them on luneo-wm, see sessenv), edited in
+//! a small form. Autostart goes through the `autostart.set` action, environment variables through
 //! `config.set` / `config.unset` (`NAME = false` turns a default off). Everything is journalled
 //! (`luneo undo`).
 
@@ -26,7 +26,7 @@ pub enum Which {
 impl Which {
     fn section(self) -> &'static str {
         match self {
-            Which::Autostart => "exec",
+            Which::Autostart => "autostart",
             Which::Env => "env",
         }
     }
@@ -127,32 +127,22 @@ impl Page {
 type Keyed = Vec<(String, Table)>;
 
 fn defaults_and_user(app: &App, w: Which) -> Result<(Keyed, Keyed), String> {
-    let defaults = crate::hyprconf::defaults()?;
-    let user = &app.core.config.hypr;
+    let c = &app.core.config;
     if w == Which::Env {
-        let pairs = |t: Option<&Value>| -> Keyed {
-            t.and_then(Value::as_table)
-                .map(|t| {
-                    t.iter()
-                        .map(|(k, v)| {
-                            let mut e = Table::new();
-                            e.insert("value".into(), v.clone());
-                            (k.clone(), e)
-                        })
-                        .collect()
+        let pairs = |t: &Table| -> Keyed {
+            t.iter()
+                .map(|(k, v)| {
+                    let mut e = Table::new();
+                    e.insert("value".into(), v.clone());
+                    (k.clone(), e)
                 })
-                .unwrap_or_default()
+                .collect()
         };
-        return Ok((pairs(defaults.get("env")), pairs(user.get("env"))));
+        return Ok((pairs(&crate::sessenv::default_env()), pairs(&c.env)));
     }
-    let keyed = |t: Option<&Value>| -> Keyed {
-        t.map(crate::hyprconf::list)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|e| (e.get(w.field()).and_then(Value::as_str).unwrap_or_default().to_string(), e))
-            .collect()
-    };
-    Ok((keyed(defaults.get(w.section())), keyed(user.get(w.section()))))
+    // Autostart has no defaults (luneo-wm's session plumbing is built in).
+    let user = c.autostart.iter().map(|e| (e.get(w.field()).and_then(Value::as_str).unwrap_or_default().to_string(), e.clone())).collect();
+    Ok((Vec::new(), user))
 }
 
 fn is_off(w: Which, e: &Table) -> bool {
@@ -282,8 +272,8 @@ fn run(app: &mut App, nav: &str, w: Which, changes: Vec<(String, Option<Json>)>)
     if w == Which::Env {
         for (k, v) in changes {
             let call = match v {
-                Some(v) => luneo_proto::Call { name: "config.set".into(), params: json!({ "key": format!("hypr.env.{k}"), "value": v }) },
-                None => luneo_proto::Call { name: "config.unset".into(), params: json!({ "key": format!("hypr.env.{k}") }) },
+                Some(v) => luneo_proto::Call { name: "config.set".into(), params: json!({ "key": format!("env.{k}"), "value": v }) },
+                None => luneo_proto::Call { name: "config.unset".into(), params: json!({ "key": format!("env.{k}") }) },
             };
             if let Err(e) = crate::actions::run(app, call, false, false, true) {
                 res = Err(e.message);
@@ -291,8 +281,8 @@ fn run(app: &mut App, nav: &str, w: Which, changes: Vec<(String, Option<Json>)>)
             }
         }
     } else {
-        let ch: Vec<Json> = changes.into_iter().map(|(k, e)| json!({ "key": k, "entry": e })).collect();
-        let call = luneo_proto::Call { name: "hypr.entries".into(), params: json!({ "section": w.section(), "changes": ch }) };
+        let ch: Vec<Json> = changes.into_iter().map(|(k, e)| json!({ "cmd": k, "entry": e })).collect();
+        let call = luneo_proto::Call { name: "autostart.set".into(), params: json!({ "changes": ch }) };
         res = crate::actions::run(app, call, false, false, true).map(|_| ()).map_err(|e| e.message);
     }
     load(app, nav);
@@ -637,8 +627,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             let s = fit(c, &summary(w, &r.entry), num_font(t, t.fs_body), lw - 40.0 - right_w);
             let s = if s.is_empty() { title(r) } else { s };
             c.text(lx + 20.0, dy + 24.0, &s, num_font(t, t.fs_body), t.text);
-            // A variable luneo-wm doesn't take says why (sessenv, c-17).
-            let why = (w == Which::Env).then(|| crate::sessenv::why_not(&r.key, r.st != St::Default)).flatten();
+            // A variable luneo doesn't take says why (sessenv, c-17).
+            let why = (w == Which::Env).then(|| crate::sessenv::why_not(&r.key)).flatten();
             c.text(lx + 20.0, dy + 50.0, why.unwrap_or(line2), mf, if why.is_some() { t.muted } else { t.faint });
             let (st, col) = match r.st {
                 St::Default => ("luneo default · del turns it off", t.muted),
