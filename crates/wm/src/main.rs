@@ -39,6 +39,7 @@ mod screens;
 mod session;
 mod split;
 mod state;
+mod syncobj;
 mod toplevels;
 mod tseat;
 mod udev;

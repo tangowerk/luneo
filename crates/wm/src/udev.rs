@@ -368,7 +368,7 @@ fn gpu_added(wm: &mut Wm, node: DrmNode, path: &Path) -> Result<(), String> {
     let fd = u.session.open(path, flags).map_err(|e| format!("open {}: {e}", path.display()))?;
     let fd = DrmDeviceFd::new(DeviceFd::from(fd));
     let (drm, notifier) = DrmDevice::new(fd.clone(), true).map_err(|e| format!("drm device: {e}"))?;
-    let gbm = GbmDevice::new(fd).map_err(|e| format!("gbm: {e}"))?;
+    let gbm = GbmDevice::new(fd.clone()).map_err(|e| format!("gbm: {e}"))?;
     // SAFETY: the display lives as long as the renderer that owns its context.
     let display = unsafe { EGLDisplay::new(gbm.clone()) }.map_err(|e| format!("egl display: {e}"))?;
     let render_node = EGLDevice::device_for_display(&display)
@@ -399,6 +399,7 @@ fn gpu_added(wm: &mut Wm, node: DrmNode, path: &Path) -> Result<(), String> {
         }
     }
     wm.shm_state.update_formats(renderer.shm_formats());
+    crate::syncobj::init(wm, &fd);
 
     let token = wm
         .handle

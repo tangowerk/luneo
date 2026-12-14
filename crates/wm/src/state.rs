@@ -154,6 +154,8 @@ pub struct Wm {
     pub shm_state: ShmState,
     pub dmabuf_state: DmabufState,
     pub dmabuf_global: Option<DmabufGlobal>,
+    /// Explicit sync (syncobj.rs), on DRM when the device supports it.
+    pub syncobj: Option<smithay::wayland::drm_syncobj::DrmSyncobjState>,
     #[allow(dead_code)] // owns the global
     pub output_manager_state: OutputManagerState,
     pub seat_state: SeatState<Wm>,
@@ -275,6 +277,7 @@ impl Wm {
             shm_state: ShmState::new::<Wm>(&dh, vec![]),
             dmabuf_state: DmabufState::new(),
             dmabuf_global: None,
+            syncobj: None,
             output_manager_state: OutputManagerState::new_with_xdg_output::<Wm>(&dh),
             seat_state,
             data_device_state: DataDeviceState::new::<Wm>(&dh),
@@ -418,6 +421,10 @@ impl CompositorHandler for Wm {
 
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
         &client.get_data::<ClientState>().expect("client state").compositor_state
+    }
+
+    fn new_surface(&mut self, surface: &WlSurface) {
+        crate::syncobj::new_surface(surface);
     }
 
     fn commit(&mut self, surface: &WlSurface) {
