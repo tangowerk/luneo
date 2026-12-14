@@ -254,6 +254,16 @@ pub(crate) fn outputs(app: &App) -> Vec<Out> {
         .collect()
 }
 
+/// The output `name`: one of the layout's, else luneo-wm's virtual test output of that name (it lies
+/// outside the layout). Never falls back to another output.
+pub(crate) fn output_named(app: &App, name: &str) -> Option<Out> {
+    pick_output(outputs(app), name, || testwm::out(app, name))
+}
+
+fn pick_output(outs: Vec<Out>, name: &str, virt: impl FnOnce() -> Option<Out>) -> Option<Out> {
+    outs.into_iter().find(|o| o.name == name).or_else(virt)
+}
+
 /// [`outputs`] the user looks at: without agents' test monitors (B-039: the selection overlay
 /// and recording pills must not land there).
 pub(crate) fn user_outputs(app: &App) -> Vec<Out> {
@@ -1472,6 +1482,18 @@ pub fn expand_home(p: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_names_resolve_without_fallback() {
+        let o = |n: &str| Out { name: n.into(), x: 0.0, y: 0.0, w: 100.0, h: 50.0, scale: 1.0 };
+        let real = || vec![o("DP-1"), o("LUNEO-1")];
+        // A layout output wins; the virtual lookup isn't asked.
+        assert_eq!(pick_output(real(), "DP-1", || panic!("asked")).unwrap().name, "DP-1");
+        // A virtual test output is found outside the layout.
+        assert_eq!(pick_output(real(), "LUNEO-TEST-1", || Some(o("LUNEO-TEST-1"))).unwrap().name, "LUNEO-TEST-1");
+        // An unknown name is an error, never the focused or first output.
+        assert!(pick_output(real(), "LUNEO-TEST-2", || None).is_none());
+    }
 
     #[test]
     fn colour_formats() {

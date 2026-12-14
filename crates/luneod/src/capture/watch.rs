@@ -48,7 +48,7 @@ pub fn tools() -> Vec<Json> {
     vec![
         json!({
             "name": WAIT,
-            "description": "Wait for the screen, then look at it: target \"monitor\" (default: the focused one, or `output`), \"window\" (`window` address) or \"region\" (x, y, w, h in global layout coordinates). until: \"change\" (default: returns once at least `threshold` of the pixels, default 0.005, differs from the moment of the call), \"stable\" (returns once nothing changed for `quiet_ms`, default 700: loading or animations are done) or \"text\" (returns once local OCR finds the regular expression `text` on the target, case-insensitive; checks about twice a second, a window or region is faster than a whole monitor). Gives up after `timeout` seconds (default 30, at most 120). Returns a screenshot (image id like screen_capture). With moving content (clocks, top, animations) \"stable\" waits until the timeout: wait for \"text\", or use a region that excludes the motion.",
+            "description": "Wait for the screen, then look at it: target \"monitor\" (default: the focused one, or `output`), \"window\" (`window` address) or \"region\" (x, y, w, h in global layout coordinates; relative to `output` when that is your luneo-wm test monitor). until: \"change\" (default: returns once at least `threshold` of the pixels, default 0.005, differs from the moment of the call), \"stable\" (returns once nothing changed for `quiet_ms`, default 700: loading or animations are done) or \"text\" (returns once local OCR finds the regular expression `text` on the target, case-insensitive; checks about twice a second, a window or region is faster than a whole monitor). Gives up after `timeout` seconds (default 30, at most 120). Returns a screenshot (image id like screen_capture). With moving content (clocks, top, animations) \"stable\" waits until the timeout: wait for \"text\", or use a region that excludes the motion.",
             "inputSchema": { "type": "object", "properties": with(json!({
                 "until": { "type": "string", "enum": ["change", "stable", "text"] },
                 "text": { "type": "string" },
@@ -141,7 +141,8 @@ fn resolve(app: &App, a: &Args) -> Result<Tgt, String> {
     match target.as_str() {
         "monitor" => {
             let name = a.output.clone().or_else(|| super::focused_output(app));
-            let o = name.and_then(|n| outs.iter().find(|o| o.name == n).cloned()).ok_or("no such output")?;
+            // luneo-wm's virtual test outputs lie outside the screen layout.
+            let o = name.and_then(|n| super::output_named(app, &n)).ok_or("no such output")?;
             Ok(Tgt {
                 src: Source::Output(o.name.clone()),
                 crop: None,
@@ -174,7 +175,14 @@ fn resolve(app: &App, a: &Args) -> Result<Tgt, String> {
         }
         "region" => {
             let (x, y, w, h) = (a.x.ok_or("region: x missing")?, a.y.ok_or("region: y missing")?, a.w.ok_or("region: w missing")?, a.h.ok_or("region: h missing")?);
-            let o = outs.iter().find(|o| o.contains(x, y)).cloned().ok_or("region: the point x, y is on no monitor")?;
+            // On a virtual test output (`output`) x, y are relative to it: it has no global place.
+            let o = match &a.output {
+                Some(n) if super::testwm::is_virtual(app, n) => {
+                    let o = super::output_named(app, n).ok_or("no such output")?;
+                    super::Out { x: 0.0, y: 0.0, ..o }
+                }
+                _ => outs.iter().find(|o| o.contains(x, y)).cloned().ok_or("region: the point x, y is on no monitor")?,
+            };
             let r = super::phys_rect(&o, x - o.x, y - o.y, x - o.x + w, y - o.y + h);
             if r.2 < 2 || r.3 < 2 {
                 return Err("region: empty".into());
@@ -774,6 +782,11 @@ fn ask(app: &mut App, a: Args, t: Tgt, reply: Reply) {
     let Some(prompt) = a.prompt.clone().filter(|p| !p.trim().is_empty()) else {
         return reply(app, Err("prompt missing".into()));
     };
+    if let Area::Output(n) | Area::Region(n, _) = &t.area
+        && super::testwm::is_virtual(app, n)
+    {
+        return reply(app, Err(format!("{n} is a luneo-wm test monitor: the palette can't show there (use screen:capture)")));
+    }
     if let Err(e) = crate::ai::provider_label(app) {
         return reply(app, Err(e));
     }

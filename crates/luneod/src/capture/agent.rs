@@ -407,7 +407,7 @@ fn capture(app: &mut App, a: Args, reply: Reply) {
         "monitor" => {
             let name = a.output.clone().or_else(|| super::focused_output(app));
             // luneo-wm's virtual test outputs lie outside the screen layout.
-            let Some(o) = name.and_then(|n| outs.iter().find(|o| o.name == n).cloned().or_else(|| super::testwm::out(app, &n))) else {
+            let Some(o) = name.and_then(|n| super::output_named(app, &n)) else {
                 return reply(app, Err("no such output".into()));
             };
             let what = format!("monitor {} at {},{} ({}x{} logical, scale {})", o.name, o.x, o.y, o.w, o.h, o.scale);
