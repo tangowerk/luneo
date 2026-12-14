@@ -57,13 +57,6 @@ fn call(name: &str, params: Json) -> Call {
 
 pub const ACTIONS: &[Def] = &[
     Def {
-        name: "desktop.lid",
-        class: Class::ReadOnly,
-        summary: "The lid switch (Hyprland bind): closed runs [desktop] lid_docked / lid_alone, open turns the internal display on again",
-        schema: schema::<LidParams>,
-        run: desktop_lid,
-    },
-    Def {
         name: "desktop.zoom",
         class: Class::ReadOnly,
         summary: "Zoom the screen around the pointer: step in, out ([desktop] zoom_step) or reset",
@@ -209,13 +202,6 @@ pub const ACTIONS: &[Def] = &[
         summary: "Unmount a removable drive and power it off (drive = device, label or mount point; default: the last mounted)",
         schema: schema::<DriveParams>,
         run: drive_eject,
-    },
-    Def {
-        name: "desktop.pop",
-        class: Class::Reversible,
-        summary: "Pop a window out of the tiling: it floats, centred, as the largest 16:9 box on its monitor; a floating window goes back into the tiling (address, default: the active window)",
-        schema: schema::<PopParams>,
-        run: desktop_pop,
     },
     Def {
         name: "desktop.key",
@@ -858,7 +844,6 @@ pub fn list() -> Vec<ActionInfo> {
 const GUEST_SAFE: &[&str] = &[
     // The guest's compositor: windows, workspaces, islands, monitors, zoom, keys.
     "desktop.zoom",
-    "desktop.pop",
     "desktop.key",
     "workspace.focus",
     "window.info",
@@ -938,8 +923,8 @@ fn guest_fake(name: &str) -> bool {
     match name {
         // A debug luneo-lock on the guest's display (W6/W7 lock tests).
         "lock" => set("LUNEO_LOCK_BIN"),
-        // The fake sleep (LUNEO_GUEST_SLEEP): lid and idle end in sleepask's fake, never logind.
-        "desktop.lid" | "idle.stay_awake" => crate::sleepask::is_fake(),
+        // The fake sleep (LUNEO_GUEST_SLEEP): idle ends in sleepask's fake, never logind.
+        "idle.stay_awake" => crate::sleepask::is_fake(),
         // The WAV file stands in for the microphone (dictate::capture refuses the real one anyway).
         n if n.starts_with("dictate.") => set("LUNEO_DICTATE_FILE"),
         // The guest's own Claude Code sessions (agents::dir reads only CLAUDE_CONFIG_DIR in a guest).
@@ -1376,13 +1361,6 @@ struct TypeParams {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct LidParams {
-    /// true: the lid was closed; false: opened.
-    closed: bool,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 struct MusicPlayParams {
     /// Tracks as the music mode lists them (id, title, channel, duration); the first plays now.
     tracks: Vec<crate::music::Track>,
@@ -1714,36 +1692,11 @@ fn whatsapp_status(app: &mut App, p: Json, _dry: bool) -> Result<Outcome, Error>
     Ok(Outcome { effect, inverse: None, key: None, state: crate::whatsapp::state(app) })
 }
 
-fn desktop_lid(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: LidParams = params(p)?;
-    let effect = if dry { format!("lid {}", if p.closed { "closed" } else { "opened" }) } else { crate::desktop::lid(app, p.closed).map_err(failed)? };
-    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
-}
-
 fn desktop_zoom(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: ZoomParams = params(p)?;
     let at = p.x.zip(p.y);
     let effect = if dry { format!("zoom {}", p.step) } else { crate::desktop::zoom(app, &p.step, at, p.duration_ms, p.centre.unwrap_or(true)).map_err(failed)? };
     Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct PopParams {
-    /// Window address (0x…); default: the active window.
-    #[serde(default)]
-    address: Option<String>,
-}
-
-fn desktop_pop(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: PopParams = params(p)?;
-    if dry {
-        return Ok(Outcome { effect: "pop the window out of the tiling (or back)".into(), inverse: None, key: None, state: Json::Null });
-    }
-    let (effect, addr) = crate::desktop::pop(app, p.address.as_deref()).map_err(failed)?;
-    // The same call toggles it back.
-    let inverse = Some(call("desktop.pop", json!({ "address": addr })));
-    Ok(Outcome { effect, inverse, key: Some(format!("desktop.pop {addr}")), state: Json::Null })
 }
 
 fn desktop_key(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
@@ -3842,7 +3795,6 @@ mod tests {
     /// Every action is classified for a guest: listed in GUEST_SAFE, or here as refused (it
     /// reaches the real system). A new action fails this test until its author decides.
     const GUEST_REFUSED: &[&str] = &[
-        "desktop.lid", // lid_docked / lid_alone can lock or suspend
         "music.play",
         "music.search",
         "music.stop",
@@ -3908,7 +3860,7 @@ mod tests {
     fn real_system_areas_are_never_guest_safe() {
         const AREAS: [&str; 12] =
             ["audio.", "bluetooth.", "network.", "drive.", "media.", "music.", "system.", "session.", "agents.", "dictate.", "whatsapp.", "idle."];
-        const NAMES: [&str; 5] = ["lock", "display.brightness", "display.kbd_backlight", "apps.default", "desktop.lid"];
+        const NAMES: [&str; 4] = ["lock", "display.brightness", "display.kbd_backlight", "apps.default"];
         for n in GUEST_SAFE {
             assert!(!AREAS.iter().any(|a| n.starts_with(a)) && !NAMES.contains(n), "{n} reaches the real system");
         }

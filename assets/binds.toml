@@ -179,11 +179,6 @@ dsp = "layout"
 args = "togglesplit"
 
 [[bind]]
-keys = "SUPER + O"
-desc = "Pop window out (16:9, centred) or back"
-luneo = "run desktop.pop"
-
-[[bind]]
 keys = "SUPER + P"
 desc = "Pseudo window"
 dsp = "window.pseudo"
@@ -707,18 +702,6 @@ exec = "google-chrome-stable"
 
 # --- Desktop behaviour (M12f, configured in [desktop] / Setup → Desktop) ---
 # Per-monitor workspaces run in luneod.
-[[bind]]
-keys = "switch:on:Lid Switch"
-desc = "Lid closed"
-luneo = "run desktop.lid closed=true"
-locked = true
-
-[[bind]]
-keys = "switch:off:Lid Switch"
-desc = "Lid opened"
-luneo = "run desktop.lid closed=false"
-locked = true
-
 [[bind]]
 keys = "SUPER + C"
 desc = "Universal copy"

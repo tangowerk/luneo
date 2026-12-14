@@ -61,7 +61,6 @@ pub const GROUPS: &[Group] = &[
             ("restore", "window_restore"),
             ("workspace", "workspace_focus"),
             ("wait", "window_wait"),
-            ("pop", "desktop_pop"),
         ],
     },
     Group {
@@ -76,8 +75,8 @@ pub const GROUPS: &[Group] = &[
     },
     Group {
         name: "desktop",
-        intro: "Desktop behaviour: lid, zoom, universal copy/paste keys, key binds, undo, the coding-agent sessions and what agents did.",
-        ops: &[("lid", "desktop_lid"), ("zoom", "desktop_zoom"), ("key", "desktop_key"), ("keys", "keys_list"), ("undo", "desktop_undo"), ("agents", "desktop_agents")],
+        intro: "Desktop behaviour: zoom, universal copy/paste keys, key binds, undo, the coding-agent sessions and what agents did.",
+        ops: &[("zoom", "desktop_zoom"), ("key", "desktop_key"), ("keys", "keys_list"), ("undo", "desktop_undo"), ("agents", "desktop_agents")],
     },
     Group {
         name: "system",

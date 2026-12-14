@@ -341,11 +341,7 @@ fn handle_event(app: &mut App, ev: &str, data: &str) {
             h.layout = Some(true);
             h.dirty = true;
         }
-        "movewindowv2" => {
-            h.dirty = true;
-            let d = data.to_string();
-            crate::desktop::window_moved(app, &d);
-        }
+        "movewindowv2" => h.dirty = true,
         "moveworkspacev2" => {
             h.dirty = true;
             h.ws_moved = true;
@@ -409,12 +405,9 @@ fn requery(app: &mut App) {
     if let Some(reloaded) = app.core.hypr.as_mut().and_then(|h| h.layout.take()) {
         // A wl_output counts once Hyprland lists it (App::user_output_names).
         crate::background::sync(app);
-        crate::desktop::layout_changed(app);
+        let _ = reloaded;
         if let Some(h) = app.core.hypr.as_mut() {
             h.ws_moved = false;
-        }
-        if reloaded {
-            crate::desktop::reloaded(app);
         }
     }
     let model = app.core.hypr.as_ref().map(|h| h.model.clone());

@@ -58,7 +58,6 @@ pub struct Core {
     /// W8: what the last start took over from `[hypr]` into luneo-wm's sections.
     pub wmconf: crate::wmmigrate::State,
     /// Lid state (M12f).
-    pub desktop: crate::desktop::State,
     /// The lid on luneo-wm (b-06).
     pub lid: crate::lid::State,
     /// Claude Code sessions (M11d).

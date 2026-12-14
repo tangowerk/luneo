@@ -544,17 +544,12 @@ pub(super) fn hand_out(app: &mut App, s: Shot, what: String, map: Map, reply: Re
     {
         let n = n.clone();
         return crate::wmc::pointer::fresh(app, crate::wmc::pointer::FRESH_BUDGET, move |app, p| {
-            let view = crate::desktop::zoom_view_wm(app, &n, p.as_ref());
+            let view = crate::desktop::zoom_view(app, &n, p.as_ref());
             mapped(app, s, what, map, view, reply)
         });
     }
-    let view = match &map.src {
-        // luneo-wm not zoomed.
-        Src::Output(_) if crate::wmc::on(app) => None,
-        Src::Output(n) => crate::desktop::zoom_view(app, n),
-        Src::Window(_) => None,
-    };
-    mapped(app, s, what, map, view, reply)
+    // Not zoomed (or a window / test output).
+    mapped(app, s, what, map, None, reply)
 }
 
 /// [`hand_out`] once the zoomed view (if any) is known.
