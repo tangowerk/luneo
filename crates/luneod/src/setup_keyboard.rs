@@ -107,12 +107,21 @@ fn variants_of(layout: &str) -> Vec<(String, String)> {
 }
 
 /// What luneo.toml asks for now (falling back to luneo's defaults): layouts with variants and
-/// the options string.
+/// the options string. On luneo-wm its own `[input]` (W8), on Hyprland `[hypr.input]`.
 fn current(app: &App) -> (Vec<(String, String)>, String) {
-    let merged = crate::hyprconf::merged(&app.core.config.hypr).unwrap_or_default();
-    let input = merged.get("input").and_then(|v| v.as_table());
-    let get = |k: &str| input.and_then(|t| t.get(k)).and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let (lay, var, opts) = (get("kb_layout"), get("kb_variant"), get("kb_options"));
+    let (lay, var, opts) = if crate::wmc::on(app) {
+        let i = &app.core.config.input;
+        (i.kb_layout.clone(), i.kb_variant.clone(), i.kb_options.clone())
+    } else {
+        let merged = crate::hyprconf::merged(&app.core.config.hypr).unwrap_or_default();
+        let input = merged.get("input").and_then(|v| v.as_table());
+        let get = |k: &str| input.and_then(|t| t.get(k)).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        (get("kb_layout"), get("kb_variant"), get("kb_options"))
+    };
+    parse_current(&lay, &var, opts)
+}
+
+fn parse_current(lay: &str, var: &str, opts: String) -> (Vec<(String, String)>, String) {
     let vars: Vec<&str> = var.split(',').collect();
     let mut v: Vec<(String, String)> = lay
         .split(',')
@@ -533,5 +542,20 @@ mod tests {
         // One layout: no switch option, no variant list.
         assert_eq!(values(&l[..1], "grp:caps_toggle", "grp:caps_toggle"), ("de".into(), "".into(), "".into()));
         assert_eq!(switch_of("caps:escape, grp:menu_toggle"), "grp:menu_toggle");
+    }
+
+    #[test]
+    fn wm_input_section_edits() {
+        // keyboard.layout on luneo-wm writes [input] (W8): the result passes the config check.
+        let mut text = "[look]\ngap = 5\n".to_string();
+        for (k, v) in [("input.kb_layout", "de,us"), ("input.kb_variant", ",intl"), ("input.kb_options", "grp:alt_shift_toggle")] {
+            text = crate::config::edit(&text, k, Some(&json!(v))).unwrap().0;
+        }
+        let c = crate::config::Config::parse(&text).unwrap();
+        assert_eq!(c.input.kb_layout, "de,us");
+        let (l, o) = parse_current(&c.input.kb_layout, &c.input.kb_variant, c.input.kb_options.clone());
+        assert_eq!(l, vec![("de".to_string(), String::new()), ("us".to_string(), "intl".to_string())]);
+        assert_eq!(o, "grp:alt_shift_toggle");
+        assert_eq!(parse_current("", "", String::new()).0, vec![("us".to_string(), String::new())]);
     }
 }

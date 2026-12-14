@@ -2264,8 +2264,10 @@ fn keyboard_layout(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> 
     let mut new_text = text.clone();
     let mut old = serde_json::Map::new();
     let layout = Some(p.layout.clone());
+    // luneo-wm reads its own [input] (W8); the Hyprland session [hypr.input].
+    let section = if crate::wmc::on(app) { "input" } else { "hypr.input" };
     for (field, v) in [("layout", &layout), ("variant", &p.variant), ("options", &p.options)] {
-        let key = format!("hypr.input.kb_{field}");
+        let key = format!("{section}.kb_{field}");
         let v = v.as_ref().filter(|s| !s.trim().is_empty()).map(|s| json!(s.trim()));
         let (t, o) = config::edit(&new_text, &key, v.as_ref()).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
         new_text = t;
