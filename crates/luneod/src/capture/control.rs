@@ -1266,11 +1266,15 @@ fn window_at(app: &App, (x, y): (f64, f64)) -> Option<crate::hypr::Client> {
         // luneo-wm has no stacking list: fullscreen over floating over tiled, the focused one on top.
         cl.sort_by_key(|c| (c.fullscreen != 0, c.floating, c.focus_history == 0));
     }
-    // Stacking order, bottom first: the last match is on top.
+    topmost_at(cl, |c| super::wmlayout::shown(app, c), (x, y))
+}
+
+/// The last (topmost) window of a bottom-first list that is shown and covers the point.
+fn topmost_at(cl: Vec<crate::hypr::Client>, shown: impl Fn(&crate::hypr::Client) -> bool, (x, y): (i64, i64)) -> Option<crate::hypr::Client> {
     cl.into_iter().rev().find(|c| {
         c.mapped
             && !c.hidden
-            && (super::wmlayout::shown(app, c) || c.pinned)
+            && (shown(c) || c.pinned)
             && (c.at.0..c.at.0 + c.size.0).contains(&x)
             && (c.at.1..c.at.1 + c.size.1).contains(&y)
     })
@@ -1687,6 +1691,28 @@ fn user_codes(app: &mut App) -> HashMap<u32, u32> {
     }
 }
 
+/// keysym → (keycode, level) of a keymap by names (empty ones are left to libxkbcommon's
+/// XKB_DEFAULT_*, like luneo-wm does), for layout index `idx`.
+fn keymap_syms(layout: &str, variant: &str, options: &str, idx: u32) -> Result<HashMap<u32, (u32, u32)>, String> {
+    let ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+    let opts = (!options.is_empty()).then(|| options.to_string());
+    let km = xkb::Keymap::new_from_names(&ctx, "", "", layout, variant, opts, xkb::KEYMAP_COMPILE_NO_FLAGS)
+        .ok_or_else(|| format!("cannot compile keymap {layout} {variant}"))?;
+    let mut syms = HashMap::new();
+    let (min, max) = (km.min_keycode().raw(), km.max_keycode().raw());
+    for code in min..=max {
+        let kc = xkb::Keycode::new(code);
+        let li = idx.min(km.num_layouts_for_key(kc).saturating_sub(1));
+        for level in 0..km.num_levels_for_key(kc, li).min(4) {
+            for s in km.key_get_syms_by_level(kc, li, level) {
+                // Prefer the lowest level and the main block (lowest keycode) for each keysym.
+                syms.entry(s.raw()).or_insert((code, level));
+            }
+        }
+    }
+    Ok(syms)
+}
+
 /// The user's main keyboard keymap (for keycodes and levels).
 fn user_keymap(app: &mut App) -> Result<&UserKeymap, String> {
     let (layout, variant, options, idx) = if super::wmlayout::on(app) {
@@ -1703,23 +1729,7 @@ fn user_keymap(app: &mut App) -> Result<&UserKeymap, String> {
     };
     let id = format!("{layout}|{variant}|{options}|{idx}");
     if app.cap.ctl.user_km.as_ref().is_none_or(|k| k.id != id) {
-        let ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
-        // Empty names are left to libxkbcommon (XKB_DEFAULT_*), like luneo-wm does.
-        let opts = (!options.is_empty()).then(|| options.clone());
-        let km = xkb::Keymap::new_from_names(&ctx, "", "", &layout, &variant, opts, xkb::KEYMAP_COMPILE_NO_FLAGS)
-            .ok_or_else(|| format!("cannot compile keymap {layout} {variant}"))?;
-        let mut syms = HashMap::new();
-        let (min, max) = (km.min_keycode().raw(), km.max_keycode().raw());
-        for code in min..=max {
-            let kc = xkb::Keycode::new(code);
-            let li = idx.min(km.num_layouts_for_key(kc).saturating_sub(1));
-            for level in 0..km.num_levels_for_key(kc, li).min(4) {
-                for s in km.key_get_syms_by_level(kc, li, level) {
-                    // Prefer the lowest level and the main block (lowest keycode) for each keysym.
-                    syms.entry(s.raw()).or_insert((code, level));
-                }
-            }
-        }
+        let syms = keymap_syms(&layout, &variant, &options, idx)?;
         app.cap.ctl.user_km = Some(UserKeymap { id, syms });
     }
     Ok(app.cap.ctl.user_km.as_ref().expect("set"))
@@ -2628,6 +2638,51 @@ ignore_events!(ZwlrVirtualPointerManagerV1, ZwlrVirtualPointerV1);
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn win(address: &str, at: (i64, i64), hidden: bool) -> crate::hypr::Client {
+        crate::hypr::Client {
+            address: address.into(),
+            class: String::new(),
+            title: String::new(),
+            workspace: crate::hypr::WsRef { id: 0, name: String::new() },
+            mapped: true,
+            focus_history: 1,
+            pid: 1,
+            at,
+            size: (100, 100),
+            floating: false,
+            pinned: false,
+            hidden,
+            fullscreen: 0,
+            monitor: 0,
+            stable_id: String::new(),
+        }
+    }
+
+    #[test]
+    fn topmost_window_is_the_last_shown_one_under_the_point() {
+        let cl = vec![win("0x1", (0, 0), false), win("0x2", (50, 50), false), win("0x3", (50, 50), true)];
+        let at = |p| topmost_at(cl.clone(), |_| true, p).map(|c| c.address);
+        assert_eq!(at((60, 60)).as_deref(), Some("0x2"), "hidden 0x3 doesn't count");
+        assert_eq!(at((10, 10)).as_deref(), Some("0x1"));
+        assert_eq!(at((500, 10)), None);
+        assert_eq!(topmost_at(cl, |c| c.address != "0x2", (60, 60)).map(|c| c.address).as_deref(), Some("0x1"));
+    }
+
+    #[test]
+    fn keymap_follows_the_input_section() {
+        let us = keymap_syms("us", "", "", 0).unwrap();
+        let de = keymap_syms("de", "", "", 0).unwrap();
+        let ue = char_sym('ü').raw();
+        assert!(de.contains_key(&ue) && !us.contains_key(&ue));
+        // `us,de` with layout index 1 is the German one.
+        assert!(keymap_syms("us,de", "", "", 1).unwrap().contains_key(&ue));
+        // Options reach the keymap: caps:escape takes Caps_Lock off its key.
+        let caps = 0xffe5;
+        assert!(keymap_syms("us", "", "", 0).unwrap().contains_key(&caps));
+        assert!(!keymap_syms("us", "", "caps:escape", 0).unwrap().contains_key(&caps));
+    }
 
     #[test]
     fn pill_args() {
