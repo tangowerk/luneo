@@ -325,7 +325,8 @@
         empty) is placed on this output instead of the world when it is first committed: it fills
         the output (maximized), never gets the keyboard or the pointer, is on no island and in no
         window event, and gets frame callbacks while it draws (nothing is drawn when nothing
-        changes). Screen capture of the output (ext-image-copy-capture) shows these windows.
+        changes). Screen capture of the output (ext-image-copy-capture) shows these windows (their
+        popups are not drawn), also while the session is locked: it shows no screen of the person.
         Layer surfaces on it are refused (closed). Only windows that open after the request are
         taken. When the output is removed its windows are asked to close (xdg_toplevel.close) and
         are never shown anywhere else.
