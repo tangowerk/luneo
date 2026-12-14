@@ -2,32 +2,46 @@
 //! its Wayland client pid is the satellite's. luneod needs the app's (island routing by program
 //! and working folder, notification focus), so luneo-wm asks the X server.
 //!
-//! On demand only: when a satellite window is placed or renamed and has no X window yet, a short
-//! X connection on a thread of its own (the X server must never stall luneo-wm: Xwayland may be
-//! waiting for satellite, which may be waiting for us) reads the top-level windows (the root's
-//! mapped children; `_NET_CLIENT_LIST` where a window manager keeps one), each window's
-//! `WM_CLASS`, title and pid (XRes LocalClientPID: the connection's real pid; `_NET_WM_PID` when
-//! XRes has none), and closes again. Nothing is watched in between: no cost while no X app
-//! appears.
+//! On demand only: a new satellite toplevel waits at its first commit (placement, focus and its
+//! initial configure held back, `hold`) while a short X connection on a thread of its own reads
+//! the top-level windows (the root's mapped children; `_NET_CLIENT_LIST` where a window manager
+//! keeps one), each window's `WM_CLASS`, title and pid (XRes LocalClientPID: the connection's
+//! real pid; `_NET_WM_PID` when XRes has none), and closes again. The window is placed when the
+//! answer comes or after `HOLD` at the latest, so luneod's first window event carries the pid.
+//! Nothing X-related runs on luneo-wm's loop (connect included): Xwayland may be waiting for
+//! satellite, which may be waiting for us. A query is cut after `QUERY_LIMIT`.
+//!
+//! A window not matched then is asked about again only when its own title changes (at most
+//! `TRIES` queries per window); Wayland windows never cause one. Nothing is watched in between:
+//! no cost while no X app appears.
 //!
 //! Matching: satellite names its toplevel after the X window (app id = WM_CLASS class, title =
 //! `_NET_WM_NAME`/`WM_NAME`), but tells nobody which X window it is. A window takes the first
-//! X window in that order with the same class and title that no other window took;
-//! with no title match, the only free X window of its class. Two X windows of one app with the
-//! same title may swap their pids (same program anyway, mostly the same process). Until matched,
-//! a satellite window reports pid 0 (unknown), never the satellite's.
+//! X window in that order with the same class and title that no other window took; with no title
+//! match, the only free X window of its class, and only while no other satellite toplevel is
+//! still unnamed (it could be that one's); such a match is checked again at the window's next
+//! title change. Two X windows of one app with the same title may swap their pids (same program
+//! anyway, mostly the same process). Until matched, a satellite window reports pid 0 (unknown),
+//! never the satellite's.
 
 use std::os::unix::net::UnixStream;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use smithay::reexports::calloop::RegistrationToken;
 use smithay::reexports::calloop::channel::{Event, channel};
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+use smithay::wayland::compositor::with_states;
+use smithay::wayland::shell::xdg::XdgToplevelSurfaceData;
 
 use crate::state::Wm;
 
-/// An X query that takes longer is cut (its socket shut down).
+/// An X query that takes longer is cut (its socket shut down, its answer ignored).
 const QUERY_LIMIT: Duration = Duration::from_secs(3);
+/// A new X window waits for its pid at most this long before it is placed.
+const HOLD: Duration = Duration::from_millis(300);
+/// Queries per window at most (titles of X terminals change all the time).
+const TRIES: u8 = 4;
 
 /// A top-level X window as the query saw it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -40,121 +54,263 @@ pub struct XWin {
     pub pid: i32,
 }
 
+struct Running {
+    seq: u64,
+    /// The thread's X socket once connected (shut down at the limit).
+    sock: Arc<Mutex<Option<UnixStream>>>,
+    limit: Option<RegistrationToken>,
+}
+
 #[derive(Default)]
 pub struct XPid {
-    /// luneo-wm window id → its X window.
-    assigned: Vec<(u32, u32)>,
-    /// A query runs: its socket (shut down at the limit) and the limit's timer.
-    running: Option<(UnixStream, Option<RegistrationToken>)>,
-    /// Something changed while a query ran: ask again when it ends.
+    /// luneo-wm window id → its X window; true: matched by class alone (checked again later).
+    assigned: Vec<(u32, u32, bool)>,
+    /// Queries asked per window and the title asked with.
+    tries: Vec<(u32, u8, String)>,
+    /// New X windows waiting for their pid before placement, with the query that answers them.
+    waiting: Vec<(u32, u64)>,
+    hold: Option<RegistrationToken>,
+    running: Option<Running>,
+    seq: u64,
+    /// Asked while a query ran: ask again when it ends.
     again: bool,
 }
 
-/// The satellite's windows that have no X window yet (placed ones; their order is creation order).
-fn unmatched(wm: &Wm) -> Vec<u32> {
-    let Some(sat) = crate::xwayland::satellite_pid(&wm.xwayland) else { return Vec::new() };
-    wm.wins
-        .iter()
-        .filter(|w| w.placed && w.client_pid == sat as i32 && !wm.xpid.assigned.iter().any(|(id, _)| *id == w.id))
-        .map(|w| w.id)
-        .collect()
+fn is_satellite(wm: &Wm, id: u32) -> bool {
+    let Some(sat) = crate::xwayland::satellite_pid(&wm.xwayland) else { return false };
+    wm.win(id).is_some_and(|w| w.client_pid == sat as i32)
 }
 
-/// A window was placed or renamed: X windows without a pid get one asked for.
-pub fn check(wm: &mut Wm) {
-    let ids: Vec<u32> = wm.xpid.assigned.iter().map(|(id, _)| *id).collect();
-    for id in ids {
-        if wm.win(id).is_none() {
-            wm.xpid.assigned.retain(|(w, _)| *w != id);
-        }
+/// A toplevel's app id and title as the client set them (placed or not).
+fn names(wm: &Wm, id: u32) -> Option<(String, String)> {
+    let t = wm.win(id)?.window.toplevel()?.clone();
+    Some(with_states(t.wl_surface(), |s| {
+        s.data_map
+            .get::<XdgToplevelSurfaceData>()
+            .map(|d| {
+                let d = d.lock().unwrap();
+                (d.app_id.clone().unwrap_or_default(), d.title.clone().unwrap_or_default())
+            })
+            .unwrap_or_default()
+    }))
+}
+
+/// Forgets windows that are gone.
+fn prune(wm: &mut Wm) {
+    let alive = |wm: &Wm, id: u32| wm.win(id).is_some();
+    let x = std::mem::take(&mut wm.xpid.assigned);
+    wm.xpid.assigned = x.into_iter().filter(|(id, ..)| alive(wm, *id)).collect();
+    let t = std::mem::take(&mut wm.xpid.tries);
+    wm.xpid.tries = t.into_iter().filter(|(id, ..)| alive(wm, *id)).collect();
+    let w = std::mem::take(&mut wm.xpid.waiting);
+    wm.xpid.waiting = w.into_iter().filter(|(id, _)| alive(wm, *id)).collect();
+}
+
+/// A new toplevel's first commit: true when it is an X window that waits for its pid (placed by
+/// `release`). Each window is held once.
+pub fn hold(wm: &mut Wm, id: u32) -> bool {
+    if wm.xpid.waiting.iter().any(|(w, _)| *w == id) {
+        return true;
     }
-    if unmatched(wm).is_empty() {
+    if !is_satellite(wm, id) || wm.xpid.tries.iter().any(|(w, ..)| *w == id) {
+        return false;
+    }
+    // A query running now saw the X server before this window: the next one answers it.
+    let busy = wm.xpid.running.is_some();
+    if !ask(wm, id) {
+        return false;
+    }
+    let by = if busy { wm.xpid.seq + 1 } else { wm.xpid.seq };
+    wm.xpid.waiting.push((id, by));
+    if wm.xpid.hold.is_none() {
+        wm.xpid.hold = wm
+            .handle
+            .insert_source(Timer::from_duration(HOLD), |_, _, wm| {
+                wm.xpid.hold = None; // this timer ends by returning Drop
+                release(wm, u64::MAX);
+                TimeoutAction::Drop
+            })
+            .ok();
+    }
+    true
+}
+
+/// A placed window's title or app id changed: an X window without a pid (or matched by class
+/// alone) is asked about again.
+pub fn renamed(wm: &mut Wm, id: u32) {
+    if !is_satellite(wm, id) {
         return;
+    }
+    if let Some(i) = wm.xpid.assigned.iter().position(|(w, _, by_class)| *w == id && *by_class) {
+        wm.xpid.assigned.remove(i); // its pid stays until a better match
+    } else if wm.xpid.assigned.iter().any(|(w, ..)| *w == id) {
+        return;
+    }
+    ask(wm, id);
+}
+
+/// One more query for this window, unless it used its tries or was asked with this title.
+/// False when no query will come.
+fn ask(wm: &mut Wm, id: u32) -> bool {
+    prune(wm);
+    let title = names(wm, id).map(|n| n.1).unwrap_or_default();
+    match wm.xpid.tries.iter_mut().find(|(w, ..)| *w == id) {
+        Some((_, n, t)) if *n >= TRIES || *t == title => return false,
+        Some((_, n, t)) => {
+            *n += 1;
+            *t = title;
+        }
+        None => wm.xpid.tries.push((id, 1, title)),
     }
     if wm.xpid.running.is_some() {
         wm.xpid.again = true;
-        return;
+        return true;
     }
-    let Some(display) = crate::xwayland::display() else { return };
+    start(wm)
+}
+
+/// Starts a query on a thread (connect included).
+fn start(wm: &mut Wm) -> bool {
+    let Some(display) = crate::xwayland::display() else { return false };
     let path = format!("/tmp/.X11-unix/X{}", display.trim_start_matches(':'));
-    let stream = match UnixStream::connect(&path) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("luneo-wm: X pids: {path}: {e}");
-            return;
-        }
-    };
-    let Ok(cut) = stream.try_clone() else { return };
-    let (tx, rx) = channel::<Result<Vec<XWin>, String>>();
-    std::thread::spawn(move || {
-        let _ = tx.send(query(stream));
+    wm.xpid.seq += 1;
+    let seq = wm.xpid.seq;
+    let sock: Arc<Mutex<Option<UnixStream>>> = Arc::default();
+    let slot = sock.clone();
+    let (tx, rx) = channel::<(u64, Result<Vec<XWin>, String>)>();
+    let spawned = std::thread::Builder::new().name("luneo-wm-xpid".into()).spawn(move || {
+        let res = UnixStream::connect(&path).map_err(|e| format!("{path}: {e}")).and_then(|s| {
+            if let Ok(c) = s.try_clone() {
+                *slot.lock().unwrap() = Some(c);
+            }
+            query(s)
+        });
+        let _ = tx.send((seq, res));
     });
+    if let Err(e) = spawned {
+        eprintln!("luneo-wm: X pids: {e}");
+        return false;
+    }
     let _ = wm.handle.insert_source(rx, |ev, _, wm| {
-        if let Event::Msg(res) = ev {
-            done(wm, res);
+        if let Event::Msg((seq, res)) = ev {
+            done(wm, seq, res);
         }
     });
     let limit = wm
         .handle
-        .insert_source(Timer::from_duration(QUERY_LIMIT), |_, _, wm| {
-            if let Some((s, t)) = wm.xpid.running.as_mut() {
-                *t = None; // this timer ends by returning Drop
-                let _ = s.shutdown(std::net::Shutdown::Both);
+        .insert_source(Timer::from_duration(QUERY_LIMIT), move |_, _, wm| {
+            if wm.xpid.running.as_ref().is_some_and(|r| r.seq == seq) {
+                let r = wm.xpid.running.take().unwrap();
+                if let Some(s) = r.sock.lock().unwrap().take() {
+                    let _ = s.shutdown(std::net::Shutdown::Both);
+                }
+                eprintln!("luneo-wm: X pids: no answer within {QUERY_LIMIT:?}");
+                release(wm, u64::MAX);
+                if std::mem::take(&mut wm.xpid.again) {
+                    start(wm);
+                }
             }
             TimeoutAction::Drop
         })
         .ok();
-    wm.xpid.running = Some((cut, limit));
+    wm.xpid.running = Some(Running { seq, sock, limit });
+    true
 }
 
-/// The query's answer: unmatched windows take their X windows' pids.
-fn done(wm: &mut Wm, res: Result<Vec<XWin>, String>) {
-    if let Some((_, Some(t))) = wm.xpid.running.take() {
+/// The query's answer: unmatched X windows take their pids, waiting ones are placed.
+fn done(wm: &mut Wm, seq: u64, res: Result<Vec<XWin>, String>) {
+    if !wm.xpid.running.as_ref().is_some_and(|r| r.seq == seq) {
+        return; // cut at the limit: its windows were placed without a pid
+    }
+    if let Some(Running { limit: Some(t), .. }) = wm.xpid.running.take() {
         wm.handle.remove(t);
     }
+    prune(wm);
     match res {
         Ok(xs) => {
-            let wins: Vec<(u32, String, String)> = unmatched(wm)
-                .into_iter()
-                .filter_map(|id| wm.win(id).map(|w| (id, w.app_id.clone(), w.title.clone())))
+            let sat: Vec<u32> = wm.wins.iter().map(|w| w.id).filter(|id| is_satellite(wm, *id)).collect();
+            let open: Vec<u32> =
+                sat.into_iter().filter(|id| !wm.xpid.assigned.iter().any(|(w, ..)| w == id)).collect();
+            // Asked about: placed, or waiting; a toplevel not committed yet has no names to match.
+            let asked: Vec<u32> = open
+                .iter()
+                .copied()
+                .filter(|id| wm.xpid.waiting.iter().any(|(w, _)| w == id) || wm.win(*id).is_some_and(|w| w.placed))
                 .collect();
-            let taken: Vec<u32> = wm.xpid.assigned.iter().map(|(_, x)| *x).collect();
-            for (id, xid, pid) in assign(&wins, &taken, &xs) {
-                wm.xpid.assigned.push((id, xid));
+            let by_class = asked.len() == open.len();
+            let wins: Vec<(u32, String, String)> =
+                asked.iter().filter_map(|id| names(wm, *id).map(|(a, t)| (*id, a, t))).collect();
+            let taken: Vec<u32> = wm.xpid.assigned.iter().map(|(_, x, _)| *x).collect();
+            for (id, xid, pid, fallback) in assign(&wins, &taken, &xs, by_class) {
+                wm.xpid.assigned.push((id, xid, fallback));
                 if let Some(w) = wm.wins.iter_mut().find(|w| w.id == id) {
-                    w.pid = pid;
+                    if w.pid != pid {
+                        w.pid = pid;
+                        if w.placed {
+                            wm.windows_dirty.insert(id);
+                            crate::proto::changed(wm);
+                        }
+                    }
                 }
-                wm.windows_dirty.insert(id);
-                crate::proto::changed(wm);
             }
         }
         Err(e) => eprintln!("luneo-wm: X pids: {e}"),
     }
+    release(wm, seq);
     if std::mem::take(&mut wm.xpid.again) {
-        check(wm);
+        start(wm);
     }
 }
 
-/// Which X window each unmatched window is: (window id, xid, pid). `wins` in creation order,
-/// `taken` the X windows other windows have.
-pub fn assign(wins: &[(u32, String, String)], taken: &[u32], xs: &[XWin]) -> Vec<(u32, u32, i32)> {
+/// Waiting X windows the query `seq` (or an earlier one) answered are placed, with or without
+/// their pid; `u64::MAX`: all of them (the hold or the query timed out).
+fn release(wm: &mut Wm, seq: u64) {
+    let (go, stay): (Vec<_>, Vec<_>) = std::mem::take(&mut wm.xpid.waiting).into_iter().partition(|(_, by)| *by <= seq);
+    wm.xpid.waiting = stay;
+    if wm.xpid.waiting.is_empty() {
+        if let Some(t) = wm.xpid.hold.take() {
+            wm.handle.remove(t);
+        }
+    }
+    for (id, _) in go {
+        wm.first_place(id);
+    }
+}
+
+/// Which X window each unmatched window is: (window id, xid, pid, by class alone). `wins` in
+/// creation order, `taken` the X windows other windows have; `by_class`: the class-only fallback
+/// is allowed (no other unmatched toplevel could own the X window).
+pub fn assign(wins: &[(u32, String, String)], taken: &[u32], xs: &[XWin], by_class: bool) -> Vec<(u32, u32, i32, bool)> {
     let mut used: Vec<u32> = taken.to_vec();
     let mut out = Vec::new();
+    // Title matches first, for every window: a class-only match must not take another's X window.
+    let mut rest = Vec::new();
     for (id, app_id, title) in wins {
         let free = |x: &&XWin| {
             !used.contains(&x.xid)
                 && x.pid > 0
                 && (x.class.eq_ignore_ascii_case(app_id) || x.instance.eq_ignore_ascii_case(app_id))
         };
-        let by_title = xs.iter().filter(free).find(|x| x.title == *title);
-        let only = || {
-            let mut c = xs.iter().filter(free);
-            let first = c.next();
-            if c.next().is_none() { first } else { None }
-        };
-        if let Some(x) = by_title.or_else(only) {
+        match xs.iter().filter(free).find(|x| x.title == *title) {
+            Some(x) => {
+                used.push(x.xid);
+                out.push((*id, x.xid, x.pid, false));
+            }
+            None => rest.push((*id, app_id)),
+        }
+    }
+    if !by_class {
+        return out;
+    }
+    for (id, app_id) in rest {
+        let mut c = xs.iter().filter(|x| {
+            !used.contains(&x.xid)
+                && x.pid > 0
+                && (x.class.eq_ignore_ascii_case(app_id) || x.instance.eq_ignore_ascii_case(app_id))
+        });
+        if let (Some(x), None) = (c.next(), c.next()) {
             used.push(x.xid);
-            out.push((*id, x.xid, x.pid));
+            out.push((id, x.xid, x.pid, true));
         }
     }
     out
@@ -239,26 +395,38 @@ mod tests {
     #[test]
     fn a_window_takes_its_x_window_by_class_and_title() {
         let xs = [x(10, "XTerm", "vim", 100), x(11, "XEyes", "xeyes", 200), x(12, "XTerm", "htop", 300)];
-        let got = assign(&[w(1, "XTerm", "htop"), w(2, "XEyes", "xeyes")], &[], &xs);
-        assert_eq!(got, vec![(1, 12, 300), (2, 11, 200)]);
+        let got = assign(&[w(1, "XTerm", "htop"), w(2, "XEyes", "xeyes")], &[], &xs, true);
+        assert_eq!(got, vec![(1, 12, 300, false), (2, 11, 200, false)]);
     }
 
     #[test]
     fn same_titles_go_in_map_order_and_each_x_window_once() {
         let xs = [x(10, "XTerm", "xterm", 100), x(11, "XTerm", "xterm", 101)];
-        assert_eq!(assign(&[w(1, "XTerm", "xterm"), w(2, "XTerm", "xterm")], &[], &xs), vec![(1, 10, 100), (2, 11, 101)]);
+        let both = assign(&[w(1, "XTerm", "xterm"), w(2, "XTerm", "xterm")], &[], &xs, true);
+        assert_eq!(both, vec![(1, 10, 100, false), (2, 11, 101, false)]);
         // The first one was matched before: the new window takes the other.
-        assert_eq!(assign(&[w(2, "XTerm", "xterm")], &[10], &xs), vec![(2, 11, 101)]);
+        assert_eq!(assign(&[w(2, "XTerm", "xterm")], &[10], &xs, true), vec![(2, 11, 101, false)]);
     }
 
     #[test]
     fn without_a_title_match_only_a_single_free_window_of_the_class() {
         let xs = [x(10, "Gimp", "GNU Image", 100)];
-        assert_eq!(assign(&[w(1, "Gimp", "")], &[], &xs), vec![(1, 10, 100)]);
+        assert_eq!(assign(&[w(1, "Gimp", "")], &[], &xs, true), vec![(1, 10, 100, true)]);
         let two = [x(10, "XTerm", "a", 100), x(11, "XTerm", "b", 101)];
-        assert_eq!(assign(&[w(1, "XTerm", "c")], &[], &two), vec![]);
+        assert_eq!(assign(&[w(1, "XTerm", "c")], &[], &two, true), vec![]);
         // Instance name as app id, case aside; no pid: no match.
-        assert_eq!(assign(&[w(1, "xterm", "a")], &[], &two), vec![(1, 10, 100)]);
-        assert_eq!(assign(&[w(1, "XTerm", "a")], &[], &[x(10, "XTerm", "a", 0)]), vec![]);
+        assert_eq!(assign(&[w(1, "xterm", "a")], &[], &two, true), vec![(1, 10, 100, false)]);
+        assert_eq!(assign(&[w(1, "XTerm", "a")], &[], &[x(10, "XTerm", "a", 0)], true), vec![]);
+    }
+
+    /// A-11 review: the class fallback must not hand a window a sibling's X window.
+    #[test]
+    fn the_class_fallback_leaves_x_windows_of_others_alone() {
+        let xs = [x(10, "Gimp", "Toolbox", 100), x(11, "Gimp", "Image", 101)];
+        // Window 2's title match comes first, even though window 1 is older: 1 takes the rest.
+        let got = assign(&[w(1, "Gimp", ""), w(2, "Gimp", "Toolbox")], &[], &xs, true);
+        assert_eq!(got, vec![(2, 10, 100, false), (1, 11, 101, true)]);
+        // Another satellite toplevel isn't named yet (it may own the X window): no fallback.
+        assert_eq!(assign(&[w(1, "Gimp", "")], &[10], &xs, false), vec![]);
     }
 }

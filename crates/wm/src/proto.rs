@@ -423,7 +423,10 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                 }
             }
             R::TestKey { mods, keysym, keycode } => {
-                crate::activation::by_user(wm, |wm| crate::input::test_key(wm, mods, keysym, keycode))
+                // Only the capturing client's own test keys end its capture: any other client
+                // could hand luneod a combination of its choosing (A-11 review).
+                let capture = crate::keycap::test_key_may(wm, resource);
+                crate::activation::by_user(wm, |wm| crate::input::test_key(wm, mods, keysym, keycode, capture))
             }
             // v7 window requests: luneod's only (as disable_output), any client in a debug test guest.
             R::SetMinimized { .. } | R::SetWindowGeometry { .. } | R::QueryPointer | R::FocusWindowQuiet { .. }

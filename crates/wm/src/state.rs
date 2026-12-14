@@ -442,18 +442,22 @@ impl Wm {
         else {
             return;
         };
-        let Some(toplevel) = window.toplevel() else { return };
+        // Placed at its first commit (whatever configures went out before: a client that asks to
+        // be maximized before it commits already got one). An X window waits (≤ 300 ms, with its
+        // initial configure) until the X server named its app's pid (xpid.rs): luneod's first
+        // window event routes it by that pid.
+        match self.win_by_window(&window).filter(|w| !w.placed).map(|w| w.id) {
+            Some(id) if crate::xpid::hold(self, id) => return,
+            Some(id) => self.first_place(id),
+            None => {}
+        }
         let initial_sent = with_states(surface, |states| {
             states.data_map.get::<XdgToplevelSurfaceData>().map(|d| d.lock().unwrap().initial_configure_sent)
         });
-        // Placed at its first commit (whatever configures went out before: a client that asks to
-        // be maximized before it commits already got one).
-        if let Some(id) = self.win_by_window(&window).filter(|w| !w.placed).map(|w| w.id) {
-            self.place_new(id);
-            self.focus_window(Some(window.clone()), SERIAL_COUNTER.next_serial());
-        }
         if initial_sent == Some(false) {
-            toplevel.send_configure();
+            if let Some(t) = window.toplevel() {
+                t.send_configure();
+            }
         }
         // A new size (after a resize, floating, fullscreen): luneod hears the window's place again.
         let size = window.geometry().size;
@@ -462,6 +466,20 @@ impl Wm {
             let id = w.id;
             self.places_dirty.insert(id);
             crate::proto::changed(self);
+        }
+    }
+
+    /// A new toplevel's placement, its focus and its initial configure (unless one went out).
+    pub fn first_place(&mut self, id: u32) {
+        let Some(window) = self.win(id).filter(|w| !w.placed).map(|w| w.window.clone()) else { return };
+        let Some(toplevel) = window.toplevel().cloned() else { return };
+        self.place_new(id);
+        self.focus_window(Some(window), SERIAL_COUNTER.next_serial());
+        let initial_sent = with_states(toplevel.wl_surface(), |states| {
+            states.data_map.get::<XdgToplevelSurfaceData>().map(|d| d.lock().unwrap().initial_configure_sent)
+        });
+        if initial_sent == Some(false) {
+            toplevel.send_configure();
         }
     }
 
@@ -832,8 +850,8 @@ impl Wm {
             crate::proto::changed(self);
             // A title set right after mapping: the window rules look again.
             self.rules_late(id);
-            // An X window renamed: its X window may be found now.
-            crate::xpid::check(self);
+            // An X window renamed: its X window may be found now (that window only).
+            crate::xpid::renamed(self, id);
         }
     }
 

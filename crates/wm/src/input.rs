@@ -318,7 +318,8 @@ fn lookup_inhibited(binds: &[(usize, Bind)], m: u32, base: u32, raw: u32, code: 
 }
 
 /// A key combination from luneo_wm_v1.test_key: what a real press would do, nothing reaches a window.
-pub fn test_key(wm: &mut Wm, mods: u32, keysym: u32, keycode: u32) {
+/// `capture`: the sender may end a running key capture with it (keycap::test_key_may).
+pub fn test_key(wm: &mut Wm, mods: u32, keysym: u32, keycode: u32, capture: bool) {
     let binds: Vec<(usize, Bind)> =
         wm.proto.clients.iter().enumerate().flat_map(|(i, c)| c.binds.iter().map(move |b| (i, *b))).collect();
     // A keycode alone: its keysym on the current keymap (the map and built-in keys go by keysym).
@@ -332,7 +333,7 @@ pub fn test_key(wm: &mut Wm, mods: u32, keysym: u32, keycode: u32) {
     } else {
         keysym
     };
-    if !wm.lock.locked && crate::keycap::key(wm, mods, sym, keycode) {
+    if capture && !wm.lock.locked && crate::keycap::key(wm, mods, sym, keycode) {
         return;
     }
     let action = if wm.lock.locked {

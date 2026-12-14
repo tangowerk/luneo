@@ -938,8 +938,6 @@ impl Wm {
         }
         crate::look::mapped(self, id);
         self.relayout();
-        // An X window: its app's pid from the X server (A-11).
-        crate::xpid::check(self);
     }
 
     /// A title (or app id) changed shortly after placement: rules that match now and didn't

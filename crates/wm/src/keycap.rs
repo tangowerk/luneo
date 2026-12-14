@@ -59,6 +59,13 @@ pub fn end_for_lock(wm: &mut Wm) {
     }
 }
 
+/// Whether a test_key from this client may end the running capture: only the capturing client's
+/// own (luneod testing its record mode, `luneo-wm msg capture --key`); another client's test key
+/// runs as if no capture ran (A-11 review: it must not choose luneod's combination).
+pub fn test_key_may(wm: &Wm, from: &LuneoWmV1) -> bool {
+    wm.keycap.as_ref().is_some_and(|c| c.res == *from)
+}
+
 /// A key went down (`mods` as bind's, `sym` the key's first-level keysym, `code` its XKB
 /// keycode): true when a capture took it. Modifier keys alone don't end a capture.
 pub fn key(wm: &mut Wm, mods: u32, sym: u32, code: u32) -> bool {

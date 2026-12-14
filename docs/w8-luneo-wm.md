@@ -259,8 +259,9 @@ islands layout ignores it; leaving the grid or floating clears it.
   luneo-wm's own keys (Super+1, Super+Shift+Escape …), whether the map is open or a window
   inhibits shortcuts. The key's release is swallowed too. Modifier keys alone (Shift, Ctrl, Alt,
   Super, AltGr, Caps Lock, Num Lock) don't end it: they reach the focused window as usual, the key
-  pressed with them is the combination. VT switching still switches. `test_key` is captured like
-  a real key; virtual keyboards (wtype, luneod's vkbd) are not.
+  pressed with them is the combination. VT switching still switches. A `test_key` of the capturing
+  client itself is captured like a real key, another client's runs as if no capture ran (it must
+  not choose luneod's combination); virtual keyboards (wtype, luneod's vkbd) are not captured.
 - keysym: the key's first-level keysym, Latin from another layout where the current one has none
   (Smithay's `raw_latin_sym_or_raw_current_sym`, lower case): Shift+1 is mods 1 + keysym `1`, as
   `bind` takes it. code: the XKB keycode (evdev + 8; 0 from a test_key by keysym).
@@ -276,17 +277,21 @@ islands layout ignores it; leaving the grid or floating clears it.
 ### X11 pids (A-11, `xpid.rs`)
 
 - Every X window is a toplevel of xwayland-satellite, so its Wayland client pid is the satellite's.
-  luneo_wm_v1 `window` now carries the X app's pid: such a window starts with pid 0 (unknown,
-  never the satellite's), and when it is placed or renamed luneo-wm asks the X server on a thread
-  (a short X connection, cut after 3 s): the root's mapped children (satellite 0.8 keeps no
+  luneo_wm_v1 `window` carries the X app's pid instead (0 while unknown, never the satellite's).
+- A new satellite toplevel waits at its first commit (placement, focus and initial configure held
+  back, at most 300 ms) while a thread asks the X server (connect included: nothing X-related runs
+  on luneo-wm's loop; cut after 3 s): the root's mapped children (satellite 0.8 keeps no
   `_NET_CLIENT_LIST`; used where present), their `WM_CLASS`, title (`_NET_WM_NAME`/`WM_NAME`) and
-  pid (XRes LocalClientPID, the connection's real pid; `_NET_WM_PID` without XRes). The window
-  takes the first free X window of its class (app id = WM_CLASS class or instance) and title, or
-  the only free one of its class; the pid comes as a new `window` event. Nothing runs between X
-  windows appearing: no idle cost.
-- Limits: satellite tells nobody which X window a toplevel is, so two X windows of one class with
-  the same title may swap pids (mostly one program anyway). The first `window` event of an X
-  window has pid 0; the real pid follows a few ms later (guest: next batch).
+  pid (XRes LocalClientPID, the connection's real pid; `_NET_WM_PID` without XRes). So luneod's
+  first `window` event already has the pid. A toplevel that arrives while a query runs waits for
+  the next one.
+- Matching: title matches (class or instance = app id, same title) first, for every window, in
+  X order; then, only while no other satellite toplevel is still unnamed, the single free X
+  window of the class (checked again at the window's next title change).
+- Unmatched windows are asked about again only on their own title change, at most 4 queries per
+  window; Wayland windows never cause a query. No idle cost.
+- Limit: satellite tells nobody which X window a toplevel is, so two X windows of one class with
+  the same title may swap pids (mostly one program anyway).
 
 ### `[look]`
 
