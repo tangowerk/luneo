@@ -43,37 +43,57 @@ pub fn mode(action: &str) -> Option<Mode> {
     }
 }
 
-fn lsize(m: &hypr::Monitor) -> (i64, i64) {
-    let s = m.scale.max(0.1);
-    ((m.width as f64 / s).round() as i64, (m.height as f64 / s).round() as i64)
+/// A screen in the layout: name, logical x, y, width, height.
+#[derive(Debug, Clone, PartialEq)]
+struct Screen {
+    name: String,
+    x: i64,
+    y: i64,
+    w: i64,
+    h: i64,
 }
 
-/// Whether corner `i` of `m` is a real screen corner (no other monitor right beside or above /
+impl Screen {
+    fn of(m: &hypr::Monitor) -> Screen {
+        let s = m.scale.max(0.1);
+        Screen { name: m.name.clone(), x: m.x, y: m.y, w: (m.width as f64 / s).round() as i64, h: (m.height as f64 / s).round() as i64 }
+    }
+}
+
+/// Whether corner `i` of `m` is a real screen corner (no other screen right beside or above /
 /// below it).
-fn free(m: &hypr::Monitor, i: usize, all: &[hypr::Monitor]) -> bool {
-    let (w, h) = lsize(m);
+fn free(m: &Screen, i: usize, all: &[Screen]) -> bool {
     let (right, bottom) = (i % 2 == 1, i >= 2);
-    let x = if right { m.x + w - 1 } else { m.x };
-    let y = if bottom { m.y + h - 1 } else { m.y };
+    let x = if right { m.x + m.w - 1 } else { m.x };
+    let y = if bottom { m.y + m.h - 1 } else { m.y };
     let probes = [(x, if bottom { y + 1 } else { y - 1 }), (if right { x + 1 } else { x - 1 }, y)];
-    let real = |o: &&hypr::Monitor| o.name != m.name && (o.mirror_of.is_empty() || o.mirror_of == "none");
-    !all.iter().filter(real).any(|o| {
-        let (ow, oh) = lsize(o);
-        probes.iter().any(|&(px, py)| px >= o.x && px < o.x + ow && py >= o.y && py < o.y + oh)
-    })
+    !all.iter().filter(|o| o.name != m.name).any(|o| probes.iter().any(|&(px, py)| px >= o.x && px < o.x + o.w && py >= o.y && py < o.y + o.h))
+}
+
+/// Every screen in the layout: Hyprland's monitors (without mirrors), on luneo-wm the
+/// wl_outputs (their xdg-output layout).
+fn screens(app: &App) -> Vec<Screen> {
+    if crate::wmc::on(app) {
+        return app
+            .output_layout()
+            .into_iter()
+            .map(|(name, (x, y), (w, h))| Screen { name, x: x as i64, y: y as i64, w: w as i64, h: h as i64 })
+            .collect();
+    }
+    let Some(h) = &app.core.hypr else { return Vec::new() };
+    h.model.monitors.iter().filter(|m| m.mirror_of.is_empty() || m.mirror_of == "none").map(Screen::of).collect()
 }
 
 /// Creates / removes corner surfaces to match monitors and config.
 pub fn sync(app: &mut App) {
     let mut want = Vec::new();
     let cfg = app.core.config.corners.clone();
-    if let Some(h) = &app.core.hypr {
-        let users = app.user_output_names();
-        for m in h.model.monitors.iter().filter(|m| users.contains(&m.name)) {
-            for i in 0..4 {
-                if mode(cfg.get(i)).is_some() && free(m, i, &h.model.monitors) {
-                    want.push(Role::Corner(m.name.clone(), i as u8));
-                }
+    let all = screens(app);
+    let users = app.user_output_names();
+    for m in all.iter().filter(|m| users.contains(&m.name)) {
+        for i in 0..4 {
+            if mode(cfg.get(i)).is_some() && free(m, i, &all) {
+                want.push(Role::Corner(m.name.clone(), i as u8));
             }
         }
     }
@@ -143,6 +163,9 @@ fn cancel(app: &mut App) {
 
 /// A fullscreen window on the output's visible workspace.
 fn fullscreen_on(app: &App, output: &str) -> bool {
+    if crate::wmc::on(app) {
+        return crate::wmc::fullscreen_on(&app.core.wm, output);
+    }
     let Some(h) = &app.core.hypr else { return false };
     let Some(ws) = h.model.monitors.iter().find(|m| m.name == output).map(|m| m.active_workspace.id) else { return false };
     h.clients().is_ok_and(|cs| cs.iter().any(|c| c.workspace.id == ws && c.fullscreen > 0))
@@ -181,12 +204,14 @@ pub fn state(app: &App) -> serde_json::Value {
 mod tests {
     use super::*;
 
-    fn mon(name: &str, x: i64, y: i64, w: i64, h: i64, scale: f64) -> hypr::Monitor {
-        serde_json::from_value(serde_json::json!({
-            "id": 0, "name": name, "x": x, "y": y, "width": w, "height": h, "scale": scale,
-            "activeWorkspace": { "id": 1, "name": "1" }, "focused": false
-        }))
-        .unwrap()
+    fn mon(name: &str, x: i64, y: i64, w: i64, h: i64, scale: f64) -> Screen {
+        Screen::of(
+            &serde_json::from_value(serde_json::json!({
+                "id": 0, "name": name, "x": x, "y": y, "width": w, "height": h, "scale": scale,
+                "activeWorkspace": { "id": 1, "name": "1" }, "focused": false
+            }))
+            .unwrap(),
+        )
     }
 
     #[test]

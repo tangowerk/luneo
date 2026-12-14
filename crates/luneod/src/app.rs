@@ -516,6 +516,17 @@ impl App {
         self.output_state.outputs().filter_map(|o| self.output_state.info(&o)?.name).collect()
     }
 
+    /// Each wl_output's name with its logical position and size (xdg-output), once known.
+    pub fn output_layout(&self) -> Vec<(String, (i32, i32), (i32, i32))> {
+        self.output_state
+            .outputs()
+            .filter_map(|o| {
+                let info = self.output_state.info(&o)?;
+                Some((info.name?, info.logical_position?, info.logical_size?))
+            })
+            .collect()
+    }
+
     /// Outputs the user looks at: without an agent's virtual test monitor (luneo draws nothing
     /// there), and without wl_outputs Hyprland doesn't list as a monitor (B-037: a stale
     /// `BLTEST` got backgrounds and pills). Before Hyprland's model knows any monitor, all count.
@@ -1808,7 +1819,12 @@ impl OutputHandler for App {
         crate::corners::sync(self);
         crate::system::outputs_changed(self);
     }
-    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
+        // luneo-wm moves outputs on a config reload ([[output]] position): corners follow.
+        if crate::wmc::on(self) {
+            crate::corners::sync(self);
+        }
+    }
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
         crate::background::sync(self);
         crate::corners::sync(self);

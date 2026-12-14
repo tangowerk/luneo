@@ -483,6 +483,15 @@ pub fn island_name(st: &State, ws: &str) -> String {
     ws.parse::<u32>().ok().and_then(|n| st.islands.iter().find(|i| i.id == n)).map_or_else(|| ws.to_string(), |i| i.name.clone())
 }
 
+/// A fullscreen window on the island `output` shows (its middle inside the output's camera).
+pub fn fullscreen_on(st: &State, output: &str) -> bool {
+    let Some(&(_, cx, cy, cw, ch)) = st.cameras.iter().find(|c| c.0 == output) else { return false };
+    st.windows.iter().filter(|w| w.fullscreen).any(|w| {
+        let (mx, my) = (w.place.0 + w.place.2 / 2, w.place.1 + w.place.3 / 2);
+        mx >= cx && mx < cx + cw && my >= cy && my < cy + ch
+    })
+}
+
 /// The output the user works on: Hyprland's focused monitor, luneo-wm's active output (its
 /// camera event, `App::output`).
 pub fn active_output(app: &App) -> Option<String> {
@@ -597,6 +606,16 @@ impl Dispatch2<Wm, App> for GlobalData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fullscreen_by_camera() {
+        let w = |id, x, fullscreen| Window { id, place: (x, 0, 800, 600), fullscreen, ..Default::default() };
+        let mut st = State { cameras: vec![("A".into(), 0, 0, 800, 600), ("B".into(), 2000, 0, 800, 600)], ..Default::default() };
+        st.windows = vec![w(1, 0, false), w(2, 2000, true)];
+        assert!(!fullscreen_on(&st, "A"));
+        assert!(fullscreen_on(&st, "B"));
+        assert!(!fullscreen_on(&st, "C"));
+    }
 
     #[test]
     fn island_names() {
