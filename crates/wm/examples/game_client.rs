@@ -3,9 +3,11 @@
 //! gets, one event per line on stdout.
 //!
 //!   cargo build --release -p luneo-wm --example game_client
-//!   game_client lock|confine|none [inhibit] [sub]
+//!   game_client lock|confine|none [inhibit] [sub] [on-sub] [oneshot]
 //!
-//! `sub`: a green 200x200 subsurface at (220, 100) over the window (games, video players).
+//! `sub`: a green 200x200 subsurface at (220, 100) over the window (games, video players);
+//! `on-sub`: the constraint goes on that subsurface; `oneshot`: a oneshot constraint (else
+//! persistent).
 
 use std::os::fd::AsFd;
 
@@ -268,13 +270,16 @@ fn main() {
     if let Some(r) = &s.relative {
         r.get_relative_pointer(&pointer, &qh, ());
     }
+    let has = |a: &str| std::env::args().any(|x| x == a);
+    let life = if has("oneshot") { Lifetime::Oneshot } else { Lifetime::Persistent };
+    let target = if has("on-sub") { s.sub.clone().expect("on-sub needs sub") } else { surface.clone() };
     if let Some(c) = &s.constraints {
         match mode.as_str() {
             "lock" => {
-                c.lock_pointer(&surface, &pointer, None, Lifetime::Persistent, &qh, ());
+                c.lock_pointer(&target, &pointer, None, life, &qh, ());
             }
             "confine" => {
-                c.confine_pointer(&surface, &pointer, None, Lifetime::Persistent, &qh, ());
+                c.confine_pointer(&target, &pointer, None, life, &qh, ());
             }
             _ => {}
         }

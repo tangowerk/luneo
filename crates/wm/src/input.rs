@@ -415,6 +415,24 @@ pub fn pointer_to(wm: &mut Wm, screen: Point<f64, Logical>, time: u32) {
     crate::constraints::maybe_activate(wm);
 }
 
+/// A confined pointer moves to `global` with its focus kept on the confined surface (A-06): no
+/// enter/leave for what lies on top of it, so the constraint stays.
+pub fn pointer_to_held(wm: &mut Wm, global: Point<f64, Logical>, focus: Under, time: u32) {
+    let Some(output) = wm.output.clone() else { return };
+    let geo = wm.space.output_geometry(&output).unwrap_or_default();
+    let screen = global - geo.loc.to_f64();
+    let screen = Point::from((screen.x.clamp(0.0, geo.size.w as f64 - 1.0), screen.y.clamp(0.0, geo.size.h as f64 - 1.0)));
+    wm.pointer_screen = screen;
+    if wm.udev.is_some() {
+        // luneo-wm draws the cursor itself.
+        wm.schedule_redraw();
+    }
+    let pointer = wm.seat.get_pointer().expect("seat pointer");
+    let serial = SERIAL_COUNTER.next_serial();
+    pointer.motion(wm, Some(focus), &MotionEvent { location: screen + geo.loc.to_f64(), serial, time });
+    pointer.frame(wm);
+}
+
 pub fn pointer_button(wm: &mut Wm, button: u32, state: ButtonState, time: u32) {
     if wm.lock.locked {
         let pointer = wm.seat.get_pointer().expect("seat pointer");
@@ -534,7 +552,7 @@ mod tests {
     use super::*;
 
     fn bind(id: u32, mods: u32, keysym: u32, keycode: u32, locked: bool) -> (usize, Bind) {
-        (0, Bind { id, mods, keysym, keycode, locked, always: false })
+        (0, Bind { id, mods, keysym, keycode, locked, always: false, lock: false })
     }
 
     #[test]

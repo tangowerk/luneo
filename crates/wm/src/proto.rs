@@ -34,12 +34,17 @@ pub struct Bind {
     pub locked: bool,
     /// Runs while the focused window inhibits shortcuts (set_bind_flags, luneod's binds only).
     pub always: bool,
+    /// Locks the session (set_bind_flags, luneod's binds only): with `always`, shortcut
+    /// inhibitors are honoured (constraints.rs).
+    pub lock: bool,
 }
 
 /// set_bind_flags: the binding works while locked.
 pub const BIND_LOCKED: u32 = 1;
 /// set_bind_flags: the binding works while shortcuts are inhibited (lock, rescue keys).
 pub const BIND_ALWAYS: u32 = 2;
+/// set_bind_flags: the binding locks the session.
+pub const BIND_LOCK: u32 = 4;
 
 pub const MOD_SHIFT: u32 = 1;
 pub const MOD_CTRL: u32 = 4;
@@ -254,9 +259,9 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                     // One id space for key and pointer bindings: an id changing kind leaves the other.
                     c.buttons.retain(|b| b.id != id);
                     let old = c.binds.iter().find(|b| b.id == id);
-                    let (locked, always) = old.map_or((false, false), |b| (b.locked, b.always));
+                    let (locked, always, lock) = old.map_or((false, false, false), |b| (b.locked, b.always, b.lock));
                     c.binds.retain(|b| b.id != id);
-                    c.binds.push(Bind { id, mods, keysym, keycode, locked, always });
+                    c.binds.push(Bind { id, mods, keysym, keycode, locked, always, lock });
                 }
             }
             R::NameIsland { island, name } => {
@@ -299,9 +304,10 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                     if let Some(b) = c.binds.iter_mut().find(|b| b.id == id) {
                         b.locked = luneod && flags & BIND_LOCKED != 0;
                         b.always = luneod && flags & BIND_ALWAYS != 0;
+                        b.lock = luneod && flags & BIND_LOCK != 0;
                     }
                 }
-                // The first `always` flag lets inhibitors become active (constraints.rs).
+                // A lock+always binding lets inhibitors become active (constraints.rs).
                 crate::constraints::update(wm);
             }
             R::ExpectLocker { pid } => {
@@ -315,6 +321,8 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                     c.binds.retain(|b| b.id != id);
                     c.buttons.retain(|b| b.id != id);
                 }
+                // Unbinding the lock key ends inhibition (constraints.rs).
+                crate::constraints::update(wm);
             }
         }
     }

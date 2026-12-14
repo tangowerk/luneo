@@ -136,25 +136,25 @@ scrolling (touchpads, trackpoints), not wheels, whose notches (v120) stay whole.
 
 - pointer-constraints v1 (lock, confine) and relative-pointer v1: a constraint holds only for the
   surface whose window has the keyboard and the pointer (inside the constraint's region). It is
-  looked up on the root surface of the pointer's focus, so a subsurface (a game's render
-  surface, video) counts as its window. It is
+  looked up on the pointer's focus surface first (a subsurface can hold one), then on its root
+  surface, so a subsurface of a window with a constraint counts as that window. It is
   released when the keyboard moves on, the session locks, the map opens or the pointer leaves the
   surface (Smithay); a persistent one takes hold again on the next motion over it. Locked: mouse
   and touchpad motion only produce relative events (accelerated and unaccelerated deltas from
-  libinput); confined: the target is clamped to the constraint surface's own size (other surfaces
-  on top of it, e.g. subsurfaces, are no walls); a step that leaves the region moves along one
-  axis or not at all. Crossing from the surface onto its subsurface sends
-  `unconfined`/`confined` once (Smithay releases on every leave of the surface; luneo-wm re-arms
-  it). A cursor
+  libinput); confined: the target is clamped to the constraint surface's own size (a root
+  without a buffer size: its window geometry; unknown: the pointer moves freely), and the pointer
+  focus stays on that surface while it moves, so subsurfaces or windows on top are no walls and
+  get no enter/leave (a leave would release the constraint and end a oneshot one); a step that
+  leaves the region moves along one axis or not at all. A cursor
   position hint moves the real pointer there while locked (it appears where the game's was).
   Absolute motion (tablets, luneod's virtual pointer `motion_absolute`) is not held. The virtual
   pointer's relative motion is (`luneo-wm msg rel DX DY [N]`). Lid: `SwitchToggle(Lid)` is only
   logged; luneod reads logind's LidClosed.
 - keyboard-shortcuts-inhibit v1: an inhibitor is active while its surface's window has the
-  keyboard (granted without asking; none while locked or with the map open), and only once
-  luneod has flagged at least one binding `always` (`set_bind_flags` bit 2): before that luneo-wm
-  can't tell the lock key from other binds, so an older luneod (or none) means no inhibitor ever
-  becomes active. While one is active, luneo-wm's rescue keys (Ctrl+Alt+Return terminal,
+  keyboard (granted without asking; none while locked or with the map open), and only while
+  luneod has a binding flagged `lock` and `always` (`set_bind_flags` bits 4 and 2): without one
+  (an older luneod, none, the lock key unbound or rebound under a new id) luneo-wm can't be sure
+  the lock key passes, so no inhibitor becomes active. While one is active, luneo-wm's rescue keys (Ctrl+Alt+Return terminal,
   Super+Shift+Escape quit) and luneod's bindings flagged `always` or `locked` run (lock, the agent
   kill switch, volume/brightness/media keys); luneo-wm's other keys and luneod's other binds go to
   the window. VT switching always works. A click on another window ends it (pointer bindings are not inhibited).
