@@ -386,8 +386,7 @@ On luneo-wm the monitor list comes from luneo-wm, not from Hyprland's `j/monitor
   off ask "Keep?" for 15 s as on Hyprland. luneo-wm reloads the file itself.
 - Not on luneo-wm (rows not shown): rotation, bit depth, mirroring (also not in the palette),
   colour management/HDR, reserved areas.
-- Setup without Hyprland: the panel no longer says "Hyprland is not reachable" for every page;
-  pages made of Hyprland options say they aren't used on luneo-wm.
+- Monitors is one of the Setup pages that work on luneo-wm (D-04 marks the Hyprland-only ones).
 
 ### Docked lid (`crates/luneod/src/lid.rs`)
 
@@ -406,7 +405,10 @@ at start) and acts on luneo-wm only (Hyprland keeps its switch bind and `desktop
   is checked again on unlock. Turning the panel back on is allowed while locked.
 - logind's own `HandleLidSwitchDocked` (default `ignore`) keeps the docked laptop awake; luneo
   doesn't change it.
-- introspect `.lid`: `known`, `closed`, `raw`, `off` (the output luneod turned off), `source`.
+- `off` counts only once luneo-wm reports the panel off (v6 `output`, enabled 0); until then it is
+  `asked`. Without that report within 2 s luneod logs a warning; opening the lid still sends the
+  "on" (harmless if it never went off).
+- introspect `.lid`: `known`, `closed`, `raw`, `off` (confirmed off by luneod), `asked`, `source`.
 - Test switch (debug build in a test guest only): `LUNEO_TEST_LID_FILE=<file>` replaces logind;
   the file says `closed` or `open`, optionally followed by the output that plays the laptop
   panel (`closed LUNEO-1`). A test guest ignores logind's lid (the host's). Release binaries
