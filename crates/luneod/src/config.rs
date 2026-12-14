@@ -1345,7 +1345,10 @@ fn restore_slot(doc: &mut DocumentMut, parts: &[&str], value: &Json, slot: &Json
     let (name, parent_path) = path.split_last()?;
     let (key, item) = frag.as_table().get_key_value(name)?;
     let (key, item) = (key.clone(), item.clone());
-    if item_at(&item, &parts[path.len()..]).and_then(item_json).as_ref() != Some(value) {
+    // The entry must hold the value and nothing else (the pruned tables only the way to it): a
+    // slot changes where and how the value is written, never what the file says.
+    let want = parts[path.len()..].iter().rev().fold(value.clone(), |v, k| serde_json::json!({ *k: v }));
+    if item_json(&item).as_ref() != Some(&want) {
         return None;
     }
     let mut own: Vec<(Vec<String>, usize)> = Vec::new();
@@ -1754,6 +1757,10 @@ mod tests {
         let t = edit_slot(&t, "t", Some(&e.old.unwrap()), Some(&e.slot.unwrap())).unwrap().text;
         assert_eq!(t, format!("{text}\n[c]\nk = 5\n"));
         unset_undo(text, "a");
+        // A slot whose entry holds more than the value (made by hand) is a plain edit.
+        let forged = serde_json::json!({ "path": ["osd"], "index": 0, "toml": "[osd]\nx = 1\nevil = 2\n", "positions": [] });
+        let t = edit_slot("", "osd.x", Some(&Json::from(1)), Some(&forged)).unwrap().text;
+        assert_eq!(t, "[osd]\nx = 1\n");
         // A slot for another key is ignored.
         let t = edit_slot("", "osd.z", Some(&old), Some(&slot)).unwrap().text;
         assert_eq!(t, "[osd]\nz = 1\n");
