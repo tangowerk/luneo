@@ -208,6 +208,40 @@ while kitty has the keyboard → urgent, focus stays; focus clears urgent. Grid 
 maximize and a GTK title double-click fill 1590×890 (gaps 5), double-click again restores;
 islands layout ignores it; leaving the grid or floating clears it.
 
+### Minimize, floating geometry, pointer, frame timing (A-10, luneo_wm_v1 v7)
+
+- `set_minimized(window, 0|1|2)`, and xdg_toplevel.set_minimized from the client: the window
+  leaves the layout and the space (`Isles::hide`): not drawn, no input, no frame callbacks, no
+  `window_place` while minimized. Its island keeps it (the `window` event still names the island)
+  and keeps its shape (the cell counts for the island's bounds, as a floating window's home cell
+  does); an island with only minimized windows stays. Restored (0, `focus_window`,
+  `focus_window_quiet`, a valid xdg-activation, the map landing on it) it takes its cell again, or
+  the nearest free one when another window took it, or its floating place. The focus leaves a
+  minimized window as if it had closed. Floating, maximize and swap ignore minimized windows;
+  `move_window` moves one and it stays minimized there.
+- `window_flags(id, flags)` after every window event to v7 clients: 1 floating, 2 fullscreen,
+  4 maximized, 8 minimized.
+- `set_window_geometry(window, x, y, w, h)`: floating windows only (world coords as
+  `window_place`; w or h ≤ 0 keeps the size); a tiled or fullscreen window logs and ignores it.
+  A minimized floating window comes back at the new place.
+- `query_pointer()` → one `pointer(output, x, y, world_x, world_y)` + done to the asking client:
+  x, y in the screen layout (as `luneo-wm msg pointer`), world as input sees it (map: the map's
+  camera). No stream.
+- `focus_window_quiet(window)`: as focus_window, but not the person's move (xdg-activation tokens
+  stay good) and the camera stays when an output shows the whole window at rest.
+- wp_presentation (clock CLOCK_MONOTONIC): feedback of the surfaces (windows, popups, layer
+  surfaces) the frame drew, by Smithay's render element states (look.rs's rounded-corner element
+  stands in for its surface: `look::drawn_as`). DRM: answered at the vblank with its time and
+  sequence, Vsync | HwClock | HwCompletion (+ ZeroCopy when scanned out), refresh fixed or
+  variable (VRR on). Nested: at submit, no flags. Surfaces a frame didn't draw keep their feedback
+  until the next commit discards it. World surfaces and lock surfaces get none.
+- wp_tearing_control_v1: accepted, the hint is stored per surface (`present::TearingHint`) but not
+  used: Smithay 0.7's DrmCompositor has no async page flips.
+- wp_cursor_shape_v1: Smithay's; the named cursor goes the usual way (host cursor nested, the
+  XCursor theme on DRM). GTK 4.24 uses it (no cursor surfaces any more).
+- Test client `crates/wm/examples/timing_client.rs`: N frames with feedback (JSON lines),
+  `--minimize-at K`, `--shape NAME` on pointer enter, tearing hint async.
+
 ### `[look]`
 
 - `gap` / `gap_out`: grid islands only (tiles, `isles.rs` `Gaps`): `gap` between two tiles,
