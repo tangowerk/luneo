@@ -186,6 +186,8 @@ pub struct Wm {
     pub keycap: Option<crate::keycap::Capture>,
     /// Desktop zoom (set_zoom v9, A-12, zoom.rs).
     pub zoom: crate::zoom::Zoom,
+    /// Virtual outputs for test desktops (luneo_wm_v1 v10, A-13).
+    pub vouts: crate::vout::VOuts,
     /// A focus_window_quiet runs (A-10): no flight to a window an output shows already.
     pub quiet_focus: bool,
     /// Counts minimizes (A-10, `Win::minimized_at`).
@@ -248,6 +250,7 @@ impl Wm {
             held_binds: Vec::new(),
             keycap: None,
             zoom: Default::default(),
+            vouts: Default::default(),
             drag: None,
             held: None,
             test_mods: 0,
@@ -416,6 +419,9 @@ impl CompositorHandler for Wm {
             // Minimized windows commit too (A-10): `wins`, not the space.
             if let Some(w) = self.wins.iter().find(|w| w.window.toplevel().is_some_and(|t| *t.wl_surface() == root)) {
                 w.window.on_commit();
+            } else {
+                // A window on a virtual output (A-13).
+                crate::vout::committed(self, &root);
             }
         }
         if self.lock.is_lock_surface(surface) {
@@ -449,6 +455,10 @@ impl Wm {
         // be maximized before it commits already got one). An X window waits (≤ 300 ms, with its
         // initial configure) until the X server named its app's pid (xpid.rs): luneod's first
         // window event routes it by that pid.
+        // A virtual output takes windows with its app_id before anything else (A-13).
+        if self.win_by_window(&window).is_some_and(|w| !w.placed) && crate::vout::claim(self, &window) {
+            return;
+        }
         match self.win_by_window(&window).filter(|w| !w.placed).map(|w| w.id) {
             Some(id) if crate::xpid::hold(self, id) => return,
             Some(id) => self.first_place(id),
@@ -640,6 +650,9 @@ impl XdgShellHandler for Wm {
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        if crate::vout::destroyed(self, &surface) {
+            return;
+        }
         let Some(pos) = self.wins.iter().position(|w| w.window.toplevel() == Some(&surface)) else { return };
         // Its last picture fades out where it was (W8).
         let window = self.wins[pos].window.clone();
@@ -1048,7 +1061,8 @@ impl Wm {
     /// Tells a surface the output's scale (fractional and integer preferred scale): clients such
     /// as luneod size their buffers only once they know it.
     pub fn send_scale(&self, surface: &WlSurface) {
-        let Some(output) = crate::screens::output_for_surface(self, surface) else { return };
+        let output = crate::vout::output_of_surface(self, surface).or_else(|| crate::screens::output_for_surface(self, surface));
+        let Some(output) = output else { return };
         let scale = output.current_scale();
         with_states(surface, |states| {
             smithay::wayland::fractional_scale::with_fractional_scale(states, |fs| {

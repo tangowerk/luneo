@@ -83,7 +83,7 @@ impl Proto {
         D: GlobalDispatch<LuneoWmV1, ()> + Dispatch<LuneoWmV1, ()> + 'static,
     {
         // Open to every client for now (tests use luneo-wm msg); limited to luneod with W5.
-        Proto { global: dh.create_global::<D, LuneoWmV1, ()>(9, ()), clients: Vec::new(), scheduled: false }
+        Proto { global: dh.create_global::<D, LuneoWmV1, ()>(10, ()), clients: Vec::new(), scheduled: false }
     }
 }
 
@@ -481,8 +481,16 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                     eprintln!("luneo-wm: set_zoom from a client that isn't luneod: ignored");
                 }
             }
-            // v10 (A-13): not yet (the global offers v9).
-            R::CreateVirtualOutput { .. } | R::RemoveVirtualOutput { .. } => {}
+            // v10 (A-13): luneod's only (test monitors), any client in a debug test guest.
+            R::CreateVirtualOutput { .. } | R::RemoveVirtualOutput { .. }
+                if !(wm.proto.clients.iter().any(|c| c.res == *resource && c.luneod) || crate::privileged::vout_any()) =>
+            {
+                eprintln!("luneo-wm: a virtual output request from a client that isn't luneod: ignored");
+            }
+            R::CreateVirtualOutput { name, width, height, scale, app_id } => {
+                crate::vout::create(wm, resource.id(), &name, width, height, scale, &app_id);
+            }
+            R::RemoveVirtualOutput { name } => crate::vout::remove(wm, &resource.id(), &name),
             R::Unbind { id } => {
                 if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {
                     c.binds.retain(|b| b.id != id);
@@ -516,6 +524,7 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
         wm.held_binds.retain(|h| h.res.id() != resource.id());
         crate::keycap::cancel(wm, resource);
         crate::outputs::client_gone(wm, &resource.id());
+        crate::vout::client_gone(wm, &resource.id());
         // luneod gone: no rescue keys known, inhibitors end (constraints.rs).
         crate::constraints::update(wm);
     }

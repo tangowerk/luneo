@@ -61,6 +61,11 @@ const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
   focus-quiet ID        focus as an agent (no flight when on screen, tokens stay good)
                         (minimize, geometry, where, focus-quiet: luneod's only, or any client in a
                         debug test guest with its windows switch, scripts/wm-guest.sh)
+  virtual-output NAME WxH [--scale S] [--app-id A] [--ready FILE]
+                        an output nobody sees (NAME: LUNEO-TEST-…), windows with app_id A on it;
+                        held until this client ends (kill it to remove the output); --ready
+                        writes NAME to FILE once it exists (luneod's only, or any client in a debug
+                        test guest with LUNEO_WM_VOUT_ANY=1)
   capture [--key 'SUPER + 1'] [--cancel MS]  wait for the next key combination (capture_next_key):
                         print it as JSON (keysym 0: none came in 10 s, or a lock); --key sends it
                         as `key` does, --cancel MS ends the capture after MS ms (luneod's only, or
@@ -116,6 +121,8 @@ struct State {
     pointer: Option<String>,
     /// key_captured (v8): mods, keysym, code.
     captured: Option<(u32, u32, u32)>,
+    /// wl_outputs (v4: with their name): registry name, proxy, output name.
+    wl_outputs: Vec<(u32, wl_output::WlOutput, String)>,
 }
 
 fn esc(s: &str) -> String {
@@ -206,9 +213,17 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
         _: &Connection,
         qh: &QueueHandle<State>,
     ) {
+        if let wl_registry::Event::GlobalRemove { name } = event {
+            st.wl_outputs.retain(|o| o.0 != name);
+            return;
+        }
         if let wl_registry::Event::Global { name, interface, version } = event {
             match interface.as_str() {
-                "luneo_wm_v1" => st.wm = Some(registry.bind(name, version.min(9), qh, ())),
+                "luneo_wm_v1" => st.wm = Some(registry.bind(name, version.min(10), qh, ())),
+                "wl_output" if version >= 4 => {
+                    let o: wl_output::WlOutput = registry.bind(name, 4, qh, ());
+                    st.wl_outputs.push((name, o, String::new()));
+                }
                 "zwlr_virtual_pointer_manager_v1" => st.vptr_mgr = Some(registry.bind(name, version.min(2), qh, ())),
                 "wl_seat" if st.seat.is_none() => st.seat = Some(registry.bind(name, 1, qh, ())),
                 _ => {}
@@ -218,7 +233,15 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
 }
 
 delegate_noop!(State: ignore wl_seat::WlSeat);
-delegate_noop!(State: ignore wl_output::WlOutput);
+impl Dispatch<wl_output::WlOutput, ()> for State {
+    fn event(st: &mut State, o: &wl_output::WlOutput, event: wl_output::Event, _: &(), _: &Connection, _: &QueueHandle<State>) {
+        if let wl_output::Event::Name { name } = event {
+            if let Some(e) = st.wl_outputs.iter_mut().find(|e| e.1 == *o) {
+                e.2 = name;
+            }
+        }
+    }
+}
 delegate_noop!(State: ZwlrVirtualPointerManagerV1);
 delegate_noop!(State: ZwlrVirtualPointerV1);
 
@@ -522,6 +545,41 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
                     return Err("no key_captured within 12 s".into());
                 }
                 std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        "virtual-output" => {
+            if wm.version() < 10 {
+                return Err("luneo-wm offers luneo_wm_v1 < 10 (no create_virtual_output)".into());
+            }
+            let name = a(1).ok_or("missing name (LUNEO-TEST-…)")?.clone();
+            let size = a(2).ok_or("missing size WxH")?;
+            let (w, h) = size.split_once('x').ok_or("size: WxH")?;
+            let (w, h): (i32, i32) = (w.parse().map_err(|_| "bad width")?, h.parse().map_err(|_| "bad height")?);
+            let (mut scale, mut app_id, mut ready) = (1.0f64, String::new(), None);
+            let mut i = 3;
+            while let Some(arg) = a(i) {
+                match arg.as_str() {
+                    "--scale" => scale = num(a(i + 1))?,
+                    "--app-id" => app_id = a(i + 1).ok_or("missing app_id")?.clone(),
+                    "--ready" => ready = Some(a(i + 1).ok_or("missing file")?.clone()),
+                    other => return Err(format!("unknown argument {other}")),
+                }
+                i += 2;
+            }
+            wm.create_virtual_output(name.clone(), w, h, scale, app_id);
+            // The new wl_output global, then its name.
+            queue.roundtrip(&mut st).map_err(|e| e.to_string())?;
+            queue.roundtrip(&mut st).map_err(|e| e.to_string())?;
+            if !st.wl_outputs.iter().any(|o| o.2 == name) {
+                return Err(format!("no output {name} came (luneod's only, or a debug test guest with LUNEO_WM_VOUT_ANY=1; see luneo-wm's log)"));
+            }
+            println!("{{\"output\":{}}}", esc(&name));
+            if let Some(f) = ready {
+                std::fs::write(&f, format!("{name}\n")).map_err(|e| format!("{f}: {e}"))?;
+            }
+            // The output lasts while this client is connected: hold it until killed or luneo-wm ends.
+            loop {
+                queue.blocking_dispatch(&mut st).map_err(|e| e.to_string())?;
             }
         }
         "pointer" | "click" | "drag" | "scroll" | "rel" => {

@@ -291,6 +291,19 @@ pub fn zoom_any() -> bool {
     false
 }
 
+/// `LUNEO_WM_VOUT_ANY=1`: create/remove_virtual_output (luneo_wm_v1 v10, A-13) for every client
+/// (`luneo-wm msg virtual-output`: a luneo-wm guest hosting another one), in a debug test guest only.
+#[cfg(debug_assertions)]
+pub fn vout_any() -> bool {
+    static ANY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ANY.get_or_init(|| test_switch("LUNEO_WM_VOUT_ANY"))
+}
+
+#[cfg(not(debug_assertions))]
+pub fn vout_any() -> bool {
+    false
+}
+
 /// `LUNEO_WM_VKBD_ANY=1`: the virtual keyboard and pointer for every client (wtype, `luneo-wm
 /// msg pointer`), in a debug test guest only.
 #[cfg(debug_assertions)]

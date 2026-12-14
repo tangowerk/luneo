@@ -40,6 +40,7 @@ mod toplevels;
 mod udev;
 mod vkbd;
 mod vptr;
+mod vout;
 mod world;
 mod worldsurf;
 mod zoom;

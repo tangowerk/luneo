@@ -434,12 +434,14 @@ pub fn output_resized(wm: &mut Wm, output: &Output) {
 
 /// Tells clients (wl_output geometry, xdg_output) where each output sits in the screen layout.
 pub fn advertise(wm: &Wm) {
-    let (rects, _) = layout(wm);
+    let (rects, bbox) = layout(wm);
     for (s, r) in wm.screens.iter().zip(rects) {
         if s.output.current_location() != r.loc {
             s.output.change_current_state(None, None, None, Some(r.loc));
         }
     }
+    // Virtual outputs (A-13) right of all of them, out of the pointer's reach.
+    crate::vout::advertise(wm, bbox.loc.x + bbox.size.w);
 }
 
 /// Focus to the output left (-1) or right (+1) of the active one (luneo-wm's Super+Alt+arrows).

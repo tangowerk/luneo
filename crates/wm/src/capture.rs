@@ -122,7 +122,10 @@ fn may_capture(client: &Client, g: &Global) -> bool {
 fn geometry(wm: &Wm, src: &Src) -> Option<(smithay::output::Output, (i32, i32))> {
     match src {
         Src::Output(name) => {
-            let o = wm.screens.iter().find(|s| s.output.name() == *name)?.output.clone();
+            let o = match wm.screens.iter().find(|s| s.output.name() == *name) {
+                Some(s) => s.output.clone(),
+                None => crate::vout::by_name(wm, name)?,
+            };
             let mode = o.current_mode()?;
             let size = o.current_transform().transform_size(mode.size);
             Some((o, (size.w, size.h)))
@@ -148,6 +151,12 @@ pub fn capture_blocked(wm: &Wm) -> bool {
 
 /// What a frame of `src` shows, front to back, in the frame's physical coordinates.
 fn elements(wm: &mut Wm, renderer: &mut GlesRenderer, src: &Src, cursor: bool, fs_bg: Id) -> Vec<DrmElement> {
+    // A virtual output (A-13) shows test windows only, no screen of the person: also while locked.
+    if let Src::Output(name) = src
+        && let Some(o) = crate::vout::by_name(wm, name)
+    {
+        return crate::vout::elements(wm, renderer, &o);
+    }
     if capture_blocked(wm) {
         let Src::Output(name) = src else { return Vec::new() };
         let Some(o) = wm.screens.iter().find(|s| s.output.name() == *name).map(|s| s.output.clone()) else {

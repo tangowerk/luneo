@@ -1,0 +1,297 @@
+//! Virtual outputs (luneo_wm_v1 v10, A-13): headless outputs nobody sees, for test desktops on a
+//! luneo-wm host (a nested luneo-wm guest, later luneod's MCP test monitor), the role Hyprland's
+//! `output create headless` plays today.
+//!
+//! - A virtual output is a wl_output (with xdg_output) and nothing else: it is not in
+//!   `Wm::screens`, so no camera looks at it, the pointer never reaches it, it shows no island,
+//!   and output events (connectors) don't name it. Its wl_output position lies right of every
+//!   real output (`advertise`).
+//! - A new toplevel whose app_id is the output's claim leaves `Wm::wins` at its first commit and
+//!   lives here: maximized to the output's size, never focused, in no window event, not in the
+//!   space. Commits of its surfaces queue one frame tick (`FRAME` later): frame callbacks, then
+//!   pending captures. Nothing runs while nothing draws.
+//! - Nothing is rendered except for screen capture (capture.rs asks `elements`).
+//! - Removed (request, its client gone): its windows are asked to close and wait in `orphans`
+//!   until they do, never drawn anywhere: a test window can't land on the person's screen.
+//! - Layer surfaces on a virtual output are refused (new_layer_surface only takes `screens`).
+
+use std::time::Duration;
+
+use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
+use smithay::backend::renderer::element::AsRenderElements;
+use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::desktop::Window;
+use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
+use smithay::reexports::wayland_server::backend::{GlobalId, ObjectId};
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::utils::{Logical, Physical, Point, Transform};
+use smithay::wayland::compositor::with_states;
+use smithay::wayland::shell::xdg::XdgToplevelSurfaceData;
+
+use crate::state::Wm;
+
+/// Every virtual output's name starts with this (luneod leaves such outputs alone).
+pub const PREFIX: &str = "LUNEO-TEST-";
+/// At most this many at a time.
+const MAX: usize = 8;
+/// Frame ticks of a virtual output (60 Hz).
+const FRAME: Duration = Duration::from_micros(16_667);
+/// Gap between the real outputs and the virtual ones in the wl_output layout.
+const GAP: i32 = 2000;
+
+pub struct VOut {
+    pub output: Output,
+    global: Option<GlobalId>,
+    /// The luneo_wm_v1 object that created it.
+    owner: ObjectId,
+    /// New toplevels with this app_id go here (empty: none).
+    app_id: String,
+    pub windows: Vec<Window>,
+}
+
+#[derive(Default)]
+pub struct VOuts {
+    pub outs: Vec<VOut>,
+    /// Windows of removed virtual outputs, asked to close: never drawn.
+    orphans: Vec<Window>,
+    /// A frame tick is queued.
+    tick: bool,
+}
+
+/// Whether a create_virtual_output with these values may go ahead (`taken`: an output of that
+/// name exists).
+pub fn check(name: &str, width: i32, height: i32, count: usize, taken: bool) -> Result<(), String> {
+    if !name.starts_with(PREFIX) || name.len() == PREFIX.len() || name.len() > 64 {
+        return Err(format!("name {name:?} must start with {PREFIX} (at most 64 bytes)"));
+    }
+    if name.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(format!("name {name:?} has blanks or control characters"));
+    }
+    if !(64..=8192).contains(&width) || !(64..=8192).contains(&height) {
+        return Err(format!("size {width}x{height} out of 64..8192"));
+    }
+    if taken {
+        return Err(format!("an output {name} exists"));
+    }
+    if count >= MAX {
+        return Err(format!("{MAX} virtual outputs exist already"));
+    }
+    Ok(())
+}
+
+/// The scale a request asks for: 0 or less is 1, kept within 0.25..8.
+pub fn scale_of(fixed: f64) -> f64 {
+    if fixed <= 0.0 || !fixed.is_finite() { 1.0 } else { fixed.clamp(0.25, 8.0) }
+}
+
+/// create_virtual_output from `owner` (luneod, or any client in a debug test guest).
+pub fn create(wm: &mut Wm, owner: ObjectId, name: &str, width: i32, height: i32, scale: f64, app_id: &str) {
+    let taken = wm.screens.iter().any(|s| s.output.name() == name)
+        || wm.outputs.known.iter().any(|k| k.name == name)
+        || wm.vouts.outs.iter().any(|v| v.output.name() == name);
+    if let Err(e) = check(name, width, height, wm.vouts.outs.len(), taken) {
+        eprintln!("luneo-wm: create_virtual_output: {e}; ignored");
+        return;
+    }
+    let scale = scale_of(scale);
+    let output = Output::new(
+        name.into(),
+        PhysicalProperties { size: (0, 0).into(), subpixel: Subpixel::Unknown, make: "luneo".into(), model: "virtual".into() },
+    );
+    let mode = Mode { size: (width, height).into(), refresh: 60_000 };
+    output.change_current_state(Some(mode), Some(Transform::Normal), Some(Scale::Fractional(scale)), None);
+    output.set_preferred(mode);
+    let global = Some(output.create_global::<Wm>(&wm.dh));
+    eprintln!("luneo-wm: virtual output {name} {width}x{height} at scale {scale} (windows: app_id {app_id:?})");
+    wm.vouts.outs.push(VOut { output, global, owner, app_id: app_id.to_string(), windows: Vec::new() });
+    crate::screens::advertise(wm);
+}
+
+/// remove_virtual_output: only its creator may.
+pub fn remove(wm: &mut Wm, owner: &ObjectId, name: &str) {
+    match wm.vouts.outs.iter().position(|v| v.output.name() == name) {
+        Some(i) if wm.vouts.outs[i].owner == *owner => drop_at(wm, i),
+        Some(_) => eprintln!("luneo-wm: remove_virtual_output {name}: another client's; ignored"),
+        None => eprintln!("luneo-wm: remove_virtual_output: no virtual output {name:?}"),
+    }
+}
+
+/// The client (its luneo_wm_v1) went away: its virtual outputs go with it.
+pub fn client_gone(wm: &mut Wm, owner: &ObjectId) {
+    while let Some(i) = wm.vouts.outs.iter().position(|v| v.owner == *owner) {
+        drop_at(wm, i);
+    }
+}
+
+fn drop_at(wm: &mut Wm, i: usize) {
+    let mut v = wm.vouts.outs.remove(i);
+    eprintln!("luneo-wm: virtual output {} removed ({} window(s) asked to close)", v.output.name(), v.windows.len());
+    for w in v.windows.drain(..) {
+        if let Some(t) = w.toplevel() {
+            v.output.leave(t.wl_surface());
+            t.send_close();
+        }
+        wm.vouts.orphans.push(w);
+    }
+    if let Some(g) = v.global.take() {
+        wm.dh.remove_global::<Wm>(g);
+    }
+}
+
+/// A new toplevel's first commit (still in `wins`, not placed): when a virtual output claims its
+/// app_id it moves there and gets its configure. True when it was taken.
+pub fn claim(wm: &mut Wm, window: &Window) -> bool {
+    if wm.vouts.outs.iter().all(|v| v.app_id.is_empty()) {
+        return false;
+    }
+    let Some(toplevel) = window.toplevel().cloned() else { return false };
+    let app_id = with_states(toplevel.wl_surface(), |s| {
+        s.data_map.get::<XdgToplevelSurfaceData>().and_then(|d| d.lock().unwrap().app_id.clone())
+    })
+    .unwrap_or_default();
+    let Some(i) = wm.vouts.outs.iter().position(|v| !v.app_id.is_empty() && v.app_id == app_id) else { return false };
+    let Some(pos) = wm.wins.iter().position(|w| &w.window == window && !w.placed) else { return false };
+    let win = wm.wins.remove(pos);
+    wm.space.unmap_elem(&win.window);
+    let output = wm.vouts.outs[i].output.clone();
+    eprintln!("luneo-wm: window {} ({app_id:?}) goes to virtual output {}", win.id, output.name());
+    let (w, h) = crate::screens::size_of(&output);
+    toplevel.with_pending_state(|s| {
+        s.size = Some((w, h).into());
+        s.states.set(xdg_toplevel::State::Maximized);
+        for st in [
+            xdg_toplevel::State::TiledLeft,
+            xdg_toplevel::State::TiledRight,
+            xdg_toplevel::State::TiledTop,
+            xdg_toplevel::State::TiledBottom,
+        ] {
+            s.states.set(st);
+        }
+    });
+    toplevel.send_configure();
+    output.enter(toplevel.wl_surface());
+    wm.vouts.outs[i].windows.push(win.window);
+    wm.send_scale(toplevel.wl_surface());
+    true
+}
+
+/// The virtual output a window surface lives on.
+pub fn output_of_surface(wm: &Wm, surface: &WlSurface) -> Option<Output> {
+    wm.vouts
+        .outs
+        .iter()
+        .find(|v| v.windows.iter().any(|w| w.toplevel().is_some_and(|t| t.wl_surface() == surface)))
+        .map(|v| v.output.clone())
+}
+
+/// A commit of a root surface that isn't in `wins`: one of ours gets `on_commit` and a frame
+/// tick soon (an orphan only `on_commit`).
+pub fn committed(wm: &mut Wm, root: &WlSurface) {
+    let is = |w: &Window| w.toplevel().is_some_and(|t| t.wl_surface() == root);
+    if let Some(w) = wm.vouts.outs.iter().flat_map(|v| v.windows.iter()).find(|w| is(w)) {
+        w.on_commit();
+        tick_soon(wm);
+    } else if let Some(w) = wm.vouts.orphans.iter().find(|w| is(w)) {
+        w.on_commit();
+    }
+}
+
+/// A toplevel went away: true when it was one of ours (or an orphan).
+pub fn destroyed(wm: &mut Wm, surface: &smithay::wayland::shell::xdg::ToplevelSurface) -> bool {
+    let is = |w: &Window| w.toplevel() == Some(surface);
+    for v in &mut wm.vouts.outs {
+        if let Some(p) = v.windows.iter().position(is) {
+            v.windows.remove(p);
+            return true;
+        }
+    }
+    let before = wm.vouts.orphans.len();
+    wm.vouts.orphans.retain(|w| !is(w));
+    before != wm.vouts.orphans.len()
+}
+
+fn tick_soon(wm: &mut Wm) {
+    if wm.vouts.tick {
+        return;
+    }
+    wm.vouts.tick = true;
+    let r = wm.handle.insert_source(Timer::from_duration(FRAME), |_, _, wm| {
+        wm.vouts.tick = false;
+        let now = wm.start.elapsed();
+        for v in &wm.vouts.outs {
+            let o = &v.output;
+            for w in &v.windows {
+                w.send_frame(o, now, None, |_, _| Some(o.clone()));
+            }
+        }
+        // Captures waiting for a change of a virtual output get it now.
+        crate::capture::rendered(wm);
+        TimeoutAction::Drop
+    });
+    if r.is_err() {
+        wm.vouts.tick = false;
+    }
+}
+
+/// The virtual output of that name.
+pub fn by_name(wm: &Wm, name: &str) -> Option<Output> {
+    wm.vouts.outs.iter().find(|v| v.output.name() == name).map(|v| v.output.clone())
+}
+
+/// What a capture of virtual output `output` shows, front to back, in physical px of the output.
+pub fn elements(wm: &Wm, renderer: &mut GlesRenderer, output: &Output) -> Vec<crate::udev::DrmElement> {
+    let Some(v) = wm.vouts.outs.iter().find(|v| &v.output == output) else { return Vec::new() };
+    let scale = output.current_scale().fractional_scale();
+    let mut out = Vec::new();
+    for w in v.windows.iter().rev() {
+        let at: Point<i32, Physical> =
+            (Point::<f64, Logical>::default() - w.geometry().loc.to_f64()).to_physical(scale).to_i32_round();
+        out.extend(
+            w.render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(renderer, at, scale.into(), 1.0)
+                .into_iter()
+                .map(|e| crate::udev::DrmElement::from(crate::backend::MapElement::from(e))),
+        );
+    }
+    out
+}
+
+/// wl_output/xdg_output positions: side by side, `GAP` right of `right` (the real outputs' end).
+pub fn advertise(wm: &Wm, right: i32) {
+    let mut x = right + GAP;
+    for v in &wm.vouts.outs {
+        let loc = Point::from((x, 0));
+        if v.output.current_location() != loc {
+            v.output.change_current_state(None, None, None, Some(loc));
+        }
+        x += crate::screens::size_of(&v.output).0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn create_rules() {
+        assert!(check("LUNEO-TEST-wm-a", 1600, 900, 0, false).is_ok());
+        assert!(check("DP-2", 1600, 900, 0, false).is_err());
+        assert!(check("LUNEO-TEST-", 1600, 900, 0, false).is_err());
+        assert!(check("LUNEO-TEST-a b", 1600, 900, 0, false).is_err());
+        assert!(check(&format!("LUNEO-TEST-{}", "x".repeat(60)), 1600, 900, 0, false).is_err());
+        assert!(check("LUNEO-TEST-x", 63, 900, 0, false).is_err());
+        assert!(check("LUNEO-TEST-x", 1600, 8193, 0, false).is_err());
+        assert!(check("LUNEO-TEST-x", 1600, 900, 0, true).is_err());
+        assert!(check("LUNEO-TEST-x", 1600, 900, MAX, false).is_err());
+    }
+
+    #[test]
+    fn scales() {
+        assert_eq!(scale_of(0.0), 1.0);
+        assert_eq!(scale_of(-2.0), 1.0);
+        assert_eq!(scale_of(f64::NAN), 1.0);
+        assert_eq!(scale_of(1.5), 1.5);
+        assert_eq!(scale_of(100.0), 8.0);
+    }
+}
