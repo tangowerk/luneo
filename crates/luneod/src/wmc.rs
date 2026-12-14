@@ -71,6 +71,9 @@ pub struct Window {
     /// Hidden by luneo-wm (window_flags bit 8, v7): not drawn, not placed, no input; it keeps its
     /// island and comes back with set_minimized 0 or a focus.
     pub minimized: bool,
+    /// Routing found no pid yet (an X window whose pid came too late, A-11): routed once more
+    /// when a `window` event brings it.
+    pub pid_wait: bool,
 }
 
 #[derive(Default)]
@@ -314,9 +317,13 @@ pub fn placed_by_rule(rules: &[luneo_wmconf::WindowRule], app_id: &str, title: &
 /// A terminal goes to its project's island (an unnamed island it is alone on takes the name),
 /// any other window to the island of the window that started it, unless a window rule placed it.
 fn route(app: &mut App, id: u32) {
-    let st = &app.core.wm;
+    let st = &mut app.core.wm;
     let Some(wm) = st.wm.clone() else { return };
-    let Some(w) = st.windows.iter().find(|w| w.id == id).cloned() else { return };
+    let Some(w) = st.windows.iter_mut().find(|w| w.id == id) else { return };
+    // An X window whose pid luneo-wm couldn't learn in time: routed when it comes.
+    w.pid_wait = w.pid <= 0;
+    let w = w.clone();
+    let st = &app.core.wm;
     if w.island == 0 || w.pid <= 0 || placed_by_rule(&app.core.config.window_rule, &w.app_id, &w.title) {
         return;
     }
@@ -360,6 +367,17 @@ fn route(app: &mut App, id: u32) {
     } else {
         wm.move_window(id, proj);
     }
+}
+
+/// Sets a window's pid from a `window` event; true when routing waited for it (it ran while the
+/// pid was 0) and it came now: route once more, then never again for this window.
+fn pid_came(w: &mut Window, pid: i32) -> bool {
+    let came = w.pid <= 0 && pid > 0 && w.pid_wait;
+    w.pid = pid;
+    if came {
+        w.pid_wait = false;
+    }
+    came
 }
 
 /// Starts (`on`) or ends luneo-wm's key capture for Setup → Keys record mode (v8, A-11): the
@@ -528,11 +546,12 @@ impl Dispatch2<Wm, App> for GlobalData {
             ev::Event::IslandRemoved { id } => st.islands.retain(|i| i.id != id),
             ev::Event::Window { id, app_id, title, pid, island } => {
                 let new = !st.windows.iter().any(|w| w.id == id);
+                let mut reroute = false;
                 match st.windows.iter_mut().find(|w| w.id == id) {
                     Some(w) => {
                         w.app_id = app_id;
                         w.title = title;
-                        w.pid = pid;
+                        reroute = pid_came(w, pid);
                         w.island = island;
                     }
                     None => st.windows.push(Window { id, app_id, title, pid, island, ..Default::default() }),
@@ -543,6 +562,9 @@ impl Dispatch2<Wm, App> for GlobalData {
                     crate::winpill::changed(app);
                 } else {
                     crate::winpill::title_changed(app, &format!("0x{id:x}"));
+                }
+                if reroute {
+                    route(app, id);
                 }
             }
             ev::Event::WindowPlace { id, x, y, width, height } => {
@@ -662,6 +684,22 @@ impl Dispatch2<Wm, App> for GlobalData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_late_x11_pid_routes_once() {
+        let mut w = Window { id: 1, pid: 0, ..Default::default() };
+        // Before routing ran (inside the settle time) the pid just comes: the settle routes it.
+        assert!(!pid_came(&mut w, 0));
+        assert!(!pid_came(&mut w, 4242));
+        // Routing ran while the pid was 0: the first real pid routes again, once.
+        let mut w = Window { id: 1, pid: 0, pid_wait: true, ..Default::default() };
+        assert!(!pid_came(&mut w, 0), "still 0");
+        assert!(pid_came(&mut w, 4242));
+        assert_eq!(w.pid, 4242);
+        assert!(!pid_came(&mut w, 4242), "title change: no new routing");
+        assert!(!pid_came(&mut w, 0));
+        assert!(!pid_came(&mut w, 4243), "only once");
+    }
 
     #[test]
     fn own_focus_marks_a_flight_unless_already_focused() {
