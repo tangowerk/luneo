@@ -301,14 +301,14 @@ pub fn load_lookup(app: &mut App) {
     if app.core.wm.wm.is_some() {
         let all = crate::wmc::lookup_binds(app);
         let layout = app.keymap.as_deref().and_then(crate::keymap::Layout::compile);
-        app.ui.card.lookup = crate::lookup::from_binds(&crate::lookup::binds_json(&all), &[], layout.as_ref());
+        app.ui.card.lookup = crate::lookup::from_binds(&crate::lookup::binds_json(&all), &[], layout.as_ref(), true);
         return;
     }
     let Some(h) = app.core.hypr.as_ref().filter(|h| h.connected) else { return };
     match h.request("j/binds") {
         Ok(j) => {
             let layout = app.keymap.as_deref().and_then(crate::keymap::Layout::compile);
-            app.ui.card.lookup = crate::lookup::from_binds(&j, &[], layout.as_ref());
+            app.ui.card.lookup = crate::lookup::from_binds(&j, &[], layout.as_ref(), false);
         }
         Err(e) => eprintln!("luneod: lookup: {e}"),
     }

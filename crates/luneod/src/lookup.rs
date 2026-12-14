@@ -167,7 +167,7 @@ pub fn binds_json(binds: &[toml::Table]) -> String {
 
 /// Builds the groups from `j/binds` JSON (`focus`: descriptions of launch-or-focus binds;
 /// `layout` labels `code:N` keys, B-072).
-pub fn from_binds(json: &str, focus: &[String], layout: Option<&crate::keymap::Layout>) -> Vec<Group> {
+pub fn from_binds(json: &str, focus: &[String], layout: Option<&crate::keymap::Layout>, code_combo: bool) -> Vec<Group> {
     let mut binds: Vec<Bind> = serde_json::from_str(json).unwrap_or_default();
     // `code:N` binds report an empty key and their key code: name the key by the layout's
     // symbol (numbered ones like "Switch to workspace 3" are merged into one row below).
@@ -209,7 +209,9 @@ pub fn from_binds(json: &str, focus: &[String], layout: Option<&crate::keymap::L
         let runnable = !b.mouse && !b.key.starts_with("mouse") && !b.key.eq_ignore_ascii_case("super_l");
         let combo = runnable.then(|| {
             let mut c: Vec<&str> = MODS.iter().filter(|m| b.modmask & m.0 != 0).map(|m| m.2).collect();
-            c.push(&b.key);
+            let code = format!("code:{}", b.keycode);
+            // luneo-wm matches a `code:N` bind by its key code, not by the symbol's name.
+            c.push(if code_combo && b.keycode > 0 { &code } else { &b.key });
             c.join("+")
         });
         let g = group_of(&b.description, &b.key);
@@ -295,14 +297,14 @@ mod tests {
             {"modmask":64,"key":"","keycode":10,"description":"Switch to workspace 1","has_description":true},
             {"modmask":64,"key":"","keycode":11,"description":"Switch to workspace 2","has_description":true}]"#;
         let l = crate::keymap::tests::german();
-        let g = from_binds(json, &[], Some(&l));
+        let g = from_binds(json, &[], Some(&l), false);
         let rows: Vec<&Row> = g.iter().flat_map(|g| &g.rows).collect();
         let zoom = rows.iter().find(|r| r.name == "Zoom out").expect("zoom row");
         assert_eq!(zoom.keys, ["Super", "Ctrl", "ß"]);
         assert_eq!(zoom.combo.as_deref(), Some("super+ctrl+ssharp"));
         assert!(rows.iter().any(|r| r.name == "Switch to workspace 1–2"));
         // Without a layout the bind stays out (no key name to show).
-        assert!(!from_binds(json, &[], None).iter().flat_map(|g| &g.rows).any(|r| r.name == "Zoom out"));
+        assert!(!from_binds(json, &[], None, false).iter().flat_map(|g| &g.rows).any(|r| r.name == "Zoom out"));
     }
 
     #[test]
@@ -336,13 +338,15 @@ desc = "Bad mod"
             .iter()
             .filter_map(|v| v.as_table().cloned())
             .collect();
-        let g = from_binds(&binds_json(&list), &[], Some(&crate::keymap::tests::german()));
+        let g = from_binds(&binds_json(&list), &[], Some(&crate::keymap::tests::german()), true);
         let rows: Vec<&Row> = g.iter().flat_map(|g| &g.rows).collect();
         let t = rows.iter().find(|r| r.name == "Terminal").expect("terminal");
         assert_eq!(t.keys, ["Super", "Return"]);
         assert_eq!(t.combo.as_deref(), Some("super+RETURN"));
         assert!(rows.iter().any(|r| r.name == "Move window" && r.combo.is_none()));
-        assert_eq!(rows.iter().find(|r| r.name == "Zoom out").expect("zoom").keys, ["Super", "Ctrl", "ß"]);
+        let zoom = rows.iter().find(|r| r.name == "Zoom out").expect("zoom");
+        assert_eq!(zoom.keys, ["Super", "Ctrl", "ß"]);
+        assert_eq!(zoom.combo.as_deref(), Some("super+ctrl+code:20"));
         // No description, unknown modifier: not listed.
         assert!(!rows.iter().any(|r| r.name == "Bad mod" || r.keys.contains(&"K".to_string())));
     }
@@ -360,7 +364,7 @@ desc = "Bad mod"
 
     #[test]
     fn groups_merges_and_combos() {
-        let g = from_binds(BINDS, &["Obsidian".into()], None);
+        let g = from_binds(BINDS, &["Obsidian".into()], None, false);
         let apps = g.iter().find(|g| g.name == "Apps").unwrap();
         assert_eq!(apps.rows[0].keys, vec!["Super", "Return"]);
         assert_eq!(apps.rows[0].combo.as_deref(), Some("super+RETURN"));

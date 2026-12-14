@@ -266,12 +266,16 @@ fn classify(b: &toml::Table, luneo: &str, v2: bool) -> Option<Reg> {
     } else {
         return None;
     };
+    // Floating and fullscreen need luneo-wm v2 (run_bind ignores them otherwise).
+    if !v2 && matches!(cmd, Cmd::Float(_) | Cmd::Fullscreen(_)) {
+        return None;
+    }
     let (mods, sym, code) = parse_keys(keys)?;
     Some(Reg::Key { cmd, mods, sym, code })
 }
 
-/// The binds luneo-wm really registers, for the key lookup: a later bind on the same keys wins
-/// (as in luneo-wm), the order is kept. Empty without luneo-wm.
+/// The binds luneo-wm really registers, for the key lookup: the first bind on the same keys wins
+/// (luneo-wm runs the lowest id), the order is kept. Empty without luneo-wm.
 pub fn lookup_binds(app: &App) -> Vec<toml::Table> {
     let Some(wm) = app.core.wm.wm.as_ref() else { return Vec::new() };
     let Ok((all, _)) = crate::hyprconf::bind_lists(app) else { return Vec::new() };
@@ -284,7 +288,7 @@ pub fn lookup_binds(app: &App) -> Vec<toml::Table> {
     let regs: Vec<Option<_>> = all.iter().map(|b| classify(b, &luneo, v2).map(|r| ident(&r))).collect();
     all.iter()
         .enumerate()
-        .filter(|(i, _)| regs[*i].is_some_and(|id| !regs[i + 1..].contains(&Some(id))))
+        .filter(|(i, _)| regs[*i].is_some_and(|id| !regs[..*i].contains(&Some(id))))
         .map(|(_, b)| b.clone())
         .collect()
 }
@@ -294,7 +298,7 @@ pub fn lookup_binds(app: &App) -> Vec<toml::Table> {
 pub fn run_combo(app: &mut App, combo: &str) -> bool {
     let Some(want) = parse_keys(combo) else { return false };
     let Ok((all, _)) = crate::hyprconf::bind_lists(app) else { return false };
-    let id = all.iter().enumerate().rev().find_map(|(i, b)| {
+    let id = all.iter().enumerate().find_map(|(i, b)| {
         let id = i as u32 + 1;
         let keys = b.get("keys").and_then(toml::Value::as_str)?;
         (matches!(app.core.wm.binds.get(&id), Some(c) if !matches!(c, Cmd::Mouse)) && parse_keys(keys) == Some(want)).then_some(id)
@@ -324,7 +328,7 @@ fn sync_binds(app: &mut App) {
     let mut dropped = Vec::new();
     let v2 = wm.version() >= 2;
     for (i, b) in all.iter().enumerate() {
-        // A later bind on the same keys wins (as in Hyprland's config order).
+        // Ids follow the list order; luneo-wm runs the lowest id of a combination (input.rs client_bind).
         let id = i as u32 + 1;
         match classify(b, &luneo, v2) {
             None => {
