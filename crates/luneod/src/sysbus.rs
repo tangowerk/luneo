@@ -299,6 +299,8 @@ pub fn start(app: &mut App) {
     s.state = s.read_all();
     s.drain();
     s.dirty.set(false);
+    // A change signalled while starting is newer than the value read at start.
+    let initial_lid = s.lid.take().or(initial_lid);
     let res = app.handle().insert_source(Generic::new(Fd(fd), Interest::READ, Mode::Level), |_, _, app: &mut App| {
         let Some(s) = &mut app.core.sysbus else { return Ok(PostAction::Remove) };
         if s.conn.channel().read_write(Some(Duration::ZERO)).is_err() {
@@ -334,7 +336,12 @@ fn schedule(app: &mut App) {
         s.dirty.set(false);
         let new = s.read_all();
         s.drain();
+        // A lid change libdbus read during the calls above (the fd source won't see it again).
+        let lid = s.lid.take();
         let dirty_again = s.dirty.get();
+        if let Some(closed) = lid {
+            crate::lid::logind(app, closed);
+        }
         crate::network::radio_changed(app);
         crate::wired::check(app);
         if let Some(s) = &mut app.core.sysbus
