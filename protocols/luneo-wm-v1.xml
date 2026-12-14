@@ -301,7 +301,8 @@
         where it is and the view's top-left on the output is pointer × (1 − 1/factor), like
         Hyprland's cursor:zoom_factor with an attached camera, so the view follows the pointer and
         never leaves the output. Input is unchanged (what lies under the pointer is what the
-        pointer is on); the pointer itself keeps its size. name: the output (connector); empty:
+        pointer is on); the pointer grows with the picture
+        (around its hotspot) where luneo-wm draws it (on a nested luneo-wm the host draws it). name: the output (connector); empty:
         the output the pointer is on, moving with the pointer to another output. A named output
         whose pointer is elsewhere is scaled around the pointer's nearest point on it. The lock
         screen is never zoomed. Screen captures show the zoomed picture. Runtime only: forgotten
