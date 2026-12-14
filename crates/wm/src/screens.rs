@@ -589,6 +589,11 @@ pub fn send_frames(wm: &mut Wm, output: &Output) {
         if !seen && (elsewhere || !active) {
             continue;
         }
+        // Seen here and on another output too (two cameras on one island, a window across the
+        // edge): only one of them paces it.
+        if seen && bbox.is_some_and(|b| paced_elsewhere(wm, output, window, b)) {
+            continue;
+        }
         window.send_frame(output, now, throttle, |_, _| seen.then(|| output.clone()));
     }
     if fs.is_none() {
@@ -606,6 +611,46 @@ pub fn send_frames(wm: &mut Wm, output: &Output) {
     }
 }
 
+/// How strongly an output claims the frame callbacks of a window several outputs show; the
+/// greatest wins: an output that is on, then the faster refresh, then the active one, then the
+/// one added first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+struct FrameRank {
+    on: bool,
+    refresh: i32,
+    active: bool,
+    first: std::cmp::Reverse<usize>,
+}
+
+fn frame_rank(wm: &Wm, i: usize) -> FrameRank {
+    let o = &wm.screens[i].output;
+    FrameRank {
+        on: !wm.power.is_off(&o.name()),
+        refresh: o.current_mode().map_or(0, |m| m.refresh),
+        active: wm.output.as_ref() == Some(o),
+        first: std::cmp::Reverse(i),
+    }
+}
+
+/// Whether another output that shows `bbox` paces it instead of `here`. Callbacks from both
+/// would let the client draw on either one's beat (W8 probe: a window on an island both
+/// monitors showed took a third of its frames from eDP-1's 60 Hz and stuttered on DP-2).
+fn paced_elsewhere(wm: &Wm, here: &Output, window: &smithay::desktop::Window, bbox: Rectangle<i32, Logical>) -> bool {
+    let Some(me) = wm.screens.iter().position(|s| &s.output == here) else { return false };
+    let mine = frame_rank(wm, me);
+    // The active output shows every window in the map (or zoomed out), only the fullscreen one
+    // under a fullscreen window.
+    let all = wm.map.is_some() || wm.camera.view.zoom < 1.0;
+    let fs_other = wm.fullscreen_shown().is_some_and(|f| &f.window != window);
+    (0..wm.screens.len()).filter(|&i| i != me).any(|i| {
+        let o = &wm.screens[i].output;
+        let active = wm.output.as_ref() == Some(o);
+        let shows = (active && all)
+            || (!(active && fs_other) && wm.space.output_geometry(o).is_some_and(|g| g.overlaps(bbox)));
+        shows && frame_rank(wm, i) > mine
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -619,6 +664,18 @@ mod tests {
         let mode = Mode { size: (w, h).into(), refresh: 60_000 };
         o.change_current_state(Some(mode), Some(smithay::utils::Transform::Normal), Some(Scale::Fractional(scale)), None);
         o
+    }
+
+    #[test]
+    fn frame_rank_order() {
+        let r = |on, refresh, active, i| FrameRank { on, refresh, active, first: std::cmp::Reverse(i) };
+        // The faster output paces, active or not.
+        assert!(r(true, 120_000, false, 1) > r(true, 60_000, true, 0));
+        // An output that is off never does while another one is on.
+        assert!(r(true, 60_000, false, 1) > r(false, 120_000, true, 0));
+        // Same refresh: the active one, then the first.
+        assert!(r(true, 60_000, true, 1) > r(true, 60_000, false, 0));
+        assert!(r(true, 60_000, false, 0) > r(true, 60_000, false, 1));
     }
 
     #[test]

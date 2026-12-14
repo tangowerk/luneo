@@ -27,6 +27,11 @@ impl Power {
         dh.create_global::<Wm, ZwlrOutputPowerManagerV1, ()>(1, ());
         Power::default()
     }
+
+    /// Whether the output with this name is switched off.
+    pub fn is_off(&self, name: &str) -> bool {
+        self.off.iter().any(|n| n == name)
+    }
 }
 
 /// Input: every display that is off comes on.
