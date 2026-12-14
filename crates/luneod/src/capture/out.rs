@@ -67,8 +67,21 @@ pub fn shot_dir(app: &App) -> PathBuf {
     user_dir("XDG_PICTURES_DIR", "Pictures").join("Screenshots")
 }
 
+/// A guest keeps its screenshots and recordings out of the user's folders: under its own state
+/// dir (`$XDG_STATE_HOME/luneo-guest/Pictures` …). `[capture] *_dir` and explicit files still win.
+fn guest_dir(fallback: &str) -> Option<PathBuf> {
+    if !crate::guest() {
+        return None;
+    }
+    let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    Some(state.join("luneo-guest").join(fallback))
+}
+
 /// An XDG user directory (`XDG_PICTURES_DIR` …): environment, user-dirs.dirs, ~/`fallback`.
 pub fn user_dir(var: &str, fallback: &str) -> PathBuf {
+    if let Some(d) = guest_dir(fallback) {
+        return d;
+    }
     let home = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into()));
     if let Ok(p) = std::env::var(var) {
         return PathBuf::from(p);

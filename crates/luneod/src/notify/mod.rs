@@ -999,6 +999,11 @@ fn play(app: &mut App, req: &Request, critical: bool) {
 }
 
 pub fn play_file(app: &mut App, path: &Path) {
+    // A guest never plays on the user's speakers (LUNEO_GUEST_ALLOW=audio. for null sinks).
+    if let Err(e) = crate::guest_gate("audio.pipewire") {
+        eprintln!("luneod: sound: {e}");
+        return;
+    }
     let argv = vec!["pw-play".to_string(), path.to_string_lossy().into_owned()];
     if let Err(e) = crate::spawn::spawn(app, &argv, None) {
         eprintln!("luneod: sound: {e}");

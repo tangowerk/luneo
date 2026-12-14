@@ -557,6 +557,7 @@ pub fn exec(app: &App, cmd: &str) -> Result<(), String> {
 
 /// [`exec`] with the app's id for the scope name (desktop file id).
 pub fn exec_app(app: &App, cmd: &str, id: Option<&str>) -> Result<(), String> {
+    crate::spawn::guest_line_gate(std::iter::once(cmd))?;
     let cmd = &crate::spawn::scoped(cmd, id, app.core.config.desktop.app_scopes);
     if let Some(h) = &app.core.hypr
         && h.connected

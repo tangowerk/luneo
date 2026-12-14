@@ -594,6 +594,7 @@ pub(crate) fn capture(
     name: &str,
     mut on_pcm: impl FnMut(&[i16]) + 'static,
 ) -> Result<(pw::stream::StreamRc, pw::stream::StreamListener<()>), String> {
+    crate::guest_gate("dictate.mic")?;
     let audio = app.core.audio.as_ref().ok_or("no PipeWire connection")?;
     let e = |e: pw::Error| format!("pipewire: {e}");
     let props = properties! {

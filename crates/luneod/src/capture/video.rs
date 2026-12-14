@@ -87,10 +87,25 @@ pub fn cam_resized(frame: (f64, f64, f64, f64), r: [f32; 3], dy: f32) -> [f32; 3
     cam_moved(frame, r2, x + (w - w2) / 2.0, y + (h - h2) / 2.0)
 }
 
+/// A guest records its own picture only: the user's desktop sound (`audio.capture`), microphone
+/// (`dictate.mic`) and webcam (`capture.camera`) stay off unless LUNEO_GUEST_ALLOW lets them through.
+fn guest_inputs(mut a: AudioChoice) -> AudioChoice {
+    if crate::guest_gate("audio.capture").is_err() {
+        a.desktop = false;
+    }
+    if crate::guest_gate("dictate.mic").is_err() {
+        a.mic = false;
+    }
+    if crate::guest_gate("capture.camera").is_err() {
+        a.camera = false;
+    }
+    a
+}
+
 /// Whether a video device exists at all (the overlay offers W then; luneo-rec picks the camera).
 pub fn has_camera(app: &App) -> bool {
     let cfg = app.core.config.capture.webcam.trim();
-    if cfg.eq_ignore_ascii_case("off") {
+    if cfg.eq_ignore_ascii_case("off") || crate::guest_gate("capture.camera").is_err() {
         return false;
     }
     std::fs::read_dir("/dev").is_ok_and(|d| {
@@ -286,6 +301,7 @@ pub fn start(
     if running(app) {
         return Err("a recording is already running".into());
     }
+    let audio = guest_inputs(audio);
     let cfg = app.core.config.capture.clone();
     let path = match file {
         Some(f) => {
@@ -356,7 +372,7 @@ pub fn start(
     }
     // Webcam: offered to every person's recording (the pill switches it on later); agents' not.
     let webcam = cfg.webcam.trim();
-    if agent.is_none() && !webcam.eq_ignore_ascii_case("off") {
+    if agent.is_none() && !webcam.eq_ignore_ascii_case("off") && crate::guest_gate("capture.camera").is_ok() {
         let a = app.theme.accent;
         let r = audio.cam_rect;
         args.extend([
@@ -1126,6 +1142,10 @@ pub fn preview_want(app: &mut App, want: bool) {
         // Closing stdin ends it; its exit cleans up.
         app.cap.video.preview = None;
         cam_drop(app);
+        return;
+    }
+    if let Err(e) = crate::guest_gate("capture.camera") {
+        eprintln!("luneod: webcam preview: {e}");
         return;
     }
     let webcam = app.core.config.capture.webcam.trim().to_string();

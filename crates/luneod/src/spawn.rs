@@ -188,6 +188,57 @@ fn pidfd(pid: u32) -> Option<OwnedFd> {
     (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd as i32) })
 }
 
+/// Programs a guest never starts, wherever they appear in a command (`sh -c '… sudo …'`, a
+/// terminal wrapper, a full path): they act for the whole machine.
+const PRIVILEGED: [&str; 10] = ["pkexec", "sudo", "doas", "run0", "su", "shutdown", "reboot", "poweroff", "halt", "rtcwake"];
+/// systemctl / loginctl verbs that end or suspend the user's session or machine.
+const POWER_VERBS: [&str; 13] = [
+    "suspend",
+    "hibernate",
+    "hybrid-sleep",
+    "suspend-then-hibernate",
+    "poweroff",
+    "reboot",
+    "halt",
+    "kexec",
+    "soft-reboot",
+    "terminate-session",
+    "terminate-user",
+    "kill-session",
+    "lock-session",
+];
+
+/// The privileged program or power verb a command names, if any (heuristic: words split at
+/// blanks, quotes and shell operators, compared by basename).
+fn privileged<'a>(words: impl Iterator<Item = &'a str>) -> Option<String> {
+    let mut ctl = false;
+    for w in words.flat_map(|w| w.split(|c: char| c.is_whitespace() || "'\"`;|&()<>{}$".contains(c))) {
+        let base = w.rsplit('/').next().unwrap_or(w);
+        if PRIVILEGED.contains(&base) {
+            return Some(base.to_string());
+        }
+        if base == "systemctl" || base == "loginctl" {
+            ctl = true;
+        } else if ctl && POWER_VERBS.contains(&base) {
+            return Some(format!("{{systemctl|loginctl}} {base}"));
+        }
+    }
+    None
+}
+
+/// A guest refuses commands that run as root or end the user's session (`system.privileged`;
+/// LUNEO_GUEST_ALLOW applies). Everything else a guest starts runs unconfined as the user: the
+/// guest is a test bed for apps, not a sandbox.
+pub fn guest_line_gate<'a>(words: impl Iterator<Item = &'a str>) -> Result<(), String> {
+    if !crate::guest() {
+        return Ok(());
+    }
+    match privileged(words) {
+        Some(p) => crate::guest_gate("system.privileged").map_err(|e| format!("{e} ({p})")),
+        None => Ok(()),
+    }
+}
+
 /// [`spawn`] for a program that opens a window the user asked for (palette, binds, app launch):
 /// on luneo-wm it gets an xdg-activation token, so its window takes the focus.
 pub fn spawn_launch(app: &mut App, argv: &[String], on_exit: Option<OnExit>) -> Result<u32, String> {
@@ -204,9 +255,7 @@ pub fn spawn(app: &mut App, argv: &[String], on_exit: Option<OnExit>) -> Result<
 /// [`spawn`] with extra environment variables.
 pub fn spawn_env(app: &mut App, argv: &[String], env: &[(&str, &str)], on_exit: Option<OnExit>) -> Result<u32, String> {
     let (prog, args) = argv.split_first().ok_or("empty command")?;
-    if prog == "pkexec" {
-        crate::guest_gate("system.pkexec")?;
-    }
+    guest_line_gate(argv.iter().map(String::as_str))?;
     let mut cmd = command(prog);
     cmd.args(args).envs(env.iter().copied()).stdin(Stdio::null()).stdout(Stdio::null());
     // Children must not inherit our blocked signal mask (calloop Signals blocks SIGTERM …).
@@ -255,6 +304,18 @@ pub fn watch(app: &mut App, mut child: Child, on_exit: Option<OnExit>) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn privileged_commands_are_found_in_wrappers() {
+        let p = |line: &str| super::privileged(std::iter::once(line));
+        assert_eq!(p("pkexec /usr/lib/x"), Some("pkexec".into()));
+        assert_eq!(p("sh -c 'echo hi; /usr/bin/sudo -n true'"), Some("sudo".into()));
+        assert_eq!(p("kitty -e systemctl suspend"), Some("{systemctl|loginctl} suspend".into()));
+        assert_eq!(p("loginctl terminate-session self"), Some("{systemctl|loginctl} terminate-session".into()));
+        assert_eq!(super::privileged(["sh", "-c", "doas ls"].into_iter()), Some("doas".into()));
+        assert_eq!(p("kitty --title suspend-test"), None);
+        assert_eq!(p("systemctl --user status luneod"), None);
+        assert_eq!(p("foot --title sudoku"), None);
+    }
     use super::*;
     use std::process::Command;
 

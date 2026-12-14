@@ -379,6 +379,9 @@ fn exec(app: &mut App, client: u64, a: Args, reply: Reply) {
         return reply(app, Err("cmd missing".into()));
     };
     let cmd = super::expand_home(&cmd);
+    if let Err(e) = crate::spawn::guest_line_gate(std::iter::once(cmd.as_str())) {
+        return reply(app, Err(e));
+    }
     let cwd = match &a.cwd {
         Some(d) => {
             let d = PathBuf::from(super::expand_home(d));

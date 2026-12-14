@@ -864,8 +864,11 @@ pub fn list() -> Vec<ActionInfo> {
 /// the guest's own compositor, config, state, session bus and agents only. Every other action
 /// would reach the real system (audio, Bluetooth, network, drives, media and music, power and
 /// session, lock, brightness, the user's default apps and agent sessions …) and is refused in a
-/// guest before it runs, from every caller (CLI, binds, panel rows, palette AI, MCP, undo). A new
-/// action is refused in a guest until it is listed here.
+/// guest before it runs, from every caller (CLI, binds, panel rows, palette AI, MCP, undo), unless
+/// a guest test fake stands in ([`guest_fake`]). A new action is refused in a guest until it is
+/// listed here. Not a sandbox: programs a guest starts (app.run, app.launch, file.open, the
+/// panel's `>` line, MCP app:exec) run as the user without confinement; only commands naming
+/// pkexec/sudo/doas/su or a systemctl/loginctl power verb are refused (spawn::guest_line_gate).
 const GUEST_SAFE: &[&str] = &[
     // The guest's compositor: windows, workspaces, islands, monitors, zoom, keys.
     "desktop.zoom",
@@ -939,9 +942,34 @@ const GUEST_SAFE: &[&str] = &[
     "capture.pause",
 ];
 
-/// Whether a guest refuses action `name` (not guest-safe and not let through by LUNEO_GUEST_ALLOW).
+/// Whether a guest refuses action `name`: not guest-safe, no guest fake stands in for the real
+/// system ([`guest_fake`]) and not let through by LUNEO_GUEST_ALLOW.
 pub fn guest_refuses(name: &str) -> bool {
-    crate::guest() && !GUEST_SAFE.contains(&name) && !crate::guest_allowed(name)
+    crate::guest() && !GUEST_SAFE.contains(&name) && !guest_fake(name) && !crate::guest_allowed(name)
+}
+
+/// Refused actions a guest may run while its test fake replaces the real thing.
+fn guest_fake(name: &str) -> bool {
+    let set = |v: &str| std::env::var_os(v).is_some_and(|v| !v.is_empty());
+    match name {
+        // A debug luneo-lock on the guest's display (W6/W7 lock tests).
+        "lock" => set("LUNEO_LOCK_BIN"),
+        // The fake sleep (LUNEO_GUEST_SLEEP): lid and idle end in sleepask's fake, never logind.
+        "desktop.lid" | "idle.stay_awake" => crate::sleepask::is_fake(),
+        // The WAV file stands in for the microphone (dictate::capture refuses the real one anyway).
+        n if n.starts_with("dictate.") => set("LUNEO_DICTATE_FILE"),
+        // The guest's own Claude Code sessions (agents::dir reads only CLAUDE_CONFIG_DIR in a guest).
+        "session.answer" | "session.reply" | "session.interrupt" => own_claude_dir(),
+        _ => false,
+    }
+}
+
+/// CLAUDE_CONFIG_DIR is set and is not the user's ~/.claude.
+fn own_claude_dir() -> bool {
+    let Some(d) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()).map(std::path::PathBuf::from) else { return false };
+    let real = std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".claude"));
+    let canon = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    real.is_none_or(|r| canon(&d) != canon(&r))
 }
 
 fn guest_refusal(name: &str) -> Error {
