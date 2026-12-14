@@ -88,4 +88,157 @@ pub struct Client {
     /// Matches the ext-foreign-toplevel identifier.
     #[serde(rename(deserialize = "stableId"), default)]
     pub stable_id: String,
+    // Neutral meanings of `workspace`, `monitor` and `fullscreen` (not in Hyprland's JSON: the
+    // producer fills them, `Client::neutral` for Hyprland's list). Readers move over to these; the
+    // Hyprland-shaped fields above go once the last reader is gone.
+    /// Name of the output the window is on ("" when unknown or on no output).
+    #[serde(skip)]
+    pub output: String,
+    /// Where the window lives: workspace, island, floating over all islands, special workspace.
+    #[serde(skip)]
+    pub place: Place,
+    /// Fullscreen state (`fullscreen` is Hyprland's code).
+    #[serde(skip)]
+    pub full: Fullscreen,
+}
+
+impl Client {
+    /// Fills `output`, `place` and `full` from Hyprland's fields (`monitors`: its monitor list).
+    pub fn neutral(&mut self, monitors: &[Monitor]) {
+        self.output = monitors.iter().find(|m| m.id == self.monitor).map(|m| m.name.clone()).unwrap_or_default();
+        self.place = Place::of_workspace(&self.workspace);
+        self.full = Fullscreen::from_code(self.fullscreen);
+    }
+}
+
+/// Where a window lives.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Place {
+    /// Hyprland workspace id.
+    Workspace(i64),
+    /// luneo-wm island id.
+    Island(u32),
+    /// luneo-wm: not on an island, floats over the world.
+    Floating,
+    /// A special workspace (its full name, e.g. `special:minimized`).
+    Special(String),
+    #[default]
+    Unknown,
+}
+
+impl Place {
+    /// Hyprland's workspace reference: a negative id is a special workspace.
+    pub fn of_workspace(ws: &WsRef) -> Place {
+        if ws.id < 0 { Place::Special(ws.name.clone()) } else { Place::Workspace(ws.id) }
+    }
+
+    /// luneo-wm's island id (0: none, the window floats).
+    pub fn of_island(island: u32) -> Place {
+        if island == 0 { Place::Floating } else { Place::Island(island) }
+    }
+
+    /// The workspace or island id, `None` for floating, special and unknown.
+    pub fn id(&self) -> Option<i64> {
+        match self {
+            Place::Workspace(i) => Some(*i),
+            Place::Island(i) => Some(*i as i64),
+            _ => None,
+        }
+    }
+
+    pub fn is_special(&self) -> bool {
+        matches!(self, Place::Special(_))
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Fullscreen {
+    #[default]
+    Off,
+    Maximized,
+    Full,
+}
+
+impl Fullscreen {
+    /// Hyprland's code: 0 off, 1 maximized, anything else (2, 3) fullscreen.
+    pub fn from_code(code: i64) -> Fullscreen {
+        match code {
+            0 => Fullscreen::Off,
+            1 => Fullscreen::Maximized,
+            _ => Fullscreen::Full,
+        }
+    }
+
+    /// The code of Hyprland's `fullscreen` field (Full: 2).
+    pub fn code(self) -> i64 {
+        match self {
+            Fullscreen::Off => 0,
+            Fullscreen::Maximized => 1,
+            Fullscreen::Full => 2,
+        }
+    }
+
+    /// The name `window.set` uses.
+    pub fn name(self) -> &'static str {
+        match self {
+            Fullscreen::Off => "off",
+            Fullscreen::Maximized => "maximized",
+            Fullscreen::Full => "fullscreen",
+        }
+    }
+
+    /// Not off (maximized counts, as `fullscreen != 0` did).
+    pub fn on(self) -> bool {
+        self != Fullscreen::Off
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MONITORS: &str = r#"[{"id":0,"name":"DP-2","width":3440,"height":1440,"scale":1.0,"activeWorkspace":{"id":1,"name":"1"},"focused":true},
+        {"id":1,"name":"eDP-1","width":1920,"height":1200,"scale":1.5,"activeWorkspace":{"id":11,"name":"11"},"specialWorkspace":{"name":""},"focused":false}]"#;
+
+    fn client(json: &str, monitors: &[Monitor]) -> Client {
+        let mut c: Client = serde_json::from_str(json).unwrap();
+        c.neutral(monitors);
+        c
+    }
+
+    #[test]
+    fn hyprland_json_gets_neutral_fields() {
+        let mons: Vec<Monitor> = serde_json::from_str(MONITORS).unwrap();
+        let c = client(r#"{"address":"0x1","workspace":{"id":11,"name":"11"},"monitor":1,"fullscreen":2}"#, &mons);
+        assert_eq!((c.output.as_str(), c.place.clone(), c.full), ("eDP-1", Place::Workspace(11), Fullscreen::Full));
+        let c = client(r#"{"address":"0x2","workspace":{"id":1,"name":"1"},"monitor":0,"fullscreen":1}"#, &mons);
+        assert_eq!((c.output.as_str(), c.place.clone(), c.full), ("DP-2", Place::Workspace(1), Fullscreen::Maximized));
+        // Hyprland 0.57: a special workspace has no id; the name stays whole.
+        let c = client(r#"{"address":"0x3","workspace":{"name":"special:minimized"},"monitor":0}"#, &mons);
+        assert_eq!(c.place, Place::Special("special:minimized".into()));
+        assert_eq!(c.full, Fullscreen::Off);
+        // A monitor id the list doesn't know (-1: none) gives no output.
+        let c = client(r#"{"address":"0x4","workspace":{"id":-98,"name":"special:x"},"monitor":-1}"#, &mons);
+        assert_eq!((c.output.as_str(), c.place.is_special()), ("", true));
+    }
+
+    #[test]
+    fn fullscreen_codes_round_trip() {
+        for (code, f) in [(0, Fullscreen::Off), (1, Fullscreen::Maximized), (2, Fullscreen::Full), (3, Fullscreen::Full)] {
+            assert_eq!(Fullscreen::from_code(code), f);
+            assert_eq!(f.on(), code != 0);
+        }
+        for f in [Fullscreen::Off, Fullscreen::Maximized, Fullscreen::Full] {
+            assert_eq!(Fullscreen::from_code(f.code()), f);
+        }
+        assert_eq!(Fullscreen::from_code(3).name(), "fullscreen");
+    }
+
+    #[test]
+    fn luneo_wm_places() {
+        assert_eq!(Place::of_island(0), Place::Floating);
+        assert_eq!(Place::of_island(4), Place::Island(4));
+        assert_eq!(Place::of_island(4).id(), Some(4));
+        assert_eq!(Place::Floating.id(), None);
+    }
 }

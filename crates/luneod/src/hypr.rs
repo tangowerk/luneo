@@ -116,7 +116,11 @@ impl Hypr {
 
     /// All windows (queried, not kept in the model).
     pub fn clients(&self) -> Result<Vec<Client>, String> {
-        self.query("clients")
+        let mut v: Vec<Client> = self.query("clients")?;
+        for c in &mut v {
+            c.neutral(&self.model.monitors);
+        }
+        Ok(v)
     }
 
     pub fn active_workspace(&self) -> Option<i64> {

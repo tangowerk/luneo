@@ -1450,6 +1450,9 @@ mod tests {
             fullscreen: 0,
             monitor: mon,
             stable_id: String::new(),
+            output: String::new(),
+            place: Default::default(),
+            full: Default::default(),
         }
     }
 

@@ -427,6 +427,11 @@ pub fn recent_window(st: &State, matches: impl Fn(&str) -> bool) -> Option<&Wind
     st.windows.iter().filter(|w| matches(&w.app_id)).min_by_key(|w| rank(w.id))
 }
 
+/// luneo-wm's fullscreen flags as the neutral state (the client list never carried "maximized").
+pub(crate) fn fullscreen_of(w: &Window) -> crate::wintypes::Fullscreen {
+    if w.fullscreen { crate::wintypes::Fullscreen::Full } else { crate::wintypes::Fullscreen::Off }
+}
+
 /// luneo-wm's windows in the shape of Hyprland's client list (address `0x<id>`, workspace = the
 /// island, focus_history from the focus order, world coordinates), for code that reads clients.
 pub fn clients(app: &App) -> Vec<crate::wintypes::Client> {
@@ -452,6 +457,9 @@ pub fn clients(app: &App) -> Vec<crate::wintypes::Client> {
             fullscreen: w.fullscreen as i64,
             monitor: 0,
             stable_id: String::new(),
+            output: String::new(),
+            place: crate::wintypes::Place::of_island(w.island),
+            full: fullscreen_of(w),
         })
         .collect()
 }

@@ -53,12 +53,14 @@ pub fn wm_clients(app: &App) -> Vec<Client> {
         c.size = (w.place.2 as i64, w.place.3 as i64);
         c.floating = w.floating || w.island == 0;
         c.fullscreen = w.fullscreen as i64;
+        c.full = crate::wmc::fullscreen_of(w);
         v.push(c);
     }
     for c in &mut v {
         // A minimized window stays hidden at its last place.
         if crate::wmc::minimized(st, &c.address) {
             c.hidden = true;
+            c.output = outs.first().map(|o| o.name.clone()).unwrap_or_default();
             continue;
         }
         let (wx, wy, ww, wh) = (c.at.0 as i32, c.at.1 as i32, c.size.0 as i32, c.size.1 as i32);
@@ -81,6 +83,9 @@ pub fn wm_clients(app: &App) -> Vec<Client> {
             }
             None => c.hidden = true,
         }
+        // `monitor` indexes `outs`; a hidden window keeps index 0, and so the first output's name
+        // (as readers of `monitor` always resolved it).
+        c.output = outs.get(c.monitor as usize).map(|o| o.name.clone()).unwrap_or_default();
     }
     v
 }
@@ -102,6 +107,9 @@ fn empty(id: u32) -> Client {
         fullscreen: 0,
         monitor: 0,
         stable_id: crate::isleworld::addr(id),
+        output: String::new(),
+        place: crate::wintypes::Place::Floating,
+        full: crate::wintypes::Fullscreen::Off,
     }
 }
 

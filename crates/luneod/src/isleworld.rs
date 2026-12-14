@@ -169,6 +169,9 @@ pub fn clients(app: &App) -> Vec<crate::wintypes::Client> {
             fullscreen: w.fullscreen as i64,
             monitor: 0,
             stable_id: addr(w.id),
+            output: String::new(),
+            place: crate::wintypes::Place::of_island(w.island),
+            full: crate::wmc::fullscreen_of(w),
         })
         .collect()
 }
