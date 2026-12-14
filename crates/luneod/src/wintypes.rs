@@ -52,6 +52,13 @@ pub struct WsRef {
     pub name: String,
 }
 
+impl WsRef {
+    /// No workspace: luneo-wm's clients carry none (their `place` says where they are).
+    pub fn none() -> WsRef {
+        WsRef { id: 0, name: String::new() }
+    }
+}
+
 /// One window from `j/clients`.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Client {

@@ -432,7 +432,7 @@ pub(crate) fn fullscreen_of(w: &Window) -> crate::wintypes::Fullscreen {
     if w.fullscreen { crate::wintypes::Fullscreen::Full } else { crate::wintypes::Fullscreen::Off }
 }
 
-/// luneo-wm's windows in the shape of Hyprland's client list (address `0x<id>`, workspace = the
+/// luneo-wm's windows in the shape of Hyprland's client list (address `0x<id>`, place = the
 /// island, focus_history from the focus order, world coordinates), for code that reads clients.
 pub fn clients(app: &App) -> Vec<crate::wintypes::Client> {
     let st = &app.core.wm;
@@ -442,10 +442,7 @@ pub fn clients(app: &App) -> Vec<crate::wintypes::Client> {
             address: format!("0x{:x}", w.id),
             class: w.app_id.clone(),
             title: w.title.clone(),
-            workspace: crate::wintypes::WsRef {
-                id: w.island as i64,
-                name: st.islands.iter().find(|i| i.id == w.island).map(|i| i.name.clone()).unwrap_or_default(),
-            },
+            workspace: crate::wintypes::WsRef::none(),
             mapped: true,
             focus_history: st.recent.iter().position(|r| *r == w.id).map_or(-1, |p| p as i64),
             pid: w.pid as i64,

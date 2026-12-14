@@ -144,7 +144,7 @@ fn id_of(addr: &str) -> u32 {
     u32::from_str_radix(addr.trim_start_matches("0x"), 16).unwrap_or(0)
 }
 
-/// luneo-wm's windows as Hyprland clients (workspace = island id): islecanvas's scenes and
+/// luneo-wm's windows as Hyprland clients (place = island): islecanvas's scenes and
 /// islelinks work on them unchanged. Minimized windows stay (island names, keys and links count
 /// them) but are `hidden`: the scene leaves hidden windows out, so they get no column entry, halo
 /// or line.
@@ -157,7 +157,7 @@ pub fn clients(app: &App) -> Vec<crate::wintypes::Client> {
             address: addr(w.id),
             class: w.app_id.clone(),
             title: w.title.clone(),
-            workspace: crate::wintypes::WsRef { id: w.island as i64, name: String::new() },
+            workspace: crate::wintypes::WsRef::none(),
             mapped: w.place.2 > 0 && w.place.3 > 0,
             focus_history: if st.focus.0 == w.id { 0 } else { 1 },
             pid: w.pid as i64,

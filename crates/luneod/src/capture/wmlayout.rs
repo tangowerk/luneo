@@ -45,7 +45,7 @@ pub fn wm_clients(app: &App) -> Vec<Client> {
         let mut c = empty(w.id);
         c.class = w.app_id.clone();
         c.title = w.title.clone();
-        c.workspace = crate::wintypes::WsRef { id: w.island as i64, name: String::new() };
+        c.workspace = crate::wintypes::WsRef::none();
         c.mapped = w.place.2 > 0 && w.place.3 > 0;
         c.focus_history = if st.focus.0 == w.id { 0 } else { 1 };
         c.pid = w.pid as i64;
@@ -174,7 +174,7 @@ pub fn shown(app: &App, c: &Client) -> bool {
     if on(app) {
         return !c.hidden;
     }
-    app.core.hypr.as_ref().is_some_and(|h| h.model.monitors.iter().any(|m| m.active_workspace.id == c.workspace.id))
+    app.core.hypr.as_ref().is_some_and(|h| h.model.monitors.iter().any(|m| c.place.id() == Some(m.active_workspace.id)))
 }
 
 /// The address of the focused window.
