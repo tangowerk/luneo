@@ -328,13 +328,16 @@
         there. A window placed there fills
         the output (maximized), never gets the person's keyboard or pointer, is on no island and in
         no window event, and gets frame callbacks while it draws (nothing is drawn when nothing
-        changes). Since v11 each virtual output has a wl_seat of its own (named like the output):
+        changes). Since v11 each virtual output has a wl_seat of its own (wl_seat.name
+        luneo-test-seat-N, N never reused):
         a client whose process was claimed when it connected sees only that seat, every other
         client only the person's. Input reaches it through a zwlr_virtual_pointer_v1 created with
         the output's wl_output and a virtual keyboard routed there (route_virtual_keyboard); a
         press gives that seat's keyboard to the window under its pointer, a new window gets it
         when no window there has it. While the session is locked this input is dropped, like all
-        virtual input. Popups of these windows are constrained to the output.
+        virtual input. A virtual pointer bound to a removed virtual output moves nothing. Popups
+        of these windows are constrained to the output; a popup grab of such a window on the
+        person's seat is refused (popup_done).
         Screen capture of the output (ext-image-copy-capture) shows these windows and their
         popups, also while the session is locked: it shows no screen of the person.
         Layer surfaces on it are refused (closed). Only windows that open after the request are

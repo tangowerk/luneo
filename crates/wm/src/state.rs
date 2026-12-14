@@ -57,9 +57,9 @@ use crate::backend::Backend;
 #[derive(Default)]
 pub struct ClientState {
     pub compositor_state: CompositorClientState,
-    /// The virtual output whose claim covered this client's process when it connected (A-14):
-    /// it sees only that output's test seat (tseat::can_view).
-    pub vout: std::sync::OnceLock<String>,
+    /// The test seat id of the virtual output whose claim covered this client's process when it
+    /// connected (A-14): it sees only that seat (tseat::can_view).
+    pub vout: std::sync::OnceLock<u64>,
 }
 
 impl ClientData for ClientState {
@@ -739,6 +739,15 @@ impl XdgShellHandler for Wm {
             return;
         }
         let Some(seat) = Seat::<Wm>::from_resource(&seat) else { return };
+        // A virtual output's window grabs only its own test seat: a client that still holds the
+        // person's seat (connected before its claim) gets no grab there (A-14 review).
+        if let Ok(root) = find_popup_root_surface(&PopupKind::Xdg(surface.clone()))
+            && crate::vout::owns(self, &root)
+            && !crate::tseat::is_test(self, &seat)
+        {
+            surface.send_popup_done();
+            return;
+        }
         let kind = PopupKind::Xdg(surface);
         let Ok(root) = find_popup_root_surface(&kind) else { return };
         let Ok(mut grab) = self.popups.grab_popup(root, kind, &seat, serial) else { return };
@@ -1205,9 +1214,9 @@ pub fn insert_client(wm: &mut Wm, stream: std::os::unix::net::UnixStream) {
     match wm.dh.insert_client(stream, data.clone()) {
         Ok(client) => {
             let pid = client.get_credentials(&wm.dh).map(|c| c.pid).unwrap_or(0);
-            if let Some(name) = crate::vout::claimed_by(wm, pid) {
+            if let Some((id, name)) = crate::vout::claimed_by(wm, pid) {
                 eprintln!("luneo-wm: client of process {pid} sees only the test seat of {name}");
-                let _ = data.vout.set(name);
+                let _ = data.vout.set(id);
             }
         }
         Err(e) => eprintln!("luneo-wm: client refused: {e}"),

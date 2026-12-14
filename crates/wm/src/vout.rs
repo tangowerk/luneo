@@ -64,6 +64,9 @@ pub struct VOut {
     pub windows: Vec<Window>,
     /// Its test seat (A-14, tseat.rs; None when seat names can't be read).
     pub seat: Option<smithay::input::Seat<Wm>>,
+    /// Its test seat's id (0: none): clients are tagged with it, not with the output's name, so a
+    /// later output of the same name is another seat (A-14 review).
+    pub seat_id: u64,
     /// Where its test pointer is (output-local logical px).
     pub pointer: Point<f64, Logical>,
 }
@@ -77,6 +80,8 @@ pub struct VOuts {
     tick: bool,
     /// Whether test seats can be told apart (tseat::names_readable, checked once).
     seats_ok: Option<bool>,
+    /// The last test seat id (tseat::seat_name): never reused while luneo-wm runs.
+    last_seat: u64,
 }
 
 /// Whether a create_virtual_output with these values may go ahead (`taken`: an output of that
@@ -85,7 +90,7 @@ pub fn check(name: &str, width: i32, height: i32, count: usize, taken: bool) -> 
     if !name.starts_with(PREFIX) || name.len() == PREFIX.len() || name.len() > 64 {
         return Err(format!("name {name:?} must start with {PREFIX} (at most 64 bytes)"));
     }
-    // Also the test seat's name (tseat.rs reads it from Debug text: no quotes or escapes).
+    // Plain names only (logs, scripts, unit names).
     if !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
         return Err(format!("name {name:?}: only ASCII letters, digits and - _ ."));
     }
@@ -125,8 +130,12 @@ pub fn create(wm: &mut Wm, owner: ObjectId, name: &str, width: i32, height: i32,
     output.set_preferred(mode);
     let global = Some(output.create_global::<Wm>(&wm.dh));
     let seats_ok = *wm.vouts.seats_ok.get_or_insert_with(|| crate::tseat::names_readable(&wm.seat));
-    let seat = seats_ok.then(|| {
-        let mut seat = wm.seat_state.new_wl_seat(&wm.dh, name);
+    let seat_id = seats_ok.then(|| {
+        wm.vouts.last_seat += 1;
+        wm.vouts.last_seat
+    });
+    let seat = seat_id.map(|id| {
+        let mut seat = wm.seat_state.new_wl_seat(&wm.dh, crate::tseat::seat_name_for(id));
         crate::input::add_keyboard(&mut seat, &wm.conf.cur.input);
         seat.add_pointer();
         seat
@@ -140,6 +149,7 @@ pub fn create(wm: &mut Wm, owner: ObjectId, name: &str, width: i32, height: i32,
         claims: Vec::new(),
         windows: Vec::new(),
         seat,
+        seat_id: seat_id.unwrap_or(0),
         pointer: Point::default(),
     });
     crate::screens::advertise(wm);
@@ -205,12 +215,17 @@ pub fn descends(pid: i32, claims: &[(i32, u64)], stat: impl Fn(i32) -> Option<(i
 
 /// The virtual output (with a test seat) that claims a new client's process, if any: the client
 /// then sees only that output's seat (tseat::can_view).
-pub fn claimed_by(wm: &Wm, pid: i32) -> Option<String> {
+pub fn claimed_by(wm: &Wm, pid: i32) -> Option<(u64, String)> {
     if pid <= 0 || wm.vouts.outs.iter().all(|v| v.claims.is_empty()) {
         return None;
     }
+    // xwayland-satellite (luneo-wm's child, so claimed when luneo-wm itself runs on a virtual
+    // output) serves every X window: it keeps the person's seat (A-14 review).
+    if crate::xwayland::satellite_pid(&wm.xwayland).is_some_and(|s| s as i32 == pid) {
+        return None;
+    }
     let v = wm.vouts.outs.iter().find(|v| v.seat.is_some() && descends(pid, &v.claims, proc_stat))?;
-    Some(v.output.name())
+    Some((v.seat_id, v.output.name()))
 }
 
 /// The client (its luneo_wm_v1) went away: its virtual outputs go with it.
@@ -231,11 +246,14 @@ fn drop_at(wm: &mut Wm, i: usize) {
         wm.vouts.orphans.push(w);
     }
     let seat_global = v.seat.as_ref().and_then(|s| s.global());
-    if let Some(seat) = v.seat.take() {
+    if let Some(mut seat) = v.seat.take() {
         crate::tseat::release(wm, &seat);
+        // Keyboard (its keymap file) and pointer go; the empty Seat stays in SeatState.
+        seat.remove_keyboard();
+        seat.remove_pointer();
     }
     // Disabled now, destroyed a little later: clients bound to them see them go first. (The
-    // seat itself stays in Smithay's SeatState, which can't remove one: a few hundred bytes.)
+    // seat stays in Smithay's SeatState, which can't remove one: an empty Seat, no devices.)
     for g in v.global.take().into_iter().chain(seat_global) {
         wm.dh.disable_global::<Wm>(g.clone());
         let dh = wm.dh.clone();

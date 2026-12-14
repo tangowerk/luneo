@@ -435,14 +435,18 @@ Goal: luneod's MCP mouse and keyboard reach windows on a virtual output (the tes
 nested guest) while the person keeps working: their pointer, keyboard focus and grabs never move,
 and test input never reaches their windows.
 
-Design: **one wl_seat per virtual output**, named like the output, created and removed with it.
+Design: **one wl_seat per virtual output**, named `luneo-test-seat-<id>` (id never reused while
+luneo-wm runs), created and removed with it.
 - Visibility: a client whose process a virtual output claimed when it connected
-  (`ClientState::vout`, `state::insert_client`) sees **only** that output's seat; every other
+  (`ClientState::vout`: the seat's id, so a later output of the same name is another seat;
+  `state::insert_client`) sees **only** that output's seat; every other
   client (the person's apps, luneod, xwayland-satellite) sees **only** `seat0`. The person's apps
   can't pick a test seat by mistake (several apps take the last or first seat), and a test app
   can't grab, paste or activate on the person's seat: clipboard, primary selection and popup
-  grabs are per seat. A process that connected before its claim keeps `seat0` (and its window
-  stays in the world anyway).
+  grabs are per seat. A process that connected before its claim keeps `seat0`; if its window is
+  still taken (a later toplevel of a claimed process on that connection), a popup grab of it on
+  `seat0` is dismissed. xwayland-satellite is never tagged, also when luneo-wm itself runs on a
+  virtual output (it is luneo-wm's child, so descends from the claim).
 - The test seat's keyboard focus and pointer only reach that output's windows and popups; `seat0`
   never reaches them (they are not in the space, `wins`, focus lists). A press focuses the window
   under the test pointer; a new window gets the test keyboard when no window there has it; the
@@ -450,7 +454,9 @@ Design: **one wl_seat per virtual output**, named like the output, created and r
 - Pointer: no new protocol. A zwlr_virtual_pointer_v1 created with a virtual output's wl_output
   (luneod does that per output already, `capture/control.rs`) moves that output's test pointer:
   absolute motion as a fraction of the output, relative motion clamped to it, buttons, axes.
-  The seat argument is ignored there.
+  The seat argument is ignored there. A virtual pointer bound to an output that is no screen
+  (a removed virtual output, one without a seat, an unplugged screen) drops everything: it never
+  falls back to the whole layout, so it can't move the person's pointer (review).
 - Keyboard: `route_virtual_keyboard(keyboard, name)` (v11): the protocol id of one of the
   client's zwp_virtual_keyboard_v1 objects is sent to the output's test seat (keymap ledger as
   usual, vkbd.rs). Empty name: back to `seat0`. While the output is gone, the board's keys are
@@ -463,13 +469,14 @@ Design: **one wl_seat per virtual output**, named like the output, created and r
   shortcut inhibitors follow `seat0` only.
 - Popups: allowed for a virtual output's windows (dismissed only for orphans), constrained to the
   output, drawn in its captures, their commits tick the output's frame clock only. Their grabs
-  name the test seat (the only one their client sees), so a menu can't take the person's input.
+  must name the test seat; one on `seat0` is dismissed, so a menu can't take the person's input.
 - Smithay limits: the wl_seat global has no data luneo-wm can read but its Debug text; luneo-wm
   reads the seat name from it and stops formatting there (`tseat::seat_name`). At the first
   virtual output it checks this on `seat0`; if it fails (a Smithay update), virtual outputs get no
   seat (no input, as before) rather than a seat shown to the wrong clients. Virtual output names
-  are now ASCII letters, digits and `-_.` only. Smithay's SeatState can't drop a seat: each
-  virtual output leaves one empty Seat behind (a few hundred bytes), its global is removed.
+  are now ASCII letters, digits and `-_.` only. Smithay's SeatState can't drop a seat: when a
+  virtual output goes, its seat loses keyboard (keymap file) and pointer and its global is
+  removed; an empty Seat stays behind.
 - Not done: layer surfaces on virtual outputs (luneod's panel/toasts) stay refused. Allowing them
   needs a layer map per virtual output, its layers in `vout::elements`, `tseat::under` and
   keyboard interactivity on the test seat, and luneod creating them for that wl_output: a package

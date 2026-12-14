@@ -138,6 +138,11 @@ impl Dispatch<ZwlrVirtualPointerV1, Vptr> for Wm {
             }
             return;
         }
+        // Bound to an output that is no screen (a removed or seatless virtual output): dropped,
+        // never the whole layout (A-14 review).
+        if data.output.as_ref().is_some_and(|o| !wm.screens.iter().any(|s| &s.output == o)) {
+            return;
+        }
         // Nothing synthetic reaches the lock screen (no wake, no idle reset either).
         if dropped {
             return;

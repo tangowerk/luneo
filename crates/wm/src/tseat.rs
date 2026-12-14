@@ -1,7 +1,8 @@
 //! Test seats (A-14): input for the windows of a virtual output without touching the person's seat.
 //!
-//! - Every virtual output has a wl_seat of its own, named like the output (`vout.rs` creates it
-//!   with the output and removes its global with it). Its keyboard focus and pointer only ever
+//! - Every virtual output has a wl_seat of its own, named `luneo-test-seat-<id>` (an id never
+//!   reused while luneo-wm runs; `vout.rs` creates it with the output and on removal takes its
+//!   keyboard and pointer and removes its global). Its keyboard focus and pointer only ever
 //!   reach that output's windows and their popups; the person's seat ("seat0") never reaches
 //!   them (they are not in the space, `Wm::wins` or any focus list).
 //! - Who sees which seat (`can_view`): a client whose process a virtual output claimed at
@@ -16,8 +17,12 @@
 //!   keyboard; a new window of the output gets the test keyboard when nothing has it. None of it
 //!   counts as the person's activity (no idle reset, no wake); while the session is locked it is
 //!   dropped like all virtual input (A-14 review).
-//! - Popups of these windows work: their grabs name the test seat (the only seat their client
-//!   sees), are constrained to the output and drawn in its captures.
+//! - Popups of these windows work: their grabs must name the test seat (a grab on the person's
+//!   seat, from a client that connected before its claim, is dismissed), they are constrained to
+//!   the output and drawn in its captures.
+//! - A virtual pointer bound to an output that is neither a screen nor a virtual output with a
+//!   test seat (a removed one) drops everything (vptr.rs): it never moves the person's pointer.
+//! - xwayland-satellite is never tagged (it serves every X window; X windows are never claimed).
 //! - Smithay's seat global carries no data luneo-wm can read except through its Debug text
 //!   (the seat's name): `seat_name` reads only up to that field. `names_readable` checks this at
 //!   the first virtual output; if Smithay's Debug output changes, virtual outputs get no seat
@@ -75,18 +80,31 @@ pub fn names_readable(seat: &Seat<Wm>) -> bool {
     ok
 }
 
+/// Test seats are named this plus their id (never reused while luneo-wm runs).
+const PREFIX: &str = "luneo-test-seat-";
+
+/// The name of test seat `id`.
+pub fn seat_name_for(id: u64) -> String {
+    format!("{PREFIX}{id}")
+}
+
 /// Whether `client` sees the seat global `data` (state.rs's GlobalDispatch for wl_seat).
 pub fn can_view(client: &Client, data: &SeatGlobalData<Wm>) -> bool {
-    let tag = client.get_data::<ClientState>().and_then(|c| c.vout.get()).map(String::as_str);
+    let tag = client.get_data::<ClientState>().and_then(|c| c.vout.get().copied());
     visible(tag, seat_name(data).as_deref())
 }
 
 /// The rule: a test client sees its output's seat only, everyone else the person's only. A seat
-/// whose name can't be read counts as the person's.
-fn visible(client_vout: Option<&str>, seat: Option<&str>) -> bool {
+/// whose name can't be read counts as the person's; another name that isn't a test seat's is
+/// shown to nobody.
+fn visible(client_seat: Option<u64>, seat: Option<&str>) -> bool {
     match seat {
-        Some(name) if name != MAIN => client_vout == Some(name),
-        _ => client_vout.is_none(),
+        None => client_seat.is_none(),
+        Some(MAIN) => client_seat.is_none(),
+        Some(name) => {
+            let id = name.strip_prefix(PREFIX).and_then(|n| n.parse::<u64>().ok());
+            id.is_some() && id == client_seat
+        }
     }
 }
 
@@ -242,15 +260,21 @@ mod tests {
 
     #[test]
     fn who_sees_which_seat() {
+        let (a, b) = (seat_name_for(1), seat_name_for(2));
         // The person's apps (and luneod): the person's seat only.
         assert!(visible(None, Some(MAIN)));
-        assert!(!visible(None, Some("LUNEO-TEST-a")));
-        // A test app: its own output's seat only.
-        assert!(!visible(Some("LUNEO-TEST-a"), Some(MAIN)));
-        assert!(visible(Some("LUNEO-TEST-a"), Some("LUNEO-TEST-a")));
-        assert!(!visible(Some("LUNEO-TEST-a"), Some("LUNEO-TEST-b")));
+        assert!(!visible(None, Some(&a)));
+        // A test app: its own output's seat only (by id: a later output of the same name is
+        // another seat).
+        assert!(!visible(Some(1), Some(MAIN)));
+        assert!(visible(Some(1), Some(&a)));
+        assert!(!visible(Some(1), Some(&b)));
         // Unreadable: as the person's seat, never shown to a test app.
         assert!(visible(None, None));
-        assert!(!visible(Some("LUNEO-TEST-a"), None));
+        assert!(!visible(Some(1), None));
+        // Another name: nobody.
+        assert!(!visible(None, Some("seat1")));
+        assert!(!visible(Some(1), Some("seat1")));
+        assert!(!visible(Some(1), Some("luneo-test-seat-x")));
     }
 }
