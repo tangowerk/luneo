@@ -591,26 +591,36 @@ is in until-a-pause mode 35 ms after start (before the first 66 ms tick: from th
 `[hypr.env]` and `[[hypr.exec]]` work on luneo-wm as on Hyprland (`crates/luneod/src/sessenv.rs`).
 
 - **Environment**: luneo's defaults merged with the user's `[hypr.env]` (`NAME = false` turns one
-  off), minus what the session sets itself (`WAYLAND_DISPLAY`, `DISPLAY`, `XDG_CURRENT_DESKTOP`,
-  `XDG_SESSION_TYPE`, `LUNEO_WM`, `HYPRLAND_INSTANCE_SIGNATURE`) and the Hyprland default
-  `XDG_SESSION_DESKTOP` (kept when the user sets it). Every program luneod starts gets them
-  (`spawn::command`): palette apps, binds, autostart, `luneo launch`, helpers; a change in Setup
-  reaches the next program without a new login. When the systemd user manager belongs to this
-  session (its `WAYLAND_DISPLAY` is luneod's and `LUNEO_WM=1`, as `luneo-wm --session` exports
-  it), luneod also runs `dbus-update-activation-environment --systemd K=V…` (never `--all`) at
-  start and after a change, unsets names it exported before and no longer has, and keeps the names
-  in `$XDG_RUNTIME_DIR/luneo-session-env`; `luneo-session` unsets them when the session ends, so a
-  later Hyprland login doesn't inherit them. A guest (`LUNEO_GUEST=1`) or a luneo-wm nested in
-  another session never touches the manager.
-- **Autostart**: the `[[hypr.exec]]` commands run once per luneo-wm start, as `sh -c` in their own
-  app scope (`[desktop] app_scopes`) with the environment above. A luneod restart doesn't run them
-  again: `$XDG_RUNTIME_DIR/luneo-autostart-<display>` holds the compositor socket's inode and
-  change time. luneo's own default `dbus-update-activation-environment --systemd --all` is skipped
+  off). A variable the user set always applies; a luneo default only fills a gap (a value the
+  session already has, e.g. `XCURSOR_SIZE` from the login manager, stays). Never taken:
+  `WAYLAND_DISPLAY`, `DISPLAY`, `XDG_CURRENT_DESKTOP`, `XDG_SESSION_TYPE`,
+  `HYPRLAND_INSTANCE_SIGNATURE`, `DBUS_SESSION_BUS_ADDRESS`, `XDG_RUNTIME_DIR`, `PATH`, `HOME`,
+  `LUNEO_*`, and the Hyprland default `XDG_SESSION_DESKTOP` (unless the user sets it); Setup →
+  Environment says why on such a row. Every program luneod starts gets them (`spawn::command`):
+  palette apps, binds, autostart, `luneo launch`, helpers; a change in Setup reaches the next
+  program without a new login.
+- **Session export**: only when the systemd user manager belongs to this session (its
+  `WAYLAND_DISPLAY` is luneod's and `LUNEO_WM=1`, as `luneo-wm --session` exports it) and luneod is
+  no guest: `dbus-update-activation-environment --systemd K=V…` (never `--all`) at start and after
+  a change. Before a name is exported the first time, the manager's earlier value (or its absence)
+  goes to `$XDG_RUNTIME_DIR/luneo-session-env` (`K=V` or bare `K`); a name dropped from the config
+  gets it back at once, and `luneo-session` restores all of them when the session ends, so a later
+  Hyprland login sees what it saw before. A value systemd prints escaped (`$'…'`) can't be
+  restored and is left alone. The D-Bus activation environment isn't cleaned up (dbus-daemon has
+  no unset); it ends with the bus or is overwritten by the next session's export.
+- **Autostart**: the `[[hypr.exec]]` commands run once per luneo-wm start, only in the session that
+  owns the manager (never in a guest or a luneo-wm nested in another session: the user's programs
+  would start twice, cf. 2026-12-06). Each runs as `sh -c` through `session_argv` in its own app
+  scope (`[desktop] app_scopes`), so a luneod restart doesn't take it along, and doesn't run it
+  again: `$XDG_RUNTIME_DIR/luneo-autostart-<display>` holds the compositor socket's inode and change
+  time. luneo's own default `dbus-update-activation-environment --systemd --all` is skipped
   (luneo-wm exports its display itself).
 - Setup → Autostart and Environment are no longer marked "Hyprland only" on luneo-wm.
 
-Guest check (2026-12-14, wm guest c): config with `C17_TEST = "hello c17"` and an exec entry that
-appends `run $C17_TEST` to a file → one line `run hello c17` after start, still one after
-`wm-guest.sh luneod`; `luneo launch -- kitty` has `C17_TEST=hello c17` in its environ; after
-`luneo set hypr.env.C17_TEST second` the next kitty has `second`. The host's
-`systemctl --user show-environment` was byte-identical before and after.
+Guest checks (2026-12-14, wm guest c, config with `C17_TEST` and an exec entry that appends to a
+file): first round (before the review) autostart ran once and not after `wm-guest.sh luneod`;
+after the review the guest runs **no** autostart (no file, no marker) and writes no
+`luneo-session-env`; `luneo launch -- kitty` has the `C17_TEST` value, a live `luneo set
+hypr.env.C17_TEST …` reaches the next kitty; the host's `systemctl --user show-environment` was
+byte-identical before and after both rounds. The real-session path (export, restore at logout,
+autostart once) is a w8-probe item.

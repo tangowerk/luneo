@@ -3,17 +3,25 @@
 //!
 //! Environment: every program luneod starts gets the variables (`spawn::command` adds them, so
 //! palette apps, binds, autostart and helpers alike, also after a Setup change without a new
-//! login). When the luneo session owns the systemd user manager (its WAYLAND_DISPLAY is ours and
-//! LUNEO_WM=1, set by `luneo-wm --session`), they also go to the manager and D-Bus activation
-//! (`dbus-update-activation-environment --systemd K=V…`, never `--all`), so portals and
-//! D-Bus-activated apps see them; the names are written to `$XDG_RUNTIME_DIR/luneo-session-env`
-//! and `luneo-session` unsets them when the session ends. A guest never touches the manager (it is
-//! the user's real one, the 2026-12-06 incident).
+//! login). A variable the user set always applies; one of luneo's defaults only fills a gap (a
+//! value the session already has, e.g. `XCURSOR_SIZE` from the login manager, stays). Some names
+//! are never taken (see [`why_not`]).
+//!
+//! Only when the luneo session owns the systemd user manager (its WAYLAND_DISPLAY is ours and
+//! LUNEO_WM=1, set by `luneo-wm --session`) and this is no guest, the variables also go to the
+//! manager and D-Bus activation (`dbus-update-activation-environment --systemd K=V…`, never
+//! `--all`). Before a name is exported the first time, the manager's earlier value (or its
+//! absence) is kept in `$XDG_RUNTIME_DIR/luneo-session-env` (`K=V` or a bare `K`); a name dropped
+//! from the config gets it back at once, and `luneo-session` restores all of them when the session
+//! ends. The D-Bus activation environment can't be cleaned up that way (dbus-daemon has no unset);
+//! it ends with the session's bus or is overwritten by the next session's export.
 //!
 //! Autostart: the `[[hypr.exec]]` commands run once per luneo-wm start (a marker in
-//! `$XDG_RUNTIME_DIR` names the compositor's socket instance), not again after a luneod restart.
-//! luneo's own Hyprland plumbing (`dbus-update-activation-environment --systemd --all` in the
-//! defaults) is skipped: luneo-wm exports its display itself.
+//! `$XDG_RUNTIME_DIR` names the compositor's socket instance), not again after a luneod restart,
+//! and only in the session that owns the manager: a guest or a luneo-wm nested in another session
+//! must not start the user's programs a second time (2026-12-06). luneo's own Hyprland plumbing
+//! (`dbus-update-activation-environment --systemd --all` in the defaults) is skipped: luneo-wm
+//! exports its display itself.
 
 use std::path::PathBuf;
 use std::sync::RwLock;
@@ -22,9 +30,12 @@ use toml::{Table, Value};
 
 use crate::app::App;
 
-/// Variables the luneo session sets itself (luneo-wm, the login manager): `[hypr.env]` can't
-/// override them on luneo-wm.
-const OWNED: &[&str] = &["WAYLAND_DISPLAY", "DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "LUNEO_WM", "HYPRLAND_INSTANCE_SIGNATURE"];
+/// Variables the session or the system sets itself: `[hypr.env]` never overrides them on
+/// luneo-wm (besides `LUNEO_*`, luneo's own switches).
+const OWNED: &[&str] = &[
+    "WAYLAND_DISPLAY", "DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "HYPRLAND_INSTANCE_SIGNATURE",
+    "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "PATH", "HOME",
+];
 /// luneo's Hyprland-specific default variables: left out on luneo-wm unless the user set them.
 const HYPR_DEFAULTS: &[&str] = &["XDG_SESSION_DESKTOP"];
 
@@ -42,6 +53,19 @@ fn valid_name(k: &str) -> bool {
     c.next().is_some_and(|f| f.is_ascii_alphabetic() || f == '_') && c.all(|x| x.is_ascii_alphanumeric() || x == '_')
 }
 
+/// Why luneo-wm doesn't take `[hypr.env]` entry `name` (None: it does). Setup shows it.
+pub fn why_not(name: &str, user_set: bool) -> Option<&'static str> {
+    if !valid_name(name) {
+        Some("Not a valid variable name; luneo-wm skips it.")
+    } else if OWNED.contains(&name) || name.starts_with("LUNEO_") {
+        Some("The session sets this itself; luneo-wm leaves it alone.")
+    } else if HYPR_DEFAULTS.contains(&name) && !user_set {
+        Some("Hyprland's value; luneo-wm leaves it out.")
+    } else {
+        None
+    }
+}
+
 fn show(v: &Value) -> Option<String> {
     match v {
         Value::String(s) => Some(s.clone()),
@@ -53,14 +77,17 @@ fn show(v: &Value) -> Option<String> {
     }
 }
 
-/// `[hypr.env]` (luneo's defaults merged with the user's) as luneo-wm applies it.
-pub fn env(user: &Table) -> Vec<(String, String)> {
+/// `[hypr.env]` (luneo's defaults merged with the user's) as luneo-wm applies it; `present`: the
+/// name already has a value there (a default then doesn't replace it).
+pub fn env(user: &Table, present: impl Fn(&str) -> bool) -> Vec<(String, String)> {
     let Ok(m) = crate::hyprconf::merged(user) else { return Vec::new() };
     let mine = user.get("env").and_then(Value::as_table);
     let Some(Value::Table(env)) = m.get("env") else { return Vec::new() };
     env.iter()
-        .filter(|(k, _)| valid_name(k) && !OWNED.contains(&k.as_str()))
-        .filter(|(k, _)| !HYPR_DEFAULTS.contains(&k.as_str()) || mine.is_some_and(|t| t.contains_key(*k)))
+        .filter(|(k, _)| {
+            let user_set = mine.is_some_and(|t| t.contains_key(*k));
+            why_not(k, user_set).is_none() && (user_set || !present(k))
+        })
         .filter_map(|(k, v)| show(v).map(|v| (k.clone(), v)))
         .collect()
 }
@@ -85,23 +112,21 @@ fn runtime_dir() -> Option<PathBuf> {
     std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()).map(PathBuf::from)
 }
 
-/// The names luneod exported to the user manager in this session.
-fn keys_file() -> Option<PathBuf> {
+/// The names luneod exported to the user manager in this session, with their earlier values.
+fn record_file() -> Option<PathBuf> {
     runtime_dir().map(|d| d.join("luneo-session-env"))
 }
 
-/// The luneo session owns the systemd user manager: its environment points at our display and
-/// was exported by `luneo-wm --session`. False in any other setup (a nested luneo-wm inside
-/// Hyprland, a guest), where the manager belongs to another session.
-fn owns_manager() -> bool {
+/// The user manager's environment when the luneo session owns it (see the module docs); None in
+/// a guest, in a luneo-wm nested in another session, or when systemctl fails.
+fn owned_manager_env() -> Option<String> {
     if crate::guest() {
-        return false;
+        return None;
     }
-    let Some(ours) = std::env::var_os("WAYLAND_DISPLAY") else { return false };
-    let Ok(out) = crate::spawn::command("systemctl").args(["--user", "show-environment"]).stderr(std::process::Stdio::null()).output() else {
-        return false;
-    };
-    manager_is_ours(&String::from_utf8_lossy(&out.stdout), &ours.to_string_lossy())
+    let ours = std::env::var_os("WAYLAND_DISPLAY")?;
+    let out = crate::spawn::command("systemctl").args(["--user", "show-environment"]).stderr(std::process::Stdio::null()).output().ok()?;
+    let env = String::from_utf8_lossy(&out.stdout).into_owned();
+    (out.status.success() && manager_is_ours(&env, &ours.to_string_lossy())).then_some(env)
 }
 
 fn manager_is_ours(env: &str, display: &str) -> bool {
@@ -109,12 +134,57 @@ fn manager_is_ours(env: &str, display: &str) -> bool {
     has(&format!("WAYLAND_DISPLAY={display}")) && has("LUNEO_WM=1")
 }
 
+/// `name`'s line in `systemctl --user show-environment` output: None absent, Some(value).
+fn manager_value<'a>(env: &'a str, name: &str) -> Option<&'a str> {
+    env.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix('='))
+}
+
+/// One recorded name: its value before luneod exported it (None: it had none).
+type Record = Vec<(String, Option<String>)>;
+
+fn parse_record(text: &str) -> Record {
+    text.lines()
+        .filter_map(|l| match l.split_once('=') {
+            Some((k, v)) => Some((k.to_string(), Some(v.to_string()))),
+            None => Some((l.to_string(), None)),
+        })
+        .filter(|(k, _)| valid_name(k))
+        .collect()
+}
+
+fn format_record(r: &Record) -> String {
+    r.iter().map(|(k, v)| match v { Some(v) => format!("{k}={v}\n"), None => format!("{k}\n") }).collect()
+}
+
+/// What to do with the manager for `wanted` (the config's variables, defaults already left out
+/// where the manager had a value of its own): the new record, the names to put back (earlier
+/// value or unset) and the variables to export. A name whose earlier value systemd prints
+/// escaped (`$'…'`, newlines and the like) can't be restored by `luneo-session` and stays
+/// untouched.
+fn plan(manager: &str, record: Record, wanted: &[(String, String)]) -> (Record, Record, Vec<(String, String)>) {
+    let (keep, restore): (Record, Record) = record.into_iter().partition(|(k, _)| wanted.iter().any(|(n, _)| n == k));
+    let mut rec = keep;
+    let mut export = Vec::new();
+    for (k, v) in wanted {
+        if !rec.iter().any(|(n, _)| n == k) {
+            let earlier = manager_value(manager, k);
+            if earlier.is_some_and(|e| e.starts_with("$'")) {
+                eprintln!("luneod: session env: {k} left alone (its current value can't be restored later)");
+                continue;
+            }
+            rec.push((k.clone(), earlier.map(String::from)));
+        }
+        export.push((k.clone(), v.clone()));
+    }
+    (rec, restore, export)
+}
+
 /// Applies `[hypr.env]` on luneo-wm: at start and after each config change.
 pub fn apply(app: &mut App) {
     if !crate::wmc::on(app) {
         return;
     }
-    let vars = env(&app.core.config.hypr);
+    let vars = env(&app.core.config.hypr, |k| std::env::var_os(k).is_some());
     let changed = match VARS.write() {
         Ok(mut v) if *v != vars => {
             *v = vars.clone();
@@ -122,37 +192,42 @@ pub fn apply(app: &mut App) {
         }
         _ => false,
     };
-    // First apply of this luneod too: the manager may still hold an older luneod's values.
+    // First apply of this luneod too: the config may have changed while no luneod ran.
     static FIRST: std::sync::Once = std::sync::Once::new();
     let mut first = false;
     FIRST.call_once(|| first = true);
-    if (changed || first) && owns_manager() {
-        export(app, &vars);
+    if !(changed || first) {
+        return;
+    }
+    let Some(manager) = owned_manager_env() else { return };
+    export(app, &manager);
+}
+
+fn run(app: &mut App, argv: Vec<String>) {
+    if let Err(e) = crate::spawn::spawn(app, &argv, None) {
+        eprintln!("luneod: session env: {e}");
     }
 }
 
-/// Puts `vars` into the user manager and D-Bus activation, unsets names we exported earlier and
-/// no longer have, and records the names for `luneo-session`.
-fn export(app: &mut App, vars: &[(String, String)]) {
-    let Some(file) = keys_file() else { return };
-    let old: Vec<String> = std::fs::read_to_string(&file).unwrap_or_default().split_whitespace().filter(|k| valid_name(k)).map(String::from).collect();
-    let gone: Vec<String> = old.into_iter().filter(|k| !vars.iter().any(|(n, _)| n == k)).collect();
-    if !gone.is_empty() {
-        let mut argv: Vec<String> = ["systemctl", "--user", "unset-environment"].map(String::from).to_vec();
-        argv.extend(gone);
-        if let Err(e) = crate::spawn::spawn(app, &argv, None) {
-            eprintln!("luneod: session env: {e}");
-        }
+/// Exports the config's variables to the user manager and D-Bus activation, restores names we
+/// exported earlier and no longer have, and keeps the record for `luneo-session`.
+fn export(app: &mut App, manager: &str) {
+    let Some(file) = record_file() else { return };
+    let record = parse_record(&std::fs::read_to_string(&file).unwrap_or_default());
+    // A name of our own record counts as absent: its value in the manager is ours.
+    let wanted = env(&app.core.config.hypr, |k| !record.iter().any(|(n, _)| n == k) && manager_value(manager, k).is_some());
+    let (rec, restore, vars) = plan(manager, record, &wanted);
+    for (k, v) in restore {
+        let arg = match v { Some(v) => vec!["set-environment".to_string(), format!("{k}={v}")], None => vec!["unset-environment".to_string(), k] };
+        run(app, ["systemctl".to_string(), "--user".to_string()].into_iter().chain(arg).collect());
     }
     if !vars.is_empty() {
         let mut argv: Vec<String> = ["dbus-update-activation-environment", "--systemd"].map(String::from).to_vec();
         argv.extend(vars.iter().map(|(k, v)| format!("{k}={v}")));
-        if let Err(e) = crate::spawn::spawn(app, &argv, None) {
-            eprintln!("luneod: session env: {e}");
-        }
+        run(app, argv);
     }
-    let names: Vec<&str> = vars.iter().map(|(k, _)| k.as_str()).collect();
-    if let Err(e) = std::fs::write(&file, names.join("\n") + "\n") {
+    let res = if rec.is_empty() { std::fs::remove_file(&file).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }) } else { std::fs::write(&file, format_record(&rec)) };
+    if let Err(e) = res {
         eprintln!("luneod: {}: {e}", file.display());
     }
 }
@@ -167,9 +242,14 @@ fn instance() -> Option<(PathBuf, String)> {
     Some((dir.join(format!("luneo-autostart-{display}")), format!("{}:{}:{}.{}", m.dev(), m.ino(), m.ctime(), m.ctime_nsec())))
 }
 
-/// Runs the autostart commands once per luneo-wm start (call after [`apply`]).
+/// Runs the autostart commands once per luneo-wm start (call after [`apply`]); only in the
+/// session that owns the user manager, never in a guest or a nested luneo-wm.
 pub fn autostart_once(app: &mut App) {
-    if !crate::wmc::on(app) {
+    if !crate::wmc::on(app) || crate::guest() {
+        return;
+    }
+    let cmds = autostart(&app.core.config.hypr);
+    if cmds.is_empty() || owned_manager_env().is_none() {
         return;
     }
     let Some((marker, id)) = instance() else {
@@ -185,9 +265,10 @@ pub fn autostart_once(app: &mut App) {
         return;
     }
     let scopes = app.core.config.desktop.app_scopes;
-    for cmd in autostart(&app.core.config.hypr) {
-        let line = crate::spawn::scoped(&cmd, None, scopes);
-        match crate::spawn::spawn(app, &["sh".into(), "-c".into(), line], None) {
+    for cmd in cmds {
+        // Its own scope (uwsm's, or a transient one), so a luneod restart doesn't take it along.
+        let argv = crate::spawn::session_argv(&["sh".into(), "-c".into(), crate::spawn::scoped(&cmd, None, scopes)]);
+        match crate::spawn::spawn(app, &argv, None) {
             Ok(_) => eprintln!("luneod: autostart: {cmd}"),
             Err(e) => eprintln!("luneod: autostart {cmd}: {e}"),
         }
@@ -204,7 +285,7 @@ mod tests {
 
     #[test]
     fn env_keeps_useful_defaults_and_drops_the_sessions_own() {
-        let e = env(&Table::new());
+        let e = env(&Table::new(), |_| false);
         let get = |k: &str| e.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
         assert_eq!(get("QT_QPA_PLATFORM"), Some("wayland;xcb"));
         assert_eq!(get("XCURSOR_SIZE"), Some("24"));
@@ -215,7 +296,7 @@ mod tests {
 
     #[test]
     fn env_user_values_win_and_false_turns_off() {
-        let e = env(&t("[env]\nFOO = 'bar baz'\nGDK_SCALE = 2\nMOZ_ENABLE_WAYLAND = false\nXDG_SESSION_DESKTOP = 'mine'\nXDG_CURRENT_DESKTOP = 'X'\n'BAD NAME' = '1'"));
+        let e = env(&t("[env]\nFOO = 'bar baz'\nGDK_SCALE = 2\nMOZ_ENABLE_WAYLAND = false\nXDG_SESSION_DESKTOP = 'mine'\nXDG_CURRENT_DESKTOP = 'X'\n'BAD NAME' = '1'\nPATH = '/x'\nLUNEO_GUEST = '1'\nDBUS_SESSION_BUS_ADDRESS = 'x'"), |_| true);
         let get = |k: &str| e.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
         assert_eq!(get("FOO"), Some("bar baz"));
         assert_eq!(get("GDK_SCALE"), Some("2"));
@@ -223,6 +304,12 @@ mod tests {
         assert_eq!(get("XDG_SESSION_DESKTOP"), Some("mine"));
         assert_eq!(get("XDG_CURRENT_DESKTOP"), None);
         assert_eq!(get("BAD NAME"), None);
+        for k in ["PATH", "LUNEO_GUEST", "DBUS_SESSION_BUS_ADDRESS"] {
+            assert_eq!(get(k), None, "{k}");
+        }
+        // A default doesn't replace a value the session has; with no value it fills the gap.
+        assert_eq!(get("XCURSOR_SIZE"), None);
+        assert_eq!(env(&Table::new(), |k| k != "XCURSOR_SIZE").iter().find(|(k, _)| k == "XCURSOR_SIZE").map(|(_, v)| v.as_str()), Some("24"));
     }
 
     #[test]
@@ -240,6 +327,26 @@ mod tests {
         assert!(!manager_is_ours("WAYLAND_DISPLAY=wayland-1\n", "wayland-1"));
         // A Hyprland session's manager (no LUNEO_WM).
         assert!(!manager_is_ours("WAYLAND_DISPLAY=wayland-1\nHYPRLAND_INSTANCE_SIGNATURE=x\n", "wayland-1"));
+    }
+
+    #[test]
+    fn plan_records_earlier_values_and_restores_dropped_names() {
+        let mgr = "HOME=/home/user\nFOO=old\nODD=$'a\\nb'\nGONE=ours\n";
+        let rec = parse_record("GONE\nKEEP=was\n");
+        let wanted = vec![("FOO".to_string(), "new".to_string()), ("NEW".into(), "1".into()), ("KEEP".into(), "2".into()), ("ODD".into(), "x".into())];
+        let (rec, restore, export) = plan(mgr, rec, &wanted);
+        assert_eq!(restore, vec![("GONE".to_string(), None)]);
+        assert_eq!(rec, vec![("KEEP".to_string(), Some("was".to_string())), ("FOO".into(), Some("old".into())), ("NEW".into(), None)]);
+        let names: Vec<&str> = export.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(names, ["FOO", "NEW", "KEEP"]);
+        assert_eq!(parse_record(&format_record(&rec)), rec);
+    }
+
+    #[test]
+    fn why_not_explains() {
+        assert!(why_not("PATH", true).is_some() && why_not("LUNEO_X", true).is_some());
+        assert!(why_not("XDG_SESSION_DESKTOP", false).is_some() && why_not("XDG_SESSION_DESKTOP", true).is_none());
+        assert!(why_not("FOO", false).is_none());
     }
 
     #[test]

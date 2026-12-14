@@ -902,7 +902,9 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, nav: &str, lx: f32, y: f32, l
             let s = fit(c, &summary(w, &r.entry), num_font(t, t.fs_body), lw - 40.0 - right_w);
             let s = if s.is_empty() { title(w, r) } else { s };
             c.text(lx + 20.0, dy + 24.0, &s, num_font(t, t.fs_body), t.text);
-            c.text(lx + 20.0, dy + 50.0, line2, mf, t.faint);
+            // On luneo-wm a variable it doesn't take says why (sessenv, c-17).
+            let why = (w == Which::Env && crate::wmc::on(app)).then(|| crate::sessenv::why_not(&r.key, r.st != St::Default)).flatten();
+            c.text(lx + 20.0, dy + 50.0, why.unwrap_or(line2), mf, if why.is_some() { t.muted } else { t.faint });
             let (st, col) = match r.st {
                 St::Default => ("luneo default · del turns it off", t.muted),
                 St::Changed => ("● changed · del resets", t.accent),
