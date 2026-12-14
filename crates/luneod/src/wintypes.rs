@@ -60,6 +60,7 @@ pub struct Client {
     pub class: String,
     #[serde(default)]
     pub title: String,
+    /// Hyprland's workspace reference; readers use `place`.
     pub workspace: WsRef,
     #[serde(default)]
     pub mapped: bool,
@@ -80,9 +81,10 @@ pub struct Client {
     pub pinned: bool,
     #[serde(default)]
     pub hidden: bool,
+    /// Hyprland's fullscreen code; readers use `full`.
     #[serde(default)]
     pub fullscreen: i64,
-    /// Monitor id.
+    /// Hyprland's monitor id (luneo-wm: index into the output list); readers use `output`.
     #[serde(default)]
     pub monitor: i64,
     /// Matches the ext-foreign-toplevel identifier.
