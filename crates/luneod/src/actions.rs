@@ -3118,6 +3118,7 @@ fn item_clear(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let n = if dry {
         app.core.items.all().iter().filter(|i| i.dismissable).count()
     } else {
+        crate::notify::note_clear_all(app);
         let n = app.core.items.clear();
         if n > 0 {
             status::items_changed(app);

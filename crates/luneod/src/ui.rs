@@ -612,6 +612,7 @@ pub fn feed_hit(app: &mut App, h: Hit) {
             }
         }
         Hit::ClearAll => {
+            crate::notify::note_clear_all(app);
             if app.core.items.clear() > 0 {
                 items_changed(app, None);
             }

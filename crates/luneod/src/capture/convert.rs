@@ -40,6 +40,8 @@ struct Job {
     /// Identifies the job in callbacks (ffprobe, ffmpeg passes).
     id: u64,
     pid: u32,
+    /// Handle on the running ffmpeg: signals through it can never hit a reused pid.
+    pidfd: Option<std::os::fd::OwnedFd>,
     kind: Kind,
     src: PathBuf,
     /// Private directory (created by this job) holding `out`, `palette.png`, `log` and `probe`.
@@ -222,11 +224,13 @@ pub fn start(app: &mut App, src: &Path, kind: Kind) -> Result<(), String> {
     }
     let shown = out_path(src, kind, |p| p.exists()).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let dir = private_dir(src)?;
+    remember_dir(src.parent().unwrap_or(Path::new(".")));
     app.cap.convert.next += 1;
     let id = app.cap.convert.next;
     app.cap.convert.job = Some(Job {
         id,
         pid: 0,
+        pidfd: None,
         kind,
         src: src.to_path_buf(),
         dir,
@@ -290,6 +294,12 @@ fn run_pass(app: &mut App) -> Result<(), String> {
         let _ = child.wait();
         return Err("ffmpeg: no stdout".into());
     };
+    // Our own handle: all signals go through it (never a raw pid). Without one nothing can watch it.
+    let Some(pidfd) = pidfd_open(pid) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("cannot watch ffmpeg (no pidfd)".into());
+    };
     // SAFETY: fcntl on an fd we own.
     unsafe {
         let fd = stdout.as_raw_fd();
@@ -298,6 +308,7 @@ fn run_pass(app: &mut App) -> Result<(), String> {
     }
     if let Some(j) = app.cap.convert.job.as_mut() {
         j.pid = pid;
+        j.pidfd = Some(pidfd);
         j.buf.clear();
     }
     let src = Generic::new(stdout, Interest::READ, CMode::Level);
@@ -319,11 +330,10 @@ fn run_pass(app: &mut App) -> Result<(), String> {
     if let Err(e) = r {
         eprintln!("luneod: ffmpeg output: {e}");
     }
-    // `watch` consumes the child; when it cannot watch, the child must not keep running.
+    // `watch` takes the child over; when it cannot watch it, the child must not keep running.
     if !crate::spawn::watch(app, child, Some(Box::new(move |app: &mut App, code| exited(app, id, pid, code)))) {
-        // SAFETY: signalling the child we just started (its thread still reaps it).
-        unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
-        return Err("cannot watch ffmpeg (no pidfd)".into());
+        kill_job(app);
+        return Err("cannot watch ffmpeg".into());
     }
     Ok(())
 }
@@ -379,7 +389,7 @@ fn finish_ok(app: &mut App) {
     let mut linked = Err("no free file name".to_string());
     for _ in 0..100 {
         let out = out_path(&src, kind, |p| p.symlink_metadata().is_ok());
-        match std::fs::hard_link(&tmp, &out) {
+        match place(&tmp, &out) {
             Ok(()) => {
                 linked = Ok(out);
                 break;
@@ -432,15 +442,36 @@ fn cancel(app: &mut App) {
         return;
     }
     j.cancelled = true;
-    if j.pid != 0 {
-        // SAFETY: signalling our own child.
-        unsafe { libc::kill(j.pid as libc::pid_t, libc::SIGKILL) };
+    kill_job(app);
+}
+
+/// SIGKILL through the job's pidfd (a no-op once the child is gone).
+fn kill_job(app: &mut App) {
+    if let Some(fd) = app.cap.convert.job.as_ref().and_then(|j| j.pidfd.as_ref()) {
+        // SAFETY: pidfd_send_signal on a pidfd we own, no siginfo.
+        unsafe { libc::syscall(libc::SYS_pidfd_send_signal, fd.as_raw_fd(), libc::SIGKILL, std::ptr::null::<libc::c_void>(), 0) };
     }
 }
 
-/// The notification `nid` was closed (dismissed, cleared, expired): closing the progress one cancels the job.
-pub fn closed(app: &mut App, nid: u32) {
-    if app.cap.convert.job.as_ref().is_some_and(|j| j.nid == nid) {
+fn pidfd_open(pid: u32) -> Option<std::os::fd::OwnedFd> {
+    use std::os::fd::FromRawFd;
+    // SAFETY: plain syscall; a non-negative result is a new fd we own.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
+    (fd >= 0).then(|| unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as i32) })
+}
+
+/// luneod is exiting: stop ffmpeg and remove the job's directory.
+pub fn shutdown(app: &mut App) {
+    kill_job(app);
+    if let Some(j) = app.cap.convert.job.take() {
+        let _ = std::fs::remove_dir_all(&j.dir);
+    }
+}
+
+/// The notification `nid` was closed: only the user dismissing the progress one cancels the job
+/// (not trimming, expiry or "Clear all", which notify marks with other reasons).
+pub fn closed(app: &mut App, nid: u32, reason: u32) {
+    if reason == crate::notify::DISMISSED && app.cap.convert.job.as_ref().is_some_and(|j| j.nid == nid) {
         cancel(app);
     }
 }
@@ -473,6 +504,110 @@ pub fn action(app: &mut App, nid: u32, key: &str) -> bool {
 pub fn start_or_toast(app: &mut App, src: &Path, kind: Kind) {
     if let Err(e) = start(app, src, kind) {
         toast(app, 0, kind.label(), &e, Vec::new(), None, false);
+    }
+}
+
+
+/// Gives `tmp` the name `out` without ever replacing a file: a hard link, else renameat2(NOREPLACE)
+/// (exFAT, FUSE and SMB have no hard links), else a `create_new` copy. Only `AlreadyExists` means
+/// "the name is taken".
+fn place(tmp: &Path, out: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    match std::fs::hard_link(tmp, out) {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(e),
+        Err(_) => {}
+    }
+    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| std::io::ErrorKind::InvalidInput);
+    let (from, to) = (c(tmp)?, c(out)?);
+    // SAFETY: renameat2 with valid NUL-terminated paths; RENAME_NOREPLACE = 1.
+    let r = unsafe { libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), 1u32) };
+    if r == 0 {
+        return Ok(());
+    }
+    let e = std::io::Error::last_os_error();
+    if e.kind() == std::io::ErrorKind::AlreadyExists {
+        return Err(e);
+    }
+    copy_new(tmp, out)
+}
+
+/// Copies `from` to a new file `to` (fails with `AlreadyExists` instead of overwriting; a partial copy is removed).
+fn copy_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut src = std::fs::File::open(from)?;
+    let mut dst = std::fs::OpenOptions::new().write(true).create_new(true).open(to)?;
+    if let Err(e) = std::io::copy(&mut src, &mut dst) {
+        drop(dst);
+        let _ = std::fs::remove_file(to);
+        return Err(e);
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Leftover job directories (crash, kill -9): only in directories luneo converted in
+
+fn dirs_file() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
+    Some(base.join("luneo/convert-dirs"))
+}
+
+/// Adds `dir` to the remembered directories (at most 20, newest last).
+fn remember_dir(dir: &Path) {
+    let Some(file) = dirs_file() else { return };
+    let mut list: Vec<String> = std::fs::read_to_string(&file).unwrap_or_default().lines().map(String::from).collect();
+    let d = dir.to_string_lossy().into_owned();
+    list.retain(|l| *l != d);
+    list.push(d);
+    let skip = list.len().saturating_sub(20);
+    if let Some(p) = file.parent() {
+        let _ = std::fs::create_dir_all(p);
+    }
+    let _ = std::fs::write(&file, list[skip..].join("\n") + "\n");
+}
+
+/// The pid in a job directory name `.luneo-convert-<pid>-<n>`.
+fn dir_pid(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix(".luneo-convert-")?;
+    let (pid, n) = rest.split_once('-')?;
+    n.parse::<u32>().ok()?;
+    pid.parse().ok()
+}
+
+/// Removes job directories of dead luneods directly inside `dir` (no recursion into other
+/// directories; only real directories of ours).
+fn sweep_dir(dir: &Path, alive: &dyn Fn(u32) -> bool) -> usize {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
+    // SAFETY: getuid has no preconditions.
+    let me = unsafe { libc::getuid() };
+    let mut n = 0;
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some(pid) = dir_pid(&name) else { continue };
+        if alive(pid) {
+            continue;
+        }
+        let Ok(m) = std::fs::symlink_metadata(e.path()) else { continue };
+        if m.is_dir() && m.uid() == me && std::fs::remove_dir_all(e.path()).is_ok() {
+            n += 1;
+        }
+    }
+    n
+}
+
+/// At luneod start: sweeps the remembered directories.
+pub fn sweep() {
+    let Some(file) = dirs_file() else { return };
+    let own = std::process::id();
+    let alive = |pid: u32| {
+        pid == own
+            || std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.trim() == "luneod")
+    };
+    for d in std::fs::read_to_string(&file).unwrap_or_default().lines() {
+        sweep_dir(Path::new(d), &alive);
     }
 }
 
@@ -545,6 +680,48 @@ mod tests {
         let d2 = private_dir(&src).unwrap();
         assert_ne!(d1, d2);
         assert_eq!(std::fs::metadata(&d1).unwrap().permissions().mode() & 0o777, 0o700);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn placing_never_replaces() {
+        let base = std::env::temp_dir().join(format!("luneo-place-test-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let tmp = base.join("tmp");
+        std::fs::write(&tmp, "new").unwrap();
+        let taken = base.join("taken");
+        std::fs::write(&taken, "user").unwrap();
+        assert_eq!(place(&tmp, &taken).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&taken).unwrap(), "user");
+        let free = base.join("free");
+        place(&tmp, &free).unwrap();
+        assert_eq!(std::fs::read_to_string(&free).unwrap(), "new");
+        // The copy fallback (file systems without links or renameat2).
+        let copy = base.join("copy");
+        copy_new(&tmp, &copy).unwrap();
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), "new");
+        assert_eq!(copy_new(&tmp, &taken).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&taken).unwrap(), "user");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn sweep_removes_only_dead_job_dirs() {
+        assert_eq!(dir_pid(".luneo-convert-123-0"), Some(123));
+        assert_eq!(dir_pid(".luneo-convert-x-0"), None);
+        assert_eq!(dir_pid("other-123-0"), None);
+        let base = std::env::temp_dir().join(format!("luneo-sweep-test-{}", std::process::id()));
+        std::fs::create_dir_all(base.join(".luneo-convert-111-0")).unwrap();
+        std::fs::write(base.join(".luneo-convert-111-0/out"), "x").unwrap();
+        std::fs::create_dir_all(base.join(".luneo-convert-222-0")).unwrap();
+        std::fs::create_dir_all(base.join("keep/.luneo-convert-111-0")).unwrap();
+        std::fs::write(base.join(".luneo-convert-111-1"), "a file").unwrap();
+        let n = sweep_dir(&base, &|pid| pid == 222);
+        assert_eq!(n, 1);
+        assert!(!base.join(".luneo-convert-111-0").exists());
+        assert!(base.join(".luneo-convert-222-0").exists());
+        assert!(base.join("keep/.luneo-convert-111-0").exists());
+        assert!(base.join(".luneo-convert-111-1").exists());
         std::fs::remove_dir_all(&base).unwrap();
     }
 }

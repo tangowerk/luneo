@@ -439,6 +439,7 @@ pub fn run() -> Result<(), String> {
     crate::dictate::warm(&mut app);
     crate::whatsapp::start(&mut app);
     crate::capture::agent::clean();
+    crate::capture::convert::sweep();
     private_cache();
     crate::ai::claude::ensure_spare(&mut app);
     crate::capture::testmon::clean(&mut app);
@@ -459,6 +460,7 @@ pub fn run() -> Result<(), String> {
         event_loop.dispatch(None, &mut app).map_err(|e| e.to_string())?;
     }
     crate::updates::exiting();
+    crate::capture::convert::shutdown(&mut app);
     eprintln!("luneod: exiting");
     Ok(())
 }

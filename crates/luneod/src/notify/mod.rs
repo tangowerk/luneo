@@ -729,6 +729,17 @@ pub fn close(app: &mut App, nid: u32, reason: u32) {
     }
 }
 
+/// "Clear all" is about to remove every notification: they close with `CLOSED`, not `DISMISSED`
+/// (a running conversion's progress notification must not be cancelled by it).
+pub fn note_clear_all(app: &mut App) {
+    let nids: Vec<u32> = app.core.items.all().iter().filter(|i| i.dismissable).filter_map(|i| i.notif.as_ref().map(|n| n.nid)).collect();
+    if let Some(n) = &mut app.core.notify {
+        for nid in nids {
+            n.reasons.insert(nid, CLOSED);
+        }
+    }
+}
+
 /// After any item change: notifications that are gone send `NotificationClosed`.
 pub fn sync(app: &mut App) {
     let Some(n) = &mut app.core.notify else { return };
@@ -742,7 +753,7 @@ pub fn sync(app: &mut App) {
             app.handle().remove(t);
         }
         signal(app, "NotificationClosed", nid, reason);
-        crate::capture::convert::closed(app, nid);
+        crate::capture::convert::closed(app, nid, reason);
     }
 }
 
