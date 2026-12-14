@@ -1229,16 +1229,23 @@ fn deliver(app: &mut App, dest: Dest, text: String, rec: Option<u64>) {
         app.core.dictate.panel_rec = rec;
         return;
     }
+    let session = matches!(&dest, Dest::Session(pid, _) if app.core.agents.list.iter().any(|s| s.pid == *pid));
+    // luneo-wm: the map or the panel holds the keyboard; keys would land there.
+    if !session && crate::wmc::on(app) && (app.core.wm.map || crate::card::is_open(app)) {
+        fail(app, "Not typed: the map or the panel is open");
+        return;
+    }
     let r = match &dest {
-        Dest::Session(pid, _) if app.core.agents.list.iter().any(|s| s.pid == *pid) => {
-            crate::agents::send_input(app, *pid, &typed, &[], false).map(|_| ())
-        }
+        Dest::Session(pid, _) if session => crate::agents::send_input(app, *pid, &typed, &[], false).map(|_| ()),
         Dest::Window(addr) if !focused_is(app, addr) && window_exists(app, addr) && crate::wmc::on(app) => {
-            // luneo-wm: the window gets the focus back, then the keys go to it (requests in order).
-            if let (Some(wm), Some(id)) = (&app.core.wm.wm, addr.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok())) {
+            // luneo-wm: the window gets the focus back; the keys go once luneo-wm says it has it.
+            let Some(id) = addr.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()) else { return };
+            if let Some(wm) = &app.core.wm.wm {
                 wm.focus_window(id);
+                app.flush_wayland();
             }
-            crate::capture::control::type_focused(app, &typed)
+            type_when_focused(app, id, typed, Instant::now() + FOCUS_WAIT);
+            return;
         }
         Dest::Window(addr) if !focused_is(app, addr) && window_exists(app, addr) => {
             crate::capture::control::window_input(app, addr, &typed, &[])
@@ -1248,6 +1255,27 @@ fn deliver(app: &mut App, dest: Dest, text: String, rec: Option<u64>) {
     if let Err(e) = r {
         fail(app, &format!("Could not type the dictation: {e}"));
     }
+}
+
+/// How long dictation waits for luneo-wm to focus the target window.
+const FOCUS_WAIT: Duration = Duration::from_millis(500);
+
+/// luneo-wm: types `text` once window `id` has the focus (its Focus event), else gives up at
+/// `until` without typing (the keys would go elsewhere).
+fn type_when_focused(app: &mut App, id: u32, text: String, until: Instant) {
+    if app.core.wm.map || crate::card::is_open(app) {
+        return fail(app, "Not typed: the map or the panel is open");
+    }
+    if app.core.wm.focus.0 == id {
+        if let Err(e) = crate::capture::control::type_focused(app, &text) {
+            fail(app, &format!("Could not type the dictation: {e}"));
+        }
+        return;
+    }
+    if Instant::now() >= until || !app.core.wm.windows.iter().any(|w| w.id == id) {
+        return fail(app, "Not typed: the dictation's window did not get the focus");
+    }
+    crate::capture::control::later(app, Duration::from_millis(20), move |app| type_when_focused(app, id, text, until));
 }
 
 // ---------------------------------------------------------------------------------------------
