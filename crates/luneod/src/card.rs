@@ -297,6 +297,17 @@ pub fn come_back(app: &mut App) {
 
 /// Reads the key binds for the lookup (before the entries are built).
 pub fn load_lookup(app: &mut App) {
+    // luneo-wm: no `j/binds`; luneo's own bind list is what luneo-wm runs.
+    if app.core.wm.wm.is_some() {
+        match crate::hyprconf::bind_lists(app) {
+            Ok((all, _)) => {
+                let layout = app.keymap.as_deref().and_then(crate::keymap::Layout::compile);
+                app.ui.card.lookup = crate::lookup::from_binds(&crate::lookup::binds_json(&all), &[], layout.as_ref());
+            }
+            Err(e) => eprintln!("luneod: lookup: {e}"),
+        }
+        return;
+    }
     let Some(h) = app.core.hypr.as_ref().filter(|h| h.connected) else { return };
     match h.request("j/binds") {
         Ok(j) => {

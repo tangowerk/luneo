@@ -125,6 +125,46 @@ fn numbered(desc: &str) -> Option<(&str, u32)> {
     Some((head, n.parse().ok()?))
 }
 
+/// `j/binds`-shaped JSON from luneo's own bind list (`[[hypr.bind]]` + defaults), for luneo-wm
+/// where there is no Hyprland to ask. Binds without `desc` are kept (`has_description: false`).
+pub fn binds_json(binds: &[toml::Table]) -> String {
+    let mut out = Vec::new();
+    for b in binds {
+        let Some(keys) = b.get("keys").and_then(toml::Value::as_str) else { continue };
+        let mut parts: Vec<&str> = keys.split('+').map(str::trim).filter(|p| !p.is_empty()).collect();
+        let Some(key) = parts.pop() else { continue };
+        let mut mask = 0u32;
+        let mut ok = true;
+        for m in parts {
+            mask |= match m.to_uppercase().as_str() {
+                "SUPER" | "MOD4" | "WIN" | "LOGO" => 64,
+                "SHIFT" => 1,
+                "CTRL" | "CONTROL" => 4,
+                "ALT" | "MOD1" => 8,
+                _ => {
+                    ok = false;
+                    0
+                }
+            };
+        }
+        if !ok {
+            continue;
+        }
+        let desc = b.get("desc").and_then(toml::Value::as_str).unwrap_or_default();
+        let mouse = b.get("mouse").and_then(toml::Value::as_bool) == Some(true);
+        let (key, keycode) = match key.strip_prefix("code:").map(str::parse::<u32>) {
+            Some(Ok(c)) => ("", c),
+            Some(Err(_)) => continue,
+            None => (key, 0),
+        };
+        out.push(serde_json::json!({
+            "modmask": mask, "key": key, "keycode": keycode, "description": desc,
+            "has_description": !desc.is_empty(), "submap": "", "mouse": mouse,
+        }));
+    }
+    serde_json::Value::Array(out).to_string()
+}
+
 /// Builds the groups from `j/binds` JSON (`focus`: descriptions of launch-or-focus binds;
 /// `layout` labels `code:N` keys, B-072).
 pub fn from_binds(json: &str, focus: &[String], layout: Option<&crate::keymap::Layout>) -> Vec<Group> {
@@ -263,6 +303,48 @@ mod tests {
         assert!(rows.iter().any(|r| r.name == "Switch to workspace 1–2"));
         // Without a layout the bind stays out (no key name to show).
         assert!(!from_binds(json, &[], None).iter().flat_map(|g| &g.rows).any(|r| r.name == "Zoom out"));
+    }
+
+    #[test]
+    fn luneo_bind_list_becomes_lookup_json() {
+        let list: Vec<toml::Table> = toml::from_str::<toml::Table>(
+            r#"[[bind]]
+keys = "SUPER + RETURN"
+exec = "foot"
+desc = "Terminal"
+[[bind]]
+keys = "SUPER + CTRL + code:20"
+luneo = "x"
+desc = "Zoom out"
+[[bind]]
+keys = "SUPER + mouse:272"
+mouse = true
+dsp = "window.drag"
+desc = "Move window"
+[[bind]]
+keys = "SUPER + K"
+exec = "k"
+[[bind]]
+keys = "HYPER + Q"
+exec = "q"
+desc = "Bad mod"
+"#,
+        )
+        .unwrap()["bind"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_table().cloned())
+            .collect();
+        let g = from_binds(&binds_json(&list), &[], Some(&crate::keymap::tests::german()));
+        let rows: Vec<&Row> = g.iter().flat_map(|g| &g.rows).collect();
+        let t = rows.iter().find(|r| r.name == "Terminal").expect("terminal");
+        assert_eq!(t.keys, ["Super", "Return"]);
+        assert_eq!(t.combo.as_deref(), Some("super+RETURN"));
+        assert!(rows.iter().any(|r| r.name == "Move window" && r.combo.is_none()));
+        assert_eq!(rows.iter().find(|r| r.name == "Zoom out").expect("zoom").keys, ["Super", "Ctrl", "ß"]);
+        // No description, unknown modifier: not listed.
+        assert!(!rows.iter().any(|r| r.name == "Bad mod" || r.keys.contains(&"K".to_string())));
     }
 
     const BINDS: &str = r#"[

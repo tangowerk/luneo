@@ -354,6 +354,11 @@ fn frame(app: &mut App) {
         .ok();
 }
 
+/// Monitor refresh: Hyprland's value first, else the wl_output mode; 60 when neither is usable.
+fn pick_hz(hypr: Option<f64>, wl: Option<f64>) -> f64 {
+    hypr.filter(|r| *r > 1.0).or(wl.filter(|r| *r > 1.0)).unwrap_or(60.0)
+}
+
 /// The compositor showed the card's last frame: draw the next one so that frames land on a
 /// whole fraction of the monitor's refresh, at most ~60 a second.
 pub fn frame_done(app: &mut App) {
@@ -362,14 +367,11 @@ pub fn frame_done(app: &mut App) {
         return;
     }
     v.waiting = false;
-    let hz = app
-        .ui
-        .card
-        .output
-        .as_deref()
-        .and_then(|o| app.core.hypr.as_ref()?.model.monitors.iter().find(|m| m.name == o).map(|m| m.refresh))
-        .filter(|r| *r > 1.0)
-        .unwrap_or(60.0);
+    let out = app.ui.card.output.as_deref();
+    let hypr = out.and_then(|o| app.core.hypr.as_ref()?.model.monitors.iter().find(|m| m.name == o).map(|m| m.refresh));
+    // luneo-wm: no Hyprland model; the output's current wl_output mode.
+    let wl = out.and_then(|o| app.output_refresh_hz(o));
+    let hz = pick_hz(hypr, wl);
     let skip = (hz / 61.0).ceil().max(1.0);
     let period = 1.0 / hz;
     // Committed now, a frame shows at the next refresh: wait out the refreshes to skip, with a

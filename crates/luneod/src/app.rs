@@ -834,6 +834,17 @@ impl App {
         })
     }
 
+    /// Refresh rate in Hz of an output's current wl_output mode (None: unknown, or 0 on virtual outputs).
+    pub fn output_refresh_hz(&self, name: &str) -> Option<f64> {
+        self.output_state.outputs().find_map(|o| {
+            let info = self.output_state.info(&o)?;
+            if info.name.as_deref() != Some(name) {
+                return None;
+            }
+            info.modes.iter().find(|m| m.current).map(|m| m.refresh_rate as f64 / 1000.0)
+        })
+    }
+
     /// Known scale of an output (1.0 if unknown).
     /// An output's scale when known: the fractional scale our surfaces got there, else its
     /// current mode's width against its xdg-output logical width (None: unknown; the wl_output's
