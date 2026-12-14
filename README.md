@@ -399,7 +399,11 @@ A pill outside the recorded area shows the time with pause and stop (and a camer
 webcam exists) (on another monitor for monitor recordings it shows only "REC": every
 update there could cost the recorded monitor a frame); Alt+Print again stops, Shift+Alt+Print
 pauses. Files go to `XDG_VIDEOS_DIR/Screencasts` (`video_dir`), the toast offers open / folder /
-copy path / delete. A window recording follows the window; later resizes are fitted with borders.
+copy path / GIF / Small MP4 / delete. GIF (15 fps, at most 960 px wide) and Small MP4 (H.264 CRF 28,
+at most 1080p, AAC 96k) are made by ffmpeg next to the recording (`name.gif`, `name-small.mp4`; never
+overwritten, `-2`, `-3` …), one at a time, with a progress notification that can be cancelled (the
+partial file is removed); the result toast has open / folder / copy file (a `text/uri-list`, pasteable
+into chat apps). Needs `ffmpeg` (and `ffprobe`). A window recording follows the window; later resizes are fitted with borders.
 
 Agents see the screen through MCP: `screen:capture` (monitor, all, a window by address – also on
 hidden workspaces – or a region), `screen:zoom` (a part of an earlier image at full resolution)

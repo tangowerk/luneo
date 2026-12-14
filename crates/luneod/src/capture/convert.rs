@@ -289,7 +289,7 @@ fn progress(app: &mut App, pid: u32) {
     }
     j.percent = p;
     let (nid, kind, name) = (j.nid, j.kind, j.out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-    toast(app, nid, &format!("Creating {}", kind.label()), &format!("{name}\n{p} %"), vec![("cancel", "Cancel")], Some(p), true);
+    toast(app, nid, &format!("Creating {}", kind.label()), &name, vec![("cancel", "Cancel")], Some(p), true);
 }
 
 fn exited(app: &mut App, pid: u32, code: Option<i32>) {
@@ -312,7 +312,7 @@ fn exited(app: &mut App, pid: u32, code: Option<i32>) {
         j.pass = 2;
         j.percent = 0;
         let (nid, name) = (j.nid, j.out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-        toast(app, nid, "Creating GIF", &format!("{name}\n0 %"), vec![("cancel", "Cancel")], Some(0), true);
+        toast(app, nid, "Creating GIF", &name, vec![("cancel", "Cancel")], Some(0), true);
         if let Err(e) = run_pass(app) {
             finish_failed(app, &e);
         }
@@ -364,12 +364,12 @@ fn finish_failed(app: &mut App, msg: &str) {
     toast(app, j.nid, &format!("{} failed", j.kind.label()), msg, Vec::new(), None, false);
 }
 
-/// Kills the running conversion (the partial files go when the child is reaped).
+/// Kills the running conversion at once (SIGKILL: ffmpeg would flush first, and the output is discarded anyway); the partial files go when the child is reaped.
 fn cancel(app: &mut App) {
     let Some(j) = app.cap.convert.job.as_mut() else { return };
     j.cancelled = true;
     // SAFETY: signalling our own child.
-    unsafe { libc::kill(j.pid as libc::pid_t, libc::SIGTERM) };
+    unsafe { libc::kill(j.pid as libc::pid_t, libc::SIGKILL) };
 }
 
 /// A conversion toast's action. Returns false when `nid` is not one of ours.
