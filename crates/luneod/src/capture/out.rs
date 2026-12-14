@@ -533,7 +533,13 @@ pub(crate) fn user_lang_code(app: &App) -> String {
         .as_ref()
         .and_then(|h| h.request("j/getoption input:kb_layout").ok())
         .and_then(|r| serde_json::from_str::<serde_json::Value>(&r).ok())
-        .and_then(|j| j["str"].as_str().map(|s| s.split(',').next().unwrap_or("").trim().to_lowercase()));
+        .and_then(|j| j["str"].as_str().map(|s| s.split(',').next().unwrap_or("").trim().to_lowercase()))
+        // luneo-wm has no Hyprland to ask: its keymap is `[input]` (2026-12-14: dictation fell
+        // back to LANG=en_US and Whisper translated German speech, slowly).
+        .or_else(|| {
+            let l = app.core.config.input.kb_layout.split(',').next().unwrap_or("").trim().to_lowercase();
+            (crate::wmc::on(app) && !l.is_empty()).then_some(l)
+        });
     let from_layout = layout.as_deref().and_then(|l| {
         Some(match l {
             "de" | "at" | "ch" => "de",
