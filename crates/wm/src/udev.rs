@@ -252,6 +252,9 @@ pub struct Udev {
     no_scanout: bool,
     /// Pointer devices, configured from `[input]` (A-06).
     pub devices: crate::inputdev::Devices,
+    /// An output brought up because none of the kept ones came up: kept on over later scans
+    /// (no dark blink, no modeset each time) until a kept one comes up.
+    rescued: Option<connector::Handle>,
 }
 
 impl Udev {
@@ -288,6 +291,7 @@ pub fn init(wm: &mut Wm, event_loop: &mut EventLoop<'static, Wm>) -> Result<(), 
         cfg,
         no_scanout: std::env::var_os("LUNEO_WM_NO_SCANOUT").is_some(),
         devices: Default::default(),
+        rescued: None,
     });
 
     let handle = event_loop.handle();
@@ -461,7 +465,11 @@ fn scan(wm: &mut Wm) {
     let flags: Vec<(bool, bool)> = wanted.iter().map(|(_, _, w)| (w.config_off, w.runtime_off)).collect();
     let any_enabled = wanted.iter().any(|(_, _, w)| w.enabled);
     let fallback = if any_enabled { None } else { fallback_output(&flags) };
-    let keep = |w: &Want, i: usize| w.enabled || fallback == Some(i);
+    let rescued = wm.udev.as_ref().and_then(|u| u.rescued);
+    let rescued_i = wanted.iter().position(|(c, _, _)| Some(c.handle()) == rescued);
+    let enabled: Vec<bool> = wanted.iter().map(|(_, _, w)| w.enabled).collect();
+    let kept = keep_set(&enabled, fallback, rescued_i);
+    let keep = |_: &Want, i: usize| kept[i];
     let Some(gpu) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()) else { return };
     // Gone first (frees their CRTCs).
     let gone: Vec<Output> = gpu
@@ -484,10 +492,27 @@ fn scan(wm: &mut Wm) {
         eprintln!("luneo-wm: every output is turned off; keeping {} on", name(&wanted[i].0));
     }
     let mut tried = Vec::new();
+    let mut kept_up = false;
     for (i, (info, id, w)) in wanted.iter().enumerate() {
         if keep(w, i) {
             tried.push(i);
-            add_head(wm, info, id, w);
+            let up = add_head(wm, info, id, w);
+            kept_up |= up && Some(i) != rescued_i;
+        }
+    }
+    // The rescue is over once a kept output came up (or its connector is gone).
+    if let Some(u) = wm.udev.as_mut() {
+        if rescued_i.is_none() || kept_up {
+            u.rescued = None;
+        }
+    }
+    if let Some(i) = rescued_i.filter(|&i| kept_up && !enabled[i] && fallback != Some(i)) {
+        let o = wm.udev.as_ref().and_then(|u| u.gpu.as_ref()).and_then(|g| {
+            g.heads.iter().find(|h| h.connector == wanted[i].0.handle()).map(|h| h.output.clone())
+        });
+        if let Some(o) = o {
+            eprintln!("luneo-wm: a kept output came up; {} off again", o.name());
+            head_removed(wm, &o);
         }
     }
     // No head came up (a mode or CRTC refused): any other connected output rather than all dark.
@@ -496,6 +521,9 @@ fn scan(wm: &mut Wm) {
             let (info, id, w) = &wanted[i];
             eprintln!("luneo-wm: no output came up; trying {}", name(info));
             if add_head(wm, info, id, w) {
+                if let Some(u) = wm.udev.as_mut() {
+                    u.rescued = Some(info.handle());
+                }
                 break;
             }
         }
@@ -537,6 +565,12 @@ fn add_head(wm: &mut Wm, info: &connector::Info, id: &crate::edid::Ident, w: &Wa
 /// disable_output off): the first one only luneod turned off, else the first.
 fn fallback_output(flags: &[(bool, bool)]) -> Option<usize> {
     flags.iter().position(|(config_off, _)| !config_off).or((!flags.is_empty()).then_some(0))
+}
+
+/// Which connected outputs get a head: the enabled ones, the fallback when all are off, and one
+/// rescued earlier (kept while the reason lasts: no blink and modeset on every scan).
+fn keep_set(enabled: &[bool], fallback: Option<usize>, rescued: Option<usize>) -> Vec<bool> {
+    (0..enabled.len()).map(|i| enabled[i] || fallback == Some(i) || rescued == Some(i)).collect()
 }
 
 /// The order to try outputs in when none came up: not turned off at runtime, then on in
@@ -1160,6 +1194,15 @@ mod tests {
         assert_eq!(fallback_output(&[(true, false), (true, true)]), Some(0));
         assert_eq!(fallback_output(&[]), None);
         assert_eq!(rescue_order(&[(true, true), (false, true), (true, false), (false, false)]), [2, 3, 1, 0]);
+    }
+
+    #[test]
+    fn a_rescued_output_stays_kept_over_later_scans() {
+        // DP-2 (0) is enabled but never comes up; eDP-1 (1) is off at runtime and was rescued.
+        let enabled = [true, false];
+        assert_eq!(keep_set(&enabled, None, None), [true, false], "before the rescue");
+        assert_eq!(keep_set(&enabled, None, Some(1)), [true, true], "the next scan keeps the rescued head");
+        assert_eq!(keep_set(&[false, false], Some(0), Some(1)), [true, true]);
     }
 
     #[test]
