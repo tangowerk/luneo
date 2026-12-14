@@ -151,6 +151,18 @@ pub fn outputs(app: &crate::app::App) -> Vec<Out> {
     merge(&live(app), &app.core.wm.outputs)
 }
 
+/// introspect `.wm.outputs`: what Setup sees of luneo-wm's outputs.
+pub fn state(app: &crate::app::App) -> Json {
+    let v: Vec<Json> = outputs(app)
+        .into_iter()
+        .map(|o| {
+            json!({ "name": o.name, "desc": o.desc, "full_desc": o.full_desc, "mode": [o.w, o.h, o.hz], "pos": [o.x, o.y],
+                "scale": o.scale, "modes": o.modes, "enabled": o.enabled })
+        })
+        .collect();
+    Json::Array(v)
+}
+
 // ---------------------------------------------------------------------------------------------
 // [[output]] entries
 

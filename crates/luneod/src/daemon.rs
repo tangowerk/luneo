@@ -364,6 +364,9 @@ pub fn introspect(app: &App) -> Json {
     v["canvas"]["world"] = crate::isleworld::state(app);
     v["wm"] = crate::wmc::state(app);
     v["lid"] = crate::lid::state(app);
+    if crate::wmc::on(app) {
+        v["wm"]["outputs"] = crate::wmout::state(app);
+    }
     v["wmconf"] = app.core.wmconf.json();
     v["files"] = crate::files::state(app);
     v["state_events"] = crate::state::introspect(app);
