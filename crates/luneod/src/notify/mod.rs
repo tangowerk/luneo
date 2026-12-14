@@ -14,7 +14,7 @@ pub mod digest;
 pub mod triage;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::os::fd::{AsFd, BorrowedFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -224,6 +224,8 @@ pub struct Notify {
     live: HashMap<u32, Live>,
     /// Close reason noted before an item is removed (default: dismissed).
     reasons: HashMap<u32, u32>,
+    /// Notifications that "Clear all" is removing (the reason sent stays DISMISSED).
+    cleared: HashSet<u32>,
     last_sound: Option<Instant>,
 }
 
@@ -315,7 +317,7 @@ pub fn start(app: &mut App) {
         }
     };
     let fd = conn.channel().watch().fd;
-    let n = Notify { conn, inbox, owner, next: 0, live: HashMap::new(), reasons: HashMap::new(), last_sound: None };
+    let n = Notify { conn, inbox, owner, next: 0, live: HashMap::new(), reasons: HashMap::new(), cleared: HashSet::new(), last_sound: None };
     let res = app.handle().insert_source(Generic::new(Fd(fd), Interest::READ, Mode::Level), |_, _, app: &mut App| {
         let Some(n) = &app.core.notify else { return Ok(PostAction::Remove) };
         if n.conn.channel().read_write(Some(Duration::ZERO)).is_err() {
@@ -729,15 +731,19 @@ pub fn close(app: &mut App, nid: u32, reason: u32) {
     }
 }
 
-/// "Clear all" is about to remove every notification: they close with `CLOSED`, not `DISMISSED`
-/// (a running conversion's progress notification must not be cancelled by it).
+/// "Clear all" is about to remove every dismissable notification. They close with reason
+/// DISMISSED as before; this only tells [`sync`] which closes came from it (a running
+/// conversion's progress notification is not cancelled by "Clear all").
 pub fn note_clear_all(app: &mut App) {
     let nids: Vec<u32> = app.core.items.all().iter().filter(|i| i.dismissable).filter_map(|i| i.notif.as_ref().map(|n| n.nid)).collect();
     if let Some(n) = &mut app.core.notify {
-        for nid in nids {
-            n.reasons.insert(nid, CLOSED);
-        }
+        n.cleared.extend(nids);
     }
+}
+
+/// Reason sent for a closed notification and whether "Clear all" removed it.
+fn take_reason(reasons: &mut HashMap<u32, u32>, cleared: &mut HashSet<u32>, nid: u32) -> (u32, bool) {
+    (reasons.remove(&nid).unwrap_or(DISMISSED), cleared.remove(&nid))
 }
 
 /// After any item change: notifications that are gone send `NotificationClosed`.
@@ -746,14 +752,14 @@ pub fn sync(app: &mut App) {
     let gone: Vec<u32> = n.live.keys().copied().filter(|nid| app.core.items.get(&item_id(*nid)).is_none()).collect();
     for nid in gone {
         let Some(n) = &mut app.core.notify else { return };
-        let reason = n.reasons.remove(&nid).unwrap_or(DISMISSED);
+        let (reason, by_clear_all) = take_reason(&mut n.reasons, &mut n.cleared, nid);
         if let Some(l) = n.live.remove(&nid)
             && let Some(t) = l.timer
         {
             app.handle().remove(t);
         }
         signal(app, "NotificationClosed", nid, reason);
-        crate::capture::convert::closed(app, nid, reason);
+        crate::capture::convert::closed(app, nid, reason, by_clear_all);
     }
 }
 
@@ -960,6 +966,19 @@ pub fn state(app: &App) -> serde_json::Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn clear_all_keeps_reason_dismissed() {
+        let mut reasons = HashMap::new();
+        let mut cleared: HashSet<u32> = [1, 2].into_iter().collect();
+        reasons.insert(2, EXPIRED);
+        assert_eq!(take_reason(&mut reasons, &mut cleared, 1), (DISMISSED, true));
+        // A reason noted for another cause is kept (and still flagged as cleared).
+        assert_eq!(take_reason(&mut reasons, &mut cleared, 2), (EXPIRED, true));
+        // A plain dismissal.
+        assert_eq!(take_reason(&mut reasons, &mut cleared, 3), (DISMISSED, false));
+        assert!(cleared.is_empty());
+    }
+
     use super::*;
 
     #[test]

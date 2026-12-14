@@ -469,9 +469,9 @@ pub fn shutdown(app: &mut App) {
 }
 
 /// The notification `nid` was closed: only the user dismissing the progress one cancels the job
-/// (not trimming, expiry or "Clear all", which notify marks with other reasons).
-pub fn closed(app: &mut App, nid: u32, reason: u32) {
-    if reason == crate::notify::DISMISSED && app.cap.convert.job.as_ref().is_some_and(|j| j.nid == nid) {
+/// (not trimming, expiry or "Clear all").
+pub fn closed(app: &mut App, nid: u32, reason: u32, by_clear_all: bool) {
+    if reason == crate::notify::DISMISSED && !by_clear_all && app.cap.convert.job.as_ref().is_some_and(|j| j.nid == nid) {
         cancel(app);
     }
 }
