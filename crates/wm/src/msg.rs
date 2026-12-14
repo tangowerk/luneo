@@ -215,6 +215,10 @@ impl Dispatch<LuneoWmV1, ()> for State {
             }
             E::MapState { open } => format!("{{\"event\":\"map_state\",\"open\":{}}}", *open != 0),
             E::BindPressed { id } => format!("{{\"event\":\"bind_pressed\",\"id\":{id}}}"),
+            E::BindReleased { id } => format!("{{\"event\":\"bind_released\",\"id\":{id}}}"),
+            E::WindowUrgent { id, urgent } => {
+                format!("{{\"event\":\"window_urgent\",\"id\":{id},\"urgent\":{}}}", *urgent != 0)
+            }
             E::Done => String::new(),
         };
         match event {

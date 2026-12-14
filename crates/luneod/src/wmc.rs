@@ -665,7 +665,8 @@ impl Dispatch2<Wm, App> for GlobalData {
                 app.output = Some(output.clone());
                 app.core.wm.camera = (output, x, y, width, height);
             }
-            ev::Event::Flight { .. } => {}
+            // luneo_wm_v1 v5 (bound up to v4 so far: never sent yet).
+            ev::Event::Flight { .. } | ev::Event::BindReleased { .. } | ev::Event::WindowUrgent { .. } => {}
         }
     }
 }
