@@ -61,6 +61,7 @@ type Out = DrmOutput<Allocator, Exporter, OutputPresentationFeedback, DrmDeviceF
 smithay::backend::renderer::element::render_elements! {
     pub DrmElement<=GlesRenderer>;
     Map=MapElement,
+    Zoomed=smithay::backend::renderer::element::utils::RescaleRenderElement<MapElement>,
     Space=SpaceRenderElements<GlesRenderer, WaylandSurfaceRenderElement<GlesRenderer>>,
     Cursor=MemoryRenderBufferRenderElement<GlesRenderer>,
     CursorSurface=WaylandSurfaceRenderElement<GlesRenderer>,
@@ -1155,13 +1156,18 @@ pub fn elements(
         out.extend(cursor_elements(wm, renderer, scale));
     }
     let zoomed = active && (wm.camera.view.zoom - 1.0).abs() > 1e-6;
-    if zoomed {
-        out.extend(crate::backend::map_elements(wm, renderer).into_iter().map(DrmElement::from));
+    let shown = if zoomed {
+        crate::backend::map_elements(wm, renderer)
     } else if active && wm.fullscreen_shown().is_some() {
-        out.extend(crate::backend::fullscreen_elements(wm, renderer, fs_bg).into_iter().map(DrmElement::from));
+        crate::backend::fullscreen_elements(wm, renderer, fs_bg)
     } else {
         // Windows through look.rs (corners, dimming, fades), world surfaces when luneod has some.
-        out.extend(crate::backend::world_elements(wm, renderer, output).into_iter().map(DrmElement::from));
+        crate::backend::world_elements(wm, renderer, output)
+    };
+    // Desktop zoom (set_zoom, A-12): everything but the pointer, scaled around the pointer.
+    match crate::zoom::wrap(wm, output, shown) {
+        Ok(z) => out.extend(z.into_iter().map(DrmElement::from)),
+        Err(plain) => out.extend(plain.into_iter().map(DrmElement::from)),
     }
     out
 }

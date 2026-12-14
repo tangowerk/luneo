@@ -435,6 +435,7 @@ pub fn pointer_to(wm: &mut Wm, screen: Point<f64, Logical>, time: u32) {
     let geo = wm.space.output_geometry(&output).unwrap_or_default();
     let screen = Point::from((screen.x.clamp(0.0, geo.size.w as f64 - 1.0), screen.y.clamp(0.0, geo.size.h as f64 - 1.0)));
     wm.pointer_screen = screen;
+    crate::zoom::pointer_moved(wm);
     if wm.lock.locked {
         let pos = screen + geo.loc.to_f64();
         let under = wm.surface_under(pos);
@@ -482,6 +483,7 @@ pub fn pointer_to_held(wm: &mut Wm, global: Point<f64, Logical>, focus: Under, t
         // luneo-wm draws the cursor itself.
         wm.schedule_redraw();
     }
+    crate::zoom::pointer_moved(wm);
     let pointer = wm.seat.get_pointer().expect("seat pointer");
     let serial = SERIAL_COUNTER.next_serial();
     pointer.motion(wm, Some(focus), &MotionEvent { location: screen + geo.loc.to_f64(), serial, time });

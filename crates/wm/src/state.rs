@@ -184,6 +184,8 @@ pub struct Wm {
     pub held_binds: Vec<crate::input::Held>,
     /// A running capture_next_key (v8, A-11, keycap.rs).
     pub keycap: Option<crate::keycap::Capture>,
+    /// Desktop zoom (set_zoom v9, A-12, zoom.rs).
+    pub zoom: crate::zoom::Zoom,
     /// A focus_window_quiet runs (A-10): no flight to a window an output shows already.
     pub quiet_focus: bool,
     /// Counts minimizes (A-10, `Win::minimized_at`).
@@ -245,6 +247,7 @@ impl Wm {
             suppressed: Vec::new(),
             held_binds: Vec::new(),
             keycap: None,
+            zoom: Default::default(),
             drag: None,
             held: None,
             test_mods: 0,

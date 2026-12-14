@@ -42,6 +42,7 @@ mod vkbd;
 mod vptr;
 mod world;
 mod worldsurf;
+mod zoom;
 
 use std::io::Write;
 use std::time::Duration;

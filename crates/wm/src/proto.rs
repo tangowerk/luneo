@@ -83,7 +83,7 @@ impl Proto {
         D: GlobalDispatch<LuneoWmV1, ()> + Dispatch<LuneoWmV1, ()> + 'static,
     {
         // Open to every client for now (tests use luneo-wm msg); limited to luneod with W5.
-        Proto { global: dh.create_global::<D, LuneoWmV1, ()>(8, ()), clients: Vec::new(), scheduled: false }
+        Proto { global: dh.create_global::<D, LuneoWmV1, ()>(9, ()), clients: Vec::new(), scheduled: false }
     }
 }
 
@@ -103,6 +103,12 @@ pub fn changed(wm: &mut Wm) {
 /// guest with LUNEO_WM_WINDOWS_ANY=1). Without one, xdg minimize requests are ignored (A-10).
 pub fn restorer_bound(wm: &Wm) -> bool {
     wm.proto.clients.iter().any(|c| c.res.version() >= 7 && (c.luneod || crate::privileged::windows_any()))
+}
+
+/// luneod is bound: it may set and end a desktop zoom (v9, A-12; a test client's zoom stays
+/// while it does).
+fn zoomer_bound(wm: &Wm) -> bool {
+    wm.proto.clients.iter().any(|c| c.luneod)
 }
 
 /// A finished flight, at once.
@@ -467,8 +473,14 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
             }
             R::CaptureNextKey => crate::keycap::start(wm, resource),
             R::CancelCapture => crate::keycap::cancel(wm, resource),
-            // v9 (A-12): not yet (the global offers v8).
-            R::SetZoom { .. } => {}
+            // v9 (A-12): luneod's only (desktop.zoom), any client in a debug test guest.
+            R::SetZoom { name, factor } => {
+                if wm.proto.clients.iter().any(|c| c.res == *resource && c.luneod) || crate::privileged::zoom_any() {
+                    crate::zoom::set(wm, &name, factor);
+                } else {
+                    eprintln!("luneo-wm: set_zoom from a client that isn't luneod: ignored");
+                }
+            }
             R::Unbind { id } => {
                 if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {
                     c.binds.retain(|b| b.id != id);
@@ -482,7 +494,12 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
 
     fn destroyed(wm: &mut Wm, _client: smithay::reexports::wayland_server::backend::ClientId, resource: &LuneoWmV1, _: &()) {
         let had_restorer = restorer_bound(wm);
+        let had_zoomer = zoomer_bound(wm);
         wm.proto.clients.retain(|c| c.res.id() != resource.id());
+        // Nobody left who could take a zoom back (luneod restarts, crashed): it ends (A-12).
+        if had_zoomer && !zoomer_bound(wm) {
+            crate::zoom::reset(wm);
+        }
         // The last client that could restore minimized windows is gone (luneod restarts, crashed):
         // they all come back, none stays out of reach (A-10).
         if had_restorer && !restorer_bound(wm) {

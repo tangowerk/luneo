@@ -278,6 +278,19 @@ pub fn keys_any() -> bool {
     false
 }
 
+/// `LUNEO_WM_ZOOM_ANY=1`: set_zoom (luneo_wm_v1 v9, A-12) for every client (`luneo-wm msg zoom`), in
+/// a debug test guest only.
+#[cfg(debug_assertions)]
+pub fn zoom_any() -> bool {
+    static ANY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ANY.get_or_init(|| test_switch("LUNEO_WM_ZOOM_ANY"))
+}
+
+#[cfg(not(debug_assertions))]
+pub fn zoom_any() -> bool {
+    false
+}
+
 /// `LUNEO_WM_VKBD_ANY=1`: the virtual keyboard and pointer for every client (wtype, `luneo-wm
 /// msg pointer`), in a debug test guest only.
 #[cfg(debug_assertions)]

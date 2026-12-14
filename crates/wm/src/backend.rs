@@ -202,7 +202,6 @@ pub fn render(wm: &mut Wm) {
     } else {
         wm.frame_start = None;
     }
-    let zoomed = (wm.camera.view.zoom - 1.0).abs() > 1e-6;
     let split_elems = if wm.backend.as_ref().is_some_and(|b| b.split.is_some()) {
         let Some(b) = wm.backend.as_mut() else { return };
         let renderer: *mut GlesRenderer = b.gfx.renderer();
@@ -212,26 +211,20 @@ pub fn render(wm: &mut Wm) {
     } else {
         None
     };
-    let fullscreen = wm.fullscreen_shown().is_some();
     let map_elems = if split_elems.is_none() && wm.lock.locked {
         let Some(b) = wm.backend.as_mut() else { return };
         let renderer: *mut GlesRenderer = b.gfx.renderer();
         // SAFETY: as below.
         let renderer = unsafe { &mut *renderer };
-        Some(crate::lock::elements(wm, renderer, &output))
+        Some(crate::lock::elements(wm, renderer, &output).into_iter().map(crate::udev::DrmElement::from).collect())
     } else if split_elems.is_none() {
         let Some(b) = wm.backend.as_mut() else { return };
         let renderer: *mut GlesRenderer = b.gfx.renderer();
         let bg = b.fs_bg.clone();
         // SAFETY: the renderer lives in wm.backend, which the element builders don't touch.
         let renderer = unsafe { &mut *renderer };
-        Some(if zoomed {
-            map_elements(wm, renderer)
-        } else if fullscreen {
-            fullscreen_elements(wm, renderer, bg)
-        } else {
-            world_elements(wm, renderer, &output)
-        })
+        // The map, a fullscreen window or the world, zoomed (set_zoom) when it is: as on DRM.
+        Some(crate::udev::elements(wm, renderer, &output, true, bg, false))
     } else {
         None
     };

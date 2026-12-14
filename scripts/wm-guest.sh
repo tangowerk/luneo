@@ -21,7 +21,8 @@
 # the lock screen (luneo-wm drops virtual input while locked), LUNEO_WM_CAPTURE_ANY=1 (grim),
 # LUNEO_WM_DATA_CONTROL_ANY=1 (wl-paste), LUNEO_WM_LOCK_ANY=1 (other lockers),
 # LUNEO_WM_OUTPUTS_ANY=1 (`luneo-wm msg disable-output`), LUNEO_WM_WINDOWS_ANY=1 (`luneo-wm msg
-# minimize|geometry|focus-quiet|where`), LUNEO_WM_KEYS_ANY=1 (`luneo-wm msg capture`). These test switches exist only in a
+# minimize|geometry|focus-quiet|where`), LUNEO_WM_KEYS_ANY=1 (`luneo-wm msg capture`),
+# LUNEO_WM_ZOOM_ANY=1 (`luneo-wm msg zoom`). These test switches exist only in a
 # debug luneo-wm: with one in WM_ENV the guest runs target/debug/luneo-wm (`cargo build -p
 # luneo-wm` first; WM_BIN=… picks another binary). luneo-wm always gets LUNEO_GUEST=1. The binary chosen at `start` is kept for `restart`.
 # Likewise a LUNEO_TEST_* switch in GUEST_ENV (LUNEO_TEST_LID_FILE: the lid from a file,

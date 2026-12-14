@@ -291,6 +291,7 @@ impl PointerConstraintsHandler for Wm {
         let target = loc + location;
         pointer.set_location(target);
         self.pointer_screen = target - out.loc.to_f64();
+        crate::zoom::pointer_moved(self);
     }
 }
 

@@ -376,6 +376,7 @@ pub fn remove(wm: &mut Wm, output: &Output) {
         }
     }
     wm.screens.remove(i);
+    crate::zoom::output_gone(wm, &output.name());
     // Layer surfaces on it go with it (their clients hear the wl_output leave).
     {
         let mut map = layer_map_for_output(output);

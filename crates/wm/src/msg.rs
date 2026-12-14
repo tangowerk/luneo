@@ -56,6 +56,8 @@ const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
   minimize ID 0|1|2     restore / minimize / toggle (ID 0: focused)
   geometry ID X Y W H   move and size a floating window (world px; W H 0 0: keep the size)
   where                 where the pointer is (query_pointer): output, screen layout, world
+  zoom NAME|'' FACTOR    desktop zoom around the pointer (1: off; '': the pointer's output;
+                        luneod's only, or any client in a debug test guest)
   focus-quiet ID        focus as an agent (no flight when on screen, tokens stay good)
                         (minimize, geometry, where, focus-quiet: luneod's only, or any client in a
                         debug test guest with its windows switch, scripts/wm-guest.sh)
@@ -206,7 +208,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
     ) {
         if let wl_registry::Event::Global { name, interface, version } = event {
             match interface.as_str() {
-                "luneo_wm_v1" => st.wm = Some(registry.bind(name, version.min(8), qh, ())),
+                "luneo_wm_v1" => st.wm = Some(registry.bind(name, version.min(9), qh, ())),
                 "zwlr_virtual_pointer_manager_v1" => st.vptr_mgr = Some(registry.bind(name, version.min(2), qh, ())),
                 "wl_seat" if st.seat.is_none() => st.seat = Some(registry.bind(name, 1, qh, ())),
                 _ => {}
@@ -454,6 +456,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         "minimize" => wm.set_minimized(num(a(1))?, num(a(2))?),
         "geometry" => wm.set_window_geometry(num(a(1))?, num(a(2))?, num(a(3))?, num(a(4))?, num(a(5))?),
         "focus-quiet" => wm.focus_window_quiet(num(a(1))?),
+        "zoom" => wm.set_zoom(a(1).ok_or("missing output name ('' for the pointer's)")?.clone(), num(a(2))?),
         "where" => {
             wm.query_pointer();
             queue.roundtrip(&mut st).map_err(|e| e.to_string())?;
