@@ -1233,6 +1233,13 @@ fn deliver(app: &mut App, dest: Dest, text: String, rec: Option<u64>) {
         Dest::Session(pid, _) if app.core.agents.list.iter().any(|s| s.pid == *pid) => {
             crate::agents::send_input(app, *pid, &typed, &[], false).map(|_| ())
         }
+        Dest::Window(addr) if !focused_is(app, addr) && window_exists(app, addr) && crate::wmc::on(app) => {
+            // luneo-wm: the window gets the focus back, then the keys go to it (requests in order).
+            if let (Some(wm), Some(id)) = (&app.core.wm.wm, addr.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok())) {
+                wm.focus_window(id);
+            }
+            crate::capture::control::type_focused(app, &typed)
+        }
         Dest::Window(addr) if !focused_is(app, addr) && window_exists(app, addr) => {
             crate::capture::control::window_input(app, addr, &typed, &[])
         }
@@ -1338,7 +1345,7 @@ fn dest_now(app: &App) -> Dest {
     if crate::card::is_open(app) {
         return Dest::Panel;
     }
-    let Some(addr) = app.core.hypr.as_ref().and_then(|h| h.model.active_window.as_ref()).map(|w| w.address.clone()) else {
+    let Some(addr) = focused_addr(app) else {
         return Dest::Focused;
     };
     match app.core.agents.list.iter().find(|s| s.window.as_deref() == Some(addr.as_str())) {
@@ -1347,11 +1354,22 @@ fn dest_now(app: &App) -> Dest {
     }
 }
 
+/// The focused window's address (luneo-wm: `0x<id>`, as agents.rs names session windows).
+fn focused_addr(app: &App) -> Option<String> {
+    if crate::wmc::on(app) {
+        return Some(app.core.wm.focus.0).filter(|f| *f != 0).map(|f| format!("0x{f:x}"));
+    }
+    app.core.hypr.as_ref().and_then(|h| h.model.active_window.as_ref()).map(|w| w.address.clone())
+}
+
 fn focused_is(app: &App, addr: &str) -> bool {
-    app.core.hypr.as_ref().and_then(|h| h.model.active_window.as_ref()).is_some_and(|w| w.address == addr)
+    focused_addr(app).is_some_and(|a| a == addr)
 }
 
 fn window_exists(app: &App, addr: &str) -> bool {
+    if crate::wmc::on(app) {
+        return app.core.wm.windows.iter().any(|w| format!("0x{:x}", w.id) == addr);
+    }
     app.core.hypr.as_ref().and_then(|h| h.clients().ok()).is_some_and(|cs| cs.iter().any(|c| c.address == addr))
 }
 
