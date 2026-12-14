@@ -100,15 +100,23 @@ pub fn pointer_moved(wm: &mut Wm) {
 /// on an output without it the pointer's nearest point there.
 fn centre(wm: &Wm, output: &Output) -> Point<f64, Logical> {
     if wm.output.as_ref() == Some(output) {
-        return wm.pointer_screen;
+        // pointer_screen can lie outside after a mode/scale change or an activation, until the
+        // pointer moves: the view must still stay on the output.
+        let (w, h) = crate::screens::size_of(output);
+        return inside(wm.pointer_screen, Point::default(), (w as f64, h as f64));
     }
     let (rects, _) = crate::screens::layout(wm);
     let Some(r) = wm.screens.iter().position(|s| &s.output == output).and_then(|i| rects.get(i)) else {
         return wm.pointer_screen;
     };
-    let p = crate::screens::pointer_global(wm);
     let r = r.to_f64();
-    Point::from((p.x.clamp(r.loc.x, r.loc.x + r.size.w - 1.0), p.y.clamp(r.loc.y, r.loc.y + r.size.h - 1.0))) - r.loc
+    inside(crate::screens::pointer_global(wm), r.loc, (r.size.w, r.size.h)) - r.loc
+}
+
+/// `p` clamped into the rectangle at `loc` of size `size` (its last pixel included).
+fn inside(p: Point<f64, Logical>, loc: Point<f64, Logical>, size: (f64, f64)) -> Point<f64, Logical> {
+    let (w, h) = (size.0.max(1.0), size.1.max(1.0));
+    Point::from((p.x.clamp(loc.x, loc.x + w - 1.0), p.y.clamp(loc.y, loc.y + h - 1.0)))
 }
 
 /// `elems` of `output` scaled around its zoom centre, when it is zoomed (None: draw them as they are).
@@ -144,6 +152,23 @@ mod tests {
         assert_eq!(clamp(1.004), 1.0);
         assert_eq!(clamp(1.5), 1.5);
         assert_eq!(clamp(99.0), MAX);
+    }
+
+    /// The centre stays on the output: a pointer past its edge (after a mode or scale change)
+    /// is taken to the nearest pixel, so the view never shows what lies beyond.
+    #[test]
+    fn centre_is_clamped() {
+        let o = Point::default();
+        let p = inside(Point::from((2400.0, -30.0)), o, (1600.0, 900.0));
+        assert_eq!((p.x, p.y), (1599.0, 0.0));
+        let p = inside(Point::from((300.0, 200.0)), o, (1600.0, 900.0));
+        assert_eq!((p.x, p.y), (300.0, 200.0));
+        // Another output's rectangle at 1600,0.
+        let p = inside(Point::from((100.0, 1200.0)), Point::from((1600.0, 0.0)), (1280.0, 800.0));
+        assert_eq!((p.x, p.y), (1600.0, 799.0));
+        // An output without a mode yet (0×0) never panics (clamp needs min ≤ max).
+        let p = inside(Point::from((5.0, 5.0)), o, (0.0, 0.0));
+        assert_eq!((p.x, p.y), (0.0, 0.0));
     }
 
     /// The pointer's point stays, and the output's corner shows pointer × (1 − 1/f) (Hyprland's
