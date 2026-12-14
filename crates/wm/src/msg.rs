@@ -65,7 +65,7 @@ const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
                         an output nobody sees (NAME: LUNEO-TEST-…), windows with app_id A on it;
                         held until this client ends (kill it to remove the output); --ready
                         writes NAME to FILE once it exists (luneod's only, or any client in a debug
-                        test guest with LUNEO_WM_VOUT_ANY=1)
+                        test guest with its virtual-output switch, scripts/wm-guest.sh)
   capture [--key 'SUPER + 1'] [--cancel MS]  wait for the next key combination (capture_next_key):
                         print it as JSON (keysym 0: none came in 10 s, or a lock); --key sends it
                         as `key` does, --cancel MS ends the capture after MS ms (luneod's only, or
@@ -235,10 +235,10 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
 delegate_noop!(State: ignore wl_seat::WlSeat);
 impl Dispatch<wl_output::WlOutput, ()> for State {
     fn event(st: &mut State, o: &wl_output::WlOutput, event: wl_output::Event, _: &(), _: &Connection, _: &QueueHandle<State>) {
-        if let wl_output::Event::Name { name } = event {
-            if let Some(e) = st.wl_outputs.iter_mut().find(|e| e.1 == *o) {
-                e.2 = name;
-            }
+        if let wl_output::Event::Name { name } = event
+            && let Some(e) = st.wl_outputs.iter_mut().find(|e| e.1 == *o)
+        {
+            e.2 = name;
         }
     }
 }
@@ -571,7 +571,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             queue.roundtrip(&mut st).map_err(|e| e.to_string())?;
             queue.roundtrip(&mut st).map_err(|e| e.to_string())?;
             if !st.wl_outputs.iter().any(|o| o.2 == name) {
-                return Err(format!("no output {name} came (luneod's only, or a debug test guest with LUNEO_WM_VOUT_ANY=1; see luneo-wm's log)"));
+                return Err(format!("no output {name} came (luneod's only, or a debug test guest with its virtual-output switch; see luneo-wm's log)"));
             }
             println!("{{\"output\":{}}}", esc(&name));
             if let Some(f) = ready {

@@ -260,6 +260,13 @@ host. After W9 KC's session is luneo-wm, so before deleting guest.sh:
   test switch for `msg`), the same object the MCP `test_monitor` needs. Alternative: a headless
   backend for luneo-wm (`luneo-wm --headless WxH`, offscreen render, no host window at all;
   screenshots via ext-image-copy-capture) — simpler for guests, doesn't help test_monitor.
+- **Done (A-13, luneo_wm_v1 v10):** `create_virtual_output(name, w, h, scale, app_id)` /
+  `remove_virtual_output(name)` (luneod's only; `LUNEO_WM_VOUT_ANY=1` in a debug test guest; ends
+  with its client). New windows with that app_id live on the output, outside the world; captures
+  of it show them. `scripts/wm-guest.sh` uses it when `LUNEO_WM` is set (holder unit
+  `luneo-wm-guest[-N]-out` running `luneo-wm msg virtual-output`). Still open: on KC's release
+  luneo-wm only luneod may create one, so the script needs a luneod path (`luneo` CLI/IPC → v10)
+  and `shot` needs luneod's capture; the MCP `test_monitor` needs the same plus input (below).
 - **Until then KC can't host guests while on luneo-wm**: the probe session (w8-probe.md) and
   worker guests need Hyprland running. Keep Hyprland installed (but unused by luneo) until the
   host replacement exists; delete guest.sh/guest-isles.sh only then.
