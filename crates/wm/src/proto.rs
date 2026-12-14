@@ -482,7 +482,7 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                 }
             }
             // v10 (A-13): luneod's only (test monitors), any client in a debug test guest.
-            R::CreateVirtualOutput { .. } | R::RemoveVirtualOutput { .. }
+            R::CreateVirtualOutput { .. } | R::RemoveVirtualOutput { .. } | R::ClaimProcess { .. }
                 if !(wm.proto.clients.iter().any(|c| c.res == *resource && c.luneod) || crate::privileged::vout_any()) =>
             {
                 eprintln!("luneo-wm: a virtual output request from a client that isn't luneod: ignored");
@@ -491,6 +491,8 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                 crate::vout::create(wm, resource.id(), &name, width, height, scale, &app_id);
             }
             R::RemoveVirtualOutput { name } => crate::vout::remove(wm, &resource.id(), &name),
+            // Not yet (A-13 review).
+            R::ClaimProcess { .. } => {}
             R::Unbind { id } => {
                 if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {
                     c.binds.retain(|b| b.id != id);
@@ -570,6 +572,7 @@ mod tests {
             (w::REQ_SET_ZOOM_OPCODE, 28),
             (w::REQ_CREATE_VIRTUAL_OUTPUT_OPCODE, 29),
             (w::REQ_REMOVE_VIRTUAL_OUTPUT_OPCODE, 30),
+            (w::REQ_CLAIM_PROCESS_OPCODE, 31),
         ];
         let evt = [
             (w::EVT_ISLAND_OPCODE, 0),

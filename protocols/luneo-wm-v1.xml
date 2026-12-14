@@ -321,8 +321,11 @@
         headless`. It is not shown on any screen, takes no part in the screen layout (the pointer
         never reaches it; its wl_output position lies right of all real outputs), shows no island
         and no camera looks at it, and it is not reported with output events (those are
-        connectors). Windows: a new toplevel whose app_id equals app_id (exact, when it is not
-        empty) is placed on this output instead of the world when it is first committed: it fills
+        connectors). Windows: a new toplevel of a process claimed with claim_process (that process
+        or a descendant of it) whose app_id equals app_id (exact; empty: any app_id) is placed on
+        this output instead of the world when it is first committed. Without claim_process no
+        window is taken, whatever its app_id: windows of other processes (the person's) never go
+        there. A window placed there fills
         the output (maximized), never gets the keyboard or the pointer, is on no island and in no
         window event, and gets frame callbacks while it draws (nothing is drawn when nothing
         changes). Screen capture of the output (ext-image-copy-capture) shows these windows (their
@@ -349,6 +352,22 @@
         luneod may send it (others are ignored).
       </description>
       <arg name="name" type="string"/>
+    </request>
+
+    <request name="claim_process" since="10">
+      <description summary="windows of a test's processes go to a virtual output (A-13 review)">
+        New toplevels of the process pid, or of a process descending from it (its parent chain at
+        the window's first commit), and matching the virtual output's app_id, go to the virtual
+        output named (see create_virtual_output). The process is known by pid and start time
+        (read when the request comes): a pid reused by another process later doesn't count. An X
+        window (through xwayland-satellite) is never taken. Send it before the process opens its
+        window, e.g. for a child started stopped, or for the claiming client's own pid when it
+        starts the program itself. At most 16 per output; a pid that doesn't run, an unknown name
+        or another client's output is ignored and logged. Only luneod may send it (others are
+        ignored).
+      </description>
+      <arg name="name" type="string"/>
+      <arg name="pid" type="int"/>
     </request>
 
     <event name="island">
