@@ -231,28 +231,11 @@ impl Cap {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Layout from Hyprland
+// Layout
 
+/// The outputs, left to right in luneo-wm's screen order.
 pub(crate) fn outputs(app: &App) -> Vec<Out> {
-    if wmlayout::on(app) {
-        return wmlayout::outputs(app);
-    }
-    let names = app.output_names();
-    app.core
-        .hypr
-        .as_ref()
-        .map(|h| h.model.monitors.clone())
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|m| names.contains(&m.name) && (m.mirror_of.is_empty() || m.mirror_of == "none"))
-        .map(|m| {
-            let (w, h) = app.output_size(Some(&m.name)).map_or(
-                (m.width as f64 / m.scale.max(0.1), m.height as f64 / m.scale.max(0.1)),
-                |(w, h)| (w as f64, h as f64),
-            );
-            Out { name: m.name, x: m.x as f64, y: m.y as f64, w, h, scale: m.scale.max(0.1) }
-        })
-        .collect()
+    wmlayout::outputs(app)
 }
 
 /// The output `name`: one of the layout's, else luneo-wm's virtual test output of that name (it lies
@@ -273,44 +256,9 @@ pub(crate) fn user_outputs(app: &App) -> Vec<Out> {
     v
 }
 
-/// Windows on the visible workspaces, topmost first (B-074). Hyprland lists its windows in
-/// stacking order, bottom first (a raise moves a window to the end, also without focus); an
-/// open special workspace lies above the normal one, and within a workspace fullscreen, pinned
-/// and floating windows above tiled ones.
+/// Windows on screen, topmost first (B-074).
 pub fn windows(app: &App) -> Vec<Win> {
-    if wmlayout::on(app) {
-        return wmlayout::windows(app);
-    }
-    let Some(h) = app.core.hypr.as_ref() else { return Vec::new() };
-    let visible: Vec<i64> = h.model.monitors.iter().map(|m| m.active_workspace.id).collect();
-    let special: Vec<&str> =
-        h.model.monitors.iter().map(|m| m.special_workspace.name.as_str()).filter(|n| !n.is_empty()).collect();
-    let cl = h.clients().unwrap_or_default();
-    let mut cl: Vec<(usize, crate::wintypes::Client)> = cl
-        .into_iter()
-        .enumerate()
-        .filter(|(_, c)| {
-            let on_special = matches!(&c.place, crate::wintypes::Place::Special(n) if special.contains(&n.as_str()));
-            c.mapped && !c.hidden && (on_special || c.place.id().is_some_and(|i| visible.contains(&i))) && c.size.0 > 0 && c.size.1 > 0
-        })
-        .collect();
-    cl.sort_by_key(|(i, c)| {
-        let on_special = matches!(&c.place, crate::wintypes::Place::Special(n) if special.contains(&n.as_str()));
-        (!on_special, !c.full.on(), !c.pinned, !c.floating, std::cmp::Reverse(*i))
-    });
-    cl.into_iter()
-        .map(|(_, c)| c)
-        .map(|c| Win {
-            stable: c.stable_id,
-            address: c.address,
-            class: c.class,
-            title: c.title,
-            x: c.at.0 as f64,
-            y: c.at.1 as f64,
-            w: c.size.0 as f64,
-            h: c.size.1 as f64,
-        })
-        .collect()
+    wmlayout::windows(app)
 }
 
 fn focused_output(app: &App) -> Option<String> {

@@ -825,24 +825,6 @@ fn area_frame(outs: &[Out], area: &Area) -> Option<(String, (f64, f64, f64, f64)
     }
 }
 
-/// Where an agent's new program should open instead of the focused workspace, because another
-/// agent records that monitor (its windows would land on the stage). The active workspace of
-/// another user monitor, else an empty one (not shown anywhere). None: no recording in the way.
-pub(crate) fn away_workspace(app: &App, client: u64) -> Option<String> {
-    let rec = app.cap.video.rec.as_ref().filter(|r| !r.finished && r.agent.is_some_and(|a| a != client))?;
-    let h = app.core.hypr.as_ref()?;
-    let focused = h.model.focused_monitor.clone()?;
-    let (recorded, _) = area_frame(&super::user_outputs(app), &rec.area)?;
-    if recorded != focused {
-        return None;
-    }
-    let users = app.user_output_names();
-    if let Some(m) = h.model.monitors.iter().find(|m| m.name != recorded && users.contains(&m.name)) {
-        return Some(m.active_workspace.id.to_string());
-    }
-    (1..100).map(|i: i64| i).find(|i| !h.model.workspaces.iter().any(|w| w.id == *i)).map(|i| i.to_string())
-}
-
 /// Whether a rect (logical, relative to output `out`) lies in what the running recording
 /// captures: luneo's own overlays (the agent pill) keep out of it.
 pub(crate) fn records(app: &App, out: &str, r: (f64, f64, f64, f64)) -> bool {

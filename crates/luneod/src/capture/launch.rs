@@ -276,25 +276,12 @@ fn poll(
 }
 
 pub fn call(app: &mut App, client: u64, tool: &str, args: Json, reply: Reply) {
-    let mut a: Args = match serde_json::from_value(if args.is_null() { json!({}) } else { args }) {
+    let a: Args = match serde_json::from_value(if args.is_null() { json!({}) } else { args }) {
         Ok(a) => a,
         Err(e) => return reply(app, Err(e.to_string())),
     };
     match tool {
-        EXEC => {
-            // Another agent records the focused monitor: open there would put this window on
-            // its stage. Start it elsewhere, silently, and say so.
-            if a.workspace.is_none()
-                && let Some(ws) = super::video::away_workspace(app, client)
-            {
-                a.workspace = Some(Json::String(ws.clone()));
-                let reply: Reply = Box::new(move |app, r| {
-                    reply(app, r.map(|(t, i)| (format!("{t}\n(opened on workspace {ws}: another agent is recording the focused monitor)"), i)))
-                });
-                return exec(app, client, a, reply);
-            }
-            exec(app, client, a, reply)
-        }
+        EXEC => exec(app, client, a, reply),
         WINDOW_WAIT => window_wait(app, a, reply),
         _ => reply(app, Err(format!("unknown tool {tool}"))),
     }

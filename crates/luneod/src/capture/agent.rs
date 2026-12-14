@@ -705,9 +705,6 @@ fn ocr(app: &mut App, a: Args, reply: Reply) {
 
 /// The capture source of a window by address.
 fn window_source(app: &App, addr: &str) -> Result<Source, String> {
-    if !super::wmlayout::on(app) {
-        app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
-    }
     let c = super::wmlayout::clients(app).into_iter().find(|c| c.address == addr).ok_or_else(|| format!("no window {addr}"))?;
     Ok(Source::Window(c.stable_id))
 }

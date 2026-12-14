@@ -15,9 +15,6 @@ use serde_json::{Value as Json, json};
 
 use crate::app::App;
 
-/// App id of the editor window (window rule).
-const APP_ID: &str = "luneo-edit";
-
 pub struct Editor {
     pid: u32,
     buf: Vec<u8>,
@@ -67,21 +64,6 @@ fn command(argv0: &Path) -> Command {
     cmd
 }
 
-/// Floating, centred, 80 % of the monitor (runtime rule; a config reload drops it, so it is
-/// sent before every editor window).
-fn rule(app: &App) {
-    let Some(hy) = app.core.hypr.as_ref() else { return };
-    let lua = format!(
-        "hl.window_rule({{ match = {{ class = \"^{APP_ID}$\" }}, float = true, \
-         size = {{ \"(monitor_w*0.8)\", \"(monitor_h*0.8)\" }}, move = {{ \"(monitor_w*0.1)\", \"(monitor_h*0.1)\" }} }})"
-    );
-    match hy.request(&format!("eval {lua}")) {
-        Ok(r) if r.trim() == "ok" => {}
-        Ok(r) => eprintln!("luneod: editor rule: {}", r.trim()),
-        Err(e) => eprintln!("luneod: editor rule: {e}"),
-    }
-}
-
 /// Opens the editor on `file`; the result goes to `out` (default: next to the file).
 /// `objects`: an annotation document to start with (editable).
 pub fn open(app: &mut App, file: &Path, out: Option<PathBuf>, objects: Option<Json>) -> Result<u32, String> {
@@ -97,7 +79,6 @@ pub fn open(app: &mut App, file: &Path, out: Option<PathBuf>, objects: Option<Js
         }
         None => None,
     };
-    rule(app);
     let mut cmd = command(&binary());
     cmd.arg(file);
     if let Some(o) = &out {

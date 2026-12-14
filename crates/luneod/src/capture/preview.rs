@@ -51,31 +51,6 @@ fn key_of(name: &str) -> u64 {
     h.finish() >> 2
 }
 
-/// Asks Hyprland to float a preview window on the current workspace without focusing it, at
-/// its size in the corner of the monitor (runtime rule, matched by title: a config reload drops
-/// it, so it is sent before every window).
-fn rule(app: &App, title: &str, (w, h): (u32, u32), slot: u32) {
-    let Some(hy) = app.core.hypr.as_ref() else { return };
-    // Several previews stack upwards.
-    let y = 40 + slot * (h + 20);
-    let title = format!("^{}$", regex_escape(title));
-    let lua = format!(
-        "hl.window_rule({{ match = {{ class = \"^{APP_ID}$\", title = {} }}, float = true, pin = true, no_initial_focus = true, \
-         size = {{ \"{w}\", \"{h}\" }}, move = {{ \"(monitor_w-{w}-40)\", \"(monitor_h-{h}-{y})\" }} }})",
-        crate::hypr::lua_str(&title)
-    );
-    match hy.request(&format!("eval {lua}")) {
-        Ok(r) if r.trim() == "ok" => {}
-        Ok(r) => eprintln!("luneod: preview rule: {}", r.trim()),
-        Err(e) => eprintln!("luneod: preview rule: {e}"),
-    }
-}
-
-/// Title as a regex: anything but letters, digits, space and '-' matches as '.'.
-fn regex_escape(s: &str) -> String {
-    s.chars().map(|c| if c.is_ascii_alphanumeric() || c == ' ' || c == '-' { c } else { '.' }).collect()
-}
-
 fn title(app: &App, name: &str) -> String {
     let agent = app.cap.testmon.mons.iter().find(|m| m.name == name).map_or("agent", |m| m.agent.as_str());
     format!("{name} · {agent}")
@@ -101,8 +76,6 @@ pub fn open(app: &mut App, name: &str) {
         }),
     }
     let title = title(app, name);
-    let slot = name.rsplit('-').next().and_then(|n| n.parse::<u32>().ok()).unwrap_or(1).saturating_sub(1);
-    rule(app, &title, size, slot);
     let spec = Spec {
         layer: Layer::Top,
         anchor: Anchor::empty(),

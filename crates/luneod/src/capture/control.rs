@@ -178,9 +178,9 @@ pub struct Control {
     held_buttons: Vec<(String, u32)>,
     /// Releases everything held after [`HOLD_IDLE`] without an input call.
     hold_timer: Option<RegistrationToken>,
-    /// Where the user's pointer and focus were before an agent's pointer action on the virtual
-    /// test monitor (restored after it; kept while a button is held there).
-    spot: Option<Spot>,
+    /// An agent's input on a virtual test monitor is under way (kept while a button or key is
+    /// held there): its releases go there too.
+    spot: bool,
     /// What an agent just did (pill text), on which output, since when.
     act: Option<(String, Option<String>, Instant)>,
     /// The last command per monitor for its pill: (public tool name, what it does). Kept until
@@ -201,13 +201,6 @@ pub struct Control {
     /// The agents' last action with a place was on the virtual test monitor: the pill says so
     /// instead of "paused while you work" (input there isn't paused).
     on_test: bool,
-}
-
-/// The user's pointer position (global logical) and focus.
-struct Spot {
-    cursor: (i64, i64),
-    window: Option<String>,
-    monitor: Option<String>,
 }
 
 impl Control {
@@ -414,12 +407,7 @@ fn after_output(app: &App, after: &After) -> Option<String> {
 
 /// The monitor a window is on.
 fn window_output(app: &App, addr: &str) -> Option<String> {
-    if super::wmlayout::on(app) {
-        let c = super::wmlayout::client(app, addr).filter(|c| !c.hidden)?;
-        return Some(c.output).filter(|o| !o.is_empty());
-    }
-    let h = app.core.hypr.as_ref()?;
-    let c = h.clients().ok()?.into_iter().find(|c| c.address == addr)?;
+    let c = super::wmlayout::client(app, addr).filter(|c| !c.hidden)?;
     Some(c.output).filter(|o| !o.is_empty())
 }
 
@@ -484,7 +472,7 @@ pub fn call(app: &mut App, client: Option<u64>, tool: &str, args: Json, reply: R
 fn on_test(app: &App, tool: &str, a: &In) -> bool {
     match tool {
         KEY | TYPE | KEY_DOWN => a.window.as_deref().is_some_and(|w| super::testmon::has_window(app, w)),
-        KEY_UP | MOUSE_UP => app.cap.ctl.spot.is_some(),
+        KEY_UP | MOUSE_UP => app.cap.ctl.spot,
         CLICK | MOVE | SCROLL | DRAG | MOUSE_DOWN => {
             xy(a).ok().and_then(|(x, y)| point(app, a, x, y).ok()).is_some_and(|(x, y)| super::testmon::contains(app, x, y))
         }
@@ -502,7 +490,7 @@ fn go(app: &mut App, tool: &str, a: In, unseen: bool, reply: Reply) {
     // focus and pointer come back afterwards, like after a pointer action there.
     let test_keys = match tool {
         KEY | TYPE | KEY_DOWN => a.window.as_deref().is_some_and(|w| super::testmon::has_window(app, w)),
-        KEY_UP => app.cap.ctl.spot.is_some(),
+        KEY_UP => app.cap.ctl.spot,
         _ => false,
     };
     let reply = if test_keys || matches!(tool, CLICK | MOVE | SCROLL | DRAG | MOUSE_DOWN | MOUSE_UP) { give_back(app, reply) } else { reply };
@@ -726,7 +714,7 @@ fn release_buttons(app: &mut App, which: Option<u32>) {
 pub fn release_all(app: &mut App) {
     let c = &app.cap.ctl;
     if c.held_keys.is_empty() && c.held_mods.is_empty() && c.held_buttons.is_empty() {
-        restore_spot(app);
+        app.cap.ctl.spot = false;
         return;
     }
     let mods = c.held_mods.clone();
@@ -736,93 +724,50 @@ pub fn release_all(app: &mut App) {
     if let Some(t) = app.cap.ctl.hold_timer.take() {
         app.handle().remove(t);
     }
-    restore_spot(app);
+    app.cap.ctl.spot = false;
 }
 
 // ---------------------------------------------------------------------------------------------
 // The shared pointer and the virtual test monitor
 
-/// The pointer position (global logical: Hyprland's cursorpos, luneo-wm's screen layout point
-/// from query_pointer). `None` when it can't be had, see [`try_cursor_pos`] for the reason.
+/// The pointer position (global logical: luneo-wm's screen layout point from query_pointer). `None` when it can't be had, see [`try_cursor_pos`] for the reason.
 pub(crate) fn cursor_pos(app: &App) -> Option<(i64, i64)> {
     try_cursor_pos(app).ok()
 }
 
 /// [`cursor_pos`] with the reason it is missing.
 pub(crate) fn try_cursor_pos(app: &App) -> Result<(i64, i64), String> {
-    if super::wmlayout::on(app) {
-        // The last answer (asked again for next time): never waits on the loop.
-        return crate::wmc::pointer::cursor(app).ok_or_else(|| "luneo-wm hasn't reported the pointer yet".into());
-    }
-    let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
-    let v: Json = serde_json::from_str(&h.request("j/cursorpos")?).map_err(|e| e.to_string())?;
-    match (v["x"].as_f64(), v["y"].as_f64()) {
-        (Some(x), Some(y)) => Ok((x.round() as i64, y.round() as i64)),
-        _ => Err("Hyprland gave no pointer position".into()),
-    }
+    // The last answer (asked again for next time): never waits on the loop.
+    crate::wmc::pointer::cursor(app).ok_or_else(|| "luneo-wm hasn't reported the pointer yet".into())
 }
 
-/// A pointer tool's reply that first puts the user's pointer and focus back when the action
-/// left them on the test monitor (one seat: the user would otherwise move an invisible pointer).
+/// A pointer tool's reply that marks the input as the test monitor's until it is done (luneo-wm
+/// gives each test monitor its own seat: the user's pointer and focus never move).
 fn give_back(app: &mut App, reply: Reply) -> Reply {
     if !super::testmon::any(app) {
         return reply;
     }
-    // The user's place: pointer off the test monitor, or at least a focused window of theirs
-    // (the pointer may have been left there by an earlier action).
-    let active = app.core.hypr.as_ref().and_then(|h| h.model.active_window.as_ref().map(|w| w.address.clone()));
+    // The user's place: pointer off the test monitor, or at least a focused window of theirs.
+    let active = super::wmlayout::active_window(app);
     let users_window = active.as_deref().is_some_and(|w| !super::testmon::has_window(app, w));
-    if app.cap.ctl.spot.is_none()
+    if !app.cap.ctl.spot
         && let Some(cursor) = cursor_pos(app)
         && (!super::testmon::contains(app, cursor.0 as f64, cursor.1 as f64) || users_window)
     {
-        let h = app.core.hypr.as_ref();
-        app.cap.ctl.spot = Some(Spot { cursor, window: active, monitor: h.and_then(|h| h.model.focused_monitor.clone()) });
+        app.cap.ctl.spot = true;
     }
     Box::new(move |app: &mut App, r| {
         if !app.cap.ctl.held_buttons.is_empty() || !app.cap.ctl.held_keys.is_empty() || app.cap.ctl.drag.is_some() {
-            // A button or key held on the test monitor: pointer and focus stay until it is
-            // released (or the release when the user moves).
+            // A button or key held on the test monitor: it stays the test monitor's input until
+            // it is released.
             return reply(app, r);
         }
-        // The virtual pointer's events go out with the next flush: put things back after them.
+        // The virtual pointer's events go out with the next flush: end it after them.
         later(app, Duration::from_millis(40), move |app| {
-            restore_spot(app);
+            app.cap.ctl.spot = false;
             reply(app, r);
         });
     })
-}
-
-/// Puts the user's pointer and focus back where they were before the test-monitor action.
-fn restore_spot(app: &mut App) {
-    let Some(s) = app.cap.ctl.spot.take() else { return };
-    let Some(h) = app.core.hypr.as_ref() else { return };
-    let here = cursor_pos(app);
-    // Ask Hyprland which monitor has the focus now: its event may not have reached the model
-    // yet (keys sent to a test-monitor window focused it moments ago).
-    let focus_on_test = h
-        .request("j/activewindow")
-        .ok()
-        .and_then(|r| serde_json::from_str::<Json>(&r).ok())
-        .and_then(|v| v["monitor"].as_i64())
-        .and_then(|id| h.model.monitors.iter().find(|m| m.id == id))
-        .is_some_and(|m| super::testmon::is_test(&m.name))
-        || h.model.focused_monitor.as_deref().is_some_and(super::testmon::is_test);
-    if here.is_some_and(|(x, y)| !super::testmon::contains(app, x as f64, y as f64)) && !focus_on_test {
-        return;
-    }
-    let mut lua = String::new();
-    if let Some(w) = &s.window {
-        lua += &format!("hl.dispatch(hl.dsp.focus({{ window = {} }}))\n", crate::hypr::lua_str(&format!("address:{w}")));
-    } else if let Some(m) = &s.monitor {
-        lua += &format!("hl.dispatch(hl.dsp.focus({{ monitor = {} }}))\n", crate::hypr::lua_str(m));
-    }
-    lua += &format!("hl.dispatch(hl.dsp.cursor.move({{ x = {}, y = {} }}))\n", s.cursor.0, s.cursor.1);
-    match h.request(&format!("eval {lua}")) {
-        Ok(r) if r.trim() == "ok" => {}
-        Ok(r) => eprintln!("luneod: restoring the pointer: {}", r.trim()),
-        Err(e) => eprintln!("luneod: restoring the pointer: {e}"),
-    }
 }
 
 /// (Re)starts the 30 s release timer while anything is held.
@@ -1070,13 +1015,9 @@ fn mark(app: &mut App) {
 
 /// A visible window by address.
 fn visible_window(app: &App, addr: &str) -> Result<crate::wintypes::Client, String> {
-    if !super::wmlayout::on(app) {
-        app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
-    }
     let c = super::wmlayout::client(app, addr).ok_or_else(|| format!("no window {addr}"))?;
     if !super::wmlayout::shown(app, &c) {
-        let place = if super::wmlayout::on(app) { "outside every screen's view" } else { "on a hidden workspace" };
-        return Err(format!("window {addr} is {place}: focus it first (window_focus)"));
+        return Err(format!("window {addr} is outside every screen's view: focus it first (window_focus)"));
     }
     super::wmlayout::visible_rect(app, &c)?;
     Ok(c)
@@ -1133,14 +1074,12 @@ fn point(app: &App, a: &In, x: f64, y: f64) -> Result<(f64, f64), String> {
     }
 }
 
-/// A global point of window `c`'s own area, refused on luneo-wm when it lies beyond the visible
-/// part (beyond the camera edge it would hit the neighbour output).
+/// A global point of window `c`'s own area, refused when it lies beyond the visible part (beyond
+/// the camera edge it would hit the neighbour output).
 fn in_window(app: &App, c: &crate::wintypes::Client, (px, py): (f64, f64)) -> Result<(f64, f64), String> {
-    if super::wmlayout::on(app) {
-        let (rx, ry, rw, rh) = super::wmlayout::visible_rect(app, c)?;
-        if px < rx as f64 || py < ry as f64 || px >= (rx + rw) as f64 || py >= (ry + rh) as f64 {
-            return Err(format!("{px:.0},{py:.0} is outside the visible part of window {} ({rw}x{rh} shown): scroll or focus it first", c.address));
-        }
+    let (rx, ry, rw, rh) = super::wmlayout::visible_rect(app, c)?;
+    if px < rx as f64 || py < ry as f64 || px >= (rx + rw) as f64 || py >= (ry + rh) as f64 {
+        return Err(format!("{px:.0},{py:.0} is outside the visible part of window {} ({rw}x{rh} shown): scroll or focus it first", c.address));
     }
     Ok((px, py))
 }
@@ -1350,24 +1289,19 @@ fn drag(app: &mut App, a: In, pin: Option<String>, reply: Reply) {
 
 /// The topmost window at a global logical point on a visible workspace.
 fn window_at(app: &App, (x, y): (f64, f64)) -> Option<crate::wintypes::Client> {
-    if !super::wmlayout::on(app) {
-        app.core.hypr.as_ref()?;
-    }
     let (x, y) = (x as i64, y as i64);
     let mut cl = super::wmlayout::clients(app);
-    if super::wmlayout::on(app) {
-        // luneo-wm has no stacking list: fullscreen over floating over tiled, the focused one on top.
-        cl.sort_by_key(|c| (c.full.on(), c.floating, c.focus_history == 0));
-        // Only what an output shows counts (a zoomed view shows no window-relative places).
-        cl = cl
-            .into_iter()
-            .filter_map(|mut c| {
-                let (x, y, w, h) = super::wmlayout::visible_rect(app, &c).ok()?;
-                (c.at, c.size) = ((x, y), (w, h));
-                Some(c)
-            })
-            .collect();
-    }
+    // luneo-wm has no stacking list: fullscreen over floating over tiled, the focused one on top.
+    cl.sort_by_key(|c| (c.full.on(), c.floating, c.focus_history == 0));
+    // Only what an output shows counts (a zoomed view shows no window-relative places).
+    let cl: Vec<_> = cl
+        .into_iter()
+        .filter_map(|mut c| {
+            let (x, y, w, h) = super::wmlayout::visible_rect(app, &c).ok()?;
+            (c.at, c.size) = ((x, y), (w, h));
+            Some(c)
+        })
+        .collect();
     topmost_at(cl, |c| super::wmlayout::shown(app, c), (x, y))
 }
 
@@ -1678,10 +1612,6 @@ fn send_keys_as(app: &mut App, seq: &[(Vec<usize>, xkb::Keysym)], text: bool) ->
         pref.retain(|&s, _| xkb::keysym_to_utf32(xkb::Keysym::new(s)) < 0x20);
     }
     let (map, codes) = make_keymap_fixed(&fixed, &syms, &pref)?;
-    let new_map = match app.cap.ctl.kb_to.clone() {
-        Some(o) => app.cap.ctl.test_kbs.get(&o).is_none_or(|t| t.map != map),
-        None => app.cap.ctl.kb_map != map,
-    };
     let kb = keyboard(app, &map)?;
     let base = held_mask(app);
     // A new keymap resets the compositor's modifier state: held modifiers again.
@@ -1689,16 +1619,7 @@ fn send_keys_as(app: &mut App, seq: &[(Vec<usize>, xkb::Keysym)], text: bool) ->
         kb.modifiers(base, 0, 0, 0);
     }
     let mut t = now_ms();
-    // While any key is held (the user's push-to-talk key, or the agent's), Hyprland reads the
-    // first key after a keymap change with the old keymap: it got lost ("eute" for "Heute",
-    // dictated parts without their joining space). A Shift tap first is Shift in any keymap.
-    // luneo-wm sends each client the keymap before the first key (A-04): no tap there.
-    if new_map && !app.cap.ctl.held_mods.contains(&0) && !crate::wmc::on(app) {
-        kb.key(t, MODS[0].2, 1);
-        kb.key(t, MODS[0].2, 0);
-        kb.modifiers(base, 0, 0, 0);
-        t += 1;
-    }
+    // luneo-wm sends each client the keymap before the first key (A-04): no Shift tap needed.
     for (mods, sym) in seq {
         let code = codes[&sym.raw()];
         let mut mask = 0;
@@ -1856,18 +1777,9 @@ fn keymap_syms(layout: &str, variant: &str, options: &str, idx: u32) -> Result<H
 
 /// The user's main keyboard keymap (for keycodes and levels).
 fn user_keymap(app: &mut App) -> Result<&UserKeymap, String> {
-    let (layout, variant, options, idx) = if super::wmlayout::on(app) {
-        // luneo-wm's keymap is `[input]` (layout 0 is the active one: it has no layout switch yet).
-        let i = &app.core.config.input;
-        (i.kb_layout.clone(), i.kb_variant.clone(), i.kb_options.clone(), 0)
-    } else {
-        let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
-        let devs: Json = serde_json::from_str(&h.request("j/devices")?).map_err(|e| e.to_string())?;
-        let kbs = devs["keyboards"].as_array().cloned().unwrap_or_default();
-        let main = kbs.iter().find(|k| k["main"].as_bool() == Some(true)).or(kbs.first()).ok_or("no keyboard")?;
-        let s = |k: &str, d: &str| main[k].as_str().unwrap_or(d).to_string();
-        (s("layout", "us"), s("variant", ""), String::new(), main["active_layout_index"].as_u64().unwrap_or(0) as u32)
-    };
+    // luneo-wm's keymap is `[input]` (layout 0 is the active one: it has no layout switch yet).
+    let i = &app.core.config.input;
+    let (layout, variant, options, idx) = (i.kb_layout.clone(), i.kb_variant.clone(), i.kb_options.clone(), 0);
     let id = format!("{layout}|{variant}|{options}|{idx}");
     if app.cap.ctl.user_km.as_ref().is_none_or(|k| k.id != id) {
         let syms = keymap_syms(&layout, &variant, &options, idx)?;
@@ -1885,7 +1797,7 @@ pub fn window_input(app: &mut App, addr: &str, text: &str, keys: &[&str]) -> Res
     }
     // luneo-wm can't send keys to a window without focus (to_window), but the focused one takes
     // them from the virtual keyboard like the user's own (dictation into the agent's terminal).
-    if super::wmlayout::on(app) && super::wmlayout::active_window(app).as_deref() == Some(addr) {
+    if super::wmlayout::active_window(app).as_deref() == Some(addr) {
         let to = app.cap.ctl.kb_to.take();
         let r = type_seq(app, seq);
         app.cap.ctl.kb_to = to;
@@ -1894,71 +1806,39 @@ pub fn window_input(app: &mut App, addr: &str, text: &str, keys: &[&str]) -> Res
     to_window(app, addr, &seq)
 }
 
-/// Keys for window `addr`: a window on a visible workspace of the user's screens gets the
-/// keyboard focus first and the keys go through the virtual keyboard like the user's own (many
-/// apps, e.g. kitty, ignore keys Hyprland sends to an unfocused window); so does a test-monitor
-/// window, for the moment of the input. Returns false when the keys must go by `to_window`
-/// instead (hidden workspace: focusing would switch the user's workspace).
+/// Keys for window `addr`: a window on screen gets the keyboard focus first (the agent's, without
+/// a camera flight) and the keys go through the virtual keyboard like the user's own. Returns
+/// false when the keys must go by `to_window` instead (no camera shows the window).
 fn focus_for_keys(app: &mut App, addr: &str) -> Result<bool, String> {
-    if super::wmlayout::on(app) {
-        let c = super::wmlayout::client(app, addr).ok_or_else(|| format!("no window {addr}"))?;
-        if !super::wmlayout::shown(app, &c) {
-            return Ok(false);
-        }
-        if super::wmlayout::active_window(app).as_deref() == Some(addr) {
-            return Ok(true);
-        }
-        if crate::card::is_open(app) {
-            return Err("not done: luneo's panel is open and holds the keyboard; close it (panel_hide) before sending keys to a window".into());
-        }
-        // Focusing flies the camera and would close the map: refuse rather than move the user's view.
-        if super::wmlayout::zoomed(app) {
-            return Err("not done: the map or overview is open and focusing the window would close it; close it first or focus the window yourself".into());
-        }
-        let id = u32::from_str_radix(addr.trim_start_matches("0x"), 16).map_err(|_| format!("no window {addr}"))?;
-        if app.core.wm.wm.is_none() {
-            return Err("luneo-wm is not connected".into());
-        }
-        // The agent's focus, not the person's: no camera flight to a window on screen.
-        crate::wmc::focus_window_quiet(app, id);
-        return Ok(true);
-    }
-    let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
-    // A test-monitor window gets the focus for the moment of the input: send_shortcut lost
-    // typed characters and can't hold keys. The caller's reply gives the focus back.
-    if super::testmon::has_window(app, addr) {
-        if crate::card::is_open(app) {
-            return Err("not done: luneo's panel is open and holds the keyboard; close it (panel_hide) first".into());
-        }
-        if !h.model.active_window.as_ref().is_some_and(|w| w.address == addr) {
-            h.dispatch(&format!("hl.dsp.focus({{ window = \"address:{addr}\" }})"))?;
-        }
-        return Ok(true);
-    }
-    let c = h.clients()?.into_iter().find(|c| c.address == addr).ok_or_else(|| format!("no window {addr}"))?;
-    if !h.model.monitors.iter().any(|m| c.place.id() == Some(m.active_workspace.id)) {
+    let c = super::wmlayout::client(app, addr).ok_or_else(|| format!("no window {addr}"))?;
+    if !super::wmlayout::shown(app, &c) {
         return Ok(false);
     }
-    if h.model.active_window.as_ref().is_some_and(|w| w.address == addr) {
+    if super::wmlayout::active_window(app).as_deref() == Some(addr) {
         return Ok(true);
     }
     if crate::card::is_open(app) {
         return Err("not done: luneo's panel is open and holds the keyboard; close it (panel_hide) before sending keys to a window".into());
     }
-    h.dispatch(&format!("hl.dsp.focus({{ window = \"address:{addr}\" }})"))?;
+    // Focusing flies the camera and would close the map: refuse rather than move the user's view.
+    if super::wmlayout::zoomed(app) {
+        return Err("not done: the map or overview is open and focusing the window would close it; close it first or focus the window yourself".into());
+    }
+    let id = u32::from_str_radix(addr.trim_start_matches("0x"), 16).map_err(|_| format!("no window {addr}"))?;
+    if app.core.wm.wm.is_none() {
+        return Err("luneo-wm is not connected".into());
+    }
+    // The agent's focus, not the person's: no camera flight to a window on screen.
+    crate::wmc::focus_window_quiet(app, id);
     Ok(true)
 }
 
 /// A short frame around the window keyboard input goes to (show_pointer), not again for the
 /// same window within [`KEY_FRAME_AGAIN`]; none while a luneo surface has the keyboard.
 fn frame_for_keys(app: &mut App, addr: Option<&str>) {
-    if super::wmlayout::on(app) {
-        // The focus change may fly the camera: the window's place is only known after the landing
-        // camera event (looked at every 60 ms, for up to 1.5 s).
-        wait_frame(app, addr.map(str::to_string), 25);
-    } else {
-        frame_for_keys_now(app, addr);
-    }
+    // The focus change may fly the camera: the window's place is only known after the landing
+    // camera event (looked at every 60 ms, for up to 1.5 s).
+    wait_frame(app, addr.map(str::to_string), 25);
 }
 
 fn wait_frame(app: &mut App, addr: Option<String>, tries: u32) {
@@ -2119,51 +1999,12 @@ fn draw_tag(app: &mut App) {
     });
 }
 
-fn to_window(app: &mut App, addr: &str, seq: &[(Vec<usize>, xkb::Keysym)]) -> Result<(), String> {
-    if super::wmlayout::on(app) {
-        // Hyprland's send_shortcut has no luneo-wm counterpart (needs a protocol request).
-        return match super::wmlayout::client(app, addr) {
-            None => Err(format!("no window {addr}")),
-            Some(_) => Err("not available on luneo-wm: keys to a window without focus; focus the window (window_focus) and type without `window`".into()),
-        };
+/// Keys to a window without the focus: luneo-wm has no request for that yet (B-155).
+fn to_window(app: &mut App, addr: &str, _seq: &[(Vec<usize>, xkb::Keysym)]) -> Result<(), String> {
+    match super::wmlayout::client(app, addr) {
+        None => Err(format!("no window {addr}")),
+        Some(_) => Err("not available on luneo-wm: keys to a window without focus; focus the window (window_focus) and type without `window`".into()),
     }
-    let exists = app.core.hypr.as_ref().ok_or("no Hyprland connection")?.clients()?.iter().any(|c| c.address == addr);
-    if !exists {
-        return Err(format!("no window {addr}"));
-    }
-    let km = user_keymap(app)?;
-    let mut lua = String::new();
-    let mut missing = String::new();
-    for (mods, sym) in seq {
-        let Some(&(code, level)) = km.syms.get(&sym.raw()) else {
-            missing.push_str(&xkb::keysym_to_utf8(*sym));
-            continue;
-        };
-        let mut m: Vec<&str> = mods.iter().map(|&i| ["SHIFT", "CTRL", "ALT", "SUPER"][i]).collect();
-        if level & 1 == 1 && !m.contains(&"SHIFT") {
-            m.push("SHIFT");
-        }
-        if level >= 2 {
-            m.push("MOD5");
-        }
-        lua.push_str(&format!(
-            "hl.dispatch(hl.dsp.send_shortcut({{ mods = \"{}\", key = \"code:{code}\", window = {} }}))\n",
-            m.join(" "),
-            crate::hypr::lua_str(&format!("address:{addr}"))
-        ));
-    }
-    if !missing.is_empty() {
-        return Err(format!(
-            "not done: {missing:?} is not on the user's keyboard layout; focus the window (window_focus) and type without `window`"
-        ));
-    }
-    mark(app);
-    let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
-    let r = h.request(&format!("eval {lua}"))?;
-    if r.trim() != "ok" {
-        return Err(format!("hyprland: {}", r.trim()));
-    }
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2335,8 +2176,7 @@ pub fn acting(app: &mut App, client: u64, tool: &str, args: &Json) {
 /// A short description of a tool call and the monitor it touches.
 fn act_text(app: &App, tool: &str, args: &Json) -> (String, Option<String>) {
     let win = args["window"].as_str().and_then(|a| {
-        let h = app.core.hypr.as_ref()?;
-        let c = h.clients().ok()?.into_iter().find(|c| c.address == a)?;
+        let c = super::wmlayout::client(app, a)?;
         let out = Some(c.output.clone()).filter(|o| !o.is_empty());
         Some((if c.class.is_empty() { "a window".to_string() } else { c.class }, out))
     });

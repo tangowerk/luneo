@@ -1,8 +1,8 @@
 //! The screen as capture sees it on luneo-wm (W7): outputs side by side in luneo-wm's screen
 //! order (as its virtual pointer lays them out), and windows at the place their output's camera
-//! shows them. On Hyprland every function here returns what Hyprland says.
+//! shows them.
 //!
-//! Window coordinates are global logical layout coordinates, like Hyprland's `at`: the window's
+//! Window coordinates are global logical layout coordinates: the window's
 //! world place minus the camera of the output that shows it, plus that output's left edge.
 //! Windows no camera shows keep their world place and are `hidden`.
 
@@ -10,11 +10,6 @@ use crate::app::App;
 use crate::wintypes::Client;
 
 use super::Out;
-
-/// Whether luneod runs on luneo-wm.
-pub fn on(app: &App) -> bool {
-    crate::wmc::on(app)
-}
 
 /// Outputs on luneo-wm, left to right.
 pub(crate) fn outputs(app: &App) -> Vec<Out> {
@@ -113,12 +108,9 @@ fn empty(id: u32) -> Client {
     }
 }
 
-/// Every window: Hyprland's clients, or luneo-wm's in layout coordinates.
+/// Every window, in layout coordinates.
 pub fn clients(app: &App) -> Vec<Client> {
-    if on(app) {
-        return wm_clients(app);
-    }
-    app.core.hypr.as_ref().and_then(|h| h.clients().ok()).unwrap_or_default()
+    wm_clients(app)
 }
 
 /// Whether an output's camera shows more or less than the output (map/overview zoom): its
@@ -129,17 +121,14 @@ fn camera_zoomed(app: &App, o: &Out) -> bool {
 
 /// Whether the map is open or any output's camera is zoomed (overview).
 pub fn zoomed(app: &App) -> bool {
-    on(app) && (app.core.wm.map || outputs(app).iter().any(|o| camera_zoomed(app, o)))
+    app.core.wm.map || outputs(app).iter().any(|o| camera_zoomed(app, o))
 }
 
 /// The part of a window input can reach, in layout coordinates (x, y, w, h): its rect clipped
 /// to the output that shows it (beyond the camera edge a point would land on the neighbour
 /// output). Errors instead of guessing: window-relative positions mean nothing while the
-/// camera is zoomed. Hyprland: the window's own rect.
+/// camera is zoomed.
 pub fn visible_rect(app: &App, c: &Client) -> Result<(i64, i64, i64, i64), String> {
-    if !on(app) {
-        return Ok((c.at.0, c.at.1, c.size.0, c.size.1));
-    }
     if c.hidden {
         return Err(format!("window {} is outside every screen's view: focus it first (window_focus)", c.address));
     }
@@ -164,26 +153,20 @@ fn clip(at: (i64, i64), size: (i64, i64), o: &Out) -> Option<(i64, i64, i64, i64
     (x1 > x0 && y1 > y0).then_some((x0, y0, x1 - x0, y1 - y0))
 }
 
-/// One window by address, in layout coordinates (either session).
+/// One window by address, in layout coordinates.
 pub fn client(app: &App, addr: &str) -> Option<Client> {
     clients(app).into_iter().find(|c| c.address == addr)
 }
 
-/// Whether a window is on screen now (Hyprland: on a visible workspace).
-pub fn shown(app: &App, c: &Client) -> bool {
-    if on(app) {
-        return !c.hidden;
-    }
-    app.core.hypr.as_ref().is_some_and(|h| h.model.monitors.iter().any(|m| c.place.id() == Some(m.active_workspace.id)))
+/// Whether a window is on screen now (a camera shows it).
+pub fn shown(_app: &App, c: &Client) -> bool {
+    !c.hidden
 }
 
 /// The address of the focused window.
 pub fn active_window(app: &App) -> Option<String> {
-    if on(app) {
-        let id = app.core.wm.focus.0;
-        return (id != 0).then(|| crate::isleworld::addr(id));
-    }
-    app.core.hypr.as_ref().and_then(|h| h.model.active_window.as_ref().map(|w| w.address.clone()))
+    let id = app.core.wm.focus.0;
+    (id != 0).then(|| crate::isleworld::addr(id))
 }
 
 /// Windows on screen, topmost first (luneo-wm: fullscreen, floating, the focused one, the rest).
