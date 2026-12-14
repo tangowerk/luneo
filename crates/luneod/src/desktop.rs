@@ -218,9 +218,10 @@ struct ActiveTags {
 /// release comes 50 ms later (send_shortcut sometimes leaves a key stuck).
 pub fn universal(app: &mut App, what: &str) -> Result<String, String> {
     if crate::wmc::on(app) {
-        // luneo-wm has no tags: a terminal is a window whose app id says so (launch::is_terminal).
+        // luneo-wm has no tags: the same class rules that tag a terminal on Hyprland decide.
         let st = &app.core.wm;
-        let terminal = st.windows.iter().find(|w| w.id == st.focus.0).is_some_and(|w| crate::launch::is_terminal(&w.app_id));
+        let rules = app.core.config.hypr.get("window_rule");
+        let terminal = st.windows.iter().find(|w| w.id == st.focus.0).is_some_and(|w| crate::launch::has_terminal_tag(&w.app_id, rules));
         let (key, mods) = universal_keys(what, terminal)?;
         let combo = format!("{}+{}", mods.to_lowercase().replace(' ', "+"), key.to_lowercase());
         crate::capture::control::press_combo(app, &combo)?;
