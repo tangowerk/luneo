@@ -19,6 +19,8 @@ pub mod wsmap;
 pub mod winpill;
 pub mod wmc;
 pub mod wmmigrate;
+pub mod wmout;
+pub mod lid;
 pub mod overview;
 pub mod agents;
 pub mod power;

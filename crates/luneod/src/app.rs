@@ -527,6 +527,11 @@ impl App {
             .collect()
     }
 
+    /// Every wl_output's info (name, make, model, modes, xdg-output position and size).
+    pub fn output_infos(&self) -> Vec<smithay_client_toolkit::output::OutputInfo> {
+        self.output_state.outputs().filter_map(|o| self.output_state.info(&o)).collect()
+    }
+
     /// Outputs the user looks at: without an agent's virtual test monitor (luneo draws nothing
     /// there), and without wl_outputs Hyprland doesn't list as a monitor (B-037: a stale
     /// `BLTEST` got backgrounds and pills). Before Hyprland's model knows any monitor, all count.
@@ -786,7 +791,7 @@ impl App {
 
     /// Binds luneo-wm's private interface (B-133).
     pub fn bind_wm(&self) -> Result<crate::wmc::Wm, String> {
-        self.registry_state.bind_one(&self.qh, 1..=4, GlobalData).map_err(|e| e.to_string())
+        self.registry_state.bind_one(&self.qh, 1..=6, GlobalData).map_err(|e| e.to_string())
     }
 
     /// Binds Hyprland's CTM control (nightlight, B-083).
@@ -1846,16 +1851,24 @@ impl OutputHandler for App {
         crate::background::sync(self);
         crate::corners::sync(self);
         crate::system::outputs_changed(self);
+        // Hyprland's monitor events say this there; on luneo-wm the wl_outputs do.
+        if crate::wmc::on(self) {
+            crate::monitors::changed(self);
+        }
     }
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
         // luneo-wm moves outputs on a config reload ([[output]] position): corners follow.
         if crate::wmc::on(self) {
             crate::corners::sync(self);
+            crate::monitors::changed(self);
         }
     }
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
         crate::background::sync(self);
         crate::corners::sync(self);
+        if crate::wmc::on(self) {
+            crate::monitors::changed(self);
+        }
     }
 }
 

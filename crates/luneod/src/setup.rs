@@ -579,8 +579,10 @@ fn load_monitors(app: &mut App) {
     s.mons = mons;
     s.opts.retain(|o| o.mon.is_none());
     let names: Vec<String> = s.mons.iter().filter_map(|m| m.name.clone()).collect();
+    let wm = crate::wmc::on(app);
+    let s = &mut app.ui.setup;
     if let Some(m) = s.mons.get(s.mon) {
-        let extra = mon_opts(m, &names);
+        let extra = if wm { mon_opts_wm(m) } else { mon_opts(m, &names) };
         s.opts.extend(extra);
     }
 }
@@ -678,6 +680,44 @@ fn mon_opts(m: &crate::monitors::Mon, names: &[String]) -> Vec<Opt> {
     v
 }
 
+/// The rows of a monitor on luneo-wm: what `[[output]]` has (mode, scale, VRR, on/off; the
+/// position comes from the arrangement). Rotation, bit depth, mirroring, colour and reserved
+/// areas don't exist there yet.
+fn mon_opts_wm(m: &crate::monitors::Mon) -> Vec<Opt> {
+    let mut v = Vec::new();
+    let head = match &m.name {
+        Some(n) if m.internal => format!("{} · {n}", m.label),
+        Some(n) if m.key.starts_with("desc:") => format!("{} · {n} · matched by desc:", m.label),
+        Some(n) => format!("{} · {n}", m.label),
+        None => format!("{} · not connected", m.label),
+    };
+    let rule_s = |f: &str| m.ruled(f).cloned();
+    if m.connected() {
+        let modes = crate::monitors::sorted_modes(m);
+        let mut items = vec![("preferred".to_string(), json!("preferred"))];
+        items.extend(modes.iter().map(|s| (s.replace('x', "×").replace('@', " @ ") + " Hz", json!(s))));
+        let cur = rule_s("mode").unwrap_or_else(|| json!("preferred"));
+        v.push(mopt(m, "mode", "Mode", &head, "Resolution and refresh rate; \"preferred\" lets the monitor choose. Changing it asks “Keep?” for 15 s.", Kind::Pick(items, false), cur, json!("preferred")));
+        let mut sc = vec![("1 (default)".to_string(), json!("auto"))];
+        for s in crate::monitors::scales(m.w, m.h) {
+            let (lw, lh) = ((m.w as f64 / s).round() as i64, (m.h as f64 / s).round() as i64);
+            sc.push((format!("{}  ({lw}×{lh})", num_str(s, false)), json!(s)));
+        }
+        let cur = rule_s("scale").unwrap_or(json!(m.scale));
+        v.push(mopt(m, "scale", "Scale", &head, "Only scales that give a whole-pixel logical size. Asks “Keep?”.", Kind::Pick(sc, true), cur, json!("auto")));
+        let vrr = vec![("off".to_string(), json!("off")), ("on".to_string(), json!("on")), ("fullscreen only".to_string(), json!("fullscreen"))];
+        v.push(mopt(m, "vrr", "Variable refresh rate", &head, "Adaptive sync (FreeSync/G-Sync); applies at once.", Kind::Pick(vrr, true), rule_s("vrr").unwrap_or(json!("fullscreen")), json!("fullscreen")));
+        v.push(mopt(m, "disabled", "Enabled", &head, "Turns the monitor off (the last one can't be). Asks “Keep?”.", Kind::Bool, json!(!m.disabled), json!(true)));
+    } else {
+        let r = |f: &str| m.ruled(f).cloned().unwrap_or(json!(""));
+        v.push(mopt(m, "mode", "Mode", &head, "Mode used when it is connected (WxH@Hz or preferred).", Kind::Text, r("mode"), json!("preferred")));
+        v.push(mopt(m, "position", "Position", &head, "Position when connected (XxY, logical pixels).", Kind::Text, r("position"), json!("auto")));
+        v.push(mopt(m, "scale", "Scale", &head, "Scale when connected.", Kind::Text, r("scale"), json!("auto")));
+        v.push(mopt(m, "__rule", "Remembered settings", &head, "This monitor is not connected. Delete forgets its settings.", Kind::Text, json!("del forgets"), Json::Null));
+    }
+    v
+}
+
 /// Whether `o` is set in luneo.toml.
 fn changed(app: &App, o: &Opt) -> bool {
     match o.mon {
@@ -694,11 +734,12 @@ fn set_mon(app: &mut App, field: &'static str, value: Option<Json>) {
         if value.is_some() {
             return;
         }
-        let call = luneo_proto::Call { name: "monitor.rules".into(), params: json!({ "rules": [{ "output": m.rule.as_ref().map_or(m.key.clone(), |r| r.0.clone()), "rule": null }] }) };
-        crate::actions::run(app, call, false, false, true).map(|_| ()).map_err(|e| e.message)
+        crate::monitors::forget(app, &m)
     } else {
         let value = match (field, value) {
             ("disabled", Some(Json::Bool(on))) => (!on).then_some(json!(true)),
+            // luneo-wm's scale is a number (the text row of a monitor that isn't connected).
+            ("scale", Some(Json::String(s))) if crate::wmc::on(app) && s.parse::<f64>().is_ok() => s.parse::<f64>().ok().map(|f| json!(f)),
             ("reserved", Some(Json::Number(n))) if n.as_i64() == Some(0) => None,
             ("icc", Some(Json::String(s))) if s.is_empty() => None,
             (_, Some(Json::String(s))) if s.is_empty() => None,

@@ -113,35 +113,47 @@ pub type Old = (Option<Json>, Option<usize>);
 /// there is an error. Returns the new text and each rule's previous entry (JSON)
 /// and index.
 pub fn set_rules(text: &str, changes: &[Change]) -> Result<(String, Vec<Old>), String> {
+    set_named(text, "window_rule", "window rule", changes, rule_keys)
+}
+
+/// [`set_rules`] for any array of tables whose entries are kept by their `name` key (`[[window_rule]]`,
+/// `[[output]]`): `keys` checks an entry and gives the keys written (`name` included).
+pub fn set_named(
+    text: &str,
+    section: &str,
+    what: &str,
+    changes: &[Change],
+    keys: impl Fn(&str, &Json) -> Result<serde_json::Map<String, Json>, String>,
+) -> Result<(String, Vec<Old>), String> {
     let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
-    if doc.get("window_rule").is_some_and(|i| i.as_array_of_tables().is_none()) {
-        return Err("window_rule is not [[window_rule]]".into());
+    if doc.get(section).is_some_and(|i| i.as_array_of_tables().is_none()) {
+        return Err(format!("{section} is not [[{section}]]"));
     }
     let mut olds = Vec::new();
     for (name, rule, at) in changes {
-        let arr = doc.get("window_rule").and_then(Item::as_array_of_tables);
+        let arr = doc.get(section).and_then(Item::as_array_of_tables);
         let pos = arr.and_then(|a| a.iter().position(|t| t.get("name").and_then(Item::as_str) == Some(name.as_str())));
         let old = pos.and_then(|i| arr?.get(i)).and_then(|t| crate::config::item_json(&Item::Table(t.clone())));
         let len = arr.map_or(0, |a| a.len());
-        // Document position of the rule a new one goes in front of.
+        // Document position of the entry a new one goes in front of.
         let before = match (pos, at) {
             (None, Some(i)) if *i < len => arr.and_then(|a| a.get(*i)).and_then(|t| t.position()),
             _ => None,
         };
         olds.push((old, pos));
-        let keys = rule.as_ref().map(|r| rule_keys(name, r)).transpose()?;
+        let keys = rule.as_ref().map(|r| keys(name, r)).transpose()?;
         let Some(keys) = keys else {
-            match (pos, doc.get_mut("window_rule").and_then(Item::as_array_of_tables_mut)) {
+            match (pos, doc.get_mut(section).and_then(Item::as_array_of_tables_mut)) {
                 (Some(i), Some(a)) => {
                     a.remove(i);
                 }
-                _ => return Err(format!("there is no window rule named {name:?}")),
+                _ => return Err(format!("there is no {what} named {name:?}")),
             }
             continue;
         };
         match pos {
             Some(i) => {
-                let a = doc.get_mut("window_rule").and_then(Item::as_array_of_tables_mut).expect("found above");
+                let a = doc.get_mut(section).and_then(Item::as_array_of_tables_mut).expect("found above");
                 sync_table(a.get_mut(i).expect("position"), &keys)?;
             }
             None => {
@@ -154,13 +166,13 @@ pub fn set_rules(text: &str, changes: &[Change]) -> Result<(String, Vec<Old>), S
                     }
                     None => new.set_position(Some(crate::wmmigrate::last_position(doc.as_table()) + 1)),
                 }
-                let a = doc.entry("window_rule").or_insert(Item::ArrayOfTables(toml_edit::ArrayOfTables::new()));
+                let a = doc.entry(section).or_insert(Item::ArrayOfTables(toml_edit::ArrayOfTables::new()));
                 a.as_array_of_tables_mut().expect("checked").insert(i, new);
             }
         }
     }
-    if doc.get("window_rule").and_then(Item::as_array_of_tables).is_some_and(|a| a.is_empty()) {
-        doc.remove("window_rule");
+    if doc.get(section).and_then(Item::as_array_of_tables).is_some_and(|a| a.is_empty()) {
+        doc.remove(section);
     }
     Ok((doc.to_string(), olds))
 }

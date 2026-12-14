@@ -181,7 +181,35 @@ pub fn clean_scale(scale: f64, w: i64, h: i64) -> f64 {
 }
 
 pub fn monitors(app: &App) -> Vec<Monitor> {
+    if crate::wmc::on(app) {
+        return wm_monitors(app);
+    }
     app.core.hypr.as_ref().map(|h| h.model.monitors.clone()).unwrap_or_default()
+}
+
+/// luneo-wm's outputs that are on, in Hyprland's shape (the palette's scale menu, set_scale).
+fn wm_monitors(app: &App) -> Vec<Monitor> {
+    let active = crate::wmc::active_output(app);
+    crate::wmout::outputs(app)
+        .into_iter()
+        .filter(|o| o.enabled)
+        .enumerate()
+        .map(|(i, o)| Monitor {
+            id: i as i64,
+            focused: active.as_deref() == Some(o.name.as_str()),
+            description: o.desc,
+            x: o.x,
+            y: o.y,
+            width: o.w,
+            height: o.h,
+            scale: o.scale,
+            refresh: o.hz,
+            mirror_of: String::new(),
+            active_workspace: crate::hypr::WsRef { id: 0, name: String::new() },
+            special_workspace: Default::default(),
+            name: o.name,
+        })
+        .collect()
 }
 
 pub fn monitor(app: &App, name: &str) -> Result<Monitor, String> {
@@ -244,6 +272,9 @@ pub fn monitors_changed(app: &mut App) {
 
 /// Starts (`of`: Some) or ends mirroring on `name`.
 pub fn set_mirror(app: &mut App, name: &str, of: Option<&str>, dry: bool) -> Result<(), String> {
+    if crate::wmc::on(app) {
+        return Err("mirroring isn't available on luneo-wm yet".into());
+    }
     monitor(app, name)?;
     if let Some(of) = of {
         if of == name {

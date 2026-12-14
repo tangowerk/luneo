@@ -778,6 +778,13 @@ pub const ACTIONS: &[Def] = &[
         run: wm_rules,
     },
     Def {
+        name: "wm.outputs",
+        class: Class::Reversible,
+        summary: "Set or remove luneo-wm's monitor entries ([[output]] in luneo.toml, kept by name: a connector like \"DP-2\" or \"desc:<make model serial>\"): output = { mode \"WxH\" or \"WxH@Hz\", position \"XxY\" (logical px), scale, vrr off|on|fullscreen, enabled }, null removes the entry. luneo-wm reloads the file itself",
+        schema: schema::<WmOutputsParams>,
+        run: wm_outputs,
+    },
+    Def {
         name: "keys.bind",
         class: Class::Reversible,
         summary: "Set the user's key binds on key combinations ([[hypr.bind]] in luneo.toml; keys like \"SUPER + SHIFT + W\" or \"SUPER + code:20\"; each entry: desc plus one of luneo (luneo CLI command), exec (shell command) or dsp (+ args, a Hyprland dispatcher under hl.dsp), options repeating/locked/release; {unbind: true} switches luneo's default off; entries null goes back to luneo's defaults); Hyprland reloads",
@@ -1034,6 +1041,25 @@ struct WmRuleChange {
     #[serde(default)]
     rule: Option<Json>,
     /// Index in the list for a rule that doesn't exist yet; absent: at the end.
+    #[serde(default)]
+    at: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WmOutputsParams {
+    outputs: Vec<WmOutputChange>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WmOutputChange {
+    /// The entry's name: connector or "desc:…".
+    name: String,
+    /// The whole entry without its name; null removes it.
+    #[serde(default)]
+    output: Option<Json>,
+    /// Index in the list for an entry that doesn't exist yet; absent: at the end.
     #[serde(default)]
     at: Option<usize>,
 }
@@ -2133,6 +2159,52 @@ fn hypr_entries(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         inverse,
         key: Some(format!("hypr:{}:{}", p.section, keys.join(","))),
         state: json!({ "section": p.section, "keys": keys }),
+    })
+}
+
+/// luneo-wm's `[[output]]` entries by name (Setup → Monitors on luneo-wm). The inverse puts a
+/// removed entry back at its old index.
+fn wm_outputs(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: WmOutputsParams = params(p)?;
+    if p.outputs.is_empty() {
+        return Err(Error::new(code::INVALID_PARAMS, "outputs is empty"));
+    }
+    if p.outputs.iter().any(|c| c.name.trim().is_empty() || c.name.trim() == "desc:") {
+        return Err(Error::new(code::INVALID_PARAMS, "name is empty"));
+    }
+    let changes: Vec<crate::setup_wmrules::Change> = p.outputs.into_iter().map(|c| (c.name, c.output, c.at)).collect();
+    let path = app.core.config_path.clone().unwrap_or_else(config::path);
+    let text = config::read(&path).map_err(failed)?;
+    let (new_text, olds) = crate::wmout::set_outputs(&text, &changes).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
+    let cfg = config::Config::parse(&new_text).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
+    let changed = new_text != text;
+    if !dry && changed {
+        config::write(&path, &new_text).map_err(failed)?;
+        daemon::apply_config(app, cfg, new_text);
+    }
+    let names: Vec<&str> = changes.iter().map(|(n, _, _)| n.as_str()).collect();
+    let inverse = changed.then(|| {
+        let outs: Vec<Json> = changes
+            .iter()
+            .zip(&olds)
+            .rev()
+            .map(|((n, _, _), (old, at))| {
+                let old = old.clone().map(|mut o| {
+                    if let Json::Object(m) = &mut o {
+                        m.remove("name");
+                    }
+                    o
+                });
+                json!({ "name": n, "output": old, "at": at })
+            })
+            .collect();
+        call("wm.outputs", json!({ "outputs": outs }))
+    });
+    Ok(Outcome {
+        effect: format!("luneo-wm monitors: {}", names.join(", ")),
+        inverse,
+        key: Some(format!("wm.outputs:{}", names.join(","))),
+        state: json!({ "outputs": names }),
     })
 }
 

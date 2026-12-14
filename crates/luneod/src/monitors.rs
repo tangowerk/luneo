@@ -102,8 +102,12 @@ fn bitdepth_of(format: &str) -> i64 {
     if format.contains("2101010") || format.contains("16161616") { 10 } else { 8 }
 }
 
-/// Connected monitors (Hyprland's `j/monitors all`), then remembered ones that aren't connected.
+/// Connected monitors (Hyprland's `j/monitors all`, luneo-wm's outputs), then remembered ones that
+/// aren't connected.
 pub fn list(app: &App) -> Vec<Mon> {
+    if crate::wmc::on(app) {
+        return list_wm(app);
+    }
     let rules = rules(app);
     let live: Vec<Json> = app
         .core
@@ -187,6 +191,123 @@ pub fn list(app: &App) -> Vec<Mon> {
     out
 }
 
+// ---------------------------------------------------------------------------------------------
+// luneo-wm (W8, b-06): the same Mon list from luneo-wm's outputs and its `[[output]]` entries.
+
+fn mon_label(name: &str, desc: &str) -> String {
+    if is_internal(name) {
+        "Internal display".into()
+    } else if desc.is_empty() {
+        name.to_string()
+    } else {
+        desc.to_string()
+    }
+}
+
+fn list_wm(app: &App) -> Vec<Mon> {
+    let entries = &app.core.config.output;
+    let active = crate::wmc::active_output(app);
+    let mut used = HashSet::new();
+    let mut out = Vec::new();
+    for o in crate::wmout::outputs(app) {
+        let e = crate::wmout::entry_for(entries, &o.name, &o.desc, o.full_desc);
+        if let Some(e) = e {
+            used.insert(e.name.clone());
+        }
+        let vrr = e.map_or(luneo_wmconf::Vrr::Fullscreen, |e| e.vrr);
+        out.push(Mon {
+            key: e.map_or_else(|| crate::wmout::new_key(&o), |e| e.name.clone()),
+            label: mon_label(&o.name, &o.desc),
+            desc: o.desc.clone(),
+            w: o.w,
+            h: o.h,
+            hz: o.hz,
+            x: o.x,
+            y: o.y,
+            scale: o.scale,
+            vrr: vrr != luneo_wmconf::Vrr::Off,
+            bitdepth: 8,
+            disabled: !o.enabled,
+            modes: o.modes.clone(),
+            internal: is_internal(&o.name),
+            focused: active.as_deref() == Some(o.name.as_str()),
+            rule: e.map(|e| (e.name.clone(), crate::wmout::entry_json(e))),
+            name: Some(o.name),
+            ..Default::default()
+        });
+    }
+    for e in entries.iter().filter(|e| !used.contains(&e.name)) {
+        let (w, h, hz) = e.mode.map_or((0, 0, 0.0), |m| (m.width as i64, m.height as i64, m.refresh.unwrap_or(0.0)));
+        let (x, y) = e.position.map_or((0, 0), |p| (p.x as i64, p.y as i64));
+        out.push(Mon {
+            name: None,
+            key: e.name.clone(),
+            label: e.name.strip_prefix("desc:").unwrap_or(&e.name).to_string(),
+            w,
+            h,
+            hz,
+            x,
+            y,
+            scale: e.scale.unwrap_or(1.0),
+            internal: is_internal(&e.name),
+            disabled: !e.enabled,
+            rule: Some((e.name.clone(), crate::wmout::entry_json(e))),
+            ..Default::default()
+        });
+    }
+    out
+}
+
+/// A Setup field (Hyprland's names) as the `[[output]]` key and value; None: remove the key.
+pub fn wm_field(field: &str, value: Option<&Json>) -> Result<(&'static str, Option<Json>), String> {
+    let s = value.and_then(Json::as_str);
+    Ok(match field {
+        "mode" => ("mode", value.filter(|_| s != Some("preferred")).cloned()),
+        "scale" => ("scale", value.filter(|_| s != Some("auto")).cloned()),
+        "position" => ("position", value.filter(|_| s != Some("auto")).cloned()),
+        "vrr" => (
+            "vrr",
+            match value {
+                None => None,
+                Some(Json::Number(n)) => Some(json!(match n.as_i64() {
+                    Some(0) => "off",
+                    Some(1) => "on",
+                    _ => "fullscreen",
+                })),
+                Some(v) => Some(v.clone()),
+            },
+        ),
+        "disabled" => ("enabled", (value == Some(&json!(true))).then(|| json!(false))),
+        f => return Err(format!("{f} isn't available on luneo-wm")),
+    })
+}
+
+/// The entry `m` would have after setting `fields` (None: the entry goes, nothing left in it).
+fn wm_entry(m: &Mon, fields: &[(&str, Option<Json>)]) -> Option<Map<String, Json>> {
+    let mut e = m.rule.as_ref().map(|(_, r)| r.clone()).unwrap_or_default();
+    for (k, v) in fields {
+        match v {
+            Some(v) => {
+                e.insert((*k).into(), v.clone());
+            }
+            None => {
+                e.remove(*k);
+            }
+        }
+    }
+    (!e.is_empty()).then_some(e)
+}
+
+/// The `wm.outputs` call writing `m`'s entry (None when nothing changes).
+fn wm_call(changes: &[(&Mon, Option<Map<String, Json>>)]) -> Option<Call> {
+    let outs: Vec<Json> = changes
+        .iter()
+        .filter(|(m, e)| m.rule.is_some() || e.is_some())
+        .map(|(m, e)| json!({ "name": m.rule.as_ref().map_or(&m.key, |r| &r.0), "output": e }))
+        .collect();
+    (!outs.is_empty()).then(|| Call { name: "wm.outputs".into(), params: json!({ "outputs": outs }) })
+}
+
 fn parse_mode(m: &str) -> (i64, i64, f64) {
     let (res, hz) = m.split_once('@').unwrap_or((m, "0"));
     let (w, h) = res.split_once('x').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))).unwrap_or((0, 0));
@@ -235,23 +356,30 @@ pub fn update(app: &mut App, m: &Mon, field: &str, value: Option<Json>) -> Resul
             return Err("the last monitor can't be turned off".into());
         }
     }
-    let (out, mut rule) = match &m.rule {
-        Some((o, r)) => (o.clone(), r.clone()),
-        None => (m.key.clone(), live_rule(m)),
+    let wm = crate::wmc::on(app);
+    let call = if wm {
+        let (k, v) = wm_field(field, value.as_ref())?;
+        let Some(call) = wm_call(&[(m, wm_entry(m, &[(k, v)]))]) else { return Ok(()) };
+        call
+    } else {
+        let (out, mut rule) = match &m.rule {
+            Some((o, r)) => (o.clone(), r.clone()),
+            None => (m.key.clone(), live_rule(m)),
+        };
+        rule.remove("output");
+        match &value {
+            Some(v) => {
+                rule.insert(field.into(), v.clone());
+            }
+            None => {
+                rule.remove(field);
+            }
+        }
+        if field == "mirror" && value.is_none() && m.rule.is_none() {
+            return Ok(());
+        }
+        Call { name: "monitor.rules".into(), params: json!({ "rules": [{ "output": out, "rule": rule }] }) }
     };
-    rule.remove("output");
-    match &value {
-        Some(v) => {
-            rule.insert(field.into(), v.clone());
-        }
-        None => {
-            rule.remove(field);
-        }
-    }
-    if field == "mirror" && value.is_none() && m.rule.is_none() {
-        return Ok(());
-    }
-    let call = Call { name: "monitor.rules".into(), params: json!({ "rules": [{ "output": out, "rule": rule }] }) };
     // A risky change gets its own journal entry, and nothing merges into it later: a revert drops exactly it.
     let risky = RISKY.contains(&field);
     if risky {
@@ -261,7 +389,7 @@ pub fn update(app: &mut App, m: &Mon, field: &str, value: Option<Json>) -> Resul
     if risky {
         app.core.journal.break_coalesce();
     }
-    if let Some(e) = app.core.hyprconf.error.clone() {
+    if !wm && let Some(e) = app.core.hyprconf.error.clone() {
         return Err(e);
     }
     if RISKY.contains(&field)
@@ -286,6 +414,11 @@ fn describe(field: &str, v: Option<&Json>) -> String {
 
 /// Writes one field without asking "Keep?" (taking over an old setting).
 pub fn adopt(app: &mut App, m: &Mon, field: &str, value: Json) -> Result<(), String> {
+    if crate::wmc::on(app) {
+        let (k, v) = wm_field(field, Some(&value))?;
+        let Some(call) = wm_call(&[(m, wm_entry(m, &[(k, v)]))]) else { return Ok(()) };
+        return crate::actions::run(app, call, false, false, false).map(|_| ()).map_err(|e| e.message);
+    }
     let (out, mut rule) = match &m.rule {
         Some((o, r)) => (o.clone(), r.clone()),
         None => (m.key.clone(), live_rule(m)),
@@ -298,6 +431,15 @@ pub fn adopt(app: &mut App, m: &Mon, field: &str, value: Json) -> Result<(), Str
 
 /// Writes new positions (logical, already docked) for several monitors at once; no "Keep?".
 pub fn set_positions(app: &mut App, moves: &[(Mon, i64, i64)]) -> Result<(), String> {
+    if crate::wmc::on(app) {
+        let changes: Vec<(&Mon, Option<Map<String, Json>>)> = moves
+            .iter()
+            .filter(|(m, x, y)| (m.x, m.y) != (*x, *y) || m.ruled("position").is_none())
+            .map(|(m, x, y)| (m, wm_entry(m, &[("position", Some(json!(format!("{x}x{y}"))))])))
+            .collect();
+        let Some(call) = wm_call(&changes) else { return Ok(()) };
+        return crate::actions::run(app, call, false, false, true).map(|_| ()).map_err(|e| e.message);
+    }
     let mut rules = Vec::new();
     for (m, x, y) in moves {
         if (m.x, m.y) == (*x, *y) && m.rule.is_some() {
@@ -317,6 +459,17 @@ pub fn set_positions(app: &mut App, moves: &[(Mon, i64, i64)]) -> Result<(), Str
     let call = Call { name: "monitor.rules".into(), params: json!({ "rules": rules }) };
     crate::actions::run(app, call, false, false, true).map_err(|e| e.message)?;
     app.core.hyprconf.error.clone().map_or(Ok(()), Err)
+}
+
+/// Forgets a monitor's settings (its rule or `[[output]]` entry).
+pub fn forget(app: &mut App, m: &Mon) -> Result<(), String> {
+    let call = if crate::wmc::on(app) {
+        let Some(call) = wm_call(&[(m, None)]) else { return Ok(()) };
+        call
+    } else {
+        Call { name: "monitor.rules".into(), params: json!({ "rules": [{ "output": m.rule.as_ref().map_or(m.key.clone(), |r| r.0.clone()), "rule": null }] }) }
+    };
+    crate::actions::run(app, call, false, false, true).map(|_| ()).map_err(|e| e.message)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -470,7 +623,11 @@ fn keep_place(app: &mut App) {
     if app.ui.keep.is_none() || !app.ready() {
         return;
     }
-    let focused = app.core.hypr.as_ref().and_then(|h| h.model.focused_monitor.clone());
+    let focused = if crate::wmc::on(app) {
+        crate::wmc::active_output(app)
+    } else {
+        app.core.hypr.as_ref().and_then(|h| h.model.focused_monitor.clone())
+    };
     let outs = app.user_output_names();
     for r in app.roles() {
         if let Role::Keep(o) = &r
@@ -563,12 +720,16 @@ pub fn changed(app: &mut App) {
     if keep_active(app) {
         keep_place(app);
     }
-    let names: Vec<(String, String, i64, i64, f64)> = app
-        .core
-        .hypr
-        .as_ref()
-        .map(|h| h.model.monitors.iter().map(|m| (m.name.clone(), m.description.clone(), m.width, m.height, m.refresh)).collect())
-        .unwrap_or_default();
+    let wm = crate::wmc::on(app);
+    let names: Vec<(String, String, i64, i64, f64)> = if wm {
+        crate::wmout::outputs(app).into_iter().map(|o| (o.name, o.desc, o.w, o.h, o.hz)).collect()
+    } else {
+        app.core
+            .hypr
+            .as_ref()
+            .map(|h| h.model.monitors.iter().map(|m| (m.name.clone(), m.description.clone(), m.width, m.height, m.refresh)).collect())
+            .unwrap_or_default()
+    };
     let first = app.ui.seen_outputs.is_none();
     let seen = app.ui.seen_outputs.get_or_insert_with(HashSet::new);
     let mut new = Vec::new();
@@ -579,7 +740,12 @@ pub fn changed(app: &mut App) {
     }
     let rules = rules(app);
     for (name, desc, w, h, hz) in new {
-        if rules.iter().any(|r| r.get("output").and_then(Json::as_str).is_some_and(|o| rule_matches(o, &name, &desc))) {
+        let known = if wm {
+            crate::wmout::entry_for(&app.core.config.output, &name, &desc, app.core.wm.outputs.iter().any(|o| o.name == name)).is_some()
+        } else {
+            rules.iter().any(|r| r.get("output").and_then(Json::as_str).is_some_and(|o| rule_matches(o, &name, &desc)))
+        };
+        if known {
             continue;
         }
         let id = format!("monitor-new-{name}");
@@ -593,6 +759,7 @@ pub fn changed(app: &mut App) {
         app.items_changed(Some(&id));
     }
     crate::setup::monitors_changed(app);
+    crate::lid::outputs_changed(app);
 }
 
 #[cfg(test)]

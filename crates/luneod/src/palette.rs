@@ -703,7 +703,8 @@ fn menu_entries(app: &App) -> Vec<Entry> {
         add("bluetooth", "Bluetooth".into(), b.summary(), call("panel.show", json!({ "mode": "bluetooth" })), "bt devices headphones pair connect");
     }
     let mons = crate::system::monitors(app);
-    if mons.len() > 1 {
+    // No mirroring on luneo-wm (yet).
+    if mons.len() > 1 && !crate::wmc::on(app) {
         let cur: Vec<String> = mons.iter().filter(|m| crate::system::is_mirroring(m)).map(|m| format!("{} shows {}", m.name, m.mirror_of)).collect();
         let detail = if cur.is_empty() { "off".to_string() } else { cur.join(", ") };
         add("mirror", "Mirror displays".into(), detail, Run::Menu("mirror".into()), "monitor screen duplicate");

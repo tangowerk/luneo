@@ -67,6 +67,10 @@ pub struct State {
     pub wm: Option<Wm>,
     pub islands: Vec<Island>,
     pub windows: Vec<Window>,
+    /// Every connected output as luneo_wm_v1 v6 reports it (empty before v6).
+    pub outputs: Vec<crate::wmout::Info>,
+    /// An output event came in this batch.
+    outputs_changed: bool,
     /// Focused window and the island the camera is on.
     pub focus: (u32, u32),
     /// Windows by when they last had the focus, most recent first (launch-or-focus picks the
@@ -113,6 +117,15 @@ pub fn start(app: &mut App) {
         }
         Err(e) => eprintln!("luneod: luneo_wm_v1: {e}"),
     }
+}
+
+/// Turns an output off for now (`off`) or back on (luneo_wm_v1 v6 disable_output; the docked
+/// lid). False when luneo-wm is older than v6.
+pub fn disable_output(app: &App, name: &str, off: bool) -> bool {
+    let Some(wm) = app.core.wm.wm.as_ref().filter(|w| w.version() >= 6) else { return false };
+    wm.disable_output(name.to_string(), off as u32);
+    app.flush_wayland();
+    true
 }
 
 /// Config changed: window size and bindings again.
@@ -720,6 +733,9 @@ impl Dispatch2<Wm, App> for GlobalData {
                     crate::agents::scan(app, false);
                 }
                 crate::isleworld::changed(app);
+                if std::mem::take(&mut app.core.wm.outputs_changed) {
+                    crate::monitors::changed(app);
+                }
             }
             ev::Event::Camera { output, x, y, width, height } => {
                 st.cameras.retain(|c| c.0 != output);
@@ -731,8 +747,18 @@ impl Dispatch2<Wm, App> for GlobalData {
             }
             // luneo_wm_v1 v5 (bound up to v4 so far: never sent yet).
             ev::Event::Flight { .. } | ev::Event::BindReleased { .. } | ev::Event::WindowUrgent { .. } => {}
-            // luneo_wm_v1 v6 (b-06): not bound yet.
-            ev::Event::Output { .. } | ev::Event::OutputRemoved { .. } => {}
+            ev::Event::Output { name, description, modes, enabled } => {
+                let info = crate::wmout::Info { modes: crate::wmout::proto_modes(&modes), name, desc: description, enabled: enabled != 0 };
+                match st.outputs.iter_mut().find(|o| o.name == info.name) {
+                    Some(o) => *o = info,
+                    None => st.outputs.push(info),
+                }
+                st.outputs_changed = true;
+            }
+            ev::Event::OutputRemoved { name } => {
+                st.outputs.retain(|o| o.name != name);
+                st.outputs_changed = true;
+            }
         }
     }
 }
