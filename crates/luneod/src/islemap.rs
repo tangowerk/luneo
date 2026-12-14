@@ -476,12 +476,12 @@ fn build(app: &App, interactive: bool) -> Result<Map, String> {
     }
     ids.sort();
     let kids = crate::launch::children();
-    let rel = |c: &crate::hypr::Client| ((c.at.0 - mon.x) as f32, (c.at.1 - mon.y) as f32);
+    let rel = |c: &crate::wintypes::Client| ((c.at.0 - mon.x) as f32, (c.at.1 - mon.y) as f32);
     // First the isles with their extent and name, then their places, then the pictures.
     let mut isles = Vec::new();
-    let mut members: Vec<Vec<&crate::hypr::Client>> = Vec::new();
+    let mut members: Vec<Vec<&crate::wintypes::Client>> = Vec::new();
     for id in &ids {
-        let wins: Vec<&crate::hypr::Client> =
+        let wins: Vec<&crate::wintypes::Client> =
             clients.iter().filter(|c| c.mapped && !c.hidden && c.workspace.id == *id && !c.stable_id.is_empty()).collect();
         let lo = wins.iter().map(|c| rel(c).0).fold(0f32, f32::min);
         let hi = wins.iter().map(|c| rel(c).0 + c.size.0 as f32).fold(mw, f32::max);

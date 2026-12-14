@@ -266,7 +266,7 @@ pub fn refresh(app: &mut App) {
         let name = app.ui.pal.apps.for_class(class).map(|a| a.icon.clone()).filter(|i| !i.is_empty());
         Some(app.images.icon(name.as_deref().unwrap_or(&class.to_lowercase())))
     };
-    let make = |c: &crate::hypr::Client, mon: Option<&crate::hypr::Monitor>| {
+    let make = |c: &crate::wintypes::Client, mon: Option<&crate::wintypes::Monitor>| {
         let rect = match mon {
             Some(mo) => {
                 let s = if mo.scale > 0.0 { mo.scale } else { 1.0 };
@@ -291,7 +291,7 @@ pub fn refresh(app: &mut App) {
             ws: if c.workspace.id > 0 { c.workspace.id.to_string() } else { c.workspace.name.clone() },
         }
     };
-    let mut mons: Vec<&crate::hypr::Monitor> = m.monitors.iter().filter(|mo| !crate::capture::testmon::is_test(&mo.name)).collect();
+    let mut mons: Vec<&crate::wintypes::Monitor> = m.monitors.iter().filter(|mo| !crate::capture::testmon::is_test(&mo.name)).collect();
     mons.sort_by_key(|mo| (mo.x, mo.y));
     let mut groups = Vec::new();
     for mo in mons {

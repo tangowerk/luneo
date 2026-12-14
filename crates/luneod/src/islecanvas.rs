@@ -222,7 +222,7 @@ fn ident(pid: i64) -> Option<String> {
     ids.entry(pid).or_insert_with(|| crate::launch::identity(kids, pid)).clone()
 }
 
-fn isle_name(clients: &[crate::hypr::Client], ws: i64) -> String {
+fn isle_name(clients: &[crate::wintypes::Client], ws: i64) -> String {
     let idents: Vec<String> = clients
         .iter()
         .filter(|c| c.workspace.id == ws && c.pid > 0 && crate::launch::is_terminal(&c.class))
@@ -231,7 +231,7 @@ fn isle_name(clients: &[crate::hypr::Client], ws: i64) -> String {
     crate::islands::name(idents.iter().map(String::as_str)).unwrap_or_default()
 }
 
-pub(crate) fn isle_key(clients: &[crate::hypr::Client], ws: i64) -> String {
+pub(crate) fn isle_key(clients: &[crate::wintypes::Client], ws: i64) -> String {
     let n = isle_name(clients, ws);
     if n.is_empty() { format!("#{ws}") } else { n }
 }
@@ -389,7 +389,7 @@ fn ago(ms: u64) -> String {
 }
 
 /// Window facts for the signs.
-fn win_of(app: &App, c: &crate::hypr::Client, x: f32, y: f32) -> Win {
+fn win_of(app: &App, c: &crate::wintypes::Client, x: f32, y: f32) -> Win {
     let order = u64::from_str_radix(c.stable_id.trim_start_matches("0x"), 16).unwrap_or(0);
     let agent = app.core.agents.list.iter().find(|s| s.window.as_deref() == Some(c.address.as_str()));
     let (title, detail, phase, since) = match agent {
@@ -421,7 +421,7 @@ fn win_of(app: &App, c: &crate::hypr::Client, x: f32, y: f32) -> Win {
 }
 
 /// The scene of workspace `ws` with its windows' positions mapped by `pos` (screen or world).
-pub fn scene(app: &mut App, clients: &[crate::hypr::Client], ws: i64, pos: &dyn Fn(&crate::hypr::Client) -> Option<(f32, f32)>) -> Scene {
+pub fn scene(app: &mut App, clients: &[crate::wintypes::Client], ws: i64, pos: &dyn Fn(&crate::wintypes::Client) -> Option<(f32, f32)>) -> Scene {
     let wins: Vec<Win> = clients
         .iter()
         .filter(|c| c.workspace.id == ws && c.mapped && !c.hidden && c.fullscreen == 0)
@@ -713,7 +713,7 @@ fn paint_all_inner(app: &mut App) {
     if crate::islemap::running(app) && on(app) {
         return;
     }
-    let outs: Vec<crate::hypr::Monitor> = app.core.hypr.as_ref().map(|h| h.model.monitors.clone()).unwrap_or_default();
+    let outs: Vec<crate::wintypes::Monitor> = app.core.hypr.as_ref().map(|h| h.model.monitors.clone()).unwrap_or_default();
     if !on(app) {
         for o in &outs {
             app.destroy(&Role::Canvas(o.name.clone()));
@@ -812,7 +812,7 @@ fn paint_all_inner(app: &mut App) {
 const CHIP_H: u32 = 40;
 
 /// The neighbouring islands at the left and right edge, and agents waiting out of view.
-fn chips(app: &mut App, outs: &[crate::hypr::Monitor], clients: &[crate::hypr::Client]) {
+fn chips(app: &mut App, outs: &[crate::wintypes::Monitor], clients: &[crate::wintypes::Client]) {
     let mut want: Vec<(Role, Chip, Anchor, [i32; 4])> = Vec::new();
     let waiting: Vec<&crate::agents::Session> = app.core.agents.list.iter().filter(|s| s.phase == Phase::NeedsYou && s.window.is_some()).collect();
     for o in outs.iter().filter(|o| o.mirror_of.is_empty() || o.mirror_of == "none") {

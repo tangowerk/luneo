@@ -429,15 +429,15 @@ pub fn recent_window(st: &State, matches: impl Fn(&str) -> bool) -> Option<&Wind
 
 /// luneo-wm's windows in the shape of Hyprland's client list (address `0x<id>`, workspace = the
 /// island, focus_history from the focus order, world coordinates), for code that reads clients.
-pub fn clients(app: &App) -> Vec<crate::hypr::Client> {
+pub fn clients(app: &App) -> Vec<crate::wintypes::Client> {
     let st = &app.core.wm;
     st.windows
         .iter()
-        .map(|w| crate::hypr::Client {
+        .map(|w| crate::wintypes::Client {
             address: format!("0x{:x}", w.id),
             class: w.app_id.clone(),
             title: w.title.clone(),
-            workspace: crate::hypr::WsRef {
+            workspace: crate::wintypes::WsRef {
                 id: w.island as i64,
                 name: st.islands.iter().find(|i| i.id == w.island).map(|i| i.name.clone()).unwrap_or_default(),
             },
@@ -458,7 +458,7 @@ pub fn clients(app: &App) -> Vec<crate::hypr::Client> {
 
 /// The windows of either session as Hyprland clients (Hyprland: `j/clients`; empty without a
 /// connection).
-pub fn any_clients(app: &App) -> Vec<crate::hypr::Client> {
+pub fn any_clients(app: &App) -> Vec<crate::wintypes::Client> {
     if on(app) {
         return clients(app);
     }

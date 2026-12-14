@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value as Json;
 
 use crate::app::App;
-use crate::hypr::Client;
+use crate::wintypes::Client;
 
 /// How long a work line stays after the agent's last action there.
 pub const WORK_SHOW: Duration = Duration::from_secs(8);

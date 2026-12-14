@@ -60,7 +60,7 @@ fn hex_addr(address: &str) -> Result<String, String> {
     Ok(format!("0x{hex}"))
 }
 
-fn ws_label(c: &hypr::Client) -> String {
+fn ws_label(c: &crate::wintypes::Client) -> String {
     if c.workspace.id > 0 { c.workspace.id.to_string() } else { c.workspace.name.clone() }
 }
 

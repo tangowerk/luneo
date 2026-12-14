@@ -27,7 +27,7 @@ use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, La
 use xkbcommon::xkb::Keysym;
 
 use crate::app::{App, Input, KeyIn, Role, Spec};
-use crate::hypr::Client;
+use crate::wintypes::Client;
 use crate::panel::{self, Hits, icon};
 
 /// Inset from the window's top right corner.
@@ -355,7 +355,7 @@ fn visible(app: &App, clients: &[Client]) -> Vec<(usize, String)> {
 struct View {
     clients: Vec<Client>,
     shown: Vec<(usize, String)>,
-    monitors: Vec<crate::hypr::Monitor>,
+    monitors: Vec<crate::wintypes::Monitor>,
     active: Option<String>,
 }
 
@@ -709,7 +709,7 @@ fn kilo(n: u64) -> String {
     if n >= 1000 { format!("{}k", n / 1000) } else { n.to_string() }
 }
 
-fn derive(app: &mut App, c: &Client, monitors: &[crate::hypr::Monitor]) -> Info {
+fn derive(app: &mut App, c: &Client, monitors: &[crate::wintypes::Monitor]) -> Info {
     let entry = app.ui.pal.apps.for_class(&c.class);
     let app_name = entry.map(|a| a.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| pretty_class(&c.class));
     let icon_name = entry.map(|a| a.icon.clone()).filter(|i| !i.is_empty()).unwrap_or_else(|| c.class.to_lowercase());
@@ -1438,7 +1438,7 @@ mod tests {
             address: format!("0x{id:x}"),
             class: "kitty".into(),
             title: String::new(),
-            workspace: crate::hypr::WsRef { id: 1, name: "a".into() },
+            workspace: crate::wintypes::WsRef { id: 1, name: "a".into() },
             mapped: true,
             focus_history: 0,
             pid: 1,
