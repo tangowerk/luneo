@@ -1,67 +1,235 @@
 #!/usr/bin/env bash
 # Builds luneo and installs it for the current user (no root):
 #   ~/.local/bin/{luneod,luneo,luneo-lock,luneo-rec,luneo-cast,luneo-edit,luneo-wa}, ~/.local/share/luneo/{sounds/,emoji/,themes/,templates/},
-#   ~/.config/systemd/user/luneod.service (enabled). luneod generates the Hyprland config, binds included
+#   ~/.config/systemd/user/luneod.service (enabled, restarted). luneod generates the Hyprland config, binds included
 #   (~/.config/hypr/luneo.lua from luneo.toml, M12a; the first start backs up hyprland.lua).
-# Usage: scripts/install-user.sh [--no-build]
+# The luneo session (luneo-wm, W8 probe) unless --no-wm:
+#   ~/.local/bin/{luneo-wm,luneo-session}, ~/.config/systemd/user/{luneo-wm.service,luneo-wm-shutdown.target}
+#   (pointing at ~/.local/bin; nothing is enabled: luneo-session starts luneo-wm), and the root-owned session files
+#   (wayland-sessions/luneo.desktop, the portal files) staged in ~/.local/share/luneo/system. The script never runs
+#   sudo: it prints the lines that copy the staged files to /usr/share when they are missing or differ there.
+#   Nothing of a running luneo session is stopped or restarted (files are replaced by rename, a running luneo-wm
+#   keeps its binary), and Hyprland's session is not touched. Running it twice changes nothing in this part.
+#
+# Usage: scripts/install-user.sh [--no-build] [--no-wm | --wm-only] [--wm-stats | --no-wm-stats] [--dry-run]
+#        scripts/install-user.sh --uninstall-wm [--dry-run]
+#   --no-build      use target/release as it is
+#   --no-wm         skip the luneo session part
+#   --wm-only       only the luneo session part (luneod is neither replaced nor restarted)
+#   --wm-stats      drop-in luneo-wm.service.d/stats.conf: frame statistics in the journal (W8 probe);
+#                   --no-wm-stats removes it (takes effect at the next luneo session)
+#   --uninstall-wm  removes exactly what the luneo session part installed (before the AUR package goes in) and
+#                   prints the sudo lines for the system files that no package owns
+#   --dry-run       changes nothing, runs no systemctl: says what it would install, remove or run
+# With HOME other than your login home (tests: HOME=/tmp/x) systemctl and claude are skipped: they would act on
+# your real user manager and Claude config.
 set -euo pipefail
 repo=$(realpath "$(dirname "$0")/..")
 bin=$HOME/.local/bin
 share=$HOME/.local/share/luneo
 unitdir=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
+staged=$share/system
+rel=$repo/target/release
 
-[[ ${1:-} == --no-build ]] || cargo build --release --workspace --manifest-path "$repo/Cargo.toml"
-
-install -Dm755 "$repo/target/release/luneod" "$bin/luneod"
-install -Dm755 "$repo/target/release/luneo" "$bin/luneo"
-install -Dm755 "$repo/target/release/luneo-lock" "$bin/luneo-lock"
-install -Dm755 "$repo/target/release/luneo-rec" "$bin/luneo-rec"
-install -Dm755 "$repo/target/release/luneo-cast" "$bin/luneo-cast"
-install -Dm755 "$repo/target/release/luneo-edit" "$bin/luneo-edit"
-install -Dm755 "$repo/target/release/luneo-wa" "$bin/luneo-wa"
-rm -f "$share/binds.sh"
-install -Dm644 -t "$share/sounds" "$repo"/assets/sounds/*.oga
-install -Dm644 -t "$share/emoji" "$repo"/assets/emoji/*
-# App theme templates (rendered by luneod into ~/.local/state/luneo/theme).
-rm -rf "$share/templates"
-(cd "$repo/assets/templates" && find . -type f -exec install -Dm644 {} "$share/templates/{}" \;)
-rm -rf "$share/backgrounds"
-for d in "$repo"/assets/themes/*/backgrounds; do
-  install -Dm644 -t "$share/themes/$(basename "$(dirname "$d")")/backgrounds" "$d"/*
+build=1 core=1 wm=1 stats= uninstall= dry=
+for a in "$@"; do
+  case $a in
+    --no-build) build= ;;
+    --no-wm) wm= ;;
+    --wm-only) core= ;;
+    --wm-stats) stats=on ;;
+    --no-wm-stats) stats=off ;;
+    --uninstall-wm) uninstall=1 ;;
+    --dry-run) dry=1 ;;
+    -h|--help) sed -n '2,/^set -e/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+    *) echo "install-user.sh: unknown option $a (--help)" >&2; exit 2 ;;
+  esac
 done
-for f in "$repo"/assets/themes/*/theme.toml; do
-  install -Dm644 "$f" "$share/themes/$(basename "$(dirname "$f")")/theme.toml"
-done
-rm -rf "$share/omarchy"
+[ -n "$core$wm" ] || { echo "install-user.sh: --no-wm and --wm-only leave nothing to do" >&2; exit 2; }
 
-mkdir -p "$unitdir"
-sed -e "s|^ExecStart=.*|ExecStart=$bin/luneod|" \
-    -e "/^ExecStart=/a Environment=LUNEO=$bin/luneo" \
-    "$repo/contrib/systemd/luneod.service" > "$unitdir/luneod.service"
+# systemctl --user and claude reach the real session even with another HOME.
+sys=1
+login_home=$(getent passwd "$(id -u)" | cut -d: -f6)
+if [ "$(realpath -m "$HOME")" != "$(realpath -m "$login_home")" ]; then
+  sys=
+  unitdir=$HOME/.config/systemd/user
+  echo "install-user.sh: HOME=$HOME is not your login home: systemctl and claude are skipped"
+fi
+[ -z "$dry" ] || sys=
+systemctl_user() {
+  if [ -n "$sys" ]; then systemctl --user "$@"; else echo "skip: systemctl --user $*"; fi
+}
 
-# Speech to text for dictation (B-061): only where FastFlowLM is installed; enabled once the NPU
-# can lock memory (luneo doctor says what is missing).
-if command -v flm >/dev/null; then
-  sed -e "s|^ExecStart=/usr/bin/flm|ExecStart=$(command -v flm)|" \
-      "$repo/contrib/systemd/luneo-stt.service" > "$unitdir/luneo-stt.service"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# put MODE SRC DEST: installs SRC as DEST unless DEST has that content and mode already. Written beside DEST and
+# renamed over it: a running program keeps its old file.
+changed=
+put() {
+  local mode=$1 src=$2 dst=$3
+  if [ -f "$dst" ] && [ ! -L "$dst" ] && cmp -s "$src" "$dst" && [ "$(stat -c %a "$dst")" = "$mode" ]; then
+    return 0
+  fi
+  changed=1
+  if [ -n "$dry" ]; then echo "would install $dst"; return 0; fi
+  mkdir -p "$(dirname "$dst")"
+  local tmp
+  tmp=$(mktemp "$dst.XXXXXX")
+  cat "$src" > "$tmp"
+  chmod "$mode" "$tmp"
+  mv -f "$tmp" "$dst"
+}
+# gone PATH: removes a file (or an empty directory) if it is there.
+gone() {
+  [ -e "$1" ] || [ -L "$1" ] || return 0
+  if [ -d "$1" ] && [ ! -L "$1" ]; then
+    if [ -n "$dry" ]; then echo "would remove $1 (if empty)"; return 0; fi
+    rmdir "$1" 2>/dev/null && changed=1
+    return 0
+  fi
+  changed=1
+  if [ -n "$dry" ]; then echo "would remove $1"; return 0; fi
+  rm -f "$1"
+}
+# sync_tree SRC DST: DST holds exactly SRC's files (mode 644).
+sync_tree() {
+  local src=$1 dst=$2 f
+  while IFS= read -r f; do put 644 "$src/$f" "$dst/$f"; done < <(cd "$src" && find . -type f | sed 's|^\./||')
+  [ -d "$dst" ] || return 0
+  while IFS= read -r f; do [ -f "$src/$f" ] || gone "$dst/$f"; done < <(cd "$dst" && find . -type f | sed 's|^\./||')
+}
+# owned PATH: a package owns PATH.
+owned() { command -v pacman >/dev/null && pacman -Qqo "$1" >/dev/null 2>&1; }
+
+# Root-owned files of the luneo session: staged copy (relative to $staged) → system path.
+sysfiles=(
+  "wayland-sessions/luneo.desktop:/usr/share/wayland-sessions/luneo.desktop"
+  "xdg-desktop-portal/portals/luneo.portal:/usr/share/xdg-desktop-portal/portals/luneo.portal"
+  "xdg-desktop-portal/luneo-portals.conf:/usr/share/xdg-desktop-portal/luneo-portals.conf"
+)
+wmfiles=("$bin/luneo-wm" "$bin/luneo-session" "$unitdir/luneo-wm.service" "$unitdir/luneo-wm-shutdown.target"
+  "$unitdir/luneo-wm.service.d/stats.conf" "$unitdir/luneo-wm.service.d/probe.conf")
+
+if [ -n "$uninstall" ]; then
+  if [ -n "$sys" ] && systemctl --user -q is-active luneo-wm.service; then
+    echo "install-user.sh: a luneo session runs; log out of it (back to Hyprland) and run this again" >&2
+    exit 1
+  fi
+  for f in "${wmfiles[@]}"; do gone "$f"; done
+  gone "$unitdir/luneo-wm.service.d"
+  for e in "${sysfiles[@]}"; do gone "$staged/${e%%:*}"; done
+  for d in xdg-desktop-portal/portals xdg-desktop-portal wayland-sessions ""; do gone "$staged/$d"; done
+  [ -z "$changed" ] || systemctl_user daemon-reload
+  rm_lines=()
+  for e in "${sysfiles[@]}"; do
+    f=${e#*:}
+    if [ -e "$f" ] && ! owned "$f"; then rm_lines+=("$f"); fi
+  done
+  if [ ${#rm_lines[@]} -gt 0 ]; then
+    echo "The system files of the luneo session stay (no package owns them; the AUR package needs them gone):"
+    echo "  sudo rm -f ${rm_lines[*]}"
+  fi
+  [ -n "$changed" ] || echo "install-user.sh: nothing of the luneo session part is installed"
+  exit 0
 fi
 
-systemctl --user daemon-reload
-if [ -f "$unitdir/luneo-stt.service" ] && [ "$(ulimit -l)" = unlimited ]; then
-  systemctl --user enable --now luneo-stt.service
+if [ -n "$wm" ] && owned /usr/bin/luneo-wm; then
+  echo "install-user.sh: luneo-wm comes from a package: the luneo session part is skipped"
+  wm=
+  [ -n "$core" ] || exit 0
 fi
-systemctl --user stop luneod-dev.service 2>/dev/null || true
-systemctl --user enable luneod.service
-systemctl --user restart luneod.service
 
-if command -v claude >/dev/null && claude mcp get luneo >/dev/null 2>&1; then
-  claude mcp remove -s user luneo >/dev/null
-  claude mcp add -s user luneo -- "$bin/luneo" mcp >/dev/null
+if [ -n "$build" ]; then
+  if [ -n "$dry" ]; then echo "would build: cargo build --release --workspace"; else
+    cargo build --release --workspace --manifest-path "$repo/Cargo.toml"
+  fi
 fi
-systemctl --user --no-pager status luneod.service | head -5
 
-# luneo-lock refuses to lock without its PAM service (system file, needs root).
-if ! cmp -s "$repo/pam/luneo" /etc/pam.d/luneo; then
-  echo "warning: /etc/pam.d/luneo is missing or differs; the lock screen won't lock. Install it with:" >&2
-  echo "  sudo install -m644 $repo/pam/luneo /etc/pam.d/luneo" >&2
+if [ -n "$core" ]; then
+  for b in luneod luneo luneo-lock luneo-rec luneo-cast luneo-edit luneo-wa; do put 755 "$rel/$b" "$bin/$b"; done
+  gone "$share/binds.sh"
+  for f in "$repo"/assets/sounds/*.oga; do put 644 "$f" "$share/sounds/$(basename "$f")"; done
+  for f in "$repo"/assets/emoji/*; do put 644 "$f" "$share/emoji/$(basename "$f")"; done
+  # App theme templates (rendered by luneod into ~/.local/state/luneo/theme).
+  sync_tree "$repo/assets/templates" "$share/templates"
+  [ ! -d "$share/backgrounds" ] || { [ -n "$dry" ] && echo "would remove $share/backgrounds"; } || rm -rf "$share/backgrounds"
+  for d in "$repo"/assets/themes/*/backgrounds; do
+    for f in "$d"/*; do put 644 "$f" "$share/themes/$(basename "$(dirname "$d")")/backgrounds/$(basename "$f")"; done
+  done
+  for f in "$repo"/assets/themes/*/theme.toml; do
+    put 644 "$f" "$share/themes/$(basename "$(dirname "$f")")/theme.toml"
+  done
+  [ ! -d "$share/omarchy" ] || { [ -n "$dry" ] && echo "would remove $share/omarchy"; } || rm -rf "$share/omarchy"
+
+  sed -e "s|^ExecStart=.*|ExecStart=$bin/luneod|" \
+      -e "/^ExecStart=/a Environment=LUNEO=$bin/luneo" \
+      "$repo/contrib/systemd/luneod.service" > "$work/luneod.service"
+  put 644 "$work/luneod.service" "$unitdir/luneod.service"
+
+  # Speech to text for dictation (B-061): only where FastFlowLM is installed; enabled once the NPU
+  # can lock memory (luneo doctor says what is missing).
+  if command -v flm >/dev/null; then
+    sed -e "s|^ExecStart=/usr/bin/flm|ExecStart=$(command -v flm)|" \
+        "$repo/contrib/systemd/luneo-stt.service" > "$work/luneo-stt.service"
+    put 644 "$work/luneo-stt.service" "$unitdir/luneo-stt.service"
+  fi
+fi
+
+if [ -n "$wm" ]; then
+  [ -x "$rel/luneo-wm" ] || { echo "install-user.sh: $rel/luneo-wm is missing: build it or pass --no-wm" >&2; exit 1; }
+  put 755 "$rel/luneo-wm" "$bin/luneo-wm"
+  put 755 "$repo/contrib/session/luneo-session" "$bin/luneo-session"
+  sed "s|^ExecStart=/usr/bin/luneo-wm|ExecStart=$bin/luneo-wm|" "$repo/contrib/session/luneo-wm.service" > "$work/luneo-wm.service"
+  put 644 "$work/luneo-wm.service" "$unitdir/luneo-wm.service"
+  put 644 "$repo/contrib/session/luneo-wm-shutdown.target" "$unitdir/luneo-wm-shutdown.target"
+  case $stats in
+    on) printf '[Service]\nEnvironment=LUNEO_WM_STATS=1\n' > "$work/stats.conf"
+        put 644 "$work/stats.conf" "$unitdir/luneo-wm.service.d/stats.conf" ;;
+    off) gone "$unitdir/luneo-wm.service.d/stats.conf"; gone "$unitdir/luneo-wm.service.d" ;;
+  esac
+  # Root-owned files: staged here, copied by the sudo lines below.
+  sed -e "s|^Exec=.*|Exec=$bin/luneo-session|" -e "s|^TryExec=.*|TryExec=$bin/luneo-wm|" \
+      "$repo/contrib/session/luneo.desktop" > "$work/luneo.desktop"
+  put 644 "$work/luneo.desktop" "$staged/wayland-sessions/luneo.desktop"
+  put 644 "$repo/contrib/portal/luneo.portal" "$staged/xdg-desktop-portal/portals/luneo.portal"
+  put 644 "$repo/contrib/portal/luneo-portals.conf" "$staged/xdg-desktop-portal/luneo-portals.conf"
+fi
+
+# The unit files are in place; reload only when one changed (a running luneo-wm keeps running either way).
+[ -z "$changed" ] || systemctl_user daemon-reload
+if [ -n "$core" ]; then
+  if [ -f "$unitdir/luneo-stt.service" ] && [ "$(ulimit -l)" = unlimited ]; then
+    systemctl_user enable --now luneo-stt.service
+  fi
+  systemctl_user stop luneod-dev.service 2>/dev/null || true
+  systemctl_user enable luneod.service
+  systemctl_user restart luneod.service
+
+  if [ -n "$sys" ] && command -v claude >/dev/null && claude mcp get luneo >/dev/null 2>&1; then
+    claude mcp remove -s user luneo >/dev/null
+    claude mcp add -s user luneo -- "$bin/luneo" mcp >/dev/null
+  fi
+  [ -z "$sys" ] || systemctl --user --no-pager status luneod.service | head -5
+
+  # luneo-lock refuses to lock without its PAM service (system file, needs root).
+  if ! cmp -s "$repo/pam/luneo" /etc/pam.d/luneo; then
+    echo "warning: /etc/pam.d/luneo is missing or differs; the lock screen won't lock. Install it with:" >&2
+    echo "  sudo install -m644 $repo/pam/luneo /etc/pam.d/luneo" >&2
+  fi
+fi
+
+if [ -n "$wm" ]; then
+  lines=()
+  for e in "${sysfiles[@]}"; do
+    src=$staged/${e%%:*} dst=${e#*:}
+    # In a dry run the staged file may not exist yet: compare with what it would hold.
+    [ -f "$src" ] || src=$work/$(basename "$src")
+    [ -f "$src" ] || src=$repo/contrib/portal/$(basename "$dst")
+    cmp -s "$src" "$dst" || lines+=("  sudo install -Dm644 $staged/${e%%:*} $dst")
+  done
+  if [ ${#lines[@]} -gt 0 ]; then
+    echo "The luneo session needs these system files (login manager entry, portal backend); copy them with:"
+    printf '%s\n' "${lines[@]}"
+  fi
 fi
