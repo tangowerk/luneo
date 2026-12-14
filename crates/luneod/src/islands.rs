@@ -134,9 +134,11 @@ pub fn cell(app: &App) -> (f32, f32) {
             continue;
         }
         let scale = if on_wm {
-            // The output whose camera shows the window's middle (world coordinates).
+            // The output whose camera shows the window's middle (world coordinates); a window no
+            // camera shows has no known scale: skip it rather than guess 1.0.
             let out = crate::wmc::output_at(&app.core.wm, c.at.0 + c.size.0 / 2, c.at.1 + c.size.1 / 2);
-            app.output_scale(out.as_deref()).max(0.5)
+            let Some(scale) = out.and_then(|o| app.known_output_scale(&o)) else { continue };
+            scale.max(0.5)
         } else {
             let mons = app.core.hypr.as_ref().map(|h| h.model.monitors.as_slice()).unwrap_or_default();
             mons.iter().find(|m| m.id == c.monitor).map_or(1.0, |m| m.scale.max(0.5) as f32)

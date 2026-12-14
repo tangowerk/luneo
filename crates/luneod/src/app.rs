@@ -835,6 +835,18 @@ impl App {
     }
 
     /// Known scale of an output (1.0 if unknown).
+    /// An output's scale when known: the fractional scale our surfaces got there, else the
+    /// wl_output's integer scale (None: no such output).
+    pub fn known_output_scale(&self, name: &str) -> Option<f32> {
+        if let Some(s) = self.scales.get(name) {
+            return Some(*s as f32 / 120.0);
+        }
+        self.output_state.outputs().find_map(|o| {
+            let info = self.output_state.info(&o)?;
+            (info.name.as_deref() == Some(name)).then_some(info.scale_factor as f32)
+        })
+    }
+
     pub fn output_scale(&self, name: Option<&str>) -> f32 {
         name.and_then(|n| self.scales.get(n)).map_or(1.0, |s| *s as f32 / 120.0)
     }
