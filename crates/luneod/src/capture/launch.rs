@@ -210,7 +210,7 @@ pub fn describe(app: &App, c: &Client) -> String {
         c.address,
         c.class,
         c.title,
-        c.workspace.name,
+        crate::wintypes::place_name(app, &c.place),
         c.pid,
         c.at.0,
         c.at.1,
@@ -620,7 +620,7 @@ fn exec_hypr(app: &App, line: &str, ws: &str) -> Result<String, String> {
 
 /// Moves a window to workspace `ws` (silently) unless it is there; returns it as it is now.
 fn place_on(app: &mut App, c: Client, ws: &str) -> Client {
-    if c.workspace.name == ws || c.workspace.id.to_string() == ws {
+    if crate::wintypes::place_name(app, &c.place) == ws || c.place.id().is_some_and(|i| i.to_string() == ws) {
         return c;
     }
     if crate::wmc::on(app) {
@@ -633,14 +633,14 @@ fn place_on(app: &mut App, c: Client, ws: &str) -> Client {
         // The move is asynchronous (the island changes with luneo-wm's events): take the window
         // as luneod knows it now (position) and name the island it is going to.
         let fresh = crate::wmc::clients(app).into_iter().find(|x| x.address == c.address).unwrap_or(c);
-        return Client { place: crate::wintypes::Place::of_island(id as u32), workspace: crate::wintypes::WsRef { id, name }, ..fresh };
+        return Client { place: crate::wintypes::Place::of_island(id as u32), ..fresh };
     }
     let Some(h) = app.core.hypr.as_ref() else { return c };
     let target = crate::hypr::lua_str(ws);
     let addr = c.address.clone();
     match h.dispatch(&format!("hl.dsp.window.move({{ workspace = {target}, follow = false, window = \"address:{addr}\" }})")) {
         Ok(()) => {
-            eprintln!("luneod: exec: window {addr} mapped on workspace {}, moved to {ws}", c.workspace.name);
+            eprintln!("luneod: exec: window {addr} mapped on workspace {}, moved to {ws}", crate::wintypes::place_name(app, &c.place));
             clients(app).into_iter().find(|x| x.address == addr).unwrap_or(c)
         }
         Err(e) => {

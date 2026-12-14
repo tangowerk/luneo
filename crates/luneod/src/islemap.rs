@@ -482,7 +482,7 @@ fn build(app: &App, interactive: bool) -> Result<Map, String> {
     let mut members: Vec<Vec<&crate::wintypes::Client>> = Vec::new();
     for id in &ids {
         let wins: Vec<&crate::wintypes::Client> =
-            clients.iter().filter(|c| c.mapped && !c.hidden && c.workspace.id == *id && !c.stable_id.is_empty()).collect();
+            clients.iter().filter(|c| c.mapped && !c.hidden && c.place.id() == Some(*id) && !c.stable_id.is_empty()).collect();
         let lo = wins.iter().map(|c| rel(c).0).fold(0f32, f32::min);
         let hi = wins.iter().map(|c| rel(c).0 + c.size.0 as f32).fold(mw, f32::max);
         let top = wins.iter().filter(|c| !c.floating).map(|c| rel(c).1).fold(0f32, f32::min);
@@ -653,7 +653,7 @@ fn cache_window(app: &mut App, addr: String) {
     let shown = h.model.monitors.iter().any(|m| {
         let s = if m.scale > 0.0 { m.scale } else { 1.0 };
         let w = (m.width as f64 / s) as i64;
-        m.active_workspace.id == c.workspace.id && c.at.0 + c.size.0 > m.x && c.at.0 < m.x + w
+        c.place.id() == Some(m.active_workspace.id) && c.at.0 + c.size.0 > m.x && c.at.0 < m.x + w
     });
     if !shown {
         return;
@@ -854,7 +854,7 @@ enum Pick {
 fn same_isle(app: &App, a: &str) -> bool {
     let Some(h) = app.core.hypr.as_ref() else { return false };
     let Some(mon) = h.model.monitors.iter().find(|m| m.focused) else { return false };
-    h.clients().unwrap_or_default().iter().any(|c| c.address == a && c.workspace.id == mon.active_workspace.id)
+    h.clients().unwrap_or_default().iter().any(|c| c.address == a && c.place.id() == Some(mon.active_workspace.id))
 }
 
 /// The tiled picture of the home isle nearest to picture `from` in direction `d`.

@@ -336,7 +336,7 @@ fn visible(app: &App, clients: &[Client]) -> Vec<(usize, String)> {
                 && c.output == m.name
                 && match special {
                     Some(s) => c.place.is_named(s),
-                    None => c.workspace.id == m.active_workspace.id || c.pinned,
+                    None => c.place.id() == Some(m.active_workspace.id) || c.pinned,
                 }
         };
         if clients.iter().any(|c| on(c) && c.full.on()) {

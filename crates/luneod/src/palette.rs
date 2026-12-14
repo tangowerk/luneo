@@ -527,7 +527,7 @@ fn windows(app: &App) -> Vec<Entry> {
         .into_iter()
         .filter(|c| c.mapped && (!c.class.is_empty() || !c.title.is_empty()))
         .map(|c| {
-            let ws = if c.workspace.name == c.workspace.id.to_string() { c.workspace.id.to_string() } else { c.workspace.name.clone() };
+            let ws = crate::wintypes::place_name(app, &c.place);
             let title = if c.title.is_empty() { c.class.clone() } else { c.title.clone() };
             let addr = c.address.clone();
             let minimized = c.place.is_named(crate::minimize::WS);
@@ -549,7 +549,7 @@ fn windows(app: &App) -> Vec<Entry> {
             // Tab menu needs these; kept in the alt slot as data.
             e.alt = Some(Run::Call(Call {
                 name: "window.move".into(),
-                params: json!({ "address": c.address, "workspace": cur_ws.map(|w| w.to_string()), "from": c.workspace.id }),
+                params: json!({ "address": c.address, "workspace": cur_ws.map(|w| w.to_string()), "from": c.place.id() }),
             }));
             e
         })

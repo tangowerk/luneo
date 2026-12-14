@@ -2890,7 +2890,7 @@ fn window_swap(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     }
     // The partner now sits where the window was.
     let after = h.clients().map_err(failed)?;
-    let partner = after.iter().find(|x| x.address != addr && x.workspace.id == c.workspace.id && x.at == c.at && !x.floating).cloned();
+    let partner = after.iter().find(|x| x.address != addr && x.place == c.place && x.at == c.at && !x.floating).cloned();
     let Some(o) = partner else {
         return Err(failed(format!("{} \"{}\" did not move (no tiled window there?)", c.class, c.title)));
     };

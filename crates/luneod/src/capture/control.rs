@@ -1842,7 +1842,7 @@ fn focus_for_keys(app: &mut App, addr: &str) -> Result<bool, String> {
         return Ok(true);
     }
     let c = h.clients()?.into_iter().find(|c| c.address == addr).ok_or_else(|| format!("no window {addr}"))?;
-    if !h.model.monitors.iter().any(|m| m.active_workspace.id == c.workspace.id) {
+    if !h.model.monitors.iter().any(|m| c.place.id() == Some(m.active_workspace.id)) {
         return Ok(false);
     }
     if h.model.active_window.as_ref().is_some_and(|w| w.address == addr) {
