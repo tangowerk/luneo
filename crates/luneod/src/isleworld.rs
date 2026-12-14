@@ -145,13 +145,14 @@ fn id_of(addr: &str) -> u32 {
 }
 
 /// luneo-wm's windows as Hyprland clients (workspace = island id): islecanvas's scenes and
-/// islelinks work on them unchanged. Minimized windows are left out: no column entry, halo or
-/// line for a window that isn't drawn.
+/// islelinks work on them unchanged. Minimized windows stay (island names, keys and links count
+/// them) but are `hidden`: the scene leaves hidden windows out, so they get no column entry, halo
+/// or line.
 pub fn clients(app: &App) -> Vec<crate::hypr::Client> {
     let st = &app.core.wm;
     st.windows
         .iter()
-        .filter(|w| w.island != 0 && !w.minimized)
+        .filter(|w| w.island != 0)
         .map(|w| crate::hypr::Client {
             address: addr(w.id),
             class: w.app_id.clone(),
@@ -164,7 +165,7 @@ pub fn clients(app: &App) -> Vec<crate::hypr::Client> {
             size: (w.place.2 as i64, w.place.3 as i64),
             floating: w.floating,
             pinned: false,
-            hidden: false,
+            hidden: w.minimized,
             fullscreen: w.fullscreen as i64,
             monitor: 0,
             stable_id: addr(w.id),

@@ -96,6 +96,11 @@ pub struct State {
     windows_changed: bool,
     /// A window was minimized or restored in this batch.
     minimized_changed: bool,
+    /// The pointer as luneo-wm last reported it (v7 query_pointer).
+    pub pointer: pointer::State,
+    /// Events other than `pointer` since the last `done`: a batch that is only a pointer answer
+    /// changes nothing else (no refresh, no broadcast).
+    batch_events: u32,
     /// A quiet focus (focus_window_quiet) of this window that moves no camera: its focus event
     /// marks no flight.
     quiet: Option<u32>,
@@ -492,6 +497,9 @@ pub fn state(app: &App) -> Json {
 impl Dispatch2<Wm, App> for GlobalData {
     fn event(&self, app: &mut App, _: &Wm, event: ev::Event, _: &Connection, _: &QueueHandle<App>) {
         let st = &mut app.core.wm;
+        if !matches!(event, ev::Event::Done | ev::Event::Pointer { .. }) {
+            st.batch_events += 1;
+        }
         match event {
             ev::Event::Island { id, name, index } => match st.islands.iter_mut().find(|i| i.id == id) {
                 Some(i) => {
@@ -554,6 +562,10 @@ impl Dispatch2<Wm, App> for GlobalData {
             // Matched against the bind the recording was started by (dictate keeps its id).
             ev::Event::BindReleased { id } => crate::dictate::key_released(app, id),
             ev::Event::Done => {
+                // Only a pointer answer (or nothing): nothing to refresh.
+                if std::mem::take(&mut st.batch_events) == 0 {
+                    return;
+                }
                 st.islands.sort_by_key(|i| i.index);
                 if crate::card::is_open(app) {
                     crate::overview::refresh(app);
@@ -594,8 +606,9 @@ impl Dispatch2<Wm, App> for GlobalData {
                     apply_flags(w, flags);
                 }
             }
-            // Only the pointer query's own connection asks (pointer::query).
-            ev::Event::Pointer { .. } => {}
+            ev::Event::Pointer { output, x, y, world_x, world_y } => {
+                pointer::answered(&mut st.pointer, pointer::Pointer { output, x, y, world_x, world_y });
+            }
             // luneo_wm_v1 v8 (A-11; bound up to v7 so far: never sent yet).
             ev::Event::KeyCaptured { .. } => {}
             ev::Event::Output { name, description, modes, enabled } => {

@@ -71,7 +71,7 @@ fn request() -> Result<String, String> {
 
 /// The display luneod runs on (its own socket, never WAYLAND_SOCKET: that fd is the main
 /// connection's).
-pub(crate) fn connect() -> Result<Connection, String> {
+fn connect() -> Result<Connection, String> {
     let display = std::env::var_os("WAYLAND_DISPLAY").ok_or("no WAYLAND_DISPLAY")?;
     let path = std::path::PathBuf::from(&display);
     let path = if path.is_absolute() {
@@ -84,7 +84,7 @@ pub(crate) fn connect() -> Result<Connection, String> {
 }
 
 /// Dispatches until `done` or `until` passes.
-pub(crate) fn wait<S>(conn: &Connection, q: &mut EventQueue<S>, st: &mut S, until: Instant, done: impl Fn(&S) -> bool) -> Result<(), String> {
+fn wait(conn: &Connection, q: &mut EventQueue<St>, st: &mut St, until: Instant, done: impl Fn(&St) -> bool) -> Result<(), String> {
     loop {
         q.dispatch_pending(st).map_err(|e| e.to_string())?;
         if done(st) {

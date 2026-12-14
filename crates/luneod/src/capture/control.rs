@@ -414,6 +414,11 @@ fn window_output(app: &App, addr: &str) -> Option<String> {
 
 /// Runs an input tool; `reply` gets the result (now or later).
 pub fn call(app: &mut App, tool: &str, args: Json, reply: Reply) {
+    // luneo-wm: where the action left the pointer is known by the next tool (wmc::pointer).
+    let reply: Reply = Box::new(move |app: &mut App, r| {
+        crate::wmc::pointer::ask(app);
+        reply(app, r)
+    });
     let raw = if args.is_null() { json!({}) } else { args };
     let a: In = match serde_json::from_value(raw.clone()) {
         Ok(a) => a,
@@ -717,8 +722,8 @@ pub(crate) fn cursor_pos(app: &App) -> Option<(i64, i64)> {
 /// [`cursor_pos`] with the reason it is missing.
 pub(crate) fn try_cursor_pos(app: &App) -> Result<(i64, i64), String> {
     if super::wmlayout::on(app) {
-        let p = crate::wmc::pointer::query()?;
-        return Ok((p.x as i64, p.y as i64));
+        // The last answer (asked again for next time): never waits on the loop.
+        return crate::wmc::pointer::cursor(app).ok_or_else(|| "luneo-wm hasn't reported the pointer yet".into());
     }
     let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
     let v: Json = serde_json::from_str(&h.request("j/cursorpos")?).map_err(|e| e.to_string())?;

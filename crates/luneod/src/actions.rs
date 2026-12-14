@@ -3039,6 +3039,12 @@ fn window_set(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     })
 }
 
+/// Whether window.set leaves a window's fullscreen or maximized state (`old_fs` not "off"): for
+/// a geometry, a floating change or another mode, never for a request that changes nothing.
+fn leaves_fullscreen(old_fs: &str, want: Option<&str>, geometry: bool, float_change: bool) -> bool {
+    old_fs != "off" && (geometry || float_change || want.is_some_and(|f| f != old_fs))
+}
+
 /// window.set on luneo-wm: floating, fullscreen and maximized by its requests; position and size
 /// (v7 set_window_geometry) for floating windows only. x, y are layout coordinates as
 /// desktop_state and the pointer tools use them (the output's camera turns them into world ones).
@@ -3068,15 +3074,19 @@ fn wm_window_set(app: &mut App, p: WindowSetParams, dry: bool) -> Result<Outcome
             "the window is tiled on its island: only a floating window takes a position and size (add floating: true to float it)",
         ));
     }
-    if geometry && matches!(want_fs.unwrap_or(old_fs), "maximized" | "fullscreen") {
+    if geometry && matches!(want_fs, Some("maximized" | "fullscreen")) {
         return Err(Error::new(code::INVALID_PARAMS, "position and size don't apply to a fullscreen or maximized window"));
     }
+    let float_change = p.floating.is_some_and(|f| f != w.floating);
+    // Fullscreen or maximized is left only for a real change: floating toggled, a geometry, or
+    // another fullscreen mode (floating: true on a floating fullscreen window changes nothing).
+    let leave_fs = leaves_fullscreen(old_fs, want_fs, geometry, float_change);
     let v = wayland_client::Proxy::version(&wm);
     let need = |n: u32, what: &str| if v < n { Err(failed(format!("this luneo-wm can't {what} (needs luneo_wm_v1 v{n})"))) } else { Ok(()) };
-    if p.floating.is_some_and(|f| f != w.floating) || want_fs.is_some_and(|f| f == "fullscreen" || old_fs == "fullscreen") {
+    if float_change || want_fs == Some("fullscreen") || (leave_fs && old_fs == "fullscreen") {
         need(2, "float or fullscreen windows")?;
     }
-    if want_fs == Some("maximized") || (old_fs == "maximized" && want_fs.is_some()) {
+    if want_fs == Some("maximized") || (leave_fs && old_fs == "maximized") {
         need(5, "maximize windows")?;
     }
     if geometry {
@@ -3113,7 +3123,7 @@ fn wm_window_set(app: &mut App, p: WindowSetParams, dry: bool) -> Result<Outcome
     let mut changed = false;
     if !dry {
         // Leaving fullscreen or maximized first: floating and geometry apply to the normal window.
-        if old_fs != "off" && (geometry || p.floating.is_some() || want_fs.is_some_and(|f| f != old_fs)) {
+        if leave_fs {
             if old_fs == "fullscreen" { wm.set_fullscreen(id, 0) } else { wm.set_maximized(id, 0) }
         }
         if let Some(f) = p.floating.filter(|f| *f != w.floating) {
@@ -3144,6 +3154,10 @@ fn wm_window_set(app: &mut App, p: WindowSetParams, dry: bool) -> Result<Outcome
     }
     if let Some(f) = want_fs.filter(|f| *f != old_fs) {
         parts.push(format!("fullscreen {f}"));
+        changed = true;
+    } else if leave_fs {
+        // Left for the floating change or geometry: said, and undone with the rest.
+        parts.push("fullscreen off".into());
         changed = true;
     }
     // The way back: the old floating state, its place on screen (floating only) and fullscreen mode.
@@ -3739,6 +3753,16 @@ fn notify_send(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_set_leaves_fullscreen_only_for_a_change() {
+        assert!(!leaves_fullscreen("fullscreen", None, false, false), "floating: true on a floating fullscreen window");
+        assert!(!leaves_fullscreen("maximized", Some("maximized"), false, false));
+        assert!(leaves_fullscreen("maximized", None, false, true), "floating toggled");
+        assert!(leaves_fullscreen("fullscreen", None, true, false), "a geometry");
+        assert!(leaves_fullscreen("fullscreen", Some("maximized"), false, false));
+        assert!(!leaves_fullscreen("off", None, true, true));
+    }
 
     #[test]
     fn item_add_effect_names_the_button() {

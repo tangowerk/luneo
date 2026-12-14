@@ -39,11 +39,9 @@ fn camera(app: &App, output: &str) -> Option<(i32, i32, i32, i32)> {
 pub fn wm_clients(app: &App) -> Vec<Client> {
     let outs = outputs(app);
     let mut v = crate::isleworld::clients(app);
-    // Floating windows (island 0) too: they lie in the world like the others. Minimized ones
-    // (isleworld leaves them out) stay hidden at their last place.
+    // Floating windows (island 0) too: they lie in the world like the others.
     let st = &app.core.wm;
-    let mut minimized = Vec::new();
-    for w in st.windows.iter().filter(|w| w.island == 0 || w.minimized) {
+    for w in st.windows.iter().filter(|w| w.island == 0) {
         let mut c = empty(w.id);
         c.class = w.app_id.clone();
         c.title = w.title.clone();
@@ -55,13 +53,14 @@ pub fn wm_clients(app: &App) -> Vec<Client> {
         c.size = (w.place.2 as i64, w.place.3 as i64);
         c.floating = w.floating || w.island == 0;
         c.fullscreen = w.fullscreen as i64;
-        if w.minimized {
-            minimized.push(c);
-        } else {
-            v.push(c);
-        }
+        v.push(c);
     }
     for c in &mut v {
+        // A minimized window stays hidden at its last place.
+        if crate::wmc::minimized(st, &c.address) {
+            c.hidden = true;
+            continue;
+        }
         let (wx, wy, ww, wh) = (c.at.0 as i32, c.at.1 as i32, c.size.0 as i32, c.size.1 as i32);
         // The output whose camera shows most of it.
         let best = outs
@@ -83,7 +82,6 @@ pub fn wm_clients(app: &App) -> Vec<Client> {
             None => c.hidden = true,
         }
     }
-    v.extend(minimized);
     v
 }
 
