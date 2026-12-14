@@ -58,6 +58,12 @@ fn waiting(since: Option<std::time::Instant>, now: std::time::Instant) -> bool {
     since.is_some_and(|t| now.saturating_duration_since(t) < STALE)
 }
 
+/// The pending mark after a Ctrl+V: a read that started restarts it; one that didn't start
+/// (nothing to paste) leaves an earlier read still running.
+fn pending_after(old: Option<std::time::Instant>, started: bool, now: std::time::Instant) -> Option<std::time::Instant> {
+    if started { Some(now) } else { old }
+}
+
 static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// Opens the editor over `rect` (canvas coordinates of `out`) for note `id` of island `key`, or
@@ -218,7 +224,7 @@ fn key(app: &mut App, k: &KeyIn) {
                 }
             });
             if let Some(e) = app.ui.canvas.edit.as_mut() {
-                e.pending = started.then(std::time::Instant::now);
+                e.pending = pending_after(e.pending, started, std::time::Instant::now());
             }
             return;
         }
@@ -311,6 +317,17 @@ mod tests {
         assert!(!waiting(Some(t0), t0 + STALE));
         // A clock that went backwards doesn't panic.
         assert!(waiting(Some(t0 + Duration::from_secs(1)), t0));
+    }
+
+    #[test]
+    fn failed_second_paste_keeps_first_pending() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let t1 = t0 + Duration::from_millis(50);
+        assert_eq!(pending_after(Some(t0), false, t1), Some(t0));
+        assert_eq!(pending_after(Some(t0), true, t1), Some(t1));
+        assert_eq!(pending_after(None, false, t1), None);
+        assert_eq!(pending_after(None, true, t1), Some(t1));
     }
 
     #[test]
