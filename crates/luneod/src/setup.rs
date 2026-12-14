@@ -1,12 +1,10 @@
-//! Setup mode of the panel (M12b, SPEC 2026-12-05): every Hyprland option, edited live.
+
+//! Setup mode of the panel (M12b, SPEC 2026-12-05): luneo's settings, page by page.
 //!
-//! The options come from the running Hyprland (`j/descriptions`: description, default, current,
-//! min/max, enum map) and their value types from Hyprland's Lua stubs (integer vs number,
-//! gradient, CSS gap, vector). Left the navigation (Hyprland's sections, small ones grouped, the
-//! blocks still to come greyed out, Advanced), right one line per option, the selected option's
-//! description in a strip at the bottom. A change goes through `config.set` / `config.unset` on
-//! `hypr.<path>` (journalled: `luneo undo`), luneod regenerates the Hyprland config and reloads.
-//! A value equal to luneo's default is removed from luneo.toml instead of written.
+//! Left the navigation (pages grouped by topic), right the open page. Most pages draw themselves
+//! (`setup_*.rs`); this file holds the navigation, the search over all settings (every page's rows
+//! as links, `Kind::Link`) and the Monitors page, whose rows are fields of the selected monitor's
+//! `[[output]]` entry written through `monitors::update` (journalled: `luneo undo`).
 
 use std::cell::Cell;
 
@@ -25,36 +23,10 @@ const TOPIC_H: f32 = 22.0;
 pub(crate) const ROW_H: f32 = 30.0;
 pub(crate) const SUB_H: f32 = 26.0;
 pub(crate) const DETAIL_H: f32 = 72.0;
-const STUBS: &str = "/usr/share/hypr/stubs/hl.meta.lua";
-/// Options the app theme sets (apptheme's hyprland.lua): a theme switch sets them again.
-const THEME_OWNED: [&str; 4] =
-    ["general:col.active_border", "general:col.inactive_border", "group:col.border_active", "group:col.border_inactive"];
-/// String options with a fixed set of values.
-const CHOICES: [(&str, &[&str]); 8] = [
-    ("general:layout", &["lua:luneo-grid", "dwindle", "master", "scrolling", "monocle"]),
-    ("master:new_status", &["master", "slave", "inherit"]),
-    ("master:new_on_active", &["before", "after", "none"]),
-    ("master:orientation", &["left", "right", "top", "bottom", "center"]),
-    ("master:center_master_fallback", &["left", "right", "top", "bottom"]),
-    ("scrolling:direction", &["right", "left", "down", "up"]),
-    ("render:cm_sdr_eotf", &["default", "gamma22", "srgb"]),
-    ("input:accel_profile", &["", "adaptive", "flat", "custom"]),
-];
 
 #[derive(Clone, Debug, PartialEq)]
 enum Kind {
     Bool,
-    Int,
-    Float,
-    /// Integer with names (Hyprland's map).
-    Enum(Vec<(String, i64)>),
-    /// String with fixed values.
-    Choice(Vec<String>),
-    Gaps,
-    Colour,
-    Gradient,
-    Font,
-    Vec2,
     Text,
     /// Fixed values with their own labels; `true`: ←→ cycles through them.
     Pick(Vec<(String, Json)>, bool),
@@ -64,30 +36,18 @@ enum Kind {
 
 #[derive(Clone, Debug)]
 struct Opt {
-    /// Hyprland's name, e.g. "decoration:shadow:enabled".
+    /// "monitor <key> · <field>" (searched with the label).
     name: String,
     desc: String,
     def: Json,
     cur: Json,
-    min: Option<f64>,
-    max: Option<f64>,
     kind: Kind,
     /// Navigation entry id.
     nav: &'static str,
     sub: String,
     label: String,
-    /// Monitor rule field (Monitors page, for the selected monitor); None: a Hyprland option.
+    /// Monitor field (Monitors page, for the selected monitor); None: a search link.
     mon: Option<&'static str>,
-}
-
-impl Opt {
-    /// The luneo.toml key: `hypr.decoration.shadow.enabled`, `hypr.general.col.active_border`.
-    fn key(&self) -> String {
-        format!("hypr.{}", self.name.replace(':', "."))
-    }
-    fn theme_owned(&self) -> bool {
-        THEME_OWNED.contains(&self.name.as_str())
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -103,20 +63,6 @@ enum Focus {
 enum Edit {
     Text(String),
     Menu(Vec<(String, Json)>, usize),
-    Colour(ColourEd),
-}
-
-#[derive(Clone, Debug)]
-struct ColourEd {
-    stops: Vec<[u8; 4]>,
-    stop: usize,
-    angle: i64,
-    /// 0 stops, 1 hex, 2 opacity, 3 angle, 4 theme swatches, 5 buttons.
-    field: usize,
-    hex: String,
-    swatch: usize,
-    button: usize,
-    gradient: bool,
 }
 
 struct Nav {
@@ -124,8 +70,6 @@ struct Nav {
     label: &'static str,
     /// Topic heading above the first page of a topic (KC 2026-12-11: sorted by topics).
     topic: &'static str,
-    /// Hyprland options of the page come from [`CURATED`]; the other pages draw themselves.
-    hypr: bool,
 }
 
 /// Id and label of navigation entry `i` (panel:rows).
@@ -133,137 +77,34 @@ pub fn nav_info(i: usize) -> Option<(&'static str, &'static str)> {
     NAV.get(i).map(|n| (n.id, n.label))
 }
 
-const fn nav(id: &'static str, label: &'static str, topic: &'static str, hypr: bool) -> Nav {
-    Nav { id, label, topic, hypr }
+const fn nav(id: &'static str, label: &'static str, topic: &'static str) -> Nav {
+    Nav { id, label, topic }
 }
 
-const NAV: [Nav; 32] = [
-    nav("windows", "Windows", "Look", true),
-    nav("effects", "Effects", "", false),
-    nav("animations", "Animations", "", false),
-    nav("cursor", "Pointer", "", true),
-    nav("layouts", "Layout", "Windows", true),
-    nav("focus", "Focus", "", true),
-    nav("rules", "Rules", "", false),
-    nav("desktop", "Desktop", "Desktop", false),
-    nav("workspaces", "Workspace rules", "", false),
-    nav("monitors", "Monitors", "", false),
-    nav("input", "Keyboard & mouse", "Input", true),
-    nav("keyboard", "Keyboard layout", "", false),
-    nav("gestures", "Gestures", "", true),
-    nav("keys", "Keys", "", false),
-    nav("wmlook", "Look", "luneo-wm", false),
-    nav("wmrules", "Window rules", "", false),
-    nav("wminput", "Input", "", false),
-    nav("idle", "Idle", "Power", false),
-    nav("power", "Power & lid", "", false),
-    nav("battery", "Battery", "", false),
-    nav("ai", "AI", "Assistants", false),
-    nav("agents", "Agents", "", false),
-    nav("dictation", "Dictation", "", false),
-    nav("whatsapp", "WhatsApp", "", false),
-    nav("apps", "Default apps", "System", false),
-    nav("time", "Date & time", "", false),
-    nav("session", "Programs & drives", "", false),
-    nav("autostart", "Autostart", "", false),
-    nav("env", "Environment", "", false),
-    nav("fingerprint", "Fingerprint", "", false),
-    nav("updates", "System updates", "", false),
-    nav("system", "System check", "", false),
-];
-
-/// Where the luneo-wm equivalent of a Hyprland-only page lives (None: no equivalent yet).
-fn wm_alternative(id: &str) -> Option<&'static str> {
-    match id {
-        "windows" | "layouts" => Some("On luneo-wm see the Look page under luneo-wm"),
-        "rules" => Some("On luneo-wm see Window rules under luneo-wm"),
-        "input" | "cursor" => Some("On luneo-wm see Input under luneo-wm (touchpad, pointer, key repeat); the keyboard layout has its own page"),
-        _ => None,
-    }
-}
-
-/// Pages that only work in a Hyprland session: their rows are Hyprland options or `[hypr]` entries
-/// that luneo-wm doesn't read. On luneo-wm they show one line instead (D-04).
-/// (Monitors works on both since b-06: `[[output]]` on luneo-wm; Autostart and Environment since
-/// c-17: luneod applies `[[hypr.exec]]` and `[hypr.env]` there, see sessenv.)
-const HYPR_ONLY: [&str; 9] = ["windows", "animations", "cursor", "layouts", "focus", "rules", "workspaces", "input", "gestures"];
-
-/// Page `id` is Hyprland-only and this is a luneo-wm session.
-pub(crate) fn na_here(app: &App, id: &str) -> bool {
-    crate::wmc::on(app) && HYPR_ONLY.contains(&id)
-}
-
-/// The Hyprland options worth a place in Setup, in page order, with their sub-heading (KC
-/// 2026-12-11: only sensible ones, inside the topics; the rest stays in luneo.toml).
-const CURATED: &[(&str, &str, &str)] = &[
-    ("general:gaps_in", "windows", "Gaps and borders"),
-    ("general:gaps_out", "windows", "Gaps and borders"),
-    ("general:border_size", "windows", "Gaps and borders"),
-    ("general:col.active_border", "windows", "Gaps and borders"),
-    ("general:col.inactive_border", "windows", "Gaps and borders"),
-    ("decoration:rounding", "windows", "Gaps and borders"),
-    ("decoration:active_opacity", "windows", "Transparency"),
-    ("decoration:inactive_opacity", "windows", "Transparency"),
-    ("decoration:fullscreen_opacity", "windows", "Transparency"),
-    ("decoration:shadow:enabled", "windows", "Shadow"),
-    ("decoration:shadow:range", "windows", "Shadow"),
-    ("decoration:shadow:color", "windows", "Shadow"),
-    ("decoration:blur:enabled", "windows", "Blur"),
-    ("decoration:blur:size", "windows", "Blur"),
-    ("decoration:blur:passes", "windows", "Blur"),
-    ("decoration:dim_inactive", "windows", "Dimming"),
-    ("decoration:dim_strength", "windows", "Dimming"),
-    ("decoration:dim_special", "windows", "Dimming"),
-    ("xwayland:force_zero_scaling", "windows", "X11 apps"),
-    ("cursor:inactive_timeout", "cursor", ""),
-    ("cursor:hide_on_key_press", "cursor", ""),
-    ("cursor:no_warps", "cursor", ""),
-    ("cursor:warp_on_change_workspace", "cursor", ""),
-    ("cursor:no_hardware_cursors", "cursor", "Troubleshooting"),
-    ("general:layout", "layouts", ""),
-    ("layout:single_window_aspect_ratio", "layouts", ""),
-    ("master:orientation", "layouts", "Master"),
-    ("master:mfact", "layouts", "Master"),
-    ("master:new_status", "layouts", "Master"),
-    ("dwindle:preserve_split", "layouts", "Dwindle"),
-    ("dwindle:force_split", "layouts", "Dwindle"),
-    ("scrolling:column_width", "layouts", "Scrolling"),
-    ("scrolling:direction", "layouts", "Scrolling"),
-    ("input:follow_mouse", "focus", ""),
-    ("input:mouse_refocus", "focus", ""),
-    ("input:focus_on_close", "focus", ""),
-    ("misc:focus_on_activate", "focus", ""),
-    ("misc:mouse_move_focuses_monitor", "focus", ""),
-    ("binds:workspace_back_and_forth", "focus", "Workspaces"),
-    ("binds:allow_workspace_cycles", "focus", "Workspaces"),
-    ("misc:initial_workspace_tracking", "focus", "Workspaces"),
-    ("general:resize_on_border", "focus", "Moving and resizing"),
-    ("general:snap:enabled", "focus", "Moving and resizing"),
-    ("misc:enable_swallow", "focus", "Other"),
-    ("misc:middle_click_paste", "focus", "Other"),
-    ("input:kb_layout", "input", "Keyboard"),
-    ("input:kb_variant", "input", "Keyboard"),
-    ("input:kb_options", "input", "Keyboard"),
-    ("input:repeat_rate", "input", "Keyboard"),
-    ("input:repeat_delay", "input", "Keyboard"),
-    ("input:numlock_by_default", "input", "Keyboard"),
-    ("input:sensitivity", "input", "Mouse"),
-    ("input:accel_profile", "input", "Mouse"),
-    ("input:natural_scroll", "input", "Mouse"),
-    ("input:scroll_factor", "input", "Mouse"),
-    ("input:left_handed", "input", "Mouse"),
-    ("input:touchpad:natural_scroll", "input", "Touchpad"),
-    ("input:touchpad:tap-to-click", "input", "Touchpad"),
-    ("input:touchpad:disable_while_typing", "input", "Touchpad"),
-    ("input:touchpad:scroll_factor", "input", "Touchpad"),
-    ("input:touchpad:clickfinger_behavior", "input", "Touchpad"),
-    ("input:touchpad:drag_lock", "input", "Touchpad"),
-    ("gestures:workspace_swipe_distance", "gestures", ""),
-    ("gestures:workspace_swipe_invert", "gestures", ""),
-    ("gestures:workspace_swipe_create_new", "gestures", ""),
-    ("gestures:workspace_swipe_forever", "gestures", ""),
-    ("gestures:workspace_swipe_cancel_ratio", "gestures", ""),
-    ("gestures:workspace_swipe_touch", "gestures", ""),
+const NAV: [Nav; 23] = [
+    nav("effects", "Effects", "Look"),
+    nav("desktop", "Desktop", "Desktop"),
+    nav("monitors", "Monitors", ""),
+    nav("keyboard", "Keyboard layout", "Input"),
+    nav("keys", "Keys", ""),
+    nav("wmlook", "Look", "luneo-wm"),
+    nav("wmrules", "Window rules", ""),
+    nav("wminput", "Input", ""),
+    nav("idle", "Idle", "Power"),
+    nav("power", "Power & lid", ""),
+    nav("battery", "Battery", ""),
+    nav("ai", "AI", "Assistants"),
+    nav("agents", "Agents", ""),
+    nav("dictation", "Dictation", ""),
+    nav("whatsapp", "WhatsApp", ""),
+    nav("apps", "Default apps", "System"),
+    nav("time", "Date & time", ""),
+    nav("session", "Programs & drives", ""),
+    nav("autostart", "Autostart", ""),
+    nav("env", "Environment", ""),
+    nav("fingerprint", "Fingerprint", ""),
+    nav("updates", "System updates", ""),
+    nav("system", "System check", ""),
 ];
 
 /// A row of one of luneo's own pages for the search over all settings: its index in the page's
@@ -277,15 +118,12 @@ pub struct SearchRow {
 #[derive(Default)]
 pub struct State {
     opts: Vec<Opt>,
-    error: Option<String>,
     nav: usize,
     focus: Focus,
     sel: usize,
     scroll: Cell<usize>,
     rows_vis: Cell<usize>,
     edit: Option<Edit>,
-    /// Option waiting for the screen colour picker.
-    pub picking: Option<String>,
     /// Monitors page: the monitors and the selected one.
     mons: Vec<crate::monitors::Mon>,
     mon: usize,
@@ -295,10 +133,8 @@ pub struct State {
     arr: Cell<(f32, f32, f32, i64, i64)>,
     /// Keys page (M12d).
     pub keys: crate::setup_keys::Page,
-    /// Rules, Workspaces, Autostart, Environment pages (M12e).
+    /// Autostart and Environment pages (M12e).
     pub lists: crate::setup_lists::Page,
-    /// Animations page (M12e).
-    pub anim: crate::setup_anim::Page,
     /// luneo-wm pages: Look and Window rules (W8).
     pub wm: crate::setup_wm::Page,
     /// Desktop page (M12f).
@@ -328,7 +164,7 @@ pub struct State {
 /// something is typed ("Filter all settings"); an empty field shows the page again.
 fn unfiltered_page(app: &App, ids: &[&str]) -> bool {
     let id = NAV[app.ui.setup.nav].id;
-    ids.contains(&id) && query(app).is_empty() && !na_here(app, id)
+    ids.contains(&id) && query(app).is_empty()
 }
 
 fn desktop_page(app: &App) -> bool {
@@ -386,26 +222,19 @@ fn wm_page(app: &App) -> Option<&'static str> {
     unfiltered_page(app, &crate::setup_wm::PAGES).then_some(id)
 }
 
-fn anim_page(app: &App) -> bool {
-    unfiltered_page(app, &["animations"])
-}
-
 fn keys_page(app: &App) -> bool {
     NAV[app.ui.setup.nav].id == "keys"
 }
 
-/// The current page is one of the keyed lists (rules, workspaces, autostart, env).
+/// The current page is one of the keyed lists (autostart, env).
 fn list_page(app: &App) -> Option<&'static str> {
     let id = NAV[app.ui.setup.nav].id;
-    if na_here(app, id) {
-        return None;
-    }
-    crate::setup_lists::which(id, 0).map(|_| id)
+    crate::setup_lists::which(id).map(|_| id)
 }
 
 /// Keys or a list page: the page handles its own rows, search and form.
 fn custom_page(app: &App) -> bool {
-    keys_page(app) || list_page(app).is_some() || anim_page(app) || wm_page(app).is_some() || desktop_page(app) || idle_page(app) || dictate_page(app) || whatsapp_page(app) || ai_page(app) || system_page(app)
+    keys_page(app) || list_page(app).is_some() || wm_page(app).is_some() || desktop_page(app) || idle_page(app) || dictate_page(app) || whatsapp_page(app) || ai_page(app) || system_page(app)
 }
 
 impl State {
@@ -417,143 +246,10 @@ impl State {
     }
 }
 
-fn humanize(key: &str) -> String {
-    let (k, colour) = match key.strip_prefix("col.") {
-        Some(k) => (k, true),
-        None => (key, false),
-    };
-    let mut s = k.replace('_', " ");
-    if colour {
-        s.push_str(" colour");
-    }
-    let mut c = s.chars();
-    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
-}
-
-/// Value types from the stubs: `['decoration.shadow.color'] string|HL.Gradient`, keyed by the dotted
-/// name (Hyprland's `general:col.active_border` is `general.col.active_border` there).
-fn stub_types() -> std::collections::HashMap<String, String> {
-    let mut m = std::collections::HashMap::new();
-    let Ok(text) = std::fs::read_to_string(STUBS) else { return m };
-    for l in text.lines() {
-        let Some(rest) = l.strip_prefix("---@field ['") else { continue };
-        let Some((name, ty)) = rest.split_once("'] ") else { continue };
-        m.insert(name.to_string(), ty.trim_start_matches("? ").trim().to_string());
-    }
-    m
-}
-
-fn is_hex_colour(s: &str) -> bool {
-    let t: Vec<&str> = s.split_whitespace().collect();
-    !t.is_empty() && t.iter().all(|p| (p.len() == 8 && p.chars().all(|c| c.is_ascii_hexdigit())) || p.ends_with("deg"))
-}
-
-fn kind_of(name: &str, d: &Json, ty: Option<&String>) -> Kind {
-    let ty = ty.map(String::as_str).unwrap_or("");
-    let def = &d["default"];
-    if let Some(m) = d["map"].as_array().filter(|m| !m.is_empty()) {
-        let mut v: Vec<(String, i64)> = m
-            .iter()
-            .filter_map(|e| e.as_object()?.iter().next().and_then(|(k, v)| Some((k.replace('_', " "), v.as_i64()?))))
-            .collect();
-        v.sort_by_key(|e| e.1);
-        return Kind::Enum(v);
-    }
-    if let Some((_, c)) = CHOICES.iter().find(|(n, _)| *n == name) {
-        return Kind::Choice(c.iter().map(|s| s.to_string()).collect());
-    }
-    if name == "input:kb_layout" {
-        return Kind::Choice(xkb_layouts());
-    }
-    if ty.contains("Gradient") {
-        return Kind::Gradient;
-    }
-    if ty.contains("CssGap") {
-        return Kind::Gaps;
-    }
-    if ty.contains("Vec2") || def.is_array() {
-        return Kind::Vec2;
-    }
-    if def.is_boolean() || ty == "boolean" {
-        return Kind::Bool;
-    }
-    if def.is_number() {
-        return if ty.starts_with("integer") || (ty.is_empty() && def.is_i64()) { Kind::Int } else { Kind::Float };
-    }
-    if name.ends_with("font_family") {
-        return Kind::Font;
-    }
-    if def.as_str().is_some_and(is_hex_colour) {
-        return Kind::Colour;
-    }
-    Kind::Text
-}
-
-/// xkb layout names (`/usr/share/X11/xkb/rules/base.lst`, section `! layout`).
-fn xkb_layouts() -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string("/usr/share/X11/xkb/rules/base.lst") else {
-        return ["us", "de", "fr", "gb", "es", "it"].iter().map(|s| s.to_string()).collect();
-    };
-    let mut v = Vec::new();
-    let mut on = false;
-    for l in text.lines() {
-        if l.starts_with('!') {
-            on = l.trim() == "! layout";
-            continue;
-        }
-        if on && let Some(n) = l.split_whitespace().next() {
-            v.push(n.to_string());
-        }
-    }
-    v
-}
-
-/// Loads the options from the running Hyprland.
+/// Loads the Monitors page and the Keys rows.
 pub fn load(app: &mut App) {
-    if crate::wmc::on(app) {
-        // luneo-wm has no Hyprland options: its monitors ([[output]], b-06) and luneo's own pages load.
-        let s = &mut app.ui.setup;
-        s.opts.clear();
-        s.error = None;
-        load_monitors(app);
-        crate::setup_keys::load(app);
-        return;
-    }
-    let Some(h) = app.core.hypr.as_ref() else {
-        app.ui.setup.error = Some("Hyprland is not reachable".into());
-        return;
-    };
-    let descs: Json = match h.request("j/descriptions").map(|r| serde_json::from_str(&r)) {
-        Ok(Ok(j)) => j,
-        Ok(Err(e)) => return app.ui.setup.error = Some(format!("descriptions: {e}")),
-        Err(e) => return app.ui.setup.error = Some(e),
-    };
-    let types = stub_types();
-    let mut opts = Vec::new();
-    for d in descs.as_array().into_iter().flatten() {
-        let Some(name) = d["name"].as_str() else { continue };
-        // Only the curated options (the rest is set in luneo.toml).
-        let Some(&(_, nav, sub)) = CURATED.iter().find(|(n, _, _)| *n == name) else { continue };
-        let key = name.rsplit(':').next().unwrap_or(name);
-        opts.push(Opt {
-            name: name.to_string(),
-            desc: d["description"].as_str().unwrap_or_default().to_string(),
-            def: d["default"].clone(),
-            cur: d["current"].clone(),
-            min: d["min"].as_f64(),
-            max: d["max"].as_f64(),
-            kind: kind_of(name, d, types.get(&name.replace(':', "."))),
-            nav,
-            sub: sub.to_string(),
-            label: humanize(key),
-            mon: None,
-        });
-    }
-    // The curated order.
-    opts.sort_by_key(|o| CURATED.iter().position(|(n, _, _)| *n == o.name).unwrap_or(usize::MAX));
     let s = &mut app.ui.setup;
-    s.opts = opts;
-    s.error = None;
+    s.opts.clear();
     if s.nav >= NAV.len() {
         s.nav = 0;
     }
@@ -565,8 +261,6 @@ pub fn load(app: &mut App) {
 // Monitors page (M12c)
 
 const ARR_H: f32 = 200.0;
-const ROTATIONS: [&str; 8] = ["normal", "90°", "180°", "270°", "flipped", "flipped 90°", "flipped 180°", "flipped 270°"];
-const CMS: [&str; 9] = ["srgb", "auto", "wide", "edid", "dcip3", "dp3", "adobe", "hdr", "hdredid"];
 
 /// Re-reads the monitors and rebuilds the selected monitor's lines.
 fn load_monitors(app: &mut App) {
@@ -577,11 +271,8 @@ fn load_monitors(app: &mut App) {
     }
     s.mons = mons;
     s.opts.retain(|o| o.mon.is_none());
-    let names: Vec<String> = s.mons.iter().filter_map(|m| m.name.clone()).collect();
-    let wm = crate::wmc::on(app);
-    let s = &mut app.ui.setup;
     if let Some(m) = s.mons.get(s.mon) {
-        let extra = if wm { mon_opts_wm(m) } else { mon_opts(m, &names) };
+        let extra = mon_opts(m);
         s.opts.extend(extra);
     }
 }
@@ -604,8 +295,6 @@ fn mopt(m: &crate::monitors::Mon, field: &'static str, label: &str, sub: &str, d
         desc: desc.into(),
         def,
         cur,
-        min: None,
-        max: None,
         kind,
         nav: "monitors",
         sub: sub.into(),
@@ -614,75 +303,10 @@ fn mopt(m: &crate::monitors::Mon, field: &'static str, label: &str, sub: &str, d
     }
 }
 
-fn mon_opts(m: &crate::monitors::Mon, names: &[String]) -> Vec<Opt> {
-    let mut v = Vec::new();
-    let head = match &m.name {
-        Some(n) if m.internal => format!("{} · {n}", m.label),
-        Some(n) => format!("{} · {n} · matched by desc:", m.label),
-        None => format!("{} · not connected", m.label),
-    };
-    let rule_s = |f: &str| m.ruled(f).cloned();
-    if m.connected() {
-        let modes = crate::monitors::sorted_modes(m);
-        let mut items = vec![("preferred".to_string(), json!("preferred"))];
-        items.extend(modes.iter().map(|s| (s.replace('x', "×").replace('@', " @ ") + " Hz", json!(s))));
-        let cur = rule_s("mode").unwrap_or_else(|| json!(format!("{}x{}@{:.2}", m.w, m.h, m.hz)));
-        v.push(mopt(m, "mode", "Mode", &head, "Resolution and refresh rate; \"preferred\" lets the monitor choose. Changing it asks “Keep?” for 15 s.", Kind::Pick(items, false), cur, json!("preferred")));
-        let mut sc = vec![("auto".to_string(), json!("auto"))];
-        for s in crate::monitors::scales(m.w, m.h) {
-            let (lw, lh) = ((m.w as f64 / s).round() as i64, (m.h as f64 / s).round() as i64);
-            sc.push((format!("{}  ({lw}×{lh})", num_str(s, false)), json!(s)));
-        }
-        let cur = rule_s("scale").unwrap_or(json!(m.scale));
-        v.push(mopt(m, "scale", "Scale", &head, "Only scales that give a whole-pixel logical size. Asks “Keep?”.", Kind::Pick(sc, true), cur, json!("auto")));
-        let rot = ROTATIONS.iter().enumerate().map(|(i, r)| (r.to_string(), i as i64)).collect();
-        v.push(mopt(m, "transform", "Rotation", &head, "Rotation and flip of the picture. Asks “Keep?”.", Kind::Enum(rot), json!(m.transform), json!(0)));
-        let vrr = vec![("off".to_string(), 0), ("on".to_string(), 1), ("fullscreen only".to_string(), 2), ("fullscreen video/game".to_string(), 3)];
-        v.push(mopt(m, "vrr", "Variable refresh rate", &head, "Adaptive sync (FreeSync/G-Sync); applies at once.", Kind::Enum(vrr), rule_s("vrr").unwrap_or(json!(if m.vrr { 1 } else { 0 })), json!(0)));
-        let bd = vec![("8".to_string(), json!(8)), ("10".to_string(), json!(10))];
-        v.push(mopt(m, "bitdepth", "Bit depth", &head, "Colour depth per channel; 10 needs support by monitor and cable. Asks “Keep?”.", Kind::Pick(bd, true), json!(m.bitdepth), json!(8)));
-        let mut mir = vec![("none".to_string(), Json::Null)];
-        mir.extend(names.iter().filter(|n| Some(*n) != m.name.as_ref()).map(|n| (n.clone(), json!(n))));
-        let cur = if m.mirror.is_empty() { Json::Null } else { json!(m.mirror) };
-        v.push(mopt(m, "mirror", "Mirror", &head, "Show another monitor's picture instead of its own. Asks “Keep?”.", Kind::Pick(mir, true), cur, Json::Null));
-        v.push(mopt(m, "disabled", "Enabled", &head, "Turns the monitor off (the last one can't be). Asks “Keep?”.", Kind::Bool, json!(!m.disabled), json!(true)));
-        let sub = "Colour & HDR";
-        let cms = CMS.iter().map(|c| (c.to_string(), json!(c))).collect();
-        v.push(mopt(m, "cm", "Colour management", sub, "Colour preset of the output (srgb, wide gamut, EDID, HDR …).", Kind::Pick(cms, true), rule_s("cm").unwrap_or(json!(m.cm)), json!("srgb")));
-        v.push(mopt(m, "icc", "ICC profile", sub, "Path to an ICC profile for this monitor (empty: none).", Kind::Text, rule_s("icc").unwrap_or(json!("")), json!("")));
-        let mut f = |field: &'static str, label: &str, desc: &str, cur: f64, def: f64| {
-            let mut o = mopt(m, field, label, sub, desc, Kind::Float, rule_s(field).unwrap_or(json!(cur)), json!(def));
-            o.min = Some(0.0);
-            o.max = Some(2.0);
-            v.push(o);
-        };
-        f("sdrbrightness", "SDR brightness", "Brightness of SDR content in HDR mode.", m.sdr_brightness, 1.0);
-        f("sdrsaturation", "SDR saturation", "Saturation of SDR content in HDR mode.", m.sdr_saturation, 1.0);
-        if m.hdr {
-            for (field, label) in [("sdr_min_luminance", "SDR min luminance"), ("sdr_max_luminance", "SDR max luminance"), ("min_luminance", "Min luminance"), ("max_luminance", "Max luminance"), ("max_avg_luminance", "Max average luminance")] {
-                v.push(mopt(m, field, label, sub, "HDR luminance in nits (empty: from EDID).", Kind::Float, rule_s(field).unwrap_or(json!("")), json!("")));
-            }
-        }
-        let res = rule_s("reserved").map(|r| match r {
-            Json::Object(o) => json!(["top", "right", "bottom", "left"].iter().map(|k| o.get(*k).and_then(Json::as_i64).unwrap_or(0).to_string()).collect::<Vec<_>>().join(" ")),
-            Json::Number(n) => json!(format!("{n} {n} {n} {n}")),
-            _ => json!("0 0 0 0"),
-        });
-        v.push(mopt(m, "reserved", "Reserved area", "Reserved area", "Space at the edges windows don't use (top right bottom left), e.g. for a bar.", Kind::Gaps, res.unwrap_or(json!("0 0 0 0")), json!("0 0 0 0")));
-    } else {
-        let r = |f: &str| m.ruled(f).cloned().unwrap_or(json!(""));
-        v.push(mopt(m, "mode", "Mode", &head, "Mode used when it is connected (WxH@Hz or preferred).", Kind::Text, r("mode"), json!("preferred")));
-        v.push(mopt(m, "position", "Position", &head, "Position when connected (XxY, logical pixels).", Kind::Text, r("position"), json!("auto")));
-        v.push(mopt(m, "scale", "Scale", &head, "Scale when connected.", Kind::Text, r("scale"), json!("auto")));
-        v.push(mopt(m, "__rule", "Remembered settings", &head, "This monitor is not connected. Delete forgets its settings.", Kind::Text, json!("del forgets"), Json::Null));
-    }
-    v
-}
-
-/// The rows of a monitor on luneo-wm: what `[[output]]` has (mode, scale, VRR, on/off; the
-/// position comes from the arrangement). Rotation, bit depth, mirroring, colour and reserved
-/// areas don't exist there yet.
-fn mon_opts_wm(m: &crate::monitors::Mon) -> Vec<Opt> {
+/// The rows of a monitor: what `[[output]]` has (mode, scale, VRR, on/off; the position comes
+/// from the arrangement). Rotation, bit depth, mirroring, colour and reserved areas don't exist
+/// on luneo-wm yet.
+fn mon_opts(m: &crate::monitors::Mon) -> Vec<Opt> {
     let mut v = Vec::new();
     let head = match &m.name {
         Some(n) if m.internal => format!("{} · {n}", m.label),
@@ -722,7 +346,7 @@ fn changed(app: &App, o: &Opt) -> bool {
     match o.mon {
         Some("__rule") => cur_mon(app).is_some_and(|m| m.rule.is_some()),
         Some(f) => cur_mon(app).is_some_and(|m| m.ruled(f).is_some()),
-        None => user_value(app, o).is_some(),
+        None => false,
     }
 }
 
@@ -738,9 +362,7 @@ fn set_mon(app: &mut App, field: &'static str, value: Option<Json>) {
         let value = match (field, value) {
             ("disabled", Some(Json::Bool(on))) => (!on).then_some(json!(true)),
             // luneo-wm's scale is a number (the text row of a monitor that isn't connected).
-            ("scale", Some(Json::String(s))) if crate::wmc::on(app) && s.parse::<f64>().is_ok() => s.parse::<f64>().ok().map(|f| json!(f)),
-            ("reserved", Some(Json::Number(n))) if n.as_i64() == Some(0) => None,
-            ("icc", Some(Json::String(s))) if s.is_empty() => None,
+            ("scale", Some(Json::String(s))) if s.parse::<f64>().is_ok() => s.parse::<f64>().ok().map(|f| json!(f)),
             (_, Some(Json::String(s))) if s.is_empty() => None,
             (_, v) => v,
         };
@@ -934,7 +556,6 @@ pub fn preselect(app: &mut App, nav: &str) {
 pub fn enter(app: &mut App) {
     crate::setup_keys::closed(app);
     crate::setup_lists::closed(app);
-    crate::setup_anim::closed(app);
     crate::setup_wm::closed(app);
     load(app);
     let id = NAV[app.ui.setup.nav].id;
@@ -961,14 +582,12 @@ fn query(app: &App) -> String {
     app.ui.pal.open.as_ref().map(|p| p.query.trim().to_lowercase()).unwrap_or_default()
 }
 
-/// Search words of luneo's own pages (their settings aren't Hyprland options, so the filter over
-/// all settings can't find them): the navigation marks a matching page, Enter opens it.
-const PAGE_WORDS: [(&str, &str); 15] = [
-    ("monitors", "monitor display screen resolution mode scale rotate mirror refresh hdr vrr"),
+/// Search words of the pages beyond their rows: the navigation marks a matching page, Enter
+/// opens it.
+const PAGE_WORDS: [(&str, &str); 13] = [
+    ("monitors", "monitor display screen resolution mode scale refresh vrr"),
     ("keys", "keys binds bindings shortcuts hotkeys keyboard"),
-    ("rules", "window rules layer float opacity"),
-    ("workspaces", "workspace workspaces"),
-    ("desktop", "desktop workspaces lid hot corners copy paste universal split"),
+    ("desktop", "desktop islands lid hot corners copy paste universal split"),
     ("idle", "idle screensaver saver screen lock sleep suspend hibernate displays off dpms timeout bildschirmschoner"),
     ("dictation", "dictation dictate speech voice microphone mic whisper speak diktat sprache"),
     ("ai", "ai model models provider providers llm ollama llama anthropic openai gemini mistral openrouter claude key api ki modell"),
@@ -982,19 +601,12 @@ const PAGE_WORDS: [(&str, &str); 15] = [
 ];
 
 /// NAV indices of pages whose label or search words hold every word of `q` (empty `q`: none).
-fn page_hits_for(app: &App, q: &str) -> Vec<usize> {
-    let mut v = page_hits(q);
-    v.retain(|&i| !na_here(app, NAV[i].id));
-    v
-}
-
 fn page_hits(q: &str) -> Vec<usize> {
     let words: Vec<&str> = q.split_whitespace().collect();
     if words.is_empty() {
         return Vec::new();
     }
     (0..NAV.len())
-        .filter(|&i| !NAV[i].hypr)
         .filter(|&i| {
             let extra = PAGE_WORDS.iter().find(|(id, _)| *id == NAV[i].id).map_or("", |(_, w)| w);
             let hay = format!("{} {} {extra}", NAV[i].label, NAV[i].id).to_lowercase();
@@ -1006,7 +618,7 @@ fn page_hits(q: &str) -> Vec<usize> {
 /// The rows of luneo's own pages as search entries.
 fn link_opts(app: &App) -> Vec<Opt> {
     let mut v = Vec::new();
-    for n in NAV.iter().filter(|n| !n.hypr && !na_here(app, n.id)) {
+    for n in NAV.iter() {
         let rows = match n.id {
             id if crate::setup_desktop::PAGES.contains(&id) => crate::setup_desktop::search(app, id),
             "idle" => crate::setup_idle::search(app),
@@ -1018,7 +630,6 @@ fn link_opts(app: &App) -> Vec<Opt> {
             "keyboard" => crate::setup_keyboard::search(app),
             "time" => crate::setup_time::search(app),
             "updates" => crate::setup_updates::search(app),
-            "animations" => crate::setup_anim::search(app),
             id if crate::setup_wm::PAGES.contains(&id) => crate::setup_wm::search(app, id),
             _ => continue,
         };
@@ -1027,8 +638,6 @@ fn link_opts(app: &App) -> Vec<Opt> {
             desc: r.what,
             def: Json::Null,
             cur: Json::Null,
-            min: None,
-            max: None,
             kind: Kind::Link(r.row),
             nav: n.id,
             sub: String::new(),
@@ -1055,7 +664,6 @@ fn open_link(app: &mut App, nav: &str, row: usize) {
         "keyboard" => crate::setup_keyboard::select(app, row),
         "time" => crate::setup_time::select(app, row),
         "updates" => crate::setup_updates::select(app, row),
-        "animations" => crate::setup_anim::select(app, row),
         id if crate::setup_wm::PAGES.contains(&id) => crate::setup_wm::select(app, id, row),
         _ => {}
     }
@@ -1069,7 +677,6 @@ fn open_page(app: &mut App, i: usize) {
         s.keys_reset();
     }
     s.lists.reset_view();
-    s.anim.reset_view();
     s.wm.reset_view();
     s.desktop.reset_view();
     s.idle.reset_view();
@@ -1113,59 +720,6 @@ fn rows(app: &App) -> Vec<usize> {
     (0..s.opts.len()).filter(|&i| s.opts[i].nav == id).collect()
 }
 
-/// The user's value in luneo.toml, if set.
-fn user_value<'a>(app: &'a App, o: &Opt) -> Option<&'a toml::Value> {
-    let mut cur = app.core.config.hypr.get(o.name.split([':', '.']).next()?)?;
-    for p in o.name.split([':', '.']).skip(1) {
-        cur = cur.as_table()?.get(p)?;
-    }
-    Some(cur)
-}
-
-fn defaults_value(o: &Opt) -> Option<toml::Value> {
-    // Compiled-in defaults: parse once, not on every paint.
-    static DEFAULTS: std::sync::OnceLock<Option<toml::Table>> = std::sync::OnceLock::new();
-    let d = DEFAULTS.get_or_init(|| crate::hyprconf::merged(&toml::Table::new()).ok()).as_ref()?;
-    let mut cur = d.get(o.name.split([':', '.']).next()?)?.clone();
-    for p in o.name.split([':', '.']).skip(1) {
-        cur = cur.as_table()?.get(p)?.clone();
-    }
-    Some(cur)
-}
-
-/// AARRGGBB tokens → RGBA.
-fn parse_colours(s: &str) -> (Vec<[u8; 4]>, i64) {
-    let mut stops = Vec::new();
-    let mut angle = 0;
-    for t in s.split_whitespace() {
-        if let Some(a) = t.strip_suffix("deg") {
-            angle = a.parse::<f64>().map(|a| a as i64).unwrap_or(0);
-        } else if t.len() == 8
-            && let Ok(v) = u32::from_str_radix(t, 16)
-        {
-            stops.push([(v >> 16) as u8, (v >> 8) as u8, v as u8, (v >> 24) as u8]);
-        }
-    }
-    (stops, angle)
-}
-
-fn rgba(c: [u8; 4]) -> Rgba {
-    Rgba(c[0], c[1], c[2], c[3])
-}
-
-fn hex6(c: [u8; 4]) -> String {
-    format!("{:02x}{:02x}{:02x}", c[0], c[1], c[2])
-}
-
-/// The colour value Hyprland reports now (theme-owned ones: what the theme set).
-fn colour_now(o: &Opt) -> (Vec<[u8; 4]>, i64) {
-    let (mut s, a) = parse_colours(o.cur.as_str().unwrap_or(""));
-    if s.is_empty() {
-        s.push([0, 0, 0, 255]);
-    }
-    (s, a)
-}
-
 fn num_str(v: f64, int: bool) -> String {
     if int {
         format!("{}", v.round() as i64)
@@ -1190,13 +744,7 @@ fn show(o: &Opt, v: &Json) -> String {
             |(l, _)| l.split("  (").next().unwrap_or(l).to_string(),
         ),
         (Kind::Bool, Json::Bool(b)) => if *b { "on" } else { "off" }.into(),
-        (Kind::Enum(m), v) => {
-            let i = v.as_i64().unwrap_or(0);
-            m.iter().find(|e| e.1 == i).map_or(i.to_string(), |e| e.0.clone())
-        }
-        (Kind::Int | Kind::Float, v) => num_str(v.as_f64().unwrap_or(0.0), o.kind == Kind::Int),
-        (Kind::Vec2, Json::Array(a)) => a.iter().map(|x| num_str(x.as_f64().unwrap_or(0.0), false)).collect::<Vec<_>>().join(" "),
-        (_, Json::String(s)) if s == "[[EMPTY]]" || s.is_empty() => "empty".into(),
+        (_, Json::String(s)) if s.is_empty() => "empty".into(),
         (_, Json::String(s)) => s.clone(),
         (_, v) => v.to_string(),
     }
@@ -1205,34 +753,11 @@ fn show(o: &Opt, v: &Json) -> String {
 // ---------------------------------------------------------------------------------------------
 // Changing values
 
-/// Writes `value` (TOML-shaped JSON; None: back to luneo's default) for `o`.
+/// Writes `value` (None: back to the default) for the monitor field of `o`.
 fn set(app: &mut App, idx: usize, value: Option<Json>) {
     let Some(o) = app.ui.setup.opts.get(idx).cloned() else { return };
-    if matches!(o.kind, Kind::Link(_)) {
-        return;
-    }
     if let Some(field) = o.mon {
-        return set_mon(app, field, value);
-    }
-    let value = value.filter(|v| {
-        let d = defaults_value(&o).map(|d| serde_json::to_value(d).unwrap_or(Json::Null));
-        let same = match (&d, v) {
-            (Some(Json::Number(a)), Json::Number(b)) => (a.as_f64().unwrap_or(0.0) - b.as_f64().unwrap_or(1.0)).abs() < 1e-9,
-            (Some(d), v) => d == v,
-            (None, _) => false,
-        };
-        !same
-    });
-    let call = match &value {
-        Some(v) => luneo_proto::Call { name: "config.set".into(), params: json!({ "key": o.key(), "value": v }) },
-        None => luneo_proto::Call { name: "config.unset".into(), params: json!({ "key": o.key() }) },
-    };
-    match crate::actions::run(app, call, false, false, true) {
-        Ok(_) => {
-            reload_values(app);
-            note(app, "", false);
-        }
-        Err(e) => note(app, &e.message, true),
+        set_mon(app, field, value);
     }
 }
 
@@ -1242,125 +767,12 @@ pub(crate) fn note(app: &mut App, msg: &str, err: bool) {
     }
 }
 
-/// Current values after a reload (cheap: one request).
-fn reload_values(app: &mut App) {
-    let Some(h) = app.core.hypr.as_ref() else { return };
-    let Ok(Ok(Json::Array(d))) = h.request("j/descriptions").map(|r| serde_json::from_str::<Json>(&r)) else { return };
-    let cur: std::collections::HashMap<&str, &Json> =
-        d.iter().filter_map(|e| Some((e["name"].as_str()?, &e["current"]))).collect();
-    for o in &mut app.ui.setup.opts {
-        if let Some(v) = cur.get(o.name.as_str()) {
-            o.cur = (*v).clone();
-        }
-    }
-}
-
-fn colour_toml(stops: &[[u8; 4]], angle: i64, gradient: bool) -> Json {
-    let one = |c: &[u8; 4]| format!("rgba({:02x}{:02x}{:02x}{:02x})", c[0], c[1], c[2], c[3]);
-    if !gradient || (stops.len() == 1 && angle == 0) {
-        return Json::String(one(&stops[0]));
-    }
-    json!({ "colors": stops.iter().map(one).collect::<Vec<_>>(), "angle": angle })
-}
-
-/// Parses typed text into the TOML value for `o`.
-fn parse_text(o: &Opt, text: &str) -> Result<Json, String> {
-    let t = text.trim();
-    let num = |s: &str| s.parse::<f64>().map_err(|_| format!("not a number: {s}"));
-    match &o.kind {
-        Kind::Int | Kind::Float => {
-            let mut v = num(t)?;
-            if let Some(lo) = o.min {
-                v = v.max(lo);
-            }
-            if let Some(hi) = o.max {
-                v = v.min(hi);
-            }
-            Ok(if o.kind == Kind::Int { json!(v.round() as i64) } else { json!(v) })
-        }
-        Kind::Gaps => {
-            let p: Vec<i64> = t.split_whitespace().map(|s| s.parse::<i64>().map_err(|_| format!("not a number: {s}"))).collect::<Result<_, _>>()?;
-            gaps_toml(&p)
-        }
-        Kind::Vec2 => {
-            let p: Vec<f64> = t.split([' ', ',']).filter(|s| !s.is_empty()).map(num).collect::<Result<_, _>>()?;
-            if p.len() != 2 {
-                return Err("two numbers: x y".into());
-            }
-            Ok(json!(p))
-        }
-        Kind::Colour | Kind::Gradient => {
-            let h = t.trim_start_matches('#');
-            let v = u32::from_str_radix(h, 16).map_err(|_| "hex colour: rrggbb or rrggbbaa".to_string())?;
-            let c = match h.len() {
-                6 => [(v >> 16) as u8, (v >> 8) as u8, v as u8, 255],
-                8 => [(v >> 24) as u8, (v >> 16) as u8, (v >> 8) as u8, v as u8],
-                _ => return Err("hex colour: rrggbb or rrggbbaa".into()),
-            };
-            Ok(colour_toml(&[c], 0, false))
-        }
-        _ => Ok(Json::String(t.to_string())),
-    }
-}
-
-fn gaps_toml(p: &[i64]) -> Result<Json, String> {
-    match p {
-        [a] => Ok(json!(a)),
-        [a, b, c, d] if a == b && b == c && c == d => Ok(json!(a)),
-        [a, b, c, d] => Ok(json!({ "top": a, "right": b, "bottom": c, "left": d })),
-        _ => Err("one value or four: top right bottom left".into()),
-    }
-}
-
-fn gaps_now(o: &Opt) -> Vec<i64> {
-    o.cur.as_str().unwrap_or("0 0 0 0").split_whitespace().filter_map(|s| s.parse().ok()).collect()
-}
-
 /// ←→ on the selected option.
-fn step(app: &mut App, idx: usize, dir: i64, big: bool) -> bool {
+fn step(app: &mut App, idx: usize, dir: i64) -> bool {
     let Some(o) = app.ui.setup.opts.get(idx).cloned() else { return false };
     let v = match &o.kind {
         Kind::Link(_) => return false,
         Kind::Bool => json!(dir > 0),
-        Kind::Int | Kind::Float => {
-            let cur = o.cur.as_f64().unwrap_or(0.0);
-            let range = match (o.min, o.max) {
-                (Some(a), Some(b)) if b > a => b - a,
-                _ => 0.0,
-            };
-            let unit = if o.kind == Kind::Int {
-                if big { 10.0 } else { 1.0 }
-            } else if range > 0.0 && range <= 2.0 {
-                if big { 0.1 } else { 0.01 }
-            } else if big {
-                1.0
-            } else {
-                0.1
-            };
-            let mut n = cur + dir as f64 * unit;
-            if let Some(lo) = o.min {
-                n = n.max(lo);
-            }
-            if let Some(hi) = o.max {
-                n = n.min(hi);
-            }
-            if o.kind == Kind::Int { json!(n.round() as i64) } else { json!((n * 1000.0).round() / 1000.0) }
-        }
-        Kind::Enum(m) => {
-            let i = m.iter().position(|e| Some(e.1) == o.cur.as_i64()).unwrap_or(0) as i64;
-            let j = (i + dir).rem_euclid(m.len() as i64) as usize;
-            json!(m[j].1)
-        }
-        Kind::Choice(c) => {
-            let i = c.iter().position(|e| Some(e.as_str()) == o.cur.as_str()).unwrap_or(0) as i64;
-            let j = (i + dir).rem_euclid(c.len() as i64) as usize;
-            json!(c[j])
-        }
-        Kind::Gaps => {
-            let g = gaps_now(&o);
-            let base = g.first().copied().unwrap_or(0);
-            json!((base + dir * if big { 10 } else { 1 }).max(0))
-        }
         Kind::Pick(_, false) => return true,
         Kind::Pick(items, true) => {
             let i = items.iter().position(|(_, x)| same(x, &o.cur)).unwrap_or(0) as i64;
@@ -1385,34 +797,6 @@ fn open_editor(app: &mut App, idx: usize) {
             set(app, idx, Some(json!(!o.cur.as_bool().unwrap_or(false))));
             return;
         }
-        Kind::Enum(m) => {
-            let sel = m.iter().position(|e| Some(e.1) == o.cur.as_i64()).unwrap_or(0);
-            Edit::Menu(m.iter().map(|(k, v)| (k.clone(), json!(v))).collect(), sel)
-        }
-        Kind::Choice(c) => {
-            let sel = c.iter().position(|e| Some(e.as_str()) == o.cur.as_str()).unwrap_or(0);
-            Edit::Menu(c.iter().map(|k| (if k.is_empty() { "(none)".into() } else { k.clone() }, json!(k))).collect(), sel)
-        }
-        Kind::Font => {
-            let fams = font_families();
-            let cur = o.cur.as_str().unwrap_or("");
-            let sel = fams.iter().position(|f| f == cur).unwrap_or(0);
-            Edit::Menu(fams.into_iter().map(|f| (f.clone(), json!(f))).collect(), sel)
-        }
-        Kind::Colour | Kind::Gradient => {
-            let (stops, angle) = colour_now(&o);
-            Edit::Colour(ColourEd {
-                hex: hex6(stops[0]),
-                stops,
-                stop: 0,
-                angle,
-                field: 1,
-                swatch: 0,
-                button: 0,
-                gradient: o.kind == Kind::Gradient,
-            })
-        }
-        Kind::Gaps => Edit::Text(gaps_now(&o).iter().map(i64::to_string).collect::<Vec<_>>().join(" ")),
         Kind::Pick(items, _) => {
             let sel = items.iter().position(|(_, x)| same(x, &o.cur)).unwrap_or(0);
             Edit::Menu(items.clone(), sel)
@@ -1424,24 +808,6 @@ fn open_editor(app: &mut App, idx: usize) {
         }),
     };
     app.ui.setup.edit = Some(edit);
-}
-
-fn font_families() -> Vec<String> {
-    let out = crate::spawn::command("fc-list").args([":", "family"]).output();
-    let mut v: Vec<String> = out
-        .map(|o| String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| l.split(',').next()).map(str::to_string).collect())
-        .unwrap_or_default();
-    v.sort();
-    v.dedup();
-    v.retain(|f| !f.is_empty());
-    v.insert(0, "monospace".into());
-    v.insert(0, "sans-serif".into());
-    v
-}
-
-/// Theme colours offered as swatches.
-fn swatches(t: &Theme) -> [Rgba; 8] {
-    [t.accent, t.text, t.muted, t.faint, t.warn, t.ok, t.active, t.surface]
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1559,17 +925,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
         }
         return crate::setup_updates::key(app, k);
     }
-    if anim_page(app) && app.ui.setup.focus != Focus::Nav {
-        let back = match k.sym {
-            Keysym::Tab | Keysym::ISO_Left_Tab => true,
-            Keysym::Left => !crate::setup_anim::left(app, k),
-            _ => return crate::setup_anim::key(app, k),
-        };
-        if back {
-            app.ui.setup.focus = Focus::Nav;
-        }
-        return true;
-    }
+
     if let Some(nav) = wm_page(app)
         && app.ui.setup.focus != Focus::Nav
     {
@@ -1588,9 +944,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
         && app.ui.setup.focus != Focus::Nav
     {
         let free = app.ui.setup.lists.form_closed();
-        // ← switches the rules tabs on the rules page; elsewhere it goes to the navigation.
-        let left_nav = k.sym == Keysym::Left && !(nav == "rules" && app.ui.setup.lists.tab == 1);
-        if free && (matches!(k.sym, Keysym::Tab | Keysym::ISO_Left_Tab) || left_nav) {
+        if free && matches!(k.sym, Keysym::Tab | Keysym::ISO_Left_Tab | Keysym::Left) {
             app.ui.setup.focus = Focus::Nav;
             return true;
         }
@@ -1640,7 +994,6 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                     s.keys_reset();
                 }
                 s.lists.reset_view();
-                s.anim.reset_view();
                 s.wm.reset_view();
                 s.desktop.reset_view();
                 s.idle.reset_view();
@@ -1674,7 +1027,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
         (Focus::List, Keysym::Left | Keysym::Right) => {
             let Some(&idx) = list.get(s.sel) else { return true };
             let dir = if k.sym == Keysym::Right { 1 } else { -1 };
-            if !step(app, idx, dir, k.shift) && k.sym == Keysym::Left && !searching {
+            if !step(app, idx, dir) && k.sym == Keysym::Left && !searching {
                 app.ui.setup.focus = Focus::Nav;
             }
         }
@@ -1689,7 +1042,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
         (Focus::List, Keysym::Return | Keysym::KP_Enter) => {
             if let Some(&idx) = list.get(s.sel) {
                 open_editor(app, idx);
-            } else if searching && let Some(&i) = page_hits_for(app, &query(app)).first() {
+            } else if searching && let Some(&i) = page_hits(&query(app)).first() {
                 open_page(app, i);
             }
         }
@@ -1713,18 +1066,11 @@ fn edit_key(app: &mut App, k: &KeyIn) {
         return;
     };
     let Some(edit) = app.ui.setup.edit.take() else { return };
-    let o = app.ui.setup.opts[idx].clone();
     let typed = k.text.as_deref().filter(|t| !t.is_empty() && !t.chars().any(char::is_control) && !k.ctrl && !k.alt);
     match edit {
         Edit::Text(mut buf) => match k.sym {
             Keysym::Escape => {}
-            Keysym::Return | Keysym::KP_Enter => match parse_text(&o, &buf) {
-                Ok(v) => set(app, idx, Some(v)),
-                Err(e) => {
-                    note(app, &e, true);
-                    app.ui.setup.edit = Some(Edit::Text(buf));
-                }
-            },
+            Keysym::Return | Keysym::KP_Enter => set(app, idx, Some(Json::String(buf.trim().to_string()))),
             Keysym::BackSpace => {
                 buf.pop();
                 app.ui.setup.edit = Some(Edit::Text(buf));
@@ -1766,132 +1112,7 @@ fn edit_key(app: &mut App, k: &KeyIn) {
                 app.ui.setup.edit = Some(Edit::Menu(items, sel));
             }
         },
-        Edit::Colour(mut ed) => {
-            let keep = colour_key(app, idx, &mut ed, k, typed);
-            if keep {
-                app.ui.setup.edit = Some(Edit::Colour(ed));
-            }
-        }
     }
-}
-
-/// Keys of the colour editor; false: it closes.
-fn colour_key(app: &mut App, idx: usize, ed: &mut ColourEd, k: &KeyIn, typed: Option<&str>) -> bool {
-    let last_field = 5;
-    let dir: i64 = match k.sym {
-        Keysym::Right => 1,
-        Keysym::Left => -1,
-        _ => 0,
-    };
-    let sync_hex = |ed: &mut ColourEd| ed.hex = hex6(ed.stops[ed.stop]);
-    match k.sym {
-        Keysym::Escape => return false,
-        Keysym::Down | Keysym::Tab => {
-            ed.field = (ed.field + 1).min(last_field);
-            if ed.field == 3 && !ed.gradient {
-                ed.field = 4;
-            }
-            if ed.field == 0 && !ed.gradient {
-                ed.field = 1;
-            }
-        }
-        Keysym::Up | Keysym::ISO_Left_Tab => {
-            ed.field = ed.field.saturating_sub(1);
-            if ed.field == 3 && !ed.gradient {
-                ed.field = 2;
-            }
-            if ed.field == 0 && !ed.gradient {
-                ed.field = 1;
-            }
-        }
-        Keysym::Return | Keysym::KP_Enter => match ed.field {
-            4 => {
-                let c = swatches(&app.theme)[ed.swatch];
-                ed.stops[ed.stop] = [c.0, c.1, c.2, ed.stops[ed.stop][3]];
-                sync_hex(ed);
-            }
-            5 if ed.button == 0 && ed.gradient && ed.stops.len() < 8 => {
-                let c = *ed.stops.last().expect("stop");
-                ed.stops.push(c);
-                ed.stop = ed.stops.len() - 1;
-                sync_hex(ed);
-            }
-            5 if ed.button == 1 && ed.stops.len() > 1 => {
-                ed.stops.remove(ed.stop);
-                ed.stop = ed.stop.min(ed.stops.len() - 1);
-                sync_hex(ed);
-            }
-            5 if ed.button == 2 => {
-                pick(app, idx, ed.clone());
-                return false;
-            }
-            _ => {
-                let v = colour_toml(&ed.stops, ed.angle, ed.gradient);
-                set(app, idx, Some(v));
-                return false;
-            }
-        },
-        _ if dir != 0 => match ed.field {
-            0 => {
-                ed.stop = (ed.stop as i64 + dir).clamp(0, ed.stops.len() as i64 - 1) as usize;
-                sync_hex(ed);
-            }
-            1 => {}
-            2 => {
-                let a = &mut ed.stops[ed.stop][3];
-                *a = (*a as i64 + dir * if k.shift { 64 } else { 13 }).clamp(0, 255) as u8;
-            }
-            3 => ed.angle = (ed.angle + dir * if k.shift { 45 } else { 15 }).rem_euclid(360),
-            4 => ed.swatch = (ed.swatch as i64 + dir).clamp(0, 7) as usize,
-            _ => ed.button = (ed.button as i64 + dir).clamp(0, 2) as usize,
-        },
-        Keysym::BackSpace if ed.field == 1 => {
-            ed.hex.pop();
-        }
-        _ => {
-            if ed.field == 1
-                && let Some(t) = typed
-            {
-                for ch in t.chars().filter(char::is_ascii_hexdigit) {
-                    if ed.hex.len() < 6 {
-                        ed.hex.push(ch.to_ascii_lowercase());
-                    }
-                }
-                if ed.hex.len() == 6
-                    && let Ok(v) = u32::from_str_radix(&ed.hex, 16)
-                {
-                    let a = ed.stops[ed.stop][3];
-                    ed.stops[ed.stop] = [(v >> 16) as u8, (v >> 8) as u8, v as u8, a];
-                }
-            }
-        }
-    }
-    true
-}
-
-/// Closes the panel and starts the screen colour picker for the open colour editor's stop.
-fn pick(app: &mut App, idx: usize, ed: ColourEd) {
-    let name = app.ui.setup.opts[idx].name.clone();
-    app.ui.setup.picking = Some(name.clone());
-    crate::palette::close(app);
-    let res = crate::capture::start(app, crate::capture::Mode::Color, crate::capture::Target::Select, 0);
-    if let Err(e) = res {
-        app.ui.setup.picking = None;
-        eprintln!("luneod: setup colour pick: {e}");
-        return;
-    }
-    app.cap.on_color = Some(Box::new(move |app: &mut App, c: [u8; 3]| {
-        app.ui.setup.picking = None;
-        let mut ed = ed;
-        let a = ed.stops[ed.stop][3];
-        ed.stops[ed.stop] = [c[0], c[1], c[2], a];
-        if app.ui.setup.opts.get(idx).is_none_or(|o| o.name != name) {
-            load(app);
-        }
-        let Some(i) = app.ui.setup.opts.iter().position(|o| o.name == name) else { return };
-        let v = colour_toml(&ed.stops, ed.angle, ed.gradient);
-        set(app, i, Some(v));
-    }));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1965,11 +1186,7 @@ pub fn click(app: &mut App, hit: &Hit, x: f32, y: f32) {
         crate::setup_wm::click(app, nav, hit);
         return;
     }
-    if anim_page(app) && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_)) {
-        app.ui.setup.focus = Focus::List;
-        crate::setup_anim::click(app, hit);
-        return;
-    }
+
     if let Some(nav) = list_page(app)
         && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_))
     {
@@ -1995,17 +1212,6 @@ pub fn click(app: &mut App, hit: &Hit, x: f32, y: f32) {
             s.edit = None;
             if again && let Some(&idx) = rows(app).get(r) {
                 open_editor(app, idx);
-            }
-        }
-        Hit::SetupBar(r, x0, w) => {
-            let Some(&idx) = rows(app).get(r) else { return };
-            let o = app.ui.setup.opts[idx].clone();
-            app.ui.setup.sel = r;
-            if let (Some(lo), Some(hi)) = (o.min, o.max) {
-                let f = ((x - x0) / w).clamp(0.0, 1.0) as f64;
-                let v = lo + f * (hi - lo);
-                let v = if o.kind == Kind::Int { json!(v.round() as i64) } else { json!((v * 100.0).round() / 100.0) };
-                set(app, idx, Some(v));
             }
         }
         Hit::SetupToggle(r) => {
@@ -2034,9 +1240,7 @@ pub fn scroll(app: &mut App, rows_delta: i64) {
     if list_page(app).is_some() {
         return crate::setup_lists::scroll(app, rows_delta);
     }
-    if anim_page(app) {
-        return crate::setup_anim::scroll(app, rows_delta);
-    }
+
     if let Some(nav) = wm_page(app) {
         return crate::setup_wm::scroll(app, nav, rows_delta);
     }
@@ -2118,33 +1322,14 @@ pub(crate) fn selection(c: &mut Canvas, t: &Theme, x: f32, y: f32, w: f32, h: f3
     }
 }
 
-/// Horizontal gradient strip (stops spread evenly).
-fn gradient(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, stops: &[[u8; 4]]) {
-    if stops.len() == 1 {
-        c.rect(x, y, w, h, rgba(stops[0]));
-        return;
-    }
-    let n = 48;
-    for i in 0..n {
-        let f = i as f32 / (n - 1) as f32 * (stops.len() - 1) as f32;
-        let a = (f.floor() as usize).min(stops.len() - 2);
-        let u = f - a as f32;
-        let mix = |p: u8, q: u8| (p as f32 + (q as f32 - p as f32) * u).round() as u8;
-        let (s, e) = (stops[a], stops[a + 1]);
-        let col = Rgba(mix(s[0], e[0]), mix(s[1], e[1]), mix(s[2], e[2]), mix(s[3], e[3]));
-        c.rect(x + w * i as f32 / n as f32, y, w / n as f32 + 0.5, h, col);
-    }
-}
-
 /// The setup body in (x, y, w, h): navigation, list, detail strip and an open editor.
 pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f32, hits: &mut Hits) {
     let s = &app.ui.setup;
     let searching = !query(app).is_empty() && !custom_page(app);
-    let found_pages = if searching { page_hits_for(app, &query(app)) } else { Vec::new() };
+    let found_pages = if searching { page_hits(&query(app)) } else { Vec::new() };
     let (keys_changed, keys_total) = crate::setup_keys::counts(app);
     let list_counts: Vec<(&str, (usize, usize))> =
-        ["rules", "workspaces", "autostart", "env"].iter().map(|id| (*id, crate::setup_lists::counts(app, id))).collect();
-    let anim_counts = crate::setup_anim::counts(app);
+        ["autostart", "env"].iter().map(|id| (*id, crate::setup_lists::counts(app, id))).collect();
     let idle_counts = crate::setup_idle::counts(app);
     let dictate_counts = crate::setup_dictate::counts(app);
     let whatsapp_counts = crate::setup_whatsapp::counts(app);
@@ -2157,9 +1342,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     let time_counts = crate::setup_time::counts(app);
     let updates_counts = crate::setup_updates::counts(app);
     let list_count = |id: &str| {
-        if id == "animations" {
-            return Some(anim_counts);
-        }
         if crate::setup_wm::PAGES.contains(&id) {
             return Some(crate::setup_wm::counts(app, id));
         }
@@ -2211,10 +1393,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
             s.mons.iter().filter(|m| m.rule.is_some()).count()
         } else if id == "keys" {
             keys_changed
-        } else if let Some((c, _)) = list_count(id) {
-            c
         } else {
-            s.opts.iter().filter(|o| o.nav == id && user_value(app, o).is_some()).count()
+            list_count(id).map_or(0, |c| c.0)
         }
     };
     let totals = |id: &str| match id {
@@ -2234,60 +1414,36 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
             c.text(x + 18.0, ny + topic_h / 2.0 + 2.0, &upper(t, n.topic), lf, t.faint);
             ny += topic_h;
         }
-        let soon = false;
         let on = i == s.nav && !searching;
         if on {
             if s.focus == Focus::Nav { selection(c, t, x, ny, NAV_W, nav_row) } else { c.rect(x, ny, NAV_W, nav_row, t.surface_2) }
         }
         let cy = ny + nav_row / 2.0;
         let found = searching && found_pages.contains(&i);
-        let na = na_here(app, n.id);
-        let col = if soon || (na && !on) { t.faint } else if on { t.text } else if found { t.accent } else { t.muted };
+        let col = if on { t.text } else if found { t.accent } else { t.muted };
         c.text(x + 18.0, cy, n.label, bf, col);
         let sf = num_font(t, t.fs_small);
         let right = x + NAV_W - 16.0;
-        if soon {
-            let tw = c.measure("coming", sf);
-            c.text(right - tw, cy, "coming", sf, t.faint);
-        } else if na {
-            hits.push(x, ny, NAV_W, nav_row, Hit::SetupNav(i));
-        } else {
-            let ch = counts(n.id);
-            let txt = if ch > 0 { format!("● {ch}") } else { totals(n.id).to_string() };
-            let tw = c.measure(&txt, sf);
-            c.text(right - tw, cy, &txt, sf, if ch > 0 { t.accent } else { t.faint });
-            hits.push(x, ny, NAV_W, nav_row, Hit::SetupNav(i));
-        }
+        let ch = counts(n.id);
+        let txt = if ch > 0 { format!("● {ch}") } else { totals(n.id).to_string() };
+        let tw = c.measure(&txt, sf);
+        c.text(right - tw, cy, &txt, sf, if ch > 0 { t.accent } else { t.faint });
+        hits.push(x, ny, NAV_W, nav_row, Hit::SetupNav(i));
         ny += nav_row;
     }
 
     // List (on the Monitors page under the arrangement).
     let lx = x + NAV_W + 1.0;
     let lw = w - NAV_W - 1.0;
-    if let Some(e) = &s.error {
-        c.text(lx + 20.0, y + 30.0, e, bf, t.warn);
-        return;
-    }
-    if na_here(app, NAV[s.nav].id) && !searching {
-        c.text(lx + 20.0, y + 30.0, "Hyprland session only", bf, t.muted);
-        if let Some(hint) = wm_alternative(NAV[s.nav].id) {
-            let sf = ui(t, t.fs_small, false);
-            c.text(lx + 20.0, y + 54.0, hint, sf, t.faint);
-        }
-        return;
-    }
     if keys_page(app) {
         crate::setup_keys::paint(c, t, app, lx, y, lw, h, hits);
         return;
     }
-    if let Some(nav) = list_page(app) {
-        crate::setup_lists::paint(c, t, app, nav, lx, y, lw, h, hits);
+    if list_page(app).is_some() {
+        crate::setup_lists::paint(c, t, app, lx, y, lw, h, hits);
         return;
     }
-    if anim_page(app) {
-        crate::setup_anim::paint(c, t, app, lx, y, lw, h, hits);
-        return;
-    }
+
     if let Some(nav) = wm_page(app) {
         crate::setup_wm::paint(c, t, app, nav, lx, y, lw, h, hits);
         return;
@@ -2366,11 +1522,11 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     let height = |l: &(Option<String>, usize)| if l.0.is_some() { SUB_H } else { ROW_H };
     if lines.is_empty() {
         s.scroll.set(0);
-        if searching && let Some(&i) = page_hits_for(app, &query(app)).first() {
-            c.text(lx + 20.0, y + 30.0, &format!("No Hyprland option matches · Enter opens {}", NAV[i].label), bf, t.muted);
+        if searching && let Some(&i) = page_hits(&query(app)).first() {
+            c.text(lx + 20.0, y + 30.0, &format!("No setting matches · Enter opens {}", NAV[i].label), bf, t.muted);
             return;
         }
-        let msg = if searching { "No setting matches" } else if s.opts.is_empty() { "Loading Hyprland's options failed" } else if mon_page { "No monitor" } else { "Nothing here yet" };
+        let msg = if searching { "No setting matches" } else if mon_page { "No monitor" } else { "Nothing here yet" };
         c.text(lx + 20.0, y + 30.0, msg, bf, t.muted);
         return;
     }
@@ -2427,27 +1583,14 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         let mf = num_font(t, t.fs_small);
         let desc = fit(c, &o.desc, df, lw - 40.0 - right_w);
         c.text(lx + 20.0, dy + 24.0, &desc, df, t.text);
-        let mut meta = o.name.clone();
-        if let (Some(a), Some(b)) = (o.min, o.max) {
-            meta.push_str(&format!(" · {} – {}", num_str(a, o.kind == Kind::Int), num_str(b, o.kind == Kind::Int)));
-        }
-        if o.theme_owned() {
-            meta.push_str(" · set by the theme, a theme switch sets it again");
-        }
         if let Kind::Link(_) = o.kind {
             let label = NAV.iter().find(|n| n.id == o.nav).map_or("", |n| n.label);
             c.text(lx + 20.0, dy + 50.0, &format!("enter opens {label} on this setting"), mf, t.faint);
             return;
         }
-        let meta = fit(c, &meta, mf, lw - 40.0 - right_w);
+        let meta = fit(c, &o.name, mf, lw - 40.0 - right_w);
         c.text(lx + 20.0, dy + 50.0, &meta, mf, t.faint);
-        let def = defaults_value(o)
-            .map(|v| match v {
-                toml::Value::String(s) => s,
-                v => serde_json::to_value(&v).map(|j| j.to_string()).unwrap_or_default(),
-            })
-            .unwrap_or_else(|| show(o, &o.def));
-        let d = fit(c, &format!("default {def}"), mf, right_w);
+        let d = fit(c, &format!("default {}", show(o, &o.def)), mf, right_w);
         let dw = c.measure(&d, mf);
         c.text(lx + lw - 20.0 - dw, dy + 24.0, &d, mf, t.muted);
         if user {
@@ -2491,65 +1634,11 @@ fn paint_row(c: &mut Canvas, t: &Theme, app: &App, o: &Opt, r: usize, x: f32, y:
             hits.push(tx - 4.0, y, tw + 8.0, ROW_H, Hit::SetupToggle(r));
             right = tx - 12.0;
         }
-        Kind::Int | Kind::Float => {
-            let v = o.cur.as_f64().unwrap_or(0.0);
-            let s = num_str(v, o.kind == Kind::Int);
-            let sw = c.measure(&s, nf).max(44.0);
-            let w0 = c.measure(&s, nf);
-            c.text(right - w0, cy, &s, nf, t.text);
-            right -= sw + 10.0;
-            if let (Some(lo), Some(hi)) = (o.min, o.max)
-                && hi > lo
-                && hi - lo < 1e6
-            {
-                let bw = 90.0;
-                let f = ((v - lo) / (hi - lo)).clamp(0.0, 1.0) as f32;
-                c.rect(right - bw, cy - 2.0, bw, 4.0, t.surface_hi);
-                c.rect(right - bw, cy - 2.0, (bw * f).max(2.0), 4.0, if sel { t.accent } else { t.muted });
-                hits.push(right - bw, y, bw, ROW_H, Hit::SetupBar(r, right - bw, bw));
-                right -= bw + 12.0;
-            }
-        }
-        Kind::Colour | Kind::Gradient => {
-            let (stops, _) = colour_now(o);
-            let txt = format!("{}{}", hex6(stops[0]), if stops.len() > 1 { format!(" +{}", stops.len() - 1) } else { String::new() });
-            let tw = c.measure(&txt, nf);
-            c.text(right - tw, cy, &txt, nf, t.muted);
-            right -= tw + 10.0;
-            gradient(c, right - 26.0, cy - 7.0, 26.0, 14.0, &stops);
-            c.border(right - 26.0, cy - 7.0, 26.0, 14.0, 0.0, 1.0, t.line_strong);
-            right -= 38.0;
-            if o.theme_owned() {
-                let sf = ui(t, t.fs_small, false);
-                let lw = c.measure("theme", sf);
-                c.text(right - lw, cy, "theme", sf, t.active);
-                right -= lw + 12.0;
-            }
-        }
-        Kind::Gaps => {
-            let g = gaps_now(o);
-            let all = g.iter().all(|v| Some(v) == g.first());
-            let shown: Vec<String> = if all { vec![g.first().copied().unwrap_or(0).to_string()] } else { g.iter().map(i64::to_string).collect() };
-            if all {
-                let sf = ui(t, t.fs_small, false);
-                let lw = c.measure("all sides", sf);
-                c.text(right - lw, cy, "all sides", sf, t.faint);
-                right -= lw + 10.0;
-            }
-            for v in shown.iter().rev() {
-                let bw = c.measure(v, nf).max(14.0) + 10.0;
-                c.border(right - bw, cy - 9.0, bw, 18.0, 0.0, 1.0, t.line);
-                let vw = c.measure(v, nf);
-                c.text(right - bw + (bw - vw) / 2.0, cy, v, nf, t.text);
-                right -= bw + 4.0;
-            }
-            right -= 8.0;
-        }
-        Kind::Enum(_) | Kind::Choice(_) | Kind::Font | Kind::Pick(..) => {
+        Kind::Pick(..) => {
             let v = show(o, &o.cur);
             let v = if v == "empty" { "default".to_string() } else { v };
             let af = ui(t, t.fs_body, false);
-            let arrow = if matches!(o.kind, Kind::Font) { " ▾" } else { " ›" };
+            let arrow = " ›";
             let aw = c.measure(arrow, af);
             c.text(right - aw, cy, arrow, af, t.faint);
             right -= aw;
@@ -2557,14 +1646,14 @@ fn paint_row(c: &mut Canvas, t: &Theme, app: &App, o: &Opt, r: usize, x: f32, y:
             let vw = c.measure(&v, nf);
             c.text(right - vw, cy, &v, nf, t.text);
             right -= vw;
-            if !matches!(o.kind, Kind::Font | Kind::Pick(_, false)) {
+            if !matches!(o.kind, Kind::Pick(_, false)) {
                 let lw = c.measure("‹ ", af);
                 c.text(right - lw, cy, "‹ ", af, t.faint);
                 right -= lw;
             }
             right -= 12.0;
         }
-        Kind::Vec2 | Kind::Text => {
+        Kind::Text => {
             let v = show(o, &o.cur);
             let col = if v == "empty" { t.faint } else { t.muted };
             let v = fit(c, &v, nf, 300.0);
@@ -2616,78 +1705,6 @@ fn paint_editor(c: &mut Canvas, t: &Theme, o: &Opt, edit: &Edit, lx: f32, lw: f3
                 c.text(px + 14.0, ry + 13.0, &l, bf, if k == *sel { t.text } else { t.muted });
                 hits.push(px, ry, pw, 26.0, Hit::SetupMenu(k));
             }
-        }
-        Edit::Colour(ed) => {
-            let h = 172.0 + if ed.gradient { 22.0 } else { 0.0 } + if o.theme_owned() { 18.0 } else { 0.0 };
-            let y = place(h);
-            panel_box(c, y, h);
-            let mut yy = y + 16.0;
-            c.text(px + 14.0, yy, &upper(t, &o.label), lf, t.muted);
-            yy += 14.0;
-            if o.theme_owned() {
-                let sf = ui(t, t.fs_small, false);
-                let l = fit(c, "Theme colour · the next theme switch resets it", sf, pw - 28.0);
-                c.text(px + 14.0, yy + 4.0, &l, sf, t.active);
-                yy += 18.0;
-            }
-            // Gradient bar + stop markers.
-            gradient(c, px + 14.0, yy, pw - 28.0, 20.0, &ed.stops);
-            c.border(px + 14.0, yy, pw - 28.0, 20.0, 0.0, 1.0, t.line_strong);
-            yy += 24.0;
-            if ed.gradient {
-                let n = ed.stops.len();
-                for (i, s) in ed.stops.iter().enumerate() {
-                    let fx = if n > 1 { i as f32 / (n - 1) as f32 } else { 0.0 };
-                    let mx = px + 14.0 + fx * (pw - 40.0);
-                    c.rect(mx, yy, 12.0, 12.0, rgba(*s));
-                    let on = i == ed.stop;
-                    c.border(mx, yy, 12.0, 12.0, 0.0, 2.0, if on && ed.field == 0 { t.accent } else if on { t.text } else { t.line_strong });
-                }
-                yy += 22.0;
-            }
-            let field = |c: &mut Canvas, x: f32, y: f32, w: f32, txt: &str, on: bool| {
-                c.border(x, y - 11.0, w, 22.0, 0.0, 1.0, if on { t.accent } else { t.line_strong });
-                c.text(x + 8.0, y, txt, nf, t.text);
-            };
-            let kf = ui(t, t.fs_small, false);
-            c.text(px + 14.0, yy + 8.0, &format!("Stop {}", ed.stop + 1), kf, t.muted);
-            field(c, px + 80.0, yy + 8.0, 120.0, &format!("#{}", ed.hex), ed.field == 1);
-            if ed.gradient {
-                c.text(px + 214.0, yy + 8.0, "angle", kf, t.muted);
-                field(c, px + 262.0, yy + 8.0, 70.0, &format!("{}°", ed.angle), ed.field == 3);
-            }
-            yy += 32.0;
-            c.text(px + 14.0, yy, "Opacity", kf, t.muted);
-            let a = ed.stops[ed.stop][3];
-            let (bx, bw) = (px + 80.0, pw - 150.0);
-            c.rect(bx, yy - 4.0, bw, 8.0, t.surface_hi);
-            c.rect(bx, yy - 4.0, bw * a as f32 / 255.0, 8.0, if ed.field == 2 { t.accent } else { t.muted });
-            c.text(bx + bw + 12.0, yy, &format!("{}%", (a as f32 / 2.55).round()), nf, t.text);
-            yy += 26.0;
-            c.text(px + 14.0, yy, "Theme", kf, t.muted);
-            for (i, col) in swatches(t).iter().enumerate() {
-                let sx = px + 80.0 + i as f32 * 28.0;
-                c.rect(sx, yy - 10.0, 20.0, 20.0, *col);
-                let on = ed.field == 4 && ed.swatch == i;
-                c.border(sx - 2.0, yy - 12.0, 24.0, 24.0, 0.0, if on { 2.0 } else { 1.0 }, if on { t.accent } else { t.line_strong });
-            }
-            yy += 30.0;
-            let labels = ["+ stop", "− stop", "pick"];
-            let mut bx = px + 14.0;
-            for (i, l) in labels.iter().enumerate() {
-                if !ed.gradient && i < 2 {
-                    continue;
-                }
-                let lw = c.measure(l, kf) + 16.0;
-                let on = ed.field == 5 && ed.button == i;
-                c.border(bx, yy - 11.0, lw, 22.0, 0.0, 1.0, if on { t.accent } else { t.line_strong });
-                c.text(bx + 8.0, yy, l, kf, if on { t.text } else { t.muted });
-                bx += lw + 8.0;
-            }
-            let ap = "enter apply";
-            let aw = c.measure(ap, kf) + 16.0;
-            c.border(px + pw - 14.0 - aw, yy - 11.0, aw, 22.0, 0.0, 1.0, t.accent);
-            c.text(px + pw - 6.0 - aw, yy, ap, kf, t.accent);
         }
     }
 }
@@ -2787,19 +1804,11 @@ pub fn snapshot_state(app: &mut App, which: &str) {
             return;
         }
     }
-    if let Some(rest) = which.strip_prefix("animations") {
-        let s = &mut app.ui.setup;
-        s.nav = NAV.iter().position(|n| n.id == "animations").unwrap_or(0);
-        s.focus = Focus::List;
-        crate::setup_anim::snapshot_state(app, rest == "-edit");
-        return;
-    }
-    for nav in ["rules", "workspaces", "autostart", "env"] {
+    for nav in ["autostart", "env"] {
         if let Some(rest) = which.strip_prefix(nav) {
             let s = &mut app.ui.setup;
             s.nav = NAV.iter().position(|n| n.id == nav).unwrap_or(0);
             s.focus = Focus::List;
-            s.lists.tab = 0;
             crate::setup_lists::snapshot_state(app, nav, rest == "-edit");
             return;
         }
@@ -2824,23 +1833,6 @@ pub fn snapshot_state(app: &mut App, which: &str) {
         {
             open_editor(app, idx);
         }
-        return;
-    }
-    let (nav, name) = match which {
-        "colour" => ("windows", "general:col.active_border"),
-        "menu" => ("layouts", "general:layout"),
-        _ => return,
-    };
-    let s = &mut app.ui.setup;
-    s.nav = NAV.iter().position(|n| n.id == nav).unwrap_or(0);
-    s.focus = Focus::List;
-    let list = rows(app);
-    if let Some(r) = list.iter().position(|&i| app.ui.setup.opts[i].name == name) {
-        app.ui.setup.sel = r;
-        let idx = list[r];
-        if !matches!(app.ui.setup.opts[idx].kind, Kind::Bool) {
-            open_editor(app, idx);
-        }
     }
 }
 
@@ -2849,14 +1841,10 @@ pub fn hint(app: &App) -> &'static str {
     if keys_page(app) && app.ui.setup.focus != Focus::Nav {
         return crate::setup_keys::hint(app);
     }
-    if let Some(nav) = list_page(app)
-        && app.ui.setup.focus != Focus::Nav
-    {
-        return crate::setup_lists::hint(app, nav);
+    if list_page(app).is_some() && app.ui.setup.focus != Focus::Nav {
+        return crate::setup_lists::hint(app);
     }
-    if anim_page(app) && app.ui.setup.focus != Focus::Nav {
-        return crate::setup_anim::hint(app);
-    }
+
     if let Some(nav) = wm_page(app)
         && app.ui.setup.focus != Focus::Nav
     {
@@ -2898,7 +1886,6 @@ pub fn hint(app: &App) -> &'static str {
     match &app.ui.setup.edit {
         Some(Edit::Text(_)) => "type · enter apply · esc cancel",
         Some(Edit::Menu(..)) => "↑↓ choose · enter apply · type a letter to jump · esc cancel",
-        Some(Edit::Colour(_)) => "↑↓ field · ←→ change · hex digits · enter apply · esc cancel",
         None if app.ui.setup.focus == Focus::Nav => "↑↓ sections · → or enter settings · type to search all · esc back",
         None => "↑↓ move · ←→ change · space toggle · enter edit · del reset · tab sections · esc back",
     }
@@ -2918,13 +1905,11 @@ pub fn state(app: &App) -> Json {
         "nav": NAV[s.nav].id,
         "focus": format!("{:?}", s.focus),
         "selected": sel,
-        "editing": s.edit.as_ref().map(|e| match e { Edit::Text(b) => format!("text {b}"), Edit::Menu(_, i) => format!("menu {i}"), Edit::Colour(c) => format!("colour field {}", c.field) }),
-        "error": s.error,
-        // Pages the filter's words point to (luneo's own pages aren't options: Enter opens the first).
-        "pages": page_hits_for(app, &query(app)).iter().map(|&i| NAV[i].id).collect::<Vec<_>>(),
+        "editing": s.edit.as_ref().map(|e| match e { Edit::Text(b) => format!("text {b}"), Edit::Menu(_, i) => format!("menu {i}") }),
+        // Pages the filter's words point to (Enter opens the first when no row matches).
+        "pages": page_hits(&query(app)).iter().map(|&i| NAV[i].id).collect::<Vec<_>>(),
         "keys": crate::setup_keys::state(app),
         "lists": crate::setup_lists::state(app),
-        "anim": crate::setup_anim::state(app),
         "wm": crate::setup_wm::state(app),
         "desktop": crate::setup_desktop::state(app),
         "idle": crate::setup_idle::state(app),
@@ -2942,18 +1927,21 @@ pub fn state(app: &App) -> Json {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
-    fn hypr_only_pages_exist_and_luneo_pages_are_not_listed() {
-        for id in HYPR_ONLY {
+    fn nav_ids_unique_and_named_pages_exist() {
+        for (i, n) in NAV.iter().enumerate() {
+            assert!(!NAV[..i].iter().any(|m| m.id == n.id), "{}", n.id);
+        }
+        for (id, _) in PAGE_WORDS {
             assert!(NAV.iter().any(|n| n.id == id), "{id}");
         }
-        // Pages that work on luneo-wm must stay out of the list.
-        for id in ["effects", "desktop", "keyboard", "keys", "wmlook", "wmrules", "wminput", "idle", "power", "autostart", "env"] {
-            assert!(!HYPR_ONLY.contains(&id), "{id}");
+        // panel.show's default page and the welcome toast's pages.
+        for id in ["desktop", "system"] {
+            assert!(has_page(id), "{id}");
         }
     }
-
-    use super::*;
 
     #[test]
     fn page_words() {
@@ -2963,27 +1951,5 @@ mod tests {
         assert_eq!(ids("fingerpr"), ["fingerprint"]);
         assert!(ids("lid").contains(&"desktop"));
         assert!(ids("").is_empty());
-    }
-
-    #[test]
-    fn colours_round_trip() {
-        let (s, a) = parse_colours("ffe68e0d 66777700 45deg");
-        assert_eq!(s, vec![[0xe6, 0x8e, 0x0d, 0xff], [0x77, 0x77, 0x00, 0x66]]);
-        assert_eq!(a, 45);
-        assert_eq!(colour_toml(&s[..1], 0, true), json!("rgba(e68e0dff)"));
-        assert_eq!(colour_toml(&s, 45, true), json!({ "colors": ["rgba(e68e0dff)", "rgba(77770066)"], "angle": 45 }));
-    }
-
-    #[test]
-    fn gaps_values() {
-        assert_eq!(gaps_toml(&[5, 5, 5, 5]).unwrap(), json!(5));
-        assert_eq!(gaps_toml(&[1, 2, 3, 4]).unwrap(), json!({ "top": 1, "right": 2, "bottom": 3, "left": 4 }));
-        assert!(gaps_toml(&[1, 2]).is_err());
-    }
-
-    #[test]
-    fn labels() {
-        assert_eq!(humanize("col.active_border"), "Active border colour");
-        assert_eq!(humanize("gaps_in"), "Gaps in");
     }
 }

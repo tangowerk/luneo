@@ -1,6 +1,6 @@
 //! luneo's own behaviour settings (M12f, SPEC 2026-12-05), split by topic since 2026-12-11 into
-//! the pages in [`PAGES`]: Desktop (which monitor shows which workspace, hot corners, panel,
-//! zoom), Effects, Power & lid, Agents, Programs & drives. Written through `config.set` /
+//! the pages in [`PAGES`]: Desktop (islands, hot corners, panel, zoom), Effects, Power & lid,
+//! Agents, Programs & drives. Written through `config.set` /
 //! `config.unset` (journalled).
 
 use serde_json::{Value as Json, json};
@@ -9,19 +9,12 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 use crate::app::{App, KeyIn};
 use crate::config::DesktopCfg;
 use crate::panel::{Hit, Hits};
-use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, num_font, selection, ui, upper};
+use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, selection, ui, upper};
 use crate::theme::Theme;
-use crate::wsmap::COUNT;
 use luneo_render::Canvas;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Row {
-    /// `[desktop] workspace_mode`: per monitor or shared.
-    WsMode,
-    /// `[desktop] monitor_workspaces`: own workspaces per monitor (per-monitor mode).
-    WsSlots,
-    /// Shared mode: monitor index in `wsmap::monitors`.
-    Grid(usize),
     LidDocked,
     LidAlone,
     ZoomStep,
@@ -43,13 +36,11 @@ enum Row {
     CornerDelay,
     /// `[corners] fullscreen`.
     CornerFull,
-    /// Hyprland's layer animation on luneo's surfaces (the default layer rule "luneo" off = on).
-    HyprAnim,
     /// `theme.overrides.motion_ms`: luneo's own fade (None = the theme's).
     Fade,
     /// `[panel] dim_pct`: darkening behind the open panel.
     Dim,
-    /// `[theme] blur`: Hyprland blurs what lies behind luneo's surfaces (auto: Glass only).
+    /// `[theme] blur`: blur behind luneo's surfaces (auto: Glass only).
     Blur,
     /// `[panel] shared`: other windows stay usable while the panel is open.
     PanelShared,
@@ -58,21 +49,6 @@ enum Row {
     PanelViz,
     Islands,
     IslandSky,
-    /// `[focus]`: 0 gray, 1 dark, 2 flash, 3 flash_pct, 4 flash_ms (B-099).
-    Focus(usize),
-}
-
-const FOCUS_KEYS: [&str; 5] = ["gray", "dark", "flash", "flash_pct", "flash_ms"];
-const FOCUS_STEPS: [&[u32]; 5] = [&[0, 25, 50, 75, 100], &[0, 10, 20, 30, 50], &[], &[10, 20, 30, 50], &[60, 100, 150, 250]];
-
-fn focus_val(c: &crate::config::FocusCfg, i: usize) -> u32 {
-    match i {
-        0 => c.gray as u32,
-        1 => c.dark as u32,
-        2 => c.flash as u32,
-        3 => c.flash_pct as u32,
-        _ => c.flash_ms,
-    }
 }
 
 const DIMS: [u8; 6] = [0, 20, 30, 40, 50, 60];
@@ -82,22 +58,6 @@ const FADES: [Option<u32>; 6] = [None, Some(1), Some(60), Some(120), Some(200), 
 
 fn fade_val(app: &App) -> Option<u32> {
     app.core.config.theme.overrides.get("motion_ms").and_then(|v| v.as_integer().or_else(|| v.as_float().map(|f| f as i64))).map(|n| n.max(1) as u32)
-}
-
-/// Whether Hyprland animates luneo's surfaces: the user switched the "luneo" layer rule off.
-fn hypr_anim(app: &App) -> bool {
-    app.core.config.hypr.get("layer_rule").and_then(|v| v.as_array()).is_some_and(|a| {
-        a.iter().any(|e| e.get("name").and_then(|n| n.as_str()) == Some("luneo") && e.get("enabled").and_then(|b| b.as_bool()) == Some(false))
-    })
-}
-
-fn set_hypr_anim(app: &mut App, on: bool) {
-    let entry = if on { json!({ "name": "luneo", "enabled": false }) } else { Json::Null };
-    let c = luneo_proto::Call { name: "hypr.entries".into(), params: json!({ "section": "layer_rule", "changes": [{ "key": "luneo", "entry": entry }] }) };
-    match crate::actions::run(app, c, false, true, true) {
-        Ok(_) => note(app, if on { "Hyprland animates luneo's surfaces again" } else { "only luneo's own fade" }, false),
-        Err(e) => note(app, &e.message, true),
-    }
 }
 
 const CORNER_KEYS: [&str; 4] = ["top_left", "top_right", "bottom_left", "bottom_right"];
@@ -153,14 +113,11 @@ const ZOOM_STEPS: [f64; 3] = [0.5, 1.0, 2.0];
 #[derive(Default)]
 pub struct Page {
     sel: usize,
-    /// Grid column (workspace index 0…9).
-    col: usize,
 }
 
 impl Page {
     pub fn reset_view(&mut self) {
         self.sel = 0;
-        self.col = 0;
     }
 }
 
@@ -179,21 +136,11 @@ fn rows_of(app: &App, page: &str) -> Vec<Row> {
             if app.core.config.desktop.islands {
                 r.push(Row::IslandSky);
             }
-            // On luneo-wm islands replace workspaces: no workspace rows.
-            if !crate::wmc::on(app) {
-                r.push(Row::WsMode);
-                if crate::wsmap::per_monitor(app) {
-                    r.push(Row::WsSlots);
-                } else {
-                    r.extend((0..crate::wsmap::monitors(app).len()).map(Row::Grid));
-                }
-            }
             r.extend([Row::Corner(0), Row::Corner(1), Row::Corner(2), Row::Corner(3), Row::CornerDelay, Row::CornerFull, Row::PanelShared, Row::PanelPreviews, Row::PanelViz, Row::ZoomStep]);
             r
         }
-        // Layer animation and the focus effects go through Hyprland (layer rules, window shader).
-        "effects" if crate::wmc::on(app) => vec![Row::Fade, Row::Dim, Row::Blur],
-        "effects" => vec![Row::Fade, Row::Dim, Row::HyprAnim, Row::Blur, Row::Focus(0), Row::Focus(1), Row::Focus(2), Row::Focus(3), Row::Focus(4)],
+        // The focus effects come back with their luneo-wm port (B-152).
+        "effects" => vec![Row::Fade, Row::Dim, Row::Blur],
         "power" => vec![Row::LidDocked, Row::LidAlone, Row::Power(0), Row::Power(1)],
         "agents" => vec![Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::Agent(3), Row::ClaudeLimits],
         "session" => vec![Row::Crash, Row::Automount, Row::AppScopes],
@@ -208,9 +155,6 @@ fn cfg(app: &App) -> &DesktopCfg {
 fn changed(app: &App, r: Row) -> bool {
     let (c, d) = (cfg(app), DesktopCfg::default());
     match r {
-        Row::WsMode => c.workspace_mode != d.workspace_mode,
-        Row::WsSlots => c.monitor_workspaces != d.monitor_workspaces,
-        Row::Grid(_) => !c.workspaces.is_empty(),
         Row::LidDocked => c.lid_docked != d.lid_docked,
         Row::LidAlone => c.lid_alone != d.lid_alone,
         Row::ZoomStep => (c.zoom_step - d.zoom_step).abs() > 1e-6,
@@ -228,22 +172,17 @@ fn changed(app: &App, r: Row) -> bool {
         Row::Corner(i) => app.core.config.corners.get(i) != crate::config::CornersCfg::default().get(i),
         Row::CornerDelay => app.core.config.corners.delay_ms != crate::config::CornersCfg::default().delay_ms,
         Row::CornerFull => app.core.config.corners.fullscreen != crate::config::CornersCfg::default().fullscreen,
-        Row::HyprAnim => hypr_anim(app),
         Row::Blur => app.core.config.theme.blur != crate::config::ThemeCfg::default().blur,
         Row::Fade => fade_val(app).is_some(),
         Row::Dim => app.core.config.panel.dim_pct != crate::config::PanelCfg::default().dim_pct,
-        Row::Focus(i) => focus_val(&app.core.config.focus, i) != focus_val(&Default::default(), i),
     }
 }
 
 /// Navigation counts: (settings changed, settings).
 /// Label and short description of a row, as painted (search over all settings).
-fn texts(app: &App, r: Row) -> (String, &'static str) {
+fn texts(r: Row) -> (String, &'static str) {
     let s = |l: &str, w: &'static str| (l.to_string(), w);
     match r {
-        Row::WsMode => s("Workspaces", "with more than one monitor"),
-        Row::WsSlots => s("Own workspaces per monitor", "the keys after them: an unplugged monitor's"),
-        Row::Grid(mi) => (crate::wsmap::monitors(app).get(mi).map(|m| m.name.clone()).unwrap_or_default(), "which workspaces it shows"),
         Row::LidDocked => s("Lid closed, with an external monitor", "e.g. at the desk"),
         Row::LidAlone => s("Lid closed, laptop alone", "e.g. on the go"),
         Row::ZoomStep => s("Zoom step", "how much one press zooms in or out"),
@@ -253,10 +192,9 @@ fn texts(app: &App, r: Row) -> (String, &'static str) {
         Row::CornerDelay => s("Hot corners: wait before opening", "how long the pointer rests in the corner"),
         Row::CornerFull => s("Hot corners also over fullscreen windows", "games and videos in fullscreen"),
         Row::Fade => s("Fade in and out", "toasts and the OSD"),
-        Row::Focus(i) => s(FOCUS_TEXTS[i].0, FOCUS_TEXTS[i].1),
         Row::Dim => s("Darken behind the panel", "the desktop around the open panel"),
         Row::Blur => s("Blur behind panel, toasts, OSD", "what lies behind them, for translucent themes"),
-        Row::HyprAnim => s("Hyprland animation on top", "Hyprland's layer animation for luneo's surfaces too"),
+
         Row::Automount => s("Mount USB sticks and SD cards", "when one is plugged in"),
         Row::AppScopes => s("Each app in its own scope", "memory per app is visible; when memory runs out, only that app is stopped"),
         Row::PanelShared => s("Keep other windows usable", "a click beside the open panel focuses that window"),
@@ -276,21 +214,13 @@ const AGENT_TEXTS: [(&str, &str); 4] = [
     ("Show where an agent works", "the pointer glides to its target with the agent's name; typing frames the window"),
 ];
 
-const FOCUS_TEXTS: [(&str, &str); 5] = [
-    ("Inactive windows grey", "windows without the focus lose colour"),
-    ("Inactive windows darker", "how much darker they get"),
-    ("Flash on focus", "the window that gets the focus lights up briefly"),
-    ("Flash brightness", "how bright the flash is"),
-    ("Flash length", "how long it stays before it fades"),
-];
-
 /// Setup search: the rows of `page`.
 pub fn search(app: &App, page: &str) -> Vec<crate::setup::SearchRow> {
     rows_of(app, page)
         .into_iter()
         .enumerate()
         .map(|(row, r)| {
-            let (label, what) = texts(app, r);
+            let (label, what) = texts(r);
             crate::setup::SearchRow { row, label, what: what.to_string() }
         })
         .collect()
@@ -306,10 +236,7 @@ pub fn select(app: &mut App, i: usize) {
 
 pub fn counts(app: &App, page: &str) -> (usize, usize) {
     let r = rows_of(app, page);
-    let grid = r.iter().any(|x| matches!(x, Row::Grid(_)));
-    let others: Vec<Row> = r.into_iter().filter(|x| !matches!(x, Row::Grid(_))).collect();
-    let n = others.iter().filter(|x| changed(app, **x)).count() + usize::from(grid && !cfg(app).workspaces.is_empty());
-    (n, others.len() + usize::from(grid))
+    (r.iter().filter(|x| changed(app, **x)).count(), r.len())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -330,47 +257,6 @@ fn set_field(app: &mut App, field: &str, value: Json, default: Json) {
     set(app, &format!("desktop.{field}"), (value != default).then_some(value));
 }
 
-/// The monitor key written to the configuration: `desc:<description>`, else the connector.
-fn monitor_key(m: &crate::wintypes::Monitor) -> String {
-    if m.description.trim().is_empty() { m.name.clone() } else { format!("desc:{}", m.description.trim()) }
-}
-
-/// Gives workspace `ws` (1…10) to monitor `mi`: writes the full split for the connected monitors,
-/// keeping entries of monitors that aren't connected (without `ws`).
-fn assign(app: &mut App, mi: usize, ws: i64) {
-    let (mons, own, explicit) = crate::wsmap::current(app);
-    let Some(m) = mons.get(mi) else { return };
-    if own[ws as usize - 1] == Some(mi) {
-        note(app, &format!("{} already shows workspace {}", m.name, key_of(ws)), false);
-        return;
-    }
-    let mut list: Vec<(String, Vec<i64>)> = Vec::new();
-    for (i, mon) in mons.iter().enumerate() {
-        let ids = (0..COUNT).filter(|w| own[*w] == Some(i)).map(|w| w as i64 + 1).filter(|w| *w != ws).collect();
-        list.push((monitor_key(mon), ids));
-    }
-    if explicit {
-        for a in &cfg(app).workspaces {
-            let connected = mons.iter().any(|m| crate::monitors::rule_matches(&a.monitor, &m.name, &m.description));
-            if !connected {
-                list.push((a.monitor.clone(), a.workspaces.iter().copied().filter(|w| *w != ws).collect()));
-            }
-        }
-    }
-    if let Some(e) = list.get_mut(mi) {
-        e.1.push(ws);
-        e.1.sort_unstable();
-    }
-    let v: Vec<Json> = list.into_iter().map(|(m, w)| json!({ "monitor": m, "workspaces": w })).collect();
-    let name = m.name.clone();
-    set(app, "desktop.workspaces", Some(Json::Array(v)));
-    note(app, &format!("workspace {} → {name}", key_of(ws)), false);
-}
-
-fn key_of(ws: i64) -> String {
-    if ws == 10 { "0".into() } else { ws.to_string() }
-}
-
 const BLURS: [&str; 3] = ["auto", "on", "off"];
 
 fn cycle<T: PartialEq + Copy>(list: &[T], cur: T, d: i64) -> T {
@@ -385,16 +271,6 @@ fn closest(list: &[f64], v: f64) -> f64 {
 fn change(app: &mut App, r: Row, d: i64) {
     let (c, def) = (cfg(app).clone(), DesktopCfg::default());
     match r {
-        Row::WsMode => {
-            let v = if crate::wsmap::per_monitor(app) { "shared" } else { "monitor" };
-            set_field(app, "workspace_mode", json!(v), json!(def.workspace_mode));
-        }
-        Row::WsSlots => {
-            // Round like the other choosers (a click or Enter only steps up).
-            let v = (c.monitor_workspaces.clamp(1, COUNT as u8) as i64 - 1 + d).rem_euclid(COUNT as i64) + 1;
-            set_field(app, "monitor_workspaces", json!(v), json!(def.monitor_workspaces));
-        }
-        Row::Grid(mi) => assign(app, mi, app.ui.setup.desktop.col as i64 + 1),
         Row::LidDocked => set_field(app, "lid_docked", json!(cycle(&LID_DOCKED, c.lid_docked.as_str(), d)), json!(def.lid_docked)),
         Row::LidAlone => set_field(app, "lid_alone", json!(cycle(&LID_ALONE, c.lid_alone.as_str(), d)), json!(def.lid_alone)),
         Row::ZoomStep => {
@@ -463,7 +339,6 @@ fn change(app: &mut App, r: Row, d: i64) {
             let v = !app.core.config.corners.fullscreen;
             set(app, "corners.fullscreen", (v != crate::config::CornersCfg::default().fullscreen).then_some(json!(v)));
         }
-        Row::HyprAnim => set_hypr_anim(app, !hypr_anim(app)),
         Row::Blur => {
             let cur = BLURS.iter().copied().find(|b| *b == app.core.config.theme.blur).unwrap_or("auto");
             let v = cycle(&BLURS, cur, d);
@@ -473,19 +348,7 @@ fn change(app: &mut App, r: Row, d: i64) {
             let v = cycle(&FADES, FADES.iter().copied().find(|f| *f == fade_val(app)).unwrap_or(None), d);
             set(app, "theme.overrides.motion_ms", v.map(|n| json!(n)));
         }
-        Row::Focus(i) => {
-            let cur = focus_val(&app.core.config.focus, i);
-            let def = focus_val(&Default::default(), i);
-            let v = if i == 2 {
-                json!(cur == 0)
-            } else {
-                let steps = FOCUS_STEPS[i];
-                let near = *steps.iter().min_by_key(|x| x.abs_diff(cur)).unwrap_or(&steps[0]);
-                json!(cycle(steps, near, d))
-            };
-            let same = if i == 2 { v == json!(def == 1) } else { v == json!(def) };
-            set(app, &format!("focus.{}", FOCUS_KEYS[i]), (!same).then_some(v));
-        }
+
         Row::Dim => {
             let cur = app.core.config.panel.dim_pct;
             let near = *DIMS.iter().min_by_key(|x| x.abs_diff(cur)).unwrap_or(&40);
@@ -510,9 +373,6 @@ fn reset(app: &mut App, r: Row) {
         return;
     }
     let key = match r {
-        Row::WsMode => "workspace_mode",
-        Row::WsSlots => "monitor_workspaces",
-        Row::Grid(_) => "workspaces",
         Row::LidDocked => "lid_docked",
         Row::LidAlone => "lid_alone",
         Row::ZoomStep => "zoom_step",
@@ -575,15 +435,6 @@ fn reset(app: &mut App, r: Row) {
             note(app, "back to luneo's default", false);
             return;
         }
-        Row::HyprAnim => {
-            set_hypr_anim(app, false);
-            return;
-        }
-        Row::Focus(i) => {
-            set(app, &format!("focus.{}", FOCUS_KEYS[i]), None);
-            note(app, "back to luneo's default", false);
-            return;
-        }
         Row::Dim => {
             set(app, "panel.dim_pct", None);
             note(app, "back to luneo's default", false);
@@ -606,7 +457,7 @@ fn reset(app: &mut App, r: Row) {
         }
     };
     set(app, &format!("desktop.{key}"), None);
-    note(app, if key == "workspaces" { "workspaces: split evenly again" } else { "back to luneo's default" }, false);
+    note(app, "back to luneo's default", false);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -617,38 +468,23 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
     let n = list.len();
     let sel = app.ui.setup.desktop.sel.min(n.saturating_sub(1));
     let Some(&r) = list.get(sel) else { return false };
-    let grid = matches!(r, Row::Grid(_));
     let p = &mut app.ui.setup.desktop;
     match k.sym {
         Keysym::Down => p.sel = (sel + 1).min(n - 1),
         Keysym::Up => p.sel = sel.saturating_sub(1),
-        Keysym::Right if grid => p.col = (p.col + 1).min(COUNT - 1),
-        Keysym::Right => change(app, r, 1),
-        Keysym::space | Keysym::Return | Keysym::KP_Enter => change(app, r, 1),
+        Keysym::Right | Keysym::space | Keysym::Return | Keysym::KP_Enter => change(app, r, 1),
         Keysym::Delete => reset(app, r),
-        _ => {
-            // Digits jump to a workspace column (0 = workspace 10).
-            let digit = k.text.as_deref().and_then(|t| t.chars().next()).and_then(|c| c.to_digit(10));
-            match digit {
-                Some(dg) if grid => p.col = if dg == 0 { COUNT - 1 } else { dg as usize - 1 },
-                _ => return false,
-            }
-        }
+        _ => return false,
     }
     true
 }
 
-/// ← on the page: a step back on choosers and in the grid; false (to the navigation) at the
-/// grid's first column and on toggles.
+/// ← on the page: a step back on choosers; false (to the navigation) on toggles.
 pub fn left(app: &mut App) -> bool {
     let list = rows(app);
     let Some(&r) = list.get(app.ui.setup.desktop.sel) else { return false };
     match r {
-        Row::Grid(_) if app.ui.setup.desktop.col > 0 => {
-            app.ui.setup.desktop.col -= 1;
-            true
-        }
-        Row::Grid(_) | Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::PanelViz | Row::Islands | Row::IslandSky | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull | Row::HyprAnim | Row::Focus(2) => false,
+        Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::PanelViz | Row::Islands | Row::IslandSky | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull => false,
         _ => {
             change(app, r, -1);
             true
@@ -656,28 +492,13 @@ pub fn left(app: &mut App) -> bool {
     }
 }
 
-/// Grid cell clicks: Hit::SetupField(row * 16 + column).
-const CELL: usize = 16;
-
 pub fn click(app: &mut App, hit: &Hit) {
-    match *hit {
-        Hit::SetupRow(r) => {
-            let again = app.ui.setup.desktop.sel == r;
-            app.ui.setup.desktop.sel = r;
-            let list = rows(app);
-            if again && let Some(&row) = list.get(r) && !matches!(row, Row::Grid(_)) {
-                change(app, row, 1);
-            }
+    if let Hit::SetupRow(r) = *hit {
+        let again = app.ui.setup.desktop.sel == r;
+        app.ui.setup.desktop.sel = r;
+        if again && let Some(&row) = rows(app).get(r) {
+            change(app, row, 1);
         }
-        Hit::SetupField(i) => {
-            let (r, col) = (i / CELL, i % CELL);
-            app.ui.setup.desktop.sel = r;
-            app.ui.setup.desktop.col = col.min(COUNT - 1);
-            if let Some(&Row::Grid(mi)) = rows(app).get(r) {
-                assign(app, mi, col as i64 + 1);
-            }
-        }
-        _ => {}
     }
 }
 
@@ -689,45 +510,24 @@ pub fn scroll(app: &mut App, delta: i64) {
 
 pub fn hint(app: &App) -> &'static str {
     match rows(app).get(app.ui.setup.desktop.sel) {
-        Some(Row::Grid(_)) => "←→ workspace (or type 1…0) · space give it to this monitor · del split evenly · tab sections",
-        Some(Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::PanelViz | Row::Islands | Row::IslandSky | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull | Row::HyprAnim | Row::Focus(2)) => "space on/off · del default · tab sections",
+        Some(Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::PanelViz | Row::Islands | Row::IslandSky | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull) => "space on/off · del default · tab sections",
         _ => "←→ change · del default · tab sections · esc back",
     }
 }
 
 pub fn state(app: &App) -> Json {
-    let (mons, own, explicit) = crate::wsmap::current(app);
-    let split: Vec<Json> = mons
-        .iter()
-        .enumerate()
-        .map(|(i, m)| {
-            let ids: Vec<i64> = (0..COUNT).filter(|w| own[*w] == Some(i)).map(|w| w as i64 + 1).collect();
-            json!({ "monitor": m.name, "workspaces": crate::wsmap::label(&ids) })
-        })
-        .collect();
     let p = &app.ui.setup.desktop;
-    let bases: Vec<Json> = crate::wsmap::bases(app).into_iter().map(|(m, b)| json!({ "monitor": m, "ids": format!("{}–{}", b + 1, b + 10) })).collect();
-    json!({
-        "mode": cfg(app).workspace_mode,
-        "monitor_workspaces": cfg(app).monitor_workspaces,
-        "blocks": bases,
-        "selected": rows(app).get(p.sel).map(|r| format!("{r:?}")),
-        "column": p.col + 1,
-        "split": split,
-        "explicit": explicit,
-    })
+    json!({ "selected": rows(app).get(p.sel).map(|r| format!("{r:?}")) })
 }
 
 /// `which`: "" the first row, "-end" the last (page scrolled down), "-effects" the Effects rows.
 pub fn snapshot_state(app: &mut App, which: &str) {
     let list = rows(app);
     app.ui.setup.desktop.sel = match which {
-        "-end" => list.len() - 1,
-        "-effects" => list.iter().position(|r| *r == Row::Focus(4)).unwrap_or(0),
+        "-end" | "-effects" => list.len() - 1,
         "-power" | "-agents" => 1,
         _ => 0,
     };
-    app.ui.setup.desktop.col = 2;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -745,27 +545,18 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let p = &app.ui.setup.desktop;
     let list = rows(app);
     let sel = p.sel.min(list.len().saturating_sub(1));
-    let (mons, own, explicit) = crate::wsmap::current(app);
     let c_ = cfg(app);
     let lf = ui(t, t.fs_label, false);
     let sf = ui(t, t.fs_small, false);
     let bf = ui(t, t.fs_body, false);
-    let nf = num_font(t, t.fs_body);
     let vx = lx + 36.0 + 300.0;
     let row_h = ROW_H + 24.0;
     let head_of = |r: &Row| match r {
-        Row::WsMode => Some("Workspaces · Super+1…0"),
-        Row::Grid(0) => Some(if explicit {
-            "Which monitor shows which · your split"
-        } else {
-            "Which monitor shows which · split evenly left to right (automatic)"
-        }),
         Row::LidDocked => Some("Lid"),
         Row::ZoomStep => Some("Zoom · Super+Ctrl and the keys right of 0"),
         Row::Corner(0) => Some("Hot corners · push the pointer into a screen corner"),
         Row::PanelShared => Some("Panel"),
         Row::Fade => Some("luneo's surfaces · panel, toasts, OSD"),
-        Row::Focus(0) => Some("Window focus · the active window and the others"),
         Row::Agent(0) => Some("Agents · Claude Code sessions (panel, right column)"),
         Row::Power(0) => Some("Power profile · set when the power source changes"),
         Row::Crash => Some("Crashes"),
@@ -805,7 +596,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             selection(c, t, lx, ry, lw, row_h);
         }
         hits.push(lx, ry, lw, row_h, Hit::SetupRow(i));
-        if changed(app, *r) && !matches!(r, Row::Grid(_)) {
+        if changed(app, *r) {
             c.rrect(lx + 20.0, ly - 3.0, 6.0, 6.0, 3.0, t.accent);
         }
         let label_f = ui(t, t.fs_body, is_sel);
@@ -820,49 +611,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             c.text(vx, dy, s, sf, t.faint);
         };
         match *r {
-            Row::WsMode => {
-                let per = crate::wsmap::per_monitor(app);
-                c.text(lx + 36.0, ly, "Workspaces", label_f, t.text);
-                what(c, "with more than one monitor");
-                chooser(c, if per { "Each monitor its own" } else { "Shared across monitors" });
-                meaning(c, if per { "Super+N: the focused monitor's own" } else { "ten workspaces split across them" });
-            }
-            Row::WsSlots => {
-                let n = c_.monitor_workspaces.clamp(1, COUNT as u8);
-                c.text(lx + 36.0, ly, "Own workspaces per monitor", label_f, t.text);
-                what(c, "the keys after them: an unplugged monitor's");
-                chooser(c, &if n == 1 { "1".to_string() } else { format!("1–{}", if n == 10 { "0".into() } else { n.to_string() }) });
-                let k = |n: u8| if n == 10 { "0".to_string() } else { n.to_string() };
-                meaning(c, &format!("Super+1…{} on every monitor", k(n)));
-            }
-            Row::Grid(mi) => {
-                let m = &mons[mi];
-                c.text(lx + 36.0, ly, &m.name, label_f, t.text);
-                let d = fit(c, &m.description, sf, 280.0);
-                what(c, &d);
-                let (cw, ch, gap) = (40.0, 30.0, 6.0);
-                for (w, owner) in own.iter().enumerate() {
-                    let x = vx + w as f32 * (cw + gap);
-                    let mine = *owner == Some(mi);
-                    let cursor = is_sel && p.col == w;
-                    if mine {
-                        c.rrect(x, cy - ch / 2.0, cw, ch, t.radius.min(6.0), t.accent);
-                    } else {
-                        c.border(x, cy - ch / 2.0, cw, ch, t.radius.min(6.0), 1.0, t.line);
-                    }
-                    if cursor {
-                        c.border(x - 3.0, cy - ch / 2.0 - 3.0, cw + 6.0, ch + 6.0, t.radius.min(8.0), 2.0, t.text);
-                    }
-                    let s = key_of(w as i64 + 1);
-                    let tw = c.measure(&s, nf);
-                    c.text(x + (cw - tw) / 2.0, cy, &s, nf, if mine { t.on_accent } else { t.faint });
-                    hits.push(x, cy - ch / 2.0, cw, ch, Hit::SetupField(i * CELL + w));
-                }
-                let ids: Vec<i64> = (0..COUNT).filter(|w| own[*w] == Some(mi)).map(|w| w as i64 + 1).collect();
-                let s = if ids.is_empty() { "none".to_string() } else { crate::wsmap::label(&ids) };
-                let gx = vx + COUNT as f32 * (cw + gap) + 16.0;
-                c.text(gx, cy, &s, num_font(t, t.fs_small), t.muted);
-            }
             Row::LidDocked => {
                 c.text(lx + 36.0, ly, "Closed, with an external monitor", label_f, t.text);
                 what(c, "e.g. at the desk");
@@ -946,31 +694,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                     Some(_) => "the same for every theme".to_string(),
                 });
             }
-            Row::Focus(i) => {
-                let f = &app.core.config.focus;
-                let v = focus_val(f, i);
-                let (l, w) = FOCUS_TEXTS[i];
-                c.text(lx + 36.0, ly, l, label_f, t.text);
-                what(c, w);
-                if i == 2 {
-                    toggle(c, t, vx, ly, f.flash);
-                } else {
-                    chooser(c, &match i {
-                        4 => format!("{v} ms"),
-                        _ if v == 0 => "off".to_string(),
-                        _ => format!("{v} %"),
-                    });
-                    meaning(c, match i {
-                        0 if v == 0 => "colours as they are",
-                        0 if v == 100 => "black and white; Hyprland fades it with the dim animation",
-                        0 => "paler; Hyprland fades it with the dim animation",
-                        1 if v == 0 => "as bright as the active one",
-                        1 => "Hyprland fades it with the dim animation",
-                        3 => "a light veil over the window",
-                        _ => "Hyprland fades it in and out (Setup → Animations, layers)",
-                    });
-                }
-            }
             Row::Dim => {
                 let v = app.core.config.panel.dim_pct;
                 c.text(lx + 36.0, ly, "Darken behind the panel", label_f, t.text);
@@ -983,7 +706,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                     } else if v == 0 {
                         "the desktop stays as it is"
                     } else {
-                        if crate::wmc::on(app) { "it fades in and out" } else { "Hyprland fades it in and out (speed: Setup → Animations)" }
+                        "it fades in and out"
                     },
                 );
             }
@@ -1002,11 +725,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                     _ => if crate::hyprconf::blur_on(app) { "on: the theme is translucent (Glass)" } else { "off: the theme is opaque" },
                 });
             }
-            Row::HyprAnim => {
-                c.text(lx + 36.0, ly, "Hyprland animation on top", label_f, t.text);
-                what(c, "Hyprland's layer animation (Setup → Animations) for luneo's surfaces too");
-                toggle(c, t, vx, ly, hypr_anim(app));
-            }
+
             Row::Automount => {
                 c.text(lx + 36.0, ly, "Mount USB sticks and SD cards", label_f, t.text);
                 what(c, "when one is plugged in; a toast opens it, \"Eject …\" in the search removes it");
@@ -1066,10 +785,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let dy = y + h - DETAIL_H;
     c.rect(lx, dy, lw, t.border.max(1.0), t.line);
     let (l1, l2) = match list.get(sel) {
-        Some(Row::Grid(_)) => (
-            "Super+1…0 opens a workspace on its monitor. Unplugged monitors lend theirs out until they return.",
-            if explicit { "Space gives the marked workspace to this monitor · del: split evenly again" } else { "Space gives the marked workspace to this monitor (saves the split for these monitors)" },
-        ),
         Some(Row::LidDocked | Row::LidAlone) => ("What closing the laptop lid does.", "←→ choose · del: luneo's default"),
         Some(Row::ZoomStep) => ("Magnifies the screen around the pointer.", "←→ choose · del: luneo's default"),
         Some(Row::Automount) => (
@@ -1092,10 +807,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             "Only real screen corners count: corners on an edge shared with another monitor stay off.",
             "←→ choose · del: luneo's default",
         ),
-        Some(Row::Focus(_)) => (
-            "Grey and darker have no effect in the luneo session yet; the flash works.",
-            "←→ choose · space on/off · del: luneo's default",
-        ),
+
         Some(Row::PanelPreviews) => (
             "On: the dashboard shows each window as a small picture (taken when the panel opens). Off: icon and title per window, all workspaces in a few lines.",
             "space on/off · del: luneo's default (off)",
@@ -1116,22 +828,12 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             "On: no darkening, the panel lets go of the keyboard when you click a window. Off: the panel holds the keyboard and a click beside it closes it.",
             "space on/off · del: luneo's default (on)",
         ),
-        Some(Row::Blur) => (
-            if crate::wmc::on(app) {
-                "Costs about 1 % GPU with a still picture behind, more with video."
-            } else {
-                "Windows themselves stay unblurred unless your Hyprland blur is on. Costs about 1 % GPU with a still picture behind, more with video."
-            },
-            "←→ choose · del: luneo's default (auto)",
+        Some(Row::Blur) => ("Costs about 1 % GPU with a still picture behind, more with video.", "←→ choose · del: luneo's default (auto)"),
+        Some(Row::Fade | Row::Dim) => (
+            "The panel itself appears at once; only the darkening behind it fades.",
+            "←→ choose · del: luneo's default",
         ),
-        Some(Row::Fade | Row::Dim | Row::HyprAnim) => (
-            if crate::wmc::on(app) {
-                "The panel itself appears at once; only the darkening behind it fades."
-            } else {
-                "The panel itself appears at once; only the darkening behind it fades (by Hyprland, in step with the display)."
-            },
-            "←→ choose · space on/off · del: luneo's default",
-        ),
+
         Some(Row::ClaudeLimits) => (
             "Puts luneo's command into Claude Code's settings (statusLine); your own status line keeps showing.",
             "space on/off · del: off (Claude Code's settings as before)",

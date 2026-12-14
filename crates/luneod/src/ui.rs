@@ -648,7 +648,7 @@ pub fn feed_hit(app: &mut App, h: Hit) {
             run_menu(app);
         }
         Hit::Workspace(_) | Hit::OvWin(_) | Hit::OvMin(_) | Hit::Agent(_) | Hit::AgentBtn(..) | Hit::Open | Hit::Search | Hit::Mic | Hit::Row(_) | Hit::AiLine(_) | Hit::CapBar(_) | Hit::Preview | Hit::Quick(_) | Hit::QuickMenu(_) | Hit::Level(..) => {}
-        Hit::SetupNav(_) | Hit::SetupRow(_) | Hit::SetupBar(..) | Hit::SetupToggle(_) | Hit::SetupMenu(_) | Hit::SetupMon(_) | Hit::SetupField(_) => {}
+        Hit::SetupNav(_) | Hit::SetupRow(_) | Hit::SetupToggle(_) | Hit::SetupMenu(_) | Hit::SetupMon(_) | Hit::SetupField(_) => {}
         Hit::ChatRow(..) | Hit::ChatInput | Hit::ChatVoice | Hit::ChatSuggest | Hit::ChatMedia(_) | Hit::ChatMsg(_) | Hit::ChatAttach(_) => crate::chats::click(app, &h),
         Hit::ViewerClose | Hit::ViewerPrev | Hit::ViewerNext | Hit::ViewerPlay | Hit::ViewerSeek => crate::chatview::click(app, &h),
         Hit::KeepYes | Hit::KeepRevert | Hit::PairYes | Hit::PairNo | Hit::IsleNote(..) | Hit::IsleNoteAdd(_) => {}

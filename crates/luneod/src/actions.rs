@@ -1367,10 +1367,10 @@ struct PanelParams {
     /// (key binds), setup, bluetooth, audio (outputs, inputs, apps with volume), network
     /// (Wi-Fi, wired, VPN) or music (YouTube search and player; the query searches).
     mode: Option<String>,
-    /// Setup page to open (mode setup, panel.show only; default windows), by topic: Look windows,
-    /// effects, animations, cursor; Windows layouts, focus, rules; Desktop desktop, workspaces,
-    /// monitors; Input input, gestures, keys; Power idle, power, battery; Assistants ai, agents,
-    /// dictation, whatsapp; System session, autostart, env, fingerprint, system. A query searches
+    /// Setup page to open (mode setup, panel.show only; default desktop), by topic: Look effects;
+    /// Desktop desktop, monitors; Input keyboard, keys; luneo-wm wmlook, wmrules, wminput; Power
+    /// idle, power, battery; Assistants ai, agents, dictation, whatsapp; System apps, time, session,
+    /// autostart, env, fingerprint, updates, system. A query searches
     /// every setting (the rows of luneo's own pages too: Enter opens the page on that row).
     page: Option<String>,
     /// Text put into the search (panel.show only), e.g. `< make it darker` for the AI.
@@ -3380,7 +3380,7 @@ fn panel_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     if p.page.is_some() && mode != palette::Mode::Setup {
         return Err(Error::new(code::INVALID_PARAMS, "page needs mode setup"));
     }
-    let page = p.page.clone().unwrap_or_else(|| "windows".into());
+    let page = p.page.clone().unwrap_or_else(|| "desktop".into());
     if mode == palette::Mode::Setup && !crate::setup::has_page(&page) {
         return Err(Error::new(code::INVALID_PARAMS, format!("page {page:?}: no such setup page")));
     }
@@ -3395,6 +3395,10 @@ fn panel_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         // Setup: text left in the field would hide the page asked for (typing searches).
         if p.query.is_some() || mode == palette::Mode::Setup {
             palette::set_query(app, &query);
+        }
+        // The search over all settings builds its rows as the text changes (typing does this in card).
+        if mode == palette::Mode::Setup {
+            crate::setup::query_changed(app);
         }
         if submit && shell {
             palette::submit_shell(app, p.background.unwrap_or(false)).map_err(failed)?;

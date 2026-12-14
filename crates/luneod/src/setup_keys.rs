@@ -1,10 +1,10 @@
-//! Setup → Keys (M12d, SPEC 2026-12-05): every key bind of the generated Hyprland config, grouped
-//! by the modifier scheme (Super = frequent, +Shift = move/stronger, +Ctrl = system and luneo,
-//! +Alt = apps), edited in a small form. A change goes through the `keys.bind` action (journalled,
-//! `luneo undo`): user binds on a key combination replace luneo's defaults on it, `unbind` turns
-//! a default off. Recording a combination puts Hyprland into an empty submap, so no bind fires
-//! while the user presses the new keys; on luneo-wm luneod asks for the next key instead
-//! (luneo_wm_v1 v8 capture_next_key, A-11) and the panel never sees it.
+
+//! Setup → Keys (M12d, SPEC 2026-12-05): every key bind (luneo's defaults and the user's
+//! `[[bind]]`), grouped by the modifier scheme (Super = frequent, +Shift = move/stronger, +Ctrl =
+//! system and luneo, +Alt = apps), edited in a small form. A change goes through the `keys.bind`
+//! action (journalled, `luneo undo`): user binds on a key combination replace luneo's defaults on
+//! it, `unbind` turns a default off. Recording a combination asks luneo-wm for the next key
+//! (luneo_wm_v1 v8 capture_next_key, A-11), so no bind fires and the panel never sees it.
 
 use std::cell::Cell;
 
@@ -29,7 +29,8 @@ const GROUPS: [&str; 7] = [
     "Without Super",
     "Mouse",
 ];
-const KINDS: [&str; 3] = ["luneo command", "shell command", "Hyprland dispatcher"];
+/// Bind kinds: `luneo`, `exec`, `dsp` (a compositor command, the names Hyprland's dispatchers had).
+const KINDS: [&str; 3] = ["luneo command", "shell command", "compositor command"];
 /// Form lines: keys, kind, action, arguments, description, three toggles, buttons.
 const F_KEYS: usize = 0;
 const F_KIND: usize = 1;
@@ -58,7 +59,7 @@ struct Row {
     st: St,
     group: usize,
     conflict: bool,
-    /// A Hyprland dispatcher luneo-wm has no counterpart for: the bind does nothing there.
+    /// A compositor command luneo-wm has no counterpart for: the bind does nothing.
     unmapped: bool,
 }
 
@@ -525,9 +526,7 @@ fn record(app: &mut App, on: bool) {
         }
         f.recording = on;
     }
-    if !crate::wmc::capture_key(app, on) {
-        crate::hyprconf::record(app, on);
-    }
+    crate::wmc::capture_key(app, on);
 }
 
 /// luneo-wm's answer to record mode (`key_captured`, v8): the combination pressed, or keysym 0
@@ -621,7 +620,7 @@ fn builtin_on(layout: Option<&Layout>, keys: &str) -> Option<&'static str> {
     luneo_wmconf::binds::intercepted(mods, sym, code).map(|b| b.desc)
 }
 
-/// The panel closed or setup left the page: never leave Hyprland in the recording submap.
+/// The panel closed or setup left the page: end a running key capture.
 pub fn closed(app: &mut App) {
     if app.ui.setup.keys.form.as_ref().is_some_and(|f| f.recording) {
         record(app, false);
@@ -1098,7 +1097,7 @@ fn paint_form(c: &mut Canvas, t: &Theme, app: &App, f: &Form, lx: f32, y: f32, l
             F_KIND => {
                 let mut x = vx;
                 for (i, k) in KINDS.iter().enumerate() {
-                    let k = if i == 2 && crate::wmc::on(app) { "compositor command" } else { k };
+
                     let w = c.measure(k, sf) + 20.0;
                     if i == f.kind {
                         c.rrect(x, cy - 11.0, w, 22.0, t.radius_pill.min(11.0), t.accent);
@@ -1117,7 +1116,8 @@ fn paint_form(c: &mut Canvas, t: &Theme, app: &App, f: &Form, lx: f32, y: f32, l
                     _ => &f.desc,
                 };
                 c.border(vx, cy - 13.0, vw, 26.0, t.radius.min(6.0), 1.0, if on { t.accent } else { t.line });
-                let prefix = if id == F_ACTION { ["luneo ", "$ ", "hl.dsp."][f.kind] } else { "" };
+                let prefix = if id == F_ACTION { ["luneo ", "$ ", ""][f.kind] } else { "" };
+
                 let mut tx = vx + 10.0;
                 if !prefix.is_empty() {
                     tx += c.text(tx, cy, prefix, nf, t.faint);

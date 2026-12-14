@@ -324,7 +324,6 @@ pub fn closed(app: &mut App, last: Box<Palette>) {
     stop_ticks(app);
     crate::viz::sync(app);
     crate::setup_keys::closed(app);
-    crate::setup_anim::closed(app);
     crate::setup_wm::closed(app);
     crate::overview::closed(app);
     crate::chatview::close(app);
@@ -1256,7 +1255,7 @@ pub fn click(app: &mut App, x: f32, y: f32) {
                 refresh(app);
             }
         }
-        Some(h @ (Hit::SetupNav(_) | Hit::SetupRow(_) | Hit::SetupBar(..) | Hit::SetupToggle(_) | Hit::SetupMenu(_) | Hit::SetupMon(_) | Hit::SetupField(_))) => {
+        Some(h @ (Hit::SetupNav(_) | Hit::SetupRow(_) | Hit::SetupToggle(_) | Hit::SetupMenu(_) | Hit::SetupMon(_) | Hit::SetupField(_))) => {
             crate::setup::click(app, &h, x, y);
             refresh(app);
         }

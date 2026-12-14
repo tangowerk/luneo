@@ -11,7 +11,6 @@ pub mod binds;
 pub mod apptheme;
 pub mod hyprconf;
 pub mod setup;
-pub mod setup_anim;
 pub mod setup_desktop;
 pub mod setup_idle;
 pub mod setup_dictate;

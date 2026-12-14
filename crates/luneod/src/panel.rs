@@ -127,11 +127,9 @@ pub enum Hit {
     QuickMenu(usize),
     /// Volume bar of an audio row (row index, bar x, bar width): click or drag sets the level.
     Level(usize, f32, f32),
-    /// Setup: navigation entry, option row, a number's bar (row, bar x, bar width), a toggle, an
-    /// entry of the open choice list.
+    /// Setup: navigation entry, option row, a toggle, an entry of the open choice list.
     SetupNav(usize),
     SetupRow(usize),
-    SetupBar(usize, f32, f32),
     SetupToggle(usize),
     SetupMenu(usize),
     /// Setup: a monitor rectangle in the arrangement (index into the monitor list).

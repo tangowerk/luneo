@@ -293,18 +293,6 @@ fn inline_val(v: &Value) -> String {
     }
 }
 
-/// Submap without binds for recording a key combination (setup → Keys).
-pub const RECORD_SUBMAP: &str = "luneo_record";
-
-/// Enters (`on`) or leaves the recording submap.
-pub fn record(app: &App, on: bool) {
-    let Some(h) = app.core.hypr.as_ref() else { return };
-    let target = if on { RECORD_SUBMAP } else { "reset" };
-    if let Err(e) = h.dispatch(&format!("hl.dsp.submap({})", lua_str(target))) {
-        eprintln!("luneod: submap {target}: {e}");
-    }
-}
-
 /// The dispatcher expression (`hl.dsp.…(…)`) of the generated bind on `combo` ("super+RETURN"):
 /// the panel runs it directly, since replayed keys don't trigger Hyprland binds (B-082).
 pub fn bind_dispatch(app: &App, combo: &str) -> Option<String> {

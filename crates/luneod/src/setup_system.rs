@@ -474,7 +474,7 @@ pub fn welcome(app: &mut App) {
 
 /// The first-start toast: the keys to know and what the system check found.
 fn welcome_toast(app: &mut App, missing: usize) {
-    crate::setup::preselect(app, if missing > 0 { "system" } else { "windows" });
+    crate::setup::preselect(app, if missing > 0 { "system" } else { "desktop" });
     let mut body =
         "Super+Space opens the panel; F1 there lists the keys of each view. Setup has the AI and every setting.".to_string();
     if missing > 0 {
