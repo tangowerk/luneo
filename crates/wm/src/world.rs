@@ -280,24 +280,17 @@ impl Wm {
                 self.space.raise_element(&e, false);
             }
         }
-        // A maximized window lies above its island's tiles, unless another of them has the focus.
-        let focused_island = focused.and_then(|id| self.isles.island_of(id)).map(|i| i.id);
+        // A maximized window lies above its island's tiles (relayout's map_element may have
+        // raised a tile), then a focused other tile of the same island above it.
         let maxed: Vec<Window> = self
             .wins
             .iter()
             .filter(|w| w.maximized && w.placed && !w.fullscreen && !w.floating)
-            .filter(|w| {
-                focused == Some(w.id)
-                    || focused_island != self.isles.island_of(w.id).map(|i| i.id)
-                    || focused.and_then(|id| self.win(id)).is_some_and(|f| f.floating)
-            })
             .map(|w| w.window.clone())
             .collect();
         for m in maxed {
             self.space.raise_element(&m, false);
         }
-        // The focused tile of an island with a maximized window (relayout's map_element raised
-        // that one to the top).
         let tile = focused.and_then(|id| self.win(id)).filter(|w| !w.floating && !w.fullscreen && !w.maximized);
         let island_maxed = tile.is_some_and(|t| {
             let isl = self.isles.island_of(t.id).map(|i| i.id);

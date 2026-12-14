@@ -229,6 +229,13 @@ pub fn key(wm: &mut Wm, code: u32, state: KeyState, time: u32) {
     run(wm, action);
 }
 
+/// Every held release-binding goes up (VT switch away, keyboard unplugged): its client hears it.
+pub fn release_held(wm: &mut Wm) {
+    for (_, res, id) in std::mem::take(&mut wm.held_binds) {
+        crate::proto::bind_released(&res, id);
+    }
+}
+
 /// A binding flagged release went down with this key: its release is the client's to hear.
 fn hold(wm: &mut Wm, code: u32, client: usize, id: u32) {
     if !crate::proto::wants_release(wm, client, id) {

@@ -298,6 +298,10 @@ pub fn init(wm: &mut Wm, event_loop: &mut EventLoop<'static, Wm>) -> Result<(), 
                     if let Some(u) = wm.udev.as_mut() {
                         u.devices.removed(device);
                     }
+                    // A keyboard unplugged with a hold key down never sends its release.
+                    if device.has_capability(smithay::reexports::input::DeviceCapability::Keyboard) {
+                        crate::input::release_held(wm);
+                    }
                 }
                 _ => {}
             }
@@ -677,6 +681,8 @@ pub fn change_vt(wm: &mut Wm, vt: i32) {
 /// Our VT is left: stop input and scanout until it comes back.
 fn pause(wm: &mut Wm) {
     eprintln!("luneo-wm: session paused");
+    // Keys held now go up on another VT: hold-key clients hear the release now.
+    crate::input::release_held(wm);
     let Some(u) = wm.udev.as_mut() else { return };
     u.active = false;
     u.libinput.suspend();
