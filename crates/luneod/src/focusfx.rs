@@ -19,20 +19,21 @@ pub struct State {
     flash_timer: Option<RegistrationToken>,
 }
 
-/// The focus moved to window `addr`.
+/// The focus moved to window `addr` (not called yet on luneo-wm: B-152 hooks it to the landing).
 pub fn focused(app: &mut App, addr: &str) {
     let f = app.core.config.focus.clone();
     if !f.flash || f.flash_pct == 0 {
         return;
     }
-    let Some(h) = &app.core.hypr else { return };
-    let Ok(cs) = h.clients() else { return };
-    let Some(c) = cs.into_iter().find(|c| c.address == addr) else { return };
-    let Some(m) = h.model.monitors.iter().find(|m| m.name == c.output) else { return };
-    if !app.user_output_names().contains(&m.name) || c.size.0 <= 0 || c.size.1 <= 0 {
+    let Some(c) = crate::wmc::clients(app).into_iter().find(|c| c.address == addr) else { return };
+    let mid = (c.at.0 + c.size.0 / 2, c.at.1 + c.size.1 / 2);
+    let st = &app.core.wm;
+    let Some(out) = crate::wmc::output_at(st, mid.0, mid.1) else { return };
+    let Some(cam) = st.cameras.iter().find(|k| k.0 == out) else { return };
+    if !app.user_output_names().contains(&out) || c.size.0 <= 0 || c.size.1 <= 0 {
         return;
     }
-    let (out, mx, my) = (m.name.clone(), m.x, m.y);
+    let (mx, my) = (cam.1 as i64, cam.2 as i64);
     if let Some(t) = app.ui.focusfx.flash_timer.take() {
         app.handle().remove(t);
         app.unmap(&Role::Flash);
@@ -44,7 +45,6 @@ pub fn focused(app: &mut App, addr: &str) {
         margin: [(c.at.1 - my) as i32, 0, 0, (c.at.0 - mx) as i32],
         keyboard: KeyboardInteractivity::None,
         input: false,
-        // Not "luneo-…" (no animation there): Hyprland fades this one (layer rule luneo-flash).
         namespace: "luneo_flash",
         output: Some(out),
         tiny: true,

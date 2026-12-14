@@ -1,8 +1,7 @@
 //! Compositor-neutral window, workspace-reference and monitor types.
 //!
-//! What luneod's features read about windows and monitors, whichever compositor fills it in: `hypr.rs`
-//! deserialises Hyprland's JSON into them (the serde renames are Hyprland's field names), `wmc`/`wmlayout`
-//! build them for luneo-wm. `hypr.rs` re-exports them so old paths keep compiling.
+//! What luneod's features read about windows and monitors: `wmc` builds them from luneo-wm's
+//! windows. The serde renames are Hyprland's field names (the JSON shape tests and agents know).
 
 use serde::{Deserialize, Serialize};
 
@@ -183,18 +182,13 @@ impl Place {
     }
 }
 
-/// The name of a place for people: Hyprland workspace → its name in the model (the id when the
-/// model doesn't know it), luneo-wm island → its name in core.wm, special workspace → its full
-/// name, floating/unknown → "".
-///
-/// Hyprland's model of the workspaces can lag a few ms behind a client list (a workspace just
-/// created or renamed), so a Hyprland client's own, fresh `workspace.name` wins over the model.
+/// The name of a place for people: luneo-wm island → its name in core.wm, special workspace → its
+/// full name, a client's own workspace name, else its id; floating/unknown → "".
 pub fn place_name(app: &crate::app::App, c: &Client) -> String {
     if let Some(n) = fresh_name(c) {
         return n;
     }
-    let ws = app.core.hypr.as_ref().map(|h| h.model.workspaces.as_slice()).unwrap_or_default();
-    place_name_in(&c.place, ws, &app.core.wm.islands)
+    place_name_in(&c.place, &app.core.wm.islands)
 }
 
 /// A Hyprland client's own workspace name (None on luneo-wm, whose clients carry none).
@@ -202,9 +196,9 @@ fn fresh_name(c: &Client) -> Option<String> {
     (matches!(c.place, Place::Workspace(_) | Place::Special(_)) && !c.workspace.name.is_empty()).then(|| c.workspace.name.clone())
 }
 
-fn place_name_in(place: &Place, workspaces: &[crate::hypr::Workspace], islands: &[crate::wmc::Island]) -> String {
+fn place_name_in(place: &Place, islands: &[crate::wmc::Island]) -> String {
     match place {
-        Place::Workspace(id) => workspaces.iter().find(|w| w.id == *id).map_or_else(|| id.to_string(), |w| w.name.clone()),
+        Place::Workspace(id) => id.to_string(),
         Place::Island(id) => islands.iter().find(|i| i.id == *id).map(|i| i.name.clone()).unwrap_or_default(),
         Place::Special(n) | Place::Pending(n) => n.clone(),
         Place::Floating | Place::Unknown => String::new(),
@@ -310,25 +304,20 @@ mod tests {
 
     #[test]
     fn place_names() {
-        let ws = |id: i64, name: &str| crate::hypr::Workspace { id, name: name.into(), monitor: String::new(), windows: 0 };
         let isle = |id: u32, name: &str| crate::wmc::Island { id, name: name.into(), index: 0, layout: String::new() };
-        let wss = [ws(1, "1"), ws(-1337, "foo")];
         let isles = [isle(4, "games")];
-        assert_eq!(place_name_in(&Place::Workspace(1), &wss, &isles), "1");
-        assert_eq!(place_name_in(&Place::Workspace(-1337), &wss, &isles), "foo", "named workspace: negative id, name from the model");
-        assert_eq!(place_name_in(&Place::Workspace(5), &wss, &isles), "5", "unknown to the model: the id");
-        assert_eq!(place_name_in(&Place::Island(4), &wss, &isles), "games");
-        assert_eq!(place_name_in(&Place::Island(9), &wss, &isles), "");
-        assert_eq!(place_name_in(&Place::Special("special:minimized".into()), &wss, &isles), "special:minimized");
-        assert_eq!(place_name_in(&Place::Floating, &wss, &isles), "");
-        assert_eq!(place_name_in(&Place::Pending("new".into()), &wss, &isles), "new");
+        assert_eq!(place_name_in(&Place::Workspace(5), &isles), "5");
+        assert_eq!(place_name_in(&Place::Island(4), &isles), "games");
+        assert_eq!(place_name_in(&Place::Island(9), &isles), "");
+        assert_eq!(place_name_in(&Place::Special("special:minimized".into()), &isles), "special:minimized");
+        assert_eq!(place_name_in(&Place::Floating, &isles), "");
+        assert_eq!(place_name_in(&Place::Pending("new".into()), &isles), "new");
         assert_eq!(Place::Pending("new".into()).label(), "new");
-        // A client from a fresh Hyprland list names its workspace before the model knows it.
+        // A client that names its workspace itself.
         let j = r#"{"address":"0x1","workspace":{"id":-1338,"name":"name:bar"},"monitor":0}"#;
         let mut c: Client = serde_json::from_str(j).unwrap();
         c.neutral(&[]);
         assert_eq!(fresh_name(&c).as_deref(), Some("name:bar"));
-        assert_eq!(place_name_in(&c.place, &wss, &isles), "-1338", "the model alone lags");
         c.place = Place::Island(4);
         assert_eq!(fresh_name(&c), None);
     }

@@ -531,21 +531,10 @@ impl App {
     }
 
     /// Outputs the user looks at: without an agent's virtual test monitor (luneo draws nothing
-    /// there), and without wl_outputs Hyprland doesn't list as a monitor (B-037: a stale
-    /// `BLTEST` got backgrounds and pills). Before Hyprland's model knows any monitor, all count.
+    /// there).
     pub fn user_output_names(&self) -> Vec<String> {
         let mut v = self.output_names();
         v.retain(|n| !crate::capture::testmon::is_test(n));
-        let mons: Vec<&str> = self
-            .core
-            .hypr
-            .as_ref()
-            .filter(|h| h.connected)
-            .map(|h| h.model.monitors.iter().map(|m| m.name.as_str()).collect())
-            .unwrap_or_default();
-        if !mons.is_empty() {
-            v.retain(|n| mons.contains(&n.as_str()));
-        }
         v
     }
 

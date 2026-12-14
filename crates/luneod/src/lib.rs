@@ -115,7 +115,6 @@ mod guest_allow_tests {
     }
 }
 pub mod frecency;
-pub mod hypr;
 pub mod wintypes;
 pub mod idle;
 pub mod outpower;

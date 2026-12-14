@@ -12,13 +12,12 @@ use crate::app::{self, App};
 use crate::audio::Audio;
 use crate::backlight::Backlight;
 use crate::config::{self, Config};
-use crate::hypr::Hypr;
 use crate::ipc::{self, Ipc};
 use crate::items::Items;
 use crate::journal::{self, Journal};
 use crate::psi::Psi;
 use crate::sysbus::Sysbus;
-use crate::{actions, audio, backlight, hypr, psi, status, sysbus, ui};
+use crate::{actions, audio, backlight, psi, status, sysbus, ui};
 
 /// Everything besides the Wayland side. Empty (all off) in the OSD demo.
 #[derive(Default)]
@@ -31,7 +30,6 @@ pub struct Core {
     pub config_error: Option<String>,
     pub journal: Journal,
     pub ipc: Option<Ipc>,
-    pub hypr: Option<Hypr>,
     /// luneo-wm (B-133): luneod's side of luneo_wm_v1.
     pub wm: crate::wmc::State,
     pub audio: Option<Audio>,
@@ -321,7 +319,6 @@ pub fn introspect(app: &App) -> Json {
         "background": crate::background::state(app),
         "clipboard": crate::clipboard::state(app),
         "capture": crate::capture::state(app),
-        "hyprland": c.hypr.as_ref().map(|h| json!({ "connected": h.connected, "model": h.model })),
         "audio": c.audio.as_ref().map(|a| a.state()),
         "brightness": c.backlight.as_ref().map(|b| b.state()),
         "journal": { "entries": c.journal.len(), "undo": c.journal.last().map(|e| &e.inverse) },
@@ -393,7 +390,6 @@ pub fn run() -> Result<(), String> {
     });
 
     let sock = ipc::bind(&mut app)?;
-    hypr::start(&mut app);
     crate::wmc::start(&mut app);
     crate::lid::start_test(&mut app);
     if crate::wmc::on(&app) {

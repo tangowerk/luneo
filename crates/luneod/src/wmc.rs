@@ -468,7 +468,7 @@ pub fn any_clients(app: &App) -> Vec<crate::wintypes::Client> {
     if on(app) {
         return clients(app);
     }
-    app.core.hypr.as_ref().and_then(|h| h.clients().ok()).unwrap_or_default()
+    Vec::new()
 }
 
 /// The focused window's address in either session (luneo-wm: `0x<id>`).
@@ -476,7 +476,7 @@ pub fn focused_address(app: &App) -> Option<String> {
     if on(app) {
         return Some(app.core.wm.focus.0).filter(|f| *f != 0).map(|f| format!("0x{f:x}"));
     }
-    app.core.hypr.as_ref().and_then(|h| h.model.active_window.as_ref()).map(|w| w.address.clone())
+    None
 }
 
 /// An island named by its id or its name → its name (a name no island has stays: moving a
@@ -539,7 +539,7 @@ pub fn active_output(app: &App) -> Option<String> {
     if on(app) {
         return app.output.clone();
     }
-    app.core.hypr.as_ref().and_then(|h| h.model.focused_monitor.clone())
+    None
 }
 
 /// luneod's view of luneo-wm for `luneo introspect` and the MCP.

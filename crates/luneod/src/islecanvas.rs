@@ -147,13 +147,7 @@ fn save_notes(app: &mut App) {
 
 /// The key of the focused monitor's island: its project, else `#<workspace>`.
 pub fn focused_key(app: &App) -> Option<String> {
-    if crate::wmc::on(app) {
-        return crate::isleworld::focused_key(app);
-    }
-    let h = app.core.hypr.as_ref()?;
-    let mon = h.model.monitors.iter().find(|m| m.focused)?;
-    let clients = h.clients().ok()?;
-    Some(isle_key(&clients, mon.active_workspace.id))
+    crate::isleworld::focused_key(app)
 }
 
 /// A terminal's identity (its folder, or "Claude Code · folder"), cached a few seconds: walking

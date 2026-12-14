@@ -181,7 +181,7 @@ pub fn any_clients(app: &App) -> Option<Vec<crate::wintypes::Client>> {
     if crate::wmc::on(app) {
         return Some(clients(app));
     }
-    app.core.hypr.as_ref()?.clients().ok()
+    None
 }
 
 /// The key of the island the camera is on (notes without an island): the same key its scene
