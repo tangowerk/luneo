@@ -884,6 +884,27 @@ pub fn run(app: &mut App, c: Call, dry_run: bool, confirm: bool, journal: bool) 
     Ok(RunResult { action: c, dry_run, effect: o.effect, inverse, state: o.state })
 }
 
+thread_local! {
+    /// True while `undo` runs a journal entry's inverse: only then are restore slots honoured.
+    static UNDOING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn undoing() -> bool {
+    UNDOING.with(|u| u.get())
+}
+
+/// Runs `f` as an undo (slots honoured), also when it unwinds.
+fn as_undo<T>(f: impl FnOnce() -> T) -> T {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            UNDOING.with(|u| u.set(self.0));
+        }
+    }
+    let _reset = Reset(UNDOING.with(|u| u.replace(true)));
+    f()
+}
+
 /// Runs the inverse of the newest journal entry and removes the entry. Entries of one group
 /// (an AI request) are undone together, newest first; the result is the last inverse run with
 /// all effects joined.
@@ -896,7 +917,7 @@ pub fn undo(app: &mut App, dry_run: bool) -> Result<RunResult, Error> {
     let mut effects = Vec::new();
     let mut last = None;
     for e in entries {
-        let r = match run(app, e.inverse, dry_run, true, false) {
+        let r = match as_undo(|| run(app, e.inverse, dry_run, true, false)) {
             Ok(r) => r,
             // The step can't be undone (its device or window is gone): it leaves the history, or every
             // later undo would stop at it and the older steps could never be reached.
@@ -1101,8 +1122,10 @@ struct ConfigSetParams {
     key: String,
     /// Bool, number, string or array.
     value: Json,
-    /// Set by undo only: where the old entry was (position, comments), to restore it exactly.
+    /// Set by undo only (hidden from tools, ignored outside `undo`): where the old entry was
+    /// (position, comments), to restore it exactly.
     #[serde(default)]
+    #[schemars(skip)]
     slot: Option<Json>,
 }
 
@@ -2296,9 +2319,11 @@ fn keys_bind(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 
 fn config_set(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: ConfigSetParams = params(p)?;
+    // Slots come only from the journal: a tool, the palette or IPC can't place entries with one.
+    let slot = p.slot.filter(|_| undoing());
     // An undo's value is the file's own: never unquoted.
-    let value = if p.slot.is_some() { p.value } else { unquote(p.value) };
-    config_change(app, &p.key, Some(&value), p.slot.as_ref(), dry)
+    let value = if slot.is_some() { p.value } else { unquote(p.value) };
+    config_change(app, &p.key, Some(&value), slot.as_ref(), dry)
 }
 
 /// Models sometimes send a string with its JSON quotes kept (`"\"ember\""`, `"'ember'"`):
@@ -2334,9 +2359,10 @@ struct KeyboardLayoutParams {
     variant: Option<String>,
     #[serde(default)]
     options: Option<String>,
-    /// Set by undo only: where each old entry (layout, variant, options) was, to restore it
-    /// exactly, as `[field, slot]` pairs in the order they are applied.
+    /// Set by undo only (hidden from tools, ignored outside `undo`): where each old entry
+    /// (layout, variant, options) was, as `[field, slot]` pairs in the order they are applied.
     #[serde(default)]
+    #[schemars(skip)]
     slots: Option<Vec<(String, Json)>>,
 }
 
@@ -2353,7 +2379,7 @@ fn keyboard_layout(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> 
     let mut fields = vec![("layout", &layout), ("variant", &p.variant), ("options", &p.options)];
     // An undo goes in its slots' order: each slot was taken after the fields before it were
     // written, so they come back last first.
-    let given = p.slots.as_deref().unwrap_or_default();
+    let given = p.slots.as_deref().filter(|_| undoing()).unwrap_or_default();
     fields.sort_by_key(|(f, _)| given.iter().position(|(g, _)| g == f).unwrap_or(usize::MAX));
     for (field, v) in fields {
         let key = format!("{section}.kb_{field}");
@@ -3546,6 +3572,20 @@ fn notify_send(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_slots_are_undo_only() {
+        // Tools never see them.
+        for s in [schema::<ConfigSetParams>(), schema::<KeyboardLayoutParams>()] {
+            let t = s.to_string();
+            assert!(!t.contains("slot"), "{t}");
+        }
+        // Honoured only inside undo, also after a panic in it.
+        assert!(!undoing());
+        assert!(as_undo(undoing));
+        assert!(std::panic::catch_unwind(|| as_undo(|| panic!("x"))).is_err());
+        assert!(!undoing());
+    }
 
     #[test]
     fn quoted_strings_are_unwrapped() {

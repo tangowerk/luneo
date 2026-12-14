@@ -346,6 +346,14 @@ pub const POWER: [&str; 3] = ["system.logout", "system.reboot", "system.shutdown
 const SENSITIVE_KEYS: &[&str] =
     &["hypr.exec", "hypr.env", "hypr.bind", "hypr.autostart", "ai", "whatsapp", "dictation", "agents", "template", "notify.rule"];
 
+/// A key that is sensitive, lies inside one, or contains one (`hypr` holds `hypr.exec`: setting
+/// or removing the parent changes the child too).
+fn sensitive_key(key: &str) -> bool {
+    let key = key.trim();
+    key.is_empty()
+        || SENSITIVE_KEYS.iter().any(|p| key == *p || key.starts_with(&format!("{p}.")) || p.starts_with(&format!("{key}.")))
+}
+
 /// A change that installs something that runs later (commands, binds, autostart, env) or redirects data
 /// (AI provider commands and URLs, speech endpoint, phone control).
 pub fn sensitive(call: &Call) -> bool {
@@ -357,7 +365,7 @@ pub fn sensitive(call: &Call) -> bool {
         "session.reply" => true,
         "config.set" | "config.unset" => {
             let key = call.params.get("key").and_then(|k| k.as_str()).unwrap_or("");
-            SENSITIVE_KEYS.iter().any(|p| key == *p || key.starts_with(&format!("{p}.")))
+            sensitive_key(key)
         }
         _ => false,
     }
@@ -777,6 +785,15 @@ mod confirm_tests {
         assert!(!sensitive(&c("session.answer", json!({ "pid": 1, "allow": false }))));
         assert!(!sensitive(&c("config.set", json!({ "key": "panel.shared", "value": true }))));
         assert!(!sensitive(&c("config.set", json!({ "key": "aim", "value": 1 }))));
+        // Parents of a sensitive key hold it: setting or removing them changes it too.
+        let autostart = json!({ "autostart": [{ "cmd": "x" }] });
+        assert!(sensitive(&c("config.set", json!({ "key": "hypr", "value": autostart }))));
+        assert!(sensitive(&c("config.unset", json!({ "key": "hypr" }))));
+        assert!(sensitive(&c("config.set", json!({ "key": "notify", "value": { "rule": [] } }))));
+        assert!(sensitive(&c("config.unset", json!({ "key": " notify " }))));
+        assert!(sensitive(&c("config.set", json!({ "key": "", "value": 1 }))));
+        assert!(!sensitive(&c("config.set", json!({ "key": "notify.dnd", "value": true }))));
+        assert!(!sensitive(&c("config.set", json!({ "key": "hyprx", "value": 1 }))));
         assert!(ai_must_ask(&c("app.run", json!({ "command": "true" }))));
         assert!(ai_must_ask(&c("system.reboot", json!({}))));
         assert!(!ai_must_ask(&c("window.close", json!({}))));

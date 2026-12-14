@@ -1153,8 +1153,14 @@ pub fn edit_slot(text: &str, key: &str, value: Option<&Json>, slot: Option<&Json
     if let (Some(v), Some(slot)) = (value, slot) {
         let old = item_at(doc.as_item(), &parts).and_then(item_json);
         let redo = make_slot(doc.as_item(), &parts, false);
-        if restore_slot(&mut doc, &parts, v, slot).is_some() {
-            return Ok(Edited { text: doc.to_string(), slot: old.as_ref().and(redo), old });
+        let mut restored = doc.clone();
+        if restore_slot(&mut restored, &parts, v, slot).is_some() {
+            // Read back what would be written: the key holds the value and the rest of the file
+            // says what it said before (else a plain edit).
+            let text = restored.to_string();
+            if restored_ok(&doc, &text, &parts, v) {
+                return Ok(Edited { text, slot: old.as_ref().and(redo), old });
+            }
         }
     }
     let new_slot = make_slot(doc.as_item(), &parts, value.is_none());
@@ -1209,6 +1215,37 @@ pub fn edit_slot(text: &str, key: &str, value: Option<&Json>, slot: Option<&Json
     }
     let slot = if old.is_some() { new_slot } else { None };
     Ok(Edited { text: doc.to_string(), old, slot })
+}
+
+/// A restored text parses, holds `value` at `parts`, and apart from that key says what `before`
+/// said (compared as data: the slot may only change formatting and place).
+fn restored_ok(before: &DocumentMut, text: &str, parts: &[&str], value: &Json) -> bool {
+    let Ok(after) = text.parse::<DocumentMut>() else { return false };
+    if item_at(after.as_item(), parts).and_then(item_json).as_ref() != Some(value) {
+        return false;
+    }
+    let strip = |doc: &DocumentMut| {
+        let mut j = item_json(doc.as_item()).unwrap_or(Json::Null);
+        remove_json(&mut j, parts);
+        j
+    };
+    strip(before) == strip(&after)
+}
+
+/// Removes the dotted path from a JSON tree and the objects that removal leaves empty.
+fn remove_json(j: &mut Json, parts: &[&str]) {
+    let Some((first, rest)) = parts.split_first() else { return };
+    let Some(map) = j.as_object_mut() else { return };
+    if rest.is_empty() {
+        map.remove(*first);
+        return;
+    }
+    if let Some(child) = map.get_mut(*first) {
+        remove_json(child, rest);
+        if child.as_object().is_some_and(|m| m.is_empty()) {
+            map.remove(*first);
+        }
+    }
 }
 
 fn item_at<'a>(mut item: &'a Item, path: &[&str]) -> Option<&'a Item> {
@@ -1761,6 +1798,12 @@ mod tests {
         let forged = serde_json::json!({ "path": ["osd"], "index": 0, "toml": "[osd]\nx = 1\nevil = 2\n", "positions": [] });
         let t = edit_slot("", "osd.x", Some(&Json::from(1)), Some(&forged)).unwrap().text;
         assert_eq!(t, "[osd]\nx = 1\n");
+        // The read-back check: the rest of the file must say what it said before.
+        let doc: DocumentMut = "[osd]\nx = 1\n".parse().unwrap();
+        assert!(restored_ok(&doc, "[osd]\nx = 1\ny = 2\n", &["osd", "y"], &Json::from(2)));
+        assert!(!restored_ok(&doc, "[osd]\ny = 2\n", &["osd", "y"], &Json::from(2)));
+        assert!(!restored_ok(&doc, "[osd]\nx = 1\ny = 2\nz = 3\n", &["osd", "y"], &Json::from(2)));
+        assert!(!restored_ok(&doc, "[osd]\nx = 1\ny = 3\n", &["osd", "y"], &Json::from(2)));
         // A slot for another key is ignored.
         let t = edit_slot("", "osd.z", Some(&old), Some(&slot)).unwrap().text;
         assert_eq!(t, "[osd]\nz = 1\n");

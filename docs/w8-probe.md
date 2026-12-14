@@ -132,7 +132,8 @@ files only take effect where `XDG_CURRENT_DESKTOP=luneo`, so Hyprland keeps its 
   `late=0`.
 - [ ] **Direct scanout**: `mpv --fs` a video on DP-2 alone → GPU load lower than with
   `LUNEO_WM_NO_SCANOUT=1` (drop-in `Environment=`); optional:
-  `sudo cat /sys/kernel/debug/dri/*/state` shows the video's size on the primary plane.
+  `sudo sh -c 'cat /sys/kernel/debug/dri/*/state'` shows the video's size on the primary plane
+  (the glob must expand as root: debugfs isn't readable for the user).
 - [ ] **Input latency**: typing and pointer feel as on Hyprland → *anything sluggish*.
 
 ## 4. WoW
@@ -168,3 +169,25 @@ them anywhere outside this machine.
 
 Afterwards: `rm ~/.config/systemd/user/luneo-wm.service.d/probe.conf && systemctl --user daemon-reload`
 (frame statistics off).
+
+## 6. Before installing the AUR package
+
+The package ships the same files under `/usr`; the hand-installed copies above would shadow or
+duplicate them (user units in `~/.config` win over the package's, the session entry would point
+at `~/.local/bin`). Remove them first:
+
+```sh
+rm -f ~/.local/bin/luneo-wm ~/.local/bin/luneo-session
+rm -f ~/.config/systemd/user/luneo-wm.service ~/.config/systemd/user/luneo-wm-shutdown.target
+rm -rf ~/.config/systemd/user/luneo-wm.service.d
+systemctl --user daemon-reload
+sudo rm -f /usr/share/wayland-sessions/luneo.desktop \
+  /usr/share/xdg-desktop-portal/portals/luneo.portal \
+  /usr/share/xdg-desktop-portal/luneo-portals.conf
+```
+
+(`/usr/share/wayland-sessions/luneo.desktop` and the portal files belong to the package then;
+pacman refuses to install over files it doesn't own.) The same holds for what
+`install-user.sh` put there: `~/.config/systemd/user/luneod.service` (pointing at
+`~/.local/bin/luneod`) wins over the package's unit, so the package's luneod only runs once that
+file and the `~/.local/bin/luneo*` binaries are gone too.
