@@ -2954,11 +2954,6 @@ fn window_set(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         None => h.model.active_window.as_ref().map(|w| w.address.clone()).ok_or_else(|| failed("no active window"))?,
     };
     let c = h.clients().map_err(failed)?.into_iter().find(|c| c.address == addr).ok_or_else(|| failed(format!("no window {addr}")))?;
-    let fs_name = |v: i64| match v {
-        0 => "off",
-        1 => "maximized",
-        _ => "fullscreen",
-    };
     let want_fs = match p.fullscreen.as_deref() {
         None => None,
         Some(m @ ("off" | "maximized" | "fullscreen")) => Some(m),
@@ -2974,7 +2969,7 @@ fn window_set(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     if geometry && matches!(want_fs, Some("maximized" | "fullscreen")) {
         return Err(Error::new(code::INVALID_PARAMS, "position and size don't apply to a fullscreen window"));
     }
-    let old_fs = fs_name(c.fullscreen);
+    let old_fs = c.full.name();
     let float = if geometry { Some(true) } else { p.floating };
     // Leaving fullscreen first: geometry and floating apply to the normal window.
     let fs_off_first = old_fs != "off" && (geometry || float.is_some() || want_fs.is_some_and(|f| f != old_fs));

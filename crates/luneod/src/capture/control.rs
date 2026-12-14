@@ -1310,7 +1310,7 @@ fn window_at(app: &App, (x, y): (f64, f64)) -> Option<crate::wintypes::Client> {
     let mut cl = super::wmlayout::clients(app);
     if super::wmlayout::on(app) {
         // luneo-wm has no stacking list: fullscreen over floating over tiled, the focused one on top.
-        cl.sort_by_key(|c| (c.fullscreen != 0, c.floating, c.focus_history == 0));
+        cl.sort_by_key(|c| (c.full.on(), c.floating, c.focus_history == 0));
         // Only what an output shows counts (a zoomed view shows no window-relative places).
         cl = cl
             .into_iter()

@@ -189,7 +189,7 @@ pub fn active_window(app: &App) -> Option<String> {
 /// Windows on screen, topmost first (luneo-wm: fullscreen, floating, the focused one, the rest).
 pub(crate) fn windows(app: &App) -> Vec<super::Win> {
     let mut cl: Vec<Client> = wm_clients(app).into_iter().filter(|c| c.mapped && !c.hidden).collect();
-    cl.sort_by_key(|c| (c.fullscreen == 0, !c.floating, c.focus_history != 0));
+    cl.sort_by_key(|c| (!c.full.on(), !c.floating, c.focus_history != 0));
     cl.into_iter()
         .map(|c| super::Win {
             stable: c.stable_id,

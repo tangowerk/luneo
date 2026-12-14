@@ -217,7 +217,7 @@ pub fn describe(app: &App, c: &Client) -> String {
         c.size.0,
         c.size.1,
         if c.floating { "floating" } else { "tiled" },
-        if c.fullscreen > 0 { ", fullscreen" } else { "" }
+        if c.full.on() { ", fullscreen" } else { "" }
     )
 }
 

@@ -284,7 +284,7 @@ pub fn windows(app: &App) -> Vec<Win> {
         .collect();
     cl.sort_by_key(|(i, c)| {
         let on_special = special.contains(&c.workspace.name.as_str());
-        (!on_special, c.fullscreen == 0, !c.pinned, !c.floating, std::cmp::Reverse(*i))
+        (!on_special, !c.full.on(), !c.pinned, !c.floating, std::cmp::Reverse(*i))
     });
     cl.into_iter()
         .map(|(_, c)| c)

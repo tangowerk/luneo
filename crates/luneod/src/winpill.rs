@@ -339,7 +339,7 @@ fn visible(app: &App, clients: &[Client]) -> Vec<(usize, String)> {
                     None => c.workspace.id == m.active_workspace.id || c.pinned,
                 }
         };
-        if clients.iter().any(|c| on(c) && c.fullscreen != 0) {
+        if clients.iter().any(|c| on(c) && c.full.on()) {
             continue;
         }
         for (i, c) in clients.iter().enumerate() {
@@ -366,7 +366,7 @@ fn wm_shown(clients: &[Client], outs: &[String]) -> Vec<(usize, String)> {
     let mut v = Vec::new();
     for (mi, name) in outs.iter().enumerate() {
         let on = |c: &Client| c.mapped && !c.hidden && c.monitor == mi as i64;
-        if clients.iter().any(|c| on(c) && c.fullscreen != 0) {
+        if clients.iter().any(|c| on(c) && c.full.on()) {
             continue;
         }
         for (i, c) in clients.iter().enumerate() {
@@ -564,7 +564,7 @@ pub fn sync(app: &mut App) {
 /// order); no workspaces, all windows of an output are on screen together.
 fn covered(clients: &[Client], i: usize, rect: (f64, f64, f64, f64), wm: bool) -> bool {
     let z = |j: usize, w: &Client| {
-        (u8::from(wm && w.fullscreen != 0) * 4 + u8::from(w.pinned) * 2 + u8::from(w.floating), wm && w.focus_history == 0, j)
+        (u8::from(wm && w.full.on()) * 4 + u8::from(w.pinned) * 2 + u8::from(w.floating), wm && w.focus_history == 0, j)
     };
     let c = &clients[i];
     let zc = z(i, c);
@@ -743,7 +743,7 @@ fn derive(app: &mut App, c: &Client, monitors: &[crate::wintypes::Monitor]) -> I
         tags,
         pid: c.pid,
         floating: c.floating,
-        fullscreen: c.fullscreen != 0,
+        fullscreen: c.full.on(),
         pinned: c.pinned,
         ..Info::default()
     };
@@ -1469,7 +1469,7 @@ mod tests {
         // A fullscreen window takes its output's pills away, not the other output's.
         v[0].hidden = false;
         v[1].mapped = true;
-        v[1].fullscreen = 1;
+        v[1].full = crate::wintypes::Fullscreen::Maximized;
         assert_eq!(wm_shown(&v, &outs), vec![(0, "A".to_string())]);
     }
 

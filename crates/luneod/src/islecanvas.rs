@@ -424,7 +424,7 @@ fn win_of(app: &App, c: &crate::wintypes::Client, x: f32, y: f32) -> Win {
 pub fn scene(app: &mut App, clients: &[crate::wintypes::Client], ws: i64, pos: &dyn Fn(&crate::wintypes::Client) -> Option<(f32, f32)>) -> Scene {
     let wins: Vec<Win> = clients
         .iter()
-        .filter(|c| c.workspace.id == ws && c.mapped && !c.hidden && c.fullscreen == 0)
+        .filter(|c| c.workspace.id == ws && c.mapped && !c.hidden && !c.full.on())
         .filter_map(|c| pos(c).map(|(x, y)| win_of(app, c, x, y)))
         .collect();
     let name = isle_name(clients, ws);
