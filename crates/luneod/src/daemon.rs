@@ -57,8 +57,6 @@ pub struct Core {
     pub apptheme: crate::apptheme::State,
     /// W8: what the last start took over from `[hypr]` into luneo-wm's sections.
     pub wmconf: crate::wmmigrate::State,
-    /// Workspace rules last sent by `wsmap` (None: send again).
-    pub wsmap_rules: Option<String>,
     /// Lid state (M12f).
     pub desktop: crate::desktop::State,
     /// The lid on luneo-wm (b-06).
@@ -106,7 +104,6 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
     let old = std::mem::replace(&mut app.core.config, cfg);
     crate::winpill::config_changed(app);
     crate::islecanvas::changed(app);
-    crate::islands::send_size(app, false);
     crate::wmc::config_changed(app);
     if old.whatsapp.enabled != app.core.config.whatsapp.enabled {
         crate::whatsapp::sync(app);
@@ -152,18 +149,6 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
         crate::apptheme::sync(app);
     }
     let hypr_changed = old.hypr != app.core.config.hypr || old.bind != app.core.config.bind;
-    let (od, nd) = (&old.desktop, &app.core.config.desktop);
-    if (od.workspaces != nd.workspaces || od.workspace_mode != nd.workspace_mode || od.monitor_workspaces != nd.monitor_workspaces)
-        && app.core.hypr.is_some()
-    {
-        // A mode switch resends every rule (the other mode's runtime rules stay until a reload).
-        let mode = od.workspace_mode != nd.workspace_mode;
-        if mode && let Some(h) = &app.core.hypr {
-            let _ = h.request("reload");
-        } else {
-            crate::wsmap::reconcile(app, false);
-        }
-    }
     if old.panel.visualizer != app.core.config.panel.visualizer {
         crate::viz::sync(app);
     }

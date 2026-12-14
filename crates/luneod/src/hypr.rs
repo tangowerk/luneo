@@ -350,11 +350,7 @@ fn handle_event(app: &mut App, ev: &str, data: &str) {
             h.dirty = true;
             h.ws_moved = true;
         }
-        "openwindow" => {
-            h.dirty = true;
-            let d = data.to_string();
-            crate::islands::window_opened(app, &d);
-        }
+        "openwindow" => h.dirty = true,
         "closewindow" => {
             h.dirty = true;
         }
@@ -417,13 +413,9 @@ fn requery(app: &mut App) {
         if let Some(h) = app.core.hypr.as_mut() {
             h.ws_moved = false;
         }
-        crate::wsmap::reconcile(app, reloaded);
-        crate::islands::send_size(app, reloaded);
         if reloaded {
             crate::desktop::reloaded(app);
         }
-    } else if app.core.hypr.as_mut().is_some_and(|h| std::mem::take(&mut h.ws_moved)) {
-        crate::wsmap::moved(app);
     }
     let model = app.core.hypr.as_ref().map(|h| h.model.clone());
     ipc::broadcast(app, "hypr.changed", json!(model));

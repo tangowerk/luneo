@@ -17,7 +17,6 @@ pub mod setup_dictate;
 pub mod setup_ai;
 pub mod setup_whatsapp;
 pub mod setup_keys;
-pub mod wsmap;
 pub mod winpill;
 pub mod wmc;
 pub mod sessenv;

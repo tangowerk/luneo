@@ -1,25 +1,12 @@
-//! Islands (B-128, B-131, KC 2026-12-12, mockups/islands2): with `[desktop] islands` every
-//! workspace is an island. Its tiled windows lie loosely on it (`lua:luneo-isle`,
-//! the former assets/hypr/isle.lua), all of one size: a terminal of `island_size` characters. The focused
-//! window stands in the middle; Super+arrows fly to the nearest window in that direction,
-//! Super+Shift+arrows move the focused window there, Super+Tab / Super+Shift+Tab go to the next /
-//! previous island of the monitor (Super+1…9 stay the island numbers).
+//! Islands (B-128, B-131, KC 2026-12-12, mockups/islands2): luneo-wm lays windows out on
+//! islands (crates/wm isles.rs); luneod names them and helps route windows.
 //!
 //! An island is named after its project: the folder under ~/projects its terminals (and Claude
-//! Code sessions) work in. A new window whose project has an island elsewhere on its monitor goes
-//! there; a project with no island yet gets a new one when the current island belongs to another
-//! project. Any other window opened from a window (its process, or an agent's start through luneo)
-//! joins that window's island (crate::islelinks).
-
-use std::collections::HashMap;
-use std::time::Duration;
-
-use calloop::timer::{TimeoutAction, Timer};
+//! Code sessions) work in (crate::wmc routes a new terminal to its project's island). Any other
+//! window opened from a window (its process, or an agent's start through luneo) joins that
+//! window's island (crate::islelinks).
 
 use crate::app::App;
-
-/// How long after a window opened its shell has settled in its directory.
-const SETTLE: Duration = Duration::from_millis(400);
 
 /// Islands are what luneo-wm does (`[desktop] islands` is a dead key since W9).
 pub fn on(app: &App) -> bool {
@@ -51,8 +38,7 @@ pub fn name<'a>(idents: impl Iterator<Item = &'a str>) -> Option<String> {
 /// Size of a terminal character cell (logical px), measured on a coding agent's terminal (its
 /// pty size against its window size); 9 × 18 (an 11 pt monospace font) until one is found.
 pub fn cell(app: &App) -> (f32, f32) {
-    let on_wm = crate::wmc::on(app);
-    if app.core.hypr.is_none() && !on_wm {
+    if !crate::wmc::on(app) {
         return (9.0, 18.0);
     }
     let clients = crate::wmc::any_clients(app);
@@ -65,16 +51,11 @@ pub fn cell(app: &App) -> (f32, f32) {
         if cols < 20 || rows < 5 || xp == 0 || yp == 0 {
             continue;
         }
-        let scale = if on_wm {
-            // The output whose camera shows the window's middle (world coordinates); a window no
-            // camera shows has no known scale: skip it rather than guess 1.0.
-            let out = crate::wmc::output_at(&app.core.wm, c.at.0 + c.size.0 / 2, c.at.1 + c.size.1 / 2);
-            let Some(scale) = out.and_then(|o| app.known_output_scale(&o)) else { continue };
-            scale.max(0.5)
-        } else {
-            let mons = app.core.hypr.as_ref().map(|h| h.model.monitors.as_slice()).unwrap_or_default();
-            mons.iter().find(|m| m.name == c.output).map_or(1.0, |m| m.scale.max(0.5) as f32)
-        };
+        // The output whose camera shows the window's middle (world coordinates); a window no
+        // camera shows has no known scale: skip it rather than guess 1.0.
+        let out = crate::wmc::output_at(&app.core.wm, c.at.0 + c.size.0 / 2, c.at.1 + c.size.1 / 2);
+        let Some(scale) = out.and_then(|o| app.known_output_scale(&o)) else { continue };
+        let scale = scale.max(0.5);
         let (cw, ch) = (xp as f32 / cols as f32 / scale, yp as f32 / rows as f32 / scale);
         if (4.0..30.0).contains(&cw) && (8.0..60.0).contains(&ch) {
             return (cw, ch);
@@ -98,108 +79,21 @@ fn pty_size(pid: i64) -> Option<(u16, u16, u16, u16)> {
     (r == 0 && ws.ws_col > 0).then_some((ws.ws_col, ws.ws_row, ws.ws_xpixel, ws.ws_ypixel))
 }
 
-/// The size last sent (w, h).
-static SENT: std::sync::Mutex<(i64, i64)> = std::sync::Mutex::new((0, 0));
-
-/// Tells the island layout its window size (logical px, borders and gaps included); `force`
-/// after a config reload.
-pub fn send_size(app: &App, force: bool) {
-    if !on(app) {
-        return;
-    }
-    let (cw, ch) = cell(app);
-    let [cols, rows] = app.core.config.desktop.island_size;
-    let (w, h) = ((cols.clamp(40, 400) as f32 * cw).round() as i64 + 24, (rows.clamp(10, 200) as f32 * ch).round() as i64 + 24);
-    let lua = format!("LUNEO_ISLE = LUNEO_ISLE or {{}}; LUNEO_ISLE.size = {{ w = {w}, h = {h} }}");
-    let mut sent = SENT.lock().unwrap_or_else(|e| e.into_inner());
-    // A few pixels are measuring noise (another agent's terminal, rounding): keep the windows.
-    if !force && (sent.0 - w).abs() <= 4 && (sent.1 - h).abs() <= 4 {
-        return;
-    }
-    let Some(hy) = app.core.hypr.as_ref() else { return };
-    match hy.request(&format!("eval {lua}")) {
-        Ok(r) if r.trim() == "ok" => {
-            *sent = (w, h);
-            eprintln!("luneod: island size {w}x{h}");
-            let _ = hy.request("eval if LUNEO_ISLE and LUNEO_ISLE.center then LUNEO_ISLE.center() end");
-        }
-        Ok(r) | Err(r) => eprintln!("luneod: island size: {}", r.trim()),
+/// The key of island `id`: its number in world order ("0" for the tenth), else the id.
+pub fn key(app: &App, id: i64) -> String {
+    match app.core.wm.islands.iter().find(|i| i.id as i64 == id).map(|i| i.index) {
+        Some(10) => "0".into(),
+        Some(n) => n.to_string(),
+        None => id.to_string(),
     }
 }
 
-/// A window opened (`openwindow` event): once its shell settled, send it to its project's island.
-pub fn window_opened(app: &mut App, data: &str) {
-    if !on(app) {
-        return;
-    }
-    let addr = format!("0x{}", data.split(',').next().unwrap_or("").trim_start_matches("0x"));
-    let _ = app.handle().insert_source(Timer::from_duration(SETTLE), move |_, _, app: &mut App| {
-        route(app, &addr);
-        TimeoutAction::Drop
-    });
-}
-
-fn route(app: &mut App, addr: &str) {
-    let Some(clients) = app.core.hypr.as_ref().filter(|h| h.connected).and_then(|h| h.clients().ok()) else { return };
-    let Some(c) = clients.iter().find(|c| c.address == addr) else { return };
-    // Test windows on a test monitor (LUNEO-TEST-*: guests, the MCP test monitor) stay there,
-    // even when their program lies in a project (luneo-wm from target/ went to the luneo island).
-    let test_mon = app.core.hypr.as_ref().is_some_and(|h| {
-        h.model.monitors.iter().any(|m| m.name == c.output && m.name.starts_with("LUNEO-TEST"))
-    });
-    if test_mon {
-        return;
-    }
-    // Where it came from (a line to that window, crate::islelinks).
-    let from = crate::islelinks::opened(app, &clients, addr);
-    if c.pid <= 0 || c.place.id().is_none_or(|i| i <= 0) {
-        return;
-    }
-    if c.floating || !crate::launch::is_terminal(&c.class) {
-        // A window opened from another one joins that window's island.
-        let ws = from.and_then(|f| clients.iter().find(|o| o.address == f)).and_then(|o| o.place.id()).filter(|&w| w > 0 && Some(w) != c.place.id());
-        if let Some(id) = ws {
-            move_to(app, addr, id);
-        }
-        crate::islecanvas::changed(app);
-        return;
-    }
-    crate::islecanvas::changed(app);
-    let kids = crate::launch::children();
-    let Some(proj) = crate::launch::identity(&kids, c.pid).as_deref().and_then(project) else { return };
-    let mon = c.monitor;
-    // Island names of the workspaces on this monitor, from their other terminals.
-    let mut idents: HashMap<i64, Vec<String>> = HashMap::new();
-    for o in clients.iter().filter(|o| o.address != addr && o.monitor == mon && o.place.id().is_some_and(|i| i > 0) && o.pid > 0) {
-        if crate::launch::is_terminal(&o.class)
-            && let Some(i) = crate::launch::identity(&kids, o.pid)
-        {
-            idents.entry(o.place.id().unwrap_or_default()).or_default().push(i);
-        }
-    }
-    let here = idents.get(&c.place.id().unwrap_or_default()).and_then(|v| name(v.iter().map(String::as_str)));
-    if here.as_deref() == Some(proj.as_str()) {
-        return;
-    }
-    let mut target = idents.iter().filter(|(_, v)| name(v.iter().map(String::as_str)).as_deref() == Some(proj.as_str())).map(|(id, _)| *id).min();
-    if target.is_none() && here.is_some() {
-        // The current island is another project's: this one gets a new island.
-        let monitor = app.core.hypr.as_ref().and_then(|h| h.model.monitors.iter().find(|m| m.id == mon).map(|m| m.name.clone()));
-        target = monitor.and_then(|m| crate::wsmap::free_id(app, &m));
-    }
-    let Some(id) = target else { return };
-    if Some(id) == c.place.id() {
-        return;
-    }
-    move_to(app, addr, id);
-}
-
-fn move_to(app: &App, addr: &str, id: i64) {
-    let lua = format!("hl.dsp.window.move({{ workspace = \"{id}\", follow = true, window = \"address:{addr}\" }})");
-    if let Some(h) = app.core.hypr.as_ref()
-        && let Err(e) = h.dispatch(&lua)
-    {
-        eprintln!("luneod: islands: {e}");
+/// The `window.move` target for island key `slot` (1–10): that island's id, else a new
+/// unnamed island.
+pub fn slot_target(app: &App, slot: i64) -> String {
+    match app.core.wm.islands.iter().find(|i| i.index as i64 == slot) {
+        Some(i) => i.id.to_string(),
+        None => format!("#{slot}"),
     }
 }
 

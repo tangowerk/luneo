@@ -694,7 +694,6 @@ fn derive(app: &mut App, c: &Client) -> Info {
     let mon = c.output.clone();
     let ws = match &c.place {
         crate::wintypes::Place::Special(n) => n.trim_start_matches("special:").to_string(),
-        crate::wintypes::Place::Workspace(id) if *id >= 0 => crate::wsmap::key(app, *id),
         _ => crate::wintypes::place_name(app, c),
     };
     let mut win_row = format!("{} · workspace {ws} · {mon} · {}×{}", app_name, c.size.0, c.size.1);
@@ -1238,15 +1237,15 @@ fn pin(app: &mut App, addr: &str, info: &Info) -> Result<String, String> {
 
 fn move_to(app: &mut App, slot: i64) {
     let Some(k) = app.ui.winpill.card.as_ref() else { return };
-    let (out, addr) = (k.output.clone(), k.address.clone());
-    let id = crate::wsmap::slot_id(app, &out, slot);
+    let addr = k.address.clone();
+    let target = crate::islands::slot_target(app, slot);
     // Hyprland keeps a pinned window on every workspace and refuses to move it.
     if let Some(info) = card_info(app).filter(|i| i.pinned)
         && let Err(e) = pin(app, &addr, &info)
     {
         eprintln!("luneod: window card: {e}");
     }
-    if let Err(e) = run(app, "window.move", json!({ "address": addr, "workspace": id.to_string() })) {
+    if let Err(e) = run(app, "window.move", json!({ "address": addr, "workspace": target })) {
         eprintln!("luneod: window card: {e}");
     }
     close_card(app);

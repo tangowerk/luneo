@@ -1,6 +1,5 @@
 //! Desktop behaviour from KC's old Hyprland Lua (M12f, SPEC 2026-12-05), configured in
-//! `[desktop]` (Setup → Desktop): the lid, zoom and universal copy/paste. Workspaces per monitor
-//! live in `wsmap`.
+//! `[desktop]` (Setup → Desktop): the lid, zoom and universal copy/paste.
 
 use std::time::Duration;
 

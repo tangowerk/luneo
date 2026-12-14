@@ -71,8 +71,6 @@ pub struct Ws {
 #[derive(Clone, Debug)]
 pub struct Group {
     pub monitor: String,
-    /// The next workspace this monitor can open (drop target "new workspace").
-    pub free: Option<i64>,
     /// Logical width / height.
     pub aspect: f32,
     pub ws: Vec<Ws>,
@@ -240,115 +238,7 @@ pub fn refresh(app: &mut App) {
     if !app.ui.ov.open {
         return;
     }
-    if crate::wmc::on(app) {
-        refresh_wm(app);
-        return;
-    }
-    let Some(h) = app.core.hypr.as_ref().filter(|h| h.connected) else { return };
-    let Ok(clients) = h.clients() else { return };
-    let m = &h.model;
-    let active_addr = m.active_window.as_ref().map(|w| w.address.clone());
-    // Terminal identities for windows not seen yet (the process tree is read once for all).
-    let new_terms: Vec<(String, i64)> = clients
-        .iter()
-        .filter(|c| c.pid > 0 && crate::launch::is_terminal(&c.class) && !app.ui.ov.idents.contains_key(&c.address))
-        .map(|c| (c.address.clone(), c.pid))
-        .collect();
-    if !new_terms.is_empty() {
-        let kids = crate::launch::children();
-        for (a, pid) in new_terms {
-            let id = crate::launch::identity(&kids, pid);
-            app.ui.ov.idents.insert(a, id);
-        }
-    }
-    let st = &app.ui.ov;
-    let icon = |class: &str| {
-        let name = app.ui.pal.apps.for_class(class).map(|a| a.icon.clone()).filter(|i| !i.is_empty());
-        Some(app.images.icon(name.as_deref().unwrap_or(&class.to_lowercase())))
-    };
-    let make = |c: &crate::wintypes::Client, mon: Option<&crate::wintypes::Monitor>| {
-        let rect = match mon {
-            Some(mo) => {
-                let s = if mo.scale > 0.0 { mo.scale } else { 1.0 };
-                let (lw, lh) = ((mo.width as f64 / s).max(1.0), (mo.height as f64 / s).max(1.0));
-                let fx = |v: i64, o: i64, l: f64| (((v - o) as f64) / l).clamp(0.0, 1.0) as f32;
-                let x = fx(c.at.0, mo.x, lw);
-                let y = fx(c.at.1, mo.y, lh);
-                [x, y, ((c.size.0 as f64 / lw) as f32).min(1.0 - x), ((c.size.1 as f64 / lh) as f32).min(1.0 - y)]
-            }
-            None => [0.0, 0.0, 1.0, 1.0],
-        };
-        Win {
-            address: c.address.clone(),
-            class: c.class.clone(),
-            title: c.title.clone(),
-            ident: st.idents.get(&c.address).cloned().flatten(),
-            icon: icon(&c.class),
-            snap: st.snaps.get(&c.address).copied(),
-            rect,
-            floating: c.floating,
-            focused: active_addr.as_deref() == Some(c.address.as_str()),
-            ws: c.place.label(),
-        }
-    };
-    let mut mons: Vec<&crate::wintypes::Monitor> = m.monitors.iter().filter(|mo| !crate::capture::testmon::is_test(&mo.name)).collect();
-    mons.sort_by_key(|mo| (mo.x, mo.y));
-    let mut groups = Vec::new();
-    for mo in mons {
-        let focused_mon = m.focused_monitor.as_deref() == Some(mo.name.as_str());
-        let s = if mo.scale > 0.0 { mo.scale } else { 1.0 };
-        let aspect = ((mo.width as f64 / s) / (mo.height as f64 / s).max(1.0)) as f32;
-        let mut ids: Vec<(i64, String)> = m
-            .workspaces
-            .iter()
-            .filter(|w| w.monitor == mo.name && w.id > 0)
-            .filter(|w| w.windows > 0 || w.id == mo.active_workspace.id)
-            .map(|w| (w.id, w.name.clone()))
-            .collect();
-        if mo.active_workspace.id > 0 && !ids.iter().any(|(i, _)| *i == mo.active_workspace.id) {
-            // A new, empty workspace may not be in j/workspaces yet.
-            ids.push((mo.active_workspace.id, mo.active_workspace.id.to_string()));
-        }
-        ids.sort();
-        let ws: Vec<Ws> = ids
-            .into_iter()
-            .map(|(id, name)| {
-                let mut wins: Vec<Win> =
-                    clients.iter().filter(|c| c.mapped && !c.hidden && c.place.id() == Some(id)).map(|c| make(c, Some(mo))).collect();
-                // Tiled first, floating on top; within each top to bottom, left to right.
-                wins.sort_by(|a, b| (a.floating, a.rect[1], a.rect[0]).partial_cmp(&(b.floating, b.rect[1], b.rect[0])).unwrap_or(std::cmp::Ordering::Equal));
-                let active = id == mo.active_workspace.id;
-                let mut label = if name == id.to_string() { String::new() } else { name };
-                let mut island = false;
-                if label.is_empty() && crate::islands::on(app) {
-                    label = crate::islands::name(wins.iter().filter_map(|w| w.ident.as_deref())).unwrap_or_default();
-                    island = !label.is_empty();
-                }
-                Ws { id, key: crate::wsmap::key(app, id), label, island, active, focused: active && focused_mon, wins }
-            })
-            .collect();
-        if !ws.is_empty() {
-            groups.push(Group { monitor: mo.name.clone(), free: crate::wsmap::free_id(app, &mo.name), aspect, ws });
-        }
-    }
-    let mut min: Vec<Win> = Vec::new();
-    for mm in &app.ui.min.list {
-        if let Some(c) = clients.iter().find(|c| c.address == mm.address) {
-            let mut w = make(c, None);
-            w.ws = mm.from.clone();
-            w.snap = w.snap.or(mm.snap);
-            min.push(w);
-        }
-    }
-    let ov = Ov { groups, min };
-    // A selection whose window went away falls back to the focused window.
-    let st = &mut app.ui.ov;
-    if let Some(Target::Win(a) | Target::Min(a)) = &st.sel
-        && ov.win(a).is_none()
-    {
-        st.sel = None;
-    }
-    st.ov = ov;
+    refresh_wm(app);
 }
 
 /// On luneo-wm (B-133): one group, a box per island, windows placed as they lie on the island.
@@ -420,7 +310,7 @@ fn refresh_wm(app: &mut App) {
         let label = if isl.name.starts_with('#') { String::new() } else { isl.name.clone() };
         ws.push(Ws { id: isl.id as i64, key: isl.index.to_string(), island: !label.is_empty(), label, active, focused: active, wins });
     }
-    let groups = if ws.is_empty() { Vec::new() } else { vec![Group { monitor: output, free: None, aspect: ow / oh.max(1.0), ws }] };
+    let groups = if ws.is_empty() { Vec::new() } else { vec![Group { monitor: output, aspect: ow / oh.max(1.0), ws }] };
     // Minimized windows: the side column, newest first (crate::minimize keeps the order).
     let min: Vec<Win> = app
         .ui
@@ -682,12 +572,6 @@ const LIST_ROW: f32 = 32.0;
 const CHIP_H: f32 = 26.0;
 const CHIP_MAX: f32 = 240.0;
 
-/// The key shown for workspace `id` without the app at hand (per monitor: the slot in its block).
-fn ws_key(id: i64) -> String {
-    let n = (id - 1).rem_euclid(crate::wsmap::STRIDE) + 1;
-    if n == 10 { "0".into() } else { n.to_string() }
-}
-
 /// A Claude Code session's terminal (its identity names it).
 fn is_agent(w: &Win) -> bool {
     w.ident.as_deref().is_some_and(|i| i.starts_with("Claude Code"))
@@ -766,7 +650,7 @@ pub fn paint_list(c: &mut Canvas, t: &Theme, ov: &Ov, sel: Option<&Target>, drag
     let mut cy = y;
     let mut ghost: Option<(String, f32)> = None;
     for g in &ov.groups {
-        let cols = g.ws.len() + usize::from(g.free.is_some());
+        let cols = g.ws.len();
         let per_line = (((w + COL_GAP) / (COL_MIN + COL_GAP)).floor() as usize).clamp(1, cols.max(1));
         let col_w = ((w - (per_line as f32 - 1.0) * COL_GAP) / per_line as f32).min(COL_MAX).floor();
         // Rows of chips: the fullest workspace (at least one line, at most COL_ROWS + "+N").
@@ -784,21 +668,7 @@ pub fn paint_list(c: &mut Canvas, t: &Theme, ov: &Ov, sel: Option<&Target>, drag
             if by + col_h > bottom {
                 break;
             }
-            let Some(ws) = g.ws.get(k) else {
-                // The "new workspace" column.
-                let Some(id) = g.free else { continue };
-                let hot = over(bx, by, col_w, col_h);
-                let col = if hot { t.accent } else { t.faint };
-                if hot {
-                    c.rrect(bx, by, col_w, col_h, r, t.accent.with_alpha(0.12));
-                }
-                c.border(bx, by, col_w, col_h, r, t.border.max(1.0), if hot { t.accent } else { t.line });
-                let s = if dragged.is_some() { format!("+ {}", ws_key(id)) } else { "+ new".to_string() };
-                let sw = c.measure(&s, ef);
-                c.text(bx + (col_w - sw) / 2.0, by + col_h / 2.0, &s, ef, col);
-                hits.push(bx, by, col_w, col_h, Hit::Workspace(id));
-                continue;
-            };
+            let Some(ws) = g.ws.get(k) else { continue };
             let hot = over(bx, by, col_w, col_h);
             if hot {
                 c.rrect(bx, by, col_w, col_h, r, t.accent.with_alpha(0.12));
@@ -934,23 +804,15 @@ fn activate(app: &mut App, t: &Target) {
     crate::card::close_then(app, Call { name: name.into(), params });
 }
 
-/// The monitor a window is on (minimized: the focused one), for the keys 1…0 in per-monitor mode.
-fn win_monitor(app: &App, addr: &str) -> String {
-    let on = app.ui.ov.ov.groups.iter().find(|g| g.ws.iter().any(|w| w.wins.iter().any(|x| x.address == addr)));
-    on.map(|g| g.monitor.clone())
-        .or_else(|| crate::wmc::active_output(app))
-        .unwrap_or_default()
-}
-
-/// Moves a window to workspace `id` (stays in the panel).
-fn move_to(app: &mut App, addr: &str, id: i64) {
-    let same = app.ui.ov.ov.win(addr).is_some_and(|w| w.ws == id.to_string());
+/// Moves a window to island `target` (an id, or a new island's name; stays in the panel).
+fn move_to(app: &mut App, addr: &str, target: String) {
+    let same = app.ui.ov.ov.win(addr).is_some_and(|w| w.ws == target);
     if same {
         return;
     }
-    let r = run(app, "window.move", json!({ "address": addr, "workspace": id.to_string() }));
-    let k = crate::wsmap::key(app, id);
-    note(app, r.map(|_| format!("moved to workspace {k}")));
+    let k = target.parse::<i64>().map_or_else(|_| "new".to_string(), |id| crate::islands::key(app, id));
+    let r = run(app, "window.move", json!({ "address": addr, "workspace": target }));
+    note(app, r.map(|_| format!("moved to island {k}")));
     refresh(app);
 }
 
@@ -975,15 +837,14 @@ fn menu(app: &mut App, addr: &str, minimized: bool) {
         if let Some(v) = g.ws.iter().find(|x| x.active)
             && v.id.to_string() != w.ws
         {
-            items.push((format!("Move to {} (workspace {})", g.monitor, v.key), call("window.move", json!({ "address": addr, "workspace": v.id.to_string() }))));
+            items.push((format!("Move to {} (island {})", g.monitor, v.key), call("window.move", json!({ "address": addr, "workspace": v.id.to_string() }))));
         }
     }
-    let mon = win_monitor(app, addr);
     for slot in 1..=10 {
-        let id = crate::wsmap::slot_id(app, &mon, slot);
-        if id.to_string() != w.ws {
-            let k = crate::wsmap::key(app, id);
-            items.push((format!("Move to workspace {k}"), call("window.move", json!({ "address": addr, "workspace": id.to_string() }))));
+        let target = crate::islands::slot_target(app, slot);
+        if target != w.ws {
+            let k = if slot == 10 { "0".to_string() } else { slot.to_string() };
+            items.push((format!("Move to island {k}"), call("window.move", json!({ "address": addr, "workspace": target }))));
         }
     }
     items.push(("Close".into(), call("window.close", json!({ "address": addr }))));
@@ -1011,8 +872,8 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
     if let Some(d) = digit {
         if let Target::Win(a) | Target::Min(a) = &cur {
             let a = a.clone();
-            let id = crate::wsmap::slot_id(app, &win_monitor(app, &a), if d == 0 { 10 } else { d as i64 });
-            move_to(app, &a, id);
+            let target = crate::islands::slot_target(app, if d == 0 { 10 } else { d as i64 });
+            move_to(app, &a, target);
         }
         return true;
     }
@@ -1136,7 +997,7 @@ pub fn drag_end(app: &mut App, x: f32, y: f32) {
         })
     });
     if let Some(id) = target {
-        move_to(app, &addr, id);
+        move_to(app, &addr, id.to_string());
     }
 }
 
@@ -1188,7 +1049,7 @@ mod tests {
     #[test]
     fn side_by_side_when_it_fits() {
         let ov = Ov {
-            groups: vec![Group { monitor: "DP-2".into(), free: None, aspect: 2.39, ws: vec![ws(6, 3)] }, Group { monitor: "eDP-1".into(), free: None, aspect: 1.6, ws: vec![ws(1, 2)] }],
+            groups: vec![Group { monitor: "DP-2".into(), aspect: 2.39, ws: vec![ws(6, 3)] }, Group { monitor: "eDP-1".into(), aspect: 1.6, ws: vec![ws(1, 2)] }],
             min: Vec::new(),
         };
         let p = place(&ov, 0.0, 0.0, 970.0, 500.0);
@@ -1198,7 +1059,7 @@ mod tests {
         let last = p.boxes.last().unwrap();
         assert!(last.2 + last.4 <= 970.0);
         // Many workspaces: stacked, everything inside the height.
-        let many = Ov { groups: vec![Group { monitor: "DP-2".into(), free: None, aspect: 2.39, ws: (6..=10).map(|i| ws(i, 1)).collect() }, Group { monitor: "eDP-1".into(), free: None, aspect: 1.6, ws: (1..=5).map(|i| ws(i, 1)).collect() }], min: Vec::new() };
+        let many = Ov { groups: vec![Group { monitor: "DP-2".into(), aspect: 2.39, ws: (6..=10).map(|i| ws(i, 1)).collect() }, Group { monitor: "eDP-1".into(), aspect: 1.6, ws: (1..=5).map(|i| ws(i, 1)).collect() }], min: Vec::new() };
         let p = place(&many, 0.0, 0.0, 970.0, 500.0);
         assert!(p.labels[1].1 > p.labels[0].1, "stacked");
         assert!(p.end <= 500.0 + 1.0, "{}", p.end);
