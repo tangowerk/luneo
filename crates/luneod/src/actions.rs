@@ -860,9 +860,101 @@ pub fn list() -> Vec<ActionInfo> {
         .collect()
 }
 
+/// Actions a guest luneod (`LUNEO_GUEST=1`, scripts/guest.sh, wm-guest.sh) may run: they act on
+/// the guest's own compositor, config, state, session bus and agents only. Every other action
+/// would reach the real system (audio, Bluetooth, network, drives, media and music, power and
+/// session, lock, brightness, the user's default apps and agent sessions …) and is refused in a
+/// guest before it runs, from every caller (CLI, binds, panel rows, palette AI, MCP, undo). A new
+/// action is refused in a guest until it is listed here.
+const GUEST_SAFE: &[&str] = &[
+    // The guest's compositor: windows, workspaces, islands, monitors, zoom, keys.
+    "desktop.zoom",
+    "desktop.pop",
+    "desktop.key",
+    "workspace.focus",
+    "window.info",
+    "window.focus",
+    "window.move",
+    "window.swap",
+    "window.set",
+    "window.close",
+    "window.minimize",
+    "window.restore",
+    "window.close_all",
+    "island.map",
+    "island.go",
+    "island.note",
+    "island.unnote",
+    "island.list",
+    "app.run",
+    "app.launch",
+    "file.open",
+    "display.nightlight",
+    "display.scale",
+    "display.mirror",
+    "screensaver.show",
+    // The guest's config file (LUNEO_CONFIG) and the Hyprland files it generates (LUNEO_HYPR_DIR).
+    "config.set",
+    "config.unset",
+    "keyboard.layout",
+    "keys.bind",
+    "keys.list",
+    "monitor.rules",
+    "hypr.entries",
+    "hypr.preview",
+    "wm.rules",
+    "wm.outputs",
+    // luneod's own surfaces and state (XDG_STATE_HOME of the guest).
+    "osd.show",
+    "osd.hide",
+    "panel.toggle",
+    "panel.rows",
+    "panel.show",
+    "panel.hide",
+    "panel.type",
+    "panel.snapshot",
+    "item.add",
+    "item.remove",
+    "item.clear",
+    "clipboard.clear",
+    "desktop.undo",
+    "desktop.agents",
+    "agent.stop",
+    crate::a11y::RESTORE,
+    // The guest's private session bus (its notification server) and its AI.
+    "notify.list",
+    "notify.dismiss",
+    "notify.invoke",
+    "notify.reply",
+    "notify.dnd",
+    "notify.summarize",
+    "notify.mute",
+    "notify.send",
+    "ai.ask",
+    "ai.cancel",
+    // Screenshots and recordings of the guest's outputs.
+    "capture.start",
+    "capture.edit",
+    "capture.stop",
+    "capture.pause",
+];
+
+/// Whether a guest refuses action `name` (not guest-safe and not let through by LUNEO_GUEST_ALLOW).
+pub fn guest_refuses(name: &str) -> bool {
+    crate::guest() && !GUEST_SAFE.contains(&name) && !crate::guest_allowed(name)
+}
+
+fn guest_refusal(name: &str) -> Error {
+    Error::new(code::UNAVAILABLE, format!("not on a guest desktop: {name} would reach the real system, not the guest"))
+}
+
 /// Runs an action. `journal`: record reversible changes (false while undoing).
 pub fn run(app: &mut App, c: Call, dry_run: bool, confirm: bool, journal: bool) -> Result<RunResult, Error> {
     let def = find(&c.name).ok_or_else(|| Error::new(code::UNKNOWN_ACTION, format!("unknown action {:?}", c.name)))?;
+    if guest_refuses(def.name) {
+        eprintln!("luneod: guest: refused {}", def.name);
+        return Err(guest_refusal(def.name));
+    }
     if def.class == Class::Irreversible && !dry_run && !confirm {
         let o = (def.run)(app, c.params.clone(), true)?;
         return Err(Error::new(
@@ -3748,6 +3840,81 @@ fn notify_send(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every action is classified for a guest: listed in GUEST_SAFE, or here as refused (it
+    /// reaches the real system). A new action fails this test until its author decides.
+    const GUEST_REFUSED: &[&str] = &[
+        "desktop.lid", // lid_docked / lid_alone can lock or suspend
+        "music.play",
+        "music.search",
+        "music.stop",
+        "dictate.start", // the real microphone (LUNEO_GUEST_ALLOW=dictate. with LUNEO_DICTATE_FILE)
+        "dictate.stop",
+        "dictate.cancel",
+        "dictate.last",
+        "dictate.undo",
+        "whatsapp.status",
+        "whatsapp.open",
+        "agents.claude_limits",
+        "agents.permission_hook",
+        "session.answer",
+        "session.reply",
+        "session.interrupt",
+        "network.reset_adapter",
+        "network.wifi",
+        "network.tailscale",
+        "network.connect",
+        "network.disconnect",
+        "network.autoconnect",
+        "network.forget",
+        "network.scan",
+        "drive.eject",
+        "audio.volume",
+        "audio.mute",
+        "audio.input",
+        "audio.move",
+        "audio.output",
+        "display.brightness",
+        "display.kbd_backlight",
+        "apps.default", // the user's ~/.config/mimeapps.list
+        "lock",
+        "idle.stay_awake",
+        "media.control",
+        "system.suspend",
+        "system.hibernate",
+        "system.logout",
+        "system.reboot",
+        "system.shutdown",
+        "bluetooth.power",
+        "bluetooth.connect",
+        "bluetooth.disconnect",
+        "bluetooth.trust",
+        "bluetooth.pair",
+        "bluetooth.forget",
+        "bluetooth.discover",
+    ];
+
+    #[test]
+    fn every_action_is_classified_for_a_guest() {
+        let mut seen = std::collections::HashSet::new();
+        for n in GUEST_SAFE.iter().chain(GUEST_REFUSED) {
+            assert!(seen.insert(*n), "{n} listed twice");
+            assert!(find(n).is_some(), "{n} is no action");
+        }
+        for d in ACTIONS {
+            assert!(seen.contains(d.name), "{}: add it to GUEST_SAFE (acts on the guest only) or GUEST_REFUSED (reaches the real system)", d.name);
+        }
+    }
+
+    #[test]
+    fn real_system_areas_are_never_guest_safe() {
+        const AREAS: [&str; 12] =
+            ["audio.", "bluetooth.", "network.", "drive.", "media.", "music.", "system.", "session.", "agents.", "dictate.", "whatsapp.", "idle."];
+        const NAMES: [&str; 5] = ["lock", "display.brightness", "display.kbd_backlight", "apps.default", "desktop.lid"];
+        for n in GUEST_SAFE {
+            assert!(!AREAS.iter().any(|a| n.starts_with(a)) && !NAMES.contains(n), "{n} reaches the real system");
+        }
+    }
 
     #[test]
     fn window_set_leaves_fullscreen_only_for_a_change() {

@@ -202,7 +202,7 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
     if let Some(info) = &action
         && info.name == "music.search"
     {
-        if crate::guest() {
+        if guest_blocked("music.search") {
             return text("not on a guest desktop: music.search reaches the real system", true);
         }
         let q = args["query"].as_str().unwrap_or("").to_string();
@@ -352,25 +352,9 @@ const READS: &[&str] = &["music.search", "hypr.preview", "network.scan", "blueto
 
 /// Actions a guest luneod refuses: they reach the user's real system (sound, radios, network,
 /// drives, players, power and session, logind lock, backlights, the user's agent sessions).
+/// A guest refuses what reaches the real system (one policy for every caller: actions::GUEST_SAFE).
 fn guest_blocked(name: &str) -> bool {
-    const PREFIXES: [&str; 9] = ["audio.", "bluetooth.", "network.", "drive.", "media.", "music.", "system.", "session.", "agents."];
-    const NAMES: [&str; 4] = ["lock", "idle.stay_awake", "display.brightness", "display.kbd_backlight"];
-    // Test hook: LUNEO_GUEST_ALLOW=audio.,music. lets a guest test those (silent streams only).
-    let allowed = std::env::var("LUNEO_GUEST_ALLOW").is_ok_and(|v| v.split(',').any(|p| !p.is_empty() && name.starts_with(p)));
-    !allowed && (PREFIXES.iter().any(|p| name.starts_with(p)) || NAMES.contains(&name))
-}
-
-#[cfg(test)]
-mod guest_tests {
-    #[test]
-    fn guest_policy() {
-        for n in ["audio.volume", "network.wifi", "system.suspend", "lock", "display.brightness", "agents.permission_hook", "music.play"] {
-            assert!(super::guest_blocked(n), "{n}");
-        }
-        for n in ["window.close", "panel.show", "config.set", "display.nightlight", "app.launch", "hypr.entries"] {
-            assert!(!super::guest_blocked(n), "{n}");
-        }
-    }
+    actions::guest_refuses(name)
 }
 
 /// Actions that keep their confirmation under a grant and in the palette AI.
@@ -478,7 +462,7 @@ pub fn granted_call(app: &mut App, client: u64, req: u64, tool: &str, mut args: 
     let Some(info) = actions::list().into_iter().find(|a| offered(&a.name) && tool_name(&a.name) == tool) else {
         return text(format!("unknown tool {tool}"), true);
     };
-    if crate::guest() && guest_blocked(&info.name) {
+    if guest_blocked(&info.name) {
         return text(format!("not on a guest desktop: {} would change the real system, not the guest", info.name), true);
     }
     if info.name == "app.launch" {
@@ -627,7 +611,7 @@ fn session_tool(
         agent_tool(app, client, req, tool, args);
         return None;
     };
-    if crate::guest() && guest_blocked(&info.name) {
+    if guest_blocked(&info.name) {
         return text(format!("not on a guest desktop: {} would change the real system, not the guest", info.name), true);
     }
     if info.name == "app.launch" {
