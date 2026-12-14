@@ -184,8 +184,9 @@ fn wm_alternative(id: &str) -> Option<&'static str> {
 
 /// Pages that only work in a Hyprland session: their rows are Hyprland options or `[hypr]` entries
 /// that luneo-wm doesn't read. On luneo-wm they show one line instead (D-04).
-const HYPR_ONLY: [&str; 12] = [
-    "windows", "animations", "cursor", "layouts", "focus", "rules", "workspaces", "monitors", "input", "gestures",
+/// (Monitors works on both since b-06: `[[output]]` on luneo-wm.)
+const HYPR_ONLY: [&str; 11] = [
+    "windows", "animations", "cursor", "layouts", "focus", "rules", "workspaces", "input", "gestures",
     "autostart", "env",
 ];
 
@@ -512,27 +513,15 @@ fn xkb_layouts() -> Vec<String> {
 /// Loads the options from the running Hyprland.
 pub fn load(app: &mut App) {
     if crate::wmc::on(app) {
-        // luneo-wm has no Hyprland options and no Hyprland monitors: only luneo's own pages load.
+        // luneo-wm has no Hyprland options: its monitors ([[output]], b-06) and luneo's own pages load.
         let s = &mut app.ui.setup;
         s.opts.clear();
-        s.mons.clear();
         s.error = None;
+        load_monitors(app);
         crate::setup_keys::load(app);
         return;
     }
     let Some(h) = app.core.hypr.as_ref() else {
-        if crate::wmc::on(app) {
-            // luneo-wm: no Hyprland options; the monitors and luneo's own pages work.
-            let s = &mut app.ui.setup;
-            s.opts.clear();
-            s.error = None;
-            if s.nav >= NAV.len() {
-                s.nav = 0;
-            }
-            load_monitors(app);
-            crate::setup_keys::load(app);
-            return;
-        }
         app.ui.setup.error = Some("Hyprland is not reachable".into());
         return;
     };
@@ -2355,10 +2344,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     let full_h = h;
     let y0 = y;
     let mon_page = NAV[s.nav].id == "monitors" && !searching;
-    if !mon_page && !searching && app.core.hypr.is_none() && crate::wmc::on(app) && rows(app).is_empty() {
-        c.text(lx + 20.0, y + 30.0, "Hyprland settings: not used on luneo-wm", bf, t.muted);
-        return;
-    }
     if mon_page {
         paint_arrangement(c, t, app, lx, y, lw, ARR_H, hits);
     }
