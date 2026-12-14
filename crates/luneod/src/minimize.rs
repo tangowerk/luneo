@@ -40,9 +40,9 @@ pub struct State {
     /// Per address: (workspace it came from, snapshot key, minimize order).
     known: HashMap<String, (String, Option<u64>, u64)>,
     seq: u64,
-    /// luneo-wm: windows luneod asked to minimize that aren't reported minimized yet (their
-    /// `known` entry stays meanwhile).
-    pending: std::collections::HashSet<String>,
+    /// luneo-wm: windows luneod is minimizing that aren't reported minimized yet (their `known`
+    /// entry stays meanwhile), with the flag that says the request went out (or was called off).
+    pending: HashMap<String, std::rc::Rc<std::cell::Cell<bool>>>,
 }
 
 impl State {
@@ -147,8 +147,8 @@ fn wm_list(st: &mut State, wm: &crate::wmc::State) -> bool {
     }
     list.sort_by(|a, b| b.0.cmp(&a.0));
     let list: Vec<Min> = list.into_iter().map(|(_, m)| m).collect();
-    st.pending.retain(|a| exists.contains(a));
-    let keep: Vec<&str> = list.iter().map(|m| m.address.as_str()).chain(st.pending.iter().map(String::as_str)).collect();
+    st.pending.retain(|a, _| exists.contains(a));
+    let keep: Vec<&str> = list.iter().map(|m| m.address.as_str()).chain(st.pending.keys().map(String::as_str)).collect();
     st.known.retain(|a, _| keep.contains(&a.as_str()));
     set_list(st, list)
 }
@@ -188,10 +188,10 @@ fn minimize_wm(app: &mut App, address: Option<&str>, dry: bool) -> Result<(Strin
     let st = &mut app.ui.min;
     st.seq += 1;
     st.known.insert(addr.clone(), (from.clone(), None, st.seq));
-    st.pending.insert(addr.clone());
     // The snapshot first (a minimized window isn't drawn); the window goes when it is there,
-    // or after SNAP_WAIT without it.
+    // or after SNAP_WAIT without it (a restore meanwhile calls it off).
     let gone = std::rc::Rc::new(std::cell::Cell::new(false));
+    st.pending.insert(addr.clone(), gone.clone());
     let hide = {
         let (gone, wm) = (gone.clone(), wm.clone());
         move |app: &mut App| {
@@ -239,6 +239,25 @@ fn snapshot(app: &mut App, shot: wl::Shot) -> u64 {
 /// agent's restore keeps the camera where it is when an output shows the window).
 fn restore_wm(app: &mut App, address: Option<&str>, dry: bool) -> Result<(String, String, String, String), String> {
     refresh(app);
+    // Minimized a moment ago, not reported yet: still waiting for its snapshot, it simply stays;
+    // asked already, it comes back like a minimized one.
+    if let Some(a) = address
+        && let Ok(addr) = hex_addr(a)
+        && let Some(gone) = app.ui.min.pending.get(&addr).cloned()
+    {
+        let id = wm_window(app, Some(&addr))?;
+        let w = app.core.wm.windows.iter().find(|w| w.id == id).ok_or("window gone")?;
+        let r = (addr.clone(), w.app_id.clone(), w.title.clone(), wm_from(&app.core.wm, w.island));
+        if !dry {
+            if gone.replace(true) {
+                crate::wmc::focus_window_for(app, id);
+                app.flush_wayland();
+            }
+            app.ui.min.pending.remove(&addr);
+            app.ui.min.known.remove(&addr);
+        }
+        return Ok(r);
+    }
     let m = match address {
         Some(a) => {
             let addr = hex_addr(a)?;
@@ -372,14 +391,14 @@ mod tests {
         // luneod asked to minimize 0x1 and has its snapshot; luneo-wm hasn't reported it yet.
         st.seq = 1;
         st.known.insert("0x1".into(), ("luneo".into(), Some(42), 1));
-        st.pending.insert("0x1".into());
+        st.pending.insert("0x1".into(), Default::default());
         wm_list(&mut st, &wm(&[]));
         assert!(st.known.contains_key("0x1"), "kept while pending");
         wm_list(&mut st, &wm(&[1]));
         assert_eq!(st.list[0].snap, Some(42));
         assert!(st.pending.is_empty());
         // A pending window that closed is forgotten.
-        st.pending.insert("0x9".into());
+        st.pending.insert("0x9".into(), Default::default());
         st.known.insert("0x9".into(), (String::new(), None, 5));
         wm_list(&mut st, &wm(&[1]));
         assert!(!st.known.contains_key("0x9") && st.pending.is_empty());

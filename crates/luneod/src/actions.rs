@@ -2679,15 +2679,20 @@ fn app_run(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
 }
 
+/// What a window lives on: a workspace on Hyprland, an island on luneo-wm.
+fn place_word(app: &App) -> &'static str {
+    if crate::wmc::on(app) { "island" } else { "workspace" }
+}
+
 fn window_minimize(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: WindowParams = params(p)?;
     let addr = match &p.address {
         Some(a) => Some(hex_addr(a)?),
-        None => app.core.hypr.as_ref().and_then(|h| h.model.active_window.as_ref()).map(|w| w.address.clone()),
+        None => crate::wmc::focused_address(app),
     };
     let (class, title, from) = crate::minimize::minimize(app, addr.as_deref(), dry).map_err(failed)?;
     Ok(Outcome {
-        effect: format!("minimize {class} \"{title}\" (from workspace {from})"),
+        effect: format!("minimize {class} \"{title}\" (from {} {from})", place_word(app)),
         inverse: addr.map(|a| call("window.restore", json!({ "address": a }))),
         key: None,
         state: Json::Null,
@@ -2698,7 +2703,7 @@ fn window_restore(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: WindowParams = params(p)?;
     let (addr, class, title, to) = crate::minimize::restore(app, p.address.as_deref(), dry).map_err(failed)?;
     Ok(Outcome {
-        effect: format!("restore {class} \"{title}\" to workspace {to}"),
+        effect: format!("restore {class} \"{title}\" to {} {to}", place_word(app)),
         inverse: Some(call("window.minimize", json!({ "address": addr }))),
         key: None,
         state: Json::Null,
