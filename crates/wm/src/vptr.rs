@@ -119,7 +119,7 @@ impl Dispatch<ZwlrVirtualPointerV1, Vptr> for Wm {
                     WEnum::Value(wl_pointer::ButtonState::Pressed) => ButtonState::Pressed,
                     _ => ButtonState::Released,
                 };
-                crate::input::pointer_button(wm, button, state, time);
+                crate::activation::by_user(wm, |wm| crate::input::pointer_button(wm, button, state, time));
             }
             R::Axis { time, axis, value } => {
                 with_frame(time, &mut |f| f.value(axis_of(axis), value));

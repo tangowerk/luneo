@@ -106,6 +106,11 @@ impl Wm {
 }
 
 pub fn handle<B: InputBackend>(wm: &mut Wm, event: InputEvent<B>) {
+    // A focus move by a key or a click voids older activation tokens (activation.rs).
+    crate::activation::by_user(wm, |wm| handle_event(wm, event));
+}
+
+fn handle_event<B: InputBackend>(wm: &mut Wm, event: InputEvent<B>) {
     // Any event of a person at the desk (touch, gestures, tablets too) is activity; not a switch:
     // closing the lid must not wake the displays (logind tells luneod about the lid).
     if !matches!(
@@ -116,7 +121,8 @@ pub fn handle<B: InputBackend>(wm: &mut Wm, event: InputEvent<B>) {
     }
     match event {
         InputEvent::Keyboard { event } => {
-            key(wm, event.key_code().raw(), event.state(), Event::time_msec(&event));
+            let device = smithay::backend::input::Device::id(&event.device());
+            key(wm, event.key_code().raw(), event.state(), Event::time_msec(&event), Some(device));
         }
         InputEvent::PointerMotionAbsolute { event } => {
             // Nested: the host window shows the outputs side by side. DRM (tablets, touchscreens):
@@ -170,7 +176,7 @@ pub fn handle<B: InputBackend>(wm: &mut Wm, event: InputEvent<B>) {
 }
 
 /// A key from any keyboard: compositor keys and client bindings first, the rest to the focus.
-pub fn key(wm: &mut Wm, code: u32, state: KeyState, time: u32) {
+pub fn key(wm: &mut Wm, code: u32, state: KeyState, time: u32, device: Option<String>) {
     // Clients a virtual keyboard typed into read this key with the seat's keymap again.
     crate::vkbd::seat_keymap_back(wm);
     let serial = SERIAL_COUNTER.next_serial();
@@ -183,9 +189,9 @@ pub fn key(wm: &mut Wm, code: u32, state: KeyState, time: u32) {
     let action = keyboard.input::<Action, _>(wm, code.into(), state, serial, time, |wm, mods, sym| {
         if state == KeyState::Released {
             // A hold-to-talk binding: its client hears the key go up (whatever came between).
-            if let Some(i) = wm.held_binds.iter().position(|(k, _, _)| *k == code) {
-                let (_, res, id) = wm.held_binds.remove(i);
-                crate::proto::bind_released(&res, id);
+            if let Some(i) = wm.held_binds.iter().position(|h| h.code == code) {
+                let h = wm.held_binds.remove(i);
+                crate::proto::bind_released(&h.res, h.id);
             }
             if let Some(i) = wm.suppressed.iter().position(|k| *k == code) {
                 wm.suppressed.remove(i);
@@ -219,7 +225,7 @@ pub fn key(wm: &mut Wm, code: u32, state: KeyState, time: u32) {
             Some(a) => {
                 wm.suppressed.push(code);
                 if let Action::Bind(c, id) = a {
-                    hold(wm, code, c, id);
+                    hold(wm, code, c, id, device.clone());
                 }
                 FilterResult::Intercept(a)
             }
@@ -229,21 +235,45 @@ pub fn key(wm: &mut Wm, code: u32, state: KeyState, time: u32) {
     run(wm, action);
 }
 
-/// Every held release-binding goes up (VT switch away, keyboard unplugged): its client hears it.
+/// A pressed binding flagged release: its key, the client that bound it, the binding's id and the
+/// keyboard it came from (None: not a device, e.g. keys released on a VT return).
+pub struct HeldBind<R> {
+    pub code: u32,
+    pub res: R,
+    pub id: u32,
+    pub device: Option<String>,
+}
+
+pub type Held = HeldBind<crate::proto::server::luneo_wm_v1::LuneoWmV1>;
+
+/// Every held release-binding goes up (VT switch away): its client hears it.
 pub fn release_held(wm: &mut Wm) {
-    for (_, res, id) in std::mem::take(&mut wm.held_binds) {
-        crate::proto::bind_released(&res, id);
+    for h in std::mem::take(&mut wm.held_binds) {
+        crate::proto::bind_released(&h.res, h.id);
     }
 }
 
+/// A keyboard was unplugged: the bindings held with its keys go up (another keyboard's stay).
+pub fn release_device(wm: &mut Wm, device: &str) {
+    for h in take_device(&mut wm.held_binds, device) {
+        crate::proto::bind_released(&h.res, h.id);
+    }
+}
+
+fn take_device<R>(held: &mut Vec<HeldBind<R>>, device: &str) -> Vec<HeldBind<R>> {
+    let (gone, keep) = std::mem::take(held).into_iter().partition(|h| h.device.as_deref() == Some(device));
+    *held = keep;
+    gone
+}
+
 /// A binding flagged release went down with this key: its release is the client's to hear.
-fn hold(wm: &mut Wm, code: u32, client: usize, id: u32) {
+fn hold(wm: &mut Wm, code: u32, client: usize, id: u32, device: Option<String>) {
     if !crate::proto::wants_release(wm, client, id) {
         return;
     }
     let res = wm.proto.clients[client].res.clone();
-    wm.held_binds.retain(|(k, _, _)| *k != code);
-    wm.held_binds.push((code, res, id));
+    wm.held_binds.retain(|h| h.code != code);
+    wm.held_binds.push(HeldBind { code, res, id, device });
 }
 
 /// The binding for a key: luneo-wm's own keys first, then the clients' bindings.
@@ -599,6 +629,15 @@ mod tests {
 
     fn bind(id: u32, mods: u32, keysym: u32, keycode: u32, locked: bool) -> (usize, Bind) {
         (0, Bind { id, mods, keysym, keycode, locked, always: false, lock: false, release: false })
+    }
+
+    #[test]
+    fn an_unplugged_keyboard_releases_only_its_own_held_binds() {
+        let h = |code, id, dev: Option<&str>| HeldBind { code, res: (), id, device: dev.map(String::from) };
+        let mut held = vec![h(40, 1, Some("kbd-a")), h(41, 2, Some("kbd-b")), h(42, 3, None), h(43, 4, Some("kbd-a"))];
+        let gone: Vec<u32> = take_device(&mut held, "kbd-a").iter().map(|h| h.id).collect();
+        assert_eq!(gone, [1, 4]);
+        assert_eq!(held.iter().map(|h| h.id).collect::<Vec<_>>(), [2, 3]);
     }
 
     #[test]

@@ -252,11 +252,14 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
             R::Destroy => {}
             R::GetWorldSurface { id, surface } => crate::worldsurf::create(wm, id, surface, _init),
             R::FocusWindow { window } => {
-                if wm.map.is_some() {
-                    crate::map::land(wm, Some(window));
-                } else {
-                    wm.focus_id(window);
-                }
+                // luneod's focus_window is the person's choice (palette, window list).
+                crate::activation::by_user(wm, |wm| {
+                    if wm.map.is_some() {
+                        crate::map::land(wm, Some(window));
+                    } else {
+                        wm.focus_id(window);
+                    }
+                });
             }
             R::CloseWindow { window } => {
                 if let Some(t) = wm.win(window).and_then(|w| w.window.toplevel().cloned()) {
@@ -345,7 +348,9 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                     wm.lock.expected = (pid > 0).then_some(pid);
                 }
             }
-            R::TestKey { mods, keysym, keycode } => crate::input::test_key(wm, mods, keysym, keycode),
+            R::TestKey { mods, keysym, keycode } => {
+                crate::activation::by_user(wm, |wm| crate::input::test_key(wm, mods, keysym, keycode))
+            }
             R::Unbind { id } => {
                 if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {
                     c.binds.retain(|b| b.id != id);
@@ -359,7 +364,7 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
 
     fn destroyed(wm: &mut Wm, _client: smithay::reexports::wayland_server::backend::ClientId, resource: &LuneoWmV1, _: &()) {
         wm.proto.clients.retain(|c| c.res.id() != resource.id());
-        wm.held_binds.retain(|(_, res, _)| res.id() != resource.id());
+        wm.held_binds.retain(|h| h.res.id() != resource.id());
         // luneod gone: no rescue keys known, inhibitors end (constraints.rs).
         crate::constraints::update(wm);
     }

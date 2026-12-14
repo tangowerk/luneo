@@ -174,11 +174,12 @@ scrolling (touchpads, trackpoints), not wheels, whose notches (v120) stay whole.
   link clicked in a terminal raises the browser). A valid activation focuses the window as
   luneod's `focus_window` does (the camera flies to its island, the map lands on it); any other
   marks the window urgent (`window_urgent`, v5; cleared when it gets the focus), the focus stays.
-  A user's token also needs its maker to still hold the keyboard when it is used (a click on
-  another window in between makes it stale); luneod's don't. Tokens are used once. GTK 4's `present()` without a fresh input sends serial 0: invalid, urgent.
+  A user's token is void once the person moved the keyboard to a different client after it was
+  made (a key, a click, luneod's focus_window); a maker that closed itself (a launcher) still
+  activates, and luneod's tokens always count. Tokens are used once. GTK 4's `present()` without a fresh input sends serial 0: invalid, urgent.
 - `bind_released` (v5): a binding flagged release (`set_bind_flags` bit 8, any client for its own
   binds) remembers its key while held; the key's release sends `bind_released` (also after an
-  unbind or a lock; a VT switch away or an unplugged keyboard releases every held one at once). `test_key` sends pressed and released at once. luneo-wm's
+  unbind or a lock; a VT switch away releases every held one, an unplugged keyboard those held with its keys). `test_key` sends pressed and released at once. luneo-wm's
   real-key path is not reachable in the guest (wtype bypasses the key filter): hardware check.
 - Maximize: an xdg maximize request or `set_maximized` (v5) on a tile of a grid island makes it
   fill the island's tiling area (the tile of a grid of one, same gaps) above the other tiles, with

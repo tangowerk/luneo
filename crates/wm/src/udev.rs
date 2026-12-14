@@ -300,7 +300,7 @@ pub fn init(wm: &mut Wm, event_loop: &mut EventLoop<'static, Wm>) -> Result<(), 
                     }
                     // A keyboard unplugged with a hold key down never sends its release.
                     if device.has_capability(smithay::reexports::input::DeviceCapability::Keyboard) {
-                        crate::input::release_held(wm);
+                        crate::input::release_device(wm, &smithay::backend::input::Device::id(device));
                     }
                 }
                 _ => {}
@@ -736,7 +736,7 @@ fn resume(wm: &mut Wm) {
     let keyboard = wm.seat.get_keyboard().expect("seat keyboard");
     let time = wm.start.elapsed().as_millis() as u32;
     for k in keyboard.pressed_keys() {
-        crate::input::key(wm, k.raw(), smithay::backend::input::KeyState::Released, time);
+        crate::input::key(wm, k.raw(), smithay::backend::input::KeyState::Released, time, None);
     }
     wm.suppressed.clear();
     wm.schedule_redraw();
