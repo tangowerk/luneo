@@ -69,6 +69,9 @@ pub struct State {
     pub windows: Vec<Window>,
     /// Focused window and the island the camera is on.
     pub focus: (u32, u32),
+    /// Windows by when they last had the focus, most recent first (launch-or-focus picks the
+    /// most recent of an app's windows).
+    pub recent: Vec<u32>,
     pub map: bool,
     /// A window came or went in this batch.
     windows_changed: bool,
@@ -418,6 +421,12 @@ fn route(app: &mut App, id: u32) {
     }
 }
 
+/// The most recently focused window that `matches` (app_id), for launch-or-focus.
+pub fn recent_window(st: &State, matches: impl Fn(&str) -> bool) -> Option<&Window> {
+    let rank = |id: u32| st.recent.iter().position(|r| *r == id).unwrap_or(usize::MAX);
+    st.windows.iter().filter(|w| matches(&w.app_id)).min_by_key(|w| rank(w.id))
+}
+
 /// luneod's view of luneo-wm for `luneo introspect` and the MCP.
 pub fn state(app: &App) -> Json {
     let st = &app.core.wm;
@@ -481,9 +490,16 @@ impl Dispatch2<Wm, App> for GlobalData {
             }
             ev::Event::WindowClosed { id } => {
                 st.windows.retain(|w| w.id != id);
+                st.recent.retain(|w| *w != id);
                 st.windows_changed = true;
             }
-            ev::Event::Focus { window, island } => st.focus = (window, island),
+            ev::Event::Focus { window, island } => {
+                st.focus = (window, island);
+                if window != 0 {
+                    st.recent.retain(|w| *w != window);
+                    st.recent.insert(0, window);
+                }
+            }
             ev::Event::MapState { open } => st.map = open != 0,
             ev::Event::BindPressed { id } => run_bind(app, id),
             ev::Event::Done => {
@@ -512,6 +528,16 @@ impl Dispatch2<Wm, App> for GlobalData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_window_prefers_last_focused() {
+        let w = |id, app_id: &str| Window { id, app_id: app_id.into(), ..Default::default() };
+        let st = State { windows: vec![w(1, "firefox"), w(2, "kitty"), w(3, "firefox")], recent: vec![2, 3, 1], ..Default::default() };
+        assert_eq!(recent_window(&st, |a| a == "firefox").map(|w| w.id), Some(3));
+        assert_eq!(recent_window(&st, |a| a == "gimp").map(|w| w.id), None);
+        let st = State { windows: vec![w(5, "firefox")], ..Default::default() };
+        assert_eq!(recent_window(&st, |a| a == "firefox").map(|w| w.id), Some(5), "never focused still counts");
+    }
 
     #[test]
     fn rules_with_island_or_output_stop_routing() {

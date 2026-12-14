@@ -110,6 +110,19 @@ pub enum Done {
 /// `matches`; `None` when there is none.
 /// `new_if_focused`: None when that window has the focus already (the caller starts another).
 pub fn focus_existing(app: &mut App, matches: impl Fn(&App, &str) -> bool, new_if_focused: bool, dry: bool) -> Result<Option<Done>, String> {
+    if crate::wmc::on(app) {
+        // luneo-wm: by app_id (X11: class), no minimized windows.
+        let st = &app.core.wm;
+        let Some(w) = crate::wmc::recent_window(st, |id| matches(app, id)) else { return Ok(None) };
+        if new_if_focused && st.focus.0 == w.id {
+            return Ok(None);
+        }
+        let label = format!("{} \"{}\"", w.app_id, w.title);
+        if !dry && let Some(wm) = &st.wm {
+            wm.focus_window(w.id);
+        }
+        return Ok(Some(Done::Focused(label)));
+    }
     let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
     let found = h
         .clients()?
