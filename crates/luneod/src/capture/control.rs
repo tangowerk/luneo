@@ -1883,6 +1883,14 @@ pub fn window_input(app: &mut App, addr: &str, text: &str, keys: &[&str]) -> Res
     for k in keys {
         seq.push(parse_combo(k)?);
     }
+    // luneo-wm can't send keys to a window without focus (to_window), but the focused one takes
+    // them from the virtual keyboard like the user's own (dictation into the agent's terminal).
+    if super::wmlayout::on(app) && super::wmlayout::active_window(app).as_deref() == Some(addr) {
+        let to = app.cap.ctl.kb_to.take();
+        let r = type_seq(app, seq);
+        app.cap.ctl.kb_to = to;
+        return r;
+    }
     to_window(app, addr, &seq)
 }
 
