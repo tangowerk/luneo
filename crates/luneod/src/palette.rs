@@ -527,7 +527,7 @@ fn windows(app: &App) -> Vec<Entry> {
         .into_iter()
         .filter(|c| c.mapped && (!c.class.is_empty() || !c.title.is_empty()))
         .map(|c| {
-            let ws = crate::wintypes::place_name(app, &c.place);
+            let ws = crate::wintypes::place_name(app, &c);
             let title = if c.title.is_empty() { c.class.clone() } else { c.title.clone() };
             let addr = c.address.clone();
             let minimized = c.place.is_named(crate::minimize::WS);

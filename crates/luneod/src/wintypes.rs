@@ -131,6 +131,8 @@ pub enum Place {
     Floating,
     /// A special workspace (its full name, e.g. `special:minimized`).
     Special(String),
+    /// luneo-wm: an island that doesn't exist yet (a move to it is under way), by name.
+    Pending(String),
     #[default]
     Unknown,
 }
@@ -175,7 +177,7 @@ impl Place {
         match self {
             Place::Workspace(i) if *i > 0 => i.to_string(),
             Place::Island(i) => i.to_string(),
-            Place::Special(n) => n.clone(),
+            Place::Special(n) | Place::Pending(n) => n.clone(),
             _ => String::new(),
         }
     }
@@ -184,16 +186,27 @@ impl Place {
 /// The name of a place for people: Hyprland workspace → its name in the model (the id when the
 /// model doesn't know it), luneo-wm island → its name in core.wm, special workspace → its full
 /// name, floating/unknown → "".
-pub fn place_name(app: &crate::app::App, place: &Place) -> String {
+///
+/// Hyprland's model of the workspaces can lag a few ms behind a client list (a workspace just
+/// created or renamed), so a Hyprland client's own, fresh `workspace.name` wins over the model.
+pub fn place_name(app: &crate::app::App, c: &Client) -> String {
+    if let Some(n) = fresh_name(c) {
+        return n;
+    }
     let ws = app.core.hypr.as_ref().map(|h| h.model.workspaces.as_slice()).unwrap_or_default();
-    place_name_in(place, ws, &app.core.wm.islands)
+    place_name_in(&c.place, ws, &app.core.wm.islands)
+}
+
+/// A Hyprland client's own workspace name (None on luneo-wm, whose clients carry none).
+fn fresh_name(c: &Client) -> Option<String> {
+    (matches!(c.place, Place::Workspace(_) | Place::Special(_)) && !c.workspace.name.is_empty()).then(|| c.workspace.name.clone())
 }
 
 fn place_name_in(place: &Place, workspaces: &[crate::hypr::Workspace], islands: &[crate::wmc::Island]) -> String {
     match place {
         Place::Workspace(id) => workspaces.iter().find(|w| w.id == *id).map_or_else(|| id.to_string(), |w| w.name.clone()),
         Place::Island(id) => islands.iter().find(|i| i.id == *id).map(|i| i.name.clone()).unwrap_or_default(),
-        Place::Special(n) => n.clone(),
+        Place::Special(n) | Place::Pending(n) => n.clone(),
         Place::Floating | Place::Unknown => String::new(),
     }
 }
@@ -308,6 +321,16 @@ mod tests {
         assert_eq!(place_name_in(&Place::Island(9), &wss, &isles), "");
         assert_eq!(place_name_in(&Place::Special("special:minimized".into()), &wss, &isles), "special:minimized");
         assert_eq!(place_name_in(&Place::Floating, &wss, &isles), "");
+        assert_eq!(place_name_in(&Place::Pending("new".into()), &wss, &isles), "new");
+        assert_eq!(Place::Pending("new".into()).label(), "new");
+        // A client from a fresh Hyprland list names its workspace before the model knows it.
+        let j = r#"{"address":"0x1","workspace":{"id":-1338,"name":"name:bar"},"monitor":0}"#;
+        let mut c: Client = serde_json::from_str(j).unwrap();
+        c.neutral(&[]);
+        assert_eq!(fresh_name(&c).as_deref(), Some("name:bar"));
+        assert_eq!(place_name_in(&c.place, &wss, &isles), "-1338", "the model alone lags");
+        c.place = Place::Island(4);
+        assert_eq!(fresh_name(&c), None);
     }
 
     #[test]

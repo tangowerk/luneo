@@ -1094,7 +1094,7 @@ pub fn report(app: &mut App, limit: usize) -> Json {
                 .collect();
             json!({
                 "name": s.name, "dir": s.dir, "state": s.phase.label(), "state_since_s": secs(s.since),
-                "window": s.window, "workspace": win.map(|c| crate::wintypes::place_name(app, &c.place)),
+                "window": s.window, "workspace": win.map(|c| crate::wintypes::place_name(app, c)),
                 "doing": s.detail.activity.as_ref().map(|(t, x)| format!("{t} {x}")),
                 "asks": ask.map(|a| format!("{} {}", a.tool, a.target)),
                 "last_text": s.detail.last, "branch": s.detail.branch,
