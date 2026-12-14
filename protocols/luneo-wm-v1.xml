@@ -397,6 +397,19 @@
       <arg name="name" type="string"/>
     </request>
 
+    <request name="show_test_seats" since="12">
+      <description summary="this client also sees the seats of its virtual outputs (A-15)">
+        on: 1 from now on the wl_seat of every virtual output this object creates is shown to
+        this client too, next to the person's seat (the global is offered when the output is
+        created: send it before create_virtual_output); 0 stops that for outputs created later.
+        Seats already created keep their visibility. It lets the client's own layer surfaces on
+        such an output take that seat's input (see create_virtual_output); the client must tell
+        seats apart by wl_seat.name (the test_seat event) and use the person's seat for all
+        else. Only luneod may send it (others are ignored).
+      </description>
+      <arg name="on" type="uint"/>
+    </request>
+
     <event name="island">
       <description summary="an island appeared, was renamed or moved in the world order"/>
       <arg name="id" type="uint"/>
@@ -553,6 +566,29 @@
       <arg name="mods" type="uint"/>
       <arg name="keysym" type="uint"/>
       <arg name="code" type="uint"/>
+    </event>
+
+    <event name="claim_done" since="12">
+      <description summary="the answer to claim_process (A-15)">
+        Sent for every claim_process of a v12 client, in order. ok: 1 the process is claimed
+        (also when it was already), 0 refused: no virtual output of that name created by this
+        client, no running process pid (pid 1 or less, luneo-wm itself), the output has 16
+        live claims, or the client may not claim. Start a program that must open on the output
+        only after ok 1.
+      </description>
+      <arg name="name" type="string"/>
+      <arg name="pid" type="int"/>
+      <arg name="ok" type="uint"/>
+    </event>
+
+    <event name="test_seat" since="12">
+      <description summary="the wl_seat of a virtual output (A-15)">
+        Sent after create_virtual_output when show_test_seats is on: the virtual output name
+        has the wl_seat named seat (wl_seat.name), shown to this client. Not sent when the
+        output got no seat.
+      </description>
+      <arg name="name" type="string"/>
+      <arg name="seat" type="string"/>
     </event>
   </interface>
   <interface name="luneo_world_surface_v1" version="3">

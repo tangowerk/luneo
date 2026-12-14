@@ -492,6 +492,8 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
             }
             R::RemoveVirtualOutput { name } => crate::vout::remove(wm, &resource.id(), &name),
             R::ClaimProcess { name, pid } => crate::vout::claim_process(wm, &resource.id(), &name, pid),
+            // v12 (A-15): not offered yet (the global stays v11).
+            R::ShowTestSeats { .. } => {}
             // v11 (A-14): luneod's only (MCP input on test monitors), any client in a debug test guest.
             R::RouteVirtualKeyboard { keyboard, name } => {
                 if wm.proto.clients.iter().any(|c| c.res == *resource && c.luneod) || crate::privileged::vout_any() {
@@ -581,6 +583,7 @@ mod tests {
             (w::REQ_REMOVE_VIRTUAL_OUTPUT_OPCODE, 30),
             (w::REQ_CLAIM_PROCESS_OPCODE, 31),
             (w::REQ_ROUTE_VIRTUAL_KEYBOARD_OPCODE, 32),
+            (w::REQ_SHOW_TEST_SEATS_OPCODE, 33),
         ];
         let evt = [
             (w::EVT_ISLAND_OPCODE, 0),
@@ -603,6 +606,8 @@ mod tests {
             (w::EVT_WINDOW_FLAGS_OPCODE, 17),
             (w::EVT_POINTER_OPCODE, 18),
             (w::EVT_KEY_CAPTURED_OPCODE, 19),
+            (w::EVT_CLAIM_DONE_OPCODE, 20),
+            (w::EVT_TEST_SEAT_OPCODE, 21),
         ];
         for (i, (got, want)) in req.iter().chain(evt.iter()).enumerate() {
             assert_eq!(*got, *want, "message {i}: opcode moved");

@@ -316,6 +316,12 @@ impl Dispatch<LuneoWmV1, ()> for State {
             E::KeyCaptured { mods, keysym, code } => {
                 format!("{{\"event\":\"key_captured\",\"mods\":{mods},\"keysym\":{keysym},\"code\":{code}}}")
             }
+            E::ClaimDone { name, pid, ok } => {
+                format!("{{\"event\":\"claim_done\",\"name\":{},\"pid\":{pid},\"ok\":{}}}", esc(name), *ok != 0)
+            }
+            E::TestSeat { name, seat } => {
+                format!("{{\"event\":\"test_seat\",\"name\":{},\"seat\":{}}}", esc(name), esc(seat))
+            }
             E::Done => String::new(),
         };
         match event {
@@ -395,6 +401,7 @@ impl Dispatch<LuneoWmV1, ()> for State {
             }
             E::Pointer { .. } => st.pointer = Some(line.replace("{\"event\":\"pointer\",", "{")),
             E::KeyCaptured { mods, keysym, code } => st.captured = Some((mods, keysym, code)),
+            E::ClaimDone { .. } | E::TestSeat { .. } => {}
         }
         if st.watch && !line.is_empty() {
             st.batch.push(line);

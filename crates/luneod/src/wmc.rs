@@ -565,7 +565,10 @@ pub fn state(app: &App) -> Json {
 impl Dispatch2<Wm, App> for GlobalData {
     fn event(&self, app: &mut App, _: &Wm, event: ev::Event, _: &Connection, _: &QueueHandle<App>) {
         let st = &mut app.core.wm;
-        if !matches!(event, ev::Event::Done | ev::Event::Pointer { .. } | ev::Event::KeyCaptured { .. }) {
+        if !matches!(
+            event,
+            ev::Event::Done | ev::Event::Pointer { .. } | ev::Event::KeyCaptured { .. } | ev::Event::ClaimDone { .. } | ev::Event::TestSeat { .. }
+        ) {
             st.batch_events += 1;
         }
         match event {
@@ -706,6 +709,8 @@ impl Dispatch2<Wm, App> for GlobalData {
                 }
                 st.outputs_changed = true;
             }
+            // v12 (A-15): luneod binds up to v11 so far (lane B wires claims and test seats).
+            ev::Event::ClaimDone { .. } | ev::Event::TestSeat { .. } => {}
             ev::Event::OutputRemoved { name } => {
                 st.outputs.retain(|o| o.name != name);
                 st.outputs_changed = true;
