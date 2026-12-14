@@ -305,6 +305,13 @@ fn run_limited(cmd: &str, args: &[&str], env: &[(&str, &std::ffi::OsStr)]) -> st
             c.env("DBUS_SESSION_BUS_ADDRESS", a);
         }
         let out = c.arg("--").args(&argv).stdin(Stdio::null()).output()?;
+        // systemd-run got luneod's TERM (maybe before the loop saw it): no direct run, no
+        // further program.
+        let killed = std::os::unix::process::ExitStatusExt::signal(&out.status).is_some();
+        if killed || EXITING.load(std::sync::atomic::Ordering::SeqCst) {
+            EXITING.store(true, std::sync::atomic::Ordering::SeqCst);
+            return Err(std::io::Error::other("luneod is exiting"));
+        }
         if !unit_not_started(&out) {
             return Ok(out);
         }
@@ -348,11 +355,14 @@ fn stop_check_units(wait: bool) {
 /// query, would start after the stop).
 static EXITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// luneod exits: a running check's service would outlive it (systemd-run doesn't stop the unit
-/// when it is killed).
-pub fn exiting(app: &App) {
+/// luneod exits (called on SIGTERM/SIGINT already, before the loop ends: a stop of luneod.service
+/// sends TERM to systemd-run at the same moment): a running check's service would outlive it
+/// (systemd-run doesn't stop its unit when it is killed). Stops our units whether or not a check
+/// is known to run (a hung one given up still has its unit). Only the first call acts.
+pub fn exiting() {
+    static STOPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     EXITING.store(true, std::sync::atomic::Ordering::SeqCst);
-    if app.core.updates.checking {
+    if !STOPPED.swap(true, std::sync::atomic::Ordering::SeqCst) {
         stop_check_units(false);
     }
 }
@@ -427,6 +437,8 @@ fn run_check(aur: Option<&'static str>) -> Found {
     } else {
         let db = cache_db();
         let _ = std::fs::create_dir_all(&db);
+        // The safety net: a unit left by a luneod that died without `exiting` (SIGKILL, crash)
+        // or by a check given up as hung would hold the database's lock.
         stop_check_units(true);
         clear_stale_lock(&db);
         let out = run_limited("checkupdates", &["--nocolor"], &[("CHECKUPDATES_DB", db.as_os_str())]);

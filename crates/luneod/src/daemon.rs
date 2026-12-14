@@ -447,7 +447,10 @@ pub fn run() -> Result<(), String> {
     app.handle()
         .insert_source(signals, |ev, _, app: &mut App| match ev.signal() {
             Signal::SIGUSR1 => println!("{}", app.metrics_json()),
-            _ => app.exit = true,
+            _ => {
+                crate::updates::exiting();
+                app.exit = true;
+            }
         })
         .map_err(|e| e.to_string())?;
 
@@ -455,7 +458,7 @@ pub fn run() -> Result<(), String> {
     while !app.exit {
         event_loop.dispatch(None, &mut app).map_err(|e| e.to_string())?;
     }
-    crate::updates::exiting(&app);
+    crate::updates::exiting();
     eprintln!("luneod: exiting");
     Ok(())
 }
