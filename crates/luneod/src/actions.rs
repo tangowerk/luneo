@@ -11,7 +11,7 @@ use serde_json::{Value as Json, json};
 use crate::app::App;
 use crate::audio::{Level, Target};
 use crate::osd::{OsdKind, OsdState};
-use crate::{config, daemon, hypr, ipc, items, palette, spawn, status, ui};
+use crate::{config, daemon, ipc, items, palette, spawn, status, ui};
 
 pub struct Outcome {
     /// Human-readable effect, e.g. "volume 40 → 45".
@@ -1283,8 +1283,6 @@ struct LaunchParams {
     id: String,
     /// Desktop action id (e.g. `new-private-window`).
     action: Option<String>,
-    /// Switch to this workspace first (`empty`: the first empty one).
-    workspace: Option<String>,
     /// Agents (MCP): wait up to 10 s for the app's new window and return its address
     /// (default true).
     wait_window: Option<bool>,
@@ -2174,7 +2172,7 @@ fn check_bind(keys: &str, e: &Json) -> Result<(), String> {
 }
 
 /// Writes `new_text` (checked first) and applies it.
-fn write_hypr(app: &mut App, path: &std::path::Path, _text: &str, new_text: String) -> Result<(), Error> {
+fn write_config(app: &mut App, path: &std::path::Path, _text: &str, new_text: String) -> Result<(), Error> {
     let cfg = config::Config::parse(&new_text).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
     config::write(path, &new_text).map_err(failed)?;
     daemon::apply_config(app, cfg, new_text);
@@ -2196,7 +2194,7 @@ fn autostart_set(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     config::Config::parse(&new_text).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
     let changed = new_text != text;
     if !dry && changed {
-        write_hypr(app, &path, &text, new_text)?;
+        write_config(app, &path, &text, new_text)?;
     }
     let keys: Vec<&str> = changes.iter().map(|(k, _)| k.as_str()).collect();
     let inverse = changed.then(|| {
@@ -2335,7 +2333,7 @@ fn keys_bind(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     config::Config::parse(&new_text).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
     let changed = new_text != text;
     if !dry && changed {
-        write_hypr(app, &path, &text, new_text)?;
+        write_config(app, &path, &text, new_text)?;
     }
     let keys: Vec<&str> = changes.iter().map(|(k, _)| k.as_str()).collect();
     let inverse = changed.then(|| {
@@ -2411,8 +2409,8 @@ fn keyboard_layout(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> 
     let mut old = serde_json::Map::new();
     let mut slots: Vec<(String, Json)> = Vec::new();
     let layout = Some(p.layout.clone());
-    // luneo-wm reads its own [input] (W8); the Hyprland session [hypr.input].
-    let section = if crate::wmc::on(app) { "input" } else { "hypr.input" };
+    // luneo-wm reads its own [input] (W8).
+    let section = "input";
     let [fl, fv, fo] = KB_FIELDS;
     let mut fields = vec![(fl, &layout), (fv, &p.variant), (fo, &p.options)];
     // An undo goes in its slots' order: each slot was taken after the fields before it were
@@ -2659,53 +2657,20 @@ fn island_go(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 
 fn workspace_focus(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: WorkspaceParams = params(p)?;
-    if crate::wmc::on(app) {
-        return wm_island_focus(app, p.id, dry);
-    }
-    let h = app.core.hypr.as_ref().ok_or_else(|| Error::new(code::UNAVAILABLE, "no Hyprland connection"))?;
-    let cur = h.active_workspace();
-    let changed = cur != Some(p.id);
-    if !dry && changed {
-        h.dispatch(&format!("hl.dsp.focus({{ workspace = \"{}\" }})", p.id)).map_err(failed)?;
-    }
-    Ok(Outcome {
-        effect: format!("workspace {} → {}", cur.map_or("?".into(), |c| c.to_string()), p.id),
-        inverse: cur.filter(|_| changed).map(|c| call("workspace.focus", json!({ "id": c }))),
-        key: Some("workspace.focus".into()),
-        state: json!({ "workspace": p.id }),
-    })
+    wm_island_focus(app, p.id, dry)
 }
 
 fn window_close(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: WindowParams = params(p)?;
-    if crate::wmc::on(app) {
-        let id = match &p.address {
-            Some(a) => wm_id(app, a)?,
-            None => Some(app.core.wm.focus.0).filter(|f| *f != 0).ok_or_else(|| failed("no active window"))?,
-        };
-        let label = wm_label(app, id);
-        if !dry && let Some(wm) = &app.core.wm.wm {
-            wm.close_window(id);
-        }
-        return Ok(Outcome { effect: format!("close window {label}"), inverse: None, key: None, state: json!({ "address": format!("0x{id:x}") }) });
-    }
-    let h = app.core.hypr.as_ref().ok_or_else(|| Error::new(code::UNAVAILABLE, "no Hyprland connection"))?;
-    let active = h.model.active_window.as_ref();
-    let address = match &p.address {
-        Some(a) => a.clone(),
-        None => active.map(|w| w.address.clone()).ok_or_else(|| failed("no active window"))?,
+    let id = match &p.address {
+        Some(a) => wm_id(app, a)?,
+        None => Some(app.core.wm.focus.0).filter(|f| *f != 0).ok_or_else(|| failed("no active window"))?,
     };
-    let hex = address.strip_prefix("0x").unwrap_or(&address);
-    if hex.is_empty() || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err(Error::new(code::INVALID_PARAMS, format!("invalid window address {address:?}")));
+    let label = wm_label(app, id);
+    if !dry && let Some(wm) = &app.core.wm.wm {
+        wm.close_window(id);
     }
-    let label = active
-        .filter(|w| w.address == format!("0x{hex}"))
-        .map_or(format!("0x{hex}"), |w| format!("{} \"{}\"", w.class, w.title));
-    if !dry {
-        h.dispatch(&format!("hl.dsp.window.close({{ window = \"address:0x{hex}\" }})")).map_err(failed)?;
-    }
-    Ok(Outcome { effect: format!("close window {label}"), inverse: None, key: None, state: json!({ "address": format!("0x{hex}") }) })
+    Ok(Outcome { effect: format!("close window {label}"), inverse: None, key: None, state: json!({ "address": format!("0x{id:x}") }) })
 }
 
 fn app_run(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
@@ -2723,11 +2688,6 @@ fn app_run(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
 }
 
-/// What a window lives on: a workspace on Hyprland, an island on luneo-wm.
-fn place_word(app: &App) -> &'static str {
-    if crate::wmc::on(app) { "island" } else { "workspace" }
-}
-
 fn window_minimize(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: WindowParams = params(p)?;
     let addr = match &p.address {
@@ -2736,7 +2696,7 @@ fn window_minimize(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> 
     };
     let (class, title, from) = crate::minimize::minimize(app, addr.as_deref(), dry).map_err(failed)?;
     Ok(Outcome {
-        effect: format!("minimize {class} \"{title}\" (from {} {from})", place_word(app)),
+        effect: format!("minimize {class} \"{title}\" (from island {from})"),
         inverse: addr.map(|a| call("window.restore", json!({ "address": a }))),
         key: None,
         state: Json::Null,
@@ -2747,7 +2707,7 @@ fn window_restore(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: WindowParams = params(p)?;
     let (addr, class, title, to) = crate::minimize::restore(app, p.address.as_deref(), dry).map_err(failed)?;
     Ok(Outcome {
-        effect: format!("restore {class} \"{title}\" to {} {to}", place_word(app)),
+        effect: format!("restore {class} \"{title}\" to island {to}"),
         inverse: Some(call("window.minimize", json!({ "address": addr }))),
         key: None,
         state: Json::Null,
@@ -2755,26 +2715,13 @@ fn window_restore(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 }
 
 fn window_close_all(app: &mut App, _p: Json, dry: bool) -> Result<Outcome, Error> {
-    if crate::wmc::on(app) {
-        let ids: Vec<u32> = app.core.wm.windows.iter().map(|w| w.id).collect();
-        if !dry && let Some(wm) = &app.core.wm.wm {
-            for id in &ids {
-                wm.close_window(*id);
-            }
-        }
-        let n = ids.len();
-        return Ok(Outcome { effect: format!("close all {n} windows"), inverse: None, key: None, state: json!({ "windows": n }) });
-    }
-    let h = app.core.hypr.as_ref().ok_or_else(|| Error::new(code::UNAVAILABLE, "no Hyprland connection"))?;
-    let clients: Vec<crate::wintypes::Client> = h.clients().map_err(failed)?.into_iter().filter(|c| c.mapped).collect();
-    if !dry {
-        for c in &clients {
-            if let Err(e) = h.dispatch(&format!("hl.dsp.window.close({{ window = \"address:{}\" }})", c.address)) {
-                eprintln!("luneod: close all: {}: {e}", c.address);
-            }
+    let ids: Vec<u32> = app.core.wm.windows.iter().map(|w| w.id).collect();
+    if !dry && let Some(wm) = &app.core.wm.wm {
+        for id in &ids {
+            wm.close_window(*id);
         }
     }
-    let n = clients.len();
+    let n = ids.len();
     Ok(Outcome { effect: format!("close all {n} windows"), inverse: None, key: None, state: json!({ "windows": n }) })
 }
 
@@ -2819,29 +2766,14 @@ fn hex_addr(address: &str) -> Result<String, Error> {
 
 fn window_focus(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: WindowAddrParams = params(p)?;
-    if crate::wmc::on(app) {
-        let id = wm_id(app, &p.address)?;
-        let prev = Some(app.core.wm.focus.0).filter(|f| *f != 0 && *f != id);
-        if !dry {
-            crate::wmc::focus_window_for(app, id);
-        }
-        return Ok(Outcome {
-            effect: format!("focus {}", wm_label(app, id)),
-            inverse: prev.map(|a| call("window.focus", json!({ "address": format!("0x{a:x}") }))),
-            key: Some("window.focus".into()),
-            state: Json::Null,
-        });
-    }
-    let addr = hex_addr(&p.address)?;
-    let h = app.core.hypr.as_ref().ok_or_else(|| Error::new(code::UNAVAILABLE, "no Hyprland connection"))?;
-    let prev = h.model.active_window.as_ref().map(|w| w.address.clone()).filter(|a| *a != addr);
-    let label = h.clients().ok().and_then(|cs| cs.into_iter().find(|c| c.address == addr)).map_or(addr.clone(), |c| format!("{} \"{}\"", c.class, c.title));
+    let id = wm_id(app, &p.address)?;
+    let prev = Some(app.core.wm.focus.0).filter(|f| *f != 0 && *f != id);
     if !dry {
-        h.dispatch(&format!("hl.dsp.focus({{ window = \"address:{addr}\" }})")).map_err(failed)?;
+        crate::wmc::focus_window_for(app, id);
     }
     Ok(Outcome {
-        effect: format!("focus {label}"),
-        inverse: prev.map(|a| call("window.focus", json!({ "address": a }))),
+        effect: format!("focus {}", wm_label(app, id)),
+        inverse: prev.map(|a| call("window.focus", json!({ "address": format!("0x{a:x}") }))),
         key: Some("window.focus".into()),
         state: Json::Null,
     })
@@ -2849,101 +2781,29 @@ fn window_focus(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 
 fn window_move(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: WindowMoveParams = params(p)?;
-    if crate::wmc::on(app) {
-        let id = wm_id(app, &p.address)?;
-        let st = &app.core.wm;
-        let from = st.windows.iter().find(|w| w.id == id).and_then(|w| st.islands.iter().find(|i| i.id == w.island)).map(|i| i.name.clone()).unwrap_or_default();
-        // The target: an island by id or by name (a new name makes a new island).
-        let target = match p.workspace {
-            Some(w) => crate::wmc::island_name(st, &w),
-            None => st.islands.iter().find(|i| i.id == st.focus.1).map(|i| i.name.clone()).ok_or_else(|| failed("no island"))?,
-        };
-        let changed = from != target;
-        if !dry && changed && let Some(wm) = &st.wm {
-            wm.move_window(id, target.clone());
-        }
-        return Ok(Outcome {
-            effect: format!("move {}: island {from} → {target}", wm_label(app, id)),
-            inverse: changed.then(|| call("window.move", json!({ "address": format!("0x{id:x}"), "workspace": from }))),
-            key: Some(format!("window.move:0x{id:x}")),
-            state: Json::Null,
-        });
-    }
-    let addr = hex_addr(&p.address)?;
-    let h = app.core.hypr.as_ref().ok_or_else(|| Error::new(code::UNAVAILABLE, "no Hyprland connection"))?;
-    let c = h.clients().map_err(failed)?.into_iter().find(|c| c.address == addr).ok_or_else(|| failed(format!("no window {addr}")))?;
+    let id = wm_id(app, &p.address)?;
+    let st = &app.core.wm;
+    let from = st.windows.iter().find(|w| w.id == id).and_then(|w| st.islands.iter().find(|i| i.id == w.island)).map(|i| i.name.clone()).unwrap_or_default();
+    // The target: an island by id or by name (a new name makes a new island).
     let target = match p.workspace {
-        Some(w) => w,
-        None => h.active_workspace().ok_or_else(|| failed("no active workspace"))?.to_string(),
+        Some(w) => crate::wmc::island_name(st, &w),
+        None => st.islands.iter().find(|i| i.id == st.focus.1).map(|i| i.name.clone()).ok_or_else(|| failed("no island"))?,
     };
-    let from = c.place.label();
     let changed = from != target;
-    if !dry && changed {
-        h.dispatch(&format!("hl.dsp.window.move({{ workspace = {}, follow = false, window = \"address:{addr}\" }})", hypr::lua_str(&target)))
-            .map_err(failed)?;
+    if !dry && changed && let Some(wm) = &st.wm {
+        wm.move_window(id, target.clone());
     }
     Ok(Outcome {
-        effect: format!("move {} \"{}\": workspace {from} → {target}", c.class, c.title),
-        inverse: changed.then(|| call("window.move", json!({ "address": addr, "workspace": from }))),
-        key: Some(format!("window.move:{addr}")),
+        effect: format!("move {}: island {from} → {target}", wm_label(app, id)),
+        inverse: changed.then(|| call("window.move", json!({ "address": format!("0x{id:x}"), "workspace": from }))),
+        key: Some(format!("window.move:0x{id:x}")),
         state: Json::Null,
     })
 }
 
 fn window_swap(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: WindowSwapParams = params(p)?;
-    if crate::wmc::on(app) {
-        return wm_swap(app, p, dry);
-    }
-    let h = app.core.hypr.as_ref().ok_or_else(|| Error::new(code::UNAVAILABLE, "no Hyprland connection"))?;
-    let addr = match &p.address {
-        Some(a) => hex_addr(a)?,
-        None => h.model.active_window.as_ref().map(|w| w.address.clone()).ok_or_else(|| failed("no active window"))?,
-    };
-    let clients = h.clients().map_err(failed)?;
-    let c = clients.iter().find(|c| c.address == addr).ok_or_else(|| failed(format!("no window {addr}")))?.clone();
-    let target = match (&p.with, p.direction.as_deref()) {
-        (Some(w), None) => {
-            let w = hex_addr(w)?;
-            clients.iter().find(|x| x.address == w).ok_or_else(|| failed(format!("no window {w}")))?;
-            format!("target = \"address:{w}\"")
-        }
-        (None, Some(d)) => {
-            let d = match d {
-                "left" | "l" => "l",
-                "right" | "r" => "r",
-                "up" | "u" => "u",
-                "down" | "d" => "d",
-                _ => return Err(Error::new(code::INVALID_PARAMS, format!("direction {d:?}: left, right, up or down"))),
-            };
-            format!("direction = \"{d}\"")
-        }
-        _ => return Err(Error::new(code::INVALID_PARAMS, "give with or direction")),
-    };
-    if c.floating {
-        return Err(failed(format!("{} \"{}\" floats: only tiled windows swap places", c.class, c.title)));
-    }
-    if dry {
-        return Ok(Outcome { effect: format!("swap {} \"{}\"", c.class, c.title), inverse: None, key: None, state: Json::Null });
-    }
-    let r = h.request(&format!("eval hl.dispatch(hl.dsp.window.swap({{ {target}, window = \"address:{addr}\" }}))")).map_err(failed)?;
-    if r.trim() != "ok" {
-        // "info: =[C]:-1: No window to swap with in that direction": the last part says it.
-        let msg = r.trim().rsplit_once(": ").map_or(r.trim(), |(_, m)| m).to_string();
-        return Err(failed(format!("{} \"{}\": {msg}", c.class, c.title)));
-    }
-    // The partner now sits where the window was.
-    let after = h.clients().map_err(failed)?;
-    let partner = after.iter().find(|x| x.address != addr && x.place == c.place && x.at == c.at && !x.floating).cloned();
-    let Some(o) = partner else {
-        return Err(failed(format!("{} \"{}\" did not move (no tiled window there?)", c.class, c.title)));
-    };
-    Ok(Outcome {
-        effect: format!("swapped {} \"{}\" with {} \"{}\"", c.class, c.title, o.class, o.title),
-        inverse: Some(call("window.swap", json!({ "address": addr, "with": o.address }))),
-        key: None,
-        state: Json::Null,
-    })
+    wm_swap(app, p, dry)
 }
 
 /// luneo-wm's swap moves the focused window one place in a direction (luneo_wm_v1 `swap`).
@@ -2989,93 +2849,7 @@ fn wm_swap(app: &mut App, p: WindowSwapParams, dry: bool) -> Result<Outcome, Err
 
 fn window_set(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: WindowSetParams = params(p)?;
-    if crate::wmc::on(app) {
-        return wm_window_set(app, p, dry);
-    }
-    let h = app.core.hypr.as_ref().ok_or_else(|| Error::new(code::UNAVAILABLE, "no Hyprland connection"))?;
-    let addr = match &p.address {
-        Some(a) => hex_addr(a)?,
-        None => h.model.active_window.as_ref().map(|w| w.address.clone()).ok_or_else(|| failed("no active window"))?,
-    };
-    let c = h.clients().map_err(failed)?.into_iter().find(|c| c.address == addr).ok_or_else(|| failed(format!("no window {addr}")))?;
-    let want_fs = match p.fullscreen.as_deref() {
-        None => None,
-        Some(m @ ("off" | "maximized" | "fullscreen")) => Some(m),
-        Some(m) => return Err(Error::new(code::INVALID_PARAMS, format!("fullscreen {m:?}: off, maximized or fullscreen"))),
-    };
-    if [p.width, p.height].iter().flatten().any(|v| *v < 20) {
-        return Err(Error::new(code::INVALID_PARAMS, "width and height must be at least 20"));
-    }
-    let geometry = p.x.is_some() || p.y.is_some() || p.width.is_some() || p.height.is_some();
-    if geometry && p.floating == Some(false) {
-        return Err(Error::new(code::INVALID_PARAMS, "a tiled window has no own position or size: leave floating out or set it true"));
-    }
-    if geometry && matches!(want_fs, Some("maximized" | "fullscreen")) {
-        return Err(Error::new(code::INVALID_PARAMS, "position and size don't apply to a fullscreen window"));
-    }
-    let old_fs = c.full.name();
-    let float = if geometry { Some(true) } else { p.floating };
-    // Leaving fullscreen first: geometry and floating apply to the normal window.
-    let fs_off_first = old_fs != "off" && (geometry || float.is_some() || want_fs.is_some_and(|f| f != old_fs));
-    let mut cmds: Vec<String> = Vec::new();
-    let w = format!("window = \"address:{addr}\"");
-    if fs_off_first {
-        cmds.push(format!("hl.dsp.window.fullscreen({{ mode = \"{old_fs}\", action = \"unset\", {w} }})"));
-    }
-    if let Some(f) = float
-        && f != c.floating
-    {
-        cmds.push(format!("hl.dsp.window.float({{ action = \"{}\", {w} }})", if f { "enable" } else { "disable" }));
-    }
-    let size = (p.width.unwrap_or(c.size.0), p.height.unwrap_or(c.size.1));
-    let pos = (p.x.unwrap_or(c.at.0), p.y.unwrap_or(c.at.1));
-    if p.width.is_some() || p.height.is_some() {
-        cmds.push(format!("hl.dsp.window.resize({{ x = {}, y = {}, {w} }})", size.0, size.1));
-    }
-    if p.x.is_some() || p.y.is_some() {
-        cmds.push(format!("hl.dsp.window.move({{ x = {}, y = {}, {w} }})", pos.0, pos.1));
-    }
-    if let Some(f) = want_fs.filter(|f| *f != "off" && (*f != old_fs || fs_off_first)) {
-        cmds.push(format!("hl.dsp.window.fullscreen({{ mode = \"{f}\", action = \"set\", {w} }})"));
-    }
-    if !dry {
-        let lua: String = cmds.iter().map(|c| format!("hl.dispatch({c})\n")).collect();
-        if !lua.is_empty() {
-            let r = h.request(&format!("eval {lua}")).map_err(failed)?;
-            if r.trim() != "ok" {
-                return Err(failed(format!("hyprland: {}", r.trim())));
-            }
-        }
-    }
-    let mut parts = Vec::new();
-    if let Some(f) = float.filter(|f| *f != c.floating) {
-        parts.push(if f { "floating".to_string() } else { "tiled".to_string() });
-    }
-    if p.width.is_some() || p.height.is_some() {
-        parts.push(format!("size {}x{}", size.0, size.1));
-    }
-    if p.x.is_some() || p.y.is_some() {
-        parts.push(format!("at {},{}", pos.0, pos.1));
-    }
-    if let Some(f) = want_fs.filter(|f| *f != old_fs) {
-        parts.push(format!("fullscreen {f}"));
-    }
-    let changed = !cmds.is_empty();
-    // The way back: the old floating state, its geometry (floating only) and fullscreen mode.
-    let mut back = json!({ "address": addr, "floating": c.floating, "fullscreen": old_fs });
-    if c.floating && old_fs == "off" {
-        back["x"] = json!(c.at.0);
-        back["y"] = json!(c.at.1);
-        back["width"] = json!(c.size.0);
-        back["height"] = json!(c.size.1);
-    }
-    let what = if parts.is_empty() { "unchanged".to_string() } else { parts.join(", ") };
-    Ok(Outcome {
-        effect: format!("window {} \"{}\": {what}", c.class, c.title.chars().take(60).collect::<String>()),
-        inverse: changed.then(|| call("window.set", back)),
-        key: Some(format!("window.set:{addr}")),
-        state: Json::Null,
-    })
+    wm_window_set(app, p, dry)
 }
 
 /// Whether window.set leaves a window's fullscreen or maximized state (`old_fs` not "off"): for
@@ -3235,7 +3009,7 @@ fn app_launch(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     }
     // Launch-or-focus, except for terminals (a new one is what you want) and when the app's
     // window is the focused one already (Enter would do nothing).
-    if p.focus.unwrap_or(false) && p.action.is_none() && p.workspace.is_none() && !terminal {
+    if p.focus.unwrap_or(false) && p.action.is_none() && !terminal {
         let id = p.id.clone();
         let mine = |app: &App, class: &str| app.ui.pal.apps.for_class(class).is_some_and(|a| a.id == id);
         if let Some(done) = crate::launch::focus_existing(app, mine, true, dry).map_err(failed)? {
@@ -3248,11 +3022,6 @@ fn app_launch(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         }
     }
     if !dry {
-        if let Some(ws) = &p.workspace
-            && let Some(h) = &app.core.hypr
-        {
-            h.dispatch(&format!("hl.dsp.focus({{ workspace = {} }})", hypr::lua_str(ws))).map_err(failed)?;
-        }
         if spawn::uwsm() {
             let id = match &p.action {
                 Some(a) => format!("{}:{a}", p.id),

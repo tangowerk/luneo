@@ -318,16 +318,8 @@ pub fn scan(app: &mut App, notify: bool) {
             files.push(f);
         }
     }
-    let mut windows: HashMap<i64, String> = app
-        .core
-        .hypr
-        .as_ref()
-        .filter(|h| h.connected)
-        .and_then(|h| h.clients().ok())
-        .map(|cs| cs.into_iter().filter(|c| c.pid > 0).map(|c| (c.pid, c.address)).collect())
-        .unwrap_or_default();
-    // On luneo-wm: its windows (address 0x<id>).
-    windows.extend(app.core.wm.windows.iter().filter(|w| w.pid > 0).map(|w| (w.pid as i64, format!("0x{:x}", w.id))));
+    // luneo-wm's windows (address 0x<id>) by pid.
+    let windows: HashMap<i64, String> = app.core.wm.windows.iter().filter(|w| w.pid > 0).map(|w| (w.pid as i64, format!("0x{:x}", w.id))).collect();
     let mut list: Vec<Session> = files
         .into_iter()
         .map(|f| Session {
