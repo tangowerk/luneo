@@ -40,8 +40,6 @@ enum Row {
     Fade,
     /// `[panel] dim_pct`: darkening behind the open panel.
     Dim,
-    /// `[theme] blur`: blur behind luneo's surfaces (auto: Glass only).
-    Blur,
     /// `[panel] shared`: other windows stay usable while the panel is open.
     PanelShared,
     PanelPreviews,
@@ -139,8 +137,8 @@ fn rows_of(app: &App, page: &str) -> Vec<Row> {
             r.extend([Row::Corner(0), Row::Corner(1), Row::Corner(2), Row::Corner(3), Row::CornerDelay, Row::CornerFull, Row::PanelShared, Row::PanelPreviews, Row::PanelViz, Row::ZoomStep]);
             r
         }
-        // The focus effects come back with their luneo-wm port (B-152).
-        "effects" => vec![Row::Fade, Row::Dim, Row::Blur],
+        // The focus effects come back with their luneo-wm port (B-152), blur once luneo-wm has one.
+        "effects" => vec![Row::Fade, Row::Dim],
         "power" => vec![Row::LidDocked, Row::LidAlone, Row::Power(0), Row::Power(1)],
         "agents" => vec![Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::Agent(3), Row::ClaudeLimits],
         "session" => vec![Row::Crash, Row::Automount, Row::AppScopes],
@@ -172,7 +170,6 @@ fn changed(app: &App, r: Row) -> bool {
         Row::Corner(i) => app.core.config.corners.get(i) != crate::config::CornersCfg::default().get(i),
         Row::CornerDelay => app.core.config.corners.delay_ms != crate::config::CornersCfg::default().delay_ms,
         Row::CornerFull => app.core.config.corners.fullscreen != crate::config::CornersCfg::default().fullscreen,
-        Row::Blur => app.core.config.theme.blur != crate::config::ThemeCfg::default().blur,
         Row::Fade => fade_val(app).is_some(),
         Row::Dim => app.core.config.panel.dim_pct != crate::config::PanelCfg::default().dim_pct,
     }
@@ -193,7 +190,6 @@ fn texts(r: Row) -> (String, &'static str) {
         Row::CornerFull => s("Hot corners also over fullscreen windows", "games and videos in fullscreen"),
         Row::Fade => s("Fade in and out", "toasts and the OSD"),
         Row::Dim => s("Darken behind the panel", "the desktop around the open panel"),
-        Row::Blur => s("Blur behind panel, toasts, OSD", "what lies behind them, for translucent themes"),
 
         Row::Automount => s("Mount USB sticks and SD cards", "when one is plugged in"),
         Row::AppScopes => s("Each app in its own scope", "memory per app is visible; when memory runs out, only that app is stopped"),
@@ -256,8 +252,6 @@ fn set(app: &mut App, key: &str, value: Option<Json>) {
 fn set_field(app: &mut App, field: &str, value: Json, default: Json) {
     set(app, &format!("desktop.{field}"), (value != default).then_some(value));
 }
-
-const BLURS: [&str; 3] = ["auto", "on", "off"];
 
 fn cycle<T: PartialEq + Copy>(list: &[T], cur: T, d: i64) -> T {
     let i = list.iter().position(|x| *x == cur).unwrap_or(0) as i64;
@@ -338,11 +332,6 @@ fn change(app: &mut App, r: Row, d: i64) {
         Row::CornerFull => {
             let v = !app.core.config.corners.fullscreen;
             set(app, "corners.fullscreen", (v != crate::config::CornersCfg::default().fullscreen).then_some(json!(v)));
-        }
-        Row::Blur => {
-            let cur = BLURS.iter().copied().find(|b| *b == app.core.config.theme.blur).unwrap_or("auto");
-            let v = cycle(&BLURS, cur, d);
-            set(app, "theme.blur", (v != crate::config::ThemeCfg::default().blur).then_some(json!(v)));
         }
         Row::Fade => {
             let v = cycle(&FADES, FADES.iter().copied().find(|f| *f == fade_val(app)).unwrap_or(None), d);
@@ -437,11 +426,6 @@ fn reset(app: &mut App, r: Row) {
         }
         Row::Dim => {
             set(app, "panel.dim_pct", None);
-            note(app, "back to luneo's default", false);
-            return;
-        }
-        Row::Blur => {
-            set(app, "theme.blur", None);
             note(app, "back to luneo's default", false);
             return;
         }
@@ -710,22 +694,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                     },
                 );
             }
-            Row::Blur => {
-                let v = app.core.config.theme.blur.as_str();
-                c.text(lx + 36.0, ly, "Blur behind panel, toasts, OSD", label_f, t.text);
-                what(c, "what lies behind them, for translucent themes");
-                chooser(c, match v {
-                    "on" => "on",
-                    "off" => "off",
-                    _ => "auto",
-                });
-                meaning(c, match v {
-                    "on" => "for every theme",
-                    "off" => "never",
-                    _ => if crate::hyprconf::blur_on(app) { "on: the theme is translucent (Glass)" } else { "off: the theme is opaque" },
-                });
-            }
-
             Row::Automount => {
                 c.text(lx + 36.0, ly, "Mount USB sticks and SD cards", label_f, t.text);
                 what(c, "when one is plugged in; a toast opens it, \"Eject …\" in the search removes it");
@@ -828,7 +796,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             "On: no darkening, the panel lets go of the keyboard when you click a window. Off: the panel holds the keyboard and a click beside it closes it.",
             "space on/off · del: luneo's default (on)",
         ),
-        Some(Row::Blur) => ("Costs about 1 % GPU with a still picture behind, more with video.", "←→ choose · del: luneo's default (auto)"),
         Some(Row::Fade | Row::Dim) => (
             "The panel itself appears at once; only the darkening behind it fades.",
             "←→ choose · del: luneo's default",
