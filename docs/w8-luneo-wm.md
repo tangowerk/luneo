@@ -414,3 +414,38 @@ at start) and acts on luneo-wm only (Hyprland keeps its switch bind and `desktop
   panel (`closed LUNEO-1`). A test guest ignores logind's lid (the host's). Release binaries
   don't contain the name (`scripts/check-test-switches-release.sh` checks luneod too).
   `GUEST_ENV="LUNEO_TEST_LID_FILE=…" scripts/wm-guest.sh start` runs `target/debug/luneod`.
+
+## Activation, hold keys and maximize in luneod (b-07)
+
+- Launch tokens (`crates/luneod/src/activation.rs`): on luneo-wm a launch luneod makes for the
+  user passes `XDG_ACTIVATION_TOKEN` to the child: palette apps and commands (`ui::exec_app`,
+  `palette` shell/terminal/web entries, `app.run`, `app.launch`), binds with `exec = …` (not the
+  `luneo = …` ones: the CLI opens no window) and the MCP's `app:exec`. A single-instance app
+  (GApplication) forwards the token of its second start to the first one, whose window then takes
+  the focus. The token comes over a short Wayland connection of its own per launch (luneod's main
+  queue is driven by the event loop); luneo-wm's privileged check goes by the process, so it
+  counts as luneod's. Waiting is capped at 300 ms; without a token the program still starts.
+  Hyprland: no tokens (unchanged). With uwsm the token reaches the app only when uwsm keeps the
+  environment (prüfen: uwsm is not installed on KC's system).
+- Notifications: an invoked action sends `ActivationToken` (spec 1.2) right before
+  `ActionInvoked`, so the app can present its window with it (luneo-wm only; the default action
+  still focuses the sender's window from luneod as before).
+- Dictation hold key: binds `luneo = "dictate start|ai <keysym>"` run `dictate.start` inside
+  luneod (not through the CLI: the recording must exist before the release arrives) and are
+  flagged release (`set_bind_flags` 8, v5). `bind_released` ends a held recording; shorter
+  than `[dictation] tap_ms` is a tap (`tap`: until a pause, else nothing). Older luneo-wm and the
+  key lookup's Enter (a replay, no key held) keep the Hyprland-style polling, which on luneo-wm
+  always sees the key up (a tap).
+- `window.fullscreen` with `mode = "maximized"` (Super+Shift+F) maps to `set_maximized` toggle
+  (v5). `window.set fullscreen=maximized` still needs Hyprland.
+- Key lookup: key binds luneo-wm takes itself (`luneo_wmconf::binds::intercepted`) are left out;
+  a bind by key code is also checked by the symbol the key types in the seat's layout (the
+  default workspace binds Super+`code:10`… are luneo-wm's Super+1…, so they leave the lookup).
+
+Guest checks (2026-12-14): a GTK 4 single-instance app in the background, kitty focused: a second
+start without a token marks it urgent, the focus stays; the same start through luneod
+(`app.run`, and an `exec` bind via `msg key`) focuses it. A test notifier with an "open" action:
+the click sends ActivationToken (32 chars) before ActionInvoked, the notifier presents with it and
+gets the focus. `msg key code:135` (press and release at once) with `tap = true`: the recording
+is in until-a-pause mode 35 ms after start (before the first 66 ms tick: from the event); with
+`tap = false` it is cancelled. Super+Shift+F on a grid of two: 800 → 1600 wide and back.

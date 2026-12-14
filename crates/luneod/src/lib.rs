@@ -2,6 +2,7 @@
 
 pub mod a11y;
 pub mod actions;
+pub mod activation;
 pub mod ai;
 pub mod app;
 pub mod apps;

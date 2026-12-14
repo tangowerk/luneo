@@ -3042,7 +3042,7 @@ fn app_launch(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
                 Some(a) => format!("{}:{a}", p.id),
                 None => p.id.clone(),
             };
-            pid = Some(spawn::spawn(app, &spawn::session_argv(&[id]), None).map_err(failed)?);
+            pid = Some(spawn::spawn_launch(app, &spawn::session_argv(&[id]), None).map_err(failed)?);
         } else {
             ui::exec_app(app, &crate::apps::exec_line(&exec), Some(p.id.trim_end_matches(".desktop"))).map_err(failed)?;
         }

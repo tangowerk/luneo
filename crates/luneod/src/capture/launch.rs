@@ -410,7 +410,8 @@ fn exec(app: &mut App, a: Args, reply: Reply) {
     argv.extend(a.args.iter().cloned());
     let argv = crate::spawn::session_argv(&argv);
     let mut c = crate::spawn::command(&argv[0]);
-    c.args(&argv[1..]).envs(&a.env).stdin(Stdio::null()).stdout(Stdio::from(file)).stderr(Stdio::from(err));
+    // luneo-wm: the program's window takes the focus (an xdg-activation token; the caller's env wins).
+    c.args(&argv[1..]).envs(crate::activation::launch_env(app)).envs(&a.env).stdin(Stdio::null()).stdout(Stdio::from(file)).stderr(Stdio::from(err));
     if let Some(d) = &cwd {
         c.current_dir(d);
     }

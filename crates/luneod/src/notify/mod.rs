@@ -67,6 +67,7 @@ const INTROSPECT: &str = r#"<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Obj
   </method>
   <signal name="NotificationClosed"><arg type="u"/><arg type="u"/></signal>
   <signal name="ActionInvoked"><arg type="u"/><arg type="s"/></signal>
+  <signal name="ActivationToken"><arg type="u"/><arg type="s"/></signal>
   <signal name="NotificationReplied"><arg type="u"/><arg type="s"/></signal>
  </interface>
  <interface name="org.freedesktop.DBus.Introspectable"><method name="Introspect"><arg type="s" direction="out"/></method></interface>
@@ -779,6 +780,11 @@ pub fn invoke(app: &mut App, id: &str, key: &str) -> Result<(), String> {
         return Ok(());
     }
     if key != "default" || n.default_action {
+        // Spec 1.2: the token first, so the app can raise its window when it handles the action
+        // (luneo-wm only; luneod focuses the sender's window itself as well).
+        if let Some(t) = crate::activation::token(app) {
+            signal(app, "ActivationToken", n.nid, t);
+        }
         signal(app, "ActionInvoked", n.nid, key);
     }
     if key == "default"

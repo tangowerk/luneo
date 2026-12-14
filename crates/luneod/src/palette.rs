@@ -2630,12 +2630,12 @@ fn shell(app: &mut App, cmd: &str, terminal: bool) -> Result<(), String> {
     if terminal {
         let inner = format!("{cmd}; exec \"${{SHELL:-sh}}\"");
         let argv = spawn::session_argv(&spawn::terminal_argv(&["sh".into(), "-c".into(), inner]));
-        spawn::spawn(app, &argv, None)?;
+        spawn::spawn_launch(app, &argv, None)?;
         return Ok(());
     }
     let argv = spawn::session_argv(&["sh".into(), "-c".into(), cmd.into()]);
     let shown = cmd.to_string();
-    spawn::spawn(
+    spawn::spawn_launch(
         app,
         &argv,
         Some(Box::new(move |app: &mut App, code| {
@@ -2795,7 +2795,7 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
         Run::Terminal(cmd) => shell(app, &cmd, true).map(|_| true),
         Run::Web(q) => {
             let url = app.core.config.palette.web_search.replace("{q}", &url_encode(&q));
-            spawn::spawn(app, &spawn::session_argv(&["xdg-open".into(), url]), None).map(|_| true)
+            spawn::spawn_launch(app, &spawn::session_argv(&["xdg-open".into(), url]), None).map(|_| true)
         }
         Run::Call(c) => {
             let class = actions::find(&c.name).map(|d| d.class);

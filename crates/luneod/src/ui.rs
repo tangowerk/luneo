@@ -563,10 +563,12 @@ pub fn exec_app(app: &App, cmd: &str, id: Option<&str>) -> Result<(), String> {
     {
         return h.dispatch(&format!("hl.dsp.exec_cmd({})", hypr::lua_str(cmd)));
     }
-    // `&` detaches; the shell exits at once and is reaped here.
+    // `&` detaches; the shell exits at once and is reaped here. luneo-wm: the window may take
+    // the focus (an xdg-activation token from luneod).
     crate::spawn::command("sh")
         .arg("-c")
         .arg(format!("{cmd} &"))
+        .envs(crate::activation::launch_env(app))
         .stdin(std::process::Stdio::null())
         .status()
         .map(|_| ())

@@ -184,8 +184,10 @@ fn send_size(app: &mut App) {
 /// What a binding does on luneo-wm.
 #[derive(Debug, Clone, PartialEq)]
 enum Cmd {
-    /// A luneo command or a program (sh -c).
+    /// A luneo command (sh -c).
     Shell(String),
+    /// A program (`exec = …`, sh -c): its window takes the focus (an xdg-activation token).
+    Exec(String),
     Close,
     Go(String),
     /// The focused window to the island of that number (from 1).
@@ -312,7 +314,7 @@ fn classify(b: &toml::Table, luneo: &str, v2: bool, v5: bool) -> Option<Reg> {
     let cmd = if let Some(c) = b.get("luneo").and_then(toml::Value::as_str) {
         dictate_cmd(c).unwrap_or_else(|| Cmd::Shell(format!("{luneo} {c}")))
     } else if let Some(c) = b.get("exec").and_then(toml::Value::as_str) {
-        Cmd::Shell(c.to_string())
+        Cmd::Exec(c.to_string())
     } else if let Some(d) = b.get("dsp").and_then(toml::Value::as_str) {
         dsp_cmd(d, b.get("args"))?
     } else {
@@ -328,16 +330,18 @@ fn classify(b: &toml::Table, luneo: &str, v2: bool, v5: bool) -> Option<Reg> {
 
 /// The binds luneo-wm really registers, for the key lookup: the first bind on the same keys wins
 /// (luneo-wm runs the lowest id), the order is kept; a key bind on one of luneo-wm's own
-/// combinations (`luneo_wmconf::binds::intercepted`) never runs and is left out. Empty without
-/// luneo-wm.
+/// combinations (`luneo_wmconf::binds::intercepted`) never runs and is left out (a bind by key
+/// code also by the symbol that key types in the seat's layout: Super+code:10 is luneo-wm's
+/// Super+1). Empty without luneo-wm.
 pub fn lookup_binds(app: &App) -> Vec<toml::Table> {
     let Some(wm) = app.core.wm.wm.as_ref() else { return Vec::new() };
     let Ok((all, _)) = crate::hyprconf::bind_lists(app) else { return Vec::new() };
-    registered(&all, &crate::hyprconf::luneo_bin(), wm.version())
+    let layout = app.keymap.as_deref().and_then(crate::keymap::Layout::compile);
+    registered(&all, &crate::hyprconf::luneo_bin(), wm.version(), layout.as_ref())
 }
 
 /// [`lookup_binds`] on a bind list, for luneo-wm of version `version`.
-fn registered(all: &[toml::Table], luneo: &str, version: u32) -> Vec<toml::Table> {
+fn registered(all: &[toml::Table], luneo: &str, version: u32, layout: Option<&crate::keymap::Layout>) -> Vec<toml::Table> {
     let ident = |r: &Reg| match r {
         Reg::Key { mods, sym, code, .. } => (false, *mods, *sym, *code),
         Reg::Mouse { mods, button, .. } => (true, *mods, *button, 0),
@@ -347,7 +351,10 @@ fn registered(all: &[toml::Table], luneo: &str, version: u32) -> Vec<toml::Table
         .enumerate()
         .filter(|(i, _)| regs[*i].is_some_and(|id| !regs[..*i].contains(&Some(id))))
         .filter(|(i, _)| match regs[*i] {
-            Some((false, mods, sym, code)) => luneo_wmconf::binds::intercepted(mods, sym, code).is_none(),
+            Some((false, mods, sym, code)) => {
+                let sym = if sym == 0 { layout.and_then(|l| l.sym(code)).map_or(0, |s| s.raw()) } else { sym };
+                luneo_wmconf::binds::intercepted(mods, sym, code).is_none()
+            }
             _ => true,
         })
         .map(|(_, b)| b.clone())
@@ -483,6 +490,11 @@ fn run_bind(app: &mut App, id: u32, keyed: bool) {
     match cmd {
         Cmd::Shell(line) => {
             if let Err(e) = crate::spawn::spawn(app, &["sh".into(), "-c".into(), line.clone()], None) {
+                eprintln!("luneod: bind {line:?}: {e}");
+            }
+        }
+        Cmd::Exec(line) => {
+            if let Err(e) = crate::spawn::spawn_launch(app, &["sh".into(), "-c".into(), line.clone()], None) {
                 eprintln!("luneod: bind {line:?}: {e}");
             }
         }
@@ -1002,10 +1014,16 @@ mod tests {
             bind("keys = \"SUPER + RETURN\"\nexec = \"foot\""),
             bind("keys = \"SUPER + mouse:272\"\nmouse = true\ndsp = \"window.drag\""),
         ];
-        let keys: Vec<_> = registered(&all, "luneo", 5).iter().map(|b| b.get("exec").or(b.get("dsp")).and_then(toml::Value::as_str).unwrap().to_string()).collect();
+        let keys: Vec<_> = registered(&all, "luneo", 5, None).iter().map(|b| b.get("exec").or(b.get("dsp")).and_then(toml::Value::as_str).unwrap().to_string()).collect();
         // Super+Left/G/` are luneo-wm's; the test bed's key is not (outside the test bed); the
         // second Super+Return is shadowed by the first.
         assert_eq!(keys, ["y", "kitty", "window.drag"]);
+        // Super + the key that types 1 is luneo-wm's go-1: known only with the layout.
+        let all = vec![bind("keys = \"SUPER + code:10\"\nexec = \"one\""), bind("keys = \"SUPER + code:20\"\nexec = \"sz\"")];
+        assert_eq!(registered(&all, "luneo", 5, None).len(), 2);
+        let de = crate::keymap::tests::german();
+        let left: Vec<_> = registered(&all, "luneo", 5, Some(&de)).iter().filter_map(|b| b.get("exec")?.as_str().map(String::from)).collect();
+        assert_eq!(left, ["sz"]);
     }
 
     #[test]

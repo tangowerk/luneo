@@ -183,6 +183,14 @@ fn pidfd(pid: u32) -> Option<OwnedFd> {
     (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd as i32) })
 }
 
+/// [`spawn`] for a program that opens a window the user asked for (palette, binds, app launch):
+/// on luneo-wm it gets an xdg-activation token, so its window takes the focus.
+pub fn spawn_launch(app: &mut App, argv: &[String], on_exit: Option<OnExit>) -> Result<u32, String> {
+    let env = crate::activation::launch_env(app);
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    spawn_env(app, argv, &env, on_exit)
+}
+
 /// Starts `argv` detached from our stdio and reaps it when it exits.
 pub fn spawn(app: &mut App, argv: &[String], on_exit: Option<OnExit>) -> Result<u32, String> {
     spawn_env(app, argv, &[], on_exit)
