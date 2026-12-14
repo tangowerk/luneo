@@ -123,7 +123,10 @@ target/release/luneo undo
 User install without root: `scripts/install-user.sh` (binaries to `~/.local/bin`, an enabled
 user unit that also routes the media keys, Super+Space (panel) and Super+Ctrl+Z (undo) to luneo at
 runtime; the Hyprland config is not touched, so `hyprctl reload` drops those binds until the
-next `systemctl --user restart luneod`).
+next `systemctl --user restart luneod`). It also installs the luneo session (luneo-wm, `luneo-session`, their user
+units; `--no-wm` skips it) and prints the `sudo` lines for its system files (login manager entry, portal backend);
+`scripts/install-user.sh --uninstall-wm` removes that part again, `--dry-run` shows what would change, `--help` lists
+the options.
 
 ## CLI
 ```

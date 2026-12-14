@@ -11,35 +11,31 @@ Connector names below are the usual ones (external `DP-2`, internal `eDP-1`); us
 
 ## 0. Before (in Hyprland)
 
-`scripts/install-user.sh` installs luneod and friends to `~/.local/bin` but not the session
-files (only the package does). Run from the repo checkout, after a fresh `install-user.sh`:
+`scripts/install-user.sh` installs luneo-wm with luneod: `luneo-wm` and `luneo-session` to
+`~/.local/bin`, the user units `luneo-wm.service` (ExecStart → `~/.local/bin/luneo-wm`) and
+`luneo-wm-shutdown.target` to `~/.config/systemd/user`. Nothing gets enabled or started, the
+Hyprland session stays as it is. The system files (login manager entry, portal backend) need
+root: the script stages them in `~/.local/share/luneo/system/` and prints the `sudo` lines that
+copy them (only when they are missing or differ):
 
 ```sh
 cd ~/projects/luneo
-cargo build --release --workspace
-# luneo-wm and the session script next to the other binaries (no sudo)
-install -Dm755 target/release/luneo-wm ~/.local/bin/luneo-wm
-install -Dm755 contrib/session/luneo-session ~/.local/bin/luneo-session
-# user units, pointing at ~/.local/bin (no sudo)
-mkdir -p ~/.config/systemd/user/luneo-wm.service.d
-sed "s|^ExecStart=/usr/bin/luneo-wm|ExecStart=$HOME/.local/bin/luneo-wm|" \
-  contrib/session/luneo-wm.service > ~/.config/systemd/user/luneo-wm.service
-install -Dm644 contrib/session/luneo-wm-shutdown.target ~/.config/systemd/user/luneo-wm-shutdown.target
-# frame statistics in the journal for the probe (remove the file afterwards)
-printf '[Service]\nEnvironment=LUNEO_WM_STATS=1\n' > ~/.config/systemd/user/luneo-wm.service.d/probe.conf
-systemctl --user daemon-reload
-# system files (sudo): the login manager entry and luneo's portal backend
-sed -e "s|^Exec=.*|Exec=$HOME/.local/bin/luneo-session|" \
-    -e "s|^TryExec=.*|TryExec=$HOME/.local/bin/luneo-wm|" contrib/session/luneo.desktop \
-  | sudo install -Dm644 /dev/stdin /usr/share/wayland-sessions/luneo.desktop
-sudo install -Dm644 contrib/portal/luneo.portal /usr/share/xdg-desktop-portal/portals/luneo.portal
-sudo install -Dm644 contrib/portal/luneo-portals.conf /usr/share/xdg-desktop-portal/luneo-portals.conf
+scripts/install-user.sh --wm-stats     # --wm-stats: frame statistics in the journal for the probe
+# then the sudo lines it printed, e.g.
+sudo install -Dm644 ~/.local/share/luneo/system/wayland-sessions/luneo.desktop /usr/share/wayland-sessions/luneo.desktop
+sudo install -Dm644 ~/.local/share/luneo/system/xdg-desktop-portal/portals/luneo.portal /usr/share/xdg-desktop-portal/portals/luneo.portal
+sudo install -Dm644 ~/.local/share/luneo/system/xdg-desktop-portal/luneo-portals.conf /usr/share/xdg-desktop-portal/luneo-portals.conf
 ```
 
-(The package installs the same files to `/usr/bin`, `/usr/lib/systemd/user` and
+`scripts/install-user.sh --dry-run` shows what it would change without touching anything. A
+second run changes nothing; `--wm-only` updates just the luneo session part (luneod is not
+restarted); a running luneo session is never stopped (a new luneo-wm takes effect at the next
+login). (The package installs the same files to `/usr/bin`, `/usr/lib/systemd/user` and
 `/usr/share`; see `packaging/aur/luneo-git/PKGBUILD` and docs/system-requirements.md. The portal
 files only take effect where `XDG_CURRENT_DESKTOP=luneo`, so Hyprland keeps its own portal.)
 
+- [ ] `luneo doctor --all` → group "luneo session": "Login entry", "Portal backend", "luneo-wm
+  service" all `ok` (a `MISS` names the sudo line still to run) → *copy the group*.
 - [ ] `luneo doctor --all` → rows "Config for luneo-wm" (settings taken over from `[hypr]`, no
   error) and "Binds on luneo-wm" (binds that do nothing there yet) → *copy both rows*.
 - [ ] Dependencies: `pacman -Q seatd xwayland-satellite xorg-xwayland xdg-desktop-portal-gtk hwdata`
@@ -167,27 +163,27 @@ Plus the notes per item above. After a crash or a forced power-off: `journalctl 
 (the session before). The logs hold window titles and app names; look them over before sending
 them anywhere outside this machine.
 
-Afterwards: `rm ~/.config/systemd/user/luneo-wm.service.d/probe.conf && systemctl --user daemon-reload`
-(frame statistics off).
+Afterwards: `scripts/install-user.sh --wm-only --no-wm-stats` (frame statistics off from the next
+luneo session).
 
 ## 6. Before installing the AUR package
 
-The package ships the same files under `/usr`; the hand-installed copies above would shadow or
+The package ships the same files under `/usr`; the copies from `install-user.sh` would shadow or
 duplicate them (user units in `~/.config` win over the package's, the session entry would point
-at `~/.local/bin`). Remove them first:
+at `~/.local/bin`, and pacman refuses to install over files it doesn't own). Remove them first,
+from Hyprland (it refuses while a luneo session runs):
 
 ```sh
-rm -f ~/.local/bin/luneo-wm ~/.local/bin/luneo-session
-rm -f ~/.config/systemd/user/luneo-wm.service ~/.config/systemd/user/luneo-wm-shutdown.target
-rm -rf ~/.config/systemd/user/luneo-wm.service.d
-systemctl --user daemon-reload
-sudo rm -f /usr/share/wayland-sessions/luneo.desktop \
-  /usr/share/xdg-desktop-portal/portals/luneo.portal \
+cd ~/projects/luneo
+scripts/install-user.sh --uninstall-wm   # luneo-wm, luneo-session, the units and drop-ins, the staged files
+# then the sudo rm line it printed for the system files, e.g.
+sudo rm -f /usr/share/wayland-sessions/luneo.desktop /usr/share/xdg-desktop-portal/portals/luneo.portal \
   /usr/share/xdg-desktop-portal/luneo-portals.conf
 ```
 
-(`/usr/share/wayland-sessions/luneo.desktop` and the portal files belong to the package then;
-pacman refuses to install over files it doesn't own.) The same holds for what
-`install-user.sh` put there: `~/.config/systemd/user/luneod.service` (pointing at
+(`--dry-run` lists what it would remove. It also removes a `probe.conf` drop-in left by the
+earlier hand-made setup.) `luneo doctor` warns when luneo-wm is in both `~/.local/bin` and
+`/usr/bin`, and when a unit or the login entry starts a program that is gone. The same holds for
+the rest of `install-user.sh`: `~/.config/systemd/user/luneod.service` (pointing at
 `~/.local/bin/luneod`) wins over the package's unit, so the package's luneod only runs once that
 file and the `~/.local/bin/luneo*` binaries are gone too.
