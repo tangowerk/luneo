@@ -467,8 +467,25 @@ pub fn pointer_to(wm: &mut Wm, screen: Point<f64, Logical>, time: u32) {
     let serial = SERIAL_COUNTER.next_serial();
     pointer.motion(wm, under, &MotionEvent { location: pos, serial, time });
     pointer.frame(wm);
+    cursor_follows_focus(wm);
     // A constraint of the surface now under the pointer may take hold (A-06).
     crate::constraints::maybe_activate(wm);
+}
+
+/// A cursor shape belongs to the client under the pointer: when the pointer moves to another
+/// client or to nothing (a closed window, the bare world), the default arrow comes back. The new
+/// client sets its own in answer to the enter it just got, which arrives after this.
+pub fn cursor_follows_focus(wm: &mut Wm) {
+    let pointer = wm.seat.get_pointer().expect("seat pointer");
+    let client = pointer.current_focus().and_then(|s| smithay::reexports::wayland_server::Resource::client(&s)).map(|c| c.id());
+    if client == wm.cursor_client {
+        return;
+    }
+    wm.cursor_client = client;
+    if !matches!(&wm.cursor, smithay::input::pointer::CursorImageStatus::Named(i) if *i == Default::default()) {
+        wm.cursor = smithay::input::pointer::CursorImageStatus::default_named();
+        crate::backend::apply_cursor(wm);
+    }
 }
 
 /// A confined pointer moves to `global` with its focus kept on the confined surface (A-06): no

@@ -96,6 +96,8 @@ pub struct Wm {
     /// Layer surfaces that have a buffer (a bufferless commit of one that hasn't asks for a configure).
     pub mapped_layers: Vec<WlSurface>,
     pub cursor: CursorImageStatus,
+    /// The client whose surface had the pointer last: a cursor it set ends when the pointer leaves it.
+    pub cursor_client: Option<smithay::reexports::wayland_server::backend::ClientId>,
     /// Where the pointer is on the output (the world moves under it in flights).
     pub pointer_screen: Point<f64, Logical>,
     /// Pointer constraints, relative pointer, shortcut inhibitors (A-06).
@@ -232,6 +234,7 @@ impl Wm {
             focusable_layers: Vec::new(),
             mapped_layers: Vec::new(),
             cursor: CursorImageStatus::default_named(),
+            cursor_client: None,
             pointer_screen: Point::default(),
             constraints: crate::constraints::Constraints::new(&dh),
             wins: Vec::new(),
@@ -698,6 +701,12 @@ impl XdgShellHandler for Wm {
         if was_focused {
             let next = self.next_focus(island).and_then(|id| self.win(id)).map(|w| w.window.clone());
             self.focus_window(next, SERIAL_COUNTER.next_serial());
+        }
+        // The pointer finds what lies under it now: the closed window's cursor shape ends there,
+        // not at the next move.
+        if self.map.is_none() && self.drag.is_none() {
+            let time = self.start.elapsed().as_millis() as u32;
+            crate::input::pointer_to(self, self.pointer_screen, time);
         }
         crate::proto::changed(self);
     }

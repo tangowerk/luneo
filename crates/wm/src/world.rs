@@ -657,6 +657,7 @@ impl Wm {
         let time = self.start.elapsed().as_millis() as u32;
         pointer.motion(self, under, &smithay::input::pointer::MotionEvent { location: pos, serial, time });
         pointer.frame(self);
+        crate::input::cursor_follows_focus(self);
         crate::constraints::maybe_activate(self);
     }
 
