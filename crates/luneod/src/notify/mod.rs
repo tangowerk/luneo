@@ -380,9 +380,9 @@ fn signal(app: &App, member: &str, nid: u32, arg: impl dbus::arg::Append) {
     }
 }
 
-/// A signal for the notification's sender only (destination = its unique name): an action and
-/// its activation token are the sender's business, not every client's on the bus. None when the
-/// message can't be addressed (a bad name).
+/// A signal for the notification's sender only (destination = its unique name): the activation
+/// token is the sender's, not every client's on the bus. None when the message can't be
+/// addressed (a bad name).
 fn unicast(member: &str, nid: u32, arg: impl dbus::arg::Append, dest: &str) -> Option<Message> {
     let mut m = Message::new_signal(PATH, IFACE, member).ok()?.append2(nid, arg);
     m.set_destination(Some(dbus::strings::BusName::new(dest.to_string()).ok()?));
@@ -800,14 +800,15 @@ pub fn invoke(app: &mut App, id: &str, key: &str) -> Result<(), String> {
         && let Some(dest) = n.sender.as_deref()
     {
         // Spec 1.2: the token first, so the app can raise its window when it handles the action
-        // (luneo-wm only; luneod focuses the sender's window itself as well). Both only to the
-        // sender: a broadcast token would let any client on the bus take the focus with it.
+        // (luneo-wm only; luneod focuses the sender's window itself as well). Only to the sender:
+        // a broadcast token would let any client on the bus take the focus with it.
         if let Some(m) = crate::activation::token(app).and_then(|t| unicast("ActivationToken", n.nid, t, dest)) {
             send(app, m);
         }
-        if let Some(m) = unicast("ActionInvoked", n.nid, key, dest) {
-            send(app, m);
-        }
+    }
+    if key != "default" || n.default_action {
+        // As the spec and other servers do: every client hears the action.
+        signal(app, "ActionInvoked", n.nid, key);
     }
     if key == "default"
         && let Err(e) = focus_sender(app, &n)
@@ -1022,12 +1023,12 @@ pub fn state(app: &App) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn action_signals_go_to_the_sender_only() {
-        let m = super::unicast("ActionInvoked", 7, "open", ":1.42").unwrap();
+    fn activation_token_goes_to_the_sender_only() {
+        let m = super::unicast("ActivationToken", 7, "tok", ":1.42").unwrap();
         assert_eq!(m.destination().as_deref(), Some(":1.42"));
-        assert_eq!(m.member().as_deref(), Some("ActionInvoked"));
-        assert_eq!(m.get2::<u32, String>(), (Some(7), Some("open".into())));
-        assert!(super::unicast("ActionInvoked", 7, "open", "not a bus name!").is_none());
+        assert_eq!(m.member().as_deref(), Some("ActivationToken"));
+        assert_eq!(m.get2::<u32, String>(), (Some(7), Some("tok".into())));
+        assert!(super::unicast("ActivationToken", 7, "tok", "not a bus name!").is_none());
     }
 
     #[test]

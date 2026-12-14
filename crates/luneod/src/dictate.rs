@@ -172,6 +172,16 @@ impl Buf {
     }
 }
 
+/// The luneo-wm bind whose key holds a recording.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HoldKey {
+    /// The id at the press: luneo-wm sends the release with this id, even after a re-sync
+    /// unbound or renumbered the bind (crates/wm input.rs held_binds).
+    pub id: u32,
+    /// Keys and command of the bind (wmc): a re-sync that keeps them keeps the recording.
+    pub sig: String,
+}
+
 struct Rec {
     _stream: Option<pw::stream::StreamRc>,
     _listener: Option<pw::stream::StreamListener<()>>,
@@ -182,7 +192,7 @@ struct Rec {
     hold: Option<String>,
     /// luneo-wm: the id of the bind whose key is held; its `bind_released` ends the recording
     /// (no polling). Matched against this id, not the live bind map (a re-sync may change it).
-    key_bind: Option<u32>,
+    key_bind: Option<HoldKey>,
     dest: Dest,
     tick: Option<RegistrationToken>,
     /// Level last drawn (OSD redraws only on visible changes).
@@ -242,8 +252,9 @@ pub struct State {
     focus_pending: bool,
     /// Recording whose text went into the open panel (sent at its end, [dictation] send).
     panel_rec: Option<u64>,
-    /// A held recording that lost its key's release (`hold_lost`): its parts are thrown away.
-    discarded: Option<u64>,
+    /// Held recordings that lost their key's release (`hold_lost`): their parts are thrown away
+    /// when they come back (emptied once no answer is outstanding).
+    discarded: std::collections::HashSet<u64>,
     /// Since when typing waits for the modifiers (logged once per wait).
     mods_wait: Option<Instant>,
     /// When typing goes ahead even with a modifier held (set once recording ended).
@@ -678,10 +689,10 @@ fn tick(app: &mut App) {
         let b = r.buf.borrow();
         (b.level_db, b.pcm.len(), b.last_voice, b.voiced)
     };
-    let key_bind = app.core.dictate.rec.as_ref().and_then(|r| r.key_bind).filter(|_| mode == Mode::Hold);
+    let key_bind = app.core.dictate.rec.as_ref().and_then(|r| r.key_bind.clone()).filter(|_| mode == Mode::Hold);
     let over_max = elapsed >= Duration::from_secs(cfg.max_s.max(1) as u64);
-    if let Some(id) = key_bind
-        && let Some(why) = hold_lost(over_max, crate::lock::is_locked(app), crate::wmc::on(app), crate::wmc::is_dictation_bind(app, id))
+    if let Some(k) = &key_bind
+        && let Some(why) = hold_lost(over_max, crate::lock::is_locked(app), crate::wmc::on(app), crate::wmc::has_dictation_bind(app, &k.sig))
     {
         discard(app, why);
         return;
@@ -771,21 +782,44 @@ fn key_up(app: &mut App, held: Duration, cfg: &crate::config::DictationCfg) -> b
     }
 }
 
-/// luneo-wm (v5): the recording bind `id` just started hears its key going up as an event
-/// (`key_released` with that id); the tick no longer asks for it. False when no held recording runs.
-pub fn hold_by_event(app: &mut App, id: u32) -> bool {
+/// The newest recording's number (taken before a bind's press runs dictate.start).
+pub fn seq(app: &App) -> u64 {
+    app.core.dictate.seq
+}
+
+/// luneo-wm (v5): the recording that bind `key` just started hears its key going up as an event
+/// (`key_released` with its id); the tick no longer asks for it. Only when this press started it
+/// (`seq_before`: `seq()` before the press) and it has no key yet. False otherwise.
+pub fn hold_by_event(app: &mut App, seq_before: u64, key: HoldKey) -> bool {
     match app.core.dictate.rec.as_mut() {
-        Some(r) if r.mode == Mode::Hold => {
-            r.key_bind = Some(id);
+        Some(r) if takes_hold(seq_before, r.id, r.mode, r.key_bind.as_ref()) => {
+            r.key_bind = Some(key);
             true
         }
         _ => false,
     }
 }
 
+/// A press takes the recording's key: it started this recording (a newer number than before the
+/// press), the recording is held and no key holds it yet (never overwritten).
+fn takes_hold(seq_before: u64, rec: u64, mode: Mode, key: Option<&HoldKey>) -> bool {
+    rec > seq_before && mode == Mode::Hold && key.is_none()
+}
+
 /// Whether bind `id`'s release ends the recording: a held one started by that very bind.
-fn release_matches(mode: Mode, key_bind: Option<u32>, id: u32) -> bool {
-    mode == Mode::Hold && key_bind == Some(id)
+fn release_matches(mode: Mode, key_bind: Option<&HoldKey>, id: u32) -> bool {
+    mode == Mode::Hold && key_bind.is_some_and(|k| k.id == id)
+}
+
+/// After luneo-wm's binds were synced again: a held recording whose bind (keys and command) is
+/// gone is discarded at once. Its release still comes with the press's id.
+pub fn binds_synced(app: &mut App) {
+    let Some(sig) = app.core.dictate.rec.as_ref().filter(|r| r.mode == Mode::Hold).and_then(|r| r.key_bind.as_ref()).map(|k| k.sig.clone()) else {
+        return;
+    };
+    if !crate::wmc::has_dictation_bind(app, &sig) {
+        discard(app, "its key binding changed");
+    }
 }
 
 /// Why a recording held by event must end without its release: it reached `max_s`, the session
@@ -808,19 +842,30 @@ fn hold_lost(over_max: bool, locked: bool, wm: bool, bind_ok: bool) -> Option<&'
 /// Ends a held recording that lost its release: cancelled, and parts already sent are thrown
 /// away when they come back (nothing is typed).
 fn discard(app: &mut App, why: &str) {
-    let id = app.core.dictate.rec.as_ref().map(|r| r.id);
+    let Some(id) = app.core.dictate.rec.as_ref().map(|r| r.id) else { return };
     eprintln!("luneod: dictation discarded: {why}");
     cancel(app);
-    let s = &mut app.core.dictate;
-    s.discarded = id;
-    s.out.retain(|(_, _, r)| r.is_none() || *r != id);
+    forget(&mut app.core.dictate, id);
     show(app, "Dictation discarded", None);
+}
+
+/// Drops everything recording `id` produced or would still produce: queued texts, the AI
+/// command collected from it, its panel send, and parts the server answers later.
+fn forget(s: &mut State, id: u64) {
+    s.discarded.insert(id);
+    s.out.retain(|(_, _, r)| *r != Some(id));
+    if s.ai.as_ref().is_some_and(|(r, _)| *r == id) {
+        s.ai = None;
+    }
+    if s.panel_rec == Some(id) {
+        s.panel_rec = None;
+    }
 }
 
 /// luneo-wm's `bind_released` of bind `id`: ends the recording that bind started, tap or hold by
 /// how long it was held.
 pub fn key_released(app: &mut App, id: u32) {
-    let Some(r) = app.core.dictate.rec.as_ref().filter(|r| release_matches(r.mode, r.key_bind, id)) else { return };
+    let Some(r) = app.core.dictate.rec.as_ref().filter(|r| release_matches(r.mode, r.key_bind.as_ref(), id)) else { return };
     let held = r.started.elapsed();
     let cfg = app.core.config.dictation.clone();
     if !key_up(app, held, &cfg) {
@@ -1197,7 +1242,12 @@ fn part_done(app: &mut App, dest: Dest, rec: u64, last: bool, audio_ms: u64, ser
     s.busy = s.busy.saturating_sub(1);
     s.timing = Some((audio_ms, server_ms));
     eprintln!("luneod: dictation: {audio_ms} ms audio recognised in {server_ms} ms");
-    if s.discarded == Some(rec) {
+    let dropped = s.discarded.contains(&rec);
+    if s.busy == 0 && s.promote.is_none() {
+        // No answer outstanding: nothing more can come for a discarded recording.
+        s.discarded.clear();
+    }
+    if dropped {
         return;
     }
     let newest = rec == s.seq;
@@ -1782,12 +1832,43 @@ mod tests {
         key_up_kind(released - pressed, &cfg)
     }
 
+    fn key(id: u32) -> HoldKey {
+        HoldKey { id, sig: "0/0/135/Menu/false".into() }
+    }
+
     #[test]
     fn release_only_from_the_bind_that_started_it() {
-        assert!(release_matches(Mode::Hold, Some(4), 4));
-        assert!(!release_matches(Mode::Hold, Some(4), 5), "another bind's release (e.g. after a re-sync)");
+        assert!(release_matches(Mode::Hold, Some(&key(4)), 4));
+        assert!(!release_matches(Mode::Hold, Some(&key(4)), 5), "another bind's release (e.g. after a re-sync)");
         assert!(!release_matches(Mode::Hold, None, 4), "polled hold");
-        assert!(!release_matches(Mode::UntilSilence, Some(4), 4), "already a tap");
+        assert!(!release_matches(Mode::UntilSilence, Some(&key(4)), 4), "already a tap");
+    }
+
+    #[test]
+    fn only_the_press_that_started_a_recording_holds_it() {
+        assert!(takes_hold(6, 7, Mode::Hold, None), "this press started recording 7");
+        assert!(!takes_hold(7, 7, Mode::Hold, None), "the recording ran before the press (\"already recording\")");
+        assert!(!takes_hold(6, 7, Mode::Hold, Some(&key(3))), "a key already holds it: never overwritten");
+        assert!(!takes_hold(6, 7, Mode::UntilSilence, None), "not a held recording");
+    }
+
+    #[test]
+    fn a_discarded_recording_leaves_nothing_behind() {
+        let mut s = State::default();
+        s.out.push_back((Dest::Focused, "a".into(), Some(3)));
+        s.out.push_back((Dest::Focused, "b".into(), Some(4)));
+        s.out.push_back((Dest::Focused, "again".into(), None));
+        s.ai = Some((3, "move this".into()));
+        s.panel_rec = Some(3);
+        forget(&mut s, 3);
+        assert_eq!(s.out.iter().map(|o| o.1.as_str()).collect::<Vec<_>>(), ["b", "again"]);
+        assert!(s.ai.is_none() && s.panel_rec.is_none());
+        s.ai = Some((4, "x".into()));
+        s.panel_rec = Some(4);
+        forget(&mut s, 5);
+        assert!(s.ai.is_some() && s.panel_rec == Some(4), "another recording's collection stays");
+        // Two discards in a row: both stay dropped.
+        assert!(s.discarded.contains(&3) && s.discarded.contains(&5));
     }
 
     #[test]

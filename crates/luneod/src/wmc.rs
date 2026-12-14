@@ -90,6 +90,8 @@ pub struct State {
     pub cameras: Vec<(String, i32, i32, i32, i32)>,
     /// What the registered bindings do, by id.
     binds: HashMap<u32, Cmd>,
+    /// Keys of the registered key bindings (mods, keysym, keycode), by id.
+    keys: HashMap<u32, (u32, u32, u32)>,
     /// Binds marked `locked = true` (Hyprland's bindl): the only ones run while locked (W6).
     lock_ok: std::collections::HashSet<u32>,
     /// Island window size last sent.
@@ -393,6 +395,7 @@ fn sync_binds(app: &mut App) {
     };
     let luneo = crate::hyprconf::luneo_bin();
     let mut next: HashMap<u32, Cmd> = HashMap::new();
+    let mut next_keys: HashMap<u32, (u32, u32, u32)> = HashMap::new();
     let mut lock_ok = std::collections::HashSet::new();
     let mut dropped = Vec::new();
     let v2 = wm.version() >= 2;
@@ -426,6 +429,7 @@ fn sync_binds(app: &mut App) {
                 }
                 wm.bind(id, mods, sym, code);
                 next.insert(id, cmd);
+                next_keys.insert(id, (mods, sym, code));
                 let locked = runs_while_locked(b);
                 if locked {
                     lock_ok.insert(id);
@@ -445,13 +449,27 @@ fn sync_binds(app: &mut App) {
         }
     }
     app.core.wm.binds = next;
+    app.core.wm.keys = next_keys;
     app.core.wm.lock_ok = lock_ok;
     app.core.wm.dropped = dropped;
+    // A recording held by a bind that is gone now (keys or command changed) is discarded.
+    crate::dictate::binds_synced(app);
 }
 
-/// Whether bind `id` is (still) a push-to-talk bind registered with luneo-wm.
-pub fn is_dictation_bind(app: &App, id: u32) -> bool {
-    matches!(app.core.wm.binds.get(&id), Some(Cmd::Dictate { .. }))
+/// A push-to-talk bind's keys and command, as a held recording remembers them (ids may change
+/// on a re-sync; keys and command say whether it is still the same bind).
+fn dictation_sig(cmd: &Cmd, keys: (u32, u32, u32)) -> Option<String> {
+    let Cmd::Dictate { hold, ai } = cmd else { return None };
+    Some(format!("{}/{}/{}/{hold}/{ai}", keys.0, keys.1, keys.2))
+}
+
+/// Whether a push-to-talk bind with this signature (`dictation_sig`) is registered.
+pub fn has_dictation_bind(app: &App, sig: &str) -> bool {
+    has_sig(&app.core.wm.binds, &app.core.wm.keys, sig)
+}
+
+fn has_sig(binds: &HashMap<u32, Cmd>, keys: &HashMap<u32, (u32, u32, u32)>, sig: &str) -> bool {
+    binds.iter().any(|(id, c)| keys.get(id).and_then(|k| dictation_sig(c, *k)).as_deref() == Some(sig))
 }
 
 /// Tells luneo-wm which process is the locker luneod started (0: none): only that one may lock.
@@ -514,14 +532,20 @@ fn run_bind(app: &mut App, id: u32, keyed: bool) {
         Cmd::Fullscreen(state) if wm.version() >= 2 => wm.set_fullscreen(0, state),
         Cmd::Maximize(state) if wm.version() >= 5 => wm.set_maximized(0, state),
         Cmd::Float(_) | Cmd::Fullscreen(_) | Cmd::Maximize(_) => {}
-        Cmd::Dictate { hold, ai } => {
+        Cmd::Dictate { ref hold, ai } => {
+            let seq_before = crate::dictate::seq(app);
+            let sig = st.keys.get(&id).and_then(|k| dictation_sig(&cmd, *k));
             let call = luneo_proto::Call { name: "dictate.start".into(), params: json!({ "hold": hold, "ai": ai }) };
             if let Err(e) = crate::actions::run(app, call, false, false, true) {
                 eprintln!("luneod: dictation bind: {}", e.message);
             }
             // The key going up comes as bind_released (flag 8, v5); older luneo-wm: polled as before.
-            if keyed && wm.version() >= 5 {
-                crate::dictate::hold_by_event(app, id);
+            // Only when this press started the recording (not "already recording" or a stop).
+            if keyed
+                && wm.version() >= 5
+                && let Some(sig) = sig
+            {
+                crate::dictate::hold_by_event(app, seq_before, crate::dictate::HoldKey { id, sig });
             }
         }
         Cmd::Swap(d) => wm.swap(d),
@@ -996,6 +1020,23 @@ mod tests {
         assert!(matches!(classify(&b, "luneo", true, true), Some(Reg::Key { cmd: Cmd::Dictate { .. }, code: 135, .. })));
         let b = bind("keys = \"SUPER + P\"\nluneo = \"palette\"");
         assert!(matches!(classify(&b, "luneo", true, true), Some(Reg::Key { cmd: Cmd::Shell(_), .. })));
+    }
+
+    #[test]
+    fn a_held_dictation_bind_is_found_by_keys_and_command() {
+        let menu = Cmd::Dictate { hold: "Menu".into(), ai: false };
+        let sig = dictation_sig(&menu, (0, 0, 135)).unwrap();
+        let binds = HashMap::from([(9, menu.clone()), (10, Cmd::Close)]);
+        let keys = HashMap::from([(9, (0, 0, 135)), (10, (SUPER, 0x71, 0))]);
+        assert!(has_sig(&binds, &keys, &sig));
+        // Renumbered by a re-sync: still the same bind.
+        let renumbered = (HashMap::from([(3, menu.clone())]), HashMap::from([(3, (0, 0, 135))]));
+        assert!(has_sig(&renumbered.0, &renumbered.1, &sig));
+        // Other keys, or the AI variant on the same keys: gone.
+        assert!(!has_sig(&HashMap::from([(9, menu.clone())]), &HashMap::from([(9, (CTRL, 0, 135))]), &sig));
+        let ai = Cmd::Dictate { hold: "Menu".into(), ai: true };
+        assert!(!has_sig(&HashMap::from([(9, ai)]), &keys, &sig));
+        assert_eq!(dictation_sig(&Cmd::Close, (0, 0, 1)), None);
     }
 
     #[test]
