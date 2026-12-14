@@ -16,7 +16,6 @@ use luneo_render::Canvas;
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Row {
     LidDocked,
-    LidAlone,
     ZoomStep,
     /// `[agents]` toggle: 0 toast_waiting, 1 toast_done, 2 sound, 3 show_pointer.
     Agent(usize),
@@ -45,7 +44,6 @@ enum Row {
     PanelPreviews,
     /// `[panel] visualizer`: spectrum in the player line.
     PanelViz,
-    Islands,
     IslandSky,
 }
 
@@ -105,7 +103,6 @@ fn agent_val(c: &crate::config::AgentsCfg, i: usize) -> bool {
 }
 
 const LID_DOCKED: [&str; 3] = ["display-off", "lock", "nothing"];
-const LID_ALONE: [&str; 3] = ["lock", "suspend", "nothing"];
 const ZOOM_STEPS: [f64; 3] = [0.5, 1.0, 2.0];
 
 #[derive(Default)]
@@ -127,19 +124,24 @@ fn rows(app: &App) -> Vec<Row> {
     rows_of(app, crate::setup::nav_id(app))
 }
 
-fn rows_of(app: &App, page: &str) -> Vec<Row> {
+fn rows_of(_app: &App, page: &str) -> Vec<Row> {
     match page {
-        "desktop" => {
-            let mut r = vec![Row::Islands];
-            if app.core.config.desktop.islands {
-                r.push(Row::IslandSky);
-            }
-            r.extend([Row::Corner(0), Row::Corner(1), Row::Corner(2), Row::Corner(3), Row::CornerDelay, Row::CornerFull, Row::PanelShared, Row::PanelPreviews, Row::PanelViz, Row::ZoomStep]);
-            r
-        }
+        "desktop" => vec![
+            Row::IslandSky,
+            Row::Corner(0),
+            Row::Corner(1),
+            Row::Corner(2),
+            Row::Corner(3),
+            Row::CornerDelay,
+            Row::CornerFull,
+            Row::PanelShared,
+            Row::PanelPreviews,
+            Row::PanelViz,
+            Row::ZoomStep,
+        ],
         // The focus effects come back with their luneo-wm port (B-152), blur once luneo-wm has one.
         "effects" => vec![Row::Fade, Row::Dim],
-        "power" => vec![Row::LidDocked, Row::LidAlone, Row::Power(0), Row::Power(1)],
+        "power" => vec![Row::LidDocked, Row::Power(0), Row::Power(1)],
         "agents" => vec![Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::Agent(3), Row::ClaudeLimits],
         "session" => vec![Row::Crash, Row::Automount, Row::AppScopes],
         _ => Vec::new(),
@@ -154,7 +156,6 @@ fn changed(app: &App, r: Row) -> bool {
     let (c, d) = (cfg(app), DesktopCfg::default());
     match r {
         Row::LidDocked => c.lid_docked != d.lid_docked,
-        Row::LidAlone => c.lid_alone != d.lid_alone,
         Row::ZoomStep => (c.zoom_step - d.zoom_step).abs() > 1e-6,
         Row::Agent(i) => agent_val(&app.core.config.agents, i) != agent_val(&Default::default(), i),
         Row::Power(i) => power_val(&app.core.config.power, i) != power_val(&Default::default(), i),
@@ -162,7 +163,6 @@ fn changed(app: &App, r: Row) -> bool {
         Row::PanelShared => app.core.config.panel.shared != crate::config::PanelCfg::default().shared,
         Row::PanelPreviews => app.core.config.panel.window_previews != crate::config::PanelCfg::default().window_previews,
         Row::PanelViz => app.core.config.panel.visualizer != crate::config::PanelCfg::default().visualizer,
-        Row::Islands => app.core.config.desktop.islands != crate::config::DesktopCfg::default().islands,
         Row::IslandSky => app.core.config.desktop.island_sky != crate::config::DesktopCfg::default().island_sky,
         Row::Automount => app.core.config.drives.automount != crate::config::DrivesCfg::default().automount,
         Row::AppScopes => app.core.config.desktop.app_scopes != crate::config::DesktopCfg::default().app_scopes,
@@ -181,7 +181,6 @@ fn texts(r: Row) -> (String, &'static str) {
     let s = |l: &str, w: &'static str| (l.to_string(), w);
     match r {
         Row::LidDocked => s("Lid closed, with an external monitor", "e.g. at the desk"),
-        Row::LidAlone => s("Lid closed, laptop alone", "e.g. on the go"),
         Row::ZoomStep => s("Zoom step", "how much one press zooms in or out"),
         Row::Agent(i) => s(AGENT_TEXTS[i].0, AGENT_TEXTS[i].1),
         Row::ClaudeLimits => s("Show my Claude subscription limits", "5-hour and weekly gauges in the panel's status line"),
@@ -195,7 +194,6 @@ fn texts(r: Row) -> (String, &'static str) {
         Row::AppScopes => s("Each app in its own scope", "memory per app is visible; when memory runs out, only that app is stopped"),
         Row::PanelShared => s("Keep other windows usable", "a click beside the open panel focuses that window"),
         Row::PanelPreviews => s("Window pictures in the workspaces", "the panel shows each window as a small picture instead of icon and title"),
-        Row::Islands => s("Islands instead of workspaces", "each workspace an island of its windows, the focused one in the middle; named after its project"),
         Row::IslandSky => s("Space behind the islands", "stars that move with every flight and a nebula in each island's colours, instead of the wallpaper"),
         Row::PanelViz => s("Music visualizer in the player", "a synthwave horizon: the sun breathes with the bass, mountains follow the sound, the floor runs on"),
         Row::Crash => s("Tell me when a program crashes", "a toast with the program's name"),
@@ -266,7 +264,6 @@ fn change(app: &mut App, r: Row, d: i64) {
     let (c, def) = (cfg(app).clone(), DesktopCfg::default());
     match r {
         Row::LidDocked => set_field(app, "lid_docked", json!(cycle(&LID_DOCKED, c.lid_docked.as_str(), d)), json!(def.lid_docked)),
-        Row::LidAlone => set_field(app, "lid_alone", json!(cycle(&LID_ALONE, c.lid_alone.as_str(), d)), json!(def.lid_alone)),
         Row::ZoomStep => {
             let v = cycle(&ZOOM_STEPS, closest(&ZOOM_STEPS, c.zoom_step), d);
             set_field(app, "zoom_step", json!(v), json!(def.zoom_step));
@@ -294,10 +291,6 @@ fn change(app: &mut App, r: Row, d: i64) {
         Row::PanelViz => {
             let v = !app.core.config.panel.visualizer;
             set(app, "panel.visualizer", (v != crate::config::PanelCfg::default().visualizer).then_some(json!(v)));
-        }
-        Row::Islands => {
-            let v = !app.core.config.desktop.islands;
-            set(app, "desktop.islands", (v != crate::config::DesktopCfg::default().islands).then_some(json!(v)));
         }
         Row::IslandSky => {
             let v = !app.core.config.desktop.island_sky;
@@ -363,7 +356,6 @@ fn reset(app: &mut App, r: Row) {
     }
     let key = match r {
         Row::LidDocked => "lid_docked",
-        Row::LidAlone => "lid_alone",
         Row::ZoomStep => "zoom_step",
         Row::Agent(i) => {
             set(app, &format!("agents.{}", AGENT_KEYS[i]), None);
@@ -387,11 +379,6 @@ fn reset(app: &mut App, r: Row) {
         }
         Row::PanelViz => {
             set(app, "panel.visualizer", None);
-            note(app, "back to luneo's default", false);
-            return;
-        }
-        Row::Islands => {
-            set(app, "desktop.islands", None);
             note(app, "back to luneo's default", false);
             return;
         }
@@ -468,7 +455,7 @@ pub fn left(app: &mut App) -> bool {
     let list = rows(app);
     let Some(&r) = list.get(app.ui.setup.desktop.sel) else { return false };
     match r {
-        Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::PanelViz | Row::Islands | Row::IslandSky | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull => false,
+        Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::PanelViz | Row::IslandSky | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull => false,
         _ => {
             change(app, r, -1);
             true
@@ -494,7 +481,7 @@ pub fn scroll(app: &mut App, delta: i64) {
 
 pub fn hint(app: &App) -> &'static str {
     match rows(app).get(app.ui.setup.desktop.sel) {
-        Some(Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::PanelViz | Row::Islands | Row::IslandSky | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull) => "space on/off · del default · tab sections",
+        Some(Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::PanelViz | Row::IslandSky | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull) => "space on/off · del default · tab sections",
         _ => "←→ change · del default · tab sections · esc back",
     }
 }
@@ -609,20 +596,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                     _ => "its workspaces move to the external monitor; opening turns it on again",
                 });
             }
-            Row::LidAlone => {
-                c.text(lx + 36.0, ly, "Closed, laptop alone", label_f, t.text);
-                what(c, "e.g. on the go");
-                chooser(c, match c_.lid_alone.as_str() {
-                    "suspend" => "Lock and sleep",
-                    "nothing" => "Nothing",
-                    _ => "Lock",
-                });
-                meaning(c, match c_.lid_alone.as_str() {
-                    "suspend" => "locks, then the laptop sleeps",
-                    "nothing" => "nothing happens (the system may still sleep)",
-                    _ => "the screen locks; whether the laptop sleeps is the system's setting",
-                });
-            }
             Row::ZoomStep => {
                 c.text(lx + 36.0, ly, "Step", label_f, t.text);
                 what(c, "how much one press zooms in or out");
@@ -719,11 +692,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 what(c, "a synthwave horizon that moves with the music; only while the panel is open");
                 toggle(c, t, vx, ly, app.core.config.panel.visualizer);
             }
-            Row::Islands => {
-                c.text(lx + 36.0, ly, "Islands instead of workspaces", label_f, t.text);
-                what(c, "each workspace an island, the focused window in the middle; super+arrows fly to a window, super+tab to the next island, super+^ the map");
-                toggle(c, t, vx, ly, app.core.config.desktop.islands);
-            }
             Row::IslandSky => {
                 c.text(lx + 36.0, ly, "Space behind the islands", label_f, t.text);
                 what(c, "stars in three depths move with every flight, a nebula in each island's colours");
@@ -753,7 +721,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let dy = y + h - DETAIL_H;
     c.rect(lx, dy, lw, t.border.max(1.0), t.line);
     let (l1, l2) = match list.get(sel) {
-        Some(Row::LidDocked | Row::LidAlone) => ("What closing the laptop lid does.", "←→ choose · del: luneo's default"),
+        Some(Row::LidDocked) => ("What closing the laptop lid does.", "←→ choose · del: luneo's default"),
         Some(Row::ZoomStep) => ("Magnifies the screen around the pointer.", "←→ choose · del: luneo's default"),
         Some(Row::Automount) => (
             "Only removable drives and disk images you set up; internal disks are never touched.",
@@ -778,10 +746,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
 
         Some(Row::PanelPreviews) => (
             "On: the dashboard shows each window as a small picture (taken when the panel opens). Off: icon and title per window, all workspaces in a few lines.",
-            "space on/off · del: luneo's default (off)",
-        ),
-        Some(Row::Islands) => (
-            "On: every workspace becomes an island named after its project (the folder under ~/projects its terminals work in). Its windows lie loosely on it, all of one size ([desktop] island_size characters), the focused one in the middle. Super+arrows fly to the nearest window in that direction, Super+Shift+arrows move a window, Super+Tab / Super+Shift+Tab change islands, Super+1…9 go to that island ([desktop] island_flights = false switches without flying). Super+^ opens the map: wheel or touchpad zooms, dragging the sea pans, dragging an island moves it (it keeps that place, Delete forgets it), dragging a window onto another island moves it there, onto the sea starts a new island; ←/→ pick, Enter or a click lands, Esc goes back. A terminal opened in another project's folder goes to that project's island (or a new one).",
             "space on/off · del: luneo's default (off)",
         ),
         Some(Row::IslandSky) => (

@@ -84,8 +84,8 @@ pub struct Config {
 /// `ai::mcp::sensitive`); the tests below fail when a section or a command-like field is added
 /// without being classified here.
 pub const STARTS_PROGRAMS: &[&str] = &[
-    // Free-form Hyprland config, generated into Lua: exec/autostart, env, binds (the exec
-    // dispatcher), workspace rules (`on_created_empty`), plugins, permissions …
+    // The former Hyprland config: `[[hypr.bind]]` still counts as binds (binds::user) and the
+    // one-shot migrations move `[[hypr.exec]]`/`[hypr.env]` into autostart and env.
     "hypr",
     // Key binds: `exec` runs a shell command, `luneo` a luneo command.
     "bind",
@@ -106,10 +106,10 @@ pub const KEYBOARD_LAYOUT_KEYS: &[&str] = &["kb_layout", "kb_variant", "kb_optio
 
 const NO_WORKSPACES: &str = "workspaces per monitor don't exist in the luneo session; each output shows its own island";
 
-/// Settings the luneo session (luneo-wm) doesn't use (W9, docs/w9-inventory.md 3.2): dotted path and
-/// what `luneo doctor` says when the file sets one while luneod runs on luneo-wm. Hyprland still
-/// reads them until the cut; W9-1 then removes their fields and moves the paths to [`RETIRED`].
-pub const WM_IGNORES: &[(&str, &str)] = &[
+/// Keys this luneod no longer has (W9, docs/w9-inventory.md 3.2): dotted path and what `luneo
+/// doctor` says when the file sets one. Accepted and ignored for one version (the file still
+/// parses); W9-2 empties the list.
+pub const RETIRED: &[(&str, &str)] = &[
     ("desktop.workspace_mode", NO_WORKSPACES),
     ("desktop.monitor_workspaces", NO_WORKSPACES),
     ("desktop.workspaces", NO_WORKSPACES),
@@ -117,10 +117,6 @@ pub const WM_IGNORES: &[(&str, &str)] = &[
     ("desktop.islands", "islands are always on in the luneo session"),
     ("desktop.lid_alone", "luneo-wm leaves the lid to logind when no other monitor is connected (HandleLidSwitch= in logind.conf)"),
 ];
-
-/// Keys this luneod no longer has: accepted and ignored for one version (the file still parses),
-/// listed by `luneo doctor`. W9-1 adds the paths whose fields it removes; W9-2 empties the list.
-pub const RETIRED: &[&str] = &[];
 
 /// Whether the TOML table `t` has the dotted `path`.
 fn has_path(t: &toml::Table, path: &str) -> bool {
@@ -136,20 +132,10 @@ fn has_path(t: &toml::Table, path: &str) -> bool {
     false
 }
 
-/// The file's settings that do nothing here: retired keys always, [`WM_IGNORES`] when `on_wm`
-/// (`desktop.islands` only when it is turned off). (key, why) for doctor.
+/// The file's settings that do nothing here ([`RETIRED`]): (key, why) for doctor.
 pub fn dead_keys(text: &str) -> Vec<(String, String)> {
     let Ok(t) = toml::from_str::<toml::Table>(text) else { return Vec::new() };
-    let mut out: Vec<(String, String)> =
-        RETIRED.iter().filter(|p| has_path(&t, p)).map(|p| (p.to_string(), "no longer used; you can delete it".to_string())).collect();
-    let islands_on = t.get("desktop").and_then(|d| d.get("islands")).and_then(toml::Value::as_bool) != Some(false);
-    out.extend(
-        WM_IGNORES
-            .iter()
-            .filter(|(p, _)| has_path(&t, p) && !(*p == "desktop.islands" && islands_on))
-            .map(|(p, why)| (p.to_string(), why.to_string())),
-    );
-    out
+    RETIRED.iter().filter(|(p, _)| has_path(&t, p)).map(|(p, why)| (p.to_string(), why.to_string())).collect()
 }
 
 /// `text` without the `retired` keys it has (comments and order of the rest kept); None: it has none.
@@ -215,20 +201,8 @@ impl Default for DisplayCfg {
 #[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct DesktopCfg {
-    /// `monitor`: every monitor has its own workspaces, Super+1…0 go to the focused monitor's
-    /// (Hyprland ids in blocks of ten per monitor). `shared`: ten workspaces split across the
-    /// monitors (`workspaces`).
-    pub workspace_mode: String,
-    /// Per-monitor mode: how many workspaces a monitor calls its own (1–10); workspaces of an
-    /// unplugged monitor are appended after them.
-    pub monitor_workspaces: u8,
-    /// Shared mode: which monitor shows which of the workspaces 1–10 (`[[desktop.workspaces]]`).
-    /// Empty, or when a connected monitor has no entry: split evenly left to right.
-    pub workspaces: Vec<WsAssign>,
     /// Lid closed with an external monitor: display-off, lock or nothing.
     pub lid_docked: String,
-    /// Lid closed without an external monitor: lock, suspend or nothing.
-    pub lid_alone: String,
     /// Zoom step of Super+Ctrl+´ / ß.
     pub zoom_step: f64,
     /// Start each app in its own systemd scope (`app-luneo-<app>-<id>.scope` under app.slice):
@@ -241,12 +215,6 @@ pub struct DesktopCfg {
     /// Window pill top right of each monitor: what the focused window there is and does
     /// (title bar replacement, B-114). Click or Super+I opens its card with the window actions.
     pub window_pill: bool,
-    /// Islands instead of workspaces (B-128, B-131): each workspace an island, its windows lying
-    /// loosely on it, all of one size, the focused one in the middle; named after its project.
-    /// Super+arrows walk it, Super+Tab / Super+Shift+Tab change islands.
-    pub islands: bool,
-    /// Islands: every change of window or island is a flight (B-129, B-131).
-    pub island_flights: bool,
     /// Islands: size of a window in terminal characters (columns, rows), B-131.
     pub island_size: [u32; 2],
     /// Islands: space behind them (B-131): stars in three depths that move with every flight
@@ -526,29 +494,14 @@ impl Default for AgentsCfg {
     }
 }
 
-#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq, Default)]
-#[serde(default, deny_unknown_fields)]
-pub struct WsAssign {
-    /// `desc:<description>` or a connector name, as in monitor rules.
-    pub monitor: String,
-    /// Workspace numbers 1–10 (10 is the 0 key).
-    pub workspaces: Vec<i64>,
-}
-
 impl Default for DesktopCfg {
     fn default() -> Self {
         DesktopCfg {
-            workspace_mode: "monitor".into(),
-            monitor_workspaces: 10,
-            workspaces: Vec::new(),
             lid_docked: "display-off".into(),
-            lid_alone: "lock".into(),
             zoom_step: 1.0,
             app_scopes: true,
             terminal: String::new(),
             window_pill: true,
-            islands: false,
-            island_flights: true,
             island_size: [120, 60],
             island_sky: true,
         }
@@ -1052,7 +1005,8 @@ impl Config {
     }
 
     pub fn parse(text: &str) -> Result<Config, String> {
-        Self::parse_with(text, RETIRED)
+        let retired: Vec<&str> = RETIRED.iter().map(|(p, _)| *p).collect();
+        Self::parse_with(text, &retired)
     }
 
     fn parse_with(text: &str, retired: &[&str]) -> Result<Config, String> {
@@ -2092,11 +2046,8 @@ mod tests {
         ("corners.bottom_right", false, "off | panel | a panel mode"),
         ("corners.top_left", false, "off | panel | a panel mode"),
         ("corners.top_right", false, "off | panel | a panel mode"),
-        ("desktop.lid_alone", false, "a lid policy name"),
         ("desktop.lid_docked", false, "a lid policy name"),
         ("desktop.terminal", true, "the program luneo runs for shells and terminal apps"),
-        ("desktop.workspace_mode", false, "a mode name"),
-        ("desktop.workspaces[].monitor", false, "a connector or desc:"),
         ("dictation.endpoint", false, "where audio goes (sensitive in ai::mcp)"),
         ("dictation.language", false, "a language code"),
         ("dictation.model", false, "a model name"),
@@ -2310,11 +2261,14 @@ mod tests {
     }
 
     #[test]
-    fn dead_keys_on_luneo_wm() {
-        let text = "[desktop]\nworkspace_mode = \"monitor\"\nislands = true\nlid_alone = \"suspend\"\n";
+    fn retired_desktop_keys_parse_and_are_listed() {
+        let text = "[desktop]\nworkspace_mode = \"monitor\"\nmonitor_workspaces = 5\nislands = true\nisland_flights = false\n\
+                    lid_alone = \"suspend\"\nlid_docked = \"lock\"\nterminal = \"kitty\"\n\n\
+                    [[desktop.workspaces]]\nmonitor = \"DP-2\"\nworkspaces = [1, 2]\n\n[panel]\nbattery_low = 20\n";
+        let c = Config::parse(text).unwrap();
+        assert_eq!((c.desktop.lid_docked.as_str(), c.desktop.terminal.as_str(), c.panel.battery_low), ("lock", "kitty", 20));
         let keys: Vec<String> = dead_keys(text).into_iter().map(|(k, _)| k).collect();
-        assert_eq!(keys, ["desktop.workspace_mode", "desktop.lid_alone"], "islands = true is what luneo-wm does anyway");
-        let off: Vec<String> = dead_keys("[desktop]\nislands = false\n").into_iter().map(|(k, _)| k).collect();
-        assert_eq!(off, ["desktop.islands"]);
+        assert_eq!(keys.len(), 6, "{keys:?}");
+        assert!(dead_keys("[desktop]\nterminal = \"kitty\"\n").is_empty());
     }
 }

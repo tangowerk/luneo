@@ -153,9 +153,7 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
         crate::power::config_changed(app);
     }
     app.core.config_text = text;
-    let focus_changed = old.desktop.islands != app.core.config.desktop.islands
-        || old.desktop.island_flights != app.core.config.desktop.island_flights
-        || old.focus.gray != app.core.config.focus.gray
+    let focus_changed = old.focus.gray != app.core.config.focus.gray
         || old.focus.dark != app.core.config.focus.dark
         || old.theme.name != app.core.config.theme.name
         || old.theme.blur != app.core.config.theme.blur;
