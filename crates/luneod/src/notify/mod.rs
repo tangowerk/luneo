@@ -802,7 +802,7 @@ pub fn invoke(app: &mut App, id: &str, key: &str) -> Result<(), String> {
         // Spec 1.2: the token first, so the app can raise its window when it handles the action
         // (luneo-wm only; luneod focuses the sender's window itself as well). Only to the sender:
         // a broadcast token would let any client on the bus take the focus with it.
-        if let Some(m) = crate::activation::token(app).and_then(|t| unicast("ActivationToken", n.nid, t, dest)) {
+        if let Some(m) = crate::activation::token().and_then(|t| unicast("ActivationToken", n.nid, t, dest)) {
             send(app, m);
         }
     }

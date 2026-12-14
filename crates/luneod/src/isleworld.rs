@@ -176,12 +176,9 @@ pub fn clients(app: &App) -> Vec<crate::wintypes::Client> {
         .collect()
 }
 
-/// Hyprland's clients, or luneo-wm's windows as clients.
+/// luneo-wm's windows as clients.
 pub fn any_clients(app: &App) -> Option<Vec<crate::wintypes::Client>> {
-    if crate::wmc::on(app) {
-        return Some(clients(app));
-    }
-    None
+    Some(clients(app))
 }
 
 /// The key of the island the camera is on (notes without an island): the same key its scene
@@ -201,7 +198,7 @@ pub fn opened(app: &mut App, id: u32) {
 }
 
 pub fn on(app: &App) -> bool {
-    crate::wmc::on(app) && app.core.wm.wm.as_ref().is_some_and(|w| wayland_client::Proxy::version(w) >= 3)
+    app.core.wm.wm.as_ref().is_some_and(|w| wayland_client::Proxy::version(w) >= 3)
 }
 
 /// Something shown changed: repaint soon (coalesced).

@@ -178,7 +178,7 @@ struct Term {
 }
 
 fn enabled(app: &App) -> bool {
-    app.core.config.desktop.window_pill && crate::wmc::on(app)
+    app.core.config.desktop.window_pill
 }
 
 // ---------------------------------------------------------------------------------------------

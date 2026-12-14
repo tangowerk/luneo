@@ -163,10 +163,9 @@ pub fn load(app: &mut App) {
     let user_norms: Vec<String> = user.iter().map(|u| norm_keys(&keys_of(u))).collect();
     let mut rows = Vec::new();
     let mut done: Vec<String> = Vec::new();
-    let on_wm = crate::wmc::on(app);
     let push = |rows: &mut Vec<Row>, b: &Table, st: St| {
         let keys = keys_of(b);
-        let unmapped = on_wm && crate::wmc::unmapped_dsp(b).is_some();
+        let unmapped = crate::wmc::unmapped_dsp(b).is_some();
         rows.push(Row { norm: norm_keys(&keys), group: group_of(&keys), keys, bind: b.clone(), st, conflict: false, unmapped });
     };
     for d in &defaults {
@@ -608,9 +607,6 @@ fn captured_keys(layout: Option<&Layout>, mods: u32, keysym: u32, code: u32) -> 
 /// On luneo-wm: the description of luneo-wm's own key on `keys`, which takes it before any bind
 /// (the key lookup leaves such binds out the same way, `luneo_wmconf::binds::intercepted`).
 fn taken_by_wm(app: &App, keys: &str) -> Option<&'static str> {
-    if !crate::wmc::on(app) {
-        return None;
-    }
     builtin_on(app.ui.setup.keys.layout.as_ref(), keys)
 }
 

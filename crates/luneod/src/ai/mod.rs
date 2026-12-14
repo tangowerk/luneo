@@ -418,9 +418,7 @@ pub fn desktop_state(app: &App, all_settings: bool) -> String {
 fn snapshot_with(app: &App, detail: bool, all_settings: bool) -> String {
     let c = &app.core;
     let mut s = format!("Time: {}\n", now_local());
-    if crate::wmc::on(app) {
-        s.push_str(&wm_lines(app, detail));
-    }
+    s.push_str(&wm_lines(app, detail));
     if let Some(a) = &c.audio {
         s.push_str(&audio_lines(&a.state()));
     }

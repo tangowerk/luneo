@@ -1875,14 +1875,13 @@ impl OutputHandler for App {
         crate::background::sync(self);
         crate::corners::sync(self);
         crate::system::outputs_changed(self);
-        // Hyprland's monitor events say this there; on luneo-wm the wl_outputs do.
-        if crate::wmc::on(self) {
+        if crate::wmc::bound(self) {
             crate::monitors::changed(self);
         }
     }
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
         // luneo-wm moves outputs on a config reload ([[output]] position): corners follow.
-        if crate::wmc::on(self) {
+        if crate::wmc::bound(self) {
             crate::corners::sync(self);
             crate::monitors::changed(self);
         }
@@ -1890,7 +1889,7 @@ impl OutputHandler for App {
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, o: wl_output::WlOutput) {
         // A test monitor luneo-wm removed: its agent input and seat go at once (sctk still knows
         // the output's name here; it forgets it right after).
-        if crate::wmc::on(self)
+        if crate::wmc::bound(self)
             && let Some(name) = self.output_state.info(&o).and_then(|i| i.name).filter(|n| crate::capture::testmon::is_test(n))
         {
             crate::capture::control::forget_test_output(self, &name);
@@ -1898,7 +1897,7 @@ impl OutputHandler for App {
         }
         crate::background::sync(self);
         crate::corners::sync(self);
-        if crate::wmc::on(self) {
+        if crate::wmc::bound(self) {
             crate::monitors::changed(self);
         }
     }

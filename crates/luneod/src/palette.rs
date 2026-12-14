@@ -1774,7 +1774,7 @@ fn agent_entries(app: &App, rest: &str) -> Vec<Entry> {
 /// `+ text`: a note pinned on the focused island (B-131); `+` alone lists the island's notes,
 /// Enter on one removes it (`luneo undo` brings it back).
 fn note_entries(app: &mut App, text: &str) -> Vec<Entry> {
-    let key = crate::islecanvas::focused_key(app).filter(|_| crate::islecanvas::on(app));
+    let key = crate::islecanvas::focused_key(app);
     let Some(key) = key else {
         let mut e = Entry::new(Kind::Action, "note:off", "Island notes", "notes need the islands (Setup → Desktop)", Run::None);
         e.warn = true;

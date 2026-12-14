@@ -111,10 +111,6 @@ pub struct Scene {
     pub links: Vec<crate::islelinks::Link>,
 }
 
-pub fn on(app: &App) -> bool {
-    crate::islands::on(app)
-}
-
 // ---------------------------------------------------------------------------------------------
 // Notes
 

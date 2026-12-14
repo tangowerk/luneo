@@ -228,15 +228,16 @@ pub fn focus_window_for(app: &mut App, id: u32) {
     if crate::actions::for_agent() { focus_window_quiet(app, id) } else { focus_window(app, id) }
 }
 
-/// Running on luneo-wm (its socket offers luneo_wm_v1).
-pub fn on(app: &App) -> bool {
+/// luneo_wm_v1 is bound: false only while luneod starts (wl_output events of the first
+/// roundtrip come before [`start`]).
+pub fn bound(app: &App) -> bool {
     app.core.wm.wm.is_some()
 }
 
-/// Binds luneo_wm_v1 when luneod runs on luneo-wm.
-pub fn start(app: &mut App) {
-    if std::env::var_os("LUNEO_WM").is_none() || !app.has_global(INTERFACE) {
-        return;
+/// Binds luneo_wm_v1; luneod has nothing to do without it.
+pub fn start(app: &mut App) -> Result<(), String> {
+    if !app.has_global(INTERFACE) {
+        return Err(format!("the compositor offers no {INTERFACE}: luneod runs only on luneo-wm"));
     }
     match app.bind_wm() {
         Ok(wm) => {
@@ -252,8 +253,9 @@ pub fn start(app: &mut App) {
             if let Some(pid) = crate::lock::locker_pid(app).filter(|_| crate::lock::is_locked(app)) {
                 expect_locker(app, pid);
             }
+            Ok(())
         }
-        Err(e) => eprintln!("luneod: luneo_wm_v1: {e}"),
+        Err(e) => Err(format!("luneo_wm_v1: {e}")),
     }
 }
 
@@ -283,9 +285,6 @@ pub fn zoom(st: &State) -> f64 {
 
 /// Config changed: window size and bindings again.
 pub fn config_changed(app: &mut App) {
-    if !on(app) {
-        return;
-    }
     send_size(app);
     binds::sync_binds(app);
     crate::sessenv::apply(app);
@@ -465,18 +464,12 @@ pub fn clients(app: &App) -> Vec<crate::wintypes::Client> {
 /// The windows of either session as Hyprland clients (Hyprland: `j/clients`; empty without a
 /// connection).
 pub fn any_clients(app: &App) -> Vec<crate::wintypes::Client> {
-    if on(app) {
-        return clients(app);
-    }
-    Vec::new()
+    clients(app)
 }
 
 /// The focused window's address in either session (luneo-wm: `0x<id>`).
 pub fn focused_address(app: &App) -> Option<String> {
-    if on(app) {
-        return Some(app.core.wm.focus.0).filter(|f| *f != 0).map(|f| format!("0x{f:x}"));
-    }
-    None
+    Some(app.core.wm.focus.0).filter(|f| *f != 0).map(|f| format!("0x{f:x}"))
 }
 
 /// An island named by its id or its name → its name (a name no island has stays: moving a
@@ -536,10 +529,7 @@ pub fn fullscreen_on(st: &State, output: &str) -> bool {
 /// The output the user works on: Hyprland's focused monitor, luneo-wm's active output (its
 /// camera event, `App::output`).
 pub fn active_output(app: &App) -> Option<String> {
-    if on(app) {
-        return app.output.clone();
-    }
-    None
+    app.output.clone()
 }
 
 /// luneod's view of luneo-wm for `luneo introspect` and the MCP.

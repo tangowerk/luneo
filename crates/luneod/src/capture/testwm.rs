@@ -232,9 +232,6 @@ fn forget(app: &mut App, name: &str) {
 /// Where capture finds an agent's or a script's virtual output (not part of the screen layout:
 /// at its wl_output position, right of the real outputs).
 pub(crate) fn out(app: &App, name: &str) -> Option<super::Out> {
-    if !crate::wmc::on(app) {
-        return None;
-    }
     let m = app.cap.testmon.mons.iter().find(|m| m.name == name)?;
     let (w, h) = app.output_size(Some(name))?;
     let (x, y) = app.output_layout().into_iter().find(|o| o.0 == name).map_or((0, 0), |o| o.1);
@@ -243,15 +240,12 @@ pub(crate) fn out(app: &App, name: &str) -> Option<super::Out> {
 
 /// Every test monitor's and script's virtual output that luneo-wm made (pointer targets).
 pub(crate) fn outs(app: &App) -> Vec<super::Out> {
-    if !crate::wmc::on(app) {
-        return Vec::new();
-    }
     app.cap.testmon.mons.iter().filter_map(|m| out(app, &m.name)).collect()
 }
 
 /// Whether `name` is a virtual test output on luneo-wm.
-pub fn is_virtual(app: &App, name: &str) -> bool {
-    crate::wmc::on(app) && testmon::is_test(name)
+pub fn is_virtual(_app: &App, name: &str) -> bool {
+    testmon::is_test(name)
 }
 
 /// What `exec` prepared for a program on a virtual output.

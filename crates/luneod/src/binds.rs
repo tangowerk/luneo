@@ -70,9 +70,7 @@ pub fn merge(defaults: &[Table], user: &[Table]) -> Vec<Table> {
 pub fn bind_lists(app: &App) -> Result<(Vec<Table>, Vec<Table>), String> {
     let mut defaults = defaults()?.to_vec();
     let mut all = merge(&defaults, &user(&app.core.config));
-    if crate::wmc::on(app) {
-        all.iter_mut().chain(defaults.iter_mut()).for_each(session_desc);
-    }
+    all.iter_mut().chain(defaults.iter_mut()).for_each(session_desc);
     Ok((all, defaults))
 }
 

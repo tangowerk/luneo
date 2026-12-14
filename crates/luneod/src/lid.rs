@@ -140,7 +140,7 @@ fn raw(app: &mut App, closed: bool) {
 
 /// Outputs came, went or changed: check again once they settled.
 pub fn outputs_changed(app: &mut App) {
-    if crate::wmc::on(app) && app.core.lid.raw.is_some() {
+    if app.core.lid.raw.is_some() {
         check_soon(app);
     }
 }
@@ -157,7 +157,7 @@ pub fn wm_outputs(app: &mut App) {
 
 /// The session was unlocked: what was held back may apply now.
 pub fn unlocked(app: &mut App) {
-    if crate::wmc::on(app) && app.core.lid.raw.is_some() {
+    if app.core.lid.raw.is_some() {
         check_soon(app);
     }
 }
@@ -175,9 +175,6 @@ fn check_soon(app: &mut App) {
 }
 
 fn check(app: &mut App) {
-    if !crate::wmc::on(app) {
-        return;
-    }
     let outs: Vec<(String, bool)> = crate::wmout::outputs(app).into_iter().map(|o| (o.name, o.enabled)).collect();
     confirm_off(app);
     let l = &app.core.lid;

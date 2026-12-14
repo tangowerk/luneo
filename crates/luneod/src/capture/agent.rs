@@ -536,9 +536,8 @@ fn grab_one(app: &mut App, src: Source, crop: Option<(u32, u32, u32, u32)>, what
 
 pub(super) fn hand_out(app: &mut App, s: Shot, what: String, map: Map, reply: Reply) {
     // luneo-wm zoomed: the view follows the pointer, so the mapping needs where it is now, not an
-    // old answer (wmc::pointer::fresh); Hyprland is asked synchronously.
+    // old answer (wmc::pointer::fresh).
     if let Src::Output(n) = &map.src
-        && crate::wmc::on(app)
         && !super::testmon::is_test(n)
         && crate::wmc::zoom(&app.core.wm) > 1.001
     {
@@ -558,10 +557,8 @@ fn mapped(app: &mut App, s: Shot, what: String, mut map: Map, view: Option<(f64,
     if let Src::Output(n) = &map.src {
         map.zoom = view;
         if let Some((z, x, y)) = map.zoom {
-            what += &if x.is_nan() && crate::wmc::on(app) {
+            what += &if x.is_nan() {
                 format!("; zoomed ×{z}, but luneo-wm didn't report the pointer in time, so the view is unknown: capture again before clicking")
-            } else if x.is_nan() {
-                format!("; zoomed ×{z} with a free camera: reset the zoom or zoom with desktop:zoom before clicking")
             } else {
                 let (w, h) = super::outputs(app).iter().find(|o| &o.name == n).map_or((0.0, 0.0), |o| (o.w / z, o.h / z));
                 format!("; zoomed ×{z}: the image shows the logical area {x:.0},{y:.0} {w:.0}x{h:.0} of this monitor (mouse tools account for it; the view follows the pointer)")

@@ -275,7 +275,7 @@ fn exited(app: &mut App, pid: u32, code: Option<i32>) {
     }
     // On luneo-wm a refusal can also mean the pid wasn't announced in time: start a new locker
     // (counted like a crash) rather than give up at once.
-    let refused_on_wm = code == Some(3) && crate::wmc::on(app);
+    let refused_on_wm = code == Some(3);
     let l = &mut app.core.lock;
     match (code, l.state) {
         (Some(0), _) => set_state(app, State::Unlocked),

@@ -693,7 +693,7 @@ fn tick(app: &mut App) {
     let key_bind = app.core.dictate.rec.as_ref().and_then(|r| r.key_bind.clone()).filter(|_| mode == Mode::Hold);
     let over_max = elapsed >= Duration::from_secs(cfg.max_s.max(1) as u64);
     if let Some(k) = &key_bind
-        && let Some(why) = hold_lost(over_max, crate::lock::is_locked(app), crate::wmc::on(app), crate::wmc::has_dictation_bind(app, &k.sig))
+        && let Some(why) = hold_lost(over_max, crate::lock::is_locked(app), crate::wmc::has_dictation_bind(app, &k.sig))
     {
         discard(app, why);
         return;
@@ -826,13 +826,11 @@ pub fn binds_synced(app: &mut App) {
 /// Why a recording held by event must end without its release: it reached `max_s`, the session
 /// locked, luneo-wm went away, or its bind is no longer a dictation bind (a re-sync dropped or
 /// changed it). The release would never come or can't be trusted, so nothing is transcribed.
-fn hold_lost(over_max: bool, locked: bool, wm: bool, bind_ok: bool) -> Option<&'static str> {
+fn hold_lost(over_max: bool, locked: bool, bind_ok: bool) -> Option<&'static str> {
     if over_max {
         Some("the key was held longer than [dictation] max_s")
     } else if locked {
         Some("the session locked")
-    } else if !wm {
-        Some("luneo-wm went away")
     } else if !bind_ok {
         Some("its key binding changed")
     } else {
@@ -1363,8 +1361,8 @@ fn deliver(app: &mut App, dest: Dest, text: String, rec: Option<u64>) {
     let typed = joined(app.core.dictate.last.as_ref(), &dest, &text);
     let session = matches!(&dest, Dest::Session(pid, _) if app.core.agents.list.iter().any(|s| s.pid == *pid));
     let panel = dest == Dest::Panel && crate::card::is_open(app);
-    // luneo-wm: keys are remembered (paste again / undo) only once really typed; Hyprland as before.
-    let wm_keys = crate::wmc::on(app) && !session && !panel;
+    // Keys are remembered (paste again / undo) only once really typed.
+    let wm_keys = !session && !panel;
     let done = Typed { rec, text, typed, dest };
     if !wm_keys {
         remember(app, &done);
@@ -1386,7 +1384,7 @@ fn deliver(app: &mut App, dest: Dest, text: String, rec: Option<u64>) {
     }
     let r = match &done.dest {
         Dest::Session(pid, _) if session => crate::agents::send_input(app, *pid, &done.typed, &[], false).map(|_| ()),
-        Dest::Window(addr) if !focused_is(app, addr) && window_exists(app, addr) && crate::wmc::on(app) => {
+        Dest::Window(addr) if !focused_is(app, addr) && window_exists(app, addr) => {
             // luneo-wm: the window gets the focus back; the keys go once luneo-wm says it has it.
             let Some(id) = addr.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()) else { return };
             crate::wmc::focus_window(app, id);
@@ -1868,11 +1866,10 @@ mod tests {
 
     #[test]
     fn a_hold_that_loses_its_release_is_discarded() {
-        assert_eq!(hold_lost(false, false, true, true), None);
-        assert!(hold_lost(true, false, true, true).is_some_and(|w| w.contains("max_s")));
-        assert!(hold_lost(false, true, true, true).is_some_and(|w| w.contains("locked")));
-        assert!(hold_lost(false, false, false, true).is_some_and(|w| w.contains("luneo-wm")));
-        assert!(hold_lost(false, false, true, false).is_some_and(|w| w.contains("binding")));
+        assert_eq!(hold_lost(false, false, true), None);
+        assert!(hold_lost(true, false, true).is_some_and(|w| w.contains("max_s")));
+        assert!(hold_lost(false, true, true).is_some_and(|w| w.contains("locked")));
+        assert!(hold_lost(false, false, false).is_some_and(|w| w.contains("binding")));
     }
 
     #[test]

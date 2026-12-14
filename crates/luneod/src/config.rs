@@ -138,19 +138,17 @@ fn has_path(t: &toml::Table, path: &str) -> bool {
 
 /// The file's settings that do nothing here: retired keys always, [`WM_IGNORES`] when `on_wm`
 /// (`desktop.islands` only when it is turned off). (key, why) for doctor.
-pub fn dead_keys(text: &str, on_wm: bool) -> Vec<(String, String)> {
+pub fn dead_keys(text: &str) -> Vec<(String, String)> {
     let Ok(t) = toml::from_str::<toml::Table>(text) else { return Vec::new() };
     let mut out: Vec<(String, String)> =
         RETIRED.iter().filter(|p| has_path(&t, p)).map(|p| (p.to_string(), "no longer used; you can delete it".to_string())).collect();
-    if on_wm {
-        let islands_on = t.get("desktop").and_then(|d| d.get("islands")).and_then(toml::Value::as_bool) != Some(false);
-        out.extend(
-            WM_IGNORES
-                .iter()
-                .filter(|(p, _)| has_path(&t, p) && !(*p == "desktop.islands" && islands_on))
-                .map(|(p, why)| (p.to_string(), why.to_string())),
-        );
-    }
+    let islands_on = t.get("desktop").and_then(|d| d.get("islands")).and_then(toml::Value::as_bool) != Some(false);
+    out.extend(
+        WM_IGNORES
+            .iter()
+            .filter(|(p, _)| has_path(&t, p) && !(*p == "desktop.islands" && islands_on))
+            .map(|(p, why)| (p.to_string(), why.to_string())),
+    );
     out
 }
 
@@ -2314,10 +2312,9 @@ mod tests {
     #[test]
     fn dead_keys_on_luneo_wm() {
         let text = "[desktop]\nworkspace_mode = \"monitor\"\nislands = true\nlid_alone = \"suspend\"\n";
-        assert!(dead_keys(text, false).is_empty(), "Hyprland still reads them");
-        let keys: Vec<String> = dead_keys(text, true).into_iter().map(|(k, _)| k).collect();
+        let keys: Vec<String> = dead_keys(text).into_iter().map(|(k, _)| k).collect();
         assert_eq!(keys, ["desktop.workspace_mode", "desktop.lid_alone"], "islands = true is what luneo-wm does anyway");
-        let off: Vec<String> = dead_keys("[desktop]\nislands = false\n", true).into_iter().map(|(k, _)| k).collect();
+        let off: Vec<String> = dead_keys("[desktop]\nislands = false\n").into_iter().map(|(k, _)| k).collect();
         assert_eq!(off, ["desktop.islands"]);
     }
 }

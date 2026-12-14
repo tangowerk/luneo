@@ -16,17 +16,13 @@ use wayland_client::protocol::{wl_callback, wl_registry};
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle};
 use wayland_protocols::xdg::activation::v1::client::{xdg_activation_token_v1, xdg_activation_v1};
 
-use crate::app::App;
 
 /// The longest a token may take (luneo-wm answers within a millisecond; this only guards a hung
 /// compositor).
 const WAIT: Duration = Duration::from_millis(300);
 
-/// A token for a window luneod is about to start or raise; None off luneo-wm or on failure.
-pub fn token(app: &App) -> Option<String> {
-    if !crate::wmc::on(app) {
-        return None;
-    }
+/// A token for a window luneod is about to start or raise; None on failure.
+pub fn token() -> Option<String> {
     match request() {
         Ok(t) => Some(t),
         Err(e) => {
@@ -37,8 +33,8 @@ pub fn token(app: &App) -> Option<String> {
 }
 
 /// The child's environment for a launch: `XDG_ACTIVATION_TOKEN` when there is a token.
-pub fn launch_env(app: &App) -> Vec<(&'static str, String)> {
-    token(app).map(|t| vec![("XDG_ACTIVATION_TOKEN", t)]).unwrap_or_default()
+pub fn launch_env() -> Vec<(&'static str, String)> {
+    token().map(|t| vec![("XDG_ACTIVATION_TOKEN", t)]).unwrap_or_default()
 }
 
 #[derive(Default)]

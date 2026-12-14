@@ -212,9 +212,6 @@ fn restore_argv(k: &str, earlier: Option<&str>) -> Vec<String> {
 
 /// Applies `[env]` on luneo-wm: at start and after each config change.
 pub fn apply(app: &mut App) {
-    if !crate::wmc::on(app) {
-        return;
-    }
     let vars = env(&app.core.config.env, |k| std::env::var_os(k).is_some());
     let changed = match VARS.write() {
         Ok(mut v) if *v != vars => {
@@ -308,7 +305,7 @@ fn autostart_argv(cmd: &str, uwsm: bool, systemd_run: bool) -> Option<Vec<String
 /// Runs the autostart commands once per luneo-wm start (call after [`apply`]); only in the
 /// session that owns the user manager, never in a guest or a nested luneo-wm.
 pub fn autostart_once(app: &mut App) {
-    if !crate::wmc::on(app) || crate::guest() {
+    if crate::guest() {
         return;
     }
     let cmds = autostart(&app.core.config.autostart);

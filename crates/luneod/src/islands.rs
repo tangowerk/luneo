@@ -8,11 +8,6 @@
 
 use crate::app::App;
 
-/// Islands are what luneo-wm does (`[desktop] islands` is a dead key since W9).
-pub fn on(app: &App) -> bool {
-    crate::wmc::on(app)
-}
-
 /// The project of a terminal identity ("~/projects/gw-case/src", "Claude Code · ~/projects/x"):
 /// the folder right under ~/projects.
 pub fn project(ident: &str) -> Option<String> {
@@ -38,9 +33,6 @@ pub fn name<'a>(idents: impl Iterator<Item = &'a str>) -> Option<String> {
 /// Size of a terminal character cell (logical px), measured on a coding agent's terminal (its
 /// pty size against its window size); 9 × 18 (an 11 pt monospace font) until one is found.
 pub fn cell(app: &App) -> (f32, f32) {
-    if !crate::wmc::on(app) {
-        return (9.0, 18.0);
-    }
     let clients = crate::wmc::any_clients(app);
     // The terminal's own cell size in pixels (kitty, foot … fill ws_xpixel): never derived from
     // the window, whose size the island layout itself sets (that fed back: every Super+arrow grew

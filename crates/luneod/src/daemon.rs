@@ -292,7 +292,7 @@ pub fn introspect(app: &App) -> Json {
             "path": c.config_path.clone().unwrap_or_else(config::path),
             "effective": c.config,
             "error": c.config_error,
-            "dead": config::dead_keys(&c.config_text, crate::wmc::on(app)).into_iter().map(|(k, why)| json!({ "key": k, "why": why })).collect::<Vec<_>>(),
+            "dead": config::dead_keys(&c.config_text).into_iter().map(|(k, why)| json!({ "key": k, "why": why })).collect::<Vec<_>>(),
         },
         "surfaces": [{
             "name": "osd",
@@ -342,9 +342,7 @@ pub fn introspect(app: &App) -> Json {
     v["canvas"]["world"] = crate::isleworld::state(app);
     v["wm"] = crate::wmc::state(app);
     v["lid"] = crate::lid::state(app);
-    if crate::wmc::on(app) {
-        v["wm"]["outputs"] = crate::wmout::state(app);
-    }
+    v["wm"]["outputs"] = crate::wmout::state(app);
     v["wmconf"] = app.core.wmconf.json();
     v["files"] = crate::files::state(app);
     v["state_events"] = crate::state::introspect(app);
@@ -390,11 +388,9 @@ pub fn run() -> Result<(), String> {
     });
 
     let sock = ipc::bind(&mut app)?;
-    crate::wmc::start(&mut app);
+    crate::wmc::start(&mut app)?;
     crate::lid::start_test(&mut app);
-    if crate::wmc::on(&app) {
-        crate::capture::portal::start(&mut app);
-    }
+    crate::capture::portal::start(&mut app);
     crate::apptheme::sync(&mut app);
     crate::a11y::enable_bridge(&mut app);
     if let Err(e) = watch_config(&mut app) {

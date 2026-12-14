@@ -28,9 +28,6 @@ pub(in crate::capture) type KbDone = Box<dyn FnOnce(&mut App, Result<(), String>
 /// Keys: `output` names it. Pointer: the point lies on it (a drag: both ends on the same one).
 /// Holding keys or buttons there is refused (only whole presses, clicks and drags).
 pub(super) fn target(app: &App, client: Option<u64>, tool: &str, a: &In) -> Result<Option<String>, String> {
-    if !crate::wmc::on(app) {
-        return Ok(None);
-    }
     let on = |(x, y): (f64, f64)| super::super::testwm::outs(app).into_iter().find(|o| o.contains(x, y)).map(|o| o.name);
     let name = match tool {
         KEY | TYPE | KEY_DOWN => match a.output.as_deref().filter(|o| super::super::testwm::is_virtual(app, o)) {

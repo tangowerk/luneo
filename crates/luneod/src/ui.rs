@@ -547,7 +547,7 @@ pub fn exec_app(app: &App, cmd: &str, id: Option<&str>) -> Result<(), String> {
     crate::spawn::command("sh")
         .arg("-c")
         .arg(format!("{cmd} &"))
-        .envs(crate::activation::launch_env(app))
+        .envs(crate::activation::launch_env())
         .stdin(std::process::Stdio::null())
         .status()
         .map(|_| ())
