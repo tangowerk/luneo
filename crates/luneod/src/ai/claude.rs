@@ -105,8 +105,17 @@ Call them as usual, then say what would happen, in the conditional (\"Würde die
 the volume to 30 %.\"), never as if it was done.\n";
 
 fn system_prompt() -> String {
+    prompt_for(super::in_luneo_wm())
+}
+
+fn prompt_for(wm: bool) -> String {
+    let wm_tool = if wm {
+        "There is no hyprctl: the window manager is luneo-wm, controlled only through the luneo tools."
+    } else {
+        "hyprctl controls the window manager."
+    };
     format!(
-        "You are luneo, the assistant built into a Linux desktop (Hyprland on Arch). The user types a request into \
+        "You are luneo, the assistant built into a Linux desktop ({} on Arch). The user types a request into \
 the command palette, in German or English, and reads your answer there.\n\
 \n\
 Desktop actions are the {SERVER} tools (mcp__{SERVER}__*, each takes `op`; group:op names one): prefer them whenever \
@@ -124,13 +133,14 @@ are pixels of the newest screenshot). While you click or type, the palette steps
 windows; it comes back with your answer. The user's own input pauses yours. Keep it short and only do what was asked.\n\
 \n\
 For anything the {SERVER} tools can't do you may use your other tools (shell, files, web). Their changes can't be \
-undone by the user, so keep them minimal and never destructive without being asked. hyprctl controls the window \
-manager.\n\
+undone by the user, so keep them minimal and never destructive without being asked. {}\n\
 \n\
 Reply in the user's language, in at most two short sentences of plain text (no markdown). After actions a brief \
 confirmation is enough. Questions about the desktop are answered from the desktop state.\n\
 \n\
 Settings for config:set (dotted keys):\n{}",
+        super::wm_name(wm),
+        wm_tool,
         settings_doc()
     )
 }
@@ -687,5 +697,8 @@ mod tests {
     fn prompt_names_server() {
         let p = system_prompt();
         assert!(p.contains("mcp__luneo__") && p.contains("theme.name"));
+        assert!(prompt_for(false).contains("hyprctl controls"));
+        let p = prompt_for(true);
+        assert!(p.contains("(luneo-wm") && p.contains("There is no hyprctl") && !p.contains("hyprctl controls"), "{p}");
     }
 }

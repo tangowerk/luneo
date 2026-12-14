@@ -351,9 +351,24 @@ pub fn new_session_id(app: &mut App) -> u64 {
     if n == 8 && r != 0 { r } else { app.core.ai.next_id }
 }
 
+/// True in a luneo-wm session (luneo-wm sets LUNEO_WM=1 in its clients): prompts name the right
+/// window manager.
+pub(crate) fn in_luneo_wm() -> bool {
+    std::env::var_os("LUNEO_WM").is_some()
+}
+
+/// The window manager as the prompts name it.
+pub(crate) fn wm_name(wm: bool) -> &'static str {
+    if wm { "luneo-wm, luneo's own compositor" } else { "Hyprland" }
+}
+
 pub fn system_prompt() -> String {
+    prompt_for(in_luneo_wm())
+}
+
+fn prompt_for(wm: bool) -> String {
     format!(
-        "You are luneo, the assistant built into a Linux desktop (Hyprland). The user types a request into the \
+        "You are luneo, the assistant built into a Linux desktop ({}). The user types a request into the \
 command palette, in German or English.\n\
 \n\
 Act through the tools; each one is a desktop action. Call them directly as tool calls (never write a call as \
@@ -373,6 +388,7 @@ Reply in the user's language, in at most two short sentences of plain text (no m
 confirmation is enough. Questions about the desktop are answered from the desktop state.\n\
 \n\
 Settings for config_set (dotted keys):\n{}",
+        wm_name(wm),
         settings_doc()
     )
 }
@@ -1538,5 +1554,12 @@ mod tests {
         let p = system_prompt();
         assert!(p.contains("theme.name"));
         assert!(p.contains("osd.timeout_ms"));
+    }
+
+    #[test]
+    fn prompt_names_the_window_manager() {
+        assert!(prompt_for(false).contains("desktop (Hyprland)"));
+        let p = prompt_for(true);
+        assert!(p.contains("desktop (luneo-wm") && !p.contains("(Hyprland)"), "{p}");
     }
 }
