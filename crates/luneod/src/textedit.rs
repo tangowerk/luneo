@@ -244,9 +244,14 @@ impl Field {
     }
 }
 
-/// Clipboard text as one line: line breaks and tabs become spaces, other control chars go.
-pub fn one_line(s: &str) -> String {
-    s.chars().filter_map(|c| if matches!(c, '\n' | '\r' | '\t') { Some(' ') } else { (!c.is_control()).then_some(c) }).collect()
+/// Pasted text for a multi-line field: line breaks kept (CR LF and CR become LF), tabs become
+/// spaces, other control characters go.
+pub fn lines(s: &str) -> String {
+    s.replace("\r\n", "\n").chars().filter_map(|c| match c {
+        '\n' | '\r' => Some('\n'),
+        '\t' => Some(' '),
+        c => (!c.is_control()).then_some(c),
+    }).collect()
 }
 
 #[cfg(test)]
@@ -388,7 +393,7 @@ mod tests {
         f.backspace(true);
         f.delete(true);
         assert_eq!(f.cur, 0);
-        assert_eq!(one_line("a\nb\t\u{7}c\r"), "a b c ");
+        assert_eq!(lines("a\r\nb\t\u{7}c\rd"), "a\nb c\nd");
     }
 
     #[test]

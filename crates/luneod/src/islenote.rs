@@ -1,9 +1,9 @@
 //! Notes written in place on the island canvas (B-131): a click on a note or on "+ note" in an
 //! island's column opens a small editor right over it (a layer surface with the keyboard).
-//! Enter keeps the note, Escape drops the change, an emptied note is removed; a click elsewhere
-//! (the keyboard leaves) keeps it too. The text is a small field (crate::textedit): the cursor
+//! Enter starts a new line, Ctrl+Enter keeps the note, Escape drops the change, an emptied note is
+//! removed; a click elsewhere (the keyboard leaves) keeps it too (KC 2026-12-14, B-157). The text is a small field (crate::textedit): the cursor
 //! moves with the arrows, Home/End, Ctrl+arrows (words) and a click; Shift extends a selection,
-//! Ctrl+A/C/X/V work on it and the clipboard. A note is one line of text (wrapped), no newlines. Every change goes through the `island.note` /
+//! Ctrl+A/C/X/V work on it and the clipboard (a paste keeps its line breaks). Every change goes through the `island.note` /
 //! `island.unnote` actions, so `luneo undo` takes it back.
 
 use luneo_proto::Call;
@@ -48,7 +48,7 @@ fn role(e: &Edit) -> Role {
     Role::NoteEdit(e.out.clone())
 }
 
-/// How long Enter (or a click elsewhere) waits for a paste still being read.
+/// How long Ctrl+Enter (or a click elsewhere) waits for a paste still being read.
 const WAIT: std::time::Duration = std::time::Duration::from_millis(300);
 /// A paste read that never reported back counts as dead after this.
 const STALE: std::time::Duration = std::time::Duration::from_secs(2);
@@ -147,7 +147,7 @@ fn draw(app: &mut App) {
         }
         let y = TOP + (line - top) as f32 * STEP;
         c.rect(PAD + lay.x_of(e.f.cur) - 0.5, y - 12.0, 1.5, 24.0, ink);
-        let hint = if e.id.is_some() { "enter keeps · esc drops · empty removes" } else { "enter pins · esc drops" };
+        let hint = if e.id.is_some() { "ctrl+enter keeps · esc drops · empty removes" } else { "ctrl+enter pins · esc drops" };
         c.text(PAD, h - 20.0, hint, crate::islecanvas::font(&t, 15.0, false), Rgba(43, 36, 16, 160));
         done = Some((top, lay));
         Default::default()
@@ -196,7 +196,8 @@ fn key(app: &mut App, k: &KeyIn) {
     let lay = e.lay.clone();
     match k.sym {
         Keysym::Escape => return finish(app, false),
-        Keysym::Return | Keysym::KP_Enter => return request_finish(app, true),
+        Keysym::Return | Keysym::KP_Enter if word => return request_finish(app, true),
+        Keysym::Return | Keysym::KP_Enter => e.f.insert("\n", MAX),
         Keysym::Left if word => e.f.word_left(sh),
         Keysym::Left => e.f.left(sh),
         Keysym::Right if word => e.f.word_right(sh),
@@ -217,7 +218,7 @@ fn key(app: &mut App, k: &KeyIn) {
             let started = crate::clipboard::read_text_started(app, move |app, t| {
                 let Some(e) = app.ui.canvas.edit.as_mut().filter(|e| e.seq == seq) else { return };
                 e.pending = None;
-                e.f.insert(&crate::textedit::one_line(&t), MAX);
+                e.f.insert(&crate::textedit::lines(&t), MAX);
                 match e.finish_keep.take() {
                     Some(keep) => finish(app, keep),
                     None => draw(app),
