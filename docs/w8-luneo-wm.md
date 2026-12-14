@@ -360,3 +360,55 @@ has the monitors and the keyboard layout):
   running luneod reports such an error.
 - Before writing, the result must pass both `luneo_wmconf::parse` and luneod's own config check;
   if the target sections are already invalid, nothing is migrated.
+
+## Monitors and the lid in luneod (b-06)
+
+### Setup → Monitors, the palette's scale menu
+
+On luneo-wm the monitor list comes from luneo-wm, not from Hyprland's `j/monitors`
+(`crates/luneod/src/wmout.rs`):
+
+- wl_output/xdg-output: connector name, make and model (EDID, as luneo-wm names them), the current
+  mode, the position in the screen layout, the scale (mode width ÷ logical width, 1/120 steps).
+- luneo_wm_v1 v6 `output` events (once luneo-wm sends them, lane A a-08): the full description
+  (make, model, serial: what `desc:` matches), every mode of the connector (preferred first) and
+  outputs that are turned off (they have no wl_output, so without v6 Setup can't list them to
+  turn them on again). Before v6 the mode list holds only the current mode.
+- Matching an `[[output]]` entry: as luneo-wm does (connector name first, else the first `desc:`
+  entry the description starts with). Without the serial (before v6) an entry whose `desc:` starts
+  with the monitor's "make model" counts too.
+- New entries: `desc:<make model serial>` when the serial is known (the entry follows the
+  monitor to another port), else the connector; internal panels (eDP/LVDS/DSI) always by
+  connector.
+- Edits go through the `wm.outputs` action (journalled, `luneo undo`; a removed entry comes back
+  at its index): mode ("preferred" removes it), scale ("1 (default)" removes it), VRR
+  (off | on | fullscreen), enabled, and positions from the arrangement. Mode, scale and turning
+  off ask "Keep?" for 15 s as on Hyprland. luneo-wm reloads the file itself.
+- Not on luneo-wm (rows not shown): rotation, bit depth, mirroring (also not in the palette),
+  colour management/HDR, reserved areas.
+- Setup without Hyprland: the panel no longer says "Hyprland is not reachable" for every page;
+  pages made of Hyprland options say they aren't used on luneo-wm.
+
+### Docked lid (`crates/luneod/src/lid.rs`)
+
+luneod reads logind's `LidClosed` (org.freedesktop.login1.Manager, PropertiesChanged; read once
+at start) and acts on luneo-wm only (Hyprland keeps its switch bind and `desktop.lid`):
+
+| Lid | Other output on | `[desktop] lid_docked` | luneod |
+|---|---|---|---|
+| closed | yes | display-off (default) | internal output off: luneo_wm_v1 v6 `disable_output` (runtime only, nothing written to luneo.toml) |
+| closed | yes | lock | locks once when the lid closes |
+| closed | no | any | nothing: logind decides (`HandleLidSwitch`, suspend by default; lock before sleep works) |
+| opened, or the last other output gone | | | the internal output on again |
+
+- A lid change counts after it held 500 ms; output changes are looked at 300 ms after they settle.
+- While the session is locked nothing is turned off (logind still does what it does); the state
+  is checked again on unlock. Turning the panel back on is allowed while locked.
+- logind's own `HandleLidSwitchDocked` (default `ignore`) keeps the docked laptop awake; luneo
+  doesn't change it.
+- introspect `.lid`: `known`, `closed`, `raw`, `off` (the output luneod turned off), `source`.
+- Test switch (debug build in a test guest only): `LUNEO_TEST_LID_FILE=<file>` replaces logind;
+  the file says `closed` or `open`, optionally followed by the output that plays the laptop
+  panel (`closed LUNEO-1`). A test guest ignores logind's lid (the host's). Release binaries
+  don't contain the name (`scripts/check-test-switches-release.sh` checks luneod too).
+  `GUEST_ENV="LUNEO_TEST_LID_FILE=…" scripts/wm-guest.sh start` runs `target/debug/luneod`.
