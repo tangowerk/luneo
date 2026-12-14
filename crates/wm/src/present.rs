@@ -122,26 +122,31 @@ impl Dispatch<WpTearingControlManagerV1, ()> for Wm {
                     let mut h = s.data_map.get::<Mutex<TearingHint>>().expect("hint").lock().unwrap();
                     std::mem::replace(&mut h.bound, true)
                 });
+                // The new object is always initialised (an uninitialised one makes wayland-server
+                // panic on its next message); a second one is a protocol error that ends the client.
+                // It holds no surface, so its requests change nothing on the first one's hint.
                 if exists {
+                    init.init(id, None);
                     manager.post_error(
                         wp_tearing_control_manager_v1::Error::TearingControlExists,
                         "the surface has a tearing control already",
                     );
                     return;
                 }
-                init.init(id, surface.downgrade());
+                init.init(id, Some(surface.downgrade()));
             }
             _ => {}
         }
     }
 }
 
-type WeakSurface = smithay::reexports::wayland_server::Weak<WlSurface>;
+/// The surface a tearing control belongs to (None: a refused duplicate).
+type WeakSurface = Option<smithay::reexports::wayland_server::Weak<WlSurface>>;
 
 /// The hint applies with the surface's next commit; luneo-wm keeps only the latest (nothing uses it
 /// yet), so it is stored at once.
 fn with_hint(surface: &WeakSurface, f: impl FnOnce(&mut TearingHint)) {
-    let Ok(surface) = surface.upgrade() else { return };
+    let Some(Ok(surface)) = surface.as_ref().map(|s| s.upgrade()) else { return };
     with_states(&surface, |s| {
         if let Some(h) = s.data_map.get::<Mutex<TearingHint>>() {
             f(&mut h.lock().unwrap());

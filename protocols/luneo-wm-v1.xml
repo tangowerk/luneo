@@ -222,8 +222,11 @@
         restore it too. xdg_toplevel.set_minimized from the client minimizes it the same way, but
         only while luneod is bound at version 7 or later (binding v7 means handling minimized
         windows: without such a client the request is ignored, as nothing could restore it).
-        A minimized window's menus (popups) are dismissed, and pending presentation feedback of
-        its surfaces is discarded. No window_place comes while it is minimized.
+        A minimized window is deactivated, its menus (popups) are dismissed (new ones too), and
+        pending presentation feedback of its surfaces is discarded. No window_place comes while it
+        is minimized. When the last v7 luneod goes away, every minimized window is restored. A
+        layer surface that has the keyboard (the panel) keeps it when the focused window is
+        minimized; only the focused window changes.
         The focus leaves a minimized window as if it had closed. Only luneod may send it (others
         are ignored).
       </description>

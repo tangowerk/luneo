@@ -9,7 +9,9 @@
 //! FRAMES (default 120) frames, colours alternating. --minimize-at K: xdg_toplevel.set_minimized
 //! after frame K (the compositor's answer shows in the feedback: frames it doesn't draw are
 //! discarded or never answered). --shape: crosshair (default), pointer, text, wait, move.
-//! --hold S: stay S seconds after the last frame (pointer tests). Ends with a summary line.
+//! --hold S: stay S seconds after the last frame (pointer tests). --tearing-twice: a second
+//! tearing control for the surface (a protocol error for this client), then exit. Ends with a
+//! summary line.
 
 use std::os::fd::AsFd;
 use std::os::unix::fs::FileExt;
@@ -208,8 +210,14 @@ impl Dispatch<wl_pointer::WlPointer, ()> for App {
 
 impl Dispatch<xdg_toplevel::XdgToplevel, ()> for App {
     fn event(_: &mut Self, _: &xdg_toplevel::XdgToplevel, ev: xdg_toplevel::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
-        if let xdg_toplevel::Event::Close = ev {
-            std::process::exit(0);
+        match ev {
+            xdg_toplevel::Event::Close => std::process::exit(0),
+            // States as numbers (4 activated): minimize tests watch the activation go.
+            xdg_toplevel::Event::Configure { states, .. } => {
+                let st: Vec<u32> = states.chunks_exact(4).map(|c| u32::from_ne_bytes([c[0], c[1], c[2], c[3]])).collect();
+                println!("{{\"configure_states\":{st:?}}}");
+            }
+            _ => {}
         }
     }
 }
@@ -265,6 +273,14 @@ fn main() {
     if let Some(t) = &app.tearing {
         let c = t.get_tearing_control(&surface, &qh, ());
         c.set_presentation_hint(PresentationHint::Async);
+        if args.iter().any(|a| a == "--tearing-twice") {
+            // A protocol error must end this client, never the compositor (A-10 review 2).
+            let c2 = t.get_tearing_control(&surface, &qh, ());
+            c2.set_presentation_hint(PresentationHint::Vsync);
+            let r = queue.roundtrip(&mut app);
+            println!("{{\"tearing_twice\":{:?}}}", r.err().map(|e| e.to_string()).unwrap_or_default());
+            return;
+        }
     }
     surface.commit();
     app.surface = Some(surface);

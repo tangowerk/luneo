@@ -468,7 +468,19 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
     }
 
     fn destroyed(wm: &mut Wm, _client: smithay::reexports::wayland_server::backend::ClientId, resource: &LuneoWmV1, _: &()) {
+        let had_restorer = restorer_bound(wm);
         wm.proto.clients.retain(|c| c.res.id() != resource.id());
+        // The last client that could restore minimized windows is gone (luneod restarts, crashed):
+        // they all come back, none stays out of reach (A-10).
+        if had_restorer && !restorer_bound(wm) {
+            let hidden: Vec<u32> = wm.wins.iter().filter(|w| w.minimized).map(|w| w.id).collect();
+            if !hidden.is_empty() {
+                eprintln!("luneo-wm: no luneod with luneo_wm_v1 v7 left: {} minimized window(s) restored", hidden.len());
+            }
+            for id in hidden {
+                wm.set_minimized(id, 0);
+            }
+        }
         wm.held_binds.retain(|h| h.res.id() != resource.id());
         crate::outputs::client_gone(wm, &resource.id());
         // luneod gone: no rescue keys known, inhibitors end (constraints.rs).

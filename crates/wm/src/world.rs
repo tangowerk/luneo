@@ -458,6 +458,12 @@ impl Wm {
         self.windows_dirty.insert(id);
         if on {
             self.hide_popups(&window);
+            // No longer the active window (its configure says so before it leaves the screen).
+            if window.set_activated(false) {
+                if let Some(t) = window.toplevel() {
+                    t.send_pending_configure();
+                }
+            }
             // Frames it committed and that won't be shown now: discarded, not left hanging.
             crate::present::discard(self, &window);
             let island = self.isles.island_of(id).map(|i| i.id);
@@ -471,7 +477,13 @@ impl Wm {
             self.relayout();
             if was_focused {
                 let next = self.next_focus(island).and_then(|id| self.win(id)).map(|w| w.window.clone());
-                self.focus_window(next, SERIAL_COUNTER.next_serial());
+                if self.keyboard_on_layer() {
+                    // The palette or panel has the keyboard: it keeps it; only the window the
+                    // keyboard comes back to changes.
+                    self.focus_window_keep_keyboard(next);
+                } else {
+                    self.focus_window(next, SERIAL_COUNTER.next_serial());
+                }
             }
         } else {
             self.isles.unhide(id);

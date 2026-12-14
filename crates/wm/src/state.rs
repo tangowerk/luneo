@@ -316,6 +316,32 @@ impl Wm {
         self.relayout();
     }
 
+    /// A layer surface (the palette, the panel) or the lock has the keyboard now.
+    pub fn keyboard_on_layer(&self) -> bool {
+        let Some(k) = self.seat.get_keyboard() else { return false };
+        let Some(s) = k.current_focus() else { return false };
+        crate::screens::layer_output(self, &s).is_some() || self.lock.is_lock_surface(&s)
+    }
+
+    /// The focused window becomes `window` (activation, stacking, camera, luneod's focus) while
+    /// the keyboard stays where it is (a layer surface has it, A-10).
+    pub fn focus_window_keep_keyboard(&mut self, window: Option<Window>) {
+        if let Some(w) = &window {
+            self.space.raise_element(w, true);
+        }
+        for w in self.space.elements() {
+            if w.set_activated(window.as_ref() == Some(w)) {
+                if let Some(t) = w.toplevel() {
+                    t.send_pending_configure();
+                }
+            }
+        }
+        let id = window.as_ref().and_then(|w| self.win_by_window(w)).map(|w| w.id);
+        self.window_focused(id);
+        self.restack();
+        self.schedule_redraw();
+    }
+
     /// Gives `window` the keyboard (and marks it activated), raising it.
     pub fn focus_window(&mut self, window: Option<Window>, serial: Serial) {
         // A minimized window comes back first (A-10: focus_window, a valid activation).
@@ -625,7 +651,12 @@ impl XdgShellHandler for Wm {
     fn new_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {
         surface.with_pending_state(|s| s.geometry = positioner.get_geometry());
         self.unconstrain_popup(&surface);
-        let _ = self.popups.track_popup(PopupKind::Xdg(surface));
+        let minimized = self.popup_of_minimized(&surface);
+        let _ = self.popups.track_popup(PopupKind::Xdg(surface.clone()));
+        if minimized {
+            // A menu of a window nobody sees: dismissed at once (A-10).
+            surface.send_popup_done();
+        }
     }
 
     fn reposition_request(&mut self, surface: PopupSurface, positioner: PositionerState, token: u32) {
@@ -641,6 +672,11 @@ impl XdgShellHandler for Wm {
     fn grab(&mut self, surface: PopupSurface, seat: wl_seat::WlSeat, serial: Serial) {
         if self.lock.locked {
             // Nothing takes the input from the lock (a menu opened behind it is dismissed).
+            surface.send_popup_done();
+            return;
+        }
+        if self.popup_of_minimized(&surface) {
+            // Nor a menu of a minimized window (A-10).
             surface.send_popup_done();
             return;
         }
@@ -744,6 +780,12 @@ impl XdgShellHandler for Wm {
 }
 
 impl Wm {
+    /// Whether a popup belongs to a minimized window (its root surface is one).
+    fn popup_of_minimized(&self, popup: &PopupSurface) -> bool {
+        let Ok(root) = find_popup_root_surface(&PopupKind::Xdg(popup.clone())) else { return false };
+        self.wins.iter().any(|w| w.minimized && w.surface().as_ref() == Some(&root))
+    }
+
     /// A client's move/resize request names the press of a button still held on its window (a
     /// window-menu "Move" sent with a key serial is refused: nothing would end it).
     fn button_held_for(&self, surface: &ToplevelSurface, serial: Serial) -> bool {
