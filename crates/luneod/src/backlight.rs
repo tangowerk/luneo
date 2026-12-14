@@ -52,6 +52,7 @@ impl Backlight {
 
     /// Sets the brightness via logind; never fully dark (at least 1 % or one step).
     pub fn set(&mut self, percent: u8) -> Result<(), String> {
+        crate::guest_gate("display.backlight")?;
         let raw = ((percent.min(100) as u64 * self.max as u64 + 50) / 100).max(1) as u32;
         let c = dbus::blocking::Connection::new_system().map_err(|e| format!("system bus: {e}"))?;
         let p = c.with_proxy("org.freedesktop.login1", "/org/freedesktop/login1/session/auto", Duration::from_secs(2));

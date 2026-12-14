@@ -274,6 +274,7 @@ impl Bluetooth {
     }
 
     fn send(&mut self, m: Message, op: Op) -> Result<(), String> {
+        crate::guest_gate("bluetooth.bluez")?;
         let serial = self.conn.channel().send(m).map_err(|_| "system bus: send failed".to_string())?;
         self.conn.channel().flush();
         self.pending.insert(serial, op);
@@ -869,6 +870,7 @@ fn rfkill_soft_blocked() -> bool {
 
 /// Lifts the soft block of every Bluetooth radio (/dev/rfkill is the user's via uaccess).
 fn rfkill_unblock() -> Result<(), String> {
+    crate::guest_gate("bluetooth.rfkill")?;
     use std::io::Write;
     // struct rfkill_event { u32 idx; u8 type; u8 op; u8 soft; u8 hard; }: CHANGE_ALL (3) for
     // BLUETOOTH (2), soft = 0.

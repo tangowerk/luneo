@@ -132,6 +132,7 @@ impl Sysbus {
 
     /// Sets the active profile (power-saver, balanced, performance).
     pub fn set_power_profile(&self, profile: &str) -> Result<(), String> {
+        crate::guest_gate("system.power_profile")?;
         use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
         let r = self.conn.with_proxy(PPD, PPD_PATH, TIMEOUT).set(PPD, "ActiveProfile", profile.to_string()).map_err(|e| e.to_string());
         self.called();

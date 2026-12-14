@@ -615,6 +615,7 @@ impl Audio {
 
     /// Sets volume and/or mute of a sink or source by name (not necessarily the default).
     pub fn set_device(&mut self, name: &str, input: bool, percent_new: Option<u8>, mute: Option<bool>) -> Result<(), String> {
+        crate::guest_gate("audio.pipewire")?;
         let t = if input { Target::Input } else { Target::Output };
         let is_default = {
             let s = self.shared.borrow();
@@ -736,6 +737,7 @@ impl Audio {
 
     /// Sets volume and/or mute of app streams.
     pub fn set_streams(&mut self, ids: &[u32], percent_new: Option<u8>, mute: Option<bool>) -> Result<(), String> {
+        crate::guest_gate("audio.pipewire")?;
         for id in ids {
             self.set_raw(*id, percent_new, mute)?;
         }
@@ -745,6 +747,7 @@ impl Audio {
 
     /// Plays stream `id` on sink `output` (None: back to following the default output).
     pub fn move_stream(&mut self, id: u32, output: Option<&str>) -> Result<(), String> {
+        crate::guest_gate("audio.pipewire")?;
         {
             let s = self.shared.borrow();
             let (md, _) = s.metadata.as_ref().ok_or("no PipeWire default metadata")?;
@@ -771,6 +774,7 @@ impl Audio {
 
     /// Makes `name` the default source.
     pub fn set_default_input(&mut self, name: &str) -> Result<(), String> {
+        crate::guest_gate("audio.pipewire")?;
         {
             let s = self.shared.borrow();
             if !s.nodes.values().any(|n| n.class == Class::Source && n.name == name) {
@@ -836,6 +840,7 @@ impl Audio {
     /// Makes `name` the default sink (as if picked by the user: WirePlumber remembers it and
     /// moves the streams that follow the default).
     pub fn set_default_output(&mut self, name: &str) -> Result<(), String> {
+        crate::guest_gate("audio.pipewire")?;
         {
             let s = self.shared.borrow();
             if !s.nodes.values().any(|n| n.class == Class::Sink && n.name == name) {

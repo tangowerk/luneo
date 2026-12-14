@@ -282,6 +282,7 @@ fn find(app: &App, which: &str) -> Result<Drive, String> {
 
 /// Unmounts (and powers off) a drive. Returns what happens.
 pub fn eject(app: &mut App, which: &str, dry: bool) -> Result<String, String> {
+    crate::guest_gate("drive.udisks")?;
     let d = find(app, which)?;
     let effect = format!("eject {} ({})", d.label, d.device);
     if dry {

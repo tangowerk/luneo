@@ -176,6 +176,7 @@ pub fn refresh(app: &mut App) {
 /// Starts (`on`) or stops Tailscale; a node that needs a sign-in opens the login page instead.
 /// Returns what happens, for the action's effect.
 pub fn set(app: &mut App, on: bool) -> Result<String, String> {
+    crate::guest_gate("network.tailscale")?;
     let info = app.core.tailscale.info.clone().unwrap_or_default();
     if !socket().exists() {
         return Err("tailscaled isn't running (sudo systemctl enable --now tailscaled)".into());

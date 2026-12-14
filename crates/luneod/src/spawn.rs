@@ -204,6 +204,9 @@ pub fn spawn(app: &mut App, argv: &[String], on_exit: Option<OnExit>) -> Result<
 /// [`spawn`] with extra environment variables.
 pub fn spawn_env(app: &mut App, argv: &[String], env: &[(&str, &str)], on_exit: Option<OnExit>) -> Result<u32, String> {
     let (prog, args) = argv.split_first().ok_or("empty command")?;
+    if prog == "pkexec" {
+        crate::guest_gate("system.pkexec")?;
+    }
     let mut cmd = command(prog);
     cmd.args(args).envs(env.iter().copied()).stdin(Stdio::null()).stdout(Stdio::null());
     // Children must not inherit our blocked signal mask (calloop Signals blocks SIGTERM …).

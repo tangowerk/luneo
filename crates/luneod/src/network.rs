@@ -313,6 +313,7 @@ impl Network {
     }
 
     fn send(&mut self, m: Message, op: Op) -> Result<(), String> {
+        crate::guest_gate("network.nm")?;
         let serial = self.conn.channel().send(m).map_err(|_| "system bus: send failed".to_string())?;
         self.conn.channel().flush();
         self.pending.insert(serial, op);
@@ -820,6 +821,7 @@ pub fn forget(app: &mut App, s: &Saved) -> Result<(), String> {
 
 /// Sets whether a saved connection comes up by itself (blocking: a quick settings write).
 pub fn set_autoconnect(app: &mut App, s: &Saved, on: bool) -> Result<(), String> {
+    crate::guest_gate("network.nm")?;
     let n = app.core.network.as_mut().ok_or("no NetworkManager")?;
     let p = n.conn.with_proxy(NM, s.path.as_str(), TIMEOUT);
     let (mut settings,): (Settings,) = p.method_call(CONN, "GetSettings", ()).map_err(|e| e.to_string())?;
