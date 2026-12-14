@@ -105,18 +105,13 @@ struct BoolOpt {
     int: i64,
 }
 
-/// How `output` is zoomed right now: (factor, logical top left of the view on it). Hyprland
-/// zooms the monitor under the pointer; with the camera attached (luneo's zoom sets that) the
-/// view's corner is pointer × (1 − 1/factor). A free camera gives NaN corners. luneo-wm (v9) zooms
-/// the same way, always attached; its factor is the one luneod sent.
+/// How `output` is zoomed right now on Hyprland: (factor, logical top left of the view on it).
+/// Hyprland zooms the monitor under the pointer; with the camera attached (luneo's zoom sets that)
+/// the view's corner is pointer × (1 − 1/factor). A free camera gives NaN corners (unmappable).
+/// luneo-wm: [`zoom_view_wm`].
 pub fn zoom_view(app: &App, output: &str) -> Option<(f64, f64, f64)> {
-    let (z, attached) = if crate::wmc::on(app) {
-        (crate::wmc::zoom(&app.core.wm), true)
-    } else {
-        let h = app.core.hypr.as_ref()?;
-        let z = h.query::<FloatOpt>("getoption cursor:zoom_factor").ok()?.float;
-        (z, z <= 1.001 || h.query::<BoolOpt>("getoption cursor:zoom_detached_camera").is_ok_and(|b| b.int == 0))
-    };
+    let h = app.core.hypr.as_ref()?;
+    let z = h.query::<FloatOpt>("getoption cursor:zoom_factor").ok()?.float;
     if z <= 1.001 {
         return None;
     }
@@ -125,10 +120,34 @@ pub fn zoom_view(app: &App, output: &str) -> Option<(f64, f64, f64)> {
     if !o.contains(cx as f64, cy as f64) {
         return None;
     }
-    if !attached {
+    if h.query::<BoolOpt>("getoption cursor:zoom_detached_camera").map_or(true, |b| b.int != 0) {
         return Some((z, f64::NAN, f64::NAN));
     }
     let (x, y) = view_corner(z, (cx as f64 - o.x, cy as f64 - o.y), (o.w, o.h));
+    Some((z, x, y))
+}
+
+/// The same on luneo-wm (v9): the factor luneod sent, zooming the pointer's output, always
+/// attached. `pointer` must be an answer newer than the image (wmc::pointer::fresh); without one a
+/// zoomed output is unmappable (NaN corners: clicks are refused, never mis-mapped). A per-output
+/// zoom (`luneo-wm msg zoom NAME`, debug guests only) is invisible to luneod.
+pub fn zoom_view_wm(app: &App, output: &str, pointer: Option<&crate::wmc::pointer::Pointer>) -> Option<(f64, f64, f64)> {
+    let o = crate::capture::outputs(app).into_iter().find(|o| o.name == output).map(|o| (o.x, o.y, o.w, o.h));
+    wm_view(crate::wmc::zoom(&app.core.wm), output, pointer, o)
+}
+
+/// [`zoom_view_wm`] for factor `z` and output `output` at `rect` (x, y, w, h; None: unknown).
+fn wm_view(z: f64, output: &str, pointer: Option<&crate::wmc::pointer::Pointer>, rect: Option<(f64, f64, f64, f64)>) -> Option<(f64, f64, f64)> {
+    if z <= 1.001 {
+        return None;
+    }
+    let Some(p) = pointer else { return Some((z, f64::NAN, f64::NAN)) };
+    // The zoom follows the pointer: another output isn't zoomed.
+    if p.output != output {
+        return None;
+    }
+    let (ox, oy, w, h) = rect?;
+    let (x, y) = view_corner(z, (p.x as f64 - ox, p.y as f64 - oy), (w, h));
     Some((z, x, y))
 }
 
@@ -180,10 +199,7 @@ fn zoom_next(cur: f64, step: &str, step_size: f64, pan_ok: bool) -> Result<f64, 
 /// Moves the pointer (the attached view follows it).
 fn move_pointer(app: &mut App, x: f64, y: f64) -> Result<(), String> {
     if crate::wmc::on(app) {
-        crate::capture::control::warp(app, (x, y))?;
-        // zoom_view (the next capture) reads the pointer luneo-wm reports: ask after the move.
-        crate::wmc::pointer::refresh(app);
-        return Ok(());
+        return crate::capture::control::warp(app, (x, y));
     }
     let h = app.core.hypr.as_ref().ok_or("no Hyprland connection")?;
     h.request(&format!("eval hl.dispatch(hl.dsp.cursor.move({{ x = {x}, y = {y} }}))")).map(|_| ())
@@ -208,13 +224,25 @@ pub fn zoom(app: &mut App, step: &str, at: Option<(f64, f64)>, duration_ms: Opti
         };
         // The view follows the pointer: gliding it pans the view smoothly (reads better in a video).
         let ms = duration_ms.unwrap_or(PAN_MS).clamp(0.0, 5000.0);
-        let from = crate::capture::control::cursor_pos(app).map(|(a, b)| (a as f64, b as f64));
-        match from {
-            Some(from) if ms >= 16.0 => {
-                let n = (ms / 16.0).round() as u32;
-                pan_step(app, 1, n, from, (cx.round(), cy.round()));
+        let to = (cx.round(), cy.round());
+        let n = (ms / 16.0).round() as u32;
+        if crate::wmc::on(app) {
+            // The glide starts where the pointer is now (an old answer would jump the person's
+            // pointer back first); none in time: straight to the target.
+            if ms >= 16.0 {
+                crate::wmc::pointer::fresh(app, crate::wmc::pointer::FRESH_BUDGET, move |app, p| match p {
+                    Some(p) => pan_step(app, 1, n, (p.x as f64, p.y as f64), to),
+                    None => pan_step(app, 1, 1, to, to),
+                });
+            } else {
+                move_pointer(app, to.0, to.1)?;
+                crate::wmc::pointer::refresh(app);
             }
-            _ => move_pointer(app, cx.round(), cy.round())?,
+        } else {
+            match crate::capture::control::cursor_pos(app) {
+                Some((a, b)) if ms >= 16.0 => pan_step(app, 1, n, (a as f64, b as f64), to),
+                _ => move_pointer(app, to.0, to.1)?,
+            }
         }
         let verb = if step == "pan" { format!("zoom {v}: view moves") } else { format!("zoom {cur} → {v},") };
         if !centre {
@@ -241,6 +269,8 @@ fn pan_step(app: &mut App, i: u32, n: u32, from: (f64, f64), to: (f64, f64)) {
         return;
     }
     if i >= n {
+        // luneo-wm: where the pan left the pointer is known by the next tool.
+        crate::wmc::pointer::refresh(app);
         return;
     }
     let _ = app.handle().insert_source(Timer::from_duration(Duration::from_millis(16)), move |_, _, app: &mut App| {
@@ -544,6 +574,19 @@ mod tests {
 
     /// The view's corner is pointer × (1 − 1/z), the pointer clamped onto the output (luneo-wm's
     /// zoom.rs: a stale pointer past the edge never shows what lies beyond).
+    #[test]
+    fn zoom_view_on_luneo_wm() {
+        use crate::wmc::pointer::Pointer;
+        let p = Pointer { output: "B".into(), x: 1800, y: 100, ..Default::default() };
+        let r = Some((1600.0, 0.0, 1600.0, 900.0));
+        assert_eq!(wm_view(1.0, "B", Some(&p), r), None, "not zoomed");
+        assert_eq!(wm_view(2.0, "B", Some(&p), r), Some((2.0, 100.0, 50.0)), "local pointer × (1 − 1/z)");
+        assert_eq!(wm_view(2.0, "A", Some(&p), r), None, "the zoom is on the pointer's output only");
+        let (z, x, y) = wm_view(2.0, "B", None, r).expect("zoomed");
+        assert!(z == 2.0 && x.is_nan() && y.is_nan(), "no fresh pointer: unmappable, never guessed");
+        assert_eq!(wm_view(2.0, "B", Some(&p), None), None);
+    }
+
     #[test]
     fn zoom_corner() {
         assert_eq!(view_corner(2.0, (200.0, 100.0), (1600.0, 900.0)), (100.0, 50.0));

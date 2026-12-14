@@ -414,9 +414,10 @@ fn window_output(app: &App, addr: &str) -> Option<String> {
 
 /// Runs an input tool; `reply` gets the result (now or later).
 pub fn call(app: &mut App, tool: &str, args: Json, reply: Reply) {
-    // luneo-wm: where the action left the pointer is known by the next tool (wmc::pointer).
+    // luneo-wm: where the action left the pointer is known by the next tool (wmc::pointer): a new
+    // question even when one is open, whose answer may predate this tool's moves.
     let reply: Reply = Box::new(move |app: &mut App, r| {
-        crate::wmc::pointer::ask(app);
+        crate::wmc::pointer::refresh(app);
         reply(app, r)
     });
     let raw = if args.is_null() { json!({}) } else { args };
@@ -1088,7 +1089,7 @@ fn point(app: &App, a: &In, x: f64, y: f64) -> Result<(f64, f64), String> {
     let scale = if img.map.scale > 0.0 { img.map.scale } else { 1.0 };
     if let (Src::Output(_), Some((z, zx, zy))) = (&img.map.src, img.map.zoom) {
         if zx.is_nan() {
-            return Err(format!("image {id} was taken zoomed with a free camera: reset the zoom (desktop:zoom step=reset) or zoom with desktop:zoom, then capture again"));
+            return Err(format!("image {id} was taken zoomed with an unknown view (a free camera, or luneo-wm didn't report the pointer): capture again (reset the zoom or zoom with desktop:zoom if it repeats)"));
         }
         return Ok((origin.0 + zx + sx / scale / z, origin.1 + zy + sy / scale / z));
     }

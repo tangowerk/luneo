@@ -314,8 +314,15 @@ islands layout ignores it; leaving the grid or floating clears it.
   when its output goes.
 - The nested single-output path now builds its elements through `udev::elements` too (as DRM and
   the split test bed): one place decides map / fullscreen / world and the zoom.
-- luneod's side (desktop.zoom on luneo-wm: bind v9, `set_zoom("", v)`; `zoom_view` from the
-  factor and `query_pointer`) is lane B/D's; luneod binds luneo_wm_v1 up to v6 so far.
+- luneod's side (B-10): luneo_wm_v1 bound up to v9; desktop.zoom (binds, palette, MCP) sends
+  `set_zoom("", f)` with Hyprland's steps and limits and keeps the factor itself (introspect
+  `.wm.zoom`; 1.0 at every bind, as luneo-wm forgets it). No reset on lock (as Hyprland). Agent
+  captures map the zoomed view from the factor and a pointer answer newer than the image
+  (`wmc::pointer::fresh`, 100 ms budget); without one the image is unmappable and clicks are refused.
+  A pan glides from a fresh answer or jumps straight to the target, never from an old one.
+- Limit: luneod only knows its own zoom. A per-output zoom (`luneo-wm msg zoom NAME f`, debug
+  guests with LUNEO_WM_ZOOM_ANY only) or a zoom from another client is invisible to it: captures
+  of that output map as unzoomed. luneo-wm takes set_zoom only from luneod in a real session.
 
 Guest checks (2026-12-14, debug luneo-wm with LUNEO_WM_ZOOM_ANY): kitty with numbered lines,
 pointer at 60,200, zoom 3: line 31 (y 155) shows at y 65 = (155 − 200)·3 + 200; zoom 1 gives the

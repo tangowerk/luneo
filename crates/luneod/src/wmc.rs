@@ -690,7 +690,7 @@ impl Dispatch2<Wm, App> for GlobalData {
                 }
             }
             ev::Event::Pointer { output, x, y, world_x, world_y } => {
-                pointer::answered(&mut st.pointer, pointer::Pointer { output, x, y, world_x, world_y });
+                pointer::answered(app, pointer::Pointer { output, x, y, world_x, world_y });
             }
             ev::Event::KeyCaptured { mods, keysym, code } => crate::setup_keys::captured(app, mods, keysym, code),
             ev::Event::Output { name, description, modes, enabled } => {
