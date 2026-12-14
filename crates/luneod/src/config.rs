@@ -1072,13 +1072,31 @@ fn hibernate_written(text: &str) -> [bool; 2] {
     ["ac", "battery"].map(|s| idle.and_then(|i| i.get(s)).and_then(|v| v.as_table()).is_some_and(|x| x.contains_key("hibernate_after_s")))
 }
 
-/// Writes atomically (temp file + rename in the same directory).
+/// Writes atomically (temp file + rename in the same directory). A symlink (dotfiles) is written
+/// through: the temp file goes next to its target, the link stays a link.
 pub fn write(path: &Path, text: &str) -> Result<(), String> {
+    let target = link_target(path);
+    let path = target.as_path();
     let dir = path.parent().ok_or("config path has no directory")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let tmp = dir.join(format!(".{}.tmp", path.file_name().and_then(|n| n.to_str()).unwrap_or("luneo.toml")));
     std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The file a path finally names: symlinks followed (also a dangling one, whose target is
+/// created), anything else as it is.
+fn link_target(path: &Path) -> PathBuf {
+    let mut p = path.to_path_buf();
+    for _ in 0..40 {
+        let Ok(meta) = std::fs::symlink_metadata(&p) else { break };
+        if !meta.file_type().is_symlink() {
+            break;
+        }
+        let Ok(to) = std::fs::read_link(&p) else { break };
+        p = if to.is_absolute() { to } else { p.parent().map_or(to.clone(), |d| d.join(&to)) };
+    }
+    p
 }
 
 /// Sets (`Some`) or removes (`None`) the dotted `key` in `text`, keeping everything else.
@@ -1442,6 +1460,27 @@ mod tests {
         let t2 = set_mute_rule(&t, "Spotify", false).unwrap();
         assert!(Config::parse(&t2).unwrap().notify.rule.is_empty());
         assert!(t2.starts_with("# c\n[notify]\ndnd = true\n"), "{t2}");
+    }
+
+    #[test]
+    fn write_goes_through_a_symlink() {
+        let dir = std::env::temp_dir().join(format!("luneo-cfg-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("dotfiles")).unwrap();
+        std::fs::create_dir_all(dir.join("config")).unwrap();
+        let real = dir.join("dotfiles/luneo.toml");
+        let link = dir.join("config/luneo.toml");
+        std::fs::write(&real, "a = 1\n").unwrap();
+        std::os::unix::fs::symlink("../dotfiles/luneo.toml", &link).unwrap();
+        write(&link, "a = 2\n").unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "still a link");
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "a = 2\n");
+        assert!(std::fs::read_dir(dir.join("config")).unwrap().count() == 1, "no temp file next to the link");
+        // A plain file stays a plain file.
+        let plain = dir.join("plain.toml");
+        write(&plain, "b = 1\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&plain).unwrap(), "b = 1\n");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

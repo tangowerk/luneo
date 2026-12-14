@@ -176,11 +176,13 @@ pub fn wmconf_check(w: &serde_json::Value) -> (Level, String) {
     }
     let migrated = strs("migrated");
     let mut parts = Vec::new();
-    if migrated.is_empty() {
-        parts.push("nothing taken over from [hypr]".to_string());
-    } else {
-        let backup = w.get("backup").and_then(|b| b.as_str()).map(|b| format!(", backup {b}")).unwrap_or_default();
-        parts.push(format!("{} settings taken over from [hypr]{backup}", migrated.len()));
+    match (w.get("done_at").and_then(|d| d.as_str()), w.get("backup").and_then(|b| b.as_str())) {
+        (Some(at), Some(backup)) => parts.push(format!(
+            "{} settings taken over from [hypr] on {at}; to redo it: delete {backup} and restart luneod",
+            migrated.len()
+        )),
+        _ if migrated.is_empty() => parts.push("nothing to take over from [hypr]".to_string()),
+        _ => parts.push(format!("{} settings taken over from [hypr]", migrated.len())),
     }
     let skipped: Vec<String> = w
         .get("skipped")
@@ -468,16 +470,16 @@ mod tests {
 
     #[test]
     fn wmconf_row() {
-        let w = serde_json::json!({ "migrated": ["output:eDP-1", "look.gap"], "now": [], "backup": "/home/user/.config/luneo/luneo.toml.pre-w8",
-            "skipped": [{ "item": "window_rule a", "reason": "no match" }], "notes": ["look.gap: one gap"], "error": null });
+        let w = serde_json::json!({ "migrated": ["output eDP-1", "look.gap"], "now": [], "backup": "/home/user/.config/luneo/luneo.toml.pre-w8",
+            "done_at": "2026-12-14 00:20", "skipped": [{ "item": "window_rule a", "reason": "no match" }], "notes": ["look.gap: one gap"], "error": null });
         let (l, d) = wmconf_check(&w);
         assert_eq!(l, Level::Ok);
-        assert_eq!(d, "2 settings taken over from [hypr], backup /home/user/.config/luneo/luneo.toml.pre-w8. not taken over: window_rule a (no match). look.gap: one gap");
+        assert_eq!(d, "2 settings taken over from [hypr] on 2026-12-14 00:20; to redo it: delete /home/user/.config/luneo/luneo.toml.pre-w8 and restart luneod. not taken over: window_rule a (no match). look.gap: one gap");
         let toml = "luneo.toml: TOML parse error at line 9, column 1\n  |\n9 | gaps = 3\n  | ^^^^\nunknown field `gaps`\n";
         assert_eq!(wmconf_check(&serde_json::json!({ "error": toml })).1, "[hypr] not taken over: luneo.toml: TOML parse error at line 9, column 1: unknown field `gaps`");
         let (l, d) = wmconf_check(&serde_json::json!({ "error": "bad" }));
         assert_eq!((l, d.as_str()), (Level::Warn, "[hypr] not taken over: bad"));
-        assert_eq!(wmconf_check(&serde_json::json!({})).1, "nothing taken over from [hypr]");
+        assert_eq!(wmconf_check(&serde_json::json!({})).1, "nothing to take over from [hypr]");
         assert!(wm_rollback_hint("TOML parse error at line 80, column 1\nunknown field `look`, expected one of `theme`, `hypr`").unwrap().contains("luneo.toml.pre-w8"));
         assert!(wm_rollback_hint("unknown field `bogus`").is_none());
     }

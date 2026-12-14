@@ -64,14 +64,13 @@ windows = "fade"
 kb_layout = "de"
 "#;
 
-fn run(text: &str, rec: &mut Record) -> Outcome {
-    migrate(text, rec, "2026-12-14").unwrap()
+fn run(text: &str) -> Outcome {
+    migrate(text, "2026-12-14").unwrap()
 }
 
 #[test]
 fn kc_shape() {
-    let mut rec = Record::default();
-    let out = run(HYPR, &mut rec);
+    let out = run(HYPR);
     let new = out.text.clone().expect("written");
     if std::env::var_os("SHOW").is_some() {
         eprintln!("{new}\n{:#?}\n{:#?}", out.skipped, out.notes);
@@ -109,54 +108,38 @@ fn kc_shape() {
     assert_eq!(cfg.hypr["input"]["kb_layout"].as_str(), Some("de"));
     assert_eq!(cfg.look.gap, 5);
     assert_eq!(out.now.len(), 2 + 1 + 5 + 1, "{:?}", out.now);
-    assert_eq!(rec.migrated.len(), out.now.len());
 }
 
 #[test]
 fn idempotent_and_user_edits_survive() {
-    let mut rec = Record::default();
-    let first = run(HYPR, &mut rec).text.unwrap();
-    let again = run(&first, &mut rec);
+    let first = run(HYPR).text.unwrap();
+    let again = run(&first);
     assert!(again.text.is_none(), "nothing to do the second time");
     assert!(again.now.is_empty());
-    // A fresh record (state lost) still doesn't duplicate anything.
-    let fresh = run(&first, &mut Record::default());
-    assert!(fresh.text.is_none());
-    // The user edits an output and removes a key: the edit stays, the key isn't brought back.
+    // The user edits an output: running over it again (a redo) leaves the edit alone.
     let edited = first.replace("position = \"0x0\"\nscale = 1\n", "position = \"0x0\"\nscale = 1.25\n");
     assert_ne!(edited, first);
-    let at = edited.rfind("rounding = 15\n").unwrap();
-    let edited = format!("{}{}", &edited[..at], &edited[at + "rounding = 15\n".len()..]);
-    assert!(edited.contains("[hypr.decoration]\nrounding = 15\n"));
-    let out = run(&edited, &mut rec);
-    assert!(out.text.is_none(), "{:?}", out.now);
-    assert!(out.skipped.iter().any(|(i, why)| i.starts_with("look.rounding") && why.contains("removed after")));
-    // A changed [hypr] source is taken over again while the target lacks it.
-    let changed = edited.replace("rounding = 15\ndim_modal", "rounding = 12\ndim_modal");
-    let out = run(&changed, &mut rec);
-    let t = out.text.expect("rounding migrated again");
-    assert_eq!(luneo_wmconf::parse(&t).unwrap().look.rounding, 12);
-    assert_eq!(luneo_wmconf::parse(&t).unwrap().outputs[1].scale, Some(1.25), "user edit survives");
+    assert!(run(&edited).text.is_none());
 }
 
 #[test]
 fn split_arrays_keep_their_place() {
     // A [[hypr.monitor]] after other tables (the guest's default config does this) must stay there.
     let text = format!("{HYPR}\n[[hypr.monitor]]\noutput = \"WAYLAND-1\"\nscale = 1\n");
-    let new = run(&text, &mut Record::default()).text.unwrap();
+    let new = run(&text).text.unwrap();
     assert!(new.starts_with(&text), "{new}");
 }
 
 #[test]
 fn no_hypr_nothing_to_do() {
-    let out = run("[theme]\nname = \"ember\"\n", &mut Record::default());
+    let out = run("[theme]\nname = \"ember\"\n");
     assert!(out.text.is_none() && out.now.is_empty() && out.skipped.is_empty());
 }
 
 #[test]
 fn invalid_target_is_an_error_and_nothing_written() {
     let text = format!("{HYPR}\n[look]\ngaps = 3\n");
-    assert!(migrate(&text, &mut Record::default(), "x").unwrap_err().contains("gaps"));
+    assert!(migrate(&text, "x").unwrap_err().contains("gaps"));
 }
 
 #[test]
@@ -221,7 +204,7 @@ opacity = 0.9
 [[hypr.workspace_rule]]
 workspace = "1"
 "#;
-    let out = run(text, &mut Record::default());
+    let out = run(text);
     let c = luneo_wmconf::parse(out.text.as_deref().unwrap()).unwrap();
     assert_eq!(c.outputs.len(), 2);
     let dp = &c.outputs[0];
@@ -245,31 +228,6 @@ workspace = "1"
     assert!(out.skipped.iter().any(|(i, why)| i == "window_rule op" && why.contains("opacity")));
     assert!(out.skipped.iter().any(|(i, _)| i == "hypr.workspace_rule"));
     assert_eq!(c.window_rules.len(), 1);
-}
-
-#[test]
-fn file_backup_once_and_record() {
-    let dir = std::env::temp_dir().join(format!("luneo-wmmig-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let cfg = dir.join("luneo.toml");
-    let rec = dir.join("state/wm-migration.json");
-    std::fs::write(&cfg, HYPR).unwrap();
-    let st = run_with(&cfg, &rec);
-    assert!(st.error.is_none(), "{:?}", st.error);
-    assert_eq!(st.now.len(), 9);
-    assert_eq!(std::fs::read_to_string(backup_path(&cfg)).unwrap(), HYPR);
-    let after = std::fs::read_to_string(&cfg).unwrap();
-    let st2 = run_with(&cfg, &rec);
-    assert!(st2.now.is_empty());
-    assert_eq!(st2.migrated.len(), 9, "cumulative report");
-    assert_eq!(std::fs::read_to_string(&cfg).unwrap(), after);
-    // A later write never replaces the first backup.
-    std::fs::write(&cfg, format!("{after}\n[[hypr.monitor]]\noutput = \"DP-3\"\nscale = 2\n")).unwrap();
-    let st3 = run_with(&cfg, &rec);
-    assert_eq!(st3.now, vec!["output DP-3".to_string()]);
-    assert_eq!(std::fs::read_to_string(backup_path(&cfg)).unwrap(), HYPR);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -312,7 +270,7 @@ name = "neg"
 match = { class = "negative:kitty" }
 float = true
 "#;
-    let out = run(text, &mut Record::default());
+    let out = run(text);
     let c = luneo_wmconf::parse(out.text.as_deref().unwrap()).unwrap();
     assert_eq!(c.outputs.len(), 1, "{:?}", c.outputs);
     assert_eq!((c.outputs[0].name.as_str(), c.outputs[0].scale), ("DP-1", Some(1.25)), "last wins");
@@ -333,63 +291,82 @@ fn tmpdir(tag: &str) -> PathBuf {
 }
 
 #[test]
-fn failed_write_records_nothing() {
-    let dir = tmpdir("fail");
+fn once_per_file_backup_first_redo_after_deleting_it() {
+    let dir = tmpdir("once");
     let cfg = dir.join("luneo.toml");
-    let rec = dir.join("state/wm-migration.json");
     std::fs::write(&cfg, HYPR).unwrap();
-    // The config's directory is read-only: neither backup nor config can be written.
+    let st = super::run(&cfg);
+    assert!(st.error.is_none(), "{:?}", st.error);
+    assert_eq!(st.now.len(), 9);
+    assert!(st.done_at.is_some());
+    assert_eq!(std::fs::read_to_string(backup_path(&cfg)).unwrap(), HYPR);
+    let after = std::fs::read_to_string(&cfg).unwrap();
+    // Backup present: nothing happens, the report comes from the backup.
+    let st = super::run(&cfg);
+    assert!(st.now.is_empty());
+    assert_eq!(st.migrated.len(), 9, "recomputed from the backup");
+    assert!(st.done_at.is_some() && st.backup.is_some());
+    assert_eq!(std::fs::read_to_string(&cfg).unwrap(), after);
+    // Removed and changed entries stay as the user left them, [hypr] changes aren't carried over.
+    let at = after.rfind("rounding = 15\n").unwrap();
+    let edited = format!("{}{}\n[[hypr.monitor]]\noutput = \"DP-3\"\nscale = 2\n", &after[..at], &after[at + "rounding = 15\n".len()..]);
+    std::fs::write(&cfg, &edited).unwrap();
+    assert!(super::run(&cfg).now.is_empty());
+    assert_eq!(std::fs::read_to_string(&cfg).unwrap(), edited);
+    // Redo: delete the backup. Only what the target lacks is added (rounding, DP-3).
+    std::fs::remove_file(backup_path(&cfg)).unwrap();
+    let st = super::run(&cfg);
+    assert_eq!(st.now, vec!["output DP-3".to_string(), "look.rounding (from decoration.rounding)".to_string()]);
+    assert_eq!(std::fs::read_to_string(backup_path(&cfg)).unwrap(), edited, "new backup of the file before the redo");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn missing_empty_or_nothing_to_do_writes_nothing() {
+    let dir = tmpdir("empty");
+    let cfg = dir.join("luneo.toml");
+    let st = super::run(&cfg);
+    assert!(st.error.is_none() && st.now.is_empty());
+    assert!(!cfg.exists() && !backup_path(&cfg).exists());
+    std::fs::write(&cfg, "").unwrap();
+    super::run(&cfg);
+    std::fs::write(&cfg, "[theme]\nname = \"ember\"\n").unwrap();
+    super::run(&cfg);
+    assert!(!backup_path(&cfg).exists(), "no backup without anything to migrate");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn failed_write_leaves_no_backup() {
     use std::os::unix::fs::PermissionsExt;
+    let dir = tmpdir("fail");
     let cdir = dir.join("cfg");
     std::fs::create_dir_all(&cdir).unwrap();
     let cfg = cdir.join("luneo.toml");
     std::fs::write(&cfg, HYPR).unwrap();
     std::fs::set_permissions(&cdir, std::fs::Permissions::from_mode(0o555)).unwrap();
-    let st = run_with(&cfg, &rec);
+    let st = super::run(&cfg);
     std::fs::set_permissions(&cdir, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert!(st.error.is_some());
-    assert!(st.migrated.is_empty());
-    assert!(!rec.exists(), "no record after a failed run");
     assert_eq!(std::fs::read_to_string(&cfg).unwrap(), HYPR);
     assert!(!backup_path(&cfg).exists());
     assert!(std::fs::read_dir(&cdir).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")), "no temp file left");
-    let st = run_with(&cfg, &rec);
-    assert!(st.error.is_none(), "{:?}", st.error);
-    assert_eq!(st.now.len(), 9, "everything taken over once it can be written");
+    assert_eq!(super::run(&cfg).now.len(), 9, "the next start tries again");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn one_record_per_config_and_a_restore_starts_over() {
-    let dir = tmpdir("restore");
-    let (da, db) = (dir.join("a"), dir.join("b"));
-    std::fs::create_dir_all(&da).unwrap();
-    std::fs::create_dir_all(&db).unwrap();
-    let (a, b) = (da.join("luneo.toml"), db.join("luneo.toml"));
-    let rec = dir.join("state/wm-migration.json");
-    std::fs::write(&a, HYPR).unwrap();
-    std::fs::write(&b, HYPR).unwrap();
-    assert_eq!(run_with(&a, &rec).now.len(), 9);
-    // The user removes a migrated key in A.
-    let ta = std::fs::read_to_string(&a).unwrap();
-    let at = ta.rfind("rounding = 15\n").unwrap();
-    std::fs::write(&a, format!("{}{}", &ta[..at], &ta[at + "rounding = 15\n".len()..])).unwrap();
-    // B (another LUNEO_CONFIG) migrates with its own record and leaves A's alone.
-    assert_eq!(run_with(&b, &rec).now.len(), 9);
-    let all: Records = serde_json::from_str(&std::fs::read_to_string(&rec).unwrap()).unwrap();
-    assert_eq!(all.files.len(), 2, "{:?}", all.files.keys());
-    assert!(all.files.keys().all(|k| k.starts_with('/')));
-    let st = run_with(&a, &rec);
-    assert!(st.now.is_empty(), "removed key stays removed: {:?}", st.now);
-    assert_eq!(st.migrated.len(), 9);
-    // Restored from the backup, even with an edit since: no target section left → starts over.
-    std::fs::write(&a, format!("# edited after the restore\n{HYPR}")).unwrap();
-    let st = run_with(&a, &rec);
-    assert_eq!(st.now.len(), 9, "{:?}", st.skipped);
-    assert!(!st.skipped.iter().any(|(_, why)| why.contains("removed after")));
-    assert_eq!(std::fs::read_to_string(backup_path(&a)).unwrap(), HYPR, "backup kept");
-    // B's record is untouched by A's runs.
-    let all2: Records = serde_json::from_str(&std::fs::read_to_string(&rec).unwrap()).unwrap();
-    assert_eq!(all.files.get(&record_key(&b)), all2.files.get(&record_key(&b)));
+fn symlinked_config_stays_a_link() {
+    let dir = tmpdir("link");
+    std::fs::create_dir_all(dir.join("dotfiles")).unwrap();
+    std::fs::create_dir_all(dir.join("cfg")).unwrap();
+    let real = dir.join("dotfiles/luneo.toml");
+    let cfg = dir.join("cfg/luneo.toml");
+    std::fs::write(&real, HYPR).unwrap();
+    std::os::unix::fs::symlink(&real, &cfg).unwrap();
+    assert_eq!(super::run(&cfg).now.len(), 9);
+    assert!(std::fs::symlink_metadata(&cfg).unwrap().file_type().is_symlink());
+    assert!(std::fs::read_to_string(&real).unwrap().contains("[look]"));
+    assert_eq!(std::fs::read_to_string(backup_path(&cfg)).unwrap(), HYPR);
     let _ = std::fs::remove_dir_all(&dir);
 }

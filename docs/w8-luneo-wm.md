@@ -61,8 +61,9 @@ fullscreen = true
 
 ### Migration from `[hypr]`
 
-luneod takes the user's `[hypr]` entries over at every start, on any compositor (also Hyprland,
-so the first luneo-wm session already has the monitors and the keyboard layout):
+luneod takes the user's `[hypr]` entries over once per config file, at the first start that has
+something to take over, on any compositor (also Hyprland, so the first luneo-wm session already
+has the monitors and the keyboard layout):
 
 | `[hypr]` | becomes |
 |---|---|
@@ -78,24 +79,28 @@ so the first luneo-wm session already has the monitors and the keyboard layout):
   `enabled = false` is not in effect and not taken over; a window rule with `enabled = false` and
   a match of its own is taken over switched off. Patterns with Hyprland's `negative:` prefix have
   no luneo-wm equivalent: such rules are reported, not migrated.
-- Idempotent: an output or rule whose name the target already has, or a key `[input]`/`[look]`
-  already has, is left alone. What was taken over from which `[hypr]` value is kept in
-  `$XDG_STATE_HOME/luneo/wm-migration.json`: an entry removed after the migration isn't added
-  again as long as its `[hypr]` source stays the same. There is one record per config file
-  (canonical path), so isolated configs (`LUNEO_CONFIG`) keep their own. A file that has none of
-  the four sections while `luneo.toml.pre-w8` exists was restored from the backup (or emptied by
-  hand) and starts over. A failed run (nothing written) leaves the record as it was.
-- The first write keeps a copy of the file as `luneo.toml.pre-w8` (never overwritten). Comments
-  and the rest of the file stay; the new sections go to the end under a comment line. `[hypr]`
-  itself is not changed (the Hyprland session uses it until W9).
+- One-shot: every luneod start checks for `luneo.toml.pre-w8` next to the config. Only when it
+  doesn't exist (and `[hypr]` has something to take over) the migration runs: it writes the
+  backup first (temp file + rename), then adds the sections. With the backup present nothing
+  happens: entries removed or changed afterwards stay as they are, and `[hypr]` changes made later
+  are not carried over (the Hyprland session is frozen after 0.1.3; luneo-wm settings are edited
+  in the new sections and Setup). To redo it: delete `luneo.toml.pre-w8` and restart luneod; an
+  output, rule or key the file already has is left alone then, only what's missing is added.
+- A missing or empty luneo.toml, or one without anything to take over, is left alone (no backup).
+  If writing luneo.toml fails, the backup is removed again, so the next start tries again.
+- Comments and the rest of the file stay; the new sections go to the end under a comment line. A
+  symlinked luneo.toml (dotfiles) is written through the link and stays a link. `[hypr]` itself
+  is not changed (the Hyprland session uses it until W9).
 - Not taken over, with the reason in the report: rules without a match of their own (switches of
   luneo's default rules), rules matching on anything but class/title (initial_title, xwayland …),
   rules without an effect luneo-wm knows (opacity, pin …), sizes given as expressions,
   `[[hypr.workspace_rule]]` (islands, not workspaces), `[desktop] workspaces`, other input keys.
   Partly translatable entries are taken over with a note naming what was left out.
-- Report: introspect `.wmconf` (`migrated` all so far, `now` this start, `skipped` with reasons,
-  `notes`, `backup`, `error`) and `luneo doctor --all`, row "Config for luneo-wm" (a warning
-  only when the migration failed; nothing is written then).
+- Report: introspect `.wmconf` (`migrated`, `now` this start, `skipped` with reasons, `notes`,
+  `backup`, `done_at`, `error`; after the first run recomputed from the backup) and `luneo doctor
+  --all`, row "Config for luneo-wm": "N settings taken over from [hypr] on <date>; to redo it:
+  delete …/luneo.toml.pre-w8 and restart luneod" plus what wasn't taken over (a warning only when
+  the migration failed; nothing is written then).
 - Going back to a luneod older than W8: it doesn't know these sections and rejects the whole
   file (it then runs on defaults, journal "config invalid, using defaults: … unknown field
   `output`"). Restore the file from before the migration first:

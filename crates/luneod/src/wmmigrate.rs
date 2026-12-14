@@ -1,20 +1,18 @@
 //! W8 (B-140): `[hypr]` → luneo-wm's own sections (`[[output]]`, `[input]`, `[look]`,
 //! `[[window_rule]]`, crates/wmconf), docs/w8-luneo-wm.md "Config".
 //!
-//! Runs at every luneod start, on any compositor, before the config is parsed. Idempotent: an
-//! entry the target already has (output by name, rule by name, a key of `[input]`/`[look]`) is
-//! never touched, and an entry the user removed after it was migrated is not brought back while
-//! its `[hypr]` source stays the same (the sources migrated last are kept per config file in
-//! `$XDG_STATE_HOME/luneo/wm-migration.json`; a file with none of the four sections next to an
-//! existing backup was restored and starts over). The first write backs the file up once as
-//! `luneo.toml.pre-w8`. `[hypr]` itself stays untouched (the Hyprland session keeps using it
-//! until W9). The report (what was taken over, what not and why) is in introspect `.wmconf` and
-//! `luneo doctor` ("Config for luneo-wm").
+//! One-shot per config file: at every luneod start (any compositor, before the config is
+//! parsed) it runs only when `luneo.toml.pre-w8` doesn't exist next to the config. It writes that
+//! backup first, then adds the sections; an entry the target already has (output by name, rule by
+//! name, a key of `[input]`/`[look]`) is never touched. With the backup present nothing happens:
+//! entries removed later stay removed, `[hypr]` changes made afterwards are not carried over (to
+//! redo it: delete the backup and restart luneod). `[hypr]` itself stays untouched. The report
+//! (what was taken over, what not and why) is in introspect `.wmconf` and `luneo doctor`
+//! ("Config for luneo-wm").
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Value as Json, json};
 use toml::{Table, Value};
 use toml_edit::{DocumentMut, Item};
@@ -22,8 +20,10 @@ use toml_edit::{DocumentMut, Item};
 /// What the last run found (introspect `.wmconf`).
 #[derive(Default, Debug, Clone, Serialize)]
 pub struct State {
-    /// Everything taken over so far (all runs).
+    /// What the migration took over (this start, or recomputed from the backup).
     pub migrated: Vec<String>,
+    /// When the migration ran (the backup's mtime, local time), None: not yet.
+    pub done_at: Option<String>,
     /// Taken over by this start.
     pub now: Vec<String>,
     /// Not taken over: (item, reason).
@@ -38,6 +38,7 @@ impl State {
     pub fn json(&self) -> Json {
         json!({
             "migrated": self.migrated,
+            "done_at": self.done_at,
             "now": self.now,
             "skipped": self.skipped.iter().map(|(i, r)| json!({ "item": i, "reason": r })).collect::<Vec<_>>(),
             "notes": self.notes,
@@ -47,47 +48,10 @@ impl State {
     }
 }
 
-/// What was migrated from which source value (kept between starts).
-#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Record {
-    /// Item key ("output:eDP-1", "input.kb_layout", "look.gap", "window_rule:wow") → the `[hypr]`
-    /// value it came from when it was last migrated (or found already set).
-    #[serde(default)]
-    pub sources: BTreeMap<String, Json>,
-    /// Items migrated so far, in order.
-    #[serde(default)]
-    pub migrated: Vec<String>,
-}
-
-/// `wm-migration.json`: one record per config file (canonical path), so isolated configs
-/// (`LUNEO_CONFIG`) never touch each other's entries.
-#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Records {
-    #[serde(default)]
-    pub files: BTreeMap<String, Record>,
-}
-
-/// The config path as the record's key: canonical when it can be resolved (the file or at least
-/// its directory exists).
-fn record_key(path: &Path) -> String {
-    let canon = std::fs::canonicalize(path).ok().or_else(|| {
-        let dir = std::fs::canonicalize(path.parent()?).ok()?;
-        Some(dir.join(path.file_name()?))
-    });
-    canon.unwrap_or_else(|| path.to_path_buf()).display().to_string()
-}
-
-/// Whether the text has any of luneo-wm's sections (a file without them next to an existing
-/// backup was restored from it, or the user removed everything: both start over).
-fn has_targets(text: &str) -> bool {
-    toml::from_str::<Table>(text).is_ok_and(|t| ["output", "input", "look", "window_rule"].iter().any(|k| t.contains_key(*k)))
-}
-
-/// One candidate: target key, its `[hypr]` source and what to write.
+/// One candidate: target key and what to write.
 struct Item_ {
     key: String,
     label: String,
-    source: Json,
     write: Write,
 }
 
@@ -224,13 +188,7 @@ fn outputs(hypr: &Table, items: &mut Vec<Item_>, skipped: &mut Vec<(String, Stri
         if !left.is_empty() {
             notes.push(format!("{label}: left out {} (no luneo-wm setting)", left.join(", ")));
         }
-        let mut source = tj(&Value::Table(m.clone()));
-        if m.get("vrr").is_none()
-            && let Some(v) = misc_vrr
-        {
-            source["misc.vrr"] = tj(v);
-        }
-        items.push(Item_ { key: format!("output:{name}"), label, source, write: Write::Output(t) });
+        items.push(Item_ { key: format!("output:{name}"), label, write: Write::Output(t) });
     }
 }
 
@@ -243,12 +201,12 @@ fn input(hypr: &Table, items: &mut Vec<Item_>, skipped: &mut Vec<(String, String
         let label = format!("input.{k}");
         if let Some(&key) = INPUT_STR.iter().find(|x| **x == k) {
             match v.as_str() {
-                Some(s) => items.push(Item_ { key: label.clone(), label, source: tj(v), write: Write::Key { section: "input", key, value: s.into() } }),
+                Some(s) => items.push(Item_ { key: label.clone(), label, write: Write::Key { section: "input", key, value: s.into() } }),
                 None => skipped.push((label, "not a string".into())),
             }
         } else if let Some(&key) = INPUT_NUM.iter().find(|x| **x == k) {
             match v.as_integer().filter(|i| *i >= 0) {
-                Some(i) => items.push(Item_ { key: label.clone(), label, source: tj(v), write: Write::Key { section: "input", key, value: i.into() } }),
+                Some(i) => items.push(Item_ { key: label.clone(), label, write: Write::Key { section: "input", key, value: i.into() } }),
                 None => skipped.push((label, "not a whole number".into())),
             }
         } else {
@@ -259,9 +217,9 @@ fn input(hypr: &Table, items: &mut Vec<Item_>, skipped: &mut Vec<(String, String
 
 fn look(hypr: &Table, items: &mut Vec<Item_>, skipped: &mut Vec<(String, String)>, notes: &mut Vec<String>) {
     let get = |sec: &str, k: &str| hypr.get(sec).and_then(|s| s.get(k));
-    let mut push = |key: &'static str, from: &str, source: Json, value: toml_edit::Value| {
+    let mut push = |key: &'static str, from: &str, value: toml_edit::Value| {
         let label = format!("look.{key} (from {from})");
-        items.push(Item_ { key: format!("look.{key}"), label, source, write: Write::Key { section: "look", key, value } });
+        items.push(Item_ { key: format!("look.{key}"), label, write: Write::Key { section: "look", key, value } });
     };
     if let Some(v) = get("general", "gaps_in") {
         match sides(v) {
@@ -272,7 +230,7 @@ fn look(hypr: &Table, items: &mut Vec<Item_>, skipped: &mut Vec<(String, String)
                 if (h - w).abs() > 0.01 {
                     notes.push(format!("look.gap: Hyprland had {h} px across and {w} px down between windows; luneo-wm uses one gap, {}", h.max(w)));
                 }
-                push("gap", "general.gaps_in", tj(v), (h.max(w).round() as i64).into());
+                push("gap", "general.gaps_in", (h.max(w).round() as i64).into());
             }
             None => skipped.push(("hypr.general.gaps_in".into(), format!("unreadable value {}", tj(v)))),
         }
@@ -284,26 +242,26 @@ fn look(hypr: &Table, items: &mut Vec<Item_>, skipped: &mut Vec<(String, String)
                 if s.iter().any(|x| (x - max).abs() > 0.01) {
                     notes.push(format!("look.gap_out: Hyprland had {s:?} (top, right, bottom, left); luneo-wm uses one value, {max}"));
                 }
-                push("gap_out", "general.gaps_out", tj(v), (max.round() as i64).into());
+                push("gap_out", "general.gaps_out", (max.round() as i64).into());
             }
             None => skipped.push(("hypr.general.gaps_out".into(), format!("unreadable value {}", tj(v)))),
         }
     }
     if let Some(v) = get("decoration", "rounding") {
         match v.as_integer().filter(|i| *i >= 0) {
-            Some(i) => push("rounding", "decoration.rounding", tj(v), i.into()),
+            Some(i) => push("rounding", "decoration.rounding", i.into()),
             None => skipped.push(("hypr.decoration.rounding".into(), format!("unreadable value {}", tj(v)))),
         }
     }
     if let Some(v) = get("decoration", "dim_modal") {
         match v.as_bool() {
-            Some(b) => push("dim_modal", "decoration.dim_modal", tj(v), b.into()),
+            Some(b) => push("dim_modal", "decoration.dim_modal", b.into()),
             None => skipped.push(("hypr.decoration.dim_modal".into(), format!("unreadable value {}", tj(v)))),
         }
     }
     if let Some(v) = get("decoration", "dim_strength") {
         match num(v).filter(|x| (0.0..=1.0).contains(x)) {
-            Some(x) => push("dim_strength", "decoration.dim_strength", tj(v), x.into()),
+            Some(x) => push("dim_strength", "decoration.dim_strength", x.into()),
             None => skipped.push(("hypr.decoration.dim_strength".into(), format!("unreadable value {}", tj(v)))),
         }
     }
@@ -313,11 +271,10 @@ fn look(hypr: &Table, items: &mut Vec<Item_>, skipped: &mut Vec<(String, String)
     if motion.is_some() || enabled.is_some() {
         let m = crate::hyprconf::Motion::from(motion);
         let fade = enabled.and_then(Value::as_bool) != Some(false) && m.style != "off" && m.fade;
-        let source = json!({ "motion": motion.map(tj), "animations.enabled": enabled.map(tj) });
-        push("fade", "motion", source.clone(), fade.into());
+        push("fade", "motion", fade.into());
         if fade && motion.is_some() {
             let ms = (173.0 * m.factor()).round() as i64;
-            push("fade_ms", "motion", source, ms.into());
+            push("fade_ms", "motion", ms.into());
         }
     }
 }
@@ -425,7 +382,7 @@ fn rules(hypr: &Table, items: &mut Vec<Item_>, skipped: &mut Vec<(String, String
         if !left.is_empty() {
             notes.push(format!("{label}: left out {}", left.join(", ")));
         }
-        items.push(Item_ { key: format!("window_rule:{name}"), label, source: tj(&Value::Table(r.clone())), write: Write::Rule(t) });
+        items.push(Item_ { key: format!("window_rule:{name}"), label, write: Write::Rule(t) });
     }
 }
 
@@ -464,9 +421,9 @@ fn last_position(t: &toml_edit::Table) -> isize {
     max
 }
 
-/// Migrates `[hypr]` in `text` into the luneo-wm sections. `rec` is updated (sources seen,
-/// items migrated); `today` goes into the comment above the first migrated section.
-pub fn migrate(text: &str, rec: &mut Record, today: &str) -> Result<Outcome, String> {
+/// Migrates `[hypr]` in `text` into the luneo-wm sections; `today` goes into the comment above
+/// the first migrated section.
+pub fn migrate(text: &str, today: &str) -> Result<Outcome, String> {
     let mut out = Outcome::default();
     let table: Table = toml::from_str(text).map_err(|e| format!("luneo.toml: {}", e.to_string().trim()))?;
     let Some(hypr) = table.get("hypr").and_then(Value::as_table) else { return Ok(out) };
@@ -488,11 +445,6 @@ pub fn migrate(text: &str, rec: &mut Record, today: &str) -> Result<Outcome, Str
     let mut first = true;
     for it in items {
         if present(&doc, &it.key) {
-            rec.sources.insert(it.key, it.source);
-            continue;
-        }
-        if rec.sources.get(&it.key) == Some(&it.source) {
-            out.skipped.push((it.label, "removed after it was migrated; [hypr] didn't change since".into()));
             continue;
         }
         let comment = first.then(|| format!("\n# luneo-wm: taken over from [hypr] on {today} (backup: luneo.toml.pre-w8)\n"));
@@ -524,10 +476,6 @@ pub fn migrate(text: &str, rec: &mut Record, today: &str) -> Result<Outcome, Str
                 sec.insert(key, Item::Value(value));
             }
         }
-        rec.sources.insert(it.key.clone(), it.source);
-        if !rec.migrated.contains(&it.key) {
-            rec.migrated.push(it.key.clone());
-        }
         out.now.push(it.label);
     }
     if out.now.is_empty() {
@@ -543,77 +491,71 @@ pub fn migrate(text: &str, rec: &mut Record, today: &str) -> Result<Outcome, Str
 // ---------------------------------------------------------------------------------------------
 // At luneod start
 
-fn record_path() -> PathBuf {
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    base.join("luneo").join("wm-migration.json")
-}
-
 pub fn backup_path(config: &Path) -> PathBuf {
     let mut s = config.as_os_str().to_os_string();
     s.push(".pre-w8");
     PathBuf::from(s)
 }
 
-/// Migrates the config file at `path` (luneod start, before it is parsed). Never fails: errors
-/// end up in the state.
-pub fn run(path: &Path) -> State {
-    run_with(path, &record_path())
+fn today() -> String {
+    let stamp = crate::hyprconf::stamp();
+    format!("{}-{}-{}", &stamp[..4], &stamp[4..6], &stamp[6..8])
 }
 
-pub fn run_with(path: &Path, rec_path: &Path) -> State {
+/// A file's mtime as local "YYYY-MM-DD HH:MM".
+fn mtime(path: &Path) -> Option<String> {
+    let t = std::fs::metadata(path).ok()?.modified().ok()?;
+    let secs = t.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as libc::time_t;
+    // SAFETY: localtime_r writes into the local struct.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe { libc::localtime_r(&secs, &mut tm) };
+    Some(format!("{:04}-{:02}-{:02} {:02}:{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min))
+}
+
+/// Migrates the config file at `path` once (luneod start, before it is parsed). Never fails:
+/// errors end up in the state.
+pub fn run(path: &Path) -> State {
     let mut st = State::default();
     let backup = backup_path(path);
-    let key = record_key(path);
-    let mut all: Records = std::fs::read_to_string(rec_path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-    let saved = all.files.get(&key).cloned();
-    let res = (|| -> Result<(Outcome, Record), String> {
-        let text = crate::config::read(path)?;
-        // Restored from the backup (none of the target sections left): start over.
-        let restored = backup.exists() && !has_targets(&text);
-        let mut rec = if restored { Record::default() } else { saved.clone().unwrap_or_default() };
-        let stamp = crate::hyprconf::stamp();
-        let today = format!("{}-{}-{}", &stamp[..4], &stamp[4..6], &stamp[6..8]);
-        let out = migrate(&text, &mut rec, &today)?;
-        if let Some(new) = &out.text {
-            if !backup.exists() {
-                write_new(&backup, &text)?;
-            }
-            crate::config::write(path, new)?;
+    if backup.exists() {
+        // Done before: report what that run took over (recomputed from the backup, nothing written).
+        st.done_at = mtime(&backup).or_else(|| Some("?".into()));
+        if let Ok(out) = std::fs::read_to_string(&backup).map_err(|e| e.to_string()).and_then(|t| migrate(&t, "")) {
+            (st.migrated, st.skipped, st.notes) = (out.now, out.skipped, out.notes);
         }
-        Ok((out, rec))
+        st.backup = Some(backup.display().to_string());
+        return st;
+    }
+    let res = (|| -> Result<Outcome, String> {
+        let text = crate::config::read(path)?;
+        if text.trim().is_empty() {
+            return Ok(Outcome::default());
+        }
+        let out = migrate(&text, &today())?;
+        if let Some(new) = &out.text {
+            write_new(&backup, &text)?;
+            if let Err(e) = crate::config::write(path, new) {
+                // Not migrated after all: the next start tries again.
+                let _ = std::fs::remove_file(&backup);
+                return Err(e);
+            }
+        }
+        Ok(out)
     })();
-    // The record changes only after the file was written (a failed run must not count as done).
-    let rec = match res {
-        Ok((out, rec)) => {
+    match res {
+        Ok(out) => {
             if !out.now.is_empty() {
                 eprintln!("luneod: luneo-wm config: took over {} from [hypr]", out.now.join(", "));
+                st.done_at = mtime(&backup);
             }
-            st.now = out.now;
-            st.skipped = out.skipped;
-            st.notes = out.notes;
-            if saved.as_ref() != Some(&rec) {
-                all.files.insert(key, rec.clone());
-                if let Some(dir) = rec_path.parent() {
-                    let _ = std::fs::create_dir_all(dir);
-                }
-                if let Ok(s) = serde_json::to_string_pretty(&all)
-                    && let Err(e) = crate::config::write(rec_path, &s)
-                {
-                    eprintln!("luneod: {}: {e}", rec_path.display());
-                }
-            }
-            rec
+            st.migrated = out.now.clone();
+            (st.now, st.skipped, st.notes) = (out.now, out.skipped, out.notes);
         }
         Err(e) => {
             eprintln!("luneod: luneo-wm config not migrated: {e}");
             st.error = Some(e);
-            saved.unwrap_or_default()
         }
-    };
-    st.migrated = rec.migrated;
+    }
     st.backup = backup.exists().then(|| backup.display().to_string());
     st
 }
