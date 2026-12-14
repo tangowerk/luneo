@@ -382,17 +382,19 @@ fn view(app: &App) -> Result<View, String> {
     if crate::wmc::on(app) {
         let st = &app.core.wm;
         let outs: Vec<String> = crate::capture::user_outputs(app).into_iter().map(|o| o.name).collect();
-        // Cameras are stale while one flies, and the map shows the world from afar: no pills.
-        if crate::wmc::flying(st) || st.map {
+        // The map shows the world from afar: no pills.
+        if st.map {
             return Ok(View { clients: Vec::new(), shown: Vec::new(), monitors: Vec::new(), active: None });
         }
-        let mut clients = crate::capture::wmlayout::wm_clients(app);
-        for c in &mut clients {
-            if st.windows.iter().any(|w| w.minimized && format!("0x{:x}", w.id) == c.address) {
-                c.hidden = true;
-            }
+        // wm_clients hides minimized windows.
+        let clients = crate::capture::wmlayout::wm_clients(app);
+        let mut shown = wm_shown(&clients, &outs);
+        // While a camera may fly only the active output's (the moving one's) pills go; the other
+        // outputs keep theirs untouched (no remap: PSR on an idle eDP-1).
+        if crate::wmc::flying(st) {
+            let moving = app.output.clone();
+            shown.retain(|(_, o)| Some(o) != moving.as_ref());
         }
-        let shown = wm_shown(&clients, &outs);
         return Ok(View { clients, shown, monitors: Vec::new(), active: crate::wmc::focused_address(app) });
     }
     let clients = app.core.hypr.as_ref().ok_or("no Hyprland")?.clients()?;
@@ -453,20 +455,7 @@ pub fn sync(app: &mut App) {
         let right = (c.at.0 + c.size.0) as f64 - INSET;
         let top = c.at.1 as f64 + INSET;
         let rect = (right - size.0 as f64, top, size.0 as f64, size.1 as f64);
-        // Covered by a window above it (floating, pinned): no pill.
-        // Drawing order: pinned above floating above tiled, list order within each.
-        let z = |j: usize, w: &Client| (u8::from(w.pinned) * 2 + u8::from(w.floating), j);
-        let zc = z(*i, c);
-        let covered = clients.iter().enumerate().filter(|(j, u)| *j != *i && z(*j, u) > zc).map(|(_, u)| u).any(|u| {
-            u.mapped
-                && !u.hidden
-                && u.monitor == c.monitor
-                && (u.workspace.id == c.workspace.id || u.pinned)
-                && (u.at.0 as f64) < rect.0 + rect.2
-                && ((u.at.0 + u.size.0) as f64) > rect.0
-                && (u.at.1 as f64) < rect.1 + rect.3
-                && ((u.at.1 + u.size.1) as f64) > rect.1
-        });
+        let covered = covered(&clients, *i, rect, wm);
         if covered {
             continue;
         }
@@ -555,6 +544,28 @@ pub fn sync(app: &mut App) {
     if !shown.is_empty() || app.ui.winpill.card.is_some() {
         schedule(app, next);
     }
+}
+
+/// Whether a window above window `i` covers the pill's rectangle (x, y, w, h). Hyprland: pinned
+/// above floating above tiled, list order within each, only on the same workspace (or pinned).
+/// luneo-wm: fullscreen above floating above island windows, the focused one first (capture's
+/// order); no workspaces, all windows of an output are on screen together.
+fn covered(clients: &[Client], i: usize, rect: (f64, f64, f64, f64), wm: bool) -> bool {
+    let z = |j: usize, w: &Client| {
+        (u8::from(wm && w.fullscreen != 0) * 4 + u8::from(w.pinned) * 2 + u8::from(w.floating), wm && w.focus_history == 0, j)
+    };
+    let c = &clients[i];
+    let zc = z(i, c);
+    clients.iter().enumerate().filter(|(j, u)| *j != i && z(*j, u) > zc).map(|(_, u)| u).any(|u| {
+        u.mapped
+            && !u.hidden
+            && u.monitor == c.monitor
+            && (wm || u.workspace.id == c.workspace.id || u.pinned)
+            && (u.at.0 as f64) < rect.0 + rect.2
+            && ((u.at.0 + u.size.0) as f64) > rect.0
+            && (u.at.1 as f64) < rect.1 + rect.3
+            && ((u.at.1 + u.size.1) as f64) > rect.1
+    })
 }
 
 /// The screens are off (DPMS): nothing to show, nothing to poll.
@@ -1265,7 +1276,10 @@ fn key(app: &mut App, k: &KeyIn) {
     let (sel, moving) = (card.sel, card.moving);
     let digit = k.text.as_deref().and_then(|s| s.chars().next()).and_then(|c| c.to_digit(10)).map(|d| if d == 0 { 10 } else { d as i64 });
     if let Some(d) = digit {
-        move_to(app, d);
+        // Workspace slots are Hyprland's; luneo-wm has none.
+        if !crate::wmc::on(app) {
+            move_to(app, d);
+        }
         return;
     }
     let ch = k.text.as_deref().map(|s| s.to_lowercase()).unwrap_or_default();
@@ -1449,5 +1463,28 @@ mod tests {
         let i = Info::default();
         assert!(acts(&i, true).iter().all(|a| !matches!(a, Act::Pin | Act::Move)));
         assert!(acts(&i, false).contains(&Act::Pin));
+    }
+
+    #[test]
+    fn wm_cover_ignores_workspace_and_stacks_floating_above() {
+        let rect = (700.0, 10.0, 90.0, 38.0);
+        let mut tiled = client(1, 0, (0, 0), (800, 600));
+        let mut float = client(2, 0, (600, 0), (400, 300));
+        float.floating = true;
+        // Island id differs (workspace.id): luneo-wm doesn't care.
+        float.workspace.id = 7;
+        tiled.workspace.id = 1;
+        let v = vec![tiled.clone(), float.clone()];
+        assert!(covered(&v, 0, rect, true), "a floating window above covers the tiled one's pill");
+        assert!(!covered(&v, 0, rect, false), "Hyprland: another workspace doesn't cover");
+        assert!(!covered(&v, 1, rect, true), "never the other way round");
+        // The focused of two equal windows is above.
+        let mut a = client(3, 0, (0, 0), (800, 600));
+        let b = client(4, 0, (0, 0), (800, 600));
+        a.focus_history = 0;
+        let mut b2 = b;
+        b2.focus_history = 1;
+        assert!(covered(&[b2.clone(), a.clone()], 0, rect, true));
+        assert!(!covered(&[b2, a], 1, rect, true));
     }
 }

@@ -702,6 +702,16 @@ mod tests {
     }
 
     #[test]
+    fn focus_on_a_whole_visible_window_starts_no_flight() {
+        let w = |id, x| Window { id, island: 1, place: (x, 0, 400, 300), ..Default::default() };
+        let mut st = State { cameras: vec![("A".into(), 0, 0, 800, 600)], windows: vec![w(1, 0), w(2, 2000)], ..Default::default() };
+        focused(&mut st, 1, 1);
+        assert!(!flying(&st), "the camera stays: pills stay");
+        focused(&mut st, 2, 1);
+        assert!(flying(&st), "a window off the camera: it flies");
+    }
+
+    #[test]
     fn fullscreen_by_camera() {
         let w = |id, x, fullscreen| Window { id, place: (x, 0, 800, 600), fullscreen, ..Default::default() };
         let mut st = State { cameras: vec![("A".into(), 0, 0, 800, 600), ("B".into(), 2000, 0, 800, 600)], ..Default::default() };
