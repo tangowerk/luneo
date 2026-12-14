@@ -813,31 +813,54 @@ fn parent_pid(pid: u32) -> Option<u32> {
     s.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
 }
 
-/// Focuses the window of the sending process (or an ancestor), else one whose class matches
-/// the desktop entry or app name.
-fn focus_sender(app: &mut App, n: &Notif) -> Result<(), String> {
-    let h = app.core.hypr.as_ref().filter(|h| h.connected).ok_or("no Hyprland connection")?;
-    let clients = h.clients()?;
-    let mut pid = n.pid;
-    let mut found = None;
+/// A window `focus_sender` may pick: address, pid, class (app_id), rank (lower: focused more
+/// recently).
+struct Cand {
+    addr: String,
+    pid: i64,
+    class: String,
+    rank: i64,
+}
+
+/// The window of process `pid` (or an ancestor), else one whose class contains one of `names`.
+fn pick_sender(cands: &[Cand], mut pid: Option<u32>, names: &[String]) -> Option<String> {
     for _ in 0..8 {
         let Some(p) = pid.filter(|p| *p > 1) else { break };
-        if let Some(c) = clients.iter().filter(|c| c.mapped && c.pid == p as i64).min_by_key(|c| c.focus_history) {
-            found = Some(c.address.clone());
-            break;
+        if let Some(c) = cands.iter().filter(|c| c.pid == p as i64).min_by_key(|c| c.rank) {
+            return Some(c.addr.clone());
         }
         pid = parent_pid(p);
     }
-    if found.is_none() {
-        let names: Vec<String> =
-            [n.desktop_entry.clone(), Some(n.app.clone())].into_iter().flatten().map(|s| s.to_lowercase()).collect();
-        found = clients
-            .iter()
-            .filter(|c| c.mapped && names.iter().any(|n| !n.is_empty() && c.class.to_lowercase().contains(n.as_str())))
-            .min_by_key(|c| c.focus_history)
-            .map(|c| c.address.clone());
+    cands
+        .iter()
+        .filter(|c| names.iter().any(|n| !n.is_empty() && c.class.to_lowercase().contains(n.as_str())))
+        .min_by_key(|c| c.rank)
+        .map(|c| c.addr.clone())
+}
+
+/// Focuses the window of the sending process (or an ancestor), else one whose class matches
+/// the desktop entry or app name.
+fn focus_sender(app: &mut App, n: &Notif) -> Result<(), String> {
+    let names: Vec<String> = [n.desktop_entry.clone(), Some(n.app.clone())].into_iter().flatten().map(|s| s.to_lowercase()).collect();
+    if crate::wmc::on(app) {
+        let st = &app.core.wm;
+        let rank = |id: u32| st.recent.iter().position(|r| *r == id).map_or(i64::MAX, |p| p as i64);
+        let cands: Vec<Cand> =
+            st.windows.iter().map(|w| Cand { addr: w.id.to_string(), pid: w.pid as i64, class: w.app_id.clone(), rank: rank(w.id) }).collect();
+        let id: u32 = pick_sender(&cands, n.pid, &names).ok_or("sender window not found")?.parse().map_err(|_| "bad window id")?;
+        if let Some(wm) = &st.wm {
+            wm.focus_window(id);
+        }
+        return Ok(());
     }
-    let addr = found.ok_or("sender window not found")?;
+    let h = app.core.hypr.as_ref().filter(|h| h.connected).ok_or("no Hyprland connection")?;
+    let cands: Vec<Cand> = h
+        .clients()?
+        .into_iter()
+        .filter(|c| c.mapped)
+        .map(|c| Cand { addr: c.address, pid: c.pid, class: c.class, rank: c.focus_history })
+        .collect();
+    let addr = pick_sender(&cands, n.pid, &names).ok_or("sender window not found")?;
     let hex = addr.trim_start_matches("0x");
     h.dispatch(&format!("hl.dsp.focus({{ window = \"address:0x{hex}\" }})"))
 }
@@ -870,6 +893,10 @@ pub fn quiet_reason(app: &App, app_name: &str, summary: &str, level: Level) -> &
 }
 
 fn fullscreen(app: &App) -> bool {
+    if crate::wmc::on(app) {
+        let st = &app.core.wm;
+        return st.windows.iter().any(|w| w.id == st.focus.0 && w.fullscreen);
+    }
     let Some(h) = app.core.hypr.as_ref().filter(|h| h.connected) else { return false };
     h.request("j/activewindow")
         .ok()
@@ -980,6 +1007,17 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn sender_by_process_tree_then_class() {
+        let me = std::process::id();
+        let parent = parent_pid(me).unwrap() as i64;
+        let c = |addr: &str, pid, class: &str, rank| Cand { addr: addr.into(), pid, class: class.into(), rank };
+        let cands = vec![c("a", parent, "kitty", 3), c("b", parent, "kitty", 1), c("f", 99_999_999, "org.mozilla.firefox", 0)];
+        assert_eq!(pick_sender(&cands, Some(me), &[]).as_deref(), Some("b"), "an ancestor's most recent window");
+        assert_eq!(pick_sender(&cands, None, &["firefox".into()]).as_deref(), Some("f"));
+        assert_eq!(pick_sender(&cands, None, &["gimp".into(), String::new()]), None);
+    }
 
     #[test]
     fn globs() {
