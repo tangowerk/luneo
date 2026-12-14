@@ -67,6 +67,8 @@ pub struct Ai {
     pub session: Option<Session>,
     next_gen: u64,
     next_id: u64,
+    /// Keys of the session tokens (random per luneod run): `session_token`.
+    token_keys: (std::hash::RandomState, std::hash::RandomState),
     /// Called once the AI has settled (idle, or waiting for the user's confirmation).
     waiters: Vec<Box<dyn FnOnce(&mut App)>>,
 }
@@ -343,6 +345,28 @@ fn settings_doc() -> String {
 /// A new palette session id. Its MCP calls run without a grant, so the id must not be guessable by
 /// another local MCP client: random, never a counter.
 pub fn new_session_id(app: &mut App) -> u64 {
+    new_session_id_inner(app)
+}
+
+/// The secret a palette session's MCP proxy proves itself with (`LUNEO_SESSION`): two keyed
+/// SipHash values of the id under keys that never leave luneod. The id itself is public
+/// (introspect, `ai.done` events); without the keys nobody can derive the token from it.
+pub fn session_token(app: &App, id: u64) -> String {
+    use std::hash::BuildHasher;
+    let (a, b) = &app.core.ai.token_keys;
+    format!("{:016x}{:016x}", a.hash_one(id), b.hash_one(id))
+}
+
+/// Constant-time comparison of a presented token with the session's.
+pub fn token_matches(app: &App, id: u64, token: &str) -> bool {
+    ct_eq(&session_token(app, id), token)
+}
+
+fn ct_eq(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+fn new_session_id_inner(app: &mut App) -> u64 {
     let mut b = [0u8; 8];
     // SAFETY: getrandom into a local buffer.
     let n = unsafe { libc::getrandom(b.as_mut_ptr() as *mut libc::c_void, b.len(), 0) };
@@ -1424,7 +1448,9 @@ pub fn state(app: &App) -> Json {
     let mut v = match &app.core.ai.session {
         None => json!({ "session": null, "provider": provider_label(app).ok() }),
         Some(s) => json!({
-            "session": s.id,
+            // Only whether there is one: the id is no credential (the proxy's token is), but nothing
+            // reading the desktop needs it either.
+            "session": true,
             "provider": s.provider,
             "model": s.model,
             "busy": s.busy.is_some(),
@@ -1444,6 +1470,16 @@ pub fn state(app: &App) -> Json {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_tokens() {
+        assert!(ct_eq("ab12", "ab12") && !ct_eq("ab12", "ab13") && !ct_eq("ab12", "ab1") && !ct_eq("", "x"));
+        // Keyed per luneod run: the id alone gives nothing; the same keys give the same token.
+        use std::hash::BuildHasher;
+        let (k1, k2) = (std::hash::RandomState::new(), std::hash::RandomState::new());
+        assert_ne!(k1.hash_one(7u64), k2.hash_one(7u64));
+        assert_eq!(k1.hash_one(7u64), k1.hash_one(7u64));
+    }
 
     #[test]
     fn luneo_wm_settings_are_marked() {

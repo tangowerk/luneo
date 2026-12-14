@@ -86,7 +86,8 @@ struct Server {
     /// Talks to the guest luneod of scripts/guest.sh instead of the session's.
     guest: bool,
     conn: Option<Conn>,
-    session: Option<u64>,
+    /// The palette session's secret token (`LUNEO_SESSION`), never its id.
+    session: Option<String>,
     agent: Option<String>,
     profile: Option<String>,
 }
@@ -233,7 +234,7 @@ const GUEST_NOTE: &str = "GUEST DESKTOP: these tools act on an isolated nested d
 const GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 pub fn serve(profile: Option<String>, guest: bool) -> ExitCode {
-    let session = std::env::var("LUNEO_SESSION").ok().and_then(|s| s.parse().ok());
+    let session = std::env::var("LUNEO_SESSION").ok().filter(|s| !s.is_empty());
     let mut srv = Server { guest, conn: None, session, agent: None, profile };
     // stdin on its own thread: the end of the client is noticed while a call waits in luneod (a grant or a
     // confirmation question). After a short grace the process exits; that closes the luneod connection, and
