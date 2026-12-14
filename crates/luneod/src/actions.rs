@@ -2552,7 +2552,8 @@ fn file_open(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct IslandGoParams {
-    /// next, prev or an island key (1…9, 0).
+    /// next, prev, left|right|up|down (a window of this island), an island key (1…9, 0) or a
+    /// window address (0x…).
     #[schemars(with = "String")]
     to: Json,
 }
@@ -2646,25 +2647,58 @@ fn island_list(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 }
 
 fn island_map(app: &mut App, _: Json, dry: bool) -> Result<Outcome, Error> {
-    let effect = if dry { "would open the island map".into() } else { crate::islemap::toggle_map(app).map_err(|e| Error::new(code::UNAVAILABLE, e))? };
-    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
+    let wm = app.core.wm.wm.clone().ok_or_else(|| Error::new(code::UNAVAILABLE, "no luneo-wm connection"))?;
+    let open = app.core.wm.map;
+    if !dry {
+        // 2 = toggle: open shows the map, an open map closes (back to the island).
+        wm.map(2);
+    }
+    let effect = if open { "close the island map" } else { "open the island map" };
+    Ok(Outcome { effect: if dry { format!("would {effect}") } else { effect.into() }, inverse: None, key: None, state: Json::Null })
 }
 
 fn island_go(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: IslandGoParams = params(p)?;
-    let to = match p.to.as_str().map(str::to_string).unwrap_or_else(|| p.to.to_string()).as_str() {
-        "next" => crate::islemap::Go::Step(1),
-        "prev" => crate::islemap::Go::Step(-1),
-        d @ ("l" | "r" | "u" | "d" | "left" | "right" | "up" | "down") => crate::islemap::Go::Dir(d.chars().next().unwrap_or('r')),
-        k if k.len() <= 2 && k.chars().all(|c| c.is_ascii_digit()) => crate::islemap::Go::Slot(k.to_string()),
-        k if k.starts_with("0x") && k.len() > 2 && k[2..].chars().all(|c| c.is_ascii_hexdigit()) => crate::islemap::Go::Window(k.to_string()),
+    let to = p.to.as_str().map(str::to_string).unwrap_or_else(|| p.to.to_string());
+    let wm = app.core.wm.wm.clone().ok_or_else(|| Error::new(code::UNAVAILABLE, "no luneo-wm connection"))?;
+    let cur = app.core.wm.focus.1;
+    let effect = match to.as_str() {
+        "next" | "prev" => format!("fly to the {to} island"),
+        d @ ("l" | "r" | "u" | "d" | "left" | "right" | "up" | "down") => {
+            let d = &d[..1];
+            if !dry {
+                wm.go(d.to_string());
+            }
+            return Ok(Outcome { effect: format!("fly {d}"), inverse: None, key: None, state: Json::Null });
+        }
+        k if k.len() <= 2 && k.chars().all(|c| c.is_ascii_digit()) => {
+            // Island keys count from 1 in world order; 0 is the tenth.
+            let n = if k.parse::<u32>().unwrap_or(0) == 0 { "10".to_string() } else { k.trim_start_matches('0').to_string() };
+            if !dry {
+                wm.go(n.clone());
+            }
+            return Ok(Outcome {
+                effect: format!("fly to island {n}"),
+                inverse: (cur != 0).then(|| call("workspace.focus", json!({ "id": cur }))),
+                key: Some("workspace.focus".into()),
+                state: Json::Null,
+            });
+        }
+        k if k.starts_with("0x") && k.len() > 2 && k[2..].chars().all(|c| c.is_ascii_hexdigit()) => {
+            let id = wm_id(app, k)?;
+            if !dry {
+                crate::wmc::focus_window_for(app, id);
+            }
+            format!("fly to {}", wm_label(app, id))
+        }
         _ => return Err(Error::new(code::INVALID_PARAMS, "to: next, prev, left|right|up|down (a window of this island), an island key or a window address (0x…)")),
     };
-    let cur = app.core.hypr.as_ref().and_then(|h| h.active_workspace());
-    let effect = if dry { "would fly".into() } else { crate::islemap::go(app, to).map_err(|e| Error::new(code::UNAVAILABLE, e))? };
+    if !dry && (to == "next" || to == "prev") {
+        wm.go(to.clone());
+    }
     Ok(Outcome {
-        effect,
-        inverse: cur.map(|c| call("workspace.focus", json!({ "id": c }))),
+        effect: if dry { format!("would {effect}") } else { effect },
+        inverse: (cur != 0).then(|| call("workspace.focus", json!({ "id": cur }))),
         key: Some("workspace.focus".into()),
         state: Json::Null,
     })

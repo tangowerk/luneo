@@ -804,13 +804,8 @@ pub fn jump(app: &mut App, pid: i64) {
         crate::palette::set_note(app, "no window found for this session", true);
         return;
     };
-    // Focusing needs the keyboard back from the card first (Hyprland refuses it before).
-    // With islands the flight takes it there (B-129).
-    let call = if crate::islands::on(app) {
-        Call { name: "island.go".into(), params: json!({ "to": w }) }
-    } else {
-        Call { name: "window.focus".into(), params: json!({ "address": w }) }
-    };
+    // Focusing needs the keyboard back from the card first; window.focus flies there.
+    let call = Call { name: "window.focus".into(), params: json!({ "address": w }) };
     crate::card::close_then(app, call);
 }
 

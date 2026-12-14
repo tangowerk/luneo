@@ -21,8 +21,9 @@ use crate::app::App;
 /// How long after a window opened its shell has settled in its directory.
 const SETTLE: Duration = Duration::from_millis(400);
 
+/// Islands are what luneo-wm does (`[desktop] islands` is a dead key since W9).
 pub fn on(app: &App) -> bool {
-    app.core.config.desktop.islands
+    crate::wmc::on(app)
 }
 
 /// The project of a terminal identity ("~/projects/gw-case/src", "Claude Code · ~/projects/x"):
