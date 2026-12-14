@@ -435,8 +435,10 @@ Goal: luneod's MCP mouse and keyboard reach windows on a virtual output (the tes
 nested guest) while the person keeps working: their pointer, keyboard focus and grabs never move,
 and test input never reaches their windows.
 
-Design: **one wl_seat per virtual output**, named `luneo-test-seat-<id>` (id never reused while
-luneo-wm runs), created and removed with it.
+Design: **one wl_seat per virtual output**, named `luneo-test-seat-<id>`, taken from a pool of 16
+seats that luneo-wm creates at start, before any client connects (A-15 fix, below); an output
+gets the least recently used seat that no live client of an earlier output is tagged with, so a
+new output never shares a seat with an old one's lingering clients.
 - Visibility: a client whose process a virtual output claimed when it connected
   (`ClientState::vout`: the seat's id, so a later output of the same name is another seat;
   `state::insert_client`) sees **only** that output's seat; every other
@@ -471,12 +473,25 @@ luneo-wm runs), created and removed with it.
   output, drawn in its captures, their commits tick the output's frame clock only. Their grabs
   must name the test seat; one on `seat0` is dismissed, so a menu can't take the person's input.
 - Smithay limits: the wl_seat global has no data luneo-wm can read but its Debug text; luneo-wm
-  reads the seat name from it and stops formatting there (`tseat::seat_name`). At the first
-  virtual output it checks this on `seat0`; if it fails (a Smithay update), virtual outputs get no
+  reads the seat name from it and stops formatting there (`tseat::seat_name`). At start (before
+  the seat pool is made) it checks this on `seat0`; if it fails (a Smithay update), virtual outputs get no
   seat (no input, as before) rather than a seat shown to the wrong clients. Virtual output names
-  are now ASCII letters, digits and `-_.` only. Smithay's SeatState can't drop a seat: when a
-  virtual output goes, its seat loses keyboard (keymap file) and pointer and its global is
-  removed; an empty Seat stays behind.
+  are now ASCII letters, digits and `-_.` only. When a virtual output goes, its seat loses
+  keyboard (keymap file) and pointer and goes back to the pool; its global stays.
+- Seat pool (A-15 fix of an A-14 bug): a seat global created per output while clients were
+  connected was announced to **every** client and its bind then refused: luneod (sctk) and GTK
+  apps, which bind every wl_seat, died with `global wl_seat (N) is unavailable` at `test_monitor
+  create`. Cause: wayland-backend's sys backend (smithay's `use_system_lib`) registers a global as
+  known only after `wl_global_create`, and its global filter lets unknown globals through, so
+  `can_view` is skipped for the announcement but applied at bind. Globals that exist before a
+  client's registry are filtered correctly, hence the pool at start (`VOuts::with_seats`). The
+  unit test `filtered_globals_hide_only_when_made_before_the_client` pins the backend behaviour
+  (it fails once wayland-backend is fixed). `luneo-wm msg seats [S]` binds every announced seat
+  as GTK does. Guest check (debug luneo-wm): `msg seats 6` running while `msg virtual-output
+  LUNEO-TEST-r1 … --exec msg seats` and a second output come and go: it stays alive and sees only
+  `seat0`; the claimed one sees only `luneo-test-seat-1`; the guest luneod (installed build with
+  b-11) survives `test_monitor create/remove` twice (it died before the fix). Idle with the 16
+  empty seats: `wm-idle.sh wm 20` 2.10/s (no devices, no timers).
 - Not done: layer surfaces on virtual outputs (luneod's panel/toasts) stay refused. Allowing them
   needs a layer map per virtual output, its layers in `vout::elements`, `tseat::under` and
   keyboard interactivity on the test seat, and luneod creating them for that wl_output: a package

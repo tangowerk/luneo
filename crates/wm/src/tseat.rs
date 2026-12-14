@@ -1,8 +1,9 @@
 //! Test seats (A-14): input for the windows of a virtual output without touching the person's seat.
 //!
-//! - Every virtual output has a wl_seat of its own, named `luneo-test-seat-<id>` (an id never
-//!   reused while luneo-wm runs; `vout.rs` creates it with the output and on removal takes its
-//!   keyboard and pointer and removes its global). Its keyboard focus and pointer only ever
+//! - Every virtual output has a wl_seat of its own, named `luneo-test-seat-<id>`: from a pool
+//!   made at start (`vout::VOuts::with_seats`: a seat global made later would be announced to
+//!   every client), given to an output only when no client of an earlier output with it is left;
+//!   on removal the output's seat loses keyboard and pointer and goes back to the pool. Its keyboard focus and pointer only ever
 //!   reach that output's windows and their popups; the person's seat ("seat0") never reaches
 //!   them (they are not in the space, `Wm::wins` or any focus list).
 //! - Who sees which seat (`can_view`): a client whose process a virtual output claimed at
@@ -80,7 +81,7 @@ pub fn names_readable(seat: &Seat<Wm>) -> bool {
     ok
 }
 
-/// Test seats are named this plus their id (never reused while luneo-wm runs).
+/// Test seats are named this plus their id (pool ids, `vout::VOuts::with_seats`).
 const PREFIX: &str = "luneo-test-seat-";
 
 /// The name of test seat `id`.

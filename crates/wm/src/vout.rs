@@ -19,7 +19,8 @@
 //! - Nothing is rendered except for screen capture (capture.rs asks `elements`).
 //! - Removed (request, its client gone): its windows are asked to close and wait in `orphans`
 //!   until they do, never drawn anywhere: a test window can't land on the person's screen. Its
-//!   global is disabled at once and destroyed `GLOBAL_GRACE` later (as udev's head_removed).
+//!   global is disabled at once and destroyed `GLOBAL_GRACE` later (as udev's head_removed); its
+//!   test seat goes back to the pool.
 //! - Layer surfaces on a virtual output are refused (new_layer_surface only takes `screens`).
 
 use std::time::Duration;
@@ -28,9 +29,11 @@ use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
 use smithay::backend::renderer::element::AsRenderElements;
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::desktop::Window;
+use smithay::input::Seat;
 use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
+use smithay::reexports::wayland_server::DisplayHandle;
 use smithay::reexports::wayland_server::backend::{GlobalId, ObjectId};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Physical, Point, Transform};
@@ -65,7 +68,8 @@ pub struct VOut {
     /// Its test seat (A-14, tseat.rs; None when seat names can't be read).
     pub seat: Option<smithay::input::Seat<Wm>>,
     /// Its test seat's id (0: none): clients are tagged with it, not with the output's name, so a
-    /// later output of the same name is another seat (A-14 review).
+    /// later output of the same name is another seat (A-14 review; a seat is handed out again only
+    /// when none of its tagged clients is left, `VOuts::take_seat`).
     pub seat_id: u64,
     /// Where its test pointer is (output-local logical px).
     pub pointer: Point<f64, Logical>,
@@ -78,10 +82,78 @@ pub struct VOuts {
     orphans: Vec<Window>,
     /// A frame tick is queued.
     tick: bool,
-    /// Whether test seats can be told apart (tseat::names_readable, checked once).
-    seats_ok: Option<bool>,
-    /// The last test seat id (tseat::seat_name): never reused while luneo-wm runs.
-    last_seat: u64,
+    /// The test seats, created with luneo-wm before any client connects (see `with_seats`);
+    /// empty when seat names can't be read (tseat::names_readable).
+    pool: Vec<PoolSeat>,
+    /// Clients tagged with a test seat (state::insert_client): a seat is given to a new output
+    /// only once none of them is left.
+    tagged: Vec<(u64, std::sync::Weak<crate::state::ClientState>)>,
+    /// Counts handouts (least recently used seat first).
+    handouts: u64,
+}
+
+/// A test seat of the pool: id, seat, whether an output has it, when it was last handed out.
+struct PoolSeat {
+    id: u64,
+    seat: smithay::input::Seat<Wm>,
+    used: bool,
+    last: u64,
+}
+
+/// Test seats in the pool: two per possible virtual output, so one whose old clients linger
+/// leaves room.
+const POOL: u64 = 2 * MAX as u64;
+
+impl VOuts {
+    /// The pool of test seats (A-14 fix in A-15): every wl_seat global luneo-wm will ever show to
+    /// test clients, created now, while no client is connected. The sys backend (libwayland)
+    /// announces a global created later to every client without asking `can_view` (wayland-backend
+    /// 0.3 registers it as "known" only after wl_global_create, and its filter passes unknown
+    /// globals), and then refuses the bind: a client that binds every seat (sctk, GTK) died with
+    /// "global wl_seat (N) is unavailable". Globals that exist before a client's registry are
+    /// filtered as they should be. The seats get keyboard and pointer only while an output has
+    /// them.
+    pub fn with_seats(seat_state: &mut smithay::input::SeatState<Wm>, dh: &DisplayHandle, seat0: &Seat<Wm>) -> VOuts {
+        let mut v = VOuts::default();
+        if crate::tseat::names_readable(seat0) {
+            for id in 1..=POOL {
+                let seat = seat_state.new_wl_seat(dh, crate::tseat::seat_name_for(id));
+                v.pool.push(PoolSeat { id, seat, used: false, last: 0 });
+            }
+        }
+        v
+    }
+
+    /// A client tagged with test seat `id` connected.
+    pub fn tagged(&mut self, id: u64, client: &std::sync::Arc<crate::state::ClientState>) {
+        self.tagged.retain(|(_, w)| w.strong_count() > 0);
+        self.tagged.push((id, std::sync::Arc::downgrade(client)));
+    }
+
+    /// A free test seat (no output has it, no client tagged with it is left), least recently used.
+    fn take_seat(&mut self) -> Option<(u64, Seat<Wm>)> {
+        self.tagged.retain(|(_, w)| w.strong_count() > 0);
+        let tagged: Vec<u64> = self.tagged.iter().map(|t| t.0).collect();
+        let pool: Vec<(u64, bool, u64)> = self.pool.iter().map(|p| (p.id, p.used, p.last)).collect();
+        let id = pick_seat(&pool, &tagged)?;
+        let p = self.pool.iter_mut().find(|p| p.id == id)?;
+        self.handouts += 1;
+        p.used = true;
+        p.last = self.handouts;
+        Some((p.id, p.seat.clone()))
+    }
+
+    fn give_back(&mut self, id: u64) {
+        if let Some(p) = self.pool.iter_mut().find(|p| p.id == id) {
+            p.used = false;
+        }
+    }
+}
+
+/// The seat to hand out from `pool` (id, used, last handout): not used, no live client tagged
+/// with it (`tagged`), the least recently used.
+fn pick_seat(pool: &[(u64, bool, u64)], tagged: &[u64]) -> Option<u64> {
+    pool.iter().filter(|p| !p.1 && !tagged.contains(&p.0)).min_by_key(|p| p.2).map(|p| p.0)
 }
 
 /// Whether a create_virtual_output with these values may go ahead (`taken`: an output of that
@@ -129,13 +201,12 @@ pub fn create(wm: &mut Wm, owner: ObjectId, name: &str, width: i32, height: i32,
     output.change_current_state(Some(mode), Some(Transform::Normal), Some(Scale::Fractional(scale)), None);
     output.set_preferred(mode);
     let global = Some(output.create_global::<Wm>(&wm.dh));
-    let seats_ok = *wm.vouts.seats_ok.get_or_insert_with(|| crate::tseat::names_readable(&wm.seat));
-    let seat_id = seats_ok.then(|| {
-        wm.vouts.last_seat += 1;
-        wm.vouts.last_seat
-    });
-    let seat = seat_id.map(|id| {
-        let mut seat = wm.seat_state.new_wl_seat(&wm.dh, crate::tseat::seat_name_for(id));
+    let taken_seat = wm.vouts.take_seat();
+    if taken_seat.is_none() {
+        eprintln!("luneo-wm: virtual output {name}: no free test seat (no input there)");
+    }
+    let seat_id = taken_seat.as_ref().map(|t| t.0);
+    let seat = taken_seat.map(|(_, mut seat)| {
         crate::input::add_keyboard(&mut seat, &wm.conf.cur.input);
         seat.add_pointer();
         seat
@@ -245,16 +316,16 @@ fn drop_at(wm: &mut Wm, i: usize) {
         }
         wm.vouts.orphans.push(w);
     }
-    let seat_global = v.seat.as_ref().and_then(|s| s.global());
     if let Some(mut seat) = v.seat.take() {
         crate::tseat::release(wm, &seat);
-        // Keyboard (its keymap file) and pointer go; the empty Seat stays in SeatState.
+        // Keyboard (its keymap file) and pointer go; the seat and its global stay in the pool
+        // (`VOuts::with_seats`), free again once no client of this output is left.
         seat.remove_keyboard();
         seat.remove_pointer();
+        wm.vouts.give_back(v.seat_id);
     }
-    // Disabled now, destroyed a little later: clients bound to them see them go first. (The
-    // seat stays in Smithay's SeatState, which can't remove one: an empty Seat, no devices.)
-    for g in v.global.take().into_iter().chain(seat_global) {
+    // Disabled now, destroyed a little later: clients bound to it see it go first.
+    if let Some(g) = v.global.take() {
         wm.dh.disable_global::<Wm>(g.clone());
         let dh = wm.dh.clone();
         let _ = wm.handle.insert_source(Timer::from_duration(GLOBAL_GRACE), move |_, _, _| {
@@ -465,6 +536,81 @@ mod tests {
         // pid 10 reused by another process (other start time): not claimed.
         assert!(!descends(30, &[(10, 4)], tree));
         assert!(!descends(1, &claims, tree));
+    }
+
+    #[test]
+    fn seats_are_handed_out_only_when_free() {
+        // 1 used, 2 free but a client of its old output lives, 3 and 4 free (4 used longer ago).
+        let pool = [(1, true, 4), (2, false, 1), (3, false, 3), (4, false, 2)];
+        assert_eq!(pick_seat(&pool, &[2]), Some(4));
+        assert_eq!(pick_seat(&pool, &[2, 4]), Some(3));
+        assert_eq!(pick_seat(&pool, &[]), Some(2));
+        assert_eq!(pick_seat(&pool, &[2, 3, 4]), None);
+    }
+
+    /// Why the test seats are made at start (`VOuts::with_seats`): with the sys backend a
+    /// filtered global made while a client is connected is announced to it anyway (and its bind
+    /// refused), one made before is hidden. If the late case stops leaking, wayland-backend fixed
+    /// it and seats could be made per output again.
+    #[test]
+    fn filtered_globals_hide_only_when_made_before_the_client() {
+        use std::sync::Arc;
+        use wayland_client::protocol::wl_registry;
+        use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat as SSeat;
+        use smithay::reexports::wayland_server::{self as ws, Display};
+
+        struct S;
+        struct C;
+        impl ws::backend::ClientData for C {}
+        impl ws::GlobalDispatch<SSeat, ()> for S {
+            fn bind(_: &mut S, _: &ws::DisplayHandle, _: &ws::Client, r: ws::New<SSeat>, _: &(), i: &mut ws::DataInit<'_, S>) {
+                i.init(r, ());
+            }
+            fn can_view(_: ws::Client, _: &()) -> bool {
+                false
+            }
+        }
+        impl ws::Dispatch<SSeat, ()> for S {
+            fn request(_: &mut S, _: &ws::Client, _: &SSeat, _: <SSeat as ws::Resource>::Request, _: &(), _: &ws::DisplayHandle, _: &mut ws::DataInit<'_, S>) {}
+        }
+        #[derive(Default)]
+        struct Cl(Vec<String>);
+        impl wayland_client::Dispatch<wl_registry::WlRegistry, ()> for Cl {
+            fn event(c: &mut Cl, _: &wl_registry::WlRegistry, e: wl_registry::Event, _: &(), _: &wayland_client::Connection, _: &wayland_client::QueueHandle<Cl>) {
+                if let wl_registry::Event::Global { interface, .. } = e {
+                    c.0.push(interface);
+                }
+            }
+        }
+
+        let mut display: Display<S> = Display::new().unwrap();
+        let dh = display.handle();
+        dh.create_global::<S, SSeat, ()>(9, ());
+        let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
+        dh.clone().insert_client(a, Arc::new(C)).unwrap();
+        let conn = wayland_client::Connection::from_socket(b).unwrap();
+        let mut q = conn.new_event_queue();
+        conn.display().get_registry(&q.handle(), ());
+        let mut cl = Cl::default();
+        let mut pump = |display: &mut Display<S>, cl: &mut Cl| {
+            for _ in 0..4 {
+                conn.flush().unwrap();
+                display.dispatch_clients(&mut S).unwrap();
+                display.flush_clients().unwrap();
+                if let Some(g) = conn.prepare_read() {
+                    let _ = g.read();
+                }
+                q.dispatch_pending(cl).unwrap();
+            }
+        };
+        pump(&mut display, &mut cl);
+        assert!(!cl.0.iter().any(|i| i == "wl_seat"), "a seat made before the client must stay hidden");
+        dh.create_global::<S, SSeat, ()>(9, ());
+        pump(&mut display, &mut cl);
+        assert!(
+            cl.0.iter().any(|i| i == "wl_seat"),
+            "wayland-backend no longer announces late filtered globals: VOuts::with_seats may go"
+        );
     }
 
     #[test]

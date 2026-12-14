@@ -211,6 +211,8 @@ impl Wm {
         let conf = crate::config::Config::load();
         crate::input::add_keyboard(&mut seat, &conf.cur.input);
         seat.add_pointer();
+        // Test seats exist before any client connects (vout.rs `with_seats`).
+        let vouts = crate::vout::VOuts::with_seats(&mut seat_state, &dh, &seat);
         Wm {
             start: Instant::now(),
             handle: handle.clone(),
@@ -253,7 +255,7 @@ impl Wm {
             held_binds: Vec::new(),
             keycap: None,
             zoom: Default::default(),
-            vouts: Default::default(),
+            vouts,
             drag: None,
             held: None,
             test_mods: 0,
@@ -1217,6 +1219,7 @@ pub fn insert_client(wm: &mut Wm, stream: std::os::unix::net::UnixStream) {
             if let Some((id, name)) = crate::vout::claimed_by(wm, pid) {
                 eprintln!("luneo-wm: client of process {pid} sees only the test seat of {name}");
                 let _ = data.vout.set(id);
+                wm.vouts.tagged(id, &data);
             }
         }
         Err(e) => eprintln!("luneo-wm: client refused: {e}"),

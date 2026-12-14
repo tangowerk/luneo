@@ -75,6 +75,8 @@ const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
                         (vout-*: a virtual pointer bound to the output and a virtual keyboard
                         routed there, luneo_wm_v1 v11; luneod's only, or any client in a debug
                         test guest with its virtual-output and keyboard switches)
+  seats [S]             bind every wl_seat announced (as GTK does) for S seconds, print their
+                        names; fails if the connection dies (test seats must stay unannounced)
   capture [--key 'SUPER + 1'] [--cancel MS]  wait for the next key combination (capture_next_key):
                         print it as JSON (keysym 0: none came in 10 s, or a lock); --key sends it
                         as `key` does, --cancel MS ends the capture after MS ms (luneod's only, or
@@ -499,6 +501,9 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
     if cmd == "help" || cmd == "--help" || cmd == "-h" {
         println!("{HELP}");
         return Ok(());
+    }
+    if cmd == "seats" {
+        return crate::msgseats::run(&args);
     }
     let conn = Connection::connect_to_env().map_err(|e| format!("no Wayland display: {e}"))?;
     let mut queue: EventQueue<State> = conn.new_event_queue();

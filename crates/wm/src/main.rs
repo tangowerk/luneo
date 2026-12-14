@@ -27,6 +27,7 @@ mod keycap;
 mod layers;
 mod map;
 mod msg;
+mod msgseats;
 mod outputs;
 mod places;
 mod privileged;
