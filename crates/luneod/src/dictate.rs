@@ -4,7 +4,8 @@
 //! A capture stream on luneod's PipeWire connection exists only while recording (16 kHz mono,
 //! in memory). Held key (push-to-talk): `dictate.start hold=<keysym>`; luneod asks Hyprland
 //! whether the key is still down (works when the modifier is released first), a short press
-//! turns into "until a pause". Clips without speech never go to the server (Whisper invents
+//! turns into "until a pause". On luneo-wm (v5) the dictation bind is flagged release and the
+//! key going up arrives as `bind_released` (`key_released`) instead of being polled. Clips without speech never go to the server (Whisper invents
 //! text on silence); known silence phrases and repetition loops are dropped afterwards, then
 //! `[dictation.replace]` fixes words. The text goes to the panel's input when the panel was
 //! open, to a Claude Code session when its terminal had the focus (without Enter), else into
@@ -179,6 +180,8 @@ struct Rec {
     mode: Mode,
     /// Keysym watched in `Mode::Hold`.
     hold: Option<String>,
+    /// The held key's release comes as an event (luneo-wm `bind_released`), not by polling.
+    key_event: bool,
     dest: Dest,
     tick: Option<RegistrationToken>,
     /// Level last drawn (OSD redraws only on visible changes).
@@ -409,6 +412,7 @@ pub fn start(app: &mut App, hold: Option<String>, ai: bool) -> Result<String, St
         started: Instant::now(),
         mode,
         hold,
+        key_event: false,
         dest,
         tick: None,
         shown: 0,
@@ -675,25 +679,14 @@ fn tick(app: &mut App) {
         stop(app);
         return;
     }
+    let by_event = app.core.dictate.rec.as_ref().is_some_and(|r| r.key_event);
     if mode == Mode::Hold
+        && !by_event
         && let Some(key) = hold
         && !key_down(app, &key)
+        && key_up(app, elapsed, &cfg)
     {
-        if elapsed < Duration::from_millis(cfg.tap_ms as u64) {
-            if cfg.tap {
-                if let Some(r) = app.core.dictate.rec.as_mut() {
-                    r.mode = Mode::UntilSilence;
-                }
-            } else {
-                // Push-to-talk: a short press records nothing.
-                cancel(app);
-                show(app, "Hold the key while you speak", None);
-                return;
-            }
-        } else {
-            stop(app);
-            return;
-        }
+        return;
     }
     let mode = app.core.dictate.rec.as_ref().map_or(mode, |r| r.mode);
     if mode == Mode::UntilSilence && voiced > 0 && (len - last_voice) as u64 * 1000 / RATE as u64 >= cfg.silence_ms as u64 {
@@ -726,6 +719,70 @@ fn tick(app: &mut App) {
         show(app, &label, Some(v));
     }
     schedule_tick(app);
+}
+
+/// What the held key going up after `held` does.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum KeyUp {
+    /// A tap (`[dictation] tap`): dictates until a pause.
+    UntilSilence,
+    /// A tap without `tap`: push-to-talk records nothing.
+    Cancel,
+    /// Held: the recording ends and goes to recognition.
+    Stop,
+}
+
+fn key_up_kind(held: Duration, cfg: &crate::config::DictationCfg) -> KeyUp {
+    match (held < Duration::from_millis(cfg.tap_ms as u64), cfg.tap) {
+        (false, _) => KeyUp::Stop,
+        (true, true) => KeyUp::UntilSilence,
+        (true, false) => KeyUp::Cancel,
+    }
+}
+
+/// The held key went up after `held`. True when the recording ended.
+fn key_up(app: &mut App, held: Duration, cfg: &crate::config::DictationCfg) -> bool {
+    match key_up_kind(held, cfg) {
+        KeyUp::UntilSilence => {
+            if let Some(r) = app.core.dictate.rec.as_mut() {
+                r.mode = Mode::UntilSilence;
+            }
+            false
+        }
+        KeyUp::Cancel => {
+            cancel(app);
+            show(app, "Hold the key while you speak", None);
+            true
+        }
+        KeyUp::Stop => {
+            stop(app);
+            true
+        }
+    }
+}
+
+/// luneo-wm (v5): the recording a release-flagged bind just started hears its key going up as an
+/// event (`key_released`); the tick no longer asks for it. False when no held recording runs.
+pub fn hold_by_event(app: &mut App) -> bool {
+    match app.core.dictate.rec.as_mut() {
+        Some(r) if r.mode == Mode::Hold => {
+            r.key_event = true;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// luneo-wm's `bind_released` of the dictation bind: tap or hold by how long it was held.
+pub fn key_released(app: &mut App) {
+    let Some(r) = app.core.dictate.rec.as_ref().filter(|r| r.mode == Mode::Hold && r.key_event) else { return };
+    let held = r.started.elapsed();
+    let cfg = app.core.config.dictation.clone();
+    if !key_up(app, held, &cfg) {
+        // A tap that now runs until a pause (stop and cancel refresh on their own).
+        refresh_card(app);
+        crate::state::touch(app);
+    }
 }
 
 /// `[dictation] segment_ms`: after a pause inside the speech, send the part so far.
@@ -1668,6 +1725,24 @@ fn replace_word(text: &str, from: &str, to: &str) -> String {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    /// A press and its release as luneo-wm sends them (bind_pressed, bind_released after `ms`).
+    fn press_release(ms: u64, tap: bool) -> KeyUp {
+        let cfg = crate::config::DictationCfg { tap, ..Default::default() };
+        let pressed = Instant::now();
+        let released = pressed + Duration::from_millis(ms);
+        key_up_kind(released - pressed, &cfg)
+    }
+
+    #[test]
+    fn released_key_tap_or_hold() {
+        assert_eq!(crate::config::DictationCfg::default().tap_ms, 300);
+        assert_eq!(press_release(100, true), KeyUp::UntilSilence, "a tap dictates until a pause");
+        assert_eq!(press_release(100, false), KeyUp::Cancel, "push-to-talk: a tap records nothing");
+        assert_eq!(press_release(600, true), KeyUp::Stop, "held: the recording ends with the key");
+        assert_eq!(press_release(600, false), KeyUp::Stop);
+        assert_eq!(press_release(300, true), KeyUp::Stop, "tap_ms itself counts as held");
+    }
 
     #[test]
     fn refused_part_keeps_what_was_typed() {

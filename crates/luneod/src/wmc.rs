@@ -193,6 +193,11 @@ enum Cmd {
     /// The focused window floating (luneo_wm_v1 set_floating state: 0 off, 1 on, 2 toggle).
     Float(u32),
     Fullscreen(u32),
+    /// Hyprland's fullscreen mode maximized: fills the grid island's tiling area (v5 set_maximized).
+    Maximize(u32),
+    /// Push-to-talk (`luneo = "dictate start|ai <keysym>"`): run here, not through the CLI, so the
+    /// recording exists before luneo-wm's bind_released for the same key can arrive.
+    Dictate { hold: String, ai: bool },
     /// The focused window trades places with its neighbour in a direction (l r u d).
     Swap(String),
     /// A pointer binding luneo-wm runs itself (nothing to run here).
@@ -243,8 +248,8 @@ fn dsp_cmd(dsp: &str, args: Option<&toml::Value>) -> Option<Cmd> {
             _ => return None,
         },
         "window.float" => Cmd::Float(float_state(s("action"))),
-        // Full width (maximized) has no counterpart on islands yet.
         "window.fullscreen" if s("mode").is_none_or(|m| m == "fullscreen") => Cmd::Fullscreen(2),
+        "window.fullscreen" if s("mode") == Some("maximized") => Cmd::Maximize(2),
         "window.swap" => match s("direction") {
             Some(d @ ("l" | "r" | "u" | "d")) => Cmd::Swap(d.into()),
             _ => return None,
@@ -258,10 +263,15 @@ fn dsp_cmd(dsp: &str, args: Option<&toml::Value>) -> Option<Cmd> {
 }
 
 /// XKB modifier bits as luneo_wm_v1 takes them.
-const SHIFT: u32 = 1;
-const CTRL: u32 = 4;
-const ALT: u32 = 8;
-const SUPER: u32 = 64;
+use luneo_wmconf::binds::{MOD_ALT as ALT, MOD_CTRL as CTRL, MOD_SHIFT as SHIFT, MOD_SUPER as SUPER};
+
+/// `dictate start <keysym>` / `dictate ai <keysym>` (a luneo bind's command) → push-to-talk.
+fn dictate_cmd(luneo_cmd: &str) -> Option<Cmd> {
+    match luneo_cmd.split_whitespace().collect::<Vec<_>>()[..] {
+        ["dictate", how @ ("start" | "ai"), key] => Some(Cmd::Dictate { hold: key.to_string(), ai: how == "ai" }),
+        _ => None,
+    }
+}
 
 /// "SUPER + SHIFT + code:10" / "SUPER + W" / "XF86AudioMute" → (mods, keysym, keycode).
 pub fn parse_keys(keys: &str) -> Option<(u32, u32, u32)> {
@@ -292,7 +302,7 @@ enum Reg {
 
 /// The registration of a bind, or None when luneo-wm doesn't take it (no command for it, bad
 /// keys, a pointer bind without luneo-wm v2).
-fn classify(b: &toml::Table, luneo: &str, v2: bool) -> Option<Reg> {
+fn classify(b: &toml::Table, luneo: &str, v2: bool, v5: bool) -> Option<Reg> {
     let keys = b.get("keys").and_then(toml::Value::as_str)?;
     if b.get("mouse").and_then(toml::Value::as_bool) == Some(true) {
         let action = b.get("dsp").and_then(toml::Value::as_str).and_then(mouse_action)?;
@@ -300,7 +310,7 @@ fn classify(b: &toml::Table, luneo: &str, v2: bool) -> Option<Reg> {
         return v2.then_some(Reg::Mouse { action, mods, button });
     }
     let cmd = if let Some(c) = b.get("luneo").and_then(toml::Value::as_str) {
-        Cmd::Shell(format!("{luneo} {c}"))
+        dictate_cmd(c).unwrap_or_else(|| Cmd::Shell(format!("{luneo} {c}")))
     } else if let Some(c) = b.get("exec").and_then(toml::Value::as_str) {
         Cmd::Shell(c.to_string())
     } else if let Some(d) = b.get("dsp").and_then(toml::Value::as_str) {
@@ -308,8 +318,8 @@ fn classify(b: &toml::Table, luneo: &str, v2: bool) -> Option<Reg> {
     } else {
         return None;
     };
-    // Floating and fullscreen need luneo-wm v2 (run_bind ignores them otherwise).
-    if !v2 && matches!(cmd, Cmd::Float(_) | Cmd::Fullscreen(_)) {
+    // Floating and fullscreen need luneo-wm v2, maximize v5 (run_bind ignores them otherwise).
+    if !v2 && matches!(cmd, Cmd::Float(_) | Cmd::Fullscreen(_)) || !v5 && matches!(cmd, Cmd::Maximize(_)) {
         return None;
     }
     let (mods, sym, code) = parse_keys(keys)?;
@@ -317,20 +327,29 @@ fn classify(b: &toml::Table, luneo: &str, v2: bool) -> Option<Reg> {
 }
 
 /// The binds luneo-wm really registers, for the key lookup: the first bind on the same keys wins
-/// (luneo-wm runs the lowest id), the order is kept. Empty without luneo-wm.
+/// (luneo-wm runs the lowest id), the order is kept; a key bind on one of luneo-wm's own
+/// combinations (`luneo_wmconf::binds::intercepted`) never runs and is left out. Empty without
+/// luneo-wm.
 pub fn lookup_binds(app: &App) -> Vec<toml::Table> {
     let Some(wm) = app.core.wm.wm.as_ref() else { return Vec::new() };
     let Ok((all, _)) = crate::hyprconf::bind_lists(app) else { return Vec::new() };
-    let luneo = crate::hyprconf::luneo_bin();
-    let v2 = wm.version() >= 2;
+    registered(&all, &crate::hyprconf::luneo_bin(), wm.version())
+}
+
+/// [`lookup_binds`] on a bind list, for luneo-wm of version `version`.
+fn registered(all: &[toml::Table], luneo: &str, version: u32) -> Vec<toml::Table> {
     let ident = |r: &Reg| match r {
         Reg::Key { mods, sym, code, .. } => (false, *mods, *sym, *code),
         Reg::Mouse { mods, button, .. } => (true, *mods, *button, 0),
     };
-    let regs: Vec<Option<_>> = all.iter().map(|b| classify(b, &luneo, v2).map(|r| ident(&r))).collect();
+    let regs: Vec<Option<_>> = all.iter().map(|b| classify(b, luneo, version >= 2, version >= 5).map(|r| ident(&r))).collect();
     all.iter()
         .enumerate()
         .filter(|(i, _)| regs[*i].is_some_and(|id| !regs[..*i].contains(&Some(id))))
+        .filter(|(i, _)| match regs[*i] {
+            Some((false, mods, sym, code)) => luneo_wmconf::binds::intercepted(mods, sym, code).is_none(),
+            _ => true,
+        })
         .map(|(_, b)| b.clone())
         .collect()
 }
@@ -347,7 +366,8 @@ pub fn run_combo(app: &mut App, combo: &str) -> bool {
     });
     match id {
         Some(id) => {
-            run_bind(app, id);
+            // A replay: no key is held, so no bind_released will come.
+            run_bind(app, id, false);
             true
         }
         None => false,
@@ -369,10 +389,11 @@ fn sync_binds(app: &mut App) {
     let mut lock_ok = std::collections::HashSet::new();
     let mut dropped = Vec::new();
     let v2 = wm.version() >= 2;
+    let v5 = wm.version() >= 5;
     for (i, b) in all.iter().enumerate() {
         // Ids follow the list order; luneo-wm runs the lowest id of a combination (input.rs client_bind).
         let id = i as u32 + 1;
-        match classify(b, &luneo, v2) {
+        match classify(b, &luneo, v2, v5) {
             None => {
                 // A dispatcher luneo-wm doesn't know yet (reported in the status).
                 let is_cmd = b.get("luneo").or(b.get("exec")).is_some();
@@ -405,7 +426,8 @@ fn sync_binds(app: &mut App) {
                 // luneo-wm passes exactly these through a lock (v4; older ones pass none); the lock
                 // bind also through a shortcuts inhibitor (bits 2 and 4, older luneo-wm ignore them).
                 if wm.version() >= 4 {
-                    wm.set_bind_flags(id, bind_flags(b));
+                    let release = v5 && matches!(next.get(&id), Some(Cmd::Dictate { .. }));
+                    wm.set_bind_flags(id, bind_flags(b) | if release { RELEASE } else { 0 });
                 }
             }
         }
@@ -440,6 +462,9 @@ fn runs_always(b: &toml::Table) -> bool {
     b.get("luneo").and_then(toml::Value::as_str).is_some_and(|c| c.split_whitespace().next() == Some("lock"))
 }
 
+/// set_bind_flags bit 8 (v5): luneo-wm also sends bind_released when the key goes up.
+const RELEASE: u32 = 8;
+
 /// luneo_wm_v1 set_bind_flags bits: 1 locked, 2 always, 4 lock (the bind that locks the
 /// session: luneo-wm honours shortcut inhibitors only while a lock + always binding exists).
 fn bind_flags(b: &toml::Table) -> u32 {
@@ -447,7 +472,8 @@ fn bind_flags(b: &toml::Table) -> u32 {
     runs_while_locked(b) as u32 | if lock { 2 | 4 } else { 0 }
 }
 
-fn run_bind(app: &mut App, id: u32) {
+/// Runs bind `id`; `keyed`: pressed on luneo-wm (its key's release follows as an event).
+fn run_bind(app: &mut App, id: u32, keyed: bool) {
     let Some(cmd) = app.core.wm.binds.get(&id).cloned() else { return };
     if crate::lock::is_locked(app) && !app.core.wm.lock_ok.contains(&id) {
         return;
@@ -469,7 +495,18 @@ fn run_bind(app: &mut App, id: u32) {
         Cmd::Go(t) => wm.go(t),
         Cmd::Float(state) if wm.version() >= 2 => wm.set_floating(0, state),
         Cmd::Fullscreen(state) if wm.version() >= 2 => wm.set_fullscreen(0, state),
-        Cmd::Float(_) | Cmd::Fullscreen(_) => {}
+        Cmd::Maximize(state) if wm.version() >= 5 => wm.set_maximized(0, state),
+        Cmd::Float(_) | Cmd::Fullscreen(_) | Cmd::Maximize(_) => {}
+        Cmd::Dictate { hold, ai } => {
+            let call = luneo_proto::Call { name: "dictate.start".into(), params: json!({ "hold": hold, "ai": ai }) };
+            if let Err(e) = crate::actions::run(app, call, false, false, true) {
+                eprintln!("luneod: dictation bind: {}", e.message);
+            }
+            // The key going up comes as bind_released (flag 8, v5); older luneo-wm: polled as before.
+            if keyed && wm.version() >= 5 {
+                crate::dictate::hold_by_event(app);
+            }
+        }
         Cmd::Swap(d) => wm.swap(d),
         Cmd::MoveTo(slot) => {
             if st.focus.0 == 0 {
@@ -757,7 +794,12 @@ impl Dispatch2<Wm, App> for GlobalData {
                 }
                 st.map = open != 0;
             }
-            ev::Event::BindPressed { id } => run_bind(app, id),
+            ev::Event::BindPressed { id } => run_bind(app, id, true),
+            ev::Event::BindReleased { id } => {
+                if matches!(st.binds.get(&id), Some(Cmd::Dictate { .. })) {
+                    crate::dictate::key_released(app);
+                }
+            }
             ev::Event::Done => {
                 st.islands.sort_by_key(|i| i.index);
                 if crate::card::is_open(app) {
@@ -784,8 +826,7 @@ impl Dispatch2<Wm, App> for GlobalData {
                 app.output = Some(output.clone());
                 app.core.wm.camera = (output, x, y, width, height);
             }
-            // luneo_wm_v1 v5 (bound up to v4 so far: never sent yet).
-            ev::Event::Flight { .. } | ev::Event::BindReleased { .. } | ev::Event::WindowUrgent { .. } => {}
+            ev::Event::Flight { .. } | ev::Event::WindowUrgent { .. } => {}
             // luneo_wm_v1 v7 (A-10; bound up to v6 so far: never sent yet).
             ev::Event::WindowFlags { .. } | ev::Event::Pointer { .. } => {}
             ev::Event::Output { name, description, modes, enabled } => {
@@ -920,11 +961,51 @@ mod tests {
         let t: toml::Table = toml::from_str("mode = \"fullscreen\"").unwrap();
         assert_eq!(dsp_cmd("window.fullscreen", Some(&toml::Value::Table(t))), Some(Cmd::Fullscreen(2)));
         let t: toml::Table = toml::from_str("mode = \"maximized\"").unwrap();
-        assert_eq!(dsp_cmd("window.fullscreen", Some(&toml::Value::Table(t))), None);
+        assert_eq!(dsp_cmd("window.fullscreen", Some(&toml::Value::Table(t))), Some(Cmd::Maximize(2)));
         assert_eq!(parse_button("SUPER + mouse:272"), Some((SUPER, 272)));
         assert_eq!(parse_button("SUPER + SHIFT + mouse:273"), Some((SUPER | SHIFT, 273)));
         assert_eq!(parse_button("SUPER + Q"), None);
         assert_eq!(mouse_action("window.drag"), Some("move"));
+    }
+
+    fn bind(toml_src: &str) -> toml::Table {
+        toml::from_str(toml_src).unwrap()
+    }
+
+    #[test]
+    fn dictation_binds_run_here_and_hear_the_release() {
+        assert_eq!(dictate_cmd("dictate start Menu"), Some(Cmd::Dictate { hold: "Menu".into(), ai: false }));
+        assert_eq!(dictate_cmd("dictate ai less"), Some(Cmd::Dictate { hold: "less".into(), ai: true }));
+        assert_eq!(dictate_cmd("dictate start"), None, "no held key: the CLI as before");
+        assert_eq!(dictate_cmd("dictate stop"), None);
+        let b = bind("keys = \"code:135\"\nluneo = \"dictate start Menu\"");
+        assert!(matches!(classify(&b, "luneo", true, true), Some(Reg::Key { cmd: Cmd::Dictate { .. }, code: 135, .. })));
+        let b = bind("keys = \"SUPER + P\"\nluneo = \"palette\"");
+        assert!(matches!(classify(&b, "luneo", true, true), Some(Reg::Key { cmd: Cmd::Shell(_), .. })));
+    }
+
+    #[test]
+    fn maximize_needs_v5() {
+        let b = bind("keys = \"SUPER + SHIFT + F\"\ndsp = \"window.fullscreen\"\nargs = { mode = \"maximized\" }");
+        assert!(matches!(classify(&b, "luneo", true, true), Some(Reg::Key { cmd: Cmd::Maximize(2), .. })));
+        assert!(classify(&b, "luneo", true, false).is_none(), "luneo-wm before v5 has no set_maximized");
+    }
+
+    #[test]
+    fn lookup_drops_luneo_wms_own_combos() {
+        let all = vec![
+            bind("keys = \"SUPER + LEFT\"\ndsp = \"focus\"\nargs = { direction = \"l\" }"),
+            bind("keys = \"SUPER + G\"\nexec = \"gimp\""),
+            bind("keys = \"SUPER + code:49\"\nexec = \"x\""),
+            bind("keys = \"SUPER + CTRL + ALT + O\"\nexec = \"y\""),
+            bind("keys = \"SUPER + RETURN\"\nexec = \"kitty\""),
+            bind("keys = \"SUPER + RETURN\"\nexec = \"foot\""),
+            bind("keys = \"SUPER + mouse:272\"\nmouse = true\ndsp = \"window.drag\""),
+        ];
+        let keys: Vec<_> = registered(&all, "luneo", 5).iter().map(|b| b.get("exec").or(b.get("dsp")).and_then(toml::Value::as_str).unwrap().to_string()).collect();
+        // Super+Left/G/` are luneo-wm's; the test bed's key is not (outside the test bed); the
+        // second Super+Return is shadowed by the first.
+        assert_eq!(keys, ["y", "kitty", "window.drag"]);
     }
 
     #[test]
