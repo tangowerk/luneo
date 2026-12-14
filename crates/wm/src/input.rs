@@ -77,8 +77,8 @@ impl Wm {
         let out_loc = self.space.output_geometry(output)?.loc;
         let map = layer_map_for_output(output);
         let in_layer = |layer: Layer| {
-            let l = map.layer_under(layer, pos - out_loc.to_f64())?;
-            let geo = map.layer_geometry(l)?;
+            let l = crate::layers::under(&map, layer, pos - out_loc.to_f64(), &self.mapped_layers)?;
+            let geo = map.layer_geometry(&l)?;
             l.surface_under(pos - out_loc.to_f64() - geo.loc.to_f64(), WindowSurfaceType::ALL)
                 .map(|(s, loc)| (s, (loc + geo.loc + out_loc).to_f64()))
         };
@@ -593,7 +593,7 @@ fn click_focus(wm: &mut Wm, pos: Point<f64, Logical>, serial: smithay::utils::Se
     let layer_hit = {
         let map = layer_map_for_output(&output);
         [Layer::Overlay, Layer::Top, Layer::Bottom, Layer::Background].into_iter().find_map(|layer| {
-            let l = map.layer_under(layer, pos - out_loc)?;
+            let l = crate::layers::under(&map, layer, pos - out_loc, &wm.mapped_layers)?;
             Some((l.wl_surface().clone(), l.cached_state().keyboard_interactivity, layer))
         })
     };

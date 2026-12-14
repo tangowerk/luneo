@@ -21,6 +21,7 @@ mod input;
 mod inputdev;
 mod constraints;
 mod isles;
+mod layers;
 mod map;
 mod msg;
 mod outputs;

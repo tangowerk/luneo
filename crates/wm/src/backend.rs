@@ -350,7 +350,7 @@ pub fn fullscreen_elements(wm: &mut Wm, renderer: &mut GlesRenderer, bg: Id) -> 
     let mut out: Vec<MapElement> = Vec::new();
     {
         let layers = layer_map_for_output(&output);
-        for layer in layers.layers_on(Layer::Overlay).rev() {
+        for layer in crate::layers::stack(&layers, Layer::Overlay, &wm.mapped_layers).iter().rev() {
             let Some(geo) = layers.layer_geometry(layer) else { continue };
             let loc = geo.loc.to_physical_precise_round(os);
             out.extend(
@@ -379,14 +379,14 @@ pub fn fullscreen_elements(wm: &mut Wm, renderer: &mut GlesRenderer, bg: Id) -> 
 }
 
 /// Layer surfaces' elements, front to back: (overlay and top, bottom and background).
-fn layer_elements(output: &Output, renderer: &mut GlesRenderer, os: f64) -> (Vec<MapElement>, Vec<MapElement>) {
+fn layer_elements(wm: &Wm, output: &Output, renderer: &mut GlesRenderer, os: f64) -> (Vec<MapElement>, Vec<MapElement>) {
     // The layer map is a lock: take the layer elements, then let go of it (zone() and
     // to_screen() take it again).
     let layers = layer_map_for_output(output);
     let mut collect = |which: &[Layer]| {
         let mut v: Vec<MapElement> = Vec::new();
         for &l in which {
-            for layer in layers.layers_on(l).rev() {
+            for layer in crate::layers::stack(&layers, l, &wm.mapped_layers).iter().rev() {
                 let Some(geo) = layers.layer_geometry(layer) else { continue };
                 let loc = geo.loc.to_physical_precise_round(os);
                 v.extend(
@@ -409,7 +409,7 @@ fn layer_elements(output: &Output, renderer: &mut GlesRenderer, os: f64) -> (Vec
 pub fn world_elements(wm: &mut Wm, renderer: &mut GlesRenderer, output: &Output) -> Vec<MapElement> {
     let os = output.current_scale().fractional_scale();
     let Some(out_geo) = wm.space.output_geometry(output) else { return Vec::new() };
-    let (top, bottom) = layer_elements(output, renderer, os);
+    let (top, bottom) = layer_elements(wm, output, renderer, os);
     let (above, below, sky) = crate::worldsurf::elements(wm, renderer, output, crate::worldsurf::Proj::Rest(out_geo.loc));
     let mut out = top;
     out.extend(above);
@@ -440,7 +440,7 @@ pub fn map_elements(wm: &mut Wm, renderer: &mut GlesRenderer) -> Vec<MapElement>
     let os = output.current_scale().fractional_scale();
     let zoom = wm.camera.view.zoom;
     let mut out: Vec<MapElement> = Vec::new();
-    let (top, bottom) = layer_elements(&output, renderer, os);
+    let (top, bottom) = layer_elements(wm, &output, renderer, os);
     let origin = crate::map::to_world(wm, Point::from((0.0, 0.0)));
     let (above, below, sky) = crate::worldsurf::elements(wm, renderer, &output, crate::worldsurf::Proj::Map { zoom, origin });
     out.extend(top);

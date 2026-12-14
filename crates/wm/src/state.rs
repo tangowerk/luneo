@@ -466,7 +466,7 @@ impl Wm {
             let mut v = Vec::new();
             for map in outputs.iter().map(layer_map_for_output) {
                 for layer in [Layer::Overlay, Layer::Top] {
-                    for l in map.layers_on(layer).rev() {
+                    for l in crate::layers::stack(&map, layer, &self.mapped_layers).iter().rev() {
                         let k = l.cached_state().keyboard_interactivity;
                         let mapped = with_renderer_surface_state(l.wl_surface(), |s| s.buffer().is_some()).unwrap_or(false);
                         if mapped && k != KeyboardInteractivity::None {
