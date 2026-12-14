@@ -293,6 +293,53 @@ islands layout ignores it; leaving the grid or floating clears it.
 - Limit: satellite tells nobody which X window a toplevel is, so two X windows of one class with
   the same title may swap pids (mostly one program anyway).
 
+### Desktop zoom (A-12, luneo_wm_v1 v9, `zoom.rs`)
+
+- `set_zoom(name, factor)` (luneod's only; `LUNEO_WM_ZOOM_ANY=1` opens it to `luneo-wm msg zoom
+  NAME FACTOR` in a debug test guest): factor 1.0 = off, at most 20, two decimals. `name` empty:
+  the output the pointer is on (moves with the pointer to another output, like Hyprland's
+  `cursor:zoom_factor`); a connector name: only that output, scaled around the pointer's nearest
+  point when the pointer is elsewhere.
+- Drawing only: the output's elements (map, fullscreen window or world; not the pointer, not the
+  lock screen) are wrapped in `RescaleRenderElement` around the pointer, so the point under the
+  pointer stays where it is and the view's top-left is pointer × (1 − 1/factor) (Hyprland's
+  attached camera, the formula luneod's `desktop::zoom_view` uses). Input needs no mapping; the
+  pointer keeps its size. Captures show the zoomed picture (they build the same elements).
+  Pointer motion redraws while zoomed. At 1.0 nothing is wrapped.
+- Runtime only: ends when the last luneod goes away (nobody could take it back), a named zoom
+  when its output goes.
+- The nested single-output path now builds its elements through `udev::elements` too (as DRM and
+  the split test bed): one place decides map / fullscreen / world and the zoom.
+- luneod's side (desktop.zoom on luneo-wm: bind v9, `set_zoom("", v)`; `zoom_view` from the
+  factor and `query_pointer`) is lane B/D's; luneod binds luneo_wm_v1 up to v6 so far.
+
+Guest checks (2026-12-14, debug luneo-wm with LUNEO_WM_ZOOM_ANY): kitty with numbered lines,
+pointer at 60,200, zoom 3: line 31 (y 155) shows at y 65 = (155 − 200)·3 + 200; zoom 1 gives the
+picture back (pixel-identical but for kitty's cursor blink). Moving the pointer moves the view.
+Split (two outputs): `zoom LUNEO-2 2` with the pointer on LUNEO-1 zooms only LUNEO-2 around its
+left edge; `zoom '' 2` zooms the pointer's output and follows the pointer to the other one;
+unknown name logged and ignored. Restarting the guest luneod ends the zoom (logged). Idle zoomed
+(2.5, 20 s) the same as unzoomed: 2.2 wakeups/s, 0 ticks.
+
+### Idle cost and frame times after W8 (A-12)
+
+`scripts/wm-perf.sh` in the wm guest (1600×900, three kitty windows on three islands; idle measured
+20 s after the last input, since kitty blinks its cursor for 15 s after focus or input, which
+otherwise reads as 8–12 wakeups/s), A/B against luneo-wm built from f532ab4 (just before
+luneo_wm_v1 v5) in the same session:
+
+| | before W8 (f532ab4) | after W8 + zoom (0d76bd5) |
+|---|---|---|
+| idle, map closed (30 s) | 2.43 wakeups/s, 0 ticks | 2.53 wakeups/s, 1 tick |
+| idle, map open (30 s) | 2.63 wakeups/s, 0 ticks | 2.30 wakeups/s, 0 ticks |
+| 16 flights | 36–39 frames, longest gap 17–22 ms (median 19) | 36–37 frames, longest gap 16–18 ms (median 17) |
+| PSS | 34.1 MB | 34.6 MB |
+
+Per thread: main loop ~0.9/s, winit's event pump ~1.4/s, as in W1 (host compositor traffic).
+W2/W4 had 2.2–2.6/s and 36–39 frames with gaps of 16–19 ms. No regression; nothing to fix. The
+longest gaps vary with the host's load (load average 1–15 during the runs; at ~9–15 single
+flights reach 21–28 ms on both builds).
+
 ### `[look]`
 
 - `gap` / `gap_out`: grid islands only (tiles, `isles.rs` `Gaps`): `gap` between two tiles,
