@@ -85,7 +85,7 @@ impl Proto {
         D: GlobalDispatch<LuneoWmV1, ()> + Dispatch<LuneoWmV1, ()> + 'static,
     {
         // Open to every client for now (tests use luneo-wm msg); limited to luneod with W5.
-        Proto { global: dh.create_global::<D, LuneoWmV1, ()>(12, ()), clients: Vec::new(), scheduled: false }
+        Proto { global: dh.create_global::<D, LuneoWmV1, ()>(13, ()), clients: Vec::new(), scheduled: false }
     }
 }
 
@@ -514,10 +514,17 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
             }
             // v11 (A-14): luneod's only (MCP input on test monitors), any client in a debug test guest.
             R::RouteVirtualKeyboard { keyboard, name } => {
-                if wm.proto.clients.iter().any(|c| c.res == *resource && c.luneod) || crate::privileged::vout_any() {
-                    crate::vkbd::route(wm, _client, keyboard, &name);
+                let allowed =
+                    wm.proto.clients.iter().any(|c| c.res == *resource && c.luneod) || crate::privileged::vout_any();
+                let ok = if allowed {
+                    crate::vkbd::route(wm, _client, keyboard, &name)
                 } else {
                     eprintln!("luneo-wm: route_virtual_keyboard from a client that isn't luneod: ignored");
+                    false
+                };
+                // v13 (A-16): the answer, so the client types only after ok 1.
+                if resource.version() >= 13 {
+                    resource.keyboard_routed(keyboard, name, ok as u32);
                 }
             }
             R::Unbind { id } => {

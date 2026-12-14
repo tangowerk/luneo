@@ -11,7 +11,9 @@
 //!   (`Ledger`), and gives the seat's keymap back before the next key of a real keyboard.
 //! - a board routed to a virtual output (luneo_wm_v1 route_virtual_keyboard, A-14) types into
 //!   that output's test seat (tseat.rs); while that output is gone its keys are dropped, never
-//!   sent to the person's seat. While locked they are dropped like every virtual key.
+//!   sent to the person's seat. While locked they are dropped like every virtual key. A refused
+//!   route (v13, A-16: keyboard_routed ok 0) drops the board: its keys go nowhere until a later
+//!   route is accepted, so a keyboard meant for a test monitor never types on the person's seat.
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -34,8 +36,31 @@ use crate::state::Wm;
 pub struct Vkbds {
     boards: HashMap<ObjectId, Board>,
     ledger: Ledger<WlKeyboard, ObjectId>,
-    /// Boards routed to a virtual output's test seat (A-14): the output's name.
-    routes: HashMap<ObjectId, String>,
+    /// Boards routed to a virtual output's test seat (A-14), or dropped after a refused route
+    /// (A-16). A board not listed types into the person's seat.
+    routes: HashMap<ObjectId, Route>,
+}
+
+/// Where a routed board's keys go.
+#[derive(Debug, Clone, PartialEq)]
+enum Route {
+    /// The test seat of the virtual output of this name (nowhere while it is gone).
+    Output(String),
+    /// Nowhere: its last route was refused (A-16).
+    Dropped,
+}
+
+/// The route after route_virtual_keyboard(`name`) and whether it was accepted (keyboard_routed's
+/// ok): None = the person's seat (empty name). A name without a test seat drops the board, it
+/// never falls back to the person's seat (A-16).
+fn route_for(name: &str, has_seat: bool) -> (Option<Route>, bool) {
+    if name.is_empty() {
+        (None, true)
+    } else if has_seat {
+        (Some(Route::Output(name.to_string())), true)
+    } else {
+        (Some(Route::Dropped), false)
+    }
 }
 
 /// One virtual keyboard: its keymap and its last modifiers (serialized for that keymap).
@@ -161,10 +186,12 @@ fn load_keymap(format: u32, fd: OwnedFd, size: u32) -> Option<(KeymapFile, u64)>
 fn focused_kbds(wm: &mut Wm, board: &ObjectId) -> Vec<(WlKeyboard, bool)> {
     let keyboard = match wm.vkbd.routes.get(board) {
         // A routed board's keys go to its output's test seat or nowhere (A-14).
-        Some(name) => match crate::tseat::keyboard(wm, name) {
+        Some(Route::Output(name)) => match crate::tseat::keyboard(wm, name) {
             Some(k) => k,
             None => return Vec::new(),
         },
+        // Its route was refused: nowhere (A-16).
+        Some(Route::Dropped) => return Vec::new(),
         None => wm.seat.get_keyboard().expect("seat keyboard"),
     };
     let Some(client) = keyboard.current_focus().and_then(|s| s.client()) else { return Vec::new() };
@@ -253,21 +280,23 @@ pub fn focus_changed(wm: &mut Wm, client: Option<&Client>) {
 }
 
 /// route_virtual_keyboard (luneo_wm_v1 v11, A-14): `client`'s virtual keyboard with protocol id
-/// `id` types into virtual output `name`'s test seat (empty: the person's seat again).
-pub fn route(wm: &mut Wm, client: &Client, id: u32, name: &str) {
+/// `id` types into virtual output `name`'s test seat (empty: the person's seat again). False when
+/// refused (keyboard_routed ok 0, v13): the board, if it exists, is dropped from now on (A-16).
+pub fn route(wm: &mut Wm, client: &Client, id: u32, name: &str) -> bool {
     let Ok(kb) = client.object_from_protocol_id::<ZwpVirtualKeyboardV1>(&wm.dh, id) else {
-        eprintln!("luneo-wm: route_virtual_keyboard: no virtual keyboard {id} of this client; ignored");
-        return;
+        eprintln!("luneo-wm: route_virtual_keyboard: no virtual keyboard {id} of this client; refused");
+        return false;
     };
-    if name.is_empty() {
-        wm.vkbd.routes.remove(&kb.id());
-        return;
+    let has_seat = !name.is_empty() && crate::tseat::keyboard(wm, name).is_some();
+    let (route, ok) = route_for(name, has_seat);
+    if !ok {
+        eprintln!("luneo-wm: route_virtual_keyboard: no virtual output {name:?} with a test seat; keyboard dropped");
     }
-    if crate::tseat::keyboard(wm, name).is_none() {
-        eprintln!("luneo-wm: route_virtual_keyboard: no virtual output {name:?} with a test seat; ignored");
-        return;
-    }
-    wm.vkbd.routes.insert(kb.id(), name.to_string());
+    match route {
+        Some(r) => wm.vkbd.routes.insert(kb.id(), r),
+        None => wm.vkbd.routes.remove(&kb.id()),
+    };
+    ok
 }
 
 impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Wm>> for Wm {
@@ -438,6 +467,16 @@ mod tests {
         assert!(read_keymap(&f, 4096).is_err(), "size past the end of the file");
         assert!(read_keymap(&f, 0).is_err());
         assert!(read_keymap(&f, MAX_KEYMAP + 1).is_err());
+    }
+
+    /// A-16: a refused route drops the board (never the person's seat); an accepted one names
+    /// the output; an empty name gives the person's seat back.
+    #[test]
+    fn a_refused_route_drops_the_keyboard() {
+        assert_eq!(route_for("LUNEO-TEST-gone", false), (Some(Route::Dropped), false));
+        assert_eq!(route_for("LUNEO-TEST-x", true), (Some(Route::Output("LUNEO-TEST-x".into())), true));
+        assert_eq!(route_for("", false), (None, true));
+        assert_eq!(route_for("", true), (None, true));
     }
 
     #[test]

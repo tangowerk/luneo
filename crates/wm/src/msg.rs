@@ -71,7 +71,9 @@ const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
                         remove the output); --ready writes NAME to FILE once it exists (luneod's only, or any client in a debug
                         test guest with its virtual-output switch, scripts/wm-guest.sh)
   vout-click NAME X Y [right]  a click on virtual output NAME (physical px) through its test seat
-  vout-type NAME TEXT   type TEXT into virtual output NAME's focused window (a newline is Return)
+  vout-type NAME TEXT [--anyway]  type TEXT into virtual output NAME's focused window (a newline
+                        is Return) once keyboard_routed (v13) says ok; --anyway types after a
+                        refused route too (luneo-wm must drop those keys, A-16)
                         (vout-*: a virtual pointer bound to the output and a virtual keyboard
                         routed there, luneo_wm_v1 v11; luneod's only, or any client in a debug
                         test guest with its virtual-output and keyboard switches)
@@ -140,6 +142,8 @@ struct State {
     captured: Option<(u32, u32, u32)>,
     /// claim_done answers (v12): pid, ok.
     claims_done: Vec<(i32, bool)>,
+    /// keyboard_routed answers (v13): keyboard, ok.
+    routed: Vec<(u32, bool)>,
     /// wl_outputs (v4: with their name): registry name, proxy, output name, current mode (px).
     wl_outputs: Vec<(u32, wl_output::WlOutput, String, (i32, i32))>,
 }
@@ -238,7 +242,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
         }
         if let wl_registry::Event::Global { name, interface, version } = event {
             match interface.as_str() {
-                "luneo_wm_v1" => st.wm = Some(registry.bind(name, version.min(12), qh, ())),
+                "luneo_wm_v1" => st.wm = Some(registry.bind(name, version.min(13), qh, ())),
                 "zwp_virtual_keyboard_manager_v1" => st.vkbd_mgr = Some(registry.bind(name, 1, qh, ())),
                 "wl_output" if version >= 4 => {
                     let o: wl_output::WlOutput = registry.bind(name, 4, qh, ());
@@ -414,7 +418,8 @@ impl Dispatch<LuneoWmV1, ()> for State {
             E::Pointer { .. } => st.pointer = Some(line.replace("{\"event\":\"pointer\",", "{")),
             E::KeyCaptured { mods, keysym, code } => st.captured = Some((mods, keysym, code)),
             E::ClaimDone { pid, ok, .. } => st.claims_done.push((pid, ok != 0)),
-            E::TestSeat { .. } | E::KeyboardRouted { .. } => {}
+            E::KeyboardRouted { keyboard, ok, .. } => st.routed.push((keyboard, ok != 0)),
+            E::TestSeat { .. } => {}
         }
         if st.watch && !line.is_empty() {
             st.batch.push(line);
@@ -759,9 +764,10 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
                 return Err("luneo-wm offers luneo_wm_v1 < 11 (no test seats)".into());
             }
             let name = a(1).ok_or("missing output name")?.clone();
-            let (_, out, _, (w, h)) = st.wl_outputs.iter().find(|o| o.2 == name).cloned().ok_or(format!("no output {name}"))?;
             let flush = |q: &mut EventQueue<State>, st: &mut State| q.roundtrip(st).map_err(|e| e.to_string());
             if cmd == "vout-click" {
+                let (_, out, _, (w, h)) =
+                    st.wl_outputs.iter().find(|o| o.2 == name).cloned().ok_or(format!("no output {name}"))?;
                 let mgr = st.vptr_mgr.clone().ok_or("no virtual pointer")?;
                 let (x, y): (f64, f64) = (num(a(2))?, num(a(3))?);
                 let btn = if a(4).is_some_and(|b| b == "right") { BTN_LEFT + 1 } else { BTN_LEFT };
@@ -782,13 +788,28 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
                 let mgr = st.vkbd_mgr.clone().ok_or("no virtual keyboard")?;
                 let seat = st.seat.clone().ok_or("no seat")?;
                 let text = a(2).ok_or("missing text")?.clone();
+                // --anyway: type after a refused route too (its keys must go nowhere, A-16).
+                let anyway = args.iter().any(|x| x == "--anyway");
                 let (map, codes) = text_keymap(&text)?;
                 let kb = mgr.create_virtual_keyboard(&seat, &qh, ());
-                wm.route_virtual_keyboard(kb.id().protocol_id(), name.clone());
+                let id = kb.id().protocol_id();
+                wm.route_virtual_keyboard(id, name.clone());
                 let fd = keymap_fd(&map)?;
                 use std::os::fd::AsFd;
                 kb.keymap(1, fd.as_fd(), map.len() as u32 + 1);
                 flush(&mut queue, &mut st)?;
+                // v13 (A-16): type only after the route holds.
+                let ok = if wm.version() >= 13 {
+                    let ok = st.routed.iter().rev().find(|r| r.0 == id).map(|r| r.1).ok_or("no keyboard_routed")?;
+                    println!("{{\"event\":\"keyboard_routed\",\"keyboard\":{id},\"name\":{},\"ok\":{ok}}}", esc(&name));
+                    ok
+                } else {
+                    st.wl_outputs.iter().any(|o| o.2 == name)
+                };
+                if !ok && !anyway {
+                    kb.destroy();
+                    return Err(format!("route to {name} refused (see luneo-wm's log)"));
+                }
                 for c in text.chars() {
                     let code = codes[&c];
                     kb.key(now_ms(t0), code, 1);
