@@ -467,6 +467,8 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
             }
             R::CaptureNextKey => crate::keycap::start(wm, resource),
             R::CancelCapture => crate::keycap::cancel(wm, resource),
+            // v9 (A-12): not yet (the global offers v8).
+            R::SetZoom { .. } => {}
             R::Unbind { id } => {
                 if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {
                     c.binds.retain(|b| b.id != id);
@@ -537,6 +539,7 @@ mod tests {
             (w::REQ_FOCUS_WINDOW_QUIET_OPCODE, 25),
             (w::REQ_CAPTURE_NEXT_KEY_OPCODE, 26),
             (w::REQ_CANCEL_CAPTURE_OPCODE, 27),
+            (w::REQ_SET_ZOOM_OPCODE, 28),
         ];
         let evt = [
             (w::EVT_ISLAND_OPCODE, 0),
