@@ -37,6 +37,7 @@ mod session;
 mod split;
 mod state;
 mod toplevels;
+mod tseat;
 mod udev;
 mod vkbd;
 mod vptr;
@@ -139,7 +140,7 @@ fn run(socket_name: Option<String>, execs: Vec<String>, drm: bool, session: bool
     let socket = source.socket_name().to_string_lossy().into_owned();
     let handle = event_loop.handle();
     handle
-        .insert_source(source, |stream, _, wm| state::insert_client(&mut wm.dh, stream))
+        .insert_source(source, |stream, _, wm| state::insert_client(wm, stream))
         .map_err(|e| e.to_string())?;
     handle
         .insert_source(Generic::new(display, Interest::READ, Mode::Level), |_, display, wm| {

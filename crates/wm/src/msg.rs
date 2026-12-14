@@ -5,6 +5,9 @@ use std::time::{Duration, Instant};
 
 use wayland_client::protocol::{wl_output, wl_pointer, wl_registry, wl_seat};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop};
+use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
+    zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1, zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
+};
 use wayland_protocols_wlr::virtual_pointer::v1::client::{
     zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1, zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
 };
@@ -67,6 +70,11 @@ const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
                         with app_id A only if given; held until this client ends (kill it to
                         remove the output); --ready writes NAME to FILE once it exists (luneod's only, or any client in a debug
                         test guest with its virtual-output switch, scripts/wm-guest.sh)
+  vout-click NAME X Y [right]  a click on virtual output NAME (physical px) through its test seat
+  vout-type NAME TEXT   type TEXT into virtual output NAME's focused window (a newline is Return)
+                        (vout-*: a virtual pointer bound to the output and a virtual keyboard
+                        routed there, luneo_wm_v1 v11; luneod's only, or any client in a debug
+                        test guest with its virtual-output and keyboard switches)
   capture [--key 'SUPER + 1'] [--cancel MS]  wait for the next key combination (capture_next_key):
                         print it as JSON (keysym 0: none came in 10 s, or a lock); --key sends it
                         as `key` does, --cancel MS ends the capture after MS ms (luneod's only, or
@@ -101,6 +109,7 @@ struct Window {
 struct State {
     wm: Option<LuneoWmV1>,
     vptr_mgr: Option<ZwlrVirtualPointerManagerV1>,
+    vkbd_mgr: Option<ZwpVirtualKeyboardManagerV1>,
     seat: Option<wl_seat::WlSeat>,
     islands: Vec<Island>,
     windows: Vec<Window>,
@@ -122,8 +131,8 @@ struct State {
     pointer: Option<String>,
     /// key_captured (v8): mods, keysym, code.
     captured: Option<(u32, u32, u32)>,
-    /// wl_outputs (v4: with their name): registry name, proxy, output name.
-    wl_outputs: Vec<(u32, wl_output::WlOutput, String)>,
+    /// wl_outputs (v4: with their name): registry name, proxy, output name, current mode (px).
+    wl_outputs: Vec<(u32, wl_output::WlOutput, String, (i32, i32))>,
 }
 
 fn esc(s: &str) -> String {
@@ -220,10 +229,11 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
         }
         if let wl_registry::Event::Global { name, interface, version } = event {
             match interface.as_str() {
-                "luneo_wm_v1" => st.wm = Some(registry.bind(name, version.min(10), qh, ())),
+                "luneo_wm_v1" => st.wm = Some(registry.bind(name, version.min(11), qh, ())),
+                "zwp_virtual_keyboard_manager_v1" => st.vkbd_mgr = Some(registry.bind(name, 1, qh, ())),
                 "wl_output" if version >= 4 => {
                     let o: wl_output::WlOutput = registry.bind(name, 4, qh, ());
-                    st.wl_outputs.push((name, o, String::new()));
+                    st.wl_outputs.push((name, o, String::new(), (0, 0)));
                 }
                 "zwlr_virtual_pointer_manager_v1" => st.vptr_mgr = Some(registry.bind(name, version.min(2), qh, ())),
                 "wl_seat" if st.seat.is_none() => st.seat = Some(registry.bind(name, 1, qh, ())),
@@ -236,15 +246,22 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
 delegate_noop!(State: ignore wl_seat::WlSeat);
 impl Dispatch<wl_output::WlOutput, ()> for State {
     fn event(st: &mut State, o: &wl_output::WlOutput, event: wl_output::Event, _: &(), _: &Connection, _: &QueueHandle<State>) {
-        if let wl_output::Event::Name { name } = event
-            && let Some(e) = st.wl_outputs.iter_mut().find(|e| e.1 == *o)
-        {
-            e.2 = name;
+        let Some(e) = st.wl_outputs.iter_mut().find(|e| e.1 == *o) else { return };
+        match event {
+            wl_output::Event::Name { name } => e.2 = name,
+            wl_output::Event::Mode { flags: wayland_client::WEnum::Value(f), width, height, .. }
+                if f.contains(wl_output::Mode::Current) =>
+            {
+                e.3 = (width, height)
+            }
+            _ => {}
         }
     }
 }
 delegate_noop!(State: ZwlrVirtualPointerManagerV1);
 delegate_noop!(State: ZwlrVirtualPointerV1);
+delegate_noop!(State: ZwpVirtualKeyboardManagerV1);
+delegate_noop!(State: ZwpVirtualKeyboardV1);
 
 impl Dispatch<LuneoWmV1, ()> for State {
     fn event(st: &mut State, _: &LuneoWmV1, event: luneo_wm_v1::Event, _: &(), _: &Connection, _: &QueueHandle<State>) {
@@ -405,6 +422,45 @@ fn parse_keys(keys: &str) -> Option<(u32, u32, u32)> {
     }
     let sym = xkb::keysym_from_name(key, xkb::KEYSYM_CASE_INSENSITIVE);
     (sym.raw() != 0).then_some((mods, sym.raw(), 0))
+}
+
+/// A keymap with one key per distinct character of `text` (evdev codes from 1, like wtype), and
+/// the code of each character. A newline is Return.
+fn text_keymap(text: &str) -> Result<(String, std::collections::HashMap<char, u32>), String> {
+    use smithay::input::keyboard::xkb;
+    let (mut keycodes, mut symbols, mut codes) = (String::new(), String::new(), std::collections::HashMap::new());
+    for c in text.chars() {
+        if codes.contains_key(&c) {
+            continue;
+        }
+        let code = codes.len() as u32 + 1;
+        let sym = if c == '\n' { xkb::Keysym::Return } else { xkb::utf32_to_keysym(c as u32) };
+        let name = xkb::keysym_get_name(sym);
+        if sym.raw() == 0 || name.is_empty() {
+            return Err(format!("no keysym for {c:?}"));
+        }
+        keycodes.push_str(&format!("<K{}> = {};\n", code + 8, code + 8));
+        symbols.push_str(&format!("key <K{}> {{ [ {name} ] }};\n", code + 8));
+        codes.insert(c, code);
+    }
+    let map = format!(
+        "xkb_keymap {{\nxkb_keycodes \"t\" {{ minimum = 8; maximum = 255;\n{keycodes}}};\nxkb_types \"t\" {{ include \"complete\" }};\nxkb_compat \"t\" {{ include \"complete\" }};\nxkb_symbols \"t\" {{\n{symbols}}};\n}};\n"
+    );
+    Ok((map, codes))
+}
+
+/// The keymap in a memfd (NUL-terminated).
+fn keymap_fd(map: &str) -> Result<std::os::fd::OwnedFd, String> {
+    use std::io::Write;
+    use std::os::fd::FromRawFd;
+    // SAFETY: a fresh fd owned by the File below.
+    let fd = unsafe { libc::memfd_create(c"luneo-wm-keymap".as_ptr(), libc::MFD_CLOEXEC) };
+    if fd < 0 {
+        return Err("memfd_create failed".into());
+    }
+    let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
+    f.write_all(map.as_bytes()).and_then(|_| f.write_all(&[0])).map_err(|e| e.to_string())?;
+    Ok(f.into())
 }
 
 fn num<T: std::str::FromStr>(a: Option<&String>) -> Result<T, String> {
@@ -606,6 +662,51 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             // The output lasts while this client is connected: hold it until killed or luneo-wm ends.
             loop {
                 queue.blocking_dispatch(&mut st).map_err(|e| e.to_string())?;
+            }
+        }
+        "vout-click" | "vout-type" => {
+            if wm.version() < 11 {
+                return Err("luneo-wm offers luneo_wm_v1 < 11 (no test seats)".into());
+            }
+            let name = a(1).ok_or("missing output name")?.clone();
+            let (_, out, _, (w, h)) = st.wl_outputs.iter().find(|o| o.2 == name).cloned().ok_or(format!("no output {name}"))?;
+            let flush = |q: &mut EventQueue<State>, st: &mut State| q.roundtrip(st).map_err(|e| e.to_string());
+            if cmd == "vout-click" {
+                let mgr = st.vptr_mgr.clone().ok_or("no virtual pointer")?;
+                let (x, y): (f64, f64) = (num(a(2))?, num(a(3))?);
+                let btn = if a(4).is_some_and(|b| b == "right") { BTN_LEFT + 1 } else { BTN_LEFT };
+                let p = mgr.create_virtual_pointer_with_output(st.seat.as_ref(), Some(&out), &qh, ());
+                p.motion_absolute(now_ms(t0), x.max(0.0) as u32, y.max(0.0) as u32, w.max(1) as u32, h.max(1) as u32);
+                p.frame();
+                flush(&mut queue, &mut st)?;
+                std::thread::sleep(Duration::from_millis(20));
+                p.button(now_ms(t0), btn, wl_pointer::ButtonState::Pressed);
+                p.frame();
+                flush(&mut queue, &mut st)?;
+                std::thread::sleep(Duration::from_millis(30));
+                p.button(now_ms(t0), btn, wl_pointer::ButtonState::Released);
+                p.frame();
+                flush(&mut queue, &mut st)?;
+                p.destroy();
+            } else {
+                let mgr = st.vkbd_mgr.clone().ok_or("no virtual keyboard")?;
+                let seat = st.seat.clone().ok_or("no seat")?;
+                let text = a(2).ok_or("missing text")?.clone();
+                let (map, codes) = text_keymap(&text)?;
+                let kb = mgr.create_virtual_keyboard(&seat, &qh, ());
+                wm.route_virtual_keyboard(kb.id().protocol_id(), name.clone());
+                let fd = keymap_fd(&map)?;
+                use std::os::fd::AsFd;
+                kb.keymap(1, fd.as_fd(), map.len() as u32 + 1);
+                flush(&mut queue, &mut st)?;
+                for c in text.chars() {
+                    let code = codes[&c];
+                    kb.key(now_ms(t0), code, 1);
+                    kb.key(now_ms(t0), code, 0);
+                    flush(&mut queue, &mut st)?;
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                kb.destroy();
             }
         }
         "pointer" | "click" | "drag" | "scroll" | "rel" => {

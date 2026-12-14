@@ -9,6 +9,9 @@
 //!   with the same keymap (wtype run twice, luneod after a restart) was read with the seat's
 //!   keymap (code 1 → Escape). luneo-wm tracks which keymap each wl_keyboard holds instead
 //!   (`Ledger`), and gives the seat's keymap back before the next key of a real keyboard.
+//! - a board routed to a virtual output (luneo_wm_v1 route_virtual_keyboard, A-14) types into
+//!   that output's test seat (tseat.rs), also while locked; while that output is gone its keys
+//!   are dropped, never sent to the person's seat.
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -31,6 +34,8 @@ use crate::state::Wm;
 pub struct Vkbds {
     boards: HashMap<ObjectId, Board>,
     ledger: Ledger<WlKeyboard, ObjectId>,
+    /// Boards routed to a virtual output's test seat (A-14): the output's name.
+    routes: HashMap<ObjectId, String>,
 }
 
 /// One virtual keyboard: its keymap and its last modifiers (serialized for that keymap).
@@ -154,7 +159,14 @@ fn load_keymap(format: u32, fd: OwnedFd, size: u32) -> Option<(KeymapFile, u64)>
 /// it, with the board's modifiers after it (a new keymap resets the client's state). `true`: sent
 /// now. A keyboard whose keymap could not be sent is left out (its keys would be misread).
 fn focused_kbds(wm: &mut Wm, board: &ObjectId) -> Vec<(WlKeyboard, bool)> {
-    let keyboard = wm.seat.get_keyboard().expect("seat keyboard");
+    let keyboard = match wm.vkbd.routes.get(board) {
+        // A routed board's keys go to its output's test seat or nowhere (A-14).
+        Some(name) => match crate::tseat::keyboard(wm, name) {
+            Some(k) => k,
+            None => return Vec::new(),
+        },
+        None => wm.seat.get_keyboard().expect("seat keyboard"),
+    };
     let Some(client) = keyboard.current_focus().and_then(|s| s.client()) else { return Vec::new() };
     let kbds: Vec<WlKeyboard> = keyboard.client_keyboards(&client).collect();
     let Some(b) = wm.vkbd.boards.get(board) else { return Vec::new() };
@@ -240,6 +252,24 @@ pub fn focus_changed(wm: &mut Wm, client: Option<&Client>) {
     wm.vkbd.ledger.unsure(|k| k.client().is_some_and(|c| c.id() == id));
 }
 
+/// route_virtual_keyboard (luneo_wm_v1 v11, A-14): `client`'s virtual keyboard with protocol id
+/// `id` types into virtual output `name`'s test seat (empty: the person's seat again).
+pub fn route(wm: &mut Wm, client: &Client, id: u32, name: &str) {
+    let Ok(kb) = client.object_from_protocol_id::<ZwpVirtualKeyboardV1>(&wm.dh, id) else {
+        eprintln!("luneo-wm: route_virtual_keyboard: no virtual keyboard {id} of this client; ignored");
+        return;
+    };
+    if name.is_empty() {
+        wm.vkbd.routes.remove(&kb.id());
+        return;
+    }
+    if crate::tseat::keyboard(wm, name).is_none() {
+        eprintln!("luneo-wm: route_virtual_keyboard: no virtual output {name:?} with a test seat; ignored");
+        return;
+    }
+    wm.vkbd.routes.insert(kb.id(), name.to_string());
+}
+
 impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Wm>> for Wm {
     fn request(
         wm: &mut Wm,
@@ -251,10 +281,10 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Wm>> for Wm {
         _init: &mut DataInit<'_, Wm>,
     ) {
         use zwp_virtual_keyboard_v1::Request as R;
-        if crate::lock::drops_virtual_input(wm) && dropped_while_locked(&request) {
+        let id = resource.id();
+        if crate::lock::drops_virtual_input(wm) && dropped_while_locked(&request) && !wm.vkbd.routes.contains_key(&id) {
             return;
         }
-        let id = resource.id();
         match request {
             R::Keymap { size: 0, .. } => {
                 // Ignored like an invalid keymap (read_keymap refuses it too), with the sender's pid:
@@ -299,6 +329,7 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Wm>> for Wm {
     fn destroyed(wm: &mut Wm, _client: ClientId, resource: &ZwpVirtualKeyboardV1, _data: &VirtualKeyboardUserData<Wm>) {
         let id = resource.id();
         wm.vkbd.boards.remove(&id);
+        wm.vkbd.routes.remove(&id);
         let kbds = wm.vkbd.ledger.take_back_board(&id);
         seat_keymap_to(wm, kbds);
     }

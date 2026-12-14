@@ -47,7 +47,7 @@ use smithay::wayland::viewporter::ViewporterState;
 use smithay::wayland::virtual_keyboard::VirtualKeyboardManagerState;
 use smithay::{
     delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_fractional_scale, delegate_layer_shell,
-    delegate_output, delegate_primary_selection, delegate_seat, delegate_shm, delegate_viewporter,
+    delegate_output, delegate_primary_selection, delegate_shm, delegate_viewporter,
     delegate_xdg_decoration, delegate_xdg_shell,
 };
 
@@ -57,6 +57,9 @@ use crate::backend::Backend;
 #[derive(Default)]
 pub struct ClientState {
     pub compositor_state: CompositorClientState,
+    /// The virtual output whose claim covered this client's process when it connected (A-14):
+    /// it sees only that output's test seat (tseat::can_view).
+    pub vout: std::sync::OnceLock<String>,
 }
 
 impl ClientData for ClientState {
@@ -415,6 +418,8 @@ impl CompositorHandler for Wm {
         while let Some(parent) = get_parent(&root) {
             root = parent;
         }
+        // A popup's window (A-14: popups of a virtual output's windows).
+        let root = crate::vout::tree_root(self, &root);
         if !is_sync_subsurface(surface) {
             // Minimized windows commit too (A-10): `wins`, not the space.
             if let Some(w) = self.wins.iter().find(|w| w.window.toplevel().is_some_and(|t| *t.wl_surface() == root)) {
@@ -701,6 +706,11 @@ impl XdgShellHandler for Wm {
         self.unconstrain_popup(&surface);
         let minimized = self.popup_of_minimized(&surface);
         let _ = self.popups.track_popup(PopupKind::Xdg(surface.clone()));
+        // A popup of a virtual output's window is on that output (A-14).
+        if let Some(output) = crate::vout::output_of_surface(self, surface.wl_surface()) {
+            output.enter(surface.wl_surface());
+            self.send_scale(surface.wl_surface());
+        }
         if minimized {
             // A menu of a window nobody sees: dismissed at once (A-10).
             surface.send_popup_done();
@@ -833,7 +843,8 @@ impl Wm {
     /// and pointer, so they are dismissed like a minimized window's.
     fn popup_of_minimized(&self, popup: &PopupSurface) -> bool {
         let Ok(root) = find_popup_root_surface(&PopupKind::Xdg(popup.clone())) else { return false };
-        self.wins.iter().any(|w| w.minimized && w.surface().as_ref() == Some(&root)) || crate::vout::owns(self, &root)
+        // A virtual output's windows keep their popups (A-14), its orphans don't.
+        self.wins.iter().any(|w| w.minimized && w.surface().as_ref() == Some(&root)) || crate::vout::orphaned(self, &root)
     }
 
     /// A client's move/resize request names the press of a button still held on its window (a
@@ -879,6 +890,14 @@ impl Wm {
     /// Keeps a popup inside the output (flipped/slid by its positioner rules).
     fn unconstrain_popup(&self, popup: &PopupSurface) {
         let Ok(root) = find_popup_root_surface(&PopupKind::Xdg(popup.clone())) else { return };
+        // A virtual output's window (A-14): its geometry starts at the output's top-left.
+        if let Some(output) = crate::vout::output_of_surface(self, &root) {
+            let (w, h) = crate::screens::size_of(&output);
+            let mut target = Rectangle::<i32, Logical>::from_size((w, h).into());
+            target.loc -= get_popup_toplevel_coords(&PopupKind::Xdg(popup.clone()));
+            popup.with_pending_state(|s| s.geometry = s.positioner.get_unconstrained_geometry(target));
+            return;
+        }
         let Some(window) = self.window_for_surface(&root) else {
             // A layer surface's popup: constrain to the output the layer sits on.
             let Some(output) = crate::screens::layer_output(self, &root) else { return };
@@ -1023,10 +1042,17 @@ impl SeatHandler for Wm {
         crate::vkbd::focus_changed(self, client.as_ref());
         set_data_device_focus(&self.dh, seat, client.clone());
         set_primary_focus(&self.dh, seat, client);
-        crate::constraints::focus_changed(self, focused);
+        // Constraints and inhibitors follow the person's keyboard only (A-14).
+        if !crate::tseat::is_test(self, seat) {
+            crate::constraints::focus_changed(self, focused);
+        }
     }
 
-    fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
+    fn cursor_image(&mut self, seat: &Seat<Self>, image: CursorImageStatus) {
+        // A test seat's cursor is drawn nowhere (A-14).
+        if crate::tseat::is_test(self, seat) {
+            return;
+        }
         if !crate::lock::cursor_allowed(self, &image) {
             return;
         }
@@ -1103,7 +1129,39 @@ smithay::delegate_xdg_dialog!(Wm);
 delegate_layer_shell!(Wm);
 delegate_shm!(Wm);
 delegate_dmabuf!(Wm);
-delegate_seat!(Wm);
+// delegate_seat! without its GlobalDispatch: who sees which seat (A-14, tseat::can_view).
+use smithay::reexports::wayland_server::{DataInit, GlobalDispatch, New};
+
+impl GlobalDispatch<wl_seat::WlSeat, smithay::wayland::seat::SeatGlobalData<Wm>> for Wm {
+    fn bind(
+        wm: &mut Wm,
+        dh: &DisplayHandle,
+        client: &Client,
+        resource: New<wl_seat::WlSeat>,
+        data: &smithay::wayland::seat::SeatGlobalData<Wm>,
+        init: &mut DataInit<'_, Wm>,
+    ) {
+        <SeatState<Wm> as GlobalDispatch<wl_seat::WlSeat, smithay::wayland::seat::SeatGlobalData<Wm>, Wm>>::bind(
+            wm, dh, client, resource, data, init,
+        )
+    }
+
+    fn can_view(client: Client, data: &smithay::wayland::seat::SeatGlobalData<Wm>) -> bool {
+        crate::tseat::can_view(&client, data)
+    }
+}
+smithay::reexports::wayland_server::delegate_dispatch!(Wm: [
+    wl_seat::WlSeat: smithay::wayland::seat::SeatUserData<Wm>
+] => SeatState<Wm>);
+smithay::reexports::wayland_server::delegate_dispatch!(Wm: [
+    smithay::reexports::wayland_server::protocol::wl_pointer::WlPointer: smithay::wayland::seat::PointerUserData<Wm>
+] => SeatState<Wm>);
+smithay::reexports::wayland_server::delegate_dispatch!(Wm: [
+    smithay::reexports::wayland_server::protocol::wl_keyboard::WlKeyboard: smithay::wayland::seat::KeyboardUserData<Wm>
+] => SeatState<Wm>);
+smithay::reexports::wayland_server::delegate_dispatch!(Wm: [
+    smithay::reexports::wayland_server::protocol::wl_touch::WlTouch: smithay::wayland::seat::TouchUserData<Wm>
+] => SeatState<Wm>);
 delegate_data_device!(Wm);
 delegate_primary_selection!(Wm);
 delegate_output!(Wm);
@@ -1141,9 +1199,17 @@ pub fn unblock_signals(cmd: &mut std::process::Command) {
     }
 }
 
-/// Inserts a freshly accepted client.
-pub fn insert_client(dh: &mut DisplayHandle, stream: std::os::unix::net::UnixStream) {
-    if let Err(e) = dh.insert_client(stream, Arc::new(ClientState::default())) {
-        eprintln!("luneo-wm: client refused: {e}");
+/// Inserts a freshly accepted client (tagged with the virtual output that claims its process).
+pub fn insert_client(wm: &mut Wm, stream: std::os::unix::net::UnixStream) {
+    let data = Arc::new(ClientState::default());
+    match wm.dh.insert_client(stream, data.clone()) {
+        Ok(client) => {
+            let pid = client.get_credentials(&wm.dh).map(|c| c.pid).unwrap_or(0);
+            if let Some(name) = crate::vout::claimed_by(wm, pid) {
+                eprintln!("luneo-wm: client of process {pid} sees only the test seat of {name}");
+                let _ = data.vout.set(name);
+            }
+        }
+        Err(e) => eprintln!("luneo-wm: client refused: {e}"),
     }
 }

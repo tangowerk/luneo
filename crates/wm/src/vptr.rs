@@ -1,6 +1,9 @@
 //! zwlr_virtual_pointer_v1: pointer input from clients (luneod's MCP mouse, `luneo-wm msg click`,
 //! tests). It takes the same way as the real pointer, map and bindings included. luneod only
 //! (the virtual keyboard's filter, `LUNEO_WM_VKBD_ANY=1` opens both); dropped while locked (W6).
+//! A pointer created with a virtual output's wl_output moves that output's test seat instead
+//! (A-14, tseat.rs): never the person's pointer, not their activity, also while locked (nothing
+//! of the person's is reachable there).
 
 use smithay::backend::input::{Axis, AxisSource, ButtonState};
 use smithay::input::pointer::AxisFrame;
@@ -74,6 +77,15 @@ fn axis_of(a: WEnum<wl_pointer::Axis>) -> Axis {
     }
 }
 
+fn source_of(s: WEnum<wl_pointer::AxisSource>) -> AxisSource {
+    match s {
+        WEnum::Value(wl_pointer::AxisSource::Finger) => AxisSource::Finger,
+        WEnum::Value(wl_pointer::AxisSource::Continuous) => AxisSource::Continuous,
+        WEnum::Value(wl_pointer::AxisSource::WheelTilt) => AxisSource::WheelTilt,
+        _ => AxisSource::Wheel,
+    }
+}
+
 impl Dispatch<ZwlrVirtualPointerV1, Vptr> for Wm {
     fn request(
         wm: &mut Wm,
@@ -90,6 +102,38 @@ impl Dispatch<ZwlrVirtualPointerV1, Vptr> for Wm {
             let cur = g.take().unwrap_or_else(|| AxisFrame::new(time));
             *g = Some(f(cur));
         };
+        if let Some(o) = data.output.as_ref().filter(|o| crate::tseat::is_vout(wm, o)) {
+            let o = o.clone();
+            match request {
+                R::Motion { time, dx, dy } => crate::tseat::motion_by(wm, &o, dx, dy, time),
+                R::MotionAbsolute { time, x, y, x_extent, y_extent } => {
+                    let fx = x as f64 / x_extent.max(1) as f64;
+                    let fy = y as f64 / y_extent.max(1) as f64;
+                    crate::tseat::motion_to(wm, &o, fx, fy, time);
+                }
+                R::Button { time, button, state } => {
+                    let state = match state {
+                        WEnum::Value(wl_pointer::ButtonState::Pressed) => ButtonState::Pressed,
+                        _ => ButtonState::Released,
+                    };
+                    crate::tseat::button(wm, &o, button, state, time);
+                }
+                R::Axis { time, axis, value } => with_frame(time, &mut |f| f.value(axis_of(axis), value)),
+                R::AxisSource { axis_source } => with_frame(0, &mut |f| f.source(source_of(axis_source))),
+                R::AxisStop { time, axis } => with_frame(time, &mut |f| f.stop(axis_of(axis))),
+                R::AxisDiscrete { time, axis, value, discrete } => {
+                    with_frame(time, &mut |f| f.value(axis_of(axis), value).v120(axis_of(axis), discrete * 120))
+                }
+                R::Frame => {
+                    let frame = data.frame.lock().unwrap().take();
+                    if let Some(f) = frame {
+                        crate::tseat::axis(wm, &o, f);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
         // Nothing synthetic reaches the lock screen (no wake, no idle reset either).
         if !matches!(request, R::Destroy) && crate::lock::drops_virtual_input(wm) {
             return;
@@ -125,13 +169,7 @@ impl Dispatch<ZwlrVirtualPointerV1, Vptr> for Wm {
                 with_frame(time, &mut |f| f.value(axis_of(axis), value));
             }
             R::AxisSource { axis_source } => {
-                let src = match axis_source {
-                    WEnum::Value(wl_pointer::AxisSource::Finger) => AxisSource::Finger,
-                    WEnum::Value(wl_pointer::AxisSource::Continuous) => AxisSource::Continuous,
-                    WEnum::Value(wl_pointer::AxisSource::WheelTilt) => AxisSource::WheelTilt,
-                    _ => AxisSource::Wheel,
-                };
-                with_frame(0, &mut |f| f.source(src));
+                with_frame(0, &mut |f| f.source(source_of(axis_source)));
             }
             R::AxisStop { time, axis } => {
                 with_frame(time, &mut |f| f.stop(axis_of(axis)));

@@ -10,10 +10,12 @@
 //!   descendants give windows to a virtual output, matching its app_id (empty: any). app_id alone
 //!   never moves a window: the person's own kitty would otherwise vanish there. X windows (all from
 //!   xwayland-satellite) are never taken.
-//! - Such a toplevel leaves `Wm::wins` at its first commit and lives here: maximized to the output's size, never focused, in no window event, not in the
-//!   space. Commits of its surfaces queue one frame tick (`FRAME` later): frame callbacks, then
-//!   pending captures; they never repaint the real outputs. Nothing runs while nothing draws.
-//!   Its popups are dismissed (new and grabs): they could take the person's keyboard and pointer.
+//! - Such a toplevel leaves `Wm::wins` at its first commit and lives here: maximized to the
+//!   output's size, never focused by the person's seat, in no window event, not in the space.
+//!   Commits of its surfaces (popups too) queue one frame tick (`FRAME` later): frame callbacks,
+//!   then pending captures; they never repaint the real outputs. Nothing runs while nothing draws.
+//! - Input (A-14, tseat.rs): each virtual output has a test seat of its own; its claimed clients
+//!   see only that seat, so their popups and grabs stay on it. An orphan's popups are dismissed.
 //! - Nothing is rendered except for screen capture (capture.rs asks `elements`).
 //! - Removed (request, its client gone): its windows are asked to close and wait in `orphans`
 //!   until they do, never drawn anywhere: a test window can't land on the person's screen. Its
@@ -60,6 +62,10 @@ pub struct VOut {
     /// Claimed processes: pid and start time (/proc stat field 22).
     claims: Vec<(i32, u64)>,
     pub windows: Vec<Window>,
+    /// Its test seat (A-14, tseat.rs; None when seat names can't be read).
+    pub seat: Option<smithay::input::Seat<Wm>>,
+    /// Where its test pointer is (output-local logical px).
+    pub pointer: Point<f64, Logical>,
 }
 
 #[derive(Default)]
@@ -69,6 +75,8 @@ pub struct VOuts {
     orphans: Vec<Window>,
     /// A frame tick is queued.
     tick: bool,
+    /// Whether test seats can be told apart (tseat::names_readable, checked once).
+    seats_ok: Option<bool>,
 }
 
 /// Whether a create_virtual_output with these values may go ahead (`taken`: an output of that
@@ -77,8 +85,9 @@ pub fn check(name: &str, width: i32, height: i32, count: usize, taken: bool) -> 
     if !name.starts_with(PREFIX) || name.len() == PREFIX.len() || name.len() > 64 {
         return Err(format!("name {name:?} must start with {PREFIX} (at most 64 bytes)"));
     }
-    if name.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err(format!("name {name:?} has blanks or control characters"));
+    // Also the test seat's name (tseat.rs reads it from Debug text: no quotes or escapes).
+    if !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
+        return Err(format!("name {name:?}: only ASCII letters, digits and - _ ."));
     }
     if !(64..=8192).contains(&width) || !(64..=8192).contains(&height) {
         return Err(format!("size {width}x{height} out of 64..8192"));
@@ -115,6 +124,13 @@ pub fn create(wm: &mut Wm, owner: ObjectId, name: &str, width: i32, height: i32,
     output.change_current_state(Some(mode), Some(Transform::Normal), Some(Scale::Fractional(scale)), None);
     output.set_preferred(mode);
     let global = Some(output.create_global::<Wm>(&wm.dh));
+    let seats_ok = *wm.vouts.seats_ok.get_or_insert_with(|| crate::tseat::names_readable(&wm.seat));
+    let seat = seats_ok.then(|| {
+        let mut seat = wm.seat_state.new_wl_seat(&wm.dh, name);
+        crate::input::add_keyboard(&mut seat, &wm.conf.cur.input);
+        seat.add_pointer();
+        seat
+    });
     eprintln!("luneo-wm: virtual output {name} {width}x{height} at scale {scale} (windows: app_id {app_id:?})");
     wm.vouts.outs.push(VOut {
         output,
@@ -123,6 +139,8 @@ pub fn create(wm: &mut Wm, owner: ObjectId, name: &str, width: i32, height: i32,
         app_id: app_id.to_string(),
         claims: Vec::new(),
         windows: Vec::new(),
+        seat,
+        pointer: Point::default(),
     });
     crate::screens::advertise(wm);
 }
@@ -185,6 +203,16 @@ pub fn descends(pid: i32, claims: &[(i32, u64)], stat: impl Fn(i32) -> Option<(i
     false
 }
 
+/// The virtual output (with a test seat) that claims a new client's process, if any: the client
+/// then sees only that output's seat (tseat::can_view).
+pub fn claimed_by(wm: &Wm, pid: i32) -> Option<String> {
+    if pid <= 0 || wm.vouts.outs.iter().all(|v| v.claims.is_empty()) {
+        return None;
+    }
+    let v = wm.vouts.outs.iter().find(|v| v.seat.is_some() && descends(pid, &v.claims, proc_stat))?;
+    Some(v.output.name())
+}
+
 /// The client (its luneo_wm_v1) went away: its virtual outputs go with it.
 pub fn client_gone(wm: &mut Wm, owner: &ObjectId) {
     while let Some(i) = wm.vouts.outs.iter().position(|v| v.owner == *owner) {
@@ -202,8 +230,13 @@ fn drop_at(wm: &mut Wm, i: usize) {
         }
         wm.vouts.orphans.push(w);
     }
-    if let Some(g) = v.global.take() {
-        // Disabled now, destroyed a little later: clients bound to it see it go first.
+    let seat_global = v.seat.as_ref().and_then(|s| s.global());
+    if let Some(seat) = v.seat.take() {
+        crate::tseat::release(wm, &seat);
+    }
+    // Disabled now, destroyed a little later: clients bound to them see them go first. (The
+    // seat itself stays in Smithay's SeatState, which can't remove one: a few hundred bytes.)
+    for g in v.global.take().into_iter().chain(seat_global) {
         wm.dh.disable_global::<Wm>(g.clone());
         let dh = wm.dh.clone();
         let _ = wm.handle.insert_source(Timer::from_duration(GLOBAL_GRACE), move |_, _, _| {
@@ -256,16 +289,31 @@ pub fn claim(wm: &mut Wm, window: &Window) -> bool {
     output.enter(toplevel.wl_surface());
     wm.vouts.outs[i].windows.push(win.window);
     wm.send_scale(toplevel.wl_surface());
+    crate::tseat::refocus(wm, i);
     true
 }
 
-/// The virtual output a window surface lives on.
+/// The virtual output a window surface (or a popup of one) lives on.
 pub fn output_of_surface(wm: &Wm, surface: &WlSurface) -> Option<Output> {
+    let root = tree_root(wm, surface);
     wm.vouts
         .outs
         .iter()
-        .find(|v| v.windows.iter().any(|w| w.toplevel().is_some_and(|t| t.wl_surface() == surface)))
+        .find(|v| v.windows.iter().any(|w| w.toplevel().is_some_and(|t| *t.wl_surface() == root)))
         .map(|v| v.output.clone())
+}
+
+/// A popup's toplevel surface (through nested popups); any other surface itself.
+pub fn tree_root(wm: &Wm, surface: &WlSurface) -> WlSurface {
+    wm.popups
+        .find_popup(surface)
+        .and_then(|p| smithay::desktop::find_popup_root_surface(&p).ok())
+        .unwrap_or_else(|| surface.clone())
+}
+
+/// Whether a root surface is an orphan (a window of a removed virtual output).
+pub fn orphaned(wm: &Wm, root: &WlSurface) -> bool {
+    wm.vouts.orphans.iter().any(|w| w.toplevel().is_some_and(|t| t.wl_surface() == root))
 }
 
 /// A commit of a root surface that isn't in `wins`: one of ours gets `on_commit` and a frame
@@ -289,9 +337,10 @@ pub fn owns(wm: &Wm, root: &WlSurface) -> bool {
 /// A toplevel went away: true when it was one of ours (or an orphan).
 pub fn destroyed(wm: &mut Wm, surface: &smithay::wayland::shell::xdg::ToplevelSurface) -> bool {
     let is = |w: &Window| w.toplevel() == Some(surface);
-    for v in &mut wm.vouts.outs {
-        if let Some(p) = v.windows.iter().position(is) {
-            v.windows.remove(p);
+    for i in 0..wm.vouts.outs.len() {
+        if let Some(p) = wm.vouts.outs[i].windows.iter().position(is) {
+            wm.vouts.outs[i].windows.remove(p);
+            crate::tseat::refocus(wm, i);
             return true;
         }
     }

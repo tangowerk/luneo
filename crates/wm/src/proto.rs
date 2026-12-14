@@ -83,7 +83,7 @@ impl Proto {
         D: GlobalDispatch<LuneoWmV1, ()> + Dispatch<LuneoWmV1, ()> + 'static,
     {
         // Open to every client for now (tests use luneo-wm msg); limited to luneod with W5.
-        Proto { global: dh.create_global::<D, LuneoWmV1, ()>(10, ()), clients: Vec::new(), scheduled: false }
+        Proto { global: dh.create_global::<D, LuneoWmV1, ()>(11, ()), clients: Vec::new(), scheduled: false }
     }
 }
 
@@ -492,8 +492,14 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
             }
             R::RemoveVirtualOutput { name } => crate::vout::remove(wm, &resource.id(), &name),
             R::ClaimProcess { name, pid } => crate::vout::claim_process(wm, &resource.id(), &name, pid),
-            // v11 (A-14): not offered yet (the global stays v10).
-            R::RouteVirtualKeyboard { .. } => {}
+            // v11 (A-14): luneod's only (MCP input on test monitors), any client in a debug test guest.
+            R::RouteVirtualKeyboard { keyboard, name } => {
+                if wm.proto.clients.iter().any(|c| c.res == *resource && c.luneod) || crate::privileged::vout_any() {
+                    crate::vkbd::route(wm, _client, keyboard, &name);
+                } else {
+                    eprintln!("luneo-wm: route_virtual_keyboard from a client that isn't luneod: ignored");
+                }
+            }
             R::Unbind { id } => {
                 if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {
                     c.binds.retain(|b| b.id != id);

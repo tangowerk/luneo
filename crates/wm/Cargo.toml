@@ -19,6 +19,7 @@ wayland-scanner = "0.31"
 wayland-backend = "0.3"
 wayland-client.workspace = true
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
 luneo-wmconf = { path = "../wmconf" }
 inotify.workspace = true
 # X11 pids of xwayland-satellite windows (A-11, xpid.rs): pure Rust connection, XRes.
