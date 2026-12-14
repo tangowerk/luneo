@@ -188,11 +188,19 @@ pub fn open_windows(app: &App) -> HashSet<String> {
     clients(app).into_iter().map(|c| c.address).collect()
 }
 
+/// luneo-wm: the output whose camera shows the window's middle; None while the cameras may be
+/// flying (they are stale then) or when no camera shows it.
+fn wm_monitor(st: &crate::wmc::State, c: &Client) -> Option<String> {
+    if crate::wmc::flying(st) {
+        return None;
+    }
+    crate::wmc::output_at(st, c.at.0 + c.size.0 / 2, c.at.1 + c.size.1 / 2)
+}
+
 /// One line about a window (address, class, title, workspace, monitor, pid, geometry).
 pub fn describe(app: &App, c: &Client) -> String {
     let mon = if crate::wmc::on(app) {
-        // luneo-wm: the output whose camera shows the window's middle (none: off every view).
-        crate::wmc::output_at(&app.core.wm, c.at.0 + c.size.0 / 2, c.at.1 + c.size.1 / 2)
+        wm_monitor(&app.core.wm, c)
     } else {
         app.core.hypr.as_ref().and_then(|h| h.model.monitors.iter().find(|m| m.id == c.monitor).map(|m| m.name.clone()))
     }
@@ -622,7 +630,10 @@ fn place_on(app: &mut App, c: Client, ws: &str) -> Client {
         wm.move_window(id, name.clone());
         eprintln!("luneod: exec: window {} moved to island {name}", c.address);
         let id = st.islands.iter().find(|i| i.name == name).map_or(0, |i| i.id as i64);
-        return Client { workspace: crate::hypr::WsRef { id, name }, ..c };
+        // The move is asynchronous (the island changes with luneo-wm's events): take the window
+        // as luneod knows it now (position) and name the island it is going to.
+        let fresh = crate::wmc::clients(app).into_iter().find(|x| x.address == c.address).unwrap_or(c);
+        return Client { workspace: crate::hypr::WsRef { id, name }, ..fresh };
     }
     let Some(h) = app.core.hypr.as_ref() else { return c };
     let target = crate::hypr::lua_str(ws);
@@ -731,5 +742,39 @@ mod tests {
         assert!(descends(me, me));
         assert!(descends(me, parent));
         assert!(!descends(parent, me));
+    }
+
+    fn client_at(at: (i64, i64), size: (i64, i64)) -> Client {
+        Client {
+            address: "0x1".into(),
+            class: String::new(),
+            title: String::new(),
+            workspace: crate::hypr::WsRef { id: 1, name: "1".into() },
+            mapped: true,
+            focus_history: 0,
+            pid: 1,
+            at,
+            size,
+            floating: false,
+            pinned: false,
+            hidden: false,
+            fullscreen: 0,
+            monitor: 0,
+            stable_id: String::new(),
+        }
+    }
+
+    #[test]
+    fn monitor_is_unknown_while_the_camera_flies() {
+        let mut st = crate::wmc::State::default();
+        st.cameras.push(("DP-1".into(), 0, 0, 1600, 900));
+        let c = client_at((100, 100), (400, 300));
+        assert_eq!(wm_monitor(&st, &c).as_deref(), Some("DP-1"));
+        st.fly_until = Some(Instant::now() + Duration::from_secs(1));
+        assert_eq!(wm_monitor(&st, &c), None);
+        st.fly_until = Some(Instant::now() - Duration::from_millis(1));
+        assert_eq!(wm_monitor(&st, &c).as_deref(), Some("DP-1"));
+        let off = client_at((5000, 100), (400, 300));
+        assert_eq!(wm_monitor(&st, &off), None);
     }
 }
