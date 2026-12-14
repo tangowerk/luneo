@@ -141,6 +141,9 @@ start)
     # generated luneo.lua replaces the seed's monitor rule, so the size goes in here too.
     if [ ! -f "$G/cfg/luneo.toml" ] || grep -q '^# guest.sh default' "$G/cfg/luneo.toml"; then
         printf '# guest.sh default\n[theme]\napps = false\n\n[idle]\nenabled = false\n\n[hypr.input]\nkb_layout = "%s"\n\n[[hypr.monitor]]\noutput = "WAYLAND-1"\nmode = "%s"\nposition = "auto"\nscale = 1\n' "$layout" "$size" > "$G/cfg/luneo.toml"
+        # The fresh default has no luneo-wm sections: the W8 migration's backup from the last
+        # start would close its gate and doctor would say "luneo-wm settings missing".
+        rm -f "$G/cfg/luneo.toml.pre-w8"
     fi
     if [ ! -f "$G/hypr/hyprland.lua" ]; then
         cat > "$G/hypr/hyprland.lua" <<EOF
