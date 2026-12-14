@@ -59,6 +59,10 @@ pub struct Config {
     /// ~/.config/hypr/luneo.lua by `hyprconf`.
     #[schemars(with = "serde_json::Map<String, Json>")]
     pub hypr: toml::Table,
+    /// Key binds (`[[bind]]`, W9-0): the user's deviations from luneo's defaults
+    /// (assets/binds.toml); an entry on the same keys replaces luneo's, `unbind = true` removes it.
+    #[schemars(with = "Vec<serde_json::Map<String, Json>>")]
+    pub bind: Vec<toml::Table>,
     /// luneo-wm's own sections (W8, crates/wmconf): luneo-wm reads them itself, luneod checks and
     /// writes them (migration from `[hypr]`, Setup).
     pub output: Vec<luneo_wmconf::Output>,
@@ -75,6 +79,8 @@ pub const STARTS_PROGRAMS: &[&str] = &[
     // Free-form Hyprland config, generated into Lua: exec/autostart, env, binds (the exec
     // dispatcher), workspace rules (`on_created_empty`), plugins, permissions …
     "hypr",
+    // Key binds: `exec` runs a shell command, `luneo` a luneo command.
+    "bind",
     // `reload`: a shell command run after the template is rendered.
     "template",
     // The program luneo runs for shells and terminal apps.
@@ -94,6 +100,77 @@ pub const MONITOR_RULE_FIELDS: &[&str] = &[
 
 /// The keys `keyboard.layout` writes (under `[hypr.input]` or luneo-wm's `[input]`): XKB names only.
 pub const KEYBOARD_LAYOUT_KEYS: &[&str] = &["kb_layout", "kb_variant", "kb_options"];
+
+const NO_WORKSPACES: &str = "workspaces per monitor don't exist in the luneo session; each output shows its own island";
+
+/// Settings the luneo session (luneo-wm) doesn't use (W9, docs/w9-inventory.md 3.2): dotted path and
+/// what `luneo doctor` says when the file sets one while luneod runs on luneo-wm. Hyprland still
+/// reads them until the cut; W9-1 then removes their fields and moves the paths to [`RETIRED`].
+pub const WM_IGNORES: &[(&str, &str)] = &[
+    ("desktop.workspace_mode", NO_WORKSPACES),
+    ("desktop.monitor_workspaces", NO_WORKSPACES),
+    ("desktop.workspaces", NO_WORKSPACES),
+    ("desktop.island_flights", "flights are built into luneo-wm"),
+    ("desktop.islands", "islands are always on in the luneo session"),
+    ("desktop.lid_alone", "luneo-wm leaves the lid to logind when no other monitor is connected (HandleLidSwitch= in logind.conf)"),
+];
+
+/// Keys this luneod no longer has: accepted and ignored for one version (the file still parses),
+/// listed by `luneo doctor`. W9-1 adds the paths whose fields it removes; W9-2 empties the list.
+pub const RETIRED: &[&str] = &[];
+
+/// Whether the TOML table `t` has the dotted `path`.
+fn has_path(t: &toml::Table, path: &str) -> bool {
+    let mut cur = t;
+    let mut parts = path.split('.').peekable();
+    while let Some(p) = parts.next() {
+        match (cur.get(p), parts.peek()) {
+            (Some(_), None) => return true,
+            (Some(toml::Value::Table(n)), Some(_)) => cur = n,
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// The file's settings that do nothing here: retired keys always, [`WM_IGNORES`] when `on_wm`
+/// (`desktop.islands` only when it is turned off). (key, why) for doctor.
+pub fn dead_keys(text: &str, on_wm: bool) -> Vec<(String, String)> {
+    let Ok(t) = toml::from_str::<toml::Table>(text) else { return Vec::new() };
+    let mut out: Vec<(String, String)> =
+        RETIRED.iter().filter(|p| has_path(&t, p)).map(|p| (p.to_string(), "no longer used; you can delete it".to_string())).collect();
+    if on_wm {
+        let islands_on = t.get("desktop").and_then(|d| d.get("islands")).and_then(toml::Value::as_bool) != Some(false);
+        out.extend(
+            WM_IGNORES
+                .iter()
+                .filter(|(p, _)| has_path(&t, p) && !(*p == "desktop.islands" && islands_on))
+                .map(|(p, why)| (p.to_string(), why.to_string())),
+        );
+    }
+    out
+}
+
+/// `text` without the `retired` keys it has (comments and order of the rest kept); None: it has none.
+fn strip_retired(text: &str, retired: &[&str]) -> Option<String> {
+    let t: toml::Table = toml::from_str(text).ok()?;
+    let found: Vec<&str> = retired.iter().copied().filter(|p| has_path(&t, p)).collect();
+    if found.is_empty() {
+        return None;
+    }
+    let mut doc: DocumentMut = text.parse().ok()?;
+    for p in found {
+        let (parent, key) = p.rsplit_once('.').map_or(("", p), |(a, b)| (a, b));
+        let mut cur: Option<&mut dyn toml_edit::TableLike> = Some(doc.as_table_mut());
+        for part in parent.split('.').filter(|s| !s.is_empty()) {
+            cur = cur.and_then(|c| c.get_mut(part)).and_then(Item::as_table_like_mut);
+        }
+        if let Some(c) = cur {
+            c.remove(key);
+        }
+    }
+    Some(doc.to_string())
+}
 
 /// `monitor.rules` params whose rules hold only [`MONITOR_RULE_FIELDS`] (null rules remove).
 pub fn monitor_rules_reviewed(params: &Json) -> bool {
@@ -984,6 +1061,13 @@ impl Config {
     }
 
     pub fn parse(text: &str) -> Result<Config, String> {
+        Self::parse_with(text, RETIRED)
+    }
+
+    fn parse_with(text: &str, retired: &[&str]) -> Result<Config, String> {
+        // Retired keys are accepted and ignored (dead_keys lists them).
+        let stripped = strip_retired(text, retired);
+        let text = stripped.as_deref().unwrap_or(text);
         let mut cfg: Config = toml::from_str(text).map_err(|e| e.to_string().trim().to_string())?;
         cfg.idle.hibernate_set = hibernate_written(text);
         cfg.wm().validate().map_err(|e| e.0.trim_start_matches("luneo.toml: ").to_string())?;
@@ -1557,34 +1641,44 @@ pub fn set_keyed(text: &str, list: &str, field: &str, changes: &[(String, Option
     Ok((doc.to_string(), olds))
 }
 
-/// Replaces the user's `[[hypr.bind]]` entries on each key combination (compared normalised, so
+/// Replaces the user's `[[bind]]` entries on each key combination (compared normalised, so
 /// "super + w" is "SUPER + W"): Some(list) writes those entries where the first old one was (or at
-/// the end), None removes them. Returns the new text and the old entries of each change.
+/// the end), None removes them. Entries on the same keys still in `[[hypr.bind]]` (a config the
+/// pre-w9 migration hasn't moved) are removed too and count as old entries when `[[bind]]` had
+/// none. Returns the new text and the old entries of each change.
 /// Entries per key combination (None: none of the user's).
 pub type BindEntries = Option<Vec<Json>>;
 
 pub fn set_binds(text: &str, changes: &[(String, BindEntries)]) -> Result<(String, Vec<BindEntries>), String> {
     let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
-    let hypr = doc.as_table_mut().entry("hypr").or_insert_with(|| {
-        let mut t = toml_edit::Table::new();
-        t.set_implicit(true);
-        Item::Table(t)
-    });
-    let hypr = hypr.as_table_like_mut().ok_or("hypr is not a table")?;
-    let mut tables: Vec<toml_edit::Table> = match hypr.get("bind") {
-        None => Vec::new(),
-        Some(i) => i.as_array_of_tables().ok_or("hypr.bind is not an array of tables")?.iter().cloned().collect(),
+    let tables_of = |i: Option<&Item>, name: &str| -> Result<Vec<toml_edit::Table>, String> {
+        match i {
+            None => Ok(Vec::new()),
+            Some(i) => Ok(i.as_array_of_tables().ok_or(format!("{name} is not an array of tables"))?.iter().cloned().collect()),
+        }
     };
-    let norm = |t: &toml_edit::Table| t.get("keys").and_then(Item::as_str).map(crate::hyprconf::norm_keys);
-    let as_json = |t: &toml_edit::Table| Json::Object(t.iter().filter_map(|(k, v)| Some((k.to_string(), to_json(v.as_value()?)))).collect());
+    let mut tables = tables_of(doc.get("bind"), "bind")?;
+    let mut legacy = tables_of(doc.get("hypr").and_then(|h| h.get("bind")), "hypr.bind")?;
+    let legacy_len = legacy.len();
+    let norm = |t: &toml_edit::Table| t.get("keys").and_then(Item::as_str).map(crate::binds::norm_keys);
+    // Old entries without their keys: they are keys.bind entries again (its undo).
+    let as_json = |t: &toml_edit::Table| {
+        Json::Object(t.iter().filter(|(k, _)| *k != "keys").filter_map(|(k, v)| Some((k.to_string(), to_json(v.as_value()?)))).collect())
+    };
     let mut olds = Vec::new();
     for (keys, entries) in changes {
-        let want = crate::hyprconf::norm_keys(keys);
+        let want = crate::binds::norm_keys(keys);
         if want.is_empty() {
             return Err("keys is empty".into());
         }
-        let hit: Vec<usize> = (0..tables.len()).filter(|&i| norm(&tables[i]).as_deref() == Some(want.as_str())).collect();
-        olds.push((!hit.is_empty()).then(|| hit.iter().map(|&i| as_json(&tables[i])).collect()));
+        let hits = |ts: &[toml_edit::Table]| -> Vec<usize> { (0..ts.len()).filter(|&i| norm(&ts[i]).as_deref() == Some(want.as_str())).collect() };
+        let hit = hits(&tables);
+        let old_hit = hits(&legacy);
+        let old: Vec<Json> = if hit.is_empty() { old_hit.iter().map(|&i| as_json(&legacy[i])).collect() } else { hit.iter().map(|&i| as_json(&tables[i])).collect() };
+        olds.push((!old.is_empty()).then_some(old));
+        for &i in old_hit.iter().rev() {
+            legacy.remove(i);
+        }
         let at = hit.first().copied().unwrap_or(tables.len());
         for &i in hit.iter().rev() {
             tables.remove(i);
@@ -1609,17 +1703,40 @@ pub fn set_binds(text: &str, changes: &[(String, BindEntries)]) -> Result<(Strin
             tables.insert(at + j, t);
         }
     }
-    if tables.is_empty() {
-        hypr.remove("bind");
+    let arr = |ts: Vec<toml_edit::Table>| {
+        let mut arr = toml_edit::ArrayOfTables::new();
+        for t in ts {
+            arr.push(t);
+        }
+        Item::ArrayOfTables(arr)
+    };
+    if legacy.len() != legacy_len
+        && let Some(hypr) = doc.get_mut("hypr").and_then(Item::as_table_like_mut)
+    {
+        if legacy.is_empty() {
+            hypr.remove("bind");
+        } else {
+            hypr.insert("bind", arr(legacy));
+        }
         if hypr.is_empty() {
             doc.as_table_mut().remove("hypr");
         }
+    }
+    if tables.is_empty() {
+        doc.as_table_mut().remove("bind");
     } else {
-        let mut arr = toml_edit::ArrayOfTables::new();
-        for t in tables {
-            arr.push(t);
+        // New tables go after every existing one (an array of tables split over the file would
+        // otherwise take them in between).
+        let mut pos = crate::wmmigrate::last_position(doc.as_table()) + 1;
+        let had = doc.get("bind").is_some();
+        let mut tables = tables;
+        if !had {
+            for t in &mut tables {
+                t.set_position(Some(pos));
+                pos += 1;
+            }
         }
-        hypr.insert("bind", Item::ArrayOfTables(arr));
+        doc.as_table_mut().insert("bind", arr(tables));
     }
     Ok((doc.to_string(), olds))
 }
@@ -1892,6 +2009,7 @@ mod tests {
         ("updates", "check interval; never runs pacman on its own"),
         ("template", "reload: a shell command"),
         ("hypr", "free-form Hyprland config"),
+        ("bind", "key binds: exec and luneo run commands"),
         ("output", "luneo-wm monitors"),
         ("input", "luneo-wm keyboard and pointer"),
         ("look", "luneo-wm look"),
@@ -1995,6 +2113,7 @@ mod tests {
         ("dictation.replace.*", false, "text typed instead of a spoken word"),
         ("files.roots[]", false, "folders searched by name"),
         ("hypr.*", true, "free-form Hyprland config"),
+        ("bind[].*", true, "key binds: exec runs a shell command, luneo a luneo command"),
         ("input.kb_layout", false, "XKB names"),
         ("input.kb_model", false, "XKB names"),
         ("input.kb_options", false, "XKB names"),
@@ -2164,5 +2283,57 @@ mod tests {
         assert!(c.ai.active().unwrap().1.key);
         assert!(Config::parse(&ai.replace("openai", "gemini")).is_err());
         assert!(Config::parse("[ai]\nprovider = \"nope\"").is_err());
+    }
+
+    #[test]
+    fn set_binds_writes_bind_section_and_takes_legacy_along() {
+        let text = "[hypr.general]\ngaps_in = 2\n\n[[hypr.bind]]\nkeys = \"SUPER + W\"\nexec = \"old\"\n\n[[hypr.bind]]\nkeys = \"SUPER + K\"\nexec = \"k\"\n\n[panel]\nbattery_low = 20\n";
+        let ch = vec![("super + w".to_string(), Some(vec![serde_json::json!({ "exec": "new", "desc": "N" })]))];
+        let (new, olds) = set_binds(text, &ch).unwrap();
+        assert_eq!(olds, vec![Some(vec![serde_json::json!({ "exec": "old" })])]);
+        let c = Config::parse(&new).unwrap();
+        assert_eq!(c.bind.len(), 1);
+        assert_eq!(c.bind[0]["exec"].as_str(), Some("new"));
+        assert_eq!(c.bind[0]["keys"].as_str(), Some("super + w"));
+        let legacy = crate::binds::list(&c.hypr["bind"]);
+        assert_eq!(legacy.len(), 1, "only the changed keys leave [[hypr.bind]]");
+        assert!(new.trim_end().ends_with("desc = \"N\"\nexec = \"new\""), "new section at the end:\n{new}");
+        // Second change: into the existing section, then removal.
+        let (new2, olds2) = set_binds(&new, &[("SUPER + K".into(), Some(vec![serde_json::json!({ "unbind": true })]))]).unwrap();
+        assert_eq!(olds2, vec![Some(vec![serde_json::json!({ "exec": "k" })])]);
+        let c2 = Config::parse(&new2).unwrap();
+        assert_eq!(c2.bind.len(), 2);
+        assert!(!c2.hypr.contains_key("bind"));
+        assert_eq!(c2.hypr["general"]["gaps_in"].as_integer(), Some(2), "[hypr] keeps the rest");
+        let (new3, _) = set_binds(&new2, &[("SUPER + W".into(), None), ("SUPER + K".into(), None)]).unwrap();
+        let c3 = Config::parse(&new3).unwrap();
+        assert!(c3.bind.is_empty());
+        assert!(!new3.contains("[[bind]]"));
+    }
+
+    #[test]
+    fn bind_section_starts_programs() {
+        assert!(starts_programs("bind"));
+        assert!(starts_programs("bind.0.exec"));
+    }
+
+    #[test]
+    fn retired_keys_parse_and_are_listed() {
+        let text = "# mine\n[desktop]\nold_thing = 3\nterminal = \"kitty\"\n\n[panel]\nbattery_low = 20\n";
+        assert!(Config::parse(text).is_err(), "unknown today");
+        let c = Config::parse_with(text, &["desktop.old_thing"]).unwrap();
+        assert_eq!(c.desktop.terminal, "kitty");
+        assert_eq!(strip_retired(text, &["desktop.old_thing"]).unwrap(), "# mine\n[desktop]\nterminal = \"kitty\"\n\n[panel]\nbattery_low = 20\n");
+        assert!(strip_retired(text, &["desktop.nope"]).is_none());
+    }
+
+    #[test]
+    fn dead_keys_on_luneo_wm() {
+        let text = "[desktop]\nworkspace_mode = \"monitor\"\nislands = true\nlid_alone = \"suspend\"\n";
+        assert!(dead_keys(text, false).is_empty(), "Hyprland still reads them");
+        let keys: Vec<String> = dead_keys(text, true).into_iter().map(|(k, _)| k).collect();
+        assert_eq!(keys, ["desktop.workspace_mode", "desktop.lid_alone"], "islands = true is what luneo-wm does anyway");
+        let off: Vec<String> = dead_keys("[desktop]\nislands = false\n", true).into_iter().map(|(k, _)| k).collect();
+        assert_eq!(off, ["desktop.islands"]);
     }
 }

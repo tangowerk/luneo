@@ -173,9 +173,9 @@ fn classify(b: &toml::Table, luneo: &str, v2: bool, v5: bool) -> Option<Reg> {
 /// Super+1). Empty without luneo-wm.
 pub fn lookup_binds(app: &App) -> Vec<toml::Table> {
     let Some(wm) = app.core.wm.wm.as_ref() else { return Vec::new() };
-    let Ok((all, _)) = crate::hyprconf::bind_lists(app) else { return Vec::new() };
+    let Ok((all, _)) = crate::binds::bind_lists(app) else { return Vec::new() };
     let layout = app.keymap.as_deref().and_then(crate::keymap::Layout::compile);
-    registered(&all, &crate::hyprconf::luneo_bin(), wm.version(), layout.as_ref())
+    registered(&all, &crate::binds::luneo_bin(), wm.version(), layout.as_ref())
 }
 
 /// [`lookup_binds`] on a bind list, for luneo-wm of version `version`.
@@ -203,7 +203,7 @@ fn registered(all: &[toml::Table], luneo: &str, version: u32, layout: Option<&cr
 /// (replayed keys don't reach luneo-wm's binds). False when no registered bind has these keys.
 pub fn run_combo(app: &mut App, combo: &str) -> bool {
     let Some(want) = parse_keys(combo) else { return false };
-    let Ok((all, _)) = crate::hyprconf::bind_lists(app) else { return false };
+    let Ok((all, _)) = crate::binds::bind_lists(app) else { return false };
     let id = all.iter().enumerate().find_map(|(i, b)| {
         let id = i as u32 + 1;
         let keys = b.get("keys").and_then(toml::Value::as_str)?;
@@ -222,14 +222,14 @@ pub fn run_combo(app: &mut App, combo: &str) -> bool {
 /// Registers luneo's binds that run a luneo command or a program.
 pub(super) fn sync_binds(app: &mut App) {
     let Some(wm) = app.core.wm.wm.clone() else { return };
-    let (all, _) = match crate::hyprconf::bind_lists(app) {
+    let (all, _) = match crate::binds::bind_lists(app) {
         Ok(l) => l,
         Err(e) => {
             eprintln!("luneod: luneo-wm binds: {e}");
             return;
         }
     };
-    let luneo = crate::hyprconf::luneo_bin();
+    let luneo = crate::binds::luneo_bin();
     let mut next: HashMap<u32, Cmd> = HashMap::new();
     let mut next_keys: HashMap<u32, (u32, u32, u32)> = HashMap::new();
     let mut lock_ok = std::collections::HashSet::new();
@@ -402,9 +402,7 @@ mod tests {
 
     #[test]
     fn only_locked_binds_run_while_locked() {
-        let cfg = crate::hyprconf::merged(&toml::Table::new()).unwrap();
-        let binds: Vec<toml::Table> =
-            cfg.get("bind").and_then(|v| v.as_array()).unwrap().iter().filter_map(|v| v.as_table().cloned()).collect();
+        let binds = crate::binds::defaults().unwrap();
         let keys = |k: &str| binds.iter().find(|b| b.get("keys").and_then(toml::Value::as_str) == Some(k)).unwrap();
         for k in ["XF86AudioRaiseVolume", "XF86AudioMute", "XF86MonBrightnessUp", "SUPER + CTRL + ESCAPE"] {
             assert!(runs_while_locked(keys(k)), "{k}");

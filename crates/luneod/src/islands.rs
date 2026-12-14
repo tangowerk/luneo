@@ -65,7 +65,7 @@ pub fn hypr_overrides(app: &App, user: &mut Table) {
     let binds = user.entry("bind").or_insert_with(|| Value::Array(Vec::new()));
     let Some(list) = binds.as_array_mut() else { return };
     let taken: Vec<String> =
-        list.iter().filter_map(|b| b.get("keys").and_then(Value::as_str)).map(crate::hyprconf::norm_keys).collect();
+        list.iter().filter_map(|b| b.get("keys").and_then(Value::as_str)).map(crate::binds::norm_keys).collect();
     let isle = |k: &str, v: &str| {
         let mut a = Table::new();
         a.insert(k.into(), Value::String(v.into()));
@@ -97,7 +97,7 @@ pub fn hypr_overrides(app: &App, user: &mut Table) {
         ours.push(("SUPER + SHIFT + TAB".into(), "Previous island".into(), Bind::Dsp("focus", ws("m-1"))));
     }
     for (keys, desc, what) in ours {
-        if taken.contains(&crate::hyprconf::norm_keys(&keys)) {
+        if taken.contains(&crate::binds::norm_keys(&keys)) {
             continue;
         }
         let mut b = Table::new();

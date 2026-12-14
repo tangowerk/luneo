@@ -14,7 +14,7 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 use toml::{Table, Value};
 
 use crate::app::{App, KeyIn};
-use crate::hyprconf::norm_keys;
+use crate::binds::norm_keys;
 use crate::keymap::{self, Layout};
 use crate::panel::{Hit, Hits};
 use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, num_font, selection, ui, upper};
@@ -144,21 +144,21 @@ fn is_unbind(b: &Table) -> bool {
     b.get("unbind").and_then(Value::as_bool) == Some(true)
 }
 
-/// Rebuilds the rows from luneo's defaults and the user's `[[hypr.bind]]`.
+/// Rebuilds the rows from luneo's defaults and the user's `[[bind]]` (+ `[[hypr.bind]]` not yet moved).
 pub fn load(app: &mut App) {
     if app.ui.setup.keys.layout.is_none()
         && let Some(text) = app.keymap.as_deref()
     {
         app.ui.setup.keys.layout = Layout::compile(text);
     }
-    let defaults = match crate::hyprconf::bind_lists(app) {
+    let defaults = match crate::binds::bind_lists(app) {
         Ok((_, d)) => d,
         Err(e) => {
             app.ui.setup.keys.error = Some(e);
             return;
         }
     };
-    let user: Vec<Table> = app.core.config.hypr.get("bind").map(crate::hyprconf::list).unwrap_or_default();
+    let user: Vec<Table> = crate::binds::user(&app.core.config);
     let user_norms: Vec<String> = user.iter().map(|u| norm_keys(&keys_of(u))).collect();
     let mut rows = Vec::new();
     let mut done: Vec<String> = Vec::new();
@@ -328,7 +328,7 @@ fn to_json(t: &Table) -> Json {
 
 /// The defaults on `norm` as entries (to tell whether the user's entries are just the defaults).
 fn defaults_on(app: &App, norm: &str) -> Vec<Json> {
-    crate::hyprconf::bind_lists(app)
+    crate::binds::bind_lists(app)
         .map(|(_, d)| d.into_iter().filter(|b| norm_keys(&keys_of(b)) == norm).map(|b| entry(&b)).collect())
         .unwrap_or_default()
 }

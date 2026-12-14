@@ -152,7 +152,7 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
     if app.core.ipc.is_some() {
         crate::apptheme::sync(app);
     }
-    let hypr_changed = old.hypr != app.core.config.hypr;
+    let hypr_changed = old.hypr != app.core.config.hypr || old.bind != app.core.config.bind;
     let (od, nd) = (&old.desktop, &app.core.config.desktop);
     if (od.workspaces != nd.workspaces || od.workspace_mode != nd.workspace_mode || od.monitor_workspaces != nd.monitor_workspaces)
         && app.core.hypr.is_some()
@@ -312,6 +312,7 @@ pub fn introspect(app: &App) -> Json {
             "path": c.config_path.clone().unwrap_or_else(config::path),
             "effective": c.config,
             "error": c.config_error,
+            "dead": config::dead_keys(&c.config_text, crate::wmc::on(app)).into_iter().map(|(k, why)| json!({ "key": k, "why": why })).collect::<Vec<_>>(),
         },
         "surfaces": [{
             "name": "osd",

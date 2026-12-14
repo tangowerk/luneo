@@ -890,6 +890,7 @@ mod confirm_tests {
         assert!(sensitive(&c("config.set", json!({ "key": "hypr.workspace_rule", "value": rule }))));
         assert!(sensitive(&c("config.set", json!({ "key": "hypr.misc.disable_logo", "value": true }))));
         assert!(sensitive(&c("config.set", json!({ "key": "desktop.terminal", "value": "x" }))));
+        assert!(sensitive(&c("config.set", json!({ "key": "bind", "value": [{ "keys": "SUPER + J", "exec": "x" }] }))));
         assert!(sensitive(&c("config.unset", json!({ "key": "desktop" }))));
         assert!(sensitive(&c("config.set", json!({ "key": "template", "value": [] }))));
         assert!(!sensitive(&c("config.set", json!({ "key": "desktop.zoom_step", "value": 0.5 }))));

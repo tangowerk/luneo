@@ -1294,7 +1294,7 @@ pub fn set_statusline(on: bool, dry: bool) -> Result<String, String> {
         } else {
             let _ = std::fs::remove_file(&chain);
         }
-        let cmd = format!("{}{}", crate::hyprconf::luneo_bin(), luneo_proto::claude::COMMAND_SUFFIX);
+        let cmd = format!("{}{}", crate::binds::luneo_bin(), luneo_proto::claude::COMMAND_SUFFIX);
         obj.insert("statusLine".into(), json!({ "type": "command", "command": cmd }));
     } else {
         match read_json(&chain).ok().and_then(|c| c.get("statusLine").cloned()) {
@@ -1348,7 +1348,7 @@ pub fn set_permission_hook(on: bool, dry: bool) -> Result<String, String> {
     let arr = list.as_array_mut().ok_or("settings: hooks.PermissionRequest is not a list")?;
     arr.retain(|h| !is_ours(h));
     if on {
-        let cmd = format!("{}{}", crate::hyprconf::luneo_bin(), luneo_proto::claude::PERMISSION_SUFFIX);
+        let cmd = format!("{}{}", crate::binds::luneo_bin(), luneo_proto::claude::PERMISSION_SUFFIX);
         // An hour: the question waits in the panel as long as the terminal dialog does.
         arr.push(json!({ "hooks": [{ "type": "command", "command": cmd, "timeout": 3600 }] }));
     }

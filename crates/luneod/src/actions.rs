@@ -787,7 +787,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "keys.bind",
         class: Class::Reversible,
-        summary: "Set the user's key binds on key combinations ([[hypr.bind]] in luneo.toml; keys like \"SUPER + SHIFT + W\" or \"SUPER + code:20\"; each entry: desc plus one of luneo (luneo CLI command), exec (shell command) or dsp (+ args, a Hyprland dispatcher under hl.dsp), options repeating/locked/release; {unbind: true} switches luneo's default off; entries null goes back to luneo's defaults); Hyprland reloads",
+        summary: "Set the user's key binds on key combinations ([[bind]] in luneo.toml; keys like \"SUPER + SHIFT + W\" or \"SUPER + code:20\"; each entry: desc plus one of luneo (luneo CLI command), exec (shell command) or dsp (+ args, a window action, Hyprland dispatcher names), options repeating/locked/release; {unbind: true} switches luneo's default off; entries null goes back to luneo's defaults); the compositor picks them up at once",
         schema: schema::<KeysBindParams>,
         run: keys_bind,
     },

@@ -125,7 +125,7 @@ fn numbered(desc: &str) -> Option<(&str, u32)> {
     Some((head, n.parse().ok()?))
 }
 
-/// `j/binds`-shaped JSON from luneo's own bind list (`[[hypr.bind]]` + defaults), for luneo-wm
+/// `j/binds`-shaped JSON from luneo's own bind list (`[[bind]]` + defaults), for luneo-wm
 /// where there is no Hyprland to ask. Binds without `desc` are kept (`has_description: false`).
 pub fn binds_json(binds: &[toml::Table]) -> String {
     let mut out = Vec::new();

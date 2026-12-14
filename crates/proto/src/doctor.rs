@@ -205,6 +205,33 @@ pub fn wmconf_check(w: &serde_json::Value) -> (Level, String) {
     (Level::Ok, parts.join(". "))
 }
 
+/// The "Key binds" row from introspect `.wmconf.w9` (luneod's pre-w9 step): None when there was
+/// nothing to move.
+pub fn binds_check(w: &serde_json::Value) -> Option<(Level, String)> {
+    if let Some(e) = w.get("error").and_then(|e| e.as_str()) {
+        return Some((Level::Warn, format!("[[hypr.bind]] not moved to [[bind]]: {}", e.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" "))));
+    }
+    let backup = w.get("backup").and_then(|b| b.as_str())?;
+    let at = w.get("done_at").and_then(|d| d.as_str()).unwrap_or("?");
+    let n = |k: &str| w.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
+    let mut d = format!("your key binds moved from [[hypr.bind]] to [[bind]] on {at} (backup {backup})");
+    if n("now") > 0 {
+        d = format!("{} key binds moved from [[hypr.bind]] to [[bind]] now (backup {backup})", n("now"));
+    }
+    if n("dropped") > 0 {
+        d.push_str(&format!("; {} left out: [[bind]] already had their keys", n("dropped")));
+    }
+    Some((Level::Ok, d))
+}
+
+/// The "Unused settings" row from introspect `.config.dead` ([{key, why}]): None when there are none.
+pub fn dead_keys_check(dead: &serde_json::Value) -> Option<(Level, String)> {
+    let a = dead.as_array().filter(|a| !a.is_empty())?;
+    let parts: Vec<String> =
+        a.iter().map(|e| format!("{} ({})", e.get("key").and_then(|k| k.as_str()).unwrap_or("?"), e.get("why").and_then(|k| k.as_str()).unwrap_or(""))).collect();
+    Some((Level::Warn, format!("luneo.toml sets {} key{} this session ignores: {}", a.len(), if a.len() == 1 { "" } else { "s" }, parts.join("; "))))
+}
+
 /// All checks. `daemon`: luneod's introspection when it runs (polkit registration).
 pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
     let mut v = Vec::new();
@@ -270,6 +297,12 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
     if let Some(w) = daemon.and_then(|d| d.get("wmconf")).filter(|w| w.is_object()) {
         let (level, detail) = wmconf_check(w);
         push("wmconf", "Core", "Config for luneo-wm", "monitors, input, look and window rules of the luneo-wm session", level, detail, None);
+    }
+    if let Some((level, detail)) = daemon.and_then(|d| d.pointer("/wmconf/w9")).and_then(binds_check) {
+        push("wmconf-binds", "Core", "Key binds", "your own key binds ([[bind]] in luneo.toml)", level, detail, None);
+    }
+    if let Some((level, detail)) = daemon.and_then(|d| d.pointer("/config/dead")).and_then(dead_keys_check) {
+        push("config-dead", "Core", "Unused settings", "settings this session ignores", level, detail, None);
     }
     // Binds of Hyprland dispatchers luneo-wm can't run (no luneo_wm_v1 request): said, not dropped silently.
     if let Some(d) = daemon.and_then(|d| d.pointer("/wm/binds_dropped")).and_then(|v| v.as_array()).filter(|a| !a.is_empty()) {
@@ -510,6 +543,20 @@ mod tests {
         assert_eq!((l, d.as_str()), (Level::Warn, "luneo-wm settings missing; to take them over again: delete /home/user/.config/luneo/luneo.toml.pre-w8 and restart luneod"));
         assert!(wm_rollback_hint("TOML parse error at line 80, column 1\nunknown field `look`, expected one of `theme`, `hypr`").unwrap().contains("luneo.toml.pre-w8"));
         assert!(wm_rollback_hint("unknown field `bogus`").is_none());
+    }
+
+    #[test]
+    fn binds_and_dead_rows() {
+        assert!(binds_check(&serde_json::json!({ "now": 0, "dropped": 0, "done_at": null, "backup": null, "error": null })).is_none());
+        let (l, d) = binds_check(&serde_json::json!({ "now": 2, "dropped": 1, "done_at": "2026-12-14 12:00", "backup": "/home/user/.config/luneo/luneo.toml.pre-w9" })).unwrap();
+        assert_eq!(l, Level::Ok);
+        assert_eq!(d, "2 key binds moved from [[hypr.bind]] to [[bind]] now (backup /home/user/.config/luneo/luneo.toml.pre-w9); 1 left out: [[bind]] already had their keys");
+        let (l, d) = binds_check(&serde_json::json!({ "now": 0, "done_at": "2026-12-14 12:00", "backup": "/b" })).unwrap();
+        assert_eq!((l, d.as_str()), (Level::Ok, "your key binds moved from [[hypr.bind]] to [[bind]] on 2026-12-14 12:00 (backup /b)"));
+        assert_eq!(binds_check(&serde_json::json!({ "error": "bad\nthing" })).unwrap().0, Level::Warn);
+        assert!(dead_keys_check(&serde_json::json!([])).is_none());
+        let (l, d) = dead_keys_check(&serde_json::json!([{ "key": "desktop.lid_alone", "why": "logind" }])).unwrap();
+        assert_eq!((l, d.as_str()), (Level::Warn, "luneo.toml sets 1 key this session ignores: desktop.lid_alone (logind)"));
     }
 
     #[test]

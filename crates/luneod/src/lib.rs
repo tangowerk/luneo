@@ -7,6 +7,7 @@ pub mod ai;
 pub mod procid;
 pub mod app;
 pub mod apps;
+pub mod binds;
 pub mod apptheme;
 pub mod hyprconf;
 pub mod setup;

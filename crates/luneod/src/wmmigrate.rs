@@ -38,6 +38,8 @@ pub struct State {
     pub notes: Vec<String>,
     pub backup: Option<String>,
     pub error: Option<String>,
+    /// The pre-w9 step: `[[hypr.bind]]` → `[[bind]]` (w9.rs).
+    pub w9: w9::State,
 }
 
 impl State {
@@ -51,6 +53,7 @@ impl State {
             "notes": self.notes,
             "backup": self.backup,
             "error": self.error,
+            "w9": self.w9.json(),
         })
     }
 }
@@ -741,6 +744,7 @@ pub fn run(path: &Path) -> State {
             st.missing = !has_targets(text) && o.own > 0;
         }
     }
+    st.w9 = w9::run(path, &today());
     st
 }
 
@@ -771,6 +775,8 @@ fn write_new(path: &Path, text: &str) -> Result<(), String> {
         format!("{}: {e}", path.display())
     })
 }
+
+pub mod w9;
 
 #[cfg(test)]
 mod tests;

@@ -215,8 +215,10 @@ gap_out = 5
 rounding = 15
 ```
 
-Binds: luneod generates them into `~/.config/hypr/luneo.lua` (Super+Space opens the panel);
-change them under `[[hypr.bind]]` in luneo.toml, not in the generated file.
+Binds: luneo's defaults are in `assets/binds.toml` (Super+Space opens the panel); change them
+in Setup → Keys or under `[[bind]]` in luneo.toml (an entry on the same keys replaces luneo's,
+`unbind = true` removes it). Binds from before 0.2 under `[[hypr.bind]]` are moved to `[[bind]]`
+once (backup `luneo.toml.pre-w9`).
 
 Backgrounds and themes: luneod draws the desktop background itself (one background layer
 surface per output, decoded at the output's size, crossfade on a change, no commits otherwise).

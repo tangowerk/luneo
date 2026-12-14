@@ -49,14 +49,7 @@ fn hypr_dir() -> Option<PathBuf> {
     Some(base.join("hypr"))
 }
 
-/// The `luneo` CLI next to this luneod (installed: ~/.local/bin or /usr/bin; dev: target/…).
-pub fn luneo_bin() -> String {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("luneo")))
-        .filter(|p| p.is_file())
-        .map_or_else(|| "luneo".into(), |p| p.to_string_lossy().into_owned())
-}
+pub use crate::binds::{list, luneo_bin, norm_keys};
 
 // ---------------------------------------------------------------------------------------------
 // Merge
@@ -66,6 +59,9 @@ pub fn merged(user: &Table) -> Result<Table, String> {
     let mut base = defaults()?.clone();
     let motion = Motion::from(user.get("motion"));
     motion.apply(&mut base);
+    // luneo's binds live in assets/binds.toml (W9-0); a user `bind` list here is the merged
+    // `[[bind]]` + `[[hypr.bind]]` (binds::user) or the legacy list alone.
+    base.insert("bind".into(), Value::Array(crate::binds::defaults()?.iter().cloned().map(Value::Table).collect()));
     Ok(merge(base, user))
 }
 
@@ -239,10 +235,6 @@ fn merge(mut base: Table, user: &Table) -> Table {
     base
 }
 
-pub fn list(v: &Value) -> Vec<Table> {
-    v.as_array().map(|a| a.iter().filter_map(|e| e.as_table().cloned()).collect()).unwrap_or_default()
-}
-
 /// Arrays of tables merged by `key`: a user entry replaces the default with the same key (in its
 /// place), others are appended. `enabled = false` on a keyed entry removes it.
 fn keyed(base: &mut Table, name: &str, user: &Value, key: &str) {
@@ -263,22 +255,8 @@ fn keyed(base: &mut Table, name: &str, user: &Value, key: &str) {
 
 /// User binds on keys K replace every default bind on K; `unbind = true` only removes.
 fn binds(base: &mut Table, user: &Value) {
-    let user = list(user);
-    let norm = |t: &Table| t.get("keys").and_then(Value::as_str).map(norm_keys);
-    let taken: Vec<String> = user.iter().filter_map(norm).collect();
-    let mut out: Vec<Table> =
-        base.get("bind").map(list).unwrap_or_default().into_iter().filter(|d| norm(d).is_none_or(|k| !taken.contains(&k))).collect();
-    out.extend(user.into_iter().filter(|u| u.get("unbind").and_then(Value::as_bool) != Some(true)));
+    let out = crate::binds::merge(&base.get("bind").map(list).unwrap_or_default(), &list(user));
     base.insert("bind".into(), Value::Array(out.into_iter().map(Value::Table).collect()));
-}
-
-/// "super+ shift + w" → "SHIFT + SUPER + W" (modifier order and case don't matter to Hyprland).
-pub fn norm_keys(k: &str) -> String {
-    let mut parts: Vec<String> = k.split('+').map(|p| p.trim().to_uppercase()).filter(|p| !p.is_empty()).collect();
-    let key = parts.pop().unwrap_or_default();
-    parts.sort();
-    parts.push(key);
-    parts.join(" + ")
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -400,30 +378,12 @@ pub fn record(app: &App, on: bool) {
     }
 }
 
-/// The merged binds (luneo's defaults + the user's), and the defaults alone.
-pub fn bind_lists(app: &App) -> Result<(Vec<Table>, Vec<Table>), String> {
-    let mut all = merged(&app.core.config.hypr)?.get("bind").map(list).unwrap_or_default();
-    let mut defaults = merged(&Table::new())?.get("bind").map(list).unwrap_or_default();
-    if crate::wmc::on(app) {
-        all.iter_mut().chain(defaults.iter_mut()).for_each(|b| session_desc(b));
-    }
-    Ok((all, defaults))
-}
-
-/// Default bind texts that name Hyprland say it neutrally on luneo-wm (shown in Setup → Keys and
-/// the key lookup; the bind itself is unchanged).
-fn session_desc(b: &mut Table) {
-    if b.get("desc").and_then(Value::as_str) == Some("Leave Hyprland") {
-        b.insert("desc".into(), "Leave session".into());
-    }
-}
-
 /// The dispatcher expression (`hl.dsp.…(…)`) of the generated bind on `combo` ("super+RETURN"):
 /// the panel runs it directly, since replayed keys don't trigger Hyprland binds (B-082).
 pub fn bind_dispatch(app: &App, combo: &str) -> Option<String> {
-    let cfg = merged(&app.core.config.hypr).ok()?;
+    let (all, _) = crate::binds::bind_lists(app).ok()?;
     let want = norm_keys(combo);
-    let b = cfg.get("bind").map(list)?.into_iter().find(|b| b.get("keys").and_then(Value::as_str).is_some_and(|k| norm_keys(k) == want))?;
+    let b = all.into_iter().find(|b| b.get("keys").and_then(Value::as_str).is_some_and(|k| norm_keys(k) == want))?;
     dsp_lua(&b, &luneo_bin()).ok()
 }
 
@@ -795,6 +755,7 @@ fn sync_inner(app: &mut App) -> Result<(), String> {
     let migrate = !current_main.contains(LOADER_MARKER);
 
     let mut user = app.core.config.hypr.clone();
+    user.insert("bind".into(), Value::Array(crate::binds::user(&app.core.config).into_iter().map(Value::Table).collect()));
     let mut new_config_text = None;
     if migrate {
         let defaults = merged(&Table::new())?;
@@ -803,6 +764,7 @@ fn sync_inner(app: &mut App) -> Result<(), String> {
         let text = import_into(&app.core.config_text, &mons, &input, has_monitors)?;
         let cfg = crate::config::Config::parse(&text)?;
         user = cfg.hypr.clone();
+        user.insert("bind".into(), Value::Array(crate::binds::user(&cfg).into_iter().map(Value::Table).collect()));
         new_config_text = Some(text);
     }
 
@@ -939,22 +901,14 @@ pub fn state(app: &App) -> Json {
 
 /// The Lua luneo would generate now (`luneo run hypr.preview`).
 pub fn preview(app: &App) -> Result<String, String> {
-    let cfg = merged(&app.core.config.hypr)?;
+    let mut user = app.core.config.hypr.clone();
+    user.insert("bind".into(), Value::Array(crate::binds::user(&app.core.config).into_iter().map(Value::Table).collect()));
+    let cfg = merged(&user)?;
     render(&cfg, &luneo_bin(), &crate::apptheme::out_dir().join("hyprland.lua"))
 }
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn leave_text_is_neutral_on_wm() {
-        let mut b: Table = toml::from_str("keys = \"SUPER + SHIFT + ESCAPE\"\ndesc = \"Leave Hyprland\"").unwrap();
-        session_desc(&mut b);
-        assert_eq!(b["desc"].as_str(), Some("Leave session"));
-        let mut o: Table = toml::from_str("desc = \"Terminal\"").unwrap();
-        session_desc(&mut o);
-        assert_eq!(o["desc"].as_str(), Some("Terminal"));
-    }
-
     use super::*;
 
     fn t(s: &str) -> Table {

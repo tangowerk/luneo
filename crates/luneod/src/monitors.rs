@@ -754,7 +754,7 @@ pub fn changed(app: &mut App) {
         let mut it = crate::items::needs(&id, "display", title, body, crate::items::Urgency::Normal);
         it.kind = crate::items::Kind::Notice;
         it.dismissable = true;
-        it.target = Some(crate::items::Target::Command(format!("{} panel setup", crate::hyprconf::luneo_bin())));
+        it.target = Some(crate::items::Target::Command(format!("{} panel setup", crate::binds::luneo_bin())));
         let (id, _) = app.core.items.add(it);
         app.items_changed(Some(&id));
     }
