@@ -252,11 +252,16 @@ fn poll(
     stop: Option<Stop>,
     done: Found,
 ) {
-    if let Some(c) = clients(app).into_iter().find(|c| want.matches(c)) {
-        return done(app, Some(c), start.elapsed());
+    let found = clients(app).into_iter().find(|c| want.matches(c));
+    // luneo-wm announces a window before its first configure (0x0, on no screen yet) and the
+    // camera then flies to it (positions are stale meanwhile): the reply waits for its place and
+    // the landing, and gives it as it is only when the wait ends.
+    let placed = |c: &Client| !crate::wmc::on(app) || (c.size != (0, 0) && !crate::wmc::flying(&app.core.wm));
+    if let Some(c) = found.as_ref().filter(|c| placed(c)) {
+        return done(app, Some(c.clone()), start.elapsed());
     }
     if start.elapsed() >= timeout || stop.as_ref().is_some_and(|f| f(app)) {
-        return done(app, None, start.elapsed());
+        return done(app, found, start.elapsed());
     }
     let mut next = Some((want, stop, done));
     let r = app.handle().insert_source(calloop::timer::Timer::from_duration(POLL), move |_, _, app: &mut App| {
