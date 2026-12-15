@@ -107,9 +107,8 @@ fn user_unit(d: &Dirs, name: &str) -> Option<PathBuf> {
     [d.config.join("systemd/user"), d.sys("etc/systemd/user"), d.sys("usr/lib/systemd/user")].into_iter().map(|p| p.join(name)).find(|p| p.is_file())
 }
 
-/// Rows of the luneo session; none where luneo-wm isn't installed at all. `in_use`: the luneo session runs
-/// or ran before; until then its files are optional (a Hyprland-only user isn't told something is missing).
-pub fn checks(d: &Dirs, wm_on_path: bool, in_use: impl FnOnce() -> bool) -> Vec<Row> {
+/// Rows of the luneo session; none where luneo-wm isn't installed at all (the "Session" row says that).
+pub fn checks(d: &Dirs, wm_on_path: bool) -> Vec<Row> {
     let local = d.home.join(".local/bin/luneo-wm").is_file();
     let packaged = d.sys("usr/bin/luneo-wm").is_file();
     let home_unit = d.config.join("systemd/user/luneo-wm.service");
@@ -150,11 +149,6 @@ pub fn checks(d: &Dirs, wm_on_path: bool, in_use: impl FnOnce() -> bool) -> Vec<
         _ => (Level::Missing, "luneo-wm.service or luneo-wm-shutdown.target missing: scripts/install-user.sh installs them (or the package)".into()),
     };
     row("wm-units", "luneo-wm service", "luneo-session starts luneo-wm as a user service", units);
-    if v.iter().any(|r| r.level == Level::Missing) && !in_use() {
-        for r in v.iter_mut().filter(|r| r.level == Level::Missing) {
-            r.level = Level::Optional;
-        }
-    }
     v
 }
 
@@ -186,7 +180,7 @@ mod tests {
     #[test]
     fn nothing_without_luneo_wm() {
         let (_t, d) = tmp("none");
-        assert!(checks(&d, false, || true).is_empty());
+        assert!(checks(&d, false).is_empty());
     }
 
     #[test]
@@ -205,7 +199,7 @@ mod tests {
         write(&units.join("luneo-wm.service"), &format!("[Service]\nExecStart={}/luneo-wm --session\n", bin.display()));
         write(&units.join("luneo-wm-shutdown.target"), "[Unit]\n");
 
-        let rows = checks(&d, false, || true);
+        let rows = checks(&d, false);
         let (l, detail) = level(&rows, "wm-session-entry");
         assert_eq!(l, Level::Missing);
         assert_eq!(detail, format!("missing or outdated: sudo install -Dm644 {} /usr/share/wayland-sessions/luneo.desktop", staged.join("wayland-sessions/luneo.desktop").display()));
@@ -217,18 +211,18 @@ mod tests {
         write(&d.sys("usr/share/wayland-sessions/luneo.desktop"), &entry);
         write(&d.sys("usr/share/xdg-desktop-portal/portals/luneo.portal"), "[portal]\n");
         write(&d.sys("usr/share/xdg-desktop-portal/luneo-portals.conf"), "[preferred]\n");
-        let rows = checks(&d, false, || true);
+        let rows = checks(&d, false);
         assert!(rows.iter().all(|r| r.level == Level::Ok), "{:?}", rows.iter().map(|r| &r.detail).collect::<Vec<_>>());
 
         // A newer install-user.sh staged another entry: outdated.
         write(&staged.join("wayland-sessions/luneo.desktop"), &format!("{entry}Comment=new\n"));
-        assert_eq!(level(&checks(&d, false, || true), "wm-session-entry").0, Level::Missing);
+        assert_eq!(level(&checks(&d, false), "wm-session-entry").0, Level::Missing);
 
         // Binary and staged files removed, unit and system entry left: both point at nothing.
         std::fs::remove_file(bin.join("luneo-wm")).unwrap();
         std::fs::remove_dir_all(&staged).unwrap();
         std::fs::remove_file(bin.join("luneo-session")).unwrap();
-        let rows = checks(&d, false, || true);
+        let rows = checks(&d, false);
         let (l, detail) = level(&rows, "wm-units");
         assert_eq!(l, Level::Missing);
         assert!(detail.contains("which is gone") && detail.contains(UNINSTALL), "{detail}");
@@ -245,7 +239,7 @@ mod tests {
         write(&d.sys("usr/share/wayland-sessions/luneo.desktop"), "Exec=luneo-session\nTryExec=luneo-wm\n");
         write(&d.sys("usr/lib/systemd/user/luneo-wm.service"), "ExecStart=/usr/bin/luneo-wm --session\n");
         write(&d.sys("usr/lib/systemd/user/luneo-wm-shutdown.target"), "");
-        let rows = checks(&d, true, || true);
+        let rows = checks(&d, true);
         assert_eq!(level(&rows, "wm-session-entry").0, Level::Ok);
         assert_eq!(level(&rows, "wm-units"), (Level::Ok, d.sys("usr/lib/systemd/user/luneo-wm.service").display().to_string()));
         let (l, detail) = level(&rows, "wm-portal");
@@ -255,24 +249,23 @@ mod tests {
         write(&d.home.join(".local/bin/luneo-wm"), "");
         // install-user.sh staged its own entry too: the package's file is still the one that counts.
         write(&d.home.join(STAGED).join("wayland-sessions/luneo.desktop"), "Exec=/home/user/.local/bin/luneo-session\n");
-        let rows = checks(&d, true, || true);
+        let rows = checks(&d, true);
         assert_eq!(level(&rows, "wm-twice").0, Level::Warn);
         assert_eq!(level(&rows, "wm-session-entry").0, Level::Ok);
         assert!(!level(&rows, "wm-portal").1.contains("sudo"));
     }
 
     #[test]
-    fn optional_until_used() {
+    fn missing_even_before_first_login() {
         let (_t, d) = tmp("unused");
         write(&d.home.join(".local/bin/luneo-wm"), "");
-        let rows = checks(&d, false, || false);
+        let rows = checks(&d, false);
         assert_eq!(rows.len(), 3);
-        assert!(rows.iter().all(|r| r.level == Level::Optional));
-        // Nothing missing: whether it ran isn't even asked.
+        assert!(rows.iter().all(|r| r.level == Level::Missing));
         let (_t2, d2) = tmp("unused-pkg");
         write(&d2.sys("usr/bin/luneo-wm"), "");
         write(&d2.home.join(".local/bin/luneo-wm"), "");
-        let rows = checks(&d2, false, || false);
+        let rows = checks(&d2, false);
         assert_eq!(level(&rows, "wm-twice").0, Level::Warn);
     }
 

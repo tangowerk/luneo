@@ -76,7 +76,7 @@ const RESOURCES: &[Resource] = &[
 ];
 
 struct Server {
-    /// Talks to the guest luneod of scripts/guest.sh instead of the session's.
+    /// Talks to the guest luneod of scripts/wm-guest.sh instead of the session's.
     guest: bool,
     conn: Option<Conn>,
     /// `LUNEO_SESSION` (set for the panel AI's proxy): a hint; luneod recognises that proxy by its process.
@@ -200,22 +200,19 @@ impl Server {
 }
 
 /// The guest luneod's socket, looked up on every connect (the guest may be restarted between calls). The
-/// guest scripts write the display name into `wd`: scripts/guest.sh (nested Hyprland) first, else
-/// scripts/wm-guest.sh (luneo-wm). `LUNEO_GUEST_NAME` picks a named instance (one per worktree).
+/// guest script (scripts/wm-guest.sh) writes the display name into `wd`. `LUNEO_GUEST_NAME` picks a named
+/// instance (one per worktree).
 fn guest_socket() -> Result<std::path::PathBuf, String> {
     let dir = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is not set")?);
     let name = std::env::var("LUNEO_GUEST_NAME").unwrap_or_default();
     let sfx = if name.is_empty() { String::new() } else { format!("-{name}") };
-    let wd = ["luneo-guest", "luneo-wm-guest"]
-        .iter()
-        .find_map(|d| std::fs::read_to_string(dir.join(format!("{d}{sfx}/wd"))).ok())
-        .ok_or_else(|| {
-            let which = if name.is_empty() { String::new() } else { format!(" named '{name}'") };
-            format!("no guest desktop{which} is running (start it with scripts/guest.sh start or scripts/wm-guest.sh start)")
-        })?;
+    let wd = std::fs::read_to_string(dir.join(format!("luneo-wm-guest{sfx}/wd"))).map_err(|_| {
+        let which = if name.is_empty() { String::new() } else { format!(" named '{name}'") };
+        format!("no guest desktop{which} is running (start it with scripts/wm-guest.sh start)")
+    })?;
     let sock = dir.join(format!("luneo-{}.sock", wd.trim()));
     if !sock.exists() {
-        return Err("the guest desktop has no luneod (scripts/guest.sh restart)".into());
+        return Err("the guest desktop has no luneod (scripts/wm-guest.sh luneod)".into());
     }
     Ok(sock)
 }

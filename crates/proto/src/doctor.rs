@@ -305,16 +305,7 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
     }
 
     // The luneo session's files (W8): only where luneo-wm is installed.
-    // Optional until the luneo session runs or ran (its journal): a Hyprland-only user isn't told it's missing.
-    let wm_used = || {
-        session == Session::LuneoWm
-            || crate::spawn::command("journalctl")
-                .args(["--user", "-u", "luneo-wm.service", "-n", "1", "-q", "-o", "cat", "--no-pager"])
-                .stderr(Stdio::null())
-                .output()
-                .is_ok_and(|o| !o.stdout.is_empty())
-    };
-    for r in session::checks(&session::Dirs::from_env(), has("luneo-wm"), wm_used) {
+    for r in session::checks(&session::Dirs::from_env(), has("luneo-wm")) {
         push(r.id, "luneo session", r.label, r.what, r.level, r.detail, None);
     }
 

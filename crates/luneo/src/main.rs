@@ -57,7 +57,7 @@ usage: luneo [--json] <command>   (luneo --version)
   mcp [--profile full|core] [--guest]       MCP server on stdin/stdout (for agents, e.g.
                                             claude mcp add -s user luneo -- luneo mcp);
                                             core: the panel AI's smaller tool set; --guest:
-                                            the guest desktop of scripts/guest.sh (tests)
+                                            the guest desktop of scripts/wm-guest.sh (tests)
 
   run <action> [key=value …] [--dry-run] [--yes]
   undo [--dry-run]       revert the newest journal entry
@@ -73,8 +73,8 @@ usage: luneo [--json] <command>   (luneo --version)
   reload                 re-read luneo.toml now
   doctor [--all] [--json]  system check: what luneo needs outside your home, what's missing
   uninstall [--dry-run] [--yes]
-                         undo what luneo changed outside its own files (Hyprland loader, theme
-                         includes, GTK, Claude Code hook …); TTY-safe
+                         undo what luneo changed outside its own files (theme includes, GTK,
+                         Claude Code hook, an old Hyprland loader …); TTY-safe
   claude-statusline      Claude Code's status line command (keeps the subscription limits for the panel)
   claude-permission      Claude Code's PermissionRequest hook: the question waits in luneo's panel
   test-output create NAME WxH [--app-id A] [--ready F] [--pid P]… [--exec CMD…] | shot NAME FILE

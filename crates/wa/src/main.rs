@@ -1100,7 +1100,7 @@ fn main() {
     // a keyring only inside a guest, whose session bus is its own: never the user's keyring.
     let demo_store = demo > 0 && std::env::var_os("LUNEO_WA_DEMO_STORE").is_some_and(|v| v != "0");
     let in_guest = std::env::var_os("LUNEO_GUEST").is_some_and(|v| !v.is_empty() && v != "0")
-        && std::env::var("DBUS_SESSION_BUS_ADDRESS").is_ok_and(|a| a.contains("luneo-guest"));
+        && std::env::var("DBUS_SESSION_BUS_ADDRESS").is_ok_and(|a| a.contains("/luneo-wm-guest"));
     let use_keyring = demo == 0 || (demo_store && in_guest);
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio");
     rt.block_on(async move {
