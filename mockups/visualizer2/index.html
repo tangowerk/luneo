@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>luneo – sparsame Visualizer</title>
+<style>
+  :root {
+    --bg: #000; --card: #0d0d0d; --hi: #1a1a1a; --line: #2a2a2a;
+    --text: #d8d2c6; --muted: #7d776c; --faint: #6a645a; --accent: #e68e0d;
+    --mono: "JetBrainsMono Nerd Font", "JetBrains Mono", monospace;
+    --ui: "Adwaita Sans", sans-serif;
+  }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px var(--ui); padding: 28px 48px; }
+  h1 { font-size: 17px; font-weight: 600; margin: 0 0 4px; }
+  .lead { color: var(--muted); margin: 0 0 6px; max-width: 980px; }
+  .song { font: 12px var(--mono); color: var(--faint); margin: 0 0 22px; }
+  .song b { color: var(--accent); font-weight: 600; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(620px, 1fr)); gap: 24px 32px; }
+  .label { font-size: 12px; color: var(--muted); margin: 0 0 6px; display: flex; gap: 8px; }
+  .label b { color: var(--text); font-weight: 600; }
+  .label .fps { margin-left: auto; font-family: var(--mono); color: var(--faint); }
+  .label .fps em { font-style: normal; color: var(--accent); }
+  .box { background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  canvas { display: block; width: 100%; height: 110px; }
+</style>
+</head>
+<body>
+<h1>Sparsame Visualizer im Vergleich</h1>
+<p class="lead">Jede Zeile zeichnet nur so oft neu, wie es ihr Konzept braucht; rechts steht, wie viele Bilder pro Sekunde
+das gerade sind. Simulierter Song mit Teilen (Strophe, Aufbau, Drop, Break), 120 bpm, Schleife alle 28 s.</p>
+<p class="song" id="song"></p>
+
+<div class="grid" id="grid"></div>
+
+<script>
+const ACC = [230, 142, 13], TEXT = "#d8d2c6", MUTED = "#7d776c", SURF = "#1a1a1a";
+const ICON = { prev: "\u{f04ae}", pause: "\u{f03e4}", next: "\u{f04ad}", note: "\u{f075a}" };
+const col = a => `rgba(${ACC[0]},${ACC[1]},${ACC[2]},${a})`;
+
+// ---- simulated song --------------------------------------------------------
+const LOOP = 28;
+const PARTS = [[0, 8, "Strophe"], [8, 14, "Aufbau"], [14, 24, "Drop"], [24, 28, "Break"]];
+function part(t) { const s = t % LOOP; return PARTS.find(p => s >= p[0] && s < p[1]); }
+function energy(t) {
+  const s = t % LOOP;
+  if (s < 8) return 0.42;
+  if (s < 14) return 0.42 + (s - 8) / 6 * 0.5;
+  if (s < 24) return 1.0;
+  return 0.22;
+}
+const hasKick = t => { const s = t % LOOP; return s < 24 && !(s >= 13 && s < 14); };
+const kickAt = t => hasKick(t) ? Math.exp(-((t * 2) % 1) * 7) : 0;
+const beatIndex = t => Math.floor(t * 2);
+const N = 64;
+const nz = (i, t) => Math.sin(i * 12.9898 + t * 3.1) * 0.5 + Math.sin(i * 4.1 + t * 7.3) * 0.3 + Math.sin(t * 13 + i) * 0.2;
+function spectrum(t) {
+  const e = energy(t), k = kickAt(t), out = new Float32Array(N);
+  for (let i = 0; i < N; i++) {
+    const f = i / (N - 1);
+    let v = e * ((0.85 - f * 0.5) * (0.5 + 0.25 * nz(i, t))) + (f < 0.15 ? k * 0.55 * e : 0);
+    out[i] = Math.max(0.02, Math.min(1, v));
+  }
+  return out;
+}
+const loudness = t => Math.min(1, energy(t) * (0.75 + 0.25 * kickAt(t)) + 0.05 * nz(3, t));
+
+// ---- row chrome --------------------------------------------------------------
+function chrome(g, w, h) {
+  g.clearRect(0, 0, w, h);
+  const cx = 42, cy = 42, r = 18;
+  g.fillStyle = SURF; g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.fill();
+  const grd = g.createLinearGradient(cx - r, cy - r, cx + r, cy + r);
+  grd.addColorStop(0, "#6b3d1c"); grd.addColorStop(0.6, "#2a4a5c"); grd.addColorStop(1, "#1c2a3a");
+  g.fillStyle = grd; g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.fill();
+  g.fillStyle = TEXT; g.font = "600 14px 'Adwaita Sans', sans-serif"; g.textBaseline = "middle";
+  g.fillText("Midnight Transit (Extended Mix)", 82, 34);
+  g.fillStyle = MUTED; g.font = "12px 'Adwaita Sans', sans-serif"; g.fillText("Halvard Lune", 82, 52);
+  g.font = "16px 'JetBrainsMono Nerd Font'"; g.fillStyle = TEXT;
+  g.fillText(ICON.prev, w - 100, 42); g.fillText(ICON.next, w - 36, 42);
+  g.fillStyle = col(1); g.font = "20px 'JetBrainsMono Nerd Font'"; g.fillText(ICON.pause, w - 70, 42);
+  return { cx, cy, r, strip: [12, 84, w - 24, 16] };
+}
+function spokes(g, geo, n, val, width = 2) {
+  const r0 = geo.r + 3;
+  g.lineCap = "round"; g.lineWidth = width;
+  for (let i = 0; i < n; i++) {
+    const a = i / n * Math.PI * 2 - Math.PI / 2, v = val(i);
+    g.strokeStyle = col(0.3 + 0.7 * v);
+    g.beginPath();
+    g.moveTo(geo.cx + Math.cos(a) * r0, geo.cy + Math.sin(a) * r0);
+    g.lineTo(geo.cx + Math.cos(a) * (r0 + 1.5 + v * 11), geo.cy + Math.sin(a) * (r0 + 1.5 + v * 11));
+    g.stroke();
+  }
+}
+function rr(g, x, y, w, h, r) { g.beginPath(); g.roundRect(x, y, w, h, r); g.fill(); }
+
+// ---- variants ------------------------------------------------------------------
+// Each: { want(t) -> bool (needs a new frame now?), draw(g, w, h, t) }
+const smooth = new Float32Array(N);
+const V = [];
+
+// AE: what is built now, 20 fps.
+V.push({
+  id: "AE", name: "jetzt eingebaut", note: "Kranz + Spektrum, 20 fps",
+  last: -1,
+  want(t) { return t - this.last >= 0.05; },
+  draw(g, w, h, t) {
+    this.last = t;
+    const s = spectrum(t);
+    for (let i = 0; i < N; i++) smooth[i] = s[i] > smooth[i] ? smooth[i] + (s[i] - smooth[i]) * 0.75 : smooth[i] * 0.825;
+    const geo = chrome(g, w, h);
+    spokes(g, geo, 48, i => smooth[Math.floor((i < 24 ? i : 47 - i) * N / 24)]);
+    const [x, y, sw, sh] = geo.strip, gap = 2, bw = (sw - gap * (N - 1)) / N;
+    for (let i = 0; i < N; i++) { const bh = Math.max(2, smooth[i] * sh); g.fillStyle = col(0.35 + 0.65 * smooth[i]); rr(g, x + i * (bw + gap), y + sh - bh, bw, bh, 2); }
+  },
+});
+
+// A: song landscape. One bar per 0.5 s, history scrolls left; the ring shows the current energy.
+function landscape(st, t) {
+  const slot = Math.floor(t * 2);
+  if (slot === st.slot) return false;
+  st.slot = slot;
+  st.hist.push(loudness(t)); if (st.hist.length > 90) st.hist.shift();
+  st.energy = loudness(t);
+  return true;
+}
+function drawLandscape(g, geo, hist) {
+  const [x, y, sw, sh] = geo.strip, n = 90, gap = 2, bw = (sw - gap * (n - 1)) / n;
+  for (let k = 0; k < n; k++) {
+    const v = hist[hist.length - n + k];
+    if (v === undefined) { g.fillStyle = col(0.12); rr(g, x + k * (bw + gap), y + sh - 2, bw, 2, 1); continue; }
+    const bh = Math.max(2, v * sh), newest = k === n - 1;
+    g.fillStyle = col(newest ? 1 : 0.25 + 0.55 * v);
+    // centred like a waveform
+    rr(g, x + k * (bw + gap), y + (sh - bh) / 2, bw, bh, Math.min(2, bw / 2));
+  }
+}
+V.push({
+  id: "A", name: "Song-Landschaft", note: "Lautheit der letzten 45 s, 2 Bilder/s",
+  st: { slot: -1, hist: [], energy: 0 },
+  want(t) { return landscape(this.st, t); },
+  draw(g, w, h, t) {
+    const geo = chrome(g, w, h);
+    const e = this.st.energy;
+    spokes(g, geo, 48, () => e * 0.8);
+    drawLandscape(g, geo, this.st.hist);
+  },
+});
+
+// B: stepped LEDs; a new frame only when a step changes.
+V.push({
+  id: "B", name: "LED-Stufen", note: "12 Bänder × 6 LEDs, Kranz 24 Segmente, neu nur bei Stufenwechsel",
+  key: "", peaks: new Array(12).fill(0), peakT: 0, lastSample: -1, lv: new Array(12).fill(0), ring: new Array(12).fill(0),
+  want(t) {
+    if (t - this.lastSample < 0.05) return false;   // samples at 20 Hz, draws far less
+    this.lastSample = t;
+    const s = spectrum(t);
+    for (let b = 0; b < 12; b++) {
+      let m = 0; for (let i = b * 5; i < b * 5 + 5; i++) m = Math.max(m, s[i]);
+      const lvl = Math.round(m * 6);
+      // hysteresis: fall one step at a time
+      this.lv[b] = lvl >= this.lv[b] ? lvl : this.lv[b] - 1;
+      this.ring[b] = Math.round(m * 4);
+    }
+    if (t - this.peakT > 0.15) { this.peakT = t; for (let b = 0; b < 12; b++) this.peaks[b] = Math.max(this.lv[b], this.peaks[b] - 1); }
+    for (let b = 0; b < 12; b++) this.peaks[b] = Math.max(this.peaks[b], this.lv[b]);
+    const key = this.lv.join() + "|" + this.peaks.join() + "|" + this.ring.join();
+    if (key === this.key) return false;
+    this.key = key; return true;
+  },
+  draw(g, w, h) {
+    const geo = chrome(g, w, h);
+    // ring: 24 segments, mirrored, 4 brightness steps
+    const r0 = geo.r + 4;
+    g.lineWidth = 5; g.lineCap = "butt";
+    for (let i = 0; i < 24; i++) {
+      const a0 = i / 24 * Math.PI * 2 - Math.PI / 2 + 0.04, a1 = (i + 1) / 24 * Math.PI * 2 - Math.PI / 2 - 0.04;
+      const b = this.ring[Math.floor((i < 12 ? i : 23 - i))];
+      g.strokeStyle = col([0.12, 0.35, 0.55, 0.8, 1][b]);
+      g.beginPath(); g.arc(geo.cx, geo.cy, r0 + 3, a0, a1); g.stroke();
+    }
+    // strip as LED columns, to the right of the text area
+    const cw = 9, ch = 7, gx = 4, gy = 3, top = 14, bx = w - 118 - 12 * (cw + gx);
+    for (let b = 0; b < 12; b++) for (let k = 0; k < 6; k++) {
+      const on = k < this.lv[b], peak = k === this.peaks[b] - 1;
+      g.fillStyle = on ? col(k >= 5 ? 1 : 0.55 + k * 0.08) : peak ? col(0.9) : col(0.1);
+      rr(g, bx + b * (cw + gx), top + (5 - k) * (ch + gy), cw, ch, 1.5);
+    }
+  },
+});
+
+// C: pulse on the beat: 3 frames per beat (flash, half, off); band balance in 5 blocks per beat.
+function pulse(st, t) {
+  const b = beatIndex(t);
+  if (b !== st.beat && hasKick(t)) { st.beat = b; st.t0 = t; st.phase = 0; const s = spectrum(t); st.blocks = [0, 1, 2, 3, 4].map(k => { let m = 0; for (let i = k * 12; i < k * 12 + 12; i++) m += s[i]; return Math.min(1, m / 12 * 1.3); }); return true; }
+  if (st.phase < 2 && t - st.t0 >= (st.phase + 1) * 0.08) { st.phase++; return true; }
+  return false;
+}
+const FLASH = [1, 0.45, 0];
+V.push({
+  id: "C", name: "Puls auf den Beat", note: "3 Bilder pro Schlag, Klangbalance in 5 Blöcken",
+  st: { beat: -1, t0: 0, phase: 2, blocks: [0, 0, 0, 0, 0] },
+  want(t) { return pulse(this.st, t); },
+  draw(g, w, h) {
+    const geo = chrome(g, w, h), f = FLASH[this.st.phase];
+    // ring: one soft halo that flashes
+    g.lineWidth = 3 + f * 5; g.strokeStyle = col(0.18 + f * 0.8);
+    g.beginPath(); g.arc(geo.cx, geo.cy, geo.r + 5 + f * 3, 0, Math.PI * 2); g.stroke();
+    const [x, y, sw, sh] = geo.strip, gap = 8, bw = (sw - gap * 4) / 5;
+    const names = ["Bass", "Tief", "Mitte", "Hoch", "Luft"];
+    for (let k = 0; k < 5; k++) {
+      const v = this.st.blocks[k];
+      g.fillStyle = col(0.12); rr(g, x + k * (bw + gap), y + 6, bw, 6, 3);
+      g.fillStyle = col(0.35 + 0.65 * v * (0.6 + 0.4 * f)); rr(g, x + k * (bw + gap), y + 6, Math.max(6, bw * v), 6, 3);
+      g.fillStyle = MUTED; g.font = "10px 'JetBrainsMono Nerd Font'"; g.fillText(names[k], x + k * (bw + gap), y - 2);
+    }
+  },
+});
+
+// A + C: ring pulses on the beat, strip is the song landscape.
+V.push({
+  id: "A+C", name: "Empfehlung", note: "Kranz pulst auf den Beat, Streifen ist die Song-Landschaft",
+  a: { slot: -1, hist: [], energy: 0 }, c: { beat: -1, t0: 0, phase: 2, blocks: [] },
+  want(t) { const x = landscape(this.a, t), y = pulse(this.c, t); return x || y; },
+  draw(g, w, h) {
+    const geo = chrome(g, w, h), f = FLASH[this.c.phase];
+    spokes(g, geo, 48, i => Math.min(1, this.a.energy * 0.55 + f * 0.45 * (i % 2 ? 0.8 : 1)));
+    drawLandscape(g, geo, this.a.hist);
+  },
+});
+
+// ---- page ------------------------------------------------------------------------
+const grid = document.getElementById("grid");
+for (const v of V) {
+  const el = document.createElement("div");
+  el.innerHTML = `<p class="label"><b>${v.id}</b>${v.name} · ${v.note}<span class="fps"></span></p><div class="box"><canvas></canvas></div>`;
+  grid.appendChild(el);
+  v.cv = el.querySelector("canvas"); v.fpsEl = el.querySelector(".fps"); v.frames = []; v.total = 0;
+}
+// The song has been playing for 45 s already: the landscape starts filled.
+const START = 45;
+for (let t = 0.0001; t < START; t += 0.5) { V[1].want(t); landscape(V[4].a, t); }
+
+const t0 = performance.now();
+function frame(now) {
+  const t = (now - t0) / 1000 + START;
+  const p = part(t);
+  document.getElementById("song").innerHTML = `Song: <b>${p[2]}</b> · ${(t % LOOP).toFixed(1)} s von ${LOOP} s`;
+  for (const v of V) {
+    const d = devicePixelRatio, r = v.cv.getBoundingClientRect();
+    let resized = false;
+    if (v.cv.width !== Math.round(r.width * d)) { v.cv.width = Math.round(r.width * d); v.cv.height = Math.round(r.height * d); resized = true; }
+    if (v.want(t) || resized) {
+      const g = v.cv.getContext("2d"); g.setTransform(d, 0, 0, d, 0, 0);
+      v.draw(g, r.width, r.height, t);
+      v.frames.push(t);
+    }
+    while (v.frames.length && v.frames[0] < t - 2) v.frames.shift();
+    v.fpsEl.innerHTML = `<em>${(v.frames.length / 2).toFixed(1)}</em> Bilder/s`;
+  }
+  requestAnimationFrame(frame);
+}
+document.fonts.ready.then(() => requestAnimationFrame(frame));
+</script>
+</body>
+</html>

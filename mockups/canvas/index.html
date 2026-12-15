@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>luneo – Inseln & Canvas</title>
+<style>
+  :root {
+    --bg: #0b0c10; --surface: #15171d; --surface2: #1c1f27; --line: #2a2e38; --text: #e6e6e6;
+    --muted: #9aa0aa; --faint: #6b717c; --accent: #e68e0d; --warn: #e5534b; --ok: #78be78;
+    --mag: #d6246e;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #000; color: var(--text); overflow: hidden;
+    font-family: "Adwaita Sans", sans-serif; user-select: none; }
+  #view { position: absolute; inset: 0; overflow: hidden; cursor: grab;
+    background: radial-gradient(ellipse at 50% 40%, #12141b, #07080b 70%); }
+  #view.drag { cursor: grabbing; }
+  #world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+  #world.moving { will-change: transform; }
+  #dots { position: absolute; left: -40000px; top: -40000px; width: 80000px; height: 80000px;
+    background-image: radial-gradient(circle, rgba(255,255,255,0.09) 1.6px, transparent 1.8px);
+    background-size: 80px 80px; pointer-events: none; }
+
+  /* islands */
+  .island { position: absolute; border-radius: 48px; background: rgba(255,255,255,0.025);
+    border: 2px solid rgba(255,255,255,0.06); transition: left .45s, top .45s, width .45s, height .45s, opacity .3s; }
+  .island .label { position: absolute; left: 40px; top: 22px; display: flex; align-items: baseline; gap: 18px;
+    font-family: "JetBrainsMono Nerd Font", monospace; white-space: nowrap; }
+  .island .label b { font-size: 44px; color: var(--accent); font-weight: 700; }
+  .island .label span { font-size: 26px; color: var(--muted); }
+  .island .big { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    flex-direction: column; gap: 30px; font-family: "JetBrainsMono Nerd Font", monospace; opacity: 0;
+    transition: opacity .25s; pointer-events: none; z-index: 5; }
+  .island .big b { font-size: 260px; color: var(--accent); text-shadow: 0 0 60px rgba(230,142,13,.35); }
+  .island .big span { font-size: 110px; color: var(--muted); }
+  body.far .island .big { opacity: 1; }
+  body.far .island .label { opacity: 0; }
+  body.far .win { opacity: .35; }
+  body.canvas .island { opacity: 0; pointer-events: none; }
+
+  /* windows */
+  .win { position: absolute; border-radius: 12px; overflow: hidden; background: var(--surface);
+    border: 2px solid var(--line); box-shadow: 0 20px 60px rgba(0,0,0,.55);
+    transition: left .45s, top .45s, width .45s, height .45s, opacity .3s, border-color .2s; cursor: pointer; }
+  body.dragwin .win { transition: none; }
+  .win.focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(230,142,13,.35), 0 30px 80px rgba(0,0,0,.7); }
+  .win .bar { height: 34px; display: flex; align-items: center; gap: 10px; padding: 0 14px; background: var(--surface2);
+    border-bottom: 1px solid var(--line); font-size: 14px; color: var(--muted); white-space: nowrap; }
+  body.canvas .win .bar { cursor: move; }
+  .win .bar .app { color: var(--text); font-weight: 600; }
+  .win .bar .st { margin-left: auto; font-family: "JetBrainsMono Nerd Font", monospace; font-size: 13px; }
+  .win .tag { position: absolute; inset: 34px 0 0 0; display: flex; align-items: center; justify-content: center;
+    background: rgba(8,9,12,.72); font: 700 150px "JetBrainsMono Nerd Font", monospace; color: var(--accent);
+    opacity: 0; transition: opacity .25s; pointer-events: none; z-index: 2; }
+  body.farc .win .tag { opacity: 1; }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; }
+  .win .body { position: absolute; top: 34px; left: 0; right: 0; bottom: 0; overflow: hidden; }
+
+  .term { background: #0d0e12; font-family: "JetBrainsMono Nerd Font", monospace; font-size: 14px; line-height: 1.55;
+    padding: 14px 18px; color: #cfd3da; white-space: pre; }
+  .term .p { color: var(--accent); } .term .g { color: var(--ok); } .term .f { color: var(--faint); }
+  .term .w { color: var(--warn); } .term .m { color: #c678dd; }
+  .browser .tabs { height: 36px; background: #1a1c22; display: flex; gap: 4px; padding: 6px 8px 0; }
+  .browser .tab { background: #23262e; border-radius: 8px 8px 0 0; padding: 7px 14px; font-size: 12px; color: var(--muted); max-width: 200px; overflow: hidden; }
+  .browser .tab.on { background: #f3f3f5; color: #222; }
+  .browser .page { position: absolute; top: 36px; left: 0; right: 0; bottom: 0; background: #f3f3f5; color: #222; padding: 28px 40px; }
+  .browser .page h1 { margin: 0 0 14px; font-size: 26px; }
+  .browser .page p { margin: 0 0 10px; font-size: 14px; color: #555; line-height: 1.5; }
+  .browser .blk { height: 14px; background: #dcdde2; border-radius: 4px; margin: 10px 0; }
+  .browser .card { display: inline-block; width: 30%; height: 120px; margin: 10px 2% 0 0; border-radius: 10px; background: linear-gradient(135deg, #d9dbe3, #c6cad6); }
+  .code { background: #111318; font-family: "JetBrainsMono Nerd Font", monospace; font-size: 13.5px; line-height: 1.6; padding: 12px 0; white-space: pre; color: #c8ccd4; }
+  .code .ln { display: inline-block; width: 46px; text-align: right; padding-right: 14px; color: #4b5260; }
+  .code .k { color: #c678dd; } .code .s { color: #98c379; } .code .t { color: #e5c07b; } .code .c { color: #5c6370; }
+  .cad { background: radial-gradient(ellipse at 50% 60%, #2b3240, #161a22); }
+  .music { background: linear-gradient(160deg, #2a0b3d, #07040a); }
+
+  /* overlay ui */
+  #top { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); display: flex; gap: 6px; padding: 5px;
+    background: rgba(12,13,17,.88); border: 1px solid var(--line); border-radius: 12px; z-index: 10; backdrop-filter: blur(8px); }
+  #top button { font: 600 13px "Adwaita Sans", sans-serif; color: var(--muted); background: transparent; border: 0;
+    padding: 8px 16px; border-radius: 8px; cursor: pointer; }
+  #top button.on { background: var(--accent); color: #111; }
+  #top .sep { width: 1px; background: var(--line); margin: 4px 4px; }
+  #zoom { position: absolute; top: 20px; right: 20px; font: 600 13px "JetBrainsMono Nerd Font", monospace; color: var(--muted);
+    background: rgba(12,13,17,.88); border: 1px solid var(--line); border-radius: 8px; padding: 7px 12px; z-index: 10; }
+  #agents { position: absolute; right: 20px; top: 64px; width: 380px; background: rgba(12,13,17,.92); border: 1px solid var(--line);
+    border-radius: 12px; padding: 12px; z-index: 10; backdrop-filter: blur(8px); }
+  #agents h3 { margin: 0 4px 10px; font: 600 11px "JetBrainsMono Nerd Font", monospace; letter-spacing: .08em; color: var(--muted); }
+  .ag { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; cursor: pointer;
+    border: 1px solid transparent; margin-bottom: 4px; background: var(--surface); }
+  .ag:hover { border-color: var(--accent); }
+  .ag .pj { font: 700 16px "JetBrainsMono Nerd Font", monospace; color: var(--accent); }
+  .ag .ti { font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; }
+  .ag .ph { font: 12px "JetBrainsMono Nerd Font", monospace; color: var(--faint); }
+  .ag kbd { font: 11px "JetBrainsMono Nerd Font", monospace; color: var(--faint); border: 1px solid var(--line); border-radius: 4px; padding: 1px 5px; }
+  #mini { position: absolute; left: 20px; bottom: 54px; background: rgba(12,13,17,.88); border: 1px solid var(--line);
+    border-radius: 10px; z-index: 10; cursor: pointer; }
+  #help { position: absolute; left: 0; right: 0; bottom: 0; height: 34px; display: flex; align-items: center; justify-content: center;
+    gap: 16px; white-space: nowrap; font: 12px "JetBrainsMono Nerd Font", monospace; color: var(--muted); background: rgba(8,9,12,.92);
+    border-top: 1px solid var(--line); z-index: 10; }
+  #help b { color: var(--text); font-weight: 600; }
+  #note { position: absolute; left: 20px; top: 20px; width: 330px; font-size: 12.5px; line-height: 1.5; color: var(--muted);
+    background: rgba(12,13,17,.9); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; z-index: 10; }
+  #note b { color: var(--text); }
+  #note .x { float: right; cursor: pointer; color: var(--faint); }
+</style>
+</head>
+<body>
+<div id="view"><div id="world"><div id="dots"></div></div></div>
+
+<div id="top">
+  <button data-mode="islands" class="on">Inseln</button>
+  <button data-mode="canvas">Freier Canvas</button>
+  <div class="sep"></div>
+  <button id="btnAll">Übersicht</button>
+  <button id="btnNew">+ Terminal in gw-case</button>
+</div>
+<div id="zoom">100 %</div>
+<div id="agents"><h3>AGENTEN</h3><div id="aglist"></div></div>
+<canvas id="mini" width="200" height="110"></canvas>
+<div id="note"><span class="x" onclick="this.parentNode.remove()">✕</span>
+  <b>Inseln:</b> Fenster gehören zu ihrem Projekt (Arbeitsordner). Jede Insel ist ein Streifen,
+  das Fenster im Fokus steht scharf in der Mitte (1:1), die Nachbarn schauen herein.<br>
+  <b>Freier Canvas:</b> dieselben Fenster, frei hingelegt (Titelleiste ziehen), Pfeile springen zum
+  nächsten Fenster in der Richtung.<br>
+  Der Flug zoomt kurz heraus und landet immer bei 100 %: gelesen wird nur unverkleinert.
+</div>
+<div id="help"></div>
+
+<script>
+const H0 = innerHeight;                       // world unit: CSS px at 1:1
+const view = document.getElementById("view"), world = document.getElementById("world");
+const body = document.body;
+let mode = "islands";
+
+// ------------------------------------------------------------------ content
+const projects = [
+  { id: "gw-case", title: "Gehäuse für das Greaseweazle", phase: "needs", ago: "2 min" },
+  { id: "luneo", title: "Music player visualizer", phase: "working", ago: "5 min" },
+  { id: "flash", title: "Projektstand und nächste Schritte", phase: "working", ago: "28 min" },
+  { id: "badline", title: "Greaseweazel-Anbindung", phase: "done", ago: "13 min" },
+  { id: "privat", title: "Mail, Musik, Kalender", phase: null },
+];
+const phaseCol = { needs: "var(--warn)", working: "var(--accent)", done: "var(--ok)" };
+const phaseTxt = { needs: "needs you", working: "working", done: "done" };
+
+const F = H0 * 0.8, W169 = F * 16 / 9;   // the focused size: 16:9 filling the height
+let wins = [
+  { p: "gw-case", kind: "term", agent: true, w: W169 * 0.62, h: F },
+  { p: "gw-case", kind: "cad", w: W169, h: F, title: "SolidCraft – gehaeuse.scd" },
+  { p: "gw-case", kind: "browser", w: W169 * 0.7, h: F, title: "Greaseweazle F7 – Maße" },
+  { p: "luneo", kind: "term", agent: true, w: W169 * 0.62, h: F },
+  { p: "luneo", kind: "code", w: W169 * 0.8, h: F, title: "viz.rs – nvim" },
+  { p: "luneo", kind: "browser", w: W169 * 0.7, h: F, title: "localhost:8792 – mockups" },
+  { p: "luneo", kind: "term", w: W169 * 0.5, h: F, title: "journalctl -f" },
+  { p: "flash", kind: "term", agent: true, w: W169 * 0.62, h: F },
+  { p: "flash", kind: "code", w: W169 * 0.8, h: F, title: "decode.rs – nvim" },
+  { p: "badline", kind: "term", agent: true, w: W169 * 0.62, h: F },
+  { p: "badline", kind: "browser", w: W169 * 0.7, h: F, title: "greaseweazle wiki" },
+  { p: "privat", kind: "browser", w: W169, h: F, title: "Posteingang – Mail" },
+  { p: "privat", kind: "music", w: W169 * 0.5, h: F, title: "luneo music" },
+];
+wins.forEach((w, i) => w.id = i);
+
+function termText(w) {
+  const pj = projects.find(p => p.id === w.p);
+  if (!w.agent) return `<span class="f">$</span> journalctl --user -fu luneod\n<span class="f">13:41:02</span> luneod: listening on luneo-wayland-1.sock\n<span class="f">13:41:02</span> luneod: polkit agent registered\n<span class="f">13:41:03</span> luneod: dictation: server warmed up in 1085 ms\n<span class="f">13:44:17</span> luneod: viz: target 9956 (player stream)\n<span class="f">13:44:18</span> luneod: viz: 47 buffers/s`;
+  const ask = pj.phase === "needs"
+    ? `\n\n<span class="w">╭─ Erlauben? ──────────────────────────────╮</span>\n<span class="w">│</span> Bash: openscad -o gehaeuse.stl gehaeuse.scad <span class="w">│</span>\n<span class="w">│</span> <span class="p">❯ 1. Ja</span>   2. Ja, immer   3. Nein          <span class="w">│</span>\n<span class="w">╰──────────────────────────────────────────╯</span>`
+    : pj.phase === "working" ? `\n\n<span class="p">✻</span> Arbeite … <span class="f">(esc zum Unterbrechen)</span>` : `\n\n<span class="g">●</span> Fertig. Soll ich committen?`;
+  return `<span class="m">claude</span> <span class="f">~/projects/${w.p}</span>\n\n<span class="p">></span> ${pj.title}\n\n<span class="g">●</span> Read <span class="f">src/main.rs</span>\n<span class="g">●</span> Edit <span class="f">src/main.rs (+42 −7)</span>\n<span class="g">●</span> Bash <span class="f">cargo build --release</span>\n  <span class="f">⎿ Finished release in 41.2s</span>` + ask;
+}
+function codeText() {
+  const L = [
+    `<span class="c">/// Advances the scene to now and draws it.</span>`, `<span class="k">fn</span> frame(app: &<span class="k">mut</span> <span class="t">App</span>) {`,
+    `    <span class="k">let</span> settled = advance(app);`, `    app.request_frame(&<span class="t">Role</span>::Card);`,
+    `    crate::card::refresh_viz(app);`, `    <span class="k">if</span> settled {`, `        stop(app);`, `        <span class="k">return</span>;`, `    }`, `}`, ``,
+    `<span class="k">pub fn</span> frame_done(app: &<span class="k">mut</span> <span class="t">App</span>) {`, `    <span class="k">let</span> hz = monitor_hz(app).unwrap_or(<span class="s">60.0</span>);`,
+    `    <span class="k">let</span> skip = (hz / <span class="s">61.0</span>).ceil();`, `    <span class="c">// a whole fraction of the refresh</span>`, `    schedule(app, skip);`, `}`];
+  return L.map((l, i) => `<span class="ln">${i + 120}</span>${l}`).join("\n");
+}
+function browserHtml(w) {
+  const mail = w.title.startsWith("Posteingang");
+  return `<div class="tabs"><div class="tab on">${w.title}</div><div class="tab">Neuer Tab</div></div><div class="page">
+    <h1>${mail ? "Posteingang" : w.title.split(" – ")[0]}</h1>
+    ${mail ? Array.from({ length: 9 }, (_, i) => `<p><b>Absender ${i + 1}</b> — Betreff der Nachricht ${i + 1} …</p>`).join("")
+      : `<p>Lorem ipsum dolor sit amet, consectetur adipiscing elit. Mauris dignissim, nunc at pharetra luctus.</p>
+         <div class="blk" style="width:80%"></div><div class="blk" style="width:65%"></div><div class="blk" style="width:72%"></div>
+         <div class="card"></div><div class="card"></div><div class="card"></div>`}</div>`;
+}
+function cadHtml() {
+  return `<svg width="100%" height="100%" viewBox="0 0 800 450"><g stroke="#e68e0d" stroke-width="2" fill="none">
+    <path d="M250 300 L400 360 L600 280 L450 220 Z" fill="rgba(230,142,13,.12)"/><path d="M250 300 L250 200 L450 120 L450 220"/>
+    <path d="M450 120 L600 180 L600 280"/><path d="M250 200 L400 260 L600 180"/><path d="M400 260 L400 360"/>
+    <circle cx="330" cy="280" r="12"/><circle cx="520" cy="250" r="12"/></g>
+    <g stroke="rgba(255,255,255,.06)">${Array.from({ length: 20 }, (_, i) => `<line x1="${i * 40}" y1="0" x2="${i * 40}" y2="450"/>`).join("")}</g></svg>`;
+}
+function musicHtml() {
+  return `<svg width="100%" height="100%" viewBox="0 0 400 700" preserveAspectRatio="xMidYMid slice">
+    <defs><linearGradient id="sg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffc45a"/><stop offset=".5" stop-color="#e68e0d"/><stop offset="1" stop-color="#d6246e"/></linearGradient></defs>
+    <circle cx="200" cy="300" r="120" fill="url(#sg)"/>
+    ${[0, 1, 2, 3, 4].map(k => `<rect x="60" y="${310 + k * 20}" width="280" height="${3 + k * 2}" fill="#2a0b3d"/>`).join("")}
+    <rect x="0" y="420" width="400" height="280" fill="#120417"/>
+    ${[0, 1, 2, 3, 4, 5].map(k => `<line x1="0" y1="${430 + k * k * 9}" x2="400" y2="${430 + k * k * 9}" stroke="#e68e0d" stroke-opacity=".5"/>`).join("")}
+    <text x="200" y="560" fill="#fff" font-size="26" text-anchor="middle" font-family="Adwaita Sans">Midnight Drive</text>
+    <text x="200" y="590" fill="#aaa" font-size="16" text-anchor="middle" font-family="Adwaita Sans">Synthwave Radio</text></svg>`;
+}
+
+// ------------------------------------------------------------------ DOM
+const islandEls = {};
+for (const p of projects) {
+  const el = document.createElement("div");
+  el.className = "island";
+  const st = p.phase ? `<span style="color:${phaseCol[p.phase]}">● ${phaseTxt[p.phase]}</span>` : "";
+  el.innerHTML = `<div class="label"><b>${p.id}</b><span>${p.title}</span>${st}</div>
+    <div class="big"><b>${p.id}</b><span>${p.phase ? `<span style="color:${phaseCol[p.phase]}">● ${phaseTxt[p.phase]}</span>` : ""}</span></div>`;
+  world.appendChild(el);
+  islandEls[p.id] = el;
+}
+function makeWin(w) {
+  const el = document.createElement("div");
+  el.className = "win";
+  const pj = projects.find(p => p.id === w.p);
+  const app = { term: "kitty", browser: "Chrome", code: "nvim", cad: "SolidCraft", music: "luneo music" }[w.kind];
+  const title = w.agent ? `claude – ${w.p}` : w.title;
+  const st = w.agent && pj.phase ? `<span class="st" style="color:${phaseCol[pj.phase]}"><span class="dot" style="background:${phaseCol[pj.phase]}"></span> ${phaseTxt[pj.phase]}</span>` : "";
+  const inner = w.kind === "term" ? `<div class="body term">${termText(w)}</div>`
+    : w.kind === "code" ? `<div class="body code">${codeText()}</div>`
+    : w.kind === "browser" ? `<div class="body browser">${browserHtml(w)}</div>`
+    : w.kind === "cad" ? `<div class="body cad">${cadHtml()}</div>` : `<div class="body music">${musicHtml()}</div>`;
+  el.innerHTML = `<div class="bar"><span class="app">${app}</span><span>${title}</span>${st}</div>${inner}<div class="tag">${w.p}</div>`;
+  el.addEventListener("click", e => { if (!movedWin) focusWin(w, true); });
+  el.querySelector(".bar").addEventListener("pointerdown", e => startWinDrag(e, w));
+  world.appendChild(el);
+  w.el = el;
+}
+wins.forEach(makeWin);
+
+// ------------------------------------------------------------------ layouts
+const GAP = 60, IPAD = 90, ITOP = 110, IGAP = 420;
+let islands = {};   // id → {x,y,w,h, wins:[]}
+function layoutIslands() {
+  islands = {};
+  for (const p of projects) islands[p.id] = { wins: wins.filter(w => w.p === p.id) };
+  // each island: a strip of its windows
+  for (const id in islands) {
+    const I = islands[id];
+    I.w = IPAD * 2 + I.wins.reduce((s, w) => s + w.w, 0) + GAP * (I.wins.length - 1);
+    I.h = ITOP + F + IPAD;
+  }
+  // islands on the map: shelves, about three islands wide
+  const order = projects.map(p => p.id);
+  const maxW = 3 * (W169 * 2.4);
+  let x = 0, y = 0, rowH = 0;
+  for (const id of order) {
+    const I = islands[id];
+    if (x > 0 && x + I.w > maxW) { x = 0; y += rowH + IGAP; rowH = 0; }
+    I.x = x; I.y = y; x += I.w + IGAP; rowH = Math.max(rowH, I.h);
+  }
+  for (const id of order) {
+    const I = islands[id];
+    let wx = I.x + IPAD;
+    for (const w of I.wins) { w.ix = wx; w.iy = I.y + ITOP; wx += w.w + GAP; }
+  }
+}
+// free canvas: scattered loosely around where the islands were, with jitter and sizes kept
+function layoutCanvas() {
+  let seed = 7;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (const w of wins) {
+    if (w.cx !== undefined) continue;
+    w.cx = w.ix + (rnd() - 0.5) * W169 * 0.9;
+    w.cy = w.iy + (rnd() - 0.5) * F * 1.4 + (w.id % 2 ? F * 0.35 : -F * 0.2);
+  }
+}
+function pos(w) { return mode === "islands" ? [w.ix, w.iy] : [w.cx, w.cy]; }
+function applyLayout() {
+  for (const w of wins) {
+    const [x, y] = pos(w);
+    Object.assign(w.el.style, { left: x + "px", top: y + "px", width: w.w + "px", height: w.h + "px" });
+  }
+  for (const id in islands) {
+    const I = islands[id];
+    Object.assign(islandEls[id].style, { left: I.x + "px", top: I.y + "px", width: I.w + "px", height: I.h + "px" });
+  }
+}
+layoutIslands(); layoutCanvas(); applyLayout();
+
+// ------------------------------------------------------------------ camera
+const cam = { x: 0, y: 0, s: 1 };
+let anim = null;
+function applyCam() {
+  world.style.transform = `translate(${innerWidth / 2 - cam.x * cam.s}px, ${innerHeight / 2 - cam.y * cam.s}px) scale(${cam.s})`;
+  document.getElementById("zoom").textContent = Math.round(cam.s * 100) + " %";
+  body.classList.toggle("far", cam.s < 0.22 && mode === "islands");
+  body.classList.toggle("farc", cam.s < 0.22 && mode === "canvas");
+  drawMini();
+}
+const ease = t => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+// Smooth zoom-and-pan: out far enough to see start and goal, then in (in log space).
+function flyTo(x, y, s, dur) {
+  const from = { ...cam };
+  const dist = Math.hypot(x - from.x, y - from.y);
+  const vw = Math.min(innerWidth, innerHeight * 1.6);
+  const need = vw / (dist + vw / Math.min(from.s, s)) * 0.9;
+  const sMid = Math.min(from.s, s, need);
+  const l0 = Math.log(from.s), l1 = Math.log(s), lm = Math.log(sMid);
+  const ctrl = 2 * lm - (l0 + l1) / 2;
+  const deep = Math.max(0, Math.min(l0, l1) - lm);
+  dur = dur ?? (380 + 260 * Math.min(1.6, deep));
+  const t0 = performance.now();
+  world.classList.add("moving");
+  cancelAnimationFrame(anim);
+  const step = now => {
+    const t = Math.min(1, (now - t0) / dur), e = ease(t);
+    const ls = (1 - e) * (1 - e) * l0 + 2 * e * (1 - e) * (sMid < Math.min(from.s, s) ? ctrl : (l0 + l1) / 2) + e * e * l1;
+    // the centre travels while zoomed out: out first, across, then in
+    const dips = sMid < Math.min(from.s, s) * 0.95;
+    const cc = dips ? ease(Math.max(0, Math.min(1, (e - 0.18) / 0.64))) : e;
+    const sNow = Math.exp(ls);
+    cam.x = from.x + (x - from.x) * cc; cam.y = from.y + (y - from.y) * cc; cam.s = sNow;
+    applyCam();
+    if (t < 1) anim = requestAnimationFrame(step);
+    else { cam.x = x; cam.y = y; cam.s = s; applyCam(); world.classList.remove("moving"); }
+  };
+  anim = requestAnimationFrame(step);
+}
+
+// ------------------------------------------------------------------ focus & navigation
+let focused = null;
+function focusWin(w, fly) {
+  if (focused) focused.el.classList.remove("focus");
+  focused = w; w.el.classList.add("focus");
+  const [x, y] = pos(w);
+  // a little below the middle: the island's name stays in view above it
+  if (fly) flyTo(x + w.w / 2, y + w.h / 2 - innerHeight * 0.06, 1);
+}
+function bounds(list) {
+  let a = 1e9, b = 1e9, c = -1e9, d = -1e9;
+  for (const r of list) { a = Math.min(a, r.x); b = Math.min(b, r.y); c = Math.max(c, r.x + r.w); d = Math.max(d, r.y + r.h); }
+  return { x: a, y: b, w: c - a, h: d - b };
+}
+function overview() {
+  const B = mode === "islands" ? bounds(Object.values(islands))
+    : bounds(wins.map(w => ({ x: w.cx, y: w.cy, w: w.w, h: w.h })));
+  const s = Math.min((innerWidth - 120) / B.w, (innerHeight - 160) / B.h);
+  flyTo(B.x + B.w / 2, B.y + B.h / 2, s);
+}
+function islandOverview(id) {
+  const I = islands[id];
+  const s = Math.min((innerWidth - 80) / I.w, (innerHeight - 140) / I.h, 1);
+  flyTo(I.x + I.w / 2, I.y + I.h / 2, s);
+}
+function step(dx, dy, shift) {
+  if (!focused) { focusWin(wins[0], true); return; }
+  if (mode === "islands") {
+    const I = islands[focused.p];
+    if (!shift && dx) {
+      const i = I.wins.indexOf(focused) + dx;
+      if (i >= 0 && i < I.wins.length) { focusWin(I.wins[i], true); return; }
+    }
+    // to the nearest island in that direction (its first window, or the one last focused there)
+    const c = [I.x + I.w / 2, I.y + I.h / 2];
+    let best = null, bd = 1e18;
+    for (const id in islands) {
+      if (id === focused.p) continue;
+      const J = islands[id], v = [J.x + J.w / 2 - c[0], J.y + J.h / 2 - c[1]];
+      const along = v[0] * dx + v[1] * dy, across = Math.abs(v[0] * dy - v[1] * dx);
+      if (along <= 0) continue;
+      const d = along + across * 2;
+      if (d < bd) { bd = d; best = J; }
+    }
+    if (best) focusWin(best.last ?? (dx < 0 ? best.wins[best.wins.length - 1] : best.wins[0]), true);
+  } else {
+    const c = [focused.cx + focused.w / 2, focused.cy + focused.h / 2];
+    let best = null, bd = 1e18;
+    for (const w of wins) {
+      if (w === focused) continue;
+      const v = [w.cx + w.w / 2 - c[0], w.cy + w.h / 2 - c[1]];
+      const along = v[0] * dx + v[1] * dy, across = Math.abs(v[0] * dy - v[1] * dx);
+      if (along <= 20) continue;
+      const d = along + across * 2.2;
+      if (d < bd) { bd = d; best = w; }
+    }
+    if (best) focusWin(best, true);
+  }
+}
+const remember = () => { if (focused) islands[focused.p].last = focused; };
+
+// ------------------------------------------------------------------ agents
+const aglist = document.getElementById("aglist");
+projects.filter(p => p.phase).forEach((p, i) => {
+  const el = document.createElement("div");
+  el.className = "ag";
+  el.innerHTML = `<span class="dot" style="background:${phaseCol[p.phase]}"></span><span class="pj">${p.id}</span>
+    <span class="ti">${p.title}</span><span class="ph" style="color:${p.phase === "needs" ? "var(--warn)" : ""}">${phaseTxt[p.phase]}</span><kbd>${i + 1}</kbd>`;
+  el.onclick = () => goAgent(p.id);
+  aglist.appendChild(el);
+});
+function goAgent(id) { remember(); focusWin(wins.find(w => w.p === id && w.agent), true); }
+
+// ------------------------------------------------------------------ input
+let drag = null, movedWin = false;
+view.addEventListener("pointerdown", e => {
+  if (e.target.closest(".win")) return;
+  drag = { x: e.clientX, y: e.clientY, cx: cam.x, cy: cam.y, moved: false };
+  view.classList.add("drag"); cancelAnimationFrame(anim);
+});
+addEventListener("pointermove", e => {
+  if (winDrag) {
+    const w = winDrag.w;
+    w.cx = winDrag.ox + (e.clientX - winDrag.x) / cam.s; w.cy = winDrag.oy + (e.clientY - winDrag.y) / cam.s;
+    w.el.style.left = w.cx + "px"; w.el.style.top = w.cy + "px"; movedWin = true; drawMini(); return;
+  }
+  if (!drag) return;
+  cam.x = drag.cx - (e.clientX - drag.x) / cam.s; cam.y = drag.cy - (e.clientY - drag.y) / cam.s;
+  drag.moved = true; applyCam();
+});
+addEventListener("pointerup", () => {
+  drag = null; view.classList.remove("drag");
+  if (winDrag) { winDrag = null; body.classList.remove("dragwin"); setTimeout(() => movedWin = false, 0); }
+});
+let winDrag = null;
+function startWinDrag(e, w) {
+  if (mode !== "canvas") return;
+  e.stopPropagation();
+  winDrag = { w, x: e.clientX, y: e.clientY, ox: w.cx, oy: w.cy };
+  body.classList.add("dragwin");
+}
+view.addEventListener("wheel", e => {
+  e.preventDefault(); cancelAnimationFrame(anim);
+  const f = Math.exp(-e.deltaY * 0.0015);
+  const s = Math.max(0.03, Math.min(2.5, cam.s * f));
+  // zoom about the pointer
+  const wx = cam.x + (e.clientX - innerWidth / 2) / cam.s, wy = cam.y + (e.clientY - innerHeight / 2) / cam.s;
+  cam.s = s;
+  cam.x = wx - (e.clientX - innerWidth / 2) / s; cam.y = wy - (e.clientY - innerHeight / 2) / s;
+  world.classList.add("moving"); applyCam();
+  clearTimeout(view._t); view._t = setTimeout(() => world.classList.remove("moving"), 150);
+}, { passive: false });
+addEventListener("keydown", e => {
+  const k = e.key;
+  const dir = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[k];
+  if (dir) { e.preventDefault(); remember(); step(dir[0], dir[1], e.shiftKey); }
+  else if (k === " " || k === "o") { e.preventDefault(); overview(); }
+  else if (k === "i" && focused && mode === "islands") islandOverview(focused.p);
+  else if (k === "Enter" && focused) focusWin(focused, true);
+  else if (k === "Tab") { e.preventDefault(); setMode(mode === "islands" ? "canvas" : "islands"); }
+  else if (/^[1-4]$/.test(k)) goAgent(projects.filter(p => p.phase)[+k - 1].id);
+  else if (k === "n") newTerm();
+});
+
+// ------------------------------------------------------------------ mode, new window
+function setMode(m) {
+  mode = m;
+  body.classList.toggle("canvas", m === "canvas");
+  document.querySelectorAll("#top [data-mode]").forEach(b => b.classList.toggle("on", b.dataset.mode === m));
+  applyLayout();
+  if (focused) setTimeout(() => focusWin(focused, true), 30); else overview();
+  helpText();
+}
+document.querySelectorAll("#top [data-mode]").forEach(b => b.onclick = () => setMode(b.dataset.mode));
+document.getElementById("btnAll").onclick = overview;
+document.getElementById("btnNew").onclick = newTerm;
+function newTerm() {
+  const w = { p: "gw-case", kind: "term", w: W169 * 0.5, h: F, title: "kitty – ~/projects/gw-case", id: wins.length };
+  // lands next to the focused window of its island
+  const I = wins.filter(x => x.p === "gw-case");
+  const after = focused && focused.p === "gw-case" ? focused : I[I.length - 1];
+  wins.splice(wins.indexOf(after) + 1, 0, w);
+  makeWin(w);
+  const [ax, ay] = [after.ix, after.iy];
+  w.cx = (after.cx ?? ax) + after.w + 80; w.cy = (after.cy ?? ay) + 40;
+  Object.assign(w.el.style, { left: (mode === "islands" ? ax + after.w : w.cx) + "px", top: (mode === "islands" ? ay : w.cy) + "px", width: w.w + "px", height: w.h + "px", opacity: 0 });
+  layoutIslands();
+  requestAnimationFrame(() => { w.el.style.opacity = 1; applyLayout(); setTimeout(() => focusWin(w, true), 120); });
+}
+
+// ------------------------------------------------------------------ minimap & help
+const mini = document.getElementById("mini"), mg = mini.getContext("2d");
+function drawMini() {
+  const all = mode === "islands" ? Object.values(islands) : wins.map(w => ({ x: w.cx, y: w.cy, w: w.w, h: w.h }));
+  const B = bounds(all), pad = 10;
+  const s = Math.min((mini.width - pad * 2) / B.w, (mini.height - pad * 2) / B.h);
+  const X = x => pad + (x - B.x) * s + (mini.width - pad * 2 - B.w * s) / 2, Y = y => pad + (y - B.y) * s + (mini.height - pad * 2 - B.h * s) / 2;
+  mini._m = { B, s, X, Y, pad };
+  mg.clearRect(0, 0, mini.width, mini.height);
+  if (mode === "islands") for (const id in islands) {
+    const I = islands[id]; mg.fillStyle = "rgba(255,255,255,.05)"; mg.fillRect(X(I.x), Y(I.y), I.w * s, I.h * s);
+  }
+  for (const w of wins) {
+    const [x, y] = pos(w);
+    mg.fillStyle = w === focused ? "#e68e0d" : "rgba(200,205,215,.35)";
+    mg.fillRect(X(x), Y(y), Math.max(1.5, w.w * s), Math.max(1.5, w.h * s));
+  }
+  const vw = innerWidth / cam.s, vh = innerHeight / cam.s;
+  mg.strokeStyle = "#fff"; mg.lineWidth = 1.2;
+  mg.strokeRect(X(cam.x - vw / 2), Y(cam.y - vh / 2), vw * s, vh * s);
+}
+mini.addEventListener("click", e => {
+  const { B, s, X, Y } = mini._m, r = mini.getBoundingClientRect();
+  const wx = B.x + (e.clientX - r.left - X(B.x)) / s, wy = B.y + (e.clientY - r.top - Y(B.y)) / s;
+  flyTo(wx, wy, cam.s);
+});
+function helpText() {
+  document.getElementById("help").innerHTML = mode === "islands"
+    ? `<span><b>← →</b> Fenster</span><span><b>⇧+Pfeile</b> Insel</span><span><b>i</b> ganze Insel</span><span><b>Leertaste</b> Übersicht</span><span><b>1–4</b> Agent</span><span><b>Rad</b> zoomen</span><span><b>ziehen</b> schieben</span><span><b>n</b> neues Terminal</span><span><b>Tab</b> Modus</span>`
+    : `<span><b>Pfeile</b> Fenster in der Richtung</span><span><b>Titelleiste ziehen</b> verschieben</span><span><b>Leertaste</b> Übersicht</span><span><b>1–4</b> Agent</span><span><b>Rad</b> zoomen</span><span><b>ziehen</b> schieben</span><span><b>Tab</b> Modus</span>`;
+}
+helpText();
+
+// start: the whole map, then fly to the agent that needs you
+overview();
+const B0 = bounds(Object.values(islands));
+cam.x = B0.x + B0.w / 2; cam.y = B0.y + B0.h / 2; cam.s = Math.min((innerWidth - 120) / B0.w, (innerHeight - 160) / B0.h);
+cancelAnimationFrame(anim); applyCam();
+setTimeout(() => goAgent("gw-case"), 900);
+addEventListener("resize", applyCam);
+</script>
+</body>
+</html>

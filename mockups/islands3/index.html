@@ -1,0 +1,448 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>luneo – Inseln im All</title>
+<style>
+  :root {
+    --bg: #0b0c10; --surface: #15171d; --surface2: #1c1f27; --line: #2a2e38; --text: #e6e6e6;
+    --muted: #9aa0aa; --faint: #6b717c; --accent: #e68e0d; --warn: #e5534b; --ok: #78be78; --blue: #6aa8e8;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #000; color: var(--text); overflow: hidden;
+    font-family: "Adwaita Sans", sans-serif; user-select: none; }
+  /* The stage is DP-2 at 1:1 (3440x1440), scaled to the browser. */
+  #stage { position: absolute; left: 0; top: 0; width: 3440px; height: 1440px; transform-origin: 0 0; overflow: hidden;
+    background: radial-gradient(ellipse at 50% 45%, #141821, #07080b 75%); }
+  #world { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
+  #sea { position: absolute; left: -20000px; top: -20000px; width: 40000px; height: 40000px; pointer-events: none;
+    background-image: radial-gradient(circle, rgba(255,255,255,0.09) 1.6px, transparent 1.8px); background-size: 90px 90px; }
+  #sky { position: absolute; left: 0; top: 0; width: 3440px; height: 1440px; }
+  body.nogrid #sea { display: none; }
+  #land { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+
+  .win { position: absolute; border-radius: 12px; overflow: hidden; background: var(--surface);
+    border: 2px solid var(--line); box-shadow: 0 24px 70px rgba(0,0,0,.6); cursor: pointer;
+    transition: border-color .15s, width .3s, height .3s; }
+  .win.focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(230,142,13,.3), 0 30px 90px rgba(0,0,0,.75); }
+  .win .bar { height: 34px; display: flex; align-items: center; gap: 10px; padding: 0 14px; background: var(--surface2);
+    border-bottom: 1px solid var(--line); font-size: 15px; color: var(--muted); white-space: nowrap; }
+  .win .bar b { color: var(--text); font-weight: 600; }
+  .win .body { position: absolute; top: 34px; left: 0; right: 0; bottom: 0; overflow: hidden; }
+  .term { background: #0d0e12; font: 15px/18px "JetBrainsMono Nerd Font", monospace; padding: 10px 18px; color: #cfd3da; white-space: pre; }
+  .term .a { color: var(--accent); } .term .g { color: var(--ok); } .term .f { color: var(--faint); }
+  .term .r { color: var(--warn); } .term .m { color: #c678dd; } .term .b { color: var(--blue); }
+  .term .box { position: absolute; left: 18px; right: 18px; bottom: 40px; border: 1px solid #3a3f4a; border-radius: 6px; padding: 8px 12px; color: var(--muted); }
+  .term .status { position: absolute; left: 18px; right: 18px; bottom: 12px; color: var(--faint); }
+  .browser .tabs { height: 38px; background: #1a1c22; display: flex; gap: 4px; padding: 7px 8px 0; }
+  .browser .tab { background: #23262e; border-radius: 8px 8px 0 0; padding: 8px 14px; font-size: 13px; color: var(--muted); }
+  .browser .tab.on { background: #f3f3f5; color: #222; }
+  .browser .page { position: absolute; top: 38px; left: 0; right: 0; bottom: 0; background: #f3f3f5; color: #222; padding: 36px 48px; }
+  .browser h1 { margin: 0 0 16px; font-size: 30px; } .browser p { font-size: 16px; color: #555; line-height: 1.55; margin: 0 0 12px; }
+  .browser .blk { height: 16px; background: #dcdde2; border-radius: 4px; margin: 12px 0; }
+  .browser .card { display: inline-block; width: 30%; height: 150px; margin: 14px 2.5% 0 0; border-radius: 10px; background: linear-gradient(135deg, #d9dbe3, #c4c8d4); }
+
+  /* canvas layer: signs, notes, paths, agent glow (world coordinates, moves with the windows) */
+  .sign { position: absolute; font-family: "JetBrainsMono Nerd Font", monospace; white-space: nowrap; pointer-events: none; transition: opacity .25s; }
+  .sign .t { font-size: 22px; color: var(--text); font-weight: 700; }
+  .sign .t .dot { display: inline-block; width: 12px; height: 12px; border-radius: 50%; margin-right: 10px; vertical-align: 2px; }
+  .sign .l { font-size: 17px; color: var(--muted); margin-top: 6px; }
+  .sign .l span { color: var(--faint); }
+  .glow { position: absolute; border-radius: 50%; pointer-events: none; filter: blur(40px); transition: opacity .3s; }
+  .glow.work { background: rgba(106,168,232,.30); animation: breathe 2.6s ease-in-out infinite; }
+  .glow.wait { background: rgba(230,142,13,.42); animation: breathe 1.1s ease-in-out infinite; }
+  @keyframes breathe { 0%,100% { opacity: .55; } 50% { opacity: 1; } }
+  .note { position: absolute; width: 380px; padding: 22px 26px; border-radius: 6px; font-size: 21px; line-height: 1.45; color: #2b2410;
+    background: #f1d77a; box-shadow: 0 16px 40px rgba(0,0,0,.5); transform: rotate(-2deg); pointer-events: none; }
+  .note.b { background: #9fd3c7; transform: rotate(1.5deg); }
+  .note small { display: block; font-size: 15px; opacity: .6; margin-top: 10px; }
+  .list { position: absolute; width: 560px; padding: 26px 30px; border-radius: 16px; background: rgba(21,23,29,.82);
+    border: 1px solid var(--line); pointer-events: none; }
+  .list h3 { margin: 0 0 16px; font: 700 17px "JetBrainsMono Nerd Font", monospace; color: var(--faint); letter-spacing: .12em; }
+  .list div { font-size: 20px; padding: 8px 0; color: var(--text); border-top: 1px solid rgba(255,255,255,.05); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .list div span { font-family: "JetBrainsMono Nerd Font", monospace; color: var(--accent); margin-right: 12px; font-size: 17px; }
+  .isle-name { position: absolute; font-family: "JetBrainsMono Nerd Font", monospace; pointer-events: none; white-space: nowrap; }
+  .isle-name b { font-size: 64px; color: var(--accent); }
+  .isle-name span { font-size: 26px; color: var(--muted); margin-left: 22px; }
+  .off .sign, .off .note, .off .list, .off .glow, .off .path { opacity: 0 !important; }
+
+  /* screen-space overlay: horizon pointers */
+  .edge { position: absolute; font: 600 22px "JetBrainsMono Nerd Font", monospace; color: var(--muted); padding: 12px 20px;
+    background: rgba(12,13,17,.8); border: 1px solid var(--line); border-radius: 12px; white-space: nowrap; transition: opacity .2s; }
+  .edge b { color: var(--text); } .edge.wait { border-color: var(--accent); color: var(--accent); animation: breathe 1.1s infinite; }
+
+  /* mockup controls (not part of luneo) */
+  #ctl { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 50; display: flex; gap: 14px; align-items: center;
+    padding: 8px 14px; background: rgba(12,13,17,.92); border: 1px solid var(--line); border-radius: 12px; font-size: 13px; color: var(--muted); }
+  #ctl label { display: flex; gap: 5px; align-items: center; cursor: pointer; white-space: nowrap; }
+  #ctl button { white-space: nowrap; }
+  #ctl select, #ctl button { background: #1c1f27; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; font-size: 13px; }
+  #ctl .sep { width: 1px; height: 20px; background: var(--line); }
+  #help { position: fixed; left: 50%; transform: translateX(-50%); bottom: 64px; z-index: 50; font-size: 13px; color: var(--faint); background: rgba(12,13,17,.8); padding: 8px 12px; border-radius: 8px; line-height: 1.6; }
+  #help b { color: var(--muted); font-family: "JetBrainsMono Nerd Font", monospace; font-weight: 600; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="sky" width="3440" height="1440"></canvas>
+  <div id="world">
+    <div id="sea"></div>
+    <svg id="land" width="1" height="1"></svg>
+    <div id="canvas"></div>
+    <div id="wins"></div>
+  </div>
+  <div id="edges"></div>
+</div>
+<div id="help">Simulierter DP-2 (3440×1440) · <b>← → ↑ ↓</b> Richtung · <b>Tab</b> nächstes · <b>1–5</b> direkt · <b>n</b> nächste Insel · <b>Klick</b> auf Fenster oder Randhinweis · <b>^</b>/<b>o</b> Übersicht</div>
+<div id="ctl">
+  <label>Größe <select id="cols"><option value="100">100 × 55</option><option value="120" selected>120 × 60</option><option value="140">140 × 66</option><option value="174">174 × 79 (heute)</option></select></label>
+  <label>Flug <select id="speed"><option value="0.6">schnell</option><option value="1" selected>normal</option><option value="2.2">langsam (zum Ansehen)</option><option value="0">aus</option></select></label>
+  <span class="sep"></span>
+  <label><input type="checkbox" id="stars" checked>Sterne</label>
+  <label><input type="checkbox" id="nebula" checked>Nebel</label>
+  <label><input type="checkbox" id="grid" checked>Raster</label>
+  <span class="sep"></span>
+  <label><input type="checkbox" id="o1" checked>1 Beschriftung</label>
+  <label><input type="checkbox" id="o2" checked>2 Notizen & Liste</label>
+  <label><input type="checkbox" id="o4" checked>4 Wege & Horizont</label>
+  <label><input type="checkbox" id="o5" checked>5 Agenten</label>
+  <span class="sep"></span>
+  <button id="wake">luneo-71 fragt</button>
+</div>
+<script>
+const CW = 9, CH = 18, BAR = 34;
+const stage = document.getElementById("stage"), world = document.getElementById("world");
+const winsEl = document.getElementById("wins"), canvasEl = document.getElementById("canvas"), land = document.getElementById("land");
+const edgesEl = document.getElementById("edges");
+const SW = 3440, SH = 1440;
+
+// Window anchors (centres) on the island; sizes follow the chosen terminal size.
+const W = [
+  { id: "a", kind: "claude", title: "luneo-70", sub: "~/projects/luneo", cx: 0, cy: 0, agent: "work",
+    act: "Edit setup_time.rs", since: "14 min", note: "B-123 date & time" },
+  { id: "b", kind: "claude", title: "luneo-71", sub: "~/projects/luneo", cx: 1500, cy: 260, agent: "idle",
+    act: "done: cargo test (208 passed)", since: "3 min", note: "islands layout" },
+  { id: "c", kind: "browser", title: "Chrome", sub: "github.com/tangowerk/luneo", cx: 2900, cy: -120, agent: null,
+    act: "Pull requests · 0 open", since: "", note: "" },
+  { id: "d", kind: "nvim", title: "nvim", sub: "strip.lua", cx: 650, cy: 1460, agent: null,
+    act: "assets/hypr/strip.lua · modified", since: "", note: "" },
+  { id: "e", kind: "shell", title: "kitty", sub: "~/projects/luneo", cx: 2150, cy: 1400, agent: null, small: true,
+    act: "journalctl -fu luneod", since: "running", note: "" },
+  { id: "f", isle: "guppy", kind: "claude", title: "guppy-12", sub: "~/projects/guppy", cx: 11000, cy: 2600, agent: "wait",
+    act: "asks: Bash(cargo build --release) · allow?", since: "1 min", note: "file:// URIs" },
+  { id: "g", isle: "guppy", kind: "nvim", title: "nvim", sub: "main.rs", cx: 12450, cy: 2850, agent: null,
+    act: "crates/guppy-app/src/main.rs", since: "", note: "" },
+  { id: "h", isle: "guppy", kind: "shell", title: "kitty", sub: "~/projects/guppy", cx: 11700, cy: 4150, agent: null, small: true,
+    act: "cargo test", since: "done", note: "" },
+];
+for (const w of W) w.isle = w.isle || "luneo";
+const ISLAND = {
+  luneo: { hue: ["#e68e0d", "#7a2fd0"], git: "main · 2 changed · 7e44243 · pushed", lead: "a" },
+  guppy: { hue: ["#18b6a0", "#2a5bd8"], git: "master · clean · 2cc96e7 · pushed", lead: "f" },
+};
+const ORDERS = { luneo: ["a", "b", "c", "e", "d"], guppy: ["f", "g", "h"] };
+let ORDER = ORDERS.luneo;
+const isleOf = id => W.find(w => w.id === id).isle;
+
+function size(w) {
+  const cols = +document.getElementById("cols").value;
+  const rows = { 100: 55, 120: 60, 140: 66, 174: 79 }[cols];
+  if (w.small) return { w: Math.round(cols * 0.75) * CW + 36, h: Math.round(rows * 0.7) * CH + BAR + 20 };
+  if (w.kind === "browser") return { w: Math.round(cols * CW * 1.25) + 36, h: rows * CH + BAR + 20 };
+  return { w: cols * CW + 36, h: rows * CH + BAR + 20 };
+}
+
+function claude(w) {
+  const q = w.id === "a";
+  const lines = q ? [
+    `<span class="a">✻</span> <span class="f">luneo-70 · opus · ~/projects/luneo</span>`, ``,
+    `<span class="f">&gt;</span> auf berlin gerade umgestellt, 20:00 uhr wird noch angezeigt.`, ``,
+    `<span class="g">●</span> Ursache gefunden: die Karte merkt sich die Uhrzeit bis zur nächsten Minute.`, ``,
+    `<span class="b">●</span> <b>Bash</b>(timedatectl show | head -1; readlink -f /etc/localtime)`,
+    `  <span class="f">⎿</span>  Timezone=Europe/Berlin`,
+    `     /usr/share/zoneinfo/Europe/Berlin`, ``,
+    `<span class="b">●</span> <b>Update</b>(crates/luneod/src/card.rs)`,
+    `  <span class="f">⎿</span>  Updated with 5 additions`,
+    `     <span class="g">+ pub fn clock_changed(app: &amp;mut App) {</span>`,
+    `     <span class="g">+     app.ui.card.clock = clock_now().0;</span>`,
+    `     <span class="g">+ }</span>`, ``,
+    `<span class="b">●</span> <b>Bash</b>(cargo build --release --workspace)`,
+    `  <span class="f">⎿</span>  <span class="f">Compiling luneod v0.1.0 …</span>`, ``,
+    `<span class="a">✶ Building… (2m 14s · ↓ 3.1k tokens)</span>`,
+  ] : [
+    `<span class="a">✻</span> <span class="f">luneo-71 · opus · ~/projects/luneo</span>`, ``,
+    `<span class="f">&gt;</span> strip layout: fenster als archipel verteilen`, ``,
+    `<span class="b">●</span> <b>Read</b>(assets/hypr/strip.lua)`, `  <span class="f">⎿</span>  Read 153 lines`, ``,
+    `<span class="b">●</span> <b>Bash</b>(cargo test --release -p luneod)`,
+    `  <span class="f">⎿</span>  test result: <span class="g">ok</span>. 208 passed; 0 failed`, ``,
+    `<span class="g">●</span> Alles grün. Soll ich die Anordnung als eigenes Layout`,
+    `  registrieren (lua:luneo-isle) oder strip.lua erweitern?`,
+  ];
+  return `<div class="body term">${lines.join("\n")}<div class="box">&gt; <span style="color:#cfd3da">▏</span></div>` +
+    `<div class="status">⏵⏵ auto mode · ${q ? "esc to interrupt" : "? for shortcuts"}</div></div>`;
+}
+function content(w) {
+  if (w.kind === "claude") return claude(w);
+  if (w.kind === "browser") return `<div class="body browser"><div class="tabs"><div class="tab on">tangowerk/luneo</div><div class="tab">Backlog – Sheets</div><div class="tab">Hyprland wiki</div></div>` +
+    `<div class="page"><h1>tangowerk / luneo</h1><p>Desktop layer for Arch Linux + Hyprland: Rust daemon and CLI.</p><div class="blk" style="width:70%"></div><div class="blk" style="width:55%"></div><div class="blk" style="width:62%"></div><div class="card"></div><div class="card"></div><div class="card"></div><div class="blk" style="width:80%;margin-top:30px"></div><div class="blk" style="width:45%"></div></div></div>`;
+  if (w.kind === "nvim") {
+    const src = [
+      `<span class="m">local</span> function place(ctx)`, `  <span class="m">local</span> n = #ctx.targets`, `  <span class="m">if</span> n == 0 <span class="m">then</span>`, `    <span class="m">return</span>`, `  <span class="m">end</span>`,
+      `  <span class="f">-- archipelago: anchors on a loose hex grid</span>`, `  <span class="m">for</span> i, t <span class="m">in</span> ipairs(ctx.targets) <span class="m">do</span>`, `    <span class="m">local</span> p = anchor(ws, t.window)`, `    t:place({ x = p.x - cam.x, y = p.y - cam.y,`, `              w = COLS * cell.w, h = ROWS * cell.h })`, `  <span class="m">end</span>`, `<span class="m">end</span>`];
+    return `<div class="body term">${src.map((l, i) => `<span class="f">${String(i + 40).padStart(4)}</span>  ${l}`).join("\n")}<div class="status">NORMAL  strip.lua [+]                                   lua  46:12</div></div>`;
+  }
+  return `<div class="body term"><span class="a">❯</span> journalctl --user -fu luneod\n<span class="f">Dec 12 21:03:11 luneod: listening on luneo-wayland-1.sock</span>\n<span class="f">Dec 12 21:03:12 luneod: polkit agent registered</span>\n<span class="f">Dec 12 21:04:40 luneod: time zone Europe/Berlin</span>\n▏</div>`;
+}
+
+let geo = {};
+function build() {
+  winsEl.innerHTML = ""; canvasEl.innerHTML = "";
+  for (const w of W) {
+    const s = size(w);
+    const g = geo[w.id] = { x: w.cx - s.w / 2, y: w.cy - s.h / 2, w: s.w, h: s.h, cx: w.cx, cy: w.cy };
+    const el = document.createElement("div");
+    el.className = "win"; el.id = "w-" + w.id;
+    Object.assign(el.style, { left: g.x + "px", top: g.y + "px", width: g.w + "px", height: g.h + "px" });
+    el.innerHTML = `<div class="bar"><b>${w.title}</b> ${w.sub}</div>` + content(w);
+    el.onclick = () => go(w.id);
+    winsEl.appendChild(el);
+    // 5: agent glow under the window
+    if (w.agent && w.agent !== "idle") glow(w, g);
+    // 1: sign under the window
+    const sign = document.createElement("div");
+    sign.className = "sign o1";
+    sign.style.left = g.x + 6 + "px"; sign.style.top = g.y + g.h + 26 + "px";
+    const col = w.agent === "wait" ? "var(--accent)" : w.agent === "work" ? "var(--blue)" : w.agent === "idle" ? "var(--ok)" : "var(--faint)";
+    const state = w.agent === "wait" ? "waiting for you" : w.agent === "work" ? "working" : w.agent === "idle" ? "done" : "";
+    sign.innerHTML = `<div class="t"><span class="dot" style="background:${col}"></span>${w.title}${state ? ` <span style="color:${col};font-weight:400">· ${state}</span>` : ""}${w.note ? ` <span style="color:var(--faint);font-weight:400">· ${w.note}</span>` : ""}</div>` +
+      `<div class="l">${w.act}${w.since ? ` <span>· ${w.since}</span>` : ""}</div>`;
+    canvasEl.appendChild(sign);
+  }
+  // island names + git
+  for (const name in ISLAND) {
+    const gs = W.filter(w => w.isle === name).map(w => geo[w.id]);
+    const nm = document.createElement("div");
+    nm.className = "isle-name"; nm.style.left = Math.min(...gs.map(g => g.x)) + "px"; nm.style.top = Math.min(...gs.map(g => g.y)) - 150 + "px";
+    nm.innerHTML = `<b style="color:${ISLAND[name].hue[0]}">${name}</b><span> ${ISLAND[name].git}</span>`;
+    canvasEl.appendChild(nm);
+  }
+  // 2: notes + list in the free spots
+  addHTML(`<div class="note o2" style="left:${geo.a.x - 520}px;top:${geo.a.y + 120}px">Islands: windows as an archipelago, flight on every switch<small>you · today 21:10</small></div>`);
+  addHTML(`<div class="note b o2" style="left:${geo.a.x - 500}px;top:${geo.a.y + 520}px">Ask KC: column width in Setup (chars, not px)?<small>luneo-71 · 3 min</small></div>`);
+  addHTML(`<div class="list o2" style="left:${geo.d.x - 640}px;top:${geo.d.y - 40}px"><h3>BACKLOG · LUNEO</h3>` +
+    `<div><span>B-124</span>System updates</div><div><span>B-125</span>Printers</div><div><span>B-131</span>Islands: flight on every switch</div><div><span>B-132</span>Canvas signs and notes</div></div>`);
+  drawLand(); apply(); place(cam);
+}
+function addHTML(h) { const t = document.createElement("div"); t.innerHTML = h; canvasEl.appendChild(t.firstChild); }
+function glow(w, g) {
+  const el = document.createElement("div");
+  el.className = "glow o5 " + w.agent; el.id = "g-" + w.id;
+  Object.assign(el.style, { left: g.x - 60 + "px", top: g.y + g.h - 140 + "px", width: g.w + 120 + "px", height: 300 + "px" });
+  canvasEl.appendChild(el);
+}
+
+// Island ground and the paths between windows (in ORDER).
+function drawLand() {
+  const pts = Object.values(geo);
+  land.innerHTML = "";
+  const x0 = Math.min(...pts.map(g => g.x)) - 800, y0 = Math.min(...pts.map(g => g.y)) - 400;
+  const x1 = Math.max(...pts.map(g => g.x + g.w)) + 500, y1 = Math.max(...pts.map(g => g.y + g.h)) + 400;
+  land.setAttribute("width", x1 - x0); land.setAttribute("height", y1 - y0);
+  land.style.left = x0 + "px"; land.style.top = y0 + "px";
+  const P = (x, y) => `${x - x0},${y - y0}`;
+  let html = "";
+  for (const name in ORDERS) {
+    const o = ORDERS[name];
+    let d = "";
+    for (let i = 0; i < o.length - 1; i++) {
+      const a = geo[o[i]], b = geo[o[i + 1]];
+      const mx = (a.cx + b.cx) / 2, my = (a.cy + b.cy) / 2 - 220;
+      d += `M${P(a.cx, a.cy)} Q${P(mx, my)} ${P(b.cx, b.cy)} `;
+    }
+    html += `<path class="path o4" d="${d}" fill="none" stroke="${ISLAND[name].hue[0]}" stroke-opacity=".35" stroke-width="5" stroke-dasharray="2 22" stroke-linecap="round"/>`;
+  }
+  land.innerHTML = html;
+}
+
+// Camera: world point (x, y) at the screen centre, scale s.
+let cam = { x: 0, y: 0, s: 1 }, focus = "a", anim = null, overview = false;
+function place(c) {
+  world.style.transform = `translate(${SW / 2 - c.x * c.s}px, ${SH / 2 - c.y * c.s}px) scale(${c.s})`;
+  drawSky(c);
+  edges(c);
+}
+
+// ---- The sky: three star layers at different depths (parallax) and a nebula per island. ----
+// A layer at depth d moves d times as far as the windows and zooms 1 - (1 - s)·d.
+const sky = document.getElementById("sky").getContext("2d");
+function rng(seed) { return () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; }; }
+const TILE = 2600;
+const LAYERS = [
+  { d: 0.03, n: 1100, r: [0.5, 1.1], a: [0.18, 0.55] },
+  { d: 0.10, n: 520, r: [0.8, 1.7], a: [0.3, 0.8] },
+  { d: 0.26, n: 170, r: [1.2, 2.6], a: [0.5, 1.0] },
+].map((L, k) => {
+  const R = rng(1234 + k * 777);
+  L.stars = Array.from({ length: L.n }, () => {
+    const t = R();
+    const col = t < 0.08 ? "170,200,255" : t < 0.13 ? "255,214,170" : "255,255,255";
+    return { x: R() * TILE, y: R() * TILE, r: L.r[0] + R() * (L.r[1] - L.r[0]), a: L.a[0] + R() * (L.a[1] - L.a[0]), col };
+  });
+  return L;
+});
+const NEB_D = 0.08;
+function drawSky(c) {
+  sky.globalCompositeOperation = "source-over";
+  sky.fillStyle = "#04050a";
+  sky.fillRect(0, 0, SW, SH);
+  if (document.getElementById("nebula").checked) {
+    sky.globalCompositeOperation = "lighter";
+    for (const name in ISLAND) {
+      const ws = W.filter(w => w.isle === name);
+      const ix = ws.reduce((a, w) => a + w.cx, 0) / ws.length, iy = ws.reduce((a, w) => a + w.cy, 0) / ws.length;
+      const ls = 1 - (1 - c.s) * NEB_D * 3;
+      const [h1, h2] = ISLAND[name].hue;
+      const blobs = [[0, 0, 1900, h2, 0.20], [-700, -300, 1200, h1, 0.16], [800, 380, 1000, h1, 0.10], [300, -600, 900, h2, 0.12]];
+      for (const [ox, oy, rad, col, al] of blobs) {
+        const x = SW / 2 + ((ix - c.x) * NEB_D + ox * 0.5) * ls * 1.0 + ((ix - c.x) * (1 - NEB_D)) * 0.0;
+        // The nebula sits far behind its island: it shifts NEB_D·10 times slower than the windows.
+        const nx = SW / 2 + ((ix - c.x) * NEB_D * 1.0 + ox) * ls, ny = SH / 2 + ((iy - c.y) * NEB_D + oy) * ls;
+        const g = sky.createRadialGradient(nx, ny, 0, nx, ny, rad * ls);
+        g.addColorStop(0, hexa(col, al)); g.addColorStop(0.5, hexa(col, al * 0.4)); g.addColorStop(1, hexa(col, 0));
+        sky.fillStyle = g;
+        sky.fillRect(nx - rad * ls, ny - rad * ls, rad * 2 * ls, rad * 2 * ls);
+        void x;
+      }
+    }
+    sky.globalCompositeOperation = "source-over";
+  }
+  if (document.getElementById("stars").checked) for (const L of LAYERS) {
+    const ls = 1 - (1 - c.s) * L.d * 2.2;
+    const camx = c.x * L.d, camy = c.y * L.d;
+    const x0 = camx - SW / 2 / ls, y0 = camy - SH / 2 / ls;
+    const tx0 = Math.floor(x0 / TILE), ty0 = Math.floor(y0 / TILE);
+    const tx1 = Math.floor((camx + SW / 2 / ls) / TILE), ty1 = Math.floor((camy + SH / 2 / ls) / TILE);
+    for (let tx = tx0; tx <= tx1; tx++) for (let ty = ty0; ty <= ty1; ty++) for (const st of L.stars) {
+      const wx = tx * TILE + st.x, wy = ty * TILE + st.y;
+      const sx = SW / 2 + (wx - camx) * ls, sy = SH / 2 + (wy - camy) * ls;
+      if (sx < -4 || sx > SW + 4 || sy < -4 || sy > SH + 4) continue;
+      const r = st.r * (0.85 + 0.15 * ls);
+      sky.fillStyle = `rgba(${st.col},${st.a})`;
+      sky.beginPath(); sky.arc(sx, sy, r, 0, 6.283); sky.fill();
+      if (r > 1.8) { sky.fillStyle = `rgba(${st.col},${st.a * 0.15})`; sky.beginPath(); sky.arc(sx, sy, r * 3, 0, 6.283); sky.fill(); }
+    }
+  }
+}
+function hexa(h, a) { const n = parseInt(h.slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; }
+const ease = t => t < .5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+function flyTo(target, dur) {
+  if (anim) cancelAnimationFrame(anim.raf);
+  const from = { ...cam }, dist = Math.hypot(target.x - from.x, target.y - from.y);
+  const k = +document.getElementById("speed").value;
+  if (!k || dur === 0) { cam = target; place(cam); return; }
+  dur = (dur ?? Math.min(dist > 5000 ? 1150 : 620, 300 + dist * 0.12)) * k;
+  // Zoom out on the way: deeper for longer flights (island hops far out), then back in.
+  const dip = Math.min(dist > 5000 ? 0.82 : 0.42, 0.1 + dist / 7000);
+  const t0 = performance.now();
+  const step = now => {
+    const t = Math.min(1, (now - t0) / dur), e = ease(t);
+    const s0 = from.s + (target.s - from.s) * e;
+    cam = { x: from.x + (target.x - from.x) * e, y: from.y + (target.y - from.y) * e, s: s0 * (1 - dip * Math.sin(Math.PI * t)) };
+    place(cam);
+    if (t < 1) anim.raf = requestAnimationFrame(step); else { cam = target; place(cam); anim = null; }
+  };
+  anim = { raf: requestAnimationFrame(step) };
+}
+function go(id) {
+  overview = false;
+  focus = id;
+  ORDER = ORDERS[isleOf(id)];
+  lastIn[isleOf(id)] = id;
+  document.querySelectorAll(".win").forEach(e => e.classList.toggle("focus", e.id === "w-" + id));
+  const g = geo[id];
+  flyTo({ x: g.cx, y: g.cy, s: 1 });
+}
+const lastIn = { luneo: "a", guppy: "f" };
+function nextIsle() {
+  const names = Object.keys(ISLAND), cur = isleOf(focus);
+  go(lastIn[names[(names.indexOf(cur) + 1) % names.length]]);
+}
+function toOverview() {
+  overview = !overview;
+  if (!overview) return go(focus);
+  const pts = W.filter(w => w.isle === isleOf(focus)).map(w => geo[w.id]);
+  const x0 = Math.min(...pts.map(g => g.x)) - 700, x1 = Math.max(...pts.map(g => g.x + g.w)) + 300;
+  const y0 = Math.min(...pts.map(g => g.y)) - 330, y1 = Math.max(...pts.map(g => g.y + g.h)) + 200;
+  flyTo({ x: (x0 + x1) / 2, y: (y0 + y1) / 2, s: Math.min(SW / (x1 - x0), SH / (y1 - y0)) }, 420);
+}
+function dir(dx, dy) {
+  const f = geo[focus];
+  let best = null, bs = Infinity;
+  for (const id in geo) {
+    if (id === focus || isleOf(id) !== isleOf(focus)) continue;
+    const g = geo[id], vx = g.cx - f.cx, vy = g.cy - f.cy;
+    const along = vx * dx + vy * dy, across = Math.abs(vx * dy - vy * dx);
+    if (along <= 0) continue;
+    const score = along + across * 2;
+    if (score < bs) { bs = score; best = id; }
+  }
+  if (best) go(best);
+}
+
+// 4: horizon pointers at the screen edges (neighbour islands, and windows out of view that wait).
+function edges(c) {
+  if (!document.getElementById("o4").checked && !document.getElementById("o5").checked) { edgesEl.innerHTML = ""; return; }
+  let h = "";
+  const cur = isleOf(focus);
+  const arrowOf = (dx, dy) => ["→", "↘", "↓", "↙", "←", "↖", "↑", "↗"][((Math.round(Math.atan2(dy, dx) * 180 / Math.PI / 45) % 8) + 8) % 8];
+  if (document.getElementById("o4").checked && !overview && !anim) for (const name in ISLAND) {
+    if (name === cur) continue;
+    const ws = W.filter(w => w.isle === name);
+    const ix = ws.reduce((a, w) => a + w.cx, 0) / ws.length, iy = ws.reduce((a, w) => a + w.cy, 0) / ws.length;
+    const dx = ix - c.x, dy = iy - c.y, m = Math.max(Math.abs(dx) / (SW / 2 - 300), Math.abs(dy) / (SH / 2 - 90));
+    const ex = SW / 2 + dx / m - 150, ey = SH / 2 + dy / m - 30;
+    const waits = ws.filter(w => w.agent === "wait").length;
+    h += `<div class="edge${waits ? " wait" : ""}" style="left:${ex}px;top:${ey}px;border-color:${ISLAND[name].hue[0]};cursor:pointer" onclick="nextIsle()"><b style="color:${ISLAND[name].hue[0]}">${name}</b> · ${ws.length}${waits ? ` · ${waits} waits` : ""} ${arrowOf(dx, dy)}</div>`;
+  }
+  edgesEl.innerHTML = h;
+}
+
+function apply() {
+  for (const k of ["o1", "o2", "o4", "o5"]) {
+    const on = document.getElementById(k).checked;
+    document.querySelectorAll("." + k).forEach(e => e.style.opacity = on ? "" : "0");
+  }
+  edges(cam);
+}
+
+addEventListener("keydown", e => {
+  const k = e.key;
+  if (k === "ArrowRight") dir(1, 0); else if (k === "ArrowLeft") dir(-1, 0);
+  else if (k === "ArrowDown") dir(0, 1); else if (k === "ArrowUp") dir(0, -1);
+  else if (k === "Tab") { e.preventDefault(); const i = ORDER.indexOf(focus); go(ORDER[(i + (e.shiftKey ? ORDER.length - 1 : 1)) % ORDER.length]); }
+  else if (k >= "1" && k <= "5") { if (ORDER[+k - 1]) go(ORDER[+k - 1]); }
+  else if (k === "n") nextIsle();
+  else if (k === "^" || k === "Dead" || e.code === "Backquote" || k === "o") toOverview();
+  else if (k === "Escape" && overview) toOverview();
+  else return;
+  e.preventDefault();
+});
+document.getElementById("cols").onchange = () => { const f = focus; build(); go(f); };
+for (const k of ["o1", "o2", "o4", "o5"]) document.getElementById(k).onchange = apply;
+for (const k of ["stars", "nebula"]) document.getElementById(k).onchange = () => place(cam);
+document.getElementById("grid").onchange = e => { document.body.classList.toggle("nogrid", !e.target.checked); };
+document.getElementById("wake").onclick = () => {
+  const b = W.find(w => w.id === "b");
+  b.agent = b.agent === "wait" ? "idle" : "wait";
+  b.act = b.agent === "wait" ? "asks: Bash(cargo build --release) · allow?" : "done: cargo test (208 passed)";
+  document.getElementById("wake").textContent = b.agent === "wait" ? "luneo-71 beantworten" : "luneo-71 fragt";
+  const f = focus; build(); go(f);
+  document.querySelectorAll(".win").forEach(e => e.classList.toggle("focus", e.id === "w-" + f));
+};
+
+function fit() { stage.style.transform = `scale(${Math.min(innerWidth / SW, innerHeight / SH)})`; }
+addEventListener("resize", fit);
+fit(); build(); go("a");
+</script>
+</body>
+</html>

@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>luneo – Synthwave-Visualizer</title>
+<style>
+  :root {
+    --bg: #000; --card: #0d0d0d; --line: #2a2a2a; --text: #d8d2c6; --muted: #7d776c; --accent: #e68e0d;
+    --mono: "JetBrainsMono Nerd Font", "JetBrains Mono", monospace; --ui: "Adwaita Sans", sans-serif;
+  }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px var(--ui); padding: 28px 48px; }
+  h1 { font-size: 17px; font-weight: 600; margin: 0 0 4px; }
+  .lead { color: var(--muted); margin: 0 0 14px; max-width: 980px; }
+  .bar { display: flex; gap: 10px; align-items: center; margin: 0 0 22px; font-size: 12px; color: var(--muted); }
+  button { background: #1a1a1a; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 12px; font: inherit; cursor: pointer; }
+  button.on { border-color: var(--accent); color: var(--accent); }
+  .fps { margin-left: auto; font-family: var(--mono); }
+  .fps b { color: var(--accent); font-weight: 600; }
+  .grid { display: grid; grid-template-columns: repeat(2, 640px); gap: 26px 32px; }
+  .label { font-size: 12px; color: var(--muted); margin: 0 0 6px; }
+  .label b { color: var(--text); font-weight: 600; margin-right: 6px; }
+  .box { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--card); }
+  canvas { display: block; width: 100%; height: 112px; }
+  .big canvas { height: 112px; }
+</style>
+</head>
+<body>
+<h1>Synthwave-Visualizer in der Player-Zeile</h1>
+<p class="lead">Flüssig mit der Bildrate deines Monitors (so würde es luneo per GPU-Shader zeichnen). Daten simuliert: Synthwave mit 100 bpm,
+Kick auf jedem Schlag, Snare auf 2 und 4, Bass-Arpeggio. Die Zeilen sind so groß wie der Player im Panel.</p>
+<div class="bar">
+  Farben: <button id="pEmber" class="on">Ember (Akzent → Magenta)</button><button id="pClassic">Klassisch (Magenta / Cyan)</button>
+  <button id="pp">Pause</button>
+  <span class="fps">Monitor: <b id="fps">–</b> Bilder/s</span>
+</div>
+
+<div class="grid">
+  <div class="big" style="grid-column: 1 / -1; width: 640px">
+    <p class="label"><b>1 + 4</b>Outrun-Horizont mit VHS-Puls aufs Cover · Empfehlung</p>
+    <div class="box"><canvas id="c1"></canvas></div>
+  </div>
+  <div><p class="label"><b>1</b>Outrun-Horizont · Sonne, Neon-Gitter, Spektrum-Berge</p><div class="box"><canvas id="c2"></canvas></div></div>
+  <div><p class="label"><b>2</b>Neon-Oszilloskop mit Nachleuchten</p><div class="box"><canvas id="c3"></canvas></div></div>
+  <div><p class="label"><b>3</b>Spektrum-Skyline mit Spiegelung im Wasser</p><div class="box"><canvas id="c4"></canvas></div></div>
+  <div><p class="label"><b>4</b>VHS-Puls aufs Cover (allein, zur normalen Zeile)</p><div class="box"><canvas id="c5"></canvas></div></div>
+</div>
+
+<script>
+// ---------------- palette ----------------
+const PAL = {
+  ember:   { a: [230, 142, 13], b: [214, 36, 110], c: [255, 196, 90], sky0: "#07040a", sky1: "#24091f", grid: [230, 120, 40] },
+  classic: { a: [255, 41, 160], b: [45, 226, 230], c: [255, 210, 80], sky0: "#05030f", sky1: "#2a0b3d", grid: [190, 60, 255] },
+};
+let P = PAL.ember;
+const rgba = (c, a) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
+const mix = (x, y, t) => [0, 1, 2].map(i => Math.round(x[i] + (y[i] - x[i]) * t));
+document.getElementById("pEmber").onclick = e => { P = PAL.ember; e.target.classList.add("on"); document.getElementById("pClassic").classList.remove("on"); };
+document.getElementById("pClassic").onclick = e => { P = PAL.classic; e.target.classList.add("on"); document.getElementById("pEmber").classList.remove("on"); };
+let playing = true;
+document.getElementById("pp").onclick = e => { playing = !playing; e.target.textContent = playing ? "Pause" : "Play"; };
+
+// ---------------- simulated synthwave ----------------
+const BPM = 100, NB = 32;
+const spec = new Float32Array(NB), wave = new Float32Array(256);
+let kick = 0, snare = 0, level = 0, lastBeat = -1, beatPulse = 0;
+const nz = (i, t) => Math.sin(i * 12.9898 + t * 2.1) * 0.5 + Math.sin(i * 4.1 + t * 5.3) * 0.3 + Math.sin(t * 9 + i * 0.7) * 0.2;
+function simulate(t, dt) {
+  const beat = t * BPM / 60, ph = beat % 1, bi = Math.floor(beat);
+  const k = playing ? Math.exp(-ph * 6) : 0;
+  const s = playing && bi % 2 === 1 ? Math.exp(-ph * 9) : 0;
+  if (playing && bi !== lastBeat) { lastBeat = bi; beatPulse = 1; }
+  beatPulse = Math.max(0, beatPulse - dt * 4);
+  kick = k; snare = s;
+  const arp = [0, 7, 12, 7][Math.floor(beat * 2) % 4];
+  for (let i = 0; i < NB; i++) {
+    const f = i / (NB - 1);
+    let v = playing ? (0.75 - f * 0.45) * (0.55 + 0.25 * nz(i, t)) + (f < 0.12 ? k * 0.45 : 0) + (f > 0.35 && f < 0.6 ? s * 0.35 : 0) + (Math.abs(f - (0.18 + arp / 60)) < 0.04 ? 0.25 : 0) : 0;
+    v = Math.max(0.02, Math.min(1, v));
+    spec[i] += (v - spec[i]) * Math.min(1, dt * (v > spec[i] ? 25 : 7));
+  }
+  const tgt = playing ? 0.55 + k * 0.35 : 0;
+  level += (tgt - level) * Math.min(1, dt * 10);
+  for (let n = 0; n < wave.length; n++) {
+    const x = n / wave.length;
+    const f0 = 55 * Math.pow(2, arp / 12);
+    wave[n] = playing ? (Math.sin(2 * Math.PI * (x * 3 + t * 0.7)) * (0.35 + 0.4 * k) + Math.sin(2 * Math.PI * (x * f0 / 18 + t * 1.3)) * 0.25 + Math.sin(2 * Math.PI * (x * 23 + t * 3.1)) * 0.08 * nz(n, t)) : wave[n] * 0.9;
+  }
+}
+
+// ---------------- shared pieces ----------------
+const ICON = { prev: "\u{f04ae}", pause: "\u{f03e4}", next: "\u{f04ad}" };
+function coverGrad(g, cx, cy, r) {
+  const grd = g.createLinearGradient(cx - r, cy - r, cx + r, cy + r);
+  grd.addColorStop(0, "#6b3d1c"); grd.addColorStop(0.55, "#2a4a5c"); grd.addColorStop(1, "#1c2a3a");
+  return grd;
+}
+function cover(g, cx, cy, r, vhs) {
+  g.save();
+  g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.clip();
+  if (vhs > 0.02) {
+    // chromatic split: red left, cyan right, then the picture
+    const d = vhs * 4;
+    g.globalCompositeOperation = "source-over";
+    g.fillStyle = coverGrad(g, cx, cy, r); g.fillRect(cx - r, cy - r, 2 * r, 2 * r);
+    g.globalCompositeOperation = "lighter";
+    g.fillStyle = `rgba(255,30,60,${0.55 * vhs})`; g.beginPath(); g.arc(cx - d, cy, r, 0, Math.PI * 2); g.fill();
+    g.fillStyle = `rgba(30,220,255,${0.5 * vhs})`; g.beginPath(); g.arc(cx + d, cy + d * 0.3, r, 0, Math.PI * 2); g.fill();
+    g.globalCompositeOperation = "source-over";
+    // tearing band
+    const by = cy - r + ((performance.now() / 7) % (2 * r));
+    g.drawImage(g.canvas, (cx - r) * devicePixelRatio, by * devicePixelRatio, 2 * r * devicePixelRatio, 3 * devicePixelRatio, cx - r + d * 1.5, by, 2 * r, 3);
+  } else {
+    g.fillStyle = coverGrad(g, cx, cy, r); g.fillRect(cx - r, cy - r, 2 * r, 2 * r);
+  }
+  // scanlines
+  g.fillStyle = `rgba(0,0,0,${0.18 + 0.15 * vhs})`;
+  for (let y = cy - r; y < cy + r; y += 2) g.fillRect(cx - r, y, 2 * r, 1);
+  g.restore();
+}
+function texts(g, x, w, h, shade) {
+  g.textBaseline = "middle";
+  g.save();
+  if (shade) { g.shadowColor = "rgba(0,0,0,0.9)"; g.shadowBlur = 6; }
+  g.fillStyle = "#ece6da"; g.font = "600 14px 'Adwaita Sans', sans-serif"; g.fillText("Midnight Transit (Extended Mix)", x, 32);
+  g.fillStyle = "#a59e92"; g.font = "12px 'Adwaita Sans', sans-serif"; g.fillText("Halvard Lune", x, 50);
+  g.font = "16px 'JetBrainsMono Nerd Font'"; g.fillStyle = "#ece6da";
+  g.fillText(ICON.prev, w - 100, 40); g.fillText(ICON.next, w - 36, 40);
+  g.fillStyle = rgba(P.c, 1); g.font = "20px 'JetBrainsMono Nerd Font'"; g.fillText(playing ? ICON.pause : "\u{f040a}", w - 70, 40);
+  g.restore();
+}
+
+// ---------------- 1: outrun horizon ----------------
+let gridOff = 0;
+function outrun(g, w, h, t, dt, vhsOn) {
+  const hy = h * 0.6, vx = w * 0.56;
+  // sky
+  const sky = g.createLinearGradient(0, 0, 0, hy);
+  sky.addColorStop(0, P.sky0); sky.addColorStop(1, P.sky1);
+  g.fillStyle = sky; g.fillRect(0, 0, w, hy);
+  // sun behind the cover, stripes breathe with the bass
+  const sx = 46, sy = hy - 20, sr = 27 + level * 2;
+  g.save();
+  g.beginPath(); g.rect(0, 0, w, hy); g.clip();
+  g.shadowColor = rgba(P.b, 0.8); g.shadowBlur = 16 + kick * 16;
+  const sun = g.createLinearGradient(0, sy - sr, 0, sy + sr);
+  sun.addColorStop(0, rgba(P.c, 1)); sun.addColorStop(0.5, rgba(P.a, 1)); sun.addColorStop(1, rgba(P.b, 1));
+  g.fillStyle = sun; g.beginPath(); g.arc(sx, sy, sr, 0, Math.PI * 2); g.fill();
+  g.shadowBlur = 0;
+  // stripe gaps in the lower half (sky colour, inside the sun only), drifting down, wider on a kick
+  g.beginPath(); g.arc(sx, sy, sr + 1, 0, Math.PI * 2); g.clip();
+  g.fillStyle = P.sky1;
+  for (let k = 0; k < 6; k++) {
+    const yy = sy + 2 + k * 5 + (t * 5) % 5;
+    const th = 0.8 + k * 0.45 + kick * 1.4;
+    g.fillRect(sx - sr - 1, yy, 2 * sr + 2, th);
+  }
+  g.restore();
+  // mountains from the spectrum, mirrored around the vanishing point
+  const pts = [];
+  const M = 48;
+  for (let i = 0; i <= M; i++) {
+    const x = (i / M) * w;
+    const d = Math.abs(x - vx) / (w * 0.5);
+    const band = Math.min(NB - 1, Math.floor(d * NB * 0.9));
+    const hgt = 4 + spec[band] * 30 * (0.55 + 0.45 * Math.sin(i * 1.7) ** 2);
+    pts.push([x, hy - hgt]);
+  }
+  g.beginPath(); g.moveTo(0, hy);
+  for (const [x, y] of pts) g.lineTo(x, y);
+  g.lineTo(w, hy); g.closePath();
+  const mg = g.createLinearGradient(0, hy - 30, 0, hy);
+  mg.addColorStop(0, "rgba(30,10,40,0.95)"); mg.addColorStop(1, "rgba(12,4,18,1)");
+  g.fillStyle = mg; g.fill();
+  g.beginPath(); pts.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y));
+  g.strokeStyle = rgba(P.b, 0.9); g.lineWidth = 1.4; g.shadowColor = rgba(P.b, 1); g.shadowBlur = 8; g.stroke(); g.shadowBlur = 0;
+  // floor
+  const fl = g.createLinearGradient(0, hy, 0, h);
+  fl.addColorStop(0, "#14051a"); fl.addColorStop(1, "#050208");
+  g.fillStyle = fl; g.fillRect(0, hy, w, h - hy);
+  // grid: scrolls toward us, a push on each kick
+  gridOff = (gridOff + dt * (0.55 + kick * 1.4) * (playing ? 1 : 0.15)) % 1;
+  g.save(); g.beginPath(); g.rect(0, hy, w, h - hy); g.clip();
+  g.lineWidth = 1;
+  for (let k = 0; k < 9; k++) {
+    const z = (k + 1 - gridOff);               // distance
+    const y = hy + (h - hy) * (1 / z) * 0.9 - 0.5;
+    if (y > h + 2) continue;
+    const a = Math.min(1, (y - hy) / (h - hy) * 1.6);
+    g.strokeStyle = rgba(P.grid, 0.25 + 0.6 * a);
+    g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke();
+  }
+  for (let k = -14; k <= 14; k++) {
+    const xb = vx + k * 46;
+    g.strokeStyle = rgba(P.grid, 0.45);
+    g.beginPath(); g.moveTo(vx + k * 3, hy); g.lineTo(xb + (xb - vx) * 1.8, h); g.stroke();
+  }
+  g.restore();
+  // horizon glow
+  const hg = g.createLinearGradient(0, hy - 3, 0, hy + 5);
+  hg.addColorStop(0, rgba(P.b, 0)); hg.addColorStop(0.5, rgba(P.b, 0.55 + kick * 0.3)); hg.addColorStop(1, rgba(P.b, 0));
+  g.fillStyle = hg; g.fillRect(0, hy - 3, w, 8);
+  cover(g, sx, sy, 17, vhsOn ? beatPulse : 0);
+  g.strokeStyle = "rgba(0,0,0,0.45)"; g.lineWidth = 2; g.beginPath(); g.arc(sx, sy, 17, 0, Math.PI * 2); g.stroke();
+  texts(g, 90, w, h, true);
+}
+
+// ---------------- 2: neon oscilloscope with afterglow ----------------
+const trail = document.createElement("canvas");
+function scope(g, w, h, t, dt) {
+  const d = devicePixelRatio;
+  if (trail.width !== Math.round(w * d)) { trail.width = Math.round(w * d); trail.height = Math.round(h * d); }
+  const tg = trail.getContext("2d"); tg.setTransform(d, 0, 0, d, 0, 0);
+  tg.globalCompositeOperation = "destination-out";
+  tg.fillStyle = `rgba(0,0,0,${Math.min(1, dt * 10)})`; tg.fillRect(0, 0, w, h);   // phosphor fades
+  tg.globalCompositeOperation = "lighter";
+  const y0 = h * 0.7, amp = 16;
+  for (const [col, off, wd] of [[P.b, 1.5, 1.2], [P.a, 0, 1.6]]) {
+    tg.beginPath();
+    for (let n = 0; n < wave.length; n++) {
+      const x = 12 + n / (wave.length - 1) * (w - 24);
+      const fade = Math.sin(n / (wave.length - 1) * Math.PI);
+      const y = y0 + off + wave[n] * amp * fade;
+      n ? tg.lineTo(x, y) : tg.moveTo(x, y);
+    }
+    tg.strokeStyle = rgba(col, 0.75); tg.lineWidth = wd; tg.shadowColor = rgba(col, 0.8); tg.shadowBlur = 5; tg.stroke();
+  }
+  tg.shadowBlur = 0;
+  g.fillStyle = "#0b0a0c"; g.fillRect(0, 0, w, h);
+  // faint graticule
+  g.strokeStyle = "rgba(255,255,255,0.035)"; g.lineWidth = 1;
+  for (let x = 12; x < w; x += 32) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x, h); g.stroke(); }
+  g.drawImage(trail, 0, 0, w, h);
+  cover(g, 32, 38, 20, 0);
+  texts(g, 64, w, h, false);
+}
+
+// ---------------- 3: skyline with reflection ----------------
+const widths = Array.from({ length: 34 }, (_, i) => 10 + ((i * 7919) % 13));
+const winSeed = Array.from({ length: 34 }, (_, i) => (i * 104729) % 97);
+function skyline(g, w, h, t) {
+  const hy = h * 0.66;
+  const sky = g.createLinearGradient(0, 0, 0, hy);
+  sky.addColorStop(0, P.sky0); sky.addColorStop(1, P.sky1);
+  g.fillStyle = sky; g.fillRect(0, 0, w, hy);
+  let x = 0; const rects = [];
+  for (let i = 0; x < w; i++) {
+    const bw = widths[i % widths.length], v = spec[(i * 3) % NB];
+    const bh = 8 + v * 30 + (winSeed[i % 34] % 9);
+    rects.push([x, hy - bh, bw - 2, bh, i]); x += bw;
+  }
+  for (const [rx, ry, rw, rh, i] of rects) {
+    g.fillStyle = "#120818"; g.fillRect(rx, ry, rw, rh);
+    g.fillStyle = rgba(mix(P.a, P.b, (i % 5) / 4), 0.9); g.fillRect(rx, ry, rw, 1.5);
+    // windows: a few light up on the beat
+    if (beatPulse > 0.3 && (winSeed[i % 34] + lastBeat) % 4 === 0) {
+      g.fillStyle = rgba(P.c, 0.8 * beatPulse);
+      for (let wy = ry + 4; wy < hy - 3; wy += 5) g.fillRect(rx + 2, wy, 2, 2);
+    }
+  }
+  // water: the city mirrored, wobbling, fading out
+  g.fillStyle = "#06030a"; g.fillRect(0, hy, w, h - hy);
+  const d = devicePixelRatio;
+  for (let y = 0; y < h - hy; y += 2) {
+    const sy = hy - y - 2, off = Math.sin(y * 0.6 + t * 4) * (1 + y * 0.08);
+    g.globalAlpha = Math.max(0, 0.55 - y / (h - hy) * 0.6);
+    g.drawImage(g.canvas, 0, sy * d, w * d, 2 * d, off, hy + y, w, 2);
+  }
+  g.globalAlpha = 1;
+  cover(g, 32, 34, 20, 0);
+  texts(g, 64, w, h, true);
+}
+
+// ---------------- 4: VHS pulse alone (normal row) ----------------
+function vhsRow(g, w, h) {
+  g.fillStyle = "#0d0d0d"; g.fillRect(0, 0, w, h);
+  cover(g, 34, 40, 20, beatPulse);
+  texts(g, 70, w, h, false);
+}
+
+// ---------------- loop ----------------
+const C = ["c1", "c2", "c3", "c4", "c5"].map(id => document.getElementById(id));
+function prep(cv) {
+  const d = devicePixelRatio, r = cv.getBoundingClientRect();
+  if (cv.width !== Math.round(r.width * d)) { cv.width = Math.round(r.width * d); cv.height = Math.round(r.height * d); }
+  const g = cv.getContext("2d"); g.setTransform(d, 0, 0, d, 0, 0);
+  return [g, r.width, r.height];
+}
+let last = performance.now(), frames = [], t0 = last;
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  const t = (now - t0) / 1000;
+  simulate(t, dt);
+  { const [g, w, h] = prep(C[0]); outrun(g, w, h, t, dt, true); }
+  { const [g, w, h] = prep(C[1]); outrun(g, w, h, t, 0, false); }
+  { const [g, w, h] = prep(C[2]); scope(g, w, h, t, dt); }
+  { const [g, w, h] = prep(C[3]); skyline(g, w, h, t); }
+  { const [g, w, h] = prep(C[4]); vhsRow(g, w, h); }
+  frames.push(now); while (frames[0] < now - 1000) frames.shift();
+  document.getElementById("fps").textContent = frames.length;
+  requestAnimationFrame(frame);
+}
+document.fonts.ready.then(() => requestAnimationFrame(frame));
+</script>
+</body>
+</html>

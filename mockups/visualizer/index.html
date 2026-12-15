@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>luneo – Visualizer-Varianten</title>
+<style>
+  :root {
+    --bg: #000; --card: #0d0d0d; --hi: #1a1a1a; --line: #2a2a2a;
+    --text: #d8d2c6; --muted: #7d776c; --faint: #6a645a; --accent: #e68e0d;
+    --mono: "JetBrainsMono Nerd Font", "JetBrains Mono", monospace;
+    --ui: "Adwaita Sans", sans-serif;
+  }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px var(--ui); padding: 32px 48px; }
+  h1 { font-size: 17px; font-weight: 600; margin: 0 0 4px; }
+  .lead { color: var(--muted); margin: 0 0 24px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(600px, 1fr)); gap: 22px 32px; }
+  .label { font-size: 12px; color: var(--muted); margin: 0 0 6px; }
+  .label b { color: var(--text); font-weight: 600; margin-right: 6px; }
+  .row { position: relative; height: 60px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; display: flex; align-items: center; padding: 0 10px; gap: 12px; overflow: hidden; }
+  .row.tall { height: 76px; }
+  canvas.bg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  .cover { position: relative; width: 40px; height: 40px; border-radius: 6px; flex: none;
+    background: linear-gradient(135deg, #6b3d1c, #2a4a5c 60%, #1c2a3a); }
+  .ring .cover { width: 36px; height: 36px; border-radius: 50%; margin: 0 8px; }
+  .text { position: relative; flex: 1; min-width: 0; }
+  .title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .artist { font-size: 12px; color: var(--muted); }
+  .mid { position: relative; width: 190px; height: 30px; flex: none; }
+  .btns { position: relative; display: flex; gap: 2px; font-family: var(--mono); flex: none; }
+  .btns span { width: 30px; text-align: center; font-size: 16px; cursor: pointer; }
+  .btns .pp { color: var(--accent); font-size: 20px; }
+  .strip { height: 16px; margin-top: 4px; }
+  .bar { margin-top: 28px; display: flex; gap: 12px; align-items: center; color: var(--muted); font-size: 12px; }
+  button { background: var(--hi); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 12px; font: inherit; cursor: pointer; }
+</style>
+</head>
+<body>
+<h1>Visualizer in der Player-Zeile</h1>
+<p class="lead">Nur Optik: die Daten sind simuliert (Beat ~120 bpm), kein echtes Audio. Pause zeigt das Ausklingen.</p>
+
+<div class="grid" id="grid"></div>
+
+<div class="bar">
+  <button id="pp">Pause</button>
+  <span>Play/Pause gilt für alle Zeilen (auch über ⏯ in einer Zeile).</span>
+</div>
+
+<script>
+const ICON = { prev: "\u{f04ae}", play: "\u{f040a}", pause: "\u{f03e4}", next: "\u{f04ad}" };
+const V = [
+  { id: "A", name: "Balken-Spektrum", note: "kompakt zwischen Text und Buttons" },
+  { id: "A2", name: "Balken-Streifen", note: "Variante von A: schmal unter der Zeile" },
+  { id: "B", name: "Spektrum als Fläche", note: "weich, hinter dem Text" },
+  { id: "C", name: "Oszilloskop-Linie", note: "Wellenform unter dem Text" },
+  { id: "D", name: "Puls am Cover", note: "nur Bass-Pegel, kaum Bewegung" },
+  { id: "E", name: "Ring ums Cover", note: "Spektrum als Kranz" },
+  { id: "AE", name: "A2 + E kombiniert", note: "Kranz ums Cover, Streifen unter der Zeile" },
+  { id: "AEB", name: "A2 + E, Kranz nur Bass", note: "Kranz pulsiert mit dem Bass, Streifen zeigt die Frequenzen" },
+];
+const grid = document.getElementById("grid");
+const rows = {};
+for (const v of V) {
+  const wrap = document.createElement("div");
+  const ring = ["E", "AE", "AEB"].includes(v.id);
+  wrap.innerHTML = `
+    <p class="label"><b>${v.id}</b>${v.name} · ${v.note}</p>
+    <div class="row ${ring ? "ring tall" : ""}">
+      <canvas class="bg"></canvas>
+      <div class="cover"></div>
+      <div class="text"><div class="title">Midnight Transit (Extended Mix)</div><div class="artist">Halvard Lune</div></div>
+      ${v.id === "A" ? '<canvas class="mid"></canvas>' : ""}
+      <div class="btns"><span>${ICON.prev}</span><span class="pp">${ICON.pause}</span><span>${ICON.next}</span></div>
+    </div>
+    ${["A2", "AE", "AEB"].includes(v.id) ? '<canvas class="strip" style="width:100%;display:block"></canvas>' : ""}`;
+  grid.appendChild(wrap);
+  rows[v.id] = {
+    bg: wrap.querySelector("canvas.bg"),
+    mid: wrap.querySelector("canvas.mid"),
+    strip: wrap.querySelector("canvas.strip"),
+    cover: wrap.querySelector(".cover"),
+    row: wrap.querySelector(".row"),
+  };
+  wrap.querySelector(".pp").onclick = toggle;
+}
+
+let playing = true;
+function toggle() {
+  playing = !playing;
+  document.getElementById("pp").textContent = playing ? "Pause" : "Play";
+  document.querySelectorAll(".pp").forEach(e => e.textContent = playing ? ICON.pause : ICON.play);
+}
+document.getElementById("pp").onclick = toggle;
+
+// --- simulated audio -------------------------------------------------------
+const N = 32;
+const spec = new Float32Array(N), peak = new Float32Array(N);
+let wave = new Float32Array(128), bass = 0, t0 = performance.now();
+const noise = (i, t) => Math.sin(i * 12.9898 + t * 3.1) * 0.5 + Math.sin(i * 4.1 + t * 7.3) * 0.3 + Math.sin(t * 13 + i) * 0.2;
+function simulate(now) {
+  const t = (now - t0) / 1000;
+  const beat = t * 2 % 1, kick = Math.exp(-beat * 7);
+  const off = Math.exp(-((t * 2 + 0.5) % 1) * 10);
+  for (let i = 0; i < N; i++) {
+    const f = i / (N - 1);
+    let target = 0;
+    if (playing) {
+      const tilt = 0.85 - f * 0.55;
+      target = tilt * (0.45 + 0.25 * noise(i, t)) + (f < 0.18 ? kick * 0.5 * (1 - f * 3) : 0) + (f > 0.6 ? off * 0.25 : 0);
+      target = Math.max(0.03, Math.min(1, target));
+    }
+    spec[i] = target > spec[i] ? spec[i] + (target - spec[i]) * 0.6 : spec[i] * 0.88; // fast attack, slow fall
+    peak[i] = Math.max(peak[i] * 0.97, spec[i]);
+  }
+  const b = playing ? 0.25 + kick * 0.75 : 0;
+  bass = b > bass ? b : bass * 0.9;
+  for (let k = 0; k < wave.length; k++) {
+    const x = k / wave.length * Math.PI * 2;
+    const amp = playing ? 0.35 + kick * 0.45 : wave[k] * 0.9;
+    wave[k] = playing ? amp * (Math.sin(x * 3 + t * 9) * 0.6 + Math.sin(x * 7 - t * 5) * 0.3 + Math.sin(x * 17 + t * 21) * 0.15 * noise(k, t)) : wave[k] * 0.9;
+  }
+}
+
+// --- drawing ---------------------------------------------------------------
+const ACC = "#e68e0d";
+function fit(cv) {
+  const r = cv.getBoundingClientRect(), d = devicePixelRatio;
+  if (cv.width !== Math.round(r.width * d)) { cv.width = Math.round(r.width * d); cv.height = Math.round(r.height * d); }
+  const g = cv.getContext("2d"); g.setTransform(d, 0, 0, d, 0, 0); g.clearRect(0, 0, r.width, r.height);
+  return [g, r.width, r.height];
+}
+function rr(g, x, y, w, h, r) { g.beginPath(); g.roundRect(x, y, w, h, r); g.fill(); }
+function bars(cv, n, gap) {
+  const [g, w, h] = fit(cv);
+  const bw = (w - gap * (n - 1)) / n;
+  for (let i = 0; i < n; i++) {
+    const v = spec[Math.floor(i * N / n)], bh = Math.max(2, v * h);
+    g.fillStyle = ACC; g.globalAlpha = 0.35 + 0.65 * v;
+    rr(g, i * (bw + gap), h - bh, bw, bh, Math.min(2, bw / 2));
+  }
+  g.globalAlpha = 1;
+}
+function smoothPath(g, pts) {
+  g.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length - 1; i++) {
+    const xc = (pts[i][0] + pts[i + 1][0]) / 2, yc = (pts[i][1] + pts[i + 1][1]) / 2;
+    g.quadraticCurveTo(pts[i][0], pts[i][1], xc, yc);
+  }
+  g.lineTo(pts.at(-1)[0], pts.at(-1)[1]);
+}
+
+function frame(now) {
+  simulate(now);
+  // A: compact bars
+  bars(rows.A.mid, 24, 3);
+  // A2: thin strip under the row
+  bars(rows.A2.strip, 64, 2);
+  // B: filled curve behind the text
+  {
+    const [g, w, h] = fit(rows.B.bg);
+    const pts = [[0, h]];
+    for (let i = 0; i < N; i++) pts.push([(i + 0.5) / N * w, h - spec[i] * h * 0.85]);
+    pts.push([w, h]);
+    g.beginPath(); smoothPath(g, pts); g.lineTo(w, h); g.lineTo(0, h); g.closePath();
+    const grd = g.createLinearGradient(0, 0, 0, h);
+    grd.addColorStop(0, "rgba(230,142,13,0.22)"); grd.addColorStop(1, "rgba(230,142,13,0.03)");
+    g.fillStyle = grd; g.fill();
+    g.beginPath(); smoothPath(g, pts.slice(1, -1)); g.strokeStyle = "rgba(230,142,13,0.45)"; g.lineWidth = 1.2; g.stroke();
+  }
+  // C: oscilloscope line across the lower part of the text area
+  {
+    const [g, w, h] = fit(rows.C.bg);
+    const x0 = 62, x1 = w - 120, yc = h - 9;
+    g.beginPath();
+    for (let k = 0; k < wave.length; k++) {
+      const x = x0 + k / (wave.length - 1) * (x1 - x0);
+      const fade = Math.sin(k / (wave.length - 1) * Math.PI);
+      k ? g.lineTo(x, yc + wave[k] * 7 * fade) : g.moveTo(x, yc);
+    }
+    g.strokeStyle = ACC; g.globalAlpha = 0.75; g.lineWidth = 1.3; g.stroke(); g.globalAlpha = 1;
+  }
+  // D: cover pulse
+  {
+    const c = rows.D.cover;
+    c.style.boxShadow = `0 0 ${4 + bass * 16}px ${bass * 3}px rgba(230,142,13,${0.15 + bass * 0.45}), inset 0 0 0 ${1 + bass * 1.5}px rgba(230,142,13,${0.3 + bass * 0.6})`;
+  }
+  bars(rows.AE.strip, 64, 2);
+  bars(rows.AEB.strip, 64, 2);
+  // E: ring around the cover
+  for (const R of [rows.E, rows.AE, rows.AEB]) {
+    const bassOnly = R === rows.AEB;
+    const [g, w, h] = fit(R.bg);
+    const cover = R.cover.getBoundingClientRect(), row = R.row.getBoundingClientRect();
+    const cx = cover.left - row.left + cover.width / 2, cy = cover.top - row.top + cover.height / 2;
+    const r0 = cover.width / 2 + 3, n = 48;
+    g.strokeStyle = ACC; g.lineCap = "round"; g.lineWidth = 2;
+    for (let i = 0; i < n; i++) {
+      const a = i / n * Math.PI * 2 - Math.PI / 2;
+      const si = i < n / 2 ? i : n - 1 - i; // mirrored: bass at top
+      // bass only: every spoke follows the bass level, a slight ripple keeps it alive
+      const v = bassOnly ? Math.min(1, bass * (0.85 + 0.15 * Math.sin(i * 0.9 + now / 180))) : spec[Math.floor(si * N / (n / 2))];
+      const len = 1.5 + v * 11;
+      g.globalAlpha = 0.35 + 0.65 * v;
+      g.beginPath();
+      g.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
+      g.lineTo(cx + Math.cos(a) * (r0 + len), cy + Math.sin(a) * (r0 + len));
+      g.stroke();
+    }
+    g.globalAlpha = 1;
+  }
+  requestAnimationFrame(frame);
+}
+document.fonts.ready.then(() => requestAnimationFrame(frame));
+</script>
+</body>
+</html>
