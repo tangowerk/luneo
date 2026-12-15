@@ -19,8 +19,7 @@ depends=(
 )
 makedepends=(git cargo shaderc clang pkgconf)
 optdepends=(
-  'xwayland-satellite: X11 apps in the luneo session'
-  'xorg-xwayland: X11 apps in the luneo session (used by xwayland-satellite)'
+  'xorg-xwayland: X11 apps (Steam, games) in the luneo session'
   'udisks2: mount USB sticks and SD cards'
   'power-profiles-daemon: power profile per power source'
   'networkmanager: network mode, wired check'

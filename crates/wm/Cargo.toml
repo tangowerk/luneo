@@ -11,7 +11,7 @@ name = "luneo-wm"
 path = "src/main.rs"
 
 [dependencies]
-smithay = { version = "0.7", default-features = false, features = ["backend_winit", "backend_egl", "renderer_gl", "wayland_frontend", "desktop", "use_system_lib", "backend_drm", "backend_gbm", "backend_libinput", "backend_udev", "backend_session_libseat"] }
+smithay = { version = "0.7", default-features = false, features = ["backend_winit", "backend_egl", "renderer_gl", "wayland_frontend", "desktop", "use_system_lib", "backend_drm", "backend_gbm", "backend_libinput", "backend_udev", "backend_session_libseat", "xwayland"] }
 xcursor = "0.3"
 calloop.workspace = true
 libc = "0.2"
@@ -22,7 +22,8 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
 luneo-wmconf = { path = "../wmconf" }
 inotify.workspace = true
-# X11 pids of xwayland-satellite windows (A-11, xpid.rs): pure Rust connection, XRes.
+# The X focus connection and the client count (W10a, xwm.rs, xwayland.rs): pure Rust, XRes,
+# the version Smithay's X11Wm uses.
 x11rb = { version = "0.13", default-features = false, features = ["res"] }
 
 [dev-dependencies]

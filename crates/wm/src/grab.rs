@@ -13,11 +13,10 @@
 //! corner under the pointer. On a grid island the divider next to that corner follows the
 //! pointer instead.
 
-use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::{self, ResizeEdge};
+use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::desktop::WindowSurfaceType;
 use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER};
-use smithay::wayland::compositor::with_states;
 
 use crate::camera;
 use crate::state::Wm;
@@ -131,10 +130,7 @@ fn start_from(wm: &mut Wm, id: u32, kind: Kind, edges: Option<(i32, i32)>, clien
     }
     wm.space.raise_element(&window, true);
     if kind == Kind::Resize {
-        if let Some(t) = window.toplevel() {
-            t.with_pending_state(|s| s.states.set(xdg_toplevel::State::Resizing));
-            t.send_pending_configure();
-        }
+        crate::xwm::set_resizing(&window, true);
     }
     // While the compositor carries a window, no client sees the pointer.
     if !client {
@@ -197,18 +193,18 @@ pub fn motion(wm: &mut Wm, pos: Point<f64, Logical>) {
             wm.space.map_element(window, loc, true);
         }
         Kind::Resize => {
-            let Some(t) = window.toplevel().cloned() else { return };
-            let (min, max) = with_states(t.wl_surface(), |s| {
-                let c = s.cached_state.get::<smithay::wayland::shell::xdg::SurfaceCachedState>().current().clone();
-                (c.min_size, c.max_size)
-            });
+            let (min, max) = crate::xwm::min_max(&window);
             let min = (min.w.max(MIN.0), min.h.max(MIN.1));
             let r = resized(start, edges, (delta.x, delta.y), min, (max.w, max.h));
             if let Some(w) = wm.wins.iter_mut().find(|w| w.id == id) {
                 w.float_size = Some((r.size.w, r.size.h));
             }
-            t.with_pending_state(|s| s.size = Some(r.size));
-            t.send_pending_configure();
+            if window.x11_surface().is_some() {
+                // X windows take the size at once: the place follows here, not at a commit.
+                wm.space.map_element(window.clone(), r.loc, false);
+                set_float_loc(wm, id, r.loc);
+            }
+            crate::xwm::request_size(wm, &window, r.size);
         }
     }
     wm.schedule_redraw();
@@ -225,11 +221,7 @@ fn resize_island(
     d: (f64, f64),
 ) {
     let Some(w) = wm.win(id) else { return };
-    let Some(t) = w.window.toplevel().cloned() else { return };
-    let (min, max) = with_states(t.wl_surface(), |s| {
-        let c = s.cached_state.get::<smithay::wayland::shell::xdg::SurfaceCachedState>().current().clone();
-        (c.min_size, c.max_size)
-    });
+    let (min, max) = crate::xwm::min_max(&w.window);
     let min = (min.w.max(MIN.0), min.h.max(MIN.1));
     match split {
         Some(s) => wm.isles.resize_tile(id, &s, edges, d, (min.0 as f64, min.1 as f64)),
@@ -269,7 +261,7 @@ pub fn commit(wm: &mut Wm, surface: &WlSurface) {
     let Some(d) = wm.drag.as_ref().filter(|d| d.kind == Kind::Resize && !d.island) else { return };
     let (id, start, edges) = (d.win, d.start, d.edges);
     let Some(w) = wm.win(id) else { return };
-    if w.window.toplevel().map(|t| t.wl_surface()) != Some(surface) {
+    if w.surface().as_ref() != Some(surface) || w.window.x11_surface().is_some() {
         return;
     }
     let window = w.window.clone();
@@ -313,9 +305,8 @@ pub fn cancel(wm: &mut Wm, id: Option<u32>) {
     let Some(d) = wm.drag.take() else { return };
     wm.held = None;
     if d.kind == Kind::Resize {
-        if let Some(t) = wm.win(d.win).and_then(|w| w.window.toplevel().cloned()) {
-            t.with_pending_state(|s| s.states.unset(xdg_toplevel::State::Resizing));
-            t.send_pending_configure();
+        if let Some(w) = wm.win(d.win) {
+            crate::xwm::set_resizing(&w.window, false);
         }
     }
     wm.places_dirty.insert(d.win);
@@ -336,10 +327,7 @@ pub fn end(wm: &mut Wm) {
     let window = w.window.clone();
     match d.kind {
         Kind::Resize => {
-            if let Some(t) = window.toplevel() {
-                t.with_pending_state(|s| s.states.unset(xdg_toplevel::State::Resizing));
-                t.send_pending_configure();
-            }
+            crate::xwm::set_resizing(&window, false);
             if d.island {
                 // Neighbours and the island settle; the camera on the window as always.
                 wm.relayout();

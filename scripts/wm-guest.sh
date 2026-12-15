@@ -63,7 +63,7 @@ guest_env() {
     export WAYLAND_DISPLAY=$SOCK LUNEO_WM=1 PATH="$BIN:$PATH"
     export DBUS_SESSION_BUS_ADDRESS="unix:path=$G/bus" XDG_STATE_HOME="$G/state" LUNEO_CONFIG="$G/cfg/luneo.toml"
     unset DISPLAY
-    # luneo-wm's X display (W6, xwayland-satellite on demand), when it has one.
+    # luneo-wm's X display (W6/W10a, its own Xwayland on demand), when it has one.
     if [ -s "$G/xdisplay" ]; then export DISPLAY="$(cat "$G/xdisplay")"; fi
 }
 

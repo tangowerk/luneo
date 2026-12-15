@@ -183,10 +183,11 @@ pub struct Wm {
     pub lock: crate::lock::Lock,
     /// ext-idle-notify and idle-inhibit (W6, idle.rs).
     pub idle: crate::idle::Idle,
-    /// XWayland through xwayland-satellite (W6, xwayland.rs).
+    /// XWayland, started on demand (W10a, xwayland.rs).
     pub xwayland: crate::xwayland::Xwayland,
-    /// X windows' pids (A-11, xpid.rs).
-    pub xpid: crate::xpid::XPid,
+    /// The X window manager's own state (W10a, xwm.rs).
+    pub xw: crate::xwm::Xw,
+    pub xwayland_shell_state: smithay::wayland::xwayland_shell::XWaylandShellState,
     /// Colour matrices (nightlight) and output power (W6, ctm.rs, power.rs).
     pub ctm: crate::ctm::Ctm,
     pub power: crate::power::Power,
@@ -306,7 +307,8 @@ impl Wm {
             lock: crate::lock::Lock::new(&dh),
             idle: crate::idle::Idle::new(&dh, handle.clone()),
             xwayland: Default::default(),
-            xpid: Default::default(),
+            xw: Default::default(),
+            xwayland_shell_state: smithay::wayland::xwayland_shell::XWaylandShellState::new::<Wm>(&dh),
             ctm: crate::ctm::Ctm::new(&dh),
             power: crate::power::Power::new(&dh),
             vkbd: Default::default(),
@@ -343,7 +345,7 @@ impl Wm {
             root = parent;
         }
         // From `wins`, not the space: a minimized window isn't mapped (A-10).
-        self.wins.iter().map(|w| &w.window).find(|w| w.toplevel().is_some_and(|t| *t.wl_surface() == root)).cloned()
+        self.wins.iter().find(|w| w.surface().as_ref() == Some(&root)).map(|w| w.window.clone())
     }
 
     /// Every output's non-exclusive zone, in screen order: window sizes follow the smallest
@@ -373,9 +375,7 @@ impl Wm {
         }
         for w in self.space.elements() {
             if w.set_activated(window.as_ref() == Some(w)) {
-                if let Some(t) = w.toplevel() {
-                    t.send_pending_configure();
-                }
+                crate::xwm::send_pending(w);
             }
         }
         let id = window.as_ref().and_then(|w| self.win_by_window(w)).map(|w| w.id);
@@ -396,13 +396,11 @@ impl Wm {
         for w in self.space.elements() {
             let active = window.as_ref() == Some(w);
             if w.set_activated(active) {
-                if let Some(t) = w.toplevel() {
-                    t.send_pending_configure();
-                }
+                crate::xwm::send_pending(w);
             }
         }
         let id = window.as_ref().and_then(|w| self.win_by_window(w)).map(|w| w.id);
-        let surface = window.and_then(|w| w.toplevel().map(|t| t.wl_surface().clone()));
+        let surface = id.and_then(|id| self.win(id)).and_then(|w| w.surface());
         if self.lock.locked {
             // The window is the one to come back to; the keyboard stays with the lock.
             crate::lock::focus(self);
@@ -436,6 +434,9 @@ impl CompositorHandler for Wm {
     }
 
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
+        if let Some(x) = client.get_data::<smithay::xwayland::XWaylandClientData>() {
+            return &x.compositor_state;
+        }
         &client.get_data::<ClientState>().expect("client state").compositor_state
     }
 
@@ -453,8 +454,10 @@ impl CompositorHandler for Wm {
         let root = crate::vout::tree_root(self, &root);
         if !is_sync_subsurface(surface) {
             // Minimized windows commit too (A-10): `wins`, not the space.
-            if let Some(w) = self.wins.iter().find(|w| w.window.toplevel().is_some_and(|t| *t.wl_surface() == root)) {
+            if let Some(w) = self.wins.iter().find(|w| w.surface().as_ref() == Some(&root)) {
                 w.window.on_commit();
+            } else if let Some(w) = self.xw.ors.iter().find(|w| w.x11_surface().and_then(|x| x.wl_surface()).as_ref() == Some(&root)) {
+                w.on_commit();
             } else {
                 crate::vout::committed(self, &root);
             }
@@ -485,23 +488,18 @@ impl CompositorHandler for Wm {
 impl Wm {
     /// A new toplevel's first commit gets its initial configure.
     fn toplevel_commit(&mut self, surface: &WlSurface) {
-        let Some(window) =
-            self.wins.iter().map(|w| &w.window).find(|w| w.toplevel().is_some_and(|t| t.wl_surface() == surface)).cloned()
+        let Some(window) = self.wins.iter().find(|w| w.surface().as_ref() == Some(surface)).map(|w| w.window.clone())
         else {
             return;
         };
         // Placed at its first commit (whatever configures went out before: a client that asks to
-        // be maximized before it commits already got one). An X window waits (≤ 300 ms, with its
-        // initial configure) until the X server named its app's pid (xpid.rs): luneod's first
-        // window event routes it by that pid.
+        // be maximized before it commits already got one).
         // A virtual output takes windows with its app_id before anything else (A-13).
         if self.win_by_window(&window).is_some_and(|w| !w.placed) && crate::vout::claim(self, &window) {
             return;
         }
-        match self.win_by_window(&window).filter(|w| !w.placed).map(|w| w.id) {
-            Some(id) if crate::xpid::hold(self, id) => return,
-            Some(id) => self.first_place(id),
-            None => {}
+        if let Some(id) = self.win_by_window(&window).filter(|w| !w.placed).map(|w| w.id) {
+            self.first_place(id);
         }
         let initial_sent = with_states(surface, |states| {
             states.data_map.get::<XdgToplevelSurfaceData>().map(|d| d.lock().unwrap().initial_configure_sent)
@@ -524,9 +522,9 @@ impl Wm {
     /// A new toplevel's placement, its focus and its initial configure (unless one went out).
     pub fn first_place(&mut self, id: u32) {
         let Some(window) = self.win(id).filter(|w| !w.placed).map(|w| w.window.clone()) else { return };
-        let Some(toplevel) = window.toplevel().cloned() else { return };
         self.place_new(id);
-        self.focus_window(Some(window), SERIAL_COUNTER.next_serial());
+        self.focus_window(Some(window.clone()), SERIAL_COUNTER.next_serial());
+        let Some(toplevel) = window.toplevel().cloned() else { return };
         let initial_sent = with_states(toplevel.wl_surface(), |states| {
             states.data_map.get::<XdgToplevelSurfaceData>().map(|d| d.lock().unwrap().initial_configure_sent)
         });
@@ -658,38 +656,7 @@ impl XdgShellHandler for Wm {
             .ok()
             .and_then(|c| c.get_credentials(&self.dh).ok())
             .map_or(0, |c| c.pid);
-        // An X window's client is xwayland-satellite: its app's pid comes from the X server
-        // (xpid.rs), unknown (0) until then.
-        let client_pid = pid;
-        let pid = if crate::xwayland::satellite_pid(&self.xwayland).is_some_and(|s| s as i32 == pid) { 0 } else { pid };
-        let window = Window::new_wayland_window(surface);
-        self.next_win += 1;
-        self.wins.push(crate::world::Win {
-            id: self.next_win,
-            window: window.clone(),
-            placed: false,
-            floating: false,
-            float_at: Point::default(),
-            float_size: None,
-            fullscreen: false,
-            want_fullscreen: false,
-            maximized: false,
-            urgent: false,
-            minimized: false,
-            minimized_at: 0,
-            fs_at: None,
-            before_fs: None,
-            size: (0, 0),
-            app_id: String::new(),
-            title: String::new(),
-            pid,
-            client_pid,
-            ruled: Default::default(),
-            placed_at: None,
-            dimmed: false,
-            modal: false,
-        });
-        self.space.map_element(window, (-100_000, -100_000), false);
+        self.add_window(Window::new_wayland_window(surface), pid, pid);
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
@@ -697,42 +664,7 @@ impl XdgShellHandler for Wm {
             return;
         }
         let Some(pos) = self.wins.iter().position(|w| w.window.toplevel() == Some(&surface)) else { return };
-        // Its last picture fades out where it was (W8).
-        let window = self.wins[pos].window.clone();
-        crate::look::closing(self, &window);
-        let w = self.wins.remove(pos);
-        crate::look::closed(self, w.id);
-        if self.held == Some(w.id) || self.drag.as_ref().is_some_and(|d| d.win == w.id) {
-            self.drag = None;
-            self.held = None;
-        }
-        self.space.unmap_elem(&w.window);
-        let island = self.isles.island_of(w.id).map(|i| i.id);
-        if let Some(gone) = self.isles.remove(w.id) {
-            self.removed_islands.push(gone);
-            self.islands_dirty = true;
-        }
-        self.isles.sizes.remove(&w.id);
-        self.history.retain(|h| *h != w.id);
-        self.closed.push(w.id);
-        self.windows_dirty.remove(&w.id);
-        self.places_dirty.remove(&w.id);
-        let was_focused = self.focused == Some(w.id);
-        if was_focused {
-            self.focused = None;
-        }
-        self.relayout();
-        if was_focused {
-            let next = self.next_focus(island).and_then(|id| self.win(id)).map(|w| w.window.clone());
-            self.focus_window(next, SERIAL_COUNTER.next_serial());
-        }
-        // The pointer finds what lies under it now: the closed window's cursor shape ends there,
-        // not at the next move.
-        if self.map.is_none() && self.drag.is_none() {
-            let time = self.start.elapsed().as_millis() as u32;
-            crate::input::pointer_to(self, self.pointer_screen, time);
-        }
-        crate::proto::changed(self);
+        self.remove_window(pos);
     }
 
     fn title_changed(&mut self, surface: ToplevelSurface) {
@@ -889,6 +821,77 @@ impl XdgShellHandler for Wm {
 }
 
 impl Wm {
+    /// A window of either kind joins (placed at its first buffer).
+    pub fn add_window(&mut self, window: Window, pid: i32, client_pid: i32) {
+        self.next_win += 1;
+        self.wins.push(crate::world::Win {
+            id: self.next_win,
+            window: window.clone(),
+            placed: false,
+            floating: false,
+            float_at: Point::default(),
+            float_size: None,
+            fullscreen: false,
+            want_fullscreen: false,
+            maximized: false,
+            urgent: false,
+            minimized: false,
+            minimized_at: 0,
+            fs_at: None,
+            before_fs: None,
+            size: (0, 0),
+            app_id: String::new(),
+            title: String::new(),
+            pid,
+            client_pid,
+            ruled: Default::default(),
+            placed_at: None,
+            dimmed: false,
+            modal: false,
+        });
+        self.space.map_element(window, (-100_000, -100_000), false);
+    }
+
+    /// A window of either kind went (closed, unmapped, its client gone).
+    pub fn remove_window(&mut self, pos: usize) {
+        // Its last picture fades out where it was (W8).
+        let window = self.wins[pos].window.clone();
+        crate::look::closing(self, &window);
+        let w = self.wins.remove(pos);
+        crate::look::closed(self, w.id);
+        if self.held == Some(w.id) || self.drag.as_ref().is_some_and(|d| d.win == w.id) {
+            self.drag = None;
+            self.held = None;
+        }
+        self.space.unmap_elem(&w.window);
+        let island = self.isles.island_of(w.id).map(|i| i.id);
+        if let Some(gone) = self.isles.remove(w.id) {
+            self.removed_islands.push(gone);
+            self.islands_dirty = true;
+        }
+        self.isles.sizes.remove(&w.id);
+        self.history.retain(|h| *h != w.id);
+        self.closed.push(w.id);
+        self.windows_dirty.remove(&w.id);
+        self.places_dirty.remove(&w.id);
+        let was_focused = self.focused == Some(w.id);
+        if was_focused {
+            self.focused = None;
+        }
+        self.relayout();
+        if was_focused {
+            let next = self.next_focus(island).and_then(|id| self.win(id)).map(|w| w.window.clone());
+            self.focus_window(next, SERIAL_COUNTER.next_serial());
+        }
+        // The pointer finds what lies under it now: the closed window's cursor shape ends there,
+        // not at the next move.
+        if self.map.is_none() && self.drag.is_none() {
+            let time = self.start.elapsed().as_millis() as u32;
+            crate::input::pointer_to(self, self.pointer_screen, time);
+        }
+        crate::proto::changed(self);
+    }
+
     /// Whether a popup belongs to a minimized window (its root surface is one).
     /// Also a window of a virtual output (A-13 review): its menus could take the person's keyboard
     /// and pointer, so they are dismissed like a minimized window's.
@@ -912,29 +915,24 @@ impl Wm {
 
     /// A window's title or app id changed: luneod hears it (placed windows only).
     fn names_changed(&mut self, surface: &ToplevelSurface) {
-        let (app_id, title) = with_states(surface.wl_surface(), |s| {
-            s.data_map
-                .get::<XdgToplevelSurfaceData>()
-                .map(|d| {
-                    let d = d.lock().unwrap();
-                    (d.app_id.clone().unwrap_or_default(), d.title.clone().unwrap_or_default())
-                })
-                .unwrap_or_default()
-        });
-        let Some(w) = self.wins.iter_mut().find(|w| w.window.toplevel() == Some(surface)) else { return };
+        let Some(id) = self.wins.iter().find(|w| w.window.toplevel() == Some(surface)).map(|w| w.id) else { return };
+        let Some((app_id, title)) = self.win(id).map(|w| crate::xwm::names(&w.window)) else { return };
+        self.set_names(id, app_id, title);
+    }
+
+    /// Window `id` is called this now (either kind).
+    pub fn set_names(&mut self, id: u32, app_id: String, title: String) {
+        let Some(w) = self.wins.iter_mut().find(|w| w.id == id) else { return };
         if w.app_id == app_id && w.title == title {
             return;
         }
         w.app_id = app_id;
         w.title = title;
         if w.placed {
-            let id = w.id;
             self.windows_dirty.insert(id);
             crate::proto::changed(self);
             // A title set right after mapping: the window rules look again.
             self.rules_late(id);
-            // An X window renamed: its X window may be found now (that window only).
-            crate::xpid::renamed(self, id);
         }
     }
 
@@ -1113,6 +1111,7 @@ impl SeatHandler for Wm {
         // Constraints and inhibitors follow the person's keyboard only (A-14).
         if !crate::tseat::is_test(self, seat) {
             crate::constraints::focus_changed(self, focused);
+            crate::xwm::focus_changed(self, focused);
         }
     }
 
@@ -1131,6 +1130,39 @@ impl SeatHandler for Wm {
 
 impl SelectionHandler for Wm {
     type SelectionUserData = ();
+
+    /// A Wayland client set a selection: X clients see it (W10a).
+    fn new_selection(
+        &mut self,
+        ty: smithay::wayland::selection::SelectionTarget,
+        source: Option<smithay::wayland::selection::SelectionSource>,
+        _seat: Seat<Self>,
+    ) {
+        if crate::xwm::xdebug() {
+            eprintln!("luneo-wm: Wayland sets the {ty:?} selection: {:?}", source.as_ref().map(|s| s.mime_types()));
+        }
+        if let Some(xwm) = self.xwayland.xwm.as_mut() {
+            if let Err(e) = xwm.new_selection(ty, source.map(|s| s.mime_types())) {
+                eprintln!("luneo-wm: selection to X: {e}");
+            }
+        }
+    }
+
+    /// A Wayland client reads a selection an X client set.
+    fn send_selection(
+        &mut self,
+        ty: smithay::wayland::selection::SelectionTarget,
+        mime_type: String,
+        fd: std::os::fd::OwnedFd,
+        _seat: Seat<Self>,
+        _user_data: &(),
+    ) {
+        if let Some(xwm) = self.xwayland.xwm.as_mut() {
+            if let Err(e) = xwm.send_selection(ty, mime_type, fd, self.handle.clone()) {
+                eprintln!("luneo-wm: selection from X: {e}");
+            }
+        }
+    }
 }
 
 impl DataDeviceHandler for Wm {
@@ -1179,7 +1211,7 @@ impl Wm {
     /// After a scale change: every window and layer surface hears the new scale.
     pub fn send_scale_all(&self) {
         let mut surfaces: Vec<WlSurface> =
-            self.wins.iter().filter_map(|w| w.window.toplevel().map(|t| t.wl_surface().clone())).collect();
+            self.wins.iter().filter_map(|w| w.surface()).collect();
         for s in &self.screens {
             surfaces.extend(layer_map_for_output(&s.output).layers().map(|l| l.wl_surface().clone()));
         }

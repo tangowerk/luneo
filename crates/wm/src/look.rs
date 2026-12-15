@@ -168,8 +168,7 @@ pub fn update_dimmed(wm: &mut Wm) {
         wm.wins
             .iter()
             .filter(|w| w.modal && w.placed)
-            .filter_map(|w| w.window.toplevel().and_then(|t| t.parent()))
-            .filter_map(|p| wm.wins.iter().find(|w| w.surface().as_ref() == Some(&p)).map(|w| w.id))
+            .filter_map(|w| crate::xwm::parent_id(wm, &w.window))
             .collect()
     } else {
         Vec::new()
@@ -210,7 +209,9 @@ fn program(wm: &mut Wm, renderer: &mut GlesRenderer) -> Option<GlesTexProgram> {
 /// A window's elements, front to back (popups, then its surfaces), with its surface tree's top-left
 /// at `at` (physical, output-relative): rounded and dimmed as `[look]` says, faded in.
 pub fn window_elements(wm: &mut Wm, renderer: &mut GlesRenderer, window: &Window, at: Point<i32, Physical>, os: f64) -> Vec<Clip> {
-    let Some(toplevel) = window.toplevel().cloned() else {
+    use smithay::wayland::seat::WaylandFocus;
+    // X windows as Wayland ones (W10a); one without its surface yet draws nothing.
+    let Some(surface) = window.wl_surface().map(|s| s.into_owned()) else {
         return window.render_elements_plain(renderer, at, os);
     };
     let win = wm.win_by_window(window).map(|w| (w.id, w.fullscreen, w.dimmed));
@@ -219,7 +220,7 @@ pub fn window_elements(wm: &mut Wm, renderer: &mut GlesRenderer, window: &Window
     let look = &wm.conf.cur.look;
     let radius = if fullscreen { 0.0 } else { look.rounding as f64 * os };
     let dim = if dimmed { look.dim_strength as f32 } else { 0.0 };
-    let surface = toplevel.wl_surface();
+    let surface = &surface;
     let geo = window.geometry();
     let mut out: Vec<Clip> = PopupManager::popups_for_surface(surface)
         .flat_map(|(popup, offset)| {
@@ -295,10 +296,11 @@ fn remember(wm: &mut Wm, renderer: &GlesRenderer, id: u32, window: &Window) {
     if fade_time(wm).is_none() {
         return;
     }
-    let Some(t) = window.toplevel() else { return };
+    use smithay::wayland::seat::WaylandFocus;
+    let Some(surface) = window.wl_surface() else { return };
     let ctx = renderer.context_id();
     let geo = window.geometry();
-    let last = with_renderer_surface_state(t.wl_surface(), |st| {
+    let last = with_renderer_surface_state(&surface, |st| {
         let view = st.view()?;
         Some(Last {
             texture: st.texture::<GlesTexture>(ctx.clone())?.clone(),

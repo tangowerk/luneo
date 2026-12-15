@@ -1,23 +1,34 @@
-//! XWayland through xwayland-satellite (W6, SPEC): X11 apps become ordinary xdg toplevels of
-//! a Wayland client, so islands, floating dialogs (`set_parent`) and focus need nothing extra.
+//! XWayland, native (W10a, SPEC "W10 Gaming"): luneo-wm runs Xwayland itself and is the X window
+//! manager (Smithay's X11Wm, xwm.rs). It replaced xwayland-satellite (Steam drew black windows
+//! and popups through it, Proton fullscreen and mouse look broke, X apps froze in the
+//! background).
 //!
-//! On demand: luneo-wm takes an X display number at start (lock file `/tmp/.X<n>-lock`, sockets
-//! `/tmp/.X11-unix/X<n>` and the abstract `@/tmp/.X11-unix/X<n>`) and exports `DISPLAY=:<n>`,
-//! but starts xwayland-satellite only when the first X client connects (it gets the listening
-//! sockets with `-listenfd`, Xwayland starts inside it). Why: X apps are rare on KC's desktop and
-//! satellite + Xwayland cost memory and wakeups for nothing until then; a client that connects
-//! waits only for Xwayland's start (~0.2 s). When satellite exits (the last X client is gone,
-//! or a crash), the sockets are watched again. Three exits within 10 s stop the watch (logged).
+//! On demand, as before: luneo-wm takes an X display number at start (lock file
+//! `/tmp/.X<n>-lock`, sockets `/tmp/.X11-unix/X<n>` and the abstract `@/tmp/.X11-unix/X<n>`),
+//! exports `DISPLAY=:<n>` and starts Xwayland only when the first X client connects. Smithay's
+//! `XWayland::spawn` (the only way to the Xwayland client data its window manager needs) makes
+//! its own lock and sockets, so the start hands ours over: our lock file goes, Smithay takes it
+//! and binds a fresh path socket, and Xwayland also gets our abstract socket and the old path
+//! socket (with the first client waiting in its backlog) as extra `-listenfd`s. Smithay starts
+//! the program `Xwayland` from PATH; for that one start PATH begins with a directory of ours
+//! whose `Xwayland` is luneo-wm itself (`wrapper`), which adds the two descriptors and runs the
+//! real Xwayland. Xwayland's own `-terminate` never fires (the window manager is a client of it),
+//! so luneo-wm ends it: `IDLE` after the last X window closed, when XRes counts no X client but
+//! ours (a tray app without windows keeps it). When the X server goes (ended, or a crash), the
+//! display is taken again and watched for the next client. Three crashes within 10 s stop that.
 //!
-//! `LUNEO_WM_XWAYLAND=0` turns it off; without `xwayland-satellite` in PATH there is no DISPLAY.
+//! `LUNEO_WM_XWAYLAND=0` turns it off; without `Xwayland` in PATH there is no DISPLAY.
 
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use smithay::reexports::calloop::generic::Generic;
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::calloop::{Interest, Mode, PostAction, RegistrationToken};
+use smithay::xwayland::{XWayland, XWaylandEvent};
 
 use crate::state::Wm;
 
@@ -28,41 +39,91 @@ pub fn display() -> Option<&'static str> {
     DISPLAY.get().map(String::as_str)
 }
 
-/// xwayland-satellite's pid while it runs (the Wayland client of every X window).
-pub fn satellite_pid(x: &Xwayland) -> Option<u32> {
-    x.running
+/// Xwayland's pid while it runs.
+pub fn server_pid(wm: &Wm) -> Option<i32> {
+    let c = wm.xwayland.client.as_ref()?;
+    c.get_credentials(&wm.dh).ok().map(|c| c.pid)
 }
+
+/// Environment of the wrapper start (see the module text).
+const ENV_FDS: &str = "LUNEO_XWL_FDS";
+const ENV_PATH: &str = "LUNEO_XWL_PATH";
 
 #[derive(Default)]
 pub struct Xwayland {
     n: Option<u32>,
-    /// Path socket and abstract socket.
+    /// Path socket and abstract socket while nobody serves the display.
     listeners: Vec<UnixListener>,
     watches: Vec<RegistrationToken>,
-    running: Option<u32>,
+    /// The XWayland event source while the server runs (removing it ends the server).
+    server: Option<RegistrationToken>,
+    /// Xwayland's Wayland client.
+    pub client: Option<smithay::reexports::wayland_server::Client>,
+    pub xwm: Option<smithay::xwayland::X11Wm>,
+    /// Window managers of ended servers until their connection reports the end: their event
+    /// source may still deliver an event, and Smithay asks for the manager each time.
+    pub retired: Vec<smithay::xwayland::X11Wm>,
     exits: Vec<Instant>,
+    /// Our lock file is Smithay's now (it removes it with the server).
+    handed_over: bool,
+    /// The idle check after the last X window (`idle`).
+    idle: Option<RegistrationToken>,
 }
+
+/// How long Xwayland lives on without X windows before luneo-wm checks for clients.
+const IDLE: Duration = Duration::from_secs(30);
 
 impl Drop for Xwayland {
     fn drop(&mut self) {
-        if let Some(n) = self.n {
+        if let Some(n) = self.n.filter(|_| !self.handed_over) {
             let _ = std::fs::remove_file(format!("/tmp/.X11-unix/X{n}"));
             let _ = std::fs::remove_file(format!("/tmp/.X{n}-lock"));
         }
     }
 }
 
+/// The real `Xwayland` in `path` (not our wrapper).
+fn find_xwayland(path: &std::ffi::OsStr) -> Option<PathBuf> {
+    let me = std::env::current_exe().ok().and_then(|p| p.canonicalize().ok());
+    std::env::split_paths(path).map(|d| d.join("Xwayland")).find(|p| {
+        p.is_file() && p.canonicalize().ok() != me
+    })
+}
+
 fn wanted() -> bool {
     std::env::var("LUNEO_WM_XWAYLAND").map_or(true, |v| v != "0")
-        && std::env::var_os("PATH")
-            .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("xwayland-satellite").is_file()))
+        && std::env::var_os("PATH").is_some_and(|p| find_xwayland(&p).is_some())
+}
+
+/// luneo-wm started as `Xwayland` (Smithay's start through our PATH directory): runs the real
+/// Xwayland with Smithay's arguments and our listening sockets. Never returns when it is one.
+pub fn wrapper() {
+    let argv0 = std::env::args_os().next().unwrap_or_default();
+    if Path::new(&argv0).file_name().is_none_or(|n| n != "Xwayland") {
+        return;
+    }
+    let path = std::env::var_os(ENV_PATH).unwrap_or_default();
+    let fds = std::env::var(ENV_FDS).unwrap_or_default();
+    let Some(real) = find_xwayland(&path) else {
+        eprintln!("luneo-wm: Xwayland not found in PATH");
+        std::process::exit(127);
+    };
+    let mut cmd = std::process::Command::new(real);
+    cmd.args(std::env::args_os().skip(1));
+    for fd in fds.split_whitespace() {
+        cmd.arg("-listenfd").arg(fd);
+    }
+    cmd.env("PATH", path).env_remove(ENV_PATH).env_remove(ENV_FDS);
+    let e = std::os::unix::process::CommandExt::exec(&mut cmd);
+    eprintln!("luneo-wm: Xwayland: {e}");
+    std::process::exit(127);
 }
 
 /// Takes a display number and its sockets (before the backend: `session::set_env` exports
 /// DISPLAY). Returns the display name.
 pub fn reserve(x: &mut Xwayland) -> Option<String> {
     if !wanted() {
-        eprintln!("luneo-wm: no XWayland (xwayland-satellite missing or LUNEO_WM_XWAYLAND=0)");
+        eprintln!("luneo-wm: no XWayland (Xwayland missing or LUNEO_WM_XWAYLAND=0)");
         return None;
     }
     let _ = std::fs::create_dir_all("/tmp/.X11-unix");
@@ -104,7 +165,7 @@ fn take_lock(n: u32) -> bool {
     }
     // Stale (its X server is gone)? Then it is ours.
     let pid: Option<i32> = std::fs::read_to_string(&path).ok().and_then(|s| s.trim().parse().ok());
-    if pid.is_some_and(|p| p > 0 && !std::path::Path::new(&format!("/proc/{p}")).exists()) {
+    if pid.is_some_and(|p| p > 0 && !Path::new(&format!("/proc/{p}")).exists()) {
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(format!("/tmp/.X11-unix/X{n}"));
         return create().is_ok();
@@ -123,7 +184,7 @@ fn listen(n: u32) -> std::io::Result<Vec<UnixListener>> {
     Ok(vec![abs, file])
 }
 
-/// Watches the sockets: the first X client starts xwayland-satellite.
+/// Watches the sockets: the first X client starts Xwayland.
 pub fn watch(wm: &mut Wm) {
     let fds: Vec<_> = wm.xwayland.listeners.iter().filter_map(|l| l.try_clone().ok()).collect();
     for l in fds {
@@ -138,71 +199,200 @@ pub fn watch(wm: &mut Wm) {
     }
 }
 
+/// Our PATH directory with `Xwayland` → luneo-wm (made once per run).
+fn wrapper_dir() -> std::io::Result<PathBuf> {
+    let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let dir = base.join(format!("luneo-wm-xwl-{}", std::process::id()));
+    let link = dir.join("Xwayland");
+    if link.exists() {
+        return Ok(dir);
+    }
+    std::fs::create_dir_all(&dir)?;
+    // This process's image even after an install replaced the file on disk.
+    std::os::unix::fs::symlink(format!("/proc/{}/exe", std::process::id()), &link)?;
+    Ok(dir)
+}
+
+/// Removes our PATH directory (luneo-wm ends).
+pub fn cleanup() {
+    let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let _ = std::fs::remove_dir_all(base.join(format!("luneo-wm-xwl-{}", std::process::id())));
+}
+
+fn set_cloexec(fd: std::os::fd::BorrowedFd<'_>, on: bool) {
+    use smithay::reexports::rustix::io::{FdFlags, fcntl_setfd};
+    let _ = fcntl_setfd(fd, if on { FdFlags::CLOEXEC } else { FdFlags::empty() });
+}
+
 fn start(wm: &mut Wm) {
-    for t in &wm.xwayland.watches {
-        let _ = wm.handle.disable(t);
+    for t in wm.xwayland.watches.drain(..) {
+        wm.handle.remove(t);
     }
     let Some(n) = wm.xwayland.n else { return };
-    // Copies of the listening sockets for the child (close-on-exec cleared there only).
-    let keep: Vec<std::os::fd::OwnedFd> =
-        wm.xwayland.listeners.iter().filter_map(|l| l.as_fd().try_clone_to_owned().ok()).collect();
-    let fds: Vec<i32> = keep.iter().map(|f| f.as_raw_fd()).collect();
-    let mut cmd = std::process::Command::new("xwayland-satellite");
-    cmd.arg(format!(":{n}"));
-    for fd in &fds {
-        cmd.arg("-listenfd").arg(fd.to_string());
-    }
-    cmd.env("WAYLAND_DISPLAY", &wm.socket).env("DISPLAY", format!(":{n}"));
-    cmd.env_remove("HYPRLAND_INSTANCE_SIGNATURE");
-    crate::state::unblock_signals(&mut cmd);
-    let inherit = fds.clone();
-    // SAFETY: only fcntl (async-signal-safe) between fork and exec.
-    unsafe {
-        use std::os::unix::process::CommandExt;
-        cmd.pre_exec(move || {
-            use smithay::reexports::rustix::io::{FdFlags, fcntl_setfd};
-            for &fd in &inherit {
-                // SAFETY: the fd is open in the child (a copy of the parent's).
-                let fd = std::os::fd::BorrowedFd::borrow_raw(fd);
-                fcntl_setfd(fd, FdFlags::empty()).map_err(std::io::Error::from)?;
-            }
-            Ok(())
-        });
-    }
-    let child = match cmd.spawn() {
-        Ok(c) => c,
+    let dir = match wrapper_dir() {
+        Ok(d) => d,
         Err(e) => {
-            eprintln!("luneo-wm: xwayland-satellite: {e}");
+            eprintln!("luneo-wm: Xwayland start: {e}");
             return;
         }
     };
-    drop(keep);
-    let pid = child.id();
-    wm.xwayland.running = Some(pid);
-    eprintln!("luneo-wm: X client on :{n}: xwayland-satellite started (pid {pid})");
-    let (tx, rx) = smithay::reexports::calloop::channel::channel::<()>();
-    std::thread::spawn(move || {
-        let mut child = child;
-        let _ = child.wait();
-        let _ = tx.send(());
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut wrapped = std::ffi::OsString::from(dir.as_os_str());
+    wrapped.push(":");
+    wrapped.push(&path);
+    let fds: Vec<String> = wm.xwayland.listeners.iter().map(|l| l.as_raw_fd().to_string()).collect();
+    let envs = [("PATH", wrapped), (ENV_PATH, path), (ENV_FDS, std::ffi::OsString::from(fds.join(" ")))];
+    // Our sockets stay open across exec for this one child; Smithay takes the lock again.
+    for l in &wm.xwayland.listeners {
+        set_cloexec(l.as_fd(), false);
+    }
+    let _ = std::fs::remove_file(format!("/tmp/.X{n}-lock"));
+    wm.xwayland.handed_over = true;
+    let res = XWayland::spawn(&wm.dh, Some(n), envs, false, std::process::Stdio::null(), std::process::Stdio::null(), |_| {});
+    for l in &wm.xwayland.listeners {
+        set_cloexec(l.as_fd(), true);
+    }
+    // Xwayland has them now (or nothing does: the display is taken again below).
+    wm.xwayland.listeners.clear();
+    let (server, client) = match res {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("luneo-wm: Xwayland start: {e}");
+            return exited(wm);
+        }
+    };
+    eprintln!("luneo-wm: X client on :{n}: Xwayland started");
+    wm.xwayland.client = Some(client.clone());
+    let token = wm.handle.insert_source(server, move |ev, _, wm| match ev {
+        XWaylandEvent::Ready { x11_socket, display_number } => {
+            crate::xwm::ready(wm, x11_socket, client.clone(), display_number);
+        }
+        XWaylandEvent::Error => {
+            eprintln!("luneo-wm: Xwayland failed to start");
+            exited(wm);
+        }
     });
-    let _ = wm.handle.insert_source(rx, |_, _, wm| exited(wm));
+    match token {
+        Ok(t) => wm.xwayland.server = Some(t),
+        Err(e) => {
+            eprintln!("luneo-wm: Xwayland source: {e}");
+            exited(wm);
+        }
+    }
 }
 
-fn exited(wm: &mut Wm) {
+/// The X server is gone (or never came): its windows go, the display is taken again (a moment
+/// later: the dead server's abstract socket may still be bound) and watched.
+pub fn exited(wm: &mut Wm) {
+    ended(wm, true);
+}
+
+fn ended(wm: &mut Wm, crash: bool) {
+    crate::xwm::gone(wm);
+    if let Some(t) = wm.xwayland.idle.take() {
+        wm.handle.remove(t);
+    }
     let x = &mut wm.xwayland;
-    if x.running.take().is_none() {
-        return;
+    // Its connection's end comes later when luneo-wm ended it (`disconnected` drops it then); a
+    // crash reported that end already.
+    let old = x.xwm.take();
+    if !crash {
+        x.retired.extend(old);
+    }
+    x.client = None;
+    if let Some(t) = x.server.take() {
+        // Drops Smithay's XWayland: its lock file and path socket go with it.
+        wm.handle.remove(t);
     }
     let now = Instant::now();
     x.exits.retain(|t| now - *t < Duration::from_secs(10));
-    x.exits.push(now);
+    if crash {
+        x.exits.push(now);
+    }
     if x.exits.len() >= 3 {
-        eprintln!("luneo-wm: xwayland-satellite exited 3 times within 10 s: X clients are refused from now on");
+        eprintln!("luneo-wm: Xwayland exited 3 times within 10 s: X clients are refused from now on");
         return;
     }
-    eprintln!("luneo-wm: xwayland-satellite exited; waiting for the next X client");
-    for t in &wm.xwayland.watches {
-        let _ = wm.handle.enable(t);
+    let mut tries = 0;
+    let _ = wm.handle.insert_source(Timer::from_duration(Duration::from_millis(100)), move |_, _, wm| {
+        let Some(n) = wm.xwayland.n else { return TimeoutAction::Drop };
+        tries += 1;
+        if take_lock(n) {
+            match listen(n) {
+                Ok(l) => {
+                    wm.xwayland.listeners = l;
+                    wm.xwayland.handed_over = false;
+                    watch(wm);
+                    eprintln!("luneo-wm: Xwayland ended; waiting for the next X client on :{n}");
+                    return TimeoutAction::Drop;
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(format!("/tmp/.X{n}-lock"));
+                    if tries >= 20 {
+                        eprintln!("luneo-wm: X display :{n} not free again: {e}");
+                        return TimeoutAction::Drop;
+                    }
+                }
+            }
+        } else if tries >= 20 {
+            eprintln!("luneo-wm: X display :{n} is locked by someone else");
+            return TimeoutAction::Drop;
+        }
+        TimeoutAction::ToDuration(Duration::from_millis(100))
+    });
+}
+
+/// X windows exist again (`false`) or the last one went (`true`): the idle check is (re)armed.
+pub fn idle(wm: &mut Wm, none_left: bool) {
+    if let Some(t) = wm.xwayland.idle.take() {
+        wm.handle.remove(t);
     }
+    if !none_left || wm.xwayland.xwm.is_none() {
+        return;
+    }
+    let t = wm.handle.insert_source(Timer::from_duration(IDLE), |_, _, wm| {
+        wm.xwayland.idle = None;
+        check_clients(wm);
+        TimeoutAction::Drop
+    });
+    wm.xwayland.idle = t.ok();
+}
+
+/// Counts X clients (XRes) on a thread; with none but ours Xwayland ends.
+fn check_clients(wm: &mut Wm) {
+    let Some(n) = wm.xwayland.n else { return };
+    let (tx, rx) = smithay::reexports::calloop::channel::channel::<usize>();
+    let display = format!(":{n}");
+    let spawned = std::thread::Builder::new().name("x-clients".into()).spawn(move || {
+        use x11rb::protocol::res::ConnectionExt;
+        let Ok((conn, _)) = x11rb::rust_connection::RustConnection::connect(Some(&display)) else { return };
+        // Clients other than the server itself (client 0) and luneo-wm's (window manager, this).
+        use x11rb::protocol::res::{ClientIdMask, ClientIdSpec};
+        let spec = ClientIdSpec { client: 0, mask: ClientIdMask::LOCAL_CLIENT_PID };
+        let me = std::process::id();
+        let count = conn.res_query_client_ids(&[spec]).ok().and_then(|c| c.reply().ok()).map(|r| {
+            r.ids.iter().filter(|i| i.spec.client != 0 && i.value.first().is_none_or(|p| *p != me)).count()
+        });
+        if let Some(c) = count {
+            let _ = tx.send(c);
+        }
+    });
+    if spawned.is_err() {
+        return;
+    }
+    let _ = wm.handle.insert_source(rx, |ev, _, wm| {
+        let smithay::reexports::calloop::channel::Event::Msg(count) = ev else { return };
+        if crate::xwm::xdebug() {
+            eprintln!("luneo-wm: X clients: {count}");
+        }
+        if count > 0 || wm.wins.iter().any(|w| w.window.x11_surface().is_some()) || wm.xwayland.xwm.is_none() {
+            if count > 0 {
+                // Retried later: a windowless client (tray) may leave.
+                idle(wm, wm.wins.iter().all(|w| w.window.x11_surface().is_none()));
+            }
+            return;
+        }
+        eprintln!("luneo-wm: no X client for {} s: Xwayland ends", IDLE.as_secs());
+        ended(wm, false);
+    });
 }

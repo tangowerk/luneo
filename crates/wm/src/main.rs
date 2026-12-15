@@ -15,7 +15,7 @@ mod look;
 mod power;
 mod present;
 mod xwayland;
-mod xpid;
+mod xwm;
 mod capture;
 mod claims;
 mod clipctl;
@@ -75,6 +75,8 @@ const USAGE: &str = "usage: luneo-wm [--socket NAME] [--exec CMD]… [--backend 
 Inside: Ctrl+Alt+Enter opens a terminal ($LUNEO_WM_TERMINAL, default kitty).";
 
 fn main() {
+    // Started as `Xwayland` (xwayland.rs): runs the real one.
+    xwayland::wrapper();
     let mut socket_name = None;
     let mut execs = Vec::new();
     let mut drm = std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_none();
@@ -109,6 +111,7 @@ fn main() {
     }
     privileged::set_nested(!drm);
     let res = run(socket_name, execs, drm, session);
+    xwayland::cleanup();
     if session {
         session::unexport();
     }

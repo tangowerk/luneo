@@ -276,6 +276,9 @@ islands layout ignores it; leaving the grid or floating clears it.
 
 ### X11 pids (A-11, `xpid.rs`)
 
+> Superseded by W10a (docs/w10a-xwayland.md): with luneo-wm's own X window manager the pid comes
+> from XRes when the window maps; `xpid.rs` is gone. The text below is the W8 state.
+
 - Every X window is a toplevel of xwayland-satellite, so its Wayland client pid is the satellite's.
   luneo_wm_v1 `window` carries the X app's pid instead (0 while unknown, never the satellite's).
 - A new satellite toplevel waits at its first commit (placement, focus and initial configure held

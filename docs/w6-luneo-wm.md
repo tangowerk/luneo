@@ -6,6 +6,9 @@ needs almost nothing new: it already spoke these protocols to Hyprland.
 
 ## XWayland (`crates/wm/src/xwayland.rs`)
 
+> Superseded by W10a (docs/w10a-xwayland.md): luneo-wm now runs Xwayland itself and is its
+> window manager; xwayland-satellite is gone. The text below is the W6 state.
+
 - luneo-wm does not embed an X server. It runs **xwayland-satellite** (an ordinary Wayland
   client that starts Xwayland rootless and maps X windows to xdg toplevels), like niri.
 - **On demand**: at start luneo-wm takes a free X display number (lock file `/tmp/.X<n>-lock`,

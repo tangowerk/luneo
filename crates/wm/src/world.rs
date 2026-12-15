@@ -3,8 +3,6 @@
 use smithay::desktop::{Window, layer_map_for_output};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER};
-use smithay::wayland::compositor::with_states;
-use smithay::wayland::shell::xdg::XdgToplevelSurfaceData;
 
 use crate::camera::{self, View};
 use crate::state::Wm;
@@ -45,9 +43,9 @@ pub struct Win {
     pub size: (i32, i32),
     pub app_id: String,
     pub title: String,
-    /// The app's pid as luneod hears it: an X window's from the X server (xpid.rs), 0 unknown.
+    /// The app's pid as luneod hears it: an X window's from the X server (XRes), 0 unknown.
     pub pid: i32,
-    /// The Wayland client's pid (xwayland-satellite's for every X window).
+    /// The Wayland client's pid (Xwayland's for an X window).
     pub client_pid: i32,
     /// What window rules gave it at placement (W8, rules.rs).
     pub ruled: crate::rules::Effects,
@@ -61,7 +59,8 @@ pub struct Win {
 
 impl Win {
     pub fn surface(&self) -> Option<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface> {
-        self.window.toplevel().map(|t| t.wl_surface().clone())
+        use smithay::wayland::seat::WaylandFocus;
+        self.window.wl_surface().map(|s| s.into_owned())
     }
 }
 
@@ -277,7 +276,6 @@ impl Wm {
             if !w.placed || w.minimized || self.held == Some(w.id) {
                 continue;
             }
-            let Some(toplevel) = w.window.toplevel() else { continue };
             let (loc, size, tiled) = if w.fullscreen {
                 let Some(r) = self.fullscreen_rect(w.id) else { continue };
                 (r.loc, Some((r.size.w, r.size.h)), false)
@@ -290,6 +288,16 @@ impl Wm {
             };
             let fullscreen = w.fullscreen;
             let maximized = w.maximized && !w.fullscreen;
+            if let Some(x) = w.window.x11_surface() {
+                let size = size.map_or(x.geometry().size, Into::into);
+                crate::xwm::configure(self, x, Rectangle::new(loc, size), fullscreen, maximized);
+                if self.space.element_location(&w.window) != Some(loc) {
+                    self.space.map_element(w.window.clone(), loc, false);
+                    self.places_dirty.insert(w.id);
+                }
+                continue;
+            }
+            let Some(toplevel) = w.window.toplevel() else { continue };
             toplevel.with_pending_state(|s| {
                 if let Some((w, h)) = size {
                     s.size = Some((w, h).into());
@@ -489,6 +497,8 @@ impl Wm {
         if let Some(f) = active_fs {
             self.space.raise_element(&f, false);
         }
+        // X menus and tooltips above all.
+        crate::xwm::raise_ors(self);
     }
 
     /// Floats a window above its island (1), puts it back on its cell (0) or toggles (2).
@@ -624,9 +634,7 @@ impl Wm {
             self.hide_popups(&window);
             // No longer the active window (its configure says so before it leaves the screen).
             if window.set_activated(false) {
-                if let Some(t) = window.toplevel() {
-                    t.send_pending_configure();
-                }
+                crate::xwm::send_pending(&window);
             }
             // Frames it committed and that won't be shown now: discarded, not left hanging.
             crate::present::discard(self, &window);
@@ -785,6 +793,10 @@ impl Wm {
         ));
         if self.space.output_geometry(&output).map(|g| g.loc) != Some(loc) {
             self.space.map_output(&output, loc);
+        }
+        // X windows hear where they show now (not during a flight: W10a, xwm.rs).
+        if !self.camera.flying() {
+            crate::xwm::sync(self);
         }
     }
 
@@ -994,28 +1006,22 @@ impl Wm {
     /// the island of the window it came from (the focused one) or a new island.
     pub fn place_new(&mut self, id: u32) {
         let Some(w) = self.win(id) else { return };
-        let Some(toplevel) = w.window.toplevel().cloned() else { return };
-        let (min, max) = with_states(toplevel.wl_surface(), |s| {
-            let c = s.cached_state.get::<smithay::wayland::shell::xdg::SurfaceCachedState>().current().clone();
-            (c.min_size, c.max_size)
-        });
+        let window = w.window.clone();
+        let (min, max) = crate::xwm::min_max(&window);
         let fixed = min.w > 0 && min == max;
-        let parent = toplevel.parent().and_then(|p| self.wins.iter().find(|w| w.surface().as_ref() == Some(&p)).map(|w| w.id));
-        let (app_id, title) = with_states(toplevel.wl_surface(), |s| {
-            s.data_map
-                .get::<XdgToplevelSurfaceData>()
-                .map(|d| {
-                    let d = d.lock().unwrap();
-                    (d.app_id.clone().unwrap_or_default(), d.title.clone().unwrap_or_default())
-                })
-                .unwrap_or_default()
-        });
+        let parent = crate::xwm::parent_id(self, &window);
+        let (app_id, title) = crate::xwm::names(&window);
+        // The size the window asked for (X: its own geometry).
+        let own_size = || match window.x11_surface() {
+            Some(x) => x.geometry().size,
+            None => window.toplevel().and_then(|t| t.current_state().size).unwrap_or_default(),
+        };
         // Window rules (W8): an output first becomes the active one, so the window opens there.
         let fx = crate::rules::effects(&self.conf.cur, &app_id, &title);
         if !fx.is_empty() {
             eprintln!("luneo-wm: window {id} ({app_id:?}, {title:?}): rules {}", fx.names.join(", "));
         }
-        let dialog = parent.is_some() || fixed;
+        let dialog = parent.is_some() || fixed || crate::xwm::x_dialog(&window);
         let floating = fx.floating.unwrap_or(dialog);
         // Floated by a rule, not a dialog: it floats above an island (as floated by hand).
         let island_float = floating && fx.floating == Some(true) && parent.is_none();
@@ -1038,7 +1044,7 @@ impl Wm {
         let anchor = if fx.output.is_some() || fx.island.is_some() || empty { parent } else { parent.or(focused_here) };
         let float_at = if floating {
             // Centred over the window it belongs to (or the middle of the screen).
-            let size = if fixed { min } else { toplevel.current_state().size.unwrap_or_default() };
+            let size = if fixed { min } else { own_size() };
             let size = fx.size.map(Into::into).unwrap_or(size);
             let size = if size.w > 0 { size } else { (640, 480).into() };
             let center = anchor
@@ -1081,7 +1087,7 @@ impl Wm {
             if island_float {
                 // Above its island where the camera looks, at its own (or the rule's) size.
                 let size = fx.size.unwrap_or_else(|| {
-                    let s = toplevel.current_state().size.unwrap_or_default();
+                    let s = own_size();
                     if s.w > 0 { (s.w, s.h) } else { (640, 480) }
                 });
                 let c = self.camera.target();
@@ -1101,9 +1107,16 @@ impl Wm {
             w.placed_at = Some(std::time::Instant::now());
             w.ruled = fx.clone();
         }
-        if let Some(on) = fx.fullscreen {
+        // An X window that is fullscreen already, or a borderless one of a monitor's size (W10a).
+        let x_fs = crate::xwm::wants_fullscreen(self, &window);
+        if let Some(on) = fx.fullscreen.or(x_fs.then_some(true)) {
             if let Some(w) = self.wins.iter_mut().find(|w| w.id == id) {
                 w.want_fullscreen = on;
+            }
+        }
+        if crate::xwm::x_modal(&window) {
+            if let Some(w) = self.wins.iter_mut().find(|w| w.id == id) {
+                w.modal = true;
             }
         }
         if island.is_some() && self.island_now.is_none() {

@@ -513,6 +513,8 @@ pub fn advertise(wm: &Wm) {
     }
     // Virtual outputs (A-13) right of all of them, out of the pointer's reach.
     crate::vout::advertise(wm, bbox.loc.x + bbox.size.w);
+    // Xwayland's scale follows the outputs (W10a).
+    crate::xwm::update_scale(wm);
 }
 
 /// The output next to output `from` in direction `d` (x, y) in the screen layout: the nearest

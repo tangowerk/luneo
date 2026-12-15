@@ -365,8 +365,8 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                 });
             }
             R::CloseWindow { window } => {
-                if let Some(t) = wm.win(window).and_then(|w| w.window.toplevel().cloned()) {
-                    t.send_close();
+                if let Some(w) = wm.win(window) {
+                    crate::xwm::close(&w.window);
                 }
             }
             R::MoveWindow { window, island } => {
