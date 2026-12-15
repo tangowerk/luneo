@@ -1087,6 +1087,11 @@ impl DmabufHandler for Wm {
     fn dmabuf_imported(&mut self, _global: &DmabufGlobal, dmabuf: Dmabuf, notifier: ImportNotifier) {
         let ok = crate::backend::renderer(self).is_some_and(|r| r.import_dmabuf(&dmabuf, None).is_ok());
         if ok {
+            // The buffer lives on our render GPU: without its node the scanout exporter refuses every client
+            // buffer (no direct scanout of fullscreen windows; smithay leaves the node unset on import).
+            if let Some(node) = self.udev.as_ref().and_then(|u| u.render_node()) {
+                dmabuf.set_node(node);
+            }
             let _ = notifier.successful::<Wm>();
         } else {
             notifier.failed();

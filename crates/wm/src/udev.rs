@@ -292,6 +292,11 @@ pub struct Udev {
 }
 
 impl Udev {
+    /// The render node clients' dmabufs come from (None before a GPU is up).
+    pub fn render_node(&self) -> Option<DrmNode> {
+        self.gpu.as_ref().map(|g| g.render_node)
+    }
+
     pub fn renderer(&mut self) -> Option<&mut GlesRenderer> {
         self.gpu.as_mut().map(|g| &mut g.renderer)
     }
