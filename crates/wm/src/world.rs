@@ -910,12 +910,17 @@ impl Wm {
             self.focus_id(order[next].1);
             return;
         }
-        // Islands of the active monitor only (SPEC 2026-12-15), in the order they lie on its strip.
         crate::screens::to_active(self);
-        let strip = crate::screens::active_screen_strip(self);
-        let row = match strip {
-            Some(k) => self.isles.row(k),
-            None => self.isles.in_row(),
+        // Super+Tab: all shown islands, monitor by monitor in strip order; the focus follows onto
+        // the other monitor (KC 2026-12-15). Super+1–9: the active monitor's islands only.
+        let row = if target == "next" || target == "prev" {
+            let shown = |id: &u32| crate::screens::screen_of_island(self, *id).is_some();
+            self.isles.in_row().into_iter().filter(shown).collect()
+        } else {
+            match crate::screens::active_screen_strip(self) {
+                Some(k) => self.isles.row(k),
+                None => self.isles.in_row(),
+            }
         };
         let n = row.len();
         if n == 0 {
