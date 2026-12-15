@@ -352,9 +352,14 @@ impl Wm {
                 return None;
             }
         }
-        let id = self.focused.filter(|id| self.win(*id).is_some_and(|w| !w.floating || w.fullscreen)).or_else(|| {
-            self.island_now.and_then(|i| self.isles.island(i)).and_then(|i| i.front())
-        })?;
+        // Only what lies on this camera's strip: the focused window may sit on another monitor
+        // while the pointer (and with it `camera`) is here (else this monitor mirrors that one).
+        let strip = crate::screens::active_screen_strip(self);
+        let here = |id: u32| self.isles.island_of(id).is_none_or(|i| strip.is_none() || self.isles.strip_of(i.id) == strip);
+        let id = self
+            .focused
+            .filter(|id| self.win(*id).is_some_and(|w| !w.floating || w.fullscreen) && here(*id))
+            .or_else(|| self.island_now.and_then(|i| self.isles.island(i)).and_then(|i| i.front()))?;
         let (x, y) = self.view_point(id)?;
         Some(View { x, y, zoom: 1.0 })
     }
