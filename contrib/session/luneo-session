@@ -4,9 +4,18 @@
 # manager (wayland-sessions/luneo.desktop) or by hand from a TTY. Returns when luneo-wm ends.
 set -u
 
+# A luneo-wm whose login session logind has already removed is a leftover (its teardown was cut
+# short): stop it instead of refusing. The user manager keeps it alive while any session of the
+# user lives, so a quick re-login would otherwise meet it.
 if systemctl --user -q is-active luneo-wm.service; then
-    echo "luneo-session: a luneo session is already running" >&2
-    exit 1
+    old=$(systemctl --user show-environment 2>/dev/null | sed -n 's/^XDG_SESSION_ID=//p')
+    if [ -n "$old" ] && [ "$old" != "${XDG_SESSION_ID:-}" ] && ! loginctl show-session "$old" >/dev/null 2>&1; then
+        echo "luneo-session: stopping the leftover luneo session of ended login session $old" >&2
+        systemctl --user start --job-mode=replace-irreversibly luneo-wm-shutdown.target
+    else
+        echo "luneo-session: a luneo session is already running" >&2
+        exit 1
+    fi
 fi
 # Another graphical session of this user (Plasma, Hyprland on another VT) shares the user
 # manager: its graphical-session.target would be taken over and stopped with ours.
@@ -68,6 +77,9 @@ done=
 teardown() {
     [ -n "$done" ] && return
     done=1
+    # When logind stops the session scope it signals every process in it, repeatedly, so also the
+    # systemctl started here: ignored signals are inherited, so it finishes its job.
+    trap '' HUP INT TERM
     restore_env_if_ours
     systemctl --user start --job-mode=replace-irreversibly luneo-wm-shutdown.target
     systemctl --user unset-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE LUNEO_WM \
