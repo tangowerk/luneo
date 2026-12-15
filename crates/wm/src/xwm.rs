@@ -262,6 +262,18 @@ pub fn world_of(wm: &Wm, p: Point<i32, Logical>) -> Point<i32, Logical> {
     g.loc + (p - out.current_location())
 }
 
+/// A fullscreen X window keeps covering the monitor its island lives on, also while the camera
+/// looks elsewhere: Wine drops fullscreen when the window stops covering a monitor, and asks for
+/// it again at once (it still sizes itself to the monitor), so off screen the two fought (W10).
+fn fullscreen_desk(wm: &Wm, x: &X11Surface, r: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+    let island = win_of(wm, x).and_then(|id| wm.isles.island_of(id)).map(|i| i.id);
+    let out = island.and_then(|i| crate::screens::screen_of_island(wm, i)).and_then(|i| wm.screens.get(i));
+    match out.map(|s| &s.output) {
+        Some(o) if crate::screens::size_of(o) == (r.size.w, r.size.h) => Rectangle::new(o.current_location(), r.size),
+        _ => desk_of(wm, r),
+    }
+}
+
 /// The output whose desk rectangle `r` is exactly (a game sizing itself to a monitor).
 fn output_rect(wm: &Wm, r: Rectangle<i32, Logical>) -> bool {
     wm.screens.iter().any(|s| Rectangle::new(s.output.current_location(), crate::screens::size_of(&s.output).into()) == r)
@@ -276,7 +288,7 @@ pub fn wants_fullscreen(wm: &Wm, window: &Window) -> bool {
 
 /// Tells an X window its place (world rectangle `r`) and state.
 pub fn configure(wm: &Wm, x: &X11Surface, r: Rectangle<i32, Logical>, fullscreen: bool, maximized: bool) {
-    let desk = desk_of(wm, r);
+    let desk = if fullscreen { fullscreen_desk(wm, x, r) } else { desk_of(wm, r) };
     if x.is_fullscreen() != fullscreen {
         let _ = x.set_fullscreen(fullscreen);
     }
