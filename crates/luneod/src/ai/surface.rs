@@ -67,7 +67,7 @@ pub const GROUPS: &[Group] = &[
     Group {
         name: "island",
         intro: "Islands: each island is a folder (its git repository's root); fly between islands and their windows, open the map, bind an island to a folder, pin notes and a list to an island's canvas.",
-        ops: &[("go", "island_go"), ("map", "island_map"), ("dir", "island_dir"), ("note", "island_note"), ("unnote", "island_unnote"), ("list", "island_list")],
+        ops: &[("go", "island_go"), ("map", "island_map"), ("dir", "island_dir"), ("rule", "island_rule"), ("note", "island_note"), ("unnote", "island_unnote"), ("list", "island_list")],
     },
     Group {
         name: "app",

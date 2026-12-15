@@ -184,7 +184,8 @@ pub struct Rule {
     pub app: String,
     /// A part of the window's title.
     pub title: String,
-    /// "~/…" (a folder: its island), "focused" or "home".
+    /// "~/…" or "/…" (a folder: its island), "focused", "home", or any other name (an island of
+    /// that name, no folder).
     pub dir: String,
 }
 
@@ -205,13 +206,19 @@ pub enum Choice {
     Focused,
 }
 
+/// The plain rule (app id only) of an app: its dir.
+pub fn app_rule<'a>(rules: &'a [Rule], app_id: &str) -> Option<&'a str> {
+    rules.iter().find(|r| r.app == app_id && r.title.is_empty() && !app_id.is_empty()).map(|r| r.dir.as_str())
+}
+
 /// The first rule for this window.
 pub fn rule(rules: &[Rule], app_id: &str, title: &str) -> Option<Choice> {
     let r = rules.iter().find(|r| r.applies(app_id, title))?;
     Some(match r.dir.trim() {
         "focused" | "" => Choice::Focused,
         "home" | "~" => Choice::Dir(HOME.into()),
-        d => Choice::Dir(tilde(&root(&expand(d)))),
+        d if is_dir(d) => Choice::Dir(tilde(&root(&expand(d)))),
+        d => Choice::Dir(d.to_string()),
     })
 }
 

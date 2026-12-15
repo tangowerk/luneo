@@ -302,6 +302,13 @@ pub const ACTIONS: &[Def] = &[
         run: island_dir,
     },
     Def {
+        name: "island.rule",
+        class: Class::Reversible,
+        summary: "Islands: new windows of an app (app id, exactly) open on an island: dir = a folder (~/…), home, focused, or any other name (an island without a folder); no dir removes the app's rule ([[island.rule]] in luneo.toml)",
+        schema: schema::<IslandRuleParams>,
+        run: island_rule,
+    },
+    Def {
         name: "island.note",
         class: Class::Reversible,
         summary: "Islands: pin a note to an island's canvas (default the focused island; island = its folder or #<id>), shown beside its windows",
@@ -873,6 +880,7 @@ const GUEST_SAFE: &[&str] = &[
     "island.map",
     "island.go",
     "island.dir",
+    "island.rule",
     "island.note",
     "island.unnote",
     "island.list",
@@ -2543,6 +2551,15 @@ struct IslandDirParams {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct IslandRuleParams {
+    /// The app id (Wayland) or class (X11), exactly as desktop_state shows it.
+    app: String,
+    /// Where its new windows go: a folder (~/…), home, focused or an island name; none removes the rule.
+    dir: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct IslandNoteParams {
     /// The note's text (up to 400 characters).
     text: String,
@@ -2656,6 +2673,31 @@ fn folder_name(dir: &str) -> Result<String, Error> {
         return Err(failed(format!("no folder {dir}")));
     }
     Ok(crate::islandir::tilde(&crate::islandir::root(&d)))
+}
+
+fn island_rule(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: IslandRuleParams = params(p)?;
+    let dir = p.dir.as_deref().map(str::trim).filter(|d| !d.is_empty());
+    if p.app.trim().is_empty() {
+        return Err(Error::new(code::INVALID_PARAMS, "app must not be empty"));
+    }
+    if dir.is_some_and(|d| d.starts_with('#')) {
+        return Err(Error::new(code::INVALID_PARAMS, "an island without a name can't be a rule's target: name it first"));
+    }
+    let path = app.core.config_path.clone().unwrap_or_else(config::path);
+    let text = config::read(&path).map_err(failed)?;
+    let (new_text, old) = config::set_island_rule(&text, &p.app, dir).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
+    let changed = new_text != text;
+    if !dry && changed {
+        write_config(app, &path, &text, new_text)?;
+    }
+    let shown = |d: Option<&str>| d.map_or("no rule".to_string(), |d| format!("island {}", crate::islandir::label(d)));
+    Ok(Outcome {
+        effect: format!("new {} windows: {} → {}", p.app, shown(old.as_deref()), shown(dir)),
+        inverse: changed.then(|| call("island.rule", json!({ "app": p.app, "dir": old }))),
+        key: Some(format!("island.rule:{}", p.app)),
+        state: json!({ "app": p.app, "dir": dir }),
+    })
 }
 
 fn island_dir(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
