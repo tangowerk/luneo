@@ -1,5 +1,8 @@
 # Workspaces per monitor (2026-12-08)
 
+> History: this describes a Hyprland path that was removed in W9 (2026-12); luneo now runs on its
+> own compositor, luneo-wm.
+
 KC wanted Super+1, Super+2 … on every monitor instead of ten workspaces split across the
 monitors (M12f). Both modes stay: `[desktop] workspace_mode = "monitor"` (default) or `"shared"`
 (the M12f split, `[[desktop.workspaces]]`), switchable in Setup → Desktop. Code: `wsmap.rs`,

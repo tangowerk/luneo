@@ -1,5 +1,8 @@
 # B-127: islands spike (2026-12-12)
 
+> History: this describes a Hyprland path that was removed in W9 (2026-12); luneo now runs on its
+> own compositor, luneo-wm.
+
 Question: can luneo build "islands" (one strip of windows per project, a zoomable map, flights
 between islands) on Hyprland 0.57, smooth, without a plugin or an own compositor?
 Mockup: `mockups/canvas` (local). Spike code: branch `spike-islands` (`spike/islands/strip.lua`,

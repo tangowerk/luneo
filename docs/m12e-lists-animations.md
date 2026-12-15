@@ -1,5 +1,8 @@
 # M12e – Rules, workspaces, animations, autostart, env in setup
 
+> History: this describes a Hyprland path that was removed in W9 (2026-12); luneo now runs on its
+> own compositor, luneo-wm.
+
 Decisions: SPEC 2026-12-04 (M12 plan) and SPEC 2026-12-05 (M12e details, Claude's call: KC asked
 for autonomous work, no mockup).
 

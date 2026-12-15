@@ -1,5 +1,8 @@
 # Related projects
 
+> History: researched while luneo ran on Hyprland. Since W9 (2026-12) luneo is its own Wayland
+> session (luneo-wm); the Hyprland-specific points below no longer apply to luneo.
+
 Researched 2026-12-02 from READMEs, docs and source (raw GitHub). Claims not read in source or docs are marked "(verify)".
 
 ## 1. Noctalia (v5): native C++ shell

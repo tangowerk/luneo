@@ -3,18 +3,18 @@ pkgname=luneo-git
 _pkgname=luneo
 pkgver=r0.0000000
 pkgrel=1
-pkgdesc='Desktop layer for Hyprland: panel, notifications, lock screen, capture, agents (daemon + CLI)'
+pkgdesc='Wayland desktop with its own compositor: islands, panel, notifications, lock screen, capture, agents'
 arch=(x86_64)
 url='https://github.com/tangowerk/luneo'
 license=(GPL-3.0-only)
 # Linked: dbus … opus, libgcc, glibc; luneo-wm: libinput, libseat (seatd), libdrm, libgbm (mesa), libEGL (libglvnd), libgudev.
 # Loaded or run at runtime (namcap can't see them):
-# vulkan-icd-loader + a driver, hyprland, upower, polkit (pkexec, agent), glib2 (gsettings), bash,
+# vulkan-icd-loader + a driver, upower, polkit (pkexec, agent), glib2 (gsettings), bash,
 # the fonts the themes name.
 depends=(
   dbus libpipewire libxkbcommon openssl pam systemd-libs opus libgcc glibc
   libinput libgudev seatd libdrm mesa libglvnd xdg-desktop-portal pipewire
-  vulkan-icd-loader vulkan-driver hyprland upower polkit glib2 bash
+  vulkan-icd-loader vulkan-driver upower polkit glib2 bash
   adwaita-fonts ttf-jetbrains-mono-nerd
 )
 makedepends=(git cargo shaderc clang pkgconf)
@@ -34,7 +34,6 @@ optdepends=(
   'mpv-mpris: music in the media row and media keys'
   'yt-dlp: music mode search'
   'fprintd: fingerprint in the lock screen and polkit dialog'
-  'hyprsunset: nightlight when Hyprland'"'"'s colour control is taken'
   'claude-code: the panel AI and agent awareness through Claude Code'
   'fastflowlm: dictation, speech to text on the NPU (luneo-stt.service)'
   'poppler: PDFs shown in the chats media viewer (pdftoppm)'

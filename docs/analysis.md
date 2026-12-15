@@ -1,5 +1,8 @@
 # Scope analysis (2026-12-02)
 
+> History: researched while luneo ran on Hyprland. Since W9 (2026-12) luneo is its own Wayland
+> session (luneo-wm); the Hyprland-specific points below no longer apply to luneo.
+
 Input: Omarchy 4.5.0 as installed on the X13 (Hyprland 0.56 with Lua config, Quickshell-based
 `omarchy-shell`), KC's customizations in `~/projects/x13-customizations` (10 `kc.*` shell plugins,
 system tweaks, SPEC/PROGRESS history incl. rejected ideas).

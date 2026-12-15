@@ -1,5 +1,8 @@
 # M12a – Hyprland config from luneo.toml
 
+> History: this describes a Hyprland path that was removed in W9 (2026-12); luneo now runs on its
+> own compositor, luneo-wm.
+
 Decisions: SPEC 2026-12-04 (setup in the panel, M12 grilling, M12 defaults, M12 plan).
 
 luneo generates the whole Hyprland config. Sources, merged in this order:

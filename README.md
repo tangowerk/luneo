@@ -1,15 +1,15 @@
 # luneo
 
-A desktop layer for Arch Linux + Hyprland in one small Rust daemon: a panel with search and
-dashboard, notifications, lock screen, capture and recording, settings for Hyprland, and AI
-agents that can see and drive the desktop. Goals: low memory (the whole layer well below 50 MB
+A Wayland desktop for Arch Linux in Rust: its own compositor (luneo-wm, windows on islands)
+and one small daemon with a panel with search and dashboard, notifications, lock screen,
+capture and recording, settings, and AI agents that can see and drive the desktop. Goals: low memory (the whole layer well below 50 MB
 PSS), no wakeups while idle, one consistent style, every change undoable.
 
 ![The panel (Super+Space): search, clock, switches, status chips, gauges, workspaces, notifications and agents](docs/screenshots/panel.png)
 
 ## What it does
 - **Panel** on Super+Space: search over apps, windows, actions, settings, key binds, emoji,
-  clipboard history; calculator, shell and web search; every workspace with its windows
+  clipboard history; calculator, shell and web search; every island with its windows
   (icon and title, or window pictures); scrolling notifications; quick settings for audio,
   network (incl. Tailscale) and Bluetooth; media; music from YouTube.
 - **Notifications**: a freedesktop notification server (actions, inline reply, images,
@@ -18,10 +18,8 @@ PSS), no wakeups while idle, one consistent style, every change undoable.
 - **Capture**: screenshots, OCR, annotation editor, screen recording (Vulkan Video, VA-API or
   x264) with webcam picture.
 - **Setup**: sorted by topic (look, windows, desktop, input, power, assistants, system) with
-  the Hyprland options worth changing, monitors, key binds, rules, animations, workspaces per
-  monitor, hot corners, focus effects, idle chain, AI providers; typing searches every
-  setting. luneo generates the Hyprland config from `luneo.toml` (the other Hyprland options
-  are set there).
+  monitors, key binds, window rules, luneo-wm's look and input, hot corners, idle chain, AI
+  providers; typing searches every setting. Everything lives in `luneo.toml`.
 - **Chats**: WhatsApp as a linked device (opt-in): read, reply, voice messages, media, AI
   reply suggestions.
 - **Agents**: Claude Code sessions in the panel (state, questions with Allow/Deny, reply,
@@ -30,7 +28,7 @@ PSS), no wakeups while idle, one consistent style, every change undoable.
 - **Crash toasts** in plain words, the technical report one click further.
 - **System updates** in Setup: what pacman would update (and, if you use yay or paru, the AUR),
   a quiet entry in the panel when new updates wait, the update itself in a terminal you see,
-  and a restart hint after kernel, systemd, Mesa or Hyprland updates.
+  and a restart hint after kernel, systemd or Mesa updates.
 
 | Themes | Setup |
 |---|---|
@@ -42,7 +40,9 @@ hardware is untested. Expect rough edges and say what breaks in an issue.
 ## Layout
 - `crates/render`: Vulkan renderer (SDF shapes, glyph atlas for small text, GPU vector text),
   presenting its own dmabufs with explicit sync. All `unsafe` Vulkan code lives here.
-- `crates/luneod`: the daemon (one calloop loop for Wayland, IPC, Hyprland, PipeWire, udev) and `osd-demo`.
+- `crates/wm`: `luneo-wm`, the compositor (Smithay; DRM/KMS on a TTY, nested in a window for tests).
+- `crates/wmconf`: luneo-wm's sections of luneo.toml (shared by luneo-wm and luneod).
+- `crates/luneod`: the daemon (one calloop loop for Wayland, IPC, luneo-wm, PipeWire, udev) and `osd-demo`.
 - `crates/luneo`: the command line interface.
 - `crates/lock`: `luneo-lock`, the lock screen and (with `--polkit`) the polkit dialog (separate
   processes: the password never enters luneod).
@@ -55,10 +55,11 @@ hardware is untested. Expect rough edges and say what breaks in an issue.
 - `spike/`, `mockups/`, `docs/`: measurement references, style mockups, analysis and results.
 
 ## Install (Arch Linux)
-**Requirements**: Arch Linux (or an Arch-based distribution) with Hyprland ≥ 0.55 (Lua config;
-the package pulls it in) and a Vulkan GPU driver (`vulkan-radeon`, `vulkan-intel` or
-`nvidia-utils`; software Vulkan is not enough). luneo runs only in a Hyprland session, not in
-Plasma or GNOME.
+**Requirements**: Arch Linux (or an Arch-based distribution), a login manager that lists
+Wayland sessions (greetd, SDDM, GDM …) and a Vulkan GPU driver (`vulkan-radeon`,
+`vulkan-intel` or `nvidia-utils`; software Vulkan is not enough). luneo is its own session
+("luneo" at the login screen); it does not run inside Plasma, GNOME or Hyprland. Releases up
+to 0.2 ran on Hyprland; `main` and the `-git` package are the luneo-wm session.
 
 luneo is not in the AUR; the package recipes live in this repository.
 
@@ -72,15 +73,12 @@ curl -fLO "https://github.com/tangowerk/luneo/releases/download/v$v/luneo-$v-1-x
 curl -fLO "https://github.com/tangowerk/luneo/releases/download/v$v/sha256sums.txt"
 sha256sum -c --ignore-missing sha256sums.txt
 sudo pacman -U "luneo-$v-1-x86_64.pkg.tar.zst"
-systemctl --user enable luneod      # starts with every Hyprland session
 luneo doctor                        # what is still missing (optional packages, MCP for Claude Code)
 ```
 
-Then log out and choose the **Hyprland** session at the login screen (either Hyprland entry
-works). At its first start luneod writes `~/.config/hypr/hyprland.lua` (your previous file is
-kept as `hyprland.lua.luneo-bak-*`). If luneod doesn't come up, Hyprland shows a notice after
-20 s: **Super+Return** still opens a terminal (run `luneo doctor` there) and
-**Super+Shift+Escape** leaves Hyprland.
+Then log out and choose the **luneo** session at the login screen; it starts luneo-wm and
+luneod. If luneod doesn't come up, **Ctrl+Alt+Return** still opens a terminal (run
+`luneo doctor` there) and **Super+Shift+Escape** ends the session.
 
 **From source**: `packaging/aur/luneo` builds the latest release tag, `packaging/aur/luneo-git`
 the current `main`:
@@ -89,15 +87,14 @@ the current `main`:
 git clone https://github.com/tangowerk/luneo.git
 cd luneo/packaging/aur/luneo        # or luneo-git
 makepkg -si                         # build dependencies come from the official repos
-systemctl --user enable --now luneod
 ```
 
 Update a `-git` build with `git pull` in the clone and `makepkg -si` again. The package ships
 the lock screen's PAM file, the root helpers with their polkit actions and luneo's data;
 optional features list their packages as optdepends. Before removing the package run
 `luneo uninstall` as your user (it undoes luneo's changes in your home), then
-`sudo pacman -R luneo` (or `luneo-git`). Don't use `-Rs`: it would also remove Hyprland if it
-came with luneo. AUR helpers can build the same directories (`paru -Bi .` or `yay -Bi .`).
+`sudo pacman -R luneo` (or `luneo-git`). Don't use `-Rs` unless you want luneo's dependencies
+gone too. AUR helpers can build the same directories (`paru -Bi .` or `yay -Bi .`).
 
 ## First steps
 - **Super+Space** opens the panel. Type to search; Enter runs, Ctrl+Enter runs the
@@ -121,9 +118,7 @@ target/release/luneo undo
 ```
 
 User install without root: `scripts/install-user.sh` (binaries to `~/.local/bin`, an enabled
-user unit that also routes the media keys, Super+Space (panel) and Super+Ctrl+Z (undo) to luneo at
-runtime; the Hyprland config is not touched, so `hyprctl reload` drops those binds until the
-next `systemctl --user restart luneod`). It also installs the luneo session (luneo-wm, `luneo-session`, their user
+user unit). It also installs the luneo session (luneo-wm, `luneo-session`, their user
 units; `--no-wm` skips it) and prints the `sudo` lines for its system files (login manager entry, portal backend);
 `scripts/install-user.sh --uninstall-wm` removes that part again, `--dry-run` shows what would change, `--help` lists
 the options.
@@ -154,7 +149,7 @@ luneo kbd [cycle|+|-|N]                         keyboard backlight (leds *kbd_ba
 luneo output next|<sink>                        next audio output (OSD)
 ```
 
-The panel's search also finds every described Hyprland bind (`luneo panel keys` lists them
+The panel's search also finds every described key bind (`luneo panel keys` lists them
 all, with the search prefixes and the capture overlay keys; F1 puts the current view's keys
 on top): Enter runs a bind (replayed
 through the virtual keyboard). Minimized windows are found as windows and restored on Enter.
@@ -198,7 +193,7 @@ luneo-wm (luneo's own compositor) reads its own sections of luneo.toml: `[[outpu
 position, scale, VRR per monitor), `[input]` (keyboard layout, key repeat, touchpad and pointer),
 `[look]` (gaps, rounded corners, dimming, fade) and `[[window_rule]]` (app_id/title regexes →
 island, output, fullscreen, floating, size); Setup → luneo-wm has the pages Look, Window rules and
-Input for them. luneod fills them once from `[hypr]` (backup
+Input for them. luneod filled them once from an older luneo's `[hypr]` section (backup
 `luneo.toml.pre-w8`; before going back to a luneod older than W8, which rejects the new
 sections: `cp luneo.toml.pre-w8 luneo.toml && rm luneo.toml.pre-w8`); reference and migration table: docs/w8-luneo-wm.md "Config".
 ```toml
@@ -273,10 +268,9 @@ same way, marked sensitive. Colour emoji render everywhere (Noto Color Emoji).
 
 System menu: `luneo panel menu` (Super+Esc, power key) lists lock, suspend, hibernate (when
 logind can), log out, restart and shut down (the last three need a second Enter), the toggles
-do not disturb, stay awake and nightlight (`[display] nightlight`, runs `hyprsunset` without its
-config file, `nightlight_k` default 4000), the audio output (available sinks only; streams move
-along) and the displays: mirroring and the scale of built-in panels (kept in
-`~/.local/state/luneo/display.json`, applied again after every Hyprland config reload). The
+do not disturb, stay awake and nightlight (`[display] nightlight`, a colour matrix in luneo-wm,
+`nightlight_k` default 4000), the audio output (available sinks only; streams move along) and
+the scale of built-in panels (mirroring is not available in luneo-wm yet). The
 entries are found in the normal search too; agents use the `system.*`, `display.*` and
 `audio.output` actions.
 
@@ -291,8 +285,8 @@ surface per output, CPU fallback without Vulkan. It needs the PAM service file
 ```sh
 sudo install -m644 pam/luneo /etc/pam.d/luneo   # luneo-lock refuses to lock without it
 ```
-Hyprland must allow a restarted lock client to take over (`misc:allow_session_lock_restore`):
-if luneo-lock dies, the session stays locked and luneod starts a new one.
+If luneo-lock dies, the session stays locked (luneo-wm lets a new lock client take over) and
+luneod starts a new one.
 The idle chain replaces hypridle (stop it, it holds `org.freedesktop.ScreenSaver`):
 ```toml
 [idle]
@@ -347,7 +341,7 @@ then the password, as `/etc/pam.d/polkit-1` orders them); requests are queued on
 
 App theming: every applied theme change (picker Enter, `luneo theme`, config edits, undo)
 renders the theme's palette into app files under `~/.local/state/luneo/theme/` and reloads what
-changed: Hyprland borders (live), foot (new windows via the include, running ones through OSC
+changed: foot (new windows via the include, running ones through OSC
 colour sequences on their terminals), btop (SIGUSR2), Neovim (generated `luneo` colour scheme,
 reloaded in every running instance), alacritty/kitty/ghostty, GTK (`gsettings`: dark/light,
 Adwaita, nearest libadwaita accent). The theme picker's live preview stays inside luneo.
@@ -378,10 +372,7 @@ recognised text instead) and colour (magnifier with pixel grid, Tab: hex / rgb()
 copies). `luneo capture screenshot monitor` (Shift+Print) skips the overlay; the system menu has
 "Screenshot in 3 s / 5 s", "Recognise text" and "Colour picker". Capture uses
 ext-image-copy-capture-v1 (windows by their ext-foreign-toplevel handle, so a covered window
-comes out whole). The overlay must hide without animation; for Hyprland:
-```lua
-hl.layer_rule({ match = { namespace = "^luneo-capture$" }, no_anim = true, animation = "none" })
-```
+comes out whole).
 Annotating: mode E in the overlay, the screenshot toast's "Edit", `luneo edit [FILE]`, the system
 menu's "Edit last screenshot" or Tab on an image in the clipboard history open `luneo-edit`, a
 floating window of its own process. Tools (toolbar or keys): V select, A arrow, R rectangle,
@@ -426,7 +417,7 @@ objects still editable.
 Agents also act like a person at the desk: `mouse:click`, `mouse:move`, `mouse:drag`,
 `mouse:scroll` (coordinates in pixels of the newest screenshot, window-relative or global),
 `keyboard:press` and `keyboard:type` (to the focused window through a virtual keyboard, any character, or
-straight to a window by address without focusing it, via Hyprland's `send_shortcut`) and `keyboard:wait`;
+to a window by address, which gets the focus first) and `keyboard:wait`;
 each can return a screenshot afterwards. An external agent's first changing call per MCP
 connection asks in the panel ("… wants to control the desktop"); that one grant covers
 everything (also closing windows, notification actions and reading the clipboard) and ends with
@@ -468,10 +459,10 @@ Chromium and Electron start with their bridge, which stays dormant until an agen
 AT-SPI client runs in its own thread, started on the first call.
 
 Uninstall: `luneo uninstall` (also from a TTY; `--dry-run` shows the plan, `--yes` skips the
-question) stops and disables luneod and puts your previous Hyprland config back. Users coming
-from Omarchy (an Arch + Hyprland setup) also get its notification, polkit and lock plugins, idle
-timers and hypridle back. Binaries, luneo.toml and backups stay; `systemctl --user enable --now
-luneod` brings luneod back (from a source checkout also `scripts/install-user.sh`).
+question) stops and disables luneod and undoes what luneo changed in your home (theme includes,
+GTK, the Claude Code hook; a `hyprland.lua` an older luneo replaced comes back too, and users who
+came from Omarchy get its notification, polkit and lock plugins, idle timers and hypridle back).
+Binaries, luneo.toml and backups stay; `systemctl --user enable --now luneod` brings luneod back (from a source checkout also `scripts/install-user.sh`).
 
 ## License
 GPL-3.0-only, see `LICENSE`.
