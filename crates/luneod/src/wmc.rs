@@ -815,6 +815,7 @@ impl Dispatch2<Wm, App> for GlobalData {
                     crate::agents::scan(app, false);
                 }
                 crate::isleworld::changed(app);
+                crate::corners::wm_changed(app);
                 // The panel's side column and the palette list minimized windows.
                 if std::mem::take(&mut app.core.wm.minimized_changed) {
                     crate::minimize::refresh(app);

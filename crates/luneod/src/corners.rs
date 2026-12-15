@@ -25,6 +25,8 @@ pub struct State {
     /// Until then corners don't fire: a panel mode was just asked for explicitly (an agent's
     /// panel:show while its pointer rests in a corner must not be replaced by the corner's mode).
     quiet_until: Option<std::time::Instant>,
+    /// Outputs with a fullscreen window, as `sync` last saw them.
+    fullscreen: Vec<String>,
 }
 
 /// An explicit request opened the panel: a waiting corner is dropped and none fires for a moment.
@@ -70,13 +72,31 @@ fn screens(app: &App) -> Vec<Screen> {
         .collect()
 }
 
-/// Creates / removes corner surfaces to match monitors and config.
+/// Outputs showing a fullscreen window whose corners are off (`corners.fullscreen` false).
+fn fullscreen_outputs(app: &App) -> Vec<String> {
+    if app.core.config.corners.fullscreen {
+        return Vec::new();
+    }
+    app.user_output_names().into_iter().filter(|o| fullscreen_on(app, o)).collect()
+}
+
+/// The window model changed: corners go while a fullscreen window covers their output and come
+/// back after it. A corner surface above a fullscreen window keeps it off the primary plane (the
+/// compositor would compose every game frame for a transparent 2×2 px surface).
+pub fn wm_changed(app: &mut App) {
+    if fullscreen_outputs(app) != app.ui.corners.fullscreen {
+        sync(app);
+    }
+}
+
+/// Creates / removes corner surfaces to match monitors, config and fullscreen windows.
 pub fn sync(app: &mut App) {
     let mut want = Vec::new();
     let cfg = app.core.config.corners.clone();
     let all = screens(app);
     let users = app.user_output_names();
-    for m in all.iter().filter(|m| users.contains(&m.name)) {
+    let fullscreen = fullscreen_outputs(app);
+    for m in all.iter().filter(|m| users.contains(&m.name) && !fullscreen.contains(&m.name)) {
         for i in 0..4 {
             if mode(cfg.get(i)).is_some() && free(m, i, &all) {
                 want.push(Role::Corner(m.name.clone(), i as u8));
@@ -88,6 +108,7 @@ pub fn sync(app: &mut App) {
             app.destroy(&r);
         }
     }
+    app.ui.corners.fullscreen = fullscreen;
     for r in want {
         if app.has_surface(&r) {
             continue;
