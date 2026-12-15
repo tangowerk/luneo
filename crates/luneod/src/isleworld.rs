@@ -693,7 +693,13 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
                     Hit::IsleDir(addr) => {
                         let isl = app.core.wm.windows.iter().find(|w| w.id == id_of(&addr)).map(|w| w.island).unwrap_or(0);
                         if isl != 0 {
-                            crate::islepick::toggle(app, &cam.0, isl, rect);
+                            crate::islepick::toggle(app, &cam.0, crate::palette::DirFor::Island(isl), rect);
+                        }
+                    }
+                    Hit::IsleWin(addr) => {
+                        let id = id_of(&addr);
+                        if app.core.wm.windows.iter().any(|w| w.id == id) {
+                            crate::islepick::toggle(app, &cam.0, crate::palette::DirFor::Window(id), rect);
                         }
                     }
                     _ => {}

@@ -1,10 +1,13 @@
-//! The folder picker at an island's name card (B-159, KC 2026-12-15): a click on the folder chip
-//! opens a list right below it (a layer surface with the keyboard), no panel. The islands there
-//! are, then Home and the folders under ~/projects, recently picked ones first; typing filters,
-//! a path (`~/…`, `/…`) lists that folder's folders, Tab completes the selected one. Enter or a
-//! click picks (island.dir: the island takes that folder, the same folder as another island
-//! merges them), Escape or a click elsewhere closes. Rows come from the panel's folder mode
-//! (palette/dirs.rs).
+//! The island picker in an island's column (B-159, KC 2026-12-15): a list right below the card
+//! that was clicked (a layer surface with the keyboard), no panel.
+//! - The name card's folder chip picks the island's folder (island.dir: the island takes it, the
+//!   same folder as another island merges them).
+//! - A window card moves its window (window.move): onto an island there is, a folder's island, or
+//!   a new island of a typed name without a folder. Its first row "Also new <app> windows" makes
+//!   the pick an `[[island.rule]]` for the app (island.rule); unticking an existing rule removes it.
+//! Islands first, then Home and the folders under ~/projects, recently picked first; typing
+//! filters, a path (`~/…`, `/…`) lists its folders, Tab completes. Enter or a click picks, Escape
+//! or a click elsewhere closes. Rows come from the panel's folder mode (palette/dirs.rs).
 
 use std::time::{Duration, Instant};
 
@@ -12,8 +15,11 @@ use luneo_render::Rgba;
 use smithay_client_toolkit::seat::keyboard::Keysym;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
+use luneo_proto::Call;
+use serde_json::json;
+
 use crate::app::{App, Input, KeyIn, Role, Spec};
-use crate::palette::{DirFor, Entry, Run};
+use crate::palette::{DirFor, Run};
 
 /// Rows shown at once (the list scrolls).
 const ROWS: usize = 8;
@@ -31,20 +37,38 @@ const BG: Rgba = Rgba(13, 14, 19, 244);
 #[derive(Default)]
 pub struct State {
     open: Option<Pick>,
-    /// The island whose picker closed last, and when.
-    closed: Option<(u32, Instant)>,
+    /// The target whose picker closed last, and when.
+    closed: Option<(DirFor, Instant)>,
 }
 
 struct Pick {
     out: String,
-    island: u32,
+    what: DirFor,
+    /// A window's app id, and its plain `[[island.rule]]` (dir) when it has one.
+    app_id: String,
+    rule: Option<String>,
+    /// "Also new windows of this app": the pick writes a rule.
+    always: bool,
     q: String,
-    rows: Vec<Entry>,
+    rows: Vec<Row>,
     sel: usize,
     top: usize,
     /// Top-left on the output (logical) and width.
     at: (f32, f32),
     w: f32,
+}
+
+/// One row: a pick (its call) or the rule switch.
+#[derive(Clone)]
+struct Row {
+    key: String,
+    title: String,
+    detail: String,
+    glyph: &'static str,
+    island: bool,
+    warn: bool,
+    call: Option<Call>,
+    switch: bool,
 }
 
 fn role(p: &Pick) -> Role {
@@ -62,13 +86,13 @@ fn place(rect: [f32; 4], out_h: f32) -> f32 {
     if below + height() <= out_h || rect[1] - 6.0 - height() < 0.0 { below } else { rect[1] - 6.0 - height() }
 }
 
-/// A click on island `island`'s folder chip at `rect` (output coordinates of `out`).
-pub fn toggle(app: &mut App, out: &str, island: u32, rect: [f32; 4]) {
+/// A click on a folder chip or a window card at `rect` (output coordinates of `out`).
+pub fn toggle(app: &mut App, out: &str, what: DirFor, rect: [f32; 4]) {
     let st = &mut app.ui.canvas.pick;
-    if st.open.as_ref().is_some_and(|p| p.island == island) {
+    if st.open.as_ref().is_some_and(|p| p.what == what) {
         return close(app);
     }
-    if st.closed.is_some_and(|(i, t)| i == island && t.elapsed() < REOPEN) {
+    if st.closed.is_some_and(|(i, t)| i == what && t.elapsed() < REOPEN) {
         st.closed = None;
         return;
     }
@@ -76,7 +100,14 @@ pub fn toggle(app: &mut App, out: &str, island: u32, rect: [f32; 4]) {
     crate::palette::dirs_loaded(app);
     let out_h = app.output_size(Some(out)).map_or(f32::MAX, |s| s.1);
     let w = rect[2].max(crate::islecanvas::INFO);
-    let p = Pick { out: out.to_string(), island, q: String::new(), rows: Vec::new(), sel: 0, top: 0, at: (rect[0], place(rect, out_h).max(0.0)), w };
+    let app_id = match what {
+        DirFor::Window(id) => app.core.wm.windows.iter().find(|w| w.id == id).map(|w| w.app_id.clone()).unwrap_or_default(),
+        DirFor::Island(_) => String::new(),
+    };
+    let rule = crate::islandir::app_rule(&app.core.config.island.rule, &app_id).map(str::to_string);
+    let always = rule.is_some();
+    let at = (rect[0], place(rect, out_h).max(0.0));
+    let p = Pick { out: out.to_string(), what, app_id, rule, always, q: String::new(), rows: Vec::new(), sel: 0, top: 0, at, w };
     app.place(
         role(&p),
         Spec {
@@ -103,7 +134,8 @@ pub fn configured(app: &mut App) {
 pub fn state(app: &App) -> serde_json::Value {
     match app.ui.canvas.pick.open.as_ref() {
         Some(p) => serde_json::json!({
-            "open": true, "island": p.island, "query": p.q, "selected": p.sel,
+            "open": true, "for": format!("{:?}", p.what), "query": p.q, "selected": p.sel,
+            "always": p.always, "rule": p.rule,
             "rows": p.rows.iter().map(|e| e.title.clone()).collect::<Vec<_>>(),
         }),
         None => serde_json::json!({ "open": false }),
@@ -113,19 +145,63 @@ pub fn state(app: &App) -> serde_json::Value {
 /// The rows for the typed text again.
 fn refill(app: &mut App) {
     let Some(p) = app.ui.canvas.pick.open.as_ref() else { return };
-    let rows = crate::palette::dir_rows(app, DirFor::Island(p.island), &p.q);
+    let mut rows: Vec<Row> = crate::palette::dir_rows(app, p.what, &p.q)
+        .into_iter()
+        .map(|e| Row {
+            key: e.key.clone(),
+            title: e.title.clone(),
+            detail: e.detail.clone(),
+            glyph: e.glyph.unwrap_or(""),
+            island: matches!(e.tag, Some("island" | "new")),
+            warn: e.warn,
+            call: match e.run {
+                Run::Call(c) => Some(c),
+                _ => None,
+            },
+            switch: false,
+        })
+        .collect();
+    // The rule switch leads; Enter still picks the first island (Up reaches the switch).
+    let switch = matches!(p.what, DirFor::Window(_)) && !p.app_id.is_empty();
+    if switch {
+        rows.insert(0, switch_row(p));
+    }
     if let Some(p) = app.ui.canvas.pick.open.as_mut() {
+        p.sel = usize::from(switch && rows.len() > 1);
         p.rows = rows;
-        p.sel = 0;
         p.top = 0;
     }
     draw(app);
 }
 
+/// The rule switch: "Also new <app> windows" (here: the island picked next).
+fn switch_row(p: &Pick) -> Row {
+    let detail = match (&p.rule, p.always) {
+        (Some(d), true) => format!("rule now: island {} · pick to change, enter removes", crate::islandir::label(d)),
+        (Some(_), false) => "rule removed".to_string(),
+        (None, true) => "the island you pick gets a rule (luneo.toml)".to_string(),
+        (None, false) => "only this window moves".to_string(),
+    };
+    Row {
+        key: String::new(),
+        title: format!("Also new {} windows", p.app_id),
+        detail,
+        glyph: "",
+        island: false,
+        warn: false,
+        call: None,
+        switch: true,
+    }
+}
+
 fn draw(app: &mut App) {
     let t = app.theme;
     let Some(p) = app.ui.canvas.pick.open.as_ref() else { return };
-    let (q, rows, sel, top) = (p.q.clone(), p.rows.clone(), p.sel, p.top);
+    let (q, rows, sel, top, always) = (p.q.clone(), p.rows.clone(), p.sel, p.top, p.always);
+    let hint = match p.what {
+        DirFor::Window(_) => "Island, new name or ~/path",
+        DirFor::Island(_) => "Filter, or type a path (~/…)",
+    };
     let role = role(p);
     app.present(&role, |_, c, w, h| {
         let r = crate::islecanvas::RADIUS;
@@ -136,7 +212,8 @@ fn draw(app: &mut App) {
         // The field: what is typed, with a cursor at its end.
         let fy = FIELD / 2.0;
         if q.is_empty() {
-            c.text(PAD, fy, "Filter, or type a path (~/…)", body, t.faint);
+            let hint = crate::panel::fit(c, hint, body, w - 2.0 * PAD);
+            c.text(PAD, fy, &hint, body, t.faint);
             c.rect(PAD - 2.0, fy - 12.0, 1.5, 24.0, t.text);
         } else {
             let shown = crate::panel::fit(c, &q, body, w - 2.0 * PAD - 8.0);
@@ -151,9 +228,17 @@ fn draw(app: &mut App) {
                 c.rrect(6.0, y + 3.0, w - 12.0, ROW - 6.0, r - 2.0, Rgba(t.accent.0, t.accent.1, t.accent.2, 56));
                 c.rect(6.0, y + 10.0, 3.0, ROW - 20.0, t.accent);
             }
-            let glyph = e.glyph.unwrap_or("");
-            let gc = if e.tag == Some("island") { t.accent } else { t.muted };
-            c.text(PAD + 2.0, y + ROW / 2.0, glyph, body, gc);
+            if e.switch {
+                // A check box.
+                let (bx, by, bs) = (PAD + 2.0, y + ROW / 2.0 - 9.0, 18.0);
+                c.border(bx, by, bs, bs, 4.0, 1.5, if always { t.accent } else { t.muted });
+                if always {
+                    c.rrect(bx + 4.0, by + 4.0, bs - 8.0, bs - 8.0, 2.0, t.accent);
+                }
+            } else {
+                let gc = if e.island { t.accent } else { t.muted };
+                c.text(PAD + 2.0, y + ROW / 2.0, e.glyph, body, gc);
+            }
             let x = PAD + 34.0;
             let title = crate::panel::fit(c, &e.title, body, w - x - PAD);
             c.text(x, y + 18.0, &title, body, if e.warn { t.warn } else { t.text });
@@ -233,7 +318,8 @@ fn key(app: &mut App, k: &KeyIn) {
         Keysym::Page_Up => p.sel = p.sel.saturating_sub(ROWS),
         Keysym::Page_Down => p.sel = (p.sel + ROWS).min(p.rows.len().saturating_sub(1)),
         Keysym::Tab => {
-            let Some(d) = p.rows.get(p.sel).and_then(crate::palette::row_dir) else { return };
+            let Some(d) = p.rows.get(p.sel).and_then(|r| r.key.strip_prefix("dir:")).filter(|d| crate::islandir::is_dir(d)) else { return };
+            let d = d.to_string();
             p.q = if d == crate::islandir::HOME { "~/".into() } else { format!("{}/", d.trim_end_matches('/')) };
             return refill(app);
         }
@@ -265,22 +351,50 @@ fn key(app: &mut App, k: &KeyIn) {
     draw(app);
 }
 
-/// Runs the selected row and closes.
+/// Runs the selected row and closes (the rule switch only flips).
 fn pick(app: &mut App) {
-    let Some(p) = app.ui.canvas.pick.open.as_ref() else { return };
+    let Some(p) = app.ui.canvas.pick.open.as_mut() else { return };
     let Some(e) = p.rows.get(p.sel).cloned() else { return };
-    let Run::Call(call) = e.run else { return };
+    if e.switch {
+        p.always = !p.always;
+        // Unticking an existing rule removes it at once.
+        if !p.always && p.rule.is_some() {
+            let app_id = p.app_id.clone();
+            run(app, "island.rule", json!({ "app": app_id }));
+        }
+        if let Some(p) = app.ui.canvas.pick.open.as_mut() {
+            p.rows[0] = switch_row(p);
+        }
+        return draw(app);
+    }
+    let Some(call) = e.call else { return };
+    let rule = (p.always && !p.app_id.is_empty()).then(|| p.app_id.clone());
+    let to = call.params.get("workspace").and_then(|v| v.as_str()).map(str::to_string);
     close(app);
-    crate::palette::dir_picked(app, &e.key);
-    if let Err(err) = crate::actions::run(app, call, false, false, true) {
-        eprintln!("luneod: folder picker: {}", err.message);
+    if !e.key.is_empty() {
+        crate::palette::dir_picked(app, &e.key);
+    }
+    let name = call.name.clone();
+    run(app, &name, call.params);
+    // The window's island as luneo names it now: the rule points there.
+    if let (Some(app_id), Some(to)) = (rule, to) {
+        let to = if to == crate::islandir::HOME { "home".to_string() } else { to };
+        if !to.starts_with('#') {
+            run(app, "island.rule", json!({ "app": app_id, "dir": to }));
+        }
+    }
+}
+
+fn run(app: &mut App, name: &str, params: serde_json::Value) {
+    if let Err(err) = crate::actions::run(app, Call { name: name.into(), params }, false, false, true) {
+        eprintln!("luneod: island picker: {name}: {}", err.message);
     }
 }
 
 fn close(app: &mut App) {
     let Some(p) = app.ui.canvas.pick.open.take() else { return };
     app.destroy(&role(&p));
-    app.ui.canvas.pick.closed = Some((p.island, Instant::now()));
+    app.ui.canvas.pick.closed = Some((p.what, Instant::now()));
 }
 
 #[cfg(test)]

@@ -29,7 +29,7 @@ use crate::{actions, apps, calc, spawn, ui};
 
 mod dirs;
 pub use dirs::{DirFor, open_folders};
-pub(crate) use dirs::{loaded as dirs_loaded, picked as dir_picked, row_dir, rows as dir_rows};
+pub(crate) use dirs::{loaded as dirs_loaded, picked as dir_picked, rows as dir_rows};
 
 pub const ROW_H: f32 = 40.0;
 /// Icon column of the list.

@@ -100,6 +100,9 @@ pub struct Win {
     pub detail: String,
     pub agent: Option<Phase>,
     pub since: String,
+    /// The app's name, and whether an `[[island.rule]]` places its new windows (window card).
+    pub app: String,
+    pub pinned: bool,
 }
 
 /// Everything drawn for one island.
@@ -390,6 +393,8 @@ fn ago(ms: u64) -> String {
 fn win_of(app: &App, c: &crate::wintypes::Client, x: f32, y: f32) -> Win {
     let order = u64::from_str_radix(c.stable_id.trim_start_matches("0x"), 16).unwrap_or(0);
     let agent = app.core.agents.list.iter().find(|s| s.window.as_deref() == Some(c.address.as_str()));
+    let app_name = app.ui.pal.apps.for_class(&c.class).map(|a| a.name.clone()).unwrap_or_else(|| c.class.clone());
+    let pinned = crate::islandir::app_rule(&app.core.config.island.rule, &c.class).is_some();
     let (title, detail, phase, since) = match agent {
         Some(s) => {
             // What it does now (or asks, or last said): the session's name is only its first
@@ -407,15 +412,14 @@ fn win_of(app: &App, c: &crate::wintypes::Client, x: f32, y: f32) -> Win {
             (head, what, Some(s.phase), String::new())
         }
         None => {
-            let app_name = app.ui.pal.apps.for_class(&c.class).map(|a| a.name.clone()).unwrap_or_else(|| c.class.clone());
             let ident = (c.pid > 0 && crate::launch::is_terminal(&c.class)).then(|| ident(c.pid)).flatten();
             match ident {
                 Some(i) => (i, c.title.clone(), None, String::new()),
-                None => (app_name, c.title.clone(), None, String::new()),
+                None => (app_name.clone(), c.title.clone(), None, String::new()),
             }
         }
     };
-    Win { addr: c.address.clone(), x, y, w: c.size.0 as f32, h: c.size.1 as f32, floating: c.floating, order, title, detail, agent: phase, since }
+    Win { addr: c.address.clone(), x, y, w: c.size.0 as f32, h: c.size.1 as f32, floating: c.floating, order, title, detail, agent: phase, since, app: app_name, pinned }
 }
 
 /// The scene of workspace `ws` with its windows' positions mapped by `pos` (screen or world).
@@ -557,6 +561,18 @@ pub fn draw_column(c: &mut Canvas, t: &crate::theme::Theme, sc: &Scene, w: &Win,
             }
             y += h + gap;
         }
+    }
+    // The window beside this column: a click puts it on another island (crate::islepick).
+    if !w.app.is_empty() && y + 44.0 * s <= bottom {
+        let h = 44.0 * s;
+        c.rrect(x0, y, cw, h, RADIUS * s, CARD);
+        let more = if w.pinned { "always here · move ›" } else { "move ›" };
+        let mw = c.measure(more, small);
+        c.text(x0 + cw - pad - mw, y + h / 2.0, more, small, t.faint);
+        let name = crate::panel::fit(c, &w.app, small, inner - mw - 16.0 * s);
+        c.text(x0 + pad, y + h / 2.0, &name, small, t.muted);
+        hits.push(x0, y, cw, h, Hit::IsleWin(w.addr.clone()));
+        y += h + gap;
     }
     if !home {
         return;

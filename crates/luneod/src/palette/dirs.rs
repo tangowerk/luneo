@@ -149,9 +149,8 @@ fn list(app: &App, t: DirFor) -> Vec<Entry> {
     // The islands there are: a window moves onto one, an island on the same folder merges.
     for i in &st.islands {
         if i.id == own {
-            if let DirFor::Island(_) = t
-                && islandir::is_dir(&i.name)
-            {
+            // Its own folder isn't on offer again.
+            if islandir::is_dir(&i.name) {
                 seen.push(i.name.clone());
             }
             continue;
@@ -272,7 +271,22 @@ pub(crate) fn rows(app: &App, t: DirFor, q: &str) -> Vec<Entry> {
         .map(|(i, e)| (fr.map_or(0.0, |f| f.score(&e.key)), i, e))
         .collect();
     v.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-    v.into_iter().map(|x| x.2).collect()
+    let mut v: Vec<Entry> = v.into_iter().map(|x| x.2).collect();
+    // A window can go to a new island of any name (no folder).
+    if let DirFor::Window(id) = t
+        && !q.is_empty()
+        // Digits name an island by id, `#…` is luneo-wm's placeholder.
+        && q.parse::<u32>().is_err()
+        && !q.starts_with('#')
+        && !app.core.wm.islands.iter().any(|i| i.name == q || islandir::label(&i.name).eq_ignore_ascii_case(q))
+    {
+        let run = call("window.move", json!({ "address": format!("0x{id:x}"), "workspace": q }));
+        let mut e = Entry::new(Kind::File, format!("new:{q}"), format!("New island \u{201e}{q}\u{201c}"), "an island of that name, no folder", run);
+        e.glyph = Some(GLYPH_ISLE);
+        e.tag = Some("new");
+        v.insert(0, e);
+    }
+    v
 }
 
 /// A row of the folder picker was picked: it counts for "recently picked".
@@ -288,10 +302,7 @@ pub(crate) fn loaded(app: &mut App) {
     }
 }
 
-/// The folder a row picks (`~` form), for Tab: None when the row is no folder.
-pub(crate) fn row_dir(e: &Entry) -> Option<&str> {
-    e.key.strip_prefix("dir:").filter(|d| islandir::is_dir(d))
-}
+
 
 /// A folder's row detail: a folder inside a repository goes to the repository's island.
 fn detail(path: &Path, plain: &str) -> String {
