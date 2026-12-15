@@ -69,7 +69,7 @@ pub fn edges_of(e: ResizeEdge) -> (i32, i32) {
     }
 }
 
-/// The corner of `r` nearest to `p` (as Hyprland's Super+right drag picks it).
+/// The corner of `r` nearest to `p` (the one a Super+right drag resizes).
 pub fn corner(r: Rectangle<i32, Logical>, p: Point<f64, Logical>) -> (i32, i32) {
     let cx = r.loc.x as f64 + r.size.w as f64 / 2.0;
     let cy = r.loc.y as f64 + r.size.h as f64 / 2.0;

@@ -366,7 +366,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         match *r {
             Row::Theme => {
                 c.text(lx + 36.0, ly, "Theme", label_f, t.text);
-                let w = fit(c, "colours of luneo, Hyprland, GTK and terminals", sf, vx - lx - 50.0);
+                let w = fit(c, "colours of luneo, GTK and terminals", sf, vx - lx - 50.0);
                 c.text(lx + 36.0, dy, &w, sf, t.faint);
                 c.text(vx, ly, &app.theme_id, vf, vcol);
                 c.text(vx, dy, "enter: the theme picker", sf, t.faint);

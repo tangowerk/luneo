@@ -226,7 +226,7 @@ dsp = "focus"
 args = { direction = "d" }
 
 # Workspaces 1-10 on the number row: the focused monitor's own in [desktop] workspace_mode = "monitor",
-# the shared workspaces 1-10 in "shared" (the former assets/hypr/workspaces.lua).
+# the shared workspaces 1-10 in "shared".
 [[bind]]
 keys = "SUPER + code:10"
 desc = "Switch to workspace 1"
@@ -661,7 +661,7 @@ luneo = "panel menu"
 # Works without luneod (B-132): a way out when luneod doesn't come up.
 [[bind]]
 keys = "SUPER + SHIFT + ESCAPE"
-desc = "Leave Hyprland"
+desc = "Leave session"
 dsp = "exit"
 
 [[bind]]

@@ -1,8 +1,6 @@
 //! Setup → luneo-wm → Look (W8, C-10): luneo-wm's own `[look]` section (crates/wmconf): gaps,
 //! rounded corners, dimming behind modal dialogs and fading. Written through `config.set` /
-//! `config.unset` (journal, `luneo undo`); a value equal to luneo's default is unset. Shown in
-//! every session; while it is Hyprland a line says the values apply in the luneo-wm session
-//! (Hyprland keeps its own Windows and Animations pages).
+//! `config.unset` (journal, `luneo undo`); a value equal to luneo's default is unset.
 
 use std::cell::Cell;
 

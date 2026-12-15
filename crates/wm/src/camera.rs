@@ -2,7 +2,7 @@
 //!
 //! The output's position in the space *is* the camera: windows stay where they lie in the world,
 //! a flight moves the output over them frame by frame. Windows draw live the whole way (no
-//! pictures as on Hyprland). `zoom` below 1 shows the map (more of the world, windows smaller).
+//! pictures). `zoom` below 1 shows the map (more of the world, windows smaller).
 
 use std::time::{Duration, Instant};
 

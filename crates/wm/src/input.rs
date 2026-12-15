@@ -216,7 +216,7 @@ pub fn key(wm: &mut Wm, code: u32, state: KeyState, time: u32, device: Option<St
             return FilterResult::Intercept(Action::None);
         }
         let action = if locked {
-            // Only volume, brightness and media keys reach their bindings (like Hyprland's bindl);
+            // Only volume, brightness and media keys reach their bindings (binds marked `locked`);
             // everything else goes to the lock surface.
             lookup_locked(&binds, m, base, raw, code)
         } else if map_open {

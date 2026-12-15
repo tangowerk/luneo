@@ -189,7 +189,7 @@ pub enum Mode {
     Menu,
     /// Every key bind, palette prefix and overlay key (F1).
     Keys,
-    /// Setup: Hyprland's options (M12b, crate::setup).
+    /// Setup (M12b, crate::setup).
     Setup,
     /// Bluetooth devices (M11c, crate::bluetooth).
     Bluetooth,
@@ -2434,7 +2434,7 @@ fn switch_mode(app: &mut App, mode: Mode, back: bool) {
         p.secret = None;
     }
     app.ui.sel = None;
-    // Leaving Setup ends a key recording (luneo-wm's capture, Hyprland's submap) and its form.
+    // Leaving Setup ends a key recording (luneo-wm's capture) and its form.
     if was_setup && mode != Mode::Setup {
         crate::setup_keys::closed(app);
     }

@@ -1,4 +1,4 @@
-//! Lookup section of the panel's side column (M10): every described Hyprland bind, grouped,
+//! Lookup section of the panel's side column (M10): every described key bind, grouped,
 //! plus palette prefixes and capture overlay keys. Typing filters; Enter on a bind replays its
 //! key combination through the virtual keyboard once the panel has let go of the keyboard.
 
@@ -42,7 +42,7 @@ struct Bind {
 /// Group order in the list.
 const GROUPS: &[&str] = &["Apps", "luneo", "Windows", "Workspaces", "Capture", "Media and hardware", "Other"];
 
-/// Group of a bind by its description and key (Hyprland reports no source file or group).
+/// Group of a bind by its description and key (binds carry no group).
 fn group_of(desc: &str, key: &str) -> &'static str {
     let d = desc.to_lowercase();
     let k = key.to_lowercase();
@@ -69,7 +69,7 @@ fn group_of(desc: &str, key: &str) -> &'static str {
 /// Modifier chips in display order (mask bit, chip, combo name).
 const MODS: &[(u32, &str, &str)] = &[(64, "Super", "super"), (1, "Shift", "shift"), (4, "Ctrl", "ctrl"), (8, "Alt", "alt")];
 
-/// Display form of a Hyprland key name.
+/// Display form of a key name (Hyprland's names, which `[[bind]]` keeps).
 pub fn key_chip(key: &str) -> String {
     let named = match key.to_ascii_lowercase().as_str() {
         "return" => "Return",

@@ -720,7 +720,7 @@ pub struct ThemeCfg {
     /// Chrome-family theme colour through the root helper `browser-color` (pkexec): never run
     /// unasked (B-132 N5). Unset: only when an earlier luneo already applied it.
     pub browser: Option<bool>,
-    /// Hyprland blurs what lies behind luneo's surfaces: auto (translucent themes, i.e. Glass),
+    /// Blur behind luneo's surfaces: auto (translucent themes, i.e. Glass),
     /// on, off.
     pub blur: String,
 }
@@ -1991,7 +1991,7 @@ mod tests {
         ("updates", "check interval; never runs pacman on its own"),
         ("template", "reload: a shell command"),
         ("island", "rules: app id, title part, folder; no commands"),
-        ("hypr", "free-form Hyprland config"),
+        ("hypr", "the former Hyprland config (ignored, kept for the migrations)"),
         ("bind", "key binds: exec and luneo run commands"),
         ("autostart", "commands run at login"),
         ("env", "variables for every started program"),
@@ -2098,7 +2098,7 @@ mod tests {
         ("dictation.model", false, "a model name"),
         ("dictation.replace.*", false, "text typed instead of a spoken word"),
         ("files.roots[]", false, "folders searched by name"),
-        ("hypr.*", true, "free-form Hyprland config"),
+        ("hypr.*", true, "the former Hyprland config (ignored, kept for the migrations)"),
         ("bind[].*", true, "key binds: exec runs a shell command, luneo a luneo command"),
         ("autostart[].*", true, "commands run at login"),
         ("env.*", true, "variables for every started program"),

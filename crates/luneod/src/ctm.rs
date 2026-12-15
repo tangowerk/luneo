@@ -25,7 +25,7 @@ pub use proto::hyprland_ctm_control_manager_v1::{self as mgr, HyprlandCtmControl
 
 pub const INTERFACE: &str = "hyprland_ctm_control_manager_v1";
 
-/// Hyprland offers the CTM control.
+/// The compositor (luneo-wm) offers the CTM control.
 pub fn available(app: &App) -> bool {
     app.has_global(INTERFACE)
 }

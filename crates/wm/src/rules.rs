@@ -1,6 +1,6 @@
 //! luneo.toml `[[window_rule]]` (W8): windows matched by app_id (X11: class) and title get an
 //! island, an output, fullscreen, floating or a size when they are placed. A title that changes
-//! during the first `LATE` (as Hyprland's initial title: many apps set their real title only after
+//! during the first `LATE` (the initial title: many apps set their real title only after
 //! mapping) is matched again and what changed is applied then.
 
 use std::time::Duration;

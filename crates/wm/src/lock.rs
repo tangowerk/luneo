@@ -5,8 +5,7 @@
 //!   nothing else is drawn, no binding runs (only VT switching), keyboard and pointer go to lock
 //!   surfaces only.
 //! - Fail-safe: when the locker dies without `unlock_and_destroy` (crash, kill -9), the session
-//!   stays locked (black) and a new locker may take over (Hyprland's
-//!   `allow_session_lock_restore`; luneod restarts luneo-lock). A second locker while a live one
+//!   stays locked (black) and a new locker may take over (luneod restarts luneo-lock). A second locker while a live one
 //!   holds the lock is refused (`finished`).
 //! - Only the lock object that holds the lock can unlock: Smithay's own handler calls `unlock`
 //!   for any lock object (after posting an error for an unconfirmed one), so requests go

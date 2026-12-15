@@ -2,7 +2,7 @@
 //! bind or the MCP's app:exec passes `XDG_ACTIVATION_TOKEN` to the child, a notification click
 //! sends `ActivationToken` before `ActionInvoked`, so the new or raised window gets the focus.
 //! luneo-wm accepts luneod's tokens without an input serial (crates/wm activation.rs: valid for
-//! 20 s, used once). Hyprland is left as it was (no tokens).
+//! 20 s, used once).
 //!
 //! The token comes over a short connection of its own, made and closed per token: the main
 //! connection's queue is driven by the event loop and can't be waited on here, and a connection

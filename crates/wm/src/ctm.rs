@@ -1,5 +1,5 @@
-//! hyprland-ctm-control-v1 (W6): luneod's nightlight sets a colour matrix per output, as on
-//! Hyprland (crates/luneod/src/ctm.rs needs no change). On DRM the matrix goes to the CRTC
+//! hyprland-ctm-control-v1 (W6): luneod's nightlight sets a colour matrix per output
+//! (crates/luneod/src/ctm.rs). On DRM the matrix goes to the CRTC
 //! (udev::set_ctm: CTM property, else a gamma ramp); nested it is recorded and reported as set.
 //!
 //! One manager at a time (later ones get `blocked`); destroying the manager that set matrices

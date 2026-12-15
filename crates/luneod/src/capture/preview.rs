@@ -96,7 +96,7 @@ fn start_stream(app: &mut App, name: &str) {
     start_stream_try(app, name, 0);
 }
 
-/// A new headless output reaches luneod's registry a moment after Hyprland made it: retries
+/// A new headless output reaches luneod's registry a moment after the compositor made it: retries
 /// for up to 3 s.
 fn start_stream_try(app: &mut App, name: &str, tries: u32) {
     if !app.cap.preview.list.iter().any(|p| p.name == name && p.stream.is_none() && !p.hidden) {

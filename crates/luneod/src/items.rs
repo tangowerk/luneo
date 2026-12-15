@@ -30,7 +30,7 @@ pub enum Urgency {
 #[derive(Serialize, Deserialize, JsonSchema, Clone, PartialEq, Eq, Debug)]
 #[serde(rename_all = "lowercase")]
 pub enum Target {
-    /// Focus a window by Hyprland address (0x…).
+    /// Focus a window by address (0x…).
     Window(String),
     /// Focus a workspace by id.
     Workspace(i64),

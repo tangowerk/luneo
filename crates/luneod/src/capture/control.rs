@@ -266,7 +266,7 @@ pub fn tools() -> Vec<Json> {
             "inputSchema": { "type": "object", "properties": with(point_props(), json!({
                 "to_x": { "type": "number" }, "to_y": { "type": "number" },
                 "button": { "type": "string", "enum": ["left", "right", "middle"] },
-                "mods": { "type": "string", "description": "modifiers held during the drag, e.g. \"super\" (moves a window in Hyprland)" }
+                "mods": { "type": "string", "description": "modifiers held during the drag, e.g. \"super\" (moves a window)" }
             })), "required": ["x", "y", "to_x", "to_y"] }
         }),
         json!({

@@ -571,7 +571,7 @@ impl Wm {
     }
 
     /// Maximized on (1), off (0) or toggled (2): on a grid island the window fills the island's
-    /// tiling area above the other tiles (Hyprland's fullscreen 1); elsewhere nothing changes.
+    /// tiling area above the other tiles (maximized); elsewhere nothing changes.
     /// Returns whether the state changed (a configure with it is on its way then).
     pub fn set_maximized(&mut self, id: u32, state: u32) -> bool {
         let Some(w) = self.win(id).filter(|w| w.placed && !w.minimized) else { return false };

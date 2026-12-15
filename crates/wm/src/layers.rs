@@ -1,5 +1,4 @@
-//! Stacking of layer surfaces within one layer (A-09): the one mapped last is on top, as on
-//! Hyprland. Smithay's layer map keeps the order the surfaces were created in, but luneod creates
+//! Stacking of layer surfaces within one layer (A-09): the one mapped last is on top. Smithay's layer map keeps the order the surfaces were created in, but luneod creates
 //! its panel once and maps it again with every show (null buffer in between): a dialog created
 //! later (Setup's "Keep?") must still cover a panel shown after it, and the panel shown again must
 //! cover an older dialog. `Wm::mapped_layers` is the map order (state.rs layer_commit).

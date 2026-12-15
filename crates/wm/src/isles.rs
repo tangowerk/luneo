@@ -1,14 +1,13 @@
 //! The archipelago as a model: islands, the cells their windows sit on, and where everything
 //! lies in the world (logical px). No Wayland here: luneo-wm maps the result into its space.
 //!
-//! As in luneo's Hyprland layout (the former assets/hypr/isle.lua, B-131): all windows of an island have the
+//! As in luneo's first island layout (B-131): all windows of an island have the
 //! same size and lie on grid cells (col, row); odd rows are shifted by half a cell, so an island
 //! reads as a loose cluster. Each window has a column for luneo's facts on its right (INFO). A
 //! new window takes the free cell nearest to the window that had the focus. Islands lie side by
 //! side in the world, a stretch of sea between them.
 //!
-//! W4: an island can be a grid instead (its windows tile one screen, as luneo's equal grid on
-//! Hyprland, the former assets/hypr/grid.lua), and a window can float above its island (it keeps its own
+//! W4: an island can be a grid instead (its windows tile one screen, luneo's equal grid), and a window can float above its island (it keeps its own
 //! place relative to the island and goes back to the cell it left).
 //!
 //! B-160: a window on cells may have a size of its own and a grid its own dividers (islesize.rs).

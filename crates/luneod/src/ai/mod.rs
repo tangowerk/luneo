@@ -1150,7 +1150,7 @@ fn image_call(app: &mut App, p: Calls, tool: String, args: Json) {
     let (sid, turns) = (s.id, s.turns.len());
     let was_aside = app.ui.card.aside;
     crate::card::step_aside(app);
-    // Unmapping takes effect with Hyprland's next frame: give it two before grabbing.
+    // Unmapping takes effect with the compositor's next frame: give it two before grabbing.
     let delay = if app.ui.card.aside && !was_aside { 50 } else { 0 };
     let run = move |app: &mut App| {
         let label = tool.clone();

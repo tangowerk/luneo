@@ -1,5 +1,5 @@
 //! The lid on luneo-wm (W8, b-06): logind's `LidClosed` (org.freedesktop.login1.Manager, read by
-//! sysbus) instead of Hyprland's switch bind.
+//! sysbus).
 //!
 //! - Closed while another output is on and `[desktop] lid_docked = "display-off"` (the default):
 //!   the internal panel goes off through luneo_wm_v1 v6 `disable_output` (runtime only; nothing

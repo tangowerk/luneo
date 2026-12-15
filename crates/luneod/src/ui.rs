@@ -463,7 +463,7 @@ pub fn status_changed(app: &mut App) {
     card::refresh(app);
 }
 
-/// Hyprland model changed (`structural`: monitors/workspaces re-queried).
+/// The window model changed (`structural`: monitors/workspaces re-queried).
 pub fn hypr_changed(app: &mut App, structural: bool) {
     crate::winpill::changed(app);
     if structural {

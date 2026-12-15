@@ -1157,7 +1157,7 @@ pub fn elements(
     let mut out: Vec<DrmElement> = Vec::new();
     let scale = output.current_scale().fractional_scale();
     if active && cursor {
-        // Zoomed, the pointer grows with the picture (as Hyprland's cursor:zoom_factor).
+        // Zoomed, the pointer grows with the picture.
         let zoom = crate::zoom::factor(wm, output);
         out.extend(cursor_elements(wm, renderer, scale, zoom));
     }

@@ -214,7 +214,7 @@ fn screens_off(app: &mut App) {
 }
 
 fn screens_on(app: &mut App) {
-    // Hyprland wakes the displays on key/pointer input itself (misc:*_enables_dpms); this covers
+    // luneo-wm wakes the displays on key/pointer input itself (power.rs); this covers
     // other activity (an inhibitor, a wakeup).
     if std::mem::take(&mut app.core.idle.screens_off)
         && let Err(e) = dpms(app, true)

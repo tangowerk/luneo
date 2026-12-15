@@ -906,7 +906,7 @@ const GUEST_SAFE: &[&str] = &[
     "display.scale",
     "display.mirror",
     "screensaver.show",
-    // The guest's config file (LUNEO_CONFIG) and the Hyprland files it generates (LUNEO_HYPR_DIR).
+    // The guest's config file (LUNEO_CONFIG).
     "config.set",
     "config.unset",
     "keyboard.layout",
@@ -3039,7 +3039,7 @@ fn wm_swap(app: &mut App, p: WindowSwapParams, dry: bool) -> Result<Outcome, Err
     if w.is_some_and(|w| w.fullscreen) {
         return Err(failed(format!("{} is fullscreen: leave fullscreen to swap places", wm_label(app, focused))));
     }
-    // Like Hyprland: only a neighbour to trade with counts (luneo-wm would move a lone window into
+    // Only a neighbour to trade with counts (luneo-wm would move a lone window into
     // the empty cell, which has no clean inverse); nothing moved = an error, no journal step.
     let Some(other) = crate::wmc::neighbour(st, focused, d) else {
         return Err(failed(format!("{}: no window to swap with in that direction", wm_label(app, focused))));

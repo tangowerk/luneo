@@ -225,7 +225,7 @@ fn register(app: &mut App) {
             if p.outside_session {
                 // polkitd only accepts an agent from inside the session it serves ("Passed session
                 // and the session the caller is in differs"): luneod was started from another
-                // session (ssh, a TTY, another desktop) instead of its unit or the Hyprland session.
+                // session (ssh, a TTY, another desktop) instead of its unit or the luneo session.
                 eprintln!("luneod: polkit agent: {OUTSIDE}; system password prompts will use another agent");
                 p.last_error = Some(OUTSIDE.into());
             } else {

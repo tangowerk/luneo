@@ -62,7 +62,7 @@ pub struct Session {
     pub phase: Phase,
     /// Unix milliseconds of the last status change.
     pub since: u64,
-    /// Terminal window (Hyprland address), if found.
+    /// Terminal window (address 0x…), if found.
     pub window: Option<String>,
     /// Claude Code's transcript of this session.
     pub transcript: Option<PathBuf>,

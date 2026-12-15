@@ -1,5 +1,5 @@
 //! The AT-SPI worker thread: owns the accessibility bus connection (made on the first job),
-//! maps Hyprland windows to accessible frames, keeps element refs and runs element actions.
+//! maps windows to accessible frames, keeps element refs and runs element actions.
 //! Apps can be slow to answer: nothing here runs on luneod's event loop.
 
 use std::collections::HashMap;
@@ -21,7 +21,7 @@ const MAX_REFS: usize = 60_000;
 const WAKE_MAX: Duration = Duration::from_secs(3);
 const WAKE_POLL: Duration = Duration::from_millis(100);
 
-/// The window a job is about (from Hyprland).
+/// The window a job is about (from luneo-wm's window list).
 #[derive(Clone, Debug)]
 pub struct Win {
     pub addr: String,

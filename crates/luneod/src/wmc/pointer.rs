@@ -23,7 +23,7 @@ const LOST: Duration = Duration::from_millis(200);
 /// How long [`fresh`] waits for its answer (luneo-wm answers within a frame or two).
 pub const FRESH_BUDGET: Duration = Duration::from_millis(100);
 
-/// The pointer: its output, the point in the screen layout (logical px, as Hyprland's
+/// The pointer: its output, the point in the screen layout (logical px, as
 /// cursorpos), the world point under it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Pointer {

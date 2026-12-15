@@ -145,7 +145,7 @@ fn is_unbind(b: &Table) -> bool {
     b.get("unbind").and_then(Value::as_bool) == Some(true)
 }
 
-/// Rebuilds the rows from luneo's defaults and the user's `[[bind]]` (+ `[[hypr.bind]]` not yet moved).
+/// Rebuilds the rows from luneo's defaults and the user's `[[bind]]` (+ legacy `[[hypr.bind]]` not yet moved).
 pub fn load(app: &mut App) {
     if app.ui.setup.keys.layout.is_none()
         && let Some(text) = app.keymap.as_deref()
@@ -561,11 +561,11 @@ pub fn captured(app: &mut App, mods: u32, keysym: u32, code: u32) {
 enum Captured {
     /// The new combination.
     Keys(String),
-    /// Esc alone: record mode ends unchanged, as on Hyprland.
+    /// Esc alone: record mode ends unchanged.
     Cancelled,
     /// keysym 0: luneo-wm ended the capture without a key (10 s, lock, another capture).
     Ended,
-    /// A key with neither a bindable name nor a code: wait for the next one, as on Hyprland.
+    /// A key with neither a bindable name nor a code: wait for the next one.
     Again,
 }
 

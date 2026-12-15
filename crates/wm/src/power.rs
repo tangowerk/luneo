@@ -2,7 +2,7 @@
 //! off"). On DRM the CRTC goes inactive (udev::set_power); nested it is only recorded (the
 //! window keeps drawing) and reported back as asked.
 //!
-//! Any input switches every display on again (as Hyprland's `misc:*_enables_dpms`): a dead
+//! Any input switches every display on again: a dead
 //! luneod never leaves the screens dark.
 
 use smithay::output::Output;

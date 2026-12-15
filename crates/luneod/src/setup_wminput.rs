@@ -334,8 +334,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     c.rect(lx, dy, lw, t.border.max(1.0), t.line);
     let (l1, l2) = match sel {
         R_TAP | R_CLICKFINGER | R_DWT => ("Applies to every touchpad that offers it.", "the keyboard layout is under Input → Keyboard layout"),
-        R_SCROLL => ("Touchpads and trackpoints only; mouse wheels keep their notches.", "0.1 … 10 · luneo's Hyprland session uses 0.4"),
-        R_NATURAL => ("One setting for touchpads and mice.", "Hyprland had one for each; the migration took the touchpad's"),
+        R_SCROLL => ("Touchpads and trackpoints only; mouse wheels keep their notches.", "0.1 … 10 · luneo's default is 0.4"),
+        R_NATURAL => ("One setting for touchpads and mice.", "luneo's Hyprland setup had one for each; the migration took the touchpad's"),
         R_SPEED | R_ACCEL => ("libinput's speed and acceleration for every pointer device.", "-1 … 1, 0 is libinput's default · Shift+←→ in steps of 0.5"),
         R_LEFT => ("Mice and touchpads: the primary button is on the right.", "applies to every pointer device that offers it"),
         _ => ("Held keys repeat after the delay at this rate.", "the keyboard layout is under Input → Keyboard layout"),

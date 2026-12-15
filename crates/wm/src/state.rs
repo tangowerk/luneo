@@ -1238,8 +1238,8 @@ delegate_fractional_scale!(Wm);
 // The virtual keyboard's dispatch: vkbd.rs (drops input while locked, keymap per wl_keyboard).
 
 
-/// Spawns a client of this compositor (`sh -c LINE`) with its Wayland display, outside any
-/// Hyprland session.
+/// Spawns a client of this compositor (`sh -c LINE`) with its Wayland display (a leftover
+/// HYPRLAND_INSTANCE_SIGNATURE of an older session is dropped).
 pub fn spawn(socket: &str, line: &str) {
     let mut cmd = std::process::Command::new("sh");
     cmd.arg("-c").arg(line).env("WAYLAND_DISPLAY", socket).env("LUNEO_WM", "1");

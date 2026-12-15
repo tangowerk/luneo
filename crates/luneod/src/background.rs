@@ -15,7 +15,7 @@ use crate::app::{App, Role, Spec};
 use crate::panel::Hits;
 use crate::theme::Theme;
 
-/// Repaint interval while fading (closer frames wait for Hyprland's late buffer release).
+/// Repaint interval while fading (closer frames wait for the compositor's late buffer release).
 const FADE_FRAME: Duration = Duration::from_millis(25);
 
 /// Procedural backdrop colours.

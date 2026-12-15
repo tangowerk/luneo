@@ -3,7 +3,7 @@
 //!
 //! Activity is every input that takes luneo-wm's input path: keyboards, pointers, the virtual
 //! pointer (luneod's agent clicks: luneod tells its own echo from the user's input by time, SPEC
-//! M8f, as on Hyprland) and `test_key`. The virtual keyboard (luneod only) goes straight to the
+//! M8f) and `test_key`. The virtual keyboard (luneod only) goes straight to the
 //! focused client (vkbd.rs) and does not count.
 //!
 //! An inhibitor holds the idle timeouts (not the input-idle ones) while its surface is alive and

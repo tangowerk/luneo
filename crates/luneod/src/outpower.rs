@@ -1,6 +1,6 @@
 //! Displays off/on on luneo-wm (W6): wlr-output-power-management-v1, one power object per
 //! output while they are off (Hyprland: `hl.dsp.dpms`, idle.rs). luneo-wm switches the
-//! displays on by itself at any input, as Hyprland does.
+//! displays on by itself at any input.
 
 use smithay_client_toolkit::dispatch2::Dispatch2;
 use wayland_client::{Connection, QueueHandle};

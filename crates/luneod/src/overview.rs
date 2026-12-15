@@ -225,7 +225,7 @@ fn next_grab(app: &mut App) {
     );
 }
 
-/// Re-reads windows and workspaces (panel open, Hyprland changed).
+/// Re-reads windows and workspaces (panel open, luneo-wm changed).
 pub fn refresh(app: &mut App) {
     if !app.ui.ov.open {
         return;
@@ -802,7 +802,7 @@ fn note(app: &mut App, r: Result<String, String>) {
 
 /// Switches to a window (or restores a minimized one) and closes the panel.
 fn activate(app: &mut App, t: &Target) {
-    // Focusing needs the keyboard back from the card first (Hyprland refuses it before).
+    // Focusing needs the keyboard back from the card first.
     let (name, params) = match t {
         Target::Win(a) => ("window.focus", json!({ "address": a })),
         Target::Min(a) => ("window.restore", json!({ "address": a })),

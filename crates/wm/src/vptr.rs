@@ -147,7 +147,7 @@ impl Dispatch<ZwlrVirtualPointerV1, Vptr> for Wm {
         if dropped {
             return;
         }
-        // Counts as input for idle, as on Hyprland (luneod tells its own echo by time, idle.rs).
+        // Counts as input for idle (luneod tells its own echo by time, idle.rs).
         if !matches!(request, R::Destroy) {
             crate::idle::activity(wm);
         }

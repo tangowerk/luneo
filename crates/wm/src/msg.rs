@@ -1,4 +1,4 @@
-//! `luneo-wm msg`: a small client of luneo_wm_v1 for scripts and tests (like hyprctl). Reads the
+//! `luneo-wm msg`: a small client of luneo_wm_v1 for scripts and tests. Reads the
 //! state as JSON, sends requests, and moves a virtual pointer.
 
 use std::time::{Duration, Instant};

@@ -35,7 +35,7 @@ pub fn export() {
     run("dbus-update-activation-environment", &[&["--systemd"], VARS].concat());
 }
 
-/// Removes our variables again when the session ends (a later Hyprland session must not see a
+/// Removes our variables again when the session ends (a later session of another compositor must not see a
 /// dead display).
 pub fn unexport() {
     run("systemctl", &[&["--user", "unset-environment"], VARS].concat());

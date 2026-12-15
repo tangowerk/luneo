@@ -295,7 +295,7 @@ pub struct App {
     viewporter: Option<wp_viewporter::WpViewporter>,
     cursor_shape: Option<CursorShapeManager>,
     dmabuf: DmabufState,
-    /// None in nested compositors (Hyprland's Wayland backend): frames then wait for the GPU
+    /// None in nested compositors: frames then wait for the GPU
     /// before the commit and images come back by wl_buffer.release (test setups, slower).
     syncobj: Option<wp_linux_drm_syncobj_manager_v1::WpLinuxDrmSyncobjManagerV1>,
     feedback: Option<DmabufFeedback>,
@@ -783,7 +783,7 @@ impl App {
         self.registry_state.bind_one(&self.qh, 1..=15, GlobalData).map_err(|e| e.to_string())
     }
 
-    /// Binds Hyprland's CTM control (nightlight, B-083).
+    /// Binds the CTM control (hyprland-ctm-control-v1, served by luneo-wm; nightlight, B-083).
     pub fn bind_ctm(&self) -> Result<crate::ctm::Manager, String> {
         self.registry_state.bind_one(&self.qh, 1..=2, GlobalData).map_err(|e| e.to_string())
     }
@@ -2048,7 +2048,7 @@ impl PointerHandler for App {
                 PointerEventKind::Release { button: 0x110, .. } => {
                     self.as_input_origin(|app| ui::input(app, Input::Release(role, x as f32, y as f32)))
                 }
-                // Wheels in notches (15 px each, whatever Hyprland's scroll factor), touchpads in px.
+                // Wheels in notches (15 px each, whatever the scroll factor), touchpads in px.
                 PointerEventKind::Axis { vertical, .. } if vertical.value120 != 0 || vertical.discrete != 0 || vertical.absolute != 0.0 => {
                     let dy = match (vertical.value120, vertical.discrete) {
                         (v, _) if v != 0 => v as f32 / 120.0 * 15.0,

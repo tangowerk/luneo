@@ -393,7 +393,7 @@ fn exec(app: &mut App, client: u64, a: Args, reply: Reply) {
         Err(e) => return reply(app, Err(e.to_string())),
     };
     if a.wait_exit == Some(true) && a.workspace.is_some() {
-        return reply(app, Err("wait_exit works without workspace (Hyprland starts programs placed on a workspace, luneo can't see their end)".into()));
+        return reply(app, Err("wait_exit works without workspace (a program placed on a workspace is started by the compositor, luneo can't see its end)".into()));
     }
     if let Some(ws) = &a.workspace {
         let ws = match ws {

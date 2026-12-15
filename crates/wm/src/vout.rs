@@ -1,6 +1,5 @@
 //! Virtual outputs (luneo_wm_v1 v10, A-13): headless outputs nobody sees, for test desktops on a
-//! luneo-wm host (a nested luneo-wm guest, later luneod's MCP test monitor), the role Hyprland's
-//! `output create headless` plays today.
+//! luneo-wm host (a nested luneo-wm guest, luneod's MCP test monitor).
 //!
 //! - A virtual output is a wl_output (with xdg_output) and nothing else: it is not in
 //!   `Wm::screens`, so no camera looks at it, the pointer never reaches it, it shows no island,

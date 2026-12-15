@@ -447,7 +447,7 @@ type JsonDone = Box<dyn FnOnce(&mut App, Result<Json, String>)>;
 
 fn ipc_create(app: &mut App, client: u64, a: IpcArgs, done: JsonDone) {
     if let Err(e) = wm(app) {
-        return done(app, Err(format!("{e} (on Hyprland: hyprctl output create headless)")));
+        return done(app, Err(e));
     }
     let name = a.name;
     if !name.starts_with(&format!("{}-", testmon::PREFIX)) {

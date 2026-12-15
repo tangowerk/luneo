@@ -3,7 +3,7 @@
 //! first input. While the session is locked luneo-lock draws it instead (layer surfaces are
 //! hidden under the lock).
 //!
-//! Pacing: a timer at the configured fps paints an output only after Hyprland took its previous
+//! Pacing: a timer at the configured fps paints an output only after the compositor took its previous
 //! frame (wl_surface.frame). An output that is off (DPMS) sends no frame events: when no output
 //! takes frames for a second the timer stops, the next frame event starts it again, so a dark
 //! screen costs nothing.
@@ -165,7 +165,7 @@ pub fn configured(app: &mut App, name: &str) {
     }
 }
 
-/// Hyprland took a frame of the screensaver on `name`.
+/// The compositor took a frame of the screensaver on `name`.
 pub fn frame_done(app: &mut App, name: &str) {
     if let Some(o) = app.ui.saver.outs.get_mut(name) {
         o.waiting = false;

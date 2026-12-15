@@ -1,5 +1,5 @@
 //! Desktop zoom (luneo_wm_v1 v9 set_zoom, A-12): an output's picture drawn bigger around the
-//! pointer, like Hyprland's cursor:zoom_factor with an attached camera. Only the drawing changes:
+//! pointer, a camera attached to it. Only the drawing changes:
 //! scaled around the pointer, the point under the pointer stays where it is, so input needs no
 //! mapping. The view's top-left on the output is pointer × (1 − 1/factor): it follows the pointer
 //! and never leaves the output. Not zoomed (1.0) nothing is wrapped: no cost.
@@ -171,7 +171,7 @@ mod tests {
         assert_eq!((p.x, p.y), (0.0, 0.0));
     }
 
-    /// The pointer's point stays, and the output's corner shows pointer × (1 − 1/f) (Hyprland's
+    /// The pointer's point stays, and the output's corner shows pointer × (1 − 1/f) (the usual
     /// attached camera, luneod's desktop::zoom_view).
     #[test]
     fn view_follows_the_pointer() {
