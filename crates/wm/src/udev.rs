@@ -17,6 +17,8 @@ use std::time::{Duration, Instant};
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
 use smithay::backend::drm::compositor::{FrameFlags, PrimaryPlaneElement};
+use smithay::backend::renderer::element::{RenderElementPresentationState, RenderingReason};
+use smithay::wayland::seat::WaylandFocus;
 use smithay::backend::drm::exporter::gbm::GbmFramebufferExporter;
 use smithay::backend::drm::output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements};
 use smithay::backend::drm::{DrmDevice, DrmDeviceFd, DrmEvent, DrmEventMetadata, DrmEventTime, DrmNode, VrrSupport};
@@ -228,6 +230,8 @@ struct Head {
     off: bool,
     /// The CTM blob set on the CRTC (nightlight, W6).
     ctm_blob: Option<u64>,
+    /// Per-surface dmabuf feedback with this output's scanout formats (scanfb.rs).
+    feedback: Option<crate::scanfb::Feedback>,
 }
 
 fn stats_log() -> bool {
@@ -248,10 +252,17 @@ struct FrameStats {
     render_sum: Duration,
     render_max: Duration,
     rendered: u64,
+    /// Why a shown fullscreen window was composed (Smithay's reason): its format isn't on a
+    /// plane, the plane test failed, or it was no candidate at all (something above it, alpha).
+    why_format: u64,
+    why_failed: u64,
+    why_none: u64,
 }
 
 struct Gpu {
     node: DrmNode,
+    /// Where clients render (the main device of every dmabuf feedback).
+    render_node: DrmNode,
     token: RegistrationToken,
     renderer: GlesRenderer,
     manager: DrmOutputManager<Allocator, Exporter, OutputPresentationFeedback, DrmDeviceFd>,
@@ -418,7 +429,7 @@ fn gpu_added(wm: &mut Wm, node: DrmNode, path: &Path) -> Result<(), String> {
         .map_err(|e| format!("drm source: {e}"))?;
     eprintln!("luneo-wm: GPU {} (render node {render_node})", path.display());
     let Some(u) = wm.udev.as_mut() else { return Ok(()) };
-    u.gpu = Some(Gpu { node, token, renderer, manager, heads: Vec::new() });
+    u.gpu = Some(Gpu { node, render_node, token, renderer, manager, heads: Vec::new() });
     scan(wm);
     Ok(())
 }
@@ -638,6 +649,9 @@ fn head_added(wm: &mut Wm, info: connector::Info, crtc: crtc::Handle, id: crate:
     output.change_current_state(Some(wl_mode), Some(Transform::Normal), Some(Scale::Fractional(scale)), None);
     output.set_preferred(wl_mode);
     let planes = gpu.manager.device().planes(&crtc).ok();
+    let feedback = planes.as_ref().and_then(|p| {
+        crate::scanfb::build(gpu.render_node, gpu.node.dev_id(), &gpu.renderer.dmabuf_formats(), p)
+    });
     let drm = match gpu.manager.initialize_output::<_, DrmElement>(
         crtc,
         mode,
@@ -689,6 +703,7 @@ fn head_added(wm: &mut Wm, info: connector::Info, crtc: crtc::Handle, id: crate:
         stats_since: Instant::now(),
         off: false,
         ctm_blob: None,
+        feedback,
     });
     if vrr == Vrr::On {
         if let Some(h) = gpu.heads.last_mut() {
@@ -907,7 +922,7 @@ fn vblank(wm: &mut Wm, crtc: crtc::Handle, meta: Option<&DrmEventMetadata>) {
         let s = std::mem::take(&mut h.stats);
         eprintln!(
             "luneo-wm: stats {} frames={} max_gap_ms={:.1} late={} refresh_ms={:.2} vrr={} scanout={} composed={} \
-             render_avg_ms={:.2} render_max_ms={:.1}",
+             render_avg_ms={:.2} render_max_ms={:.1} fs_composed_why=format:{}/failed:{}/none:{}",
             output.name(),
             s.frames,
             s.max_gap.as_secs_f64() * 1000.0,
@@ -917,7 +932,10 @@ fn vblank(wm: &mut Wm, crtc: crtc::Handle, meta: Option<&DrmEventMetadata>) {
             s.scanout,
             s.composed,
             s.render_sum.as_secs_f64() * 1000.0 / s.rendered.max(1) as f64,
-            s.render_max.as_secs_f64() * 1000.0
+            s.render_max.as_secs_f64() * 1000.0,
+            s.why_format,
+            s.why_failed,
+            s.why_none
         );
         h.stats_since = now;
     }
@@ -985,6 +1003,10 @@ fn render_output(wm: &mut Wm, output: &Output) {
         elements(wm, renderer, output, is_active, fs_bg, true)
     };
     let fullscreen = is_active && wm.fullscreen_shown().is_some();
+    // The shown fullscreen window's surface: why it was composed goes into the stats.
+    let fs_id = fullscreen
+        .then(|| wm.fullscreen_shown().and_then(|w| WaylandFocus::wl_surface(&w.window).map(|s| Id::from_wayland_resource(&*s))))
+        .flatten();
     if crate::backend::debug() {
         eprintln!("luneo-wm: render {} +{} ms ({} elements)", output.name(), wm.start.elapsed().as_millis(), elements.len());
     }
@@ -995,10 +1017,32 @@ fn render_output(wm: &mut Wm, output: &Output) {
     }
     let flags = if no_scanout { FrameFlags::empty() } else { FrameFlags::DEFAULT };
     let mut scanout = false;
+    let mut why: Option<Option<RenderingReason>> = None;
     let res = h.drm.render_frame(renderer, &elements, CLEAR, flags).map(|r| {
         scanout = matches!(r.primary_element, PrimaryPlaneElement::Element(_));
+        if let Some(id) = &fs_id {
+            if let Some(RenderElementPresentationState::Rendering { reason }) =
+                r.states.element_render_state(id.clone()).map(|s| s.presentation_state)
+            {
+                why = Some(reason);
+            }
+        }
         (!r.is_empty).then(|| r.states.clone())
     });
+    match why {
+        Some(Some(RenderingReason::FormatUnsupported)) => h.stats.why_format += 1,
+        Some(Some(RenderingReason::ScanoutFailed)) => h.stats.why_failed += 1,
+        Some(None) => h.stats.why_none += 1,
+        None => {}
+    }
+    // The head lends its feedback while the windows hear it (they need `wm`).
+    let fb = if matches!(res, Ok(Some(_))) { h.feedback.take() } else { None };
+    if let (Ok(Some(states)), Some(fb)) = (&res, fb) {
+        crate::scanfb::send(wm, output, states, &fb);
+        if let Some(h) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()).and_then(|g| g.heads.iter_mut().find(|h| &h.output == output)) {
+            h.feedback = Some(fb);
+        }
+    }
     // What the frame drew answers its presentation feedback at the vblank (present.rs).
     let feedback = match &res {
         Ok(Some(states)) => Some(crate::present::take(wm, output, states)),

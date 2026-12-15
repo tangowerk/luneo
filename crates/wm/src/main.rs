@@ -36,6 +36,7 @@ mod places;
 mod privileged;
 mod proto;
 mod rules;
+mod scanfb;
 mod screens;
 mod session;
 mod split;
