@@ -121,6 +121,8 @@ pub struct Wm {
     pub homes_migrating: bool,
     /// Islands whose home was looked up by name already.
     pub homes_seen: std::collections::HashSet<u32>,
+    /// What luneod heard last of the islands' monitors (proto.rs `island_sig`).
+    pub island_sig: Vec<(u32, Option<usize>, String, usize, bool)>,
     pub camera: crate::camera::Camera,
     /// Island window size from luneod.
     pub size_override: Option<(i32, i32)>,
@@ -258,6 +260,7 @@ impl Wm {
             homes: crate::places::load_homes().unwrap_or_default(),
             homes_migrating: crate::places::load_homes().is_none(),
             homes_seen: Default::default(),
+            island_sig: Vec::new(),
             camera: crate::camera::Camera::new(),
             size_override: None,
             map: None,

@@ -2067,6 +2067,7 @@ mod tests {
         ("island.rule[].app", false, "an app id to match"),
         ("island.rule[].title", false, "a title part to match"),
         ("island.rule[].dir", false, "a folder, focused or home: where the window goes"),
+        ("island.rule[].monitor", false, "a connector or desc: selector: the monitor the island belongs to"),
         ("ai.chats", false, "a mode name; ai is sensitive in ai::mcp anyway"),
         ("ai.digest", false, "a mode name"),
         ("ai.language", false, "a language code"),

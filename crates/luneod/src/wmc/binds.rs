@@ -381,7 +381,10 @@ pub(super) fn run_bind(app: &mut App, id: u32, keyed: bool) {
                 return;
             }
             // A number past the last island makes a new one.
-            let name = st.islands.iter().find(|i| i.index == slot).map_or_else(|| format!("#new{slot}"), |i| i.name.clone());
+            // The active monitor's island of that number (SPEC 2026-12-15; before v15: world order).
+            let strips = st.islands.iter().any(|i| i.slot > 0);
+            let hit = |i: &&crate::wmc::Island| if strips { i.active && i.slot == slot } else { i.index == slot };
+            let name = st.islands.iter().find(hit).map_or_else(|| format!("#new{slot}"), |i| i.name.clone());
             wm.move_window(st.focus.0, name);
         }
     }

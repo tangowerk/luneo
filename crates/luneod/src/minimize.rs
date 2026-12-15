@@ -260,7 +260,7 @@ mod tests {
 
     fn wm(min: &[u32]) -> crate::wmc::State {
         let w = |id| Window { id, app_id: format!("app{id}"), island: 7, minimized: min.contains(&id), ..Default::default() };
-        let islands = vec![Island { id: 7, name: "luneo".into(), index: 1, layout: String::new() }];
+        let islands = vec![Island { id: 7, name: "luneo".into(), index: 1, ..Default::default() }];
         let mut st = crate::wmc::State::default();
         st.windows = vec![w(1), w(2), w(3)];
         st.islands = islands;

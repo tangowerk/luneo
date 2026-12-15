@@ -63,6 +63,17 @@ pub(super) fn palette_entries(app: &App) -> Vec<Entry> {
                 .hay("reset window size fenstergröße zurücksetzen größe standard grid dividers"),
         );
     }
+    // Every monitor has islands of its own (SPEC 2026-12-15): the focused island to another one.
+    let isl = st.windows.iter().find(|w| w.id == st.focus.0).map(|w| w.island).filter(|i| *i != 0).unwrap_or(st.focus.1);
+    if let Some(i) = st.islands.iter().find(|i| i.id == isl && i.slot > 0) {
+        for o in st.outputs.iter().filter(|o| o.enabled && (o.name != i.output || i.guest)) {
+            let what = if o.desc.is_empty() { o.name.clone() } else { format!("{} · {}", o.name, o.desc) };
+            v.push(
+                Entry::new(Kind::System, format!("isle:monitor:{}", o.name), format!("Move island to {}", o.name), format!("{}: onto {what}", shown(&i.name, i.index)), call("island.monitor", json!({ "island": i.id, "monitor": o.name })))
+                    .hay(format!("move island to monitor screen display insel bildschirm verschieben {}", o.name)),
+            );
+        }
+    }
     if let Some(i) = st.islands.iter().find(|i| i.id == st.focus.1) {
         v.push(
             Entry::new(Kind::System, "dir:island", "Change this island's folder …", format!("{}: bind it to another folder", shown(&i.name, i.index)), call("panel.show", json!({ "mode": "folder", "island": i.id })))

@@ -257,52 +257,72 @@ fn refresh_wm(app: &mut App) {
         Some(app.images.icon(name.as_deref().unwrap_or(&class.to_lowercase())))
     };
     let output = app.output.clone().unwrap_or_default();
-    let (ow, oh) = app.output_size(None).unwrap_or((16.0, 9.0));
-    let mut ws = Vec::new();
+    // Every monitor has islands of its own (SPEC 2026-12-15): one group per monitor, in the
+    // order their strips lie (top to bottom); luneo-wm before v15 has one group.
+    let group_of = |isl: &crate::wmc::Island| if isl.output.is_empty() { output.clone() } else { isl.output.clone() };
+    let mut outs: Vec<String> = Vec::new();
     for isl in &st.islands {
-        let mine: Vec<&crate::wmc::Window> = st.windows.iter().filter(|w| w.island == isl.id && !w.minimized).collect();
-        // The island's extent: its windows' rectangles.
-        let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
-        for w in &mine {
-            x0 = x0.min(w.place.0);
-            y0 = y0.min(w.place.1);
-            x1 = x1.max(w.place.0 + w.place.2);
-            y1 = y1.max(w.place.1 + w.place.3);
+        let o = group_of(isl);
+        if !outs.contains(&o) {
+            outs.push(o);
         }
-        let (bw, bh) = ((x1 - x0).max(1) as f32, (y1 - y0).max(1) as f32);
-        // Fit the island into the monitor's aspect, centred.
-        let s = (ow / bw).min(oh / bh);
-        let (ox, oy) = ((ow - bw * s) / 2.0 / ow, (oh - bh * s) / 2.0 / oh);
-        let mut wins: Vec<Win> = mine
-            .iter()
-            .map(|w| {
-                let addr = format!("0x{:x}", w.id);
-                let rect = [
-                    ox + (w.place.0 - x0) as f32 * s / ow,
-                    oy + (w.place.1 - y0) as f32 * s / oh,
-                    w.place.2 as f32 * s / ow,
-                    w.place.3 as f32 * s / oh,
-                ];
-                Win {
-                    ident: ov.idents.get(&addr).cloned().flatten(),
-                    snap: ov.snaps.get(&addr).copied(),
-                    address: addr,
-                    class: w.app_id.clone(),
-                    title: w.title.clone(),
-                    icon: icon(&w.app_id),
-                    rect,
-                    floating: false,
-                    focused: st.focus.0 == w.id,
-                    ws: isl.id.to_string(),
-                }
-            })
-            .collect();
-        wins.sort_by(|a, b| (a.rect[1], a.rect[0]).partial_cmp(&(b.rect[1], b.rect[0])).unwrap_or(std::cmp::Ordering::Equal));
-        let active = st.focus.1 == isl.id;
-        let label = crate::islandir::label(&isl.name);
-        ws.push(Ws { id: isl.id as i64, key: isl.index.to_string(), island: !label.is_empty(), label, active, focused: active, wins });
     }
-    let groups = if ws.is_empty() { Vec::new() } else { vec![Group { monitor: output, aspect: ow / oh.max(1.0), ws }] };
+    let cam_y = |o: &str| st.cameras.iter().find(|c| c.0 == o).map_or(i32::MAX, |c| c.2);
+    outs.sort_by_key(|o| cam_y(o));
+    let mut groups = Vec::new();
+    for out in outs {
+        let (ow, oh) = app.output_size(Some(&out)).or_else(|| app.output_size(None)).unwrap_or((16.0, 9.0));
+        let mut ws = Vec::new();
+        let mut mine_isl: Vec<&crate::wmc::Island> = st.islands.iter().filter(|i| group_of(i) == out).collect();
+        mine_isl.sort_by_key(|i| if i.slot > 0 { i.slot } else { i.index });
+        for isl in mine_isl {
+            let mine: Vec<&crate::wmc::Window> = st.windows.iter().filter(|w| w.island == isl.id && !w.minimized).collect();
+            // The island's extent: its windows' rectangles.
+            let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+            for w in &mine {
+                x0 = x0.min(w.place.0);
+                y0 = y0.min(w.place.1);
+                x1 = x1.max(w.place.0 + w.place.2);
+                y1 = y1.max(w.place.1 + w.place.3);
+            }
+            let (bw, bh) = ((x1 - x0).max(1) as f32, (y1 - y0).max(1) as f32);
+            // Fit the island into the monitor's aspect, centred.
+            let s = (ow / bw).min(oh / bh);
+            let (ox, oy) = ((ow - bw * s) / 2.0 / ow, (oh - bh * s) / 2.0 / oh);
+            let mut wins: Vec<Win> = mine
+                .iter()
+                .map(|w| {
+                    let addr = format!("0x{:x}", w.id);
+                    let rect = [
+                        ox + (w.place.0 - x0) as f32 * s / ow,
+                        oy + (w.place.1 - y0) as f32 * s / oh,
+                        w.place.2 as f32 * s / ow,
+                        w.place.3 as f32 * s / oh,
+                    ];
+                    Win {
+                        ident: ov.idents.get(&addr).cloned().flatten(),
+                        snap: ov.snaps.get(&addr).copied(),
+                        address: addr,
+                        class: w.app_id.clone(),
+                        title: w.title.clone(),
+                        icon: icon(&w.app_id),
+                        rect,
+                        floating: false,
+                        focused: st.focus.0 == w.id,
+                        ws: isl.id.to_string(),
+                    }
+                })
+                .collect();
+            wins.sort_by(|a, b| (a.rect[1], a.rect[0]).partial_cmp(&(b.rect[1], b.rect[0])).unwrap_or(std::cmp::Ordering::Equal));
+            let active = st.focus.1 == isl.id;
+            let label = crate::islandir::label(&isl.name);
+            let key = if isl.slot > 0 { isl.slot } else { isl.index };
+            ws.push(Ws { id: isl.id as i64, key: key.to_string(), island: !label.is_empty(), label, active, focused: active, wins });
+        }
+        if !ws.is_empty() {
+            groups.push(Group { monitor: out, aspect: ow / oh.max(1.0), ws });
+        }
+    }
     // Minimized windows: the side column, newest first (crate::minimize keeps the order).
     let min: Vec<Win> = app
         .ui

@@ -696,6 +696,15 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
                             crate::islepick::toggle(app, &cam.0, crate::palette::DirFor::Island(isl), rect);
                         }
                     }
+                    Hit::IsleMon(addr) => {
+                        let isl = app.core.wm.windows.iter().find(|w| w.id == id_of(&addr)).map(|w| w.island).unwrap_or(0);
+                        if isl != 0 {
+                            let c = luneo_proto::Call { name: "island.monitor".into(), params: serde_json::json!({ "island": isl, "monitor": "next" }) };
+                            if let Err(e) = crate::actions::run(app, c, false, false, true) {
+                                eprintln!("luneod: island.monitor: {}", e.message);
+                            }
+                        }
+                    }
                     Hit::IsleWin(addr) => {
                         let id = id_of(&addr);
                         if app.core.wm.windows.iter().any(|w| w.id == id) {

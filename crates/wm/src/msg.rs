@@ -32,6 +32,7 @@ const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
   watch                 print every event as a JSON line
   focus ID | close ID   focus / close a window
   move ID ISLAND        put a window on the island of that name
+  island-output ID OUTPUT  move an island to a monitor (ID 0: the focused one; connector or desc:…)
   go l|r|u|d|next|prev|N
   swap l|r|u|d          move the focused window one place
   map 0|1|2             close / open / toggle the map
@@ -97,6 +98,12 @@ struct Island {
     name: String,
     index: u32,
     layout: String,
+    /// v15: the output it lies on, its home, guest, slot and whether that is the active monitor.
+    output: String,
+    home: String,
+    guest: bool,
+    slot: u32,
+    active: bool,
 }
 
 #[derive(Default, Clone)]
@@ -170,7 +177,18 @@ impl State {
             .islands
             .iter()
             .map(|i| {
-                format!("{{\"id\":{},\"name\":{},\"index\":{},\"layout\":{}}}", i.id, esc(&i.name), i.index, esc(&i.layout))
+                format!(
+                    "{{\"id\":{},\"name\":{},\"index\":{},\"layout\":{},\"output\":{},\"home\":{},\"guest\":{},\"slot\":{},\"active\":{}}}",
+                    i.id,
+                    esc(&i.name),
+                    i.index,
+                    esc(&i.layout),
+                    esc(&i.output),
+                    esc(&i.home),
+                    i.guest,
+                    i.slot,
+                    i.active
+                )
             })
             .collect();
         let windows: Vec<String> = self
@@ -242,7 +260,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
         }
         if let wl_registry::Event::Global { name, interface, version } = event {
             match interface.as_str() {
-                "luneo_wm_v1" => st.wm = Some(registry.bind(name, version.min(13), qh, ())),
+                "luneo_wm_v1" => st.wm = Some(registry.bind(name, version.min(15), qh, ())),
                 "zwp_virtual_keyboard_manager_v1" => st.vkbd_mgr = Some(registry.bind(name, 1, qh, ())),
                 "wl_output" if version >= 4 => {
                     let o: wl_output::WlOutput = registry.bind(name, 4, qh, ());
@@ -338,6 +356,13 @@ impl Dispatch<LuneoWmV1, ()> for State {
             E::KeyboardRouted { keyboard, name, ok } => {
                 format!("{{\"event\":\"keyboard_routed\",\"keyboard\":{keyboard},\"name\":{},\"ok\":{}}}", esc(name), *ok != 0)
             }
+            E::IslandOutput { id, output, home, guest, slot, active } => format!(
+                "{{\"event\":\"island_output\",\"id\":{id},\"output\":{},\"home\":{},\"guest\":{},\"slot\":{slot},\"active\":{}}}",
+                esc(output),
+                esc(home),
+                *guest != 0,
+                *active != 0
+            ),
             E::Done => String::new(),
         };
         match event {
@@ -349,6 +374,11 @@ impl Dispatch<LuneoWmV1, ()> for State {
                 None => st.islands.push(Island { id, name, index, ..Default::default() }),
             },
             E::IslandRemoved { id } => st.islands.retain(|i| i.id != id),
+            E::IslandOutput { id, output, home, guest, slot, active } => {
+                if let Some(i) = st.islands.iter_mut().find(|i| i.id == id) {
+                    (i.output, i.home, i.guest, i.slot, i.active) = (output, home, guest != 0, slot, active != 0);
+                }
+            }
             E::Window { id, app_id, title, pid, island } => {
                 let w = match st.windows.iter_mut().find(|w| w.id == id) {
                     Some(w) => w,
@@ -593,6 +623,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         "focus" => wm.focus_window(num(a(1))?),
         "close" => wm.close_window(num(a(1))?),
         "move" => wm.move_window(num(a(1))?, a(2).ok_or("missing island")?.clone()),
+        "island-output" => wm.set_island_output(num(a(1))?, a(2).ok_or("missing output")?.clone()),
         "go" => wm.go(a(1).ok_or("missing target")?.clone()),
         "swap" => wm.swap(a(1).ok_or("missing direction")?.clone()),
         "map" => wm.map(num(a(1))?),

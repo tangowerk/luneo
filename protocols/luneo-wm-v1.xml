@@ -18,7 +18,7 @@
     built against an older version must keep working (proto.rs pins the opcodes).
   </description>
 
-  <interface name="luneo_wm_v1" version="14">
+  <interface name="luneo_wm_v1" version="15">
     <request name="destroy" type="destructor"/>
 
     <request name="focus_window">
@@ -450,6 +450,17 @@
       <arg name="window" type="uint"/>
     </request>
 
+    <request name="set_island_output" since="15">
+      <description summary="an island moves to another monitor (SPEC 2026-12-15)">
+        Every monitor has a strip of the world of its own; an island belongs to one monitor.
+        island 0: the focused window's island (else the active monitor's camera's). output: a
+        connector name or an [[output]] selector (desc:…) of a connected output. When the island
+        has the focus, the focus and the pointer go with it. Any client may send it.
+      </description>
+      <arg name="island" type="uint"/>
+      <arg name="output" type="string"/>
+    </request>
+
     <event name="island">
       <description summary="an island appeared, was renamed or moved in the world order"/>
       <arg name="id" type="uint"/>
@@ -643,6 +654,23 @@
       <arg name="keyboard" type="uint"/>
       <arg name="name" type="string"/>
       <arg name="ok" type="uint"/>
+    </event>
+
+    <event name="island_output" since="15">
+      <description summary="the monitor an island lies on (SPEC 2026-12-15)">
+        Sent with every island event to v15 clients. output: the connector of the monitor whose
+        strip the island lies on (its home's, or, while that monitor is gone, the one it is a
+        guest on); home: the monitor it belongs to (connector or desc:make model serial; equal
+        to the key of output unless guest is 1). slot: its place on that strip from the left,
+        from 1 (Super+1–9 count so on the active monitor). active: 1 when output is the monitor
+        keys and new windows act on.
+      </description>
+      <arg name="id" type="uint"/>
+      <arg name="output" type="string"/>
+      <arg name="home" type="string"/>
+      <arg name="guest" type="uint"/>
+      <arg name="slot" type="uint"/>
+      <arg name="active" type="uint"/>
     </event>
   </interface>
   <interface name="luneo_world_surface_v1" version="3">

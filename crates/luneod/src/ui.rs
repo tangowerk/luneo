@@ -630,7 +630,7 @@ pub fn feed_hit(app: &mut App, h: Hit) {
         Hit::SetupNav(_) | Hit::SetupRow(_) | Hit::SetupToggle(_) | Hit::SetupMenu(_) | Hit::SetupMon(_) | Hit::SetupField(_) => {}
         Hit::ChatRow(..) | Hit::ChatInput | Hit::ChatVoice | Hit::ChatSuggest | Hit::ChatMedia(_) | Hit::ChatMsg(_) | Hit::ChatAttach(_) => crate::chats::click(app, &h),
         Hit::ViewerClose | Hit::ViewerPrev | Hit::ViewerNext | Hit::ViewerPlay | Hit::ViewerSeek => crate::chatview::click(app, &h),
-        Hit::KeepYes | Hit::KeepRevert | Hit::PairYes | Hit::PairNo | Hit::IsleNote(..) | Hit::IsleNoteAdd(_) | Hit::IsleDir(_) | Hit::IsleWin(_) => {}
+        Hit::KeepYes | Hit::KeepRevert | Hit::PairYes | Hit::PairNo | Hit::IsleNote(..) | Hit::IsleNoteAdd(_) | Hit::IsleDir(_) | Hit::IsleMon(_) | Hit::IsleWin(_) => {}
     }
     card::refresh(app);
 }

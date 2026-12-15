@@ -187,6 +187,9 @@ pub struct Rule {
     /// "~/…" or "/…" (a folder: its island), "focused", "home", or any other name (an island of
     /// that name, no folder).
     pub dir: String,
+    /// The monitor that island belongs to (a connector like DP-2, or desc:make model serial):
+    /// it goes back there whenever it is elsewhere and that monitor is connected (SPEC 2026-12-15).
+    pub monitor: String,
 }
 
 impl Rule {
@@ -220,6 +223,16 @@ pub fn rule(rules: &[Rule], app_id: &str, title: &str) -> Option<Choice> {
         d if is_dir(d) => Choice::Dir(tilde(&root(&expand(d)))),
         d => Choice::Dir(d.to_string()),
     })
+}
+
+/// The island name a rule's dir means (None: focused, no fixed island).
+pub fn rule_island(r: &Rule) -> Option<String> {
+    match r.dir.trim() {
+        "focused" | "" => None,
+        "home" | "~" => Some(HOME.into()),
+        d if is_dir(d) => Some(tilde(&root(&expand(d)))),
+        d => Some(d.to_string()),
+    }
 }
 
 /// `[island]`: islands bound to folders.
@@ -295,9 +308,9 @@ mod tests {
     #[test]
     fn rules_pick_the_first_match() {
         let rules = vec![
-            Rule { app: "firefox".into(), title: String::new(), dir: "focused".into() },
-            Rule { app: String::new(), title: "Notes".into(), dir: "home".into() },
-            Rule { app: String::new(), title: String::new(), dir: "~/x".into() },
+            Rule { app: "firefox".into(), title: String::new(), dir: "focused".into(), ..Default::default() },
+            Rule { app: String::new(), title: "Notes".into(), dir: "home".into(), ..Default::default() },
+            Rule { app: String::new(), title: String::new(), dir: "~/x".into(), ..Default::default() },
         ];
         assert_eq!(rule(&rules, "firefox", "Notes"), Some(Choice::Focused));
         assert_eq!(rule(&rules, "kitty", "My Notes"), Some(Choice::Dir("~".into())));

@@ -304,7 +304,7 @@ mod tests {
 
     #[test]
     fn place_names() {
-        let isle = |id: u32, name: &str| crate::wmc::Island { id, name: name.into(), index: 0, layout: String::new() };
+        let isle = |id: u32, name: &str| crate::wmc::Island { id, name: name.into(), ..Default::default() };
         let isles = [isle(4, "games")];
         assert_eq!(place_name_in(&Place::Workspace(5), &isles), "5");
         assert_eq!(place_name_in(&Place::Island(4), &isles), "games");

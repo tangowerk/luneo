@@ -302,6 +302,13 @@ pub const ACTIONS: &[Def] = &[
         run: island_dir,
     },
     Def {
+        name: "island.monitor",
+        class: Class::Reversible,
+        summary: "Islands: move an island (default the focused window's; island = its id) to another monitor (monitor: a connector like DP-2, desc:make model serial, or next); every monitor has islands of its own, Super+1–9 count the focused monitor's",
+        schema: schema::<IslandMonitorParams>,
+        run: island_monitor,
+    },
+    Def {
         name: "island.rule",
         class: Class::Reversible,
         summary: "Islands: new windows of an app (app id, exactly) open on an island: dir = a folder (~/…), home, focused, or any other name (an island without a folder); no dir removes the app's rule ([[island.rule]] in luneo.toml)",
@@ -880,6 +887,7 @@ const GUEST_SAFE: &[&str] = &[
     "island.map",
     "island.go",
     "island.dir",
+    "island.monitor",
     "island.rule",
     "island.note",
     "island.unnote",
@@ -2551,6 +2559,15 @@ struct IslandDirParams {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct IslandMonitorParams {
+    /// The monitor: a connector (DP-2, eDP-1), desc:make model serial, or next (the next one).
+    monitor: String,
+    /// The island's id (desktop_state); default the focused window's island.
+    island: Option<u32>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct IslandRuleParams {
     /// The app id (Wayland) or class (X11), exactly as desktop_state shows it.
     app: String,
@@ -2733,6 +2750,43 @@ fn island_dir(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         effect: format!("{} → {to}", shown(&isl.name)),
         inverse: Some(call("island.dir", json!({ "dir": isl.name, "island": id }))),
         key: Some(format!("island.dir:{id}")),
+        state: Json::Null,
+    })
+}
+
+fn island_monitor(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: IslandMonitorParams = params(p)?;
+    let st = &app.core.wm;
+    if st.wm.as_ref().is_none_or(|w| wayland_client::Proxy::version(w) < 15) {
+        return Err(Error::new(code::UNAVAILABLE, "luneo-wm has no monitor strips (needs luneo_wm_v1 v15)"));
+    }
+    let focused = st.windows.iter().find(|w| w.id == st.focus.0).map(|w| w.island).filter(|i| *i != 0);
+    let id = p.island.or(focused).unwrap_or(st.focus.1);
+    let isl = st.islands.iter().find(|i| i.id == id).cloned().ok_or_else(|| failed(format!("no island {id}")))?;
+    let outs: Vec<&crate::wmout::Info> = st.outputs.iter().filter(|o| o.enabled).collect();
+    let target = if p.monitor == "next" {
+        let at = outs.iter().position(|o| o.name == isl.output);
+        let next = at.map_or(0, |i| (i + 1) % outs.len().max(1));
+        outs.get(next).map(|o| o.name.clone()).filter(|n| *n != isl.output)
+    } else {
+        let sel = p.monitor.as_str();
+        outs.iter()
+            .find(|o| o.name == sel || sel.strip_prefix("desc:").is_some_and(|d| !o.desc.is_empty() && o.desc.starts_with(d.trim())))
+            .map(|o| o.name.clone())
+    };
+    let to = target.ok_or_else(|| failed(format!("no other monitor {:?}", p.monitor)))?;
+    let shown = crate::islandir::label(&isl.name);
+    let shown = if shown.is_empty() { format!("island {}", isl.index) } else { shown };
+    if to == isl.output && !isl.guest {
+        return Ok(Outcome { effect: format!("{shown} is on {to} already"), inverse: None, key: None, state: Json::Null });
+    }
+    if !dry {
+        crate::wmc::set_island_output(app, id, &to);
+    }
+    Ok(Outcome {
+        effect: format!("{shown} → {to}"),
+        inverse: (!isl.output.is_empty()).then(|| call("island.monitor", json!({ "monitor": isl.output, "island": id }))),
+        key: Some(format!("island.monitor:{id}")),
         state: Json::Null,
     })
 }

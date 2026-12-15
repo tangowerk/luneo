@@ -47,19 +47,28 @@ fn pty_size(pid: i64) -> Option<(u16, u16, u16, u16)> {
     (r == 0 && ws.ws_col > 0).then_some((ws.ws_col, ws.ws_row, ws.ws_xpixel, ws.ws_ypixel))
 }
 
-/// The key of island `id`: its number in world order ("0" for the tenth), else the id.
+/// The key of island `id`: its place on its monitor's strip (Super+N on that monitor; luneo-wm
+/// before v15: its number), "0" for the tenth, else the id.
 pub fn key(app: &App, id: i64) -> String {
-    match app.core.wm.islands.iter().find(|i| i.id as i64 == id).map(|i| i.index) {
+    let n = app.core.wm.islands.iter().find(|i| i.id as i64 == id).map(|i| if i.slot > 0 { i.slot } else { i.index });
+    match n {
         Some(10) => "0".into(),
         Some(n) => n.to_string(),
         None => id.to_string(),
     }
 }
 
-/// The `window.move` target for island key `slot` (1–10): that island's id, else a new
-/// unnamed island.
+/// The `window.move` target for island key `slot` (1–10): that island of the active monitor
+/// (SPEC 2026-12-15), else a new unnamed island (on the active monitor).
 pub fn slot_target(app: &App, slot: i64) -> String {
-    match app.core.wm.islands.iter().find(|i| i.index as i64 == slot) {
+    let st = &app.core.wm;
+    let strips = st.islands.iter().any(|i| i.slot > 0);
+    let found = if strips {
+        st.islands.iter().find(|i| i.active && i.slot as i64 == slot)
+    } else {
+        st.islands.iter().find(|i| i.index as i64 == slot)
+    };
+    match found {
         Some(i) => i.id.to_string(),
         None => format!("#{slot}"),
     }

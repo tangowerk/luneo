@@ -56,6 +56,14 @@ pub struct Island {
     pub index: u32,
     /// islands or grid (luneo_wm_v1 v2).
     pub layout: String,
+    /// v15 (SPEC 2026-12-15): the output whose strip it lies on, the monitor it belongs to
+    /// (connector or desc:…), a guest there (its monitor is gone), its place on the strip from 1
+    /// (Super+1–9) and whether that is the active monitor. Older luneo-wm: empty, 0.
+    pub output: String,
+    pub home: String,
+    pub guest: bool,
+    pub slot: u32,
+    pub active: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -318,6 +326,44 @@ pub fn reset_window_size(app: &App, id: u32) -> bool {
     let Some(wm) = app.core.wm.wm.as_ref().filter(|w| w.version() >= 14) else { return false };
     wm.reset_window_size(id);
     true
+}
+
+/// Island `id` (0: the focused one) moves to monitor `output` (connector or desc:…; luneo_wm_v1
+/// v15, SPEC 2026-12-15). False when luneo-wm is older.
+pub fn set_island_output(app: &App, id: u32, output: &str) -> bool {
+    let Some(wm) = app.core.wm.wm.as_ref().filter(|w| w.version() >= 15) else { return false };
+    wm.set_island_output(id, output.to_string());
+    true
+}
+
+/// `[[island.rule]]` with a monitor (SPEC 2026-12-15): the rule's island goes back to that
+/// monitor whenever it lies elsewhere and the monitor is connected.
+fn pin_islands(app: &mut App) {
+    let st = &app.core.wm;
+    if st.wm.as_ref().is_none_or(|w| w.version() < 15) {
+        return;
+    }
+    let mut moves = Vec::new();
+    for r in app.core.config.island.rule.iter().filter(|r| !r.monitor.trim().is_empty()) {
+        let Some(name) = crate::islandir::rule_island(r) else { continue };
+        let Some(isl) = st.islands.iter().find(|i| i.name == name) else { continue };
+        let sel = r.monitor.trim();
+        let out = st.outputs.iter().filter(|o| o.enabled).find(|o| {
+            o.name == sel || sel.strip_prefix("desc:").is_some_and(|d| !o.desc.is_empty() && o.desc.starts_with(d.trim()))
+        });
+        if let Some(o) = out.filter(|o| o.name != isl.output || isl.guest) {
+            moves.push((isl.id, o.name.clone()));
+        }
+    }
+    for (id, out) in moves {
+        set_island_output(app, id, &out);
+    }
+}
+
+/// The output keys and new windows act on (the active monitor, SPEC 2026-12-15): an island's
+/// output marked active, else the active camera's.
+pub fn active_monitor(st: &State) -> Option<String> {
+    st.islands.iter().find(|i| i.active && !i.output.is_empty()).map(|i| i.output.clone()).or_else(|| Some(st.camera.0.clone()).filter(|o| !o.is_empty()))
 }
 
 /// Tells luneo-wm which process is the locker luneod started (0: none): only that one may lock.
@@ -661,6 +707,11 @@ impl Dispatch2<Wm, App> for GlobalData {
             st.batch_events += 1;
         }
         match event {
+            ev::Event::IslandOutput { id, output, home, guest, slot, active } => {
+                if let Some(i) = st.islands.iter_mut().find(|i| i.id == id) {
+                    (i.output, i.home, i.guest, i.slot, i.active) = (output, home, guest != 0, slot, active != 0);
+                }
+            }
             ev::Event::Island { id, name, index } => match st.islands.iter_mut().find(|i| i.id == id) {
                 Some(i) => {
                     let old = std::mem::replace(&mut i.name, name.clone());
@@ -669,7 +720,7 @@ impl Dispatch2<Wm, App> for GlobalData {
                         crate::islecanvas::island_renamed(app, id, &old, &name);
                     }
                 }
-                None => st.islands.push(Island { id, name, index, layout: String::new() }),
+                None => st.islands.push(Island { id, name, index, ..Default::default() }),
             },
             ev::Event::IslandRemoved { id } => st.islands.retain(|i| i.id != id),
             ev::Event::Window { id, app_id, title, pid, island } => {
@@ -753,6 +804,7 @@ impl Dispatch2<Wm, App> for GlobalData {
                 }
                 st.islands.sort_by_key(|i| i.index);
                 rename_old_islands(st);
+                pin_islands(app);
                 if crate::card::is_open(app) {
                     crate::overview::refresh(app);
                     crate::card::refresh(app);
@@ -942,7 +994,7 @@ mod tests {
 
     #[test]
     fn island_names() {
-        let st = State { islands: vec![Island { id: 7, name: "games".into(), index: 1, layout: String::new() }], ..Default::default() };
+        let st = State { islands: vec![Island { id: 7, name: "games".into(), index: 1, ..Default::default() }], ..Default::default() };
         assert_eq!(island_name(&st, "7"), "games");
         assert_eq!(island_name(&st, "games"), "games");
         assert_eq!(island_name(&st, "9"), "9", "an unknown id is a new island's name");

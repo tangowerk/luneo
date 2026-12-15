@@ -85,7 +85,7 @@ impl Proto {
         D: GlobalDispatch<LuneoWmV1, ()> + Dispatch<LuneoWmV1, ()> + 'static,
     {
         // Open to every client for now (tests use luneo-wm msg); limited to luneod with W5.
-        Proto { global: dh.create_global::<D, LuneoWmV1, ()>(14, ()), clients: Vec::new(), scheduled: false }
+        Proto { global: dh.create_global::<D, LuneoWmV1, ()>(15, ()), clients: Vec::new(), scheduled: false }
     }
 }
 
@@ -158,7 +158,30 @@ fn send_islands(wm: &Wm, res: &LuneoWmV1) {
         if res.version() >= 2 {
             res.island_layout(isl.id, if isl.grid { "grid" } else { "islands" }.into());
         }
+        if res.version() >= 15 {
+            let screen = crate::screens::screen_of_island(wm, isl.id);
+            let output = screen.map(|s| wm.screens[s].output.name()).unwrap_or_default();
+            let active = screen.is_some_and(|s| crate::screens::key_of(&wm.screens[s].output) == wm.active_key);
+            let slot = wm.isles.strip_of(isl.id).and_then(|k| wm.isles.row(k).iter().position(|id| *id == isl.id));
+            let guest = wm.isles.is_guest(isl) as u32;
+            res.island_output(isl.id, output, isl.home.clone(), guest, slot.map_or(0, |s| s as u32 + 1), active as u32);
+        }
     }
+}
+
+/// What island_output says of every island: its strip, home, slot and whether that strip is the
+/// active monitor's.
+fn island_sig(wm: &Wm) -> Vec<(u32, Option<usize>, String, usize, bool)> {
+    let active = wm.isles.strip_index(&wm.active_key);
+    wm.isles
+        .islands
+        .iter()
+        .map(|i| {
+            let k = wm.isles.strip_of(i.id);
+            let slot = k.and_then(|k| wm.isles.row(k).iter().position(|id| *id == i.id)).unwrap_or(0);
+            (i.id, k, i.home.clone(), slot, k.is_some() && k == active)
+        })
+        .collect()
 }
 
 fn send_window(wm: &Wm, res: &LuneoWmV1, id: u32) {
@@ -240,7 +263,11 @@ fn flush(wm: &mut Wm) {
     let closed = std::mem::take(&mut wm.closed);
     let removed = std::mem::take(&mut wm.removed_islands);
     // Islands renumber whenever one comes or goes: send them all.
-    let islands = std::mem::take(&mut wm.islands_dirty) || !removed.is_empty() || !windows.is_empty();
+    // Monitors (SPEC 2026-12-15): an island's monitor, slot or the active monitor changed.
+    let sig = island_sig(wm);
+    let moved = sig != wm.island_sig;
+    wm.island_sig = sig;
+    let islands = std::mem::take(&mut wm.islands_dirty) || !removed.is_empty() || !windows.is_empty() || moved;
     let focus = std::mem::take(&mut wm.focus_dirty);
     let camera = std::mem::take(&mut wm.camera_dirty) && !wm.camera.flying();
     let outs = std::mem::take(&mut wm.outputs.dirty);
@@ -501,6 +528,19 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                 let id = if window == 0 { wm.focused.unwrap_or(0) } else { window };
                 wm.reset_window_size(id);
             }
+            // v15 (SPEC 2026-12-15): any client (as move_window).
+            R::SetIslandOutput { island, output } => {
+                let id = if island == 0 {
+                    wm.focused.and_then(|f| wm.isles.island_of(f)).map(|i| i.id).or(wm.island_now).unwrap_or(0)
+                } else {
+                    island
+                };
+                let key = wm.screens.iter().find(|s| crate::screens::output_named(&s.output, &output)).map(|s| crate::screens::key_of(&s.output));
+                match key {
+                    Some(key) if wm.isles.island(id).is_some() => crate::screens::island_to(wm, id, &key),
+                    _ => eprintln!("luneo-wm: set_island_output {island} {output:?}: no such island or output"),
+                }
+            }
             R::ShowTestSeats { on } => {
                 if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {
                     c.show_seats = on != 0;
@@ -617,6 +657,7 @@ mod tests {
             (w::REQ_ROUTE_VIRTUAL_KEYBOARD_OPCODE, 32),
             (w::REQ_SHOW_TEST_SEATS_OPCODE, 33),
             (w::REQ_RESET_WINDOW_SIZE_OPCODE, 34),
+            (w::REQ_SET_ISLAND_OUTPUT_OPCODE, 35),
         ];
         let evt = [
             (w::EVT_ISLAND_OPCODE, 0),
@@ -642,6 +683,7 @@ mod tests {
             (w::EVT_CLAIM_DONE_OPCODE, 20),
             (w::EVT_TEST_SEAT_OPCODE, 21),
             (w::EVT_KEYBOARD_ROUTED_OPCODE, 22),
+            (w::EVT_ISLAND_OUTPUT_OPCODE, 23),
         ];
         for (i, (got, want)) in req.iter().chain(evt.iter()).enumerate() {
             assert_eq!(*got, *want, "message {i}: opcode moved");

@@ -112,6 +112,8 @@ pub struct Scene {
     pub notes: Vec<Note>,
     pub list: Option<List>,
     pub links: Vec<crate::islelinks::Link>,
+    /// Another monitor to move the island to (SPEC 2026-12-15): the ISLAND section's second button.
+    pub monitors: bool,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -432,7 +434,9 @@ pub fn scene(app: &mut App, clients: &[crate::wintypes::Client], ws: i64, pos: &
     let name = crate::islandir::label(&dir);
     let addrs: Vec<&str> = wins.iter().map(|w| w.addr.as_str()).collect();
     let links = crate::islelinks::among(app, clients, &addrs);
-    Scene { name, key, git, wins, notes: n.notes, list: n.list, links }
+    let st = &app.core.wm;
+    let monitors = st.islands.iter().any(|i| i.slot > 0) && st.outputs.iter().filter(|o| o.enabled).count() > 1;
+    Scene { name, key, git, wins, notes: n.notes, list: n.list, links, monitors }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -581,6 +585,15 @@ pub fn draw_column(c: &mut Canvas, t: &crate::theme::Theme, sc: &Scene, w: &Win,
         // The Notes section's rows are notes of their own: only its heading adds one.
         let hit_h = if matches!(sec, Sec::Notes) { head + 12.0 * s } else { *h };
         hits.push(x0, y, cw, hit_h, hit);
+        // The island to the next monitor: a second button left of Folder, its own hit.
+        if matches!(sec, Sec::Island) && sc.monitors {
+            let mb = "Monitor ›";
+            let mw = c.measure(mb, small) + 18.0 * s;
+            let mx = bx - 8.0 * s - mw;
+            c.border(mx, hy - 12.0 * s, mw, 24.0 * s, 6.0 * s, 1.0, Rgba(255, 255, 255, 30));
+            c.text(mx + 9.0 * s, hy, mb, small, t.faint);
+            hits.push(mx - 4.0 * s, hy - 16.0 * s, mw + 8.0 * s, 32.0 * s, Hit::IsleMon(w.addr.clone()));
+        }
         let cy = y + head + 14.0 * s;
         match sec {
             Sec::Island => {
