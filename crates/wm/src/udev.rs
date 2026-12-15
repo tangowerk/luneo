@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
-use smithay::backend::drm::compositor::FrameFlags;
+use smithay::backend::drm::compositor::{FrameFlags, PrimaryPlaneElement};
 use smithay::backend::drm::exporter::gbm::GbmFramebufferExporter;
 use smithay::backend::drm::output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements};
 use smithay::backend::drm::{DrmDevice, DrmDeviceFd, DrmEvent, DrmEventMetadata, DrmEventTime, DrmNode, VrrSupport};
@@ -240,6 +240,14 @@ struct FrameStats {
     frames: u64,
     max_gap: Duration,
     late: u64,
+    /// Queued frames whose primary plane shows a client buffer (direct scanout, nothing composed).
+    scanout: u64,
+    /// Queued frames luneo-wm composed into its swapchain.
+    composed: u64,
+    /// Time spent building and submitting frames (CPU wall time; blocking on the GPU shows here).
+    render_sum: Duration,
+    render_max: Duration,
+    rendered: u64,
 }
 
 struct Gpu {
@@ -898,13 +906,18 @@ fn vblank(wm: &mut Wm, crtc: crtc::Handle, meta: Option<&DrmEventMetadata>) {
     if stats_log() && h.stats_since.elapsed() >= Duration::from_secs(10) {
         let s = std::mem::take(&mut h.stats);
         eprintln!(
-            "luneo-wm: stats {} frames={} max_gap_ms={:.1} late={} refresh_ms={:.2} vrr={}",
+            "luneo-wm: stats {} frames={} max_gap_ms={:.1} late={} refresh_ms={:.2} vrr={} scanout={} composed={} \
+             render_avg_ms={:.2} render_max_ms={:.1}",
             output.name(),
             s.frames,
             s.max_gap.as_secs_f64() * 1000.0,
             s.late,
             h.refresh.as_secs_f64() * 1000.0,
-            h.vrr_on
+            h.vrr_on,
+            s.scanout,
+            s.composed,
+            s.render_sum.as_secs_f64() * 1000.0 / s.rendered.max(1) as f64,
+            s.render_max.as_secs_f64() * 1000.0
         );
         h.stats_since = now;
     }
@@ -961,6 +974,7 @@ fn render_output(wm: &mut Wm, output: &Output) {
         wm.camera_frame();
     }
     let locked = wm.lock.locked;
+    let started = Instant::now();
     let elements = if locked {
         // Only the lock surface (or black) and the pointer.
         let scale = output.current_scale().fractional_scale();
@@ -980,7 +994,11 @@ fn render_output(wm: &mut Wm, output: &Output) {
         h.vrr_on = h.drm.with_compositor(|c| c.use_vrr(fullscreen)).is_ok() && fullscreen;
     }
     let flags = if no_scanout { FrameFlags::empty() } else { FrameFlags::DEFAULT };
-    let res = h.drm.render_frame(renderer, &elements, CLEAR, flags).map(|r| (!r.is_empty).then(|| r.states.clone()));
+    let mut scanout = false;
+    let res = h.drm.render_frame(renderer, &elements, CLEAR, flags).map(|r| {
+        scanout = matches!(r.primary_element, PrimaryPlaneElement::Element(_));
+        (!r.is_empty).then(|| r.states.clone())
+    });
     // What the frame drew answers its presentation feedback at the vblank (present.rs).
     let feedback = match &res {
         Ok(Some(states)) => Some(crate::present::take(wm, output, states)),
@@ -1004,6 +1022,17 @@ fn render_output(wm: &mut Wm, output: &Output) {
     };
     let queued = outcome == Frame::Queued;
     h.queued = queued;
+    let took = started.elapsed();
+    h.stats.render_sum += took;
+    h.stats.render_max = h.stats.render_max.max(took);
+    h.stats.rendered += 1;
+    if queued {
+        if scanout {
+            h.stats.scanout += 1;
+        } else {
+            h.stats.composed += 1;
+        }
+    }
     if !queued {
         // No vblank follows: the next frame isn't back to back (stats).
         h.chained = false;
