@@ -69,6 +69,14 @@ pub const BUILTIN_BINDS: &[BuiltinBind] = &[
     b(SUPER_ALT, sym(&[RIGHT]), "SUPER + ALT + Right", "screen-right", "Focus the output on the right"),
     b(SUPER_ALT | MOD_SHIFT, sym(&[LEFT]), "SUPER + ALT + SHIFT + Left", "send-screen-left", "Send the window to the output on the left"),
     b(SUPER_ALT | MOD_SHIFT, sym(&[RIGHT]), "SUPER + ALT + SHIFT + Right", "send-screen-right", "Send the window to the output on the right"),
+    b(SUPER_ALT, sym(&[UP]), "SUPER + ALT + Up", "screen-up", "Focus the output above"),
+    b(SUPER_ALT, sym(&[DOWN]), "SUPER + ALT + Down", "screen-down", "Focus the output below"),
+    b(SUPER_ALT | MOD_SHIFT, sym(&[UP]), "SUPER + ALT + SHIFT + Up", "send-screen-up", "Send the window to the output above"),
+    b(SUPER_ALT | MOD_SHIFT, sym(&[DOWN]), "SUPER + ALT + SHIFT + Down", "send-screen-down", "Send the window to the output below"),
+    b(SUPER_ALT | MOD_CTRL, sym(&[LEFT]), "SUPER + CTRL + ALT + Left", "island-screen-left", "Move the island to the output on the left"),
+    b(SUPER_ALT | MOD_CTRL, sym(&[RIGHT]), "SUPER + CTRL + ALT + Right", "island-screen-right", "Move the island to the output on the right"),
+    b(SUPER_ALT | MOD_CTRL, sym(&[UP]), "SUPER + CTRL + ALT + Up", "island-screen-up", "Move the island to the output above"),
+    b(SUPER_ALT | MOD_CTRL, sym(&[DOWN]), "SUPER + CTRL + ALT + Down", "island-screen-down", "Move the island to the output below"),
     BuiltinBind {
         test_bed: true,
         ..b(MOD_SUPER | MOD_CTRL | MOD_ALT, sym(&[0x6f]), "SUPER + CTRL + ALT + O", "split-toggle", "Unplug or plug in LUNEO-2 (test bed)")
@@ -139,9 +147,9 @@ mod tests {
         assert_eq!(builtin_bind(MOD_SUPER | MOD_SHIFT, ISO_LEFT_TAB, 23, false).map(|b| b.action), Some("go-prev"));
         assert_eq!(builtin_bind(MOD_SUPER, 0xfe52, KEY_GRAVE_XKB, false).map(|b| b.action), Some("map"));
         assert_eq!(builtin_bind(MOD_SUPER, 0x60, 0, false), None, "luneo-wm goes by the key, not the keysym");
-        // Exact modifiers; Super+Alt+Up is nobody's.
+        // Exact modifiers: Super+Ctrl+Left is nobody's, Super+Alt+Up focuses the monitor above.
         assert_eq!(builtin_bind(MOD_SUPER | MOD_CTRL, LEFT, 0, false), None);
-        assert_eq!(builtin_bind(MOD_SUPER | MOD_ALT, UP, 0, false), None);
+        assert_eq!(builtin_bind(MOD_SUPER | MOD_ALT, UP, 0, false).map(|b| b.action), Some("screen-up"));
         // The test bed's key only in the test bed.
         let o = |t| builtin_bind(MOD_SUPER | MOD_CTRL | MOD_ALT, 0x6f, 0, t).map(|b| b.action);
         assert_eq!((o(false), o(true)), (None, Some("split-toggle")));

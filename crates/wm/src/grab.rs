@@ -119,7 +119,7 @@ fn start_from(wm: &mut Wm, id: u32, kind: Kind, edges: Option<(i32, i32)>, clien
     let Some(start) = wm.space.element_geometry(&window) else { return false };
     let ptr = pointer_world(wm);
     let edges = edges.unwrap_or_else(|| corner(start, ptr));
-    let own = wm.isles.sizing().of(id);
+    let own = wm.isles.size_of(id);
     let split = wm.isles.island_of(id).filter(|i| i.grid).map(|i| i.split_now().1);
     let start_screen = wm.pointer_screen;
     wm.drag = Some(WinDrag { win: id, kind, start_ptr: ptr, start_screen, start, edges, island, own, split, client });
@@ -243,7 +243,8 @@ fn resize_island(
             let max = (cap(max.w, lim.0), cap(max.h, lim.1));
             let r = resized(Rectangle::new((0, 0).into(), own.into()), edges, (2.0 * d.0, 2.0 * d.1), min, max);
             let size = (r.size.w, r.size.h);
-            if size == wm.isles.dims {
+            let base = wm.isles.island_of(id).map_or(wm.isles.dims, |i| wm.isles.dims_of(i.id));
+            if size == base {
                 wm.isles.sizes.remove(&id);
             } else {
                 wm.isles.sizes.insert(id, size);
@@ -352,7 +353,7 @@ pub fn end(wm: &mut Wm) {
                 Some(g) => (g.loc.x as f64 + g.size.w as f64 / 2.0, g.loc.y as f64 + g.size.h as f64 / 2.0),
                 None => {
                     let geo = wm.space.element_geometry(&window).unwrap_or(d.start);
-                    let (w, h) = wm.isles.dims;
+                    let (w, h) = wm.isles.island_of(id).map_or(wm.isles.dims, |i| wm.isles.dims_of(i.id));
                     let pitch = ((w + crate::isles::GAP + crate::isles::INFO) as f64 + crate::isles::SPACE_X, h as f64 + crate::isles::SPACE_Y);
                     let way = ((geo.loc.x - d.start.loc.x) as f64, (geo.loc.y - d.start.loc.y) as f64);
                     let (sx, sy) = (snap(way.0, pitch.0), snap(way.1, pitch.1));

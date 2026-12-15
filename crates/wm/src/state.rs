@@ -112,6 +112,15 @@ pub struct Wm {
     pub isles: crate::isles::Isles,
     /// The island the camera is on.
     pub island_now: Option<u32>,
+    /// The monitor keys and new windows act on (SPEC 2026-12-15): the focused window's, or the
+    /// one clicked or switched to last (`screens::key_of`).
+    pub active_key: String,
+    /// Island homes by island name (places.rs `wm-homes.tsv`).
+    pub homes: std::collections::HashMap<String, String>,
+    /// No homes file yet: named islands of the first minutes go to the largest monitor.
+    pub homes_migrating: bool,
+    /// Islands whose home was looked up by name already.
+    pub homes_seen: std::collections::HashSet<u32>,
     pub camera: crate::camera::Camera,
     /// Island window size from luneod.
     pub size_override: Option<(i32, i32)>,
@@ -245,6 +254,10 @@ impl Wm {
             focused: None,
             isles: Default::default(),
             island_now: None,
+            active_key: String::new(),
+            homes: crate::places::load_homes().unwrap_or_default(),
+            homes_migrating: crate::places::load_homes().is_none(),
+            homes_seen: Default::default(),
             camera: crate::camera::Camera::new(),
             size_override: None,
             map: None,

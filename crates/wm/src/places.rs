@@ -43,6 +43,44 @@ pub fn save(places: &HashMap<String, (f64, f64)>) {
     }
 }
 
+/// Island homes (SPEC 2026-12-15): the monitor each named island belongs to, by island name, in
+/// `$XDG_STATE_HOME/luneo/wm-homes.tsv` (name, monitor key; one per line). None: no file yet
+/// (the first session with monitor strips).
+fn homes_path() -> Option<PathBuf> {
+    path().map(|p| p.with_file_name("wm-homes.tsv"))
+}
+
+pub fn parse_homes(text: &str) -> HashMap<String, String> {
+    text.lines()
+        .filter_map(|l| {
+            let (name, key) = l.split_once('\t')?;
+            (!name.is_empty() && !key.is_empty()).then(|| (name.to_string(), key.to_string()))
+        })
+        .collect()
+}
+
+pub fn load_homes() -> Option<HashMap<String, String>> {
+    homes_path().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| parse_homes(&t))
+}
+
+pub fn save_homes(homes: &HashMap<String, String>) {
+    let Some(p) = homes_path() else { return };
+    let mut names: Vec<&String> = homes.keys().collect();
+    names.sort();
+    let text: String = names
+        .into_iter()
+        .filter(|n| !n.contains(['\t', '\n']) && !homes[*n].contains(['\t', '\n']))
+        .map(|n| format!("{n}\t{}\n", homes[n]))
+        .collect();
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = p.with_extension("tsv.tmp");
+    if std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &p)).is_err() {
+        eprintln!("luneo-wm: cannot write {}", p.display());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -50,5 +88,12 @@ mod tests {
         let m = super::parse("luneo\t100\t-20\nbad line\n\t1\t2\nx\t3\t4\n");
         assert_eq!(m.len(), 2);
         assert_eq!(m["luneo"], (100.0, -20.0));
+    }
+
+    #[test]
+    fn homes_round_trip() {
+        let m = super::parse_homes("~/projects/luneo\tdesc:Maker Model 123\nbad\n\tx\n");
+        assert_eq!(m.len(), 1);
+        assert_eq!(m["~/projects/luneo"], "desc:Maker Model 123");
     }
 }

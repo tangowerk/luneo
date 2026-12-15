@@ -88,12 +88,101 @@ impl Wm {
         layer_map_for_output(output).non_exclusive_zone()
     }
 
-    /// Size of island windows: luneod's choice, else the default, never wider than the work area
-    /// with the column beside it.
-    pub fn dims(&self) -> (i32, i32) {
-        let (lw, lh) = self.size_limit();
+    /// Size of island windows in work area `z`: luneod's choice, else the default, never wider
+    /// than the work area with the column beside it.
+    fn dims_in(&self, z: Rectangle<i32, Logical>) -> (i32, i32) {
+        let (lw, lh) = limit_in(z);
         let (w, h) = self.size_override.unwrap_or(DEFAULT_SIZE);
         (w.min(lw).max(200), h.min(lh).max(150))
+    }
+
+    /// An island got its name: one with a home from an earlier session goes there, and the
+    /// focus with it.
+    pub fn island_named(&mut self, id: u32) {
+        let before = self.isles.island(id).map(|i| i.home.clone());
+        self.relayout();
+        let after = self.isles.island(id).map(|i| i.home.clone());
+        if before == after {
+            return;
+        }
+        let Some(f) = self.focused.filter(|f| self.isles.island_of(*f).is_some_and(|i| i.id == id)) else { return };
+        crate::screens::follow_focus(self, f);
+        self.island_now = Some(id);
+        if let Some(v) = self.focus_view() {
+            self.fly(v, camera::FLY);
+        }
+    }
+
+    /// Every monitor's strip, in desk order (top to bottom, then left to right), and the one
+    /// islands of a gone monitor lie on as guests: the largest monitor's (SPEC 2026-12-15).
+    pub fn strips(&self) -> (Vec<crate::isles::Strip>, usize) {
+        let (rects, _) = crate::screens::layout(self);
+        let mut v: Vec<((i32, i32), i64, crate::isles::Strip)> = self
+            .screens
+            .iter()
+            .zip(rects)
+            .map(|(s, r)| {
+                let mut z = layer_map_for_output(&s.output).non_exclusive_zone();
+                if z.size.w <= 0 || z.size.h <= 0 {
+                    let (w, h) = crate::screens::size_of(&s.output);
+                    z = Rectangle::new((0, 0).into(), (w.max(1), h.max(1)).into());
+                }
+                let strip = crate::isles::Strip {
+                    key: crate::screens::key_of(&s.output),
+                    dims: self.dims_in(z),
+                    view: (z.size.w, z.size.h),
+                    // A neighbour never shows beside a window at an edge.
+                    sea: (z.size.w as f64 * 0.6).round(),
+                    y: 0.0,
+                };
+                ((r.loc.y, r.loc.x), z.size.w as i64 * z.size.h as i64, strip)
+            })
+            .collect();
+        v.sort_by_key(|(at, _, _)| *at);
+        let fallback = v.iter().enumerate().max_by_key(|(i, (_, area, _))| (*area, -(*i as i64))).map_or(0, |(i, _)| i);
+        (v.into_iter().map(|(_, _, s)| s).collect(), fallback)
+    }
+
+    /// Homes of named islands (SPEC 2026-12-15): an island that gets a name known from an earlier
+    /// session goes to that monitor; every named island's home is kept in `wm-homes.tsv`. Without
+    /// that file yet (the first session), named islands of the first two minutes go to the
+    /// largest monitor (KC: all of today's islands onto DP-2).
+    fn sync_homes(&mut self, largest: &str) {
+        let migrating = self.homes_migrating && self.start.elapsed() < std::time::Duration::from_secs(120);
+        let mut dirty = false;
+        let ids: Vec<u32> = self.isles.islands.iter().map(|i| i.id).collect();
+        for id in ids {
+            let Some(isl) = self.isles.island(id) else { continue };
+            if isl.home.is_empty() {
+                self.isles.set_home(id, largest);
+            }
+            let Some(isl) = self.isles.island(id) else { continue };
+            if isl.name.starts_with('#') {
+                continue;
+            }
+            let name = isl.name.clone();
+            if self.homes_seen.insert(id) {
+                match self.homes.get(&name).cloned() {
+                    Some(key) => {
+                        self.isles.set_home(id, &key);
+                    }
+                    None if migrating => {
+                        self.isles.set_home(id, largest);
+                    }
+                    None => {}
+                }
+            }
+            let Some(home) = self.isles.island(id).map(|i| i.home.clone()) else { continue };
+            if self.homes.get(&name) != Some(&home) {
+                self.homes.insert(name, home);
+                dirty = true;
+            }
+        }
+        self.homes_seen.retain(|id| self.isles.island(*id).is_some());
+        if dirty || (self.homes_migrating && !self.homes.is_empty()) {
+            self.homes_migrating = self.homes_migrating && migrating;
+            crate::places::save_homes(&self.homes);
+        }
     }
 
     /// The largest island window on the smallest output: the work area with the column beside it.
@@ -126,11 +215,6 @@ impl Wm {
         }
     }
 
-    /// Stretch of sea between two islands: a neighbour never shows beside a window at an edge.
-    pub fn sea(&self) -> f64 {
-        self.sizing_zone().size.w as f64 * 0.6
-    }
-
     /// The work area island windows are sized for: the smallest output's (W5: one size on every
     /// output, so a window fits wherever a camera shows it).
     fn sizing_zone(&self) -> Rectangle<i32, Logical> {
@@ -147,10 +231,14 @@ impl Wm {
         if self.output.is_none() {
             return;
         }
-        let dims = self.dims();
-        let sea = self.sea();
-        let z = self.zone();
-        let view = (z.size.w, z.size.h);
+        let (strips, fallback) = self.strips();
+        if self.active_key.is_empty() || !strips.iter().any(|s| s.key == self.active_key) {
+            self.active_key = self.output.as_ref().map(crate::screens::key_of).unwrap_or_default();
+        }
+        self.isles.fallback = fallback;
+        self.isles.home_now = self.active_key.clone();
+        let largest = strips.get(fallback).map(|s| s.key.clone()).unwrap_or_default();
+        self.sync_homes(&largest);
         // An island whose name has a place from an earlier session goes there.
         for isl in &mut self.isles.islands {
             if isl.place.is_none() {
@@ -160,7 +248,7 @@ impl Wm {
         let look = &self.conf.cur.look;
         self.isles.gaps = crate::isles::Gaps { inner: look.gap as f64, outer: look.gap_out as f64 };
         self.isles.limit = self.own_limit();
-        self.isles.layout(dims, view, sea);
+        self.isles.layout_strips(strips);
         // Maximized means a grid tile: a window that floats or left the grid loses it.
         for i in 0..self.wins.len() {
             let w = &self.wins[i];
@@ -224,7 +312,15 @@ impl Wm {
         }
         // Floating windows stay above the islands (a focused fullscreen window above them).
         self.restack();
-        crate::screens::refit_parked(self);
+        // The active camera's island left its strip (another monitor's now, or closed).
+        // (Not while the map is open: an island dragged onto another strip leaves it open.)
+        if let Some(v) = crate::screens::refit_parked(self).filter(|_| self.map.is_none()) {
+            self.fly(v, camera::FLY);
+            // The focused window went with its island: its monitor takes the focus.
+            if let Some(f) = self.focused.filter(|f| self.isles.island_of(*f).is_some()) {
+                crate::screens::follow_focus(self, f);
+            }
+        }
         // Resizing an island window: the camera stays on it at once (the corner follows the
         // pointer), no hop per pointer motion.
         if crate::grab::island_resize(self) {
@@ -794,24 +890,28 @@ impl Wm {
             self.focus_id(order[next].1);
             return;
         }
-        let n = self.isles.islands.len();
+        // Islands of the active monitor only (SPEC 2026-12-15), in the order they lie on its strip.
+        crate::screens::to_active(self);
+        let strip = crate::screens::active_screen_strip(self);
+        let row = match strip {
+            Some(k) => self.isles.row(k),
+            None => self.isles.in_row(),
+        };
+        let n = row.len();
         if n == 0 {
             return;
         }
-        let cur = self.island_now.and_then(|i| self.isles.index_of(i));
+        let cur = self.island_now.and_then(|i| row.iter().position(|r| *r == i));
         let idx = match target {
             "next" => cur.map_or(0, |c| (c + 1) % n),
             "prev" => cur.map_or(n - 1, |c| (c + n - 1) % n),
-            // Super+1–9: the n-th island of the row, left to right as they lie in the world (W8);
-            // another output showing it takes the focus (screens::follow_focus).
+            // Super+1–9: the n-th island of the strip, left to right.
             t => match t.parse::<usize>() {
-                Ok(k) if (1..=n).contains(&k) => match self.isles.in_row().get(k - 1).and_then(|id| self.isles.index_of(*id)) {
-                    Some(i) => i,
-                    None => return,
-                },
+                Ok(k) if (1..=n).contains(&k) => k - 1,
                 _ => return,
             },
         };
+        let Some(idx) = self.isles.index_of(row[idx]) else { return };
         let Some(front) = self.isles.islands[idx].front() else { return };
         self.focus_id(front);
     }
@@ -897,10 +997,17 @@ impl Wm {
         let shown = Some(())
             .filter(|_| crate::rules::output_applies(&fx, !floating))
             .and_then(|_| crate::screens::show_output(self, fx.output.as_deref().unwrap_or_default()));
-        // A camera on an empty place (a monitor that shows no island yet): a new window gets an
-        // island there instead of joining the focused window's on the other monitor.
-        let spot = crate::screens::active_spot(self).filter(|_| parent.is_none());
-        let anchor = if fx.output.is_some() || fx.island.is_some() || spot.is_some() { parent } else { parent.or(self.focused) };
+        // New windows open on the active monitor (the focused window's, or the one clicked or
+        // switched to last); on an empty strip they get an island there.
+        if shown.is_none() && parent.is_none() {
+            crate::screens::to_active(self);
+        }
+        let empty = self.island_now.is_none_or(|i| self.isles.island(i).is_none()) && parent.is_none();
+        let focused_here = self.focused.filter(|f| {
+            let strip = |id: u32| self.isles.island_of(id).and_then(|i| self.isles.strip_of(i.id));
+            strip(*f).is_none() || strip(*f) == self.island_now.and_then(|i| self.isles.strip_of(i))
+        });
+        let anchor = if fx.output.is_some() || fx.island.is_some() || empty { parent } else { parent.or(focused_here) };
         let float_at = if floating {
             // Centred over the window it belongs to (or the middle of the screen).
             let size = if fixed { min } else { toplevel.current_state().size.unwrap_or_default() };
@@ -942,9 +1049,6 @@ impl Wm {
                     self.islands_dirty = true;
                     self.isles.create("")
                 });
-            if spot.is_some() && self.isles.island(island).is_some_and(|i| i.cells.is_empty() && i.floats.is_empty()) {
-                crate::screens::spot_taken(self, island);
-            }
             self.isles.add(island, id);
             if island_float {
                 // Above its island where the camera looks, at its own (or the rule's) size.

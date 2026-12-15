@@ -376,6 +376,7 @@ fn run(wm: &mut Wm, action: Option<Action>) {
         Some(Action::MapToggle) => crate::map::request(wm, 2),
         Some(Action::Screen(d)) => crate::screens::focus_dir(wm, d),
         Some(Action::SendScreen(d)) => crate::screens::send_dir(wm, d),
+        Some(Action::IslandScreen(d)) => crate::screens::island_dir(wm, d),
         Some(Action::Vt(n)) => crate::udev::change_vt(wm, n),
         Some(Action::SplitToggle) => crate::split::toggle(wm),
         Some(Action::Map(sym)) => crate::map::key(wm, sym),
@@ -409,10 +410,18 @@ fn action_of(name: &str) -> Option<Action> {
         "grid" => Action::Grid,
         "map" => Action::MapToggle,
         "split-toggle" => Action::SplitToggle,
-        "screen-left" => Action::Screen(-1),
-        "screen-right" => Action::Screen(1),
-        "send-screen-left" => Action::SendScreen(-1),
-        "send-screen-right" => Action::SendScreen(1),
+        "screen-left" => Action::Screen((-1, 0)),
+        "screen-right" => Action::Screen((1, 0)),
+        "screen-up" => Action::Screen((0, -1)),
+        "screen-down" => Action::Screen((0, 1)),
+        "send-screen-left" => Action::SendScreen((-1, 0)),
+        "send-screen-right" => Action::SendScreen((1, 0)),
+        "send-screen-up" => Action::SendScreen((0, -1)),
+        "send-screen-down" => Action::SendScreen((0, 1)),
+        "island-screen-left" => Action::IslandScreen((-1, 0)),
+        "island-screen-right" => Action::IslandScreen((1, 0)),
+        "island-screen-up" => Action::IslandScreen((0, -1)),
+        "island-screen-down" => Action::IslandScreen((0, 1)),
         "go-next" => Action::Go("next"),
         "go-prev" => Action::Go("prev"),
         _ => {
@@ -537,6 +546,8 @@ pub fn pointer_button(wm: &mut Wm, button: u32, state: ButtonState, time: u32) {
                 return;
             }
         }
+        // A click makes the monitor under the pointer the active one (SPEC 2026-12-15).
+        crate::screens::clicked(wm);
         click_focus(wm, pointer.current_location(), serial);
         // The click may have raised another window under the pointer, or the pointer's focus
         // was held on a confined surface: the press goes to what is under it now (same window
@@ -587,8 +598,9 @@ enum Action {
     Swap(&'static str),
     MapToggle,
     Map(u32),
-    Screen(i32),
-    SendScreen(i32),
+    Screen((i32, i32)),
+    SendScreen((i32, i32)),
+    IslandScreen((i32, i32)),
     Vt(i32),
     SplitToggle,
     Bind(usize, u32),
@@ -650,8 +662,10 @@ mod tests {
         assert_eq!(action_of("go-7"), Some(Action::GoN(7)));
         assert_eq!(action_of("go-0"), None);
         // As before the list: Super+Alt+arrows, Super+Shift+Tab (base and shifted keysym), the map by keycode.
-        assert_eq!(builtin(MOD_SUPER | MOD_ALT, keysyms::KEY_Right, 0), Some(Action::Screen(1)));
-        assert_eq!(builtin(MOD_SUPER | MOD_ALT | MOD_SHIFT, keysyms::KEY_Left, 0), Some(Action::SendScreen(-1)));
+        assert_eq!(builtin(MOD_SUPER | MOD_ALT, keysyms::KEY_Right, 0), Some(Action::Screen((1, 0))));
+        assert_eq!(builtin(MOD_SUPER | MOD_ALT | MOD_SHIFT, keysyms::KEY_Left, 0), Some(Action::SendScreen((-1, 0))));
+        assert_eq!(builtin(MOD_SUPER | MOD_ALT, keysyms::KEY_Down, 0), Some(Action::Screen((0, 1))));
+        assert_eq!(builtin(MOD_SUPER | MOD_ALT | MOD_CTRL, keysyms::KEY_Up, 0), Some(Action::IslandScreen((0, -1))));
         assert_eq!(builtin(MOD_SUPER | MOD_SHIFT, keysyms::KEY_ISO_Left_Tab, 0), Some(Action::Go("prev")));
         assert_eq!(builtin(MOD_SUPER, keysyms::KEY_G, 0), Some(Action::Grid));
         assert_eq!(builtin(MOD_SUPER, keysyms::KEY_dead_circumflex, 49), Some(Action::MapToggle));

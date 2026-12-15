@@ -70,6 +70,8 @@ pub fn request(wm: &mut Wm, state: u32) {
     if open {
         // A window carried with the pointer lands where it is (the map takes the release).
         crate::grab::end(wm);
+        // The map opens on the active monitor (SPEC 2026-12-15).
+        crate::screens::to_active(wm);
         let selected = wm.island_now.and_then(|i| wm.isles.index_of(i)).unwrap_or(0);
         wm.map = Some(MapState { selected, drag: None, card_ids: Default::default() });
         // Pointer focus leaves the windows: they are pictures now.
@@ -97,8 +99,21 @@ pub fn land(wm: &mut Wm, win: Option<u32>) {
     // The zoom must be 1 before focus_view answers; the flight starts from the map's view.
     let from = wm.camera.view;
     wm.camera.set(View { zoom: 1.0, ..from });
+    let before = wm.active_screen();
     if let Some(t) = target {
         wm.focus_id(t);
+        // Focused already (its island was dragged to another strip): its monitor still takes over.
+        crate::screens::follow_focus(wm, t);
+    }
+    // The window lies on another monitor's strip: that monitor shows it, the map's monitor rests
+    // on an island of its own strip again.
+    if wm.active_screen() != before {
+        let _ = crate::screens::refit_parked(wm);
+        if let Some(v) = wm.focus_view() {
+            wm.fly(v, camera::FLY);
+        }
+        wm.schedule_redraw();
+        return;
     }
     let to = wm.focus_view().unwrap_or(View { zoom: 1.0, ..from });
     wm.camera.set(from);
@@ -151,16 +166,14 @@ pub fn pointer(wm: &mut Wm, screen: Point<f64, Logical>) {
     if (screen - d.start).x.hypot((screen - d.start).y) > CLICK {
         d.moved = true;
     }
-    let (win, island, moved) = (d.win, d.island, d.moved);
+    let (win, island, moved, grab) = (d.win, d.island, d.moved, d.grab);
     if win.is_none() && moved {
         match island {
-            // The island follows the pointer.
+            // The island follows the pointer (onto another monitor's strip too).
             Some(i) => {
-                let mid = wm.isles.island(i).and_then(|isl| isl.bounds(wm.isles.sizing())).map(|b| b.center());
-                if let Some((x, y)) = mid {
-                    wm.isles.place(i, (x + delta.x / zoom, y + delta.y / zoom));
-                    wm.relayout();
-                }
+                let p = to_world(wm, screen) + grab;
+                wm.isles.place(i, (p.x, p.y));
+                wm.relayout();
             }
             // Panning moves the camera with the pointer.
             None => {
@@ -182,9 +195,16 @@ pub fn button(wm: &mut Wm, button: u32, state: ButtonState) {
             let p = to_world(wm, screen);
             let win = window_at(wm, p);
             let island = if win.is_none() { card_at(wm, p) } else { None };
-            let grab = win
-                .and_then(|w| wm.isles.rect(w))
-                .map_or(Point::default(), |r| Point::from((r.x - p.x, r.y - p.y)));
+            // Window: its top-left from the pointer; island: its middle from the pointer.
+            let grab = match (win, island) {
+                (Some(w), _) => wm.isles.rect(w).map_or(Point::default(), |r| Point::from((r.x - p.x, r.y - p.y))),
+                (None, Some(i)) => wm
+                    .isles
+                    .island(i)
+                    .and_then(|isl| isl.bounds(wm.isles.sizing()))
+                    .map_or(Point::default(), |b| Point::from((b.center().0 - p.x, b.center().1 - p.y))),
+                _ => Point::default(),
+            };
             if let Some(m) = wm.map.as_mut() {
                 m.drag = Some(Drag { win, island, start: screen, last: screen, moved: false, grab });
             }
@@ -233,7 +253,7 @@ fn island_placed(wm: &mut Wm, island: u32) {
 /// A window let go on the map: the nearest cell of the island under it, or a new island.
 fn drop_window(wm: &mut Wm, win: u32, grab: Point<f64, Logical>) {
     let p = to_world(wm, wm.pointer_screen);
-    let (w, h) = wm.isles.sizing().of(win);
+    let (w, h) = wm.isles.size_of(win);
     // The window's middle where it was let go.
     let mid = (p.x + grab.x + w as f64 / 2.0, p.y + grab.y + h as f64 / 2.0);
     let old = wm.isles.island_of(win).map(|i| i.id);

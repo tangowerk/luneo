@@ -372,6 +372,8 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                     if let Some(i) = wm.isles.islands.iter_mut().find(|i| i.id == island) {
                         i.name = name;
                         wm.islands_dirty = true;
+                        // Its name may have a monitor from an earlier session (SPEC 2026-12-15).
+                        wm.island_named(island);
                         changed(wm);
                     }
                 }

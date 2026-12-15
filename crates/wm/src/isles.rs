@@ -12,6 +12,11 @@
 //! place relative to the island and goes back to the cell it left).
 //!
 //! B-160: a window on cells may have a size of its own and a grid its own dividers (islesize.rs).
+//!
+//! Monitors (SPEC 2026-12-15): every monitor has a strip of the world of its own, the strips one
+//! below the other in the order the monitors stand on the desk. An island belongs to one monitor
+//! (`home`) and lies in its strip, sized for that monitor's work area. An island whose monitor
+//! is gone is a guest at the end of the fallback strip and goes home when its monitor comes back.
 
 use std::collections::HashMap;
 
@@ -135,6 +140,25 @@ pub struct Island {
     pub hidden: Vec<Hidden>,
     /// A grid's own dividers (B-160); None: equal tiles.
     pub split: Option<Split>,
+    /// The monitor the island belongs to (`Strip::key`).
+    pub home: String,
+    /// Size of its windows (its strip's) at the last layout.
+    pub dims: (i32, i32),
+}
+
+/// A monitor's strip of the world, as the last layout made it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Strip {
+    /// The monitor: `desc:make model serial`, else its connector.
+    pub key: String,
+    /// Size of island windows on it.
+    pub dims: (i32, i32),
+    /// Its work area (a grid island fills it).
+    pub view: (i32, i32),
+    /// Sea between two of its islands.
+    pub sea: f64,
+    /// The world y its row of islands has its middles on (set by the layout).
+    pub y: f64,
 }
 
 #[derive(Debug, Default)]
@@ -153,6 +177,12 @@ pub struct Isles {
     pub sizes: HashMap<u32, (i32, i32)>,
     /// The largest own size a window keeps on a cell (0: no limit): the largest output's work area with the column.
     pub limit: (i32, i32),
+    /// The monitors' strips, top to bottom (desk order).
+    pub strips: Vec<Strip>,
+    /// The strip islands of a monitor that is gone lie on (as guests).
+    pub fallback: usize,
+    /// The monitor a new island belongs to (the active one).
+    pub home_now: String,
 }
 
 /// Gaps of a grid island: between two tiles and between a tile and the edge of the view
@@ -221,6 +251,11 @@ fn free_near(used: &[(i32, i32)], (c0, r0): (i32, i32), dims: (i32, i32)) -> (i3
 }
 
 impl Island {
+    /// The sizing with this island's window size (its strip's).
+    fn sz<'a>(&self, sz: Sizing<'a>) -> Sizing<'a> {
+        if self.dims.0 > 0 && self.dims.1 > 0 { Sizing { base: self.dims, ..sz } } else { sz }
+    }
+
     fn used(&self) -> Vec<(i32, i32)> {
         self.cells.iter().map(|c| (c.c, c.r)).collect()
     }
@@ -292,6 +327,7 @@ impl Island {
             return Some(Rect { x: t.x + self.origin.0, y: t.y + self.origin.1, ..t });
         }
         self.cell(win)?;
+        let sz = self.sz(sz);
         let c = islesize::centres(&self.all_cells(), sz);
         let (x, y) = self.placed(win, c[&win], sz.base);
         let (w, h) = sz.of(win);
@@ -329,6 +365,7 @@ impl Island {
 
     /// Everything the island covers (windows and their columns), relative to its origin.
     fn local_bounds(&self, sz: Sizing) -> Option<Rect> {
+        let sz = self.sz(sz);
         let (w, h) = (sz.base.0 as f64, sz.base.1 as f64);
         let group = w + (GAP + INFO) as f64;
         if self.grid && !self.cells.is_empty() {
@@ -375,6 +412,52 @@ impl Isles {
         Sizing { base: self.dims, own: &self.sizes, limit: self.limit }
     }
 
+    /// A window's size on its cell (its own, else its island's).
+    pub fn size_of(&self, win: u32) -> (i32, i32) {
+        let sz = self.sizing();
+        self.island_of(win).map_or(sz, |i| i.sz(sz)).of(win)
+    }
+
+    /// The size island windows have on the island's strip.
+    pub fn dims_of(&self, id: u32) -> (i32, i32) {
+        self.island(id).map(|i| i.dims).filter(|d| d.0 > 0).unwrap_or(self.dims)
+    }
+
+    /// The strip an island lies on: its monitor's, else (a guest) the fallback.
+    pub fn strip_of_island(&self, isl: &Island) -> Option<usize> {
+        if self.strips.is_empty() {
+            return None;
+        }
+        Some(self.strips.iter().position(|s| s.key == isl.home).unwrap_or(self.fallback.min(self.strips.len() - 1)))
+    }
+
+    /// The strip of island `id`.
+    pub fn strip_of(&self, id: u32) -> Option<usize> {
+        self.strip_of_island(self.island(id)?)
+    }
+
+    /// The strip of a monitor.
+    pub fn strip_index(&self, key: &str) -> Option<usize> {
+        self.strips.iter().position(|s| s.key == key)
+    }
+
+    /// Whether the island lies on another monitor's strip (its own is gone).
+    pub fn is_guest(&self, isl: &Island) -> bool {
+        !self.strips.is_empty() && !self.strips.iter().any(|s| s.key == isl.home)
+    }
+
+    /// The island moves to another monitor (it keeps no place from its old strip). Returns
+    /// whether it changed.
+    pub fn set_home(&mut self, id: u32, key: &str) -> bool {
+        let Some(i) = self.island_mut(id) else { return false };
+        if i.home == key {
+            return false;
+        }
+        i.home = key.to_string();
+        i.place = None;
+        true
+    }
+
     pub fn island(&self, id: u32) -> Option<&Island> {
         self.islands.iter().find(|i| i.id == id)
     }
@@ -392,11 +475,15 @@ impl Isles {
         self.islands.iter().find(|i| i.cell(win).is_some() || i.float(win).is_some() || i.hidden(win).is_some())
     }
 
-    /// A new island at the east end of the world. An empty name becomes `#<id>`.
+    /// A new island at the east end of the active monitor's strip (`home_now`). An empty name
+    /// becomes `#<id>`.
     pub fn create(&mut self, name: &str) -> u32 {
         self.next_id += 1;
         let id = self.next_id;
         let name = if name.is_empty() { format!("#{id}") } else { name.to_string() };
+        let home = self.home_now.clone();
+        let strip = self.strips.iter().find(|s| s.key == home);
+        let (view, dims) = strip.map_or((self.view, self.dims), |s| (s.view, s.dims));
         self.islands.push(Island {
             id,
             name,
@@ -405,11 +492,13 @@ impl Isles {
             origin: (0.0, 0.0),
             place: None,
             grid: false,
-            view: self.view,
+            view,
             gaps: self.gaps,
             floats: Vec::new(),
             hidden: Vec::new(),
             split: None,
+            home,
+            dims,
         });
         id
     }
@@ -427,7 +516,7 @@ impl Isles {
         self.remove(win);
         self.seq += 1;
         let rank = self.seq;
-        let dims = self.dims;
+        let dims = self.dims_of(island);
         let Some(isl) = self.island_mut(island) else { return };
         // A minimized window's cell stays its own (A-10): a new window takes another.
         let mut used = isl.used();
@@ -462,13 +551,31 @@ impl Isles {
         }
     }
 
-    /// Lays the islands out: those the user placed where they were put, the others side by side
-    /// in a row, `sea` apart, their middles on y = 0, around the placed ones.
+    /// Lays the islands out on one strip (tests, a single monitor without a name).
+    #[cfg(test)]
     pub fn layout(&mut self, dims: (i32, i32), view: (i32, i32), sea: f64) {
-        self.dims = dims;
-        self.view = view;
+        let key = self.strips.first().map(|s| s.key.clone()).unwrap_or_default();
+        self.layout_strips(vec![Strip { key, dims, view, sea, y: 0.0 }]);
+    }
+
+    /// Lays the islands out, each monitor's on its strip: those the user placed where they were
+    /// put, the others side by side in a row, the strip's sea apart, around the placed ones;
+    /// guests (their monitor is gone) after the strip's own islands. The first strip has its
+    /// middles on y = 0, each further one lies below, a screen height of sea apart.
+    pub fn layout_strips(&mut self, mut strips: Vec<Strip>) {
+        if strips.is_empty() {
+            return;
+        }
+        self.fallback = self.fallback.min(strips.len() - 1);
+        let fb = self.fallback;
+        self.dims = strips[fb].dims;
+        self.view = strips[fb].view;
+        let keys: Vec<String> = strips.iter().map(|s| s.key.clone()).collect();
+        let strip_of = |isl: &Island| keys.iter().position(|k| *k == isl.home).unwrap_or(fb);
         for isl in &mut self.islands {
-            isl.view = view;
+            let k = strip_of(isl);
+            isl.view = strips[k].view;
+            isl.dims = strips[k].dims;
             isl.gaps = self.gaps;
             // Dividers made for another grid (a window more or less): equal tiles again.
             if isl.split.is_some() {
@@ -479,43 +586,88 @@ impl Isles {
                 }
             }
         }
-        let sz = Sizing { base: dims, own: &self.sizes, limit: self.limit };
-        let mut taken: Vec<Rect> = Vec::new();
-        for isl in &mut self.islands {
-            let (Some(p), Some(b)) = (isl.place, isl.local_bounds(sz)) else { continue };
-            isl.origin = ((p.0 - b.x - b.w / 2.0).round(), (p.1 - b.y - b.h / 2.0).round());
-            taken.push(Rect { x: p.0 - b.w / 2.0, y: p.1 - b.h / 2.0, w: b.w, h: b.h });
-        }
-        let mut cursor = 0.0;
-        for isl in &mut self.islands {
-            if isl.place.is_some() {
-                continue;
-            }
-            let Some(b) = isl.local_bounds(sz) else {
-                isl.origin = (cursor, 0.0);
-                continue;
-            };
-            // Past every placed island it would touch.
-            loop {
-                let r = Rect { x: cursor, y: -b.h / 2.0, w: b.w, h: b.h };
-                let hit = taken.iter().find(|t| {
-                    r.x < t.x + t.w + sea && t.x < r.x + r.w + sea && r.y < t.y + t.h + sea && t.y < r.y + r.h + sea
-                });
-                match hit {
-                    Some(t) => cursor = t.x + t.w + sea,
-                    None => break,
+        let sz = Sizing { base: self.dims, own: &self.sizes, limit: self.limit };
+        // A camera at a strip's edge never sees the next strip.
+        let apart = strips.iter().map(|s| s.view.1 as f64).fold(0.0, f64::max);
+        let mut top = 0.0;
+        for k in 0..strips.len() {
+            let sea = strips[k].sea;
+            let key = &keys[k];
+            let native = |isl: &Island| isl.home == *key;
+            let mut idx: Vec<usize> = (0..self.islands.len()).filter(|&i| native(&self.islands[i])).collect();
+            idx.extend((0..self.islands.len()).filter(|&i| !native(&self.islands[i]) && strip_of(&self.islands[i]) == k));
+            let mut taken: Vec<Rect> = Vec::new();
+            for &i in &idx {
+                let isl = &mut self.islands[i];
+                if !native(isl) {
+                    continue;
                 }
+                let (Some(p), Some(b)) = (isl.place, isl.local_bounds(sz)) else { continue };
+                isl.origin = ((p.0 - b.x - b.w / 2.0).round(), (p.1 - b.y - b.h / 2.0).round());
+                taken.push(Rect { x: p.0 - b.w / 2.0, y: p.1 - b.h / 2.0, w: b.w, h: b.h });
             }
-            isl.origin = ((cursor - b.x).round(), (-(b.y + b.h / 2.0)).round());
-            taken.push(Rect { x: cursor, y: -b.h / 2.0, w: b.w, h: b.h });
-            cursor += b.w + sea;
+            let mut cursor = 0.0;
+            for &i in &idx {
+                let isl = &mut self.islands[i];
+                if native(isl) && isl.place.is_some() {
+                    continue;
+                }
+                let Some(b) = isl.local_bounds(sz) else {
+                    isl.origin = (cursor, 0.0);
+                    continue;
+                };
+                // Past every placed island it would touch.
+                loop {
+                    let r = Rect { x: cursor, y: -b.h / 2.0, w: b.w, h: b.h };
+                    let hit = taken.iter().find(|t| {
+                        r.x < t.x + t.w + sea && t.x < r.x + r.w + sea && r.y < t.y + t.h + sea && t.y < r.y + r.h + sea
+                    });
+                    match hit {
+                        Some(t) => cursor = t.x + t.w + sea,
+                        None => break,
+                    }
+                }
+                isl.origin = ((cursor - b.x).round(), (-(b.y + b.h / 2.0)).round());
+                taken.push(Rect { x: cursor, y: -b.h / 2.0, w: b.w, h: b.h });
+                cursor += b.w + sea;
+            }
+            // The strip's extent around its middle line, at least a screen high.
+            let half = strips[k].view.1 as f64 / 2.0;
+            let (y_min, y_max) = taken.iter().fold((-half, half), |(a, b), t| (a.min(t.y), b.max(t.y + t.h)));
+            let y0 = if k == 0 { 0.0 } else { (top - y_min).round() };
+            for &i in &idx {
+                self.islands[i].origin.1 += y0;
+            }
+            strips[k].y = y0;
+            top = y0 + y_max + apart;
         }
+        self.strips = strips;
     }
 
-    /// Puts an island's middle at a world point (dragged on the map).
+    /// Puts an island's middle at a world point (dragged on the map): dropped on another
+    /// monitor's strip it belongs to that monitor now.
     pub fn place(&mut self, id: u32, at: (f64, f64)) {
+        let near = self
+            .strips
+            .iter()
+            .enumerate()
+            .min_by(|a, b| (a.1.y - at.1).abs().total_cmp(&(b.1.y - at.1).abs()))
+            .map(|(k, s)| (k, s.key.clone(), s.y));
+        let (y0, key, half) = match near {
+            Some((k, key, y)) => (y, Some(key), self.strips[k].view.1 as f64 / 2.0),
+            None => (0.0, None, f64::INFINITY),
+        };
+        if let Some(key) = key {
+            // A guest dropped on the strip it is a guest on stays the other monitor's.
+            let guest_here = self.island(id).is_some_and(|i| self.is_guest(i) && self.strip_index(&key) == self.strip_of(id));
+            if !guest_here {
+                self.set_home(id, &key);
+            }
+        }
+        // Within its strip's band: a strip never grows towards the next one, so the strips stay
+        // where they are while an island is dragged across.
         if let Some(i) = self.island_mut(id) {
-            i.place = Some(at);
+            i.place = Some((at.0, (at.1 - y0).clamp(-half, half)));
         }
     }
 
@@ -593,7 +745,7 @@ impl Isles {
     /// Puts a window down at world point (x, y) on an island: the nearest cell there. On its own
     /// island it trades places with a window in that cell; from elsewhere it takes a free cell.
     pub fn drop_at(&mut self, win: u32, island: u32, (x, y): (f64, f64)) {
-        let dims = self.dims;
+        let dims = self.dims_of(island);
         let same = self.island_of(win).map(|i| i.id) == Some(island);
         if same && self.island(island).is_some_and(|i| i.grid) {
             // On a grid: trade places with the window whose tile holds the point.
@@ -672,7 +824,8 @@ impl Isles {
     /// A floating window back onto a cell: the one it left when that is free, else the nearest
     /// free one.
     pub fn unfloat(&mut self, win: u32) {
-        let dims = self.dims;
+        let Some(id) = self.island_of(win).map(|i| i.id) else { return };
+        let dims = self.dims_of(id);
         let Some(isl) = self.islands.iter_mut().find(|i| i.float(win).is_some()) else { return };
         let f = isl.floats.remove(isl.floats.iter().position(|f| f.win == win).expect("float"));
         let used = isl.used();
@@ -711,7 +864,8 @@ impl Isles {
     /// A minimized window back: on the cell it left when that is free (else the nearest free
     /// one), or floating where it floated.
     pub fn unhide(&mut self, win: u32) {
-        let dims = self.dims;
+        let Some(id) = self.island_of(win).map(|i| i.id) else { return };
+        let dims = self.dims_of(id);
         let Some(isl) = self.islands.iter_mut().find(|i| i.hidden(win).is_some()) else { return };
         let h = isl.hidden.remove(isl.hidden.iter().position(|h| h.win == win).expect("hidden"));
         if let Some(at) = h.float_at {
@@ -778,12 +932,20 @@ impl Isles {
         self.sizes.remove(&win).is_some()
     }
 
-    /// Island ids left to right as they lie in the world (Super+1–9 counts them so).
+    /// Island ids strip by strip, left to right as they lie in the world.
     pub fn in_row(&self) -> Vec<u32> {
-        let mut v: Vec<(f64, u32)> =
-            self.islands.iter().map(|i| (i.bounds(self.sizing()).map_or(i.origin.0, |b| b.x), i.id)).collect();
-        v.sort_by(|a, b| a.0.total_cmp(&b.0));
-        v.into_iter().map(|(_, id)| id).collect()
+        let mut v: Vec<(usize, f64, u32)> = self
+            .islands
+            .iter()
+            .map(|i| (self.strip_of_island(i).unwrap_or(0), i.bounds(self.sizing()).map_or(i.origin.0, |b| b.x), i.id))
+            .collect();
+        v.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        v.into_iter().map(|(_, _, id)| id).collect()
+    }
+
+    /// The islands of one strip, left to right (Super+1–9 counts them so).
+    pub fn row(&self, strip: usize) -> Vec<u32> {
+        self.in_row().into_iter().filter(|id| self.strip_of(*id) == Some(strip)).collect()
     }
 
     /// The world's extent.
@@ -1208,5 +1370,77 @@ mod tests {
         s.resize_tile(1, &start, (1, 1), (200.0, 50.0), (160.0, 100.0));
         assert!(s.reset_size(2));
         assert_eq!(s.rect(1), Some(r1));
+    }
+
+    fn two_strips(s: &mut Isles) {
+        s.layout_strips(vec![
+            Strip { key: "big".into(), dims: (1100, 1300), view: (3440, 1400), sea: 2000.0, y: 0.0 },
+            Strip { key: "lap".into(), dims: (800, 700), view: (1280, 780), sea: 700.0, y: 0.0 },
+        ]);
+    }
+
+    #[test]
+    fn every_monitor_has_its_strip() {
+        let mut s = Isles::default();
+        s.home_now = "big".into();
+        let a = s.create("a");
+        s.add(a, 1);
+        s.home_now = "lap".into();
+        let b = s.create("b");
+        s.add(b, 2);
+        let c = s.create("c");
+        s.add(c, 3);
+        two_strips(&mut s);
+        assert_eq!(s.rect(1).map(|r| (r.w, r.h)), Some((1100.0, 1300.0)));
+        assert_eq!(s.rect(2).map(|r| (r.w, r.h)), Some((800.0, 700.0)));
+        let (ba, bb) = (s.island(a).unwrap().bounds(s.sizing()).unwrap(), s.island(b).unwrap().bounds(s.sizing()).unwrap());
+        // The laptop's strip lies below, more than a screen height apart.
+        assert!(bb.y > ba.y + ba.h + 1400.0, "{ba:?} {bb:?}");
+        assert_eq!(s.row(0), vec![a]);
+        assert_eq!(s.row(1), vec![b, c]);
+        assert_eq!(s.strip_of(c), Some(1));
+        assert!((s.strips[1].y - bb.center().1).abs() < 1.0);
+    }
+
+    #[test]
+    fn a_gone_monitors_islands_are_guests_and_go_home() {
+        let mut s = Isles::default();
+        s.home_now = "big".into();
+        let a = s.create("a");
+        s.add(a, 1);
+        s.home_now = "lap".into();
+        let b = s.create("b");
+        s.add(b, 2);
+        two_strips(&mut s);
+        // The big monitor unplugged: a is a guest on the laptop, after b, at the laptop's size.
+        s.fallback = 0;
+        s.layout_strips(vec![Strip { key: "lap".into(), dims: (800, 700), view: (1280, 780), sea: 700.0, y: 0.0 }]);
+        assert_eq!(s.row(0), vec![b, a]);
+        assert!(s.is_guest(s.island(a).unwrap()));
+        assert_eq!(s.rect(1).map(|r| (r.w, r.h)), Some((800.0, 700.0)));
+        // Back: home again.
+        two_strips(&mut s);
+        assert_eq!(s.row(0), vec![a]);
+        assert_eq!(s.rect(1).map(|r| (r.w, r.h)), Some((1100.0, 1300.0)));
+    }
+
+    #[test]
+    fn dropped_on_another_strip_moves_the_island() {
+        let mut s = Isles::default();
+        s.home_now = "big".into();
+        let a = s.create("a");
+        s.add(a, 1);
+        let b = s.create("b");
+        s.add(b, 2);
+        two_strips(&mut s);
+        let y = s.strips[1].y;
+        s.place(b, (100.0, y + 20.0));
+        two_strips(&mut s);
+        assert_eq!(s.island(b).unwrap().home, "lap");
+        assert_eq!(s.island(b).unwrap().place, Some((100.0, 20.0)));
+        assert_eq!(s.row(1), vec![b]);
+        assert!(s.set_home(b, "big"));
+        two_strips(&mut s);
+        assert_eq!(s.row(0), vec![a, b]);
     }
 }
