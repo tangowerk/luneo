@@ -404,12 +404,15 @@ impl Wm {
     }
 
     /// Where a fullscreen window lies: exactly the output's rectangle when the camera looks at its
-    /// view point (the same arithmetic as `apply_camera`).
+    /// view point (the same arithmetic as `apply_camera`). The output is the one that shows the
+    /// window's island, not the active one: a fullscreen window on another monitor keeps that
+    /// monitor's size.
     pub fn fullscreen_rect(&self, id: u32) -> Option<Rectangle<i32, Logical>> {
         let (x, y) = self.view_point(id)?;
-        let output = self.output.as_ref()?;
+        let shows = self.isles.island_of(id).and_then(|i| crate::screens::screen_of_island(self, i.id));
+        let output = shows.and_then(|i| self.screens.get(i)).map(|s| &s.output).or(self.output.as_ref())?;
         let size = self.space.output_geometry(output)?.size;
-        let z = self.zone();
+        let z = layer_map_for_output(output).non_exclusive_zone();
         let loc = Point::from((
             (x - z.loc.x as f64 - z.size.w as f64 / 2.0).round() as i32,
             (y - z.loc.y as f64 - z.size.h as f64 / 2.0).round() as i32,
