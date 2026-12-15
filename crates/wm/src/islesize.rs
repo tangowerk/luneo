@@ -22,11 +22,16 @@ pub struct Sizing<'a> {
     pub base: (i32, i32),
     pub own: &'a HashMap<u32, (i32, i32)>,
     pub limit: (i32, i32),
+    /// Fullscreen island windows: their monitor's size, uncapped (the neighbours move aside).
+    pub full: Option<&'a HashMap<u32, (i32, i32)>>,
 }
 
 impl Sizing<'_> {
     /// A window's size on its cell.
     pub fn of(&self, win: u32) -> (i32, i32) {
+        if let Some(&size) = self.full.and_then(|f| f.get(&win)) {
+            return size;
+        }
         let Some(&(w, h)) = self.own.get(&win) else { return self.base };
         let cap = |v: i32, hi: i32| if hi > 0 { v.min(hi) } else { v };
         (cap(w, self.limit.0).max(1), cap(h, self.limit.1).max(1))
@@ -185,7 +190,7 @@ mod tests {
     const BASE: (i32, i32) = (1000, 800);
 
     fn sz(own: &HashMap<u32, (i32, i32)>) -> Sizing<'_> {
-        Sizing { base: BASE, own, limit: (0, 0) }
+        Sizing { base: BASE, own, limit: (0, 0), full: None }
     }
 
     /// Window rectangles (without column) from centres, as Island::rect lays them.
@@ -237,6 +242,21 @@ mod tests {
     }
 
     #[test]
+    fn a_fullscreen_window_takes_its_monitor_and_ignores_the_limit() {
+        let own = HashMap::new();
+        let mut full = HashMap::new();
+        full.insert(1, (3440, 1440));
+        let s = Sizing { base: BASE, own: &own, limit: (1800, 1000), full: Some(&full) };
+        assert_eq!(s.of(1), (3440, 1440));
+        let r = rects(&CLUSTER, s);
+        for (i, (a, ra)) in r.iter().enumerate() {
+            for (b, rb) in &r[i + 1..] {
+                assert!(apart(ra, rb), "{a} {ra:?} / {b} {rb:?}");
+            }
+        }
+    }
+
+    #[test]
     fn odd_rows_keep_their_order() {
         // A huge window in column 0 of an odd row: its right neighbour moves, the left stays.
         let cells = [(1, -1, 1), (2, 0, 1), (3, 1, 1)];
@@ -252,7 +272,7 @@ mod tests {
     fn the_limit_caps_own_sizes() {
         let mut own = HashMap::new();
         own.insert(1, (5000, 5000));
-        let s = Sizing { base: BASE, own: &own, limit: (1800, 1000) };
+        let s = Sizing { base: BASE, own: &own, limit: (1800, 1000), full: None };
         assert_eq!(s.of(1), (1800, 1000));
         assert_eq!(s.of(2), BASE);
     }

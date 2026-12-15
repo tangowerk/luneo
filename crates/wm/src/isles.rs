@@ -175,6 +175,9 @@ pub struct Isles {
     /// Windows' own sizes on cells (B-160): kept by the window wherever it goes, until reset or
     /// closed.
     pub sizes: HashMap<u32, (i32, i32)>,
+    /// Fullscreen island windows and their monitor's size (set before each layout): their cell
+    /// is that big, so the island's other windows lie beside it, not under or over it.
+    pub full: HashMap<u32, (i32, i32)>,
     /// The largest own size a window keeps on a cell (0: no limit): the largest output's work area with the column.
     pub limit: (i32, i32),
     /// The monitors' strips, top to bottom (desk order).
@@ -409,7 +412,7 @@ impl Island {
 impl Isles {
     /// How cells are laid out now (the last layout's window size, the windows' own sizes).
     pub fn sizing(&self) -> Sizing<'_> {
-        Sizing { base: self.dims, own: &self.sizes, limit: self.limit }
+        Sizing { base: self.dims, own: &self.sizes, limit: self.limit, full: Some(&self.full) }
     }
 
     /// A window's size on its cell (its own, else its island's).
@@ -586,7 +589,7 @@ impl Isles {
                 }
             }
         }
-        let sz = Sizing { base: self.dims, own: &self.sizes, limit: self.limit };
+        let sz = Sizing { base: self.dims, own: &self.sizes, limit: self.limit, full: Some(&self.full) };
         // A camera at a strip's edge never sees the next strip.
         let apart = strips.iter().map(|s| s.view.1 as f64).fold(0.0, f64::max);
         let mut top = 0.0;
@@ -768,7 +771,7 @@ impl Isles {
         }
         self.seq += 1;
         let rank = self.seq;
-        let sz = Sizing { base: dims, own: &self.sizes, limit: self.limit };
+        let sz = Sizing { base: dims, own: &self.sizes, limit: self.limit, full: Some(&self.full) };
         let Some(isl) = self.islands.iter_mut().find(|i| i.id == island) else { return };
         let (w, h) = dims;
         // The point is where the window's middle lands; cells are measured at the window+column middle.

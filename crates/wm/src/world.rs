@@ -208,6 +208,20 @@ impl Wm {
         if z.size.w > 0 && z.size.h > 0 { limit_in(z) } else { self.size_limit() }
     }
 
+    /// Fullscreen windows on cells and the size of the monitor that shows their island.
+    fn full_sizes(&self) -> std::collections::HashMap<u32, (i32, i32)> {
+        let active = self.output.as_ref().map(crate::screens::size_of);
+        self.wins
+            .iter()
+            .filter(|w| w.fullscreen && !w.floating && w.placed && !w.minimized)
+            .filter_map(|w| {
+                let isl = self.isles.island_of(w.id).filter(|i| !i.grid)?.id;
+                let screen = crate::screens::screen_of_island(self, isl).and_then(|i| self.screens.get(i));
+                Some((w.id, screen.map(|s| crate::screens::size_of(&s.output)).or(active)?))
+            })
+            .collect()
+    }
+
     /// A window's own size or its grid's dividers back to the island's (B-160, palette).
     pub fn reset_window_size(&mut self, id: u32) {
         if self.win(id).is_some_and(|w| !w.floating) && self.isles.reset_size(id) {
@@ -248,6 +262,7 @@ impl Wm {
         let look = &self.conf.cur.look;
         self.isles.gaps = crate::isles::Gaps { inner: look.gap as f64, outer: look.gap_out as f64 };
         self.isles.limit = self.own_limit();
+        self.isles.full = self.full_sizes();
         self.isles.layout_strips(strips);
         // Maximized means a grid tile: a window that floats or left the grid loses it.
         for i in 0..self.wins.len() {
