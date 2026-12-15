@@ -596,6 +596,7 @@ const MENU_ACTIONS: &[&str] = &[
     "system.suspend",
     "system.hibernate",
     "system.logout",
+    "system.restart_wm",
     "system.reboot",
     "system.shutdown",
     "notify.dnd",
@@ -637,6 +638,7 @@ fn menu_entries(app: &App) -> Vec<Entry> {
         add("hibernate", "Hibernate".into(), String::new(), call("system.hibernate", json!({})), "disk");
     }
     add("logout", "Log out".into(), String::new(), call("system.logout", json!({})), "logout exit session");
+    add("restartwm", "Restart luneo-wm".into(), "Without logging out; closes every app".into(), call("system.restart_wm", json!({})), "restart reload compositor window manager wm session neu starten");
     add("reboot", "Restart".into(), String::new(), call("system.reboot", json!({})), "reboot");
     add("shutdown", "Shut down".into(), String::new(), call("system.shutdown", json!({})), "power off poweroff");
     let windows = app.core.wm.windows.len();
@@ -710,6 +712,7 @@ fn menu_glyph(key: &str) -> &'static str {
         "suspend" => "\u{f186}",
         "hibernate" => "\u{f2dc}",
         "logout" => "\u{f08b}",
+        "restartwm" => "\u{f2d2}",
         "reboot" => "\u{f021}",
         "shutdown" => "\u{f011}",
         "dnd" => "\u{f1f6}",

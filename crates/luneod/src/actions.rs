@@ -638,6 +638,13 @@ pub const ACTIONS: &[Def] = &[
         run: sys_logout,
     },
     Def {
+        name: "system.restart_wm",
+        class: Class::Irreversible,
+        summary: "Restart luneo-wm and luneod without logging out (closes every app)",
+        schema: schema::<Empty>,
+        run: sys_restart_wm,
+    },
+    Def {
         name: "system.reboot",
         class: Class::Irreversible,
         summary: "Restart the computer",
@@ -3816,6 +3823,7 @@ mod tests {
         "system.suspend",
         "system.hibernate",
         "system.logout",
+        "system.restart_wm",
         "system.reboot",
         "system.shutdown",
         "bluetooth.power",
@@ -3997,6 +4005,28 @@ fn sys_logout(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         }
     }
     Ok(Outcome { effect: "log out".into(), inverse: None, key: None, state: Json::Null })
+}
+
+/// Ends the luneo session and starts it again in the same login session: luneo-session (contrib/
+/// session) sees its marker when luneo-wm ends and starts luneo-wm again, no greeter in between.
+fn sys_restart_wm(_app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let _: Empty = params(p)?;
+    let active = crate::spawn::command("systemctl")
+        .args(["--user", "-q", "is-active", "luneo-wm.service"])
+        .status()
+        .is_ok_and(|s| s.success());
+    if !active {
+        return Err(Error::new(code::UNAVAILABLE, "luneo-wm doesn't run as luneo-wm.service (started by luneo-session)"));
+    }
+    if !dry {
+        let dir = std::env::var_os("XDG_RUNTIME_DIR").ok_or_else(|| failed("no XDG_RUNTIME_DIR"))?;
+        std::fs::write(std::path::Path::new(&dir).join("luneo-session-restart"), b"").map_err(|e| failed(e.to_string()))?;
+        crate::spawn::command("systemctl")
+            .args(["--user", "--no-block", "stop", "luneo-wm.service"])
+            .status()
+            .map_err(|e| failed(e.to_string()))?;
+    }
+    Ok(Outcome { effect: "restart luneo-wm (closes every app)".into(), inverse: None, key: None, state: Json::Null })
 }
 
 fn nightlight(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {

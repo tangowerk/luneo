@@ -16,6 +16,8 @@ usage: luneo [--json] <command>   (luneo --version)
   workspace <id>                            switch workspace
   close [--yes]                             close the active window (irreversible)
   close-all [--yes]                         close every window, minimized ones too
+  restart-wm [--yes]                        restart luneo-wm and luneod without logging out
+                                            (every app closes)
   minimize [ADDRESS] | restore [ADDRESS]    minimize a window (search: restore) / bring back
                                             (default: active window / newest minimized)
   launch [--focus REGEX] [--here] [--] CMD  run CMD; --focus: focus (or restore) the newest
@@ -405,6 +407,7 @@ fn main() -> ExitCode {
         },
         "close" => act(Ok(("window.close", json!({})))),
         "close-all" => act(Ok(("window.close_all", json!({})))),
+        "restart-wm" => act(Ok(("system.restart_wm", json!({})))),
         "minimize" => act(Ok(("window.minimize", json!({ "address": a(1) })))),
         "restore" => act(Ok(("window.restore", json!({ "address": a(1) })))),
         "kbd" => match a(1).unwrap_or("cycle") {

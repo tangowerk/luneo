@@ -89,9 +89,20 @@ trap 'teardown; exit 129' HUP
 trap 'teardown; exit 130' INT
 trap 'teardown; exit 143' TERM
 
-# In the background, so a signal interrupts `wait` at once.
-systemctl --user --wait start luneo-wm.service &
-wait $!
-status=$?
+# `luneo restart-wm` (luneod's system.restart_wm) leaves this marker and stops luneo-wm: the
+# session ends as at a logout and starts again in this same login session, without the greeter.
+restart=${XDG_RUNTIME_DIR:-/nonexistent}/luneo-session-restart
+rm -f "$restart"
+while :; do
+    # In the background, so a signal interrupts `wait` at once.
+    systemctl --user --wait start luneo-wm.service &
+    wait $!
+    status=$?
+    [ -f "$restart" ] || break
+    rm -f "$restart"
+    echo "luneo-session: restarting luneo-wm" >&2
+    systemctl --user start --job-mode=replace-irreversibly luneo-wm-shutdown.target
+    systemctl --user reset-failed luneo-wm.service luneod.service graphical-session.target 2>/dev/null
+done
 teardown
 exit $status
