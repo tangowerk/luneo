@@ -176,6 +176,7 @@ pub fn redraw(app: &mut App, role: &Role) {
         // A (re)configured saver paints at once; the timer keeps it going.
         Role::Saver(n) => crate::saver::configured(app, &n.clone()),
         Role::NoteEdit(..) => crate::islenote::configured(app),
+        Role::IslePick(..) => crate::islepick::configured(app),
         Role::World(..) => crate::isleworld::redraw(app, &role.clone()),
         Role::Osd
         | Role::Background(_)

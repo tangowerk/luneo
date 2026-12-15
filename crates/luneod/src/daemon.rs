@@ -338,6 +338,7 @@ pub fn introspect(app: &App) -> Json {
     v["winpill"] = crate::winpill::state(app);
     v["canvas"] = crate::islecanvas::state(app);
     v["canvas"]["world"] = crate::isleworld::state(app);
+    v["canvas"]["folder_picker"] = crate::islepick::state(app);
     v["wm"] = crate::wmc::state(app);
     v["lid"] = crate::lid::state(app);
     v["wm"]["outputs"] = crate::wmout::state(app);

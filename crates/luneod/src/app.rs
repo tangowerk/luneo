@@ -110,6 +110,8 @@ pub enum Role {
     WinCard(String),
     /// A note being written in place on an output's island canvas (B-131).
     NoteEdit(String),
+    /// The folder picker at an island's name card on an output (crate::islepick).
+    IslePick(String),
     /// A surface luneo-wm places in the world (W3, crate::isleworld): column, halo, sky …
     World(String),
 }

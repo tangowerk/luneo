@@ -44,6 +44,8 @@ pub struct State {
     pub links: crate::islelinks::Links,
     /// The note being written in place (crate::islenote).
     pub edit: Option<crate::islenote::Edit>,
+    /// The folder picker at a name card (crate::islepick).
+    pub pick: crate::islepick::State,
     /// The canvas as world surfaces on luneo-wm (crate::isleworld).
     pub world: crate::isleworld::State,
 }
@@ -545,7 +547,7 @@ pub fn draw_column(c: &mut Canvas, t: &crate::theme::Theme, sc: &Scene, w: &Win,
             let r = 4.0 * s;
             c.rrect(x0 + pad, ly - r, 2.0 * r, 2.0 * r, r, t.accent);
             c.text(x0 + pad + 18.0 * s, ly, &name, f, t.text);
-            // A folder chip: a click picks the island's folder (crate::palette, mode folder).
+            // A folder chip: a click opens the folder picker below the card (crate::islepick).
             let g = font(t, SMALL * s, false);
             let gw = c.measure(FOLDER_GLYPH, g);
             c.text(x0 + cw - pad - gw, ly, FOLDER_GLYPH, g, t.faint);
@@ -634,7 +636,7 @@ pub fn changed_in(app: &mut App, d: Duration) {
 
 /// A click on a note or "+ note" writes in place.
 pub fn input(app: &mut App, ev: &Input) -> bool {
-    crate::islenote::input(app, ev) || crate::isleworld::input(app, ev)
+    crate::islenote::input(app, ev) || crate::islepick::input(app, ev) || crate::isleworld::input(app, ev)
 }
 
 // ---------------------------------------------------------------------------------------------

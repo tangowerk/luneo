@@ -677,7 +677,7 @@ fn breathe(app: &mut App) {
 }
 
 /// Clicks on a column's "+ note" or a note open the editor over it on the screen; on its name
-/// card, the folder picker.
+/// card, the folder picker below it.
 pub fn input(app: &mut App, ev: &Input) -> bool {
     match ev {
         Input::Click(role @ Role::World(k), x, y) => {
@@ -693,7 +693,7 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
                     Hit::IsleDir(addr) => {
                         let isl = app.core.wm.windows.iter().find(|w| w.id == id_of(&addr)).map(|w| w.island).unwrap_or(0);
                         if isl != 0 {
-                            crate::palette::open_folders(app, Some(cam.0.clone()), crate::palette::DirFor::Island(isl));
+                            crate::islepick::toggle(app, &cam.0, isl, rect);
                         }
                     }
                     _ => {}

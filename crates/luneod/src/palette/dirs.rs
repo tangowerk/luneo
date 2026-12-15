@@ -137,6 +137,11 @@ pub(super) fn entries(app: &mut App) -> Vec<Entry> {
         p.dir_hint = h;
     }
     let Some(t) = t else { return Vec::new() };
+    list(app, t)
+}
+
+/// The islands and folders on offer for `t`.
+fn list(app: &App, t: DirFor) -> Vec<Entry> {
     let st = &app.core.wm;
     let own = own_island(app, t);
     let mut v = Vec::new();
@@ -206,7 +211,11 @@ pub(super) fn typed(app: &App, q: &str) -> Option<Vec<Entry>> {
     if !(q.starts_with('~') || q.starts_with('/')) {
         return None;
     }
-    let t = target(app)?;
+    Some(typed_for(target(app)?, q))
+}
+
+/// The folders a typed path names for `t`, the typed folder itself first.
+fn typed_for(t: DirFor, q: &str) -> Vec<Entry> {
     let mut v = Vec::new();
     let full = islandir::expand(q);
     let (parent, part) = if q.ends_with('/') || q == "~" {
@@ -241,7 +250,47 @@ pub(super) fn typed(app: &App, q: &str) -> Option<Vec<Entry>> {
         e.warn = true;
         v.push(e);
     }
-    Some(v)
+    v
+}
+
+/// The folder picker's rows (crate::islepick) for `t`: as the folder mode's, recently picked
+/// ones first; a typed path lists its folders, other text keeps the rows holding every word.
+pub(crate) fn rows(app: &App, t: DirFor, q: &str) -> Vec<Entry> {
+    let q = q.trim();
+    if q.starts_with('~') || q.starts_with('/') {
+        return typed_for(t, q);
+    }
+    let fr = app.ui.pal.frecency.as_ref();
+    let words: Vec<String> = q.to_lowercase().split_whitespace().map(str::to_string).collect();
+    let mut v: Vec<(f32, usize, Entry)> = list(app, t)
+        .into_iter()
+        .enumerate()
+        .filter(|(_, e)| {
+            let hay = format!("{} {}", e.hay, e.detail).to_lowercase();
+            words.iter().all(|w| hay.contains(w.as_str()))
+        })
+        .map(|(i, e)| (fr.map_or(0.0, |f| f.score(&e.key)), i, e))
+        .collect();
+    v.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    v.into_iter().map(|x| x.2).collect()
+}
+
+/// A row of the folder picker was picked: it counts for "recently picked".
+pub(crate) fn picked(app: &mut App, key: &str) {
+    loaded(app);
+    super::bump(app, key);
+}
+
+/// The frecency store, read once (the picker can come before the panel ever opened).
+pub(crate) fn loaded(app: &mut App) {
+    if app.ui.pal.frecency.is_none() {
+        app.ui.pal.frecency = Some(super::Frecency::open(super::frecency::default_path()));
+    }
+}
+
+/// The folder a row picks (`~` form), for Tab: None when the row is no folder.
+pub(crate) fn row_dir(e: &Entry) -> Option<&str> {
+    e.key.strip_prefix("dir:").filter(|d| islandir::is_dir(d))
 }
 
 /// A folder's row detail: a folder inside a repository goes to the repository's island.
