@@ -945,7 +945,7 @@ impl Wm {
         let idx = match target {
             "next" => cur.map_or(0, |c| (c + 1) % n),
             "prev" => cur.map_or(n - 1, |c| (c + n - 1) % n),
-            // Super+1–9: the n-th island of the strip, left to right.
+            // Super+1–9: the n-th island of the strip (the middle one, then by age).
             t => match t.parse::<usize>() {
                 Ok(k) if (1..=n).contains(&k) => k - 1,
                 _ => return,

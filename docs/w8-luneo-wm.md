@@ -405,8 +405,9 @@ effect decides it (`rules.rs`).
 
 ### Workspaces
 
-Super+1–9 is the n-th island of the row, counted left to right as the islands lie in the world
-(`Isles::in_row`; an island placed on the map counts where it lies). When another output shows that
+Super+1–9 is the n-th island of the active monitor: the middle one first, then by age
+(`Isles::in_row`; since 2026-12-15 the islands lie round their monitor's middle, not in a row, and
+where an island lies doesn't change its number). When another output shows that
 island, that output takes the focus (W5 `follow_focus`); each output keeps the island it showed
 last (`Screen::island`). luneo-wm's own binding: luneod's binds can't take these keys.
 

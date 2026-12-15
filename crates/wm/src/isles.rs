@@ -4,8 +4,10 @@
 //! As in luneo's first island layout (B-131): all windows of an island have the
 //! same size and lie on grid cells (col, row); odd rows are shifted by half a cell, so an island
 //! reads as a loose cluster. Each window has a column for luneo's facts on its right (INFO). A
-//! new window takes the free cell nearest to the window that had the focus. Islands lie side by
-//! side in the world, a stretch of sea between them.
+//! new window takes the free cell nearest to the window that had the focus. Islands lie in a
+//! round cluster, the oldest in the middle, each other on its own ray as near as the sea between
+//! islands allows (SPEC 2026-12-15 "Inseln im Kreis"): a growing island pushes the others out
+//! along their rays, a shrinking one lets them come back.
 //!
 //! W4: an island can be a grid instead (its windows tile one screen, luneo's equal grid), and a window can float above its island (it keeps its own
 //! place relative to the island and goes back to the cell it left).
@@ -125,8 +127,12 @@ pub struct Island {
     pub last: Option<u32>,
     /// World position of cell (0, 0)'s centre.
     pub origin: (f64, f64),
-    /// Where the user put the island on the map (its middle); None: in the row.
+    /// Where the user dropped the island on the map (its middle, relative to its strip's
+    /// middle): only its direction counts (the island lies on that ray, as near as it fits).
     pub place: Option<(f64, f64)>,
+    /// The direction from its strip's middle it took at its first layout (radians): it keeps it,
+    /// so a neighbour that grows or shrinks moves it only along that ray.
+    pub ray: Option<f64>,
     /// Grid layout: the windows tile one view (the work area) instead of lying on cells.
     pub grid: bool,
     /// Size of the work area at the last layout (a grid fills it).
@@ -457,6 +463,7 @@ impl Isles {
         }
         i.home = key.to_string();
         i.place = None;
+        i.ray = None;
         true
     }
 
@@ -493,6 +500,7 @@ impl Isles {
             last: None,
             origin: (0.0, 0.0),
             place: None,
+            ray: None,
             grid: false,
             view,
             gaps: self.gaps,
@@ -560,10 +568,13 @@ impl Isles {
         self.layout_strips(vec![Strip { key, dims, view, sea, y: 0.0 }]);
     }
 
-    /// Lays the islands out, each monitor's on its strip: those the user placed where they were
-    /// put, the others side by side in a row, the strip's sea apart, around the placed ones;
-    /// guests (their monitor is gone) after the strip's own islands. The first strip has its
-    /// middles on y = 0, each further one lies below, a screen height of sea apart.
+    /// Lays the islands out, each monitor's on its strip, in a round cluster around the strip's
+    /// middle (SPEC 2026-12-15 "Inseln im Kreis"): the oldest island in the middle, every further
+    /// one (creation order, guests of a gone monitor last) on its ray from the middle, as near as
+    /// it fits without coming closer than the strip's sea to one before it. A new island takes
+    /// the ray where it lies nearest; an island the user dropped on the map takes the drop's
+    /// direction. The first strip has its middle on y = 0, each further one lies below, a screen
+    /// height of sea apart.
     pub fn layout_strips(&mut self, mut strips: Vec<Strip>) {
         if strips.is_empty() {
             return;
@@ -573,9 +584,8 @@ impl Isles {
         self.dims = strips[fb].dims;
         self.view = strips[fb].view;
         let keys: Vec<String> = strips.iter().map(|s| s.key.clone()).collect();
-        let strip_of = |isl: &Island| keys.iter().position(|k| *k == isl.home).unwrap_or(fb);
         for isl in &mut self.islands {
-            let k = strip_of(isl);
+            let k = keys.iter().position(|k| *k == isl.home).unwrap_or(fb);
             isl.view = strips[k].view;
             isl.dims = strips[k].dims;
             isl.gaps = self.gaps;
@@ -594,44 +604,27 @@ impl Isles {
         let mut top = 0.0;
         for k in 0..strips.len() {
             let sea = strips[k].sea;
-            let key = &keys[k];
-            let native = |isl: &Island| isl.home == *key;
-            let mut idx: Vec<usize> = (0..self.islands.len()).filter(|&i| native(&self.islands[i])).collect();
-            idx.extend((0..self.islands.len()).filter(|&i| !native(&self.islands[i]) && strip_of(&self.islands[i]) == k));
+            let idx = order(&self.islands, &keys, fb, k);
             let mut taken: Vec<Rect> = Vec::new();
             for &i in &idx {
                 let isl = &mut self.islands[i];
-                if !native(isl) {
-                    continue;
-                }
-                let (Some(p), Some(b)) = (isl.place, isl.local_bounds(sz)) else { continue };
-                isl.origin = ((p.0 - b.x - b.w / 2.0).round(), (p.1 - b.y - b.h / 2.0).round());
-                taken.push(Rect { x: p.0 - b.w / 2.0, y: p.1 - b.h / 2.0, w: b.w, h: b.h });
-            }
-            let mut cursor = 0.0;
-            for &i in &idx {
-                let isl = &mut self.islands[i];
-                if native(isl) && isl.place.is_some() {
-                    continue;
-                }
                 let Some(b) = isl.local_bounds(sz) else {
-                    isl.origin = (cursor, 0.0);
+                    isl.origin = (0.0, 0.0);
                     continue;
                 };
-                // Past every placed island it would touch.
-                loop {
-                    let r = Rect { x: cursor, y: -b.h / 2.0, w: b.w, h: b.h };
-                    let hit = taken.iter().find(|t| {
-                        r.x < t.x + t.w + sea && t.x < r.x + r.w + sea && r.y < t.y + t.h + sea && t.y < r.y + r.h + sea
-                    });
-                    match hit {
-                        Some(t) => cursor = t.x + t.w + sea,
-                        None => break,
+                let dropped = isl.place.filter(|p| p.0 != 0.0 || p.1 != 0.0).map(|p| p.1.atan2(p.0));
+                let (ray, d) = match dropped.or(isl.ray) {
+                    _ if taken.is_empty() => (isl.ray, 0.0),
+                    Some(a) => (Some(a), ray_free(&taken, a, b.w, b.h, sea)),
+                    None => {
+                        let (a, d) = nearest_ray(&taken, b.w, b.h, sea);
+                        (Some(a), d)
                     }
-                }
-                isl.origin = ((cursor - b.x).round(), (-(b.y + b.h / 2.0)).round());
-                taken.push(Rect { x: cursor, y: -b.h / 2.0, w: b.w, h: b.h });
-                cursor += b.w + sea;
+                };
+                isl.ray = ray;
+                let (cx, cy) = ray.map_or((0.0, 0.0), |a| (d * a.cos(), d * a.sin()));
+                isl.origin = ((cx - b.x - b.w / 2.0).round(), (cy - b.y - b.h / 2.0).round());
+                taken.push(Rect { x: isl.origin.0 + b.x, y: isl.origin.1 + b.y, w: b.w, h: b.h });
             }
             // The strip's extent around its middle line, at least a screen high.
             let half = strips[k].view.1 as f64 / 2.0;
@@ -655,9 +648,9 @@ impl Isles {
             .enumerate()
             .min_by(|a, b| (a.1.y - at.1).abs().total_cmp(&(b.1.y - at.1).abs()))
             .map(|(k, s)| (k, s.key.clone(), s.y));
-        let (y0, key, half) = match near {
-            Some((k, key, y)) => (y, Some(key), self.strips[k].view.1 as f64 / 2.0),
-            None => (0.0, None, f64::INFINITY),
+        let (y0, key) = match near {
+            Some((_, key, y)) => (y, Some(key)),
+            None => (0.0, None),
         };
         if let Some(key) = key {
             // A guest dropped on the strip it is a guest on stays the other monitor's.
@@ -666,10 +659,9 @@ impl Isles {
                 self.set_home(id, &key);
             }
         }
-        // Within its strip's band: a strip never grows towards the next one, so the strips stay
-        // where they are while an island is dragged across.
+        // Only the drop's direction from the strip's middle counts (layout_strips).
         if let Some(i) = self.island_mut(id) {
-            i.place = Some((at.0, (at.1 - y0).clamp(-half, half)));
+            i.place = Some((at.0, at.1 - y0));
         }
     }
 
@@ -934,18 +926,20 @@ impl Isles {
         self.sizes.remove(&win).is_some()
     }
 
-    /// Island ids strip by strip, left to right as they lie in the world.
+    /// Island ids strip by strip, each strip's in its layout order: the middle one first, then
+    /// by age (Super+1–9 and Super+Tab count them so).
     pub fn in_row(&self) -> Vec<u32> {
-        let mut v: Vec<(usize, f64, u32)> = self
-            .islands
-            .iter()
-            .map(|i| (self.strip_of_island(i).unwrap_or(0), i.bounds(self.sizing()).map_or(i.origin.0, |b| b.x), i.id))
-            .collect();
-        v.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
-        v.into_iter().map(|(_, _, id)| id).collect()
+        let keys: Vec<String> = self.strips.iter().map(|s| s.key.clone()).collect();
+        if keys.is_empty() {
+            let mut v: Vec<u32> = self.islands.iter().map(|i| i.id).collect();
+            v.sort();
+            return v;
+        }
+        let fb = self.fallback.min(keys.len() - 1);
+        (0..keys.len()).flat_map(|k| order(&self.islands, &keys, fb, k)).map(|i| self.islands[i].id).collect()
     }
 
-    /// The islands of one strip, left to right (Super+1–9 counts them so).
+    /// The islands of one strip in layout order (Super+1–9 counts them so).
     pub fn row(&self, strip: usize) -> Vec<u32> {
         self.in_row().into_iter().filter(|id| self.strip_of(*id) == Some(strip)).collect()
     }
@@ -954,6 +948,79 @@ impl Isles {
     pub fn bounds(&self) -> Option<Rect> {
         self.islands.iter().filter_map(|i| i.bounds(self.sizing())).reduce(|a, b| a.union(&b))
     }
+}
+
+/// Indexes of strip k's islands in layout order: the middle one (the oldest the user didn't drop
+/// somewhere, else the oldest), then the others by age, guests of a gone monitor last.
+fn order(islands: &[Island], keys: &[String], fallback: usize, k: usize) -> Vec<usize> {
+    let strip_of = |isl: &Island| keys.iter().position(|key| *key == isl.home).unwrap_or(fallback);
+    let by_age = |guest: bool| {
+        let mut v: Vec<usize> = (0..islands.len())
+            .filter(|&i| strip_of(&islands[i]) == k && (keys.get(k) != Some(&islands[i].home)) == guest)
+            .collect();
+        v.sort_by_key(|&i| islands[i].id);
+        v
+    };
+    let mut v = by_age(false);
+    if let Some(m) = v.iter().position(|&i| islands[i].place.is_none()) {
+        let mid = v.remove(m);
+        v.insert(0, mid);
+    }
+    v.extend(by_age(true));
+    v
+}
+
+/// How far from the middle a w × h island lies on the ray at angle `a`: the nearest distance at
+/// which it keeps `sea` from every rect in `taken` (exact: the ray against each rect grown by
+/// half the island and the sea).
+fn ray_free(taken: &[Rect], a: f64, w: f64, h: f64, sea: f64) -> f64 {
+    let (dx, dy) = (a.cos(), a.sin());
+    let mut spans: Vec<(f64, f64)> = taken
+        .iter()
+        .filter_map(|t| {
+            let (x0, x1) = (t.x - w / 2.0 - sea, t.x + t.w + w / 2.0 + sea);
+            let (y0, y1) = (t.y - h / 2.0 - sea, t.y + t.h + h / 2.0 + sea);
+            let (mut lo, mut hi) = (f64::NEG_INFINITY, f64::INFINITY);
+            for (d, a0, a1) in [(dx, x0, x1), (dy, y0, y1)] {
+                if d.abs() < 1e-12 {
+                    if 0.0 <= a0 || 0.0 >= a1 {
+                        return None;
+                    }
+                } else {
+                    let (t0, t1) = (a0 / d, a1 / d);
+                    lo = lo.max(t0.min(t1));
+                    hi = hi.min(t0.max(t1));
+                }
+            }
+            (lo < hi && hi > 0.0).then_some((lo.max(0.0), hi))
+        })
+        .collect();
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut d = 0.0;
+    for (lo, hi) in spans {
+        if lo > d {
+            break;
+        }
+        d = f64::max(d, hi);
+    }
+    d.ceil()
+}
+
+/// The ray on which a new w × h island lies nearest to the middle, and that distance; on a tie
+/// the one nearest to "right", then below before above (monitors are wide: flights go sideways).
+fn nearest_ray(taken: &[Rect], w: f64, h: f64, sea: f64) -> (f64, f64) {
+    const STEPS: usize = 144;
+    let mut best = (0.0, f64::INFINITY);
+    for s in 0..STEPS {
+        // 0, +step, -step, +2 step … : the tie order.
+        let n = s.div_ceil(2) as f64 * if s % 2 == 1 { 1.0 } else { -1.0 };
+        let a = n * std::f64::consts::TAU / STEPS as f64;
+        let d = ray_free(taken, a, w, h, sea);
+        if d < best.1 - 0.5 {
+            best = (a, d);
+        }
+    }
+    best
 }
 
 #[cfg(test)]
@@ -1004,16 +1071,78 @@ mod tests {
         assert_eq!(s.toward(1, (-1, 0)), None);
     }
 
+    /// Every two islands at least `sea` apart (on x or on y).
+    fn assert_apart(s: &Isles, sea: f64) {
+        let b: Vec<Rect> = s.islands.iter().filter_map(|i| i.bounds(s.sizing())).collect();
+        for (i, r) in b.iter().enumerate() {
+            for o in &b[i + 1..] {
+                let apart = r.x + r.w + sea <= o.x + 1.0
+                    || o.x + o.w + sea <= r.x + 1.0
+                    || r.y + r.h + sea <= o.y + 1.0
+                    || o.y + o.h + sea <= r.y + 1.0;
+                assert!(apart, "{r:?} {o:?}");
+            }
+        }
+    }
+
+    fn mid(s: &Isles, id: u32) -> (f64, f64) {
+        s.island(id).unwrap().bounds(s.sizing()).unwrap().center()
+    }
+
     #[test]
-    fn islands_lie_apart() {
+    fn islands_lie_round_and_apart() {
         let mut s = isles(3);
-        let b = s.create("b");
-        s.add(b, 10);
-        s.add(b, 11);
+        let a = s.islands[0].id;
+        let ids: Vec<u32> = (0..6)
+            .map(|n| {
+                let id = s.create(&format!("i{n}"));
+                s.add(id, 10 + n);
+                id
+            })
+            .collect();
         s.layout(DIMS, VIEW, 800.0);
-        let (ba, bb) = (s.islands[0].bounds(s.sizing()).unwrap(), s.islands[1].bounds(s.sizing()).unwrap());
-        assert!((bb.x - (ba.x + ba.w) - 800.0).abs() < 1.5, "{ba:?} {bb:?}");
-        assert!((ba.center().1).abs() < 1.0 && (bb.center().1).abs() < 1.0);
+        assert_apart(&s, 800.0);
+        // The oldest in the middle, the others around it: none farther than two rings out.
+        let (ax, ay) = mid(&s, a);
+        assert!(ax.abs() < 1.0 && ay.abs() < 1.0, "{ax} {ay}");
+        let far = 2.0 * (s.island(a).unwrap().bounds(s.sizing()).unwrap().w + 800.0);
+        for &id in &ids {
+            let (x, y) = mid(&s, id);
+            assert!(x.hypot(y) < far, "{id}: {x} {y}");
+        }
+        // Not a row: some lie above or below the middle one.
+        assert!(ids.iter().any(|&id| mid(&s, id).1.abs() > 100.0));
+    }
+
+    #[test]
+    fn a_growing_island_pushes_the_others_along_their_rays() {
+        let mut s = isles(1);
+        let a = s.islands[0].id;
+        let b = s.create("b");
+        s.add(b, 20);
+        let c = s.create("c");
+        s.add(c, 30);
+        s.layout(DIMS, VIEW, 800.0);
+        let angle = |s: &Isles, id: u32| {
+            let (x, y) = mid(s, id);
+            (y.atan2(x), x.hypot(y))
+        };
+        let (b0, c0) = (angle(&s, b), angle(&s, c));
+        for w in 2..=7 {
+            s.add(a, w);
+        }
+        s.layout(DIMS, VIEW, 800.0);
+        assert_apart(&s, 800.0);
+        let (b1, c1) = (angle(&s, b), angle(&s, c));
+        assert!(b1.1 > b0.1 && c1.1 > c0.1, "{b0:?} {b1:?} {c0:?} {c1:?}");
+        // Same directions; a's middle may shift with its cells, so loosely.
+        assert!((b1.0 - b0.0).abs() < 0.35 && (c1.0 - c0.0).abs() < 0.35, "{b0:?} {b1:?} {c0:?} {c1:?}");
+        // Shrinking again brings them back.
+        for w in 2..=7 {
+            s.remove(w);
+        }
+        s.layout(DIMS, VIEW, 800.0);
+        assert_eq!((angle(&s, b), angle(&s, c)), (b0, c0));
     }
 
     #[test]
@@ -1061,18 +1190,25 @@ mod tests {
     }
 
     #[test]
-    fn placed_islands_stay_and_others_go_around() {
+    fn a_dropped_island_takes_the_drop_direction_as_near_as_it_fits() {
         let mut s = isles(2);
+        let a = s.islands[0].id;
         let b = s.create("b");
         s.add(b, 9);
-        let a = s.islands[0].id;
-        // a placed right where b would go: b moves on past it.
-        s.place(a, (3000.0, 0.0));
+        // Dropped far to the left: b lies left of a, the sea apart, not where it was dropped.
+        s.place(b, (-9000.0, 0.0));
         s.layout(DIMS, VIEW, 800.0);
         let (ba, bb) = (s.island(a).unwrap().bounds(s.sizing()).unwrap(), s.island(b).unwrap().bounds(s.sizing()).unwrap());
-        assert!((ba.center().0 - 3000.0).abs() < 1.0 && ba.center().1.abs() < 1.0, "{ba:?}");
-        let apart = bb.x + bb.w + 800.0 <= ba.x + 0.5 || ba.x + ba.w + 800.0 <= bb.x + 0.5;
-        assert!(apart, "{ba:?} {bb:?}");
+        assert!((bb.x + bb.w + 800.0 - ba.x).abs() <= 1.5, "{ba:?} {bb:?}");
+        assert!((bb.center().1 - ba.center().1).abs() < 1.0 || bb.center().1.abs() < 1.0, "{ba:?} {bb:?}");
+        // The oldest island dropped somewhere: the oldest undropped one takes the middle.
+        s.island_mut(b).unwrap().place = None;
+        s.place(a, (0.0, -5000.0));
+        s.layout(DIMS, VIEW, 800.0);
+        let (bx, by) = mid(&s, b);
+        assert!(bx.abs() < 1.0 && by.abs() < 1.0, "{bx} {by}");
+        assert!(mid(&s, a).1 < -800.0);
+        assert_apart(&s, 800.0);
     }
 
     #[test]
@@ -1094,17 +1230,23 @@ mod tests {
     }
 
     #[test]
-    fn row_order_is_left_to_right() {
+    fn row_order_is_middle_then_age() {
         let mut s = isles(1);
         let a = s.islands[0].id;
         let b = s.create("b");
         s.add(b, 5);
+        let c = s.create("c");
+        s.add(c, 6);
         s.layout(DIMS, VIEW, 800.0);
-        assert_eq!(s.in_row(), vec![a, b]);
-        // b put on the map left of a: Super+1 is b now.
-        s.place(b, (-9000.0, 0.0));
+        assert_eq!(s.in_row(), vec![a, b, c]);
+        // Where an island lies doesn't change its number.
+        s.place(c, (-9000.0, 0.0));
         s.layout(DIMS, VIEW, 800.0);
-        assert_eq!(s.in_row(), vec![b, a]);
+        assert_eq!(s.in_row(), vec![a, b, c]);
+        // The middle one counts first.
+        s.place(a, (9000.0, 0.0));
+        s.layout(DIMS, VIEW, 800.0);
+        assert_eq!(s.in_row(), vec![b, a, c]);
     }
 
     #[test]
@@ -1225,8 +1367,10 @@ mod tests {
         assert!(s.islands[0].cell(2).is_none());
         assert_eq!(s.island_of(2).map(|i| i.id), Some(s.islands[0].id));
         assert_eq!(s.float_at(2), Some((r.x + 40.0, r.y + 30.0)));
-        // The float moves with its island.
+        // The float moves with its island (dropped right of a younger one in the middle).
         let a = s.islands[0].id;
+        let b = s.create("b");
+        s.add(b, 40);
         s.place(a, (5000.0, 0.0));
         s.layout(DIMS, VIEW, 800.0);
         let at = s.float_at(2).unwrap();
