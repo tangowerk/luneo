@@ -22,6 +22,7 @@ use wayland_client::{Connection, Proxy, QueueHandle};
 use crate::app::{App, GlobalData};
 
 mod binds;
+mod follow;
 pub mod pointer;
 
 use binds::Cmd;
@@ -76,6 +77,10 @@ pub struct Window {
     /// and until when a `window` event bringing the pid routes it once more (not after the user
     /// moved it, not long after it opened).
     pub pid_wait: Option<(u32, std::time::Instant)>,
+    /// A terminal's folder as last seen (wmc::follow): None not looked at yet, Some(None) none.
+    pub dir: Option<Option<String>>,
+    /// A look at its folder is due (wmc::follow).
+    pub dir_check: bool,
 }
 
 #[derive(Default)]
@@ -331,6 +336,8 @@ fn window_new(app: &mut App, id: u32, route_it: bool) {
         if route_it {
             route(app, id);
         }
+        // Its folder from now on (a terminal follows a `cd`).
+        follow::soon(app, id);
         crate::isleworld::opened(app, id);
         TimeoutAction::Drop
     });
@@ -356,7 +363,7 @@ pub fn placed_by_rule(rules: &[luneo_wmconf::WindowRule], app_id: &str, title: &
 /// source that names one wins: `[[island.rule]]`, a terminal's folder (its agent's first), an
 /// agent session in it, a path in its title, the files it has open, the window it came from.
 /// Nothing found: it stays where luneo-wm put it (the focused island); alone on a fresh island
-/// (there was none) it becomes Home. Nothing moves after this (a `cd` later changes nothing).
+/// (there was none) it becomes Home. Later only a terminal's `cd` moves it (wmc::follow).
 fn route(app: &mut App, id: u32) {
     let st = &mut app.core.wm;
     let Some(wm) = st.wm.clone() else { return };
@@ -374,7 +381,19 @@ fn route(app: &mut App, id: u32) {
     let to = match crate::islandir::rule(&app.core.config.island.rule, &w.app_id, &w.title) {
         Some(crate::islandir::Choice::Focused) => return,
         Some(crate::islandir::Choice::Dir(d)) => Some(Dest::Dir(d)),
-        None => dest(app, &w),
+        None => {
+            // A terminal's folder: where it goes, and what it follows from here (wmc::follow).
+            let term = follow::term_dir(&w);
+            if crate::launch::is_terminal(&w.app_id)
+                && let Some(x) = app.core.wm.windows.iter_mut().find(|x| x.id == id)
+            {
+                x.dir = Some(term.clone());
+            }
+            match term {
+                Some(d) => Some(Dest::Dir(d)),
+                None => dest(app, &w),
+            }
+        }
     };
     let st = &app.core.wm;
     let here = st.islands.iter().find(|i| i.id == w.island).cloned().unwrap_or_default();
@@ -397,9 +416,20 @@ fn route(app: &mut App, id: u32) {
         }
         None => return,
     };
+    go(app, id, to);
+}
+
+/// Puts window `id` on the island of folder `to`: a window alone on an island nobody named
+/// gives it that name, else it moves (onto that folder's island, a new one if there is none).
+fn go(app: &mut App, id: u32, to: String) {
+    let st = &app.core.wm;
+    let Some(wm) = st.wm.clone() else { return };
+    let Some(w) = st.windows.iter().find(|w| w.id == id) else { return };
+    let here = st.islands.iter().find(|i| i.id == w.island).cloned().unwrap_or_default();
     if here.name == to {
         return;
     }
+    let alone = st.windows.iter().filter(|o| o.island == w.island).count() == 1;
     let exists = st.islands.iter().any(|i| i.name == to);
     if !exists && unnamed(&here.name) && alone {
         wm.name_island(here.id, to);
@@ -428,19 +458,10 @@ enum Dest {
     Island(u32),
 }
 
-/// luneo's own guesses for a window's island (after the rules).
+/// luneo's own guesses for a window's island (after the rules and a terminal's folder).
 fn dest(app: &App, w: &Window) -> Option<Dest> {
     use crate::islandir::{auto, of_open_files, of_title};
     let st = &app.core.wm;
-    if w.pid > 0 && crate::launch::is_terminal(&w.app_id) {
-        // The terminal's folder: a Claude Code session in it first, else its foreground process.
-        let kids = crate::launch::children();
-        let ident = crate::launch::identity(&kids, w.pid as i64).unwrap_or_default();
-        let dir = ident.rsplit(" · ").next().unwrap_or_default();
-        if let Some(d) = (!dir.is_empty()).then(|| auto(&crate::islandir::expand(dir))).flatten() {
-            return Some(Dest::Dir(d));
-        }
-    }
     let addr = format!("0x{:x}", w.id);
     if let Some(s) = app.core.agents.list.iter().find(|s| s.window.as_deref() == Some(addr.as_str()))
         && let Some(d) = auto(&crate::islandir::expand(&s.dir))
@@ -669,6 +690,8 @@ impl Dispatch2<Wm, App> for GlobalData {
                     crate::winpill::changed(app);
                 } else {
                     crate::winpill::title_changed(app, &format!("0x{id:x}"));
+                    // A shell sets the title at its prompt: maybe after a `cd`.
+                    follow::soon(app, id);
                 }
                 if reroute {
                     route(app, id);
