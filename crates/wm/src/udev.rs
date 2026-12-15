@@ -1004,6 +1004,10 @@ fn render_output(wm: &mut Wm, output: &Output) {
     };
     let queued = outcome == Frame::Queued;
     h.queued = queued;
+    if !queued {
+        // No vblank follows: the next frame isn't back to back (stats).
+        h.chained = false;
+    }
     if outcome == Frame::Failed {
         // The next render must not count as "unchanged" against a frame that never showed.
         h.drm.reset_buffers();
@@ -1019,7 +1023,10 @@ fn render_output(wm: &mut Wm, output: &Output) {
     if queued {
         return;
     }
-    // Nothing new on screen: clients still get their frame callbacks, once per refresh.
+    // Nothing new on screen: clients still get their frame callbacks, once per refresh. A
+    // flight or fade whose frame moved nothing (its first frame, a pixel-rounded step) has no
+    // vblank to go on from: it renders again after one refresh, else it stood still until the
+    // next commit or input (a kitty cursor blink: ~0.5 s stalls when Super+Tab was spammed).
     if h.frames_timer {
         return;
     }
@@ -1032,6 +1039,10 @@ fn render_output(wm: &mut Wm, output: &Output) {
         }
         crate::screens::send_frames(wm, &output);
         crate::lock::send_frames(wm, &output);
+        let moving = (wm.camera.flying() && wm.output.as_ref() == Some(&output)) || crate::look::animating(wm);
+        if moving {
+            render_output(wm, &output);
+        }
         TimeoutAction::Drop
     });
 }
