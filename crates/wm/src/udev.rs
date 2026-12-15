@@ -257,6 +257,10 @@ struct FrameStats {
     why_format: u64,
     why_failed: u64,
     why_none: u64,
+    /// The composed fullscreen window's last buffer (format, modifier; None: not a dmabuf) and
+    /// how many elements lay above it.
+    fs_buf: Option<Option<(Fourcc, u64)>>,
+    fs_above: usize,
 }
 
 struct Gpu {
@@ -405,7 +409,9 @@ fn gpu_added(wm: &mut Wm, node: DrmNode, path: &Path) -> Result<(), String> {
         allocator,
         exporter,
         Some(gbm),
-        [Fourcc::Argb8888, Fourcc::Xrgb8888, Fourcc::Abgr8888, Fourcc::Xbgr8888],
+        // Opaque formats first: the primary plane takes a client buffer only in the swapchain's
+        // format, and fullscreen games (Xwayland depth 24, most Vulkan swapchains) are XRGB.
+        [Fourcc::Xrgb8888, Fourcc::Argb8888, Fourcc::Xbgr8888, Fourcc::Abgr8888],
         render_formats,
     );
 
@@ -922,7 +928,7 @@ fn vblank(wm: &mut Wm, crtc: crtc::Handle, meta: Option<&DrmEventMetadata>) {
         let s = std::mem::take(&mut h.stats);
         eprintln!(
             "luneo-wm: stats {} frames={} max_gap_ms={:.1} late={} refresh_ms={:.2} vrr={} scanout={} composed={} \
-             render_avg_ms={:.2} render_max_ms={:.1} fs_composed_why=format:{}/failed:{}/none:{}",
+             render_avg_ms={:.2} render_max_ms={:.1} fs_composed_why=format:{}/failed:{}/none:{} fs_buf={} fs_above={}",
             output.name(),
             s.frames,
             s.max_gap.as_secs_f64() * 1000.0,
@@ -935,7 +941,13 @@ fn vblank(wm: &mut Wm, crtc: crtc::Handle, meta: Option<&DrmEventMetadata>) {
             s.render_max.as_secs_f64() * 1000.0,
             s.why_format,
             s.why_failed,
-            s.why_none
+            s.why_none,
+            match s.fs_buf {
+                Some(Some((f, m))) => format!("{f}:{m:#x}"),
+                Some(None) => "shm".into(),
+                None => "-".into(),
+            },
+            s.fs_above
         );
         h.stats_since = now;
     }
@@ -1007,6 +1019,11 @@ fn render_output(wm: &mut Wm, output: &Output) {
     let fs_id = fullscreen
         .then(|| wm.fullscreen_shown().and_then(|w| WaylandFocus::wl_surface(&w.window).map(|s| Id::from_wayland_resource(&*s))))
         .flatten();
+    let fs_buf = if fs_id.is_some() && stats_log() {
+        fs_buffer(wm.fullscreen_shown().and_then(|w| WaylandFocus::wl_surface(&w.window)))
+    } else {
+        None
+    };
     if crate::backend::debug() {
         eprintln!("luneo-wm: render {} +{} ms ({} elements)", output.name(), wm.start.elapsed().as_millis(), elements.len());
     }
@@ -1034,6 +1051,10 @@ fn render_output(wm: &mut Wm, output: &Output) {
         Some(Some(RenderingReason::ScanoutFailed)) => h.stats.why_failed += 1,
         Some(None) => h.stats.why_none += 1,
         None => {}
+    }
+    if why.is_some() && stats_log() {
+        h.stats.fs_buf = Some(fs_buf);
+        h.stats.fs_above = fs_id.as_ref().and_then(|id| elements.iter().position(|e| smithay::backend::renderer::element::Element::id(e) == id)).unwrap_or(0);
     }
     // The head lends its feedback while the windows hear it (they need `wm`).
     let fb = if matches!(res, Ok(Some(_))) { h.feedback.take() } else { None };
@@ -1260,6 +1281,15 @@ pub fn elements(
         Err(plain) => out.extend(plain.into_iter().map(DrmElement::from)),
     }
     out
+}
+
+/// The format and modifier of the dmabuf `surface` shows (None: shm or no buffer): stats.
+fn fs_buffer(surface: Option<std::borrow::Cow<'_, smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>>) -> Option<(Fourcc, u64)> {
+    use smithay::backend::allocator::Buffer as _;
+    let surface = surface?;
+    let buf = smithay::backend::renderer::utils::with_renderer_surface_state(&surface, |s| s.buffer().cloned()).flatten()?;
+    let d = smithay::wayland::dmabuf::get_dmabuf(&buf).ok()?;
+    Some((d.format().code, d.format().modifier.into()))
 }
 
 /// The pointer's image at the pointer; `zoom` > 1 (desktop zoom, A-12) scales it around its
