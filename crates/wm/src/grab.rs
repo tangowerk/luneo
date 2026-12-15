@@ -5,7 +5,8 @@
 //! A floating window follows the pointer freely and keeps its new place above its island. An
 //! island window carried this way lands on the nearest cell of the island under its middle when
 //! let go (as a drag on the map does). Resizing a floating window: the corner nearest to the
-//! pointer (or the edge a client asked for) follows it, the opposite one stays put.
+//! pointer (or the edge a client asked for) follows it, the opposite one stays put. An island
+//! window let go over another island window takes its place (as Omarchy).
 //!
 //! B-160: resizing an island window gives it a size of its own (islesize.rs); the camera stays
 //! centred on it, so it grows on both sides and by twice the pointer's way, which keeps the
@@ -23,6 +24,9 @@ use crate::state::Wm;
 
 /// Smallest size a resize gives a window (when it names none of its own).
 const MIN: (i32, i32) = (160, 100);
+
+/// Way (px) an island window must be carried to go to the next cell.
+const SNAP: f64 = 80.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Kind {
@@ -230,7 +234,7 @@ fn resize_island(
     match split {
         Some(s) => wm.isles.resize_tile(id, &s, edges, d, (min.0 as f64, min.1 as f64)),
         None => {
-            let lim = wm.isles.limit;
+            let lim = wm.drag_limit();
             let cap = |a: i32, b: i32| match (a > 0, b > 0) {
                 (true, true) => a.min(b),
                 (true, false) => a,
@@ -276,6 +280,22 @@ pub fn commit(wm: &mut Wm, surface: &WlSurface) {
     if wm.space.element_location(&window) != Some(loc) {
         wm.space.map_element(window, loc, false);
     }
+}
+
+/// A carried island window's way along one axis, made at least one cell `pitch` long once it is
+/// longer than `SNAP` (as Omarchy, where a short drag reaches the neighbouring tile).
+fn snap(way: f64, pitch: f64) -> f64 {
+    if way.abs() >= SNAP && way.abs() < pitch { pitch.copysign(way) } else { way }
+}
+
+/// The rectangle of the topmost island window on a cell (not `me`) under world point `p`.
+fn tile_under(wm: &Wm, me: u32, p: Point<f64, Logical>) -> Option<Rectangle<i32, Logical>> {
+    let mut hits = wm.space.elements().rev().filter_map(|e| {
+        let w = wm.win_by_window(e).filter(|w| w.id != me && on_cell(wm, w.id))?;
+        let g = wm.space.element_geometry(&w.window)?;
+        g.to_f64().contains(p).then_some(g)
+    });
+    hits.next()
 }
 
 fn on_cell(wm: &Wm, id: u32) -> bool {
@@ -326,8 +346,19 @@ pub fn end(wm: &mut Wm) {
         }
         // Still on a cell (it may have floated or gone fullscreen since).
         Kind::Move if d.island && on_cell(wm, id) => {
-            let geo = wm.space.element_geometry(&window).unwrap_or(d.start);
-            let mid = (geo.loc.x as f64 + geo.size.w as f64 / 2.0, geo.loc.y as f64 + geo.size.h as f64 / 2.0);
+            // As Omarchy: let go over another island window, it takes that one's place; else its
+            // middle picks the cell, and a short drag already reaches the next cell that way.
+            let mid = match tile_under(wm, id, pointer_world(wm)) {
+                Some(g) => (g.loc.x as f64 + g.size.w as f64 / 2.0, g.loc.y as f64 + g.size.h as f64 / 2.0),
+                None => {
+                    let geo = wm.space.element_geometry(&window).unwrap_or(d.start);
+                    let (w, h) = wm.isles.dims;
+                    let pitch = ((w + crate::isles::GAP + crate::isles::INFO) as f64 + crate::isles::SPACE_X, h as f64 + crate::isles::SPACE_Y);
+                    let way = ((geo.loc.x - d.start.loc.x) as f64, (geo.loc.y - d.start.loc.y) as f64);
+                    let (sx, sy) = (snap(way.0, pitch.0), snap(way.1, pitch.1));
+                    (d.start.loc.x as f64 + d.start.size.w as f64 / 2.0 + sx, d.start.loc.y as f64 + d.start.size.h as f64 / 2.0 + sy)
+                }
+            };
             let own = wm.isles.island_of(id).map(|i| i.id);
             let target = crate::map::island_at(wm, Point::from(mid)).or(own);
             if let Some(t) = target {
@@ -367,6 +398,14 @@ mod tests {
 
     fn r(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {
         Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    #[test]
+    fn a_short_carry_reaches_the_next_cell() {
+        assert_eq!(snap(40.0, 1500.0), 40.0, "a twitch stays");
+        assert_eq!(snap(120.0, 1500.0), 1500.0);
+        assert_eq!(snap(-120.0, 1000.0), -1000.0);
+        assert_eq!(snap(2000.0, 1500.0), 2000.0, "a long way stays as it is");
     }
 
     #[test]

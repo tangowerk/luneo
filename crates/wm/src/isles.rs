@@ -151,7 +151,7 @@ pub struct Isles {
     /// Windows' own sizes on cells (B-160): kept by the window wherever it goes, until reset or
     /// closed.
     pub sizes: HashMap<u32, (i32, i32)>,
-    /// The largest size a window takes on a cell (0: no limit): the work area with the column.
+    /// The largest own size a window keeps on a cell (0: no limit): the largest output's work area with the column.
     pub limit: (i32, i32),
 }
 

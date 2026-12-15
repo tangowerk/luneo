@@ -68,6 +68,11 @@ impl Win {
 /// Island windows on outputs narrower than this get a narrower window (laptop).
 const DEFAULT_SIZE: (i32, i32) = (1116, 1134);
 
+/// The largest island window in work area `z`: with the column beside it.
+fn limit_in(z: Rectangle<i32, Logical>) -> (i32, i32) {
+    (z.size.w - crate::isles::INFO - crate::isles::GAP - 48, z.size.h - 60)
+}
+
 impl Wm {
     pub fn win(&self, id: u32) -> Option<&Win> {
         self.wins.iter().find(|w| w.id == id)
@@ -91,11 +96,27 @@ impl Wm {
         (w.min(lw).max(200), h.min(lh).max(150))
     }
 
-    /// The largest island window: the work area with the column beside it (B-160: also the
-    /// limit of a window's own size).
+    /// The largest island window on the smallest output: the work area with the column beside it.
     fn size_limit(&self) -> (i32, i32) {
-        let z = self.sizing_zone();
-        (z.size.w - crate::isles::INFO - crate::isles::GAP - 48, z.size.h - 60)
+        limit_in(self.sizing_zone())
+    }
+
+    /// The largest own size a window keeps (B-160): the largest output's, so a window made big on
+    /// a wide monitor stays big there (a smaller output shows part of it).
+    fn own_limit(&self) -> (i32, i32) {
+        self.screens
+            .iter()
+            .map(|s| layer_map_for_output(&s.output).non_exclusive_zone())
+            .filter(|z| z.size.w > 0 && z.size.h > 0)
+            .max_by_key(|z| z.size.w as i64 * z.size.h as i64)
+            .map_or_else(|| self.size_limit(), limit_in)
+    }
+
+    /// The largest size a resize with the pointer gives an island window: the work area of the
+    /// output it happens on, as Omarchy's Super+right drag (B-160).
+    pub fn drag_limit(&self) -> (i32, i32) {
+        let z = self.zone();
+        if z.size.w > 0 && z.size.h > 0 { limit_in(z) } else { self.size_limit() }
     }
 
     /// A window's own size or its grid's dividers back to the island's (B-160, palette).
@@ -138,7 +159,7 @@ impl Wm {
         }
         let look = &self.conf.cur.look;
         self.isles.gaps = crate::isles::Gaps { inner: look.gap as f64, outer: look.gap_out as f64 };
-        self.isles.limit = self.size_limit();
+        self.isles.limit = self.own_limit();
         self.isles.layout(dims, view, sea);
         // Maximized means a grid tile: a window that floats or left the grid loses it.
         for i in 0..self.wins.len() {
