@@ -32,7 +32,7 @@ const MAX: usize = 200;
 /// A click on the chip right after the picker closed (the click took the keyboard away) closes it
 /// for good instead of opening it again.
 const REOPEN: Duration = Duration::from_millis(250);
-const BG: Rgba = Rgba(13, 14, 19, 244);
+const BG: Rgba = Rgba(13, 14, 19, 255);
 
 #[derive(Default)]
 pub struct State {

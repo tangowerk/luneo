@@ -32,8 +32,6 @@ const BLUE: Rgba = Rgba(106, 168, 232, 255);
 const GREEN: Rgba = Rgba(120, 190, 120, 255);
 pub(crate) const NOTE_YELLOW: Rgba = Rgba(224, 205, 142, 255);
 const NOTE_TEAL: Rgba = Rgba(156, 196, 187, 255);
-/// The folder chip's mark on the name card (nerd font folder).
-const FOLDER_GLYPH: &str = "\u{f024b}";
 
 #[derive(Default)]
 pub struct State {
@@ -495,6 +493,8 @@ const SPACE: f32 = 14.0;
 pub(crate) const BODY: f32 = 18.0;
 const SMALL: f32 = 15.0;
 const NAME: f32 = 26.0;
+/// Section headings of the column's panel.
+const LABEL: f32 = 12.0;
 const CARD: Rgba = Rgba(13, 14, 19, 200);
 const INK: Rgba = Rgba(43, 36, 16, 255);
 
@@ -512,78 +512,103 @@ pub fn draw_column(c: &mut Canvas, t: &crate::theme::Theme, sc: &Scene, w: &Win,
     let (pad, gap, inner) = (INSET * s, SPACE * s, cw - 2.0 * INSET * s);
     let (body, small) = (font(t, BODY * s, false), font(t, SMALL * s, false));
     let mut y = top;
-    // An agent's state leads its column (B-159).
-    if let Some(phase) = w.agent {
-        let (dot, state) = match phase {
-            Phase::NeedsYou => (t.accent, "needs you"),
-            Phase::Working => (BLUE, "working"),
-            Phase::Done => (GREEN, "done"),
-            Phase::Other => (t.muted, "running"),
+    // One dark panel with sections (KC 2026-12-15, mockups/islands4 A): Island, Window, Notes.
+    // Each has a small heading and at most one button on its right; a click anywhere in a
+    // section does what its button says.
+    let label = font(t, LABEL * s, true);
+    let head = pad + 20.0 * s;
+    let mut secs: Vec<(Sec, f32)> = Vec::new();
+    let island = home && !sc.name.is_empty();
+    let fname = font(t, NAME * s, true);
+    let git = if island && !sc.git.is_empty() { git_lines(c, &sc.git, small, inner) } else { Vec::new() };
+    if island {
+        secs.push((Sec::Island, head + 38.0 * s + git.len() as f32 * 22.0 * s + pad));
+    }
+    // The window: its app, an agent's state and what it does, else the window's title.
+    let lines: Vec<String> = match w.agent {
+        Some(_) if !w.detail.is_empty() => crate::chats::wrap_text(c, &plain(&w.detail), small, inner).into_iter().take(3).collect(),
+        Some(_) => Vec::new(),
+        None => (!w.detail.is_empty() && w.detail != w.app).then(|| crate::panel::fit(c, &w.detail, small, inner)).into_iter().collect(),
+    };
+    if !w.app.is_empty() {
+        secs.push((Sec::Window, head + 32.0 * s + lines.len() as f32 * 22.0 * s + pad));
+    }
+    if home && !sc.key.is_empty() {
+        secs.push((Sec::Notes, head + 12.0 * s));
+    }
+    // Only the sections that fit.
+    let mut total = 0.0;
+    secs.retain(|(_, h)| {
+        let fits = y + total + h <= bottom;
+        if fits {
+            total += h;
+        }
+        fits
+    });
+    if !secs.is_empty() {
+        // A dark backing: readable on stars, nebula and glow alike.
+        c.rrect(x0, y, cw, total, RADIUS * s, CARD);
+    }
+    for (k, (sec, h)) in secs.iter().enumerate() {
+        if k > 0 {
+            c.rect(x0 + pad, y, inner, 1.0, Rgba(255, 255, 255, 22));
+        }
+        let hy = y + pad + 4.0 * s;
+        let (title, button, hit) = match sec {
+            Sec::Island => ("ISLAND".to_string(), "Folder ›", Hit::IsleDir(w.addr.clone())),
+            Sec::Window => (if w.pinned { "WINDOW · ALWAYS HERE".into() } else { "WINDOW".into() }, "Move ›", Hit::IsleWin(w.addr.clone())),
+            Sec::Notes => (format!("NOTES · {}", sc.notes.len()), "+ Note", Hit::IsleNoteAdd(sc.key.clone())),
         };
-        let lines: Vec<String> =
-            if w.detail.is_empty() { Vec::new() } else { crate::chats::wrap_text(c, &plain(&w.detail), body, inner).into_iter().take(4).collect() };
-        let head = crate::panel::fit(c, &w.title, small, inner - 120.0 * s);
-        let h = 2.0 * pad + 26.0 * s + lines.len() as f32 * 26.0 * s;
-        if y + h <= bottom {
-            // A dark backing: readable on stars, nebula and glow alike.
-            c.rrect(x0, y, cw, h, RADIUS * s, CARD);
-            let ly = y + pad + 12.0 * s;
-            let r = 4.0 * s;
-            c.rrect(x0 + pad, ly - r, 2.0 * r, 2.0 * r, r, dot);
-            c.text(x0 + pad + 18.0 * s, ly, state, body, t.text);
-            let hw = c.measure(&head, small);
-            c.text(x0 + cw - pad - hw, ly, &head, small, t.muted);
-            for (k, l) in lines.iter().enumerate() {
-                c.text(x0 + pad, ly + (30.0 + k as f32 * 26.0) * s, l, body, t.muted);
+        c.text(x0 + pad, hy, &title, label, t.faint);
+        // The one button: quiet text in a hairline frame.
+        let bw = c.measure(button, small) + 18.0 * s;
+        let bx = x0 + cw - pad - bw;
+        c.border(bx, hy - 12.0 * s, bw, 24.0 * s, 6.0 * s, 1.0, Rgba(255, 255, 255, 30));
+        c.text(bx + 9.0 * s, hy, button, small, t.faint);
+        hits.push(x0, y, cw, *h, hit);
+        let cy = y + head + 14.0 * s;
+        match sec {
+            Sec::Island => {
+                let name = crate::panel::fit(c, &sc.name, fname, inner - 18.0 * s);
+                let r = 4.0 * s;
+                c.rrect(x0 + pad, cy + 2.0 * s - r, 2.0 * r, 2.0 * r, r, t.accent);
+                c.text(x0 + pad + 18.0 * s, cy + 2.0 * s, &name, fname, t.text);
+                for (k, l) in git.iter().enumerate() {
+                    c.text(x0 + pad, cy + (30.0 + k as f32 * 22.0) * s, l, small, t.muted);
+                }
             }
-            y += h + gap;
-        }
-    }
-    if home && !sc.name.is_empty() {
-        // The island: its name and git state, in a card like everything below it.
-        let f = font(t, NAME * s, true);
-        let name = crate::panel::fit(c, &sc.name, f, inner - 44.0 * s);
-        let git = if sc.git.is_empty() { Vec::new() } else { git_lines(c, &sc.git, small, inner) };
-        let h = 2.0 * pad + 30.0 * s + git.len() as f32 * 22.0 * s;
-        if y + h <= bottom {
-            c.rrect(x0, y, cw, h, RADIUS * s, CARD);
-            let ly = y + pad + 15.0 * s;
-            let r = 4.0 * s;
-            c.rrect(x0 + pad, ly - r, 2.0 * r, 2.0 * r, r, t.accent);
-            c.text(x0 + pad + 18.0 * s, ly, &name, f, t.text);
-            // A folder chip: a click opens the folder picker below the card (crate::islepick).
-            let g = font(t, SMALL * s, false);
-            let gw = c.measure(FOLDER_GLYPH, g);
-            c.text(x0 + cw - pad - gw, ly, FOLDER_GLYPH, g, t.faint);
-            hits.push(x0, y, cw, h, Hit::IsleDir(w.addr.clone()));
-            for (k, l) in git.iter().enumerate() {
-                c.text(x0 + pad, ly + (30.0 + k as f32 * 22.0) * s, l, small, t.muted);
+            Sec::Window => {
+                // The app left, an agent's state right.
+                let mut right = 0.0;
+                if let Some(phase) = w.agent {
+                    let (dot, state) = match phase {
+                        Phase::NeedsYou => (t.accent, "needs you"),
+                        Phase::Working => (BLUE, "working"),
+                        Phase::Done => (GREEN, "done"),
+                        Phase::Other => (t.muted, "running"),
+                    };
+                    let st = crate::panel::fit(c, &format!("{state} · {}", w.title), small, inner * 0.6);
+                    let sw = c.measure(&st, small);
+                    c.text(x0 + cw - pad - sw, cy, &st, small, t.muted);
+                    let r = 4.0 * s;
+                    c.rrect(x0 + cw - pad - sw - 14.0 * s, cy - r, 2.0 * r, 2.0 * r, r, dot);
+                    right = sw + 24.0 * s;
+                }
+                let app_name = crate::panel::fit(c, &w.app, body, inner - right);
+                c.text(x0 + pad, cy, &app_name, body, t.text);
+                for (k, l) in lines.iter().enumerate() {
+                    c.text(x0 + pad, cy + (28.0 + k as f32 * 22.0) * s, l, small, t.muted);
+                }
             }
-            y += h + gap;
+            Sec::Notes => {}
         }
+        y += h;
     }
-    // The window beside this column: a click puts it on another island (crate::islepick).
-    if !w.app.is_empty() && y + 44.0 * s <= bottom {
-        let h = 44.0 * s;
-        c.rrect(x0, y, cw, h, RADIUS * s, CARD);
-        let more = if w.pinned { "always here · move ›" } else { "move ›" };
-        let mw = c.measure(more, small);
-        c.text(x0 + cw - pad - mw, y + h / 2.0, more, small, t.faint);
-        let name = crate::panel::fit(c, &w.app, small, inner - mw - 16.0 * s);
-        c.text(x0 + pad, y + h / 2.0, &name, small, t.muted);
-        hits.push(x0, y, cw, h, Hit::IsleWin(w.addr.clone()));
-        y += h + gap;
+    if !secs.is_empty() {
+        y += gap;
     }
     if !home {
         return;
-    }
-    // A new note: click, type, ctrl+enter (crate::islenote).
-    if !sc.key.is_empty() && y + 40.0 * s <= bottom {
-        let h = 40.0 * s;
-        c.border(x0, y, cw, h, RADIUS * s, 1.0, t.line);
-        c.text(x0 + pad, y + h / 2.0, "+  note", small, t.muted);
-        hits.push(x0, y, cw, h, Hit::IsleNoteAdd(sc.key.clone()));
-        y += h + gap;
     }
     // Notes, the newest first (a new one is always seen), then the list.
     for n in sc.notes.iter().rev() {
@@ -622,6 +647,13 @@ pub fn draw_column(c: &mut Canvas, t: &crate::theme::Theme, sc: &Scene, w: &Win,
             }
         }
     }
+}
+
+/// The sections of a column's panel.
+enum Sec {
+    Island,
+    Window,
+    Notes,
 }
 
 /// The git line in lines that fit `w`, broken between its " · " parts (a part too long on its
