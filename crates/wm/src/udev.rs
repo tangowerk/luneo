@@ -261,6 +261,9 @@ struct FrameStats {
     /// how many elements lay above it.
     fs_buf: Option<Option<(Fourcc, u64)>>,
     fs_above: usize,
+    /// What lay above it in the last composed frame: kind, size and what Smithay did with it
+    /// (z: zero-copy on a plane, r: composed, s: skipped).
+    fs_above_what: [Option<(&'static str, i32, i32, char)>; 4],
 }
 
 struct Gpu {
@@ -928,7 +931,7 @@ fn vblank(wm: &mut Wm, crtc: crtc::Handle, meta: Option<&DrmEventMetadata>) {
         let s = std::mem::take(&mut h.stats);
         eprintln!(
             "luneo-wm: stats {} frames={} max_gap_ms={:.1} late={} refresh_ms={:.2} vrr={} scanout={} composed={} \
-             render_avg_ms={:.2} render_max_ms={:.1} fs_composed_why=format:{}/failed:{}/none:{} fs_buf={} fs_above={}",
+             render_avg_ms={:.2} render_max_ms={:.1} fs_composed_why=format:{}/failed:{}/none:{} fs_buf={} fs_above={} above=[{}]",
             output.name(),
             s.frames,
             s.max_gap.as_secs_f64() * 1000.0,
@@ -947,7 +950,8 @@ fn vblank(wm: &mut Wm, crtc: crtc::Handle, meta: Option<&DrmEventMetadata>) {
                 Some(None) => "shm".into(),
                 None => "-".into(),
             },
-            s.fs_above
+            s.fs_above,
+            s.fs_above_what.iter().flatten().map(|(k, w, h, st)| format!("{k}:{w}x{h}:{st}")).collect::<Vec<_>>().join(",")
         );
         h.stats_since = now;
     }
@@ -1053,8 +1057,22 @@ fn render_output(wm: &mut Wm, output: &Output) {
         None => {}
     }
     if why.is_some() && stats_log() {
+        use smithay::backend::renderer::element::Element as _;
         h.stats.fs_buf = Some(fs_buf);
-        h.stats.fs_above = fs_id.as_ref().and_then(|id| elements.iter().position(|e| smithay::backend::renderer::element::Element::id(e) == id)).unwrap_or(0);
+        h.stats.fs_above = fs_id.as_ref().and_then(|id| elements.iter().position(|e| e.id() == id)).unwrap_or(0);
+        h.stats.fs_above_what = [None; 4];
+        if let Ok(Some(states)) = &res {
+            for (slot, e) in h.stats.fs_above_what.iter_mut().zip(&elements[..h.stats.fs_above]) {
+                let state = match states.element_render_state(e.id().clone()).map(|s| s.presentation_state) {
+                    Some(RenderElementPresentationState::ZeroCopy) => 'z',
+                    Some(RenderElementPresentationState::Rendering { .. }) => 'r',
+                    Some(RenderElementPresentationState::Skipped) => 's',
+                    None => '?',
+                };
+                let g = e.geometry(output.current_scale().fractional_scale().into());
+                *slot = Some((element_kind(e), g.size.w, g.size.h, state));
+            }
+        }
     }
     // The head lends its feedback while the windows hear it (they need `wm`).
     let fb = if matches!(res, Ok(Some(_))) { h.feedback.take() } else { None };
@@ -1281,6 +1299,21 @@ pub fn elements(
         Err(plain) => out.extend(plain.into_iter().map(DrmElement::from)),
     }
     out
+}
+
+/// A short name of a frame element's kind (stats).
+fn element_kind(e: &DrmElement) -> &'static str {
+    match e {
+        DrmElement::Map(MapElement::Surface(_)) => "surface",
+        DrmElement::Map(MapElement::Solid(_)) => "solid",
+        DrmElement::Map(_) => "map",
+        DrmElement::Zoomed(_) => "zoomed",
+        DrmElement::Space(_) => "space",
+        DrmElement::Cursor(_) => "cursor",
+        DrmElement::CursorSurface(_) => "cursor-surface",
+        DrmElement::ZoomedCursor(_) | DrmElement::ZoomedCursorSurface(_) => "zoomed-cursor",
+        _ => "other",
+    }
 }
 
 /// The format and modifier of the dmabuf `surface` shows (None: shm or no buffer): stats.
