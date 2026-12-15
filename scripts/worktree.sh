@@ -17,8 +17,8 @@
 #
 # LANE is a-z/0-9 (e.g. a, b, c). Inside a worktree:
 #   - CLAUDE.md and notes/ are symlinks to the main checkout's (KC-private, never committed);
-#   - .luneo-guest-name holds LANE, so scripts/guest.sh and scripts/wm-guest.sh start the guest
-#     "LANE" (own output LUNEO-TEST-guest-LANE, units, files) and never touch another lane's;
+#   - .luneo-guest-name holds LANE, so scripts/wm-guest.sh starts the guest "LANE" (own output
+#     LUNEO-TEST-wm-LANE, units, files) and never touches another lane's;
 #   - the Claude Code MCP servers `luneo` and `luneo-guest` (.mcp.json, overriding the user's)
 #     both point at that guest: a worker session cannot act on the user's desktop.
 set -eu
@@ -95,10 +95,10 @@ start)
         [ -f "$brief" ] || { echo "no briefing $brief" >&2; exit 1; }
         prompt="Read $brief and work on it as described there."
     fi
-    # A script, so the command line is not quoted through Hyprland's exec.
+    # A script, so the command line is not quoted through luneod's launch.
     run=$dir/target/.worker-start.sh
     mkdir -p "$dir/target"
-    # Absolute path: programs Hyprland starts don't have ~/.local/bin on PATH.
+    # Absolute path: programs luneod starts may not have ~/.local/bin on PATH.
     claude=$(command -v claude) || { echo "claude not found on PATH" >&2; exit 1; }
     model=
     if [ -n "${WORKER_MODEL:-}" ]; then
@@ -118,7 +118,7 @@ start)
     chmod +x "$run"
     # The terminal starts in the worktree, so luneod puts it on that project's island.
     term=${WORKER_TERMINAL:-kitty}
-    hyprctl dispatch "hl.dsp.exec_cmd(\"$term --title luneo-$lane --directory $dir $run\")" >/dev/null
+    luneo launch -- "$term --title luneo-$lane --directory $dir $run" >/dev/null
     echo "started session luneo-$lane in $dir"
     ;;
 sync)
@@ -133,8 +133,7 @@ list)
         behind=$(git -C "$MAIN" rev-list --count "$head..main" 2>/dev/null || echo '?')
         dirty=$(git -C "$path" status --porcelain | grep -c . || true)
         guest=
-        [ -f "$XDG_RUNTIME_DIR/luneo-guest-$lane/wd" ] && guest=hyprland
-        [ -f "$XDG_RUNTIME_DIR/luneo-wm-guest-$lane/wd" ] && guest="$guest${guest:+,}wm"
+        [ -f "$XDG_RUNTIME_DIR/luneo-wm-guest-$lane/wd" ] && guest=wm
         printf '%-4s %-36s %-12s +%s -%s dirty:%s guest:%s\n' \
             "$lane" "$path" "$ref" "$ahead" "$behind" "$dirty" "${guest:--}"
     done

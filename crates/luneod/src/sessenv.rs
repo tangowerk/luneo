@@ -172,7 +172,7 @@ fn format_record(display: &str, r: &Record) -> String {
     s
 }
 
-/// What to do with the manager for `wanted` (the user's own `[hypr.env]` variables): the new
+/// What to do with the manager for `wanted` (the user's own `[env]` variables): the new
 /// record, the names to put back (earlier value or none) and the variables to export. A name
 /// whose earlier value systemd prints escaped (`$'…'`, newlines and the like) can't be restored by
 /// `luneo-session` and stays untouched.

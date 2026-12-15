@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Calls luneo MCP tools on the guest desktop (scripts/guest.sh), one connection for all calls.
+"""Calls luneo MCP tools on the guest desktop (scripts/wm-guest.sh), one connection for all calls.
 
   scripts/guest-mcp.py 'mouse:click {"x": 400, "y": 300}' 'keyboard:type {"text": "hi"}' …
 
 Each argument is `group:op {json params}`. Coordinates are pixels of the guest's screen
-(monitor WAYLAND-1). The guest is the checkout's own (scripts/guest-name.sh). Prints each result's text (images only with GUEST_MCP_IMG=DIR, saved there). The guest grants access
+(monitor LUNEO-1). The guest is the checkout's own (scripts/guest-name.sh). Prints each result's text (images only with GUEST_MCP_IMG=DIR, saved there). The guest grants access
 itself; nothing here reaches the user's screen.
 """
 import base64

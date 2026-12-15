@@ -17,7 +17,7 @@ if systemctl --user -q is-active luneo-wm.service; then
         exit 1
     fi
 fi
-# Another graphical session of this user (Plasma, Hyprland on another VT) shares the user
+# Another graphical session of this user (Plasma or sway on another VT) shares the user
 # manager: its graphical-session.target would be taken over and stopped with ours.
 if systemctl --user -q is-active graphical-session.target; then
     echo "luneo-session: another graphical session of this user is running; log out of it first" >&2
@@ -26,7 +26,7 @@ fi
 # A session that ended badly leaves failed units behind; they would block the new one.
 systemctl --user reset-failed luneo-wm.service luneod.service graphical-session.target 2>/dev/null
 
-# The [hypr.env] variables luneod exported to the user manager (crates/luneod/src/sessenv.rs) get
+# The [env] variables luneod exported to the user manager (crates/luneod/src/sessenv.rs) get
 # their earlier values back: `NAME=value`, or a bare `NAME` (it had none: unset in the manager,
 # empty in D-Bus activation, which has no unset). The first line names the session's display.
 envrec=${XDG_RUNTIME_DIR:-/nonexistent}/luneo-session-env
@@ -67,7 +67,8 @@ for v in XDG_SESSION_ID XDG_SEAT XDG_VTNR XDG_SESSION_CLASS LANG LANGUAGE LC_ALL
     eval "isset=\${$v+x}"
     [ -n "$isset" ] && systemctl --user import-environment "$v"
 done
-# Nothing of an earlier graphical session may reach this one.
+# Nothing of an earlier graphical session may reach this one (HYPRLAND_INSTANCE_SIGNATURE: a
+# Hyprland session of an older luneo).
 systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE 2>/dev/null
 
 # Stops luneod and everything else of the session, then forgets its variables. Also when the

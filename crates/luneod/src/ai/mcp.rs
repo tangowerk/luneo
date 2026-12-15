@@ -271,7 +271,7 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
         return text(format!("not done: {why}"), true);
     }
     let agent = p.agent.filter(|a| !a.trim().is_empty()).unwrap_or_else(|| "agent".into());
-    // A guest desktop (scripts/guest.sh) is isolated and nobody sees its screen: access is granted,
+    // A guest desktop (scripts/wm-guest.sh) is isolated and nobody sees its screen: access is granted,
     // and actions that would reach the real system are refused in granted_call.
     if crate::guest() {
         app.cap.agent.grant(client, agent);

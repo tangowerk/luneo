@@ -9,9 +9,9 @@ belong (a stray picture, a jump) and colour steps, and builds contact sheets to 
 
 Record the guest from inside (true colours; the user's focus effect greys the guest window when
 recorded from outside):
-  scripts/guest.sh run sh -c "luneo-rec --output WAYLAND-1 --out /path/x.mp4 > /path/rec.log 2>&1 &"
+  scripts/wm-guest.sh run sh -c "luneo-rec --output LUNEO-1 --out /path/x.mp4 > /path/rec.log 2>&1 &"
   … the flight …
-  scripts/guest.sh run pkill -TERM -x luneo-rec
+  scripts/wm-guest.sh run pkill -TERM -x luneo-rec
 Needs ffmpeg, PIL and ImageMagick (montage). Keep recordings in a scratch dir and delete them.
 """
 import argparse

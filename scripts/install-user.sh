@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
 # Builds luneo and installs it for the current user (no root):
 #   ~/.local/bin/{luneod,luneo,luneo-lock,luneo-rec,luneo-cast,luneo-edit,luneo-wa}, ~/.local/share/luneo/{sounds/,emoji/,themes/,templates/},
-#   ~/.config/systemd/user/luneod.service (enabled, restarted). luneod generates the Hyprland config, binds included
-#   (~/.config/hypr/luneo.lua from luneo.toml, M12a; the first start backs up hyprland.lua).
-# The luneo session (luneo-wm, W8 probe) unless --no-wm:
+#   ~/.config/systemd/user/luneod.service (enabled, restarted).
+# The luneo session (luneo-wm, luneo's compositor) unless --no-wm:
 #   ~/.local/bin/{luneo-wm,luneo-session}, ~/.config/systemd/user/{luneo-wm.service,luneo-wm-shutdown.target}
 #   (pointing at ~/.local/bin; nothing is enabled: luneo-session starts luneo-wm), and the root-owned session files
 #   (wayland-sessions/luneo.desktop, the portal files) staged in ~/.local/share/luneo/system. The script never runs
 #   sudo: it prints the lines that copy the staged files to /usr/share when they are missing or differ there.
 #   Nothing of a running luneo session is stopped or restarted (files are replaced by rename, a running luneo-wm
-#   keeps its binary), and Hyprland's session is not touched. Running it twice changes nothing in this part.
+#   keeps its binary; `luneo restart-wm` or the next login starts the new one). Running it twice changes nothing
+#   in this part.
 #
 # Usage: scripts/install-user.sh [--no-build] [--no-wm | --wm-only] [--wm-stats | --no-wm-stats] [--dry-run]
 #        scripts/install-user.sh --uninstall-wm [--dry-run]
 #   --no-build      use target/release as it is
 #   --no-wm         skip the luneo session part
 #   --wm-only       only the luneo session part (luneod is neither replaced nor restarted)
-#   --wm-stats      drop-in luneo-wm.service.d/stats.conf: frame statistics in the journal (W8 probe);
+#   --wm-stats      drop-in luneo-wm.service.d/stats.conf: frame statistics in the journal;
 #                   --no-wm-stats removes it (takes effect at the next luneo session)
 #   --uninstall-wm  removes exactly what the luneo session part installed (before the AUR package goes in) and
 #                   prints the sudo lines for the system files that no package owns
@@ -113,7 +113,7 @@ wmfiles=("$bin/luneo-wm" "$bin/luneo-session" "$unitdir/luneo-wm.service" "$unit
 
 if [ -n "$uninstall" ]; then
   if [ -n "$sys" ] && systemctl --user -q is-active luneo-wm.service; then
-    echo "install-user.sh: a luneo session runs; log out of it (back to Hyprland) and run this again" >&2
+    echo "install-user.sh: a luneo session runs; log out of it (to another session or a TTY) and run this again" >&2
     exit 1
   fi
   for f in "${wmfiles[@]}"; do gone "$f"; done

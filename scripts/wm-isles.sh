@@ -1,5 +1,5 @@
 #!/bin/sh
-# An island scene in the luneo-wm guest (W3, as guest-isles.sh for the Hyprland guest): kitty
+# An island scene in the luneo-wm guest (W3): kitty
 # windows on several islands (each in its own project folder, so luneod names and routes them),
 # fake agent sessions, a note and a list, to look at the world surfaces (columns, halos, lines,
 # sky), flights and the map.

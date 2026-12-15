@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Compares luneod's render paths in the guest (B-134): PSS, idle wakeups and commits, paint times
 # for opening the panel and typing. Restarts the guest luneod once per mode (guest must run:
-# scripts/guest.sh start). Never touches the user's luneod.
+# scripts/wm-guest.sh start). Never touches the user's luneod.
 #
 #   scripts/measure-render-paths.sh [dmabuf] [shm] [lvp]     (default: all three)
 #
@@ -12,8 +12,8 @@ set -uo pipefail
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 cd "$REPO"
 . scripts/guest-name.sh
-UNIT=luneo-guest$SFX
-G="scripts/guest.sh run"
+UNIT=luneo-wm-guest$SFX
+G="scripts/wm-guest.sh run"
 idle=${IDLE:-30}
 
 metrics() { # pid -> "commits paints paint_avg_us paint_max_us"
@@ -40,7 +40,7 @@ for mode in "$@"; do
         env="VK_ICD_FILENAMES=$LVP_ICD" ;;
     *) echo "unknown mode $mode" >&2; continue ;;
     esac
-    GUEST_ENV="$env" scripts/guest.sh restart >/dev/null 2>&1
+    GUEST_ENV="$env" scripts/wm-guest.sh luneod >/dev/null 2>&1
     sleep 10
     pid=$(systemctl --user show "$UNIT" -p MainPID --value)
     path=$(journalctl --user -u "$UNIT" -o cat --no-pager -n 200 | grep 'render path' | tail -1)
@@ -60,4 +60,4 @@ for mode in "$@"; do
     echo "  idle ${idle}s: wakeups/s $(rate "$x0" "$x1"), commits $((c1 - c0)); after the panel: wakeups/s $(rate "$x2" "$x3"), commits $((c5 - c4))"
     echo "  panel open: paints $((n2 - n1)), avg $(avg "$n1" "$a1" "$n2" "$a2") us, max $m2 us; typing: paints $((n3 - n2)), avg $(avg "$n2" "$a2" "$n3" "$a3") us"
 done
-GUEST_ENV= scripts/guest.sh restart >/dev/null 2>&1
+GUEST_ENV= scripts/wm-guest.sh luneod >/dev/null 2>&1
