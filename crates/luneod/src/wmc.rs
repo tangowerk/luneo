@@ -389,8 +389,8 @@ fn route(app: &mut App, id: u32) {
             {
                 x.dir = Some(term.clone());
             }
-            // Starting in ~ says nothing (Super+Enter opens every terminal there).
-            match term.filter(|d| d != crate::islandir::HOME) {
+            // Starting in ~ or ~/projects says nothing (Super+Enter opens every terminal in ~).
+            match term.filter(|d| d != crate::islandir::HOME && d != "~/projects") {
                 Some(d) => Some(Dest::Dir(d)),
                 None => dest(app, &w),
             }
