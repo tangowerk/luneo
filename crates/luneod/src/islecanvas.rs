@@ -30,8 +30,6 @@ pub const GAP: f32 = 24.0;
 const GIT_AGE: Duration = Duration::from_secs(15);
 const BLUE: Rgba = Rgba(106, 168, 232, 255);
 const GREEN: Rgba = Rgba(120, 190, 120, 255);
-pub(crate) const NOTE_YELLOW: Rgba = Rgba(224, 205, 142, 255);
-const NOTE_TEAL: Rgba = Rgba(156, 196, 187, 255);
 
 #[derive(Default)]
 pub struct State {
@@ -496,7 +494,6 @@ const NAME: f32 = 26.0;
 /// Section headings of the column's panel.
 const LABEL: f32 = 12.0;
 const CARD: Rgba = Rgba(13, 14, 19, 200);
-const INK: Rgba = Rgba(43, 36, 16, 255);
 
 /// A line of an agent's text without markdown marks ("**Stand:**", "# x", "- y", `code`).
 fn plain(s: &str) -> String {
@@ -533,8 +530,24 @@ pub fn draw_column(c: &mut Canvas, t: &crate::theme::Theme, sc: &Scene, w: &Win,
     if !w.app.is_empty() {
         secs.push((Sec::Window, head + 32.0 * s + lines.len() as f32 * 22.0 * s + pad));
     }
+    // Notes, the newest first (a new one is always seen), as rows of the Notes section.
+    let mut notes: Vec<(u64, Vec<String>, String, f32)> = Vec::new();
     if home && !sc.key.is_empty() {
-        secs.push((Sec::Notes, head + 12.0 * s));
+        for n in sc.notes.iter().rev() {
+            let ls: Vec<String> = crate::chats::wrap_text(c, &n.text, body, inner).into_iter().take(6).collect();
+            let by = if n.by.is_empty() { ago(n.t) } else { format!("{} · {}", n.by, ago(n.t)) };
+            let h = (ls.len() as f32 * 24.0 + 22.0 + 18.0) * s;
+            notes.push((n.id, ls, by, h));
+        }
+        // As many as fit under the sections above.
+        let above: f32 = secs.iter().map(|x| x.1).sum();
+        let mut room = bottom - y - above - head - 12.0 * s;
+        let fit = notes.iter().take_while(|n| {
+            room -= n.3;
+            room >= 0.0
+        }).count();
+        notes.truncate(fit);
+        secs.push((Sec::Notes, head + 12.0 * s + notes.iter().map(|n| n.3).sum::<f32>()));
     }
     // Only the sections that fit.
     let mut total = 0.0;
@@ -565,7 +578,9 @@ pub fn draw_column(c: &mut Canvas, t: &crate::theme::Theme, sc: &Scene, w: &Win,
         let bx = x0 + cw - pad - bw;
         c.border(bx, hy - 12.0 * s, bw, 24.0 * s, 6.0 * s, 1.0, Rgba(255, 255, 255, 30));
         c.text(bx + 9.0 * s, hy, button, small, t.faint);
-        hits.push(x0, y, cw, *h, hit);
+        // The Notes section's rows are notes of their own: only its heading adds one.
+        let hit_h = if matches!(sec, Sec::Notes) { head + 12.0 * s } else { *h };
+        hits.push(x0, y, cw, hit_h, hit);
         let cy = y + head + 14.0 * s;
         match sec {
             Sec::Island => {
@@ -600,7 +615,18 @@ pub fn draw_column(c: &mut Canvas, t: &crate::theme::Theme, sc: &Scene, w: &Win,
                     c.text(x0 + pad, cy + (28.0 + k as f32 * 22.0) * s, l, small, t.muted);
                 }
             }
-            Sec::Notes => {}
+            Sec::Notes => {
+                let mut ny = y + head + 12.0 * s;
+                for (id, ls, by, nh) in &notes {
+                    c.rect(x0 + pad, ny, inner, 1.0, Rgba(255, 255, 255, 14));
+                    for (k, l) in ls.iter().enumerate() {
+                        c.text(x0 + pad, ny + (20.0 + k as f32 * 24.0) * s, l, body, t.text);
+                    }
+                    c.text(x0 + pad, ny + (20.0 + ls.len() as f32 * 24.0) * s, by, small, t.faint);
+                    hits.push(x0, ny, cw, *nh, Hit::IsleNote(sc.key.clone(), *id));
+                    ny += nh;
+                }
+            }
         }
         y += h;
     }
@@ -610,23 +636,7 @@ pub fn draw_column(c: &mut Canvas, t: &crate::theme::Theme, sc: &Scene, w: &Win,
     if !home {
         return;
     }
-    // Notes, the newest first (a new one is always seen), then the list.
-    for n in sc.notes.iter().rev() {
-        let lines: Vec<String> = crate::chats::wrap_text(c, &n.text, body, inner).into_iter().take(6).collect();
-        let h = 2.0 * pad + (lines.len() as f32 * 26.0 + 22.0) * s;
-        if y + h > bottom {
-            break;
-        }
-        c.shadow(x0, y, cw, h, RADIUS * s, 18.0 * s, Rgba(0, 0, 0, 90));
-        c.rrect(x0, y, cw, h, RADIUS * s, if n.id % 2 == 1 { NOTE_YELLOW } else { NOTE_TEAL });
-        for (k, l) in lines.iter().enumerate() {
-            c.text(x0 + pad, y + pad + (12.0 + k as f32 * 26.0) * s, l, body, INK);
-        }
-        let by_line = if n.by.is_empty() { ago(n.t) } else { format!("{} · {}", n.by, ago(n.t)) };
-        c.text(x0 + pad, y + h - pad - 6.0 * s, &by_line, small, Rgba(INK.0, INK.1, INK.2, 150));
-        hits.push(x0, y, cw, h, Hit::IsleNote(sc.key.clone(), n.id));
-        y += h + gap;
-    }
+    // Then the list.
     if let Some(l) = &sc.list {
         let room = ((bottom - y) / s - 2.0 * INSET - 26.0) / 32.0;
         let shown = (room.max(0.0) as usize).min(l.items.len());

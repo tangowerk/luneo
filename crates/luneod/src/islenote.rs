@@ -119,8 +119,9 @@ fn draw(app: &mut App) {
     let t = app.theme;
     let mut done = None;
     app.present(&role(&e), |_, c, w, h| {
-        let ink = Rgba(43, 36, 16, 255);
-        c.rrect(0.0, 0.0, w, h, crate::islecanvas::RADIUS, crate::islecanvas::NOTE_YELLOW);
+        // The column's look: its dark panel, an accent frame while writing.
+        let ink = t.text;
+        c.rrect(0.0, 0.0, w, h, crate::islecanvas::RADIUS, Rgba(13, 14, 19, 255));
         c.border(0.5, 0.5, w - 1.0, h - 1.0, crate::islecanvas::RADIUS, 2.0, t.accent);
         let f = crate::islecanvas::font(&t, crate::islecanvas::BODY, false);
         let lay = Layout::build(&e.f.text, w - 2.0 * PAD, |s| c.measure(s, f));
@@ -143,12 +144,14 @@ fn draw(app: &mut App) {
             c.text(PAD, y, e.f.text[s..en].trim_end_matches(' '), f, ink);
         }
         if e.f.text.is_empty() {
-            c.text(PAD, TOP, "Write a note…", f, Rgba(43, 36, 16, 110));
+            c.text(PAD, TOP, "Write a note…", f, t.faint);
         }
         let y = TOP + (line - top) as f32 * STEP;
         c.rect(PAD + lay.x_of(e.f.cur) - 0.5, y - 12.0, 1.5, 24.0, ink);
         let hint = if e.id.is_some() { "ctrl+enter keeps · esc drops · empty removes" } else { "ctrl+enter pins · esc drops" };
-        c.text(PAD, h - 20.0, hint, crate::islecanvas::font(&t, 15.0, false), Rgba(43, 36, 16, 160));
+        let hf = crate::islecanvas::font(&t, 15.0, false);
+        let hint = crate::panel::fit(c, hint, hf, w - 2.0 * PAD);
+        c.text(PAD, h - 20.0, &hint, hf, t.faint);
         done = Some((top, lay));
         Default::default()
     });
