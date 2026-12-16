@@ -72,8 +72,9 @@ pub struct Bound {
     pub show_seats: bool,
 }
 
-/// The version luneo-wm offers; clients bind exactly this one (v18 started over, SPEC 2026-12-16).
-pub const VERSION: u32 = 18;
+/// The version luneo-wm offers; clients bind exactly this one (v18 started over, SPEC 2026-12-16;
+/// v19 window headers, R3).
+pub const VERSION: u32 = 19;
 
 pub struct Proto {
     #[allow(dead_code)] // owns the global
@@ -182,7 +183,7 @@ fn send_window(wm: &Wm, res: &LuneoWmV1, id: u32) {
     res.window(id, w.app_id.clone(), w.title.clone(), w.pid, ws);
     res.window_state(id, w.floating as u32, w.fullscreen as u32);
     res.window_urgent(id, w.urgent as u32);
-    res.window_flags(id, window_flags(w));
+    res.window_flags(id, window_flags(wm, w));
     for h in handles(wm, w) {
         res.window_handle(id, h);
     }
@@ -196,6 +197,18 @@ fn handles(wm: &Wm, w: &crate::world::Win) -> Vec<String> {
     }
 }
 
+/// Super went down or up (v19, R3): luneod hears it (headers show their buttons while held).
+pub fn super_held(wm: &mut Wm, held: bool) {
+    let held = held && !wm.lock.locked;
+    if wm.super_held == held {
+        return;
+    }
+    wm.super_held = held;
+    for c in wm.proto.clients.iter().filter(|c| c.luneod) {
+        c.res.super_held(held as u32);
+    }
+}
+
 /// window_flags bits.
 pub const FLAG_FLOATING: u32 = 1;
 pub const FLAG_FULLSCREEN: u32 = 2;
@@ -203,8 +216,10 @@ pub const FLAG_MAXIMIZED: u32 = 4;
 pub const FLAG_MINIMIZED: u32 = 8;
 /// The window's content type says "game" (wp-content-type, W10b).
 pub const FLAG_GAME: u32 = 16;
+/// A header is shown above it (set_header, v19, R3).
+pub const FLAG_HEADER: u32 = 32;
 
-fn window_flags(w: &crate::world::Win) -> u32 {
+fn window_flags(wm: &Wm, w: &crate::world::Win) -> u32 {
     let mut f = 0;
     for (on, bit) in [
         (w.floating, FLAG_FLOATING),
@@ -212,6 +227,7 @@ fn window_flags(w: &crate::world::Win) -> u32 {
         (w.maximized, FLAG_MAXIMIZED),
         (w.minimized, FLAG_MINIMIZED),
         (w.game, FLAG_GAME),
+        (wm.header_h(w) > 0, FLAG_HEADER),
     ] {
         if on {
             f |= bit;
@@ -389,6 +405,7 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                 let id = if window == 0 { wm.focused.unwrap_or(0) } else { window };
                 wm.move_to_ws(id, workspace, follow != 0);
             }
+            R::SetHeader { surface, window, height } => crate::worldsurf::set_header(wm, &surface, window, height),
             R::ShowWorkspace { workspace } => crate::activation::by_user(wm, |wm| wm.show_ws(workspace)),
             R::ResetLayout { workspace } => {
                 let id = if workspace == 0 { wm.ws_now.unwrap_or(0) } else { workspace };
@@ -425,7 +442,12 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                 let id = if workspace == 0 { wm.ws_now.unwrap_or(0) } else { workspace };
                 wm.set_layout(id, &layout);
             }
-            R::TestMods { mods } => wm.test_mods = mods,
+            R::TestMods { mods } => {
+                wm.test_mods = mods;
+                // Tests hold Super this way too (headers show their buttons).
+                let logo = wm.seat.get_keyboard().is_some_and(|k| k.modifier_state().logo);
+                super_held(wm, logo || mods & MOD_SUPER != 0);
+            }
             R::SetMaximized { window, state } => {
                 let id = if window == 0 { wm.focused.unwrap_or(0) } else { window };
                 wm.set_maximized(id, state);
@@ -640,6 +662,7 @@ mod tests {
             (w::REQ_MOVE_WINDOW_TO_OPCODE, 33),
             (w::REQ_SHOW_WORKSPACE_OPCODE, 34),
             (w::REQ_RESET_LAYOUT_OPCODE, 35),
+            (w::REQ_SET_HEADER_OPCODE, 36),
         ];
         let evt = [
             (w::EVT_WORKSPACE_OPCODE, 0),
@@ -664,6 +687,7 @@ mod tests {
             (w::EVT_TEST_SEAT_OPCODE, 19),
             (w::EVT_KEYBOARD_ROUTED_OPCODE, 20),
             (w::EVT_WINDOW_HANDLE_OPCODE, 21),
+            (w::EVT_SUPER_HELD_OPCODE, 22),
         ];
         for (i, (got, want)) in req.iter().chain(evt.iter()).enumerate() {
             assert_eq!(*got, *want, "message {i}: opcode moved");

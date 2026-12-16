@@ -126,6 +126,8 @@ pub struct Wm {
     /// luneo_wm_v1 clients and what changed since the last batch they got.
     pub proto: crate::proto::Proto,
     pub windows_dirty: std::collections::BTreeSet<u32>,
+    /// Super is held (luneod was told, v19 super_held).
+    pub super_held: bool,
     pub places_dirty: std::collections::BTreeSet<u32>,
     pub closed: Vec<u32>,
     pub ws_dirty: bool,
@@ -259,6 +261,7 @@ impl Wm {
             frame_start: None,
             proto: crate::proto::Proto::new::<Wm>(&dh),
             windows_dirty: Default::default(),
+            super_held: false,
             places_dirty: Default::default(),
             closed: Vec::new(),
             ws_dirty: false,

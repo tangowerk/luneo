@@ -229,8 +229,16 @@ pub fn window_elements(wm: &mut Wm, renderer: &mut GlesRenderer, window: &Window
         })
         .map(Clip::plain)
         .collect::<Vec<_>>();
-    let elems: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+    let mut elems: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
         render_elements_from_surface_tree(renderer, surface, at, os, alpha, Kind::Unspecified);
+    // Its header (R3) right above the window geometry, in the same frame: one clip for both, so
+    // the header's top corners are rounded and the content's top ones square.
+    let header = (id != 0).then(|| wm.header_of(id)).flatten();
+    let hh = header.as_ref().map_or(0, |(_, r)| r.size.h.max(0)).min(wm.win(id).map_or(0, |w| wm.header_h(w)));
+    if let Some((hs, _)) = header.as_ref().filter(|_| hh > 0) {
+        let hat = at + Point::<i32, Logical>::from((geo.loc.x, geo.loc.y - hh)).to_physical_precise_round(os);
+        elems.extend(render_elements_from_surface_tree(renderer, hs, hat, os, alpha, Kind::Unspecified));
+    }
     if id != 0 {
         remember(wm, renderer, id, window);
     }
@@ -244,7 +252,9 @@ pub fn window_elements(wm: &mut Wm, renderer: &mut GlesRenderer, window: &Window
         out.extend(elems.into_iter().map(Clip::plain));
         return out;
     };
-    let geo_phys = Rectangle::new(at + geo.loc.to_physical_precise_round(os), geo.size.to_physical_precise_round(os));
+    let frame_loc = Point::<i32, Logical>::from((geo.loc.x, geo.loc.y - hh));
+    let frame_size = Size::<i32, Logical>::from((geo.size.w, geo.size.h + hh));
+    let geo_phys = Rectangle::new(at + frame_loc.to_physical_precise_round(os), frame_size.to_physical_precise_round(os));
     // Logical radius: a window drawn on outputs of different scales keeps its ids.
     let key = ((radius / os * 16.0).round() as u32, (dim * 1000.0) as u32);
     let before = wm.look.ids.remove(&id).unwrap_or_default();

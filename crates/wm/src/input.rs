@@ -93,10 +93,14 @@ impl Wm {
         }
         in_layer(Layer::Overlay).or_else(|| in_layer(Layer::Top)).or_else(|| {
             crate::worldsurf::under(self, pos, true)
-                .or_else(|| {
-                    self.space.element_under(pos).and_then(|(w, loc)| {
+                .or_else(|| match self.window_under(pos)? {
+                    (_, _, Some((header, at))) => {
+                        smithay::desktop::utils::under_from_surface_tree(&header, pos, at, WindowSurfaceType::ALL)
+                            .map(|(s, l)| (s, l.to_f64()))
+                    }
+                    (w, loc, None) => {
                         w.surface_under(pos - loc.to_f64(), WindowSurfaceType::ALL).map(|(s, l)| (s, (l + loc).to_f64()))
-                    })
+                    }
                 })
                 .or_else(|| crate::worldsurf::under(self, pos, false))
                 .or_else(|| in_layer(Layer::Bottom))
@@ -237,6 +241,8 @@ pub fn key(wm: &mut Wm, code: u32, state: KeyState, time: u32, device: Option<St
             None => FilterResult::Forward,
         }
     });
+    let logo = keyboard.modifier_state().logo;
+    crate::proto::super_held(wm, logo || wm.test_mods & MOD_SUPER != 0);
     run(wm, action);
 }
 
@@ -534,7 +540,7 @@ pub fn hover_focus(wm: &mut Wm) {
         [Layer::Overlay, Layer::Top].into_iter().any(|l| crate::layers::under(&map, l, pos - geo.loc.to_f64(), &wm.mapped_layers).is_some())
     };
     let hovered = (!above)
-        .then(|| wm.space.element_under(pos).map(|(w, _)| w.clone()))
+        .then(|| wm.window_under(pos).map(|(w, _, _)| w))
         .flatten()
         .filter(|w| wm.win_by_window(w).is_some() && wm.space.element_geometry(w).is_some_and(|r| geo.contains_rect(r)));
     match hovered {
@@ -701,7 +707,7 @@ fn click_focus(wm: &mut Wm, pos: Point<f64, Logical>, serial: smithay::utils::Se
         // Nothing but the fullscreen window (and overlays, above) is on screen.
         return;
     }
-    if let Some((window, _)) = wm.space.element_under(pos).map(|(w, l)| (w.clone(), l)) {
+    if let Some((window, _, _)) = wm.window_under(pos) {
         if wm.exclusive_layer() {
             return;
         }

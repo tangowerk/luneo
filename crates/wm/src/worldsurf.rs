@@ -36,6 +36,9 @@ pub enum Pos {
     At(i32, i32),
     /// Window id, corner (0 tl, 1 tr, 2 bl, 3 br), offset.
     Anchor(u32, u32, i32, i32),
+    /// The header of a window (set_header, R3): window id, height. Drawn and hit with its window
+    /// (look::window_elements, input), not with the other world surfaces.
+    Header(u32, i32),
 }
 
 pub struct WorldSurf {
@@ -55,6 +58,86 @@ pub struct WorldSurf {
 pub struct World {
     pub surfs: Vec<WorldSurf>,
     seq: u64,
+}
+
+impl WorldSurf {
+    fn header(&self) -> bool {
+        matches!(self.pos, Pos::Header(..))
+    }
+}
+
+impl Wm {
+    /// The height of the header shown above a window now, 0 none: it has one (set_header) and
+    /// is tiled, maximized or floated by the user; not fullscreen, minimized, a game or a dialog.
+    pub fn header_h(&self, w: &crate::world::Win) -> i32 {
+        if !w.placed || w.fullscreen || w.minimized || w.game {
+            return 0;
+        }
+        if w.floating && self.ws.float_at(w.id).is_none() {
+            return 0;
+        }
+        self.world.surfs.iter().find_map(|s| match s.pos {
+            Pos::Header(id, h) if id == w.id && s.surface.is_alive() => Some(h),
+            _ => None,
+        }).unwrap_or(0)
+    }
+
+    /// The window at a world point, front to back as stacked, its headers counted as part of it
+    /// (R3): the window, where its surface tree's origin lies, and the header's surface and
+    /// top-left when the point is on the header. Space::element_under plus the headers.
+    pub fn window_under(
+        &self,
+        pos: Point<f64, Logical>,
+    ) -> Option<(smithay::desktop::Window, Point<i32, Logical>, Option<(WlSurface, Point<i32, Logical>)>)> {
+        use smithay::desktop::space::SpaceElement;
+        self.space.elements().rev().find_map(|e| {
+            let loc = self.space.element_location(e)? - e.geometry().loc;
+            if let Some(w) = self.win_by_window(e)
+                && let Some((s, r)) = self.header_of(w.id)
+                && r.to_f64().contains(pos)
+            {
+                return Some((e.clone(), loc, Some((s, r.loc))));
+            }
+            let bbox = e.bbox();
+            let inside = Rectangle::new(bbox.loc + loc, bbox.size).to_f64().contains(pos);
+            (inside && e.is_in_input_region(&(pos - loc.to_f64()))).then(|| (e.clone(), loc, None))
+        })
+    }
+
+    /// A window's header surface and its place in the world, when shown.
+    pub fn header_of(&self, id: u32) -> Option<(WlSurface, Rectangle<i32, Logical>)> {
+        let s = self.world.surfs.iter().find(|s| matches!(s.pos, Pos::Header(w, _) if w == id))?;
+        Some((s.surface.clone(), rect(self, s)?))
+    }
+}
+
+/// set_header (v19): `res` becomes the header of `window`, `height` high (0: none).
+pub fn set_header(wm: &mut Wm, res: &LuneoWorldSurfaceV1, window: u32, height: u32) {
+    let height = height.min(200) as i32;
+    let mut touched = vec![window];
+    for s in wm.world.surfs.iter_mut() {
+        if s.res == *res {
+            if let Pos::Header(old, _) = s.pos {
+                touched.push(old);
+            }
+            s.pos = if height > 0 { Pos::Header(window, height) } else { Pos::None };
+        } else if matches!(s.pos, Pos::Header(w, _) if w == window) {
+            // One header per window: the later one replaces it.
+            s.pos = Pos::None;
+        }
+    }
+    header_changed(wm, &touched);
+}
+
+/// A header came or went: the windows' content sizes and flags change.
+fn header_changed(wm: &mut Wm, wins: &[u32]) {
+    for id in wins {
+        if wm.win(*id).is_some() {
+            wm.windows_dirty.insert(*id);
+            wm.places_dirty.insert(*id);
+        }
+    }
+    wm.relayout();
 }
 
 /// get_world_surface: gives `surface` the role.
@@ -106,6 +189,15 @@ pub fn rect(wm: &Wm, s: &WorldSurf) -> Option<Rectangle<i32, Logical>> {
             let x = if corner & 1 == 1 { g.loc.x + g.size.w } else { g.loc.x };
             let y = if corner & 2 == 2 { g.loc.y + g.size.h } else { g.loc.y };
             (x + dx, y + dy).into()
+        }
+        Pos::Header(win, _) => {
+            let w = wm.win(win).filter(|w| w.placed)?;
+            let h = wm.header_h(w);
+            if h <= 0 {
+                return None;
+            }
+            let g = wm.space.element_geometry(&w.window)?;
+            (g.loc.x, g.loc.y - h).into()
         }
     };
     Some(Rectangle::new(loc, size))
@@ -187,7 +279,7 @@ pub fn elements(
     let os = output.current_scale().fractional_scale();
     let view = wm.space.output_geometry(output).map(|g| g.size).unwrap_or_default();
     let (mut above, mut below, mut sky) = (Vec::new(), Vec::new(), Vec::new());
-    for s in wm.world.surfs.iter().rev() {
+    for s in wm.world.surfs.iter().rev().filter(|s| !s.header()) {
         let Some(r) = rect(wm, s) else { continue };
         let target = if s.z >= 0 {
             &mut above
@@ -297,7 +389,7 @@ fn tiles(
 /// The world surface under a global (world) point with input: those above the windows when
 /// `above`, else those below (sky and tiles take none).
 pub fn under(wm: &Wm, pos: Point<f64, Logical>, above: bool) -> Option<(WlSurface, Point<f64, Logical>)> {
-    wm.world.surfs.iter().rev().filter(|s| s.tile == 0 && (s.z >= 0) == above && s.z > SKY_Z).find_map(|s| {
+    wm.world.surfs.iter().rev().filter(|s| s.tile == 0 && !s.header() && (s.z >= 0) == above && s.z > SKY_Z).find_map(|s| {
         let r = rect(wm, s)?;
         if !r.to_f64().contains(pos) {
             return None;
@@ -342,10 +434,18 @@ impl Dispatch<LuneoWorldSurfaceV1, ()> for Wm {
         use luneo_world_surface_v1::Request as R;
         let Some(i) = wm.world.surfs.iter().position(|s| s.res == *resource) else { return };
         let s = &mut wm.world.surfs[i];
+        let header = match s.pos {
+            Pos::Header(w, _) => Some(w),
+            _ => None,
+        };
         match request {
             R::Destroy => {
                 wm.world.surfs.remove(i);
+                if let Some(w) = header {
+                    header_changed(wm, &[w]);
+                }
             }
+            R::Place { .. } | R::Anchor { .. } | R::SetZ { .. } if header.is_some() => {}
             R::Place { x, y } => s.pos = Pos::At(x, y),
             R::Anchor { window, corner, dx, dy } => {
                 let corner = match corner.into_result() {
@@ -365,7 +465,20 @@ impl Dispatch<LuneoWorldSurfaceV1, ()> for Wm {
     }
 
     fn destroyed(wm: &mut Wm, _client: smithay::reexports::wayland_server::backend::ClientId, resource: &LuneoWorldSurfaceV1, _: &()) {
+        let header: Vec<u32> = wm
+            .world
+            .surfs
+            .iter()
+            .filter(|s| s.res.id() == resource.id())
+            .filter_map(|s| match s.pos {
+                Pos::Header(w, _) => Some(w),
+                _ => None,
+            })
+            .collect();
         wm.world.surfs.retain(|s| s.res.id() != resource.id());
+        if !header.is_empty() {
+            header_changed(wm, &header);
+        }
         wm.schedule_redraw();
     }
 }

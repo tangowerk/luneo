@@ -117,7 +117,7 @@ struct Window {
     floating: bool,
     fullscreen: bool,
     urgent: bool,
-    /// window_flags (v7): 1 floating, 2 fullscreen, 4 maximized, 8 minimized, 16 game.
+    /// window_flags (v7): 1 floating, 2 fullscreen, 4 maximized, 8 minimized, 16 game, 32 header.
     flags: u32,
     /// window_handle (v16): what apps pass to the portals as its parent_window.
     handles: Vec<String>,
@@ -360,6 +360,7 @@ impl Dispatch<LuneoWmV1, ()> for State {
                 format!("{{\"event\":\"keyboard_routed\",\"keyboard\":{keyboard},\"name\":{},\"ok\":{}}}", esc(name), *ok != 0)
             }
             E::WindowHandle { id, handle } => format!("{{\"event\":\"window_handle\",\"id\":{id},\"handle\":{}}}", esc(handle)),
+            E::SuperHeld { held } => format!("{{\"event\":\"super_held\",\"held\":{held}}}"),
             E::Done => String::new(),
         };
         match event {
@@ -400,6 +401,7 @@ impl Dispatch<LuneoWmV1, ()> for State {
                     w.urgent = urgent != 0;
                 }
             }
+            E::SuperHeld { .. } => {}
             E::WindowHandle { id, handle } => {
                 if let Some(w) = st.windows.iter_mut().find(|w| w.id == id).filter(|w| !w.handles.contains(&handle)) {
                     w.handles.push(handle);

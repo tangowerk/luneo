@@ -21,7 +21,7 @@
     clients decode by opcode (proto.rs pins the opcodes).
   </description>
 
-  <interface name="luneo_wm_v1" version="18">
+  <interface name="luneo_wm_v1" version="19">
     <request name="destroy" type="destructor"/>
 
     <request name="focus_window">
@@ -465,6 +465,24 @@
       <arg name="workspace" type="uint"/>
     </request>
 
+    <request name="set_header" since="19">
+      <description summary="a world surface becomes a window's header (R3)">
+        The surface becomes the header bar of the window: luneo-wm keeps height logical px free
+        above the window's content and draws the surface there, with the window (its stacking,
+        its corners: the header's top corners are rounded, the content's top ones square, on the
+        map too). A tiled or maximized window's content gets that much less height; a floating
+        window (put afloat by the user) keeps its size and the header sits above it. Not shown
+        while the window is fullscreen, minimized, a game (content type) or a dialog floating
+        without a workspace; window_flags tells (bit 32). The client draws the surface as wide as
+        the window (window_place) and height high. Pointer input goes to the surface inside its
+        input region; a place, anchor or z set on it is ignored. height 0 or destroying the world
+        surface takes the header away. A window has at most one header (a later one replaces it).
+      </description>
+      <arg name="surface" type="object" interface="luneo_world_surface_v1"/>
+      <arg name="window" type="uint"/>
+      <arg name="height" type="uint"/>
+    </request>
+
     <event name="workspace">
       <description summary="a workspace appeared or changed">
         output: the connector of the monitor it lies on (its home's, or, while that monitor is
@@ -585,7 +603,8 @@
     <event name="window_flags" since="7">
       <description summary="a window's states as bits, sent after its window event (A-10)">
         flags: 1 floating, 2 fullscreen, 4 maximized, 8 minimized, 16 its content type says game
-        (wp-content-type, W10b); later versions may add bits.
+        (wp-content-type, W10b), 32 a header is shown above it (set_header, v19); later versions
+        may add bits.
         Comes with every window event to v7 clients (window_state and window_urgent still come
         too).
       </description>
@@ -666,6 +685,15 @@
       </description>
       <arg name="id" type="uint"/>
       <arg name="handle" type="string"/>
+    </event>
+
+    <event name="super_held" since="19">
+      <description summary="the Super key went down or up (R3)">
+        held 1: Super is held on the person's keyboard, 0: released (also when the session
+        locks). Sent to luneod only, without done, when it changes: headers show their buttons
+        while it is held. No other key or modifier is told.
+      </description>
+      <arg name="held" type="uint"/>
     </event>
   </interface>
   <interface name="luneo_world_surface_v1" version="3">

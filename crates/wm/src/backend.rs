@@ -448,7 +448,11 @@ pub fn world_elements(wm: &mut Wm, renderer: &mut GlesRenderer, output: &Output)
         let at = (loc - window.geometry().loc - out_geo.loc).to_physical_precise_round(os);
         // Out of view: nothing to draw (as Smithay's space leaves them out). With popups: a menu
         // reaching onto the next output is drawn there too.
-        let bbox = window.bbox_with_popups();
+        let mut bbox = window.bbox_with_popups();
+        // Its header (R3) lies above it.
+        let hh = wm.win_by_window(window).map_or(0, |w| wm.header_h(w));
+        bbox.loc.y -= hh;
+        bbox.size.h += hh;
         if !Rectangle::new(loc - window.geometry().loc + bbox.loc, bbox.size).overlaps(out_geo) {
             continue;
         }

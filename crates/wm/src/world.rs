@@ -147,7 +147,9 @@ impl Wm {
             } else {
                 let maxed = if w.maximized { self.ws.max_rect(w.id) } else { None };
                 let Some(r) = maxed.or_else(|| self.ws.rect(w.id)) else { continue };
-                (Point::from((r.x as i32, r.y as i32)), Some((r.w as i32, r.h as i32)), maxed.is_none())
+                // A header (R3) takes the top of the tile.
+                let h = self.header_h(w).min(r.h as i32 - 1).max(0);
+                (Point::from((r.x as i32, r.y as i32 + h)), Some((r.w as i32, r.h as i32 - h)), maxed.is_none())
             };
             let fullscreen = w.fullscreen;
             let maximized = w.maximized && !w.fullscreen;
