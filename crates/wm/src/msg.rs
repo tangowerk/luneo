@@ -40,7 +40,7 @@ const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
   map 0|1|2             close / open / toggle the map
   float ID 0|1|2        window back into the tiling / floating / toggle (ID 0: focused)
   fullscreen ID 0|1|2   fullscreen off / on / toggle (ID 0: focused)
-  layout WS master|grid|toggle   a workspace's layout (WS 0: the active monitor's)
+  layout WS master|grid|dwindle|columns|next   a workspace's layout (WS 0: the active monitor's)
   reset-layout WS       the workspace's dividers back to the default (WS 0: the active monitor's)
   bind-button ID MODS BUTTON move|resize   a pointer binding (MODS as XKB bits, 64 Super)
   mods MODS             hold modifiers for pointer bindings (tests; 0 lets go)

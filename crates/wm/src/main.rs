@@ -25,6 +25,8 @@ mod config;
 mod input;
 mod inputdev;
 mod constraints;
+mod columns;
+mod dwindle;
 mod gridsplit;
 mod keycap;
 mod layers;

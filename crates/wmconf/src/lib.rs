@@ -160,12 +160,27 @@ pub struct Look {
     /// Windows fade in and out.
     pub fade: bool,
     pub fade_ms: u32,
+    /// The layout a workspace starts with: master, grid, dwindle or columns (Super+L steps
+    /// through them per workspace).
+    pub layout: String,
 }
+
+/// The workspace layouts (`[look] layout`, Super+L in this order).
+pub const LAYOUTS: &[&str] = &["master", "grid", "dwindle", "columns"];
 
 impl Default for Look {
     /// luneo's Hyprland look (gaps 0, rounding 6, Hyprland's dim_modal, fadeIn 1.73 ds).
     fn default() -> Self {
-        Look { gap: 0, gap_out: 0, rounding: 6, dim_modal: true, dim_strength: 0.5, fade: true, fade_ms: 170 }
+        Look {
+            gap: 0,
+            gap_out: 0,
+            rounding: 6,
+            dim_modal: true,
+            dim_strength: 0.5,
+            fade: true,
+            fade_ms: 170,
+            layout: "master".into(),
+        }
     }
 }
 
@@ -523,6 +538,9 @@ impl WmConfig {
         }
         if !(self.input.scroll_factor.is_finite() && (0.1..=10.0).contains(&self.input.scroll_factor)) {
             return err(format!("[input]: scroll_factor {} is outside 0.1 … 10", self.input.scroll_factor));
+        }
+        if !LAYOUTS.contains(&self.look.layout.as_str()) {
+            return err(format!("[look]: layout {:?} is none of {}", self.look.layout, LAYOUTS.join(", ")));
         }
         if !(0.0..=1.0).contains(&self.look.dim_strength) {
             return err(format!("[look]: dim_strength {} is outside 0 … 1", self.look.dim_strength));

@@ -4,12 +4,14 @@
 //!
 //! The world stays what it was for islands: every monitor has a strip of it (the strips one below
 //! the other in desk order), and its nine workspaces lie side by side in that strip, each the size
-//! of the monitor's work area. A camera shows one workspace; switching moves it at once. A
+//! of the monitor's work area, two widths apart (room for scrolled columns). A camera shows one workspace; switching moves it at once. A
 //! workspace whose monitor is gone lies as a guest after the ninth on the fallback strip (the
 //! largest monitor's) and goes home when its monitor comes back.
 //!
 //! Layouts: master and stack (the default: the master left at 55 %, a new window on top of the
-//! stack, one window fills the area) and grid (luneo's equal grid, as grid.lua). A window can float
+//! stack, one window fills the area), grid (luneo's equal grid, as grid.lua), dwindle (dwindle.rs)
+//! and scrolling columns (columns.rs). `[look] layout` is the one a workspace starts with and
+//! goes back to when it empties; Super+L steps through them. A window can float
 //! above its workspace (its place is kept relative to the workspace) or be minimized (it keeps its
 //! place in the order).
 //!
@@ -17,6 +19,7 @@
 //! has no workspace yet takes the lowest free one of the active monitor; a workspace that empties
 //! loses its name.
 
+use crate::dwindle::{self, Node};
 use crate::gridsplit::{self, Split};
 
 /// Preferred tile width / height and the cost of an empty tile (as grid.lua).
@@ -74,6 +77,8 @@ pub enum Layout {
     #[default]
     Master,
     Grid,
+    Dwindle,
+    Columns,
 }
 
 impl Layout {
@@ -81,6 +86,8 @@ impl Layout {
         match self {
             Layout::Master => "master",
             Layout::Grid => "grid",
+            Layout::Dwindle => "dwindle",
+            Layout::Columns => "columns",
         }
     }
 
@@ -88,15 +95,19 @@ impl Layout {
         match s {
             "master" => Some(Layout::Master),
             "grid" => Some(Layout::Grid),
+            "dwindle" => Some(Layout::Dwindle),
+            "columns" => Some(Layout::Columns),
             _ => None,
         }
     }
 
-    /// The next one (Super+G for now: master ↔ grid).
+    /// The next one (Super+L): master → grid → dwindle → columns → master.
     pub fn next(self) -> Layout {
         match self {
             Layout::Master => Layout::Grid,
-            Layout::Grid => Layout::Master,
+            Layout::Grid => Layout::Dwindle,
+            Layout::Dwindle => Layout::Columns,
+            Layout::Columns => Layout::Master,
         }
     }
 }
@@ -106,6 +117,14 @@ impl Layout {
 pub struct Tile {
     pub win: u32,
     pub rank: u64,
+    /// Its column's share of the tiling area's width (columns layout).
+    pub width: f64,
+}
+
+impl Tile {
+    fn new(win: u32, rank: u64) -> Tile {
+        Tile { win, rank, width: crate::columns::WIDTH }
+    }
 }
 
 /// A window floating above a workspace: its top-left relative to the workspace's origin.
@@ -125,6 +144,8 @@ pub struct Hidden {
     /// Floating: its top-left relative to the workspace's origin.
     pub float_at: Option<(f64, f64)>,
     pub rank: u64,
+    /// Its column's width.
+    pub width: f64,
 }
 
 /// Gaps between two tiles and between a tile and the edge of the work area (`[look]` gap and
@@ -155,6 +176,10 @@ pub struct Workspace {
     pub master: f64,
     /// A grid's own dividers; None: equal tiles.
     pub split: Option<Split>,
+    /// The dwindle tree (kept in line with `tiles` while the layout is dwindle).
+    pub tree: Option<Node>,
+    /// Columns: px from the first column's left edge to the tiling area's.
+    pub scroll: f64,
     /// World position of the middle of its work area (set by the layout).
     pub origin: (f64, f64),
     /// Its work area's size at the last layout.
@@ -163,19 +188,21 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    fn new(id: u32, home: &str, slot: u32) -> Workspace {
+    fn new(id: u32, home: &str, slot: u32, layout: Layout) -> Workspace {
         Workspace {
             id,
             slot,
             home: home.to_string(),
             name: String::new(),
-            layout: Layout::default(),
+            layout,
             tiles: Vec::new(),
             floats: Vec::new(),
             hidden: Vec::new(),
             last: None,
             master: MASTER,
             split: None,
+            tree: None,
+            scroll: 0.0,
             origin: (0.0, 0.0),
             view: (0, 0),
             gaps: Gaps::default(),
@@ -273,8 +300,49 @@ impl Workspace {
                 let (_, split) = self.split_now();
                 gridsplit::tile(&split, pos, self.area(), self.gaps.inner)
             }
+            Layout::Dwindle => {
+                let tree = self.tree.as_ref()?;
+                dwindle::rects(tree, self.area(), self.gaps.inner).into_iter().find(|(w, _)| *w == win)?.1
+            }
+            Layout::Columns => {
+                let widths = self.widths();
+                crate::columns::rects(&widths, self.scroll, self.area(), self.view.0 as f64, self.gaps.inner).get(i).copied()?
+            }
         };
         Some(Rect { x: t.x + self.origin.0, y: t.y + self.origin.1, ..t })
+    }
+
+    /// The columns' shares of the width, in order.
+    pub fn widths(&self) -> Vec<f64> {
+        self.tiles.iter().map(|t| t.width).collect()
+    }
+
+    /// Where a new tile goes in the order: master on top of the stack, a column right of the
+    /// focused one, else at the end.
+    fn insert_at(&self) -> usize {
+        match self.layout {
+            Layout::Master => self.tiles.len().min(1),
+            Layout::Columns => self.last.and_then(|l| self.index(l)).map_or(self.tiles.len(), |i| i + 1),
+            Layout::Grid | Layout::Dwindle => self.tiles.len(),
+        }
+    }
+
+    /// After the tiles changed: the dwindle tree follows them, the columns scroll to the window
+    /// focused here (as little as needed). Returns whether the scroll changed.
+    fn fix(&mut self) -> bool {
+        if self.layout == Layout::Dwindle {
+            let wins: Vec<u32> = self.tiles.iter().map(|t| t.win).collect();
+            let area = self.area();
+            dwindle::sync(&mut self.tree, &wins, self.last, area);
+        }
+        if self.layout != Layout::Columns {
+            return false;
+        }
+        let i = self.last.and_then(|l| self.index(l)).unwrap_or(0);
+        let s = crate::columns::reveal(&self.widths(), i, self.scroll, self.area().w);
+        let moved = (s - self.scroll).abs() > 0.5;
+        self.scroll = s;
+        moved
     }
 
     /// A maximized window's rectangle in the world: the whole tiling area.
@@ -318,6 +386,8 @@ pub struct Workspaces {
     pub fallback: usize,
     /// The active monitor (new windows, folders without a workspace).
     pub home_now: String,
+    /// The layout a workspace starts with and goes back to when it empties (`[look] layout`).
+    pub default_layout: Layout,
 }
 
 impl Workspaces {
@@ -336,7 +406,7 @@ impl Workspaces {
         }
         self.next_id += 1;
         let id = self.next_id;
-        let mut w = Workspace::new(id, home, slot);
+        let mut w = Workspace::new(id, home, slot, self.default_layout);
         w.gaps = self.gaps;
         if let Some(s) = self.strips.iter().find(|s| s.key == home) {
             w.view = s.view;
@@ -393,16 +463,26 @@ impl Workspaces {
         self.seq
     }
 
-    /// Puts a window on a workspace: master layout on top of the stack, grid at the end.
+    /// A new default layout: every empty workspace takes it.
+    pub fn set_default(&mut self, layout: Layout) {
+        if self.default_layout == layout {
+            return;
+        }
+        self.default_layout = layout;
+        for w in self.list.iter_mut().filter(|w| w.is_empty()) {
+            w.layout = layout;
+        }
+    }
+
+    /// Puts a window on a workspace: master layout on top of the stack, a column right of the
+    /// focused one, grid and dwindle at the end (dwindle halves the focused window).
     pub fn add(&mut self, ws: u32, win: u32) {
         self.remove(win);
         let rank = self.next_rank();
         let Some(w) = self.get_mut(ws) else { return };
-        let at = match w.layout {
-            Layout::Master => w.tiles.len().min(1),
-            Layout::Grid => w.tiles.len(),
-        };
-        w.tiles.insert(at, Tile { win, rank });
+        let at = w.insert_at();
+        w.tiles.insert(at, Tile::new(win, rank));
+        w.fix();
     }
 
     /// Takes a window off its workspace. Returns the workspace's id when that emptied it (it
@@ -418,15 +498,21 @@ impl Workspaces {
         if w.is_empty() {
             w.name.clear();
             w.split = None;
+            w.tree = None;
+            w.scroll = 0.0;
+            w.master = MASTER;
+            w.layout = self.default_layout;
             return Some(w.id);
         }
+        w.fix();
         None
     }
 
-    pub fn set_last(&mut self, win: u32) {
-        if let Some(w) = self.list.iter_mut().find(|w| w.tiled(win) || w.float(win).is_some()) {
-            w.last = Some(win);
-        }
+    /// The window focused on its workspace. Returns whether that scrolled the columns.
+    pub fn set_last(&mut self, win: u32) -> bool {
+        let Some(w) = self.list.iter_mut().find(|w| w.tiled(win) || w.float(win).is_some()) else { return false };
+        w.last = Some(win);
+        w.fix()
     }
 
     /// The strip a workspace lies on: its monitor's, else (a guest) the fallback.
@@ -468,7 +554,7 @@ impl Workspaces {
         // A guest workspace that emptied goes (its monitor makes it again when it comes back).
         let keys: Vec<String> = strips.iter().map(|s| s.key.clone()).collect();
         self.list.retain(|w| keys.contains(&w.home) || !w.is_empty());
-        let apart = strips.iter().map(|s| s.view.1 as f64).fold(0.0, f64::max) * 1.5;
+        let apart = strips.iter().map(|s| s.view.1 as f64).fold(0.0, f64::max) * 2.0;
         let mut strips = strips;
         for (k, s) in strips.iter_mut().enumerate() {
             s.y = k as f64 * apart;
@@ -484,7 +570,7 @@ impl Workspaces {
             let s = &strips[k];
             w.view = s.view;
             w.gaps = gaps;
-            let pitch = s.view.0 as f64 * 1.5;
+            let pitch = s.view.0 as f64 * 2.0;
             w.origin = ((pos as f64 * pitch).round(), s.y.round());
             // Dividers made for another grid (a window more or less): equal tiles again.
             if let Some(sp) = &w.split {
@@ -494,6 +580,8 @@ impl Workspaces {
                     w.split = None;
                 }
             }
+            // A work area of another size: the focused column whole again.
+            w.fix();
         }
         self.strips = strips;
     }
@@ -509,6 +597,16 @@ impl Workspaces {
     /// The nearest tiled window of the same workspace in direction `d`, by the windows' places.
     pub fn toward(&self, win: u32, d: (i32, i32)) -> Option<u32> {
         let ws = self.of(win)?;
+        if ws.layout == Layout::Columns {
+            // Columns out of sight lie on top of each other: by the order.
+            let i = ws.index(win)?;
+            let j = match d {
+                (1, 0) => i + 1,
+                (-1, 0) => i.checked_sub(1)?,
+                _ => return None,
+            };
+            return ws.tiles.get(j).map(|t| t.win);
+        }
         let (fx, fy) = ws.rect(win)?.center();
         let (dx, dy) = (d.0 as f64, d.1 as f64);
         let mut best = None;
@@ -537,6 +635,9 @@ impl Workspaces {
         let Some(w) = self.list.iter_mut().find(|w| w.tiled(a) && w.tiled(b)) else { return };
         let (i, j) = (w.index(a).expect("tile"), w.index(b).expect("tile"));
         w.tiles.swap(i, j);
+        // A column keeps its width (it goes with its window); dwindle boxes stay, the windows trade.
+        dwindle::swap(&mut w.tree, a, b);
+        w.fix();
     }
 
     /// The window becomes the master (the master takes its place); the master itself trades
@@ -546,7 +647,10 @@ impl Workspaces {
         let i = w.index(win).expect("tile");
         let j = if i == 0 { 1 } else { 0 };
         if j < w.tiles.len() {
+            let other = w.tiles[j].win;
             w.tiles.swap(i, j);
+            dwindle::swap(&mut w.tree, win, other);
+            w.fix();
         }
     }
 
@@ -567,6 +671,15 @@ impl Workspaces {
             let i = w.index(win).expect("tile");
             let t = w.tiles.remove(i);
             w.tiles.insert(at.min(w.tiles.len()), t);
+            // Dwindle: the window under the point is halved for it.
+            if let (Some(o), Layout::Dwindle) = (hit, w.layout) {
+                let all: Vec<u32> = w.tiles.iter().map(|t| t.win).collect();
+                let rest: Vec<u32> = all.iter().copied().filter(|x| *x != win).collect();
+                let a = w.area();
+                dwindle::sync(&mut w.tree, &rest, None, a);
+                dwindle::sync(&mut w.tree, &all, Some(o), a);
+            }
+            w.fix();
         }
     }
 
@@ -576,17 +689,16 @@ impl Workspaces {
         let t = w.tiles.remove(w.index(win).expect("tile"));
         let at = (at.0 - w.origin.0, at.1 - w.origin.1);
         w.floats.push(Float { win, at, rank: t.rank });
+        w.fix();
     }
 
     /// A floating window back into the tiling (where `add` puts a new one).
     pub fn unfloat(&mut self, win: u32) {
         let Some(w) = self.list.iter_mut().find(|w| w.float(win).is_some()) else { return };
         let f = w.floats.remove(w.floats.iter().position(|f| f.win == win).expect("float"));
-        let at = match w.layout {
-            Layout::Master => w.tiles.len().min(1),
-            Layout::Grid => w.tiles.len(),
-        };
-        w.tiles.insert(at, Tile { win, rank: f.rank });
+        let at = w.insert_at();
+        w.tiles.insert(at, Tile::new(win, f.rank));
+        w.fix();
     }
 
     /// Minimizes a window (A-10). Returns whether it was on a workspace.
@@ -595,17 +707,18 @@ impl Workspaces {
         let h = match w.index(win) {
             Some(i) => {
                 let t = w.tiles.remove(i);
-                Hidden { win, index: Some(i), float_at: None, rank: t.rank }
+                Hidden { win, index: Some(i), float_at: None, rank: t.rank, width: t.width }
             }
             None => {
                 let f = w.floats.remove(w.floats.iter().position(|f| f.win == win).expect("float"));
-                Hidden { win, index: None, float_at: Some(f.at), rank: f.rank }
+                Hidden { win, index: None, float_at: Some(f.at), rank: f.rank, width: crate::columns::WIDTH }
             }
         };
         if w.last == Some(win) {
             w.last = None;
         }
         w.hidden.push(h);
+        w.fix();
         true
     }
 
@@ -617,9 +730,10 @@ impl Workspaces {
             Some(at) => w.floats.push(Float { win, at, rank: h.rank }),
             None => {
                 let i = h.index.unwrap_or(w.tiles.len()).min(w.tiles.len());
-                w.tiles.insert(i, Tile { win, rank: h.rank });
+                w.tiles.insert(i, Tile { win, rank: h.rank, width: h.width });
             }
         }
+        w.fix();
     }
 
     /// Where a floating window's top-left lies in the world.
@@ -646,6 +760,7 @@ impl Workspaces {
         let Some(w) = self.get_mut(ws) else { return false };
         let changed = w.layout != layout;
         w.layout = layout;
+        w.fix();
         changed
     }
 
@@ -669,6 +784,19 @@ impl Workspaces {
                 let Some(pos) = w.grid_pos(win) else { return };
                 w.split = Some(s.moved(pos, edges, d, (aw, ah), min));
             }
+            (Layout::Dwindle, Resize::Dwindle(t)) => {
+                // Only the tree the drag began with (a window came or went: the drag does nothing).
+                if w.tree.as_ref().is_some_and(|now| now.leaves() == t.leaves()) {
+                    w.tree = Some(dwindle::resized(t, win, w.area(), edges, d, min));
+                }
+            }
+            (Layout::Columns, Resize::Columns(c)) if edges.0 != 0 => {
+                // Either side: the column grows the way the pointer pulls it.
+                let lo = (min.0 / aw.max(1.0)).min(1.0);
+                let i = w.index(win).expect("tile");
+                w.tiles[i].width = (c + edges.0 as f64 * d.0 / aw.max(1.0)).clamp(lo, 1.0);
+                w.fix();
+            }
             _ => {}
         }
     }
@@ -679,16 +807,27 @@ impl Workspaces {
         Some(match w.layout {
             Layout::Master => Resize::Master(w.master),
             Layout::Grid => Resize::Grid(w.split_now().1),
+            Layout::Dwindle => Resize::Dwindle(w.tree.clone()?),
+            Layout::Columns => Resize::Columns(w.tiles[w.index(win)?].width),
         })
     }
 
-    /// The workspace's dividers back to the default (master 55 %, equal grid tiles). Returns
-    /// whether anything changed.
+    /// The workspace's dividers back to the default (master 55 %, equal grid tiles, dwindle
+    /// halves, columns half wide). Returns whether anything changed.
     pub fn reset_split(&mut self, ws: u32) -> bool {
         let Some(w) = self.get_mut(ws) else { return false };
-        let changed = w.split.is_some() || (w.master - MASTER).abs() > 1e-9;
+        let even = w.tree.as_ref().map(dwindle::halved);
+        let changed = w.split.is_some()
+            || (w.master - MASTER).abs() > 1e-9
+            || even != w.tree
+            || w.tiles.iter().any(|t| (t.width - crate::columns::WIDTH).abs() > 1e-9);
         w.split = None;
         w.master = MASTER;
+        w.tree = even;
+        for t in &mut w.tiles {
+            t.width = crate::columns::WIDTH;
+        }
+        w.fix();
         changed
     }
 
@@ -715,6 +854,9 @@ impl Workspaces {
 pub enum Resize {
     Master(f64),
     Grid(Split),
+    Dwindle(Node),
+    /// The column's width.
+    Columns(f64),
 }
 
 #[cfg(test)]
@@ -903,6 +1045,82 @@ mod tests {
         assert!((s.get(id).unwrap().master - 0.75).abs() < 1e-9);
         assert!(s.reset_split(id));
         assert!(!s.reset_split(id));
+    }
+
+    #[test]
+    fn layouts_step_round_and_an_empty_workspace_takes_the_default() {
+        let (mut s, id) = ws(2);
+        let mut seen = vec![s.get(id).unwrap().layout];
+        for _ in 0..4 {
+            let next = s.get(id).unwrap().layout.next();
+            s.set_layout(id, next);
+            seen.push(next);
+        }
+        assert_eq!(seen, [Layout::Master, Layout::Grid, Layout::Dwindle, Layout::Columns, Layout::Master]);
+        s.set_layout(id, Layout::Dwindle);
+        s.remove(1);
+        assert_eq!(s.get(id).unwrap().layout, Layout::Dwindle, "still a window on it");
+        s.remove(2);
+        assert_eq!(s.get(id).unwrap().layout, Layout::Master);
+        s.set_default(Layout::Columns);
+        assert_eq!(s.get(id).unwrap().layout, Layout::Columns, "empty: the new default");
+        s.add(id, 5);
+        s.set_default(Layout::Grid);
+        assert_eq!(s.get(id).unwrap().layout, Layout::Columns, "in use: kept");
+    }
+
+    #[test]
+    fn dwindle_halves_the_focused_window() {
+        let (mut s, id) = ws(1);
+        s.set_layout(id, Layout::Dwindle);
+        s.add(id, 2);
+        s.set_last(1);
+        s.add(id, 3);
+        let (a, b, c) = (s.rect(1).unwrap(), s.rect(2).unwrap(), s.rect(3).unwrap());
+        assert_eq!((a.w, a.h, c.w, c.h, b.h), (800.0, 450.0, 800.0, 450.0, 900.0));
+        assert_eq!(c.y, a.y + a.h);
+        // Swapping trades the boxes; closing gives the box back.
+        s.swap_master(3);
+        assert_eq!(s.rect(3).unwrap(), a);
+        s.remove(1);
+        assert_eq!(s.rect(3).unwrap().h, 900.0);
+        // The dividers back: halves again.
+        let start = s.resize_start(3).unwrap();
+        s.resize_tile(3, &start, (1, 1), (160.0, 0.0), (100.0, 100.0));
+        assert_eq!(s.rect(3).unwrap().w, 960.0);
+        assert!(s.reset_split(id));
+        assert_eq!(s.rect(3).unwrap().w, 800.0);
+    }
+
+    #[test]
+    fn columns_scroll_to_the_focused_one_and_stay_off_the_neighbours() {
+        let (mut s, id) = ws(0);
+        s.set_layout(id, Layout::Columns);
+        for w in 1..=4 {
+            s.add(id, w);
+            s.set_last(w);
+        }
+        let w = s.get(id).unwrap();
+        let b = w.bounds();
+        // Columns come right of the focused one: 1 2 3 4, scrolled to 4.
+        assert_eq!(w.tiles.iter().map(|t| t.win).collect::<Vec<_>>(), [1, 2, 3, 4]);
+        assert_eq!(s.rect(4).unwrap().x + 800.0, b.x + b.w);
+        assert_eq!(s.toward(4, (-1, 0)), Some(3));
+        assert_eq!(s.toward(4, (0, 1)), None);
+        // Focus on 1: back to the start.
+        assert!(s.set_last(1));
+        assert_eq!(s.rect(1).unwrap().x, b.x);
+        assert!(!s.set_last(2), "2 is whole already");
+        // Nothing reaches the next workspace's view.
+        let next = s.get(s.find("A", 2).unwrap()).unwrap().bounds();
+        for win in 1..=4 {
+            let r = s.rect(win).unwrap();
+            assert!(r.x + r.w <= next.x && r.x >= b.x - b.w, "{r:?}");
+        }
+        // A column wider by a drag on its right edge.
+        let start = s.resize_start(1).unwrap();
+        s.resize_tile(1, &start, (1, 1), (400.0, 0.0), (100.0, 100.0));
+        assert_eq!(s.rect(1).unwrap().w, 1200.0);
     }
 
     #[test]

@@ -121,8 +121,9 @@
 
     <request name="set_layout" since="2">
       <description summary="a workspace's layout">
-        layout: master (master and stack, the default), grid or toggle (the next one).
-        workspace 0: the one the active monitor shows.
+        layout: master (master and stack), grid, dwindle, columns (scrolling) or next (the next
+        of these; toggle too). A workspace starts with [look] layout and goes back to it when
+        it empties. Unknown names are ignored (newer layouts on an older luneo-wm). workspace 0: the one the active monitor shows.
       </description>
       <arg name="workspace" type="uint"/>
       <arg name="layout" type="string"/>
@@ -134,7 +135,7 @@
         the window under the pointer) or resize (the nearest corner follows the pointer). unbind
         with the same id removes it. On a tiled window move carries it onto another tile (they
         trade places) and resize moves the layout's divider next to the corner (the master's
-        width, a grid's lines).
+        width, a grid's lines, a dwindle split, a column's width).
       </description>
       <arg name="id" type="uint"/>
       <arg name="mods" type="uint"/>
@@ -457,7 +458,8 @@
 
     <request name="reset_layout" since="18">
       <description summary="a workspace's dividers back to the default">
-        The master back at 55 %, a grid's tiles equal. workspace 0: the one the active monitor
+        The master back at 55 %, a grid's tiles equal, dwindle splits halved, columns half wide.
+        workspace 0: the one the active monitor
         shows.
       </description>
       <arg name="workspace" type="uint"/>
@@ -467,8 +469,8 @@
       <description summary="a workspace appeared or changed">
         output: the connector of the monitor it lies on (its home's, or, while that monitor is
         gone, the one it is a guest on); home: the monitor it belongs to (connector or desc:make
-        model serial). slot: 1–9 on its monitor. name: its folder (empty: none). layout: master
-        or grid. flags: 1 a guest, 2 an output shows it, 4 it lies on the active monitor.
+        model serial). slot: 1–9 on its monitor. name: its folder (empty: none). layout: master,
+        grid, dwindle or columns. flags: 1 a guest, 2 an output shows it, 4 it lies on the active monitor.
       </description>
       <arg name="id" type="uint"/>
       <arg name="output" type="string"/>

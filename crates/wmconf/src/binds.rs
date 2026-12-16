@@ -90,7 +90,7 @@ pub const BUILTIN_BINDS: &[BuiltinBind] = &[
     BuiltinBind { rescue: true, ..b(SUPER_SHIFT, sym(&[ESCAPE]), "SUPER + SHIFT + Escape", "quit", "Leave the session") },
     b(SUPER, sym(&[TAB]), "SUPER + Tab", "go-next", "Next workspace with windows"),
     b(SUPER_SHIFT, sym(&[TAB, ISO_LEFT_TAB]), "SUPER + SHIFT + Tab", "go-prev", "Previous workspace with windows"),
-    b(SUPER, sym(&[0x67]), "SUPER + G", "grid", "Workspace layout: master and stack or grid"),
+    b(SUPER, sym(&[0x6c]), "SUPER + L", "layout-next", "Next workspace layout: master, grid, dwindle, columns"),
     b(SUPER, Key::Code { code: KEY_GRAVE_XKB, typed: GRAVE_TYPED }, "SUPER + code:49", "map", "The map of all workspaces"),
     b(SUPER, sym(&[0x31]), "SUPER + 1", "go-1", "Workspace 1"),
     b(SUPER, sym(&[0x32]), "SUPER + 2", "go-2", "Workspace 2"),
@@ -149,7 +149,8 @@ mod tests {
 
     #[test]
     fn keys_match_case_insensitively_and_by_code() {
-        assert_eq!(builtin_bind(MOD_SUPER, 0x47, 0, false).map(|b| b.action), Some("grid"));
+        assert_eq!(builtin_bind(MOD_SUPER, 0x4c, 0, false).map(|b| b.action), Some("layout-next"));
+        assert_eq!(builtin_bind(MOD_SUPER, 0x67, 0, false), None, "Super+G is free since R2");
         assert_eq!(builtin_bind(MOD_SUPER | MOD_SHIFT, ISO_LEFT_TAB, 23, false).map(|b| b.action), Some("go-prev"));
         assert_eq!(builtin_bind(MOD_SUPER, 0xfe52, KEY_GRAVE_XKB, false).map(|b| b.action), Some("map"));
         assert_eq!(builtin_bind(MOD_SUPER, 0x60, 0, false), None, "luneo-wm goes by the key, not the keysym");

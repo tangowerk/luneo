@@ -129,6 +129,7 @@ impl Wm {
         self.ws.home_now = self.active_key.clone();
         let look = &self.conf.cur.look;
         self.ws.gaps = crate::wspaces::Gaps { inner: look.gap as f64, outer: look.gap_out as f64 };
+        self.ws.set_default(crate::wspaces::Layout::parse(&look.layout).unwrap_or_default());
         let before = self.ws.list.len();
         self.ws.layout(strips);
         if self.ws.list.len() != before {
@@ -367,11 +368,12 @@ impl Wm {
         self.relayout();
     }
 
-    /// A workspace's layout: master, grid or toggle.
+    /// A workspace's layout: master, grid, dwindle, columns, or the next one (`next`, Super+L;
+    /// `toggle` too, as before R2).
     pub fn set_layout(&mut self, ws: u32, layout: &str) {
         let Some(w) = self.ws.get(ws) else { return };
         let to = match layout {
-            "toggle" => w.layout.next(),
+            "next" | "toggle" => w.layout.next(),
             l => match crate::wspaces::Layout::parse(l) {
                 Some(l) => l,
                 None => return,
@@ -679,7 +681,8 @@ impl Wm {
         self.set_urgent(id, false);
         // The window's monitor becomes the active one and shows its workspace.
         crate::screens::follow_focus(self, id);
-        self.ws.set_last(id);
+        // Columns: the focused one comes into sight.
+        let scrolled = self.ws.set_last(id);
         if let Some(ws) = self.ws.id_of(id).filter(|ws| Some(*ws) != self.ws_now) {
             self.ws_now = Some(ws);
             self.ws_dirty = true;
@@ -689,6 +692,9 @@ impl Wm {
         } else if let Some(v) = self.float_view(id) {
             // A dialog without a workspace out of sight: the camera goes to its middle.
             self.jump(v);
+        }
+        if scrolled {
+            self.relayout();
         }
         crate::proto::changed(self);
     }

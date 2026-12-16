@@ -379,9 +379,9 @@ fn run(wm: &mut Wm, action: Option<Action>) {
         Some(Action::Go(t)) => wm.go(t),
         Some(Action::GoN(n)) => wm.go(&n.to_string()),
         Some(Action::Swap(d)) => wm.swap(d),
-        Some(Action::Grid) => {
+        Some(Action::LayoutNext) => {
             if let Some(i) = wm.ws_now {
-                wm.set_layout(i, "toggle");
+                wm.set_layout(i, "next");
             }
         }
         Some(Action::SendN(n)) => {
@@ -424,7 +424,7 @@ fn action_of(name: &str) -> Option<Action> {
     Some(match name {
         "terminal" => Action::Terminal,
         "quit" => Action::Quit,
-        "grid" => Action::Grid,
+        "layout-next" => Action::LayoutNext,
         "map" => Action::MapToggle,
         "split-toggle" => Action::SplitToggle,
         "screen-left" => Action::Screen((-1, 0)),
@@ -606,7 +606,7 @@ fn button_bind(wm: &Wm, button: u32) -> Option<crate::grab::Kind> {
 #[derive(Debug, PartialEq)]
 enum Action {
     None,
-    Grid,
+    LayoutNext,
     Terminal,
     Quit,
     Go(&'static str),
@@ -685,7 +685,7 @@ mod tests {
         assert_eq!(builtin(MOD_SUPER | MOD_SHIFT, keysyms::KEY_3, 0), Some(Action::SendN(3)));
         assert_eq!(builtin(MOD_SUPER | MOD_CTRL, keysyms::KEY_Return, 0), Some(Action::Swap("master")));
         assert_eq!(builtin(MOD_SUPER | MOD_SHIFT, keysyms::KEY_ISO_Left_Tab, 0), Some(Action::Go("prev")));
-        assert_eq!(builtin(MOD_SUPER, keysyms::KEY_G, 0), Some(Action::Grid));
+        assert_eq!(builtin(MOD_SUPER, keysyms::KEY_L, 0), Some(Action::LayoutNext));
         assert_eq!(builtin(MOD_SUPER, keysyms::KEY_dead_circumflex, 49), Some(Action::MapToggle));
         assert_eq!(builtin(MOD_SUPER, keysyms::KEY_space, 65), None);
     }
