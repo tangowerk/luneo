@@ -591,7 +591,8 @@ fn notice_row(c: &mut Canvas, t: &Theme, it: &Item, x: f32, y: f32, w: f32, hits
     let n = it.notif.as_deref();
     let old = it.read && it.urgency != Urgency::Urgent;
     let a0 = c.alpha();
-    c.set_alpha(a0 * if old { 0.6 } else { 1.0 });
+    // Opened (clicked, `[notify] click = "open"`) ones stay, dimmer than read ones.
+    c.set_alpha(a0 * if it.opened { 0.4 } else if old { 0.6 } else { 1.0 });
     let mut top_hits: Vec<([f32; 4], Hit)> = Vec::new();
     let top = y + 10.0;
     let avatar = n.and_then(|n| n.image).filter(|i| i.avatar);

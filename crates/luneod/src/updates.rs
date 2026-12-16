@@ -599,6 +599,7 @@ fn put_item(app: &mut App, id: &str, title: String, body: String) {
         dismissable: true,
         created: 0,
         read: false,
+        opened: false,
         added: None,
         notif: None,
     };

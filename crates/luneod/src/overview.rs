@@ -65,6 +65,8 @@ pub struct Ws {
     pub active: bool,
     /// Visible on the focused monitor.
     pub focused: bool,
+    /// The monitor's lowest free workspace, offered as "new": a drop moves a window there.
+    pub new: bool,
     pub wins: Vec<Win>,
 }
 
@@ -319,7 +321,19 @@ fn refresh_wm(app: &mut App) {
             wins.sort_by(|a, b| (a.rect[1], a.rect[0]).partial_cmp(&(b.rect[1], b.rect[0])).unwrap_or(std::cmp::Ordering::Equal));
             let active = st.focus.1 == isl.id;
             let label = crate::wsdir::label(&isl.name);
-            ws.push(Ws { id: isl.id as i64, key: isl.slot.to_string(), named: !label.is_empty(), label, active, focused: active, wins });
+            ws.push(Ws { id: isl.id as i64, key: isl.slot.to_string(), named: !label.is_empty(), label, active, focused: active, new: false, wins });
+        }
+        // The lowest free workspace of this monitor (not shown, no window, minimized ones too).
+        let free = st
+            .workspaces
+            .iter()
+            .filter(|i| group_of(i) == out && !i.guest && !i.shown && (1..=9).contains(&i.slot))
+            .filter(|i| !st.windows.iter().any(|w| w.workspace == i.id))
+            .min_by_key(|i| i.slot);
+        if !ws.is_empty()
+            && let Some(isl) = free
+        {
+            ws.push(Ws { id: isl.id as i64, key: isl.slot.to_string(), label: "new".into(), named: false, active: false, focused: false, new: true, wins: Vec::new() });
         }
         if !ws.is_empty() {
             groups.push(Group { monitor: out, aspect: ow / oh.max(1.0), ws });
@@ -480,7 +494,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, ov: &Ov, sel: Option<&Target>, drag: Opt
         let ws = &ov.groups[gi].ws[wi];
         {
             // Header: number (name), window count.
-            let id = ws.key.clone();
+            let id = if ws.new { format!("+ {}", ws.key) } else { ws.key.clone() };
             let idf = panel::num(t, t.fs_body, ws.active);
             let col_id = if ws.focused { t.active } else if ws.active { t.text } else { t.muted };
             let mut hx = bx + 2.0;
@@ -490,6 +504,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, ov: &Ov, sel: Option<&Target>, drag: Opt
                 hx += 6.0 + c.text(hx + 6.0, by + HD / 2.0 - 2.0, &l, panel::ui(t, t.fs_small, false), t.text);
             }
             let cnt = match ws.wins.len() {
+                _ if ws.new => String::new(),
                 0 => "empty".to_string(),
                 1 => "1 window".to_string(),
                 k => format!("{k} windows"),
@@ -687,13 +702,14 @@ pub fn paint_list(c: &mut Canvas, t: &Theme, ov: &Ov, sel: Option<&Target>, drag
             if hot {
                 c.rrect(bx, by, col_w, col_h, r, t.accent.with_alpha(0.12));
             }
-            let edge = if hot { t.accent } else if ws.active { t.line_strong } else { t.line };
+            let edge = if hot { t.accent } else if ws.active { t.line_strong } else if ws.new { t.line.with_alpha(0.5) } else { t.line };
             c.border(bx, by, col_w, col_h, r, t.border.max(1.0), edge);
             hits.push(bx, by, col_w, col_h, Hit::Workspace(ws.id));
             // Header: the key (cyan on the focused monitor's visible one), its name or "empty".
             let hy = by + COL_HD / 2.0 + 1.0;
             let kc = if ws.focused { t.active } else if ws.active { t.text } else { t.muted };
-            let kw = c.text(bx + 8.0, hy, &ws.key, nf, kc);
+            let key = if ws.new { format!("+ {}", ws.key) } else { ws.key.clone() };
+            let kw = c.text(bx + 8.0, hy, &key, nf, kc);
             if ws.active && t.ws_underline {
                 c.rect(bx + 7.0, hy + 9.0, kw + 2.0, 2.0, if ws.focused { t.active } else { t.line_strong });
             }
@@ -1048,7 +1064,7 @@ mod tests {
             focused: false,
             ws: id.to_string(),
         };
-        Ws { id, key: id.to_string(), label: String::new(), named: false, active: false, focused: false, wins: vec![w; n] }
+        Ws { id, key: id.to_string(), label: String::new(), named: false, active: false, focused: false, new: false, wins: vec![w; n] }
     }
 
     #[test]

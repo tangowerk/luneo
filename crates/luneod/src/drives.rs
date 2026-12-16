@@ -231,6 +231,7 @@ fn toast(app: &mut App, id: &str, title: String, body: String, target: Option<Ta
         dismissable: true,
         created: 0,
         read: false,
+        opened: false,
         added: None,
         notif: None,
     };

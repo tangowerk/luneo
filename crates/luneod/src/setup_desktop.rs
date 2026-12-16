@@ -50,6 +50,25 @@ enum Row {
     PanelPreviews,
     /// `[panel] visualizer`: spectrum in the player line.
     PanelViz,
+    /// `[notify]` in the panel: 0 click, 1 right_click, 2 keep_expired.
+    Notif(usize),
+}
+
+const NOTIF_CLICKS: [&str; 2] = ["open", "open_remove"];
+const NOTIF_RIGHT: [&str; 3] = ["dismiss", "menu", "nothing"];
+
+fn notif_choice(c: &crate::config::NotifyCfg, i: usize) -> &str {
+    if i == 0 { c.click.as_str() } else { c.right_click.as_str() }
+}
+
+fn notif_label(v: &str) -> &'static str {
+    match v {
+        "open_remove" => "Open and remove",
+        "dismiss" => "Remove",
+        "menu" => "Menu",
+        "nothing" => "Nothing",
+        _ => "Open, keep",
+    }
 }
 
 const DIMS: [u8; 6] = [0, 20, 30, 40, 50, 60];
@@ -169,6 +188,9 @@ fn rows_of(_app: &App, page: &str) -> Vec<Row> {
             Row::PanelShared,
             Row::PanelPreviews,
             Row::PanelViz,
+            Row::Notif(0),
+            Row::Notif(1),
+            Row::Notif(2),
             Row::ZoomStep,
         ],
         // Blur comes once luneo-wm has one.
@@ -198,6 +220,8 @@ fn changed(app: &App, r: Row) -> bool {
         Row::PanelShared => app.core.config.panel.shared != crate::config::PanelCfg::default().shared,
         Row::PanelPreviews => app.core.config.panel.window_previews != crate::config::PanelCfg::default().window_previews,
         Row::PanelViz => app.core.config.panel.visualizer != crate::config::PanelCfg::default().visualizer,
+        Row::Notif(2) => app.core.config.notify.keep_expired != crate::config::NotifyCfg::default().keep_expired,
+        Row::Notif(i) => notif_choice(&app.core.config.notify, i) != notif_choice(&Default::default(), i),
         Row::Automount => app.core.config.drives.automount != crate::config::DrivesCfg::default().automount,
         Row::AppScopes => app.core.config.desktop.app_scopes != crate::config::DesktopCfg::default().app_scopes,
         Row::Header => app.core.config.desktop.window_header != crate::config::DesktopCfg::default().window_header,
@@ -236,6 +260,9 @@ fn texts(r: Row) -> (String, &'static str) {
         Row::PanelShared => s("Keep other windows usable", "a click beside the open panel focuses that window"),
         Row::PanelPreviews => s("Window pictures in the workspaces", "the panel shows each window as a small picture instead of icon and title"),
         Row::PanelViz => s("Music visualizer in the player", "a synthwave horizon: the sun breathes with the bass, mountains follow the sound, the floor runs on"),
+        Row::Notif(0) => s("Click on a notification", "in the panel: opens its app"),
+        Row::Notif(1) => s("Right click on a notification", "in the panel"),
+        Row::Notif(_) => s("Keep notifications when their time runs out", "only the toast goes; ×, right click or Clear all remove them"),
         Row::Crash => s("Tell me when a program crashes", "a toast with the program's name"),
         Row::Power(i) => s(if i == 0 { "Power profile on AC" } else { "Power profile on battery" }, "set when the power source changes"),
         Row::Game(i) => s(GAME_TEXTS[i].0, GAME_TEXTS[i].1),
@@ -342,6 +369,17 @@ fn change(app: &mut App, r: Row, d: i64) {
         Row::PanelViz => {
             let v = !app.core.config.panel.visualizer;
             set(app, "panel.visualizer", (v != crate::config::PanelCfg::default().visualizer).then_some(json!(v)));
+        }
+        Row::Notif(2) => {
+            let v = !app.core.config.notify.keep_expired;
+            set(app, "notify.keep_expired", (v != crate::config::NotifyCfg::default().keep_expired).then_some(json!(v)));
+        }
+        Row::Notif(i) => {
+            let list: &[&str] = if i == 0 { &NOTIF_CLICKS } else { &NOTIF_RIGHT };
+            let cur = notif_choice(&app.core.config.notify, i).to_string();
+            let v = cycle(list, list.iter().copied().find(|x| *x == cur).unwrap_or(list[0]), d);
+            let key = if i == 0 { "notify.click" } else { "notify.right_click" };
+            set(app, key, (v != notif_choice(&Default::default(), i)).then_some(json!(v)));
         }
         Row::Crash => {
             let v = !app.core.config.crash.toasts;
@@ -450,6 +488,11 @@ fn reset(app: &mut App, r: Row) {
             note(app, "back to luneo's default", false);
             return;
         }
+        Row::Notif(i) => {
+            set(app, ["notify.click", "notify.right_click", "notify.keep_expired"][i], None);
+            note(app, "back to luneo's default", false);
+            return;
+        }
         Row::Crash => {
             set(app, "crash.toasts", None);
             note(app, "back to luneo's default", false);
@@ -528,7 +571,7 @@ pub fn left(app: &mut App) -> bool {
     let list = rows(app);
     let Some(&r) = list.get(app.ui.setup.desktop.sel) else { return false };
     match r {
-        Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::PanelViz | Row::Automount | Row::AppScopes | Row::Header | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2) => false,
+        Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::PanelViz | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::Header | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2) => false,
         _ => {
             change(app, r, -1);
             true
@@ -554,7 +597,7 @@ pub fn scroll(app: &mut App, delta: i64) {
 
 pub fn hint(app: &App) -> &'static str {
     match rows(app).get(app.ui.setup.desktop.sel) {
-        Some(Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::PanelViz | Row::Automount | Row::AppScopes | Row::Header | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2)) => "space on/off · del default · tab sections",
+        Some(Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::PanelViz | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::Header | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2)) => "space on/off · del default · tab sections",
         _ => "←→ change · del default · tab sections · esc back",
     }
 }
@@ -600,6 +643,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         Row::ZoomStep => Some("Zoom · Super+Ctrl and the keys right of 0"),
         Row::Corner(0) => Some("Hot corners · push the pointer into a screen corner"),
         Row::PanelShared => Some("Panel"),
+        Row::Notif(0) => Some("Notifications in the panel"),
         Row::Focus(0) => Some("Windows · drawn by luneo-wm"),
         Row::Fade => Some("luneo's surfaces · panel, toasts, OSD"),
         Row::Agent(0) => Some("Agents · Claude Code sessions (panel, right column)"),
@@ -786,6 +830,26 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 what(c, "off: one line per workspace with each window's icon and title (fits more, no screen grabs)");
                 toggle(c, t, vx, ly, app.core.config.panel.window_previews);
             }
+            Row::Notif(2) => {
+                let (l, w) = texts(*r);
+                c.text(lx + 36.0, ly, &l, label_f, t.text);
+                what(c, w);
+                toggle(c, t, vx, ly, app.core.config.notify.keep_expired);
+            }
+            Row::Notif(i) => {
+                let v = notif_choice(&app.core.config.notify, i);
+                let (l, w) = texts(*r);
+                c.text(lx + 36.0, ly, &l, label_f, t.text);
+                what(c, w);
+                chooser(c, notif_label(v));
+                meaning(c, match v {
+                    "open_remove" => "it leaves the panel once opened",
+                    "dismiss" => "like ×",
+                    "menu" => "Open, its actions, Reply, Mute, Dismiss",
+                    "nothing" => "right clicks do nothing there",
+                    _ => "it stays, dimmed; × or Clear all remove it",
+                });
+            }
             Row::PanelViz => {
                 c.text(lx + 36.0, ly, "Music visualizer in the player", label_f, t.text);
                 what(c, "a synthwave horizon that moves with the music; only while the panel is open");
@@ -867,6 +931,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         Some(Row::PanelViz) => (
             "On: while music plays and the panel is open, the player line becomes a synthwave horizon that listens to the player: the sun's stripes breathe with the bass, mountains follow the spectrum, the neon floor runs toward you with a push on every kick, the cover flickers like a worn tape. Nothing runs while the panel is closed; paused, the scene comes to rest and stops.",
             "space on/off · del: luneo's default (on)",
+        ),
+        Some(Row::Notif(_)) => (
+            "Notifications leave the panel only by ×, a right click (if set), Clear all, or when their app takes them back.",
+            "←→ choose · space on/off · del: luneo's default",
         ),
         Some(Row::PanelShared) => (
             "On: no darkening, the panel lets go of the keyboard when you click a window. Off: the panel holds the keyboard and a click beside it closes it.",

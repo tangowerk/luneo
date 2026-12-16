@@ -650,6 +650,7 @@ pub fn notify(app: &mut App, mut req: Request) -> u32 {
         dismissable: true,
         created: 0,
         read: false,
+        opened: false,
         added: None,
         notif: Some(Box::new(notif)),
     };
@@ -680,7 +681,9 @@ pub fn notify(app: &mut App, mut req: Request) -> u32 {
     let toast = news && !quiet;
 
     // Expiry: the app's timeout (0 / -1: stays until dismissed); transient ones leave with the toast.
+    // `[notify] keep_expired`: the app's timeout no longer removes it (its toast still goes).
     let ms = match req.timeout {
+        t if t > 0 && app.core.config.notify.keep_expired && !req.transient => None,
         t if t > 0 => Some(t as u64),
         _ if req.transient && !critical => Some(if toast { app.core.config.panel.toast_ms as u64 } else { 0 }),
         _ => None,
@@ -782,18 +785,18 @@ pub fn sync(app: &mut App) {
 }
 
 /// Runs an action of notification item `id` ("default" = the click). Focuses the sender's
-/// window for the default action; removes the notification unless it is resident.
+/// window for the default action; removes the notification unless it is resident or
+/// `[notify] click = "open"` keeps it (then it is marked opened).
 pub fn invoke(app: &mut App, id: &str, key: &str) -> Result<(), String> {
     let n = app.core.items.get(id).and_then(|i| i.notif.clone()).ok_or_else(|| format!("no notification {id}"))?;
+    let keep = app.core.config.notify.click != "open_remove";
     let known = key == "default" || n.actions.iter().any(|a| a.key == key);
     if !known {
         return Err(format!("notification {id} has no action {key:?}"));
     }
     // luneo's own screenshot and WhatsApp toasts.
     if crate::capture::out::action(app, n.nid, key) || crate::whatsapp::action(app, n.nid, key) || crate::sleepask::action(app, n.nid, key) {
-        if !n.resident {
-            close(app, n.nid, DISMISSED);
-        }
+        done(app, id, &n, keep);
         return Ok(());
     }
     if (key != "default" || n.default_action)
@@ -815,10 +818,18 @@ pub fn invoke(app: &mut App, id: &str, key: &str) -> Result<(), String> {
     {
         eprintln!("luneod: notification {id}: {e}");
     }
-    if !n.resident {
+    done(app, id, &n, keep);
+    Ok(())
+}
+
+/// After an action: the notification stays marked opened (`keep`), or goes unless resident.
+fn done(app: &mut App, id: &str, n: &Notif, keep: bool) {
+    if keep {
+        app.core.items.set_opened(id);
+        app.items_changed(None);
+    } else if !n.resident {
         close(app, n.nid, DISMISSED);
     }
-    Ok(())
 }
 
 /// Sends an inline reply (KDE `NotificationReplied`).

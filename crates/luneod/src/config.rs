@@ -864,6 +864,15 @@ pub struct NotifyCfg {
     /// After an absence (lock, idle) with at least this many new notifications the AI writes a
     /// digest (0: never).
     pub digest_after: u32,
+    /// A click on a notification in the panel: "open" (its app, the notification stays, dimmed)
+    /// or "open_remove" (its app, then it goes).
+    pub click: String,
+    /// A right click on one in the panel: "dismiss", "menu" (Open, actions, Reply, Mute, Dismiss)
+    /// or "nothing".
+    pub right_click: String,
+    /// Notifications whose time runs out stay in the panel (only their toast goes); only ×,
+    /// a right click, "Clear all" or the app itself remove them.
+    pub keep_expired: bool,
 }
 
 impl Default for NotifyCfg {
@@ -879,6 +888,9 @@ impl Default for NotifyCfg {
             rule: Vec::new(),
             triage: true,
             digest_after: 5,
+            click: "open".into(),
+            right_click: "dismiss".into(),
+            keep_expired: true,
         }
     }
 }
@@ -2101,6 +2113,8 @@ mod tests {
         ("input.kb_model", false, "XKB names"),
         ("input.kb_options", false, "XKB names"),
         ("input.kb_variant", false, "XKB names"),
+        ("notify.click", false, "open | open_remove"),
+        ("notify.right_click", false, "dismiss | menu | nothing"),
         ("notify.rule[].app", false, "a glob"),
         ("notify.rule[].summary", false, "a glob"),
         ("notify.rule[].triage", false, "need | later | quiet"),

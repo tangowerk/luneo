@@ -771,6 +771,7 @@ fn toast(app: &mut App, s: &Session, what: &str) {
         dismissable: true,
         created: 0,
         read: false,
+        opened: false,
         added: None,
         notif: None,
     };

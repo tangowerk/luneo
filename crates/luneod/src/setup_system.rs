@@ -495,6 +495,7 @@ fn welcome_toast(app: &mut App, missing: usize) {
         dismissable: true,
         created: 0,
         read: false,
+        opened: false,
         added: None,
         notif: None,
     };

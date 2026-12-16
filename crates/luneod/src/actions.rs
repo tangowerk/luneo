@@ -3528,6 +3528,7 @@ fn item_add(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         dismissable: p.dismissable || p.kind == items::Kind::Notice,
         created: 0,
         read: false,
+        opened: false,
         added: None,
         notif: None,
     };

@@ -178,6 +178,7 @@ fn flush(app: &mut App) {
         dismissable: true,
         created: 0,
         read: false,
+        opened: false,
         added: None,
         notif: None,
     };

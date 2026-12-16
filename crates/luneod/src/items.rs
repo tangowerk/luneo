@@ -76,6 +76,8 @@ pub struct Item {
     /// Unix seconds of creation (for "now / 5 min").
     pub created: u64,
     pub read: bool,
+    /// Clicked in the panel (`[notify] click = "open"`): it stays, dimmed.
+    pub opened: bool,
     #[serde(skip)]
     pub added: Option<Instant>,
     /// Desktop notification data (notices from the notification server).
@@ -205,6 +207,17 @@ impl Items {
         }
     }
 
+    /// Marks an item as opened (clicked; it stays in the panel, dimmed).
+    pub fn set_opened(&mut self, id: &str) {
+        if let Some(i) = self.list.iter_mut().find(|i| i.id == id)
+            && !i.opened
+        {
+            i.opened = true;
+            i.read = true;
+            self.rev += 1;
+        }
+    }
+
     pub fn set_unread(&mut self, id: &str) {
         if let Some(i) = self.list.iter_mut().find(|i| i.id == id)
             && i.read
@@ -251,6 +264,7 @@ pub fn needs(id: &str, source: &str, title: impl Into<String>, body: impl Into<S
         dismissable: false,
         created: 0,
         read: false,
+        opened: false,
         added: None,
         notif: None,
     }

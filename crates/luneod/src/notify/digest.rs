@@ -102,6 +102,7 @@ fn make(app: &mut App, title: &str, ids: Vec<String>, toast: bool) {
         dismissable: true,
         created: 0,
         read: false,
+        opened: false,
         added: None,
         notif: None,
     };
@@ -184,6 +185,7 @@ mod tests {
                 dismissable: true,
                 created: 0,
                 read: false,
+                opened: false,
                 added: None,
                 notif: Some(Box::new(crate::notify::Notif::test(app, class))),
             }

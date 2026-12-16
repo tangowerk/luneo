@@ -569,7 +569,11 @@ pub fn activate_and_close(app: &mut App, id: &str) {
     match activate(app, id) {
         Ok(true) => {
             if app.core.items.get(id).is_some_and(|i| i.kind == Kind::Notice && i.notif.is_none()) {
-                app.core.items.remove(id);
+                if app.core.config.notify.click == "open_remove" {
+                    app.core.items.remove(id);
+                } else {
+                    app.core.items.set_opened(id);
+                }
                 items_changed(app, None);
             }
             card::close(app);
@@ -921,7 +925,11 @@ pub fn input(app: &mut App, ev: Input) {
                     match activate(app, &id) {
                         Ok(true) => {
                             if app.core.items.get(&id).is_some_and(|i| i.kind == Kind::Notice && i.notif.is_none()) {
-                                app.core.items.remove(&id);
+                                if app.core.config.notify.click == "open_remove" {
+                                    app.core.items.remove(&id);
+                                } else {
+                                    app.core.items.set_opened(&id);
+                                }
                             }
                         }
                         Ok(false) => {}

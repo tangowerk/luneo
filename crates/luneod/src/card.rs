@@ -1179,12 +1179,21 @@ pub fn ref_point(app: &App, r: &str) -> Result<(f64, f64), String> {
 
 /// A right click on the card: a status chip's quick action (mute, Wi-Fi, Bluetooth power).
 pub fn right_click(app: &mut App, x: f32, y: f32) {
-    if let Some(Hit::Quick(i)) = app.hits(&Role::Card).and_then(|h| h.at(x, y)).cloned() {
-        if let Some(p) = app.ui.pal.open.as_mut() {
-            p.area = Area::Left;
-            p.left_sel = i;
+    match app.hits(&Role::Card).and_then(|h| h.at(x, y)).cloned() {
+        Some(Hit::Quick(i)) => {
+            if let Some(p) = app.ui.pal.open.as_mut() {
+                p.area = Area::Left;
+                p.left_sel = i;
+            }
+            run_quick(app, i, true);
         }
-        run_quick(app, i, true);
+        // A notification (`[notify] right_click`): remove it, or its menu.
+        Some(Hit::Item(id)) => match app.core.config.notify.right_click.as_str() {
+            "dismiss" => crate::ui::dismiss(app, &id),
+            "menu" => crate::ui::open_menu(app, &id),
+            _ => {}
+        },
+        _ => {}
     }
 }
 
