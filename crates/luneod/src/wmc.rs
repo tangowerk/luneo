@@ -61,7 +61,7 @@ pub struct Workspace {
     pub slot: u32,
     /// Its folder (empty: none).
     pub name: String,
-    /// master or grid.
+    /// master, grid, dwindle or columns.
     pub layout: String,
     /// Its monitor is gone: it lies on another one for now.
     pub guest: bool,
@@ -398,6 +398,7 @@ fn route(app: &mut App, id: u32) {
     }
     let rule = crate::wsdir::rule_of(&app.core.config.workspace.rule, &w.app_id, &w.title);
     let monitor = rule.map(|r| r.monitor.clone()).filter(|m| !m.trim().is_empty());
+    let layout = rule.map(|r| r.layout.trim().to_string()).filter(|l| !l.is_empty());
     let to = match crate::wsdir::rule(&app.core.config.workspace.rule, &w.app_id, &w.title) {
         Some(crate::wsdir::Choice::Focused) => return,
         Some(crate::wsdir::Choice::Dir(d)) => Some(Dest::Dir(d)),
@@ -435,14 +436,15 @@ fn route(app: &mut App, id: u32) {
         }
         None => return,
     };
-    go(app, id, to, monitor.as_deref());
+    go(app, id, to, monitor.as_deref(), layout.as_deref());
 }
 
 /// Puts window `id` on the workspace of folder `to`: alone on a workspace without a name it names
 /// that one, else it moves there (luneo-wm: the workspace of that name, else the lowest free one
 /// of the active monitor, which takes the name). `monitor` (a rule's): a new workspace for the
-/// folder lies on that monitor when it is connected and has a free one.
-fn go(app: &mut App, id: u32, to: String, monitor: Option<&str>) {
+/// folder lies on that monitor when it is connected and has a free one; `layout` (a rule's): a new
+/// workspace for the folder starts with it.
+fn go(app: &mut App, id: u32, to: String, monitor: Option<&str>, layout: Option<&str>) {
     let st = &app.core.wm;
     let Some(wm) = st.wm.clone() else { return };
     let Some(w) = st.windows.iter().find(|w| w.id == id) else { return };
@@ -453,12 +455,31 @@ fn go(app: &mut App, id: u32, to: String, monitor: Option<&str>) {
     let alone = st.windows.iter().filter(|o| o.workspace == w.workspace).count() == 1;
     let exists = st.workspaces.iter().any(|x| x.name == to);
     let pinned = monitor.filter(|_| !exists).and_then(|m| free_on(st, m));
+    let lay = |ws: u32| {
+        if let Some(l) = layout {
+            wm.set_layout(ws, l.to_string());
+        }
+    };
     match pinned {
         Some(free) if free != here.id || !alone => {
             wm.name_workspace(free, to);
+            lay(free);
             wm.move_window_to(id, free, 1);
         }
-        _ if !exists && here.name.is_empty() && alone => wm.name_workspace(here.id, to),
+        _ if !exists && here.name.is_empty() && alone => {
+            wm.name_workspace(here.id, to);
+            lay(here.id);
+        }
+        // A new workspace with the rule's layout: the one luneo-wm would take (the lowest free
+        // one of the active monitor), named and laid out before the window comes.
+        _ if !exists && layout.is_some() => match active_monitor(st).and_then(|m| free_on(st, &m)) {
+            Some(free) => {
+                wm.name_workspace(free, to);
+                lay(free);
+                wm.move_window_to(id, free, 1);
+            }
+            None => wm.move_window(id, to),
+        },
         _ => wm.move_window(id, to),
     }
 }

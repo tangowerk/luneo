@@ -1048,6 +1048,12 @@ impl Config {
             }
         }
         cfg.theme()?;
+        for (i, r) in cfg.workspace.rule.iter().enumerate() {
+            let l = r.layout.trim();
+            if !l.is_empty() && !luneo_wmconf::LAYOUTS.contains(&l) {
+                return Err(format!("workspace.rule[{i}].layout: expected {} or nothing", luneo_wmconf::LAYOUTS.join(", ")));
+            }
+        }
         for (i, t) in cfg.template.iter().enumerate() {
             let abs = |p: &str| p.starts_with('/') || p.starts_with("~/");
             if t.src.is_empty() || t.src.split('/').any(|c| c == "..") {
@@ -2091,6 +2097,8 @@ mod tests {
         ("workspace.rule[].title", false, "a title part to match"),
         ("workspace.rule[].dir", false, "a folder, focused or home: where the window goes"),
         ("workspace.rule[].monitor", false, "a connector or desc: selector: where a new workspace for it opens"),
+        ("workspace.rule[].layout", false, "a layout name for a new workspace"),
+        ("look.layout", false, "a layout name (wmconf checks it)"),
         ("ai.chats", false, "a mode name; ai is sensitive in ai::mcp anyway"),
         ("ai.digest", false, "a mode name"),
         ("ai.language", false, "a language code"),

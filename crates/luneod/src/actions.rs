@@ -304,7 +304,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "workspace.layout",
         class: Class::Reversible,
-        summary: "Workspaces: a workspace's layout (default the focused monitor's; workspace = its id): master (master and stack), grid, toggle, or reset (the dividers back: master 55 %, equal tiles)",
+        summary: "Workspaces: a workspace's layout (default the focused monitor's; workspace = its id): master (master and stack), grid, dwindle, columns (scrolling), next (the next of these, as Super+L), or reset (the dividers back: master 55 %, equal tiles, dwindle halves, columns half wide)",
         schema: schema::<WsLayoutParams>,
         run: ws_layout,
     },
@@ -2559,7 +2559,7 @@ struct WsDirParams {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct WsLayoutParams {
-    /// master, grid, toggle or reset.
+    /// master, grid, dwindle, columns, next or reset.
     layout: String,
     /// The workspace's id (desktop_state); default the focused monitor's.
     workspace: Option<u32>,
@@ -2767,11 +2767,14 @@ fn ws_layout(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         }
         return Ok(Outcome { effect: format!("{shown}: dividers reset"), inverse: None, key: None, state: Json::Null });
     }
-    let to = match (layout, ws.layout.as_str()) {
-        ("master" | "grid", _) => layout.to_string(),
-        ("toggle", "grid") => "master".into(),
-        ("toggle", _) => "grid".into(),
-        _ => return Err(Error::new(code::INVALID_PARAMS, "layout: master, grid, toggle or reset")),
+    let all = luneo_wmconf::LAYOUTS;
+    let to = match layout {
+        l if all.contains(&l) => l.to_string(),
+        "next" | "toggle" => {
+            let at = all.iter().position(|l| *l == ws.layout).unwrap_or(all.len() - 1);
+            all[(at + 1) % all.len()].to_string()
+        }
+        _ => return Err(Error::new(code::INVALID_PARAMS, "layout: master, grid, dwindle, columns, next or reset")),
     };
     if !dry && to != ws.layout {
         wm.set_layout(id, to.clone());

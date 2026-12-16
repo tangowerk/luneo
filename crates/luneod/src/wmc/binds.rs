@@ -486,7 +486,7 @@ mod tests {
     fn lookup_drops_luneo_wms_own_combos() {
         let all = vec![
             bind("keys = \"SUPER + LEFT\"\ndsp = \"focus\"\nargs = { direction = \"l\" }"),
-            bind("keys = \"SUPER + G\"\nexec = \"gimp\""),
+            bind("keys = \"SUPER + L\"\nexec = \"gimp\""),
             bind("keys = \"SUPER + code:49\"\nexec = \"x\""),
             bind("keys = \"SUPER + CTRL + ALT + O\"\nexec = \"y\""),
             bind("keys = \"SUPER + RETURN\"\nexec = \"kitty\""),
@@ -494,7 +494,7 @@ mod tests {
             bind("keys = \"SUPER + mouse:272\"\nmouse = true\ndsp = \"window.drag\""),
         ];
         let keys: Vec<_> = registered(&all, "luneo", 5, None).iter().map(|b| b.get("exec").or(b.get("dsp")).and_then(toml::Value::as_str).unwrap().to_string()).collect();
-        // Super+Left/G/` are luneo-wm's; the test bed's key is not (outside the test bed); the
+        // Super+Left/L/` are luneo-wm's; the test bed's key is not (outside the test bed); the
         // second Super+Return is shadowed by the first.
         assert_eq!(keys, ["y", "kitty", "window.drag"]);
         // Super + the key that types 1 is luneo-wm's go-1: known only with the layout.

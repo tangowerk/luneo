@@ -106,8 +106,12 @@ gone too. AUR helpers can build the same directories (`paru -Bi .` or `yay -Bi .
 - **Workspaces**: every monitor has the workspaces 1–9. Super+1…9 shows one, Super+Shift+1…9
   sends the focused window there, Super+Tab goes through the workspaces in use. A new window
   of a project (its folder) goes to that project's workspace, or to the lowest free one, which
-  takes the folder's name. Layouts: master and stack (Super+Ctrl+Enter swaps with the master)
-  and grid (Super+G); Super+right-drag moves a divider, Super+left-drag swaps two windows.
+  takes the folder's name. Layouts per workspace, Super+L steps through them: master and stack
+  (Super+Ctrl+Enter swaps with the master), grid, dwindle (a new window halves the focused one)
+  and scrolling columns (the focused column scrolls into sight). Super+right-drag moves a
+  divider or a column's edge, Super+left-drag swaps two windows. Setup → Look sets the layout
+  a workspace starts with (`[look] layout`), `layout` in a `[[workspace.rule]]` the one of a
+  rule's new workspace.
 - **Setup** (type "setup" in the panel) has the AI provider and every setting; Del on a value
   goes back to luneo's default. Themes and backgrounds have pickers of their own ("theme").
 - At the first login luneo runs its system check and says in a toast what is missing;

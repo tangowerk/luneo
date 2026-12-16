@@ -1,11 +1,11 @@
-//! Setup → luneo-wm → Look (W8, C-10): luneo-wm's own `[look]` section (crates/wmconf): gaps,
-//! rounded corners, dimming behind modal dialogs and fading. Written through `config.set` /
+//! Setup → luneo-wm → Look (W8, C-10): luneo-wm's own `[look]` section (crates/wmconf): the
+//! layout new workspaces start with (R2), gaps, rounded corners, dimming behind modal dialogs and fading. Written through `config.set` /
 //! `config.unset` (journal, `luneo undo`); a value equal to luneo's default is unset.
 
 use std::cell::Cell;
 
 use luneo_render::Canvas;
-use luneo_wmconf::{Look, MAX_GAP};
+use luneo_wmconf::{LAYOUTS, Look, MAX_GAP};
 use serde_json::{Value as Json, json};
 use smithay_client_toolkit::seat::keyboard::Keysym;
 
@@ -17,22 +17,32 @@ use crate::theme::Theme;
 /// The luneo-wm pages: Look here, Window rules in `setup_wmrules`, Input in `setup_wminput`.
 pub const PAGES: [&str; 3] = ["wmlook", "wmrules", "wminput"];
 
-const R_GAP: usize = 0;
-const R_GAP_OUT: usize = 1;
-const R_ROUNDING: usize = 2;
-const R_DIM: usize = 3;
-const R_DIM_STRENGTH: usize = 4;
-const R_FADE: usize = 5;
-const R_FADE_MS: usize = 6;
-const ROWS: usize = 7;
+const R_LAYOUT: usize = 0;
+const R_GAP: usize = 1;
+const R_GAP_OUT: usize = 2;
+const R_ROUNDING: usize = 3;
+const R_DIM: usize = 4;
+const R_DIM_STRENGTH: usize = 5;
+const R_FADE: usize = 6;
+const R_FADE_MS: usize = 7;
+const ROWS: usize = 8;
 
 /// The `[look]` key of each row.
-const KEYS: [&str; ROWS] = ["gap", "gap_out", "rounding", "dim_modal", "dim_strength", "fade", "fade_ms"];
-const LABELS: [&str; ROWS] =
-    ["Gap between windows", "Gap to the screen edge", "Rounded corners", "Dim behind dialogs", "Dim strength", "Fade windows", "Fade duration"];
+const KEYS: [&str; ROWS] = ["layout", "gap", "gap_out", "rounding", "dim_modal", "dim_strength", "fade", "fade_ms"];
+const LABELS: [&str; ROWS] = [
+    "Default layout",
+    "Gap between windows",
+    "Gap to the screen edge",
+    "Rounded corners",
+    "Dim behind dialogs",
+    "Dim strength",
+    "Fade windows",
+    "Fade duration",
+];
 
 fn what_of(row: usize) -> &'static str {
     match row {
+        R_LAYOUT => "the layout a workspace starts with (Super+L changes one workspace's)",
         R_GAP => "space between two tiles",
         R_GAP_OUT => "space between the tiles and the edge of the screen",
         R_ROUNDING => "corner radius of every window that isn't fullscreen",
@@ -94,6 +104,7 @@ fn look(app: &App) -> &Look {
 
 fn value(l: &Look, row: usize) -> Json {
     match row {
+        R_LAYOUT => json!(l.layout),
         R_GAP => json!(l.gap),
         R_GAP_OUT => json!(l.gap_out),
         R_ROUNDING => json!(l.rounding),
@@ -144,6 +155,10 @@ fn stepped(l: &Look, row: usize, d: i64, big: bool) -> Json {
         json!((cur as i64 + s * d).clamp(0, max.max(cur) as i64))
     };
     match row {
+        R_LAYOUT => {
+            let at = LAYOUTS.iter().position(|x| *x == l.layout).unwrap_or(0) as i64;
+            json!(LAYOUTS[(at + d).rem_euclid(LAYOUTS.len() as i64) as usize])
+        }
         R_GAP => int(l.gap, 1, 10, MAX_GAP),
         R_GAP_OUT => int(l.gap_out, 1, 10, MAX_GAP),
         R_ROUNDING => int(l.rounding, 1, 5, MAX_ROUNDING),
@@ -276,7 +291,7 @@ pub fn state(app: &App) -> Json {
     let l = look(app);
     json!({
         "selected": LABELS[app.ui.setup.wm.sel.min(ROWS - 1)],
-        "look": { "gap": l.gap, "gap_out": l.gap_out, "rounding": l.rounding, "dim_modal": l.dim_modal,
+        "look": { "layout": l.layout, "gap": l.gap, "gap_out": l.gap_out, "rounding": l.rounding, "dim_modal": l.dim_modal,
                   "dim_strength": l.dim_strength, "fade": l.fade, "fade_ms": l.fade_ms },
         "rules": crate::setup_wmrules::state(app),
         "input": crate::setup_wminput::state(app),
@@ -292,7 +307,7 @@ pub fn snapshot_state(app: &mut App, nav: &str, edit: bool) {
     if nav == "wmrules" {
         return crate::setup_wmrules::snapshot_state(app, edit);
     }
-    app.ui.setup.wm.sel = if edit { R_DIM_STRENGTH } else { R_GAP };
+    app.ui.setup.wm.sel = if edit { R_DIM_STRENGTH } else { R_LAYOUT };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -300,6 +315,7 @@ pub fn snapshot_state(app: &mut App, nav: &str, edit: bool) {
 
 fn shown(l: &Look, row: usize) -> String {
     match row {
+        R_LAYOUT => crate::palette::layout_label(&l.layout).to_string(),
         R_GAP | R_GAP_OUT | R_ROUNDING => format!("{} px", value(l, row)),
         R_DIM_STRENGTH => format!("{} %", (l.dim_strength * 100.0).round()),
         R_FADE_MS => format!("{} ms", l.fade_ms),
@@ -327,6 +343,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, nav: &str, lx: f32, y: f32, l
     let mut ry = y + 6.0;
     for (row, label) in LABELS.iter().enumerate() {
         let head = match row {
+            R_LAYOUT => Some("Workspaces"),
             R_GAP => Some("Spacing · tiles"),
             R_ROUNDING => Some("Windows"),
             R_FADE => Some("Motion"),
@@ -373,6 +390,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, nav: &str, lx: f32, y: f32, l
     let dy = y + h - DETAIL_H;
     c.rect(lx, dy, lw, t.border.max(1.0), t.line);
     let (l1, l2) = match sel {
+        R_LAYOUT => (
+            "Master and stack, grid, dwindle or scrolling columns; an emptied workspace goes back to it.",
+            "←→ change · Super+L steps one workspace through them",
+        ),
         R_GAP | R_GAP_OUT => ("Space between the tiles of every layout; the outer gap lies along the screen's edges.", "0 … 200 px · Shift+←→ in steps of 10"),
         R_ROUNDING => ("Fullscreen windows are never rounded.", "Shift+←→ in steps of 5"),
         R_DIM | R_DIM_STRENGTH => ("GTK 4 apps tell luneo-wm when a dialog is modal; the window behind it darkens.", "0 % keeps it as it is, 100 % makes it black"),
@@ -393,6 +414,8 @@ mod tests {
         let l = Look::default();
         assert_eq!(stepped(&l, R_GAP, -1, false), json!(0));
         assert_eq!(stepped(&l, R_GAP, 1, true), json!(10));
+        assert_eq!(stepped(&l, R_LAYOUT, 1, false), json!("grid"));
+        assert_eq!(stepped(&l, R_LAYOUT, -1, false), json!("columns"));
         let l = Look { gap: 195, ..Look::default() };
         assert_eq!(stepped(&l, R_GAP, 1, true), json!(200));
         assert_eq!(stepped(&l, R_DIM_STRENGTH, 1, false), json!(0.55));

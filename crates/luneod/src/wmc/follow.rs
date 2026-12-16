@@ -80,7 +80,7 @@ fn check(app: &mut App, id: u32) {
         w.dir = Some(now);
     }
     if let Some(to) = to {
-        super::go(app, id, to, None);
+        super::go(app, id, to, None, None);
     }
 }
 

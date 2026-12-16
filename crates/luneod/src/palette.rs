@@ -28,7 +28,7 @@ use crate::theme::Theme;
 use crate::{actions, apps, calc, spawn, ui};
 
 mod dirs;
-pub use dirs::{DirFor, open_folders};
+pub use dirs::{DirFor, layout_label, open_folders};
 
 pub const ROW_H: f32 = 40.0;
 /// Icon column of the list.

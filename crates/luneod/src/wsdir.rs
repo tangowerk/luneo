@@ -190,6 +190,9 @@ pub struct Rule {
     /// The monitor a new workspace for it opens on (a connector like DP-2, or desc:make model
     /// serial) when that monitor is connected and has a free one.
     pub monitor: String,
+    /// The layout a new workspace for it starts with (master, grid, dwindle, columns; empty:
+    /// `[look] layout`).
+    pub layout: String,
 }
 
 impl Rule {

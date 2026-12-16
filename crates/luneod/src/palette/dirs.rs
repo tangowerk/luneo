@@ -58,13 +58,23 @@ pub(super) fn palette_entries(app: &App) -> Vec<Entry> {
     }
     if let Some(ws) = st.workspaces.iter().find(|w| w.id == st.focus.1) {
         let name = shown(&ws.name, ws.slot);
-        let other = if ws.layout == "grid" { "master" } else { "grid" };
+        // One entry per other layout (Super+L steps through them).
+        for (other, hay) in [
+            ("master", "master stack stapel haupt"),
+            ("grid", "grid raster gitter gleich"),
+            ("dwindle", "dwindle spirale teilen hyprland"),
+            ("columns", "columns spalten scrollen scrolling niri"),
+        ] {
+            if ws.layout == other {
+                continue;
+            }
+            v.push(
+                Entry::new(Kind::System, format!("ws:layout:{other}"), format!("Layout: {}", layout_label(other)), format!("{name}: {} → {other} (Super+L: the next one)", ws.layout), call("workspace.layout", json!({ "workspace": ws.id, "layout": other })))
+                    .hay(format!("layout tiling anordnung {hay}")),
+            );
+        }
         v.push(
-            Entry::new(Kind::System, "ws:layout", format!("Layout: {other}"), format!("{name}: {} → {other}", ws.layout), call("workspace.layout", json!({ "workspace": ws.id, "layout": other })))
-                .hay("layout master stack grid raster stapel tiling anordnung"),
-        );
-        v.push(
-            Entry::new(Kind::System, "ws:reset", "Reset layout", format!("{name}: master 55 %, equal tiles"), call("workspace.layout", json!({ "workspace": ws.id, "layout": "reset" })))
+            Entry::new(Kind::System, "ws:reset", "Reset layout", format!("{name}: master 55 %, equal tiles, halves, half-wide columns"), call("workspace.layout", json!({ "workspace": ws.id, "layout": "reset" })))
                 .hay("reset layout dividers trennlinien zurücksetzen fenstergröße"),
         );
         v.push(
@@ -111,6 +121,16 @@ fn hint(app: &App, t: Option<DirFor>) -> String {
 }
 
 /// A workspace's name on screen ("luneo", "workspace 3" for one without a folder).
+/// A layout's name as the panel shows it.
+pub fn layout_label(layout: &str) -> &'static str {
+    match layout {
+        "grid" => "Grid",
+        "dwindle" => "Dwindle",
+        "columns" => "Scrolling columns",
+        _ => "Master and stack",
+    }
+}
+
 fn shown(name: &str, slot: u32) -> String {
     let l = wsdir::label(name);
     if l.is_empty() { format!("workspace {slot}") } else { l }
