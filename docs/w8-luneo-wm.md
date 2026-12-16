@@ -37,6 +37,7 @@ accel_profile = "adaptive"      # adaptive | flat
 pointer_speed = 0               # -1 … 1
 scroll_factor = 1.0             # touchpad scrolling × this, 0.1 … 10 (wheels keep their notches)
 left_handed = false
+focus_follows_mouse = true      # the window under the pointer gets the keyboard
 
 [look]
 gap = 0                         # px between two windows (grid islands), at most 200

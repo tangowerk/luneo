@@ -107,6 +107,8 @@ pub struct Input {
     pub scroll_factor: f64,
     /// Swaps the left and right buttons.
     pub left_handed: bool,
+    /// The window the pointer comes over gets the keyboard (no click needed).
+    pub focus_follows_mouse: bool,
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -137,6 +139,7 @@ impl Default for Input {
             pointer_speed: 0.0,
             scroll_factor: 1.0,
             left_handed: false,
+            focus_follows_mouse: true,
         }
     }
 }

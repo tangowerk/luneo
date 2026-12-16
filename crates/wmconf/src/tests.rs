@@ -90,6 +90,7 @@ fn empty_and_defaults() {
     assert_eq!(c.input.kb_layout, "", "empty: libxkbcommon decides");
     let i = &c.input;
     assert!(i.tap && i.clickfinger && i.disable_while_typing && !i.natural_scroll && !i.left_handed);
+    assert!(i.focus_follows_mouse, "luneo's default: focus follows the mouse");
     assert_eq!((i.accel_profile, i.pointer_speed, i.scroll_factor), (AccelProfile::Adaptive, 0.0, 1.0));
     assert_eq!(load(Path::new("/nonexistent/luneo.toml")).unwrap(), WmConfig::default());
 }

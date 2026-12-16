@@ -233,8 +233,17 @@ pub fn pointer_to_global(wm: &mut Wm, p: Point<f64, Logical>, time: u32) {
         wm.schedule_redraw();
     }
     if Some(i) != wm.active_screen() {
+        if wm.map.is_none() && crate::grab::moving(wm) {
+            // A window carried over the edge goes along to the other monitor.
+            activate(wm, i);
+            set_active(wm, i);
+            let at = wm.output.as_ref().and_then(|o| wm.space.output_geometry(o)).map_or(Point::default(), |g| g.loc.to_f64());
+            crate::grab::crossed(wm, local + at);
+            crate::input::pointer_to(wm, local, time);
+            return;
+        }
         if wm.drag.is_some() || wm.map.is_some() {
-            // A drag or the map keeps the pointer on its output.
+            // A resize or the map keeps the pointer on its output.
             let geo = wm.output.as_ref().map(|o| size_of(o)).unwrap_or_default();
             let (rects, _) = layout(wm);
             let o = wm.active_screen().and_then(|a| rects.get(a)).map_or(Point::default(), |r| r.loc.to_f64());
@@ -245,6 +254,7 @@ pub fn pointer_to_global(wm: &mut Wm, p: Point<f64, Logical>, time: u32) {
         activate(wm, i);
     }
     crate::input::pointer_to(wm, local, time);
+    crate::input::hover_focus(wm);
 }
 
 /// Relative pointer motion (mice, touchpads).

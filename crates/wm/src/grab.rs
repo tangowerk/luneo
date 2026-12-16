@@ -146,6 +146,25 @@ pub fn start_binding(wm: &mut Wm, kind: Kind) -> bool {
     start_from(wm, id, kind, None, false)
 }
 
+/// Whether a window is being carried (a move, not a resize): it may cross to another monitor.
+pub fn moving(wm: &Wm) -> bool {
+    wm.drag.as_ref().is_some_and(|d| d.kind == Kind::Move)
+}
+
+/// The pointer crossed to another monitor while carrying a window (screens::pointer_to_global):
+/// its world lies elsewhere, so the drag starts over from `ptr` (the pointer's new world point)
+/// with the window at the same offset from the pointer.
+pub fn crossed(wm: &mut Wm, ptr: Point<f64, Logical>) {
+    let old = pointer_world(wm);
+    let Some(d) = wm.drag.as_mut() else { return };
+    let loc = wm.wins.iter().find(|w| w.id == d.win).and_then(|w| wm.space.element_location(&w.window));
+    let Some(loc) = loc else { return };
+    let off = loc.to_f64() - old;
+    d.start_ptr = ptr;
+    d.start.loc = Point::from(((ptr.x + off.x).round() as i32, (ptr.y + off.y).round() as i32));
+    d.start_screen = wm.pointer_screen;
+}
+
 /// Whether a drag the client started is going (its button release goes to the client).
 pub fn client_drag(wm: &Wm) -> bool {
     wm.drag.as_ref().is_some_and(|d| d.client)
@@ -234,6 +253,17 @@ pub fn ws_at(wm: &Wm, p: (f64, f64)) -> Option<u32> {
     wm.ws.list.iter().find(|w| w.bounds().contains(p)).map(|w| w.id)
 }
 
+/// The workspace the pointer's monitor shows when that is not the monitor of workspace `own`
+/// (a window carried over the edge).
+fn other_monitor(wm: &mut Wm, own: Option<u32>) -> Option<u32> {
+    let own = own?;
+    let here = wm.active_screen()?;
+    if crate::screens::screen_of_ws(wm, own) == Some(here) {
+        return None;
+    }
+    wm.active_ws()
+}
+
 /// Drops a drag of window `id` (or any, `None`) without landing it: the window's state changed
 /// under it (floated, back on its cell, fullscreen). The caller lays out.
 pub fn cancel(wm: &mut Wm, id: Option<u32>) {
@@ -271,11 +301,12 @@ pub fn end(wm: &mut Wm) {
             }
         }
         // Still a tile (it may have floated or gone fullscreen since): over another tile it takes
-        // that one's place (another workspace's too: the map), else it goes back.
+        // that one's place (another workspace's too: the map, another monitor's), else it goes
+        // back. Let go on another monitor, it joins the workspace shown there.
         Kind::Move if d.tiled && on_tile(wm, id) => {
             let p = pointer_world(wm);
             let own = wm.ws.id_of(id);
-            if let Some(t) = ws_at(wm, (p.x, p.y)).or(own) {
+            if let Some(t) = ws_at(wm, (p.x, p.y)).or_else(|| other_monitor(wm, own)).or(own) {
                 wm.ws.drop_at(id, t, (p.x, p.y));
                 if Some(t) != own {
                     wm.ws_dirty = true;
@@ -284,7 +315,23 @@ pub fn end(wm: &mut Wm) {
             }
             wm.relayout();
         }
-        Kind::Move => {}
+        // A floating window let go on another monitor: it floats above the workspace shown there,
+        // where it was let go.
+        Kind::Move => {
+            let own = wm.ws.id_of(id);
+            let float = wm.ws.float_at(id).is_some();
+            if let (Some(t), true) = (other_monitor(wm, own), float) {
+                let at = wm.space.element_location(&window).unwrap_or_default();
+                wm.ws.remove(id);
+                wm.ws.add(t, id);
+                wm.ws.float(id, (at.x as f64, at.y as f64));
+                wm.ws.set_last(id);
+                wm.ws_dirty = true;
+                wm.windows_dirty.insert(id);
+                wm.relayout();
+                wm.show_ws(t);
+            }
+        }
     }
     wm.places_dirty.insert(id);
     crate::proto::changed(wm);
