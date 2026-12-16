@@ -1,0 +1,461 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>luneo B-173 – file chooser (portal)</title>
+<style>
+/* Ember tokens (same as mockups/m12c) */
+body {
+  --font: "JetBrainsMono Nerd Font", monospace;
+  --surface: #000; --surface-2: #0e0e0e; --surface-hi: #1a1a1a; --line: #2a2a2a; --line-strong: #3a3a3a;
+  --text: #d8d2c6; --muted: #7d776c; --faint: #4a463f; --accent: #e68e0d; --on-accent: #000; --active: #00f0ff;
+  --warn: #d35f5f;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #20242a; color: #ddd; font: 13px "Adwaita Sans", sans-serif; }
+header.ctl { position: sticky; top: 0; z-index: 10; display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  padding: 8px 16px; background: #111; border-bottom: 1px solid #333; }
+header.ctl button { background: #222; color: #ccc; border: 1px solid #444; border-radius: 4px; padding: 4px 10px; font: inherit; cursor: pointer; }
+header.ctl button.on { background: #e68e0d; color: #000; border-color: #e68e0d; }
+header.ctl .hint { color: #777; margin-left: auto; }
+.note { padding: 8px 16px; color: #aaa; max-width: 1300px; line-height: 1.45; }
+.note b { color: #ddd; }
+.stage { padding: 8px 16px 40px; }
+.screen { position: relative; width: 1280px; height: 800px; overflow: hidden; border-radius: 4px;
+  background: #303640 url("../m1/wall.jpg") center / cover; font-family: var(--font); color: var(--text); font-size: 13px; }
+
+/* the asking app: a hinted Chrome window */
+.app { position: absolute; left: 40px; top: 30px; width: 1200px; height: 740px; background: #1f2023; border: 1px solid #3a3a3a;
+  font-family: "Adwaita Sans", sans-serif; color: #ccc; }
+.app .tabs { height: 38px; background: #151618; display: flex; align-items: flex-end; padding: 0 8px; gap: 4px; }
+.app .tab { background: #1f2023; padding: 8px 16px; border-radius: 8px 8px 0 0; font-size: 12px; width: 220px; }
+.app .omni { height: 40px; display: flex; align-items: center; padding: 0 12px; gap: 10px; }
+.app .omni .u { flex: 1; background: #2a2b2f; border-radius: 16px; padding: 7px 14px; color: #999; font-size: 13px; }
+.app .page { padding: 40px 80px; }
+.app .page h1 { font-weight: 500; font-size: 22px; margin: 0 0 18px; color: #ddd; }
+.app .page .drop { border: 2px dashed #444; border-radius: 10px; height: 200px; display: flex; align-items: center; justify-content: center; color: #888; }
+.app .page .btn { display: inline-block; margin-top: 18px; background: #3b6fd6; color: #fff; padding: 8px 18px; border-radius: 6px; }
+.app.dim::after { content: ""; position: absolute; inset: 0; background: rgba(0,0,0,.55); }
+
+/* the dialog: own surface over the app window, modal */
+.dlg { position: absolute; left: 140px; top: 96px; width: 1000px; height: 620px; background: var(--surface);
+  border: 1px solid var(--accent); display: flex; flex-direction: column; box-shadow: 0 20px 60px rgba(0,0,0,.6); }
+.dlg .head { height: 50px; flex: none; display: flex; align-items: center; gap: 12px; padding: 0 16px; border-bottom: 1px solid var(--line); }
+.dlg .head .title { color: var(--text); font-weight: 700; white-space: nowrap; }
+.dlg .head .who { color: var(--faint); font-size: 11px; white-space: nowrap; }
+.dlg .head .q { flex: 1; display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); padding: 5px 10px; min-width: 0; }
+.dlg .head .q .g { color: var(--accent); }
+.dlg .head .q .t { color: var(--text); white-space: pre; }
+.dlg .head .q .ph { color: var(--faint); }
+.dlg .head .q .caret { width: 1px; height: 15px; background: var(--accent); animation: blink 1s steps(1) infinite; }
+.dlg .head .q.off .caret { display: none; }
+@keyframes blink { 50% { opacity: 0; } }
+.crumbs { height: 30px; flex: none; display: flex; align-items: center; padding: 0 16px; gap: 6px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+.crumbs .c { color: var(--accent); }
+.crumbs .c.last { color: var(--text); }
+.crumbs .sep { color: var(--faint); }
+.crumbs .r { margin-left: auto; color: var(--faint); font-size: 11px; }
+.body { flex: 1; display: flex; min-height: 0; }
+.places { width: 200px; flex: none; border-right: 1px solid var(--line); padding: 6px 0; overflow: hidden; }
+.places .blk { color: var(--faint); font-size: 10px; text-transform: uppercase; letter-spacing: .06em; padding: 8px 14px 3px; }
+.places .it { height: 24px; display: flex; align-items: center; gap: 8px; padding: 0 14px; color: var(--muted); cursor: pointer; white-space: nowrap; overflow: hidden; }
+.places .it .ic { width: 14px; color: var(--faint); text-align: center; flex: none; }
+.places .it.isle .ic { color: var(--accent); }
+.places .it.on { background: var(--surface-hi); color: var(--text); box-shadow: inset 2px 0 0 var(--accent); }
+.places .it .k { margin-left: auto; color: var(--faint); font-size: 10px; }
+.list { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.list .cols { height: 24px; flex: none; display: flex; align-items: center; padding: 0 14px; color: var(--faint); font-size: 10px; text-transform: uppercase; letter-spacing: .06em; border-bottom: 1px solid var(--line); }
+.rows { flex: 1; overflow: hidden; padding: 2px 0; }
+.row { height: 26px; display: flex; align-items: center; padding: 0 14px; gap: 8px; cursor: default; }
+.row .mk { width: 10px; color: var(--accent); flex: none; }
+.row .ic { width: 14px; text-align: center; flex: none; color: var(--muted); }
+.row.dir .ic, .row.dir .n { color: var(--text); }
+.row.dir .n { font-weight: 700; }
+.row .n { flex: 1; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .n em { color: var(--accent); font-style: normal; }
+.row .s, .row .d { color: var(--faint); font-size: 11px; white-space: nowrap; }
+.row .s { width: 72px; text-align: right; }
+.row .d { width: 96px; text-align: right; }
+.row.sel { background: var(--surface-hi); box-shadow: inset 2px 0 0 var(--accent); }
+.row.sel .n { color: var(--text); }
+.row.marked .n { color: var(--accent); }
+.row.off { opacity: .35; }
+.row.hid .n { color: var(--faint); }
+.row .where { color: var(--faint); font-size: 11px; white-space: nowrap; max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+.sub { color: var(--faint); font-size: 10px; text-transform: uppercase; letter-spacing: .06em; padding: 8px 14px 3px; display: flex; gap: 8px; }
+.sub .x { color: var(--muted); text-transform: none; letter-spacing: 0; }
+.empty { padding: 20px 14px; color: var(--faint); }
+.prev { width: 260px; flex: none; border-left: 1px solid var(--line); padding: 12px; display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
+.prev .img { height: 170px; border: 1px solid var(--line); display: flex; align-items: center; justify-content: center; color: var(--faint); overflow: hidden; }
+.prev .img .art { width: 100%; height: 100%; }
+.prev .txt { border: 1px solid var(--line); padding: 8px; font-size: 11px; color: var(--muted); white-space: pre; overflow: hidden; height: 170px; line-height: 1.45; }
+.prev .nm { color: var(--text); font-weight: 700; word-break: break-all; }
+.prev .meta { color: var(--muted); font-size: 11px; line-height: 1.6; }
+.prev .meta b { color: var(--faint); font-weight: 400; display: inline-block; width: 64px; }
+.foot { flex: none; border-top: 1px solid var(--line); padding: 8px 16px; display: flex; flex-direction: column; gap: 8px; }
+.foot .line { display: flex; align-items: center; gap: 10px; }
+.foot .lab { color: var(--faint); font-size: 11px; width: 64px; flex: none; }
+.name { flex: 1; border: 1px solid var(--line-strong); padding: 5px 8px; display: flex; align-items: center; }
+.name.focus { border-color: var(--accent); }
+.name .base.selx { background: #4a3208; color: var(--text); }
+.name .ext { color: var(--muted); }
+.name .caret { width: 1px; height: 15px; background: var(--accent); margin-left: 1px; animation: blink 1s steps(1) infinite; }
+.name:not(.focus) .caret { display: none; }
+.pill { border: 1px solid var(--line-strong); padding: 3px 9px; color: var(--muted); font-size: 12px; cursor: pointer; white-space: nowrap; }
+.pill.on { border-color: var(--accent); color: var(--text); }
+.chk { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; cursor: pointer; }
+.chk .b { width: 12px; height: 12px; border: 1px solid var(--line-strong); }
+.chk.on .b { background: var(--accent); border-color: var(--accent); }
+.foot .spacer { flex: 1; }
+.btn { border: 1px solid var(--line-strong); padding: 5px 14px; color: var(--text); cursor: pointer; white-space: nowrap; }
+.btn.pri { background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 700; }
+.btn.dis { opacity: .4; }
+.keys { color: var(--faint); font-size: 11px; height: 24px; flex: none; display: flex; align-items: center; padding: 0 16px; gap: 14px; border-top: 1px solid var(--line); white-space: nowrap; overflow: hidden; }
+.keys b { color: var(--muted); font-weight: 400; }
+.ask { position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); width: 420px; background: var(--surface);
+  border: 1px solid var(--warn); padding: 16px; display: none; z-index: 3; }
+.ask.on { display: block; }
+.ask .t { color: var(--text); font-weight: 700; margin-bottom: 6px; }
+.ask .m { color: var(--muted); font-size: 12px; margin-bottom: 14px; line-height: 1.5; }
+.ask .bs { display: flex; gap: 8px; justify-content: flex-end; }
+.ask .btn.sel { border-color: var(--accent); background: var(--surface-hi); }
+.ask .btn.warn.sel { background: var(--warn); color: #000; border-color: var(--warn); }
+.agent { position: absolute; right: 16px; top: 12px; display: none; background: var(--active); color: #000; font-size: 11px; font-weight: 700; padding: 3px 10px; }
+.agent.on { display: block; }
+</style>
+</head>
+<body>
+<header class="ctl" id="ctl">
+  <b style="color:#e68e0d">B-173</b>
+  <button data-s="open">Open (image)</button>
+  <button data-s="multi">Multiple</button>
+  <button data-s="search">Typing: global</button>
+  <button data-s="save">Save</button>
+  <button data-s="overwrite">Overwrite?</button>
+  <button data-s="folder">Folder pick</button>
+  <button data-s="choices">Choices</button>
+  <button data-s="agent">Agent at the wheel</button>
+  <span class="hint">Keys: ↑↓ Enter Backspace Space/Insert Tab Ctrl+H Ctrl+L Ctrl+Enter Esc · typing filters</span>
+</header>
+<div class="note" id="note"></div>
+<div class="stage">
+  <div class="screen">
+    <div class="app dim" id="app">
+      <div class="tabs"><div class="tab">Upload – photo album</div><div class="tab" style="background:none;color:#777">New Tab</div></div>
+      <div class="omni"><span style="color:#777">←  →  ⟳</span><div class="u">photos.example.org/upload</div></div>
+      <div class="page"><h1>Upload photos</h1><div class="drop">Drop files here</div><div class="btn">Choose files…</div></div>
+    </div>
+    <div class="dlg" id="dlg">
+      <div class="agent" id="agentpill">● Claude is using the dialog</div>
+      <div class="head">
+        <span class="title" id="title"></span>
+        <span class="who" id="who"></span>
+        <div class="q" id="q"><span class="g"></span><span class="t" id="qt"></span><span class="caret"></span><span class="ph" id="qph"></span></div>
+      </div>
+      <div class="crumbs" id="crumbs"></div>
+      <div class="body">
+        <div class="places" id="places"></div>
+        <div class="list">
+          <div class="cols"><span style="width:18px"></span><span style="flex:1;padding-left:14px">Name</span><span style="width:72px;text-align:right">Size</span><span style="width:104px;text-align:right">Modified</span></div>
+          <div class="rows" id="rows"></div>
+        </div>
+        <div class="prev" id="prev"></div>
+      </div>
+      <div class="foot" id="foot"></div>
+      <div class="keys" id="keys"></div>
+      <div class="ask" id="ask"></div>
+    </div>
+  </div>
+</div>
+<script>
+// ---------- fake file system ----------
+const D = (n, kids, m = "today 10:34") => ({ n, dir: true, kids, m });
+const F = (n, s, m = "Dec 15 21:53", kind = "") => ({ n, s, m, kind });
+const FS = D("/home/user", [
+  D("projects", [
+    D("padelchamp", [
+      D("assets", [F("logo.svg", "4.1 KiB", "Dec 12 09:10", "img"), F("court.png", "1.2 MiB", "Dec 14 18:22", "img")]),
+      D("test-clips", [F("coach-bandeja.mp4", "9.2 MiB", "Dec 15 22:10", "vid"), F("bandeja.mp4", "18.4 MiB", "Dec 15 22:06", "vid"), F("smash.mp4", "11.0 MiB", "Dec 15 22:01", "vid")]),
+      F("cut.png", "1.1 MiB", "Dec 15 22:06", "img"), F("bg.png", "1.0 MiB", "Dec 15 22:06", "img"),
+      F("inpaint.png", "946.4 KiB", "Dec 15 22:06", "img"), F("coach.png", "930.1 KiB", "Dec 15 22:06", "img"),
+      F("comp.png", "898.1 KiB", "Dec 15 22:06", "img"), F("wan.mp4", "804.2 KiB", "today 12:22", "vid"),
+      F("plate.png", "773.7 KiB", "Dec 15 21:53", "img"), F("sheet.png", "310.6 KiB", "Dec 15 21:53", "img"),
+      F("figure.png", "297.9 KiB", "Dec 15 21:53", "img"), F("README.md", "2.3 KiB", "Dec 14 11:02", "txt"),
+      F("notes.txt", "812 B", "Dec 15 20:14", "txt"), F("report.pdf", "244.0 KiB", "Dec 13 16:40", "pdf"),
+      F(".env", "96 B", "Dec 10 09:00", "txt"), F(".gitignore", "41 B", "Dec 10 09:00", "txt"),
+    ]),
+    D("luneo", [F("README.md", "9.8 KiB", "today 09:12", "txt"), F("Cargo.toml", "1.2 KiB", "Dec 15 23:49", "txt")]),
+    D("guppy", [F("README.md", "6.1 KiB", "Dec 12 19:24", "txt")]),
+  ], "today 10:34"),
+  D("Pictures", [D("Screenshots", [F("screenshot-2026-12-16_12-10-03-chrome.png", "412.0 KiB", "today 12:10", "img")]),
+    F("holiday-01.jpg", "3.4 MiB", "Aug 03 14:12", "img"), F("holiday-02.jpg", "3.1 MiB", "Aug 03 14:15", "img")], "Dec 06 06:08"),
+  D("Downloads", [F("invoice-1123.pdf", "88.2 KiB", "Dec 14 14:30", "pdf"), F("photo-export.zip", "120.4 MiB", "Dec 14 14:22")], "Dec 14 14:30"),
+  D("Documents", [F("letter.odt", "22.0 KiB", "Dec 02 10:00"), F("coaching-plan.pdf", "312.0 KiB", "Dec 11 08:30", "pdf"), F("cv.pdf", "140.0 KiB", "Nov 20 18:00", "pdf")], "Dec 07 09:22"),
+  D("Desktop", [], "Dec 15 21:58"), D("Videos", [F("talk.mkv", "281.6 MiB", "Dec 06 18:19", "vid")], "Dec 06 18:19"),
+  F(".bashrc", "3.1 KiB", "Dec 04 22:00", "txt"),
+]);
+const HOME = "/home/user";
+function node(path) {
+  if (path === HOME) return FS;
+  let cur = FS;
+  for (const p of path.slice(HOME.length + 1).split("/")) { cur = (cur.kids || []).find(k => k.n === p); if (!cur) return null; }
+  return cur;
+}
+function walk(cb, n = FS, path = HOME) { for (const k of n.kids || []) { const p = path + "/" + k.n; cb(k, p); if (k.dir) walk(cb, k, p); } }
+const tilde = p => p.replace(HOME, "~");
+
+// ---------- state ----------
+const S = {
+  mode: "open", app: "Google Chrome", title: "Choose files", folder: HOME + "/projects/padelchamp",
+  sel: 0, q: "", marked: new Set(), hidden: false, filter: 0, focus: "list",
+  name: "Untitled", ext: ".png", nameSel: true, ask: null, askSel: 1, choices: null, agent: false, multiple: true,
+  filters: [], place: "isle-padelchamp", pathMode: false,
+};
+const FILTERS_OPEN = [{ n: "Images", ex: ["img"] }, { n: "Videos", ex: ["vid"] }, { n: "All files", ex: null }];
+const FILTERS_SAVE = [{ n: "PNG image", e: ".png" }, { n: "JPEG image", e: ".jpg" }, { n: "WebP image", e: ".webp" }];
+
+const NOTES = {
+  open: "<b>Open:</b> Chrome asks through the portal (OpenFile, filter “Images”). The dialog is its own surface over the Chrome window, modal and exclusive. It starts in the folder of the window's island (padelchamp); on the left: islands, Home, Recent, bookmarks and drives. What the filter excludes is greyed out. Preview on the right. Enter picks the file, Backspace goes up, Ctrl+H shows hidden files.",
+  multi: "<b>Multiple</b> (multiple=true): Space or Insert marks like in Guppy (orange), so does Ctrl+click. Enter takes all marked files, without marks the file under the cursor. The footer counts them.",
+  search: "<b>Typing</b> filters the folder at once. From 3 characters on, matches from the panel's file search (B-126) follow below, with their path. <b>~</b> or <b>/</b> at the start jumps to a folder (fuzzy), Ctrl+L types a path.",
+  save: "<b>Save</b> (SaveFile, current_name “wan-frame.png”): focus is in the name field with the name selected without its extension; typing replaces it. Switching the type (pills) swaps the extension. Tab moves to the list, where typing filters. Enter on a folder enters it.",
+  overwrite: "<b>Overwrite?</b> The name exists: the dialog asks inline with “Cancel” preselected (Enter alone never overwrites). ←/→ switches, Enter confirms, Esc goes back to the name.",
+  folder: "<b>Folder pick</b> (directory=true): files are greyed out. Enter enters the folder under the cursor, <b>Ctrl+Enter</b> or “Choose this folder” takes the current one.",
+  choices: "<b>Choices:</b> the app sends extra options (here: encoding as a choice, “Open read-only” as a check box). They sit in the footer; the answer goes back with the files.",
+  agent: "<b>Agent at the wheel:</b> an agent with a grant picks a file. The agent pill shows who is acting. Its input goes through the dialog like a person's.",
+};
+
+function setState(s) {
+  Object.assign(S, { sel: 0, q: "", marked: new Set(), hidden: false, filter: 0, focus: "list", ask: null, askSel: 1,
+    choices: null, agent: false, pathMode: false, folder: HOME + "/projects/padelchamp", place: "isle-padelchamp" });
+  S.mode = s;
+  S.multiple = s === "multi" || s === "open" || s === "search";
+  if (s === "open" || s === "multi" || s === "search" || s === "agent") { S.title = "Choose files"; S.app = "Google Chrome"; S.filters = FILTERS_OPEN; }
+  if (s === "multi") { S.marked = new Set(["cut.png", "coach.png", "plate.png"]); S.sel = 4; }
+  if (s === "search") { S.filter = 2; S.q = "coa"; }
+  if (s === "save" || s === "overwrite") { S.title = "Save image as"; S.app = "Google Chrome"; S.filters = FILTERS_SAVE; S.focus = "name"; S.name = "wan-frame"; S.ext = ".png"; S.nameSel = true; }
+  if (s === "overwrite") { S.name = "cut"; S.nameSel = false; S.ask = { file: "cut.png" }; S.askSel = 0; }
+  if (s === "folder") { S.title = "Choose a folder for downloads"; S.app = "Google Chrome"; S.filters = []; S.folder = HOME + "/projects"; S.place = "home"; }
+  if (s === "choices") { S.title = "Open document"; S.app = "LibreOffice (Portal)"; S.filters = [{ n: "Text", ex: ["txt", "pdf"] }, { n: "All files", ex: null }];
+    S.choices = [{ id: "enc", label: "Encoding", opts: ["UTF-8", "Latin-1", "Automatic"], v: 2 }, { id: "ro", label: "Open read-only", bool: true, v: false }]; S.multiple = false; }
+  if (s === "agent") { S.agent = true; S.sel = 1; }
+  document.querySelectorAll("#ctl button").forEach(b => b.classList.toggle("on", b.dataset.s === s));
+  document.getElementById("note").innerHTML = NOTES[s];
+  render();
+}
+
+// ---------- listing ----------
+function allowed(k) {
+  if (k.dir) return true;
+  if (S.mode === "folder") return false;
+  const f = S.filters[S.filter];
+  if (!f || !f.ex || S.mode === "save" || S.mode === "overwrite") return true;
+  return f.ex.includes(k.kind);
+}
+function fuzzy(name, q) {
+  const i = name.toLowerCase().indexOf(q.toLowerCase());
+  if (i < 0) return null;
+  return name.slice(0, i) + "<em>" + name.slice(i, i + q.length) + "</em>" + name.slice(i + q.length);
+}
+function entries() {
+  const n = node(S.folder);
+  let ks = (n.kids || []).filter(k => S.hidden || !k.n.startsWith("."));
+  ks = [...ks.filter(k => k.dir), ...ks.filter(k => !k.dir)];
+  const q = S.focus === "list" && !S.pathMode ? S.q : "";
+  const local = ks.map(k => ({ k, path: S.folder + "/" + k.n, html: q ? fuzzy(k.n, q) : k.n })).filter(e => e.html !== null);
+  let global = [];
+  if (q.length >= 3) {
+    walk((k, p) => { if (!p.startsWith(S.folder + "/") || p.slice(S.folder.length + 1).includes("/")) { const h = fuzzy(k.n, q); if (h && !p.split("/").some(x => x.startsWith("."))) global.push({ k, path: p, html: h, global: true }); } });
+    global = global.slice(0, 6);
+  }
+  return { local, global };
+}
+function flat() { const e = entries(); return [...e.local, ...e.global]; }
+
+// ---------- render ----------
+const ICON = { img: "▨", vid: "▶", txt: "≡", pdf: "▤" };
+function render() {
+  document.getElementById("title").textContent = S.title;
+  document.getElementById("who").textContent = "asks: " + S.app;
+  document.getElementById("agentpill").classList.toggle("on", S.agent);
+  // search field
+  const q = document.getElementById("q");
+  q.classList.toggle("off", S.focus !== "list");
+  q.querySelector(".g").textContent = S.pathMode ? "→" : "⌕";
+  document.getElementById("qt").textContent = S.pathMode ? tilde(S.folder) + "/" + S.q : S.q;
+  document.getElementById("qph").textContent = S.q || S.pathMode ? "" : "typing filters · ~ / jumps · Ctrl+L path";
+  // crumbs
+  const parts = tilde(S.folder).split("/");
+  document.getElementById("crumbs").innerHTML = parts.map((p, i) => `<span class="c ${i === parts.length - 1 ? "last" : ""}">${p}</span>`).join('<span class="sep">/</span>')
+    + `<span class="r">${S.hidden ? "hidden shown · " : ""}${S.marked.size ? S.marked.size +  " marked" : ""}</span>`;
+  // places
+  const pl = [
+    ["blk", "Islands"], ["isle-padelchamp", "padelchamp", HOME + "/projects/padelchamp", "", "isle", "1"], ["isle-luneo", "luneo", HOME + "/projects/luneo", "", "isle", "2"], ["isle-guppy", "guppy", HOME + "/projects/guppy", "", "isle", "3"],
+    ["blk", "Places"], ["home", "Home", HOME, "", ""], ["recent", "Recent", HOME + "/Pictures/Screenshots", "", ""], ["last", "Last in Chrome", HOME + "/Downloads", "", ""],
+    ["blk", "Bookmarks"], ["bm1", "Pictures", HOME + "/Pictures", "", ""], ["bm2", "Documents", HOME + "/Documents", "", ""],
+    ["blk", "Drives"], ["d1", "data", HOME, "", ""], ["d2", "USB stick", HOME, "", ""],
+  ];
+  document.getElementById("places").innerHTML = pl.map(p => p[0] === "blk" ? `<div class="blk">${p[1]}</div>`
+    : `<div class="it ${p[4] || ""} ${S.place === p[0] ? "on" : ""}" data-p="${p[2]}" data-id="${p[0]}"><span class="ic">${p[4] === "isle" ? "●" : "▸"}</span>${p[1]}${p[5] ? `<span class="k">Alt+${p[5]}</span>` : ""}</div>`).join("");
+  // rows
+  const e = entries(), all = [...e.local, ...e.global];
+  if (S.sel >= all.length) S.sel = Math.max(0, all.length - 1);
+  const row = (x, i) => {
+    const k = x.k, off = !allowed(k);
+    return `<div class="row ${k.dir ? "dir" : ""} ${i === S.sel && S.focus === "list" ? "sel" : ""} ${i === S.sel && S.focus !== "list" ? "" : ""} ${S.marked.has(k.n) ? "marked" : ""} ${off ? "off" : ""} ${k.n.startsWith(".") ? "hid" : ""}" data-i="${i}">
+      <span class="mk">${S.marked.has(k.n) ? "●" : ""}</span><span class="ic">${k.dir ? "▸" : (ICON[k.kind] || "·")}</span>
+      <span class="n">${x.html}${k.dir ? "/" : ""}</span>${x.global ? `<span class="where">${tilde(x.path.slice(0, x.path.lastIndexOf("/")))}</span>` : ""}
+      <span class="s">${k.dir ? (k.kids || []).length + " items" : k.s}</span><span class="d">${k.m}</span></div>`;
+  };
+  let html = e.local.map(row).join("");
+  if (!e.local.length) html += `<div class="empty">Nothing in this folder matches “${S.q}”.</div>`;
+  if (e.global.length) html += `<div class="sub">Everywhere <span class="x">· file search</span></div>` + e.global.map((x, j) => row(x, e.local.length + j)).join("");
+  document.getElementById("rows").innerHTML = html;
+  // preview
+  const cur = all[S.sel];
+  document.getElementById("prev").innerHTML = preview(cur);
+  // foot
+  document.getElementById("foot").innerHTML = foot(cur);
+  // keys
+  document.getElementById("keys").innerHTML = keys();
+  // ask
+  const ask = document.getElementById("ask");
+  ask.classList.toggle("on", !!S.ask);
+  if (S.ask) ask.innerHTML = `<div class="t">“${S.ask.file}” already exists</div><div class="m">${tilde(S.folder)}/${S.ask.file} · ${(node(S.folder).kids.find(k => k.n === S.ask.file) || {}).s || ""}<br>Overwriting replaces the file. There is no undo.</div>
+    <div class="bs"><span class="btn ${S.askSel === 0 ? "sel" : ""}">Cancel</span><span class="btn warn ${S.askSel === 1 ? "sel" : ""}">Overwrite</span></div>`;
+}
+function art(kind, n) {
+  const h = [...n].reduce((a, c) => a + c.charCodeAt(0), 0);
+  if (kind === "img") return `<svg class="art" viewBox="0 0 236 170"><defs><linearGradient id="g${h}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="hsl(${h % 360},45%,40%)"/><stop offset="1" stop-color="hsl(${(h * 7) % 360},40%,18%)"/></linearGradient></defs><rect width="236" height="170" fill="url(#g${h})"/><circle cx="${60 + h % 120}" cy="60" r="22" fill="rgba(255,255,255,.25)"/><path d="M0 170 L80 100 L130 140 L170 110 L236 160 L236 170Z" fill="rgba(0,0,0,.35)"/></svg>`;
+  if (kind === "vid") return `<svg class="art" viewBox="0 0 236 170"><rect width="236" height="170" fill="#123"/><rect x="0" y="120" width="236" height="50" fill="#264d2a"/><circle cx="118" cy="85" r="26" fill="rgba(0,0,0,.5)"/><path d="M110 72 L132 85 L110 98Z" fill="#ddd"/></svg>`;
+  if (kind === "pdf") return `<svg class="art" viewBox="0 0 236 170"><rect x="58" y="6" width="120" height="158" fill="#e8e4da"/>${[0, 1, 2, 3, 4, 5, 6, 7, 8].map(i => `<rect x="70" y="${26 + i * 14}" width="${60 + (i * 37 % 36)}" height="5" fill="#999"/>`).join("")}</svg>`;
+  return "";
+}
+function preview(x) {
+  if (!x) return `<div class="meta">Empty</div>`;
+  const k = x.k;
+  if (k.dir) {
+    const ks = (k.kids || []).filter(c => !c.n.startsWith("."));
+    return `<div class="txt">${ks.slice(0, 12).map(c => (c.dir ? "▸ " : "  ") + c.n + (c.dir ? "/" : "")).join("\n") || "(empty)"}</div><div class="nm">${k.n}/</div><div class="meta"><b>Content</b>${ks.length} items<br><b>Modified</b>${k.m}</div>`;
+  }
+  let top;
+  if (k.kind === "txt") top = `<div class="txt">${k.n === "README.md" ? "# padelchamp\n\nCoach clips from match scenes:\nBlender render, inpainting,\nvideo cut.\n\n## Steps\n1. Pick a scene\n2. render.py on Spark\n3. coach_frame.sh" : k.n === ".env" ? "SPARK_URL=…\nTOKEN=••••••" : "Bandeja: turn the shoulder earlier\nSmash: keep your distance\n…"}</div>`;
+  else if (art(k.kind, k.n)) top = `<div class="img">${art(k.kind, k.n)}</div>`;
+  else top = `<div class="img" style="font-size:40px">·</div>`;
+  const extra = { img: "<b>Pixels</b>1920 × 1080", vid: "<b>Length</b>0:08 · 1080p", pdf: "<b>Pages</b>4", txt: "<b>Lines</b>12" }[k.kind] || "";
+  return `${top}<div class="nm">${k.n}</div><div class="meta"><b>Size</b>${k.s}<br><b>Modified</b>${k.m}<br>${extra}<br><b>Folder</b>${tilde(x.path.slice(0, x.path.lastIndexOf("/")))}</div>`;
+}
+function foot(cur) {
+  const pills = (S.filters || []).map((f, i) => `<span class="pill ${i === S.filter ? "on" : ""}" data-f="${i}">${f.n}${f.e ? " (" + f.e + ")" : ""}</span>`).join("");
+  if (S.mode === "save" || S.mode === "overwrite") {
+    const base = S.nameSel ? `<span class="base selx">${S.name}</span>` : `<span class="base">${S.name}</span>`;
+    return `<div class="line"><span class="lab">Name</span><div class="name ${S.focus === "name" ? "focus" : ""}" id="namebox">${base}<span class="ext">${S.ext}</span><span class="caret"></span></div></div>
+      <div class="line"><span class="lab">Type</span>${pills}<span class="spacer"></span><span class="btn">Cancel</span><span class="btn pri">Save</span></div>`;
+  }
+  if (S.mode === "folder") {
+    return `<div class="line"><span class="lab">Folder</span><span style="color:var(--text)">${tilde(S.folder)}</span><span class="spacer"></span><span class="btn">Cancel</span><span class="btn pri">Choose this folder</span></div>`;
+  }
+  const n = S.marked.size;
+  const what = n ? `${n} files marked` : cur && !cur.k.dir ? cur.k.n : "–";
+  let ch = "";
+  if (S.choices) ch = `<div class="line"><span class="lab">Options</span>${S.choices.map(c => c.bool ? `<span class="chk ${c.v ? "on" : ""}" data-c="${c.id}"><span class="b"></span>${c.label}</span>`
+    : `<span style="color:var(--faint);font-size:12px">${c.label}</span>${c.opts.map((o, i) => `<span class="pill ${i === c.v ? "on" : ""}" data-c="${c.id}" data-o="${i}">${o}</span>`).join("")}`).join('<span style="width:16px"></span>')}</div>`;
+  return `${ch}<div class="line"><span class="lab">Type</span>${pills}<span class="spacer"></span><span style="color:var(--muted);font-size:12px">${what}</span><span class="btn">Cancel</span><span class="btn pri ${!n && (!cur || cur.k.dir) ? "dis" : ""}">${n ? "Open (" + n + ")" : "Open"}</span></div>`;
+}
+function keys() {
+  const k = (a, b) => `<span><b>${a}</b> ${b}</span>`;
+  if (S.ask) return [k("←→", "choose"), k("Enter", "confirm"), k("Esc", "back")].join("");
+  if (S.focus === "name") return [k("type", "name"), k("Tab", "list"), k("Ctrl+←→", "type"), k("Enter", "save"), k("Esc", "cancel")].join("");
+  const base = [k("↑↓", "move"), k("Enter", S.mode === "folder" ? "enter" : "open"), k("Backspace", "up")];
+  if (S.multiple) base.push(k("Space/Ins", "mark"));
+  if (S.mode === "folder") base.push(k("Ctrl+Enter", "this folder"));
+  if (S.mode === "save" || S.mode === "overwrite") base.push(k("Tab", "Name"));
+  base.push(k("~ /", "jump"), k("Ctrl+H", "hidden"), k("Ctrl+L", "path"), k("Alt+1–9", "island"), k("Esc", "cancel"));
+  return base.join("");
+}
+
+// ---------- actions ----------
+function go(path, place) { S.folder = path; S.sel = 0; S.q = ""; S.pathMode = false; if (place) S.place = place; render(); }
+function enter() {
+  const all = flat(), x = all[S.sel];
+  if (!x) return;
+  if (x.k.dir) return go(x.path, null);
+  if (!allowed(x.k)) return;
+  if (S.mode === "save" || S.mode === "overwrite") { const b = x.k.n.replace(/\.[^.]+$/, ""); S.name = b; S.nameSel = false; S.focus = "name"; return render(); }
+  flash(S.marked.size ? [...S.marked].join(", ") : x.k.n);
+}
+function flash(what) { const n = document.getElementById("note"); n.innerHTML = `<b>→ Chrome gets:</b> ${what} <span style="color:#777">(mockup: the dialog would close here)</span>`; }
+function save() {
+  const f = S.name + S.ext, exists = (node(S.folder).kids || []).some(k => k.n === f);
+  if (exists) { S.ask = { file: f }; S.askSel = 0; return render(); }
+  flash(tilde(S.folder) + "/" + f);
+}
+
+document.addEventListener("keydown", ev => {
+  const key = ev.key;
+  if (ev.target.tagName === "BUTTON" && key === "Enter") return;
+  if (S.ask) {
+    if (key === "ArrowLeft" || key === "ArrowRight" || key === "Tab") S.askSel ^= 1;
+    else if (key === "Enter") { if (S.askSel === 1) { flash(tilde(S.folder) + "/" + S.ask.file + " (overwritten)"); } S.ask = null; S.focus = "name"; }
+    else if (key === "Escape") { S.ask = null; S.focus = "name"; }
+    else return;
+    ev.preventDefault(); return render();
+  }
+  if (S.focus === "name") {
+    if (key === "Tab") { S.focus = "list"; }
+    else if (key === "Enter") { save(); }
+    else if (key === "Backspace") { S.name = S.nameSel ? "" : S.name.slice(0, -1); S.nameSel = false; }
+    else if (ev.ctrlKey && (key === "ArrowLeft" || key === "ArrowRight")) { S.filter = (S.filter + (key === "ArrowRight" ? 1 : S.filters.length - 1)) % S.filters.length; S.ext = S.filters[S.filter].e; }
+    else if (key === "Escape") { flash("cancelled (response 1)"); }
+    else if (key.length === 1 && !ev.ctrlKey) { S.name = S.nameSel ? key : S.name + key; S.nameSel = false; }
+    else return;
+    ev.preventDefault(); return render();
+  }
+  const all = flat();
+  if (key === "ArrowDown") S.sel = Math.min(all.length - 1, S.sel + 1);
+  else if (key === "ArrowUp") S.sel = Math.max(0, S.sel - 1);
+  else if (key === "Enter" && ev.ctrlKey && S.mode === "folder") { flash(tilde(S.folder)); }
+  else if (key === "Enter") enter();
+  else if (key === "Backspace") { if (S.q) S.q = S.q.slice(0, -1); else if (S.folder !== HOME && !S.pathMode) { const up = S.folder.slice(0, S.folder.lastIndexOf("/")); const from = S.folder.split("/").pop(); go(up); S.sel = Math.max(0, flat().findIndex(x => x.k.n === from)); } }
+  else if ((key === " " && !S.q) || key === "Insert") { const x = all[S.sel]; if (x && S.multiple && !x.k.dir && allowed(x.k)) { S.marked.has(x.k.n) ? S.marked.delete(x.k.n) : S.marked.add(x.k.n); S.sel = Math.min(all.length - 1, S.sel + 1); } }
+  else if (ev.ctrlKey && key.toLowerCase() === "h") S.hidden = !S.hidden;
+  else if (ev.ctrlKey && key.toLowerCase() === "l") { S.pathMode = !S.pathMode; S.q = ""; }
+  else if (ev.altKey && /^[1-3]$/.test(key)) { const ids = ["padelchamp", "luneo", "guppy"]; go(HOME + "/projects/" + ids[+key - 1], "isle-" + ids[+key - 1]); }
+  else if (key === "Tab" && (S.mode === "save" || S.mode === "overwrite")) S.focus = "name";
+  else if (key === "Escape") { if (S.q) S.q = ""; else flash("cancelled (response 1)"); }
+  else if (key.length === 1 && !ev.ctrlKey && !ev.altKey) {
+    if ((key === "~" || key === "/") && !S.q) { S.pathMode = true; if (key === "~") S.folder = HOME; }
+    else S.q += key;
+    if (S.pathMode) { const m = (node(S.folder).kids || []).find(k => k.dir && k.n.toLowerCase().startsWith(S.q.toLowerCase())); if (m && S.q && key === "/") {} }
+    S.sel = 0;
+  }
+  else return;
+  ev.preventDefault(); render();
+});
+// path mode: Enter on a folder match goes there (handled by enter()); show only folders
+const _entries = entries;
+entries = function () { const e = _entries(); if (S.pathMode) { e.local = e.local.filter(x => x.k.dir); e.global = []; } return e; };
+
+document.getElementById("ctl").addEventListener("click", ev => { const b = ev.target.closest("button"); if (b) { b.blur(); setState(b.dataset.s); } });
+document.getElementById("places").addEventListener("click", ev => { const it = ev.target.closest(".it"); if (it) go(it.dataset.p, it.dataset.id); });
+document.getElementById("rows").addEventListener("click", ev => {
+  const r = ev.target.closest(".row"); if (!r) return;
+  const i = +r.dataset.i, x = flat()[i]; S.focus = "list";
+  if (ev.ctrlKey && x && S.multiple && !x.k.dir) { S.marked.has(x.k.n) ? S.marked.delete(x.k.n) : S.marked.add(x.k.n); }
+  S.sel = i; render();
+});
+document.getElementById("rows").addEventListener("dblclick", () => enter());
+document.getElementById("foot").addEventListener("click", ev => {
+  const p = ev.target.closest("[data-f]"); if (p) { S.filter = +p.dataset.f; if (S.filters[S.filter].e) S.ext = S.filters[S.filter].e; S.sel = 0; return render(); }
+  const c = ev.target.closest("[data-c]"); if (c && S.choices) { const ch = S.choices.find(x => x.id === c.dataset.c); if (ch.bool) ch.v = !ch.v; else ch.v = +c.dataset.o; return render(); }
+  if (ev.target.closest("#namebox")) { S.focus = "name"; return render(); }
+  const b = ev.target.closest(".btn"); if (!b) return;
+  if (b.textContent.startsWith("Cancel")) flash("cancelled (response 1)");
+  else if (S.mode === "save" || S.mode === "overwrite") save();
+  else if (S.mode === "folder") flash(tilde(S.folder));
+  else enter();
+});
+setState("open");
+</script>
+</body>
+</html>
