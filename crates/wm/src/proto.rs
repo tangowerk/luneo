@@ -217,6 +217,8 @@ pub const FLAG_FLOATING: u32 = 1;
 pub const FLAG_FULLSCREEN: u32 = 2;
 pub const FLAG_MAXIMIZED: u32 = 4;
 pub const FLAG_MINIMIZED: u32 = 8;
+/// The window's content type says "game" (wp-content-type, W10b).
+pub const FLAG_GAME: u32 = 16;
 
 fn window_flags(w: &crate::world::Win) -> u32 {
     let mut f = 0;
@@ -225,6 +227,7 @@ fn window_flags(w: &crate::world::Win) -> u32 {
         (w.fullscreen, FLAG_FULLSCREEN),
         (w.maximized, FLAG_MAXIMIZED),
         (w.minimized, FLAG_MINIMIZED),
+        (w.game, FLAG_GAME),
     ] {
         if on {
             f |= bit;

@@ -201,6 +201,9 @@ pub struct Wm {
     pub activation: smithay::wayland::xdg_activation::XdgActivationState,
     /// xdg-foreign exports: which window a portal's parent_window names (B-173, foreign.rs).
     pub foreign: crate::foreign::Foreign,
+    /// Protocols games use (W10b, games.rs).
+    #[allow(dead_code)] // owns the globals
+    pub games: crate::games::Games,
     /// The last time a person moved the keyboard to another client, and to which (activation.rs).
     pub user_focus: Option<(Serial, Option<smithay::reexports::wayland_server::backend::ClientId>)>,
     /// Keys of pressed bindings flagged release: (keycode, client, binding id, input device id);
@@ -318,6 +321,7 @@ impl Wm {
             look: Default::default(),
             activation: smithay::wayland::xdg_activation::XdgActivationState::new::<Wm>(&dh),
             foreign: crate::foreign::Foreign::new(&dh),
+            games: crate::games::Games::new(&dh),
             user_focus: None,
             quiet_focus: false,
             minimize_seq: 0,
@@ -470,6 +474,10 @@ impl CompositorHandler for Wm {
             crate::lock::committed(self);
         }
         self.toplevel_commit(surface);
+        crate::games::surface_committed(self, surface);
+        if *surface == root {
+            crate::games::committed(self, &root);
+        }
         crate::grab::commit(self, surface);
         self.layer_commit(surface);
         self.popups.commit(surface);
@@ -851,6 +859,7 @@ impl Wm {
             placed_at: None,
             dimmed: false,
             modal: false,
+            game: false,
         });
         self.space.map_element(window, (-100_000, -100_000), false);
     }

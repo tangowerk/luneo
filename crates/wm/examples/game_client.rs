@@ -3,8 +3,11 @@
 //! gets, one event per line on stdout.
 //!
 //!   cargo build --release -p luneo-wm --example game_client
-//!   game_client lock|confine|none [inhibit] [sub] [on-sub] [oneshot] [size=WxH]
+//!   game_client lock|confine|none [inhibit] [sub] [on-sub] [oneshot] [size=WxH] [game] [warp=X,Y]
 //!
+//! `game`: wp-content-type "game" on the window (W10b). `warp=X,Y`: at the pointer's first enter,
+//! wp-pointer-warp to (X, Y) in the window (prints "warp X Y"; the motion that follows shows
+//! whether it moved).
 //! `sub`: a green 200x200 subsurface at (220, 100) over the window (games, video players);
 //! `on-sub`: the constraint goes on that subsurface; `oneshot`: a oneshot constraint (else
 //! persistent).
@@ -29,6 +32,11 @@ use wayland_protocols::wp::relative_pointer::zv1::client::{
     zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
     zwp_relative_pointer_v1::{self, ZwpRelativePointerV1},
 };
+use wayland_protocols::wp::content_type::v1::client::{
+    wp_content_type_manager_v1::WpContentTypeManagerV1,
+    wp_content_type_v1::{self, WpContentTypeV1},
+};
+use wayland_protocols::wp::pointer_warp::v1::client::wp_pointer_warp_v1::WpPointerWarpV1;
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
 /// The window size: `size=WxH` on the command line, else 640x400.
@@ -54,6 +62,10 @@ struct S {
     inhibit: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
     pointer: Option<wl_pointer::WlPointer>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
+    content: Option<WpContentTypeManagerV1>,
+    warp: Option<WpPointerWarpV1>,
+    /// warp=X,Y and the window's surface, until the first enter used it.
+    warp_to: Option<((f64, f64), wl_surface::WlSurface)>,
     rel_sum: (f64, f64),
     closed: bool,
 }
@@ -77,6 +89,8 @@ impl Dispatch<wl_registry::WlRegistry, ()> for S {
                 "zwp_pointer_constraints_v1" => s.constraints = Some(r.bind(name, 1, qh, ())),
                 "zwp_relative_pointer_manager_v1" => s.relative = Some(r.bind(name, 1, qh, ())),
                 "zwp_keyboard_shortcuts_inhibit_manager_v1" => s.inhibit = Some(r.bind(name, 1, qh, ())),
+                "wp_content_type_manager_v1" => s.content = Some(r.bind(name, 1, qh, ())),
+                "wp_pointer_warp_v1" => s.warp = Some(r.bind(name, 1, qh, ())),
                 _ => {}
             }
         }
@@ -97,11 +111,15 @@ impl Dispatch<wl_seat::WlSeat, ()> for S {
 }
 
 impl Dispatch<wl_pointer::WlPointer, ()> for S {
-    fn event(s: &mut S, _: &wl_pointer::WlPointer, e: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<S>) {
+    fn event(s: &mut S, p: &wl_pointer::WlPointer, e: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<S>) {
         match e {
-            wl_pointer::Event::Enter { surface_x, surface_y, surface, .. } => {
+            wl_pointer::Event::Enter { serial, surface_x, surface_y, surface, .. } => {
                 let which = if s.sub.as_ref() == Some(&surface) { " sub" } else { "" };
-                say(format!("enter{which} {surface_x:.0} {surface_y:.0}"))
+                say(format!("enter{which} {surface_x:.0} {surface_y:.0}"));
+                if let (Some(((x, y), target)), Some(w)) = (s.warp_to.take(), &s.warp) {
+                    w.warp_pointer(&target, p, x, y, serial);
+                    say(format!("warp {x:.0} {y:.0}"));
+                }
             }
             wl_pointer::Event::Leave { .. } => say("leave".into()),
             wl_pointer::Event::Motion { surface_x, surface_y, .. } => say(format!("motion {surface_x:.0} {surface_y:.0}")),
@@ -224,6 +242,9 @@ delegate_noop!(S: ignore wl_buffer::WlBuffer);
 delegate_noop!(S: ZwpPointerConstraintsV1);
 delegate_noop!(S: ZwpRelativePointerManagerV1);
 delegate_noop!(S: ZwpKeyboardShortcutsInhibitManagerV1);
+delegate_noop!(S: WpContentTypeManagerV1);
+delegate_noop!(S: WpContentTypeV1);
+delegate_noop!(S: WpPointerWarpV1);
 
 /// A solid frame in one colour (BGRA bytes; easy to spot in a screenshot).
 fn buffer(s: &S, qh: &QueueHandle<S>, w: i32, h: i32, bgra: [u8; 4]) -> wl_buffer::WlBuffer {
@@ -256,10 +277,12 @@ fn main() {
     queue.roundtrip(&mut s).expect("roundtrip");
     queue.roundtrip(&mut s).expect("roundtrip");
     say(format!(
-        "globals constraints={} relative={} inhibit={}",
+        "globals constraints={} relative={} inhibit={} content_type={} warp={}",
         s.constraints.is_some(),
         s.relative.is_some(),
-        s.inhibit.is_some()
+        s.inhibit.is_some(),
+        s.content.is_some(),
+        s.warp.is_some()
     ));
     let surface = s.compositor.as_ref().expect("wl_compositor").create_surface(&qh, ());
     let xdg = s.wm_base.as_ref().expect("xdg_wm_base").get_xdg_surface(&surface, &qh, surface.clone());
@@ -273,6 +296,16 @@ fn main() {
         ss.set_desync();
         s.sub = Some(sub);
     }
+    if std::env::args().any(|a| a == "game") {
+        let c = s.content.as_ref().expect("wp_content_type_manager_v1").get_surface_content_type(&surface, &qh, ());
+        c.set_content_type(wp_content_type_v1::Type::Game);
+    }
+    s.warp_to = std::env::args()
+        .find_map(|a| {
+            let (x, y) = a.strip_prefix("warp=")?.split_once(',')?;
+            Some((x.parse().ok()?, y.parse().ok()?))
+        })
+        .map(|p| (p, surface.clone()));
     surface.commit();
     let pointer = s.pointer.clone().expect("a pointer");
     if let Some(r) = &s.relative {

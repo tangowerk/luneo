@@ -732,15 +732,21 @@ fn tick_soon(wm: &mut Wm) {
     let r = wm.handle.insert_source(Timer::from_duration(FRAME), |_, _, wm| {
         wm.vouts.tick = false;
         let now = wm.start.elapsed();
+        let mut released = crate::games::Released::new(FRAME);
         for v in &wm.vouts.outs {
             let o = &v.output;
             for w in &v.windows {
                 w.send_frame(o, now, None, |_, _| Some(o.clone()));
+                if let Some(s) = smithay::wayland::seat::WaylandFocus::wl_surface(w) {
+                    released.tree(&s, now, true);
+                }
             }
             for l in layer_map_for_output(o).layers() {
                 l.send_frame(o, now, None, |_, _| Some(o.clone()));
+                released.tree(l.wl_surface(), now, true);
             }
         }
+        released.flush(wm);
         // Captures waiting for a change of a virtual output get it now.
         crate::capture::rendered(wm);
         TimeoutAction::Drop

@@ -10,6 +10,7 @@ mod camera;
 mod ctm;
 mod edid;
 mod foreign;
+mod games;
 mod idle;
 mod lock;
 mod look;

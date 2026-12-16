@@ -54,7 +54,7 @@ pub fn root(s: &WlSurface) -> WlSurface {
 
 /// The surface belongs to the window (or layer surface) with the keyboard, and nothing of
 /// luneo-wm's (lock, map) is in front.
-fn focused(wm: &Wm, s: &WlSurface) -> bool {
+pub fn focused(wm: &Wm, s: &WlSurface) -> bool {
     !wm.lock.locked
         && wm.map.is_none()
         && wm.constraints.keyboard.as_ref().is_some_and(|f| *f == root(s))
@@ -87,7 +87,7 @@ fn constraint_surface(pointer: &PointerHandle<Wm>, focus: &WlSurface) -> Option<
 /// Where a surface's (0, 0) lies in global coordinates: its window's place minus the geometry
 /// offset, plus the positions of the subsurfaces on the way down. None: not in a mapped window
 /// (a window unmapped under a locked pointer frees it).
-fn origin(wm: &Wm, s: &WlSurface) -> Option<Point<f64, Logical>> {
+pub fn origin(wm: &Wm, s: &WlSurface) -> Option<Point<f64, Logical>> {
     let w = wm.window_for_surface(s)?;
     let mut o = (wm.space.element_location(&w)? - w.geometry().loc).to_f64();
     let mut cur = s.clone();

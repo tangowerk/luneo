@@ -307,12 +307,20 @@ pub fn under(wm: &Wm, pos: Point<f64, Logical>, above: bool) -> Option<(WlSurfac
 }
 
 /// Frame callbacks for the surfaces in view.
-pub fn send_frames(wm: &Wm, output: &Output, now: std::time::Duration, view: Rectangle<i32, Logical>, all: bool) {
+pub fn send_frames(
+    wm: &Wm,
+    output: &Output,
+    now: std::time::Duration,
+    view: Rectangle<i32, Logical>,
+    all: bool,
+    released: &mut crate::games::Released,
+) {
     let throttle = Some(std::time::Duration::from_millis(995));
     for s in &wm.world.surfs {
         let seen = s.tile > 0 || all || rect(wm, s).is_some_and(|r| r.overlaps(view));
         if s.surface.is_alive() {
             send_frames_surface_tree(&s.surface, output, now, throttle, |_, _| seen.then(|| output.clone()));
+            released.tree(&s.surface, now, seen);
         }
     }
 }

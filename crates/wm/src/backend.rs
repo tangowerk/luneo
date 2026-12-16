@@ -544,18 +544,25 @@ fn send_frames(wm: &mut Wm) {
     let all = wm.map.is_some() || wm.camera.view.zoom < 1.0;
     // Under a fullscreen window nothing else is seen.
     let fs = wm.fullscreen_shown().map(|w| w.window.clone());
+    let mut released = crate::games::Released::for_output(&output);
     for window in wm.space.elements() {
         let seen = match &fs {
             Some(f) => f == window,
             None => all || wm.space.element_bbox(window).is_some_and(|b| b.overlaps(view)),
         };
         window.send_frame(&output, now, throttle, |_, _| seen.then(|| output.clone()));
+        if let Some(s) = smithay::wayland::seat::WaylandFocus::wl_surface(window) {
+            released.tree(&s, now, seen);
+        }
     }
-    crate::worldsurf::send_frames(wm, &output, now, view, all);
+    crate::worldsurf::send_frames(wm, &output, now, view, all, &mut released);
     let map = layer_map_for_output(&output);
     for layer in map.layers() {
         layer.send_frame(&output, now, throttle, |_, _| Some(output.clone()));
+        released.tree(layer.wl_surface(), now, true);
     }
+    drop(map);
+    released.flush(wm);
 }
 
 /// Shows the cursor a client asked for on the host window (W1: named cursors only).

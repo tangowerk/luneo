@@ -585,7 +585,8 @@
 
     <event name="window_flags" since="7">
       <description summary="a window's states as bits, sent after its window event (A-10)">
-        flags: 1 floating, 2 fullscreen, 4 maximized, 8 minimized; later versions may add bits.
+        flags: 1 floating, 2 fullscreen, 4 maximized, 8 minimized, 16 its content type says game
+        (wp-content-type, W10b); later versions may add bits.
         Comes with every window event to v7 clients (window_state and window_urgent still come
         too).
       </description>

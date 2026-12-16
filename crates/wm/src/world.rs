@@ -55,6 +55,8 @@ pub struct Win {
     pub dimmed: bool,
     /// A modal dialog (xdg-dialog-v1).
     pub modal: bool,
+    /// Its content type says "game" (wp-content-type, W10b).
+    pub game: bool,
 }
 
 impl Win {

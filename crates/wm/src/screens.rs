@@ -694,6 +694,7 @@ pub fn send_frames(wm: &mut Wm, output: &Output) {
     let view = wm.space.output_geometry(output).unwrap_or_default();
     let all = active && (wm.map.is_some() || wm.camera.view.zoom < 1.0);
     let fs = if active { wm.fullscreen_shown().map(|w| w.window.clone()) } else { None };
+    let mut released = crate::games::Released::for_output(output);
     let others: Vec<smithay::utils::Rectangle<i32, smithay::utils::Logical>> =
         wm.screens.iter().filter(|s| &s.output != output).filter_map(|s| wm.space.output_geometry(&s.output)).collect();
     for window in wm.space.elements() {
@@ -714,20 +715,26 @@ pub fn send_frames(wm: &mut Wm, output: &Output) {
             continue;
         }
         window.send_frame(output, now, throttle, |_, _| seen.then(|| output.clone()));
+        if let Some(s) = smithay::wayland::seat::WaylandFocus::wl_surface(window) {
+            released.tree(&s, now, seen);
+        }
     }
     if fs.is_none() {
-        crate::worldsurf::send_frames(wm, output, now, view, all);
+        crate::worldsurf::send_frames(wm, output, now, view, all, &mut released);
     }
     let map = layer_map_for_output(output);
     for layer in map.layers() {
         layer.send_frame(output, now, throttle, |_, _| Some(output.clone()));
+        released.tree(layer.wl_surface(), now, true);
     }
     drop(map);
     if active {
         if let CursorImageStatus::Surface(s) = &wm.cursor {
             send_frames_surface_tree(s, output, now, throttle, |_, _| Some(output.clone()));
+            released.tree(s, now, true);
         }
     }
+    released.flush(wm);
 }
 
 /// How strongly an output claims the frame callbacks of a window several outputs show; the

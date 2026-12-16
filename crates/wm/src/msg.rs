@@ -117,7 +117,7 @@ struct Window {
     floating: bool,
     fullscreen: bool,
     urgent: bool,
-    /// window_flags (v7): 1 floating, 2 fullscreen, 4 maximized, 8 minimized.
+    /// window_flags (v7): 1 floating, 2 fullscreen, 4 maximized, 8 minimized, 16 game.
     flags: u32,
     /// window_handle (v16): what apps pass to the portals as its parent_window.
     handles: Vec<String>,

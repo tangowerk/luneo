@@ -493,10 +493,13 @@ pub fn elements(wm: &mut Wm, renderer: &mut GlesRenderer, output: &Output) -> Ve
 }
 
 /// Frame callbacks for an output's lock surface (after its frame reached the screen).
-pub fn send_frames(wm: &Wm, output: &Output) {
-    let Some(s) = wm.lock.surface_for(output) else { return };
+pub fn send_frames(wm: &mut Wm, output: &Output) {
+    let Some(s) = wm.lock.surface_for(output).cloned() else { return };
     let now = wm.start.elapsed();
-    smithay::desktop::utils::send_frames_surface_tree(s, output, now, None, |_, _| Some(output.clone()));
+    smithay::desktop::utils::send_frames_surface_tree(&s, output, now, None, |_, _| Some(output.clone()));
+    let mut released = crate::games::Released::for_output(output);
+    released.tree(&s, now, true);
+    released.flush(wm);
 }
 
 /// An output's size changed (mode, scale): its lock surface gets the new size.
