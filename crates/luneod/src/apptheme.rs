@@ -23,6 +23,8 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value as Json, json};
 
 use crate::app::App;
+
+mod gtkini;
 use crate::theme::{Theme, ThemeName};
 
 /// Largest template read.
@@ -755,6 +757,9 @@ pub fn sync(app: &mut App) {
     }
     gtk(app, &pal);
     gtk_css(app);
+    let (w, e) = gtkini::sync(&config_home(), pal.get("mode").is_none_or(|m| m == "dark"));
+    app.core.apptheme.written.extend(w);
+    app.core.apptheme.errors.extend(e);
     let ps = if ps.is_empty() { procs() } else { ps };
     browser(app, &pal, &ps);
     app.core.apptheme.ms = t0.elapsed().as_secs_f64() * 1000.0;

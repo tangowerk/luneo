@@ -22,6 +22,8 @@ const APPTHEME_DIR: &str = "/luneo/theme/";
 const INCLUDE_COMMENT: &str = "# luneo's colours (luneo uninstall removes this line)";
 /// The same above the `@import` in gtk-{3,4}.0/gtk.css (luneod's `apptheme::GTK_CSS_COMMENT`).
 const CSS_INCLUDE_COMMENT: &str = "/* luneo's colours (luneo uninstall removes this line) */";
+/// The line above each key luneod sets in gtk-{3,4}.0/settings.ini (apptheme/gtkini.rs `MARKER`).
+const INI_MARKER: &str = "# luneo's colours (luneo uninstall removes this line)";
 /// Marker of luneo's shader copy (focusfx::MARKER).
 const SHADER_MARKER: &str = "// luneo: generated, do not edit";
 /// GTK keys luneo sets on a theme switch (apptheme.rs); their values before the first one are
@@ -110,6 +112,21 @@ fn write_with_backup(path: &Path, text: &str, ts: &str) -> Result<(), String> {
     std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
     std::fs::set_permissions(&tmp, perm).map_err(|e| format!("{}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, &real).map_err(|e| format!("{}: {e}", real.display()))
+}
+
+/// `text` without the lines below `INI_MARKER` (and the markers).
+fn drop_marked(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut skip = false;
+    for line in text.split_inclusive('\n') {
+        if line.trim() == INI_MARKER {
+            skip = true;
+        } else if std::mem::take(&mut skip) {
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
 }
 
 /// `text` without luneo's theme include: whole include lines (`include …`, `include=…`,
@@ -230,6 +247,21 @@ fn plan() -> (Vec<Step>, Vec<String>) {
             what: format!("{}: remove luneo's theme include", file.display()),
             run: Box::new(move || write_with_backup(&file, &text, &ts)),
         });
+    }
+    // GTK settings.ini (theme for X11 GTK apps): the file from before luneo, else without
+    // luneo's marked keys.
+    for name in ["gtk-3.0/settings.ini", "gtk-4.0/settings.ini"] {
+        let file = cfg.join(name);
+        let Ok(cur) = std::fs::read_to_string(&file) else { continue };
+        if !cur.lines().any(|l| l.trim() == INI_MARKER) {
+            continue;
+        }
+        let (what, text) = match oldest_backup(&file).and_then(|b| std::fs::read_to_string(&b).ok().map(|t| (b, t))) {
+            Some((b, t)) => (format!("{}: back to {}", file.display(), b.display()), t),
+            None => (format!("{}: remove luneo's GTK theme keys", file.display()), drop_marked(&cur)),
+        };
+        let ts = ts.clone();
+        steps.push(Step { what, run: Box::new(move || write_with_backup(&file, &text, &ts)) });
     }
     for name in ["btop/themes/current.theme", "nvim/lua/plugins/theme.lua", "hypr/luneo/theme.lua"] {
         let file = cfg.join(name);
@@ -434,6 +466,12 @@ fn back_line(repo: Option<&Path>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drop_marked_removes_luneos_ini_keys() {
+        let t = format!("[Settings]\ngtk-icon-theme-name=Papirus\n{INI_MARKER}\ngtk-theme-name=Adwaita-dark\n{INI_MARKER}\nx=1\n");
+        assert_eq!(drop_marked(&t), "[Settings]\ngtk-icon-theme-name=Papirus\n");
+    }
 
     #[test]
     fn back_line_names_the_script_only_in_a_checkout() {
