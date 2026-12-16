@@ -29,7 +29,6 @@ use crate::{actions, apps, calc, spawn, ui};
 
 mod dirs;
 pub use dirs::{DirFor, open_folders};
-pub(crate) use dirs::{loaded as dirs_loaded, picked as dir_picked, rows as dir_rows};
 
 pub const ROW_H: f32 = 40.0;
 /// Icon column of the list.
@@ -201,7 +200,7 @@ pub enum Mode {
     Music,
     /// WhatsApp chats (B-116, crate::chats): list left, the chat right.
     Chats,
-    /// A folder for an island or a window (B-159, palette/dirs.rs): islands, recent folders,
+    /// A folder for a workspace or a window (B-159, palette/dirs.rs): workspaces, recent folders,
     /// repositories, a typed path.
     Folder,
 }
@@ -405,7 +404,7 @@ pub struct Palette {
     ai_text: std::cell::RefCell<Vec<(String, Option<(usize, usize)>)>>,
     /// Ctrl+A: the whole query is selected (typing replaces it, Backspace clears it).
     all: bool,
-    /// Folder mode: what is being placed ("Folder of island luneo", "Move kitty to …").
+    /// Folder mode: what is being placed ("Folder of workspace luneo", "Move kitty to …").
     dir_hint: String,
 }
 
@@ -526,32 +525,32 @@ pub fn app_list(app: &App) -> Vec<apps::Entry> {
 /// Open windows: the focused one first, then by age.
 fn windows(app: &App) -> Vec<Entry> {
     let st = &app.core.wm;
-    let cur = st.islands.iter().find(|i| i.id == st.focus.1).map(|i| i.name.clone());
+    let cur = Some(st.focus.1).filter(|f| *f != 0).map(|f| f.to_string());
     st.windows
         .iter()
         .filter(|w| !w.app_id.is_empty() || !w.title.is_empty())
         .enumerate()
         .map(|(n, w)| {
-            let island = st.islands.iter().find(|i| i.id == w.island).map(|i| crate::islandir::label(&i.name)).unwrap_or_default();
+            let place = st.workspaces.iter().find(|i| i.id == w.workspace).map(|i| crate::wsdir::label(&i.name)).unwrap_or_default();
             let title = if w.title.is_empty() { w.app_id.clone() } else { w.title.clone() };
             let addr = format!("0x{:x}", w.id);
             let ident = app.ui.ov.ident(&addr).map(str::to_string);
-            let island = if w.minimized { format!("{island} · minimized") } else { island };
+            let place = if w.minimized { format!("{place} · minimized") } else { place };
             let detail = match &ident {
-                Some(i) => format!("{} · {island} · {i}", w.app_id),
-                None => format!("{} · {island}", w.app_id),
+                Some(i) => format!("{} · {place} · {i}", w.app_id),
+                None => format!("{} · {place}", w.app_id),
             };
-            // A minimized window comes back on its island (restore focuses it).
+            // A minimized window comes back on its workspace (restore focuses it).
             let name = if w.minimized { "window.restore" } else { "window.focus" };
             let run = Run::Call(Call { name: name.into(), params: json!({ "address": addr }) });
             let mut e = Entry::new(Kind::Window, format!("win:{}", w.app_id), title, detail, run)
-                .hay(format!("{} {} {island} {}", w.app_id, w.title, ident.unwrap_or_default()));
+                .hay(format!("{} {} {place} {}", w.app_id, w.title, ident.unwrap_or_default()));
             e.order = if w.id == st.focus.0 { 0 } else { n as i64 + 1 };
             let icon = app.ui.pal.apps.for_class(&w.app_id).map(|a| a.icon.clone()).filter(|i| !i.is_empty());
             e.icon = Some(app.images.icon(icon.as_deref().unwrap_or(&w.app_id.to_lowercase())));
             e.alt = Some(Run::Call(Call {
                 name: "window.move".into(),
-                params: json!({ "address": addr, "workspace": cur, "from": w.island }),
+                params: json!({ "address": addr, "workspace": cur, "from": w.workspace }),
             }));
             e
         })
@@ -1789,23 +1788,23 @@ fn agent_entries(app: &App, rest: &str) -> Vec<Entry> {
     out
 }
 
-/// `+ text`: a note pinned on the focused island (B-131); `+` alone lists the island's notes,
-/// Enter on one removes it (`luneo undo` brings it back).
+/// `+ text`: a note pinned on the focused workspace (B-131); `+` alone lists the workspace's
+/// notes, Enter on one removes it (`luneo undo` brings it back).
 fn note_entries(app: &mut App, text: &str) -> Vec<Entry> {
-    let key = crate::islecanvas::focused_key(app);
+    let key = crate::wsnotes::focused_key(app);
     let Some(key) = key else {
-        let mut e = Entry::new(Kind::Action, "note:off", "Island notes", "notes need the islands (Setup → Desktop)", Run::None);
+        let mut e = Entry::new(Kind::Action, "note:off", "Workspace notes", "no workspace to pin it on", Run::None);
         e.warn = true;
         return vec![e];
     };
     if !text.is_empty() {
-        let call = Call { name: "island.note".into(), params: json!({ "text": text, "island": key }) };
+        let call = Call { name: "workspace.note".into(), params: json!({ "text": text, "workspace": key }) };
         return vec![Entry::new(Kind::Action, "note:new", format!("Note: {text}"), format!("enter pins it on {key}"), Run::Call(call))];
     }
     let mut out =
         vec![Entry::new(Kind::Action, "note:new", format!("Pin a note on {key}"), "type the note after +, enter pins it", Run::None)];
-    for (i, n) in crate::islecanvas::notes_of(app, &key).notes.iter().enumerate() {
-        let call = Call { name: "island.unnote".into(), params: json!({ "id": n.id, "island": key }) };
+    for (i, n) in crate::wsnotes::notes_of(app, &key).notes.iter().enumerate() {
+        let call = Call { name: "workspace.unnote".into(), params: json!({ "id": n.id, "workspace": key }) };
         let mut e = Entry::new(Kind::Action, &format!("note:{}", n.id), n.text.clone(), "enter removes the note (luneo undo brings it back)", Run::Call(call));
         e.order = i as i64 + 1;
         out.push(e);
@@ -2208,9 +2207,9 @@ fn sub_actions(e: &Entry, app: &App) -> Vec<Entry> {
             if let Some(Run::Call(m)) = &e.alt
                 && m.params["workspace"].as_str().is_some_and(|w| m.params["from"].as_i64().map(|f| f.to_string()).as_deref() != Some(w))
             {
-                v.push(sub("Move to the current island", Run::Call(Call { name: m.name.clone(), params: json!({ "address": addr, "workspace": m.params["workspace"] }) })));
+                v.push(sub("Move to the current workspace", Run::Call(Call { name: m.name.clone(), params: json!({ "address": addr, "workspace": m.params["workspace"] }) })));
             }
-            v.push(sub("Move to another island …", call("panel.show", json!({ "mode": "folder", "window": addr }))));
+            v.push(sub("Move to another workspace …", call("panel.show", json!({ "mode": "folder", "window": addr }))));
             v.push(sub("Close", Run::Call(Call { name: "window.close".into(), params: json!({ "address": addr }) })));
         }
         (Kind::Action, Run::Call(c)) => {
@@ -4342,7 +4341,7 @@ fn prefix_hint(q: &str) -> Option<&'static str> {
         ">" => "run a command in a terminal",
         "?" => "search the web",
         "@" => "ask an agent session",
-        "+" => "pin a note on this island",
+        "+" => "pin a note on this workspace",
         _ => return None,
     })
 }

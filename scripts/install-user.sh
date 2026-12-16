@@ -11,11 +11,13 @@
 #   keeps its binary; `luneo restart-wm` or the next login starts the new one). Running it twice changes nothing
 #   in this part.
 #
-# Usage: scripts/install-user.sh [--no-build] [--no-wm | --wm-only] [--wm-stats | --no-wm-stats] [--dry-run]
+# Usage: scripts/install-user.sh [--no-build] [--no-wm | --wm-only] [--no-restart] [--wm-stats | --no-wm-stats] [--dry-run]
 #        scripts/install-user.sh --uninstall-wm [--dry-run]
 #   --no-build      use target/release as it is
 #   --no-wm         skip the luneo session part
 #   --wm-only       only the luneo session part (luneod is neither replaced nor restarted)
+#   --no-restart    replace luneod's files but leave the running luneod alone: for a luneo_wm_v1 version step,
+#                   where the new luneod needs the new luneo-wm (`luneo restart-wm` then starts both)
 #   --wm-stats      drop-in luneo-wm.service.d/stats.conf: frame statistics in the journal;
 #                   --no-wm-stats removes it (takes effect at the next luneo session)
 #   --uninstall-wm  removes exactly what the luneo session part installed (before the AUR package goes in) and
@@ -31,12 +33,13 @@ unitdir=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
 staged=$share/system
 rel=$repo/target/release
 
-build=1 core=1 wm=1 stats= uninstall= dry=
+build=1 core=1 wm=1 stats= uninstall= dry= restart=1
 for a in "$@"; do
   case $a in
     --no-build) build= ;;
     --no-wm) wm= ;;
     --wm-only) core= ;;
+    --no-restart) restart= ;;
     --wm-stats) stats=on ;;
     --no-wm-stats) stats=off ;;
     --uninstall-wm) uninstall=1 ;;
@@ -216,7 +219,11 @@ if [ -n "$core" ]; then
   fi
   systemctl_user stop luneod-dev.service 2>/dev/null || true
   systemctl_user enable luneod.service
-  systemctl_user restart luneod.service
+  if [ -n "$restart" ]; then
+    systemctl_user restart luneod.service
+  else
+    echo "luneod not restarted (--no-restart): \`luneo restart-wm\` or the next login starts the new one"
+  fi
 
   if [ -n "$sys" ] && command -v claude >/dev/null && claude mcp get luneo >/dev/null 2>&1; then
     claude mcp remove -s user luneo >/dev/null

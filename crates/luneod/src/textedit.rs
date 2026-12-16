@@ -1,6 +1,6 @@
 //! A small multi-line text field model: cursor and selection as byte offsets, word jumps, and
 //! movement over the wrapped lines of a [`Layout`]. No drawing and no clipboard here (the owner
-//! does both), so it is plain unit-testable. Used by the island note editor. Steps, deletes and
+//! does both), so it is plain unit-testable. Used by the note editors. Steps, deletes and
 //! click positions are on extended grapheme clusters (an emoji with skin tone, a flag, a letter
 //! with a combining mark each count as one).
 

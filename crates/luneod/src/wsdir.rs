@@ -1,6 +1,6 @@
-//! Islands bound to folders (B-159, SPEC 2026-12-14): an island is one folder, and luneo-wm's
-//! island name is that folder in `~` form ("~/projects/luneo", "~" for Home). Names that are no
-//! folder stay possible (luneo-wm's placeholder `#<id>`, an island named by hand).
+//! Workspaces bound to folders (B-159, SPEC 2026-12-16): a workspace with windows of a folder
+//! takes that folder's name in `~` form ("~/projects/luneo", "~" for Home). Names that are no
+//! folder stay possible (a workspace named by hand); a workspace without one has an empty name.
 //!
 //! The folder of a working directory: the root of its git repository (a worktree or submodule
 //! belongs to its main repository), without git the folder right under ~/projects, else the
@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// The island name of the home folder.
+/// The workspace name of the home folder.
 pub const HOME: &str = "~";
 
 fn home() -> Option<PathBuf> {
@@ -40,12 +40,12 @@ pub fn expand(name: &str) -> PathBuf {
     }
 }
 
-/// Whether an island name is a folder.
+/// Whether a workspace name is a folder.
 pub fn is_dir(name: &str) -> bool {
     name == HOME || name.starts_with("~/") || name.starts_with('/')
 }
 
-/// What an island is called on screen: a folder's last part ("Home" for ~), luneo-wm's
+/// What a workspace is called on screen: a folder's last part ("Home" for ~), luneo-wm's
 /// placeholder as nothing, any other name as it is.
 pub fn label(name: &str) -> String {
     if name.starts_with('#') {
@@ -101,7 +101,7 @@ fn normal(p: &Path) -> PathBuf {
     out
 }
 
-/// The island folder of working directory `dir`.
+/// The workspace folder of working directory `dir`.
 pub fn root(dir: &Path) -> PathBuf {
     if let Some(g) = git_main(dir) {
         return g;
@@ -115,9 +115,9 @@ pub fn root(dir: &Path) -> PathBuf {
     dir.to_path_buf()
 }
 
-/// The island name a working directory found by luneo itself gives (terminal, agent, title,
+/// The workspace name a working directory found by luneo itself gives (terminal, agent, title,
 /// open files): its folder in `~` form; None for the home folder and ~/projects themselves (a
-/// shell's start, no statement about a project: the window stays on the focused island).
+/// shell's start, no statement about a project: the window stays on the active workspace).
 pub fn auto(dir: &Path) -> Option<String> {
     let r = root(dir);
     let name = tilde(&r);
@@ -174,8 +174,8 @@ pub fn of_open_files(pid: i64) -> Option<PathBuf> {
     count.into_iter().max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(&a.0))).map(|(d, _)| d)
 }
 
-/// `[[island.rule]]`: windows by app id (exact) and/or title (part of it) go to a folder's
-/// island, the focused island or Home. The first rule that matches wins, before luneo's own
+/// `[[workspace.rule]]`: windows by app id (exact) and/or title (part of it) go to a folder's
+/// workspace, the active workspace or Home. The first rule that matches wins, before luneo's own
 /// guesses.
 #[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq, Default)]
 #[serde(default, deny_unknown_fields)]
@@ -184,11 +184,11 @@ pub struct Rule {
     pub app: String,
     /// A part of the window's title.
     pub title: String,
-    /// "~/…" or "/…" (a folder: its island), "focused", "home", or any other name (an island of
-    /// that name, no folder).
+    /// "~/…" or "/…" (a folder: its workspace), "focused", "home", or any other name (a workspace
+    /// of that name, no folder).
     pub dir: String,
-    /// The monitor that island belongs to (a connector like DP-2, or desc:make model serial):
-    /// it goes back there whenever it is elsewhere and that monitor is connected (SPEC 2026-12-15).
+    /// The monitor a new workspace for it opens on (a connector like DP-2, or desc:make model
+    /// serial) when that monitor is connected and has a free one.
     pub monitor: String,
 }
 
@@ -203,9 +203,9 @@ impl Rule {
 /// Where a rule sends a window.
 #[derive(Debug, PartialEq)]
 pub enum Choice {
-    /// The island of this folder name.
+    /// The workspace of this folder name.
     Dir(String),
-    /// Where luneo-wm put it (the focused island).
+    /// Where luneo-wm put it (the active workspace).
     Focused,
 }
 
@@ -214,7 +214,12 @@ pub fn app_rule<'a>(rules: &'a [Rule], app_id: &str) -> Option<&'a str> {
     rules.iter().find(|r| r.app == app_id && r.title.is_empty() && !app_id.is_empty()).map(|r| r.dir.as_str())
 }
 
-/// The first rule for this window.
+/// The first rule that applies to this window.
+pub fn rule_of<'a>(rules: &'a [Rule], app_id: &str, title: &str) -> Option<&'a Rule> {
+    rules.iter().find(|r| r.applies(app_id, title))
+}
+
+/// Where the first rule for this window sends it.
 pub fn rule(rules: &[Rule], app_id: &str, title: &str) -> Option<Choice> {
     let r = rules.iter().find(|r| r.applies(app_id, title))?;
     Some(match r.dir.trim() {
@@ -225,21 +230,11 @@ pub fn rule(rules: &[Rule], app_id: &str, title: &str) -> Option<Choice> {
     })
 }
 
-/// The island name a rule's dir means (None: focused, no fixed island).
-pub fn rule_island(r: &Rule) -> Option<String> {
-    match r.dir.trim() {
-        "focused" | "" => None,
-        "home" | "~" => Some(HOME.into()),
-        d if is_dir(d) => Some(tilde(&root(&expand(d)))),
-        d => Some(d.to_string()),
-    }
-}
-
-/// `[island]`: islands bound to folders.
+/// `[workspace]`: workspaces bound to folders.
 #[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq, Default)]
 #[serde(default, deny_unknown_fields)]
-pub struct IslandCfg {
-    /// Which island a window opens on (`[[island.rule]]`), before luneo's own guesses (the
+pub struct WorkspaceCfg {
+    /// Which workspace a window opens on (`[[workspace.rule]]`), before luneo's own guesses (the
     /// terminal's folder, the agent's, a path in the title, open files, where it came from).
     pub rule: Vec<Rule>,
 }
@@ -278,7 +273,7 @@ mod tests {
     }
 
     fn scratch(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("luneo-islandir-{name}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("luneo-wsdir-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d

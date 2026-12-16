@@ -167,7 +167,7 @@ pub fn binds_json(binds: &[toml::Table]) -> String {
 
 /// luneo-wm's own keys (`luneo_wmconf::BUILTIN_BINDS`, test-bed keys left out) as a group of the
 /// cheat sheet: they are not luneo.toml binds, so the bind list doesn't have them. The numbered
-/// island keys are one row. Not runnable from the list (replayed keys don't reach luneo-wm).
+/// workspace keys are one row. Not runnable from the list (replayed keys don't reach luneo-wm).
 pub fn builtin_group(layout: Option<&crate::keymap::Layout>) -> Group {
     let chips = |keys: &str| -> Vec<String> {
         keys.split('+')
@@ -187,7 +187,7 @@ pub fn builtin_group(layout: Option<&crate::keymap::Layout>) -> Group {
     for b in luneo_wmconf::BUILTIN_BINDS.iter().filter(|b| !b.test_bed) {
         if b.action.strip_prefix("go-").is_some_and(|n| n.len() == 1 && n.chars().all(|c| c.is_ascii_digit())) {
             if b.action == "go-1" {
-                rows.push(Row { name: "Go to island 1–9".into(), keys: vec!["Super".into(), "1…9".into()], combo: None, focus: false });
+                rows.push(Row { name: "Go to workspace 1–9".into(), keys: vec!["Super".into(), "1…9".into()], combo: None, focus: false });
             }
             continue;
         }
@@ -420,8 +420,8 @@ desc = "Bad mod"
         assert_eq!(g.name, "luneo-wm");
         let find = |n: &str| g.rows.iter().find(|r| r.name.contains(n));
         assert_eq!(find("Open a terminal").map(|r| r.keys.clone()), Some(vec!["Ctrl".into(), "Alt".into(), "Return".into()]));
-        assert!(find("Island 1").is_none(), "the numbered keys are one row");
-        assert_eq!(find("island 1–9").map(|r| r.keys.len()), Some(2));
+        assert!(find("Workspace 1").is_none(), "the numbered keys are one row");
+        assert_eq!(find("workspace 1–9").map(|r| r.keys.len()), Some(2));
         assert!(find("test bed").is_none());
         assert!(g.rows.iter().all(|r| r.combo.is_none()));
         assert!(find("map of all").is_some_and(|r| r.keys.last().is_some_and(|k| !k.is_empty())));

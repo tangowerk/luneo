@@ -33,10 +33,10 @@ fn camera(app: &App, output: &str) -> Option<(i32, i32, i32, i32)> {
 /// or it is minimized; `monitor`: the index of the output that does).
 pub fn wm_clients(app: &App) -> Vec<Client> {
     let outs = outputs(app);
-    let mut v = crate::isleworld::clients(app);
-    // Floating windows (island 0) too: they lie in the world like the others.
+    let mut v = crate::wmc::placed_clients(app);
+    // Floating windows (no workspace) too: they lie in the world like the others.
     let st = &app.core.wm;
-    for w in st.windows.iter().filter(|w| w.island == 0) {
+    for w in st.windows.iter().filter(|w| w.workspace == 0) {
         let mut c = empty(w.id);
         c.class = w.app_id.clone();
         c.title = w.title.clone();
@@ -46,7 +46,7 @@ pub fn wm_clients(app: &App) -> Vec<Client> {
         c.pid = w.pid as i64;
         c.at = (w.place.0 as i64, w.place.1 as i64);
         c.size = (w.place.2 as i64, w.place.3 as i64);
-        c.floating = w.floating || w.island == 0;
+        c.floating = w.floating || w.workspace == 0;
         c.fullscreen = w.fullscreen as i64;
         c.full = crate::wmc::fullscreen_of(w);
         v.push(c);
@@ -87,7 +87,7 @@ pub fn wm_clients(app: &App) -> Vec<Client> {
 
 fn empty(id: u32) -> Client {
     Client {
-        address: crate::isleworld::addr(id),
+        address: crate::wmc::addr(id),
         class: String::new(),
         title: String::new(),
         workspace: crate::wintypes::WsRef { id: 0, name: String::new() },
@@ -101,7 +101,7 @@ fn empty(id: u32) -> Client {
         hidden: true,
         fullscreen: 0,
         monitor: 0,
-        stable_id: crate::isleworld::addr(id),
+        stable_id: crate::wmc::addr(id),
         output: String::new(),
         place: crate::wintypes::Place::Floating,
         full: crate::wintypes::Fullscreen::Off,
@@ -166,7 +166,7 @@ pub fn shown(_app: &App, c: &Client) -> bool {
 /// The address of the focused window.
 pub fn active_window(app: &App) -> Option<String> {
     let id = app.core.wm.focus.0;
-    (id != 0).then(|| crate::isleworld::addr(id))
+    (id != 0).then(|| crate::wmc::addr(id))
 }
 
 /// Windows on screen, topmost first (luneo-wm: fullscreen, floating, the focused one, the rest).

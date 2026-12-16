@@ -61,15 +61,6 @@ fn item_icon(it: &Item) -> &'static str {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Hit {
     Workspace(i64),
-    /// Island canvas: a note (island key, id) / the "+ note" button (B-131).
-    IsleNote(String, u64),
-    IsleNoteAdd(String),
-    /// Island canvas: the column's name card (the window it stands beside): picks the folder.
-    IsleDir(String),
-    /// The island column's Monitor button: the window's island to the next monitor.
-    IsleMon(String),
-    /// The window card in an island's column (window address): move it to another island.
-    IsleWin(String),
     /// Overview: a window rectangle / a minimized window (address).
     OvWin(String),
     OvMin(String),

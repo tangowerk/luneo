@@ -108,11 +108,7 @@ pub enum Role {
     WinPill(String),
     /// The window pill's card: details and window actions (B-114).
     WinCard(String),
-    /// A note being written in place on an output's island canvas (B-131).
-    NoteEdit(String),
-    /// The folder picker at an island's name card on an output (crate::islepick).
-    IslePick(String),
-    /// A surface luneo-wm places in the world (W3, crate::isleworld): column, halo, sky …
+    /// A surface luneo-wm places in the world (W3, crate::worldsurf).
     World(String),
     /// luneo's file chooser on an output, over the asking window (B-173, crate::filechooser).
     FileChooser(String),
@@ -122,7 +118,7 @@ pub enum Role {
 enum Shell {
     Layer(LayerSurface),
     Window(Window),
-    World(crate::isleworld::Shell),
+    World(crate::worldsurf::Shell),
 }
 
 impl Shell {
@@ -613,7 +609,7 @@ impl App {
     }
 
     /// A world surface's role object (W3).
-    pub fn world_shell(&self, role: &Role) -> Option<&crate::isleworld::Shell> {
+    pub fn world_shell(&self, role: &Role) -> Option<&crate::worldsurf::Shell> {
         match &self.surfs[self.idx(role)?].shell {
             Shell::World(w) => Some(w),
             _ => None,
@@ -782,7 +778,7 @@ impl App {
 
     /// Binds luneo-wm's private interface (B-133).
     pub fn bind_wm(&self) -> Result<crate::wmc::Wm, String> {
-        self.registry_state.bind_one(&self.qh, 1..=17, GlobalData).map_err(|e| e.to_string())
+        self.registry_state.bind_one(&self.qh, crate::wmc::VERSION..=crate::wmc::VERSION, GlobalData).map_err(|e| e.to_string())
     }
 
     /// Binds the CTM control (hyprland-ctm-control-v1, served by luneo-wm; nightlight, B-083).
@@ -923,7 +919,7 @@ impl App {
         let viewport = self.viewporter.as_ref().map(|v| v.get_viewport(&surface, qh, GlobalData));
         let sync = self.syncobj.as_ref().map(|m| m.get_surface(&surface, qh, GlobalData));
         let shell = if matches!(role, Role::World(_)) {
-            let Some(w) = crate::isleworld::shell(self, surface, qh) else { return };
+            let Some(w) = crate::worldsurf::shell(self, surface, qh) else { return };
             Shell::World(w)
         } else if matches!(role, Role::Preview(_)) {
             let Some(xdg) = self.xdg_shell.as_ref() else {

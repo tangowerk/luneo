@@ -1,6 +1,6 @@
 //! Minimize (M10): luneo-wm hides the window (luneo_wm_v1 v7 set_minimized; an app's own minimize
 //! button too) and reports it in window_flags; the panel's side column lists it with a snapshot
-//! taken just before, as a minimized window isn't drawn. Restoring brings it back to its island
+//! taken just before, as a minimized window isn't drawn. Restoring brings it back to its workspace
 //! (focus_window). When luneod goes away luneo-wm restores every minimized window, so none is
 //! ever lost; after a luneod restart they come back without a snapshot (icon only).
 
@@ -78,12 +78,12 @@ fn set_list(st: &mut State, list: Vec<Min>) -> bool {
     changed
 }
 
-/// Where a luneo-wm window lives, as the side column says it: its island's name, or its number
-/// when the island has none yet; "floating" for a window above the islands.
-fn wm_from(st: &crate::wmc::State, island: u32) -> String {
-    match st.islands.iter().find(|i| i.id == island) {
-        Some(i) if !i.name.starts_with('#') => crate::islandir::label(&i.name),
-        Some(i) => i.index.to_string(),
+/// Where a luneo-wm window lives, as the side column says it: its workspace's name, or its key
+/// when the workspace has none; "floating" for a window on no workspace.
+fn wm_from(st: &crate::wmc::State, ws: u32) -> String {
+    match st.workspaces.iter().find(|i| i.id == ws) {
+        Some(i) if !i.name.is_empty() => crate::wsdir::label(&i.name),
+        Some(i) => i.slot.to_string(),
         None => "floating".into(),
     }
 }
@@ -100,9 +100,9 @@ fn wm_list(st: &mut State, wm: &crate::wmc::State) -> bool {
         .windows
         .iter()
         .filter(|w| w.minimized)
-        .map(|w| (crate::isleworld::addr(w.id), w.app_id.clone(), w.title.clone(), wm_from(wm, w.island)))
+        .map(|w| (crate::wmc::addr(w.id), w.app_id.clone(), w.title.clone(), wm_from(wm, w.workspace)))
         .collect();
-    let exists: Vec<String> = wm.windows.iter().map(|w| crate::isleworld::addr(w.id)).collect();
+    let exists: Vec<String> = wm.windows.iter().map(|w| crate::wmc::addr(w.id)).collect();
     let mut list: Vec<(u64, Min)> = Vec::new();
     for (address, class, title, from) in found {
         st.pending.remove(&address);
@@ -137,7 +137,7 @@ fn wm_window(app: &App, address: Option<&str>) -> Result<u32, String> {
     Ok(id)
 }
 
-/// Minimizes a window (default: the focused one). Returns (class, title, from island).
+/// Minimizes a window (default: the focused one). Returns (class, title, from workspace).
 pub fn minimize(app: &mut App, address: Option<&str>, dry: bool) -> Result<(String, String, String), String> {
     let Some(wm) = app.core.wm.wm.clone().filter(|w| wayland_client::Proxy::version(w) >= 7) else {
         return Err("this luneo-wm can't minimize windows (needs luneo_wm_v1 v7)".into());
@@ -145,14 +145,14 @@ pub fn minimize(app: &mut App, address: Option<&str>, dry: bool) -> Result<(Stri
     let id = wm_window(app, address)?;
     let st = &app.core.wm;
     let w = st.windows.iter().find(|w| w.id == id).ok_or("window gone")?;
-    let (class, title, from) = (w.app_id.clone(), w.title.clone(), wm_from(st, w.island));
+    let (class, title, from) = (w.app_id.clone(), w.title.clone(), wm_from(st, w.workspace));
     if w.minimized {
         return Err(format!("{class} \"{title}\" is already minimized"));
     }
     if dry {
         return Ok((class, title, from));
     }
-    let addr = crate::isleworld::addr(id);
+    let addr = crate::wmc::addr(id);
     let st = &mut app.ui.min;
     st.seq += 1;
     st.known.insert(addr.clone(), (from.clone(), None, st.seq));
@@ -203,7 +203,7 @@ fn snapshot(app: &mut App, shot: wl::Shot) -> u64 {
     app.images.raw(crate::images::Raw { w: small.w, h: small.h, px: small.px })
 }
 
-/// Restores a minimized window (default: the newest): it takes its place on its island again and
+/// Restores a minimized window (default: the newest): it takes its place on its workspace again and
 /// the focus (an agent's restore keeps the camera where it is when an output shows the window).
 /// Returns (address, class, title, where it went).
 pub fn restore(app: &mut App, address: Option<&str>, dry: bool) -> Result<(String, String, String, String), String> {
@@ -216,7 +216,7 @@ pub fn restore(app: &mut App, address: Option<&str>, dry: bool) -> Result<(Strin
     {
         let id = wm_window(app, Some(&addr))?;
         let w = app.core.wm.windows.iter().find(|w| w.id == id).ok_or("window gone")?;
-        let r = (addr.clone(), w.app_id.clone(), w.title.clone(), wm_from(&app.core.wm, w.island));
+        let r = (addr.clone(), w.app_id.clone(), w.title.clone(), wm_from(&app.core.wm, w.workspace));
         if !dry {
             if gone.replace(true) {
                 crate::wmc::focus_window_for(app, id);
@@ -256,14 +256,14 @@ pub fn state(app: &App) -> Json {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wmc::{Island, Window};
+    use crate::wmc::{Window, Workspace};
 
     fn wm(min: &[u32]) -> crate::wmc::State {
-        let w = |id| Window { id, app_id: format!("app{id}"), island: 7, minimized: min.contains(&id), ..Default::default() };
-        let islands = vec![Island { id: 7, name: "luneo".into(), index: 1, ..Default::default() }];
+        let w = |id| Window { id, app_id: format!("app{id}"), workspace: 7, minimized: min.contains(&id), ..Default::default() };
+        let spaces = vec![Workspace { id: 7, name: "luneo".into(), slot: 1, ..Default::default() }];
         let mut st = crate::wmc::State::default();
         st.windows = vec![w(1), w(2), w(3)];
-        st.islands = islands;
+        st.workspaces = spaces;
         st
     }
 

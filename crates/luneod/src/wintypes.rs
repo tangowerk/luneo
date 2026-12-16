@@ -102,7 +102,7 @@ pub struct Client {
     /// Name of the output the window is on ("" when unknown or on no output).
     #[serde(skip)]
     pub output: String,
-    /// Where the window lives: workspace, island, floating over all islands, special workspace.
+    /// Where the window lives: workspace, floating over all workspaces, special workspace.
     #[serde(skip)]
     pub place: Place,
     /// Fullscreen state (`fullscreen` is Hyprland's code).
@@ -124,13 +124,13 @@ impl Client {
 pub enum Place {
     /// Hyprland workspace id.
     Workspace(i64),
-    /// luneo-wm island id.
-    Island(u32),
-    /// luneo-wm: not on an island, floats over the world.
+    /// luneo-wm workspace id.
+    Ws(u32),
+    /// luneo-wm: on no workspace (a dialog floating over the world).
     Floating,
     /// A special workspace (its full name, e.g. `special:minimized`).
     Special(String),
-    /// luneo-wm: an island that doesn't exist yet (a move to it is under way), by name.
+    /// luneo-wm: a workspace that has no such name yet (a move to it is under way), by name.
     Pending(String),
     #[default]
     Unknown,
@@ -147,16 +147,16 @@ impl Place {
         }
     }
 
-    /// luneo-wm's island id (0: none, the window floats).
-    pub fn of_island(island: u32) -> Place {
-        if island == 0 { Place::Floating } else { Place::Island(island) }
+    /// luneo-wm's workspace id (0: none, the window floats).
+    pub fn of_ws(ws: u32) -> Place {
+        if ws == 0 { Place::Floating } else { Place::Ws(ws) }
     }
 
-    /// The workspace or island id, `None` for floating, special and unknown.
+    /// The workspace id (Hyprland's or luneo-wm's), `None` for floating, special and unknown.
     pub fn id(&self) -> Option<i64> {
         match self {
             Place::Workspace(i) => Some(*i),
-            Place::Island(i) => Some(*i as i64),
+            Place::Ws(i) => Some(*i as i64),
             _ => None,
         }
     }
@@ -170,25 +170,25 @@ impl Place {
         matches!(self, Place::Special(n) if n == name)
     }
 
-    /// The id as text for a workspace or island, the name for a special workspace, "" otherwise
+    /// The id as text for a workspace, the name for a special workspace, "" otherwise
     /// (what `window.move`'s `workspace` and the window lists show).
     pub fn label(&self) -> String {
         match self {
             Place::Workspace(i) if *i > 0 => i.to_string(),
-            Place::Island(i) => i.to_string(),
+            Place::Ws(i) => i.to_string(),
             Place::Special(n) | Place::Pending(n) => n.clone(),
             _ => String::new(),
         }
     }
 }
 
-/// The name of a place for people: luneo-wm island → its name in core.wm, special workspace → its
+/// The name of a place for people: luneo-wm workspace → its name in core.wm, special workspace → its
 /// full name, a client's own workspace name, else its id; floating/unknown → "".
 pub fn place_name(app: &crate::app::App, c: &Client) -> String {
     if let Some(n) = fresh_name(c) {
         return n;
     }
-    place_name_in(&c.place, &app.core.wm.islands)
+    place_name_in(&c.place, &app.core.wm.workspaces)
 }
 
 /// A Hyprland client's own workspace name (None on luneo-wm, whose clients carry none).
@@ -196,10 +196,10 @@ fn fresh_name(c: &Client) -> Option<String> {
     (matches!(c.place, Place::Workspace(_) | Place::Special(_)) && !c.workspace.name.is_empty()).then(|| c.workspace.name.clone())
 }
 
-fn place_name_in(place: &Place, islands: &[crate::wmc::Island]) -> String {
+fn place_name_in(place: &Place, spaces: &[crate::wmc::Workspace]) -> String {
     match place {
         Place::Workspace(id) => id.to_string(),
-        Place::Island(id) => islands.iter().find(|i| i.id == *id).map(|i| i.name.clone()).unwrap_or_default(),
+        Place::Ws(id) => spaces.iter().find(|i| i.id == *id).map(|i| i.name.clone()).unwrap_or_default(),
         Place::Special(n) | Place::Pending(n) => n.clone(),
         Place::Floating | Place::Unknown => String::new(),
     }
@@ -295,7 +295,7 @@ mod tests {
     #[test]
     fn place_labels() {
         assert_eq!(Place::Workspace(3).label(), "3");
-        assert_eq!(Place::Island(4).label(), "4");
+        assert_eq!(Place::Ws(4).label(), "4");
         assert_eq!(Place::Special("special:luneo-min".into()).label(), "special:luneo-min");
         assert!(Place::Special("special:luneo-min".into()).is_named("special:luneo-min"));
         assert!(!Place::Workspace(1).is_named("special:luneo-min"));
@@ -304,29 +304,29 @@ mod tests {
 
     #[test]
     fn place_names() {
-        let isle = |id: u32, name: &str| crate::wmc::Island { id, name: name.into(), ..Default::default() };
-        let isles = [isle(4, "games")];
-        assert_eq!(place_name_in(&Place::Workspace(5), &isles), "5");
-        assert_eq!(place_name_in(&Place::Island(4), &isles), "games");
-        assert_eq!(place_name_in(&Place::Island(9), &isles), "");
-        assert_eq!(place_name_in(&Place::Special("special:minimized".into()), &isles), "special:minimized");
-        assert_eq!(place_name_in(&Place::Floating, &isles), "");
-        assert_eq!(place_name_in(&Place::Pending("new".into()), &isles), "new");
+        let ws = |id: u32, name: &str| crate::wmc::Workspace { id, name: name.into(), ..Default::default() };
+        let spaces = [ws(4, "games")];
+        assert_eq!(place_name_in(&Place::Workspace(5), &spaces), "5");
+        assert_eq!(place_name_in(&Place::Ws(4), &spaces), "games");
+        assert_eq!(place_name_in(&Place::Ws(9), &spaces), "");
+        assert_eq!(place_name_in(&Place::Special("special:minimized".into()), &spaces), "special:minimized");
+        assert_eq!(place_name_in(&Place::Floating, &spaces), "");
+        assert_eq!(place_name_in(&Place::Pending("new".into()), &spaces), "new");
         assert_eq!(Place::Pending("new".into()).label(), "new");
         // A client that names its workspace itself.
         let j = r#"{"address":"0x1","workspace":{"id":-1338,"name":"name:bar"},"monitor":0}"#;
         let mut c: Client = serde_json::from_str(j).unwrap();
         c.neutral(&[]);
         assert_eq!(fresh_name(&c).as_deref(), Some("name:bar"));
-        c.place = Place::Island(4);
+        c.place = Place::Ws(4);
         assert_eq!(fresh_name(&c), None);
     }
 
     #[test]
     fn luneo_wm_places() {
-        assert_eq!(Place::of_island(0), Place::Floating);
-        assert_eq!(Place::of_island(4), Place::Island(4));
-        assert_eq!(Place::of_island(4).id(), Some(4));
+        assert_eq!(Place::of_ws(0), Place::Floating);
+        assert_eq!(Place::of_ws(4), Place::Ws(4));
+        assert_eq!(Place::of_ws(4).id(), Some(4));
         assert_eq!(Place::Floating.id(), None);
     }
 }

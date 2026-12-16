@@ -17,12 +17,12 @@ pub(super) enum Cmd {
     Exec(String),
     Close,
     Go(String),
-    /// The focused window to the island of that number (from 1).
+    /// The focused window to workspace N (1–9) of the active monitor; the focus follows.
     MoveTo(u32),
     /// The focused window floating (luneo_wm_v1 set_floating state: 0 off, 1 on, 2 toggle).
     Float(u32),
     Fullscreen(u32),
-    /// Hyprland's fullscreen mode maximized: fills the grid island's tiling area (v5 set_maximized).
+    /// Hyprland's fullscreen mode maximized: fills the workspace's tiling area (set_maximized).
     Maximize(u32),
     /// Push-to-talk (`luneo = "dictate start|ai <keysym>"`): run here, not through the CLI, so the
     /// recording exists before luneo-wm's bind_released for the same key can arrive.
@@ -380,12 +380,10 @@ pub(super) fn run_bind(app: &mut App, id: u32, keyed: bool) {
             if st.focus.0 == 0 {
                 return;
             }
-            // A number past the last island makes a new one.
-            // The active monitor's island of that number (SPEC 2026-12-15; before v15: world order).
-            let strips = st.islands.iter().any(|i| i.slot > 0);
-            let hit = |i: &&crate::wmc::Island| if strips { i.active && i.slot == slot } else { i.index == slot };
-            let name = st.islands.iter().find(hit).map_or_else(|| format!("#new{slot}"), |i| i.name.clone());
-            wm.move_window(st.focus.0, name);
+            // The active monitor's workspace of that number (SPEC 2026-12-16).
+            if let Some(to) = crate::wmc::slot_ws(st, slot) {
+                wm.move_window_to(st.focus.0, to.id, 1);
+            }
         }
     }
 }

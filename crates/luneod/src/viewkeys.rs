@@ -108,7 +108,7 @@ const PICKER: &[(&str, &str)] = &[
 const MENU: &[(&str, &str)] = &[("enter", "run / open"), ("type", "filter"), ("esc", "back")];
 
 const FOLDER: &[(&str, &str)] = &[
-    ("enter", "pick the folder (an island: move there or merge)"),
+    ("enter", "pick the folder (a workspace: move there or merge)"),
     ("type", "filter · ~/ or / starts a path"),
     ("tab", "complete the selected folder into the path"),
     ("esc", "clear / close"),

@@ -33,7 +33,7 @@ const LABELS: [&str; ROWS] =
 
 fn what_of(row: usize) -> &'static str {
     match row {
-        R_GAP => "space between two tiles of a grid island",
+        R_GAP => "space between two tiles",
         R_GAP_OUT => "space between the tiles and the edge of the screen",
         R_ROUNDING => "corner radius of every window that isn't fullscreen",
         R_DIM => "a window darkens while its modal dialog is open",
@@ -327,7 +327,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, nav: &str, lx: f32, y: f32, l
     let mut ry = y + 6.0;
     for (row, label) in LABELS.iter().enumerate() {
         let head = match row {
-            R_GAP => Some("Spacing · grid islands"),
+            R_GAP => Some("Spacing · tiles"),
             R_ROUNDING => Some("Windows"),
             R_FADE => Some("Motion"),
             _ => None,
@@ -373,7 +373,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, nav: &str, lx: f32, y: f32, l
     let dy = y + h - DETAIL_H;
     c.rect(lx, dy, lw, t.border.max(1.0), t.line);
     let (l1, l2) = match sel {
-        R_GAP | R_GAP_OUT => ("Gaps apply to grid islands only; island cells keep their own spacing.", "0 … 200 px · Shift+←→ in steps of 10"),
+        R_GAP | R_GAP_OUT => ("Space between the tiles of every layout; the outer gap lies along the screen's edges.", "0 … 200 px · Shift+←→ in steps of 10"),
         R_ROUNDING => ("Fullscreen windows are never rounded.", "Shift+←→ in steps of 5"),
         R_DIM | R_DIM_STRENGTH => ("GTK 4 apps tell luneo-wm when a dialog is modal; the window behind it darkens.", "0 % keeps it as it is, 100 % makes it black"),
         _ => ("Windows fade in when placed and out when they close; fullscreen windows don't fade.", "Shift+←→ in steps of 50 ms"),

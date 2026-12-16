@@ -1,7 +1,7 @@
 //! Terminals follow their folder (B-159, KC 2026-12-15): a terminal whose working folder changes
-//! (a `cd` into another project) moves to that folder's island: ~ is Home, ~/projects an island
-//! of its own (KC 2026-12-15), any other folder its island folder (crate::islandir::root). A new
-//! terminal in ~ or ~/projects still stays on the focused island (crate::wmc::route: starting
+//! (a `cd` into another project) moves to that folder's workspace: ~ is Home, ~/projects a
+//! folder of its own (KC 2026-12-15), any other folder its workspace folder (crate::wsdir::root).
+//! A new terminal in ~ or ~/projects still stays on the active workspace (crate::wmc::route: starting
 //! there says nothing). Every change of folder counts, also after the window was moved
 //! by hand. Checked shortly after the window's title changes (shells set it at the prompt:
 //! kitty's shell integration, Arch's bashrc); the first look at a window only records its folder,
@@ -17,7 +17,7 @@ use crate::app::App;
 /// Title changes of one window within this time are checked once.
 const SETTLE: Duration = Duration::from_millis(300);
 
-/// The island folder a terminal works in (`~` form): its Claude Code session's, else its newest
+/// The workspace folder a terminal works in (`~` form): its Claude Code session's, else its newest
 /// process's; "~" in the home folder itself; None only for `/`.
 pub(super) fn term_dir(w: &Window) -> Option<String> {
     if w.pid <= 0 || !crate::launch::is_terminal(&w.app_id) {
@@ -26,21 +26,21 @@ pub(super) fn term_dir(w: &Window) -> Option<String> {
     let kids = crate::launch::children();
     let ident = crate::launch::identity(&kids, w.pid as i64)?;
     let dir = ident.rsplit(" · ").next().unwrap_or_default();
-    if dir.is_empty() || dir == crate::islandir::HOME {
-        return (!dir.is_empty()).then(|| crate::islandir::HOME.into());
+    if dir.is_empty() || dir == crate::wsdir::HOME {
+        return (!dir.is_empty()).then(|| crate::wsdir::HOME.into());
     }
-    let r = crate::islandir::root(&crate::islandir::expand(dir));
-    r.parent().is_some().then(|| crate::islandir::tilde(&r))
+    let r = crate::wsdir::root(&crate::wsdir::expand(dir));
+    r.parent().is_some().then(|| crate::wsdir::tilde(&r))
 }
 
 /// Whether luneod may move this window when its folder changes: a terminal not placed by a
-/// rule nor started on an island by MCP exec.
+/// rule nor started on a workspace by MCP exec.
 fn follows(app: &App, w: &Window) -> bool {
     w.pid > 0
-        && w.island != 0
+        && w.workspace != 0
         && crate::launch::is_terminal(&w.app_id)
         && !super::placed_by_rule(&app.core.config.window_rule, &w.app_id, &w.title)
-        && crate::islandir::rule(&app.core.config.island.rule, &w.app_id, &w.title).is_none()
+        && crate::wsdir::rule(&app.core.config.workspace.rule, &w.app_id, &w.title).is_none()
         && !app.cap.launch.placed.iter().any(|p| crate::capture::launch::descends(w.pid as u32, *p))
 }
 
@@ -80,7 +80,7 @@ fn check(app: &mut App, id: u32) {
         w.dir = Some(now);
     }
     if let Some(to) = to {
-        super::go(app, id, to);
+        super::go(app, id, to, None);
     }
 }
 

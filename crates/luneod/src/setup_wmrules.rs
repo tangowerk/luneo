@@ -1,6 +1,6 @@
 //! Setup → luneo-wm → Window rules (W8, C-10): luneo-wm's `[[window_rule]]` entries (crates/wmconf):
 //! a list with Space to switch a rule on or off, Delete to remove it, Enter to edit it in a form of
-//! simple rows (name, app_id and title as whole-string regexes, island, output, fullscreen,
+//! simple rows (name, app_id and title as whole-string regexes, workspace, output, fullscreen,
 //! floating, size, Super keys, enabled). A new rule can be filled from the focused or another open window.
 //! Every change goes through the `wm.rules` action (journal, `luneo undo` puts a removed rule back
 //! where it was); the rule is built as a `luneo_wmconf::WindowRule`, so a bad regex or size is an
@@ -186,7 +186,7 @@ enum F {
     AppId,
     Title,
     FromWindow,
-    Island,
+    Workspace,
     Output,
     Fullscreen,
     Floating,
@@ -201,7 +201,7 @@ const FIELDS: [F; 12] = [
     F::AppId,
     F::Title,
     F::FromWindow,
-    F::Island,
+    F::Workspace,
     F::Output,
     F::Fullscreen,
     F::Floating,
@@ -228,7 +228,7 @@ fn label(f: F) -> &'static str {
         F::AppId => "App id",
         F::Title => "Title",
         F::FromWindow => "Fill from window",
-        F::Island => "Island",
+        F::Workspace => "Workspace",
         F::Output => "Output",
         F::Fullscreen => "Fullscreen",
         F::Floating => "Floating",
@@ -240,7 +240,7 @@ fn label(f: F) -> &'static str {
 }
 
 fn is_text(f: F) -> bool {
-    matches!(f, F::Name | F::AppId | F::Title | F::Island | F::Output | F::Size)
+    matches!(f, F::Name | F::AppId | F::Title | F::Workspace | F::Output | F::Size)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -250,7 +250,7 @@ struct Form {
     name: String,
     app_id: String,
     title: String,
-    island: String,
+    workspace: String,
     output: String,
     size: String,
     fullscreen: Option<bool>,
@@ -263,7 +263,7 @@ struct Form {
     button: usize,
     /// Open windows (app_id or class, title), the focused one first.
     windows: Vec<(String, String)>,
-    islands: Vec<String>,
+    workspaces: Vec<String>,
     outputs: Vec<String>,
     /// The field a save refused, and why.
     error: Option<(F, String)>,
@@ -275,7 +275,7 @@ impl Form {
             F::Name => &mut self.name,
             F::AppId => &mut self.app_id,
             F::Title => &mut self.title,
-            F::Island => &mut self.island,
+            F::Workspace => &mut self.workspace,
             F::Output => &mut self.output,
             F::Size => &mut self.size,
             _ => return None,
@@ -291,7 +291,7 @@ impl Form {
             F::Name => self.name.clone(),
             F::AppId => self.app_id.clone(),
             F::Title => self.title.clone(),
-            F::Island => self.island.clone(),
+            F::Workspace => self.workspace.clone(),
             F::Output => self.output.clone(),
             F::Size => self.size.clone(),
             F::Fullscreen => tri(self.fullscreen),
@@ -333,7 +333,7 @@ pub fn counts(app: &App) -> (usize, usize) {
 
 /// Search: the add line and each rule by name and summary (row 0 is the add line).
 pub fn search(app: &App) -> Vec<crate::setup::SearchRow> {
-    let mut v = vec![crate::setup::SearchRow { row: 0, label: "Add a window rule".into(), what: "luneo-wm: island, output, fullscreen per window".into() }];
+    let mut v = vec![crate::setup::SearchRow { row: 0, label: "Add a window rule".into(), what: "luneo-wm: workspace, output, fullscreen per window".into() }];
     for (i, r) in rules(app).iter().enumerate() {
         v.push(crate::setup::SearchRow { row: i + 1, label: format!("Window rule {}", r.name), what: summary(r) });
     }
@@ -347,7 +347,7 @@ pub fn select(app: &mut App, i: usize) {
     p.sel = i.min(n);
 }
 
-/// "app_id ^kitty$ · title … → island games, output DP-2, fullscreen".
+/// "app_id ^kitty$ · title … → workspace games, output DP-2, fullscreen".
 fn summary(r: &WindowRule) -> String {
     let mut m = Vec::new();
     if let Some(p) = &r.matches.app_id {
@@ -357,8 +357,8 @@ fn summary(r: &WindowRule) -> String {
         m.push(format!("title {}", p.as_str()));
     }
     let mut fx = Vec::new();
-    if let Some(s) = &r.island {
-        fx.push(format!("island {s}"));
+    if let Some(s) = &r.workspace {
+        fx.push(format!("workspace {s}"));
     }
     if let Some(s) = &r.output {
         fx.push(format!("output {s}"));
@@ -442,9 +442,13 @@ fn windows(app: &App) -> Vec<(String, String)> {
 
 fn form_for(app: &App, i: Option<usize>) -> Form {
     let r = i.and_then(|i| rules(app).get(i));
-    let mut islands = Vec::new();
-    for isl in &app.core.wm.islands {
-        push_unique(&mut islands, &isl.name);
+    // A workspace's folder, or 1–9: that workspace of the monitor the window opens on.
+    let mut workspaces = Vec::new();
+    for ws in &app.core.wm.workspaces {
+        push_unique(&mut workspaces, &ws.name);
+    }
+    for n in 1..=9 {
+        push_unique(&mut workspaces, &n.to_string());
     }
     let mut outputs = Vec::new();
     for o in app.output_names() {
@@ -454,7 +458,7 @@ fn form_for(app: &App, i: Option<usize>) -> Form {
         push_unique(&mut outputs, &o.name);
     }
     for r in rules(app) {
-        push_unique(&mut islands, r.island.as_deref().unwrap_or_default());
+        push_unique(&mut workspaces, r.workspace.as_deref().unwrap_or_default());
         push_unique(&mut outputs, r.output.as_deref().unwrap_or_default());
     }
     let pat = |p: &Option<Pattern>| p.as_ref().map(|p| p.as_str().to_string()).unwrap_or_default();
@@ -463,7 +467,7 @@ fn form_for(app: &App, i: Option<usize>) -> Form {
         name: r.map(|r| r.name.clone()).unwrap_or_default(),
         app_id: r.map(|r| pat(&r.matches.app_id)).unwrap_or_default(),
         title: r.map(|r| pat(&r.matches.title)).unwrap_or_default(),
-        island: r.and_then(|r| r.island.clone()).unwrap_or_default(),
+        workspace: r.and_then(|r| r.workspace.clone()).unwrap_or_default(),
         output: r.and_then(|r| r.output.clone()).unwrap_or_default(),
         size: r.and_then(|r| r.size).map(|s| s.to_string()).unwrap_or_default(),
         fullscreen: r.and_then(|r| r.fullscreen),
@@ -471,7 +475,7 @@ fn form_for(app: &App, i: Option<usize>) -> Form {
         super_keys: r.and_then(|r| r.super_keys),
         enabled: r.is_none_or(|r| r.enabled),
         windows: windows(app),
-        islands,
+        workspaces,
         outputs,
         ..Form::default()
     }
@@ -525,7 +529,7 @@ fn form_rule(f: &Form, taken: &[&str]) -> Result<WindowRule, (F, String)> {
         name: name.to_string(),
         enabled: f.enabled,
         matches,
-        island: opt(&f.island),
+        workspace: opt(&f.workspace),
         output: opt(&f.output),
         fullscreen: f.fullscreen,
         floating: f.floating,
@@ -549,7 +553,7 @@ fn save(app: &mut App, f: &Form) -> Result<String, (F, String)> {
     Ok(rule.name)
 }
 
-/// The next value of a cycling field: island / output choices ("" first), yes / no / not set.
+/// The next value of a cycling field: workspace / output choices ("" first), yes / no / not set.
 fn cycle(f: &mut Form, field: F, d: i64) {
     let step = |list: &[String], cur: &str| -> String {
         let all: Vec<&str> = std::iter::once("").chain(list.iter().map(String::as_str)).collect();
@@ -562,7 +566,7 @@ fn cycle(f: &mut Form, field: F, d: i64) {
         all[(i + d).rem_euclid(3) as usize]
     };
     match field {
-        F::Island => f.island = step(&f.islands, &f.island),
+        F::Workspace => f.workspace = step(&f.workspaces, &f.workspace),
         F::Output => f.output = step(&f.outputs, &f.output),
         F::Fullscreen => f.fullscreen = tri(f.fullscreen),
         F::Floating => f.floating = tri(f.floating),
@@ -742,7 +746,7 @@ pub fn hint(app: &App) -> &'static str {
     match &app.ui.setup.wm.rules.form {
         Some(f) => match FIELDS[f.field] {
             F::FromWindow => "←→ choose a window · enter fill in · ↑↓ line · esc cancel",
-            F::Island | F::Output => "←→ choose or type · ↑↓ line · enter save · esc cancel",
+            F::Workspace | F::Output => "←→ choose or type · ↑↓ line · enter save · esc cancel",
             F::Fullscreen | F::Floating | F::Enabled => "space or ←→ change · ↑↓ line · enter save · esc cancel",
             F::SuperKeys => "who gets Super combinations while the app holds back shortcuts · space or ←→ change",
             F::Buttons => "←→ choose · enter · esc cancel",
@@ -872,7 +876,7 @@ fn paint_form(c: &mut Canvas, t: &Theme, f: &Form, lx: f32, y: f32, lw: f32, h: 
         let headline = match field {
             F::Name => Some("Rule"),
             F::AppId => Some("Windows it matches"),
-            F::Island => Some("What happens"),
+            F::Workspace => Some("What happens"),
             _ => None,
         };
         if let Some(hl) = headline {
@@ -922,7 +926,7 @@ fn paint_form(c: &mut Canvas, t: &Theme, f: &Form, lx: f32, y: f32, lw: f32, h: 
             let placeholder = match field {
                 F::AppId => "regex, e.g. ^firefox$",
                 F::Title => "regex over the whole title; empty: any",
-                F::Island => "none · ←→ islands",
+                F::Workspace => "none · ←→ workspaces",
                 F::Output => "none · ←→ outputs",
                 F::Size => "WxH, floating windows",
                 _ => "",

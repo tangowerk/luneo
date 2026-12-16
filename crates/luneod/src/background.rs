@@ -290,7 +290,7 @@ fn paint_src(app: &App, c: &mut Canvas, src: &Source, w: f32, h: f32) -> bool {
     }
 }
 
-/// The shown background at output size into another surface of that size (the island map's
+/// The shown background at output size into another surface of that size (the map's
 /// sea). False when there is none yet.
 pub fn paint_backdrop(app: &App, c: &mut Canvas, w: f32, h: f32) -> bool {
     match &app.bg.cur {

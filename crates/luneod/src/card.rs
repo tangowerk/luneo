@@ -728,7 +728,7 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
         let wsel = if keyboard_area == Area::Ws { st.sel.as_ref() } else { None };
         let pad = t.pad + 6.0;
         let mark = c.mark();
-        let ty = palette::main_section(c, t, mx, by, "Islands");
+        let ty = palette::main_section(c, t, mx, by, "Workspaces");
         let max_h = (bh * 0.55 - (ty - by)).max(60.0);
         let (wx, ww) = (mx + pad, mw - 2.0 * pad);
         let used = if app.core.config.panel.window_previews {
@@ -1097,7 +1097,7 @@ pub fn rows(app: &App) -> Vec<Json> {
                     push(format!("panel:level:{key}"), format!("{title} volume"), &group, json!({ "note": note }));
                 }
             }
-            Hit::Workspace(id) => push(format!("panel:workspace:{id}"), format!("Island {}", crate::islands::key(app, *id)), "Islands", json!({ "id": id })),
+            Hit::Workspace(id) => push(format!("panel:workspace:{id}"), format!("Workspace {}", crate::wmc::ws_key(&app.core.wm, *id as u32)), "Workspaces", json!({ "id": id })),
             Hit::OvWin(a) => push(format!("panel:window:{a}"), window(a), "Overview", json!({})),
             Hit::Media(cmd) => {
                 let n = format!("{cmd:?}").to_lowercase();

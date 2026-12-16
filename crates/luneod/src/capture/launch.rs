@@ -204,7 +204,7 @@ pub fn describe(app: &App, c: &Client) -> String {
     let at = super::wmlayout::client(app, &c.address).filter(|l| !l.hidden).map(|l| l.at);
     let at = at.map_or_else(|| "off screen".to_string(), |(x, y)| format!("at {x},{y}"));
     let name = crate::wintypes::place_name(app, c);
-    let place = if name.is_empty() { "on no island".to_string() } else { format!("on island {name}") };
+    let place = if name.is_empty() { "on no workspace".to_string() } else { format!("on workspace {name}") };
     format!(
         "window {} {} {:?} {place} (monitor {mon}, pid {}, {at} size {}x{}, {}{})",
         c.address,
@@ -494,8 +494,8 @@ fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// `exec` with a workspace (an island, or a test monitor's): a small script records the
-/// program's pid and exit code in files next to the log; its window goes to the island once it
+/// `exec` with a workspace (luneo-wm's, or a test monitor's): a small script records the
+/// program's pid and exit code in files next to the log; its window goes to the workspace once it
 /// comes (place_on).
 #[allow(clippy::too_many_arguments)]
 fn exec_on(app: &mut App, client: u64, a: Args, cmd: String, cwd: Option<PathBuf>, ws: String, log: PathBuf, reply: Reply) {
@@ -536,7 +536,7 @@ fn exec_on(app: &mut App, client: u64, a: Args, cmd: String, cwd: Option<PathBuf
     }
     let line = format!("sh {}", sh_quote(&script.to_string_lossy()));
     // luneo-wm has no exec rules: luneod starts it, and once its window is there place_on moves
-    // it to the island (wmc::route leaves the process tree alone).
+    // it to the workspace (wmc::route leaves the process tree alone).
     if let Err(e) = crate::ui::exec(app, &line) {
         return reply(app, Err(e));
     }
@@ -553,7 +553,7 @@ fn exec_on(app: &mut App, client: u64, a: Args, cmd: String, cwd: Option<PathBuf
         remember_log(app, pid, &log);
         let head = format!("started {cmd} (pid {pid}) on workspace {ws}; output in {}", log.display());
         {
-            // No exec rule: the window goes to the island whenever it comes (up to PLACE_WAIT),
+            // No exec rule: the window goes to the workspace whenever it comes (up to PLACE_WAIT),
             // also without wait_window or after the reply's own wait ran out.
             let (ws, exitf) = (ws.clone(), exitf.clone());
             let want = Want { class: None, title: None, pid: Some(pid), before: Some(before.clone()), either: false };
@@ -605,22 +605,26 @@ fn exec_on(app: &mut App, client: u64, a: Args, cmd: String, cwd: Option<PathBuf
     }));
 }
 
-/// Moves a window to island `ws` unless it is there; returns it as it is now.
+/// Moves a window to workspace `ws` (an id or a name) unless it is there; returns it as it is now.
 fn place_on(app: &mut App, c: Client, ws: &str) -> Client {
     if crate::wintypes::place_name(app, &c) == ws || c.place.id().is_some_and(|i| i.to_string() == ws) {
         return c;
     }
     let st = &app.core.wm;
     let (Some(wm), Ok(id)) = (st.wm.clone(), u32::from_str_radix(c.address.trim_start_matches("0x"), 16)) else { return c };
-    let name = crate::wmc::island_name(st, ws);
-    wm.move_window(id, name.clone());
-    eprintln!("luneod: exec: window {} moved to island {name}", c.address);
-    let place = match st.islands.iter().find(|i| i.name == name) {
-        Some(i) => crate::wintypes::Place::of_island(i.id),
-        None => crate::wintypes::Place::Pending(name),
+    let place = match crate::wmc::ws_by(st, ws) {
+        Some(to) => {
+            wm.move_window_to(id, to, 0);
+            crate::wintypes::Place::of_ws(to)
+        }
+        None => {
+            wm.move_window(id, ws.to_string());
+            crate::wintypes::Place::Pending(ws.to_string())
+        }
     };
-    // The move is asynchronous (the island changes with luneo-wm's events): take the window as
-    // luneod knows it now (position) and name the island it is going to.
+    eprintln!("luneod: exec: window {} moved to workspace {ws}", c.address);
+    // The move is asynchronous (the workspace changes with luneo-wm's events): take the window as
+    // luneod knows it now (position) and name the workspace it is going to.
     let fresh = crate::wmc::clients(app).into_iter().find(|x| x.address == c.address).unwrap_or(c);
     Client { place, ..fresh }
 }

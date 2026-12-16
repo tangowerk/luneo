@@ -102,7 +102,6 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
     crate::spawn::set_terminal(&cfg.desktop.terminal);
     let old = std::mem::replace(&mut app.core.config, cfg);
     crate::winpill::config_changed(app);
-    crate::islecanvas::changed(app);
     crate::wmc::config_changed(app);
     if old.whatsapp.enabled != app.core.config.whatsapp.enabled {
         crate::whatsapp::sync(app);
@@ -342,9 +341,7 @@ pub fn introspect(app: &App) -> Json {
     });
     v["digest"] = crate::notify::digest::state(app);
     v["winpill"] = crate::winpill::state(app);
-    v["canvas"] = crate::islecanvas::state(app);
-    v["canvas"]["world"] = crate::isleworld::state(app);
-    v["canvas"]["folder_picker"] = crate::islepick::state(app);
+    v["notes"] = crate::wsnotes::state(app);
     v["file_chooser"] = crate::filechooser::state(app);
     v["wm"] = crate::wmc::state(app);
     v["lid"] = crate::lid::state(app);
@@ -373,6 +370,8 @@ pub fn run() -> Result<(), String> {
     let path = config::path();
     // W8: [hypr] → luneo-wm's own sections, before the file is read for good.
     let wmconf = crate::wmmigrate::run(&path);
+    // R1: [island] → [workspace].
+    crate::wsmigrate::run(&path);
     let text = config::read(&path)?;
     let (cfg, text, error) = match Config::parse(&text) {
         Ok(c) => (c, text, None),

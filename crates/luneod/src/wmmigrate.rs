@@ -602,7 +602,7 @@ pub fn migrate(text: &str, today: &str) -> Result<Outcome, String> {
     look(hypr, &mut items, &mut out.skipped, &mut out.notes);
     rules(hypr, &mut items, &mut out.skipped, &mut out.notes);
     if hypr.contains_key("workspace_rule") {
-        out.skipped.push(("hypr.workspace_rule".into(), "luneo-wm has islands, not numbered workspaces".into()));
+        out.skipped.push(("hypr.workspace_rule".into(), "luneo-wm has the workspaces 1-9 per monitor, named by folder".into()));
     }
 
     out.candidates = items.len();

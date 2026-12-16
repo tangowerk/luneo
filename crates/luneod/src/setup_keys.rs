@@ -1203,12 +1203,12 @@ mod tests {
 
     #[test]
     fn luneo_wms_own_keys_are_flagged() {
-        assert_eq!(builtin_on(None, "SUPER + 1"), Some("Island 1"));
+        assert_eq!(builtin_on(None, "SUPER + 1"), Some("Workspace 1"));
         assert_eq!(builtin_on(None, "SUPER + SHIFT + Escape"), Some("Leave the session"));
         assert!(builtin_on(None, "SUPER + SHIFT + K").is_none());
         // By code: Super+code:10 is Super+1 on a German layout, Super+code:49 the map.
         let de = crate::keymap::tests::german();
-        assert_eq!(builtin_on(Some(&de), "SUPER + code:10"), Some("Island 1"));
-        assert_eq!(builtin_on(Some(&de), "SUPER + code:49"), Some("The map of all islands"));
+        assert_eq!(builtin_on(Some(&de), "SUPER + code:10"), Some("Workspace 1"));
+        assert_eq!(builtin_on(Some(&de), "SUPER + code:49"), Some("The map of all workspaces"));
     }
 }

@@ -82,13 +82,14 @@ pub enum Focus {
     Name,
 }
 
-/// A place on the left: an island's folder, Home, a bookmark, a drive.
+/// A place on the left: a workspace's folder, Home, a bookmark, a drive.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Place {
     pub label: String,
     pub path: PathBuf,
     pub glyph: &'static str,
-    pub island: bool,
+    /// A workspace's folder (Alt+1–9 pick them).
+    pub workspace: bool,
     /// Recent (no folder of its own).
     pub recent: bool,
     /// The heading above it, for the first place of a block.
@@ -410,56 +411,56 @@ fn place(app: &App, parent: &str) -> Option<(String, (f32, f32), (f32, f32))> {
 /// xdg-foreign exports and X ids, luneo_wm_v1 v16), else the focused window.
 fn parent_window(app: &App, parent: &str) -> Option<String> {
     crate::wmc::window_of_handle(app, parent)
-        .map(crate::isleworld::addr)
+        .map(crate::wmc::addr)
         .or_else(|| crate::capture::wmlayout::active_window(app))
 }
 
-/// The folder to start in: the app's, the current file's, else the asking window's island
+/// The folder to start in: the app's, the current file's, else the asking window's workspace
 /// folder, else Home.
 fn start_dir(app: &App, req: &Req) -> PathBuf {
-    let home = crate::islandir::expand(crate::islandir::HOME);
+    let home = crate::wsdir::expand(crate::wsdir::HOME);
     if let Some(f) = req.folder.as_ref().filter(|f| f.is_dir()) {
         return f.clone();
     }
     if let Some(f) = req.file.as_ref().and_then(|f| f.parent()).filter(|f| f.is_dir()) {
         return f.to_path_buf();
     }
-    let island = crate::capture::wmlayout::active_window(app)
+    let ws = crate::capture::wmlayout::active_window(app)
         .and_then(|a| a.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()))
         .and_then(|id| app.core.wm.windows.iter().find(|w| w.id == id))
-        .and_then(|w| app.core.wm.islands.iter().find(|i| i.id == w.island))
-        .filter(|i| crate::islandir::is_dir(&i.name))
-        .map(|i| crate::islandir::expand(&i.name))
+        .and_then(|w| app.core.wm.workspaces.iter().find(|i| i.id == w.workspace))
+        .filter(|i| crate::wsdir::is_dir(&i.name))
+        .map(|i| crate::wsdir::expand(&i.name))
         .filter(|p| p.is_dir());
-    island.unwrap_or(home)
+    ws.unwrap_or(home)
 }
 
-/// Islands with a folder, Home, Recent, the asking app's last folder, the usual folders, GTK
+/// Workspaces with a folder, Home, Recent, the asking app's last folder, the usual folders, GTK
 /// bookmarks, the root.
 fn places(app: &App, app_id: &str) -> Vec<Place> {
-    let home = crate::islandir::expand(crate::islandir::HOME);
+    let home = crate::wsdir::expand(crate::wsdir::HOME);
     let mut v: Vec<Place> = Vec::new();
     let mut seen: Vec<PathBuf> = Vec::new();
-    let mut push = |v: &mut Vec<Place>, label: String, path: PathBuf, glyph: &'static str, island: bool| {
+    let mut push = |v: &mut Vec<Place>, label: String, path: PathBuf, glyph: &'static str, workspace: bool| {
         if seen.contains(&path) || !path.is_dir() {
             return;
         }
         seen.push(path.clone());
-        v.push(Place { label, path, glyph, island, recent: false, block: None });
+        v.push(Place { label, path, glyph, workspace, recent: false, block: None });
     };
-    let mut isles: Vec<&crate::wmc::Island> =
-        app.core.wm.islands.iter().filter(|i| crate::islandir::is_dir(&i.name) && i.name != crate::islandir::HOME).collect();
-    isles.sort_by_key(|i| (i.output.clone(), i.index));
-    for i in isles {
-        push(&mut v, crate::islandir::label(&i.name), crate::islandir::expand(&i.name), "◆", true);
+    let mut spaces: Vec<&crate::wmc::Workspace> =
+        app.core.wm.workspaces.iter().filter(|i| crate::wsdir::is_dir(&i.name) && i.name != crate::wsdir::HOME).collect();
+    spaces.sort_by_key(|i| (i.output.clone(), i.slot));
+    for i in spaces {
+        push(&mut v, crate::wsdir::label(&i.name), crate::wsdir::expand(&i.name), "◆", true);
     }
     let n = v.len();
     push(&mut v, "Home".into(), home.clone(), "⌂", false);
-    v.push(Place { label: "Recent".into(), path: PathBuf::new(), glyph: "↺", island: false, recent: true, block: None });
+    v.push(Place { label: "Recent".into(), path: PathBuf::new(), glyph: "↺", workspace: false, recent: true, block: None });
     if let Some(p) = recent::last_folder(app_id) {
         let who = app_id.rsplit('.').next().unwrap_or(app_id);
         let who: String = who.chars().take(1).flat_map(char::to_uppercase).chain(who.chars().skip(1)).collect();
-        v.push(Place { label: format!("Last in {who}"), path: p, glyph: "»", island: false, recent: false, block: None });
+        v.push(Place { label: format!("Last in {who}"), path: p, glyph: "»", workspace: false, recent: false, block: None });
     }
     for d in ["Desktop", "Documents", "Downloads", "Pictures", "Videos", "Music"] {
         push(&mut v, d.into(), home.join(d), "▸", false);
@@ -469,7 +470,7 @@ fn places(app: &App, app_id: &str) -> Vec<Place> {
     }
     push(&mut v, "Root".into(), PathBuf::from("/"), "/", false);
     if n > 0 {
-        v[0].block = Some("Islands");
+        v[0].block = Some("Workspaces");
     }
     if let Some(p) = v.get_mut(n) {
         p.block = Some("Places");
@@ -605,7 +606,7 @@ fn find(app: &mut App) {
     if q.chars().count() < 3 || q.starts_with(['~', '/']) || !cfg.enabled {
         return;
     }
-    let home = crate::islandir::expand(crate::islandir::HOME);
+    let home = crate::wsdir::expand(crate::wsdir::HOME);
     let roots: Vec<PathBuf> = cfg.roots.iter().map(|r| if r == "~" { home.clone() } else { crate::background::expand(r) }).collect();
     let hidden = cfg.hidden;
     let seq = app.ui.fc.find.clone();
@@ -690,7 +691,7 @@ fn jump(app: &mut App) -> bool {
     if !d.q.starts_with(['~', '/']) {
         return false;
     }
-    let p = crate::islandir::expand(d.q.trim_end_matches('/').trim());
+    let p = crate::wsdir::expand(d.q.trim_end_matches('/').trim());
     let p = if p.as_os_str().is_empty() { PathBuf::from("/") } else { p };
     if p.is_dir() {
         go(app, p, None);
@@ -788,7 +789,7 @@ fn confirm(app: &mut App) {
             if name.is_empty() {
                 return;
             }
-            let p = if name.starts_with(['~', '/']) { crate::islandir::expand(&name) } else { d.dir.join(&name) };
+            let p = if name.starts_with(['~', '/']) { crate::wsdir::expand(&name) } else { d.dir.join(&name) };
             if p.is_dir() {
                 return go(app, p, None);
             }

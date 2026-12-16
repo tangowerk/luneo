@@ -83,7 +83,7 @@ pub fn rank(uses: Vec<Use>, now: u64) -> Vec<Use> {
 
 /// The Recent listing: existing files and folders, best first.
 pub fn list(fr: Option<&crate::frecency::Frecency>) -> Vec<Entry> {
-    let home = crate::islandir::expand(crate::islandir::HOME);
+    let home = crate::wsdir::expand(crate::wsdir::HOME);
     let xdg = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/share"));
     let mut uses = std::fs::read_to_string(xdg.join("recently-used.xbel")).map(|t| parse_xbel(&t)).unwrap_or_default();
     if let Some(f) = fr {

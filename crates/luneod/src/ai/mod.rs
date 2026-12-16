@@ -446,13 +446,24 @@ fn snapshot_with(app: &App, detail: bool, all_settings: bool) -> String {
     s
 }
 
-/// luneo-wm's islands and windows (addresses `0x<id>`; positions in the screen layout the
+/// luneo-wm's workspaces and windows (addresses `0x<id>`; positions in the screen layout the
 /// pointer tools use, "off screen" when no output's camera shows the window).
 fn wm_lines(app: &App, detail: bool) -> String {
     let st = &app.core.wm;
-    let isl = |id: u32| st.islands.iter().find(|i| i.id == id).map_or_else(|| "none (floating)".to_string(), |i| format!("{} \"{}\"", i.index, i.name));
-    let names: Vec<String> = st.islands.iter().map(|i| format!("{} \"{}\" ({})", i.index, i.name, i.layout)).collect();
-    let mut s = format!("Islands (luneo-wm): {}\n", names.join(", "));
+    let ws = |id: u32| {
+        st.workspaces
+            .iter()
+            .find(|i| i.id == id)
+            .map_or_else(|| "none (floating)".to_string(), |i| format!("{} {} \"{}\"", i.output, i.slot, i.name))
+    };
+    let used = |id: u32| st.windows.iter().any(|w| w.workspace == id);
+    let names: Vec<String> = st
+        .workspaces
+        .iter()
+        .filter(|i| i.shown || used(i.id) || !i.name.is_empty())
+        .map(|i| format!("{} {} \"{}\" ({}{})", i.output, i.slot, i.name, i.layout, if i.shown { ", shown" } else { "" }))
+        .collect();
+    let mut s = format!("Workspaces 1-9 per monitor (luneo-wm), in use: {}\n", names.join(", "));
     let placed = crate::capture::wmlayout::wm_clients(app);
     match st.windows.iter().find(|w| w.id == st.focus.0) {
         Some(w) => s.push_str(&format!("Focused window: {} \"{}\" (0x{:x})\n", w.app_id, w.title, w.id)),
@@ -461,7 +472,7 @@ fn wm_lines(app: &App, detail: bool) -> String {
     s.push_str("Windows:\n");
     for w in &st.windows {
         let title: String = w.title.chars().take(80).collect();
-        s.push_str(&format!("- 0x{:x} {} \"{title}\" on island {}", w.id, w.app_id, isl(w.island)));
+        s.push_str(&format!("- 0x{:x} {} \"{title}\" on workspace {}", w.id, w.app_id, ws(w.workspace)));
         let mut flags = Vec::new();
         if w.minimized {
             flags.push("minimized".to_string());

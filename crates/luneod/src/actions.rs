@@ -281,60 +281,60 @@ pub const ACTIONS: &[Def] = &[
         run: file_open,
     },
     Def {
-        name: "island.map",
+        name: "workspace.map",
         class: Class::ReadOnly,
-        summary: "Islands: open the map of the focused monitor's islands (zoom, pick, fly there), or go back when it is open",
+        summary: "Workspaces: open the map of all workspaces (zoom, pick, go there), or go back when it is open",
         schema: schema::<Empty>,
-        run: island_map,
+        run: ws_map,
     },
     Def {
-        name: "island.go",
+        name: "workspace.go",
         class: Class::Reversible,
-        summary: "Islands: fly to the next / previous island of the focused monitor, to the one with key N, to the nearest window of this island in a direction, or to a window (to = next|prev|left|right|up|down|N|0x…: its island, then the window)",
-        schema: schema::<IslandGoParams>,
-        run: island_go,
+        summary: "Workspaces: go to the next / previous workspace with windows (all monitors), to workspace N (1–9) of the focused monitor, to the nearest window of this workspace in a direction, or to a window (to = next|prev|left|right|up|down|N|0x…: its workspace, then the window)",
+        schema: schema::<WsGoParams>,
+        run: ws_go,
     },
     Def {
-        name: "island.dir",
+        name: "workspace.dir",
         class: Class::Reversible,
-        summary: "Islands: bind an island (default the focused one; island = its id) to a folder (dir: a path, ~ for home; a folder inside a git checkout means the repository's root); an island already on that folder takes its windows (they merge)",
-        schema: schema::<IslandDirParams>,
-        run: island_dir,
+        summary: "Workspaces: bind a workspace (default the focused one; workspace = its id) to a folder (dir: a path, ~ for home; a folder inside a git checkout means the repository's root); a workspace already on that folder takes its windows (they merge)",
+        schema: schema::<WsDirParams>,
+        run: ws_dir,
     },
     Def {
-        name: "island.monitor",
+        name: "workspace.layout",
         class: Class::Reversible,
-        summary: "Islands: move an island (default the focused window's; island = its id) to another monitor (monitor: a connector like DP-2, desc:make model serial, or next); every monitor has islands of its own, Super+1–9 count the focused monitor's",
-        schema: schema::<IslandMonitorParams>,
-        run: island_monitor,
+        summary: "Workspaces: a workspace's layout (default the focused monitor's; workspace = its id): master (master and stack), grid, toggle, or reset (the dividers back: master 55 %, equal tiles)",
+        schema: schema::<WsLayoutParams>,
+        run: ws_layout,
     },
     Def {
-        name: "island.rule",
+        name: "workspace.rule",
         class: Class::Reversible,
-        summary: "Islands: new windows of an app (app id, exactly) open on an island: dir = a folder (~/…), home, focused, or any other name (an island without a folder); no dir removes the app's rule ([[island.rule]] in luneo.toml)",
-        schema: schema::<IslandRuleParams>,
-        run: island_rule,
+        summary: "Workspaces: new windows of an app (app id, exactly) open on a workspace: dir = a folder (~/…), home, focused, or any other name (a workspace without a folder); no dir removes the app's rule ([[workspace.rule]] in luneo.toml)",
+        schema: schema::<WsRuleParams>,
+        run: ws_rule,
     },
     Def {
-        name: "island.note",
+        name: "workspace.note",
         class: Class::Reversible,
-        summary: "Islands: pin a note to an island's canvas (default the focused island; island = its folder or #<id>), shown beside its windows",
-        schema: schema::<IslandNoteParams>,
-        run: island_note,
+        summary: "Workspaces: pin a note to a workspace (default the focused one; workspace = its folder or #<id>)",
+        schema: schema::<WsNoteParams>,
+        run: ws_note,
     },
     Def {
-        name: "island.unnote",
+        name: "workspace.unnote",
         class: Class::Reversible,
-        summary: "Islands: remove a note from an island's canvas by its id (desktop_state canvas / island.note's reply)",
-        schema: schema::<IslandUnnoteParams>,
-        run: island_unnote,
+        summary: "Workspaces: remove a note from a workspace by its id (desktop_state notes / workspace.note's reply)",
+        schema: schema::<WsUnnoteParams>,
+        run: ws_unnote,
     },
     Def {
-        name: "island.list",
+        name: "workspace.list",
         class: Class::Reversible,
-        summary: "Islands: show a short list on an island's canvas (e.g. the project's open backlog items); no items removes it",
-        schema: schema::<IslandListParams>,
-        run: island_list,
+        summary: "Workspaces: pin a short list to a workspace (e.g. the project's open backlog items); no items removes it",
+        schema: schema::<WsListParams>,
+        run: ws_list,
     },
     Def {
         name: "workspace.focus",
@@ -372,16 +372,9 @@ pub const ACTIONS: &[Def] = &[
         run: window_minimize,
     },
     Def {
-        name: "window.reset_size",
-        class: Class::Reversible,
-        summary: "Give an island window the island's size again after it was resized (Super + right mouse button); on a grid island the dividers go back to equal tiles (nothing to undo)",
-        schema: schema::<WindowParams>,
-        run: window_reset_size,
-    },
-    Def {
         name: "window.restore",
         class: Class::Reversible,
-        summary: "Restore a minimized window (default: the newest) to the current workspace (luneo-wm: to its island) and focus it",
+        summary: "Restore a minimized window (default: the newest) to its workspace and focus it",
         schema: schema::<WindowParams>,
         run: window_restore,
     },
@@ -423,7 +416,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "panel.show",
         class: Class::ReadOnly,
-        summary: "Open the panel; mode: all (default), themes, backgrounds, clipboard, emoji, menu, keys, setup or folder (pick the folder of an island, island = id, or the island a window moves to, window = 0x…); query puts text into its search (\"< …\" asks the AI), submit: true runs such an AI request right away (then ai_wait waits for the answer) or a shell command \"> …\" (in a terminal, background: true without; needs the agent grant)",
+        summary: "Open the panel; mode: all (default), themes, backgrounds, clipboard, emoji, menu, keys, setup or folder (pick the folder of a workspace, workspace = id, or the folder a window moves to, window = 0x…); query puts text into its search (\"< …\" asks the AI), submit: true runs such an AI request right away (then ai_wait waits for the answer) or a shell command \"> …\" (in a terminal, background: true without; needs the agent grant)",
         schema: schema::<PanelParams>,
         run: panel_show,
     },
@@ -486,7 +479,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "window.move",
         class: Class::Reversible,
-        summary: "Move a window to an island (by id, name or folder) without following it",
+        summary: "Move a window to a workspace (by id, name or folder: a folder without one takes the lowest free workspace of the focused monitor) without following it",
         schema: schema::<WindowMoveParams>,
         run: window_move,
     },
@@ -780,7 +773,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "wm.rules",
         class: Class::Reversible,
-        summary: "Set or remove luneo-wm's window rules ([[window_rule]] in luneo.toml, kept by name): rule = { enabled, match: { app_id, title } (regexes over the whole text, at least one), island, output (an [[output]] name or connector), fullscreen, floating, size \"WxH\" }, null removes it; at = list index for a new rule (rules apply in order; default: the end). luneo-wm reloads the file itself",
+        summary: "Set or remove luneo-wm's window rules ([[window_rule]] in luneo.toml, kept by name): rule = { enabled, match: { app_id, title } (regexes over the whole text, at least one), workspace (a name or 1-9), output (an [[output]] name or connector), fullscreen, floating, size \"WxH\" }, null removes it; at = list index for a new rule (rules apply in order; default: the end). luneo-wm reloads the file itself",
         schema: schema::<WmRulesParams>,
         run: wm_rules,
     },
@@ -877,7 +870,7 @@ pub fn list() -> Vec<ActionInfo> {
 /// panel's `>` line, MCP app:exec) run as the user without confinement; only commands naming
 /// pkexec/sudo/doas/su or a systemctl/loginctl power verb are refused (spawn::guest_line_gate).
 const GUEST_SAFE: &[&str] = &[
-    // The guest's compositor: windows, workspaces, islands, monitors, zoom, keys.
+    // The guest's compositor: windows, workspaces, monitors, zoom, keys.
     "desktop.zoom",
     "desktop.key",
     "workspace.focus",
@@ -889,16 +882,15 @@ const GUEST_SAFE: &[&str] = &[
     "window.close",
     "window.minimize",
     "window.restore",
-    "window.reset_size",
     "window.close_all",
-    "island.map",
-    "island.go",
-    "island.dir",
-    "island.monitor",
-    "island.rule",
-    "island.note",
-    "island.unnote",
-    "island.list",
+    "workspace.map",
+    "workspace.go",
+    "workspace.dir",
+    "workspace.layout",
+    "workspace.rule",
+    "workspace.note",
+    "workspace.unnote",
+    "workspace.list",
     "app.run",
     "app.launch",
     "file.open",
@@ -1281,8 +1273,8 @@ struct WindowAddrParams {
 struct WindowMoveParams {
     /// Window address (0x…).
     address: String,
-    /// Island: its id, its name, or a folder ("~/projects/x": that folder's island, made when
-    /// missing); default the island the camera is on.
+    /// Workspace: its id, its name, or a folder ("~/projects/x": that folder's workspace, the
+    /// lowest free one when none has it); default the focused monitor's.
     workspace: Option<String>,
 }
 
@@ -1364,7 +1356,7 @@ struct PanelParams {
     /// backgrounds (background picker), clipboard (history), emoji, menu (system menu), keys
     /// (key binds), setup, bluetooth, audio (outputs, inputs, apps with volume), network
     /// (Wi-Fi, wired, VPN), music (YouTube search and player; the query searches) or folder
-    /// (an island's folder, or the island a window moves to: island, window).
+    /// (a workspace's folder, or the folder a window moves to: workspace, window).
     mode: Option<String>,
     /// Setup page to open (mode setup, panel.show only; default desktop), by topic: Look effects;
     /// Desktop desktop, monitors; Input keyboard, keys; luneo-wm wmlook, wmrules, wminput; Power
@@ -1378,10 +1370,10 @@ struct PanelParams {
     submit: Option<bool>,
     /// With a `>` query: run it in the background (Ctrl+Enter) instead of a terminal.
     background: Option<bool>,
-    /// Mode folder (panel.show only): the island whose folder to pick (id; default the focused
+    /// Mode folder (panel.show only): the workspace whose folder to pick (id; default the focused
     /// one).
-    island: Option<u32>,
-    /// Mode folder (panel.show only): the window (0x…) to move to the picked folder's island.
+    workspace: Option<u32>,
+    /// Mode folder (panel.show only): the window (0x…) to move to the picked folder's workspace.
     window: Option<String>,
 }
 
@@ -2548,8 +2540,8 @@ fn file_open(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct IslandGoParams {
-    /// next, prev, left|right|up|down (a window of this island), an island key (1…9, 0) or a
+struct WsGoParams {
+    /// next, prev, left|right|up|down (a window of this workspace), a workspace key (1…9) or a
     /// window address (0x…).
     #[schemars(with = "String")]
     to: Json,
@@ -2557,269 +2549,261 @@ struct IslandGoParams {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct IslandDirParams {
+struct WsDirParams {
     /// The folder: a path (~ for home); its git repository's root when it lies in one.
     dir: String,
-    /// The island's id (desktop_state); default the island the camera is on.
-    island: Option<u32>,
+    /// The workspace's id (desktop_state); default the focused monitor's.
+    workspace: Option<u32>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct IslandMonitorParams {
-    /// The monitor: a connector (DP-2, eDP-1), desc:make model serial, or next (the next one).
-    monitor: String,
-    /// The island's id (desktop_state); default the focused window's island.
-    island: Option<u32>,
+struct WsLayoutParams {
+    /// master, grid, toggle or reset.
+    layout: String,
+    /// The workspace's id (desktop_state); default the focused monitor's.
+    workspace: Option<u32>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct IslandRuleParams {
+struct WsRuleParams {
     /// The app id (Wayland) or class (X11), exactly as desktop_state shows it.
     app: String,
-    /// Where its new windows go: a folder (~/…), home, focused or an island name; none removes the rule.
+    /// Where its new windows go: a folder (~/…), home, focused or a workspace name; none removes the rule.
     dir: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct IslandNoteParams {
+struct WsNoteParams {
     /// The note's text (up to 400 characters).
     text: String,
-    /// Island: its folder ("~/projects/x") or #<id>; default the focused one.
-    island: Option<String>,
-    /// Who wrote it (shown under the note).
+    /// Workspace: its folder ("~/projects/x") or #<id>; default the focused one.
+    workspace: Option<String>,
+    /// Who wrote it.
     by: Option<String>,
-    /// Replaces the text of this note (from island notes in introspect) instead of adding one.
+    /// Replaces the text of this note (from the notes in introspect) instead of adding one.
     id: Option<u64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct IslandUnnoteParams {
+struct WsUnnoteParams {
     id: u64,
-    island: Option<String>,
+    workspace: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct IslandListParams {
+struct WsListParams {
     /// Heading, e.g. "Backlog · luneo".
     #[serde(default)]
     title: String,
     /// Up to 12 short lines; none removes the list.
     #[serde(default)]
     items: Vec<String>,
-    island: Option<String>,
+    workspace: Option<String>,
     by: Option<String>,
 }
 
-fn island_note(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: IslandNoteParams = params(p)?;
+fn ws_note(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: WsNoteParams = params(p)?;
     if dry {
         return Ok(Outcome { effect: "would pin the note".into(), inverse: None, key: None, state: Json::Null });
     }
     if let Some(id) = p.id {
-        let (key, old) = crate::islecanvas::edit_note(app, p.island, id, &p.text).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
+        let (key, old) = crate::wsnotes::edit_note(app, p.workspace, id, &p.text).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
         return Ok(Outcome {
             effect: format!("note {id} on {key} changed"),
-            inverse: Some(call("island.note", json!({ "text": old, "island": key, "id": id }))),
+            inverse: Some(call("workspace.note", json!({ "text": old, "workspace": key, "id": id }))),
             key: None,
-            state: json!({ "id": id, "island": key }),
+            state: json!({ "id": id, "workspace": key }),
         });
     }
     let by = p.by.unwrap_or_default();
-    let (key, id) = crate::islecanvas::add_note(app, p.island, &p.text, &by).map_err(|e| Error::new(code::UNAVAILABLE, e))?;
+    let (key, id) = crate::wsnotes::add_note(app, p.workspace, &p.text, &by).map_err(|e| Error::new(code::UNAVAILABLE, e))?;
     Ok(Outcome {
         effect: format!("note {id} on {key}"),
-        inverse: Some(call("island.unnote", json!({ "id": id, "island": key }))),
+        inverse: Some(call("workspace.unnote", json!({ "id": id, "workspace": key }))),
         key: None,
-        state: json!({ "id": id, "island": key }),
+        state: json!({ "id": id, "workspace": key }),
     })
 }
 
-fn island_unnote(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: IslandUnnoteParams = params(p)?;
+fn ws_unnote(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: WsUnnoteParams = params(p)?;
     if dry {
         return Ok(Outcome { effect: format!("would remove note {}", p.id), inverse: None, key: None, state: Json::Null });
     }
-    let (key, n) = crate::islecanvas::remove_note(app, p.island, p.id).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
+    let (key, n) = crate::wsnotes::remove_note(app, p.workspace, p.id).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
     // The undo puts the very note back (same id).
-    let inverse = call("island.note", json!({ "text": n.text, "island": key, "by": n.by }));
+    let inverse = call("workspace.note", json!({ "text": n.text, "workspace": key, "by": n.by }));
     Ok(Outcome { effect: format!("removed note {} from {key}", p.id), inverse: Some(inverse), key: None, state: Json::Null })
 }
 
-fn island_list(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: IslandListParams = params(p)?;
+fn ws_list(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: WsListParams = params(p)?;
     if dry {
         return Ok(Outcome { effect: format!("would show {} items", p.items.len()), inverse: None, key: None, state: Json::Null });
     }
     let by = p.by.unwrap_or_default();
     let n = p.items.len();
-    let (key, old) = crate::islecanvas::set_list(app, p.island, &p.title, p.items, &by).map_err(|e| Error::new(code::UNAVAILABLE, e))?;
+    let (key, old) = crate::wsnotes::set_list(app, p.workspace, &p.title, p.items, &by).map_err(|e| Error::new(code::UNAVAILABLE, e))?;
     let inverse = match old {
-        Some(l) => json!({ "title": l.title, "items": l.items, "island": key, "by": l.by }),
-        None => json!({ "items": [], "island": key }),
+        Some(l) => json!({ "title": l.title, "items": l.items, "workspace": key, "by": l.by }),
+        None => json!({ "items": [], "workspace": key }),
     };
     Ok(Outcome {
         effect: if n == 0 { format!("list removed from {key}") } else { format!("list of {n} on {key}") },
-        inverse: Some(call("island.list", inverse)),
-        key: Some(format!("island.list:{key}")),
+        inverse: Some(call("workspace.list", inverse)),
+        key: Some(format!("workspace.list:{key}")),
         state: Json::Null,
     })
 }
 
-fn island_map(app: &mut App, _: Json, dry: bool) -> Result<Outcome, Error> {
+fn ws_map(app: &mut App, _: Json, dry: bool) -> Result<Outcome, Error> {
     let wm = app.core.wm.wm.clone().ok_or_else(|| Error::new(code::UNAVAILABLE, "no luneo-wm connection"))?;
     let open = app.core.wm.map;
     if !dry {
-        // 2 = toggle: open shows the map, an open map closes (back to the island).
+        // 2 = toggle: open shows the map, an open map closes (back to the workspace).
         wm.map(2);
     }
-    let effect = if open { "close the island map" } else { "open the island map" };
+    let effect = if open { "close the map" } else { "open the map" };
     Ok(Outcome { effect: if dry { format!("would {effect}") } else { effect.into() }, inverse: None, key: None, state: Json::Null })
 }
 
-/// The island name of a folder as given (`~`, a path): the root of its repository in `~` form.
-/// `#…` passes unchanged (the undo of a binding gives an unnamed island its placeholder back).
+/// The workspace name of a folder as given (`~`, a path): the root of its repository in `~`
+/// form. `#` alone passes as no name (the undo of a binding takes the name away again).
 fn folder_name(dir: &str) -> Result<String, Error> {
     let dir = dir.trim();
-    if dir.starts_with('#') {
-        return Ok(dir.to_string());
+    if dir == "#" {
+        return Ok(String::new());
     }
     let d = match dir {
         "" => return Err(Error::new(code::INVALID_PARAMS, "dir: a folder")),
-        "home" | "~" => return Ok(crate::islandir::HOME.into()),
-        d => crate::islandir::expand(d),
+        "home" | "~" => return Ok(crate::wsdir::HOME.into()),
+        d => crate::wsdir::expand(d),
     };
     if !d.is_absolute() || !d.is_dir() {
         return Err(failed(format!("no folder {dir}")));
     }
-    Ok(crate::islandir::tilde(&crate::islandir::root(&d)))
+    Ok(crate::wsdir::tilde(&crate::wsdir::root(&d)))
 }
 
-fn island_rule(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: IslandRuleParams = params(p)?;
+fn ws_rule(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: WsRuleParams = params(p)?;
     let dir = p.dir.as_deref().map(str::trim).filter(|d| !d.is_empty());
     if p.app.trim().is_empty() {
         return Err(Error::new(code::INVALID_PARAMS, "app must not be empty"));
     }
-    if dir.is_some_and(|d| d.starts_with('#')) {
-        return Err(Error::new(code::INVALID_PARAMS, "an island without a name can't be a rule's target: name it first"));
-    }
     let path = app.core.config_path.clone().unwrap_or_else(config::path);
     let text = config::read(&path).map_err(failed)?;
-    let (new_text, old) = config::set_island_rule(&text, &p.app, dir).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
+    let (new_text, old) = config::set_workspace_rule(&text, &p.app, dir).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
     let changed = new_text != text;
     if !dry && changed {
         write_config(app, &path, &text, new_text)?;
     }
-    let shown = |d: Option<&str>| d.map_or("no rule".to_string(), |d| format!("island {}", crate::islandir::label(d)));
+    let shown = |d: Option<&str>| d.map_or("no rule".to_string(), |d| format!("workspace {}", crate::wsdir::label(d)));
     Ok(Outcome {
         effect: format!("new {} windows: {} → {}", p.app, shown(old.as_deref()), shown(dir)),
-        inverse: changed.then(|| call("island.rule", json!({ "app": p.app, "dir": old }))),
-        key: Some(format!("island.rule:{}", p.app)),
+        inverse: changed.then(|| call("workspace.rule", json!({ "app": p.app, "dir": old }))),
+        key: Some(format!("workspace.rule:{}", p.app)),
         state: json!({ "app": p.app, "dir": dir }),
     })
 }
 
-fn island_dir(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: IslandDirParams = params(p)?;
+/// A workspace as people know it: its folder's name, else its key on its monitor.
+fn ws_shown(st: &crate::wmc::State, id: u32) -> String {
+    let w = st.workspaces.iter().find(|w| w.id == id);
+    let name = w.map(|w| crate::wsdir::label(&w.name)).unwrap_or_default();
+    if name.is_empty() { format!("workspace {}", crate::wmc::ws_key(st, id)) } else { name }
+}
+
+fn ws_dir(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: WsDirParams = params(p)?;
     let st = &app.core.wm;
     let wm = st.wm.clone().ok_or_else(|| Error::new(code::UNAVAILABLE, "no luneo-wm connection"))?;
-    let id = p.island.unwrap_or(st.focus.1);
-    let isl = st.islands.iter().find(|i| i.id == id).cloned().ok_or_else(|| failed(format!("no island {id}")))?;
+    let id = p.workspace.unwrap_or(st.focus.1);
+    let ws = st.workspaces.iter().find(|w| w.id == id).cloned().ok_or_else(|| failed(format!("no workspace {id}")))?;
     let to = folder_name(&p.dir)?;
-    let shown = |n: &str| if n.starts_with('#') { format!("island {}", isl.index) } else { n.to_string() };
-    if isl.name == to {
-        return Ok(Outcome { effect: format!("{} is on {to} already", shown(&isl.name)), inverse: None, key: None, state: Json::Null });
-    }
-    if st.islands.iter().any(|i| i.name == to) {
-        // Same folder: this island's windows join that island (their notes are that folder's).
-        let wins: Vec<u32> = st.windows.iter().filter(|w| w.island == id && !w.floating).map(|w| w.id).collect();
-        if !dry {
-            for w in &wins {
-                wm.move_window(*w, to.clone());
-            }
-        }
-        return Ok(Outcome {
-            effect: format!("{} joins {to} ({} windows)", shown(&isl.name), wins.len()),
-            inverse: None,
-            key: None,
-            state: json!({ "merged": to }),
-        });
-    }
-    if !dry {
-        wm.name_island(id, to.clone());
-    }
-    Ok(Outcome {
-        effect: format!("{} → {to}", shown(&isl.name)),
-        inverse: Some(call("island.dir", json!({ "dir": isl.name, "island": id }))),
-        key: Some(format!("island.dir:{id}")),
-        state: Json::Null,
-    })
-}
-
-fn island_monitor(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: IslandMonitorParams = params(p)?;
-    let st = &app.core.wm;
-    if st.wm.as_ref().is_none_or(|w| wayland_client::Proxy::version(w) < 15) {
-        return Err(Error::new(code::UNAVAILABLE, "luneo-wm has no monitor strips (needs luneo_wm_v1 v15)"));
-    }
-    let focused = st.windows.iter().find(|w| w.id == st.focus.0).map(|w| w.island).filter(|i| *i != 0);
-    let id = p.island.or(focused).unwrap_or(st.focus.1);
-    let isl = st.islands.iter().find(|i| i.id == id).cloned().ok_or_else(|| failed(format!("no island {id}")))?;
-    let outs: Vec<&crate::wmout::Info> = st.outputs.iter().filter(|o| o.enabled).collect();
-    let target = if p.monitor == "next" {
-        let at = outs.iter().position(|o| o.name == isl.output);
-        let next = at.map_or(0, |i| (i + 1) % outs.len().max(1));
-        outs.get(next).map(|o| o.name.clone()).filter(|n| *n != isl.output)
-    } else {
-        let sel = p.monitor.as_str();
-        outs.iter()
-            .find(|o| o.name == sel || sel.strip_prefix("desc:").is_some_and(|d| !o.desc.is_empty() && o.desc.starts_with(d.trim())))
-            .map(|o| o.name.clone())
-    };
-    let to = target.ok_or_else(|| failed(format!("no other monitor {:?}", p.monitor)))?;
-    let shown = crate::islandir::label(&isl.name);
-    let shown = if shown.is_empty() { format!("island {}", isl.index) } else { shown };
-    if to == isl.output && !isl.guest {
+    let shown = ws_shown(st, id);
+    if ws.name == to {
         return Ok(Outcome { effect: format!("{shown} is on {to} already"), inverse: None, key: None, state: Json::Null });
     }
-    if !dry {
-        crate::wmc::set_island_output(app, id, &to);
+    if let Some(other) = st.workspaces.iter().find(|w| w.name == to && !to.is_empty()).map(|w| w.id) {
+        // Same folder: this workspace's windows join that one (their notes are that folder's).
+        let wins: Vec<u32> = st.windows.iter().filter(|w| w.workspace == id && !w.floating).map(|w| w.id).collect();
+        if !dry {
+            for w in &wins {
+                wm.move_window_to(*w, other, 0);
+            }
+        }
+        return Ok(Outcome { effect: format!("{shown} joins {to} ({} windows)", wins.len()), inverse: None, key: None, state: json!({ "merged": to }) });
     }
+    if !dry {
+        wm.name_workspace(id, to.clone());
+    }
+    let back = if ws.name.is_empty() { "#".to_string() } else { ws.name.clone() };
     Ok(Outcome {
-        effect: format!("{shown} → {to}"),
-        inverse: (!isl.output.is_empty()).then(|| call("island.monitor", json!({ "monitor": isl.output, "island": id }))),
-        key: Some(format!("island.monitor:{id}")),
+        effect: format!("{shown} → {}", if to.is_empty() { "no folder" } else { &to }),
+        inverse: Some(call("workspace.dir", json!({ "dir": back, "workspace": id }))),
+        key: Some(format!("workspace.dir:{id}")),
         state: Json::Null,
     })
 }
 
-fn island_go(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: IslandGoParams = params(p)?;
+fn ws_layout(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: WsLayoutParams = params(p)?;
+    let st = &app.core.wm;
+    let wm = st.wm.clone().ok_or_else(|| Error::new(code::UNAVAILABLE, "no luneo-wm connection"))?;
+    let id = p.workspace.unwrap_or(st.focus.1);
+    let ws = st.workspaces.iter().find(|w| w.id == id).cloned().ok_or_else(|| failed(format!("no workspace {id}")))?;
+    let shown = ws_shown(st, id);
+    let layout = p.layout.trim();
+    if layout == "reset" {
+        if !dry {
+            wm.reset_layout(id);
+        }
+        return Ok(Outcome { effect: format!("{shown}: dividers reset"), inverse: None, key: None, state: Json::Null });
+    }
+    let to = match (layout, ws.layout.as_str()) {
+        ("master" | "grid", _) => layout.to_string(),
+        ("toggle", "grid") => "master".into(),
+        ("toggle", _) => "grid".into(),
+        _ => return Err(Error::new(code::INVALID_PARAMS, "layout: master, grid, toggle or reset")),
+    };
+    if !dry && to != ws.layout {
+        wm.set_layout(id, to.clone());
+    }
+    Ok(Outcome {
+        effect: format!("{shown}: layout {to}"),
+        inverse: (to != ws.layout && !ws.layout.is_empty()).then(|| call("workspace.layout", json!({ "layout": ws.layout, "workspace": id }))),
+        key: Some(format!("workspace.layout:{id}")),
+        state: Json::Null,
+    })
+}
+
+fn ws_go(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: WsGoParams = params(p)?;
     let to = p.to.as_str().map(str::to_string).unwrap_or_else(|| p.to.to_string());
     let wm = app.core.wm.wm.clone().ok_or_else(|| Error::new(code::UNAVAILABLE, "no luneo-wm connection"))?;
     let cur = app.core.wm.focus.1;
     let effect = match to.as_str() {
-        "next" | "prev" => format!("fly to the {to} island"),
+        "next" | "prev" => format!("go to the {to} workspace"),
         d @ ("l" | "r" | "u" | "d" | "left" | "right" | "up" | "down") => {
             let d = &d[..1];
             if !dry {
                 wm.go(d.to_string());
             }
-            return Ok(Outcome { effect: format!("fly {d}"), inverse: None, key: None, state: Json::Null });
+            return Ok(Outcome { effect: format!("focus {d}"), inverse: None, key: None, state: Json::Null });
         }
-        k if k.len() <= 2 && k.chars().all(|c| c.is_ascii_digit()) => {
-            // Island keys count from 1 in world order; 0 is the tenth.
-            let n = if k.parse::<u32>().unwrap_or(0) == 0 { "10".to_string() } else { k.trim_start_matches('0').to_string() };
+        k if k.len() == 1 && k.chars().all(|c| ('1'..='9').contains(&c)) => {
             if !dry {
-                wm.go(n.clone());
+                wm.go(k.to_string());
             }
             return Ok(Outcome {
-                effect: format!("fly to island {n}"),
+                effect: format!("go to workspace {k}"),
                 inverse: (cur != 0).then(|| call("workspace.focus", json!({ "id": cur }))),
                 key: Some("workspace.focus".into()),
                 state: Json::Null,
@@ -2830,9 +2814,9 @@ fn island_go(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
             if !dry {
                 crate::wmc::focus_window_for(app, id);
             }
-            format!("fly to {}", wm_label(app, id))
+            format!("go to {}", wm_label(app, id))
         }
-        _ => return Err(Error::new(code::INVALID_PARAMS, "to: next, prev, left|right|up|down (a window of this island), an island key or a window address (0x…)")),
+        _ => return Err(Error::new(code::INVALID_PARAMS, "to: next, prev, left|right|up|down (a window of this workspace), 1-9 or a window address (0x…)")),
     };
     if !dry && (to == "next" || to == "prev") {
         wm.go(to.clone());
@@ -2847,7 +2831,7 @@ fn island_go(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 
 fn workspace_focus(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: WorkspaceParams = params(p)?;
-    wm_island_focus(app, p.id, dry)
+    wm_ws_focus(app, p.id, dry)
 }
 
 fn window_close(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
@@ -2886,34 +2870,18 @@ fn window_minimize(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> 
     };
     let (class, title, from) = crate::minimize::minimize(app, addr.as_deref(), dry).map_err(failed)?;
     Ok(Outcome {
-        effect: format!("minimize {class} \"{title}\" (from island {from})"),
+        effect: format!("minimize {class} \"{title}\" (from workspace {from})"),
         inverse: addr.map(|a| call("window.restore", json!({ "address": a }))),
         key: None,
         state: Json::Null,
     })
 }
 
-fn window_reset_size(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: WindowParams = params(p)?;
-    let id = match &p.address {
-        Some(a) => wm_id(app, a)?,
-        None => Some(app.core.wm.focus.0).filter(|f| *f != 0).ok_or_else(|| failed("no active window"))?,
-    };
-    let w = app.core.wm.windows.iter().find(|w| w.id == id);
-    if w.is_some_and(|w| w.floating || w.island == 0) {
-        return Err(failed(format!("{} floats: it keeps the size it was given", wm_label(app, id))));
-    }
-    if !dry && !crate::wmc::reset_window_size(app, id) {
-        return Err(failed("this luneo-wm can't reset window sizes yet (update luneo-wm)"));
-    }
-    Ok(Outcome { effect: format!("reset the size of {}", wm_label(app, id)), inverse: None, key: None, state: Json::Null })
-}
-
 fn window_restore(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: WindowParams = params(p)?;
     let (addr, class, title, to) = crate::minimize::restore(app, p.address.as_deref(), dry).map_err(failed)?;
     Ok(Outcome {
-        effect: format!("restore {class} \"{title}\" to island {to}"),
+        effect: format!("restore {class} \"{title}\" to workspace {to}"),
         inverse: Some(call("window.minimize", json!({ "address": addr }))),
         key: None,
         state: Json::Null,
@@ -2945,17 +2913,17 @@ fn wm_label(app: &App, id: u32) -> String {
     app.core.wm.windows.iter().find(|w| w.id == id).map_or(format!("0x{id:x}"), |w| format!("{} \"{}\"", w.app_id, w.title))
 }
 
-/// On luneo-wm a workspace is an island (its id): the camera flies there.
-fn wm_island_focus(app: &mut App, id: i64, dry: bool) -> Result<Outcome, Error> {
+/// Workspace `id` (luneo-wm's): its monitor shows it.
+fn wm_ws_focus(app: &mut App, id: i64, dry: bool) -> Result<Outcome, Error> {
     let st = &app.core.wm;
-    let isl = st.islands.iter().find(|i| i.id as i64 == id).ok_or_else(|| failed(format!("no island {id}")))?;
+    let ws = st.workspaces.iter().find(|w| w.id as i64 == id).ok_or_else(|| failed(format!("no workspace {id}")))?;
     let cur = st.focus.1;
     let changed = cur as i64 != id;
     if !dry && changed && let Some(wm) = &st.wm {
-        wm.go(isl.index.to_string());
+        wm.show_workspace(ws.id);
     }
     Ok(Outcome {
-        effect: format!("island {}", isl.name),
+        effect: ws_shown(st, ws.id),
         inverse: (changed && cur != 0).then(|| call("workspace.focus", json!({ "id": cur }))),
         key: Some("workspace.focus".into()),
         state: json!({ "workspace": id }),
@@ -2989,21 +2957,39 @@ fn window_move(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: WindowMoveParams = params(p)?;
     let id = wm_id(app, &p.address)?;
     let st = &app.core.wm;
-    let from = st.windows.iter().find(|w| w.id == id).and_then(|w| st.islands.iter().find(|i| i.id == w.island)).map(|i| i.name.clone()).unwrap_or_default();
-    // The target: an island by id or by name (a new name makes a new island).
+    let from = st.windows.iter().find(|w| w.id == id).map(|w| w.workspace).unwrap_or(0);
+    // The target: a workspace by id or name; a folder no workspace has: the lowest free one of
+    // the focused monitor, which takes the folder's name (luneo-wm's move_window).
+    enum To {
+        Id(u32),
+        Name(String),
+    }
     let target = match p.workspace {
-        // A folder: its island (B-159), named as routing names it.
-        Some(w) if crate::islandir::is_dir(w.trim()) && !st.islands.iter().any(|i| i.name == w) => folder_name(&w)?,
-        Some(w) => crate::wmc::island_name(st, &w),
-        None => st.islands.iter().find(|i| i.id == st.focus.1).map(|i| i.name.clone()).ok_or_else(|| failed("no island"))?,
+        None => To::Id(st.focus.1),
+        Some(w) => match crate::wmc::ws_by(st, w.trim()) {
+            Some(id) => To::Id(id),
+            None if crate::wsdir::is_dir(w.trim()) => match folder_name(&w)? {
+                n if st.workspaces.iter().any(|x| x.name == n) => To::Id(crate::wmc::ws_by(st, &n).unwrap_or(0)),
+                n => To::Name(n),
+            },
+            // A name of its own (no folder): the lowest free workspace takes it.
+            None if w.trim().parse::<u32>().is_err() && !w.trim().is_empty() => To::Name(w.trim().to_string()),
+            None => return Err(failed(format!("no workspace {w}"))),
+        },
     };
-    let changed = from != target;
+    let (changed, shown) = match &target {
+        To::Id(t) => (*t != from && *t != 0, ws_shown(st, *t)),
+        To::Name(n) => (true, n.clone()),
+    };
     if !dry && changed && let Some(wm) = &st.wm {
-        wm.move_window(id, target.clone());
+        match &target {
+            To::Id(t) => wm.move_window_to(id, *t, 0),
+            To::Name(n) => wm.move_window(id, n.clone()),
+        }
     }
     Ok(Outcome {
-        effect: format!("move {}: island {from} → {target}", wm_label(app, id)),
-        inverse: changed.then(|| call("window.move", json!({ "address": format!("0x{id:x}"), "workspace": from }))),
+        effect: format!("move {}: {} → {shown}", wm_label(app, id), ws_shown(st, from)),
+        inverse: changed.then(|| call("window.move", json!({ "address": format!("0x{id:x}"), "workspace": from.to_string() }))),
         key: Some(format!("window.move:0x{id:x}")),
         state: Json::Null,
     })
@@ -3033,14 +3019,13 @@ fn wm_swap(app: &mut App, p: WindowSwapParams, dry: bool) -> Result<Outcome, Err
         (None, None) => return Err(Error::new(code::INVALID_PARAMS, "give with or direction")),
     };
     let w = st.windows.iter().find(|w| w.id == focused);
-    if w.is_some_and(|w| w.floating || w.island == 0) {
-        return Err(failed(format!("{} floats: only island windows swap places", wm_label(app, focused))));
+    if w.is_some_and(|w| w.floating || w.workspace == 0) {
+        return Err(failed(format!("{} floats: only tiled windows swap places", wm_label(app, focused))));
     }
     if w.is_some_and(|w| w.fullscreen) {
         return Err(failed(format!("{} is fullscreen: leave fullscreen to swap places", wm_label(app, focused))));
     }
-    // Only a neighbour to trade with counts (luneo-wm would move a lone window into
-    // the empty cell, which has no clean inverse); nothing moved = an error, no journal step.
+    // Only a neighbour to trade with counts; nothing moved = an error, no journal step.
     let Some(other) = crate::wmc::neighbour(st, focused, d) else {
         return Err(failed(format!("{}: no window to swap with in that direction", wm_label(app, focused))));
     };
@@ -3092,7 +3077,7 @@ fn wm_window_set(app: &mut App, p: WindowSetParams, dry: bool) -> Result<Outcome
     if geometry && !floating {
         return Err(Error::new(
             code::INVALID_PARAMS,
-            "the window is tiled on its island: only a floating window takes a position and size (add floating: true to float it)",
+            "the window is tiled on its workspace: only a floating window takes a position and size (add floating: true to float it)",
         ));
     }
     if geometry && matches!(want_fs, Some("maximized" | "fullscreen")) {
@@ -3297,12 +3282,12 @@ fn panel_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     if p.page.is_some() && mode != palette::Mode::Setup {
         return Err(Error::new(code::INVALID_PARAMS, "page needs mode setup"));
     }
-    if (p.island.is_some() || p.window.is_some()) && mode != palette::Mode::Folder {
-        return Err(Error::new(code::INVALID_PARAMS, "island and window need mode folder"));
+    if (p.workspace.is_some() || p.window.is_some()) && mode != palette::Mode::Folder {
+        return Err(Error::new(code::INVALID_PARAMS, "workspace and window need mode folder"));
     }
-    let dir_for = match (&p.window, p.island) {
+    let dir_for = match (&p.window, p.workspace) {
         (Some(w), _) => Some(palette::DirFor::Window(wm_id(app, w)?)),
-        (None, Some(i)) => Some(palette::DirFor::Island(i)),
+        (None, Some(i)) => Some(palette::DirFor::Ws(i)),
         (None, None) => None,
     };
     let page = p.page.clone().unwrap_or_else(|| "desktop".into());
@@ -3317,7 +3302,7 @@ fn panel_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         }
         crate::corners::explicit_open(app);
         if mode == palette::Mode::Folder {
-            let t = dir_for.unwrap_or(palette::DirFor::Island(app.core.wm.focus.1));
+            let t = dir_for.unwrap_or(palette::DirFor::Ws(app.core.wm.focus.1));
             palette::open_folders(app, p.output, t);
         } else {
             palette::open_mode(app, p.output, mode);

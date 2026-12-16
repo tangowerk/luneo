@@ -59,8 +59,8 @@ pub struct Ws {
     pub key: String,
     /// Name when it differs from the number.
     pub label: String,
-    /// The label is an island's project (B-128).
-    pub island: bool,
+    /// The label is the workspace's folder (B-128).
+    pub named: bool,
     /// Visible on its monitor.
     pub active: bool,
     /// Visible on the focused monitor.
@@ -233,7 +233,8 @@ pub fn refresh(app: &mut App) {
     refresh_wm(app);
 }
 
-/// On luneo-wm (B-133): one group, a box per island, windows placed as they lie on the island.
+/// On luneo-wm (B-133): a group per monitor, a box per workspace with windows (and the shown
+/// one), windows placed as they lie there.
 fn refresh_wm(app: &mut App) {
     let st = &app.core.wm;
     let new_terms: Vec<(String, i64)> = st
@@ -257,11 +258,11 @@ fn refresh_wm(app: &mut App) {
         Some(app.images.icon(name.as_deref().unwrap_or(&class.to_lowercase())))
     };
     let output = app.output.clone().unwrap_or_default();
-    // Every monitor has islands of its own (SPEC 2026-12-15): one group per monitor, in the
-    // order their strips lie (top to bottom); luneo-wm before v15 has one group.
-    let group_of = |isl: &crate::wmc::Island| if isl.output.is_empty() { output.clone() } else { isl.output.clone() };
+    // Every monitor has its workspaces 1–9 (SPEC 2026-12-16): one group per monitor, in the
+    // order their strips lie (top to bottom).
+    let group_of = |isl: &crate::wmc::Workspace| if isl.output.is_empty() { output.clone() } else { isl.output.clone() };
     let mut outs: Vec<String> = Vec::new();
-    for isl in &st.islands {
+    for isl in &st.workspaces {
         let o = group_of(isl);
         if !outs.contains(&o) {
             outs.push(o);
@@ -273,11 +274,13 @@ fn refresh_wm(app: &mut App) {
     for out in outs {
         let (ow, oh) = app.output_size(Some(&out)).or_else(|| app.output_size(None)).unwrap_or((16.0, 9.0));
         let mut ws = Vec::new();
-        let mut mine_isl: Vec<&crate::wmc::Island> = st.islands.iter().filter(|i| group_of(i) == out).collect();
-        mine_isl.sort_by_key(|i| if i.slot > 0 { i.slot } else { i.index });
+        let used = |id: u32| st.windows.iter().any(|w| w.workspace == id && !w.minimized);
+        let mut mine_isl: Vec<&crate::wmc::Workspace> =
+            st.workspaces.iter().filter(|i| group_of(i) == out && (i.shown || used(i.id))).collect();
+        mine_isl.sort_by_key(|i| i.slot);
         for isl in mine_isl {
-            let mine: Vec<&crate::wmc::Window> = st.windows.iter().filter(|w| w.island == isl.id && !w.minimized).collect();
-            // The island's extent: its windows' rectangles.
+            let mine: Vec<&crate::wmc::Window> = st.windows.iter().filter(|w| w.workspace == isl.id && !w.minimized).collect();
+            // The workspace's extent: its windows' rectangles.
             let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
             for w in &mine {
                 x0 = x0.min(w.place.0);
@@ -286,7 +289,7 @@ fn refresh_wm(app: &mut App) {
                 y1 = y1.max(w.place.1 + w.place.3);
             }
             let (bw, bh) = ((x1 - x0).max(1) as f32, (y1 - y0).max(1) as f32);
-            // Fit the island into the monitor's aspect, centred.
+            // Fit the workspace into the monitor's aspect, centred.
             let s = (ow / bw).min(oh / bh);
             let (ox, oy) = ((ow - bw * s) / 2.0 / ow, (oh - bh * s) / 2.0 / oh);
             let mut wins: Vec<Win> = mine
@@ -315,9 +318,8 @@ fn refresh_wm(app: &mut App) {
                 .collect();
             wins.sort_by(|a, b| (a.rect[1], a.rect[0]).partial_cmp(&(b.rect[1], b.rect[0])).unwrap_or(std::cmp::Ordering::Equal));
             let active = st.focus.1 == isl.id;
-            let label = crate::islandir::label(&isl.name);
-            let key = if isl.slot > 0 { isl.slot } else { isl.index };
-            ws.push(Ws { id: isl.id as i64, key: key.to_string(), island: !label.is_empty(), label, active, focused: active, wins });
+            let label = crate::wsdir::label(&isl.name);
+            ws.push(Ws { id: isl.id as i64, key: isl.slot.to_string(), named: !label.is_empty(), label, active, focused: active, wins });
         }
         if !ws.is_empty() {
             groups.push(Group { monitor: out, aspect: ow / oh.max(1.0), ws });
@@ -330,7 +332,7 @@ fn refresh_wm(app: &mut App) {
         .list
         .iter()
         .filter_map(|m| {
-            let w = st.windows.iter().find(|w| crate::isleworld::addr(w.id) == m.address)?;
+            let w = st.windows.iter().find(|w| crate::wmc::addr(w.id) == m.address)?;
             Some(Win {
                 ident: ov.idents.get(&m.address).cloned().flatten(),
                 snap: m.snap.or_else(|| ov.snaps.get(&m.address).copied()),
@@ -697,8 +699,8 @@ pub fn paint_list(c: &mut Canvas, t: &Theme, ov: &Ov, sel: Option<&Target>, drag
             }
             let note = if !ws.label.is_empty() { ws.label.clone() } else if ws.wins.is_empty() { "empty".into() } else { String::new() };
             if !note.is_empty() {
-                // An island's project stands out like the agents' (B-128); a plain name stays quiet.
-                let (f, col) = if ws.island { (panel::ui(t, t.fs_body, true), t.accent) } else { (ef, t.faint) };
+                // A workspace's folder stands out like the agents' (B-128); a plain name stays quiet.
+                let (f, col) = if ws.named { (panel::ui(t, t.fs_body, true), t.accent) } else { (ef, t.faint) };
                 let l = panel::fit(c, &note, f, col_w - kw - 24.0);
                 c.text(bx + 8.0 + kw + 8.0, hy, &l, f, col);
             }
@@ -816,15 +818,15 @@ fn activate(app: &mut App, t: &Target) {
     crate::card::close_then(app, Call { name: name.into(), params });
 }
 
-/// Moves a window to island `target` (an id, or a new island's name; stays in the panel).
+/// Moves a window to workspace `target` (an id; stays in the panel).
 fn move_to(app: &mut App, addr: &str, target: String) {
     let same = app.ui.ov.ov.win(addr).is_some_and(|w| w.ws == target);
     if same {
         return;
     }
-    let k = target.parse::<i64>().map_or_else(|_| "new".to_string(), |id| crate::islands::key(app, id));
+    let k = target.parse::<u32>().map_or_else(|_| target.clone(), |id| crate::wmc::ws_key(&app.core.wm, id));
     let r = run(app, "window.move", json!({ "address": addr, "workspace": target }));
-    note(app, r.map(|_| format!("moved to island {k}")));
+    note(app, r.map(|_| format!("moved to workspace {k}")));
     refresh(app);
 }
 
@@ -849,14 +851,13 @@ fn menu(app: &mut App, addr: &str, minimized: bool) {
         if let Some(v) = g.ws.iter().find(|x| x.active)
             && v.id.to_string() != w.ws
         {
-            items.push((format!("Move to {} (island {})", g.monitor, v.key), call("window.move", json!({ "address": addr, "workspace": v.id.to_string() }))));
+            items.push((format!("Move to {} (workspace {})", g.monitor, v.key), call("window.move", json!({ "address": addr, "workspace": v.id.to_string() }))));
         }
     }
-    for slot in 1..=10 {
-        let target = crate::islands::slot_target(app, slot);
+    for slot in 1..=9 {
+        let Some(target) = crate::wmc::slot_ws(&app.core.wm, slot).map(|x| x.id.to_string()) else { continue };
         if target != w.ws {
-            let k = if slot == 10 { "0".to_string() } else { slot.to_string() };
-            items.push((format!("Move to island {k}"), call("window.move", json!({ "address": addr, "workspace": target }))));
+            items.push((format!("Move to workspace {slot}"), call("window.move", json!({ "address": addr, "workspace": target }))));
         }
     }
     items.push(("Close".into(), call("window.close", json!({ "address": addr }))));
@@ -884,8 +885,9 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
     if let Some(d) = digit {
         if let Target::Win(a) | Target::Min(a) = &cur {
             let a = a.clone();
-            let target = crate::islands::slot_target(app, if d == 0 { 10 } else { d as i64 });
-            move_to(app, &a, target);
+            if let Some(target) = crate::wmc::slot_ws(&app.core.wm, d).map(|x| x.id.to_string()) {
+                move_to(app, &a, target);
+            }
         }
         return true;
     }
@@ -1046,7 +1048,7 @@ mod tests {
             focused: false,
             ws: id.to_string(),
         };
-        Ws { id, key: id.to_string(), label: String::new(), island: false, active: false, focused: false, wins: vec![w; n] }
+        Ws { id, key: id.to_string(), label: String::new(), named: false, active: false, focused: false, wins: vec![w; n] }
     }
 
     #[test]

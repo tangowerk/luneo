@@ -116,7 +116,7 @@ start)
         fi
     } > "$run"
     chmod +x "$run"
-    # The terminal starts in the worktree, so luneod puts it on that project's island.
+    # The terminal starts in the worktree, so luneod puts it on that project's workspace.
     term=${WORKER_TERMINAL:-kitty}
     luneo launch -- "$term --title luneo-$lane --directory $dir $run" >/dev/null
     echo "started session luneo-$lane in $dir"

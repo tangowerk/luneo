@@ -429,7 +429,7 @@ pub fn sync(app: &mut App) {
 }
 
 /// Whether a window above window `i` covers the pill's rectangle (x, y, w, h): fullscreen above
-/// floating above island windows, the focused one first, list order within each (capture's
+/// floating above tiled windows, the focused one first, list order within each (capture's
 /// order); all windows of an output are on screen together.
 fn covered(clients: &[Client], i: usize, rect: (f64, f64, f64, f64)) -> bool {
     let z = |j: usize, w: &Client| (u8::from(w.full.on()) * 4 + u8::from(w.pinned) * 2 + u8::from(w.floating), w.focus_history == 0, j);
@@ -582,9 +582,10 @@ fn derive(app: &mut App, c: &Client) -> Info {
     let mon = c.output.clone();
     let ws = match &c.place {
         crate::wintypes::Place::Special(n) => n.trim_start_matches("special:").to_string(),
-        _ => crate::islandir::label(&crate::wintypes::place_name(app, c)),
+        _ => crate::wsdir::label(&crate::wintypes::place_name(app, c)),
     };
-    let mut win_row = format!("{} · island {ws} · {mon} · {}×{}", app_name, c.size.0, c.size.1);
+    let ws = if ws.is_empty() { "no folder".to_string() } else { ws };
+    let mut win_row = format!("{} · {ws} · {mon} · {}×{}", app_name, c.size.0, c.size.1);
     let mut tags: Vec<&'static str> = Vec::new();
     if c.floating {
         tags.push("floating");
@@ -1280,7 +1281,7 @@ mod tests {
         let mut tiled = client(1, 0, (0, 0), (800, 600));
         let mut float = client(2, 0, (600, 0), (400, 300));
         float.floating = true;
-        // Island id differs (workspace.id): luneo-wm doesn't care.
+        // Workspace id differs: luneo-wm doesn't care.
         float.place = crate::wintypes::Place::Workspace(7);
         tiled.place = crate::wintypes::Place::Workspace(1);
         let v = vec![tiled.clone(), float.clone()];

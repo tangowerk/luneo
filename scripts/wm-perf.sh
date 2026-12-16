@@ -1,11 +1,11 @@
 #!/bin/sh
-# luneo-wm's idle cost and flight frame times in the wm guest (A-12): three kitty windows on three
-# islands, idle (map closed), idle with the map open, then N flights back and forth (frames and the
-# longest gap between two frames, from luneo_wm_v1 flight events). Start the guest first
-# (scripts/wm-guest.sh start; WM_BIN=… there compares another luneo-wm build). Uses the windows that
-# are there; opens kitty windows when fewer than three exist.
+# luneo-wm's idle cost in the wm guest (A-12): three kitty windows on three workspaces, idle (map
+# closed), idle with the map open, then N workspace switches back and forth (frame times: run it
+# with WM_STATS in the guest). Start the guest first (scripts/wm-guest.sh start; WM_BIN=… there
+# compares another luneo-wm build). Uses the windows that are there; opens kitty windows when fewer
+# than three exist.
 # MSG=/path/to/luneo-wm picks the `luneo-wm msg` client (an older build speaks an older protocol).
-#   scripts/wm-perf.sh [SECONDS] [FLIGHTS]
+#   scripts/wm-perf.sh [SECONDS] [SWITCHES]
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 N=${1:-30}
@@ -36,17 +36,11 @@ echo "idle, map open:"
 "$here/wm-idle.sh" wm "$N"
 W map 0
 sleep 2
-log=$(mktemp)
-timeout $((F * 3 + 6)) "$here/wm-guest.sh" run "$MSG" msg watch >"$log" 2>&1 &
-sleep 1
 k=0
 while [ "$k" -lt "$F" ]; do
     if [ $((k % 2)) -eq 0 ]; then W go next; else W go prev; fi
     sleep 1.2
     k=$((k + 1))
 done
-sleep 1
-echo "flights:"
-grep '"flight"' "$log" | jq -s -r '"  \(length) flights: frames \(map(.frames) | min)–\(map(.frames) | max), longest gap \(map(.max_gap_ms) | min)–\(map(.max_gap_ms) | max) ms (median \(map(.max_gap_ms) | sort | .[length / 2 | floor])), \(map(.duration_ms) | min)–\(map(.duration_ms) | max) ms"'
-rm -f "$log"
+echo "switches: $F"
 echo "load: $(cut -d' ' -f1-3 /proc/loadavg)"

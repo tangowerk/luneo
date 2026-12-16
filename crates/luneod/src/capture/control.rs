@@ -2136,7 +2136,6 @@ const ACT_SHOW: Duration = Duration::from_secs(2);
 
 /// An agent with a grant is about to run `tool`: the pill on the affected monitor names it.
 pub fn acting(app: &mut App, client: u64, tool: &str, args: &Json) {
-    crate::islelinks::acting(app, client, tool, args);
     let who = app.cap.agent.grants.get(&client).map(|g| g.agent.clone()).unwrap_or_else(|| "agent".into());
     let (what, out) = act_text(app, tool, args);
     if tool == super::testmon::TOOL {

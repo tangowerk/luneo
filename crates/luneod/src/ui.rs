@@ -50,8 +50,8 @@ pub struct Ui {
     pub focusfx: crate::focusfx::State,
     /// Screensaver (B-059).
     pub saver: crate::saver::State,
-    /// Island canvas: signs, notes, paths, agent glow (B-131).
-    pub canvas: crate::islecanvas::State,
+    /// Notes and lists per workspace (B-131).
+    pub notes: crate::wsnotes::State,
     /// The portal's file chooser (B-173).
     pub fc: crate::filechooser::State,
     pub files: crate::files::State,
@@ -177,10 +177,9 @@ pub fn redraw(app: &mut App, role: &Role) {
         Role::Flash => crate::focusfx::redraw(app),
         // A (re)configured saver paints at once; the timer keeps it going.
         Role::Saver(n) => crate::saver::configured(app, &n.clone()),
-        Role::NoteEdit(..) => crate::islenote::configured(app),
-        Role::IslePick(..) => crate::islepick::configured(app),
         Role::FileChooser(..) => crate::filechooser::configured(app),
-        Role::World(..) => crate::isleworld::redraw(app, &role.clone()),
+        // Drawn by their owner when what they show changes (none since R1).
+        Role::World(..) => {}
         Role::Osd
         | Role::Background(_)
         | Role::Capture(_)
@@ -633,7 +632,7 @@ pub fn feed_hit(app: &mut App, h: Hit) {
         Hit::SetupNav(_) | Hit::SetupRow(_) | Hit::SetupToggle(_) | Hit::SetupMenu(_) | Hit::SetupMon(_) | Hit::SetupField(_) => {}
         Hit::ChatRow(..) | Hit::ChatInput | Hit::ChatVoice | Hit::ChatSuggest | Hit::ChatMedia(_) | Hit::ChatMsg(_) | Hit::ChatAttach(_) | Hit::ChatEmoji | Hit::ChatFile | Hit::ChatEmojiCell(_) | Hit::ChatEmojiPanel => crate::chats::click(app, &h),
         Hit::ViewerClose | Hit::ViewerPrev | Hit::ViewerNext | Hit::ViewerPlay | Hit::ViewerSeek => crate::chatview::click(app, &h),
-        Hit::KeepYes | Hit::KeepRevert | Hit::PairYes | Hit::PairNo | Hit::IsleNote(..) | Hit::IsleNoteAdd(_) | Hit::IsleDir(_) | Hit::IsleMon(_) | Hit::IsleWin(_) => {}
+        Hit::KeepYes | Hit::KeepRevert | Hit::PairYes | Hit::PairNo => {}
     }
     card::refresh(app);
 }
@@ -844,9 +843,6 @@ pub fn input(app: &mut App, ev: Input) {
         return;
     }
     if crate::filechooser::input(app, &ev) {
-        return;
-    }
-    if crate::islecanvas::input(app, &ev) {
         return;
     }
     if crate::capture::input(app, &ev) {

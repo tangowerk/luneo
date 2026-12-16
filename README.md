@@ -1,6 +1,6 @@
 # luneo
 
-A Wayland desktop for Arch Linux in Rust: its own compositor (luneo-wm, windows on islands)
+A Wayland desktop for Arch Linux in Rust: its own compositor (luneo-wm, tiling workspaces 1–9 per monitor)
 and one small daemon with a panel with search and dashboard, notifications, lock screen,
 capture and recording, settings, and AI agents that can see and drive the desktop. Goals: low memory (the whole layer well below 50 MB
 PSS), no wakeups while idle, one consistent style, every change undoable.
@@ -9,7 +9,7 @@ PSS), no wakeups while idle, one consistent style, every change undoable.
 
 ## What it does
 - **Panel** on Super+Space: search over apps, windows, actions, settings, key binds, emoji,
-  clipboard history; calculator, shell and web search; every island with its windows
+  clipboard history; calculator, shell and web search; every workspace with its windows
   (icon and title, or window pictures); scrolling notifications; quick settings for audio,
   network (incl. Tailscale) and Bluetooth; media; music from YouTube.
 - **Notifications**: a freedesktop notification server (actions, inline reply, images,
@@ -18,7 +18,7 @@ PSS), no wakeups while idle, one consistent style, every change undoable.
 - **Capture**: screenshots, OCR, annotation editor, screen recording (Vulkan Video, VA-API or
   x264) with webcam picture.
 - **File dialogs**: luneo's own open/save dialog for every app that asks through the portal
-  (GTK, Qt, Chrome, Firefox, Flatpak) over the window that asked: preview, Recent, island
+  (GTK, Qt, Chrome, Firefox, Flatpak) over the window that asked: preview, Recent, workspace
   folders, file search; agents with access can use it too (docs/file-chooser.md).
 - **Setup**: sorted by topic (look, windows, desktop, input, power, assistants, system) with
   monitors, key binds, window rules, luneo-wm's look and input, hot corners, idle chain, AI
@@ -103,6 +103,11 @@ gone too. AUR helpers can build the same directories (`paru -Bi .` or `yay -Bi .
 - **Super+Space** opens the panel. Type to search; Enter runs, Ctrl+Enter runs the
   alternative (a `>` command in the background, copy instead of paste), Tab shows actions.
 - **F1** in the panel lists the keys of the view you are in, then every bind.
+- **Workspaces**: every monitor has the workspaces 1–9. Super+1…9 shows one, Super+Shift+1…9
+  sends the focused window there, Super+Tab goes through the workspaces in use. A new window
+  of a project (its folder) goes to that project's workspace, or to the lowest free one, which
+  takes the folder's name. Layouts: master and stack (Super+Ctrl+Enter swaps with the master)
+  and grid (Super+G); Super+right-drag moves a divider, Super+left-drag swaps two windows.
 - **Setup** (type "setup" in the panel) has the AI provider and every setting; Del on a value
   goes back to luneo's default. Themes and backgrounds have pickers of their own ("theme").
 - At the first login luneo runs its system check and says in a toast what is missing;
@@ -195,7 +200,7 @@ claude mcp add -s user luneo -- luneo mcp
 luneo-wm (luneo's own compositor) reads its own sections of luneo.toml: `[[output]]` (mode,
 position, scale, VRR per monitor), `[input]` (keyboard layout, key repeat, touchpad and pointer),
 `[look]` (gaps, rounded corners, dimming, fade) and `[[window_rule]]` (app_id/title regexes →
-island, output, fullscreen, floating, size); Setup → luneo-wm has the pages Look, Window rules and
+workspace, output, fullscreen, floating, size); Setup → luneo-wm has the pages Look, Window rules and
 Input for them. luneod filled them once from an older luneo's `[hypr]` section (backup
 `luneo.toml.pre-w8`; before going back to a luneod older than W8, which rejects the new
 sections: `cp luneo.toml.pre-w8 luneo.toml && rm luneo.toml.pre-w8`); reference and migration table: docs/w8-luneo-wm.md "Config".

@@ -1,5 +1,5 @@
 //! luneo's own behaviour settings (M12f, SPEC 2026-12-05), split by topic since 2026-12-11 into
-//! the pages in [`PAGES`]: Desktop (islands, hot corners, panel, zoom), Effects, Power & lid,
+//! the pages in [`PAGES`]: Desktop (hot corners, panel, zoom), Effects, Power & lid,
 //! Agents, Programs & drives, Games (W10b). Written through `config.set` /
 //! `config.unset` (journalled).
 
@@ -21,7 +21,7 @@ enum Row {
     Agent(usize),
     /// `[power]` profile: 0 on AC, 1 on battery.
     Power(usize),
-    /// `[games]`: 0 mode, 1 quiet, 2 power_profile, 3 gamemode, 4 calm (W10b).
+    /// `[games]`: 0 mode, 1 quiet, 2 power_profile, 3 gamemode (W10b).
     Game(usize),
     /// `[crash] toasts`.
     Crash,
@@ -46,7 +46,6 @@ enum Row {
     PanelPreviews,
     /// `[panel] visualizer`: spectrum in the player line.
     PanelViz,
-    IslandSky,
 }
 
 const DIMS: [u8; 6] = [0, 20, 30, 40, 50, 60];
@@ -93,24 +92,22 @@ fn profile_label(p: &str) -> &'static str {
     }
 }
 
-const GAME_KEYS: [&str; 5] = ["mode", "quiet", "power_profile", "gamemode", "calm"];
+const GAME_KEYS: [&str; 4] = ["mode", "quiet", "power_profile", "gamemode"];
 
 /// A `[games]` switch (all but power_profile, 2).
 fn game_on(c: &crate::config::GamesCfg, i: usize) -> bool {
     match i {
         0 => c.mode,
         1 => c.quiet,
-        3 => c.gamemode,
-        _ => c.calm,
+        _ => c.gamemode,
     }
 }
 
-const GAME_TEXTS: [(&str, &str); 5] = [
+const GAME_TEXTS: [(&str, &str); 4] = [
     ("Game mode", "while a game fills a monitor and has the focus (Steam games, apps that say they are games)"),
     ("Keep quiet", "no toasts and no luneo sounds during a game; do not disturb stays as it is"),
     ("Power profile during a game", "the one before comes back when the game ends or loses the focus"),
     ("Feral GameMode", "gamemoded tunes CPU, GPU and I/O for the game (needs the gamemode package)"),
-    ("Jump instead of fly", "Super+Tab out of a fullscreen game and back: the camera jumps on its monitor"),
 ];
 
 const AGENT_KEYS: [&str; 4] = ["toast_waiting", "toast_done", "sound", "show_pointer"];
@@ -149,7 +146,6 @@ fn rows(app: &App) -> Vec<Row> {
 fn rows_of(_app: &App, page: &str) -> Vec<Row> {
     match page {
         "desktop" => vec![
-            Row::IslandSky,
             Row::Corner(0),
             Row::Corner(1),
             Row::Corner(2),
@@ -188,7 +184,6 @@ fn changed(app: &App, r: Row) -> bool {
         Row::PanelShared => app.core.config.panel.shared != crate::config::PanelCfg::default().shared,
         Row::PanelPreviews => app.core.config.panel.window_previews != crate::config::PanelCfg::default().window_previews,
         Row::PanelViz => app.core.config.panel.visualizer != crate::config::PanelCfg::default().visualizer,
-        Row::IslandSky => app.core.config.desktop.island_sky != crate::config::DesktopCfg::default().island_sky,
         Row::Automount => app.core.config.drives.automount != crate::config::DrivesCfg::default().automount,
         Row::AppScopes => app.core.config.desktop.app_scopes != crate::config::DesktopCfg::default().app_scopes,
         Row::ClaudeLimits => crate::agents::statusline_on(),
@@ -219,7 +214,6 @@ fn texts(r: Row) -> (String, &'static str) {
         Row::AppScopes => s("Each app in its own scope", "memory per app is visible; when memory runs out, only that app is stopped"),
         Row::PanelShared => s("Keep other windows usable", "a click beside the open panel focuses that window"),
         Row::PanelPreviews => s("Window pictures in the workspaces", "the panel shows each window as a small picture instead of icon and title"),
-        Row::IslandSky => s("Space behind the islands", "stars that move with every flight and a nebula in each island's colours, instead of the wallpaper"),
         Row::PanelViz => s("Music visualizer in the player", "a synthwave horizon: the sun breathes with the bass, mountains follow the sound, the floor runs on"),
         Row::Crash => s("Tell me when a program crashes", "a toast with the program's name"),
         Row::Power(i) => s(if i == 0 { "Power profile on AC" } else { "Power profile on battery" }, "set when the power source changes"),
@@ -328,10 +322,6 @@ fn change(app: &mut App, r: Row, d: i64) {
             let v = !app.core.config.panel.visualizer;
             set(app, "panel.visualizer", (v != crate::config::PanelCfg::default().visualizer).then_some(json!(v)));
         }
-        Row::IslandSky => {
-            let v = !app.core.config.desktop.island_sky;
-            set(app, "desktop.island_sky", (v != crate::config::DesktopCfg::default().island_sky).then_some(json!(v)));
-        }
         Row::Crash => {
             let v = !app.core.config.crash.toasts;
             set(app, "crash.toasts", (v != crate::config::CrashCfg::default().toasts).then_some(json!(v)));
@@ -423,11 +413,6 @@ fn reset(app: &mut App, r: Row) {
             note(app, "back to luneo's default", false);
             return;
         }
-        Row::IslandSky => {
-            set(app, "desktop.island_sky", None);
-            note(app, "back to luneo's default", false);
-            return;
-        }
         Row::Crash => {
             set(app, "crash.toasts", None);
             note(app, "back to luneo's default", false);
@@ -496,7 +481,7 @@ pub fn left(app: &mut App) -> bool {
     let list = rows(app);
     let Some(&r) = list.get(app.ui.setup.desktop.sel) else { return false };
     match r {
-        Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::PanelViz | Row::IslandSky | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull => false,
+        Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::PanelViz | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull => false,
         _ => {
             change(app, r, -1);
             true
@@ -522,7 +507,7 @@ pub fn scroll(app: &mut App, delta: i64) {
 
 pub fn hint(app: &App) -> &'static str {
     match rows(app).get(app.ui.setup.desktop.sel) {
-        Some(Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::PanelViz | Row::IslandSky | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull) => "space on/off · del default · tab sections",
+        Some(Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::PanelViz | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull) => "space on/off · del default · tab sections",
         _ => "←→ change · del default · tab sections · esc back",
     }
 }
@@ -734,11 +719,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 what(c, "a synthwave horizon that moves with the music; only while the panel is open");
                 toggle(c, t, vx, ly, app.core.config.panel.visualizer);
             }
-            Row::IslandSky => {
-                c.text(lx + 36.0, ly, "Space behind the islands", label_f, t.text);
-                what(c, "stars in three depths move with every flight, a nebula in each island's colours");
-                toggle(c, t, vx, ly, app.core.config.desktop.island_sky);
-            }
             Row::Crash => {
                 c.text(lx + 36.0, ly, "Tell me when a program crashes", label_f, t.text);
                 what(c, "a toast with the program's name; test binaries and build artefacts stay quiet");
@@ -807,10 +787,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         Some(Row::PanelPreviews) => (
             "On: the dashboard shows each window as a small picture (taken when the panel opens). Off: icon and title per window, all workspaces in a few lines.",
             "space on/off · del: luneo's default (off)",
-        ),
-        Some(Row::IslandSky) => (
-            "On: space instead of the wallpaper behind the islands. Stars lie in three depths: on every flight the near ones pass faster than the far ones, and zooming out draws them together by their depth. Each island has its own nebula colours, a flight between islands blends them. Drawn by luneo (no image), still while nothing moves.",
-            "space on/off · del: luneo's default (on)",
         ),
         Some(Row::PanelViz) => (
             "On: while music plays and the panel is open, the player line becomes a synthwave horizon that listens to the player: the sun's stripes breathe with the bass, mountains follow the spectrum, the neon floor runs toward you with a push on every kick, the cover flickers like a worn tape. Nothing runs while the panel is closed; paused, the scene comes to rest and stops.",

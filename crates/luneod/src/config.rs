@@ -57,8 +57,8 @@ pub struct Config {
     pub updates: UpdatesCfg,
     /// Extra app templates (`[[template]]`): rendered with the theme palette on every theme change.
     pub template: Vec<TemplateCfg>,
-    /// Islands bound to folders (B-159): `[[island.rule]]` picks a window's island.
-    pub island: crate::islandir::IslandCfg,
+    /// Workspaces bound to folders (B-159): `[[workspace.rule]]` picks a window's workspace.
+    pub workspace: crate::wsdir::WorkspaceCfg,
     /// The former Hyprland config (M12a … W9): read only by the migrations (wmmigrate) and the
     /// legacy `[[hypr.bind]]`/terminal-tag readers until step 19 of W9-1 drops it.
     #[schemars(with = "serde_json::Map<String, Json>")]
@@ -108,7 +108,7 @@ pub const STARTS_PROGRAMS: &[&str] = &[
 /// The keys `keyboard.layout` writes (under `[hypr.input]` or luneo-wm's `[input]`): XKB names only.
 pub const KEYBOARD_LAYOUT_KEYS: &[&str] = &["kb_layout", "kb_variant", "kb_options"];
 
-const NO_WORKSPACES: &str = "workspaces per monitor don't exist in the luneo session; each output shows its own island";
+const NO_WORKSPACES: &str = "luneo-wm has the workspaces 1–9 on every monitor; folders name them";
 
 /// Keys this luneod no longer has (W9, docs/w9-inventory.md 3.2): dotted path and what `luneo
 /// doctor` says when the file sets one. Accepted and ignored for one version (the file still
@@ -117,8 +117,11 @@ pub const RETIRED: &[(&str, &str)] = &[
     ("desktop.workspace_mode", NO_WORKSPACES),
     ("desktop.monitor_workspaces", NO_WORKSPACES),
     ("desktop.workspaces", NO_WORKSPACES),
-    ("desktop.island_flights", "flights are built into luneo-wm"),
-    ("desktop.islands", "islands are always on in the luneo session"),
+    ("desktop.island_flights", "luneo-wm switches workspaces at once (SPEC 2026-12-16)"),
+    ("desktop.islands", "luneo-wm has workspaces, no islands (SPEC 2026-12-16)"),
+    ("desktop.island_size", "workspaces tile their windows (SPEC 2026-12-16)"),
+    ("desktop.island_sky", "no sky behind the workspaces any more (SPEC 2026-12-16)"),
+    ("games.calm", "workspaces switch at once, games or not (SPEC 2026-12-16)"),
     ("desktop.lid_alone", "luneo-wm leaves the lid to logind when no other monitor is connected (HandleLidSwitch= in logind.conf)"),
 ];
 
@@ -219,11 +222,6 @@ pub struct DesktopCfg {
     /// Window pill top right of each monitor: what the focused window there is and does
     /// (title bar replacement, B-114). Click or Super+I opens its card with the window actions.
     pub window_pill: bool,
-    /// Islands: size of a window in terminal characters (columns, rows), B-131.
-    pub island_size: [u32; 2],
-    /// Islands: space behind them (B-131): stars in three depths that move with every flight
-    /// (parallax) and a nebula in each island's own colours. Off: the wallpaper.
-    pub island_sky: bool,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
@@ -492,13 +490,11 @@ pub struct GamesCfg {
     pub power_profile: String,
     /// Have Feral's gamemoded tune the system for the game (needs the gamemode package).
     pub gamemode: bool,
-    /// The camera on the game's monitor jumps instead of flying (Super+Tab out of a game).
-    pub calm: bool,
 }
 
 impl Default for GamesCfg {
     fn default() -> Self {
-        GamesCfg { mode: true, quiet: true, power_profile: "performance".into(), gamemode: false, calm: true }
+        GamesCfg { mode: true, quiet: true, power_profile: "performance".into(), gamemode: false }
     }
 }
 
@@ -530,8 +526,6 @@ impl Default for DesktopCfg {
             app_scopes: true,
             terminal: String::new(),
             window_pill: true,
-            island_size: [120, 60],
-            island_sky: true,
         }
     }
 }
@@ -1713,22 +1707,24 @@ pub fn set_binds(text: &str, changes: &[(String, BindEntries)]) -> Result<(Strin
 
 /// Adds (`mute`) or removes a plain mute rule `[[notify.rule]] app = "<app>" mute = true`.
 /// Returns the new text (unchanged if there was nothing to do).
-/// Sets (Some) or removes (None) the plain `[[island.rule]]` of app id `app` (one with `app` and
-/// `dir` only; rules with a title stay as they are). Returns the new text and the old rule's dir.
-pub fn set_island_rule(text: &str, app: &str, dir: Option<&str>) -> Result<(String, Option<String>), String> {
+/// Sets (Some) or removes (None) the plain `[[workspace.rule]]` of app id `app` (one with `app`
+/// and `dir` only; rules with a title stay as they are). Returns the new text and the old rule's
+/// dir.
+pub fn set_workspace_rule(text: &str, app: &str, dir: Option<&str>) -> Result<(String, Option<String>), String> {
     let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
     let is_plain = |t: &toml_edit::Table| {
         t.get("app").and_then(|v| v.as_str()) == Some(app) && t.iter().all(|(k, _)| k == "app" || k == "dir")
     };
-    let island = doc.entry("island").or_insert(Item::Table(toml_edit::Table::new()));
-    let island = island.as_table_like_mut().ok_or("island is not a table")?;
-    if island.get("rule").is_none() {
+    let ws = doc.entry("workspace").or_insert(Item::Table(toml_edit::Table::new()));
+    let ws = ws.as_table_like_mut().ok_or("workspace is not a table")?;
+    if ws.get("rule").is_none() {
         if dir.is_none() {
             return Ok((text.to_string(), None));
         }
-        island.insert("rule", Item::ArrayOfTables(toml_edit::ArrayOfTables::new()));
+        ws.insert("rule", Item::ArrayOfTables(toml_edit::ArrayOfTables::new()));
     }
-    let rules = island.get_mut("rule").and_then(|i| i.as_array_of_tables_mut()).ok_or("island.rule is not [[island.rule]]")?;
+    let rules =
+        ws.get_mut("rule").and_then(|i| i.as_array_of_tables_mut()).ok_or("workspace.rule is not [[workspace.rule]]")?;
     let at = rules.iter().position(is_plain);
     let old = at.and_then(|i| rules.get(i)).and_then(|t| t.get("dir")).and_then(|v| v.as_str()).map(str::to_string);
     match (at, dir) {
@@ -2017,7 +2013,7 @@ mod tests {
         ("whatsapp", "the linked device (sensitive in ai::mcp)"),
         ("updates", "check interval; never runs pacman on its own"),
         ("template", "reload: a shell command"),
-        ("island", "rules: app id, title part, folder; no commands"),
+        ("workspace", "rules: app id, title part, folder, monitor; no commands"),
         ("hypr", "the former Hyprland config (ignored, kept for the migrations)"),
         ("bind", "key binds: exec and luneo run commands"),
         ("autostart", "commands run at login"),
@@ -2025,7 +2021,7 @@ mod tests {
         ("output", "luneo-wm monitors"),
         ("input", "luneo-wm keyboard and pointer"),
         ("look", "luneo-wm look"),
-        ("window_rule", "luneo-wm rules: match, island, output, fullscreen, floating, size; no commands"),
+        ("window_rule", "luneo-wm rules: match, workspace, output, fullscreen, floating, size; no commands"),
     ];
 
     #[test]
@@ -2091,10 +2087,10 @@ mod tests {
     /// luneo-wm's sections included), reviewed by full path: `true` = it can start a program or
     /// run a command (must be covered by STARTS_PROGRAMS), `false` = data, with why not.
     const REVIEWED: &[(&str, bool, &str)] = &[
-        ("island.rule[].app", false, "an app id to match"),
-        ("island.rule[].title", false, "a title part to match"),
-        ("island.rule[].dir", false, "a folder, focused or home: where the window goes"),
-        ("island.rule[].monitor", false, "a connector or desc: selector: the monitor the island belongs to"),
+        ("workspace.rule[].app", false, "an app id to match"),
+        ("workspace.rule[].title", false, "a title part to match"),
+        ("workspace.rule[].dir", false, "a folder, focused or home: where the window goes"),
+        ("workspace.rule[].monitor", false, "a connector or desc: selector: where a new workspace for it opens"),
         ("ai.chats", false, "a mode name; ai is sensitive in ai::mcp anyway"),
         ("ai.digest", false, "a mode name"),
         ("ai.language", false, "a language code"),
@@ -2155,7 +2151,7 @@ mod tests {
         ("theme.name", false, "a theme name"),
         ("theme.overrides.*", false, "colour tokens, checked as #rrggbb at parse"),
         ("whatsapp.control_word", false, "a word (whatsapp is sensitive in ai::mcp)"),
-        ("window_rule[].island", false, "an island name"),
+        ("window_rule[].workspace", false, "a workspace name or 1-9"),
         ("window_rule[].match.app_id", false, "a regex"),
         ("window_rule[].match.title", false, "a regex"),
         ("window_rule[].name", false, "the rule's name"),
@@ -2225,18 +2221,18 @@ mod tests {
 
     #[test]
     fn mute_rules_add_and_remove() {
-        let (t, old) = set_island_rule("# c\n[island]\n", "kitty", Some("chat")).unwrap();
+        let (t, old) = set_workspace_rule("# c\n[workspace]\n", "kitty", Some("chat")).unwrap();
         assert_eq!(old, None);
-        assert!(t.starts_with("# c\n") && t.contains("[[island.rule]]\napp = \"kitty\"\ndir = \"chat\""), "{t}");
-        let (t2, old) = set_island_rule(&t, "kitty", Some("~/projects/x")).unwrap();
+        assert!(t.starts_with("# c\n") && t.contains("[[workspace.rule]]\napp = \"kitty\"\ndir = \"chat\""), "{t}");
+        let (t2, old) = set_workspace_rule(&t, "kitty", Some("~/projects/x")).unwrap();
         assert_eq!(old.as_deref(), Some("chat"));
-        assert_eq!(t2.matches("[[island.rule]]").count(), 1);
-        let (t3, old) = set_island_rule(&t2, "kitty", None).unwrap();
+        assert_eq!(t2.matches("[[workspace.rule]]").count(), 1);
+        let (t3, old) = set_workspace_rule(&t2, "kitty", None).unwrap();
         assert_eq!(old.as_deref(), Some("~/projects/x"));
         assert!(!t3.contains("kitty"));
         // A rule with a title is not the app's plain rule.
-        let titled = "[[island.rule]]\napp = \"kitty\"\ntitle = \"x\"\ndir = \"a\"\n";
-        assert_eq!(set_island_rule(titled, "kitty", None).unwrap(), (titled.to_string(), None));
+        let titled = "[[workspace.rule]]\napp = \"kitty\"\ntitle = \"x\"\ndir = \"a\"\n";
+        assert_eq!(set_workspace_rule(titled, "kitty", None).unwrap(), (titled.to_string(), None));
         let t = set_mute_rule("# c\n[notify]\ndnd = true\n", "Spotify", true).unwrap();
         let c = Config::parse(&t).unwrap();
         assert_eq!(c.notify.rule.len(), 1);
@@ -2348,12 +2344,13 @@ mod tests {
     #[test]
     fn retired_desktop_keys_parse_and_are_listed() {
         let text = "[desktop]\nworkspace_mode = \"monitor\"\nmonitor_workspaces = 5\nislands = true\nisland_flights = false\n\
+                    island_size = [120, 60]\nisland_sky = false\n\
                     lid_alone = \"suspend\"\nlid_docked = \"lock\"\nterminal = \"kitty\"\n\n\
                     [[desktop.workspaces]]\nmonitor = \"DP-2\"\nworkspaces = [1, 2]\n\n[panel]\nbattery_low = 20\n";
         let c = Config::parse(text).unwrap();
         assert_eq!((c.desktop.lid_docked.as_str(), c.desktop.terminal.as_str(), c.panel.battery_low), ("lock", "kitty", 20));
         let keys: Vec<String> = dead_keys(text).into_iter().map(|(k, _)| k).collect();
-        assert_eq!(keys.len(), 6, "{keys:?}");
+        assert_eq!(keys.len(), 8, "{keys:?}");
         assert!(dead_keys("[desktop]\nterminal = \"kitty\"\n").is_empty());
     }
 }

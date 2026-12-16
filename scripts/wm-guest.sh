@@ -70,7 +70,7 @@ guest_env() {
 start_wm() {
     stop_wm
     # A copy outside the repo, run from the guest folder: the user's luneod sends a window whose
-    # program or working folder lies in a project to that project's island.
+    # program or working folder lies in a project to that project's workspace.
     cp "$(cat "$G/wm-bin")" "$G/luneo-wm"
     rm -f "$G/wm.log" "$G/xdisplay"
     start_wm_on_wm

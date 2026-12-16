@@ -1,13 +1,12 @@
 #!/bin/sh
-# An island scene in the luneo-wm guest (W3): kitty
-# windows on several islands (each in its own project folder, so luneod names and routes them),
-# fake agent sessions, a note and a list, to look at the world surfaces (columns, halos, lines,
-# sky), flights and the map.
+# A workspace scene in the luneo-wm guest (R1): kitty windows in several project folders (luneod
+# puts each folder on a workspace of its own, named after it), fake agent sessions, a note and a
+# list, to look at layouts, the switch keys and the map.
 #
-#   scripts/wm-isles.sh up            start the wm guest if needed and build the scene
-#   scripts/wm-isles.sh agents        (re)write the fake sessions: the first window of island 1
-#                                     works, the first of island 2 waits
-#   scripts/wm-isles.sh clean         remove the fake sessions (the guest keeps running)
+#   scripts/wm-spaces.sh up           start the wm guest if needed and build the scene
+#   scripts/wm-spaces.sh agents       (re)write the fake sessions: the first window of workspace 1
+#                                     works, the first of workspace 2 waits
+#   scripts/wm-spaces.sh clean        remove the fake sessions (the guest keeps running)
 #
 # Windows: luneo ×3, guppy ×1, badline ×1 (folders under ~/projects). Stop the guest with
 # scripts/wm-guest.sh stop as usual.
@@ -22,9 +21,9 @@ SESS=$G/claude/sessions
 
 state() { "$guest" run luneo-wm msg state; }
 
-# kitty pids by island index (1-based world order): "index pid".
+# kitty pids by workspace slot (1-9 on its monitor): "slot pid".
 windows() {
-    state | jq -r '. as $s | .windows[] | . as $w | ($s.islands | map(.id) | index($w.island)) as $i | "\($i + 1) \(.pid)"' | sort -n
+    state | jq -r '. as $s | .windows[] | . as $w | ($s.workspaces[] | select(.id == $w.workspace) | .slot) as $n | "\($n) \(.pid)"' | sort -n
 }
 
 fake() {
@@ -55,10 +54,10 @@ up)
         sleep 1.2
     done
     sleep 1
-    "$guest" run luneo run island.note text="Check the column on the map" >/dev/null || true
-    "$guest" run luneo run island.list title=Todo 'items=["world surfaces","halo","sky"]' >/dev/null || true
+    "$guest" run luneo run workspace.note text="Check the layout" >/dev/null || true
+    "$guest" run luneo run workspace.list title=Todo 'items=["master and stack","grid","map"]' >/dev/null || true
     agents
-    state | jq -c '.islands'
+    state | jq -c '.workspaces[] | select(.name != "")'
     ;;
 agents) agents ;;
 clean) rm -f "$SESS"/*.json ;;
